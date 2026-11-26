@@ -470,6 +470,12 @@ export const GRAPH: Graph = {
     '#lockCollectionEntry',
     'apps/api/src/system-actor.ts#auditActor',
   ],
+  'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#CURRENT_RECORD',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planMissing',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql',
+  ],
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_SETTINGS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
@@ -813,6 +819,84 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-schemes.ts#saveStage': ['#dateColumns', '#removed', '#taskColumns'],
   'apps/api/src/modules/onboarding/integration-schemes.ts#saveStages': ['#removed', '#saveStage'],
   'apps/api/src/modules/onboarding/integration-schemes.ts#taskColumns': ['#dateColumns'],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    '#PLAN_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql': [
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    '#PLAN_OBJECT',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#filters': [
+    '#day',
+    'apps/api/src/modules/onboarding/integration-views.ts#TASK_STATUSES',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#parseFilters': ['#filters'],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': [
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan',
+    '#viewContext',
+    'apps/api/src/tenant-context.ts#tenantOf',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views': [
+    '#viewContext',
+    'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews',
+    'apps/api/src/tenant-context.ts#tenantOf',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views/:view': [
+    'apps/api/src/modules/job/context.ts#pageQuery',
+    '#parseFilters',
+    '#viewContext',
+    'apps/api/src/modules/onboarding/integration-views.ts#VIEW_NAMES',
+    'apps/api/src/modules/onboarding/integration-views.ts#listIntegrationView',
+    'apps/api/src/tenant-context.ts#tenantOf',
+  ],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#viewContext': [
+    'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView',
+    '#trimmer',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/tenant-context.ts#tenantOf',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/onboarding/integration-views.ts#PLAN_FROM': [
+    'apps/api/src/modules/onboarding/integration-views-access.ts#CURRENT_RECORD',
+  ],
+  'apps/api/src/modules/onboarding/integration-views.ts#TASK_FROM': [
+    'apps/api/src/modules/onboarding/integration-views-access.ts#CURRENT_RECORD',
+  ],
+  'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews': ['#VIEW_NAMES', '#countView'],
+  'apps/api/src/modules/onboarding/integration-views.ts#countView': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql',
+    '#source',
+  ],
+  'apps/api/src/modules/onboarding/integration-views.ts#listIntegrationView': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql',
+    '#countView',
+    '#source',
+  ],
+  'apps/api/src/modules/onboarding/integration-views.ts#source': [
+    'apps/api/src/modules/onboarding/integration-views-access.ts#CURRENT_RECORD',
+    '#CANDIDATE_STATUSES',
+    '#PLAN_FROM',
+    '#RUNNING',
+    '#TASK_FROM',
+    '#TASK_ORDER',
+    '#TASK_SELECT',
+    '#taskFilters',
+  ],
   'apps/api/src/modules/onboarding/material-config-routes.ts#SETTINGS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
