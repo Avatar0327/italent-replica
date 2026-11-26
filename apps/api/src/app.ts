@@ -4,6 +4,7 @@ import { registerInsuranceRoutes } from './modules/insurance/routes.js';
 import { registerHrAnalysisRoutes } from './modules/hr-analysis/routes.js';
 import { registerCollectionTasks } from './modules/onboarding/collection-task-routes.js';
 import { registerPreparationConfig } from './modules/onboarding/preparation-config-routes.js';
+import { registerPreparationWork } from './modules/onboarding/preparation-work-routes.js';
 import { registerCollectionConfig } from './modules/onboarding/collection-config-routes.js';
 import { registerMaterialConfig } from './modules/onboarding/material-config-routes.js';
 import { registerIntegrationPoolRoutes } from './modules/onboarding/integration-pool-routes.js';
@@ -71,6 +72,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerMaterialConfig, // BE-16 材料规则和清单
   registerPreparationConfig, // BE-16 准备配置
   registerCollectionTasks, // BE-16 采集任务
+  registerPreparationWork, // BE-16 准备办理
   registerIntegrationPoolRoutes, // BE-16 16b-0 融入任务池
   registerIntegrationSchemeRoutes, // BE-16 16b-1 融入方案
   registerEmploymentRoutes, // R1-T05 任职记录版本链

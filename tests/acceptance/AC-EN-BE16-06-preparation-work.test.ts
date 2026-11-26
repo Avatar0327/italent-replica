@@ -15,8 +15,12 @@ const mine = async (request: ReturnType<PrepWorld['as']>) =>
   (await json<{ items: Todo[] }>(await request('GET', '/my/preparations'))).items;
 const complete = (request: ReturnType<PrepWorld['as']>, todo: Todo, values: object = { remark: 'ZZ_BE16_DONE' }) =>
   request('POST', `/my/preparations/${todo.id}/complete`, { ifMatch: todo.revision, body: { values } });
+// 同一时钟下多条通知的写入先后不确定，按种类排序后比较。
 const kinds = (rows: { kind: string; recipientUserId: string }[], user: string) =>
-  rows.filter((row) => row.recipientUserId === user).map((row) => row.kind);
+  rows
+    .filter((row) => row.recipientUserId === user)
+    .map((row) => row.kind)
+    .sort();
 
 const emailFields = [{ code: 'workEmail', label: '工作邮箱', required: false, writeback: 'employee.workEmail' }];
 const setEmailRules = async (w: PrepWorld) => {
@@ -36,12 +40,13 @@ const setEmailRules = async (w: PrepWorld) => {
   );
 };
 const workEmail = (w: PrepWorld, employeeId: string) =>
-  withTenant(w.db, w.tenant, async (tx) =>
-    rowsOf<{ workEmail: string | null }>(
+  withTenant(w.db, w.tenant, async (tx) => {
+    const [row] = rowsOf<{ workEmail: string | null }>(
       await tx.execute(sql`SELECT work_email AS "workEmail" FROM personnel_employee_versions
         WHERE tenant_id=${w.tenant} AND employee_id=${employeeId} ORDER BY revision DESC LIMIT 1`),
-    ).then((rows) => rows[0]?.workEmail ?? null),
-  );
+    );
+    return row?.workEmail ?? null;
+  });
 
 it('AC-EN-02 A41 生产装配按日发起并催办，A 完成撤销 B 待办并只完成一次', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_WORK_FLOW');
@@ -129,8 +134,10 @@ it('AC-EN-02 手动发起与催办按条目回执，未启用或重复发起不�
       body: { itemIds: [item.id] },
     });
   const first = await json<{ items: { itemId: string; status: string }[] }>(await start());
-  expect(first.items).toMatchObject([{ itemId: item.id, status: 'scheduled' }]);
-  expect(await w.tasks()).toHaveLength(1);
+  // 手动发起不看开始日，直接成为可办待办并通知办理人（R2-T01 §6.1）。
+  expect(first.items).toMatchObject([{ itemId: item.id, status: 'open' }]);
+  expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['todo']);
   const remind = await w.admin('POST', base + '/remind', {
     ifMatch: entry.businessRevision,
     idempotencyKey: randomUUID(),
@@ -138,6 +145,7 @@ it('AC-EN-02 手动发起与催办按条目回执，未启用或重复发起不�
   });
   expect(remind.status, await remind.clone().text()).toBe(200);
   expect(await w.tasks()).toHaveLength(1);
+  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'urge']);
 });
 
 it('AC-EN-06 邮箱回写：首规则失败任务保持待办，成功后写入人员档案，并发同前缀合法去重', async () => {
@@ -216,14 +224,16 @@ it('AC-EN-06 工号回写写入主档并同步待入职快照，重复工号 409
     },
   });
   const taken = await w.session.employee(ZZ + 'TAKEN', ZZ + 'TAKEN01');
-  const entry = await w.pending(ZZ + 'CODE', '2026-10-08');
+  // Offer 同步建的员工带临时工号（OFR-…），只有它允许被准备事项替换（U11）。
+  const entry = await w.pending(ZZ + 'CODE', '2026-10-08', 'OFR-' + ZZ + 'TMP01');
   w.clock.now = new Date('2026-10-05T12:00:00Z');
   await w.poll();
   const [todo] = await mine(a.request);
   expect(taken.id).not.toBe(entry.employee.id);
   expect((await complete(a.request, todo!, { code: ZZ.toLowerCase() + 'taken01' })).status).toBe(409);
   expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
-  expect((await complete(a.request, todo!, { code: ZZ + 'NEW01' })).status).toBe(200);
+  const saved = await complete(a.request, todo!, { code: ZZ + 'NEW01' });
+  expect(saved.status, await saved.clone().text()).toBe(200);
   const stored = await w.session.request('GET', `/employees/${entry.employee.id}`);
   expect(await json(stored)).toMatchObject({ code: ZZ + 'NEW01' });
 });
@@ -247,13 +257,13 @@ it('AC-EN-03 改期保留已办准备，未办按新日期重排催办并通知�
       ['open', '2026-10-18'],
     ]),
   );
-  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'todo', 'message']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['message', 'todo', 'todo']);
   w.clock.now = new Date('2026-10-06T12:00:00Z');
   await w.poll();
-  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'todo', 'message']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['message', 'todo', 'todo']);
   w.clock.now = new Date('2026-10-18T12:00:00Z');
   await w.poll();
-  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'todo', 'message', 'urge']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['message', 'todo', 'todo', 'urge']);
 });
 
 it('AC-EN-03 改期与未到期的发起交错不产生旧日期待办', async () => {

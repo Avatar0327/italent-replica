@@ -2,6 +2,7 @@
 import { ONBOARDING_COLLECTION } from './onboarding-collection.js';
 import { ONBOARDING_MATERIAL } from './onboarding-material.js';
 import { PREPARATION_REQUIRED } from './onboarding-preparation.js';
+import { ONBOARDING_PREP_WORK } from './onboarding-prep-work.js';
 import { ONBOARDING_TASKS } from './onboarding-tasks.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 import { ONBOARDING_SCHEMES } from './onboarding-schemes.js';
@@ -122,6 +123,7 @@ export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_COLLECTION,
   ...PREPARATION_REQUIRED,
   ...ONBOARDING_TASKS,
+  ...ONBOARDING_PREP_WORK,
   ...ONBOARDING_SCHEMES,
   ...ONBOARDING_MATERIAL,
   [`GET ${BASE}/categories`]: read(

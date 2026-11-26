@@ -199,6 +199,7 @@ export async function generateEntryEmailFor(
   tx: Tx,
   ctx: EmploymentContext,
   recordId: string,
+  options: { readonly lockDomain?: boolean } = {},
 ): Promise<EmailGeneration> {
   const { record } = await lockPendingEntry(tx, ctx, recordId);
   if (record.entryStatus === ENTRY_STATUS.cancelled)
@@ -214,6 +215,11 @@ export async function generateEntryEmailFor(
     employType: record.fields.employType ?? null,
     ...person,
   });
+  // 要持久分配时（16a-3b）先按租户+域名串行：取号与保存之间不得被同域并发事务插队（R2-T01 §6.1）。
+  if (plan.status === 'plan' && options.lockDomain)
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-email:${ctx.tenantId}:${plan.rule.domain}`}, 0))`,
+    );
   const result: EmailGeneration =
     plan.status === 'plan'
       ? {

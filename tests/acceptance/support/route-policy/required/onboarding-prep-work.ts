@@ -1,0 +1,221 @@
+import type { Evidence, Need, Obligation, RequiredTable } from './types.js';
+
+const ROUTES = 'apps/api/src/modules/onboarding/preparation-work-routes.ts';
+const ACCESS = 'apps/api/src/modules/onboarding/preparation-work-access.ts';
+const VIEW = 'apps/api/src/modules/onboarding/preparation-work-view.ts';
+const READ = 'apps/api/src/modules/onboarding/preparation-launch-read.ts';
+const WORK = 'apps/api/src/modules/onboarding/preparation-work.ts';
+const RECORD = 'TenantBase.EmploymentRecord';
+const PREP = 'TenantBase.OnboardingPreparation';
+const TARGET = 'onboarding.requirePreparationTarget';
+const ASSIGNEE = 'onboarding.requirePreparationAssignee';
+const BASE = '/api/tenant/onboarding';
+
+const evidence = (role: Evidence['role'], file: string, name: string, anchor: string): Evidence => ({
+  role,
+  unit: `${file}#${name}`,
+  anchor,
+});
+const objectFacts = ['object:object.* 动作'];
+const writeFacts = ['object:requireObjectWrite（对象写操作权）'];
+const buttonFacts = ['button:object.button', 'button:buttonResource'];
+const entryScope: Need = { scope: 'guard', guard: TARGET };
+const mineScope: Need = { scope: 'guard', guard: ASSIGNEE };
+
+const entryScoped = [
+  evidence(
+    'scope',
+    ACCESS,
+    'requirePreparationTarget',
+    'loadEmploymentBusiness(tx, ctx.tenantId, id, today, scope, access)',
+  ),
+  evidence(
+    'scope',
+    ACCESS,
+    'requirePreparationTarget',
+    'loadEmploymentBusiness(tx, ctx.tenantId, id, today, ownScope, access)',
+  ),
+];
+const viewImpl = (object: 'EMPLOYMENT_OBJECT' | 'PREPARATION') =>
+  evidence('impl', ACCESS, 'requireEntryView', `action: 'object.view', resource: ${object}`);
+const viaTarget = evidence('call', ACCESS, 'requirePreparationTarget', 'await requireEntryView(tx, deps, ctx)');
+
+function entryReads(at: readonly Evidence[]): Obligation[] {
+  return [
+    {
+      perm: `obj:${RECORD}:view`,
+      need: entryScope,
+      facts: [...objectFacts, `objectOp:${RECORD}:view`],
+      at: [...at, viaTarget, viewImpl('EMPLOYMENT_OBJECT'), ...entryScoped],
+    },
+    {
+      perm: `obj:${PREP}:view`,
+      need: entryScope,
+      facts: [...objectFacts, `objectOp:${PREP}:view`],
+      at: [...at, viaTarget, viewImpl('PREPARATION'), ...entryScoped],
+    },
+    { perm: `guard:${TARGET}`, at: [...at, ...entryScoped] },
+  ];
+}
+
+function entryWrite(path: string, code: 'PreparationStart' | 'PreparationRemind'): Obligation[] {
+  const at = [
+    evidence(
+      'call',
+      ROUTES,
+      `route:POST ${path}`,
+      `entryCommand(c, deps, '${path.endsWith('start') ? 'start' : 'remind'}')`,
+    ),
+    evidence('call', ROUTES, 'entryCommand', 'await requirePreparationEntryWrite(tx, deps, ctx, action)'),
+    evidence('call', ROUTES, 'entryCommand', "target = await requirePreparationTarget(tx, deps, ctx, id, 'write')"),
+  ];
+  const write = evidence(
+    'impl',
+    ACCESS,
+    'requirePreparationEntryWrite',
+    "await requireObjectWrite(authorize, ctx, { objectCode, operation: 'update', payload: {} })",
+  );
+  const viaEntryWrite = evidence(
+    'call',
+    ACCESS,
+    'requirePreparationEntryWrite',
+    'await requireEntryView(tx, deps, ctx)',
+  );
+  const reads = entryReads(at).map((ob) => ({ ...ob, at: [...ob.at, viaEntryWrite] }));
+  return [
+    ...reads,
+    ...[RECORD, PREP].map((object) => ({
+      perm: `obj:${object}:update`,
+      need: entryScope,
+      facts: writeFacts,
+      at: [...at, write, ...entryScoped],
+    })),
+    {
+      perm: `btn:${RECORD}#BE16.${code}@detail`,
+      facts: buttonFacts,
+      at: [
+        ...at,
+        evidence(
+          'impl',
+          ACCESS,
+          'requirePreparationEntryWrite',
+          "action: 'object.button',\n    resource: buttonResource(button.object, button.code, button.level)",
+        ),
+        evidence('const', ACCESS, 'PREPARATION_BUTTONS', `'BE16.${code}'`),
+      ],
+    },
+  ];
+}
+
+const readEntryAt = [
+  evidence('call', ROUTES, `route:GET /entries/:businessId/preparations`, 'readEntry(c, deps)'),
+  evidence('call', ROUTES, 'readEntry', "await requirePreparationTarget(tx, deps, ctx, id, 'read')"),
+];
+
+function mineRead(path: string, call: string): Obligation[] {
+  const at = [
+    evidence('call', ROUTES, `route:GET ${path}`, call),
+    evidence('call', ROUTES, 'readMine', "await requirePreparationHandler(tx, deps, ctx, 'read')"),
+    evidence('impl', ACCESS, 'requirePreparationHandler', "action: 'object.view', resource: PREPARATION"),
+  ];
+  const assignee = evidence(
+    'call',
+    ROUTES,
+    'readMine',
+    'return listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId)',
+  );
+  return [
+    {
+      perm: `obj:${PREP}:view`,
+      need: mineScope,
+      facts: [...objectFacts, `objectOp:${PREP}:view`],
+      at: [...at, assignee, evidence('scope', READ, 'listMyPreparations', 'AND a.user_id=')],
+    },
+    {
+      perm: `guard:${ASSIGNEE}`,
+      at: [...at, assignee, evidence('scope', READ, 'listMyPreparations', 'AND a.user_id=')],
+    },
+  ];
+}
+
+function mineWrite(path: string, action: 'complete' | 'batch', code: string): Obligation[] {
+  const level = action === 'batch' ? 'list' : 'detail';
+  const handler = action === 'batch' ? 'completeBatch(c, deps)' : 'completeOne(c, deps)';
+  const fn = action === 'batch' ? 'completeBatch' : 'completeOne';
+  const at = [
+    evidence('call', ROUTES, `route:POST ${path}`, handler),
+    evidence('call', ROUTES, fn, `requirePreparationHandler(tx, deps, ctx, '${action}', input.values)`),
+  ];
+  const locate = evidence('scope', WORK, 'locate', 'AND a.user_id=');
+  const completeCall = evidence('call', ROUTES, fn, 'completePreparation(');
+  const scoped = [completeCall, evidence('call', WORK, 'completePreparation', 'await locate(tx, ctx, taskId)'), locate];
+  return [
+    {
+      perm: `obj:${PREP}:view`,
+      need: mineScope,
+      facts: [...objectFacts, `objectOp:${PREP}:view`],
+      at: [
+        ...at,
+        evidence('impl', ACCESS, 'requirePreparationHandler', "action: 'object.view', resource: PREPARATION"),
+        ...scoped,
+      ],
+    },
+    {
+      perm: `obj:${PREP}:update`,
+      need: mineScope,
+      facts: writeFacts,
+      at: [
+        ...at,
+        evidence('impl', ACCESS, 'requirePreparationHandler', "objectCode: PREPARATION,\n    operation: 'update',"),
+        ...scoped,
+      ],
+    },
+    {
+      perm: `btn:${PREP}#BE16.${code}@${level}`,
+      facts: buttonFacts,
+      at: [
+        ...at,
+        evidence(
+          'impl',
+          ACCESS,
+          'requirePreparationHandler',
+          "action: 'object.button',\n    resource: buttonResource(button.object, button.code, button.level)",
+        ),
+        evidence('const', ACCESS, 'PREPARATION_BUTTONS', `'BE16.${code}'`),
+        ...scoped,
+      ],
+    },
+    { perm: `guard:${ASSIGNEE}`, at: [...at, ...scoped] },
+  ];
+}
+
+export const ONBOARDING_PREP_WORK: RequiredTable = {
+  [`GET ${BASE}/entries/:businessId/preparations`]: entryReads(readEntryAt).map((ob) => ({
+    ...ob,
+    at: [
+      ...ob.at,
+      evidence('call', ROUTES, 'readEntry', 'await listEntryPreparations(tx, deps, ctx, stage.id)'),
+      evidence('impl', VIEW, 'listEntryPreparations', 'getModuleViewableFieldsInTransaction'),
+    ],
+  })),
+  [`POST ${BASE}/entries/:businessId/preparations/start`]: entryWrite(
+    '/entries/:businessId/preparations/start',
+    'PreparationStart',
+  ),
+  [`POST ${BASE}/entries/:businessId/preparations/remind`]: entryWrite(
+    '/entries/:businessId/preparations/remind',
+    'PreparationRemind',
+  ),
+  [`GET ${BASE}/my/preparations`]: mineRead('/my/preparations', 'readMine(c, deps)'),
+  [`GET ${BASE}/my/preparations/:id`]: mineRead('/my/preparations/:id', 'readMine(c, deps)'),
+  [`POST ${BASE}/my/preparations/:id/complete`]: mineWrite(
+    '/my/preparations/:id/complete',
+    'complete',
+    'PreparationComplete',
+  ),
+  [`POST ${BASE}/my/preparations/complete-batch`]: mineWrite(
+    '/my/preparations/complete-batch',
+    'batch',
+    'PreparationCompleteBatch',
+  ),
+};

@@ -47,6 +47,9 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'POST /api/tenant/onboarding/integration/task-pool',
     'PATCH /api/tenant/onboarding/integration/task-pool/:id',
     'DELETE /api/tenant/onboarding/integration/task-pool/:id',
+    'GET /api/tenant/onboarding/entries/:businessId/preparations',
+    'POST /api/tenant/onboarding/entries/:businessId/preparations/start',
+    'POST /api/tenant/onboarding/entries/:businessId/preparations/remind',
   ],
   sameStatusInvalidId: [
     'POST /api/tenant/onboarding/entries/:businessId/collection/start',
@@ -54,5 +57,8 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'POST /api/tenant/onboarding/entries/:businessId/collection/comments',
     'PATCH /api/tenant/onboarding/integration/task-pool/:id',
     'PATCH /api/tenant/onboarding/integration/schemes/:id',
+    'POST /api/tenant/onboarding/entries/:businessId/preparations/start',
+    'POST /api/tenant/onboarding/entries/:businessId/preparations/remind',
+    'POST /api/tenant/onboarding/my/preparations/:id/complete',
   ],
 };
