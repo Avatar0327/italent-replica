@@ -5,6 +5,9 @@ const ACCESS = 'apps/api/src/modules/onboarding/preparation-work-access.ts';
 const VIEW = 'apps/api/src/modules/onboarding/preparation-work-view.ts';
 const READ = 'apps/api/src/modules/onboarding/preparation-launch-read.ts';
 const WORK = 'apps/api/src/modules/onboarding/preparation-work.ts';
+const WRITEBACK = 'apps/api/src/modules/employment/entry-writeback.ts';
+const EDIT = 'apps/api/src/modules/employment/record-edit.ts';
+const FORWARD = 'apps/api/src/modules/employment/forward-update.ts';
 const RECORD = 'TenantBase.EmploymentRecord';
 const PREP = 'TenantBase.OnboardingPreparation';
 const TARGET = 'onboarding.requirePreparationTarget';
@@ -115,8 +118,8 @@ const readEntryAt = [
 function mineRead(path: string, call: string): Obligation[] {
   const at = [
     evidence('call', ROUTES, `route:GET ${path}`, call),
-    evidence('call', ROUTES, 'readMine', "await requirePreparationHandler(tx, deps, ctx, 'read')"),
-    evidence('impl', ACCESS, 'requirePreparationHandler', "action: 'object.view', resource: PREPARATION"),
+    evidence('call', ROUTES, 'readMine', 'await requirePreparationView(tx, deps, ctx)'),
+    evidence('impl', ACCESS, 'requirePreparationView', "action: 'object.view', resource: PREPARATION"),
   ];
   const assignee = evidence(
     'call',
@@ -186,7 +189,30 @@ function mineWrite(path: string, action: 'complete' | 'batch', code: string): Ob
       ],
     },
     { perm: `guard:${ASSIGNEE}`, at: [...at, ...scoped] },
+    linkage(at, completeCall),
   ];
+}
+
+/**
+ * 工号回写走任职编辑（forwardUpdate:false 不联动后续记录），但编辑链静态上仍含联动范围复核（DEC-178）；
+ * 登记为已审定的守卫，运行时不触发，改成向后联动时仍按联动范围拒绝。
+ */
+function linkage(at: readonly Evidence[], completeCall: Evidence): Obligation {
+  const via = (file: string, name: string, anchor: string) => evidence('impl', file, name, anchor);
+  return {
+    perm: 'guard:employment.linkage',
+    facts: ['guard:employment.linkage'],
+    note: '工号回写调用任职编辑并关闭向后联动；联动范围复核（DEC-178）仅在联动开启时执行',
+    at: [
+      ...at,
+      completeCall,
+      via(WORK, 'completePreparation', 'const result = await writeBack(tx, bizCtx, locked, at.businessId, values)'),
+      via(WORK, 'writeBack', 'await assignEmployeeCode(tx, ctx, businessId,'),
+      via(WRITEBACK, 'assignEmployeeCode', 'await editEmploymentRecord(tx, ctx, recordId,'),
+      via(EDIT, 'editEmploymentRecord', 'await forwardUpdateEmployment(tx, ctx, {'),
+      via(FORWARD, 'forwardUpdateEmployment', 'if (changes.length) await linked(target.values.fields.departmentId);'),
+    ],
+  };
 }
 
 export const ONBOARDING_PREP_WORK: RequiredTable = {

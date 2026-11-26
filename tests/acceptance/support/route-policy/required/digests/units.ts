@@ -460,6 +460,9 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/entry-views.ts': {
     listEntryView: '816046a8cf78',
   },
+  'apps/api/src/modules/employment/entry-writeback.ts': {
+    assignEmployeeCode: '51cbe3a26904',
+  },
   'apps/api/src/modules/employment/exit-account-routes.ts': {
     readScopedAccountTask: 'b2d95a016a31',
     retry: '4c7b7c0f52b6',
@@ -560,6 +563,9 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/forward-preview.ts': {
     previewEmploymentForwardUpdate: '4e3f3230bc73',
   },
+  'apps/api/src/modules/employment/forward-update.ts': {
+    forwardUpdateEmployment: '7e5d7e767b75',
+  },
   'apps/api/src/modules/employment/handled-read.ts': {
     selectHandledRead: '8a4056c7f6b1',
   },
@@ -643,6 +649,9 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/read-decision.ts': {
     decideEmploymentRead: 'bf63d478fe69',
+  },
+  'apps/api/src/modules/employment/record-edit.ts': {
+    editEmploymentRecord: '7204bfb12616',
   },
   'apps/api/src/modules/employment/record-list.ts': {
     requireViewableFilters: '2d77f9277bca',
@@ -1317,15 +1326,16 @@ export const DIGESTS: Digests = {
     PREPARATION_BUTTONS: 'd23bc1fce711',
     requireEntryView: '9dd135b4438e',
     requirePreparationEntryWrite: '429dc117b77a',
-    requirePreparationHandler: '10e286dff64c',
+    requirePreparationHandler: 'ae660209fba5',
     requirePreparationTarget: 'deffeea060b9',
+    requirePreparationView: '169276a5ddb0',
   },
   'apps/api/src/modules/onboarding/preparation-work-routes.ts': {
     completeBatch: 'fa46f5647f3b',
     completeOne: 'f41580ffdf94',
     entryCommand: '3005c0c83b98',
     readEntry: '21e44757eb1a',
-    readMine: '19de2f14d79b',
+    readMine: '970a6104923c',
     'route:GET /entries/:businessId/preparations': '87ed556ee16b',
     'route:GET /my/preparations': '4cbbfc684bcc',
     'route:GET /my/preparations/:id': '008e5d67e664',
@@ -1340,6 +1350,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/onboarding/preparation-work.ts': {
     completePreparation: 'a5beceec6217',
     locate: '69c238bef06c',
+    writeBack: '0bddb63fc981',
   },
   'apps/api/src/modules/org-adjustment/access.ts': {
     OBJECT: 'b007f3f6067a',
@@ -2676,6 +2687,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/entry-routes.ts#route:POST /pending-entries/:id/complete': '7a8b25e5e52e',
   'apps/api/src/modules/employment/entry-routes.ts#route:POST /pending-entries/:id/postpone': '589484677a4f',
   'apps/api/src/modules/employment/entry-views.ts#listEntryView': '8174a50b1d3e',
+  'apps/api/src/modules/employment/entry-writeback.ts#assignEmployeeCode': '0f4717dcbf0d',
   'apps/api/src/modules/employment/exit-account-routes.ts#readScopedAccountTask': 'c31756f60f54',
   'apps/api/src/modules/employment/exit-account-routes.ts#retry': '43b14ff83cf9',
   'apps/api/src/modules/employment/exit-account-routes.ts#route:GET /exit-account/settings': '899867760ed4',
@@ -2746,6 +2758,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-routes.ts#runExitCancel': '77a97e1fd31f',
   'apps/api/src/modules/employment/forward-import.ts#schema': '12907b33413c',
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': '3bddf9cc4a51',
+  'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': '0d7c5ab3906c',
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
   'apps/api/src/modules/employment/intern-actions.ts#requireRevokeAccess': '28203aac1ec9',
   'apps/api/src/modules/employment/intern-actions.ts#rowActions': '75815f414437',
@@ -2805,6 +2818,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/regularization-draft': 'a6f0fe33f871',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /probation-results/:id': '598aaee12ea9',
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': '80e6771af0b0',
+  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': '24f43c7995ba',
   'apps/api/src/modules/employment/record-list.ts#requireViewableFilters': 'f5174f751364',
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': '9a944cef7503',
   'apps/api/src/modules/employment/regularization-reschedule.ts#rescheduleRegularization': 'cdda3cbdeba6',
@@ -3289,11 +3303,12 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationEntryWrite': '2fca10ab3d39',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationHandler': '5e9eaf9883cf',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationTarget': '1b43de0b1b65',
+  'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView': '6fcf0b6a6cbd',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#completeBatch': '3d458549405a',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#completeOne': '8c4417b7f2f6',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#entryCommand': '7a6f4c10a8d4',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#readEntry': 'd85ac82c36c0',
-  'apps/api/src/modules/onboarding/preparation-work-routes.ts#readMine': 'fcd62023fc59',
+  'apps/api/src/modules/onboarding/preparation-work-routes.ts#readMine': 'bb6449bf1145',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#route:GET /entries/:businessId/preparations':
     'f86acc158928',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#route:GET /my/preparations': '5bbe9c54381e',
@@ -3308,6 +3323,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/preparation-work-view.ts#listEntryPreparations': '136f1e1c7979',
   'apps/api/src/modules/onboarding/preparation-work.ts#completePreparation': '3a8d9a1c93b7',
   'apps/api/src/modules/onboarding/preparation-work.ts#locate': '9c46bf97eb29',
+  'apps/api/src/modules/onboarding/preparation-work.ts#writeBack': 'a98ca1984bdd',
   'apps/api/src/modules/org-adjustment/access.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/access.ts#authorizeHead': '838eace8ec6b',
   'apps/api/src/modules/org-adjustment/access.ts#authorizeHeadAction': '803a4a5374ea',

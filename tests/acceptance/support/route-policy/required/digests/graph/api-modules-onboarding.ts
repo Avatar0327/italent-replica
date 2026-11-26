@@ -1287,6 +1287,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView': [
+    'apps/api/src/authorization.ts#requirePermission',
+    '#PREPARATION',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+  ],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#batchInput': ['#uuid', '#values'],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#completeBatch': [
     'apps/api/src/modules/job/context.ts#parseBody',
@@ -1330,7 +1335,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#pageQuery',
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/onboarding/preparation-launch-read.ts#listMyPreparations',
-    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationHandler',
+    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView',
     '#context',
   ],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#route:GET /entries/:businessId/preparations': [

@@ -50,6 +50,8 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'GET /api/tenant/onboarding/entries/:businessId/preparations',
     'POST /api/tenant/onboarding/entries/:businessId/preparations/start',
     'POST /api/tenant/onboarding/entries/:businessId/preparations/remind',
+    'POST /api/tenant/onboarding/my/preparations/:id/complete',
+    'POST /api/tenant/onboarding/my/preparations/complete-batch',
   ],
   sameStatusInvalidId: [
     'POST /api/tenant/onboarding/entries/:businessId/collection/start',
