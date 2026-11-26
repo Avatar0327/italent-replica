@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { employmentCycles, eq } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { auditApi } from './AC-AUD-support.js';
 import {
@@ -43,7 +44,7 @@ describe('AC-ON-BE16-02 第 2 轮 P1-1 当前任职定位器按租户今日生�
       const counts = await w.json<{ counts: Record<string, number> }>(await w.get('/views', api));
       const list = await w.json<{ items: { id: string }[]; total: number }>(await w.get('/views/initiated', api));
       const detail = (await w.get(`/plans/${plan.id}`, api)).status;
-      return { count: counts.counts.initiated, listed: ids(list).includes(plan.id), total: list.total, detail };
+      return { count: counts.counts.initiated, listed: ids(list).includes(cycleId), total: list.total, detail };
     };
 
     // 今日（11-21）员工仍在部门甲：仅部门乙范围看不到，部门甲范围看得到。
@@ -74,10 +75,10 @@ describe('AC-ON-BE16-02 第 2 轮 P2-1 未发起按当前有效周期与入职 /
     expect(await listed('2026-11-21')).not.toContain(cycleId);
     const before = await counted('2026-11-21');
     expect(await listed('2026-12-01')).toContain(cycleId);
-    expect(await counted('2026-12-01')).toBe(before + 1);
+    expect(await counted('2026-12-01')).toBe(before! + 1);
   });
 
-  it('实习生入职后不进未发起，实习转正生效当日起进入', async () => {
+  it('实习生入职是入职事实；实习转正开新周期，转正生效当日起新周期进入、旧实习周期退出', async () => {
     const { employeeId, cycleId } = await w.hire(`ZZ_BE16_实习_${uniqueSuffix()}`, w.orgA, '2026-11-18', {
       fields: { departmentId: w.orgA, employType: 'intern' },
     });
@@ -87,8 +88,18 @@ describe('AC-ON-BE16-02 第 2 轮 P2-1 未发起按当前有效周期与入职 /
       effectiveDate: '2026-12-05',
       fields: {},
     });
-    expect(await listed('2026-11-21')).not.toContain(cycleId);
-    expect(await listed('2026-12-05')).toContain(cycleId);
+    const regularized = await w.run(async (tx) =>
+      (await tx.select().from(employmentCycles).where(eq(employmentCycles.employeeId, employeeId))).find(
+        ({ entryType }) => entryType === 'intern_regularization',
+      ),
+    );
+    expect(regularized).toBeDefined();
+    // 转正生效前：只有实习入职周期是当前有效的入职事实，转正周期尚未生效。
+    expect(await listed('2026-11-21')).toContain(cycleId);
+    expect(await listed('2026-11-21')).not.toContain(regularized!.id);
+    // 转正生效当日：新周期成为候选转正事实，旧实习周期已结束、不再当前有效。
+    expect(await listed('2026-12-05')).toContain(regularized!.id);
+    expect(await listed('2026-12-05')).not.toContain(cycleId);
   });
 
   it('已有任一次发起（含已终止）的周期不再出现在未发起', async () => {

@@ -52,6 +52,7 @@ import {
   PROBATION_ASSESSMENT_OBJECT,
   DUTY_TRANSFER_OBJECT,
   INSURANCE_ADJUST_FIELDS,
+  tenantLocalDate,
 } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../routes.js';
@@ -62,7 +63,7 @@ import { partTimeRecordCreator, partTimeRequestCreator } from '../modules/employ
 import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/retirement-intention-store.js';
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
-import { CURRENT_RECORD, PLAN_OBJECT, planVisibleSql } from '../modules/onboarding/integration-views-access.js';
+import { PLAN_OBJECT, planVisibleForPlanSql } from '../modules/onboarding/integration-views-access.js';
 import {
   getModuleViewableFields,
   type ModuleScope,
@@ -528,11 +529,10 @@ const RULES: readonly Rule[] = [
         resolveModuleScope(deps, ctx, undefined, EMPLOYMENT),
         resolveModuleScope(deps, ctx, undefined, PLAN_OBJECT),
       ]);
-      return planVisibleSql({ employment, integration });
+      return planVisibleForPlanSql({ employment, integration }, tenantLocalDate(deps.clock(), ctx.timezone));
     },
     visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
       SELECT 1 FROM onboarding_integration_plans p
-      JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${CURRENT_RECORD}
       WHERE p.tenant_id = ${viewer.tenantId} AND p.id = ${uuidOf(row.objectId)} AND ${extra})`,
   },
   {

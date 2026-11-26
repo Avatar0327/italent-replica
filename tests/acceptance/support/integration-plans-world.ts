@@ -16,6 +16,28 @@ export const entry = '2026-11-18';
 export const base = '/api/tenant/onboarding/integration';
 export const EMPLOYMENT = 'TenantBase.EmploymentRecord';
 export const PLAN = 'TenantBase.OnboardingIntegration';
+/** 融入对象全部字段编码（标准 HR 身份同口径）：受限授权器未指定字段时按全量查看。 */
+export const PLAN_FIELDS = [
+  'assignees',
+  'completedAt',
+  'createdAt',
+  'createdBy',
+  'cycleId',
+  'description',
+  'dueOn',
+  'formValues',
+  'id',
+  'name',
+  'previousVersionId',
+  'revision',
+  'schemeId',
+  'startOn',
+  'status',
+  'tenantId',
+  'updatedAt',
+  'versionId',
+  'versionNo',
+];
 export const day = (ordinal: number) => ({ unit: 'day', ordinal }) as const;
 
 export type World = Awaited<ReturnType<typeof world>>;
@@ -96,7 +118,11 @@ export async function world(database: () => { db: Db }, label: string) {
   });
   const facts = (orgId: string): IntegrationMatchFacts => ({ orgId });
   const run = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, tenantId, fn);
-  const start = (staffId: string, orgId: string, extra: { origin?: 'manual' | 'auto'; startKey?: string } = {}) =>
+  const start = (
+    staffId: string,
+    orgId: string,
+    extra: { origin?: 'manual' | 'auto'; startKey?: string; sourceBusinessId?: string } = {},
+  ) =>
     run(async (tx) =>
       (await ports()).startIntegrationPlan(tx, ctx(), { staffId, facts: facts(orgId), origin: 'manual', ...extra }),
     );
@@ -146,7 +172,7 @@ export function restrictedAuthorizer(config: {
   registerScopeProvider(authorizer, {
     authorize: async () => true,
     fields: async (_tenantId, _userId, objectCode) =>
-      new Set(objectCode === PLAN && config.fields ? config.fields : ['*']),
+      new Set(objectCode === PLAN ? (config.fields ?? PLAN_FIELDS) : ['*']),
     scope: async ({ objectCode }) => scopeOf(objectCode === EMPLOYMENT ? config.employment : config.plan),
   });
   return authorizer;

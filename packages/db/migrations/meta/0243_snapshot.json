@@ -74486,6 +74486,38 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "onboarding_plan_scheme_fk": {
+          "name": "onboarding_plan_scheme_fk",
+          "tableFrom": "onboarding_integration_plans",
+          "tableTo": "onboarding_integration_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_plan_source_business_fk": {
+          "name": "onboarding_plan_source_business_fk",
+          "tableFrom": "onboarding_integration_plans",
+          "tableTo": "employment_business_objects",
+          "columnsFrom": [
+            "tenant_id",
+            "employee_id",
+            "source_business_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "employee_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "onboarding_plan_creator_fk": {
           "name": "onboarding_plan_creator_fk",
           "tableFrom": "onboarding_integration_plans",
@@ -74951,6 +74983,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "archived": {
+          "name": "archived",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "revision": {
           "name": "revision",
           "type": "integer",
@@ -74985,7 +75024,36 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "onboarding_scheme_priority_scope": {
+          "name": "onboarding_scheme_priority_scope",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "priority",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "scope_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "NOT \"onboarding_integration_schemes\".\"archived\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "onboarding_integration_schemes_tenant_id_tenants_id_fk": {
           "name": "onboarding_integration_schemes_tenant_id_tenants_id_fk",
@@ -75054,15 +75122,6 @@
           "columns": [
             "tenant_id",
             "id"
-          ]
-        },
-        "onboarding_scheme_priority_scope": {
-          "name": "onboarding_scheme_priority_scope",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "priority",
-            "scope_key"
           ]
         }
       },

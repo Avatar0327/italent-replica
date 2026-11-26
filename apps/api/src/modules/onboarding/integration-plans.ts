@@ -5,6 +5,7 @@
 import {
   and,
   desc,
+  employmentBusinessObjects,
   eq,
   inArray,
   onboardingIntegrationPlans as plans,
@@ -71,7 +72,7 @@ async function audit(tx: Tx, ctx: BusinessContext, action: string, plan: PlanRow
 
 /** 同一周期的发起、撤销、重发、收口共用一把锁，单周期只会有一条进行中计划。 */
 const lockStaff = (tx: Tx, tenantId: string, staffId: string) =>
-  advisoryLock(tx, asUuid(tenantId), ':integration-plan:', staffId);
+  advisoryLock(tx, asUuid(tenantId), ':integration-plan:', asUuid(staffId));
 
 async function readCycle(tx: Tx, tenantId: string, staffId: string) {
   const [cycle] = rowsOf<{ employeeId: string; entryOn: string }>(
@@ -146,10 +147,27 @@ async function insertPlan(tx: Tx, values: typeof plans.$inferInsert) {
 const withStatus = (rows: Omit<TaskInsert, 'tenantId' | 'planId' | 'status'>[], today: string) =>
   rows.map((row) => ({ ...row, status: integrationTaskStartStatus(row.startOn, today) }));
 
+/** 来源业务必须属于该周期员工；库级复合外键兜底，这里先给出可读的 409（不依赖 23503 回滚整个事务）。 */
+async function requireOwnBusiness(tx: Tx, tenantId: string, employeeId: string, businessId?: string) {
+  if (!businessId) return;
+  const [row] = await tx
+    .select({ id: employmentBusinessObjects.id })
+    .from(employmentBusinessObjects)
+    .where(
+      and(
+        eq(employmentBusinessObjects.tenantId, tenantId),
+        eq(employmentBusinessObjects.employeeId, employeeId),
+        eq(employmentBusinessObjects.id, businessId),
+      ),
+    );
+  if (!row) throw conflict('INTEGRATION_SOURCE_BUSINESS_MISMATCH', '来源业务不属于该任职周期的员工');
+}
+
 export async function startIntegrationPlan(tx: Tx, ctx: BusinessContext, input: StartIntegrationPlanInput) {
   const { tenantId } = ctx;
   await lockStaff(tx, tenantId, input.staffId);
   const cycle = await readCycle(tx, tenantId, input.staffId);
+  await requireOwnBusiness(tx, tenantId, cycle.employeeId, input.sourceBusinessId);
   const history = await tx
     .select()
     .from(plans)

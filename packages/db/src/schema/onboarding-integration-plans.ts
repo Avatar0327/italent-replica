@@ -14,7 +14,8 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { employmentCycles } from './employment.js';
+import { employmentBusinessObjects, employmentCycles } from './employment.js';
+import { onboardingIntegrationSchemes } from './onboarding-integration-schemes.js';
 import { onboardingIntegrationTaskPool } from './onboarding-integration-pool.js';
 import { tenantMemberships, tenants } from './tenancy.js';
 
@@ -43,7 +44,7 @@ export const onboardingIntegrationPlans = pgTable(
     employeeId: uuid('employee_id').notNull(),
     staffId: uuid('staff_id').notNull(),
     sourceBusinessId: uuid('source_business_id'),
-    // 不建 FK：方案可被删除或归档，历史计划只依赖本表快照（DEC-983）。
+    // 库级 FK 指向方案；被引用的方案只归档不物理删除（DEC-983），历史计划按本表快照读取。
     schemeId: uuid('scheme_id').notNull(),
     schemeRevision: integer('scheme_revision').notNull(),
     entryOn: date('entry_on', { mode: 'string' }).notNull(),
@@ -66,6 +67,21 @@ export const onboardingIntegrationPlans = pgTable(
       name: 'onboarding_plan_cycle_fk',
       columns: [t.tenantId, t.employeeId, t.staffId],
       foreignColumns: [employmentCycles.tenantId, employmentCycles.employeeId, employmentCycles.id],
+    }),
+    foreignKey({
+      name: 'onboarding_plan_scheme_fk',
+      columns: [t.tenantId, t.schemeId],
+      foreignColumns: [onboardingIntegrationSchemes.tenantId, onboardingIntegrationSchemes.id],
+    }),
+    // 来源业务必须属于同一员工；不回填历史（DEC-402）。
+    foreignKey({
+      name: 'onboarding_plan_source_business_fk',
+      columns: [t.tenantId, t.employeeId, t.sourceBusinessId],
+      foreignColumns: [
+        employmentBusinessObjects.tenantId,
+        employmentBusinessObjects.employeeId,
+        employmentBusinessObjects.id,
+      ],
     }),
     foreignKey({
       name: 'onboarding_plan_creator_fk',

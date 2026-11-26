@@ -34,15 +34,30 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
   return { employment, integration };
 }
 
-/** 周期当前（最新）任职记录的部门与状态；视图的范围判断与未发起判断共用。 */
-export const CURRENT_RECORD = sql`LEFT JOIN LATERAL (
-  SELECT r.department_id, r.employee_status FROM employment_records r
-  WHERE r.tenant_id = c.tenant_id AND r.staff_id = c.id ORDER BY r.start_date DESC, r.id DESC LIMIT 1
+/**
+ * 周期在租户“今日”的当前任职记录（P1-1）：以 `employment_timeline.valid_during` 命中今日的那条为准，不取
+ * `start_date` 最大的行——未来生效的调动、转正已写入版本链，但生效前员工仍属原部门与原状态。尚未入职的周期
+ * 今日没有有效记录，退而取最早的未来记录（待入职员工仍可按其入职部门授权可见）；`effective` 区分两者。
+ * 视图、详情、审计共用本定位器（别名 c / cur），范围判断与未发起判断因此同口径。
+ */
+export const currentRecordSql = (today: string) => sql`LEFT JOIN LATERAL (
+  SELECT r.department_id, r.employee_status, r.entry_status, t.valid_during @> ${today}::date AS effective
+  FROM employment_timeline t
+  JOIN employment_records r ON r.tenant_id = t.tenant_id AND r.id = t.record_id
+  WHERE t.tenant_id = c.tenant_id AND t.staff_id = c.id AND NOT isempty(t.valid_during)
+    AND (t.valid_during @> ${today}::date OR t.start_date > ${today}::date)
+  ORDER BY (t.valid_during @> ${today}::date) DESC, t.start_date, t.sort_order DESC LIMIT 1
 ) AS cur ON true`;
 
-/** 两个对象的数据范围同时满足（fail-closed）；谓词在分页与计数之前使用，须配合 CURRENT_RECORD（别名 c / cur）。 */
+/** 两个对象的数据范围同时满足（fail-closed）；谓词在分页与计数之前使用，须配合 currentRecordSql（别名 c / cur）。 */
 export function planVisibleSql(scopes: PlanScopes): SQL {
   const columns = { employee: sql`c.employee_id`, department: sql`cur.department_id` };
   return sql`(${employmentVisibilitySql(scopes.employment, columns)}
     AND ${employmentVisibilitySql(scopes.integration, columns)})`;
+}
+
+/** 对计划别名 p 的自足谓词（详情与审计用）：自带周期与当前记录连接，口径同 planVisibleSql。 */
+export function planVisibleForPlanSql(scopes: PlanScopes, today: string): SQL {
+  return sql`EXISTS (SELECT 1 FROM employment_cycles c ${currentRecordSql(today)}
+    WHERE c.tenant_id = p.tenant_id AND c.id = p.staff_id AND ${planVisibleSql(scopes)})`;
 }

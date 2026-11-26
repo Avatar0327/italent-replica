@@ -4,8 +4,10 @@
  */
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
+import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
 import { rowsOf } from '../employment/record-store.js';
-import { CURRENT_RECORD, planVisibleSql, type PlanScopes } from './integration-views-access.js';
+import { currentRecordSql, planVisibleSql, type PlanScopes } from './integration-views-access.js';
+import { canOrderBy, viewAvailable, type Viewable } from './integration-views-fields.js';
 
 export const VIEW_NAMES = ['initiated', 'due-soon', 'overdue', 'tasks', 'not-started'] as const;
 export type ViewName = (typeof VIEW_NAMES)[number];
@@ -27,19 +29,31 @@ interface Source {
   readonly order: SQL;
 }
 
-const PLAN_FROM = sql`FROM onboarding_integration_plans p
-  JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${CURRENT_RECORD}`;
-const TASK_FROM = sql`FROM onboarding_integration_tasks t
+const planFrom = (today: string) => sql`FROM onboarding_integration_plans p
+  JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${currentRecordSql(today)}`;
+const taskFrom = (today: string) => sql`FROM onboarding_integration_tasks t
   JOIN onboarding_integration_plans p ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
-  JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${CURRENT_RECORD}`;
+  JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${currentRecordSql(today)}`;
 const TASK_SELECT = sql`t.id, t.revision, p.id AS "planId", p.staff_id AS "cycleId", p.scheme_id AS "schemeId",
   t.name, t.description, t.status, t.start_on::text AS "startOn", t.due_on::text AS "dueOn",
   t.completed_at AS "completedAt"`;
-const TASK_ORDER = sql`t.due_on, t.stage_sequence, t.sequence, t.id`;
-// 未完成且仍在执行期：进行中计划里的 open 任务（scheduled 尚未开启，terminated / completed 已收口）。
+// 截止日字段无查看权时不得按它排序（顺序会泄露相对先后），改按阶段与任务序。
+const taskOrder = (viewable: Viewable) =>
+  canOrderBy(viewable, 'dueOn')
+    ? sql`t.due_on, t.stage_sequence, t.sequence, t.id`
+    : sql`t.stage_sequence, t.sequence, t.id`;
+// 即将到期：进行中计划里已开启（open）的任务；尚未开启（scheduled）的不算“可执行”。
 const RUNNING = sql`p.status = 'active' AND t.status = 'open'`;
-// 候选入职 / 实习转正事实：当前任职状态为待入职、试用、正式、待调入、非正式；调出、退休、离职不在其内（§7.3）。
-const CANDIDATE_STATUSES = sql`cur.employee_status IN (1, 2, 3, 5, 12)`;
+// 过期未完成（§7.3）：进行中计划里未完成的任务，含错过开启调度而仍为 scheduled 的；已完成、已终止不算。
+const UNFINISHED = sql`p.status = 'active' AND t.status IN ('scheduled', 'open')`;
+// 未发起的候选事实（§7.3）：周期当前有效（今日有有效任职记录、入职日已到）、周期本身由入职 / 重聘 / 退休返聘 /
+// 实习转正开出，且人员状态为待入职、试用、正式、非正式、入职未取消。调出、待调入、退休、离职不是入职或转正事实。
+const CANDIDATE_STATUSES = sql`cur.employee_status IN (1, 2, 3, 12)`;
+const entryKinds = () =>
+  sql.join(
+    ENTRY_LIKE_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
 
 function taskFilters(query: ViewQuery): SQL[] {
   return [
@@ -50,7 +64,7 @@ function taskFilters(query: ViewQuery): SQL[] {
   ];
 }
 
-function source(tenantId: string, view: ViewName, query: ViewQuery): Source {
+function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Viewable): Source {
   const tenant = sql`c.tenant_id = ${tenantId}`;
   const today = sql`${query.today}::date`;
   switch (view) {
@@ -60,7 +74,7 @@ function source(tenantId: string, view: ViewName, query: ViewQuery): Source {
         select: sql`p.id, p.revision, p.staff_id AS "cycleId", p.scheme_id AS "schemeId", p.snapshot->'name' AS name,
           p.status, p.entry_on::text AS "startOn",
           CASE WHEN p.status = 'completed' THEN p.ended_at END AS "completedAt"`,
-        from: PLAN_FROM,
+        from: planFrom(query.today),
         where: sql`${tenant} AND p.attempt = (SELECT max(m.attempt) FROM onboarding_integration_plans m
           WHERE m.tenant_id = p.tenant_id AND m.staff_id = p.staff_id)`,
         order: sql`p.started_at DESC, p.id`,
@@ -69,32 +83,34 @@ function source(tenantId: string, view: ViewName, query: ViewQuery): Source {
       // 窗口为截止前 N 天至当日（N = 冻结的有效提醒天数）；提醒关闭（0）只显示当日到期。
       return {
         select: TASK_SELECT,
-        from: TASK_FROM,
+        from: taskFrom(query.today),
         where: sql`${tenant} AND ${RUNNING} AND t.due_on >= ${today}
           AND t.due_on <= ${today} + COALESCE(t.reminder_days, 0)`,
-        order: TASK_ORDER,
+        order: taskOrder(viewable),
       };
     case 'overdue':
       return {
         select: TASK_SELECT,
-        from: TASK_FROM,
-        where: sql`${tenant} AND ${RUNNING} AND t.due_on < ${today}`,
-        order: TASK_ORDER,
+        from: taskFrom(query.today),
+        where: sql`${tenant} AND ${UNFINISHED} AND t.due_on < ${today}`,
+        order: taskOrder(viewable),
       };
     case 'tasks':
       return {
         select: TASK_SELECT,
-        from: TASK_FROM,
+        from: taskFrom(query.today),
         where: sql`${tenant} AND ${sql.join(taskFilters(query), sql` AND `)}`,
-        order: TASK_ORDER,
+        order: taskOrder(viewable),
       };
     case 'not-started':
       return {
-        select: sql`c.id, c.id AS "cycleId", c.entry_date::text AS "startOn"`,
-        from: sql`FROM employment_cycles c ${CURRENT_RECORD}`,
-        where: sql`${tenant} AND ${CANDIDATE_STATUSES} AND NOT EXISTS (
-          SELECT 1 FROM onboarding_integration_plans m WHERE m.tenant_id = c.tenant_id AND m.staff_id = c.id)`,
-        order: sql`c.entry_date, c.id`,
+        select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn"`,
+        from: sql`FROM employment_cycles c ${currentRecordSql(query.today)}`,
+        where: sql`${tenant} AND c.entry_date <= ${today} AND cur.effective AND ${CANDIDATE_STATUSES}
+          AND cur.entry_status IS DISTINCT FROM 1 AND c.entry_type IN (${entryKinds()})
+          AND NOT EXISTS (
+            SELECT 1 FROM onboarding_integration_plans m WHERE m.tenant_id = c.tenant_id AND m.staff_id = c.id)`,
+        order: canOrderBy(viewable, 'startOn') ? sql`c.entry_date, c.id` : sql`c.id`,
       };
   }
 }
@@ -106,18 +122,26 @@ export async function listIntegrationView(
   view: ViewName,
   query: ViewQuery,
   page: { limit: number; offset: number },
+  viewable: Viewable,
 ) {
-  const { select, from, where, order } = source(tenantId, view, query);
+  const { select, from, where, order } = source(tenantId, view, query, viewable);
   const visible = planVisibleSql(scopes);
   const items = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`SELECT ${select} ${from} WHERE ${where} AND ${visible}
       ORDER BY ${order} LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
-  return { items, total: await countView(tx, tenantId, scopes, view, query) };
+  return { items, total: await countView(tx, tenantId, scopes, view, query, viewable) };
 }
 
-async function countView(tx: Tx, tenantId: string, scopes: PlanScopes, view: ViewName, query: ViewQuery) {
-  const { from, where } = source(tenantId, view, query);
+async function countView(
+  tx: Tx,
+  tenantId: string,
+  scopes: PlanScopes,
+  view: ViewName,
+  query: ViewQuery,
+  viewable: Viewable,
+) {
+  const { from, where } = source(tenantId, view, query, viewable);
   const visible = planVisibleSql(scopes);
   const [row] = rowsOf<{ count: number }>(
     await tx.execute(sql`SELECT count(*)::int AS count ${from} WHERE ${where} AND ${visible}`),
@@ -125,9 +149,18 @@ async function countView(tx: Tx, tenantId: string, scopes: PlanScopes, view: Vie
   return row!.count;
 }
 
-/** 五个视图的条数（页签角标）；与列表使用同一来源与范围谓词，口径一致。 */
-export async function countIntegrationViews(tx: Tx, tenantId: string, scopes: PlanScopes, query: ViewQuery) {
-  const counts: Record<string, number> = {};
-  for (const view of VIEW_NAMES) counts[view] = await countView(tx, tenantId, scopes, view, { today: query.today });
-  return counts as Record<ViewName, number>;
+/** 页签条数：与列表同一来源与范围谓词；依赖未授权字段才能圈定成员的视图不出现（不回条数，也不回 0）。 */
+export async function countIntegrationViews(
+  tx: Tx,
+  tenantId: string,
+  scopes: PlanScopes,
+  query: ViewQuery,
+  viewable: Viewable,
+) {
+  const counts: Partial<Record<ViewName, number>> = {};
+  for (const view of VIEW_NAMES) {
+    if (!viewAvailable(view, viewable)) continue;
+    counts[view] = await countView(tx, tenantId, scopes, view, { today: query.today }, viewable);
+  }
+  return counts;
 }

@@ -6,6 +6,7 @@ import { assignUserAppScope } from '../../apps/api/src/modules/permission/data-s
 import {
   grantStandardProfile,
   installStandardProfiles,
+  type InstalledProfile,
 } from '../../apps/api/src/modules/permission/standard-profiles.js';
 import { clientAt, now, restricted, world as buildWorld, type World } from './support/integration-plans-world.js';
 import { newUser } from './support/platform-api.js';
@@ -16,7 +17,7 @@ const database = useTestDb();
 const world = (label: string) => buildWorld(database, label);
 
 /** 租户内装标准身份，给新成员授“人事专员”并按部门范围授数据范围；用生产授权器，不走默认放行。 */
-async function standardSpecialist(w: World, profiles: { id: string; code: string; licenseType: string | null }[]) {
+async function standardSpecialist(w: World, profiles: InstalledProfile[]) {
   const hr = await newUser(w.db, `ZZ_BE16_R2_HR_${uniqueSuffix()}`);
   await grantMembership(w.db, { tenantId: w.tenantId, userId: hr.id, expectedRevision: 0 }, cmd());
   await withTenant(w.db, w.tenantId, async (tx) => {
