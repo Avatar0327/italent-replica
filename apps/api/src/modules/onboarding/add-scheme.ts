@@ -15,7 +15,7 @@ import { assertRevision } from '../employment/context.js';
 import type { BusinessContext } from '../job/context.js';
 import type { ModuleScope } from '../permission/module-access.js';
 import { revokeSchemeCodes } from './codes.js';
-import { requireCollectionOrgScope, visibleRoots } from './collection-config-scope.js';
+import { requireCollectionOrgScope, visibleRoots, type ScopeContext } from './collection-config-scope.js';
 
 /** 扫码添加只收这几项（R2-T01 §3.2 A44）：候选人提交的值不能覆盖方案里的可信默认（目标组织）。 */
 export const ADD_SCHEME_FIELDS = [
@@ -58,7 +58,7 @@ export function addSchemeMissing(): never {
 const schemeKey = (tenantId: string, id: string) => and(eq(schemes.tenantId, tenantId), eq(schemes.id, id));
 
 /** 方案可见 = 目标组织的行政子树都在当前设置范围内；列表在 LIMIT 前使用同一判定。 */
-export function addSchemeScope(ctx: BusinessContext, scope: ModuleScope) {
+export function addSchemeScope(ctx: ScopeContext, scope: ModuleScope) {
   return visibleRoots(ctx, scope, sql`SELECT ${schemes.orgId}`);
 }
 

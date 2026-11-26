@@ -9,7 +9,6 @@ import {
   listScope,
   noButton,
   none,
-  noScope,
   NOT_FOUND,
   object,
   projector,
@@ -20,7 +19,6 @@ import { QR_OBJECT, SCHEME_WRITE_ALIAS } from './codes-access.js';
 import { SETTINGS } from './collection-config-scope.js';
 
 const DEC = 'R2-T01 §9.3 / DEC-967';
-const noOrg = noScope('二维码是租户级对象，按当前租户与按钮权判定；添加方案的组织范围在方案上复核');
 const MANAGE = button('BE16.QrManage', 'list');
 const SHARE = button('BE16.QrShare', 'detail');
 
@@ -31,14 +29,23 @@ const view = fixed(
 const previewFields = fixed(['purpose', 'link', 'qrPayload', 'expiresAt'], DEC);
 const receipt = fixed(['id', 'revision', 'status', 'expiresAt'], DEC);
 
-const qrObject = (operation: 'view' | 'create' | 'update', ref: typeof MANAGE, fields: typeof view) =>
-  object({ object: QR_OBJECT, operation, button: ref, scope: noOrg, fields });
+// 添加码复用当前任职设置范围（R2-T01 §9.1～9.3）：方案码随方案的行政组织范围，采集共用码要求范围非空；
+// 范围外与不存在同 404，列表在 LIMIT 之前过滤。
+const CODE_SCOPE = 'onboarding.codeScope';
+const qrObject = (operation: 'view' | 'create' | 'update', ref: typeof MANAGE, fields: typeof view, list = false) =>
+  object({
+    object: QR_OBJECT,
+    operation,
+    button: ref,
+    scope: list ? listScope(CODE_SCOPE) : guardScope(CODE_SCOPE, NOT_FOUND),
+    fields,
+  });
 
 function codeWrite(operation: 'create' | 'update', footprint: string, extra = {}) {
   return all([qrObject(operation, MANAGE, receipt)], receipt, {
     ...extra,
     write: write(
-      { guard: 'onboarding.codeWriteFields' },
+      { guard: 'onboarding.requireCodeWrite' },
       footprint,
       none('回执只含 id、revision、status、expiresAt，不含令牌与链接'),
       { ledger: 'single', preconditions: ['assertRevision'] },
@@ -96,7 +103,7 @@ function schemeChange(byId: boolean, archive = false) {
 }
 
 export const QR_CODE_POLICIES = defineTable('onboarding', {
-  'GET /codes': all([qrObject('view', MANAGE, view)], view),
+  'GET /codes': all([qrObject('view', MANAGE, view, true)], view),
   'GET /codes/:id/preview': all([qrObject('view', SHARE, previewFields)], previewFields, { invalidId: BAD_REQUEST }),
   'POST /codes': codeWrite('create', 'onboarding.issueCode'),
   'POST /codes/:id/reset': codeWrite('update', 'onboarding.resetCode', { invalidId: BAD_REQUEST }),

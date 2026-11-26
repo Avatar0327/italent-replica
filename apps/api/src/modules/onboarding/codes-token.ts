@@ -69,11 +69,18 @@ export interface ParsedToken {
   readonly secretDigest: string;
 }
 
+/** 四段固定长度（16 / 16 / 9 / 32 字节的 base64url），且必须是规范写法：形状不符在查库、算 HMAC 之前就拒绝。 */
+const PART_LENGTHS = [22, 22, 12, 43] as const;
+const canonical = (part: string, length: number) =>
+  part.length === length &&
+  /^[A-Za-z0-9_-]+$/.test(part) &&
+  Buffer.from(part, 'base64url').toString('base64url') === part;
+
 /** 形状、校验位任一不符都返回 null；调用方对外一律按「不可用」应答。 */
 export function parseToken(token: string): ParsedToken | null {
   const parts = token.split('.');
   const key = subkey('locator');
-  if (!key || parts.length !== 4 || parts.some((part) => !/^[\w-]{1,64}$/.test(part))) return null;
+  if (!key || parts.length !== 4 || !parts.every((part, index) => canonical(part, PART_LENGTHS[index]!))) return null;
   const [tenantPart, check, publicId, secret] = parts as [string, string, string, string];
   const expected = Buffer.from(mac(key, tenantPart, publicId));
   const given = Buffer.from(check);

@@ -16,7 +16,14 @@ import { NestedAuditFields, type NestedChildren, visibleNested, visibleNestedCha
  * - 跨人员 / 组织的任务日志按逐行归属判断（第三轮 P1-2）：至少一行可见才返回，汇总与错误报告只按可见行计算。
  * 行级判断全部在 SQL 里、分页之前完成；字段按该对象当前查看字段裁剪，至少一个可见字段变化的日志才返回。
  */
-import { AUTHORIZATION_TABLES, sql, type Tx, withTenant } from '@italent/db';
+import {
+  AUTHORIZATION_TABLES,
+  onboardingAddSchemes,
+  onboardingPublicCodes,
+  sql,
+  type Tx,
+  withTenant,
+} from '@italent/db';
 import {
   APPROVAL_INSTANCE_OBJECT,
   AUDIT_CONFIG_ACTIONS,
@@ -61,6 +68,8 @@ import { employmentCreator } from '../modules/employment/context.js';
 import { partTimeRecordCreator, partTimeRequestCreator } from '../modules/employment/part-time/creator-sql.js';
 import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/retirement-intention-store.js';
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
+import { ADD_SCHEMES_FIELDS, QR_OBJECT } from '../modules/onboarding/codes-access.js';
+import { codeAccess } from '../modules/onboarding/codes-scope.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
 import {
   getModuleViewableFields,
@@ -502,7 +511,49 @@ const survey360Rules: readonly Rule[] = [
   },
 ];
 
+/**
+ * 添加方案与扫码添加码的审计（R2-T01 §9.1～9.3）：与业务接口同一判定——方案按管理员 + addSchemes 字段权 + 目标组织范围，
+ * 码按二维码对象的查看权与字段权 + 方案范围（采集码是租户级共用码，要求范围非空）。范围用 EXISTS 在分页前判定；
+ * 只投影非敏感元数据（用途、方案、版本、状态、有效期），码明文、摘要与密文从不进审计，撤权后立刻不可见。
+ */
+const addSchemeAudit = (deps: Deps, ctx: TenantContext, scope: ModuleScope) =>
+  codeAccess({ tenantId: ctx.tenantId, timezone: ctx.timezone, now: deps.clock() }, scope);
+
+const SCHEME_AUDIT_SETTINGS = MODULE_OBJECTS.employmentSettings.code;
+
 const RULES: readonly Rule[] = [
+  {
+    types: ['onboarding-add-scheme'],
+    objectCode: SCHEME_AUDIT_SETTINGS,
+    async resolve(deps, ctx) {
+      if (!(await deps.authorize({ ...ctx, action: 'admin.other_settings' }))) return null;
+      const fields = [...ADD_SCHEMES_FIELDS];
+      if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: SCHEME_AUDIT_SETTINGS, fields })))
+        return null;
+      return addSchemeAudit(deps, ctx, await resolveModuleScope(deps, ctx, undefined, SCHEME_AUDIT_SETTINGS)).scheme;
+    },
+    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+      SELECT 1 FROM ${onboardingAddSchemes}
+      WHERE ${onboardingAddSchemes.tenantId} = ${viewer.tenantId}
+        AND ${onboardingAddSchemes.id} = ${uuidOf(row.objectId)}
+        AND ${extra}
+    )`,
+  },
+  {
+    types: ['onboarding-public-code'],
+    objectCode: QR_OBJECT,
+    objectPermission: true,
+    async resolve(deps, ctx) {
+      const scope = await resolveModuleScope(deps, ctx, undefined, SCHEME_AUDIT_SETTINGS);
+      return addSchemeAudit(deps, ctx, scope).code;
+    },
+    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+      SELECT 1 FROM ${onboardingPublicCodes}
+      WHERE ${onboardingPublicCodes.tenantId} = ${viewer.tenantId}
+        AND ${onboardingPublicCodes.id} = ${uuidOf(row.objectId)}
+        AND ${extra}
+    )`,
+  },
   {
     types: ['onboarding-integration-scheme'],
     objectCode: SCHEME_SETTINGS,

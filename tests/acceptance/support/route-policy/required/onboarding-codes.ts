@@ -9,6 +9,9 @@ const SCHEME = `${DIR}/add-scheme.ts`;
 const QR = 'TenantBase.OnboardingQrCode';
 const SETTINGS = 'TenantBase.EmploymentSettings';
 const NONE: Need = { scope: 'none' };
+const CODES = `${DIR}/codes.ts`;
+const codeGuard: Need = { scope: 'guard', guard: 'onboarding.codeScope' };
+const codeList: Need = { scope: 'list', predicate: 'onboarding.codeScope' };
 const buttonFacts = ['button:object.button', 'button:buttonResource'];
 
 const ev = (role: Evidence['role'], file: string, name: string, anchor: string): Evidence => ({
@@ -19,6 +22,15 @@ const ev = (role: Evidence['role'], file: string, name: string, anchor: string):
 const call = (route: string, anchor: string) => ev('call', ROUTES, `route:${route}`, anchor);
 const access = (name: string, anchor: string) => ev('impl', ACCESS, name, anchor);
 
+// 添加码复用任职设置范围：范围每次请求在事务内解析，方案码随方案范围、采集码要求范围非空（R2-T01 §9.1～9.3）。
+const codeScopeBase = ev('scope', ROUTES, 'accessOf', 'resolveModuleScopeInTransaction(deps, ctx, tx, SETTINGS)');
+const codeScopeEvidence = (kind: 'list' | 'preview' | 'issue' | 'write'): Evidence[] => {
+  if (kind === 'list') return [codeScopeBase, ev('scope', CODES, 'listCodes', 'query.access.code')];
+  if (kind === 'preview') return [codeScopeBase, ev('scope', CODES, 'codeTarget', 'access.code')];
+  if (kind === 'issue') return [codeScopeBase, ev('scope', CODES, 'schemeFor', 'access.scheme')];
+  return [codeScopeBase, ev('scope', CODES, 'codeTarget', 'access.code')];
+};
+
 function button(entry: Evidence, fn: string, code: string, level: 'list' | 'detail', constName: string): Obligation {
   return {
     perm: `btn:${QR}#${code}@${level}`,
@@ -27,14 +39,28 @@ function button(entry: Evidence, fn: string, code: string, level: 'list' | 'deta
   };
 }
 
-function qrObject(entry: Evidence, fn: string, operation: 'view' | 'create' | 'update', anchor: string): Obligation {
-  const read = operation === 'view';
-  return {
-    perm: `obj:${QR}:${operation}`,
-    facts: read ? ['object:object.* 动作', `objectOp:${QR}:view`] : ['object:requireObjectWrite（对象写操作权）'],
-    need: NONE,
-    at: [entry, access(fn, anchor), ev('const', ACCESS, 'QR_OBJECT', 'MODULE_OBJECTS.onboardingQrCode.code')],
-  };
+function qrObject(
+  entry: Evidence,
+  fn: string,
+  operation: 'view' | 'create' | 'update',
+  anchor: string,
+  kind: 'list' | 'preview',
+): Obligation[] {
+  const scope = codeScopeEvidence(kind);
+  return [
+    {
+      perm: `obj:${QR}:${operation}`,
+      facts: ['object:object.* 动作', `objectOp:${QR}:view`],
+      need: kind === 'list' ? codeList : codeGuard,
+      at: [
+        entry,
+        access(fn, anchor),
+        ev('const', ACCESS, 'QR_OBJECT', 'MODULE_OBJECTS.onboardingQrCode.code'),
+        ...scope,
+      ],
+    },
+    ...(kind === 'list' ? [] : [{ perm: 'guard:onboarding.codeScope', at: [entry, ...scope] }]),
+  ];
 }
 
 function codeWrite(route: string, anchor: string, kind: 'issue' | 'reset' | 'revoke'): Obligation[] {
@@ -61,8 +87,18 @@ function codeWrite(route: string, anchor: string, kind: 'issue' | 'reset' | 'rev
     {
       perm: `obj:${QR}:${operation}`,
       facts: ['object:requireObjectWrite（对象写操作权）'],
-      need: NONE,
-      at: [entry, guard, objectAt, ev('const', ACCESS, 'QR_OBJECT', 'MODULE_OBJECTS.onboardingQrCode.code')],
+      need: codeGuard,
+      at: [
+        entry,
+        guard,
+        objectAt,
+        ev('const', ACCESS, 'QR_OBJECT', 'MODULE_OBJECTS.onboardingQrCode.code'),
+        ...codeScopeEvidence(kind === 'issue' ? 'issue' : 'write'),
+      ],
+    },
+    {
+      perm: 'guard:onboarding.codeScope',
+      at: [entry, guard, ...codeScopeEvidence(kind === 'issue' ? 'issue' : 'write')],
     },
   ];
 }
@@ -157,20 +193,22 @@ const PUBLIC_ENTRY = 'GET /code-explanation';
 
 export const ONBOARDING_CODES: RequiredTable = {
   [`GET ${BASE}/codes`]: [
-    qrObject(
+    ...qrObject(
       call('GET /codes', 'listRoute(c, deps)'),
       'requireCodeList',
       'view',
       "action: 'object.view', resource: QR_OBJECT",
+      'list',
     ),
     button(call('GET /codes', 'listRoute(c, deps)'), 'requireCodeList', 'BE16.QrManage', 'list', 'QR_MANAGE'),
   ],
   [`GET ${BASE}/codes/:id/preview`]: [
-    qrObject(
+    ...qrObject(
       call('GET /codes/:id/preview', 'previewRoute(c, deps)'),
       'requireCodePreview',
       'view',
       "action: 'object.view', resource: QR_OBJECT",
+      'preview',
     ),
     button(
       call('GET /codes/:id/preview', 'previewRoute(c, deps)'),

@@ -45,7 +45,7 @@ it('AC-EN-BE16-10 P2-2 省略有效期取 min(30, 方案上限)；显式值不�
   await json(await reset(w, resetLong, 366), 400);
   const year = await json<Receipt>(await reset(w, resetLong, 365), 200);
   expect(new Date(year.expiresAt!).getTime()).toBe(START.getTime() + 365 * DAY);
-  await json(await w.request('POST', '/codes', { ifMatch: 0, body: issueBody(short.id, 11) }), 409);
+  await json(await w.request('POST', '/codes', { ifMatch: 0, body: issueBody(short.id, 11) }), 400);
 });
 
 it('AC-EN-BE16-10 P2-3 签发读取并校验 If-Match：缺失 400，非 0 为 409，新建要求 0', async () => {
@@ -93,7 +93,7 @@ it('AC-EN-BE16-10 P2-4 公共说明页所有失败同一状态与响应体，且
   const probes = await Promise.all(
     Object.entries(failures).map(async ([name, res]) => [name, await probe(res)] as const),
   );
-  const [[firstName, first]] = probes;
+  const [firstName, first] = probes[0]!;
   expect(first).toMatchObject({ status: 200, body: { available: false }, cache: 'no-store', referrer: 'no-referrer' });
   for (const [name, one] of probes) expect(one, `${name} 应与 ${firstName} 一致`).toEqual(first);
 });

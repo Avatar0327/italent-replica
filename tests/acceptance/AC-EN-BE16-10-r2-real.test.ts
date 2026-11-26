@@ -57,8 +57,10 @@ describe('AC-EN-BE16-10 第 2 轮 真实授权器', () => {
   });
 
   it('P2-1 范围外方案不能签发：与方案不存在同 404；列表先按范围过滤再 LIMIT；逐条动作范围外同 404', async () => {
-    const op = await w.operator('p21', { orgs: [inside.id] });
-    const schemeIn = await w.scheme(inside.id, 'ZZ_BE16_P21_IN');
+    // 单独的组织，避免同一租户里别的用例留下的范围内码混进列表。
+    const mine = await w.org('ZZ_BE16_P21_MINE');
+    const op = await w.operator('p21', { orgs: [mine.id] });
+    const schemeIn = await w.scheme(mine.id, 'ZZ_BE16_P21_IN');
     const schemeOut = await w.scheme(outside.id, 'ZZ_BE16_P21_OUT');
     const spec = (schemeId: string) => ({ ifMatch: 0, body: { purpose: 'add_pending', schemeId } });
     const refused = await op.request('POST', '/codes', spec(schemeOut.id));

@@ -18,7 +18,10 @@ export function configMissing(): never {
 }
 
 /** 管理端能配置的组织范围须覆盖实际命中的行政子树，列表在 LIMIT 前使用同一判定。 */
-export function visibleRoots(ctx: BusinessContext, scope: ModuleScope, roots: SQL) {
+/** 范围判定只需要租户、当前时刻与租户时区；审计可见性复用同一判定。 */
+export type ScopeContext = Pick<BusinessContext, 'tenantId' | 'now' | 'timezone'>;
+
+export function visibleRoots(ctx: ScopeContext, scope: ModuleScope, roots: SQL) {
   if (scope.all) return sql`true`;
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   return sql`NOT EXISTS (

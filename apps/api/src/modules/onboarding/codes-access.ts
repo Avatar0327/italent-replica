@@ -26,18 +26,16 @@ export async function requireCodePreview(authorize: Authorizer, ctx: TenantConte
   await button(authorize, ctx, QR_SHARE);
 }
 
-const WRITE_FIELDS = {
-  issue: ['purpose', 'status', 'expiresAt', 'issuedAt'],
-  reset: ['status', 'expiresAt', 'issuedAt', 'version'],
-  revoke: ['status', 'revokedAt'],
-} as const;
-
-export async function requireCodeWrite(authorize: Authorizer, ctx: TenantContext, kind: keyof typeof WRITE_FIELDS) {
+/**
+ * 签发 / 重置 / 撤销：校验 Q 对象的操作权与 QrManage 按钮。status、issuedAt、expiresAt、version 等都是服务端生成的
+ * 系统字段，不是客户可写字段，不送进字段编辑校验（否则真实授权器必然 403，Sol 第 1 轮 P1-1）。
+ */
+export async function requireCodeWrite(authorize: Authorizer, ctx: TenantContext, kind: 'issue' | 'reset' | 'revoke') {
   await button(authorize, ctx, QR_MANAGE);
   await requireObjectWrite(authorize, ctx, {
     objectCode: QR_OBJECT,
     operation: kind === 'issue' ? 'create' : 'update',
-    payload: Object.fromEntries(WRITE_FIELDS[kind].map((field) => [field, true])),
+    payload: {},
   });
 }
 
