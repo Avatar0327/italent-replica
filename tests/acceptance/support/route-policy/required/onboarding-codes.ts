@@ -69,7 +69,7 @@ function codeWrite(route: string, anchor: string, kind: 'issue' | 'reset' | 'rev
     'call',
     ROUTES,
     'codeCommand',
-    'before: (tx) => requireCodeWrite(authorizeInTransaction(deps.authorize, tx), ctx, kind)',
+    'await requireCodeWrite(authorizeInTransaction(deps.authorize, tx), ctx, kind);',
   );
   const operation = kind === 'issue' ? 'create' : 'update';
   const objectAt = ev('impl', ACCESS, 'requireCodeWrite', 'await requireObjectWrite(authorize, ctx, {');
@@ -239,7 +239,7 @@ export const ONBOARDING_CODES: RequiredTable = {
       perm: 'guard:onboarding.codeToken',
       note: '公共说明页不经成员中间件：令牌校验位 + 摘要 + 用途 + 有效期 + 撤销一并判定，任何失败同一个「不可用」（R2-T01 §11.1）',
       at: [
-        ev('call', ROUTES, `route:${PUBLIC_ENTRY}`, 'await explainCode(deps.db, purpose.data,'),
+        ev('call', ROUTES, `route:${PUBLIC_ENTRY}`, "await explainCode(deps.db, c.req.query('purpose'),"),
         ev('impl', `${DIR}/codes.ts`, 'explainCode', 'parseToken(token)'),
         ev('impl', `${DIR}/codes-token.ts`, 'parseToken', 'timingSafeEqual(given, expected)'),
       ],
