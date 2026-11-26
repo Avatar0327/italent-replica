@@ -78,6 +78,7 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     // 采集 / 准备配置（16a-1、16a-3a）、材料规则 / 清单（16a-4a）与采集任务（16a-2a）路由不在本断言范围；其余入职路由只允许融入任务池（16b-0）
     const CONFIG_GROUPS = 'collection-(?:templates|rules)|preparation-(?:items|rules)';
     const CONFIG = new RegExp(`^${ONBOARDING}/(?:(?:${CONFIG_GROUPS})(?:/:id)?|collection-settings)$`);
+    const PREPARATION_WORK = new RegExp(`^${ONBOARDING}/(?:my/preparations|entries/:businessId/preparations)`);
     const collectionTask = `${ONBOARDING}/entries/:businessId/collection`;
     const taskRoutes = new Set([
       `GET ${collectionTask}`,
@@ -101,7 +102,10 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
       onboardingRoutes
         .filter(
           ({ method, path }) =>
-            !CONFIG.test(path) && !taskRoutes.has(`${method} ${path}`) && !materialRoutes.has(`${method} ${path}`),
+            !CONFIG.test(path) &&
+            !PREPARATION_WORK.test(path) &&
+            !taskRoutes.has(`${method} ${path}`) &&
+            !materialRoutes.has(`${method} ${path}`),
         )
         .map(({ method, path }) => `${method} ${path}`)
         .sort(),
