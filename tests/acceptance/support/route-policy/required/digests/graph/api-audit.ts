@@ -354,6 +354,8 @@ export const GRAPH: Graph = {
     '#ESTABLISHMENT',
     '#GLOBAL_JOB_KINDS',
     '#ORG',
+    '#SCHEME_AUDIT_SETTINGS',
+    '#addSchemeAudit',
     '#anchored',
     '#appConfigRules',
     '#copyJobVisible',
@@ -387,6 +389,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/idp/key-info-scope.ts#KEY_INFO',
     'apps/api/src/modules/idp/key-info-scope.ts#keyInfoScopeSql',
     'apps/api/src/modules/idp/key-info-scope.ts#keyInfoSnapshot',
+    'apps/api/src/modules/onboarding/codes-access.ts#ADD_SCHEMES_FIELDS',
+    'apps/api/src/modules/onboarding/codes-access.ts#QR_OBJECT',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SCOPE',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
@@ -422,9 +426,13 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/audit/visibility.ts#RULE_BY_TYPE': ['#RULES'],
   'apps/api/src/audit/visibility.ts#S360': ['packages/domain/src/survey360/catalog.ts#SURVEY360_OBJECTS'],
+  'apps/api/src/audit/visibility.ts#SCHEME_AUDIT_SETTINGS': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
   'apps/api/src/audit/visibility.ts#SURVEY360_SHEET_DESENSITIZE': [
     'apps/api/src/modules/survey360/access.ts#survey360AuditScope',
   ],
+  'apps/api/src/audit/visibility.ts#addSchemeAudit': ['apps/api/src/modules/onboarding/codes-scope.ts#codeAccess'],
   'apps/api/src/audit/visibility.ts#anchored': ['apps/api/src/modules/permission/module-access.ts#scopeSql'],
   'apps/api/src/audit/visibility.ts#appConfigRules': [
     '#orgRule',

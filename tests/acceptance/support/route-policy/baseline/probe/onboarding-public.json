@@ -1,9 +1,7 @@
 {
   "GET /api/onboarding/public/code-explanation": {
     "all": {
-      "code": "VALIDATION_FAILED",
-      "error": "3acaf6500b1f",
-      "status": 400
+      "status": 200
     },
     "fieldQueries": [],
     "scopeQueries": [],

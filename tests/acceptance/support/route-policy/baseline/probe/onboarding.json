@@ -194,8 +194,12 @@
     "all": {
       "status": 200
     },
-    "fieldQueries": [],
-    "scopeQueries": [],
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingQrCode"
+    ],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentSettings/-"
+    ],
     "trace": [
       "btn:TenantBase.OnboardingQrCode#BE16.QrManage@list",
       "obj:TenantBase.OnboardingQrCode:view"
@@ -213,7 +217,9 @@
       "error": "17147722c2a8",
       "status": 400
     },
-    "scopeQueries": [],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentSettings/-"
+    ],
     "trace": [
       "btn:TenantBase.OnboardingQrCode#BE16.QrShare@detail",
       "obj:TenantBase.OnboardingQrCode:view"
@@ -715,7 +721,9 @@
       "error": "17147722c2a8",
       "status": 400
     },
-    "scopeQueries": [],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentSettings/-"
+    ],
     "trace": [
       "btn:TenantBase.OnboardingQrCode#BE16.QrManage@list",
       "obj:TenantBase.OnboardingQrCode:update"
@@ -733,7 +741,9 @@
       "error": "17147722c2a8",
       "status": 400
     },
-    "scopeQueries": [],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentSettings/-"
+    ],
     "trace": [
       "btn:TenantBase.OnboardingQrCode#BE16.QrManage@list",
       "obj:TenantBase.OnboardingQrCode:update"

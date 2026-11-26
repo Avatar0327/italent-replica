@@ -3332,16 +3332,13 @@
     "GET /api/onboarding/public/code-explanation": {
       "edge": {
         "anonymous": {
-          "code": "VALIDATION_FAILED",
-          "status": 400
+          "status": 200
         },
         "member": {
-          "code": "VALIDATION_FAILED",
-          "status": 400
+          "status": 200
         },
         "nonMember": {
-          "code": "VALIDATION_FAILED",
-          "status": 400
+          "status": 200
         }
       },
       "module": "onboarding-public",
@@ -9804,6 +9801,9 @@
         ],
         "objectOp": [
           "TenantBase.OnboardingQrCode:view"
+        ],
+        "scope": [
+          "scope.all"
         ]
       }
     },
@@ -9833,6 +9833,9 @@
         ],
         "objectOp": [
           "TenantBase.OnboardingQrCode:view"
+        ],
+        "scope": [
+          "scope.all"
         ]
       }
     },
@@ -27089,6 +27092,9 @@
         ],
         "object": [
           "requireObjectWrite（对象写操作权）"
+        ],
+        "scope": [
+          "scope.all"
         ]
       }
     },
@@ -27123,6 +27129,9 @@
         ],
         "object": [
           "requireObjectWrite（对象写操作权）"
+        ],
+        "scope": [
+          "scope.all"
         ]
       }
     },
@@ -27157,6 +27166,9 @@
         ],
         "object": [
           "requireObjectWrite（对象写操作权）"
+        ],
+        "scope": [
+          "scope.all"
         ]
       }
     },
