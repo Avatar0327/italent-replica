@@ -1,141 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import {
-  auditEvents,
-  employmentCycles,
-  eq,
-  onboardingIntegrationPlans,
-  onboardingIntegrationTasks,
-  withTenant,
-} from '@italent/db';
+import { auditEvents, eq, onboardingIntegrationPlans } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
-import {
-  integrationDate,
-  type IntegrationMatchFacts,
-} from '../../apps/api/src/modules/onboarding/integration-schemes-input.js';
-import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
+import { integrationDate } from '../../apps/api/src/modules/onboarding/integration-schemes-input.js';
 import { auditApi } from './AC-AUD-support.js';
-import { employmentSession } from './AC-EMP-support.js';
-import { hireBody } from './AC-EN-BE2a-support.js';
+import {
+  base,
+  day,
+  EMPLOYMENT,
+  entry,
+  now,
+  PLAN,
+  ports,
+  restricted,
+  restrictedAuthorizer,
+  world as buildWorld,
+  type World,
+} from './support/integration-plans-world.js';
 import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
-// 可信端口按需加载：路由与权限用例不依赖端口，旧实现下按断言失败而不是模块缺失失败。
-const ports = () => import('../../apps/api/src/modules/onboarding/integration-plans.js');
-const now = new Date('2026-11-21T08:00:00Z');
-const entry = '2026-11-18';
-const base = '/api/tenant/onboarding/integration';
-const EMPLOYMENT = 'TenantBase.EmploymentRecord';
-const PLAN = 'TenantBase.OnboardingIntegration';
-const day = (ordinal: number) => ({ unit: 'day', ordinal }) as const;
-
-type World = Awaited<ReturnType<typeof world>>;
-
-/** 方案甲：三个任务——已逾期、即将到期（提醒 3 天）、尚未开始；方案乙：单任务。 */
-async function world(label: string) {
-  const { db } = database();
-  const s = await employmentSession(db, label, { timezone: 'UTC' });
-  s.setNow(now.toISOString());
-  const tenantId = s.tenant.id;
-  const as = { user: s.user.id, tenant: tenantId };
-  const api = tenantApi(db, { clock: () => now });
-  const post = async (path: string, body: unknown) => {
-    const response = await api.request('POST', `${base}${path}`, { ...as, ifMatch: 0, body });
-    expect(response.status, await response.clone().text()).toBe(201);
-    return (await response.json()) as { id: string; revision: number };
-  };
-  const pool = async (code: string, assessmentType: 'probation' | 'regularization') =>
-    (
-      await post('/task-pool', {
-        code: `ZZ_BE16_${code}_${randomUUID().slice(0, 8)}`,
-        name: `ZZ_BE16_${code}`,
-        category: 'probation_assessment',
-        action: { type: 'assessment', assessmentType, name: `ZZ_BE16_${code}` },
-      })
-    ).id;
-  const orgA = (await s.org('ZZ_BE16_部门甲', { establishedOn: '2026-01-01' })).id;
-  const orgB = (await s.org('ZZ_BE16_部门乙', { establishedOn: '2026-01-01' })).id;
-  const task = (poolTaskId: string, start: number, due: number) => ({
-    poolTaskId,
-    start: day(start),
-    due: day(due),
-    assignee: { type: 'employee' },
-    employeeVisible: true,
-    reminder: { mode: 'inherit' },
-  });
-  const [p1, p2, p3] = [
-    await pool('逾期', 'probation'),
-    await pool('临期', 'regularization'),
-    await pool('待开', 'probation'),
-  ];
-  const stage = (tasks: unknown[]) => [{ name: 'ZZ_BE16_第一阶段', start: day(1), due: day(30), tasks }];
-  const schemeA = await post('/schemes', {
-    name: { 'zh-CN': 'ZZ_BE16_方案甲' },
-    orgIds: [orgA],
-    reminder: { mode: 'on', days: 3 },
-    stages: stage([task(p1, 1, 1), task(p2, 1, 5), task(p3, 10, 20)]),
-  });
-  const schemeB = await post('/schemes', {
-    name: { 'zh-CN': 'ZZ_BE16_方案乙' },
-    orgIds: [orgB],
-    stages: stage([task(p1, 1, 5)]),
-  });
-
-  async function staff(name: string, orgId: string) {
-    const employee = await s.employee(name);
-    await s.business(employee.id, hireBody(orgId, entry), employee.revision);
-    return withTenant(db, tenantId, async (tx) => {
-      const [cycle] = await tx.select().from(employmentCycles).where(eq(employmentCycles.employeeId, employee.id));
-      return cycle!.id;
-    });
-  }
-  let revision = 0;
-  const ctx = (expectedRevision = 0) => ({
-    tenantId,
-    userId: s.user.id,
-    timezone: 'UTC',
-    expectedRevision,
-    commandId: randomUUID(),
-    now: new Date(now.getTime() + ++revision),
-  });
-  const facts = (orgId: string): IntegrationMatchFacts => ({ orgId });
-  const run = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, tenantId, fn);
-  const start = (staffId: string, orgId: string, extra: { origin?: 'manual' | 'auto'; startKey?: string } = {}) =>
-    run(async (tx) =>
-      (await ports()).startIntegrationPlan(tx, ctx(), { staffId, facts: facts(orgId), origin: 'manual', ...extra }),
-    );
-  const get = async (path: string, client = api) => client.request('GET', `${base}${path}`, as);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 响应体按用例各自断言形状
-  const json = async <T = Record<string, any>>(response: Response) => {
-    expect(response.status, await response.clone().text()).toBe(200);
-    return (await response.json()) as T;
-  };
-  const taskRows = (planId: string) =>
-    run((tx) => tx.select().from(onboardingIntegrationTasks).where(eq(onboardingIntegrationTasks.planId, planId)));
-  return { db, s, as, api, tenantId, orgA, orgB, schemeA, schemeB, staff, ctx, run, start, get, json, taskRows };
-}
-
-/** 按对象分别配置数据范围与可见字段的授权器（模拟标准角色之外的受限用户）。 */
-function restrictedAuthorizer(config: { employment: string[] | 'all'; plan: string[] | 'all'; fields?: string[] }) {
-  const authorizer = () => true;
-  const scopeOf = (orgs: string[] | 'all') => ({
-    all: orgs === 'all',
-    orgIds: orgs === 'all' ? [] : orgs,
-    personIds: [],
-    hasDataPermission: true,
-  });
-  registerScopeProvider(authorizer, {
-    authorize: async () => true,
-    fields: async (_tenantId, _userId, objectCode) =>
-      new Set(objectCode === PLAN && config.fields ? config.fields : ['*']),
-    scope: async ({ objectCode }) => scopeOf(objectCode === EMPLOYMENT ? config.employment : config.plan),
-  });
-  return authorizer;
-}
-
-function restricted(world: World, config: Parameters<typeof restrictedAuthorizer>[0]) {
-  return tenantApi(world.db, { authorize: restrictedAuthorizer(config), clock: () => now });
-}
+const world = (label: string) => buildWorld(database, label);
 
 describe('AC-ON-BE16-02 融入视图路由与权限（无计划数据）', () => {
   let w: World;
