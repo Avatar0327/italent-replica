@@ -97,6 +97,8 @@ function mineWrite(action: 'complete' | 'batch') {
         scope: mineScope,
         button: button(mapped.code, mapped.level),
         fields,
+        // 工号回写经任职编辑且关闭向后联动；联动范围复核（DEC-178）静态可达，开启联动时仍按范围拒绝
+        guards: ['employment.linkage'],
         ...(action === 'batch'
           ? {
               rows: {

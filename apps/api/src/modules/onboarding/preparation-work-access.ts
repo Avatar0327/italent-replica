@@ -90,20 +90,25 @@ export async function requirePreparationTarget(
   };
 }
 
+/** 办理人本人读入口：只要准备事项对象的查看权；任务归属由查询按受托记录过滤，非受托人看不到。 */
+export async function requirePreparationView(tx: Tx, deps: AccessDeps, ctx: EmploymentContext) {
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  await requirePermission(authorize, { ...ctx, action: 'object.view', resource: PREPARATION });
+}
+
 /**
- * 办理人本人入口：只要准备事项对象的查看 / 更新权与办理按钮，不要求任职记录权限；
- * 任务归属（办理人关系）由办理 / 查询事务内按受托记录校验，非受托人一律按不存在。
+ * 办理人本人写入口：准备事项对象的查看 / 更新权与办理按钮，不要求任职记录权限；
+ * 任务归属（办理人关系）由办理事务内按受托记录校验，非受托人一律按不存在。
  */
 export async function requirePreparationHandler(
   tx: Tx,
   deps: AccessDeps,
   ctx: EmploymentContext,
-  action: 'read' | 'complete' | 'batch',
+  action: 'complete' | 'batch',
   values: Record<string, string> = {},
 ) {
   const authorize = authorizeInTransaction(deps.authorize, tx);
   await requirePermission(authorize, { ...ctx, action: 'object.view', resource: PREPARATION });
-  if (action === 'read') return;
   const button = PREPARATION_BUTTONS[action];
   await requireObjectWrite(authorize, ctx, {
     objectCode: PREPARATION,

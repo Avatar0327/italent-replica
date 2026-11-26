@@ -14,6 +14,7 @@ import { completePreparation } from './preparation-work.js';
 import {
   requirePreparationEntryWrite,
   requirePreparationHandler,
+  requirePreparationView,
   requirePreparationTarget,
 } from './preparation-work-access.js';
 import { PREPARATION_WORK_POLICIES } from './preparation-work-policy.js';
@@ -96,7 +97,7 @@ async function readMine(c: Ctx, deps: TenantRouteDeps) {
   const page = pageQuery(c);
   const taskId = c.req.param('id') === undefined ? undefined : uuidParam(c);
   const items = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-    await requirePreparationHandler(tx, deps, ctx, 'read');
+    await requirePreparationView(tx, deps, ctx);
     return listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId);
   });
   c.header('Cache-Control', 'private, no-store');
