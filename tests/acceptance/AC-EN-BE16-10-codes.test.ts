@@ -72,7 +72,13 @@ it('AC-EN-BE16-10 添加码默认取方案 30 天、最长 365 天，有效期�
   await json(await w.request('GET', `/codes/${created.id}/preview`), 409);
   expect(await available(w, 'add_pending', await w.tokenOf(reset.id))).toBe(true);
   const long = await w.scheme('ZZ_BE16_LONG', { validityDays: 365 });
-  const year = await w.issue({ purpose: 'add_pending', schemeId: long.id });
+  // 省略有效期取 min(30, 方案上限)；显式给 365 才是一年（P2-2）。
+  const dflt = await w.issue({ purpose: 'add_pending', schemeId: long.id });
+  expect(new Date(dflt.expiresAt!).getTime()).toBe(START.getTime() + 30 * DAY);
+  const year = await json<Receipt>(
+    await w.request('POST', `/codes/${dflt.id}/reset`, { ifMatch: dflt.revision, body: { validityDays: 365 } }),
+    200,
+  );
   expect(new Date(year.expiresAt!).getTime()).toBe(START.getTime() + 365 * DAY);
 });
 
@@ -88,7 +94,10 @@ it('AC-EN-BE16-10 两用途互拒：采集码不能走添加说明，添加码�
   expect(await available(w, 'add_pending', add.slice(0, -1) + (add.endsWith('A') ? 'B' : 'A'))).toBe(false);
   expect(await available(w, 'add_pending', (add[0] === 'A' ? 'B' : 'A') + add.slice(1))).toBe(false);
   expect((await w.explain('collection_shared', 'not-a-token')).status).toBe(200);
-  expect((await w.explain('other', add)).status).toBe(400);
+  // 非法用途与其他失败同一个「不可用」应答（P2-4）。
+  const bad = await w.explain('other', add);
+  expect(bad.status).toBe(200);
+  expect(await bad.json()).toMatchObject({ available: false });
 });
 
 it('AC-EN-BE16-10 预览权限独立于签发：只有分享权可预览，只有管理权可列表与签发，响应不缓存', async () => {

@@ -13,6 +13,7 @@ import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 export const useDb = useTestDb();
 export const SETTINGS = MODULE_OBJECTS.employmentSettings.code;
 export const QR = MODULE_OBJECTS.onboardingQrCode.code;
+const QR_FIELDS = MODULE_OBJECTS.onboardingQrCode.fields.map((field) => field.code);
 export const START = new Date('2026-10-01T12:00:00Z');
 export const DAY = 86_400_000;
 export const PUBLIC_PATH = '/api/onboarding/public/code-explanation';
@@ -73,7 +74,8 @@ export async function world(label: string, shared?: { now: Date }) {
       personIds: [],
       terms: [{ dimension: 'organization', orgIds: rights.settingsOrgs, personIds: [] }],
     }),
-    fields: async (_tenant, _user, code) => new Set(code === SETTINGS ? ['addSchemes'] : []),
+    fields: async (_tenant, _user, code) =>
+      new Set(code === SETTINGS ? ['addSchemes'] : code === QR && rights.qrView ? QR_FIELDS : []),
   });
   const api = tenantApi(db, { authorize, clock: () => clock.now });
   const user = w.session.user.id;
