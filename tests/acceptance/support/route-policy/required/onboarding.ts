@@ -5,6 +5,7 @@ import { PREPARATION_REQUIRED } from './onboarding-preparation.js';
 import { ONBOARDING_TASKS } from './onboarding-tasks.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 import { ONBOARDING_SCHEMES } from './onboarding-schemes.js';
+import { ONBOARDING_CODES } from './onboarding-codes.js';
 
 const BASE = '/api/tenant/onboarding/integration/task-pool';
 const ROUTES = 'apps/api/src/modules/onboarding/integration-pool-routes.ts';
@@ -123,6 +124,7 @@ export const ONBOARDING: RequiredTable = {
   ...PREPARATION_REQUIRED,
   ...ONBOARDING_TASKS,
   ...ONBOARDING_SCHEMES,
+  ...ONBOARDING_CODES,
   ...ONBOARDING_MATERIAL,
   [`GET ${BASE}/categories`]: read(
     'GET /categories',

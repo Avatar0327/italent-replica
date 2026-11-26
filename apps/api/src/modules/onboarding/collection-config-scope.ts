@@ -18,7 +18,7 @@ export function configMissing(): never {
 }
 
 /** 管理端能配置的组织范围须覆盖实际命中的行政子树，列表在 LIMIT 前使用同一判定。 */
-function visibleRoots(ctx: BusinessContext, scope: ModuleScope, roots: SQL) {
+export function visibleRoots(ctx: BusinessContext, scope: ModuleScope, roots: SQL) {
   if (scope.all) return sql`true`;
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   return sql`NOT EXISTS (

@@ -16,6 +16,7 @@ export const QR = MODULE_OBJECTS.onboardingQrCode.code;
 export const START = new Date('2026-10-01T12:00:00Z');
 export const DAY = 86_400_000;
 export const PUBLIC_PATH = '/api/onboarding/public/code-explanation';
+export const CODE_TOKEN_HEADER = 'x-code-token';
 
 export interface Rights {
   admin: boolean;
@@ -72,18 +73,15 @@ export async function world(label: string, shared?: { now: Date }) {
       personIds: [],
       terms: [{ dimension: 'organization', orgIds: rights.settingsOrgs, personIds: [] }],
     }),
-    fields: async (_tenant, _user, code) => (code === SETTINGS ? new Set(['addSchemes']) : undefined),
+    fields: async (_tenant, _user, code) => new Set(code === SETTINGS ? ['addSchemes'] : []),
   });
   const api = tenantApi(db, { authorize, clock: () => clock.now });
   const user = w.session.user.id;
   const request = (method: string, path: string, options: RequestOptions = {}) =>
     api.request(method, '/api/tenant/onboarding' + path, { tenant, user, ...options });
   const explain = (purpose: string, token: string) =>
-    api.app.request(PUBLIC_PATH, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ purpose, token }),
-    });
+    // 令牌只放请求头：不进 URL、不进请求体，也就不进访问日志与命令台账（AGENTS §5）。
+    api.app.request(`${PUBLIC_PATH}?purpose=${purpose}`, { headers: { [CODE_TOKEN_HEADER]: token } });
   const scheme = async (name: string, extra: Record<string, unknown> = {}) =>
     json<Receipt>(
       await request('POST', '/add-schemes', {

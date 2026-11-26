@@ -90,6 +90,13 @@ describe('AC-PRM-FW-02 现状必测基准（独立于声明）', () => {
         }
         continue;
       }
+      if (key.includes(' /api/onboarding/public/')) {
+        // 公共码说明页不经成员中间件（BE-16 16a-6a）：探测不带 purpose 查询，三种身份都是 400，不触达库。
+        for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {
+          expect(edge, key).toEqual({ status: 400, code: 'VALIDATION_FAILED' });
+        }
+        continue;
+      }
       if (key.includes(' /api/survey360/portal')) {
         // 门户不经成员中间件：登录空请求体 400，登出 204，六条会话入口缺会话 401（F-076 §4.7）。
         let expected: { status: number; code?: string } = { status: 401, code: 'UNAUTHENTICATED' };

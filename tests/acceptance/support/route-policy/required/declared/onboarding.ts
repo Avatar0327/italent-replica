@@ -47,6 +47,11 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'POST /api/tenant/onboarding/integration/task-pool',
     'PATCH /api/tenant/onboarding/integration/task-pool/:id',
     'DELETE /api/tenant/onboarding/integration/task-pool/:id',
+    'GET /api/tenant/onboarding/add-schemes',
+    'GET /api/tenant/onboarding/add-schemes/:id',
+    'POST /api/tenant/onboarding/add-schemes',
+    'PATCH /api/tenant/onboarding/add-schemes/:id',
+    'DELETE /api/tenant/onboarding/add-schemes/:id',
   ],
   sameStatusInvalidId: [
     'POST /api/tenant/onboarding/entries/:businessId/collection/start',
