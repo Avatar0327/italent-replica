@@ -62,6 +62,7 @@ import { partTimeRecordCreator, partTimeRequestCreator } from '../modules/employ
 import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/retirement-intention-store.js';
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
+import { CURRENT_RECORD, PLAN_OBJECT, planVisibleSql } from '../modules/onboarding/integration-views-access.js';
 import {
   getModuleViewableFields,
   type ModuleScope,
@@ -503,6 +504,37 @@ const survey360Rules: readonly Rule[] = [
 ];
 
 const RULES: readonly Rule[] = [
+  {
+    types: ['onboarding-integration-plan'],
+    objectCode: PLAN_OBJECT,
+    objectPermission: true,
+    // 计划审计只含回执与状态键（无表单 / 方案内容），按字段白名单展示；可见性与融入视图一致：员工须同时在任职与融入两个范围内。
+    fixedFields: [
+      'id',
+      'staffId',
+      'attempt',
+      'status',
+      'revision',
+      'taskCount',
+      'replayed',
+      'taskId',
+      'planStatus',
+      'taskStatus',
+      'taskRevision',
+    ],
+    async resolve(deps, ctx) {
+      if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: EMPLOYMENT }))) return null;
+      const [employment, integration] = await Promise.all([
+        resolveModuleScope(deps, ctx, undefined, EMPLOYMENT),
+        resolveModuleScope(deps, ctx, undefined, PLAN_OBJECT),
+      ]);
+      return planVisibleSql({ employment, integration });
+    },
+    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+      SELECT 1 FROM onboarding_integration_plans p
+      JOIN employment_cycles c ON c.tenant_id = p.tenant_id AND c.id = p.staff_id ${CURRENT_RECORD}
+      WHERE p.tenant_id = ${viewer.tenantId} AND p.id = ${uuidOf(row.objectId)} AND ${extra})`,
+  },
   {
     types: ['onboarding-integration-scheme'],
     objectCode: SCHEME_SETTINGS,

@@ -14,6 +14,7 @@ import {
   type IntegrationMatchFacts,
 } from '../../apps/api/src/modules/onboarding/integration-schemes-input.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
+import { auditApi } from './AC-AUD-support.js';
 import { employmentSession } from './AC-EMP-support.js';
 import { hireBody } from './AC-EN-BE2a-support.js';
 import { tenantApi } from './support/tenant-api.js';
@@ -115,7 +116,7 @@ async function world(label: string) {
 }
 
 /** 按对象分别配置数据范围与可见字段的授权器（模拟标准角色之外的受限用户）。 */
-function restricted(world: World, config: { employment: string[] | 'all'; plan: string[] | 'all'; fields?: string[] }) {
+function restrictedAuthorizer(config: { employment: string[] | 'all'; plan: string[] | 'all'; fields?: string[] }) {
   const authorizer = () => true;
   const scopeOf = (orgs: string[] | 'all') => ({
     all: orgs === 'all',
@@ -129,7 +130,11 @@ function restricted(world: World, config: { employment: string[] | 'all'; plan: 
       new Set(objectCode === PLAN && config.fields ? config.fields : ['*']),
     scope: async ({ objectCode }) => scopeOf(objectCode === EMPLOYMENT ? config.employment : config.plan),
   });
-  return tenantApi(world.db, { authorize: authorizer, clock: () => now });
+  return authorizer;
+}
+
+function restricted(world: World, config: Parameters<typeof restrictedAuthorizer>[0]) {
+  return tenantApi(world.db, { authorize: restrictedAuthorizer(config), clock: () => now });
 }
 
 describe('AC-ON-BE16-02 融入视图路由与权限（无计划数据）', () => {
@@ -374,6 +379,21 @@ describe('AC-ON-BE16-02 撤销、重新发起与同周期单计划', () => {
     await expect(w.start(cycle, w.orgA)).rejects.toMatchObject({ details: { reason: 'INTEGRATION_PLAN_EXISTS' } });
     const rows = await w.run((tx) => tx.select().from(onboardingIntegrationPlans));
     expect(rows.filter(({ staffId }) => staffId === cycle)).toHaveLength(1);
+  });
+
+  it('融入计划审计只对同时在两个对象数据范围内的人可见', async () => {
+    const cycle = await w.staff('ZZ_BE16_员工审计', w.orgA);
+    const plan = await w.start(cycle, w.orgA);
+    const query = { objectId: plan.id };
+    const visible = async (authorize?: () => boolean) =>
+      (await auditApi(w.db, () => now, authorize ? { authorize } : {}).dataChanges(w.as, query)).items;
+    expect((await visible()).map(({ action }: { action: string }) => action)).toEqual([
+      'onboarding.integration_plan.start',
+    ]);
+    const orgA = [w.orgA];
+    expect(await visible(restrictedAuthorizer({ employment: orgA, plan: orgA }))).toHaveLength(1);
+    expect(await visible(restrictedAuthorizer({ employment: [w.orgB], plan: orgA }))).toEqual([]);
+    expect(await visible(restrictedAuthorizer({ employment: orgA, plan: [] }))).toEqual([]);
   });
 
   it('没有匹配方案的周期不发起，不兜底', async () => {

@@ -1674,6 +1674,13 @@
       "when": 1795648282055,
       "tag": "0238_be16_collection_withdraw",
       "breakpoints": true
+    },
+    {
+      "idx": 243,
+      "version": "7",
+      "when": 1795690263464,
+      "tag": "0243_be16_integration_plans",
+      "breakpoints": true
     }
   ]
 }
