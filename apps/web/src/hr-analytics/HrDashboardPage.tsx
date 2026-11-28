@@ -9,6 +9,7 @@ import { ui } from '../foundation/messages.js';
 import { QueryFilters } from '../hr-reports/ReportFilters.js';
 import { m as report } from '../hr-reports/messages.js';
 import { cellText } from '../hr-reports/model.js';
+import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
 import { MovementBoard } from './MovementBoard.js';
 import { ProcessBoard } from './ProcessBoard.js';
 import { StructureBoard } from './StructureBoard.js';
@@ -56,6 +57,7 @@ function Metrics({
               disabled={waiting || !data.hasDataPermission}
               onClick={() => open(metric)}
               aria-label={m.viewDetails}
+              data-board-png="exclude"
             >
               {m.viewDetails}
             </Button>
@@ -76,17 +78,23 @@ function ScopeNotes() {
   );
 }
 
-function ManagementBoard({ today, refresh }: { today: string; refresh(): void }) {
+function ManagementBoard({ title, today, refresh }: BoardProps) {
   const board = useBoardRead<string, DashboardMetric, DashboardOverview, DashboardDetail>(
     today,
     overviewUrl,
     ({ target, asOf, page }) => detailUrl(target.code, asOf, page),
   );
   const { data, read, detail, selected, waiting, forbidden, noScope } = board;
-  if (board.login) return <PageState kind="login" />;
+  const png = useBoardPng(title, board);
+  if (board.login)
+    return (
+      <BoardFrame heading={title} png={png}>
+        <PageState kind="login" />
+      </BoardFrame>
+    );
 
   return (
-    <>
+    <BoardFrame heading={title} png={png}>
       <div className="list-card hr-dashboard-filters">
         <QueryFilters
           fields={dateFields}
@@ -134,7 +142,7 @@ function ManagementBoard({ today, refresh }: { today: string; refresh(): void })
           retry={() => board.changeDetail(selected)}
         />
       )}
-    </>
+    </BoardFrame>
   );
 }
 
@@ -166,10 +174,12 @@ export function HrDashboardPage() {
           </NavLink>
         ))}
       </nav>
-      <header className="page-heading">
-        <h1>{tab.label}</h1>
-      </header>
-      <Board key={`${session.tenantId}/${session.identityKey}/${tab.path}`} today={today} refresh={refresh} />
+      <Board
+        key={`${session.tenantId}/${session.identityKey}/${tab.path}`}
+        title={tab.label}
+        today={today}
+        refresh={refresh}
+      />
     </section>
   );
 }
