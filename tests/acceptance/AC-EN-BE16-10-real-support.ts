@@ -130,10 +130,12 @@ export async function realWorld(db: Db) {
     state.scopeRevision = ((await response.json()) as { revision: number }).revision;
   }
 
-  const auditor = async (label = 'auditor') => {
+  /** qr 为 false 时审计查阅者没有二维码对象的任何权限（只能看添加方案）。 */
+  const auditor = async (label = 'auditor', options: { qr?: boolean } = {}) => {
     const viewer = await memberWithAdminRole(world, 'tenant_admin', `${label}-${uniqueSuffix()}`);
     const profile = await createProfile(world, `be16_aud_${uniqueSuffix()}`.slice(0, 60));
-    await objectPermission(profile, QR, { fields: QR_FIELDS, buttons: ALL_BUTTONS, create: false, update: false });
+    if (options.qr !== false)
+      await objectPermission(profile, QR, { fields: QR_FIELDS, buttons: ALL_BUTTONS, create: false, update: false });
     await objectPermission(profile, SETTINGS, { fields: ['addSchemes'], buttons: [], create: false, update: false });
     await makeGrantable(world, [profile.id]);
     expect((await grant(world, viewer.user.id, profile.id)).status).toBe(201);
