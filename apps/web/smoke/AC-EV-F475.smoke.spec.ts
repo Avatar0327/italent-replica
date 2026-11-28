@@ -25,13 +25,14 @@ const cancel = { name: /取\s*消/, exact: true };
 const confirm = { name: /确\s*定/, exact: true };
 const menu = (page: Page, name: string) =>
   page.locator('.evaluation-layout > .ant-menu').getByRole('menuitem', { name, exact: true });
-async function forms(page: Page) {
+async function formsReady(page: Page) {
   await setupR3b(page, '/evaluation');
   await page.route('**/evaluation/evaluation-forms?*', (route) =>
     route.fulfill({ json: { items: [formRow], total: 1 } }),
   );
   await page.route(`**/evaluation/evaluation-forms/${id}`, (route) => route.fulfill({ json: formRow }));
-  await menu(page, '评价表').click();
+}
+async function editForm(page: Page) {
   // F-581：BrowserRouter 以 transition 更新 location，点菜单后旧的活动列表可能仍在页面上；
   // 页面级「编辑」会点中活动行，须等评价表行出现后在行内点编辑。
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: formRow.name, exact: true }) });
@@ -39,8 +40,13 @@ async function forms(page: Page) {
   await row.getByRole('button', edit).click();
   return page.locator('.evaluation-full-page');
 }
+async function forms(page: Page) {
+  await formsReady(page);
+  await menu(page, '评价表').click();
+  return editForm(page);
+}
 
-// F-581：点「评价表」时把 React 调度挂起 1.5 秒，地址已换、旧活动列表仍在的窗口确定性出现；
+// F-581：点「评价表」时挂起 React 调度，地址已换、旧活动列表仍在的窗口确定性出现；
 // 修前 forms() 在这段窗口里点中活动行「编辑」，打开的是活动编辑页。
 test('AC-EV-F475 切换评价表时旧活动列表尚未换下，forms() 仍打开评价表编辑', async ({ page }) => {
   await page.addInitScript(() => {
@@ -48,24 +54,39 @@ test('AC-EV-F475 切换评价表时旧活动列表尚未换下，forms() 仍打�
     const queue: (() => void)[] = [];
     const post = () => channel.port2.postMessage(null);
     let held = false;
-    channel.port1.onmessage = () => queue.shift()?.();
+    let armed = true;
+    // 挂起期间已投递的消息也不执行调度任务，留在队列里等释放后补投。
+    channel.port1.onmessage = () => {
+      if (!held) queue.shift()?.();
+    };
     // React scheduler 优先用 setImmediate 排任务；不挂起时与默认的 MessageChannel 调度等价。
-    (window as unknown as { setImmediate(run: () => void): void }).setImmediate = (run) => {
+    const win = window as unknown as { setImmediate(run: () => void): void; releaseF581(): void };
+    win.setImmediate = (run) => {
       queue.push(run);
       if (!held) post();
     };
+    win.releaseF581 = () => {
+      held = false;
+      queue.forEach(post);
+    };
     const hold = (event: MouseEvent) => {
       const item = event.target instanceof Element ? event.target.closest('[role="menuitem"]') : null;
-      if (held || item?.textContent !== '评价表') return;
+      if (!armed || item?.textContent !== '评价表') return;
+      armed = false;
       held = true;
-      setTimeout(() => {
-        held = false;
-        queue.forEach(post);
-      }, 1500);
     };
     window.addEventListener('click', hold, true);
   });
-  const form = await forms(page);
+  await formsReady(page);
+  const activityRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: ev.name, exact: true }) });
+  const activityEdit = activityRow.getByRole('button', edit);
+  await expect(activityEdit).toBeVisible();
+  await menu(page, '评价表').click();
+  // 窗口存在：地址已切到评价表，旧活动行仍在且「编辑」可点（trial 只做可操作检查，不真点）。
+  await expect(page).toHaveURL(/[?&]view=forms\b/);
+  await activityEdit.click({ trial: true });
+  await page.evaluate(() => setTimeout(() => (window as unknown as { releaseF581(): void }).releaseF581(), 1500));
+  const form = await editForm(page);
   await expect(form.getByLabel('评价表名称', { exact: true })).toHaveValue(formRow.name);
 });
 
