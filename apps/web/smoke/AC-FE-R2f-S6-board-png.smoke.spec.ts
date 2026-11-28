@@ -68,7 +68,7 @@ const structure = () => ({
 });
 
 // 真实零值：有数据权限但各组件为 0，仍可保存（§5.2 第 5 条）。
-function movement(count = 3, tag = '') {
+function movement(count = 3, tag = '', rows = 20) {
   const monthly = movementMonths(today)!.map(({ key }) => ({ key, label: key, count }));
   return {
     asOf: today,
@@ -78,7 +78,7 @@ function movement(count = 3, tag = '') {
       value: item.kind === 'series' || item.kind === 'table' ? null : count,
       groups:
         item.code === '3.1.36'
-          ? Array.from({ length: 20 }, (_, index) => ({
+          ? Array.from({ length: rows }, (_, index) => ({
               key: `10000000-0000-4000-8010-${String(index).padStart(12, '0')}`,
               orgId: null,
               label: `${prefix}${tag}编制${index}`,
@@ -462,6 +462,109 @@ test('AC-FE-R2f-10 窄布局下 B51 四分区同图并覆盖首屏以下，7.2.0
   await same(page, png, body, '7.2.05 视口可见行', 20);
 });
 
+// 占位式（经典）滚动条：无头 Chromium 默认带 --hide-scrollbars，去掉后再配自定义滚动条样式，两轴各占 14px。
+const classic = test.extend({ launchOptions: [{ ignoreDefaultArgs: ['--hide-scrollbars'] }, { scope: 'worker' }] });
+
+/** 按客户区边界在 PNG 上取条带，返回条带内命中的单元格标记（行、列下标）。 */
+function markersIn(page: Page, png: Png, strip: { x: number; y: number; width: number; height: number }) {
+  return page.evaluate(
+    async ({ full, strip }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${full}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const data = context.getImageData(strip.x, strip.y, strip.width, strip.height).data;
+      const rows = new Set<number>();
+      const columns = new Set<number>();
+      for (let index = 0; index < data.length; index += 4) {
+        const [red, green, blue] = [data[index]!, data[index + 1]!, data[index + 2]!];
+        // 标记色 rgb(200 - 8r, 40 + 12c, 91)：蓝通道固定，红绿通道可逆推出行列。
+        const [row, column] = [(200 - red) / 8, (green - 40) / 12];
+        if (blue !== 91 || !Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0) continue;
+        rows.add(row);
+        columns.add(column);
+      }
+      return { rows: [...rows].sort((a, b) => a - b), columns: [...columns].sort((a, b) => a - b) };
+    },
+    { full: png.base64, strip },
+  );
+}
+
+classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表体客户区裁切，不含视口外行列', async ({ page }) => {
+  await page.addInitScript(() => {
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState !== 'interactive') return;
+      const style = document.createElement('style');
+      // antd 表体设了 scrollbar-color，Chromium 遇到它会忽略 ::-webkit-scrollbar，这里统一还原为 auto。
+      style.textContent =
+        '*{scrollbar-color:auto!important;scrollbar-width:auto!important}' +
+        '::-webkit-scrollbar{width:14px;height:14px}::-webkit-scrollbar-thumb{background:#888}';
+      document.head.append(style);
+    });
+  });
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await page.goto('/hr-dashboard/process');
+  const listName = HR_PROCESS_COMPONENTS.find((item) => item.code === 'inFlightList')!.name;
+  const list = article(page, listName);
+  await expect(list.getByText(`${prefix}实例_0`, { exact: true })).toBeVisible();
+  const body = list.locator('.ant-table-body');
+  // 两轴都滚到中间；单元格涂成可逆推行列的纯色、文字透明，PNG 中按像素精确判定行列。
+  const layout = await body.evaluate((node) => {
+    node.scrollIntoView({ block: 'center' });
+    node.scrollTop = 250;
+    node.scrollLeft = Math.round((node.scrollWidth - node.clientWidth) / 2);
+    const frame = document.querySelector('.hr-board-png')!.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    const left = box.left - frame.left + node.clientLeft;
+    const top = box.top - frame.top + node.clientTop;
+    const rows = [...node.querySelectorAll<HTMLElement>('tbody > tr.ant-table-row')];
+    rows.forEach((row, r) =>
+      [...row.children].forEach((cell, c) => {
+        const style = (cell as HTMLElement).style;
+        style.background = `rgb(${200 - 8 * r}, ${40 + 12 * c}, 91)`;
+        style.color = 'transparent';
+      }),
+    );
+    const at = (x: number, y: number) => {
+      const cell = document.elementFromPoint(frame.left + x, frame.top + y)?.closest('td');
+      const row = cell?.parentElement;
+      return row ? { row: rows.indexOf(row as HTMLElement), column: [...row.children].indexOf(cell) } : null;
+    };
+    const right = left + node.clientWidth;
+    const bottom = top + node.clientHeight;
+    return {
+      gutter: { x: node.offsetWidth - node.clientWidth, y: node.offsetHeight - node.clientHeight },
+      overflow: { x: node.scrollWidth - node.clientWidth, y: node.scrollHeight - node.clientHeight },
+      scroll: { x: node.scrollLeft, y: node.scrollTop },
+      client: { left: Math.round(left), top: Math.round(top), right: Math.floor(right), bottom: Math.floor(bottom) },
+      edge: { right: at(right - 2, top + 20), bottom: at(left + 20, bottom - 2) },
+    };
+  });
+  expect(layout.gutter, '两轴都有 14px 占位式滚动条').toEqual({ x: 14, y: 14 });
+  expect(layout.overflow.x, '表格横向溢出').toBeGreaterThan(100);
+  expect(layout.scroll.x).toBeGreaterThan(50);
+  expect(layout.scroll.y).toBe(250);
+  const png = await savePng(page);
+  expect([png.width, png.height]).toEqual([png.rect.width, png.rect.height]);
+  const { client, gutter, edge } = layout;
+  const height = client.bottom - client.top - 4;
+  const width = client.right - client.left - 4;
+
+  const rightEdge = await markersIn(page, png, { x: client.right - 2, y: client.top + 2, width: 1, height });
+  expect.soft(rightEdge.columns, '客户区右缘内侧是该处屏幕上的列').toEqual([edge.right!.column]);
+  const rightGutter = { x: client.right + 1, y: client.top + 2, width: gutter.x - 2, height };
+  expect.soft((await markersIn(page, png, rightGutter)).columns, '竖向滚动条占位处不得出现视口外的列').toEqual([]);
+
+  const bottomEdge = await markersIn(page, png, { x: client.left + 2, y: client.bottom - 2, width, height: 1 });
+  expect.soft(bottomEdge.rows, '客户区下缘内侧是该处屏幕上的行').toEqual([edge.bottom!.row]);
+  const bottomGutter = { x: client.left + 2, y: client.bottom + 1, width, height: gutter.y - 2 };
+  expect.soft((await markersIn(page, png, bottomGutter)).rows, '横向滚动条占位处不得出现视口外的行').toEqual([]);
+});
+
 test('AC-FE-R2f-10 单击锁、生成失败、空 Blob 与看板过大都不保存文件', async ({ page }) => {
   const blob = await controlBlob(page);
   const saved = countDownloads(page);
@@ -545,6 +648,29 @@ test('AC-FE-R2f-10/11 生成中换筛选、滚动、详情 403 或离开页面�
   await blob.release();
   await expect(download(page)).toBeEnabled();
   expect(saved, '版本、授权或页面变化后不得保存旧图').toEqual([]);
+});
+
+test('AC-FE-R2f-10/11 生成中编制表翻页（两页等高、滚动在顶部）丢弃上一页图片', async ({ page }) => {
+  const blob = await controlBlob(page);
+  const saved = countDownloads(page);
+  await page.route(paths.movement, (route) => route.fulfill({ json: movement(3, '', 40) }));
+  await page.goto('/hr-dashboard/movement');
+  const table = article(page, '编制统计表');
+  await expect(table.getByText(`${prefix}编制0`, { exact: true })).toBeVisible();
+  await blob.mode('hold');
+  await download(page).click();
+  await blob.held();
+  await table.locator('.ant-pagination-item-2').click();
+  await expect(table.getByText(`${prefix}编制20`, { exact: true }), '第 2 页确实显示').toBeVisible();
+  await expect(table.getByText(`${prefix}编制0`, { exact: true })).toHaveCount(0);
+  await blob.mode('pass');
+  await blob.release();
+  await expect(page.getByText('正在生成图片')).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({ hasText: '图片生成失败，请重试' }), '翻页后丢弃旧页图片').toBeVisible();
+  expect(saved, '生成中翻页不得保存上一页图片').toEqual([]);
+
+  const png = await savePng(page);
+  await same(page, png, table.locator('.ant-table-body'), '重新下载为第 2 页', 20);
 });
 
 test('AC-FE-R2f-11 迟到回执、401、换租户与无数据权限停用下载，真实零值可保存', async ({ page }) => {
