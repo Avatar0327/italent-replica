@@ -515,7 +515,7 @@ classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表�
   await expect(list.getByText(`${prefix}实例_0`, { exact: true })).toBeVisible();
   const body = list.locator('.ant-table-body');
   // 两轴都滚到中间；单元格涂成可逆推行列的纯色、文字透明，PNG 中按像素精确判定行列。
-  const layout = await body.evaluate((node) => {
+  const layout = await body.evaluate((node: HTMLElement) => {
     node.scrollIntoView({ block: 'center' });
     node.scrollTop = 250;
     node.scrollLeft = Math.round((node.scrollWidth - node.clientWidth) / 2);
