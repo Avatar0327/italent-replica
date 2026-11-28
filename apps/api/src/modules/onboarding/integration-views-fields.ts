@@ -59,6 +59,8 @@ const VIEW_ROWS: Record<ViewName, Spec> = {
   'not-started': NOT_STARTED_ROW,
 };
 
+/** 阶段名称与阶段键共用的字段权：详情投影与阶段筛选必须同口径。 */
+const STAGE_FIELD = 'name';
 const PLAN_HEAD: Spec = { ...PLAN_ROW, attempt: null, origin: false };
 const PLAN_TASK: Spec = {
   id: 'id',
@@ -69,8 +71,8 @@ const PLAN_TASK: Spec = {
   startOn: 'startOn',
   dueOn: 'dueOn',
   completedAt: 'completedAt',
-  stageKey: 'name',
-  stageName: 'name',
+  stageKey: STAGE_FIELD,
+  stageName: STAGE_FIELD,
   category: false,
   reminderDays: false,
   carriedFromTaskId: 'id',
@@ -147,6 +149,8 @@ export function assertViewFields(view: ViewName, filters: ViewFilters, viewable:
   if (!viewAvailable(view, viewable)) throw forbidden('截止日 / 状态');
   if ((filters.dueFrom || filters.dueTo) && !allowed(viewable, 'dueOn')) throw forbidden('截止日');
   if (filters.status && !allowed(viewable, 'status')) throw forbidden('状态');
+  // 详情里 stageKey 走 name 字段权，筛选同口径，否则命中 / 未命中的条数会泄露阶段归属（第 4 轮 P2）。
+  if (filters.stageKey && !allowed(viewable, STAGE_FIELD)) throw forbidden('阶段');
 }
 
 /** 排序键同样不得泄露未授权字段的相对顺序：无对应字段权时改按结构序。 */

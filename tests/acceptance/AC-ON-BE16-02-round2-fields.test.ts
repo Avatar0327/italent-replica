@@ -124,7 +124,7 @@ describe('AC-ON-BE16-02 第 2 轮 P2-4 筛选与统计按字段权在查询前�
     expect(list.items.every((item) => !('dueOn' in item))).toBe(true);
   });
 
-  it('字段权齐全时筛选与计数照常（含阶段筛选不需字段权）', async () => {
+  it('字段权齐全时筛选与计数照常', async () => {
     const all = restricted(w, { employment: [w.orgA], plan: [w.orgA] });
     const ranged = await w.json<{ total: number }>(
       await w.get('/views/tasks?dueFrom=2026-11-18&dueTo=2026-11-18', all),
