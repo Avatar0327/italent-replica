@@ -9885,6 +9885,10 @@
       },
       "module": "onboarding",
       "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10127,6 +10131,10 @@
       },
       "module": "onboarding",
       "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10152,6 +10160,10 @@
       },
       "module": "onboarding",
       "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -27358,7 +27370,8 @@
           "TenantBase.OnboardingPreparation:view"
         ],
         "scope": [
-          "employment scope"
+          "employment scope",
+          "employment visibility"
         ],
         "scopePoint": [
           "employment point"
@@ -27405,7 +27418,8 @@
           "TenantBase.OnboardingPreparation:view"
         ],
         "scope": [
-          "employment scope"
+          "employment scope",
+          "employment visibility"
         ],
         "scopePoint": [
           "employment point"
