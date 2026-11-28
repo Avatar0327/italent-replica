@@ -563,8 +563,9 @@ function applyRenumber(base, plan) {
   const snapshots = plan.renames.length ? rebasedSnapshots(base, plan) : [];
   const written = new Set();
   plan.renames.forEach(({ from, to }, i) => {
-    // 同名（未改号）的 SQL 已在合并结果里：保留工作区 / 索引里的版本，不从分支提交读回（会覆盖冲突后人工修正的内容）
-    const keepStaged = from.tag === to.tag && existsSync(path.join(ROOT, sqlPath(to.tag)));
+    // 同名（未改号）的 SQL 已在合并结果里：保留工作区 / 索引里的版本，不从分支提交读回（会覆盖冲突后人工修正的内容）。
+    // 只在 changed=false（仅补 journal / 快照）时生效；有改号或旧名清理时维持原行为，从 base.head 写入
+    const keepStaged = !plan.changed && from.tag === to.tag && existsSync(path.join(ROOT, sqlPath(to.tag)));
     if (!keepStaged)
       writeRepo(sqlPath(to.tag), show(base.head, sqlPath(from.tag)) ?? fail(`缺少 ${sqlPath(from.tag)}`));
     writeRepo(snapshotPath(to.idx), drizzleJson(snapshots[i]));
