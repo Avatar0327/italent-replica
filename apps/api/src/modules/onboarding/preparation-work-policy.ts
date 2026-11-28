@@ -19,6 +19,10 @@ import { PREPARATION, PREPARATION_BUTTONS } from './preparation-work-access.js';
 const entryScope = guardScope('onboarding.requirePreparationTarget', NOT_FOUND);
 const mineScope = guardScope('onboarding.requirePreparationAssignee', NOT_FOUND);
 
+type Spec = Parameters<typeof object>[0];
+const update = (obj: Spec['object'], scope: Spec['scope'], fields: Spec['fields'], btn: Spec['button']) =>
+  object({ object: obj, operation: 'update', scope, fields, button: btn });
+
 function entryCarriers(fields: ReturnType<typeof projector> | ReturnType<typeof fixed>) {
   return [EMPLOYMENT_OBJECT, PREPARATION].map((code) =>
     object({
@@ -40,20 +44,8 @@ function entryWrite(action: 'start' | 'remind') {
   return all(
     [
       ...entryCarriers(fields),
-      object({
-        object: EMPLOYMENT_OBJECT,
-        operation: 'update',
-        scope: entryScope,
-        button: button(mapped.code, mapped.level),
-        fields,
-      }),
-      object({
-        object: PREPARATION,
-        operation: 'update',
-        scope: entryScope,
-        button: noButton('准备事项业务按钮由任职对象判定'),
-        fields,
-      }),
+      update(EMPLOYMENT_OBJECT, entryScope, fields, button(mapped.code, mapped.level)),
+      update(PREPARATION, entryScope, fields, noButton('准备事项业务按钮由任职对象判定')),
     ],
     fields,
     {
@@ -73,44 +65,15 @@ function entryWrite(action: 'start' | 'remind') {
 }
 
 const actionFields = noFields('仅决定准备事项可用动作');
-const entryActions = all(
-  [
-    object({
-      object: EMPLOYMENT_OBJECT,
-      operation: 'update',
-      scope: entryScope,
-      fields: actionFields,
-      button: button(PREPARATION_BUTTONS.start.code, PREPARATION_BUTTONS.start.level),
-    }),
-    object({
-      object: EMPLOYMENT_OBJECT,
-      operation: 'button',
-      scope: entryScope,
-      fields: actionFields,
-      button: button(PREPARATION_BUTTONS.remind.code, PREPARATION_BUTTONS.remind.level),
-    }),
-  ],
-  actionFields,
-);
-const mineActions = all(
-  [
-    object({
-      object: PREPARATION,
-      operation: 'update',
-      scope: mineScope,
-      fields: actionFields,
-      button: button(PREPARATION_BUTTONS.complete.code, PREPARATION_BUTTONS.complete.level),
-    }),
-    object({
-      object: PREPARATION,
-      operation: 'button',
-      scope: mineScope,
-      fields: actionFields,
-      button: button(PREPARATION_BUTTONS.batch.code, PREPARATION_BUTTONS.batch.level),
-    }),
-  ],
-  actionFields,
-);
+type Btn = (typeof PREPARATION_BUTTONS)[keyof typeof PREPARATION_BUTTONS];
+const actions = (scope: typeof entryScope, buttons: readonly Btn[]) =>
+  all(
+    buttons.map((b) => update(b.object, scope, actionFields, button(b.code, b.level))),
+    actionFields,
+  );
+const { start, remind, complete, batch } = PREPARATION_BUTTONS;
+const entryActions = actions(entryScope, [start, remind]);
+const mineActions = actions(mineScope, [complete, batch]);
 
 const mineFields = projector('onboarding.projectMyPreparation', 'onboarding.myPreparation');
 const mineView = () =>
