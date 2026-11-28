@@ -10,6 +10,7 @@ import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardNestedPie } from './BoardNestedPie.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback } from './ReadState.js';
+import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
 import { m } from './messages.js';
 import { memberDetailTable, organizationCandidatesUrl } from './model.js';
 import {
@@ -130,7 +131,13 @@ function Card({
       <header>
         <h2>{card.name}</h2>
         {'options' in card && (
-          <Button type="link" aria-label={m.viewDetails} disabled={!openGroup} onClick={() => openGroup?.()}>
+          <Button
+            type="link"
+            aria-label={m.viewDetails}
+            data-board-png="exclude"
+            disabled={!openGroup}
+            onClick={() => openGroup?.()}
+          >
             {m.viewDetails}
           </Button>
         )}
@@ -178,7 +185,7 @@ function MovementDetails({ board, departmentText }: { board: MovementRead; depar
   );
 }
 
-export function MovementBoard({ today, refresh }: { today: string; refresh(): void }) {
+export function MovementBoard({ title, today, refresh }: BoardProps) {
   const board = useBoardRead<Filters, Target, MovementOverview, MovementDetail>(
     { asOf: today },
     movementOverviewUrl,
@@ -191,10 +198,16 @@ export function MovementBoard({ today, refresh }: { today: string; refresh(): vo
   );
   const department = organizationField(candidates, 'departmentId', m.movementDepartment);
   const appliedDepartment = data && board.filters.departmentId;
-  if (board.login) return <PageState kind="login" />;
+  const png = useBoardPng(title, board);
+  if (board.login)
+    return (
+      <BoardFrame heading={title} png={png}>
+        <PageState kind="login" />
+      </BoardFrame>
+    );
 
   return (
-    <>
+    <BoardFrame heading={title} png={png}>
       <div className="list-card hr-dashboard-filters">
         {!forbidden && (
           <QueryFilters
@@ -230,6 +243,6 @@ export function MovementBoard({ today, refresh }: { today: string; refresh(): vo
         board={board}
         departmentText={appliedDepartment ? department.appliedText?.(appliedDepartment, board.filters) : undefined}
       />
-    </>
+    </BoardFrame>
   );
 }

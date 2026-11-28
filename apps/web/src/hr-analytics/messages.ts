@@ -7,6 +7,8 @@ export const m = {
   structure: '人员结构分析',
   contract: {
     title: '合同情况',
+    // 整板 PNG 文件名沿用原站看板名（§5.2 第 1 条）。
+    pngTitle: '合同变动｜签署情况统计',
     changes: '合同变动统计',
     changeScope: '统计已生效的合同申请。终止按实际终止日，其他按生效日。',
     signatures: '签署情况统计',
@@ -21,6 +23,12 @@ export const m = {
       typeId: '合同类型',
       termType: '合同期限类型',
     },
+  },
+  png: {
+    download: '下载',
+    busy: '正在生成图片',
+    failed: '图片生成失败，请重试',
+    tooLarge: '看板过大，无法生成图片',
   },
   structureScope: '统计范围为数据权限内的在职内部员工（含试用，不含实习生）。',
   movement: '人员流动分析',
