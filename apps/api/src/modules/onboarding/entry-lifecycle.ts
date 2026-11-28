@@ -20,6 +20,8 @@ import { enqueueCollectionCreation, retireCollectionCreation } from './collectio
 import { retireCollectionSubmission } from './collection-approval.js';
 import { generateMaterialList } from './material-list.js';
 import { rebaseEntryPreparations } from './preparation-launch-state.js';
+import { reconcileEntryPreparations } from './preparation-reconcile.js';
+import { registerEntrySourceEvents } from '../employment/entry-source-events.js';
 
 const cases = onboardingEntryCases;
 const businesses = employmentBusinessObjects;
@@ -175,4 +177,6 @@ const lifecycle: EntryLifecyclePort = {
 /** 本片装配事务端口。创建事件随待入职业务事务提交。 */
 export function registerOnboardingContract(): void {
   registerEntryLifecyclePort(lifecycle);
+  // 待入职编辑后重算未完成准备项（16a-3b 第 2 轮 P2-1）；订阅方按名称登记，同名同实现幂等
+  registerEntrySourceEvents('onboarding-preparation', reconcileEntryPreparations);
 }

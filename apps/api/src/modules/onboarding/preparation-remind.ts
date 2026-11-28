@@ -3,7 +3,7 @@
  * 通知只登记站内待发（pending）；重复调度由通知键去重，不多发。锁序与发起内核一致：员工 → 业务头 → 阶段 → 任务。
  */
 import { and, eq, inArray, onboardingPreparationTasks as tasks, sql, withTenant, type Db, type Tx } from '@italent/db';
-import { tenantLocalDate } from '@italent/domain';
+import { addDays, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
@@ -80,7 +80,8 @@ export async function remindEntryPreparations(
       receipts.push({ itemId, status: 'failed', code: 'PREPARATION_NOT_OPEN' });
       continue;
     }
-    await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', ctx.commandId);
+    // 手动 / 自动催办周期键分开前缀，避免手动命令 ID 恰好等于业务日时与自动日键相撞（§8）
+    await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `cmd:${ctx.commandId}`);
     receipts.push({ itemId, taskId: task.id, revision: task.revision, status: 'reminded' });
   }
   return receipts;
@@ -88,24 +89,28 @@ export async function remindEntryPreparations(
 
 type Candidate = EntryCaseWriteRef;
 
-/** 候选 = 已到期的预定任务 + 还没有任何任务的待入职阶段（首次发起）。 */
-async function launchCandidates(tx: Tx, tenantId: string, day: string) {
-  const due = await listDuePreparations(tx, tenantId, day, BATCH_SIZE);
+/**
+ * 候选 = 已到期的预定任务 + 当日尚未扫描的待入职阶段（首次发起、已办 / 已关闭后补发都在内，按事项判断欠缺）。
+ * “当日已扫描”和退避时间存在阶段行上（prep_checked_on / prep_retry_at），每轮取一个有界窗口并推进，
+ * 前 100 个都不匹配也不会永远占着窗口；改期 / 恢复 / 编辑重置当日标记（preparation-launch-state.ts）。
+ */
+async function launchCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
+  const due = await listDuePreparations(tx, tenantId, day, BATCH_SIZE, undefined, now);
   const fresh = rowsOf<Candidate>(
     await tx.execute(sql`
     SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
       b.id AS "businessId", b.revision AS "businessRevision"
     FROM onboarding_entry_cases c
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
-    WHERE c.tenant_id=${tenantId} AND c.state='pending'
-      AND NOT EXISTS (SELECT 1 FROM onboarding_preparation_tasks t WHERE t.tenant_id=c.tenant_id AND t.case_id=c.id)
+    WHERE c.tenant_id=${tenantId} AND c.state='pending' AND c.prep_checked_on IS DISTINCT FROM ${day}::date
+      AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${now.toISOString()}::timestamptz)
     ORDER BY c.id LIMIT ${BATCH_SIZE}
   `),
   );
   return [...new Map([...due, ...fresh].map((row) => [row.caseId, row as Candidate])).values()];
 }
 
-async function remindCandidates(tx: Tx, tenantId: string, day: string) {
+async function remindCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
   return rowsOf<Candidate>(
     await tx.execute(sql`
     SELECT DISTINCT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
@@ -115,12 +120,16 @@ async function remindCandidates(tx: Tx, tenantId: string, day: string) {
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     WHERE t.tenant_id=${tenantId} AND t.status='open' AND t.next_remind_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
+      AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${now.toISOString()}::timestamptz)
     ORDER BY c.id LIMIT ${BATCH_SIZE}
   `),
   );
 }
 
-/** 到期自动催办：每任务每日一次；推进 nextRemindOn 只清空，不动任务版本，避免打断办理人的 If-Match。 */
+/**
+ * 到期自动催办：每任务每个租户业务日一次（自动日键 `day:`）。催办后 nextRemindOn 推进到下一业务日，
+ * 到入职日（含）为止，之后清空；不动任务版本，避免打断办理人的 If-Match。
+ */
 async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate, day: string) {
   await lockPendingEntry(tx, { ...ctx, expectedRevision: ref.businessRevision }, ref.businessId);
   const stage = await entryLifecyclePort().lockForWrite(tx, entryCaseContext(ctx), ref, ['pending']);
@@ -137,11 +146,12 @@ async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate, da
       ),
     )
     .for('update');
+  const next = addDays(day, 1);
   for (const task of due) {
-    await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', day);
+    await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `day:${day}`);
     await tx
       .update(tasks)
-      .set({ nextRemindOn: null, updatedAt: ctx.now })
+      .set({ nextRemindOn: next <= stage.pendingDate ? next : null, updatedAt: ctx.now })
       .where(and(eq(tasks.tenantId, ctx.tenantId), eq(tasks.id, task.id)));
   }
 }
@@ -151,14 +161,49 @@ function stale(error: unknown) {
   return error instanceof AppError && (error.status === 409 || error.status === 404);
 }
 
+/** 忙锁（lock_timeout，SQLSTATE 55P03）：别的事务正持有员工 / 业务锁，跳过这一个候选，稍后重试。 */
+function busy(error: unknown) {
+  const code = (value: unknown) => (value as { code?: string } | undefined)?.code;
+  return code(error) === '55P03' || code((error as { cause?: unknown } | undefined)?.cause) === '55P03';
+}
+
+/** 单个候选的等锁上限与整轮预算：定时器共享一个时点，准备步骤不能无限串行等锁拖住后面的步骤。 */
+const LOCK_WAIT_MS = 1500;
+const SLOT_BUDGET_MS = 30_000;
+const RETRY_BASE_MS = 60_000;
+const RETRY_MAX_MS = 60 * 60_000;
+
+/** 失败 / 忙锁后的退避（指数，1 分钟起，上限 1 小时）；成功清零。状态在阶段行上，不推进阶段版本。 */
+async function recordOutcome(db: Db, tenantId: string, caseId: string, now: Date, outcome: 'ok' | 'busy' | 'failed') {
+  await withTenant(db, tenantId, async (tx) => {
+    if (outcome === 'ok') {
+      await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_failures=0, prep_retry_at=NULL
+        WHERE tenant_id=${tenantId} AND id=${caseId}::uuid`);
+      return;
+    }
+    const baseSeconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
+    await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_failures=prep_failures+1,
+      prep_retry_at=${now.toISOString()}::timestamptz
+        + make_interval(secs => LEAST(${RETRY_MAX_MS / 1000}::int,
+          ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))
+      WHERE tenant_id=${tenantId} AND id=${caseId}::uuid`);
+  });
+}
+
 export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
+  const started = Date.now();
   for await (const tenant of activeTenants(db, null)) {
     const day = tenantLocalDate(clock(), tenant.timezone);
     const jobs = [
       {
         label: 'launch',
         find: launchCandidates,
-        run: (tx: Tx, ctx: EmploymentContext, ref: Candidate) => startEntryPreparations(tx, ctx, ref, 'auto'),
+        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
+          await startEntryPreparations(tx, ctx, ref, 'auto');
+          // 当日已扫描：发起成功（含“没有可发起的事项”）后推进，下一轮取窗口之后的候选
+          await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_checked_on=${day}::date
+            WHERE tenant_id=${tenant.id} AND id=${ref.caseId}::uuid`);
+        },
       },
       {
         label: 'remind',
@@ -167,8 +212,9 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
       },
     ];
     for (const job of jobs) {
-      const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant.id, day));
+      const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant.id, day, clock()));
       for (const ref of targets) {
+        if (Date.now() - started > SLOT_BUDGET_MS) return;
         const ctx: EmploymentContext = {
           tenantId: tenant.id,
           timezone: tenant.timezone,
@@ -179,11 +225,16 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
         };
         try {
           await withTenant(db, tenant.id, async (tx) => {
+            await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
             await lockEmploymentEmployee(tx, ctx, ref.employeeId);
             await job.run(tx, ctx, ref);
           });
+          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, 'ok');
         } catch (error) {
-          if (!stale(error)) onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
+          // 过期候选（改期 / 取消 / 被他人先处理）与忙锁都退避一段时间，让出窗口，下一轮取之后的候选
+          const skip = stale(error) || busy(error);
+          if (!skip) onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
+          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, skip ? 'busy' : 'failed').catch(onError);
         }
       }
     }

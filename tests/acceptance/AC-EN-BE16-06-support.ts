@@ -1,5 +1,4 @@
 /** BE-16 16a-3b 准备办理验收夹具：全放行授权、可调时钟、办理人账号、通知读取。 */
-import { randomUUID } from 'node:crypto';
 import { approvalNotifications, eq, grantMembership, sql, withTenant } from '@italent/db';
 import { expect } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
@@ -9,6 +8,7 @@ import { registerScopeProvider } from '../../apps/api/src/modules/permission/mod
 import { addHire, hireBody, entryWorld } from './AC-EN-BE2a-support.js';
 import { newUser } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import { uniqueSuffix } from './support/unique.js';
 import type { Db } from '@italent/db';
 
 export const BASE = '/api/tenant/onboarding';
@@ -47,7 +47,7 @@ export async function prepWorld(db: Db, label: string, start = '2026-10-01T12:00
     expect(errors).toEqual([]);
   };
   const configure = async (assignees: object[], extra: { item?: object; rule?: object } = {}) => {
-    const code = 'ZZ_BE16_' + randomUUID().slice(0, 8).toUpperCase();
+    const code = 'ZZ_BE16_' + uniqueSuffix().toUpperCase();
     const item = await json<{ id: string }>(
       await admin('POST', '/preparation-items', {
         ifMatch: 0,

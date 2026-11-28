@@ -1,7 +1,7 @@
 /**
  * BE-16 16a-3b 第 2 轮返工（审查 P2-1 ～ P2-9）：待入职编辑联动回收、重放按当前受托裁剪、批量版本前置与可用动作、
  * 有界调度、改期 / 恢复后重新发起、逐日催办、通知文案、工号留空。docs/08_设计/R2-T01 §6.1、§8、§9.1。
- * 办理请求体沿用 16a-3b 首轮契约（单条 `{values}`、批量 `targets:[{id}]`），新契约字段随各用例单独写明。
+ * 办理请求按 §9.1 新契约：单条 `{values, businessId, businessRevision}`，批量逐行 `{id, revision, businessId, businessRevision}`。
  */
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
@@ -33,18 +33,36 @@ vi.mock('../../apps/api/src/modules/onboarding/preparation-work.js', async (impo
 
 const testDb = useTestDb();
 const ZZ = 'ZZ_BE16_R2_';
-type Todo = { id: string; revision: number; name: string; availableActions?: string[] };
+type Todo = {
+  id: string;
+  revision: number;
+  businessId: string;
+  businessRevision: number;
+  name: string;
+  availableActions?: string[];
+};
 type Request = ReturnType<PrepWorld['as']>;
 
 const mine = async (request: Request) =>
   (await json<{ items: Todo[] }>(await request('GET', '/my/preparations'))).items;
 const complete = (request: Request, todo: Todo, values: object = { remark: 'ZZ_BE16_DONE' }) =>
-  request('POST', `/my/preparations/${todo.id}/complete`, { ifMatch: todo.revision, body: { values } });
+  request('POST', `/my/preparations/${todo.id}/complete`, {
+    ifMatch: todo.revision,
+    body: { values, businessId: todo.businessId, businessRevision: todo.businessRevision },
+  });
 const batch = (request: Request, todos: Todo[], key: string, values: object = { remark: 'ZZ_BE16_BATCH' }) =>
   request('POST', '/my/preparations/complete-batch', {
     ifMatch: 0,
     idempotencyKey: key,
-    body: { targets: todos.map(({ id }) => ({ id })), values },
+    body: {
+      targets: todos.map(({ id, revision, businessId, businessRevision }) => ({
+        id,
+        revision,
+        businessId,
+        businessRevision,
+      })),
+      values,
+    },
   });
 const count = (rows: { kind: string; recipientUserId: string }[], user: string, kind: string) =>
   rows.filter((row) => row.recipientUserId === user && row.kind === kind).length;
@@ -94,7 +112,7 @@ it('AC-EN-06 P2-3 批量逐行校验任务版本与业务版本，一行陈旧�
   await w.pending(ZZ + 'VERSION', '2026-10-08');
   w.clock.now = new Date('2026-10-05T12:00:00Z');
   await w.poll();
-  const todos = (await mine(a.request)) as (Todo & { businessId: string; businessRevision: number })[];
+  const todos = await mine(a.request);
   expect(todos).toHaveLength(3);
   const row = (todo: (typeof todos)[number], patch: object = {}) => ({
     id: todo.id,
@@ -168,7 +186,7 @@ it('AC-EN-06 P2-4 批量中途存储故障后同键续跑：已落地的项不�
   await w.pending(ZZ + 'RESUME', '2026-10-08');
   w.clock.now = new Date('2026-10-05T12:00:00Z');
   await w.poll();
-  const todos = (await mine(a.request)) as (Todo & { businessId: string; businessRevision: number })[];
+  const todos = await mine(a.request);
   const targets = todos.map(({ id, revision, businessId, businessRevision }) => ({
     id,
     revision,
@@ -288,7 +306,7 @@ it('AC-EN-02 P2-8 准备通知接入受限文案：标题、正文有内容且�
   const todo = items.find((item) => item.template === 'onboarding_preparation_todo');
   expect(todo).toMatchObject({
     title: expect.stringContaining('准备'),
-    body: expect.stringContaining(ZZ),
+    body: expect.stringContaining('ZZ_BE16_'),
     status: 'pending',
   });
 });
@@ -323,7 +341,7 @@ it('AC-EN-06 P2-9 工号字段非必填且留空：回写前拒绝并保持待�
  */
 async function queueBehindMisses(w: PrepWorld, misses: number) {
   const other = await w.session.org(ZZ + 'MISS_ORG', { establishedOn: '2026-01-01' });
-  const hits = [];
+  const hits: string[] = [];
   for (let i = 0; i < 8; i++) hits.push((await w.pending(`${ZZ}HIT${i}`, '2026-10-08')).employee.id);
   const cases = () =>
     withTenant(w.db, w.tenant, async (tx) =>
@@ -368,3 +386,51 @@ it('AC-EN-02 P2-5 前 100 个候选都不匹配规则时，第 101 个匹配候�
   for (let i = 0; i < 3 && !(await launched()); i++) await w.poll();
   expect(await launched()).toBe(1);
 }, 900_000);
+
+it('AC-EN-06 两条邮箱规则都命中时首条失败不回退次条：待办保持，邮箱不写入（EN-R12）', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R2_MAILRULES');
+  const a = await w.member(ZZ + 'MA');
+  await w.configure([{ kind: 'member', id: a.id }], {
+    item: {
+      category: 'work_email',
+      fields: [{ code: 'workEmail', label: '工作邮箱', required: false, writeback: 'employee.workEmail' }],
+    },
+  });
+  const entry = await w.pending(ZZ + 'MAIL', '2026-10-08');
+  await json(
+    await w.api.request('PATCH', `/api/tenant/personnel/employees/${entry.employee.id}`, {
+      tenant: w.tenant,
+      user: w.user,
+      ifMatch: 0,
+      body: { namePinyin: 'ZhangSan' },
+    }),
+  );
+  const current = await json<{ revision: number }>(await w.session.request('GET', '/entry-email-rules'));
+  const rule = (name: string, priority: number, prefixField: string) => ({
+    name,
+    priority,
+    orgIds: [w.org.id],
+    prefixField,
+    domain: 'example.com',
+  });
+  // 首条用“姓名拼音首字母”：该员工没有首字母 → 前缀为空失败；次条“姓名全拼”本可成功，但不得兜底
+  await json(
+    await w.session.request('PUT', '/entry-email-rules', {
+      ifMatch: current.revision,
+      body: { entryEmailRules: [rule('ZZ_BE16_FIRST', 1, 'pinyinInitials'), rule('ZZ_BE16_SECOND', 2, 'namePinyin')] },
+    }),
+  );
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  const [todo] = await mine(a.request);
+  const denied = await complete(a.request, todo!, {});
+  expect(denied.status, await denied.clone().text()).toBe(409);
+  expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
+  const emails = await withTenant(w.db, w.tenant, async (tx) =>
+    rowsOf<{ workEmail: string | null }>(
+      await tx.execute(sql`SELECT work_email AS "workEmail" FROM personnel_employee_versions
+        WHERE tenant_id = ${w.tenant} AND employee_id = ${entry.employee.id}`),
+    ),
+  );
+  expect(emails.every((row) => row.workEmail === null)).toBe(true);
+});

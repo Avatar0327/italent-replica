@@ -65,6 +65,15 @@ it('AC-OF-10 Offer 同步待入职后，准备任务按生产轮询发起一次�
     tx.select().from(approvalNotifications).where(eq(approvalNotifications.businessType, 'onboarding_preparation')),
   );
   expect(notices).toMatchObject([{ kind: 'todo', status: 'pending', recipientUserId: w.user.id }]);
+  // 同一 Offer 的同步事件重复到达（客户端重试 / 事件重放）：不多生任务，不多发待办通知
+  const replay = await w.sync(offer, (await w.read(offer.id)).revision);
+  expect(replay.status).toBeLessThan(500);
+  await poll();
+  expect(await tasks()).toHaveLength(1);
+  const after = await withTenant(db, w.tenant.id, (tx) =>
+    tx.select().from(approvalNotifications).where(eq(approvalNotifications.businessType, 'onboarding_preparation')),
+  );
+  expect(after).toHaveLength(1);
   now = new Date('2026-10-18T12:00:00Z');
   await poll();
   expect(await tasks()).toHaveLength(1);

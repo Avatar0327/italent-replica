@@ -31,8 +31,12 @@ export async function listDuePreparations(
   day: string,
   limit: number,
   after?: { dueOn: string; taskId: string },
+  notBefore?: Date,
 ) {
   checkPage({ limit, offset: 0 });
+  const retryReady = notBefore
+    ? sql`AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${notBefore.toISOString()}::timestamptz)`
+    : sql``;
   return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string }>(
     await tx.execute(sql`
     SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
@@ -44,6 +48,7 @@ export async function listDuePreparations(
     WHERE t.tenant_id=${tenantId} AND t.status='scheduled' AND t.next_due_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
       ${after ? sql`AND (t.next_due_on, t.id)>(${after.dueOn}::date,${after.taskId}::uuid)` : sql``}
+      ${retryReady}
     ORDER BY t.next_due_on,t.id LIMIT ${limit}
   `),
   );
@@ -52,13 +57,21 @@ export async function listDuePreparations(
 /** 本人只读当前受托任务的办理表单。生产读路由及动作权限在 16a-3b 接入。 */
 export async function listMyPreparations(tx: Tx, tenantId: string, userId: string, page: PageQuery, taskId?: string) {
   checkPage(page);
-  const rows = rowsOf<{ id: string; revision: number; form: PreparationTask['formSnapshot'] }>(
+  const rows = rowsOf<{
+    id: string;
+    revision: number;
+    businessId: string;
+    businessRevision: number;
+    form: PreparationTask['formSnapshot'];
+  }>(
     await tx.execute(sql`
-    SELECT t.id, t.revision, t.form_snapshot AS form FROM onboarding_preparation_assignees a
+    SELECT t.id, t.revision, t.form_snapshot AS form, c.current_business_id AS "businessId",
+      b.revision AS "businessRevision" FROM onboarding_preparation_assignees a
     JOIN tenant_memberships m ON m.tenant_id=a.tenant_id AND m.user_id=a.user_id AND m.status='active'
     JOIN onboarding_preparation_tasks t ON t.tenant_id=a.tenant_id AND t.id=a.task_id AND t.status='open'
     JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id
       AND c.state='pending' AND c.revision=t.case_revision
+    JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     JOIN LATERAL employment_record_status(c.tenant_id,c.current_business_id) s ON true
     WHERE s.employee_status=${EMPLOYEE_STATUS.pendingEntry}
       AND s.entry_status IS DISTINCT FROM ${ENTRY_STATUS.cancelled}
@@ -67,9 +80,12 @@ export async function listMyPreparations(tx: Tx, tenantId: string, userId: strin
     ORDER BY t.id LIMIT ${taskId ? 1 : page.limit} OFFSET ${taskId ? 0 : page.offset}
   `),
   );
-  return rows.map(({ id, revision, form }) => ({
+  // 办理请求带回任务版本与所属入职业务标识 / 版本（§9.1），服务端不再自行现读业务版本
+  return rows.map(({ id, revision, businessId, businessRevision, form }) => ({
     id,
     revision,
+    businessId,
+    businessRevision,
     name: form.name,
     fields: form.fields.map(({ writeback: _writeback, ...field }) => field),
   }));

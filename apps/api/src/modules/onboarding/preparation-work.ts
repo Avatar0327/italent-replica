@@ -7,11 +7,17 @@ import { AppError } from '../../errors.js';
 import { assignEmployeeCode, assignEntryEmail } from '../employment/entry-writeback.js';
 import { entryCaseContext } from '../employment/entry-case.js';
 import { entryLifecyclePort } from '../employment/onboarding-entry-port.js';
-import { lockPendingEntry } from '../employment/employee-status.js';
-import { rowsOf } from '../employment/read-model.js';
+import { isPendingEntryRecord, lockPendingEntry } from '../employment/employee-status.js';
+import { loadEmploymentRecord, rowsOf } from '../employment/read-model.js';
 import { lockEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { auditPreparationTask, type PreparationTask } from './preparation-launch-state.js';
+import {
+  auditPreparationTask,
+  matchesPreparationRule,
+  preparationDay,
+  preparationFacts,
+  type PreparationTask,
+} from './preparation-launch-state.js';
 import { notifyPreparation, openAssignees } from './preparation-notify.js';
 
 const MAX_VALUE = 500;
@@ -26,9 +32,12 @@ export function validatePreparationValues(form: PreparationTask['formSnapshot'],
         reason: 'PREPARATION_VALUES_INVALID',
       });
   }
-  for (const field of form.fields)
-    if (field.required && field.writeback !== 'employee.workEmail' && !values[field.code]?.trim())
+  for (const field of form.fields) {
+    // 工号映射字段即使配置为非必填，提交时也必须给出有效编号（U11）：留空不能进入回写，否则会清空主档工号或 500。
+    const needed = field.required || field.writeback === 'employee.code';
+    if (needed && field.writeback !== 'employee.workEmail' && !values[field.code]?.trim())
       throw new AppError('VALIDATION_FAILED', `${field.label}必填`, { reason: 'PREPARATION_VALUES_INVALID' });
+  }
 }
 
 interface Located {
@@ -87,25 +96,43 @@ async function writeBack(
   return result;
 }
 
-/** 完成本人待办。expectedRevision 为 null 时（批量）不比任务版本，只认当前仍为待办。 */
+/** 客户端读到待办时的版本（§9.1）：任务版本、所属入职业务标识与版本；办理时逐项比对，不由服务端现读代替。 */
+export interface PreparationVersions {
+  readonly taskRevision: number;
+  readonly businessId: string;
+  readonly businessRevision: number;
+}
+
+/** 完成本人待办。任务版本与入职业务标识 / 版本必须与客户端所读一致，否则 409，由客户端刷新后重提。 */
 export async function completePreparation(
   tx: Tx,
   ctx: EmploymentContext,
   taskId: string,
   values: Record<string, string>,
-  expectedRevision: number | null,
+  versions: PreparationVersions,
 ) {
   const at = await locate(tx, ctx, taskId);
   await lockEmploymentEmployee(tx, ctx, at.employeeId);
   const bizCtx = { ...ctx, expectedRevision: at.businessRevision };
   await lockPendingEntry(tx, bizCtx, at.businessId);
+  // 业务头已锁：此处的版本是权威值，比对客户端所读的入职业务
+  if (at.businessId !== versions.businessId || at.businessRevision !== versions.businessRevision)
+    throw new AppError('REVISION_CONFLICT', '入职业务已变化，请刷新后重提', { reason: 'BUSINESS_REVISION_CONFLICT' });
   const stage = await entryLifecyclePort().lockForWrite(tx, entryCaseContext(ctx), at, ['pending']);
   const locked = await lockTask(tx, ctx.tenantId, taskId);
   const mine = (await openAssignees(tx, ctx.tenantId, taskId)).includes(ctx.userId);
   if (!locked || locked.status !== 'open' || !mine || locked.caseRevision !== stage.revision)
     throw conflict('PREPARATION_NOT_OPEN', '待办已被他人办理、撤销或已失效');
-  if (expectedRevision !== null && locked.revision !== expectedRevision)
-    throw new AppError('REVISION_CONFLICT', '待办已变化，请刷新后重提');
+  if (locked.revision !== versions.taskRevision) throw new AppError('REVISION_CONFLICT', '待办已变化，请刷新后重提');
+  // 办理锁内复核匹配事实（部门等）：别处已改到规则范围外的待办不能再办，旧受托人也不例外（P2-1）
+  const actor = entryCaseContext(ctx);
+  const record = await loadEmploymentRecord(tx, ctx.tenantId, at.businessId, preparationDay(actor));
+  if (
+    !record ||
+    !isPendingEntryRecord(record) ||
+    !matchesPreparationRule(locked.ruleSnapshot, await preparationFacts(tx, actor, record))
+  )
+    throw conflict('PREPARATION_SCOPE_CHANGED', '待办所属范围已变化，已不再需要办理');
   validatePreparationValues(locked.formSnapshot, values);
   const result = await writeBack(tx, bizCtx, locked, at.businessId, values);
   // 回写可能经任职编辑推进阶段并重排本任务；以锁内最新行为准，不再open就回滚。

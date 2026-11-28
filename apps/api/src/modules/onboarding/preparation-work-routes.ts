@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { withTenant } from '@italent/db';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -9,13 +8,17 @@ import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { pageQuery, parseBody, revision, uuidParam } from '../job/context.js';
+import { submitPreparationBatch } from './preparation-batch.js';
 import { listMyPreparations } from './preparation-launch-read.js';
 import { completePreparation } from './preparation-work.js';
 import {
+  entryPreparationActions,
+  myPreparationActions,
   requirePreparationEntryWrite,
   requirePreparationHandler,
-  requirePreparationView,
+  requirePreparationReceiptVisible,
   requirePreparationTarget,
+  requirePreparationView,
 } from './preparation-work-access.js';
 import { PREPARATION_WORK_POLICIES } from './preparation-work-policy.js';
 import { listEntryPreparations } from './preparation-work-view.js';
@@ -24,11 +27,15 @@ import { remindEntryPreparations, startEntryPreparations } from './preparation-r
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const itemsInput = z.strictObject({ itemIds: z.array(uuid).min(1).max(100) });
 const values = z.record(z.string().max(100), z.string().max(500));
-const completeInput = z.strictObject({ values });
+const version = z.number().int().min(1).max(2147483647);
+// 业务版本以服务端锁内值比对：陈旧（含 0）一律 409，而不是 400
+const businessVersion = z.number().int().min(0).max(2147483647);
+// 办理请求带回读到待办时的任务版本与所属入职业务标识 / 版本（R2-T01 §9.1）
+const completeInput = z.strictObject({ values, businessId: uuid, businessRevision: businessVersion });
 const batchInput = z
   .strictObject({
     targets: z
-      .array(z.strictObject({ id: uuid }))
+      .array(z.strictObject({ id: uuid, revision: version, businessId: uuid, businessRevision: businessVersion }))
       .min(1)
       .max(100),
     values,
@@ -47,12 +54,13 @@ async function readEntry(c: Ctx, deps: TenantRouteDeps) {
   const id = uuidParam(c, 'businessId');
   const ctx = context(c, deps);
   const dto = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-    const { stage, businessRevision } = await requirePreparationTarget(tx, deps, ctx, id, 'read');
+    const { stage, businessRevision, pending } = await requirePreparationTarget(tx, deps, ctx, id, 'read');
+    const actions = await entryPreparationActions(tx, deps, ctx, pending);
     return {
       businessId: id,
       businessRevision,
       caseRevision: stage.revision,
-      items: await listEntryPreparations(tx, deps, ctx, stage.id),
+      items: await listEntryPreparations(tx, deps, ctx, stage.id, actions),
     };
   });
   c.header('Cache-Control', 'private, no-store');
@@ -98,7 +106,9 @@ async function readMine(c: Ctx, deps: TenantRouteDeps) {
   const taskId = c.req.param('id') === undefined ? undefined : uuidParam(c);
   const items = await withTenant(deps.db, ctx.tenantId, async (tx) => {
     await requirePreparationView(tx, deps, ctx);
-    return listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId);
+    const rows = await listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId);
+    const availableActions = rows.length ? await myPreparationActions(tx, deps, ctx) : [];
+    return rows.map((row) => ({ ...row, availableActions }));
   });
   c.header('Cache-Control', 'private, no-store');
   if (taskId === undefined) return c.json({ items });
@@ -112,11 +122,26 @@ async function completeOne(c: Ctx, deps: TenantRouteDeps) {
   const ctx = context(c, deps, revision(c));
   const result = await runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
-    fingerprint: { action: 'preparation.complete', id, values: input.values, revision: ctx.expectedRevision },
-    guard: { before: (tx) => requirePreparationHandler(tx, deps, ctx, 'complete', input.values) },
+    fingerprint: {
+      action: 'preparation.complete',
+      id,
+      values: input.values,
+      revision: ctx.expectedRevision,
+      businessId: input.businessId,
+      businessRevision: input.businessRevision,
+    },
+    guard: {
+      before: (tx) => requirePreparationHandler(tx, deps, ctx, 'complete', input.values),
+      // 重放（含失败后回查）按当前受托关系裁剪：关系已失效就不再交出旧回执
+      replayed: (tx) => requirePreparationReceiptVisible(tx, ctx, id),
+    },
     execute: async (tx, commandId) => ({
       status: 200,
-      body: await completePreparation(tx, { ...ctx, commandId }, id, input.values, ctx.expectedRevision),
+      body: await completePreparation(tx, { ...ctx, commandId }, id, input.values, {
+        taskRevision: ctx.expectedRevision,
+        businessId: input.businessId,
+        businessRevision: input.businessRevision,
+      }),
     }),
   });
   const body = result.body as { revision: number };
@@ -124,39 +149,18 @@ async function completeOne(c: Ctx, deps: TenantRouteDeps) {
   return c.json(body, 200);
 }
 
-const childCommand = (parent: string, id: string) =>
-  'be16-prep:' +
-  createHash('sha256')
-    .update(JSON.stringify([parent, id]))
-    .digest('hex');
-
-/** 批量办理：整批一条命令，逐条在子事务内办理；失败条目回执原因，非本人受托条目按不存在丢弃。 */
+/** 批量办理：保留 If-Match: 0；逐行任务版本与入职业务标识 / 版本在各自事务内校验，逐项独立提交（preparation-batch.ts）。 */
 async function completeBatch(c: Ctx, deps: TenantRouteDeps) {
   const input = await parseBody(c, batchInput);
   const ctx = context(c, deps, revision(c));
   if (ctx.expectedRevision !== 0) throw new AppError('REVISION_CONFLICT', '批量命令版本必须为 0');
-  const key = c.req.header('idempotency-key');
-  const result = await runCommand(deps.db, ctx, {
-    id: key,
-    fingerprint: { action: 'preparation.complete-batch', input },
-    guard: { before: (tx) => requirePreparationHandler(tx, deps, ctx, 'batch', input.values) },
-    execute: async (tx, commandId) => {
-      const items: object[] = [];
-      for (const { id } of input.targets) {
-        const child = { ...ctx, commandId: childCommand(commandId, id) };
-        try {
-          const done = await tx.transaction((nested) => completePreparation(nested, child, id, input.values, null));
-          items.push({ id, revision: done.revision, status: done.status });
-        } catch (error) {
-          if (!(error instanceof AppError)) throw error;
-          if (error.status === 404 || error.status === 403) continue;
-          const reason = (error.details as { reason?: string } | undefined)?.reason;
-          items.push({ id, status: 'failed', code: reason ?? error.code });
-        }
-      }
-      return { status: 202, body: { items } };
-    },
-  });
+  const result = await submitPreparationBatch(
+    deps,
+    ctx,
+    c.req.header('idempotency-key'),
+    { action: 'preparation.complete-batch', input },
+    input,
+  );
   return c.json(result.body, 202);
 }
 

@@ -99,3 +99,4 @@ export {
   ONBOARDING_FORM_FIELDS,
   ENTRY_INFO_COLLECTION_PROCESS,
 } from './onboarding/permission.js';
+export * from './onboarding/preparation-notice-templates.js';

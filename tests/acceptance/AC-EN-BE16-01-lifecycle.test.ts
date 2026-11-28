@@ -78,7 +78,17 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     // 采集 / 准备配置（16a-1、16a-3a）、材料规则 / 清单（16a-4a）与采集任务（16a-2a）路由不在本断言范围；其余入职路由只允许融入任务池（16b-0）
     const CONFIG_GROUPS = 'collection-(?:templates|rules)|preparation-(?:items|rules)';
     const CONFIG = new RegExp(`^${ONBOARDING}/(?:(?:${CONFIG_GROUPS})(?:/:id)?|collection-settings)$`);
-    const PREPARATION_WORK = new RegExp(`^${ONBOARDING}/(?:my/preparations|entries/:businessId/preparations)`);
+    // 16a-3b 新增的七组方法 + 路径，精确列出：前缀正则会放过同前缀的意外路由
+    const preparationWork = `${ONBOARDING}/entries/:businessId/preparations`;
+    const preparationRoutes = new Set([
+      `GET ${preparationWork}`,
+      `POST ${preparationWork}/start`,
+      `POST ${preparationWork}/remind`,
+      `GET ${ONBOARDING}/my/preparations`,
+      `GET ${ONBOARDING}/my/preparations/:id`,
+      `POST ${ONBOARDING}/my/preparations/:id/complete`,
+      `POST ${ONBOARDING}/my/preparations/complete-batch`,
+    ]);
     const collectionTask = `${ONBOARDING}/entries/:businessId/collection`;
     const taskRoutes = new Set([
       `GET ${collectionTask}`,
@@ -98,12 +108,13 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const onboardingRoutes = app.routes.filter(({ path }) => path.startsWith(ONBOARDING));
     const keys = onboardingRoutes.map(({ method, path }) => `${method} ${path}`);
     expect(new Set(keys.filter((key) => materialRoutes.has(key)))).toEqual(materialRoutes);
+    expect(new Set(keys.filter((key) => preparationRoutes.has(key)))).toEqual(preparationRoutes);
     expect(
       onboardingRoutes
         .filter(
           ({ method, path }) =>
             !CONFIG.test(path) &&
-            !PREPARATION_WORK.test(path) &&
+            !preparationRoutes.has(`${method} ${path}`) &&
             !taskRoutes.has(`${method} ${path}`) &&
             !materialRoutes.has(`${method} ${path}`),
         )
@@ -417,20 +428,19 @@ describe('AC-EN-BE16-01 阶段表约束', () => {
     const handle = await createTestDb({ migrateBefore: '_be16_collection_tasks' });
     try {
       const { run, entry, context } = await fixture('ZZ_BE16_COLLECTION_UPGRADE', handle.db);
-      const [old] = await run((tx) =>
-        tx
-          .insert(cases)
-          .values({
-            tenantId: context().tenantId,
-            employeeId: entry.employeeId,
-            rootBusinessId: entry.businessId,
-            currentBusinessId: entry.businessId,
-            pendingDate: entry.pendingDate,
-          })
-          .returning(),
+      // 旧结构里还没有 0239 新增的 prep_* 列：只写旧列，不能用带全部列的 ORM 插入。
+      const [old] = await run(async (tx) =>
+        rowsOf<{ id: string }>(
+          await tx.execute(sql`INSERT INTO onboarding_entry_cases
+            (tenant_id, employee_id, root_business_id, current_business_id, pending_date)
+            VALUES (${context().tenantId}, ${entry.employeeId}, ${entry.businessId}, ${entry.businessId},
+              ${entry.pendingDate}) RETURNING id`),
+        ),
       );
       await handle.migrate();
-      expect(await run((tx) => tx.select().from(cases))).toEqual([old]);
+      expect(await run((tx) => tx.select().from(cases))).toMatchObject([
+        { id: old!.id, prepCheckedOn: null, prepRetryAt: null, prepFailures: 0 },
+      ]);
       expect(await run((tx) => tx.select().from(onboardingCollectionTasks))).toEqual([]);
       expect(await run((tx) => tx.select().from(onboardingCollectionJobs))).toEqual([]);
     } finally {

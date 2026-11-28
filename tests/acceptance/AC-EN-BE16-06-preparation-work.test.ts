@@ -9,12 +9,21 @@ import { ITEM_FIELDS, json, prepWorld, type PrepWorld } from './AC-EN-BE16-06-su
 
 const testDb = useTestDb();
 const ZZ = 'ZZ_BE16_';
-type Todo = { id: string; revision: number; name: string };
+type Todo = { id: string; revision: number; businessId: string; businessRevision: number; name: string };
+const target = ({ id, revision, businessId, businessRevision }: Todo) => ({
+  id,
+  revision,
+  businessId,
+  businessRevision,
+});
 
 const mine = async (request: ReturnType<PrepWorld['as']>) =>
   (await json<{ items: Todo[] }>(await request('GET', '/my/preparations'))).items;
 const complete = (request: ReturnType<PrepWorld['as']>, todo: Todo, values: object = { remark: 'ZZ_BE16_DONE' }) =>
-  request('POST', `/my/preparations/${todo.id}/complete`, { ifMatch: todo.revision, body: { values } });
+  request('POST', `/my/preparations/${todo.id}/complete`, {
+    ifMatch: todo.revision,
+    body: { values, businessId: todo.businessId, businessRevision: todo.businessRevision },
+  });
 // 同一时钟下多条通知的写入先后不确定，按种类排序后比较。
 const kinds = (rows: { kind: string; recipientUserId: string }[], user: string) =>
   rows
@@ -114,7 +123,7 @@ it('AC-EN-02 批量办理逐条回执，范围外条目按不存在处理', asyn
   const res = await a.request('POST', '/my/preparations/complete-batch', {
     ifMatch: 0,
     idempotencyKey: randomUUID(),
-    body: { targets: [{ id: own!.id }, { id: foreign!.id }], values: { remark: 'ZZ_BE16_BATCH' } },
+    body: { targets: [target(own!), target(foreign!)], values: { remark: 'ZZ_BE16_BATCH' } },
   });
   const body = await json<{ items: { id: string; status: string }[] }>(res, 202);
   expect(body.items).toEqual([{ id: own!.id, revision: expect.any(Number), status: 'completed' }]);

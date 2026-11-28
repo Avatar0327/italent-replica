@@ -1,10 +1,10 @@
-import { and, eq, onboardingEntryCases, type Tx } from '@italent/db';
+import { and, eq, onboardingEntryCases, sql, type Tx } from '@italent/db';
 import { buttonResource, EMPLOYEE_STATUS, ENTRY_STATUS, MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { requirePermission } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
-import { loadEmploymentBusiness } from '../employment/read-model.js';
+import { loadEmploymentBusiness, rowsOf } from '../employment/read-model.js';
 import { lockEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import {
@@ -120,4 +120,62 @@ export async function requirePreparationHandler(
     action: 'object.button',
     resource: buttonResource(button.object, button.code, button.level),
   });
+}
+
+/** 只吞“无权 / 不存在”：这是披露字段，不影响准入；其余错误（存储故障等）照常抛出。 */
+async function allowed(check: () => Promise<unknown>) {
+  try {
+    await check();
+    return true;
+  } catch (error) {
+    if (error instanceof AppError && (error.status === 403 || error.status === 404)) return false;
+    throw error;
+  }
+}
+
+/**
+ * 入职详情准备清单的可用动作（R2-T01 §9.1）：与发起 / 催办写入口同一套权限；阶段不在待入职时一律没有动作。
+ * 动作只是披露，真正的准入仍由写入口在事务内复核。
+ */
+export async function entryPreparationActions(tx: Tx, deps: AccessDeps, ctx: EmploymentContext, pending: boolean) {
+  if (!pending) return { start: false, remind: false };
+  return {
+    start: await allowed(() => requirePreparationEntryWrite(tx, deps, ctx, 'start')),
+    remind: await allowed(() => requirePreparationEntryWrite(tx, deps, ctx, 'remind')),
+  };
+}
+
+/** 本人待办的可用动作：与办理写入口同一套权限；批量办理按钮独立判定。 */
+export async function myPreparationActions(tx: Tx, deps: AccessDeps, ctx: EmploymentContext): Promise<string[]> {
+  const actions: string[] = [];
+  if (await allowed(() => requirePreparationHandler(tx, deps, ctx, 'complete'))) actions.push('complete');
+  if (await allowed(() => requirePreparationHandler(tx, deps, ctx, 'batch'))) actions.push('completeBatch');
+  return actions;
+}
+
+/**
+ * 办理回执可否再交给本人（单条 / 批量同键重放、失败后回查，R2-T01 §9.1）：
+ * 受托关系仍有效（办理中、本人已办，或他人先办完）、阶段仍为待入职且未取消、账号有效。
+ * 任务已因范围变化关闭、受托关系被改派回收，或阶段已取消 / 入职后，旧回执不再披露。
+ */
+export async function isPreparationReceiptVisible(tx: Tx, ctx: EmploymentContext, taskId: string) {
+  const [row] = rowsOf(
+    await tx.execute(sql`
+    SELECT 1 FROM onboarding_preparation_assignees a
+    JOIN tenant_memberships m ON m.tenant_id=a.tenant_id AND m.user_id=a.user_id AND m.status='active'
+    JOIN onboarding_preparation_tasks t ON t.tenant_id=a.tenant_id AND t.id=a.task_id AND t.status<>'closed'
+    JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id AND c.state='pending'
+    JOIN LATERAL employment_record_status(c.tenant_id,c.current_business_id) s ON true
+    WHERE a.tenant_id=${ctx.tenantId} AND a.task_id=${taskId}::uuid AND a.user_id=${ctx.userId}::uuid
+      AND (a.status IN ('open','completed') OR (a.status='revoked' AND t.status='completed'))
+      AND s.employee_status=${EMPLOYEE_STATUS.pendingEntry}
+      AND s.entry_status IS DISTINCT FROM ${ENTRY_STATUS.cancelled}
+      AND tenant_account_active(a.user_id)
+    LIMIT 1`),
+  );
+  return row !== undefined;
+}
+
+export async function requirePreparationReceiptVisible(tx: Tx, ctx: EmploymentContext, taskId: string) {
+  if (!(await isPreparationReceiptVisible(tx, ctx, taskId))) throw new AppError('NOT_FOUND', '待办不存在');
 }

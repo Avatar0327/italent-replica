@@ -55,13 +55,22 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     await w.pending(ZZ + 'ORDER2', '2026-10-08');
     w.clock.now = new Date('2026-10-05T12:00:00Z');
     await w.poll();
-    const todos = (await json<{ items: { id: string }[] }>(await a.request('GET', '/my/preparations'))).items;
+    type Todo = { id: string; revision: number; businessId: string; businessRevision: number };
+    const todos = (await json<{ items: Todo[] }>(await a.request('GET', '/my/preparations'))).items;
     expect(todos).toHaveLength(2);
-    const send = (order: { id: string }[]) =>
+    const send = (order: Todo[]) =>
       a.request('POST', '/my/preparations/complete-batch', {
         ifMatch: 0,
         idempotencyKey: randomUUID(),
-        body: { targets: order.map(({ id }) => ({ id })), values: { remark: 'ZZ_BE16_PG' } },
+        body: {
+          targets: order.map(({ id, revision, businessId, businessRevision }) => ({
+            id,
+            revision,
+            businessId,
+            businessRevision,
+          })),
+          values: { remark: 'ZZ_BE16_PG' },
+        },
       });
     barrier.arrived = 0;
     barrier.expected = 2;
