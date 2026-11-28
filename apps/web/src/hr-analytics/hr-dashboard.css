@@ -85,3 +85,13 @@
 .hr-dashboard-metrics .hr-dashboard-metric:last-child {
   border-bottom: 0;
 }
+/* 整板 PNG 捕获根：保持标题栏与看板内容原有间距（§5.2）。 */
+.hr-board-png {
+  display: grid;
+  gap: 12px;
+}
+.hr-board-png-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
