@@ -18,6 +18,10 @@ import { expect } from 'vitest';
 
 const requireWeb = createRequire(resolve('apps/web/package.json'));
 const { act } = requireWeb('react');
+// 静态 message 的 holder 在首次调用静态 API（含 destroy）时才建，建时要用 React 19 兼容补丁的渲染函数；
+// 不装补丁 antd 报“[antd: compatible]”，静态提示也渲染不出来，清零断言只读到空列表（F-590 r1 P3-1）。
+// 与入口 main.tsx、F568 同一份补丁；Node 的 require 缓存保证重复加载只生效一次。
+requireWeb('@ant-design/v5-patch-for-react-19');
 const { message } = requireWeb('antd');
 
 export async function clearMessages() {
