@@ -529,6 +529,8 @@ classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表�
       [...row.children].forEach((cell, c) => {
         const style = (cell as HTMLElement).style;
         const marker = `rgb(${200 - 8 * r}, ${40 + 12 * c}, 91)`;
+        // antd 单元格背景有 0.2s 过渡；关掉过渡让标记色立即生效，PNG 才是纯标记色（F-595）。
+        style.transition = 'none';
         style.background = marker;
         style.color = 'transparent';
         if (getComputedStyle(cell).backgroundColor !== marker) unpainted += 1;
