@@ -57,7 +57,7 @@ function failureReceipt(id: string, error: unknown): Receipt | undefined {
  * 办理入口的对象 / 按钮 / 范围校验若藏在本文件更深处，探测会把它当成被削弱。
  */
 export interface PreparationBatchHooks {
-  readonly requireHandler: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
+  readonly requireHandler: (tx: Tx, ctx: EmploymentContext) => Promise<void>;
   readonly complete: typeof completePreparation;
 }
 
