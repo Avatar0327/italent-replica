@@ -21,13 +21,10 @@ const DEC = 'R2-T01 §9.3 / DEC-967';
 const MANAGE = button('BE16.QrManage', 'list');
 const SHARE = button('BE16.QrShare', 'detail');
 
-// 列表与实际行为一致：固定键 ∩ 二维码对象的当前字段查看权（id、revision 为寻址与并发所必需，始终保留）；
-// 无 purpose 查看权时不得按 purpose 筛选（403），见 listRoute。
-const view = fixed(
-  ['id', 'revision', 'purpose', 'schemeId', 'status', 'expiresAt', 'issuedAt', 'revokedAt', 'version'],
-  DEC,
-  QR_OBJECT,
-);
+// 列表与实际行为一致（codes.ts view）：id、revision 是寻址与并发所必需的协议键，始终保留、不进字段权交集；
+// 业务字段（purpose、schemeId、status、expiresAt、issuedAt、revokedAt、version）按二维码对象的当前字段查看权裁剪。
+// 无 purpose 查看权时不得按 purpose 筛选（403），见 listRoute。故用具名投影登记，而不是 fixed + intersect。
+const view = projector('onboarding.codeListView', 'onboarding.codeList');
 const previewFields = fixed(['purpose', 'link', 'qrPayload', 'expiresAt'], DEC);
 const receipt = fixed(['id', 'revision', 'status', 'expiresAt'], DEC);
 

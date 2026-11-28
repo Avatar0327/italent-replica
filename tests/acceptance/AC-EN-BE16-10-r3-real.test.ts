@@ -2,11 +2,13 @@
  * AC-EN-BE16-10 第 3 轮（Sol 第 2 轮复审 P2-1 / P2-5a / P2-5b）：真实授权器、HTTP、合成数据。
  * - P2-1：码列表的筛选字段先校验当前字段查看权，无权不得借筛选推断该字段；
  * - P2-5a：方案审计按查阅者当前权限复核日志前后快照涉及的全部组织，不只看方案当前的组织；
+ * - 第 4 轮：快照谓词只放行空快照（NULL），非空的 JSON 数组、标量按缺 orgId 处理，fail-closed；
  * - P2-5b：方案日志里的关联码字段（revokedCodes）在列表、详情、字段筛选中按当前二维码对象的审计可见权裁剪。
  */
+import { insertAuditEvent, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { realWorld, type RealWorld } from './AC-EN-BE16-10-real-support.js';
+import { REAL_NOW, realWorld, type RealWorld } from './AC-EN-BE16-10-real-support.js';
 
 const database = useTestDb();
 type Items = { items: { id: string; [key: string]: unknown }[] };
@@ -128,5 +130,43 @@ describe('AC-EN-BE16-10 第 3 轮 真实授权器', () => {
     expect(JSON.stringify(detail)).not.toContain(code.id);
     expect(JSON.stringify(detail)).not.toContain('revokedCodes');
     expect(archived(await archiveOf(noQr, { field: 'revokedCodes' }))).toBeUndefined();
+  });
+
+  it('第 4 轮 方案日志的非空快照只要不是带 orgId 的对象（数组、标量）就不可见，只有空快照放行', async () => {
+    const orgA = await w.org('ZZ_BE16_R4_SNAP');
+    const scheme = await w.scheme(orgA.id, 'ZZ_BE16_R4_SNAP_SCHEME');
+    const viewer = await w.auditor('r4-snap');
+    await viewer.setScope({ kind: 'org_range', orgRanges: [w.inclusive(orgA.id)] });
+    const logsOf = async () =>
+      (await w.audit.dataChanges(viewer.as, { objectType: 'onboarding-add-scheme', limit: '100' })).items.filter(
+        (log) => log.objectId === scheme.id,
+      );
+    // 控制组：创建那条的 before 为空快照、after 是带 orgId 的对象，范围内可见。
+    expect(await logsOf()).toHaveLength(1);
+
+    const seed = (action: string, before: unknown, after: unknown) =>
+      withTenant(w.db, w.world.tenant.id, (tx) =>
+        insertAuditEvent(tx, {
+          tenantId: w.world.tenant.id,
+          actorUserId: null,
+          action,
+          objectType: 'onboarding-add-scheme',
+          objectId: scheme.id,
+          before,
+          after,
+          // 审计接口的时钟固定在 REAL_NOW，晚于它的日志算“未来”，不会出现在列表里。
+          occurredAt: new Date(REAL_NOW),
+        }),
+      );
+    // 数组或标量快照取不到 orgId：无论在 before 还是 after，都按缺失处理、不可见。
+    await seed('onboarding.addSchemes.update', [{ orgId: orgA.id }], { orgId: orgA.id, name: 'x' });
+    await seed('onboarding.addSchemes.update', { orgId: orgA.id, name: 'x' }, [{ orgId: orgA.id }]);
+    await seed('onboarding.addSchemes.update', 'scalar', { orgId: orgA.id, name: 'x' });
+    await seed('onboarding.addSchemes.update', { orgId: orgA.id, name: 'x' }, 42);
+    // 对照：before 为空快照、after 是范围内的对象，仍可见（空快照放行）。
+    await seed('onboarding.addSchemes.update', null, { orgId: orgA.id, name: 'ok' });
+    const seen = await logsOf();
+    expect(seen).toHaveLength(2);
+    expect(seen.map((log) => log.action)).toEqual(expect.arrayContaining(['onboarding.addSchemes.update']));
   });
 });

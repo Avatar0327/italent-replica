@@ -550,11 +550,12 @@ const SCHEME_AUDIT_KEYS = [
 /**
  * 日志前后快照里的目标组织都要在查阅者当前范围内（P2-5a）：方案由 A 改到 B 后，只有 B 范围的查阅者
  * 既看不到创建那条（after 在 A）也看不到改组织那条（before 在 A），详情里也就拿不到 A 的组织 ID。
- * 没有快照（创建的 before）不构成限制；有快照但组织无法解析一律不可见。
+ * 只有空快照（SQL NULL，如创建的 before）不构成限制；非空快照（含 JSON 数组、标量、'null'）取不到 orgId 一律按缺失
+ * 处理，fail-closed。
  */
 const snapshotOrgVisible = (snapshot: SQL, roots: (roots: SQL) => SQL) => {
   const org = uuidOf(sql`${snapshot}->>'orgId'`);
-  return sql`(CASE WHEN jsonb_typeof(${snapshot}) IS DISTINCT FROM 'object' THEN true
+  return sql`(CASE WHEN ${snapshot} IS NULL THEN true
     WHEN ${org} IS NULL THEN false ELSE ${roots(sql`SELECT ${org}`)} END)`;
 };
 
