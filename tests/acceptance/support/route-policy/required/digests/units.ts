@@ -1324,6 +1324,8 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/onboarding/preparation-work-access.ts': {
     PREPARATION_BUTTONS: 'd23bc1fce711',
+    entryPreparationActions: '79d14c2e84cf',
+    myPreparationActions: '02a26e945321',
     requireEntryView: '9dd135b4438e',
     requirePreparationEntryWrite: '429dc117b77a',
     requirePreparationHandler: 'ae660209fba5',
@@ -3299,6 +3301,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/preparation-config.ts#writePreparationConfig': '71129f0fb7a5',
   'apps/api/src/modules/onboarding/preparation-launch-read.ts#listMyPreparations': '73f04d5b6698',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#PREPARATION_BUTTONS': 'd0e6a336f7e8',
+  'apps/api/src/modules/onboarding/preparation-work-access.ts#entryPreparationActions': '6c8497253865',
+  'apps/api/src/modules/onboarding/preparation-work-access.ts#myPreparationActions': '825f6a0a97c7',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requireEntryView': '1a8e16ad3e7a',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationEntryWrite': '2fca10ab3d39',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationHandler': '5e9eaf9883cf',
