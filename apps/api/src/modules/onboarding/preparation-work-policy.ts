@@ -6,6 +6,7 @@ import {
   fixed,
   guardScope,
   noButton,
+  noFields,
   none,
   NOT_FOUND,
   object,
@@ -71,6 +72,46 @@ function entryWrite(action: 'start' | 'remind') {
   );
 }
 
+const actionFields = noFields('仅决定准备事项可用动作');
+const entryActions = all(
+  [
+    object({
+      object: EMPLOYMENT_OBJECT,
+      operation: 'update',
+      scope: entryScope,
+      fields: actionFields,
+      button: button(PREPARATION_BUTTONS.start.code, PREPARATION_BUTTONS.start.level),
+    }),
+    object({
+      object: EMPLOYMENT_OBJECT,
+      operation: 'button',
+      scope: entryScope,
+      fields: actionFields,
+      button: button(PREPARATION_BUTTONS.remind.code, PREPARATION_BUTTONS.remind.level),
+    }),
+  ],
+  actionFields,
+);
+const mineActions = all(
+  [
+    object({
+      object: PREPARATION,
+      operation: 'update',
+      scope: mineScope,
+      fields: actionFields,
+      button: button(PREPARATION_BUTTONS.complete.code, PREPARATION_BUTTONS.complete.level),
+    }),
+    object({
+      object: PREPARATION,
+      operation: 'button',
+      scope: mineScope,
+      fields: actionFields,
+      button: button(PREPARATION_BUTTONS.batch.code, PREPARATION_BUTTONS.batch.level),
+    }),
+  ],
+  actionFields,
+);
+
 const mineFields = projector('onboarding.projectMyPreparation', 'onboarding.myPreparation');
 const mineView = () =>
   object({
@@ -80,7 +121,7 @@ const mineView = () =>
     button: noButton('办理人本人待办'),
     fields: mineFields,
   });
-const mineRead = all([mineView()], mineFields);
+const mineRead = all([mineView()], mineFields, { optional: { availableActions: mineActions } });
 
 function mineWrite(action: 'complete' | 'batch') {
   const mapped = PREPARATION_BUTTONS[action];
@@ -130,11 +171,17 @@ function mineWrite(action: 'complete' | 'batch') {
 
 const listFields = projector('onboarding.projectEntryPreparations', 'onboarding.entryPreparations');
 export const PREPARATION_WORK_POLICIES = defineTable('onboarding', {
-  'GET /entries/:businessId/preparations': all(entryCarriers(listFields), listFields, { invalidId: BAD_REQUEST }),
+  'GET /entries/:businessId/preparations': all(entryCarriers(listFields), listFields, {
+    invalidId: BAD_REQUEST,
+    optional: { availableActions: entryActions },
+  }),
   'POST /entries/:businessId/preparations/start': entryWrite('start'),
   'POST /entries/:businessId/preparations/remind': entryWrite('remind'),
   'GET /my/preparations': mineRead,
-  'GET /my/preparations/:id': all([mineView()], mineFields, { invalidId: BAD_REQUEST }),
+  'GET /my/preparations/:id': all([mineView()], mineFields, {
+    invalidId: BAD_REQUEST,
+    optional: { availableActions: mineActions },
+  }),
   'POST /my/preparations/:id/complete': mineWrite('complete'),
   'POST /my/preparations/complete-batch': mineWrite('batch'),
 });

@@ -61,6 +61,59 @@ function entryReads(at: readonly Evidence[]): Obligation[] {
   ];
 }
 
+/** 入职详情读取附带发起 / 催办按钮的可用性（披露，不作准入）：与写入口同一套按钮权校验。 */
+function entryActions(at: readonly Evidence[]): Obligation[] {
+  const via = evidence('call', ROUTES, 'readEntry', 'await entryPreparationActions(tx, deps, ctx, pending)');
+  const actionImpl = [
+    evidence(
+      'impl',
+      ACCESS,
+      'requirePreparationEntryWrite',
+      "await requireObjectWrite(authorize, ctx, { objectCode, operation: 'update', payload: {} })",
+    ),
+  ];
+  const head = [
+    {
+      perm: `obj:${RECORD}:update`,
+      purpose: 'disclosure:availableActions' as const,
+      need: entryScope,
+      facts: [],
+      at: [...at, via, ...actionImpl, ...entryScoped],
+    },
+    {
+      perm: `guard:${TARGET}`,
+      purpose: 'disclosure:availableActions' as const,
+      need: entryScope,
+      at: [...at, via, ...entryScoped],
+    },
+  ];
+  const buttons = (['PreparationStart', 'PreparationRemind'] as const).map((code) => ({
+    perm: `btn:${RECORD}#BE16.${code}@detail`,
+    purpose: 'disclosure:availableActions' as const,
+    need: entryScope,
+    facts: buttonFacts,
+    at: [
+      ...at,
+      via,
+      evidence(
+        'impl',
+        ACCESS,
+        'entryPreparationActions',
+        `start: await allowed(() => requirePreparationEntryWrite(tx, deps, ctx, 'start'))`,
+      ),
+      evidence(
+        'impl',
+        ACCESS,
+        'requirePreparationEntryWrite',
+        "action: 'object.button',\n    resource: buttonResource(button.object, button.code, button.level)",
+      ),
+      evidence('const', ACCESS, 'PREPARATION_BUTTONS', `'BE16.${code}'`),
+      ...entryScoped,
+    ],
+  }));
+  return [...head, ...buttons];
+}
+
 function entryWrite(path: string, code: 'PreparationStart' | 'PreparationRemind'): Obligation[] {
   const at = [
     evidence(
@@ -138,7 +191,59 @@ function mineRead(path: string, call: string): Obligation[] {
       perm: `guard:${ASSIGNEE}`,
       at: [...at, assignee, evidence('scope', READ, 'listMyPreparations', 'AND a.user_id=')],
     },
+    ...mineActions(at),
   ];
+}
+
+/** 本人待办读取附带办理 / 批量办理按钮的可用性（披露，不作准入）：与办理写入口同一套按钮权校验。 */
+function mineActions(at: readonly Evidence[]): Obligation[] {
+  const via = evidence('call', ROUTES, 'readMine', 'await myPreparationActions(tx, deps, ctx)');
+  const buttons = (
+    [
+      ['PreparationComplete', 'detail', 'complete'],
+      ['PreparationCompleteBatch', 'list', 'completeBatch'],
+    ] as const
+  ).map(([code, level, action]) => ({
+    perm: `btn:${PREP}#BE16.${code}@${level}`,
+    purpose: 'disclosure:availableActions' as const,
+    need: mineScope,
+    facts: buttonFacts,
+    at: [
+      ...at,
+      via,
+      evidence('impl', ACCESS, 'myPreparationActions', `actions.push('${action}')`),
+      evidence(
+        'impl',
+        ACCESS,
+        'requirePreparationHandler',
+        "action: 'object.button',\n    resource: buttonResource(button.object, button.code, button.level)",
+      ),
+      evidence('const', ACCESS, 'PREPARATION_BUTTONS', `'BE16.${code}'`),
+      evidence('scope', READ, 'listMyPreparations', 'AND a.user_id='),
+    ],
+  }));
+  const scoped = evidence('scope', READ, 'listMyPreparations', 'AND a.user_id=');
+  const head = [
+    {
+      perm: `obj:${PREP}:update`,
+      purpose: 'disclosure:availableActions' as const,
+      need: mineScope,
+      facts: [],
+      at: [
+        ...at,
+        via,
+        evidence('impl', ACCESS, 'requirePreparationHandler', "objectCode: PREPARATION,\n    operation: 'update',"),
+        scoped,
+      ],
+    },
+    {
+      perm: `guard:${ASSIGNEE}`,
+      purpose: 'disclosure:availableActions' as const,
+      need: mineScope,
+      at: [...at, via, scoped],
+    },
+  ];
+  return [...head, ...buttons];
 }
 
 function mineWrite(path: string, action: 'complete' | 'batch', code: string): Obligation[] {
@@ -218,14 +323,17 @@ function linkage(at: readonly Evidence[], completeCall: Evidence): Obligation {
 }
 
 export const ONBOARDING_PREP_WORK: RequiredTable = {
-  [`GET ${BASE}/entries/:businessId/preparations`]: entryReads(readEntryAt).map((ob) => ({
-    ...ob,
-    at: [
-      ...ob.at,
-      evidence('call', ROUTES, 'readEntry', 'await listEntryPreparations(tx, deps, ctx, stage.id)'),
-      evidence('impl', VIEW, 'listEntryPreparations', 'getModuleViewableFieldsInTransaction'),
-    ],
-  })),
+  [`GET ${BASE}/entries/:businessId/preparations`]: [
+    ...entryReads(readEntryAt).map((ob) => ({
+      ...ob,
+      at: [
+        ...ob.at,
+        evidence('call', ROUTES, 'readEntry', 'await listEntryPreparations(tx, deps, ctx, stage.id, actions)'),
+        evidence('impl', VIEW, 'listEntryPreparations', 'getModuleViewableFieldsInTransaction'),
+      ],
+    })),
+    ...entryActions(readEntryAt),
+  ],
   [`POST ${BASE}/entries/:businessId/preparations/start`]: entryWrite(
     '/entries/:businessId/preparations/start',
     'PreparationStart',
