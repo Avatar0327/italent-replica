@@ -1,9 +1,9 @@
 {
   "DELETE /api/tenant/onboarding/add-schemes/:id": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "code": "NOT_FOUND",
+      "error": "fdbd5f6c14ed",
+      "status": 404
     },
     "fieldQueries": [],
     "invalidId": {
@@ -195,9 +195,7 @@
   },
   "GET /api/tenant/onboarding/add-schemes": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "status": 200
     },
     "fieldQueries": [],
     "scopeQueries": [
@@ -210,9 +208,9 @@
   },
   "GET /api/tenant/onboarding/add-schemes/:id": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "code": "NOT_FOUND",
+      "error": "fdbd5f6c14ed",
+      "status": 404
     },
     "fieldQueries": [],
     "invalidId": {
@@ -230,9 +228,7 @@
   },
   "GET /api/tenant/onboarding/codes": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "status": 200
     },
     "fieldQueries": [
       "fields:TenantBase.OnboardingQrCode"
@@ -247,9 +243,9 @@
   },
   "GET /api/tenant/onboarding/codes/:id/preview": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "code": "NOT_FOUND",
+      "error": "aafdf7f8e573",
+      "status": 404
     },
     "fieldQueries": [],
     "invalidId": {
@@ -847,9 +843,9 @@
   },
   "POST /api/tenant/onboarding/codes/:id/reset": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "code": "NOT_FOUND",
+      "error": "aafdf7f8e573",
+      "status": 404
     },
     "fieldQueries": [],
     "invalidId": {
@@ -867,9 +863,9 @@
   },
   "POST /api/tenant/onboarding/codes/:id/revoke": {
     "all": {
-      "code": "INTERNAL_ERROR",
-      "error": "5fec07b17b5b",
-      "status": 500
+      "code": "NOT_FOUND",
+      "error": "aafdf7f8e573",
+      "status": 404
     },
     "fieldQueries": [],
     "invalidId": {
