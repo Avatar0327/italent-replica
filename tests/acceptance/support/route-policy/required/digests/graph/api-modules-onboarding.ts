@@ -839,12 +839,14 @@ export const GRAPH: Graph = {
     '#PLAN_OBJECT',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_HEAD': ['#PLAN_ROW'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#VIEW_ROWS': [
     '#NOT_STARTED_ROW',
     '#PLAN_ROW',
     '#TASK_ROW',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#assertViewFields': [
+    '#STAGE_FIELD',
     '#allowed',
     '#forbidden',
     '#viewAvailable',
