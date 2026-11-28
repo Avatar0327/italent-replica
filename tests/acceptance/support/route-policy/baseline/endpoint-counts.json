@@ -21,10 +21,10 @@
     "insurance": 4,
     "job": 20,
     "offers": 24,
-    "onboarding": 54,
+    "onboarding": 66,
     "onboarding-public": 1,
     "org": 17,
-    "org-adjustment": 16,
+    "org-adjustment": 19,
     "permission": 52,
     "personnel": 23,
     "platform": 9,
@@ -43,5 +43,5 @@
     "team-dashboard": 2,
     "tenant-settings": 3
   },
-  "total": 1009
+  "total": 1024
 }

@@ -393,7 +393,12 @@ function useStage(
         return { path: regularizationDraftPath(employeeId), id: employeeId, revision: next };
       },
     };
-    if (await cmd.submit(values, fields, send)) void message.success(m.staged);
+    // 409 / 拒绝 / 结果未知由内核状态条（CommandStatus）显示并接重读，这里只接住拒绝，不漏成全局未处理拒绝（F-589）
+    try {
+      if (await cmd.submit(values, fields, send)) void message.success(m.staged);
+    } catch {
+      // 同 ProbationDetail ApplicationAction：失败已在内核状态里，不另提示
+    }
   };
   const button = (form: FormInstance, locked: boolean) => (
     <Button disabled={locked} loading={cmd.form.busy} onClick={() => void stage(form.getFieldsValue(true) as Values)}>
