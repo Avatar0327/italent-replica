@@ -73,6 +73,9 @@ async function listRoute(c: Ctx, deps: TenantRouteDeps) {
     await requireCodeList(authorizeInTransaction(deps.authorize, tx), ctx);
     const access = await accessOf(deps, ctx, tx);
     const fields = await getModuleViewableFieldsInTransaction(deps, ctx, QR_OBJECT, tx);
+    // 筛选条件本身也是读取该字段：无 purpose 查看权的成员不得用它筛选（否则凭“有无结果”即可推断，设计 §9.3）。
+    // 与采集状态等其他列表一致，拒绝为 403，不静默忽略筛选（忽略会把别的结果误当成筛选结果）。
+    if (purpose !== undefined && fields && !fields.has('purpose')) throw new AppError('FORBIDDEN', '用途不可查看');
     return listCodes(tx, ctx, { purpose, page, access, fields });
   });
   return c.json(body);

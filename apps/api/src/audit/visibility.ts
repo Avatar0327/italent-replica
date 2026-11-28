@@ -70,6 +70,7 @@ import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/re
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { ADD_SCHEMES_FIELDS, QR_OBJECT } from '../modules/onboarding/codes-access.js';
 import { codeAccess } from '../modules/onboarding/codes-scope.js';
+import { visibleRoots } from '../modules/onboarding/collection-config-scope.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
 import {
   getModuleViewableFields,
@@ -136,7 +137,9 @@ interface Rule {
   readonly fixedFields?: readonly string[];
   readonly visible: (scope: ModuleScope, row: Row, viewer: Viewer, resolved: RuleInputs) => SQL;
   /** 规则需要的额外谓词（如审批管理员范围，对 approval_instances 别名 i）；返回 null 表示没有权限。 */
-  readonly resolve?: (deps: Deps, ctx: TenantContext) => Promise<SQL | null>;
+  readonly resolve?: (deps: Deps, ctx: TenantContext) => Promise<SQL | RowRoots | null>;
+  /** 按查阅者当前权限动态决定可见的快照字段（优先于固定字段与对象查看字段），例如随关联对象的审计可见权增减的字段。 */
+  readonly dynamicFields?: (deps: Deps, ctx: TenantContext) => Promise<ReadonlySet<string>>;
   /**
    * 带 resolve 的规则同样先要 objectCode 的查看权，再按该对象的查看字段裁剪（R3-T03 第 3 轮 R2-P2-4：360 日志按
    * 真实对象判定）；不设时保持原样（审批实例等只按 resolve 与固定字段）。
@@ -163,9 +166,19 @@ interface Rule {
 
 type Deps = TenantRouteDeps;
 
-/** 规则解析出的附加输入：额外谓词（审批管理员范围）与该权限对象的查看字段。 */
+/**
+ * 带行内组织的规则：extra 判定对象当前所在的组织，roots 把任意“组织根”子查询套进同一范围判定，
+ * 供按日志前后快照里的组织逐个复核。
+ */
+interface RowRoots {
+  readonly extra: SQL;
+  readonly roots: (roots: SQL) => SQL;
+}
+
+/** 规则解析出的附加输入：额外谓词（审批管理员范围）、行内组织判定与该权限对象的查看字段。 */
 interface RuleInputs {
   readonly extra: SQL | null;
+  readonly roots?: (roots: SQL) => SQL;
   readonly objectFields: ReadonlySet<string> | undefined;
 }
 
@@ -520,6 +533,30 @@ const addSchemeAudit = (deps: Deps, ctx: TenantContext, scope: ModuleScope) =>
   codeAccess({ tenantId: ctx.tenantId, timezone: ctx.timezone, now: deps.clock() }, scope);
 
 const SCHEME_AUDIT_SETTINGS = MODULE_OBJECTS.employmentSettings.code;
+/** 方案快照里的字段；revokedCodes 是关联二维码的编号，按二维码对象的审计可见权另行增减（P2-5b）。 */
+const SCHEME_AUDIT_KEYS = [
+  'id',
+  'revision',
+  'name',
+  'enabled',
+  'validityDays',
+  'orgId',
+  'createdAt',
+  'updatedAt',
+  'fields',
+  'archived',
+] as const;
+
+/**
+ * 日志前后快照里的目标组织都要在查阅者当前范围内（P2-5a）：方案由 A 改到 B 后，只有 B 范围的查阅者
+ * 既看不到创建那条（after 在 A）也看不到改组织那条（before 在 A），详情里也就拿不到 A 的组织 ID。
+ * 没有快照（创建的 before）不构成限制；有快照但组织无法解析一律不可见。
+ */
+const snapshotOrgVisible = (snapshot: SQL, roots: (roots: SQL) => SQL) => {
+  const org = uuidOf(sql`${snapshot}->>'orgId'`);
+  return sql`(CASE WHEN jsonb_typeof(${snapshot}) IS DISTINCT FROM 'object' THEN true
+    WHEN ${org} IS NULL THEN false ELSE ${roots(sql`SELECT ${org}`)} END)`;
+};
 
 const RULES: readonly Rule[] = [
   {
@@ -530,14 +567,22 @@ const RULES: readonly Rule[] = [
       const fields = [...ADD_SCHEMES_FIELDS];
       if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: SCHEME_AUDIT_SETTINGS, fields })))
         return null;
-      return addSchemeAudit(deps, ctx, await resolveModuleScope(deps, ctx, undefined, SCHEME_AUDIT_SETTINGS)).scheme;
+      const scope = await resolveModuleScope(deps, ctx, undefined, SCHEME_AUDIT_SETTINGS);
+      const access = addSchemeAudit(deps, ctx, scope);
+      const now = { tenantId: ctx.tenantId, timezone: ctx.timezone, now: deps.clock() };
+      return { extra: access.scheme, roots: (roots) => visibleRoots(now, scope, roots) };
     },
-    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+    // 关联码编号只给能看二维码审计的查阅者；无权即从列表、详情与字段筛选里一并去掉。
+    async dynamicFields(deps, ctx) {
+      const codes = await deps.authorize({ ...ctx, action: 'object.view', resource: QR_OBJECT, fields: [] });
+      return new Set<string>([...SCHEME_AUDIT_KEYS, ...(codes ? ['revokedCodes'] : [])]);
+    },
+    visible: (_scope, row, viewer, { extra, roots }) => sql`EXISTS (
       SELECT 1 FROM ${onboardingAddSchemes}
       WHERE ${onboardingAddSchemes.tenantId} = ${viewer.tenantId}
         AND ${onboardingAddSchemes.id} = ${uuidOf(row.objectId)}
         AND ${extra}
-    )`,
+    ) AND ${snapshotOrgVisible(row.before, roots!)} AND ${snapshotOrgVisible(row.after, roots!)}`,
   },
   {
     types: ['onboarding-public-code'],
@@ -1214,12 +1259,15 @@ async function resolveRule(deps: Deps, ctx: TenantContext, rule: Rule): Promise<
   const canView = () => deps.authorize({ ...ctx, action: 'object.view', resource: rule.objectCode, fields: [] });
   if (rule.resolve) {
     if (rule.objectPermission && !(await canView())) return undefined;
-    const extra = await rule.resolve(deps, ctx);
-    if (!extra) return undefined;
+    const resolved = await rule.resolve(deps, ctx);
+    if (!resolved) return undefined;
+    const { extra, roots } = 'extra' in resolved ? resolved : { extra: resolved, roots: undefined };
     const scope = { all: false, hasDataPermission: true } as ModuleScope;
     const objectFields = rule.objectPermission ? await getModuleViewableFields(deps, ctx, rule.objectCode) : undefined;
-    const fields = fixed ?? withProtocol(objectFields, rule.protocol);
-    const inputs = { extra, objectFields };
+    const fields = rule.dynamicFields
+      ? await rule.dynamicFields(deps, ctx)
+      : (fixed ?? withProtocol(objectFields, rule.protocol));
+    const inputs = { extra, objectFields, ...(roots ? { roots } : {}) };
     if (rule.types.includes('survey360-person'))
       return { rule, scope, inputs, fields: survey360PersonAuditFields(fields) };
     return { rule, scope, inputs, ...(await desensitized(deps, ctx, rule, fields)) };

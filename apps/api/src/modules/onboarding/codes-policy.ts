@@ -8,7 +8,6 @@ import {
   guardScope,
   listScope,
   noButton,
-  none,
   NOT_FOUND,
   object,
   projector,
@@ -22,9 +21,12 @@ const DEC = 'R2-T01 §9.3 / DEC-967';
 const MANAGE = button('BE16.QrManage', 'list');
 const SHARE = button('BE16.QrShare', 'detail');
 
+// 列表与实际行为一致：固定键 ∩ 二维码对象的当前字段查看权（id、revision 为寻址与并发所必需，始终保留）；
+// 无 purpose 查看权时不得按 purpose 筛选（403），见 listRoute。
 const view = fixed(
   ['id', 'revision', 'purpose', 'schemeId', 'status', 'expiresAt', 'issuedAt', 'revokedAt', 'version'],
   DEC,
+  QR_OBJECT,
 );
 const previewFields = fixed(['purpose', 'link', 'qrPayload', 'expiresAt'], DEC);
 const receipt = fixed(['id', 'revision', 'status', 'expiresAt'], DEC);
@@ -47,7 +49,9 @@ function codeWrite(operation: 'create' | 'update', footprint: string, extra = {}
     write: write(
       { guard: 'onboarding.requireCodeWrite' },
       footprint,
-      none('回执只含 id、revision、status、expiresAt，不含令牌与链接'),
+      // 返回的回执只含 id、revision、status、expiresAt（不含令牌与链接）；同键重放不信任旧回执，按当前权限与范围
+      // 重新复核目标码（codeCommand 的 guard.replayed → codeTarget），范围外与不存在同 404。
+      'onboarding.codeScope',
       { ledger: 'single', preconditions: ['assertRevision'] },
     ),
   });
