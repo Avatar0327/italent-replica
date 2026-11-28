@@ -208,7 +208,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/audit/visibility.ts#reviewGroupFields': ['741d70e8ac65', 'a0639502d052'],
   'apps/api/src/audit/visibility.ts#rowOf': ['20b5da534db5', '3960eacfcb95'],
   'apps/api/src/audit/visibility.ts#seeAllOnly': ['ab3fe635e704', 'eab397566503'],
-  'apps/api/src/audit/visibility.ts#snapshotOrgVisible': ['31649711357f', '25c5890da882'],
+  'apps/api/src/audit/visibility.ts#snapshotOrgVisible': ['9fcecf8ad36b', '25c5890da882'],
   'apps/api/src/audit/visibility.ts#successionRules': ['aa4dacabe4d6', '8b677eade620'],
   'apps/api/src/audit/visibility.ts#survey360Rules': ['2bb0bace8eca', '6923e6dc1ec2'],
   'apps/api/src/audit/visibility.ts#textArray': ['26cde741f411', '3a79683d97b5'],
