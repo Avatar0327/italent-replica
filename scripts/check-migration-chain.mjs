@@ -2,6 +2,7 @@
 //   node scripts/check-migration-chain.mjs [迁移目录，默认 packages/db/migrations]
 // 1. 每个迁移 SQL 都有 journal 条目，每个 journal 条目都有 SQL；
 // 2. 每个 journal 条目都有 meta/NNNN_snapshot.json，且 prevId 链连续（第 i 条的 prevId = 第 i-1 条快照的 id）。
+// 3. 快照 id 唯一，且没有 prevId 等于自身 id 的自环。
 // 失败信息写明缺哪个文件 / 哪处 prevId 断链（文件名与期望 / 实际 id）。
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -25,6 +26,7 @@ export function checkMigrationChain(dir) {
     if (!tags.has(file.slice(0, -4)))
       problems.push(`${file} 没有对应的 journal 条目（meta/_journal.json 缺 ${file.slice(0, -4)}）`);
   let prev;
+  const firstSeen = new Map(); // 快照 id → 首次出现的文件
   for (const { idx, tag } of journal.entries) {
     if (!sqlFiles.includes(`${tag}.sql`)) problems.push(`journal 条目 ${tag} 没有对应的 SQL 文件 ${tag}.sql`);
     const file = `meta/${pad4(idx)}_snapshot.json`;
@@ -36,6 +38,10 @@ export function checkMigrationChain(dir) {
       continue;
     }
     const snapshot = JSON.parse(readFileSync(path.join(dir, file), 'utf8'));
+    // 重复 id / 自环：相邻 prevId 比较都通过时 drizzle 仍会报两份快照指向同一父快照
+    if (firstSeen.has(snapshot.id)) problems.push(`${file} 的 id ${snapshot.id} 与 ${firstSeen.get(snapshot.id)} 重复`);
+    else firstSeen.set(snapshot.id, file);
+    if (snapshot.prevId === snapshot.id) problems.push(`${file} 自环：prevId 等于自身 id ${snapshot.id}`);
     if (prev && snapshot.prevId !== prev.snapshot.id)
       problems.push(`${file} 的 prevId 断链：期望 ${prev.snapshot.id}（${prev.file} 的 id），实际 ${snapshot.prevId}`);
     prev = { file, snapshot };
