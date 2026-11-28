@@ -4,7 +4,7 @@ import { businessId, openDetail, setup, switchView } from './probation-fixtures.
 import { actionButton } from './action-button.js';
 
 // F-347 转正申请服务端暂存（DEC-709 / DEC-713）与草稿修正：恢复只靠服务端，本机存储清空、不可写都不影响
-// 按钮名容许 antd loading 图标残留的前缀（同 action-button.ts）：409 后自动重读期间按钮会短暂 loading
+// 按钮名容许加载中 loading 图标的前缀（同 action-button.ts）：409 后自动重读期间按钮会短暂 loading
 const named = (name: string) => ({ name: new RegExp(`^(?:loading\\s*)?${name.split('').join('\\s*')}$`) });
 // 按钮处理中带 loading 图标，可访问名前面会多出图标名：暂存按钮只锚定结尾（rf347_1 P3）
 const stageButton = (form: ReturnType<typeof dialog>) => form.getByRole('button', { name: /暂\s*存$/ });
@@ -44,6 +44,8 @@ test('AC-FE-F347-01 暂存不校验必填、再暂存覆盖；不建单、不提
   // 等第一次暂存的回执落定（提示出现、按钮恢复可用）再操作，不靠加长超时
   await expect(page.getByText('已暂存', { exact: true })).toBeVisible();
   await expect(stage).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+  await expect(stage).toHaveAccessibleName('暂 存');
   await form.getByLabel('转正日期', { exact: true }).fill('2026-11-20');
   await stage.click();
   await expect.poll(() => server.writes.length).toBe(2);
@@ -258,7 +260,7 @@ test('AC-FE-F347-10 暂存 409：重读最新暂存、保留输入，核对后�
   await form.getByLabel('转正日期', { exact: true }).fill('2026-11-20');
   await stageButton(form).click();
   await expect(form).toContainText('版本冲突');
-  // 409 后内核已自动重读，重读按钮的可访问名可能残留 loading 前缀（action-button.ts）；再点一次重读同一视图
+  // 409 后内核自动重读，点击时重读按钮可能仍在加载、名称带 loading 前缀（action-button.ts）；再点一次重读同一视图
   await actionButton(form, '重读最新版本').click();
   await actionButton(form, '已核对差异，继续编辑').click();
   await expect(form.getByLabel('转正日期', { exact: true })).toHaveValue('2026-11-20');
