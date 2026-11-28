@@ -6,6 +6,7 @@ import { BoardChart, MapPlaceholder } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardReadFeedback } from './ReadState.js';
 import { StructureFilters } from './StructureFilters.js';
+import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
 import { m } from './messages.js';
 import {
   structureCards,
@@ -53,7 +54,13 @@ function Card({ card, open }: { card: StructureCard; open?: (group?: string) => 
       <header>
         <h2>{name}</h2>
         {body !== 'map' && (
-          <Button type="link" aria-label={m.viewDetails} disabled={!open} onClick={() => open?.()}>
+          <Button
+            type="link"
+            aria-label={m.viewDetails}
+            data-board-png="exclude"
+            disabled={!open}
+            onClick={() => open?.()}
+          >
             {m.viewDetails}
           </Button>
         )}
@@ -63,16 +70,22 @@ function Card({ card, open }: { card: StructureCard; open?: (group?: string) => 
   );
 }
 
-export function StructureBoard({ today, refresh }: { today: string; refresh(): void }) {
+export function StructureBoard({ title, today, refresh }: BoardProps) {
   const board = useBoardRead<Filters, StructureTarget, StructureOverview, StructureDetail>(
     { asOf: today },
     structureOverviewUrl,
     ({ target, asOf, page }, filters) => structureDetailUrl(target.card.code, { ...filters, asOf }, page, target.group),
   );
   const { data, read, detail, selected, waiting, forbidden } = board;
-  if (board.login) return <PageState kind="login" />;
+  const png = useBoardPng(title, board);
+  if (board.login)
+    return (
+      <BoardFrame heading={title} png={png}>
+        <PageState kind="login" />
+      </BoardFrame>
+    );
   return (
-    <>
+    <BoardFrame heading={title} png={png}>
       <div className="list-card hr-dashboard-filters">
         <StructureFilters
           asOf={data?.asOf ?? board.filters.asOf ?? today}
@@ -126,6 +139,6 @@ export function StructureBoard({ today, refresh }: { today: string; refresh(): v
           retry={() => board.changeDetail(selected)}
         />
       )}
-    </>
+    </BoardFrame>
   );
 }
