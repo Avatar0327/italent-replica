@@ -125,7 +125,7 @@ function mineRead(path: string, call: string): Obligation[] {
     'call',
     ROUTES,
     'readMine',
-    'return listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId)',
+    'const rows = await listMyPreparations(tx, ctx.tenantId, ctx.userId, page, taskId)',
   );
   return [
     {
@@ -145,9 +145,11 @@ function mineWrite(path: string, action: 'complete' | 'batch', code: string): Ob
   const level = action === 'batch' ? 'list' : 'detail';
   const handler = action === 'batch' ? 'completeBatch(c, deps)' : 'completeOne(c, deps)';
   const fn = action === 'batch' ? 'completeBatch' : 'completeOne';
+  // 批量办理的权限校验经钩子传入，逐项事务内的受托人上下文叫 actor（preparation-batch.ts）
+  const actor = action === 'batch' ? 'actor' : 'ctx';
   const at = [
     evidence('call', ROUTES, `route:POST ${path}`, handler),
-    evidence('call', ROUTES, fn, `requirePreparationHandler(tx, deps, ctx, '${action}', input.values)`),
+    evidence('call', ROUTES, fn, `requirePreparationHandler(tx, deps, ${actor}, '${action}', input.values)`),
   ];
   const locate = evidence('scope', WORK, 'locate', 'AND a.user_id=');
   const completeCall = evidence('call', ROUTES, fn, 'completePreparation(');
