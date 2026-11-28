@@ -104,7 +104,9 @@ export function useBoardPng(title: string, board: BoardState) {
       if (blob.type !== 'image/png' || blob.size === 0) throw new Error('invalid png');
       saveFile(blob, pngFileName(title, new Date(), session.timezone), urls.current);
     } catch (error) {
-      next = error instanceof BoardTooLarge ? 'too-large' : shown.current.ready ? 'failed' : 'idle';
+      // 因停用（换版本、拒绝、登录失效）而丢弃时回到空闲，不再叠加失败提示。
+      if (error instanceof BoardTooLarge) next = 'too-large';
+      else if (shown.current.ready) next = 'failed';
     } finally {
       document.removeEventListener('scroll', scrolled, true);
       window.removeEventListener('resize', abort);
@@ -120,9 +122,11 @@ export function useBoardPng(title: string, board: BoardState) {
 
 type BoardPng = ReturnType<typeof useBoardPng>;
 
+const FAILURES: Partial<Record<Status, string>> = { failed: m.png.failed, 'too-large': m.png.tooLarge };
+
 function BoardPngDownload({ png }: { png: BoardPng }) {
   const busy = png.status === 'busy';
-  const failure = png.status === 'failed' ? m.png.failed : png.status === 'too-large' ? m.png.tooLarge : undefined;
+  const failure = FAILURES[png.status];
   return (
     <div className="hr-board-png-actions" data-board-png="exclude">
       {busy && <span role="status">{m.png.busy}</span>}
