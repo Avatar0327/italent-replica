@@ -64,7 +64,7 @@ class Cloner {
       return this.shallow(source, own, parent, overrides);
     if (source instanceof HTMLCanvasElement) return this.canvas(source, own, parent, overrides);
     const scrolled = /auto|scroll|hidden/.test(own.overflow) && (source.scrollTop || source.scrollLeft);
-    if (/auto|scroll/.test(own.overflow)) overrides.overflow = 'hidden';
+    if (/auto|scroll/.test(own.overflow)) Object.assign(overrides, clientClip(source, own));
     const clone = this.shallow(source, own, parent, overrides);
     if (source instanceof HTMLImageElement && !source.src.startsWith('data:')) clone.removeAttribute('src');
     this.pseudo(source, own, clone);
@@ -107,6 +107,35 @@ class Cloner {
       this.rules.push(`.${name}${kind}{${styleText(style, this.defaults.of(source), own)}}`);
     }
   }
+}
+
+const px = (value: string) => Number.parseFloat(value) || 0;
+
+/**
+ * 滚动容器改成 overflow:hidden 后滚动条不再占位，裁切区会扩进原滚动条位置，吃进视口外的行列。
+ * 外盒尺寸保持不变，把原滚动条占位并进右 / 下边框（原边框为 0 时用透明边框），
+ * 使裁切用的 padding 盒等于原表体客户区 clientWidth × clientHeight（§5.2 第 3 条）。
+ */
+function clientClip(source: Element, own: StyleSource): Overrides {
+  const clip: Overrides = { overflow: 'hidden' };
+  if (!(source instanceof HTMLElement) || own.getPropertyValue('display') === 'inline') return clip;
+  const border = (side: string) => px(own.getPropertyValue(`border-${side}-width`));
+  const gutters = {
+    right: source.offsetWidth - source.clientWidth - Math.round(border('left') + border('right')),
+    bottom: source.offsetHeight - source.clientHeight - Math.round(border('top') + border('bottom')),
+  };
+  if (gutters.right < 1 && gutters.bottom < 1) return clip;
+  const rect = source.getBoundingClientRect();
+  Object.assign(clip, { 'box-sizing': 'border-box', width: `${rect.width}px`, height: `${rect.height}px` });
+  for (const [side, gutter] of Object.entries(gutters)) {
+    if (gutter < 1) continue;
+    const width = border(side);
+    clip[`border-${side}-width`] = `${width + gutter}px`;
+    if (width > 0) continue;
+    clip[`border-${side}-style`] = 'solid';
+    clip[`border-${side}-color`] = 'transparent';
+  }
+  return clip;
 }
 
 function background(element: Element | null): string {

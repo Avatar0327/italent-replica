@@ -1,5 +1,14 @@
 import { Alert, Button } from 'antd';
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { BoardTooLarge, boardPng } from './board-png.js';
@@ -21,6 +30,10 @@ interface BoardState {
   login: boolean;
   noScope: boolean;
 }
+
+/** 看板内只在组件本地的显示状态（如编制表分页）变化时登记一次，纳入捕获版本（§5.2 第 3 条）。 */
+const DisplayChanged = createContext<() => void>(() => {});
+export const useBoardDisplayChanged = () => useContext(DisplayChanged);
 
 const boxSize = (node: Element) => {
   const rect = node.getBoundingClientRect();
@@ -51,6 +64,8 @@ export function useBoardPng(title: string, board: BoardState) {
   const run = useRef<AbortController | null>(null);
   const urls = useRef(new Set<string>());
   const [status, setStatus] = useState<Status>('idle');
+  // 本地显示代次：分页等不经回执的显示变化，同样使生成中的结果作废。
+  const [generation, displayChanged] = useReducer((value: number) => value + 1, 0);
   // 空数据权限、未成功或内嵌表未就绪时停用；有范围的真实零值仍可保存（§5.2 第 5 条）。
   const ready =
     !!board.data?.hasDataPermission &&
@@ -61,7 +76,7 @@ export function useBoardPng(title: string, board: BoardState) {
     !board.forbidden &&
     !board.login &&
     !board.noScope;
-  const version = [board.data, board.filters, board.inline.data, snapshot, ready];
+  const version = [board.data, board.filters, board.inline.data, snapshot, generation, ready];
   const shown = useRef({ version, ready });
 
   useLayoutEffect(() => {
@@ -117,7 +132,7 @@ export function useBoardPng(title: string, board: BoardState) {
     setStatus(next);
   }
 
-  return { root, ready, status, download };
+  return { root, ready, status, download, displayChanged };
 }
 
 type BoardPng = ReturnType<typeof useBoardPng>;
@@ -146,7 +161,7 @@ export function BoardFrame({ heading, png, children }: { heading: string; png: B
         <h1>{heading}</h1>
         <BoardPngDownload png={png} />
       </header>
-      {children}
+      <DisplayChanged.Provider value={png.displayChanged}>{children}</DisplayChanged.Provider>
     </div>
   );
 }

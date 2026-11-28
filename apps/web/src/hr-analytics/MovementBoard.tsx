@@ -10,7 +10,7 @@ import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardNestedPie } from './BoardNestedPie.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback } from './ReadState.js';
-import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
+import { BoardFrame, useBoardDisplayChanged, useBoardPng, type BoardProps } from './BoardPng.js';
 import { m } from './messages.js';
 import { memberDetailTable, organizationCandidatesUrl } from './model.js';
 import {
@@ -38,6 +38,7 @@ function EstablishmentTable({
   open?: (group: string, label: string) => void;
 }) {
   const [page, setPage] = useState(1);
+  const displayChanged = useBoardDisplayChanged();
   const current = hasScope ? table : { ...table, total: 0, rows: [] };
   return (
     <>
@@ -48,7 +49,10 @@ function EstablishmentTable({
           rows={current.rows.slice((page - 1) * pageSize, page * pageSize)}
           page={page}
           pageSize={pageSize}
-          changePage={setPage}
+          changePage={(next) => {
+            setPage(next);
+            displayChanged();
+          }}
           scrollY={360}
           rowId="key"
           emptyText={m.empty}
