@@ -81,8 +81,12 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     expect((await w.tasks()).map((row) => row.status)).toEqual(['completed', 'completed']);
   });
 
-  it('AC-EN-02 P2-5 某候选的员工行锁被长期持有：调度不整轮阻塞，其余候选照常发起', async () => {
-    const w = await prepWorld(testDb().db, 'ZZ_BE16_R2PG_BUSY');
+  // 第 3 轮：改期事务同时持员工锁和阶段行锁时，记退避的 UPDATE 也不能无上限等锁
+  it.each([
+    ['员工行锁', false],
+    ['员工行锁和阶段行锁（改期事务）', true],
+  ])('AC-EN-02 P2-5 某候选的%s被长期持有：调度不整轮阻塞，其余候选照常发起', async (_name, withStage) => {
+    const w = await prepWorld(testDb().db, 'ZZ_BE16_R2PG_BUSY' + (withStage ? 'S' : ''));
     const a = await w.member(ZZ + 'BA');
     await w.configure([{ kind: 'member', id: a.id }]);
     await w.pending(ZZ + 'BUSY1', '2026-10-08');
@@ -104,6 +108,9 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     const holder = withTenant(w.db, w.tenant, async (tx) => {
       await tx.execute(sql`SELECT 1 FROM employment_employees
         WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.employeeId} FOR NO KEY UPDATE`);
+      if (withStage)
+        await tx.execute(sql`SELECT 1 FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id} FOR UPDATE`);
       locked();
       await held;
     });
