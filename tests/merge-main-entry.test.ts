@@ -21,6 +21,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 const MIGRATIONS = 'packages/db/migrations';
+const BUSINESS_FILE = 'business.txt';
 const roots: string[] = [];
 afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
@@ -69,7 +70,13 @@ function sh(root: string, ...args: string[]) {
 }
 
 /** 造仓库：main 与本分支从同一个提交分叉，origin/main 指向 main。结束时停在本分支。 */
-function buildRepo(opts: { base: Mig[]; main: Mig[]; branch: Mig[] }) {
+function buildRepo(opts: {
+  base: Mig[];
+  main: Mig[];
+  branch: Mig[];
+  /** 迁移目录之外的业务文件，三处内容各异就制造业务冲突（F-591 r2：冲突停下后的 --continue） */
+  businessFile?: { base: string; main: string; branch: string };
+}) {
   const root = mkdtempSync(path.join(tmpdir(), 'merge-main-entry-'));
   roots.push(root);
   mkdirSync(path.join(root, 'scripts'));
@@ -81,15 +88,21 @@ function buildRepo(opts: { base: Mig[]; main: Mig[]; branch: Mig[] }) {
   sh(root, 'config', 'user.email', 'test@example.com');
   sh(root, 'config', 'user.name', 'test');
   sh(root, 'config', 'core.autocrlf', 'false');
+  const business = (side: 'base' | 'main' | 'branch') => {
+    if (opts.businessFile) writeFileSync(path.join(root, BUSINESS_FILE), opts.businessFile[side]);
+  };
   write(root, opts.base);
+  business('base');
   sh(root, 'add', '-A');
   sh(root, 'commit', '-qm', 'base');
   sh(root, 'checkout', '-q', '-b', 'branch');
   write(root, [...opts.base, ...opts.branch]);
+  business('branch');
   sh(root, 'add', '-A');
   sh(root, 'commit', '-qm', 'branch');
   sh(root, 'checkout', '-q', 'main');
   write(root, [...opts.base, ...opts.main]);
+  business('main');
   sh(root, 'add', '-A');
   sh(root, 'commit', '-qm', 'main');
   sh(root, 'update-ref', 'refs/remotes/origin/main', 'main');
@@ -276,6 +289,37 @@ describe('merge-main.mjs 入口：本分支迁移号已在 main 之后（F-591�
     expect(again.status, again.out).toBe(0);
     expect(sh(root, 'rev-parse', 'HEAD')).toBe(head);
     expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_mine']);
+    expectSnapshotChain(root);
+  }, 60_000);
+
+  it('业务冲突停下后人工修正分支迁移 SQL 并暂存：--continue 保留人工修正，不从分支提交读回原 SQL', () => {
+    const root = buildRepo({
+      base: [init, a],
+      main: [mainM],
+      branch: [
+        {
+          tag: '0003_mine',
+          idx: 3,
+          sql: 'INSERT INTO mine_ref VALUES (1);\n',
+          tables: ['init', 'a', 'mine'],
+        },
+      ],
+      businessFile: { base: 'v0\n', main: 'main\n', branch: 'branch\n' },
+    });
+    const stopped = run(root, '--no-regen');
+    expect(stopped.status, stopped.out).toBe(1);
+    expect(stopped.out).toContain(BUSINESS_FILE);
+    // 维护者的人工处理：解决业务冲突，并按 main 的变化修正分支迁移 SQL（外键值 1 → 2），都暂存
+    writeFileSync(path.join(root, BUSINESS_FILE), 'merged\n');
+    const fixed = 'INSERT INTO mine_ref VALUES (2);\n';
+    writeFileSync(path.join(root, MIGRATIONS, '0003_mine.sql'), fixed);
+    sh(root, 'add', '--', BUSINESS_FILE, `${MIGRATIONS}/0003_mine.sql`);
+    const resumed = run(root, '--no-regen', '--continue');
+    expect(resumed.status, resumed.out).toBe(0);
+    expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_mine']);
+    expect(readFileSync(path.join(root, MIGRATIONS, '0003_mine.sql'), 'utf8')).toBe(fixed);
+    expect(sh(root, 'show', `HEAD:${MIGRATIONS}/0003_mine.sql`)).toBe(fixed.trim());
+    expect(snapshot(root, 3).prevId).toBe('id-m');
     expectSnapshotChain(root);
   }, 60_000);
 });

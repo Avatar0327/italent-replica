@@ -107,4 +107,23 @@ describe('守卫：迁移 journal 条目齐全、snapshot prevId 链连续（F-5
     expect(result.status).toBe(1);
     expect(result.out).toContain('缺少 meta/0002_snapshot.json');
   });
+
+  it('快照 id 重复 / 自环（两条新迁移：第一条沿用前驱 id，两条 prevId 都填前驱 id）：判红并写明文件名与 id', () => {
+    // 相邻比较都通过（0002.prevId = id-1 = 0001.id；0003.prevId = id-1 = 0002.id），drizzle 却会报两份快照指向同一父快照
+    const result = check(
+      build({
+        journal: ['0000_init', '0001_a', '0002_b', '0003_c'],
+        snapshots: [
+          [0, 'id-0', 'root'],
+          [1, 'id-1', 'id-0'],
+          [2, 'id-1', 'id-1'],
+          [3, 'id-1', 'id-1'],
+        ],
+      }),
+    );
+    expect(result.status, result.out).toBe(1);
+    expect(result.out).toContain('meta/0002_snapshot.json 的 id id-1 与 meta/0001_snapshot.json 重复');
+    expect(result.out).toContain('meta/0002_snapshot.json 自环：prevId 等于自身 id id-1');
+    expect(result.out).toContain('meta/0003_snapshot.json 的 id id-1 与 meta/0001_snapshot.json 重复');
+  });
 });
