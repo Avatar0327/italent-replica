@@ -46,9 +46,10 @@ const taskOrder = (viewable: Viewable) =>
 const RUNNING = sql`p.status = 'active' AND t.status = 'open'`;
 // 过期未完成（§7.3）：进行中计划里未完成的任务，含错过开启调度而仍为 scheduled 的；已完成、已终止不算。
 const UNFINISHED = sql`p.status = 'active' AND t.status IN ('scheduled', 'open')`;
-// 未发起的候选事实（§7.3）：周期当前有效（今日有有效任职记录、入职日已到）、周期本身由入职 / 重聘 / 退休返聘 /
-// 实习转正开出，且人员状态为待入职、试用、正式、非正式、入职未取消。调出、待调入、退休、离职不是入职或转正事实。
-const CANDIDATE_STATUSES = sql`cur.employee_status IN (1, 2, 3, 12)`;
+// 未发起的候选事实（§7.3）：周期当前有效（今日有效的正是本周期的任职记录、入职日已到）、周期本身由入职 / 重聘 /
+// 退休返聘 / 实习转正开出，且按最新快照核对人员状态为试用、正式、非正式、入职未取消，即入职或转正已实际办理。
+// 待入职（含到期未办理、已取消）、调出、待调入、退休、离职都不是已生效的入职或转正事实。
+const CANDIDATE_STATUSES = sql`cur.employee_status IN (2, 3, 12)`;
 const entryKinds = () =>
   sql.join(
     ENTRY_LIKE_KINDS.map((kind) => sql`${kind}`),

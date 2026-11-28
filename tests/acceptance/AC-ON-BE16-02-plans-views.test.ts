@@ -160,8 +160,8 @@ describe('AC-ON-03、AC-ON-BE16-02 融入计划快照与五视图', () => {
     const list = await w.json(await w.get('/views/tasks', trimmed));
     for (const item of list.items) expect(Object.keys(item).sort()).toEqual(['dueOn', 'name', 'status']);
     const detail = await w.json(await w.get(`/plans/${a1.id}`, trimmed));
-    // 第 2 轮显式投影：业务字段按字段权裁剪，固定结构键（次序、次数、阶段名等）保留，见 round2-fields。
-    expect(Object.keys(detail).sort()).toEqual(['attempt', 'history', 'name', 'origin', 'snapshot', 'status', 'tasks']);
+    // 显式投影：业务字段按字段权裁剪，只保留形状键（次数、快照 / 任务 / 历史的嵌套），见 round2 / round3-fields。
+    expect(Object.keys(detail).sort()).toEqual(['attempt', 'history', 'name', 'snapshot', 'status', 'tasks']);
     for (const item of detail.tasks) {
       expect(Object.keys(item)).toEqual(expect.arrayContaining(['dueOn', 'name', 'status']));
       expect(item).not.toHaveProperty('description');

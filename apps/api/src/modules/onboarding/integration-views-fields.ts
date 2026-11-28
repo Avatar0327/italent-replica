@@ -2,7 +2,9 @@
  * R2-T01 §9.1 / §9.2 融入视图与计划详情的字段投影（第 2 轮 P2-3 / P2-4）。
  * 复用融入对象现有的字段权限编码，不新增授权项；响应一律走显式白名单，原始 JSON（方案快照、行）不整体放行：
  * - 业务字段：映射到字段编码，无该编码则省略；
- * - 固定结构键（值为 null）：只表达形状与次序，不含业务取值，随计划可见性一并返回；
+ * - 固定结构键（值为 null）：只表达形状与次序（尝试序号、阶段 / 任务的嵌套），不含业务取值，随计划可见性一并返回；
+ * - 无授权编码的配置值（值为 false：提醒天数、任务分类、来源等）：只在角色未做字段限制时返回，受限身份一律省略；
+ * - 阶段名称、阶段键走 name 字段权，原任务引用、快照内的阶段 / 任务标识走 id 字段权，历史的起止时间走 startOn / completedAt（第 3 轮 P2-3）；
  * - 白名单以外的键（方案范围、优先级、失败通知人、条件等管理字段）一律不输出。
  * 筛选、视图、汇总同样先看字段权：用到未授权字段判断的请求在查询前拒绝，不靠事后裁剪响应来掩盖统计。
  */
@@ -11,11 +13,11 @@ import type { ViewName } from './integration-views.js';
 
 /** 字段编码集合；undefined 表示该角色未做字段限制。 */
 export type Viewable = ReadonlySet<string> | undefined;
-type Spec = Readonly<Record<string, string | null>>;
+type Spec = Readonly<Record<string, string | null | false>>;
 type Json = Record<string, unknown>;
 
-const allowed = (viewable: Viewable, code: string | null) =>
-  code === null || viewable === undefined || viewable.has(code);
+const allowed = (viewable: Viewable, code: string | null | false) =>
+  code === null || viewable === undefined || (code !== false && viewable.has(code));
 
 function pick(row: Json, spec: Spec, viewable: Viewable): Json {
   const out: Json = {};
@@ -57,7 +59,7 @@ const VIEW_ROWS: Record<ViewName, Spec> = {
   'not-started': NOT_STARTED_ROW,
 };
 
-const PLAN_HEAD: Spec = { ...PLAN_ROW, attempt: null, origin: null };
+const PLAN_HEAD: Spec = { ...PLAN_ROW, attempt: null, origin: false };
 const PLAN_TASK: Spec = {
   id: 'id',
   revision: 'revision',
@@ -67,27 +69,27 @@ const PLAN_TASK: Spec = {
   startOn: 'startOn',
   dueOn: 'dueOn',
   completedAt: 'completedAt',
-  stageKey: null,
-  stageName: null,
-  category: null,
-  reminderDays: null,
-  carriedFromTaskId: null,
+  stageKey: 'name',
+  stageName: 'name',
+  category: false,
+  reminderDays: false,
+  carriedFromTaskId: 'id',
 };
 const PLAN_HISTORY: Spec = {
   id: 'id',
   status: 'status',
   attempt: null,
-  origin: null,
-  startedAt: null,
-  endedAt: null,
+  origin: false,
+  startedAt: 'startOn',
+  endedAt: 'completedAt',
 };
-const SNAPSHOT: Spec = { name: 'name', description: 'description', reminder: null };
-const SNAPSHOT_STAGE: Spec = { id: null, name: null, start: 'startOn', due: 'dueOn' };
+const SNAPSHOT: Spec = { name: 'name', description: 'description', reminder: false };
+const SNAPSHOT_STAGE: Spec = { id: 'id', name: 'name', start: 'startOn', due: 'dueOn' };
 const SNAPSHOT_TASK: Spec = {
-  id: null,
-  poolTaskId: null,
-  employeeVisible: null,
-  reminder: null,
+  id: 'id',
+  poolTaskId: false,
+  employeeVisible: false,
+  reminder: false,
   start: 'startOn',
   due: 'dueOn',
   assignee: 'assignees',

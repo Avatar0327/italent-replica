@@ -37,8 +37,6 @@ async function standardSpecialist(w: World, profiles: InstalledProfile[]) {
     api.request('GET', `/api/tenant/onboarding/integration${path}`, { user: hr.id, tenant: w.tenantId });
 }
 
-const TASK_STRUCTURE = ['carriedFromTaskId', 'category', 'reminderDays', 'stageKey', 'stageName'];
-
 describe('AC-ON-BE16-02 第 2 轮 P2-3 计划详情的快照、任务、历史投影', () => {
   let w: World;
   let planId: string;
@@ -65,23 +63,21 @@ describe('AC-ON-BE16-02 第 2 轮 P2-3 计划详情的快照、任务、历史�
     expect(body.history[0]).toMatchObject({ attempt: 1, status: 'active' });
     expect(typeof body.history[0].startedAt).toBe('string');
     expect(body.tasks).toHaveLength(3);
-    expect(body.tasks[0]).toMatchObject({ stageName: 'ZZ_BE16_第一阶段', category: 'probation_assessment' });
+    // 阶段名称走 name 字段权；任务分类、提醒天数没有授权口径，受限身份一律看不到（第 3 轮 P2-3）。
+    expect(body.tasks[0]).toMatchObject({ stageName: 'ZZ_BE16_第一阶段' });
+    for (const key of ['category', 'reminderDays']) expect(body.tasks[0], key).not.toHaveProperty(key);
   });
 
   it('受限角色只看名称与状态：业务字段按字段权裁剪，固定结构键保留，快照与任务同口径', async () => {
     const api = restricted(w, { employment: [w.orgA], plan: [w.orgA], fields: ['name', 'status'] });
     const body = await w.json(await w.get(`/plans/${planId}`, api));
-    expect(Object.keys(body).sort()).toEqual(['attempt', 'history', 'name', 'origin', 'snapshot', 'status', 'tasks']);
-    expect(Object.keys(body.snapshot).sort()).toEqual(['name', 'reminder', 'stages']);
-    expect(Object.keys(body.snapshot.stages[0]).sort()).toEqual(['id', 'name', 'tasks']);
-    expect(Object.keys(body.snapshot.stages[0].tasks[0]).sort()).toEqual([
-      'employeeVisible',
-      'id',
-      'poolTaskId',
-      'reminder',
-    ]);
-    expect(Object.keys(body.tasks[0]).sort()).toEqual([...TASK_STRUCTURE, 'name', 'status'].sort());
-    expect(Object.keys(body.history[0]).sort()).toEqual(['attempt', 'endedAt', 'origin', 'startedAt', 'status']);
+    // 只留形状键与有字段权的业务键；阶段 / 任务标识走 id、阶段名走 name，提醒、分类、来源等无授权口径的值省略。
+    expect(Object.keys(body).sort()).toEqual(['attempt', 'history', 'name', 'snapshot', 'status', 'tasks']);
+    expect(Object.keys(body.snapshot).sort()).toEqual(['name', 'stages']);
+    expect(Object.keys(body.snapshot.stages[0]).sort()).toEqual(['name', 'tasks']);
+    expect(Object.keys(body.snapshot.stages[0].tasks[0])).toEqual([]);
+    expect(Object.keys(body.tasks[0]).sort()).toEqual(['name', 'stageKey', 'stageName', 'status']);
+    expect(Object.keys(body.history[0]).sort()).toEqual(['attempt', 'status']);
   });
 });
 
