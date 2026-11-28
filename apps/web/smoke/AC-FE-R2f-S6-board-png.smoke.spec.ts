@@ -67,32 +67,34 @@ const structure = () => ({
   }),
 });
 
+// 编制表（3.1.36）按 rows 行生成；月份序列与普通分组各一种形态。
+function movementGroups(item: (typeof HR_MOVEMENT_COMPONENTS)[number], count: number, tag: string, rows: number) {
+  if (item.code === '3.1.36')
+    return Array.from({ length: rows }, (_, index) => ({
+      key: `10000000-0000-4000-8010-${String(index).padStart(12, '0')}`,
+      orgId: null,
+      label: `${prefix}${tag}编制${index}`,
+      localCapacity: index,
+      inclusiveCapacity: index * 2,
+      count: index,
+      pendingIn: 0,
+      pendingOut: 0,
+      vacancy: index,
+      executionRate: 0.5,
+    }));
+  if (item.kind === 'series') return movementMonths(today)!.map(({ key }) => ({ key, label: key, count }));
+  return [{ key: '["leave"]', label: `${prefix}项`, count, parent: null }];
+}
+
 // 真实零值：有数据权限但各组件为 0，仍可保存（§5.2 第 5 条）。
 function movement(count = 3, tag = '', rows = 20) {
-  const monthly = movementMonths(today)!.map(({ key }) => ({ key, label: key, count }));
   return {
     asOf: today,
     hasDataPermission: true,
     components: HR_MOVEMENT_COMPONENTS.map((item) => ({
       ...item,
       value: item.kind === 'series' || item.kind === 'table' ? null : count,
-      groups:
-        item.code === '3.1.36'
-          ? Array.from({ length: rows }, (_, index) => ({
-              key: `10000000-0000-4000-8010-${String(index).padStart(12, '0')}`,
-              orgId: null,
-              label: `${prefix}${tag}编制${index}`,
-              localCapacity: index,
-              inclusiveCapacity: index * 2,
-              count: index,
-              pendingIn: 0,
-              pendingOut: 0,
-              vacancy: index,
-              executionRate: 0.5,
-            }))
-          : item.kind === 'series'
-            ? monthly
-            : [{ key: '["leave"]', label: `${prefix}项`, count, parent: null }],
+      groups: movementGroups(item, count, tag, rows),
     })),
   };
 }
@@ -708,6 +710,8 @@ test('AC-FE-R2f-11 迟到回执、401、换租户与无数据权限停用下载�
   status = 401;
   await tab(page, '人员流动分析').click();
   await expect(page.getByRole('heading', { name: '人员流动分析', level: 1 })).toBeVisible();
+  // 先等登录态提示真正出现，避免在请求未完成（本来就停用）时提前通过。
+  await expect(page.getByText('请选择演示身份或提供会话上下文')).toBeVisible();
   await expect(download(page), '401 交给会话态，停用下载').toBeDisabled();
 
   await snapshot(page, otherTenant);
