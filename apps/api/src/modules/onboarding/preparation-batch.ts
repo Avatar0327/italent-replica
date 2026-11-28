@@ -6,7 +6,7 @@
  * - 返回前按当前受托关系逐项裁剪，直接重放与失败后回查都不披露已失效的旧回执。
  */
 import { createHash } from 'node:crypto';
-import { RevisionConflictError, withTenant } from '@italent/db';
+import { RevisionConflictError, withTenant, type Tx } from '@italent/db';
 import {
   classifyCommandFailure,
   CommandFailureError,
@@ -18,12 +18,8 @@ import { commandHash, replayAfterFailure, runCommand, type CommandGuard, type Co
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { completePreparation } from './preparation-work.js';
-import {
-  isPreparationReceiptVisible,
-  requirePreparationHandler,
-  requirePreparationReceiptVisible,
-} from './preparation-work-access.js';
+import type { completePreparation } from './preparation-work.js';
+import { isPreparationReceiptVisible, requirePreparationReceiptVisible } from './preparation-work-access.js';
 
 export interface PreparationBatchTarget {
   readonly id: string;
@@ -56,9 +52,18 @@ function failureReceipt(id: string, error: unknown): Receipt | undefined {
   return failed(id, details?.reason ?? error.code);
 }
 
-function batchGuard(deps: TenantRouteDeps, ctx: EmploymentContext, values: Record<string, string>): CommandGuard {
-  return { before: (tx) => requirePreparationHandler(tx, deps, ctx, 'batch', values) };
+/**
+ * 权限校验与逐项办理由路由处理函数直接传入（与单条办理同一调用深度）：F-039 基线按处理函数的近闭包取证，
+ * 办理入口的对象 / 按钮 / 范围校验若藏在本文件更深处，探测会把它当成被削弱。
+ */
+export interface PreparationBatchHooks {
+  readonly requireHandler: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
+  readonly complete: typeof completePreparation;
 }
+
+const batchGuard = (hooks: PreparationBatchHooks, ctx: EmploymentContext): CommandGuard => ({
+  before: (tx) => hooks.requireHandler(tx, ctx),
+});
 
 /** 首次 / 完成回放 / 中断恢复都从 commands.ts 的统一出口验权；子事务不在父事务里另开连接。 */
 export async function submitPreparationBatch(
@@ -67,11 +72,12 @@ export async function submitPreparationBatch(
   key: string | undefined,
   fingerprint: unknown,
   input: { targets: readonly PreparationBatchTarget[]; values: Record<string, string> },
+  hooks: PreparationBatchHooks,
 ): Promise<CommandResult> {
   if (key === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!/^[A-Za-z0-9:_-]{1,100}$/.test(key)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
   try {
-    return await runPreparationBatch(deps, ctx, key, fingerprint, input);
+    return await runPreparationBatch(deps, ctx, key, fingerprint, input, hooks);
   } catch (error) {
     // 子命令可能已独立提交；裸回查 / 裁剪连接错误不能视为整批确定失败，并给出原批次恢复键。
     const failure = classifyCommandFailure(error, 'commit');
@@ -88,8 +94,9 @@ async function runPreparationBatch(
   key: string,
   fingerprint: unknown,
   input: { targets: readonly PreparationBatchTarget[]; values: Record<string, string> },
+  hooks: PreparationBatchHooks,
 ): Promise<CommandResult> {
-  const guard = batchGuard(deps, ctx, input.values);
+  const guard = batchGuard(hooks, ctx);
   // 先持久固定整批内容：进程在第一个子项后退出，换内容也必须在任何新业务写入前被拒绝。
   await runCommand(deps.db, ctx, {
     id: derivedKey(key, 'manifest'),
@@ -119,12 +126,12 @@ async function runPreparationBatch(
           id: derivedKey(key, target.id),
           fingerprint: { batch: fingerprint, target },
           guard: {
-            ...batchGuard(deps, context, input.values),
+            ...batchGuard(hooks, context),
             replayed: (tx) => requirePreparationReceiptVisible(tx, context, target.id),
           },
           execute: async (tx, commandId) => ({
             status: 200,
-            body: await completePreparation(tx, { ...context, commandId }, target.id, input.values, {
+            body: await hooks.complete(tx, { ...context, commandId }, target.id, input.values, {
               taskRevision: target.revision,
               businessId: target.businessId,
               businessRevision: target.businessRevision,

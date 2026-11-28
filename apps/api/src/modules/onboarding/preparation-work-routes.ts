@@ -160,6 +160,10 @@ async function completeBatch(c: Ctx, deps: TenantRouteDeps) {
     c.req.header('idempotency-key'),
     { action: 'preparation.complete-batch', input },
     input,
+    {
+      requireHandler: (tx, actor) => requirePreparationHandler(tx, deps, actor, 'batch', input.values),
+      complete: (tx, actor, id, values, versions) => completePreparation(tx, actor, id, values, versions),
+    },
   );
   return c.json(result.body, 202);
 }
