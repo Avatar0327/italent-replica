@@ -93,6 +93,10 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
           WHERE tenant_id = ${w.tenant} ORDER BY id`),
       ),
     );
+    // 同一轮里排在准备步骤之前的采集创建作业（另一切片）等员工锁没有上限；先收掉它，隔离出准备步骤本身的有界等锁。
+    await withTenant(w.db, w.tenant, (tx) =>
+      tx.execute(sql`UPDATE onboarding_collection_jobs SET status = 'done' WHERE tenant_id = ${w.tenant}`),
+    );
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     let locked!: () => void;
