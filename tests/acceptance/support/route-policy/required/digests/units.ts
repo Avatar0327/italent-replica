@@ -1216,7 +1216,7 @@ export const DIGESTS: Digests = {
     visibleForm: '51cf79d8252d',
   },
   'apps/api/src/modules/onboarding/integration-plans-read.ts': {
-    readIntegrationPlan: '161c8ebbedfb',
+    readIntegrationPlan: '173a19d63027',
   },
   'apps/api/src/modules/onboarding/integration-pool-access.ts': {
     POOL_FIELDS: '28b48494002a',
@@ -1251,8 +1251,8 @@ export const DIGESTS: Digests = {
     schemeScope: '8c8b71484da2',
   },
   'apps/api/src/modules/onboarding/integration-schemes-read.ts': {
-    listSchemes: '571dcfc209bb',
-    readScheme: '56b44c00c937',
+    listSchemes: '7856b3c2e37b',
+    readScheme: 'f8b28e706eed',
   },
   'apps/api/src/modules/onboarding/integration-schemes-result.ts': {
     INTEGRATION_SCHEME_COMMAND_RESULTS: 'e2d3f43f9a0f',
@@ -1271,14 +1271,14 @@ export const DIGESTS: Digests = {
     requirePlanView: 'b43407c1ecc1',
   },
   'apps/api/src/modules/onboarding/integration-views-routes.ts': {
-    'route:GET /plans/:id': '677f44a4f720',
-    'route:GET /views': '293fec16be82',
-    'route:GET /views/:view': '9c77cdcab418',
-    viewContext: 'ee308eccb285',
+    'route:GET /plans/:id': 'df294ae144fa',
+    'route:GET /views': '95cc71d37c5c',
+    'route:GET /views/:view': '18514e87d07d',
+    viewContext: '2f7e96bef309',
   },
   'apps/api/src/modules/onboarding/integration-views.ts': {
-    countView: '7d58b12bddaf',
-    listIntegrationView: '705d5247c03a',
+    countView: '7dbee6d9aa3c',
+    listIntegrationView: '523d6092e556',
   },
   'apps/api/src/modules/onboarding/material-config-routes.ts': {
     SETTINGS: '15a32ed0ba1c',
@@ -3203,7 +3203,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/collection-task-routes.ts#taskCommand': '5590b3e889da',
   'apps/api/src/modules/onboarding/collection-task-view.ts#collectionActions': 'df9c64135e12',
   'apps/api/src/modules/onboarding/collection-task-view.ts#visibleForm': 'afa114457ff8',
-  'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': '02ed8156b08c',
+  'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': '34f6c98a3998',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_FIELDS': 'e3b0c44298fc',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_SETTINGS': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_WRITE_ALIAS': 'e3b0c44298fc',
@@ -3240,10 +3240,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes': 'c71422ff0413',
   'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': '143b1755e8ff',
-  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': '2d3fa9ab13f8',
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': '7fd6ea433524',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views': '5bec17675d2c',
-  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views/:view': '0a1c36fda352',
-  'apps/api/src/modules/onboarding/integration-views-routes.ts#viewContext': 'bf150df01aa9',
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views/:view': 'a7dc8cc28a03',
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#viewContext': '7905cbfefc39',
   'apps/api/src/modules/onboarding/integration-views.ts#countView': 'ccd3c6819183',
   'apps/api/src/modules/onboarding/integration-views.ts#listIntegrationView': 'fc4caa7e20a3',
   'apps/api/src/modules/onboarding/material-config-routes.ts#SETTINGS': '962a8dd9a03e',
