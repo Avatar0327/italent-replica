@@ -322,4 +322,30 @@ describe('merge-main.mjs 入口：本分支迁移号已在 main 之后（F-591�
     expect(snapshot(root, 3).prevId).toBe('id-m');
     expectSnapshotChain(root);
   }, 60_000);
+
+  // 保留已暂存 SQL 只对 changed=false 生效；有改号（changed=true）时同名条目仍按原行为从 base.head 写入
+  it('混合计划（2→3 改号 + 4→4 同号）业务冲突后人工改了 4→4 的 SQL 并暂存：--continue 仍按 base.head 写入，不保留暂存值', () => {
+    const original = 'INSERT INTO y_ref VALUES (1);\n';
+    const root = buildRepo({
+      base: [init, a],
+      main: [mainM],
+      branch: [
+        { tag: '0002_x', sql: 'CREATE TABLE x (id int);\n', tables: ['init', 'a', 'x'] },
+        { tag: '0004_y', idx: 4, sql: original, tables: ['init', 'a', 'x', 'y'] },
+      ],
+      businessFile: { base: 'v0\n', main: 'main\n', branch: 'branch\n' },
+    });
+    const stopped = run(root, '--no-regen');
+    expect(stopped.status, stopped.out).toBe(1);
+    expect(stopped.out).toContain(BUSINESS_FILE);
+    writeFileSync(path.join(root, BUSINESS_FILE), 'merged\n');
+    writeFileSync(path.join(root, MIGRATIONS, '0004_y.sql'), 'INSERT INTO y_ref VALUES (2);\n');
+    sh(root, 'add', '--', BUSINESS_FILE, `${MIGRATIONS}/0004_y.sql`);
+    const resumed = run(root, '--no-regen', '--continue');
+    expect(resumed.status, resumed.out).toBe(0);
+    expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_x', '0004_y']);
+    expect(sh(root, 'show', `HEAD:${MIGRATIONS}/0004_y.sql`)).toBe(original.trim());
+    expect(sh(root, 'show', `HEAD:${MIGRATIONS}/0003_x.sql`)).toBe('CREATE TABLE x (id int);');
+    expectSnapshotChain(root);
+  }, 60_000);
 });
