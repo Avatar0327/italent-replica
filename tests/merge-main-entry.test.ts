@@ -31,6 +31,8 @@ interface Mig {
   sql: string;
   /** 快照里的表；快照 id 默认 `id-<名字后缀>`，同名后缀的迁移快照 id 相同（模拟上游迁移改号后 id 不变） */
   tables: string[];
+  /** 显式迁移号（journal idx / 快照文件号）；不传按在数组里的位置。用来造“号已排在 main 之后”的分支迁移（F-591） */
+  idx?: number;
 }
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const snapshotId = (tag: string) => `id-${tag.replace(/^\d+_/, '')}`;
@@ -38,16 +40,21 @@ const snapshotId = (tag: string) => `id-${tag.replace(/^\d+_/, '')}`;
 function write(root: string, migs: Mig[]) {
   rmSync(path.join(root, MIGRATIONS), { recursive: true, force: true });
   mkdirSync(path.join(root, MIGRATIONS, 'meta'), { recursive: true });
-  const entries = migs.map((m, idx) => ({ idx, version: '7', when: 100 + idx * 10, tag: m.tag, breakpoints: true }));
+  const idxOf = (m: Mig, at: number) => m.idx ?? at;
+  const entries = migs.map((m, at) => {
+    const idx = idxOf(m, at);
+    return { idx, version: '7', when: 100 + idx * 10, tag: m.tag, breakpoints: true };
+  });
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
   writeFileSync(
     path.join(root, MIGRATIONS, 'meta/_journal.json'),
     json({ version: '7', dialect: 'postgresql', entries }),
   );
-  migs.forEach((m, idx) => {
+  migs.forEach((m, at) => {
+    const idx = idxOf(m, at);
     writeFileSync(path.join(root, MIGRATIONS, `${m.tag}.sql`), m.sql);
     const tables = Object.fromEntries(m.tables.map((t) => [t, { columns: { id: { type: 'int' } } }]));
-    const prevId = idx === 0 ? 'root' : snapshotId(migs[idx - 1]!.tag);
+    const prevId = at === 0 ? 'root' : snapshotId(migs[at - 1]!.tag);
     writeFileSync(
       path.join(root, MIGRATIONS, `meta/${String(idx).padStart(4, '0')}_snapshot.json`),
       json({ id: snapshotId(m.tag), prevId, version: '7', tables }),
@@ -205,6 +212,70 @@ describe('merge-main.mjs 入口：叠放分支的旧名迁移', () => {
     expect(run(root, '--check').status).toBe(0);
     const real = run(root, '--no-regen');
     expect(real.status, real.out).toBe(0);
+    expectSnapshotChain(root);
+  }, 60_000);
+});
+
+/** F-591：本分支迁移号已排在 main 之后（无需改号）。#817 实例：main 末条 N，分支迁移号 N+1，journal 与快照都要接上。 */
+describe('merge-main.mjs 入口：本分支迁移号已在 main 之后（F-591）', () => {
+  const mainM: Mig = { tag: '0002_m', sql: 'CREATE TABLE m (id int);\n', tables: ['init', 'a', 'm'] };
+  const tags = (root: string) =>
+    readJson(root, `${MIGRATIONS}/meta/_journal.json`).entries.map((e: { tag: string }) => e.tag);
+  const snapshot = (root: string, idx: number) =>
+    readJson(root, `${MIGRATIONS}/meta/${String(idx).padStart(4, '0')}_snapshot.json`);
+
+  it('未改号：合并后 journal 保留本分支条目，快照 prevId 改接到 main 最新快照并带上 main 的表', () => {
+    const root = buildRepo({
+      base: [init, a],
+      main: [mainM],
+      branch: [{ tag: '0003_mine', idx: 3, sql: 'CREATE TABLE mine (id int);\n', tables: ['init', 'a', 'mine'] }],
+    });
+    const real = run(root, '--no-regen');
+    expect(real.status, real.out).toBe(0);
+    expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_mine']);
+    expect(migrationFiles(root).sort()).toEqual(['0000_init.sql', '0001_a.sql', '0002_m.sql', '0003_mine.sql']);
+    expect(snapshot(root, 3).prevId).toBe('id-m');
+    expect(Object.keys(snapshot(root, 3).tables).sort()).toEqual(['a', 'init', 'm', 'mine']);
+    expectSnapshotChain(root);
+  }, 60_000);
+
+  it('改号 + 未改号混合：一条需改号、一条已在 main 之后，两条都进 journal，快照链连续', () => {
+    const root = buildRepo({
+      base: [init, a],
+      main: [mainM],
+      branch: [
+        { tag: '0002_x', sql: 'CREATE TABLE x (id int);\n', tables: ['init', 'a', 'x'] },
+        { tag: '0004_y', idx: 4, sql: 'CREATE TABLE y (id int);\n', tables: ['init', 'a', 'x', 'y'] },
+      ],
+    });
+    const real = run(root, '--no-regen');
+    expect(real.status, real.out).toBe(0);
+    expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_x', '0004_y']);
+    expect(migrationFiles(root).sort()).toEqual([
+      '0000_init.sql',
+      '0001_a.sql',
+      '0002_m.sql',
+      '0003_x.sql',
+      '0004_y.sql',
+    ]);
+    expect(snapshot(root, 3).prevId).toBe('id-m');
+    expect(snapshot(root, 4).prevId).toBe('id-x');
+    expect(Object.keys(snapshot(root, 4).tables).sort()).toEqual(['a', 'init', 'm', 'x', 'y']);
+    expectSnapshotChain(root);
+  }, 60_000);
+
+  it('重复运行：已接好后再跑一次不再产生提交', () => {
+    const root = buildRepo({
+      base: [init, a],
+      main: [mainM],
+      branch: [{ tag: '0003_mine', idx: 3, sql: 'CREATE TABLE mine (id int);\n', tables: ['init', 'a', 'mine'] }],
+    });
+    expect(run(root, '--no-regen').status).toBe(0);
+    const head = sh(root, 'rev-parse', 'HEAD');
+    const again = run(root, '--no-regen');
+    expect(again.status, again.out).toBe(0);
+    expect(sh(root, 'rev-parse', 'HEAD')).toBe(head);
+    expect(tags(root)).toEqual(['0000_init', '0001_a', '0002_m', '0003_mine']);
     expectSnapshotChain(root);
   }, 60_000);
 });
