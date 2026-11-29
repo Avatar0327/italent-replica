@@ -1,15 +1,16 @@
 /**
- * BE-16 16a-3b 第 2、3 轮返工（第 3 轮 P2-2 / 3 / 4 / 5 / 7 / 10 用例在文件末尾）：待入职编辑联动回收、
+ * BE-16 16a-3b 第 2、3、4 轮返工（第 4 轮 P2-2 / 4 / 11 用例在文件末尾；第 3 轮 P2-2 / 3 / 4 / 5 / 7 / 10 用例在文件末尾）：待入职编辑联动回收、
  * 重放按当前受托裁剪、批量版本前置与可用动作、
  * 有界调度、改期 / 恢复后重新发起、逐日催办、通知文案、工号留空。docs/08_设计/R2-T01 §6.1、§8、§9.1。
  * 办理请求按 §9.1 新契约：单条 `{values, businessId, businessRevision}`，批量逐行 `{id, revision, businessId, businessRevision}`。
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
+import { PREPARATION } from '../../apps/api/src/modules/onboarding/preparation-work-access.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
 import type * as PreparationWork from '../../apps/api/src/modules/onboarding/preparation-work.js';
 import { addHire, businessRevision, entryAction, hireBody } from './AC-EN-BE2a-support.js';
@@ -602,4 +603,95 @@ it('AC-EN-02 P2-10（第 3 轮）事项名含替换特殊字符时，通知正�
   const { items } = await json<{ items: { template: string; body: string | null }[] }>(res);
   const todo = items.find((item) => item.template === 'onboarding_preparation_todo');
   expect(todo?.body).toBe(`请办理入职准备事项「${name}」。`);
+});
+
+const childKey = (key: string, id: string) =>
+  `be16-prep:${createHash('sha256')
+    .update(JSON.stringify([key, id]))
+    .digest('hex')}`;
+const resultOf = (w: PrepWorld, user: string, key: string, api = w.api) =>
+  api.request('GET', `/api/tenant/commands/${key}/result`, { tenant: w.tenant, user });
+
+it('AC-EN-06 P2-2（第 4 轮）受托关系撤销后，批量派生的失败子命令回查 404，不披露任务 ID', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R4_CHILD');
+  const [a, b] = [await w.member(ZZ + 'R4A'), await w.member(ZZ + 'R4B')];
+  await w.configure([
+    { kind: 'member', id: a.id },
+    { kind: 'member', id: b.id },
+  ]);
+  await w.pending(ZZ + 'R4CHILD', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  const todos = await mine(a.request);
+  const key = randomUUID();
+  await json(await batch(a.request, todos, key, {}), 202);
+  const child = childKey(key, todos[0]!.id);
+  expect(await json(await resultOf(w, a.id, child))).toMatchObject({ businessId: todos[0]!.id });
+  expect((await complete(b.request, (await mine(b.request))[0]!)).status).toBe(200);
+  const revoked = await resultOf(w, a.id, child);
+  expect(revoked.status, await revoked.clone().text()).toBe(404);
+});
+
+it('AC-EN-06 P2-2（第 4 轮）撤销准备事项查看权后，单条办理的独立回查 404，不披露任务 ID 与版本', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R4_VIEW');
+  const a = await w.member(ZZ + 'R4VA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.pending(ZZ + 'R4VIEW', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  const [todo] = await mine(a.request);
+  const key = randomUUID();
+  const done = await a.request('POST', `/my/preparations/${todo!.id}/complete`, {
+    ifMatch: todo!.revision,
+    idempotencyKey: key,
+    body: { values: { remark: 'ZZ_BE16_R4' }, businessId: todo!.businessId, businessRevision: todo!.businessRevision },
+  });
+  expect(done.status, await done.clone().text()).toBe(200);
+  expect((await resultOf(w, a.id, key)).status).toBe(200);
+  const noView: Authorizer = (request) => request.resource !== PREPARATION;
+  const denied = await resultOf(w, a.id, key, tenantApi(w.db, { authorize: noView, clock: () => w.clock.now }));
+  expect(denied.status, await denied.clone().text()).toBe(404);
+  expect(await denied.text()).not.toContain(todo!.id);
+});
+
+it('AC-EN-06 P2-4（第 4 轮）失败审计与子回执同事务：审计写入中断时子回执不落地，续跑后恰好一条审计', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R4_AUDIT');
+  const a = await w.member(ZZ + 'R4AA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.pending(ZZ + 'R4AUDIT', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  const [todo] = await mine(a.request);
+  const key = randomUUID();
+  const send = () =>
+    batch(a.request, [{ ...todo!, businessRevision: todo!.businessRevision + 1 }], key, { remark: 'ZZ_BE16_R4' });
+  const run = (statement: ReturnType<typeof sql>) => w.db.execute(statement);
+  await run(sql`CREATE FUNCTION zz_be16_audit_down() RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RAISE EXCEPTION 'ZZ_BE16_AUDIT_DOWN'; END $$`);
+  await run(sql`CREATE TRIGGER zz_be16_audit_down BEFORE INSERT ON audit_command_failures
+    FOR EACH ROW WHEN (NEW.command_id LIKE 'be16-prep:%') EXECUTE FUNCTION zz_be16_audit_down()`);
+  await send();
+  await run(sql`DROP TRIGGER zz_be16_audit_down ON audit_command_failures`);
+  expect((await json<{ items: { status: string }[] }>(await send(), 202)).items).toMatchObject([{ status: 'failed' }]);
+  const audited = await withTenant(w.db, w.tenant, async (tx) =>
+    rowsOf<{ n: number }>(
+      await tx.execute(sql`SELECT count(*)::int AS n FROM audit_command_failures
+        WHERE tenant_id = ${w.tenant} AND command_id LIKE 'be16-prep:%'`),
+    ),
+  );
+  expect(audited[0]!.n).toBe(1);
+});
+
+it('AC-EN-02 P2-11 发起失败的退避与催办独立：B 缺直线上级持续发起失败，A 仍按日催办', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R4_URGE');
+  const a = await w.member(ZZ + 'R4UA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.configure([{ kind: 'direct_manager' }]);
+  await w.pending(ZZ + 'R4URGE', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  expect((await failuresOf(w))[0]).toMatchObject({ failures: 1 });
+  w.clock.now = new Date('2026-10-06T12:00:00Z');
+  await w.poll();
+  expect(count(await w.notices(), a.id, 'urge')).toBe(1);
 });

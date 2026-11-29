@@ -2,7 +2,8 @@
  * BE-16 16a-3b 第 2 轮返工的真 PostgreSQL 并发回归（审查 P2-4、P2-5）。PGlite 单连接无法并发，只在设了
  * TEST_DATABASE_URL 时运行（CI 的 test:pg 任务，普通角色 app_owner 也要通过）。
  * - P2-4：两个批量以相反顺序办理同两名员工的任务，各自先持有第一项的员工行锁再一起往下走；逐项独立事务提交后不应互等死锁；
- * - P2-5：调度发起时，某个候选的员工行锁被别的事务长期持有，其余候选仍须在有限时间内被发起，不能整轮串行阻塞。
+ * - P2-5：调度发起时，某个候选的员工行锁被别的事务长期持有，其余候选仍须在有限时间内被发起，不能整轮串行阻塞；
+ *   忙锁导致记账被跳过时，退避计数下一轮补记（第 4 轮）。
  */
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
@@ -123,5 +124,14 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     await holder;
     await polling;
     expect(launched).toBe(1);
+    // 忙锁跳过记账时不丢本次退避：释放后下一轮先补记，被占用的候选记 1 次失败、不立即重扫
+    await w.poll();
+    const [busy] = await withTenant(w.db, w.tenant, async (tx) =>
+      rowsOf<{ failures: number }>(
+        await tx.execute(sql`SELECT prep_failures AS failures FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id}`),
+      ),
+    );
+    expect(busy!.failures).toBe(1);
   });
 });
