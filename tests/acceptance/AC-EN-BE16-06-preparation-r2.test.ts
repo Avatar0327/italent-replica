@@ -552,6 +552,14 @@ it('AC-EN-06 P2-4（第 3 轮）确定失败的子项落回执：存储故障后
     // 业务已被编辑推进一版，次项携带的旧版本同样确定冲突；首项若被重办则会因“下一个版本”而变成已办
     { id: todos[1]!.id, status: 'failed', code: 'BUSINESS_REVISION_CONFLICT' },
   ]);
+  // 失败回执落台账后，业务失败审计各记一次（首项第一次提交时，次项续跑时），续跑不为首项重复记录
+  const audited = await withTenant(w.db, w.tenant, async (tx) =>
+    rowsOf<{ n: number }>(
+      await tx.execute(sql`SELECT count(*)::int AS n FROM audit_command_failures
+        WHERE tenant_id = ${w.tenant} AND outcome = 'business_failed' AND http_status < 500 AND command_id LIKE 'be16-prep:%'`),
+    ),
+  );
+  expect(audited[0]!.n).toBe(2);
 });
 
 it('AC-EN-02 P2-5（第 3 轮）到期事项发起失败（无直线上级）进入退避，同日重跑不再立即入选', async () => {

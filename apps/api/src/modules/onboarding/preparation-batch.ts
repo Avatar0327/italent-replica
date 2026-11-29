@@ -121,9 +121,11 @@ async function runPreparationBatch(
     const receipts: Receipt[] = [];
     for (const target of input.targets) {
       const context = { ...ctx, expectedRevision: target.revision };
+      const childId = derivedKey(key, target.id);
+      let definite: unknown;
       try {
         const result = await runCommand(deps.db, context, {
-          id: derivedKey(key, target.id),
+          id: childId,
           fingerprint: { batch: fingerprint, target },
           guard: {
             ...batchGuard(hooks, context),
@@ -143,10 +145,14 @@ async function runPreparationBatch(
             } catch (error) {
               const receipt = failureReceipt(target.id, error);
               if (!receipt) throw error;
+              definite = error;
               return { status: 200, body: receipt };
             }
           },
         });
+        // 业务失败审计在子事务提交后记一次（重放不重复）；不能在事务内另开连接记
+        if (definite)
+          await recordCommandFailure(deps.db, context, childId, classifyCommandFailure(definite, 'execute'));
         receipts.push(result.body as Receipt);
       } catch (error) {
         const receipt = failureReceipt(target.id, error);
