@@ -219,7 +219,7 @@ async function runGroup(run: Run, group: ExecutionGroup, results: ReadonlyMap<st
  */
 async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor) {
   // 本步事务回调跑完（执行器已返回）即记下 step.before：此后再抛错只可能来自提交，结果未知（F-409）。
-  const step: { before?: string } = {};
+  const step: { before?: string; busy?: boolean } = {};
   try {
     return await fenced(run.db, run.lease, async (tx) => {
       const settled = await settledResult(tx, run, group);
@@ -237,10 +237,13 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
       // §7.7“连续 5 次”：页提交成功就清零，与分页进度同一事务落库；否则分散在各页的瞬时错误会累计成 EXECUTION_ERROR。
       else if (result === 'pending') await resetAttempts(tx, run, group);
       step.before = before;
+      step.busy = result === 'busy';
       return result;
     });
   } catch (error) {
     if (error instanceof FencingLost) throw error;
+    // 遇忙时执行器没写过任何进度：提交回执丢失与否结果都是“本刻让出”，不能交给 confirmStep（进度没变会被判回滚而计次）
+    if (step.busy) return 'busy' as const;
     if (step.before !== undefined) return confirmStep(run, group, step.before, error);
     if (error instanceof AppError && error.status < 500) {
       const details = (error.details ?? {}) as { reason?: string };
