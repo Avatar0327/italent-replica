@@ -343,10 +343,14 @@ export const save = (scope: Locator) => actionButton(scope, '保存');
 export async function settledConflict(scope: Locator) {
   await expect(scope.getByRole('button', { name: '重读最新版本' })).toBeVisible();
   await expect(save(scope)).not.toHaveClass(/(^|\s)ant-btn-loading(\s|$)/);
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+  await expect(save(scope)).toHaveAccessibleName('保 存');
   await expect(save(scope)).toBeDisabled();
 }
 /** 核对差异后解锁：再次可点才提交。 */
 export async function saveAgain(scope: Locator) {
   await expect(save(scope)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(scope)).toHaveAccessibleName('保 存');
   await save(scope).click();
 }

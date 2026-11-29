@@ -139,9 +139,13 @@ for (const op of ['create', 'change', 'renew', 'terminate'] as const) {
     await form.getByRole('button', save).click();
     await expect(form.getByText('该合同已有未完成申请')).toBeVisible();
     await expect(form.getByRole('button', save)).toBeEnabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(form.getByRole('button', save)).toHaveAccessibleName('保 存');
     await form.getByRole('button', save).click();
     await expect(form).toContainText('处理中 / 结果待确认');
     await expect(form.getByRole('button', save)).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(form.getByRole('button', save)).toHaveAccessibleName('保 存');
     if (op !== 'create') await expect(actionButton(form, '回查原单')).toBeVisible();
     expect(writes).toHaveLength(2);
     expect(writes[0]!.command).not.toBe(writes[1]!.command);

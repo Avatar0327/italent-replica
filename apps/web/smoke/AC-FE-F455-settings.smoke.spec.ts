@@ -134,6 +134,8 @@ test('AC-FE-F455-04 日期清空回执丢失：关闭、换视图、重开及回
   await actionButton(form, '回查原单').click();
   await expect(form).toContainText('原单当前值');
   await expect(actionButton(form, '保存')).toBeDisabled();
+  // 结果未知回执与回查都已落定、保存加载结束：精确名（F-584）
+  await expect(actionButton(form, '保存')).toHaveAccessibleName('保 存');
   await actionButton(form, '取消').click();
   await page.locator('.detail-drawer').getByRole('button', { name: '关闭', exact: true }).click();
   await page.getByRole('tab', { name: '全部人员类别', exact: true }).click();

@@ -279,6 +279,8 @@ test('AC-FE-R3d1-11 / AC-FE-F534-02 风险等级冲突后重读，裁剪版本�
   await expect(confirm).toBeHidden();
   await expect(readError).toBeVisible();
   await expect(button(dialog, '保存')).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(button(dialog, '保存')).toHaveAccessibleName('保 存');
   expect(revisions).toEqual(['1']);
 
   risk = riskResult(4, ids.level);

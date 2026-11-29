@@ -157,6 +157,8 @@ test('AC-FE-F285-03 月数为空或结束日过早阻止提交；服务端400在
   await expect(field(page, '试用期(月)').getByText('有试用期时必须填写试用期(月)')).toBeVisible();
   await expect(field(page, '预计试用结束日期').locator('input')).toHaveValue('2026-11-20');
   await expect(submit(page)).toBeEnabled();
+  // 400 明确拒绝落定、提交加载结束：精确名（F-584）
+  await expect(submit(page)).toHaveAccessibleName('提 交');
   await submit(page).click();
   await expect(page.getByRole('button', { name: '实习转正中', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(attempts[1]!.body).toEqual(attempts[0]!.body);
@@ -239,6 +241,8 @@ test('AC-FE-F285-06 创建409：重读最新部门、保留日期与试用期，
   await submit(page).click();
   await expect(dialog(page).getByRole('button', { name: '已核对差异，继续编辑' })).toBeVisible();
   await expect(submit(page)).toBeDisabled();
+  // 409 重读落定、提交加载结束：精确名（F-584）
+  await expect(submit(page)).toHaveAccessibleName('提 交');
   await dialog(page).getByRole('button', { name: '已核对差异，继续编辑' }).click();
   await expect(field(page, '实习转正日期').locator('input')).toHaveValue('2026-10-16');
   await expect(field(page, '部门').getByText('合成转正部门', { exact: true })).toBeVisible();
@@ -339,6 +343,8 @@ test('AC-FE-F285-11 提交审批409重读同一草稿，核对后按草稿新rev
   await submit(page).click();
   await expect(dialog(page).getByRole('button', { name: '已核对差异，继续编辑' })).toBeVisible();
   await expect(submit(page)).toBeDisabled();
+  // 409 重读落定、提交加载结束：精确名（F-584）
+  await expect(submit(page)).toHaveAccessibleName('提 交');
   await dialog(page).getByRole('button', { name: '已核对差异，继续编辑' }).click();
   await submit(page).click();
   await expect(page.getByRole('button', { name: '实习转正中', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -365,6 +371,8 @@ for (const status of [403, 409, 422]) {
     expect(receipt('draft', 1).probation).toBe(true);
     expect(created).toHaveLength(1);
     await expect(submit(page)).toBeEnabled();
+    // 明确拒绝落定、提交加载结束：精确名（F-584）
+    await expect(submit(page)).toHaveAccessibleName('提 交');
   });
 }
 

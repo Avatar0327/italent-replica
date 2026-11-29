@@ -11,10 +11,14 @@ const { Button, Input } = requireWeb('antd');
 const { FormOverlay } = await import(resolve('apps/web/src/foundation/FormOverlay.tsx'));
 const { useCommandForm } = await import(resolve('apps/web/src/foundation/forms/useCommandForm.tsx'));
 const { createFormStore } = await import(resolve('apps/web/src/foundation/forms/store.ts'));
+// F-584：接入应用根实际使用的 F-582 图标观察器（App.tsx useButtonLoadingA11y 即挂在 document.body 上）
+const { hideLeavingLoadingIcons } = await import(resolve('apps/web/src/foundation/button-loading-a11y.ts'));
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+let stopObserver: () => void;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  stopObserver = hideLeavingLoadingIcons(document.body);
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -22,8 +26,19 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount());
   host.remove();
+  stopObserver();
 });
 const text = (element: Element) => element.textContent?.replace(/\s/g, '');
+/**
+ * accname 的简化版（同 AC-FE-F582 单测）：aria-hidden 子树不计，带 aria-label 取标签，其余取文本。
+ * happy-dom 没有过渡事件，loading 图标结束后一直留在 DOM 里，正好确定性检查离场图标不进名称。
+ */
+function accessibleName(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+  if (!(node instanceof Element) || node.getAttribute('aria-hidden') === 'true') return '';
+  return node.getAttribute('aria-label') || Array.from(node.childNodes, accessibleName).join(' ');
+}
+const nameOf = (button: Element) => accessibleName(button).replace(/\s+/g, ' ').trim();
 const buttons = (mode: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>(`.ant-${mode}-footer button`));
 const base = {
@@ -124,6 +139,7 @@ for (const mode of ['modal', 'drawer'] as const) {
       expect(submit).toHaveBeenCalledTimes(1);
       expect(buttons(mode)[2]!.disabled).toBe(true);
       expect(buttons(mode)[2]!.classList.contains('ant-btn-loading')).toBe(true);
+      expect(nameOf(buttons(mode)[2]!)).toBe('loading 保 存');
       expect(buttons(mode)[0]!.disabled).toBe(true);
       expect(buttons(mode)[1]!.disabled).toBe(false);
       expect(document.querySelector(`.ant-${mode}-close`)).toBeNull();
@@ -138,6 +154,9 @@ for (const mode of ['modal', 'drawer'] as const) {
       );
       expect(buttons(mode)[2]!.disabled).toBe(true);
       expect(buttons(mode)[2]!.classList.contains('ant-btn-loading')).toBe(false);
+      // 加载结束、离场图标仍在 DOM：可访问名只剩按钮文字（F-582 / F-584）
+      expect(buttons(mode)[2]!.querySelector('.ant-btn-loading-icon')).not.toBeNull();
+      expect(nameOf(buttons(mode)[2]!)).toBe('保 存');
       expect(buttons(mode)[0]!.disabled).toBe(false);
       expect(buttons(mode)[1]!.disabled).toBe(false);
       expect(document.querySelector<HTMLInputElement>('input')!.disabled).toBe(true);

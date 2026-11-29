@@ -511,6 +511,8 @@ test('AC-FE-R1c-07 结果未知锁定：不能重提或换动作，关闭重开�
   }
   await expect(page.getByText('处理中 / 结果待确认。当前表单已锁定，请勿重新创建命令。')).toBeVisible();
   await expect(actionButton(page, '保存')).toBeDisabled();
+  // 503 回执落定、加载结束：业务锁定仍在，可访问名只剩按钮文字（F-582 / F-584）
+  await expect(actionButton(page, '保存')).toHaveAccessibleName('保 存');
   await page.getByRole('button', { name: button('取消') }).click();
   await expect(page.getByText('本单有未确认的“同意”操作，请打开核对结果；确认前不能发起其他操作。')).toBeVisible();
   for (const other of ['驳回', '转交', '撤销'])
@@ -644,6 +646,8 @@ test('AC-FE-R1c-07c DEC-502①(a) 回执 revision 未超过本次提交按结果
   await actionButton(page, '保存').click();
   await expect(page.getByText('处理中 / 结果待确认。当前表单已锁定，请勿重新创建命令。')).toBeVisible();
   await expect(actionButton(page, '保存')).toBeDisabled();
+  // 回执落定、加载结束：精确名（F-584）
+  await expect(actionButton(page, '保存')).toHaveAccessibleName('保 存');
   expect(writes).toBe(1);
 });
 

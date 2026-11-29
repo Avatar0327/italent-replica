@@ -3,8 +3,8 @@ import { actionButton } from './action-button.js';
 import { test, expect } from './fixtures.js';
 import { activity, ev, id, setupR3b } from './r3b-fixtures.js';
 
-// F-475：评定向导第三步另有「保存并发布」占位按钮，须整名匹配；保存经历过 loading 后，
-// antd 图标离场未完成时可访问名带 loading 前缀（见 action-button.ts），沿用同一定位
+// F-475：评定向导第三步另有「保存并发布」占位按钮，须整名匹配；保存加载中
+// 可访问名带 loading 前缀（见 action-button.ts），沿用同一定位
 const save = (form: Locator) => actionButton(form, '保存');
 const evaluationDetail = (page: Page) => page.getByRole('dialog', { name: ev.name, exact: true });
 const evaluationForm = (page: Page) => page.locator('.evaluation-full-page[aria-label="编辑活动"]');
@@ -43,6 +43,8 @@ for (const kind of ['survey360', 'evaluation'] as const) {
     await expect(form).toContainText('我的未保存名称');
     expect(requests).toHaveLength(1);
     await expect(save(form)).toBeDisabled();
+    // 重读已完成、保存加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+    await expect(save(form)).toHaveAccessibleName('保 存');
     await form.getByRole('button', { name: '已核对差异，继续编辑', exact: true }).click();
     await save(form).click();
     await expect(form).toHaveCount(0);
@@ -68,6 +70,8 @@ test('AC-FE-F123 既有活动结果未知，关闭详情重开仍只读且不生
   await form.getByRole('textbox', { name: /名称$/, exact: true }).fill('未确认改名');
   await save(form).click();
   await expect(form).toContainText('结果待确认');
+  // 结果未知回执落定、保存加载结束：可访问名只剩按钮文字（F-584）
+  await expect(save(form)).toHaveAccessibleName('保 存');
   await form.getByRole('button', { name: /取\s*消/, exact: true }).click();
   // F-475：360 详情改为整页，离开详情用「返回活动列表」
   await page.locator('.survey-detail-page').getByRole('button', { name: '返回活动列表', exact: true }).click();
@@ -123,6 +127,8 @@ test('AC-FE-F123 提交中重复点击只发一次，只提交当前可编辑字
   release();
   await expect(name).toBeEnabled();
   await expect(name).toHaveValue('第一次改名');
+  // 422 回执落定、输入解锁：保存加载已结束（F-584）
+  await expect(save(form)).toHaveAccessibleName('保 存');
   await name.fill('修正名称');
   await save(form).click();
   await expect.poll(() => requests.length).toBe(2);
