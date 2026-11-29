@@ -556,7 +556,8 @@ it('AC-EN-06 P2-4（第 3 轮）确定失败的子项落回执：存储故障后
   const audited = await withTenant(w.db, w.tenant, async (tx) =>
     rowsOf<{ n: number }>(
       await tx.execute(sql`SELECT count(*)::int AS n FROM audit_command_failures
-        WHERE tenant_id = ${w.tenant} AND outcome = 'business_failed' AND http_status < 500 AND command_id LIKE 'be16-prep:%'`),
+        WHERE tenant_id = ${w.tenant} AND outcome = 'business_failed' AND http_status < 500
+          AND command_id LIKE 'be16-prep:%'`),
     ),
   );
   expect(audited[0]!.n).toBe(2);
