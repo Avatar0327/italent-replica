@@ -8,9 +8,11 @@ import { createTestDb, type TestDbOptions } from './test-db.js';
  */
 export function useTestDb(options: TestDbOptions = {}): () => DbHandle {
   let handle: DbHandle | undefined;
+  // 不写死超时：沿用 vitest 的 hookTimeout，才能被 `--hookTimeout`、环境变量 TEST_HOOK_TIMEOUT_MS
+  // 与文件内 `vi.setConfig({ hookTimeout })` 覆盖（F-592；默认值与优先级见根 vitest.config.ts）。
   beforeAll(async () => {
     handle = await createTestDb(options);
-  }, 60_000);
+  });
   afterAll(async () => {
     await handle?.close();
   });
