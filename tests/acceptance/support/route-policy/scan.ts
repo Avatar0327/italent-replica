@@ -538,6 +538,7 @@ const SUB_APPS = new Set([
   'survey360-link',
   'survey360-report-link',
   'survey360-portal',
+  'onboarding-public',
 ]);
 export function moduleDirs(fullPath: string): RouteModule {
   const modules = path.join(API_SRC, 'modules');
@@ -546,6 +547,8 @@ export function moduleDirs(fullPath: string): RouteModule {
     ['onboarding', '/api/tenant/onboarding/integration', [path.join(modules, 'onboarding')]],
     ['employment', '/api/tenant/employment', ['employment', 'transfer'].map((d) => path.join(modules, d))],
     ['onboarding', '/api/tenant/onboarding', [path.join(modules, 'onboarding')]],
+    // 公共码说明页（BE-16 16a-6a）：无租户上下文，与管理端同在 onboarding 目录
+    ['onboarding-public', '/api/onboarding/public', [path.join(modules, 'onboarding')]],
     ['approval', '/api/tenant/approval', [path.join(modules, 'approval')]],
     ['contracts', '/api/tenant/contracts', [path.join(modules, 'contracts')]],
     ['offers', '/api/tenant/offers', [path.join(modules, 'offer')]],

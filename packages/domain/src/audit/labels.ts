@@ -75,6 +75,8 @@ const OBJECTS: Readonly<Record<string, AuditObjectMeta>> = {
   offer_dictionary: { label: 'Offer 字典', app: ORG_PEOPLE },
   'onboarding-integration-task-pool': { label: '融入任务池', app: ORG_PEOPLE },
   'onboarding-integration-scheme': { label: '融入方案', app: ORG_PEOPLE },
+  'onboarding-add-scheme': { label: '添加方案', app: ORG_PEOPLE },
+  'onboarding-public-code': { label: '扫码添加码', app: ORG_PEOPLE },
   'onboarding-integration-plan': { label: '融入计划', app: ORG_PEOPLE },
   'onboarding-welcome-letter': { label: '欢迎信模板', app: ORG_PEOPLE },
   'onboarding-handbook': { label: '入职手册', app: ORG_PEOPLE },

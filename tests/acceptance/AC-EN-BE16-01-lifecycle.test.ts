@@ -76,12 +76,25 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const f = await fixture('ZZ_BE16_LIFECYCLE');
     const { entry, run, context, replacements } = f;
     const { port, app } = install(f.db);
-    // 采集 / 准备配置（16a-1、16a-3a）、材料规则 / 清单（16a-4a）与采集任务（16a-2a）路由不在本断言范围；其余入职路由只允许融入任务池（16b-0）
+    // 采集 / 准备配置（16a-1、16a-3a）、材料规则 / 清单（16a-4a）、采集任务（16a-2a）与扫码管理（16a-6a）路由不在本断言范围；其余入职路由只允许融入任务池（16b-0）
     const CONFIG_GROUPS = 'collection-(?:templates|rules)|preparation-(?:items|rules)';
     // 16a-7 欢迎信与手册配置（含预览）同属配置路由，装配断言只核对其余入职路由
     const CONFIG = new RegExp(
       `^${ONBOARDING}/(?:(?:${CONFIG_GROUPS}|welcome-letters|handbooks)(?:/:id(?:/preview)?)?|collection-settings)$`,
     );
+    // 扫码管理用精确的 method + path 集合，新增的 codes / add-schemes 路由必须在这里登记（P3）。
+    const qrRoutes = new Set([
+      `GET ${ONBOARDING}/codes`,
+      `GET ${ONBOARDING}/codes/:id/preview`,
+      `POST ${ONBOARDING}/codes`,
+      `POST ${ONBOARDING}/codes/:id/reset`,
+      `POST ${ONBOARDING}/codes/:id/revoke`,
+      `GET ${ONBOARDING}/add-schemes`,
+      `GET ${ONBOARDING}/add-schemes/:id`,
+      `POST ${ONBOARDING}/add-schemes`,
+      `PATCH ${ONBOARDING}/add-schemes/:id`,
+      `DELETE ${ONBOARDING}/add-schemes/:id`,
+    ]);
     const collectionTask = `${ONBOARDING}/entries/:businessId/collection`;
     const taskRoutes = new Set([
       `GET ${collectionTask}`,
@@ -101,11 +114,13 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const onboardingRoutes = app.routes.filter(({ path }) => path.startsWith(ONBOARDING));
     const keys = onboardingRoutes.map(({ method, path }) => `${method} ${path}`);
     expect(new Set(keys.filter((key) => materialRoutes.has(key)))).toEqual(materialRoutes);
+    expect(new Set(keys.filter((key) => qrRoutes.has(key)))).toEqual(qrRoutes);
     expect(
       onboardingRoutes
         .filter(
           ({ method, path }) =>
-            !CONFIG.test(path) && !taskRoutes.has(`${method} ${path}`) && !materialRoutes.has(`${method} ${path}`),
+            !CONFIG.test(path) &&
+            ![taskRoutes, materialRoutes, qrRoutes].some((routes) => routes.has(`${method} ${path}`)),
         )
         .map(({ method, path }) => `${method} ${path}`)
         .sort(),
