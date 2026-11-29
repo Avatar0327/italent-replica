@@ -25,16 +25,99 @@ const cancel = { name: /取\s*消/, exact: true };
 const confirm = { name: /确\s*定/, exact: true };
 const menu = (page: Page, name: string) =>
   page.locator('.evaluation-layout > .ant-menu').getByRole('menuitem', { name, exact: true });
-async function forms(page: Page) {
+async function formsReady(page: Page) {
   await setupR3b(page, '/evaluation');
   await page.route('**/evaluation/evaluation-forms?*', (route) =>
     route.fulfill({ json: { items: [formRow], total: 1 } }),
   );
   await page.route(`**/evaluation/evaluation-forms/${id}`, (route) => route.fulfill({ json: formRow }));
-  await menu(page, '评价表').click();
-  await page.getByRole('button', edit).click();
+}
+async function editForm(page: Page) {
+  // F-581：BrowserRouter 以 transition 更新 location，点菜单后旧的活动列表可能仍在页面上；
+  // 页面级「编辑」会点中活动行，须等评价表行出现后在行内点编辑。
+  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: formRow.name, exact: true }) });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', edit).click();
   return page.locator('.evaluation-full-page');
 }
+async function forms(page: Page) {
+  await formsReady(page);
+  await menu(page, '评价表').click();
+  return editForm(page);
+}
+
+// F-581：点「评价表」时挂起 React 调度，地址已换、旧活动列表仍在的窗口确定性出现；
+// 修前 forms() 在这段窗口里点中活动行「编辑」，打开的是活动编辑页。
+// 释放只看页面上可观测的同步点，不用计时器：挂起期间收到点击（已派发到旧页面）就放行；
+// 或者 Playwright 解析定位器一个元素都没命中（forms() 在等尚未渲染的评价表行）时放行。
+// 页面级「编辑」每次解析都命中旧活动行，只能靠真正点下去放行，点击派发再晚也落在窗口里。
+test('AC-EV-F475 切换评价表时旧活动列表尚未换下，forms() 仍打开评价表编辑', async ({ page }) => {
+  await page.addInitScript(() => {
+    const channel = new MessageChannel();
+    const queue: (() => void)[] = [];
+    const post = () => channel.port2.postMessage(null);
+    let held = false;
+    let armed = true;
+    // 挂起期间已投递的消息也不执行调度任务，留在队列里等释放后补投。
+    channel.port1.onmessage = () => {
+      if (!held) queue.shift()?.();
+    };
+    // React scheduler 优先用 setImmediate 排任务；不挂起时与默认的 MessageChannel 调度等价。
+    type Hooks = { setImmediate(run: () => void): void; releaseF581(): void; f581HeldClick?: string };
+    const win = window as unknown as Hooks;
+    win.setImmediate = (run) => {
+      queue.push(run);
+      if (!held) post();
+    };
+    win.releaseF581 = () => {
+      if (!held) return;
+      held = false;
+      queue.forEach(post);
+    };
+    let holdClick: Event | null = null;
+    const hold = (event: MouseEvent) => {
+      const item = event.target instanceof Element ? event.target.closest('[role="menuitem"]') : null;
+      if (!armed || item?.textContent !== '评价表') return;
+      armed = false;
+      held = true;
+      holdClick = event;
+    };
+    // 放行挂在冒泡阶段：点击已派发到挂起时的旧页面、React 也已处理过，记下所在行再放行。
+    // trial 点击同样派发真实事件，但在 window 捕获阶段被 Playwright 拦下，到不了这里。
+    const releaseOnClick = (event: MouseEvent) => {
+      if (!held || event === holdClick) return;
+      const target = event.target instanceof Element ? event.target : null;
+      win.f581HeldClick = target?.closest('tr')?.textContent ?? target?.textContent ?? '';
+      win.releaseF581();
+    };
+    // Playwright 每次解析定位器先在 document 上派发 reset，再给每个命中元素派发 mark（markTargetElements）；
+    // reset 之后同步段里没有 mark，说明这次解析落空。事件名改了只会一直挂起而超时，不会假绿。
+    let marked = false;
+    const releaseOnMiss = () => {
+      if (!held) return;
+      marked = false;
+      queueMicrotask(() => {
+        if (!marked) win.releaseF581();
+      });
+    };
+    window.addEventListener('click', hold, true);
+    window.addEventListener('click', releaseOnClick);
+    document.addEventListener('__playwright_mark_target__', () => (marked = true), true);
+    document.addEventListener('__playwright_reset_targets__', releaseOnMiss, true);
+  });
+  await formsReady(page);
+  const activityRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: ev.name, exact: true }) });
+  const activityEdit = activityRow.getByRole('button', edit);
+  await expect(activityEdit).toBeVisible();
+  await menu(page, '评价表').click();
+  // 窗口存在：地址已切到评价表，旧活动行仍在且「编辑」可点（trial 只做可操作检查，不真点）。
+  await expect(page).toHaveURL(/[?&]view=forms\b/);
+  await activityEdit.click({ trial: true });
+  const form = await editForm(page);
+  await expect(form.getByLabel('评价表名称', { exact: true })).toHaveValue(formRow.name);
+  // 挂起期间 forms() 没有点击任何东西，放行来自落空的解析而不是点击。
+  expect(await page.evaluate(() => (window as unknown as { f581HeldClick?: string }).f581HeldClick)).toBeUndefined();
+});
 
 test('AC-EV-F475 评价表冲突重读保留草稿，改回原值按最新版本提交', async ({ page }) => {
   const form = await forms(page);
@@ -110,8 +193,9 @@ test('AC-EV-F475 评定独立列表与评审组详情只读取真实接口结构
   await expect(drawer.locator('.ant-tag')).toHaveText('组长');
 });
 
-// F-580：保存经历过 loading 后，antd loading 图标的离场动画未结束时图标仍在按钮里（宽 0、透明），
-// 可访问名变成「loading 保 存」；「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。
+// F-580：保存经历过 loading 后，antd loading 图标的离场动画未结束时图标仍在按钮里（宽 0、透明）；
+// 「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。F-582 起离场图标不计入可访问名，
+// 冲突后按钮名须精确为「保 存」（F-584）。
 for (const motion of ['正常', '动画未结束'] as const) {
   test(`AC-EV-F475 活动冲突后改回原值仍用重读版本，成功后返回详情（图标离场${motion}）`, async ({ page }) => {
     await setupR3b(page, '/evaluation');
@@ -136,6 +220,7 @@ for (const motion of ['正常', '动画未结束'] as const) {
     await form.getByRole('button', { name: '下一步' }).click();
     await actionButton(form, '保存').click();
     await expect(form).toContainText('版本冲突');
+    await expect(actionButton(form, '保存')).toHaveAccessibleName('保 存');
     await form.getByRole('button', { name: '重读最新版本', exact: true }).click();
     await form.getByRole('button', { name: '已核对差异，继续编辑', exact: true }).click();
     await form.getByRole('button', { name: '上一步' }).click();

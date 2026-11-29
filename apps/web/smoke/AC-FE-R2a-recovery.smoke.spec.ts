@@ -243,6 +243,8 @@ test('AC-FE-R2a-31 规则编辑冲突后被他人删除：表单内提示已删�
   const gone = edit.getByRole('alert').filter({ hasText: '该记录已被删除' });
   await expect(gone).toBeVisible();
   await expect(edit.getByRole('button', save)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(edit.getByRole('button', save)).toHaveAccessibleName('保 存');
   const refresh = gone.getByRole('button', named('刷新列表'));
   await expect(refresh).toBeEnabled();
   await refresh.click();

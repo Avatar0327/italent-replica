@@ -104,6 +104,8 @@ async function stageCell(page: Page, cell: Cell) {
     await stageButton(form).click();
     await expect.poll(() => server.temporaryRevision).toBe(1);
     await expect(stageButton(form)).toBeEnabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+    await expect(stageButton(form)).toHaveAccessibleName('暂 存');
   }
   if (cell.scene !== 'none') {
     server.temporary = { effectiveDate: '2026-11-15', probationResult: 'extend' };

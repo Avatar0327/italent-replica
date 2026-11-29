@@ -1681,6 +1681,20 @@
       "when": 1795690240052,
       "tag": "0239_be16_welcome_handbook",
       "breakpoints": true
+    },
+    {
+      "idx": 240,
+      "version": "7",
+      "when": 1795690350135,
+      "tag": "0240_be16_material_attachment_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 241,
+      "version": "7",
+      "when": 1795690350136,
+      "tag": "0241_be16_integration_plans",
+      "breakpoints": true
     }
   ]
 }

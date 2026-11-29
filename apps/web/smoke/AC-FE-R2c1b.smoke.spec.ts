@@ -331,6 +331,8 @@ test('AC-FE-R2c1b-03 立即执行：开关关闭明确拒绝；打开后显示�
   await confirmPop(page);
   await expect(page.getByText('上次执行结果待确认，请刷新页面核对后再执行')).toBeVisible();
   await expect(run).toBeDisabled();
+  // 结果未知回执落定、执行加载结束：精确名（F-584）
+  await expect(run).toHaveAccessibleName('立即执行');
   await page.getByRole('tab', { name: '试用结果' }).click();
   await page.getByRole('tab', { name: '自动转正' }).click();
   await expect(actionButton(root(page), '立即执行')).toBeDisabled();

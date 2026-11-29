@@ -96,11 +96,15 @@ test('AC-FE-F419-02 明确拒绝保留输入；结果未知换页签、后退前
   await expect(form(page).getByText('配置值不合法')).toBeVisible();
   await expect(box(page, '调动')).not.toBeChecked();
   await expect(saveButton(page)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(saveButton(page)).toHaveAccessibleName('保 存');
   server.mode = 'unknown';
   await saveButton(page).click();
   const locked = async () => {
     await expect(form(page).getByText('处理中 / 结果待确认')).toBeVisible();
     await expect(saveButton(page)).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(saveButton(page)).toHaveAccessibleName('保 存');
     await expect(box(page, '调动')).toBeDisabled();
     await expect(box(page, '调动')).not.toBeChecked();
   };

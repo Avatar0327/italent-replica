@@ -202,7 +202,7 @@ jobs:
 
   check-shards:
     name: >-
-      ${{ format('{0}test (PGlite, Node {1}, shard {2}/5)',
+      ${{ format('{0}test (PGlite, Node {1}, shard {2}/8)',
       github.event_name == 'pull_request' && github.event.action == 'labeled'
       && github.event.label.name != 'queue-head' && '忽略无关标签 / ' || '', matrix.node, matrix.shard) }}
     needs: changes
@@ -213,6 +213,8 @@ jobs:
     # 10-12 4 片最慢 20～22 分钟、是整次 CI 的关键路径（DEC-454①），改 5 片并把 lint/typecheck/build 移到 light job
     # 10-18 PGlite 第 2 片实测 24～25 分钟，#408 / #404 多次跑满 25 分钟被取消，三组测试分片统一放宽到 40 分钟
     # 11-03 PGlite 各片已到 32～35 分钟，第 1 片约 41～42 分钟，#557 / #556 三次跑满 40 分钟被取消（F-477，DEC-785），三组统一放宽到 60 分钟
+    # 11-28 #812 五片 38～53 分钟、#813 第 1 片跑满 60 分钟被取消（F-588）：用例增长后 5 片逼近上限，
+    # PGlite 改 8 片（vitest 按文件路径哈希排序后连续切片，片越多单片越短；上限不调高，仍 60 分钟）
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -220,7 +222,7 @@ jobs:
         node: >-
           ${{ fromJSON((github.event_name == 'schedule' ||
           (github.event_name == 'workflow_dispatch' && inputs.node_22)) && '[22, 24]' || '[24]') }}
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       # fetch-depth 2：F-097 授权项编码动态基线要读测试合并提交的 base（HEAD^1）
       - uses: actions/checkout@v4
@@ -232,7 +234,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test --shard=${{ matrix.shard }}/5
+      - run: pnpm test --shard=${{ matrix.shard }}/8
         env:
           GENERATED_STRICT: ${{ needs.changes.outputs.generated_strict }}
           # F-097：PR 上以 base 分支当前提交为授权项编码基线；其余事件为空，测试改用 merge-base origin/main HEAD
