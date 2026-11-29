@@ -1,6 +1,7 @@
 import { pgErrorCode, withTenant, type Tx } from '@italent/db';
 import { PERSONNEL_OBJECT } from '@italent/domain';
 import type { Context } from 'hono';
+import { mapErrors } from '../../audit/request-context.js';
 import { runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -62,14 +63,14 @@ export async function write(
   return c.json(await trim(deps, ctx, ctx.objectCode, value), result.status);
 }
 /** Database diagnostics can contain ID/contact values: map errors before the global console.error fallback. */
-export async function safe<T>(action: () => Promise<T>): Promise<T> {
-  try {
-    return await action();
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    const code = pgErrorCode(error);
-    if (code === '23505') throw new AppError('CONFLICT', '人员唯一性约束冲突');
-    if (code === '23503' || code === '23514') throw new AppError('VALIDATION_FAILED', '人员关联或约束不合法');
-    throw new AppError('SERVICE_UNAVAILABLE', '人员服务暂不可用');
-  }
+export function safe<T>(action: () => Promise<T>): Promise<T> {
+  return mapErrors(personnelError, action);
+}
+
+function personnelError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  const code = pgErrorCode(error);
+  if (code === '23505') return new AppError('CONFLICT', '人员唯一性约束冲突');
+  if (code === '23503' || code === '23514') return new AppError('VALIDATION_FAILED', '人员关联或约束不合法');
+  return new AppError('SERVICE_UNAVAILABLE', '人员服务暂不可用');
 }

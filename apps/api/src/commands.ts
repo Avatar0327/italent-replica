@@ -19,7 +19,7 @@ import {
   recordCommandFailure,
   UNCLASSIFIED_ERROR_STATUS,
 } from './audit/failures.js';
-import { currentAuditRequest } from './audit/request-context.js';
+import { currentAuditRequest, mappedError } from './audit/request-context.js';
 import { commandTypeOf } from './command-type.js';
 import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
@@ -137,7 +137,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       db,
       ctx,
       commandId,
-      auditedFailure(failure),
+      auditedFailure(failure, mappedStatus(final)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
       confirmedRollback && request?.commandId === commandId && !request.state.usedDerivedCommand && actorUserId
         ? (tx, createdAt) =>
@@ -155,6 +155,12 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
     );
     throw failureResponse(final, failure, commandId, voided);
   }
+}
+
+/** 外层包装（mapErrors / mapErrorsUnder）会把这个异常映射成的应用错误的状态；没有映射则无。 */
+function mappedStatus(error: unknown): number | undefined {
+  const mapped = mappedError(error);
+  return mapped instanceof AppError ? mapped.status : undefined;
 }
 
 async function voidCommand(tx: Tx, entry: typeof commandLedger.$inferInsert): Promise<boolean> {

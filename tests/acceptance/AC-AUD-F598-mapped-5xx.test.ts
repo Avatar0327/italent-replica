@@ -2,7 +2,7 @@
  * F-598 第 3 轮：执行器外层把异常再映射成别的状态的出口（并发中止 → 409、约束错误 → 400 / 409 / 503）。
  * 失败命令审计由 runCommand 在错误离开执行器时就写（那时外层映射尚未发生），只能凭原异常补 500；
  * 本文件在业务写入阶段（早于命令台账写入）注入原异常，走真实 HTTP，断言：
- * 响应是外层映射后的状态、审计 http_status 是实际响应状态而不是 500、本人原键回查 200 failed（4xx 是确定失败）。
+ * 响应是外层映射后的状态、审计 http_status 是实际响应状态而不是 500、本人原键回查 4xx 为 200 failed、映射成 503 仍为 404（F-120 口径）。
  * 22023 → 500 → 404 的正例仍在 AC-AUD-F598-5xx-class。不含命令结果作废回执（归 F-599）。
  */
 import { randomUUID } from 'node:crypto';
@@ -63,8 +63,10 @@ async function expectAuditedAs(
     }),
   ]);
   const lookup = await request('GET', `/api/tenant/commands/${rows[0]!.commandId}/result`, userId);
-  expect(lookup.status, await lookup.clone().text()).toBe(200);
-  expect(await lookup.json()).toMatchObject({ status: 'failed' });
+  // F-120：4xx 是确定失败，回查 200 failed；5xx（含映射成 503）仍按结果未知处理，回查 404
+  const definite = expected.status < 500;
+  expect(lookup.status, await lookup.clone().text()).toBe(definite ? 200 : 404);
+  if (definite) expect(await lookup.json()).toMatchObject({ status: 'failed' });
 }
 
 async function plainWorld(tag: string) {

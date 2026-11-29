@@ -25,7 +25,6 @@ import {
 import { tenantLocalDate } from '@italent/domain';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { handleError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { type TenantContext, type TenantEnv, tenantOf } from '../../tenant-context.js';
 import { uuidParam } from '../job/context.js';
@@ -42,7 +41,7 @@ import {
   email,
   fail,
   jsonOrEmpty,
-  mapDbError,
+  dbErrorBoundary,
   OBJECTS,
   parse,
   read,
@@ -630,7 +629,7 @@ function registerTemplateRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps):
 export function registerReportLinkRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
   // F-039：收件人链接子应用套登记表（SURVEY360_REPORT_LINK_POLICIES）
   const module = policedSub(router, SURVEY360_REPORT_LINK_POLICIES, () => new Hono<TenantEnv>());
-  module.onError((error, c) => handleError(mapDbError(error) ?? error, c));
+  dbErrorBoundary(module, '/api/survey360/report-link');
   const resolve = async (c: C) => {
     const tenantId = c.req.header('x-tenant-id');
     const token = c.req.header(LINK_TOKEN_HEADER);
