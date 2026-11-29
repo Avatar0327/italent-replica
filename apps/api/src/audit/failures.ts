@@ -62,15 +62,18 @@ export function failureResponse(error: unknown, failure: CommandFailure, command
 export const UNCLASSIFIED_ERROR_STATUS = 500;
 
 /**
- * 记入失败审计的分类：确定回滚的未分类异常（裸异常、非存储类数据库错误）由 HTTP 错误边界（errors.ts handleError）
- * 映射为 500，审计须把这个状态一并记下——F-120 据 http_status>=500 把命令判为“结果未知”，缺了就会被读成确定失败。
+ * 记入失败审计的分类：确定回滚的未分类异常（裸异常、非存储类数据库错误）没有自带状态，审计须记下 HTTP 边界
+ * 实际返回的状态——F-120 据 http_status>=500 把命令判为“结果未知”，缺了就会被读成确定失败，记错成 500 又会把
+ * 模块错误边界已映射成 409 的并发冲突（合同 / 360 的 40001 等）误判成结果未知。
+ * - 执行器（runCommand）在错误离开执行器时还不知道上层怎么映射，不传 responseStatus，按错误边界默认补 500；
+ * - 入口兜底在 `await next()` 之后，传入实际发出的响应状态：>=400 按实际记，其余（不应出现）退回 500。
  * 租户命令的所有失败审计出口（执行器、入口兜底、批量发起交接）都经此函数，口径唯一（F-598）。
  * 存储不可写 / 结果未知的状态另有口径（回查时才知道），沿用 classifyCommandFailure 的空值，不在此猜。
  */
-export function auditedFailure(failure: CommandFailure): CommandFailure {
-  return failure.outcome === 'business_failed' && failure.httpStatus == null
-    ? { ...failure, httpStatus: UNCLASSIFIED_ERROR_STATUS }
-    : failure;
+export function auditedFailure(failure: CommandFailure, responseStatus?: number): CommandFailure {
+  if (failure.outcome !== 'business_failed' || failure.httpStatus != null) return failure;
+  const actual = responseStatus !== undefined && responseStatus >= 400 ? responseStatus : UNCLASSIFIED_ERROR_STATUS;
+  return { ...failure, httpStatus: actual };
 }
 
 export type AuditFallbackRecord = CommandFailureInput & {
