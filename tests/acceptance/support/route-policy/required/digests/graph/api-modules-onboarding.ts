@@ -977,6 +977,7 @@ export const GRAPH: Graph = {
     '#failed',
   ],
   'apps/api/src/modules/onboarding/preparation-batch.ts#runPreparationBatch': [
+    'apps/api/src/audit/failures.ts#recordCommandFailure',
     '#batchGuard',
     '#derivedKey',
     '#failureReceipt',
