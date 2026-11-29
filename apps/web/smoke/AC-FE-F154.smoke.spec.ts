@@ -195,7 +195,12 @@ for (const batch of [false, true]) {
     const item = dialog.locator('.info-delete-item').first();
     const remove = item.getByRole('button', { name: '确认删除' });
     await dialog.getByRole('button', { name: batch ? '删除所选记录' : '确认删除' }).click();
-    if (batch) await expect(dialog.getByRole('button', { name: '已删除' })).toBeVisible();
+    if (batch) {
+      const deleted = dialog.getByRole('button', { name: '已删除' });
+      await expect(deleted).toBeVisible();
+      // 已完成行加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+      await expect(deleted).toHaveAccessibleName('已删除');
+    }
     await expect(remove).toBeDisabled();
     await item.getByRole('button', { name: '重读最新版本' }).click();
     const difference = item.getByRole('row').filter({ hasText: '结束时间' });
@@ -205,6 +210,8 @@ for (const batch of [false, true]) {
     await expect(item.getByText('2026-10-01 · 2027-06-30', { exact: true })).toBeVisible();
     await expect(item.getByRole('table')).not.toContainText('姓名');
     await expect(remove).toBeDisabled();
+    // 冲突重读已完成、删除加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(remove).toHaveAccessibleName('确认删除');
     expect(calls).toHaveLength(batch ? 2 : 1);
     await item.getByRole('button', { name: '已核对差异，继续编辑' }).click();
     await expect(remove).toBeEnabled();
