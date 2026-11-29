@@ -31,7 +31,7 @@ export async function withDedicatedDb<T>(body: (db: Db) => Promise<T>): Promise<
 }
 
 /** 持锁事务：取员工行锁（与调度同强度 FOR NO KEY UPDATE），PID 与库名在同一事务内读出。 */
-async function holdEmployee(db: Db, tenantId: string, employeeId: string) {
+export async function holdEmployee(db: Db, tenantId: string, employeeId: string) {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => (release = resolve));
   let ready: (value: { pid: number; database: string }) => void = () => undefined;
@@ -51,7 +51,7 @@ async function holdEmployee(db: Db, tenantId: string, employeeId: string) {
 }
 
 /** 独立单连接观察者：不借主池（调度器会占满它），并在调度启动前先连通。 */
-async function openObserver(database: string) {
+export async function openObserver(database: string) {
   const url = new URL(process.env.TEST_DATABASE_URL!);
   url.pathname = `/${database}`;
   const handle = createPgDb(url.toString(), { max: 1, applicationName: 'be16-lock-observer' });
@@ -75,6 +75,37 @@ async function openObserver(database: string) {
   };
 }
 
+export type Observer = Awaited<ReturnType<typeof openObserver>>;
+export type Held = Awaited<ReturnType<typeof holdEmployee>>;
+
+/** 诊断查询的上限：观察者连接卡住时，诊断只是少一行日志，不能拖住放锁与收尾。 */
+const DIAGNOSTIC_MS = 3_000;
+
+/**
+ * 失败 / 超时路径的收尾：先放锁（并等持锁事务提交，同样限时），再限时输出诊断，最后不等地关观察者。
+ * 放锁不依赖观察者：观察者没连上、诊断查询挂住或失败，持锁事务都照样释放，调度器与测试库才能收尾。
+ */
+export async function releaseOnFailure(
+  held: Held,
+  observer: Observer | undefined,
+  lastBlocked: readonly BlockedSession[],
+  diagnosticMs = DIAGNOSTIC_MS,
+): Promise<void> {
+  held.release();
+  await Promise.race([held.done.catch(() => undefined), pause(diagnosticMs)]);
+  const sessions = observer
+    ? await Promise.race([
+        observer.sessions().catch((error: unknown) => `诊断失败：${String(error)}`),
+        pause(diagnosticMs),
+      ])
+    : '观察者未连通';
+  console.error(
+    `[scheduler-lock-probe] 持锁 pid=${held.pid} 库=${held.database} 最近一次观察到的等锁会话=${JSON.stringify(lastBlocked)}`,
+  );
+  console.error(`[scheduler-lock-probe] 库内会话=${JSON.stringify(sessions ?? '诊断超时')}`);
+  void observer?.close().catch(() => undefined);
+}
+
 export interface RoundVerdict {
   /** 观察到的、在等持锁事务的调度器会话；空表示没有人被拖住。 */
   readonly blocked: BlockedSession[];
@@ -83,28 +114,29 @@ export interface RoundVerdict {
   readonly errors: unknown[];
 }
 
+export interface ProbeOptions {
+  /** 故障注入点：观察者连接失败、诊断挂住等路径的回归用。 */
+  readonly openObserver?: typeof openObserver;
+}
+
 /**
  * 某员工行锁被 HR 事务持有期间，跑一轮真实调度器（startEmploymentActivationScheduler + stop）。
  * `assertWhileHeld` 在持锁事务仍未释放时执行（读状态不碰这把锁）；返回后释放持锁事务。
- * 返回释放后的收尾函数，供用例在“释放后下一轮”里继续使用同一把锁的持有者信息。
+ * 持锁之后的一切（连接观察者、启动调度、断言）都在 try/finally 与失败钩子之内：任何一步失败或超时，持锁事务都会释放。
  */
 export async function roundWhileEmployeeHeld(
   target: { readonly db: Db; readonly tenantId: string; readonly employeeId: string; readonly clock: () => Date },
   assertWhileHeld: (verdict: RoundVerdict) => Promise<void>,
+  options: ProbeOptions = {},
 ): Promise<void> {
   const held = await holdEmployee(target.db, target.tenantId, target.employeeId);
-  const observer = await openObserver(held.database);
+  let observer: Observer | undefined;
   let stopped: Promise<void> = Promise.resolve();
   let lastBlocked: BlockedSession[] = [];
-  onTestFailed(async () => {
-    // 超时或断言失败：先留诊断，再放锁让调度器收尾
-    console.error(
-      `[scheduler-lock-probe] 持锁 pid=${held.pid} 库=${held.database} 最近一次观察到的等锁会话=${JSON.stringify(lastBlocked)}`,
-    );
-    console.error(`[scheduler-lock-probe] 库内会话=${JSON.stringify(await observer.sessions().catch(() => []))}`);
-    held.release();
-  });
+  // 先于连接观察者注册：超时 / 断言失败时放锁，与观察者是否连通无关
+  onTestFailed(() => releaseOnFailure(held, observer, lastBlocked));
   try {
+    observer = await (options.openObserver ?? openObserver)(held.database);
     const errors: unknown[] = [];
     let finished = false;
     stopped = startEmploymentActivationScheduler(target.db, {
@@ -126,6 +158,6 @@ export async function roundWhileEmployeeHeld(
     held.release();
     await held.done;
     await stopped;
-    await observer.close();
+    await observer?.close();
   }
 }
