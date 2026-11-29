@@ -524,11 +524,16 @@ classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表�
     const left = box.left - frame.left + node.clientLeft;
     const top = box.top - frame.top + node.clientTop;
     const rows = [...node.querySelectorAll<HTMLElement>('tbody > tr.ant-table-row')];
+    let unpainted = 0;
     rows.forEach((row, r) =>
       [...row.children].forEach((cell, c) => {
         const style = (cell as HTMLElement).style;
-        style.background = `rgb(${200 - 8 * r}, ${40 + 12 * c}, 91)`;
+        const marker = `rgb(${200 - 8 * r}, ${40 + 12 * c}, 91)`;
+        // antd 单元格背景有 0.2s 过渡；关掉过渡让标记色立即生效，PNG 才是纯标记色（F-595）。
+        style.transition = 'none';
+        style.background = marker;
         style.color = 'transparent';
+        if (getComputedStyle(cell).backgroundColor !== marker) unpainted += 1;
       }),
     );
     const at = (x: number, y: number) => {
@@ -539,6 +544,7 @@ classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表�
     const right = left + node.clientWidth;
     const bottom = top + node.clientHeight;
     return {
+      unpainted,
       gutter: { x: node.offsetWidth - node.clientWidth, y: node.offsetHeight - node.clientHeight },
       overflow: { x: node.scrollWidth - node.clientWidth, y: node.scrollHeight - node.clientHeight },
       scroll: { x: node.scrollLeft, y: node.scrollTop },
@@ -546,6 +552,8 @@ classic('AC-FE-R2f-10 占位式滚动条下 7.2.05 横纵滚动，PNG 按原表�
       edge: { right: at(right - 2, top + 20), bottom: at(left + 20, bottom - 2) },
     };
   });
+  // 截图前标记色须已落到计算样式上，否则 PNG 里是过渡中途色，标记解不出、占位处断言也形同虚设。
+  expect(layout.unpainted, '单元格标记色即时生效（无过渡中途色）').toBe(0);
   expect(layout.gutter, '两轴都有 14px 占位式滚动条').toEqual({ x: 14, y: 14 });
   expect(layout.overflow.x, '表格横向溢出').toBeGreaterThan(100);
   expect(layout.scroll.x).toBeGreaterThan(50);
