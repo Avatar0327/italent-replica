@@ -231,9 +231,12 @@ for (const entry of modes) {
     await expect(modal(page)).toContainText('合成业务拒绝');
     await expect(modal(page).getByRole(entry.role, { name: entry.control, exact: true })).toBeChecked();
     await expect(modal(page).getByRole('button', { name: /确\s*定$/ })).toBeEnabled();
+    // 422 / 404 回执落定、确定加载结束：精确名（F-584）
+    await expect(modal(page).getByRole('button', { name: /确\s*定$/ })).toHaveAccessibleName('确 定');
     await save(page);
     await expect(modal(page)).toContainText('该身份尚未配置此对象');
     await expect(modal(page).getByRole('button', { name: /确\s*定$/ })).toBeDisabled();
+    await expect(modal(page).getByRole('button', { name: /确\s*定$/ })).toHaveAccessibleName('确 定');
     expect(commands[0]).not.toBe(commands[1]);
     expect(writes).toHaveLength(0);
   });

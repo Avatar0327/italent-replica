@@ -171,6 +171,8 @@ test('AC-FE-R1a-43 组织导入行冲突 409：整批未保存，提示服务端
   await save(page).click();
   await expect(dialog.getByText('导入行冲突，整批未保存')).toBeVisible();
   await expect(save(page)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await expect(page.getByRole('dialog', { name: '导入结果' })).toHaveCount(0);
   expect(posts).toHaveLength(1);
 });
@@ -187,6 +189,8 @@ for (const [label, reply] of [
     await save(page).click();
     await expect(dialog.getByText(/处理中 \/ 结果待确认/)).toBeVisible();
     await expect(save(page)).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(save(page)).toHaveAccessibleName('保 存');
     await expect(page.getByRole('dialog', { name: '导入结果' })).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toHaveCount(0);
@@ -291,11 +295,15 @@ test('AC-FE-R1a-43 组织导入更新行版本冲突 409 REVISION_CONFLICT：重
   await save(page).click();
   await expect(dialog.getByText(/版本冲突/)).toBeVisible();
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await dialog.getByRole('button', { name: '重读最新版本' }).click();
   // 第 2 轮 P2-1：核对区的“最新值”是接口返回的最新名称，不是文件里的旧值；文件内容作为“我的输入”重提。
   await expect(dialog.locator('.ant-table').getByText(/他人改过的名称/)).toBeVisible();
   await dialog.getByRole('button', { name: '已核对差异，继续编辑' }).click();
   await expect(save(page)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await expect(dialog.getByText('已读取 2 行')).toBeVisible();
   await save(page).click();
   await expect(page.getByRole('dialog', { name: '导入结果' })).toBeVisible();

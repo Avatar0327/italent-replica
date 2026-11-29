@@ -95,6 +95,8 @@ test('AC-360-F397-02 错误凭据统一拒绝且可改正', async ({ page }) => 
   await expect(page.getByText('您输入的密码和序列号不匹配，请重新输入', { exact: true })).toBeVisible();
   await expect(page.getByLabel('序列号', { exact: true })).toHaveValue(manifest.serial);
   await expect(page.getByRole('button', { name: /登\s*录/, exact: true })).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(page.getByRole('button', { name: /登\s*录/, exact: true })).toHaveAccessibleName('登 录');
 });
 // 审查 F-397 第 1 轮 P2-3（F-076 §4.8）：登出无论成败都丢弃本地令牌。
 test('AC-360-F397-05 登出断网仍回到登录页，刷新与网络恢复后不再使用旧令牌', async ({ page }) => {

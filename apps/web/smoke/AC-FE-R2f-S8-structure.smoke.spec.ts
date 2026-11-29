@@ -282,6 +282,8 @@ test('AC-FE-R2f-11 素质下载 429 期间等待，手动再试，401 清退并�
   await expect(query(page)).toBeDisabled();
   await expect(download(page)).toBeDisabled();
   await expect(download(page)).toBeEnabled({ timeout: 6000 });
+  // 429 退避结束：下载加载早已结束，精确名（F-584）
+  await expect(download(page)).toHaveAccessibleName('下载 ▾');
   expect(requests).toBe(1);
   status = 200;
   const saved = page.waitForEvent('download');

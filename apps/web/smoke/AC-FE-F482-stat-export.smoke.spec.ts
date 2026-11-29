@@ -137,6 +137,8 @@ test('AC-FE-F482 下载中按钮禁用、只发一次请求；完成后恢复', 
   release();
   await download;
   await expect(busy).toBeEnabled();
+  // 下载完成、按钮恢复：可访问名只剩按钮文字（F-582 / F-584）
+  await expect(busy).toHaveAccessibleName('下载 ▾');
   expect(calls).toBe(1);
 });
 

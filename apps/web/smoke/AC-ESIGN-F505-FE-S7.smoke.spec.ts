@@ -10,7 +10,7 @@ const historyName = '电子签署';
 const template = { id: '71000000-0000-4000-8000-000000000007', name: 'ZZ_F505_合成签署文件' };
 const taskId = '71000000-0000-4000-8000-000000000008';
 const dialogOf = (page: Page) => page.getByRole('dialog', { name: '发起电子签署' });
-// F-583：确定经历过 loading 后可访问名可能带 loading 前缀（见 action-button.ts），沿用同一定位
+// F-583：确定加载中可访问名带 loading 前缀（见 action-button.ts），沿用同一定位
 const confirmOf = (page: Page) => actionButton(dialogOf(page), '确定');
 const pickerOf = (page: Page) => dialogOf(page).locator('select[name="esignTemplateIds"]');
 const context = (id = entryId, revision = 9, items = [template]) => ({
@@ -190,8 +190,9 @@ test('AC-ESIGN-F505-FE-04 丢响应按原键回查，回执后的读取失败和
   expect(posts).toHaveLength(1);
 });
 
-// F-583：确定经历过 loading 后，antd loading 图标离场未完成时仍留在按钮里（宽 0、透明），可访问名为
-// 「loading 确 定」（同 F-580）；「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。
+// F-583：确定经历过 loading 后，antd loading 图标离场未完成时仍留在按钮里（宽 0、透明，同 F-580）；
+// 「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。F-582 起离场图标不计入可访问名，
+// 冲突后按钮名须精确为「确 定」（F-584）。
 for (const motion of ['正常', '动画未结束'] as const) {
   test(`AC-ESIGN-F505-FE-04 409 只重读原来源，改期替换后新记录不继承旧模板选择（图标离场${motion}）`, async ({
     page,
@@ -218,6 +219,7 @@ for (const motion of ['正常', '动画未结束'] as const) {
     const refresh = dialog.getByRole('button', { name: '刷新签署上下文' });
     await expect(refresh).toBeVisible();
     await expect(confirmOf(page)).toBeDisabled();
+    await expect(confirmOf(page)).toHaveAccessibleName('确 定');
 
     replaced = true;
     state.row.id = nextId;

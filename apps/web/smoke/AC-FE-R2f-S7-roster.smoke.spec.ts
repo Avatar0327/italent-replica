@@ -149,6 +149,8 @@ test('AC-FE-R2f-06 导出改权 403 清退结果，422、429 和错误格式均�
   await expect(actionButton(main, '导出')).toBeDisabled();
   await expect(actionButton(main, '查询')).toBeDisabled();
   await expect(actionButton(main, '导出')).toBeEnabled({ timeout: 6000 });
+  // 429 退避结束：导出加载早已结束，精确名（F-584）
+  await expect(actionButton(main, '导出')).toHaveAccessibleName('导 出');
   expect(urls).toHaveLength(3);
   status = 403;
   await actionButton(main, '导出').click();

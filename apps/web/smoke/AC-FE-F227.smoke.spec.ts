@@ -22,10 +22,13 @@ test('AC-FE-F227 动作定位跨加载态保持唯一，保留作用域和名称
   });
   await expect(save).toHaveAccessibleName('loading保 存');
   await expect(save).toBeDisabled();
-  // 模拟请求完成、图标离场动画尚未移除：可访问名仍带 loading，按钮已重新可用。
+  // 模拟请求完成、图标离场动画尚未移除：F-582 起离场图标标 aria-hidden，可访问名只剩按钮文字（F-584）。
   await page.locator('#save').evaluate((element: HTMLButtonElement) => {
     element.disabled = false;
+    element.querySelector('[aria-label="loading"]')!.setAttribute('aria-hidden', 'true');
   });
+  await expect(save).toHaveAccessibleName('保 存');
+  await expect(save).not.toHaveAccessibleName(/loading/);
   await expect(save).toBeEnabled();
   await save.click();
   await expect(save).toHaveCount(1);

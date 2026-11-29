@@ -369,6 +369,8 @@ test('AC-FE-R2f-11 目录详情应用 B54 下载退避和撤权规则', async ({
   await expect(download(page)).toBeDisabled();
   await expect(query(page)).toBeDisabled();
   await expect(download(page)).toBeEnabled();
+  // 429 退避结束：下载加载早已结束，精确名（F-584）
+  await expect(download(page)).toHaveAccessibleName('下载 ▾');
   expect(requests).toBe(1);
   status = 200;
   const saved = page.waitForEvent('download');
