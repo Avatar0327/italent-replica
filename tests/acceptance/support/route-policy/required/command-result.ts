@@ -80,8 +80,8 @@ export const COMMAND_RESULT: RequiredTable = {
         },
         {
           role: 'impl',
-          unit: `${PREPARATION}#PREPARATION_COMMAND_RESULTS`,
-          anchor: 'requirePreparationReceiptVisible(tx, ctx, receipt(body).id)',
+          unit: `${PREPARATION}#authorize`,
+          anchor: 'if (id) await requirePreparationReceiptVisible(tx, ctx, id);',
         },
         {
           role: 'impl',
