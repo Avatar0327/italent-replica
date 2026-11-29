@@ -67,8 +67,11 @@ export interface RunnerOptions {
 export interface TenantRunResult {
   readonly claimed: boolean;
   readonly completed: readonly string[];
-  /** unconfirmed：分页中间页提交回执丢失且无法判定是否落库（F-409），本刻停在该页，下一刻按已落库的进度续跑。 */
-  readonly stopped?: 'fencing' | 'retry' | 'unconfirmed';
+  /**
+   * unconfirmed：分页中间页提交回执丢失且无法判定是否落库（F-409），本刻停在该页，下一刻按已落库的进度续跑。
+   * busy：参与员工行锁被 HR 事务持有，本刻不等锁、不计失败，下一刻从同一组 / 页续跑。
+   */
+  readonly stopped?: 'fencing' | 'retry' | 'unconfirmed' | 'busy';
 }
 
 interface Run {
@@ -175,8 +178,8 @@ async function start(tx: Tx, run: Run) {
   await audit(tx, run, 'started', { pausedOrgIds: [...paused].sort() });
 }
 
-/** 串行推进各组；'retry' = 可恢复失败未满次数、'unconfirmed' = 步间回执待确认，本刻停止，下一刻续同一组。 */
-async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed'> {
+/** 串行推进各组；'retry' 可恢复失败未满次数、'unconfirmed' 步间回执待确认、'busy' 员工锁被占：本刻停止，下一刻续同一组。 */
+async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed' | 'busy'> {
   const { db, lease, adjustment } = run;
   const groups = await withTenant(db, lease.tenantId, async (tx) =>
     executionGroupsOf(tx, lease.tenantId, await loadRunItems(tx, run), adjustment.effectiveDate),
@@ -188,7 +191,7 @@ async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed'
       continue;
     }
     const outcome = await runGroup(run, group, results);
-    if (outcome === 'retry' || outcome === 'unconfirmed') return outcome;
+    if (outcome === 'retry' || outcome === 'unconfirmed' || outcome === 'busy') return outcome;
     // 执行器可先写逐行结果（EMPLOYMENT_PARTIAL = 2，§7.5），后续组的依赖判断以库内值为准，不能按 outcome 推成 1。
     for (const [id, result] of await storedResults(run, group)) results.set(id, result);
     await run.options.hooks?.afterGroup?.(group);

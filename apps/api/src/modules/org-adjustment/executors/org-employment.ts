@@ -48,7 +48,8 @@ export async function linkEmploymentPage(
   );
   const ctx = await employmentContext(tx, scopeOf, input);
   if (!ids.length) return finish(tx, ctx, input, item);
-  await lockOrgEmploymentEmployees(tx, ctx, ids);
+  // 页内员工行锁被 HR 事务持有：本页不推进游标、不记失败，整步提交（只读过，无写入），下一时间槽从同一页续跑。
+  if ((await lockOrgEmploymentEmployees(tx, ctx, ids, { skipLocked: true })) === 'busy') return 'busy';
   // 取页在取锁之前：取锁期间可能有人新入职（ID 在游标与页尾之间）或离开。加锁后按选人同一口径复查本页，
   // 不一致就不推进游标、整步提交（锁随之释放），下一步重新取页，避免游标越过后漏选（F-461）。
   if (
