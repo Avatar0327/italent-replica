@@ -6,6 +6,7 @@ const SERVICE = 'apps/api/src/modules/command-result/service.ts';
 const SOURCE = 'apps/api/src/modules/esign/source-command-result.ts';
 const TASK = 'apps/api/src/modules/esign/source-result-access.ts';
 const POOL = 'apps/api/src/modules/onboarding/integration-pool-result.ts';
+const PREPARATION = 'apps/api/src/modules/onboarding/preparation-work-result.ts';
 const POOL_ACCESS = 'apps/api/src/modules/onboarding/integration-pool-access.ts';
 const SCHEMES = 'apps/api/src/modules/onboarding/integration-schemes';
 const SCHEME_RESULT_SCOPE: Evidence = {
@@ -47,7 +48,7 @@ export const COMMAND_RESULT: RequiredTable = {
     {
       perm: 'guard:command.result.registered',
       facts: ['guard:command.result.registered'],
-      note: '签署核来源、任务与历史变量；任务池按当前任职设置权限复核，融入方案另核当前组织范围',
+      note: '签署核来源、任务与历史变量；任务池按当前任职设置权限复核，融入方案另核当前组织范围；准备办理核当前受托关系',
       at: [
         DISPATCH,
         {
@@ -55,7 +56,7 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${SERVICE}#commandResultRegistry`,
           anchor:
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
-            '...INTEGRATION_SCHEME_COMMAND_RESULTS,])',
+            '...INTEGRATION_SCHEME_COMMAND_RESULTS, ...PREPARATION_COMMAND_RESULTS,])',
         },
         {
           role: 'impl',
@@ -76,6 +77,11 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'impl',
           unit: `${SCHEMES}-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS`,
           anchor: 'await requireSchemeWriteScope(tx, deps, ctx, operation)',
+        },
+        {
+          role: 'impl',
+          unit: `${PREPARATION}#PREPARATION_COMMAND_RESULTS`,
+          anchor: 'requirePreparationReceiptVisible(tx, ctx, receipt(body).id)',
         },
         {
           role: 'impl',

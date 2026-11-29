@@ -55,7 +55,7 @@ async function readEntry(c: Ctx, deps: TenantRouteDeps) {
   const ctx = context(c, deps);
   const dto = await withTenant(deps.db, ctx.tenantId, async (tx) => {
     const { stage, businessRevision, pending } = await requirePreparationTarget(tx, deps, ctx, id, 'read');
-    const actions = await entryPreparationActions(tx, deps, ctx, pending);
+    const actions = await entryPreparationActions(tx, deps, ctx, id, pending);
     return {
       businessId: id,
       businessRevision,

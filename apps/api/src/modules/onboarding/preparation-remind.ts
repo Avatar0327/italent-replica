@@ -148,7 +148,8 @@ async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate, da
     .for('update');
   const next = addDays(day, 1);
   for (const task of due) {
-    await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `day:${day}`);
+    // 轮询错过入职日后恢复：业务日已过入职日就只清理调度日期，不补发过期催办
+    if (day <= stage.pendingDate) await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `day:${day}`);
     await tx
       .update(tasks)
       .set({ nextRemindOn: next <= stage.pendingDate ? next : null, updatedAt: ctx.now })
@@ -173,21 +174,23 @@ const SLOT_BUDGET_MS = 30_000;
 const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 60 * 60_000;
 
-/** 失败 / 忙锁后的退避（指数，1 分钟起，上限 1 小时）；成功清零。状态在阶段行上，不推进阶段版本。 */
+/**
+ * 失败 / 忙锁后的退避（指数，1 分钟起，上限 1 小时）；成功清零。状态在阶段行上，不推进阶段版本。
+ * 阶段行正被别的事务（改期 / 取消）持有时直接跳过：那些写入本就会重置当日标记，不能让记账反过来无限等锁。
+ */
 async function recordOutcome(db: Db, tenantId: string, caseId: string, now: Date, outcome: 'ok' | 'busy' | 'failed') {
-  await withTenant(db, tenantId, async (tx) => {
-    if (outcome === 'ok') {
-      await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_failures=0, prep_retry_at=NULL
-        WHERE tenant_id=${tenantId} AND id=${caseId}::uuid`);
-      return;
-    }
-    const baseSeconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
-    await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_failures=prep_failures+1,
-      prep_retry_at=${now.toISOString()}::timestamptz
-        + make_interval(secs => LEAST(${RETRY_MAX_MS / 1000}::int,
-          ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))
-      WHERE tenant_id=${tenantId} AND id=${caseId}::uuid`);
-  });
+  const baseSeconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
+  const next =
+    outcome === 'ok'
+      ? sql`prep_failures=0, prep_retry_at=NULL`
+      : sql`prep_failures=prep_failures+1, prep_retry_at=${now.toISOString()}::timestamptz
+          + make_interval(secs => LEAST(${RETRY_MAX_MS / 1000}::int,
+            ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))`;
+  await withTenant(db, tenantId, (tx) =>
+    tx.execute(sql`UPDATE onboarding_entry_cases SET ${next} WHERE tenant_id=${tenantId} AND id IN (
+      SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${caseId}::uuid
+      FOR UPDATE SKIP LOCKED)`),
+  );
 }
 
 export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
@@ -199,16 +202,18 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
         label: 'launch',
         find: launchCandidates,
         run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
-          await startEntryPreparations(tx, ctx, ref, 'auto');
+          const receipts = await startEntryPreparations(tx, ctx, ref, 'auto');
           // 当日已扫描：发起成功（含“没有可发起的事项”）后推进，下一轮取窗口之后的候选
           await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_checked_on=${day}::date
             WHERE tenant_id=${tenant.id} AND id=${ref.caseId}::uuid`);
+          // 到期事项发起失败（无办理人、规则歧义、范围变化）也退避，别每轮重试
+          return receipts.some((receipt) => receipt.status === 'failed');
         },
       },
       {
         label: 'remind',
         find: remindCandidates,
-        run: (tx: Tx, ctx: EmploymentContext, ref: Candidate) => remindDueTasks(tx, ctx, ref, day),
+        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => void (await remindDueTasks(tx, ctx, ref, day)),
       },
     ];
     for (const job of jobs) {
@@ -224,12 +229,13 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
           expectedRevision: 0,
         };
         try {
+          let failed: boolean | void = false;
           await withTenant(db, tenant.id, async (tx) => {
             await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
             await lockEmploymentEmployee(tx, ctx, ref.employeeId);
-            await job.run(tx, ctx, ref);
+            failed = await job.run(tx, ctx, ref);
           });
-          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, 'ok');
+          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, failed ? 'failed' : 'ok');
         } catch (error) {
           // 过期候选（改期 / 取消 / 被他人先处理）与忙锁都退避一段时间，让出窗口，下一轮取之后的候选
           const skip = stale(error) || busy(error);

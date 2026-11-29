@@ -66,13 +66,17 @@ function entryWrite(action: 'start' | 'remind') {
 
 const actionFields = noFields('仅决定准备事项可用动作');
 type Btn = (typeof PREPARATION_BUTTONS)[keyof typeof PREPARATION_BUTTONS];
-const actions = (scope: typeof entryScope, buttons: readonly Btn[]) =>
+// 清单的动作披露与写入口同判定：除按钮所在的任职对象外，还要有准备事项对象的写范围
+const actions = (scope: typeof entryScope, buttons: readonly Btn[], withPrep = false) =>
   all(
-    buttons.map((b) => update(b.object, scope, actionFields, button(b.code, b.level))),
+    [
+      ...buttons.map((b) => update(b.object, scope, actionFields, button(b.code, b.level))),
+      ...(withPrep ? [update(PREPARATION, scope, actionFields, noButton('准备事项业务按钮由任职对象判定'))] : []),
+    ],
     actionFields,
   );
 const { start, remind, complete, batch } = PREPARATION_BUTTONS;
-const entryActions = actions(entryScope, [start, remind]);
+const entryActions = actions(entryScope, [start, remind], true);
 const mineActions = actions(mineScope, [complete, batch]);
 
 const mineFields = projector('onboarding.projectMyPreparation', 'onboarding.myPreparation');

@@ -37,7 +37,7 @@ export interface RenderedPreparationNotice {
   readonly sender: null;
 }
 
-/** 模板码不在目录里返回 null；名称快照缺失时只有正文为 null。 */
+/** 模板码不在目录里返回 null；名称快照缺失时只有正文为 null。名称用回调替换，`$&`、`$1` 等按原文保留。 */
 export function renderPreparationNotice(
   templateCode: string | null,
   payload: Readonly<Record<string, unknown>> | null,
@@ -45,6 +45,6 @@ export function renderPreparationNotice(
   const template = templateCode ? PREPARATION_NOTICE_TEMPLATES[templateCode] : undefined;
   if (!template) return null;
   const name = payload?.['name'];
-  const body = typeof name === 'string' && name !== '' ? template.body.replace('{name}', name) : null;
+  const body = typeof name === 'string' && name !== '' ? template.body.replace('{name}', () => name) : null;
   return { title: template.title, body, sender: null };
 }

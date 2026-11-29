@@ -63,7 +63,13 @@ function entryReads(at: readonly Evidence[]): Obligation[] {
 
 /** 入职详情读取附带发起 / 催办按钮的可用性（披露，不作准入）：与写入口同一套按钮权校验。 */
 function entryActions(at: readonly Evidence[]): Obligation[] {
-  const via = evidence('call', ROUTES, 'readEntry', 'await entryPreparationActions(tx, deps, ctx, pending)');
+  const via = evidence('call', ROUTES, 'readEntry', 'await entryPreparationActions(tx, deps, ctx, id, pending)');
+  const viaWrite = evidence(
+    'call',
+    ACCESS,
+    'entryPreparationActions',
+    "requirePreparationTarget(tx, deps, ctx, id, 'write', false)",
+  );
   const actionImpl = [
     evidence(
       'impl',
@@ -72,19 +78,20 @@ function entryActions(at: readonly Evidence[]): Obligation[] {
       "await requireObjectWrite(authorize, ctx, { objectCode, operation: 'update', payload: {} })",
     ),
   ];
+  // 与写入口同判定：任职记录、准备事项两个对象的更新权，加上双对象写范围（不加锁）
   const head = [
-    {
-      perm: `obj:${RECORD}:update`,
+    ...[RECORD, PREP].map((object) => ({
+      perm: `obj:${object}:update`,
       purpose: 'disclosure:availableActions' as const,
       need: entryScope,
       facts: [],
-      at: [...at, via, ...actionImpl, ...entryScoped],
-    },
+      at: [...at, via, ...actionImpl, viaWrite, ...entryScoped],
+    })),
     {
       perm: `guard:${TARGET}`,
       purpose: 'disclosure:availableActions' as const,
       need: entryScope,
-      at: [...at, via, ...entryScoped],
+      at: [...at, via, viaWrite, ...entryScoped],
     },
   ];
   const buttons = (['PreparationStart', 'PreparationRemind'] as const).map((code) => ({

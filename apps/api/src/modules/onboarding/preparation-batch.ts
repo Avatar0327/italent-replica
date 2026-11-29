@@ -129,14 +129,23 @@ async function runPreparationBatch(
             ...batchGuard(hooks, context),
             replayed: (tx) => requirePreparationReceiptVisible(tx, context, target.id),
           },
-          execute: async (tx, commandId) => ({
-            status: 200,
-            body: await hooks.complete(tx, { ...context, commandId }, target.id, input.values, {
-              taskRevision: target.revision,
-              businessId: target.businessId,
-              businessRevision: target.businessRevision,
-            }),
-          }),
+          execute: async (tx, commandId) => {
+            try {
+              // 保存点：确定的业务失败只回滚本项已做的写入，失败回执仍由本事务写进子台账，同键续跑不再重办
+              return await tx.transaction(async (sp) => ({
+                status: 200,
+                body: await hooks.complete(sp, { ...context, commandId }, target.id, input.values, {
+                  taskRevision: target.revision,
+                  businessId: target.businessId,
+                  businessRevision: target.businessRevision,
+                }),
+              }));
+            } catch (error) {
+              const receipt = failureReceipt(target.id, error);
+              if (!receipt) throw error;
+              return { status: 200, body: receipt };
+            }
+          },
         });
         receipts.push(result.body as Receipt);
       } catch (error) {

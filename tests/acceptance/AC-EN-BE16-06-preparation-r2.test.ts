@@ -1,5 +1,6 @@
 /**
- * BE-16 16a-3b 第 2、3 轮返工（第 2 轮 P2-1 ～ P2-9；第 3 轮 P2-2、P2-3、P2-4、P2-5、P2-7、P2-10 复审用例在文件末尾）：待入职编辑联动回收、重放按当前受托裁剪、批量版本前置与可用动作、
+ * BE-16 16a-3b 第 2、3 轮返工（第 3 轮 P2-2 / 3 / 4 / 5 / 7 / 10 用例在文件末尾）：待入职编辑联动回收、
+ * 重放按当前受托裁剪、批量版本前置与可用动作、
  * 有界调度、改期 / 恢复后重新发起、逐日催办、通知文案、工号留空。docs/08_设计/R2-T01 §6.1、§8、§9.1。
  * 办理请求按 §9.1 新契约：单条 `{values, businessId, businessRevision}`，批量逐行 `{id, revision, businessId, businessRevision}`。
  */
@@ -548,7 +549,8 @@ it('AC-EN-06 P2-4（第 3 轮）确定失败的子项落回执：存储故障后
   expect(fault.calls).toEqual([todos[1]!.id]);
   expect(resumed.items).toMatchObject([
     { id: todos[0]!.id, status: 'failed', code: 'BUSINESS_REVISION_CONFLICT' },
-    { id: todos[1]!.id, status: 'completed' },
+    // 业务已被编辑推进一版，次项携带的旧版本同样确定冲突；首项若被重办则会因“下一个版本”而变成已办
+    { id: todos[1]!.id, status: 'failed', code: 'BUSINESS_REVISION_CONFLICT' },
   ]);
 });
 

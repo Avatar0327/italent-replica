@@ -25,6 +25,7 @@ export const PREPARATION_BUTTONS = {
 export type PreparationAction = keyof typeof PREPARATION_BUTTONS;
 type AccessDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 const VIEW_FIELDS = ['id', 'revision', 'status'];
+type ReceiptOwner = Pick<EmploymentContext, 'tenantId' | 'userId'>;
 
 /** 入职详情上的发起 / 催办：任职记录与准备事项两个对象都要更新权、按钮权，并能看到回执字段。 */
 export async function requirePreparationEntryWrite(
@@ -61,6 +62,7 @@ export async function requirePreparationTarget(
   ctx: EmploymentContext,
   id: string,
   access: 'read' | 'write',
+  lock = access === 'write',
 ) {
   await requireEntryView(tx, deps, ctx);
   const c = onboardingEntryCases;
@@ -69,7 +71,7 @@ export async function requirePreparationTarget(
     .from(c)
     .where(and(eq(c.tenantId, ctx.tenantId), eq(c.currentBusinessId, id)));
   if (!stage || stage.state === 'deleted') throw new AppError('NOT_FOUND', '待入职阶段不存在');
-  if (access === 'write') await lockEmploymentEmployee(tx, ctx, stage.employeeId);
+  if (lock) await lockEmploymentEmployee(tx, ctx, stage.employeeId);
   const [scope, ownScope] = await Promise.all([
     resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT),
     resolveModuleScopeInTransaction(deps, ctx, tx, PREPARATION),
@@ -134,11 +136,18 @@ async function allowed(check: () => Promise<unknown>) {
 }
 
 /**
- * 入职详情准备清单的可用动作（R2-T01 §9.1）：与发起 / 催办写入口同一套权限；阶段不在待入职时一律没有动作。
- * 动作只是披露，真正的准入仍由写入口在事务内复核。
+ * 入职详情准备清单的可用动作（R2-T01 §9.1）：与发起 / 催办写入口同一套权限和双对象写范围（不加锁，只做判定）；
+ * 阶段不在待入职时一律没有动作。动作只是披露，真正的准入仍由写入口在事务内复核。
  */
-export async function entryPreparationActions(tx: Tx, deps: AccessDeps, ctx: EmploymentContext, pending: boolean) {
-  if (!pending) return { start: false, remind: false };
+export async function entryPreparationActions(
+  tx: Tx,
+  deps: AccessDeps,
+  ctx: EmploymentContext,
+  id: string,
+  pending: boolean,
+) {
+  const none = { start: false, remind: false };
+  if (!pending || !(await allowed(() => requirePreparationTarget(tx, deps, ctx, id, 'write', false)))) return none;
   return {
     start: await allowed(() => requirePreparationEntryWrite(tx, deps, ctx, 'start')),
     remind: await allowed(() => requirePreparationEntryWrite(tx, deps, ctx, 'remind')),
@@ -155,10 +164,10 @@ export async function myPreparationActions(tx: Tx, deps: AccessDeps, ctx: Employ
 
 /**
  * 办理回执可否再交给本人（单条 / 批量同键重放、失败后回查，R2-T01 §9.1）：
- * 受托关系仍有效（办理中、本人已办，或他人先办完）、阶段仍为待入职且未取消、账号有效。
- * 任务已因范围变化关闭、受托关系被改派回收，或阶段已取消 / 入职后，旧回执不再披露。
+ * 受托关系仍有效（办理中，或本人已办）、阶段仍为待入职且未取消、账号有效。
+ * 任务已因范围变化关闭、受托关系被撤销或改派回收（含他人先办完），或阶段已取消 / 入职后，旧回执不再披露。
  */
-export async function isPreparationReceiptVisible(tx: Tx, ctx: EmploymentContext, taskId: string) {
+export async function isPreparationReceiptVisible(tx: Tx, ctx: ReceiptOwner, taskId: string) {
   const [row] = rowsOf(
     await tx.execute(sql`
     SELECT 1 FROM onboarding_preparation_assignees a
@@ -167,7 +176,7 @@ export async function isPreparationReceiptVisible(tx: Tx, ctx: EmploymentContext
     JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id AND c.state='pending'
     JOIN LATERAL employment_record_status(c.tenant_id,c.current_business_id) s ON true
     WHERE a.tenant_id=${ctx.tenantId} AND a.task_id=${taskId}::uuid AND a.user_id=${ctx.userId}::uuid
-      AND (a.status IN ('open','completed') OR (a.status='revoked' AND t.status='completed'))
+      AND a.status IN ('open','completed')
       AND s.employee_status=${EMPLOYEE_STATUS.pendingEntry}
       AND s.entry_status IS DISTINCT FROM ${ENTRY_STATUS.cancelled}
       AND tenant_account_active(a.user_id)
@@ -176,6 +185,6 @@ export async function isPreparationReceiptVisible(tx: Tx, ctx: EmploymentContext
   return row !== undefined;
 }
 
-export async function requirePreparationReceiptVisible(tx: Tx, ctx: EmploymentContext, taskId: string) {
+export async function requirePreparationReceiptVisible(tx: Tx, ctx: ReceiptOwner, taskId: string) {
   if (!(await isPreparationReceiptVisible(tx, ctx, taskId))) throw new AppError('NOT_FOUND', '待办不存在');
 }
