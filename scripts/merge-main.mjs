@@ -37,6 +37,7 @@ import {
   GRANTS_PATH,
   isGeneratedPath,
   JOURNAL_PATH,
+  migrationDrift,
   parseGrantHistory,
   pickGrantChanges,
   planGrantVersion,
@@ -542,6 +543,18 @@ function rebasedSnapshots(base, plan) {
   return snapshots;
 }
 
+/** 工作区（冲突处理后）里的迁移状态与计划的差异；没有本分支新增迁移时无需比对（旧名清理走 changed）。 */
+function worktreeMigrationDrift(base, plan) {
+  if (!plan.renames.length) return [];
+  const read = (file) => (existsSync(path.join(ROOT, file)) ? JSON.parse(readIn(ROOT, file)) : undefined);
+  const mainJournal = json(base.main, JOURNAL_PATH);
+  return migrationDrift(plan, {
+    journal: read(JOURNAL_PATH),
+    snapshotAt: (idx) => read(snapshotPath(idx)),
+    mainLastIdx: mainJournal.entries.at(-1)?.idx,
+  });
+}
+
 /**
  * 写改号后的 SQL、快照与 journal；旧路径（改号前的、已合并的旧名迁移）若是 main 的文件就恢复成 main 版本，否则删掉。
  * 没有新增迁移（只有已合并的旧名迁移）时不需要重算快照。
@@ -550,7 +563,11 @@ function applyRenumber(base, plan) {
   const snapshots = plan.renames.length ? rebasedSnapshots(base, plan) : [];
   const written = new Set();
   plan.renames.forEach(({ from, to }, i) => {
-    writeRepo(sqlPath(to.tag), show(base.head, sqlPath(from.tag)) ?? fail(`缺少 ${sqlPath(from.tag)}`));
+    // 同名（未改号）的 SQL 已在合并结果里：保留工作区 / 索引里的版本，不从分支提交读回（会覆盖冲突后人工修正的内容）。
+    // 只在 changed=false（仅补 journal / 快照）时生效；有改号或旧名清理时维持原行为，从 base.head 写入
+    const keepStaged = !plan.changed && from.tag === to.tag && existsSync(path.join(ROOT, sqlPath(to.tag)));
+    if (!keepStaged)
+      writeRepo(sqlPath(to.tag), show(base.head, sqlPath(from.tag)) ?? fail(`缺少 ${sqlPath(from.tag)}`));
     writeRepo(snapshotPath(to.idx), drizzleJson(snapshots[i]));
     written.add(sqlPath(to.tag)).add(snapshotPath(to.idx));
   });
@@ -792,7 +809,10 @@ async function main() {
   printPlan(plan);
   if (plan.identityProblems.length)
     fail('保留迁移的快照身份重复（见上），未改号；人工处理后运行 pnpm merge:main --continue');
-  if (plan.changed) applyRenumber(base, plan);
+  // F-591：changed 为假（号已在 main 之后）时合并结果仍可能丢了本分支的 journal 条目、快照没接到 main 最新快照
+  const drift = plan.changed ? [] : worktreeMigrationDrift(base, plan);
+  if (drift.length) console.log(`迁移：合并结果与计划不一致，按计划重写 journal 与快照：\n  ${drift.join('\n  ')}`);
+  if (plan.changed || drift.length) applyRenumber(base, plan);
   // 此后不再碰仓库索引：t0 = 索引写出的树，重算 / 定号在隔离目录里做并写出 t1，核对与提交都只认这两棵树
   const t0 = git('write-tree').trim();
   requireBaseUnmoved(base, '写出待提交树后');
