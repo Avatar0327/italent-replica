@@ -133,6 +133,8 @@ for (const code of ['REVISION_CONFLICT', 'CONFLICT'])
     await dialog.getByRole('button', named('已核对差异，继续编辑')).click();
     if (code === 'CONFLICT') {
       await expect(dialog.getByRole('button', save)).toBeDisabled();
+      // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+      await expect(dialog.getByRole('button', save)).toHaveAccessibleName('保 存');
       await expect(item(dialog, '备注')).toContainText('他人说明');
       expect(attempts).toHaveLength(1);
     } else {
@@ -166,6 +168,8 @@ for (const failure of ['network', 'receipt', 'read'])
     await dialog.getByRole('button', save).click();
     await expect(actionButton(dialog, '回查原单')).toBeVisible();
     await expect(dialog.getByRole('button', save)).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(dialog.getByRole('button', save)).toHaveAccessibleName('保 存');
     await dialog.getByRole('button', named('取消')).click();
     failRead = false;
     await tab(page, '已取消入职').click();

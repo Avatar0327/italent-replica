@@ -142,6 +142,8 @@ test('AC-FE-R2d4-profile-04 服务端字段无权整单拒绝，关闭重开保�
   await saveCreate(page).click();
   await expect(editor(page).getByText('合成员工资料字段无编辑权')).toBeVisible();
   await expect(saveCreate(page)).toBeEnabled();
+  // 403 回执落定、保存加载结束：精确名（F-584）
+  await expect(saveCreate(page)).toHaveAccessibleName('保 存');
   await editor(page)
     .getByRole('button', { name: /取\s*消/ })
     .click();

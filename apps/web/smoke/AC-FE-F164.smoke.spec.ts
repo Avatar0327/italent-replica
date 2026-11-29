@@ -186,6 +186,8 @@ test('AC-FE-F164-07 回顾保存结果未知：表单与同一计划的任务入
   await expect(form.getByText(/结果待确认/)).toBeVisible();
   await expect(form.getByLabel('总结')).toBeDisabled();
   await expect(form.getByRole('button', { name: /保\s*存/ })).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(form.getByRole('button', { name: /保\s*存/ })).toHaveAccessibleName('保 存');
   // F-147：回顾命令在计划的恢复槽，同一计划上的制定任务一并锁定并提示（表单外）
   await expect(page.getByText('本对象有未确认的其他操作，确认结果前不能发起新操作。')).toBeVisible();
   await expect(page.getByRole('button', { name: '添加任务' })).toBeDisabled();
@@ -263,6 +265,8 @@ for (const [no, receipt, what] of BAD_RECEIPTS)
     await expect(form.getByText(/结果待确认/)).toBeVisible();
     await expect(form.getByLabel('总结')).toBeDisabled();
     await expect(form.getByRole('button', { name: /保\s*存/ })).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(form.getByRole('button', { name: /保\s*存/ })).toHaveAccessibleName('保 存');
     await expect(page.getByRole('button', { name: '添加任务' })).toBeDisabled();
     expect(errors).toEqual([]);
   });
@@ -343,6 +347,8 @@ test('AC-FE-F164-16 提交前的保存结果未知：不发同意，表单与提
   await form.getByRole('button', { name: /提\s*交/ }).click();
   await expect(form.getByText(/结果待确认/)).toBeVisible();
   await expect(form.getByRole('button', { name: /提\s*交/ })).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(form.getByRole('button', { name: /提\s*交/ })).toHaveAccessibleName('提 交');
   await form.getByRole('button', { name: /提\s*交/ }).click({ force: true });
   await page.waitForTimeout(300);
   expect(puts(calls)).toHaveLength(1);
@@ -367,6 +373,8 @@ test('AC-FE-F164-17 同意回执 revision 没前进：按结果未知锁定，�
   await expect(form.getByLabel('总结')).toBeDisabled();
   // 待办在服务端已办结，但命令未确认：入口保留并锁定，不因待办消失而收起
   await expect(form.getByRole('button', { name: /提\s*交/ })).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(form.getByRole('button', { name: /提\s*交/ })).toHaveAccessibleName('提 交');
   await form.getByRole('button', { name: /提\s*交/ }).click({ force: true });
   await page.waitForTimeout(300);
   expect(approves(calls)).toHaveLength(1);
@@ -455,6 +463,8 @@ test('AC-FE-F164-19 提交途中计划上另有写入结果未知（同页制定
   await expect(form.getByText('发展计划上有未确认的操作，没有提交')).toBeVisible();
   await expect(form.getByLabel('总结')).toBeDisabled();
   await expect(form.getByRole('button', { name: /提\s*交/ })).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(form.getByRole('button', { name: /提\s*交/ })).toHaveAccessibleName('提 交');
   expect(errors).toEqual([]);
 });
 

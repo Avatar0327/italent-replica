@@ -193,8 +193,9 @@ test('AC-EV-F475 评定独立列表与评审组详情只读取真实接口结构
   await expect(drawer.locator('.ant-tag')).toHaveText('组长');
 });
 
-// F-580：保存经历过 loading 后，antd loading 图标的离场动画未结束时图标仍在按钮里（宽 0、透明），
-// 可访问名变成「loading 保 存」；「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。
+// F-580：保存经历过 loading 后，antd loading 图标的离场动画未结束时图标仍在按钮里（宽 0、透明）；
+// 「动画未结束」变体在 409 前禁用过渡，确定性复现这一状态。F-582 起离场图标不计入可访问名，
+// 冲突后按钮名须精确为「保 存」（F-584）。
 for (const motion of ['正常', '动画未结束'] as const) {
   test(`AC-EV-F475 活动冲突后改回原值仍用重读版本，成功后返回详情（图标离场${motion}）`, async ({ page }) => {
     await setupR3b(page, '/evaluation');
@@ -219,6 +220,7 @@ for (const motion of ['正常', '动画未结束'] as const) {
     await form.getByRole('button', { name: '下一步' }).click();
     await actionButton(form, '保存').click();
     await expect(form).toContainText('版本冲突');
+    await expect(actionButton(form, '保存')).toHaveAccessibleName('保 存');
     await form.getByRole('button', { name: '重读最新版本', exact: true }).click();
     await form.getByRole('button', { name: '已核对差异，继续编辑', exact: true }).click();
     await form.getByRole('button', { name: '上一步' }).click();

@@ -113,6 +113,8 @@ test('AC-FE-R1a-27 职务编辑冲突：重读最新版本保留草稿并回填�
   await save(page).click();
   await expect(dialog.getByText('版本冲突：输入已保留，请重读最新版本并核对差异后重提。')).toBeVisible();
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   const reads = requests.filter((request) => request.method() === 'GET').length;
   await dialog.getByRole('button', { name: '重读最新版本' }).click();
   await expect.poll(() => requests.filter((request) => request.method() === 'GET').length).toBe(reads + 1);
@@ -169,6 +171,8 @@ test('AC-FE-R1a-08 组织变更显式联动；冲突后重读、核对差异再�
   await save(page).click();
   await expect(dialog.getByText('版本冲突：输入已保留，请重读最新版本并核对差异后重提。')).toBeVisible();
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await dialog.getByRole('button', { name: '重读最新版本' }).click();
   await expect(dialog.getByLabel('备注')).toHaveValue('他人备注');
   await expect(dialog.getByLabel('名称', { exact: true })).toHaveValue('合成组织二');
@@ -224,6 +228,8 @@ test('AC-FE-R1a-28 回执缺少原单 ID 时不显示成功，表单锁定待回
   await save(page).click();
   await expect(dialog.getByText('处理中 / 结果待确认。当前表单已锁定，请勿重新创建命令。')).toBeVisible();
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await expect(page.getByText(/保存成功/)).toHaveCount(0);
   await page.goto('/org');
   await page.getByRole('button', { name: /^新\s*建$/ }).click();
@@ -614,6 +620,8 @@ test('AC-FE-R1a-39 组织变更冲突后关闭重开，重提被明确拒绝后�
   await expect.poll(() => patches.length).toBe(2);
   await expect(save(page)).toBeEnabled();
   await expect(dialog.getByText('未确认命令')).toHaveCount(0);
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
 });
 
 test('AC-FE-R1a-39 职务编辑冲突后关闭重开，重提被明确拒绝后不再显示恢复提示', async ({ page, baseURL }) => {
@@ -648,4 +656,6 @@ test('AC-FE-R1a-39 职务编辑冲突后关闭重开，重提被明确拒绝后�
   await expect.poll(() => patches.length).toBe(2);
   await expect(save(page)).toBeEnabled();
   await expect(dialog.getByText(/已按原命令的业务日期打开：/)).toHaveCount(0);
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
 });

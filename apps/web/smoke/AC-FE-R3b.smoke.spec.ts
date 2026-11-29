@@ -182,6 +182,8 @@ test('AC-FE-R3b-08 360 新建发送真实契约；评定版本冲突不自动重
   const publish = page.getByRole('dialog').getByRole('button', { name: /发布活动$/ });
   await expect(publish).toBeDisabled();
   await expect(publish).not.toHaveClass(/ant-btn-loading/);
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+  await expect(publish).toHaveAccessibleName('发布活动');
   expect(writes).toBe(1);
   expect(errors).toEqual([]);
 });

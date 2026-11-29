@@ -240,6 +240,8 @@ test('AC-FE-R2d3-07 结果未知只读锁定：关闭重开、换入口仍锁定
   await save(page).click();
   await expect(dialog(page).getByText(/结果待确认/)).toBeVisible();
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await dialog(page)
     .getByRole('button', { name: /取\s*消/ })
     .click();
@@ -333,6 +335,8 @@ test('AC-FE-R2d3-10 写后列表读取失败：结果待确认、关闭重开与
   await expect(dialog(page).getByText(/结果待确认/)).toBeVisible();
   await expect(page.getByText('结束实习成功')).toHaveCount(0);
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await dialog(page)
     .getByRole('button', { name: /取\s*消/ })
     .click();
@@ -361,6 +365,8 @@ test('AC-FE-R2d3-11 写后回读 revision 未前进：直接转正按结果未�
   await expect(dialog(page).getByText(/结果待确认/)).toBeVisible();
   await expect(page.getByText('实习转正成功')).toHaveCount(0);
   await expect(save(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
 });
 
 test('AC-FE-R2d3-12 读基线时并发改任职：不拼“新 revision + 旧任职字段”（第 2 轮 P2-R2-1）', async ({ page }) => {

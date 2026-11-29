@@ -24,6 +24,8 @@ const unexpected = (errors: string[]) => errors.filter((error) => !error.include
 async function settledUnknown(scope: Locator) {
   await expect(scope.getByText('处理中 / 结果待确认')).toBeVisible();
   await expect(save(scope)).not.toHaveClass(/(^|\s)ant-btn-loading(\s|$)/);
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-582 / F-584）
+  await expect(save(scope)).toHaveAccessibleName('保 存');
   await expect(save(scope)).toBeDisabled();
 }
 

@@ -112,6 +112,8 @@ test('AC-FE-F327-02 版本冲突：重读核对差异后按最新版本重提，
   await saveButton(page).click();
   await expect(form(page).getByText('版本冲突：输入已保留')).toBeVisible();
   await expect(saveButton(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(saveButton(page)).toHaveAccessibleName('保 存');
   await actionButton(form(page), '重读最新版本').click();
   await expect(form(page).locator('.ant-table')).toContainText('提前停用账号');
   await form(page).getByRole('button', { name: '已核对差异，继续编辑', exact: true }).click();
@@ -138,12 +140,16 @@ test('AC-FE-F327-03 明确拒绝保留输入；结果未知只读锁定，换页
   await expect(form(page).getByText('账号停用配置不合法')).toBeVisible();
   await expect(time(page)).toHaveValue('09:15');
   await expect(saveButton(page)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(saveButton(page)).toHaveAccessibleName('保 存');
 
   server.override = () => 'abort';
   await saveButton(page).click();
   const locked = async () => {
     await expect(form(page).getByText('处理中 / 结果待确认')).toBeVisible();
     await expect(saveButton(page)).toBeDisabled();
+    // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+    await expect(saveButton(page)).toHaveAccessibleName('保 存');
     await expect(time(page)).toBeDisabled();
     await expect(time(page)).toHaveValue('09:15');
   };

@@ -238,6 +238,8 @@ test('AC-FE-R2d4-11 写成功后重读403仍未知锁定，按原命令查询不
   await saveCreate(page).click();
   await expect(editor(page).getByRole('button', { name: '查询本次命令结果' })).toBeVisible();
   await expect(saveCreate(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(saveCreate(page)).toHaveAccessibleName('保 存');
   const queries: string[] = [];
   await page.route('**/commands/*/result', (route) => {
     queries.push(route.request().url());
@@ -312,6 +314,8 @@ test('AC-FE-R2d4-13 候选重读失败保留冲突锁，禁止直接重提', asy
   await editor(page).getByRole('button', { name: '重读最新版本', exact: true }).click();
   await expect(editor(page).getByText('读取失败，输入已保留，请重新读取。')).toBeVisible();
   await expect(saveCreate(page)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(saveCreate(page)).toHaveAccessibleName('保 存');
   expect(state.requests).toHaveLength(1);
 });
 
