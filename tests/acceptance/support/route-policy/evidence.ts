@@ -316,7 +316,10 @@ export class EvidenceUnitInvalidError extends Error {}
 
 const unitTexts = new WeakMap<SourceReader, Map<string, string>>();
 
-/** 单元源码文本（按读取器缓存：登记解析与证据校验会对同一单元各查一遍，每次都要遍历整个文件的语法树）。 */
+/**
+ * 单元源码文本（按读取器缓存：登记解析与证据校验会对同一单元各查一遍）。定位时第一段走按语法树缓存的文件索引
+ * （`fileIndexOf`，一个文件只遍历一遍），第二段起才在上一段命中的子树里遍历。
+ */
 export function unitText(read: SourceReader, unit: string): string {
   let byUnit = unitTexts.get(read);
   if (!byUnit) unitTexts.set(read, (byUnit = new Map()));
