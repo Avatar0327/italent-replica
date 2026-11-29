@@ -1273,6 +1273,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/preparation-work-access.ts#entryPreparationActions': [
     '#allowed',
     '#requirePreparationEntryWrite',
+    '#requirePreparationTarget',
   ],
   'apps/api/src/modules/onboarding/preparation-work-access.ts#isPreparationReceiptVisible': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
@@ -1327,6 +1328,11 @@ export const GRAPH: Graph = {
     'apps/api/src/authorization.ts#requirePermission',
     '#PREPARATION',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+  ],
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS': [
+    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationReceiptVisible',
+    '#COMPLETE_ONE',
+    '#receipt',
   ],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#batchInput': [
     '#businessVersion',
