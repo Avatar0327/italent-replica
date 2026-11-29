@@ -233,8 +233,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/codes.ts#listCodes': ['#view'],
   'apps/api/src/modules/onboarding/codes.ts#lockCodes': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
     'apps/api/src/advisory-lock.ts#asUuid',
-    'apps/api/src/advisory-lock.ts#lockKey',
   ],
   'apps/api/src/modules/onboarding/codes.ts#previewCode': [
     'apps/api/src/modules/onboarding/codes-token.ts#openToken',

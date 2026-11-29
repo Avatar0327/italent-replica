@@ -5584,7 +5584,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/codes.ts#insertCode': ['65a0e208bf96', 'f6ee3b8f84d3'],
   'apps/api/src/modules/onboarding/codes.ts#issueCode': ['cf31c77d8845', '34bb6f0e28f7'],
   'apps/api/src/modules/onboarding/codes.ts#listCodes': ['b14f8d9c77f4', '96147c3f30ad'],
-  'apps/api/src/modules/onboarding/codes.ts#lockCodes': ['119b8ca6b853', '14c044b9c515'],
+  'apps/api/src/modules/onboarding/codes.ts#lockCodes': ['bf70d8342622', '2a0cb7cd1bd6'],
   'apps/api/src/modules/onboarding/codes.ts#notActive': ['9236f5bd0220', '583ee92c250c'],
   'apps/api/src/modules/onboarding/codes.ts#opt': ['cd4a9b41c934', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/codes.ts#previewCode': ['790e1d68282a', '286f479077c4'],
