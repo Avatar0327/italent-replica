@@ -28,11 +28,6 @@ export async function reconcileEntryPreparations(tx: Tx, ctx: ESignSourceEventCo
     )
     .for('update');
   if (!stage) return;
-  // 事实变化后欠缺的事项可能已匹配新规则：清当日扫描标记，由定时发起补发（P2-6）
-  await tx
-    .update(cases)
-    .set({ prepCheckedOn: null, prepRetryAt: null, prepFailures: 0 })
-    .where(and(eq(cases.tenantId, ctx.tenantId), eq(cases.id, stage.id)));
   const actor: EntryLifecycleContext = { ...ctx };
   const day = preparationDay(actor);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, stage.currentBusinessId, day);

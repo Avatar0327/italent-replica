@@ -31,12 +31,8 @@ export async function listDuePreparations(
   day: string,
   limit: number,
   after?: { dueOn: string; taskId: string },
-  notBefore?: Date,
 ) {
   checkPage({ limit, offset: 0 });
-  const retryReady = notBefore
-    ? sql`AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${notBefore.toISOString()}::timestamptz)`
-    : sql``;
   return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string }>(
     await tx.execute(sql`
     SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
@@ -48,7 +44,6 @@ export async function listDuePreparations(
     WHERE t.tenant_id=${tenantId} AND t.status='scheduled' AND t.next_due_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
       ${after ? sql`AND (t.next_due_on, t.id)>(${after.dueOn}::date,${after.taskId}::uuid)` : sql``}
-      ${retryReady}
     ORDER BY t.next_due_on,t.id LIMIT ${limit}
   `),
   );

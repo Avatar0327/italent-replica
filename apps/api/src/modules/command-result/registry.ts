@@ -8,7 +8,16 @@ export type CommandResultDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 export interface CommandResultRegistration {
   readonly commandType: string;
   authorize(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, body: unknown): Promise<void>;
-  project(body: unknown): Readonly<Record<string, unknown>>;
+  /** 台账行的命令 ID 与完成时间随第二参数给出；需要保持 F-120 摘要契约的类型自行带上，其余类型忽略。 */
+  project(
+    body: unknown,
+    meta: { readonly commandId: string; readonly completedAt: string },
+  ): Readonly<Record<string, unknown>>;
+  /**
+   * DEC-956 作废回执的授权（可选）。作废行没有成功回执，只可能带发起方在 `voidRef` 里登记的来源标识；
+   * 登记它的类型在交出“未执行”摘要前必须先过这里（NOT_FOUND 即路由 404）。未登记的类型保持原行为，不变宽也不变窄。
+   */
+  authorizeVoided?(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, ref: string | undefined): Promise<void>;
 }
 
 /** 路由装配时建立索引；重复类型没有覆盖顺序。 */

@@ -4,7 +4,6 @@ import {
   sql,
   type Tx,
   type OnboardingEntryCase,
-  onboardingEntryCases,
   onboardingPreparationAssignees as assignees,
   onboardingPreparationTasks as tasks,
 } from '@italent/db';
@@ -141,11 +140,6 @@ export async function updatePreparationTask(
 }
 
 export async function rebaseEntryPreparations(tx: Tx, ctx: EntryLifecycleContext, stage: OnboardingEntryCase) {
-  // 改期 / 恢复 / 事实变化后，已办或已关闭的阶段也要按当前规则重新扫描欠缺的事项：先清当日扫描标记，再看有无在途任务
-  await tx
-    .update(onboardingEntryCases)
-    .set({ prepCheckedOn: null, prepRetryAt: null, prepFailures: 0 })
-    .where(and(eq(onboardingEntryCases.tenantId, ctx.tenantId), eq(onboardingEntryCases.id, stage.id)));
   const current = await tx
     .select()
     .from(tasks)

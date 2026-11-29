@@ -1,23 +1,15 @@
 /**
- * 准备事项的手动发起 / 催办与生产定时（R2-T01 §8；16a-3b）。
- * 通知只登记站内待发（pending）；重复调度由通知键去重，不多发。锁序与发起内核一致：员工 → 业务头 → 阶段 → 任务。
+ * 准备事项的手动发起 / 催办（R2-T01 §8；16a-3b1）。定时发起与自动催办的生产注册归 16a-3b2，本片不含。
+ * 通知只登记站内待发（pending）；重复调用由通知键去重，不多发。锁序与发起内核一致：员工 → 业务头 → 阶段 → 任务。
  */
-import { and, eq, inArray, onboardingPreparationTasks as tasks, sql, withTenant, type Db, type Tx } from '@italent/db';
-import { addDays, tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
-import { SYSTEM_USER_ID } from '../../system-actor.js';
-import { activeTenants } from '../employment/active-tenants.js';
+import { and, eq, inArray, onboardingPreparationTasks as tasks, type Tx } from '@italent/db';
 import { lockPendingEntry } from '../employment/employee-status.js';
 import { entryCaseContext } from '../employment/entry-case.js';
 import { entryLifecyclePort, type EntryCaseWriteRef } from '../employment/onboarding-entry-port.js';
-import { rowsOf } from '../employment/read-model.js';
-import { lockEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { launchEntryPreparations } from './preparation-launch.js';
-import { listDuePreparations } from './preparation-launch-read.js';
 import { notifyOpenAssignees } from './preparation-notify.js';
 
-const BATCH_SIZE = 100;
 type Receipt = { itemId: string; taskId?: string; revision?: number; status: string; code?: string };
 
 /** 发起后给已开启任务的当前办理人登记待办通知；同任务同接收人只登记一次。 */
@@ -80,187 +72,9 @@ export async function remindEntryPreparations(
       receipts.push({ itemId, status: 'failed', code: 'PREPARATION_NOT_OPEN' });
       continue;
     }
-    // 手动 / 自动催办周期键分开前缀，避免手动命令 ID 恰好等于业务日时与自动日键相撞（§8）
+    // 手动催办周期键带 cmd: 前缀，3b2 自动催办用 day: 前缀，两者不相撞（§8）
     await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `cmd:${ctx.commandId}`);
     receipts.push({ itemId, taskId: task.id, revision: task.revision, status: 'reminded' });
   }
   return receipts;
-}
-
-type Candidate = EntryCaseWriteRef;
-
-/**
- * 候选 = 已到期的预定任务 + 当日尚未扫描的待入职阶段（首次发起、已办 / 已关闭后补发都在内，按事项判断欠缺）。
- * “当日已扫描”和退避时间存在阶段行上（prep_checked_on / prep_retry_at），每轮取一个有界窗口并推进，
- * 前 100 个都不匹配也不会永远占着窗口；改期 / 恢复 / 编辑重置当日标记（preparation-launch-state.ts）。
- */
-async function launchCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
-  const due = await listDuePreparations(tx, tenantId, day, BATCH_SIZE, undefined, now);
-  const fresh = rowsOf<Candidate>(
-    await tx.execute(sql`
-    SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
-      b.id AS "businessId", b.revision AS "businessRevision"
-    FROM onboarding_entry_cases c
-    JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
-    WHERE c.tenant_id=${tenantId} AND c.state='pending' AND c.prep_checked_on IS DISTINCT FROM ${day}::date
-      AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${now.toISOString()}::timestamptz)
-    ORDER BY c.id LIMIT ${BATCH_SIZE}
-  `),
-  );
-  return [...new Map([...due, ...fresh].map((row) => [row.caseId, row as Candidate])).values()];
-}
-
-async function remindCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
-  return rowsOf<Candidate>(
-    await tx.execute(sql`
-    SELECT DISTINCT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
-      b.id AS "businessId", b.revision AS "businessRevision"
-    FROM onboarding_preparation_tasks t
-    JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id
-    JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
-    WHERE t.tenant_id=${tenantId} AND t.status='open' AND t.next_remind_on<=${day}::date
-      AND c.state='pending' AND t.case_revision=c.revision
-      AND (c.prep_remind_retry_at IS NULL OR c.prep_remind_retry_at<=${now.toISOString()}::timestamptz)
-    ORDER BY c.id LIMIT ${BATCH_SIZE}
-  `),
-  );
-}
-
-/**
- * 到期自动催办：每任务每个租户业务日一次（自动日键 `day:`）。催办后 nextRemindOn 推进到下一业务日，
- * 到入职日（含）为止，之后清空；不动任务版本，避免打断办理人的 If-Match。
- */
-async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate, day: string) {
-  await lockPendingEntry(tx, { ...ctx, expectedRevision: ref.businessRevision }, ref.businessId);
-  const stage = await entryLifecyclePort().lockForWrite(tx, entryCaseContext(ctx), ref, ['pending']);
-  const due = await tx
-    .select()
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.tenantId, ctx.tenantId),
-        eq(tasks.caseId, stage.id),
-        eq(tasks.status, 'open'),
-        eq(tasks.caseRevision, stage.revision),
-        sql`${tasks.nextRemindOn} <= ${day}::date`,
-      ),
-    )
-    .for('update');
-  const next = addDays(day, 1);
-  for (const task of due) {
-    // 轮询错过入职日后恢复：业务日已过入职日就只清理调度日期，不补发过期催办
-    if (day <= stage.pendingDate) await notifyOpenAssignees(tx, entryCaseContext(ctx), task, 'urge', `day:${day}`);
-    await tx
-      .update(tasks)
-      .set({ nextRemindOn: next <= stage.pendingDate ? next : null, updatedAt: ctx.now })
-      .where(and(eq(tasks.tenantId, ctx.tenantId), eq(tasks.id, task.id)));
-  }
-}
-
-/** 阶段已改期、取消或被他人先处理：候选过期，下一轮按最新队列状态恢复，不算错误。 */
-function stale(error: unknown) {
-  return error instanceof AppError && (error.status === 409 || error.status === 404);
-}
-
-/** 忙锁（lock_timeout，SQLSTATE 55P03）：别的事务正持有员工 / 业务锁，跳过这一个候选，稍后重试。 */
-function busy(error: unknown) {
-  const code = (value: unknown) => (value as { code?: string } | undefined)?.code;
-  return code(error) === '55P03' || code((error as { cause?: unknown } | undefined)?.cause) === '55P03';
-}
-
-/** 单个候选的等锁上限与整轮预算：定时器共享一个时点，准备步骤不能无限串行等锁拖住后面的步骤。 */
-const LOCK_WAIT_MS = 1500;
-const SLOT_BUDGET_MS = 30_000;
-const RETRY_BASE_MS = 60_000;
-const RETRY_MAX_MS = 60 * 60_000;
-type Job = 'launch' | 'remind';
-type Outcome = 'ok' | 'busy' | 'failed';
-/** 被忙锁跳过的记账（进程内，超过退避上限仍未补上就丢弃）：下一轮开头先补，不丢本次退避计数和时间。 */
-const deferred = new Map<string, Parameters<typeof recordOutcome>>();
-
-/**
- * 失败 / 忙锁后的退避；成功清零。状态在阶段行上，不推进阶段版本。发起（指数，1 分钟起，上限 1 小时）与催办
- * （固定 5 分钟）各记各的列：发起失败不能挡住同阶段其他事项的催办。阶段行正被别的事务（改期 / 取消）持有时
- * SKIP LOCKED 不等锁，这次记账挂起到下一轮开头补记。
- */
-async function recordOutcome(db: Db, tenantId: string, caseId: string, now: Date, job: Job, outcome: Outcome) {
-  const at = now.toISOString();
-  const baseSeconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
-  const sets = {
-    remind: sql`prep_remind_retry_at=${outcome === 'ok' ? null : sql`${at}::timestamptz + interval '5 minutes'`}`,
-    launch:
-      outcome === 'ok'
-        ? sql`prep_failures=0, prep_retry_at=NULL`
-        : sql`prep_failures=prep_failures+1, prep_retry_at=${at}::timestamptz
-          + make_interval(secs => LEAST(${RETRY_MAX_MS / 1000}::int,
-            ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))`,
-  };
-  const rows = await withTenant(db, tenantId, async (tx) =>
-    rowsOf(
-      await tx.execute(sql`UPDATE onboarding_entry_cases SET ${sets[job]} WHERE tenant_id=${tenantId} AND id IN (
-        SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${caseId}::uuid
-        FOR UPDATE SKIP LOCKED) RETURNING id`),
-    ),
-  );
-  const key = `${tenantId}:${caseId}:${job}`;
-  if (rows.length) deferred.delete(key);
-  else deferred.set(key, [db, tenantId, caseId, now, job, outcome]);
-}
-
-export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
-  const started = Date.now();
-  for (const [key, args] of [...deferred]) {
-    if (clock().getTime() - args[3].getTime() > RETRY_MAX_MS) deferred.delete(key);
-    else await recordOutcome(...args).catch(onError);
-  }
-  for await (const tenant of activeTenants(db, null)) {
-    const day = tenantLocalDate(clock(), tenant.timezone);
-    const jobs = [
-      {
-        label: 'launch' as const,
-        find: launchCandidates,
-        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
-          const receipts = await startEntryPreparations(tx, ctx, ref, 'auto');
-          // 当日已扫描：发起成功（含“没有可发起的事项”）后推进，下一轮取窗口之后的候选
-          await tx.execute(sql`UPDATE onboarding_entry_cases SET prep_checked_on=${day}::date
-            WHERE tenant_id=${tenant.id} AND id=${ref.caseId}::uuid`);
-          // 到期事项发起失败（无办理人、规则歧义、范围变化）也退避，别每轮重试
-          return receipts.some((receipt) => receipt.status === 'failed');
-        },
-      },
-      {
-        label: 'remind' as const,
-        find: remindCandidates,
-        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => void (await remindDueTasks(tx, ctx, ref, day)),
-      },
-    ];
-    for (const job of jobs) {
-      const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant.id, day, clock()));
-      for (const ref of targets) {
-        if (Date.now() - started > SLOT_BUDGET_MS) return;
-        const ctx: EmploymentContext = {
-          tenantId: tenant.id,
-          timezone: tenant.timezone,
-          userId: SYSTEM_USER_ID,
-          now: clock(),
-          commandId: `be16-prep-${job.label}:${ref.caseId}:${day}`,
-          expectedRevision: 0,
-        };
-        try {
-          let failed: boolean | void = false;
-          await withTenant(db, tenant.id, async (tx) => {
-            await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
-            await lockEmploymentEmployee(tx, ctx, ref.employeeId);
-            failed = await job.run(tx, ctx, ref);
-          });
-          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, job.label, failed ? 'failed' : 'ok');
-        } catch (error) {
-          // 过期候选（改期 / 取消 / 被他人先处理）与忙锁都退避一段时间，让出窗口，下一轮取之后的候选
-          const skip = stale(error) || busy(error);
-          if (!skip) onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
-          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, job.label, skip ? 'busy' : 'failed').catch(onError);
-        }
-      }
-    }
-  }
 }

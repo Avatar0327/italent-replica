@@ -130,6 +130,7 @@ async function completeOne(c: Ctx, deps: TenantRouteDeps) {
       businessId: input.businessId,
       businessRevision: input.businessRevision,
     },
+    voidRef: id,
     guard: {
       before: (tx) => requirePreparationHandler(tx, deps, ctx, 'complete', input.values),
       // 重放（含失败后回查）按当前受托关系裁剪：关系已失效就不再交出旧回执

@@ -18,7 +18,7 @@ const EMPLOYMENT = 'apps/api/src/modules/employment';
 const DISPATCH: Evidence = {
   role: 'call',
   unit: `${SERVICE}#readOwnCommandResult`,
-  anchor: 'return readRegisteredCommandResult(tx, deps, ctx, registration, entry.responseBody)',
+  anchor: 'return readRegisteredCommandResult(tx, deps, ctx, registration, entry.responseBody, meta)',
 };
 
 const POOL_RESULT_SCOPE: Evidence = {
@@ -66,7 +66,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
-          anchor: 'return registration.project(body)',
+          anchor: 'return registration.project(body, meta)',
         },
         {
           role: 'impl',
@@ -80,8 +80,13 @@ export const COMMAND_RESULT: RequiredTable = {
         },
         {
           role: 'impl',
-          unit: `${PREPARATION}#authorize`,
+          unit: `${PREPARATION}#requireVisible`,
           anchor: 'if (id) await requirePreparationReceiptVisible(tx, ctx, id);',
+        },
+        {
+          role: 'impl',
+          unit: `${SERVICE}#voidedVisible`,
+          anchor: 'await registration.authorizeVoided?.(tx, deps, ctx, typeof ref',
         },
         {
           role: 'impl',

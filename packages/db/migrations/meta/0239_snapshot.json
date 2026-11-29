@@ -71271,31 +71271,6 @@
           "notNull": true,
           "default": 1
         },
-        "prep_checked_on": {
-          "name": "prep_checked_on",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_retry_at": {
-          "name": "prep_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_failures": {
-          "name": "prep_failures",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_remind_retry_at": {
-          "name": "prep_remind_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -71498,10 +71473,6 @@
         "onboarding_entry_cases_revision_positive": {
           "name": "onboarding_entry_cases_revision_positive",
           "value": "\"onboarding_entry_cases\".\"revision\" > 0"
-        },
-        "onboarding_entry_cases_prep_failures": {
-          "name": "onboarding_entry_cases_prep_failures",
-          "value": "\"onboarding_entry_cases\".\"prep_failures\" >= 0"
         },
         "onboarding_entry_cases_dates_finite": {
           "name": "onboarding_entry_cases_dates_finite",
