@@ -71290,6 +71290,12 @@
           "notNull": true,
           "default": 0
         },
+        "prep_remind_retry_at": {
+          "name": "prep_remind_retry_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",

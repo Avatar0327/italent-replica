@@ -6,10 +6,11 @@
  * - 返回前按当前受托关系逐项裁剪，直接重放与失败后回查都不披露已失效的旧回执。
  */
 import { createHash } from 'node:crypto';
-import { RevisionConflictError, withTenant, type Tx } from '@italent/db';
+import { insertCommandFailure, RevisionConflictError, withTenant, type Tx } from '@italent/db';
 import {
   classifyCommandFailure,
   CommandFailureError,
+  commandFailureEntry,
   failureResponse,
   isDefiniteFailure,
   recordCommandFailure,
@@ -122,7 +123,6 @@ async function runPreparationBatch(
     for (const target of input.targets) {
       const context = { ...ctx, expectedRevision: target.revision };
       const childId = derivedKey(key, target.id);
-      let definite: unknown;
       try {
         const result = await runCommand(deps.db, context, {
           id: childId,
@@ -145,14 +145,13 @@ async function runPreparationBatch(
             } catch (error) {
               const receipt = failureReceipt(target.id, error);
               if (!receipt) throw error;
-              definite = error;
+              // 失败审计与子回执同一事务提交：中断后要么都在、要么都不在，续跑重放不重复记
+              const failure = classifyCommandFailure(error, 'execute');
+              await insertCommandFailure(tx, commandFailureEntry(context, commandId, failure));
               return { status: 200, body: receipt };
             }
           },
         });
-        // 业务失败审计在子事务提交后记一次（重放不重复）；不能在事务内另开连接记
-        if (definite)
-          await recordCommandFailure(deps.db, context, childId, classifyCommandFailure(definite, 'execute'));
         receipts.push(result.body as Receipt);
       } catch (error) {
         const receipt = failureReceipt(target.id, error);

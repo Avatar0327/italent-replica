@@ -1,25 +1,50 @@
 import { isUuid } from '@italent/db';
 import { AppError } from '../../errors.js';
 import type { CommandResultRegistration } from '../command-result/registry.js';
-import { requirePreparationReceiptVisible } from './preparation-work-access.js';
+import { requirePreparationReceiptVisible, requirePreparationView } from './preparation-work-access.js';
 
 const COMPLETE_ONE = 'POST /api/tenant/onboarding/my/preparations/:id/complete';
+const COMPLETE_BATCH = 'POST /api/tenant/onboarding/my/preparations/complete-batch';
 
-function receipt(body: unknown) {
-  const { id, revision } = (body ?? {}) as Partial<Record<'id' | 'revision', unknown>>;
-  if (typeof id !== 'string' || !isUuid(id) || typeof revision !== 'number' || !Number.isInteger(revision))
-    throw new AppError('NOT_FOUND', '准备事项办理回执不存在');
-  return { id, revision };
-}
+const parse = (body: unknown) => {
+  const { id, revision, status } = (body ?? {}) as Record<string, unknown>;
+  return {
+    id: typeof id === 'string' && isUuid(id) ? id : null,
+    revision: Number.isInteger(revision) ? (revision as number) : null,
+    status,
+  };
+};
 
-/** 单条办理的独立回查（F-553）：与同键重放一样按当前受托关系裁剪，关系失效（含他人先办完、入职取消）即 404。 */
-export const PREPARATION_COMMAND_RESULTS: readonly CommandResultRegistration[] = [
-  {
-    commandType: COMPLETE_ONE,
-    authorize: (tx, _deps, ctx, body) => requirePreparationReceiptVisible(tx, ctx, receipt(body).id),
-    project(body) {
-      const { id, revision } = receipt(body);
-      return { status: 'succeeded', commandType: COMPLETE_ONE, businessId: id, revision, httpStatus: 200 };
-    },
+/**
+ * 单条办理与批量派生子命令的独立回查（F-553）：与同键重放一样复核当前查看权与受托关系，任一失效（含他人先办完、
+ * 入职取消、查看权被撤）都按 404，不披露任务 ID 与版本。批量父回执没有任务 ID，只复核查看权。
+ */
+const authorize: CommandResultRegistration['authorize'] = async (tx, deps, ctx, body) => {
+  try {
+    await requirePreparationView(tx, deps, ctx);
+    const { id } = parse(body);
+    if (id) await requirePreparationReceiptVisible(tx, ctx, id);
+  } catch (error) {
+    if (error instanceof AppError && error.status === 403) throw new AppError('NOT_FOUND', '待办不存在');
+    throw error;
+  }
+};
+
+const registration = (commandType: string): CommandResultRegistration => ({
+  commandType,
+  authorize,
+  project(body) {
+    const { id, revision, status } = parse(body);
+    return {
+      status: status === 'failed' ? 'failed' : 'succeeded',
+      commandType,
+      businessId: id,
+      revision,
+      httpStatus: id ? 200 : 202,
+    };
   },
-];
+});
+
+export const PREPARATION_COMMAND_RESULTS: readonly CommandResultRegistration[] = [COMPLETE_ONE, COMPLETE_BATCH].map(
+  registration,
+);

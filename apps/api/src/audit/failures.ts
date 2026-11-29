@@ -77,16 +77,14 @@ export function setAuditFallbackSink(sink: (record: AuditFallbackRecord) => void
   };
 }
 
-export async function recordCommandFailure(
-  db: Db,
+/** 失败命令审计行；与业务写入同一事务写入的调用方（批量子项的确定失败回执）也用它，保证口径一致。 */
+export function commandFailureEntry(
   ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
   commandId: string,
   failure: CommandFailure,
-  voidOldCommand?: (tx: Tx, occurredAt: Date) => Promise<boolean>,
-): Promise<boolean> {
+) {
   const request = currentAuditRequest();
-  if (request) request.state.failureRecorded = true;
-  const entry = {
+  return {
     id: randomUUID(),
     tenantId: ctx.tenantId,
     actorUserId: auditActor(ctx.userId),
@@ -98,6 +96,18 @@ export async function recordCommandFailure(
     occurredAt: request?.clock() ?? ctx.now ?? new Date(),
     ...(request ? { source: request.source } : {}),
   };
+}
+
+export async function recordCommandFailure(
+  db: Db,
+  ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
+  commandId: string,
+  failure: CommandFailure,
+  voidOldCommand?: (tx: Tx, occurredAt: Date) => Promise<boolean>,
+): Promise<boolean> {
+  const request = currentAuditRequest();
+  if (request) request.state.failureRecorded = true;
+  const entry = commandFailureEntry(ctx, commandId, failure);
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
       // DEC-956：事务一起提交作废台账与回滚证据。写任一项失败时，查询无法读到半份结论。

@@ -93,7 +93,7 @@ export async function requirePreparationTarget(
 }
 
 /** 办理人本人读入口：只要准备事项对象的查看权；任务归属由查询按受托记录过滤，非受托人看不到。 */
-export async function requirePreparationView(tx: Tx, deps: AccessDeps, ctx: EmploymentContext) {
+export async function requirePreparationView(tx: Tx, deps: AccessDeps, ctx: ReceiptOwner) {
   const authorize = authorizeInTransaction(deps.authorize, tx);
   await requirePermission(authorize, { ...ctx, action: 'object.view', resource: PREPARATION });
 }

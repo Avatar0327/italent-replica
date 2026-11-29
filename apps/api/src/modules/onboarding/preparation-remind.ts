@@ -120,7 +120,7 @@ async function remindCandidates(tx: Tx, tenantId: string, day: string, now: Date
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     WHERE t.tenant_id=${tenantId} AND t.status='open' AND t.next_remind_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
-      AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${now.toISOString()}::timestamptz)
+      AND (c.prep_remind_retry_at IS NULL OR c.prep_remind_retry_at<=${now.toISOString()}::timestamptz)
     ORDER BY c.id LIMIT ${BATCH_SIZE}
   `),
   );
@@ -173,33 +173,51 @@ const LOCK_WAIT_MS = 1500;
 const SLOT_BUDGET_MS = 30_000;
 const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 60 * 60_000;
+type Job = 'launch' | 'remind';
+type Outcome = 'ok' | 'busy' | 'failed';
+/** 被忙锁跳过的记账（进程内，超过退避上限仍未补上就丢弃）：下一轮开头先补，不丢本次退避计数和时间。 */
+const deferred = new Map<string, Parameters<typeof recordOutcome>>();
 
 /**
- * 失败 / 忙锁后的退避（指数，1 分钟起，上限 1 小时）；成功清零。状态在阶段行上，不推进阶段版本。
- * 阶段行正被别的事务（改期 / 取消）持有时直接跳过：那些写入本就会重置当日标记，不能让记账反过来无限等锁。
+ * 失败 / 忙锁后的退避；成功清零。状态在阶段行上，不推进阶段版本。发起（指数，1 分钟起，上限 1 小时）与催办
+ * （固定 5 分钟）各记各的列：发起失败不能挡住同阶段其他事项的催办。阶段行正被别的事务（改期 / 取消）持有时
+ * SKIP LOCKED 不等锁，这次记账挂起到下一轮开头补记。
  */
-async function recordOutcome(db: Db, tenantId: string, caseId: string, now: Date, outcome: 'ok' | 'busy' | 'failed') {
+async function recordOutcome(db: Db, tenantId: string, caseId: string, now: Date, job: Job, outcome: Outcome) {
+  const at = now.toISOString();
   const baseSeconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
-  const next =
-    outcome === 'ok'
-      ? sql`prep_failures=0, prep_retry_at=NULL`
-      : sql`prep_failures=prep_failures+1, prep_retry_at=${now.toISOString()}::timestamptz
+  const sets = {
+    remind: sql`prep_remind_retry_at=${outcome === 'ok' ? null : sql`${at}::timestamptz + interval '5 minutes'`}`,
+    launch:
+      outcome === 'ok'
+        ? sql`prep_failures=0, prep_retry_at=NULL`
+        : sql`prep_failures=prep_failures+1, prep_retry_at=${at}::timestamptz
           + make_interval(secs => LEAST(${RETRY_MAX_MS / 1000}::int,
-            ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))`;
-  await withTenant(db, tenantId, (tx) =>
-    tx.execute(sql`UPDATE onboarding_entry_cases SET ${next} WHERE tenant_id=${tenantId} AND id IN (
-      SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${caseId}::uuid
-      FOR UPDATE SKIP LOCKED)`),
+            ${baseSeconds}::int * power(2, LEAST(prep_failures, 6))::int))`,
+  };
+  const rows = await withTenant(db, tenantId, async (tx) =>
+    rowsOf(
+      await tx.execute(sql`UPDATE onboarding_entry_cases SET ${sets[job]} WHERE tenant_id=${tenantId} AND id IN (
+        SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${caseId}::uuid
+        FOR UPDATE SKIP LOCKED) RETURNING id`),
+    ),
   );
+  const key = `${tenantId}:${caseId}:${job}`;
+  if (rows.length) deferred.delete(key);
+  else deferred.set(key, [db, tenantId, caseId, now, job, outcome]);
 }
 
 export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
   const started = Date.now();
+  for (const [key, args] of [...deferred]) {
+    if (clock().getTime() - args[3].getTime() > RETRY_MAX_MS) deferred.delete(key);
+    else await recordOutcome(...args).catch(onError);
+  }
   for await (const tenant of activeTenants(db, null)) {
     const day = tenantLocalDate(clock(), tenant.timezone);
     const jobs = [
       {
-        label: 'launch',
+        label: 'launch' as const,
         find: launchCandidates,
         run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
           const receipts = await startEntryPreparations(tx, ctx, ref, 'auto');
@@ -211,7 +229,7 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
         },
       },
       {
-        label: 'remind',
+        label: 'remind' as const,
         find: remindCandidates,
         run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => void (await remindDueTasks(tx, ctx, ref, day)),
       },
@@ -235,12 +253,12 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
             await lockEmploymentEmployee(tx, ctx, ref.employeeId);
             failed = await job.run(tx, ctx, ref);
           });
-          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, failed ? 'failed' : 'ok');
+          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, job.label, failed ? 'failed' : 'ok');
         } catch (error) {
           // 过期候选（改期 / 取消 / 被他人先处理）与忙锁都退避一段时间，让出窗口，下一轮取之后的候选
           const skip = stale(error) || busy(error);
           if (!skip) onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
-          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, skip ? 'busy' : 'failed').catch(onError);
+          await recordOutcome(db, tenant.id, ref.caseId, ctx.now, job.label, skip ? 'busy' : 'failed').catch(onError);
         }
       }
     }

@@ -37,6 +37,8 @@ export const onboardingEntryCases = pgTable(
     prepCheckedOn: date('prep_checked_on'),
     prepRetryAt: timestamp('prep_retry_at', { withTimezone: true }),
     prepFailures: integer('prep_failures').notNull().default(0),
+    // 催办与发起退避分开记：发起失败不挡同阶段其他事项的催办
+    prepRemindRetryAt: timestamp('prep_remind_retry_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid('created_by'),
