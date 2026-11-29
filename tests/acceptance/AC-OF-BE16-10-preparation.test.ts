@@ -2,8 +2,8 @@
 import { approvalNotifications, eq, onboardingPreparationTasks, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
-import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import { syncWorld } from './AC-OF-BE14b2-support.js';
+import { driveLaunch } from './support/prep-launch-driver.js';
 import { tenantApi } from './support/tenant-api.js';
 
 const useDb = useTestDb();
@@ -15,17 +15,13 @@ async function json(res: Response, status = 200) {
   return res.json();
 }
 
-it('AC-OF-10 Offer 同步待入职后，准备任务按生产轮询发起一次，通知保持待投递', async () => {
+it('AC-OF-10 Offer 同步待入职后，准备任务按业务日发起一次（定时生产注册归 3b2，本用例用测试驱动），通知保持待投递', async () => {
   const { db } = useDb();
   const w = await syncWorld(db, 'ZZ_BE16_OFFER_PREPARATION');
   let now = new Date('2026-10-17T12:00:00Z');
   const api = tenantApi(db, { clock: () => now });
   const actor = { tenant: w.tenant.id, user: w.user.id };
-  const poll = async () => {
-    const errors: unknown[] = [];
-    await startEmploymentActivationScheduler(db, { clock: () => now, onError: (e) => errors.push(e) }).stop();
-    expect(errors).toEqual([]);
-  };
+  const poll = () => driveLaunch(db, w.tenant.id, now);
   const item = await json(
     await api.request('POST', base + '/preparation-items', {
       ...actor,

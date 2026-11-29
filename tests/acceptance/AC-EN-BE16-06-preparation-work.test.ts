@@ -57,7 +57,7 @@ const workEmail = (w: PrepWorld, employeeId: string) =>
     return row?.workEmail ?? null;
   });
 
-it('AC-EN-02 A41 生产装配按日发起并催办，A 完成撤销 B 待办并只完成一次', async () => {
+it('AC-EN-02 A41 按业务日发起（先预定后开启），A 完成撤销 B 待办并只完成一次（自动催办归 3b2）', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_WORK_FLOW');
   const a = await w.member(ZZ + 'A');
   const b = await w.member(ZZ + 'B');
@@ -74,10 +74,8 @@ it('AC-EN-02 A41 生产装配按日发起并催办，A 完成撤销 B 待办并�
   expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
   expect(kinds(await w.notices(), a.id)).toEqual(['todo']);
   expect(kinds(await w.notices(), b.id)).toEqual(['todo']);
-  w.clock.now = new Date('2026-10-06T12:00:00Z');
   await w.poll();
-  await w.poll();
-  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'urge']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['todo']);
   const [todoA] = await mine(a.request);
   const [todoB] = await mine(b.request);
   expect(todoA).toMatchObject({ name: expect.stringContaining(ZZ) });
@@ -88,7 +86,7 @@ it('AC-EN-02 A41 生产装配按日发起并催办，A 完成撤销 B 待办并�
   expect(kinds(await w.notices(), b.id)).toContain('message');
   w.clock.now = new Date('2026-10-07T12:00:00Z');
   await w.poll();
-  expect(kinds(await w.notices(), a.id)).toEqual(['todo', 'urge']);
+  expect(kinds(await w.notices(), a.id)).toEqual(['todo']);
 });
 
 it('AC-EN-02 两人同时完成同一待办只成功一次', async () => {
@@ -247,7 +245,7 @@ it('AC-EN-06 工号回写写入主档并同步待入职快照，重复工号 409
   expect(await json(stored)).toMatchObject({ code: ZZ + 'NEW01' });
 });
 
-it('AC-EN-03 改期保留已办准备，未办按新日期重排催办并通知当前办理人', async () => {
+it('AC-EN-03 改期保留已办准备，未办按新日期重排催办日期并通知当前办理人', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_WORK_POSTPONE');
   const a = await w.member(ZZ + 'PA');
   await w.configure([{ kind: 'member', id: a.id }]);
@@ -270,9 +268,7 @@ it('AC-EN-03 改期保留已办准备，未办按新日期重排催办并通知�
   w.clock.now = new Date('2026-10-06T12:00:00Z');
   await w.poll();
   expect(kinds(await w.notices(), a.id)).toEqual(['message', 'todo', 'todo']);
-  w.clock.now = new Date('2026-10-18T12:00:00Z');
-  await w.poll();
-  expect(kinds(await w.notices(), a.id)).toEqual(['message', 'todo', 'todo', 'urge']);
+  // 到 10-18 的自动催办（日键 day:）归 3b2 恢复；本片只断言催办日期已按新入职日重排。
 });
 
 it('AC-EN-03 改期与未到期的发起交错不产生旧日期待办', async () => {

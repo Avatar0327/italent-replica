@@ -1,12 +1,11 @@
 /**
- * BE-16 16a-3b 第 2 轮返工的真 PostgreSQL 并发回归（审查 P2-4、P2-5）。PGlite 单连接无法并发，只在设了
+ * BE-16 16a-3b1 第 2 轮返工的真 PostgreSQL 并发回归（审查 P2-4）。PGlite 单连接无法并发，只在设了
  * TEST_DATABASE_URL 时运行（CI 的 test:pg 任务，普通角色 app_owner 也要通过）。
- * - P2-4：两个批量以相反顺序办理同两名员工的任务，各自先持有第一项的员工行锁再一起往下走；逐项独立事务提交后不应互等死锁；
- * - P2-5：调度发起时，某个候选的员工行锁被别的事务长期持有，其余候选仍须在有限时间内被发起，不能整轮串行阻塞；
- *   忙锁导致记账被跳过时，退避计数下一轮补记（第 4 轮）。
+ * - P2-4：两个批量以相反顺序办理同两名员工的任务，各自先持有第一项的员工行锁再一起往下走；逐项独立事务提交后不应互等死锁。
+ * - P2-5（调度忙锁有界等待）属定时发起，3b2 恢复时一并带回。
  */
 import { randomUUID } from 'node:crypto';
-import { sql, withTenant } from '@italent/db';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
@@ -81,57 +80,5 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     expect([first.status, second.status], await first.clone().text()).toEqual([202, 202]);
     expect((await w.tasks()).map((row) => row.status)).toEqual(['completed', 'completed']);
   });
-
-  // 第 3 轮：改期事务同时持员工锁和阶段行锁时，记退避的 UPDATE 也不能无上限等锁
-  it.each([
-    ['员工行锁', false],
-    ['员工行锁和阶段行锁（改期事务）', true],
-  ])('AC-EN-02 P2-5 某候选的%s被长期持有：调度不整轮阻塞，其余候选照常发起', async (_name, withStage) => {
-    const w = await prepWorld(testDb().db, 'ZZ_BE16_R2PG_BUSY' + (withStage ? 'S' : ''));
-    const a = await w.member(ZZ + 'BA');
-    await w.configure([{ kind: 'member', id: a.id }]);
-    await w.pending(ZZ + 'BUSY1', '2026-10-08');
-    await w.pending(ZZ + 'BUSY2', '2026-10-08');
-    const cases = await withTenant(w.db, w.tenant, async (tx) =>
-      rowsOf<{ id: string; employeeId: string }>(
-        await tx.execute(sql`SELECT id, employee_id AS "employeeId" FROM onboarding_entry_cases
-          WHERE tenant_id = ${w.tenant} ORDER BY id`),
-      ),
-    );
-    // 同一轮里排在准备步骤之前的采集创建作业（另一切片）等员工锁没有上限；先收掉它，隔离出准备步骤本身的有界等锁。
-    await withTenant(w.db, w.tenant, (tx) =>
-      tx.execute(sql`UPDATE onboarding_collection_jobs SET status = 'done' WHERE tenant_id = ${w.tenant}`),
-    );
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    let locked!: () => void;
-    const lockedReady = new Promise<void>((resolve) => (locked = resolve));
-    const holder = withTenant(w.db, w.tenant, async (tx) => {
-      await tx.execute(sql`SELECT 1 FROM employment_employees
-        WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.employeeId} FOR NO KEY UPDATE`);
-      if (withStage)
-        await tx.execute(sql`SELECT 1 FROM onboarding_entry_cases
-          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id} FOR UPDATE`);
-      locked();
-      await held;
-    });
-    await lockedReady;
-    w.clock.now = new Date('2026-10-05T12:00:00Z');
-    const polling = w.poll();
-    await Promise.race([polling, new Promise((resolve) => setTimeout(resolve, 8000))]);
-    const launched = (await w.tasks()).length;
-    release();
-    await holder;
-    await polling;
-    expect(launched).toBe(1);
-    // 忙锁跳过记账时不丢本次退避：释放后下一轮先补记，被占用的候选记 1 次失败、不立即重扫
-    await w.poll();
-    const [busy] = await withTenant(w.db, w.tenant, async (tx) =>
-      rowsOf<{ failures: number }>(
-        await tx.execute(sql`SELECT prep_failures AS failures FROM onboarding_entry_cases
-          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id}`),
-      ),
-    );
-    expect(busy!.failures).toBe(1);
-  });
+  // P2-5（调度忙锁不整轮阻塞、退避补记）随定时发起剪出本片，归 3b2 恢复。
 });
