@@ -68,6 +68,12 @@ export function voidedCommandHttpStatus(entry: Pick<CommandResultRow, 'responseS
 }
 type CommandResultRow = typeof commandLedger.$inferSelect;
 
+const voidedBody = (rollbackHttpStatus: number, ref?: string) => ({
+  code: 'COMMAND_VOIDED',
+  rollbackHttpStatus,
+  ...(ref ? { ref } : {}),
+});
+
 export async function runCommand(db: Db, ctx: TenantContext, command: Command): Promise<CommandResult> {
   const commandId = command.id;
   if (commandId === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
@@ -148,11 +154,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
               commandType,
               createdAt,
               responseStatus: 409,
-              responseBody: {
-                code: 'COMMAND_VOIDED',
-                rollbackHttpStatus,
-                ...(command.voidRef ? { ref: command.voidRef } : {}),
-              },
+              responseBody: voidedBody(rollbackHttpStatus, command.voidRef),
             })
         : undefined,
     );
