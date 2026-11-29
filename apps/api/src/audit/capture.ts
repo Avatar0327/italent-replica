@@ -7,7 +7,7 @@
 import { type Db, platformFailureOf } from '@italent/db';
 import type { MiddlewareHandler } from 'hono';
 import { type TenantEnv, tenantOf } from '../tenant-context.js';
-import { classifyCommandFailure, recordCommandFailure } from './failures.js';
+import { auditedFailure, classifyCommandFailure, recordCommandFailure } from './failures.js';
 import { currentAuditRequest } from './request-context.js';
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -23,7 +23,7 @@ export function captureCommandFailures(db: Db): MiddlewareHandler<TenantEnv> {
     if (state?.failureRecorded || state?.failureAuditExempt) return;
     // 租户路径上经平台命令执行的写入（如成员授予 / 撤销）：沿用平台执行器的分类（含提交阶段的结果未知），
     // 租户审计与平台受限通道各记一条、口径一致（第四轮：平台入口同类路径）
-    const failure = platformFailureOf(error) ?? classifyCommandFailure(error, 'execute');
+    const failure = auditedFailure(platformFailureOf(error) ?? classifyCommandFailure(error, 'execute'));
     await recordCommandFailure(db, tenantOf(c), commandId, failure);
   };
 }

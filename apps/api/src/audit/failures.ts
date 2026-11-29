@@ -58,6 +58,21 @@ export function failureResponse(error: unknown, failure: CommandFailure, command
   return failure.outcome === 'business_failed' ? error : new CommandFailureError(failure, commandId, voided);
 }
 
+/** 未分类异常经 HTTP 错误边界得到的状态（errors.ts handleError 对非应用错误一律 500）。 */
+export const UNCLASSIFIED_ERROR_STATUS = 500;
+
+/**
+ * 记入失败审计的分类：确定回滚的未分类异常（裸异常、非存储类数据库错误）由 HTTP 错误边界（errors.ts handleError）
+ * 映射为 500，审计须把这个状态一并记下——F-120 据 http_status>=500 把命令判为“结果未知”，缺了就会被读成确定失败。
+ * 租户命令的所有失败审计出口（执行器、入口兜底、批量发起交接）都经此函数，口径唯一（F-598）。
+ * 存储不可写 / 结果未知的状态另有口径（回查时才知道），沿用 classifyCommandFailure 的空值，不在此猜。
+ */
+export function auditedFailure(failure: CommandFailure): CommandFailure {
+  return failure.outcome === 'business_failed' && failure.httpStatus == null
+    ? { ...failure, httpStatus: UNCLASSIFIED_ERROR_STATUS }
+    : failure;
+}
+
 export type AuditFallbackRecord = CommandFailureInput & {
   readonly id: string;
   readonly occurredAt: Date;
