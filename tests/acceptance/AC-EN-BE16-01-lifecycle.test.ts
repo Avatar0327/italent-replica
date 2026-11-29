@@ -39,6 +39,7 @@ const NOT_CURRENT = { code: 'CONFLICT', details: { reason: 'ENTRY_CASE_NOT_CURRE
 const ONBOARDING = '/api/tenant/onboarding';
 const TASK_POOL = `${ONBOARDING}/integration/task-pool`;
 const SCHEMES = `${ONBOARDING}/integration/schemes`;
+const INTEGRATION = `${ONBOARDING}/integration`;
 
 async function fixture(label: string, db = testDb().db) {
   const { tenant, user } = await seedTenantWithMember(db, label);
@@ -126,11 +127,14 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     ).toEqual([
       `DELETE ${SCHEMES}/:id`,
       `DELETE ${TASK_POOL}/:id`,
+      `GET ${INTEGRATION}/plans/:id`,
       `GET ${SCHEMES}`,
       `GET ${SCHEMES}/:id`,
       `GET ${TASK_POOL}`,
       `GET ${TASK_POOL}/:id`,
       `GET ${TASK_POOL}/categories`,
+      `GET ${INTEGRATION}/views`,
+      `GET ${INTEGRATION}/views/:view`,
       `PATCH ${SCHEMES}/:id`,
       `PATCH ${TASK_POOL}/:id`,
       `POST ${SCHEMES}`,

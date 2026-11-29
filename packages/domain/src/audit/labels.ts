@@ -77,6 +77,7 @@ const OBJECTS: Readonly<Record<string, AuditObjectMeta>> = {
   'onboarding-integration-scheme': { label: '融入方案', app: ORG_PEOPLE },
   'onboarding-add-scheme': { label: '添加方案', app: ORG_PEOPLE },
   'onboarding-public-code': { label: '扫码添加码', app: ORG_PEOPLE },
+  'onboarding-integration-plan': { label: '融入计划', app: ORG_PEOPLE },
   'onboarding-welcome-letter': { label: '欢迎信模板', app: ORG_PEOPLE },
   'onboarding-handbook': { label: '入职手册', app: ORG_PEOPLE },
   offer_batch_approval: { label: 'Offer 批量审批单', app: ORG_PEOPLE },

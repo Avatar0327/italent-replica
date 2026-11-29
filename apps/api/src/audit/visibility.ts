@@ -59,6 +59,7 @@ import {
   PROBATION_ASSESSMENT_OBJECT,
   DUTY_TRANSFER_OBJECT,
   INSURANCE_ADJUST_FIELDS,
+  tenantLocalDate,
 } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../routes.js';
@@ -72,6 +73,7 @@ import { ADD_SCHEMES_FIELDS, QR_OBJECT } from '../modules/onboarding/codes-acces
 import { codeAccess } from '../modules/onboarding/codes-scope.js';
 import { visibleRoots } from '../modules/onboarding/collection-config-scope.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
+import { PLAN_OBJECT, planVisibleForPlanSql } from '../modules/onboarding/integration-views-access.js';
 import {
   getModuleViewableFields,
   type ModuleScope,
@@ -599,6 +601,36 @@ const RULES: readonly Rule[] = [
         AND ${onboardingPublicCodes.id} = ${uuidOf(row.objectId)}
         AND ${extra}
     )`,
+  },
+  {
+    types: ['onboarding-integration-plan'],
+    objectCode: PLAN_OBJECT,
+    objectPermission: true,
+    // 计划审计只含回执与状态键（无表单 / 方案内容），按字段白名单展示；可见性与融入视图一致：员工须同时在任职与融入两个范围内。
+    fixedFields: [
+      'id',
+      'staffId',
+      'attempt',
+      'status',
+      'revision',
+      'taskCount',
+      'replayed',
+      'taskId',
+      'planStatus',
+      'taskStatus',
+      'taskRevision',
+    ],
+    async resolve(deps, ctx) {
+      if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: EMPLOYMENT }))) return null;
+      const [employment, integration] = await Promise.all([
+        resolveModuleScope(deps, ctx, undefined, EMPLOYMENT),
+        resolveModuleScope(deps, ctx, undefined, PLAN_OBJECT),
+      ]);
+      return planVisibleForPlanSql({ employment, integration }, tenantLocalDate(deps.clock(), ctx.timezone));
+    },
+    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+      SELECT 1 FROM onboarding_integration_plans p
+      WHERE p.tenant_id = ${viewer.tenantId} AND p.id = ${uuidOf(row.objectId)} AND ${extra})`,
   },
   {
     types: ['onboarding-integration-scheme'],
