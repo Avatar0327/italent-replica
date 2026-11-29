@@ -60,6 +60,10 @@ export declare function rebaseSnapshots(
   mainLast: Snapshot,
   bases?: readonly Snapshot[],
 ): { snapshots: Snapshot[]; conflicts: string[] };
+export declare function migrationDrift(
+  plan: { journal: Journal; renames: readonly { to: JournalEntry }[] },
+  state: { journal: Journal | undefined; snapshotAt: (idx: number) => Snapshot | undefined; mainLastIdx?: number },
+): string[];
 export declare function drizzleJson(value: unknown): string;
 export interface Diff3Hunk {
   ours: string;
