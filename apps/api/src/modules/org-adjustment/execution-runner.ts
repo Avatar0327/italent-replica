@@ -67,8 +67,11 @@ export interface RunnerOptions {
 export interface TenantRunResult {
   readonly claimed: boolean;
   readonly completed: readonly string[];
-  /** unconfirmed：分页中间页提交回执丢失且无法判定是否落库（F-409），本刻停在该页，下一刻按已落库的进度续跑。 */
-  readonly stopped?: 'fencing' | 'retry' | 'unconfirmed';
+  /**
+   * unconfirmed：分页中间页提交回执丢失且无法判定是否落库（F-409），本刻停在该页，下一刻按已落库的进度续跑。
+   * busy：参与员工行锁被 HR 事务持有，本刻不等锁、不计失败，下一刻从同一组 / 页续跑。
+   */
+  readonly stopped?: 'fencing' | 'retry' | 'unconfirmed' | 'busy';
 }
 
 interface Run {
@@ -175,8 +178,8 @@ async function start(tx: Tx, run: Run) {
   await audit(tx, run, 'started', { pausedOrgIds: [...paused].sort() });
 }
 
-/** 串行推进各组；'retry' = 可恢复失败未满次数、'unconfirmed' = 步间回执待确认，本刻停止，下一刻续同一组。 */
-async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed'> {
+/** 串行推进各组；'retry' 可恢复失败未满次数、'unconfirmed' 步间回执待确认、'busy' 员工锁被占：本刻停止，下一刻续同一组。 */
+async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed' | 'busy'> {
   const { db, lease, adjustment } = run;
   const groups = await withTenant(db, lease.tenantId, async (tx) =>
     executionGroupsOf(tx, lease.tenantId, await loadRunItems(tx, run), adjustment.effectiveDate),
@@ -188,7 +191,7 @@ async function runGroups(run: Run): Promise<'complete' | 'retry' | 'unconfirmed'
       continue;
     }
     const outcome = await runGroup(run, group, results);
-    if (outcome === 'retry' || outcome === 'unconfirmed') return outcome;
+    if (outcome === 'retry' || outcome === 'unconfirmed' || outcome === 'busy') return outcome;
     // 执行器可先写逐行结果（EMPLOYMENT_PARTIAL = 2，§7.5），后续组的依赖判断以库内值为准，不能按 outcome 推成 1。
     for (const [id, result] of await storedResults(run, group)) results.set(id, result);
     await run.options.hooks?.afterGroup?.(group);
@@ -216,7 +219,7 @@ async function runGroup(run: Run, group: ExecutionGroup, results: ReadonlyMap<st
  */
 async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor) {
   // 本步事务回调跑完（执行器已返回）即记下 step.before：此后再抛错只可能来自提交，结果未知（F-409）。
-  const step: { before?: string } = {};
+  const step: { before?: string; busy?: boolean } = {};
   try {
     return await fenced(run.db, run.lease, async (tx) => {
       const settled = await settledResult(tx, run, group);
@@ -234,10 +237,13 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
       // §7.7“连续 5 次”：页提交成功就清零，与分页进度同一事务落库；否则分散在各页的瞬时错误会累计成 EXECUTION_ERROR。
       else if (result === 'pending') await resetAttempts(tx, run, group);
       step.before = before;
+      step.busy = result === 'busy';
       return result;
     });
   } catch (error) {
     if (error instanceof FencingLost) throw error;
+    // 遇忙时执行器没写过任何进度：提交回执丢失与否结果都是“本刻让出”，不能交给 confirmStep（进度没变会被判回滚而计次）
+    if (step.busy) return 'busy' as const;
     if (step.before !== undefined) return confirmStep(run, group, step.before, error);
     if (error instanceof AppError && error.status < 500) {
       const details = (error.details ?? {}) as { reason?: string };

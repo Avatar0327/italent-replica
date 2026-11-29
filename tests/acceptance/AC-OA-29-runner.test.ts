@@ -611,6 +611,8 @@ describe('AC-OA-29 分页中间页提交回执丢失（F-409）', () => {
     const pages = 3;
     const seen: number[] = [];
     let armed = 0;
+    /** held = 员工行锁被 HR 事务占着：第 2 页起执行器遇忙返回 'busy'（未写任何页进度），且该步提交后回执丢失。 */
+    const employeeLock = { held: false };
     const executor: GroupExecutor = async (tx, { group }) => {
       const [row] = resultRows<{ employment_done: number }>(
         await tx.execute(sql`SELECT employment_done FROM org_adjustment_org_items
@@ -618,6 +620,10 @@ describe('AC-OA-29 分页中间页提交回执丢失（F-409）', () => {
       );
       const done = row!.employment_done;
       seen.push(done);
+      if (employeeLock.held && done >= 1) {
+        flags.lose = true;
+        return 'busy';
+      }
       if (done >= pages) return 'done';
       await tx.execute(sql`UPDATE org_adjustment_org_items SET employment_done=employment_done+1
         WHERE tenant_id=${world.tenant.id} AND id=${group.id}::uuid`);
@@ -652,7 +658,7 @@ describe('AC-OA-29 分页中间页提交回执丢失（F-409）', () => {
       (await executionAudits(world.db, world.tenant.id, adjustment.id)).map((row) =>
         row.action.replace('org-adjustment.execution.', ''),
       );
-    return { world, adjustment, group: groups[0]!, run, attempts, progress, actions, seen };
+    return { world, adjustment, group: groups[0]!, run, attempts, progress, actions, seen, employeeLock };
   }
 
   it('中间页已落库但回执丢失：重查进度已前进，按成功续跑，同一刻跑完，不计失败、不重复写页', async () => {
@@ -665,6 +671,37 @@ describe('AC-OA-29 分页中间页提交回执丢失（F-409）', () => {
     expect(await progress(), '三页各写一次').toBe('3');
     expect(await attempts(), '回执丢失不是失败：不计次').toEqual([]);
     expect(await actions()).not.toContain('group.retry');
+    expect((await itemResults(world.db, world.tenant.id, adjustment.id)).get(group)).toMatchObject({
+      execution_result: 1,
+      exec_phase: 2,
+    });
+    expect(await world.state(adjustment.id)).toMatchObject({ execution_status: 2, success_count: 1, failure_count: 0 });
+    expect(await world.pauses(adjustment.id)).toEqual([]);
+  });
+
+  it('遇忙（员工锁被占）且该步提交后回执丢失：保留 busy，连续多轮不计次、不写失败，释放后续跑成功', async () => {
+    const { world, adjustment, group, run, attempts, progress, actions, seen, employeeLock } = await pagedWorld(
+      'oa29-busy-lost',
+      'lose',
+      99, // 不触发页回执丢失；丢回执只由遇忙那一步注入
+    );
+    employeeLock.held = true;
+    // 6 > MAX_GROUP_ATTEMPTS：若把丢回执当回滚计次，第 5 轮就会写 EXECUTION_ERROR
+    for (let round = 1; round <= 6; round++) expect((await run()).stopped, `第 ${round} 轮`).toBe('busy');
+    expect(await attempts(), '遇忙不是失败：不计次').toEqual([]);
+    expect(await progress(), '遇忙时没有写页，进度停在第 1 页').toBe('1');
+    expect(await actions()).not.toContain('group.retry');
+    expect((await itemResults(world.db, world.tenant.id, adjustment.id)).get(group)).toMatchObject({
+      execution_result: null,
+      execution_reason: null,
+    });
+    expect(await world.state(adjustment.id)).toMatchObject({ failure_count: 0 });
+
+    employeeLock.held = false;
+    expect(await run()).toEqual({ claimed: true, completed: [adjustment.id] });
+    expect(await progress(), '释放后从第 2 页续跑到第 3 页').toBe('3');
+    expect(seen.at(-1)).toBe(3);
+    expect(await attempts()).toEqual([]);
     expect((await itemResults(world.db, world.tenant.id, adjustment.id)).get(group)).toMatchObject({
       execution_result: 1,
       exec_phase: 2,
