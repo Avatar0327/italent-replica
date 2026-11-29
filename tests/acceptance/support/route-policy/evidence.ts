@@ -238,12 +238,53 @@ function isTopLevelEdge(node: ts.Statement, selector: string): boolean {
   return ts.isIdentifier(call.expression) && call.expression.text === selector.slice('top-call:'.length);
 }
 
+interface FileIndex {
+  /** 具名声明（nameOf 命中）：名字 → 节点，先序遍历顺序。 */
+  readonly named: Map<string, ts.Node[]>;
+  /** 可能是路由注册的调用（`x.get(…)` / `x.on(…)` 一类），先序遍历顺序；是否命中仍由 isRoute 判。 */
+  readonly calls: ts.CallExpression[];
+}
+const fileIndexes = new WeakMap<ts.SourceFile, FileIndex>();
+
+/**
+ * 整个文件一遍遍历建立的索引（按语法树缓存）。证据单元的第一段总是在整个文件里找；一个路由文件有几十个单元，
+ * 每个单元各遍历一次整棵树是全表登记冷启动的主要耗时之一（实测约 3 成）。命中与顺序和逐单元遍历完全一致。
+ */
+function fileIndexOf(sf: ts.SourceFile): FileIndex {
+  let index = fileIndexes.get(sf);
+  if (!index) {
+    const named = new Map<string, ts.Node[]>();
+    const calls: ts.CallExpression[] = [];
+    const visit = (node: ts.Node) => {
+      const name = nameOf(node);
+      if (name !== undefined) {
+        const list = named.get(name);
+        if (list) list.push(node);
+        else named.set(name, [node]);
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) calls.push(node);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(sf, visit);
+    fileIndexes.set(sf, (index = { named, calls }));
+  }
+  return index;
+}
+
 /** 在文件里找单元节点：`a>b` 表示 a 内部的 b；`route:GET /p` 表示注册调用；`top-*` 表示顶层安装边。 */
 export function findUnitNode(sf: ts.SourceFile, unit: string, name: string): ts.Node {
   const topLevel = name.startsWith('top-call:') || name.startsWith('top-import:');
   let scopes: ts.Node[] = topLevel ? sf.statements.filter((node) => isTopLevelEdge(node, name)) : [sf];
+  let first = true;
   for (const part of topLevel ? [] : name.split('>')) {
     const route = /^route:(\w+) (.+)$/.exec(part);
+    if (first) {
+      // 第一段的范围就是整个文件：走索引
+      const index = fileIndexOf(sf);
+      scopes = route ? index.calls.filter((c) => isRoute(c, route[1]!, route[2]!)) : [...(index.named.get(part) ?? [])];
+      first = false;
+      continue;
+    }
     const hits: ts.Node[] = [];
     for (const scope of scopes) {
       const visit = (node: ts.Node) => {
@@ -275,7 +316,10 @@ export class EvidenceUnitInvalidError extends Error {}
 
 const unitTexts = new WeakMap<SourceReader, Map<string, string>>();
 
-/** 单元源码文本（按读取器缓存：登记解析与证据校验会对同一单元各查一遍，每次都要遍历整个文件的语法树）。 */
+/**
+ * 单元源码文本（按读取器缓存：登记解析与证据校验会对同一单元各查一遍）。定位时第一段走按语法树缓存的文件索引
+ * （`fileIndexOf`，一个文件只遍历一遍），第二段起才在上一段命中的子树里遍历。
+ */
 export function unitText(read: SourceReader, unit: string): string {
   let byUnit = unitTexts.get(read);
   if (!byUnit) unitTexts.set(read, (byUnit = new Map()));

@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import type { Finding } from './support/route-policy/compare.js';
 import { MAX_DEPTH } from './support/route-policy/evidence-closure.js';
@@ -23,6 +24,7 @@ import {
   currentDependencies,
   effectiveUses,
   currentRegistry,
+  findUnitNode,
   legacyDigestsFindings,
   REGISTRY,
   renderRegistry,
@@ -197,9 +199,12 @@ describe('AC-PRM-FW-02 图存储：重算的差异面（F-072 测试 3、4）', 
     const reach = new Map<string, number>();
     for (const root of rootSet)
       for (const id of closureFromGraph(REGISTRY.graph, root).deps.keys()) reach.set(id, (reach.get(id) ?? 0) + 1);
+    // 先按被共享次数降序（稳定排序，同次数保持原顺序），再惰性取第一个“函数声明”：选中的节点与“先全量过滤再排序”完全相同。
+    // 旧写法对约 1 万个可达节点逐个 unitText（每次遍历整个文件语法树），高负载下单步 60 秒以上；现在只查到命中为止的几个。
     const shared = [...reach]
-      .filter(([id]) => !rootSet.has(id) && /^(export )?function /.test(unitSource(id)))
-      .sort((a, b) => b[1] - a[1])[0]!;
+      .filter(([id]) => !rootSet.has(id))
+      .sort((a, b) => b[1] - a[1])
+      .find(([id]) => /^(export )?function /.test(unitSource(id)))!;
     expect(shared[1], '没有被多个根共享的函数').toBeGreaterThan(50);
     const [file] = shared[0].split('#');
     const text = unitSource(shared[0]);
@@ -742,5 +747,48 @@ describe('AC-PRM-FW-02 图存储：命名空间绑定记每一跳（#197 第 1 �
     const { check } = baseline(files, `${FX}/gate.ts#gate`);
     const found = check({ [`${FX}/mid.ts`]: "export { ns } from './top2.js';\n" });
     expect(found.map((f) => f.detail).join('\n')).toContain('绑定变化');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// F-594：证据单元定位走文件索引（只提速，命中与报错口径不变）
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('AC-PRM-FW-02 图存储：证据单元定位的文件索引（F-594，与逐单元遍历口径一致）', () => {
+  const SOURCE = [
+    'export function dup() {\n  return 1;\n}\nconst holder = {\n  dup() {\n    return 2;\n  },\n};\n',
+    "export function outer() {\n  function inner() {\n    return 'a';\n  }\n  return inner();\n}\n",
+    "function other() {\n  function inner() {\n    return 'b';\n  }\n  return inner();\n}\n",
+    "const BASE = '/api/x';\n",
+    'export const routes = (app: any) => {\n',
+    "  app.get('/api/x/one', () => 'one');\n",
+    "  app.post(`${BASE}/two`, () => 'two');\n",
+    "  app.on('PUT', '/api/x/three', () => 'three');\n",
+    "  app.get('/api/x/dupe', () => 'd1');\n",
+    "  app.get('/api/x/dupe', () => 'd2');\n",
+    '};\n',
+  ].join('');
+  const sf = ts.createSourceFile('fx.ts', SOURCE, ts.ScriptTarget.ES2022, true);
+  const textOf = (name: string) => findUnitNode(sf, `fx.ts#${name}`, name).getText(sf);
+
+  it('具名声明（含嵌套 a>b）与路由注册（get / post / on、模板路径）按原口径命中', () => {
+    expect(textOf('outer')).toContain("return 'a'");
+    expect(textOf('outer>inner')).toContain("return 'a'");
+    expect(textOf('other>inner')).toContain("return 'b'");
+    expect(textOf('route:GET /api/x/one')).toBe("app.get('/api/x/one', () => 'one')");
+    expect(textOf('route:POST /api/x/two')).toBe("app.post(`${BASE}/two`, () => 'two')");
+    expect(textOf('route:PUT /api/x/three')).toBe("app.on('PUT', '/api/x/three', () => 'three')");
+    expect(textOf('routes>route:GET /api/x/one')).toBe("app.get('/api/x/one', () => 'one')");
+  });
+
+  it('同名不唯一、找不到：仍抛原来的错误；同一文件重复查询结果稳定', () => {
+    const fail = (name: string) => () => findUnitNode(sf, `fx.ts#${name}`, name);
+    expect(fail('dup')).toThrow('证据单元 fx.ts#dup 不唯一');
+    expect(fail('inner')).toThrow('证据单元 fx.ts#inner 不唯一');
+    expect(fail('route:GET /api/x/dupe')).toThrow('不唯一');
+    expect(fail('missing')).toThrow('证据单元 fx.ts#missing 不存在');
+    expect(fail('route:DELETE /api/x/one')).toThrow('不存在');
+    expect(fail('outer>missing')).toThrow('不存在');
+    expect(findUnitNode(sf, 'fx.ts#outer', 'outer')).toBe(findUnitNode(sf, 'fx.ts#outer', 'outer'));
   });
 });
