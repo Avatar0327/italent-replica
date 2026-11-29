@@ -8,6 +8,7 @@ import { OFFER_NAME_FIELDS, OFFER_OBJECT, type ButtonLevel, type OfferRowActions
 import type { Context } from 'hono';
 import { requirePermission, type Authorizer } from '../../authorization.js';
 import { runCommand, type CommandGuard, type CommandResult } from '../../commands.js';
+import { mapErrors } from '../../audit/request-context.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { tenantOf, type TenantContext, type TenantEnv } from '../../tenant-context.js';
@@ -83,9 +84,9 @@ export const offerTransferCheck =
  * 客户端刷新后显式重提（AGENTS §10「并发」，同审批中心 LOCK_CONFLICTS）。
  */
 const LOCK_CONFLICTS = new Set(['40P01', '40001', '55P03']);
-function lockConflict(error: unknown): never {
-  if (!LOCK_CONFLICTS.has(pgErrorCode(error) ?? '')) throw error;
-  throw new AppError('CONFLICT', 'Offer 正被并发处理，请刷新后重试', { reason: 'OFFER_CONCURRENT_CONFLICT' });
+function lockConflict(error: unknown): unknown {
+  if (!LOCK_CONFLICTS.has(pgErrorCode(error) ?? '')) return error;
+  return new AppError('CONFLICT', 'Offer 正被并发处理，请刷新后重试', { reason: 'OFFER_CONCURRENT_CONFLICT' });
 }
 
 /** Offer 写入口：execute 拿到的上下文带本事务重新解析的数据范围；响应按字段查看权裁剪。 */
@@ -120,12 +121,14 @@ export async function runOfferWrite(
       ? { replayed: async (tx, replay) => options.replayed!(tx, await inTransaction(tx), replay.body) }
       : {}),
   };
-  const result = await runCommand(deps.db, ctx, {
-    id: c.req.header('idempotency-key'),
-    fingerprint: { method: c.req.method, path: c.req.path, revision: ctx.expectedRevision, input },
-    guard,
-    execute: async (tx, commandId) => execute(tx, { ...(await inTransaction(tx)), commandId }),
-  }).catch(lockConflict);
+  const result = await mapErrors(lockConflict, () =>
+    runCommand(deps.db, ctx, {
+      id: c.req.header('idempotency-key'),
+      fingerprint: { method: c.req.method, path: c.req.path, revision: ctx.expectedRevision, input },
+      guard,
+      execute: async (tx, commandId) => execute(tx, { ...(await inTransaction(tx)), commandId }),
+    }),
+  );
   const body = result.body as { revision?: number } | null;
   if (body?.revision !== undefined) c.header('ETag', `"${body.revision}"`);
   const response = options.respond ? await options.respond(ctx, result.body) : result.body;

@@ -15,14 +15,14 @@ import { getTenant, isUuid, sql, survey360AnswerSessions, type Tx, withTenant } 
 import { survey360 } from '@italent/domain';
 import { type Context, Hono } from 'hono';
 import { z } from 'zod';
-import { AppError, errorResponse, handleError } from '../../errors.js';
+import { AppError, errorResponse } from '../../errors.js';
 import { policedSub } from '../../route-policy/index.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext, TenantEnv } from '../../tenant-context.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { answerPage, avatarRoute, type EntryOf, linkRead, registerAnswerRoutes } from './answering.js';
 import { requestBucket } from './client-ip.js';
-import { jsonOrEmpty, mapDbError, rows } from './context.js';
+import { dbErrorBoundary, jsonOrEmpty, rows } from './context.js';
 import { credentialConfig, type CredentialConfig } from './credential-config.js';
 import { assertIssuableVersion } from './credential-key-registry.js';
 import { dummyDigest, hashPassword, serialLookup, verifyPassword } from './credentials.js';
@@ -429,7 +429,7 @@ function sessionEntry(deps: TenantRouteDeps): EntryOf {
 export function registerPortalRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
   // F-039：门户子应用套登记表（SURVEY360_PORTAL_POLICIES）
   const module = policedSub(router, SURVEY360_PORTAL_POLICIES, () => new Hono<TenantEnv>());
-  module.onError((error, c) => handleError(mapDbError(error) ?? error, c));
+  dbErrorBoundary(module, PORTAL_BASE);
   module.post('/login', (c) => login(c, deps));
   module.post('/logout', (c) => logout(c, deps));
   module.get('/', (c) =>

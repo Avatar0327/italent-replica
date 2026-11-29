@@ -22,12 +22,45 @@ export interface AuditRequest {
   readonly clock: () => Date;
   /** 同一请求只记一次失败命令审计：执行器记过后，入口兜底（capture.ts）不再重复记录。 */
   readonly state: { failureRecorded: boolean; usedDerivedCommand?: true; failureAuditExempt?: true };
+  /** 外层对异常的映射，失败审计据此记实际响应状态（见 mapErrors）。 */
+  readonly mapError?: ErrorMapper;
 }
+
+/** 异常 → 外层最终抛出的错误；认不出的原样返回。 */
+export type ErrorMapper = (error: unknown) => unknown;
 
 const storage = new AsyncLocalStorage<AuditRequest>();
 
 export function currentAuditRequest(): AuditRequest | undefined {
   return storage.getStore();
+}
+
+/**
+ * 外层包装把异常映射成 4xx / 503 时，失败命令审计（runCommand 在错误离开执行器时就写）看不到映射结果，
+ * 只能记 500，与实际响应、F-120 回查不一致（F-598 第 3 轮）。映射只写一份：既用于抛出，也登记给审计取状态；
+ * 嵌套时先内后外，与异常冒泡顺序一致。
+ */
+export async function mapErrors<T>(mapper: ErrorMapper, run: () => Promise<T>): Promise<T> {
+  const request = storage.getStore();
+  const outer = request?.mapError;
+  const mapError: ErrorMapper = outer ? (error) => outer(mapper(error)) : mapper;
+  try {
+    return await (request ? storage.run({ ...request, mapError }, run) : run());
+  } catch (error) {
+    throw mapper(error);
+  }
+}
+
+const pathMappers = new Map<string, ErrorMapper>();
+
+/** 子应用 `onError` 在 handler 之外映射：按路径前缀登记同一映射，入口放进上下文（不走路由中间件，F-039 登记不变）。 */
+export function mapErrorsUnder(prefix: string, mapper: ErrorMapper): void {
+  pathMappers.set(prefix, mapper);
+}
+
+/** 登记过映射则返回映射后的错误，否则原样返回。 */
+export function mappedError(error: unknown): unknown {
+  return storage.getStore()?.mapError?.(error) ?? error;
 }
 
 /**
@@ -65,7 +98,9 @@ export function auditRequestContext(clock: () => Date): MiddlewareHandler {
     };
     const state = { failureRecorded: false };
     const commandId = c.req.header('idempotency-key');
-    await storage.run({ source, method: c.req.method, path: c.req.path, commandId, clock, state }, () => next());
+    const path = c.req.path;
+    const mapError = [...pathMappers].find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1];
+    await storage.run({ source, method: c.req.method, path, commandId, clock, state, mapError }, () => next());
   };
 }
 

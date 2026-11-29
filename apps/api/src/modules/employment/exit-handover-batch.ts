@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { RevisionConflictError, withTenant } from '@italent/db';
 import { HANDOVER_BATCH_SUBMIT_BUTTON, HANDOVER_ROW_SUBMIT_BUTTON } from '@italent/domain';
 import {
+  auditedFailure,
   classifyCommandFailure,
   CommandFailureError,
   failureResponse,
@@ -69,7 +70,7 @@ export async function submitHandoverBatch(
     // runCommand 已分类的执行失败仍沿用其分类（含 storage_unwritable）。
     const failure = classifyCommandFailure(error, 'commit');
     // 内部键审计设置的 request-wide failureRecorded 不能替代客户端原键的失败归属。
-    await recordCommandFailure(deps.db, ctx, key, failure);
+    await recordCommandFailure(deps.db, ctx, key, auditedFailure(failure));
     const response = failureResponse(error, failure, key);
     if (response instanceof CommandFailureError) {
       // 存储不可写也明确给出原批次恢复键；不改变共享执行器的响应契约。

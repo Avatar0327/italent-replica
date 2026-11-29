@@ -91,10 +91,11 @@ export async function offerApprovalWorld(db: Db, label: string) {
     return w.json<OfferView>(await w.request(actor.userId, 'POST', OFFERS, { ifMatch: 0, body }), 201);
   }
   /** #398 的真实失效接口。 */
-  const invalidateRaw = (target: OfferView, actor = applicant) =>
+  const invalidateRaw = (target: OfferView, actor = applicant, options: { idempotencyKey?: string } = {}) =>
     w.request(actor.userId, 'POST', `${OFFERS}/${target.id}/invalidate`, {
       ifMatch: target.revision,
       body: { reasonCode: 'candidate_gave_up' },
+      ...options,
     });
   const get = async (id: string, actor = applicant) =>
     w.json<OfferView>(await w.request(actor.userId, 'GET', `${OFFERS}/${id}`));

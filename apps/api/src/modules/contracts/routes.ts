@@ -3,6 +3,7 @@ import { pgErrorCode, sql, withTenant, contractTypes, contractCompanies, type Tx
 import { CONTRACT_OBJECT, buttonResource, contractAction } from '@italent/domain';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { mapErrorsUnder } from '../../audit/request-context.js';
 import { requirePermission } from '../../authorization.js';
 import { runCommand, type CommandResult } from '../../commands.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
@@ -166,17 +167,21 @@ export async function write(
     });
   return c.json(await trim(deps, ctx, object, result.body), result.status);
 }
+function contractDbError(error: unknown): unknown {
+  const code = pgErrorCode(error);
+  if (code === '23505') return new AppError('CONFLICT', '合同编号或主数据编码已存在');
+  if (['40P01', '40001', '55P03'].includes(code ?? '')) {
+    return new AppError('REVISION_CONFLICT', '数据正在变更，请刷新后显式重提');
+  }
+  return error;
+}
+
 export const registerContractRoutes: TenantRouteModule = (router, deps) => {
   // F-039：子应用套本模块登记表（CONTRACT_POLICIES），注册行不变、处理函数不变
   const module = policedSub(router, CONTRACT_POLICIES, () => new Hono<TenantEnv>());
-  module.onError((error, c) => {
-    const code = pgErrorCode(error);
-    if (code === '23505') return handleError(new AppError('CONFLICT', '合同编号或主数据编码已存在'), c);
-    if (['40P01', '40001', '55P03'].includes(code ?? '')) {
-      return handleError(new AppError('REVISION_CONFLICT', '数据正在变更，请刷新后显式重提'), c);
-    }
-    return handleError(error, c);
-  });
+  // 映射同时登记给失败命令审计，审计记实际响应状态（F-598 第 3 轮）
+  mapErrorsUnder('/api/tenant/contracts', contractDbError);
+  module.onError((error, c) => handleError(contractDbError(error) as Error, c));
   module.get('/', async (c) => {
     const ctx = await routeContext(c, deps);
     const page = pageQuery(c);

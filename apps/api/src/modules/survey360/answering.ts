@@ -25,7 +25,6 @@ import { survey360 } from '@italent/domain';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { runCommand } from '../../commands.js';
-import { handleError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import type { TenantContext, TenantEnv } from '../../tenant-context.js';
@@ -40,7 +39,7 @@ import {
   type C,
   fail,
   jsonOrEmpty,
-  mapDbError,
+  dbErrorBoundary,
   parse,
   requireRevision,
   rows,
@@ -838,7 +837,7 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
 export function registerLinkRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
   // F-039：链接子应用套登记表（SURVEY360_LINK_POLICIES），注册行不变、处理函数不变
   const module = policedSub(router, SURVEY360_LINK_POLICIES, () => new Hono<TenantEnv>());
-  module.onError((error, c) => handleError(mapDbError(error) ?? error, c));
+  dbErrorBoundary(module, LINK_BASE);
   module.get('/', (c) =>
     linkRead(deps, tokenEntry(deps), undefined, async (tx, link, activity, entry) =>
       link.kind === 'answer'

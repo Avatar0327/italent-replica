@@ -2987,6 +2987,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-handover-batch.ts#submitHandoverBatch': [
     'apps/api/src/audit/failures.ts#CommandFailureError',
+    'apps/api/src/audit/failures.ts#auditedFailure',
     'apps/api/src/audit/failures.ts#failureResponse',
     'apps/api/src/audit/failures.ts#recordCommandFailure',
     '#runHandoverBatch',

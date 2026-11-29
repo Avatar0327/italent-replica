@@ -208,6 +208,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/personnel/store.ts#rows',
     'packages/domain/src/personnel/fields.ts#SUBSETS',
   ],
+  'apps/api/src/modules/personnel/http.ts#safe': ['apps/api/src/audit/request-context.ts#mapErrors', '#personnelError'],
   'apps/api/src/modules/personnel/http.ts#write': [
     'apps/api/src/modules/attachments/subset-read.ts#expandSubsetAttachments',
     'apps/api/src/modules/attachments/subset-read.ts#subsetKindOfObject',

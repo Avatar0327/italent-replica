@@ -29,6 +29,7 @@ import {
 } from '@italent/domain';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { mapErrors } from '../../audit/request-context.js';
 import { runCommand, type CommandGuard, type CommandResult } from '../../commands.js';
 import { pauseDisclosureHandler } from '../org-adjustment/pause-disclosure.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
@@ -174,19 +175,19 @@ async function command(
   execute: (tx: Tx, ctx: ApprovalContext) => Promise<CommandResult>,
   guard?: CommandGuard,
 ) {
-  try {
-    return await runCommand(deps.db, ctx, {
+  return mapErrors(lockConflict, () =>
+    runCommand(deps.db, ctx, {
       id: c.req.header('idempotency-key'),
       fingerprint: { method: c.req.method, path: c.req.path, revision: ctx.expectedRevision, input },
       ...(guard ? { guard } : {}),
       execute: (tx, commandId) => execute(tx, { ...ctx, commandId }),
-    });
-  } catch (error) {
-    if (LOCK_CONFLICTS.has(pgErrorCode(error) ?? '')) {
-      throw approvalError('CONFLICT', 'APPROVAL_CONCURRENT_CONFLICT', '单据正被他人处理，请刷新后重试');
-    }
-    throw error;
-  }
+    }),
+  );
+}
+
+function lockConflict(error: unknown): unknown {
+  if (!LOCK_CONFLICTS.has(pgErrorCode(error) ?? '')) return error;
+  return approvalError('CONFLICT', 'APPROVAL_CONCURRENT_CONFLICT', '单据正被他人处理，请刷新后重试');
 }
 
 /**
