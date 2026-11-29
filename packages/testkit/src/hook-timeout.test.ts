@@ -51,6 +51,19 @@ describe('useTestDb 建库钩子超时可覆盖（F-592）', () => {
     expect(tight.output).toContain('Hook timed out in 500ms');
   }, 300_000);
 
+  it('环境变量超出 1～2147483647（Node 定时器上限）时在加载配置阶段报错：2147483648、超长数字串', () => {
+    for (const raw of ['2147483648', '9'.repeat(309)]) {
+      const { code, output } = runFixture([], { TEST_HOOK_TIMEOUT_MS: raw });
+      expect(output).toContain('TEST_HOOK_TIMEOUT_MS');
+      expect(output).not.toContain('Test Files');
+      expect(code).not.toBe(0);
+    }
+  }, 150_000);
+
+  it('环境变量取上限 2147483647 时有效', () => {
+    expect(runFixture([], { TEST_HOOK_TIMEOUT_MS: '2147483647' }).code).toBe(0);
+  }, 150_000);
+
   it('环境变量不是正整数时在加载配置阶段直接报错，不静默回退', () => {
     const { code, output } = runFixture([], { TEST_HOOK_TIMEOUT_MS: 'abc' });
     expect(output).toContain('TEST_HOOK_TIMEOUT_MS');
