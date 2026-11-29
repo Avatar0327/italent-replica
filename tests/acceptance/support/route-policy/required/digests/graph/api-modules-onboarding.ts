@@ -1335,12 +1335,15 @@ export const GRAPH: Graph = {
     '#COMPLETE_ONE',
     '#registration',
   ],
-  'apps/api/src/modules/onboarding/preparation-work-result.ts#authorize': [
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#registration': [
+    '#COMPLETE_ONE',
+    '#parse',
+    '#requireVisible',
+  ],
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#requireVisible': [
     'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationReceiptVisible',
     'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView',
-    '#parse',
   ],
-  'apps/api/src/modules/onboarding/preparation-work-result.ts#registration': ['#authorize', '#parse'],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#batchInput': [
     '#businessVersion',
     '#uuid',

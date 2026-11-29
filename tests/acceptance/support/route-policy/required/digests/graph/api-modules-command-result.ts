@@ -25,6 +25,7 @@ export const GRAPH: Graph = {
     '#ledgerStatus',
     '#readRegisteredCommandResult',
     '#summaryOf',
+    '#voidedVisible',
   ],
   'apps/api/src/modules/command-result/service.ts#summaryOf': ['#UUID'],
 };
