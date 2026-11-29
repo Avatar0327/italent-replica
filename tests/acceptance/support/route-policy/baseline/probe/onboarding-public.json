@@ -1,0 +1,10 @@
+{
+  "GET /api/onboarding/public/code-explanation": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
+  }
+}
