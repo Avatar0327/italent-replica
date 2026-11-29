@@ -44,12 +44,13 @@ async function withFault<T>(db: Db, table: string, code: string, run: () => Prom
 
 type Requester = (method: string, path: string, user: string, options?: object) => Promise<Response>;
 
-/** 断言：租户内唯一的失败审计记实际响应状态，本人原键回查 200 failed。 */
+/** 断言：租户内唯一的失败审计按请求原键记实际响应状态，本人按同一原键回查 200 failed（5xx 仍 404）。 */
 async function expectAuditedAs(
   response: Response,
   tenantId: string,
   userId: string,
   request: Requester,
+  commandId: string,
   expected: { status: number; errorCode: string; code: string },
 ) {
   expect(response.status, await response.clone().text()).toBe(expected.status);
@@ -57,12 +58,13 @@ async function expectAuditedAs(
   const rows = await withTenant(database().db, tenantId, (tx) => tx.select().from(auditCommandFailures));
   expect(rows).toEqual([
     expect.objectContaining({
+      commandId,
       outcome: 'business_failed',
       errorCode: expected.errorCode,
       httpStatus: expected.status,
     }),
   ]);
-  const lookup = await request('GET', `/api/tenant/commands/${rows[0]!.commandId}/result`, userId);
+  const lookup = await request('GET', `/api/tenant/commands/${commandId}/result`, userId);
   // F-120：4xx 是确定失败，回查 200 failed；5xx（含映射成 503）仍按结果未知处理，回查 404
   const definite = expected.status < 500;
   expect(lookup.status, await lookup.clone().text()).toBe(definite ? 200 : 404);
@@ -80,13 +82,15 @@ async function plainWorld(tag: string) {
 describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射', () => {
   it('人才盘点字段（concurrentOr）：40001 → 409 CONFLICT，审计记 409，回查 200 failed', async () => {
     const w = await plainWorld('f598-tr-field');
+    const commandId = randomUUID();
     const response = await withFault(database().db, 'talent_review_fields', '40001', () =>
       w.request('POST', '/api/tenant/talent-review/fields', w.user.id, {
         ifMatch: 0,
+        idempotencyKey: commandId,
         body: { code: 'f598_field', name: '合成字段', kind: 'number', group: 'result' },
       }),
     );
-    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, {
+    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, commandId, {
       status: 409,
       errorCode: '40001',
       code: 'CONFLICT',
@@ -100,10 +104,11 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
       fieldCatalogVersion: await catalogVersion(database().db, w),
     });
     vi.spyOn(fieldCatalog, 'shareLockFieldCatalog').mockRejectedValueOnce(pgError('40P01'));
-    const response = await w.post(body);
+    const commandId = randomUUID();
+    const response = await w.post(body, { idempotencyKey: commandId });
     const request: Requester = (method, path, userId) =>
       w.api.request(method, path, { user: userId, tenant: w.as.tenant });
-    await expectAuditedAs(response, w.as.tenant, w.as.user, request, {
+    await expectAuditedAs(response, w.as.tenant, w.as.user, request, commandId, {
       status: 409,
       errorCode: '40P01',
       code: 'CONFLICT',
@@ -118,22 +123,33 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
     '人员档案序码设置（safe 捕获执行器内异常）：%s → %d %s，审计记实际状态',
     async (sqlstate, status, code) => {
       const w = await plainWorld(`f598-order-${sqlstate}`);
+      const commandId = randomUUID();
       const response = await withFault(database().db, 'personnel_order_settings', sqlstate, () =>
         w.request('PUT', '/api/tenant/personnel/order-code/settings', w.user.id, {
           ifMatch: 0,
+          idempotencyKey: commandId,
           body: { enabled: true, items: [{ field: 'code', direction: 'asc', enabled: true }] },
         }),
       );
-      await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, { status, errorCode: sqlstate, code });
+      await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, commandId, {
+        status,
+        errorCode: sqlstate,
+        code,
+      });
     },
   );
 
   it('合同（模块边界）：执行器内抛 40001 → 409 REVISION_CONFLICT，审计记 409，回查 200 failed', async () => {
     const w = await plainWorld('f598-contract-inner');
+    const commandId = randomUUID();
     const response = await withFault(database().db, 'contract_settings', '40001', () =>
-      w.request('PUT', '/api/tenant/contracts/settings', w.user.id, { ifMatch: 0, body: {} }),
+      w.request('PUT', '/api/tenant/contracts/settings', w.user.id, {
+        ifMatch: 0,
+        idempotencyKey: commandId,
+        body: {},
+      }),
     );
-    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, {
+    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, commandId, {
       status: 409,
       errorCode: '40001',
       code: 'REVISION_CONFLICT',
@@ -142,10 +158,15 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
 
   it('360（模块边界）：执行器内抛 40001 → 409 REVISION_CONFLICT，审计记 409，回查 200 failed', async () => {
     const w = await plainWorld('f598-s360-inner');
+    const commandId = randomUUID();
     const response = await withFault(database().db, 'survey360_settings', '40001', () =>
-      w.request('PUT', '/api/tenant/survey360/settings', w.user.id, { ifMatch: 0, body: { finePermission: true } }),
+      w.request('PUT', '/api/tenant/survey360/settings', w.user.id, {
+        ifMatch: 0,
+        idempotencyKey: commandId,
+        body: { finePermission: true },
+      }),
     );
-    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, {
+    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, commandId, {
       status: 409,
       errorCode: '40001',
       code: 'REVISION_CONFLICT',
@@ -155,8 +176,12 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
   it('审批中心（LOCK_CONFLICTS）：55P03 → 409 CONFLICT，审计记 409，回查 200 failed', async () => {
     const w = await plainWorld('f598-approval-lock');
     vi.spyOn(approvalDefinitions, 'installPresets').mockRejectedValueOnce(pgError('55P03'));
-    const response = await w.request('POST', '/api/tenant/approval/presets/install', w.user.id, { ifMatch: 0 });
-    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, {
+    const commandId = randomUUID();
+    const response = await w.request('POST', '/api/tenant/approval/presets/install', w.user.id, {
+      ifMatch: 0,
+      idempotencyKey: commandId,
+    });
+    await expectAuditedAs(response, w.tenant.id, w.user.id, w.request, commandId, {
       status: 409,
       errorCode: '55P03',
       code: 'CONFLICT',
@@ -168,9 +193,10 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
     const offer = await w.social(w.applicant);
     await w.json(await w.submitRaw(offer));
     vi.spyOn(offerApproval, 'lockOfferBatches').mockRejectedValueOnce(pgError('40P01'));
-    const response = await w.invalidateRaw(await w.get(offer.id));
+    const commandId = randomUUID();
+    const response = await w.invalidateRaw(await w.get(offer.id), w.applicant, { idempotencyKey: commandId });
     const request: Requester = (method, path, userId) => w.request(userId, method, path);
-    await expectAuditedAs(response, w.tenant.id, w.applicant.userId, request, {
+    await expectAuditedAs(response, w.tenant.id, w.applicant.userId, request, commandId, {
       status: 409,
       errorCode: '40P01',
       code: 'CONFLICT',
@@ -179,13 +205,18 @@ describe('F-598 第 3 轮 C 类：外层包住执行器、审计写完才映射'
 
   it('对照：未映射的原异常仍是 500，审计记 500，回查 404（保留 22023 → 500 → 404 口径）', async () => {
     const w = await plainWorld('f598-contract-500');
+    const commandId = randomUUID();
     const response = await withFault(database().db, 'contract_settings', '22023', () =>
-      w.request('PUT', '/api/tenant/contracts/settings', w.user.id, { ifMatch: 0, body: {} }),
+      w.request('PUT', '/api/tenant/contracts/settings', w.user.id, {
+        ifMatch: 0,
+        idempotencyKey: commandId,
+        body: {},
+      }),
     );
     expect(response.status, await response.clone().text()).toBe(500);
     const rows = await withTenant(database().db, w.tenant.id, (tx) => tx.select().from(auditCommandFailures));
-    expect(rows).toEqual([expect.objectContaining({ errorCode: '22023', httpStatus: 500 })]);
-    const lookup = await w.request('GET', `/api/tenant/commands/${rows[0]!.commandId}/result`, w.user.id);
+    expect(rows).toEqual([expect.objectContaining({ commandId, errorCode: '22023', httpStatus: 500 })]);
+    const lookup = await w.request('GET', `/api/tenant/commands/${commandId}/result`, w.user.id);
     expect(lookup.status, await lookup.clone().text()).toBe(404);
   });
 });
