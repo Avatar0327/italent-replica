@@ -977,7 +977,7 @@ export const GRAPH: Graph = {
     '#failed',
   ],
   'apps/api/src/modules/onboarding/preparation-batch.ts#runPreparationBatch': [
-    'apps/api/src/audit/failures.ts#recordCommandFailure',
+    'apps/api/src/audit/failures.ts#commandFailureEntry',
     '#batchGuard',
     '#derivedKey',
     '#failureReceipt',
@@ -1331,10 +1331,16 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
   'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS': [
-    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationReceiptVisible',
+    '#COMPLETE_BATCH',
     '#COMPLETE_ONE',
-    '#receipt',
+    '#registration',
   ],
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#authorize': [
+    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationReceiptVisible',
+    'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView',
+    '#parse',
+  ],
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#registration': ['#authorize', '#parse'],
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#batchInput': [
     '#businessVersion',
     '#uuid',

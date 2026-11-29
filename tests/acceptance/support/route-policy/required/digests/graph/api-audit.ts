@@ -44,12 +44,16 @@ export const GRAPH: Graph = {
   'apps/api/src/audit/establishment-capacity.ts#capacityAuditChanges': ['#PART_FIELDS'],
   'apps/api/src/audit/establishment-capacity.ts#visibleCapacityParts': ['#PART_FIELDS'],
   'apps/api/src/audit/failures.ts#CommandFailureError': ['#storageFailureMessage'],
+  'apps/api/src/audit/failures.ts#commandFailureEntry': [
+    'apps/api/src/audit/request-context.ts#currentAuditRequest',
+    'apps/api/src/system-actor.ts#auditActor',
+  ],
   'apps/api/src/audit/failures.ts#failureResponse': ['#CommandFailureError'],
   'apps/api/src/audit/failures.ts#isDefiniteFailure': ['#CommandFailureError'],
   'apps/api/src/audit/failures.ts#recordCommandFailure': [
+    '#commandFailureEntry',
     '#fallbackSink',
     'apps/api/src/audit/request-context.ts#currentAuditRequest',
-    'apps/api/src/system-actor.ts#auditActor',
   ],
   'apps/api/src/audit/insurance-sources.ts#PROFILE': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',

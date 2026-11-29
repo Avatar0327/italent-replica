@@ -1330,10 +1330,10 @@ export const DIGESTS: Digests = {
     requirePreparationEntryWrite: '429dc117b77a',
     requirePreparationHandler: 'ae660209fba5',
     requirePreparationTarget: '566b3c2ab4ba',
-    requirePreparationView: '169276a5ddb0',
+    requirePreparationView: 'e0c4770423ce',
   },
   'apps/api/src/modules/onboarding/preparation-work-result.ts': {
-    PREPARATION_COMMAND_RESULTS: '9bd29d869f0e',
+    PREPARATION_COMMAND_RESULTS: '41ee179d3ead',
   },
   'apps/api/src/modules/onboarding/preparation-work-routes.ts': {
     completeBatch: '0975d257ea4a',
@@ -3311,7 +3311,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationHandler': '5e9eaf9883cf',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationTarget': '1b43de0b1b65',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationView': '6fcf0b6a6cbd',
-  'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS': '0d30e73abb60',
+  'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS': '17308ed1dfc0',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#completeBatch': 'cb4f2f2f82a5',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#completeOne': '05a712f8fc1f',
   'apps/api/src/modules/onboarding/preparation-work-routes.ts#entryCommand': '7a6f4c10a8d4',
