@@ -51,7 +51,11 @@ export interface AdjustmentHead {
   readonly subjectOrgId: string;
 }
 
-export type ExecutionOutcome = 'done' | 'pending';
+/**
+ * 'busy'：参与员工的行锁被 HR 事务持有，定时器不排队等锁（共享时间槽，fail-closed）。执行器返回前未写任何东西；
+ * 运行器把它当作“本次尝试结束”——不记业务失败、不计次，保持组 / 页的重试位置，下一时间槽续跑。
+ */
+export type ExecutionOutcome = 'done' | 'pending' | 'busy';
 
 export interface GroupInput {
   readonly tenantId: string;
