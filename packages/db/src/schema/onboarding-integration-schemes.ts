@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { jobPositionObjects, jobPostObjects } from './job.js';
@@ -62,6 +63,8 @@ export const onboardingIntegrationSchemes = pgTable(
     conditions: jsonb('conditions').$type<IntegrationScopeConditions>().notNull(),
     scopeKey: text('scope_key').notNull(),
     reminderDays: integer('reminder_days'),
+    // 已被计划引用的方案删除时归档而非物理删除（DEC-983）：历史计划的外键仍有效，匹配与列表不再看到它。
+    archived: boolean('archived').notNull().default(false),
     revision: integer('revision').notNull().default(1),
     createdAt: utc('created_at'),
     updatedAt: utc('updated_at'),
@@ -70,7 +73,10 @@ export const onboardingIntegrationSchemes = pgTable(
   },
   (t) => [
     unique('onboarding_scheme_tenant_id').on(t.tenantId, t.id),
-    unique('onboarding_scheme_priority_scope').on(t.tenantId, t.priority, t.scopeKey),
+    // 归档方案不占用优先级与范围，同范围同优先级可重新建方案。
+    uniqueIndex('onboarding_scheme_priority_scope')
+      .on(t.tenantId, t.priority, t.scopeKey)
+      .where(sql`NOT ${t.archived}`),
     foreignKey({
       name: 'onboarding_scheme_recipient_fk',
       columns: [t.tenantId, t.failureRecipientId],

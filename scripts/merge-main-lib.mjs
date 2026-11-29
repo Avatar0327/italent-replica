@@ -225,6 +225,29 @@ export function rebaseSnapshots(forkSnapshot, ownSnapshots, mainLast, bases = [f
 }
 
 /**
+ * 合并结果里的迁移状态是否与 planRenumber 的计划一致（F-591）。
+ * planRenumber 的 changed 只看“要不要改号 / 清理旧名”；本分支迁移号已排在 main 之后时 changed 为假，
+ * 但 journal 是生成物，合并冲突时取了 main 的版本，本分支条目已丢，快照 prevId 也还指着分叉前的旧快照，
+ * 这时仍要按计划重写。返回不一致处的说明（空 = 一致，可以不动）：
+ * - 合并结果的 journal 与计划的 journal 逐项不同；
+ * - 某条保留迁移的快照缺失，或 prevId 不是它在新 journal 里前一条的快照 id（第一条应接 main 最新快照）。
+ * snapshotAt(idx) 读合并结果里该号的快照；mainLastIdx 是 main 最后一条的 idx（没有 main 迁移时不传）。
+ */
+export function migrationDrift(plan, { journal, snapshotAt, mainLastIdx }) {
+  const problems = [];
+  if (!same(journal, plan.journal)) problems.push('journal 与计划不一致（缺本分支条目，或条目内容与改号结果不同）');
+  let prev = mainLastIdx === undefined ? undefined : snapshotAt(mainLastIdx);
+  for (const { to } of plan.renames) {
+    const snapshot = snapshotAt(to.idx);
+    if (!snapshot) problems.push(`缺少 ${snapshotPath(to.idx)}`);
+    else if (prev && snapshot.prevId !== prev.id)
+      problems.push(`${snapshotPath(to.idx)} 的 prevId 是 ${snapshot.prevId}，应接 ${prev.id}`);
+    prev = snapshot;
+  }
+  return problems;
+}
+
+/**
  * 解析 diff3 风格的冲突文本（git merge-file --diff3 的输出）：返回片段数组，
  * 字符串是无冲突的部分，对象 { ours, base, theirs } 是一处冲突；没有 ||||||| 段时 base 为 null。
  */

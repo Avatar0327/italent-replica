@@ -7,6 +7,7 @@
  * 快照不含的对象不在本守卫范围：RLS 启用与策略表达式由 guard-rls 守卫；EXCLUDE 约束、触发器、
  * 函数、授权只存在于手写迁移，靠各模块的行为测试覆盖。
  */
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { migrationsFolder, sql, type Tx } from '@italent/db';
@@ -147,6 +148,15 @@ describe('守卫：迁移后的库结构与 drizzle 最新快照一致', () => {
     };
     const inverted = entries.filter((e, i) => i > 0 && e.when <= (entries[i - 1] as { when: number }).when);
     expect(inverted.map((e) => e.tag)).toEqual(KNOWN_INVERTED);
+  });
+
+  it('每个迁移 SQL 都有 journal 条目、snapshot prevId 链连续（F-591；夹具见 guard-migration-chain.test.ts）', () => {
+    const run = spawnSync(process.execPath, ['scripts/check-migration-chain.mjs'], {
+      cwd: join(migrationsFolder, '../../..'),
+      encoding: 'utf8',
+    });
+    expect(`${run.stdout}${run.stderr}`).toContain('迁移目录完整');
+    expect(run.status).toBe(0);
   });
 
   it('守卫本身有效：排序唯一约束的延迟属性被改坏也会被查出来', async () => {
