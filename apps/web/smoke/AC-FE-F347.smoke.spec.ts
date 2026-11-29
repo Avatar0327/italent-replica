@@ -244,6 +244,8 @@ test('AC-FE-F347-09 启用字典为空：空表单可暂存、不建单；提交
   await form.getByLabel('转正日期', { exact: true }).fill('2026-11-20');
   await stageButton(form).click();
   await expect(page.getByText('已暂存', { exact: true })).toBeVisible();
+  // 「已暂存」回执落定、暂存加载结束：可访问名只剩按钮文字（F-582 / F-584）
+  await expect(stageButton(form)).toHaveAccessibleName('暂 存');
   expect(sentPaths(server)).toEqual([['PUT', draftPath, '0']]);
   expect(server.writes[0]!.body).toEqual({ effectiveDate: '2026-11-20', probationResult: null });
   expect(server.business).toBeUndefined();
@@ -268,6 +270,8 @@ test('AC-FE-F347-10 暂存 409：重读最新暂存、保留输入，核对后�
   await stageButton(form).click();
   await expect.poll(() => server.temporaryRevision).toBe(2);
   await expect(stageButton(form)).toBeEnabled();
+  // 重读核对后重提落定、按钮退出加载：精确名（F-584）
+  await expect(stageButton(form)).toHaveAccessibleName('暂 存');
   await stageButton(form).click();
   await expect.poll(() => server.temporaryRevision).toBe(3);
   expect(sentPaths(server)).toEqual([

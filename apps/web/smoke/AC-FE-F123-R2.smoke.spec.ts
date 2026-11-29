@@ -69,6 +69,8 @@ for (const [tab, path] of [
       }
       await actionButton(form, '重读最新版本').click();
       await expect(form.getByRole('button', { name: '已核对差异，继续编辑', exact: true })).toBeEnabled();
+      // 重读完成：重读按钮加载已结束，精确名（F-584）
+      await expect(actionButton(form, '重读最新版本')).toHaveAccessibleName('重读最新版本');
       await expectContentLocked(form);
       await expect(form.getByRole('spinbutton', { name: /^分值/ })).toHaveValue('5');
       await form.getByRole('button', { name: '已核对差异，继续编辑', exact: true }).click();

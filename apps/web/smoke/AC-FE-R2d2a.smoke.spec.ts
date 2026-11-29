@@ -224,6 +224,8 @@ test('AC-FE-R2d2a-03 批量结束冲突逐条提示、重读重提使用新版�
   await confirm.click();
   await expect(confirm).toHaveCount(0);
   await expect(save(page)).toBeEnabled();
+  // 409 重读核对后保存加载已结束：可访问名只剩按钮文字（F-582 / F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await save(page).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(body).toEqual({
@@ -286,6 +288,8 @@ test('AC-FE-R2d2a-06 编辑冲突重读：保留部门草稿、更新未改结�
   await confirm.click();
   await expect(confirm).toHaveCount(0);
   await expect(save(page)).toBeEnabled();
+  // 409 重读核对后保存加载已结束：可访问名只剩按钮文字（F-582 / F-584）
+  await expect(save(page)).toHaveAccessibleName('保 存');
   await expect(page.getByRole('dialog').getByPlaceholder('选择日期')).toHaveValue('2026-12-31');
   await save(page).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -521,6 +525,8 @@ for (const action of ['create', 'edit', 'batch'] as const) {
     await expect(page.getByText('处理中 / 结果待确认。当前表单已锁定，请勿重新创建命令。')).toBeVisible();
     expect(failedRead).toBe(true);
     await expect(save(page)).toBeDisabled();
+    // 结果未知回执落定、保存加载结束：精确名（F-584）
+    await expect(save(page)).toHaveAccessibleName('保 存');
     await page
       .getByRole('dialog')
       .getByRole('button', { name: /^取\s*消$/ })

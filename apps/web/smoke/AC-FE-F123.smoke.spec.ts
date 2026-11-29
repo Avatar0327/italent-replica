@@ -70,6 +70,8 @@ test('AC-FE-F123 既有活动结果未知，关闭详情重开仍只读且不生
   await form.getByRole('textbox', { name: /名称$/, exact: true }).fill('未确认改名');
   await save(form).click();
   await expect(form).toContainText('结果待确认');
+  // 结果未知回执落定、保存加载结束：可访问名只剩按钮文字（F-584）
+  await expect(save(form)).toHaveAccessibleName('保 存');
   await form.getByRole('button', { name: /取\s*消/, exact: true }).click();
   // F-475：360 详情改为整页，离开详情用「返回活动列表」
   await page.locator('.survey-detail-page').getByRole('button', { name: '返回活动列表', exact: true }).click();
@@ -125,6 +127,8 @@ test('AC-FE-F123 提交中重复点击只发一次，只提交当前可编辑字
   release();
   await expect(name).toBeEnabled();
   await expect(name).toHaveValue('第一次改名');
+  // 422 回执落定、输入解锁：保存加载已结束（F-584）
+  await expect(save(form)).toHaveAccessibleName('保 存');
   await name.fill('修正名称');
   await save(form).click();
   await expect.poll(() => requests.length).toBe(2);

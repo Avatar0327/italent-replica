@@ -189,6 +189,8 @@ for (const [status, reason, text] of [
     }
     await expect(dialog).toContainText(text!);
     if (status === 'generated') await expect(dialog).toContainText('合成邮箱规则');
+    // 回执落定、生成邮箱加载结束：可访问名只剩按钮文字（F-582 / F-584）
+    await expect(generate).toHaveAccessibleName('生成邮箱');
     expect(state.writes).toHaveLength(1);
     expect(state.writes[0]).toMatchObject({
       body: {},
