@@ -197,6 +197,7 @@ export const GRAPH: Graph = {
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
   'apps/api/src/modules/offer/context.ts#runOfferWrite': [
+    'apps/api/src/audit/request-context.ts#mapErrors',
     'apps/api/src/modules/job/context.ts#revision',
     '#lockConflict',
     '#trimOffer',

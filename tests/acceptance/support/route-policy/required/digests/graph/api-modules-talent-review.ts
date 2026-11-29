@@ -356,6 +356,10 @@ export const GRAPH: Graph = {
     'apps/api/src/system-actor.ts#auditActor',
   ],
   'apps/api/src/modules/talent-review/config-kit.ts#checkConfigUpdateConstraints': ['#updateConstraints'],
+  'apps/api/src/modules/talent-review/config-kit.ts#concurrentOr': [
+    'apps/api/src/audit/request-context.ts#mapErrors',
+    '#concurrentAbort',
+  ],
   'apps/api/src/modules/talent-review/config-kit.ts#configReferrer': ['#guards'],
   'apps/api/src/modules/talent-review/config-kit.ts#createConfig': [
     'apps/api/src/modules/talent-review/access.ts#requireConfigCreatable',

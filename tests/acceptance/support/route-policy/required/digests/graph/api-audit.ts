@@ -137,6 +137,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/audit/request-context.ts#currentAuditRequest': ['#storage'],
   'apps/api/src/audit/request-context.ts#exemptFromFailureAudit': ['#storage'],
+  'apps/api/src/audit/request-context.ts#mapErrors': ['#storage'],
+  'apps/api/src/audit/request-context.ts#mapErrorsUnder': ['#pathMappers'],
   'apps/api/src/audit/routes.ts#appCondition': ['packages/domain/src/audit/labels.ts#auditAppScope'],
   'apps/api/src/audit/routes.ts#appFilter': ['packages/domain/src/audit/labels.ts#AUDIT_APPS'],
   'apps/api/src/audit/routes.ts#auditContext': [
