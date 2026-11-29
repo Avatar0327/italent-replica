@@ -4,6 +4,7 @@ import {
   auditEvents,
   eq,
   inArray,
+  onboardingIntegrationPlans as plans,
   onboardingIntegrationSchemes as schemes,
   onboardingIntegrationScopeOrgs as scopeOrgs,
   onboardingIntegrationStages as stages,
@@ -208,12 +209,15 @@ export async function saveIntegrationScheme(tx: Tx, ctx: BusinessContext, scope:
 export async function deleteIntegrationScheme(tx: Tx, ctx: BusinessContext, scope: ModuleScope, id: string) {
   const before = await readScheme(tx, ctx.tenantId, scope, id, true);
   assertRevision(ctx.expectedRevision, before.revision);
-  try {
-    await tx.delete(schemes).where(and(eq(schemes.tenantId, ctx.tenantId), eq(schemes.id, id)));
-  } catch (error) {
-    if (!['23503', '23001'].includes(pgErrorCode(error) ?? '')) throw error;
-    throw new AppError('CONFLICT', '融入方案已被引用，不能删除');
-  }
+  // 已被计划引用的方案归档而非物理删除（DEC-983）：历史计划的库级外键仍有效，匹配与列表不再看到它。
+  const [referenced] = await tx
+    .select({ id: plans.id })
+    .from(plans)
+    .where(and(eq(plans.tenantId, ctx.tenantId), eq(plans.schemeId, id)))
+    .limit(1);
+  const where = and(eq(schemes.tenantId, ctx.tenantId), eq(schemes.id, id));
+  if (referenced) await tx.update(schemes).set({ archived: true, updatedAt: ctx.now }).where(where);
+  else await tx.delete(schemes).where(where);
   await auditScheme(tx, ctx, 'delete', before, null);
   return { id, revision: before.revision, status: 'deleted' };
 }
