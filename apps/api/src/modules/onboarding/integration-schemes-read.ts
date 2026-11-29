@@ -51,7 +51,7 @@ export async function listSchemes(
   return rowsOf<Summary>(
     await tx.execute(sql`
     SELECT ${dto} FROM onboarding_integration_schemes s
-    WHERE s.tenant_id = ${tenantId} AND ${visible(scope)}
+    WHERE s.tenant_id = ${tenantId} AND NOT s.archived AND ${visible(scope)}
     ORDER BY s.priority, s.id LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
 }
@@ -68,14 +68,14 @@ export async function readScheme(
     const locked = rowsOf<{ id: string }>(
       await tx.execute(sql`
       SELECT s.id FROM onboarding_integration_schemes s WHERE s.tenant_id = ${tenantId}
-        AND s.id = ${id} AND ${visible(scope)} FOR UPDATE`),
+        AND s.id = ${id} AND NOT s.archived AND ${visible(scope)} FOR UPDATE`),
     );
     if (!locked.length) throw schemeMissing();
   }
   const [scheme] = rowsOf<SchemeView>(
     await tx.execute(sql`
     SELECT ${dto}, ${stages} AS stages FROM onboarding_integration_schemes s
-    WHERE s.tenant_id = ${tenantId} AND s.id = ${id} AND ${visible(scope)}`),
+    WHERE s.tenant_id = ${tenantId} AND s.id = ${id} AND NOT s.archived AND ${visible(scope)}`),
   );
   if (!scheme) throw schemeMissing();
   return scheme;
@@ -87,7 +87,7 @@ export async function matchIntegrationScheme(tx: Tx, tenantId: string, facts: In
   const match = rowsOf<SchemeView>(
     await tx.execute(sql`
     SELECT ${dto}, ${stages} AS stages FROM onboarding_integration_schemes s
-    WHERE s.tenant_id = ${tenantId} AND EXISTS (SELECT 1 FROM ${schemeOrgs} AND o.org_id = ${orgId})
+    WHERE s.tenant_id = ${tenantId} AND NOT s.archived AND EXISTS (SELECT 1 FROM ${schemeOrgs} AND o.org_id = ${orgId})
       AND NOT EXISTS (
         SELECT 1 FROM jsonb_each(s.conditions) c(key, options)
         WHERE NOT COALESCE(c.options ? (${JSON.stringify(conditions)}::jsonb ->> c.key), false)

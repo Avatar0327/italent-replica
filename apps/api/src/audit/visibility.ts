@@ -52,6 +52,7 @@ import {
   PROBATION_ASSESSMENT_OBJECT,
   DUTY_TRANSFER_OBJECT,
   INSURANCE_ADJUST_FIELDS,
+  tenantLocalDate,
 } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../routes.js';
@@ -62,6 +63,7 @@ import { partTimeRecordCreator, partTimeRequestCreator } from '../modules/employ
 import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/retirement-intention-store.js';
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
+import { PLAN_OBJECT, planVisibleForPlanSql } from '../modules/onboarding/integration-views-access.js';
 import {
   getModuleViewableFields,
   type ModuleScope,
@@ -504,6 +506,36 @@ const survey360Rules: readonly Rule[] = [
 
 const RULES: readonly Rule[] = [
   {
+    types: ['onboarding-integration-plan'],
+    objectCode: PLAN_OBJECT,
+    objectPermission: true,
+    // 计划审计只含回执与状态键（无表单 / 方案内容），按字段白名单展示；可见性与融入视图一致：员工须同时在任职与融入两个范围内。
+    fixedFields: [
+      'id',
+      'staffId',
+      'attempt',
+      'status',
+      'revision',
+      'taskCount',
+      'replayed',
+      'taskId',
+      'planStatus',
+      'taskStatus',
+      'taskRevision',
+    ],
+    async resolve(deps, ctx) {
+      if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: EMPLOYMENT }))) return null;
+      const [employment, integration] = await Promise.all([
+        resolveModuleScope(deps, ctx, undefined, EMPLOYMENT),
+        resolveModuleScope(deps, ctx, undefined, PLAN_OBJECT),
+      ]);
+      return planVisibleForPlanSql({ employment, integration }, tenantLocalDate(deps.clock(), ctx.timezone));
+    },
+    visible: (_scope, row, viewer, { extra }) => sql`EXISTS (
+      SELECT 1 FROM onboarding_integration_plans p
+      WHERE p.tenant_id = ${viewer.tenantId} AND p.id = ${uuidOf(row.objectId)} AND ${extra})`,
+  },
+  {
     types: ['onboarding-integration-scheme'],
     objectCode: SCHEME_SETTINGS,
     // 方案字段权覆盖整个设置 DTO；保留其多语言、筛选和提醒的嵌套审计值。
@@ -921,6 +953,8 @@ const CONFIG_FIELDS_BY_TYPE: Readonly<Record<string, ConfigFields>> = {
     derive: (viewable) =>
       viewable?.has('integrationTaskPool') ? new Set([...viewable, 'integrationTaskPool.action']) : viewable,
   },
+  'onboarding-welcome-letter': { code: MODULE_OBJECTS.employmentSettings.code },
+  'onboarding-handbook': { code: MODULE_OBJECTS.employmentSettings.code },
   blacklist_rule: { code: 'TenantBase.EmploymentSettings' },
   exit_handover_item: { code: 'TenantBase.EmploymentSettings' },
   retirement_rule: { code: 'TenantBase.EmploymentSettings' },

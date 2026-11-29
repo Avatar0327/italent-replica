@@ -26,6 +26,7 @@ import {
   isGeneratedPath,
   maskNumbers,
   merge3,
+  migrationDrift,
   parseGrantChanges,
   parseGrantHistory,
   pickGrantChanges,
@@ -78,6 +79,39 @@ describe('生成物白名单：只有这些路径的冲突自动取 main 版本'
     'packages/db/src/schema/succession.ts',
     'apps/api/src/app.ts',
   ])('%s 不是生成物（人工维护或业务文件）', (file) => expect(isGeneratedPath(file)).toBe(false));
+});
+
+describe('合并结果与改号计划对账（migrationDrift，F-591）', () => {
+  const main = journal(entry(0, 'init', 100), entry(1, 'org', 200), entry(2, 'main_a', 400));
+  const plan = planRenumber(main, journal(entry(0, 'init', 100), entry(1, 'org', 200), entry(3, 'x', 500)));
+  const snap = (id: string, prevId: string) => ({ id, prevId }) as Snapshot;
+  const snaps = (x: Snapshot | undefined): ((idx: number) => Snapshot | undefined) => {
+    const table: Record<number, Snapshot | undefined> = { 2: snap('m', 'o'), 3: x };
+    return (idx) => table[idx];
+  };
+
+  it('号已在 main 之后（changed 为假）：journal 与快照都已接好 → 一致', () => {
+    expect(plan.changed).toBe(false);
+    const state = { journal: plan.journal, snapshotAt: snaps(snap('x', 'm')), mainLastIdx: 2 };
+    expect(migrationDrift(plan, state)).toEqual([]);
+  });
+
+  it('journal 取了 main 版本（缺本分支条目）：报不一致', () => {
+    const state = { journal: main, snapshotAt: snaps(snap('x', 'm')), mainLastIdx: 2 };
+    expect(migrationDrift(plan, state)).toEqual([expect.stringContaining('journal 与计划不一致')]);
+  });
+
+  it('快照 prevId 仍指分叉前的旧快照：报出文件名与期望 / 实际 id', () => {
+    const state = { journal: plan.journal, snapshotAt: snaps(snap('x', 'o')), mainLastIdx: 2 };
+    expect(migrationDrift(plan, state)).toEqual([
+      'packages/db/migrations/meta/0003_snapshot.json 的 prevId 是 o，应接 m',
+    ]);
+  });
+
+  it('保留迁移的快照缺失：报缺文件', () => {
+    const state = { journal: plan.journal, snapshotAt: snaps(undefined), mainLastIdx: 2 };
+    expect(migrationDrift(plan, state)).toEqual(['缺少 packages/db/migrations/meta/0003_snapshot.json']);
+  });
 });
 
 describe('迁移编号合并时分配（planRenumber）', () => {

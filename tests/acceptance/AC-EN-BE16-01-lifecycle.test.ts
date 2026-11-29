@@ -39,6 +39,7 @@ const NOT_CURRENT = { code: 'CONFLICT', details: { reason: 'ENTRY_CASE_NOT_CURRE
 const ONBOARDING = '/api/tenant/onboarding';
 const TASK_POOL = `${ONBOARDING}/integration/task-pool`;
 const SCHEMES = `${ONBOARDING}/integration/schemes`;
+const INTEGRATION = `${ONBOARDING}/integration`;
 
 async function fixture(label: string, db = testDb().db) {
   const { tenant, user } = await seedTenantWithMember(db, label);
@@ -77,7 +78,10 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const { port, app } = install(f.db);
     // 采集 / 准备配置（16a-1、16a-3a）、材料规则 / 清单（16a-4a）与采集任务（16a-2a）路由不在本断言范围；其余入职路由只允许融入任务池（16b-0）
     const CONFIG_GROUPS = 'collection-(?:templates|rules)|preparation-(?:items|rules)';
-    const CONFIG = new RegExp(`^${ONBOARDING}/(?:(?:${CONFIG_GROUPS})(?:/:id)?|collection-settings)$`);
+    // 16a-7 欢迎信与手册配置（含预览）同属配置路由，装配断言只核对其余入职路由
+    const CONFIG = new RegExp(
+      `^${ONBOARDING}/(?:(?:${CONFIG_GROUPS}|welcome-letters|handbooks)(?:/:id(?:/preview)?)?|collection-settings)$`,
+    );
     // 16a-3b 新增的七组方法 + 路径，精确列出：前缀正则会放过同前缀的意外路由
     const preparationWork = `${ONBOARDING}/entries/:businessId/preparations`;
     const preparationRoutes = new Set([
@@ -123,11 +127,14 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     ).toEqual([
       `DELETE ${SCHEMES}/:id`,
       `DELETE ${TASK_POOL}/:id`,
+      `GET ${INTEGRATION}/plans/:id`,
       `GET ${SCHEMES}`,
       `GET ${SCHEMES}/:id`,
       `GET ${TASK_POOL}`,
       `GET ${TASK_POOL}/:id`,
       `GET ${TASK_POOL}/categories`,
+      `GET ${INTEGRATION}/views`,
+      `GET ${INTEGRATION}/views/:view`,
       `PATCH ${SCHEMES}/:id`,
       `PATCH ${TASK_POOL}/:id`,
       `POST ${SCHEMES}`,

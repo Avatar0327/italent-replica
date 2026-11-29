@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearMessages } from './support/antd-message.js';
 import { holdLock, installWebLocks } from './support/web-locks.js';
 
 let uninstallLocks = installWebLocks();
@@ -29,7 +30,6 @@ const { createRoot } = requireWeb('react-dom/client');
 const { MemoryRouter } = requireWeb('react-router');
 // 行内提示走 antd 静态 message：与入口 main.tsx 一样装 React 19 兼容补丁，提示才会渲染。
 requireWeb('@ant-design/v5-patch-for-react-19');
-const { message } = requireWeb('antd');
 const { SessionProvider } = await import(resolve('apps/web/src/foundation/Session.tsx'));
 const { RowActions } = await import(resolve('apps/web/src/contracts/RowActions.tsx'));
 const { ApprovalDetail } = await import(resolve('apps/web/src/approval/ApprovalDetail.tsx'));
@@ -137,10 +137,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount());
   host.remove();
-  // 行内提示挂在 antd 全局 message 容器里：只清提示、不清 body，否则后续用例的提示渲染到已脱离的容器。
-  // happy-dom 里离场动画不会结束，已清的提示停在离场态，读页面时排除（见 text）。
-  await act(async () => message.destroy());
-  vi.useRealTimers();
+  vi.useRealTimers(); // 先恢复真实定时器，下面等提示离场用真实时间片
+  await clearMessages(); // 只清提示、不清 body：静态提示的容器之后复用（见 support/antd-message.ts）
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   uninstallLocks();
@@ -149,7 +147,7 @@ afterEach(async () => {
   sessionStorage.clear();
 });
 
-/** 页面文字：合同行操作区（含 CommandStatus）+ 仍在显示的行内提示（离场中的旧提示不算）。 */
+/** 页面文字：合同行操作区（含 CommandStatus）+ 仍在显示的行内提示（用例中途离场的旧提示不算）。 */
 const text = () =>
   [host, ...Array.from(document.querySelectorAll('.ant-message-notice-wrapper:not(.ant-message-move-up-leave)'))]
     .map((node) => node.textContent ?? '')

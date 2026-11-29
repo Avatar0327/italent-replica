@@ -71,7 +71,7 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
     expect(checkNames()).toEqual(required);
     expect(render(scalar(job('changes'), 'name', 4))).toBe('classify changes');
     expect(render(scalar(job('light'), 'name', 4))).toBe('light checks (lint / typecheck / build / unit, Node 24)');
-    expect(render(scalar(job('check-shards'), 'name', 4))).toBe('test (PGlite, Node 24, shard 1/5)');
+    expect(render(scalar(job('check-shards'), 'name', 4))).toBe('test (PGlite, Node 24, shard 1/8)');
   });
 
   it.each(['reviewed', 'queue-head-extra', ''])('DEC-694②：其他标签 %s 隔离且所有入口跳过，不占必需检查名', (label) => {

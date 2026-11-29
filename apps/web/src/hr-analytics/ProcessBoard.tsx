@@ -12,6 +12,7 @@ import { BoardChart, ChartItem } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback, ReadState } from './ReadState.js';
+import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
 import { m } from './messages.js';
 import { asOfBounds, canRetryRead, organizationCandidatesUrl } from './model.js';
 import {
@@ -233,7 +234,13 @@ function ProcessCard({
       <header>
         <h3>{name}</h3>
         {!list && !metrics && !unavailable && (
-          <Button type="link" aria-label={m.viewDetails} disabled={!open} onClick={() => open?.({})}>
+          <Button
+            type="link"
+            aria-label={m.viewDetails}
+            data-board-png="exclude"
+            disabled={!open}
+            onClick={() => open?.({})}
+          >
             {m.viewDetails}
           </Button>
         )}
@@ -305,7 +312,7 @@ function ProcessDetails({
   );
 }
 
-export function ProcessBoard({ today, refresh }: { today: string; refresh(): void }) {
+export function ProcessBoard({ title, today, refresh }: BoardProps) {
   const board = useBoardRead<Filters, Target, ProcessOverview, ProcessDetail>(
     processDefaults(today),
     processOverviewUrl,
@@ -321,10 +328,16 @@ export function ProcessBoard({ today, refresh }: { today: string; refresh(): voi
   );
   const department = organizationField(candidates, 'departmentId', p.department, null);
   const applied = data && processResultFilters(board.filters, data);
-  if (login) return <PageState kind="login" />;
+  const png = useBoardPng(title, board);
+  if (login)
+    return (
+      <BoardFrame heading={title} png={png}>
+        <PageState kind="login" />
+      </BoardFrame>
+    );
 
   return (
-    <>
+    <BoardFrame heading={title} png={png}>
       {!forbidden && (
         <div className="list-card hr-dashboard-filters">
           <QueryFilters
@@ -366,6 +379,6 @@ export function ProcessBoard({ today, refresh }: { today: string; refresh(): voi
           </section>
         ))}
       <ProcessDetails board={board} department={department} />
-    </>
+    </BoardFrame>
   );
 }

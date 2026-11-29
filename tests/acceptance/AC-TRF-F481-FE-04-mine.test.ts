@@ -13,6 +13,7 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearMessages } from './support/antd-message.js';
 
 const requireWeb = createRequire(resolve('apps/web/package.json'));
 const { createElement: h, act, Suspense } = requireWeb('react');
@@ -217,6 +218,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount());
   host.remove();
+  // 卸根后提示节点须清零（App.useApp 的提示随根卸载；静态提示另由 clearMessages 清掉），再清 body 余下节点。
+  await clearMessages();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

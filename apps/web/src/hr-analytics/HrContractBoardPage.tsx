@@ -1,5 +1,6 @@
 import { Button } from 'antd';
 import { useParams } from 'react-router';
+import type { ReactNode } from 'react';
 import { CONTRACT_BOARD_TOP_COMPANIES } from '@italent/domain';
 import { DecisionNote } from '../foundation/DecisionNote.js';
 import { PageState } from '../foundation/PageState.js';
@@ -24,6 +25,7 @@ import {
   type ContractDetail,
   type ContractOverview,
 } from './contract-board-model.js';
+import { BoardFrame, useBoardPng } from './BoardPng.js';
 import { m } from './messages.js';
 import { useBoardRead } from './useBoardRead.js';
 import '../hr-reports/hr-reports.css';
@@ -50,7 +52,7 @@ function Card({ card, open }: { card: ContractCard; open?: (group?: string) => v
         onClick={() => open?.()}
       >
         <strong>{caption}</strong>
-        <span>{m.viewDetails}</span>
+        <span data-board-png="exclude">{m.viewDetails}</span>
       </Button>
       {card.code === 'signByCompany' && <p>{m.contract.topCompanies(CONTRACT_BOARD_TOP_COMPANIES)}</p>}
       {grouped && <BoardChart kind="bar" points={card.points} open={open} />}
@@ -101,10 +103,16 @@ function ContractBoard({ today, refresh }: { today: string; refresh(): void }) {
   );
   const { data, read, detail, selected, waiting, forbidden } = board;
   const fields = useContractFilterFields(!forbidden && !board.login);
-  if (board.login) return <PageState kind="login" />;
+  const png = useBoardPng(m.contract.pngTitle, board);
+  const frame = (children: ReactNode) => (
+    <BoardFrame heading={m.contract.title} png={png}>
+      {children}
+    </BoardFrame>
+  );
+  if (board.login) return frame(<PageState kind="login" />);
   const applied = data && appliedContractFilters(board.filters, data.asOf);
   const open = (target: Target, asOf: string) => board.changeDetail({ target, asOf, page: 1 });
-  return (
+  return frame(
     <>
       {!forbidden && (
         <div className="list-card hr-dashboard-filters">
@@ -151,7 +159,7 @@ function ContractBoard({ today, refresh }: { today: string; refresh(): void }) {
           retry={() => board.changeDetail(selected)}
         />
       )}
-    </>
+    </>,
   );
 }
 
@@ -164,9 +172,6 @@ export function HrContractBoardPage() {
   return (
     <section className="list-page hr-dashboard hr-contract-board">
       <DecisionNote id="hr-contract-board" />
-      <header className="page-heading">
-        <h1>{m.contract.title}</h1>
-      </header>
       <ContractBoard key={`${session.tenantId}/${session.identityKey}/${today}`} today={today} refresh={refresh} />
     </section>
   );

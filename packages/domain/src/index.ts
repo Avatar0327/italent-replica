@@ -100,3 +100,4 @@ export {
   ENTRY_INFO_COLLECTION_PROCESS,
 } from './onboarding/permission.js';
 export * from './onboarding/preparation-notice-templates.js';
+export * from './onboarding/integration-plan.js';
