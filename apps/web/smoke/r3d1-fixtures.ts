@@ -350,5 +350,7 @@ export async function settledConflict(scope: Locator) {
 /** 核对差异后解锁：再次可点才提交。 */
 export async function saveAgain(scope: Locator) {
   await expect(save(scope)).toBeEnabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(save(scope)).toHaveAccessibleName('保 存');
   await save(scope).click();
 }

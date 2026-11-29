@@ -494,6 +494,8 @@ test('AC-FE-R2b2-16 写成功后等整页重读，读失败维持 unknown 锁', 
   release();
   await expect(actionButton(dialog, '回查原单')).toBeVisible();
   await expect(dialog.getByRole('button', save)).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(dialog.getByRole('button', save)).toHaveAccessibleName('保 存');
   expect(state.writes).toHaveLength(1);
 });
 

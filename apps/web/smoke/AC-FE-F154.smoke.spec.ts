@@ -306,6 +306,8 @@ test('AC-FE-F154-13 写入成功后重读 403 仍锁定，不把写入误判为�
   await dialog.getByRole('button', { name: /保\s*存/ }).click();
   await expect(dialog).toContainText('结果待确认');
   await expect(dialog.getByRole('button', { name: /保\s*存/ })).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(dialog.getByRole('button', { name: /保\s*存/ })).toHaveAccessibleName('保 存');
   expect(calls).toHaveLength(1);
 });
 

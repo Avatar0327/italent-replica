@@ -362,6 +362,8 @@ test('AC-FE-R2c3-08 结果未知只读锁定：关闭重开、换入口、换视
   await submit.click();
   await expect(dialog(page).getByText(/结果待确认/)).toBeVisible();
   await expect(submit).toBeDisabled();
+  // 加载已结束：可访问名只剩按钮文字，不再带 loading（F-584）
+  await expect(submit).toHaveAccessibleName('提 交');
   await dialog(page)
     .getByRole('button', { name: /取\s*消/ })
     .click();
