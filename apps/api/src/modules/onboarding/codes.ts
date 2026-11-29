@@ -14,7 +14,7 @@ import {
 } from '@italent/db';
 import { isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { asUuid, lockKey } from '../../advisory-lock.js';
+import { advisoryLock, asUuid } from '../../advisory-lock.js';
 import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
 import { assertRevision } from '../employment/context.js';
@@ -50,7 +50,7 @@ const notActive = (): never => {
 
 /** 码与方案的写入共用一把租户锁：重置、撤销、签发和方案变更撤码互相串行（AGENTS §10 并发）。 */
 export async function lockCodes(tx: Tx, tenantId: string) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey('onboarding:codes:', asUuid(tenantId))})`);
+  await advisoryLock(tx, 'onboarding:codes:', asUuid(tenantId));
 }
 
 /** 状态是派生的：撤销优先于过期；过期以有效期截止时刻（含）为界。 */
