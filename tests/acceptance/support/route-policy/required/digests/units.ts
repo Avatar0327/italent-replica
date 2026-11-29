@@ -462,7 +462,7 @@ export const DIGESTS: Digests = {
     listEntryView: '816046a8cf78',
   },
   'apps/api/src/modules/employment/entry-writeback.ts': {
-    assignEmployeeCode: '51cbe3a26904',
+    assignEmployeeCode: '2b4712bbff06',
   },
   'apps/api/src/modules/employment/exit-account-routes.ts': {
     readScopedAccountTask: 'b2d95a016a31',

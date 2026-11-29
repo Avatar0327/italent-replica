@@ -1833,6 +1833,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/entry-email.ts#EMAIL_RULE_LIMIT',
   ],
   'apps/api/src/modules/employment/entry-email.ts#generateEntryEmailFor': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/employee-status.ts#lockPendingEntry',
     '#orgChain',
