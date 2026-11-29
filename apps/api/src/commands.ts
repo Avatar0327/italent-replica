@@ -11,8 +11,15 @@
 import { createHash } from 'node:crypto';
 import { commandLedger, type Db, eq, IdempotencyConflictError, type Tx, withTenant } from '@italent/db';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { classifyCommandFailure, type CommandPhase, failureResponse, recordCommandFailure } from './audit/failures.js';
-import { currentAuditRequest } from './audit/request-context.js';
+import {
+  auditedFailure,
+  classifyCommandFailure,
+  type CommandPhase,
+  failureResponse,
+  recordCommandFailure,
+  UNCLASSIFIED_ERROR_STATUS,
+} from './audit/failures.js';
+import { currentAuditRequest, mappedError } from './audit/request-context.js';
 import { commandTypeOf } from './command-type.js';
 import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
@@ -131,18 +138,14 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       !recheckFailed &&
       final === error &&
       failure.outcome !== 'unknown' &&
-      (failure.httpStatus ?? 500) >= 500;
-    const rollbackHttpStatus = failure.outcome === 'storage_unwritable' ? 503 : (failure.httpStatus ?? 500);
-    // 未分类的业务异常由 HTTP 错误边界映射为 500；无作废回执时也不能把它当作可解锁的普通拒绝。
-    const auditFailure =
-      failure.outcome === 'business_failed' && failure.httpStatus == null
-        ? { ...failure, httpStatus: rollbackHttpStatus }
-        : failure;
+      (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS) >= 500;
+    const rollbackHttpStatus =
+      failure.outcome === 'storage_unwritable' ? 503 : (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS);
     const voided = await recordCommandFailure(
       db,
       ctx,
       commandId,
-      auditFailure,
+      auditedFailure(failure, mappedStatus(final)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
       confirmedRollback && request?.commandId === commandId && !request.state.usedDerivedCommand && actorUserId
         ? (tx, createdAt) =>
@@ -160,6 +163,12 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
     );
     throw failureResponse(final, failure, commandId, voided);
   }
+}
+
+/** 外层包装（mapErrors / mapErrorsUnder）会把这个异常映射成的应用错误的状态；没有映射则无。 */
+function mappedStatus(error: unknown): number | undefined {
+  const mapped = mappedError(error);
+  return mapped instanceof AppError ? mapped.status : undefined;
 }
 
 async function voidCommand(tx: Tx, entry: typeof commandLedger.$inferInsert): Promise<boolean> {

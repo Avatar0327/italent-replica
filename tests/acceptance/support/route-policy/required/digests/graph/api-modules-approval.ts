@@ -2282,8 +2282,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/approval/routes.ts#adminBody': ['#userIdInput'],
   'apps/api/src/modules/approval/routes.ts#command': [
-    'apps/api/src/modules/approval/context.ts#approvalError',
-    '#LOCK_CONFLICTS',
+    'apps/api/src/audit/request-context.ts#mapErrors',
+    '#lockConflict',
   ],
   'apps/api/src/modules/approval/routes.ts#decision': ['#comment', '#exitReschedule', '#fields'],
   'apps/api/src/modules/approval/routes.ts#detailViewOf': [
@@ -2314,6 +2314,10 @@ export const GRAPH: Graph = {
     '#snapshotOfTask',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
     'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
+  ],
+  'apps/api/src/modules/approval/routes.ts#lockConflict': [
+    'apps/api/src/modules/approval/context.ts#approvalError',
+    '#LOCK_CONFLICTS',
   ],
   'apps/api/src/modules/approval/routes.ts#ownViewable': [
     'apps/api/src/modules/approval/handling-content.ts#capViewable',

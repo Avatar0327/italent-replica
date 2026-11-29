@@ -17,10 +17,10 @@ import {
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
-import { lockEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { startCollection } from './collection-tasks.js';
+import { tryLockEmployee } from './employee-try-lock.js';
 
 const unfinished = inArray(jobs.status, ['pending', 'failed']);
 const jobKey = (tenantId: string, caseId: string) => and(eq(jobs.tenantId, tenantId), eq(jobs.caseId, caseId));
@@ -80,7 +80,8 @@ function jobFailure(error: unknown, ctx: EmploymentContext, attempts: number) {
 
 async function consumeCreation(tx: Tx, ctx: EmploymentContext, target: { id: string; employeeId: string }) {
   // 领取之前先锁员工。取消、替换、完成与人工发起也在该锁下持有阶段。
-  await lockEmploymentEmployee(tx, ctx, target.employeeId);
+  // 定时槽遇忙锁只跳过本作业，不排队等 HR 事务：作业状态与尝试次数不动，下一轮再取。
+  if (!(await tryLockEmployee(tx, ctx.tenantId, target.employeeId))) return;
   const key = jobKey(ctx.tenantId, target.id);
   const [job] = await tx
     .select()

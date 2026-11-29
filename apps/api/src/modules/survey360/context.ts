@@ -12,7 +12,9 @@ import { buttonResource, survey360, tenantLocalDate } from '@italent/domain';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { runCommand, type CommandResult } from '../../commands.js';
-import { AppError, type ErrorCode } from '../../errors.js';
+import type { Hono } from 'hono';
+import { mapErrorsUnder } from '../../audit/request-context.js';
+import { AppError, handleError, type ErrorCode } from '../../errors.js';
 import { recordAudit } from '../../audit/record.js';
 import { auditActor } from '../../system-actor.js';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -521,6 +523,13 @@ export function mapDbError(error: unknown): AppError | undefined {
   if (['40P01', '40001', '55P03'].includes(code ?? ''))
     return new AppError('REVISION_CONFLICT', '数据正在变更，请刷新后显式重提');
   return undefined;
+}
+
+/** 模块边界：onError 映射，同一映射登记给失败命令审计，审计记实际响应状态（F-598 第 3 轮）。 */
+export function dbErrorBoundary(module: Hono<TenantEnv>, base: string): void {
+  const mapper = (error: unknown) => mapDbError(error) ?? error;
+  mapErrorsUnder(base, mapper);
+  module.onError((error, c) => handleError(mapper(error) as Error, c));
 }
 
 // DEC-194：与 F-017 同一口径，UUID 一律按小写规范化

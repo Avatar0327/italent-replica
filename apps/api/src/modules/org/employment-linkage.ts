@@ -143,12 +143,22 @@ export interface OrgEmploymentBatch {
   remaining: number;
 }
 
-export async function lockOrgEmploymentEmployees(tx: Tx, ctx: EmploymentContext, ids: readonly string[]) {
-  if (!ids.length) return;
+export async function lockOrgEmploymentEmployees(
+  tx: Tx,
+  ctx: EmploymentContext,
+  ids: readonly string[],
+  options: { readonly skipLocked?: boolean } = {},
+): Promise<'acquired' | 'busy'> {
+  if (!ids.length) return 'acquired';
   // org/locks.ts：先复用 F-017 取得全部参与员工闭包，再预锁已有业务；随后才允许取组织资源锁。
-  await lockTransferParticipants(tx, ctx, ids[0]!, ids.slice(1));
+  // skipLocked 只给定时执行器（org-adjustment 联动页）：员工行被 HR 事务持有时返回 'busy'，不排队等锁；
+  // 同步 HR 路径（write-service / import-employment）不传，保持阻塞语义。
+  const outcome = await lockTransferParticipants(tx, ctx, ids[0]!, ids.slice(1), options);
+  // 员工主档不删除，'missing' 实际不会出现；出现也宁可当作没取到锁，不在无锁时继续写。
+  if (outcome !== 'acquired') return 'busy';
   await tx.execute(sql`SELECT id FROM employment_business_objects
     WHERE tenant_id=${ctx.tenantId} AND employee_id=ANY(${idsSql(ids)}) ORDER BY employee_id,id FOR UPDATE`);
+  return 'acquired';
 }
 
 export async function lockOrgEmploymentTargets(

@@ -8,13 +8,12 @@
 import { Hono } from 'hono';
 import { policedSub } from '../../route-policy/index.js';
 import { SURVEY360_POLICIES } from './policy.js';
-import { handleError } from '../../errors.js';
 import type { TenantRouteModule } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { registerActivityRoutes } from './activities.js';
 import { registerSettingsRoutes } from './settings.js';
 import { registerLinkRoutes, registerTodoAnswerRoutes } from './answering.js';
-import { mapDbError } from './context.js';
+import { dbErrorBoundary } from './context.js';
 import { registerPeopleRoutes } from './people.js';
 import { registerPortalRoutes } from './portal.js';
 import { registerProgressRoutes } from './progress.js';
@@ -29,7 +28,7 @@ import { registerTodoRoutes, todoEntry } from './todos.js';
 export const registerSurvey360Routes: TenantRouteModule = (router, deps) => {
   // F-039：子应用套本模块登记表（SURVEY360_POLICIES），注册行不变、处理函数不变
   const module = policedSub(router, SURVEY360_POLICIES, () => new Hono<TenantEnv>());
-  module.onError((error, c) => handleError(mapDbError(error) ?? error, c));
+  dbErrorBoundary(module, '/api/tenant/survey360');
   registerSettingsRoutes(module, deps);
   // 同步路由先于 /people/:id 注册（/people/sync-conflicts 不能被当作人员编号）
   registerSyncRoutes(module, deps);

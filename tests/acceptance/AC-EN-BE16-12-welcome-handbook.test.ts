@@ -21,6 +21,7 @@ import { grantStandardProfile } from '../../apps/api/src/modules/permission/stan
 import { provisionTenant } from '../../apps/api/src/modules/platform/provisioning.js';
 import { addPending, entryAction, entryWorld, portContext } from './AC-EN-BE2a-support.js';
 import { newUser, seedOperator } from './support/platform-api.js';
+import { realPostgres, roundWhileEmployeeHeld, withDedicatedDb } from './support/scheduler-lock-probe.js';
 import { cmd, tenantApi, type RequestOptions } from './support/tenant-api.js';
 import { uniqueSuffix } from './support/unique.js';
 
@@ -445,63 +446,46 @@ describe('AC-EN-BE16-12 欢迎信作业', () => {
   });
 });
 
-const realPostgres = Boolean(process.env.TEST_DATABASE_URL);
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe.skipIf(!realPostgres)('AC-EN-BE16-12 欢迎信作业遇忙锁（真 PG）', () => {
-  it('某作业的员工锁被持有时：消费者跳过它，后续候选与下一轮任职调度照常推进', async () => {
-    const { db } = testDb();
-    const w = await entryWorld(db, 'ZZ_BE16_JOB_LOCK');
-    const tenantId = w.session.tenant.id;
-    await enableLetter(db, tenantId, w.session.user.id);
-    const held = await addPending(w, '2026-09-29', 'ZZ_BE16_LOCK_HELD');
-    const free = await addPending(w, '2026-09-29', 'ZZ_BE16_LOCK_FREE');
-    const later = await addPending(w, '2026-10-03', 'ZZ_BE16_LOCK_LATER');
-    for (const entry of [held, free, later]) {
-      expect((await entryAction(w, entry.recordId, 'complete', { probation: false })).status).toBe(200);
-    }
-    expect(await jobsOf(db, tenantId)).toHaveLength(2);
+  it('某作业的员工锁被持有时：消费者跳过它，后续候选与下一轮任职调度照常推进', { timeout: 120_000 }, async () => {
+    // 独立测试库：同文件其他租户的调度负载不会混进这一轮，判据也不依赖墙钟
+    await withDedicatedDb(async (db) => {
+      const w = await entryWorld(db, 'ZZ_BE16_JOB_LOCK');
+      const tenantId = w.session.tenant.id;
+      await enableLetter(db, tenantId, w.session.user.id);
+      const held = await addPending(w, '2026-09-29', 'ZZ_BE16_LOCK_HELD');
+      const free = await addPending(w, '2026-09-29', 'ZZ_BE16_LOCK_FREE');
+      const later = await addPending(w, '2026-10-03', 'ZZ_BE16_LOCK_LATER');
+      for (const entry of [held, free, later]) {
+        expect((await entryAction(w, entry.recordId, 'complete', { probation: false })).status).toBe(200);
+      }
+      expect(await jobsOf(db, tenantId)).toHaveLength(2);
 
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    let locked = false;
-    const holder = withTenant(db, tenantId, async (tx) => {
-      await tx.execute(sql`SELECT 1 FROM employment_employees
-        WHERE tenant_id = ${tenantId} AND id = ${held.employee.id}::uuid FOR NO KEY UPDATE`);
-      locked = true;
-      await gate;
-    });
-    try {
-      while (!locked) await pause(5);
-      const errors: unknown[] = [];
       const at = '2026-10-03T12:00:00Z';
-      const finished = startEmploymentActivationScheduler(db, {
-        clock: () => new Date(at),
-        onError: (e) => errors.push(e),
-      })
-        .stop()
-        .then(() => 'finished' as const);
-      const outcome = await Promise.race([finished, pause(15_000).then(() => 'blocked' as const)]);
-      expect(outcome).toBe('finished');
-      expect(errors).toEqual([]);
-      const rows = await jobsOf(db, tenantId);
-      // 下一轮任职调度照常推进：第三个未来入职日的员工已落地并入队
-      expect(rows).toHaveLength(3);
-      const byCase = new Map(rows.map((row) => [row.caseId, row]));
-      const cases = await withTenant(db, tenantId, (tx) => tx.select().from(onboardingEntryCases));
-      const caseOf = (employeeId: string) => cases.find((row) => row.employeeId === employeeId)!.id;
-      expect(byCase.get(caseOf(held.employee.id))).toMatchObject({ status: 'pending', attempts: 0 });
-      expect(byCase.get(caseOf(free.employee.id))).toMatchObject({ status: 'awaiting_delivery', attempts: 1 });
-      expect(byCase.get(caseOf(later.employee.id))).toMatchObject({ status: 'awaiting_delivery', attempts: 1 });
-    } finally {
-      release();
-      await holder;
-    }
-    await poll(db, '2026-10-03T13:00:00Z');
-    expect((await jobsOf(db, tenantId)).map((row) => row.status)).toEqual([
-      'awaiting_delivery',
-      'awaiting_delivery',
-      'awaiting_delivery',
-    ]);
+      await roundWhileEmployeeHeld(
+        { db, tenantId, employeeId: held.employee.id, clock: () => new Date(at) },
+        async ({ blocked, finished, errors }) => {
+          expect(blocked).toEqual([]);
+          // 走到这里说明 stop() 在持锁事务释放之前已经完成
+          expect(finished).toBe(true);
+          expect(errors).toEqual([]);
+          const rows = await jobsOf(db, tenantId);
+          // 下一轮任职调度照常推进：第三个未来入职日的员工已落地并入队
+          expect(rows).toHaveLength(3);
+          const byCase = new Map(rows.map((row) => [row.caseId, row]));
+          const cases = await withTenant(db, tenantId, (tx) => tx.select().from(onboardingEntryCases));
+          const caseOf = (employeeId: string) => cases.find((row) => row.employeeId === employeeId)!.id;
+          expect(byCase.get(caseOf(held.employee.id))).toMatchObject({ status: 'pending', attempts: 0 });
+          expect(byCase.get(caseOf(free.employee.id))).toMatchObject({ status: 'awaiting_delivery', attempts: 1 });
+          expect(byCase.get(caseOf(later.employee.id))).toMatchObject({ status: 'awaiting_delivery', attempts: 1 });
+        },
+      );
+      await poll(db, '2026-10-03T13:00:00Z');
+      expect((await jobsOf(db, tenantId)).map((row) => row.status)).toEqual([
+        'awaiting_delivery',
+        'awaiting_delivery',
+        'awaiting_delivery',
+      ]);
+    });
   });
 });

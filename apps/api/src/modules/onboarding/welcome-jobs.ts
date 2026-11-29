@@ -20,6 +20,7 @@ import { activeTenants } from '../employment/active-tenants.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
+import { tryLockEmployee } from './employee-try-lock.js';
 
 const unfinished = inArray(jobs.status, ['pending', 'failed']);
 const jobKey = (tenantId: string, caseId: string) => and(eq(jobs.tenantId, tenantId), eq(jobs.caseId, caseId));
@@ -73,13 +74,6 @@ async function decide(tx: Tx, ctx: EmploymentContext, stage: OnboardingEntryCase
   if (!enabled) return { status: 'skipped' as const, reason: 'WELCOME_NOT_CONFIGURED' };
   // 投递端口未接入：转内部待投递，退出定时扫描；绝不写 done，也不产生任何对外发送。
   return { status: 'awaiting_delivery' as const, reason: 'DELIVERY_ADAPTER_UNAVAILABLE' };
-}
-
-/** 员工锁与调度同强度（FOR NO KEY UPDATE），遇忙锁跳过而不等待：HR 事务持锁时不拖住共享调度。 */
-async function tryLockEmployee(tx: Tx, tenantId: string, employeeId: string) {
-  const rows = await tx.execute(sql`SELECT id FROM employment_employees
-    WHERE tenant_id = ${tenantId} AND id = ${employeeId}::uuid FOR NO KEY UPDATE SKIP LOCKED`);
-  return rowsOf(rows).length > 0;
 }
 
 async function consumeWelcome(tx: Tx, ctx: EmploymentContext, target: { id: string; employeeId: string }) {

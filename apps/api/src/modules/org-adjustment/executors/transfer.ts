@@ -4,7 +4,11 @@ import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
 import { lockEmploymentEmployee, rowsOf } from '../../employment/record-store.js';
-import { assertTransferPlanHeld, lockTransferParticipants } from '../../employment/transfer-locks.js';
+import {
+  assertTransferPlanHeld,
+  existingTransferEmployees,
+  lockTransferParticipants,
+} from '../../employment/transfer-locks.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
 import { resolveTransferForm } from '../../transfer/configuration.js';
@@ -49,7 +53,9 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
     };
     const planned = participantsOf(await groupRows(tx, input));
     const first = planned[0]!;
-    await lockTransferParticipants(tx, ctx, first, planned.slice(1), { lockBusinessHeads: true });
+    const locked = await lockPlanned(tx, ctx, first, planned.slice(1));
+    // 参与员工行锁被 HR 事务持有：本次尝试到此为止，什么都没写，下一时间槽重来（不等锁、不计失败）。
+    if (locked === 'busy') return 'busy';
     // §9.1：fencing 已由运行器取得。先完成①②，再取单据③与组织设置④；核心的员工锁只能重入。
     await tx.execute(sql`SELECT id FROM org_adjustments
       WHERE tenant_id=${tenantId} AND id=${adjustment.id}::uuid FOR UPDATE`);
@@ -98,6 +104,20 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
     }
     return 'done';
   };
+}
+
+/**
+ * 定时器共享时间槽，不排队等 HR 事务的员工锁：按 UUID 逐行 SKIP LOCKED 取锁，首个被占即返回 'busy'。
+ * SKIP LOCKED 分不清“被占”与“不存在”，所以先用不取锁的普通读把不存在的人按原阻塞路径的口径报业务失败，
+ * 不让它们变成永远 busy。
+ */
+async function lockPlanned(tx: Tx, ctx: EmploymentContext, first: string, rest: readonly string[]) {
+  const present = new Set(await existingTransferEmployees(tx, ctx, [first, ...rest]));
+  if (!present.has(first)) throw new AppError('NOT_FOUND', '员工不存在');
+  if (rest.some((id) => !present.has(id)))
+    throw new AppError('VALIDATION_FAILED', '联动人员不可用', { reason: 'TRANSFER_PERSON_NOT_ELIGIBLE' });
+  const outcome = await lockTransferParticipants(tx, ctx, first, rest, { lockBusinessHeads: true, skipLocked: true });
+  return outcome === 'acquired' ? 'acquired' : 'busy';
 }
 
 async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
