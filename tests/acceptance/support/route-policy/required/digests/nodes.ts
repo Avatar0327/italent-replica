@@ -33,7 +33,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/audit/establishment-capacity.ts#visibleCapacityParts': ['02969e49c3ba', '01c1b951c156'],
   'apps/api/src/audit/failures.ts#CommandFailureError': ['eb09d5182d5e', '49dd05953165'],
   'apps/api/src/audit/failures.ts#UNCLASSIFIED_ERROR_STATUS': ['8824451c2181', 'e3b0c44298fc'],
-  'apps/api/src/audit/failures.ts#auditedFailure': ['ca799df9d6ba', '8f5bd3ff7451'],
+  'apps/api/src/audit/failures.ts#auditedFailure': ['023594f06094', '3754afe66b68'],
   'apps/api/src/audit/failures.ts#failureResponse': ['04524cde2c8b', 'c1153e5c3722'],
   'apps/api/src/audit/failures.ts#fallbackSink': ['869aaeded230', 'c857b4e2ad65'],
   'apps/api/src/audit/failures.ts#isDefiniteFailure': ['757e971f14a2', 'cf305d1049c9'],
