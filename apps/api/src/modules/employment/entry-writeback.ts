@@ -58,7 +58,7 @@ export async function assignEmployeeCode(tx: Tx, ctx: EmploymentContext, recordI
   const { record } = await lockPendingEntry(tx, ctx, recordId);
   const [employee] = rowsOf<{ code: string | null }>(
     await tx.execute(sql`SELECT code FROM employment_employees
-      WHERE tenant_id=${ctx.tenantId} AND id=${record.employeeId}::uuid FOR UPDATE`),
+      WHERE tenant_id=${ctx.tenantId} AND id=${record.employeeId}::uuid FOR NO KEY UPDATE`),
   );
   if (!employee) throw new AppError('NOT_FOUND', '员工不存在');
   if (employee.code?.toLowerCase() === code.toLowerCase()) return;
