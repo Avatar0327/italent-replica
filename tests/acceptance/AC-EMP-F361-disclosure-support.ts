@@ -63,7 +63,7 @@ export async function cycleWorld(db: Database, label: string) {
     fields: { departmentId: w.a.id, directManagerId: null },
   });
   const yiNow = await w.session.getEmployee(yi.id);
-  await w.session.business(
+  const yiTransfer = await w.session.business(
     yi.id,
     {
       kind: 'transfer',
@@ -73,7 +73,8 @@ export async function cycleWorld(db: Database, label: string) {
     },
     yiNow.revision,
   );
-  return { w, yi };
+  /** 乙 9/15 调入 C 的任职业务（第 4 轮：再经 PATCH 改部门造“最新任职快照”与员工详情取数不一致）。 */
+  return { w, yi, yiTransfer, patch };
 }
 
 function expectOk(status: number, text: string) {
