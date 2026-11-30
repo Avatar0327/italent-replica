@@ -1832,6 +1832,23 @@ export const GRAPH: Graph = {
     '#ruleInput',
     'packages/domain/src/employment/entry-email.ts#EMAIL_RULE_LIMIT',
   ],
+  'apps/api/src/modules/employment/entry-email.ts#generateEntryEmailFor': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
+    'apps/api/src/modules/employment/context.ts#auditEmployment',
+    'apps/api/src/modules/employment/employee-status.ts#lockPendingEntry',
+    '#orgChain',
+    '#personFacts',
+    '#readEmailRules',
+    '#takenEmails',
+    'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
+    'packages/domain/src/employment/entry-email.ts#nextAvailableEmail',
+    'packages/domain/src/employment/entry-email.ts#planEntryEmail',
+  ],
+  'apps/api/src/modules/employment/entry-email.ts#orgChain': ['apps/api/src/modules/employment/read-model.ts#rowsOf'],
+  'apps/api/src/modules/employment/entry-email.ts#personFacts': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/entry-email.ts#readEmailRules': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
@@ -1846,6 +1863,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/entry-email.ts#EMAIL_EMPLOY_TYPES',
     'packages/domain/src/employment/entry-email.ts#EMAIL_PREFIX_FIELD_CODES',
     'packages/domain/src/employment/entry-email.ts#normalizeEmailDomain',
+  ],
+  'apps/api/src/modules/employment/entry-email.ts#takenEmails': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'packages/domain/src/employment/entry-email.ts#escapeRegExp',
   ],
   'apps/api/src/modules/employment/entry-esign-history.ts#entrySignHistory': [
     'apps/api/src/authorization.ts#requirePermission',
@@ -2074,6 +2095,23 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'apps/api/src/modules/onboarding/material-list.ts#materialStatusJoin',
     'apps/api/src/modules/onboarding/preparation-launch-read.ts#preparationStatusSql',
+  ],
+  'apps/api/src/modules/employment/entry-writeback.ts#assignEmployeeCode': [
+    'apps/api/src/modules/employment/employee-status.ts#lockPendingEntry',
+    '#TEMPORARY_CODE',
+    '#conflict',
+    '#isUniqueViolation',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord',
+  ],
+  'apps/api/src/modules/employment/entry-writeback.ts#assignEntryEmail': [
+    'apps/api/src/modules/employment/employee-status.ts#lockPendingEntry',
+    'apps/api/src/modules/employment/entry-email.ts#generateEntryEmailFor',
+    '#currentWorkEmail',
+    'apps/api/src/modules/personnel/employee-write.ts#appendEmployee',
+  ],
+  'apps/api/src/modules/employment/entry-writeback.ts#currentWorkEmail': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/errors.ts#EmploymentError': ['#EMPLOYMENT_STATUS'],
   'apps/api/src/modules/employment/establishment-confirmation.ts#deleteConfirmed': ['#splitConfirmed'],

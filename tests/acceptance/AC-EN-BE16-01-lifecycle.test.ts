@@ -82,6 +82,17 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const CONFIG = new RegExp(
       `^${ONBOARDING}/(?:(?:${CONFIG_GROUPS}|welcome-letters|handbooks)(?:/:id(?:/preview)?)?|collection-settings)$`,
     );
+    // 16a-3b 新增的七组方法 + 路径，精确列出：前缀正则会放过同前缀的意外路由
+    const preparationWork = `${ONBOARDING}/entries/:businessId/preparations`;
+    const preparationRoutes = new Set([
+      `GET ${preparationWork}`,
+      `POST ${preparationWork}/start`,
+      `POST ${preparationWork}/remind`,
+      `GET ${ONBOARDING}/my/preparations`,
+      `GET ${ONBOARDING}/my/preparations/:id`,
+      `POST ${ONBOARDING}/my/preparations/:id/complete`,
+      `POST ${ONBOARDING}/my/preparations/complete-batch`,
+    ]);
     // 扫码管理用精确的 method + path 集合，新增的 codes / add-schemes 路由必须在这里登记（P3）。
     const qrRoutes = new Set([
       `GET ${ONBOARDING}/codes`,
@@ -114,13 +125,16 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
     const onboardingRoutes = app.routes.filter(({ path }) => path.startsWith(ONBOARDING));
     const keys = onboardingRoutes.map(({ method, path }) => `${method} ${path}`);
     expect(new Set(keys.filter((key) => materialRoutes.has(key)))).toEqual(materialRoutes);
+    expect(new Set(keys.filter((key) => preparationRoutes.has(key)))).toEqual(preparationRoutes);
     expect(new Set(keys.filter((key) => qrRoutes.has(key)))).toEqual(qrRoutes);
     expect(
       onboardingRoutes
         .filter(
           ({ method, path }) =>
             !CONFIG.test(path) &&
-            ![taskRoutes, materialRoutes, qrRoutes].some((routes) => routes.has(`${method} ${path}`)),
+            ![preparationRoutes, taskRoutes, materialRoutes, qrRoutes].some((routes) =>
+              routes.has(`${method} ${path}`),
+            ),
         )
         .map(({ method, path }) => `${method} ${path}`)
         .sort(),

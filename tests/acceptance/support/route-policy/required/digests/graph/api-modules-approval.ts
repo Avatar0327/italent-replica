@@ -2142,6 +2142,7 @@ export const GRAPH: Graph = {
     '#iso',
     'packages/domain/src/employment/exit-notice-templates.ts#renderExitNotice',
     'packages/domain/src/esign/notice-templates.ts#renderEsignNotice',
+    'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice',
   ],
   'apps/api/src/modules/approval/queries.ts#listTodos': ['apps/api/src/modules/approval/context.ts#rowsOf', '#iso'],
   'apps/api/src/modules/approval/recusal.ts#assertNotRecused': [

@@ -19,6 +19,7 @@ import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.
 import type { EmploymentRecord } from '../employment/types.js';
 import { employeeSnapshot } from '../personnel/employee-write.js';
 import { resolvePreparationAssignees } from './preparation-launch-assignees.js';
+import { notifyPreparation, openAssignees } from './preparation-notify.js';
 
 export type PreparationTask = typeof tasks.$inferSelect;
 type RuleSnapshot = PreparationTask['ruleSnapshot'];
@@ -68,7 +69,7 @@ export async function auditPreparationTask(
   ctx: EntryLifecycleContext,
   before: PreparationTask | null,
   after: PreparationTask,
-  action: 'schedule' | 'open' | 'rebase' | 'close',
+  action: 'schedule' | 'open' | 'rebase' | 'close' | 'complete',
   beforeAssignees: string[],
   afterAssignees: string[],
 ) {
@@ -153,14 +154,26 @@ export async function rebaseEntryPreparations(tx: Tx, ctx: EntryLifecycleContext
   const facts = record && isPendingEntryRecord(record) ? await preparationFacts(tx, ctx, record) : null;
   for (const task of current) {
     let users: string[] = [];
-    let status = task.status;
+    // 查询只取 scheduled / open（completed 不在改期范围）。
+    let status = task.status as 'scheduled' | 'open' | 'closed';
     if (!record || !facts || !matchesPreparationRule(task.ruleSnapshot, facts)) status = 'closed';
     else if (status === 'open') {
       const resolved = await resolvePreparationAssignees(tx, record, day, task.ruleSnapshot.assignees);
       if (resolved.users) users = resolved.users;
       else status = 'closed';
     }
-    if (status !== 'completed')
-      await updatePreparationTask(tx, ctx, stage, task, status, users, status === 'closed' ? 'close' : 'rebase');
+    // 已打开的待办改期或关闭时，原办理人要收到消息；尚未打开的不通知（EN-03：通知改按新日期）。
+    const notified = task.status === 'open' ? await openAssignees(tx, ctx.tenantId, task.id) : [];
+    const closing = status === 'closed';
+    const next = await updatePreparationTask(tx, ctx, stage, task, status, users, closing ? 'close' : 'rebase');
+    for (const userId of notified)
+      await notifyPreparation(tx, ctx, {
+        taskId: task.id,
+        userId,
+        kind: 'message',
+        period: `r${next.revision}`,
+        templateCode: closing ? 'onboarding_preparation_closed' : 'onboarding_preparation_rescheduled',
+        payload: { name: task.formSnapshot.name },
+      });
   }
 }

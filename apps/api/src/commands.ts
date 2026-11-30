@@ -52,6 +52,8 @@ export interface Command {
   readonly execute: (tx: Tx, commandId: string) => Promise<CommandResult>;
   /** 事务内的当前权限复核；缺省不复核（权限只在事务外检查）。 */
   readonly guard?: CommandGuard;
+  /** 作废回执（DEC-956）里登记的来源标识（如任务 ID）：独立回查按它复核当前权限，不披露其内容。缺省不记录。 */
+  readonly voidRef?: string;
 }
 
 const COMMAND_ID = /^[A-Za-z0-9:_-]{1,100}$/;
@@ -72,6 +74,12 @@ export function voidedCommandHttpStatus(entry: Pick<CommandResultRow, 'responseS
     : undefined;
 }
 type CommandResultRow = typeof commandLedger.$inferSelect;
+
+const voidedBody = (rollbackHttpStatus: number, ref?: string) => ({
+  code: 'COMMAND_VOIDED',
+  rollbackHttpStatus,
+  ...(ref ? { ref } : {}),
+});
 
 export async function runCommand(db: Db, ctx: TenantContext, command: Command): Promise<CommandResult> {
   const commandId = command.id;
@@ -149,7 +157,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
               commandType,
               createdAt,
               responseStatus: 409,
-              responseBody: { code: 'COMMAND_VOIDED', rollbackHttpStatus },
+              responseBody: voidedBody(rollbackHttpStatus, command.voidRef),
             })
         : undefined,
     );

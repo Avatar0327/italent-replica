@@ -7,6 +7,7 @@ import type { TenantContext } from '../../tenant-context.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
+import { PREPARATION_COMMAND_RESULTS } from '../onboarding/preparation-work-result.js';
 import { WELCOME_COMMAND_RESULTS } from '../onboarding/welcome-result.js';
 import { createCommandResultRegistry, type CommandResultDeps, type CommandResultRegistration } from './registry.js';
 
@@ -14,6 +15,7 @@ const commandResultRegistry = createCommandResultRegistry([
   ...ESIGN_COMMAND_RESULTS,
   ...INTEGRATION_POOL_COMMAND_RESULTS,
   ...INTEGRATION_SCHEME_COMMAND_RESULTS,
+  ...PREPARATION_COMMAND_RESULTS,
   ...WELCOME_COMMAND_RESULTS,
 ]);
 type RegisteredResult = ReturnType<CommandResultRegistration['project']>;
@@ -57,10 +59,14 @@ export async function readOwnCommandResult(
     const rollbackHttpStatus = voidedCommandHttpStatus(entry);
     // 已作废的台账行没有成功回执可供登记类型核对来源，只给未执行摘要；其余登记类型按 F-553 授权投影。
     const registration = entry.commandType ? commandResultRegistry.get(entry.commandType) : undefined;
+    const meta = { commandId, completedAt: entry.createdAt.toISOString() };
     if (registration && rollbackHttpStatus === undefined) {
       if (!deps || entry.responseStatus < 200 || entry.responseStatus >= 300) return undefined;
-      return readRegisteredCommandResult(tx, deps, ctx, registration, entry.responseBody);
+      return readRegisteredCommandResult(tx, deps, ctx, registration, entry.responseBody, meta);
     }
+    // 登记了作废授权的类型：授权不过就与不存在一样 404，不披露命令类型、回滚状态与时间（P2-2）
+    if (registration?.authorizeVoided && !(await voidedVisible(tx, deps, ctx, registration, entry.responseBody)))
+      return undefined;
     return {
       commandId,
       status: rollbackHttpStatus === undefined ? ledgerStatus(entry.responseStatus) : 'not_executed',
@@ -88,16 +94,35 @@ export async function readOwnCommandResult(
   };
 }
 
+async function voidedVisible(
+  tx: Tx,
+  deps: CommandResultDeps | undefined,
+  ctx: TenantContext,
+  registration: CommandResultRegistration,
+  body: unknown,
+) {
+  if (!deps) return false;
+  const { ref } = (body ?? {}) as { ref?: unknown };
+  try {
+    await registration.authorizeVoided?.(tx, deps, ctx, typeof ref === 'string' ? ref : undefined);
+    return true;
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') return false;
+    throw error;
+  }
+}
+
 async function readRegisteredCommandResult(
   tx: Tx,
   deps: CommandResultDeps,
   ctx: TenantContext,
   registration: CommandResultRegistration,
   body: unknown,
+  meta: Parameters<CommandResultRegistration['project']>[1],
 ): Promise<RegisteredResult | undefined> {
   try {
     await registration.authorize(tx, deps, ctx, body);
-    return registration.project(body);
+    return registration.project(body, meta);
   } catch (error) {
     // 来源缺失、越界与任务错绑走路由统一的 404 信封。
     if (error instanceof AppError && error.code === 'NOT_FOUND') return undefined;

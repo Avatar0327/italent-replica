@@ -385,6 +385,26 @@
       "obj:TenantBase.OnboardingMaterial:view"
     ]
   },
+  "GET /api/tenant/onboarding/entries/:businessId/preparations": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "f3208e885dad",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingPreparation"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingPreparation:view"
+    ]
+  },
   "GET /api/tenant/onboarding/handbooks": {
     "all": {
       "status": 200
@@ -577,6 +597,33 @@
     "trace": [
       "admin:other_settings",
       "obj:TenantBase.EmploymentSettings:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/preparations": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingPreparation:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/preparations/:id": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9bb56a4c6563",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingPreparation:view"
     ]
   },
   "GET /api/tenant/onboarding/preparation-items": {
@@ -1026,6 +1073,42 @@
     "scopeQueries": [],
     "trace": []
   },
+  "POST /api/tenant/onboarding/entries/:businessId/preparations/remind": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "91694bb26b10",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/entries/:businessId/preparations/start": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "91694bb26b10",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
   "POST /api/tenant/onboarding/handbooks": {
     "all": {
       "code": "VALIDATION_FAILED",
@@ -1087,6 +1170,37 @@
     "all": {
       "code": "VALIDATION_FAILED",
       "error": "e7a1c8ec664f",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/my/preparations/:id/complete": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "1dad2829e4f3",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/my/preparations/complete-batch": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "d3846e9e728f",
       "status": 400
     },
     "fieldQueries": [],

@@ -135,8 +135,10 @@ it('AC-EN-BE16-06 A41 独立保存发起催办参数和办理人，范围先于�
   w.rights.orgs = [];
   expect((await save()).status).toBe(404);
   expect(await w.ledger(key)).toHaveLength(1);
-  expect((await w.request('GET', '/my/preparations')).status).toBe(404);
-  expect((await w.request('POST', '/entries/' + randomUUID() + '/preparations/start')).status).toBe(404);
+  // 16a-3b 起这两条路由已存在：入口权限（对象 / 按钮 / 范围）全部被撤时返回 403，而不再是“接口不存在”
+  expect((await w.request('GET', '/my/preparations')).status).toBe(403);
+  const start = { ifMatch: 0, idempotencyKey: randomUUID(), body: { itemIds: [randomUUID()] } };
+  expect((await w.request('POST', '/entries/' + randomUUID() + '/preparations/start', start)).status).toBe(403);
 });
 
 it('AC-EN-BE16-06 DEC-983 真实租户管理员可按编辑权归档目录，回放只返回原回执', async () => {

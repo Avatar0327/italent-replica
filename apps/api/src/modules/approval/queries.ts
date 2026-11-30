@@ -1,6 +1,6 @@
 /** “我的”列表：待办、通知、我发起 / 参与的实例，按接收人过滤；管理员留痕日志按数据范围过滤。均为有界分页。 */
 import { sql, type Tx } from '@italent/db';
-import { renderExitNotice, renderEsignNotice } from '@italent/domain';
+import { renderEsignNotice, renderExitNotice, renderPreparationNotice } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { rowsOf } from './context.js';
 import { visibleRecordInstances } from './disclosure.js';
@@ -57,7 +57,7 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
     const payload = (row.payload as Record<string, unknown> | null) ?? null;
     const rendered = template?.startsWith('esign_')
       ? { ...renderEsignNotice(template, payload), sender: null }
-      : renderExitNotice(template, payload);
+      : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
     return {
       id: String(row.id),
       instanceId: (row.instance_id as string | null) ?? null,
