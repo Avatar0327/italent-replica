@@ -5,6 +5,8 @@
  * 期望值全部手写员工 ID 集合；数字 = 明细总数 = 明细条数（同一入口），导出 CSV 与明细同一集合。
  */
 import './support/exit-gate-enforced.js';
+import { sql, withTenant } from '@italent/db';
+import { HR_DASHBOARD_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dayAt } from './AC-EXIT-activation-support.js';
@@ -112,10 +114,68 @@ describe('F-549 B48 日期区间（from / to）', () => {
     await expectRange('entriesThisYear', 'to=2026-09-15', ids(f.base, f.jan, f.sep));
     const detail = await board.get(`${DASHBOARD_BASE}/indicators/entriesThisYear?from=2026-09-05&to=${TODAY}`);
     expect(await detail.json()).toMatchObject({ asOf: TODAY, from: '2026-09-05', total: 2 });
-    const exported = await board.get(`${DASHBOARD_BASE}/indicators/entriesThisYear/export?from=2026-09-05&to=${TODAY}`);
+    const range = `from=2026-09-05&to=${TODAY}`;
+    const rows = (
+      (await (await board.get(`${DASHBOARD_BASE}/indicators/entriesThisYear?${range}`)).json()) as {
+        items: { id: string; employeeId: string }[];
+      }
+    ).items;
+    const exported = await board.get(`${DASHBOARD_BASE}/indicators/entriesThisYear/export?${range}`);
     expect(exported.status, await exported.clone().text()).toBe(200);
     const lines = parseCsv(stripBom(await exported.text())).filter((line) => line.some(Boolean));
-    expect(lines.length - 1).toBe(2);
+    // 逐行比对，导错人也要红：表头 + 与同区间明细逐行相同的 id / employeeId，且恰是 sep、oct 两人
+    expect(lines).toEqual([['明细行 ID', '员工 ID'], ...rows.map(({ id, employeeId }) => [id, employeeId])]);
+    expect(sorted(rows.map(({ employeeId }) => employeeId))).toEqual(sorted(ids(f.sep, f.oct)));
+  });
+
+  it('三个入口对重复的 asOf / from / to 一律 400（共享解析统一做单值校验）', async () => {
+    for (const query of [
+      `from=2026-09-01&to=${TODAY}&asOf=${TODAY}&asOf=2026-10-05`,
+      `asOf=${TODAY}&asOf=${TODAY}`,
+      `from=2026-09-01&from=2026-09-02&to=${TODAY}`,
+      `from=2026-09-01&to=${TODAY}&to=2026-10-05`,
+    ]) {
+      for (const path of [
+        `${DASHBOARD_BASE}?${query}`,
+        `${DASHBOARD_BASE}/indicators/entriesThisYear?${query}`,
+        `${DASHBOARD_BASE}/indicators/entriesThisYear/export?${query}`,
+      ]) {
+        const response = await board.get(path);
+        expect(response.status, `${path} ${await response.clone().text()}`).toBe(400);
+      }
+    }
+  });
+
+  /** 同一组件的成功导出日志（租户库，按 id 升序）；业务摘要即日志里唯一能看到参数使用情况的地方。 */
+  async function exportSummaries() {
+    return withTenant(w.db, w.tenant, async (tx) => {
+      const result = await tx.execute(sql`SELECT summary FROM audit_operation_logs
+        WHERE tenant_id=${w.tenant} AND object_type=${HR_DASHBOARD_OBJECT}
+          AND object_id='entriesThisYear' AND behavior='export' ORDER BY id`);
+      return ((Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as { summary: string }[]).map(
+        ({ summary }) => summary,
+      );
+    });
+  }
+
+  it('区间导出日志留痕：from 显式 / 缺省两次导出的日志可区分，且不记起止日原值', async () => {
+    const { f } = w;
+    const base = `${DASHBOARD_BASE}/indicators/entriesThisYear/export`;
+    const before = await exportSummaries();
+    expect((await board.get(`${base}?from=2026-09-05&to=${TODAY}`)).status).toBe(200);
+    expect((await board.get(`${base}?to=${TODAY}`)).status).toBe(200);
+    const added = (await exportSummaries()).slice(before.length);
+    expect(added).toHaveLength(2);
+    const [explicit, fallback] = added as [string, string];
+    expect(explicit).not.toBe(fallback);
+    expect(explicit).toContain('from=显式');
+    expect(fallback).toContain('from=缺省');
+    for (const text of [explicit, fallback]) {
+      expect(text).toContain('to=显式');
+      expect(text).toContain('asOf=缺省');
+      // 守 F-547 §5：筛选原值、业务记录 ID 都不写日志
+      for (const raw of ['2026-09-05', TODAY, f.sep.id, f.oct.id]) expect(text).not.toContain(raw);
+    }
   });
 
   it('非法区间一律 400：from 晚于 to、日期非法、asOf 与 to 同给且不一致、重复参数', async () => {
