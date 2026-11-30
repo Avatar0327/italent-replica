@@ -4188,6 +4188,9 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "guard": [
+          "hrStructure.candidates"
+        ],
         "object": [
           "object.* 动作",
           "objectContext"
@@ -4221,6 +4224,9 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "guard": [
+          "hrStructure.candidates"
+        ],
         "object": [
           "object.* 动作",
           "objectContext"
@@ -4254,6 +4260,9 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "guard": [
+          "hrStructure.candidates"
+        ],
         "object": [
           "object.* 动作",
           "objectContext"
