@@ -29,5 +29,8 @@ export const GRAPH: Graph = {
     '#voidedVisible',
   ],
   'apps/api/src/modules/command-result/service.ts#summaryOf': ['#UUID'],
+  'apps/api/src/modules/command-result/service.ts#voidedChecks': [
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
+  ],
   'apps/api/src/modules/command-result/service.ts#voidedVisible': ['#voidedChecks'],
 };

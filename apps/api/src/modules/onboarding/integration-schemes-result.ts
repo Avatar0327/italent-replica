@@ -1,5 +1,11 @@
 import { isUuid, type Tx } from '@italent/db';
-import { hideDeniedVoided, type CommandResultRegistration } from '../command-result/registry.js';
+import { z } from 'zod';
+import {
+  hideDeniedVoided,
+  voidedRef,
+  voidedSchema,
+  type CommandResultRegistration,
+} from '../command-result/registry.js';
 import type { ModuleScope } from '../permission/module-access.js';
 import {
   requireSchemeOrgs,
@@ -7,6 +13,7 @@ import {
   SCHEME_PATH,
   schemeMissing,
 } from './integration-schemes-access.js';
+import { schemeOrgIds } from './integration-schemes-input.js';
 import { readScheme } from './integration-schemes-read.js';
 import { requireDeletedSchemeScope } from './integration-schemes.js';
 
@@ -35,6 +42,20 @@ export async function requireSchemeResultScope(
   else await readScheme(tx, tenantId, scope, id);
 }
 
+/**
+ * 三个写入口登记的作废行字段（F-599 第 4 轮）：创建只登记目标组织；PATCH 登记方案 ID 与“是否请求变更组织”，
+ * 改了组织才带 orgIds，两者必须一致；DELETE 只登记方案 ID。组织按写入口同一份 schema 解析。
+ */
+const voidedPayloads = {
+  create: voidedSchema({ orgIds: schemeOrgIds }),
+  patch: voidedSchema({ ref: voidedRef, orgsChanged: z.boolean(), orgIds: schemeOrgIds.optional() }).refine(
+    ({ orgsChanged, orgIds }) => orgsChanged === (orgIds !== undefined),
+  ),
+  delete: voidedSchema({ ref: voidedRef }),
+};
+const voidedPayloadOf = (commandType: string) =>
+  voidedPayloads[commandType.startsWith('POST ') ? 'create' : commandType.startsWith('PATCH ') ? 'patch' : 'delete'];
+
 export const INTEGRATION_SCHEME_COMMAND_RESULTS: readonly CommandResultRegistration[] = commands.map(
   ({ commandType, operation, httpStatus }) => ({
     commandType,
@@ -42,6 +63,7 @@ export const INTEGRATION_SCHEME_COMMAND_RESULTS: readonly CommandResultRegistrat
       const scope = await requireSchemeWriteScope(tx, deps, ctx, operation);
       await requireSchemeResultScope(tx, ctx.tenantId, scope, body, httpStatus === 204);
     },
+    voidedPayload: voidedPayloadOf(commandType),
     // 作废行没有成功回执：PATCH / DELETE 凭路由登记的方案 ID 复核当前写权限与组织范围；创建没有对象，
     // 改组织的 PATCH 也要复核请求的目标组织，二者都按登记的 orgIds 重走入口的范围口径（F-599）
     authorizeVoided: (tx, deps, ctx, ref, orgIds) =>

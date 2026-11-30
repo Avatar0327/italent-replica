@@ -56,6 +56,8 @@ export interface Command {
   readonly voidRef?: string;
   /** 作废回执（DEC-956）里登记的请求目标组织：创建没有对象引用，回查按它复核当前范围（F-599）。只存复核所需的组织 ID。 */
   readonly voidOrgIds?: readonly string[];
+  /** 改组织的写入口明确登记“本次是否请求变更组织”，回查时只有明确登记为否才可省略 orgIds。 */
+  readonly voidOrgsChanged?: boolean;
 }
 
 const COMMAND_ID = /^[A-Za-z0-9:_-]{1,100}$/;
@@ -77,11 +79,15 @@ export function voidedCommandHttpStatus(entry: Pick<CommandResultRow, 'responseS
 }
 type CommandResultRow = typeof commandLedger.$inferSelect;
 
-const voidedBody = (rollbackHttpStatus: number, ref?: string, orgIds?: readonly string[]) => ({
+const voidedBody = (
+  rollbackHttpStatus: number,
+  { voidRef: ref, voidOrgIds: orgIds, voidOrgsChanged: orgsChanged }: Command,
+) => ({
   code: 'COMMAND_VOIDED',
   rollbackHttpStatus,
   ...(ref ? { ref } : {}),
   ...(orgIds?.length ? { orgIds } : {}),
+  ...(orgsChanged === undefined ? {} : { orgsChanged }),
 });
 
 export async function runCommand(db: Db, ctx: TenantContext, command: Command): Promise<CommandResult> {
@@ -160,7 +166,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
               commandType,
               createdAt,
               responseStatus: 409,
-              responseBody: voidedBody(rollbackHttpStatus, command.voidRef, command.voidOrgIds),
+              responseBody: voidedBody(rollbackHttpStatus, command),
             })
         : undefined,
     );

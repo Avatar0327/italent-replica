@@ -41,6 +41,8 @@ async function schemeWrite(
     fingerprint: { method: c.req.method, path: c.req.path, revision: expectedRevision, input },
     voidRef: c.req.param('id'),
     ...(input.orgIds ? { voidOrgIds: input.orgIds } : {}),
+    // 改组织的 PATCH 明确登记是否请求变更组织，回查据此决定能否省略 orgIds
+    ...(c.req.method === 'PATCH' ? { voidOrgsChanged: !!input.orgIds } : {}),
     guard: {
       async before(tx) {
         scope = await requireSchemeWriteScope(tx, deps, tenant, operation);

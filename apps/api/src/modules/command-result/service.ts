@@ -1,4 +1,4 @@
-import { auditCommandFailures, and, commandLedger, eq, isUuid, sql, type Tx } from '@italent/db';
+import { auditCommandFailures, and, commandLedger, eq, sql, type Tx } from '@italent/db';
 import { tryAdvisoryLock } from '../../advisory-lock.js';
 import { commandTypeOf } from '../../command-type.js';
 import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js';
@@ -9,7 +9,13 @@ import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
 import { PREPARATION_COMMAND_RESULTS } from '../onboarding/preparation-work-result.js';
 import { WELCOME_COMMAND_RESULTS } from '../onboarding/welcome-result.js';
-import { createCommandResultRegistry, type CommandResultDeps, type CommandResultRegistration } from './registry.js';
+import {
+  createCommandResultRegistry,
+  voidedSchema,
+  type CommandResultDeps,
+  type CommandResultRegistration,
+  type VoidedChecks,
+} from './registry.js';
 
 const commandResultRegistry = createCommandResultRegistry([
   ...ESIGN_COMMAND_RESULTS,
@@ -95,24 +101,13 @@ export async function readOwnCommandResult(
 }
 
 /**
- * 作废行里发起方登记的复核字段（`ref`、`orgIds`，F-599）。失败即关闭：键不存在 = 该类型本就不登记，交给各自的
- * `authorizeVoided` 决定；键存在但值非法（类型不对、null、空串、非 UUID 的 ref、空数组或含非字符串的 orgIds）
- * = 台账异常，返回 undefined，调用方一律按不存在，不得退化成“没登记”而放宽授权。
+ * 作废行整体按登记类型的严格 schema 解析（F-599 第 4 轮）：复核字段（`ref`、`orgIds`、是否改组织的标记）逐项
+ * 与写入口登记的内容同口径，缺字段、多字段、类型或格式不符都是台账异常，返回 undefined，调用方一律按不存在，
+ * 不得把“缺键”当作合法省略而放宽授权。
  */
-function voidedChecks(body: unknown): { ref?: string; orgIds?: readonly string[] } | undefined {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
-  const { ref, orgIds } = body as Record<string, unknown>;
-  const checks: { ref?: string; orgIds?: readonly string[] } = {};
-  if (Object.hasOwn(body, 'ref')) {
-    if (typeof ref !== 'string' || !isUuid(ref)) return undefined;
-    checks.ref = ref;
-  }
-  if (Object.hasOwn(body, 'orgIds')) {
-    if (!Array.isArray(orgIds) || !orgIds.length || !orgIds.every((id) => typeof id === 'string' && id))
-      return undefined;
-    checks.orgIds = orgIds as string[];
-  }
-  return checks;
+function voidedChecks(registration: CommandResultRegistration, body: unknown): VoidedChecks | undefined {
+  const parsed = (registration.voidedPayload ?? voidedSchema({})).safeParse(body);
+  return parsed.success ? (parsed.data as VoidedChecks) : undefined;
 }
 
 async function voidedVisible(
@@ -122,7 +117,7 @@ async function voidedVisible(
   registration: CommandResultRegistration,
   body: unknown,
 ) {
-  const checks = voidedChecks(body);
+  const checks = voidedChecks(registration, body);
   if (!deps || !checks) return false;
   try {
     await registration.authorizeVoided?.(tx, deps, ctx, checks.ref, checks.orgIds);

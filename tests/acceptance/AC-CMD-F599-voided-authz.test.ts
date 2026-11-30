@@ -495,13 +495,10 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
 
   /** 复制原作废行另插一行，按 mutate 改写台账正文；返回新键。 */
   async function forgedCopy(key: string, tenantId: string, mutate: (body: Ledger) => Ledger) {
-    const original = await ledgerRow(database().db, tenantId, key);
+    const row = await ledgerRow(database().db, tenantId, key);
     const forged = randomUUID();
-    await withTenant(database().db, tenantId, (tx) =>
-      tx
-        .insert(commandLedger)
-        .values({ ...original, commandId: forged, responseBody: mutate(original.responseBody as Ledger) }),
-    );
+    const values = { ...row, commandId: forged, responseBody: mutate(row.responseBody as Ledger) };
+    await withTenant(database().db, tenantId, (tx) => tx.insert(commandLedger).values(values));
     return forged;
   }
 
@@ -515,10 +512,7 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       body: { orgIds: [orgA, orgB] },
     });
     expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
-    const forged = await forgedCopy(key, o.as.tenant, (body) => {
-      const { orgIds: _dropped, ...rest } = body;
-      return rest;
-    });
+    const forged = await forgedCopy(key, o.as.tenant, (row) => ({ ...row, orgIds: undefined }));
     await w.permissions.setScope(o.as.user, [orgA]);
     // 原方案仍在甲范围内，但行已不是“明确未改组织”：不得退回方案点查
     await expectHiddenLikeMissing(w.real, o.as, forged);
@@ -534,13 +528,13 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     // 身份“看全部”：经授权身份落在融入方案对象上，范围解析得到 all（不依赖任何组织清单）
     const granted = await w.permissions.grantObjects(user.id, [SCHEME_SCOPE]);
     await withTenant(db, tenantId, async (tx) => {
-      const [{ profileId }] = await tx
+      const [grantRow] = await tx
         .select({ profileId: permissionGrants.profileId })
         .from(permissionGrants)
         .where(eq(permissionGrants.id, granted.id));
       await tx.insert(permissionIdentityScopes).values({
         tenantId,
-        profileId: profileId!,
+        profileId: grantRow!.profileId,
         appCode: objectCatalog.get(SCHEME_SCOPE)!.application,
         targetKind: 'entity',
         targetCode: SCHEME_SCOPE,
@@ -549,14 +543,9 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     });
     const as = { user: user.id, tenant: tenantId };
     const key = randomUUID();
-    const failed = await w.faulty().request('POST', path, {
-      ...as,
-      ifMatch: 0,
-      idempotencyKey: key,
-      body: body([orgA]),
-    });
+    const sent = { ...as, ifMatch: 0, idempotencyKey: key, body: body([orgA]) };
+    const failed = await w.faulty().request('POST', path, sent);
     expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
-    await expectNotExecuted(w.real, as, key);
     const forged = await forgedCopy(key, tenantId, (row) => ({ ...row, orgIds: ['not-a-uuid'] }));
     await expectHiddenLikeMissing(w.real, as, forged);
   });

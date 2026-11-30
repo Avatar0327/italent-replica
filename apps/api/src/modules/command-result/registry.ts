@@ -1,9 +1,26 @@
-import type { Tx } from '@italent/db';
+import { isUuid, type Tx } from '@italent/db';
+import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 
 export type CommandResultDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
+
+/** 作废行里发起方登记的、复核当前权限用的字段（F-599）。 */
+export interface VoidedChecks {
+  readonly ref?: string | undefined;
+  readonly orgIds?: readonly string[] | undefined;
+}
+
+/**
+ * 作废行整体的严格 schema（F-599 第 4 轮）：状态码两项固定，其余字段由登记类型按写入口登记的内容给出；
+ * 缺字段、多字段、类型或格式不符一律解析失败 = 台账异常，调用方按“键不存在”处理，不逐字段放行。
+ */
+export const voidedSchema = <Shape extends z.ZodRawShape>(shape: Shape) =>
+  z.strictObject({ code: z.literal('COMMAND_VOIDED'), rollbackHttpStatus: z.number().int(), ...shape });
+
+/** 写入口登记的来源 / 对象标识，与各入口 `isUuid` 校验同口径。 */
+export const voidedRef = z.string().refine(isUuid);
 
 /** 授权与投影在发起人匹配后的同一租户事务内执行。 */
 export interface CommandResultRegistration {
@@ -26,6 +43,8 @@ export interface CommandResultRegistration {
     ref: string | undefined,
     orgIds?: readonly string[],
   ): Promise<void>;
+  /** 登记了 `authorizeVoided` 的类型必须给出作废行整体 schema；缺省按“只有两个状态字段”解析，多出任何登记字段都失败。 */
+  readonly voidedPayload?: z.ZodType<object>;
 }
 
 /** 路由装配时建立索引；重复类型没有覆盖顺序。 */

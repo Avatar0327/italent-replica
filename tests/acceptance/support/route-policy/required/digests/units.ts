@@ -229,7 +229,7 @@ export const DIGESTS: Digests = {
     latestFailureGroup: 'c0081166b9c5',
     readOwnCommandResult: '75ad433f6b94',
     readRegisteredCommandResult: 'dc339a3c1776',
-    voidedVisible: '29e32eaa1ddf',
+    voidedVisible: 'd8495e54f4ac',
   },
   'apps/api/src/modules/contracts/context.ts': {
     checkFields: 'a4706994f2b8',
@@ -813,7 +813,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/esign/source-command-result.ts': {
     ENTRY_SIGN_COMMAND: '419802c64d04',
-    ESIGN_COMMAND_RESULTS: 'e1666599d4bb',
+    ESIGN_COMMAND_RESULTS: '9a94c3a4a435',
     OFFER_SIGN_COMMAND: 'a490ebca2498',
     projectSourceSignReceipt: '4d9af9dcff3e',
     requireEntrySignSource: '9eb4bd509957',
@@ -1279,7 +1279,7 @@ export const DIGESTS: Digests = {
     requirePoolWrite: 'b3aaa8cbbcda',
   },
   'apps/api/src/modules/onboarding/integration-pool-result.ts': {
-    INTEGRATION_POOL_COMMAND_RESULTS: 'e6662d24b05b',
+    INTEGRATION_POOL_COMMAND_RESULTS: 'a7057b536d4b',
     POOL_RESULT_TYPES: '7ce47714031e',
   },
   'apps/api/src/modules/onboarding/integration-pool-routes.ts': {
@@ -1307,7 +1307,7 @@ export const DIGESTS: Digests = {
     readScheme: 'f8b28e706eed',
   },
   'apps/api/src/modules/onboarding/integration-schemes-result.ts': {
-    INTEGRATION_SCHEME_COMMAND_RESULTS: 'dcd967302234',
+    INTEGRATION_SCHEME_COMMAND_RESULTS: 'bb8553d30cfb',
   },
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts': {
     'route:DELETE /schemes/:id': 'd65087749ba7',
@@ -1315,7 +1315,7 @@ export const DIGESTS: Digests = {
     'route:GET /schemes/:id': '6a7ca34929d6',
     'route:PATCH /schemes/:id': '83688e1b10b8',
     'route:POST /schemes': '79891c9e6792',
-    schemeWrite: 'a94f0fc5959e',
+    schemeWrite: '01ea07b1fabb',
   },
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
@@ -3049,7 +3049,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/esign/routes.ts#write': '00948d49ad44',
   'apps/api/src/modules/esign/routes.ts#writeScene': '93673ebba87d',
   'apps/api/src/modules/esign/source-command-result.ts#ENTRY_SIGN_COMMAND': 'e3b0c44298fc',
-  'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS': '384a29d9a063',
+  'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS': 'd91b7ad8051c',
   'apps/api/src/modules/esign/source-command-result.ts#OFFER_SIGN_COMMAND': 'e3b0c44298fc',
   'apps/api/src/modules/esign/source-command-result.ts#projectSourceSignReceipt': '022ae139b436',
   'apps/api/src/modules/esign/source-command-result.ts#requireEntrySignSource': '229569db8888',
@@ -3382,7 +3382,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-pool-access.ts#poolAvailableActions': '77b45526f356',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolView': 'c9c6b2d62656',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolWrite': 'c45cd7eaf26a',
-  'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS': '6f78e2e30e90',
+  'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS': '0967e67bbae8',
   'apps/api/src/modules/onboarding/integration-pool-result.ts#POOL_RESULT_TYPES': '33ef80175879',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#poolWrite': 'e67d4c8846e3',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:DELETE /:id': '6a3e879901cf',
@@ -3402,7 +3402,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeScope': 'ca14c06dc9ba',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#listSchemes': '8211a5027d53',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme': '8e222edf6120',
-  'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': '5b6608346c58',
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': '1b1e1d4fa95e',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:DELETE /schemes/:id': '7ea152dd3130',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:GET /schemes': 'b805979fd3e4',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:GET /schemes/:id': 'a1b0408c00d6',
