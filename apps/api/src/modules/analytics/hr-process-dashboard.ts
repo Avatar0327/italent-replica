@@ -311,13 +311,17 @@ function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>
     lateSubmitByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_submit` },
     lateSubmitByInitiator: { grp: sql`f.initiator`, from: sql`${QUALITY} AND f.late_submit` },
     lateApprovalByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_approval` },
-    // F-543 / DEC-1027 A：按审批实例聚合，归属人 = 最后办理的已同意人（会签末节点同刻取 seq 最大），合计 = 晚审批实例数
+    // F-543 / DEC-1027 A：按审批实例聚合。归属人 = 最后一轮里最后进入的节点（按该节点本次激活的首个任务序号，
+    // 没有激活编号的旧任务按自身序号）上已同意的人中办理最晚者，同刻取任务序号大者；合计 = 晚审批实例数。
     lateApprovalByApprover: {
       grp: sql`l.approver`,
       from: sql`FROM facts f JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
         WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
           AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
-        ORDER BY t.acted_at DESC, t.seq DESC LIMIT 1) l ON true
+          AND t.round=(SELECT i.round FROM approval_instances i WHERE i.tenant_id=t.tenant_id AND i.id=t.instance_id)
+        ORDER BY COALESCE((SELECT MIN(e.seq) FROM approval_tasks e WHERE e.tenant_id=t.tenant_id
+            AND e.instance_id=t.instance_id AND e.activation_id=t.activation_id), t.seq) DESC,
+          t.acted_at DESC, t.seq DESC LIMIT 1) l ON true
         WHERE f.status='approved' AND f.core AND f.late_approval`,
     },
     submitLag: { value: SUBMIT_LAG, from: LAGGED },
