@@ -801,6 +801,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolCreateBody': ['#poolCategory'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolPatchBody': ['#poolCreateBody'],
   'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolWrite',
     '#POOL_RESULT_TYPES',
     '#receipt',
@@ -957,6 +959,7 @@ export const GRAPH: Graph = {
     '#reminder',
     '#schemeShape',
   ],
+  'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds': ['#schemeShape'],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemePatch': ['#schemeShape'],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeShape': [
     'apps/api/src/modules/employment/fields.ts#normalizedUuid',
@@ -1015,10 +1018,15 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeOrgs',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeWriteScope',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeMissing',
+    'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme',
     '#commands',
     '#receipt',
     '#requireSchemeResultScope',
+    '#voidedPayloadOf',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#commands': [
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_PATH',
@@ -1030,6 +1038,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme',
     '#receipt',
     'apps/api/src/modules/onboarding/integration-schemes.ts#requireDeletedSchemeScope',
+  ],
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedOrgIds': [
+    'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
+  ],
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedPayloadOf': ['#voidedPayloads'],
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedPayloads': [
+    'apps/api/src/modules/command-result/registry.ts#voidedRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
+    '#voidedOrgIds',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:DELETE /schemes/:id': [
     'apps/api/src/modules/job/context.ts#parseBody',
@@ -1576,6 +1593,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/preparation-config-input.ts#validatePreparationItem',
     'apps/api/src/modules/onboarding/preparation-config-input.ts#validatePreparationRule',
     'apps/api/src/modules/onboarding/preparation-config-scope.ts#preparationConfigMissing',
+    '#currentConfigVersion',
     '#detail',
     '#identity',
     '#recordPreparationConfigChange',
@@ -1763,6 +1781,8 @@ export const GRAPH: Graph = {
     '#registration',
   ],
   'apps/api/src/modules/onboarding/preparation-work-result.ts#registration': [
+    'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     '#COMPLETE_ONE',
     '#parse',
     '#requireVisible',

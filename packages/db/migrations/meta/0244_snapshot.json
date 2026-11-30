@@ -1,5 +1,5 @@
 {
-  "id": "c78c1e04-a09c-41ca-825a-3f2aec105cb7",
+  "id": "b3c7c48c-16a5-4144-82b1-c2b221b225dc",
   "prevId": "889aef77-cc63-453b-98a2-3582ca3ee5eb",
   "version": "7",
   "dialect": "postgresql",
@@ -3327,6 +3327,207 @@
         "org_versions_custom_fields_object": {
           "name": "org_versions_custom_fields_object",
           "value": "jsonb_typeof(\"org_versions\".\"custom_fields\") = 'object'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.org_legal_entity_versions": {
+      "name": "org_legal_entity_versions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version_no": {
+          "name": "version_no",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "previous_version_id": {
+          "name": "previous_version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stop_date": {
+          "name": "stop_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'9999-12-31'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "org_legal_entity_versions_as_of": {
+          "name": "org_legal_entity_versions_as_of",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "start_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "version_no",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "org_legal_entity_versions_tenant_id_tenants_id_fk": {
+          "name": "org_legal_entity_versions_tenant_id_tenants_id_fk",
+          "tableFrom": "org_legal_entity_versions",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_legal_entity_versions_org_fk": {
+          "name": "org_legal_entity_versions_org_fk",
+          "tableFrom": "org_legal_entity_versions",
+          "tableTo": "org_objects",
+          "columnsFrom": [
+            "tenant_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_legal_entity_versions_previous_fk": {
+          "name": "org_legal_entity_versions_previous_fk",
+          "tableFrom": "org_legal_entity_versions",
+          "tableTo": "org_legal_entity_versions",
+          "columnsFrom": [
+            "tenant_id",
+            "org_id",
+            "previous_version_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "org_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_legal_entity_versions_company_fk": {
+          "name": "org_legal_entity_versions_company_fk",
+          "tableFrom": "org_legal_entity_versions",
+          "tableTo": "contract_companies",
+          "columnsFrom": [
+            "tenant_id",
+            "company_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "org_legal_entity_versions_tenant_id": {
+          "name": "org_legal_entity_versions_tenant_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "id"
+          ]
+        },
+        "org_legal_entity_versions_tenant_org_id": {
+          "name": "org_legal_entity_versions_tenant_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "org_id",
+            "id"
+          ]
+        },
+        "org_legal_entity_versions_tenant_org_version": {
+          "name": "org_legal_entity_versions_tenant_org_version",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "org_id",
+            "version_no"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "org_legal_entity_versions_version_positive": {
+          "name": "org_legal_entity_versions_version_positive",
+          "value": "\"org_legal_entity_versions\".\"version_no\" > 0"
+        },
+        "org_legal_entity_versions_dates_valid": {
+          "name": "org_legal_entity_versions_dates_valid",
+          "value": "\"org_legal_entity_versions\".\"stop_date\" >= \"org_legal_entity_versions\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -71271,58 +71472,6 @@
           "notNull": true,
           "default": 1
         },
-        "prep_epoch": {
-          "name": "prep_epoch",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_checked_at": {
-          "name": "prep_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_retry_at": {
-          "name": "prep_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_failures": {
-          "name": "prep_failures",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_remind_retry_at": {
-          "name": "prep_remind_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_launch_attempt": {
-          "name": "prep_launch_attempt",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_remind_attempt": {
-          "name": "prep_remind_attempt",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_config_seen": {
-          "name": "prep_config_seen",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -71525,10 +71674,6 @@
         "onboarding_entry_cases_revision_positive": {
           "name": "onboarding_entry_cases_revision_positive",
           "value": "\"onboarding_entry_cases\".\"revision\" > 0"
-        },
-        "onboarding_entry_cases_prep_state": {
-          "name": "onboarding_entry_cases_prep_state",
-          "value": "\"onboarding_entry_cases\".\"prep_epoch\" >= 0 AND \"onboarding_entry_cases\".\"prep_failures\" >= 0 AND \"onboarding_entry_cases\".\"prep_launch_attempt\" >= 0 AND \"onboarding_entry_cases\".\"prep_remind_attempt\" >= 0"
         },
         "onboarding_entry_cases_dates_finite": {
           "name": "onboarding_entry_cases_dates_finite",
@@ -77080,13 +77225,6 @@
           "notNull": true,
           "default": 1
         },
-        "config_version": {
-          "name": "config_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -77418,13 +77556,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": 1
-        },
-        "config_version": {
-          "name": "config_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "created_at": {
           "name": "created_at",
