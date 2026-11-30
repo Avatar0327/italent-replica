@@ -172,6 +172,14 @@ const ILLEGAL_ORGS_CHANGED: readonly Variant[] = [
   setTo('orgsChanged', 1),
 ];
 
+/** r6：写入口只落小写、去重、升序的规范 orgIds；解析后与原数组不同的大写 / 重复 / 逆序都是异常台账。 */
+const ids = (body: Ledger) => body.orgIds as string[];
+const NON_CANONICAL_ORG_IDS: readonly Variant[] = [
+  ['orgIds 大写', (b) => ({ ...b, orgIds: ids(b).map((id) => id.toUpperCase()) })],
+  ['orgIds 重复', (b) => ({ ...b, orgIds: [...ids(b), ids(b)[0]] })],
+  ['orgIds 逆序', (b) => ({ ...b, orgIds: [...ids(b)].reverse() })],
+];
+
 async function ledgerRow(db: Db, tenantId: string, key: string) {
   const [row] = await withTenant(db, tenantId, (tx) =>
     tx
@@ -595,6 +603,7 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       missingField('orgIds'),
       VALID_REF,
       setTo('orgsChanged', true),
+      ...NON_CANONICAL_ORG_IDS,
       EXTRA_KEY,
       ...BAD_STATUS,
     ])('POST 创建，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('POST')!, variant));
@@ -604,6 +613,7 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       ...ILLEGAL_ORGS_CHANGED,
       setTo('orgsChanged', false),
       missingField('ref'),
+      ...NON_CANONICAL_ORG_IDS,
       EXTRA_KEY,
       ...BAD_STATUS,
     ])('PATCH 改组织，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('PATCH_ORGS')!, variant));
@@ -624,6 +634,10 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       EXTRA_KEY,
       ...BAD_STATUS,
     ])('DELETE，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('DELETE')!, variant));
+    it.each(['POST', 'PATCH_ORGS'])('%s：规范 orgIds 的合法回执仍得 200 未执行', (name) => {
+      const { api, as, key } = targets.get(name)!;
+      return expectNotExecuted(api, as, key);
+    });
     it.each(['POST', 'PATCH_ORGS', 'PATCH_PLAIN', 'DELETE'])(
       '%s：作废行回滚状态为合法 5xx 时副本仍得 200 未执行',
       (name) => expectLegalStatus(targets.get(name)!),
