@@ -34,6 +34,7 @@ export {
   MODULE_OBJECTS,
   type ModuleAction,
   ORG_EMPLOYEE_APP,
+  ORG_LEGAL_ENTITY_BUTTON,
 } from './module-actions.js';
 export {
   BUTTON_LEVELS,
