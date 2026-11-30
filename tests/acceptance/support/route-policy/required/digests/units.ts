@@ -2394,7 +2394,7 @@ export const DIGESTS: Digests = {
     ORG_ADJUSTMENT_OBJECT_CODE: '011609a4568b',
   },
   'packages/domain/src/permission/module-actions.ts': {
-    MODULE_OBJECTS: '3fdb2b3f6f40',
+    MODULE_OBJECTS: 'a8765469fc2a',
     'MODULE_OBJECTS>contractCompany': '570603d1608a',
     'MODULE_OBJECTS>eSignRecord': 'a8f11caf0da1',
     'MODULE_OBJECTS>eSignSettings': '884af10c17e4',
@@ -4225,7 +4225,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'packages/domain/src/offer/rules.ts#OFFER_OBJECT': 'e3b0c44298fc',
   'packages/domain/src/org-adjustment/entry-buttons.ts#ORG_ITEM_ENTRY_BUTTONS': '91839983af98',
   'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE': 'e3b0c44298fc',
-  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '6d676cf19b4f',
+  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '5d6c98391ba0',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>contractCompany': '7268a9736af9',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignRecord': 'd8a5ba2c4f33',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignSettings': '7268a9736af9',
