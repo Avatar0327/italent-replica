@@ -120,7 +120,11 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
     expect(empty.components[0]?.value, JSON.stringify(zero)).toBe(0);
   }
 
-  for (const unauthorized of [{ employmentForm: form!.code }, { employmentType: categoryName }]) {
+  const unauthorizedFilters: Record<string, string>[] = [
+    { employmentForm: form!.code },
+    { employmentType: categoryName },
+  ];
+  for (const unauthorized of unauthorizedFilters) {
     const response = await get(structureOverviewUrl({ ...filters, ...unauthorized }));
     expect(response.status, '单授 B49 不能以任职字典标量查数').toBe(403);
     expect(await response.json()).toEqual({
