@@ -11085,6 +11085,44 @@
         ]
       }
     },
+    "GET /api/tenant/org/organizations/:id/legal-entity": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "fieldsOut": [
+          "trimModuleResponse"
+        ],
+        "object": [
+          "object.* 动作",
+          "org context(read|create|update|delete)"
+        ],
+        "objectOp": [
+          "TenantBase.Organization:update"
+        ],
+        "scope": [
+          "creator scope",
+          "visible()"
+        ]
+      }
+    },
     "GET /api/tenant/org/organizations/chart": {
       "edge": {
         "anonymous": {
@@ -29115,6 +29153,45 @@
           "resolveModuleScope",
           "scope.all",
           "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/org/organizations/:id/legal-entity": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "org context(read|create|update|delete)"
+        ],
+        "objectOp": [
+          "TenantBase.Organization:update"
+        ],
+        "scope": [
+          "creator scope",
+          "visible()"
         ]
       }
     },
