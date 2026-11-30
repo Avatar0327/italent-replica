@@ -67,7 +67,7 @@ describe('AC-HA-05 数据范围与字段权', () => {
     const page = await w.rosterOk(ASOF, '', blind);
     expect(page.items).toHaveLength(2);
     for (const item of page.items) {
-      for (const key of ['mobilePhone', 'idNumber', 'backupMail']) expect(item, key).not.toHaveProperty(key);
+      for (const key of ['mobilePhone', 'idNumber', 'backupMail', 'email']) expect(item, key).not.toHaveProperty(key);
       expect(item).toHaveProperty('employeeName');
     }
     expect(JSON.stringify(page)).not.toContain(SECRET.mobilePhone);
