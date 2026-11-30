@@ -225,7 +225,7 @@ async function authorizeChange(
   touched: Readonly<Record<string, null>> = {},
 ) {
   await authorizeItem(tx, env.deps, env.base, {
-    button: env.button && [OBJECT, ...env.button],
+    button: env.button && !isGeneratedRow(before, after) ? [OBJECT, ...env.button] : undefined,
     subjectOrgId: view.approvalSubjectOrgId,
     orgIds: [before?.departmentId, after?.departmentId],
   });
@@ -308,24 +308,25 @@ async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
 }
 
 /** 生成行写入时没有请求体可供路由逐字段判写权，员工字段在这里按新建口径补上（P2-01）。 */
+/** 生成行（§8.2）：新建候选还没有 generatedByItemId，由生成门禁整体不带按钮；已落库的行自带标记。 */
 const GENERATED_TOUCHED = { 'transferItems.employeeId': null } as const;
 
-function buildGate(env: Env, generated: boolean): TransferGate {
-  const rowEnv = (row: TransferItem): Env => (row.generatedByItemId ? { ...env, button: undefined } : env);
-  const touched = generated ? GENERATED_TOUCHED : undefined;
+const isGeneratedRow = (before: TransferItem | null, after: TransferContent | null) =>
+  Boolean(before?.generatedByItemId ?? (after as Partial<TransferItem> | null)?.generatedByItemId);
+
+/** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
+function generatedGate(env: Env): TransferGate {
   return {
-    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, touched),
+    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
-    generated: () => buildGate({ ...env, button: undefined }, true),
-    /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
+    generated: () => generatedGate(env),
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
-        await saveRow(tx, rowEnv(row), view, row.employeeId, row, previous?.[index] ?? null);
+        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null);
       }
     },
-    /** 删除类重放：被删的行是旧值，按删除口径再判（不重写）。 */
     async rejudgeRemoved(tx, view, rows) {
-      for (const row of rows) await removeRow(tx, rowEnv(row), view, row);
+      for (const row of rows) await removeRow(tx, env, view, row);
     },
   };
 }
@@ -335,7 +336,22 @@ export function transferGate(
   base: TenantContext,
   actor: TransferActor = 'applicant',
 ): TransferGate {
-  return buildGate({ deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve }, false);
+  const env: Env = { deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
+  return {
+    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
+    remove: (tx, view, row) => removeRow(tx, env, view, row),
+    generated: () => generatedGate({ ...env, button: undefined }),
+    /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
+    async rejudge(tx, view, rows, previous) {
+      for (const [index, row] of rows.entries()) {
+        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null);
+      }
+    },
+    /** 删除类重放：被删的行是旧值，按删除口径再判（不重写）。 */
+    async rejudgeRemoved(tx, view, rows) {
+      for (const row of rows) await removeRow(tx, env, view, row);
+    },
+  };
 }
 
 /**
