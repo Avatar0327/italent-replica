@@ -1,5 +1,5 @@
 import type { ObjectDefinition } from '../permission/object-permission.js';
-import { EMPLOYEE_FIELDS, SUBSETS } from './fields.js';
+import { EMPLOYEE_FIELDS, NATIVE_REGION_FIELD, SUBSETS } from './fields.js';
 
 export const PERSONNEL_OBJECT = 'TenantBase.EmployeeInformation';
 export const PERSONNEL_REQUEST_OBJECT = 'TenantBase.PersonalInformationChange';
@@ -66,6 +66,7 @@ export const PERSONNEL_OBJECTS: readonly ObjectDefinition[] = [
     application: 'TenantBase',
     fields: [
       ...EMPLOYEE_FIELDS.map((field) => ({ code: field.code, system: field.system === true })),
+      { code: NATIVE_REGION_FIELD.code, system: false },
       ...[...metadata, ...EMPLOYEE_ATTRIBUTE_FIELDS, ...TENURE_FIELDS].map((code) => ({ code, system: true })),
     ],
     buttons: PERSONNEL_BUTTONS.filter((button) => button.code === 'update' || button.code === 'history'),

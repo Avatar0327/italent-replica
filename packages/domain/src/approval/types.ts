@@ -24,7 +24,7 @@ import { MODULE_OBJECTS } from '../permission/module-actions.js';
 import { IDP_APP } from '../idp/catalog.js';
 import { TALENT_REVIEW_OBJECTS } from '../talent-review/catalog.js';
 import { PERSONNEL_OBJECT } from '../personnel/catalog.js';
-import { EMPLOYEE_EDITABLE_FIELDS, SUBSETS, type SubsetKind } from '../personnel/fields.js';
+import { EMPLOYEE_EDITABLE_FIELDS, PLACE_REGION_FIELD, SUBSETS, type SubsetKind } from '../personnel/fields.js';
 
 /** 审批人表达式（REQ-APV-002；F-028 / DEC-230 新增「直接上级」）。 */
 export const APPROVER_EXPRESSIONS = [
@@ -454,7 +454,10 @@ const EMPLOYEE_INFO_CONDITION_FIELDS: readonly ConditionField[] = PERSONNEL_COND
 export const PROFILE_FORM_FIELDS = ['gender', 'age'] as const;
 
 const employmentFormFields = [
-  ...MODULE_OBJECTS.employmentRecord.fields.filter((f) => !f.system).map((f) => f.code),
+  // F-605 C1 仅开放授权配置，任职审批的业务字段随 P1 按适用表单启用。
+  ...MODULE_OBJECTS.employmentRecord.fields
+    .filter((f) => !f.system && f.code !== PLACE_REGION_FIELD.code)
+    .map((f) => f.code),
   ...PROFILE_FORM_FIELDS,
 ];
 const personnelFormFields = [...new Set(Object.values(SUBSETS).flatMap((subset) => subset.fields.map((f) => f.code)))];

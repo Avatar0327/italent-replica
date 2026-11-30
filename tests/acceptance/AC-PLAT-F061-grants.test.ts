@@ -274,6 +274,8 @@ describe('AC-PLAT-F061 T-16 授权项编码与指纹守卫', () => {
       58: 'e7c1b997f9c70f86',
       // BE-16 16a-0（DEC-967 / DEC-415）：五类 HR 按钮及入职域对象与字段（占位 main + 1）。
       59: 'bebebc15f976c1d9',
+      // F-605 C1（DEC-1035）：两类管理员新增两个省份字段的查看和编辑权限（占位 main + 1）。
+      60: 'a3a790b7bcd39d18',
     };
     expect(HISTORY[STANDARD_GRANT_VERSION], `version ${STANDARD_GRANT_VERSION} 没有登记指纹：追加一行`).toBe(
       STANDARD_GRANT_DIGEST,

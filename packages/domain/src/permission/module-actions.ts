@@ -4,6 +4,7 @@ import {
   ORG_ADJUSTMENT_FORM_FIELDS,
 } from '../org-adjustment/fields.js';
 import { CONTRACT_FIELDS } from '../contracts/rules.js';
+import { PLACE_REGION_FIELD } from '../personnel/fields.js';
 import { TRANSFER_LINKAGE_FIELDS } from '../approval/transfer-view.js';
 import { OFFER_BUTTONS, OFFER_FIELDS, OFFER_STATUS_FIELDS } from '../offer/rules.js';
 import { OFFER_APPROVAL_PROGRESS_FIELDS, OFFER_BATCH_FIELDS } from '../offer/approval.js';
@@ -601,6 +602,7 @@ export const MODULE_OBJECTS = {
       'levelId',
       'gradeId',
       'place',
+      PLACE_REGION_FIELD.code,
       'directManagerId',
       'dottedManagerId',
       'employmentType',
