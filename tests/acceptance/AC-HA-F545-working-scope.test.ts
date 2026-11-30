@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dayAt } from './AC-EXIT-activation-support.js';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
 import { dashboardClient, type DashboardClient } from './AC-HA-BE12b-support.js';
+import { boardClient, CONTRACT_BOARD_BASE } from './AC-HA-13a-support.js';
 
 const database = useTestDb();
 const TODAY = '2026-10-06';
@@ -99,7 +100,7 @@ async function buildWorld() {
     const employee = await join('离职审批中', kind);
     return { employee, id: (await x.submittedLeave('2026-10-20', employee.id)).id };
   });
-  return { x, tenant, user, expiring, overdue, approving, transfers, exits };
+  return { x, tenant, user, join, contract, review, expiring, overdue, approving, transfers, exits };
 }
 type World = Awaited<ReturnType<typeof buildWorld>>;
 
@@ -130,5 +131,55 @@ describe('F-545 人事看板 合同 / 在途 指标的整板人员范围', () =>
 
   it('指标 18：离职中只计内部员工与实习生，外部人员的在途离职不计', async () => {
     await board.expectIndicator('exitInProgress', worked(w.exits));
+  });
+
+  // 雇佣关系取任职时间轴上覆盖看板 asOf 的那一段：开始日当天起算、最后工作日次日止；重聘间隙里没有关系，不借用前后的周期。
+  describe('按 asOf 取任职时间轴上的雇佣关系', () => {
+    const FIRST_DAY = '2026-09-01';
+    const LAST_WORK_DAY = '2026-09-20';
+    const REHIRE_DAY = '2026-10-01';
+    const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    const dayAfter = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+    it('指标 19：开始日之前不计（不借用未来的雇佣关系），开始日当天起计', async () => {
+      await board.expectIndicator('contractApproving', [], dayBefore(FIRST_DAY));
+      await board.expectIndicator('contractApproving', worked(w.approving), FIRST_DAY);
+    });
+
+    it('指标 6 与合同看板 3.1.17 用同一候选：开始日之前都为空，开始日当天起一致', async () => {
+      const employee = await w.join('开始日前到期', 'internal');
+      const contractId = await w.contract(employee.id, '2026-09-15');
+      const admin = boardClient(database().db, { tenant: w.tenant, user: w.user });
+      for (const [asOf, expected] of [
+        [dayBefore(FIRST_DAY), []],
+        [FIRST_DAY, [contractId]],
+      ] as const) {
+        await board.expectIndicator('contractExpiring30', expected, asOf);
+        await admin.expectCount(CONTRACT_BOARD_BASE, '3.1.17', expected, `asOf=${asOf}`);
+      }
+    });
+
+    it('指标 19：最后工作日当天仍计，次日起（含重聘前的间隙）不计，重聘当天起按新周期（实习生）的雇佣关系再计', async () => {
+      const employee = await w.join('先正式后重聘', 'internal');
+      const target = await w.contract(employee.id, '2027-06-30');
+      const request = await w.review(employee.id, target);
+      await w.x.effectiveExit(employee.id, LAST_WORK_DAY);
+      const base = worked(w.approving);
+      await board.expectIndicator('contractApproving', [...base, request], LAST_WORK_DAY);
+      await board.expectIndicator('contractApproving', base, dayAfter(LAST_WORK_DAY));
+      await board.expectIndicator('contractApproving', base, dayBefore(REHIRE_DAY));
+      // 重聘为实习生的新周期：当天起按新周期的雇佣关系（实习生在口径内）
+      await w.x.session.business(
+        employee.id,
+        {
+          kind: 'rehire',
+          mode: 'direct',
+          effectiveDate: REHIRE_DAY,
+          fields: { departmentId: w.x.from.id, employType: 'intern' },
+        },
+        (await w.x.session.getEmployee(employee.id)).revision,
+      );
+      await board.expectIndicator('contractApproving', [...base, request], REHIRE_DAY);
+    });
   });
 });
