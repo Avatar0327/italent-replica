@@ -442,21 +442,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#BOTH': ['#NEW_HEAD_MANAGER', '#OLD_HEAD_SUBORDINATE'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#MANAGER_ONLY': ['#NEW_HEAD_MANAGER'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#dependentsOf': ['#superiorRef'],
   'apps/api/src/modules/org-adjustment/head-change.ts#directSubordinates': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
   ],
-  'apps/api/src/modules/org-adjustment/head-change.ts#dropGenerated': [
+  'apps/api/src/modules/org-adjustment/head-change.ts#dropGenerated': ['#dropRows'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#dropRows': [
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#deleteTransfer',
   ],
-  'apps/api/src/modules/org-adjustment/head-change.ts#headLinkageChanged': ['#HEAD_KEYS'],
-  'apps/api/src/modules/org-adjustment/head-change.ts#newHeadManager': ['#missingManager'],
-  'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': [
+  'apps/api/src/modules/org-adjustment/head-change.ts#generate': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     '#HEAD_TRANSFER_TYPE',
-    '#dropGenerated',
-    '#headLinkageChanged',
+    '#presetType',
     '#wantedRows',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#insertTransfer',
@@ -468,7 +469,25 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items.ts#duplicate',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#newTransferRow',
     'apps/api/src/modules/org/validation.ts#invalid',
+  ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#headLinkageChanged': ['#HEAD_KEYS'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#newHeadManager': ['#missingManager', '#superiorHead'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#presetType': [
+    '#HEAD_TRANSFER_TYPE',
     'apps/api/src/modules/transfer/configuration.ts#readTransferCatalog',
+  ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#superiorHead': ['#superiorRef'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': [
+    '#BOTH',
+    '#MANAGER_ONLY',
+    '#NEW_HEAD_MANAGER',
+    '#dependentsOf',
+    '#dropGenerated',
+    '#dropRows',
+    '#effectiveHead',
+    '#generate',
+    '#headLinkageChanged',
+    '#newHeadManager',
   ],
   'apps/api/src/modules/org-adjustment/head-change.ts#wantedRows': [
     '#NEW_HEAD_MANAGER',
@@ -696,7 +715,7 @@ export const GRAPH: Graph = {
     '#duplicate',
   ],
   'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': [
-    'apps/api/src/modules/org-adjustment/head-change.ts#dropGenerated',
+    'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows',
     'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan',
     'apps/api/src/modules/org-adjustment/item-tree.ts#loadWorld',
     'apps/api/src/modules/org-adjustment/items-store.ts#deleteItems',
@@ -934,7 +953,6 @@ export const GRAPH: Graph = {
     '#rowOrgs',
     '#trimItems',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
-    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#loadTransfers',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
@@ -1333,6 +1351,7 @@ export const GRAPH: Graph = {
     '#authorizeEstablishment',
     '#authorizeOldDuty',
     '#changedTransferFields',
+    '#isGeneratedRow',
     '#linkageAccess',
     'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
   ],
@@ -1373,6 +1392,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': [
+    '#GENERATED_TOUCHED',
+    '#generatedGate',
+    '#removeRow',
+    '#saveRow',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#linkageAccess': [
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
@@ -1405,6 +1430,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
+    '#generatedGate',
     '#removeRow',
     '#saveRow',
   ],

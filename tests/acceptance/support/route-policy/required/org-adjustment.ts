@@ -436,28 +436,44 @@ const GATE_SAVE = rowAt(
   'save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before)',
 );
 const GATE_REMOVE = rowAt('transferGate', 'remove: (tx, view, row) => removeRow(tx, env, view, row)');
-/** 生成行的保存链：组织明细新增 / 修改写入后 syncHeadRows → gate.save → saveRow（与人工调动行同一条授权链）。 */
+/** 生成行的保存链：组织明细写入后 syncHeadRows → generate → 生成门禁 save → saveRow（与人工调动行同一条授权链，不再要求调动行按钮）。 */
+const GENERATED_SAVE = rowAt('generatedGate', 'saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED)');
 const generatedSave = (method: string, path: string, ...writers: Evidence[]): Evidence[] => [
   call(method, path, 'return itemCommand('),
   ...writers,
-  unitAt(HEAD_CHANGE, 'syncHeadRows', 'const prepared = await gate.save(tx, view, item.employeeId, draft, null)'),
-  GATE_SAVE,
+  unitAt(HEAD_CHANGE, 'syncHeadRows', 'created.push(...(await generate(tx, ctx, world, gate, after, BOTH, rows)))'),
+  unitAt(HEAD_CHANGE, 'generate', 'await generated.save(tx, view, entry.employeeId, draft, null)'),
+  GENERATED_SAVE,
 ];
-/** 生成行的删除链：删组织明细前 dropGenerated → gate.remove → removeRow（按调动行删除口径授权）。 */
+/** 生成行的删除链：删组织明细前 syncHeadRows → dropGenerated → dropRows → 生成门禁 remove → removeRow（按调动行删除口径授权）。 */
 const generatedRemove = (path: string): Evidence[] => [
   call('DELETE', path, 'return itemCommand('),
-  unitAt(ORG_ITEMS, 'deleteOrgItem', 'await dropGenerated(tx, ctx, world, gate, ids)'),
-  unitAt(HEAD_CHANGE, 'dropGenerated', 'await gate.remove(tx, world.view, row)'),
-  GATE_REMOVE,
+  unitAt(
+    ORG_ITEMS,
+    'deleteOrgItem',
+    'const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null)',
+  ),
+  unitAt(
+    HEAD_CHANGE,
+    'syncHeadRows',
+    'const dropped = await dropGenerated(tx, ctx, world, gate, new Set([source.id]))',
+  ),
+  unitAt(HEAD_CHANGE, 'dropGenerated', 'return dropRows(tx, ctx, world, gate, rows)'),
+  unitAt(HEAD_CHANGE, 'dropRows', 'await gate.generated().remove(tx, world.view, row)'),
+  rowAt('generatedGate', 'remove: (tx, view, row) => removeRow(tx, env, view, row)'),
 ];
 const GENERATED_ADD = (path: string) =>
-  generatedSave('POST', path, unitAt(ORG_ITEMS, 'addOrgItem', 'await syncHeadRows(tx, ctx, world, gate, null, item)'));
+  generatedSave('POST', path, unitAt(ORG_ITEMS, 'addOrgItem', 'const generated = await syncHeadRows('));
 const GENERATED_PATCH = (path: string) =>
   generatedSave(
     'PATCH',
     path,
     unitAt(ORG_ITEMS, 'patchOrgItem', 'await rewrite(tx, ctx, world, before, after, Object.keys(patch), gate)'),
-    unitAt(ORG_ITEMS, 'rewrite', 'await syncHeadRows(tx, ctx, world, gate, before, after)'),
+    unitAt(
+      ORG_ITEMS,
+      'rewrite',
+      'const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after)',
+    ),
   );
 /** 生成行的来源员工范围、联动写权与任职创建权；来源员工入口按钮（requireTransferButton）归在来源员工守卫之下。 */
 function generatedGuards(chain: Evidence[], fn: 'saveRow' | 'removeRow'): Obligation[] {
