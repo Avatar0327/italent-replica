@@ -3787,7 +3787,6 @@
           "creator scope",
           "employment visibility",
           "requestScope",
-          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]
@@ -3886,7 +3885,6 @@
           "creator scope",
           "employment visibility",
           "requestScope",
-          "resolveModuleScope",
           "scopeSql",
           "visible()"
         ]
@@ -3985,7 +3983,6 @@
           "creator scope",
           "employment visibility",
           "requestScope",
-          "resolveModuleScope",
           "scopeSql"
         ]
       }
@@ -4153,7 +4150,6 @@
           "creator scope",
           "employment visibility",
           "requestScope",
-          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]
@@ -4256,7 +4252,6 @@
           "creator scope",
           "employment visibility",
           "requestScope",
-          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]

@@ -81,7 +81,7 @@ export const DIGESTS: Digests = {
     structurePeople: '11fe4ee731ec',
   },
   'apps/api/src/modules/analytics/name-disclosure.ts': {
-    resolveNameDisclosure: '35559da3197b',
+    resolveNameDisclosure: '5eddf222ef4f',
   },
   'apps/api/src/modules/analytics/organization-candidates.ts': {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
@@ -2524,7 +2524,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
     '90caf0136978',
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': '243a2b647817',
-  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0829c8e29e24',
+  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0e998dea5cba',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
