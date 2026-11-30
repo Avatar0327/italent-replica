@@ -19,7 +19,8 @@ import {
   type HrMovementCode,
   type MovementMonth,
 } from '@italent/domain';
-import { matchesOccupancy } from '../establishment/employment-check.js';
+import { matchesOccupancy, occupancyEmployTypes } from '../establishment/employment-check.js';
+import { WORKING_TYPES } from './hr-dashboard.js';
 import type { MovementData, MovementEstablishment, MovementExit } from './hr-movement.js';
 import { ratio } from './hr-structure-board.js';
 import type { OrgTree } from './hr-structure.js';
@@ -227,8 +228,8 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
     groups: x.establishment.map((e) => ({
       key: e.id,
       label: x.tree.name(e.orgId),
-      members: actualStaff(x.data, x.months.at(-1)!.end, x.tree, e),
-      columns: establishmentColumns(e, actualStaff(x.data, x.months.at(-1)!.end, x.tree, e).length),
+      members: actualStaff(x.tree, e),
+      columns: establishmentColumns(e, actualStaff(x.tree, e).length),
     })),
   }),
 };
@@ -237,12 +238,18 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
  * 某编制对象（含下级组织）在 day 的实有人员：时点在职且命中所属方案的占编人员范围（F-546，与预增 / 预减同一个
  * matchesOccupancy；方案没配范围时内部员工 + 实习生全部计占编）。
  */
-export const actualStaff = (data: MovementData, day: string, tree: OrgTree, e: MovementEstablishment) =>
-  unique(
-    (data.snapshots.get(day) ?? []).filter(
-      (m) => tree.chain(m.departmentId).includes(e.orgId) && matchesOccupancy(m.occupancy, e.occupancyRanges),
+export const actualStaff = (tree: OrgTree, e: MovementEstablishment) => {
+  // 没配范围时只计内部员工 + 实习生；配了范围按范围里列出的雇佣关系（含外部人员）匹配
+  const types = occupancyEmployTypes(e.occupancyRanges, WORKING_TYPES);
+  return unique(
+    e.occupants.filter(
+      (m) =>
+        types.includes(m.occupancy.employType ?? '') &&
+        tree.chain(m.departmentId).includes(e.orgId) &&
+        matchesOccupancy(m.occupancy, e.occupancyRanges),
     ),
   );
+};
 export const establishmentColumns = (e: MovementEstablishment, actual: number): EstablishmentColumns => ({
   orgId: e.orgId,
   localCapacity: e.localCapacity,

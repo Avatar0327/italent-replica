@@ -22,6 +22,7 @@ import { exitCandidates } from '../employment/exit-queries.js';
 import { listExitDictionary } from '../employment/exit-dictionaries.js';
 import { rowsOf } from '../employment/read-model.js';
 import { listCapacities, type CapacityRecord } from '../establishment/capacity-read.js';
+import { occupancyEmployTypes } from '../establishment/employment-check.js';
 import { readOrganizationProjections } from '../establishment/projection-read.js';
 import { loadSchemeBatch, type OccupancyRange } from '../establishment/schemes.js';
 import type { EmploymentContext, PresetFields } from '../employment/types.js';
@@ -174,14 +175,19 @@ const OCCUPANCY = sql`jsonb_build_object(${sql.join(
   sql`, `,
 )})`;
 
-async function snapshots(tx: Tx, a: MovementContext, days: readonly string[]) {
+async function snapshots(
+  tx: Tx,
+  a: MovementContext,
+  days: readonly string[],
+  types: readonly string[] = WORKING_TYPES,
+) {
   const rows = rowsOf<{ day: string } & SnapshotPerson>(
     await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId",
         m.occupancy
       FROM unnest(${dateArray(days)}) d(day)
       JOIN LATERAL (SELECT DISTINCT ON (r.employee_id) r.employee_id, ${current('department_id')} AS org_id,
           ${OCCUPANCY} AS occupancy, NULL::uuid AS creator_id
-        ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(WORKING_TYPES))}
+        ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(types))}
         ORDER BY r.employee_id, t.start_date DESC, t.sort_order DESC) m ON true
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY day, m.employee_id`),
@@ -328,6 +334,8 @@ export interface MovementEstablishment {
   readonly pendingOut: number;
   /** 编制对象所属方案的占编人员范围（空 = 内部员工 + 实习生全部计占编），实有人员按它裁剪（F-546）。 */
   readonly occupancyRanges: readonly OccupancyRange[];
+  /** 取数日可见的在职人员（含方案范围明确列出的外部人员，各编制对象共用同一数组），实有人员从中按方案裁剪。 */
+  readonly occupants: readonly SnapshotPerson[];
 }
 const CAPACITY_PAGE = 200;
 const CAPACITY_LIMIT = 5_000;
@@ -353,8 +361,15 @@ export async function loadEstablishment(
   }
   if (rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
     throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+  const schemes = new Map(
+    (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
+  );
+  const rangesOf = (capacity: CapacityRecord) => schemes.get(capacity.schemeId)?.occupancyRanges ?? [];
+  // 方案明确列出的雇佣关系（含外部人员）才会让对应的人参与实有与预增 / 预减；其他流动指标仍是内部员工 + 实习生（F-546）
+  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(rangesOf(c), WORKING_TYPES)))];
   // P1-1：复用两报表实有人员的同日可见集合；未来目标部门可见不能扩大员工候选。
-  const visible = (await snapshots(tx, { ...a, asOf: day }, [day])).get(day) ?? [];
+  const visible =
+    (await snapshots(tx, { ...a, asOf: day }, [day], [...new Set([...WORKING_TYPES, ...types])])).get(day) ?? [];
   const projections = await readOrganizationProjections(
     tx,
     a,
@@ -363,9 +378,6 @@ export async function loadEstablishment(
     WORKING_TYPES,
     visible.map((person) => person.employeeId),
   );
-  const schemes = new Map(
-    (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
-  );
   return rows.map((capacity, index) => ({
     id: capacity.id,
     orgId: capacity.orgId,
@@ -373,7 +385,8 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
-    occupancyRanges: schemes.get(capacity.schemeId)?.occupancyRanges ?? [],
+    occupancyRanges: rangesOf(capacity),
+    occupants: visible,
   }));
 }
 
