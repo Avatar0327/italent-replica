@@ -161,6 +161,8 @@ const ILLEGAL_ORG_IDS: readonly Variant[] = [
 ];
 /** 严格解析（00 回执 r4 A）：作废行的复核载荷整体按写入口 schema 解析，多余的键同样失败即关闭。 */
 const EXTRA_KEY = setTo('unexpected', true);
+/** r5：回滚状态与写入端（5xx 才作废）、前端（500–599）同口径，其余数值都是异常台账。 */
+const BAD_STATUS: readonly Variant[] = [200, 499, 600].map((status) => setTo('rollbackHttpStatus', status));
 const VALID_ORG_IDS = setTo('orgIds', [randomUUID()]);
 const VALID_REF = setTo('ref', randomUUID());
 const ILLEGAL_ORGS_CHANGED: readonly Variant[] = [
@@ -185,20 +187,24 @@ async function ledgerRow(db: Db, tenantId: string, key: string) {
  * 用仍然有权的账号按这个新键回查：必须 404 且正文与不存在的键逐字相同。
  * 原键不动，改坏之后仍得 200 未执行（保证拦下的是“值非法”，不是把合法回查一并挡掉）。
  */
-async function expectFailClosed(
-  target: { db: Db; tenantId: string; key: string; api: ReturnType<typeof tenantApi>; as: RequestOptions },
-  [, mutate]: Variant,
-) {
+type Target = { db: Db; tenantId: string; key: string; api: ReturnType<typeof tenantApi>; as: RequestOptions };
+async function insertCopy(target: Target, [, mutate]: Variant) {
   const original = await ledgerRow(target.db, target.tenantId, target.key);
-  const broken = randomUUID();
+  const copy = randomUUID();
   await withTenant(target.db, target.tenantId, (tx) =>
     tx
       .insert(commandLedger)
-      .values({ ...original, commandId: broken, responseBody: mutate(original.responseBody as Ledger) }),
+      .values({ ...original, commandId: copy, responseBody: mutate(original.responseBody as Ledger) }),
   );
-  await expectHiddenLikeMissing(target.api, target.as, broken);
+  return copy;
+}
+async function expectFailClosed(target: Target, variant: Variant) {
+  await expectHiddenLikeMissing(target.api, target.as, await insertCopy(target, variant));
   await expectNotExecuted(target.api, target.as, target.key);
 }
+/** 合法 5xx 的副本仍如实 200 未执行：保证拦下非 5xx 的不是把整行都挡掉。 */
+const expectLegalStatus = async (target: Target) =>
+  expectNotExecuted(target.api, target.as, await insertCopy(target, setTo('rollbackHttpStatus', 503)));
 
 async function expectNotExecuted(api: ReturnType<typeof tenantApi>, as: RequestOptions, key: string) {
   const body = await json<object>(await api.request('GET', resultOf(key), as), 200);
@@ -240,7 +246,7 @@ describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务作废回执（%s）', (
 });
 
 describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务异常台账失败即关闭（%s）', (scene) => {
-  let target: Parameters<typeof expectFailClosed>[0];
+  let target: Target;
   beforeAll(async () => {
     const { w, key, api } = await esignVoided(scene);
     target = { db: w.db, tenantId: w.tenantId, key, api, as: w.as };
@@ -255,7 +261,9 @@ describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务异常台账失败即关
     VALID_ORG_IDS,
     setTo('orgsChanged', false),
     EXTRA_KEY,
+    ...BAD_STATUS,
   ])('作废行 %s：账号仍有权也一律 404', (...variant) => expectFailClosed(target, variant));
+  it('作废行回滚状态为合法 5xx：副本仍得 200 未执行', () => expectLegalStatus(target));
 });
 
 async function configFixture(db: Db) {
@@ -335,7 +343,7 @@ describe('AC-CMD-F599 融入任务池作废回执', () => {
 
 describe('AC-CMD-F599 融入任务池异常台账失败即关闭', () => {
   const path = `${BE16}/task-pool`;
-  const targets = new Map<string, Parameters<typeof expectFailClosed>[0]>();
+  const targets = new Map<string, Target>();
   beforeAll(async () => {
     const w = await configFixture(database().db);
     const { db } = database();
@@ -367,6 +375,7 @@ describe('AC-CMD-F599 融入任务池异常台账失败即关闭', () => {
         VALID_ORG_IDS,
         setTo('orgsChanged', false),
         EXTRA_KEY,
+        ...BAD_STATUS,
       ].map((variant) => [method, variant]),
     ),
   )('%s 作废行 %#：登记了复核字段但值非法，账号仍有权也一律 404', async (method, variant) =>
@@ -546,12 +555,13 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     const sent = { ...as, ifMatch: 0, idempotencyKey: key, body: body([orgA]) };
     const failed = await w.faulty().request('POST', path, sent);
     expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+    await expectNotExecuted(w.real, as, key);
     const forged = await forgedCopy(key, tenantId, (row) => ({ ...row, orgIds: ['not-a-uuid'] }));
     await expectHiddenLikeMissing(w.real, as, forged);
   });
 
   describe('异常台账失败即关闭', () => {
-    const targets = new Map<string, Parameters<typeof expectFailClosed>[0]>();
+    const targets = new Map<string, Target>();
     beforeAll(async () => {
       const o = await operatorWorld();
       const { db } = database();
@@ -580,10 +590,14 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
         targets.set(name, { db, tenantId: o.as.tenant, key, api: w.real, as: o.as });
       }
     });
-    it.each([...ILLEGAL_ORG_IDS, missingField('orgIds'), VALID_REF, setTo('orgsChanged', true), EXTRA_KEY])(
-      'POST 创建，作废行 %s：一律 404',
-      (...variant) => expectFailClosed(targets.get('POST')!, variant),
-    );
+    it.each([
+      ...ILLEGAL_ORG_IDS,
+      missingField('orgIds'),
+      VALID_REF,
+      setTo('orgsChanged', true),
+      EXTRA_KEY,
+      ...BAD_STATUS,
+    ])('POST 创建，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('POST')!, variant));
     it.each([
       ...ILLEGAL_ORG_IDS,
       missingField('orgIds'),
@@ -591,6 +605,7 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       setTo('orgsChanged', false),
       missingField('ref'),
       EXTRA_KEY,
+      ...BAD_STATUS,
     ])('PATCH 改组织，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('PATCH_ORGS')!, variant));
     it.each([
       ...ILLEGAL_REF,
@@ -599,10 +614,19 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
       setTo('orgsChanged', true),
       VALID_ORG_IDS,
       EXTRA_KEY,
+      ...BAD_STATUS,
     ])('PATCH 未改组织，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('PATCH_PLAIN')!, variant));
-    it.each([...ILLEGAL_REF, missingField('ref'), VALID_ORG_IDS, setTo('orgsChanged', false), EXTRA_KEY])(
-      'DELETE，作废行 %s：一律 404',
-      (...variant) => expectFailClosed(targets.get('DELETE')!, variant),
+    it.each([
+      ...ILLEGAL_REF,
+      missingField('ref'),
+      VALID_ORG_IDS,
+      setTo('orgsChanged', false),
+      EXTRA_KEY,
+      ...BAD_STATUS,
+    ])('DELETE，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('DELETE')!, variant));
+    it.each(['POST', 'PATCH_ORGS', 'PATCH_PLAIN', 'DELETE'])(
+      '%s：作废行回滚状态为合法 5xx 时副本仍得 200 未执行',
+      (name) => expectLegalStatus(targets.get(name)!),
     );
     it('写入口登记“是否改组织”：改组织的 PATCH 登记 true 与目标组织，未改组织的 PATCH 登记 false 且不带 orgIds', async () => {
       const bodyOf = async (name: string) => {
