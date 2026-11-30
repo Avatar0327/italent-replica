@@ -150,6 +150,9 @@ export function validateContent(item: OrgItem, current: OrgRecord | undefined) {
   if (changed && flags.some((flag) => flag === null)) {
     throw invalid('transferOldHeadSubordinates', '负责人变化时必须选择是否转移原负责人下属及是否调整新负责人上级');
   }
+  if (item.newHeadManagerId !== null && item.adjustNewHeadManager !== true) {
+    throw invalid('newHeadManagerId', '只有选择调整新负责人上级时才能指定新负责人的上级');
+  }
   if (!changed && flags.some((flag) => flag !== null)) {
     throw invalid('transferOldHeadSubordinates', '负责人未变化时不能选择负责人联动');
   }

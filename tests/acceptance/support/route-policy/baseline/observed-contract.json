@@ -1704,27 +1704,47 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
+        "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
+          "requireObjectWrite",
+          "transfer write"
+        ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
-          "objectContext"
+          "object.* 动作",
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
-          "scopeSql"
+          "employment scope",
+          "scope.all",
+          "scopeSql",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },
@@ -18090,31 +18110,47 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
         "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
           "requireObjectWrite",
+          "transfer write",
           "writeFields"
         ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
+          "object.* 动作",
           "objectContext",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
-          "creator scope"
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "scope.all",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },
@@ -28610,31 +28646,48 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
         "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
           "requireObjectWrite",
+          "transfer write",
           "writeFields"
         ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
+          "object.* 动作",
           "objectContext",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
-          "creator scope"
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "employment visibility",
+          "scope.all",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },

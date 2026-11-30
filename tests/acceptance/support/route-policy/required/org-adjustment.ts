@@ -423,6 +423,63 @@ const submitGuards = [
 const SUBMIT_WRITE: Evidence[] = [SUBMIT_CHECK, ...TRANSFER_SUBMIT, ...OBJECT_WRITE];
 const SUBMIT_BUTTON: Evidence[] = [SUBMIT_CHECK, ...TRANSFER_SUBMIT, ...TRANSFER_SOURCE_BUTTON('saveRow')];
 
+// ---- 换负责人生成调动行（BE-11c2-a）：组织明细写入后在同一命令事务里经 TransferGate 保存 / 删除生成行 ----------
+const ORG_ITEMS = 'apps/api/src/modules/org-adjustment/org-items.ts';
+const HEAD_CHANGE = 'apps/api/src/modules/org-adjustment/head-change.ts';
+const unitAt = (file: string, fn: string, anchor: string): Evidence => ({
+  role: 'impl',
+  unit: `${file}#${fn}`,
+  anchor,
+});
+const GATE_SAVE = rowAt(
+  'transferGate',
+  'save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before)',
+);
+const GATE_REMOVE = rowAt('transferGate', 'remove: (tx, view, row) => removeRow(tx, env, view, row)');
+/** 生成行的保存链：组织明细新增 / 修改写入后 syncHeadRows → gate.save → saveRow（与人工调动行同一条授权链）。 */
+const generatedSave = (method: string, path: string, ...writers: Evidence[]): Evidence[] => [
+  call(method, path, 'return itemCommand('),
+  ...writers,
+  unitAt(HEAD_CHANGE, 'syncHeadRows', 'const prepared = await gate.save(tx, view, item.employeeId, draft, null)'),
+  GATE_SAVE,
+];
+/** 生成行的删除链：删组织明细前 dropGenerated → gate.remove → removeRow（按调动行删除口径授权）。 */
+const generatedRemove = (path: string): Evidence[] => [
+  call('DELETE', path, 'return itemCommand('),
+  unitAt(ORG_ITEMS, 'deleteOrgItem', 'await dropGenerated(tx, ctx, world, gate, ids)'),
+  unitAt(HEAD_CHANGE, 'dropGenerated', 'await gate.remove(tx, world.view, row)'),
+  GATE_REMOVE,
+];
+const GENERATED_ADD = (path: string) =>
+  generatedSave('POST', path, unitAt(ORG_ITEMS, 'addOrgItem', 'await syncHeadRows(tx, ctx, world, gate, null, item)'));
+const GENERATED_PATCH = (path: string) =>
+  generatedSave(
+    'PATCH',
+    path,
+    unitAt(ORG_ITEMS, 'patchOrgItem', 'await rewrite(tx, ctx, world, before, after, Object.keys(patch), gate)'),
+    unitAt(ORG_ITEMS, 'rewrite', 'await syncHeadRows(tx, ctx, world, gate, before, after)'),
+  );
+/** 生成行的来源员工范围、联动写权与任职创建权；来源员工入口按钮（requireTransferButton）归在来源员工守卫之下。 */
+function generatedGuards(chain: Evidence[], fn: 'saveRow' | 'removeRow'): Obligation[] {
+  const source = transferSourceGuard(fn, ...chain);
+  const record: Obligation = {
+    perm: 'obj:TenantBase.EmploymentRecord:create',
+    purpose: 'guard:transfer.source',
+    inner: { role: 'required' },
+    facts: ['object:object.* 动作', RECORD_CREATE_FACT],
+    at: [
+      ...chain,
+      rowAt(fn, 'const ctx = await employment(tx, env)'),
+      rowAt('employment', "action: 'object.create', resource: EMPLOYMENT_OBJECT, fields: []"),
+    ],
+  };
+  return [
+    withFacts(source, ['button:requireTransferButton'], TRANSFER_SOURCE_BUTTON(fn)),
+    linkageGuard(fn, ...chain),
+    record,
+  ];
+}
+
 // ---- 读取（BE-10d，路由 12～15）---------------------------------------------------------------------------------
 const READ = 'apps/api/src/modules/org-adjustment/read-routes.ts';
 const DISC = 'apps/api/src/modules/org-adjustment/disclosure.ts';
@@ -639,6 +696,7 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       ),
     ),
     itemScope('POST', ITEMS),
+    ...generatedGuards(GENERATED_ADD(ITEMS), 'saveRow'),
   ],
   [`PATCH ${ITEMS}/:itemId`]: [
     op(
@@ -654,11 +712,17 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     ),
     ROW('EditOrgApprovalDetail')('PATCH', `${ITEMS}/:itemId`, 'await button(deps, ctx, ...ROW_EDIT)'),
     itemScope('PATCH', `${ITEMS}/:itemId`),
+    ...generatedGuards(GENERATED_PATCH(`${ITEMS}/:itemId`), 'saveRow'),
   ],
   [`DELETE ${ITEMS}/:itemId`]: [
-    ITEM_OP('DELETE', `${ITEMS}/:itemId`),
+    withFacts(
+      ITEM_OP('DELETE', `${ITEMS}/:itemId`),
+      ['object:requireObjectWrite（对象写操作权）'],
+      [...generatedRemove(`${ITEMS}/:itemId`), ...OBJECT_WRITE],
+    ),
     ROW('DelteOrgApprovalDetail')('DELETE', `${ITEMS}/:itemId`, 'await button(deps, ctx, ...rowDelete)'),
     itemScope('DELETE', `${ITEMS}/:itemId`, 'return itemCommand('),
+    ...generatedGuards(generatedRemove(`${ITEMS}/:itemId`), 'removeRow'),
   ],
   [`POST ${TRANSFERS}`]: [
     transferOp('POST', TRANSFERS),

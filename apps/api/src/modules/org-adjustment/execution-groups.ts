@@ -25,7 +25,14 @@ interface OrgExecutionItem {
 type TransferRow = typeof orgAdjustmentTransferItems.$inferSelect;
 type TransferExecutionItem = Pick<
   TransferRow,
-  'id' | 'seq' | 'employeeId' | 'departmentId' | 'departmentItemId' | 'execPhase' | 'executionResult'
+  | 'id'
+  | 'seq'
+  | 'employeeId'
+  | 'departmentId'
+  | 'departmentItemId'
+  | 'generatedByItemId'
+  | 'execPhase'
+  | 'executionResult'
 > & { readonly adjustType: 'transfer' };
 
 export type ExecutionItem = OrgExecutionItem | TransferExecutionItem;
@@ -108,12 +115,13 @@ export async function loadExecutionItems(
       employeeId: t.employeeId,
       departmentId: t.departmentId,
       departmentItemId: t.departmentItemId,
+      generatedByItemId: t.generatedByItemId,
       execPhase: t.execPhase,
       executionResult: t.executionResult,
     })
     .from(t)
-    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId), sql`${t.generatedByItemId} IS NULL`));
-  // 生成行随 11c2 / 11d 的发起组接入；这里仅发现独立的用户行。
+    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId)));
+  // 换负责人生成行（11c2-a）与手写行同样独立成组，经 executionRefs 依赖来源组织行；停用转移生成行随 11d。
   return [...orgs, ...transfers.map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' }))];
 }
 
@@ -263,5 +271,7 @@ export function executionTable(group: ExecutionGroup) {
 }
 
 export function executionRefs(item: ExecutionItem) {
-  return item.adjustType === 'transfer' ? [item.departmentItemId] : [item.parentItemId, item.transferToItemId];
+  return item.adjustType === 'transfer'
+    ? [item.departmentItemId, item.generatedByItemId]
+    : [item.parentItemId, item.transferToItemId];
 }

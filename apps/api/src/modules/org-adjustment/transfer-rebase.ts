@@ -12,7 +12,7 @@ import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import { captureBaseline, type TransferGate, type TransferResult, type TransferWrite } from './transfer-items.js';
 import { auditTransfer, loadTransfers, updateTransfer, type TransferItem } from './transfer-items-store.js';
 
-/** 把这些行的基线刷到当前值；系统生成的行随来源行，不单独刷新。返回刷新后的行。 */
+/** 把这些行的基线刷到当前值（整单刷新含换负责人生成行：基线被外部改动同样会挡提交）。返回刷新后的行。 */
 export async function rebaseTransferRows(
   tx: Tx,
   ctx: WriteContext,
@@ -20,11 +20,10 @@ export async function rebaseTransferRows(
   rows: readonly TransferItem[],
   gate: TransferGate,
 ): Promise<TransferItem[]> {
-  const own = rows.filter((row) => !row.generatedByItemId);
-  await gate.rejudge(tx, view, own);
+  await gate.rejudge(tx, view, rows);
   const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   const refreshed: TransferItem[] = [];
-  for (const row of own) {
+  for (const row of rows) {
     const base = await captureBaseline(tx, ctx.tenantId, row.employeeId, view.effectiveDate);
     const after: TransferItem = { ...row, baseRecordId: base.recordId, baseEmployeeRevision: base.revision };
     await updateTransfer(tx, after);
