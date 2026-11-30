@@ -710,3 +710,26 @@ it.each([200, 499, 600])(
     expect(await json(await resultOf(w, a.id, valid))).toMatchObject({ status: 'not_executed', httpStatus: 503 });
   },
 );
+
+it('AC-CMD-F599 r6 作废行 ref 大写（写入端只落小写）：#829 单条回查 404 且正文与不存在的键相同，原行小写仍 200', async () => {
+  const { w, a, key } = await voidedSingle('UP');
+  const [row] = await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .select()
+      .from(commandLedger)
+      .where(and(eq(commandLedger.tenantId, w.tenant), eq(commandLedger.commandId, key))),
+  );
+  const commandId = randomUUID();
+  const { ref } = row!.responseBody as { ref: string };
+  expect(ref).toBe(ref.toLowerCase());
+  await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .insert(commandLedger)
+      .values({ ...row!, commandId, responseBody: { ...(row!.responseBody as object), ref: ref.toUpperCase() } }),
+  );
+  const [hidden, missing] = [await resultOf(w, a.id, commandId), await resultOf(w, a.id, randomUUID())];
+  const [hiddenText, missingText] = [await hidden.text(), await missing.text()];
+  expect(hidden.status, hiddenText).toBe(404);
+  expect(hiddenText).toBe(missingText);
+  expect(await json(await resultOf(w, a.id, key))).toMatchObject({ status: 'not_executed' });
+});

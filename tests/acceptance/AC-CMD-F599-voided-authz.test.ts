@@ -172,6 +172,8 @@ const ILLEGAL_ORGS_CHANGED: readonly Variant[] = [
   setTo('orgsChanged', 1),
 ];
 
+/** r6：ESIGN 两入口与 #829 单条的 ref 来自 `uuidParam`，写入端只落小写；方案 PATCH / DELETE 登记原始路径参数，大小写如实保留。 */
+const UPPER_REF: Variant = ['ref 大写', (b) => ({ ...b, ref: String(b.ref).toUpperCase() })];
 /** r6：写入口只落小写、去重、升序的规范 orgIds；解析后与原数组不同的大写 / 重复 / 逆序都是异常台账。 */
 const ids = (body: Ledger) => body.orgIds as string[];
 const NON_CANONICAL_ORG_IDS: readonly Variant[] = [
@@ -268,6 +270,7 @@ describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务异常台账失败即关
     setTo('orgIds', ['not-a-uuid']),
     VALID_ORG_IDS,
     setTo('orgsChanged', false),
+    UPPER_REF,
     EXTRA_KEY,
     ...BAD_STATUS,
   ])('作废行 %s：账号仍有权也一律 404', (...variant) => expectFailClosed(target, variant));
@@ -641,6 +644,13 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     it.each(['POST', 'PATCH_ORGS', 'PATCH_PLAIN', 'DELETE'])(
       '%s：作废行回滚状态为合法 5xx 时副本仍得 200 未执行',
       (name) => expectLegalStatus(targets.get(name)!),
+    );
+    it.each(['PATCH_PLAIN', 'DELETE'])(
+      '%s：路径 UUID 大写的合法回执仍得 200 未执行（ref 保留路径原大小写）',
+      async (name) => {
+        const target = targets.get(name)!;
+        await expectNotExecuted(target.api, target.as, await insertCopy(target, UPPER_REF));
+      },
     );
     it('写入口登记“是否改组织”：改组织的 PATCH 登记 true 与目标组织，未改组织的 PATCH 登记 false 且不带 orgIds', async () => {
       const bodyOf = async (name: string) => {
