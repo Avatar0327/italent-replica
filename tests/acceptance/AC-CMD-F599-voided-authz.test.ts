@@ -5,9 +5,20 @@
  */
 import { randomUUID } from 'node:crypto';
 import { bootstrapTenantAdmin } from '@italent/api';
-import { and, commandLedger, eq, grantMembership, permissionAdmins, withTenant, type Db } from '@italent/db';
+import {
+  and,
+  commandLedger,
+  eq,
+  grantMembership,
+  permissionAdmins,
+  permissionGrants,
+  permissionIdentityScopes,
+  withTenant,
+  type Db,
+} from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { SCHEME_SCOPE } from '../../apps/api/src/modules/onboarding/integration-schemes-access.js';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
 import { provisionTenant } from '../../apps/api/src/modules/platform/provisioning.js';
 import { BASE as PERMISSION, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
@@ -144,6 +155,19 @@ const ILLEGAL_ORG_IDS: readonly Variant[] = [
   setTo('orgIds', []),
   setTo('orgIds', [7]),
   setTo('orgIds', [randomUUID(), null]),
+  // P2-2：元素按写入口同一规则校验 UUID 格式，非空字符串不够
+  setTo('orgIds', ['not-a-uuid']),
+  setTo('orgIds', [randomUUID(), 'not-a-uuid']),
+];
+/** 严格解析（00 回执 r4 A）：作废行的复核载荷整体按写入口 schema 解析，多余的键同样失败即关闭。 */
+const EXTRA_KEY = setTo('unexpected', true);
+const VALID_ORG_IDS = setTo('orgIds', [randomUUID()]);
+const VALID_REF = setTo('ref', randomUUID());
+const ILLEGAL_ORGS_CHANGED: readonly Variant[] = [
+  missingField('orgsChanged'),
+  setTo('orgsChanged', null),
+  setTo('orgsChanged', 'true'),
+  setTo('orgsChanged', 1),
 ];
 
 async function ledgerRow(db: Db, tenantId: string, key: string) {
@@ -222,10 +246,16 @@ describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务异常台账失败即关
     target = { db: w.db, tenantId: w.tenantId, key, api, as: w.as };
     await expectNotExecuted(api, w.as, key);
   });
-  it.each([...ILLEGAL_REF, missingField('ref'), setTo('orgIds', null), setTo('orgIds', 7)])(
-    '作废行 %s：账号仍有权也一律 404',
-    (...variant) => expectFailClosed(target, variant),
-  );
+  it.each([
+    ...ILLEGAL_REF,
+    missingField('ref'),
+    setTo('orgIds', null),
+    setTo('orgIds', 7),
+    setTo('orgIds', ['not-a-uuid']),
+    VALID_ORG_IDS,
+    setTo('orgsChanged', false),
+    EXTRA_KEY,
+  ])('作废行 %s：账号仍有权也一律 404', (...variant) => expectFailClosed(target, variant));
 });
 
 async function configFixture(db: Db) {
@@ -328,10 +358,17 @@ describe('AC-CMD-F599 融入任务池异常台账失败即关闭', () => {
     }
   });
   it.each(
-    ['POST', 'PATCH', 'DELETE'].flatMap((method) => [
-      [method, setTo('ref', 7)],
-      [method, setTo('orgIds', null)],
-    ]),
+    ['POST', 'PATCH', 'DELETE'].flatMap((method) =>
+      [
+        setTo('ref', 7),
+        VALID_REF,
+        setTo('orgIds', null),
+        setTo('orgIds', ['not-a-uuid']),
+        VALID_ORG_IDS,
+        setTo('orgsChanged', false),
+        EXTRA_KEY,
+      ].map((variant) => [method, variant]),
+    ),
   )('%s 作废行 %#：登记了复核字段但值非法，账号仍有权也一律 404', async (method, variant) =>
     expectFailClosed(targets.get(method as string)!, variant as Variant),
   );
@@ -456,6 +493,74 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     await expectHiddenLikeMissing(w.real, o.as, key);
   });
 
+  /** 复制原作废行另插一行，按 mutate 改写台账正文；返回新键。 */
+  async function forgedCopy(key: string, tenantId: string, mutate: (body: Ledger) => Ledger) {
+    const original = await ledgerRow(database().db, tenantId, key);
+    const forged = randomUUID();
+    await withTenant(database().db, tenantId, (tx) =>
+      tx
+        .insert(commandLedger)
+        .values({ ...original, commandId: forged, responseBody: mutate(original.responseBody as Ledger) }),
+    );
+    return forged;
+  }
+
+  it('PATCH 改组织（P2-1 r3）：真实写入口生成含甲乙的作废行，台账丢失 orgIds 后撤乙范围，原键回查 404', async () => {
+    const o = await operatorWorld();
+    const { id } = await created();
+    const key = randomUUID();
+    const failed = await o.send(w.faulty(), 'PATCH', `${path}/${id}`, {
+      ifMatch: 1,
+      idempotencyKey: key,
+      body: { orgIds: [orgA, orgB] },
+    });
+    expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+    const forged = await forgedCopy(key, o.as.tenant, (body) => {
+      const { orgIds: _dropped, ...rest } = body;
+      return rest;
+    });
+    await w.permissions.setScope(o.as.user, [orgA]);
+    // 原方案仍在甲范围内，但行已不是“明确未改组织”：不得退回方案点查
+    await expectHiddenLikeMissing(w.real, o.as, forged);
+    await expectHiddenLikeMissing(w.real, o.as, key);
+  });
+
+  it('POST 创建（P2-2 r3）：持有全部组织范围时，作废行 orgIds 含非 UUID 也一律 404', async () => {
+    const { db } = database();
+    const user = await newUser(db, 'ZZ_F599_ALL_SCOPE');
+    const tenantId = w.as.tenant;
+    await grantMembership(db, { tenantId, userId: user.id, expectedRevision: 0 }, cmd());
+    await w.permissions.makeAdmin(user.id);
+    // 身份“看全部”：经授权身份落在融入方案对象上，范围解析得到 all（不依赖任何组织清单）
+    const granted = await w.permissions.grantObjects(user.id, [SCHEME_SCOPE]);
+    await withTenant(db, tenantId, async (tx) => {
+      const [{ profileId }] = await tx
+        .select({ profileId: permissionGrants.profileId })
+        .from(permissionGrants)
+        .where(eq(permissionGrants.id, granted.id));
+      await tx.insert(permissionIdentityScopes).values({
+        tenantId,
+        profileId: profileId!,
+        appCode: objectCatalog.get(SCHEME_SCOPE)!.application,
+        targetKind: 'entity',
+        targetCode: SCHEME_SCOPE,
+        seeAll: true,
+      });
+    });
+    const as = { user: user.id, tenant: tenantId };
+    const key = randomUUID();
+    const failed = await w.faulty().request('POST', path, {
+      ...as,
+      ifMatch: 0,
+      idempotencyKey: key,
+      body: body([orgA]),
+    });
+    expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+    await expectNotExecuted(w.real, as, key);
+    const forged = await forgedCopy(key, tenantId, (row) => ({ ...row, orgIds: ['not-a-uuid'] }));
+    await expectHiddenLikeMissing(w.real, as, forged);
+  });
+
   describe('异常台账失败即关闭', () => {
     const targets = new Map<string, Parameters<typeof expectFailClosed>[0]>();
     beforeAll(async () => {
@@ -486,24 +591,43 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
         targets.set(name, { db, tenantId: o.as.tenant, key, api: w.real, as: o.as });
       }
     });
-    it.each([...ILLEGAL_ORG_IDS, missingField('orgIds')])('POST 创建，作废行 %s：一律 404', (...variant) =>
-      expectFailClosed(targets.get('POST')!, variant),
+    it.each([...ILLEGAL_ORG_IDS, missingField('orgIds'), VALID_REF, setTo('orgsChanged', true), EXTRA_KEY])(
+      'POST 创建，作废行 %s：一律 404',
+      (...variant) => expectFailClosed(targets.get('POST')!, variant),
     );
-    it.each(ILLEGAL_ORG_IDS)('PATCH 改组织，作废行 %s：一律 404', (...variant) =>
-      expectFailClosed(targets.get('PATCH_ORGS')!, variant),
+    it.each([
+      ...ILLEGAL_ORG_IDS,
+      missingField('orgIds'),
+      ...ILLEGAL_ORGS_CHANGED,
+      setTo('orgsChanged', false),
+      missingField('ref'),
+      EXTRA_KEY,
+    ])('PATCH 改组织，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('PATCH_ORGS')!, variant));
+    it.each([
+      ...ILLEGAL_REF,
+      missingField('ref'),
+      ...ILLEGAL_ORGS_CHANGED,
+      setTo('orgsChanged', true),
+      VALID_ORG_IDS,
+      EXTRA_KEY,
+    ])('PATCH 未改组织，作废行 %s：一律 404', (...variant) => expectFailClosed(targets.get('PATCH_PLAIN')!, variant));
+    it.each([...ILLEGAL_REF, missingField('ref'), VALID_ORG_IDS, setTo('orgsChanged', false), EXTRA_KEY])(
+      'DELETE，作废行 %s：一律 404',
+      (...variant) => expectFailClosed(targets.get('DELETE')!, variant),
     );
-    it.each([...ILLEGAL_REF, missingField('ref')])('PATCH 未改组织，作废行 %s：一律 404', (...variant) =>
-      expectFailClosed(targets.get('PATCH_PLAIN')!, variant),
-    );
-    it.each([...ILLEGAL_REF, missingField('ref')])('DELETE，作废行 %s：一律 404', (...variant) =>
-      expectFailClosed(targets.get('DELETE')!, variant),
-    );
-    it('合法省略 orgIds 的 PATCH / DELETE 仍走方案点查：方案在范围内 200 未执行', async () => {
+    it('写入口登记“是否改组织”：改组织的 PATCH 登记 true 与目标组织，未改组织的 PATCH 登记 false 且不带 orgIds', async () => {
+      const bodyOf = async (name: string) => {
+        const { tenantId, key } = targets.get(name)!;
+        return (await ledgerRow(database().db, tenantId, key)).responseBody;
+      };
+      expect(await bodyOf('PATCH_ORGS')).toMatchObject({ orgsChanged: true, orgIds: [orgA, orgB].sort() });
+      expect(await bodyOf('PATCH_PLAIN')).toMatchObject({ orgsChanged: false });
+      expect(await bodyOf('PATCH_PLAIN')).not.toHaveProperty('orgIds');
+      expect(await bodyOf('DELETE')).not.toHaveProperty('orgIds');
+    });
+    it('明确登记为未改组织的 PATCH 与 DELETE 仍走方案点查：方案在范围内 200 未执行', async () => {
       for (const name of ['PATCH_PLAIN', 'DELETE']) {
         const { api, as, key } = targets.get(name)!;
-        expect(JSON.stringify((await ledgerRow(database().db, as.tenant as string, key)).responseBody)).not.toContain(
-          'orgIds',
-        );
         await expectNotExecuted(api, as, key);
       }
     });
