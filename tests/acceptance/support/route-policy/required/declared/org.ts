@@ -7,6 +7,7 @@ export const ORG_DECLARED: ModuleDeclared = {
     'PATCH /api/tenant/org/organizations/:id',
     'PATCH /api/tenant/org/organizations/:id/correction',
     'POST /api/tenant/org/organizations/:id/employment-preview',
+    'POST /api/tenant/org/organizations/:id/legal-entity',
   ],
   /** 已知缺口台账里本模块端点的逐对登记 */
   knownGapPairs: [['GET /api/tenant/org/person-candidates', 'obj:TenantBase.Organization:create']],
