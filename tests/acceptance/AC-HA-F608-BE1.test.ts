@@ -58,7 +58,8 @@ function reader(people: Person[], dictionaries = true, board = true) {
     if (action !== 'object.view') return false;
     if (resource === HR_STRUCTURE_OBJECT) return board;
     return (
-      rights.dictionaries && [MODULE_OBJECTS.employmentRecord.code, MODULE_OBJECTS.jobSequence.code].includes(resource)
+      rights.dictionaries &&
+      (resource === MODULE_OBJECTS.employmentRecord.code || resource === MODULE_OBJECTS.jobSequence.code)
     );
   };
   registerScopeProvider(authorize, {
@@ -186,6 +187,18 @@ it('AC-HA-F608-01 机构联动精确匹配，6.11 选总体但钻取只给分子
   await counts(get, intersection, [parentP, childP]);
   await counts(
     get,
+    {
+      ...filters,
+      linkage: JSON.stringify([
+        { source: '6.04', points: [{ group: child.id }] },
+        { source: '6.12', points: [{ group: 'collegeOrBelow' }] },
+      ]),
+    },
+    [],
+  );
+
+  await counts(
+    get,
     { ...intersection, ...conditions(eq('institutionId', [parent.id], false)), ...linkage('6.12', 'bachelor') },
     [parentP],
   );
@@ -289,6 +302,23 @@ it('AC-HA-F608-N 三出口拒绝混用、非法形状、原始数量与字节超
       ),
       suffix(linkage('6.01', 'none')),
       suffix(linkage('6.04', ...Array<string>(9).fill(x.parent.id))),
+      suffix({
+        linkage: JSON.stringify([
+          { source: '6.04', points: Array<{ group: string }>(8).fill({ group: x.parent.id }) },
+          { source: '6.11', points: Array<{ group: string }>(8).fill({ group: x.parent.id }) },
+          { source: '6.12', points: [{ group: 'bachelor' }] },
+        ]),
+      }),
+      suffix({
+        linkage: JSON.stringify([
+          { source: '6.04', points: [{ group: x.parent.id }] },
+          { source: '6.05', points: [{ group: 'none' }] },
+          { source: '6.06', points: [{ group: 'none' }] },
+          { source: '6.11', points: [{ group: x.parent.id }] },
+          { source: '6.12', points: [{ group: 'bachelor' }] },
+        ]),
+      }),
+
       suffix({ linkage: JSON.stringify([{ source: '6.04', points: [{ group: x.parent.id, series: 'foo' }] }]) }),
       `${suffix(conditions())}&%63onditions=%5B%5D`,
       `${suffix({})}&unknown=1`,
