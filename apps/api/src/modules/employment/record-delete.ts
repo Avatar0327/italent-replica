@@ -1,17 +1,12 @@
 /**
- * F-361① S2：档案页签删除任职记录 `DELETE /records/:id` 的请求归一化、执行体与联动错误投影
+ * F-361① S2：档案页签删除任职记录 `DELETE /records/:id` 的请求归一化与执行体（拒绝投影见 record-delete-disclosure.ts）
  * （docs/08_设计/F-361_删除任职记录_设计.md §1.2 / §2.3，DEC-939 U2-B / U3-B / U7-A，DEC-1026）。
  * 删除内核仍是通用的 transitionEmployment（墓碑、时间轴重算、联动 / 在途申请 / 前驱可见等守卫都在其中），本文件只补
  * 新路由自己的判定：有效且非离职 / 退休记录、员工不被删空、原因归一化。
  */
 import { sql, type Tx } from '@italent/db';
-import { MODULE_OBJECTS } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
-import type { TenantRouteDeps } from '../../routes.js';
-import { getModuleViewableFields } from '../permission/module-access.js';
-import { EMPLOYMENT_OBJECT } from './context.js';
-import type { LinkedChange } from './deletion-guards.js';
 import { isExitKind } from './exit-gate.js';
 import { lockEmploymentBusiness, rowsOf } from './record-store.js';
 import { isOnTimeline } from './timeline.js';
@@ -20,8 +15,6 @@ import type { EmploymentContext } from './types.js';
 
 /** 删除原因的字数上限（DEC-939 U3-B）。 */
 export const DELETE_REASON_MAX = 200;
-const LINKED_REASON = 'EMPLOYMENT_LINKED_CHANGES_EXIST';
-const GENERIC_LINKED_MESSAGE = '该记录联动改写的结果仍在，请先处理后再删除';
 
 const bodySchema = z.strictObject({ reason: z.string().optional(), confirmed: z.boolean().optional() });
 
@@ -73,76 +66,4 @@ async function assertNotSoleRecord(tx: Tx, ctx: EmploymentContext, employeeId: s
     throw new AppError('CONFLICT', '员工只剩这一条任职记录，不能在档案中删除；录错的字段请用“编辑任职”改正', {
       reason: 'EMPLOYMENT_SOLE_RECORD',
     });
-}
-
-type Viewable = ReadonlySet<string> | undefined;
-const can = (viewable: Viewable, field: string) => viewable === undefined || viewable.has(field);
-
-const ORG_ROLE_FIELDS: Readonly<Record<string, string>> = {
-  personInCharge: 'personInChargeId',
-  person_in_charge: 'personInChargeId',
-  shopOwner: 'shopOwnerId',
-  shop_owner: 'shopOwnerId',
-  hrbp: 'hrbpId',
-};
-
-interface Disclosure {
-  readonly employment: Viewable;
-  readonly organization: Viewable;
-  readonly orgInScope: (orgId: unknown) => boolean;
-  readonly unrestricted: boolean;
-}
-
-/** 一项联动对操作人是否整体可见：涉及的对象字段都有查看权（组织另需组织在范围内）；认不出的种类一律当不可见。 */
-function linkageVisible(change: LinkedChange, view: Disclosure): boolean {
-  if (view.unrestricted) return true;
-  switch (change.kind) {
-    case 'organization': {
-      const roles = Array.isArray(change.roles) ? (change.roles as string[]) : [];
-      return (
-        view.orgInScope(change.orgId) &&
-        can(view.organization, 'name') &&
-        roles.every((role) => ORG_ROLE_FIELDS[role] !== undefined && can(view.organization, ORG_ROLE_FIELDS[role]!))
-      );
-    }
-    case 'directManager':
-      return can(view.employment, 'directManagerId');
-    case 'dutySubordinate':
-      return can(view.employment, change.relation === 'direct' ? 'directManagerId' : 'dottedManagerId');
-    case 'dutyOrgRole':
-      return (
-        typeof change.role === 'string' &&
-        ORG_ROLE_FIELDS[change.role] !== undefined &&
-        can(view.organization, ORG_ROLE_FIELDS[change.role]!)
-      );
-    default:
-      return false;
-  }
-}
-
-/**
- * 联动拒绝的两种服务端投影（设计 §2.3）：“有权”= 涉及的每一项联动都能证明可见，原样保留 message / label / orgId / roles；
- * 否则（含混合权限，只能证明部分可见）整体换成通用提示，message 与 details 一并裁剪，只留 reason，前端不自行裁剪。
- */
-export async function discloseLinkedChanges<T>(deps: TenantRouteDeps, ctx: EmploymentContext, write: Promise<T>) {
-  try {
-    return await write;
-  } catch (error) {
-    const details = error instanceof AppError ? (error.details as { reason?: string; linkages?: unknown }) : undefined;
-    if (!(error instanceof AppError) || details?.reason !== LINKED_REASON || !Array.isArray(details.linkages))
-      throw error;
-    const [employment, organization] = await Promise.all([
-      getModuleViewableFields(deps, ctx, EMPLOYMENT_OBJECT),
-      getModuleViewableFields(deps, ctx, MODULE_OBJECTS.organization.code),
-    ]);
-    const scope = ctx.scope;
-    const view: Disclosure = {
-      employment,
-      organization,
-      orgInScope: (orgId) => !scope || scope.all || (typeof orgId === 'string' && scope.orgIds.includes(orgId)),
-      unrestricted: employment === undefined && organization === undefined && (!scope || scope.all),
-    };
-    if ((details.linkages as LinkedChange[]).every((change) => linkageVisible(change, view))) throw error;
-    throw new AppError(error.code, GENERIC_LINKED_MESSAGE, { reason: LINKED_REASON });
-  }
 }

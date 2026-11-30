@@ -67,7 +67,8 @@ import { splitExitOptions } from './exit-initiation.js';
 import { importEmploymentRecords, normalizeEmploymentImport, previewEmploymentImport } from './forward-import.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { editEmploymentRecord } from './record-edit.js';
-import { deleteEmploymentRecord, discloseLinkedChanges, normalizeRecordDelete } from './record-delete.js';
+import { deleteEmploymentRecord, normalizeRecordDelete } from './record-delete.js';
+import { discloseRecordDeleteBlock } from './record-delete-disclosure.js';
 import { exitCommandGuard } from './exit-guards.js';
 import {
   importWriteGuard,
@@ -1211,7 +1212,7 @@ function registerRecordDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       // 重放与失败回查也按当前授权重过：不含唯一记录等业务计数，那些只在首次执行的锁内判（设计 §1.2）
       { guard: recordDeleteGuard(deps, ctx, id) },
     );
-    return discloseLinkedChanges(deps, ctx, discloseDeletionBlock(deps, ctx, write));
+    return discloseRecordDeleteBlock(deps, ctx, write);
   });
 }
 
