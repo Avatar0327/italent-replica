@@ -71,6 +71,7 @@ import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/re
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { ADD_SCHEMES_FIELDS, QR_OBJECT } from '../modules/onboarding/codes-access.js';
 import { codeAccess } from '../modules/onboarding/codes-scope.js';
+import { LEGAL_ENTITY_AUDIT_TYPE, maySetLegalEntity } from '../modules/org/legal-entity.js';
 import { visibleRoots } from '../modules/onboarding/collection-config-scope.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
 import { PLAN_OBJECT, planVisibleForPlanSql } from '../modules/onboarding/integration-views-access.js';
@@ -130,6 +131,8 @@ interface Rule {
   readonly types: readonly string[];
   /** 权限对象：查看权限、数据范围与字段权限都按它解析。 */
   readonly objectCode: string;
+  /** 某些敏感变更还须通过业务入口的动作授权。 */
+  readonly authorize?: (deps: Deps, ctx: TenantContext) => Promise<boolean>;
   /** 同一对象下需要单独授“看全部”的数据集（编制方案，DEC-121）。 */
   readonly view?: string;
   /**
@@ -786,6 +789,13 @@ const RULES: readonly Rule[] = [
   orgRule(['organization'], ORG, (row, viewer) =>
     creatorSql(viewer.tenantId, row.objectId, 'org.create', 'organization'),
   ),
+  {
+    // F-602：记录与归属查询同一按钮和编辑权；快照、差异和字段筛选复用 Organization 的字段权限。
+    ...orgRule([LEGAL_ENTITY_AUDIT_TYPE], ORG, (row, viewer) =>
+      creatorSql(viewer.tenantId, row.objectId, 'org.create', 'organization'),
+    ),
+    authorize: (deps, ctx) => maySetLegalEntity(deps.authorize, ctx),
+  },
   // 逐行回执：归属是导入的组织（冲突行为上级组织），创建人按该组织判断（与 authorizeOrgResult 一致）
   orgRule(['org_import_result'], ORG, (row, viewer) =>
     creatorSql(viewer.tenantId, sql`${row.org}`, 'org.create', 'organization'),
@@ -1289,6 +1299,7 @@ async function desensitized(deps: Deps, ctx: TenantContext, rule: Rule, fields: 
 }
 
 async function resolveRule(deps: Deps, ctx: TenantContext, rule: Rule): Promise<ResolvedRule | undefined> {
+  if (rule.authorize && !(await rule.authorize(deps, ctx))) return undefined;
   const fixed = rule.fixedFields ? new Set(rule.fixedFields) : undefined;
   // 与业务接口 objectContext 同一开关：没有该对象的查看权限，审计里也看不到（第三轮 P1-3）
   const canView = () => deps.authorize({ ...ctx, action: 'object.view', resource: rule.objectCode, fields: [] });
