@@ -1695,6 +1695,25 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     ]),
     ...byId,
   }),
+  // F-361① S2 档案页签删除任职记录（DEC-939 U2-B）：If-Match 必填；body 严格 { reason?, confirmed? }（400，原因 ≤200 字）；
+  // object.delete + Employment.Delete；authorizeBusinessWrite（写入口径 404，不带调动目标例外）；recordDeleteGuard 只含当前授权
+  // （首次 / 重放 / 回查同一出口）；命令内锁后判有效且非离职 / 退休（409 CONFLICT）、员工不被删空（409 EMPLOYMENT_SOLE_RECORD）；
+  // 删除内核同 DELETE /businesses/:id（在途申请、联动、前驱可见等守卫）；联动错误按操作人字段权 / 范围投影（discloseLinkedChanges）
+  'DELETE /records/:id': object({
+    object: EMPLOYMENT,
+    operation: 'delete',
+    button: button('Employment.Delete', 'detail'),
+    guards: [LINKAGE],
+    scope: BUSINESS_WRITE,
+    fields: RESPONSE,
+    write: employmentCommand([
+      'lockEmploymentBusiness',
+      'assertRevision',
+      'assertNoPendingApplication',
+      'requireLinkedEmploymentRecord',
+    ]),
+    ...byId,
+  }),
   // 任职导入（单人，§3.6）：readContext('object.view', If-Match 必填, resource=id)（人员范围 404「任职数据不存在」+ 看全部的
   // tenant.employment.read 别名）；withFailedImportLog 包住 normalizeEmploymentImport（400）、Employment.Import@list（403）、
   // requireImportTransferAccess（批内调动 → requireTransferSource(hr) / 直接调动 → requireDirectTransfer）与逐行授权

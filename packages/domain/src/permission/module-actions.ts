@@ -714,6 +714,8 @@ export const MODULE_OBJECTS = {
       ...RETIREMENT_INTENTION_SNAPSHOT_FIELDS,
       // 兼职：原定结束日期取申请版本，任职状态 / 视图归属按期限链派生，只可授查看
       ...PART_TIME_SYSTEM_FIELDS,
+      // F-361① S2（DEC-1026①）：删除任职记录时填的原因，只进审计 before 快照；只可授查看，预置角色同“备注”
+      'deleteReason',
     ],
   ),
 } as const satisfies Record<string, ObjectDefinition>;

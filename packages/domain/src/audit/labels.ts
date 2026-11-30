@@ -270,6 +270,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   dimension5: '预置编制维度5',
   jobNumber: '工号',
   remarks: '备注',
+  deleteReason: '删除原因',
   staffId: '任职ID',
   startDate: '开始日期',
   effectiveDate: '生效日期',

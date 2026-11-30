@@ -67,10 +67,12 @@ import { splitExitOptions } from './exit-initiation.js';
 import { importEmploymentRecords, normalizeEmploymentImport, previewEmploymentImport } from './forward-import.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { editEmploymentRecord } from './record-edit.js';
+import { deleteEmploymentRecord, discloseLinkedChanges, normalizeRecordDelete } from './record-delete.js';
 import { exitCommandGuard } from './exit-guards.js';
 import {
   importWriteGuard,
   type CreateTarget,
+  recordDeleteGuard,
   recordEditGuard,
   requireBusinessWriteScope,
   type EditTarget,
@@ -171,6 +173,7 @@ export const registerEmploymentRoutes: TenantRouteModule = (router, deps) => {
   registerFieldOrigins(module, deps);
   registerActivation(module, deps);
   registerForwardUpdates(module, deps);
+  registerRecordDelete(module, deps);
   registerBatchEdit(module, deps);
   registerSettings(module, deps);
   registerCustomFields(module, deps);
@@ -1180,6 +1183,36 @@ function registerForwardUpdates(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
     );
   });
   router.post('/employees/:id/import', (c) => importEmployment(c, deps));
+}
+
+function registerRecordDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
+  // F-361① S2：档案页签删除任职记录（DEC-939 U2-B）；通用 DELETE /businesses/:id 与待入职专用删除契约不变（DEC-942）
+  router.delete('/records/:id', async (c) => {
+    const id = uuidParam(c);
+    const ctx = await readContext(c, deps, 'object.delete', revision(c));
+    const input = normalizeRecordDelete(c.req.header('content-type') ? await jsonBody(c) : undefined);
+    await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete');
+    await authorizeBusinessWrite(deps, ctx, id);
+    const write = runWrite(
+      c,
+      deps,
+      ctx,
+      { id, action: 'delete-record', ...input },
+      async (tx, context) => {
+        const body = await deleteEmploymentRecord(
+          tx,
+          withEstablishmentConfirmation(context, input.confirmed),
+          id,
+          input,
+        );
+        await employmentApprovalHooks.deleted(tx, context, id);
+        return { status: 200, body };
+      },
+      // 重放与失败回查也按当前授权重过：不含唯一记录等业务计数，那些只在首次执行的锁内判（设计 §1.2）
+      { guard: recordDeleteGuard(deps, ctx, id) },
+    );
+    return discloseLinkedChanges(deps, ctx, discloseDeletionBlock(deps, ctx, write));
+  });
 }
 
 /**

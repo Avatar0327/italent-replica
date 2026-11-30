@@ -6812,6 +6812,26 @@ export const GRAPH: Graph = {
     '#isPlainObject',
     '#namesOf',
   ],
+  'apps/api/src/modules/employment/record-delete.ts#assertNotSoleRecord': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/timeline.ts#isOnTimeline',
+  ],
+  'apps/api/src/modules/employment/record-delete.ts#deleteEmploymentRecord': [
+    'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
+    '#assertNotSoleRecord',
+    'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
+    'apps/api/src/modules/employment/transitions.ts#transitionEmployment',
+  ],
+  'apps/api/src/modules/employment/record-delete.ts#discloseLinkedChanges': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    '#GENERIC_LINKED_MESSAGE',
+    '#LINKED_REASON',
+    '#linkageVisible',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/employment/record-delete.ts#linkageVisible': ['#ORG_ROLE_FIELDS', '#can'],
+  'apps/api/src/modules/employment/record-delete.ts#normalizeRecordDelete': ['#DELETE_REASON_MAX', '#bodySchema'],
   'apps/api/src/modules/employment/record-edit.ts#bumpAndNotifyEntry': [
     'apps/api/src/modules/employment/employee-status.ts#ENTRY_KINDS',
     'apps/api/src/modules/employment/entry-source-events.ts#entrySourceEvents',
@@ -7261,6 +7281,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#scopedGuard',
     '#requireBusinessWriteScope',
   ],
+  'apps/api/src/modules/employment/replay-guard.ts#recordDeleteGuard': ['#pendingDeleteGuard'],
   'apps/api/src/modules/employment/replay-guard.ts#recordEditGuard': [
     'apps/api/src/modules/employment/context.ts#commandContext',
     'apps/api/src/modules/employment/context.ts#scopedGuard',
@@ -8336,6 +8357,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
   ],
+  'apps/api/src/modules/employment/routes.ts#route:DELETE /records/:id': [
+    'apps/api/src/modules/employment/activation-checks.ts#withEstablishmentConfirmation',
+    'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
+    'apps/api/src/modules/employment/context.ts#jsonBody',
+    'apps/api/src/modules/employment/context.ts#readContext',
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    'apps/api/src/modules/employment/context.ts#runWrite',
+    'apps/api/src/modules/employment/record-delete.ts#deleteEmploymentRecord',
+    'apps/api/src/modules/employment/record-delete.ts#discloseLinkedChanges',
+    'apps/api/src/modules/employment/record-delete.ts#normalizeRecordDelete',
+    'apps/api/src/modules/employment/replay-guard.ts#recordDeleteGuard',
+    '#authorizeBusinessWrite',
+    '#discloseDeletionBlock',
+    'apps/api/src/modules/job/context.ts#revision',
+    'apps/api/src/modules/job/context.ts#uuidParam',
+  ],
   'apps/api/src/modules/employment/routes.ts#route:GET /activation-todos': [
     'apps/api/src/modules/employment/activation-store.ts#listActivationTodos',
     'apps/api/src/modules/employment/context.ts#readPageContext',
@@ -8667,6 +8704,9 @@ export const GRAPH: Graph = {
     '#timelinePosition',
   ],
   'apps/api/src/modules/employment/timeline.ts#isDetachedRecord': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/timeline.ts#isOnTimeline': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/timeline.ts#loadPlannedEffectiveDate': [

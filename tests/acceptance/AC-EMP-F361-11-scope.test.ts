@@ -33,11 +33,21 @@ describe('AC-EMP-F361-11 数据范围与按钮', () => {
       body: { unrestrictTargetDepartment: true, autoPopulate: false },
     });
     expect(settings.status, await settings.clone().text()).toBe(200);
-    // 记录 R 走申请流程（才有调动单），部门是范围外的“调入部门”；其前驱在 B、其后员工已调到 C（二者都在范围内）
-    const transfer = await w.apply(w.subject.employee.id, '2026-10-05', { departmentId: w.to.id });
-    await w.approve(transfer, '2026-10-02T01:00:00Z');
+    // 记录 R 经调动专用入口建（才有调动单，目标部门例外才会生效），部门是范围外的“调入部门”；
+    // 其前驱在 B、其后员工已调到 C（二者都在范围内）
     w.session.setNow('2026-10-20T01:00:00Z');
-    await w.runScheduler('2026-10-06T01:00:00Z');
+    const created = await w.session.request('POST', `/transfers/employees/${w.subject.employee.id}`, {
+      ifMatch: (await w.session.getEmployee(w.subject.employee.id)).revision,
+      body: {
+        initiator: 'hr',
+        transferTypeCode: 'cross_department',
+        mode: 'direct',
+        effectiveDate: '2026-10-05',
+        fields: { departmentId: w.to.id },
+      },
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const transfer = (await created.json()) as { id: string };
     await w.addBusiness({
       kind: 'transfer',
       mode: 'direct',
