@@ -92,7 +92,7 @@ export const HR_PROCESS_DASHBOARD: RequiredTable = {
     ...nameDisclosure(
       ROUTES,
       `${BASE}/components/:code`,
-      'const disclosure = await resolveNameDisclosure(deps, p.base)',
+      'items: await discloseProcessNames(deps, p.base, p.asOf, found.items)',
     ),
   ],
   [`GET ${EXPORT}`]: [

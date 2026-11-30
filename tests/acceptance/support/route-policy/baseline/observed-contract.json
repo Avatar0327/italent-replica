@@ -3784,6 +3784,7 @@
           "TenantBase.ContractBoard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "resolveModuleScope",
@@ -3882,6 +3883,7 @@
           "TenantBase.HrDashboard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "resolveModuleScope",
@@ -4136,6 +4138,9 @@
         "button": [
           "adminScope(buttons)"
         ],
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
           "object.* 动作",
           "objectContext"
@@ -4145,6 +4150,7 @@
         ],
         "scope": [
           "adminScope",
+          "creator scope",
           "employment visibility",
           "requestScope",
           "resolveModuleScope",
@@ -4247,6 +4253,7 @@
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "resolveModuleScope",
