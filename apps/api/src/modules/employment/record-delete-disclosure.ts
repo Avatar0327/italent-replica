@@ -77,7 +77,7 @@ async function resolveReadView(deps: TenantRouteDeps, ctx: EmploymentContext, tx
       bound.authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }),
       bound.authorize({ ...ctx, action: 'data.scope.all' }),
     ]);
-  const mayRead = (resource: string) => bound.authorize({ ...ctx, action: 'tenant.employment.read', resource });
+  const mayRead = async (resource: string) => bound.authorize({ ...ctx, action: 'tenant.employment.read', resource });
   const person = { canView, scope: personScope, fields: personFields, bypass, mayRead };
   return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields, person };
 }
