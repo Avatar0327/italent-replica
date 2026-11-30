@@ -211,9 +211,10 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
   // 窗口 = 近 12 个自然月（含 asOf 所在月），司龄 ≤ 0.083 年（F-431②）；
   // ratio = 该部门人数 ÷ 近 12 个月“入职一个月内离职”的总人数（不是部门在职人数）；先取每人最后一次离职，再看它是否
   // 入职一个月内离职（司龄按那次离职所在任职周期的入职日期算）
+  // 规格口径只计正式员工，不含实习生（F-544，DEC-962 U11）；概览与明细共用这一处裁剪
   '6.32': (x) => {
-    const early = x.data.window.exits.filter((e) =>
-      withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
+    const early = x.data.window.exits.filter(
+      (e) => e.employType === 'internal' && withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
     );
     return { members: early, groups: grouped(early, (e) => byId(e.departmentId, (id) => x.tree.name(id))) };
   },

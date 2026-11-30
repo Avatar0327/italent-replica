@@ -55,6 +55,8 @@ export interface MovementExit extends MovementPerson {
   readonly entryDate: string | null;
   readonly workYearCompanyBefore: number;
   readonly keyPerson: boolean;
+  /** 离职那段任职的雇佣关系（6.32 只计正式员工，F-544）。 */
+  readonly employType: string;
   readonly typeCode: string | null;
   readonly typeName: string | null;
   readonly reasonCode: string | null;
@@ -166,14 +168,14 @@ function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: Exit
           WHERE v.tenant_id=er.tenant_id AND v.business_id=er.id AND v.is_record_snapshot
           ORDER BY v.version_no DESC LIMIT 1), er.work_year_company_before)::double precision
         FROM employment_records er WHERE er.tenant_id=b.tenant_id AND er.id=b.id) AS "workYearCompanyBefore",
-      prev.is_key_person AS "keyPerson",`,
+      prev.is_key_person AS "keyPerson", dc.employ_type AS "employType",`,
   };
   const where = sql`s.state='effective' AND ${EXIT_DATED[window.dating](window.from, window.to)}
     AND dc.employ_type IN (${WORKING})`;
   return sql`SELECT ${kind}::text AS kind, x.id AS "billId", x."employeeId" AS employee_id, x."departmentId" AS org_id,
       NULL::uuid AS creator_id, ${a.tenantId}::uuid AS tenant_id, x."employeeId", x."departmentId", x."sequenceId",
       x."lastWorkDate", x."entryDate", x."workYearCompanyBefore", x."keyPerson",
-      x."exitTypeCode", x."exitTypeName", x."reasonCode",
+      x."employType", x."exitTypeCode", x."exitTypeName", x."reasonCode",
       x."reasonName", x."whereaboutsCode", x."whereaboutsName"
     FROM (${exitCandidates(a.tenantId, undefined, [where], sql`b.id`, extended)}) x`;
 }
@@ -187,6 +189,7 @@ async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
   return rowsOf<MovementExit>(
     await tx.execute(sql`SELECT m.kind, m."billId", m."employeeId", m."departmentId", m."sequenceId", m."lastWorkDate",
         (m."lastWorkDate"::date + 1)::text AS "effectiveDate", m."entryDate", m."workYearCompanyBefore", m."keyPerson",
+        m."employType",
         m."exitTypeCode" AS "typeCode", m."exitTypeName" AS "typeName", m."reasonCode", m."reasonName",
         m."whereaboutsCode", m."whereaboutsName", pv.*
       FROM (${exitRows(a, 'leave', window)} UNION ALL ${exitRows(a, 'retirement', window)}) m
