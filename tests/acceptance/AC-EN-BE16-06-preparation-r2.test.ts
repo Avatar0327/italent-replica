@@ -289,13 +289,19 @@ it('AC-EN-02 P2-7 自动催办逐个租户业务日推进：同日重跑不重�
   w.clock.now = new Date('2026-10-11T12:00:00Z');
   await w.poll();
   expect(count(await w.notices(), a.id, 'urge')).toBe(2);
-  const manual = await w.admin('POST', `/entries/${entry.recordId}/preparations/remind`, {
-    ifMatch: await businessRevision(w, entry.recordId),
-    idempotencyKey: '2026-10-11',
-    body: { itemIds: [item.id] },
-  });
-  expect(manual.status, await manual.clone().text()).toBe(200);
+  const remind = async (key: string) => {
+    const res = await w.admin('POST', `/entries/${entry.recordId}/preparations/remind`, {
+      ifMatch: await businessRevision(w, entry.recordId),
+      idempotencyKey: key,
+      body: { itemIds: [item.id] },
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+  };
+  await remind('2026-10-11');
+  await remind('2026-10-11');
   expect(count(await w.notices(), a.id, 'urge')).toBe(3);
+  await remind('2026-10-12');
+  expect(count(await w.notices(), a.id, 'urge')).toBe(4);
 });
 
 it('AC-EN-02 P2-8 准备通知接入受限文案：标题、正文有内容且状态为待投递', async () => {
@@ -773,4 +779,8 @@ it('AC-EN-02 P2-11 发起失败的退避与催办独立：B 缺直线上级持�
   w.clock.now = new Date('2026-10-06T12:00:00Z');
   await w.poll();
   expect(count(await w.notices(), a.id, 'urge')).toBe(1);
+  // 同一轮里催办不改发起的失败次数与重试截止：发起只在自己的作业里记一次（第 2 次失败，退避 4 分钟）
+  const [state] = await failuresOf(w);
+  expect(state!.failures).toBe(2);
+  expect(new Date(state!.retryAt!).toISOString()).toBe('2026-10-06T12:04:00.000Z');
 });
