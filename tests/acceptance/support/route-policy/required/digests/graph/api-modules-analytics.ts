@@ -275,8 +275,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#WORKING_TYPES',
     '#unique',
     'apps/api/src/modules/establishment/employment-check.ts#matchesOccupancy',
+    'apps/api/src/modules/establishment/employment-check.ts#occupancyEmployTypes',
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#byId': [
     '#NONE_LABEL',
@@ -489,7 +491,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement.ts#WORKING': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#WORKING_TYPES',
   ],
-  'apps/api/src/modules/analytics/hr-movement.ts#attributeWindow': ['#latestPerEmployee'],
+  'apps/api/src/modules/analytics/hr-movement.ts#attributeExits': ['#latestPerEmployee'],
+  'apps/api/src/modules/analytics/hr-movement.ts#attributeWindow': ['#attributeExits', '#latestPerEmployee'],
   'apps/api/src/modules/analytics/hr-movement.ts#exitRows': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#exitSource',
     '#EXIT_DATED',
@@ -515,6 +518,7 @@ export const GRAPH: Graph = {
     '#CAPACITY_PAGE',
     '#snapshots',
     'apps/api/src/modules/establishment/capacity-read.ts#listCapacities',
+    'apps/api/src/modules/establishment/employment-check.ts#occupancyEmployTypes',
     'apps/api/src/modules/establishment/projection-read.ts#readOrganizationProjections',
     'apps/api/src/modules/establishment/schemes.ts#loadSchemeBatch',
   ],
@@ -522,6 +526,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-dictionaries.ts#listExitDictionary',
   ],
   'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': [
+    '#attributeExits',
     '#attributeWindow',
     '#exits',
     '#hires',

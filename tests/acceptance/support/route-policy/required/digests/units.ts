@@ -50,8 +50,8 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
-    loadEstablishment: 'b7460246ab09',
-    loadMovement: '6dcd74d67e1f',
+    loadEstablishment: '691e52440876',
+    loadMovement: 'f4d1d879777d',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts': {
     IN_FLIGHT_EXPORT_COLUMNS: 'ab4f764d17bf',
@@ -2493,8 +2493,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'b1ba560dc863',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
     'baf43a98850f',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': 'ea7cd3fd74d8',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': '32c4e047085a',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '0a4f1b51f033',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#approvalVisible': '55c173015a83',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#processContext': '8371d99ccf32',
