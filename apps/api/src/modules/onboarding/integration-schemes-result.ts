@@ -46,9 +46,17 @@ export async function requireSchemeResultScope(
  * 三个写入口登记的作废行字段（F-599 第 4 轮）：创建只登记目标组织；PATCH 登记方案 ID 与“是否请求变更组织”，
  * 改了组织才带 orgIds，两者必须一致；DELETE 只登记方案 ID。组织按写入口同一份 schema 解析。
  */
+/** 写入口落库的是 schema 规范化后的数组（小写、去重、升序）：解析后与原数组逐项不同的是异常台账，不拿规范化结果去验权。 */
+const voidedOrgIds = z
+  .array(z.unknown())
+  .refine((ids) => {
+    const parsed = schemeOrgIds.safeParse(ids);
+    return parsed.success && parsed.data.length === ids.length && parsed.data.every((id, i) => id === ids[i]);
+  })
+  .pipe(schemeOrgIds);
 const voidedPayloads = {
-  create: voidedSchema({ orgIds: schemeOrgIds }),
-  patch: voidedSchema({ ref: voidedRef, orgsChanged: z.boolean(), orgIds: schemeOrgIds.optional() }).refine(
+  create: voidedSchema({ orgIds: voidedOrgIds }),
+  patch: voidedSchema({ ref: voidedRef, orgsChanged: z.boolean(), orgIds: voidedOrgIds.optional() }).refine(
     ({ orgsChanged, orgIds }) => orgsChanged === (orgIds !== undefined),
   ),
   delete: voidedSchema({ ref: voidedRef }),

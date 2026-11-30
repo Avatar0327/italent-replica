@@ -1039,11 +1039,14 @@ export const GRAPH: Graph = {
     '#receipt',
     'apps/api/src/modules/onboarding/integration-schemes.ts#requireDeletedSchemeScope',
   ],
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedOrgIds': [
+    'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
+  ],
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedPayloadOf': ['#voidedPayloads'],
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#voidedPayloads': [
     'apps/api/src/modules/command-result/registry.ts#voidedRef',
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
-    'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
+    '#voidedOrgIds',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:DELETE /schemes/:id': [
     'apps/api/src/modules/job/context.ts#parseBody',
