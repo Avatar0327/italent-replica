@@ -59,7 +59,7 @@ export const DIGESTS: Digests = {
     processContext: '73bf620055ad',
     processExportColumns: '0e55cddb9c10',
     'route:GET /api/tenant/analytics/hr-process-dashboard': '6b3a6cfa7302',
-    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '7c3df8ca4407',
+    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '91f4e2f24367',
     'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export': '4beda339c937',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard.ts': {
@@ -81,7 +81,7 @@ export const DIGESTS: Digests = {
     structurePeople: '11fe4ee731ec',
   },
   'apps/api/src/modules/analytics/name-disclosure.ts': {
-    resolveNameDisclosure: 'd28c8296382e',
+    resolveNameDisclosure: '35559da3197b',
   },
   'apps/api/src/modules/analytics/organization-candidates.ts': {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
@@ -2505,7 +2505,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard':
     '16d80c7c9dbf',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code':
-    'e61da7f1e055',
+    '335a45b95d98',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export':
     '8aebbf4abb26',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#businesses': 'c966f6c4e6ef',
@@ -2524,7 +2524,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
     '90caf0136978',
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': '243a2b647817',
-  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '72e31facd224',
+  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0829c8e29e24',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
