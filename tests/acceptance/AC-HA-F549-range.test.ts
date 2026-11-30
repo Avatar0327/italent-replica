@@ -80,7 +80,10 @@ describe('F-549 B48 日期区间（from / to）', () => {
   it('窗口指标：from 把“本年入职”的起点改到 from，终点是 to（原窗口 = 年初 .. asOf 不变）', async () => {
     const { f } = w;
     await expectRange('entriesThisYear', `asOf=${TODAY}`, ids(f.base, f.jan, f.sep, f.oct));
-    await expectRange('entriesThisYear', `from=2025-01-01&to=${TODAY}`, ids(f.base, f.jan, f.sep, f.oct, f.y25));
+    await expectRange('entriesThisYear', `from=2025-01-01&to=${TODAY}`, [
+      // 2025 年入职的两位后来离职的也计入（本年入职不看后来是否离职）
+      ...ids(f.base, f.jan, f.sep, f.oct, f.y25, f.leaveMar, f.leaveAug),
+    ]);
     await expectRange('entriesThisYear', `from=2026-09-05&to=${TODAY}`, ids(f.sep, f.oct));
     await expectRange('entriesThisYear', 'from=2026-09-05&to=2026-09-30', ids(f.sep));
   });

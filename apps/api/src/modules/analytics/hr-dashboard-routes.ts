@@ -5,6 +5,8 @@
  * 权限链：对象 TenantBase.HrDashboard 的查看权（授权项“人事分析 - 人事看板 查看”）→ 同对象的数据范围（看全部默认给人事预置管理员，
  * 其余按管理单元，默认空即 0，不退回全部）。数字与明细共用 hr-dashboard.ts 的同一份候选行，所以范围、asOf 完全一致。
  * 明细下载沿用同一详情投影，文件完整生成后写一次操作日志（F-547 §5）；asOf 只定位业务有效日。
+ * 日期区间（F-549，DEC-1031 ②）：三个入口都收 from / to。to 即区间末日 = asOf（时点指标取它，窗口指标以它为 asOf）；
+ * from 把“本年 / 本月”类窗口的起点放宽 / 改到 from；不给 from 时与原 asOf 行为一致。
  */
 import { withTenant, type Tx } from '@italent/db';
 import { HR_DASHBOARD_INDICATORS, HR_DASHBOARD_OBJECT, tenantLocalDate } from '@italent/domain';
@@ -53,9 +55,30 @@ export async function analyticsScope(
   const asOf = dateQuery(c, 'asOf') ?? tenantLocalDate(base.now, base.timezone);
   return { base, scope, asOf };
 }
+/** 区间参数不接受重复值（取第一个会让同一请求有两种读法）。 */
+function singleDate(c: Context, name: string): string | undefined {
+  if ((c.req.queries(name)?.length ?? 0) > 1) throw new AppError('VALIDATION_FAILED', `${name} 不能重复`);
+  return dateQuery(c, name);
+}
+
+/**
+ * 区间末日 = to（与 asOf 同给时必须相同），缺省取 asOf / 租户今天；from 不得晚于末日。
+ * 不改共用的 analyticsScope（合同、结构、人员流动看板同用，它们没有区间）。
+ */
+function dashboardRange(c: Context, asOf: string): { asOf: string; from?: string } {
+  const from = singleDate(c, 'from');
+  const to = singleDate(c, 'to');
+  if (to !== undefined && c.req.query('asOf') !== undefined && c.req.query('asOf') !== to)
+    throw new AppError('VALIDATION_FAILED', 'asOf 与 to 同时给出时必须相同');
+  const end = to ?? asOf;
+  if (from !== undefined && from > end) throw new AppError('VALIDATION_FAILED', 'from 不能晚于 to');
+  return { asOf: end, ...(from === undefined ? {} : { from }) };
+}
+
 async function dashboardContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
   const base = await objectContext(c, deps, HR_DASHBOARD_OBJECT, 'view');
-  return analyticsScope(c, deps, base, HR_DASHBOARD_OBJECT);
+  const { scope, asOf } = await analyticsScope(c, deps, base, HR_DASHBOARD_OBJECT);
+  return { base, scope, ...dashboardRange(c, asOf) };
 }
 
 const INDICATOR_ID_LABELS = {
@@ -74,11 +97,12 @@ function indicatorQuery(c: Context) {
 
 async function dashboardAt(
   tx: Tx,
-  { base, scope, asOf }: Awaited<ReturnType<typeof dashboardContext>>,
+  { base, scope, asOf, from }: Awaited<ReturnType<typeof dashboardContext>>,
 ): Promise<DashboardAsOf> {
   return {
     tenantId: base.tenantId,
     asOf,
+    ...(from === undefined ? {} : { from }),
     timezone: base.timezone,
     scope,
     renewalTypeIds: await dashboardRenewalTypes(tx, base.tenantId),
@@ -87,18 +111,14 @@ async function dashboardAt(
 
 export function registerHrDashboardRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(HR_DASHBOARD_BASE, async (c) => {
-    const { base, scope, asOf } = await dashboardContext(c, deps);
+    const context = await dashboardContext(c, deps);
+    const { base, scope, asOf, from } = context;
     const counts = await withTenant(deps.db, base.tenantId, async (tx) =>
-      hrDashboardCounts(tx, {
-        tenantId: base.tenantId,
-        asOf,
-        timezone: base.timezone,
-        scope,
-        renewalTypeIds: await dashboardRenewalTypes(tx, base.tenantId),
-      }),
+      hrDashboardCounts(tx, await dashboardAt(tx, context)),
     );
     return c.json({
       asOf,
+      ...(from === undefined ? {} : { from }),
       hasDataPermission: scope.hasDataPermission,
       indicators: HR_DASHBOARD_INDICATORS.map((indicator) => ({
         ...indicator,
@@ -108,14 +128,16 @@ export function registerHrDashboardRoutes(router: Hono<TenantEnv>, deps: TenantR
   });
 
   router.get(`${HR_DASHBOARD_BASE}/indicators/:code`, async (c) => {
-    const { base, scope, asOf } = await dashboardContext(c, deps);
+    const context = await dashboardContext(c, deps);
+    const { base, scope, asOf, from } = context;
     const indicator = indicatorQuery(c);
     const page = pageQuery(c);
     const result = await withTenant(deps.db, base.tenantId, async (tx) =>
-      hrDashboardPage(tx, indicator.code, await dashboardAt(tx, { base, scope, asOf }), page),
+      hrDashboardPage(tx, indicator.code, await dashboardAt(tx, context), page),
     );
     return c.json({
       asOf,
+      ...(from === undefined ? {} : { from }),
       ...indicator,
       ...result,
       page: page.page,
@@ -125,11 +147,12 @@ export function registerHrDashboardRoutes(router: Hono<TenantEnv>, deps: TenantR
   });
 
   router.get(`${HR_DASHBOARD_BASE}/indicators/:code/export`, async (c) => {
-    const { base, scope, asOf } = await dashboardContext(c, deps);
-    validateComponentExportQuery(c, ['asOf']);
+    const context = await dashboardContext(c, deps);
+    const { base, asOf } = context;
+    validateComponentExportQuery(c, ['asOf', 'from', 'to']);
     const indicator = indicatorQuery(c);
     const result = await withTenant(deps.db, base.tenantId, async (tx) =>
-      hrDashboardPage(tx, indicator.code, await dashboardAt(tx, { base, scope, asOf }), COMPONENT_EXPORT_PAGE),
+      hrDashboardPage(tx, indicator.code, await dashboardAt(tx, context), COMPONENT_EXPORT_PAGE),
     );
     const idLabel = indicator.code === 'contractApproving' ? '申请单 ID' : INDICATOR_ID_LABELS[indicator.subject];
     return exportComponent(

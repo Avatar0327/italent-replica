@@ -3,7 +3,7 @@
  * 12 张预置报表：员工名册分析 8 张（本文件定义其中 1.06 / 1.07 / 1.1.02 的专用列，其余沿用花名册列）、
  * 人事报表 3 张与员工花名册（沿用既有接口，目录只引用）。每列声明受哪个对象的哪个字段权约束，列表与导出共用。
  */
-import type { RosterColumn, RosterSource } from './roster.js';
+import { EMPLOY_TYPE_LABELS, type RosterColumn, type RosterSource } from './roster.js';
 
 export type ReportGroup = '员工名册分析' | '人事报表' | '员工花名册';
 /** 目录条目依赖的“人事分析”权限对象（MODULE_OBJECTS 的键）。 */
@@ -145,7 +145,7 @@ const CELL_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = 
     intern_regularization: '实习转正',
     part_time: '兼职',
   },
-  employType: { internal: '内部员工', intern: '实习生', external: '外部人员' },
+  employType: EMPLOY_TYPE_LABELS,
 };
 
 /** 报表导出单元格里的码值转中文（花名册类的列沿用 rosterCellText）。 */

@@ -30,10 +30,15 @@ import { employmentVisibilitySql } from '../employment/visibility.js';
 import { offerViewConditions } from '../offer/service.js';
 import { scopeSql, type ModuleScope } from '../permission/module-access.js';
 
-/** 看板的计算上下文：全部相对 asOf；timezone 只用于把 Offer 发送时刻折成租户当地日期。 */
+/**
+ * 看板的计算上下文：全部相对 asOf；timezone 只用于把 Offer 发送时刻折成租户当地日期。
+ * from（F-549，DEC-1031 ②）：区间起点，asOf 即区间末日 to；给出时“本年 / 本月”类窗口的起点改为 from，
+ * 时点指标与“未来 30 天”类窗口仍只看 asOf；不给时窗口取自然年初 / 月初。
+ */
 export interface DashboardAsOf {
   readonly tenantId: string;
   readonly asOf: string;
+  readonly from?: string;
   readonly timezone: string;
   readonly scope: ModuleScope;
   readonly renewalTypeIds: readonly string[];
@@ -57,8 +62,8 @@ const list = (items: readonly string[]) =>
   );
 /** 人事看板与人员流动（BE-13b）共用的“在职口径”雇佣关系：内部员工 + 实习生（外部人员不计）。 */
 export const WORKING_TYPES = ['internal', 'intern'];
-const yearStart = (asOf: string) => `${asOf.slice(0, 4)}-01-01`;
-const monthStart = (asOf: string) => `${asOf.slice(0, 7)}-01`;
+const yearStart = (a: DashboardAsOf) => a.from ?? `${a.asOf.slice(0, 4)}-01-01`;
+const monthStart = (a: DashboardAsOf) => a.from ?? `${a.asOf.slice(0, 7)}-01`;
 /** asOf 当日结束（次日 0 点，租户时区）：记录时间严格早于它即“asOf 时已知”（同退休视图）。 */
 const dayEnd = (c: DashboardAsOf) => sql`((${c.asOf}::date + 1)::timestamp AT TIME ZONE ${c.timezone})`;
 
@@ -205,10 +210,10 @@ const soonEnd = (a: DashboardAsOf) => addDays(a.asOf, HR_DASHBOARD_SOON_DAYS);
 const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   regularEmployees: { visibility: 'employment', rows: (a) => inService(a, employType(['internal'])) },
   interns: { visibility: 'employment', rows: (a) => inService(a, employType(['intern'])) },
-  entriesThisYear: { visibility: 'employment', rows: (a) => entries(a, 'hired', yearStart(a.asOf)) },
+  entriesThisYear: { visibility: 'employment', rows: (a) => entries(a, 'hired', yearStart(a)) },
   leavesThisYear: {
     visibility: 'employment',
-    rows: (a) => exits(a, finished(a, yearStart(a.asOf)), false),
+    rows: (a) => exits(a, finished(a, yearStart(a)), false),
   },
   probationExpiring30: {
     visibility: 'employment',
@@ -233,10 +238,10 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
       offerRows(
         a,
         sql`${viewIs('sent')} AND (${offers.sentAt} AT TIME ZONE ${a.timezone})::date
-          BETWEEN ${monthStart(a.asOf)}::date AND ${a.asOf}::date`,
+          BETWEEN ${monthStart(a)}::date AND ${a.asOf}::date`,
       ),
   },
-  entriesThisMonth: { visibility: 'employment', rows: (a) => entries(a, 'hired', monthStart(a.asOf)) },
+  entriesThisMonth: { visibility: 'employment', rows: (a) => entries(a, 'hired', monthStart(a)) },
   pendingEntries: { visibility: 'employment', rows: (a) => entries(a, 'all') },
   regularizedThisMonth: {
     visibility: 'employment',
@@ -244,13 +249,13 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
       business(
         a,
         'regularization',
-        sql`s.state='effective' AND p.effective_date BETWEEN ${monthStart(a.asOf)}::date AND ${a.asOf}::date`,
+        sql`s.state='effective' AND p.effective_date BETWEEN ${monthStart(a)}::date AND ${a.asOf}::date`,
         true,
       ),
   },
   leavesThisMonth: {
     visibility: 'employment',
-    rows: (a) => exits(a, finished(a, monthStart(a.asOf)), false),
+    rows: (a) => exits(a, finished(a, monthStart(a)), false),
   },
   offerApproving: {
     visibility: 'offer',
