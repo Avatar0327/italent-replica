@@ -17,7 +17,7 @@ import {
   type ModuleScope,
 } from '../permission/module-access.js';
 import { creatorOf, hasCreatorScope } from '../permission/scope-audit.js';
-import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from './context.js';
+import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, requireEmployeeInScope } from './context.js';
 import { getEmployee } from './employees.js';
 import {
   disclosePendingApplications,
@@ -53,22 +53,32 @@ interface ReadView {
   readonly orgScope: ModuleScope;
   readonly orgFields: Viewable;
   /** 员工详情接口（`GET /employees/:id`）的现行读口径：对象查看权、详情范围与可看字段。 */
-  readonly person: { readonly canView: boolean; readonly scope: ModuleScope; readonly fields: Viewable };
+  readonly person: {
+    readonly canView: boolean;
+    readonly scope: ModuleScope;
+    readonly fields: Viewable;
+    /** 数据范围“看全部”的受信旁路：详情入口对旁路也要逐员工复核读权（同 `bindEmployeeResource`）。 */
+    readonly bypass: boolean;
+    readonly mayRead: (employeeId: string) => Promise<boolean>;
+  };
 }
 
 async function resolveReadView(deps: TenantRouteDeps, ctx: EmploymentContext, tx: Tx): Promise<ReadView> {
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
   const detail = (object: string) => resolveModuleScopeInTransaction(bound, ctx, tx, object, `${object}.detail`);
-  const [employeeScope, orgScope, employeeFields, orgFields, personScope, personFields, canView] = await Promise.all([
-    detail(EMPLOYMENT_OBJECT),
-    detail(ORGANIZATION_OBJECT),
-    getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYMENT_OBJECT, tx),
-    getModuleViewableFieldsInTransaction(bound, ctx, ORGANIZATION_OBJECT, tx),
-    detail(EMPLOYEE_OBJECT),
-    getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYEE_OBJECT, tx),
-    bound.authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }),
-  ]);
-  const person = { canView, scope: personScope, fields: personFields };
+  const [employeeScope, orgScope, employeeFields, orgFields, personScope, personFields, canView, bypass] =
+    await Promise.all([
+      detail(EMPLOYMENT_OBJECT),
+      detail(ORGANIZATION_OBJECT),
+      getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYMENT_OBJECT, tx),
+      getModuleViewableFieldsInTransaction(bound, ctx, ORGANIZATION_OBJECT, tx),
+      detail(EMPLOYEE_OBJECT),
+      getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYEE_OBJECT, tx),
+      bound.authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }),
+      bound.authorize({ ...ctx, action: 'data.scope.all' }),
+    ]);
+  const mayRead = (resource: string) => bound.authorize({ ...ctx, action: 'tenant.employment.read', resource });
+  const person = { canView, scope: personScope, fields: personFields, bypass, mayRead };
   return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields, person };
 }
 
@@ -91,20 +101,30 @@ async function employeesVisible(view: ReadView, employeeIds: readonly string[]):
 }
 
 /**
- * 路径人员按员工详情接口的口径复核：对象查看权 + 详情范围（直接用详情的取数函数，范围外同 404）+ `name` 字段权；
+ * 一个人按员工详情接口的两步口径可读：入口先 `bindEmployeeResource`（受信旁路要有该员工读权；其余按最新任职快照判范围，
+ * 范围外同 404，即 `requireEmployeeInScope`），再用详情的取数函数（按任职时间线当前行判范围）。两步都过才算可读。
+ */
+async function personReadable(view: ReadView, employeeId: string, asOf: string): Promise<boolean> {
+  const { scope, bypass, mayRead } = view.person;
+  try {
+    if (bypass && !(await mayRead(employeeId))) return false;
+    await requireEmployeeInScope(view.tx, { ...view.ctx, scope }, employeeId);
+    await getEmployee(view.tx, view.ctx.tenantId, employeeId, asOf, scope);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 路径人员按员工详情接口的口径复核：对象查看权 + `name` 字段权 + 逐人详情范围（`personReadable`）；
  * 同时仍要求任职行可见（DEC-177）。循环汇报的实名路径逐个拼了员工姓名，证明不了每个人都可见就不披露。
  */
 async function peopleVisible(view: ReadView, employeeIds: readonly string[]): Promise<boolean> {
-  const { canView, scope, fields } = view.person;
+  const { canView, fields } = view.person;
   if (!canView || !can(fields, 'name') || !(await employeesVisible(view, employeeIds))) return false;
   const asOf = tenantLocalDate(view.ctx.now, view.ctx.timezone);
-  for (const id of new Set(employeeIds)) {
-    try {
-      await getEmployee(view.tx, view.ctx.tenantId, id, asOf, scope);
-    } catch {
-      return false;
-    }
-  }
+  for (const id of new Set(employeeIds)) if (!(await personReadable(view, id, asOf))) return false;
   return true;
 }
 
