@@ -10,6 +10,7 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { transferWorld } from './AC-OA-11cb-support.js';
+import { legalEntityApi } from './AC-OA-F574-support.js';
 import { bodyOf, expectError, only } from './AC-OA-head-support.js';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
@@ -140,23 +141,21 @@ describe('AC-OA-09 变更合同', () => {
   });
 
   it('跨法人部门调动（F-574）：源部门归属法人 X、目标部门归属法人 Y → 生效后任职在目标部门，新合同版本法人 = 目标部门生效日法人 ≠ 源部门法人', async () => {
-    const { appendLegalEntityVersion, legalEntityOf } = await import('../../apps/api/src/modules/org/legal-entity.js');
     const { w, mover, view } = await setup('oa09-cross-legal');
     const contractId = await w.contractOf(mover);
     const sourceLegal = await w.contractCompanyOf(contractId);
     const targetLegal = await w.otherLegalCompany('ZZ_目标法人');
     const laterLegal = await w.otherLegalCompany('ZZ_目标部门明年改归属的法人');
-    const at = (orgId: string, date: string) =>
-      w.inTenant(async (tx) => (await legalEntityOf(tx, w.tenant.id, orgId, date))?.companyId ?? null);
-    await w.inTenant(async (tx) => {
-      await appendLegalEntityVersion(tx, w.tenant.id, { orgId: w.a, companyId: sourceLegal, startDate: '2026-01-01' });
-      await appendLegalEntityVersion(tx, w.tenant.id, { orgId: w.b, companyId: targetLegal, startDate: '2026-01-01' });
-      // 目标部门明年才改归属：生效日（2026-11-01）仍应取 targetLegal，不是最新一版
-      await appendLegalEntityVersion(tx, w.tenant.id, { orgId: w.b, companyId: laterLegal, startDate: '2027-01-01' });
-    });
+    const { append, attribution } = legalEntityApi(w);
+    const at = async (orgId: string, date: string) => (await attribution(orgId, date))?.companyId ?? null;
+    await append({ orgId: w.a, companyId: sourceLegal, startDate: '2026-01-01' });
+    await append({ orgId: w.b, companyId: targetLegal, startDate: '2026-01-01' });
+    // 目标部门明年才改归属：生效日（2026-11-01）仍应取 targetLegal，不是最新一版
+    await append({ orgId: w.b, companyId: laterLegal, startDate: '2027-01-01' });
     const effectiveLegal = await at(w.b, '2026-11-01');
+    expect(await at(w.a, '2026-11-01'), '源部门生效日法人').toBe(sourceLegal);
     expect(effectiveLegal, '目标部门生效日法人').toBe(targetLegal);
-    expect(effectiveLegal).not.toBe(await at(w.a, '2026-11-01'));
+    expect(effectiveLegal).not.toBe(sourceLegal);
     const linkage = {
       contract: { targetId: contractId, fields: { endDate: '2029-10-09', companyId: effectiveLegal } },
     };
