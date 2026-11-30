@@ -4,7 +4,7 @@
  * - 释放后的下一轮正常处理一次；
  * - 两个调度器实例并发跑同一轮：作业只被消费一次，不报错。
  */
-import { eq, onboardingCollectionJobs, onboardingEntryCases, withTenant, type Db } from '@italent/db';
+import { asc, eq, onboardingCollectionJobs, onboardingEntryCases, sql, withTenant, type Db } from '@italent/db';
 import { describe, expect, it, vi } from 'vitest';
 import { asUuid, advisoryLock } from '../../apps/api/src/advisory-lock.js';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
@@ -69,6 +69,42 @@ describe.skipIf(!realPostgres)('AC-EN-BE16-06 F-596 采集建槽跨进程互斥�
       expect(await round(db, '2026-10-03T13:00:00Z')).toEqual([]);
       expect(await job()).toMatchObject({ attempts: 1 });
       expect((await job()).status).not.toBe('pending');
+    });
+  });
+
+  // 3b2 第 3 轮 DEC-385 ①：固定取前 100 条、跳过不推进，窗口外的作业在员工锁持续被占期间一直排不上
+  it('101 个作业且前 100 个员工锁持续被占：持锁期间窗口外作业已建槽，被占的不记账', async () => {
+    await withDedicatedDb(async (db) => {
+      const w = await entryWorld(db, 'ZZ_BE16_WIN');
+      const tenantId = w.session.tenant.id;
+      for (let i = 0; i < 101; i++) await addPending(w, '2026-10-20', `ZZ_BE16_WIN_${i}`);
+      const jobs = await withTenant(db, tenantId, (tx) =>
+        tx
+          .select({ id: onboardingCollectionJobs.caseId, employeeId: onboardingEntryCases.employeeId })
+          .from(onboardingCollectionJobs)
+          .innerJoin(onboardingEntryCases, eq(onboardingEntryCases.id, onboardingCollectionJobs.caseId))
+          .orderBy(asc(onboardingCollectionJobs.nextAttemptAt), asc(onboardingCollectionJobs.caseId)),
+      );
+      const busy = jobs.slice(0, 100).map((job) => `'${job.employeeId}'::uuid`);
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const holder = withTenant(db, tenantId, async (tx) => {
+        await tx.execute(
+          sql.raw(`SELECT 1 FROM employment_employees WHERE id IN (${busy.join(',')}) FOR NO KEY UPDATE`),
+        );
+        await gate;
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(await round(db, '2026-10-03T12:00:00Z')).toEqual([]);
+        const rows = await withTenant(db, tenantId, (tx) => tx.select().from(onboardingCollectionJobs));
+        const target = rows.find((row) => row.caseId === jobs[100]!.id)!;
+        expect(target.attempts, '窗口外作业应在员工锁仍被占时已被处理').toBe(1);
+        expect(rows.filter((row) => row.attempts > 0)).toHaveLength(1);
+      } finally {
+        release();
+        await holder;
+      }
     });
   });
 
