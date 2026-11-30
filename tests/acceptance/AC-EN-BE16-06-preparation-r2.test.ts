@@ -690,12 +690,27 @@ it('AC-EN-06 P2-4（第 4 轮）失败审计与子回执同事务：审计写入
   expect(audited[0]!.n).toBe(1);
 });
 
+const genderRule = (gender: string) => ({
+  conditions: { items: [{ no: 1, field: 'employee.gender', operator: 'eq', value: gender }], expression: '' },
+});
+/** 走真实人员 PATCH 改性别（准备事项规则按性别匹配）：返回新的员工 revision。 */
+const setGender = async (w: PrepWorld, employeeId: string, gender: string, ifMatch: number) => {
+  const res = await w.api.request('PATCH', `/api/tenant/personnel/employees/${employeeId}`, {
+    tenant: w.tenant,
+    user: w.user,
+    ifMatch,
+    body: { gender },
+  });
+  return (await json<{ revision: number }>(res)).revision;
+};
+
 /** 存储故障让单条办理落作废回执（DEC-956）：返回原键、办理人与任务，供撤权 / 取消后回查。 */
-async function voidedSingle(label: string, date = '2026-10-08') {
+async function voidedSingle(label: string, date = '2026-10-08', facts: { rule?: object; gender?: string } = {}) {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R5_' + label);
   const a = await w.member(ZZ + 'R5' + label);
-  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.configure([{ kind: 'member', id: a.id }], { rule: facts.rule });
   const entry = await w.pending(ZZ + 'R5' + label, date);
+  if (facts.gender) await setGender(w, entry.employee.id, facts.gender, 0);
   w.clock.now = new Date('2026-10-05T12:00:00Z');
   await w.poll();
   const [todo] = await mine(a.request);
@@ -783,4 +798,53 @@ it('AC-EN-02 P2-11 发起失败的退避与催办独立：B 缺直线上级持�
   const [state] = await failuresOf(w);
   expect(state!.failures).toBe(2);
   expect(new Date(state!.retryAt!).toISOString()).toBe('2026-10-06T12:04:00.000Z');
+});
+
+/** 办理人原键回查：任务被回收后，响应体必须与从未存在过的键逐字节一致（DEC-1020）。 */
+async function expectIndistinguishable(w: PrepWorld, user: string, key: string) {
+  const [gone, missing] = [await resultOf(w, user, key), await resultOf(w, user, randomUUID())];
+  expect([gone.status, missing.status]).toEqual([404, 404]);
+  expect(await gone.text()).toBe(await missing.text());
+}
+
+it('AC-EN-06 P2-3 人员资料改了性别：旧失败次数作废，新匹配的规则当轮发下', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R6_FACT');
+  const a = await w.member(ZZ + 'R6FA');
+  await w.configure([{ kind: 'direct_manager' }]);
+  await w.configure([{ kind: 'member', id: a.id }], { rule: genderRule('female') });
+  const entry = await w.pending(ZZ + 'R6FACT', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  expect((await failuresOf(w))[0]).toMatchObject({ failures: 1, retryAt: expect.any(String) });
+  await setGender(w, entry.employee.id, 'female', 0);
+  expect((await failuresOf(w))[0]).toMatchObject({ failures: 0, retryAt: null });
+  await w.poll();
+  expect(await mine(a.request)).toHaveLength(1);
+});
+
+it('AC-EN-06 P2-3 人员资料改性别移出规则范围：原办理人待办被回收，原键回查与不存在的键一致', async () => {
+  const { w, a, entry, key } = await voidedSingle('FACTEXIT', '2026-10-08', {
+    rule: genderRule('female'),
+    gender: 'female',
+  });
+  expect(await mine(a.request)).toHaveLength(1);
+  await setGender(w, entry.employee.id, 'male', 1);
+  expect(await mine(a.request)).toHaveLength(0);
+  expect((await w.tasks()).map((row) => row.status)).toEqual(['closed']);
+  await expectIndistinguishable(w, a.id, key);
+});
+
+it('AC-EN-06 P2-3 提前办理入职（入职日在未来）：原办理人待办被回收，入职日不变，原键回查与不存在的键一致', async () => {
+  const { w, a, entry, key } = await voidedSingle('FACTDONE');
+  expect((await entryAction(w, entry.recordId, 'complete', { probation: false })).status).toBe(200);
+  expect(await mine(a.request)).toHaveLength(0);
+  expect((await w.tasks()).map((row) => row.status)).toEqual(['closed']);
+  const [stage] = await withTenant(w.db, w.tenant, async (tx) =>
+    rowsOf<{ state: string; pendingDate: string }>(
+      await tx.execute(sql`SELECT state, pending_date::text AS "pendingDate" FROM onboarding_entry_cases
+        WHERE tenant_id = ${w.tenant}`),
+    ),
+  );
+  expect(stage).toEqual({ state: 'pending', pendingDate: '2026-10-08' });
+  await expectIndistinguishable(w, a.id, key);
 });
