@@ -20,7 +20,7 @@ import {
   type Submitted,
   validateContent,
 } from './item-rules.js';
-import { dropGenerated, headLinkageChanged, syncHeadRows } from './head-change.js';
+import { headLinkageChanged, syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
 import {
@@ -95,7 +95,14 @@ export async function addOrgItem(
   }
   assertPlan(world, world.items, [...world.items, ...written]);
   for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
-  await syncHeadRows(tx, ctx, world, gate, null, item);
+  const generated = await syncHeadRows(
+    tx,
+    ctx,
+    { ...world, items: [...world.items, ...written] },
+    gate,
+    null,
+    written[0]!,
+  );
   const revision = await finish(
     tx,
     ctx,
@@ -103,7 +110,7 @@ export async function addOrgItem(
     'org-adjustment.item.create',
     written.map((row) => [null, row]),
   );
-  return { status: 201, result: { adjustmentId: id, revision, items: written } };
+  return { status: 201, result: { adjustmentId: id, revision, items: written, generated } };
 }
 
 /** 路由 5：改一行内容（行身份与基线不变）；连带行随发起行，不能单独改。 */
@@ -138,7 +145,7 @@ export async function deleteOrgItem(
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
   const items = world.items;
-  ownRow(items, itemId, hidden);
+  const lead = ownRow(items, itemId, hidden);
   const removed = items.filter((item) => item.id === itemId || item.cascadedFromItemId === itemId);
   const ids = new Set(removed.map((item) => item.id));
   const referencing = items.find(
@@ -168,7 +175,8 @@ export async function deleteOrgItem(
     items.filter((item) => !ids.has(item.id)),
   );
   // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
-  await dropGenerated(tx, ctx, world, gate, ids);
+  const rest = items.filter((item) => !ids.has(item.id));
+  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null);
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -177,7 +185,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed };
+  return { adjustmentId: id, revision, items: removed, generated };
 }
 
 async function dragOnto(
@@ -270,9 +278,9 @@ async function rewrite(
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
-  await syncHeadRows(tx, ctx, world, gate, before, after);
+  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
-  return { revision, items: [after] };
+  return { revision, items: [after], generated };
 }
 
 /**

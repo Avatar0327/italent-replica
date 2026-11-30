@@ -67,7 +67,6 @@ import { rowOrgIds, submitAdjustment, withdrawAdjustment } from './submission.js
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
-import { loadTransfers } from './transfer-items-store.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -311,6 +310,7 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       id,
       {},
       {
+        generated: gate,
         button: rowDelete,
         orgIds: (rows) => storedRowOrgs(rows, itemId),
         execute: async (tx, commandCtx) => {
@@ -523,11 +523,13 @@ async function itemCommand(
         await command.authorizeTransfers?.(tx, stored, { items, hidden });
       },
       replayed: async (tx, stored) => {
-        if (command.generated) {
+        // 只复核本条命令实际生成 / 删除的生成行（台账里的授权依据）：旧值按删除口径、新值按保存口径，不看别的命令的生成行
+        const basis = (stored.body as ItemsResult).generated;
+        if (command.generated && (basis?.removed.length || basis?.created.length)) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
           if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-          const rows = (await loadTransfers(tx, ctx.tenantId, id)).filter((row) => row.generatedByItemId);
-          if (rows.length) await command.generated.rejudge(tx, view, rows);
+          if (basis.removed.length) await command.generated.rejudgeRemoved(tx, view, basis.removed);
+          if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
         }
         if (command.authorizeTransfers) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
@@ -561,7 +563,8 @@ const ITEM_FOLLOWS: Readonly<Record<string, string>> = {
   transferToItemId: 'transferToOrgId',
 };
 
-async function trimItems(deps: TenantRouteDeps, ctx: ScopeBusinessContext, result: ItemsResult) {
+async function trimItems(deps: TenantRouteDeps, ctx: ScopeBusinessContext, full: ItemsResult) {
+  const { generated: _basis, ...result } = full; // 生成行授权依据只供重放重判，不属于响应
   const fields = await getModuleViewableFields(deps, ctx, OBJECT);
   if (!fields) return result;
   const keep = (key: string) => ITEM_IDENTITY.has(key) || fields.has(`orgItems.${ITEM_FOLLOWS[key] ?? key}`);

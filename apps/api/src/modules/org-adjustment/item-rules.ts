@@ -127,7 +127,7 @@ export function activeOrg(world: ItemWorld, orgId: string, field = TARGET_ORG_FI
 
 /**
  * 内容完整：新增须有名称与上级；改组织至少改一项、改名 / 改上级须选是否新增任职（OA-R3，与组织直改同一判断）；
- * 负责人变化时两项联动必填（11e 前只能选“否”），未变化不许填。
+ * 负责人变化时两项联动必填（选“是”按 §8.2 生成调动行，BE-11c2-a），未变化不许填。
  */
 export function validateContent(item: OrgItem, current: OrgRecord | undefined) {
   if (item.adjustType === 1) {

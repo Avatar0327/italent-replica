@@ -75,6 +75,8 @@ export interface TransferGate {
     view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
+  /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
+  generated(): TransferGate;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
   rejudge(
     tx: Tx,
@@ -165,13 +167,14 @@ export async function addTransferItem(
 }
 
 /** 500 条上限（§5.6）：count 为写入后的总数；手写行与换负责人生成行共用。 */
-export function assertTransferLimit(count: number) {
+export function assertTransferLimit(count: number, reveal = true) {
   if (count <= TRANSFER_ITEM_LIMIT) return;
+  // 换负责人生成行的条数含本人范围外的员工，不回显总数（P2-02）
   throw new AppError('PAYLOAD_TOO_LARGE', `调动明细最多 ${TRANSFER_ITEM_LIMIT} 条`, {
     reason: 'ORG_ADJUSTMENT_LIMIT_EXCEEDED',
     section: 'transfer',
     limit: TRANSFER_ITEM_LIMIT,
-    count,
+    ...(reveal ? { count } : {}),
   });
 }
 

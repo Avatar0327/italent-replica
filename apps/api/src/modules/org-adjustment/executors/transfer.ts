@@ -98,9 +98,9 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
           reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
         });
     }
-    for (const { row, departmentId } of plans) {
+    for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
-      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId);
+      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId, source);
     }
     return 'done';
   };
@@ -141,7 +141,15 @@ async function applyTransfer(
   input: GroupInput,
   row: TransferRow,
   departmentId: string,
+  source: EmploymentRecord | null,
 ) {
+  // 换负责人生成行不指定虚线经理：沿用生效日现行任职的（§8.2 虚线经理不动），否则新版本会把它清空
+  const dotted =
+    row.dottedManagerId !== null || row.dottedManagerSpecified
+      ? { dottedManagerId: row.dottedManagerId }
+      : row.generatedByItemId && source?.fields.dottedManagerId
+        ? { dottedManagerId: source.fields.dottedManagerId }
+        : {};
   // 类型与表单由调用方显式提供；任职 change_type 只标识组织调整来源。
   const normalized = await normalizeTransferInput(tx, ctx, {
     initiator: 'hr',
@@ -156,7 +164,7 @@ async function applyTransfer(
       postId: row.postId,
       levelId: row.levelId,
       directManagerId: row.directManagerId,
-      ...(row.dottedManagerId !== null || row.dottedManagerSpecified ? { dottedManagerId: row.dottedManagerId } : {}),
+      ...dotted,
     },
   });
   const form = await resolveTransferForm(tx, ctx.tenantId, normalized.employment.formId);

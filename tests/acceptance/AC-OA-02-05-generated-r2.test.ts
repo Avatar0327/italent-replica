@@ -336,9 +336,8 @@ describe('P2-09 暂存的组织行：生成行跟随暂存状态', () => {
     await c.w.item(c.view.id, c.headChange({ isStaged: true }));
 
     expect(await storedRows(c.w, c.view.id)).toHaveLength(3);
-    const filler = await c.w.staff(c.w.a);
     const other = await setupR2('r2-staged-limit');
-    await other.w.seedMany(other.view.id, filler, 499);
+    await other.w.seedMany(other.view.id, await other.w.staff(other.w.a), 499);
     const res = await other.w.addItem(other.view.id, other.headChange({ isStaged: true }));
     await expectError(res, 413, 'PAYLOAD_TOO_LARGE', 'ORG_ADJUSTMENT_LIMIT_EXCEEDED');
   });
@@ -362,7 +361,10 @@ describe('P2-09 暂存的组织行：生成行跟随暂存状态', () => {
     const grouped = await w.inTenant(async (tx) =>
       resultRows<{ n: number }>(
         await tx.execute(sql`SELECT count(*)::int AS n FROM org_adjustment_scope_orgs
-          WHERE adjustment_id = ${view.id} AND group_item_id = ANY(${rows.map((row) => row.id)}::uuid[])`),
+          WHERE adjustment_id = ${view.id} AND group_item_id IN (${sql.join(
+            rows.map((row) => sql`${row.id}::uuid`),
+            sql`, `,
+          )})`),
       ),
     );
     expect(grouped[0]!.n).toBe(0);

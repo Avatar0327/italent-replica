@@ -99,7 +99,8 @@ export type TransferActor = 'applicant' | 'current_approver';
 interface Env {
   readonly deps: TransferAuthorityDeps;
   readonly base: TenantContext;
-  readonly button: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
+  /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
+  readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
 }
 type View = Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>;
 
@@ -224,7 +225,7 @@ async function authorizeChange(
   touched: Readonly<Record<string, null>> = {},
 ) {
   await authorizeItem(tx, env.deps, env.base, {
-    button: [OBJECT, ...env.button],
+    button: env.button && [OBJECT, ...env.button],
     subjectOrgId: view.approvalSubjectOrgId,
     orgIds: [before?.departmentId, after?.departmentId],
   });
@@ -306,26 +307,35 @@ async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
   });
 }
 
+/** 生成行写入时没有请求体可供路由逐字段判写权，员工字段在这里按新建口径补上（P2-01）。 */
+const GENERATED_TOUCHED = { 'transferItems.employeeId': null } as const;
+
+function buildGate(env: Env, generated: boolean): TransferGate {
+  const rowEnv = (row: TransferItem): Env => (row.generatedByItemId ? { ...env, button: undefined } : env);
+  const touched = generated ? GENERATED_TOUCHED : undefined;
+  return {
+    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, touched),
+    remove: (tx, view, row) => removeRow(tx, env, view, row),
+    generated: () => buildGate({ ...env, button: undefined }, true),
+    /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
+    async rejudge(tx, view, rows, previous) {
+      for (const [index, row] of rows.entries()) {
+        await saveRow(tx, rowEnv(row), view, row.employeeId, row, previous?.[index] ?? null);
+      }
+    },
+    /** 删除类重放：被删的行是旧值，按删除口径再判（不重写）。 */
+    async rejudgeRemoved(tx, view, rows) {
+      for (const row of rows) await removeRow(tx, rowEnv(row), view, row);
+    },
+  };
+}
+
 export function transferGate(
   deps: TransferAuthorityDeps,
   base: TenantContext,
   actor: TransferActor = 'applicant',
 ): TransferGate {
-  const env: Env = { deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
-  return {
-    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
-    remove: (tx, view, row) => removeRow(tx, env, view, row),
-    /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
-    async rejudge(tx, view, rows, previous) {
-      for (const [index, row] of rows.entries()) {
-        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null);
-      }
-    },
-    /** 删除类重放：被删的行是旧值，按删除口径再判（不重写）。 */
-    async rejudgeRemoved(tx, view, rows) {
-      for (const row of rows) await removeRow(tx, env, view, row);
-    },
-  };
+  return buildGate({ deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve }, false);
 }
 
 /**
