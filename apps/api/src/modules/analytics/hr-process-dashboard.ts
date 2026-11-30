@@ -143,7 +143,7 @@ function facts(c: ProcessContext): SQL {
  */
 const doneTasks = (c: ProcessContext) => sql`SELECT t.id, t.instance_id,
     t.assignee_user_id AS approver,
-    n.name AS node_name, ${days(sql`t.created_at`, sql`t.acted_at`)} AS duration, f.core, f.late_approval
+    n.name AS node_name, ${days(sql`t.created_at`, sql`t.acted_at`)} AS duration, f.core
   FROM facts f JOIN approval_tasks t ON t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
     AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
   LEFT JOIN approval_process_nodes n ON n.tenant_id=t.tenant_id AND n.version_id=f.version_id AND n.node_key=t.node_key
@@ -311,7 +311,15 @@ function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>
     lateSubmitByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_submit` },
     lateSubmitByInitiator: { grp: sql`f.initiator`, from: sql`${QUALITY} AND f.late_submit` },
     lateApprovalByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_approval` },
-    lateApprovalByApprover: task({ grp: sql`t.approver`, value: NULL }, sql`t.core AND t.late_approval`),
+    // F-543 / DEC-1027 A：按审批实例聚合，归属人 = 最后办理的已同意人（会签末节点同刻取 seq 最大），合计 = 晚审批实例数
+    lateApprovalByApprover: {
+      grp: sql`l.approver`,
+      from: sql`FROM facts f JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
+        WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
+          AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
+        ORDER BY t.acted_at DESC, t.seq DESC LIMIT 1) l ON true
+        WHERE f.status='approved' AND f.core AND f.late_approval`,
+    },
     submitLag: { value: SUBMIT_LAG, from: LAGGED },
     submitLagByCategory: { grp: sql`f.category`, value: SUBMIT_LAG, from: LAGGED },
     approveLag: { value: APPROVE_LAG, from: LAGGED },
