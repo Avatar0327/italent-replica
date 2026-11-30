@@ -55,7 +55,7 @@ export async function prepWorld(db: Db, label: string, start = '2026-10-01T12:00
       }),
       201,
     );
-    const rule = await json<{ id: string }>(
+    const rule = await json<{ id: string; revision: number }>(
       await admin('POST', '/preparation-rules', {
         ifMatch: 0,
         body: {
