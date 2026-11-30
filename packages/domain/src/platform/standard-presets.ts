@@ -270,13 +270,9 @@ function withoutInsuranceAdjust(permission: ObjectPermission): ObjectPermission 
 
 /** DEC-1035：省份字段只随系统管理员及人事管理员预置，不随专员或经理的全字段模板授予。 */
 function withoutProvinceFields(permission: ObjectPermission): ObjectPermission {
-  const field =
-    permission.objectCode === MODULE_OBJECTS.employmentRecord.code
-      ? PLACE_REGION_FIELD.code
-      : permission.objectCode === PERSONNEL_OBJECT
-        ? NATIVE_REGION_FIELD.code
-        : undefined;
-  if (!field) return permission;
+  const isEmployment = permission.objectCode === MODULE_OBJECTS.employmentRecord.code;
+  if (!isEmployment && permission.objectCode !== PERSONNEL_OBJECT) return permission;
+  const field = isEmployment ? PLACE_REGION_FIELD.code : NATIVE_REGION_FIELD.code;
   return { ...permission, fields: permission.fields.filter((f) => f.fieldCode !== field) };
 }
 
