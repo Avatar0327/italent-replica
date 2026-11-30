@@ -22,14 +22,19 @@ export const nameDisclosure = (routes: string, path: string, callAnchor: string)
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'const person = await listPersonAccess(deps, ctx);',
+          anchor: 'if (!(await disclosable(PERSONNEL_OBJECT))) return undefined;',
         },
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'return listPersonField(person, NAME_FIELD) ? person : undefined;',
+          anchor: 'return viewable && (fields === undefined || fields.has(NAME_FIELD));',
         },
-        { role: 'scope', unit: `${DISCLOSURE}#resolveNameDisclosure`, anchor: 'personScope(person.context)' },
+        {
+          role: 'scope',
+          unit: `${DISCLOSURE}#resolveNameDisclosure`,
+          anchor: 'resolveModuleScopeInTransaction(deps, ctx, tx, PERSONNEL_OBJECT,',
+        },
+        { role: 'scope', unit: `${DISCLOSURE}#resolveNameDisclosure`, anchor: 'personScope(person)' },
       ],
     },
     {
@@ -43,17 +48,17 @@ export const nameDisclosure = (routes: string, path: string, callAnchor: string)
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: "action: 'object.view', resource: ORGANIZATION_OBJECT",
+          anchor: 'if (!(await disclosable(ORGANIZATION_OBJECT))) return undefined;',
         },
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'if (!viewable || (fields !== undefined && !fields.has(NAME_FIELD))) return undefined;',
+          anchor: "action: 'object.view', resource: objectCode",
         },
         {
           role: 'scope',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'resolveModuleScope(deps, ctx, undefined, ORGANIZATION_OBJECT, `${ORGANIZATION_OBJECT}.detail`)',
+          anchor: 'resolveModuleScopeInTransaction(deps, ctx, tx, ORGANIZATION_OBJECT,',
         },
         {
           role: 'scope',

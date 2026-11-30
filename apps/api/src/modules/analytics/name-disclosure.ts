@@ -4,6 +4,7 @@
  * - 人员 / 账号背后的人员姓名 = 人员对象查看权 ∩ 人员 name 字段权 ∩ 人员列表数据范围；
  * - 组织名称 = 组织对象查看权 ∩ 组织 name 字段权 ∩ 组织详情页的数据范围（含创建人规则：详情 404 的组织不给名称）。
  * 看板自己的查看权与范围只决定“能看到哪些行”，不放宽名称；无字段权、范围外、撤权后一律不进结果（调用方填 null）。
+ * 授权（对象权、字段权、范围）与取名读同一个 repeatable read 快照（F-542 第 3 轮：撤权与调动交错时不得披露）。
  * 五个看板、导出之外的全部明细来源都走这一份，所以披露与否不因明细来源而异。
  */
 import { sql, withTenant, type Tx } from '@italent/db';
@@ -14,8 +15,12 @@ import type { TenantContext } from '../../tenant-context.js';
 import { rowsOf } from '../employment/read-model.js';
 import { personnelHooks } from '../employment/personnel-hooks.js';
 import { personScope } from '../personnel/access.js';
-import { getModuleViewableFields, resolveModuleScope, scopeSql } from '../permission/module-access.js';
-import { listPersonAccess, listPersonField } from '../permission/person-list-projection.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+  scopeSql,
+} from '../permission/module-access.js';
 import { creatorSql } from '../permission/scope-audit.js';
 
 const ORGANIZATION_OBJECT = MODULE_OBJECTS.organization.code;
@@ -28,61 +33,63 @@ const NONE: Names = new Map();
 
 export interface NameDisclosure {
   /** 员工 ID → 姓名。 */
-  employees(tx: Tx, ids: readonly (string | null | undefined)[]): Promise<Names>;
+  employees(ids: readonly (string | null | undefined)[]): Promise<Names>;
   /** 账号 ID → 其绑定员工的姓名（未绑定员工的账号没有名称）。 */
-  users(tx: Tx, ids: readonly (string | null | undefined)[]): Promise<Names>;
+  users(ids: readonly (string | null | undefined)[]): Promise<Names>;
   /** 组织 ID → asOf 当日有效版本的名称。 */
-  organizations(tx: Tx, ids: readonly (string | null | undefined)[], asOf: string): Promise<Names>;
-  /**
-   * 在打开租户事务之前先解析要用到的范围：范围解析走独立连接，放进事务里会占住连接再等连接。
-   * 没有要查的 ID（flag 为 false）的一侧不解析。
-   */
-  prepare(wants: { people: boolean; organizations: boolean }): Promise<void>;
+  organizations(ids: readonly (string | null | undefined)[], asOf: string): Promise<Names>;
 }
 
-/** 请求内最多算一次；并发调用共享同一个 promise。 */
+/** 同一事务内最多算一次；并发调用共享同一个 promise。 */
 function once<T>(compute: () => Promise<T>): () => Promise<T> {
   let cached: Promise<T> | undefined;
   return () => (cached ??= compute());
 }
 
+/** 授权与取名共用的一致读快照：repeatable read 只读事务（撤权、调动交错时不会拿旧范围去匹配新任职）。 */
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
 /**
- * 请求内按需解析权限，之后按页批量取名。没有披露权、没有要查的 ID 时不解析该对象的数据范围；
- * 范围解析失败（如 413 范围过大）只让对应名称为 null，不影响明细行（行只由看板自己的权限与范围决定）。
+ * 在调用方给的快照事务 `tx` 内按需解析权限，再按页批量取名：对象权、字段权、数据范围、取名查询读同一个快照，
+ * 授权走事务内接口（不另开连接，PGlite 单连接也不会死锁）。没有披露权、没有要查的 ID 时不解析该对象的数据范围；
+ * 范围解析失败（如 413 范围过大）只让对应一侧的名称为 null，不影响明细行（行只由看板自己的权限与范围决定）。
  */
-export function resolveNameDisclosure(deps: TenantRouteDeps, ctx: TenantContext): NameDisclosure {
-  /** 人员：对象查看权 + name 字段权通过后才取人员列表范围；返回 undefined = 不披露。 */
+export function resolveNameDisclosure(deps: TenantRouteDeps, ctx: TenantContext, tx: Tx): NameDisclosure {
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  /** 对象查看权 + name 字段权，二者缺一则不披露；不涉及数据范围。 */
+  const disclosable = async (objectCode: string) => {
+    const viewable = await authorize({ ...ctx, action: 'object.view', resource: objectCode });
+    const fields = await getModuleViewableFieldsInTransaction(deps, ctx, objectCode, tx);
+    return viewable && (fields === undefined || fields.has(NAME_FIELD));
+  };
+  /** 人员：先过对象 / 字段权，再取人员列表范围；返回 undefined = 不披露。 */
   const personAccess = once(async () => {
-    const viewable = await deps.authorize({ ...ctx, action: 'object.view', resource: PERSONNEL_OBJECT });
-    const fields = await getModuleViewableFields(deps, ctx, PERSONNEL_OBJECT);
-    if (!viewable || (fields !== undefined && !fields.has(NAME_FIELD))) return undefined;
+    if (!(await disclosable(PERSONNEL_OBJECT))) return undefined;
     return failClosed(async () => {
-      const person = await listPersonAccess(deps, ctx);
-      return listPersonField(person, NAME_FIELD) ? person : undefined;
+      const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, PERSONNEL_OBJECT, `${PERSONNEL_OBJECT}.list`);
+      return { ...ctx, scope, objectCode: PERSONNEL_OBJECT, now: deps.clock(), expectedRevision: 0, commandId: '' };
     });
   });
   /** 组织：与组织详情页同口径——取详情页范围（含“使用用户”创建人规则），详情 404 的组织不披露名称。 */
   const orgAccess = once(async () => {
-    const viewable = await deps.authorize({ ...ctx, action: 'object.view', resource: ORGANIZATION_OBJECT });
-    const fields = await getModuleViewableFields(deps, ctx, ORGANIZATION_OBJECT);
-    if (!viewable || (fields !== undefined && !fields.has(NAME_FIELD))) return undefined;
+    if (!(await disclosable(ORGANIZATION_OBJECT))) return undefined;
     return failClosed(() =>
-      resolveModuleScope(deps, ctx, undefined, ORGANIZATION_OBJECT, `${ORGANIZATION_OBJECT}.detail`),
+      resolveModuleScopeInTransaction(deps, ctx, tx, ORGANIZATION_OBJECT, `${ORGANIZATION_OBJECT}.detail`),
     );
   });
 
   const personName = sql`${personnelHooks.currentName(ctx.tenantId, sql`e.id`, sql`e.name`)}`;
-  async function employees(tx: Tx, ids: readonly (string | null | undefined)[]): Promise<Names> {
+  async function employees(ids: readonly (string | null | undefined)[]): Promise<Names> {
     const list = unique(ids);
     const person = list.length ? await personAccess() : undefined;
     if (!person) return NONE;
     const rows = rowsOf<{ id: string; name: string }>(
       await tx.execute(sql`SELECT e.id, (${personName})::text AS name FROM employment_employees e
-        WHERE e.tenant_id=${ctx.tenantId} AND e.id=ANY(${arrayOf(list)}::uuid[]) AND ${personScope(person.context)}`),
+        WHERE e.tenant_id=${ctx.tenantId} AND e.id=ANY(${arrayOf(list)}::uuid[]) AND ${personScope(person)}`),
     );
     return new Map(rows.map((row) => [row.id, row.name]));
   }
-  async function users(tx: Tx, ids: readonly (string | null | undefined)[]): Promise<Names> {
+  async function users(ids: readonly (string | null | undefined)[]): Promise<Names> {
     const list = unique(ids);
     const person = list.length ? await personAccess() : undefined;
     if (!person) return NONE;
@@ -91,11 +98,11 @@ export function resolveNameDisclosure(deps: TenantRouteDeps, ctx: TenantContext)
         FROM permission_user_person_links u
         JOIN employment_employees e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
         WHERE u.tenant_id=${ctx.tenantId} AND u.user_id=ANY(${arrayOf(list)}::uuid[])
-          AND ${personScope(person.context)}`),
+          AND ${personScope(person)}`),
     );
     return new Map(rows.map((row) => [row.id, row.name]));
   }
-  async function organizations(tx: Tx, ids: readonly (string | null | undefined)[], asOf: string): Promise<Names> {
+  async function organizations(ids: readonly (string | null | undefined)[], asOf: string): Promise<Names> {
     const list = unique(ids);
     const orgScope = list.length ? await orgAccess() : undefined;
     if (!orgScope) return NONE;
@@ -111,10 +118,7 @@ export function resolveNameDisclosure(deps: TenantRouteDeps, ctx: TenantContext)
     );
     return new Map(rows.map((row) => [row.id, row.name]));
   }
-  async function prepare(wants: { people: boolean; organizations: boolean }): Promise<void> {
-    await Promise.all([wants.people ? personAccess() : undefined, wants.organizations ? orgAccess() : undefined]);
-  }
-  return { employees, users, organizations, prepare };
+  return { employees, users, organizations };
 }
 
 /** 范围解析失败（如 413 范围过大）按“不披露”处理；非业务错误（数据库故障等）照常抛出。 */
@@ -139,17 +143,12 @@ interface PersonOrgRow {
 /** 明细行带员工 / 组织 ID 的看板（B48 / B49 / B50 / B55）共用：补 employeeName / organizationName，其余键原样保留。 */
 export async function withPersonOrgNames<T extends PersonOrgRow>(
   disclosure: NameDisclosure,
-  tx: Tx,
   asOf: string,
   items: readonly T[],
 ) {
   const [people, orgs] = await Promise.all([
-    disclosure.employees(
-      tx,
-      items.map((item) => item.employeeId),
-    ),
+    disclosure.employees(items.map((item) => item.employeeId)),
     disclosure.organizations(
-      tx,
       items.map((item) => item.organizationId),
       asOf,
     ),
@@ -161,19 +160,19 @@ export async function withPersonOrgNames<T extends PersonOrgRow>(
   }));
 }
 
-/** 路由一步到位：先（按需）解析权限，再在租户事务里补名称。 */
+/** 路由一步到位：在同一个只读快照事务里解析权限并补名称。 */
 export async function discloseNames<T extends PersonOrgRow>(
   deps: TenantRouteDeps,
   ctx: TenantContext,
   asOf: string,
   items: readonly T[],
 ) {
-  const disclosure = resolveNameDisclosure(deps, ctx);
-  await disclosure.prepare({
-    people: unique(items.map((item) => item.employeeId)).length > 0,
-    organizations: unique(items.map((item) => item.organizationId)).length > 0,
-  });
-  return withTenant(deps.db, ctx.tenantId, (tx) => withPersonOrgNames(disclosure, tx, asOf, items));
+  return withTenant(
+    deps.db,
+    ctx.tenantId,
+    (tx) => withPersonOrgNames(resolveNameDisclosure(deps, ctx, tx), asOf, items),
+    SNAPSHOT,
+  );
 }
 
 type ProcessRow = Readonly<Record<string, unknown>>;
@@ -186,29 +185,21 @@ export async function discloseProcessNames<T extends ProcessRow>(
   asOf: string,
   items: readonly T[],
 ) {
-  const disclosure = resolveNameDisclosure(deps, ctx);
-  const column = (key: string) => items.map((row) => idOf(row, key));
-  await disclosure.prepare({
-    people:
-      unique([...column('currentApproverUserId'), ...column('initiatorUserId'), ...column('directManagerId')]).length >
-      0,
-    organizations: unique(column('departmentId')).length > 0,
-  });
-  return withTenant(deps.db, ctx.tenantId, (tx) => withProcessNames(disclosure, tx, asOf, items, column));
+  return withTenant(
+    deps.db,
+    ctx.tenantId,
+    (tx) => withProcessNames(resolveNameDisclosure(deps, ctx, tx), asOf, items),
+    SNAPSHOT,
+  );
 }
 
-async function withProcessNames<T extends ProcessRow>(
-  disclosure: NameDisclosure,
-  tx: Tx,
-  asOf: string,
-  items: readonly T[],
-  column: (key: string) => (string | null)[],
-) {
+async function withProcessNames<T extends ProcessRow>(disclosure: NameDisclosure, asOf: string, items: readonly T[]) {
+  const column = (key: string) => items.map((row) => idOf(row, key));
   const [approvers, initiators, managers, departments] = await Promise.all([
-    disclosure.users(tx, column('currentApproverUserId')),
-    disclosure.users(tx, column('initiatorUserId')),
-    disclosure.employees(tx, column('directManagerId')),
-    disclosure.organizations(tx, column('departmentId'), asOf),
+    disclosure.users(column('currentApproverUserId')),
+    disclosure.users(column('initiatorUserId')),
+    disclosure.employees(column('directManagerId')),
+    disclosure.organizations(column('departmentId'), asOf),
   ]);
   return items.map((row) =>
     'initiatorUserId' in row
