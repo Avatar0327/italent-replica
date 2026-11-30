@@ -60,9 +60,9 @@ const slot = (w: PrepWorld, onError: (e: unknown) => void = () => undefined) =>
   runPreparationSlot(w.db, () => w.clock.now, onError);
 const state = (w: PrepWorld) =>
   withTenant(w.db, w.tenant, async (tx) => {
-    const [row] = rowsOf<{ failures: number; retryAt: string | null }>(
-      await tx.execute(sql`SELECT prep_failures AS failures, prep_retry_at::text AS "retryAt"
-        FROM onboarding_entry_cases WHERE tenant_id = ${w.tenant}`),
+    const [row] = rowsOf<{ failures: number; retryAt: string | null; attempt: number }>(
+      await tx.execute(sql`SELECT prep_failures AS failures, prep_retry_at::text AS "retryAt",
+        prep_launch_attempt AS attempt FROM onboarding_entry_cases WHERE tenant_id = ${w.tenant}`),
     );
     return row!;
   });
@@ -130,13 +130,76 @@ run('AC-EN-BE16-06 P2-2 准备事项作业的尝试认领（真 PostgreSQL）', 
       () => undefined,
     );
     await entered;
-    await w.db.execute(sql`SELECT pg_terminate_backend(${probe.pid})`);
+    const [killed] = rowsOf<{ ok: boolean }>(await w.db.execute(sql`SELECT pg_terminate_backend(${probe.pid}) AS ok`));
+    expect(probe.pid).toBeGreaterThan(0);
+    expect(killed!.ok).toBe(true);
     open();
     await first;
+    // 续跑前：被杀会话的认领与结果一并回滚，没有任何已提交的痕迹
+    expect(await w.tasks()).toEqual([]);
+    expect(await state(w)).toMatchObject({ failures: 0, retryAt: null, attempt: 0 });
     void Promise.race([victim.close(), new Promise((resolve) => setTimeout(resolve, 1000))]);
     probe.mode = 'ok';
     await slot(w);
     expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
     expect(await state(w)).toMatchObject({ failures: 0, retryAt: null });
   });
+  it('前 100 个员工锁持续被占：窗口外候选在锁仍持有时已完成发起与自动催办', async () => {
+    const label = 'ZZ_BE16_CLAIM_WINDOW';
+    const w = await prepWorld(testDb().db, label);
+    const a = await w.member(label + '_A');
+    await w.configure([{ kind: 'member', id: a.id }]);
+    for (let i = 0; i < 101; i++) await w.pending(`${label}_${i}`, '2026-10-08');
+    const cases = await withTenant(w.db, w.tenant, async (tx) =>
+      rowsOf<{ id: string; employeeId: string }>(
+        await tx.execute(sql`SELECT id, employee_id AS "employeeId" FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} ORDER BY id`),
+      ),
+    );
+    const held = cases.slice(0, 100).map((row) => sql`${row.employeeId}::uuid`);
+    const target = cases[100]!;
+    const hold = async () => {
+      let release: () => void = () => undefined;
+      let ready: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const locked = new Promise<void>((resolve) => (ready = resolve));
+      const holder = withTenant(w.db, w.tenant, async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM employment_employees WHERE tenant_id = ${w.tenant}
+          AND id IN (${sql.join(held, sql`, `)}) FOR NO KEY UPDATE`);
+        ready();
+        await gate;
+      });
+      await locked;
+      return async () => {
+        release();
+        await holder;
+      };
+    };
+    const taskCases = () =>
+      withTenant(w.db, w.tenant, async (tx) =>
+        rowsOf<{ caseId: string; remindOn: string | null }>(
+          await tx.execute(sql`SELECT case_id AS "caseId", next_remind_on::text AS "remindOn"
+            FROM onboarding_preparation_tasks WHERE tenant_id = ${w.tenant} ORDER BY case_id`),
+        ),
+      );
+    // 发起：前 100 个员工锁一直被占，同一轮里窗口外的第 101 个已有待办
+    w.clock.now = new Date('2026-10-05T12:00:00Z');
+    let release = await hold();
+    try {
+      await slot(w);
+      expect((await taskCases()).map((row) => row.caseId)).toEqual([target.id]);
+      await release();
+      await slot(w);
+      expect(await taskCases()).toHaveLength(101);
+      // 自动催办：前 100 个再被占，窗口外的第 101 个照常催办并推进到下一业务日
+      w.clock.now = new Date('2026-10-06T12:00:00Z');
+      release = await hold();
+      await slot(w);
+      const due = (await taskCases()).filter((row) => row.remindOn === '2026-10-06');
+      expect(due).toHaveLength(100);
+      expect(due.map((row) => row.caseId)).not.toContain(target.id);
+    } finally {
+      await release();
+    }
+  }, 900_000);
 });
