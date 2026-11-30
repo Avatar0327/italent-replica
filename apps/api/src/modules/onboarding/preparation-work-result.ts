@@ -2,7 +2,7 @@ import { isUuid, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import {
-  voidedRef,
+  voidedLowerRef,
   voidedSchema,
   type CommandResultDeps,
   type CommandResultRegistration,
@@ -39,7 +39,7 @@ const registration = (commandType: string): CommandResultRegistration => ({
   commandType,
   authorize: (tx, deps, ctx, body) => requireVisible(tx, deps, ctx, parse(body).id),
   // 单条办理的作废回执必须带任务 ID（路由登记），缺失时按不存在处理；批量父回执没有任务 ID，只复核查看权
-  voidedPayload: voidedSchema(commandType === COMPLETE_ONE ? { ref: voidedRef } : {}),
+  voidedPayload: voidedSchema(commandType === COMPLETE_ONE ? { ref: voidedLowerRef } : {}),
   authorizeVoided: (tx, deps, ctx, ref) => {
     if (commandType === COMPLETE_ONE && !(ref && isUuid(ref))) throw new AppError('NOT_FOUND', '待办不存在');
     return requireVisible(tx, deps, ctx, commandType === COMPLETE_ONE ? ref : undefined);

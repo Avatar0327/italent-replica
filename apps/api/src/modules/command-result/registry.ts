@@ -24,6 +24,8 @@ export const voidedSchema = <Shape extends z.ZodRawShape>(shape: Shape) =>
 
 /** 写入口登记的来源 / 对象标识，与各入口 `isUuid` 校验同口径。 */
 export const voidedRef = z.string().refine(isUuid);
+/** 经 `uuidParam` 小写化后登记的 ref（ESIGN 来源、#829 单条）：写入端只落小写，大写是异常台账。方案 PATCH / DELETE 登记原始路径，用 `voidedRef`。 */
+export const voidedLowerRef = voidedRef.refine((ref) => ref === ref.toLowerCase());
 
 /** 授权与投影在发起人匹配后的同一租户事务内执行。 */
 export interface CommandResultRegistration {

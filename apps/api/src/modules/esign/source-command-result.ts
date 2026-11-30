@@ -5,7 +5,7 @@ import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import {
   hideDeniedVoided,
-  voidedRef,
+  voidedLowerRef,
   voidedSchema,
   type CommandResultDeps,
   type CommandResultRegistration,
@@ -69,7 +69,7 @@ export const ESIGN_COMMAND_RESULTS: readonly CommandResultRegistration[] = SOURC
     commandType,
     project: projectSourceSignReceipt,
     // 作废行没有任务 ID，凭路由登记的来源 ID 复核发起人账号与来源编辑权 / 范围（F-599）
-    voidedPayload: voidedSchema({ ref: voidedRef }),
+    voidedPayload: voidedSchema({ ref: voidedLowerRef }),
     authorizeVoided: (tx, deps, ctx, ref) =>
       hideDeniedVoided(async () => {
         if (!(ref && isUuid(ref))) throw new AppError('NOT_FOUND', '签署回执不存在');

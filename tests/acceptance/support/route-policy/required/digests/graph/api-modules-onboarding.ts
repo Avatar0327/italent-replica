@@ -1780,7 +1780,7 @@ export const GRAPH: Graph = {
     '#registration',
   ],
   'apps/api/src/modules/onboarding/preparation-work-result.ts#registration': [
-    'apps/api/src/modules/command-result/registry.ts#voidedRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     '#COMPLETE_ONE',
     '#parse',

@@ -813,7 +813,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/esign/source-command-result.ts': {
     ENTRY_SIGN_COMMAND: '419802c64d04',
-    ESIGN_COMMAND_RESULTS: '9a94c3a4a435',
+    ESIGN_COMMAND_RESULTS: '97d0c8311797',
     OFFER_SIGN_COMMAND: 'a490ebca2498',
     projectSourceSignReceipt: '4d9af9dcff3e',
     requireEntrySignSource: '9eb4bd509957',
@@ -3049,7 +3049,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/esign/routes.ts#write': '00948d49ad44',
   'apps/api/src/modules/esign/routes.ts#writeScene': '93673ebba87d',
   'apps/api/src/modules/esign/source-command-result.ts#ENTRY_SIGN_COMMAND': 'e3b0c44298fc',
-  'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS': 'd91b7ad8051c',
+  'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS': '825bc192a583',
   'apps/api/src/modules/esign/source-command-result.ts#OFFER_SIGN_COMMAND': 'e3b0c44298fc',
   'apps/api/src/modules/esign/source-command-result.ts#projectSourceSignReceipt': '022ae139b436',
   'apps/api/src/modules/esign/source-command-result.ts#requireEntrySignSource': '229569db8888',
