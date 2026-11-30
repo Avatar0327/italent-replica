@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useSession } from '../foundation/Session.js';
+import type { Filters } from '../hr-reports/model.js';
 import { useReportRetryWait } from '../hr-reports/ReportReadState.js';
 import { useReportRead } from '../hr-reports/useReportRead.js';
+import { boardFilterMemory, boardMemoryFilters, snapshotBoardFilters } from './board-filter-memory.js';
+import type { BoardMemoryCode, RememberedFilters } from './board-filter-memory.js';
 import { readStatus } from './model.js';
 
 interface BoardResponse {
@@ -21,17 +25,66 @@ function detailInvalidation(error: unknown, data?: BoardResponse): Invalidated |
   return undefined;
 }
 
-export function useBoardRead<Query, Target, Overview extends BoardResponse, Detail extends BoardResponse>(
-  initial: Query,
-  overviewUrl: (query: Query) => string,
-  detailUrl: (selection: Selection<Target>, query: Query) => string | null,
-  inlineUrl?: (overview: Overview, query: Query, page: number) => string | null,
+function useBoardMemory(initial: Filters, code?: BoardMemoryCode) {
+  const { tenantId, userId, identityKey } = useSession();
+  const storage = useMemo(
+    () => code && boardFilterMemory({ tenantId, userId, identityKey }, code),
+    [code, tenantId, userId, identityKey],
+  );
+  const [saved, setSaved] = useState<RememberedFilters | null>();
+  useLayoutEffect(() => {
+    if (storage) setSaved(storage.load() ?? null);
+  }, [storage]);
+  const [invalid, setInvalid] = useState(false);
+  const [draft, setDraft] = useState({ filters: initial, version: 0, customDates: false });
+  const pending = saved ? boardMemoryFilters(initial, saved) : undefined;
+  return {
+    storage,
+    restoring: Boolean(storage && saved !== null),
+    controls(run: (filters: Filters) => void) {
+      const replace = (filters: Filters, customDates = false) => {
+        setSaved(null);
+        setDraft((previous) => ({ filters, customDates, version: previous.version + 1 }));
+        run(filters);
+      };
+      return {
+        draft,
+        pending,
+        invalid,
+        resolve(valid: boolean) {
+          if (!pending) return;
+          if (!valid) {
+            storage?.clear();
+            setInvalid(true);
+          }
+          replace(valid ? pending : initial, Boolean(valid && saved && !saved.preset));
+        },
+        reset() {
+          storage?.clear();
+          setInvalid(false);
+          replace(initial);
+        },
+      };
+    },
+  };
+}
+
+export function useBoardRead<Target, Overview extends BoardResponse, Detail extends BoardResponse>(
+  initial: Filters,
+  overviewUrl: (query: Filters) => string,
+  detailUrl: (selection: Selection<Target>, query: Filters) => string | null,
+  code?: BoardMemoryCode,
+  inlineUrl?: (overview: Overview, query: Filters, page: number) => string | null,
 ) {
-  const [query, setQuery] = useState({ filters: initial, generation: 0 });
+  const { restoring, storage, controls } = useBoardMemory(initial, code);
+  const [query, setQuery] = useState<{ filters: Filters; generation: number; remember?: RememberedFilters }>({
+    filters: initial,
+    generation: 0,
+  });
   const [selected, select] = useState<Selection<Target> & { open: boolean }>();
   const [detailGeneration, setDetailGeneration] = useState(0);
   const [invalidated, setInvalidated] = useState<Invalidated>();
-  const read = useReportRead<Overview>(invalidated ? null : overviewUrl(query.filters), query.generation);
+  const read = useReportRead<Overview>(invalidated || restoring ? null : overviewUrl(query.filters), query.generation);
   const [inlinePage, setInlinePage] = useState({ page: 1, generation: 0 });
   const inline = useReportRead<Detail>(
     read.data?.hasDataPermission && inlineUrl ? inlineUrl(read.data, query.filters, inlinePage.page) : null,
@@ -56,15 +109,18 @@ export function useBoardRead<Query, Target, Overview extends BoardResponse, Deta
   if (retryAt > lastRetryAt) setLastRetryAt(retryAt);
   const waiting = useReportRetryWait(Math.max(retryAt, lastRetryAt));
   const data = blocked ? undefined : read.data;
+  useLayoutEffect(() => {
+    if (query.remember) storage?.save(query.remember, data?.hasDataPermission === true);
+  }, [storage, query.remember, data]);
 
   const changeInlinePage = (page: number) => {
     setInlinePage((previous) => ({ page, generation: previous.generation + 1 }));
   };
-  const apply = (filters: Query) => {
+  const run = (filters: Filters, remember?: RememberedFilters) => {
     if (inlineUrl) changeInlinePage(1);
     select(undefined);
     setInvalidated(undefined);
-    setQuery((previous) => ({ filters, generation: previous.generation + 1 }));
+    setQuery((previous) => ({ filters, remember, generation: previous.generation + 1 }));
   };
   const changeDetail = (selection: Selection<Target>) => {
     select({ ...selection, open: true });
@@ -83,8 +139,10 @@ export function useBoardRead<Query, Target, Overview extends BoardResponse, Deta
     forbidden: blocked === 'forbidden' || readStatus(read.error) === 403,
     login: blocked === 'login' || readStatus(read.error) === 401,
     noScope: blocked === 'scope' || data?.hasDataPermission === false,
-    apply,
-    retry: () => apply(query.filters),
+    apply: (filters: Filters, customDates = false) =>
+      run(filters, code ? snapshotBoardFilters(code, filters, initial, customDates) : undefined),
+    retry: () => run(query.filters, query.remember),
+    memory: controls(run),
     changeDetail,
     detailDrawer: {
       open: selected?.open ?? false,

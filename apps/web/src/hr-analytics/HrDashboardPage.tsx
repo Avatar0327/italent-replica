@@ -79,9 +79,9 @@ function ScopeNotes() {
 }
 
 function ManagementBoard({ title, today, refresh }: BoardProps) {
-  const board = useBoardRead<string, DashboardMetric, DashboardOverview, DashboardDetail>(
-    today,
-    overviewUrl,
+  const board = useBoardRead<DashboardMetric, DashboardOverview, DashboardDetail>(
+    { asOf: today },
+    ({ asOf }) => overviewUrl(asOf!),
     ({ target, asOf, page }) => detailUrl(target.code, asOf, page),
   );
   const { data, read, detail, selected, waiting, forbidden, noScope } = board;
@@ -102,7 +102,7 @@ function ManagementBoard({ title, today, refresh }: BoardProps) {
           busy={read.loading || forbidden}
           submitDisabled={waiting}
           validate={({ asOf }) => validAsOf(asOf ?? '')}
-          apply={({ asOf }) => board.apply(asOf!)}
+          apply={board.apply}
         />
         {data && <p className="hr-dashboard-date">{m.asOf(data.asOf)}</p>}
       </div>
@@ -175,7 +175,7 @@ export function HrDashboardPage() {
         ))}
       </nav>
       <Board
-        key={`${session.tenantId}/${session.identityKey}/${tab.path}`}
+        key={JSON.stringify([session.tenantId, session.userId, session.identityKey, tab.path])}
         title={tab.label}
         today={today}
         refresh={refresh}

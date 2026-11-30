@@ -1,8 +1,8 @@
 import { Select } from 'antd';
 import { pageQuery, type ApiClient } from '../foundation/client.js';
-import type { QueryField } from '../hr-reports/ReportFilters.js';
 import { m as report } from '../hr-reports/messages.js';
 import { CandidateHint, useCandidates, type CandidateState } from './BoardCandidates.js';
+import type { BoardQueryField } from './BoardQueryFilters.js';
 import { contractTermOptions } from './contract-board-model.js';
 import { m } from './messages.js';
 import { asOfBounds } from './model.js';
@@ -31,13 +31,14 @@ async function readMasters(api: ApiClient, path: string, signal: AbortSignal) {
   return { items: [] };
 }
 
-function masterField(key: 'companyId' | 'typeId', state: CandidateState<MasterCandidate>): QueryField {
+function masterField(key: 'companyId' | 'typeId', state: CandidateState<MasterCandidate>): BoardQueryField {
   const label = m.contract.filters[key];
   const options = state.items.map(({ id, name }) => ({ value: id, label: name }));
   return {
     key,
     label,
     options,
+    availability: state.availability,
     control: (value, busy, change) => (
       <>
         <Select<string>
@@ -58,7 +59,7 @@ function masterField(key: 'companyId' | 'typeId', state: CandidateState<MasterCa
   };
 }
 
-export function useContractFilterFields(enabled: boolean): QueryField[] {
+export function useContractFilterFields(enabled: boolean): BoardQueryField[] {
   const base = '/api/tenant/contracts/master-data';
   const companies = useCandidates<MasterCandidate>(enabled ? `${base}/companies` : null, readMasters);
   const types = useCandidates<MasterCandidate>(enabled ? `${base}/types` : null, readMasters);
