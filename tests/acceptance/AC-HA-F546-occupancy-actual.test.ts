@@ -128,4 +128,14 @@ describe('AC-HA-F546 编制实有人员按方案占编条件', () => {
       vacancy: 10,
     });
   });
+
+  it('AC-HA-F546-08 实有人员扣除方案的不占编组织：父组织 1 + 被排除子组织 1 → 实有 1，缺编 9，执行率 0.1', async () => {
+    const parent = await w.org(name('占编上级'));
+    const excluded = await w.org(name('不占编下级'), parent);
+    const s = await setup([], [excluded.id], parent);
+    const here = await w.hire(name('本级'), '2026-02-01', s.org);
+    await w.hire(name('不占编'), '2026-02-01', excluded);
+    await expectActual(s.id, 1);
+    await movementClient(w.db, w.who).expectCount(MOVEMENT_BASE, '3.1.36', ids(here), `asOf=${DAY}`, s.id);
+  });
 });
