@@ -17,8 +17,15 @@ export interface CommandResultRegistration {
   /**
    * DEC-956 作废回执的授权（可选）。作废行没有成功回执，只可能带发起方在 `voidRef` 里登记的来源标识；
    * 登记它的类型在交出“未执行”摘要前必须先过这里（NOT_FOUND 即路由 404）。未登记的类型保持原行为，不变宽也不变窄。
+   * `orgIds` 是发起方登记的请求目标组织（创建类没有对象引用时据此复核当前范围）；没登记时为 undefined。
    */
-  authorizeVoided?(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, ref: string | undefined): Promise<void>;
+  authorizeVoided?(
+    tx: Tx,
+    deps: CommandResultDeps,
+    ctx: TenantContext,
+    ref: string | undefined,
+    orgIds?: readonly string[],
+  ): Promise<void>;
 }
 
 /** 路由装配时建立索引；重复类型没有覆盖顺序。 */

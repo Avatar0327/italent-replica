@@ -102,9 +102,10 @@ async function voidedVisible(
   body: unknown,
 ) {
   if (!deps) return false;
-  const { ref } = (body ?? {}) as { ref?: unknown };
+  const { ref, orgIds } = (body ?? {}) as { ref?: unknown; orgIds?: unknown };
+  const targets = Array.isArray(orgIds) && orgIds.every((id) => typeof id === 'string') ? orgIds : undefined;
   try {
-    await registration.authorizeVoided?.(tx, deps, ctx, typeof ref === 'string' ? ref : undefined);
+    await registration.authorizeVoided?.(tx, deps, ctx, typeof ref === 'string' ? ref : undefined, targets);
     return true;
   } catch (error) {
     if (error instanceof AppError && error.code === 'NOT_FOUND') return false;

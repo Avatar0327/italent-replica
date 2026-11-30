@@ -229,7 +229,7 @@ export const DIGESTS: Digests = {
     latestFailureGroup: 'c0081166b9c5',
     readOwnCommandResult: '75ad433f6b94',
     readRegisteredCommandResult: 'dc339a3c1776',
-    voidedVisible: '462da5b33dff',
+    voidedVisible: 'fa932b4a1377',
   },
   'apps/api/src/modules/contracts/context.ts': {
     checkFields: 'a4706994f2b8',
@@ -1307,7 +1307,7 @@ export const DIGESTS: Digests = {
     readScheme: 'f8b28e706eed',
   },
   'apps/api/src/modules/onboarding/integration-schemes-result.ts': {
-    INTEGRATION_SCHEME_COMMAND_RESULTS: '35807713384e',
+    INTEGRATION_SCHEME_COMMAND_RESULTS: '1128fce71aec',
   },
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts': {
     'route:DELETE /schemes/:id': 'd65087749ba7',
@@ -1315,7 +1315,7 @@ export const DIGESTS: Digests = {
     'route:GET /schemes/:id': '6a7ca34929d6',
     'route:PATCH /schemes/:id': '83688e1b10b8',
     'route:POST /schemes': '79891c9e6792',
-    schemeWrite: '04bbe10b6780',
+    schemeWrite: 'a94f0fc5959e',
   },
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
@@ -2631,7 +2631,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/command-result/service.ts#latestFailureGroup': 'f174a8f63f77',
   'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': 'd1f6048313d5',
   'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': '19453c7ecdc7',
-  'apps/api/src/modules/command-result/service.ts#voidedVisible': '41903ba0cf58',
+  'apps/api/src/modules/command-result/service.ts#voidedVisible': 'e47023c9c670',
   'apps/api/src/modules/contracts/context.ts#checkFields': '670343aebdbc',
   'apps/api/src/modules/contracts/context.ts#checkScope': '38843b4c716f',
   'apps/api/src/modules/contracts/imports.ts#checkImportScope': '0564049c27e2',
@@ -3402,7 +3402,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeScope': 'ca14c06dc9ba',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#listSchemes': '8211a5027d53',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme': '8e222edf6120',
-  'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': 'b5bd1522eb86',
+  'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': '530d57b0c8d4',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:DELETE /schemes/:id': '7ea152dd3130',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:GET /schemes': 'b805979fd3e4',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:GET /schemes/:id': 'a1b0408c00d6',
