@@ -60,12 +60,14 @@ const list = (items: readonly string[]) =>
 /** 人事看板与人员流动（BE-13b）共用的“在职口径”雇佣关系：内部员工 + 实习生（外部人员不计）。 */
 export const WORKING_TYPES = ['internal', 'intern'];
 /**
- * 员工在 asOf 的雇佣关系（任职周期，实习转正另开新周期）∈ 在职口径：取入职日期距 asOf 最近且不晚于它的周期，
- * 都晚于 asOf 时取最早的一个（单据可能先于入职日期发起）；没有任职周期的人不计。
+ * 员工在 asOf 的雇佣关系（任职周期，实习转正另开新周期）：取主职时间轴上覆盖 asOf 的那一段任职记录所属的周期——
+ * 开始日当天起算、离职 / 退休生效前一天止；还没开始、已离职或重聘间隙里没有覆盖的周期，不回退到前后的周期，不计。
  */
-const workingEmployee = (c: DashboardAsOf, employeeId: SQL) => sql`(SELECT k.employ_type FROM employment_cycles k
-  WHERE k.tenant_id=${c.tenantId} AND k.employee_id=${employeeId}
-  ORDER BY (k.entry_date > ${c.asOf}::date), abs(k.entry_date - ${c.asOf}::date) LIMIT 1) IN (${list(WORKING_TYPES)})`;
+const workingEmployee = (c: DashboardAsOf, employeeId: SQL) => sql`(SELECT k.employ_type FROM employment_timeline tl
+  JOIN employment_records r ON r.tenant_id=tl.tenant_id AND r.id=tl.record_id
+  JOIN employment_cycles k ON k.tenant_id=r.tenant_id AND k.id=r.staff_id
+  WHERE tl.tenant_id=${c.tenantId} AND tl.employee_id=${employeeId} AND tl.valid_during @> ${c.asOf}::date
+    AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement') LIMIT 1) IN (${list(WORKING_TYPES)})`;
 const yearStart = (asOf: string) => `${asOf.slice(0, 4)}-01-01`;
 const monthStart = (asOf: string) => `${asOf.slice(0, 7)}-01`;
 /** asOf 当日结束（次日 0 点，租户时区）：记录时间严格早于它即“asOf 时已知”（同退休视图）。 */
