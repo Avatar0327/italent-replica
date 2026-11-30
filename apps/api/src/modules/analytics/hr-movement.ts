@@ -23,7 +23,8 @@ import { listExitDictionary } from '../employment/exit-dictionaries.js';
 import { rowsOf } from '../employment/read-model.js';
 import { listCapacities, type CapacityRecord } from '../establishment/capacity-read.js';
 import { readOrganizationProjections } from '../establishment/projection-read.js';
-import type { EmploymentContext } from '../employment/types.js';
+import { loadSchemeBatch, type OccupancyRange } from '../establishment/schemes.js';
+import type { EmploymentContext, PresetFields } from '../employment/types.js';
 import { readTransferCatalog } from '../transfer/configuration.js';
 import {
   current,
@@ -75,9 +76,15 @@ export interface MovementTransfer {
   readonly effectiveDate: string;
   readonly typeCode: string | null;
 }
+/** 时点在职的一个人；occupancy 是方案占编条件会用到的任职字段（F-546），按方案占编范围裁剪实有人员时用。 */
+export interface SnapshotPerson {
+  readonly employeeId: string;
+  readonly departmentId: string | null;
+  readonly occupancy: Partial<PresetFields>;
+}
 export interface MovementData {
   /** 日期 → 当天在职的人（每人一行）。 */
-  readonly snapshots: ReadonlyMap<string, readonly { employeeId: string; departmentId: string | null }[]>;
+  readonly snapshots: ReadonlyMap<string, readonly SnapshotPerson[]>;
   readonly exits: readonly MovementExit[];
   readonly hires: readonly MovementHire[];
   readonly transfers: readonly MovementTransfer[];
@@ -136,18 +143,41 @@ const PROFILE = sql`LEFT JOIN LATERAL (SELECT v.gender, v.birthday::text AS birt
     v.education_level AS "educationLevel" FROM personnel_employee_versions v
   WHERE v.tenant_id=m.tenant_id AND v.employee_id=m.employee_id ORDER BY v.revision DESC LIMIT 1) pv ON true`;
 
+/** 方案占编条件可用的任职字段（schemes.ts 的白名单，键与 PresetFields 同名）。 */
+const OCCUPANCY_FIELDS: Readonly<Record<string, string>> = {
+  employType: 'employ_type',
+  employmentForm: 'employment_form',
+  employmentType: 'employment_type',
+  employmentSource: 'employment_source',
+  positionId: 'position_id',
+  postId: 'post_id',
+  levelId: 'level_id',
+  gradeId: 'grade_id',
+  sequenceId: 'sequence_id',
+  dimension1: 'dimension1',
+  dimension2: 'dimension2',
+  dimension3: 'dimension3',
+  dimension4: 'dimension4',
+  dimension5: 'dimension5',
+};
+const OCCUPANCY = sql`jsonb_build_object(${sql.join(
+  Object.entries(OCCUPANCY_FIELDS).map(([key, column]) => sql`${key}::text, ${current(column)}`),
+  sql`, `,
+)})`;
+
 async function snapshots(tx: Tx, a: MovementContext, days: readonly string[]) {
-  const rows = rowsOf<{ day: string; employeeId: string; departmentId: string | null }>(
-    await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId"
+  const rows = rowsOf<{ day: string } & SnapshotPerson>(
+    await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId",
+        m.occupancy
       FROM unnest(${dateArray(days)}) d(day)
       JOIN LATERAL (SELECT DISTINCT ON (r.employee_id) r.employee_id, ${current('department_id')} AS org_id,
-          NULL::uuid AS creator_id
+          ${OCCUPANCY} AS occupancy, NULL::uuid AS creator_id
         ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(WORKING_TYPES))}
         ORDER BY r.employee_id, t.start_date DESC, t.sort_order DESC) m ON true
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY day, m.employee_id`),
   );
-  const byDay = new Map<string, { employeeId: string; departmentId: string | null }[]>(days.map((d) => [d, []]));
+  const byDay = new Map<string, SnapshotPerson[]>(days.map((d) => [d, []]));
   for (const { day, ...person } of rows) byDay.get(day)?.push(person);
   return byDay;
 }
@@ -280,6 +310,8 @@ export interface MovementEstablishment {
   readonly inclusiveCapacity: number | null;
   readonly pendingIn: number;
   readonly pendingOut: number;
+  /** 编制对象所属方案的占编人员范围（空 = 内部员工 + 实习生全部计占编），实有人员按它裁剪（F-546）。 */
+  readonly occupancyRanges: readonly OccupancyRange[];
 }
 const CAPACITY_PAGE = 200;
 const CAPACITY_LIMIT = 5_000;
@@ -315,6 +347,9 @@ export async function loadEstablishment(
     WORKING_TYPES,
     visible.map((person) => person.employeeId),
   );
+  const schemes = new Map(
+    (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
+  );
   return rows.map((capacity, index) => ({
     id: capacity.id,
     orgId: capacity.orgId,
@@ -322,6 +357,7 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
+    occupancyRanges: schemes.get(capacity.schemeId)?.occupancyRanges ?? [],
   }));
 }
 

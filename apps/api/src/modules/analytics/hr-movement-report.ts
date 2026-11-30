@@ -341,10 +341,10 @@ function establishmentTable(x: ReportLookup, day: string) {
       key: e.id,
       label: x.tree.name(e.orgId),
       group: {
-        ...establishmentColumns(e, actualStaff(x.data, day, x.tree, e.orgId).length),
+        ...establishmentColumns(e, actualStaff(x.data, day, x.tree, e).length),
         local: e.localCapacity,
         inclusive: e.inclusiveCapacity,
-        actual: actualStaff(x.data, day, x.tree, e.orgId).length,
+        actual: actualStaff(x.data, day, x.tree, e).length,
       },
     }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh') || a.key.localeCompare(b.key));

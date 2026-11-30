@@ -19,6 +19,7 @@ import {
   type HrMovementCode,
   type MovementMonth,
 } from '@italent/domain';
+import { matchesOccupancy } from '../establishment/employment-check.js';
 import type { MovementData, MovementEstablishment, MovementExit } from './hr-movement.js';
 import { ratio } from './hr-structure-board.js';
 import type { OrgTree } from './hr-structure.js';
@@ -224,15 +225,22 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
     groups: x.establishment.map((e) => ({
       key: e.id,
       label: x.tree.name(e.orgId),
-      members: actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId),
-      columns: establishmentColumns(e, actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId).length),
+      members: actualStaff(x.data, x.months.at(-1)!.end, x.tree, e),
+      columns: establishmentColumns(e, actualStaff(x.data, x.months.at(-1)!.end, x.tree, e).length),
     })),
   }),
 };
 
-/** 某组织（含下级）在 day 的时点在职人员。 */
-export const actualStaff = (data: MovementData, day: string, tree: OrgTree, orgId: string) =>
-  unique((data.snapshots.get(day) ?? []).filter((m) => tree.chain(m.departmentId).includes(orgId)));
+/**
+ * 某编制对象（含下级组织）在 day 的实有人员：时点在职且命中所属方案的占编人员范围（F-546，与预增 / 预减同一个
+ * matchesOccupancy；方案没配范围时内部员工 + 实习生全部计占编）。
+ */
+export const actualStaff = (data: MovementData, day: string, tree: OrgTree, e: MovementEstablishment) =>
+  unique(
+    (data.snapshots.get(day) ?? []).filter(
+      (m) => tree.chain(m.departmentId).includes(e.orgId) && matchesOccupancy(m.occupancy, e.occupancyRanges),
+    ),
+  );
 export const establishmentColumns = (e: MovementEstablishment, actual: number): EstablishmentColumns => ({
   orgId: e.orgId,
   localCapacity: e.localCapacity,
