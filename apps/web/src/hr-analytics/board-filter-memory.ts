@@ -30,6 +30,9 @@ export interface RememberedFilters {
 type Scope = Pick<Session, 'tenantId' | 'userId' | 'identityKey'>;
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
+export const hasBoardFilter = ({ filters }: RememberedFilters) =>
+  Object.entries(filters).some(([key, value]) => value && !key.endsWith('IncludeChildren'));
+
 function presetOf(code: BoardMemoryCode) {
   return code === 'process' || code === 'contract' ? datePresets[code] : undefined;
 }
@@ -63,11 +66,8 @@ function tryStorage<T>(action: () => T): T | undefined {
 }
 
 export function boardFilterMemory({ tenantId, userId, identityKey }: Scope, code: BoardMemoryCode, store?: Store) {
-  const key =
-    tenantId &&
-    userId &&
-    identityKey &&
-    JSON.stringify(['hr-board-filters', version, tenantId, userId, identityKey, code]);
+  const scope = [tenantId, userId, identityKey];
+  const key = scope.every(Boolean) && JSON.stringify(['hr-board-filters', version, ...scope, code]);
   const storage = () => store ?? window.localStorage;
   const clear = () => {
     if (key) tryStorage(() => storage().removeItem(key));
@@ -83,6 +83,7 @@ export function boardFilterMemory({ tenantId, userId, identityKey }: Scope, code
     },
     save(record: RememberedFilters, succeeded: boolean) {
       if (!key || !succeeded) return;
+      if (!hasBoardFilter(record)) return clear();
       const written = tryStorage(() => {
         storage().setItem(key, JSON.stringify({ version, ...record }));
         return true;

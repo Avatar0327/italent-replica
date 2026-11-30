@@ -3,7 +3,7 @@ import { useSession } from '../foundation/Session.js';
 import type { Filters } from '../hr-reports/model.js';
 import { useReportRetryWait } from '../hr-reports/ReportReadState.js';
 import { useReportRead } from '../hr-reports/useReportRead.js';
-import { boardFilterMemory, boardMemoryFilters, snapshotBoardFilters } from './board-filter-memory.js';
+import { boardFilterMemory, boardMemoryFilters, hasBoardFilter, snapshotBoardFilters } from './board-filter-memory.js';
 import type { BoardMemoryCode, RememberedFilters } from './board-filter-memory.js';
 import { readStatus } from './model.js';
 
@@ -41,7 +41,7 @@ function useBoardMemory(initial: Filters, code?: BoardMemoryCode) {
   return {
     storage,
     restoring: Boolean(storage && saved !== null),
-    controls(run: (filters: Filters) => void) {
+    controls(run: (filters: Filters) => void, forget: () => void) {
       const replace = (filters: Filters, customDates = false) => {
         setSaved(null);
         setDraft((previous) => ({ filters, customDates, version: previous.version + 1 }));
@@ -53,11 +53,14 @@ function useBoardMemory(initial: Filters, code?: BoardMemoryCode) {
         invalid,
         resolve(valid: boolean) {
           if (!pending) return;
-          if (!valid) {
-            storage?.clear();
-            setInvalid(true);
-          }
+          if (!valid) storage?.clear();
+          setInvalid(!valid);
           replace(valid ? pending : initial, Boolean(valid && saved && !saved.preset));
+        },
+        clearIfEmpty(filters: Filters, customDates: boolean) {
+          if (!code || hasBoardFilter(snapshotBoardFilters(code, filters, initial, customDates))) return;
+          storage?.clear();
+          forget();
         },
         reset() {
           storage?.clear();
@@ -142,7 +145,7 @@ export function useBoardRead<Target, Overview extends BoardResponse, Detail exte
     apply: (filters: Filters, customDates = false) =>
       run(filters, code ? snapshotBoardFilters(code, filters, initial, customDates) : undefined),
     retry: () => run(query.filters, query.remember),
-    memory: controls(run),
+    memory: controls(run, () => setQuery((previous) => ({ ...previous, remember: undefined }))),
     changeDetail,
     detailDrawer: {
       open: selected?.open ?? false,

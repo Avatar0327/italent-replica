@@ -15,6 +15,7 @@ type Props = Omit<ComponentProps<typeof QueryFilters>, 'fields' | 'initial' | 'a
 
 export function BoardQueryFilters({ fields, memory, apply, ...props }: Props) {
   const changedAt = useRef(-1);
+  const customDates = () => memory.draft.customDates || changedAt.current === memory.draft.version;
   const saved = memory.pending;
   const required = saved ? fields.filter(({ key, options }) => options && saved[key]) : [];
   const missing = required.some(
@@ -42,15 +43,16 @@ export function BoardQueryFilters({ fields, memory, apply, ...props }: Props) {
         fields={fields}
         initial={memory.draft.filters}
         busy={props.busy || Boolean(saved)}
-        onEdit={(field) => {
+        onEdit={(field, draft) => {
           if (field.type === 'date') changedAt.current = memory.draft.version;
+          if (!draft[field.key]) memory.clearIfEmpty(draft, customDates());
         }}
         actions={
           <Button disabled={props.busy || props.submitDisabled} onClick={memory.reset}>
             {m.resetFilters}
           </Button>
         }
-        apply={(filters) => apply(filters, memory.draft.customDates || changedAt.current === memory.draft.version)}
+        apply={(filters) => apply(filters, customDates())}
       />
     </>
   );

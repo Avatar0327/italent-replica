@@ -216,7 +216,7 @@ interface QueryFiltersProps {
   applied?: Filters;
   departments?: DepartmentContext;
   actions?: ReactNode;
-  onEdit?(field: QueryField): void;
+  onEdit?(field: QueryField, draft: Filters): void;
   apply(filters: Filters): void;
 }
 
@@ -270,8 +270,9 @@ export function QueryFilters({
             busy={busy}
             roster={Boolean(rosterColumns)}
             change={(value) => {
-              onEdit?.(field);
-              setDraft({ ...draft, [field.key]: value });
+              const next = { ...draft, [field.key]: value };
+              onEdit?.(field, next);
+              setDraft(next);
             }}
           />
         ))}
