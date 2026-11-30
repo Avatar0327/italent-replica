@@ -71278,9 +71278,9 @@
           "notNull": true,
           "default": 0
         },
-        "prep_checked_on": {
-          "name": "prep_checked_on",
-          "type": "date",
+        "prep_checked_at": {
+          "name": "prep_checked_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

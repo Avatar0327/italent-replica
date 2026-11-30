@@ -1,5 +1,5 @@
 ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_epoch" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
-ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_checked_on" date;--> statement-breakpoint
+ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_checked_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_retry_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_failures" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "onboarding_entry_cases" ADD COLUMN "prep_remind_retry_at" timestamp with time zone;--> statement-breakpoint

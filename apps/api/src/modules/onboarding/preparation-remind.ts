@@ -88,32 +88,42 @@ export async function remindEntryPreparations(
 
 /** 候选带着读到时的调度快照：阶段版本 + 发起失败次数 = 这次尝试的标识，记账时据此防止旧尝试覆盖新状态。 */
 type Candidate = EntryCaseWriteRef & { epoch: number; failures: number };
+type TenantRef = { id: string; timezone: string };
 
 const BATCH_SIZE = 100;
 const CANDIDATE_COLUMNS = sql`c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
   b.id AS "businessId", b.revision AS "businessRevision", c.prep_epoch AS epoch, c.prep_failures AS failures`;
 
 /**
- * 候选 = 已到期的预定任务 + 当日尚未扫描的待入职阶段（首次发起、已办 / 已关闭后补发都在内，按事项判断欠缺）。
- * “当日已扫描”和退避时间存在阶段行上（prep_checked_on / prep_retry_at），每轮取一个有界窗口并推进，
+ * 候选 = 已到期的预定任务 + 待重试 / 待扫描的待入职阶段（首次发起、已办 / 已关闭后补发都在内，按事项判断欠缺）。
+ * 扫描时刻和退避时间存在阶段行上（prep_checked_at / prep_retry_at），每轮取一个有界窗口并推进，
  * 前 100 个都不匹配也不会永远占着窗口；改期 / 恢复 / 编辑换代时清零（resetPreparationSchedule）。
+ * 重试到期的阶段不看扫描标记；退避为空时，租户业务日换了、或扫描后规则 / 事项有改动（updated_at 晚于扫描时刻）也重新入选。
  */
-async function launchCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
+async function launchCandidates(tx: Tx, tenant: TenantRef, now: Date) {
+  const day = tenantLocalDate(now, tenant.timezone);
+  const tenantId = tenant.id;
   const due = await listDuePreparations(tx, tenantId, day, BATCH_SIZE, undefined, now);
+  const changed = (table: string) =>
+    sql.raw(`EXISTS (SELECT 1 FROM ${table} x
+    WHERE x.tenant_id=c.tenant_id AND x.updated_at>c.prep_checked_at)`);
   const fresh = rowsOf<Candidate>(
     await tx.execute(sql`
     SELECT ${CANDIDATE_COLUMNS}
     FROM onboarding_entry_cases c
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
-    WHERE c.tenant_id=${tenantId} AND c.state='pending' AND c.prep_checked_on IS DISTINCT FROM ${day}::date
-      AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${now.toISOString()}::timestamptz)
+    WHERE c.tenant_id=${tenantId} AND c.state='pending' AND (
+      c.prep_retry_at<=${now.toISOString()}::timestamptz OR (c.prep_retry_at IS NULL AND (
+        c.prep_checked_at IS NULL OR (c.prep_checked_at AT TIME ZONE ${tenant.timezone})::date<>${day}::date
+        OR ${changed('onboarding_preparation_rules')} OR ${changed('onboarding_preparation_items')})))
     ORDER BY c.id LIMIT ${BATCH_SIZE}
   `),
   );
   return [...new Map([...due, ...fresh].map((row) => [row.caseId, row])).values()];
 }
 
-async function remindCandidates(tx: Tx, tenantId: string, day: string, now: Date) {
+async function remindCandidates(tx: Tx, tenant: TenantRef, now: Date) {
+  const [tenantId, day] = [tenant.id, tenantLocalDate(now, tenant.timezone)];
   return rowsOf<Candidate>(
     await tx.execute(sql`
     SELECT DISTINCT ${CANDIDATE_COLUMNS}
@@ -186,21 +196,13 @@ type Outcome = 'ok' | 'busy' | 'failed';
  * 这次记账即过期，整条 UPDATE 零行。阶段行正被别的事务持有时 SKIP LOCKED 不等锁，同样放弃本次记账；
  * 候选仍在队列里，下一轮重新读到最新状态再试，不靠进程内存挂账。
  */
-async function recordOutcome(
-  tx: Tx,
-  attempt: Candidate,
-  tenantId: string,
-  job: Job,
-  outcome: Outcome,
-  at: Date,
-  day?: string,
-) {
+async function recordOutcome(tx: Tx, attempt: Candidate, tenantId: string, job: Job, outcome: Outcome, at: Date) {
   const now = sql`${at.toISOString()}::timestamptz`;
   const seconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
   const backoff = sql`prep_failures=prep_failures+1, prep_retry_at=${now} + make_interval(
     secs => LEAST(${RETRY_MAX_MS / 1000}::int, ${seconds}::int * power(2, LEAST(prep_failures, 6))::int))`;
   const remindAt = sql`${now} + make_interval(secs => ${REMIND_RETRY_MS / 1000})`;
-  const scanned = day ? sql`prep_checked_on=${day}::date,` : sql``;
+  const scanned = job === 'launch' ? sql`prep_checked_at=${now},` : sql``;
   const sets =
     job === 'remind'
       ? sql`prep_remind_retry_at=${outcome === 'ok' ? sql`NULL` : remindAt}`
@@ -233,7 +235,7 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
       },
     ];
     for (const job of jobs) {
-      const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant.id, day, clock()));
+      const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant, clock()));
       for (const ref of targets) {
         if (Date.now() - started > SLOT_BUDGET_MS) return;
         const ctx: EmploymentContext = {
@@ -244,7 +246,6 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
           commandId: `be16-prep-${job.label}:${ref.caseId}:${day}`,
           expectedRevision: 0,
         };
-        const scanned = job.label === 'launch' ? day : undefined;
         // 作业的成功 / 失败回执在作业事务内记账（同一阶段行锁下）；忙锁与抛错回滚后另开事务记账
         let recorded = false;
         let outcome: Outcome = 'busy';
@@ -254,7 +255,7 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
             // 员工锁与 16a-7 调度口径一致：遇忙跳过，不排队等 HR 事务
             if (!(await tryLockEmployee(tx, tenant.id, ref.employeeId))) return;
             outcome = (await job.run(tx, ctx, ref)) ? 'failed' : 'ok';
-            await recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now, scanned);
+            await recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now);
             recorded = true;
           });
         } catch (error) {

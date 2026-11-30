@@ -36,7 +36,7 @@ export const onboardingEntryCases = pgTable(
     // prep_epoch 是调度阶段版本：改期 / 恢复 / 事实变化时 +1 并清零其余列，旧尝试带着旧版本回写即落空；
     // prep_failures 是发起尝试标识（失败次数）：同一版本下两个实例并发记账，后到者因次数已变而落空。
     prepEpoch: integer('prep_epoch').notNull().default(0),
-    prepCheckedOn: date('prep_checked_on'),
+    prepCheckedAt: timestamp('prep_checked_at', { withTimezone: true }),
     prepRetryAt: timestamp('prep_retry_at', { withTimezone: true }),
     prepFailures: integer('prep_failures').notNull().default(0),
     // 催办与发起退避分开记：发起失败不挡同阶段其他事项的催办

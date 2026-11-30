@@ -141,13 +141,13 @@ export async function updatePreparationTask(
 }
 
 /**
- * 调度状态换代（P2-5）：阶段版本 +1，当日已扫描标记与两条退避清零。改期 / 恢复 / 取消 / 事实变化都经此换代，
+ * 调度状态换代（P2-5）：阶段版本 +1，最近扫描时刻与两条退避清零。改期 / 恢复 / 取消 / 事实变化都经此换代，
  * 换代前读到的尝试（旧 epoch）之后再来记账一律落空，不会把旧失败次数和重试截止写回新配置。
  * 阶段迁移与它同一条 UPDATE（返回行即最新状态），事实变化对账另走 resetPreparationSchedule。
  */
 export const scheduleResetPatch = () => ({
   prepEpoch: sql`${onboardingEntryCases.prepEpoch} + 1`,
-  prepCheckedOn: null,
+  prepCheckedAt: null,
   prepRetryAt: null,
   prepFailures: 0,
   prepRemindRetryAt: null,
