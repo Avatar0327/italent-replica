@@ -44,6 +44,8 @@ type Visibility = 'employment' | 'org' | 'offer';
 interface Metric {
   readonly visibility: Visibility;
   readonly rows: Rows;
+  /** F-545：候选所属员工在 asOf 的雇佣关系须 ∈ WORKING_TYPES（整板人员范围）；人员类指标已在自己的谓词里限定。 */
+  readonly working?: true;
 }
 
 const NULL_UUID = sql`NULL::uuid`;
@@ -57,6 +59,13 @@ const list = (items: readonly string[]) =>
   );
 /** 人事看板与人员流动（BE-13b）共用的“在职口径”雇佣关系：内部员工 + 实习生（外部人员不计）。 */
 export const WORKING_TYPES = ['internal', 'intern'];
+/**
+ * 员工在 asOf 的雇佣关系（任职周期，实习转正另开新周期）∈ 在职口径：取入职日期距 asOf 最近且不晚于它的周期，
+ * 都晚于 asOf 时取最早的一个（单据可能先于入职日期发起）；没有任职周期的人不计。
+ */
+const workingEmployee = (c: DashboardAsOf, employeeId: SQL) => sql`(SELECT k.employ_type FROM employment_cycles k
+  WHERE k.tenant_id=${c.tenantId} AND k.employee_id=${employeeId}
+  ORDER BY (k.entry_date > ${c.asOf}::date), abs(k.entry_date - ${c.asOf}::date) LIMIT 1) IN (${list(WORKING_TYPES)})`;
 const yearStart = (asOf: string) => `${asOf.slice(0, 4)}-01-01`;
 const monthStart = (asOf: string) => `${asOf.slice(0, 7)}-01`;
 /** asOf 当日结束（次日 0 点，租户时区）：记录时间严格早于它即“asOf 时已知”（同退休视图）。 */
@@ -216,6 +225,7 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   },
   contractExpiring30: {
     visibility: 'employment',
+    working: true,
     rows: (a) => contracts(a, expiringContract(a.asOf, HR_DASHBOARD_SOON_DAYS, config(a), true)),
   },
   probationOverdue: {
@@ -224,6 +234,7 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   },
   contractOverdue: {
     visibility: 'employment',
+    working: true,
     rows: (a) => contracts(a, expiredUnrenewedContract(a.asOf, config(a), true)),
   },
   offerPending: { visibility: 'offer', rows: (a) => offerRows(a, viewIs('pending')) },
@@ -260,10 +271,15 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
     visibility: 'employment',
     rows: (a) => business(a, 'regularization', processing(a)),
   },
-  transferInProgress: { visibility: 'employment', rows: (a) => business(a, 'transfer', processing(a)) },
-  exitInProgress: { visibility: 'employment', rows: (a) => exits(a, processing(a), true) },
+  transferInProgress: {
+    visibility: 'employment',
+    working: true,
+    rows: (a) => business(a, 'transfer', processing(a)),
+  },
+  exitInProgress: { visibility: 'employment', working: true, rows: (a) => exits(a, processing(a), true) },
   contractApproving: {
     visibility: 'employment',
+    working: true,
     rows: (a) => {
       const q = contractRequests;
       return sql`SELECT ${pick(sql`${q.id}`, sql`${q.employeeId}`, NULL_UUID, sql`${q.createdBy}`)}
@@ -304,7 +320,8 @@ export function employmentVisible(a: Pick<DashboardAsOf, 'tenantId' | 'scope'>, 
 export function indicatorRows(code: HrDashboardCode, a: DashboardAsOf): SQL {
   const metric = METRICS[code];
   return sql`SELECT DISTINCT ON (m.id) m.id, m.employee_id, m.org_id FROM (${metric.rows(a)}) m
-    WHERE ${visible(a, metric.visibility)} ORDER BY m.id, m.org_id`;
+    WHERE ${visible(a, metric.visibility)} AND ${metric.working ? workingEmployee(a, sql`m.employee_id`) : sql`true`}
+    ORDER BY m.id, m.org_id`;
 }
 
 /** 23 个数字：一条语句、同一快照。 */
