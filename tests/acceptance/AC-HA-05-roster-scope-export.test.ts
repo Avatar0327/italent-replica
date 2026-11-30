@@ -103,7 +103,7 @@ describe('AC-HA-05 数据范围与字段权', () => {
 });
 
 describe('BE-12a 导出：同步 CSV（UTF-8 带 BOM），与列表同一套过滤', () => {
-  it('列与行与列表一致：表头 = 姓名 / 工号 + 49 列；值与列表逐项相同；带 BOM 与附件头', async () => {
+  it('列与行与列表一致：表头 = 姓名 / 工号 + 51 列；值与列表逐项相同；带 BOM 与附件头', async () => {
     const { w, mine } = await fixture('ha05-export');
     const response = await w.exported(ASOF);
     expect(response.status, await response.clone().text()).toBe(200);
