@@ -92,7 +92,9 @@ export const onboardingEntryCases = pgTable(
     check('onboarding_entry_cases_revision_positive', sql`${t.revision} > 0`),
     check(
       'onboarding_entry_cases_prep_state',
-      sql`${t.prepEpoch} >= 0 AND ${t.prepFailures} >= 0 AND ${t.prepLaunchAttempt} >= 0 AND ${t.prepRemindAttempt} >= 0`,
+      sql`${t.prepEpoch} >= 0 AND ${t.prepFailures} >= 0 AND ${t.prepLaunchAttempt} >= 0`.append(
+        sql` AND ${t.prepRemindAttempt} >= 0`,
+      ),
     ),
     check(
       'onboarding_entry_cases_dates_finite',
