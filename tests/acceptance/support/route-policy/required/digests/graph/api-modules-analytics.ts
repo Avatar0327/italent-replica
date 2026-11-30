@@ -116,17 +116,19 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dashboardContext': [
     '#analyticsScope',
+    '#dashboardRange',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_OBJECT',
   ],
+  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dashboardRange': ['#singleDate'],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery': ['#AS_OF_MAX', '#AS_OF_MIN', '#validBoardDate'],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#indicatorQuery': [
     'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_INDICATORS',
   ],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard': [
     '#HR_DASHBOARD_BASE',
+    '#dashboardAt',
     '#dashboardContext',
-    'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
     'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardCounts',
     'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_INDICATORS',
   ],
@@ -152,6 +154,7 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage',
       'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_OBJECT',
     ],
+  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#singleDate': ['#dateQuery'],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#validBoardDate': [
     '#AS_OF_MAX',
     '#AS_OF_MIN',

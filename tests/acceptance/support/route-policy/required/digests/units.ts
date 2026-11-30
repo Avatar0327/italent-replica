@@ -27,10 +27,10 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts': {
     analyticsScope: '16cb179fd9a0',
-    dashboardContext: 'cc49a288a205',
-    'route:GET /api/tenant/analytics/hr-dashboard': '3f0859908cca',
-    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code': '8292b11ff1f5',
-    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export': 'c613c4747358',
+    dashboardContext: '773515e7139e',
+    'route:GET /api/tenant/analytics/hr-dashboard': 'ce052990aac3',
+    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code': '1641a2d17617',
+    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export': '6fc6cf4e20f3',
   },
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
@@ -2470,10 +2470,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '3d71fb7ec048',
   'apps/api/src/modules/analytics/contract-board.ts#boardRows': '5c104cdc1cd4',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope': '12c56f83e88d',
-  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dashboardContext': '74c0d9467abe',
-  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard': 'bbddc4840c46',
+  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dashboardContext': '0257b4bda412',
+  'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard': '57a69c86e771',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code':
-    'a832d6af6609',
+    '83d680f57b65',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export':
     '0c861c124bea',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',

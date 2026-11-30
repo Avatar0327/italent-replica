@@ -6,6 +6,9 @@ import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
   'packages/domain/src/hr-analysis/all-people.ts#ALL_PEOPLE_COLUMNS': ['#person', '#record'],
+  'packages/domain/src/hr-analysis/reports.ts#CELL_LABELS': [
+    'packages/domain/src/hr-analysis/roster.ts#EMPLOY_TYPE_LABELS',
+  ],
   'packages/domain/src/hr-analysis/reports.ts#CONTRACT_LEDGER_COLUMNS': ['#FIXED', '#col'],
   'packages/domain/src/hr-analysis/reports.ts#EMPLOYMENT_HISTORY_COLUMNS': ['#FIXED', '#col'],
   'packages/domain/src/hr-analysis/reports.ts#FIXED': ['#col'],
@@ -17,6 +20,7 @@ export const GRAPH: Graph = {
   'packages/domain/src/hr-analysis/roster.ts#ROSTER_FIXED_COLUMNS': ['#person'],
   'packages/domain/src/hr-analysis/roster.ts#rosterCellText': [
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS_LABELS',
+    '#EMPLOY_TYPE_LABELS',
     '#TERM_TYPE_LABELS',
   ],
   'packages/domain/src/hr-analysis/roster.ts#tenureYears': ['#day'],
