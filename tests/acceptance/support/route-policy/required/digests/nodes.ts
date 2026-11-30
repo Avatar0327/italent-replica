@@ -6231,7 +6231,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/welcome-preview.ts#usedVariables': ['f3acaf15e808', 'a092cc885fd1'],
   'apps/api/src/modules/onboarding/welcome-result.ts#OPERATIONS': ['bac59cb1322c', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/welcome-result.ts#RESOURCES': ['5e86748af465', '79c9ffe01827'],
-  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': ['a2fd9344a054', 'ac86105ef50c'],
+  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': ['772b2df4b7a6', '9ee0a5ff3687'],
   'apps/api/src/modules/onboarding/welcome-result.ts#receipt': ['e921508a6551', '1d43d333b893'],
   'apps/api/src/modules/onboarding/welcome-routes.ts#emptyDeleteBody': ['a3062a756424', 'fa363758b0fe'],
   'apps/api/src/modules/onboarding/welcome-routes.ts#handbookWrite': ['8fbe06858a56', '5b5744b13bef'],

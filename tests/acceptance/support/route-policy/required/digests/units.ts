@@ -1428,7 +1428,7 @@ export const DIGESTS: Digests = {
     requireWrite: 'e90336144749',
   },
   'apps/api/src/modules/onboarding/welcome-result.ts': {
-    WELCOME_COMMAND_RESULTS: 'a2fd9344a054',
+    WELCOME_COMMAND_RESULTS: '772b2df4b7a6',
   },
   'apps/api/src/modules/onboarding/welcome-routes.ts': {
     handbookWrite: '8fbe06858a56',
@@ -3489,7 +3489,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/welcome-access.ts#availableActions': '155a03ca4c2e',
   'apps/api/src/modules/onboarding/welcome-access.ts#requireView': '6dab1d652ebd',
   'apps/api/src/modules/onboarding/welcome-access.ts#requireWrite': 'e51235ad3cb8',
-  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': 'ac86105ef50c',
+  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': '9ee0a5ff3687',
   'apps/api/src/modules/onboarding/welcome-routes.ts#handbookWrite': '5b5744b13bef',
   'apps/api/src/modules/onboarding/welcome-routes.ts#route:DELETE /handbooks/:id': '41864e0b19db',
   'apps/api/src/modules/onboarding/welcome-routes.ts#route:DELETE /welcome-letters/:id': '5f6407edba25',
