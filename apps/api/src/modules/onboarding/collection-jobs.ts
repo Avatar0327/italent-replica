@@ -22,6 +22,7 @@ import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { startCollection } from './collection-tasks.js';
 import { tryLockEmployee } from './employee-try-lock.js';
+import { slotPages } from './slot-paging.js';
 
 const unfinished = inArray(jobs.status, ['pending', 'failed']);
 const jobKey = (tenantId: string, caseId: string) => and(eq(jobs.tenantId, tenantId), eq(jobs.caseId, caseId));
@@ -46,7 +47,7 @@ export async function retireCollectionCreation(tx: Tx, ctx: EntryLifecycleContex
     .where(and(jobKey(ctx.tenantId, stage.id), unfinished));
 }
 
-async function creationTargets(tx: Tx, tenantId: string, now: Date) {
+async function creationTargets(tx: Tx, tenantId: string, now: Date, after: string | null) {
   return tx
     .select({ id: jobs.caseId, employeeId: cases.employeeId })
     .from(jobs)
@@ -56,13 +57,14 @@ async function creationTargets(tx: Tx, tenantId: string, now: Date) {
         eq(jobs.tenantId, tenantId),
         unfinished,
         lte(jobs.nextAttemptAt, now),
+        after ? sql`${jobs.caseId} > ${after}::uuid` : sql`true`,
         // 只消费既有任职事务 outbox 中的首次创建。改期内重建的事件不能另开采集任务。
         sql`EXISTS (SELECT 1 FROM ${events} WHERE ${events.tenantId} = ${cases.tenantId}
         AND ${events.employeeId} = ${cases.employeeId} AND ${events.businessId} = ${cases.rootBusinessId}
         AND ${events.eventType} = 'employment.business.create')`,
       ),
     )
-    .orderBy(asc(jobs.nextAttemptAt), asc(jobs.caseId))
+    .orderBy(asc(jobs.caseId))
     .limit(BATCH_SIZE);
 }
 
@@ -129,8 +131,9 @@ async function consumeCreation(tx: Tx, ctx: EmploymentContext, target: { id: str
 
 export async function runCollectionCreationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
   for await (const tenant of activeTenants(db, null)) {
-    const targets = await withTenant(db, tenant.id, (tx) => creationTargets(tx, tenant.id, clock()));
-    for (const target of targets) {
+    for await (const target of slotPages(db, tenant.id, (tx, after) =>
+      creationTargets(tx, tenant.id, clock(), after),
+    )) {
       const ctx = {
         tenantId: tenant.id,
         timezone: tenant.timezone,
