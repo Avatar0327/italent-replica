@@ -5,7 +5,7 @@
  * 办理请求按 §9.1 新契约：单条 `{values, businessId, businessRevision}`，批量逐行 `{id, revision, businessId, businessRevision}`。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { sql, withTenant } from '@italent/db';
+import { and, commandLedger, eq, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
@@ -671,4 +671,65 @@ it('AC-EN-06 P2-12（第 5 轮）批量父回执保留 F-120 摘要契约：真�
   expect((await resultOf(w, a.id, key, tenantApi(w.db, { authorize: noView, clock: () => w.clock.now }))).status).toBe(
     404,
   );
+});
+
+it.each([200, 499, 600])(
+  'AC-CMD-F599 r5 作废行回滚状态 %i 非 5xx：单条 / 批量回查一律 404 且正文与不存在的键相同，合法 5xx 仍 200 未执行',
+  async (status) => {
+    const { w, a, key } = await voidedSingle(`ST${status}`);
+    const [row] = await withTenant(w.db, w.tenant, (tx) =>
+      tx
+        .select()
+        .from(commandLedger)
+        .where(and(eq(commandLedger.tenantId, w.tenant), eq(commandLedger.commandId, key))),
+    );
+    const copyWith = async (commandType: string, body: object) => {
+      const commandId = randomUUID();
+      await withTenant(w.db, w.tenant, (tx) =>
+        tx.insert(commandLedger).values({ ...row!, commandId, commandType, responseBody: body }),
+      );
+      return commandId;
+    };
+    const single = row!.responseBody as { ref: string };
+    const batchType = 'POST /api/tenant/onboarding/my/preparations/complete-batch';
+    const voided = (rollbackHttpStatus: number) => ({ code: 'COMMAND_VOIDED', rollbackHttpStatus });
+    const cases = [
+      [row!.commandType!, { ...single, rollbackHttpStatus: status }],
+      [batchType, voided(status)],
+    ] as const;
+    for (const [commandType, body] of cases) {
+      const [hidden, missing] = [
+        await resultOf(w, a.id, await copyWith(commandType, body)),
+        await resultOf(w, a.id, randomUUID()),
+      ];
+      const [hiddenText, missingText] = [await hidden.text(), await missing.text()];
+      expect(hidden.status, hiddenText).toBe(404);
+      expect(hiddenText).toBe(missingText);
+    }
+    const valid = await copyWith(batchType, voided(503));
+    expect(await json(await resultOf(w, a.id, valid))).toMatchObject({ status: 'not_executed', httpStatus: 503 });
+  },
+);
+
+it('AC-CMD-F599 r6 作废行 ref 大写（写入端只落小写）：#829 单条回查 404 且正文与不存在的键相同，原行小写仍 200', async () => {
+  const { w, a, key } = await voidedSingle('UP');
+  const [row] = await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .select()
+      .from(commandLedger)
+      .where(and(eq(commandLedger.tenantId, w.tenant), eq(commandLedger.commandId, key))),
+  );
+  const commandId = randomUUID();
+  const { ref } = row!.responseBody as { ref: string };
+  expect(ref).toBe(ref.toLowerCase());
+  await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .insert(commandLedger)
+      .values({ ...row!, commandId, responseBody: { ...(row!.responseBody as object), ref: ref.toUpperCase() } }),
+  );
+  const [hidden, missing] = [await resultOf(w, a.id, commandId), await resultOf(w, a.id, randomUUID())];
+  const [hiddenText, missingText] = [await hidden.text(), await missing.text()];
+  expect(hidden.status, hiddenText).toBe(404);
+  expect(hiddenText).toBe(missingText);
+  expect(await json(await resultOf(w, a.id, key))).toMatchObject({ status: 'not_executed' });
 });

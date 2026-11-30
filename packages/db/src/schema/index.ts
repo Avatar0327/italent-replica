@@ -2,6 +2,7 @@ export { m0DemoValidity, platformMeta } from './platform.js';
 export * from './tenancy.js';
 export * from './permission.js';
 export * from './org.js';
+export * from './org-legal-entity.js';
 export * from './job-establishment.js';
 export * from './employment.js';
 export * from './permission-data-scope.js';

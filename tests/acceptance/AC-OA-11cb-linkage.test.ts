@@ -10,6 +10,7 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { transferWorld } from './AC-OA-11cb-support.js';
+import { legalEntityApi } from './AC-OA-F574-support.js';
 import { bodyOf, expectError, only } from './AC-OA-head-support.js';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
@@ -89,8 +90,7 @@ describe('AC-OA-32 跨对象写授权', () => {
 });
 
 describe('AC-OA-09 变更合同', () => {
-  // 注意：组织模型没有“部门归属法人公司”（org_versions 无法人列），本用例只证明“调动联动把合同的法人公司字段改写”，
-  // 不是跨法人部门调动的证据；跨法人调动（DEC-029）的部门归属侧未覆盖，待组织模型补法人归属后再测（R4 P2-5）。
+  // 下一条只证明“联动把合同法人公司字段改写”，部门 B 并无法人归属；部门归属侧由其后的跨法人用例覆盖（F-574，DEC-1025）。
   it('调动并勾选变更合同、联动把合同法人公司字段改成另一家：执行成功，新合同版本落到该法人公司 + 一条合同变更记录', async () => {
     const { w, mover, view } = await setup('oa09');
     const contractId = await w.contractOf(mover);
@@ -138,6 +138,55 @@ describe('AC-OA-09 变更合同', () => {
       type_id: origin!.type_id, // 类型沿用原合同
       company_id: otherCompany, // 法人公司随联动改到另一法人
     });
+  });
+
+  it('跨法人部门调动（F-574）：源部门归属法人 X、目标部门归属法人 Y → 生效后任职在目标部门，新合同版本法人 = 目标部门生效日法人 ≠ 源部门法人', async () => {
+    const { w, mover, view } = await setup('oa09-cross-legal');
+    const contractId = await w.contractOf(mover);
+    const sourceLegal = await w.contractCompanyOf(contractId);
+    const targetLegal = await w.otherLegalCompany('ZZ_目标法人');
+    const laterLegal = await w.otherLegalCompany('ZZ_目标部门明年改归属的法人');
+    const { append, attribution } = legalEntityApi(w);
+    const at = async (orgId: string, date: string) => (await attribution(orgId, date))?.companyId ?? null;
+    await append({ orgId: w.a, companyId: sourceLegal, startDate: '2026-01-01' });
+    await append({ orgId: w.b, companyId: targetLegal, startDate: '2026-01-01' });
+    // 目标部门明年才改归属：生效日（2026-11-01）仍应取 targetLegal，不是最新一版
+    await append({ orgId: w.b, companyId: laterLegal, startDate: '2027-01-01' });
+    const effectiveLegal = await at(w.b, '2026-11-01');
+    expect(await at(w.a, '2026-11-01'), '源部门生效日法人').toBe(sourceLegal);
+    expect(effectiveLegal, '目标部门生效日法人').toBe(targetLegal);
+    expect(effectiveLegal).not.toBe(sourceLegal);
+    const linkage = {
+      contract: { targetId: contractId, fields: { endDate: '2029-10-09', companyId: effectiveLegal } },
+    };
+    await w.transfer(view.id, w.transferBody(mover, { orgId: w.b }, { linkage }));
+    await w.submitted(view.id);
+    await w.acted(view.id, w.hrbp, 'approve');
+    await w.acted(view.id, w.head, 'approve');
+    await w.run();
+    await runEmploymentActivations(
+      testDb().db,
+      cmd(),
+      { tenantId: w.tenant.id },
+      { clock: () => new Date('2026-11-01T12:00:00Z') },
+    );
+
+    const record = await w.currentRecord(mover, '2026-11-01');
+    expect(record?.department_id, '生效后任职部门').toBe(w.b);
+    expect(await at(record!.department_id!, '2026-11-01'), '任职部门生效日法人').toBe(targetLegal);
+    const changes = await w.contractChanges(mover);
+    expect(changes).toHaveLength(1);
+    const versions = await w.inTenant(async (tx) =>
+      resultRows<{ id: string; version_no: number; company_id: string }>(
+        await tx.execute(sql`SELECT id, version_no, company_id FROM contract_records
+          WHERE employee_id = ${mover} AND NOT deleted ORDER BY version_no`),
+      ),
+    );
+    expect(versions.map((v) => [v.version_no, v.company_id])).toEqual([
+      [1, sourceLegal], // 原合同行保持源部门法人
+      [2, targetLegal], // 新合同版本 = 目标部门生效日法人 ≠ 源部门法人
+    ]);
+    expect(changes[0]).toEqual({ before: contractId, after: versions[1]!.id });
   });
 });
 
