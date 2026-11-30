@@ -3773,7 +3773,11 @@
       },
       "module": "contract-board",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3782,6 +3786,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
+          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]
@@ -3866,7 +3871,11 @@
       },
       "module": "hr-dashboard",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3875,6 +3884,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
+          "resolveModuleScope",
           "scopeSql",
           "visible()"
         ]
@@ -3959,7 +3969,11 @@
       },
       "module": "hr-movement",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3969,6 +3983,7 @@
           "creator scope",
           "employment visibility",
           "requestScope",
+          "resolveModuleScope",
           "scopeSql"
         ]
       }
@@ -4122,6 +4137,7 @@
           "adminScope(buttons)"
         ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4131,6 +4147,7 @@
           "adminScope",
           "employment visibility",
           "requestScope",
+          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]
@@ -4219,7 +4236,11 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4228,6 +4249,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
+          "resolveModuleScope",
           "scope.all",
           "scopeSql"
         ]

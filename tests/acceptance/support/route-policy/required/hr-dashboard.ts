@@ -3,6 +3,7 @@
  * objectContext 判对象 TenantBase.HrDashboard 的查看权（授权项“人事分析 - 人事看板 查看”）；数据范围在同一对象上解析
  * （requestScope），由 hr-dashboard.ts 的 visible 在 SQL 内叠加，先于分页。无按钮、无业务写入。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/hr-dashboard';
@@ -42,7 +43,10 @@ const view = (path: string): Obligation => ({
 
 export const HR_DASHBOARD: RequiredTable = {
   [`GET ${BASE}`]: [view(BASE)],
-  [`GET ${BASE}/indicators/:code`]: [view(`${BASE}/indicators/:code`)],
+  [`GET ${BASE}/indicators/:code`]: [
+    view(`${BASE}/indicators/:code`),
+    ...nameDisclosure(ROUTES, `${BASE}/indicators/:code`, 'const items = await discloseNames('),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...view(EXPORT),
@@ -63,7 +67,8 @@ export const HR_DASHBOARD: RequiredTable = {
         {
           role: 'impl',
           unit: 'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage',
-          anchor: 'items: result.items.map(({ id, employeeId }) => ({ id, employeeId }))',
+          anchor:
+            'items: result.items.map(({ id, employeeId, organizationId }) => ({ id, employeeId, organizationId })),',
         },
         {
           role: 'call',

@@ -4,6 +4,7 @@
  * 解析（requestScope），与审批披露（参与人 / adminScope）一起在 hr-process-dashboard.ts 的 SQL 内叠加，先于分页。
  * 审批管理员分支（转交 / 干预按钮 + 业务范围）只放宽可见的审批实例，登记为披露义务（同审批中心异常管理员交接）。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import { list, SCOPE_AT } from './scopes.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
@@ -86,7 +87,14 @@ const exportView = view(EXPORT);
 
 export const HR_PROCESS_DASHBOARD: RequiredTable = {
   [`GET ${BASE}`]: read(BASE),
-  [`GET ${BASE}/components/:code`]: read(`${BASE}/components/:code`),
+  [`GET ${BASE}/components/:code`]: [
+    ...read(`${BASE}/components/:code`),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'const disclosure = await resolveNameDisclosure(deps, p.base)',
+    ),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...exportView,

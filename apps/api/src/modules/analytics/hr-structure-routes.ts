@@ -27,6 +27,7 @@ import { pageQuery } from '../job/context.js';
 import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
+import { discloseNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
 import { jobDictionary, orgTree, structurePeople, type StructurePerson } from './hr-structure.js';
 import { exportMode, exportStatReport } from './stat-report-export.js';
@@ -188,12 +189,13 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
     const page = pageQuery(c);
     const { lookup, people } = await loadPeople(deps, ctx, BOARD_EMPLOY_TYPES, filter);
     const members = componentMembers(component.code, people, lookup, group)!;
+    const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
     return c.json({
       asOf: ctx.asOf,
       ...component,
       group: group ?? null,
       total: members.length,
-      items: members.slice(page.offset, page.offset + page.limit).map(projectMember),
+      items: await discloseNames(deps, ctx.base, ctx.asOf, items),
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: ctx.scope.hasDataPermission,
