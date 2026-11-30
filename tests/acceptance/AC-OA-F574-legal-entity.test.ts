@@ -116,14 +116,40 @@ describe('AC-OA-09 部门法人归属：校验、只增不改与租户隔离', (
     expect((await attribution(w.a, '2026-11-01'))?.companyId).toBe(companyX);
   });
 
-  it('版本只增不改：UPDATE / DELETE 历史版本一律被拒', async () => {
+  it('版本只增不改：租户角色无 UPDATE / DELETE 权限，迁移属主执行也被只追加触发器拒绝', async () => {
     const { w, companyX, companyY, append } = await setup('f574-append-only');
-    await append({ orgId: w.a, companyId: companyX, startDate: '2026-01-01' });
+    const first = await append({ orgId: w.a, companyId: companyX, startDate: '2026-01-01' });
+    expect(first.versionNo).toBe(1);
+    const failureText = (error: unknown) => {
+      const e = error as { message?: string; cause?: { message?: string; code?: string } };
+      return { text: `${e.message ?? ''} ${e.cause?.message ?? ''}`, code: e.cause?.code };
+    };
+    const update = sql`UPDATE org_legal_entity_versions SET company_id = ${companyY}::uuid`;
+    const remove = sql`DELETE FROM org_legal_entity_versions`;
 
-    await expect(
-      w.inTenant((tx) => tx.execute(sql`UPDATE org_legal_entity_versions SET company_id = ${companyY}::uuid`)),
-    ).rejects.toThrow();
-    await expect(w.inTenant((tx) => tx.execute(sql`DELETE FROM org_legal_entity_versions`))).rejects.toThrow();
+    // 租户路径（app_user）只授了 SELECT / INSERT
+    for (const statement of [update, remove]) {
+      const error = await w.inTenant((tx) => tx.execute(statement)).then(() => null, failureText);
+      expect(error?.text).toMatch(/permission denied/);
+    }
+    // 迁移属主（不切 app_user）：拒绝来自触发器 forbid_audit_mutation（55000），不是缺表或权限
+    for (const [statement, operation] of [
+      [update, 'UPDATE'],
+      [remove, 'DELETE'],
+    ] as const) {
+      const error = await testDb()
+        .db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT set_config('app.tenant_id', ${w.tenant.id}, true)`);
+          await tx.execute(statement);
+        })
+        .then(() => null, failureText);
+      expect(error?.text).toContain(`org_legal_entity_versions 只允许追加，拒绝 ${operation}`);
+      expect(error?.code).toBe('55000');
+    }
+    const [kept] = await w.inTenant(async (tx) =>
+      resultRows<{ company_id: string }>(await tx.execute(sql`SELECT company_id FROM org_legal_entity_versions`)),
+    );
+    expect(kept!.company_id).toBe(companyX);
   });
 
   it('租户隔离：别的租户的法人公司不能挂到本租户部门；换一个租户读不到本租户的归属', async () => {
