@@ -460,7 +460,16 @@ describe('AC-EN-BE16-01 阶段表约束', () => {
       );
       await handle.migrate();
       expect(await run((tx) => tx.select().from(cases))).toMatchObject([
-        { id: old!.id, prepEpoch: 0, prepCheckedAt: null, prepRetryAt: null, prepFailures: 0, prepRemindRetryAt: null },
+        {
+          id: old!.id,
+          prepEpoch: 0,
+          prepCheckedAt: null,
+          prepRetryAt: null,
+          prepFailures: 0,
+          prepRemindRetryAt: null,
+          prepLaunchAttempt: 0,
+          prepRemindAttempt: 0,
+        },
       ]);
       expect(await run((tx) => tx.select().from(onboardingCollectionTasks))).toEqual([]);
       expect(await run((tx) => tx.select().from(onboardingCollectionJobs))).toEqual([]);

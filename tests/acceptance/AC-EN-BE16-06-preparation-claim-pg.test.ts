@@ -4,7 +4,7 @@
  * - 阶段行正被别的事务持有时，作业不得先执行再丢掉结果：未抢到就不执行，释放后下一轮照常处理并记账；
  * - 作业所在会话被终止（等同进程被杀）后，新调度器实例当轮即可续跑，不被没记账的“失败”挡住。
  */
-import { sql, withTenant } from '@italent/db';
+import { createPgDb, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
@@ -119,11 +119,21 @@ run('AC-EN-BE16-06 P2-2 准备事项作业的尝试认领（真 PostgreSQL）', 
     const entered = new Promise<void>((resolve) => (probe.entered = resolve));
     let open: () => void = () => undefined;
     probe.gate = new Promise<void>((resolve) => (open = resolve));
-    const first = slot(w);
+    // 被杀的会话单独用一个连接池：postgres.js 在事务中途被服务端终止的连接上 end() 会一直挂起，不能拖垮共用池
+    const [{ n }] = rowsOf<{ n: string }>(await w.db.execute(sql`SELECT current_database() AS n`)) as [{ n: string }];
+    const url = new URL(process.env.TEST_DATABASE_URL!);
+    url.pathname = `/${n}`;
+    const victim = createPgDb(url.toString(), { max: 2 });
+    const first = runPreparationSlot(
+      victim.db,
+      () => w.clock.now,
+      () => undefined,
+    );
     await entered;
     await w.db.execute(sql`SELECT pg_terminate_backend(${probe.pid})`);
     open();
     await first;
+    void Promise.race([victim.close(), new Promise((resolve) => setTimeout(resolve, 1000))]);
     probe.mode = 'ok';
     await slot(w);
     expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);

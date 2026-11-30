@@ -86,13 +86,14 @@ export async function remindEntryPreparations(
   return receipts;
 }
 
-/** 候选带着读到时的调度快照：阶段版本 + 发起失败次数 = 这次尝试的标识，记账时据此防止旧尝试覆盖新状态。 */
-type Candidate = EntryCaseWriteRef & { epoch: number; failures: number };
+/** 候选带着读到时的调度快照：阶段版本 + 本作业的尝试标识；认领时两者都得仍然吻合，否则说明别的实例已经处理过。 */
+type Candidate = EntryCaseWriteRef & { epoch: number; attempt: number };
 type TenantRef = { id: string; timezone: string };
 
 const BATCH_SIZE = 100;
-const CANDIDATE_COLUMNS = sql`c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
-  b.id AS "businessId", b.revision AS "businessRevision", c.prep_epoch AS epoch, c.prep_failures AS failures`;
+const candidateColumns = (attempt: string) => sql`c.id AS "caseId", c.revision AS "caseRevision",
+  c.employee_id AS "employeeId", b.id AS "businessId", b.revision AS "businessRevision",
+  c.prep_epoch AS epoch, ${sql.raw(`c.${attempt}`)} AS attempt`;
 
 /**
  * 候选 = 已到期的预定任务 + 待重试 / 待扫描的待入职阶段（首次发起、已办 / 已关闭后补发都在内，按事项判断欠缺）。
@@ -109,7 +110,7 @@ async function launchCandidates(tx: Tx, tenant: TenantRef, now: Date) {
     WHERE x.tenant_id=c.tenant_id AND x.updated_at>c.prep_checked_at)`);
   const fresh = rowsOf<Candidate>(
     await tx.execute(sql`
-    SELECT ${CANDIDATE_COLUMNS}
+    SELECT ${candidateColumns('prep_launch_attempt')}
     FROM onboarding_entry_cases c
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     WHERE c.tenant_id=${tenantId} AND c.state='pending' AND (
@@ -126,7 +127,7 @@ async function remindCandidates(tx: Tx, tenant: TenantRef, now: Date) {
   const [tenantId, day] = [tenant.id, tenantLocalDate(now, tenant.timezone)];
   return rowsOf<Candidate>(
     await tx.execute(sql`
-    SELECT DISTINCT ${CANDIDATE_COLUMNS}
+    SELECT DISTINCT ${candidateColumns('prep_remind_attempt')}
     FROM onboarding_preparation_tasks t
     JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
@@ -189,14 +190,35 @@ const REMIND_RETRY_MS = 5 * 60_000;
 type Job = 'launch' | 'remind';
 type Outcome = 'ok' | 'busy' | 'failed';
 
+const ATTEMPT = {
+  launch: { attempt: 'prep_launch_attempt', retry: 'prep_retry_at' },
+  remind: { attempt: 'prep_remind_attempt', retry: 'prep_remind_retry_at' },
+} as const;
+
+/**
+ * 认领（P2-2）：在作业事务内、持员工锁时，凭候选快照把本作业的尝试标识 +1，同时在行锁下复核阶段版本、
+ * 待办状态与退避：别的实例已处理过（标识变了）、阶段已改期 / 取消、退避未到期，都认领不到。
+ * 阶段行正被别的事务持有时 SKIP LOCKED 不等锁，也算认领不到；这两种都是“没抢到作业”，作业根本没执行，
+ * 不记账、不丢任何结果，候选仍在队列里。标识只增不减、不随退避清零，所以旧快照永远认领不到新状态。
+ */
+async function claim(tx: Tx, tenantId: string, job: Job, ref: Candidate, at: Date) {
+  const [attempt, retry] = [sql.raw(ATTEMPT[job].attempt), sql.raw(ATTEMPT[job].retry)];
+  const rows = await tx.execute(sql`UPDATE onboarding_entry_cases SET ${attempt}=${attempt}+1
+    WHERE tenant_id=${tenantId} AND id IN (
+      SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${ref.caseId}::uuid
+        AND state='pending' AND prep_epoch=${ref.epoch} AND ${attempt}=${ref.attempt}
+        AND (${retry} IS NULL OR ${retry}<=${at.toISOString()}::timestamptz) FOR UPDATE SKIP LOCKED)
+    RETURNING id`);
+  return rowsOf(rows).length > 0;
+}
+
 /**
  * 记账：成功清零，失败 / 忙锁退避。状态持久化在阶段行上（多实例、重启后一致），不推进阶段 revision。
  * 发起（指数，1 分钟起，上限 1 小时）与催办（固定 5 分钟）各记各的列：发起失败不能挡住同阶段其他事项的催办。
- * 只有尝试标识仍然吻合才落笔（P2-5）：阶段版本变了（改期 / 取消 / 推进）或发起失败次数已被别的实例推进，
- * 这次记账即过期，整条 UPDATE 零行。阶段行正被别的事务持有时 SKIP LOCKED 不等锁，同样放弃本次记账；
- * 候选仍在队列里，下一轮重新读到最新状态再试，不靠进程内存挂账。
+ * 认领与记账同在一个事务、同一把阶段行锁下完成：作业失败只回滚作业所在的保存点，结果随事务一起提交，
+ * 不存在“作业已执行、回执却因行忙被丢弃”的空档；会话被杀则整个事务回滚，没有任何痕迹，下一轮照常续跑。
  */
-async function recordOutcome(tx: Tx, attempt: Candidate, tenantId: string, job: Job, outcome: Outcome, at: Date) {
+async function recordOutcome(tx: Tx, ref: Candidate, tenantId: string, job: Job, outcome: Outcome, at: Date) {
   const now = sql`${at.toISOString()}::timestamptz`;
   const seconds = (outcome === 'busy' ? RETRY_BASE_MS : RETRY_BASE_MS * 2) / 1000;
   const backoff = sql`prep_failures=prep_failures+1, prep_retry_at=${now} + make_interval(
@@ -207,10 +229,8 @@ async function recordOutcome(tx: Tx, attempt: Candidate, tenantId: string, job: 
     job === 'remind'
       ? sql`prep_remind_retry_at=${outcome === 'ok' ? sql`NULL` : remindAt}`
       : sql`${scanned} ${outcome === 'ok' ? sql`prep_failures=0, prep_retry_at=NULL` : backoff}`;
-  const attemptIs = job === 'launch' ? sql`AND prep_failures=${attempt.failures}` : sql``;
-  await tx.execute(sql`UPDATE onboarding_entry_cases SET ${sets} WHERE tenant_id=${tenantId} AND id IN (
-    SELECT id FROM onboarding_entry_cases WHERE tenant_id=${tenantId} AND id=${attempt.caseId}::uuid
-      AND prep_epoch=${attempt.epoch} ${attemptIs} FOR UPDATE SKIP LOCKED)`);
+  await tx.execute(sql`UPDATE onboarding_entry_cases SET ${sets}
+    WHERE tenant_id=${tenantId} AND id=${ref.caseId}::uuid`);
 }
 
 export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
@@ -246,29 +266,26 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
           commandId: `be16-prep-${job.label}:${ref.caseId}:${day}`,
           expectedRevision: 0,
         };
-        // 作业的成功 / 失败回执在作业事务内记账（同一阶段行锁下）；忙锁与抛错回滚后另开事务记账
-        let recorded = false;
-        let outcome: Outcome = 'busy';
         try {
           await withTenant(db, tenant.id, async (tx) => {
             await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
-            // 员工锁与 16a-7 调度口径一致：遇忙跳过，不排队等 HR 事务
+            // 员工锁与 16a-7 调度口径一致：遇忙跳过，不排队等 HR 事务；认领不到同样跳过（没抢到作业，不记账）
             if (!(await tryLockEmployee(tx, tenant.id, ref.employeeId))) return;
-            outcome = (await job.run(tx, ctx, ref)) ? 'failed' : 'ok';
+            if (!(await claim(tx, tenant.id, job.label, ref, ctx.now))) return;
+            let outcome: Outcome = 'ok';
+            try {
+              outcome = (await tx.transaction((savepoint) => job.run(savepoint, ctx, ref))) ? 'failed' : 'ok';
+            } catch (error) {
+              // 过期候选（改期 / 取消 / 被他人先处理）与忙锁退避一段时间让出窗口；其余错误按失败记账并上报
+              outcome = stale(error) || busy(error) ? 'busy' : 'failed';
+              if (outcome === 'failed') onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
+            }
             await recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now);
-            recorded = true;
           });
         } catch (error) {
-          // 过期候选（改期 / 取消 / 被他人先处理）与忙锁都退避一段时间，让出窗口；其余错误按失败记账并上报
-          const skip = stale(error) || busy(error);
-          if (!skip) onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
-          outcome = skip ? 'busy' : 'failed';
-          recorded = false;
+          // 事务本身没能提交（会话被终止、连接断开等）：认领与结果一并回滚，下一轮原样续跑
+          onError(error);
         }
-        if (!recorded)
-          await withTenant(db, tenant.id, (tx) => recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now)).catch(
-            onError,
-          );
       }
     }
   }

@@ -38,12 +38,12 @@ export async function listDuePreparations(
   const retryReady = notBefore
     ? sql`AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${notBefore.toISOString()}::timestamptz)`
     : sql``;
-  return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string; epoch: number; failures: number }>(
+  return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string; epoch: number; attempt: number }>(
     await tx.execute(sql`
     SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
       b.id AS "businessId", b.revision AS "businessRevision",
       t.id AS "taskId", t.item_id AS "itemId", t.next_due_on::text AS "dueOn",
-      c.prep_epoch AS epoch, c.prep_failures AS failures
+      c.prep_epoch AS epoch, c.prep_launch_attempt AS attempt
     FROM onboarding_preparation_tasks t
     JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id

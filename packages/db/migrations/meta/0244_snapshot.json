@@ -71303,6 +71303,20 @@
           "primaryKey": false,
           "notNull": false
         },
+        "prep_launch_attempt": {
+          "name": "prep_launch_attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "prep_remind_attempt": {
+          "name": "prep_remind_attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -71508,7 +71522,7 @@
         },
         "onboarding_entry_cases_prep_state": {
           "name": "onboarding_entry_cases_prep_state",
-          "value": "\"onboarding_entry_cases\".\"prep_epoch\" >= 0 AND \"onboarding_entry_cases\".\"prep_failures\" >= 0"
+          "value": "\"onboarding_entry_cases\".\"prep_epoch\" >= 0 AND \"onboarding_entry_cases\".\"prep_failures\" >= 0 AND \"onboarding_entry_cases\".\"prep_launch_attempt\" >= 0 AND \"onboarding_entry_cases\".\"prep_remind_attempt\" >= 0"
         },
         "onboarding_entry_cases_dates_finite": {
           "name": "onboarding_entry_cases_dates_finite",

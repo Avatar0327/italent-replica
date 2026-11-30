@@ -3,7 +3,7 @@
  * 改期 / 取消后旧尝试的记账不得回写；多实例并发只记一次；换一个调度器实例（等同进程重启）后退避仍在。
  * 作业失败用“发起内核抛错”模拟；“旧尝试”靠数据库句柄代理：失败回滚后、记账事务开始前先让改期 / 取消经真实接口落地。
  */
-import { sql, withTenant, type Db } from '@italent/db';
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
@@ -30,27 +30,9 @@ vi.mock('../../apps/api/src/modules/onboarding/preparation-launch.js', async (im
 const testDb = useTestDb();
 const ZZ = 'ZZ_BE16_BACKOFF_';
 
-/** 失败回滚之后、下一个事务（记账）开始之前，先执行一次 hook：模拟别的实例 / HR 在这个空隙里落地改期或取消。 */
-function interleave(db: Db, hook: () => Promise<void>): Db {
-  const wrapped = Object.create(db) as Db;
-  let failed = false;
-  let done = false;
-  wrapped.transaction = (async (fn: Parameters<Db['transaction']>[0], config?: Parameters<Db['transaction']>[1]) => {
-    if (failed && !done) {
-      done = true;
-      await hook();
-    }
-    return db.transaction(fn, config).catch((error: unknown) => {
-      failed = failed || (error instanceof Error && error.message === 'ZZ_BE16_LAUNCH_DOWN');
-      throw error;
-    });
-  }) as Db['transaction'];
-  return wrapped;
-}
-
-async function runScheduler(w: PrepWorld, db: Db = w.db) {
+async function runScheduler(w: PrepWorld) {
   const errors: unknown[] = [];
-  await startEmploymentActivationScheduler(db, { clock: () => w.clock.now, onError: (e) => errors.push(e) }).stop();
+  await startEmploymentActivationScheduler(w.db, { clock: () => w.clock.now, onError: (e) => errors.push(e) }).stop();
   return errors;
 }
 
@@ -63,7 +45,7 @@ const state = (w: PrepWorld) =>
     return row!;
   });
 
-/** 到期当天，发起内核抛错；记账前阶段先被 hook 改期 / 取消。返回旧失败的上报与此刻阶段状态。 */
+/** 到期当天发起内核抛错，失败与退避在作业事务内记账；随后经真实接口改期 / 取消，调度状态随阶段换代清零。 */
 async function failedThenChanged(label: string, change: 'postpone' | 'cancel') {
   const w = await prepWorld(testDb().db, label);
   const a = await w.member(ZZ + label);
@@ -71,15 +53,16 @@ async function failedThenChanged(label: string, change: 'postpone' | 'cancel') {
   const entry = await w.pending(ZZ + label, '2026-10-08');
   w.clock.now = new Date('2026-10-05T12:00:00Z');
   fault.tenant = w.tenant;
-  const body = change === 'postpone' ? { effectiveDate: '2026-10-06' } : {};
-  const hook = async () => void expect((await entryAction(w, entry.recordId, change, body)).status).toBe(200);
-  const errors = await runScheduler(w, interleave(w.db, hook));
+  const errors = await runScheduler(w);
   fault.tenant = '';
+  expect(await state(w)).toMatchObject({ failures: 1, retryAt: expect.any(String) });
+  const body = change === 'postpone' ? { effectiveDate: '2026-10-06' } : {};
+  expect((await entryAction(w, entry.recordId, change, body)).status).toBe(200);
   return { w, errors };
 }
 
 describe('AC-EN-02 P2-5（3b2）持久化退避带阶段版本与尝试标识', () => {
-  it.each(['postpone', 'cancel'] as const)('改期 / 取消后旧失败次数与重试截止不回写：%s', async (change) => {
+  it.each(['postpone', 'cancel'] as const)('改期 / 取消换代后，旧失败次数与重试截止清零：%s', async (change) => {
     const { w, errors } = await failedThenChanged('STALE_' + change.toUpperCase(), change);
     expect(errors.map(String)).toEqual([expect.stringContaining('未确认')]);
     expect(await state(w)).toMatchObject({ failures: 0, retryAt: null });
