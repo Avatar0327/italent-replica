@@ -6835,6 +6835,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-audit.ts#creatorOf',
     'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
   ],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#peopleVisible': [
+    'apps/api/src/modules/employment/employees.ts#getEmployee',
+    '#can',
+    '#employeesVisible',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#project': [
     'apps/api/src/modules/employment/deletion-guards.ts#LinkedChangesError',
     'apps/api/src/modules/employment/deletion-guards.ts#PendingApplicationError',
@@ -6845,13 +6851,14 @@ export const GRAPH: Graph = {
     '#projectLinked',
     '#resolveReadView',
   ],
-  'apps/api/src/modules/employment/record-delete-disclosure.ts#projectCycle': ['#can', '#employeesVisible'],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#projectCycle': ['#can', '#peopleVisible'],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#projectLinked': [
     '#fieldsShown',
     '#genericLinked',
     '#targetsVisible',
   ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#resolveReadView': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     '#ORGANIZATION_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
