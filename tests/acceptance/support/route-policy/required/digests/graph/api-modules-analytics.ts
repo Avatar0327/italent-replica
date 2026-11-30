@@ -229,7 +229,7 @@ export const GRAPH: Graph = {
     '#SNAPSHOT',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
-  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': ['#METRICS', '#visible'],
+  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': ['#METRICS', '#visible', '#workingEmployee'],
   'apps/api/src/modules/analytics/hr-dashboard.ts#noWorkStartDate': ['#dayEnd'],
   'apps/api/src/modules/analytics/hr-dashboard.ts#offerRows': ['#NULL_UUID', '#pick'],
   'apps/api/src/modules/analytics/hr-dashboard.ts#pageRows': ['apps/api/src/modules/employment/read-model.ts#rowsOf'],
@@ -253,6 +253,7 @@ export const GRAPH: Graph = {
     '#employmentVisible',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
+  'apps/api/src/modules/analytics/hr-dashboard.ts#workingEmployee': ['#WORKING_TYPES', '#list'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#RULES': [
     '#NONE_LABEL',
     '#actualStaff',
@@ -273,7 +274,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
     'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
   ],
-  'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': ['#unique'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': [
+    '#unique',
+    'apps/api/src/modules/establishment/employment-check.ts#matchesOccupancy',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#byId': [
     '#NONE_LABEL',
     'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
@@ -478,6 +482,10 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/analytics/stat-report-layout.ts#monthlySheet',
       'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
     ],
+  'apps/api/src/modules/analytics/hr-movement.ts#OCCUPANCY': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
+    '#OCCUPANCY_FIELDS',
+  ],
   'apps/api/src/modules/analytics/hr-movement.ts#WORKING': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#WORKING_TYPES',
   ],
@@ -508,6 +516,7 @@ export const GRAPH: Graph = {
     '#snapshots',
     'apps/api/src/modules/establishment/capacity-read.ts#listCapacities',
     'apps/api/src/modules/establishment/projection-read.ts#readOrganizationProjections',
+    'apps/api/src/modules/establishment/schemes.ts#loadSchemeBatch',
   ],
   'apps/api/src/modules/analytics/hr-movement.ts#loadExitDictionaries': [
     'apps/api/src/modules/employment/exit-dictionaries.ts#listExitDictionary',
@@ -527,6 +536,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-dashboard.ts#employType',
     'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
     'apps/api/src/modules/analytics/hr-dashboard.ts#inServiceFrom',
+    '#OCCUPANCY',
     '#dateArray',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
@@ -654,7 +664,6 @@ export const GRAPH: Graph = {
     '#DURATION',
     '#IN_FLIGHT',
     '#LAGGED',
-    '#NULL',
     '#QUALITY',
     '#SUBMIT_LAG',
     '#listColumns',
