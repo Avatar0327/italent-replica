@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import { EMPLOYEE_FIELDS, PERSONNEL_OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { notifyEntryFactsChanged } from '../employment/onboarding-entry-port.js';
 import { audit, assertRevision, camel, insert, lockPerson, rows, type PersonnelContext, type Row } from './store.js';
 import { requireEnabledIdentityTypes } from './identity-types.js';
 import { normalizeDailyWageStandard, normalizeRetirementRange, validateDates } from './validation.js';
@@ -79,5 +80,8 @@ export async function appendEmployee(
     changed ? { ...before, customFields: custom.before } : before,
     changed ? { ...after, customFields: custom.after } : after,
   );
+  // 准备事项规则按性别 / 证件类型匹配：它们变了，待入职阶段同事务换代并重算（DEC-1016）
+  if (before.gender !== after.gender || before.idType !== after.idType)
+    await notifyEntryFactsChanged(tx, { ...ctx, userId: ctx.userId ?? null }, employeeId);
   return revision;
 }
