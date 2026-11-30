@@ -334,6 +334,8 @@ export interface MovementEstablishment {
   readonly pendingOut: number;
   /** 编制对象所属方案的占编人员范围（空 = 内部员工 + 实习生全部计占编），实有人员按它裁剪（F-546）。 */
   readonly occupancyRanges: readonly OccupancyRange[];
+  /** 方案的不占编组织：这些组织里的人不参与人数统计（规格 18 方案设置），与预增 / 预减同一个排除口径。 */
+  readonly excludedOrgIds: readonly string[];
   /** 取数日可见的在职人员（含方案范围明确列出的外部人员，各编制对象共用同一数组），实有人员从中按方案裁剪。 */
   readonly occupants: readonly SnapshotPerson[];
 }
@@ -386,6 +388,7 @@ export async function loadEstablishment(
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
     occupancyRanges: rangesOf(capacity),
+    excludedOrgIds: schemes.get(capacity.schemeId)?.excludedOrgIds ?? [],
     occupants: visible,
   }));
 }

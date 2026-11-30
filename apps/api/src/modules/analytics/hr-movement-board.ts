@@ -235,8 +235,8 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
 };
 
 /**
- * 某编制对象（含下级组织）在 day 的实有人员：时点在职且命中所属方案的占编人员范围（F-546，与预增 / 预减同一个
- * matchesOccupancy；方案没配范围时内部员工 + 实习生全部计占编）。
+ * 某编制对象（含下级组织）在取数日的实有人员：时点在职、不在方案的不占编组织里，且命中所属方案的占编人员范围
+ * （F-546，与预增 / 预减同一个 matchesOccupancy 与组织排除；方案没配范围时内部员工 + 实习生全部计占编）。
  */
 export const actualStaff = (tree: OrgTree, e: MovementEstablishment) => {
   // 没配范围时只计内部员工 + 实习生；配了范围按范围里列出的雇佣关系（含外部人员）匹配
@@ -245,6 +245,7 @@ export const actualStaff = (tree: OrgTree, e: MovementEstablishment) => {
     e.occupants.filter(
       (m) =>
         types.includes(m.occupancy.employType ?? '') &&
+        !e.excludedOrgIds.includes(m.departmentId ?? '') &&
         tree.chain(m.departmentId).includes(e.orgId) &&
         matchesOccupancy(m.occupancy, e.occupancyRanges),
     ),
