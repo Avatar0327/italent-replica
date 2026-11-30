@@ -1,6 +1,12 @@
 import { routeManifest, type Authorizer } from '@italent/api';
 import { sql, type Db } from '@italent/db';
-import { buttonResource, CONTRACT_BOARD_OBJECT, HR_DASHBOARD_OBJECT, MODULE_OBJECTS } from '@italent/domain';
+import {
+  buttonResource,
+  CONTRACT_BOARD_OBJECT,
+  HR_DASHBOARD_OBJECT,
+  MODULE_OBJECTS,
+  PERSONNEL_OBJECT,
+} from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { componentCsv } from '../../apps/api/src/modules/analytics/component-export.js';
@@ -24,6 +30,8 @@ import { HR_DASHBOARD as REQUIRED_DASH } from './support/route-policy/required/h
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 
 const database = useTestDb();
+/** 名称披露额外取范围的两个对象（人员、组织）；这里不授权它们。 */
+const NAME_OBJECTS: string[] = [PERSONNEL_OBJECT, MODULE_OBJECTS.organization.code];
 const DASH = '/api/tenant/analytics/hr-dashboard/indicators';
 const CONTRACT = `${CONTRACT_BOARD_BASE}/components`;
 const AS_OF = `asOf=${TODAY}`;
@@ -342,8 +350,9 @@ it('AC-HA-F547-03/06/08 B48/B55 当前对象权、当前范围及租户独立，
   registerScopeProvider(authorize, {
     scope: async ({ tenantId, objectCode, pageCode, dataSourceCode, asOf }) => {
       expect(tenantId).toBe(x.w.tenantId);
-      // 明细名称披露（F-542）会按人员 / 组织对象另取范围；本用例只授看板，那两个对象没有范围 = 不披露名称
-      if (!BOTH_BOARDS.includes(objectCode!)) return EMPTY_SCOPE;
+      // 明细名称披露（F-542）只会另取人员 / 组织对象的范围；本用例没授它们 = 不披露名称。其它对象仍必须是看板
+      if (NAME_OBJECTS.includes(objectCode!)) return EMPTY_SCOPE;
+      expect(BOTH_BOARDS).toContain(objectCode);
       expect([pageCode, dataSourceCode]).toEqual([`${objectCode}.list`, `${objectCode}.list`]);
       expect(asOf).toBe(TODAY);
       return scopes.get(objectCode!) ?? EMPTY_SCOPE;
