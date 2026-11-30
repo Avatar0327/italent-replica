@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { bootstrapTenantAdmin } from '@italent/api';
-import { and, eq, grantMembership, permissionAdmins, withTenant, type Db } from '@italent/db';
+import { and, commandLedger, eq, grantMembership, permissionAdmins, withTenant, type Db } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
@@ -103,14 +103,77 @@ async function permissionWorld(db: Db, tenantId: string, admin: { id: string }, 
   };
 }
 
-/** 撤权后的原键回查：404，且整个响应体与“从未存在的键”逐字相同，不含命令类型、回滚状态与时间。 */
+/** 原键回查：404，且 HTTP 原始正文（两次 Response.text()）与“从未存在的键”逐字相同，不含命令类型、回滚状态与时间。 */
 async function expectHiddenLikeMissing(api: ReturnType<typeof tenantApi>, as: RequestOptions, key: string) {
-  const hidden = await json<object>(await api.request('GET', resultOf(key), as), 404);
-  const missing = await json<object>(await api.request('GET', resultOf(randomUUID()), as), 404);
-  expect(hidden).toEqual(missing);
-  const text = JSON.stringify(hidden);
+  const [hiddenResponse, missingResponse] = [
+    await api.request('GET', resultOf(key), as),
+    await api.request('GET', resultOf(randomUUID()), as),
+  ];
+  const [hidden, missing] = [await hiddenResponse.text(), await missingResponse.text()];
+  expect(hiddenResponse.status, hidden).toBe(404);
+  expect(missingResponse.status, missing).toBe(404);
+  expect(hidden).toBe(missing);
   for (const leaked of ['not_executed', 'commandType', 'completedAt', 'httpStatus', 'rollback'])
-    expect(text).not.toContain(leaked);
+    expect(hidden).not.toContain(leaked);
+}
+
+type Ledger = Record<string, unknown>;
+type Variant = readonly [label: string, mutate: (body: Ledger) => Ledger];
+const setTo = (field: string, value: unknown): Variant => [
+  `${field}=${JSON.stringify(value)}`,
+  (body) => ({ ...body, [field]: value }),
+];
+const missingField = (field: string): Variant => [
+  `缺 ${field}`,
+  (body) => Object.fromEntries(Object.entries(body).filter(([name]) => name !== field)),
+];
+/** 作废行登记了复核字段但值非法：台账被写坏（5xx 回滚后的异常台账）时必须失败即关闭，而不是当作“没登记”。 */
+const ILLEGAL_REF: readonly Variant[] = [
+  setTo('ref', null),
+  setTo('ref', 7),
+  setTo('ref', {}),
+  setTo('ref', []),
+  setTo('ref', ''),
+  setTo('ref', 'not-a-uuid'),
+];
+const ILLEGAL_ORG_IDS: readonly Variant[] = [
+  setTo('orgIds', null),
+  setTo('orgIds', 'not-an-array'),
+  setTo('orgIds', 7),
+  setTo('orgIds', {}),
+  setTo('orgIds', []),
+  setTo('orgIds', [7]),
+  setTo('orgIds', [randomUUID(), null]),
+];
+
+async function ledgerRow(db: Db, tenantId: string, key: string) {
+  const [row] = await withTenant(db, tenantId, (tx) =>
+    tx
+      .select()
+      .from(commandLedger)
+      .where(and(eq(commandLedger.tenantId, tenantId), eq(commandLedger.commandId, key))),
+  );
+  return row!;
+}
+
+/**
+ * 台账表对租户角色只开放 INSERT，故“异常台账”用复制原作废行、改坏复核字段另插一行来构造（新命令 ID、同发起人与命令类型）；
+ * 用仍然有权的账号按这个新键回查：必须 404 且正文与不存在的键逐字相同。
+ * 原键不动，改坏之后仍得 200 未执行（保证拦下的是“值非法”，不是把合法回查一并挡掉）。
+ */
+async function expectFailClosed(
+  target: { db: Db; tenantId: string; key: string; api: ReturnType<typeof tenantApi>; as: RequestOptions },
+  [, mutate]: Variant,
+) {
+  const original = await ledgerRow(target.db, target.tenantId, target.key);
+  const broken = randomUUID();
+  await withTenant(target.db, target.tenantId, (tx) =>
+    tx
+      .insert(commandLedger)
+      .values({ ...original, commandId: broken, responseBody: mutate(original.responseBody as Ledger) }),
+  );
+  await expectHiddenLikeMissing(target.api, target.as, broken);
+  await expectNotExecuted(target.api, target.as, target.key);
 }
 
 async function expectNotExecuted(api: ReturnType<typeof tenantApi>, as: RequestOptions, key: string) {
@@ -118,33 +181,51 @@ async function expectNotExecuted(api: ReturnType<typeof tenantApi>, as: RequestO
   expect(body).toMatchObject({ status: 'not_executed', commandType: expect.any(String) });
 }
 
+/** 故障请求先留下作废行，再让同一账号经权限 API 持久化获得来源编辑权与数据范围，返回生产授权器的回查入口。 */
+async function esignVoided(scene: (typeof SCENES)[number]) {
+  const w = await resultWorld(database().db, scene);
+  // 首次任务过期后才能再发起；故障请求走真实路由，台账写入后抛 5xx，业务与台账回滚、只留作废行
+  const later = new Date(START.getTime() + 90 * 86_400_000);
+  const faulty = tenantApi(withLedgerFault(w.db, failWith500), { clock: () => later });
+  const key = randomUUID();
+  const failed = await faulty.request('POST', startPath(scene, w.sourceId), {
+    ...w.as,
+    ifMatch: w.asContext.expectedRevision,
+    idempotencyKey: key,
+    body: { templateIds: [w.templateId] },
+  });
+  expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+
+  const admin = await newUser(w.db, 'ZZ_F599_ESIGN_ADMIN');
+  await grantMembership(w.db, { tenantId: w.tenantId, userId: admin.id, expectedRevision: 0 }, cmd());
+  const permissions = await permissionWorld(w.db, w.tenantId, admin);
+  const granted = await permissions.grantObjects(w.userId, [SOURCE_OBJECT[scene]]);
+  await permissions.setScope(w.userId, [w.department.id]);
+  // 入职记录 11-01 才生效；回查按租户当日取“当前在管人员”，所以钟点取过期后的 later，来源才落在数据范围内
+  const api = tenantApi(w.db, { authorize: undefined, clock: () => later });
+  return { w, key, api, permissions, granted };
+}
+
 describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务作废回执（%s）', (scene) => {
   it('撤销来源编辑权身份授权后原键回查 404；撤权前同一账号仍得未执行', async () => {
-    const w = await resultWorld(database().db, scene);
-    // 首次任务过期后才能再发起；故障请求走真实路由，台账写入后抛 5xx，业务与台账回滚、只留作废行
-    const later = new Date(START.getTime() + 90 * 86_400_000);
-    const faulty = tenantApi(withLedgerFault(w.db, failWith500), { clock: () => later });
-    const key = randomUUID();
-    const failed = await faulty.request('POST', startPath(scene, w.sourceId), {
-      ...w.as,
-      ifMatch: w.asContext.expectedRevision,
-      idempotencyKey: key,
-      body: { templateIds: [w.templateId] },
-    });
-    expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
-
-    const admin = await newUser(w.db, 'ZZ_F599_ESIGN_ADMIN');
-    await grantMembership(w.db, { tenantId: w.tenantId, userId: admin.id, expectedRevision: 0 }, cmd());
-    const permissions = await permissionWorld(w.db, w.tenantId, admin);
-    const granted = await permissions.grantObjects(w.userId, [SOURCE_OBJECT[scene]]);
-    await permissions.setScope(w.userId, [w.department.id]);
-
-    // 入职记录 11-01 才生效；回查按租户当日取“当前在管人员”，所以钟点取过期后的 later，来源才落在数据范围内
-    const production = tenantApi(w.db, { authorize: undefined, clock: () => later });
-    await expectNotExecuted(production, w.as, key);
+    const { w, key, api, permissions, granted } = await esignVoided(scene);
+    await expectNotExecuted(api, w.as, key);
     await permissions.revokeGrant(granted);
-    await expectHiddenLikeMissing(production, w.as, key);
+    await expectHiddenLikeMissing(api, w.as, key);
   });
+});
+
+describe.each(SCENES)('AC-CMD-F599 ESIGN 源签署任务异常台账失败即关闭（%s）', (scene) => {
+  let target: Parameters<typeof expectFailClosed>[0];
+  beforeAll(async () => {
+    const { w, key, api } = await esignVoided(scene);
+    target = { db: w.db, tenantId: w.tenantId, key, api, as: w.as };
+    await expectNotExecuted(api, w.as, key);
+  });
+  it.each([...ILLEGAL_REF, missingField('ref'), setTo('orgIds', null), setTo('orgIds', 7)])(
+    '作废行 %s：账号仍有权也一律 404',
+    (...variant) => expectFailClosed(target, variant),
+  );
 });
 
 async function configFixture(db: Db) {
@@ -220,6 +301,40 @@ describe('AC-CMD-F599 融入任务池作废回执', () => {
     await w.permissions.revokeAdmin(w.operator.id);
     await expectHiddenLikeMissing(w.real, w.as, key);
   });
+});
+
+describe('AC-CMD-F599 融入任务池异常台账失败即关闭', () => {
+  const path = `${BE16}/task-pool`;
+  const targets = new Map<string, Parameters<typeof expectFailClosed>[0]>();
+  beforeAll(async () => {
+    const w = await configFixture(database().db);
+    const { db } = database();
+    for (const method of ['POST', 'PATCH', 'DELETE'] as const) {
+      const key = randomUUID();
+      const created =
+        method === 'POST'
+          ? undefined
+          : await w.sendAsAdmin('POST', path, { ifMatch: 0, body: poolBody(`ZZ_F599_${uniqueSuffix()}`) });
+      const id = created ? (await json<{ id: string }>(created, 201)).id : undefined;
+      const failed = await w.send(w.faulty(), method, id ? `${path}/${id}` : path, {
+        ifMatch: method === 'POST' ? 0 : 1,
+        idempotencyKey: key,
+        ...(method === 'POST' ? { body: poolBody(`ZZ_F599_${uniqueSuffix()}`) } : {}),
+        ...(method === 'PATCH' ? { body: { name: 'ZZ_F599_改名' } } : {}),
+      });
+      expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+      await expectNotExecuted(w.real, w.as, key);
+      targets.set(method, { db, tenantId: w.as.tenant, key, api: w.real, as: w.as });
+    }
+  });
+  it.each(
+    ['POST', 'PATCH', 'DELETE'].flatMap((method) => [
+      [method, setTo('ref', 7)],
+      [method, setTo('orgIds', null)],
+    ]),
+  )('%s 作废行 %#：登记了复核字段但值非法，账号仍有权也一律 404', async (method, variant) =>
+    expectFailClosed(targets.get(method as string)!, variant as Variant),
+  );
 });
 
 describe('AC-CMD-F599 融入方案作废回执', () => {
@@ -339,5 +454,58 @@ describe('AC-CMD-F599 融入方案作废回执', () => {
     await expectNotExecuted(w.real, o.as, key);
     await w.permissions.setScope(o.as.user, [orgA]);
     await expectHiddenLikeMissing(w.real, o.as, key);
+  });
+
+  describe('异常台账失败即关闭', () => {
+    const targets = new Map<string, Parameters<typeof expectFailClosed>[0]>();
+    beforeAll(async () => {
+      const o = await operatorWorld();
+      const { db } = database();
+      const plan = {
+        POST: async () => ({ method: 'POST', target: path, ifMatch: 0, body: body([orgA, orgB]) }),
+        PATCH_ORGS: async () => ({
+          method: 'PATCH',
+          target: `${path}/${(await created()).id}`,
+          ifMatch: 1,
+          body: { orgIds: [orgA, orgB] },
+        }),
+        PATCH_PLAIN: async () => ({
+          method: 'PATCH',
+          target: `${path}/${(await created()).id}`,
+          ifMatch: 1,
+          body: { name: { 'zh-CN': 'ZZ_F599_改名' } },
+        }),
+        DELETE: async () => ({ method: 'DELETE', target: `${path}/${(await created()).id}`, ifMatch: 1 }),
+      };
+      for (const [name, prepare] of Object.entries(plan)) {
+        const { method, target, ifMatch, ...rest } = await prepare();
+        const key = randomUUID();
+        const failed = await o.send(w.faulty(), method, target, { ifMatch, idempotencyKey: key, ...rest });
+        expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+        await expectNotExecuted(w.real, o.as, key);
+        targets.set(name, { db, tenantId: o.as.tenant, key, api: w.real, as: o.as });
+      }
+    });
+    it.each([...ILLEGAL_ORG_IDS, missingField('orgIds')])('POST 创建，作废行 %s：一律 404', (...variant) =>
+      expectFailClosed(targets.get('POST')!, variant),
+    );
+    it.each(ILLEGAL_ORG_IDS)('PATCH 改组织，作废行 %s：一律 404', (...variant) =>
+      expectFailClosed(targets.get('PATCH_ORGS')!, variant),
+    );
+    it.each([...ILLEGAL_REF, missingField('ref')])('PATCH 未改组织，作废行 %s：一律 404', (...variant) =>
+      expectFailClosed(targets.get('PATCH_PLAIN')!, variant),
+    );
+    it.each([...ILLEGAL_REF, missingField('ref')])('DELETE，作废行 %s：一律 404', (...variant) =>
+      expectFailClosed(targets.get('DELETE')!, variant),
+    );
+    it('合法省略 orgIds 的 PATCH / DELETE 仍走方案点查：方案在范围内 200 未执行', async () => {
+      for (const name of ['PATCH_PLAIN', 'DELETE']) {
+        const { api, as, key } = targets.get(name)!;
+        expect(JSON.stringify((await ledgerRow(database().db, as.tenant as string, key)).responseBody)).not.toContain(
+          'orgIds',
+        );
+        await expectNotExecuted(api, as, key);
+      }
+    });
   });
 });
