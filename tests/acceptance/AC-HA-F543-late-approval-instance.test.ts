@@ -75,3 +75,93 @@ it('AC-HA-F543-01 7.2.15 按实例聚合：会签末节点甲 10:00、乙 10:05 
   expect(ranking.reduce((sum, g) => sum + g.count, 0)).toBe(2);
   expect((await board.component('lateApprovalByCategory', WINDOW)).total).toBe(2);
 });
+
+/** 通用：调动场景 + 两节点（单人 → 会签），返回晚审批所需的辅助。 */
+async function jointScene(label: string) {
+  const w = await approvalWorld(database().db, label);
+  w.setNow(at('2026-09-01'));
+  const s = await transferScene(w);
+  await w.publishedProcess({ nodes: [FIRST, JOINT] });
+  const board = () =>
+    processClient(w.db, { tenant: w.tenant.id, user: w.hr.id }, { now: () => new Date(at('2026-10-20')) });
+  /** 业务日期 10-06，10-05 发起；各节点办理时间由调用方给定。 */
+  async function submitted(subject: { employeeId: string }) {
+    w.setNow(at('2026-10-05'));
+    const draft = await w.application(subject.employeeId, { departmentId: s.to }, { effectiveDate: '2026-10-06' });
+    return w.submit(draft);
+  }
+  return { w, s, board, submitted };
+}
+
+it('AC-HA-F543-02 末节点才算归属：前节点办理时间记得更晚（10:10），会签末节点 10:00 / 10:05 → 归末节点 10:05 的人', async () => {
+  const { w, s, board, submitted } = await jointScene('f543-last-node');
+  let view = await submitted(s.subject);
+  view = await approveAt(w, view, s.outHead.userId, at('2026-10-07', '10:10'));
+  view = await approveAt(w, view, s.inHead.userId, at('2026-10-07', '10:00'));
+  view = await approveAt(w, view, s.inHrbp.userId, at('2026-10-07', '10:05'));
+  expect(view.status).toBe('approved');
+
+  const b = board();
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHrbp.userId }, [view.id], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHead.userId }, [], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.outHead.userId }, [], WINDOW);
+  // 排名合计 = 7.2.14 晚审批实例数（一单一人）
+  const ranking = (await b.component('lateApprovalByApprover', WINDOW)).groups;
+  expect(ranking.reduce((sum, g) => sum + g.count, 0)).toBe(1);
+  expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(1);
+});
+
+it('AC-HA-F543-03 会签末节点两人同一时刻同意：不论谁先点，实例都归任务序号（seq）较大的审批人（HRBP 席位）', async () => {
+  const { w, s, board, submitted } = await jointScene('f543-tie');
+  const other = await w.person('调动员工二', s.from, { directManagerId: s.manager.employeeId });
+  const same = at('2026-10-07', '10:00');
+  // 实例一：负责人先点；实例二：HRBP 先点——办理时间相同，归属都不随点击先后变化
+  let one = await submitted(s.subject);
+  one = await approveAt(w, one, s.outHead.userId, at('2026-10-06'));
+  one = await approveAt(w, one, s.inHead.userId, same);
+  one = await approveAt(w, one, s.inHrbp.userId, same);
+  let two = await submitted(other);
+  two = await approveAt(w, two, s.outHead.userId, at('2026-10-06'));
+  two = await approveAt(w, two, s.inHrbp.userId, same);
+  two = await approveAt(w, two, s.inHead.userId, same);
+  expect([one.status, two.status]).toEqual(['approved', 'approved']);
+
+  const b = board();
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHrbp.userId }, [one.id, two.id], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHead.userId }, [], WINDOW);
+  const ranking = (await b.component('lateApprovalByApprover', WINDOW)).groups;
+  expect(ranking.reduce((sum, g) => sum + g.count, 0)).toBe(2);
+  expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(2);
+});
+
+it('AC-HA-F543-04 驳回重提后只看最后一轮：第 1 轮的同意办理时间更晚也不抢归属', async () => {
+  const { w, s, board, submitted } = await jointScene('f543-round');
+  let view = await submitted(s.subject);
+  // 第 1 轮：负责人 10-09 同意，调入负责人驳回
+  view = await approveAt(w, view, s.outHead.userId, at('2026-10-09'));
+  w.setNow(at('2026-10-09', '02:00'));
+  const task = view.tasks.find((t) => t.assigneeUserId === s.inHead.userId && t.status === 'pending')!;
+  view = await w.json<InstanceView>(
+    await w.taskAction(s.inHead.userId, task.id, 'reject', view.revision, { comment: '退回' }),
+  );
+  expect(view.status).toBe('returned');
+  const business = await w.business(view.businessId);
+  const patched = await w.json<{ revision: number }>(
+    await w.request(w.hr.id, 'PATCH', `/api/tenant/employment/businesses/${business.id}`, {
+      ifMatch: business.revision,
+      body: { fields: { place: '修改后地点' } },
+    }),
+  );
+  await w.submitRaw({ id: business.id, revision: patched.revision });
+  view = await w.detail(view.id);
+  // 第 2 轮：办理时间都早于第 1 轮的同意（时钟回拨）；末节点会签 10:00 / 10:05
+  view = await approveAt(w, view, s.outHead.userId, at('2026-10-07', '09:00'));
+  view = await approveAt(w, view, s.inHead.userId, at('2026-10-07', '10:00'));
+  view = await approveAt(w, view, s.inHrbp.userId, at('2026-10-07', '10:05'));
+  expect(view.status).toBe('approved');
+
+  const b = board();
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHrbp.userId }, [view.id], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.outHead.userId }, [], WINDOW);
+  expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(1);
+});
