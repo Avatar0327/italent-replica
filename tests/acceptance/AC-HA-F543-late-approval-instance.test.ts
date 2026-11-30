@@ -285,6 +285,7 @@ it('AC-HA-F543-07 跳转后末节点因主体回避自动跳过办结：无可�
     detail: items.map((item) => item.id),
   }).toEqual({ late: 1, ranking: 1, total: 1, detail: [view.id] });
   expect(ranking.groups.map((g) => [g.key, g.count])).toEqual([['system', 1]]);
+  expect(ranking.groups[0]).toMatchObject({ label: '系统处理' }); // 响应契约已有 label 字段（DEC-1028）
   await b.expectGroup('lateApprovalByApprover', { group: 'system' }, [view.id], WINDOW);
   expect(items[0]).toMatchObject({ group: 'system' });
 });

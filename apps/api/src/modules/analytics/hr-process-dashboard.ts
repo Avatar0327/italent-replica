@@ -284,6 +284,10 @@ function listColumns(c: ProcessContext): SQL {
       AND t.status='approved'))`;
 }
 
+/** 7.2.15 无可归属审批人的办结实例所在的固定分组（DEC-1028 A）：键不会与用户 ID 冲突，展示名由 label 给出。 */
+const SYSTEM_GROUP = 'system';
+const SYSTEM_LABEL = '系统处理';
+
 type Spec = Pick & { readonly from: SQL };
 function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>> {
   const abnormal = sql`CROSS JOIN LATERAL (VALUES ('approverLeft', f.approver_left),
@@ -311,17 +315,25 @@ function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>
     lateSubmitByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_submit` },
     lateSubmitByInitiator: { grp: sql`f.initiator`, from: sql`${QUALITY} AND f.late_submit` },
     lateApprovalByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_approval` },
-    // F-543 / DEC-1027 A：按审批实例聚合。归属人 = 最后一轮里最后进入的节点（按该节点本次激活的首个任务序号，
-    // 没有激活编号的旧任务按自身序号）上已同意的人中办理最晚者，同刻取任务序号大者；合计 = 晚审批实例数。
+    // F-543 / DEC-1027 A、DEC-1028 A：按审批实例聚合，合计 = 7.2.14 晚审批实例数。有效任务 = 最后一轮里未被撤回作废的
+    // 已同意 / 已跳过任务（作废判定与 approval/task-history.ts 同源：被撤回的同意，及撤回点之后其他激活的下游任务）。
+    // 归属人 = 最后进入的节点（按该节点本次激活的首个任务序号，没有激活编号的旧任务按自身序号）上办理最晚的已同意人，
+    // 同刻取任务序号大者；该节点由系统处理（主体回避 / 自动跳过、无人审批自动通过）无可归属的人时，实例归固定分组 system。
     lateApprovalByApprover: {
-      grp: sql`l.approver`,
-      from: sql`FROM facts f JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
-        WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
-          AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
+      grp: sql`COALESCE(l.approver::text, ${SYSTEM_GROUP})`,
+      label: sql`CASE WHEN l.approver IS NULL THEN ${SYSTEM_LABEL} END`,
+      from: sql`FROM facts f LEFT JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
+        WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status IN ('approved','skipped')
           AND t.round=(SELECT i.round FROM approval_instances i WHERE i.tenant_id=t.tenant_id AND i.id=t.instance_id)
+          AND NOT EXISTS (SELECT 1 FROM approval_tasks r JOIN approval_tasks p
+              ON p.tenant_id=r.tenant_id AND p.id=r.parent_task_id
+            WHERE r.tenant_id=t.tenant_id AND r.instance_id=t.instance_id AND r.round=t.round
+              AND r.origin='retrieve' AND (r.parent_task_id=t.id
+                OR (t.seq>p.seq AND t.seq<r.seq AND t.activation_id IS DISTINCT FROM r.activation_id)))
         ORDER BY COALESCE((SELECT MIN(e.seq) FROM approval_tasks e WHERE e.tenant_id=t.tenant_id
             AND e.instance_id=t.instance_id AND e.activation_id=t.activation_id), t.seq) DESC,
-          t.acted_at DESC, t.seq DESC LIMIT 1) l ON true
+          (t.status='approved' AND t.assignee_user_id IS NOT NULL AND t.acted_at IS NOT NULL) DESC,
+          t.acted_at DESC NULLS LAST, t.seq DESC LIMIT 1) l ON true
         WHERE f.status='approved' AND f.core AND f.late_approval`,
     },
     submitLag: { value: SUBMIT_LAG, from: LAGGED },
