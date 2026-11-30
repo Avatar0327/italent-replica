@@ -143,7 +143,9 @@ async function remindCandidates(tx: Tx, tenant: TenantRef, now: Date) {
  * 到期自动催办：每任务每个租户业务日一次（自动日键 `day:`）。催办后 nextRemindOn 推进到下一业务日，
  * 到入职日（含）为止，之后清空；不动任务版本，避免打断办理人的 If-Match。
  */
-async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate, day: string) {
+async function remindDueTasks(tx: Tx, ctx: EmploymentContext, ref: Candidate) {
+  // 截止判断、day 键与 nextRemindOn 推进都用持锁后的同一个业务时间：循环开头取的业务日可能已跨午夜（P2-4）
+  const day = tenantLocalDate(ctx.now, ctx.timezone);
   await lockPendingEntry(tx, { ...ctx, expectedRevision: ref.businessRevision }, ref.businessId);
   const stage = await entryLifecyclePort().lockForWrite(tx, entryCaseContext(ctx), ref, ['pending']);
   const due = await tx
@@ -236,7 +238,6 @@ async function recordOutcome(tx: Tx, ref: Candidate, tenantId: string, job: Job,
 export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
   const started = Date.now();
   for await (const tenant of activeTenants(db, null)) {
-    const day = tenantLocalDate(clock(), tenant.timezone);
     const jobs = [
       {
         label: 'launch' as const,
@@ -249,7 +250,7 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
         label: 'remind' as const,
         find: remindCandidates,
         run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
-          await remindDueTasks(tx, ctx, ref, day);
+          await remindDueTasks(tx, ctx, ref);
           return false;
         },
       },
@@ -258,19 +259,21 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
       const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant, clock()));
       for (const ref of targets) {
         if (Date.now() - started > SLOT_BUDGET_MS) return;
-        const ctx: EmploymentContext = {
-          tenantId: tenant.id,
-          timezone: tenant.timezone,
-          userId: SYSTEM_USER_ID,
-          now: clock(),
-          commandId: `be16-prep-${job.label}:${ref.caseId}:${day}`,
-          expectedRevision: 0,
-        };
         try {
           await withTenant(db, tenant.id, async (tx) => {
             await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
             // 员工锁与 16a-7 调度口径一致：遇忙跳过，不排队等 HR 事务；认领不到同样跳过（没抢到作业，不记账）
             if (!(await tryLockEmployee(tx, tenant.id, ref.employeeId))) return;
+            // 业务时间在持锁后取：等锁期间可能已跨午夜，认领、作业与记账共用这一个时间
+            const now = clock();
+            const ctx: EmploymentContext = {
+              tenantId: tenant.id,
+              timezone: tenant.timezone,
+              userId: SYSTEM_USER_ID,
+              now,
+              commandId: `be16-prep-${job.label}:${ref.caseId}:${tenantLocalDate(now, tenant.timezone)}`,
+              expectedRevision: 0,
+            };
             if (!(await claim(tx, tenant.id, job.label, ref, ctx.now))) return;
             let outcome: Outcome = 'ok';
             try {
