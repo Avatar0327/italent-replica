@@ -170,6 +170,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/personnel/tenure.ts#computeTenure',
   ],
   'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': [
+    'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged',
     'apps/api/src/modules/personnel/attachments.ts#validateAttachments',
     'apps/api/src/modules/personnel/custom-fields.ts#mergeCustomFields',
     '#employeeSnapshot',

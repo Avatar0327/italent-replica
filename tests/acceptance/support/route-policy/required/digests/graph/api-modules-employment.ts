@@ -1429,6 +1429,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/entry-pending-contract.ts#releasePendingContract',
     'apps/api/src/modules/employment/entry-probation.ts#clearPendingProbation',
     'apps/api/src/modules/employment/entry-probation.ts#saveEntryProbation',
+    'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged',
     'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailable',
     'apps/api/src/modules/employment/rehire-seniority.ts#completeRehireSeniority',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
@@ -5185,6 +5186,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/linkage-dependency.ts#matchesWildcard': ['#ROLE_WILDCARD'],
   'apps/api/src/modules/employment/onboarding-entry-port.ts#entryLifecyclePort': ['#installed'],
+  'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged': ['#installed'],
   'apps/api/src/modules/employment/org-adjustment-projection.ts#projectOrgAdjustmentRecords': [
     'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges',
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
