@@ -12,12 +12,15 @@ export interface VoidedChecks {
   readonly orgIds?: readonly string[] | undefined;
 }
 
+/** 写入端只在确认 5xx 回滚时作废（commands.ts），前端同样只认 500–599（command-result.ts）。 */
+const voidedRollbackStatus = z.number().int().min(500).max(599);
+
 /**
  * 作废行整体的严格 schema（F-599 第 4 轮）：状态码两项固定，其余字段由登记类型按写入口登记的内容给出；
  * 缺字段、多字段、类型或格式不符一律解析失败 = 台账异常，调用方按“键不存在”处理，不逐字段放行。
  */
 export const voidedSchema = <Shape extends z.ZodRawShape>(shape: Shape) =>
-  z.strictObject({ code: z.literal('COMMAND_VOIDED'), rollbackHttpStatus: z.number().int(), ...shape });
+  z.strictObject({ code: z.literal('COMMAND_VOIDED'), rollbackHttpStatus: voidedRollbackStatus, ...shape });
 
 /** 写入口登记的来源 / 对象标识，与各入口 `isUuid` 校验同口径。 */
 export const voidedRef = z.string().refine(isUuid);

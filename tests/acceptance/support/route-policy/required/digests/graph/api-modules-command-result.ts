@@ -5,6 +5,7 @@
 import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
+  'apps/api/src/modules/command-result/registry.ts#voidedSchema': ['#voidedRollbackStatus'],
   'apps/api/src/modules/command-result/routes.ts#route:GET /api/tenant/commands/:commandId/result': [
     '#COMMAND_ID',
     'apps/api/src/modules/command-result/service.ts#readOwnCommandResult',
