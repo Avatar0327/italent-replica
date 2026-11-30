@@ -63,6 +63,7 @@ export function filterMovement(data: MovementData, tree: OrgTree, departmentId?:
     exits: data.exits.filter(inside),
     hires: data.hires.filter(inside),
     transfers: data.transfers.filter(inside),
+    internalExits: data.internalExits.filter(inside),
     window: {
       exits: data.window.exits.filter(inside),
       hires: data.window.hires.filter(inside),
@@ -214,8 +215,9 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
   // 入职一个月内离职（司龄按那次离职所在任职周期的入职日期算）
   // 规格口径只计正式员工，不含实习生（F-544，DEC-962 U11）；概览与明细共用这一处裁剪
   '6.32': (x) => {
-    const early = x.data.window.exits.filter(
-      (e) => e.employType === 'internal' && withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
+    // 先裁剪离职当次为正式员工的候选，再每人取末次、判司龄（F-544）：同一人后来重聘为实习生的离职不挤掉它
+    const early = x.data.internalExits.filter((e) =>
+      withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
     );
     return { members: early, groups: grouped(early, (e) => byId(e.departmentId, (id) => x.tree.name(id))) };
   },

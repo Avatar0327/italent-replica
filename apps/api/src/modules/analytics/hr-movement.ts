@@ -90,6 +90,11 @@ export interface MovementData {
   readonly transfers: readonly MovementTransfer[];
   /** 统计窗口内每人最后一条（attributeWindow），按窗口计人数的出口只读这里。 */
   readonly window: MovementRecords;
+  /**
+   * 离职当次为正式员工（internal）的候选里每人最后一条（F-544，仅 6.32 用）：先裁剪再去重，
+   * 同一人后来重聘为实习生的离职不挤掉它；和 window 一样在部门筛选之前定归属。
+   */
+  readonly internalExits: readonly MovementExit[];
   /** 调动异动类型编码 → 名称（asOf 当天的调动字典）。 */
   readonly transferTypes: ReadonlyMap<string, string>;
 }
@@ -116,13 +121,17 @@ function latestPerEmployee<T extends { employeeId: string }>(
   }
   return items.filter((item) => latest.get(item.employeeId) === item);
 }
+/** 离职按（最后工作日, 单据 id）每人取最后一条；6.32 在先裁剪候选之后用同一规则（F-544）。 */
+export function attributeExits(exits: readonly MovementExit[]): readonly MovementExit[] {
+  return latestPerEmployee(exits, (e) => [e.lastWorkDate, e.billId]);
+}
 /**
  * 窗口归属的唯一实现：离职按（最后工作日, 单据 id）、入职按（开始日期, 任职记录 id）、调动按（生效日期, 单据 id）取最后一条。
  * 离职生效日 = 最后工作日 + 1，看板按生效日开窗也是同一顺序。
  */
 export function attributeWindow(records: MovementRecords): MovementRecords {
   return {
-    exits: latestPerEmployee(records.exits, (e) => [e.lastWorkDate, e.billId]),
+    exits: attributeExits(records.exits),
     hires: latestPerEmployee(records.hires, (h) => [h.startDate, h.recordId]),
     transfers: latestPerEmployee(records.transfers, (t) => [t.effectiveDate, t.businessId]),
   };
@@ -292,6 +301,7 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
     snapshots: await snapshots(tx, a, [...new Set(window.days)]),
     ...records,
     window: attributeWindow(records),
+    internalExits: attributeExits(records.exits.filter((e) => e.employType === 'internal')),
     transferTypes: new Map(catalog.types.map((type) => [type.code, type.name])),
   };
 }
@@ -299,7 +309,13 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
 /** 只取时点人数（组织编制页签只用实有人员，不加载整年流动数据）。 */
 export async function loadSnapshots(tx: Tx, a: MovementContext, days: readonly string[]): Promise<MovementData> {
   const none = { exits: [], hires: [], transfers: [] };
-  return { snapshots: await snapshots(tx, a, [...new Set(days)]), ...none, window: none, transferTypes: new Map() };
+  return {
+    snapshots: await snapshots(tx, a, [...new Set(days)]),
+    ...none,
+    window: none,
+    internalExits: [],
+    transferTypes: new Map(),
+  };
 }
 
 /** 3.1.36 / 组织编制统计的一行：一个组织在取数日所在编制期间的组织编制（本级 / 含下级）。 */
