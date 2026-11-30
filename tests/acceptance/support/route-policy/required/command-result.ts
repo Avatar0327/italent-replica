@@ -94,7 +94,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'impl',
           unit: `${SERVICE}#voidedVisible`,
-          anchor: 'await registration.authorizeVoided?.(tx, deps, ctx, typeof ref',
+          anchor: 'await registration.authorizeVoided?.(tx, deps, ctx, checks.ref, checks.orgIds)',
         },
         {
           role: 'impl',

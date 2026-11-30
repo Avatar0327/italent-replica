@@ -1,4 +1,4 @@
-import { auditCommandFailures, and, commandLedger, eq, sql, type Tx } from '@italent/db';
+import { auditCommandFailures, and, commandLedger, eq, isUuid, sql, type Tx } from '@italent/db';
 import { tryAdvisoryLock } from '../../advisory-lock.js';
 import { commandTypeOf } from '../../command-type.js';
 import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js';
@@ -94,6 +94,27 @@ export async function readOwnCommandResult(
   };
 }
 
+/**
+ * 作废行里发起方登记的复核字段（`ref`、`orgIds`，F-599）。失败即关闭：键不存在 = 该类型本就不登记，交给各自的
+ * `authorizeVoided` 决定；键存在但值非法（类型不对、null、空串、非 UUID 的 ref、空数组或含非字符串的 orgIds）
+ * = 台账异常，返回 undefined，调用方一律按不存在，不得退化成“没登记”而放宽授权。
+ */
+function voidedChecks(body: unknown): { ref?: string; orgIds?: readonly string[] } | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
+  const { ref, orgIds } = body as Record<string, unknown>;
+  const checks: { ref?: string; orgIds?: readonly string[] } = {};
+  if (Object.hasOwn(body, 'ref')) {
+    if (typeof ref !== 'string' || !isUuid(ref)) return undefined;
+    checks.ref = ref;
+  }
+  if (Object.hasOwn(body, 'orgIds')) {
+    if (!Array.isArray(orgIds) || !orgIds.length || !orgIds.every((id) => typeof id === 'string' && id))
+      return undefined;
+    checks.orgIds = orgIds as string[];
+  }
+  return checks;
+}
+
 async function voidedVisible(
   tx: Tx,
   deps: CommandResultDeps | undefined,
@@ -101,11 +122,10 @@ async function voidedVisible(
   registration: CommandResultRegistration,
   body: unknown,
 ) {
-  if (!deps) return false;
-  const { ref, orgIds } = (body ?? {}) as { ref?: unknown; orgIds?: unknown };
-  const targets = Array.isArray(orgIds) && orgIds.every((id) => typeof id === 'string') ? orgIds : undefined;
+  const checks = voidedChecks(body);
+  if (!deps || !checks) return false;
   try {
-    await registration.authorizeVoided?.(tx, deps, ctx, typeof ref === 'string' ? ref : undefined, targets);
+    await registration.authorizeVoided?.(tx, deps, ctx, checks.ref, checks.orgIds);
     return true;
   } catch (error) {
     if (error instanceof AppError && error.code === 'NOT_FOUND') return false;

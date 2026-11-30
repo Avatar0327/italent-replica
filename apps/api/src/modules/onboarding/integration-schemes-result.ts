@@ -48,7 +48,11 @@ export const INTEGRATION_SCHEME_COMMAND_RESULTS: readonly CommandResultRegistrat
       hideDeniedVoided(async () => {
         const scope = await requireSchemeWriteScope(tx, deps, ctx, operation);
         if (orgIds) requireSchemeOrgs(scope, orgIds);
-        if (commandType.startsWith('POST ')) return;
+        // 创建的作废行必带请求的目标组织（入口校验保证非空）；缺了就是台账异常，失败即关闭
+        if (commandType.startsWith('POST ')) {
+          if (!orgIds) throw schemeMissing();
+          return;
+        }
         if (!(ref && isUuid(ref))) throw schemeMissing();
         await readScheme(tx, ctx.tenantId, scope, ref);
       }),
