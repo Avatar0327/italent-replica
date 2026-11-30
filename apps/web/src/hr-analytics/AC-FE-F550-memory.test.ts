@@ -40,6 +40,20 @@ describe('AC-FE-F550 看板筛选记忆', () => {
   });
 
   it.each([
+    ['movement', { filters: {} }],
+    ['structure', { filters: { departmentIncludeChildren: 'false' } }],
+    ['process', { filters: {}, preset: 'last30Days' }],
+    ['contract', { filters: {}, preset: 'thisYear' }],
+  ] as const)('%s 成功应用空条件时删除键而非写入空记录', (code, cleared) => {
+    const store = storage();
+    const memory = boardFilterMemory(scope, code, store);
+    memory.save({ filters: code === 'contract' ? { termType: 'fixed' } : record.filters }, true);
+    expect(store.values.size).toBe(1);
+    memory.save(cleared, true);
+    expect(store.values.size, '无有效条件时不得留下记忆键').toBe(0);
+  });
+
+  it.each([
     '{',
     '{"version":2,"filters":{}}',
     '{"version":1,"filters":{"departmentId":["a","b"]}}',
@@ -70,8 +84,9 @@ describe('AC-FE-F550 看板筛选记忆', () => {
     ['contract', 'thisYear', { changeFrom: '2027-01-01', changeTo: '2027-12-31' }],
   ] as const)('按当前默认日期恢复 %s 的预设，不改写自定义日期', (code, preset, defaults) => {
     const memory = boardFilterMemory(scope, code, storage());
-    memory.save({ filters: {}, preset }, true);
-    expect(boardMemoryFilters(defaults, memory.load()!)).toEqual(defaults);
+    const filters = code === 'contract' ? { termType: 'fixed' } : record.filters;
+    memory.save({ filters, preset }, true);
+    expect(boardMemoryFilters(defaults, memory.load()!)).toEqual({ ...defaults, ...filters });
     const custom = Object.fromEntries(Object.keys(defaults).map((key) => [key, '2026-10-01']));
     memory.save({ filters: custom }, true);
     expect(boardMemoryFilters(defaults, memory.load()!)).toEqual(custom);
