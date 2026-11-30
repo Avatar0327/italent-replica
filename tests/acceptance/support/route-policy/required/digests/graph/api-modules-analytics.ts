@@ -671,6 +671,8 @@ export const GRAPH: Graph = {
     '#LAGGED',
     '#QUALITY',
     '#SUBMIT_LAG',
+    '#SYSTEM_GROUP',
+    '#SYSTEM_LABEL',
     '#listColumns',
     '#task',
     '#usage',
