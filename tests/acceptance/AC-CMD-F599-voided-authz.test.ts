@@ -24,11 +24,11 @@ const resultOf = (key: string) => `/api/tenant/commands/${key}/result`;
 const clock = new Date('2026-11-21T08:00:00Z');
 
 /** 撤权后的回查：404 信封，且正文不含任何可识别的命令信息。 */
-async function expectNotFoundHidden(response: Response, ...leaks: string[]) {
+async function expectNotFoundHidden(response: Response, ...leaks: (string | undefined)[]) {
   const text = await response.text();
   expect(response.status, text).toBe(404);
-  for (const leaked of ['not_executed', 'commandType', 'completedAt', 'httpStatus', ...leaks])
-    expect(text).not.toContain(leaked);
+  for (const leaked of ['not_executed', 'commandType', 'completedAt', 'httpStatus', ...leaks].filter(Boolean))
+    expect(text).not.toContain(leaked as string);
 }
 
 async function expectNotExecuted(response: Response) {
@@ -147,7 +147,7 @@ describe('AC-CMD-F599 融入任务池作废回执', () => {
     });
     expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
     await expectNotExecuted(await w.send(w.real, 'GET', resultOf(key)));
-    await expectNotFoundHidden(await w.send(w.restricted({ denyWrite: true }), 'GET', resultOf(key)), target ?? '');
+    await expectNotFoundHidden(await w.send(w.restricted({ denyWrite: true }), 'GET', resultOf(key)), target);
   });
 });
 

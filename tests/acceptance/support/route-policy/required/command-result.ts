@@ -101,6 +101,23 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${WELCOME_RESULT}#WELCOME_COMMAND_RESULTS`,
           anchor: 'await resource.requireWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation)',
         },
+        // F-599：三类作废回执在交出“未执行”摘要前复核当前授权，撤权按 404
+        {
+          role: 'impl',
+          unit: `${POOL}#INTEGRATION_POOL_COMMAND_RESULTS`,
+          anchor:
+            'hideDeniedVoided(() => requirePoolWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation))',
+        },
+        {
+          role: 'impl',
+          unit: `${SCHEMES}-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS`,
+          anchor: 'await readScheme(tx, ctx.tenantId, scope, ref)',
+        },
+        {
+          role: 'impl',
+          unit: `${SOURCE}#ESIGN_COMMAND_RESULTS`,
+          anchor: 'await requireSource(tx, deps, ctx, ref)',
+        },
         {
           role: 'impl',
           unit: `${SOURCE}#ESIGN_COMMAND_RESULTS`,

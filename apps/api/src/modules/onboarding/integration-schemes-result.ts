@@ -1,5 +1,5 @@
 import { isUuid, type Tx } from '@italent/db';
-import type { CommandResultRegistration } from '../command-result/registry.js';
+import { hideDeniedVoided, type CommandResultRegistration } from '../command-result/registry.js';
 import type { ModuleScope } from '../permission/module-access.js';
 import { requireSchemeWriteScope, SCHEME_PATH, schemeMissing } from './integration-schemes-access.js';
 import { readScheme } from './integration-schemes-read.js';
@@ -37,6 +37,14 @@ export const INTEGRATION_SCHEME_COMMAND_RESULTS: readonly CommandResultRegistrat
       const scope = await requireSchemeWriteScope(tx, deps, ctx, operation);
       await requireSchemeResultScope(tx, ctx.tenantId, scope, body, httpStatus === 204);
     },
+    // 作废行没有成功回执：PATCH / DELETE 凭路由登记的方案 ID 复核当前写权限与组织范围，创建没有对象只复核写权限（F-599）
+    authorizeVoided: (tx, deps, ctx, ref) =>
+      hideDeniedVoided(async () => {
+        const scope = await requireSchemeWriteScope(tx, deps, ctx, operation);
+        if (commandType.startsWith('POST ')) return;
+        if (!(ref && isUuid(ref))) throw schemeMissing();
+        await readScheme(tx, ctx.tenantId, scope, ref);
+      }),
     project(body) {
       const { id, revision } = receipt(body);
       return { status: 'succeeded', commandType, businessId: id, revision, httpStatus };

@@ -801,6 +801,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolCreateBody': ['#poolCategory'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolPatchBody': ['#poolCreateBody'],
   'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
     'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolWrite',
     '#POOL_RESULT_TYPES',
     '#receipt',
@@ -1015,7 +1016,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeWriteScope',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeMissing',
+    'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme',
     '#commands',
     '#receipt',
     '#requireSchemeResultScope',

@@ -1,4 +1,5 @@
 import type { Tx } from '@italent/db';
+import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 
@@ -30,4 +31,17 @@ export function createCommandResultRegistry(
     registry.set(registration.commandType, registration);
   }
   return registry;
+}
+
+/**
+ * 作废回执授权的共用口径（DEC-956、F-599）：撤权（403）与不存在一样按 404，不披露命令类型、回滚状态与时间；
+ * 其他错误（含 5xx）照常抛出。登记类型的 `authorizeVoided` 用它包住自己的当前权限复核。
+ */
+export async function hideDeniedVoided(check: () => Promise<unknown>): Promise<void> {
+  try {
+    await check();
+  } catch (error) {
+    if (error instanceof AppError && error.status === 403) throw new AppError('NOT_FOUND', '命令结果不存在');
+    throw error;
+  }
 }

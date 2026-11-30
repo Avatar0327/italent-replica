@@ -3,7 +3,11 @@ import { and, eq, esignOfferSources, isUuid, offers, sql, type Tx } from '@itale
 import { OFFER_OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
-import type { CommandResultDeps, CommandResultRegistration } from '../command-result/registry.js';
+import {
+  hideDeniedVoided,
+  type CommandResultDeps,
+  type CommandResultRegistration,
+} from '../command-result/registry.js';
 import { EMPLOYMENT_OBJECT, requireEmploymentWrite } from '../employment/context.js';
 import { ENTRY_KINDS } from '../employment/employee-status.js';
 import { requireBusinessWriteScope } from '../employment/replay-guard.js';
@@ -62,6 +66,13 @@ export const ESIGN_COMMAND_RESULTS: readonly CommandResultRegistration[] = SOURC
   ({ scene, commandType, requireSource }) => ({
     commandType,
     project: projectSourceSignReceipt,
+    // 作废行没有任务 ID，凭路由登记的来源 ID 复核发起人账号与来源编辑权 / 范围（F-599）
+    authorizeVoided: (tx, deps, ctx, ref) =>
+      hideDeniedVoided(async () => {
+        if (!(ref && isUuid(ref))) throw new AppError('NOT_FOUND', '签署回执不存在');
+        if (!(await isActiveAccount(tx, ctx.tenantId, ctx.userId))) throw new AppError('FORBIDDEN', '发起人账号不可用');
+        await requireSource(tx, deps, ctx, ref);
+      }),
     authorize: async (tx, deps, ctx, body) => {
       if (!(await isActiveAccount(tx, ctx.tenantId, ctx.userId))) throw new AppError('FORBIDDEN', '发起人账号不可用');
       const { sourceId, taskId } = projectSourceSignReceipt(body);

@@ -1,6 +1,6 @@
 import { isUuid } from '@italent/db';
 import { AppError } from '../../errors.js';
-import type { CommandResultRegistration } from '../command-result/registry.js';
+import { hideDeniedVoided, type CommandResultRegistration } from '../command-result/registry.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { INTEGRATION_POOL_PATH, requirePoolWrite } from './integration-pool-access.js';
 import { readIntegrationPoolTask } from './integration-pool.js';
@@ -25,6 +25,9 @@ export const INTEGRATION_POOL_COMMAND_RESULTS: readonly CommandResultRegistratio
       await requirePoolWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation);
       if (httpStatus !== 204) await readIntegrationPoolTask(tx, ctx.tenantId, receipt(body).id);
     },
+    // 任务池是租户级设置，没有对象级范围：作废回执只复核当前写权限（F-599）
+    authorizeVoided: (tx, deps, ctx) =>
+      hideDeniedVoided(() => requirePoolWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation)),
     project(body) {
       const { id, revision } = receipt(body);
       return { status: 'succeeded', commandType, businessId: id, revision, httpStatus };
