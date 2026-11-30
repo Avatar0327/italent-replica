@@ -86,6 +86,18 @@ describe('AC-OA-09 部门法人归属：校验、只增不改与租户隔离', (
     expect(count!.n).toBe(0);
   });
 
+  it('日期边界：无效日期（2 月 30 日）→ 400 而不是 500；0001-01-01 与 9999-12-31 两端都可查', async () => {
+    const { w, companyX, append, attribution } = await setup('f574-date-bounds');
+    await append({ orgId: w.a, companyId: companyX, startDate: '2026-01-01' });
+
+    await expect(attribution(w.a, '2026-02-30')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(append({ orgId: w.a, companyId: companyX, startDate: '2026-13-01' })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+    expect(await attribution(w.a, '0001-01-01')).toBeNull();
+    expect((await attribution(w.a, '9999-12-31'))?.companyId).toBe(companyX);
+  });
+
   it('版本只增不改：UPDATE / DELETE 历史版本一律被拒', async () => {
     const { w, companyX, companyY, append } = await setup('f574-append-only');
     await append({ orgId: w.a, companyId: companyX, startDate: '2026-01-01' });
