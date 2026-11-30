@@ -78,6 +78,8 @@ export const schemeCreate = schemeShape.extend({
   reminder: reminder.default({ mode: 'off' }),
   stages: schemeShape.shape.stages.default([]),
 });
+/** 写入口的适用组织规则（UUID、去重排序、非空），作废回执回查按同一份解析。 */
+export const schemeOrgIds = schemeShape.shape.orgIds;
 export const schemePatch = schemeShape.partial().refine((patch) => Object.keys(patch).length > 0, '至少指定一项修改');
 export const schemeDelete = z.strictObject({});
 
