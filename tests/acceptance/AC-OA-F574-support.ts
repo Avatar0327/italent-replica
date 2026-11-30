@@ -6,9 +6,10 @@
 import { sql, type Tx } from '@italent/db';
 import { resultRows } from './AC-ORG-people-support.js';
 
-type Service = typeof import('../../apps/api/src/modules/org/legal-entity.js');
-type Append = Service['appendLegalEntityVersion'];
-type Attribution = Awaited<ReturnType<Service['legalEntityOf']>>;
+import type * as Service from '../../apps/api/src/modules/org/legal-entity.js';
+
+type Append = typeof Service.appendLegalEntityVersion;
+type Attribution = Awaited<ReturnType<typeof Service.legalEntityOf>>;
 
 export interface LegalEntityWorld {
   readonly tenant: { readonly id: string };
@@ -16,7 +17,7 @@ export interface LegalEntityWorld {
 }
 
 export function legalEntityApi(w: LegalEntityWorld) {
-  const load = async (): Promise<Service | null> => {
+  const load = async (): Promise<typeof Service | null> => {
     const [probe] = await w.inTenant(async (tx) =>
       resultRows<{ present: boolean }>(
         await tx.execute(sql`SELECT to_regclass('org_legal_entity_versions') IS NOT NULL AS present`),

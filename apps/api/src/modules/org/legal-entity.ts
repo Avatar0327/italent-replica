@@ -8,6 +8,7 @@ import { and, desc, eq, orgLegalEntityVersions, orgObjects, contractCompanies, t
 import { legalEntityAsOf } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { lockOrganizationSettings } from './locks.js';
+import { date, invalid } from './validation.js';
 
 export interface LegalEntityAttribution {
   readonly versionId: string;
@@ -27,16 +28,6 @@ export interface LegalEntityVersionInput {
 
 const OPEN_END = '9999-12-31';
 
-function isIsoDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-
-function assertDate(value: string, label: string): void {
-  if (!isIsoDate(value)) throw new AppError('VALIDATION_FAILED', `${label}不是有效日期`, { field: label });
-}
-
 /** 部门在 asOf 当天归属的法人公司；无版本、未开始或已结束 → null，不兜底。 */
 export async function legalEntityOf(
   tx: Tx,
@@ -44,7 +35,7 @@ export async function legalEntityOf(
   orgId: string,
   asOf: string,
 ): Promise<LegalEntityAttribution | null> {
-  assertDate(asOf, '查询日期');
+  date(asOf, 'asOf');
   const rows = await tx
     .select()
     .from(orgLegalEntityVersions)
@@ -62,9 +53,10 @@ export async function appendLegalEntityVersion(
   input: LegalEntityVersionInput,
 ): Promise<{ versionId: string; versionNo: number }> {
   const stopDate = input.stopDate ?? OPEN_END;
-  assertDate(input.startDate, '开始日期');
-  assertDate(stopDate, '结束日期');
-  if (stopDate < input.startDate) throw new AppError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+  // 复用组织模块的业务日期校验（下限 0001-01-01）：年零日期在读写两侧都是 VALIDATION_FAILED
+  date(input.startDate, 'startDate');
+  date(stopDate, 'stopDate');
+  if (stopDate < input.startDate) throw invalid('stopDate', '结束日期不能早于开始日期');
   await lockOrganizationSettings(tx, tenantId);
   const [org] = await tx
     .select({ id: orgObjects.id })
