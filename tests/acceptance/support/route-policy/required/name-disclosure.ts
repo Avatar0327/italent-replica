@@ -22,12 +22,12 @@ export const nameDisclosure = (routes: string, path: string, callAnchor: string)
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'const person = await listPersonAccess(deps, ctx)',
+          anchor: 'const person = await listPersonAccess(deps, ctx);',
         },
         {
           role: 'impl',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'const personal = listPersonField(person, NAME_FIELD)',
+          anchor: 'return listPersonField(person, NAME_FIELD) ? person : undefined;',
         },
         { role: 'scope', unit: `${DISCLOSURE}#resolveNameDisclosure`, anchor: 'personScope(person.context)' },
       ],
@@ -46,9 +46,19 @@ export const nameDisclosure = (routes: string, path: string, callAnchor: string)
           anchor: "action: 'object.view', resource: ORGANIZATION_OBJECT",
         },
         {
+          role: 'impl',
+          unit: `${DISCLOSURE}#resolveNameDisclosure`,
+          anchor: 'if (!viewable || (fields !== undefined && !fields.has(NAME_FIELD))) return undefined;',
+        },
+        {
           role: 'scope',
           unit: `${DISCLOSURE}#resolveNameDisclosure`,
-          anchor: 'resolveModuleScope(deps, ctx, undefined, ORGANIZATION_OBJECT)',
+          anchor: 'resolveModuleScope(deps, ctx, undefined, ORGANIZATION_OBJECT, `${ORGANIZATION_OBJECT}.detail`)',
+        },
+        {
+          role: 'scope',
+          unit: `${DISCLOSURE}#resolveNameDisclosure`,
+          anchor: 'scopeSql(orgScope, { org: sql`v.org_id`, creator })',
         },
       ],
     },
