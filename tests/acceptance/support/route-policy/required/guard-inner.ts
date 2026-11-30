@@ -222,6 +222,10 @@ const jobLinkType = (type: string, label: string) =>
  * （GUARD_INNER_CONDITION_UNREGISTERED）。
  */
 export const INNER_CONDITIONS: Readonly<Record<string, string>> = {
+  'hrStructure.sequenceCondition': '规范条件含职位序列限制性运算时判序列查看权、列表范围和 ID/名称字段；全部及缺省不判',
+  'hrStructure.employmentCondition':
+    '规范条件含用工形式或人员类别限制性运算时判任职查看权；两个字段均为全部或缺省时不判',
+
   'applicationKind=exit': '读取已有本人离职申请详情时复核 Exit.Self；其他类型不使用该按钮',
   'applicationKind=partTime': '读取已有本人新增兼职申请详情时复核 PartTime.Self；其他类型不使用该按钮',
   'body.processId': '请求体带 processId 才解析流程范围（PATCH 模板：`body.processId ? processScopeFor : undefined`）',
