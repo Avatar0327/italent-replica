@@ -32,6 +32,8 @@ interface ComponentFile {
   readonly object: string;
   readonly component: { readonly code: string; readonly name: string };
   readonly asOf: string;
+  /** 日期参数的使用情况（显式 / 缺省），只进操作日志摘要；起止日原值不记（F-547 §5）。 */
+  readonly dateParams?: Readonly<Record<string, string>> | undefined;
   readonly columns: readonly Column[];
 }
 
@@ -39,6 +41,14 @@ export function componentCsv(columns: readonly Column[], items: ComponentResult[
   return rosterCsv(columns, items, (_key, value) =>
     Array.isArray(value) ? JSON.stringify(value) : String(value ?? ''),
   );
+}
+
+function exportSummary({ component, dateParams }: ComponentFile) {
+  const base = `导出组件明细：${component.name}`;
+  if (!dateParams) return base;
+  return `${base}（日期参数：${Object.entries(dateParams)
+    .map(([name, state]) => `${name}=${state}`)
+    .join('，')}）`;
 }
 
 /** 契约 §4–5：调用方提供已授权的 D 行集与列。租户操作日志提交后，才允许交付文件。 */
@@ -61,7 +71,7 @@ export async function exportComponent(
       objectId: job.component.code,
       successCount: 1,
       failureCount: 0,
-      summary: `导出组件明细：${job.component.name}`,
+      summary: exportSummary(job),
       occurredAt: actor.now,
     }),
   );

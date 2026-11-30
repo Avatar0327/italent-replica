@@ -55,7 +55,7 @@ export async function analyticsScope(
   const asOf = dateQuery(c, 'asOf') ?? tenantLocalDate(base.now, base.timezone);
   return { base, scope, asOf };
 }
-/** 区间参数不接受重复值（取第一个会让同一请求有两种读法）。 */
+/** 区间参数（asOf / from / to）不接受重复值（取第一个会让同一请求有两种读法）。 */
 function singleDate(c: Context, name: string): string | undefined {
   if ((c.req.queries(name)?.length ?? 0) > 1) throw new AppError('VALIDATION_FAILED', `${name} 不能重复`);
   return dateQuery(c, name);
@@ -68,11 +68,20 @@ function singleDate(c: Context, name: string): string | undefined {
 function dashboardRange(c: Context, asOf: string): { asOf: string; from?: string } {
   const from = singleDate(c, 'from');
   const to = singleDate(c, 'to');
-  if (to !== undefined && c.req.query('asOf') !== undefined && c.req.query('asOf') !== to)
+  const given = singleDate(c, 'asOf');
+  if (to !== undefined && given !== undefined && given !== to)
     throw new AppError('VALIDATION_FAILED', 'asOf 与 to 同时给出时必须相同');
   const end = to ?? asOf;
   if (from !== undefined && from > end) throw new AppError('VALIDATION_FAILED', 'from 不能晚于 to');
   return { asOf: end, ...(from === undefined ? {} : { from }) };
+}
+
+/** 导出日志只记日期参数是显式传入还是缺省，不记起止日原值（F-547 §5）；没有区间参数的导出保持原摘要。 */
+function dateParamStates(c: Context) {
+  const state = (name: string) => (c.req.query(name) === undefined ? '缺省' : '显式');
+  return state('from') === '缺省' && state('to') === '缺省'
+    ? undefined
+    : { from: state('from'), to: state('to'), asOf: state('asOf') };
 }
 
 async function dashboardContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
@@ -164,6 +173,7 @@ export function registerHrDashboardRoutes(router: Hono<TenantEnv>, deps: TenantR
         object: HR_DASHBOARD_OBJECT,
         component: indicator,
         asOf,
+        dateParams: dateParamStates(c),
         columns: [
           { key: 'id', label: idLabel },
           { key: 'employeeId', label: '员工 ID' },

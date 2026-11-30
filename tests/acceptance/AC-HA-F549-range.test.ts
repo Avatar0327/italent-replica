@@ -164,12 +164,15 @@ describe('F-549 B48 日期区间（from / to）', () => {
     const before = await exportSummaries();
     expect((await board.get(`${base}?from=2026-09-05&to=${TODAY}`)).status).toBe(200);
     expect((await board.get(`${base}?to=${TODAY}`)).status).toBe(200);
-    const added = (await exportSummaries()).slice(before.length);
-    expect(added).toHaveLength(2);
-    const [explicit, fallback] = added as [string, string];
-    expect(explicit).not.toBe(fallback);
-    expect(explicit).toContain('from=显式');
-    expect(fallback).toContain('from=缺省');
+    // 日志 id 不是时间序，前面的用例也导出过同参数：按摘要出现次数比对，不依赖行序
+    const count = (all: readonly string[], text: string) => all.filter((summary) => summary === text).length;
+    const after = await exportSummaries();
+    expect(after).toHaveLength(before.length + 2);
+    const prefix = '导出组件明细：本年入职（日期参数：';
+    const explicit = `${prefix}from=显式，to=显式，asOf=缺省）`;
+    const fallback = `${prefix}from=缺省，to=显式，asOf=缺省）`;
+    expect(count(after, explicit)).toBe(count(before, explicit) + 1);
+    expect(count(after, fallback)).toBe(count(before, fallback) + 1);
     for (const text of [explicit, fallback]) {
       expect(text).toContain('to=显式');
       expect(text).toContain('asOf=缺省');
