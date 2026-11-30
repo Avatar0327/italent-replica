@@ -15,6 +15,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/component-export.ts#exportComponent': [
     'apps/api/src/audit/record.ts#recordOperationLog',
     '#componentCsv',
+    '#exportSummary',
     'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
     'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
   ],
@@ -150,6 +151,7 @@ export const GRAPH: Graph = {
       '#INDICATOR_ID_LABELS',
       '#dashboardAt',
       '#dashboardContext',
+      '#dateParamStates',
       '#indicatorQuery',
       'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage',
       'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_OBJECT',

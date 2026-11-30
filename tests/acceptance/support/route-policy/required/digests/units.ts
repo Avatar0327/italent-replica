@@ -30,7 +30,7 @@ export const DIGESTS: Digests = {
     dashboardContext: '773515e7139e',
     'route:GET /api/tenant/analytics/hr-dashboard': 'ce052990aac3',
     'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code': '1641a2d17617',
-    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export': '6fc6cf4e20f3',
+    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export': 'd6c47e58d94f',
   },
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
@@ -2475,7 +2475,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code':
     '83d680f57b65',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export':
-    '0c861c124bea',
+    'ffe4381d09e0',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',
   'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage': '897faf88302f',
   'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': 'd76277a6cea4',
