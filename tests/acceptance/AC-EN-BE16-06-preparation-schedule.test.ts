@@ -5,6 +5,7 @@
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { runPreparationSlot } from '../../apps/api/src/modules/onboarding/preparation-remind.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { prepWorld, type PrepWorld } from './AC-EN-BE16-06-support.js';
 
@@ -18,6 +19,25 @@ const failuresOf = (w: PrepWorld) =>
     );
     return row!.failures;
   });
+
+// 本用例的时钟序列按调用次序消费，须排在文件首位：此时库里只有它自己的租户
+it('AC-EN-02 P2-4 上海租户跨午夜：入职日当天最后一秒取到的业务日，不能用来给次日的候选排催办', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R6_MIDNIGHT');
+  expect(w.session.tenant.timezone).toBe('Asia/Shanghai');
+  const a = await w.member(ZZ + 'MA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.pending(ZZ + 'MIDNIGHT', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
+  // 同一轮里时钟走过当地 10-08 23:59:59 → 10-09 00:00:01：租户循环开头取业务日，之后每次取时间都已是次日
+  const ticks = [new Date('2026-10-08T15:59:59Z')];
+  const clock = () => ticks.shift() ?? new Date('2026-10-08T16:00:01Z');
+  await runPreparationSlot(w.db, clock, (error) => expect(error).toBeUndefined());
+  const urged = (await w.notices()).filter((row) => row.recipientUserId === a.id && row.kind === 'urge');
+  expect(urged.map((row) => (row.payload as { key: string }).key)).toEqual([]);
+  expect((await w.tasks()).map((row) => row.nextRemindOn)).toEqual([null]);
+});
 
 it('AC-EN-02 P2-1 缺办理人发起失败后配好办理人：退避到期的下一轮即生成待办，不被当日扫描标记挡住', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R6_RETRY');
