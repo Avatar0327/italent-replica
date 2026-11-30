@@ -1,7 +1,7 @@
 import { Button } from 'antd';
 import { HR_STRUCTURE_TOP_INSTITUTIONS } from '@italent/domain';
 import { PageState } from '../foundation/PageState.js';
-import { cellText, type Filters } from '../hr-reports/model.js';
+import { cellText } from '../hr-reports/model.js';
 import { BoardChart, MapPlaceholder } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardReadFeedback } from './ReadState.js';
@@ -9,6 +9,7 @@ import { StructureFilters } from './StructureFilters.js';
 import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
 import { m } from './messages.js';
 import {
+  includeChildrenDefaults,
   structureCards,
   structureDetailTable,
   structureDetailUrl,
@@ -71,10 +72,11 @@ function Card({ card, open }: { card: StructureCard; open?: (group?: string) => 
 }
 
 export function StructureBoard({ title, today, refresh }: BoardProps) {
-  const board = useBoardRead<Filters, StructureTarget, StructureOverview, StructureDetail>(
-    { asOf: today },
+  const board = useBoardRead<StructureTarget, StructureOverview, StructureDetail>(
+    { ...includeChildrenDefaults, asOf: today },
     structureOverviewUrl,
     ({ target, asOf, page }, filters) => structureDetailUrl(target.card.code, { ...filters, asOf }, page, target.group),
+    'structure',
   );
   const { data, read, detail, selected, waiting, forbidden } = board;
   const png = useBoardPng(title, board);
@@ -94,6 +96,7 @@ export function StructureBoard({ title, today, refresh }: BoardProps) {
           forbidden={forbidden}
           waiting={waiting}
           apply={board.apply}
+          memory={board.memory}
         />
         {data && <p className="hr-dashboard-date">{m.asOf(data.asOf)}</p>}
       </div>

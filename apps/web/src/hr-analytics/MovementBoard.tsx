@@ -1,13 +1,13 @@
 import { Button } from 'antd';
 import { useState } from 'react';
 import { PageState } from '../foundation/PageState.js';
-import { QueryFilters } from '../hr-reports/ReportFilters.js';
 import { ReadOnlyReportTable } from '../hr-reports/ReportTable.js';
-import { cellText, pageSize, type DisplayTable, type Filters } from '../hr-reports/model.js';
+import { cellText, pageSize, type DisplayTable } from '../hr-reports/model.js';
 import { candidateUuid, organizationField, useCandidates, type OrgCandidate } from './BoardCandidates.js';
 import { BoardChart } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
 import { BoardNestedPie } from './BoardNestedPie.js';
+import { BoardQueryFilters } from './BoardQueryFilters.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback } from './ReadState.js';
 import { BoardFrame, useBoardDisplayChanged, useBoardPng, type BoardProps } from './BoardPng.js';
@@ -151,7 +151,7 @@ function Card({
   );
 }
 
-type MovementRead = ReturnType<typeof useBoardRead<Filters, Target, MovementOverview, MovementDetail>>;
+type MovementRead = ReturnType<typeof useBoardRead<Target, MovementOverview, MovementDetail>>;
 
 function MovementDetails({ board, departmentText }: { board: MovementRead; departmentText?: string }) {
   const { data, detail, selected, waiting } = board;
@@ -190,10 +190,11 @@ function MovementDetails({ board, departmentText }: { board: MovementRead; depar
 }
 
 export function MovementBoard({ title, today, refresh }: BoardProps) {
-  const board = useBoardRead<Filters, Target, MovementOverview, MovementDetail>(
+  const board = useBoardRead<Target, MovementOverview, MovementDetail>(
     { asOf: today },
     movementOverviewUrl,
     ({ target, asOf, page }, filters) => movementDetailUrl(target.card.code, { ...filters, asOf }, page, target.group),
+    'movement',
   );
   const { data, read, waiting, forbidden } = board;
   const asOf = data?.asOf ?? board.filters.asOf ?? today;
@@ -214,9 +215,9 @@ export function MovementBoard({ title, today, refresh }: BoardProps) {
     <BoardFrame heading={title} png={png}>
       <div className="list-card hr-dashboard-filters">
         {!forbidden && (
-          <QueryFilters
+          <BoardQueryFilters
             fields={[department]}
-            initial={{}}
+            memory={board.memory}
             applied={appliedDepartment ? board.filters : undefined}
             busy={read.loading}
             submitDisabled={waiting}
