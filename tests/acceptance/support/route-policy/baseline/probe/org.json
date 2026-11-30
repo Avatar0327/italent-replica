@@ -64,6 +64,26 @@
       "obj:TenantBase.Organization:view"
     ]
   },
+  "GET /api/tenant/org/organizations/:id/legal-entity": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "2919de60fd47",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "2430b2c790c1",
+      "status": 400
+    },
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.Organization/-"
+    ],
+    "trace": [
+      "btn:TenantBase.Organization#setLegalEntity@detail",
+      "obj:TenantBase.Organization:update"
+    ]
+  },
   "GET /api/tenant/org/organizations/chart": {
     "all": {
       "status": 200
@@ -210,6 +230,24 @@
     "scopeQueries": [],
     "trace": [
       "btn:TenantBase.Organization#update@detail",
+      "obj:TenantBase.Organization:update"
+    ]
+  },
+  "POST /api/tenant/org/organizations/:id/legal-entity": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "7bb4005a3942",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "2430b2c790c1",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.Organization#setLegalEntity@detail",
       "obj:TenantBase.Organization:update"
     ]
   },

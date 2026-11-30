@@ -39,6 +39,7 @@ import {
 import type { ButtonDefinition, DataOperation, ObjectDefinition } from './object-permission.js';
 
 export const ORG_EMPLOYEE_APP = 'TenantBase';
+export const ORG_LEGAL_ENTITY_BUTTON = 'setLegalEntity';
 const systemFields = [
   'id',
   'tenantId',
@@ -269,6 +270,7 @@ export const MODULE_OBJECTS = {
     'Organization',
     [
       'code',
+      'companyId',
       'name',
       'shortName',
       'broadType',
@@ -291,6 +293,7 @@ export const MODULE_OBJECTS = {
     ],
     [
       ...crud,
+      button(ORG_LEGAL_ENTITY_BUTTON, 'detail', 'update'),
       button('reserve', 'list', 'create'),
       button('release', 'detail', 'delete'),
       button('validate', 'detail'),
