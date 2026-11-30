@@ -7,7 +7,8 @@
 import './support/exit-gate-enforced.js';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { movementClient, movementWorld, type MovementWorld } from './AC-HA-13b-support.js';
+import { ids } from './AC-HA-13a-support.js';
+import { MOVEMENT_BASE, movementClient, movementWorld, type MovementWorld } from './AC-HA-13b-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
@@ -21,8 +22,12 @@ describe('AC-HA-F546 编制实有人员按方案占编条件', () => {
   const name = (value: string) => `${value}-${uniqueSuffix()}`;
 
   /** 一个组织 + 一套方案 + 一个本级编制 10 的编制对象；返回组织与编制对象 ID。 */
-  async function setup(occupancyRanges: Record<string, unknown>[]) {
-    const org = await w.org(name('占编组织'));
+  async function setup(
+    occupancyRanges: Record<string, unknown>[],
+    excludedOrgIds: string[] = [],
+    existing?: { id: string },
+  ) {
+    const org = existing ?? (await w.org(name('占编组织')));
     const scheme = await w.call('POST', '/api/tenant/establishment/schemes', {
       ifMatch: 0,
       body: {
@@ -31,6 +36,7 @@ describe('AC-HA-F546 编制实有人员按方案占编条件', () => {
         maintenanceMode: 'local',
         startDate: '2026-01-01',
         occupancyRanges,
+        excludedOrgIds,
       },
     });
     expect(scheme.status, await scheme.clone().text()).toBe(201);
@@ -90,5 +96,36 @@ describe('AC-HA-F546 编制实有人员按方案占编条件', () => {
     const s = await setup([{ employmentType: 'intern' }]);
     await w.hire(name('内部'), '2026-02-01', s.org);
     await expectActual(s.id, 0);
+  });
+
+  it('AC-HA-F546-06 方案明确只计外部人员：1 个外部人员在职 → 实有 1，缺编 9，执行率 0.1；内部员工不计', async () => {
+    const s = await setup([{ employmentType: 'external' }]);
+    const external = await w.hire(name('外部'), '2026-02-01', s.org, { employType: 'external' });
+    await w.hire(name('内部'), '2026-02-01', s.org);
+    await expectActual(s.id, 1);
+    await movementClient(w.db, w.who).expectCount(MOVEMENT_BASE, '3.1.36', ids(external), `asOf=${DAY}`, s.id);
+  });
+
+  it('AC-HA-F546-07 方案纳入外部人员时预减也计外部人员；没配范围的默认方案不计外部人员', async () => {
+    const dest = await w.org(name('外部调入组织'));
+    const included = await setup([{ employmentType: 'internal' }, { employmentType: 'external' }]);
+    const byDefault = await setup([]);
+    for (const s of [included, byDefault]) {
+      const person = await w.hire(name('外部'), '2026-02-01', s.org, { employType: 'external' });
+      await w.transfer(person.id, '2026-10-15', dest);
+    }
+    const client = movementClient(w.db, w.who);
+    // 纳入外部：实有 1、预减 1，缺编 = 10 - 1 + 1
+    expect(await client.group('3.1.36', `asOf=${DAY}`, included.id), '纳入外部').toMatchObject({
+      count: 1,
+      pendingOut: 1,
+      vacancy: 10,
+    });
+    // 默认口径（内部 + 实习生）：外部人员既不占编也不预减
+    expect(await client.group('3.1.36', `asOf=${DAY}`, byDefault.id), '默认方案').toMatchObject({
+      count: 0,
+      pendingOut: 0,
+      vacancy: 10,
+    });
   });
 });
