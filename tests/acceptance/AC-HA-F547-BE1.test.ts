@@ -342,7 +342,8 @@ it('AC-HA-F547-03/06/08 B48/B55 当前对象权、当前范围及租户独立，
   registerScopeProvider(authorize, {
     scope: async ({ tenantId, objectCode, pageCode, dataSourceCode, asOf }) => {
       expect(tenantId).toBe(x.w.tenantId);
-      expect(BOTH_BOARDS).toContain(objectCode);
+      // 明细名称披露（F-542）会按人员 / 组织对象另取范围；本用例只授看板，那两个对象没有范围 = 不披露名称
+      if (!BOTH_BOARDS.includes(objectCode!)) return EMPTY_SCOPE;
       expect([pageCode, dataSourceCode]).toEqual([`${objectCode}.list`, `${objectCode}.list`]);
       expect(asOf).toBe(TODAY);
       return scopes.get(objectCode!) ?? EMPTY_SCOPE;

@@ -365,7 +365,8 @@ function controlledRead(
   registerScopeProvider(authorize, {
     scope: async ({ tenantId, objectCode, pageCode, dataSourceCode }) => {
       expect(tenantId).toBe(who.tenant);
-      expect(grants.has(objectCode!)).toBe(true);
+      // 明细名称披露（F-542）会按人员 / 组织对象另取范围；没授的对象没有范围 = 不披露名称
+      if (!grants.has(objectCode!)) return EMPTY_SCOPE;
       expect([pageCode, dataSourceCode]).toEqual([`${objectCode}.list`, `${objectCode}.list`]);
       return scopes.get(objectCode!) ?? EMPTY_SCOPE;
     },
