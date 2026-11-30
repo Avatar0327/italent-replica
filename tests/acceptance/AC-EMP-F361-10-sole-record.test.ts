@@ -42,7 +42,7 @@ describe('AC-EMP-F361-10 唯一记录', () => {
     expect(await w.effects()).toEqual(before);
   });
 
-  it('(b) 并发：同一员工同时删调动与入职，时间轴永远至少剩入职一条；入职那次被拒，调动那次成功', async () => {
+  it('(b) 并发冒烟（可控交错见 10b）：同一员工同时删调动与入职，时间轴永远至少剩入职一条；入职那次被拒，调动那次成功', async () => {
     const w = await recordWorld(database().db, 'f361-10-concurrent');
     const hireRevision = (await w.business(w.subject.hire.id)).revision;
     const toBRevision = (await w.business(w.toB.id)).revision;

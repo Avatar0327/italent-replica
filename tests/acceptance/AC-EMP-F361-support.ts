@@ -52,12 +52,12 @@ export async function recordWorld(db: Parameters<typeof scopedWorld>[0], label: 
     return withTenant(w.db, as.tenant, async (tx) => {
       const [row] = rowsOf<Record<string, unknown>>(
         await tx.execute(sql`SELECT
-          (SELECT count(*) FROM audit_events
+          (SELECT count(*)::int FROM audit_events
             WHERE tenant_id=${as.tenant} AND action=${DELETE_ACTION}) AS "deleteAudits",
-          (SELECT count(*) FROM audit_events WHERE tenant_id=${as.tenant}) AS audits,
-          (SELECT count(*) FROM employment_record_tombstones WHERE tenant_id=${as.tenant}) AS tombstones,
-          (SELECT count(*) FROM command_ledger WHERE tenant_id=${as.tenant}) AS ledger,
-          (SELECT count(*) FROM employment_state_events WHERE tenant_id=${as.tenant}) AS events`),
+          (SELECT count(*)::int FROM audit_events WHERE tenant_id=${as.tenant}) AS audits,
+          (SELECT count(*)::int FROM employment_record_tombstones WHERE tenant_id=${as.tenant}) AS tombstones,
+          (SELECT count(*)::int FROM command_ledger WHERE tenant_id=${as.tenant}) AS ledger,
+          (SELECT count(*)::int FROM employment_state_events WHERE tenant_id=${as.tenant}) AS events`),
       );
       return { ...row, timeline };
     });
