@@ -2,6 +2,7 @@
  * F-543（DEC-962 U6、DEC-1027 A）：7.2.15 晚审批审批人排名按审批实例聚合（规格 35 F-416：明细一个实例一行，
  * 归属人 = 最后一个节点的审批人，排名合计 = 晚审批实例数）。
  * 末节点是会签、多人已同意时，实例只计给最后办理的一人（acted_at 最晚，同刻取 seq 最大）。
+ * 撤回作废的同意与下游任务不计（第 3 轮 P2-1）；没有可归属审批人的办结实例归固定分组 system（DEC-1028 A，第 3 轮 P2-2）。
  * 期望值是手写的审批实例 ID，不拿实现的谓词当参照。
  */
 import { useTestDb } from '@italent/testkit';
@@ -13,6 +14,16 @@ import {
   type InstanceView,
   type NodeInput,
 } from './AC-APV-support.js';
+import {
+  approveCurrent,
+  approveTo,
+  otherwise,
+  pendingKey,
+  publishRouted,
+  routeScene,
+  taskPost,
+  when,
+} from './AC-APV-F478-support.js';
 import { processClient } from './AC-HA-13c-support.js';
 
 const database = useTestDb();
@@ -164,4 +175,116 @@ it('AC-HA-F543-04 驳回重提后只看最后一轮：第 1 轮的同意办理�
   await b.expectGroup('lateApprovalByApprover', { group: s.inHrbp.userId }, [view.id], WINDOW);
   await b.expectGroup('lateApprovalByApprover', { group: s.outHead.userId }, [], WINDOW);
   expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(1);
+});
+
+const lateApplication = (w: ApprovalWorld, employeeId: string, departmentId: string) =>
+  w.application(employeeId, { departmentId }, { effectiveDate: '2026-10-06' });
+
+it('AC-HA-F543-05 撤回后改走提前结束分支：被作废的旧分支自动同意不抢归属，计给撤回人本人', async () => {
+  const s = await routeScene(database().db, 'f543-retract-early-end');
+  const { w, people, depts } = s;
+  // n1 乙人工 → n2 甲（可撤回、同意时可改调入部门；调入部门为分支部门一则提前结束）→ n3 乙（历史相同自动同意）→ n4 丙
+  const second = { type: 'specified' as const, value: people.n1.userId };
+  const nodes = s.nodes({
+    n2: { formFields: ['departmentId'], editableFields: ['departmentId'], editMode: 'with_approve' },
+    n3: { approver: second, historySameAssigneeSkip: true, historySameAssigneeResult: 'approve' },
+  });
+  await publishRouted(w, nodes, { n2: [approveTo(when(1, 'eq', depts.d1, 'END'), otherwise('n3'))] });
+  w.setNow(at('2026-10-05'));
+  const subject = await w.person('调动员工', s.home);
+  let view = await w.submit(await lateApplication(w, subject.employeeId, depts.d2));
+  w.setNow(at('2026-10-06'));
+  view = await approveCurrent(s, view);
+  view = await approveCurrent(s, view);
+  expect(view.tasks.filter((t) => t.nodeKey === 'n3')).toMatchObject([
+    { status: 'approved', origin: 'history_skip', assigneeUserId: people.n1.userId },
+  ]);
+  expect(pendingKey(view)).toBe('n4');
+
+  // 甲撤回自己的同意：n3 的自动同意随回退作废；再改调入部门同意，走提前结束分支，实例办结
+  const approved = view.tasks.find((t) => t.nodeKey === 'n2' && t.status === 'approved')!;
+  await w.json(await taskPost(s, view, 'retrieve', {}, approved.id, people.n2.userId));
+  view = await w.detail(view.id);
+  expect(pendingKey(view)).toBe('n2');
+  w.setNow(at('2026-10-07'));
+  const reopened = view.tasks.find((t) => t.status === 'pending')!;
+  view = await w.json<InstanceView>(
+    await w.taskAction(people.n2.userId, reopened.id, 'approve', view.revision, {
+      comment: '改调入部门',
+      fields: { departmentId: depts.d1 },
+    }),
+  );
+  expect(view.status).toBe('approved');
+
+  const b = processClient(w.db, { tenant: w.tenant.id, user: w.hr.id }, { now: () => new Date(at('2026-10-20')) });
+  await b.expectGroup('lateApprovalByApprover', { group: people.n2.userId }, [view.id], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: people.n1.userId }, [], WINDOW);
+  expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(1);
+  expect((await b.component('lateApprovalByApprover', WINDOW)).groups.map((g) => [g.key, g.count])).toEqual([
+    [people.n2.userId, 1],
+  ]);
+});
+
+it('AC-HA-F543-06 末节点会签撤回后转交：撤回人旧同意作废，计给办理最晚的有效接手人', async () => {
+  const w = await approvalWorld(database().db, 'f543-countersign-retract');
+  w.setNow(at('2026-09-01'));
+  const s = await transferScene(w);
+  const receiver = await w.person('接手审批人', s.from);
+  const joint: NodeInput = { ...JOINT, actions: { retrieve: true, transfer: true } };
+  await w.publishedProcess({ nodes: [FIRST, joint] });
+  w.setNow(at('2026-10-05'));
+  let view = await w.submit(await lateApplication(w, s.subject.employeeId, s.to));
+  view = await approveAt(w, view, s.outHead.userId, at('2026-10-06'));
+  // 调入负责人 10:20 先同意（时钟最晚），随后撤回并转交给接手人；接手人 10:05、HRBP 10:00 同意后办结
+  view = await approveAt(w, view, s.inHead.userId, at('2026-10-07', '10:20'));
+  const original = view.tasks.find((t) => t.assigneeUserId === s.inHead.userId && t.status === 'approved')!;
+  w.setNow(at('2026-10-07', '10:30'));
+  view = await w.json<InstanceView>(
+    await w.request(s.inHead.userId, 'POST', `/api/tenant/approval/tasks/${original.id}/retrieve`, {
+      ifMatch: view.revision,
+      body: {},
+    }),
+  );
+  const reopened = view.tasks.find((t) => t.assigneeUserId === s.inHead.userId && t.status === 'pending')!;
+  view = await w.json<InstanceView>(
+    await w.taskAction(s.inHead.userId, reopened.id, 'transfer', view.revision, { toUserId: receiver.userId }),
+  );
+  view = await approveAt(w, view, receiver.userId, at('2026-10-07', '10:05'));
+  view = await approveAt(w, view, s.inHrbp.userId, at('2026-10-07', '10:00'));
+  expect(view.status).toBe('approved');
+
+  const b = processClient(w.db, { tenant: w.tenant.id, user: w.hr.id }, { now: () => new Date(at('2026-10-20')) });
+  await b.expectGroup('lateApprovalByApprover', { group: receiver.userId }, [view.id], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHead.userId }, [], WINDOW);
+  await b.expectGroup('lateApprovalByApprover', { group: s.inHrbp.userId }, [], WINDOW);
+  expect((await b.component('lateApprovalByCategory', WINDOW)).total).toBe(1);
+});
+
+it('AC-HA-F543-07 跳转后末节点因主体回避自动跳过办结：无可归属审批人，归固定分组 system；7.2.14 = 排名合计 = 明细', async () => {
+  const s = await routeScene(database().db, 'f543-system-completion');
+  const { w, people, depts } = s;
+  // n1 → n2 → n3；n3 的审批人就是本单被调动的人，进入即因主体回避自动跳过（处理人系统）
+  const nodes = s.nodes({ n3: { actions: { avoidSelf: false, avoidSubjects: true } } }).slice(0, 3);
+  await publishRouted(w, nodes, {});
+  w.setNow(at('2026-10-05'));
+  const view = await w.submit(await lateApplication(w, people.n3.employeeId, depts.d1));
+  w.setNow(at('2026-10-07', '10:00'));
+  await w.json(await taskPost(s, view, 'jump', { toNodeKey: 'n3', comment: '跳过中间节点' }));
+  const done = await w.detail(view.id);
+  expect(done.status).toBe('approved');
+  expect(done.tasks.find((t) => t.nodeKey === 'n3')).toMatchObject({ status: 'skipped', origin: 'subject_skip' });
+
+  const b = processClient(w.db, { tenant: w.tenant.id, user: w.hr.id }, { now: () => new Date(at('2026-10-20')) });
+  const late = await b.component('lateApprovalByCategory', WINDOW);
+  const ranking = await b.component('lateApprovalByApprover', WINDOW);
+  const items = await b.detail('lateApprovalByApprover', WINDOW);
+  expect({
+    late: late.total,
+    ranking: ranking.groups.reduce((sum, g) => sum + g.count, 0),
+    total: ranking.total,
+    detail: items.map((item) => item.id),
+  }).toEqual({ late: 1, ranking: 1, total: 1, detail: [view.id] });
+  expect(ranking.groups.map((g) => [g.key, g.count])).toEqual([['system', 1]]);
+  await b.expectGroup('lateApprovalByApprover', { group: 'system' }, [view.id], WINDOW);
+  expect(items[0]).toMatchObject({ group: 'system' });
 });
