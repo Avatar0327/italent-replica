@@ -5,9 +5,9 @@ import {
   validateEmploymentChoice,
 } from './employment-linkage.js';
 import { authorizeOrgResult, originalOrgImportRows } from '../permission/org-result-scope.js';
-import { authorizeInTransaction } from '../permission/module-access.js';
+import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { getTenant, isUuid, type Tx, withTenant } from '@italent/db';
-import { MODULE_OBJECTS, ORG_DIMENSIONS, tenantLocalDate } from '@italent/domain';
+import { MODULE_OBJECTS, ORG_DIMENSIONS, ORG_LEGAL_ENTITY_BUTTON, tenantLocalDate } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { requirePermission } from '../../authorization.js';
@@ -30,6 +30,12 @@ import { listOrgPersonCandidates } from '../employment/org-people.js';
 import { listVisibleCustomFields } from '../personnel/custom-field-directory.js';
 import { pageQuery } from '../job/context.js';
 import { releaseCode, reserveCode } from './codes.js';
+import {
+  maySetLegalEntity,
+  readLegalEntityAt,
+  requireLegalEntityDepartment,
+  setLegalEntityVersion,
+} from './legal-entity.js';
 import { authorizeCustomFields, presetFields, trimOrganization } from './custom-fields.js';
 import { authorizeOrgImportRows, importOrganizations, type OrgImportRow } from './import-service.js';
 import { displayOrganization, loadOrgSnapshot, type OrgRecord, validIsoDate } from './read-model.js';
@@ -91,6 +97,7 @@ const update = z
   .extend({ effectiveDate: date, addEmployment: z.boolean().optional() });
 // DEC-147：「编辑」（更正、不产生新版本）目前只开放设立日期，首版生效日随之变化。
 const correction = z.strictObject({ establishedOn: date });
+const legalEntityInput = z.strictObject({ companyId: normalizedUuid, startDate: date });
 const settings = z.strictObject({
   enabledDimensions: z.array(z.enum(ORG_DIMENSIONS)).max(5),
   fullNameStartLevel: z.number().int().min(0).max(9),
@@ -114,6 +121,7 @@ export function registerOrgRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps
   registerWrites(router, deps);
   registerEmploymentPreview(router, deps);
   registerCorrection(router, deps);
+  registerLegalEntityRoutes(router, deps);
   registerOrgImport(router, deps);
 }
 
@@ -393,6 +401,53 @@ function registerWrites(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
       false,
     );
   });
+}
+
+function registerLegalEntityRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
+  router.get(`${BASE}/organizations/:id/legal-entity`, async (c) => {
+    const ctx = await context(c, deps, 'update');
+    await button(deps, ctx, OBJECT, ORG_LEGAL_ENTITY_BUTTON, 'detail');
+    const id = orgId(c);
+    const asOf = queryDate(c, ctx);
+    const { revision, attribution } = await withTenant(deps.db, ctx.tenantId, async (tx) => {
+      await authorizeLegalEntity(tx, deps, ctx, id);
+      await requireLegalEntityDepartment(tx, ctx.tenantId, id);
+      return readLegalEntityAt(tx, ctx.tenantId, id, asOf);
+    });
+    c.header('ETag', `"${revision}"`);
+    return c.json(attribution && (await trimModuleResponse(deps, ctx, OBJECT, attribution)));
+  });
+
+  router.post(`${BASE}/organizations/:id/legal-entity`, async (c) => {
+    const ctx = await context(c, deps, 'update');
+    await button(deps, ctx, OBJECT, ORG_LEGAL_ENTITY_BUTTON, 'detail');
+    const id = orgId(c);
+    const expectedRevision = revision(c);
+    const input = await body(c, legalEntityInput);
+    const result = await runCommand(deps.db, ctx, {
+      id: c.req.header('idempotency-key'),
+      fingerprint: { method: c.req.method, path: c.req.path, expectedRevision, input },
+      guard: { before: (tx) => authorizeLegalEntity(tx, deps, ctx, id) },
+      execute: async (tx, commandId) => ({
+        status: 201,
+        body: await setLegalEntityVersion(tx, { ...ctx, expectedRevision, commandId }, { ...input, orgId: id }),
+      }),
+    });
+    const receipt = result.body as { revision: number };
+    c.header('ETag', `"${receipt.revision}"`);
+    return c.json(receipt, result.status);
+  });
+}
+
+async function authorizeLegalEntity(tx: Tx, deps: TenantRouteDeps, ctx: OrgWriteContext, id: string) {
+  if (!(await maySetLegalEntity(authorizeInTransaction(deps.authorize, tx), ctx)))
+    throw new AppError('FORBIDDEN', '无权设置部门法人归属');
+  // 读、写、台账重放都用同一组织范围，不能被详情页面的另一个范围策略放宽。
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, OBJECT);
+  const creator = hasCreatorScope(scope)
+    ? await creatorOf(tx, ctx.tenantId, id, 'org.create', 'organization')
+    : undefined;
+  visible(scope, id, '组织不存在', creator);
 }
 
 function registerOrgImport(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {

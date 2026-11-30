@@ -34,7 +34,7 @@
  *    登记 atomic；行字段附录「去 orgId、expectedRevision」→ 代码还去 addEmployment（routes.ts:364）；addEmployment 行
  *    的联动复核同样登记 guards employment.linkage。
  */
-import { MODULE_OBJECTS } from '@italent/domain';
+import { MODULE_OBJECTS, ORG_LEGAL_ENTITY_BUTTON } from '@italent/domain';
 import { defineTable, type Target } from '../../route-policy/index.js';
 import {
   admin,
@@ -258,6 +258,26 @@ export const ORG_POLICIES = defineTable('org', {
     fields: organization,
     write: write('body', 'org.result', 'org.result', {
       preconditions: ['assertRevision', 'planEstablishedOnCorrection'],
+    }),
+  }),
+  // F-602：时点查询和写命令同用编辑权、设置法人按钮及当前组织范围。
+  [`GET ${BASE}/organizations/:id/legal-entity`]: object({
+    ...byId,
+    object: ORG,
+    operation: 'update',
+    button: button(ORG_LEGAL_ENTITY_BUTTON, 'detail'),
+    scope: orgPoint({ param: 'id' }),
+    fields: shape('org.legalEntity'),
+  }),
+  [`POST ${BASE}/organizations/:id/legal-entity`]: object({
+    ...byId,
+    object: ORG,
+    operation: 'update',
+    button: button(ORG_LEGAL_ENTITY_BUTTON, 'detail'),
+    scope: orgPoint({ param: 'id' }),
+    fields: fixed(['revision'], 'F-602（归属版本链 revision 回执）'),
+    write: write('body', 'org.authorizeLegalEntity', 'org.authorizeLegalEntity', {
+      preconditions: ['assertActiveDepartment', 'assertAvailableCompany', 'assertAppendDate'],
     }),
   }),
   // ---- registerOrgImport：组织导入（DEC-060 / DEC-199 / DEC-207）------------------------------------------------
