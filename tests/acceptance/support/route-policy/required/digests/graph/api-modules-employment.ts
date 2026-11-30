@@ -6836,10 +6836,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
   ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#peopleVisible': [
-    'apps/api/src/modules/employment/employees.ts#getEmployee',
     '#can',
     '#employeesVisible',
+    '#personReadable',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#personReadable': [
+    'apps/api/src/modules/employment/context.ts#requireEmployeeInScope',
+    'apps/api/src/modules/employment/employees.ts#getEmployee',
   ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#project': [
     'apps/api/src/modules/employment/deletion-guards.ts#LinkedChangesError',
