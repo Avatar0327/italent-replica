@@ -44,6 +44,8 @@ export const onboardingEntryCases = pgTable(
     prepRemindRetryAt: timestamp('prep_remind_retry_at', { withTimezone: true }),
     prepLaunchAttempt: integer('prep_launch_attempt').notNull().default(0),
     prepRemindAttempt: integer('prep_remind_attempt').notNull().default(0),
+    // 发起扫描实际读到的配置版本（持准备配置共享锁时记录）；与租户当前版本不同才因配置变更再选（P2-1）
+    prepConfigSeen: integer('prep_config_seen'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid('created_by'),

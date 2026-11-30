@@ -30,7 +30,7 @@ export async function listDuePreparations(
   tenantId: string,
   day: string,
   limit: number,
-  after?: { dueOn: string; taskId: string },
+  afterCaseId?: string,
   notBefore?: Date,
 ) {
   checkPage({ limit, offset: 0 });
@@ -49,9 +49,9 @@ export async function listDuePreparations(
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     WHERE t.tenant_id=${tenantId} AND t.status='scheduled' AND t.next_due_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
-      ${after ? sql`AND (t.next_due_on, t.id)>(${after.dueOn}::date,${after.taskId}::uuid)` : sql``}
+      ${afterCaseId ? sql`AND c.id>${afterCaseId}::uuid` : sql``}
       ${retryReady}
-    ORDER BY t.next_due_on,t.id LIMIT ${limit}
+    ORDER BY ${afterCaseId ? sql`c.id,` : sql``} t.next_due_on,t.id LIMIT ${limit}
   `),
   );
 }

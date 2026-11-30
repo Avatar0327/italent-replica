@@ -1,5 +1,5 @@
 {
-  "id": "81a575fb-22b6-401f-ae5d-d47e4c9a8a58",
+  "id": "c78c1e04-a09c-41ca-825a-3f2aec105cb7",
   "prevId": "889aef77-cc63-453b-98a2-3582ca3ee5eb",
   "version": "7",
   "dialect": "postgresql",
@@ -71317,6 +71317,12 @@
           "notNull": true,
           "default": 0
         },
+        "prep_config_seen": {
+          "name": "prep_config_seen",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -77074,6 +77080,13 @@
           "notNull": true,
           "default": 1
         },
+        "config_version": {
+          "name": "config_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -77405,6 +77418,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 1
+        },
+        "config_version": {
+          "name": "config_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "created_at": {
           "name": "created_at",
