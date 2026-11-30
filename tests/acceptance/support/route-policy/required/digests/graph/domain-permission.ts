@@ -83,6 +83,7 @@ export const GRAPH: Graph = {
     '#crud',
     '#job',
     '#object',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>contractCompany': ['#object'],
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignRecord': ['#button', '#object'],
