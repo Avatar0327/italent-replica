@@ -4189,12 +4189,14 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -4220,12 +4222,14 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -4251,12 +4255,14 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",

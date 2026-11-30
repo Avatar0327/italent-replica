@@ -68,12 +68,12 @@ export const DIGESTS: Digests = {
     hrProcessPage: '00162e8dd832',
   },
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
-    boardContext: '42546e84f947',
+    boardContext: '013df3956042',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
-    'route:GET /api/tenant/analytics/hr-structure': '92a1e37b8f44',
-    'route:GET /api/tenant/analytics/hr-structure/components/:code': '63ae0ed43378',
-    'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '8b05c3759a49',
+    'route:GET /api/tenant/analytics/hr-structure': '00896f567ce3',
+    'route:GET /api/tenant/analytics/hr-structure/components/:code': '96e18a053328',
+    'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '97a8787bddee',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'b7d824e8d5d8',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': '3fc022206c15',
   },
@@ -2508,14 +2508,14 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#businesses': 'c966f6c4e6ef',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#facts': '7a6c775d3b2b',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage': '6b57c5c0d168',
-  'apps/api/src/modules/analytics/hr-structure-routes.ts#boardContext': '9f65210d159b',
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#boardContext': '89ec78ef64e3',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#projectMember': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#reportContext': '5a3beab87101',
-  'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': '472176817c4d',
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': '798edfc193f5',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code':
-    'c109d24806da',
+    '0d800a545093',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
-    '554039e20d58',
+    '5a6c5c5d9d6d',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report':
     '0268098fd8cb',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
