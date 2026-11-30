@@ -50,6 +50,7 @@ export function runSourceSignCommand(db: Db, deps: SourceSignDeps, ctx: SourceSi
   return runCommand(db, ctx, {
     id: input.commandId,
     fingerprint: { route: 'esign.source.initiate', scene, sourceId, sourceRevision, templateIds },
+    voidRef: sourceId,
     guard: {
       before: async (tx) => {
         if (!(await isActiveAccount(tx, ctx.tenantId, ctx.userId))) throw new AppError('FORBIDDEN', '发起人账号不可用');

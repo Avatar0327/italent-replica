@@ -407,6 +407,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
     'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT',
     'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleForPlanSql',
+    'apps/api/src/modules/org/legal-entity.ts#LEGAL_ENTITY_AUDIT_TYPE',
+    'apps/api/src/modules/org/legal-entity.ts#maySetLegalEntity',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScope',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
     'apps/api/src/modules/permission/module-route-access.ts#JOB_OBJECT_CODES',
