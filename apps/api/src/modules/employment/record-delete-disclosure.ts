@@ -6,7 +6,7 @@
  * 通用 DELETE /businesses/:id 不经此处，响应契约不变。
  */
 import { withTenant } from '@italent/db';
-import { MODULE_OBJECTS } from '@italent/domain';
+import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import {
@@ -17,7 +17,8 @@ import {
   type ModuleScope,
 } from '../permission/module-access.js';
 import { creatorOf, hasCreatorScope } from '../permission/scope-audit.js';
-import { EMPLOYMENT_OBJECT } from './context.js';
+import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from './context.js';
+import { getEmployee } from './employees.js';
 import {
   disclosePendingApplications,
   LINKED_CHANGES_REASON,
@@ -51,18 +52,24 @@ interface ReadView {
   readonly employeeFields: Viewable;
   readonly orgScope: ModuleScope;
   readonly orgFields: Viewable;
+  /** 员工详情接口（`GET /employees/:id`）的现行读口径：对象查看权、详情范围与可看字段。 */
+  readonly person: { readonly canView: boolean; readonly scope: ModuleScope; readonly fields: Viewable };
 }
 
 async function resolveReadView(deps: TenantRouteDeps, ctx: EmploymentContext, tx: Tx): Promise<ReadView> {
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
   const detail = (object: string) => resolveModuleScopeInTransaction(bound, ctx, tx, object, `${object}.detail`);
-  const [employeeScope, orgScope, employeeFields, orgFields] = await Promise.all([
+  const [employeeScope, orgScope, employeeFields, orgFields, personScope, personFields, canView] = await Promise.all([
     detail(EMPLOYMENT_OBJECT),
     detail(ORGANIZATION_OBJECT),
     getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYMENT_OBJECT, tx),
     getModuleViewableFieldsInTransaction(bound, ctx, ORGANIZATION_OBJECT, tx),
+    detail(EMPLOYEE_OBJECT),
+    getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYEE_OBJECT, tx),
+    bound.authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }),
   ]);
-  return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields };
+  const person = { canView, scope: personScope, fields: personFields };
+  return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields, person };
 }
 
 /** 组织按组织详情接口的读口径：范围命中（含创建人维度）才算可见；下级展开由范围解析器已给出的 orgIds 承担。 */
@@ -83,6 +90,24 @@ async function employeesVisible(view: ReadView, employeeIds: readonly string[]):
   return visible.length > 0 && visible.every(Boolean);
 }
 
+/**
+ * 路径人员按员工详情接口的口径复核：对象查看权 + 详情范围（直接用详情的取数函数，范围外同 404）+ `name` 字段权；
+ * 同时仍要求任职行可见（DEC-177）。循环汇报的实名路径逐个拼了员工姓名，证明不了每个人都可见就不披露。
+ */
+async function peopleVisible(view: ReadView, employeeIds: readonly string[]): Promise<boolean> {
+  const { canView, scope, fields } = view.person;
+  if (!canView || !can(fields, 'name') || !(await employeesVisible(view, employeeIds))) return false;
+  const asOf = tenantLocalDate(view.ctx.now, view.ctx.timezone);
+  for (const id of new Set(employeeIds)) {
+    try {
+      await getEmployee(view.tx, view.ctx.tenantId, id, asOf, scope);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function targetsVisible(view: ReadView, targets: LinkageTargets | undefined): Promise<boolean> {
   if (!targets) return false;
   const { orgIds, employeeIds } = targets;
@@ -99,6 +124,7 @@ function fieldsShown(view: ReadView, change: { readonly [key: string]: unknown; 
       const roles = Array.isArray(change.roles) ? (change.roles as string[]) : [];
       return (
         can(view.orgFields, 'name') &&
+        can(view.orgFields, 'id') &&
         roles.every((role) => ORG_ROLE_FIELDS[role] !== undefined && can(view.orgFields, ORG_ROLE_FIELDS[role]!))
       );
     }
@@ -130,10 +156,10 @@ function genericLinked(error: AppError): AppError {
   return new AppError(error.code, GENERIC_LINKED_MESSAGE, { reason: LINKED_CHANGES_REASON });
 }
 
-/** 循环汇报：经理字段可看且路径上的人都按任职行可见才给完整路径（DEC-177）。 */
+/** 循环汇报：经理字段可看，且路径上的人都按员工详情口径可见、姓名字段可看，才给完整路径（DEC-177）。 */
 async function projectCycle(view: ReadView, error: ReportingCycleDeletionError): Promise<AppError> {
   if (!can(view.employeeFields, 'directManagerId')) return error;
-  return (await employeesVisible(view, error.path)) ? error.disclosed : error;
+  return (await peopleVisible(view, error.path)) ? error.disclosed : error;
 }
 
 async function project(deps: TenantRouteDeps, ctx: EmploymentContext, error: AppError): Promise<AppError> {
