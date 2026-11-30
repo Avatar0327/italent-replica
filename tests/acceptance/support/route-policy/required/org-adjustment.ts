@@ -431,11 +431,6 @@ const unitAt = (file: string, fn: string, anchor: string): Evidence => ({
   unit: `${file}#${fn}`,
   anchor,
 });
-const GATE_SAVE = rowAt(
-  'transferGate',
-  'save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before)',
-);
-const GATE_REMOVE = rowAt('transferGate', 'remove: (tx, view, row) => removeRow(tx, env, view, row)');
 /** 生成行的保存链：组织明细写入后 syncHeadRows → generate → 生成门禁 save → saveRow（与人工调动行同一条授权链，不再要求调动行按钮）。 */
 const GENERATED_SAVE = rowAt('generatedGate', 'saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED)');
 const generatedSave = (method: string, path: string, ...writers: Evidence[]): Evidence[] => [
