@@ -32,6 +32,15 @@ export const onboardingEntryCases = pgTable(
     hiredRecordId: uuid('hired_record_id'),
     hiredOn: date('hired_on'),
     revision: integer('revision').notNull().default(1),
+    // 准备事项定时作业的续跑与退避状态（R2-T01 §8，BE-16 16a-3b2）：不属于阶段业务事实，不推进 revision。
+    // prep_epoch 是调度阶段版本：改期 / 恢复 / 事实变化时 +1 并清零其余列，旧尝试带着旧版本回写即落空；
+    // prep_failures 是发起尝试标识（失败次数）：同一版本下两个实例并发记账，后到者因次数已变而落空。
+    prepEpoch: integer('prep_epoch').notNull().default(0),
+    prepCheckedOn: date('prep_checked_on'),
+    prepRetryAt: timestamp('prep_retry_at', { withTimezone: true }),
+    prepFailures: integer('prep_failures').notNull().default(0),
+    // 催办与发起退避分开记：发起失败不挡同阶段其他事项的催办
+    prepRemindRetryAt: timestamp('prep_remind_retry_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid('created_by'),
@@ -78,6 +87,7 @@ export const onboardingEntryCases = pgTable(
     index('onboarding_entry_cases_state_date').on(t.tenantId, t.state, t.pendingDate, t.id),
     check('onboarding_entry_cases_state_valid', sql`${t.state} IN ('pending','cancelled','hired','deleted')`),
     check('onboarding_entry_cases_revision_positive', sql`${t.revision} > 0`),
+    check('onboarding_entry_cases_prep_state', sql`${t.prepEpoch} >= 0 AND ${t.prepFailures} >= 0`),
     check(
       'onboarding_entry_cases_dates_finite',
       sql`isfinite(${t.pendingDate}) AND (${t.hiredOn} IS NULL OR isfinite(${t.hiredOn}))`,

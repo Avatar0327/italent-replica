@@ -13,7 +13,7 @@ import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { PREPARATION } from '../../apps/api/src/modules/onboarding/preparation-work-access.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
 import type * as PreparationWork from '../../apps/api/src/modules/onboarding/preparation-work.js';
-import { businessRevision, entryAction } from './AC-EN-BE2a-support.js';
+import { addHire, businessRevision, entryAction, hireBody } from './AC-EN-BE2a-support.js';
 import { BASE, json, prepWorld, type PrepWorld } from './AC-EN-BE16-06-support.js';
 import { parseCommandResult } from '../../apps/web/src/foundation/forms/command-result.js';
 import { failWith500, withLedgerFault } from './support/f537-rollback.js';
@@ -275,26 +275,27 @@ it('AC-EN-03 P2-6 取消后改期恢复，已办保留，恢复后按当前规�
   expect((await w.tasks()).map((row) => row.status).sort()).toEqual(['completed', 'open']);
 });
 
-it('AC-EN-02 P2-7（手动部分）手动催办周期键按命令 ID：同键重放不重复，不同键各登记一次（自动日键归 3b2）', async () => {
+it('AC-EN-02 P2-7 自动催办逐个租户业务日推进：同日重跑不重复，次日仍未办继续催；手动命令与自动日键分开', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R2_URGE');
   const a = await w.member(ZZ + 'UA');
   const { item } = await w.configure([{ kind: 'member', id: a.id }]);
   const entry = await w.pending(ZZ + 'URGE', '2026-10-12');
   w.clock.now = new Date('2026-10-09T12:00:00Z');
   await w.poll();
-  const remind = async (key: string) => {
-    const res = await w.admin('POST', `/entries/${entry.recordId}/preparations/remind`, {
-      ifMatch: await businessRevision(w, entry.recordId),
-      idempotencyKey: key,
-      body: { itemIds: [item.id] },
-    });
-    expect(res.status, await res.clone().text()).toBe(200);
-  };
-  await remind('2026-10-11');
-  await remind('2026-10-11');
+  w.clock.now = new Date('2026-10-10T12:00:00Z');
+  await w.poll();
+  await w.poll();
   expect(count(await w.notices(), a.id, 'urge')).toBe(1);
-  await remind('2026-10-12');
+  w.clock.now = new Date('2026-10-11T12:00:00Z');
+  await w.poll();
   expect(count(await w.notices(), a.id, 'urge')).toBe(2);
+  const manual = await w.admin('POST', `/entries/${entry.recordId}/preparations/remind`, {
+    ifMatch: await businessRevision(w, entry.recordId),
+    idempotencyKey: '2026-10-11',
+    body: { itemIds: [item.id] },
+  });
+  expect(manual.status, await manual.clone().text()).toBe(200);
+  expect(count(await w.notices(), a.id, 'urge')).toBe(3);
 });
 
 it('AC-EN-02 P2-8 准备通知接入受限文案：标题、正文有内容且状态为待投递', async () => {
@@ -339,6 +340,58 @@ it('AC-EN-06 P2-9 工号字段非必填且留空：回写前拒绝并保持待�
   });
   expect((await w.session.record(entry.recordId)).fields.jobNumber ?? null).toEqual(jobNumber);
 });
+
+/**
+ * 先建若干匹配规则的待入职，取案件 id 最大者为目标；再补不匹配规则的待入职，直到 id 排在目标之前的不匹配案件达到
+ * `misses` 个。旧实现每轮只取按 id 排序的前 100 个无任务案件，目标永远排在窗口之外。
+ */
+async function queueBehindMisses(w: PrepWorld, misses: number) {
+  const other = await w.session.org(ZZ + 'MISS_ORG', { establishedOn: '2026-01-01' });
+  const hits: string[] = [];
+  for (let i = 0; i < 8; i++) hits.push((await w.pending(`${ZZ}HIT${i}`, '2026-10-08')).employee.id);
+  const cases = () =>
+    withTenant(w.db, w.tenant, async (tx) =>
+      rowsOf<{ id: string; employeeId: string }>(
+        await tx.execute(
+          sql`SELECT id, employee_id AS "employeeId" FROM onboarding_entry_cases WHERE tenant_id = ${w.tenant}`,
+        ),
+      ),
+    );
+  const target = (await cases())
+    .filter((row) => hits.includes(row.employeeId))
+    .map((row) => row.id)
+    .sort()
+    .at(-1)!;
+  const before = async () => (await cases()).filter((row) => !hits.includes(row.employeeId) && row.id < target).length;
+  for (let n = 0; n < misses * 4 && (await before()) < misses; n++) {
+    const employee = await w.session.employee(`${ZZ}MISS${n}`);
+    const added = await addHire(w.session, employee, hireBody(other.id, '2026-10-08', { pendingEntry: true }));
+    expect(added.status, await added.clone().text()).toBe(201);
+  }
+  expect(await before()).toBeGreaterThanOrEqual(misses);
+  return target;
+}
+
+it('AC-EN-02 P2-5 前 100 个候选都不匹配规则时，第 101 个匹配候选在有限轮次内仍能被发起', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R2_WINDOW');
+  const a = await w.member(ZZ + 'WA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  const target = await queueBehindMisses(w, 100);
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  const launched = async () =>
+    withTenant(
+      w.db,
+      w.tenant,
+      async (tx) =>
+        rowsOf<{ id: string }>(
+          await tx.execute(
+            sql`SELECT id FROM onboarding_preparation_tasks WHERE tenant_id = ${w.tenant} AND case_id = ${target}`,
+          ),
+        ).length,
+    );
+  for (let i = 0; i < 3 && !(await launched()); i++) await w.poll();
+  expect(await launched()).toBe(1);
+}, 900_000);
 
 it('AC-EN-06 两条邮箱规则都命中时首条失败不回退次条：待办保持，邮箱不写入（EN-R12）', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R2_MAILRULES');
@@ -387,6 +440,14 @@ it('AC-EN-06 两条邮箱规则都命中时首条失败不回退次条：待办�
   );
   expect(emails.every((row) => row.workEmail === null)).toBe(true);
 });
+
+const failuresOf = (w: PrepWorld) =>
+  withTenant(w.db, w.tenant, async (tx) =>
+    rowsOf<{ failures: number; retryAt: string | null }>(
+      await tx.execute(sql`SELECT prep_failures AS failures, prep_retry_at::text AS "retryAt"
+        FROM onboarding_entry_cases WHERE tenant_id = ${w.tenant}`),
+    ),
+  );
 
 it('AC-EN-06 P2-2（第 3 轮）他人先办完后，本人同键批量重放不再披露原任务与失败原因', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R3_REPLAY');
@@ -503,6 +564,33 @@ it('AC-EN-06 P2-4（第 3 轮）确定失败的子项落回执：存储故障后
     ),
   );
   expect(audited[0]!.n).toBe(2);
+});
+
+it('AC-EN-02 P2-5（第 3 轮）到期事项发起失败（无直线上级）进入退避，同日重跑不再立即入选', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R3_BACKOFF');
+  await w.configure([{ kind: 'direct_manager' }]);
+  await w.pending(ZZ + 'R3BACKOFF', '2026-10-08');
+  await w.poll();
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  const [first] = await failuresOf(w);
+  expect(first).toMatchObject({ failures: 1, retryAt: expect.any(String) });
+  await w.poll();
+  expect((await failuresOf(w))[0]).toMatchObject({ failures: 1 });
+});
+
+it('AC-EN-02 P2-7（第 3 轮）轮询错过入职日后恢复：不补发过期催办，只清理调度日期', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R3_LAPSED');
+  const a = await w.member(ZZ + 'R3LA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.pending(ZZ + 'R3LAPSED', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  expect((await w.tasks()).map((row) => row.nextRemindOn)).toEqual(['2026-10-06']);
+  w.clock.now = new Date('2026-10-09T12:00:00Z');
+  await w.poll();
+  expect(count(await w.notices(), a.id, 'urge')).toBe(0);
+  expect((await w.tasks()).map((row) => row.nextRemindOn)).toEqual([null]);
 });
 
 it('AC-EN-02 P2-10（第 3 轮）事项名含替换特殊字符时，通知正文保持名称原文', async () => {
@@ -671,4 +759,18 @@ it('AC-EN-06 P2-12（第 5 轮）批量父回执保留 F-120 摘要契约：真�
   expect((await resultOf(w, a.id, key, tenantApi(w.db, { authorize: noView, clock: () => w.clock.now }))).status).toBe(
     404,
   );
+});
+
+it('AC-EN-02 P2-11 发起失败的退避与催办独立：B 缺直线上级持续发起失败，A 仍按日催办', async () => {
+  const w = await prepWorld(testDb().db, 'ZZ_BE16_R4_URGE');
+  const a = await w.member(ZZ + 'R4UA');
+  await w.configure([{ kind: 'member', id: a.id }]);
+  await w.configure([{ kind: 'direct_manager' }]);
+  await w.pending(ZZ + 'R4URGE', '2026-10-08');
+  w.clock.now = new Date('2026-10-05T12:00:00Z');
+  await w.poll();
+  expect((await failuresOf(w))[0]).toMatchObject({ failures: 1 });
+  w.clock.now = new Date('2026-10-06T12:00:00Z');
+  await w.poll();
+  expect(count(await w.notices(), a.id, 'urge')).toBe(1);
 });

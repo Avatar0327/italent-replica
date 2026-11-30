@@ -14,6 +14,7 @@ import {
   matchesPreparationRule,
   preparationDay,
   preparationFacts,
+  resetPreparationSchedule,
   updatePreparationTask,
 } from './preparation-launch-state.js';
 import { notifyPreparation, openAssignees } from './preparation-notify.js';
@@ -28,6 +29,8 @@ export async function reconcileEntryPreparations(tx: Tx, ctx: ESignSourceEventCo
     )
     .for('update');
   if (!stage) return;
+  // 事实变化后欠缺的事项可能已匹配新规则：阶段版本不变，调度状态换代，由定时发起补发（P2-6）
+  await resetPreparationSchedule(tx, ctx.tenantId, stage.id);
   const actor: EntryLifecycleContext = { ...ctx };
   const day = preparationDay(actor);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, stage.currentBusinessId, day);
