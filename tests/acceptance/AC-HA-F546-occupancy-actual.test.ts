@@ -51,10 +51,7 @@ describe('AC-HA-F546 编制实有人员按方案占编条件', () => {
   async function expectActual(id: string, actual: number) {
     const columns = { vacancy: 10 - actual, executionRate: actual / 10 };
     const group = await movementClient(w.db, w.who).group('3.1.36', `asOf=${DAY}`, id);
-    expect({ count: group.count, vacancy: group.vacancy, executionRate: group.executionRate }, '3.1.36').toEqual({
-      count: actual,
-      ...columns,
-    });
+    expect(group, '3.1.36').toMatchObject({ count: actual, ...columns });
     const report = await movementClient(w.db, w.who).report('establishment', `asOf=${DAY}`);
     const cells = report.tables![0]!.rows.find((row) => row.key === id)!.cells;
     expect(cells, 'B54').toMatchObject({ actual, ...columns });
