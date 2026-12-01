@@ -33,7 +33,7 @@ const view = (path: string, object: string, constant: string, context: string): 
     { role: 'const', unit: `${DOMAIN}#${constant}`, anchor: `'${object}'` },
   ] satisfies Evidence[],
 });
-const board = (path: string): Obligation => {
+const board = (path: string, result: string): Obligation => {
   const access = view(path, 'TenantBase.HrMovement', 'HR_MOVEMENT_OBJECT', 'boardContext');
   return {
     ...access,
@@ -42,7 +42,7 @@ const board = (path: string): Obligation => {
       {
         role: 'call',
         unit: `${ROUTES}#route:GET ${path}`,
-        anchor: 'const lookup = await loadBoard(deps, read,',
+        anchor: `const ${result} = await loadBoard(deps, read,`,
       },
       {
         role: 'impl',
@@ -52,29 +52,29 @@ const board = (path: string): Obligation => {
       {
         role: 'impl',
         unit: `${ROUTES}#loadBoard`,
-        anchor: 'return movementLookupsByComponent(lookup, query.linkage)',
+        anchor: 'return finish(tx, movementLookupsByComponent(lookup, query.linkage))',
       },
     ],
   };
 };
 
 export const HR_MOVEMENT: RequiredTable = {
-  [`GET ${BASE}`]: [board(BASE)],
+  [`GET ${BASE}`]: [board(BASE, 'components')],
   [`GET ${BASE}/components/:code`]: [
-    board(`${BASE}/components/:code`),
+    board(`${BASE}/components/:code`, 'result'),
     ...nameDisclosure(
       ROUTES,
       `${BASE}/components/:code`,
-      'items: await discloseNames(deps, read.base, read.asOf, items)',
+      'items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),',
     ),
   ],
   [`GET ${EXPORT}`]: [
     {
-      ...board(EXPORT),
+      ...board(EXPORT, 'members'),
       need: { scope: 'list', predicate: 'hrMovement.visibility' },
       note: 'CSV 固定文件，只含范围内明细的 id、employeeId、organizationId，与分页明细同投影',
       at: [
-        ...board(EXPORT).at,
+        ...board(EXPORT, 'members').at,
         {
           role: 'scope',
           unit: 'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',

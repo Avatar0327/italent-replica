@@ -8,7 +8,7 @@
  *   （F-482，DEC-803②、DEC-809；其余页签不导出）。
  * 看板对象 TenantBase.HrMovement、报表对象 TenantBase.HrMovementReport，各自的查看权与数据范围。
  */
-import { withTenant } from '@italent/db';
+import { withTenant, type Tx } from '@italent/db';
 import {
   HR_MOVEMENT_COMPONENTS,
   HR_MOVEMENT_OBJECT,
@@ -27,7 +27,7 @@ import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent } from './component-export.js';
-import { discloseNames } from './name-disclosure.js';
+import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
 import { loadEstablishment, loadExitDictionaries, loadMovement, loadSnapshots } from './hr-movement.js';
 import {
@@ -78,11 +78,13 @@ async function reportContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
  * 近 12 个月的行集、组织树与编制；部门筛选（含下级）先于一切计算。asOf 在 0001 年时近 12 个月早于公元 1 年，
  * 算不了，报 400（审查 P2-6）。离职按离职生效日归月（B50，DEC-729）。编制只有看板与 3.1.36 明细加载
  * （withEstablishment），其余组件明细不读编制，编制数据异常也不影响它们。
+ * 明细通过 finish 在候选复核与取数的同一个只读快照内分页和取名（F-542 合 main 返工）。
  */
-function loadBoard(
+function loadBoard<T>(
   deps: TenantRouteDeps,
   ctx: Awaited<ReturnType<typeof boardReadContext>>,
   withEstablishment: boolean,
+  finish: (tx: Tx, lookup: ReturnType<typeof movementLookupsByComponent>) => T,
 ) {
   const { base, scope, asOf, query } = ctx;
   const months = movementMonths(asOf);
@@ -105,7 +107,7 @@ function loadBoard(
         data: inside ? filterMovementRows(data, inside) : data,
         establishment: inside ? establishment.filter((e) => inside({ departmentId: e.orgId })) : establishment,
       };
-      return movementLookupsByComponent(lookup, query.linkage);
+      return finish(tx, movementLookupsByComponent(lookup, query.linkage));
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
@@ -180,8 +182,9 @@ function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRoute
     const ctx = await boardContext(c, deps);
     const read = await boardReadContext(c, deps, ctx, 'export');
     const { component, group } = componentQuery(c, 'export');
-    const lookup = await loadBoard(deps, read, component.code === '3.1.36');
-    const members = movementMembers(component.code, lookup(component.code), group)!;
+    const members = await loadBoard(deps, read, component.code === '3.1.36', (_tx, lookup) =>
+      movementMembers(component.code, lookup(component.code), group)!,
+    );
     const total = members.length;
     return exportComponent(
       c,
@@ -207,11 +210,11 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
   router.get(HR_MOVEMENT_BASE, async (c) => {
     const ctx = await boardContext(c, deps);
     const read = await boardReadContext(c, deps, ctx, 'overview');
-    const lookup = await loadBoard(deps, read, true);
+    const components = await loadBoard(deps, read, true, (_tx, lookup) => movementComponents(lookup));
     return c.json({
       asOf: read.asOf,
       hasDataPermission: read.scope.hasDataPermission,
-      components: movementComponents(lookup),
+      components,
     });
   });
 
@@ -220,15 +223,20 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
     const read = await boardReadContext(c, deps, ctx, 'detail');
     const { component, group } = componentQuery(c, 'detail');
     const page = pageQuery(c);
-    const lookup = await loadBoard(deps, read, component.code === '3.1.36');
-    const members = movementMembers(component.code, lookup(component.code), group)!;
-    const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+    const result = await loadBoard(deps, read, component.code === '3.1.36', async (tx, lookup) => {
+      const members = movementMembers(component.code, lookup(component.code), group)!;
+      const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+      return {
+        total: members.length,
+        items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),
+      };
+    });
     return c.json({
       asOf: read.asOf,
       ...component,
       group: group ?? null,
-      total: members.length,
-      items: await discloseNames(deps, read.base, read.asOf, items),
+      total: result.total,
+      items: result.items,
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: read.scope.hasDataPermission,
