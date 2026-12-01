@@ -113,6 +113,7 @@ export function completeIntegrationForm(
         { ...ctx, commandId },
         locked,
         validatedForm(locked.task, values),
+        { auditFormValues: true },
       );
       await tx
         .update(assignees)

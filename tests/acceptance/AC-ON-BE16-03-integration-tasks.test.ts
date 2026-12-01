@@ -348,7 +348,11 @@ it('AC-ON-BE16-03：表单审计记录字段前后值且重放不重复，字段
   const list = (field?: string) => audit.dataChanges(fixture.as, { ...query, ...(field ? { field } : {}) });
   const detail = () => audit.dataChange(fixture.as, stored[0]!.id);
   expect((await list('formValues.ack')).items).toHaveLength(1);
-  expect((await detail()).after).toMatchObject({ formValues: values });
+  const full = await detail();
+  expect(full.before).toMatchObject({ formValues: null });
+  expect(full.after).toMatchObject({ formValues: values });
+  expect(full.changes).toEqual(expect.arrayContaining(changes.map((change) => expect.objectContaining(change))));
+  expect(full.content).toContain('ZZ_BE16_FORM_NOTE');
   const expectMasked = async () => {
     const [item] = (await list()).items;
     expect(item).toBeDefined();

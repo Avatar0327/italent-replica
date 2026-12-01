@@ -321,6 +321,7 @@ export async function settleLockedIntegrationTask(
   ctx: BusinessContext,
   { plan, task }: Awaited<ReturnType<typeof lockIntegrationTask>>,
   result: Readonly<Record<string, unknown>>,
+  options?: { readonly auditFormValues: boolean },
 ) {
   const { tenantId, now } = ctx;
   const taskId = task.id;
@@ -351,11 +352,16 @@ export async function settleLockedIntegrationTask(
     ctx,
     'settle',
     plan,
-    { taskStatus: task.status, taskRevision: task.revision },
+    {
+      taskStatus: task.status,
+      taskRevision: task.revision,
+      ...(options?.auditFormValues ? { formValues: task.result } : {}),
+    },
     {
       ...after,
       taskStatus: 'completed',
       taskRevision,
+      ...(options?.auditFormValues ? { formValues: result } : {}),
     },
   );
   return { ...after, taskRevision };
