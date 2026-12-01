@@ -1,6 +1,6 @@
 import { isUuid } from '@italent/db';
 import { AppError } from '../../errors.js';
-import type { CommandResultRegistration } from '../command-result/registry.js';
+import { hideDeniedVoided, voidedSchema, type CommandResultRegistration } from '../command-result/registry.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { HANDBOOK_PATH, requireHandbookWrite, requireWelcomeWrite, WELCOME_PATH } from './welcome-access.js';
 import { readHandbook } from './handbook.js';
@@ -33,6 +33,9 @@ export const WELCOME_COMMAND_RESULTS: readonly CommandResultRegistration[] = RES
         await resource.requireWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation);
         if (httpStatus !== 204) await resource.read(tx, ctx.tenantId, receipt(body).id);
       },
+      voidedPayload: voidedSchema({}),
+      authorizeVoided: (tx, deps, ctx) =>
+        hideDeniedVoided(() => resource.requireWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation)),
       project(body) {
         const { id, revision } = receipt(body);
         return { status: 'succeeded', commandType, businessId: id, revision, httpStatus };

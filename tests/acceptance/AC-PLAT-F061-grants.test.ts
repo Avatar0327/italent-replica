@@ -276,8 +276,10 @@ describe('AC-PLAT-F061 T-16 授权项编码与指纹守卫', () => {
       59: 'bebebc15f976c1d9',
       // F-602：沿用组织变更的三种预置身份，增加部门法人归属按钮与字段。
       60: '90830bf3a9edd709',
+      // F-361① S2（DEC-1026①）：任职对象新增系统字段 deleteReason，四个预置角色同备注可见（占位 main + 1）。
+      61: '6933ea3f5d10b17c',
       // F-605 C1（DEC-1035）：两类管理员新增两个省份字段的查看和编辑权限（占位 main + 1）。
-      61: '0ca64f601b7ddce6',
+      62: '2878016cca5355ab',
     };
     expect(HISTORY[STANDARD_GRANT_VERSION], `version ${STANDARD_GRANT_VERSION} 没有登记指纹：追加一行`).toBe(
       STANDARD_GRANT_DIGEST,

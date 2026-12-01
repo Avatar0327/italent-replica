@@ -106,6 +106,39 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test('AC-FE-F550 B49 保存的部门撤权后整份作废并提示，不查剩余条件', async ({ page }) => {
+  const filters: (string | null)[][] = [];
+  await page.route(boardPath, (route) => {
+    const { searchParams } = new URL(route.request().url());
+    filters.push([searchParams.get('departmentId'), searchParams.get('sequenceId')]);
+    return route.fulfill({ json: board() });
+  });
+  await page.goto('/hr-dashboard/structure');
+  await expect(lookup(page, '任职部门')).toBeEnabled();
+  await select(page, '任职部门', `${prefix}机构`);
+  await select(page, '职位序列', `${prefix}序列`);
+  await query(page).click();
+  await expect(page.getByText(/当前结果条件.*ZZ_FER2F_机构.*ZZ_FER2F_序列/)).toBeVisible();
+  expect(filters.at(-1)).toEqual([root, sequence]);
+  await page.route(candidatePath, (route) =>
+    route.fulfill({ json: { items: [{ id: child, name: prefix + '其他部门', parentId: null, enabled: true }] } }),
+  );
+  await page.reload();
+  await expect(page.getByText('已保存的筛选已失效，已恢复默认'), '撤权后应提示整份记忆已作废').toBeVisible();
+  await expect
+    .poll(() => filters.slice(2), { message: '撤权后仅允许默认查询，不发送仍有权的残余条件' })
+    .toEqual([[null, null]]);
+  await expect(page.getByText(prefix + '机构', { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect
+    .poll(() => filters.slice(2))
+    .toEqual([
+      [null, null],
+      [null, null],
+    ]);
+  await expect(page.getByText('已保存的筛选已失效，已恢复默认')).toHaveCount(0);
+});
+
 test('AC-FE-R2f-01 只授 B49 的身份直接进 B49，B48 无页签且直链无权、无 B48 请求', async ({ page }) => {
   const management: string[] = [];
   page.on('request', (request) => {

@@ -177,7 +177,6 @@ describe('AC-HA-13a B49 人员结构分析', () => {
       [`sequenceId=${x.s1.id}`, [p1, p4]],
       [`employmentForm=${encodeURIComponent(x.form)}`, [p1]],
       [`employmentType=${encodeURIComponent('合成类别甲')}`, [p1]],
-      [`employmentType=${encodeURIComponent('不存在的类别')}`, []],
     ];
     for (const [filter, people] of cases) await c.expectCount(B, '6.01', ids(...people), `${AS_OF}&${filter}`);
     await c.expectCount(B, '6.14', ids(p2), `${AS_OF}&departmentId=${x.a1.id}`, '女');
@@ -210,6 +209,7 @@ describe('AC-HA-13a B49 人员结构分析', () => {
 
   it('AC-HA-13a-04：参数校验——asOf / 筛选 ID 不合法 400，未知组件 404', async () => {
     const bads = ['asOf=2026-02-30', 'asOf=abc', 'departmentId=abc', 'institutionId=1', 'sequenceId=x'];
+    expect((await c.get(`${B}?employmentType=${encodeURIComponent('不存在的类别')}`)).status).toBe(403);
     for (const bad of [...bads, 'institutionIncludeChildren=yes', 'departmentIncludeChildren=1'])
       expect((await c.get(`${B}?${bad}`)).status, bad).toBe(400);
     expect((await c.get(`${B}/components/6.99?${AS_OF}`)).status).toBe(404);

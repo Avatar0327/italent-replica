@@ -10,15 +10,16 @@ import { fixed, listScope, noButton, object } from '../../route-policy/presets.j
 import { CONTRACT_BOARD_BASE } from './contract-board-routes.js';
 import { HR_STRUCTURE_BASE } from './hr-structure-routes.js';
 
-const read = (code: string, predicate: string) => (fields: ReturnType<typeof fixed>) =>
+const read = (code: string, predicate: string, guards?: readonly string[]) => (fields: ReturnType<typeof fixed>) =>
   object({
     object: code,
     operation: 'view',
     button: noButton('看板 / 报表只读，按对象查看权'),
     scope: listScope(predicate),
     fields,
+    ...(guards ? { guards } : {}),
   });
-const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility');
+const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility', ['hrStructure.candidates']);
 const report = read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility');
 const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility');
 const DETAIL_KEYS = [
