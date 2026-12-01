@@ -45,7 +45,7 @@ async function grantView(db: Db, tenantId: string, userId: string) {
       canDelete: false,
     });
     await tx.insert(permissionGrants).values({ tenantId, profileId, userId });
-    return { id: profileId, revision: profile!.revision };
+    return { id: profileId, code: profile!.code, revision: profile!.revision };
   });
 }
 
