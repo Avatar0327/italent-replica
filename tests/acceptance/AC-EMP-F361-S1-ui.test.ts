@@ -350,7 +350,7 @@ it('AC-EMP-F361-03 编制、转正传播与循环汇报：按真实信封提示�
     strictControl: true,
   });
   expect(capacity.status, await capacity.clone().text()).toBe(201);
-  const add = async (world: Awaited<ReturnType<typeof worldAt>>, id: string, body: object) =>
+  const add = async (world: Awaited<ReturnType<typeof worldAt>>, id: string, body: ReturnType<typeof directOn>) =>
     world.session.business(id, body, (await world.session.getEmployee(id)).revision);
   const peer = await limit.session.employee('合成占编员工');
   await add(limit, peer.id, directOn('hire', '2026-09-01', { departmentId: limit.c.id }));
