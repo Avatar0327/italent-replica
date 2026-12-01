@@ -471,6 +471,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/head-change.ts#headLinkageChanged': ['#HEAD_KEYS'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#missingManager': ['#MANAGER_MISSING'],
   'apps/api/src/modules/org-adjustment/head-change.ts#newHeadManager': ['#missingManager', '#superiorHead'],
   'apps/api/src/modules/org-adjustment/head-change.ts#presetType': [
     '#HEAD_TRANSFER_TYPE',
@@ -1436,6 +1437,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#assertTransferBaselines': [
     'apps/api/src/modules/org-adjustment/item-check.ts#BASELINE_CHANGED',
+    '#GENERATED_STALE',
     '#transferBaselineIssues',
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems': [
@@ -1451,6 +1453,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/org-adjustment/item-check.ts#BASELINE_CHANGED',
+    '#GENERATED_STALE',
     '#issue',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer': [
