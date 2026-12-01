@@ -32,7 +32,30 @@ const view = (path: string, object: string, constant: string, context: string): 
     { role: 'const', unit: `${DOMAIN}#${constant}`, anchor: `'${object}'` },
   ] satisfies Evidence[],
 });
-const board = (path: string) => view(path, 'TenantBase.HrMovement', 'HR_MOVEMENT_OBJECT', 'boardContext');
+const board = (path: string): Obligation => {
+  const access = view(path, 'TenantBase.HrMovement', 'HR_MOVEMENT_OBJECT', 'boardContext');
+  return {
+    ...access,
+    at: [
+      ...access.at,
+      {
+        role: 'call',
+        unit: `${ROUTES}#route:GET ${path}`,
+        anchor: 'const lookup = await loadBoard(deps, read,',
+      },
+      {
+        role: 'impl',
+        unit: `${ROUTES}#loadBoard`,
+        anchor: 'await requireMovementDepartment(tx, base.tenantId, asOf, department)',
+      },
+      {
+        role: 'impl',
+        unit: `${ROUTES}#loadBoard`,
+        anchor: 'return movementLookupsByComponent(lookup, query.linkage)',
+      },
+    ],
+  };
+};
 
 export const HR_MOVEMENT: RequiredTable = {
   [`GET ${BASE}`]: [board(BASE)],
