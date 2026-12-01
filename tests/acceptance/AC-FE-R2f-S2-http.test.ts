@@ -4,6 +4,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { menuNodes, type ServerSnapshot } from '../../apps/web/src/foundation/permission-snapshot.js';
 import { PAGES } from '../../apps/web/src/foundation/routes.js';
+import type { BoardCondition } from '../../apps/web/src/hr-analytics/board-interaction.js';
 import {
   structureCards,
   structureDetailTable,
@@ -86,8 +87,10 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   ])
     expect((await get(path)).status, path).toBe(403);
 
-  async function overview(filters: Record<string, string> = {}) {
-    return json<StructureOverview>(await get(structureOverviewUrl({ asOf: TODAY, ...filters })));
+  const filtersOf = (conditions: readonly BoardCondition[]) =>
+    conditions.length ? { asOf: TODAY, conditions: JSON.stringify(conditions) } : { asOf: TODAY };
+  async function overview(conditions: readonly BoardCondition[] = []) {
+    return json<StructureOverview>(await get(structureOverviewUrl(filtersOf(conditions))));
   }
   expect(await overview()).toMatchObject({ hasDataPermission: false });
   const scope = await api.request('PUT', `/api/tenant/permission/scopes/${reader.id}/TenantBase`, {
@@ -97,12 +100,10 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   });
   expect(scope.status, await scope.clone().text()).toBe(200);
 
-  const filters = {
-    asOf: TODAY,
-    institutionId: parent.id,
-    departmentId: parent.id,
-  };
-  const board = await overview(filters);
+  const institution = { field: 'institutionId', op: 'eq', values: [parent.id] } satisfies BoardCondition;
+  const department = { field: 'departmentId', op: 'eq', values: [parent.id] } satisfies BoardCondition;
+  const filters = filtersOf([institution, department]);
+  const board = await overview([institution, department]);
   expect(board).toMatchObject({ asOf: TODAY, hasDataPermission: true });
   expect(board.components[0]).toMatchObject({ code: '6.01', value: 1 });
   expect(board.components[1]).toMatchObject({ code: '6.02', value: 36, count: 1 });
@@ -111,25 +112,33 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
     { code: '6.10', kind: 'unavailable', value: null, groups: null },
   ]);
   for (const zero of [
-    { ...filters, institutionIncludeChildren: 'false' },
-    { ...filters, departmentIncludeChildren: 'false' },
-    { departmentId: outside.id },
+    [{ ...institution, includeChildren: false }, department],
+    [institution, { ...department, includeChildren: false }],
+    [{ ...department, values: [outside.id] }],
   ]) {
     const empty = await overview(zero);
     expect(empty.hasDataPermission).toBe(true);
     expect(empty.components[0]?.value, JSON.stringify(zero)).toBe(0);
   }
 
-  const unauthorizedFilters: Record<string, string>[] = [
-    { employmentForm: form!.code },
-    { employmentType: categoryName },
-  ];
-  for (const unauthorized of unauthorizedFilters) {
-    const response = await get(structureOverviewUrl({ ...filters, ...unauthorized }));
-    expect(response.status, '单授 B49 不能以任职字典标量查数').toBe(403);
-    expect(await response.json()).toEqual({
-      error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' },
+  for (const [field, value] of [
+    ['employmentForm', form!.code],
+    ['employmentType', categoryName],
+  ] as const) {
+    const scalar = new URLSearchParams({
+      asOf: TODAY,
+      institutionId: parent.id,
+      departmentId: parent.id,
+      [field]: value,
     });
+    const condition = filtersOf([institution, department, { field, op: 'eq', values: [value] }]);
+    for (const path of [`${STRUCTURE_BASE}?${scalar}`, structureOverviewUrl(condition)]) {
+      const response = await get(path);
+      expect(response.status, '单授 B49 不能以旧标量或新条件使用无权任职字典').toBe(403);
+      expect(await response.json()).toEqual({
+        error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' },
+      });
+    }
   }
 
   const detail = await json<StructureDetail>(await get(structureDetailUrl('6.14', filters, 1, '女')));

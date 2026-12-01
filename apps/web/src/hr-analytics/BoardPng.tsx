@@ -135,9 +135,8 @@ export function useBoardPng(title: string, board: BoardState) {
       saveFile(blob, pngFileName(title, new Date(), session.timezone), urls.current);
     } catch (error) {
       // 因停用（换版本、拒绝、登录失效）而丢弃时回到空闲，不再叠加失败提示。
-      if (sameVersion(started, shown.current.version) && shown.current.ready) {
-        next = error instanceof BoardTooLarge ? 'too-large' : 'failed';
-      }
+      if (error instanceof BoardTooLarge) next = 'too-large';
+      else if (shown.current.ready) next = 'failed';
     } finally {
       document.removeEventListener('scroll', scrolled, true);
       window.removeEventListener('resize', abort);
