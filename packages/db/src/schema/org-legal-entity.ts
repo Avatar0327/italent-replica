@@ -1,7 +1,7 @@
 /**
  * 部门法人归属（F-574，DEC-1025；R2-T08 AC-OA-09 的部门归属侧）。
  * 独立于 org_versions 的只增不改版本链：一次归属变化追加一行，按开始 / 结束日期排列，不覆盖当前值。
- * 法人公司引用合同域主数据 contract_companies；本表不设写路由，写入口另派（F-602）。
+ * 法人公司引用合同域主数据 contract_companies；F-602 组织入口授权后追加版本。
  */
 import { sql } from 'drizzle-orm';
 import {

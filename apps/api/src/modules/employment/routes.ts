@@ -1,3 +1,4 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { CUSTOM_FIELD_OBJECT_TYPES } from '@italent/domain';
 import { withEstablishmentConfirmation } from './activation-checks.js';
 import { deleteConfirmed, splitConfirmed } from './establishment-confirmation.js';
@@ -19,7 +20,7 @@ import { AppError } from '../../errors.js';
 import { pauseDisclosureHandler } from '../org-adjustment/pause-disclosure.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
-import { getModuleViewableFields } from '../permission/module-access.js';
+import { authorizeInTransaction, getModuleViewableFields } from '../permission/module-access.js';
 import { provisionEmployeeUser } from '../permission/user-provisioning.js';
 import {
   readSettings,
@@ -43,6 +44,7 @@ import {
   requireEmployeeInScope,
   requireEmploymentScope,
   requireEmploymentWrite,
+  requirePlaceRegionPreviewWrite,
   requireScopedEmploymentObject,
   trimEmploymentResponse,
   EMPLOYEE_OBJECT,
@@ -50,7 +52,7 @@ import {
 } from './context.js';
 import { createEmployee, employeeName, getEmployee, listEmployees } from './employees.js';
 import { EmploymentError } from './errors.js';
-import { normalizeEmploymentInput, normalizeBusinessPatch } from './fields.js';
+import { normalizeEmploymentInput, normalizeBusinessPatch, rejectPlaceRegionInput } from './fields.js';
 import { previewEmploymentEditForwardUpdate, previewEmploymentForwardUpdate } from './forward-preview.js';
 import { createExitApplication } from './exit-application.js';
 import { isCancelReplay, isCancellableState } from './exit-cancel.js';
@@ -67,10 +69,13 @@ import { splitExitOptions } from './exit-initiation.js';
 import { importEmploymentRecords, normalizeEmploymentImport, previewEmploymentImport } from './forward-import.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { editEmploymentRecord } from './record-edit.js';
+import { deleteEmploymentRecord, normalizeRecordDelete } from './record-delete.js';
+import { discloseRecordDeleteBlock } from './record-delete-disclosure.js';
 import { exitCommandGuard } from './exit-guards.js';
 import {
   importWriteGuard,
   type CreateTarget,
+  recordDeleteGuard,
   recordEditGuard,
   requireBusinessWriteScope,
   type EditTarget,
@@ -171,6 +176,7 @@ export const registerEmploymentRoutes: TenantRouteModule = (router, deps) => {
   registerFieldOrigins(module, deps);
   registerActivation(module, deps);
   registerForwardUpdates(module, deps);
+  registerRecordDelete(module, deps);
   registerBatchEdit(module, deps);
   registerSettings(module, deps);
   registerCustomFields(module, deps);
@@ -301,6 +307,7 @@ function registerEmployeeBusinessCreate(router: Hono<TenantEnv>, deps: TenantRou
       });
     }
     if (input.fields.departmentId !== undefined) requireEmploymentScope(ctx, id, input.fields.departmentId);
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     const gate: ExitGateTarget = {
       employeeId: id,
       kind: input.kind,
@@ -429,17 +436,21 @@ function registerInheritancePreview(router: Hono<TenantEnv>, deps: TenantRouteDe
     const id = uuidParam(c);
     const ctx = await readPageContext(c, deps, 'detail', id);
     const input = normalizeEmploymentInput(ctx, await jsonBody(c));
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     const prepared = await withTenant(deps.db, ctx.tenantId, async (tx) => {
       if (!(await getEmployee(tx, ctx.tenantId, id, queryDate(c, ctx), ctx.scope)))
         throw new AppError('NOT_FOUND', '员工不存在');
-      return prepareInheritance(tx, ctx, { ...input, employeeId: id });
+      const values = await prepareInheritance(tx, ctx, { ...input, employeeId: id });
+      await requirePermission(authorizeInTransaction(deps.authorize, tx), {
+        ...ctx,
+        action: 'object.button',
+        resource: 'TenantBase.EmploymentRecord#Employment.Preview@detail',
+      });
+      requireEmploymentScope(ctx, id, values.fields.departmentId);
+      await requirePlaceRegionPreviewWrite(tx, ctx, 'create', input.fields);
+      await validateProvinceCode(tx, input.fields.placeRegionCode, 'placeRegionCode');
+      return values;
     });
-    await requirePermission(deps.authorize, {
-      ...ctx,
-      action: 'object.button',
-      resource: 'TenantBase.EmploymentRecord#Employment.Preview@detail',
-    });
-    requireEmploymentScope(ctx, id, prepared.fields.departmentId);
     return c.json(await trimEmploymentResponse(deps, ctx, inheritancePreview(prepared)));
   });
 }
@@ -1113,6 +1124,7 @@ function registerForwardUpdates(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
     const id = uuidParam(c);
     const ctx = await readPageContext(c, deps, 'detail', id);
     const input = normalizeEmploymentInput(ctx, await jsonBody(c));
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     await requirePreviewButton(deps, ctx);
     return c.json(
       await trimEmploymentResponse(
@@ -1182,6 +1194,36 @@ function registerForwardUpdates(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
   router.post('/employees/:id/import', (c) => importEmployment(c, deps));
 }
 
+function registerRecordDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
+  // F-361① S2：档案页签删除任职记录（DEC-939 U2-B）；通用 DELETE /businesses/:id 与待入职专用删除契约不变（DEC-942）
+  router.delete('/records/:id', async (c) => {
+    const id = uuidParam(c);
+    const ctx = await readContext(c, deps, 'object.delete', revision(c));
+    const input = normalizeRecordDelete(c.req.header('content-type') ? await jsonBody(c) : undefined);
+    await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete');
+    await authorizeBusinessWrite(deps, ctx, id);
+    const write = runWrite(
+      c,
+      deps,
+      ctx,
+      { id, action: 'delete-record', ...input },
+      async (tx, context) => {
+        const body = await deleteEmploymentRecord(
+          tx,
+          withEstablishmentConfirmation(context, input.confirmed),
+          id,
+          input,
+        );
+        await employmentApprovalHooks.deleted(tx, context, id);
+        return { status: 200, body };
+      },
+      // 重放与失败回查也按当前授权重过：不含唯一记录等业务计数，那些只在首次执行的锁内判（设计 §1.2）
+      { guard: recordDeleteGuard(deps, ctx, id) },
+    );
+    return discloseRecordDeleteBlock(deps, ctx, write);
+  });
+}
+
 /**
  * 员工自助单据上同值的职位、职务、职级、序列不算本次输入（DEC-950）：先定本次输入，字段写权校验只问扣完之后的这份。
  * 修改与其同键重放走这一个函数；导入编辑行在同一事务里先做策略校验，再单独调 requireDraftEditPermission（F-567）。
@@ -1204,6 +1246,7 @@ async function requireDraftEditPermission(
   current: Awaited<ReturnType<typeof requireEmployeeTransferBusiness>>,
   options: { readonly commandOnly?: boolean },
 ) {
+  if (ctx.managerTransfer) rejectPlaceRegionInput(input.fields);
   await requireEmploymentWrite(ctx, 'update', current ?? input, 'Employment.Edit', undefined, {
     commandOnly: writeIsCommandOnly(options, input, current),
   });

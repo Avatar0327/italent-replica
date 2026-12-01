@@ -940,9 +940,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeScopeSql': [
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
-  'apps/api/src/modules/onboarding/integration-schemes-input.ts#assignee': [
-    'apps/api/src/modules/employment/fields.ts#normalizedUuid',
-  ],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#conditions': [
     'apps/api/src/modules/employment/fields.ts#normalizedUuid',
     'apps/api/src/modules/employment/types.ts#CHANGE_TYPES',
@@ -950,6 +947,9 @@ export const GRAPH: Graph = {
     '#title',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#dates': ['#offset'],
+  'apps/api/src/modules/onboarding/integration-schemes-input.ts#integrationAssignee': [
+    'apps/api/src/modules/employment/fields.ts#normalizedUuid',
+  ],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#monthDayBounds': ['#DAY_MS'],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#on': ['#dayCount'],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#ordered': ['#linearDays', '#monthDayBounds'],
@@ -977,8 +977,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#task': [
     'apps/api/src/modules/employment/fields.ts#normalizedUuid',
-    '#assignee',
     '#dates',
+    '#integrationAssignee',
     '#taskReminder',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-input.ts#taskReminder': ['#inherit', '#off', '#on'],
@@ -1129,6 +1129,101 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-schemes.ts#saveStage': ['#dateColumns', '#removed', '#taskColumns'],
   'apps/api/src/modules/onboarding/integration-schemes.ts#saveStages': ['#removed', '#saveStage'],
   'apps/api/src/modules/onboarding/integration-schemes.ts#taskColumns': ['#dateColumns'],
+  'apps/api/src/modules/onboarding/integration-task-access.ts#MY_INTEGRATION': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql': ['#myPlanOwnerSql'],
+  'apps/api/src/modules/onboarding/integration-task-access.ts#requireMyIntegrationView': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/approval/resolver.ts#isActiveAccount',
+    '#MY_INTEGRATION',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormDelegation': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormFields': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#MY_INTEGRATION',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#requireMyIntegrationView',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
+    'packages/domain/src/permission/decide.ts#buttonResource',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationFormReceipt': [
+    '#requireFormDelegation',
+    '#requireFormFields',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#listMyIntegration': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
+    '#headColumns',
+    '#project',
+    '#taskColumns',
+    '#taskFrom',
+    '#visible',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#projectTask': ['#project'],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationPlan': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
+    '#headColumns',
+    '#project',
+    '#taskColumns',
+    '#taskFrom',
+    '#visible',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationTask': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
+    '#projectTask',
+    '#taskColumns',
+    '#taskFrom',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#visible': [
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-result.ts#INTEGRATION_FORM_RESULT': [
+    'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
+    'apps/api/src/modules/onboarding/integration-task-complete.ts#INTEGRATION_FORM_COMMAND',
+    '#receipt',
+    '#requireVisible',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-result.ts#receipt': [
+    'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-result.ts#requireVisible': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationFormReceipt',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-routes.ts#readMine': [
+    'apps/api/src/modules/onboarding/integration-task-access.ts#requireMyIntegrationView',
+    'apps/api/src/tenant-context.ts#tenantOf',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/plans': [
+    'apps/api/src/modules/job/context.ts#pageQuery',
+    'apps/api/src/modules/onboarding/integration-task-read.ts#listMyIntegration',
+    '#readMine',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/plans/:id': [
+    'apps/api/src/modules/job/context.ts#pageQuery',
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationPlan',
+    '#readMine',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/tasks/:id': [
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationTask',
+    '#readMine',
+  ],
   'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
@@ -1982,6 +2077,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/welcome-letters.ts#readWelcomeLetter',
   ],
   'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     '#OPERATIONS',
     '#RESOURCES',
     '#receipt',

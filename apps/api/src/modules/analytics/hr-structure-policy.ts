@@ -9,38 +9,32 @@ import { defineTable } from '../../route-policy/index.js';
 import { fixed, listScope, noButton, object } from '../../route-policy/presets.js';
 import { CONTRACT_BOARD_BASE } from './contract-board-routes.js';
 import { HR_STRUCTURE_BASE } from './hr-structure-routes.js';
+import { detailRows, NAME_DISCLOSURE_OPTIONAL } from './name-disclosure-policy.js';
 
-const read = (code: string, predicate: string) => (fields: ReturnType<typeof fixed>) =>
-  object({
-    object: code,
-    operation: 'view',
-    button: noButton('看板 / 报表只读，按对象查看权'),
-    scope: listScope(predicate),
-    fields,
-  });
-const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility');
+const read =
+  (code: string, predicate: string, guards?: readonly string[]) =>
+  (fields: ReturnType<typeof fixed>, optional?: typeof NAME_DISCLOSURE_OPTIONAL) =>
+    object({
+      object: code,
+      operation: 'view',
+      button: noButton('看板 / 报表只读，按对象查看权'),
+      scope: listScope(predicate),
+      fields,
+      ...(guards ? { guards } : {}),
+      ...(optional ? { optional } : {}),
+    });
+const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility', ['hrStructure.candidates']);
 const report = read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility');
-const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility');
-const DETAIL_KEYS = [
-  'asOf',
-  'code',
-  'name',
-  'kind',
-  'group',
-  'total',
-  'items',
-  'page',
-  'pageSize',
-  'hasDataPermission',
-];
+const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility', [
+  'contractBoard.candidates',
+  'contractBoard.linkage',
+]);
 
 export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
   [`GET ${HR_STRUCTURE_BASE}`]: board(
     fixed(['asOf', 'hasDataPermission', 'components'], 'hr-structure-routes.ts 概览：固定键，组件值是范围内的计数'),
   ),
-  [`GET ${HR_STRUCTURE_BASE}/components/:code`]: board(
-    fixed(DETAIL_KEYS, 'hr-structure-routes.ts 明细：固定键，items 只含范围内的 ID'),
-  ),
+  [`GET ${HR_STRUCTURE_BASE}/components/:code`]: board(detailRows('hrStructureDetail'), NAME_DISCLOSURE_OPTIONAL),
   [`GET ${HR_STRUCTURE_BASE}/components/:code/export`]: board(
     fixed(['file'], 'hr-structure-routes.ts 下载：CSV 固定为范围内明细的 id、employeeId、organizationId'),
   ),
@@ -61,10 +55,14 @@ export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
 
 export const CONTRACT_BOARD_POLICIES = defineTable('contract-board', {
   [`GET ${CONTRACT_BOARD_BASE}`]: contract(
-    fixed(['asOf', 'hasDataPermission', 'components'], 'contract-board-routes.ts 概览：固定键，组件值是范围内的计数'),
+    fixed(
+      ['asOf', 'changeFrom', 'changeTo', 'hasDataPermission', 'components'],
+      'contract-board-routes.ts 概览：有效变动日期与范围内的组件计数',
+    ),
   ),
   [`GET ${CONTRACT_BOARD_BASE}/components/:code`]: contract(
-    fixed(DETAIL_KEYS, 'contract-board-routes.ts 明细：固定键，items 只含范围内的 ID'),
+    detailRows('contractBoardDetail'),
+    NAME_DISCLOSURE_OPTIONAL,
   ),
   [`GET ${CONTRACT_BOARD_BASE}/components/:code/export`]: contract(
     fixed(
