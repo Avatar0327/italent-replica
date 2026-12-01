@@ -1,10 +1,14 @@
 {
-  "reason": "F-361① S2（DEC-1026①）：任职对象新增系统字段 deleteReason（删除原因），预置角色同 remarks（查看）。",
+  "reason": "F-605 C1（DEC-1035）：工作地省份与籍贯省份的查看、编辑权限仅预置给组织员工的系统管理员和人事管理员。",
   "add": [
-    "standard_hr_admin/TenantBase.EmploymentRecord/field:deleteReason:view",
-    "standard_hr_specialist/TenantBase.EmploymentRecord/field:deleteReason:view",
-    "standard_manager/TenantBase.EmploymentRecord/field:deleteReason:view",
-    "standard_org_system_admin/TenantBase.EmploymentRecord/field:deleteReason:view"
+    "standard_hr_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:edit",
+    "standard_hr_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:view",
+    "standard_hr_admin/TenantBase.EmploymentRecord/field:placeRegionCode:edit",
+    "standard_hr_admin/TenantBase.EmploymentRecord/field:placeRegionCode:view",
+    "standard_org_system_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:edit",
+    "standard_org_system_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:view",
+    "standard_org_system_admin/TenantBase.EmploymentRecord/field:placeRegionCode:edit",
+    "standard_org_system_admin/TenantBase.EmploymentRecord/field:placeRegionCode:view"
   ],
   "remove": []
 }
