@@ -1,9 +1,12 @@
-import { sql, withTenant } from '@italent/db';
-import { testDbMode } from '@italent/testkit';
+import { randomUUID } from 'node:crypto';
+import { onboardingAddSchemes, onboardingPublicCodes, sql, withTenant } from '@italent/db';
+import { createTestDb, testDbMode } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../../apps/api/src/app.js';
+import { mintToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
 import { routeManifest } from '../../apps/api/src/route-policy/index.js';
 import { json, START, world } from './AC-EN-BE16-10-support.js';
+import { entryWorld } from './AC-EN-BE2a-support.js';
 
 const POLICY = 'ZZ_BE16_POLICY_1';
 const EMAIL = 'zz-be16-add@example.com';
@@ -38,11 +41,11 @@ const locked = (seconds: number, unlockAt: Date) => ({
 
 async function fixture(label: string) {
   const w = await world(label);
-  const send = vi.fn(async (_delivery: Delivery) => 'sent' as const);
+  const send = vi.fn<(delivery: Delivery) => Promise<'sent' | 'failed' | 'unknown'>>(async () => 'sent');
   const deps = { db: w.db, clock: () => w.clock.now, onboardingAddAuth: { policyVersion: POLICY, send } };
-  const app: ReturnType<typeof createApp> & { onboardingAddAuth?: Ports | undefined } = createApp(deps);
+  const app = createApp(deps);
   const absent = async () => unavailable;
-  const ports = app.onboardingAddAuth ?? { challenge: absent, exchange: absent, readSession: absent };
+  const ports: Ports = app.onboardingAddAuth ?? { challenge: absent, exchange: absent, readSession: absent };
   const at = (offset: number) => (w.clock.now = new Date(START.getTime() + offset));
   const issue = async (name: string, validityDays = 30) => {
     const scheme = await w.scheme(name);
@@ -226,21 +229,95 @@ it('AC-EN-BE16-11 不登记公共核验，日志、台账和持久化验证不�
       .declared.map(({ path }) => path)
       .filter(anonymous),
   ).toEqual(expected);
-  const proof = await w.obtain(source);
   const data = (table: string) =>
     withTenant(w.db, w.tenant, (tx) => tx.execute(sql`select * from ${sql.identifier(table)}`));
   const ledgerBefore = await data('command_ledger');
-  const journalBefore = await data('audit_events');
+  const employmentBefore = await data('employment_employees');
+  const pendingBefore = await data('onboarding_entry_cases');
+  const proof = await w.obtain(source);
   const result = await w.ports.exchange({ ...source, ...proof });
   expect(result).toMatchObject({ status: 200 });
   expect(await data('command_ledger')).toEqual(ledgerBefore);
-  expect(await data('audit_events')).toEqual(journalBefore);
-  for (const table of ['onboarding_add_challenges', 'onboarding_add_sessions', 'onboarding_add_auth_attempts']) {
+  expect(await data('employment_employees')).toEqual(employmentBefore);
+  expect(await data('onboarding_entry_cases')).toEqual(pendingBefore);
+  const journal = JSON.stringify(await data('audit_events'));
+  expect(journal).toContain('onboarding.add-auth.issued');
+  expect(journal).toContain('onboarding.add-auth.verified');
+  for (const table of [
+    'audit_events',
+    'audit_operation_logs',
+    'audit_command_failures',
+    'command_ledger',
+    'onboarding_add_challenges',
+    'onboarding_add_sessions',
+    'onboarding_add_auth_attempts',
+  ]) {
     const rows = JSON.stringify(await data(table));
     for (const secret of [EMAIL, source.codeToken, proof.challenge, result.session!]) {
       expect(rows).not.toContain(secret);
     }
     expect(rows).not.toContain(JSON.stringify(proof.code));
+  }
+});
+
+it('AC-EN-BE16-11 发送结果未知或失败不标送达、不自动重发，也不泄露供应端异常', async () => {
+  const w = await fixture('be16-send-status');
+  const source = await w.issue('send-status');
+  w.send.mockImplementationOnce(async ({ address, code }) => {
+    throw new Error(`${address} ${code}`);
+  });
+  w.send.mockResolvedValueOnce('failed');
+  const consoleError = vi.spyOn(console, 'error');
+  const consoleWarn = vi.spyOn(console, 'warn');
+  try {
+    expect(await w.ask(source)).toEqual(unavailable);
+    expect(await w.ask(source)).toEqual(unavailable);
+    expect(w.send).toHaveBeenCalledTimes(2);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleWarn).not.toHaveBeenCalled();
+    await w.obtain(source);
+    expect(await w.ask(source)).toEqual(rate(600));
+    expect(w.send).toHaveBeenCalledTimes(3);
+  } finally {
+    consoleError.mockRestore();
+    consoleWarn.mockRestore();
+  }
+});
+
+it('AC-EN-BE16-11 从 0249 前升级，既有添加码仍可核验且不补写档案', async () => {
+  const handle = await createTestDb({ migrateBefore: '_be16_add_auth' });
+  try {
+    const old = await entryWorld(handle.db, 'be16-before-upgrade');
+    const tenantId = old.session.tenant.id;
+    const schemeId = randomUUID();
+    const id = randomUUID();
+    const minted = mintToken(tenantId);
+    await withTenant(handle.db, tenantId, async (tx) => {
+      await tx.insert(onboardingAddSchemes).values({ tenantId, id: schemeId, name: 'old', orgId: old.org.id });
+      await tx.insert(onboardingPublicCodes).values({
+        tenantId,
+        id,
+        schemeId,
+        purpose: 'add_pending',
+        publicId: minted.publicId,
+        secretDigest: minted.secretDigest,
+        sealed: sealToken(minted.token, tenantId, id, 'add_pending'),
+        issuedAt: START,
+        issuedBy: old.session.user.id,
+        expiresAt: new Date(START.getTime() + 60 * MINUTE),
+      });
+    });
+    await handle.migrate();
+    const send = vi.fn(async () => 'sent' as const);
+    const app = createApp({ db: handle.db, clock: () => START, onboardingAddAuth: { policyVersion: POLICY, send } });
+    expect(
+      await app.onboardingAddAuth?.challenge({ codeToken: minted.token, consent, contact: contact() }),
+    ).toMatchObject({ status: 202 });
+    expect(send).toHaveBeenCalledOnce();
+    const after = await withTenant(handle.db, tenantId, (tx) => tx.execute(sql`select id from onboarding_entry_cases`));
+    expect(Array.isArray(after) ? after : (after as { rows: unknown[] }).rows).toHaveLength(0);
+  } finally {
+    await handle.close();
   }
 });
 

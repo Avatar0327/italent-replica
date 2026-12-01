@@ -1716,6 +1716,13 @@
       "when": 1796025181472,
       "tag": "0244_f574_org_legal_entity",
       "breakpoints": true
+    },
+    {
+      "idx": 249,
+      "version": "7",
+      "when": 1796142408582,
+      "tag": "0249_be16_add_auth",
+      "breakpoints": true
     }
   ]
 }
