@@ -341,6 +341,8 @@ export const PRIMITIVES: readonly Primitive[] = [
     // 导入评价者选“同步”（body.sync === true）时才要员工信息查看权与范围（relations.ts preflight）
     ['survey360.syncEmployees', /if \(body\?\.sync === true\) await routeEmployeeScope\(/, { modules: ['survey360'] }],
     ['hrStructure.candidates', call('requireStructureCandidates'), { modules: ['hr-structure'] }],
+    ['contractBoard.candidates', call('requireContractCandidates'), { modules: ['contract-board'] }],
+    ['contractBoard.linkage', call('requireContractLinkage'), { modules: ['contract-board'] }],
     // IDP 模板引用流程：流程查看权 + 流程范围（routes.ts processScopeFor）；新建计划所选模板须可见（plan-routes.ts templateCheck）
     ['idp.processReference', call('processScopeFor'), { modules: ['idp'] }],
     ['idp.templateVisible', call('templateCheck'), { modules: ['idp'] }],
