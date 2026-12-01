@@ -648,16 +648,31 @@ export function anchoredObjectAction(
   const accessFile = path.join(API_SRC, 'modules/permission/module-route-access.ts');
   const access = index.files.get(accessFile);
   const helper = access?.sf.statements.filter(ts.isFunctionDeclaration).find((fn) => fn.name?.text === 'objectContext');
-  if (!access || !helper?.body || helper.parameters[3]?.name.getText() !== 'operation') return false;
+  if (!access || !helper?.body) return false;
+  const parameterNames = helper.parameters.slice(0, 4).map(({ name }) => name.getText());
+  if (parameterNames.join(',') !== 'c,deps,objectCode,operation') return false;
+  // 后续形参的默认值也先于函数体执行，只接受无副作用的已知形式。
+  if (
+    helper.parameters
+      .slice(4)
+      .some(
+        ({ name, initializer }) =>
+          !ts.isIdentifier(name) || (initializer !== undefined && !ts.isNumericLiteral(initializer)),
+      )
+  )
+    return false;
   if (!hasImportedBinding(access, helper, 'requirePermission', path.join(API_SRC, 'authorization.ts'))) return false;
+  if (!hasImportedBinding(access, helper, 'tenantOf', path.join(API_SRC, 'tenant-context.ts'))) return false;
+
+  // 仅接受已知的上下文初始化后直接授权。额外语句可能改写形参或引入提升到前面的本地绑定。
+  const [setup, authorization, ...after] = helper.body.statements;
+  if (setup?.getText().replace(/\s+/g, ' ').replace(/;$/, '') !== 'const ctx = tenantOf(c)') return false;
+  if (after.some((statement) => !ts.isReturnStatement(statement))) return false;
   const authorize =
     'await requirePermission(deps.authorize, { ...ctx, action: ' +
     '`object.${operation}`, resource: objectCode, fields: [] })';
-  const callsAuthorizer = leadingStatements(helper.body).some(
-    (statement) =>
-      ts.isExpressionStatement(statement) && statement.expression.getText().replace(/\s+/g, ' ') === authorize,
-  );
-  if (!callsAuthorizer) return false;
+  if (!authorization || !ts.isExpressionStatement(authorization)) return false;
+  if (authorization.expression.getText().replace(/\s+/g, ' ') !== authorize) return false;
 
   const routeFile = path.join(API_SRC, 'modules/job/routes.ts');
   const caller = index.files.get(routeFile);
