@@ -113,7 +113,7 @@ describe('AC-PRM-FW-02 / F-533（DEC-1043）job PATCH 动作观测', () => {
   });
 });
 
-function expectStaleAction(facts: string[] | undefined, findings: ReturnType<typeof checkRequired>): void {
+function expectStaleAction(facts: readonly string[] | undefined, findings: ReturnType<typeof checkRequired>): void {
   expect.soft(facts).not.toContain(ACTION);
   expect(findings).toEqual([
     { route: PATCH, code: 'REQUIRED_STALE_FACT', detail: '义务登记的事实 object:object.* 动作 探测器已观测不到' },
