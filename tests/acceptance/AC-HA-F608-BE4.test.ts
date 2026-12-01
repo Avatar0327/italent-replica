@@ -467,8 +467,8 @@ async function permissionReader(world: PermissionWorld, tag: string) {
   };
 }
 
-function companyInputs(companyId: string): Query[] {
-  return [{ companyId }, conditions(condition('companyId', 'eq', companyId))];
+function candidateInputs(field: 'companyId' | 'typeId', id: string): Query[] {
+  return [{ [field]: id }, conditions(condition(field, 'eq', id))];
 }
 
 function companyLink(companyId: string) {
@@ -514,7 +514,7 @@ describe('F-608 BE-4 真实权限验收（生产授权器与持久化权限）',
 
   it('AC-HA-F608-T 真实撤销公司查看授权，旧新条件三出口同时拒绝，签署联动保留', async () => {
     const c = await permissionReader(world, 'view');
-    const inputs = companyInputs(x.a.id);
+    const inputs = candidateInputs('companyId', x.a.id);
     const linked = companyLink(x.a.id);
     const rows = [x.aFixed, x.aIndefinite];
     const before = await exportsLogged(c.userId);
@@ -535,8 +535,8 @@ describe('F-608 BE-4 真实权限验收（生产授权器与持久化权限）',
 
   it('AC-HA-F608-N 真实撤类型名称字段与公司列表全范围，旧新条件三出口分别拒绝并可恢复', async () => {
     const c = await permissionReader(world, 'candidates');
-    const typeInputs = [{ typeId: x.other.id }, conditions(condition('typeId', 'eq', x.other.id))];
-    const companies = companyInputs(x.a.id);
+    const typeInputs = candidateInputs('typeId', x.other.id);
+    const companies = candidateInputs('companyId', x.a.id);
     const linked = companyLink(x.a.id);
     expect((await readChoices(c, 'types')).items).toContainEqual({ id: x.other.id, name: '合成合同类型二' });
     for (const params of typeInputs) await readAuthorized(c, params, [x.aIndefinite]);
@@ -570,7 +570,7 @@ describe('F-608 BE-4 真实权限验收（生产授权器与持久化权限）',
     const revision = await c.setBoardScope([x.inside.id], c.boardScopeRevision);
     await rejectReplays(c, '看板缩至保留部门', lost, linkage(link('signByCompany', x.a.id, x.hidden.id)));
     await readAuthorized(c, kept, keptRows);
-    for (const params of companyInputs(x.hidden.id)) await readAuthorized(c, params, []);
+    for (const params of candidateInputs('companyId', x.hidden.id)) await readAuthorized(c, params, []);
 
     const beforeOther = await exportsLogged(c.userId);
     for (const code of ['changeCreate', '3.1.17'])
@@ -582,11 +582,16 @@ describe('F-608 BE-4 真实权限验收（生产授权器与持久化权限）',
     await readAuthorized(c, lost, [x.outContract]);
   }, 120_000);
 
-  it('AC-HA-F608-N 真实权限下异租户混值和伪造联动整单拒绝，撤看板查看权三出口拒绝', async () => {
+  it('AC-HA-F608-N 异租户候选旧新三出口拒绝，混值、失效联动及对象撤权拒绝', async () => {
     const c = await permissionReader(world, 'denied');
     const positive = companyLink(x.a.id);
     const rows = [x.aFixed, x.aIndefinite];
     await readAuthorized(c, positive, rows);
+    for (const params of candidateInputs('companyId', x.a.id)) await readAuthorized(c, params, rows);
+    for (const params of candidateInputs('typeId', x.other.id)) await readAuthorized(c, params, [x.aIndefinite]);
+
+    await rejectReplays(c, '异租户公司旧新对照', ...candidateInputs('companyId', x.foreignCompany.id));
+    await rejectReplays(c, '异租户类型旧新对照', ...candidateInputs('typeId', x.foreignType.id));
     for (const op of ['eq', 'ne'])
       await rejectReplays(
         c,
