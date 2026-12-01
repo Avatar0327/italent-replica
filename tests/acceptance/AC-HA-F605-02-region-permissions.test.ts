@@ -428,20 +428,25 @@ it('AC-HA-F605-02 撤查看权裁剪同一记录的详情、两个列表、命�
   const globalList = `${base}/records`;
   const auditPage = () =>
     audit.dataChanges(hr.as, { objectType: 'employment-record', objectId: f.start.id, limit: '100' });
-  const beforeAudit = (await auditPage()).items.find(
-    (row) =>
-      row.changes.some(({ field }) => field === placeField) && row.changes.some(({ field }) => field === 'place'),
+  const auditRows = (await auditPage()).items.filter((row) =>
+    row.changes.some(({ field, from, to }) => field === placeField && from === municipality && to === province),
   );
-  expect(beforeAudit).toBeDefined();
-  expect((await audit.dataChange(hr.as, beforeAudit!.id)).changes).toEqual(
-    expect.arrayContaining([expect.objectContaining({ field: placeField, from: municipality, to: province })]),
+  expect(auditRows).toHaveLength(1);
+  const beforeAudit = auditRows[0]!;
+  const beforeAuditDetail = await audit.dataChange(hr.as, beforeAudit.id);
+  expect(beforeAuditDetail.changes).toEqual(beforeAudit.changes);
+  expect(beforeAudit.changes).toContainEqual(
+    expect.objectContaining({ field: 'place', from: '合成原地点', to: '合成曾用地点' }),
   );
-  expect(await json(await hr.request('GET', record))).toMatchObject({
-    id: f.start.id,
-    fields: { placeRegionCode: province },
-  });
-  for (const path of [employeeList, globalList])
-    expect((await listed(path)).fields).toHaveProperty(placeField, province);
+  const beforeDetail = await json<EmploymentRecord>(await hr.request('GET', record));
+  expect(beforeDetail).toMatchObject({ id: f.start.id, fields: { placeRegionCode: province } });
+  const listPaths = [employeeList, globalList];
+  const beforeLists = [];
+  for (const path of listPaths) {
+    const item = await listed(path);
+    expect(item.fields).toHaveProperty(placeField, province);
+    beforeLists.push(item.fields);
+  }
   const beforeApproval = await approval();
   expect(beforeApproval).toMatchObject({
     businessId: application.id,
@@ -451,31 +456,31 @@ it('AC-HA-F605-02 撤查看权裁剪同一记录的详情、两个列表、命�
     },
   });
 
+  const omitProvince = (fields: object | undefined) =>
+    Object.fromEntries(Object.entries(fields ?? {}).filter(([field]) => field !== placeField));
   await hr.configure('hidden');
   const before = await effects(db, f.admin.tenant);
   const replay = await json<EmploymentBusiness>(await hr.request('PATCH', record, command));
-  expect(replay.record?.fields).toMatchObject({ place: '合成当前地点' });
-  expect(replay.record?.fields).not.toHaveProperty(placeField);
+  expect(replay.record?.fields).toEqual(omitProvince(first.record?.fields));
   expect(JSON.stringify(replay)).not.toContain(placeField);
   const detail = await json<EmploymentRecord>(await hr.request('GET', record));
-  expect(detail.fields).toMatchObject({ place: '合成当前地点' });
-  expect(detail.fields).not.toHaveProperty(placeField);
+  expect(detail.fields).toEqual(omitProvince(beforeDetail.fields));
   expect(JSON.stringify(detail)).not.toContain(placeField);
-  for (const path of [employeeList, globalList]) {
+  for (const [index, path] of listPaths.entries()) {
     const item = await listed(path);
-    expect(item.fields).toBeDefined();
-    expect(item.fields, path).not.toHaveProperty(placeField);
+    expect(item.fields, path).toEqual(omitProvince(beforeLists[index]));
     expect(JSON.stringify(item), path).not.toContain(placeField);
   }
   const afterApproval = await approval();
-  expect(afterApproval).toMatchObject({ id: beforeApproval.id, form: { values: { place: '合成申请地点' } } });
-  expect(afterApproval.form.values).not.toHaveProperty(placeField);
-  expect(afterApproval.form.originals).not.toHaveProperty(placeField);
+  expect(afterApproval.id).toBe(beforeApproval.id);
+  expect(afterApproval.form.values).toEqual(omitProvince(beforeApproval.form.values));
+  expect(afterApproval.form.originals).toEqual(omitProvince(beforeApproval.form.originals));
   expect(JSON.stringify(afterApproval)).not.toContain(placeField);
-  const afterAudit = (await auditPage()).items.find(({ id }) => id === beforeAudit!.id);
-  const auditDetail = await audit.dataChange(hr.as, beforeAudit!.id);
-  for (const row of [afterAudit, auditDetail]) {
-    expect(row?.changes).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'place' })]));
+  const afterAudit = (await auditPage()).items.find(({ id }) => id === beforeAudit.id);
+  const afterAuditDetail = await audit.dataChange(hr.as, beforeAudit.id);
+  const visibleChanges = beforeAudit.changes.filter(({ field }) => field !== placeField);
+  for (const row of [afterAudit, afterAuditDetail]) {
+    expect(row?.changes).toEqual(visibleChanges);
     expect(JSON.stringify(row)).not.toContain(placeField);
     expect(JSON.stringify(row?.changes)).not.toContain(province);
   }
