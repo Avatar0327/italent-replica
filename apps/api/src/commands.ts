@@ -47,6 +47,7 @@ export interface CommandGuard {
 export interface Command {
   /** 客户端命令 ID（Idempotency-Key 请求头）；必填。 */
   readonly id: string | undefined;
+  readonly commandType?: string;
   /** 决定“同内容”的请求指纹（方法、路径、前置 revision、请求体等）。 */
   readonly fingerprint: unknown;
   readonly execute: (tx: Tx, commandId: string) => Promise<CommandResult>;
@@ -100,7 +101,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const request = currentAuditRequest();
   if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
   const actorUserId = auditActor(ctx.userId);
-  const commandType = commandTypeOf(request?.method, request?.path);
+  const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let phase: CommandPhase = 'execute';
   let startedLedgerWrite = false;
   try {
