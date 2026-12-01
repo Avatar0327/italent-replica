@@ -1,6 +1,6 @@
 import { bootstrapTenantAdmin } from '@italent/api';
-import { sql } from '@italent/db';
-import { HR_MOVEMENT_OBJECT } from '@italent/domain';
+import { sql, type Db } from '@italent/db';
+import { HR_MOVEMENT_OBJECT, PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, expect, it } from 'vitest';
 import type { Board, DetailPage } from './AC-HA-13a-support.js';
@@ -98,7 +98,7 @@ async function viewer(label: string, ...orgs: Id[]) {
         AND object_type=${HR_MOVEMENT_OBJECT} AND object_id=${component} AND behavior='export' AND result='succeeded'`);
     return row!.count;
   };
-  return { scopeTo, read, revokeView, grantView, exportsLogged };
+  return { userId: user.id, scopeTo, read, revokeView, grantView, exportsLogged };
 }
 
 async function expectRows(read: Read, query: Query, org: Id, people: Id[]) {
@@ -204,4 +204,94 @@ it('AC-HA-F608-T 真实授权和受限范围下，异租户同名部门的旧、
     }
   }
   expect(await exportsLogged()).toBe(2);
+});
+
+/** 只在只读快照开始前触发交错，业务查询和权限仍使用真实事务。 */
+function beforeBoardSnapshot(db: Db, before: () => Promise<void>): Db {
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === 'transaction') {
+        return async (...args: Parameters<Db['transaction']>) => {
+          const config = args[1];
+          if (config?.isolationLevel === 'repeatable read' && config.accessMode === 'read only') await before();
+          return target.transaction(...args);
+        };
+      }
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+it('AC-HA-F608-02 ne 候选失效与新授姓名权交错时，B50 明细不得拼接两份快照', async () => {
+  const org = await w.org('合成快照统计部门');
+  const excluded = await w.org('合成空候选部门');
+  const name = '合成快照员工';
+  const person = await w.hire(name, '2026-06-01', org);
+  const { userId } = await viewer('f608-b50-snapshot', org);
+  const profile = await createProfile(permission, 'f608-b50-name-viewer');
+  await body(
+    await setObjectPermission(
+      permission,
+      profile,
+      {
+        dataOperations: { create: false, update: false, delete: false },
+        fields: [{ fieldCode: 'name', view: true, edit: false }],
+        buttons: [],
+      },
+      PERSONNEL_OBJECT,
+    ),
+  );
+  await makeGrantable(permission, [profile.id]);
+
+  let snapshots = 0;
+  let changeAt = 0;
+  let changed = false;
+  const db = beforeBoardSnapshot(w.db, async () => {
+    snapshots += 1;
+    if (snapshots !== changeAt) return;
+    await body(
+      await w.call('PATCH', `/api/tenant/org/organizations/${excluded.id}/correction`, {
+        ifMatch: excluded.revision,
+        body: { establishedOn: MOVEMENT_TODAY },
+      }),
+    );
+    await body(await grant(permission, userId, profile.id), 201);
+    changed = true;
+  });
+  const api = tenantApi(db, { authorize: undefined, clock: () => new Date(`${MOVEMENT_TODAY}T01:00:00Z`) });
+  const params = new URLSearchParams({ asOf: '2026-09-30', group: '2026-09', pageSize: '1' });
+  const path = `${MOVEMENT_BASE}/components/6.25?${params}`;
+  const condition = JSON.stringify([{ field: 'departmentId', op: 'ne', values: [excluded.id] }]);
+  const selected = `${path}&conditions=${encodeURIComponent(condition)}`;
+  const read = (path: string) => api.request('GET', path, { user: userId, tenant: w.tenantId });
+  const expectedRow = {
+    id: person.id,
+    employeeId: person.id,
+    organizationId: org.id,
+    employeeName: null,
+    organizationName: null,
+  };
+  expect(await body<DetailPage>(await read(selected))).toMatchObject({
+    total: 1,
+    page: 1,
+    pageSize: 1,
+    items: [expectedRow],
+  });
+
+  // 单快照下，变更在候选复核之前完成。两个快照的旧实现会在取名之前才触发变更。
+  changeAt = snapshots;
+  snapshots = 0;
+  const response = await read(selected);
+  expect(changed, '更正候选与授予姓名权均已提交').toBe(true);
+  expect(await body<DetailPage>(await read(path))).toMatchObject({
+    total: 1,
+    page: 1,
+    pageSize: 1,
+    items: [{ ...expectedRow, employeeName: name }],
+  });
+  expect({ status: response.status, payload: await response.json() }).toEqual({
+    status: 403,
+    payload: { error: { code: 'FORBIDDEN', message: selectionDenied } },
+  });
 });
