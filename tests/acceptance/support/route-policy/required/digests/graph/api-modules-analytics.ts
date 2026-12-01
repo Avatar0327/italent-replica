@@ -334,6 +334,7 @@ export const GRAPH: Graph = {
     '#codeOf',
     '#establishmentColumns',
     '#exitReason',
+    '#exitTenureKey',
     '#exitWhereabouts',
     '#exitsIn',
     '#grouped',
@@ -343,7 +344,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#withinOneMonth',
     'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
     'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
-    'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': ['#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#byId': [
@@ -355,7 +355,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-board.ts#establishmentColumns': [
     'apps/api/src/modules/analytics/hr-structure-board.ts#ratio',
   ],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitPieKeys': ['#exitSubsegment', '#exitType', '#segmentKey'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitPointKeys': [
+    '#exitPieKeys',
+    '#exitReason',
+    '#exitTenureKey',
+    '#exitWhereabouts',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitReason': ['#NONE_LABEL', '#codeOf'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitSubsegment': ['#exitType'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitTenureKey': [
+    'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitType': [
     '#NONE_LABEL',
     '#codeOf',
@@ -363,8 +374,13 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitWhereabouts': ['#NONE_LABEL', '#codeOf'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitsIn': ['#unique', '#within'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement': ['#filterMovementRows'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#grouped': ['#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#hiresIn': ['#unique', '#within'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#matchExitPoints': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    '#exitPointKeys',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#movementComponents': [
     '#RULES',
     '#unique',
@@ -372,9 +388,39 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_COMPONENTS',
     'packages/domain/src/analytics/hr-movement.ts#leaveRate',
   ],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#movementLookupsByComponent': [
+    '#exitPointKeys',
+    '#matchExitPoints',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers': ['#RULES', '#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#opening': ['#unique'],
-  'apps/api/src/modules/analytics/hr-movement-board.ts#twoLevel': ['#bySegment', '#exitType', '#grouped'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#twoLevel': [
+    '#bySegment',
+    '#exitSubsegment',
+    '#exitType',
+    '#grouped',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#exitTuple': [
+    '#exitCode',
+    'packages/domain/src/analytics/hr-movement.ts#MOVEMENT_RETIREMENT_TYPE',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#movementBoardQuery': [
+    'apps/api/src/modules/analytics/board-query.ts#readBoardQuery',
+    '#spec',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#requireMovementDepartment': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#sources': ['#exitTuple', '#tenureKeys'],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#spec': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#sources',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#tenureKeys': [
+    'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
+    'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
+  ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#dedupe': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
   ],
@@ -459,16 +505,23 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORTS',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': [
-    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
   ],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentOf': [
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#boardReadContext': [
+    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#movementBoardQuery',
+    'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentQuery': [
+    'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_COMPONENTS',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#filterEstablishment',
-    'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement',
+    'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovementRows',
+    'apps/api/src/modules/analytics/hr-movement-board.ts#movementLookupsByComponent',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#movementDepartmentPredicate',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#requireMovementDepartment',
     'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment',
     'apps/api/src/modules/analytics/hr-movement.ts#loadMovement',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
@@ -492,41 +545,36 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-structure.ts#jobDictionary',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
   ],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#requireComponentMembers': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
-  ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#movementComponents',
     '#HR_MOVEMENT_BASE',
     '#boardContext',
+    '#boardReadContext',
     '#loadBoard',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code': [
+    'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
     '#HR_MOVEMENT_BASE',
     '#boardContext',
-    '#componentOf',
+    '#boardReadContext',
+    '#componentQuery',
     '#loadBoard',
     '#projectMember',
-    '#requireComponentMembers',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
-    'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
+    'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+    'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
     'apps/api/src/modules/job/context.ts#pageQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
     [
       'apps/api/src/modules/analytics/component-export.ts#COMPONENT_EXPORT_PAGE',
       'apps/api/src/modules/analytics/component-export.ts#exportComponent',
-      'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
+      'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
       '#HR_MOVEMENT_BASE',
       '#boardContext',
-      '#componentOf',
+      '#boardReadContext',
+      '#componentQuery',
       '#loadBoard',
       '#projectMember',
-      '#requireComponentMembers',
-      'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
-      'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
       'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
     ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report': [
