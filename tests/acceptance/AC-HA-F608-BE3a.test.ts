@@ -103,6 +103,7 @@ async function seed() {
     offerTask,
     direct,
     excluded,
+    batch,
     singleDept,
     multiDept,
     emptyDeptFlow,
@@ -326,9 +327,13 @@ describe('F608-BE3a 真实权限验收', () => {
     expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message } });
   }
 
-  it('F608-T/P2-1 持久化授权和撤权下，旧标量与新条件在 A/D/E 同步放行或拒绝', async () => {
-    const { w, a, foreign, singleDept } = f;
-    w.setNow(at(AS_OF).toISOString());
+  it('F608-T/P2-1 同一调用者在持久化缩范围、恢复范围、撤权及再授权后重放 A/D/E', async () => {
+    const { w, a, b, foreign, singleDept, multiDept } = f;
+    // 乙部独有的正向行放在计算测试的窗口之后，避免影响原有计数。
+    const asOf = '2026-10-21';
+    w.setNow(at(asOf).toISOString());
+    const singleDeptB = await f.batch(b, b);
+    const window = new URLSearchParams({ asOf, from: '2026-10-01', to: asOf });
     const permissions = await permissionAdmin(w);
     const profile = await createProfile(permissions, 'f608-be3a-reader');
     await w.json(
@@ -345,57 +350,98 @@ describe('F608-BE3a 真实权限验收', () => {
       await grant(permissions, reader, profile.id),
       201,
     );
-    // 跨部门批次同时涉及直属部门 a 和下级部门 b。只给 a 的范围，两个批次只有单部门批次可见。
-    await w.json(
-      await permissions.api.request('PUT', `${PERMISSION_BASE}/scopes/${reader}/TenantBase`, {
-        ...permissions.asAdmin,
-        ifMatch: 0,
-        body: { kind: 'org_range', orgRanges: [{ orgId: a, includeDescendants: false }] },
-      }),
-    );
+    async function setScope(ifMatch: number, orgIds: readonly string[]) {
+      const payload = {
+        kind: 'org_range',
+        orgRanges: orgIds.map((orgId) => ({ orgId, includeDescendants: false })),
+      };
+      const scope = await w.json<{ revision: number }>(
+        await permissions.api.request('PUT', `${PERMISSION_BASE}/scopes/${reader}/TenantBase`, {
+          ...permissions.asAdmin,
+          ifMatch,
+          body: payload,
+        }),
+      );
+      expect(scope.revision).toBe(ifMatch + 1);
+      return scope.revision;
+    }
 
     const get = (path: string, filter: string) =>
-      permissions.api.request('GET', `${path}?${query(filter)}`, w.as(reader));
+      permissions.api.request('GET', `${path}?${window}&${filter}`, w.as(reader));
+    const offerConditions = (...departments: string[]) =>
+      conditions(values('category', 'eq', 'offer'), values('departmentId', 'eq', ...departments));
     const filtersFor = (department: string) =>
       [
         new URLSearchParams({ category: 'offer', departmentId: department }).toString(),
-        conditions(values('category', 'eq', 'offer'), values('departmentId', 'eq', department)),
+        offerConditions(department),
       ] as const;
-    const [legacy, modern] = filtersFor(a);
-    const before = await exportLogs();
-    for (const path of outlets) {
-      const oldResponse = await get(path, legacy);
-      expect(oldResponse.status, `授予查看权后旧标量 ${path}`).toBe(200);
-      const newResponse = await get(path, modern);
-      expect(newResponse.status, `授予查看权后新条件 ${path}`).toBe(200);
-      const text = await oldResponse.clone().text();
-      expect(await newResponse.text()).toEqual(text);
-      if (path === PROCESS_BASE) {
-        const overview = (await oldResponse.json()) as ProcessOverview;
-        expect(overview.hasDataPermission).toBe(true);
-        expect(overview.components.find(({ code }) => code === 'inFlightList')?.total).toBe(1);
-      } else if (path === list) {
-        const detail = (await oldResponse.json()) as ProcessDetail;
-        expect(detail.total).toBe(1);
-        expect(detail.items.map(({ instanceId }) => instanceId)).toEqual([singleDept]);
-      } else {
-        expect(oldResponse.headers.get('content-disposition')).toContain('attachment');
-        expect(newResponse.headers.get('content-disposition')).toEqual(oldResponse.headers.get('content-disposition'));
-        const [header, ...rows] = parseCsv(text);
-        expect(header?.[0]).toBe('审批实例 ID');
-        expect(rows.map((row) => row[0])).toEqual([singleDept]);
+    const filtersA = filtersFor(a);
+    const filtersB = filtersFor(b);
+    const both = offerConditions(a, b);
+
+    async function expectRowsAtOutlets(filters: readonly string[], ids: readonly string[], stage: string) {
+      const expected = sorted(ids);
+      for (const path of outlets) {
+        let firstText: string | undefined;
+        for (const filter of filters) {
+          const response = await get(path, filter);
+          const context = `${stage} ${path}`;
+          expect(response.status, context).toBe(200);
+          const text = await response.text();
+          if (firstText !== undefined) expect(text, context).toEqual(firstText);
+          firstText = text;
+          if (path === PROCESS_BASE) {
+            const overview = JSON.parse(text) as ProcessOverview;
+            expect(overview.hasDataPermission, context).toBe(true);
+            expect(overview.components.find(({ code }) => code === 'inFlightList')?.total, context).toBe(
+              expected.length,
+            );
+          } else if (path === list) {
+            const detail = JSON.parse(text) as ProcessDetail;
+            expect(detail.total, context).toBe(expected.length);
+            expect(
+              detail.items.map(({ instanceId }) => instanceId),
+              context,
+            ).toEqual(expected);
+          } else {
+            expect(response.headers.get('content-disposition'), context).toContain('attachment');
+            const [header, ...rows] = parseCsv(text);
+            expect(header?.[0], context).toBe('审批实例 ID');
+            expect(
+              rows.map((row) => row[0]),
+              context,
+            ).toEqual(expected);
+          }
+        }
       }
     }
-    const afterSuccess = await exportLogs();
-    expect(afterSuccess).toHaveLength(before.length + 2);
 
+    async function expectScopedRows(stage: string, rowsA: readonly string[], rowsB: readonly string[]) {
+      const before = await exportLogs();
+      await expectRowsAtOutlets(filtersA, rowsA, `${stage}单选甲部`);
+      await expectRowsAtOutlets(filtersB, rowsB, `${stage}单选乙部`);
+      await expectRowsAtOutlets([both], [...new Set([...rowsA, ...rowsB])], `${stage}合选甲乙`);
+      expect(await exportLogs(), stage).toHaveLength(before.length + 5);
+    }
+
+    const rowsA = [singleDept, multiDept];
+    const rowsB = [singleDeptB, multiDept];
+    const initialRevision = await setScope(0, [a, b]);
+    await expectScopedRows('首次授权后', rowsA, rowsB);
+    const beforeForeign = await exportLogs();
     for (const path of outlets) {
       for (const filter of filtersFor(foreign.id)) {
         await expectForbidden(await get(path, filter), `异租户部门 ${path}`, '部分筛选条件不可用');
       }
     }
-    expect(await exportLogs()).toEqual(afterSuccess);
+    expect(await exportLogs()).toEqual(beforeForeign);
 
+    const narrowedRevision = await setScope(initialRevision, [b]);
+    await expectScopedRows('缩范围后', [], [singleDeptB]);
+    await setScope(narrowedRevision, [a, b]);
+    await expectScopedRows('恢复范围后', rowsA, rowsB);
+
+    const beforeRevocation = await exportLogs();
     await w.json(
       await permissions.api.request('POST', `${PERMISSION_BASE}/grants/${grantRecord.id}/revoke`, {
         ...permissions.asAdmin,
@@ -404,9 +450,13 @@ describe('F608-BE3a 真实权限验收', () => {
       }),
     );
     for (const path of outlets) {
-      await expectForbidden(await get(path, legacy), `撤销持久化查看权后重放旧标量 ${path}`, '无权执行该操作');
-      await expectForbidden(await get(path, modern), `撤销持久化查看权后重放新条件 ${path}`, '无权执行该操作');
+      for (const filter of [...filtersA, ...filtersB, both]) {
+        await expectForbidden(await get(path, filter), `撤销持久化查看权后重放 ${path}`, '无权执行该操作');
+      }
     }
-    expect(await exportLogs()).toEqual(afterSuccess);
+    expect(await exportLogs()).toEqual(beforeRevocation);
+
+    await w.json(await grant(permissions, reader, profile.id), 201);
+    await expectScopedRows('重新授予查看权后', rowsA, rowsB);
   }, 120_000);
 });
