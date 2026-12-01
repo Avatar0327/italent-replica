@@ -255,6 +255,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   levelId: '职级',
   gradeId: '职等',
   place: '工作地点',
+  placeRegionCode: '工作地省份',
   directManagerId: '直线经理',
   dottedManagerId: '虚线经理',
   employmentType: '人员类别',
