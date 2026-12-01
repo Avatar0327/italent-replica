@@ -5,6 +5,9 @@
 import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
+  'apps/api/src/modules/hr-analysis/report-export-audit.ts#recordReportExport': [
+    'apps/api/src/audit/record.ts#recordOperationLog',
+  ],
   'apps/api/src/modules/hr-analysis/report-queries.ts#CATEGORY': [
     'apps/api/src/modules/employment/employee-status.ts#ENTRY_LIKE_KINDS',
     '#list',
@@ -124,6 +127,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code/export': [
+    'apps/api/src/modules/hr-analysis/report-export-audit.ts#recordReportExport',
     '#BASE',
     '#DEDICATED_COLUMNS',
     '#cellText',
@@ -138,6 +142,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/hr-analysis/roster-csv.ts#rosterCsv',
     'apps/api/src/modules/hr-analysis/roster-query.ts#trimRosterRow',
     'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#sourceOf': [
@@ -263,6 +268,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/hr-analysis/roster-routes.ts#route:GET /api/tenant/hr-analysis/roster/export': [
+    'apps/api/src/modules/hr-analysis/report-export-audit.ts#recordReportExport',
+    'apps/api/src/modules/hr-analysis/roster-access.ts#ROSTER_OBJECT',
     'apps/api/src/modules/hr-analysis/roster-access.ts#requireExportButton',
     'apps/api/src/modules/hr-analysis/roster-access.ts#rosterAccess',
     'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
