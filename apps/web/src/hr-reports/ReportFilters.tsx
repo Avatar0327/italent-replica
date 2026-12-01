@@ -206,6 +206,20 @@ function FilterField({ field, draft, busy, roster, change }: Parameters<typeof F
   );
 }
 
+interface QueryFiltersProps {
+  fields: readonly QueryField[];
+  initial: Filters;
+  busy: boolean;
+  submitDisabled?: boolean;
+  validate?(filters: Filters): boolean;
+  rosterColumns?: readonly Column[];
+  applied?: Filters;
+  departments?: DepartmentContext;
+  actions?: ReactNode;
+  onEdit?(field: QueryField, draft: Filters): void;
+  apply(filters: Filters): void;
+}
+
 export function QueryFilters({
   fields,
   initial,
@@ -215,18 +229,10 @@ export function QueryFilters({
   rosterColumns,
   applied,
   departments,
+  actions,
+  onEdit,
   apply,
-}: {
-  fields: readonly QueryField[];
-  initial: Filters;
-  busy: boolean;
-  submitDisabled?: boolean;
-  validate?(filters: Filters): boolean;
-  rosterColumns?: readonly Column[];
-  applied?: Filters;
-  departments?: DepartmentContext;
-  apply(filters: Filters): void;
-}) {
+}: QueryFiltersProps) {
   const [draft, setDraft] = useState(initial);
   const [invalid, setInvalid] = useState(false);
   const [lastColumns, setLastColumns] = useState(rosterColumns);
@@ -263,7 +269,11 @@ export function QueryFilters({
             draft={draft}
             busy={busy}
             roster={Boolean(rosterColumns)}
-            change={(value) => setDraft({ ...draft, [field.key]: value })}
+            change={(value) => {
+              const next = { ...draft, [field.key]: value };
+              onEdit?.(field, next);
+              setDraft(next);
+            }}
           />
         ))}
         {departments && (
@@ -278,6 +288,7 @@ export function QueryFilters({
         <Button htmlType="submit" type="primary" disabled={busy || submitDisabled}>
           {m.query}
         </Button>
+        {actions}
       </Space>
       {invalid && <p role="alert">{m.invalid}</p>}
       {applied && <AppliedFilters fields={fields} applied={applied} showDepartment={Boolean(departments)} />}

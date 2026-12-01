@@ -1,4 +1,7 @@
 export const m = {
+  resetFilters: '重置',
+  memoryInvalid: '已保存的筛选已失效，已恢复默认',
+  memoryUnavailable: '暂时无法校验已保存的筛选，请重试筛选项或重置',
   analytics: '数据分析',
   roster: '员工名册',
   rosterTitle: '时点员工花名册',

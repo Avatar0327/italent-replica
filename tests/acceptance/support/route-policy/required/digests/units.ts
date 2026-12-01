@@ -743,6 +743,7 @@ export const DIGESTS: Digests = {
     requireImportTransferAccess: '03b855128c9b',
     requirePreviewButton: '7e404a0e6dd7',
     requireViewableFilters: 'd2be0a5329e9',
+    'route:DELETE /records/:id': '0b950d5ac393',
     'route:GET /activation-todos': 'fd59d84ee8a5',
     'route:GET /businesses/:id': '6c8fb147f512',
     'route:GET /businesses/:id/field-origins': '256f023e6abc',
@@ -1433,7 +1434,7 @@ export const DIGESTS: Digests = {
     requireWrite: 'e90336144749',
   },
   'apps/api/src/modules/onboarding/welcome-result.ts': {
-    WELCOME_COMMAND_RESULTS: 'a2fd9344a054',
+    WELCOME_COMMAND_RESULTS: '772b2df4b7a6',
   },
   'apps/api/src/modules/onboarding/welcome-routes.ts': {
     handbookWrite: '8fbe06858a56',
@@ -2394,7 +2395,7 @@ export const DIGESTS: Digests = {
     ORG_ADJUSTMENT_OBJECT_CODE: '011609a4568b',
   },
   'packages/domain/src/permission/module-actions.ts': {
-    MODULE_OBJECTS: 'a8765469fc2a',
+    MODULE_OBJECTS: 'e2e5f8a2e14f',
     'MODULE_OBJECTS>contractCompany': '570603d1608a',
     'MODULE_OBJECTS>eSignRecord': 'a8f11caf0da1',
     'MODULE_OBJECTS>eSignSettings': '884af10c17e4',
@@ -3008,6 +3009,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/routes.ts#requireImportTransferAccess': '7530535f84ac',
   'apps/api/src/modules/employment/routes.ts#requirePreviewButton': '268dd8715303',
   'apps/api/src/modules/employment/routes.ts#requireViewableFilters': 'b42cde2be845',
+  'apps/api/src/modules/employment/routes.ts#route:DELETE /records/:id': 'b599e3b286fe',
   'apps/api/src/modules/employment/routes.ts#route:GET /activation-todos': '35f251f375ae',
   'apps/api/src/modules/employment/routes.ts#route:GET /businesses/:id': 'ccd133258c8f',
   'apps/api/src/modules/employment/routes.ts#route:GET /businesses/:id/field-origins': 'ec855752bbdb',
@@ -3505,7 +3507,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/welcome-access.ts#availableActions': '155a03ca4c2e',
   'apps/api/src/modules/onboarding/welcome-access.ts#requireView': '6dab1d652ebd',
   'apps/api/src/modules/onboarding/welcome-access.ts#requireWrite': 'e51235ad3cb8',
-  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': 'ac86105ef50c',
+  'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': '9ee0a5ff3687',
   'apps/api/src/modules/onboarding/welcome-routes.ts#handbookWrite': '5b5744b13bef',
   'apps/api/src/modules/onboarding/welcome-routes.ts#route:DELETE /handbooks/:id': '41864e0b19db',
   'apps/api/src/modules/onboarding/welcome-routes.ts#route:DELETE /welcome-letters/:id': '5f6407edba25',
