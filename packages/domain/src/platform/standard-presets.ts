@@ -5,7 +5,11 @@
  * 编制方案）预置“看全部”，开箱效果与原站一致（`11` §17）；有组织字段的对象（职位、组织编制等）仍按管理单元裁剪。
  * 人才标准管理员（DEC-281⑩）同一口径：只对无组织字段的发展建议类型字典预置看全部，其余按管理单元。
  */
-import { ONBOARDING_ENTRY_STATUS_FIELDS } from '../onboarding/permission.js';
+import {
+  ONBOARDING_ENTRY_STATUS_FIELDS,
+  ONBOARDING_MENTOR_RELATION_BUTTON,
+  ONBOARDING_MENTOR_RELATION_FIELDS,
+} from '../onboarding/permission.js';
 import { APPROVAL_OBJECTS, APPROVAL_PROCESS_OBJECT } from '../approval/catalog.js';
 import {
   SELF_APPLICATION_OBJECTS,
@@ -200,11 +204,19 @@ const grant = (definition: ObjectDefinition) => {
       buttons: definition.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
     };
   if (BE16_SEE_ALL.some(({ targetCode }) => targetCode === definition.code)) {
-    return partial(
+    const preset = partial(
       definition,
       ['create', 'update'],
       definition.buttons.map(({ code }) => code),
     );
+    if (definition.code !== MODULE_OBJECTS.onboardingIntegration.code) return preset;
+    // DEC-1051：原有融入发起等按钮沿 DEC-967，导师关系由租户显式授权。
+    const mentorFields = new Set<string>(ONBOARDING_MENTOR_RELATION_FIELDS);
+    return {
+      ...preset,
+      fields: preset.fields.filter(({ fieldCode }) => !mentorFields.has(fieldCode)),
+      buttons: preset.buttons.filter(({ buttonCode }) => buttonCode !== ONBOARDING_MENTOR_RELATION_BUTTON.code),
+    };
   }
   return READ_ONLY_OBJECTS.has(definition.code) ? readOnly(definition) : full(definition);
 };

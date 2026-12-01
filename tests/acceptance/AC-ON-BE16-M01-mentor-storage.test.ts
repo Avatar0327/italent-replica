@@ -12,7 +12,7 @@ import {
   type Tx,
   withTenant,
 } from '@italent/db';
-import { STANDARD_GRANT_CODES, STANDARD_PROFILES } from '@italent/domain';
+import { buttonResource, STANDARD_PROFILES, standardGrantItems } from '@italent/domain';
 import { createTestDb, testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
@@ -56,8 +56,9 @@ const insert = (tx: Tx, row: Relation) =>
   tx.execute(sql`INSERT INTO onboarding_integration_mentor_relations
     (id, tenant_id, employee_id, staff_id, mentor_employee_id, mentor_staff_id,
      start_on, end_on, created_by, updated_by, revoked_by, revoked_at, revision)
-    VALUES (${row.id}, ${row.tenantId}, ${row.employeeId}, ${row.staffId}, ${row.mentorEmployeeId}, ${row.mentorStaffId},
-      ${row.startOn}, ${row.endOn}, ${row.createdBy}, ${row.updatedBy}, ${row.revokedBy}, ${row.revokedAt?.toISOString() ?? null}, ${row.revision})`);
+    VALUES (${row.id}, ${row.tenantId}, ${row.employeeId}, ${row.staffId}, ${row.mentorEmployeeId},
+      ${row.mentorStaffId}, ${row.startOn}, ${row.endOn}, ${row.createdBy}, ${row.updatedBy},
+      ${row.revokedBy}, ${row.revokedAt?.toISOString() ?? null}, ${row.revision})`);
 
 async function fixture(db: Db, label: string) {
   const { tenant, user } = await seedTenantWithMember(db, label);
@@ -127,9 +128,14 @@ describe('AC-ON-BE16-M01 导师授权与路由契约', () => {
   });
 
   it('任何标准身份都不预置导师授权；即使租户显式授权，人事专员的空范围仍不准入', async () => {
-    expect(STANDARD_GRANT_CODES.filter((code) => [buttonCode, ...fields].some((part) => code.includes(part)))).toEqual(
-      [],
+    const mentorGrants = standardGrantItems().filter(
+      (item) =>
+        'objectCode' in item &&
+        item.objectCode === objectCode &&
+        ((item.kind === 'button' && item.buttonCode === buttonCode) ||
+          (item.kind === 'field' && fields.some((code) => code === item.fieldCode))),
     );
+    expect(mentorGrants).toEqual([]);
     const db = testDb().db;
     const w = await fixture(db, 'be16m01_scope');
     const specialist = STANDARD_PROFILES.find(({ code }) => code === 'standard_hr_specialist')!;
@@ -149,7 +155,7 @@ describe('AC-ON-BE16-M01 导师授权与路由契约', () => {
     });
     const clock = () => now;
     const authorize = createPermissionAuthorizer(db, objectCatalog, clock);
-    const action = { ...context, action: 'object.button', resource: `${objectCode}#${buttonCode}@${level}` };
+    const action = { ...context, action: 'object.button', resource: buttonResource(objectCode, buttonCode, level) };
     expect(await authorize({ ...context, action: 'object.view', resource: objectCode })).toBe(true);
     expect(await authorize(action)).toBe(false);
     expect(await w.run((tx) => editableModuleFields(authorize, tx, { ...context, now }, objectCode))).not.toContain(
@@ -223,10 +229,10 @@ describe('AC-ON-BE16-M01 融入导师关系存储', () => {
     const local = a.relation();
     const foreign = b.relation();
     for (const invalid of [
-      { employeeId: local.mentorEmployeeId },
+      { employeeId: a.secondMentor.mentorEmployeeId },
       { staffId: randomUUID() },
       { staffId: foreign.staffId, employeeId: foreign.employeeId },
-      { mentorEmployeeId: local.employeeId },
+      { mentorEmployeeId: a.secondMentor.mentorEmployeeId },
       { mentorStaffId: randomUUID() },
       { mentorEmployeeId: foreign.mentorEmployeeId, mentorStaffId: foreign.mentorStaffId },
       { createdBy: b.user.id },

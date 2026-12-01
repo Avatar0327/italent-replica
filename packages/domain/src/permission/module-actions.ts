@@ -35,6 +35,8 @@ import {
   ONBOARDING_BUTTONS,
   ONBOARDING_ENTRY_STATUS_FIELDS,
   ONBOARDING_FORM_FIELDS,
+  ONBOARDING_MENTOR_RELATION_BUTTON,
+  ONBOARDING_MENTOR_RELATION_FIELDS,
 } from '../onboarding/permission.js';
 import type { ButtonDefinition, DataOperation, ObjectDefinition } from './object-permission.js';
 
@@ -582,8 +584,8 @@ export const MODULE_OBJECTS = {
   ),
   onboardingIntegration: object(
     'OnboardingIntegration',
-    ['name', 'description', 'formValues'],
-    ONBOARDING_BUTTONS.integration,
+    ['name', 'description', 'formValues', ...ONBOARDING_MENTOR_RELATION_FIELDS],
+    [...ONBOARDING_BUTTONS.integration, ONBOARDING_MENTOR_RELATION_BUTTON],
     ['status', 'schemeId', 'cycleId', 'assignees', 'startOn', 'dueOn', 'completedAt'],
   ),
   employmentRecord: object(
