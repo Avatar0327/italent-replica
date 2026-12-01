@@ -203,6 +203,23 @@ const ob = (perm: string, facts: readonly string[], evidence: readonly Evidence[
   ...(note ? { note } : {}),
 });
 
+const placeRegionPreview = (site: Evidence, path?: Evidence): Obligation =>
+  ob(
+    'guard:employment.placeRegionPreviewWrite',
+    [],
+    [
+      site,
+      ...(path ? [path] : []),
+      {
+        role: 'impl',
+        unit: `${CTX}#requirePlaceRegionPreviewWrite`,
+        anchor: 'fields: { placeRegionCode: fields.placeRegionCode }',
+      },
+      WRITE_OBJECT,
+    ],
+    'F-605：仅带新字段时，在既有对象范围与预览入口内核对实际写字段；响应走现行字段投影',
+  );
+
 const EXIT_IMPORT = `${SRC}/employment/exit-import.ts`;
 /** F-493：历史离职导入的入口权限链（requireExitImportAccess，设计 §6.1）。 */
 function exitImportObligations(): Obligation[] {
@@ -1783,6 +1800,14 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/transfers/employees/:id/preview': [
+    placeRegionPreview(
+      at(TRF, 'POST', '/transfers/employees/:id/preview', 'return previewTransfer(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/transfer/preview.ts#previewTransferChecked`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, context, 'create', input.employment.fields)",
+      },
+    ),
     recordView(
       at(TRF, 'POST', '/transfers/employees/:id/preview', "const ctx = await readPageContext(c, deps, 'detail')"),
     ),
@@ -2487,6 +2512,9 @@ export const EMPLOYMENT: RequiredTable = {
     },
   ),
   'POST /api/tenant/employment/employees/:id/preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/preview', "requirePlaceRegionPreviewWrite(tx, ctx, 'create', input.fields)"),
+    ),
     recordView(at(EMP, 'POST', '/employees/:id/preview', "const ctx = await readPageContext(c, deps, 'detail', id)"), [
       'object:readPageContext',
       'object:object.* 动作',
@@ -2500,7 +2528,7 @@ export const EMPLOYMENT: RequiredTable = {
       'guard:employment.inheritanceDepartment',
       [],
       [
-        at(EMP, 'POST', '/employees/:id/preview', 'requireEmploymentScope(ctx, id, prepared.fields.departmentId)'),
+        at(EMP, 'POST', '/employees/:id/preview', 'requireEmploymentScope(ctx, id, values.fields.departmentId)'),
         EMPLOYMENT_SCOPE,
       ],
     ),
@@ -3185,6 +3213,14 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/employees/:id/forward-update-preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/forward-update-preview', 'previewEmploymentForwardUpdate(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/employment/forward-preview.ts#previewEmploymentForwardUpdate`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, ctx, 'create', normalized.fields)",
+      },
+    ),
     recordView(
       at(
         EMP,
@@ -3225,6 +3261,14 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/records/:id/forward-update-preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/records/:id/forward-update-preview', 'previewEmploymentEditForwardUpdate(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/employment/record-edit.ts#editedValues`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields)",
+      },
+    ),
     recordView(
       at(EMP, 'POST', '/records/:id/forward-update-preview', "const ctx = await readPageContext(c, deps, 'detail')"),
     ),
