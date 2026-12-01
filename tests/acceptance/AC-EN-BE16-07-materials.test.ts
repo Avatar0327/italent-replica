@@ -202,6 +202,74 @@ it('AC-EN-BE16-07 办理状态由实际收件驱动，不接受未知附件', as
   expect(notifications).toEqual([{ status: 'pending' }]);
 });
 
+it.each(['字段', '材料对象', '材料范围', '任职范围'] as const)(
+  'AC-EN-BE16-08 催办通知读取复核当前%s权且不占用不可见行的分页',
+  async (revoked) => {
+    const w = await workFixture('ZZ_BE16_REMIND_REVOKE');
+    const ordinary = randomUUID();
+    const commandId = randomUUID();
+    await withTenant(w.db, w.tenant, (tx) =>
+      tx
+        .insert(permissionUserPersonLinks)
+        .values({ tenantId: w.tenant, userId: w.session.user.id, employeeId: w.entry.employee.id })
+        .onConflictDoNothing(),
+    );
+    expect(
+      await json(
+        await w.request('POST', `${w.base}/remind`, {
+          ifMatch: w.entry.business.revision,
+          body: {},
+          idempotencyKey: commandId,
+        }),
+        200,
+      ),
+    ).toEqual({ status: 'pending' });
+    const recipient = await withTenant(w.db, w.tenant, async (tx) => {
+      const [notice] = await tx
+        .select()
+        .from(approvalNotifications)
+        .where(eq(approvalNotifications.commandId, commandId));
+      await tx.insert(approvalNotifications).values({
+        tenantId: w.tenant,
+        recipientUserId: notice!.recipientUserId,
+        businessId: ordinary,
+        businessType: 'employment',
+        kind: 'message',
+        channel: 'inbox',
+        commandId: randomUUID(),
+        createdAt: new Date('2026-09-28T00:00:00Z'),
+      });
+      return notice!.recipientUserId;
+    });
+    const inbox = async (page = 1) =>
+      (
+        await json<{ items: { title: string | null; body: string | null; businessId: string | null }[] }>(
+          await w.request('GET', `/approval/notifications?page=${page}&pageSize=1`, { user: recipient }),
+          200,
+        )
+      ).items;
+    expect(await inbox()).toMatchObject([
+      { title: '入职材料催办', body: expect.stringContaining('ZZ_BE16_CERT、ZZ_BE16_ID') },
+    ]);
+    expect(await inbox(2)).toMatchObject([{ businessId: ordinary }]);
+    if (revoked === '字段') {
+      w.rights.materialFields.delete('definitionId');
+      const list = () => w.request('GET', w.base, { user: recipient });
+      const { items } = await json<{ items: Item[] }>(await list(), 200);
+      expect(items[0]).toBeDefined();
+      expect(items[0]).not.toHaveProperty('definitionName');
+      expect(await inbox()).toMatchObject([{ title: '入职材料催办', body: '有入职材料尚未办结', businessId: null }]);
+      return;
+    }
+    if (revoked === '材料对象') w.rights.material = false;
+    if (revoked === '材料范围') w.rights.materialOrgs = [];
+    if (revoked === '任职范围') w.rights.entryOrgs = [];
+    await json(await w.request('GET', w.base, { user: recipient }), revoked === '材料对象' ? 403 : 404);
+    expect(await inbox()).toMatchObject([{ businessId: ordinary }]);
+    expect(await inbox(2)).toEqual([]);
+  },
+);
+
 it('AC-EN-BE16-08 真实登记上传、绑定再验权、接收重放与补交保留历史', async () => {
   const w = await workFixture('ZZ_BE16_MATERIAL_FILES');
   const [first, second] = await w.items();
