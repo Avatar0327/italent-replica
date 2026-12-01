@@ -15,8 +15,8 @@ import { rowsOf } from '../employment/read-model.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { tryLockEmployee } from './employee-try-lock.js';
 import { materialEmployment } from './material-work-access.js';
+import { MATERIAL_NOTICE_BUSINESS as BUSINESS } from './material-work-notices.js';
 
-const BUSINESS = 'onboarding_material';
 const TEMPLATE = 'onboarding_material_remind';
 const limit = 100;
 const automaticRule = (
@@ -81,22 +81,6 @@ export async function remindMaterials(
     commandId: ctx.commandId,
   });
   return 'pending' as const;
-}
-
-export function materialNoticeAccess(tenantId: string, userId: string) {
-  return sql`(n.business_type IS DISTINCT FROM ${BUSINESS} OR EXISTS (
-    SELECT 1 FROM permission_user_person_links l JOIN onboarding_entry_cases c ON c.tenant_id=l.tenant_id
-      AND c.employee_id=l.employee_id AND c.id=n.business_id AND c.state<>'deleted'
-    WHERE l.tenant_id=${tenantId} AND l.user_id=${userId}::uuid
-  ))`;
-}
-
-export function renderMaterialNotice(template: string | null, payload: Record<string, unknown> | null) {
-  if (template !== TEMPLATE) return null;
-  const items = Array.isArray(payload?.items)
-    ? payload.items.filter((name): name is string => typeof name === 'string')
-    : [];
-  return { title: '入职材料催办', body: `以下入职材料尚未办结：${items.join('、')}`, sender: null };
 }
 
 type Candidate = { id: string; employeeId: string; nextOn: string };

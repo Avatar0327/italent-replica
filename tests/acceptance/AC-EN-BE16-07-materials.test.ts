@@ -259,6 +259,10 @@ it.each(['字段', '材料对象', '材料范围', '任职范围'] as const)(
       expect(items[0]).toBeDefined();
       expect(items[0]).not.toHaveProperty('definitionName');
       expect(await inbox()).toMatchObject([{ title: '入职材料催办', body: '有入职材料尚未办结', businessId: null }]);
+      w.rights.materialFields.add('definitionId');
+      expect(await inbox()).toMatchObject([
+        { title: '入职材料催办', body: expect.stringContaining('ZZ_BE16_CERT、ZZ_BE16_ID'), businessId: null },
+      ]);
       return;
     }
     if (revoked === '材料对象') w.rights.material = false;
