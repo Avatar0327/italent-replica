@@ -334,7 +334,7 @@ describe('F608-BE3a 真实权限验收', () => {
     w.setNow(at(asOf).toISOString());
     const singleDeptB = await f.batch(b, b);
     const window = new URLSearchParams({ asOf, from: '2026-10-01', to: asOf });
-    const permissions = await permissionAdmin(w);
+    const permissions = await permissionAdmin(w.apv);
     const profile = await createProfile(permissions, 'f608-be3a-reader');
     await w.json(
       await setObjectPermission(
