@@ -1,10 +1,21 @@
-import { grantMembership, sql } from '@italent/db';
+import { and, auditEvents, eq, grantMembership, sql } from '@italent/db';
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { completeIntegrationForm } from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
-import { base, day, entry, now, restricted, world, type World } from './support/integration-plans-world.js';
+import { auditApi } from './AC-AUD-support.js';
+import {
+  base,
+  day,
+  entry,
+  now,
+  PLAN_FIELDS,
+  restricted,
+  restrictedAuthorizer,
+  world,
+  type World,
+} from './support/integration-plans-world.js';
 import { allowAll, cmd, seedTenantWithMember } from './support/tenant-api.js';
 
 const database = useTestDb();
@@ -22,7 +33,14 @@ async function configure(
       code: 'ZZ_BE16_FORM',
       name: 'ZZ_BE16_FORM',
       category: 'administrative',
-      action: { type: 'form', fields: [{ code: 'ack', label: '确认', kind: 'boolean', required: true }] },
+      action: {
+        type: 'form',
+        fields: [
+          { code: 'ack', label: '确认', kind: 'boolean', required: true },
+          { code: 'id', label: '表单编号', kind: 'text', required: false },
+          { code: 'taskStatus', label: '表单备注', kind: 'text', required: false },
+        ],
+      },
     },
   });
   expect(pool.status, await pool.clone().text()).toBe(201);
@@ -281,4 +299,79 @@ it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', asyn
   await expect(finish(commandId, { ack: false })).rejects.toMatchObject({ status: 404 });
   await expect(finish(randomUUID(), { ack: false })).rejects.toMatchObject({ status: 404 });
   expect(await fixture.taskRows(plan.id)).toEqual([expect.objectContaining({ result: { ack: false } })]);
+});
+
+it('AC-ON-BE16-03：表单审计记录字段前后值且重放不重复，字段或受托撤权后不披露', async () => {
+  const fixture = await world(database, 'be16-3a-form-audit');
+  const target = await configure(fixture, [{ rule: { type: 'member', id: fixture.as.user }, visible: false }]);
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const [task] = await fixture.taskRows(plan.id);
+  const ctx = fixture.ctx(task!.revision);
+  const commandId = randomUUID();
+  const values = { ack: false, id: 'ZZ_BE16_FORM_ID', taskStatus: 'ZZ_BE16_FORM_NOTE' };
+  const finish = () =>
+    completeIntegrationForm(
+      { db: fixture.db, authorize: allowAll, clock: () => now },
+      ctx,
+      task!.id,
+      commandId,
+      values,
+    );
+  const events = () =>
+    fixture.run((tx) =>
+      tx
+        .select()
+        .from(auditEvents)
+        .where(and(eq(auditEvents.tenantId, fixture.tenantId), eq(auditEvents.commandId, commandId))),
+    );
+  const receipt = await finish();
+  expect(receipt.status).toBe(200);
+  const changes = Object.entries(values).map(([code, value]) => ({
+    field: `formValues.${code}`,
+    from: null,
+    to: value,
+  }));
+  const stored = await events();
+  expect(stored).toEqual([
+    expect.objectContaining({
+      before: expect.objectContaining({ formValues: null }),
+      after: expect.objectContaining({ formValues: values }),
+      changes: expect.arrayContaining(changes.map((change) => expect.objectContaining(change))),
+    }),
+  ]);
+  expect(await finish()).toMatchObject(receipt);
+  expect(await events()).toEqual(stored);
+
+  const rights = { employment: [target.orgId], plan: [target.orgId], fields: [...PLAN_FIELDS] };
+  const audit = auditApi(fixture.db, () => now, { authorize: restrictedAuthorizer(rights) });
+  const query = { commandId, objectId: plan.id };
+  const list = (field?: string) => audit.dataChanges(fixture.as, { ...query, ...(field ? { field } : {}) });
+  const detail = () => audit.dataChange(fixture.as, stored[0]!.id);
+  expect((await list('formValues.ack')).items).toHaveLength(1);
+  expect((await detail()).after).toMatchObject({ formValues: values });
+  const expectMasked = async () => {
+    const [item] = (await list()).items;
+    expect(item).toBeDefined();
+    for (const visible of [item!, await detail()]) {
+      expect(visible).not.toHaveProperty('before.formValues');
+      expect(visible).not.toHaveProperty('after.formValues');
+      expect(visible.changes.some(({ field }) => field.startsWith('formValues.'))).toBe(false);
+      expect(visible.content).not.toMatch(/ZZ_BE16_FORM_ID|ZZ_BE16_FORM_NOTE/);
+    }
+    expect((await list('formValues.ack')).items).toEqual([]);
+    expect((await list('formValues.taskStatus')).items).toEqual([]);
+    expect((await list('taskStatus')).items).toHaveLength(1);
+  };
+  rights.fields = PLAN_FIELDS.filter((field) => field !== 'formValues');
+  await expectMasked();
+  rights.fields = [...PLAN_FIELDS];
+  expect((await detail()).after).toMatchObject({ formValues: values });
+
+  await fixture.run((tx) =>
+    tx.execute(sql`
+    UPDATE onboarding_integration_assignees SET active = false
+    WHERE tenant_id = ${fixture.tenantId} AND task_id = ${task!.id} AND user_id = ${fixture.as.user}
+  `),
+  );
+  await expectMasked();
 });
