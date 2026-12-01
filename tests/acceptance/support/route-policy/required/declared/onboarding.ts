@@ -26,6 +26,7 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive',
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments',
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload',
+    // eslint-disable-next-line max-len -- 路由原文不可折行
     'GET /api/tenant/onboarding/entries/:businessId/materials/:id/submissions/:submissionId/attachments/:fileId/content',
     'GET /api/tenant/onboarding/preparation-items',
     'GET /api/tenant/onboarding/preparation-items/:id',
