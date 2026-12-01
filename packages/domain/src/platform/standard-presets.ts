@@ -23,6 +23,7 @@ import { EVALUATION_APP, EVALUATION_OBJECTS } from '../evaluation/catalog.js';
 import { EVALUATION_FLOW_OBJECTS } from '../evaluation/flow-catalog.js';
 import { IDP_APP, IDP_OBJECTS, type IdpObject } from '../idp/catalog.js';
 import { PERSONNEL_OBJECT, PERSONNEL_OBJECTS } from '../personnel/catalog.js';
+import { NATIVE_REGION_FIELD, PLACE_REGION_FIELD } from '../personnel/fields.js';
 import { QUALIFICATION_APP, QUALIFICATION_OBJECTS, QUALIFICATION_PAGES } from '../qualification/catalog.js';
 import { SURVEY360_APP, SURVEY360_PROFILES } from '../survey360/catalog.js';
 import { TALENT_APP, TALENT_OBJECTS } from '../talent/catalog.js';
@@ -265,6 +266,14 @@ function withoutInsuranceAdjust(permission: ObjectPermission): ObjectPermission 
   if (permission.objectCode !== MODULE_OBJECTS.employmentRecord.code) return permission;
   const adjust: readonly string[] = INSURANCE_ADJUST_FIELDS;
   return { ...permission, fields: permission.fields.filter((f) => !adjust.includes(f.fieldCode)) };
+}
+
+/** DEC-1035：省份字段只随系统管理员及人事管理员预置，不随专员或经理的全字段模板授予。 */
+function withoutProvinceFields(permission: ObjectPermission): ObjectPermission {
+  const isEmployment = permission.objectCode === MODULE_OBJECTS.employmentRecord.code;
+  if (!isEmployment && permission.objectCode !== PERSONNEL_OBJECT) return permission;
+  const field = isEmployment ? PLACE_REGION_FIELD.code : NATIVE_REGION_FIELD.code;
+  return { ...permission, fields: permission.fields.filter((f) => f.fieldCode !== field) };
 }
 
 /** DEC-967：经理默认任职查看模板不扩权到新的入职状态字段。 */
@@ -570,7 +579,7 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
           MODULE_OBJECTS.orgAdjustment.code,
           MODULE_OBJECTS.orgAdjustmentDetail.code,
         ].includes(o.code),
-    ).map((o) => withoutInsuranceAdjust(withoutDailyWage(grant(o)))),
+    ).map((o) => withoutProvinceFields(withoutInsuranceAdjust(withoutDailyWage(grant(o))))),
     hr: true,
   },
   // DEC-767：看板专用身份，只带五个看板类对象（只读）并预置看全部，不含名册、任职等其它能力；数据范围仍不预置其它对象。
@@ -636,7 +645,7 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
     licenseType: null,
     apps: [ORG_EMPLOYEE_APP],
     objects: BUSINESS_OBJECTS.filter((o) => MANAGER_OBJECTS.has(o.code)).map((o) =>
-      withoutOnboardingStatuses(withoutInsuranceAdjust(withoutDailyWage(readOnly(o)))),
+      withoutProvinceFields(withoutOnboardingStatuses(withoutInsuranceAdjust(withoutDailyWage(readOnly(o))))),
     ),
     hr: false,
   },

@@ -170,6 +170,7 @@ export const GRAPH: Graph = {
     '#withoutDailyWage',
     '#withoutInsuranceAdjust',
     '#withoutOnboardingStatuses',
+    '#withoutProvinceFields',
     'packages/domain/src/survey360/catalog.ts#SURVEY360_APP',
     'packages/domain/src/survey360/catalog.ts#SURVEY360_PROFILES',
     'packages/domain/src/talent-review/catalog.ts#TALENT_REVIEW_APP',
@@ -212,5 +213,11 @@ export const GRAPH: Graph = {
   'packages/domain/src/platform/standard-presets.ts#withoutOnboardingStatuses': [
     'packages/domain/src/onboarding/permission.ts#ONBOARDING_ENTRY_STATUS_FIELDS',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'packages/domain/src/platform/standard-presets.ts#withoutProvinceFields': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+    'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
 };
