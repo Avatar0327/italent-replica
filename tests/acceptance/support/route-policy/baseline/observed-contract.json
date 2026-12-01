@@ -4357,6 +4357,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4388,6 +4389,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4442,7 +4444,13 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/analytics/team-dashboard/components/:code": {
       "edge": {
@@ -4460,7 +4468,13 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/approval/admin-logs": {
       "edge": {
