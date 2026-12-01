@@ -196,7 +196,9 @@ async function replacePendingEntry(
     (previousContract && input.syncContract
       ? { ...previousContract, startDate: input.effectiveDate }
       : previousContract);
-  const fields = input.offer?.fields ?? record.fields;
+  const fields = input.offer
+    ? { ...input.offer.fields, placeRegionCode: record.fields.placeRegionCode }
+    : record.fields;
   return transitionEmployment(tx, ctx, { id: record.id, action: 'delete' }, async () => {
     await clearPendingContract(tx, ctx, record.id);
     const employee = await lockEmploymentEmployee(tx, ctx, record.employeeId);

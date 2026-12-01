@@ -1,10 +1,11 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import type { Tx } from '@italent/db';
 import { partTimePermissionCode, tenantLocalDate } from '@italent/domain';
 import { readEmploymentSettings, getCustomFieldsForInheritance } from '../employment/configuration.js';
 import { prepareInheritance, inheritancePreview, resolveEffectiveInheritance } from '../employment/inheritance.js';
 import { findPredecessor } from '../employment/read-model.js';
 import { readEmploymentEmployee } from '../employment/record-store.js';
-import { requireScopedEmploymentObject } from '../employment/context.js';
+import { requirePlaceRegionPreviewWrite, requireScopedEmploymentObject } from '../employment/context.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { resolveTransferForm } from './configuration.js';
@@ -52,6 +53,8 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
   // 未选部门的场景表单允许预览；有目标时与保存使用同一范围判定。
   if (prepared.fields.departmentId)
     await requireScopedEmploymentObject(tx, context, employeeId, prepared.fields.departmentId);
+  await requirePlaceRegionPreviewWrite(tx, context, 'create', input.employment.fields);
+  await validateProvinceCode(tx, input.employment.fields.placeRegionCode, 'placeRegionCode');
   const before = await findPredecessor(tx, ctx.tenantId, employeeId, input.employment.effectiveDate);
   const effective = await resolveEffectiveInheritance(tx, ctx, prepared, {
     staffId: before?.staffId ?? '',

@@ -8,7 +8,9 @@ const BOM = '﻿';
 /** 以这些字符开头的单元格会被表格软件当公式执行，前置单引号中和（CSV 注入）。 */
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
-function cell(text: string): string {
+function cell(text: string | number): string {
+  // 来自统计投影的数值不能成为公式，负值保持数值。用户录入的文本仍走前缀中和。
+  if (typeof text === 'number') return String(text);
   const safe = FORMULA_PREFIX.test(text) ? `'${text}` : text;
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
@@ -17,7 +19,7 @@ function cell(text: string): string {
 export function rosterCsv(
   columns: readonly Pick<RosterColumn, 'key' | 'label'>[],
   items: readonly Row[],
-  text: (key: string, value: unknown) => string = rosterCellText,
+  text: (key: string, value: unknown) => string | number = rosterCellText,
 ): string {
   const lines = [
     columns.map((column) => cell(column.label)).join(','),

@@ -1716,6 +1716,20 @@
       "when": 1796025181472,
       "tag": "0244_f574_org_legal_entity",
       "breakpoints": true
+    },
+    {
+      "idx": 245,
+      "version": "7",
+      "when": 1796101230268,
+      "tag": "0245_f605_employment_region",
+      "breakpoints": true
+    },
+    {
+      "idx": 246,
+      "version": "7",
+      "when": 1796140972664,
+      "tag": "0246_be16_integration_assignees",
+      "breakpoints": true
     }
   ]
 }

@@ -27,7 +27,12 @@ function expectedResolved(shape: Shape) {
   if (shape === 'position') return ['preset:positionId'];
   // 岗位 / 职级 / 职等 / 序列由职位带出，策略行是 none（不继承，也就没有延迟解析）
   const derived = ['preset:postId', 'preset:levelId', 'preset:gradeId', 'preset:sequenceId'];
-  return transferDeferredExcept(...derived, ...(shape === 'both' ? [] : ['preset:positionId']));
+  // F-605 §3.1：这三个具名调动表单的省份字段默认只读，保存时已继承前驱值。
+  return transferDeferredExcept(
+    'preset:placeRegionCode',
+    ...derived,
+    ...(shape === 'both' ? [] : ['preset:positionId']),
+  );
 }
 
 async function states(w: DeferralWorld, businessId: string) {
@@ -55,8 +60,10 @@ describe('AC-EMP-27 落地写 resolved（写点 #16）', () => {
       expect(value('preset:positionId')).toBe(shape === 'department' ? undefined : w.position.id);
       // 落地不追加载荷版本，策略行与形态保持；部门有 HR 覆盖值，不写解析行
       expect(await payloadVersions(w, transfer.id)).toEqual([1]);
-      expect(deferralShape(await states(w, transfer.id))).toBe(shape);
-      const department = (await states(w, transfer.id)).get('preset:departmentId');
+      const origins = await states(w, transfer.id);
+      expect(deferralShape(origins)).toBe(shape);
+      expect(origins.get('preset:placeRegionCode')).toMatchObject({ policy: 'inherit', resolved: null });
+      const department = origins.get('preset:departmentId');
       expect(department).toMatchObject({ resolved: null });
       expect(department?.lastWriter?.originKind).toBe('hr-input');
     },

@@ -109,6 +109,7 @@ import type { TransferInitiator } from '../transfer/access.js';
 
 // ---- 对象 ----------------------------------------------------------------------------------------------------
 const EMPLOYMENT = MODULE_OBJECTS.employmentRecord.code;
+const PLACE_REGION_PREVIEW = 'employment.placeRegionPreviewWrite';
 const EMPLOYEE = MODULE_OBJECTS.employee.code;
 const SETTINGS = MODULE_OBJECTS.employmentSettings.code;
 const CUSTOM_FIELD = MODULE_OBJECTS.employmentCustomField.code;
@@ -759,7 +760,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: INITIATOR_BUTTON,
-    guards: ['transfer.direct', 'transfer.previewInput', 'employment.employeePreviewWrite', TRANSFER_SOURCE],
+    guards: [
+      'transfer.direct',
+      'transfer.previewInput',
+      'employment.employeePreviewWrite',
+      TRANSFER_SOURCE,
+      PLACE_REGION_PREVIEW,
+    ],
     scope: guardScope('transfer.previewScope', NF_EMPLOYEE),
     fields: projector('transfer.preview', 'transfer.preview'),
     write: previewWrite,
@@ -1025,13 +1032,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     fields: RESPONSE,
     ...byId,
   }),
-  // 继承预览：resource=id 人员范围 404「任职数据不存在」；getEmployee 带范围 404「员工不存在」；prepareInheritance 后才查按钮
-  // Employment.Preview(detail)；再按继承出的部门 requireEmploymentScope（employment.inheritanceDepartment，404「任职数据不存在」）
+  // F-605 §3.1 / §4：继承预览沿用 Employment.Preview(detail) 和员工、目标部门范围。
+  // 带 placeRegionCode 时额外按 EmploymentRecord 校验新增字段权，响应由 employment.response 裁剪。
   'POST /employees/:id/preview': object({
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: ['employment.inheritanceDepartment'],
+    guards: ['employment.inheritanceDepartment', PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.employee', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1636,7 +1643,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [LINKAGE],
+    guards: [LINKAGE, PLACE_REGION_PREVIEW],
     scope: guardScope('employment.forwardPreview', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1649,7 +1656,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [DIRECT_OPERATION, LINKAGE],
+    guards: [DIRECT_OPERATION, LINKAGE, PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.business', NF_BUSINESS),
     fields: RESPONSE,
     write: previewWrite,
