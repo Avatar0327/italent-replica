@@ -73,13 +73,13 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-structure-position.ts': {
     SOURCE_OBJECT: '7ef703fc06b6',
-    positionSourceAccess: '22ae0bcf7d9f',
+    positionSourceAccess: '76eb0ad36f5e',
   },
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
     boardContext: '013df3956042',
     exportPositionCsv: 'dd4f032802db',
     loadBoardPeople: '85731d894762',
-    loadReport: '8844fc63825d',
+    loadReport: 'd9cce6c05dba',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
     'route:GET /api/tenant/analytics/hr-structure': '00896f567ce3',
@@ -89,7 +89,6 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': 'e4e37d7c5e42',
   },
   'apps/api/src/modules/analytics/hr-structure.ts': {
-    projectPositionEmployment: 'ad758b1190bd',
     structurePeople: '11fe4ee731ec',
   },
   'apps/api/src/modules/analytics/organization-candidates.ts': {
@@ -2535,7 +2534,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-candidates.ts#requireSequenceCandidates': '3a69953ebf24',
   'apps/api/src/modules/analytics/hr-structure-candidates.ts#requireStructureCandidates': '7fe55377c647',
   'apps/api/src/modules/analytics/hr-structure-position.ts#SOURCE_OBJECT': '962a8dd9a03e',
-  'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess': 'a85700dac51d',
+  'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess': 'faaca1c42e5f',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#boardContext': '89ec78ef64e3',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#exportPositionCsv': '0aeb58314289',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#loadBoardPeople': 'c760ba4bc9e3',
@@ -2551,7 +2550,6 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '180c56cf6367',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
     'cd089ff38cc1',
-  'apps/api/src/modules/analytics/hr-structure.ts#projectPositionEmployment': '34ad68813246',
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': '243a2b647817',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',

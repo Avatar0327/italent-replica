@@ -4444,13 +4444,7 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {
-        "scope": [
-          "employment visibility",
-          "scope.all",
-          "scopeSql"
-        ]
-      }
+      "primitives": {}
     },
     "GET /api/tenant/analytics/team-dashboard/components/:code": {
       "edge": {
@@ -4468,13 +4462,7 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {
-        "scope": [
-          "employment visibility",
-          "scope.all",
-          "scopeSql"
-        ]
-      }
+      "primitives": {}
     },
     "GET /api/tenant/approval/admin-logs": {
       "edge": {

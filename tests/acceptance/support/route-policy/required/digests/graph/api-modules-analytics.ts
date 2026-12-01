@@ -819,7 +819,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
+    '#HIDDEN',
     '#SOURCE_OBJECT',
+    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
@@ -967,10 +971,6 @@ export const GRAPH: Graph = {
     '#MAX_DEPTH',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
-  'apps/api/src/modules/analytics/hr-structure.ts#projectPositionEmployment': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
-    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
-  ],
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
     '#structurePeopleWhere',
@@ -981,7 +981,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-dashboard.ts#inServiceFrom',
     '#attribute',
     '#categoryName',
-    '#projectPositionEmployment',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': [
