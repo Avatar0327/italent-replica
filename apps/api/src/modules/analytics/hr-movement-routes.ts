@@ -213,45 +213,7 @@ function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRoute
   });
 }
 
-export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
-  router.get(HR_MOVEMENT_BASE, async (c) => {
-    const ctx = await boardContext(c, deps);
-    const read = await boardReadContext(c, deps, ctx, 'overview');
-    const components = await loadBoard(deps, read, true, (_tx, lookup) => movementComponents(lookup));
-    return c.json({
-      asOf: read.asOf,
-      hasDataPermission: read.scope.hasDataPermission,
-      components,
-    });
-  });
-
-  router.get(`${HR_MOVEMENT_BASE}/components/:code`, async (c) => {
-    const ctx = await boardContext(c, deps);
-    const read = await boardReadContext(c, deps, ctx, 'detail');
-    const { component, group } = componentQuery(c, 'detail');
-    const page = pageQuery(c);
-    const result = await loadBoard(deps, read, component.code === '3.1.36', async (tx, lookup) => {
-      const members = movementMembers(component.code, lookup(component.code), group)!;
-      const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
-      return {
-        total: members.length,
-        items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),
-      };
-    });
-    return c.json({
-      asOf: read.asOf,
-      ...component,
-      group: group ?? null,
-      total: result.total,
-      items: result.items,
-      page: page.page,
-      pageSize: page.pageSize,
-      hasDataPermission: read.scope.hasDataPermission,
-    });
-  });
-
-  registerComponentExportRoute(router, deps);
-
+function registerReportRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(`${HR_MOVEMENT_BASE}/reports/:report`, async (c) => {
     const ctx = await reportContext(c, deps);
     const report = HR_MOVEMENT_REPORTS.find((item) => item.code === c.req.param('report'));
@@ -322,4 +284,45 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
           : institutionSheet({ year: period.year, month: period.month! }, rows, stamp),
     });
   });
+}
+
+export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
+  router.get(HR_MOVEMENT_BASE, async (c) => {
+    const ctx = await boardContext(c, deps);
+    const read = await boardReadContext(c, deps, ctx, 'overview');
+    const components = await loadBoard(deps, read, true, (_tx, lookup) => movementComponents(lookup));
+    return c.json({
+      asOf: read.asOf,
+      hasDataPermission: read.scope.hasDataPermission,
+      components,
+    });
+  });
+
+  router.get(`${HR_MOVEMENT_BASE}/components/:code`, async (c) => {
+    const ctx = await boardContext(c, deps);
+    const read = await boardReadContext(c, deps, ctx, 'detail');
+    const { component, group } = componentQuery(c, 'detail');
+    const page = pageQuery(c);
+    const result = await loadBoard(deps, read, component.code === '3.1.36', async (tx, lookup) => {
+      const members = movementMembers(component.code, lookup(component.code), group)!;
+      const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+      return {
+        total: members.length,
+        items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),
+      };
+    });
+    return c.json({
+      asOf: read.asOf,
+      ...component,
+      group: group ?? null,
+      total: result.total,
+      items: result.items,
+      page: page.page,
+      pageSize: page.pageSize,
+      hasDataPermission: read.scope.hasDataPermission,
+    });
+  });
+
+  registerComponentExportRoute(router, deps);
+  registerReportRoutes(router, deps);
 }
