@@ -213,7 +213,7 @@ const placeRegionPreview = (site: Evidence, path?: Evidence): Obligation =>
       {
         role: 'impl',
         unit: `${CTX}#requirePlaceRegionPreviewWrite`,
-        anchor: 'operation, { fields: { placeRegionCode: fields.placeRegionCode } }',
+        anchor: 'fields: { placeRegionCode: fields.placeRegionCode }',
       },
       WRITE_OBJECT,
     ],
