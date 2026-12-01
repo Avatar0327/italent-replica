@@ -304,11 +304,12 @@ it('AC-HA-F608-T 异租户同名部门旧标量、新条件在 A/D/E 同形拒�
     [p.m30, A],
   ]);
   const before = await exportLogs();
+  const mixed: Query[] = [{ conditions: '[]' }, { linkage: '[]' }];
   for (const path of outlets) {
     for (const query of [{ departmentId: foreign.id }, condition('eq', [foreign.id])]) {
       await selectionDenied(get, path, query);
     }
-    for (const params of [{ conditions: '[]' }, { linkage: '[]' }]) {
+    for (const params of mixed) {
       await reject(get, path, suffix({ departmentId: A.id, ...params }), 400, 'VALIDATION_FAILED');
     }
   }
