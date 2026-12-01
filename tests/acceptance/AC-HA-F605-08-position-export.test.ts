@@ -3,17 +3,7 @@ import { sql, withTenant } from '@italent/db';
 import { HR_STRUCTURE_OBJECT, HR_STRUCTURE_REPORT_OBJECT, MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { Authorizer } from '../../apps/api/src/authorization.js';
-import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
-import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
-import {
-  boardClient,
-  managementScope,
-  STRUCTURE_BASE,
-  structureWorld,
-  TODAY,
-  type Report,
-} from './AC-HA-13a-support.js';
+import { STRUCTURE_BASE, structureWorld, TODAY, type Report, type StructureWorld } from './AC-HA-13a-support.js';
 import { downloadXlsx, expectModesEqual } from './AC-HA-F482-support.js';
 import { parseCsv } from './AC-HA-roster-support.js';
 import { addMember, BASE, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
@@ -26,25 +16,27 @@ const date = '2026-10-01';
 const asOf = `asOf=${date}`;
 const reportPath = `${STRUCTURE_BASE}/reports/position`;
 const downloadPath = `${reportPath}/export`;
-const fullScope = { ...EMPTY_SCOPE, all: true, hasDataPermission: true };
 const sourceFields = ['employmentType', 'employmentSource'];
 const sourceText = '=合成,"来源"';
 const click = (query = asOf) => `${downloadPath}?${query}`;
 
-async function setup() {
-  const { db } = database();
-  const w = await structureWorld(db, 'f605-position');
+async function setupPermission(w: StructureWorld, visibleOrgId: string) {
+  const { db } = w;
   const adminRecord = await bootstrapTenantAdmin(db, { tenantId: w.tenantId, userId: w.who.user }, cmd());
   const api = tenantApi(db, { authorize: undefined, clock: () => new Date(`${TODAY}T01:00:00Z`) });
   const permission = { db, tenant: w.session.tenant, admin: w.session.user, api, adminRecord, asAdmin: w.who };
   const user = await addMember(permission, 'f605-reader');
+  const boardUser = await addMember(permission, 'f605-board-reader');
   const profile = await createProfile(permission, 'f605-position-reader');
-  await makeGrantable(permission, [profile.id]);
+  const boardProfile = await createProfile(permission, 'f605-board-reader');
+  await makeGrantable(permission, [profile.id, boardProfile.id]);
   expect((await grant(permission, user.id, profile.id)).status).toBe(201);
+  expect((await grant(permission, boardUser.id, boardProfile.id)).status).toBe(201);
+
   const setFields = async (object: string, fields: readonly string[]) => {
     const response = await setObjectPermission(
       permission,
-      profile,
+      object === HR_STRUCTURE_OBJECT ? boardProfile : profile,
       {
         dataOperations: { create: false, update: false, delete: false },
         fields: fields.map((fieldCode) => ({ fieldCode, view: true, edit: false })),
@@ -54,15 +46,48 @@ async function setup() {
     );
     expect(response.status, await response.clone().text()).toBe(200);
   };
+  await setFields(HR_STRUCTURE_OBJECT, []);
   await setFields(HR_STRUCTURE_REPORT_OBJECT, []);
   await setFields(sourceObject, [...sourceFields, 'place', 'placeRegionCode']);
-  const range = await api.request('PUT', `${BASE}/profiles/${profile.id}/data-scopes/TenantBase`, {
-    ...w.who,
-    ifMatch: 0,
-    body: { targetKind: 'app', targetCode: '', seeAll: true },
-  });
-  expect(range.status, await range.clone().text()).toBe(200);
 
+  const revisions = new Map<string, number>();
+  async function saveScope(path: string, body: unknown, key = path) {
+    const response = await api.request('PUT', `${BASE}${path}`, {
+      ...w.who,
+      ifMatch: revisions.get(key) ?? 0,
+      body,
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const { revision } = (await response.json()) as { revision: number };
+    revisions.set(key, revision);
+  }
+  const setListPolicy = (object: string, management: boolean) =>
+    saveScope(`/scope-policies/TenantBase/${object}/page/${object}.list`, {
+      rules: management ? [{ dimension: 'management' }] : [],
+    });
+  const setListSeeAll = (object: string, seeAll: boolean) =>
+    saveScope(
+      `/profiles/${profile.id}/data-scopes/TenantBase`,
+      { targetKind: 'page', targetCode: `${object}.list`, seeAll },
+      object,
+    );
+
+  // 收回某一个列表的看全部时，只有该列表回落到此用户已配置的组织范围。
+  await saveScope(`/scopes/${user.id}/TenantBase`, {
+    kind: 'org_range',
+    orgRanges: [{ orgId: visibleOrgId, includeDescendants: false }],
+  });
+  for (const object of [HR_STRUCTURE_REPORT_OBJECT, sourceObject]) {
+    await setListPolicy(object, true);
+    await setListSeeAll(object, true);
+  }
+
+  return { api, user, boardUser, setFields, setListPolicy, setListSeeAll };
+}
+
+async function setup() {
+  const { db } = database();
+  const w = await structureWorld(db, 'f605-position');
   const visible = await w.org('@范围内,"组织"');
   const outside = await w.org('范围外组织');
   const child = await w.org('范围内下级', visible);
@@ -97,7 +122,8 @@ async function setup() {
       WHERE tenant_id=${w.tenantId} AND id=${zero.id}`);
   });
 
-  return { w, api, user, setFields, employee, visible, outside, a, b, zero, retired, hidden, removed, future, expired };
+  const rights = await setupPermission(w, visible.id);
+  return { w, ...rights, employee, visible, outside, a, b, zero, retired, hidden, removed, future, expired };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -109,8 +135,8 @@ beforeAll(async () => {
 const read = (path: string, headers?: Record<string, string>) =>
   x.api.request('GET', path, { user: x.user.id, tenant: x.w.tenantId, headers });
 
-async function page(get: typeof read = read, query = asOf) {
-  const response = await get(`${reportPath}?${query}`);
+async function page(query = asOf) {
+  const response = await read(`${reportPath}?${query}`);
   expect(response.status, await response.clone().text()).toBe(200);
   return (await response.json()) as Report;
 }
@@ -141,19 +167,47 @@ async function rejects(response: Response, status: number, code: string, details
   expect(await response.json()).toMatchObject({ error: { code, ...(details ? { details } : {}) } });
 }
 
-function scopedReader(options: { report?: typeof fullScope; source?: typeof fullScope; onlyBoard?: boolean }) {
-  const authorize: Authorizer = ({ action, resource }) =>
-    action === 'object.view' && (resource === HR_STRUCTURE_OBJECT || !options.onlyBoard);
-  registerScopeProvider(authorize, {
-    authorize: async (request) => authorize(request),
-    scope: async ({ objectCode }) =>
-      objectCode === sourceObject ? (options.source ?? fullScope) : (options.report ?? fullScope),
-    fields: async () => new Set(sourceFields),
-  });
-  return boardClient(x.w.db, x.w.who, authorize).get;
+const keys = (p: Report, prefix: string) => p.columns.filter(({ key }) => key.startsWith(prefix));
+
+function expectCsvProjection(report: Report, file: string[][]) {
+  const labelAliases: Record<string, string> = {
+    [`source:${sourceText}`]: `'${sourceText}`,
+    'source:+合成来源': "'+合成来源",
+  };
+  const labels = report.columns.map(({ key, label }) => labelAliases[key] ?? label);
+  for (const name of ['同名类别', '未填']) {
+    const duplicates = labels.flatMap((label, index) => (label === name ? [index] : []));
+    duplicates.slice(1).forEach((index, rank) => {
+      labels[index] = `${name}（${rank + 2}）`;
+    });
+  }
+  const values = (cells: Report['summary']['cells']) => report.columns.map(({ key }) => String(cells[key] ?? ''));
+  expect(file).toEqual([
+    ['一级组织', ...labels],
+    ...report.rows.map((row) => [
+      row.organizationId === x.visible.id ? `'${row.organizationName}` : row.organizationName,
+      ...values(row.cells),
+    ]),
+    ['合计', ...values(report.summary.cells)],
+  ]);
 }
 
-const keys = (p: Report, prefix: string) => p.columns.filter(({ key }) => key.startsWith(prefix));
+async function readPosition() {
+  const report = await page();
+  const file = await csv(await read(click()));
+  expectCsvProjection(report, file);
+  return { report, file };
+}
+
+function expectFullPosition({ report, file }: Awaited<ReturnType<typeof readPosition>>) {
+  expect(report.rows.map(({ organizationId }) => organizationId).sort()).toEqual([x.visible.id, x.outside.id].sort());
+  const inside = report.rows.find(({ organizationId }) => organizationId === x.visible.id)!;
+  expect(inside.cells).toMatchObject({ total: 5, [`source:${sourceText}`]: 1, [`category:${x.a.id}`]: 1 });
+  const outside = report.rows.find(({ organizationId }) => organizationId === x.outside.id)!;
+  expect(outside.cells).toMatchObject({ total: 1, 'source:范围外来源': 1, [`category:${x.hidden.id}`]: 1 });
+  expect(report.summary.cells).toMatchObject({ total: 6, 'source:': 2, 'source:范围外来源': 1 });
+  expect(file[0]).toEqual(expect.arrayContaining([`'${sourceText}`, '同名类别', '范围外来源', '范围外停用类别']));
+}
 
 describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
   it('类别按 ID 保留重名、有权可见的历史引用和当日有效零样本项', async () => {
@@ -183,51 +237,96 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
     for (const { id } of presets) expect(report.summary.cells[`category:${id}`]).toBe(0);
   });
 
-  it('报表范围裁行，源范围独立裁分项，CSV 与报表同列同值并中和公式', async () => {
-    const scope = managementScope(x.w.tenantId, [x.visible.id]);
-    const scoped = scopedReader({ report: scope, source: scope });
+  it('报表范围缩小后原样重放，范围外组织从 JSON 和 CSV 消失，恢复后回到原结果', async () => {
+    const before = await readPosition();
+    expectFullPosition(before);
+    await x.setListSeeAll(HR_STRUCTURE_REPORT_OBJECT, false);
+    try {
+      const { report, file } = await readPosition();
+      expect(
+        report.rows.map(({ organizationId }) => organizationId),
+        '缩小报表范围后仅保留授权组织',
+      ).toEqual([x.visible.id]);
+      expect(report.summary.cells).toMatchObject({
+        total: 4,
+        [`source:${sourceText}`]: 1,
+        [`category:${x.a.id}`]: 1,
+        'source:未填': 1,
+        'source:': 1,
+      });
+      expect(file.map(([label]) => label)).toEqual(['一级组织', `'@范围内,"组织"`, '合计']);
+      expect(file[0]).not.toContain('范围外来源');
+      expect(file[0]).not.toContain('范围外停用类别');
+    } finally {
+      await x.setListSeeAll(HR_STRUCTURE_REPORT_OBJECT, true);
+    }
+    expect(await readPosition()).toEqual(before);
+  });
+
+  it('仅缩小任职源范围时原样重放仍有报表行，来源与类别分项裁剪，恢复后回到原结果', async () => {
+    const before = await readPosition();
+    expectFullPosition(before);
+    await x.setListSeeAll(sourceObject, false);
+    try {
+      const { report, file } = await readPosition();
+      expect(report.rows.map(({ organizationId }) => organizationId)).toEqual(
+        before.report.rows.map(({ organizationId }) => organizationId),
+      );
+      expect(report.summary.cells).toMatchObject({
+        total: 6,
+        [`source:${sourceText}`]: 1,
+        [`category:${x.a.id}`]: 1,
+        'source:': 1,
+      });
+      const outside = report.rows.find(({ organizationId }) => organizationId === x.outside.id)!;
+      expect(outside.cells).toMatchObject({ total: 1, 'source:': 0, 'category:': 0 });
+      expect(keys(report, 'source:')).not.toContainEqual({ key: 'source:范围外来源', label: '范围外来源' });
+      expect(keys(report, 'category:').map(({ key }) => key)).not.toContain(`category:${x.hidden.id}`);
+      expect(file[0]).not.toContain('范围外来源');
+      expect(file[0]).not.toContain('范围外停用类别');
+
+      await x.setListPolicy(sourceObject, false);
+      const emptySource = await readPosition();
+      expect(keys(emptySource.report, 'category:')).toEqual([]);
+      expect(keys(emptySource.report, 'source:')).toEqual([]);
+      expect(emptySource.report.summary.cells.total).toBe(6);
+      expect(emptySource.file[0]).not.toContain('同名类别');
+    } finally {
+      await x.setListPolicy(sourceObject, true);
+      await x.setListSeeAll(sourceObject, true);
+    }
+    expect(await readPosition()).toEqual(before);
+  });
+
+  it('部门筛选下 CSV 与报表同列同值并中和公式', async () => {
     const query = `${asOf}&departmentId=${x.visible.id}&departmentIncludeChildren=false&employType=internal`;
-    const report = await page(scoped, query);
+    const report = await page(query);
     expect(report.rows.map(({ organizationId }) => organizationId)).toEqual([x.visible.id]);
     expect(report.summary.cells).toMatchObject({ total: 4, 'source:未填': 1, 'source:': 1 });
-    const broad = await page(scopedReader({ source: scope }));
-    expect(broad.summary.cells).toMatchObject({ total: 6, 'source:': 1 });
-    const outside = broad.rows.find(({ organizationId }) => organizationId === x.outside.id)!;
-    expect(outside.cells).toMatchObject({ total: 1, 'source:': 0, 'category:': 0 });
-    expect(keys(broad, 'source:')).not.toContainEqual({ key: 'source:范围外来源', label: '范围外来源' });
-    expect(keys(broad, 'category:').map(({ key }) => key)).not.toContain(`category:${x.hidden.id}`);
-    const emptySource = await page(scopedReader({ source: EMPTY_SCOPE }));
-    expect(keys(emptySource, 'category:')).toEqual([]);
-    expect(keys(emptySource, 'source:')).toEqual([]);
-    expect(emptySource.summary.cells.total).toBe(6);
+    const file = await csv(await read(click(query)));
+    expectCsvProjection(report, file);
+    expect(file[0]).toContain(`'${sourceText}`);
+    expect(file[0]).toContain("'+合成来源");
+    expect(file[1]?.[0]).toBe(`'@范围内,"组织"`);
+  });
 
-    const file = await csv(await scoped(click(query)));
-    const labelAliases: Record<string, string> = {
-      [`source:${sourceText}`]: `'${sourceText}`,
-      'source:+合成来源': "'+合成来源",
-    };
-    const labels = report.columns.map(({ key, label }) => labelAliases[key] ?? label);
-    for (const name of ['同名类别', '未填']) {
-      const duplicates = labels.flatMap((label, index) => (label === name ? [index] : []));
-      duplicates.slice(1).forEach((index, rank) => {
-        labels[index] = `${name}（${rank + 2}）`;
-      });
+  it('同租户仅授人员结构看板查看权可读取看板，报表和 CSV 均通用拒绝', async () => {
+    const asBoardReader = { user: x.boardUser.id, tenant: x.w.tenantId };
+    const board = await x.api.request('GET', `${STRUCTURE_BASE}?${asOf}`, asBoardReader);
+    expect(board.status, await board.clone().text()).toBe(200);
+    const before = await logs();
+    for (const path of [`${reportPath}?${asOf}`, click()]) {
+      const response = await x.api.request('GET', path, asBoardReader);
+      await rejects(response.clone(), 403, 'FORBIDDEN');
+      expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message: '无权执行该操作' } });
     }
-    const values = (cells: Report['summary']['cells']) => report.columns.map(({ key }) => String(cells[key] ?? ''));
-    expect(file).toEqual([
-      ['一级组织', ...labels],
-      [`'@范围内,"组织"`, ...values(report.rows[0]!.cells)],
-      ['合计', ...values(report.summary.cells)],
-    ]);
-    const denied = scopedReader({ onlyBoard: true });
-    await rejects(await denied(click()), 403, 'FORBIDDEN');
+    expect(await logs()).toEqual(before);
   });
 
   it('同一会话撤来源字段、再撤类别字段，当前范围与相邻省份／旧文本权不能保住动态列', async () => {
+    const before = await readPosition();
+    expectFullPosition(before);
     try {
-      const before = await page();
-      expect(keys(before, 'source:')).toContainEqual({ key: `source:${sourceText}`, label: sourceText });
-      expect((await csv(await read(click())))[0]).toContain(`'${sourceText}`);
       await x.setFields(sourceObject, ['employmentType', 'place', 'placeRegionCode']);
       const withoutSource = await page();
       expect(keys(withoutSource, 'source:')).toEqual([]);
@@ -239,7 +338,7 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
       await x.setFields(sourceObject, ['place', 'placeRegionCode']);
       const withoutCategory = await page();
       expect(keys(withoutCategory, 'category:')).toEqual([]);
-      expect(withoutCategory.summary.cells.total).toBe(before.summary.cells.total);
+      expect(withoutCategory.summary.cells.total).toBe(before.report.summary.cells.total);
       expect((await csv(await read(click())))[0]).toEqual([
         '一级组织',
         ...withoutCategory.columns.map(({ label }) => label),
@@ -247,6 +346,7 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
     } finally {
       await x.setFields(sourceObject, [...sourceFields, 'place', 'placeRegionCode']);
     }
+    expect(await readPosition()).toEqual(before);
   });
 
   it('省份、重复键、分页、mode 均无 CSV，也不能把省份注入任职报表查询', async () => {
@@ -264,8 +364,14 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
 
   it('空表仅表头，每次成功记一条最小审计，审计被拒时无附件', async () => {
     const before = await logs();
-    const empty = scopedReader({ report: EMPTY_SCOPE });
-    expect(await csv(await empty(click()))).toHaveLength(1);
+    await x.setListSeeAll(HR_STRUCTURE_REPORT_OBJECT, false);
+    try {
+      await x.setListPolicy(HR_STRUCTURE_REPORT_OBJECT, false);
+      expect(await csv(await read(click()))).toHaveLength(1);
+    } finally {
+      await x.setListPolicy(HR_STRUCTURE_REPORT_OBJECT, true);
+      await x.setListSeeAll(HR_STRUCTURE_REPORT_OBJECT, true);
+    }
     const first = await csv(await read(click(), { 'x-source-page': '/hr-structure' }));
     expect(await csv(await read(click()))).toEqual(first);
     const after = await logs();
