@@ -13,7 +13,7 @@ const root = '10000000-0000-4000-8000-000000000081';
 const child = '10000000-0000-4000-8000-000000000082';
 const sequence = '10000000-0000-4000-8000-000000000083';
 const group = '甲 & / +';
-const form = `${prefix}FullTime`;
+const form = 'zz_fer2f_full_time';
 const category = `${prefix}人员 & 类别`;
 const otherTenant = '10000000-0000-4000-8000-000000000092';
 
@@ -64,13 +64,25 @@ const query = (page: Page) => page.getByRole('button', { name: /^查\s*询$/ });
 const lookup = (page: Page, name: string) => page.getByRole('combobox', { name, exact: true });
 const open = (page: Page, code = '6.01') => card(page, code).getByRole('button', { name: '查看详情', exact: true });
 
+async function equalTo(page: Page, field: string) {
+  const control = lookup(page, `${field}运算符`);
+  await expect(control).toBeEnabled();
+  await control.press('ArrowDown');
+  await page
+    .locator('.ant-select-dropdown:visible:not([class*="-leave"])')
+    .locator('.ant-select-item-option-content')
+    .filter({ hasText: /^等于$/ })
+    .click();
+}
 async function select(page: Page, field: string, label: string) {
+  await equalTo(page, field);
   await lookup(page, field).click();
   await page
     .locator('.ant-select-dropdown:visible:not([class*="-leave"])')
     .locator('.ant-select-tree-title, .ant-select-item-option-content')
     .filter({ hasText: label })
     .click({ timeout: 8000 });
+  await lookup(page, field).press('Escape');
 }
 
 function hold() {
@@ -104,6 +116,37 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/employment/employment-types/options', (route) =>
     route.fulfill({ json: { items: [{ id: 'ignored', name: category }] } }),
   );
+});
+
+test('AC-FE-F550 B49 保存的部门撤权后整份作废并提示，不查剩余条件', async ({ page }) => {
+  const filters: (string | null)[] = [];
+  await page.route(boardPath, (route) => {
+    const { searchParams } = new URL(route.request().url());
+    filters.push(searchParams.get('conditions'));
+    return route.fulfill({ json: board() });
+  });
+  await page.goto('/hr-dashboard/structure');
+  await expect(lookup(page, '任职部门运算符')).toBeEnabled();
+  await select(page, '任职部门', `${prefix}机构`);
+  await select(page, '职位序列', `${prefix}序列`);
+  await query(page).click();
+  await expect(page.getByText(/已应用筛选.*ZZ_FER2F_机构.*ZZ_FER2F_序列/)).toBeVisible();
+  expect(JSON.parse(filters.at(-1)!)).toEqual([
+    { field: 'departmentId', op: 'eq', includeChildren: true, values: [root] },
+    { field: 'sequenceId', op: 'eq', values: [sequence] },
+  ]);
+  await page.route(candidatePath, (route) =>
+    route.fulfill({ json: { items: [{ id: child, name: prefix + '其他部门', parentId: null, enabled: true }] } }),
+  );
+  await page.reload();
+  await expect(page.getByText('已保存的筛选已失效，已恢复默认'), '撤权后应提示整份记忆已作废').toBeVisible();
+  await expect
+    .poll(() => filters.slice(2), { message: '撤权后仅允许默认查询，不发送仍有权的残余条件' })
+    .toEqual([null]);
+  await expect(page.getByText(prefix + '机构', { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect.poll(() => filters.slice(2)).toEqual([null, null]);
+  await expect(page.getByText('已保存的筛选已失效，已恢复默认')).toHaveCount(0);
 });
 
 test('AC-FE-R2f-01 只授 B49 的身份直接进 B49，B48 无页签且直链无权、无 B48 请求', async ({ page }) => {
@@ -156,17 +199,21 @@ test('AC-FE-R2f-03 全部组件、组织开关、编码和名称、按组分页�
   await query(page).click();
   const expected = {
     asOf: today,
-    institutionId: root,
-    institutionIncludeChildren: 'false',
-    departmentId: root,
-    departmentIncludeChildren: 'false',
-    sequenceId: sequence,
-    employmentForm: form,
-    employmentType: category,
+    conditions: JSON.stringify([
+      { field: 'institutionId', op: 'eq', values: [root], includeChildren: false },
+      { field: 'departmentId', op: 'eq', values: [root], includeChildren: false },
+      { field: 'sequenceId', op: 'eq', values: [sequence] },
+      { field: 'employmentForm', op: 'eq', values: [form] },
+      { field: 'employmentType', op: 'eq', values: [category] },
+    ]),
   };
   await expect.poll(() => calls[1] && Object.fromEntries(calls[1].searchParams)).toEqual(expected);
-  await card(page, '6.14')
-    .getByRole('button', { name: /查看详情.*合成分组甲/ })
+  await open(page, '6.14').click();
+  await lookup(page, '分组').press('ArrowDown');
+  await page
+    .locator('.ant-select-dropdown:visible')
+    .locator('.ant-select-item-option-content')
+    .filter({ hasText: '合成分组甲' })
     .click();
   const drawer = page.getByRole('dialog');
   await expect(drawer.getByText(`${prefix}row_1`)).toBeVisible();
@@ -174,7 +221,7 @@ test('AC-FE-R2f-03 全部组件、组织开关、编码和名称、按组分页�
   await expect(drawer.getByText('共 24 条')).toBeVisible();
   await drawer.getByTitle('2', { exact: true }).click();
   await expect(drawer.getByText(`${prefix}row_2`)).toBeVisible();
-  expect(calls.slice(2).map((url) => [url.pathname, Object.fromEntries(url.searchParams)])).toEqual(
+  expect(calls.slice(3).map((url) => [url.pathname, Object.fromEntries(url.searchParams)])).toEqual(
     ['1', '2'].map((page) => [`${base}/components/6.14`, { ...expected, group, page, pageSize: '20' }]),
   );
 
@@ -197,7 +244,7 @@ test('AC-FE-R2f-11 候选分别降级，可选范围外组织，区分空范围�
   await page.route('**/job/sequences?*', (route) => route.fulfill({ status: 403 }));
   await page.route('**/employment/employment-types/options', (route) => route.fulfill({ status: 503 }));
   await page.route(boardPath, (route) => {
-    const org = new URL(route.request().url()).searchParams.get('departmentId');
+    const org = JSON.parse(new URL(route.request().url()).searchParams.get('conditions') ?? '[]')[0]?.values[0];
     return route.fulfill({ json: board(0, org === root) });
   });
   await page.route(detailPath, (route) => route.fulfill({ json: detail(route, 'unused', 0) }));
@@ -206,7 +253,7 @@ test('AC-FE-R2f-11 候选分别降级，可选范围外组织，区分空范围�
   await expect(lookup(page, '职位序列')).toBeDisabled();
   await expect(lookup(page, '人员类别')).toBeDisabled();
   await expect(page.getByText('筛选项暂不可用', { exact: true })).toHaveCount(2);
-  await expect(lookup(page, '用工形式')).toBeEnabled();
+  await expect(lookup(page, '用工形式运算符')).toBeEnabled();
   await expect(page.getByText('无数据权限', { exact: true })).toBeVisible();
   await expect(open(page)).toBeDisabled();
   await select(page, '任职部门', `${prefix}机构`);
@@ -247,13 +294,21 @@ test('AC-FE-R2f-11 职位序列末页失败不展示半页候选，可独立重�
   expect(calls).toEqual([1, 2]);
   failLastPage = false;
   await retry.click();
-  await expect(lookup(page, '职位序列')).toBeEnabled();
+  await expect(lookup(page, '职位序列运算符')).toBeEnabled();
+  await equalTo(page, '职位序列');
   expect(calls).toEqual([1, 2, 1, 2]);
-  await lookup(page, '职位序列').fill('末页序列');
-  await page.locator('.ant-select-dropdown:visible').getByText(`${prefix}末页序列`, { exact: true }).click();
+  await lookup(page, '职位序列').press('ArrowDown');
+  await lookup(page, '职位序列').fill('末页序列', { timeout: 5000 });
+  await page
+    .locator('.ant-select-dropdown:visible')
+    .locator('.ant-select-item-option-content')
+    .filter({ hasText: `${prefix}末页序列` })
+    .click();
   const applied = page.waitForRequest(boardPath);
   await query(page).click();
-  expect(new URL((await applied).url()).searchParams.get('sequenceId')).toBe(sequence);
+  expect(JSON.parse(new URL((await applied).url()).searchParams.get('conditions')!)).toEqual([
+    { field: 'sequenceId', op: 'eq', values: [sequence] },
+  ]);
 });
 
 test('AC-FE-R2f-11 400、404、413、429、503 回收旧图，限流到期后只能手动重试', async ({ page }) => {
@@ -391,6 +446,7 @@ test('AC-FE-R2f-11 切页和换租户后拒绝迟到的旧图、明细与候选'
   await page.goto('/hr-dashboard/structure');
   await expect(card(page).getByText(/\b7\b/)).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await equalTo(page, '任职机构');
   await lookup(page, '任职机构').click();
   await expect(page.getByRole('treeitem', { name: `${prefix}新租户` })).toBeVisible();
   await expect(page.getByText(`${prefix}旧租户`, { exact: true })).toHaveCount(0);

@@ -343,7 +343,10 @@ export async function hrDashboardPage(
   page: { readonly limit: number; readonly offset: number },
 ) {
   const result = await pageRows(tx, indicatorRows(code, a), page);
-  return { total: result.total, items: result.items.map(({ id, employeeId }) => ({ id, employeeId })) };
+  return {
+    total: result.total,
+    items: result.items.map(({ id, employeeId, organizationId }) => ({ id, employeeId, organizationId })),
+  };
 }
 
 /** 候选行（id / employee_id / org_id 三列，id 唯一）的一页，按 id 排序；BE-13a 合同情况看板同用。 */

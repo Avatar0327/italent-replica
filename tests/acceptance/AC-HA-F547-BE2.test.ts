@@ -1,6 +1,12 @@
 import { routeManifest, type Authorizer } from '@italent/api';
 import { sql, withTenant } from '@italent/db';
-import { buttonResource, HR_MOVEMENT_OBJECT, HR_STRUCTURE_OBJECT, MODULE_OBJECTS } from '@italent/domain';
+import {
+  buttonResource,
+  HR_MOVEMENT_OBJECT,
+  HR_STRUCTURE_OBJECT,
+  MODULE_OBJECTS,
+  PERSONNEL_OBJECT,
+} from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
@@ -32,6 +38,8 @@ import { HR_STRUCTURE as REQUIRED_STRUCTURE } from './support/route-policy/requi
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 
 const database = useTestDb();
+/** 名称披露额外取范围的两个对象（人员、组织）；这里不授权它们。 */
+const NAME_OBJECTS: string[] = [PERSONNEL_OBJECT, MODULE_OBJECTS.organization.code];
 const structure = { base: STRUCTURE_BASE, name: 'hr-structure', object: HR_STRUCTURE_OBJECT, asOf: TODAY };
 const movement = { base: MOVEMENT_BASE, name: 'hr-movement', object: HR_MOVEMENT_OBJECT, asOf: MOVEMENT_TODAY };
 const COLUMNS = ['明细行 ID', '员工 ID', '组织 ID'];
@@ -365,6 +373,8 @@ function controlledRead(
   registerScopeProvider(authorize, {
     scope: async ({ tenantId, objectCode, pageCode, dataSourceCode }) => {
       expect(tenantId).toBe(who.tenant);
+      // 明细名称披露（F-542）只会另取人员 / 组织对象的范围；没授它们 = 不披露名称。其它对象仍必须是已授权的看板
+      if (NAME_OBJECTS.includes(objectCode!)) return EMPTY_SCOPE;
       expect(grants.has(objectCode!)).toBe(true);
       expect([pageCode, dataSourceCode]).toEqual([`${objectCode}.list`, `${objectCode}.list`]);
       return scopes.get(objectCode!) ?? EMPTY_SCOPE;

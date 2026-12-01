@@ -14,7 +14,15 @@ import { domainConstants } from './domains.js';
 import { objectFacts } from './objects.js';
 import { scanPrimitives } from './primitives.js';
 import { probeEdges } from './probe.js';
-import { closureText, indexSources, matchRegistrations, moduleDirs, scanMaxDepth, scanRegistrations } from './scan.js';
+import {
+  anchoredObjectAction,
+  closureText,
+  indexSources,
+  matchRegistrations,
+  moduleDirs,
+  scanMaxDepth,
+  scanRegistrations,
+} from './scan.js';
 
 export type { ObservedContract, ObservedRoute } from './contract.js';
 
@@ -61,7 +69,8 @@ export async function observeContract(
     const edge = edges[key];
     if (!edge) throw new Error(`边界探测缺少 ${key}`);
     // 准入 / 披露的区分只由必需项显式表决定（required/，DEC-348②）：这里扫完整闭包，不做语法切分
-    const primitives = scanPrimitives({ deep, near }, route.method, module, route.path);
+    const objectAction = anchoredObjectAction(index, key, hits);
+    const primitives = scanPrimitives({ deep, near, objectAction }, route.method, module, route.path);
     const objects = objectFacts(index, near, module, dirs);
     routes[key] = { module, edge, primitives: { ...primitives, ...(objects.length ? { objectOp: objects } : {}) } };
   }

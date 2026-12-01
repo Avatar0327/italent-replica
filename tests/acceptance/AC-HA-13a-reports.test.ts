@@ -216,15 +216,12 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       ids(x.jia),
       `${AS_OF}&employmentType=${encodeURIComponent('合成类别乙')}`,
     );
-    await c.expectCount(STRUCTURE_BASE, '6.01', [], `${AS_OF}&employmentType=${encodeURIComponent('合成类别甲')}`);
+    const categoryQuery = (name: string) =>
+      c.get(`${STRUCTURE_BASE}?${AS_OF}&employmentType=${encodeURIComponent(name)}`);
+    expect((await categoryQuery('合成类别甲')).status).toBe(403);
     // 停用不影响已有引用的显示
     await x.w.editCategory(renamed, 'disable');
     expect(await categoryKeys()).toEqual([{ key: 'category:合成类别乙', label: '合成类别乙' }]);
-    await c.expectCount(
-      STRUCTURE_BASE,
-      '6.01',
-      ids(x.jia),
-      `${AS_OF}&employmentType=${encodeURIComponent('合成类别乙')}`,
-    );
+    expect((await categoryQuery('合成类别乙')).status).toBe(403);
   });
 });

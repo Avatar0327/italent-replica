@@ -4,6 +4,7 @@ import {
   ORG_ADJUSTMENT_FORM_FIELDS,
 } from '../org-adjustment/fields.js';
 import { CONTRACT_FIELDS } from '../contracts/rules.js';
+import { PLACE_REGION_FIELD } from '../personnel/fields.js';
 import { TRANSFER_LINKAGE_FIELDS } from '../approval/transfer-view.js';
 import { OFFER_BUTTONS, OFFER_FIELDS, OFFER_STATUS_FIELDS } from '../offer/rules.js';
 import { OFFER_APPROVAL_PROGRESS_FIELDS, OFFER_BATCH_FIELDS } from '../offer/approval.js';
@@ -38,6 +39,7 @@ import {
 import type { ButtonDefinition, DataOperation, ObjectDefinition } from './object-permission.js';
 
 export const ORG_EMPLOYEE_APP = 'TenantBase';
+export const ORG_LEGAL_ENTITY_BUTTON = 'setLegalEntity';
 const systemFields = [
   'id',
   'tenantId',
@@ -268,6 +270,7 @@ export const MODULE_OBJECTS = {
     'Organization',
     [
       'code',
+      'companyId',
       'name',
       'shortName',
       'broadType',
@@ -290,6 +293,7 @@ export const MODULE_OBJECTS = {
     ],
     [
       ...crud,
+      button(ORG_LEGAL_ENTITY_BUTTON, 'detail', 'update'),
       button('reserve', 'list', 'create'),
       button('release', 'detail', 'delete'),
       button('validate', 'detail'),
@@ -601,6 +605,7 @@ export const MODULE_OBJECTS = {
       'levelId',
       'gradeId',
       'place',
+      PLACE_REGION_FIELD.code,
       'directManagerId',
       'dottedManagerId',
       'employmentType',
@@ -714,6 +719,8 @@ export const MODULE_OBJECTS = {
       ...RETIREMENT_INTENTION_SNAPSHOT_FIELDS,
       // 兼职：原定结束日期取申请版本，任职状态 / 视图归属按期限链派生，只可授查看
       ...PART_TIME_SYSTEM_FIELDS,
+      // F-361① S2（DEC-1026①）：删除任职记录时填的原因，只进审计 before 快照；只可授查看，预置角色同“备注”
+      'deleteReason',
     ],
   ),
 } as const satisfies Record<string, ObjectDefinition>;

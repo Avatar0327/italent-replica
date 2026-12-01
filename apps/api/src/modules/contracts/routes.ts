@@ -49,6 +49,7 @@ import { auditActor } from '../../system-actor.js';
 import { rawImportRows, rawUuid, recordOperationLog, withFailedImportLog } from '../../audit/record.js';
 import { policedSub } from '../../route-policy/index.js';
 import { CONTRACT_POLICIES } from './policy.js';
+import { hasContractMasterListScope } from './master-list.js';
 
 type C = Context<TenantEnv>;
 export async function routeContext(c: C, deps: TenantRouteDeps, object = CONTRACT_OBJECT, write = false) {
@@ -383,7 +384,7 @@ function registerMasters(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         tx
           .select()
           .from(table)
-          .where(sql`${table.tenantId}=${ctx.tenantId} AND ${ctx.scope?.all ?? false}`)
+          .where(sql`${table.tenantId}=${ctx.tenantId} AND ${hasContractMasterListScope(ctx.scope)}`)
           .orderBy(...(kind === 'types' ? [contractTypes.displayOrder, contractTypes.code] : [table.id]))
           .limit(page.limit)
           .offset(page.offset),

@@ -1981,6 +1981,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/welcome-letters.ts#readWelcomeLetter',
   ],
   'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS': [
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     '#OPERATIONS',
     '#RESOURCES',
     '#receipt',
