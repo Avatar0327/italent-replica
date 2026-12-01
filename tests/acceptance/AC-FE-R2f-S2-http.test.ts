@@ -101,8 +101,6 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
     asOf: TODAY,
     institutionId: parent.id,
     departmentId: parent.id,
-    employmentForm: form!.code,
-    employmentType: categoryName,
   };
   const board = await overview(filters);
   expect(board).toMatchObject({ asOf: TODAY, hasDataPermission: true });
@@ -115,13 +113,23 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   for (const zero of [
     { ...filters, institutionIncludeChildren: 'false' },
     { ...filters, departmentIncludeChildren: 'false' },
-    { ...filters, employmentType: category.id },
-    { ...filters, employmentForm: form!.name },
     { departmentId: outside.id },
   ]) {
     const empty = await overview(zero);
     expect(empty.hasDataPermission).toBe(true);
     expect(empty.components[0]?.value, JSON.stringify(zero)).toBe(0);
+  }
+
+  const unauthorizedFilters: Record<string, string>[] = [
+    { employmentForm: form!.code },
+    { employmentType: categoryName },
+  ];
+  for (const unauthorized of unauthorizedFilters) {
+    const response = await get(structureOverviewUrl({ ...filters, ...unauthorized }));
+    expect(response.status, '单授 B49 不能以任职字典标量查数').toBe(403);
+    expect(await response.json()).toEqual({
+      error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' },
+    });
   }
 
   const detail = await json<StructureDetail>(await get(structureDetailUrl('6.14', filters, 1, '女')));

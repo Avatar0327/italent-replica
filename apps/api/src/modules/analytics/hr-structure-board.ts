@@ -23,6 +23,8 @@ import {
   type HrStructureCode,
   type HrStructureReportCode,
 } from '@italent/domain';
+import { unavailableBoardSelection, type BoardCondition, type BoardLinkage } from './board-query.js';
+import type { StructureField, StructureSource } from './hr-structure-query.js';
 import type { DictionaryItem, OrgTree, StructurePerson } from './hr-structure.js';
 
 type Person = StructurePerson;
@@ -133,17 +135,79 @@ function groups(rule: Rule, people: readonly Person[], x: StructureLookup) {
 }
 const option = (rule: Rule, x: StructureLookup) => (key: string) => ({ key, label: rule.label?.(key, x) ?? key });
 
+type RowsForComponent = (code: HrStructureCode) => readonly Person[];
+const fieldValue: Readonly<Record<StructureField, (person: Person, lookup: StructureLookup) => string | null>> = {
+  institutionId: institution,
+  departmentId: (person) => person.departmentId,
+  sequenceId: (person) => person.sequenceId,
+  employmentForm: (person) => person.employmentForm,
+  employmentType: (person) => person.employmentType,
+};
+
+function fieldPredicate(condition: BoardCondition<StructureField>, lookup: StructureLookup) {
+  const { field, op } = condition;
+  const read = (person: Person) => fieldValue[field](person, lookup);
+  if (!('values' in condition)) {
+    return (person: Person) => (op === 'not_empty') === Boolean(read(person));
+  }
+  const { tree } = lookup;
+  // 机构筛选允许已披露的部门选项，部门节点在机构字段的等于运算中命中空集。
+  const selected = new Set(
+    field === 'institutionId' ? condition.values.filter((id) => tree.institution(id) === id) : condition.values,
+  );
+  const expand = (field === 'departmentId' || field === 'institutionId') && condition.includeChildren !== false;
+  return (person: Person) => {
+    const value = read(person);
+    if (!value) return false;
+    const hit = expand ? tree.chain(value).some((id) => selected.has(id)) : selected.has(value);
+    return op === 'eq' ? hit : !hit;
+  };
+}
+
+/** F-608 §2.2 / §5.1：用已筛选的披露行复核所有来源，再按目标应用精确组键。 */
+export function structureRowsByComponent(
+  people: readonly Person[],
+  lookup: StructureLookup,
+  conditions: readonly BoardCondition<StructureField>[],
+  linkage: readonly BoardLinkage<StructureSource>[],
+): RowsForComponent {
+  const predicates = conditions.map((condition) => fieldPredicate(condition, lookup));
+  const base = predicates.length ? people.filter((person) => predicates.every((match) => match(person))) : people;
+  const sources = linkage.map(({ source, points }) => {
+    const rule = RULES[source]!;
+    const key = (person: Person) => rule.key!(person, lookup);
+    const wanted = new Set(points.map(({ group }) => group));
+    const missing = new Set(wanted);
+    for (const person of base) {
+      // 6.11 必须存在分子样本才可选点，应用联动时按同机构的全体人员匹配。
+      if (member(rule, person, lookup)) missing.delete(key(person));
+      if (!missing.size) break;
+    }
+    if (missing.size) unavailableBoardSelection();
+    return { source, matches: (person: Person) => wanted.has(key(person)) };
+  });
+  return (code) => {
+    const applicable = sources.filter(({ source }) => source !== code);
+    return applicable.length ? base.filter((person) => applicable.every(({ matches }) => matches(person))) : base;
+  };
+}
+
 /** 看板 14 个组件（与图形无关的数据）。 */
-export function structureComponents(people: readonly Person[], x: StructureLookup) {
+export function structureComponents(
+  people: readonly Person[],
+  x: StructureLookup,
+  rowsForComponent?: RowsForComponent,
+) {
   return HR_STRUCTURE_COMPONENTS.map((component) => {
     const rule = RULES[component.code];
     if (!rule) return { ...component, value: null, groups: null };
-    const members = componentMembers(component.code, people, x)!;
+    const rows = rowsForComponent?.(component.code) ?? people;
+    const members = componentMembers(component.code, rows, x)!;
     if (rule.sample) {
       const samples = members.map((p) => rule.sample!(p, x.asOf)!);
       return { ...component, value: segmentAverage(samples), count: samples.length, groups: null };
     }
-    return { ...component, value: members.length, groups: rule.key ? groups(rule, people, x) : null };
+    return { ...component, value: members.length, groups: rule.key ? groups(rule, rows, x) : null };
   });
 }
 
@@ -254,50 +318,16 @@ export function structureReport(
   };
 }
 
-/**
- * 看板级 / 报表筛选：任职机构、任职部门、职务序列、用工形式、人员类别；数字与明细都先过这一步（看板与报表共用，DEC-385③）。
- * 任职机构 / 任职部门各有一个“包含下级”开关，缺省 = 勾选（规格 35 B49「F-437 补」）。
- */
+/** 报表和团队看板沿用原部门筛选（规格 35，DEC-385③）。 */
 export interface StructureFilter {
-  readonly institutionId?: string;
-  readonly institutionIncludeChildren?: boolean;
   readonly departmentId?: string;
   readonly departmentIncludeChildren?: boolean;
-  readonly sequenceId?: string;
-  readonly employmentForm?: string;
-  readonly employmentType?: string;
-}
-
-type Match = (p: Person) => boolean;
-const ANY: Match = () => true;
-const NOBODY: Match = () => false;
-
-/**
- * 任职机构按员工的任职机构（最近的机构类型上级，与 6.04 同源）匹配；含下级时从员工的任职机构往上找，不从任职部门找，
- * 否则部门节点会匹配到它下面的人。所选节点本身不是任职机构（部门类型节点）时空集、不报错（规格 35 B49「F-437 补」）。
- */
-function institutionMatch(tree: OrgTree, id: string | undefined, includeChildren = true): Match {
-  if (!id) return ANY;
-  if (tree.institution(id) !== id) return NOBODY;
-  return includeChildren
-    ? (p) => tree.chain(tree.institution(p.departmentId)).includes(id)
-    : (p) => tree.institution(p.departmentId) === id;
-}
-function departmentMatch(tree: OrgTree, id: string | undefined, includeChildren = true): Match {
-  if (!id) return ANY;
-  return includeChildren ? (p) => tree.chain(p.departmentId).includes(id) : (p) => p.departmentId === id;
 }
 
 export function filterPeople(people: readonly Person[], filter: StructureFilter, tree: OrgTree): Person[] {
-  const f = filter;
-  const institution = institutionMatch(tree, f.institutionId, f.institutionIncludeChildren);
-  const department = departmentMatch(tree, f.departmentId, f.departmentIncludeChildren);
-  return people.filter(
-    (p) =>
-      institution(p) &&
-      department(p) &&
-      (!f.sequenceId || p.sequenceId === f.sequenceId) &&
-      (!f.employmentForm || p.employmentForm === f.employmentForm) &&
-      (!f.employmentType || p.employmentType === f.employmentType),
-  );
+  const { departmentId, departmentIncludeChildren = true } = filter;
+  if (!departmentId) return [...people];
+  return departmentIncludeChildren
+    ? people.filter((p) => tree.chain(p.departmentId).includes(departmentId))
+    : people.filter((p) => p.departmentId === departmentId);
 }

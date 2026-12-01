@@ -33,9 +33,79 @@ const view = (path: string, object: string, constant: string, context: string): 
 });
 const board = (path: string) => view(path, 'TenantBase.HrStructure', 'HR_STRUCTURE_OBJECT', 'boardContext');
 
+const CANDIDATES = 'apps/api/src/modules/analytics/hr-structure-candidates.ts';
+const GUARD = 'hrStructure.candidates';
+const MODULE_OBJECTS = 'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS';
+const CANDIDATE_GATE: Evidence = {
+  role: 'call',
+  unit: `${ROUTES}#loadBoardPeople`,
+  anchor: 'await requireStructureCandidates(tx, deps, base, asOf, query.conditions)',
+};
+
+/** F-608 §5.1：限制性条件须经过候选对象授权。看板查看权与统计范围各自独立。 */
+function candidateChecks(path: string): Obligation[] {
+  const entry: Evidence = {
+    role: 'call',
+    unit: `${ROUTES}#route:GET ${path}`,
+    anchor: '= await loadBoardPeople(deps, read)',
+  };
+  return [
+    {
+      perm: `guard:${GUARD}`,
+      facts: [`guard:${GUARD}`],
+      at: [entry, CANDIDATE_GATE],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentRecord:view',
+      purpose: `guard:${GUARD}`,
+      inner: { role: 'when', condition: 'hrStructure.employmentCondition' },
+      facts: ['object:object.* 动作'],
+      at: [
+        CANDIDATE_GATE,
+        {
+          role: 'impl',
+          unit: `${CANDIDATES}#requireStructureCandidates`,
+          anchor: "action: 'object.view', resource: MODULE_OBJECTS.employmentRecord.code",
+        },
+        { role: 'const', unit: MODULE_OBJECTS, anchor: "employmentRecord: object('EmploymentRecord'" },
+      ],
+    },
+    {
+      perm: 'obj:TenantBase.JobSequence:view',
+      purpose: `guard:${GUARD}`,
+      inner: { role: 'when', condition: 'hrStructure.sequenceCondition' },
+      facts: ['object:object.* 动作'],
+      at: [
+        CANDIDATE_GATE,
+        {
+          role: 'impl',
+          unit: `${CANDIDATES}#requireSequenceCandidates`,
+          anchor: "action: 'object.view', resource: objectCode, fields: []",
+        },
+        {
+          role: 'impl',
+          unit: `${CANDIDATES}#requireSequenceCandidates`,
+          anchor: 'const objectCode = MODULE_OBJECTS.jobSequence.code',
+        },
+        {
+          role: 'scope',
+          unit: `${CANDIDATES}#requireSequenceCandidates`,
+          anchor: 'if (!scope.all && !hasCreatorScope(scope)) unavailableBoardSelection()',
+        },
+        {
+          role: 'impl',
+          unit: `${CANDIDATES}#requireSequenceCandidates`,
+          anchor: "!fields.has('id') || !fields.has('name')",
+        },
+        { role: 'const', unit: MODULE_OBJECTS, anchor: "jobSequence: job('JobSequence'" },
+      ],
+    },
+  ];
+}
+
 export const HR_STRUCTURE: RequiredTable = {
-  [`GET ${BASE}`]: [board(BASE)],
-  [`GET ${BASE}/components/:code`]: [board(`${BASE}/components/:code`)],
+  [`GET ${BASE}`]: [board(BASE), ...candidateChecks(BASE)],
+  [`GET ${BASE}/components/:code`]: [board(`${BASE}/components/:code`), ...candidateChecks(`${BASE}/components/:code`)],
   [`GET ${EXPORT}`]: [
     {
       ...board(EXPORT),
@@ -65,6 +135,7 @@ export const HR_STRUCTURE: RequiredTable = {
         },
       ],
     },
+    ...candidateChecks(EXPORT),
   ],
   [`GET ${BASE}/reports/:report`]: [
     view(`${BASE}/reports/:report`, 'TenantBase.HrStructureReport', 'HR_STRUCTURE_REPORT_OBJECT', 'reportContext'),
