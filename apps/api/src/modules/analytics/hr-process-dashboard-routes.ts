@@ -30,6 +30,7 @@ import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent } from './component-export.js';
 import { processBoardQuery, requireProcessCandidates } from './hr-process-dashboard-query.js';
 import { hrProcessOverview, hrProcessPage, type DetailFilter, type ProcessContext } from './hr-process-dashboard.js';
+import { discloseProcessNames } from './name-disclosure.js';
 
 export const HR_PROCESS_DASHBOARD_BASE = '/api/tenant/analytics/hr-process-dashboard';
 
@@ -191,7 +192,8 @@ export function registerHrProcessDashboardRoutes(router: Hono<TenantEnv>, deps: 
     const component = componentOf(c);
     const filter = detailFilter(c);
     const page = pageQuery(c);
-    const result = await readProcessBoard(deps, p, (tx) => hrProcessPage(tx, component.code, p, filter, page));
+    const found = await readProcessBoard(deps, p, (tx) => hrProcessPage(tx, component.code, p, filter, page));
+    const result = { ...found, items: await discloseProcessNames(deps, p.base, p.asOf, found.items) };
     return c.json({ ...window(p), ...component, ...result, page: page.page, pageSize: page.pageSize });
   });
   registerComponentExportRoute(router, deps);

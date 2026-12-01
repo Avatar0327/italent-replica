@@ -19,7 +19,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/contract-board-routes.ts': {
     boardContext: '4a3e91c51fbe',
     'route:GET /api/tenant/analytics/contract-board': '1b0731a6ea06',
-    'route:GET /api/tenant/analytics/contract-board/components/:code': 'bf0bed607afc',
+    'route:GET /api/tenant/analytics/contract-board/components/:code': '1a13bbe33937',
     'route:GET /api/tenant/analytics/contract-board/components/:code/export': '60b1e125fb6f',
   },
   'apps/api/src/modules/analytics/contract-board.ts': {
@@ -29,12 +29,12 @@ export const DIGESTS: Digests = {
     analyticsScope: '16cb179fd9a0',
     dashboardContext: 'cc49a288a205',
     'route:GET /api/tenant/analytics/hr-dashboard': '3f0859908cca',
-    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code': '8292b11ff1f5',
+    'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code': 'dc3092be6d30',
     'route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export': 'c613c4747358',
   },
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
-    hrDashboardPage: '8bccc42f5154',
+    hrDashboardPage: '940e93ac60ed',
     indicatorRows: '2a2ce234f174',
     pageRows: '75e6a62ba7ec',
   },
@@ -44,7 +44,7 @@ export const DIGESTS: Digests = {
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
     'route:GET /api/tenant/analytics/hr-movement': 'f2c77b11f9a1',
-    'route:GET /api/tenant/analytics/hr-movement/components/:code': 'fb8f55b7b24a',
+    'route:GET /api/tenant/analytics/hr-movement/components/:code': '559b0c876e39',
     'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '9c805900bd2c',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report': 'ff3b4defe5f6',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
@@ -63,7 +63,7 @@ export const DIGESTS: Digests = {
     processExportColumns: '0e55cddb9c10',
     readProcessBoard: 'fab36502b35f',
     'route:GET /api/tenant/analytics/hr-process-dashboard': 'f5c6d567a099',
-    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '47e697ee0604',
+    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '798c807d0130',
     'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export': '50e6282ab5a9',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard.ts': {
@@ -77,17 +77,20 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
     boardContext: '013df3956042',
-    loadBoardPeople: '85731d894762',
+    loadBoardPeople: 'd5fd0197bc2c',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
     'route:GET /api/tenant/analytics/hr-structure': '00896f567ce3',
-    'route:GET /api/tenant/analytics/hr-structure/components/:code': '96e18a053328',
+    'route:GET /api/tenant/analytics/hr-structure/components/:code': 'a2d512ef7aa3',
     'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '97a8787bddee',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'b7d824e8d5d8',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': '3fc022206c15',
   },
   'apps/api/src/modules/analytics/hr-structure.ts': {
     structurePeople: '11fe4ee731ec',
+  },
+  'apps/api/src/modules/analytics/name-disclosure.ts': {
+    resolveNameDisclosure: '5eddf222ef4f',
   },
   'apps/api/src/modules/analytics/organization-candidates.ts': {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
@@ -2399,7 +2402,7 @@ export const DIGESTS: Digests = {
     ORG_ADJUSTMENT_OBJECT_CODE: '011609a4568b',
   },
   'packages/domain/src/permission/module-actions.ts': {
-    MODULE_OBJECTS: 'e2e5f8a2e14f',
+    MODULE_OBJECTS: '0ddbba22a244',
     'MODULE_OBJECTS>contractCompany': '570603d1608a',
     'MODULE_OBJECTS>eSignRecord': 'a8f11caf0da1',
     'MODULE_OBJECTS>eSignSettings': '884af10c17e4',
@@ -2483,7 +2486,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board':
     'bb53ace7a311',
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board/components/:code':
-    '0788eb431aca',
+    '6ce467264c68',
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board/components/:code/export':
     '3d71fb7ec048',
   'apps/api/src/modules/analytics/contract-board.ts#boardRows': '5c104cdc1cd4',
@@ -2491,7 +2494,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dashboardContext': '74c0d9467abe',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard': 'bbddc4840c46',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code':
-    'a832d6af6609',
+    '285f36623471',
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export':
     '0c861c124bea',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',
@@ -2504,7 +2507,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': '3b25725172cf',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': 'c00629251c2e',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code':
-    'd3bf5dc5d5d9',
+    'd6b38e7f028d',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
     '1827963c9e8a',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report':
@@ -2522,7 +2525,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard':
     '6fe48d864208',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code':
-    '44ecf69f4703',
+    'cf151c65bd83',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export':
     '5317b14c8c83',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#businesses': '13dbb6fe3a00',
@@ -2536,7 +2539,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#reportContext': '5a3beab87101',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': '798edfc193f5',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code':
-    '0d800a545093',
+    '114f616d60d0',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
     '5a6c5c5d9d6d',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report':
@@ -2544,6 +2547,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
     '90caf0136978',
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': '243a2b647817',
+  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0e998dea5cba',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
@@ -4233,7 +4237,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'packages/domain/src/offer/rules.ts#OFFER_OBJECT': 'e3b0c44298fc',
   'packages/domain/src/org-adjustment/entry-buttons.ts#ORG_ITEM_ENTRY_BUTTONS': '91839983af98',
   'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE': 'e3b0c44298fc',
-  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '5d6c98391ba0',
+  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '97b085eafabd',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>contractCompany': '7268a9736af9',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignRecord': 'd8a5ba2c4f33',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignSettings': '7268a9736af9',

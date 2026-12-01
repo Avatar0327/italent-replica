@@ -388,6 +388,7 @@ export const GRAPH: Graph = {
   'packages/domain/src/approval/types.ts#employmentFormFields': [
     '#PROFILE_FORM_FIELDS',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
   'packages/domain/src/approval/types.ts#employmentType': [
     '#EMPLOYMENT_CONDITION_FIELDS',
