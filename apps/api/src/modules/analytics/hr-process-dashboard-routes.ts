@@ -28,6 +28,7 @@ import { pageQuery } from '../job/context.js';
 import { validIsoDate } from '../org/read-model.js';
 import { objectContext, requestScope } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
+import { discloseProcessNames } from './name-disclosure.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
 import { hrProcessOverview, hrProcessPage, type DetailFilter, type ProcessContext } from './hr-process-dashboard.js';
 
@@ -193,7 +194,8 @@ export function registerHrProcessDashboardRoutes(router: Hono<TenantEnv>, deps: 
     const component = componentOf(c);
     const filter = detailFilter(c);
     const page = pageQuery(c);
-    const result = await withTenant(deps.db, p.tenantId, (tx) => hrProcessPage(tx, component.code, p, filter, page));
+    const found = await withTenant(deps.db, p.tenantId, (tx) => hrProcessPage(tx, component.code, p, filter, page));
+    const result = { ...found, items: await discloseProcessNames(deps, p.base, p.asOf, found.items) };
     return c.json({ ...window(p), ...component, ...result, page: page.page, pageSize: page.pageSize });
   });
   registerComponentExportRoute(router, deps);

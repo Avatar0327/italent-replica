@@ -3,6 +3,7 @@
  * 经 boardContext / reportContext → objectContext 判各自对象的查看权（看板 TenantBase.HrMovement、报表 TenantBase.HrMovementReport）；
  * 数据范围在同一对象上解析（requestScope），由 hr-movement.ts loadMovement 在 SQL 内叠加。无按钮、无业务写入。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/hr-movement';
@@ -36,7 +37,14 @@ const board = (path: string) => view(path, 'TenantBase.HrMovement', 'HR_MOVEMENT
 
 export const HR_MOVEMENT: RequiredTable = {
   [`GET ${BASE}`]: [board(BASE)],
-  [`GET ${BASE}/components/:code`]: [board(`${BASE}/components/:code`)],
+  [`GET ${BASE}/components/:code`]: [
+    board(`${BASE}/components/:code`),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'items: await discloseNames(deps, ctx.base, ctx.asOf, items)',
+    ),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...board(EXPORT),
