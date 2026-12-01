@@ -14,11 +14,19 @@ import {
   applyForwardChanges,
   skipsWholeRecord,
   wholeRecordSkipReminder,
+  FORWARD_PRESET_FIELDS,
   type ForwardValues,
   type ForwardFieldChange,
 } from './forward-rules.js';
 import { availableForwardChanges, referenceCheckDate } from './forward-references.js';
-import { appendForwardPayload, auditForwardTarget, forwardTargetOrigins, loadForwardSource } from './forward-store.js';
+import {
+  appendForwardPayload,
+  auditForwardTarget,
+  forwardFieldCode,
+  forwardTargetOrigins,
+  loadForwardSource,
+} from './forward-store.js';
+import { beginPropagationCommand, type PropagationTrigger } from './propagation-command-store.js';
 import { finalExecutionDateSql, QUEUE_SHIFTED_KINDS } from './activation-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentState } from './types.js';
@@ -33,6 +41,10 @@ export interface ForwardSource {
   readonly before: ForwardValues;
   readonly after: ForwardValues;
 }
+type ForwardWriteSource = ForwardSource & {
+  readonly businessId: string;
+  readonly trigger: Extract<PropagationTrigger, 'record-edit' | 'materialize' | 'import' | 'rehire-seniority'>;
+};
 interface ForwardTarget {
   readonly payload: EmploymentPayloadRow;
   readonly status: EmploymentState;
@@ -135,16 +147,28 @@ async function candidates(tx: Tx, ctx: EmploymentContext, source: ForwardSource)
 }
 
 /** 调用方先锁员工；预览与写入都调用此服务，使用同一候选与替换规则。 */
+function beginForwardCommand(tx: Tx, ctx: EmploymentContext, source: ForwardWriteSource, custom: readonly string[]) {
+  return beginPropagationCommand(tx, ctx, source, {
+    kind: 'forward-update',
+    trigger: source.trigger,
+    changes: matchingForwardChanges(source.before, source.after, source.before, custom).map(({ field, ...change }) => ({
+      field: forwardFieldCode(field),
+      ...change,
+    })),
+    config: [...FORWARD_PRESET_FIELDS.map(forwardFieldCode), ...custom.map((id) => `custom:${id}`)],
+  });
+}
+
 export async function forwardUpdateEmployment(
   tx: Tx,
   ctx: EmploymentContext,
-  source: ForwardSource,
-  dryRun = false,
+  ...args: [source: ForwardWriteSource] | [source: ForwardSource, dryRun: true]
 ): Promise<ForwardPlan> {
+  const [source, dryRun = false] = args;
   const plan: ForwardPlan = { changes: [], skipped: [], wholeRecordSkips: [] };
   const evaluationDate = source.evaluationDate ?? tenantLocalDate(ctx.now, ctx.timezone);
   const current = await currentEmploymentCycle(tx, ctx, source.employeeId, evaluationDate);
-  if (current?.id !== source.staffId) {
+  if (dryRun && current?.id !== source.staffId) {
     // 07 A2：只在当前任职周期内向后更新；旧周期补录已由 DEC-111 拒绝，这里只剩未来周期（Q-M0-26 待取证）。
     plan.skipped.push({ reason: 'NOT_CURRENT_EMPLOYMENT_CYCLE' });
     return plan;
@@ -152,6 +176,12 @@ export async function forwardUpdateEmployment(
   const custom = (await getCustomFieldsForInheritance(tx, ctx.tenantId))
     .filter((field) => field.inherit)
     .map((field) => field.id);
+  const recordCommand = !dryRun && 'trigger' in source ? await beginForwardCommand(tx, ctx, source, custom) : undefined;
+  if (current?.id !== source.staffId) {
+    plan.skipped.push({ reason: 'NOT_CURRENT_EMPLOYMENT_CYCLE' });
+    await recordCommand?.(0);
+    return plan;
+  }
   const targets = await candidates(tx, ctx, source);
   const cache = new Map<string, boolean>();
   let sourceVersion: Awaited<ReturnType<typeof loadForwardSource>> | undefined;
@@ -202,6 +232,7 @@ export async function forwardUpdateEmployment(
       await writeForwardTarget(tx, ctx, sourceVersion, source, target, nextValues, available.accepted);
     }
   }
+  await recordCommand?.(plan.changes.length);
   return plan;
 }
 

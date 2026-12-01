@@ -1,9 +1,17 @@
-import { sql, withTenant, type Db } from '@italent/db';
+import { employmentPropagationCommands, pgErrorCode, sql, withTenant, type Db } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { forwardFixture } from './AC-FWD-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
-import { adjust, hire, pbWorld, probationOf } from './AC-PB-support.js';
+import {
+  adjust,
+  hire,
+  pbWorld,
+  probationOf,
+  regularizeAt,
+  rescheduleRegularization,
+  transferAt,
+} from './AC-PB-support.js';
 
 const database = useTestDb();
 
@@ -123,6 +131,11 @@ describe("F-036 S1' 传播命令和删除保留", () => {
       { kind: 'transfer', mode: 'direct', effectiveDate: '2026-11-01' },
       source.employeeRevision,
     );
+    const independent = await session.business(
+      employee.id,
+      { kind: 'transfer', mode: 'direct', effectiveDate: '2026-12-01', fields: { place: '来源地点' } },
+      target.employeeRevision,
+    );
     const history = () => fieldHistory(db, session.tenant.id, target.id);
     const patch = await ok(
       await session.request('PATCH', `/records/${source.id}`, {
@@ -131,6 +144,19 @@ describe("F-036 S1' 传播命令和删除保留", () => {
       }),
     );
     const { revision } = (await patch.json()) as { revision: number };
+    const independentHead = await ok(await session.request('GET', `/businesses/${independent.id}`));
+    const current = (await independentHead.json()) as { revision: number };
+    await ok(
+      await session.request('PATCH', `/records/${independent.id}`, {
+        ifMatch: current.revision,
+        body: { fields: { place: '人工地点' } },
+      }),
+    );
+    const independentHistory = () => fieldHistory(db, session.tenant.id, independent.id);
+    const beforeIndependent = await independentHistory();
+    expect(beforeIndependent.origins.findLast((origin) => origin.field === 'preset:place')).toMatchObject({
+      kind: 'hr-record',
+    });
     const before = await history();
     const place = before.origins.findLast((origin) => origin.field === 'preset:place');
     expect(place).toMatchObject({ kind: 'forward-update', source: source.id });
@@ -151,6 +177,7 @@ describe("F-036 S1' 传播命令和删除保留", () => {
       record_id: target.id,
     });
     expect(after.origins.slice(0, before.origins.length)).toEqual(before.origins);
+    expect(await independentHistory()).toEqual(beforeIndependent);
   });
 
   it('AC-ORG-45：关闭与恢复试用分别登记 2→3 与 3→2，另一员工零命中也登记', async () => {
@@ -209,5 +236,122 @@ describe("F-036 S1' 传播命令和删除保留", () => {
         target_count: 0,
       },
     ]);
+  });
+
+  it.each([
+    ['2026-12-01', '2026-11-01', 2, 3],
+    ['2026-11-01', '2026-12-01', 3, 2],
+  ] as const)('AC-ORG-45：转正改期 %s → %s，固定传播当时的下界、上界和目标数', async (old, next, from, to) => {
+    const { db } = database();
+    const world = await pbWorld(db, `org45-bounds-${from}`);
+    const { session } = world;
+    const { employee } = await hire(world, { months: 3 });
+    const source = await regularizeAt(world, employee.id, old);
+    const inside = await transferAt(world, employee.id, '2026-11-15', { place: '区间内' });
+    const outside = await transferAt(world, employee.id, '2026-12-15', { place: '区间外' });
+    const read = () => commands(db, session.tenant.id, employee.id, 'status-propagate');
+    const before = await read();
+    expect(before).toMatchObject([
+      {
+        source_business_id: source,
+        trigger: 'regularization',
+        until_date: null,
+        target_count: 0,
+      },
+    ]);
+    expect(await session.record(inside.id)).toMatchObject({ employeeStatus: from, entryStatus: null });
+    const sourceBefore = await fieldHistory(db, session.tenant.id, source);
+    const outsideBefore = await fieldHistory(db, session.tenant.id, outside.id);
+    await ok(await rescheduleRegularization(world, source, next));
+    expect(await session.record(inside.id)).toMatchObject({ employeeStatus: to, entryStatus: null });
+    expect(await session.record(outside.id)).toMatchObject({ employeeStatus: 3, entryStatus: null });
+    expect(await fieldHistory(db, session.tenant.id, outside.id)).toEqual(outsideBefore);
+    const after = await read();
+    expect(after.slice(0, -1)).toEqual(before);
+    const sourceAfter = await fieldHistory(db, session.tenant.id, source);
+    const commandVersion = next < old ? sourceAfter.versions.at(-1) : sourceAfter.versions.at(-2);
+    expect(commandVersion?.version_no).toBe((sourceBefore.versions.at(-1)?.version_no ?? 0) + (next < old ? 2 : 1));
+    expect(after.at(-1)).toMatchObject({
+      source_business_id: source,
+      trigger: 'regularization',
+      source_point_date: '2026-11-01',
+      source_point_order: expect.any(Number),
+      source_version_no: commandVersion?.version_no,
+      until_date: '2026-12-01',
+      until_order: expect.any(Number),
+      changes: [{ field: 'status:employeeStatus', before: from, after: to }],
+      target_count: 1,
+    });
+    expect((await fieldHistory(db, session.tenant.id, inside.id)).origins.some(({ kind }) => kind === 'retain')).toBe(
+      false,
+    );
+  });
+
+  it('AC-ORG-39/43：跨租户不能读写台账，伪装为本租户也不能引用外租户载荷', async () => {
+    const { db } = database();
+    const source = await forwardFixture(db, 'org43-owner');
+    const foreign = await forwardFixture(db, 'org43-foreign');
+    const tenantId = source.session.tenant.id;
+    const foreignId = foreign.session.tenant.id;
+    const target = await source.session.business(
+      source.employee.id,
+      { kind: 'transfer', mode: 'direct', effectiveDate: '2026-11-01' },
+      source.hired.employeeRevision,
+    );
+    const before = await fieldHistory(db, tenantId, target.id);
+    const original = await commands(db, tenantId, source.employee.id, 'forward-update');
+    expect(original.length).toBeGreaterThan(0);
+    const invisible = await withTenant(db, foreignId, async (tx) => ({
+      commands: resultRows(
+        await tx.execute(sql`SELECT id FROM employment_propagation_commands
+        WHERE employee_id=${source.employee.id}`),
+      ),
+      origins: resultRows(
+        await tx.execute(sql`SELECT id FROM employment_field_origins WHERE business_id=${target.id}`),
+      ),
+    }));
+    expect(invisible).toEqual({ commands: [], origins: [] });
+    const rejectCode = async (operation: Promise<unknown>, code: string) => {
+      const result = await operation.then(() => 'unexpected-success', pgErrorCode);
+      expect(result).toBe(code);
+    };
+    for (const [writtenTenant, code] of [
+      [tenantId, '42501'],
+      [foreignId, '23503'],
+    ] as const) {
+      await rejectCode(
+        withTenant(db, foreignId, (tx) =>
+          tx.insert(employmentPropagationCommands).values({
+            tenantId: writtenTenant,
+            employeeId: source.employee.id,
+            sourceBusinessId: source.hired.id,
+            sourceVersionNo: 1,
+            sourceRecordId: source.hired.id,
+            sourcePointDate: '2026-09-01',
+            sourcePointOrder: 1,
+            kind: 'forward-update',
+            trigger: 'record-edit',
+            changes: [],
+            config: [],
+            targetCount: 0,
+            actorUserId: foreign.session.user.id,
+          }),
+        ),
+        code,
+      );
+      await rejectCode(
+        withTenant(db, foreignId, (tx) =>
+          tx.execute(sql`INSERT INTO employment_field_origins
+          (tenant_id, employee_id, business_id, payload_version_id, field_code, origin_kind, actor_user_id)
+          VALUES (${writtenTenant}, ${source.employee.id}, ${target.id}, ${before.versions.at(-1)?.id},
+            'preset:place', 'retain', ${foreign.session.user.id})`),
+        ),
+        code,
+      );
+    }
+    const denied = await foreign.session.request('DELETE', `/businesses/${target.id}`, { ifMatch: target.revision });
+    expect(denied.status).toBe(404);
+    expect(await fieldHistory(db, tenantId, target.id)).toEqual(before);
+    expect(await commands(db, tenantId, source.employee.id, 'forward-update')).toEqual(original);
   });
 });

@@ -264,6 +264,84 @@ function changeTypeRule(name: string, changeType: AnyPgColumn) {
 
 export const employmentOriginSeq = pgSequence('employment_origin_seq');
 
+const propagationKinds = ['forward-update', 'status-propagate'] as const;
+const propagationTriggers = [
+  'record-edit',
+  'materialize',
+  'import',
+  'rehire-seniority',
+  'late-execution',
+  'regularization',
+  'entry-completion',
+  'probation-adjustment',
+] as const;
+
+export const employmentPropagationCommands = pgTable(
+  'employment_propagation_commands',
+  {
+    tenantId: tenantId(),
+    id: id(),
+    seq: bigint('seq', { mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('employment_origin_seq')`),
+    employeeId: uuid('employee_id').notNull(),
+    kind: text('kind', { enum: propagationKinds }).notNull(),
+    trigger: text('trigger', { enum: propagationTriggers }).notNull(),
+    sourceBusinessId: uuid('source_business_id').notNull(),
+    sourceVersionNo: integer('source_version_no').notNull(),
+    sourceRecordId: uuid('source_record_id'),
+    sourcePointDate: day('source_point_date').notNull(),
+    sourcePointOrder: integer('source_point_order').notNull(),
+    untilDate: day('until_date'),
+    untilOrder: integer('until_order'),
+    changes: jsonb('changes').$type<readonly { field: string; before: unknown; after: unknown }[]>().notNull(),
+    config: jsonb('config').$type<readonly string[]>().notNull(),
+    targetCount: integer('target_count').notNull(),
+    commandId: text('command_id'),
+    actorUserId: uuid('actor_user_id').notNull(),
+    createdAt: utc(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: 'employment_propagation_commands_business_fk',
+      columns: [table.tenantId, table.employeeId, table.sourceBusinessId],
+      foreignColumns: [
+        employmentBusinessObjects.tenantId,
+        employmentBusinessObjects.employeeId,
+        employmentBusinessObjects.id,
+      ],
+    }),
+    foreignKey({
+      name: 'employment_propagation_commands_version_fk',
+      columns: [table.tenantId, table.sourceBusinessId, table.sourceVersionNo],
+      foreignColumns: [
+        employmentPayloadVersions.tenantId,
+        employmentPayloadVersions.businessId,
+        employmentPayloadVersions.versionNo,
+      ],
+    }),
+    foreignKey({
+      name: 'employment_propagation_commands_record_fk',
+      columns: [table.tenantId, table.employeeId, table.sourceRecordId],
+      foreignColumns: [employmentRecords.tenantId, employmentRecords.employeeId, employmentRecords.id],
+    }),
+    check(
+      'employment_propagation_commands_kind_check',
+      sql`${table.kind} IN (${sql.raw(propagationKinds.map((kind) => `'${kind}'`).join(', '))})`,
+    ),
+    check(
+      'employment_propagation_commands_trigger_check',
+      sql`${table.trigger} IN (${sql.raw(propagationTriggers.map((trigger) => `'${trigger}'`).join(', '))})`,
+    ),
+    check('employment_propagation_commands_target_count_check', sql`${table.targetCount} >= 0`),
+    check(
+      'employment_propagation_commands_until_check',
+      sql`(${table.untilDate} IS NULL) = (${table.untilOrder} IS NULL)`,
+    ),
+    index('employment_propagation_commands_employee_seq').on(table.tenantId, table.employeeId, table.seq),
+  ],
+);
+
 export const employmentFieldOrigins = pgTable(
   'employment_field_origins',
   {

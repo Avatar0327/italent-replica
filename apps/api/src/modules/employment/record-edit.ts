@@ -142,6 +142,7 @@ export async function editEmploymentRecord(
   await auditEmployment(tx, ctx, 'employment.record.edit', 'employment-record', id, beforeAudit, afterAudit);
   if (propagates) {
     await forwardUpdateEmployment(tx, ctx, {
+      trigger: entry === 'import' ? 'import' : 'record-edit',
       employeeId: business.employeeId,
       businessId: id,
       staffId: record.staffId,
