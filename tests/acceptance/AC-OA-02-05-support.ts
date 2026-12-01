@@ -35,8 +35,8 @@ export async function storedRows(w: TransferWorld, id: string): Promise<Generate
 }
 
 /** 上级组织 top（负责人 boss）下的 unit（负责人 oldHead），两名直属下级与候选新负责人都在 unit。 */
-export async function setup(db: Db, label: string) {
-  const w = await transferWorld(db, label);
+export async function setup(db: Db, label: string, options: Parameters<typeof transferWorld>[2] = {}) {
+  const w = await transferWorld(db, label, options);
   const boss = await w.staff(w.a);
   const oldHead = await w.staff(w.a);
   const orgUnder = async (parentId: string, personInChargeId: string) => {
