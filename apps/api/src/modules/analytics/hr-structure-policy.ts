@@ -21,7 +21,10 @@ const read = (code: string, predicate: string, guards?: readonly string[]) => (f
   });
 const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility', ['hrStructure.candidates']);
 const report = read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility');
-const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility');
+const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility', [
+  'contractBoard.candidates',
+  'contractBoard.linkage',
+]);
 const DETAIL_KEYS = [
   'asOf',
   'code',
@@ -62,7 +65,10 @@ export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
 
 export const CONTRACT_BOARD_POLICIES = defineTable('contract-board', {
   [`GET ${CONTRACT_BOARD_BASE}`]: contract(
-    fixed(['asOf', 'hasDataPermission', 'components'], 'contract-board-routes.ts 概览：固定键，组件值是范围内的计数'),
+    fixed(
+      ['asOf', 'changeFrom', 'changeTo', 'hasDataPermission', 'components'],
+      'contract-board-routes.ts 概览：有效变动日期与范围内的组件计数',
+    ),
   ),
   [`GET ${CONTRACT_BOARD_BASE}/components/:code`]: contract(
     fixed(DETAIL_KEYS, 'contract-board-routes.ts 明细：固定键，items 只含范围内的 ID'),
