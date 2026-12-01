@@ -4267,13 +4267,18 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "guard": [
+          "hrStructure.candidates"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -4300,6 +4305,9 @@
       "primitives": {
         "fieldsOut": [
           "disclose*"
+        ],
+        "guard": [
+          "hrStructure.candidates"
         ],
         "object": [
           "object.* 动作",
@@ -4334,13 +4342,18 @@
       },
       "module": "hr-structure",
       "primitives": {
+        "guard": [
+          "hrStructure.candidates"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrStructure:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",

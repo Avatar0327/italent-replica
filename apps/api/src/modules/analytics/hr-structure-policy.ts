@@ -12,16 +12,18 @@ import { HR_STRUCTURE_BASE } from './hr-structure-routes.js';
 import { detailRows, NAME_DISCLOSURE_OPTIONAL } from './name-disclosure-policy.js';
 
 const read =
-  (code: string, predicate: string) => (fields: ReturnType<typeof fixed>, optional?: typeof NAME_DISCLOSURE_OPTIONAL) =>
+  (code: string, predicate: string, guards?: readonly string[]) =>
+  (fields: ReturnType<typeof fixed>, optional?: typeof NAME_DISCLOSURE_OPTIONAL) =>
     object({
       object: code,
       operation: 'view',
       button: noButton('看板 / 报表只读，按对象查看权'),
       scope: listScope(predicate),
       fields,
+      ...(guards ? { guards } : {}),
       ...(optional ? { optional } : {}),
     });
-const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility');
+const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility', ['hrStructure.candidates']);
 const report = read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility');
 const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility');
 
