@@ -16728,6 +16728,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -16887,6 +16888,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -24396,6 +24398,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
