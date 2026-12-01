@@ -1,0 +1,245 @@
+import { grantMembership, sql } from '@italent/db';
+import { randomUUID } from 'node:crypto';
+import { useTestDb } from '@italent/testkit';
+import { expect, it } from 'vitest';
+import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
+import { base, day, entry, now, world, type World } from './support/integration-plans-world.js';
+import { allowAll, cmd, seedTenantWithMember } from './support/tenant-api.js';
+
+const database = useTestDb();
+const mine = '/api/tenant/onboarding/my/integration';
+
+async function configure(
+  w: World,
+  assignees: { rule: Record<string, unknown>; visible: boolean; start?: number }[],
+  managerId?: string,
+) {
+  const pool = await w.api.request('POST', `${base}/task-pool`, {
+    ...w.as,
+    ifMatch: 0,
+    body: {
+      code: 'ZZ_BE16_FORM',
+      name: 'ZZ_BE16_FORM',
+      category: 'administrative',
+      action: { type: 'form', fields: [{ code: 'ack', label: '确认', kind: 'boolean', required: true }] },
+    },
+  });
+  expect(pool.status, await pool.clone().text()).toBe(201);
+  const { id: poolTaskId } = (await pool.json()) as { id: string };
+  const org = await w.s.org('ZZ_BE16_办理部门', {
+    establishedOn: entry,
+    ...(managerId ? { personInChargeId: managerId, hrbpId: managerId, parents: { admin: { parentId: w.orgA } } } : {}),
+  });
+  const scheme = await w.api.request('POST', `${base}/schemes`, {
+    ...w.as,
+    ifMatch: 0,
+    body: {
+      name: { 'zh-CN': 'ZZ_BE16_办理方案' },
+      orgIds: [org.id],
+      failureRecipientId: w.as.user,
+      stages: [
+        {
+          name: 'ZZ_BE16_阶段',
+          start: day(1),
+          due: day(21),
+          tasks: assignees.map(({ rule, visible, start = 1 }) => ({
+            poolTaskId,
+            start: day(start),
+            due: day(21),
+            assignee: rule,
+            employeeVisible: visible,
+            reminder: { mode: 'inherit' },
+          })),
+        },
+      ],
+    },
+  });
+  expect(scheme.status, await scheme.clone().text()).toBe(201);
+  const employee = await w.hire('ZZ_BE16_办理员工', org.id, undefined, {
+    fields: { employType: 'internal', departmentId: org.id, ...(managerId ? { directManagerId: managerId } : {}) },
+  });
+  return {
+    orgId: org.id,
+    staffId: employee.cycleId,
+    self: { tenant: w.tenantId, user: await account(w, employee.employeeId) },
+  };
+}
+
+async function account(w: World, employeeId: string) {
+  const [link] = rowsOf<{ user_id: string }>(
+    await w.run((tx) =>
+      tx.execute(sql`
+    SELECT user_id FROM permission_user_person_links
+    WHERE tenant_id = ${w.tenantId} AND employee_id = ${employeeId}
+  `),
+    ),
+  );
+  return link!.user_id;
+}
+
+it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开放办理写入口', async () => {
+  const w = await world(database, 'be16-3a-reads');
+  const outsider = await seedTenantWithMember(w.db, 'be16-3a-outsider');
+  await grantMembership(w.db, { tenantId: w.tenantId, userId: outsider.user.id, expectedRevision: 0 }, cmd());
+  const target = await configure(w, [
+    { rule: { type: 'member', id: w.as.user }, visible: false },
+    { rule: { type: 'employee' }, visible: true, start: 8 },
+  ]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const tasks = await w.taskRows(plan.id);
+  const delegated = tasks.find(({ employeeVisible }) => !employeeVisible)!;
+  const future = tasks.find(({ employeeVisible }) => employeeVisible)!;
+  const list = await w.json(await w.api.request('GET', `${mine}/plans`, target.self));
+  expect(list.items).toEqual([expect.objectContaining({ id: plan.id })]);
+  const detail = await w.json(await w.api.request('GET', `${mine}/plans/${plan.id}`, target.self));
+  expect(detail.tasks).toEqual([expect.objectContaining({ id: future.id, status: 'scheduled' })]);
+  const path = `${mine}/tasks/${delegated.id}`;
+  expect((await w.api.request('GET', path, target.self)).status).toBe(404);
+  expect((await w.api.request('GET', path, { tenant: w.tenantId, user: outsider.user.id })).status).toBe(404);
+  expect((await w.api.request('GET', path, { tenant: outsider.tenant.id, user: outsider.user.id })).status).toBe(404);
+  const task = await w.json(await w.api.request('GET', path, w.as));
+  expect(task).toMatchObject({ id: delegated.id, status: 'open' });
+  expect(task).not.toHaveProperty('assignees');
+  const delegatedList = await w.json(await w.api.request('GET', `${mine}/plans`, w.as));
+  expect(delegatedList.items).toEqual([]);
+  expect(delegatedList.todos).toEqual([expect.objectContaining({ id: delegated.id })]);
+  expect(
+    (await w.api.request('POST', `${path}/complete`, { ...w.as, ifMatch: 1, body: { values: { ack: true } } })).status,
+  ).toBe(404);
+});
+
+it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
+  const w = await world(database, 'be16-3a-mentor');
+  const manager = await w.hire('ZZ_BE16_有效上级', w.orgA);
+  const target = await configure(
+    w,
+    [
+      { rule: { type: 'role', role: 'mentor' }, visible: true },
+      { rule: { type: 'role', role: 'mentor' }, visible: true, start: 8 },
+    ],
+    manager.employeeId,
+  );
+  const plan = await w.start(target.staffId, target.orgId);
+  expect(await w.taskRows(plan.id), '导师类型未开通，不应生成融入任务').toEqual([]);
+  const notices = await w.run((tx) =>
+    tx.execute(sql`
+    SELECT kind, payload->>'code' AS code FROM approval_notifications
+    WHERE tenant_id = ${w.tenantId} AND business_type = 'onboarding_integration'
+  `),
+  );
+  expect(rowsOf(notices)).toEqual([
+    { kind: 'message', code: 'INTEGRATION_MENTOR_UNAVAILABLE' },
+    { kind: 'message', code: 'INTEGRATION_MENTOR_UNAVAILABLE' },
+  ]);
+  const user = await account(w, manager.employeeId);
+  const list = await w.json(await w.api.request('GET', `${mine}/plans`, { tenant: w.tenantId, user }));
+  expect(list.todos).toEqual([]);
+});
+
+it('普通无办理人时保留未完成任务，不授予他人办理权并记录分派失败', async () => {
+  const w = await world(database, 'be16-3a-empty');
+  const target = await configure(w, [{ rule: { type: 'role', role: 'direct_manager' }, visible: true }]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const [task] = await w.taskRows(plan.id);
+  expect(task?.status).toBe('open');
+  const notices = await w.run((tx) =>
+    tx.execute(sql`
+    SELECT payload->>'code' AS code FROM approval_notifications
+    WHERE tenant_id = ${w.tenantId} AND business_type = 'onboarding_integration'
+  `),
+  );
+  expect(rowsOf(notices)).toEqual([{ code: 'INTEGRATION_ASSIGNEE_EMPTY' }]);
+  expect((await w.api.request('GET', `${mine}/tasks/${task!.id}`, w.as)).status).toBe(404);
+});
+
+it('按有效组织角色、职位、职务和身份逐任务分派，并过滤本人不可见任务', async () => {
+  const w = await world(database, 'be16-3a-selectors');
+  const job = async (kind: string, body: object) => {
+    const response = await w.api.request('POST', `/api/tenant/job/${kind}`, {
+      ...w.as,
+      ifMatch: 0,
+      body: { startDate: '2026-01-01', ...body },
+    });
+    expect(response.status, await response.clone().text()).toBe(201);
+    return (await response.json()) as { id: string };
+  };
+  const post = await job('posts', { code: 'ZZ_BE16_POST', name: 'ZZ_BE16_POST' });
+  const position = await job('positions', {
+    code: 'ZZ_BE16_POSITION',
+    name: 'ZZ_BE16_POSITION',
+    orgId: w.orgA,
+    postId: post.id,
+  });
+  const manager = await w.hire('ZZ_BE16_多重身份', w.orgA, undefined, {
+    fields: { employType: 'internal', departmentId: w.orgA, positionId: position.id, postId: post.id },
+  });
+  const user = await account(w, manager.employeeId);
+  const profile = randomUUID();
+  await w.run(async (tx) => {
+    await tx.execute(sql`INSERT INTO permission_profiles (tenant_id, id, code, name)
+      VALUES (${w.tenantId}, ${profile}, 'ZZ_BE16_IDENTITY', 'ZZ_BE16_IDENTITY')`);
+    await tx.execute(sql`INSERT INTO permission_grants (tenant_id, user_id, profile_id)
+      VALUES (${w.tenantId}, ${user}, ${profile})`);
+  });
+  const target = await configure(
+    w,
+    [
+      ...['department_head', 'direct_manager', 'hrbp'].map((role) => ({
+        rule: { type: 'role', role },
+        visible: false,
+      })),
+      { rule: { type: 'position', id: position.id }, visible: false },
+      { rule: { type: 'post', id: post.id }, visible: false },
+      { rule: { type: 'identity', id: profile }, visible: false },
+      { rule: { type: 'employee' }, visible: true },
+    ],
+    manager.employeeId,
+  );
+  const plan = await w.start(target.staffId, target.orgId);
+  const tasks = await w.taskRows(plan.id);
+  const list = await w.json(await w.api.request('GET', `${mine}/plans`, { tenant: w.tenantId, user }));
+  expect(list.items).toEqual([]);
+  expect(list.todos.map(({ id }: { id: string }) => id).sort()).toEqual(
+    tasks
+      .filter(({ employeeVisible }) => !employeeVisible)
+      .map(({ id }) => id)
+      .sort(),
+  );
+  const own = await w.json(await w.api.request('GET', `${mine}/plans`, target.self));
+  expect(own.todos).toEqual([
+    expect.objectContaining({ id: tasks.find(({ employeeVisible }) => employeeVisible)!.id }),
+  ]);
+});
+
+it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', async () => {
+  const w = await world(database, 'be16-3a-complete');
+  const target = await configure(w, [{ rule: { type: 'member', id: w.as.user }, visible: false }]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const [task] = await w.taskRows(plan.id);
+  const path = `${mine}/tasks/${task!.id}`;
+  expect((await w.api.request('GET', path, w.as)).status).toBe(200);
+  const port = 'integration-task-complete';
+  const { completeIntegrationForm } = (await import(
+    `../../apps/api/src/modules/onboarding/${port}.js`
+  )) as typeof import('../../apps/api/src/modules/onboarding/integration-task-complete.js');
+  const ctx = w.ctx(task!.revision);
+  const deps = { db: w.db, authorize: allowAll, clock: () => now };
+  const commandId = randomUUID();
+  const finish = (key: string, values: Record<string, unknown>, revision = ctx.expectedRevision) =>
+    completeIntegrationForm(deps, { ...ctx, expectedRevision: revision }, task!.id, key, values);
+  await expect(finish(randomUUID(), { ack: 'true' })).rejects.toMatchObject({ status: 400 });
+  await expect(finish(randomUUID(), { ack: false }, 0)).rejects.toMatchObject({ status: 409 });
+  const result = await finish(commandId, { ack: false });
+  expect(result.body).toEqual({ id: task!.id, revision: task!.revision + 1, status: 'completed' });
+  expect((await finish(commandId, { ack: false })).body).toEqual(result.body);
+  await w.run((tx) =>
+    tx.execute(sql`
+    UPDATE onboarding_integration_assignees SET active = false
+    WHERE tenant_id = ${w.tenantId} AND task_id = ${task!.id} AND user_id = ${w.as.user}
+  `),
+  );
+  expect((await w.api.request('GET', path, w.as)).status).toBe(404);
+  await expect(finish(commandId, { ack: false })).rejects.toMatchObject({ status: 404 });
+  await expect(finish(randomUUID(), { ack: false })).rejects.toMatchObject({ status: 404 });
+  expect(await w.taskRows(plan.id)).toEqual([expect.objectContaining({ result: { ack: false } })]);
+});
