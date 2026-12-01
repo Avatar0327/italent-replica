@@ -35,6 +35,12 @@ import {
   WORKING_TYPES,
   type DashboardAsOf,
 } from './hr-dashboard.js';
+import {
+  hasMovementFilters,
+  movementCohortPredicate,
+  movementDimension,
+  type MovementCohort,
+} from './hr-movement-cohort.js';
 
 /** 一条流动记录的人员属性（分段统计用）；departmentId 是该记录归属的部门。 */
 export interface MovementPerson {
@@ -63,10 +69,12 @@ export interface MovementExit extends MovementPerson {
   readonly whereaboutsName: string | null;
 }
 export interface MovementHire extends MovementPerson {
+  readonly hireSource?: { readonly value: string | null } | null;
   readonly recordId: string;
   readonly startDate: string;
 }
 export interface MovementTransfer {
+  readonly transferType?: { readonly value: string | null } | null;
   readonly businessId: string;
   readonly employeeId: string;
   readonly departmentId: string | null;
@@ -122,7 +130,9 @@ export function attributeWindow(records: MovementRecords): MovementRecords {
 /** 离职按哪个日期落进统计区间：看板按离职生效日（B50），报表按最后工作日（B54，DEC-729）。 */
 export type ExitDating = 'effectiveDate' | 'lastWorkDate';
 
-type MovementContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'>;
+type MovementContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'> & {
+  readonly cohort?: MovementCohort;
+};
 const WORKING = sql.join(
   WORKING_TYPES.map((type) => sql`${type}`),
   sql`, `,
@@ -135,14 +145,25 @@ const PROFILE = sql`LEFT JOIN LATERAL (SELECT v.gender, v.birthday::text AS birt
   WHERE v.tenant_id=m.tenant_id AND v.employee_id=m.employee_id ORDER BY v.revision DESC LIMIT 1) pv ON true`;
 
 async function snapshots(tx: Tx, a: MovementContext, days: readonly string[]) {
+  const filtered = hasMovementFilters(a.cohort);
+  const attributes = filtered
+    ? sql`, r.id AS record_id, t.start_date, ${current('employ_type')} AS employ_type`
+    : sql``;
+  const cohort = movementCohortPredicate(
+    a.tenantId,
+    a.cohort,
+    { id: sql`m.record_id`, employee: sql`m.employee_id`, department: sql`m.org_id` },
+    sql`m.start_date`,
+    sql`m.employ_type`,
+  );
   const rows = rowsOf<{ day: string; employeeId: string; departmentId: string | null }>(
     await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId"
       FROM unnest(${dateArray(days)}) d(day)
       JOIN LATERAL (SELECT DISTINCT ON (r.employee_id) r.employee_id, ${current('department_id')} AS org_id,
-          NULL::uuid AS creator_id
+          NULL::uuid AS creator_id ${attributes}
         ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(WORKING_TYPES))}
         ORDER BY r.employee_id, t.start_date DESC, t.sort_order DESC) m ON true
-      WHERE ${employmentVisible(a, sql`m`)}
+      WHERE ${employmentVisible(a, sql`m`)} ${cohort}
       ORDER BY day, m.employee_id`),
   );
   const byDay = new Map<string, { employeeId: string; departmentId: string | null }[]>(days.map((d) => [d, []]));
@@ -159,8 +180,21 @@ const EXIT_DATED: Readonly<Record<ExitDating, (from: string, to: string) => SQL>
 /** 序列与关键人员取 exitCandidates 的前驱记录 prev（离职前最后一段任职的最新记录快照，没有快照取底表）。 */
 function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: ExitWindow): SQL {
   const source = exitSource(kind);
+  const cohort = movementCohortPredicate(
+    a.tenantId,
+    a.cohort,
+    { id: sql`prev.cohort_record_id`, employee: sql`b.employee_id`, department: sql`prev.cohort_department_id` },
+    sql`prev.cohort_start_date`,
+    sql`dc.employ_type`,
+  );
   const extended = {
     ...source,
+    predecessorColumns: hasMovementFilters(a.cohort)
+      ? sql`, CASE WHEN r.staff_id=x.staff_id AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement')
+            THEN r.id END AS cohort_record_id,
+          CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS cohort_department_id,
+          t.start_date AS cohort_start_date`
+      : undefined,
     columns: sql`${source.columns} dc.entry_date::text AS "entryDate", prev.sequence_id AS "sequenceId",
       (SELECT COALESCE((SELECT v.work_year_company_before FROM employment_payload_versions v
           WHERE v.tenant_id=er.tenant_id AND v.business_id=er.id AND v.is_record_snapshot
@@ -169,7 +203,7 @@ function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: Exit
       prev.is_key_person AS "keyPerson",`,
   };
   const where = sql`s.state='effective' AND ${EXIT_DATED[window.dating](window.from, window.to)}
-    AND dc.employ_type IN (${WORKING})`;
+    AND dc.employ_type IN (${WORKING}) ${cohort}`;
   return sql`SELECT ${kind}::text AS kind, x.id AS "billId", x."employeeId" AS employee_id, x."departmentId" AS org_id,
       NULL::uuid AS creator_id, ${a.tenantId}::uuid AS tenant_id, x."employeeId", x."departmentId", x."sequenceId",
       x."lastWorkDate", x."entryDate", x."workYearCompanyBefore", x."keyPerson",
@@ -197,13 +231,17 @@ async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
 }
 
 async function hires(tx: Tx, a: MovementContext, from: string, to: string) {
+  const record = { id: sql`r.id`, employee: sql`r.employee_id`, department: current('department_id') };
+  const cohort = movementCohortPredicate(a.tenantId, a.cohort, record, sql`t.start_date`, current('employ_type'));
+  const source = movementDimension(a.tenantId, a.cohort, 'hireSource', record, current('employment_source'));
+  const projected = a.cohort?.capabilities.hireSource ? sql`, m."hireSource"` : sql``;
   return rowsOf<MovementHire>(
     await tx.execute(sql`SELECT m.record_id AS "recordId", m.employee_id AS "employeeId", m.org_id AS "departmentId",
-        m."sequenceId", m."startDate", pv.*
+        m."sequenceId", m."startDate", pv.* ${projected}
       FROM (SELECT r.tenant_id, r.id AS record_id, r.employee_id, ${current('department_id')} AS org_id,
           NULL::uuid AS creator_id,
-          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate"
-        ${entriesFrom({ tenantId: a.tenantId, asOf: to }, 'hired', from)}) m
+          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate" ${source}
+        ${entriesFrom({ tenantId: a.tenantId, asOf: to }, 'hired', from)} ${cohort}) m
       ${PROFILE}
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY m."startDate", m.employee_id`),
@@ -215,23 +253,28 @@ async function hires(tx: Tx, a: MovementContext, from: string, to: string) {
  * 雇佣关系取调动形成的任职记录的当前值（有快照取快照），只计内部员工 + 实习生（审查 P2-3）。
  */
 async function transfers(tx: Tx, a: MovementContext, from: string, to: string) {
+  const record = { id: sql`r.id`, employee: sql`r.employee_id`, department: current('department_id') };
+  const cohort = movementCohortPredicate(a.tenantId, a.cohort, record, sql`r.start_date`, current('employ_type'));
+  const type = movementDimension(a.tenantId, a.cohort, 'transferType', record, sql`tr.transfer_type_code`);
+  const projected = a.cohort?.capabilities.transferType ? sql`, m."transferType"` : sql``;
+  const department = a.cohort?.scope ? sql`, v.department_id` : sql``;
   return rowsOf<MovementTransfer>(
     await tx.execute(sql`SELECT m.business_id AS "businessId", m.employee_id AS "employeeId",
-        m.org_id AS "departmentId", m."effectiveDate", m."typeCode"
+        m.org_id AS "departmentId", m."effectiveDate", m."typeCode" ${projected}
       FROM (SELECT b.id AS business_id, b.employee_id, p.department_id AS org_id, NULL::uuid AS creator_id,
-          p.effective_date::text AS "effectiveDate", tr.transfer_type_code AS "typeCode"
+          p.effective_date::text AS "effectiveDate", tr.transfer_type_code AS "typeCode" ${type}
         FROM employment_business_objects b
         JOIN LATERAL (SELECT p.* FROM employment_payload_versions p
           WHERE p.tenant_id=b.tenant_id AND p.business_id=b.id ORDER BY p.version_no DESC LIMIT 1) p ON true
         JOIN LATERAL (SELECT s.state FROM employment_state_events s
           WHERE s.tenant_id=b.tenant_id AND s.business_id=b.id ORDER BY s.event_no DESC LIMIT 1) s ON true
         JOIN employment_records r ON r.tenant_id=b.tenant_id AND r.id=b.id
-        LEFT JOIN LATERAL (SELECT v.id, v.employ_type FROM employment_payload_versions v
+        LEFT JOIN LATERAL (SELECT v.id, v.employ_type ${department} FROM employment_payload_versions v
           WHERE v.tenant_id=r.tenant_id AND v.business_id=r.id AND v.is_record_snapshot
           ORDER BY v.version_no DESC LIMIT 1) snap ON true
         LEFT JOIN transfer_requests tr ON tr.tenant_id=b.tenant_id AND tr.business_id=b.id
         WHERE b.tenant_id=${a.tenantId} AND p.kind='transfer' AND s.state='effective'
-          AND p.effective_date BETWEEN ${from}::date AND ${to}::date AND ${employType(WORKING_TYPES)}) m
+          AND p.effective_date BETWEEN ${from}::date AND ${to}::date AND ${employType(WORKING_TYPES)} ${cohort}) m
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY m."effectiveDate", m.employee_id`),
   );

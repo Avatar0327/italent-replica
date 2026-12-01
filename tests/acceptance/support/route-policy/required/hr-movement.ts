@@ -8,9 +8,13 @@ import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/hr-movement';
 const EXPORT = `${BASE}/components/:code/export`;
+const REPORT = `${BASE}/reports/:report`;
+const REPORT_EXPORT = `${REPORT}/export`;
 const ROUTES = 'apps/api/src/modules/analytics/hr-movement-routes.ts';
 const DATA = 'apps/api/src/modules/analytics/hr-movement.ts';
 const MRA = 'apps/api/src/modules/permission/module-route-access.ts';
+const COHORT = 'apps/api/src/modules/analytics/hr-movement-cohort.ts';
+const CSV = 'apps/api/src/modules/analytics/stat-report-csv.ts';
 const DOMAIN = 'packages/domain/src/analytics/hr-movement.ts';
 
 const view = (path: string, object: string, constant: string, context: string): Obligation => ({
@@ -57,6 +61,85 @@ const board = (path: string, result: string): Obligation => {
     ],
   };
 };
+
+function report(path: string): Obligation[] {
+  const entry = {
+    role: 'call',
+    unit: `${ROUTES}#route:GET ${path}`,
+    anchor: 'await reportTables(c, deps, ctx, report.code, query)',
+  } as const;
+  const access = view(path, 'TenantBase.HrMovementReport', 'HR_MOVEMENT_REPORT_OBJECT', 'reportContext');
+  return [
+    {
+      ...access,
+      need: { scope: 'list', predicate: 'hrMovement.visibility' },
+      at: [
+        ...access.at,
+        entry,
+        {
+          role: 'scope',
+          unit: `${ROUTES}#reportTables`,
+          anchor: 'const scope = await currentReportScope(c, deps, tx)',
+        },
+        {
+          role: 'scope',
+          unit: `${ROUTES}#currentReportScope`,
+          anchor: 'resolveModuleScopeInTransaction(deps, base, tx, HR_MOVEMENT_REPORT_OBJECT,',
+        },
+        {
+          role: 'scope',
+          unit: `${ROUTES}#reportTables`,
+          anchor: 'await loadMovement(tx, a, window)',
+        },
+        ...(path === REPORT_EXPORT
+          ? ([
+              { role: 'call', unit: `${ROUTES}#route:GET ${path}`, anchor: 'return exportReportCsv(' },
+              { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'recordOperationLog(tx, {' },
+              { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'return c.body(file)' },
+            ] satisfies Evidence[])
+          : []),
+      ],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentRecord:view',
+      purpose: 'disclosure:movementEmployment',
+      facts: ['object:object.* 动作'],
+      need: { scope: 'list', predicate: 'hrMovement.movementEmployment' },
+      note: 'F-605 §6.1：字段权和任职记录范围决定分项与筛选；未使用新筛选的总列保持报表范围',
+      at: [
+        entry,
+        {
+          role: 'call',
+          unit: `${ROUTES}#reportTables`,
+          anchor: "await movementSourceAccess(tx, deps, base, code === 'flow', filters)",
+        },
+        {
+          role: 'impl',
+          unit: `${COHORT}#movementSourceAccess`,
+          anchor: "action: 'object.view', resource: SOURCE_OBJECT",
+        },
+        { role: 'const', unit: `${COHORT}#SOURCE_OBJECT`, anchor: 'MODULE_OBJECTS.employmentRecord.code' },
+        {
+          role: 'impl',
+          unit: `${COHORT}#movementSourceAccess`,
+          anchor: 'getModuleViewableFieldsInTransaction(deps, ctx, SOURCE_OBJECT, tx)',
+        },
+        {
+          role: 'scope',
+          unit: `${COHORT}#movementSourceAccess`,
+          anchor: 'resolveModuleScopeInTransaction(deps, ctx, tx, SOURCE_OBJECT, `${SOURCE_OBJECT}.list`)',
+        },
+        { role: 'scope', unit: `${COHORT}#sourceVisible`, anchor: 'employmentVisibilitySql(scope, {' },
+        {
+          role: 'scope',
+          unit: `${COHORT}#movementCohortPredicate`,
+          anchor: 'sourceVisible(tenantId, cohort.scope, record)',
+        },
+        { role: 'scope', unit: `${COHORT}#movementDimension`, anchor: 'sourceVisible(tenantId, cohort.scope, record)' },
+      ],
+    },
+  ];
+}
 
 export const HR_MOVEMENT: RequiredTable = {
   [`GET ${BASE}`]: [board(BASE, 'components')],
@@ -120,10 +203,6 @@ export const HR_MOVEMENT: RequiredTable = {
       ],
     },
   ],
-  [`GET ${BASE}/reports/:report`]: [
-    view(`${BASE}/reports/:report`, 'TenantBase.HrMovementReport', 'HR_MOVEMENT_REPORT_OBJECT', 'reportContext'),
-  ],
-  [`GET ${BASE}/reports/:report/export`]: [
-    view(`${BASE}/reports/:report/export`, 'TenantBase.HrMovementReport', 'HR_MOVEMENT_REPORT_OBJECT', 'reportContext'),
-  ],
+  [`GET ${REPORT}`]: report(REPORT),
+  [`GET ${REPORT_EXPORT}`]: report(REPORT_EXPORT),
 };

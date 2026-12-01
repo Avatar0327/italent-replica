@@ -4,7 +4,7 @@
  * 取数 SQL 在时点 / 离职 / 入职 / 调动四类行集上先叠加可见谓词再计算（hr-movement.ts）。
  * 响应只含固定键的计数、分组与 ID；报表的列由离职类型 / 原因字典（零计数填 0）与职务序列字典展开，单元格是范围内的计数 / 比率。
  */
-import { HR_MOVEMENT_OBJECT, HR_MOVEMENT_REPORT_OBJECT } from '@italent/domain';
+import { HR_MOVEMENT_OBJECT, HR_MOVEMENT_REPORT_OBJECT, MODULE_OBJECTS } from '@italent/domain';
 import { defineTable } from '../../route-policy/index.js';
 import { fixed, listScope, noButton, object } from '../../route-policy/presets.js';
 import { HR_MOVEMENT_BASE } from './hr-movement-routes.js';
@@ -20,7 +20,19 @@ const read = (code: string) => (fields: ReturnType<typeof fixed>, optional?: typ
     ...(optional ? { optional } : {}),
   });
 const board = read(HR_MOVEMENT_OBJECT);
-const report = read(HR_MOVEMENT_REPORT_OBJECT);
+const report = (keys: readonly string[], description: string) =>
+  object({
+    ...read(HR_MOVEMENT_REPORT_OBJECT)(fixed(keys, description)),
+    optional: {
+      movementEmployment: object({
+        object: MODULE_OBJECTS.employmentRecord.code,
+        operation: 'view',
+        button: noButton('任职筛选和流动分项使用任职对象与字段查看权'),
+        scope: listScope('hrMovement.movementEmployment'),
+        fields: fixed(keys, 'F-605 §6.1–6.3：任职 list 范围与字段权裁剪新增筛选、分项和能力回执'),
+      }),
+    },
+  });
 
 export const HR_MOVEMENT_POLICIES = defineTable('hr-movement', {
   [`GET ${HR_MOVEMENT_BASE}`]: board(
@@ -31,16 +43,24 @@ export const HR_MOVEMENT_POLICIES = defineTable('hr-movement', {
     fixed(['file'], 'hr-movement-routes.ts 下载：CSV 固定为范围内明细的 id、employeeId、organizationId'),
   ),
   [`GET ${HR_MOVEMENT_BASE}/reports/:report`]: report(
-    fixed(
-      ['asOf', 'report', 'name', 'kind', 'year', 'month', 'hasDataPermission', 'tables'],
-      'hr-movement-routes.ts 报表：固定键，单元格是范围内的计数 / 比率',
-    ),
+    [
+      'asOf',
+      'report',
+      'name',
+      'kind',
+      'year',
+      'month',
+      'hasDataPermission',
+      'tables',
+      'capabilities',
+      'employType',
+      'recordStartFrom',
+      'recordStartTo',
+    ],
+    'F-605 §6.3：报表范围裁剪计数，任职字段另行裁剪分项、能力和已应用条件',
   ),
-  // F-482 导出（各月 / 各机构两个页签）：响应是 xlsx 文件，内容 = 同一份报表（同一对象查看权与数据范围裁剪），不新增授权项
   [`GET ${HR_MOVEMENT_BASE}/reports/:report/export`]: report(
-    fixed(
-      ['file'],
-      'hr-movement-routes.ts 报表导出：xlsx 文件，行列与页面报表同一份范围内的计数 / 比率；每次成功导出写一条对象操作日志',
-    ),
+    ['file'],
+    'F-482 / F-605 §7：员工流动 CSV、各月及各机构 XLSX 复用授权投影，成功日志提交后交付',
   ),
 });

@@ -182,7 +182,7 @@ async function csv(query: string) {
   expect(response.headers.get('cache-control')).toBe('no-store');
   const bytes = Buffer.from(await response.arrayBuffer());
   expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
-  return parseCsv(bytes.toString('utf8'));
+  return parseCsv(bytes.subarray(3).toString('utf8'));
 }
 
 describe('AC-HA-F605-09 年度、各月、各机构报表及下载', () => {
@@ -318,10 +318,10 @@ describe('AC-HA-F605-09 年度、各月、各机构报表及下载', () => {
         ['flow', `${parent()}&${dates('2026-01-01')}`, ''],
         ['monthly', `${asOf}&employType=intern`, '&mode=data'],
         ['institution', `${asOf}&employType=internal&month=4`, '&mode=formula'],
-      ];
+      ] as const;
       for (const [code, query, mode] of requests) {
-        await reject(path(code!, query!), 403, 'FORBIDDEN');
-        await reject(path(code!, query + mode!, true), 403, 'FORBIDDEN');
+        await reject(path(code, query), 403, 'FORBIDDEN');
+        await reject(path(code, query + mode, true), 403, 'FORBIDDEN');
       }
       expect(await logs()).toEqual(downloadsBefore);
       const file = await csv(parent());
