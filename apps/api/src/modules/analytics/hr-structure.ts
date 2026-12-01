@@ -6,10 +6,7 @@
  */
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
-import { employmentCreator } from '../employment/context.js';
 import { rowsOf } from '../employment/read-model.js';
-import { employmentVisibilitySql } from '../employment/visibility.js';
-import type { ModuleScope } from '../permission/module-access.js';
 import { current, employmentVisible, employType, inServiceFrom, type DashboardAsOf } from './hr-dashboard.js';
 
 export interface StructurePerson {
@@ -32,15 +29,14 @@ export interface StructurePerson {
   readonly educationLevel: string | null;
 }
 
-export interface PositionSourceAccess {
+export interface StructurePositionProjection {
   readonly category: boolean;
-  readonly source: boolean;
-  readonly scope: ModuleScope;
+  readonly attributes: readonly SQL[];
+  readonly value: SQL;
 }
 
 type StructureContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'> & {
-  /** undefined 表示基线查询，null 表示 B53 没有来源字段披露。 */
-  readonly positionSource?: PositionSourceAccess | null;
+  readonly position?: StructurePositionProjection;
 };
 const attribute = (column: string, alias: string) => sql`${current(column)} AS ${sql.identifier(alias)}`;
 /**
@@ -59,27 +55,13 @@ export function structurePeople(
   return structurePeopleWhere(tx, a, employTypes, employmentVisible(a, sql`m`));
 }
 
-function projectPositionEmployment(tenantId: string, access: PositionSourceAccess | null | undefined): SQL {
-  if (!access) return sql`NULL::jsonb`;
-  const visible = employmentVisibilitySql(access.scope, {
-    employee: sql`m.employee_id`,
-    department: sql`m.org_id`,
-    creator: employmentCreator(tenantId, sql`m.record_id`, true),
-  });
-  const fields = [
-    ...(access.category ? [sql`'categoryId', m.category_id`] : []),
-    ...(access.source ? [sql`'source', m.employment_source`] : []),
-  ];
-  return sql`CASE WHEN ${visible} THEN jsonb_build_object(${sql.join(fields, sql`, `)}) END`;
-}
-
 /**
  * 同一份在职人员行集，可见谓词由调用方给（alias 为 m，带 employee_id / org_id / creator_id）。
  * 团队人事看板（35 §2.1b）用它按“本人 + 负责部门 + 汇报链”裁剪，而不是按角色数据范围。
  */
 export async function structurePeopleWhere(
   tx: Tx,
-  a: Pick<StructureContext, 'tenantId' | 'asOf' | 'positionSource'>,
+  a: Pick<StructureContext, 'tenantId' | 'asOf' | 'position'>,
   employTypes: readonly string[],
   visible: SQL,
 ): Promise<StructurePerson[]> {
@@ -88,16 +70,15 @@ export async function structurePeopleWhere(
     attribute('sequence_id', 'sequenceId'),
     attribute('level_id', 'levelId'),
     attribute('employment_form', 'employmentForm'),
-    a.positionSource === undefined ? categoryName(a.tenantId) : sql`NULL::text AS "employmentType"`,
-    ...(a.positionSource?.category ? [attribute('employment_type', 'category_id')] : []),
-    ...(a.positionSource?.source ? [attribute('employment_source', 'employment_source')] : []),
+    a.position ? sql`NULL::text AS "employmentType"` : categoryName(a.tenantId),
+    ...(a.position?.attributes ?? []),
     attribute('employ_type', 'employType'),
     sql`${current('work_year_company_before')}::double precision AS "workYearCompanyBefore"`,
   ];
   return rowsOf<StructurePerson>(
     await tx.execute(sql`SELECT m.id, m."departmentId", m."sequenceId", m."levelId", m."employmentForm",
         m."employmentType", m."employType", m."employeeStatus",
-        ${projectPositionEmployment(a.tenantId, a.positionSource)} AS "positionEmployment",
+        ${a.position?.value ?? sql`NULL::jsonb`} AS "positionEmployment",
         m."entryDate", m."workYearCompanyBefore",
         pv.gender, pv.birthday::text AS birthday, pv.education_level AS "educationLevel"
       FROM (SELECT DISTINCT ON (r.employee_id) r.employee_id AS id, r.employee_id, r.id AS record_id,

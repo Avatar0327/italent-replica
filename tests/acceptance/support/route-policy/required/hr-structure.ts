@@ -151,6 +151,7 @@ function reportChecks(path: string): Obligation[] {
     {
       perm: 'obj:TenantBase.EmploymentRecord:view',
       purpose: 'disclosure:positionEmployment',
+      facts: ['object:object.* 动作'],
       need: list('hrStructure.positionEmployment'),
       note: '任职对象仅裁类别与来源。两字段分别验权，按任职记录 list 范围与报表范围取交集，查询与 CSV 同投影',
       at: [
@@ -178,8 +179,8 @@ function reportChecks(path: string): Obligation[] {
         },
         {
           role: 'scope',
-          unit: `${STRUCTURE_DATA}#projectPositionEmployment`,
-          anchor: 'employmentVisibilitySql(access.scope,',
+          unit: `${POSITION}#positionSourceAccess`,
+          anchor: 'employmentVisibilitySql(scope,',
         },
       ],
     },

@@ -134,12 +134,12 @@ function loadReport(
     deps.db,
     base.tenantId,
     async (tx) => {
-      const positionSource = report === 'position' ? await positionSourceAccess(tx, deps, base) : undefined;
+      const position = report === 'position' ? await positionSourceAccess(tx, deps, base) : undefined;
       const lookup = await lookupOf(tx, base.tenantId, asOf);
       const types = employTypes(query.employType);
-      const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope, positionSource }, types);
+      const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope, position }, types);
       const candidates = filterPeople(people, query.filter, lookup.tree);
-      const categories = positionSource?.category ? await positionCategories(tx, base.tenantId, asOf, candidates) : [];
+      const categories = position?.category ? await positionCategories(tx, base.tenantId, asOf, candidates) : [];
       return {
         organizationCount: () => new Set(candidates.map((person) => lookup.tree.level1(person.departmentId))).size,
         project: (exact = false) => structureReport(report, candidates, lookup, { exact, categories }),
