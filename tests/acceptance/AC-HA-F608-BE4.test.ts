@@ -164,7 +164,13 @@ async function expectRows(c: Reader, code: string, params: Query, expected: Row[
   expect(page.items).toEqual(
     [...expected]
       .sort((a, b) => a.id.localeCompare(b.id))
-      .map(({ id, employeeId }) => ({ id, employeeId, organizationId: null })),
+      .map(({ id, employeeId }) => ({
+        id,
+        employeeId,
+        organizationId: null,
+        employeeName: null,
+        organizationName: null,
+      })),
   );
   const file = await c.get(at(`${path}/export`, params));
   expect(file.status).toBe(200);

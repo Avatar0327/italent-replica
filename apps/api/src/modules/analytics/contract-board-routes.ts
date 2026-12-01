@@ -27,6 +27,7 @@ import {
 import { dashboardRenewalTypes } from './hr-dashboard.js';
 import { analyticsScope, dateQuery } from './hr-dashboard-routes.js';
 import { groupQuery } from './hr-structure-routes.js';
+import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 
 export const CONTRACT_BOARD_BASE = '/api/tenant/analytics/contract-board';
 
@@ -103,9 +104,14 @@ export function registerContractBoardRoutes(router: Hono<TenantEnv>, deps: Tenan
     const read = await boardReadContext(c, deps, ctx, 'detail');
     const { component, group } = componentQuery(c);
     const page = pageQuery(c);
-    const result = await loadContractBoard(deps, read, (tx, x) =>
-      contractBoardPage(tx, component.code, x, group, page),
-    );
+    const result = await loadContractBoard(deps, read, async (tx, x) => {
+      const result = await contractBoardPage(tx, component.code, x, group, page);
+      // F-542：候选权限与姓名授权交错时，条件命中行和名称不能由两个不同的快照拼接。
+      return {
+        ...result,
+        items: await withPersonOrgNames(resolveNameDisclosure(deps, ctx, tx), read.asOf, result.items),
+      };
+    });
     return c.json({
       asOf: read.asOf,
       ...component,
