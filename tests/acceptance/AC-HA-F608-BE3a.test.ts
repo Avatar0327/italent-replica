@@ -278,6 +278,7 @@ it.each(outlets)('F608-N %s 拒绝非法条件、重复参数、超值数及超�
   const read = admin();
   const before = await exportLogs();
   const repeated = (size: number, value: string) => Array<string>(size).fill(value);
+  const linkage = [{ source: 'inFlightByApprover', points: [{ group: f.a, series: 'offer' }] }];
   for (const filter of [
     'unknown=1',
     'category=offer&%63ategory=transfer',
@@ -290,7 +291,7 @@ it.each(outlets)('F608-N %s 拒绝非法条件、重复参数、超值数及超�
     conditions(values('departmentId', 'eq', ...repeated(20, f.a)), values('category', 'ne', ...repeated(13, 'offer'))),
     conditions(values('departmentId', 'eq', 'invalid')),
     conditions({ field: 'category', op: 'all', values: [] }),
-    `linkage=${encodeURIComponent(JSON.stringify([{ source: 'inFlightByApprover', points: [{ group: f.a, series: 'offer' }] }]))}`,
+    `linkage=${encodeURIComponent(JSON.stringify(linkage))}`,
   ]) {
     const response = await read.get(`${path}?${query(filter)}`);
     expect(response.status, filter).toBe(400);
