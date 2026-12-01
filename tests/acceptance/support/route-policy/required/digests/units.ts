@@ -47,7 +47,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
-    loadBoard: '76863ba3009e',
+    loadBoard: 'eb89bd5c2e53',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
