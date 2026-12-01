@@ -156,7 +156,7 @@ export const DIGESTS: Digests = {
     retrieveTask: '649138642c42',
   },
   'apps/api/src/modules/approval/queries.ts': {
-    listNotifications: 'cb01e1ac8376',
+    listNotifications: '2c642c2475ae',
     listTodos: '6b64f79dcefe',
   },
   'apps/api/src/modules/approval/routes.ts': {
@@ -171,7 +171,7 @@ export const DIGESTS: Digests = {
     'route:GET /designer/person-candidates': '07805ba9ec52',
     'route:GET /designer/source-candidates': 'e81f2de6216c',
     'route:GET /instances': 'f1a34f1acc44',
-    'route:GET /notifications': '7e11cf9c0c2e',
+    'route:GET /notifications': 'bff61a5326aa',
     'route:GET /processes': '3b5b61e92fc6',
     'route:GET /processes/:id': 'b92cd68945a0',
     'route:GET /todos': 'fb1db58b7341',
@@ -1379,6 +1379,9 @@ export const DIGESTS: Digests = {
     requireMaterialTarget: 'a9bf39775bed',
     requireMaterialView: '30b263bdbac8',
     requireMaterialWorkAccess: 'bd5423bf6594',
+  },
+  'apps/api/src/modules/onboarding/material-work-notices.ts': {
+    materialNoticeReader: 'bfc19d34a39f',
   },
   'apps/api/src/modules/onboarding/material-work-result.ts': {
     MATERIAL_WORK_COMMAND_RESULTS: '2b934a2c7d62',
@@ -2609,7 +2612,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/approval/matrix-routes.ts#route:PUT /matrices/:id/structure': 'd15ebdafe9da',
   'apps/api/src/modules/approval/my-applications.ts#listMyApplications': '12801cc6782a',
   'apps/api/src/modules/approval/node-actions.ts#retrieveTask': '0e8b7aab9710',
-  'apps/api/src/modules/approval/queries.ts#listNotifications': '347e1c23268e',
+  'apps/api/src/modules/approval/queries.ts#listNotifications': 'c4bdd3b43996',
   'apps/api/src/modules/approval/queries.ts#listTodos': '80471183b41a',
   'apps/api/src/modules/approval/routes.ts#detailViewOf': '52a28d530ce2',
   'apps/api/src/modules/approval/routes.ts#fieldRights': 'cd83039b7197',
@@ -2622,7 +2625,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/approval/routes.ts#route:GET /designer/person-candidates': 'd400025f1ba9',
   'apps/api/src/modules/approval/routes.ts#route:GET /designer/source-candidates': '3da9e38acdd4',
   'apps/api/src/modules/approval/routes.ts#route:GET /instances': 'cfe19f157b2b',
-  'apps/api/src/modules/approval/routes.ts#route:GET /notifications': '01b02ee97bcb',
+  'apps/api/src/modules/approval/routes.ts#route:GET /notifications': '6b25356b1521',
   'apps/api/src/modules/approval/routes.ts#route:GET /processes': '55c2cac089a8',
   'apps/api/src/modules/approval/routes.ts#route:GET /processes/:id': 'a7a443dbb121',
   'apps/api/src/modules/approval/routes.ts#route:GET /todos': '4b6cd3e30786',
@@ -3488,6 +3491,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/material-work-access.ts#requireMaterialTarget': '317a80701c8d',
   'apps/api/src/modules/onboarding/material-work-access.ts#requireMaterialView': '8199785021e3',
   'apps/api/src/modules/onboarding/material-work-access.ts#requireMaterialWorkAccess': 'a332d83a57c0',
+  'apps/api/src/modules/onboarding/material-work-notices.ts#materialNoticeReader': '08f710a19851',
   'apps/api/src/modules/onboarding/material-work-result.ts#MATERIAL_WORK_COMMAND_RESULTS': '1515366e388a',
   'apps/api/src/modules/onboarding/material-work-routes.ts#downloadMaterial': '06ca7ec77bef',
   'apps/api/src/modules/onboarding/material-work-routes.ts#writeMaterial': '58372cafc6ee',

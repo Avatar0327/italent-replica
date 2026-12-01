@@ -4758,6 +4758,9 @@
       },
       "module": "approval",
       "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
         "own": [
           "listTodos / listNotifications / listInstances"
         ]

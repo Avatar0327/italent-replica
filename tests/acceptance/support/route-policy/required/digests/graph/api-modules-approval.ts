@@ -2140,8 +2140,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/queries.ts#listNotifications': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
     '#iso',
-    'apps/api/src/modules/onboarding/material-work-reminders.ts#materialNoticeAccess',
-    'apps/api/src/modules/onboarding/material-work-reminders.ts#renderMaterialNotice',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#MATERIAL_NOTICE_BUSINESS',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#renderMaterialNotice',
     'packages/domain/src/employment/exit-notice-templates.ts#renderExitNotice',
     'packages/domain/src/esign/notice-templates.ts#renderEsignNotice',
     'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice',
@@ -2458,6 +2458,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/queries.ts#listNotifications',
     '#readCtx',
     'apps/api/src/modules/job/context.ts#pageQuery',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#materialNoticeReader',
   ],
   'apps/api/src/modules/approval/routes.ts#route:GET /processes': [
     'apps/api/src/modules/approval/access.ts#requireProcessView',
