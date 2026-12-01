@@ -6068,7 +6068,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '41d16f869a10',
   ],
   'apps/api/src/modules/onboarding/preparation-config.ts#currentConfigVersion': ['499529217705', '7a645dc8391f'],
-  'apps/api/src/modules/onboarding/preparation-config.ts#detail': ['e95c7be194da', '30e19f95dd1b'],
+  'apps/api/src/modules/onboarding/preparation-config.ts#detail': ['91d9e63e0c95', '30e19f95dd1b'],
   'apps/api/src/modules/onboarding/preparation-config.ts#identity': ['cd65ee99e0f4', 'e1c3a28ff70a'],
   'apps/api/src/modules/onboarding/preparation-config.ts#lockPreparationConfig': ['24b436a439de', '3acf6648c2d8'],
   'apps/api/src/modules/onboarding/preparation-config.ts#preparationGate': ['840f53e57fd8', '0f32b19775b8'],
