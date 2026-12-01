@@ -12,13 +12,14 @@ import {
   installStandardProfiles,
 } from '../../apps/api/src/modules/permission/standard-profiles.js';
 import { loadObjectPermissions } from '../../apps/api/src/modules/permission/subject.js';
+import { longDate } from '../../apps/web/src/personnel/model.js';
 import { AT, EMPLOYMENT, type RecordWorld } from './AC-EMP-F361-support.js';
 import { newUser } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
-const dom = new Window({ url: 'http://localhost' });
+const dom = new Window({ url: 'http://localhost', settings: { disableIframePageLoading: true } });
 for (const key of Object.getOwnPropertyNames(dom)) {
-  if (key in globalThis) continue;
+  if (key in globalThis || key === 'XMLHttpRequest') continue;
   const value = (dom as unknown as Record<string, unknown>)[key];
   Object.defineProperty(globalThis, key, {
     configurable: true,
@@ -50,12 +51,16 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+const installedProfiles = new WeakMap<RecordWorld, Awaited<ReturnType<typeof installStandardProfiles>>>();
 export async function standardActors(world: RecordWorld) {
   const now = new Date(AT);
   const { tenant: tenantId, user: userId } = world.as;
-  const profiles = await withTenant(world.db, tenantId, (tx) =>
-    installStandardProfiles(tx, { tenantId, actorUserId: null, now, commandId: randomUUID() }),
-  );
+  const profiles =
+    installedProfiles.get(world) ??
+    (await withTenant(world.db, tenantId, (tx) =>
+      installStandardProfiles(tx, { tenantId, actorUserId: null, now, commandId: randomUUID() }),
+    ));
+  installedProfiles.set(world, profiles);
   const api = tenantApi(world.db, { authorize: undefined, clock: () => now });
   return async (code: string, orgIds = [world.a.id, world.b.id, world.c.id, world.to.id]) => {
     const profile = profiles.find((entry) => entry.code === code)!;
@@ -74,13 +79,14 @@ export async function standardActors(world: RecordWorld) {
     });
     const request: RequestApi = (method, path, options) =>
       api.request(method, path, { ...options, user: user.id, tenant: tenantId });
+    let baseline: Awaited<ReturnType<typeof loadObjectPermissions>>[number] | undefined;
     async function restrict(hidden = '', removeButton = false) {
       await withTenant(world.db, tenantId, async (tx) => {
-        const [permission] = await loadObjectPermissions(tx, [profile.id], EMPLOYMENT);
+        baseline ??= (await loadObjectPermissions(tx, [profile.id], EMPLOYMENT))[0]!;
         await replaceObjectRows(tx, tenantId, profile.id, {
-          ...permission!,
-          fields: permission!.fields.filter((field) => field.fieldCode !== hidden),
-          buttons: permission!.buttons.filter((button) => !removeButton || button.buttonCode !== 'Employment.Delete'),
+          ...baseline,
+          fields: baseline.fields.filter((field) => field.fieldCode !== hidden),
+          buttons: baseline.buttons.filter((button) => !removeButton || button.buttonCode !== 'Employment.Delete'),
         });
       });
     }
@@ -89,9 +95,60 @@ export async function standardActors(world: RecordWorld) {
 }
 
 type Wire = { ifMatch?: string; idempotencyKey: string | null; body?: object };
-type RequestApi = (method: string, path: string, options?: Wire) => Promise<Response>;
+export type RequestApi = (method: string, path: string, options?: Wire) => Promise<Response>;
 type Actor = Awaited<ReturnType<Awaited<ReturnType<typeof standardActors>>>>;
 type Options = { employeeId?: string; detail?: boolean; request?: RequestApi; onSaved?: () => void };
+
+export async function browserDelete(actor: Actor) {
+  const { chromium } = requireWeb('@playwright/test');
+  const url = process.env.F361_BROWSER_URL!;
+  const browser = await chromium.launch({ channel: process.env.FE0_BROWSER_CHANNEL });
+  try {
+    const page = await browser.newPage({ baseURL: url });
+    page.setDefaultTimeout(12_000);
+    await page.context().addCookies([{ name: 'italent_demo_tenant', value: actor.tenantId, url }]);
+    await page.route(
+      '**/api/tenant/**',
+      async (route: {
+        request(): {
+          url(): string;
+          method(): string;
+          headers(): Record<string, string>;
+          postDataJSON(): object | null;
+        };
+        fulfill(reply: { status: number; contentType: string; body: string }): Promise<void>;
+      }) => {
+        const req = route.request();
+        const { pathname, search } = new URL(req.url());
+        const headers = req.headers();
+        const response = await actor.request(req.method(), pathname + search, {
+          ifMatch: headers['if-match'],
+          idempotencyKey: headers['idempotency-key'] ?? null,
+          body: req.postDataJSON() ?? undefined,
+        });
+        await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
+      },
+    );
+    await page.goto('/employment-records', { waitUntil: 'domcontentloaded' });
+    await page.locator('.ant-table-tbody .ant-table-row').first().waitFor();
+    expect(await page.getByRole('button', { name: '删除任职' }).count()).toBe(0);
+    await page.goto('/staff', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '删除范围员工', exact: true }).click();
+    await page.getByRole('tab', { name: '任职记录', exact: true }).click();
+    const transfer = page.locator('section.staff-record').filter({ hasText: '调动' });
+    await transfer.getByRole('button', { name: '删除任职' }).click();
+    await page
+      .getByRole('dialog')
+      .last()
+      .getByRole('button', { name: /确\s*定/ })
+      .click();
+    await page.getByText('删除任职记录成功').waitFor();
+    await transfer.waitFor({ state: 'detached' });
+    await page.locator('section.staff-record').filter({ hasText: '入职' }).getByText('生效中').waitFor();
+  } finally {
+    await browser.close();
+  }
+}
 
 export async function mount(world: RecordWorld, actor: Actor, options: Options = {}) {
   await act(async () => root.render(null));
@@ -151,7 +208,8 @@ export const buttons = (label: string, host: ParentNode = document.body) =>
 export function record(kind: string, date?: string) {
   return Array.from(document.querySelectorAll('section.staff-record')).find(
     (row) =>
-      row.querySelector('strong')?.textContent === kind && (!date || text(row.querySelector('header')!).includes(date)),
+      row.querySelector('strong')?.textContent === kind &&
+      (!date || row.querySelector('header > span')?.textContent?.startsWith(longDate(date))),
   );
 }
 export async function eventually(check: () => void) {

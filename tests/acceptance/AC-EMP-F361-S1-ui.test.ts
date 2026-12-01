@@ -3,21 +3,13 @@ import { expect, it, vi } from 'vitest';
 import { notes } from '../../apps/web/src/employment-records/annotations.js';
 import { controlledApi, everyField, type ControlledGrants } from './AC-LNK-support.js';
 import { AT, EMPLOYMENT, ORGANIZATION, employmentFieldsAll, recordWorld } from './AC-EMP-F361-support.js';
-import {
-  buttons,
-  click,
-  confirmDelete,
-  eventually,
-  mount,
-  record,
-  standardActors,
-  text,
-} from './AC-EMP-F361-ui-support.js';
+import * as view from './AC-EMP-F361-ui-support.js';
 import { orgScope } from './support/revocable-rights.js';
 import { pauseOrgs, seedAdjustment } from './support/org-adjustment-execution.js';
 import { tenantApi } from './support/tenant-api.js';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+const { buttons, browserDelete, click, confirmDelete, eventually, mount, record, standardActors, text } = view;
 const database = useTestDb();
 const roles = ['standard_hr_specialist', 'standard_hr_admin', 'standard_org_system_admin'];
 const action = '删除任职';
@@ -26,15 +18,14 @@ const success = '删除任职记录成功';
 const recordsPath = (employeeId: string) => `/api/tenant/employment/employees/${employeeId}/records?page=1&pageSize=15`;
 const deletePath = (id: string) => `/api/tenant/employment/records/${id}`;
 const worldAt = (label: string) => recordWorld(database().db, `f361-s1-${label}`);
-const forWorld = (world: Awaited<ReturnType<typeof worldAt>>, grants: ControlledGrants) => {
+const forWorld = (world: Awaited<ReturnType<typeof worldAt>>, grants: ControlledGrants): view.RequestApi => {
   const request = controlledApi(world.db, world.as.tenant, world.as.user, grants, AT);
-  const forward: NonNullable<NonNullable<Parameters<typeof mount>[2]>['request']> = (method, path, sent) =>
+  return (method, path, sent) =>
     request(method, path, {
-      ...(sent?.ifMatch === undefined ? {} : { ifMatch: Number(sent.ifMatch) }),
-      ...(sent?.body === undefined ? {} : { body: sent.body }),
-      ...(sent?.idempotencyKey ? { key: sent.idempotencyKey } : {}),
+      ifMatch: sent?.ifMatch === undefined ? undefined : Number(sent.ifMatch),
+      body: sent?.body,
+      key: sent?.idempotencyKey ?? undefined,
     });
-  return forward;
 };
 
 it('AC-EMP-F361-01 三种标准角色均显示档案入口；按钮或关键字段缺失时隐藏，范围外返回 404', async () => {
@@ -59,6 +50,8 @@ it('AC-EMP-F361-01 三种标准角色均显示档案入口；按钮或关键字�
     const { items } = (await response.json()) as { items: object[] };
     expect(items).toHaveLength(2);
     expect(items[0]).not.toHaveProperty(field);
+    for (const allowed of ['id', 'revision', 'kind'].filter((key) => key !== field))
+      expect(items[0]).toHaveProperty(allowed);
     await mount(world, restricted);
     if (field === 'status') await eventually(() => expect(buttons(action)).toHaveLength(2));
     else {
@@ -83,8 +76,8 @@ it('AC-EMP-F361-02 / 13 页面提交原因、头部版本与命令 ID；刷新�
   await confirmDelete('调动', '  合成删除原因  ');
   await eventually(() => expect(wire.deletes, '确认后发出 DELETE 请求').toHaveLength(1));
   const { response, sent, path } = wire.deletes[0]!;
-  expect(response.status, await response.clone().text()).toBe(200);
   expect(path).toBe(deletePath(world.toB.id));
+  expect(response.status, await response.clone().text()).toBe(200);
   expect(sent).toMatchObject({ ifMatch: String(revision), body: { reason: '合成删除原因' } });
   expect(sent.idempotencyKey).toMatch(/^[\da-f-]{36}$/);
   await eventually(() => {
@@ -159,16 +152,18 @@ it('AC-EMP-F361-12 列表说明引导到档案，不再把删除任职列为不�
   expect(decision).not.toContain('“删除任职”、导入');
 });
 
-async function refuse(options: {
-  world: Awaited<ReturnType<typeof worldAt>>;
-  status: number;
-  code?: string;
-  reason?: string;
-  kind?: string;
-  date?: string;
-  setup?: Parameters<typeof mount>[2];
-}) {
-  const { world, setup } = options;
+async function refuse(
+  world: Awaited<ReturnType<typeof worldAt>>,
+  options: {
+    status?: number;
+    code?: string;
+    reason?: string;
+    kind?: string;
+    date?: string;
+    setup?: Parameters<typeof mount>[2];
+  },
+) {
+  const { setup } = options;
   const actor = await (await standardActors(world))(roles[1]!);
   const wire = await mount(world, actor, setup);
   const before = await world.effects();
@@ -179,7 +174,7 @@ async function refuse(options: {
   const response = wire.deletes[0]!.response;
   const raw = await response.clone().text();
   const body = (await response.json()) as { error: { message: string; details?: unknown } };
-  expect(response.status, raw).toBe(options.status);
+  expect(response.status, raw).toBe(options.status ?? 409);
   if (options.code) expect(body.error).toMatchObject({ code: options.code });
   if (options.reason) expect(body.error.details).toMatchObject({ reason: options.reason });
   await eventually(() => expect(text()).toContain(body.error.message.replace(/\s+/g, '')));
@@ -187,12 +182,12 @@ async function refuse(options: {
   expect(document.querySelectorAll('section.staff-record')).toHaveLength(rows);
   expect(wire.deletes).toHaveLength(1);
   expect(await world.effects()).toEqual(before);
-  return { raw, body };
+  return raw;
 }
 
 it('AC-EMP-F361-03 后续记录、组织暂停与停用部门：真实拒绝文案、列表不变、不自动重试', async () => {
   const future = await worldAt('future');
-  await refuse({ world: future, status: 409, code: 'EMPLOYMENT_FUTURE_VERSION_EXISTS', kind: '入职' });
+  await refuse(future, { code: 'EMPLOYMENT_FUTURE_VERSION_EXISTS', kind: '入职' });
   const paused = await worldAt('paused');
   const adjustment = await seedAdjustment(paused.db, paused.as.tenant, {
     createdBy: paused.as.user,
@@ -200,7 +195,7 @@ it('AC-EMP-F361-03 后续记录、组织暂停与停用部门：真实拒绝文�
     effectiveDate: '2026-10-01',
   });
   await pauseOrgs(paused.db, paused.as.tenant, adjustment.id, [paused.a.id]);
-  await refuse({ world: paused, status: 409, reason: 'ORG_ADJUSTMENT_EXECUTING' });
+  await refuse(paused, { reason: 'ORG_ADJUSTMENT_EXECUTING' });
   const disabled = await worldAt('disabled');
   const api = tenantApi(disabled.db, { clock: () => new Date(AT) });
   const patch = await api.request('PATCH', `/api/tenant/org/organizations/${disabled.a.id}`, {
@@ -209,14 +204,8 @@ it('AC-EMP-F361-03 后续记录、组织暂停与停用部门：真实拒绝文�
     body: { enabled: false, effectiveDate: '2026-09-15' },
   });
   expect(patch.status, await patch.clone().text()).toBe(200);
-  await disabled.addBusiness({
-    kind: 'transfer',
-    mode: 'direct',
-    effectiveDate: '2026-09-25',
-    fields: { departmentId: disabled.c.id },
-  });
-  await refuse({
-    world: disabled,
+  await disabled.addBusiness(transferOn('2026-09-25', { departmentId: disabled.c.id }));
+  await refuse(disabled, {
     status: 400,
     code: 'VALIDATION_FAILED',
     reason: 'EMPLOYMENT_DEPARTMENT_DISABLED',
@@ -227,20 +216,13 @@ it('AC-EMP-F361-03 后续记录、组织暂停与停用部门：真实拒绝文�
 it('AC-EMP-F361-03 在途申请：范围内列真实单号，范围外只显示件数', async () => {
   for (const visible of [true, false]) {
     const world = await worldAt(`pending-${visible}`);
-    await world.addBusiness({
-      kind: 'transfer',
-      mode: 'direct',
-      effectiveDate: '2026-09-20',
-      fields: { departmentId: world.c.id },
-    });
+    await world.addBusiness(transferOn('2026-09-20', { departmentId: world.c.id }));
     const application = await world.apply(world.subject.employee.id, '2026-10-20', { departmentId: world.to.id });
     const orgIds = visible ? [world.a.id, world.b.id, world.c.id, world.to.id] : [world.a.id, world.b.id];
     const request = forWorld(world, {
       scopes: { [EMPLOYMENT]: orgScope(world.as.tenant, '2026-10-01', ...orgIds) },
     });
-    const { raw } = await refuse({
-      world,
-      status: 409,
+    const raw = await refuse(world, {
       reason: 'EMPLOYMENT_PENDING_APPLICATION_EXISTS',
       setup: { request },
       date: '2026-09-10',
@@ -261,12 +243,7 @@ it('AC-EMP-F361-03 联动有权显示角色及组织名；撤回组织角色读�
   const { employee } = await world.hired('合成联动人员');
   await world.session.business(
     employee.id,
-    {
-      kind: 'transfer',
-      mode: 'direct',
-      effectiveDate: '2026-09-20',
-      fields: { departmentId: world.to.id, isDepartmentHead: true, isStoreManager: true },
-    },
+    transferOn('2026-09-20', { departmentId: world.to.id, isDepartmentHead: true, isStoreManager: true }),
     (await world.session.getEmployee(employee.id)).revision,
   );
   for (const visible of [true, false]) {
@@ -279,9 +256,7 @@ it('AC-EMP-F361-03 联动有权显示角色及组织名；撤回组织角色读�
             ),
           },
     });
-    const { raw } = await refuse({
-      world,
-      status: 409,
+    const raw = await refuse(world, {
       reason: 'EMPLOYMENT_LINKED_CHANGES_EXIST',
       setup: { employeeId: employee.id, request },
     });
@@ -324,17 +299,13 @@ it('AC-EMP-F361-03 有权看负责人和店长但不能看 HRBP 时，联动整�
     },
   });
   expect(transfer.status, await transfer.clone().text()).toBe(201);
-  const visible = await refuse({
-    world,
-    status: 409,
+  const visible = await refuse(world, {
     reason: 'EMPLOYMENT_LINKED_CHANGES_EXIST',
     date: '2026-09-20',
     setup: { request: forWorld(world, {}) },
   });
-  expect(visible.raw).toContain('HRBP');
-  const { raw } = await refuse({
-    world,
-    status: 409,
+  expect(visible).toContain('HRBP');
+  const raw = await refuse(world, {
     reason: 'EMPLOYMENT_LINKED_CHANGES_EXIST',
     date: '2026-09-20',
     setup: {
@@ -350,12 +321,13 @@ it('AC-EMP-F361-03 有权看负责人和店长但不能看 HRBP 时，联动整�
   }
 });
 
-const transferOn = (date: string, fields: object) => ({
-  kind: 'transfer',
+const directOn = (kind: string, effectiveDate: string, fields: object) => ({
+  kind,
   mode: 'direct',
-  effectiveDate: date,
+  effectiveDate,
   fields,
 });
+const transferOn = (date: string, fields: object) => directOn('transfer', date, fields);
 
 it('AC-EMP-F361-03 编制、转正传播与循环汇报：按真实信封提示，拒绝后列表不变', async () => {
   const limit = await worldAt('capacity');
@@ -381,32 +353,15 @@ it('AC-EMP-F361-03 编制、转正传播与循环汇报：按真实信封提示�
   const add = async (world: Awaited<ReturnType<typeof worldAt>>, id: string, body: object) =>
     world.session.business(id, body, (await world.session.getEmployee(id)).revision);
   const peer = await limit.session.employee('合成占编员工');
-  await add(limit, peer.id, {
-    kind: 'hire',
-    mode: 'direct',
-    effectiveDate: '2026-09-01',
-    fields: { departmentId: limit.c.id },
-  });
+  await add(limit, peer.id, directOn('hire', '2026-09-01', { departmentId: limit.c.id }));
   await add(limit, peer.id, transferOn('2026-09-15', { departmentId: limit.a.id }));
-  await refuse({
-    world: limit,
-    status: 409,
-    reason: 'ESTABLISHMENT_EXCEEDED',
-    setup: { request: forWorld(limit, {}) },
-  });
+  await refuse(limit, { reason: 'ESTABLISHMENT_EXCEEDED', setup: { request: forWorld(limit, {}) } });
 
   const promotion = await worldAt('promotion');
   const probationer = await promotion.hired('合成转正员工', { probation: true });
   await add(promotion, probationer.employee.id, transferOn('2026-12-01', { departmentId: promotion.to.id }));
-  await add(promotion, probationer.employee.id, {
-    kind: 'regularization',
-    mode: 'direct',
-    effectiveDate: '2026-11-01',
-    fields: {},
-  });
-  await refuse({
-    world: promotion,
-    status: 409,
+  await add(promotion, probationer.employee.id, directOn('regularization', '2026-11-01', {}));
+  await refuse(promotion, {
     reason: 'REGULARIZATION_STATUS_PROPAGATED',
     kind: '转正',
     setup: { employeeId: probationer.employee.id, request: forWorld(promotion, {}) },
@@ -415,12 +370,14 @@ it('AC-EMP-F361-03 编制、转正传播与循环汇报：按真实信封提示�
   const cycle = await worldAt('cycle');
   const manager = await cycle.hired('合成前驱经理');
   const staff = await cycle.session.employee('合成循环汇报员工');
-  await add(cycle, staff.id, {
-    kind: 'hire',
-    mode: 'direct',
-    effectiveDate: '2026-09-01',
-    fields: { departmentId: cycle.a.id, directManagerId: manager.employee.id },
-  });
+  await add(
+    cycle,
+    staff.id,
+    directOn('hire', '2026-09-01', {
+      departmentId: cycle.a.id,
+      directManagerId: manager.employee.id,
+    }),
+  );
   await add(cycle, staff.id, transferOn('2026-09-10', { departmentId: cycle.to.id, directManagerId: null }));
   await add(cycle, staff.id, transferOn('2026-09-25', { departmentId: cycle.a.id, directManagerId: null }));
   await add(
@@ -428,12 +385,16 @@ it('AC-EMP-F361-03 编制、转正传播与循环汇报：按真实信封提示�
     manager.employee.id,
     transferOn('2026-09-15', { departmentId: cycle.a.id, directManagerId: staff.id }),
   );
-  await refuse({
-    world: cycle,
+  await refuse(cycle, {
     status: 400,
     code: 'VALIDATION_FAILED',
     reason: 'REPORTING_CYCLE',
     date: '2026-09-10',
     setup: { employeeId: staff.id, request: forWorld(cycle, {}) },
   });
+});
+
+it.runIf(!!process.env.F361_BROWSER_URL)('AC-EMP-F361-02 / 12 浏览器：列表无删除，档案删除并刷新当前任职', async () => {
+  const world = await worldAt('browser');
+  await browserDelete(await (await standardActors(world))(roles[1]!));
 });
