@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant, type Db } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
-import { useTestDb } from '@italent/testkit';
+import { pgErrorCode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import {
   employmentSession,
@@ -349,13 +349,35 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
       error: { code: 'IDEMPOTENCY_CONFLICT' },
     });
     expect(await effects(db, seed.tenant.id)).toEqual(beforeConflict);
-    await configure(false, true);
-    const projected = await json<EmploymentBusiness>(await api.request('PATCH', path, request), 200);
-    expect(projected.record?.fields).not.toHaveProperty('placeRegionCode');
-    expect(JSON.stringify(projected)).not.toContain(municipality);
+    const revision = (
+      await json<EmploymentBusiness>(await api.request('GET', path, { user: user.id, tenant: seed.tenant.id }), 200)
+    ).revision;
+    const textEdit = {
+      ...request,
+      ifMatch: revision,
+      idempotencyKey: randomUUID(),
+      body: { fields: { place: '合成新地点' } },
+    };
+    expect(await json(await api.request('PATCH', path, textEdit), 200)).toMatchObject({
+      record: { fields: { placeRegionCode: municipality, place: '合成新地点' } },
+    });
+    await configure(true, false);
+    const beforeRevoke = await effects(db, seed.tenant.id);
+    expect(await json(await api.request('PATCH', path, request), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    expect(await effects(db, seed.tenant.id)).toEqual(beforeRevoke);
     await configure(false, false);
     const before = await effects(db, seed.tenant.id);
-    expect(await json(await api.request('PATCH', path, request), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    const projected = await json<EmploymentBusiness>(await api.request('PATCH', path, textEdit), 200);
+    expect(projected.record?.fields).not.toHaveProperty('placeRegionCode');
+    expect(JSON.stringify(projected)).not.toContain(municipality);
+    const detail = await json(await api.request('GET', path, { user: user.id, tenant: seed.tenant.id }), 200);
+    expect(detail.fields).not.toHaveProperty('placeRegionCode');
+    const deniedPreview = await api.request('POST', `${path}/forward-update-preview`, {
+      user: user.id,
+      tenant: seed.tenant.id,
+      body: { fields: { placeRegionCode: '440100' } },
+    });
+    expect(await json(deniedPreview, 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
     const other = await seedPermissionWorld(db);
     expect(await json(await setup.request('PATCH', path, { ...request, ...other.asAdmin }), 404)).toMatchObject({
       error: { code: 'NOT_FOUND' },
@@ -370,8 +392,8 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
     const draft = await s.business(
       first.employee.id,
       {
-        kind: 'org_adjustment',
-        mode: 'direct',
+        kind: 'transfer',
+        mode: 'application',
         effectiveDate: '2026-11-01',
       },
       first.hire.employeeRevision,
@@ -402,8 +424,11 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
       [insertPayload, 'employment_payload_versions'],
       [insertRecord, 'employment_records'],
     ] as const) {
-      await expect(run(), `${table} 必须拒绝市级工作地编码`).rejects.toMatchObject({
-        cause: { code: '23503', constraint: `${table}_place_region_fk` },
+      await expect(run(), `${table} 必须拒绝市级工作地编码`).rejects.toSatisfy((error: unknown) => {
+        const cause = (error as Error).cause as { constraint?: string; constraint_name?: string } | undefined;
+        return (
+          pgErrorCode(error) === '23503' && (cause?.constraint ?? cause?.constraint_name) === `${table}_place_region_fk`
+        );
       });
     }
   });
