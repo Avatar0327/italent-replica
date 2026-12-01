@@ -28874,6 +28874,7 @@
           "employment scope",
           "employment visibility",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
