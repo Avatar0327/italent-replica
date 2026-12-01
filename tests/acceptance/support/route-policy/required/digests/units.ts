@@ -609,6 +609,7 @@ export const DIGESTS: Digests = {
     requireInternCreateWrite: 'fc3d44f4e1d8',
   },
   'apps/api/src/modules/employment/intern-profile.ts': {
+    planInternProfile: '202625f7cf0a',
     projectInternProfile: 'cd33bec12806',
     requireInternProfileAccess: 'c6f7ec85f8ba',
     writeInternProfile: 'b96a478273f8',
@@ -1679,6 +1680,7 @@ export const DIGESTS: Digests = {
     access: '69531b516cee',
     authorize: '5553a31a6af6',
     requirePerson: '017a85ec52b5',
+    trimWithFields: '2889d89ed7d5',
   },
   'apps/api/src/modules/personnel/change-requests.ts': {
     assertSelfServiceFields: '836b6ee170ad',
@@ -1688,6 +1690,12 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/personnel/custom-field-routes.ts': {
     'route:GET /api/tenant/personnel/custom-field-definitions': 'e1e6f951a36d',
+  },
+  'apps/api/src/modules/personnel/employee-write.ts': {
+    appendEmployee: 'ab73757cc3ad',
+  },
+  'apps/api/src/modules/personnel/http.ts': {
+    write: '8e2beafec305',
   },
   'apps/api/src/modules/personnel/lists.ts': {
     listOptions: 'b46678e0057f',
@@ -1707,7 +1715,7 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/personnel/employees/:id': 'd5ccb9ca1aeb',
     'route:GET /api/tenant/personnel/employees/:id/history': '91fa9765d77c',
     'route:GET /api/tenant/personnel/employees/:id/tenure': '5cd53c71c374',
-    'route:PATCH /api/tenant/personnel/employees/:id': 'c869de2ed539',
+    'route:PATCH /api/tenant/personnel/employees/:id': 'e9a1d7e83e4e',
     'route:POST /api/tenant/personnel/employees/:id/attachments': '6e3261e66704',
   },
   'apps/api/src/modules/personnel/subset-attachment-routes.ts': {
@@ -2954,6 +2962,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/intern-create.ts#createInternEntry': '93cde734e116',
   'apps/api/src/modules/employment/intern-create.ts#internCreateGuard': '2d3e2d020414',
   'apps/api/src/modules/employment/intern-create.ts#requireInternCreateWrite': '3bd6ef83b493',
+  'apps/api/src/modules/employment/intern-profile.ts#planInternProfile': '9bba92f5bd89',
   'apps/api/src/modules/employment/intern-profile.ts#projectInternProfile': '1a8466187a8e',
   'apps/api/src/modules/employment/intern-profile.ts#requireInternProfileAccess': 'f0ab7d8fde10',
   'apps/api/src/modules/employment/intern-profile.ts#writeInternProfile': 'af833cdde450',
@@ -3761,12 +3770,15 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/personnel/access.ts#access': '8c2c9e76e362',
   'apps/api/src/modules/personnel/access.ts#authorize': 'd461523d213b',
   'apps/api/src/modules/personnel/access.ts#requirePerson': '26e8917a54da',
+  'apps/api/src/modules/personnel/access.ts#trimWithFields': 'cdd8ef187746',
   'apps/api/src/modules/personnel/change-requests.ts#assertSelfServiceFields': '7041bcd9d078',
   'apps/api/src/modules/personnel/change-requests.ts#createChange': '0c55fb2f1d6d',
   'apps/api/src/modules/personnel/change-requests.ts#requireSelf': '52740292ae80',
   'apps/api/src/modules/personnel/change-requests.ts#resubmitChangeInTransaction': '7c8efb1c9624',
   'apps/api/src/modules/personnel/custom-field-routes.ts#route:GET /api/tenant/personnel/custom-field-definitions':
     '86ea8ffffacc',
+  'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': 'd420ef1c7364',
+  'apps/api/src/modules/personnel/http.ts#write': '8c1d03f5a600',
   'apps/api/src/modules/personnel/lists.ts#listOptions': '974e14f1d59d',
   'apps/api/src/modules/personnel/lists.ts#listSubsets': 'b0457a655ccb',
   'apps/api/src/modules/personnel/order-code-routes.ts#registerOrderCodeRoutes': '8b6b5b3fbb47',
