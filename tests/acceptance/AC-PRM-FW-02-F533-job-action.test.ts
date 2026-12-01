@@ -73,7 +73,8 @@ describe('AC-PRM-FW-02 / F-533（DEC-1043）job PATCH 动作观测', () => {
       'modules/employment/write-service.ts',
       'await prepareInheritance(tx, ctx, {\n    ...normalized,',
       'await forwardInheritance(tx, ctx, {\n    ...normalized,',
-      '\nfunction forwardInheritance(...args: Parameters<typeof prepareInheritance>) { return prepareInheritance(...args); }\n',
+      '\nfunction forwardInheritance(...args: Parameters<typeof prepareInheritance>) { ' +
+        'return prepareInheritance(...args); }\n',
     );
     const { facts, findings } = await observe(source, false);
     expect.soft(facts).toContain(ACTION);
