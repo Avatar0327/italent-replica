@@ -79,10 +79,11 @@ async function directSubordinates(
   return found.map((row) => row.employee_id);
 }
 
+const MANAGER_MISSING = '无法确定新负责人的直线经理，请填写新负责人的上级';
 const missingManager = () =>
-  new AppError('VALIDATION_FAILED', '无法确定新负责人的直线经理，请填写新负责人的上级', {
+  new AppError('VALIDATION_FAILED', MANAGER_MISSING, {
     reason: 'ORG_ADJUSTMENT_NEW_HEAD_MANAGER_MISSING',
-    field: 'newHeadManagerId',
+    fields: { newHeadManagerId: MANAGER_MISSING },
   });
 
 /** 组织行写入后真正生效的负责人：暂存行不生效（与 planOrgTree 同口径）。 */

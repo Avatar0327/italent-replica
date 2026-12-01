@@ -225,7 +225,7 @@ export async function planRevisions(
     if (!before) throw invalid('orgItems', '组织调整明细不存在或不能单独修改');
     assertItemFields(before.adjustType, patch);
     const after: OrgItem = { ...before, ...toContent(patch) };
-    // 生成行随负责人联动选项重算，审批中编辑不重算（11c2-b / F-601 前拒绝），免得生成行与选项不一致
+    // 生成行随负责人联动选项重算，审批中编辑不重算（DEC-1029：F-604 后补，此前一律拒绝），免得生成行与选项不一致
     if (
       headLinkageChanged(before, after) &&
       (before.transferOldHeadSubordinates ||

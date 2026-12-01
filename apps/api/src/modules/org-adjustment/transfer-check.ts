@@ -22,6 +22,8 @@ const issue = (row: TransferItem, reason: string, message: string): ItemIssue =>
   message,
 });
 
+const GENERATED_STALE = '系统生成的调动明细所依据的任职已变化，请在来源组织行上重新生成';
+
 /** §2.5：现行任职记录或员工 revision 与建行时不同 → BASELINE_CHANGED。 */
 export async function transferBaselineIssues(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
   const issues: ItemIssue[] = [];
@@ -32,7 +34,13 @@ export async function transferBaselineIssues(tx: Tx, world: ItemWorld): Promise<
         WHERE tenant_id = ${world.tenantId} AND id = ${row.employeeId}::uuid`),
     );
     if (record?.id !== row.baseRecordId || employee?.revision !== row.baseEmployeeRevision) {
-      issues.push(issue(row, BASELINE_CHANGED, '员工任职在添加明细后已被修改，请重新添加'));
+      issues.push(
+        issue(
+          row,
+          BASELINE_CHANGED,
+          row.generatedByItemId ? GENERATED_STALE : '员工任职在添加明细后已被修改，请重新添加',
+        ),
+      );
     }
   }
   return issues;
@@ -62,7 +70,9 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
 export async function assertTransferBaselines(tx: Tx, world: ItemWorld): Promise<void> {
   const stale = await transferBaselineIssues(tx, world);
   if (stale.length) {
-    throw new AppError('CONFLICT', '员工任职在添加明细后已被修改，请重新添加', {
+    const generated = new Set(world.transfers.filter((row) => row.generatedByItemId).map((row) => row.id));
+    const message = stale.some((entry) => generated.has(entry.itemId)) ? GENERATED_STALE : stale[0]!.message;
+    throw new AppError('CONFLICT', message, {
       reason: BASELINE_CHANGED,
       items: stale.map(({ section, itemId }) => ({ section, itemId })),
     });
