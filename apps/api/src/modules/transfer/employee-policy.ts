@@ -1,3 +1,4 @@
+import { rejectPlaceRegionInput } from '../employment/fields.js';
 import { sql, type Tx } from '@italent/db';
 import {
   EMPLOYEE_READONLY_FIELDS as DOMAIN_READONLY_FIELDS,
@@ -126,6 +127,7 @@ export async function requireEmployeeTransferBusiness(
   `),
   );
   if (!row) return patch;
+  rejectPlaceRegionInput(patch?.fields);
   const payload = camelRow(row);
   const saved = snapshotFields(payload);
   const codes = payload.explicitFieldCodes as string[];
