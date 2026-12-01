@@ -48,7 +48,7 @@ function candidateChecks(path: string): Obligation[] {
   const entry: Evidence = {
     role: 'call',
     unit: `${ROUTES}#route:GET ${path}`,
-    anchor: '= await loadBoardPeople(deps, read)',
+    anchor: '= await loadBoardPeople(deps, read',
   };
   return [
     {
