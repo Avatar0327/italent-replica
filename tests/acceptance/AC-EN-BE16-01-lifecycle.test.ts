@@ -114,13 +114,20 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
       `POST ${collectionTask}/comments`,
       `POST ${ONBOARDING}/collection/start-batch`,
     ]);
+    const materialWork = `${ONBOARDING}/entries/:businessId/materials`;
     const materialRoutes = new Set([
       'GET /api/tenant/onboarding/material-rules',
       'GET /api/tenant/onboarding/material-rules/:id',
       'POST /api/tenant/onboarding/material-rules',
       'PATCH /api/tenant/onboarding/material-rules/:id',
       'DELETE /api/tenant/onboarding/material-rules/:id',
-      'GET /api/tenant/onboarding/entries/:businessId/materials',
+      `GET ${materialWork}`,
+      `POST ${materialWork}/remind`,
+      `POST ${materialWork}/:id/submit`,
+      `POST ${materialWork}/:id/receive`,
+      `POST ${materialWork}/:id/attachments`,
+      `POST ${materialWork}/:id/attachments/:fileId/upload`,
+      `GET ${materialWork}/:id/submissions/:submissionId/attachments/:fileId/content`,
     ]);
     const onboardingRoutes = app.routes.filter(({ path }) => path.startsWith(ONBOARDING));
     const keys = onboardingRoutes.map(({ method, path }) => `${method} ${path}`);

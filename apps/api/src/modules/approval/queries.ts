@@ -2,6 +2,7 @@
 import { sql, type Tx } from '@italent/db';
 import { renderEsignNotice, renderExitNotice, renderPreparationNotice } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
+import { materialNoticeAccess, renderMaterialNotice } from '../onboarding/material-work-reminders.js';
 import { rowsOf } from './context.js';
 import { visibleRecordInstances } from './disclosure.js';
 import { withActorNames } from './store.js';
@@ -49,6 +50,7 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
       FROM approval_notifications n
       LEFT JOIN approval_instances i ON i.tenant_id=n.tenant_id AND i.id=n.instance_id
       WHERE n.tenant_id=${tenantId} AND n.recipient_user_id=${userId}::uuid
+        AND ${materialNoticeAccess(tenantId, userId)}
       ORDER BY n.created_at DESC,n.id LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
   return rows.map((row) => {
@@ -57,7 +59,9 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
     const payload = (row.payload as Record<string, unknown> | null) ?? null;
     const rendered = template?.startsWith('esign_')
       ? { ...renderEsignNotice(template, payload), sender: null }
-      : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
+      : (renderPreparationNotice(template, payload) ??
+        renderExitNotice(template, payload) ??
+        renderMaterialNotice(template, payload));
     return {
       id: String(row.id),
       instanceId: (row.instance_id as string | null) ?? null,

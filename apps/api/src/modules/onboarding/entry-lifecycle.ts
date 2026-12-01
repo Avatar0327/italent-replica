@@ -23,6 +23,7 @@ import { rebaseEntryPreparations } from './preparation-launch-state.js';
 import { reconcileEntryPreparations } from './preparation-reconcile.js';
 import { registerEntrySourceEvents } from '../employment/entry-source-events.js';
 import { enqueueWelcomeLetter } from './welcome-jobs.js';
+import { enqueueMaterialReminder } from './material-work-reminders.js';
 
 const cases = onboardingEntryCases;
 const businesses = employmentBusinessObjects;
@@ -152,6 +153,7 @@ const lifecycle: EntryLifecyclePort = {
     }
     // R2-T01 §8：入职生效（非审批通过）才入队欢迎信；与本事务同提交，回滚即无作业
     if (updated.state === 'hired') await enqueueWelcomeLetter(tx, ctx, updated);
+    if (updated.state === 'hired') await enqueueMaterialReminder(tx, ctx, updated);
     await auditCase(tx, ctx, change.kind, current, updated);
     return updated;
   },

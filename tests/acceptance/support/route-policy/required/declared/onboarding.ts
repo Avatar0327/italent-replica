@@ -1,5 +1,7 @@
 import type { ModuleDeclared } from '../../module-declared.js';
 
+const materialWork = '/api/tenant/onboarding/entries/:businessId/materials';
+
 /** onboarding 模块的 F-039 共享集合声明（DEC-475④）：新增 / 删除本模块路由时只改这里。 */
 export const ONBOARDING_DECLARED: ModuleDeclared = {
   multiCarrierAdmission: [
@@ -21,6 +23,12 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'PATCH /api/tenant/onboarding/material-rules/:id',
     'DELETE /api/tenant/onboarding/material-rules/:id',
     'GET /api/tenant/onboarding/entries/:businessId/materials',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/remind',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/submit',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload',
+    `GET ${materialWork}/:id/submissions/:submissionId/attachments/:fileId/content`,
     'GET /api/tenant/onboarding/preparation-items',
     'GET /api/tenant/onboarding/preparation-items/:id',
     'POST /api/tenant/onboarding/preparation-items',
@@ -74,6 +82,10 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'DELETE /api/tenant/onboarding/add-schemes/:id',
   ],
   sameStatusInvalidId: [
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/submit',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments',
+    'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload',
     'POST /api/tenant/onboarding/entries/:businessId/collection/start',
     'POST /api/tenant/onboarding/entries/:businessId/collection/remind',
     'POST /api/tenant/onboarding/entries/:businessId/collection/comments',

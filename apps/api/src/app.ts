@@ -7,6 +7,7 @@ import { registerPreparationConfig } from './modules/onboarding/preparation-conf
 import { registerPreparationWork } from './modules/onboarding/preparation-work-routes.js';
 import { registerCollectionConfig } from './modules/onboarding/collection-config-routes.js';
 import { registerMaterialConfig } from './modules/onboarding/material-config-routes.js';
+import { registerMaterialWork } from './modules/onboarding/material-work-routes.js';
 import { registerIntegrationPoolRoutes } from './modules/onboarding/integration-pool-routes.js';
 import { registerWelcomeRoutes } from './modules/onboarding/welcome-routes.js';
 import { registerIntegrationSchemeRoutes } from './modules/onboarding/integration-schemes-routes.js';
@@ -73,6 +74,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerOnboardingContract, // BE-16 事务端口装配
   registerCollectionConfig, // BE-16 采集配置
   registerMaterialConfig, // BE-16 材料规则和清单
+  registerMaterialWork,
   registerPreparationConfig, // BE-16 准备配置
   registerCollectionTasks, // BE-16 采集任务
   registerPreparationWork, // BE-16 准备办理
@@ -163,6 +165,11 @@ export function createApp(deps: AppDeps = {}): Hono {
       {
         method: 'POST',
         path: /^\/api\/tenant\/attachments\/[^/]+\/upload$/,
+        maxSize: ATTACHMENT_BODY_LIMIT,
+      },
+      {
+        method: 'POST',
+        path: /^\/api\/tenant\/onboarding\/entries\/[^/]+\/materials\/[^/]+\/attachments\/[^/]+\/upload$/,
         maxSize: ATTACHMENT_BODY_LIMIT,
       },
       // F-361②（F-479 §10）：人员子集附件上传，上限同上

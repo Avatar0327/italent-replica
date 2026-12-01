@@ -9,6 +9,7 @@ import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
 import { PREPARATION_COMMAND_RESULTS } from '../onboarding/preparation-work-result.js';
 import { WELCOME_COMMAND_RESULTS } from '../onboarding/welcome-result.js';
+import { MATERIAL_WORK_COMMAND_RESULTS } from '../onboarding/material-work-result.js';
 import {
   createCommandResultRegistry,
   voidedSchema,
@@ -23,6 +24,7 @@ const commandResultRegistry = createCommandResultRegistry([
   ...INTEGRATION_SCHEME_COMMAND_RESULTS,
   ...PREPARATION_COMMAND_RESULTS,
   ...WELCOME_COMMAND_RESULTS,
+  ...MATERIAL_WORK_COMMAND_RESULTS,
 ]);
 type RegisteredResult = ReturnType<CommandResultRegistration['project']>;
 
