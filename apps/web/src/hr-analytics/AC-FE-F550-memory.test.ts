@@ -41,13 +41,19 @@ describe('AC-FE-F550 看板筛选记忆', () => {
 
   it.each([
     ['movement', { filters: {} }],
-    ['structure', { filters: { departmentIncludeChildren: 'false' } }],
+    ['structure', { filters: {} }],
     ['process', { filters: {}, preset: 'last30Days' }],
     ['contract', { filters: {}, preset: 'thisYear' }],
   ] as const)('%s 成功应用空条件时删除键而非写入空记录', (code, cleared) => {
     const store = storage();
     const memory = boardFilterMemory(scope, code, store);
-    memory.save({ filters: code === 'contract' ? { termType: 'fixed' } : record.filters }, true);
+    const filters =
+      code === 'structure'
+        ? { conditions: JSON.stringify([{ field: 'departmentId', op: 'eq', values: [record.filters.departmentId] }]) }
+        : code === 'contract'
+          ? { termType: 'fixed' }
+          : record.filters;
+    memory.save({ filters }, true);
     expect(store.values.size).toBe(1);
     memory.save(cleared, true);
     expect(store.values.size, '无有效条件时不得留下记忆键').toBe(0);

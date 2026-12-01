@@ -15,7 +15,7 @@ export interface OrgCandidate {
   enabled: boolean;
 }
 
-type List<T> = { items: T[] };
+type List<T> = { items: T[]; hasDataPermission?: boolean };
 
 export function useCandidates<T>(
   path: string | null,
@@ -29,7 +29,9 @@ export function useCandidates<T>(
   else if (read.failure && readStatus(read.error) !== 403) availability = 'unavailable';
   return {
     items: read.data?.items ?? [],
+    available: Boolean(read.data && read.data.hasDataPermission !== false),
     loading: read.loading,
+    error: read.error,
     availability,
     retry: canRetryRead(read.error) ? () => next((value) => value + 1) : undefined,
     waiting,
