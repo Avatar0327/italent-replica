@@ -62,6 +62,7 @@ function dimension(dim: Dimension, entries: readonly Entry[]): Primitive[] {
 
 const NEAR = { near: true } as const;
 const WRITE = { writeOnly: true } as const;
+const OBJECT_ACTION = 'object.* 动作';
 
 export const PRIMITIVES: readonly Primitive[] = [
   ...dimension('admin', [
@@ -87,7 +88,7 @@ export const PRIMITIVES: readonly Primitive[] = [
     // 360 read() / write()：路由层 objectContext(need)（context.ts routeNeed）
     ['survey360 read/write(need)', /\b(read|write)(<[^>]*>)?\(\s*c,/, { modules: ['survey360'] }],
     ['idp part write', /\bwrite\(\s*'(templateModule|commonGoal)'/, { modules: ['idp'] }],
-    ['object.* 动作', /[`'"]object\.(view|create|update|delete)\b/, { unless: CONFIGURATION_TERNARY, near: true }],
+    [OBJECT_ACTION, /[`'"]object\.(view|create|update|delete)\b/, { unless: CONFIGURATION_TERNARY, near: true }],
     // 字段编辑权校验（requireObjectWrite）同时判定对象的新增 / 编辑开关
     ['requireObjectWrite（对象写操作权）', call('requireObjectWrite'), { near: true, writeOnly: true }],
     // 合同 checkFields(ctx, op, fields) 经 requireObjectWrite 同时判定对象的新增 / 编辑开关（contracts/context.ts）
@@ -340,6 +341,8 @@ export const PRIMITIVES: readonly Primitive[] = [
     // 导入评价者选“同步”（body.sync === true）时才要员工信息查看权与范围（relations.ts preflight）
     ['survey360.syncEmployees', /if \(body\?\.sync === true\) await routeEmployeeScope\(/, { modules: ['survey360'] }],
     ['hrStructure.candidates', call('requireStructureCandidates'), { modules: ['hr-structure'] }],
+    ['contractBoard.candidates', call('requireContractCandidates'), { modules: ['contract-board'] }],
+    ['contractBoard.linkage', call('requireContractLinkage'), { modules: ['contract-board'] }],
     // IDP 模板引用流程：流程查看权 + 流程范围（routes.ts processScopeFor）；新建计划所选模板须可见（plan-routes.ts templateCheck）
     ['idp.processReference', call('processScopeFor'), { modules: ['idp'] }],
     ['idp.templateVisible', call('templateCheck'), { modules: ['idp'] }],
@@ -499,6 +502,8 @@ export interface Closures {
   readonly deep: string;
   /** 处理函数 + 3 层调用展开。 */
   readonly near: string;
+  /** DEC-1043：已登记的独立观测锚点失配时为 false，不回落到无关闭包字面量。 */
+  readonly objectAction?: boolean;
 }
 
 /** 对闭包文本匹配目录，得到 维度 → 命中的名字（排序去重）。 */
@@ -517,7 +522,8 @@ export function scanPrimitives(
     if (primitive.modules && !primitive.modules.includes(module)) continue;
     if (primitive.paths && !primitive.paths.test(routePath)) continue;
     const text = primitive.near ? near : deep;
-    if (!primitive.pattern.test(text)) continue;
+    const anchored = primitive.name === OBJECT_ACTION ? closures.objectAction : undefined;
+    if (!(anchored ?? primitive.pattern.test(text))) continue;
     if (primitive.unless?.test(text)) continue;
     (found[primitive.dimension] ??= new Set()).add(primitive.name);
   }
