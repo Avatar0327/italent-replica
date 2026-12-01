@@ -440,6 +440,7 @@ it('AC-HA-F605-02 撤查看权裁剪同一记录的详情、两个列表、命�
   );
   const beforeDetail = await json<EmploymentRecord>(await hr.request('GET', record));
   expect(beforeDetail).toMatchObject({ id: f.start.id, fields: { placeRegionCode: province } });
+  expect(beforeDetail.fields.place).toBe('合成当前地点');
   const listPaths = [employeeList, globalList];
   const beforeLists = [];
   for (const path of listPaths) {
@@ -465,6 +466,7 @@ it('AC-HA-F605-02 撤查看权裁剪同一记录的详情、两个列表、命�
   expect(JSON.stringify(replay)).not.toContain(placeField);
   const detail = await json<EmploymentRecord>(await hr.request('GET', record));
   expect(detail.fields).toEqual(omitProvince(beforeDetail.fields));
+  expect(detail.fields.place).toBe('合成当前地点');
   expect(JSON.stringify(detail)).not.toContain(placeField);
   for (const [index, path] of listPaths.entries()) {
     const item = await listed(path);
