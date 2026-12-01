@@ -3,6 +3,7 @@
  * objectContext 判对象 TenantBase.ContractBoard 的查看权；数据范围在同一对象上解析（requestScope），
  * 由 contract-board.ts boardRows 在 SQL 内叠加，先于分组与分页。无按钮、无业务写入。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/contract-board';
@@ -38,7 +39,14 @@ const view = (path: string): Obligation => ({
 
 export const CONTRACT_BOARD: RequiredTable = {
   [`GET ${BASE}`]: [view(BASE)],
-  [`GET ${BASE}/components/:code`]: [view(`${BASE}/components/:code`)],
+  [`GET ${BASE}/components/:code`]: [
+    view(`${BASE}/components/:code`),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'items: await discloseNames(deps, ctx.base, ctx.asOf, result.items)',
+    ),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...view(EXPORT),

@@ -8,14 +8,16 @@ import { HR_MOVEMENT_OBJECT, HR_MOVEMENT_REPORT_OBJECT } from '@italent/domain';
 import { defineTable } from '../../route-policy/index.js';
 import { fixed, listScope, noButton, object } from '../../route-policy/presets.js';
 import { HR_MOVEMENT_BASE } from './hr-movement-routes.js';
+import { detailRows, NAME_DISCLOSURE_OPTIONAL } from './name-disclosure-policy.js';
 
-const read = (code: string) => (fields: ReturnType<typeof fixed>) =>
+const read = (code: string) => (fields: ReturnType<typeof fixed>, optional?: typeof NAME_DISCLOSURE_OPTIONAL) =>
   object({
     object: code,
     operation: 'view',
     button: noButton('看板 / 报表只读，按对象查看权'),
     scope: listScope('hrMovement.visibility'),
     fields,
+    ...(optional ? { optional } : {}),
   });
 const board = read(HR_MOVEMENT_OBJECT);
 const report = read(HR_MOVEMENT_REPORT_OBJECT);
@@ -24,12 +26,7 @@ export const HR_MOVEMENT_POLICIES = defineTable('hr-movement', {
   [`GET ${HR_MOVEMENT_BASE}`]: board(
     fixed(['asOf', 'hasDataPermission', 'components'], 'hr-movement-routes.ts 概览：固定键，组件值是范围内的计数'),
   ),
-  [`GET ${HR_MOVEMENT_BASE}/components/:code`]: board(
-    fixed(
-      ['asOf', 'code', 'name', 'kind', 'group', 'total', 'items', 'page', 'pageSize', 'hasDataPermission'],
-      'hr-movement-routes.ts 明细：固定键，items 只含范围内的 ID',
-    ),
-  ),
+  [`GET ${HR_MOVEMENT_BASE}/components/:code`]: board(detailRows('hrMovementDetail'), NAME_DISCLOSURE_OPTIONAL),
   [`GET ${HR_MOVEMENT_BASE}/components/:code/export`]: board(
     fixed(['file'], 'hr-movement-routes.ts 下载：CSV 固定为范围内明细的 id、employeeId、organizationId'),
   ),
