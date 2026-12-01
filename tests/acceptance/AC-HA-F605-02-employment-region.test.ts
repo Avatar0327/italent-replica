@@ -215,6 +215,7 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
   it('前向预览与确认更新同周期未覆盖载荷，编辑申请的显式空值成为传播断点', async () => {
     const { db } = testDb();
     const s = await employmentSession(db, 'f605-region-forward');
+    const department = await s.org('合成调入部门');
     const first = await hire(s, province);
     const path = `/employees/${first.employee.id}/businesses`;
     const early = await s.business(
@@ -226,15 +227,17 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
       },
       first.hire.employeeRevision,
     );
-    const later = await s.business(
-      first.employee.id,
-      {
-        kind: 'transfer',
-        mode: 'application',
-        effectiveDate: '2026-12-01',
-        fields: { placeRegionCode: null },
-      },
-      early.employeeRevision,
+    const later = await json<EmploymentBusiness>(
+      await s.request('POST', path, {
+        ifMatch: early.employeeRevision,
+        body: {
+          kind: 'transfer',
+          mode: 'application',
+          effectiveDate: '2026-12-01',
+          fields: { departmentId: department.id, placeRegionCode: null },
+        },
+      }),
+      201,
     );
     const edit = await json<{ revision: number; fields: object }>(
       await s.request('PATCH', `/businesses/${later.id}`, {
@@ -388,15 +391,19 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
   it('两张任职版本表均拒绝服务外的市级编码', async () => {
     const { db } = testDb();
     const s = await employmentSession(db, 'f605-region-fk');
+    const department = await s.org('合成待调入部门');
     const first = await hire(s);
-    const draft = await s.business(
-      first.employee.id,
-      {
-        kind: 'transfer',
-        mode: 'application',
-        effectiveDate: '2026-11-01',
-      },
-      first.hire.employeeRevision,
+    const draft = await json<EmploymentBusiness>(
+      await s.request('POST', `/employees/${first.employee.id}/businesses`, {
+        ifMatch: first.hire.employeeRevision,
+        body: {
+          kind: 'transfer',
+          mode: 'application',
+          effectiveDate: '2026-11-01',
+          fields: { departmentId: department.id },
+        },
+      }),
+      201,
     );
     const insertPayload = () =>
       withTenant(db, s.tenant.id, (tx) =>
