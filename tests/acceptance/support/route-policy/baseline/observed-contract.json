@@ -3802,7 +3802,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3811,8 +3816,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
-          "scope.all",
-          "scopeSql"
+          "scope.all"
         ]
       }
     },
@@ -3833,7 +3837,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3843,7 +3852,8 @@
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -3864,7 +3874,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3874,7 +3889,8 @@
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },

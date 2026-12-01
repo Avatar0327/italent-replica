@@ -322,6 +322,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/contracts/routes.ts#registerMasters': [
     'apps/api/src/modules/contracts/configuration.ts#saveMaster',
+    'apps/api/src/modules/contracts/master-list.ts#hasContractMasterListScope',
     '#routeContext',
     '#trim',
     '#write',
