@@ -609,6 +609,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#categories': [
+    'packages/domain/src/analytics/hr-process-dashboard.ts#APPROVAL_CATEGORIES',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#fields': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#categories',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#processBoardQuery': [
+    'apps/api/src/modules/analytics/board-query.ts#readBoardQuery',
+    '#spec',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#spec': ['#fields'],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': [
     '#DETAIL_COLUMNS',
     '#DETAIL_ROW_COLUMN',
@@ -625,14 +641,10 @@ export const GRAPH: Graph = {
     '#DATE_MIN',
     'apps/api/src/modules/org/read-model.ts#validIsoDate',
   ],
-  'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#filters': [
-    '#UUID',
-    'packages/domain/src/analytics/hr-process-dashboard.ts#APPROVAL_CATEGORIES',
-  ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#processContext': [
+    'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#processBoardQuery',
     '#approvalVisible',
     '#dateParam',
-    '#filters',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'apps/api/src/modules/permission/module-route-access.ts#requestScope',
     'packages/domain/src/analytics/hr-process-dashboard.ts#HR_PROCESS_DASHBOARD_OBJECT',
@@ -646,10 +658,14 @@ export const GRAPH: Graph = {
     '#INSTANCE_COLUMN',
     '#IN_FLIGHT_EXPORT_COLUMNS',
   ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#readProcessBoard': [
+    'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates',
+  ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard':
     [
       '#HR_PROCESS_DASHBOARD_BASE',
       '#processContext',
+      '#readProcessBoard',
       '#window',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessOverview',
     ],
@@ -659,6 +675,7 @@ export const GRAPH: Graph = {
       '#componentOf',
       '#detailFilter',
       '#processContext',
+      '#readProcessBoard',
       '#window',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage',
       'apps/api/src/modules/analytics/name-disclosure.ts#discloseProcessNames',
@@ -668,12 +685,12 @@ export const GRAPH: Graph = {
     [
       'apps/api/src/modules/analytics/component-export.ts#COMPONENT_EXPORT_PAGE',
       'apps/api/src/modules/analytics/component-export.ts#exportComponent',
-      'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
       '#HR_PROCESS_DASHBOARD_BASE',
       '#componentOf',
       '#detailFilter',
       '#processContext',
       '#processExportColumns',
+      '#readProcessBoard',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage',
       'packages/domain/src/analytics/hr-process-dashboard.ts#HR_PROCESS_DASHBOARD_OBJECT',
     ],
@@ -686,6 +703,7 @@ export const GRAPH: Graph = {
     '#approvedInstance',
     '#employmentAt',
     '#inWindow',
+    '#matchesCondition',
     '#offerCounted',
     'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
@@ -701,6 +719,7 @@ export const GRAPH: Graph = {
     '#employmentAt',
     '#inWindow',
     '#localDate',
+    '#matchesCondition',
     '#userLeft',
     'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
