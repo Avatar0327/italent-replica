@@ -209,11 +209,12 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       (await c.report('position', AS_OF)).columns.filter((column) => column.key.startsWith('category:'));
     const renamed = await x.w.editCategory(x.category, { name: '合成类别乙' });
     const key = `category:${x.category.id}`;
-    const expected = [
-      { key, label: '合成类别乙' },
-      { key: 'category:', label: '未填' },
-    ];
-    expect(await categoryKeys()).toEqual([...presetColumns, item, empty]);
+    const presets = await x.w.sqlRows<{ id: string; name: string }>(sql`SELECT id, name FROM employment_types
+      WHERE tenant_id=${x.w.tenantId} AND preset_key IS NOT NULL ORDER BY display_order, id`);
+    const presetColumns = presets.map(({ id, name }) => ({ key: `category:${id}`, label: name }));
+    const item = { key, label: '合成类别乙' };
+    const empty = { key: 'category:', label: '未填' };
+    expect(await categoryKeys()).toEqual([item, ...presetColumns, empty]);
     expect(row(await c.report('position', AS_OF), x.a.id)).toMatchObject({ [key]: 1 });
     await c.expectCount(
       STRUCTURE_BASE,
