@@ -1,3 +1,4 @@
+/** B50 计算与请求契约测试，使用注入的权限夹具。生产授权验收见 AC-HA-F608-BE2-permission.test.ts。 */
 import type { Authorizer } from '@italent/api';
 import { sql } from '@italent/db';
 import { HR_MOVEMENT_OBJECT } from '@italent/domain';
