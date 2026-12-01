@@ -4385,6 +4385,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4416,6 +4417,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
