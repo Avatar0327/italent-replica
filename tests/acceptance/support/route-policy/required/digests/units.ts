@@ -73,11 +73,11 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
     boardContext: '013df3956042',
-    loadBoardPeople: '85731d894762',
+    loadBoardPeople: 'd5fd0197bc2c',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
     'route:GET /api/tenant/analytics/hr-structure': '00896f567ce3',
-    'route:GET /api/tenant/analytics/hr-structure/components/:code': '294c33f6d891',
+    'route:GET /api/tenant/analytics/hr-structure/components/:code': 'a2d512ef7aa3',
     'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '97a8787bddee',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'b7d824e8d5d8',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': '3fc022206c15',
@@ -2533,7 +2533,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#reportContext': '5a3beab87101',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': '798edfc193f5',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code':
-    'df88fbefe13b',
+    '114f616d60d0',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
     '5a6c5c5d9d6d',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report':

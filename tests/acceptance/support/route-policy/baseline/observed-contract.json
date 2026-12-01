@@ -4303,9 +4303,6 @@
       },
       "module": "hr-structure",
       "primitives": {
-        "fieldsOut": [
-          "disclose*"
-        ],
         "guard": [
           "hrStructure.candidates"
         ],

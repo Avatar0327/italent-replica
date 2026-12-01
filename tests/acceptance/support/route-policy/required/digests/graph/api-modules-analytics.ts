@@ -897,7 +897,8 @@ export const GRAPH: Graph = {
       '#componentQuery',
       '#loadBoardPeople',
       '#projectMember',
-      'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
+      'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+      'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':

@@ -503,7 +503,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#employTypes': ['0386873721d2', 'e3b0c44298fc'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery': ['caf2007a9411', '5628d059f676'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#includeChildrenQuery': ['a16cf44053a7', '41903ba0cf58'],
-  'apps/api/src/modules/analytics/hr-structure-routes.ts#loadBoardPeople': ['85731d894762', 'c760ba4bc9e3'],
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#loadBoardPeople': ['d5fd0197bc2c', 'c760ba4bc9e3'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#loadPeople': ['d8b7e8cca2c3', 'ff947418694f'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#lookupOf': ['324117ce8d81', '2cba337da692'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#projectMember': ['d2b6ba49dc5d', 'e3b0c44298fc'],
