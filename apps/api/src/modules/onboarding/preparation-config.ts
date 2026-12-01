@@ -81,7 +81,8 @@ export async function preparationRuleChildren(tx: Tx, tenantId: string, ruleId: 
 }
 
 async function detail(tx: Tx, row: Head) {
-  const { tenantId, createdBy: _creator, updatedBy: _updater, ...dto } = row;
+  // configVersion 是租户级调度版本，回传会让范围外的保存可见（DEC-1016 越权类）；只留给扫描使用。
+  const { tenantId, createdBy: _creator, updatedBy: _updater, configVersion: _version, ...dto } = row;
   return 'itemId' in dto ? { ...dto, ...(await preparationRuleChildren(tx, tenantId, row.id)) } : dto;
 }
 
