@@ -1,17 +1,19 @@
 // F-329（DEC-705）：员工档案三类编辑入口，全部经 F-123 内核 useConflictCommand 提交，只复用既有写接口。
 // 恢复槽是集合路径（新增）或集合路径 + 对象 id（修改 / 删除），未确认的命令由模块级存储 PersonnelCommands 持有：
 // 员工页、实习生页都能打开档案，存储不能随所在页面根部走（第 2 轮 P2-1）。
-import { Button, Drawer, Input, InputNumber, Popconfirm, Space, Switch, message } from 'antd';
+import { Alert, App, Button, Drawer, Input, InputNumber, Modal, Popconfirm, Space, Switch, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { PERSONNEL_OBJECT } from '@italent/domain';
 import { rejectionMessage, type Command } from '../foundation/client.js';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
-import { fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
-import { useApiClient } from '../foundation/Session.js';
+import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
+import { useApiClient, useSession } from '../foundation/Session.js';
 import { TenantDatePicker } from '../foundation/selectors.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { useConflictCommand, validObject } from '../foundation/forms/ConflictCommands.js';
+import { queryCommandResult } from '../foundation/forms/command-result.js';
+import type { CommandForm } from '../foundation/forms/useCommandForm.js';
 import { changedFields, type Values } from '../foundation/forms/values.js';
 import { RefSelect, refPaths } from '../contracts/references.js';
 import { EmploymentTypeSelect } from '../employment-types/EmploymentTypeSelect.js';
@@ -41,6 +43,7 @@ import { useRead } from './useRead.js';
 import type { ProfileSubset } from './useSubsetAccess.js';
 import { m, subsetLabels } from './messages.js';
 import { sendWithEstablishmentConfirm, useEstablishmentConfirm } from '../transfer/establishment-confirm.js';
+import { deleteRecord, RecordDeleteError } from './record-delete.js';
 import './personnel.css';
 
 type Api = ReturnType<typeof useApiClient>;
@@ -388,6 +391,146 @@ export function RecordEdit({
         </PersonnelCommands>
       )}
     </>
+  );
+}
+
+type RecordDeleteEffects = { saved(): void; refresh(): void };
+export function RecordDelete({
+  record,
+  permission,
+  ...effects
+}: RecordDeleteEffects & {
+  record: Row;
+  permission?: ObjectPermission;
+}) {
+  const [open, setOpen] = useState(false);
+  const { kind, revision, status } = record;
+  if (
+    permission?.dataOperations.delete !== true ||
+    !canButton(permission, 'Employment.Delete', 'detail') ||
+    typeof revision !== 'number' ||
+    !validObject({ id: record.id, revision }) ||
+    !record.id.trim() ||
+    typeof kind !== 'string' ||
+    !Object.hasOwn(m.kinds, kind) ||
+    ['leave', 'retirement', 'part_time'].includes(kind) ||
+    (status !== undefined && status !== 'effective')
+  )
+    return null;
+  return (
+    <>
+      <Button type="link" size="small" danger onClick={() => setOpen(true)}>
+        {m.recordDelete.title}
+      </Button>
+      {open && (
+        <PersonnelCommands>
+          <RecordDeleteModal id={record.id} revision={revision} {...effects} close={() => setOpen(false)} />
+        </PersonnelCommands>
+      )}
+    </>
+  );
+}
+
+function RecordDeleteModal({
+  id,
+  revision,
+  saved,
+  refresh,
+  close,
+}: RecordDeleteEffects & {
+  id: string;
+  revision: number;
+  close(): void;
+}) {
+  const api = useApiClient();
+  const { tenantId } = useSession();
+  const { message: toast } = App.useApp();
+  const [input, setInput] = useState('');
+  const writer = useConflictCommand(records, { id, revision, values: {} }, undefined, { action: 'delete' });
+  const form: CommandForm = writer.form;
+  const reason = input.trim();
+  const tooLong = [...reason].length > 200;
+  const finish = () => {
+    close();
+    saved();
+    void toast.success(m.recordDelete.success);
+  };
+  const submit = () => {
+    if (form.locked || form.blocked || tooLong) return;
+    const path = `${records}/${encodeURIComponent(id)}`;
+    void writer
+      .run({
+        values: reason ? { reason } : {},
+        editableFields: ['reason'],
+        send: ({ command }) => deleteRecord(tenantId, path, id, command),
+      })
+      .then(finish, () => undefined);
+  };
+  const queryResult = async () => {
+    await form.recoverResult((sent) =>
+      queryCommandResult(api, sent.id, async (result) => {
+        if (result.businessId !== id || (result.revision ?? -1) <= (sent.revision ?? -1))
+          throw new Error(m.editing.badReceipt);
+        return id;
+      }),
+    );
+    if (form.peek()?.status === 'done') {
+      form.clear();
+      finish();
+    }
+  };
+  const refreshList = () => {
+    close();
+    refresh();
+  };
+  return (
+    <Modal
+      open
+      title={m.recordDelete.title}
+      okText={m.confirm}
+      cancelText={m.cancel}
+      onOk={submit}
+      confirmLoading={form.busy}
+      okButtonProps={{ disabled: form.locked || !!form.blocked || tooLong, danger: true }}
+      onCancel={() => {
+        if (!form.busy) {
+          form.clear();
+          close();
+        }
+      }}
+    >
+      <Space direction="vertical">
+        <p>{m.recordDelete.confirm}</p>
+        <label>
+          {m.recordDelete.reason}
+          <Input.TextArea value={input} onChange={(event) => setInput(event.target.value)} disabled={form.locked} />
+        </label>
+        {tooLong && <Alert type="error" message={m.recordDelete.tooLong} />}
+        <RecordDeleteStatus form={{ ...form, queryResult }} refresh={refreshList} />
+      </Space>
+    </Modal>
+  );
+}
+
+function RecordDeleteStatus({ form, refresh }: { form: CommandForm; refresh(): void }) {
+  if (form.status === 'conflict')
+    return (
+      <Alert
+        type="warning"
+        message={m.recordDelete.conflict}
+        action={<Button onClick={refresh}>{m.recordDelete.refresh}</Button>}
+      />
+    );
+  const refusal = form.state?.error;
+  if (form.status !== 'rejected' || !(refusal instanceof RecordDeleteError)) return <CommandStatus submission={form} />;
+  return (
+    <Alert
+      type="error"
+      message={refusal.message}
+      description={refusal.lines.map((line, index) => (
+        <div key={index}>{line}</div>
+      ))}
+    />
   );
 }
 
