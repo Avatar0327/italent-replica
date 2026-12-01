@@ -35,8 +35,12 @@ registerPersonScopedObject(CONTRACT_BOARD_OBJECT);
 /** 变动日期缺省为 asOf 所在年的全年。 */
 function boardDates(c: Context, asOf: string): ContractBoardContext['filter'] {
   const year = asOf.slice(0, 4);
-  const changeFrom = dateQuery(c, 'changeFrom') ?? `${year}-01-01`;
-  const changeTo = dateQuery(c, 'changeTo') ?? `${year}-12-31`;
+  const defaults = { changeFrom: `${year}-01-01`, changeTo: `${year}-12-31` };
+  // F-608 §4.2：D/E 可回传 A 的整个默认年，即使 asOf 计算窗口的上下界更窄。
+  const effective = (key: keyof typeof defaults) =>
+    c.req.query(key) === defaults[key] ? defaults[key] : (dateQuery(c, key) ?? defaults[key]);
+  const changeFrom = effective('changeFrom');
+  const changeTo = effective('changeTo');
   if (changeFrom > changeTo) throw new AppError('VALIDATION_FAILED', 'changeFrom 不能晚于 changeTo');
   return { changeFrom, changeTo };
 }
