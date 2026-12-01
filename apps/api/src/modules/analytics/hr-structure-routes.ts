@@ -32,6 +32,7 @@ import { requireStructureCandidates } from './hr-structure-candidates.js';
 import { positionCategories, positionSourceAccess } from './hr-structure-position.js';
 import { structureBoardQuery } from './hr-structure-query.js';
 import { jobDictionary, orgTree, structurePeople, type StructurePerson } from './hr-structure.js';
+import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 import { exportReportCsv, reportCsvLimit } from './stat-report-csv.js';
 import { exportMode, exportStatReport } from './stat-report-export.js';
 import { qualitySheet } from './stat-report-layout.js';
@@ -149,7 +150,15 @@ function loadReport(
   );
 }
 
-function loadBoardPeople(deps: TenantRouteDeps, ctx: Awaited<ReturnType<typeof boardReadContext>>) {
+/**
+ * 候选复核、取数以及 `finish`（明细的分页与名称披露）都在同一个 repeatable read 只读事务里完成：
+ * 条件命中行与姓名 / 组织名称读同一个快照，撤权与授权交错时不会拼出“旧权限放行行 + 新权限给名称”（F-542 合 main 返工）。
+ */
+async function loadBoardPeople<R = undefined>(
+  deps: TenantRouteDeps,
+  ctx: Awaited<ReturnType<typeof boardReadContext>>,
+  finish?: (tx: Tx, data: BoardData) => Promise<R>,
+) {
   const { base, scope, asOf, query } = ctx;
   return withTenant(
     deps.db,
@@ -158,14 +167,21 @@ function loadBoardPeople(deps: TenantRouteDeps, ctx: Awaited<ReturnType<typeof b
       await requireStructureCandidates(tx, deps, base, asOf, query.conditions);
       const lookup = await lookupOf(tx, base.tenantId, asOf);
       const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope }, BOARD_EMPLOY_TYPES);
-      return {
+      const data: BoardData = {
         lookup,
         people,
         rowsForComponent: structureRowsByComponent(people, lookup, query.conditions, query.linkage),
       };
+      return { ...data, finished: (await finish?.(tx, data)) as R };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+}
+
+interface BoardData {
+  readonly lookup: StructureLookup;
+  readonly people: readonly StructurePerson[];
+  readonly rowsForComponent: ReturnType<typeof structureRowsByComponent>;
 }
 
 function componentQuery(c: Context) {
@@ -225,14 +241,20 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
     const read = await boardReadContext(c, deps, ctx, 'detail');
     const { component, group } = componentQuery(c);
     const page = pageQuery(c);
-    const { lookup, rowsForComponent } = await loadBoardPeople(deps, read);
-    const members = componentMembers(component.code, rowsForComponent(component.code), lookup, group)!;
+    const { finished } = await loadBoardPeople(deps, read, async (tx, { lookup, rowsForComponent }) => {
+      const members = componentMembers(component.code, rowsForComponent(component.code), lookup, group)!;
+      const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+      return {
+        total: members.length,
+        items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),
+      };
+    });
     return c.json({
       asOf: read.asOf,
       ...component,
       group: group ?? null,
-      total: members.length,
-      items: members.slice(page.offset, page.offset + page.limit).map(projectMember),
+      total: finished.total,
+      items: finished.items,
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: read.scope.hasDataPermission,

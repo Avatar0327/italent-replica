@@ -3833,13 +3833,18 @@
       },
       "module": "contract-board",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.ContractBoard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -3926,13 +3931,18 @@
       },
       "module": "hr-dashboard",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrDashboard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scopeSql",
@@ -4019,7 +4029,11 @@
       },
       "module": "hr-movement",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4181,7 +4195,11 @@
         "button": [
           "adminScope(buttons)"
         ],
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4189,6 +4207,7 @@
         ],
         "scope": [
           "adminScope",
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",

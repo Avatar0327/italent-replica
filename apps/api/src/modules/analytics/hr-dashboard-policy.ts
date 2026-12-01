@@ -7,26 +7,23 @@ import { HR_DASHBOARD_OBJECT } from '@italent/domain';
 import { defineTable } from '../../route-policy/index.js';
 import { fixed, listScope, noButton, object } from '../../route-policy/presets.js';
 import { HR_DASHBOARD_BASE } from './hr-dashboard-routes.js';
+import { detailRows, NAME_DISCLOSURE_OPTIONAL } from './name-disclosure-policy.js';
 
-const read = (fields: ReturnType<typeof fixed>) =>
+const read = (fields: ReturnType<typeof fixed>, optional?: typeof NAME_DISCLOSURE_OPTIONAL) =>
   object({
     object: HR_DASHBOARD_OBJECT,
     operation: 'view',
     button: noButton('看板只读，按对象查看权'),
     scope: listScope('hrDashboard.visibility'),
     fields,
+    ...(optional ? { optional } : {}),
   });
 
 export const HR_DASHBOARD_POLICIES = defineTable('hr-dashboard', {
   [`GET ${HR_DASHBOARD_BASE}`]: read(
     fixed(['asOf', 'hasDataPermission', 'indicators'], 'hr-dashboard-routes.ts 概览：固定键，指标值是范围内的计数'),
   ),
-  [`GET ${HR_DASHBOARD_BASE}/indicators/:code`]: read(
-    fixed(
-      ['asOf', 'no', 'code', 'name', 'subject', 'total', 'items', 'page', 'pageSize', 'hasDataPermission'],
-      'hr-dashboard-routes.ts 明细：固定键，items 只含范围内的 ID',
-    ),
-  ),
+  [`GET ${HR_DASHBOARD_BASE}/indicators/:code`]: read(detailRows('hrDashboardDetail'), NAME_DISCLOSURE_OPTIONAL),
   [`GET ${HR_DASHBOARD_BASE}/indicators/:code/export`]: read(
     fixed(['file'], 'hr-dashboard-routes.ts 下载：CSV 只取范围内明细行的 id、employeeId，成功交付前写操作日志'),
   ),
