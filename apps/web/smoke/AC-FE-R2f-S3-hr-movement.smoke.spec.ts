@@ -123,6 +123,79 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test('AC-FE-F550 B50 只恢复成功应用的筛选，重置后不再恢复', async ({ page }) => {
+  const departments: (string | null)[] = [];
+  let reject = false;
+  await page.route(overview, (route) => {
+    departments.push(new URL(route.request().url()).searchParams.get('departmentId'));
+    return reject ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: board() });
+  });
+  await page.goto('/hr-dashboard/movement');
+  await select(page, '部门', prefix + '部门');
+  await query(page).click();
+  await expect(page.getByText(/当前结果条件.*ZZ_FER2F_S3_部门/)).toBeVisible();
+  await select(page, '部门', prefix + '未应用部门');
+  await page.reload();
+  await expect.poll(() => departments.slice(2), { message: '刷新首次概览必须带上次成功应用的部门' }).toEqual([root]);
+  await expect(page.getByText(/当前结果条件.*ZZ_FER2F_S3_部门/)).toBeVisible();
+
+  reject = true;
+  await select(page, '部门', prefix + '未应用部门');
+  await query(page).click();
+  await expect.poll(() => departments.at(-1)).toBe(child);
+  await expect(query(page)).toBeEnabled();
+  reject = false;
+  await page.reload();
+  await expect.poll(() => departments.slice(4), { message: '查询失败不得覆盖记忆' }).toEqual([root]);
+  await page.getByRole('button', { name: /^重\s*置$/ }).click();
+  await expect.poll(() => departments.at(-1)).toBeNull();
+  await page.reload();
+  await expect.poll(() => departments.slice(5), { message: '重置须删除记忆且刷新不再恢复' }).toEqual([null, null]);
+});
+
+for (const submit of [false, true]) {
+  test(`AC-FE-F550 B50 清空${submit ? '后查询成功' : '但不查询'}，删除记忆并刷新查默认`, async ({ page }) => {
+    const departments: (string | null)[] = [];
+    await page.route(overview, (route) => {
+      departments.push(new URL(route.request().url()).searchParams.get('departmentId'));
+      return route.fulfill({ json: board() });
+    });
+    await page.goto('/hr-dashboard/movement');
+    await select(page, '部门', prefix + '部门');
+    await query(page).click();
+    const applied = page.getByText(/当前结果条件.*ZZ_FER2F_S3_部门/);
+    await expect(applied).toBeVisible();
+    const memoryKey = await page.evaluate(() =>
+      Object.keys(localStorage).find((key) => key.startsWith('["hr-board-filters",')),
+    );
+    expect(memoryKey, '前置条件：已成功应用的部门应有记忆键').toBeDefined();
+    const field = page
+      .locator('.ant-tree-select')
+      .filter({ has: page.getByRole('combobox', { name: '部门', exact: true }) });
+    await field.hover();
+    await field.locator('.ant-select-clear').click();
+
+    if (submit) {
+      await query(page).click();
+      await expect.poll(() => departments).toEqual([null, root, null]);
+      await expect(query(page)).toBeEnabled();
+    } else {
+      expect(departments, '清空草稿本身不得重查').toEqual([null, root]);
+      await expect(applied).toBeVisible();
+    }
+    expect(
+      await page.evaluate((key) => localStorage.getItem(key), memoryKey!),
+      submit ? '清空后查询成功仍不得创建记忆键' : '清空最后一个条件时必须立即删除记忆键',
+    ).toBeNull();
+    const beforeReload = departments.length;
+    await page.reload();
+    await expect
+      .poll(() => departments.slice(beforeReload), { message: '清空后刷新只能按默认条件查询' })
+      .toEqual([null]);
+    await expect(applied).toHaveCount(0);
+  });
+}
+
 test('AC-FE-R2f-01 B50 单授权入口、无权和未知后缀', async ({ page }) => {
   const forbidden: string[] = [];
   page.on('request', (request) => {

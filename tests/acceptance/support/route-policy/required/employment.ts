@@ -3611,6 +3611,31 @@ export const EMPLOYMENT: RequiredTable = {
     at(ENTRY, 'PATCH', '/pending-entries/:id', 'body: await editPendingEntry(tx, context, id, input)'),
     'PATCH',
   ),
+  // F-361① S2：档案页签删除任职记录；写入口径范围 authorizeBusinessWrite（不带调动目标例外），删除内核同通用删除
+  'DELETE /api/tenant/employment/records/:id': [
+    ob(
+      `obj:${RECORD}:delete`,
+      ['object:readContext(object.*)', 'objectOp:TenantBase.EmploymentRecord:delete', 'object:object.* 动作'],
+      [
+        at(EMP, 'DELETE', '/records/:id', "const ctx = await readContext(c, deps, 'object.delete', revision(c))"),
+        READ,
+        at(EMP, 'DELETE', '/records/:id', "await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete')"),
+        WRITE_DELETE,
+        RECORD_CONST,
+      ],
+    ),
+    ob(
+      `btn:${RECORD}#Employment.Delete@detail`,
+      ['button:requireEmploymentWrite(按钮)'],
+      [
+        at(EMP, 'DELETE', '/records/:id', "await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete')"),
+        WRITE_BUTTON,
+        RECORD_CONST,
+      ],
+    ),
+    businessWrite(at(EMP, 'DELETE', '/records/:id', 'await authorizeBusinessWrite(deps, ctx, id)')),
+    linkage(at(EMP, 'DELETE', '/records/:id', 'const body = await deleteEmploymentRecord(')),
+  ],
   'DELETE /api/tenant/employment/pending-entries/:id': [
     ob(
       `obj:${RECORD}:delete`,

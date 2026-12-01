@@ -1,15 +1,10 @@
 {
-  "reason": "F-602：按组织变更入口的预置授权增加部门法人归属按钮与字段。",
+  "reason": "F-361① S2（DEC-1026①）：任职对象新增系统字段 deleteReason（删除原因），预置角色同 remarks（查看）。",
   "add": [
-    "standard_hr_admin/TenantBase.Organization/button:setLegalEntity@detail",
-    "standard_hr_admin/TenantBase.Organization/field:companyId:edit",
-    "standard_hr_admin/TenantBase.Organization/field:companyId:view",
-    "standard_hr_specialist/TenantBase.Organization/button:setLegalEntity@detail",
-    "standard_hr_specialist/TenantBase.Organization/field:companyId:edit",
-    "standard_hr_specialist/TenantBase.Organization/field:companyId:view",
-    "standard_org_system_admin/TenantBase.Organization/button:setLegalEntity@detail",
-    "standard_org_system_admin/TenantBase.Organization/field:companyId:edit",
-    "standard_org_system_admin/TenantBase.Organization/field:companyId:view"
+    "standard_hr_admin/TenantBase.EmploymentRecord/field:deleteReason:view",
+    "standard_hr_specialist/TenantBase.EmploymentRecord/field:deleteReason:view",
+    "standard_manager/TenantBase.EmploymentRecord/field:deleteReason:view",
+    "standard_org_system_admin/TenantBase.EmploymentRecord/field:deleteReason:view"
   ],
   "remove": []
 }

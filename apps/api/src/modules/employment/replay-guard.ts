@@ -197,6 +197,15 @@ export function pendingDeleteGuard(deps: TenantRouteDeps, ctx: EmploymentContext
   });
 }
 
+/**
+ * 档案页签删除任职记录（F-361① S2 DELETE /records/:id）：对象删除权、Employment.Delete 按钮、写入口径数据范围。
+ * 只含当前授权，不含任何业务计数（唯一记录、联动、状态在执行体内锁后判定，设计 §1.2）：守卫先于台账回查，
+ * 放业务计数会让“已提交、响应丢失”的原键重提在查台账前被拒。不带调动目标例外（transferTarget）。
+ */
+export function recordDeleteGuard(deps: TenantRouteDeps, ctx: EmploymentContext, id: string): ScopedCommandGuard {
+  return pendingDeleteGuard(deps, ctx, id);
+}
+
 /** 离职入口命令内复核的范围目标：已有业务按业务 + 员工 + 目标部门校验；创建（还没有业务）按员工 + 目标部门。 */
 export interface ExitScopeTarget {
   readonly businessId?: string;
