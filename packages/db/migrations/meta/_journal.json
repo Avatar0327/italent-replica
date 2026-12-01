@@ -1718,10 +1718,24 @@
       "breakpoints": true
     },
     {
+      "idx": 245,
+      "version": "7",
+      "when": 1796101230268,
+      "tag": "0245_f605_employment_region",
+      "breakpoints": true
+    },
+    {
       "idx": 246,
       "version": "7",
-      "when": 1796140668774,
-      "tag": "0246_be16_material_work",
+      "when": 1796140972664,
+      "tag": "0246_be16_integration_assignees",
+      "breakpoints": true
+    },
+    {
+      "idx": 247,
+      "version": "7",
+      "when": 1796140972665,
+      "tag": "0247_be16_material_work",
       "breakpoints": true
     }
   ]

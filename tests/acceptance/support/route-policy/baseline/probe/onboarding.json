@@ -619,6 +619,56 @@
       "obj:TenantBase.EmploymentSettings:view"
     ]
   },
+  "GET /api/tenant/onboarding/my/integration/plans": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/integration/plans/:id": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/integration/tasks/:id": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
   "GET /api/tenant/onboarding/my/preparations": {
     "all": {
       "status": 200
