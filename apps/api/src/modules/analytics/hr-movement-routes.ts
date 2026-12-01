@@ -27,6 +27,7 @@ import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent } from './component-export.js';
+import { discloseNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
 import { loadEstablishment, loadExitDictionaries, loadMovement, loadSnapshots } from './hr-movement.js';
 import {
@@ -221,12 +222,13 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
     const page = pageQuery(c);
     const lookup = await loadBoard(deps, read, component.code === '3.1.36');
     const members = movementMembers(component.code, lookup(component.code), group)!;
+    const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
     return c.json({
       asOf: read.asOf,
       ...component,
       group: group ?? null,
       total: members.length,
-      items: members.slice(page.offset, page.offset + page.limit).map(projectMember),
+      items: await discloseNames(deps, read.base, read.asOf, items),
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: read.scope.hasDataPermission,

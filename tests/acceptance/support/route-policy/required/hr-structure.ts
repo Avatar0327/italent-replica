@@ -3,6 +3,7 @@
  * 经 boardContext / reportContext → objectContext 判各自对象的查看权（看板 TenantBase.HrStructure、报表 TenantBase.HrStructureReport）；
  * 数据范围在同一对象上解析（requestScope），由 hr-structure.ts structurePeople 在 SQL 内叠加。无按钮、无业务写入。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/hr-structure';
@@ -47,7 +48,7 @@ function candidateChecks(path: string): Obligation[] {
   const entry: Evidence = {
     role: 'call',
     unit: `${ROUTES}#route:GET ${path}`,
-    anchor: '= await loadBoardPeople(deps, read)',
+    anchor: '= await loadBoardPeople(deps, read',
   };
   return [
     {
@@ -105,7 +106,15 @@ function candidateChecks(path: string): Obligation[] {
 
 export const HR_STRUCTURE: RequiredTable = {
   [`GET ${BASE}`]: [board(BASE), ...candidateChecks(BASE)],
-  [`GET ${BASE}/components/:code`]: [board(`${BASE}/components/:code`), ...candidateChecks(`${BASE}/components/:code`)],
+  [`GET ${BASE}/components/:code`]: [
+    board(`${BASE}/components/:code`),
+    ...candidateChecks(`${BASE}/components/:code`),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),',
+    ),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...board(EXPORT),

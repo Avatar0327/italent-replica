@@ -107,7 +107,13 @@ async function expectRows(read: Read, query: Query, org: Id, people: Id[]) {
   expect(overview.components.find(({ code }) => code === component)?.value).toBe(people.length);
 
   const page = await body<DetailPage>(await read(outlets[1], query));
-  const expected = people.map(({ id }) => ({ id, employeeId: id, organizationId: org.id }));
+  const expected = people.map(({ id }) => ({
+    id,
+    employeeId: id,
+    organizationId: org.id,
+    employeeName: null,
+    organizationName: null,
+  }));
   expect(page.total).toBe(expected.length);
   expect(page.items).toHaveLength(expected.length);
   expect(page.items).toEqual(expect.arrayContaining(expected));

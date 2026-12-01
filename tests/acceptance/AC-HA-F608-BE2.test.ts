@@ -105,7 +105,13 @@ async function rows(get: Get, code: string, query: Query, expected: [Person, Per
   const path = detail(code);
   const d = await json<DetailPage>(await get(`${path}?${suffix(query)}&pageSize=100`));
   const projected = expected
-    .map(([person, org]) => ({ id: person.id, employeeId: person.id, organizationId: org?.id ?? null }))
+    .map(([person, org]) => ({
+      id: person.id,
+      employeeId: person.id,
+      organizationId: org?.id ?? null,
+      employeeName: null,
+      organizationName: null,
+    }))
     .sort((a, b) => a.id.localeCompare(b.id));
   expect(d.total, `${code} 授权明细总数`).toBe(projected.length);
   expect([...d.items].sort((a, b) => a.id.localeCompare(b.id))).toEqual(projected);
