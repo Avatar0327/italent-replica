@@ -7,8 +7,9 @@ import { APPROVAL_INSTANCE_OBJECT, HR_PROCESS_DASHBOARD_OBJECT } from '@italent/
 import { defineTable } from '../../route-policy/index.js';
 import { button, fixed, listScope, noButton, noFields, object } from '../../route-policy/presets.js';
 import { HR_PROCESS_DASHBOARD_BASE } from './hr-process-dashboard-routes.js';
+import { detailRows, NAME_DISCLOSURE_OPTIONAL } from './name-disclosure-policy.js';
 
-const read = (fields: ReturnType<typeof fixed>) =>
+const read = (fields: ReturnType<typeof fixed>, names?: typeof NAME_DISCLOSURE_OPTIONAL) =>
   object({
     object: HR_PROCESS_DASHBOARD_OBJECT,
     operation: 'view',
@@ -16,18 +17,21 @@ const read = (fields: ReturnType<typeof fixed>) =>
     scope: listScope('hrProcessDashboard.visibility'),
     fields,
     // 审批披露的管理员分支（approvalVisible → adminScope）：按钮 + 业务范围只放宽可见的审批实例，不参与准入
-    optional: Object.fromEntries(
-      (['adminTransfer', 'adminIntervene'] as const).map((code) => [
-        code,
-        object({
-          object: APPROVAL_INSTANCE_OBJECT,
-          operation: 'button',
-          button: button(code, 'detail'),
-          scope: listScope('approval.adminScope'),
-          fields: noFields('只向看板 SQL 提供审批实例的范围谓词'),
-        }),
-      ]),
-    ),
+    optional: {
+      ...Object.fromEntries(
+        (['adminTransfer', 'adminIntervene'] as const).map((code) => [
+          code,
+          object({
+            object: APPROVAL_INSTANCE_OBJECT,
+            operation: 'button',
+            button: button(code, 'detail'),
+            scope: listScope('approval.adminScope'),
+            fields: noFields('只向看板 SQL 提供审批实例的范围谓词'),
+          }),
+        ]),
+      ),
+      ...names,
+    },
   });
 
 const WINDOW = ['asOf', 'from', 'to', 'hasDataPermission'];
@@ -36,12 +40,7 @@ export const HR_PROCESS_DASHBOARD_POLICIES = defineTable('hr-process-dashboard',
   [`GET ${HR_PROCESS_DASHBOARD_BASE}`]: read(
     fixed([...WINDOW, 'components'], 'hr-process-dashboard-routes.ts 概览：固定键，组件值是范围内的计数'),
   ),
-  [`GET ${HR_PROCESS_DASHBOARD_BASE}/components/:code`]: read(
-    fixed(
-      [...WINDOW, 'no', 'code', 'name', 'module', 'subject', 'total', 'items', 'page', 'pageSize'],
-      'hr-process-dashboard-routes.ts 明细：固定键，items 只含范围内的 ID 与在途明细列',
-    ),
-  ),
+  [`GET ${HR_PROCESS_DASHBOARD_BASE}/components/:code`]: read(detailRows('hrProcessDetail'), NAME_DISCLOSURE_OPTIONAL),
   [`GET ${HR_PROCESS_DASHBOARD_BASE}/components/:code/export`]: read(
     fixed(['file'], 'processExportColumns：通用六列、7.2.05 在途列表二十列，值沿用 D 的审批披露投影'),
   ),

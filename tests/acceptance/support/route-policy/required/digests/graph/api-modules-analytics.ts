@@ -73,6 +73,7 @@ export const GRAPH: Graph = {
       '#componentQuery',
       'apps/api/src/modules/analytics/contract-board.ts#contractBoardPage',
       'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
+      'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board/components/:code/export':
@@ -163,6 +164,7 @@ export const GRAPH: Graph = {
       '#dashboardContext',
       '#indicatorQuery',
       'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage',
+      'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export':
@@ -465,6 +467,7 @@ export const GRAPH: Graph = {
     '#requireComponentMembers',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
+    'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
     'apps/api/src/modules/job/context.ts#pageQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
@@ -614,6 +617,7 @@ export const GRAPH: Graph = {
       '#processContext',
       '#window',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage',
+      'apps/api/src/modules/analytics/name-disclosure.ts#discloseProcessNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export':
@@ -893,6 +897,8 @@ export const GRAPH: Graph = {
       '#componentQuery',
       '#loadBoardPeople',
       '#projectMember',
+      'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+      'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
@@ -960,6 +966,39 @@ export const GRAPH: Graph = {
     '#categoryName',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#ORGANIZATION_OBJECT': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames': [
+    '#SNAPSHOT',
+    '#resolveNameDisclosure',
+    '#withPersonOrgNames',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#discloseProcessNames': [
+    '#SNAPSHOT',
+    '#resolveNameDisclosure',
+    '#withProcessNames',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': [
+    '#NAME_FIELD',
+    '#NONE',
+    '#ORGANIZATION_OBJECT',
+    '#arrayOf',
+    '#failClosed',
+    '#once',
+    '#unique',
+    'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+    'apps/api/src/modules/permission/scope-audit.ts#creatorSql',
+    'apps/api/src/modules/personnel/access.ts#personScope',
+    'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames': ['#nameOf'],
+  'apps/api/src/modules/analytics/name-disclosure.ts#withProcessNames': ['#idOf', '#nameOf'],
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
