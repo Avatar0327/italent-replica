@@ -395,6 +395,7 @@ export const GRAPH: Graph = {
     '#PROFILE_FORM_FIELDS',
     '#employmentFormFields',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
   'packages/domain/src/approval/types.ts#hasExit': ['#nodeExits'],
   'packages/domain/src/approval/types.ts#idpType': ['#IDP_PLAN_OBJECT'],
