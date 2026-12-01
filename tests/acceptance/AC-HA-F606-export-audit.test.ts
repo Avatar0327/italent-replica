@@ -88,7 +88,7 @@ async function expectAudit(
 
 it.each(REPORTS)(
   'AC-HA-F606-01 %s 成功一条审计，撤查看权后无附件、无成功审计',
-  async (code, name, object, path, query) => {
+  async (code, name, object, path, query?: string) => {
     const url = pathOf(path, query);
     const before = await logs();
     const file = await w.full(url);
