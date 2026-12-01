@@ -137,6 +137,8 @@ export interface StaticRegistration {
   readonly pattern: RegExp | null;
   readonly wildcards: number;
   readonly handlerText: string;
+  /** 原注册处理器，供独立锚点检查直接执行的语句。 */
+  readonly handler?: ts.Expression;
   /** 处理函数文本之外还要展开的标识符（循环绑定到的函数名等）。 */
   readonly extraRoots: readonly string[];
 }
@@ -506,6 +508,7 @@ export function scanRegistrations(index: SourceIndex): StaticRegistration[] {
               methods,
               ...toPattern(evalString(pathArg, info, bindings, node)),
               handlerText: text,
+              handler,
               extraRoots: roots,
             });
           }
@@ -619,6 +622,58 @@ export function matchRegistrations(
   const literal = (r: StaticRegistration) => r.pattern?.source.replace(/\.\*\?/g, '').length ?? 0;
   const longest = Math.max(...fewest.map(literal));
   return fewest.filter((r) => literal(r) === longest);
+}
+
+/** 控制流语句后的锚点可能被提前退出绕过，只匹配处理器或授权实现的直线前缀。 */
+function leadingStatements(body: ts.Block): readonly ts.Statement[] {
+  const end = body.statements.findIndex(
+    (statement) => !ts.isVariableStatement(statement) && !ts.isExpressionStatement(statement),
+  );
+  return end === -1 ? body.statements : body.statements.slice(0, end);
+}
+
+function hasImportedBinding(info: FileInfo, scope: ts.Node, name: string, file: string): boolean {
+  const binding = info.imports.get(name);
+  return binding?.file === file && binding.name === name && !localInitializer(name, scope);
+}
+
+/** DEC-1043：把职务写入口的动作归到本路由的调用及真实授权语句，独立于义务表和闭包文字。 */
+export function anchoredObjectAction(
+  index: SourceIndex,
+  route: string,
+  hits: readonly StaticRegistration[],
+): boolean | undefined {
+  if (route !== 'PATCH /api/tenant/job/:kind/:id') return undefined;
+
+  const accessFile = path.join(API_SRC, 'modules/permission/module-route-access.ts');
+  const access = index.files.get(accessFile);
+  const helper = access?.sf.statements.filter(ts.isFunctionDeclaration).find((fn) => fn.name?.text === 'objectContext');
+  if (!access || !helper?.body || helper.parameters[3]?.name.getText() !== 'operation') return false;
+  if (!hasImportedBinding(access, helper, 'requirePermission', path.join(API_SRC, 'authorization.ts'))) return false;
+  const authorize =
+    'await requirePermission(deps.authorize, { ...ctx, action: ' +
+    '`object.${operation}`, resource: objectCode, fields: [] })';
+  const callsAuthorizer = leadingStatements(helper.body).some(
+    (statement) =>
+      ts.isExpressionStatement(statement) && statement.expression.getText().replace(/\s+/g, ' ') === authorize,
+  );
+  if (!callsAuthorizer) return false;
+
+  const routeFile = path.join(API_SRC, 'modules/job/routes.ts');
+  const caller = index.files.get(routeFile);
+  const call = "await objectContext(c, deps, objectCode, 'update', revision(c))";
+  return (
+    !!caller &&
+    hits.some(({ file, handler }) => {
+      if (file !== routeFile || !handler || !ts.isArrowFunction(handler) || !ts.isBlock(handler.body)) return false;
+      if (!hasImportedBinding(caller, handler, 'objectContext', accessFile)) return false;
+      return leadingStatements(handler.body)
+        .filter(ts.isVariableStatement)
+        .some(({ declarationList }) =>
+          declarationList.declarations.some(({ initializer }) => initializer?.getText().replace(/\s+/g, ' ') === call),
+        );
+    })
+  );
 }
 
 // ---- 闭包文本 ------------------------------------------------------------------------------------------------------
