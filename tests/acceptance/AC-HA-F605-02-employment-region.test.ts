@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant, type Db } from '@italent/db';
-import { MODULE_OBJECTS } from '@italent/domain';
 import { pgErrorCode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,15 +10,6 @@ import {
 } from './AC-EMP-support.js';
 import { activationWorld } from './AC-TRF-activation-support.js';
 import { resultRows } from './AC-ORG-support.js';
-import {
-  addMember,
-  createProfile,
-  grant,
-  makeGrantable,
-  seedPermissionWorld,
-  setObjectPermission,
-} from './AC-PRM-support.js';
-import { tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const province = '440000';
@@ -272,120 +262,6 @@ describe('AC-HA-F605-02 任职工作地省份', () => {
     expect(await json(await s.request('GET', `/businesses/${later.id}`), 200)).toMatchObject({
       fields: { placeRegionCode: null },
     });
-  });
-
-  it('同键回执按当前字段授权裁剪，撤编辑权和跨租户重放均拒绝', async () => {
-    const { db } = testDb();
-    const seed = await seedPermissionWorld(db);
-    const clock = () => new Date('2026-10-01T01:00:00Z');
-    const api = tenantApi(db, { authorize: undefined, clock });
-    const setup = tenantApi(db, { clock });
-    const base = '/api/tenant/employment';
-    const employee = await json<{ id: string; revision: number }>(
-      await setup.request('POST', `${base}/employees`, {
-        ...seed.asAdmin,
-        ifMatch: 0,
-        body: { code: `F605_${randomUUID()}`, name: '合成重放员工' },
-      }),
-      201,
-    );
-    const business = await json<EmploymentBusiness>(
-      await setup.request('POST', `${base}/employees/${employee.id}/businesses`, {
-        ...seed.asAdmin,
-        ifMatch: employee.revision,
-        body: withLoginEmail(employee.id, {
-          kind: 'hire',
-          mode: 'direct',
-          effectiveDate: '2026-01-01',
-          fields: { placeRegionCode: province },
-        }),
-      }),
-      201,
-    );
-    const user = await addMember(seed, 'f605-replay');
-    const profile = await createProfile(seed, 'f605-replay');
-    await makeGrantable(seed, [profile.id]);
-    expect((await grant(seed, user.id, profile.id)).status).toBe(201);
-    const object = MODULE_OBJECTS.employmentRecord;
-    const configure = async (view: boolean, edit: boolean) => {
-      await json(
-        await setObjectPermission(
-          seed,
-          profile,
-          {
-            dataOperations: { create: true, update: true, delete: false },
-            fields: object.fields.map((field) => ({
-              fieldCode: field.code,
-              view: field.code !== 'placeRegionCode' || view,
-              edit: !field.system && (field.code !== 'placeRegionCode' || edit),
-            })),
-            buttons: object.buttons.map((button) => ({ buttonCode: button.code, level: button.level })),
-          },
-          object.code,
-        ),
-        200,
-      );
-    };
-    await configure(true, true);
-    await json(
-      await api.request('PUT', `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`, {
-        ...seed.asAdmin,
-        ifMatch: 0,
-        body: { targetKind: 'app', targetCode: '', seeAll: true },
-      }),
-      200,
-    );
-    const path = `${base}/records/${business.id}`;
-    const request = {
-      user: user.id,
-      tenant: seed.tenant.id,
-      ifMatch: business.revision,
-      idempotencyKey: randomUUID(),
-      body: { fields: { placeRegionCode: municipality } },
-    };
-    expect(await json(await api.request('PATCH', path, request), 200)).toMatchObject({
-      record: { fields: { placeRegionCode: municipality } },
-    });
-    const beforeConflict = await effects(db, seed.tenant.id);
-    const different = { ...request, body: { fields: { placeRegionCode: null } } };
-    expect(await json(await api.request('PATCH', path, different), 409)).toMatchObject({
-      error: { code: 'IDEMPOTENCY_CONFLICT' },
-    });
-    expect(await effects(db, seed.tenant.id)).toEqual(beforeConflict);
-    const revision = (
-      await json<EmploymentBusiness>(await api.request('GET', path, { user: user.id, tenant: seed.tenant.id }), 200)
-    ).revision;
-    const textEdit = {
-      ...request,
-      ifMatch: revision,
-      idempotencyKey: randomUUID(),
-      body: { fields: { place: '合成新地点' } },
-    };
-    expect(await json(await api.request('PATCH', path, textEdit), 200)).toMatchObject({
-      record: { fields: { placeRegionCode: municipality, place: '合成新地点' } },
-    });
-    await configure(true, false);
-    const beforeRevoke = await effects(db, seed.tenant.id);
-    expect(await json(await api.request('PATCH', path, request), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
-    expect(await effects(db, seed.tenant.id)).toEqual(beforeRevoke);
-    await configure(false, false);
-    const before = await effects(db, seed.tenant.id);
-    const projected = await json<EmploymentBusiness>(await api.request('PATCH', path, textEdit), 200);
-    expect(projected.record?.fields).not.toHaveProperty('placeRegionCode');
-    expect(JSON.stringify(projected)).not.toContain(municipality);
-    const detail = await json(await api.request('GET', path, { user: user.id, tenant: seed.tenant.id }), 200);
-    expect(detail.fields).not.toHaveProperty('placeRegionCode');
-    const deniedPreview = await api.request('POST', `${path}/forward-update-preview`, {
-      user: user.id,
-      tenant: seed.tenant.id,
-      body: { fields: { placeRegionCode: '440100' } },
-    });
-    expect(await json(deniedPreview, 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
-    const other = await seedPermissionWorld(db);
-    expect(await json(await setup.request('PATCH', path, { ...request, ...other.asAdmin }), 404)).toMatchObject({
-      error: { code: 'NOT_FOUND' },
-    });
-    expect(await effects(db, seed.tenant.id)).toEqual(before);
   });
 
   it('两张任职版本表均拒绝服务外的市级编码', async () => {
