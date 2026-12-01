@@ -3,19 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
-import { base, day, entry, now, world, type World } from './support/integration-plans-world.js';
+import { completeIntegrationForm } from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
+import { base, day, entry, now, restricted, world, type World } from './support/integration-plans-world.js';
 import { allowAll, cmd, seedTenantWithMember } from './support/tenant-api.js';
 
 const database = useTestDb();
 const mine = '/api/tenant/onboarding/my/integration';
 
 async function configure(
-  w: World,
+  fixture: World,
   assignees: { rule: Record<string, unknown>; visible: boolean; start?: number }[],
   managerId?: string,
 ) {
-  const pool = await w.api.request('POST', `${base}/task-pool`, {
-    ...w.as,
+  const pool = await fixture.api.request('POST', `${base}/task-pool`, {
+    ...fixture.as,
     ifMatch: 0,
     body: {
       code: 'ZZ_BE16_FORM',
@@ -26,17 +27,19 @@ async function configure(
   });
   expect(pool.status, await pool.clone().text()).toBe(201);
   const { id: poolTaskId } = (await pool.json()) as { id: string };
-  const org = await w.s.org('ZZ_BE16_办理部门', {
+  const org = await fixture.s.org('ZZ_BE16_办理部门', {
     establishedOn: entry,
-    ...(managerId ? { personInChargeId: managerId, hrbpId: managerId, parents: { admin: { parentId: w.orgA } } } : {}),
+    ...(managerId
+      ? { personInChargeId: managerId, hrbpId: managerId, parents: { admin: { parentId: fixture.orgA } } }
+      : {}),
   });
-  const scheme = await w.api.request('POST', `${base}/schemes`, {
-    ...w.as,
+  const scheme = await fixture.api.request('POST', `${base}/schemes`, {
+    ...fixture.as,
     ifMatch: 0,
     body: {
       name: { 'zh-CN': 'ZZ_BE16_办理方案' },
       orgIds: [org.id],
-      failureRecipientId: w.as.user,
+      failureRecipientId: fixture.as.user,
       stages: [
         {
           name: 'ZZ_BE16_阶段',
@@ -55,22 +58,22 @@ async function configure(
     },
   });
   expect(scheme.status, await scheme.clone().text()).toBe(201);
-  const employee = await w.hire('ZZ_BE16_办理员工', org.id, undefined, {
+  const employee = await fixture.hire('ZZ_BE16_办理员工', org.id, undefined, {
     fields: { employType: 'internal', departmentId: org.id, ...(managerId ? { directManagerId: managerId } : {}) },
   });
   return {
     orgId: org.id,
     staffId: employee.cycleId,
-    self: { tenant: w.tenantId, user: await account(w, employee.employeeId) },
+    self: { tenant: fixture.tenantId, user: await account(fixture, employee.employeeId) },
   };
 }
 
-async function account(w: World, employeeId: string) {
+async function account(fixture: World, employeeId: string) {
   const [link] = rowsOf<{ user_id: string }>(
-    await w.run((tx) =>
+    await fixture.run((tx) =>
       tx.execute(sql`
     SELECT user_id FROM permission_user_person_links
-    WHERE tenant_id = ${w.tenantId} AND employee_id = ${employeeId}
+    WHERE tenant_id = ${fixture.tenantId} AND employee_id = ${employeeId}
   `),
     ),
   );
@@ -78,85 +81,120 @@ async function account(w: World, employeeId: string) {
 }
 
 it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开放办理写入口', async () => {
-  const w = await world(database, 'be16-3a-reads');
-  const outsider = await seedTenantWithMember(w.db, 'be16-3a-outsider');
-  await grantMembership(w.db, { tenantId: w.tenantId, userId: outsider.user.id, expectedRevision: 0 }, cmd());
-  const target = await configure(w, [
-    { rule: { type: 'member', id: w.as.user }, visible: false },
+  const fixture = await world(database, 'be16-3a-reads');
+  const outsider = await seedTenantWithMember(fixture.db, 'be16-3a-outsider');
+  await grantMembership(
+    fixture.db,
+    { tenantId: fixture.tenantId, userId: outsider.user.id, expectedRevision: 0 },
+    cmd(),
+  );
+  const target = await configure(fixture, [
+    { rule: { type: 'member', id: fixture.as.user }, visible: false },
     { rule: { type: 'employee' }, visible: true, start: 8 },
   ]);
-  const plan = await w.start(target.staffId, target.orgId);
-  const tasks = await w.taskRows(plan.id);
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const tasks = await fixture.taskRows(plan.id);
   const delegated = tasks.find(({ employeeVisible }) => !employeeVisible)!;
   const future = tasks.find(({ employeeVisible }) => employeeVisible)!;
-  const list = await w.json(await w.api.request('GET', `${mine}/plans`, target.self));
+  const list = await fixture.json(await fixture.api.request('GET', `${mine}/plans`, target.self));
   expect(list.items).toEqual([expect.objectContaining({ id: plan.id })]);
-  const detail = await w.json(await w.api.request('GET', `${mine}/plans/${plan.id}`, target.self));
+  const detail = await fixture.json(await fixture.api.request('GET', `${mine}/plans/${plan.id}`, target.self));
   expect(detail.tasks).toEqual([expect.objectContaining({ id: future.id, status: 'scheduled' })]);
   const path = `${mine}/tasks/${delegated.id}`;
-  expect((await w.api.request('GET', path, target.self)).status).toBe(404);
-  expect((await w.api.request('GET', path, { tenant: w.tenantId, user: outsider.user.id })).status).toBe(404);
-  expect((await w.api.request('GET', path, { tenant: outsider.tenant.id, user: outsider.user.id })).status).toBe(404);
-  const task = await w.json(await w.api.request('GET', path, w.as));
+  expect((await fixture.api.request('GET', path, target.self)).status).toBe(404);
+  expect((await fixture.api.request('GET', path, { tenant: fixture.tenantId, user: outsider.user.id })).status).toBe(
+    404,
+  );
+  expect((await fixture.api.request('GET', path, { tenant: outsider.tenant.id, user: outsider.user.id })).status).toBe(
+    404,
+  );
+  const task = await fixture.json(await fixture.api.request('GET', path, fixture.as));
   expect(task).toMatchObject({ id: delegated.id, status: 'open' });
   expect(task).not.toHaveProperty('assignees');
-  const delegatedList = await w.json(await w.api.request('GET', `${mine}/plans`, w.as));
+  const limited = restricted(fixture, { employment: [], plan: [], fields: ['id', 'status'] });
+  expect(await fixture.json(await limited.request('GET', path, fixture.as))).toEqual({
+    id: delegated.id,
+    status: 'open',
+  });
+  const write = (actor: { tenant: string; user: string }) =>
+    completeIntegrationForm(
+      { db: fixture.db, authorize: allowAll, clock: () => now },
+      { ...fixture.ctx(delegated.revision), tenantId: actor.tenant, userId: actor.user },
+      delegated.id,
+      randomUUID(),
+      { ack: true },
+    );
+  await expect(write(target.self)).rejects.toMatchObject({ status: 404 });
+  await expect(write({ tenant: outsider.tenant.id, user: outsider.user.id })).rejects.toMatchObject({ status: 404 });
+  const delegatedList = await fixture.json(await fixture.api.request('GET', `${mine}/plans`, fixture.as));
   expect(delegatedList.items).toEqual([]);
   expect(delegatedList.todos).toEqual([expect.objectContaining({ id: delegated.id })]);
   expect(
-    (await w.api.request('POST', `${path}/complete`, { ...w.as, ifMatch: 1, body: { values: { ack: true } } })).status,
+    (
+      await fixture.api.request('POST', `${path}/complete`, {
+        ...fixture.as,
+        ifMatch: 1,
+        body: { values: { ack: true } },
+      })
+    ).status,
   ).toBe(404);
 });
 
 it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
-  const w = await world(database, 'be16-3a-mentor');
-  const manager = await w.hire('ZZ_BE16_有效上级', w.orgA);
+  const fixture = await world(database, 'be16-3a-mentor');
+  const manager = await fixture.hire('ZZ_BE16_有效上级', fixture.orgA);
   const target = await configure(
-    w,
+    fixture,
     [
       { rule: { type: 'role', role: 'mentor' }, visible: true },
       { rule: { type: 'role', role: 'mentor' }, visible: true, start: 8 },
     ],
     manager.employeeId,
   );
-  const plan = await w.start(target.staffId, target.orgId);
-  expect(await w.taskRows(plan.id), '导师类型未开通，不应生成融入任务').toEqual([]);
-  const notices = await w.run((tx) =>
+  const plan = await fixture.start(target.staffId, target.orgId);
+  expect(await fixture.taskRows(plan.id), '导师类型未开通，不应生成融入任务').toEqual([]);
+  expect(plan.failures?.map(({ code }) => code)).toEqual([
+    'INTEGRATION_MENTOR_UNAVAILABLE',
+    'INTEGRATION_MENTOR_UNAVAILABLE',
+  ]);
+  const notices = await fixture.run((tx) =>
     tx.execute(sql`
     SELECT kind, payload->>'code' AS code FROM approval_notifications
-    WHERE tenant_id = ${w.tenantId} AND business_type = 'onboarding_integration'
+    WHERE tenant_id = ${fixture.tenantId} AND business_type = 'onboarding_integration'
   `),
   );
   expect(rowsOf(notices)).toEqual([
     { kind: 'message', code: 'INTEGRATION_MENTOR_UNAVAILABLE' },
     { kind: 'message', code: 'INTEGRATION_MENTOR_UNAVAILABLE' },
   ]);
-  const user = await account(w, manager.employeeId);
-  const list = await w.json(await w.api.request('GET', `${mine}/plans`, { tenant: w.tenantId, user }));
+  const user = await account(fixture, manager.employeeId);
+  const list = await fixture.json(
+    await fixture.api.request('GET', `${mine}/plans`, { tenant: fixture.tenantId, user }),
+  );
   expect(list.todos).toEqual([]);
 });
 
 it('普通无办理人时保留未完成任务，不授予他人办理权并记录分派失败', async () => {
-  const w = await world(database, 'be16-3a-empty');
-  const target = await configure(w, [{ rule: { type: 'role', role: 'direct_manager' }, visible: true }]);
-  const plan = await w.start(target.staffId, target.orgId);
-  const [task] = await w.taskRows(plan.id);
+  const fixture = await world(database, 'be16-3a-empty');
+  const target = await configure(fixture, [{ rule: { type: 'role', role: 'direct_manager' }, visible: true }]);
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const [task] = await fixture.taskRows(plan.id);
   expect(task?.status).toBe('open');
-  const notices = await w.run((tx) =>
+  const notices = await fixture.run((tx) =>
     tx.execute(sql`
     SELECT payload->>'code' AS code FROM approval_notifications
-    WHERE tenant_id = ${w.tenantId} AND business_type = 'onboarding_integration'
+    WHERE tenant_id = ${fixture.tenantId} AND business_type = 'onboarding_integration'
   `),
   );
   expect(rowsOf(notices)).toEqual([{ code: 'INTEGRATION_ASSIGNEE_EMPTY' }]);
-  expect((await w.api.request('GET', `${mine}/tasks/${task!.id}`, w.as)).status).toBe(404);
+  expect((await fixture.api.request('GET', `${mine}/tasks/${task!.id}`, fixture.as)).status).toBe(404);
 });
 
 it('按有效组织角色、职位、职务和身份逐任务分派，并过滤本人不可见任务', async () => {
-  const w = await world(database, 'be16-3a-selectors');
+  const fixture = await world(database, 'be16-3a-selectors');
   const job = async (kind: string, body: object) => {
-    const response = await w.api.request('POST', `/api/tenant/job/${kind}`, {
-      ...w.as,
+    const response = await fixture.api.request('POST', `/api/tenant/job/${kind}`, {
+      ...fixture.as,
       ifMatch: 0,
       body: { startDate: '2026-01-01', ...body },
     });
@@ -167,22 +205,22 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
   const position = await job('positions', {
     code: 'ZZ_BE16_POSITION',
     name: 'ZZ_BE16_POSITION',
-    orgId: w.orgA,
+    orgId: fixture.orgA,
     postId: post.id,
   });
-  const manager = await w.hire('ZZ_BE16_多重身份', w.orgA, undefined, {
-    fields: { employType: 'internal', departmentId: w.orgA, positionId: position.id, postId: post.id },
+  const manager = await fixture.hire('ZZ_BE16_多重身份', fixture.orgA, undefined, {
+    fields: { employType: 'internal', departmentId: fixture.orgA, positionId: position.id, postId: post.id },
   });
-  const user = await account(w, manager.employeeId);
+  const user = await account(fixture, manager.employeeId);
   const profile = randomUUID();
-  await w.run(async (tx) => {
+  await fixture.run(async (tx) => {
     await tx.execute(sql`INSERT INTO permission_profiles (tenant_id, id, code, name)
-      VALUES (${w.tenantId}, ${profile}, 'ZZ_BE16_IDENTITY', 'ZZ_BE16_IDENTITY')`);
+      VALUES (${fixture.tenantId}, ${profile}, 'ZZ_BE16_IDENTITY', 'ZZ_BE16_IDENTITY')`);
     await tx.execute(sql`INSERT INTO permission_grants (tenant_id, user_id, profile_id)
-      VALUES (${w.tenantId}, ${user}, ${profile})`);
+      VALUES (${fixture.tenantId}, ${user}, ${profile})`);
   });
   const target = await configure(
-    w,
+    fixture,
     [
       ...['department_head', 'direct_manager', 'hrbp'].map((role) => ({
         rule: { type: 'role', role },
@@ -195,9 +233,11 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
     ],
     manager.employeeId,
   );
-  const plan = await w.start(target.staffId, target.orgId);
-  const tasks = await w.taskRows(plan.id);
-  const list = await w.json(await w.api.request('GET', `${mine}/plans`, { tenant: w.tenantId, user }));
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const tasks = await fixture.taskRows(plan.id);
+  const list = await fixture.json(
+    await fixture.api.request('GET', `${mine}/plans`, { tenant: fixture.tenantId, user }),
+  );
   expect(list.items).toEqual([]);
   expect(list.todos.map(({ id }: { id: string }) => id).sort()).toEqual(
     tasks
@@ -205,25 +245,21 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
       .map(({ id }) => id)
       .sort(),
   );
-  const own = await w.json(await w.api.request('GET', `${mine}/plans`, target.self));
+  const own = await fixture.json(await fixture.api.request('GET', `${mine}/plans`, target.self));
   expect(own.todos).toEqual([
     expect.objectContaining({ id: tasks.find(({ employeeVisible }) => employeeVisible)!.id }),
   ]);
 });
 
 it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', async () => {
-  const w = await world(database, 'be16-3a-complete');
-  const target = await configure(w, [{ rule: { type: 'member', id: w.as.user }, visible: false }]);
-  const plan = await w.start(target.staffId, target.orgId);
-  const [task] = await w.taskRows(plan.id);
+  const fixture = await world(database, 'be16-3a-complete');
+  const target = await configure(fixture, [{ rule: { type: 'member', id: fixture.as.user }, visible: false }]);
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const [task] = await fixture.taskRows(plan.id);
   const path = `${mine}/tasks/${task!.id}`;
-  expect((await w.api.request('GET', path, w.as)).status).toBe(200);
-  const port = 'integration-task-complete';
-  const { completeIntegrationForm } = (await import(
-    `../../apps/api/src/modules/onboarding/${port}.js`
-  )) as typeof import('../../apps/api/src/modules/onboarding/integration-task-complete.js');
-  const ctx = w.ctx(task!.revision);
-  const deps = { db: w.db, authorize: allowAll, clock: () => now };
+  expect((await fixture.api.request('GET', path, fixture.as)).status).toBe(200);
+  const ctx = fixture.ctx(task!.revision);
+  const deps = { db: fixture.db, authorize: allowAll, clock: () => now };
   const commandId = randomUUID();
   const finish = (key: string, values: Record<string, unknown>, revision = ctx.expectedRevision) =>
     completeIntegrationForm(deps, { ...ctx, expectedRevision: revision }, task!.id, key, values);
@@ -232,14 +268,17 @@ it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', asyn
   const result = await finish(commandId, { ack: false });
   expect(result.body).toEqual({ id: task!.id, revision: task!.revision + 1, status: 'completed' });
   expect((await finish(commandId, { ack: false })).body).toEqual(result.body);
-  await w.run((tx) =>
+  const lookup = () => fixture.api.request('GET', `/api/tenant/commands/${commandId}/result`, fixture.as);
+  expect(await fixture.json(await lookup())).toMatchObject({ businessId: task!.id, revision: task!.revision + 1 });
+  await fixture.run((tx) =>
     tx.execute(sql`
     UPDATE onboarding_integration_assignees SET active = false
-    WHERE tenant_id = ${w.tenantId} AND task_id = ${task!.id} AND user_id = ${w.as.user}
+    WHERE tenant_id = ${fixture.tenantId} AND task_id = ${task!.id} AND user_id = ${fixture.as.user}
   `),
   );
-  expect((await w.api.request('GET', path, w.as)).status).toBe(404);
+  expect((await fixture.api.request('GET', path, fixture.as)).status).toBe(404);
+  expect((await lookup()).status, '撤销受托后，F-120 也不能披露旧任务回执').toBe(404);
   await expect(finish(commandId, { ack: false })).rejects.toMatchObject({ status: 404 });
   await expect(finish(randomUUID(), { ack: false })).rejects.toMatchObject({ status: 404 });
-  expect(await w.taskRows(plan.id)).toEqual([expect.objectContaining({ result: { ack: false } })]);
+  expect(await fixture.taskRows(plan.id)).toEqual([expect.objectContaining({ result: { ack: false } })]);
 });
