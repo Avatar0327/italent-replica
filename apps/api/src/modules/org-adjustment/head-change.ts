@@ -92,9 +92,6 @@ const missingManager = () =>
     fields: { newHeadManagerId: MANAGER_MISSING },
   });
 
-/** 组织行写入后真正生效的负责人：暂存行不生效（与 planOrgTree 同口径）。 */
-const effectiveHead = (item: OrgItem | null) => (item && !item.isStaged ? item.personInChargeId : null);
-
 /** 行的行政上级引用：本行写的上级优先，没写则取生效日原树（新建行没有原树）。 */
 function superiorRef(world: ItemWorld, item: OrgItem): { orgId: string | null; itemId: string | null } {
   if (item.parentItemId) return { orgId: null, itemId: item.parentItemId };
@@ -247,26 +244,28 @@ export async function dropGenerated(
   return dropRows(tx, ctx, world, gate, rows);
 }
 
-/** 默认经理取上级组织负责人、且没有显式 newHeadManagerId 的下级行：上级换负责人 / 增删时要重算。 */
-export function dependentsOf(world: ItemWorld, changed: OrgItem): OrgItem[] {
-  return world.items.filter((row) => {
-    if (row.id === changed.id || row.adjustType === 3 || !row.personInChargeId) return false;
-    if (row.adjustNewHeadManager !== true || row.newHeadManagerId) return false;
-    const { orgId, itemId } = superiorRef(world, row);
-    return (itemId !== null && itemId === changed.id) || (orgId !== null && orgId === changed.targetOrgId);
-  });
+/** 默认经理取上级组织负责人的行：勾了调整新负责人直线经理、且没有显式 newHeadManagerId。 */
+const takesDefault = (row: OrgItem) =>
+  row.adjustType !== 3 && row.personInChargeId !== null && row.adjustNewHeadManager === true && !row.newHeadManagerId;
+
+/**
+ * 默认经理会随本次改动变化的其他组织行（`changed` 为本次改动的行，自身联动另判）：用生成逻辑同一个 `superiorHead`
+ * 分别在改前、改后明细上解析，结果不同才算（第 5 轮 P2-11：行内空负责人回落到现任负责人；暂存上级经 parentItemId
+ * 引用时照样取它的负责人，与生成一致）。
+ */
+export function shiftedDependents(before: ItemWorld, after: ItemWorld, changed: ReadonlySet<string>): OrgItem[] {
+  return after.items.filter(
+    (row) => !changed.has(row.id) && takesDefault(row) && superiorHead(before, row) !== superiorHead(after, row),
+  );
 }
 
-/**
- * 本次写入会不会改变其他组织行的生成结果：负责人生效值变了，且有下级行的默认经理取它（DEC-1029）。
- * 审批中编辑据此拒绝（只改本单其他行的联动结果，审批人看不到也审不到）；`world.items` 须是改后的明细。
- */
-export const changesDependents = (world: ItemWorld, before: OrgItem | null, after: OrgItem | null) =>
-  effectiveHead(before) !== effectiveHead(after) && dependentsOf(world, (after ?? before)!).length > 0;
+/** 审批中编辑据此拒绝（DEC-1029）：改动会让本单其他行的默认经理变化，审批中不重算它们的生成行。 */
+export const changesDependents = (before: ItemWorld, after: ItemWorld, changed: ReadonlySet<string>) =>
+  shiftedDependents(before, after, changed).length > 0;
 
 /**
- * 组织行写入 / 删除后同步生成行（`after` 为 null 表示删除，`world.items` 须是改后的明细）：
- * 自己的负责人相关字段变了就先删旧的再重生成；负责人生效值变了，再重算默认经理取它的下级行。
+ * 组织行写入 / 删除后同步生成行（`after` 为 null 表示删除，`world.items` 须是改后的明细，`priorItems` 为改前的）：
+ * 自己的负责人相关字段变了就先删旧的再重生成；再重算默认经理因此变化的其他行（`shiftedDependents`）。
  * 调用方须已把组织行写入库（新增 / 修改）或尚未删除（删除），生成行外键指向它。返回本次实际删除 / 生成的行。
  */
 export async function syncHeadRows(
@@ -276,6 +275,7 @@ export async function syncHeadRows(
   gate: TransferGate,
   before: OrgItem | null,
   after: OrgItem | null,
+  priorItems: OrgItem[],
 ): Promise<GeneratedBasis> {
   const source = (after ?? before)!;
   const removed: TransferItem[] = [];
@@ -289,8 +289,7 @@ export async function syncHeadRows(
     if (after) created.push(...(await generate(tx, ctx, world, gate, after, BOTH, rows)));
     rows = [...rows, ...created];
   }
-  if (effectiveHead(before) === effectiveHead(after)) return { removed, created };
-  for (const dependent of dependentsOf(world, source)) {
+  for (const dependent of shiftedDependents({ ...world, items: priorItems }, world, new Set([source.id]))) {
     const stale = rows.filter(
       (row) => row.generatedByItemId === dependent.id && row.generatedReason === NEW_HEAD_MANAGER,
     );
@@ -317,11 +316,19 @@ const generates = (item: OrgItem) =>
 const basisKey = (employeeId: string, reason: string | null, managerId: string | null) =>
   `${employeeId}|${reason}|${managerId}`;
 
+type StoredBasis = Pick<TransferItem, 'employeeId' | 'generatedReason' | 'directManagerId'>;
+
 /** 按当前依据重算应有的生成结果，与已存的生成行逐条比（员工、原因、经理）；经理已无法确定也算失效。 */
-async function basisHolds(tx: Tx, world: ItemWorld, item: OrgItem, stored: readonly TransferItem[]) {
+async function basisHolds(
+  tx: Tx,
+  world: ItemWorld,
+  item: OrgItem,
+  stored: readonly StoredBasis[],
+  reasons: ReadonlySet<string> = BOTH,
+) {
   let wanted: Wanted[];
   try {
-    wanted = await wantedRows(tx, world, item);
+    wanted = await wantedRows(tx, world, item, reasons);
   } catch (error) {
     const reason = error instanceof AppError ? (error.details as { reason?: string } | undefined)?.reason : null;
     if (reason === MANAGER_MISSING_REASON) return false;
@@ -354,4 +361,18 @@ export async function generationBasisIssues(tx: Tx, world: ItemWorld): Promise<I
     issues.push(...rows.map((row) => ({ ...row, reason: BASELINE_CHANGED, message: BASIS_STALE })));
   }
   return issues;
+}
+
+/**
+ * 执行写任职前复核新负责人一行的经理依据（第 5 轮 P2-06，设计 §2.5）：与提交关口同一个 `basisHolds`，在“生效日现值
+ * + 本单已执行成功的组织行”上重算默认经理，与行里存的经理不一致即失效。原下属行不在此重算：来源行执行后已改写
+ * 生效日负责人，“谁是原下属”由员工基线与来源组织行的组织基线（执行依赖）把关。
+ */
+export async function managerBasisHolds(
+  tx: Tx,
+  world: ItemWorld,
+  row: StoredBasis & Pick<TransferItem, 'generatedByItemId'>,
+) {
+  const source = world.items.find((item) => item.id === row.generatedByItemId);
+  return !!source && basisHolds(tx, world, source, [row], MANAGER_ONLY);
 }

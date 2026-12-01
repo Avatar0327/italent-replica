@@ -146,7 +146,8 @@ export interface TransferWrite {
 
 /**
  * 路由 16：新增一行；同单已有该员工、超过 500 条、目标 / 来源不在调整范围均拒绝。员工的范围与授权已在命令守卫里
- * 先判（路由 `check`），这里的上限 / 重复回执只按申请人可见的行（`hiddenTransfers` 为读接口看不到的调动行，P2-02）。
+ * 先判（路由 `check`），这里的上限 / 重复回执只按申请人可见的行（`hiddenTransfers` 为读接口看不到的调动行，P2-02）；
+ * 调动分区整区不可见时为 null，413 只按实际总数拒绝、不回显行数（第 5 轮 P2-02）。
  */
 export async function addTransferItem(
   tx: Tx,
@@ -155,12 +156,12 @@ export async function addTransferItem(
   input: AddTransferInput,
   gate: TransferGate,
   hidden: ReadonlySet<string>,
-  hiddenTransfers: ReadonlySet<string>,
+  hiddenTransfers: ReadonlySet<string> | null,
 ): Promise<TransferWrite> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  const shown = world.transfers.filter((row) => !hiddenTransfers.has(row.id)).length + 1;
-  assertTransferLimit(world.transfers.length + 1, shown);
+  const shown = hiddenTransfers && world.transfers.filter((row) => !hiddenTransfers.has(row.id)).length + 1;
+  assertTransferLimit(world.transfers.length + 1, shown ?? undefined);
   if (world.transfers.some((row) => row.employeeId === input.employeeId)) throw duplicate(input.employeeId);
   const draft = draftOf(EMPTY, input);
   assertOrgItemTarget(world, draft, hidden);

@@ -446,7 +446,7 @@ const generatedRemove = (path: string): Evidence[] => [
   unitAt(
     ORG_ITEMS,
     'deleteOrgItem',
-    'const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null)',
+    'const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items)',
   ),
   unitAt(
     HEAD_CHANGE,
@@ -467,7 +467,7 @@ const GENERATED_PATCH = (path: string) =>
     unitAt(
       ORG_ITEMS,
       'rewrite',
-      'const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after)',
+      'const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items)',
     ),
   );
 /** 生成行的来源员工范围、联动写权与任职创建权；来源员工入口按钮（requireTransferButton）归在来源员工守卫之下。 */

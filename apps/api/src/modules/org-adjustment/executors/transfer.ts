@@ -1,5 +1,5 @@
 /** R2-T08 §7.4 / §8.3：跨日调动沿用任职、编制和调动联动的事务内端口。 */
-import { and, eq, inArray, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
+import { and, eq, inArray, orgAdjustmentOrgItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
@@ -16,6 +16,9 @@ import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
 import { createTransferCore, normalizeTransferInput } from '../../transfer/service.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
+import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
+import { loadWorld, type ItemWorld } from '../item-tree.js';
+import { loadAdjustment } from '../service.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
 
 const table = orgAdjustmentTransferItems;
@@ -87,9 +90,14 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       plans.push({ row, source, departmentId: department.id });
     }
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
+    let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
       const employee = await lockEmploymentEmployee(tx, ctx, row.employeeId);
       if (source?.id !== row.baseRecordId || employee.revision !== row.baseEmployeeRevision) throw baselineChanged();
+      if (row.generatedReason === NEW_HEAD_MANAGER) {
+        executed ??= await executedWorld(tx, input);
+        if (!(await managerBasisHolds(tx, executed, row))) throw baselineChanged();
+      }
       if (
         source.effectiveDate === adjustment.effectiveDate &&
         ['hire', 'rehire', 'retire_rehire'].includes(source.kind)
@@ -104,6 +112,24 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
     }
     return 'done';
   };
+}
+
+/**
+ * 生成行的依据按“生效日现值 + 本单已执行成功的组织行”复核（第 5 轮 P2-06，设计 §2.5）：本单上级行先行执行成功时
+ * 按它，未执行成功或被单外改过时按库里生效日的现值，与行里存的经理不一致即记 BASELINE_CHANGED，不写旧经理。
+ */
+async function executedWorld(tx: Tx, input: GroupInput): Promise<ItemWorld> {
+  const { tenantId, adjustment } = input;
+  const view = await loadAdjustment(tx, tenantId, adjustment.id);
+  if (!view) throw baselineChanged();
+  const items = orgAdjustmentOrgItems;
+  const done = await tx
+    .select({ id: items.id })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), eq(items.adjustmentId, adjustment.id), eq(items.executionResult, 1)));
+  const ids = new Set(done.map((item) => item.id));
+  const world = await loadWorld(tx, tenantId, view);
+  return { ...world, items: world.items.filter((item) => ids.has(item.id)) };
 }
 
 /**

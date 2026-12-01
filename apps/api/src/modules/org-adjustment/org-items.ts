@@ -102,6 +102,7 @@ export async function addOrgItem(
     gate,
     null,
     written[0]!,
+    world.items,
   );
   const revision = await finish(
     tx,
@@ -176,7 +177,7 @@ export async function deleteOrgItem(
   );
   // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
   const rest = items.filter((item) => !ids.has(item.id));
-  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null);
+  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -240,9 +241,9 @@ export async function planRevisions(
     items = items.map((item) => (item.id === after.id ? after : item));
     changes.push([before, after]);
   }
-  // 间接联动同样拒绝（DEC-1029，P2-11）：改上级负责人会改变默认经理取它的下级行的生成结果，审批中不重算
-  const candidate = { ...world, items };
-  if (changes.some(([before, after]) => changesDependents(candidate, before, after))) throw linkageEditNotAvailable();
+  // 间接联动同样拒绝（DEC-1029，P2-11）：按生成逻辑解析，本单其他行的默认经理有变化才拒绝（审批中不重算生成行）
+  const edited = new Set(changes.map(([, after]) => after.id));
+  if (changesDependents(world, { ...world, items }, edited)) throw linkageEditNotAvailable();
   for (const [, after] of changes) {
     await assertItemRules(tx, now, world, items, after, Object.keys(patches.get(after.id)!));
   }
@@ -284,7 +285,7 @@ async function rewrite(
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
-  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after);
+  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
   return { revision, items: [after], generated };
 }
