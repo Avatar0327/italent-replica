@@ -445,9 +445,10 @@ function RecordDeleteModal({
   const api = useApiClient();
   const { tenantId } = useSession();
   const { message: toast } = App.useApp();
-  const [input, setInput] = useState('');
   const writer = useConflictCommand(records, { id, revision, values: {} }, undefined, { action: 'delete' });
   const form: CommandForm = writer.form;
+  const draft = form.state?.values.reason;
+  const [input, setInput] = useState(typeof draft === 'string' ? draft : '');
   const reason = input.trim();
   const tooLong = [...reason].length > 200;
   const finish = () => {
@@ -457,12 +458,11 @@ function RecordDeleteModal({
   };
   const submit = () => {
     if (form.locked || form.blocked || tooLong) return;
-    const path = `${records}/${encodeURIComponent(id)}`;
     void writer
       .run({
         values: reason ? { reason } : {},
         editableFields: ['reason'],
-        send: ({ command }) => deleteRecord(tenantId, path, id, command),
+        send: ({ command }) => deleteRecord(tenantId, `${records}/${encodeURIComponent(id)}`, id, command),
       })
       .then(finish, () => undefined);
   };

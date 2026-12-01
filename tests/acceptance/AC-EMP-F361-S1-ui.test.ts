@@ -104,7 +104,10 @@ it.each([false, true])('AC-EMP-F361-13 结果未知关闭重开保留原因，�
   const actor = await (await standardActors(world))(roles[1]!);
   const original = '合成首次删除原因';
   const finalReason = edit ? '合成修改后删除原因' : original;
-  const allowResult = Promise.withResolvers<void>();
+  let allowResult!: () => void;
+  const pendingResult = new Promise<void>((resolve) => {
+    allowResult = resolve;
+  });
   const rejectedRevision = (await world.business(world.toB.id)).revision + 1;
   let deleteCount = 0;
   let lostCommandId: string | null = null;
@@ -116,7 +119,7 @@ it.each([false, true])('AC-EMP-F361-13 结果未知关闭重开保留原因，�
       expect(rejected.status).toBe(409);
       throw new TypeError('模拟服务端拒绝后连接断开');
     }
-    if (lostCommandId && path === commandResultPath(lostCommandId)) await allowResult.promise;
+    if (lostCommandId && path === commandResultPath(lostCommandId)) await pendingResult;
     return actor.request(method, path, sent);
   });
   const wire = await mount(world, actor, { request });
@@ -138,7 +141,7 @@ it.each([false, true])('AC-EMP-F361-13 结果未知关闭重开保留原因，�
     expect(buttons('确定', dialog())[0]?.disabled).toBe(true);
     expect(deleteCount).toBe(1);
   } finally {
-    allowResult.resolve();
+    allowResult();
   }
   await eventually(() => expect(text(dialog())).toContain('已确认原命令未执行成功'));
   expect(dialog().querySelector('textarea')?.value).toBe(original);
