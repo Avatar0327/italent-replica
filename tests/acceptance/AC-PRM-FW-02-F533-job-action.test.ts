@@ -91,9 +91,31 @@ describe('AC-PRM-FW-02 / F-533（DEC-1043）job PATCH 动作观测', () => {
     ['共享实现', 'modules/permission/module-route-access.ts', 'action: `object.${operation}`', "action: 'object.view'"],
   ])('%s失配，任职字面量不能代替 job PATCH 授权', async (_anchor, file, before, after) => {
     const { facts, findings } = await observe(withSource(file, before, after), true);
-    expect.soft(facts).not.toContain(ACTION);
-    expect(findings).toEqual([
-      { route: PATCH, code: 'REQUIRED_STALE_FACT', detail: '义务登记的事实 object:object.* 动作 探测器已观测不到' },
-    ]);
+    expectStaleAction(facts, findings);
+  });
+
+  it.each([
+    ['赋值', "operation = 'view';"],
+    ['复合赋值', "operation &&= 'view';"],
+    ['解构重赋', "({ fallback: operation } = { fallback: 'view' });"],
+    ['变量初始化中的赋值', "const overwritten = (operation = 'view');"],
+  ])('授权前%s覆盖操作时，保留两处锚点也必须报 R8 过期', async (_kind, rewrite) => {
+    const authorization =
+      'await requirePermission(deps.authorize, { ...ctx, action: ' +
+      '`object.${operation}`, resource: objectCode, fields: [] });';
+    const source = withSource(
+      'modules/permission/module-route-access.ts',
+      authorization,
+      `${rewrite}\n  ${authorization}`,
+    );
+    const { facts, findings } = await observe(source, true);
+    expectStaleAction(facts, findings);
   });
 });
+
+function expectStaleAction(facts: string[] | undefined, findings: ReturnType<typeof checkRequired>): void {
+  expect.soft(facts).not.toContain(ACTION);
+  expect(findings).toEqual([
+    { route: PATCH, code: 'REQUIRED_STALE_FACT', detail: '义务登记的事实 object:object.* 动作 探测器已观测不到' },
+  ]);
+}
