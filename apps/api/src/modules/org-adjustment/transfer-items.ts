@@ -75,6 +75,8 @@ export interface TransferGate {
     view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
+  /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
+  reach(tx: Tx, employeeId: string): Promise<void>;
   /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
   generated(): TransferGate;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
@@ -142,7 +144,10 @@ export interface TransferWrite {
   readonly result: TransferResult;
 }
 
-/** 路由 16：新增一行；同单已有该员工、超过 500 条、目标 / 来源不在调整范围均拒绝。 */
+/**
+ * 路由 16：新增一行；同单已有该员工、超过 500 条、目标 / 来源不在调整范围均拒绝。员工的范围与授权已在命令守卫里
+ * 先判（路由 `check`），这里的上限 / 重复回执只按申请人可见的行（`hiddenTransfers` 为读接口看不到的调动行，P2-02）。
+ */
 export async function addTransferItem(
   tx: Tx,
   ctx: WriteContext,
@@ -150,10 +155,12 @@ export async function addTransferItem(
   input: AddTransferInput,
   gate: TransferGate,
   hidden: ReadonlySet<string>,
+  hiddenTransfers: ReadonlySet<string>,
 ): Promise<TransferWrite> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  assertTransferLimit(world.transfers.length + 1);
+  const shown = world.transfers.filter((row) => !hiddenTransfers.has(row.id)).length + 1;
+  assertTransferLimit(world.transfers.length + 1, shown);
   if (world.transfers.some((row) => row.employeeId === input.employeeId)) throw duplicate(input.employeeId);
   const draft = draftOf(EMPTY, input);
   assertOrgItemTarget(world, draft, hidden);
@@ -166,15 +173,17 @@ export async function addTransferItem(
   return { status: 201, result: await finish(tx, ctx, world, 'org-adjustment.transfer-item.create', [[null, row]]) };
 }
 
-/** 500 条上限（§5.6）：count 为写入后的总数；手写行与换负责人生成行共用。 */
-export function assertTransferLimit(count: number, reveal = true) {
-  if (count <= TRANSFER_ITEM_LIMIT) return;
-  // 换负责人生成行的条数含本人范围外的员工，不回显总数（P2-02）
+/**
+ * 500 条上限（§5.6）：`total` 为写入后的总数（含申请人看不到的行），只用来判；回执的 `count` 只给申请人可见的行数
+ * （`shown`，含本次），不给则不回显。手写行与换负责人生成行共用；生成行的候选含范围外员工，不回显（P2-02）。
+ */
+export function assertTransferLimit(total: number, shown?: number) {
+  if (total <= TRANSFER_ITEM_LIMIT) return;
   throw new AppError('PAYLOAD_TOO_LARGE', `调动明细最多 ${TRANSFER_ITEM_LIMIT} 条`, {
     reason: 'ORG_ADJUSTMENT_LIMIT_EXCEEDED',
     section: 'transfer',
     limit: TRANSFER_ITEM_LIMIT,
-    ...(reveal ? { count } : {}),
+    ...(shown === undefined ? {} : { count: shown }),
   });
 }
 

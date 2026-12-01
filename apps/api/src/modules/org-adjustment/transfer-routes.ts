@@ -71,8 +71,11 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
       kind: 'save',
       gate,
       check: (tx, view) => gate.save(tx, view, input.employeeId, draftOf(EMPTY, input), null),
-      execute: async (tx, commandCtx) =>
-        addTransferItem(tx, commandCtx, id, input, gate, await hiddenItemIds(tx, deps, ctx, id)),
+      execute: async (tx, commandCtx) => {
+        const hiddenOrg = await hiddenItemIds(tx, deps, ctx, id);
+        const hiddenRows = await hiddenTransferIds(tx, deps, ctx, id, hiddenOrg);
+        return addTransferItem(tx, commandCtx, id, input, gate, hiddenOrg, hiddenRows);
+      },
     });
   });
 

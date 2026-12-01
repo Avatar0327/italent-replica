@@ -18,9 +18,9 @@ import {
   existingOrg,
   planStop,
   type Submitted,
-  validateContent,
+  validateSavedContent,
 } from './item-rules.js';
-import { headLinkageChanged, syncHeadRows } from './head-change.js';
+import { changesDependents, headLinkageChanged, syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
 import {
@@ -80,7 +80,7 @@ export async function addOrgItem(
     cascadedFromItemId: null,
     isStaged: input.isStaged ?? false,
   };
-  if (!item.isStaged) validateContent(item, target);
+  validateSavedContent(item, target);
   await assertItemRules(tx, ctx.now, world, [...world.items, item], item, 'all');
   const cascaded = item.adjustType === 3 && !item.isStaged ? await cascade(tx, world, item, target!, authorize) : [];
   const written = numbered(world.items, [item, ...cascaded]);
@@ -233,21 +233,27 @@ export async function planRevisions(
         before.adjustNewHeadManager ||
         after.adjustNewHeadManager)
     ) {
-      throw new AppError('VALIDATION_FAILED', '审批中不能修改带负责人联动的负责人与联动选项', {
-        reason: 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE',
-      });
+      throw linkageEditNotAvailable();
     }
     const current = before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined;
-    if (!after.isStaged) validateContent(after, current);
+    validateSavedContent(after, current);
     items = items.map((item) => (item.id === after.id ? after : item));
     changes.push([before, after]);
   }
+  // 间接联动同样拒绝（DEC-1029，P2-11）：改上级负责人会改变默认经理取它的下级行的生成结果，审批中不重算
+  const candidate = { ...world, items };
+  if (changes.some(([before, after]) => changesDependents(candidate, before, after))) throw linkageEditNotAvailable();
   for (const [, after] of changes) {
     await assertItemRules(tx, now, world, items, after, Object.keys(patches.get(after.id)!));
   }
   assertPlan(world, world.items, items);
   return { items, changes };
 }
+
+const linkageEditNotAvailable = () =>
+  new AppError('VALIDATION_FAILED', '审批中不能修改带负责人联动的负责人与联动选项', {
+    reason: 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE',
+  });
 
 /** 写入规划好的明细，每行一条审计；revision 由调用方统一 + 1（整次编辑只 + 1）。 */
 export async function persistRevisions(
@@ -273,7 +279,7 @@ async function rewrite(
   submitted: Submitted,
   gate: TransferGate,
 ): Promise<Omit<ItemsResult, 'adjustmentId'>> {
-  if (!after.isStaged) validateContent(after, before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined);
+  validateSavedContent(after, before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined);
   const items = world.items.map((item) => (item.id === after.id ? after : item));
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);

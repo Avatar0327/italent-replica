@@ -17,6 +17,7 @@ import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
 import { currentPersons } from '../permission/scope-persons.js';
 import { readTransferCatalog } from '../transfer/configuration.js';
+import { BASELINE_CHANGED, type ItemIssue } from './item-check.js';
 import type { ItemWorld } from './item-tree.js';
 import type { GeneratedBasis, OrgItem } from './items-store.js';
 import type { WriteContext } from './service.js';
@@ -41,6 +42,8 @@ import {
 export const HEAD_TRANSFER_TYPE = 'in_department';
 export const OLD_HEAD_SUBORDINATE = 'old_head_subordinate';
 export const NEW_HEAD_MANAGER = 'new_head_manager';
+export const BOTH: ReadonlySet<string> = new Set([OLD_HEAD_SUBORDINATE, NEW_HEAD_MANAGER]);
+const MANAGER_ONLY = new Set([NEW_HEAD_MANAGER]);
 
 /** 影响生成结果的组织行字段：负责人、两个选项、新负责人经理，以及决定“上级组织负责人”的上级。 */
 const HEAD_KEYS = [
@@ -55,11 +58,13 @@ const HEAD_KEYS = [
 export const headLinkageChanged = (before: OrgItem | null, after: OrgItem) =>
   HEAD_KEYS.some((key) => (before?.[key] ?? null) !== (after[key] ?? null));
 
-interface Wanted {
+/** 候选员工；新负责人一行的经理（`managerId` 为 null）在候选都过了范围复核之后才判（P2-02）。 */
+interface Candidate {
   readonly employeeId: string;
-  readonly managerId: string;
+  readonly managerId: string | null;
   readonly reason: string;
 }
+type Wanted = Candidate & { readonly managerId: string };
 
 /** 生效日现行主职直线经理 = 原负责人的在职员工（不含新负责人，SQL 内排除再截断）；取 501 条即可判超 500。 */
 async function directSubordinates(
@@ -80,9 +85,10 @@ async function directSubordinates(
 }
 
 const MANAGER_MISSING = '无法确定新负责人的直线经理，请填写新负责人的上级';
+const MANAGER_MISSING_REASON = 'ORG_ADJUSTMENT_NEW_HEAD_MANAGER_MISSING';
 const missingManager = () =>
   new AppError('VALIDATION_FAILED', MANAGER_MISSING, {
-    reason: 'ORG_ADJUSTMENT_NEW_HEAD_MANAGER_MISSING',
+    reason: MANAGER_MISSING_REASON,
     fields: { newHeadManagerId: MANAGER_MISSING },
   });
 
@@ -114,12 +120,12 @@ function newHeadManager(world: ItemWorld, item: OrgItem): string {
   return manager;
 }
 
-async function wantedRows(tx: Tx, world: ItemWorld, item: OrgItem, reasons: ReadonlySet<string>): Promise<Wanted[]> {
+async function candidates(tx: Tx, world: ItemWorld, item: OrgItem, reasons: ReadonlySet<string>): Promise<Candidate[]> {
   const headId = item.personInChargeId;
   if (item.adjustType === 3 || !headId) return [];
   const orgId = item.targetOrgId;
   const oldHead = orgId ? (world.orgs.get(orgId)?.personInChargeId ?? null) : null;
-  const wanted: Wanted[] = [];
+  const wanted: Candidate[] = [];
   if (reasons.has(OLD_HEAD_SUBORDINATE) && item.transferOldHeadSubordinates === true && oldHead) {
     const date = world.view.effectiveDate;
     for (const employeeId of await directSubordinates(tx, world.tenantId, oldHead, headId, date)) {
@@ -127,13 +133,23 @@ async function wantedRows(tx: Tx, world: ItemWorld, item: OrgItem, reasons: Read
     }
   }
   if (reasons.has(NEW_HEAD_MANAGER) && item.adjustNewHeadManager === true) {
-    wanted.push({ employeeId: headId, managerId: newHeadManager(world, item), reason: NEW_HEAD_MANAGER });
+    wanted.push({ employeeId: headId, managerId: null, reason: NEW_HEAD_MANAGER });
   }
   return wanted;
 }
 
-const BOTH = new Set([OLD_HEAD_SUBORDINATE, NEW_HEAD_MANAGER]);
-const MANAGER_ONLY = new Set([NEW_HEAD_MANAGER]);
+const withManagers = (world: ItemWorld, item: OrgItem, found: readonly Candidate[]): Wanted[] =>
+  found.map((entry) => ({ ...entry, managerId: entry.managerId ?? newHeadManager(world, item) }));
+
+/** 生成依据：候选 + 判定后的经理。调用方须已对候选做完范围复核（`reach`），经理缺失才报 400。 */
+export async function wantedRows(
+  tx: Tx,
+  world: ItemWorld,
+  item: OrgItem,
+  reasons: ReadonlySet<string> = BOTH,
+): Promise<Wanted[]> {
+  return withManagers(world, item, await candidates(tx, world, item, reasons));
+}
 
 /** 删一批生成行（各自按删除口径授权，写审计）。 */
 async function dropRows(
@@ -162,8 +178,9 @@ async function presetType(tx: Tx, ctx: WriteContext, view: ItemWorld['view']) {
 }
 
 /**
- * 生成一个来源组织行的生成行：先让每名候选过完整授权链（范围外 404、写权 403），再判 500 上限与同员工已有行，
- * 最后写入。顺序不能反：上限 / 重复的错误会带出行数与员工 ID，必须在候选都在范围内之后才报（P2-02）。
+ * 生成一个来源组织行的生成行：先让每名候选过范围复核（范围外 404），再判新负责人的经理（缺失 400），
+ * 再逐个过完整授权链（写权 403），然后判 500 上限与同员工已有行，最后写入。
+ * 顺序不能反：经理缺失 / 上限 / 重复的错误会泄露范围外员工的存在、行数与员工 ID，必须在候选都可达之后才报（P2-02）。
  */
 async function generate(
   tx: Tx,
@@ -174,11 +191,13 @@ async function generate(
   reasons: ReadonlySet<string>,
   kept: readonly TransferItem[],
 ): Promise<TransferItem[]> {
-  const wanted = await wantedRows(tx, world, item, reasons);
-  if (!wanted.length) return [];
+  const found = await candidates(tx, world, item, reasons);
+  if (!found.length) return [];
+  const generated = gate.generated();
+  for (const entry of found) await generated.reach(tx, entry.employeeId);
+  const wanted = withManagers(world, item, found);
   const view = world.view;
   const type = await presetType(tx, ctx, view);
-  const generated = gate.generated();
   const prepared = [];
   for (const entry of wanted) {
     const fields = (await findCurrentRecord(tx, ctx.tenantId, entry.employeeId, view.effectiveDate))?.fields;
@@ -195,7 +214,7 @@ async function generate(
     };
     prepared.push({ entry, draft, input: await generated.save(tx, view, entry.employeeId, draft, null) });
   }
-  assertTransferLimit(kept.length + wanted.length, false);
+  assertTransferLimit(kept.length + wanted.length);
   const taken = new Set(kept.map((row) => row.employeeId));
   const clash = wanted.find((entry) => taken.has(entry.employeeId));
   if (clash) throw duplicate(clash.employeeId);
@@ -229,7 +248,7 @@ export async function dropGenerated(
 }
 
 /** 默认经理取上级组织负责人、且没有显式 newHeadManagerId 的下级行：上级换负责人 / 增删时要重算。 */
-function dependentsOf(world: ItemWorld, changed: OrgItem): OrgItem[] {
+export function dependentsOf(world: ItemWorld, changed: OrgItem): OrgItem[] {
   return world.items.filter((row) => {
     if (row.id === changed.id || row.adjustType === 3 || !row.personInChargeId) return false;
     if (row.adjustNewHeadManager !== true || row.newHeadManagerId) return false;
@@ -237,6 +256,13 @@ function dependentsOf(world: ItemWorld, changed: OrgItem): OrgItem[] {
     return (itemId !== null && itemId === changed.id) || (orgId !== null && orgId === changed.targetOrgId);
   });
 }
+
+/**
+ * 本次写入会不会改变其他组织行的生成结果：负责人生效值变了，且有下级行的默认经理取它（DEC-1029）。
+ * 审批中编辑据此拒绝（只改本单其他行的联动结果，审批人看不到也审不到）；`world.items` 须是改后的明细。
+ */
+export const changesDependents = (world: ItemWorld, before: OrgItem | null, after: OrgItem | null) =>
+  effectiveHead(before) !== effectiveHead(after) && dependentsOf(world, (after ?? before)!).length > 0;
 
 /**
  * 组织行写入 / 删除后同步生成行（`after` 为 null 表示删除，`world.items` 须是改后的明细）：
@@ -268,6 +294,8 @@ export async function syncHeadRows(
     const stale = rows.filter(
       (row) => row.generatedByItemId === dependent.id && row.generatedReason === NEW_HEAD_MANAGER,
     );
+    // 受影响的旧生成行先复核范围，再判新的默认经理：范围外的员工不能由经理缺失的 400 反推出来（P2-02）
+    for (const row of stale) await gate.generated().reach(tx, row.employeeId);
     if (stale.length && stale[0]!.directManagerId === newHeadManager(world, dependent)) continue;
     const dropped = await dropRows(tx, ctx, world, gate, stale);
     removed.push(...dropped);
@@ -277,4 +305,53 @@ export async function syncHeadRows(
     rows = [...rows, ...regenerated];
   }
   return { removed, created };
+}
+
+export const BASIS_STALE = '系统生成的调动明细所依据的负责人或生效日已变化，请在来源组织行上重新生成';
+
+const generates = (item: OrgItem) =>
+  item.adjustType !== 3 &&
+  item.personInChargeId !== null &&
+  (item.transferOldHeadSubordinates === true || item.adjustNewHeadManager === true);
+
+const basisKey = (employeeId: string, reason: string | null, managerId: string | null) =>
+  `${employeeId}|${reason}|${managerId}`;
+
+/** 按当前依据重算应有的生成结果，与已存的生成行逐条比（员工、原因、经理）；经理已无法确定也算失效。 */
+async function basisHolds(tx: Tx, world: ItemWorld, item: OrgItem, stored: readonly TransferItem[]) {
+  let wanted: Wanted[];
+  try {
+    wanted = await wantedRows(tx, world, item);
+  } catch (error) {
+    const reason = error instanceof AppError ? (error.details as { reason?: string } | undefined)?.reason : null;
+    if (reason === MANAGER_MISSING_REASON) return false;
+    throw error;
+  }
+  const have = new Set(stored.map((row) => basisKey(row.employeeId, row.generatedReason, row.directManagerId)));
+  return (
+    wanted.length === have.size &&
+    wanted.every((entry) => have.has(basisKey(entry.employeeId, entry.reason, entry.managerId)))
+  );
+}
+
+/**
+ * 生成依据复核（P2-06，DEC-1040）：生成行依据来源组织的原负责人（谁是原下属）、上级组织负责人（默认经理）与生效日，
+ * 这些在单外或经改头会变，而刷新基线只确认组织版本、不重生成。提交 / 重提、审批中编辑、同意前兜底与路由 7 都经
+ * `transferBaselineIssues` 走这里：对每个非暂存的来源行按当前依据重算，与已存生成行不一致即 409，提示在来源行重新生成。
+ * 不另存依据版本列（本片不加迁移），以重算比对代替；暂存来源跳过（§3 暂存明细，P2-09）。
+ * 有生成行的列出这些行；该生成却一行没有的列出来源组织行。
+ */
+export async function generationBasisIssues(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
+  const issues: ItemIssue[] = [];
+  for (const item of world.items) {
+    if (item.isStaged) continue;
+    const stored = world.transfers.filter((row) => row.generatedByItemId === item.id);
+    if (!stored.length && !generates(item)) continue;
+    if (await basisHolds(tx, world, item, stored)) continue;
+    const rows = stored.length
+      ? stored.map((row) => ({ section: 'transfer' as const, itemId: row.id }))
+      : [{ section: 'org' as const, itemId: item.id }];
+    issues.push(...rows.map((row) => ({ ...row, reason: BASELINE_CHANGED, message: BASIS_STALE })));
+  }
+  return issues;
 }

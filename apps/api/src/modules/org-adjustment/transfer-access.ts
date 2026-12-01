@@ -295,6 +295,11 @@ async function saveRow(
   return input;
 }
 
+/** 只判员工可达（任职对象写权 + 员工在任职范围，范围外 404）：换负责人先过它再判经理（P2-02）。 */
+async function reachEmployee(tx: Tx, env: Env, employeeId: string) {
+  await requireTransferSource(tx, await employment(tx, env), employeeId, INITIATOR);
+}
+
 async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, row.employeeId, row, null);
@@ -319,6 +324,7 @@ function generatedGate(env: Env): TransferGate {
   return {
     save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
+    reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate(env),
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
@@ -340,6 +346,7 @@ export function transferGate(
   return {
     save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
+    reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate({ ...env, button: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {

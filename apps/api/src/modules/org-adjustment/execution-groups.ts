@@ -6,6 +6,7 @@ import { and, eq, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { rowsOf } from '../approval/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
+import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
   readonly id: string;
@@ -132,7 +133,7 @@ export async function loadExecutionItems(
   return [
     ...orgs,
     ...transfers
-      .filter((item) => !item.generatedByItemId || !staged.has(item.generatedByItemId))
+      .filter((item) => !followsStaged(item, staged))
       .map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' })),
   ];
 }

@@ -135,6 +135,20 @@ async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
   return { id: target.created_org_id, itemId: row.departmentItemId };
 }
 
+/**
+ * 虚线经理（§8.2 生成行不动它）：明细指定了就按明细；生成行没指定时，表单可编辑才把生效日现行值作为输入带上
+ * （可编辑字段未必自动带出，不带会被清空）；只读 / 隐藏 / 未配置时不当输入传（会被当作人工输入拒绝，P2-04），
+ * 交给任职继承按表单规则沿用前驱的值（employment/inheritance.ts applyPresetInheritance）。
+ */
+async function keptDotted(tx: Tx, ctx: EmploymentContext, row: TransferRow, source: EmploymentRecord | null) {
+  if (row.dottedManagerId !== null || row.dottedManagerSpecified) return { dottedManagerId: row.dottedManagerId };
+  if (!row.generatedByItemId || !source?.fields.dottedManagerId) return {};
+  const form = await resolveTransferForm(tx, ctx.tenantId, row.formId);
+  return form.fieldModes['preset:dottedManagerId'] === 'editable'
+    ? { dottedManagerId: source.fields.dottedManagerId }
+    : {};
+}
+
 async function applyTransfer(
   tx: Tx,
   ctx: EmploymentContext,
@@ -143,13 +157,7 @@ async function applyTransfer(
   departmentId: string,
   source: EmploymentRecord | null,
 ) {
-  // 换负责人生成行不指定虚线经理：沿用生效日现行任职的（§8.2 虚线经理不动），否则新版本会把它清空
-  const dotted =
-    row.dottedManagerId !== null || row.dottedManagerSpecified
-      ? { dottedManagerId: row.dottedManagerId }
-      : row.generatedByItemId && source?.fields.dottedManagerId
-        ? { dottedManagerId: source.fields.dottedManagerId }
-        : {};
+  const dotted = await keptDotted(tx, ctx, row, source);
   // 类型与表单由调用方显式提供；任职 change_type 只标识组织调整来源。
   const normalized = await normalizeTransferInput(tx, ctx, {
     initiator: 'hr',
