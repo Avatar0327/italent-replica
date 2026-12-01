@@ -163,7 +163,12 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
     expect(categories.filter(({ label }) => label === '同名类别')).toEqual(
       [header(x.a, '同名类别'), header(x.b, '同名类别')].sort((a, b) => a.key.localeCompare(b.key)),
     );
-    const active = [x.a, x.b, x.zero].map(({ id }) => `category:${id}`).sort();
+    const presets = await x.w.sqlRows<{ id: string }>(sql`SELECT id FROM employment_types
+      WHERE tenant_id=${x.w.tenantId} AND preset_key IS NOT NULL ORDER BY display_order, id`);
+    const active = [
+      ...[x.a, x.b, x.zero].map(({ id }) => `category:${id}`).sort(),
+      ...presets.map(({ id }) => `category:${id}`),
+    ];
     const historical = [x.retired, x.removed, x.hidden].map(({ id }) => `category:${id}`).sort();
     expect(categories.map(({ key }) => key)).toEqual([...active, ...historical, 'category:']);
     expect(report.summary.cells).toMatchObject({
@@ -175,6 +180,7 @@ describe('AC-HA-F605-08 B53 任职结构报表与 CSV', () => {
       'category:': 1,
     });
     expect(categories).toContainEqual(header(x.removed, '软删类别'));
+    for (const { id } of presets) expect(report.summary.cells[`category:${id}`]).toBe(0);
   });
 
   it('报表范围裁行，源范围独立裁分项，CSV 与报表同列同值并中和公式', async () => {

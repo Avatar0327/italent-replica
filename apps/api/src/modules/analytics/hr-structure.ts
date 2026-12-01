@@ -6,7 +6,10 @@
  */
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
+import { employmentCreator } from '../employment/context.js';
 import { rowsOf } from '../employment/read-model.js';
+import { employmentVisibilitySql } from '../employment/visibility.js';
+import type { ModuleScope } from '../permission/module-access.js';
 import { current, employmentVisible, employType, inServiceFrom, type DashboardAsOf } from './hr-dashboard.js';
 
 export interface StructurePerson {
@@ -15,9 +18,10 @@ export interface StructurePerson {
   readonly sequenceId: string | null;
   readonly levelId: string | null;
   readonly employmentForm: string | null;
-  /** 人员类别名称（任职字段 employment_type 是字典 ID，取数时换成字典名称）。 */
+  /** 看板的人员类别名称，供原有筛选使用。 */
   readonly employmentType: string | null;
-  readonly employmentSource: string | null;
+  /** B53 的字段只有命中任职记录范围且有查看权才出现。 */
+  readonly positionEmployment: { readonly categoryId?: string | null; readonly source?: string | null } | null;
   /** 雇佣关系（internal / intern）。 */
   readonly employType: string;
   readonly employeeStatus: number;
@@ -28,10 +32,19 @@ export interface StructurePerson {
   readonly educationLevel: string | null;
 }
 
-type StructureContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'>;
+export interface PositionSourceAccess {
+  readonly category: boolean;
+  readonly source: boolean;
+  readonly scope: ModuleScope;
+}
+
+type StructureContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'> & {
+  /** undefined 表示基线查询，null 表示 B53 没有来源字段披露。 */
+  readonly positionSource?: PositionSourceAccess | null;
+};
 const attribute = (column: string, alias: string) => sql`${current(column)} AS ${sql.identifier(alias)}`;
 /**
- * 人员类别：任职存字典 ID（F-323a / DEC-706），看板分组键、报表列与 employmentType 筛选都按名称（同 roster-query）。
+ * 人员类别：任职存字典 ID（F-323a / DEC-706），看板 employmentType 筛选仍按名称（同 roster-query）。
  * 取当前名称；停用 / 软删的字典项照常取名（历史引用仍显示）。
  */
 const categoryName = (tenantId: string) => sql`(SELECT et.name FROM employment_types et
@@ -46,13 +59,27 @@ export function structurePeople(
   return structurePeopleWhere(tx, a, employTypes, employmentVisible(a, sql`m`));
 }
 
+function projectPositionEmployment(tenantId: string, access: PositionSourceAccess | null | undefined): SQL {
+  if (!access) return sql`NULL::jsonb`;
+  const visible = employmentVisibilitySql(access.scope, {
+    employee: sql`m.employee_id`,
+    department: sql`m.org_id`,
+    creator: employmentCreator(tenantId, sql`m.record_id`, true),
+  });
+  const fields = [
+    ...(access.category ? [sql`'categoryId', m.category_id`] : []),
+    ...(access.source ? [sql`'source', m.employment_source`] : []),
+  ];
+  return sql`CASE WHEN ${visible} THEN jsonb_build_object(${sql.join(fields, sql`, `)}) END`;
+}
+
 /**
  * 同一份在职人员行集，可见谓词由调用方给（alias 为 m，带 employee_id / org_id / creator_id）。
  * 团队人事看板（35 §2.1b）用它按“本人 + 负责部门 + 汇报链”裁剪，而不是按角色数据范围。
  */
 export async function structurePeopleWhere(
   tx: Tx,
-  a: Pick<StructureContext, 'tenantId' | 'asOf'>,
+  a: Pick<StructureContext, 'tenantId' | 'asOf' | 'positionSource'>,
   employTypes: readonly string[],
   visible: SQL,
 ): Promise<StructurePerson[]> {
@@ -61,17 +88,19 @@ export async function structurePeopleWhere(
     attribute('sequence_id', 'sequenceId'),
     attribute('level_id', 'levelId'),
     attribute('employment_form', 'employmentForm'),
-    categoryName(a.tenantId),
-    attribute('employment_source', 'employmentSource'),
+    a.positionSource === undefined ? categoryName(a.tenantId) : sql`NULL::text AS "employmentType"`,
+    ...(a.positionSource?.category ? [attribute('employment_type', 'category_id')] : []),
+    ...(a.positionSource?.source ? [attribute('employment_source', 'employment_source')] : []),
     attribute('employ_type', 'employType'),
     sql`${current('work_year_company_before')}::double precision AS "workYearCompanyBefore"`,
   ];
   return rowsOf<StructurePerson>(
     await tx.execute(sql`SELECT m.id, m."departmentId", m."sequenceId", m."levelId", m."employmentForm",
-        m."employmentType", m."employmentSource", m."employType", m."employeeStatus",
+        m."employmentType", m."employType", m."employeeStatus",
+        ${projectPositionEmployment(a.tenantId, a.positionSource)} AS "positionEmployment",
         m."entryDate", m."workYearCompanyBefore",
         pv.gender, pv.birthday::text AS birthday, pv.education_level AS "educationLevel"
-      FROM (SELECT DISTINCT ON (r.employee_id) r.employee_id AS id, r.employee_id,
+      FROM (SELECT DISTINCT ON (r.employee_id) r.employee_id AS id, r.employee_id, r.id AS record_id,
           ${current('department_id')} AS org_id, NULL::uuid AS creator_id, ${sql.join(columns, sql`, `)},
           s.employee_status::int AS "employeeStatus", r.entry_date::text AS "entryDate"
         ${inServiceFrom(a, employType(employTypes))}

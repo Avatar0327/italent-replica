@@ -3,6 +3,7 @@
  * 一级组织 × 列；默认雇佣关系 = 内部员工（不含实习生），可切到实习生 / 全部；带时点与部门筛选。
  * 固定夹具（asOf = 2026-10-01）：一级组织 机构A（甲、乙）、部门B（丙、丁）；实习生戊在机构A。
  */
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -212,7 +213,7 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       { key, label: '合成类别乙' },
       { key: 'category:', label: '未填' },
     ];
-    expect(await categoryKeys()).toEqual(expected);
+    expect(await categoryKeys()).toEqual([...presetColumns, item, empty]);
     expect(row(await c.report('position', AS_OF), x.a.id)).toMatchObject({ [key]: 1 });
     await c.expectCount(
       STRUCTURE_BASE,
@@ -225,7 +226,7 @@ describe('AC-HA-13a B53 员工结构报表', () => {
     expect((await categoryQuery('合成类别甲')).status).toBe(403);
     // 停用不影响已有引用的显示
     await x.w.editCategory(renamed, 'disable');
-    expect(await categoryKeys()).toEqual(expected);
+    expect(await categoryKeys()).toEqual([...presetColumns, item, empty]);
     expect((await categoryQuery('合成类别乙')).status).toBe(403);
   });
 });
