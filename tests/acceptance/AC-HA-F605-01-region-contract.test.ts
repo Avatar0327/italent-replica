@@ -170,13 +170,14 @@ describe('AC-HA-F605-01 两个省份字段的配置、授权与投影', () => {
     expect([...actual].sort()).toEqual(expected.sort());
   });
 
-  it('权限目录登记不提前开放业务载荷或审批表单', () => {
-    expect(presetFieldsSchema.safeParse({ placeRegionCode: '440000' }).success).toBe(false);
+  it('P1 只启用任职省份及适用的任职审批，档案省份继续封闭', () => {
+    expect(presetFieldsSchema.safeParse({ placeRegionCode: '440000' }).success).toBe(true);
     expect(() => employeeInput({ nativeRegionCode: '110000' })).toThrow(
       expect.objectContaining({ status: 400, code: 'VALIDATION_FAILED' }),
     );
+    const allowed = ['hire', 'transfer', 'regularization', 'intern_regularization'];
     for (const type of Object.values(APPROVAL_TYPES)) {
-      expect(type.formFields).not.toContain('placeRegionCode');
+      expect(type.formFields.some((field) => field === 'placeRegionCode')).toBe(allowed.includes(type.code));
       expect(type.formFields).not.toContain('nativeRegionCode');
     }
   });
