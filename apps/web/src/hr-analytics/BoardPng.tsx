@@ -53,6 +53,20 @@ function saveFile(blob: Blob, name: string, urls: Set<string>) {
   }, 1000);
 }
 
+// 空范围、查询或内嵌表未就绪时停用。有范围的真实零值仍可保存（§5.2）。
+function captureReady(board: BoardState) {
+  return (
+    !!board.data?.hasDataPermission &&
+    !board.read.loading &&
+    !board.read.error &&
+    !board.inline.loading &&
+    !board.inline.error &&
+    !board.forbidden &&
+    !board.login &&
+    !board.noScope
+  );
+}
+
 /**
  * 整板 PNG 下载（docs/08_设计/R2-T10 §5.2，DEC-708）：只用当前成功且仍有效的显示版本；
  * 生成期间显示版本、授权状态、滚动或尺寸变化都丢弃结果，不送出半张图或旧条件文件。
@@ -66,17 +80,18 @@ export function useBoardPng(title: string, board: BoardState) {
   const [status, setStatus] = useState<Status>('idle');
   // 本地显示代次：分页等不经回执的显示变化，同样使生成中的结果作废。
   const [generation, displayChanged] = useReducer((value: number) => value + 1, 0);
-  // 空数据权限、未成功或内嵌表未就绪时停用；有范围的真实零值仍可保存（§5.2 第 5 条）。
-  const ready =
-    !!board.data?.hasDataPermission &&
-    !board.read.loading &&
-    !board.read.error &&
-    !board.inline.loading &&
-    !board.inline.error &&
-    !board.forbidden &&
-    !board.login &&
-    !board.noScope;
-  const version = [board.data, board.filters, board.inline.data, snapshot, generation, ready];
+  const ready = Boolean(session.tenantId && session.identityKey) && captureReady(board);
+  const version = [
+    board.data,
+    board.filters,
+    board.inline.data,
+    session.tenantId,
+    session.userId,
+    session.identityKey,
+    snapshot,
+    generation,
+    ready,
+  ];
   const shown = useRef({ version, ready });
 
   useLayoutEffect(() => {
@@ -120,8 +135,9 @@ export function useBoardPng(title: string, board: BoardState) {
       saveFile(blob, pngFileName(title, new Date(), session.timezone), urls.current);
     } catch (error) {
       // 因停用（换版本、拒绝、登录失效）而丢弃时回到空闲，不再叠加失败提示。
-      if (error instanceof BoardTooLarge) next = 'too-large';
-      else if (shown.current.ready) next = 'failed';
+      if (sameVersion(started, shown.current.version) && shown.current.ready) {
+        next = error instanceof BoardTooLarge ? 'too-large' : 'failed';
+      }
     } finally {
       document.removeEventListener('scroll', scrolled, true);
       window.removeEventListener('resize', abort);

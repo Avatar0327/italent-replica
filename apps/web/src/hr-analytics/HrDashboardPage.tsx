@@ -175,7 +175,13 @@ export function HrDashboardPage() {
         ))}
       </nav>
       <Board
-        key={JSON.stringify([session.tenantId, session.userId, session.identityKey, tab.path])}
+        key={JSON.stringify([
+          session.tenantId,
+          session.userId,
+          session.identityKey,
+          tab.path,
+          tab.path === 'structure' ? today : undefined,
+        ])}
         title={tab.label}
         today={today}
         refresh={refresh}

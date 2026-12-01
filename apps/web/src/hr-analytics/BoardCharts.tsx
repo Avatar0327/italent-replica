@@ -20,8 +20,20 @@ function pieFill(points: readonly ChartPoint[]) {
   return `conic-gradient(${stops.join(', ')})`;
 }
 
-export function ChartItem({ point, children, open }: { point: ChartPoint; children: ReactNode; open?: () => void }) {
-  if (!open)
+type ChartAction = { press(): void; pressed: boolean; restoreFocus?(button: HTMLButtonElement | null): void };
+
+export function ChartItem({
+  point,
+  children,
+  open,
+  action,
+}: {
+  point: ChartPoint;
+  children: ReactNode;
+  open?: () => void;
+  action?: ChartAction;
+}) {
+  if (!open && !action)
     return (
       <div className="board-chart-item" title={point.hint}>
         {children}
@@ -31,9 +43,15 @@ export function ChartItem({ point, children, open }: { point: ChartPoint; childr
     <button
       type="button"
       className="board-chart-item"
-      aria-label={`${m.viewDetails}：${point.label}，${point.text}${point.hint ? `，${point.hint}` : ''}`}
+      aria-label={
+        action
+          ? m.linkPoint(point.label, point.text)
+          : `${m.viewDetails}：${point.label}，${point.text}${point.hint ? `，${point.hint}` : ''}`
+      }
+      aria-pressed={action?.pressed}
+      ref={action?.restoreFocus}
       title={point.hint}
-      onClick={open}
+      onClick={action?.press ?? open}
     >
       {children}
     </button>
@@ -45,11 +63,13 @@ export function BoardChart({
   points,
   maximum,
   open,
+  action,
 }: {
   kind: GroupChartKind;
   points: readonly ChartPoint[];
   maximum?: number;
   open?(key: string): void;
+  action?(point: ChartPoint): ChartAction | undefined;
 }) {
   if (!points.length) return <p className="board-chart-empty">{m.empty}</p>;
   const scale = maximum ?? points.reduce((max, { value }) => Math.max(max, value ?? 0), 0);
@@ -67,7 +87,7 @@ export function BoardChart({
           } as CSSProperties;
           return (
             <li key={point.key} style={chartStyle}>
-              <ChartItem point={point} open={open && (() => open(point.key))}>
+              <ChartItem point={point} open={open && (() => open(point.key))} action={action?.(point)}>
                 <span className="board-chart-label" title={point.label}>
                   {point.label}
                 </span>
