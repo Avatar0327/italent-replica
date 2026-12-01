@@ -72,14 +72,17 @@ describe('AC-EMP-22 建单、修改与审批编辑的字段来源', () => {
     const read = () => history(db, w.tenant.id, draft.id);
     const [initial] = await read();
     expect(initial?.origins, '建单后台账有来源行').not.toHaveLength(0);
-    expect(initial!.origins.filter((row) => row.kind === 'inherit')).toHaveLength(22);
-    expect(initial!.origins).toHaveLength(25);
+    expect(initial!.origins.filter((row) => row.kind === 'inherit')).toHaveLength(23);
+    expect(initial!.origins).toHaveLength(26);
     expect(
       initial!.origins
         .filter((row) => row.kind === 'hr-input')
         .map((row) => row.field)
         .sort(),
     ).toEqual(['preset:place', 'preset:postId']);
+    expect(fieldRows(initial!.origins, 'preset:placeRegionCode')).toEqual([
+      recorded('preset:placeRegionCode', 'inherit', null),
+    ]);
     expect(initial!.origins).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

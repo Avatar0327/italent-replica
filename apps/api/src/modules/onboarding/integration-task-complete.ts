@@ -1,0 +1,125 @@
+import {
+  and,
+  eq,
+  ne,
+  onboardingIntegrationAssignees as assignees,
+  sql,
+  type IntegrationPoolCategory,
+  type Tx,
+} from '@italent/db';
+import { buttonResource } from '@italent/domain';
+import { z } from 'zod';
+import { requirePermission } from '../../authorization.js';
+import { runCommand } from '../../commands.js';
+import { AppError } from '../../errors.js';
+import type { TenantRouteDeps } from '../../routes.js';
+import type { TenantContext } from '../../tenant-context.js';
+import { rowsOf } from '../employment/read-model.js';
+import type { BusinessContext } from '../job/context.js';
+import { authorizeInTransaction } from '../permission/module-access.js';
+import { requireObjectWrite } from '../permission/object-write.js';
+import { settleLockedIntegrationTask } from './integration-plans.js';
+import { checkIntegrationPoolAction } from './integration-pool-input.js';
+import { type IntegrationTaskRow } from './integration-assignee.js';
+import {
+  MY_INTEGRATION,
+  myDelegationSql,
+  requireMyIntegrationView,
+  type MyIntegrationAccess,
+} from './integration-task-access.js';
+import { integrationMissing, lockIntegrationTask } from './integration-task-lock.js';
+
+export const INTEGRATION_FORM_COMMAND = 'POST /api/tenant/onboarding/my/integration/tasks/:id/complete';
+
+async function requireFormFields(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext) {
+  const fields = await requireMyIntegrationView(tx, deps, ctx);
+  if (fields && !['revision', 'status', 'formValues'].every((field) => fields.has(field)))
+    throw new AppError('FORBIDDEN', '没有查看融入办理表单或回执的权限');
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  await requireObjectWrite(authorize, ctx, {
+    objectCode: MY_INTEGRATION,
+    operation: 'update',
+    payload: { formValues: true },
+  });
+  await requirePermission(authorize, {
+    ...ctx,
+    action: 'object.button',
+    resource: buttonResource(MY_INTEGRATION, 'BE16.IntegrationComplete', 'detail'),
+  });
+}
+
+async function requireFormDelegation(tx: Tx, ctx: TenantContext, id: string, lock: boolean) {
+  const [allowed] = rowsOf(
+    await tx.execute(sql`
+    SELECT a.user_id FROM onboarding_integration_assignees a
+    JOIN onboarding_integration_tasks t ON t.tenant_id = a.tenant_id AND t.id = a.task_id
+    JOIN onboarding_integration_plans p ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+    WHERE a.tenant_id = ${ctx.tenantId} AND a.task_id = ${id}::uuid AND a.user_id = ${ctx.userId}::uuid
+      AND a.active AND (${myDelegationSql(ctx)}) ${lock ? sql`FOR UPDATE OF a` : sql``}
+  `),
+  );
+  if (!allowed) throw integrationMissing();
+}
+
+export async function requireIntegrationFormReceipt(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string) {
+  await requireFormFields(tx, deps, ctx);
+  await requireFormDelegation(tx, ctx, id, false);
+}
+
+const valuesByKind = { text: z.string(), number: z.number(), boolean: z.boolean(), date: z.iso.date() };
+
+function validatedForm(task: IntegrationTaskRow, values: Record<string, unknown>) {
+  if (!task.action || task.action.assessmentType !== null)
+    throw new AppError('CONFLICT', '融入任务不是纯表单任务', { reason: 'INTEGRATION_TASK_NOT_FORM' });
+  const action = checkIntegrationPoolAction(task.category as IntegrationPoolCategory, {
+    type: 'form',
+    fields: task.action.formFields,
+  });
+  if (action.type !== 'form') throw new AppError('CONFLICT', '融入任务不是纯表单任务');
+  const shape = Object.fromEntries(
+    action.fields.map(({ code, kind, required }) => [
+      code,
+      required ? valuesByKind[kind] : valuesByKind[kind].optional(),
+    ]),
+  );
+  const result = z.strictObject(shape).safeParse(values);
+  if (!result.success) throw new AppError('VALIDATION_FAILED', '融入办理表单字段不合法', result.error.issues);
+  return result.data;
+}
+
+export function completeIntegrationForm(
+  deps: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
+  ctx: BusinessContext,
+  id: string,
+  key: string | undefined,
+  values: Record<string, unknown>,
+) {
+  let locked: Awaited<ReturnType<typeof lockIntegrationTask>>;
+  return runCommand(deps.db, ctx, {
+    id: key,
+    commandType: INTEGRATION_FORM_COMMAND,
+    voidRef: id,
+    fingerprint: { action: 'integration.complete-form', id, revision: ctx.expectedRevision, values },
+    guard: {
+      before: async (tx) => {
+        await requireFormFields(tx, deps, ctx);
+        locked = await lockIntegrationTask(tx, ctx.tenantId, id);
+        await requireFormDelegation(tx, ctx, id, true);
+      },
+    },
+    execute: async (tx, commandId) => {
+      const result = await settleLockedIntegrationTask(
+        tx,
+        { ...ctx, commandId },
+        locked,
+        validatedForm(locked.task, values),
+        { auditFormValues: true },
+      );
+      await tx
+        .update(assignees)
+        .set({ active: false })
+        .where(and(eq(assignees.tenantId, ctx.tenantId), eq(assignees.taskId, id), ne(assignees.userId, ctx.userId)));
+      return { status: 200, body: { id, revision: result.taskRevision, status: 'completed' } };
+    },
+  });
+}
