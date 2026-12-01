@@ -24770,6 +24770,7 @@
           "requireEmploymentWrite"
         ],
         "fieldsOut": [
+          "disclose*",
           "employment runWrite()"
         ],
         "guard": [
@@ -24781,6 +24782,9 @@
         ],
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
+        ],
+        "scope": [
+          "creator scope"
         ]
       }
     },

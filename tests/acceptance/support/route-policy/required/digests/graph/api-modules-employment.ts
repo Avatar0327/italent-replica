@@ -1398,6 +1398,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/references.ts#validateEmploymentReferences',
     'apps/api/src/modules/employment/reporting-cycle.ts#findReportingCycle',
   ],
+  'apps/api/src/modules/employment/department-disabled-error.ts#DepartmentDisabledError': [
+    '#DEPARTMENT_DISABLED_REASON',
+  ],
   'apps/api/src/modules/employment/department-disabled-error.ts#ORGANIZATION': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
@@ -1411,7 +1414,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
     'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
   ],
-  'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled': ['#canShowDepartmentName'],
+  'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled': [
+    '#DepartmentDisabledError',
+    '#canShowDepartmentName',
+    '#departmentDisabledMessage',
+  ],
   'apps/api/src/modules/employment/employee-status.ts#ENTRY_LIKE_KINDS': ['#ENTRY_KINDS'],
   'apps/api/src/modules/employment/employee-status.ts#ENTRY_TARGETS': [
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
@@ -6660,6 +6667,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     'apps/api/src/modules/employment/context.ts#runWrite',
     '#probationWriteGuard',
+    'apps/api/src/modules/employment/regularization.ts#discloseRegularizationReceipt',
     'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput',
     'apps/api/src/modules/employment/regularization.ts#regularizeEmployees',
   ],
@@ -7231,6 +7239,11 @@ export const GRAPH: Graph = {
     '#requireRegularizationResult',
     'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
   ],
+  'apps/api/src/modules/employment/regularization.ts#discloseRegularizationReceipt': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#DEPARTMENT_DISABLED_REASON',
+    'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName',
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabledMessage',
+  ],
   'apps/api/src/modules/employment/regularization.ts#isRegularizationEntryKind': ['#REGULARIZATION_ENTRY_KINDS'],
   'apps/api/src/modules/employment/regularization.ts#launchRegularization': [
     'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
@@ -7247,6 +7260,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/regularization.ts#regularizeEmployees': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#DepartmentDisabledError',
     '#regularizeOne',
     '#requireRegularizationResult',
   ],
