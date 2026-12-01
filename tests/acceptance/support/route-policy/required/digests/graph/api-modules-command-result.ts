@@ -17,6 +17,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS',
+    'apps/api/src/modules/onboarding/material-work-result.ts#MATERIAL_WORK_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS',
   ],
