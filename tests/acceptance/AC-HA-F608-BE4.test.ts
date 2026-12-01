@@ -206,6 +206,11 @@ it('AC-HA-F608-05 签署目标按同份合同做交并集，组内保留最新�
     [x.bNewer, x.aIndefinite],
   );
   await expectRows(c, 'signByType', byIndefinite, [x.bNewer, x.aIndefinite]);
+  await expectRows(c, 'signByType', linkage(link('signByCompany', x.b.id), link('signByTermType', 'fixed')), []);
+  const byOther = linkage(link('signByType', x.other.id));
+  await expectRows(c, 'signByCompany', byOther, [x.aIndefinite]);
+  await expectRows(c, 'signByTermType', byOther, [x.aIndefinite]);
+  expect(grouped(await overview(c, byOther), 'signByType').value).toBe(2);
   const withCompany = conditions(condition('companyId', 'eq', x.a.id));
   await expectRows(c, 'signByType', { ...withCompany, ...byIndefinite }, [x.aIndefinite]);
   const allCounts = grouped(await overview(c, byIndefinite), 'signByCompany');
@@ -230,6 +235,10 @@ it('AC-HA-F608-05 公司和类型多值作用于同一行，期限空谓词走�
   await expectRows(c, 'changeCreate', eq, [x.aFixed, x.bOlder, x.bNewer, x.aIndefinite].map(x.createRow));
   const ne = conditions(condition('companyId', 'ne', x.b.id, x.hidden.id));
   await expectRows(c, 'signByType', ne, [x.aFixed, x.aIndefinite]);
+  const sameRow = conditions(condition('companyId', 'eq', x.a.id), condition('termType', 'eq', 'indefinite'));
+  await expectRows(c, 'signByType', sameRow, [x.aIndefinite]);
+  await expectRows(c, 'changeCreate', sameRow, [x.createRow(x.aIndefinite)]);
+  await expectRows(c, '3.1.17', sameRow, []);
   const noCross = conditions(condition('companyId', 'eq', x.b.id), condition('typeId', 'eq', x.other.id));
   expect((await overview(c, noCross)).components.map(({ value }) => value)).toEqual(Array<number>(8).fill(0));
   // 候选主数据可选性独立于人员范围：范围外法人的等于请求合法，但所有统计均为空。
@@ -267,7 +276,7 @@ it('AC-HA-F608-05 变动日期只约束四卡，默认区间回显，签署联�
 async function exportsLogged() {
   const [row] = await x.w.sqlRows<{ count: number }>(sql`SELECT count(*)::int AS count
     FROM audit_operation_logs WHERE tenant_id=${x.w.tenantId}
-    AND object_type=${CONTRACT_BOARD_OBJECT} AND behavior='export' AND result='success'`);
+    AND object_type=${CONTRACT_BOARD_OBJECT} AND behavior='export' AND result='succeeded'`);
   return row!.count;
 }
 
@@ -316,6 +325,32 @@ it('AC-HA-F608-T 公司主数据查看权撤销前旧新 A/D/E 均成功，撤�
     for (const extra of [{ conditions: '[]' }, { linkage: '[]' }])
       await expectError(c, at(path, { companyId: x.a.id, ...extra }), 400, 'VALIDATION_FAILED');
   expect(await exportsLogged()).toBe(before + 1);
+});
+
+it('AC-HA-F608-05 法人前十按过滤后全分组算占比，截断外有样本的联动点依然有效', async () => {
+  const c = reader();
+  const k = await contractKit(x.w);
+  const contracts: { companyId: string; contract: Row }[] = [
+    { companyId: x.a.id, contract: x.aIndefinite },
+    { companyId: x.b.id, contract: x.bNewer },
+  ];
+  for (let index = 1; index <= 9; index++) {
+    const { id: companyId } = await k.master('companies', `合成额外法人${index}`);
+    const { employeeId } = x.bNewer;
+    const { id } = await k.command({
+      operation: 'create',
+      employeeId,
+      fields: { companyId, typeId: x.labor.id, termType: 'indefinite', effectiveDate: '2026-04-01' },
+    });
+    contracts.push({ companyId, contract: { id, employeeId } });
+  }
+  const filtered = conditions(condition('termType', 'eq', 'indefinite'));
+  const count = grouped(await overview(c, filtered), 'signByCompany');
+  expect(count.value).toBe(11);
+  expect(count.groups).toHaveLength(10);
+  expect(count.groups?.every(({ count, ratio }) => count === 1 && ratio === 0.0909)).toBe(true);
+  const { companyId, contract } = contracts.find((item) => !count.groups!.some(({ key }) => key === item.companyId))!;
+  await expectRows(c, 'signByTermType', { ...filtered, ...linkage(link('signByCompany', companyId)) }, [contract]);
 });
 
 it('AC-HA-F608-N 混入异租户、撤范围或隐字段以及伪造联动均拒绝整个 A/D/E', async () => {
