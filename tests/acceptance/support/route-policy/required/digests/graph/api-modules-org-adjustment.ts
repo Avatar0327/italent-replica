@@ -318,6 +318,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/range.ts#ORG_INACTIVE',
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#trimError': [
+    '#EMPLOYEE_FIELD',
     '#FIELD_KEY',
     '#hideUsedCode',
     '#sees',
@@ -356,6 +357,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/execution-groups.ts#loadExecutionItems': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
+    'apps/api/src/modules/org-adjustment/item-tree.ts#followsStaged',
   ],
   'apps/api/src/modules/org-adjustment/execution-groups.ts#resolveParent': ['#resolveParent'],
   'apps/api/src/modules/org-adjustment/execution-groups.ts#targetDepths': [
@@ -444,6 +446,17 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/head-change.ts#BOTH': ['#NEW_HEAD_MANAGER', '#OLD_HEAD_SUBORDINATE'],
   'apps/api/src/modules/org-adjustment/head-change.ts#MANAGER_ONLY': ['#NEW_HEAD_MANAGER'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#basisHolds': [
+    '#MANAGER_MISSING_REASON',
+    '#basisKey',
+    '#wantedRows',
+  ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#candidates': [
+    '#NEW_HEAD_MANAGER',
+    '#OLD_HEAD_SUBORDINATE',
+    '#directSubordinates',
+  ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#changesDependents': ['#dependentsOf', '#effectiveHead'],
   'apps/api/src/modules/org-adjustment/head-change.ts#dependentsOf': ['#superiorRef'],
   'apps/api/src/modules/org-adjustment/head-change.ts#directSubordinates': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -457,8 +470,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/head-change.ts#generate': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     '#HEAD_TRANSFER_TYPE',
+    '#candidates',
     '#presetType',
-    '#wantedRows',
+    '#withManagers',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#insertTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#nextTransferSeq',
@@ -470,8 +484,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items.ts#newTransferRow',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#generationBasisIssues': [
+    '#BASIS_STALE',
+    '#basisHolds',
+    '#generates',
+    'apps/api/src/modules/org-adjustment/item-check.ts#BASELINE_CHANGED',
+  ],
   'apps/api/src/modules/org-adjustment/head-change.ts#headLinkageChanged': ['#HEAD_KEYS'],
-  'apps/api/src/modules/org-adjustment/head-change.ts#missingManager': ['#MANAGER_MISSING'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#missingManager': ['#MANAGER_MISSING', '#MANAGER_MISSING_REASON'],
   'apps/api/src/modules/org-adjustment/head-change.ts#newHeadManager': ['#missingManager', '#superiorHead'],
   'apps/api/src/modules/org-adjustment/head-change.ts#presetType': [
     '#HEAD_TRANSFER_TYPE',
@@ -490,12 +510,8 @@ export const GRAPH: Graph = {
     '#headLinkageChanged',
     '#newHeadManager',
   ],
-  'apps/api/src/modules/org-adjustment/head-change.ts#wantedRows': [
-    '#NEW_HEAD_MANAGER',
-    '#OLD_HEAD_SUBORDINATE',
-    '#directSubordinates',
-    '#newHeadManager',
-  ],
+  'apps/api/src/modules/org-adjustment/head-change.ts#wantedRows': ['#BOTH', '#candidates', '#withManagers'],
+  'apps/api/src/modules/org-adjustment/head-change.ts#withManagers': ['#newHeadManager'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertRefsReachable': ['#ROW_NOT_FOUND'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertRowReachable': ['#ROW_NOT_FOUND'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#envelopeViewForViewer': [
@@ -574,6 +590,9 @@ export const GRAPH: Graph = {
     '#issue',
     'apps/api/src/modules/org/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/org-adjustment/item-check.ts#headInOrg': [
+    'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers',
+  ],
   'apps/api/src/modules/org-adjustment/item-check.ts#headIssues': [
     'apps/api/src/modules/employment/org-people.ts#employeesInOrgs',
     '#headInOrg',
@@ -621,12 +640,21 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/deactivation.ts#planDeactivationSubtree',
   ],
   'apps/api/src/modules/org-adjustment/item-rules.ts#validateContent': [
+    '#validateLinkageInput',
     'apps/api/src/modules/org-adjustment/item-validation.ts#CHANGE_FIELDS',
     'apps/api/src/modules/org/employment-linkage.ts#validateEmploymentChoice',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
+  'apps/api/src/modules/org-adjustment/item-rules.ts#validateLinkageInput': [
+    'apps/api/src/modules/org/validation.ts#invalid',
+  ],
+  'apps/api/src/modules/org-adjustment/item-rules.ts#validateSavedContent': [
+    '#validateContent',
+    '#validateLinkageInput',
+  ],
   'apps/api/src/modules/org-adjustment/item-tree.ts#assertInRange': ['#OUT_OF_RANGE', '#outOfRange'],
   'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan': ['#PLAN_MESSAGES', '#planIssues'],
+  'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers': ['#followsStaged'],
   'apps/api/src/modules/org-adjustment/item-tree.ts#loadWorld': [
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#loadTransfers',
@@ -693,7 +721,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertRefsReachable',
     'apps/api/src/modules/org-adjustment/item-rules.ts#activeOrg',
     'apps/api/src/modules/org-adjustment/item-rules.ts#assertItemRules',
-    'apps/api/src/modules/org-adjustment/item-rules.ts#validateContent',
+    'apps/api/src/modules/org-adjustment/item-rules.ts#validateSavedContent',
     'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan',
     'apps/api/src/modules/org-adjustment/item-tree.ts#loadWorld',
     'apps/api/src/modules/org-adjustment/item-validation.ts#assertItemFields',
@@ -750,20 +778,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/items-store.ts#updateItem',
   ],
   'apps/api/src/modules/org-adjustment/org-items.ts#planRevisions': [
+    'apps/api/src/modules/org-adjustment/head-change.ts#changesDependents',
     'apps/api/src/modules/org-adjustment/head-change.ts#headLinkageChanged',
     'apps/api/src/modules/org-adjustment/item-rules.ts#assertItemRules',
     'apps/api/src/modules/org-adjustment/item-rules.ts#existingOrg',
-    'apps/api/src/modules/org-adjustment/item-rules.ts#validateContent',
+    'apps/api/src/modules/org-adjustment/item-rules.ts#validateSavedContent',
     'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan',
     'apps/api/src/modules/org-adjustment/item-validation.ts#assertItemFields',
     'apps/api/src/modules/org-adjustment/item-validation.ts#toContent',
+    '#linkageEditNotAvailable',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': [
     'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows',
     'apps/api/src/modules/org-adjustment/item-rules.ts#assertItemRules',
     'apps/api/src/modules/org-adjustment/item-rules.ts#existingOrg',
-    'apps/api/src/modules/org-adjustment/item-rules.ts#validateContent',
+    'apps/api/src/modules/org-adjustment/item-rules.ts#validateSavedContent',
     'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan',
     'apps/api/src/modules/org-adjustment/items-store.ts#updateItem',
     '#finish',
@@ -1396,12 +1426,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': [
     '#GENERATED_TOUCHED',
     '#generatedGate',
+    '#reachEmployee',
     '#removeRow',
     '#saveRow',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#linkageAccess': [
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#reachEmployee': [
+    '#INITIATOR',
+    '#employment',
+    'apps/api/src/modules/transfer/access.ts#requireTransferSource',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeApproverEdits': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
@@ -1432,10 +1468,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
     '#generatedGate',
+    '#reachEmployee',
     '#removeRow',
     '#saveRow',
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#assertTransferBaselines': [
+    'apps/api/src/modules/org-adjustment/head-change.ts#BASIS_STALE',
     'apps/api/src/modules/org-adjustment/item-check.ts#BASELINE_CHANGED',
     '#GENERATED_STALE',
     '#transferBaselineIssues',
@@ -1443,6 +1481,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/org-adjustment/item-tree.ts#OUT_OF_RANGE',
+    'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers',
     '#ENTRY_KINDS',
     '#issue',
     '#transferBaselineIssues',
@@ -1452,7 +1491,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-check.ts#transferBaselineIssues': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/org-adjustment/head-change.ts#generationBasisIssues',
     'apps/api/src/modules/org-adjustment/item-check.ts#BASELINE_CHANGED',
+    'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers',
     '#GENERATED_STALE',
     '#issue',
   ],
@@ -1646,6 +1687,7 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/job/context.ts#uuidParam',
       'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
       'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenItemIds',
+      'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenTransferIds',
       'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate',
       'apps/api/src/modules/org-adjustment/transfer-items.ts#EMPTY',
       'apps/api/src/modules/org-adjustment/transfer-items.ts#addTransferItem',
