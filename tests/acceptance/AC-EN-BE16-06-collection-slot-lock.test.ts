@@ -87,15 +87,19 @@ describe.skipIf(!realPostgres)('AC-EN-BE16-06 F-596 采集建槽跨进程互斥�
       );
       const busy = jobs.slice(0, 100).map((job) => `'${job.employeeId}'::uuid`);
       let release: () => void = () => undefined;
+      let locked: () => void = () => undefined;
       const gate = new Promise<void>((resolve) => (release = resolve));
+      const ready = new Promise<void>((resolve) => (locked = resolve));
       const holder = withTenant(db, tenantId, async (tx) => {
         await tx.execute(
           sql.raw(`SELECT 1 FROM employment_employees WHERE id IN (${busy.join(',')}) FOR NO KEY UPDATE`),
         );
+        locked();
         await gate;
       });
       try {
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        // 就绪信号：FOR NO KEY UPDATE 已成功才开始轮询；持锁事务自己出错时让 holder 的错误先暴露。
+        await Promise.race([ready, holder]);
         expect(await round(db, '2026-10-03T12:00:00Z')).toEqual([]);
         const rows = await withTenant(db, tenantId, (tx) => tx.select().from(onboardingCollectionJobs));
         const target = rows.find((row) => row.caseId === jobs[100]!.id)!;
