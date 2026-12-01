@@ -14,6 +14,7 @@ import {
   type StructureDetail,
   type StructureOverview,
 } from '../../apps/web/src/hr-analytics/structure-model.js';
+import type { Filters } from '../../apps/web/src/hr-reports/model.js';
 import { STRUCTURE_BASE, TODAY, structureWorld } from './AC-HA-13a-support.js';
 import { addMember, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
@@ -87,7 +88,7 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   ])
     expect((await get(path)).status, path).toBe(403);
 
-  const filtersOf = (conditions: readonly BoardCondition[]) =>
+  const filtersOf = (conditions: readonly BoardCondition[]): Filters =>
     conditions.length ? { asOf: TODAY, conditions: JSON.stringify(conditions) } : { asOf: TODAY };
   async function overview(conditions: readonly BoardCondition[] = []) {
     return json<StructureOverview>(await get(structureOverviewUrl(filtersOf(conditions))));
