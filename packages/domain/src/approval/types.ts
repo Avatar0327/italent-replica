@@ -454,7 +454,7 @@ const EMPLOYEE_INFO_CONDITION_FIELDS: readonly ConditionField[] = PERSONNEL_COND
 export const PROFILE_FORM_FIELDS = ['gender', 'age'] as const;
 
 const employmentFormFields = [
-  // F-605 C1 仅开放授权配置，任职审批的业务字段随 P1 按适用表单启用。
+  // F-605 §3.1：离职、退休、兼职等专用审批沿用原字段清单。
   ...MODULE_OBJECTS.employmentRecord.fields
     .filter((f) => !f.system && f.code !== PLACE_REGION_FIELD.code)
     .map((f) => f.code),
@@ -561,7 +561,9 @@ const employmentType = (
     adapter: 'employment',
     defaultProcessCode,
     conditionFields,
-    formFields: employmentFormFields,
+    formFields: ['hire', 'transfer', 'regularization', 'intern_regularization'].includes(code)
+      ? [...employmentFormFields, PLACE_REGION_FIELD.code]
+      : employmentFormFields,
     readonlyFields: PROFILE_FORM_FIELDS,
     approvalEdit: true,
   }) as const satisfies ApprovalTypeDefinition;

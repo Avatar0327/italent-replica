@@ -229,6 +229,7 @@ async function projectRows(
       fields: {
         departmentId: record.fields.departmentId,
         employmentType: record.fields.employmentType,
+        placeRegionCode: record.fields.placeRegionCode,
         employType: record.fields.employType,
         jobNumber: record.fields.jobNumber,
       },
