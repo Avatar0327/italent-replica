@@ -75,6 +75,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/onboarding/permission.ts#ONBOARDING_BUTTONS',
     'packages/domain/src/onboarding/permission.ts#ONBOARDING_ENTRY_STATUS_FIELDS',
     'packages/domain/src/onboarding/permission.ts#ONBOARDING_FORM_FIELDS',
+    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_BUTTON',
+    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_FIELDS',
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_DETAIL_OBJECT_CODE',
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_FORM_FIELDS',
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
