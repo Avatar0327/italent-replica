@@ -133,14 +133,12 @@ function reader() {
       const all = objectCode === COMPANY ? rights.companyAll : rights.typeAll;
       return { ...EMPTY_SCOPE, all, hasDataPermission: all };
     },
-    fields: async (_tenant, _user, objectCode) =>
-      new Set(
-        objectCode === COMPANY && !rights.companyName
-          ? ['id']
-          : objectCode === TYPE && !rights.typeId
-            ? ['name']
-            : ['id', 'name'],
-      ),
+    fields: async (_tenant, _user, objectCode) => {
+      const fields = new Set(['id', 'name']);
+      if (objectCode === COMPANY && !rights.companyName) fields.delete('name');
+      if (objectCode === TYPE && !rights.typeId) fields.delete('id');
+      return fields;
+    },
   });
   return { ...boardClient(x.w.db, x.w.who, authorize), rights };
 }
@@ -336,8 +334,8 @@ it('AC-HA-F608-T 公司主数据查看权撤销前旧新 A/D/E 均成功，撤�
   // 联动以当前签署图分组为授权来源，不能沿用为公司候选权限。
   await expectRows(c, 'signByType', linkage(link('signByCompany', x.a.id)), [x.aFixed, x.aIndefinite]);
   for (const path of outlets)
-    for (const extra of [{ conditions: '[]' }, { linkage: '[]' }])
-      await expectError(c, at(path, { companyId: x.a.id, ...extra }), 400, 'VALIDATION_FAILED');
+    for (const key of ['conditions', 'linkage'])
+      await expectError(c, at(path, { companyId: x.a.id, [key]: '[]' }), 400, 'VALIDATION_FAILED');
   expect(await exportsLogged()).toBe(before + 1);
 });
 
