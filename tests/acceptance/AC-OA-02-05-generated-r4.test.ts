@@ -194,9 +194,38 @@ describe('P2-06 生成依据（来源 / 上级组织负责人、生效日）失�
 
     await stillStale(c);
   });
+
+  // 同一份整单校验也挂在重提与同意关口：送审后上级组织外部换负责人（来源组织行自身基线不变），默认经理随之变化
+  async function superiorMovedAfterSubmit(label: string) {
+    const c = await setupR4(label);
+    await c.w.item(c.view.id, c.headChange({ transferOldHeadSubordinates: false }));
+    await c.w.submitted(c.view.id);
+    return c;
+  }
+  const expectBasisStale = async (res: Response) => {
+    const text = await res.clone().text();
+    await expectError(res, 409, 'CONFLICT', BASELINE_CHANGED);
+    expect(text).toContain('重新生成');
+  };
+
+  it('驳回后上级组织外部换负责人：重提 409，提示从来源行重新生成', async () => {
+    const c = await superiorMovedAfterSubmit('r4-basis-resubmit');
+    await c.w.acted(c.view.id, c.w.hrbp, 'reject');
+    await externalHead(c, c.top, await c.w.staff(c.top));
+
+    await expectBasisStale(await c.w.instanceAction(c.view.id, 'resubmit'));
+  });
+
+  it('审批中上级组织外部换负责人：同意 409，审批状态不变', async () => {
+    const c = await superiorMovedAfterSubmit('r4-basis-approve');
+    await externalHead(c, c.top, await c.w.staff(c.top));
+
+    await expectBasisStale(await c.w.act(c.view.id, c.w.hrbp, 'approve'));
+    expect((await c.w.state(c.view.id)).approval).toBe(1);
+  });
 });
 
-describe('P2-09 暂存来源的生成行：提交 / 同意只做授权与格式校验，转正式后照常拦截', () => {
+describe('P2-09暂存来源的生成行：提交 / 同意只做授权与格式校验，转正式后照常拦截', () => {
   /** 一条正式改名 + 一条换负责人（暂存或正式），再让生成行的一名下属外部换经理（员工基线过期）。 */
   async function staleUnder(label: string, isStaged: boolean) {
     const c = await setupR4(label);
