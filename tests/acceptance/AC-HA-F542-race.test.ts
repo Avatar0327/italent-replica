@@ -10,7 +10,9 @@ import { cmd, tenantApi } from './support/tenant-api.js';
  * AC-HA-F542-race 真实授权器下，撤权与调动交错：名称披露的对象权、字段权、数据范围与取名查询必须读同一个快照。
  * 交错点：看板明细行已取出（员工当时在乙部门、成员范围含甲 + 乙），名称披露开始之前——管理员把成员的范围改到丙，
  * HR 同时把员工从乙调入甲。名称必须按“改后的范围 + 改后的任职”判，不能拿改前缓存的范围去匹配改后的任职。
- * 交错用“事务入口钩子”实现：先空跑一次数出一次请求开几个事务，再在最后一个事务（名称披露）开始前执行改动。
+ * 交错用“事务入口钩子”实现：先空跑一次数出一次请求开几个事务，再在最后一个事务开始前执行改动。
+ * F-542 合 main 返工后明细行与名称披露在同一个只读快照事务里，最后一个事务就是它：改动整体先于快照，
+ * 行的组织、名称、范围读到同一份“改后”状态（行与名称不得一份改前、一份改后）。带条件的跨快照见 AC-HA-F542-race-condition。
  */
 const database = useTestDb();
 
@@ -82,7 +84,7 @@ async function scene(label: string) {
     await rows(probe);
     return hook.count;
   }
-  /** 在名称披露开始前：成员范围改为 narrowTo（首次写入后修订号为 1），员工从乙调入甲。 */
+  /** 在最后一个事务（取行 + 名称披露共用的快照）开始前：成员范围改为 narrowTo（首次写入后修订号为 1），员工从乙调入甲。 */
   async function interleave(userId: string, ...narrowTo: { id: string }[]) {
     const last = await transactions();
     let fired = false;
@@ -99,21 +101,21 @@ async function scene(label: string) {
     hook.count = 0;
     const items = await rows(userId);
     hook.at = 0;
-    expect(fired, '钩子必须在名称披露之前触发过').toBe(true);
+    expect(fired, '钩子必须在最后一个事务之前触发过').toBe(true);
     return items;
   }
   return { a, b, c, person, member, interleave };
 }
 
 describe('真实授权器：撤权与调动交错，名称披露读同一个快照', () => {
-  it('AC-HA-F542-24 范围改到丙、员工调入原范围的甲：行与 ID 不变，姓名与组织名称都是 null', async () => {
+  it('AC-HA-F542-24 范围改到丙、员工调入甲：行与名称同读改后快照，姓名与组织名称都是 null', async () => {
     const s = await scene('f542-race-revoke');
     const userId = await s.member();
     const items = await s.interleave(userId, s.c);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       employeeId: s.person.id,
-      organizationId: s.b.id,
+      organizationId: s.a.id,
       employeeName: null,
       organizationName: null,
     });
@@ -126,9 +128,9 @@ describe('真实授权器：撤权与调动交错，名称披露读同一个快�
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       employeeId: s.person.id,
-      organizationId: s.b.id,
+      organizationId: s.a.id,
       employeeName: '乙员工',
-      organizationName: '乙部门',
+      organizationName: '甲部门',
     });
   });
 });

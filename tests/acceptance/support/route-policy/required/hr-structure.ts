@@ -109,7 +109,11 @@ export const HR_STRUCTURE: RequiredTable = {
   [`GET ${BASE}/components/:code`]: [
     board(`${BASE}/components/:code`),
     ...candidateChecks(`${BASE}/components/:code`),
-    ...nameDisclosure(ROUTES, `${BASE}/components/:code`, 'items: await discloseNames(deps, ctx, read.asOf, items)'),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),',
+    ),
   ],
   [`GET ${EXPORT}`]: [
     {
