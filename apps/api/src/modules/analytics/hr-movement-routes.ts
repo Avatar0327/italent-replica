@@ -251,10 +251,6 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
       reportCode: report.code,
       fileName: `${report.name}.xlsx`,
       mode,
-      filter:
-        report.code === 'institution'
-          ? { asOf: ctx.asOf, year: period.year, month: period.month, departmentId: departmentId ?? null }
-          : { asOf: ctx.asOf, year: period.year, departmentId: departmentId ?? null },
       layout: (stamp) =>
         report.code === 'monthly'
           ? monthlySheet(period.year, rows, stamp)
