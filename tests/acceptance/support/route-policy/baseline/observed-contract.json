@@ -4041,9 +4041,6 @@
       },
       "module": "hr-movement",
       "primitives": {
-        "fieldsOut": [
-          "disclose*"
-        ],
         "object": [
           "object.* 动作",
           "objectContext"
