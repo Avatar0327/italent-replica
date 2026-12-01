@@ -40,12 +40,12 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
-    loadBoard: '70db82809563',
+    loadBoard: '76863ba3009e',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
-    'route:GET /api/tenant/analytics/hr-movement': 'ebd5b154c88d',
-    'route:GET /api/tenant/analytics/hr-movement/components/:code': '45b73d13dc0b',
-    'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '30bbac0bfdf8',
+    'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
+    'route:GET /api/tenant/analytics/hr-movement/components/:code': '43e6cc4ba6c0',
+    'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '5c591bf13199',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report': 'ff3b4defe5f6',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
   },
@@ -2503,7 +2503,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': '3b25725172cf',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': '2b87103e7c0f',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code':
-    '7fca4a9dc1b8',
+    '0777e8848041',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
     'e314651c4471',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report':

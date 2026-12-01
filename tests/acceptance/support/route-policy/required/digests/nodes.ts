@@ -381,7 +381,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardReadContext': ['04514a9af855', 'a80b1fda45f1'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#componentQuery': ['6b091f9e259d', '9b67f3663cb1'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#integer': ['698b77d5a528', 'df66bc348138'],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': ['70db82809563', '6afda6854d9e'],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': ['76863ba3009e', '6afda6854d9e'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#periodOf': ['7f6c50da6641', 'a7cc2e684c5b'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#projectMember': ['083cc831a2c8', 'e3b0c44298fc'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': ['8ca27169ea99', '3b25725172cf'],
