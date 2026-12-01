@@ -7,15 +7,7 @@ const datePresets = {
   contract: { key: 'thisYear', dates: ['changeFrom', 'changeTo'] },
 } as const;
 const fields = {
-  structure: [
-    'institutionId',
-    'institutionIncludeChildren',
-    'departmentId',
-    'departmentIncludeChildren',
-    'sequenceId',
-    'employmentForm',
-    'employmentType',
-  ],
+  structure: ['conditions'],
   movement: ['departmentId'],
   process: ['category', 'departmentId', ...datePresets.process.dates],
   contract: ['companyId', 'typeId', 'termType', ...datePresets.contract.dates],

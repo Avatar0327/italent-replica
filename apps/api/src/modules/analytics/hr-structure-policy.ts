@@ -42,7 +42,10 @@ const report = (keys: readonly string[], description: string) =>
       }),
     },
   });
-const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility');
+const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility', [
+  'contractBoard.candidates',
+  'contractBoard.linkage',
+]);
 
 export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
   [`GET ${HR_STRUCTURE_BASE}`]: board(
@@ -65,7 +68,10 @@ export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
 
 export const CONTRACT_BOARD_POLICIES = defineTable('contract-board', {
   [`GET ${CONTRACT_BOARD_BASE}`]: contract(
-    fixed(['asOf', 'hasDataPermission', 'components'], 'contract-board-routes.ts 概览：固定键，组件值是范围内的计数'),
+    fixed(
+      ['asOf', 'changeFrom', 'changeTo', 'hasDataPermission', 'components'],
+      'contract-board-routes.ts 概览：有效变动日期与范围内的组件计数',
+    ),
   ),
   [`GET ${CONTRACT_BOARD_BASE}/components/:code`]: contract(
     detailRows('contractBoardDetail'),
