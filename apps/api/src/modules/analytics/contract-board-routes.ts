@@ -23,6 +23,7 @@ import {
 } from './contract-board.js';
 import { dashboardRenewalTypes } from './hr-dashboard.js';
 import { analyticsScope, dateQuery } from './hr-dashboard-routes.js';
+import { discloseNames } from './name-disclosure.js';
 import { groupQuery, uuidQuery } from './hr-structure-routes.js';
 
 export const CONTRACT_BOARD_BASE = '/api/tenant/analytics/contract-board';
@@ -82,7 +83,7 @@ export function registerContractBoardRoutes(router: Hono<TenantEnv>, deps: Tenan
       ...component,
       group: group ?? null,
       total: result.total,
-      items: result.items,
+      items: await discloseNames(deps, ctx.base, ctx.asOf, result.items),
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: ctx.scope.hasDataPermission,
