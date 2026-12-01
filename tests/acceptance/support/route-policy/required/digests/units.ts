@@ -1468,13 +1468,13 @@ export const DIGESTS: Digests = {
     dropGenerated: 'f8da168b067e',
     dropRows: '29df173f8afa',
     generate: '93e825b513a8',
-    syncHeadRows: 'f90e556789d8',
+    syncHeadRows: '74ff9d71dd12',
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
-    addOrgItem: '89ca4dba7f27',
-    deleteOrgItem: '14ca903bfe6a',
+    addOrgItem: 'ad7eab062096',
+    deleteOrgItem: '3e0602eb20bd',
     patchOrgItem: 'df5a15d65205',
-    rewrite: 'b42327b82540',
+    rewrite: '689b82414a07',
   },
   'apps/api/src/modules/org-adjustment/queries.ts': {
     listAdjustments: '4d3bcb00cad6',
@@ -1517,7 +1517,7 @@ export const DIGESTS: Digests = {
     rebaseTransferRoute: 'a01d843e4a52',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': 'd4d2d0f3e1a0',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': 'f99669110b34',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items': '7e5cadbd2815',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items': '36cf456304f7',
     transferCommand: '3e7a5d2be204',
   },
   'apps/api/src/modules/org/employment-linkage.ts': {
@@ -3534,7 +3534,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/head-change.ts#dropGenerated': 'd5cd10415706',
   'apps/api/src/modules/org-adjustment/head-change.ts#dropRows': '6b745b78008a',
   'apps/api/src/modules/org-adjustment/head-change.ts#generate': '51a622d38bee',
-  'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': 'a85c0127b7eb',
+  'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': '1a4bec8a03d2',
   'apps/api/src/modules/org-adjustment/org-items.ts#addOrgItem': 'dde33dc371ef',
   'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': 'c3847df86597',
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
@@ -3588,7 +3588,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId':
     '783b570abe0b',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items':
-    'b6f9322cc6ba',
+    'b2241d1c8678',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#transferCommand': '6c52ffda9315',
   'apps/api/src/modules/org/employment-linkage.ts#authorizeOrgEmploymentReplay': 'e8222d212587',
   'apps/api/src/modules/org/routes.ts#OBJECT': '962a8dd9a03e',
