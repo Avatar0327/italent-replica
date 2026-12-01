@@ -225,17 +225,18 @@ export async function click(label: string, host?: ParentNode) {
   await eventually(() => expect(buttons(label, host), `按钮「${label}」`).toHaveLength(1));
   await act(async () => buttons(label, host)[0]!.click());
 }
+export async function fillDeleteReason(dialog: ParentNode, reason: string) {
+  const input = dialog.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, reason);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 export async function confirmDelete(kind = '调动', reason?: string, date?: string) {
   await eventually(() => expect(record(kind, date)).toBeDefined());
   await click('删除任职', record(kind, date));
   const dialog = document.querySelector('[role="dialog"].ant-modal')!;
   expect(dialog?.textContent).toContain('删除的任职将不可恢复，是否继续');
-  if (reason !== undefined) {
-    const input = dialog.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, reason);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  }
+  if (reason !== undefined) await fillDeleteReason(dialog, reason);
   await click('确定', dialog);
 }

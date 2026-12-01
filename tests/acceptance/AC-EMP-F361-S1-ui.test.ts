@@ -1,6 +1,7 @@
 import { useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import { notes } from '../../apps/web/src/employment-records/annotations.js';
+import { commandResultPath } from '../../apps/web/src/foundation/forms/command-result.js';
 import { controlledApi, everyField, type ControlledGrants } from './AC-LNK-support.js';
 import { AT, EMPLOYMENT, ORGANIZATION, employmentFieldsAll, recordWorld } from './AC-EMP-F361-support.js';
 import * as view from './AC-EMP-F361-ui-support.js';
@@ -96,6 +97,62 @@ it('AC-EMP-F361-02 / 13 页面提交原因、头部版本与命令 ID；刷新�
   expect(replay.status, await replay.clone().text()).toBe(200);
   expect(await replay.json()).toEqual(await response.json());
   expect(await world.deleteAudit(world.toB.id)).toHaveLength(1);
+});
+
+it.each([false, true])('AC-EMP-F361-13 结果未知关闭重开保留原因，确认失败后显式重提（修改原因=%s）', async (edit) => {
+  const world = await worldAt(`reason-recovery-${edit}`);
+  const actor = await (await standardActors(world))(roles[1]!);
+  const original = '合成首次删除原因';
+  const finalReason = edit ? '合成修改后删除原因' : original;
+  const allowResult = Promise.withResolvers<void>();
+  const rejectedRevision = (await world.business(world.toB.id)).revision + 1;
+  let deleteCount = 0;
+  let lostCommandId: string | null = null;
+  const request = vi.fn<view.RequestApi>(async (method, path, sent) => {
+    if (method === 'DELETE' && ++deleteCount === 1) {
+      lostCommandId = sent?.idempotencyKey ?? null;
+      expect(sent?.body).toEqual({ reason: original });
+      const rejected = await actor.request(method, path, { ...sent!, ifMatch: String(rejectedRevision) });
+      expect(rejected.status).toBe(409);
+      throw new TypeError('模拟服务端拒绝后连接断开');
+    }
+    if (lostCommandId && path === commandResultPath(lostCommandId)) await allowResult.promise;
+    return actor.request(method, path, sent);
+  });
+  const wire = await mount(world, actor, { request });
+  await confirmDelete('调动', original);
+  const dialog = () => document.querySelector('[role="dialog"].ant-modal')!;
+  await eventually(() => expect(text(dialog())).toContain('结果待确认'));
+  await click('取消', dialog());
+  await eventually(() => expect(dialog()).toBeNull());
+  await click(action, record('调动'));
+  expect(dialog().querySelector('textarea')?.value, '重开确认层回填原删除原因').toBe(original);
+  expect(dialog().querySelector('textarea')?.disabled).toBe(true);
+  try {
+    await click('查询结果', dialog());
+    expect(lostCommandId).not.toBeNull();
+    expect(request.mock.calls.map(([method, path]) => [method, path])).toContainEqual([
+      'GET',
+      commandResultPath(lostCommandId!),
+    ]);
+    expect(buttons('确定', dialog())[0]?.disabled).toBe(true);
+    expect(deleteCount).toBe(1);
+  } finally {
+    allowResult.resolve();
+  }
+  await eventually(() => expect(text(dialog())).toContain('已确认原命令未执行成功'));
+  expect(dialog().querySelector('textarea')?.value).toBe(original);
+  expect(dialog().querySelector('textarea')?.disabled).toBe(false);
+  expect(deleteCount).toBe(1);
+  expect(await world.deleteAudit(world.toB.id)).toHaveLength(0);
+  if (edit) await view.fillDeleteReason(dialog(), `  ${finalReason}  `);
+  await click('确定', dialog());
+  await eventually(() => expect(text()).toContain(success));
+  expect(deleteCount).toBe(2);
+  expect(wire.deletes[0]?.sent.body).toEqual({ reason: finalReason });
+  expect(wire.deletes[0]?.sent.idempotencyKey).not.toBe(lostCommandId);
+  const audit = await world.auditReader(employmentFieldsAll).deleteDetail(world.toB.id);
+  expect(audit?.snapshot).toMatchObject({ deleteReason: finalReason });
 });
 
 it('AC-EMP-F361-04 真实过期版本拒绝；刷新后显式重提才删除，不填原因可成功', async () => {
