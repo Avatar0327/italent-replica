@@ -8,6 +8,7 @@
  * 失败的导出（F-482 AC-HA-F482-06/12/13 约定一条都不记）在审计页同样查不到。
  */
 import { randomUUID } from 'node:crypto';
+import { insertOperationLog, withTenant } from '@italent/db';
 import { HR_MOVEMENT_REPORT_OBJECT, HR_STRUCTURE_REPORT_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -182,13 +183,34 @@ describe('AC-AUD-F489 审计页显示统计报表导出日志', () => {
       [structureAs, structure.db, structure.who.tenant, HR_STRUCTURE_REPORT_OBJECT, 'quality'],
     ];
     for (const [as, db, tenant, objectType, code] of cases) {
-      // 导出侧确实存了附件（审计存储不改），否则下面的“为空”没有意义
       const stored = (await exportLogs(db, tenant, objectType)).filter((row) => row.object_id === code);
       expect(stored.length, `${code} 导出侧存了日志`).toBeGreaterThan(0);
-      expect(stored.every((row) => row.attachment !== null)).toBe(true);
+      expect(
+        stored.every((row) => row.attachment === null),
+        `${code} 新日志不存附件`,
+      ).toBe(true);
 
+      // F-606 的生产写入口不再存附件，用带附件的合成日志独立验证既有读取门禁。
+      const summary = '合成附件投影验证';
+      await withTenant(db, tenant, (tx) =>
+        insertOperationLog(tx, {
+          tenantId: tenant,
+          actorUserId: as().user,
+          behavior: 'export',
+          objectType,
+          objectId: code,
+          summary,
+          successCount: 1,
+          failureCount: 0,
+          attachment: { fileName: 'synthetic.xlsx', filter: { marker: 'synthetic-filter' }, note: 'synthetic-note' },
+          occurredAt: new Date(AT),
+        }),
+      );
       const { items } = await page(as(), { objectType, objectId: code });
-      expect(items.length, `${code} 审计页可见`).toBeGreaterThan(0);
+      expect(
+        items.some((item) => item.summary === summary),
+        `${code} 带附件的合成日志在审计页可见`,
+      ).toBe(true);
       for (const item of items) {
         expect(item.attachment ?? null, `${code} 附件不返回`).toBeNull();
         const text = JSON.stringify(item);
