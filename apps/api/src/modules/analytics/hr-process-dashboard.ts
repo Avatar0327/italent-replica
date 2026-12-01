@@ -6,13 +6,15 @@
  * ④ 的业务单据（任职业务 / Offer / 合同申请）不经审批披露，只按人事分析范围裁剪。存量实例类别为空（DEC-402），不进看板。
  */
 import { sql, type Tx } from '@italent/db';
-import { HR_PROCESS_COMPONENTS, HR_PROCESS_WAIT_DAYS, type ApprovalCategory } from '@italent/domain';
+import { HR_PROCESS_COMPONENTS, HR_PROCESS_WAIT_DAYS } from '@italent/domain';
 import type { HrProcessComponentCode } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { employmentCreator } from '../employment/context.js';
 import { rowsOf } from '../employment/read-model.js';
 import { employmentVisibilitySql } from '../employment/visibility.js';
 import { scopeSql, type ModuleScope } from '../permission/module-access.js';
+import type { BoardCondition } from './board-query.js';
+import type { ProcessField } from './hr-process-dashboard-query.js';
 import { current, SNAPSHOT, SUBMITTED_OR_DIRECT_JOIN } from './hr-dashboard.js';
 
 /** 看板的计算上下文。approval 是对 approval_instances 别名 i 的审批披露谓词（路由按调用者解析）。 */
@@ -24,8 +26,7 @@ export interface ProcessContext {
   readonly timezone: string;
   readonly scope: ModuleScope;
   readonly approval: SQL;
-  readonly category?: ApprovalCategory;
-  readonly departmentId?: string;
+  readonly conditions: readonly BoardCondition<ProcessField>[];
 }
 
 export interface DetailFilter {
@@ -42,6 +43,19 @@ const days = (from: SQL, to: SQL) => sql`(extract(epoch FROM (${to} - ${from})) 
 const iso = (column: SQL) => sql`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const week = (column: SQL) => sql`to_char(date_trunc('week', ${column}::timestamp)::date, 'YYYY-MM-DD')`;
 const [WAIT_LONG, WAIT_LONGER] = HR_PROCESS_WAIT_DAYS;
+
+/** F-608 §3.2：部门集合取交集；反选还要求原集合非空，空元素在形成行集时已剔除。 */
+function matchesCondition(c: ProcessContext, field: ProcessField, actual: SQL): SQL {
+  const condition = c.conditions.find((item) => item.field === field);
+  if (condition === undefined) return sql`true`;
+  const empty = sql`cardinality(${actual}) = 0`;
+  if (!('values' in condition)) return condition.op === 'is_empty' ? empty : sql`NOT (${empty})`;
+  const selected = condition.values.map((value) =>
+    field === 'departmentId' ? sql`${value}::uuid` : sql`${value}::text`,
+  );
+  const overlaps = sql`${actual} && ARRAY[${sql.join(selected, sql`, `)}]`;
+  return condition.op === 'eq' ? overlaps : sql`NOT (${empty} OR ${overlaps})`;
+}
 
 /** 员工 asOf 当天的主职任职（部门、直线经理取记录当前值，同 BE-12b 在职人员口径）。 */
 const employmentAt = (c: ProcessContext, employee: SQL) => sql`LEFT JOIN LATERAL (
@@ -117,7 +131,7 @@ function facts(c: ProcessContext): SQL {
     LEFT JOIN approval_process_nodes n ON n.tenant_id=i.tenant_id AND n.version_id=i.version_id
       AND n.node_key=cur.node_key
     WHERE i.tenant_id=${c.tenantId} AND i.approval_category IS NOT NULL AND ${inWindow(c, sql`i.created_at`)}
-      AND ${c.approval} AND ${c.category ? sql`i.approval_category=${c.category}` : sql`true`}`;
+      AND ${c.approval} AND ${matchesCondition(c, 'category', sql`ARRAY[i.approval_category::text]`)}`;
   const visible = sql`CASE WHEN x.business_type='offer_batch' THEN x.batch_in_scope
     WHEN x.business_type='offer' THEN ${scopeSql(c.scope, { org: sql`x.org_id`, creator: sql`x.creator_id` })}
     ELSE ${employmentVisibilitySql(c.scope, {
@@ -134,7 +148,7 @@ function facts(c: ProcessContext): SQL {
       ${c.asOf}::date - ${localDate(c, sql`x.arrived_at`)} AS wait_days
     FROM (SELECT y.*, CASE WHEN cardinality(y.orgs)=1 THEN y.orgs[1] END AS org_id FROM (${inner}) y) x
     LEFT JOIN org_second s ON s.org_id=x.org_id
-    WHERE ${visible} AND ${c.departmentId ? sql`${c.departmentId}::uuid = ANY(x.orgs)` : sql`true`}`;
+    WHERE ${visible} AND ${matchesCondition(c, 'departmentId', sql`x.orgs`)}`;
 }
 
 /**
@@ -223,8 +237,8 @@ function businesses(c: ProcessContext): SQL {
       UNION ALL SELECT id, instance_id, kind, org_id, NULL::uuid, approved, visible FROM (${offer}) o
       UNION ALL SELECT id, instance_id, kind, org_id, company_id, instance_id IS NOT NULL, visible FROM (${contract}) q
     ) u LEFT JOIN org_second s ON s.org_id=u.org_id
-    WHERE u.visible AND ${c.departmentId ? sql`u.org_id=${c.departmentId}::uuid` : sql`true`}
-      AND ${c.category ? sql`u.kind=${c.category}` : sql`true`}`;
+    WHERE u.visible AND ${matchesCondition(c, 'departmentId', sql`array_remove(ARRAY[u.org_id], NULL)`)}
+      AND ${matchesCondition(c, 'category', sql`ARRAY[u.kind]`)}`;
 }
 
 interface Pick {
