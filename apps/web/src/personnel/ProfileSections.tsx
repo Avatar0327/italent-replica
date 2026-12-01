@@ -12,7 +12,7 @@ import { displayValue, fieldValue, profileSections, recordPeriod, type Row } fro
 import { m, subsetLabels } from './messages.js';
 import type { ObjectPermission } from '../foundation/permission-model.js';
 import { EMPLOYMENT_TYPE_FIELD, employmentTypeLabel } from '../employment-types/labels.js';
-import { RecordEdit, SubsetCreate, SubsetRowCommands } from './EditCommands.js';
+import { RecordDelete, RecordEdit, SubsetCreate, SubsetRowCommands } from './EditCommands.js';
 import { usePersonnelCustomFields } from './custom-fields.js';
 import { customText, flattenCustom, type CustomDefinition } from './custom-model.js';
 
@@ -76,7 +76,15 @@ function CollapsibleSection({
 }
 
 /** 原站“人员信息”页签：基本信息与各子集纵向排列，右侧档案导航点击后滚动到对应分区。 */
-export function PersonnelProfile({ row, employeeId }: { row: Row; employeeId: string }) {
+export function PersonnelProfile({
+  row,
+  employeeId,
+  recordRefresh,
+}: {
+  row: Row;
+  employeeId: string;
+  recordRefresh?: number;
+}) {
   const prefix = useId();
   const [active, setActive] = useState<string>();
   const permission = usePermissions(PERSONNEL_OBJECT);
@@ -115,7 +123,7 @@ export function PersonnelProfile({ row, employeeId }: { row: Row; employeeId: st
         )}
         {kinds.map((kind) => (
           <SubsetRows
-            key={`${employeeId}/${kind}`}
+            key={`${employeeId}/${kind}/${kind === 'jobhistory' ? (recordRefresh ?? 0) : 0}`}
             id={anchor(kind)}
             employeeId={employeeId}
             kind={kind}
@@ -174,7 +182,7 @@ function RecordTag({ current }: { current: boolean }) {
   if (current) return <Tag className="staff-current-tag">{m.current}</Tag>;
   return <Tag>{m.historical}</Tag>;
 }
-export function EmploymentRecords({ employeeId }: { employeeId: string }) {
+export function EmploymentRecords({ employeeId, onDeleted }: { employeeId: string; onDeleted?(): void }) {
   const [page, setPage] = useState(1);
   const object = 'TenantBase.EmploymentRecord';
   const permission = usePermissions(object);
@@ -205,6 +213,15 @@ export function EmploymentRecords({ employeeId }: { employeeId: string }) {
                   <RecordTag current={row.isCurrent} />
                 )}
                 <RecordEdit record={row} permission={grant} saved={result.refresh} />
+                <RecordDelete
+                  record={row}
+                  permission={grant}
+                  refresh={result.refresh}
+                  saved={() => {
+                    result.refresh();
+                    onDeleted?.();
+                  }}
+                />
               </header>
               <FieldGrid row={row} allowed={allowed} fields={['staffId', 'entryDate', 'employeeStatus']} />
               <FieldGrid
