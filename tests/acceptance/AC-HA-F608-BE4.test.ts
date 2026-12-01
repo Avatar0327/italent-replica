@@ -176,7 +176,9 @@ async function expectRows(c: BoardClient, code: string, params: Query, expected:
   );
   const file = await c.get(at(`${path}/export`, params));
   expect(file.status).toBe(200);
-  expect(file.headers.get('content-disposition')).toBe(`attachment; filename="contract-board-${code}-${TODAY}.csv"`);
+  expect(file.headers.get('content-disposition')).toBe(
+    `attachment; filename="contract-board-${code}-${params.asOf ?? TODAY}.csv"`,
+  );
   expect(parseCsv(await file.text())).toEqual([
     [code.startsWith('change') ? '申请单 ID' : '合同记录 ID', '员工 ID', '组织 ID'],
     ...page.items.map(({ id, employeeId, organizationId }) => [id, employeeId, organizationId ?? '']),
@@ -293,6 +295,18 @@ async function expectError(c: BoardClient, path: string, status: number, code: s
 async function expectSelectionDenied(c: BoardClient, params: Query) {
   for (const path of outlets) await expectError(c, at(path, params), 403, 'FORBIDDEN', '部分筛选条件不可用');
 }
+
+it('AC-HA-F608-05 时点上下界的默认全年区间可以从 A 原样传给 D/E', async () => {
+  const c = reader();
+  for (const asOf of ['0001-01-02', '9999-12-01']) {
+    const year = asOf.slice(0, 4);
+    const { changeFrom, changeTo } = await overview(c, { asOf });
+    expect([changeFrom, changeTo]).toEqual([`${year}-01-01`, `${year}-12-31`]);
+    await expectRows(c, 'changeCreate', { asOf, changeFrom, changeTo }, []);
+  }
+  await expectError(c, at(BASE, { changeFrom: '0001-01-01' }), 400, 'VALIDATION_FAILED');
+  await expectError(c, at(BASE, { changeTo: '9999-12-31' }), 400, 'VALIDATION_FAILED');
+});
 
 it('AC-HA-F608-T 公司主数据查看权撤销前旧新 A/D/E 均成功，撤销后通用 403 且没有成功日志', async () => {
   const c = reader();
