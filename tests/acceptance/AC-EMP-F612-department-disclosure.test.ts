@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { controlledApi, everyField, type ControlledGrants } from './AC-LNK-support.js';
 import { errorOf, scopeOf } from './AC-EMP-F361-disclosure-support.js';
 import { asApi, AT, ORGANIZATION, recordWorld, uniqueKey } from './AC-EMP-F361-support.js';
+import { seedLegacyOrgDeactivation } from './AC-TRF-activation-support.js';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 const database = useTestDb();
@@ -85,5 +86,56 @@ describe('AC-EMP-F612 停用部门名称按组织详情权限披露', () => {
     expect((await w.session.getEmployee(employee.id)).revision).toBe(employee.revision);
     expect(error.text).not.toContain('调入部门');
     expect(error.message).toBe(GENERIC);
+  });
+
+  it('批量转正同键重放：原回执有停用部门名，仅撤名称字段权后全文不含该名', async () => {
+    const w = await recordWorld(database().db, 'f612-regularize-replay');
+    const { employee } = await w.hired('合成试用员工', { probation: true });
+    await seedLegacyOrgDeactivation(w, DISABLED_ON, w.a);
+    const options = {
+      key: uniqueKey('f612-regularize'),
+      body: {
+        mode: 'direct',
+        probationResult: 'normal',
+        effectiveDate: '2026-09-20',
+        items: [{ employeeId: employee.id, revision: (await w.session.getEmployee(employee.id)).revision }],
+      },
+    };
+    const regularize = (grants: ControlledGrants) =>
+      controlledApi(
+        w.db,
+        w.as.tenant,
+        w.as.user,
+        grants,
+        AT,
+      )('POST', '/api/tenant/employment/regularizations', options);
+    const receipt = {
+      succeeded: 0,
+      failed: 1,
+      items: [
+        {
+          employeeId: employee.id,
+          status: 'failed',
+          error: {
+            code: 'VALIDATION_FAILED',
+            details: { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: DISABLED_ON },
+          },
+        },
+      ],
+    };
+    const first = await regularize({});
+    const firstText = await first.text();
+    expect(first.status, firstText).toBe(200);
+    expect(JSON.parse(firstText)).toMatchObject(receipt);
+    expect(firstText).toContain(PREDECESSOR_NAME);
+
+    const before = await w.effects();
+    const replay = await regularize({ fields: { [ORGANIZATION]: WITHOUT_NAME } });
+    const replayText = await replay.text();
+    expect(replay.status, replayText).toBe(200);
+    expect(JSON.parse(replayText)).toMatchObject(receipt);
+    expect(await w.effects()).toEqual(before);
+    expect(replayText).not.toContain(PREDECESSOR_NAME);
+    expect(replayText).toContain(GENERIC);
   });
 });
