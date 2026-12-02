@@ -34,7 +34,6 @@ export async function transferBaseline(
       JOIN employment_records r ON r.tenant_id=${tenantId} AND r.employee_id=${row.employeeId}::uuid AND r.id=c.id
       JOIN employment_payload_versions p ON p.tenant_id=r.tenant_id AND p.employee_id=r.employee_id
         AND p.business_id=r.id AND p.id=r.payload_version_id AND p.source_record_id=r.inheritance_source_id
-        AND p.is_record_snapshot
       JOIN employment_outbox e ON e.tenant_id=r.tenant_id AND e.employee_id=r.employee_id
         AND e.business_id=r.id AND e.object_id=r.id AND e.payload_version_id=p.id
         AND e.command_id=${commandId} AND e.event_type='employment.record.create'
