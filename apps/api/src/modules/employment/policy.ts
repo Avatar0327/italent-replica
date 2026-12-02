@@ -1313,13 +1313,20 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       guards: [LINKAGE, 'employment.entryContract', 'employment.internProfile'],
       write: employmentWrite(
         'body.fields+customFields',
-        ['lockEmploymentEmployee', 'assertRevision', 'requireScopedEmploymentObject', 'requireInternProfileAccess'],
+        [
+          'lockEmploymentEmployee',
+          'assertRevision',
+          'requireScopedEmploymentObject',
+          'requireInternProfileAccess',
+          'validateProvinceCode',
+        ],
         { controls: ['employeeId', 'code', 'name', 'loginEmail', 'contract', 'profile'] },
       ),
       optional: {
         profile: object({
           object: 'TenantBase.EmployeeInformation',
           operation: 'view',
+          // F-605 §4：籍贯省份只由独立档案分支按当前范围及字段权披露。
           button: noButton('资料回执按当前档案查看权披露'),
           scope: pointScope({ derived: 'employment.internProfile' }, 'personnel.employee', denied(404, 'NOT_FOUND')),
           fields: projector('employment.internProfile', 'personnel.employee'),

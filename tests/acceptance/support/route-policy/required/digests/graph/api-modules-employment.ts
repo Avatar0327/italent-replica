@@ -4976,6 +4976,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-void-applications.ts#voidSupersededRegularizations',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
+  'apps/api/src/modules/employment/intern-profile.ts#PROFILE_FIELDS': [
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
+  ],
   'apps/api/src/modules/employment/intern-profile.ts#planInternProfile': [
     '#EDUCATION_FIELDS',
     '#PROFILE_FIELDS',
@@ -7073,8 +7076,7 @@ export const GRAPH: Graph = {
     '#TABLES',
     '#VERSION_TABLES',
     '#versionValues',
-    '#violatedConstraint',
-    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
+    'apps/api/src/modules/insurance/province-code.ts#writeWithProvinceCode',
   ],
   'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness': [
     'apps/api/src/modules/employment/context.ts#assertRevision',

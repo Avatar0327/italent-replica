@@ -75,6 +75,12 @@ export const PRE_UPGRADE_SHIMS: readonly PreUpgradeShim[] = [
     migration: 'f605_employment_region',
   },
   { table: 'employment_records', column: 'place_region_code', type: 'text', migration: 'f605_employment_region' },
+  {
+    table: 'personnel_employee_versions',
+    column: 'native_region_code',
+    type: 'text',
+    migration: 'f605_personnel_region',
+  },
   // F-036 S5（DEC-991）：删除已生效业务时墓碑记下删除前在时间轴上的生效日。
   {
     table: 'employment_record_tombstones',
