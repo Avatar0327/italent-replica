@@ -23,6 +23,7 @@ import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 
 type Editor = ReturnType<typeof useEditor>;
 const regionFields = ['placeRegionCode', 'nativeRegionCode'];
+const denied = (cause: unknown) => cause instanceof ApiError && [403, 404].includes(cause.status);
 function useEditor(begin: () => (receipt: CreateReceipt) => void) {
   const [form] = Form.useForm();
   const person = usePermissions(personObject).snapshot.objects[personObject];
@@ -86,7 +87,7 @@ function useEditor(begin: () => (receipt: CreateReceipt) => void) {
       void message.success(c.success);
       done(receipt);
     } catch (cause) {
-      if (cause instanceof ApiError && [403, 404].includes(cause.status) && cmd.form.peek()?.status !== 'unknown') {
+      if (regionAccess && denied(cause) && cmd.form.peek()?.status !== 'unknown') {
         form.resetFields(regionFields);
         cmd.form.clear();
         permissions.refresh();

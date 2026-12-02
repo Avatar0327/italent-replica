@@ -217,7 +217,8 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
   await expect(form).toHaveCount(0);
   await edit.click();
   await expect(province).toContainText('广东省');
-  await province.locator('.ant-select-clear').click({ force: true });
+  await province.locator('.ant-select').hover();
+  await province.locator('.ant-select-clear').click();
   await form.getByRole('button', save).click();
   await expect(form).toHaveCount(0);
   expect(brief(server.writes)).toEqual([
