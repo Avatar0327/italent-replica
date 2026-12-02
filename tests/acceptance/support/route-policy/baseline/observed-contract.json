@@ -22882,7 +22882,9 @@
         ],
         "scope": [
           "employment scope",
-          "readPageContext"
+          "employment visibility",
+          "readPageContext",
+          "scope.all"
         ],
         "scopePoint": [
           "employment point"
@@ -23099,6 +23101,7 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）"
@@ -24779,6 +24782,7 @@
           "employment.linkage"
         ],
         "object": [
+          "object.* 动作",
           "readPageContext"
         ],
         "scope": [

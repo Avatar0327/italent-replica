@@ -6480,6 +6480,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/part-time/validation.ts#assertNotBeforeFounded': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/part-time/validation.ts#batchEndSchema': ['#MAX_BATCH_END'],
@@ -6864,6 +6865,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/record-delete-disclosure.ts#ORGANIZATION_OBJECT': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#discloseLegacyLinkedBlock': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName',
+    '#genericLinked',
+    '#organizationRoleFields',
+  ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#discloseRecordDeleteBlock': [
     'apps/api/src/modules/employment/deletion-guards.ts#LinkedChangesError',
     'apps/api/src/modules/employment/deletion-guards.ts#PendingApplicationError',
@@ -6873,25 +6879,20 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/record-delete-disclosure.ts#employeesVisible': [
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
   ],
-  'apps/api/src/modules/employment/record-delete-disclosure.ts#fieldsShown': ['#ORG_ROLE_FIELDS', '#can'],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#fieldsShown': [
+    '#ORG_ROLE_FIELDS',
+    '#can',
+    '#organizationRoleFields',
+  ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#genericLinked': [
     'apps/api/src/modules/employment/deletion-guards.ts#LINKED_CHANGES_REASON',
     '#GENERIC_LINKED_MESSAGE',
   ],
+  'apps/api/src/modules/employment/record-delete-disclosure.ts#organizationRoleFields': ['#ORG_ROLE_FIELDS'],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#orgsVisible': [
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
     'apps/api/src/modules/permission/scope-audit.ts#creatorOf',
     'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
-  ],
-  'apps/api/src/modules/employment/record-delete-disclosure.ts#peopleVisible': [
-    '#can',
-    '#employeesVisible',
-    '#personReadable',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
-  ],
-  'apps/api/src/modules/employment/record-delete-disclosure.ts#personReadable': [
-    'apps/api/src/modules/employment/context.ts#requireEmployeeInScope',
-    'apps/api/src/modules/employment/employees.ts#getEmployee',
   ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#project': [
     'apps/api/src/modules/employment/deletion-guards.ts#LinkedChangesError',
@@ -6899,18 +6900,16 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/deletion-guards.ts#ReportingCycleDeletionError',
     'apps/api/src/modules/employment/deletion-guards.ts#disclosePendingApplications',
     '#genericLinked',
-    '#projectCycle',
     '#projectLinked',
     '#resolveReadView',
+    'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath',
   ],
-  'apps/api/src/modules/employment/record-delete-disclosure.ts#projectCycle': ['#can', '#peopleVisible'],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#projectLinked': [
     '#fieldsShown',
     '#genericLinked',
     '#targetsVisible',
   ],
   'apps/api/src/modules/employment/record-delete-disclosure.ts#resolveReadView': [
-    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     '#ORGANIZATION_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
@@ -7111,6 +7110,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
   ],
   'apps/api/src/modules/employment/references.ts#assertNotBeforeFounded': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/references.ts#newRecordReporting': [
@@ -7442,6 +7442,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/reporting-cycle.ts#assertNoReportingCycle': [
     '#employeeNames',
     '#findReportingCycle',
+    'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath',
   ],
   'apps/api/src/modules/employment/reporting-cycle.ts#employeeNames': [
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
@@ -7458,6 +7459,18 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/reporting-cycle.ts#recordWindow': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/employment/context.ts#requireEmployeeInScope',
+    'apps/api/src/modules/employment/employees.ts#getEmployee',
+    'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/retire-rehire-eligibility.ts#hasPendingRetirement': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -8366,9 +8379,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferBusiness',
   ],
   'apps/api/src/modules/employment/routes.ts#discloseDeletionBlock': [
+    'apps/api/src/modules/employment/deletion-guards.ts#LinkedChangesError',
     'apps/api/src/modules/employment/deletion-guards.ts#PendingApplicationError',
     'apps/api/src/modules/employment/deletion-guards.ts#ReportingCycleDeletionError',
     'apps/api/src/modules/employment/deletion-guards.ts#disclosePendingApplications',
+    'apps/api/src/modules/employment/record-delete-disclosure.ts#discloseLegacyLinkedBlock',
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
   ],
