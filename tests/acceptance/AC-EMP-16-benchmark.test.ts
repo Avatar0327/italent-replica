@@ -1,4 +1,4 @@
-/** 单租户万人量级合成基准；报告实际耗时，不把机器相关的耗时作为断言。 */
+/** 单租户万人量级合成基准，分别记录批量造数和三次重算的耗时。 */
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -6,12 +6,29 @@ import { employmentSession } from './AC-EMP-support.js';
 import { tenantApi } from './support/tenant-api.js';
 import { rows } from '../../apps/api/src/modules/personnel/store.js';
 
+// F-621：原 120 秒超时样本中，批量造数占 114 秒。重算阶段各有独立上限。
+const recomputeTimeoutMs = { first: 30_000, unchanged: 5_000, 'all-changed': 30_000 };
+
 const database = useTestDb();
+function reportTiming(label: string, start: number): number {
+  const milliseconds = performance.now() - start;
+  console.info(
+    JSON.stringify({
+      benchmark: 'person-order-10000',
+      label,
+      milliseconds: Math.round(milliseconds),
+      mode: process.env.TEST_DATABASE_URL ? 'pg' : 'pglite',
+    }),
+  );
+  return milliseconds;
+}
+
 it('AC-EMP-16 万人主职首算、无变化重算、反向全量变更', async () => {
   const db = database().db;
   const w = await employmentSession(db, 'oc-10k');
   const e = await w.employee('合成人员', 'B00000');
   await w.business(e.id, { kind: 'hire', mode: 'direct', effectiveDate: '2020-01-01', fields: {} }, 1);
+  const seedStart = performance.now();
   await withTenant(db, w.tenant.id, async (tx) => {
     await tx.execute(sql`CREATE TEMP TABLE order_bench_map ON COMMIT DROP AS SELECT
       gen_random_uuid() AS employee_id,gen_random_uuid() AS staff_id,gen_random_uuid() AS business_id,
@@ -37,6 +54,7 @@ it('AC-EMP-16 万人主职首算、无变化重算、反向全量变更', async 
       to_jsonb(t)||jsonb_build_object('record_id',m.business_id,'employee_id',m.employee_id,'staff_id',m.staff_id))).*
       FROM employment_timeline t CROSS JOIN order_bench_map m WHERE t.employee_id=${e.id}::uuid`);
   });
+  reportTiming('seed', seedStart);
   const api = tenantApi(db, { clock: () => new Date('2026-10-01T01:00:00Z') });
   const as = { tenant: w.tenant.id, user: w.user.id };
   const configure = async (direction: string, revision: number) => {
@@ -47,7 +65,7 @@ it('AC-EMP-16 万人主职首算、无变化重算、反向全量变更', async 
     });
     expect(response.status).toBe(200);
   };
-  const measure = async (label: string, revision: number, changed: number) => {
+  const measure = async (label: keyof typeof recomputeTimeoutMs, revision: number, changed: number) => {
     const start = performance.now();
     const response = await api.request('POST', '/api/tenant/personnel/order-code/recompute', {
       ...as,
@@ -57,14 +75,8 @@ it('AC-EMP-16 万人主职首算、无变化重算、反向全量变更', async 
     const result = await response.json();
     expect(response.status).toBe(200);
     expect(result).toMatchObject({ changed, outcome: 'computed' });
-    console.info(
-      JSON.stringify({
-        benchmark: 'person-order-10000',
-        label,
-        milliseconds: Math.round(performance.now() - start),
-        mode: process.env.TEST_DATABASE_URL ? 'pg' : 'pglite',
-      }),
-    );
+    const elapsedMs = reportTiming(label, start);
+    expect(elapsedMs, `${label} 重算耗时（毫秒）`).toBeLessThanOrEqual(recomputeTimeoutMs[label]);
   };
   await configure('asc', 0);
   await measure('first', 1, 10000);
@@ -79,4 +91,4 @@ it('AC-EMP-16 万人主职首算、无变化重算、反向全量变更', async 
       ),
     ).toEqual([{ n: 10000, lo: 1, hi: 10000 }]);
   });
-}, 120_000);
+}, 240_000);
