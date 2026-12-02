@@ -292,7 +292,7 @@ describe('AC-HA-F482 员工素质结构报表导出', () => {
       [exportPath(BASE, 'quality', AS_OF, 'csv'), 400],
       [exportPath(BASE, 'quality', `${AS_OF}&employType=external`, 'data'), 400],
       [exportPath(BASE, 'quality', `${AS_OF}&departmentId=bad`, 'data'), 400],
-      [exportPath(BASE, 'position', AS_OF, 'data'), 404],
+      [exportPath(BASE, 'position', AS_OF, 'data'), 400], // F-605：任职结构 CSV 拒绝 XLSX mode
       [exportPath(BASE, 'unknown', AS_OF, 'data'), 404],
       [exportPath(BASE, 'quality', AS_OF, 'data'), 403, denied],
     ];

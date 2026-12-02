@@ -42,12 +42,12 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
     hrDashboardPage: '940e93ac60ed',
-    indicatorRows: '2a2ce234f174',
+    indicatorRows: '2b42f2b08632',
     pageRows: '75e6a62ba7ec',
   },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
-    loadBoard: '76863ba3009e',
+    loadBoard: 'eb89bd5c2e53',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
@@ -57,8 +57,8 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
-    loadEstablishment: '9d1aaa21936a',
-    loadMovement: '6dcd74d67e1f',
+    loadEstablishment: '691e52440876',
+    loadMovement: 'f4d1d879777d',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
     requireProcessCandidates: '643b871130c1',
@@ -82,16 +82,22 @@ export const DIGESTS: Digests = {
     requireSequenceCandidates: '46cd58baaf63',
     requireStructureCandidates: 'a283954c3272',
   },
+  'apps/api/src/modules/analytics/hr-structure-position.ts': {
+    SOURCE_OBJECT: '7ef703fc06b6',
+    positionSourceAccess: '76eb0ad36f5e',
+  },
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
     boardContext: '013df3956042',
+    exportPositionCsv: 'dd4f032802db',
     loadBoardPeople: 'd5fd0197bc2c',
+    loadReport: 'd9cce6c05dba',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
     'route:GET /api/tenant/analytics/hr-structure': '00896f567ce3',
     'route:GET /api/tenant/analytics/hr-structure/components/:code': 'a2d512ef7aa3',
     'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '97a8787bddee',
-    'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'b7d824e8d5d8',
-    'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': '3fc022206c15',
+    'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'd8f5024cff5a',
+    'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': 'e4e37d7c5e42',
   },
   'apps/api/src/modules/analytics/hr-structure.ts': {
     structurePeople: '11fe4ee731ec',
@@ -103,6 +109,9 @@ export const DIGESTS: Digests = {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
     organizationCandidateObject: '7bc638215b5f',
     'route:GET /api/tenant/analytics/organization-candidates': 'bbb7a80d499a',
+  },
+  'apps/api/src/modules/analytics/stat-report-csv.ts': {
+    exportReportCsv: '24303ff4d3ea',
   },
   'apps/api/src/modules/analytics/team-dashboard-routes.ts': {
     'route:GET /api/tenant/analytics/team-dashboard': 'c4225d98f12e',
@@ -2533,7 +2542,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '0c861c124bea',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',
   'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage': '897faf88302f',
-  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': 'd76277a6cea4',
+  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': '33f076dd14b9',
   'apps/api/src/modules/analytics/hr-dashboard.ts#pageRows': '377049583bce',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': '8c88fc787a2c',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': '6afda6854d9e',
@@ -2548,8 +2557,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'b1ba560dc863',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
     'baf43a98850f',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '9c213e793bfb',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': '32c4e047085a',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '0a4f1b51f033',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': '49fc4373792b',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#approvalVisible': '55c173015a83',
@@ -2567,8 +2576,12 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage': '6b57c5c0d168',
   'apps/api/src/modules/analytics/hr-structure-candidates.ts#requireSequenceCandidates': '3a69953ebf24',
   'apps/api/src/modules/analytics/hr-structure-candidates.ts#requireStructureCandidates': '7fe55377c647',
+  'apps/api/src/modules/analytics/hr-structure-position.ts#SOURCE_OBJECT': '962a8dd9a03e',
+  'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess': 'faaca1c42e5f',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#boardContext': '89ec78ef64e3',
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#exportPositionCsv': '0aeb58314289',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#loadBoardPeople': 'c760ba4bc9e3',
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#loadReport': '06c220854528',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#projectMember': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#reportContext': '5a3beab87101',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': '798edfc193f5',
@@ -2577,15 +2590,16 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
     '5a6c5c5d9d6d',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report':
-    '0268098fd8cb',
+    '180c56cf6367',
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
-    '90caf0136978',
+    'cd089ff38cc1',
   'apps/api/src/modules/analytics/hr-structure.ts#structurePeople': '243a2b647817',
   'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0e998dea5cba',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
     '7de20c99666d',
+  'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': 'cff427258c95',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard':
     '7326924f2124',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/components/:code':
