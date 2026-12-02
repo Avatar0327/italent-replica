@@ -142,7 +142,7 @@ it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省�
   const { employeeId, id } = await json<InternReceipt>(
     await f.create({
       ...input,
-      fields: { ...input.fields, [workplace]: adapted.fields[workplace] },
+      fields: { ...input.fields, [workplace]: (adapted.fields as Record<string, unknown>)[workplace] },
       profile: adapted.profile,
     }),
     201,
