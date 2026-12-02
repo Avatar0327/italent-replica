@@ -366,9 +366,14 @@ export async function loadEstablishment(
   const schemes = new Map(
     (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
   );
-  const rangesOf = (capacity: CapacityRecord) => schemes.get(capacity.schemeId)?.occupancyRanges ?? [];
+  const schemeOf = (capacity: CapacityRecord) => {
+    const scheme = schemes.get(capacity.schemeId);
+    // 空占编条件是有效配置，缺失方案则无法确认占编口径。
+    if (!scheme) throw new AppError('SERVICE_UNAVAILABLE', '暂无法确认组织编制的占编方案');
+    return scheme;
+  };
   // 方案明确列出的雇佣关系（含外部人员）才会让对应的人参与实有与预增 / 预减；其他流动指标仍是内部员工 + 实习生（F-546）
-  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(rangesOf(c), WORKING_TYPES)))];
+  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(schemeOf(c).occupancyRanges, WORKING_TYPES)))];
   // P1-1：复用两报表实有人员的同日可见集合；未来目标部门可见不能扩大员工候选。
   const visible =
     (await snapshots(tx, { ...a, asOf: day }, [day], [...new Set([...WORKING_TYPES, ...types])])).get(day) ?? [];
@@ -387,8 +392,8 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
-    occupancyRanges: rangesOf(capacity),
-    excludedOrgIds: schemes.get(capacity.schemeId)?.excludedOrgIds ?? [],
+    occupancyRanges: schemeOf(capacity).occupancyRanges,
+    excludedOrgIds: schemeOf(capacity).excludedOrgIds,
     occupants: visible,
   }));
 }

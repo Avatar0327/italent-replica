@@ -36,11 +36,11 @@ export const HR_MOVEMENT_POLICIES = defineTable('hr-movement', {
       'hr-movement-routes.ts 报表：固定键，单元格是范围内的计数 / 比率',
     ),
   ),
-  // F-482 导出（各月 / 各机构两个页签）：响应是 xlsx 文件，内容 = 同一份报表（同一对象查看权与数据范围裁剪），不新增授权项
   [`GET ${HR_MOVEMENT_BASE}/reports/:report/export`]: report(
     fixed(
       ['file'],
-      'hr-movement-routes.ts 报表导出：xlsx 文件，行列与页面报表同一份范围内的计数 / 比率；每次成功导出写一条对象操作日志',
+      'F-482 各月 / 各机构 XLSX；F-605 §7 组织编制 CSV 只含授权编制对象行名、方案口径七列和本级编制合计。' +
+        '同页面报表投影，成功操作日志提交后交付',
     ),
   ),
 });
