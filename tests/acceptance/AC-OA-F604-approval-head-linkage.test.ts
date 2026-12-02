@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { bootstrapTenantAdmin } from '@italent/api';
-import { sql } from '@italent/db';
+import { getTenant, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { setup, storedRows } from './AC-OA-02-05-support.js';
@@ -77,7 +77,8 @@ const state = async ({ w, id }: Pick<Ctx, 'w' | 'id'>) => ({
 
 /** 只用替身搭建已提交单据，审批写入与权限配置均走真实 createApp 授权器。 */
 async function realApprover({ w, id }: Pick<Ctx, 'w' | 'id'>) {
-  const { db, tenant } = w;
+  const { db } = w;
+  const tenant = (await getTenant(db, w.tenant.id))!;
   const api = tenantApi(db, { authorize: undefined, clock: w.clock });
   const admin = await addMember({ db, tenant } as PermissionWorld, 'f604-admin');
   const adminRecord = await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: admin.id }, cmd());
