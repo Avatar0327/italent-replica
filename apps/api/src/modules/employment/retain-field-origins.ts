@@ -32,22 +32,25 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
           AND (o.source_business_id=${source.id}::uuid OR o.source_record_id=${source.id}::uuid)
         GROUP BY o.business_id
       )
-      SELECT d.business_id AS "businessId", p.id AS "payloadVersionId", r.id AS "recordId",
-        CASE WHEN r.id IS NULL THEN to_jsonb(p) ELSE COALESCE(snap.body, to_jsonb(r)) END AS fields,
+      SELECT d.business_id AS "businessId", target_payload.id AS "payloadVersionId", r.id AS "recordId",
+        CASE WHEN r.id IS NULL THEN to_jsonb(target_payload) ELSE COALESCE(snap.body, to_jsonb(r)) END AS fields,
         d.fields AS "fieldCodes"
       FROM dependencies d
       JOIN LATERAL (
         SELECT * FROM employment_payload_versions WHERE tenant_id=${ctx.tenantId}
           AND employee_id=${source.employeeId}::uuid AND business_id=d.business_id
         ORDER BY version_no DESC LIMIT 1
-      ) p ON true
+      ) target_payload ON true
       JOIN LATERAL (
-        SELECT state FROM employment_state_events WHERE tenant_id=p.tenant_id
-          AND employee_id=p.employee_id AND business_id=p.business_id ORDER BY event_no DESC LIMIT 1
+        SELECT state FROM employment_state_events WHERE tenant_id=target_payload.tenant_id
+          AND employee_id=target_payload.employee_id AND business_id=target_payload.business_id
+        ORDER BY event_no DESC LIMIT 1
       ) s ON true
-      LEFT JOIN employment_records r ON r.tenant_id=p.tenant_id AND r.employee_id=p.employee_id AND r.id=p.business_id
+      LEFT JOIN employment_records r ON r.tenant_id=target_payload.tenant_id
+        AND r.employee_id=target_payload.employee_id AND r.id=target_payload.business_id
       LEFT JOIN employment_timeline t ON t.tenant_id=r.tenant_id AND t.employee_id=r.employee_id AND t.record_id=r.id
-      LEFT JOIN employment_timeline anchor ON anchor.tenant_id=p.tenant_id AND anchor.employee_id=p.employee_id
+      LEFT JOIN employment_timeline anchor ON anchor.tenant_id=target_payload.tenant_id
+        AND anchor.employee_id=target_payload.employee_id
         AND anchor.record_id=${source.id}::uuid
       LEFT JOIN LATERAL (
         SELECT to_jsonb(v) AS body FROM employment_payload_versions v
@@ -57,7 +60,7 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
       WHERE (s.state='effective' AND r.id IS NOT NULL AND (
           (t.start_date,t.sort_order)>(anchor.start_date,anchor.sort_order)
           OR ((t.record_id IS NULL OR anchor.record_id IS NULL)
-            AND employment_follows(p.tenant_id,${source.id}::uuid,r.id))
+            AND employment_follows(target_payload.tenant_id,${source.id}::uuid,r.id))
         ))
         OR (s.state IN ('draft','in_review','approved','rejected') AND r.id IS NULL
           AND ${pendingAfterSource(
@@ -66,7 +69,11 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
               businessId: source.id,
               effectiveDate: sql`COALESCE(anchor.start_date,${source.payload.effectiveDate}::date)`,
             },
-            { businessId: sql`p.business_id`, kind: sql`p.kind`, effectiveDate: sql`p.effective_date` },
+            {
+              businessId: sql`target_payload.business_id`,
+              kind: sql`target_payload.kind`,
+              effectiveDate: sql`target_payload.effective_date`,
+            },
           )})
       ORDER BY d.business_id
     `),
