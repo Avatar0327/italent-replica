@@ -10,6 +10,7 @@ import {
   numeric,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -17,6 +18,7 @@ import {
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { adminRegions } from './admin-regions.js';
 import { employmentEmployees, employmentRecords } from './employment.js';
 import { qlCategories, qlLevels } from './qualification.js';
 import { tenants } from './tenancy.js';
@@ -73,6 +75,7 @@ function employeeFields() {
     nation: text('nation'),
     nationality: text('nationality'),
     registAddress: text('regist_address'),
+    nativeRegionCode: text('native_region_code'),
     marryCategory: text('marry_category'),
     politicalStatus: text('political_status'),
     workDate: date('work_date', { mode: 'string' }),
@@ -147,12 +150,20 @@ export const personnelEmployeeVersions = pgTable(
       .notNull()
       .default(sql`'{}'::jsonb`),
     ...employeeFields(),
+    nativeRegionLevel: smallint('native_region_level').default(1).notNull(),
   },
   (t) => [
     check('personnel_employee_custom_fields_object', sql`jsonb_typeof(${t.customFields}) = 'object'`),
     unique('personnel_employee_versions_owner_id').on(t.tenantId, t.employeeId, t.id),
     unique('personnel_employee_versions_revision').on(t.tenantId, t.employeeId, t.revision),
     employeeFk('personnel_employee_versions_employee_fk', t),
+    // F-605 §2：沿用 P1 的字典组合键；业务字段 NULL 时允许未填。
+    check('personnel_employee_versions_native_region_level', sql`${t.nativeRegionLevel} = 1`),
+    foreignKey({
+      name: 'personnel_employee_versions_native_region_fk',
+      columns: [t.nativeRegionCode, t.nativeRegionLevel],
+      foreignColumns: [adminRegions.code, adminRegions.level],
+    }),
     foreignKey({
       name: 'personnel_employee_previous_fk',
       columns: [t.tenantId, t.employeeId, t.previousVersionId],

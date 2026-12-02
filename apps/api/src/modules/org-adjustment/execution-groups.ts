@@ -6,6 +6,7 @@ import { and, eq, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { rowsOf } from '../approval/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
+import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
   readonly id: string;
@@ -25,7 +26,14 @@ interface OrgExecutionItem {
 type TransferRow = typeof orgAdjustmentTransferItems.$inferSelect;
 type TransferExecutionItem = Pick<
   TransferRow,
-  'id' | 'seq' | 'employeeId' | 'departmentId' | 'departmentItemId' | 'execPhase' | 'executionResult'
+  | 'id'
+  | 'seq'
+  | 'employeeId'
+  | 'departmentId'
+  | 'departmentItemId'
+  | 'generatedByItemId'
+  | 'execPhase'
+  | 'executionResult'
 > & { readonly adjustType: 'transfer' };
 
 export type ExecutionItem = OrgExecutionItem | TransferExecutionItem;
@@ -108,13 +116,26 @@ export async function loadExecutionItems(
       employeeId: t.employeeId,
       departmentId: t.departmentId,
       departmentItemId: t.departmentItemId,
+      generatedByItemId: t.generatedByItemId,
       execPhase: t.execPhase,
       executionResult: t.executionResult,
     })
     .from(t)
-    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId), sql`${t.generatedByItemId} IS NULL`));
-  // 生成行随 11c2 / 11d 的发起组接入；这里仅发现独立的用户行。
-  return [...orgs, ...transfers.map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' }))];
+    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId)));
+  // 暂存的来源组织行不执行，它的生成行跟随不执行（§8.2：不进数据量、暂停范围与执行组）
+  const staged = new Set(
+    rowsOf<{ id: string }>(
+      await tx.execute(sql`SELECT id FROM org_adjustment_org_items
+        WHERE tenant_id=${tenantId} AND adjustment_id=${adjustmentId}::uuid AND is_staged`),
+    ).map((row) => row.id),
+  );
+  // 换负责人生成行（11c2-a）与手写行同样独立成组，经 executionRefs 依赖来源组织行；停用转移生成行随 11d。
+  return [
+    ...orgs,
+    ...transfers
+      .filter((item) => !followsStaged(item, staged))
+      .map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' })),
+  ];
 }
 
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
@@ -263,5 +284,7 @@ export function executionTable(group: ExecutionGroup) {
 }
 
 export function executionRefs(item: ExecutionItem) {
-  return item.adjustType === 'transfer' ? [item.departmentItemId] : [item.parentItemId, item.transferToItemId];
+  return item.adjustType === 'transfer'
+    ? [item.departmentItemId, item.generatedByItemId]
+    : [item.parentItemId, item.transferToItemId];
 }

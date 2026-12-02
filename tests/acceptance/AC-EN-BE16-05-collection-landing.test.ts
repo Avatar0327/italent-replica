@@ -167,6 +167,32 @@ it('AC-EN-BE16-05 管理员新建或修改模板时拒绝无法填写的必填�
   expect(await json(await x.request('GET', detail))).toEqual(before);
 });
 
+it('AC-HA-F605-03 采集模板、匿名草稿及提交端口拒绝籍贯省份', async () => {
+  const x = await collectionWorld(true);
+  const previous = await x.person();
+  const before = await x.state();
+  const templatePath = '/api/tenant/onboarding/collection-templates/' + x.task.templateId;
+  const template = await json(await x.request('GET', templatePath));
+  expect(
+    await json(
+      await x.request('PATCH', templatePath, {
+        ifMatch: template.revision,
+        body: { fields: [...template.fields, { objectCode: profile, fieldCode: 'nativeRegionCode' }] },
+      }),
+      400,
+    ),
+  ).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+  const input = { ...x.input, profile: { ...x.input.profile, nativeRegionCode: '110000' } };
+  for (const write of [saveDraft, submit]) {
+    await expect(x.tenant((tx) => write(tx, x.expected(1), x.target, input))).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+  }
+  expect(await x.person()).toEqual(previous);
+  expect(await x.state()).toEqual(before);
+  expect(await json(await x.request('GET', templatePath))).toEqual(template);
+});
+
 it('AC-EN-BE16-05 草稿允许缺子集，提交须齐全，完成后人员版本与子集来源一致', async () => {
   const x = await collectionWorld();
   const previous = await x.person();

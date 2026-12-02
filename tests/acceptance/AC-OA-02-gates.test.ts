@@ -34,7 +34,7 @@ describe('AC-OA-02 新负责人须在本组织（DEC-644 A-12）', () => {
     expect((await w.checked(view.id)).valid).toBe(true);
   });
 
-  it('负责人变化：两项联动必填；任一为“是” → 400 HEAD_LINKAGE_NOT_AVAILABLE；负责人未变不许填', async () => {
+  it('负责人变化：两项联动必填；指定新负责人的上级须同时选“调整”；负责人未变不许填联动', async () => {
     const w = await itemsWorld(testDb().db, 'oa02');
     const inside = await w.person('内部负责人', w.a);
     const view = await w.created();
@@ -45,13 +45,12 @@ describe('AC-OA-02 新负责人须在本组织（DEC-644 A-12）', () => {
       400,
       'VALIDATION_FAILED',
     );
-    for (const flag of ['transferOldHeadSubordinates', 'adjustNewHeadManager'])
-      await expectError(
-        await w.addItem(view.id, { ...base, ...linkage, [flag]: true }),
-        400,
-        'VALIDATION_FAILED',
-        'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-      );
+    // 11c2-a 起联动为“是”不再整体拒绝（生成行见 AC-OA-02-05-generated）；只剩选项之间的一致性校验
+    await expectError(
+      await w.addItem(view.id, { ...base, ...linkage, newHeadManagerId: inside.employeeId }),
+      400,
+      'VALIDATION_FAILED',
+    );
     await expectError(await w.addItem(view.id, { ...rename(w.a), ...linkage }), 400, 'VALIDATION_FAILED');
     expect(await w.rows(view.id)).toEqual([]);
   });
