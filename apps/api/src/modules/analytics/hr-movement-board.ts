@@ -20,6 +20,8 @@ import {
   type HrMovementCode,
   type MovementMonth,
 } from '@italent/domain';
+import { matchesOccupancy, occupancyEmployTypes } from '../establishment/employment-check.js';
+import { WORKING_TYPES } from './hr-dashboard.js';
 import { unavailableBoardSelection, type BoardLinkage } from './board-query.js';
 import type { MovementSource } from './hr-movement-query.js';
 import type { MovementData, MovementEstablishment, MovementExit } from './hr-movement.js';
@@ -68,6 +70,7 @@ export function filterMovementRows(data: MovementData, inside: (member: Member) 
     exits: data.exits.filter(inside),
     hires: data.hires.filter(inside),
     transfers: data.transfers.filter(inside),
+    internalExits: data.internalExits.filter(inside),
     window: {
       exits: data.window.exits.filter(inside),
       hires: data.window.hires.filter(inside),
@@ -226,8 +229,10 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
   // 窗口 = 近 12 个自然月（含 asOf 所在月），司龄 ≤ 0.083 年（F-431②）；
   // ratio = 该部门人数 ÷ 近 12 个月“入职一个月内离职”的总人数（不是部门在职人数）；先取每人最后一次离职，再看它是否
   // 入职一个月内离职（司龄按那次离职所在任职周期的入职日期算）
+  // 规格口径只计正式员工，不含实习生（F-544，DEC-962 U11）；概览与明细共用这一处裁剪
   '6.32': (x) => {
-    const early = x.data.window.exits.filter((e) =>
+    // 先裁剪离职当次为正式员工的候选，再每人取末次、判司龄（F-544）：同一人后来重聘为实习生的离职不挤掉它
+    const early = x.data.internalExits.filter((e) =>
       withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
     );
     return { members: early, groups: grouped(early, (e) => byId(e.departmentId, (id) => x.tree.name(id))) };
@@ -238,8 +243,8 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
     groups: x.establishment.map((e) => ({
       key: e.id,
       label: x.tree.name(e.orgId),
-      members: actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId),
-      columns: establishmentColumns(e, actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId).length),
+      members: actualStaff(x.tree, e),
+      columns: establishmentColumns(e, actualStaff(x.tree, e).length),
     })),
   }),
 };
@@ -282,9 +287,23 @@ export function movementLookupsByComponent(x: MovementLookup, linkage: readonly 
   };
 }
 
-/** 某组织（含下级）在 day 的时点在职人员。 */
-export const actualStaff = (data: MovementData, day: string, tree: OrgTree, orgId: string) =>
-  unique((data.snapshots.get(day) ?? []).filter((m) => tree.chain(m.departmentId).includes(orgId)));
+/**
+ * 某编制对象（含下级组织）在取数日的实有人员：时点在职、不在方案的不占编组织里，且命中所属方案的占编人员范围
+ * （F-546，与预增 / 预减同一个 matchesOccupancy 与组织排除；方案没配范围时内部员工 + 实习生全部计占编）。
+ */
+export const actualStaff = (tree: OrgTree, e: MovementEstablishment) => {
+  // 没配范围时只计内部员工 + 实习生；配了范围按范围里列出的雇佣关系（含外部人员）匹配
+  const types = occupancyEmployTypes(e.occupancyRanges, WORKING_TYPES);
+  return unique(
+    e.occupants.filter(
+      (m) =>
+        types.includes(m.occupancy.employType ?? '') &&
+        !e.excludedOrgIds.includes(m.departmentId ?? '') &&
+        tree.chain(m.departmentId).includes(e.orgId) &&
+        matchesOccupancy(m.occupancy, e.occupancyRanges),
+    ),
+  );
+};
 export const establishmentColumns = (e: MovementEstablishment, actual: number): EstablishmentColumns => ({
   orgId: e.orgId,
   localCapacity: e.localCapacity,

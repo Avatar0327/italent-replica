@@ -6,8 +6,7 @@
  * - GET …/hr-structure/components/:code/export：授权明细全量 CSV，成功交付前写操作日志（F-547）；
  * - GET …/hr-structure/reports/:report?asOf=&employType=&departmentId=&departmentIncludeChildren=：
  *   一级组织 × 列的报表（字典维度按字典展开）。
- * - GET …/hr-structure/reports/quality/export?<页面当前筛选>&mode=data|formula：员工素质结构的 xlsx 下载
- *   （F-482，DEC-803②、DEC-809；岗位结构页签不导出）。
+ * - GET …/hr-structure/reports/:report/export：素质结构 XLSX（F-482），任职结构 CSV（F-605 §7）。
  * 看板对象 TenantBase.HrStructure、报表对象 TenantBase.HrStructureReport，各自的查看权与数据范围。
  */
 import { isUuid, withTenant, type Tx } from '@italent/db';
@@ -17,6 +16,7 @@ import {
   HR_STRUCTURE_REPORT_EMPLOY_TYPES,
   HR_STRUCTURE_REPORT_OBJECT,
   HR_STRUCTURE_REPORTS,
+  type HrStructureReportCode,
 } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { AppError } from '../../errors.js';
@@ -26,12 +26,14 @@ import { pageQuery } from '../job/context.js';
 import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import type { BoardOutlet } from './board-query.js';
-import { COMPONENT_EXPORT_PAGE, exportComponent } from './component-export.js';
+import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
 import { requireStructureCandidates } from './hr-structure-candidates.js';
+import { positionCategories, positionSourceAccess } from './hr-structure-position.js';
 import { structureBoardQuery } from './hr-structure-query.js';
 import { jobDictionary, orgTree, structurePeople, type StructurePerson } from './hr-structure.js';
 import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
+import { exportReportCsv, reportCsvLimit } from './stat-report-csv.js';
 import { exportMode, exportStatReport } from './stat-report-export.js';
 import { qualitySheet } from './stat-report-layout.js';
 import {
@@ -41,7 +43,6 @@ import {
   structureComponents,
   structureReport,
   structureRowsByComponent,
-  type StructureFilter,
   type StructureLookup,
 } from './hr-structure-board.js';
 
@@ -114,14 +115,39 @@ export async function lookupOf(tx: Tx, tenantId: string, asOf: string): Promise<
   };
 }
 
-/** 员工结构报表沿用原部门筛选。 */
-function loadPeople(deps: TenantRouteDeps, ctx: Analytics, types: readonly string[], filter: StructureFilter) {
+const POSITION_QUERY_KEYS = ['asOf', 'employType', 'departmentId', 'departmentIncludeChildren'];
+function reportQuery(c: Context, report: HrStructureReportCode) {
+  if (report === 'position') {
+    validateComponentExportQuery(c, POSITION_QUERY_KEYS, '任职结构查询包含不支持或重复的参数');
+  }
+  return { employType: employTypeQuery(c), filter: departmentFilter(c) };
+}
+
+/** JSON 和文件共用候选、部门过滤和投影。素质结构 XLSX 保留完整平均精度。 */
+function loadReport(
+  deps: TenantRouteDeps,
+  ctx: Analytics,
+  report: HrStructureReportCode,
+  query: ReturnType<typeof reportQuery>,
+) {
   const { base, scope, asOf } = ctx;
-  return withTenant(deps.db, base.tenantId, async (tx) => {
-    const lookup = await lookupOf(tx, base.tenantId, asOf);
-    const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope }, types);
-    return { lookup, people: filterPeople(people, filter, lookup.tree) };
-  });
+  return withTenant(
+    deps.db,
+    base.tenantId,
+    async (tx) => {
+      const position = report === 'position' ? await positionSourceAccess(tx, deps, base) : undefined;
+      const lookup = await lookupOf(tx, base.tenantId, asOf);
+      const types = employTypes(query.employType);
+      const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope, position }, types);
+      const candidates = filterPeople(people, query.filter, lookup.tree);
+      const categories = position?.category ? await positionCategories(tx, base.tenantId, asOf, candidates) : [];
+      return {
+        organizationCount: () => new Set(candidates.map((person) => lookup.tree.level1(person.departmentId))).size,
+        project: (exact = false) => structureReport(report, candidates, lookup, { exact, categories }),
+      };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }
 
 /**
@@ -240,28 +266,27 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
   router.get(`${HR_STRUCTURE_BASE}/reports/:report`, async (c) => {
     const ctx = await reportContext(c, deps);
     const report = reportOf(c);
-    const employType = employTypeQuery(c);
-    const { lookup, people } = await loadPeople(deps, ctx, employTypes(employType), departmentFilter(c));
+    const query = reportQuery(c, report.code);
+    const result = await loadReport(deps, ctx, report.code, query);
     return c.json({
       asOf: ctx.asOf,
       report: report.code,
       name: report.name,
-      employType,
+      employType: query.employType,
       hasDataPermission: ctx.scope.hasDataPermission,
-      ...structureReport(report.code, people, lookup),
+      ...result.project(),
     });
   });
 
-  // 导出：只有「员工素质结构」；与页面报表接口同一份数据与裁剪，平均值不取整（F-482）
   router.get(`${HR_STRUCTURE_BASE}/reports/:report/export`, async (c) => {
     const ctx = await reportContext(c, deps);
     const report = reportOf(c);
-    if (report.code !== 'quality') throw new AppError('NOT_FOUND', '该报表没有导出');
-    const mode = exportMode(c);
-    const employType = employTypeQuery(c);
-    const filter = departmentFilter(c);
-    const { lookup, people } = await loadPeople(deps, ctx, employTypes(employType), filter);
-    const page = structureReport(report.code, people, lookup, { exact: true });
+    const mode = report.code === 'quality' ? exportMode(c) : undefined;
+    const query = reportQuery(c, report.code);
+    const result = await loadReport(deps, ctx, report.code, query);
+    if (mode === undefined) return exportPositionCsv(c, deps, ctx, result, report.name);
+    const page = result.project(true);
+    const { employType, filter } = query;
     return exportStatReport(c, deps, ctx.base, {
       object: HR_STRUCTURE_REPORT_OBJECT,
       reportCode: report.code,
@@ -277,6 +302,37 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
       layout: (stamp) => qualitySheet(page, stamp),
     });
   });
+}
+
+function exportPositionCsv(
+  c: Context<TenantEnv>,
+  deps: TenantRouteDeps,
+  ctx: Analytics,
+  result: Awaited<ReturnType<typeof loadReport>>,
+  name: string,
+) {
+  // 先按同一批候选判物理行上限，超限时无需构建动态列的全表单元格。
+  const overflow = reportCsvLimit(c, result.organizationCount(), true);
+  if (overflow) return overflow;
+  const page = result.project();
+  return exportReportCsv(
+    c,
+    deps,
+    ctx.base,
+    {
+      family: 'hr-structure',
+      object: HR_STRUCTURE_REPORT_OBJECT,
+      reportCode: 'position',
+      name,
+      asOf: ctx.asOf,
+      rowHeader: '一级组织',
+    },
+    {
+      columns: page.columns,
+      rows: page.rows.map(({ organizationName, cells }) => ({ label: organizationName, cells })),
+      summary: page.summary,
+    },
+  );
 }
 
 function reportOf(c: Context) {
