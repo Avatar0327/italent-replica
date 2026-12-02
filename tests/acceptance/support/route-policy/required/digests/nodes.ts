@@ -3806,7 +3806,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/reporting-cycle.ts#recordWindow': ['f2fbdd061d3e', '62e8e764268e'],
   'apps/api/src/modules/employment/reporting-cycle.ts#windowBefore': ['6708cd445fc0', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/retain-field-origins.ts#currentValue': ['e8bb0d777e4e', 'cbe64d8c606e'],
-  'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': ['89b88f7c8d78', '2085d03998f6'],
+  'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': ['a49ac1a26377', '2085d03998f6'],
   'apps/api/src/modules/employment/retire-rehire-eligibility.ts#RETIRE_REHIRE_REQUIRES_RETIREMENT': [
     'ed86e2a5f659',
     'e3b0c44298fc',
@@ -4105,7 +4105,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/timeline.ts#neighbors': ['2243809ee4de', 'f05ae227e7b1'],
   'apps/api/src/modules/employment/timeline.ts#neighborsAt': ['c27b6e27d5b0', '5eef0543e3c6'],
   'apps/api/src/modules/employment/timeline.ts#operationKey': ['7dc50fad8fa0', '7a645dc8391f'],
-  'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate': ['01ded0bb16cb', '7a645dc8391f'],
+  'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate': ['162baa9de16c', '7a645dc8391f'],
   'apps/api/src/modules/employment/timeline.ts#reattachFutureTransfers': ['27ff6e77bd68', '8e125b2f2fed'],
   'apps/api/src/modules/employment/timeline.ts#removeEmploymentTimeline': ['fb397b8fa460', '03a04dc383c5'],
   'apps/api/src/modules/employment/timeline.ts#shiftSameDay': ['c0e0a796110b', 'ab1b7781ffac'],
