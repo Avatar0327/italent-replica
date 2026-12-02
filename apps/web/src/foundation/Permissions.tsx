@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
+import { ApiError } from './client.js';
 import {
   emptyPermissions,
   loadSnapshot,
@@ -13,7 +14,7 @@ interface PermissionState {
   loading: boolean;
   error?: unknown;
   refresh(): void;
-  ensure(object: string, signal: AbortSignal, fresh?: boolean): Promise<ObjectPermission | undefined>;
+  ensure(object: string, signal: AbortSignal, mode?: 'recovery'): Promise<ObjectPermission | undefined>;
 }
 const PermissionContext = createContext<PermissionState>({
   snapshot: emptyPermissions,
@@ -73,8 +74,9 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
     return () => current.controller.abort();
   }, [api, context.tenantId, context.identityKey, generation]);
   const ensure = useCallback(
-    async (object: string, signal: AbortSignal, fresh = false) => {
+    async (object: string, signal: AbortSignal, mode?: 'recovery') => {
       if (state.loading || state.error || signal.aborted) return undefined;
+      const fresh = mode === 'recovery';
       const cached = state.snapshot.objects[object];
       if (!fresh && cached && !cached.summary) return cached;
       const current = epoch.current;
@@ -96,6 +98,8 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
         const permission = await pending;
         return signal.aborted || current.controller.signal.aborted ? undefined : permission;
       } catch (error) {
+        // 拒权恢复的临时读取失败交给原表单继续锁定并重读。
+        if (fresh && error instanceof ApiError && (error.status === 0 || error.status >= 500)) return undefined;
         if (!signal.aborted && !current.controller.signal.aborted) setState((value) => ({ ...value, error }));
         return undefined;
       }

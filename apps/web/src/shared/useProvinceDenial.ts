@@ -31,7 +31,7 @@ export function useProvinceDenial(form: FormInstance, object: string, key: strin
     const retry: Retry = async (loadPermission) => {
       set({ key });
       try {
-        const permission = await loadPermission(object, new AbortController().signal, true);
+        const permission = await loadPermission(object, new AbortController().signal, 'recovery');
         if (!permission) {
           draft = cleared;
           edited = [];
