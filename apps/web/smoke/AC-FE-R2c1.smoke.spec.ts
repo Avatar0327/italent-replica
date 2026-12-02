@@ -334,15 +334,22 @@ for (const draft of [false, true]) {
     if (!draft) await pickResult(page, form);
     editableFields.pop();
     view = draft;
+    if (server.business) {
+      server.business.revision += 1;
+      server.business.fields = { [province]: null };
+    }
     server.rejectProvince = true;
     await form.getByRole('button', { name: /提\s*交$/ }).click();
     await expect.poll(() => server.writes[0]?.body.fields).toEqual({ [province]: '440000' });
     await expect(select).toHaveCount(0);
     await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
-    await expect(form.getByText('北京市', { exact: true })).toHaveCount(draft ? 1 : 0);
+    await expect(form.getByText('北京市', { exact: true })).toHaveCount(0);
+    const region = form.locator('.ant-form-item').filter({ has: page.getByText('工作地省份', { exact: true }) });
+    await expect(region.getByText('未填', { exact: true })).toHaveCount(draft ? 1 : 0);
     await form.getByRole('button', { name: /提\s*交$/ }).click();
     await expect(form).toHaveCount(0);
     expect(server.writes[1]!.path).toBe(draft ? submitPath : create);
+    expect(server.writes[1]!.ifMatch).toBe(draft ? '2' : '4');
     expect(server.writes[1]!.body.fields ?? {}).not.toHaveProperty(province);
   });
 }
