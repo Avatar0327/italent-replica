@@ -65,13 +65,16 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
       });
     },
     voidedPayload: voidedSchema({ ref: voidedLowerRef }),
-    project(body) {
+    project(body, { commandId, completedAt }) {
       const row = action === 'startBatch' ? undefined : receipt.parse(body);
       return {
+        commandId,
         commandType,
         status: 'succeeded',
+        businessType: null,
         businessId: row?.id ?? null,
         revision: row?.revision ?? null,
+        completedAt,
         httpStatus: action === 'start' ? 201 : 200,
       };
     },

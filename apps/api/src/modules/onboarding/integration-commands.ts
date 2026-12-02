@@ -3,7 +3,7 @@ import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
 import { withdraw } from '../approval/actions.js';
 import { schedulerAwareContext } from '../approval/context.js';
-import { activeInstanceOf } from '../approval/store.js';
+import { activeInstanceOf, loadInstance } from '../approval/store.js';
 import { notifyMessage } from '../approval/notifications.js';
 import { loadAssessment, saveAssessment } from '../employment/assessment-store.js';
 import { requireAssessmentResubmitRight } from '../employment/assessment-access.js';
@@ -138,10 +138,12 @@ export async function withdrawIntegrationAssessments(
     try {
       await requireAssessmentResubmitRight(tx, deps, ctx, id);
       await tx.transaction(async (savepoint) => {
-        await withdraw(savepoint, schedulerAwareContext(ctx), instance.id);
-        if (instance.status !== 'returned') return;
+        // 沿用审批引擎的锁序：调用方已锁员工，先锁考核单，再锁审批实例。
         const assessment = await loadAssessment(savepoint, ctx.tenantId, id, true);
-        if (assessment.status === 'rejected')
+        const locked = await loadInstance(savepoint, ctx.tenantId, instance.id, true);
+        const approvalCtx = schedulerAwareContext({ ...ctx, expectedRevision: locked.revision });
+        await withdraw(savepoint, approvalCtx, locked.id);
+        if (locked.status === 'returned' && assessment.status === 'rejected')
           await saveAssessment(savepoint, ctx, assessment, { status: 'cancelled' }, 'cancelled');
       });
     } catch (error) {
