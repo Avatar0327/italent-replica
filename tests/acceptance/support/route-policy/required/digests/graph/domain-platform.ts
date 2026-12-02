@@ -192,8 +192,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/platform/employee-self-service.ts#SELF_APPLICATION_BUTTONS',
   ],
   'packages/domain/src/platform/standard-presets.ts#grant': [
-    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_BUTTON',
-    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_FIELDS',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
     '#BE16_SEE_ALL',
     '#READ_ONLY_OBJECTS',
