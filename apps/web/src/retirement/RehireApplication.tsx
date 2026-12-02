@@ -1,6 +1,6 @@
 import { Alert, Button, Descriptions, Form, Modal, Space } from 'antd';
 import { useCallback, useState } from 'react';
-import { rejectionMessage } from '../foundation/client.js';
+import { ApiError, rejectionMessage } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { FormLock } from '../foundation/forms/FormLock.js';
 import { slotKey } from '../foundation/forms/slot.js';
@@ -25,9 +25,12 @@ import {
   rehireFields,
 } from './rehire-model.js';
 import { RehireFields } from './RehirePlan.js';
+import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
+import { provinceText } from '../shared/province-messages.js';
 import type { Latest } from '../foundation/forms/store.js';
 
 const businesses = `${apiRoot}/businesses`;
+const place = 'placeRegionCode';
 const blank = () => ({ effectiveDate: null });
 export type RehireApplicationTarget = { employeeId: string; id?: string };
 type Props = RehireApplicationTarget & { onClose(): void; onCreated(id: string): void };
@@ -51,6 +54,12 @@ export function RehireApplication(props: Props) {
 }
 
 type EditorProps = Props & { opening: Latest; read(): Promise<Latest> };
+function refreshProvinceOnDenial(error: unknown, form: ReturnType<typeof Form.useForm>[0], refresh: () => void) {
+  if (!(error instanceof ApiError) || ![403, 404].includes(error.status)) return;
+  form.resetFields([place]);
+  refresh();
+}
+
 function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorProps) {
   const [form] = Form.useForm();
   const [saved, setSaved] = useState(false);
@@ -58,7 +67,8 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
   const employee = employeePath(employeeId);
   const collection = `${employee}/businesses`;
   const path = id ? slotKey(businesses, id) : collection;
-  const permission = usePermissions(object).snapshot.objects[object];
+  const permissions = usePermissions(object);
+  const permission = permissions.snapshot.objects[object];
   const access = rehireApplicationAccess(permission);
   const writable = id ? access.edit : access.create;
   const availableFields = id
@@ -66,6 +76,7 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     : applicantFields.filter(
         (key) => fieldAccess(permission, rehireFields[key as keyof typeof rehireFields] ?? key).editable,
       );
+  if (!id && permissions.field(place).editable) availableFields.push(place);
   const editable = writable ? availableFields : [];
   const target = { ...snapshot, baseline: snapshot.values, read, collection: !id };
   const cmd = useRetireCommand(id ? businesses : collection, target, 'retire_rehire', async () => {});
@@ -116,8 +127,8 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
         form.setFieldsValue(confirmed.values);
         setSaved(true);
       } else onCreated(confirmed.id);
-    } catch {
-      // CommandStatus 显示服务端拒绝，保留表单值。
+    } catch (error) {
+      if (cmd.form.peek()?.status !== 'unknown') refreshProvinceOnDenial(error, form, permissions.refresh);
     }
   };
 
@@ -186,8 +197,26 @@ function RehireEditor(props: EditorProps) {
             )
           )}
           {!id && <RehireFields editable={editable} />}
+          <RehireProvince editable={editable.includes(place)} existing={!!id} values={current} />
         </Form>
       </FormLock>
     </Modal>
+  );
+}
+
+function RehireProvince({ editable, existing, values }: { editable: boolean; existing: boolean; values: Values }) {
+  const access = usePermissions(object).field(place);
+  if (!access.visible) return null;
+  if (editable)
+    return (
+      <Form.Item name={place} label={provinceText.place} preserve={false}>
+        <ProvinceSelect label={provinceText.place} />
+      </Form.Item>
+    );
+  if (existing && !Object.hasOwn(values, place)) return null;
+  return (
+    <Form.Item label={provinceText.place}>
+      <ProvinceName value={values[place]} />
+    </Form.Item>
   );
 }

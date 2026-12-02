@@ -6,6 +6,8 @@
 import type { Latest, Values } from '../foundation/forms/store.js';
 import { presetLabels, text } from './messages.js';
 import type { FieldValues, TransferFormModel, TransferPreview } from './types.js';
+import { province, provinceMode, transferFields, withoutProvince } from './province.js';
+import { provinceText } from '../shared/province-messages.js';
 
 const prefixed = (source: 'preset' | 'custom', values: FieldValues) =>
   Object.fromEntries(Object.entries(values).map(([code, value]) => [`${source}:${code}`, value]));
@@ -26,13 +28,14 @@ export const editableKeys = (preview: TransferPreview) =>
     .map(([key]) => key);
 /** 表单草稿 = 当前记录 + 用户改动。 */
 export function draftValues(model: TransferFormModel, record: Latest): Values {
-  return { ...record.values, ...prefixed('preset', model.fields), ...prefixed('custom', model.customFields) };
+  return { ...record.values, ...prefixed('preset', transferFields(model)), ...prefixed('custom', model.customFields) };
 }
 export function fieldLabels(preview: TransferPreview | null): Record<string, string> {
   const custom = preview?.form.customFields ?? [];
   return {
     id: text.draftId,
     revision: text.draftRevision,
+    [`preset:${province}`]: provinceText.place,
     ...Object.fromEntries(Object.entries(presetLabels).map(([code, label]) => [`preset:${code}`, label])),
     ...Object.fromEntries(custom.map((field) => [`custom:${field.id}`, field.name])),
   };
@@ -50,10 +53,15 @@ export function withReread<T extends Partial<TransferFormModel>>(
   loaded: T & { preview: TransferPreview },
 ): TransferFormModel {
   if (model.employeeId !== employeeId) return model;
+  const current = { ...model, ...loaded };
   return {
-    ...model,
-    ...loaded,
-    fields: editableOnly('preset', model.fields, loaded.preview),
+    ...current,
+    provinceBaseline: loaded.preview.fields[province],
+    fields: editableOnly(
+      'preset',
+      provinceMode(current) === 'editable' ? model.fields : withoutProvince(model.fields),
+      loaded.preview,
+    ),
     customFields: editableOnly('custom', model.customFields, loaded.preview),
   };
 }

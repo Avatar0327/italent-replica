@@ -13,6 +13,8 @@ import { useApiClient } from '../foundation/Session.js';
 import { TenantDatePicker } from '../foundation/selectors.js';
 import { PageState } from '../foundation/PageState.js';
 import { refPaths } from '../part-time/references.js';
+import { ProvinceName } from '../shared/ProvinceField.js';
+import { provinceText } from '../shared/province-messages.js';
 import type { Latest } from '../foundation/forms/store.js';
 import {
   employeePath,
@@ -245,6 +247,7 @@ function RegularizeEditor(props: EditorProps) {
   const state = useRegularize(props);
   const { form, baseline, permission, editable, cmd, error, locked, submit, draft, latest, readError, reread } = state;
   const probation = Form.useWatch('probation', form) === true;
+  const current = latest?.values ?? cmd.form.state?.latest?.values ?? baseline;
   const footer = (
     <Space>
       <Button onClick={onClose} disabled={cmd.form.busy}>
@@ -291,6 +294,7 @@ function RegularizeEditor(props: EditorProps) {
             {field('effectiveDate', <TenantDatePicker />, true)}
             {field('departmentId', <RefSelect path={refPaths.departmentId!} ariaLabel={m.labels.departmentId} />, true)}
             {field('positionId', <RefSelect path={refPaths.positionId!} ariaLabel={m.labels.positionId} />)}
+            {!props.application && <OpeningProvince values={current} permission={permission} />}
             {field('probation', <YesNo />, true)}
           </div>
           <h3>{m.sections.probation}</h3>
@@ -316,6 +320,15 @@ function RegularizeEditor(props: EditorProps) {
         </Form>
       </FormLock>
     </Modal>
+  );
+}
+
+function OpeningProvince({ values, permission }: { values: Values; permission: Parameters<typeof editableFields>[1] }) {
+  if (!permission?.viewableFields.includes('placeRegionCode') || !Object.hasOwn(values, 'placeRegionCode')) return null;
+  return (
+    <Form.Item label={provinceText.place}>
+      <ProvinceName value={values.placeRegionCode} />
+    </Form.Item>
   );
 }
 

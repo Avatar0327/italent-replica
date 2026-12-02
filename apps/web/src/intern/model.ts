@@ -180,9 +180,11 @@ export function editableFields(fields: readonly string[], p: ObjectPermission | 
  * 转正日期为空，默认有试用期（补证 R2f1）。默认带出的值就是基线，用户没改就不算修改。
  */
 export function openingValues(record?: Values): Values {
+  const fields = record?.fields as Values | undefined;
   return {
     effectiveDate: null,
-    ...projectFields(record?.fields as Values | undefined, ['departmentId', ...reportingFields]),
+    ...projectFields(fields, ['departmentId', ...reportingFields]),
+    ...(fields && Object.hasOwn(fields, 'placeRegionCode') ? { placeRegionCode: fields.placeRegionCode } : {}),
     probation: true,
     probationMonths: null,
     probationEndDate: null,

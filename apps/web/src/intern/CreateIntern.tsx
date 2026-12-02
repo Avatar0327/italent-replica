@@ -1,10 +1,11 @@
 import { codeText } from '../foundation/code-text.js';
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, message } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { RefSelect, refPaths as contractRefs, useToday } from '../contracts/references.js';
 import { object as contractObject } from '../contracts/model.js';
-import { rejectionMessage } from '../foundation/client.js';
+import { ApiError, rejectionMessage } from '../foundation/client.js';
 import { usePermissions } from '../foundation/Permissions.js';
+import { useSession } from '../foundation/Session.js';
 import { TenantDatePicker } from '../foundation/selectors.js';
 import { FormLock, LockedField } from '../foundation/forms/FormLock.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
@@ -18,12 +19,15 @@ import { m } from './messages.js';
 import { createAccess, docKey, validateCreate, type CreateReceipt } from './create-model.js';
 import { RehirePrompt, useRehireCheck } from './RehireCheck.js';
 import { useCreateCommand } from './create-command.js';
+import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 
 type Editor = ReturnType<typeof useEditor>;
+const regionFields = ['placeRegionCode', 'nativeRegionCode'];
 function useEditor(begin: () => (receipt: CreateReceipt) => void) {
   const [form] = Form.useForm();
   const person = usePermissions(personObject).snapshot.objects[personObject];
-  const employment = usePermissions(object).snapshot.objects[object];
+  const permissions = usePermissions(object);
+  const employment = permissions.snapshot.objects[object];
   const contract = usePermissions(contractObject).snapshot.objects[contractObject];
   const profile = usePermissions(profileObject).snapshot.objects[profileObject];
   const education = usePermissions(educationObject).snapshot.objects[educationObject];
@@ -42,6 +46,11 @@ function useEditor(begin: () => (receipt: CreateReceipt) => void) {
       !(selected && ['name', 'code'].includes(name)),
   );
   const editable = names.filter((name) => access.field(name).editable);
+  const regionAccess = regionFields.filter((name) => editable.includes(name)).join('/');
+  const employeeId = selected?.candidate.employeeId;
+  useEffect(() => {
+    form.resetFields(regionFields);
+  }, [form, employeeId, regionAccess]);
   useDraftRefill(cmd.form, editable, form);
   const locked = cmd.form.locked || !access.allowed || !today;
   const check = async () => {
@@ -77,6 +86,11 @@ function useEditor(begin: () => (receipt: CreateReceipt) => void) {
       void message.success(c.success);
       done(receipt);
     } catch (cause) {
+      if (cause instanceof ApiError && [403, 404].includes(cause.status) && cmd.form.peek()?.status !== 'unknown') {
+        form.resetFields(regionFields);
+        cmd.form.clear();
+        permissions.refresh();
+      }
       if (!(cause && typeof cause === 'object' && 'errorFields' in cause)) setError(cause);
     }
   };
@@ -93,9 +107,17 @@ function renderFields(access: Editor['access']) {
   const field = (name: string, control: ReactNode, required = false) => {
     const permission = access.field(name);
     if (!permission.visible) return null;
+    const province = regionFields.includes(name);
+    if (province && !permission.editable)
+      return (
+        <Form.Item label={c.labels[name]}>
+          <ProvinceName value={null} />
+        </Form.Item>
+      );
     return (
       <Form.Item
         name={name}
+        preserve={!province}
         label={c.labels[name]}
         rules={[
           ...(required ? [{ required: true, message: m.required(c.labels[name]!) }] : []),
@@ -112,16 +134,18 @@ function renderFields(access: Editor['access']) {
   return { field, input, ref };
 }
 /** 保持挂在页面根部，关闭弹窗只隐藏；F-123 的页面槽保存未确认命令与草稿。 */
-export function CreateIntern({
-  open,
-  onClose,
-  begin,
-}: {
+type CreateInternProps = {
   open: boolean;
   onClose(): void;
-  /** 保存开始时领取完成回调：关闭弹窗；导航只在页面仍在、期间未导航时执行（F-376）。 */
   begin(): (receipt: CreateReceipt) => void;
-}) {
+};
+
+export function CreateIntern(props: CreateInternProps) {
+  const { tenantId, identityKey } = useSession();
+  return <CreateInternEditor key={JSON.stringify([tenantId, identityKey])} {...props} />;
+}
+
+function CreateInternEditor({ open, onClose, begin }: CreateInternProps) {
   const editor = useEditor(begin);
   const { form, locked, cmd, match } = editor;
   return (
@@ -218,6 +242,7 @@ function CreateFields({ editor }: { editor: Editor }) {
         {input('major')}
         {input('educationLevel')}
         {input('engName')}
+        {field('nativeRegionCode', <ProvinceSelect label={c.labels.nativeRegionCode!} />)}
         {field('dailyWageStandard', <Input inputMode="decimal" aria-label={c.labels.dailyWageStandard} />)}
         {field('graduateDate', <TenantDatePicker />)}
       </div>
@@ -238,6 +263,7 @@ function CreateFields({ editor }: { editor: Editor }) {
         )}
         {ref('departmentId', refPaths.departmentId!, true)}
         {ref('positionId', refPaths.positionId!)}
+        {field('placeRegionCode', <ProvinceSelect label={c.labels.placeRegionCode!} />)}
       </div>
       <h3>{c.reporting}</h3>
       <div className="intern-form-grid">

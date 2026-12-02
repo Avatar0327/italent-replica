@@ -4,7 +4,7 @@
 import { Alert, App, Button, Drawer, Input, InputNumber, Modal, Popconfirm, Space, Switch, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { PERSONNEL_OBJECT } from '@italent/domain';
-import { rejectionMessage, type Command } from '../foundation/client.js';
+import { ApiError, rejectionMessage, type Command } from '../foundation/client.js';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
@@ -28,6 +28,7 @@ import {
   personReceipt,
   recordBody,
   recordEditable,
+  recordFields,
   recordReceipt,
   subsetEditable,
   subsetFields,
@@ -44,6 +45,7 @@ import type { ProfileSubset } from './useSubsetAccess.js';
 import { m, subsetLabels } from './messages.js';
 import { sendWithEstablishmentConfirm, useEstablishmentConfirm } from '../transfer/establishment-confirm.js';
 import { deleteRecord, RecordDeleteError } from './record-delete.js';
+import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 import './personnel.css';
 
 type Api = ReturnType<typeof useApiClient>;
@@ -55,6 +57,9 @@ const subsetPath = (employeeId: string, kind: ProfileSubset) => `${personPath(em
 const label = (name: string) => m.editing.labels[name] ?? m.labels[name] ?? name;
 const revisionOf = (command: Command<Values>) => command.revision ?? 0;
 const required = [{ required: true, whitespace: true, message: m.editing.required }];
+const native = 'nativeRegionCode';
+const place = 'placeRegionCode';
+const isProvince = (name: string) => name === native || name === place;
 /** 引用字段沿用合同模块的候选（按服务端权限有界读取），经理选人员。 */
 const references: Record<string, string> = {
   departmentId: refPaths.departmentId,
@@ -65,6 +70,7 @@ const references: Record<string, string> = {
 };
 
 function control(name: string, kind: Kind, row: Values): ReactNode {
+  if (isProvince(name)) return <ProvinceSelect label={label(name)} />;
   if (references[name]) return <RefSelect path={references[name]} ariaLabel={label(name)} />;
   if (name === EMPLOYMENT_TYPE_FIELD)
     return <EmploymentTypeSelect ariaLabel={label(name)} currentName={row.employmentTypeName} />;
@@ -79,8 +85,38 @@ const field = (name: string, kind: Kind, access: FormField['access'], row: Value
   label: label(name),
   control: control(name, kind, row),
   access,
-  display: name === EMPLOYMENT_TYPE_FIELD ? employmentTypeLabel(row) : fieldValue(name, row[name], 'long'),
+  display: isProvince(name) ? (
+    <ProvinceName value={row[name]} />
+  ) : name === EMPLOYMENT_TYPE_FIELD ? (
+    employmentTypeLabel(row)
+  ) : (
+    fieldValue(name, row[name], 'long')
+  ),
 });
+
+function provinceDenial(
+  visible: boolean,
+  refresh: () => void,
+  saved: () => void,
+  form: CommandForm,
+  close: () => void,
+) {
+  return (error: unknown): never => {
+    if (
+      visible &&
+      error instanceof ApiError &&
+      [403, 404].includes(error.status) &&
+      form.peek()?.status !== 'unknown'
+    ) {
+      form.clear();
+      void message.error(rejectionMessage(error));
+      refresh();
+      saved();
+      close();
+    }
+    throw error;
+  };
+}
 /** 读回最新版本：内核核对差异后按最新版本重提（DEC-067 先回查再重提）。 */
 const reader = (api: Api, path: string, values: (raw: Row) => Values) => async () => {
   const raw = await api.request<Row>(path);
@@ -107,7 +143,13 @@ export function EditPersonButton({ employeeId, saved }: { employeeId: string; sa
       </Button>
       {open && (
         <PersonnelCommands>
-          <PersonDrawer employeeId={employeeId} editable={editable} close={() => setOpen(false)} saved={saved} />
+          <PersonDrawer
+            key={JSON.stringify([employeeId, permission.field(native)])}
+            employeeId={employeeId}
+            editable={editable}
+            close={() => setOpen(false)}
+            saved={saved}
+          />
         </PersonnelCommands>
       )}
     </>
@@ -140,7 +182,7 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
   const custom = usePersonnelCustomFields();
   // 提交范围：预置字段 + 定义目录里仍存在的自定义字段（已删定义的权限键不进请求体）。
   const submittable = [
-    ...editable.filter((name) => !isCustomKey(name)),
+    ...editable.filter((name) => !isCustomKey(name) && (name !== native || Object.hasOwn(writer.full, name))),
     ...custom.keys.filter((key) => editable.includes(key)),
   ];
   const customItem = (key: string) => ({
@@ -157,7 +199,10 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
     ...field(
       name,
       personFieldKind(name),
-      { visible: permission.field(name).visible, editable: editable.includes(name) },
+      {
+        visible: permission.field(name).visible && (name !== native || Object.hasOwn(writer.full, name)),
+        editable: submittable.includes(name),
+      },
       writer.full,
     ),
     rules: ['name', 'email'].includes(name) ? required : undefined,
@@ -182,19 +227,18 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
       onSubmit={async (values) => {
         // 补丁语义：没有改动不发空请求。
         if (!changedFields(values, writer.full, submittable).length) return;
-        await writer.run({
-          values,
-          editableFields: submittable,
-          // 平铺的 custom:<id> 收进 customFields 再发（F-474-6c）；回执仍按提交时的版本核对。
-          send: async ({ command }) =>
-            personReceipt(
-              await api.request(path, { method: 'PATCH', command: { ...command, body: customBody(command.body) } }),
-              {
-                id: row.id,
-                revision: revisionOf(command),
-              },
-            ),
-        });
+        await writer
+          .run({
+            values,
+            editableFields: submittable,
+            // 平铺的 custom:<id> 收进 customFields 再发（F-474-6c）；回执仍按提交时的版本核对。
+            send: async ({ command }) =>
+              personReceipt(
+                await api.request(path, { method: 'PATCH', command: { ...command, body: customBody(command.body) } }),
+                { id: row.id, revision: revisionOf(command) },
+              ),
+          })
+          .catch(provinceDenial(permission.field(native).visible, permission.refresh, saved, writer.form, close));
         saved();
       }}
     />
@@ -387,7 +431,14 @@ export function RecordEdit({
       </Button>
       {open && (
         <PersonnelCommands>
-          <RecordForm record={record} editable={editable} close={() => setOpen(false)} saved={saved} />
+          <RecordForm
+            key={JSON.stringify([record.id, fieldAccess(permission, place)])}
+            record={record}
+            editable={editable}
+            viewProvince={fieldAccess(permission, place).visible}
+            close={() => setOpen(false)}
+            saved={saved}
+          />
         </PersonnelCommands>
       )}
     </>
@@ -537,15 +588,18 @@ function RecordDeleteStatus({ form, refresh }: { form: CommandForm; refresh(): v
 function RecordForm({
   record,
   editable,
+  viewProvince,
   close,
   saved,
 }: {
   record: Row;
   editable: string[];
+  viewProvince: boolean;
   close(): void;
   saved(): void;
 }) {
   const api = useApiClient();
+  const permissions = usePermissions();
   const confirmEstablishment = useEstablishmentConfirm();
   const path = `${records}/${encodeURIComponent(record.id)}`;
   const preset = (raw: Row) => ({ ...((raw.fields ?? {}) as Values) });
@@ -556,7 +610,11 @@ function RecordForm({
     reader(api, path, preset),
     { action: 'edit' },
   );
-  const fields = editable.map((name) => field(name, undefined, { visible: true, editable: true }, writer.full));
+  const canReadProvince = viewProvince && Object.hasOwn(writer.full, place);
+  const submittable = editable.filter((name) => name !== place || canReadProvince);
+  const fields = recordFields
+    .filter((name) => submittable.includes(name) || (name === place && canReadProvince))
+    .map((name) => field(name, undefined, { visible: true, editable: submittable.includes(name) }, writer.full));
   return (
     <FormOverlay
       open
@@ -571,13 +629,13 @@ function RecordForm({
         close();
       }}
       onSubmit={async (submitted) => {
-        if (!changedFields(submitted, writer.full, editable).length) return;
+        if (!changedFields(submitted, writer.full, submittable).length) return;
         // F-026 / F-110：超编确认重提使用新的内核命令，结果未知时原槽锁定实际发出的 ID。
         await sendWithEstablishmentConfirm(
           (confirmed) =>
             writer.run({
               values: submitted,
-              editableFields: editable,
+              editableFields: submittable,
               send: async ({ command }) => {
                 const raw = await api.request(path, {
                   method: 'PATCH',
@@ -590,7 +648,7 @@ function RecordForm({
               },
             }),
           confirmEstablishment,
-        );
+        ).catch(provinceDenial(canReadProvince, permissions.refresh, saved, writer.form, close));
         saved();
       }}
     />

@@ -1,6 +1,15 @@
 // F-329（DEC-705）：员工档案按原站三类入口分别编辑，不做整页编辑。
 // 原站依据 docs/02_业务建模/17 补充「F-329 员工档案的编辑入口」；本文件只放入口判断、字段与回执核对。
-import { EMPLOYEE_FIELDS, SUBSETS, buttonsOf, type PersonnelField, type SubsetKind } from '@italent/domain';
+import {
+  EMPLOYEE_FIELDS,
+  EMPLOYEE_STATUS,
+  NATIVE_REGION_FIELD,
+  PLACE_REGION_FIELD,
+  SUBSETS,
+  buttonsOf,
+  type PersonnelField,
+  type SubsetKind,
+} from '@italent/domain';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { validObject } from '../foundation/forms/ConflictCommands.js';
 import { m } from './messages.js';
@@ -21,6 +30,7 @@ export const personInfoFields = [
   'birthday',
   'gender',
   'mobilePhone',
+  NATIVE_REGION_FIELD.code,
 ] as const;
 /** 任职信息节：入职日期、工号、人员状态由任职业务维护，只读展示；部门、职务、经理等走「编辑任职」。 */
 export const personJobFields = [
@@ -39,6 +49,7 @@ export const recordFields = [
   'dottedManagerId',
   'employmentType',
   'place',
+  PLACE_REGION_FIELD.code,
   'remarks',
 ] as const;
 /** 本单位经历由任职记录同步，这些字段后端拒绝修改（apps/api/src/modules/personnel/subsets.ts）。 */
@@ -196,7 +207,15 @@ export function recordEditable(p: Permission, record: Item): string[] {
   const kind = record.kind;
   if (typeof kind !== 'string' || !Object.hasOwn(m.kinds, kind)) return [];
   if (exitKinds.has(kind) && !canButton(p, buttonsOf(kind).edit, 'detail')) return [];
-  return recordFields.filter((name) => fieldAccess(p, name).editable);
+  const fields = record.fields;
+  const region =
+    fields &&
+    typeof fields === 'object' &&
+    Object.hasOwn(fields, PLACE_REGION_FIELD.code) &&
+    !exitKinds.has(kind) &&
+    record.employeeStatus !== EMPLOYEE_STATUS.pendingEntry &&
+    kind !== 'part_time';
+  return recordFields.filter((name) => fieldAccess(p, name).editable && (name !== PLACE_REGION_FIELD.code || region));
 }
 
 /** 任职编辑请求体按后端 normalizeBusinessPatch：预置字段包在 fields 里。 */

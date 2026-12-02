@@ -1,4 +1,5 @@
 import { EMPLOYEE_STATUS_LABELS } from '@italent/domain';
+import { provinceText } from '../shared/province-messages.js';
 
 export const m = {
   title: '员工',
@@ -116,6 +117,9 @@ export const m = {
     householdCategory: '户口类别',
     householdAddress: '户籍所在地',
     registAddress: '籍贯',
+    nativeRegionCode: provinceText.native,
+    placeRegionCode: provinceText.place,
+    place: '工作地点',
     officePhone: '办公电话',
     workEmail: '工作邮箱',
     backupMail: '个人邮箱',

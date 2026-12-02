@@ -15,6 +15,7 @@ import { EMPLOYMENT_TYPE_FIELD, employmentTypeLabel } from '../employment-types/
 import { RecordDelete, RecordEdit, SubsetCreate, SubsetRowCommands } from './EditCommands.js';
 import { usePersonnelCustomFields } from './custom-fields.js';
 import { customText, flattenCustom, type CustomDefinition } from './custom-model.js';
+import { ProvinceName } from '../shared/ProvinceField.js';
 
 export function FieldGrid({
   row,
@@ -37,11 +38,15 @@ export function FieldGrid({
       items={visible.map((key) => ({
         key,
         label: custom?.[key]?.name ?? m.labels[key],
-        children: custom?.[key]
-          ? customText(custom[key], row[key])
-          : key === EMPLOYMENT_TYPE_FIELD
-            ? employmentTypeLabel(row)
-            : fieldValue(key, row[key], 'long'),
+        children: custom?.[key] ? (
+          customText(custom[key], row[key])
+        ) : key === 'nativeRegionCode' || key === 'placeRegionCode' ? (
+          <ProvinceName value={row[key]} />
+        ) : key === EMPLOYMENT_TYPE_FIELD ? (
+          employmentTypeLabel(row)
+        ) : (
+          fieldValue(key, row[key], 'long')
+        ),
       }))}
     />
   ) : (
@@ -235,6 +240,8 @@ export function EmploymentRecords({ employeeId, onDeleted }: { employeeId: strin
                   'levelId',
                   'directManagerId',
                   'employmentType',
+                  'place',
+                  'placeRegionCode',
                 ]}
               />
             </section>
