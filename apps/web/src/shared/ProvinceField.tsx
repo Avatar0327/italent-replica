@@ -1,8 +1,10 @@
-import { Button, Flex, Select } from 'antd';
+import { Button, Flex, Form, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { useApiClient, useSession } from '../foundation/Session.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
+import type { Values } from '../foundation/forms/values.js';
 import { provinceText as text } from './province-messages.js';
+import { workplaceProvince } from './province-values.js';
 
 interface Option {
   value: string;
@@ -79,6 +81,19 @@ export function ProvinceName({ value }: { value: unknown }) {
       {code && directory.loading && <span role="status"> {text.loading}</span>}
       {code && !directory.loading && !name && <DirectoryError retry={directory.retry} />}
     </>
+  );
+}
+
+export function EmploymentProvince({ values, editable }: { values: Values; editable: boolean }) {
+  if (!Object.hasOwn(values, workplaceProvince)) return null;
+  return editable ? (
+    <Form.Item name={workplaceProvince} label={text.place} preserve={false}>
+      <ProvinceSelect label={text.place} />
+    </Form.Item>
+  ) : (
+    <Form.Item label={text.place}>
+      <ProvinceName value={values[workplaceProvince]} />
+    </Form.Item>
   );
 }
 

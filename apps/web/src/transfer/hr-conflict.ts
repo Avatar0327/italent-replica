@@ -53,13 +53,14 @@ export function withReread<T extends Partial<TransferFormModel>>(
   loaded: T & { preview: TransferPreview },
 ): TransferFormModel {
   if (model.employeeId !== employeeId) return model;
+  const changed = transferFields(model);
   const current = { ...model, ...loaded };
   return {
     ...current,
     provinceBaseline: loaded.preview.fields[province],
     fields: editableOnly(
       'preset',
-      provinceMode(current) === 'editable' ? model.fields : withoutProvince(model.fields),
+      provinceMode(current) === 'editable' ? changed : withoutProvince(changed),
       loaded.preview,
     ),
     customFields: editableOnly('custom', model.customFields, loaded.preview),

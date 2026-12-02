@@ -13,8 +13,9 @@ import { useApiClient } from '../foundation/Session.js';
 import { TenantDatePicker } from '../foundation/selectors.js';
 import { PageState } from '../foundation/PageState.js';
 import { refPaths } from '../part-time/references.js';
-import { ProvinceName } from '../shared/ProvinceField.js';
+import { EmploymentProvince } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
+import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
 import type { Latest } from '../foundation/forms/store.js';
 import {
   employeePath,
@@ -108,6 +109,7 @@ function useRegularizeRead(employeeId: string, draft: ApplicationDraft | undefin
           latest.fields as Values | undefined,
           formFields.filter((field) => !controlFields.includes(field) && field !== 'effectiveDate'),
         ),
+        ...provinceProjection(latest.fields as Values | undefined),
         effectiveDate: latest.effectiveDate ?? null,
       },
     };
@@ -158,6 +160,16 @@ function submittedReadback(
   };
 }
 
+function createdDraft(receipt: Values, values: Values): ApplicationDraft {
+  if (receipt.status !== 'draft') throw new Error(m.invalidReceipt);
+  const { [workplaceProvince]: _province, ...other } = values;
+  return {
+    id: String(receipt.id),
+    revision: Number(receipt.revision),
+    values: { ...other, ...provinceProjection(receipt.fields as Values | undefined) },
+  };
+}
+
 function useRegularize({ row, application, onDone, refresh, navigation, opening, read }: EditorProps) {
   const employeeId = row.employeeId!;
   const saved = useInternDraft(employeeId);
@@ -166,24 +178,27 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
   const autoSubmit = useRef<Located>(undefined);
   const permissions = usePermissions(object);
   const permission = permissions.snapshot.objects[object];
-  const editable = editableFields(formFields, permission);
   const [form] = Form.useForm();
   const baseline = draft?.values ?? opening.values;
   const readCurrent = useRegularizeRead(employeeId, draft, read);
   const target = { id: employeeId, revision: draft?.revision ?? opening.revision, baseline, read: readCurrent };
   const settled = useSettledRefresh(!!application, !!draft, refresh);
   const cmd = useInternCommand(interns, target, application ? 'apply' : 'regularize', settled);
+  const readback = useRejectedRead(readCurrent, refresh);
+  const current = cmd.form.state?.latest?.values ?? readback.latest?.values ?? baseline;
+  const provinceEditable =
+    !!application && !draft && !!permission?.dataOperations.update && Object.hasOwn(current, workplaceProvince);
+  const editable = editableFields(provinceEditable ? [...formFields, workplaceProvince] : formFields, permission);
   useDraftRefill(cmd.form, editable, form);
   const [error, setError] = useState<unknown>();
-  const { latest, readError, reading, reread } = useRejectedRead(readCurrent, refresh);
   const locked =
     cmd.disabled ||
-    reading ||
-    readError ||
+    readback.reading ||
+    readback.readError ||
     !permission?.dataOperations.create ||
     !permissions.can('Employment.Create') ||
     (application && (!permission?.dataOperations.update || !permissions.can('Employment.Submit')));
-  const body = application ? applicationBody : regularizeBody;
+  const firstBody = application ? applicationBody : regularizeBody;
   // 用户显式提交（含重提）领新票；自动提交第二步沿用第一步的票据，贯穿“创建 → 提交”整条链
   const submit = async (carried?: Located) => {
     if (locked) return;
@@ -192,12 +207,12 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
     try {
       const values = projectFields(draft ? form.getFieldsValue(true) : await form.validateFields(), editable);
       if (!draft) validateRegularize(values, editable);
-      let created: { id: string; revision: number; values: Values } | undefined;
+      let created: ApplicationDraft | undefined;
       let destination: ApplicationDestination | undefined;
       // 第二步只发空请求体，但仍将只读字段交内核比较 / 回填，供冲突恢复核对本单最新值。
       const done = await cmd.submit(values, editable, {
         path: regularizePath(employeeId, application, draft),
-        body: draft ? () => ({}) : body,
+        body: draft ? () => ({}) : firstBody,
         accept: (raw, sent) => {
           const receipt = acceptBusiness(raw, { employeeId, kind, sent, id: draft?.id });
           if (application && receipt.mode !== 'application') throw new Error(m.invalidReceipt);
@@ -205,13 +220,10 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
             return submittedReadback(receipt, draft.id, employeeId, (latest) => {
               destination = latest;
             });
-          if (application) {
-            if (receipt.status !== 'draft') throw new Error(m.invalidReceipt);
-            created = { id: String(receipt.id), revision: Number(receipt.revision), values };
-          }
+          if (application) created = createdDraft(receipt, values);
           return { path: employeePath(employeeId), id: employeeId, revision: Number(receipt.employeeRevision) };
         },
-        rejected: reread,
+        rejected: readback.reread,
       });
       if (!done) return;
       if (created) {
@@ -238,19 +250,17 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
       void submit(carried);
     }
   });
-  return { form, baseline, permission, editable, cmd, error, locked, submit, draft, latest, readError, reread };
+  return { form, baseline, current, permission, editable, cmd, error, locked, submit, draft, readback };
 }
 type Located = ReturnType<FormProps['navigation']>;
 
 function RegularizeEditor(props: EditorProps) {
-  const { row, onClose } = props;
-  const state = useRegularize(props);
-  const { form, baseline, permission, editable, cmd, error, locked, submit, draft, latest, readError, reread } = state;
+  const { form, baseline, current, permission, editable, cmd, error, locked, submit, draft, readback } =
+    useRegularize(props);
   const probation = Form.useWatch('probation', form) === true;
-  const current = latest?.values ?? cmd.form.state?.latest?.values ?? baseline;
   const footer = (
     <Space>
-      <Button onClick={onClose} disabled={cmd.form.busy}>
+      <Button onClick={props.onClose} disabled={cmd.form.busy}>
         {m.cancel}
       </Button>
       <Button type="primary" loading={cmd.form.busy} disabled={locked} onClick={() => void submit()}>
@@ -269,18 +279,18 @@ function RegularizeEditor(props: EditorProps) {
       title={props.application ? m.entries.apply : m.entries.regularize}
       width={800}
       footer={footer}
-      onCancel={onClose}
+      onCancel={props.onClose}
       closable={!cmd.form.busy}
       maskClosable={false}
     >
-      <CommandStatus submission={cmd.form} labels={m.labels} />
+      <CommandStatus submission={cmd.form} labels={{ ...m.labels, [workplaceProvince]: provinceText.place }} />
       {draft && <Alert type="info" message={m.draftCreated} />}
-      {readError && <ReadFailure reread={reread} />}
-      {props.application && cmd.form.status === 'rejected' && latest && (
-        <LatestReadback latest={latest} draft={!!draft} />
+      {readback.readError && <ReadFailure reread={readback.reread} />}
+      {props.application && cmd.form.status === 'rejected' && readback.latest && (
+        <LatestReadback latest={readback.latest} draft={!!draft} />
       )}
       {!!error && !cmd.form.state?.error && <Alert type="error" showIcon message={rejectionMessage(error)} />}
-      <EmployeeSection row={row} />
+      <EmployeeSection row={props.row} />
       <FormLock locked={locked || !!draft}>
         <Form
           form={form}
@@ -294,7 +304,9 @@ function RegularizeEditor(props: EditorProps) {
             {field('effectiveDate', <TenantDatePicker />, true)}
             {field('departmentId', <RefSelect path={refPaths.departmentId!} ariaLabel={m.labels.departmentId} />, true)}
             {field('positionId', <RefSelect path={refPaths.positionId!} ariaLabel={m.labels.positionId} />)}
-            {!props.application && <OpeningProvince values={current} permission={permission} />}
+            {permission?.viewableFields.includes(workplaceProvince) && (
+              <EmploymentProvince values={current} editable={editable.includes(workplaceProvince)} />
+            )}
             {field('probation', <YesNo />, true)}
           </div>
           <h3>{m.sections.probation}</h3>
@@ -320,15 +332,6 @@ function RegularizeEditor(props: EditorProps) {
         </Form>
       </FormLock>
     </Modal>
-  );
-}
-
-function OpeningProvince({ values, permission }: { values: Values; permission: Parameters<typeof editableFields>[1] }) {
-  if (!permission?.viewableFields.includes('placeRegionCode') || !Object.hasOwn(values, 'placeRegionCode')) return null;
-  return (
-    <Form.Item label={provinceText.place}>
-      <ProvinceName value={values.placeRegionCode} />
-    </Form.Item>
   );
 }
 

@@ -11,6 +11,7 @@ import {
 import { ApiError } from '../foundation/client.js';
 import { isBlank, projectFields, type Values } from '../foundation/forms/values.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
+import { provinceChanges, provinceProjection } from '../shared/province-values.js';
 import { m } from './messages.js';
 
 export const object = 'TenantBase.EmploymentRecord';
@@ -184,7 +185,7 @@ export function openingValues(record?: Values): Values {
   return {
     effectiveDate: null,
     ...projectFields(fields, ['departmentId', ...reportingFields]),
-    ...(fields && Object.hasOwn(fields, 'placeRegionCode') ? { placeRegionCode: fields.placeRegionCode } : {}),
+    ...provinceProjection(fields),
     probation: true,
     probationMonths: null,
     probationEndDate: null,
@@ -258,13 +259,13 @@ export function regularizeBody(values: Values): Values {
   };
 }
 /** 通用申请先创建 draft，再按草稿 revision 提交审批（F-284 HTTP 契约）。 */
-export function applicationBody(values: Values): Values {
+export function applicationBody(values: Values, _revision?: number, baseline: Values = {}): Values {
   const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizeBody(values);
   return {
     kind: 'intern_regularization',
     mode: 'application',
     effectiveDate,
-    fields,
+    fields: { ...fields, ...provinceChanges(values, baseline) },
     probation,
     ...(probation ? { probationMonths, probationEndDate } : {}),
   };

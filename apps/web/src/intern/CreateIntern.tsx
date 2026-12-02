@@ -98,6 +98,7 @@ function useEditor(begin: () => (receipt: CreateReceipt) => void) {
   const change = (changed: Values) => {
     if ('idType' in changed || 'idNumber' in changed) {
       match.reset();
+      form.resetFields(regionFields);
       cmd.form.clear();
     }
     setError(undefined);

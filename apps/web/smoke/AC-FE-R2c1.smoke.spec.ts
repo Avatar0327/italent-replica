@@ -1,15 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, employee, user } from './fixtures.js';
-import {
-  businessId,
-  defaultEditable,
-  openDetail,
-  peer,
-  person,
-  recordId,
-  setup,
-  switchView,
-} from './probation-fixtures.js';
+import { businessId, defaultEditable, openDetail, peer, person, setup, switchView } from './probation-fixtures.js';
 import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 const named = (name: string) => ({ name: new RegExp(`^${name.split('').join('\\s*')}$`) });
@@ -278,8 +269,10 @@ test('AC-HA-F605-05 转正申请编辑工作地省份，重新打开从同一草
   const { server } = await setup(page, { editableFields: [...defaultEditable, 'placeRegionCode'] });
   server.rejectSubmits = 1;
   await routeProvinces(page);
-  await page.route(`**/employment/records/${recordId}`, (route) =>
-    route.fulfill({ json: { id: recordId, employeeId: employee, fields: { placeRegionCode: '110000' } } }),
+  await page.route(`**/employment/employees/${employee}/records?*`, (route) =>
+    route.fulfill({
+      json: { items: [{ isCurrent: true, serviceType: 'primary', fields: { placeRegionCode: '110000' } }] },
+    }),
   );
   const open = async () => {
     await openDetail(page);
@@ -298,7 +291,7 @@ test('AC-HA-F605-05 转正申请编辑工作地省份，重新打开从同一草
   await page.reload();
   await open();
   await expect(form.getByText('广东省', { exact: true })).toBeVisible();
-  const item = form.locator('.ant-form-item').filter({ has: select });
+  const item = form.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: '工作地省份' }) });
   await item.locator('.ant-select').hover();
   await item.locator('.ant-select-clear').click();
   await form.getByRole('button', { name: /提\s*交$/ }).click();

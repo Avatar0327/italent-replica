@@ -99,7 +99,7 @@ test('AC-HA-F605-05 实习转正申请可清空当前工作地省份，提交已
   const select = form.getByRole('combobox', { name: '工作地省份' });
   await expect(select).toBeVisible();
   await expect(form.getByText('北京市', { exact: true })).toBeVisible();
-  const item = form.locator('.ant-form-item').filter({ has: select });
+  const item = form.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: '工作地省份' }) });
   await item.locator('.ant-select').hover();
   await item.locator('.ant-select-clear').click();
   await form.getByRole('button', { name: /提\s*交$/ }).click();
