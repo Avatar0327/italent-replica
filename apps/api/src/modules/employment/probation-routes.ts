@@ -33,7 +33,12 @@ import { requirePermission } from '../../authorization.js';
 import { adjustProbation, probationDetail } from './probation.js';
 import { listProbationResults, parseProbationResultInput, saveProbationResult } from './probation-results.js';
 import { listProbationView, PROBATION_VIEW_CONTROLS, type ProbationViewItem } from './probation-views.js';
-import { createRegularizationBusiness, parseRegularizationInput, regularizeEmployees } from './regularization.js';
+import {
+  createRegularizationBusiness,
+  discloseRegularizationReceipt,
+  parseRegularizationInput,
+  regularizeEmployees,
+} from './regularization.js';
 import {
   loadRegularizationDraft,
   saveRegularizationDraft,
@@ -212,8 +217,10 @@ export function registerProbationRoutes(
       ctx,
       input,
       async (tx, context) => ({ status: 200, body: await regularizeEmployees(tx, context, input) }),
-      // 回执是固定形状（逐人状态 / 业务 ID / 错误），不含任职字段值
-      { guard: probationWriteGuard(deps, ctx, 'create', payload, []), project: (body) => body },
+      {
+        guard: probationWriteGuard(deps, ctx, 'create', payload, []),
+        project: (body, current) => discloseRegularizationReceipt(deps, current, body),
+      },
     );
   });
   registerRegularizationReschedule(router, deps, authorizeBusinessWrite);
