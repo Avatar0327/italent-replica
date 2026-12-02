@@ -498,6 +498,75 @@ test('AC-HA-F605-05 权限 GET 403：重新授权后只按服务端值提交转�
   ]);
 });
 
+test('AC-HA-F605-05 权限 GET 503：弹窗保持锁定直至权限与原单重读成功', async ({ page }) => {
+  const province = 'placeRegionCode';
+  const editableFields = [...defaultEditable, province];
+  const { server } = await setup(page, { editableFields, visible: [province] });
+  const held = `/api/tenant/employment/businesses/${businessId}`;
+  server.business = {
+    revision: 1,
+    status: 'draft',
+    mode: 'application',
+    effectiveDate: '2026-11-01',
+    probationResult: 'pass',
+    fields: { [province]: '110000' },
+  };
+  await routeProvinces(page);
+  await openDetail(page);
+  await page.getByRole('button', named('转正申请')).click();
+  const form = dialog(page, '转正申请');
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, form.getByRole('combobox', { name: '工作地省份' }), '广东省');
+  editableFields.pop();
+  server.rejectProvince = true;
+
+  const unavailable = { status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE', message: '权限服务暂不可用' } } };
+  const permissionPath = '**/permission/me/objects/TenantBase.EmploymentRecord';
+  const reads: string[] = [];
+  await page.route(permissionPath, (route) => {
+    reads.push('permission');
+    return reads.length === 1 ? route.fulfill(unavailable) : route.fallback();
+  });
+  let releaseDraft!: () => void;
+  const draftRead = new Promise<void>((resolve) => {
+    releaseDraft = resolve;
+  });
+  await page.route(`**${held}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      reads.push('draft');
+      await draftRead;
+    }
+    await route.fallback();
+  });
+
+  await submit.click();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(reads).toEqual(['permission']);
+  expect(server.writes).toHaveLength(1);
+  server.business.revision = 2;
+  await form.getByRole('button', named('重读')).click();
+  try {
+    await expect.poll(() => reads).toEqual(['permission', 'permission', 'draft']);
+    await expect(submit).toBeDisabled();
+    expect(server.writes).toHaveLength(1);
+  } finally {
+    releaseDraft();
+  }
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body])).toEqual([
+    ['PATCH', held, '1', { fields: { [province]: '440000' } }],
+    ['POST', submitPath, '2', {}],
+  ]);
+
+  // 首次加载相同对象时，503 仍由页面级错误页接管。
+  await page.route(permissionPath, (route) => route.fulfill(unavailable));
+  await page.reload();
+  await expect(page.getByRole('alert').getByText('加载失败，请稍后重试', { exact: true })).toBeVisible();
+});
+
 test('AC-FE-R2c1-11 申请第二步失败后重新进入页面：找回原草稿同单提交，不再建第二张（P2-4）', async ({ page }) => {
   const { server } = await setup(page);
   server.rejectSubmits = 1;
