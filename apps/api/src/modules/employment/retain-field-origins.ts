@@ -1,6 +1,7 @@
 import { sql, type Tx } from '@italent/db';
 import { effectiveOrigin } from '@italent/domain';
 import { appendFieldOrigins, loadFieldOrigins } from './field-origin-store.js';
+import { pendingAfterSource } from './pending-execution-order.js';
 import { columnName } from './read-model.js';
 import { rowsOf, type LockedEmploymentBusiness } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -59,7 +60,14 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
             AND employment_follows(p.tenant_id,${source.id}::uuid,r.id))
         ))
         OR (s.state IN ('draft','in_review','approved','rejected') AND r.id IS NULL
-          AND p.effective_date>COALESCE(anchor.start_date,${source.payload.effectiveDate}::date))
+          AND ${pendingAfterSource(
+            ctx,
+            {
+              businessId: source.id,
+              effectiveDate: sql`COALESCE(anchor.start_date,${source.payload.effectiveDate}::date)`,
+            },
+            { businessId: sql`p.business_id`, kind: sql`p.kind`, effectiveDate: sql`p.effective_date` },
+          )})
       ORDER BY d.business_id
     `),
   );
