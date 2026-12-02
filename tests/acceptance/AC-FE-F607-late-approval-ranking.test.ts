@@ -190,7 +190,7 @@ it('AC-FE-F607 7.2.15 实例总数对齐 7.2.14，图仅前十且显示系统处
       ),
     );
     const card = await waitFor(() => host.querySelector('article[aria-label="晚审批按审批人排名"]'));
-    const bars = [...card.querySelectorAll('.board-chart-label')].map((label) => label.textContent);
+    const bars = Array.from(card.querySelectorAll('.board-chart-label'), (label) => label.textContent);
     expect
       .soft(bars, '7.2.15 按实例数降序只画前十，系统处理保留显示名')
       .toEqual(['系统处理', ...[...manual.values()].sort().slice(0, 9)]);
@@ -200,11 +200,11 @@ it('AC-FE-F607 7.2.15 实例总数对齐 7.2.14，图仅前十且显示系统处
     await act(async () => systemBar!.click());
 
     const rows = await waitFor(() => {
-      const items = [...document.querySelectorAll('[role="dialog"] tbody tr[data-row-key]')];
+      const items = Array.from(document.querySelectorAll('[role="dialog"] tbody tr[data-row-key]'));
       return items.length === 2 ? items : null;
     });
     expect(requests.find(({ pathname }) => pathname === detailPath)?.searchParams.get('group')).toBe('system');
-    expect(rows.map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent))).toEqual(
+    expect(rows.map((row) => Array.from(row.querySelectorAll('td'), (cell) => cell.textContent))).toEqual(
       [...systemIds].sort().map((id) => [id, '—']),
     );
   } finally {
