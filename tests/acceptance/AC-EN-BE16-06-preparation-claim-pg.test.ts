@@ -117,28 +117,28 @@ run('AC-EN-BE16-06 P2-2 准备事项作业的尝试认领（真 PostgreSQL）', 
     const { w } = await dueWorld('ZZ_BE16_CLAIM_KILLED');
     probe.mode = 'hang';
     const entered = new Promise<void>((resolve) => (probe.entered = resolve));
-    let open: () => void = () => undefined;
-    probe.gate = new Promise<void>((resolve) => (open = resolve));
+    // 被杀的作业永不放行（进程被杀后不再运行任何代码）：放行会在已关闭的连接上继续发查询，postgres.js 抛未处理 TypeError
+    probe.gate = new Promise<void>(() => undefined);
     // 被杀的会话单独用一个连接池：postgres.js 在事务中途被服务端终止的连接上 end() 会一直挂起，不能拖垮共用池
     const [{ n }] = rowsOf<{ n: string }>(await w.db.execute(sql`SELECT current_database() AS n`)) as [{ n: string }];
     const url = new URL(process.env.TEST_DATABASE_URL!);
     url.pathname = `/${n}`;
     const victim = createPgDb(url.toString(), { max: 2 });
-    const first = runPreparationSlot(
+    void runPreparationSlot(
       victim.db,
       () => w.clock.now,
       () => undefined,
-    );
+    ).catch(() => undefined); // 被杀作业的结局无意义：连接池关闭时它会被 CONNECTION_ENDED 拒绝，只在这一个 promise 上接住
     await entered;
     const [killed] = rowsOf<{ ok: boolean }>(await w.db.execute(sql`SELECT pg_terminate_backend(${probe.pid}) AS ok`));
     expect(probe.pid).toBeGreaterThan(0);
     expect(killed!.ok).toBe(true);
-    open();
-    await first;
+    const gone = sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = ${probe.pid}`;
+    await vi.waitFor(async () => expect(rowsOf(await w.db.execute(gone))).toEqual([{ n: 0 }]), { timeout: 10_000 });
     // 续跑前：被杀会话的认领与结果一并回滚，没有任何已提交的痕迹
     expect(await w.tasks()).toEqual([]);
     expect(await state(w)).toMatchObject({ failures: 0, retryAt: null, attempt: 0 });
-    void Promise.race([victim.close(), new Promise((resolve) => setTimeout(resolve, 1000))]);
+    void Promise.race([victim.close().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 1000))]);
     probe.mode = 'ok';
     await slot(w);
     expect((await w.tasks()).map((row) => row.status)).toEqual(['open']);
