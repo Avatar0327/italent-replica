@@ -14,13 +14,13 @@ import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
 import { invalid } from '../org/validation.js';
-import { authorizeHead, orgScopeAuthorizer } from './access.js';
+import { authorizeHead, authorizeOrgFields, orgScopeAuthorizer } from './access.js';
 import { trimmedForViewer } from './envelope.js';
 import { headRowsToReplace, replaceApprovalHeadRows } from './head-change.js';
 import { hiddenAmong, hiddenTransferIds } from './hidden-rows.js';
 import { patchItemSchema, type ItemPatch } from './item-validation.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
-import { bumpRevision, type OrgItem } from './items-store.js';
+import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
 import { assertHeadPatch, loadAdjustment, persistHead, type AdjustmentView } from './service.js';
 import { rowOrgIds } from './submission.js';
@@ -150,6 +150,25 @@ async function authorizeApprover(tx: Tx, ctx: ApprovalContext, head: AdjustmentV
 
 const approverDeps = (ctx: ApprovalContext) => ({ authorize: ctx.exitEditAuthorize!, clock: () => ctx.now });
 
+/** §6.3：组织字段按来源行的新增或变更口径复核，首次执行和同键重放共用。 */
+async function authorizeOrgEdits(
+  tx: Tx,
+  ctx: ApprovalContext,
+  patches: ReadonlyMap<string, ItemPatch>,
+  items: readonly OrgItem[],
+) {
+  const writes = { create: new Set<string>(), update: new Set<string>() };
+  for (const [id, patch] of patches) {
+    const item = items.find((row) => row.id === id && !row.cascadedFromItemId);
+    if (!item) throw invalid('orgItems', ROW_MISSING);
+    const keys = item.adjustType === 1 ? writes.create : writes.update;
+    for (const key of Object.keys(patch)) keys.add(key);
+  }
+  const deps = approverDeps(ctx);
+  await authorizeOrgFields(tx, deps, ctx, 'create', [...writes.create]);
+  await authorizeOrgFields(tx, deps, ctx, 'update', [...writes.update]);
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -177,6 +196,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
   if (head) await authorizeApprover(tx, ctx, next, fields);
   await assertRowsInScope(tx, ctx, [...before, ...after]);
+  await authorizeOrgEdits(tx, ctx, patches, before);
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
   const gate = transferGate(approverDeps(ctx), base, 'current_approver');
   const transferEdits = await authorizeTransferEdits(tx, ctx, next, world, transferPatches, hidden, gate);
@@ -315,6 +335,8 @@ export async function replayApproverEdit(
       const view = await loadAdjustment(tx, ctx.tenantId, id);
       if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
       await authorizeApprover(tx, ctx, view, fields);
+      const patches = parseItems(fields);
+      if (patches.size) await authorizeOrgEdits(tx, ctx, patches, await loadItems(tx, ctx.tenantId, id));
       const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
       await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, records);
     },
