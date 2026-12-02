@@ -13,6 +13,7 @@ import {
   HR_MOVEMENT_OBJECT,
   HR_MOVEMENT_REPORT_OBJECT,
   HR_MOVEMENT_REPORTS,
+  ROSTER_EXPORT_MAX_ROWS,
   movementMonths,
   type HrMovementReportCode,
 } from '@italent/domain';
@@ -21,6 +22,8 @@ import { AppError } from '../../errors.js';
 import { exportStatReport, exportMode } from './stat-report-export.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
+import { countCapacities } from '../establishment/capacity-read.js';
+import { exportLimitResponse } from '../hr-analysis/roster-csv.js';
 import { pageQuery } from '../job/context.js';
 import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
@@ -28,9 +31,8 @@ import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
 import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
-import { loadEstablishment, loadExitDictionaries, loadMovement, loadSnapshots } from './hr-movement.js';
+import { loadEstablishment, loadExitDictionaries, loadMovement } from './hr-movement.js';
 import {
-  filterEstablishment,
   filterMovement,
   filterMovementRows,
   movementComponents,
@@ -40,7 +42,7 @@ import {
   type MovementLookup,
 } from './hr-movement-board.js';
 import { movementBoardQuery, movementDepartmentPredicate, requireMovementDepartment } from './hr-movement-query.js';
-import { movementReport, reportWindow, type ReportPeriod } from './hr-movement-report.js';
+import { establishmentTable, movementReport, reportWindow, type ReportPeriod } from './hr-movement-report.js';
 import { exportReportCsv } from './stat-report-csv.js';
 import { institutionSheet, monthlySheet } from './stat-report-layout.js';
 import { jobDictionary, orgTree } from './hr-structure.js';
@@ -161,36 +163,45 @@ const EXPORTABLE = HR_MOVEMENT_REPORTS.filter((item) => item.code === 'monthly' 
 function reportTables(
   deps: TenantRouteDeps,
   ctx: Analytics,
-  code: HrMovementReportCode,
+  code: Exclude<HrMovementReportCode, 'establishment'>,
   period: ReportPeriod,
   departmentId: string | undefined,
   parentId: string | undefined,
 ) {
   const { base, scope, asOf } = ctx;
-  const window = reportWindow(code, period);
-  const onEstablishment = code === 'establishment';
+  return withTenant(deps.db, base.tenantId, async (tx) => {
+    const a = { tenantId: base.tenantId, asOf, scope };
+    const tree = await orgTree(tx, base.tenantId, asOf);
+    const sequences = await jobDictionary(tx, base.tenantId, asOf, 'sequence');
+    const window = reportWindow(code, period);
+    const data = await loadMovement(tx, a, window);
+    return movementReport(code, period, {
+      tree,
+      sequences,
+      exitDictionaries: code === 'outflow' ? await loadExitDictionaries(tx, base.tenantId) : { types: [], reasons: [] },
+      data: filterMovement(data, tree, departmentId),
+      parentId,
+    });
+  });
+}
+
+function loadEstablishmentReport(deps: TenantRouteDeps, ctx: Analytics, period: ReportPeriod, departmentId?: string) {
+  const { base, scope } = ctx;
+  const day = reportWindow('establishment', period).to;
   return withTenant(
     deps.db,
     base.tenantId,
     async (tx) => {
-      // 组织层级与占编规则都取编制期末日，后续的组织划转不能改写历史实有人员。
-      const day = onEstablishment ? window.to : asOf;
-      const a = { tenantId: base.tenantId, asOf: day, scope };
+      // 后续的组织划转不能改写历史实有。部门、容量及占编规则在同一份期末日快照中读取。
       const tree = await orgTree(tx, base.tenantId, day);
-      const sequences = onEstablishment ? [] : await jobDictionary(tx, base.tenantId, asOf, 'sequence');
-      const data = onEstablishment ? await loadSnapshots(tx, a, window.days) : await loadMovement(tx, a, window);
-      const establishment = onEstablishment ? await loadEstablishment(tx, { ...base, scope }, day) : [];
-      return movementReport(code, period, {
-        tree,
-        sequences,
-        exitDictionaries:
-          code === 'outflow' ? await loadExitDictionaries(tx, base.tenantId) : { types: [], reasons: [] },
-        data: filterMovement(data, tree, departmentId),
-        establishment: filterEstablishment(establishment, tree, departmentId),
-        parentId,
-      });
+      const orgIds = departmentId ? tree.subtree(departmentId) : undefined;
+      const count = await countCapacities(tx, base.tenantId, day, { scope, covering: day, orgIds });
+      // 非空结果还要写一行合计。计数与取行沿用相同的授权和部门谓词。
+      if (count >= ROSTER_EXPORT_MAX_ROWS) return { table: null, count };
+      const rows = await loadEstablishment(tx, { ...base, scope }, day, { orgIds, count });
+      return { table: establishmentTable(tree, rows), count };
     },
-    onEstablishment ? { isolationLevel: 'repeatable read', accessMode: 'read only' } : undefined,
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
 }
 
@@ -198,7 +209,8 @@ async function exportEstablishmentCsv(c: Context<TenantEnv>, deps: TenantRouteDe
   validateEstablishmentQuery(c);
   const period = periodOf(c, ctx.asOf);
   const departmentId = uuidQuery(c, 'departmentId');
-  const [table] = await reportTables(deps, ctx, 'establishment', period, departmentId, undefined);
+  const { table, count } = await loadEstablishmentReport(deps, ctx, period, departmentId);
+  if (!table) return exportLimitResponse(c, count + 1);
   return exportReportCsv(
     c,
     deps,
@@ -207,11 +219,11 @@ async function exportEstablishmentCsv(c: Context<TenantEnv>, deps: TenantRouteDe
       family: 'hr-movement',
       object: HR_MOVEMENT_REPORT_OBJECT,
       reportCode: 'establishment',
-      name: table!.name,
+      name: table.name,
       asOf: ctx.asOf,
       rowHeader: '编制对象',
     },
-    table!,
+    table,
   );
 }
 
@@ -300,6 +312,11 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
       month: report.code === 'institution' ? period.month : null,
       hasDataPermission: ctx.scope.hasDataPermission,
     };
+    if (report.code === 'establishment') {
+      const { table } = await loadEstablishmentReport(deps, ctx, period, departmentId);
+      if (!table) throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+      return c.json({ ...head, tables: [table] });
+    }
     const tables = await reportTables(deps, ctx, report.code, period, departmentId, parentId);
     return c.json({ ...head, tables });
   });

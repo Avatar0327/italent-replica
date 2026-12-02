@@ -109,7 +109,7 @@ export const HR_MOVEMENT: RequiredTable = {
         {
           role: 'scope',
           unit: `${DATA}#loadEstablishment`,
-          anchor: 'listCapacities(tx, a.tenantId, day, { scope: a.scope, covering: day }, { limit, offset })',
+          anchor: 'listCapacities(tx, a.tenantId, day, filters, { limit, offset })',
         },
         {
           role: 'impl',
@@ -147,12 +147,17 @@ export const HR_MOVEMENT: RequiredTable = {
         {
           role: 'call',
           unit: `${ROUTES}#exportEstablishmentCsv`,
-          anchor: "await reportTables(deps, ctx, 'establishment', period, departmentId, undefined)",
+          anchor: 'await loadEstablishmentReport(deps, ctx, period, departmentId)',
+        },
+        {
+          role: 'scope',
+          unit: `${ROUTES}#loadEstablishmentReport`,
+          anchor: 'countCapacities(tx, base.tenantId, day, { scope, covering: day, orgIds })',
         },
         {
           role: 'scope',
           unit: `${DATA}#loadEstablishment`,
-          anchor: 'listCapacities(tx, a.tenantId, day, { scope: a.scope, covering: day }, { limit, offset })',
+          anchor: 'listCapacities(tx, a.tenantId, day, filters, { limit, offset })',
         },
         {
           role: 'scope',
