@@ -14,7 +14,7 @@ import { downloadXlsx, expectModesEqual, exportLogs, newRows, stringsOf } from '
 import { parseCsv } from './AC-HA-roster-support.js';
 import { addMember, BASE, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
-import { formulaCells, valueAt } from './support/xlsx-read.js';
+import { formulaCells, valueAt, type Xlsx } from './support/xlsx-read.js';
 
 const database = useTestDb();
 const sourceObject = MODULE_OBJECTS.employmentRecord.code;
@@ -282,7 +282,7 @@ describe('AC-HA-F605-09 年度、各月、各机构报表及下载', () => {
       ['monthly', '', '各月入离职统计.xlsx', 6, [1, 0, 1, 2]],
       ['institution', '&month=4', '各机构入离职统计.xlsx', 4, [1, 0, 1, 2]],
     ] as const) {
-      const files = [];
+      const files: Xlsx[] = [];
       for (const mode of ['data', 'formula'])
         files.push((await downloadXlsx(x.get, path(code, `${query}${suffix}&mode=${mode}`, true), name)).book);
       expectModesEqual(files[0]!, files[1]!);
