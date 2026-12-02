@@ -62,7 +62,7 @@ export function registerPersonnelRoutes(router: Hono<TenantEnv>, deps: TenantRou
   );
   router.patch(`${base}/:id`, (c) =>
     safe(async () => {
-      const input = employeeInput(await body(c));
+      const input = employeeInput(await body(c), { allowNativeRegion: true });
       // 授权分两步（第 2 轮 P2-4）：access 先按预置字段查对象权限与人员范围；write() 内先验自定义字段 ID 合法（400），
       // 再用展开后的载荷（customFields → custom:<id>）逐字段查编辑权（403）。幂等指纹与落库用原始输入。
       const payload = writePayload(input);

@@ -170,7 +170,7 @@ describe('AC-HA-F605-01 两个省份字段的配置、授权与投影', () => {
     expect([...actual].sort()).toEqual(expected.sort());
   });
 
-  it('P1 只启用任职省份及适用的任职审批，档案省份继续封闭', () => {
+  it('任职审批按业务放行工作地省份，通用档案输入和审批白名单不开放籍贯省份', () => {
     expect(presetFieldsSchema.safeParse({ placeRegionCode: '440000' }).success).toBe(true);
     expect(() => employeeInput({ nativeRegionCode: '110000' })).toThrow(
       expect.objectContaining({ status: 400, code: 'VALIDATION_FAILED' }),

@@ -30,6 +30,10 @@ export const GRAPH: Graph = {
     '#NOT_FOUND_MESSAGE',
   ],
   'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode': ['#provinceCodeError', '#provinceCodeSchema'],
+  'apps/api/src/modules/insurance/province-code.ts#writeWithProvinceCode': [
+    '#validateProvinceCode',
+    '#violatedConstraint',
+  ],
   'apps/api/src/modules/insurance/reference-names.ts#insuranceReferenceNames': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     '#UUID',
