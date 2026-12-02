@@ -107,6 +107,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/access.ts#authorizeHead',
     '#approverDeps',
   ],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeOrgEdits': [
+    'apps/api/src/modules/org-adjustment/access.ts#authorizeOrgFields',
+    '#ROW_MISSING',
+    '#approverDeps',
+    'apps/api/src/modules/org/validation.ts#invalid',
+  ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeTransferEdits': [
     '#ROW_MISSING',
     '#approverDeps',
@@ -122,6 +128,7 @@ export const GRAPH: Graph = {
     '#approverDeps',
     '#assertRowsInScope',
     '#authorizeApprover',
+    '#authorizeOrgEdits',
     '#authorizeTransferEdits',
     '#parseHead',
     '#parseItems',
@@ -173,7 +180,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#replayApproverEdit': [
     '#approverDeps',
     '#authorizeApprover',
+    '#authorizeOrgEdits',
+    '#parseItems',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimmedForViewer',
+    'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeApproverEdits',
   ],
@@ -1450,9 +1460,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeApproverEdits': ['#transferGate'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': [
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     '#INITIATOR',
     '#authorizeChange',
     '#employment',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
     'apps/api/src/modules/transfer/linkage/access.ts#authorizeLinkageWrite',
     'apps/api/src/modules/transfer/linkage/input.ts#normalizeLinkage',
