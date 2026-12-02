@@ -4707,8 +4707,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/forward-update.ts#candidates': [
     '#TARGET_LIMIT',
-    '#pendingAfterSource',
     '#sourceOrder',
+    'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -4730,13 +4730,6 @@ export const GRAPH: Graph = {
     '#candidates',
     '#remindWholeRecordSkip',
     '#writeForwardTarget',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
-  ],
-  'apps/api/src/modules/employment/forward-update.ts#pendingAfterSource': [
-    'apps/api/src/modules/employment/activation-store.ts#QUEUE_SHIFTED_KINDS',
-    'apps/api/src/modules/employment/activation-store.ts#finalExecutionDateSql',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
-    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/forward-update.ts#remindWholeRecordSkip': [
@@ -6521,6 +6514,13 @@ export const GRAPH: Graph = {
     '#sortedBy',
     'packages/domain/src/employment/part-time-constants.ts#PART_TIME_SERVICE_TYPES',
   ],
+  'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource': [
+    'apps/api/src/modules/employment/activation-store.ts#QUEUE_SHIFTED_KINDS',
+    'apps/api/src/modules/employment/activation-store.ts#finalExecutionDateSql',
+    'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks': ['#hooks'],
   'apps/api/src/modules/employment/personnel-reader.ts#ASSIGNMENT_COLUMNS': ['#INCUMBENT_COLUMNS'],
   'apps/api/src/modules/employment/personnel-reader.ts#query': [
@@ -7415,6 +7415,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': [
     'apps/api/src/modules/employment/field-origin-store.ts#appendFieldOrigins',
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
+    'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     '#currentValue',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
