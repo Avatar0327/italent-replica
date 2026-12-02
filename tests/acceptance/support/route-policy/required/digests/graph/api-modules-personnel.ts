@@ -38,6 +38,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/personnel/access.ts#trimWithFields': [
     'apps/api/src/modules/personnel/custom-fields.ts#trimCustomFields',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
   'apps/api/src/modules/personnel/approval-hooks.ts#personnelApprovalHooks': ['#hooks'],
   'apps/api/src/modules/personnel/attachments.ts#registerAttachment': [
@@ -171,6 +172,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': [
     'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
+    'apps/api/src/modules/insurance/province-code.ts#writeWithProvinceCode',
     'apps/api/src/modules/personnel/attachments.ts#validateAttachments',
     'apps/api/src/modules/personnel/custom-fields.ts#mergeCustomFields',
     '#employeeSnapshot',
@@ -185,6 +188,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/personnel/validation.ts#validateDates',
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
     'packages/domain/src/personnel/fields.ts#EMPLOYEE_FIELDS',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
   'apps/api/src/modules/personnel/employee-write.ts#employeeSnapshot': [
     'apps/api/src/modules/personnel/store.ts#camel',
@@ -668,8 +672,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/personnel/custom-fields.ts#parseCustomFields',
     '#parseFields',
     'packages/domain/src/personnel/fields.ts#EMPLOYEE_FIELDS',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
-  'apps/api/src/modules/personnel/validation.ts#fieldSchema': ['#isoDate', '#normalizeDailyWageStandard'],
+  'apps/api/src/modules/personnel/validation.ts#fieldSchema': [
+    '#isoDate',
+    '#normalizeDailyWageStandard',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
+  ],
   'apps/api/src/modules/personnel/validation.ts#parseFields': ['#fieldSchema', '#parse'],
   'apps/api/src/modules/personnel/validation.ts#subsetInput': [
     '#parseFields',

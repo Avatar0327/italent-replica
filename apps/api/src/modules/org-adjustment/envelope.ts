@@ -3,6 +3,7 @@
  * - 明细问题（带 section）与顶层 `orgId` 随 `orgItems.targetOrgId` 查看权；
  * - 头问题（`ORG_INACTIVE`）的 `orgIds` 随 `approvalSubjectOrgId` 与 `adjustmentRange` 查看权（两者都可见才给）。
  * - 编码重复（`ORG_CODE_DUPLICATE`）带出的被占用编码随 `orgItems.code` 查看权（F-343 ②）。
+ * - 调动撞车（同员工已有行）带出的 `employeeId` 随 `transferItems.employeeId` 查看权（P2-02）。
  * 整单校验（路由 7）、提交 / 重提（路由 10）的 400 / 409、审批人编辑、明细与头写入的错误共用；
  * `viewable` 为 undefined 表示不受限。
  */
@@ -25,6 +26,7 @@ const without = (issue: Issue, key: string) => Object.fromEntries(Object.entries
 export const TARGET_ORG_FIELD = 'orgItems.targetOrgId';
 export const PARENT_ORG_FIELD = 'orgItems.parentOrgId';
 export const TRANSFER_DEPARTMENT_FIELD = 'transferItems.departmentId';
+const EMPLOYEE_FIELD = 'transferItems.employeeId';
 const FIELD_KEY = 'field';
 /**
  * 停用的新上级（ORG_INACTIVE）命中的是新上级字段，审批节点只按 `orgItems.parentOrgId` 判（第 7 轮 P2①，与读接口同口径）。
@@ -104,6 +106,8 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
   if (!sees(viewable, ...fields)) details = without(details, 'orgId');
   const headIds = FIELD_KEY in details ? fields : ['approvalSubjectOrgId', 'adjustmentRange'];
   if (!sees(viewable, ...headIds)) details = without(details, 'orgIds');
+  // 撞车等错误带出的员工 ID 随 transferItems.employeeId 查看权，手写行与生成行同一出口（P2-02）
+  if (!sees(viewable, EMPLOYEE_FIELD)) details = without(details, 'employeeId');
   return new AppError(error.code, message, without(details, FIELD_KEY));
 }
 
