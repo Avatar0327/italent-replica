@@ -8,8 +8,7 @@ import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js'
 import { rows } from '../../apps/api/src/modules/personnel/store.js';
 import { createBody } from '../../apps/web/src/intern/create-model.js';
 import { projectFields } from '../../apps/web/src/foundation/forms/values.js';
-import type { ObjectPermission } from '../../apps/web/src/foundation/permission-model.js';
-import { personEditable, recordBody, recordEditable } from '../../apps/web/src/personnel/edit-model.js';
+import { fieldAccess, type ObjectPermission } from '../../apps/web/src/foundation/permission-model.js';
 import { createWorld, NOW } from './AC-IN-BE-R2d4c-support.js';
 import { addMember, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
 import { auditApi } from './AC-AUD-support.js';
@@ -156,20 +155,16 @@ it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省�
   expect((await record()).fields).toHaveProperty(workplace, place);
 
   const original = await record();
-  const editable = recordEditable(await permission(employmentObject), original);
-  expect(editable).toContain(workplace);
-  const clear = recordBody(
-    projectFields(
-      { [workplace]: null },
-      [workplace].filter((key) => editable.includes(key)),
-    ),
-  );
+  const employmentGrant = await permission(employmentObject);
+  expect(employmentGrant.dataOperations.update).toBe(true);
+  expect(fieldAccess(employmentGrant, workplace).editable).toBe(true);
+  const clear = { fields: projectFields({ [workplace]: null }, [workplace]) };
   await json(await f.request('PATCH', recordPath, { ifMatch: Number(original.revision), body: clear }));
   expect((await record()).fields).toHaveProperty(workplace, null);
   expect(await profile()).toHaveProperty(field, native);
 
   const current = await profile();
-  expect(personEditable(await permission(PERSONNEL_OBJECT))).toContain(field);
+  expect(fieldAccess(await permission(PERSONNEL_OBJECT), field).editable).toBe(true);
   expect(await json(await f.patch(employeeId, Number(current.revision), { [field]: '440100' }), 400)).toMatchObject({
     error: { code: 'VALIDATION_FAILED', details: { reason: 'REGION_NOT_PROVINCE' } },
   });
@@ -181,7 +176,7 @@ it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省�
   expect(await profile()).toEqual(current);
   try {
     await f.grantField(true, false);
-    expect(personEditable(await permission(PERSONNEL_OBJECT))).not.toContain(field);
+    expect(fieldAccess(await permission(PERSONNEL_OBJECT), field)).toEqual({ visible: true, editable: false });
     expect(await json(await f.patch(employeeId, Number(current.revision), { [field]: null }), 403)).toMatchObject({
       error: { code: 'FORBIDDEN' },
     });
