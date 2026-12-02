@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { onboardingAddSchemes, onboardingPublicCodes, sql, withTenant } from '@italent/db';
+import { createPgDb, onboardingAddSchemes, onboardingPublicCodes, sql, withTenant } from '@italent/db';
 import { createTestDb, testDbMode } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../../apps/api/src/app.js';
@@ -321,15 +321,122 @@ it('AC-EN-BE16-11 从 0249 前升级，既有添加码仍可核验且不补写�
   }
 });
 
-it.skipIf(testDbMode() !== 'pg')('AC-EN-BE16-11 两连接同时交换同一挑战只签发一个会话', async () => {
-  const w = await fixture('be16-auth-race');
-  const source = await w.issue('race');
-  const proof = await w.obtain(source);
-  const secondApp = createApp(w.deps);
-  const second = secondApp.onboardingAddAuth ?? w.ports;
-  const results = await Promise.all([
-    w.ports.exchange({ ...source, ...proof }),
-    second.exchange({ ...source, ...proof }),
-  ]);
-  expect(results.map((result) => result.status).sort()).toEqual([200, 401]);
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type LockWait = { kind: string; challenges: boolean | null; blockers: number[] };
+
+async function compete(fx: Fixture, request: (ports: Ports, index: number) => Promise<Reply>) {
+  const [database] = (await fx.db.execute(sql`select current_database() as name`)) as { name: string }[];
+  const url = new URL(process.env.TEST_DATABASE_URL!);
+  url.pathname = `/${database!.name}`;
+  const connections = [createPgDb(url.href, { max: 1 }), createPgDb(url.href, { max: 1 })];
+  const pending: Promise<Reply>[] = [];
+  try {
+    const actors = await Promise.all(
+      connections.map(async ({ db }) => {
+        const [backend] = (await db.execute(sql`select pg_backend_pid() as pid`)) as { pid: number }[];
+        const ports: Ports | undefined = createApp({ ...fx.deps, db }).onboardingAddAuth;
+        expect(ports).toBeDefined();
+        return { pid: backend!.pid, ports: ports! };
+      }),
+    );
+    const [first, second] = actors;
+    expect(first!.pid).not.toBe(second!.pid);
+    const start = (index: number) => {
+      const operation = request(actors[index]!.ports, index);
+      void operation.catch(() => undefined);
+      pending.push(operation);
+    };
+    const waiting = async (pid: number) => {
+      const [lock] = (await fx.db.execute(sql`
+        select locktype as kind, relation = 'onboarding_add_challenges'::regclass as challenges,
+               pg_blocking_pids(pid) as blockers
+        from pg_locks where pid = ${pid} and not granted and locktype in ('relation', 'advisory')
+      `)) as LockWait[];
+      return lock;
+    };
+
+    await fx.db.transaction(async (gate) => {
+      const [blocker] = (await gate.execute(sql`select pg_backend_pid() as pid`)) as { pid: number }[];
+      expect([first!.pid, second!.pid]).not.toContain(blocker!.pid);
+      await gate.execute(sql`lock table onboarding_add_challenges in access exclusive mode`);
+      try {
+        start(0);
+        await expect
+          .poll(() => waiting(first!.pid), { timeout: 5000 })
+          .toMatchObject({
+            kind: 'relation',
+            challenges: true,
+            blockers: expect.arrayContaining([blocker!.pid]),
+          });
+        start(1);
+        let observed: LockWait | undefined;
+        await expect.poll(async () => (observed = await waiting(second!.pid)), { timeout: 5000 }).toBeDefined();
+        expect(observed, '第二笔事务须等待第一笔事务持有的租户锁').toMatchObject({
+          kind: 'advisory',
+          blockers: expect.arrayContaining([first!.pid]),
+        });
+      } catch (error) {
+        await gate.execute(sql`select pg_cancel_backend(${first!.pid}), pg_cancel_backend(${second!.pid})`);
+        await Promise.allSettled(pending);
+        throw error;
+      }
+    });
+    return await Promise.all(pending);
+  } finally {
+    await Promise.allSettled(pending);
+    await Promise.all(connections.map((connection) => connection.close()));
+  }
+}
+
+it.skipIf(testDbMode() !== 'pg')('AC-EN-BE16-11 双连接竞争交换同一挑战，只消费一次并签发一条会话', async () => {
+  const fx = await fixture('be16-auth-race');
+  const source = await fx.issue('race');
+  const proof = await fx.obtain(source);
+  const results = await compete(fx, (ports) => ports.exchange({ ...source, ...proof }));
+  expect(results.map(({ status }) => status).sort()).toEqual([200, 401]);
+  expect(results).toContainEqual(denied);
+  expect(results).toContainEqual(expect.objectContaining({ status: 200, session: expect.any(String) }));
+  await withTenant(fx.db, fx.tenant, async (tx) => {
+    expect(await tx.execute(sql`select consumed_at is not null as consumed from onboarding_add_challenges`)).toEqual([
+      { consumed: true },
+    ]);
+    expect(await tx.execute(sql`select 1 from onboarding_add_sessions`)).toHaveLength(1);
+  });
+});
+
+it.skipIf(testDbMode() !== 'pg')('AC-EN-BE16-11 双连接竞争同一联系方式的最后一份发码额度', async () => {
+  const fx = await fixture('be16-contact-race');
+  const source = await fx.issue('contact-race');
+  await fx.obtain(source);
+  await fx.obtain(source);
+  const results = await compete(fx, (ports) =>
+    ports.challenge({ codeToken: source.codeToken, consent, contact: contact() }),
+  );
+  expect(results.map(({ status }) => status).sort()).toEqual([202, 429]);
+  expect(results).toContainEqual(rate(600));
+  expect(fx.send).toHaveBeenCalledTimes(3);
+  await withTenant(fx.db, fx.tenant, async (tx) => {
+    expect(await tx.execute(sql`select 1 from onboarding_add_challenges`)).toHaveLength(3);
+  });
+});
+
+it.skipIf(testDbMode() !== 'pg')('AC-EN-BE16-11 双连接竞争租户的最后一份发码额度，跨方案和联系方式', async () => {
+  const fx = await fixture('be16-tenant-race');
+  const sources = [await fx.issue('tenant-race-first'), await fx.issue('tenant-race-second')];
+  for (let index = 0; index < 199; index += 1) {
+    await fx.obtain(sources[index % 2]!, `zz-be16-race-${index}@example.com`);
+  }
+  const results = await compete(fx, (ports, index) =>
+    ports.challenge({
+      codeToken: sources[index]!.codeToken,
+      consent,
+      contact: contact(`zz-be16-last-${index}@example.com`),
+    }),
+  );
+  expect(results.map(({ status }) => status).sort()).toEqual([202, 429]);
+  expect(results).toContainEqual(rate(3600));
+  expect(fx.send).toHaveBeenCalledTimes(200);
+  await withTenant(fx.db, fx.tenant, async (tx) => {
+    expect(await tx.execute(sql`select 1 from onboarding_add_challenges`)).toHaveLength(200);
+  });
 });
