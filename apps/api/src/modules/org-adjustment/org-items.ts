@@ -241,9 +241,9 @@ export async function planRevisions(
     items = items.map((item) => (item.id === after.id ? after : item));
     changes.push([before, after]);
   }
-  // 间接联动同样拒绝（DEC-1029，P2-11）：按生成逻辑解析，本单其他行的默认经理有变化才拒绝（审批中不重算生成行）
-  const edited = new Set(changes.map(([, after]) => after.id));
-  if (changesDependents(world, { ...world, items }, edited)) throw linkageEditNotAvailable();
+  // 间接联动同样拒绝（DEC-1029，P2-11）：按生成逻辑解析，本单任一行的默认经理有变化就拒绝（审批中不重算生成行）；
+  // 同一请求里只改了名称等非联动字段的行照样比较（第 6 轮），自身联动字段变了的行上面已拒
+  if (changesDependents(world, { ...world, items })) throw linkageEditNotAvailable();
   for (const [, after] of changes) {
     await assertItemRules(tx, now, world, items, after, Object.keys(patches.get(after.id)!));
   }

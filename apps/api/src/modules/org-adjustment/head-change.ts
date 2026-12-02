@@ -259,9 +259,12 @@ export function shiftedDependents(before: ItemWorld, after: ItemWorld, changed: 
   );
 }
 
-/** 审批中编辑据此拒绝（DEC-1029）：改动会让本单其他行的默认经理变化，审批中不重算它们的生成行。 */
-export const changesDependents = (before: ItemWorld, after: ItemWorld, changed: ReadonlySet<string>) =>
-  shiftedDependents(before, after, changed).length > 0;
+/**
+ * 审批中编辑据此拒绝（DEC-1029）：改动会让本单任一行的默认经理变化，审批中不重算生成行。不排除本次请求触及的行：
+ * 只改名称等非联动字段的行，默认经理同样会随上级变化（第 6 轮 P2-11）。
+ */
+export const changesDependents = (before: ItemWorld, after: ItemWorld) =>
+  shiftedDependents(before, after, new Set()).length > 0;
 
 /**
  * 组织行写入 / 删除后同步生成行（`after` 为 null 表示删除，`world.items` 须是改后的明细，`priorItems` 为改前的）：
