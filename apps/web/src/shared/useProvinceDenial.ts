@@ -20,9 +20,10 @@ export function useProvinceDenial(form: FormInstance, object: string, key: strin
     const rejected = command.peek();
     if (!(error instanceof ApiError) || ![403, 404].includes(error.status) || rejected?.status === 'unknown')
       return false;
-    const draft = { ...form.getFieldsValue(true) };
+    let draft = { ...form.getFieldsValue(true) };
+    const cleared = projectFields({}, Object.keys(draft));
     command.clear();
-    form.setFieldsValue(projectFields({}, Object.keys(draft)));
+    form.setFieldsValue(cleared);
     recovery?.invalidate?.();
     const preview = recovery?.preview;
     let edited = preview ? changedFields(draft, preview, Object.keys(draft)) : (rejected?.editedFields ?? []);
@@ -31,7 +32,11 @@ export function useProvinceDenial(form: FormInstance, object: string, key: strin
       set({ key });
       try {
         const permission = await loadPermission(object, new AbortController().signal, true);
-        if (!permission) return failed();
+        if (!permission) {
+          draft = cleared;
+          edited = [];
+          return failed();
+        }
         const result = await read().catch(() => undefined);
         const refill: Refill = (fields, objects) => {
           const submittable = fields.filter((field) => field !== workplaceProvince);
