@@ -5,15 +5,16 @@ import { usePermissions } from '../foundation/Permissions.js';
 import { fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import type { Latest } from '../foundation/forms/store.js';
 import type { CommandForm } from '../foundation/forms/useCommandForm.js';
-import { changedFields, refillDraft, type Values } from '../foundation/forms/values.js';
+import { changedFields, projectFields, refillDraft, type Values } from '../foundation/forms/values.js';
 import { workplaceProvince } from './province-values.js';
 
-type Read = () => Promise<Latest>;
+type Read = () => Promise<Latest & { publish?: () => void }>;
 type Recovery = { invalidate?: () => void; preview?: Values };
 type Refill = (fields: readonly string[], objects: Record<string, ObjectPermission>) => void;
+type Retry = (ensure: ReturnType<typeof usePermissions>['ensure']) => Promise<void>;
 export function useProvinceDenial(form: FormInstance, object: string, key: string) {
   const { ensure } = usePermissions();
-  const [state, set] = useState<{ key: string; reading: boolean; latest?: Latest; refill?: Refill }>();
+  const [state, set] = useState<{ key: string; retry?: Retry; latest?: Latest; refill?: Refill }>();
   const current = state?.key === key ? state : undefined;
   const recover = async (error: unknown, command: CommandForm, read: Read, recovery?: Recovery) => {
     const rejected = command.peek();
@@ -21,28 +22,40 @@ export function useProvinceDenial(form: FormInstance, object: string, key: strin
       return false;
     const draft = { ...form.getFieldsValue(true) };
     command.clear();
-    form.setFieldValue(workplaceProvince, undefined);
-    set({ key, reading: true });
+    form.setFieldsValue(projectFields({}, Object.keys(draft)));
     recovery?.invalidate?.();
-    try {
-      const permission = await ensure(object, new AbortController().signal, true);
-      const latest = await read();
-      const { [workplaceProvince]: _province, ...rest } = latest.values;
-      const values = fieldAccess(permission, workplaceProvince).visible ? latest.values : rest;
-      const preview = recovery?.preview;
-      const edited = preview ? changedFields(draft, preview, Object.keys(draft)) : (rejected?.editedFields ?? []);
-      const refill: Refill = (fields, objects) => {
-        const submittable = objects[object] === permission ? fields.filter((field) => field !== workplaceProvince) : [];
-        form.setFieldsValue(refillDraft({ values: draft, latest: values, edited, submittable }));
-        set({ key, reading: false, latest: { ...latest, values } });
-      };
-      set({ key, reading: true, refill });
-    } catch {
-      set({ key, reading: false });
-    }
+    const preview = recovery?.preview;
+    let edited = preview ? changedFields(draft, preview, Object.keys(draft)) : (rejected?.editedFields ?? []);
+    const failed = () => set({ key, retry });
+    const retry: Retry = async (loadPermission) => {
+      set({ key });
+      try {
+        const permission = await loadPermission(object, new AbortController().signal, true);
+        if (!permission) return failed();
+        const result = await read().catch(() => undefined);
+        const refill: Refill = (fields, objects) => {
+          const submittable = fields.filter((field) => field !== workplaceProvince);
+          if (!result || objects[object] !== permission) {
+            edited = edited.filter((field) => submittable.includes(field));
+            return failed();
+          }
+          const { publish, ...latest } = result;
+          const { [workplaceProvince]: _province, ...rest } = latest.values;
+          const values = fieldAccess(permission, workplaceProvince).visible ? latest.values : rest;
+          form.setFieldsValue(refillDraft({ values: draft, latest: values, edited, submittable }));
+          publish?.();
+          set({ key, latest: { ...latest, values } });
+        };
+        set({ key, refill });
+      } catch {
+        failed();
+      }
+    };
+    await retry(ensure);
     return true;
   };
-  return { ...current, ready: !current || !!current.latest, recover };
+  const retry = current?.retry;
+  return { ...current, ready: !current || !!current.latest, recover, retry: retry && (() => void retry(ensure)) };
 }
 
 export function useDeniedRefill(refill: Refill | undefined, editable: readonly string[]) {

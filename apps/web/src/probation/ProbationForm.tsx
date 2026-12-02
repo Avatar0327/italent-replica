@@ -7,7 +7,7 @@ import { FormLock, LockedField } from '../foundation/forms/FormLock.js';
 import { slotKey } from '../foundation/forms/slot.js';
 import type { Latest } from '../foundation/forms/store.js';
 import { useDraftRefill } from '../foundation/forms/useCommandForm.js';
-import { projectFields, sameValue, type Values } from '../foundation/forms/values.js';
+import { changedFields, projectFields, type Values } from '../foundation/forms/values.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
 import { PageState } from '../foundation/PageState.js';
@@ -15,7 +15,7 @@ import { currentRecord, type ApplicationDraft } from '../intern/commands.js';
 import { acceptBusiness } from '../intern/model.js';
 import { WithOpening } from '../intern/RegularizeForm.js';
 import { useRead } from '../part-time/useRead.js';
-import { EmploymentProvince } from '../shared/ProvinceField.js';
+import { EmploymentProvince, ProvinceRecoveryNotice } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
 import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
@@ -503,12 +503,21 @@ function useRegularizationTarget(
   setNames: React.Dispatch<React.SetStateAction<Values>>,
 ) {
   const readDraft = useDraftRead(employeeId);
-  if (!draft) return targetOf(employeeId, fresh ?? opening, read);
-  return targetOf(employeeId, fresh && fresh.revision >= draft.revision ? fresh : draft, async (): Promise<Latest> => {
+  if (!draft) return { ...targetOf(employeeId, fresh ?? opening, read), readDenied: read };
+  const readDenied = async () => {
     const latest = await readDraft(draft.id);
-    setNames((saved) => ({ ...saved, ...latest.names }));
-    return { id: employeeId, revision: latest.revision, values: latest.values };
-  });
+    const publish = () => setNames((saved) => ({ ...saved, ...latest.names }));
+    return { id: employeeId, revision: latest.revision, values: latest.values, publish };
+  };
+  const baseline = fresh && fresh.revision >= draft.revision ? fresh : draft;
+  return {
+    ...targetOf(employeeId, baseline, async () => {
+      const { publish, ...latest } = await readDenied();
+      publish();
+      return latest;
+    }),
+    readDenied,
+  };
 }
 
 function RegularizeEditor(props: RegularizeProps) {
@@ -550,7 +559,7 @@ function RegularizeEditor(props: RegularizeProps) {
   });
   const autoSubmit = useRef(false);
   // 表单锁与暂存按钮只看命令状态与权限；暂存不校验必填，启用字典为空也能暂存（rf347_1 P2-5）
-  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed || !!denial.reading;
+  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed || !denial.ready;
   // 新建提交要有启用的试用结果；已存草稿带着已存结果提交，不受启用字典为空限制（F-347 e）
   const { destination, ...sends } = useSends(employeeId, fields, (made, values) =>
     setOwn({ draft: { ...made, values: { ...projectFields(values, dateFields), ...made.values } }, created: true }),
@@ -558,10 +567,9 @@ function RegularizeEditor(props: RegularizeProps) {
   const { error, submit } = useSubmit(form, async (values) => {
     validateRegularize(values, dateAccess.editable);
     // 与当前已确认 revision 的服务端值比（rf347_2 P2-1）：409 核对后改回打开时的值也要先 PATCH，不能跳过直接提交
-    const confirmed = cmd.confirmedValues(fields);
-    const changed = !!draft && fields.some((field) => !sameValue(values[field], confirmed[field]));
+    const changed = !!draft && changedFields(values, cmd.full, fields).length > 0;
     const send = regularizeSend(sends, { application, draft, changed }, values);
-    if (showProvince) send.rejected = (cause) => denial.recover(cause, cmd.form, target.read!);
+    if (showProvince) send.rejected = (cause) => denial.recover(cause, cmd.form, target.readDenied);
     if (!(await cmd.submit(values, fields, send))) return;
     // 建草稿 / 改草稿已确认才自动进入提交（同实习）；提交失败时草稿保留，由用户显式重提同一张单
     if (application && (!draft || changed)) return void (autoSubmit.current = true);
@@ -570,7 +578,7 @@ function RegularizeEditor(props: RegularizeProps) {
     onDone();
   });
   useEffect(() => {
-    if (!autoSubmit.current || !draft) return;
+    if (locked || !autoSubmit.current || !draft) return;
     autoSubmit.current = false;
     void submit();
   });
@@ -582,13 +590,14 @@ function RegularizeEditor(props: RegularizeProps) {
       locked={locked}
       submitLocked={!draft && !results.options.length}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={() => !locked && void submit()}
       okText={application ? m.submit : m.save}
-      extra={staged && staging.button(form, cmd.disabled || staging.cmd.disabled || !allowed)}
+      extra={staged && staging.button(form, locked)}
     >
       {staged && <CommandStatus submission={staging.cmd.form} labels={m.fields} />}
       {draft && <Alert type="info" message={own?.created ? m.draftCreated : m.draftRecovered} />}
-      {temporary && <TemporaryNotice onClear={() => form.setFieldsValue(openingControls)} />}
+      {temporary && <TemporaryNotice onClear={() => denial.ready && form.setFieldsValue(openingControls)} />}
+      <ProvinceRecoveryNotice retry={denial.retry} />
       {!draft && results.data && !results.options.length && <Alert type="warning" message={m.noResults} />}
       <RegularizeFields
         form={form}

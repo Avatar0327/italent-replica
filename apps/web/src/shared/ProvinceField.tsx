@@ -1,4 +1,4 @@
-import { Button, Flex, Form, Select } from 'antd';
+import { Alert, Button, Flex, Form, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { useApiClient, useSession } from '../foundation/Session.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
@@ -13,6 +13,12 @@ interface Option {
 
 type Directory = { key: string; options?: Option[]; failed?: true };
 const path = '/api/tenant/insurance/regions';
+
+export function ProvinceRecoveryNotice({ retry }: { retry?: () => void }) {
+  return retry ? (
+    <Alert type="error" message={text.recoveryFailed} action={<Button onClick={retry}>{text.reread}</Button>} />
+  ) : null;
+}
 
 export function provinceOptions(raw: unknown): Option[] {
   const items = (raw as { items?: unknown[] } | null)?.items;

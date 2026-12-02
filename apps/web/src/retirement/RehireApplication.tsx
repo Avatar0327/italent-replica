@@ -25,7 +25,7 @@ import {
   rehireFields,
 } from './rehire-model.js';
 import { RehireFields } from './RehirePlan.js';
-import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
+import { ProvinceName, ProvinceRecoveryNotice, ProvinceSelect } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
 import type { Latest } from '../foundation/forms/store.js';
@@ -59,8 +59,8 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
   const [form] = Form.useForm();
   const [saved, setSaved] = useState(false);
   const [stored, setSnapshot] = useState(opening);
-  const denial = useProvinceDenial(form, object, id ?? employeeId);
-  const snapshot = denial.latest && denial.latest.revision >= stored.revision ? denial.latest : stored;
+  const { latest, ready, recover, refill, retry } = useProvinceDenial(form, object, id ?? employeeId);
+  const snapshot = latest && latest.revision >= stored.revision ? latest : stored;
   const employee = employeePath(employeeId);
   const collection = `${employee}/businesses`;
   const path = id ? slotKey(businesses, id) : collection;
@@ -72,9 +72,9 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     : applicantFields.filter(
         (key) => fieldAccess(permission, rehireFields[key as keyof typeof rehireFields] ?? key).editable,
       );
-  if (!id && denial.ready && fieldAccess(permission, place).editable) availableFields.push(place);
+  if (!id && ready && fieldAccess(permission, place).editable) availableFields.push(place);
   const editable = writable ? availableFields : [];
-  useDeniedRefill(denial.refill, access.preview ? editable : []);
+  useDeniedRefill(refill, access.preview ? editable : []);
   const target = { ...snapshot, baseline: snapshot.values, read, collection: !id };
   const cmd = useRetireCommand(id ? businesses : collection, target, 'retire_rehire', async () => {});
   useDraftRefill(cmd.form, editable, form);
@@ -83,7 +83,7 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
   const bodyOf = (values: Values) => rehireApplicationBody({ ...(id && cmd.full), [place]: undefined, ...values });
   const draft = projectFields(watched, editable);
   const preview = useRetirementPreview(`${employee}/forward-update-preview`, bodyOf(draft));
-  const locked = cmd.disabled || denial.reading || editable.length === 0 || !access.preview;
+  const locked = cmd.disabled || !ready || editable.length === 0 || !access.preview;
   const changed = !id || !sameValue(draft.effectiveDate, cmd.full.effectiveDate);
   const formValues = async () => {
     const values = await form.validateFields().catch(() => undefined);
@@ -91,11 +91,11 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
   };
   const rejected = async (error: unknown, previewBase?: Values) => {
     const recovery = { invalidate: preview.reset, preview: previewBase };
-    if (fieldAccess(permission, place).visible && (await denial.recover(error, cmd.form, read, recovery)))
+    if (fieldAccess(permission, place).visible && (await recover(error, cmd.form, read, recovery)))
       void message.error(rejectionMessage(error));
   };
   const runPreview = async () => {
-    const values = await formValues();
+    const values = locked ? undefined : await formValues();
     if (values) await rejected(await preview.run(bodyOf(values)), cmd.full);
   };
   const submit = async () => {
@@ -134,13 +134,13 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     }
   };
 
-  const current = denial.ready ? cmd.full : { effectiveDate: cmd.full.effectiveDate };
-  return { form, cmd, access, editable, locked, changed, preview, runPreview, submit, saved, setSaved, current };
+  const current = ready ? cmd.full : {};
+  return { form, cmd, access, editable, locked, changed, preview, runPreview, submit, saved, setSaved, current, retry };
 }
 
 function RehireEditor(props: EditorProps) {
   const { id, onClose, opening } = props;
-  const { form, cmd, access, editable, locked, changed, preview, runPreview, submit, saved, setSaved, current } =
+  const { form, cmd, access, editable, locked, changed, preview, runPreview, submit, saved, setSaved, current, retry } =
     useRehireEditor(props);
   return (
     <Modal
@@ -173,6 +173,7 @@ function RehireEditor(props: EditorProps) {
       }
     >
       <CommandStatus submission={cmd.form} labels={{ effectiveDate: m.rehire.date }} />
+      <ProvinceRecoveryNotice retry={retry} />
       {id && <Alert type="success" message={saved ? m.rehire.dateSaved : m.rehire.saved} />}
       {!!preview.error && <Alert type="error" showIcon message={rejectionMessage(preview.error)} />}
       {!!preview.data && <Alert type="success" message={m.rehire.allowed} />}
