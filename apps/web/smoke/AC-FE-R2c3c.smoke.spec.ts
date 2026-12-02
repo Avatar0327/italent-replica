@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { choose, item, named, pickDate, save } from './contracts-fixtures.js';
 import type { startRetirementBackend } from './retirement-live-backend.js';
 import { switchView } from './retirement-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 type Manifest = Awaited<ReturnType<typeof startRetirementBackend>>['manifest'];
 type Call = { path: string; method: string; body: unknown; status: number; json: Record<string, unknown> };
@@ -161,7 +162,7 @@ test('AC-FE-R2c3c-01 同时返聘预览和创建走退休专用入口，详情�
   await expect(dialog(page).getByText('无编制部门', { exact: true })).toBeVisible();
 });
 
-test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日期、新增并改期', async ({ page }) => {
+async function applyAndReschedule({ page }: { page: Page }) {
   const calls = await setupLive(page);
   await openPerson(page, '合成提前返聘员工', 'processing');
   await expect(dialog(page).getByRole('button', named('退休返聘申请'))).toBeVisible({ timeout: 5000 });
@@ -202,7 +203,67 @@ test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日�
   await page.reload();
   await expect(item(dialog(page), '返聘生效日期').locator('input')).toHaveValue('2026-10-19');
   expect(calls.filter((call) => call.path === `${path}/businesses`)).toHaveLength(1);
-});
+}
+
+for (const step of ['preview', 'create'] as const) {
+  test(`AC-HA-F605-05 拒权清理：返聘申请 ${step} 拒绝后不再显示或发送省份`, async ({ page }) => {
+    await setupLive(page);
+    const province = 'placeRegionCode';
+    let granted = true;
+    await routeProvinces(page);
+    await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
+      const { pathname } = new URL(route.request().url());
+      const response = await page.request.get(`${manifest.url}${pathname}`);
+      const permission = await response.json();
+      for (const key of ['viewableFields', 'editableFields']) {
+        permission[key] = permission[key].filter((field: string) => field !== province);
+        if (granted) permission[key].push(province);
+      }
+      await route.fulfill({ json: permission });
+    });
+    const base = `${root}/employees/${manifest.applying}`;
+    const attempts: { endpoint: string; fields: Record<string, unknown> }[] = [];
+    await page.route(`**${base}/*`, async (route) => {
+      const endpoint = new URL(route.request().url()).pathname.split('/').at(-1)!;
+      if (!['forward-update-preview', 'businesses'].includes(endpoint)) return route.fallback();
+      const { fields } = route.request().postDataJSON();
+      attempts.push({ endpoint, fields });
+      if (!Object.hasOwn(fields, province)) {
+        if (endpoint === 'forward-update-preview') return route.fallback();
+        return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: '合成：阻止实际建单' } } });
+      }
+      if (endpoint === 'forward-update-preview' && step === 'create') return route.fulfill({ json: {} });
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
+    });
+    await openPerson(page, '合成提前返聘员工', 'processing');
+    await dialog(page).getByRole('button', named('退休返聘申请')).click();
+    const form = page.getByRole('dialog', { name: '退休返聘申请', exact: true });
+    await pickDate(form, '返聘生效日期', '2026-10-18');
+    await choose(form, '雇佣关系', '内部员工');
+    const select = form.getByRole('combobox', { name: '工作地省份' });
+    await chooseProvince(page, select, '广东省');
+    if (step === 'create') {
+      await preview(form);
+      await expect(form.getByText('返聘预览通过')).toBeVisible();
+    }
+    granted = false;
+    if (step === 'preview') await preview(form);
+    else await form.getByRole('button', save).click();
+    await expect.poll(() => attempts.at(-1)?.fields).toHaveProperty(province, '440000');
+    await expect(select).toHaveCount(0);
+    await expect(form).toBeVisible();
+    await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+    await expect(form.getByRole('button', save)).toBeDisabled();
+    await preview(form);
+    await expect(form.getByText('返聘预览通过')).toBeVisible();
+    await form.getByRole('button', save).click();
+    await expect(form.getByText('合成：阻止实际建单')).toBeVisible();
+    expect(attempts.at(-1)).toMatchObject({ endpoint: 'businesses' });
+    for (const attempt of attempts.slice(-2)) expect(attempt.fields).not.toHaveProperty(province);
+  });
+}
+
+test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日期、新增并改期', applyAndReschedule);
 
 test('AC-FE-R2c3c-03 编辑退休只提交交接人，退休日期与返聘字段只读', async ({ page }) => {
   const calls = await setupLive(page);

@@ -47,6 +47,7 @@ export interface Server {
   peer?: boolean;
   /** 申请第二步（submit）还要拒绝几次：模拟没有可用的转正流程。 */
   rejectSubmits?: number;
+  rejectProvince?: boolean;
   temporary?: Temporary;
   temporaryRevision: number;
   /** 试用结果字典（默认一项“合成通过”）；下拉只取启用项。 */
@@ -186,7 +187,7 @@ export const allButtons = [
   'Employment.Withdraw',
   'Employment.Revoke',
 ];
-async function routePermissions(page: Page, buttons: string[], editableFields: string[]) {
+async function routePermissions(page: Page, buttons: string[], editableFields: string[], visible: string[] = []) {
   await page.route('**/permission/me/snapshot', (route) =>
     route.fulfill({
       json: {
@@ -202,7 +203,9 @@ async function routePermissions(page: Page, buttons: string[], editableFields: s
       json: {
         objectCode: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!),
         dataOperations: { read: true, create: true, update: true },
-        viewableFields: [...new Set(['name', 'code', 'departmentId', 'postId', 'effectiveDate', ...editableFields])],
+        viewableFields: [
+          ...new Set(['name', 'code', 'departmentId', 'postId', 'effectiveDate', ...editableFields, ...visible]),
+        ],
         editableFields,
         buttons: buttons.map((buttonCode) => ({ buttonCode, level: 'detail' })),
       },
@@ -214,7 +217,7 @@ async function routePermissions(page: Page, buttons: string[], editableFields: s
 export const defaultEditable = ['departmentId', 'effectiveDate'];
 export async function setup(
   page: Page,
-  options: { buttons?: string[]; peer?: boolean; editableFields?: string[] } = {},
+  options: { buttons?: string[]; peer?: boolean; editableFields?: string[]; visible?: string[] } = {},
 ) {
   const queries: URLSearchParams[] = [];
   const server: Server = {
@@ -226,7 +229,12 @@ export async function setup(
     results: [{ code: 'pass', name: '合成通过', enabled: true }],
     writes: [],
   };
-  await routePermissions(page, options.buttons ?? allButtons, options.editableFields ?? defaultEditable);
+  await routePermissions(
+    page,
+    options.buttons ?? allButtons,
+    options.editableFields ?? defaultEditable,
+    options.visible,
+  );
   await page.route('**/employment/probation-views?*', (route) => {
     const query = new URL(route.request().url()).searchParams;
     queries.push(query);
@@ -310,6 +318,8 @@ async function routeDrafts(page: Page, server: Server) {
     const write = posted(route.request());
     server.writes.push(write);
     const current = server.business!;
+    if (server.rejectProvince && 'placeRegionCode' in ((write.body.fields as Business['fields']) ?? {}))
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
     if (write.ifMatch !== String(current.revision)) return route.fulfill({ status: 409, json: conflict });
     const { effectiveDate, probationResult, fields } = write.body as Partial<Business>;
     const changed = !!probationResult && !sameCode(probationResult, current.probationResult);
@@ -419,6 +429,8 @@ async function routeWrites(page: Page, server: Server) {
   await page.route(`**/employment/employees/${employee}/businesses`, (route) => {
     const write = posted(route.request());
     server.writes.push(write);
+    if (server.rejectProvince && 'placeRegionCode' in ((write.body.fields as Business['fields']) ?? {}))
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
     server.business = {
       revision: 1,
       status: 'draft',

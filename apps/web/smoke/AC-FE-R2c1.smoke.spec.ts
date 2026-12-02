@@ -302,6 +302,51 @@ test('AC-HA-F605-05 转正申请编辑工作地省份，重新打开从同一草
   ]);
 });
 
+for (const draft of [false, true]) {
+  test(`AC-HA-F605-05 拒权清理：转正申请${draft ? '草稿 PATCH 后只读' : '建单后隐藏'}且重提不写省份`, async ({
+    page,
+  }) => {
+    const province = 'placeRegionCode';
+    const editableFields = [...defaultEditable, province];
+    const { server } = await setup(page, { editableFields, visible: draft ? [province] : [] });
+    let view = true;
+    await routeProvinces(page);
+    await page.route(`**/employment/employees/${employee}/records?*`, (route) =>
+      route.fulfill({
+        json: { items: [{ isCurrent: true, serviceType: 'primary', fields: view ? { [province]: '110000' } : {} }] },
+      }),
+    );
+    if (draft)
+      server.business = {
+        revision: 1,
+        mode: 'application',
+        status: 'draft',
+        effectiveDate: '2026-11-01',
+        probationResult: 'pass',
+        fields: { [province]: '110000' },
+      };
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    const form = dialog(page, '转正申请');
+    const select = form.getByRole('combobox', { name: '工作地省份' });
+    await expect(select).toBeVisible();
+    await chooseProvince(page, select, '广东省');
+    if (!draft) await pickResult(page, form);
+    editableFields.pop();
+    view = draft;
+    server.rejectProvince = true;
+    await form.getByRole('button', { name: /提\s*交$/ }).click();
+    await expect.poll(() => server.writes[0]?.body.fields).toEqual({ [province]: '440000' });
+    await expect(select).toHaveCount(0);
+    await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+    await expect(form.getByText('北京市', { exact: true })).toHaveCount(draft ? 1 : 0);
+    await form.getByRole('button', { name: /提\s*交$/ }).click();
+    await expect(form).toHaveCount(0);
+    expect(server.writes[1]!.path).toBe(draft ? submitPath : create);
+    expect(server.writes[1]!.body.fields ?? {}).not.toHaveProperty(province);
+  });
+}
+
 test('AC-FE-R2c1-11 申请第二步失败后重新进入页面：找回原草稿同单提交，不再建第二张（P2-4）', async ({ page }) => {
   const { server } = await setup(page);
   server.rejectSubmits = 1;

@@ -11,7 +11,7 @@ import {
   sent,
   setupCreate,
 } from './intern-create-fixtures.js';
-import { routeProvinces } from './province-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 // F-376（F-285 R3 P2-R3-F1）：已发出的写命令照常确认，但离页 / 期间发生导航后，迟到回调不得再导航。
 const dialog = (page: Page) => page.getByRole('dialog', { name: '实习转正申请', exact: true });
@@ -34,7 +34,9 @@ async function enterFrom(page: Page, from: string, entry = '/interns') {
 
 /** 实习转正申请两步真实回执（POST 创建 → submit），提交后的本单 GET 回读可受控挂起。 */
 async function application(page: Page, from = '/staff', withProvince = false) {
-  const fixture = await setup(page, { extraFields: withProvince ? ['placeRegionCode'] : [] });
+  const extraFields = withProvince ? ['placeRegionCode'] : [];
+  const extraEditableFields = [...extraFields];
+  const fixture = await setup(page, { extraFields, extraEditableFields });
   if (withProvince) {
     fixture.server.record.placeRegionCode = '110000';
     await routeProvinces(page);
@@ -47,6 +49,9 @@ async function application(page: Page, from = '/staff', withProvince = false) {
     release: undefined as (() => void) | undefined,
     holdCreate: false,
     releaseCreate: undefined as (() => void) | undefined,
+    revokeProvince() {
+      extraEditableFields.pop();
+    },
   };
   const receipt = (status: string, revision: number) =>
     business('intern_regularization', {
@@ -61,6 +66,8 @@ async function application(page: Page, from = '/staff', withProvince = false) {
     });
   await page.route(`**/employment/employees/${employee}/businesses`, async (route) => {
     created.push(posted(route.request()));
+    if (!extraEditableFields.length && Object.hasOwn((created.at(-1)?.body.fields ?? {}) as object, 'placeRegionCode'))
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
     if (state.holdCreate) await new Promise<void>((resolve) => (state.releaseCreate = resolve));
     fixture.server.employeeRevision = employeeRevision + 1;
     return route.fulfill({ status: 201, json: receipt('draft', 1) });
@@ -107,6 +114,24 @@ test('AC-HA-F605-05 实习转正申请可清空当前工作地省份，提交已
   expect(created).toHaveLength(1);
   expect(created[0]!.body.fields).toHaveProperty('placeRegionCode', null);
   expect(submitted).toEqual([{ body: {} }]);
+});
+
+test('AC-HA-F605-05 拒权清理：实习转正申请不显示旧省份，重提不写省份', async ({ page }) => {
+  const { created, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await chooseProvince(page, select, '广东省');
+  state.revokeProvince();
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await submit.click();
+  await expect.poll(() => created[0]?.body.fields).toHaveProperty('placeRegionCode', '440000');
+  await expect(select).toHaveCount(0);
+  await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(2);
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
 });
 
 /** 提交后等到本单回读确实在途（挂起中）。 */
