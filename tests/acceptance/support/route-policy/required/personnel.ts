@@ -15,6 +15,12 @@ const SUBSET_ROUTES = 'apps/api/src/modules/personnel/subset-routes.ts';
 const ATTACHMENT_ROUTES = 'apps/api/src/modules/personnel/subset-attachment-routes.ts';
 const ACCESS = 'apps/api/src/modules/personnel/access.ts';
 const PERSON = 'TenantBase.EmployeeInformation';
+const PROFILE_WRITE = 'apps/api/src/modules/personnel/employee-write.ts';
+const PROFILE_VIEW: Evidence = {
+  role: 'impl',
+  unit: `${ACCESS}#trimWithFields`,
+  anchor: 'key === NATIVE_REGION_FIELD.code',
+};
 const SUBSET =
   '{TenantBase.Awards,TenantBase.Certificate,TenantBase.Education,TenantBase.EstimationResult,TenantBase.Family,' +
   'TenantBase.Languageability,TenantBase.ProfessionalTechnicalPostInfo,TenantBase.ProjectExperience,' +
@@ -122,8 +128,9 @@ function op(
   anchor: string,
   facts: readonly string[],
   constant: Evidence,
+  ...projectionOrWrite: Evidence[]
 ): Obligation {
-  return { perm, facts, at: [at(anchor), ...AUTHORIZE, constant] };
+  return { perm, facts, at: [at(anchor), ...AUTHORIZE, constant, ...projectionOrWrite] };
 }
 function btn(at: (anchor: string) => Evidence, perm: string, anchor: string, constant: Evidence): Obligation {
   return { perm, facts: ['button:personnel access(button)'], at: [at(anchor), ...BUTTON, constant] };
@@ -254,6 +261,8 @@ export const PERSONNEL: RequiredTable = {
       "const ctx = await access(c, deps, PERSONNEL_OBJECT, 'view')",
       PERSON_FACTS,
       PERSON_CONST,
+      person('GET', '/:id')('const result = await trim(deps, ctx, PERSONNEL_OBJECT, employee)'),
+      PROFILE_VIEW,
     ),
     {
       perm: 'obj:{mapper:personnel.nestedSubsets}:view',
@@ -283,6 +292,19 @@ export const PERSONNEL: RequiredTable = {
       "const ctx = await access(c, deps, PERSONNEL_OBJECT, 'update', presetPayload(input), 'update', revision(c))",
       ['object:personnel access', `objectOp:${PERSON}:update`],
       PERSON_CONST,
+      person('PATCH', '/:id')('const input = employeeInput(await body(c), { allowNativeRegion: true })'),
+      person('PATCH', '/:id')('await appendEmployee(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${PROFILE_WRITE}#appendEmployee`,
+        anchor: 'await validateProvinceCode(tx, patch.nativeRegionCode, NATIVE_REGION_FIELD.code)',
+      },
+      {
+        role: 'impl',
+        unit: 'apps/api/src/modules/personnel/http.ts#write',
+        anchor: 'return c.json(await trim(deps, ctx, ctx.objectCode, value), result.status)',
+      },
+      PROFILE_VIEW,
     ),
     btn(
       person('PATCH', '/:id'),
@@ -322,6 +344,8 @@ export const PERSONNEL: RequiredTable = {
       "const ctx = await access(c, deps, PERSONNEL_OBJECT, 'view', {}, 'history')",
       PERSON_FACTS,
       PERSON_CONST,
+      person('GET', '/:id/history')('items: items.map((r) => trimWithFields(r, fields))'),
+      PROFILE_VIEW,
     ),
     btn(
       person('GET', '/:id/history'),

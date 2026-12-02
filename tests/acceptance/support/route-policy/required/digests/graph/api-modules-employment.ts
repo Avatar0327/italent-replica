@@ -1297,6 +1297,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/decide.ts#buttonResource',
   ],
   'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord': ['#employmentRecordVisibleTo'],
+  'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite': [
+    '#requireEmploymentWrite',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+  ],
   'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject': [
     '#employmentCreatorId',
     'apps/api/src/modules/permission/module-access.ts#scopeAllowsInTransaction',
@@ -1371,6 +1375,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',
     '#assertRestoredEstablishment',
     '#validateRestoredReferences',
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/org/employment-validity.ts#employmentDepartmentDisable',
   ],
@@ -1396,6 +1401,27 @@ export const GRAPH: Graph = {
     '#ReportingCycleDeletionError',
     'apps/api/src/modules/employment/references.ts#validateEmploymentReferences',
     'apps/api/src/modules/employment/reporting-cycle.ts#findReportingCycle',
+  ],
+  'apps/api/src/modules/employment/department-disabled-error.ts#DepartmentDisabledError': [
+    '#DEPARTMENT_DISABLED_REASON',
+  ],
+  'apps/api/src/modules/employment/department-disabled-error.ts#ORGANIZATION': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName': [
+    '#ORGANIZATION',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+    'apps/api/src/modules/permission/scope-audit.ts#creatorOf',
+    'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
+    'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
+  ],
+  'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled': [
+    '#DepartmentDisabledError',
+    '#canShowDepartmentName',
+    '#departmentDisabledMessage',
   ],
   'apps/api/src/modules/employment/employee-status.ts#ENTRY_LIKE_KINDS': ['#ENTRY_KINDS'],
   'apps/api/src/modules/employment/employee-status.ts#ENTRY_TARGETS': [
@@ -3778,7 +3804,10 @@ export const GRAPH: Graph = {
     '#NO_BLACKLIST',
     '#resolveBlacklistFields',
   ],
-  'apps/api/src/modules/employment/exit-initiation.ts#assertBusinessInputSubset': ['#reject'],
+  'apps/api/src/modules/employment/exit-initiation.ts#assertBusinessInputSubset': [
+    '#reject',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
+  ],
   'apps/api/src/modules/employment/exit-initiation.ts#assertInitiatorRelation': [
     '#boundEmployee',
     '#managerInitiationEnabled',
@@ -4106,6 +4135,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-routes.ts#parseExitCreate': [
     'apps/api/src/modules/employment/exit-initiation.ts#splitExitOptions',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
   ],
   'apps/api/src/modules/employment/exit-routes.ts#parseLeaveCancel': [
     'apps/api/src/modules/employment/exit-cancel.ts#exitKindLabel',
@@ -4569,22 +4599,36 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/fields.ts#date': ['apps/api/src/modules/org/read-model.ts#validIsoDate'],
   'apps/api/src/modules/employment/fields.ts#dayAfter': ['#businessDate'],
+  'apps/api/src/modules/employment/fields.ts#employmentInputError': [
+    'apps/api/src/modules/insurance/province-code.ts#provinceCodeError',
+  ],
   'apps/api/src/modules/employment/fields.ts#emptyFields': [
     'apps/api/src/modules/employment/types.ts#emptyPresetFields',
   ],
-  'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch': ['#assertNoStatusFields', '#patchSchema'],
+  'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch': [
+    '#assertNoStatusFields',
+    '#employmentInputError',
+    '#patchSchema',
+  ],
   'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput': ['#parseEmploymentInput'],
   'apps/api/src/modules/employment/fields.ts#parseEmploymentInput': [
     '#assertNoStatusFields',
     '#businessSchema',
     '#dayAfter',
+    '#employmentInputError',
   ],
   'apps/api/src/modules/employment/fields.ts#parseRegularizationBusinessInput': [
     '#assertNoStatusFields',
     '#businessSchema',
+    '#employmentInputError',
   ],
   'apps/api/src/modules/employment/fields.ts#patchSchema': ['#customFields', '#date', '#presetFieldsSchema'],
-  'apps/api/src/modules/employment/fields.ts#presetFieldsSchema': ['#normalizedUuid', '#text', '#uuid'],
+  'apps/api/src/modules/employment/fields.ts#presetFieldsSchema': [
+    '#normalizedUuid',
+    '#text',
+    '#uuid',
+    'apps/api/src/modules/insurance/province-code.ts#provinceCodeSchema',
+  ],
   'apps/api/src/modules/employment/fields.ts#uuid': ['#normalizedUuid'],
   'apps/api/src/modules/employment/fields.ts#validateCustomValue': ['#date'],
   'apps/api/src/modules/employment/forward-import.ts#assertDistinctSameDayTransitions': [
@@ -4610,6 +4654,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
   ],
   'apps/api/src/modules/employment/forward-import.ts#normalizeEmploymentImport': [
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     '#assertDistinctSameDayTransitions',
     '#schema',
   ],
@@ -4635,6 +4680,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': [
     'apps/api/src/modules/employment/context.ts#requireEmploymentScope',
+    'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/cycles.ts#assertNotBeforeCurrentCycle',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
     'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment',
@@ -4647,6 +4693,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#NEW_CYCLE_KINDS',
     'apps/api/src/modules/employment/write-service.ts#assertBusinessSequence',
     'apps/api/src/modules/employment/write-service.ts#selectEmploymentCycle',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
   ],
   'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges': [
     '#JOB_REFERENCES',
@@ -4928,6 +4975,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-eligibility.ts#resolveInFlightRegularization': [
     'apps/api/src/modules/employment/exit-void-applications.ts#voidSupersededRegularizations',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/intern-profile.ts#PROFILE_FIELDS': [
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
   'apps/api/src/modules/employment/intern-profile.ts#planInternProfile': [
     '#EDUCATION_FIELDS',
@@ -6645,6 +6695,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     'apps/api/src/modules/employment/context.ts#runWrite',
     '#probationWriteGuard',
+    'apps/api/src/modules/employment/regularization.ts#discloseRegularizationReceipt',
     'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput',
     'apps/api/src/modules/employment/regularization.ts#regularizeEmployees',
   ],
@@ -6939,11 +6990,16 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/record-edit.ts#editedValues': [
     'apps/api/src/modules/employment/configuration.ts#getCustomFieldsForInheritance',
+    'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
+    'apps/api/src/modules/employment/employee-status.ts#isPendingEntryRecord',
     'apps/api/src/modules/employment/employment-forms.ts#validateSelectedEmploymentForm',
     'apps/api/src/modules/employment/employment-types.ts#validateSelectedEmploymentType',
+    'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/field-derivations.ts#sequenceForNewPost',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/fields.ts#validateCustomValue',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'packages/domain/src/employment/field-origins.ts#changedInputFields',
   ],
   'apps/api/src/modules/employment/record-edit.ts#recordEditDiff': ['#customAudit'],
@@ -7021,6 +7077,7 @@ export const GRAPH: Graph = {
     '#TABLES',
     '#VERSION_TABLES',
     '#versionValues',
+    'apps/api/src/modules/insurance/province-code.ts#writeWithProvinceCode',
   ],
   'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness': [
     'apps/api/src/modules/employment/context.ts#assertRevision',
@@ -7040,14 +7097,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
   ],
   'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailable': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled',
     '#assertNotBeforeFounded',
-    '#departmentDisabled',
     'apps/api/src/modules/establishment/org-reader.ts#assertOrg',
     'apps/api/src/modules/org/employment-validity.ts#employmentDepartmentDisable',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
   ],
   'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailableWithin': [
-    '#departmentDisabled',
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled',
     'apps/api/src/modules/org/employment-validity.ts#employmentDepartmentDisable',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
   ],
@@ -7216,6 +7273,11 @@ export const GRAPH: Graph = {
     '#requireRegularizationResult',
     'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
   ],
+  'apps/api/src/modules/employment/regularization.ts#discloseRegularizationReceipt': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#DEPARTMENT_DISABLED_REASON',
+    'apps/api/src/modules/employment/department-disabled-error.ts#canShowDepartmentName',
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabledMessage',
+  ],
   'apps/api/src/modules/employment/regularization.ts#isRegularizationEntryKind': ['#REGULARIZATION_ENTRY_KINDS'],
   'apps/api/src/modules/employment/regularization.ts#launchRegularization': [
     'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
@@ -7232,6 +7294,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/regularization.ts#regularizeEmployees': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#DepartmentDisabledError',
     '#regularizeOne',
     '#requireRegularizationResult',
   ],
@@ -7816,6 +7879,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/retirement-rehire.ts#parseRehirePlan': [
     'apps/api/src/modules/employment/entry-options.ts#assertProbationTerms',
     'apps/api/src/modules/employment/fields.ts#parseEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     '#rehireEnvelope',
   ],
   'apps/api/src/modules/employment/retirement-rehire.ts#plannedRehireStartDate': [
@@ -8385,6 +8449,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/routes.ts#requireDraftEditPermission': [
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     '#writeIsCommandOnly',
   ],
   'apps/api/src/modules/employment/routes.ts#requireDraftEditWrite': [
@@ -8605,6 +8670,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-guards.ts#exitCommandGuard',
     'apps/api/src/modules/employment/exit-initiation.ts#splitExitOptions',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/probation-routes.ts#createRegularizationViaBusinesses',
     'apps/api/src/modules/employment/probation-routes.ts#splitProbationResult',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
@@ -8626,7 +8692,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#jsonBody',
     'apps/api/src/modules/employment/context.ts#readPageContext',
     'apps/api/src/modules/employment/context.ts#trimEmploymentResponse',
+    'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate',
     '#requirePreviewButton',
     'apps/api/src/modules/job/context.ts#uuidParam',
@@ -8647,12 +8715,17 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#queryDate',
     'apps/api/src/modules/employment/context.ts#readPageContext',
     'apps/api/src/modules/employment/context.ts#requireEmploymentScope',
+    'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/context.ts#trimEmploymentResponse',
     'apps/api/src/modules/employment/employees.ts#getEmployee',
+    'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/inheritance.ts#inheritancePreview',
     'apps/api/src/modules/employment/inheritance.ts#prepareInheritance',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
   'apps/api/src/modules/employment/routes.ts#route:POST /records/:id/forward-update-preview': [
     'apps/api/src/authorization.ts#requirePermission',
@@ -9093,6 +9166,7 @@ export const GRAPH: Graph = {
     '#validatePreparedEmployment',
     '#withImportedUntil',
     '#withPositionManagerDerivation',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
   ],
   'apps/api/src/modules/employment/write-service.ts#cycleForMaterialization': [
     '#assertNoInternCycleSuccessor',
@@ -9224,8 +9298,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/cycles.ts#assertNotBeforeCurrentCycle',
     'apps/api/src/modules/employment/employee-status.ts#inheritedStatus',
+    'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/exit-reschedule.ts#lockExitForEdit',
     'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/regularization-eligibility.ts#assertRegularizationApplication',
     'apps/api/src/modules/employment/retire-rehire-waiting.ts#bindRehireRetirement',
@@ -9241,6 +9317,7 @@ export const GRAPH: Graph = {
     '#requireUnchangedExitDates',
     '#selectEmploymentCycle',
     '#validatePreparedEmployment',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferBusiness',
   ],
   'apps/api/src/modules/employment/write-service.ts#validateMaterializedReferences': [

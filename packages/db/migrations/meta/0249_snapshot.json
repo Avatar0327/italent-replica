@@ -1,6 +1,6 @@
 {
   "id": "e1480c9f-ec70-4e94-a5ef-a424873f8d51",
-  "prevId": "b3c7c48c-16a5-4144-82b1-c2b221b225dc",
+  "prevId": "f60492c0-f875-47c5-a2a2-0384480fe094",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -11889,6 +11889,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "place_region_code": {
+          "name": "place_region_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "place_region_level": {
+          "name": "place_region_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "direct_manager_id": {
           "name": "direct_manager_id",
           "type": "uuid",
@@ -12285,6 +12298,21 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "employment_payload_versions_place_region_fk": {
+          "name": "employment_payload_versions_place_region_fk",
+          "tableFrom": "employment_payload_versions",
+          "tableTo": "admin_regions",
+          "columnsFrom": [
+            "place_region_code",
+            "place_region_level"
+          ],
+          "columnsTo": [
+            "code",
+            "level"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "employment_payload_versions_form_fk": {
           "name": "employment_payload_versions_form_fk",
           "tableFrom": "employment_payload_versions",
@@ -12492,6 +12520,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "employment_payload_versions_place_region_level": {
+          "name": "employment_payload_versions_place_region_level",
+          "value": "\"employment_payload_versions\".\"place_region_level\" = 1"
+        },
         "employment_payload_versions_seniority_correction": {
           "name": "employment_payload_versions_seniority_correction",
           "value": "\"employment_payload_versions\".\"work_year_company_before\" >= 0\n      AND \"employment_payload_versions\".\"work_year_company_before\" <= 90071992547409.9\n      AND \"employment_payload_versions\".\"work_year_company_before\" = trunc(\"employment_payload_versions\".\"work_year_company_before\", 2)"
@@ -12795,6 +12827,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "place_region_code": {
+          "name": "place_region_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "place_region_level": {
+          "name": "place_region_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "direct_manager_id": {
           "name": "direct_manager_id",
           "type": "uuid",
@@ -13062,6 +13107,21 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "employment_records_place_region_fk": {
+          "name": "employment_records_place_region_fk",
+          "tableFrom": "employment_records",
+          "tableTo": "admin_regions",
+          "columnsFrom": [
+            "place_region_code",
+            "place_region_level"
+          ],
+          "columnsTo": [
+            "code",
+            "level"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "employment_records_form_fk": {
           "name": "employment_records_form_fk",
           "tableFrom": "employment_records",
@@ -13270,6 +13330,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "employment_records_place_region_level": {
+          "name": "employment_records_place_region_level",
+          "value": "\"employment_records\".\"place_region_level\" = 1"
+        },
         "employment_records_seniority_correction": {
           "name": "employment_records_seniority_correction",
           "value": "\"employment_records\".\"work_year_company_before\" >= 0\n      AND \"employment_records\".\"work_year_company_before\" <= 90071992547409.9\n      AND \"employment_records\".\"work_year_company_before\" = trunc(\"employment_records\".\"work_year_company_before\", 2)"
@@ -17193,6 +17257,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "native_region_code": {
+          "name": "native_region_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "marry_category": {
           "name": "marry_category",
           "type": "text",
@@ -17522,6 +17592,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "native_region_level": {
+          "name": "native_region_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -17550,6 +17627,21 @@
           "columnsTo": [
             "tenant_id",
             "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "personnel_employee_versions_native_region_fk": {
+          "name": "personnel_employee_versions_native_region_fk",
+          "tableFrom": "personnel_employee_versions",
+          "tableTo": "admin_regions",
+          "columnsFrom": [
+            "native_region_code",
+            "native_region_level"
+          ],
+          "columnsTo": [
+            "code",
+            "level"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -17598,6 +17690,10 @@
         "personnel_employee_custom_fields_object": {
           "name": "personnel_employee_custom_fields_object",
           "value": "jsonb_typeof(\"personnel_employee_versions\".\"custom_fields\") = 'object'"
+        },
+        "personnel_employee_versions_native_region_level": {
+          "name": "personnel_employee_versions_native_region_level",
+          "value": "\"personnel_employee_versions\".\"native_region_level\" = 1"
         },
         "personnel_employee_revision_positive": {
           "name": "personnel_employee_revision_positive",
@@ -70947,7 +71043,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "admin_regions_code_level_unique": {
+          "name": "admin_regions_code_level_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code",
+            "level"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "admin_regions_level_check": {
@@ -72283,385 +72388,6 @@
           "value": "\"onboarding_public_codes\".\"revoked_by\" IS NULL OR \"onboarding_public_codes\".\"revoked_at\" IS NOT NULL"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.onboarding_add_auth_attempts": {
-      "name": "onboarding_add_auth_attempts",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scheme_id": {
-          "name": "scheme_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "fingerprint": {
-          "name": "fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "failures": {
-          "name": "failures",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "locked_until": {
-          "name": "locked_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "onboarding_add_auth_attempt_scheme_fk": {
-          "name": "onboarding_add_auth_attempt_scheme_fk",
-          "tableFrom": "onboarding_add_auth_attempts",
-          "tableTo": "onboarding_add_schemes",
-          "columnsFrom": [
-            "tenant_id",
-            "scheme_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk": {
-          "name": "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk",
-          "columns": [
-            "tenant_id",
-            "scheme_id",
-            "fingerprint"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "onboarding_add_auth_attempt_failures": {
-          "name": "onboarding_add_auth_attempt_failures",
-          "value": "\"onboarding_add_auth_attempts\".\"failures\" > 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.onboarding_add_challenges": {
-      "name": "onboarding_add_challenges",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scheme_id": {
-          "name": "scheme_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "fingerprint": {
-          "name": "fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "code_id": {
-          "name": "code_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "generation": {
-          "name": "generation",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "digest": {
-          "name": "digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "policy_version": {
-          "name": "policy_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "proof_digest": {
-          "name": "proof_digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "issued_at": {
-          "name": "issued_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "consumed_at": {
-          "name": "consumed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "delivery": {
-          "name": "delivery",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "onboarding_add_challenge_tenant_window": {
-          "name": "onboarding_add_challenge_tenant_window",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "issued_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "onboarding_add_challenge_channel_window": {
-          "name": "onboarding_add_challenge_channel_window",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "scheme_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "fingerprint",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "issued_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "onboarding_add_challenge_code_fk": {
-          "name": "onboarding_add_challenge_code_fk",
-          "tableFrom": "onboarding_add_challenges",
-          "tableTo": "onboarding_public_codes",
-          "columnsFrom": [
-            "tenant_id",
-            "code_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "onboarding_add_challenge_scheme_fk": {
-          "name": "onboarding_add_challenge_scheme_fk",
-          "tableFrom": "onboarding_add_challenges",
-          "tableTo": "onboarding_add_schemes",
-          "columnsFrom": [
-            "tenant_id",
-            "scheme_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "onboarding_add_challenges_tenant_id_digest_pk": {
-          "name": "onboarding_add_challenges_tenant_id_digest_pk",
-          "columns": [
-            "tenant_id",
-            "digest"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "onboarding_add_challenge_delivery": {
-          "name": "onboarding_add_challenge_delivery",
-          "value": "\"onboarding_add_challenges\".\"delivery\" IN ('unknown','sent','failed')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.onboarding_add_sessions": {
-      "name": "onboarding_add_sessions",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scheme_id": {
-          "name": "scheme_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "fingerprint": {
-          "name": "fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "code_id": {
-          "name": "code_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "generation": {
-          "name": "generation",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "digest": {
-          "name": "digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "policy_version": {
-          "name": "policy_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "onboarding_add_session_expiry": {
-          "name": "onboarding_add_session_expiry",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "onboarding_add_session_code_fk": {
-          "name": "onboarding_add_session_code_fk",
-          "tableFrom": "onboarding_add_sessions",
-          "tableTo": "onboarding_public_codes",
-          "columnsFrom": [
-            "tenant_id",
-            "code_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "onboarding_add_session_scheme_fk": {
-          "name": "onboarding_add_session_scheme_fk",
-          "tableFrom": "onboarding_add_sessions",
-          "tableTo": "onboarding_add_schemes",
-          "columnsFrom": [
-            "tenant_id",
-            "scheme_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "onboarding_add_sessions_tenant_id_digest_pk": {
-          "name": "onboarding_add_sessions_tenant_id_digest_pk",
-          "columns": [
-            "tenant_id",
-            "digest"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.onboarding_collection_fields": {
@@ -75941,6 +75667,113 @@
       },
       "isRLSEnabled": false
     },
+    "public.onboarding_integration_assignees": {
+      "name": "onboarding_integration_assignees",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "active": {
+          "name": "active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        }
+      },
+      "indexes": {
+        "onboarding_integration_assignees_inbox": {
+          "name": "onboarding_integration_assignees_inbox",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"onboarding_integration_assignees\".\"active\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_integration_assignees_task_fk": {
+          "name": "onboarding_integration_assignees_task_fk",
+          "tableFrom": "onboarding_integration_assignees",
+          "tableTo": "onboarding_integration_tasks",
+          "columnsFrom": [
+            "tenant_id",
+            "task_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_integration_assignees_member_fk": {
+          "name": "onboarding_integration_assignees_member_fk",
+          "tableFrom": "onboarding_integration_assignees",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "user_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_integration_assignees_pk": {
+          "name": "onboarding_integration_assignees_pk",
+          "columns": [
+            "tenant_id",
+            "task_id",
+            "user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.onboarding_integration_plans": {
       "name": "onboarding_integration_plans",
       "schema": "",
@@ -78580,6 +78413,656 @@
           "value": "\"onboarding_preparation_tasks\".\"revision\" > 0 AND \"onboarding_preparation_tasks\".\"case_revision\" > 0"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_integration_mentor_relations": {
+      "name": "onboarding_integration_mentor_relations",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "employee_id": {
+          "name": "employee_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "staff_id": {
+          "name": "staff_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mentor_employee_id": {
+          "name": "mentor_employee_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mentor_staff_id": {
+          "name": "mentor_staff_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_on": {
+          "name": "start_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "end_on": {
+          "name": "end_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_by": {
+          "name": "updated_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revoked_by": {
+          "name": "revoked_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "onboarding_mentor_relation_cycle_start": {
+          "name": "onboarding_mentor_relation_cycle_start",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "staff_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "start_on",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_integration_mentor_relations_tenant_id_tenants_id_fk": {
+          "name": "onboarding_integration_mentor_relations_tenant_id_tenants_id_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_mentor_relation_subject_cycle_fk": {
+          "name": "onboarding_mentor_relation_subject_cycle_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "employment_cycles",
+          "columnsFrom": [
+            "tenant_id",
+            "employee_id",
+            "staff_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "employee_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_mentor_relation_mentor_cycle_fk": {
+          "name": "onboarding_mentor_relation_mentor_cycle_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "employment_cycles",
+          "columnsFrom": [
+            "tenant_id",
+            "mentor_employee_id",
+            "mentor_staff_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "employee_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_mentor_relation_creator_fk": {
+          "name": "onboarding_mentor_relation_creator_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "created_by"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_mentor_relation_updater_fk": {
+          "name": "onboarding_mentor_relation_updater_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "updated_by"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_mentor_relation_revoker_fk": {
+          "name": "onboarding_mentor_relation_revoker_fk",
+          "tableFrom": "onboarding_integration_mentor_relations",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "revoked_by"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_mentor_relations_pkey": {
+          "name": "onboarding_mentor_relations_pkey",
+          "columns": [
+            "tenant_id",
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "onboarding_mentor_relation_assignment_key": {
+          "name": "onboarding_mentor_relation_assignment_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "id",
+            "employee_id",
+            "staff_id",
+            "mentor_employee_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_mentor_relation_no_self": {
+          "name": "onboarding_mentor_relation_no_self",
+          "value": "\"onboarding_integration_mentor_relations\".\"employee_id\" <> \"onboarding_integration_mentor_relations\".\"mentor_employee_id\""
+        },
+        "onboarding_mentor_relation_dates": {
+          "name": "onboarding_mentor_relation_dates",
+          "value": "isfinite(\"onboarding_integration_mentor_relations\".\"start_on\") AND (\"onboarding_integration_mentor_relations\".\"end_on\" IS NULL OR (isfinite(\"onboarding_integration_mentor_relations\".\"end_on\") AND \"onboarding_integration_mentor_relations\".\"end_on\" > \"onboarding_integration_mentor_relations\".\"start_on\"))"
+        },
+        "onboarding_mentor_relation_positive_revision": {
+          "name": "onboarding_mentor_relation_positive_revision",
+          "value": "\"onboarding_integration_mentor_relations\".\"revision\" > 0"
+        },
+        "onboarding_mentor_relation_revocation_pair": {
+          "name": "onboarding_mentor_relation_revocation_pair",
+          "value": "(\"onboarding_integration_mentor_relations\".\"revoked_by\" IS NULL) = (\"onboarding_integration_mentor_relations\".\"revoked_at\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_auth_attempts": {
+      "name": "onboarding_add_auth_attempts",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "locked_until": {
+          "name": "locked_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "onboarding_add_auth_attempt_scheme_fk": {
+          "name": "onboarding_add_auth_attempt_scheme_fk",
+          "tableFrom": "onboarding_add_auth_attempts",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk": {
+          "name": "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk",
+          "columns": [
+            "tenant_id",
+            "scheme_id",
+            "fingerprint"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_add_auth_attempt_failures": {
+          "name": "onboarding_add_auth_attempt_failures",
+          "value": "\"onboarding_add_auth_attempts\".\"failures\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_challenges": {
+      "name": "onboarding_add_challenges",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "policy_version": {
+          "name": "policy_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "proof_digest": {
+          "name": "proof_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivery": {
+          "name": "delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "onboarding_add_challenge_tenant_window": {
+          "name": "onboarding_add_challenge_tenant_window",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issued_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "onboarding_add_challenge_channel_window": {
+          "name": "onboarding_add_challenge_channel_window",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "scheme_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issued_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_add_challenge_code_fk": {
+          "name": "onboarding_add_challenge_code_fk",
+          "tableFrom": "onboarding_add_challenges",
+          "tableTo": "onboarding_public_codes",
+          "columnsFrom": [
+            "tenant_id",
+            "code_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_add_challenge_scheme_fk": {
+          "name": "onboarding_add_challenge_scheme_fk",
+          "tableFrom": "onboarding_add_challenges",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_challenges_tenant_id_digest_pk": {
+          "name": "onboarding_add_challenges_tenant_id_digest_pk",
+          "columns": [
+            "tenant_id",
+            "digest"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_add_challenge_delivery": {
+          "name": "onboarding_add_challenge_delivery",
+          "value": "\"onboarding_add_challenges\".\"delivery\" IN ('unknown','sent','failed')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_sessions": {
+      "name": "onboarding_add_sessions",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "policy_version": {
+          "name": "policy_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "onboarding_add_session_expiry": {
+          "name": "onboarding_add_session_expiry",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_add_session_code_fk": {
+          "name": "onboarding_add_session_code_fk",
+          "tableFrom": "onboarding_add_sessions",
+          "tableTo": "onboarding_public_codes",
+          "columnsFrom": [
+            "tenant_id",
+            "code_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_add_session_scheme_fk": {
+          "name": "onboarding_add_session_scheme_fk",
+          "tableFrom": "onboarding_add_sessions",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_sessions_tenant_id_digest_pk": {
+          "name": "onboarding_add_sessions_tenant_id_digest_pk",
+          "columns": [
+            "tenant_id",
+            "digest"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

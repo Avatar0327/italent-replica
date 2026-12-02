@@ -458,7 +458,7 @@ it('AC-HA-F547-06 B51 重复成功各记一次，审计存储失败无附件和�
 
 it('AC-HA-F547-02/07 B51 任务按节点导出，未知组件和 7.2.15 占位无文件无成功日志', async () => {
   const code = 'lateApprovalByApprover';
-  expect((await details(get, code, WINDOW)).map(({ id }) => id)).toEqual([f.late.task]);
+  expect((await details(get, code, WINDOW)).map(({ id }) => id)).toEqual([f.late.id]);
   const taskCode = 'taskDurationByNode';
   const query = `${WINDOW}&group=${encodeURIComponent(NODE)}`;
   const tasks = await details(get, taskCode, query);

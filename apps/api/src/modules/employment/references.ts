@@ -9,7 +9,8 @@ import { assertNoReportingCycle, insertedWindow, type ReportingWindow } from './
 import type { EmploymentContext, PresetFields } from './types.js';
 import { AppError } from '../../errors.js';
 import { lockOrganizationSettings } from '../org/locks.js';
-import { employmentDepartmentDisable, type EmploymentDepartmentDisable } from '../org/employment-validity.js';
+import { employmentDepartmentDisable } from '../org/employment-validity.js';
+import { departmentDisabled } from './department-disabled-error.js';
 
 /**
  * DEC-150：只扩展新增任职业务及申请修改；历史记录编辑、向后引用判定保留各自已有日期口径。
@@ -95,7 +96,7 @@ export async function assertEmploymentDepartmentAvailable(
     if (entry) await assertNotBeforeFounded(tx, ctx.tenantId, departmentId, effectiveDate);
     // 等待锁期间可能已提交停用版本；必须在获得锁之后重新读取。
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, departmentId, effectiveDate);
-    if (disabled) throw departmentDisabled(disabled, entry ? effectiveDate : undefined);
+    if (disabled) throw await departmentDisabled(tx, ctx, departmentId, disabled, entry ? effectiveDate : undefined);
     await assertOrg(tx, ctx.tenantId, departmentId, effectiveDate);
   }
 }
@@ -117,7 +118,8 @@ export async function assertEmploymentDepartmentAvailableWithin(
   if (!departmentId) return;
   await lockOrganizationSettings(tx, ctx.tenantId);
   const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, departmentId, from);
-  if (disabled && (to === null || disabled.disabledOn < to)) throw departmentDisabled(disabled, entryDate);
+  if (disabled && (to === null || disabled.disabledOn < to))
+    throw await departmentDisabled(tx, ctx, departmentId, disabled, entryDate);
 }
 
 /**
@@ -135,21 +137,6 @@ async function assertImportedTenureDepartment(
   if (!departmentId) return;
   await lockOrganizationSettings(tx, ctx.tenantId);
   await assertNotBeforeFounded(tx, ctx.tenantId, departmentId, entryDate);
-}
-
-/**
- * 停用拒绝的统一构造。entryDate 只在入职类业务（entry）传入：停用日不晚于入职日（入职时已处于停用期内）给“在入职日期时为停用状态”
- * 提示，否则给“已被停用（停用日期）”提示（W-433 / 436 / 437，提示语照搬原站）。
- */
-function departmentDisabled(disabled: EmploymentDepartmentDisable, entryDate?: string): AppError {
-  const atEntry = entryDate !== undefined && disabled.disabledOn <= entryDate;
-  return new AppError(
-    'VALIDATION_FAILED',
-    atEntry
-      ? `任职部门【${disabled.name}】在入职日期（${entryDate}）时为停用状态，请检查`
-      : `任职部门【${disabled.name}】已被停用（停用日期：${disabled.disabledOn}），请检查`,
-    { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: disabled.disabledOn },
-  );
 }
 
 async function assertNotBeforeFounded(tx: Tx, tenantId: string, departmentId: string, entryDate: string) {

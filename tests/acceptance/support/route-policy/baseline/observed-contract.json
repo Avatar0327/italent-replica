@@ -1764,27 +1764,47 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
+        "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
+          "requireObjectWrite",
+          "transfer write"
+        ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
-          "objectContext"
+          "object.* 动作",
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
-          "scopeSql"
+          "employment scope",
+          "scope.all",
+          "scopeSql",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },
@@ -4041,9 +4061,6 @@
       },
       "module": "hr-movement",
       "primitives": {
-        "fieldsOut": [
-          "disclose*"
-        ],
         "object": [
           "object.* 动作",
           "objectContext"
@@ -4388,6 +4405,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4419,6 +4437,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -10673,6 +10692,87 @@
         ]
       }
     },
+    "GET /api/tenant/onboarding/my/integration/plans": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/plans/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/tasks/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ]
+      }
+    },
     "GET /api/tenant/onboarding/my/preparations": {
       "edge": {
         "anonymous": {
@@ -16759,6 +16859,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -16918,6 +17019,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -18234,31 +18336,47 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
         "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
           "requireObjectWrite",
+          "transfer write",
           "writeFields"
         ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
+          "object.* 动作",
           "objectContext",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
-          "creator scope"
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "scope.all",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },
@@ -24427,6 +24545,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -24798,6 +24917,7 @@
           "requireEmploymentWrite"
         ],
         "fieldsOut": [
+          "disclose*",
           "employment runWrite()"
         ],
         "guard": [
@@ -24809,6 +24929,9 @@
         ],
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
+        ],
+        "scope": [
+          "creator scope"
         ]
       }
     },
@@ -28754,31 +28877,47 @@
         "button": [
           "button()",
           "buttonResource",
-          "object.button"
+          "object.button",
+          "requireTransferButton"
         ],
         "command": [
           "revision(c)",
           "runCommand / runWrite"
         ],
         "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
           "requireObjectWrite",
+          "transfer write",
           "writeFields"
         ],
         "guard": [
-          "orgAdjustment.item"
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
         ],
         "object": [
+          "object.* 动作",
           "objectContext",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
-          "creator scope"
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "scope.all",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
         ]
       }
     },
@@ -28966,6 +29105,7 @@
           "employment scope",
           "employment visibility",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [

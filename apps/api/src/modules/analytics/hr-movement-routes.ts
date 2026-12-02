@@ -1,21 +1,20 @@
 /**
  * 人员流动分析看板（B50）与流动情况报表（B54）的路由（R2 BE-13b，规格 35“补充：BE-13…”、“流动情况各报表的算法”）：
- * - GET /api/tenant/analytics/hr-movement?asOf=&departmentId=：6.25～6.32、3.1.36（近 12 个月相对 asOf）；
+ * - GET /api/tenant/analytics/hr-movement?asOf=&conditions=&linkage=：6.25～6.32、3.1.36（近 12 个月相对 asOf）；
  * - GET …/hr-movement/components/:code?group=&page=&pageSize=：构成数字（或某个分组）的人员明细，分页；
  * - GET …/hr-movement/components/:code/export：授权明细全量 CSV，成功交付前写操作日志（F-547）；
  * - GET …/hr-movement/reports/:report?asOf=&year=&month=&departmentId=&parentId=：六个页签的行 × 列。
- * - GET …/hr-movement/reports/:report/export?<页面当前筛选>&mode=data|formula：各月 / 各机构两个页签的 xlsx 下载
- *   （F-482，DEC-803②、DEC-809；其余页签不导出）。
+ * - GET …/hr-movement/reports/:report/export：各月 / 各机构 XLSX（F-482），组织编制 CSV（F-605 §7）。
  * 看板对象 TenantBase.HrMovement、报表对象 TenantBase.HrMovementReport，各自的查看权与数据范围。
  */
-import { withTenant } from '@italent/db';
+import { withTenant, type Tx } from '@italent/db';
 import {
   HR_MOVEMENT_COMPONENTS,
   HR_MOVEMENT_OBJECT,
   HR_MOVEMENT_REPORT_OBJECT,
   HR_MOVEMENT_REPORTS,
+  ROSTER_EXPORT_MAX_ROWS,
   movementMonths,
-  type HrMovementCode,
   type HrMovementReportCode,
 } from '@italent/domain';
 import type { Context, Hono } from 'hono';
@@ -23,22 +22,28 @@ import { AppError } from '../../errors.js';
 import { exportStatReport, exportMode } from './stat-report-export.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
+import { countCapacities } from '../establishment/capacity-read.js';
+import { exportLimitResponse } from '../hr-analysis/roster-csv.js';
 import { pageQuery } from '../job/context.js';
 import { objectContext } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
+import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
-import { discloseNames } from './name-disclosure.js';
+import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
-import { loadEstablishment, loadExitDictionaries, loadMovement, loadSnapshots } from './hr-movement.js';
+import { loadEstablishment, loadExitDictionaries, loadMovement } from './hr-movement.js';
 import {
-  filterEstablishment,
   filterMovement,
+  filterMovementRows,
   movementComponents,
+  movementLookupsByComponent,
   movementMembers,
   type Member,
   type MovementLookup,
 } from './hr-movement-board.js';
-import { movementReport, reportWindow, type ReportPeriod } from './hr-movement-report.js';
+import { movementBoardQuery, movementDepartmentPredicate, requireMovementDepartment } from './hr-movement-query.js';
+import { establishmentTable, movementReport, reportWindow, type ReportPeriod } from './hr-movement-report.js';
+import { exportReportCsv } from './stat-report-csv.js';
 import { institutionSheet, monthlySheet } from './stat-report-layout.js';
 import { jobDictionary, orgTree } from './hr-structure.js';
 import { groupQuery, uuidQuery } from './hr-structure-routes.js';
@@ -53,8 +58,19 @@ type Analytics = Awaited<ReturnType<typeof analyticsScope>>;
 
 async function boardContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
   const base = await objectContext(c, deps, HR_MOVEMENT_OBJECT, 'view');
-  return analyticsScope(c, deps, base, HR_MOVEMENT_OBJECT);
+  return base;
 }
+
+async function boardReadContext(
+  c: Context<TenantEnv>,
+  deps: TenantRouteDeps,
+  base: Awaited<ReturnType<typeof boardContext>>,
+  outlet: BoardOutlet,
+) {
+  const query = movementBoardQuery(c, outlet);
+  return { query, ...(await analyticsScope(c, deps, base, HR_MOVEMENT_OBJECT)) };
+}
+
 async function reportContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
   const base = await objectContext(c, deps, HR_MOVEMENT_REPORT_OBJECT, 'view');
   return analyticsScope(c, deps, base, HR_MOVEMENT_REPORT_OBJECT);
@@ -64,41 +80,57 @@ async function reportContext(c: Context<TenantEnv>, deps: TenantRouteDeps) {
  * 近 12 个月的行集、组织树与编制；部门筛选（含下级）先于一切计算。asOf 在 0001 年时近 12 个月早于公元 1 年，
  * 算不了，报 400（审查 P2-6）。离职按离职生效日归月（B50，DEC-729）。编制只有看板与 3.1.36 明细加载
  * （withEstablishment），其余组件明细不读编制，编制数据异常也不影响它们。
+ * 明细通过 finish 在候选复核与取数的同一个只读快照内分页和取名（F-542 合 main 返工）。
  */
-function loadBoard(
+function loadBoard<T>(
   deps: TenantRouteDeps,
-  ctx: Analytics,
-  departmentId: string | undefined,
+  ctx: Awaited<ReturnType<typeof boardReadContext>>,
   withEstablishment: boolean,
-): Promise<MovementLookup> {
-  const { base, scope, asOf } = ctx;
+  finish: (tx: Tx, lookup: ReturnType<typeof movementLookupsByComponent>) => T,
+) {
+  const { base, scope, asOf, query } = ctx;
   const months = movementMonths(asOf);
   if (!months) throw new AppError('VALIDATION_FAILED', 'asOf 过早，近 12 个月超出可统计的日期范围');
   const days = months.flatMap((m) => [m.start, m.end]);
   const window = { days, from: months[0]!.start, to: asOf, exitDating: 'effectiveDate' as const };
-  return withTenant(deps.db, base.tenantId, async (tx) => {
-    const tree = await orgTree(tx, base.tenantId, asOf);
-    const data = await loadMovement(tx, { tenantId: base.tenantId, asOf, scope }, window);
-    const establishment = withEstablishment ? await loadEstablishment(tx, { ...base, scope }, asOf) : [];
-    return {
-      months,
-      tree,
-      data: filterMovement(data, tree, departmentId),
-      establishment: filterEstablishment(establishment, tree, departmentId),
-    };
-  });
+  return withTenant(
+    deps.db,
+    base.tenantId,
+    async (tx) => {
+      const [department] = query.conditions;
+      await requireMovementDepartment(tx, base.tenantId, asOf, department);
+      const tree = await orgTree(tx, base.tenantId, asOf);
+      const data = await loadMovement(tx, { tenantId: base.tenantId, asOf, scope }, window);
+      const inside = department && movementDepartmentPredicate(tree, department);
+      const establishment = withEstablishment ? await loadEstablishment(tx, { ...base, scope }, asOf) : [];
+      const lookup: MovementLookup = {
+        months,
+        tree,
+        data: inside ? filterMovementRows(data, inside) : data,
+        // 编制对象与对象里的实有人员都按同一部门谓词裁剪：占编范围只定谁占编，不能绕过请求的部门条件
+        establishment: inside
+          ? establishment
+              .filter((e) => inside({ departmentId: e.orgId }))
+              .map((e) => ({ ...e, occupants: e.occupants.filter(inside) }))
+          : establishment,
+      };
+      return finish(tx, movementLookupsByComponent(lookup, query.linkage));
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }
 
-function componentOf(c: Context) {
+function componentQuery(c: Context, outlet: 'detail' | 'export') {
   const component = HR_MOVEMENT_COMPONENTS.find((item) => item.code === c.req.param('code'));
-  if (!component) throw new AppError('NOT_FOUND', '组件不存在');
-  return component;
-}
-
-function requireComponentMembers(code: HrMovementCode, lookup: MovementLookup, group: string | undefined) {
-  const members = movementMembers(code, lookup, group);
-  if (!members) throw new AppError('VALIDATION_FAILED', '按月或按编制对象统计的组件须指定 group（月份或编制对象）');
-  return members;
+  // DEC-970：F-544 修正正式人群后，由后合入片开放 6.32 下载并补与 D 的正向对照。
+  if (!component || (outlet === 'export' && component.code === '6.32')) {
+    throw new AppError('NOT_FOUND', '组件不存在');
+  }
+  const group = groupQuery(c);
+  if (group === undefined && (component.kind === 'series' || component.kind === 'table')) {
+    throw new AppError('VALIDATION_FAILED', '按月或按编制对象统计的组件须指定 group（月份或编制对象）');
+  }
+  return { component, group };
 }
 
 function projectMember(m: Member) {
@@ -120,13 +152,18 @@ function periodOf(c: Context, asOf: string): ReportPeriod {
   return { year, month: integer(c.req.query('month'), 'month', 1, last) ?? last, asOf };
 }
 
+const ESTABLISHMENT_QUERY_KEYS = ['asOf', 'year', 'departmentId'];
+function validateEstablishmentQuery(c: Context) {
+  validateComponentExportQuery(c, ESTABLISHMENT_QUERY_KEYS, '组织编制查询包含不支持或重复的参数');
+}
+
 const EXPORTABLE = HR_MOVEMENT_REPORTS.filter((item) => item.code === 'monthly' || item.code === 'institution');
 
 /** 一个页签的表格（页面接口与导出共用，数据范围、部门筛选、组织树都在这里一次裁好）。 */
 function reportTables(
   deps: TenantRouteDeps,
   ctx: Analytics,
-  code: HrMovementReportCode,
+  code: Exclude<HrMovementReportCode, 'establishment'>,
   period: ReportPeriod,
   departmentId: string | undefined,
   parentId: string | undefined,
@@ -137,42 +174,77 @@ function reportTables(
     const tree = await orgTree(tx, base.tenantId, asOf);
     const sequences = await jobDictionary(tx, base.tenantId, asOf, 'sequence');
     const window = reportWindow(code, period);
-    // 组织编制页签只要年度取数日（年底与 asOf 较早者）的编制与实有人员，不加载整年流动数据
-    const onEstablishment = code === 'establishment';
-    const data = onEstablishment ? await loadSnapshots(tx, a, window.days) : await loadMovement(tx, a, window);
-    const establishment = onEstablishment ? await loadEstablishment(tx, { ...base, scope }, window.to) : [];
+    const data = await loadMovement(tx, a, window);
     return movementReport(code, period, {
       tree,
       sequences,
       exitDictionaries: code === 'outflow' ? await loadExitDictionaries(tx, base.tenantId) : { types: [], reasons: [] },
       data: filterMovement(data, tree, departmentId),
-      establishment: filterEstablishment(establishment, tree, departmentId),
       parentId,
     });
   });
 }
 
+function loadEstablishmentReport(deps: TenantRouteDeps, ctx: Analytics, period: ReportPeriod, departmentId?: string) {
+  const { base, scope } = ctx;
+  const day = reportWindow('establishment', period).to;
+  return withTenant(
+    deps.db,
+    base.tenantId,
+    async (tx) => {
+      // 后续的组织划转不能改写历史实有。部门、容量及占编规则在同一份期末日快照中读取。
+      const tree = await orgTree(tx, base.tenantId, day);
+      const orgIds = departmentId ? tree.subtree(departmentId) : undefined;
+      const count = await countCapacities(tx, base.tenantId, day, { scope, covering: day, orgIds });
+      // 非空结果还要写一行合计。计数与取行沿用相同的授权和部门谓词。
+      if (count >= ROSTER_EXPORT_MAX_ROWS) return { table: null, count };
+      const rows = await loadEstablishment(tx, { ...base, scope }, day, { orgIds, count });
+      return { table: establishmentTable(tree, rows), count };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+async function exportEstablishmentCsv(c: Context<TenantEnv>, deps: TenantRouteDeps, ctx: Analytics) {
+  validateEstablishmentQuery(c);
+  const period = periodOf(c, ctx.asOf);
+  const departmentId = uuidQuery(c, 'departmentId');
+  const { table, count } = await loadEstablishmentReport(deps, ctx, period, departmentId);
+  if (!table) return exportLimitResponse(c, count + 1);
+  return exportReportCsv(
+    c,
+    deps,
+    ctx.base,
+    {
+      family: 'hr-movement',
+      object: HR_MOVEMENT_REPORT_OBJECT,
+      reportCode: 'establishment',
+      name: table.name,
+      asOf: ctx.asOf,
+      rowHeader: '编制对象',
+    },
+    table,
+  );
+}
+
 function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(`${HR_MOVEMENT_BASE}/components/:code/export`, async (c) => {
     const ctx = await boardContext(c, deps);
-    validateComponentExportQuery(c, ['asOf', 'departmentId', 'group']);
-    const component = componentOf(c);
-    // DEC-970：F-544 修正正式人群口径后，由后合入片开放 6.32 下载并补与 D 的正向对照。
-    if (component.code === '6.32') throw new AppError('NOT_FOUND', '组件不存在');
-    const group = groupQuery(c);
-    const departmentId = uuidQuery(c, 'departmentId');
-    const lookup = await loadBoard(deps, ctx, departmentId, component.code === '3.1.36');
-    const members = requireComponentMembers(component.code, lookup, group);
+    const read = await boardReadContext(c, deps, ctx, 'export');
+    const { component, group } = componentQuery(c, 'export');
+    const members = await loadBoard(deps, read, component.code === '3.1.36', (_tx, lookup) =>
+      movementMembers(component.code, lookup(component.code), group)!,
+    );
     const total = members.length;
     return exportComponent(
       c,
       deps,
-      ctx.base,
+      ctx,
       {
         board: 'hr-movement',
         object: HR_MOVEMENT_OBJECT,
         component,
-        asOf: ctx.asOf,
+        asOf: read.asOf,
         columns: [
           { key: 'id', label: '明细行 ID' },
           { key: 'employeeId', label: '员工 ID' },
@@ -187,41 +259,50 @@ function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRoute
 export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(HR_MOVEMENT_BASE, async (c) => {
     const ctx = await boardContext(c, deps);
-    const lookup = await loadBoard(deps, ctx, uuidQuery(c, 'departmentId'), true);
+    const read = await boardReadContext(c, deps, ctx, 'overview');
+    const components = await loadBoard(deps, read, true, (_tx, lookup) => movementComponents(lookup));
     return c.json({
-      asOf: ctx.asOf,
-      hasDataPermission: ctx.scope.hasDataPermission,
-      components: movementComponents(lookup),
+      asOf: read.asOf,
+      hasDataPermission: read.scope.hasDataPermission,
+      components,
     });
   });
 
   router.get(`${HR_MOVEMENT_BASE}/components/:code`, async (c) => {
     const ctx = await boardContext(c, deps);
-    const component = componentOf(c);
-    const group = groupQuery(c);
-    const departmentId = uuidQuery(c, 'departmentId');
+    const read = await boardReadContext(c, deps, ctx, 'detail');
+    const { component, group } = componentQuery(c, 'detail');
     const page = pageQuery(c);
-    const lookup = await loadBoard(deps, ctx, departmentId, component.code === '3.1.36');
-    const members = requireComponentMembers(component.code, lookup, group);
-    const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+    const result = await loadBoard(deps, read, component.code === '3.1.36', async (tx, lookup) => {
+      const members = movementMembers(component.code, lookup(component.code), group)!;
+      const items = members.slice(page.offset, page.offset + page.limit).map(projectMember);
+      return {
+        total: members.length,
+        items: await withPersonOrgNames(resolveNameDisclosure(deps, read.base, tx), read.asOf, items),
+      };
+    });
     return c.json({
-      asOf: ctx.asOf,
+      asOf: read.asOf,
       ...component,
       group: group ?? null,
-      total: members.length,
-      items: await discloseNames(deps, ctx.base, ctx.asOf, items),
+      total: result.total,
+      items: result.items,
       page: page.page,
       pageSize: page.pageSize,
-      hasDataPermission: ctx.scope.hasDataPermission,
+      hasDataPermission: read.scope.hasDataPermission,
     });
   });
 
   registerComponentExportRoute(router, deps);
+  registerMovementReportRoutes(router, deps);
+}
 
+function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(`${HR_MOVEMENT_BASE}/reports/:report`, async (c) => {
     const ctx = await reportContext(c, deps);
     const report = HR_MOVEMENT_REPORTS.find((item) => item.code === c.req.param('report'));
     if (!report) throw new AppError('NOT_FOUND', '报表不存在');
+    if (report.code === 'establishment') validateEstablishmentQuery(c);
     const period = periodOf(c, ctx.asOf);
     const departmentId = uuidQuery(c, 'departmentId');
     const parentId = uuidQuery(c, 'parentId');
@@ -234,14 +315,21 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
       month: report.code === 'institution' ? period.month : null,
       hasDataPermission: ctx.scope.hasDataPermission,
     };
+    if (report.code === 'establishment') {
+      const { table } = await loadEstablishmentReport(deps, ctx, period, departmentId);
+      if (!table) throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+      return c.json({ ...head, tables: [table] });
+    }
     const tables = await reportTables(deps, ctx, report.code, period, departmentId, parentId);
     return c.json({ ...head, tables });
   });
 
-  // 导出：与页面报表接口同一份数据与裁剪，只多一层 xlsx 排版（F-482）
+  // 下载按页面报表的同一结果集生成 CSV 或 XLSX。
   router.get(`${HR_MOVEMENT_BASE}/reports/:report/export`, async (c) => {
     const ctx = await reportContext(c, deps);
-    const report = EXPORTABLE.find((item) => item.code === c.req.param('report'));
+    const code = c.req.param('report');
+    if (code === 'establishment') return exportEstablishmentCsv(c, deps, ctx);
+    const report = EXPORTABLE.find((item) => item.code === code);
     if (!report) throw new AppError('NOT_FOUND', '该报表没有导出');
     const mode = exportMode(c);
     const period = periodOf(c, ctx.asOf);

@@ -23,13 +23,20 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/store.ts#rowsOf',
     'apps/api/src/modules/org/read-model.ts#plannedTenant',
   ],
-  'apps/api/src/modules/establishment/capacity-read.ts#capacityFor': ['#readCapacity'],
-  'apps/api/src/modules/establishment/capacity-read.ts#listCapacities': [
+  'apps/api/src/modules/establishment/capacity-read.ts#capacityCandidates': [
     '#covering',
-    '#readCapacityBatch',
-    'apps/api/src/modules/establishment/store.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
     'apps/api/src/modules/permission/scope-audit.ts#creatorSql',
+  ],
+  'apps/api/src/modules/establishment/capacity-read.ts#capacityFor': ['#readCapacity'],
+  'apps/api/src/modules/establishment/capacity-read.ts#countCapacities': [
+    '#capacityCandidates',
+    'apps/api/src/modules/establishment/store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/establishment/capacity-read.ts#listCapacities': [
+    '#capacityCandidates',
+    '#readCapacityBatch',
+    'apps/api/src/modules/establishment/store.ts#rowsOf',
   ],
   'apps/api/src/modules/establishment/capacity-read.ts#readCapacity': [
     '#sumLocal',
@@ -391,6 +398,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/establishment/projection-read.ts#readOrganizationProjections': [
     'apps/api/src/modules/establishment/employment-check.ts#matchesOccupancy',
+    'apps/api/src/modules/establishment/employment-check.ts#occupancyEmployTypes',
     'apps/api/src/modules/establishment/membership-windows.ts#clipMembership',
     'apps/api/src/modules/establishment/membership-windows.ts#membershipWindows',
     '#projectionSources',

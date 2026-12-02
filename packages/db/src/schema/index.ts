@@ -51,5 +51,6 @@ export * from './onboarding-collection-tasks.js';
 export * from './onboarding-collection-submissions.js';
 export * from './onboarding-integration-pool.js';
 export * from './onboarding-integration-plans.js';
+export * from './onboarding-integration-mentor-relations.js';
 export * from './onboarding-integration-schemes.js';
 export * from './onboarding-preparation.js';

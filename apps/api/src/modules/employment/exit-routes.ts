@@ -81,7 +81,7 @@ import {
 } from './exit-queries.js';
 import { previewExit } from './exit-preview.js';
 import { employmentApprovalHooks } from './approval-hooks.js';
-import { businessDate, normalizeEmploymentInput, normalizedUuid } from './fields.js';
+import { businessDate, normalizeEmploymentInput, normalizedUuid, rejectPlaceRegionInput } from './fields.js';
 import type { BusinessWriteGuard } from './entry-routes.js';
 import { exitBatchGuard, exitCommandGuard, exitEditGuard } from './exit-guards.js';
 import { exitImportGuard } from './replay-guard.js';
@@ -193,6 +193,7 @@ export function parseExitCreate(ctx: EmploymentContext, body: unknown, kind: 'le
     throw new AppError('VALIDATION_FAILED', '离职 / 退休入口不接受业务类型参数');
   const raw = rawInput as Record<string, unknown>;
   const input = normalizeEmploymentInput(ctx, { fields: {}, ...raw, kind });
+  rejectPlaceRegionInput(input.fields);
   return {
     mode: input.mode,
     lastWorkDate: input.lastWorkDate!,

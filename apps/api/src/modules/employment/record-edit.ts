@@ -1,3 +1,4 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { assertNotPausedByOrgAdjustment } from '../org-adjustment/pause.js';
 import { reconcileCompletion } from '../transfer/completion.js';
@@ -16,9 +17,9 @@ import {
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
-import { auditEmployment, requireScopedEmploymentObject } from './context.js';
+import { auditEmployment, requirePlaceRegionPreviewWrite, requireScopedEmploymentObject } from './context.js';
 import { isExitKind, requireExitPermission } from './exit-gate.js';
-import { normalizeBusinessPatch, validateCustomValue } from './fields.js';
+import { normalizeBusinessPatch, rejectPlaceRegionInput, validateCustomValue } from './fields.js';
 import {
   isForwardEditSupported,
   type ForwardEditEntry,
@@ -46,6 +47,7 @@ export async function editedValues(
   ctx: EmploymentContext,
   record: EmploymentRecord,
   patch: EmploymentBusinessPatch,
+  preview = false,
 ) {
   if (patch.effectiveDate !== undefined || patch.lastWorkDate !== undefined) {
     throw new AppError('VALIDATION_FAILED', '任职字段编辑入口不能重排生效日期', { reason: 'RECORD_DATE_IMMUTABLE' });
@@ -71,6 +73,9 @@ export async function editedValues(
   const fields = { ...record.fields, ...patch.fields, ...(sequenceId ? { sequenceId } : {}) };
   await requireScopedEmploymentObject(tx, ctx, record.employeeId, record.fields.departmentId, record.id);
   await requireScopedEmploymentObject(tx, ctx, record.employeeId, fields.departmentId, record.id);
+  if (isExitKind(record.kind) || isPendingEntryRecord(record)) rejectPlaceRegionInput(patch.fields);
+  if (preview) await requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields);
+  await validateProvinceCode(tx, patch.fields?.placeRegionCode, 'placeRegionCode');
   await validateSelectedEmploymentType(tx, ctx.tenantId, fields.employmentType, record.fields.employmentType);
   await validateSelectedEmploymentForm(tx, ctx.tenantId, fields.employmentForm, record.fields.employmentForm);
   return { values: { fields, customFields }, hasNamedChanges };
