@@ -103,7 +103,22 @@ async function setup() {
     orgRanges: [parent, outside].map(({ id: orgId }) => ({ orgId, includeDescendants: true })),
   });
 
-  return { w, api, prior, current, hidden, parent, other, otherScheme, full, reader, boardUser, emptyUser };
+  return {
+    w,
+    api,
+    prior,
+    current,
+    hidden,
+    parent,
+    outside,
+    schemeId,
+    other,
+    otherScheme,
+    full,
+    reader,
+    boardUser,
+    emptyUser,
+  };
 }
 
 let x: Awaited<ReturnType<typeof setup>>;
@@ -267,3 +282,27 @@ it('AC-HA-F605-11 成功审计写入失败时不给附件', async () => {
   }
   expect(await logs()).toHaveLength(before);
 });
+
+it('AC-HA-F605-11 10,001 物理行返回授权总数，缩小部门后仍可下载', async () => {
+  // 批量造数只放大容量行基数：新增对象用不同期间起点，全部覆盖取数日。
+  await x.w.x.sqlRows(sql`WITH objects AS (
+    INSERT INTO establishment_objects(tenant_id, org_id, scheme_id, period_start, period_end)
+    SELECT ${x.w.tenantId}::uuid, ${x.outside.id}::uuid, ${x.schemeId}::uuid, '2026-10-06'::date - n, '2026-12-31'
+    FROM generate_series(0, 9998) n
+    WHERE '2026-10-06'::date - n <> '2026-01-01'
+    RETURNING id
+  )
+  INSERT INTO establishment_versions(tenant_id, object_id, version_no, start_date, local_capacity)
+  SELECT ${x.w.tenantId}::uuid, id, 1, '2026-10-06', 1 FROM objects`);
+  const before = (await logs()).length;
+  const response = await download();
+  expect(response.status, await response.clone().text()).toBe(422);
+  expect(response.headers.get('content-disposition')).toBeNull();
+  expect(await response.json()).toMatchObject({
+    error: { code: 'VALIDATION_FAILED', details: { reason: 'EXPORT_ROW_LIMIT', total: 10001, limit: 10000 } },
+  });
+  expect(await logs()).toHaveLength(before);
+  const query = `${asOf}&departmentId=${x.parent.id}`;
+  expectProjection(await page(query), await csv(await download(query)));
+  expect(await logs()).toHaveLength(before + 1);
+}, 60_000);
