@@ -6,7 +6,7 @@ import {
   installExitImportTestHooks,
   purgeExpiredExitImports,
 } from '../../apps/api/src/modules/employment/exit-import-worker.js';
-import { importWorld } from './AC-DM-30-support.js';
+import { importWorld, type ImportWorld } from './AC-DM-30-support.js';
 import { importOperator, PROFILE_OBJECT_CODE, RECORD_OBJECT_CODE } from './support/exit-import-operator.js';
 import { tenantApi } from './support/tenant-api.js';
 import { readXlsx, valueAt } from './support/xlsx-read.js';
@@ -27,10 +27,11 @@ async function workbook(response: Response) {
 }
 
 async function fixture(label: string) {
-  const world = await importWorld(database().db, `zz_f605p3_${label}`);
-  const dept = await world.dept(`ZZ_F605P3_${label}`);
+  const world = await importWorld(database().db, `ZZ_F605P3_${label}`);
+  const departmentCode = `ZZ_F605P3_${label}`;
+  await world.dept(departmentCode, { code: departmentCode });
   const inputRow = (rowNo: number, extra: object = {}) => ({
-    ...world.row(rowNo, dept.code),
+    ...world.row(rowNo, departmentCode),
     name: `ZZ_F605P3_${label}_${rowNo}`,
     email: `zz_f605p3_${label}_${rowNo}@example.com`,
     ...extra,
@@ -38,9 +39,14 @@ async function fixture(label: string) {
   return { ...world, inputRow };
 }
 
+const exportsOf = (world: ImportWorld) =>
+  world.q<{ id: string; actor_user_id: string; object_id: string }>(world.sql`
+    SELECT id, actor_user_id, object_id FROM audit_operation_logs
+    WHERE tenant_id=${world.tenantId}::uuid AND behavior='export' ORDER BY id`);
+
 it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错误文件同步清理', async () => {
   const world = await fixture('Rows');
-  const operator = await importOperator(world);
+  const operator = await importOperator(world, {}, { prefix: 'ZZ_F605P3_Rows' });
   const api = tenantApi(world.db, { authorize: undefined, clock: () => new Date('2026-11-05T01:00:00Z') });
   const options = {
     user: operator.userId,
@@ -140,20 +146,7 @@ it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错�
   expect(await json(await api.request('POST', upload, options), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
   expect(await world.batchCount()).toBe(beforeBatches + 1);
 
-  const stranger = await fixture('Other');
-  const exports = () => world.q(world.sql`SELECT id FROM audit_operation_logs WHERE behavior='export'`);
-  const beforeExports = await exports();
-  for (const path of [source, errors]) {
-    for (const caller of [world.session, stranger.session]) {
-      const denied = await caller.request('GET', path);
-      expect(denied.headers.get('content-disposition')).toBeNull();
-      expect(await json(denied, 404)).toMatchObject({ error: { code: 'NOT_FOUND' } });
-    }
-  }
-  expect(await exports()).toEqual(beforeExports);
-  expect(await world.employeeCount()).toBe(beforeEmployees + 2);
-  expect(await world.rowsOfBatch(batchId)).toEqual(rows);
-
+  const beforeExports = await exportsOf(world);
   const staging = () =>
     world.q(world.sql`SELECT row_no, place_region_code, native_region_code, errors
     FROM exit_import_rows WHERE batch_id=${batchId}::uuid ORDER BY row_no`);
@@ -173,7 +166,61 @@ it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错�
   expect(await staging()).toEqual(
     rows.map((row) => ({ row_no: row.row_no, place_region_code: null, native_region_code: null, errors: row.errors })),
   );
-  expect(await exports()).toEqual(beforeExports);
+  expect(await exportsOf(world)).toEqual(beforeExports);
+});
+
+it('AC-HA-F605-04 真实下载者各自可下载；跨租户、非提交人与提交人缩范围均无附件及导出审计', async () => {
+  const world = await fixture('Target');
+  const other = await fixture('Other');
+  const owner = await importOperator(world, {}, { prefix: 'ZZ_F605P3_Owner' });
+  const peer = await importOperator(world, {}, { prefix: 'ZZ_F605P3_Peer', adminRecord: owner.adminRecord });
+  const outsider = await importOperator(other, {}, { prefix: 'ZZ_F605P3_Outsider' });
+  const files = ['source-file', 'error-file'] as const;
+  const actors = [
+    { operator: owner, home: world, name: 'ZZ_F605P3_Owner' },
+    { operator: peer, home: world, name: 'ZZ_F605P3_Peer' },
+    { operator: outsider, home: other, name: 'ZZ_F605P3_Outsider' },
+  ];
+  const submitAndDownload = async ({ operator, home, name }: (typeof actors)[number]) => {
+    const row = home.inputRow(2, { name, email: `${name}@example.com`, placeRegionCode: '440100' });
+    const response = await operator.submit([row], `${name}.xlsx`);
+    const { batchId } = await json<{ batchId: string }>(response, 202);
+    await home.settle();
+    expect(await home.rowsOfBatch(batchId)).toMatchObject([
+      { status: 'failed', errors: [{ column: 'AA', reason: 'REGION_NOT_PROVINCE' }] },
+    ]);
+    for (const file of files) {
+      const download = await operator.get(`${history}/${batchId}/${file}`);
+      expect(download.headers.get('content-disposition')).toContain('attachment');
+      const book = await workbook(download);
+      expect(valueAt(book, 'B2')).toBe(name);
+      expect(valueAt(book, 'AA2')).toBe('440100');
+    }
+    const logs = await exportsOf(home);
+    expect(logs.filter((log) => log.object_id === batchId)).toEqual([
+      expect.objectContaining({ actor_user_id: operator.userId }),
+      expect.objectContaining({ actor_user_id: operator.userId }),
+    ]);
+    return batchId;
+  };
+  const target = await submitAndDownload(actors[0]!);
+  await submitAndDownload(actors[1]!);
+  await submitAndDownload(actors[2]!);
+  const snapshot = async () => [await exportsOf(world), await exportsOf(other), await world.rowsOfBatch(target)];
+  const denied = async (caller: typeof owner, status: number, code: string) => {
+    const before = await snapshot();
+    for (const file of files) {
+      const response = await caller.get(`${history}/${target}/${file}`);
+      expect(response.headers.get('content-disposition')).toBeNull();
+      expect(response.headers.get('content-type')).toContain('application/json');
+      expect(await json(response, status)).toMatchObject({ error: { code } });
+      expect(await snapshot()).toEqual(before);
+    }
+  };
+  await denied(peer, 404, 'NOT_FOUND');
+  await denied(outsider, 404, 'NOT_FOUND');
+  await owner.revokeScope(PROFILE_OBJECT_CODE);
+  await denied(owner, 403, 'FORBIDDEN');
 });
 
 it.each([
@@ -181,7 +228,7 @@ it.each([
   ['nativeRegionCode', PROFILE_OBJECT_CODE],
 ] as const)('AC-HA-F605-04 提交后执行前撤 %s；HTTP 重放 403，后台零业务写入', async (field, object) => {
   const world = await fixture(field);
-  const operator = await importOperator(world);
+  const operator = await importOperator(world, {}, { prefix: 'ZZ_F605P3_Revoked' });
   const api = tenantApi(world.db, { authorize: undefined, clock: () => new Date('2026-11-05T01:00:00Z') });
   const options = {
     user: operator.userId,

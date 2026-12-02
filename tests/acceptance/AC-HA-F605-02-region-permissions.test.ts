@@ -66,11 +66,11 @@ async function giveProfile(world: PermissionWorld, user: string, code: string) {
   return profile;
 }
 
-async function setupTenant(db: Db) {
-  const world = await seedPermissionWorld(db);
+async function setupTenant(db: Db, label?: string) {
+  const world = await seedPermissionWorld(db, label);
   const api = tenantApi(db, { authorize: undefined, clock });
   const admin = world.asAdmin;
-  const profile = await giveProfile(world, admin.user, 'f605-fixtures');
+  const profile = await giveProfile(world, admin.user, label ? `${label}_Admin` : 'f605-fixtures');
   for (const object of [MODULE_OBJECTS.organization, MODULE_OBJECTS.employee, employment])
     await setRights(world, profile, object);
   await json(
@@ -89,14 +89,14 @@ async function setupTenant(db: Db) {
         body: { name, establishedOn: '2025-01-01', parents: { admin: { parentId: admin.tenant } } },
       })
       .then((r) => json<{ id: string }>(r, 201));
-  const inside = (await createOrg('合成在授权范围内部门')).id;
-  const outside = (await createOrg('合成在授权范围外部门')).id;
+  const inside = (await createOrg(label ? `${label}_Inside` : '合成在授权范围内部门')).id;
+  const outside = (await createOrg(label ? `${label}_Outside` : '合成在授权范围外部门')).id;
   async function hire(name: string, fields: object, loginEmail?: string) {
     const employee = await json<{ id: string; revision: number }>(
       await api.request('POST', `${base}/employees`, {
         ...admin,
         ifMatch: 0,
-        body: { name, code: `F605_${randomUUID()}` },
+        body: { name, code: `${label ?? 'F605'}_${randomUUID()}` },
       }),
       201,
     );
@@ -116,15 +116,19 @@ async function setupTenant(db: Db) {
     );
     return { employee, start };
   }
-  const subject = await hire('合成员工', { place: '合成原地点', placeRegionCode: municipality });
+  const subject = await hire(
+    label ? `${label}_Employee` : '合成员工',
+    { place: label ? `${label}_Place` : '合成原地点', placeRegionCode: municipality },
+    label ? `${label}_Employee@example.com` : undefined,
+  );
   return { world, api, admin, inside, outside, hire, ...subject };
 }
 
 type TenantFixture = Awaited<ReturnType<typeof setupTenant>>;
 
-async function setupHr(f: TenantFixture, user: string) {
+async function setupHr(f: TenantFixture, user: string, label = 'f605-hr') {
   const as = { user, tenant: f.admin.tenant };
-  const profile = await giveProfile(f.world, user, 'f605-hr');
+  const profile = await giveProfile(f.world, user, label);
   await setRights(f.world, profile, MODULE_OBJECTS.employee);
   const scope = async (orgIds: string[], revision: number) =>
     json(
@@ -263,26 +267,101 @@ describe('AC-HA-F605-02 经真实授权器校验任职省份 HTTP 入口', () =>
     expect(await json(denied, 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
     expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
   });
+});
 
-  it('AC-HA-F605-04 结构化导入预演只接受独立的省份编辑权', async () => {
-    await hr.configure('province');
-    const path = `${base}/employees/${f.employee.id}/import/forward-update-preview`;
-    const revision = await hr.revision(`${base}/records/${f.start.id}`);
-    const item = (fields: object) => ({ operation: 'edit', id: f.start.id, revision, patch: { fields } });
-    await json(await hr.request('POST', path, { body: { items: [item({ place: '合成导入对照' })] } }));
-    const body = { items: [item({ placeRegionCode: province })] };
-    const previewBefore = await effects(f.world.db, f.admin.tenant);
-    expect(await json(await hr.request('POST', path, { body }))).toMatchObject({ items: [{}] });
-    expect(await effects(f.world.db, f.admin.tenant)).toEqual(previewBefore);
-    for (const adjacent of ['place', 'nativeRegionCode'] as const) {
-      await hr.configure(adjacent);
-      const before = await effects(f.world.db, f.admin.tenant);
-      expect(await json(await hr.request('POST', path, { body }), 403)).toMatchObject({
-        error: { code: 'FORBIDDEN' },
-      });
-      expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
-    }
+it('AC-HA-F605-04 真实范围内创建、编辑、清空；撤权或缩范围拒绝预演及原命令重放', async () => {
+  const { db } = database();
+  const label = 'ZZ_F605P3_Scoped';
+  const f = await setupTenant(db, label);
+  const hr = await setupHr(f, (await addMember(f.world, `${label}_HR`)).id, `${label}_HR`);
+  await hr.configure('province');
+  const employee = `${base}/employees/${f.employee.id}`;
+  const path = `${employee}/import`;
+  const preview = `${path}/forward-update-preview`;
+  const editableFields = async (objectCode: string) =>
+    (
+      await json<{ editableFields: string[] }>(
+        await hr.request('GET', `/api/tenant/permission/me/objects/${objectCode}`),
+      )
+    ).editableFields;
+  const snapshot = async () => ({
+    effects: await effects(db, f.admin.tenant),
+    records: await json(await f.api.request('GET', `${employee}/records`, f.admin)),
+    successfulImports: await withTenant(db, f.admin.tenant, async (tx) =>
+      resultRows(
+        await tx.execute(sql`SELECT id, command_id FROM audit_operation_logs
+          WHERE tenant_id=${f.admin.tenant}::uuid AND behavior='import' AND success_count > 0 ORDER BY id`),
+      ),
+    ),
   });
+  const edit = async (id: string, value: string | null) => ({
+    operation: 'edit',
+    id,
+    revision: await hr.revision(`${base}/records/${id}`),
+    patch: { fields: { placeRegionCode: value } },
+  });
+  const save = async (item: object, value: string | null) => {
+    const input = { ifMatch: await hr.revision(employee), idempotencyKey: randomUUID(), body: { items: [item] } };
+    const before = await snapshot();
+    expect(await json(await hr.request('POST', preview, { body: input.body }))).toMatchObject({ items: [{}] });
+    expect(await snapshot()).toEqual(before);
+    const receipt = await json<{ items: EmploymentBusiness[] }>(await hr.request('POST', path, input));
+    expect(receipt).toMatchObject({ items: [{ record: { fields: { placeRegionCode: value } } }] });
+    const saved = await snapshot();
+    expect(await json(await hr.request('POST', path, input))).toEqual(receipt);
+    expect(await snapshot()).toEqual(saved);
+    return { input, id: receipt.items[0]!.id };
+  };
+  const created = await save(
+    {
+      operation: 'create',
+      business: {
+        kind: 'transfer',
+        mode: 'direct',
+        effectiveDate: '2026-09-12',
+        fields: { placeRegionCode: province },
+      },
+    },
+    province,
+  );
+  const edited = await save(await edit(f.start.id, province), province);
+  const cleared = await save(await edit(created.id, null), null);
+  const inputs = [created.input, edited.input, cleared.input];
+
+  async function denied(status: number, code: string, checkFresh = false) {
+    const before = await snapshot();
+    for (const input of inputs) {
+      expect(await json(await hr.request('POST', preview, { body: input.body }), status)).toMatchObject({
+        error: { code },
+      });
+      expect(await json(await hr.request('POST', path, input), status)).toMatchObject({ error: { code } });
+      if (checkFresh) {
+        const fresh = { ...input, idempotencyKey: randomUUID(), ifMatch: await hr.revision(employee) };
+        expect(await json(await hr.request('POST', path, fresh), status)).toMatchObject({ error: { code } });
+      }
+      expect(await snapshot()).toEqual(before);
+    }
+  }
+
+  await hr.configure('province', true);
+  await denied(403, 'FORBIDDEN');
+  for (const adjacent of ['place', 'nativeRegionCode'] as const) {
+    await hr.configure(adjacent);
+    const recordFields = await editableFields(employment.code);
+    const profileFields = await editableFields('TenantBase.EmployeeInformation');
+    expect(recordFields).not.toContain(placeField);
+    expect(recordFields.includes('place')).toBe(adjacent === 'place');
+    expect(profileFields.includes('nativeRegionCode')).toBe(adjacent === 'nativeRegionCode');
+    await denied(403, 'FORBIDDEN', true);
+  }
+  await hr.configure('province');
+  const beforeScope = await snapshot();
+  expect(await json(await hr.request('POST', path, cleared.input))).toMatchObject({
+    items: [{ record: { fields: { placeRegionCode: null } } }],
+  });
+  expect(await snapshot()).toEqual(beforeScope);
+  await hr.scope([f.outside], 1);
+  await denied(404, 'NOT_FOUND');
 });
 
 it('AC-HA-F605-02 真实范围收缩与跨租户重放拒绝，原写入和两租户成功副作用不变', async () => {

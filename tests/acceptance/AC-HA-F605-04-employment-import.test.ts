@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
-import { employmentSession } from './AC-EMP-support.js';
+import { EMP_TODAY, employmentSession, type Employee, type EmploymentRecord } from './AC-EMP-support.js';
+import { importOperator } from './support/exit-import-operator.js';
+import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 
 const database = useTestDb();
 async function fixture(label: string) {
@@ -28,7 +30,23 @@ const adjustment = (effectiveDate: string, fields: object) => ({
 
 it('AC-HA-F605-04 预演和实际导入接受省份文本；规整、空白省略、显式清空与重放', async () => {
   const { session, employee, hired } = await fixture('ZZ_F605P3_Import');
-  const path = `/employees/${employee.id}/import`;
+  const { db } = database();
+  const operator = await importOperator({ db, session }, {}, { prefix: 'ZZ_F605P3_Import' });
+  const api = tenantApi(db, { authorize: undefined, clock: () => new Date(`${EMP_TODAY}T01:00:00Z`) });
+  const request = (method: string, path: string, options?: RequestOptions) =>
+    api.request(method, `/api/tenant/employment${path}`, {
+      ...options,
+      tenant: session.tenant.id,
+      user: operator.userId,
+    });
+  const employeePath = `/employees/${employee.id}`;
+  const path = `${employeePath}/import`;
+  const read = async <T>(path: string) => {
+    const response = await request('GET', path);
+    expect(response.status, await response.clone().text()).toBe(200);
+    return (await response.json()) as T;
+  };
+  const readRecords = async () => (await read<{ items: EmploymentRecord[] }>(`${employeePath}/records`)).items;
   const body = {
     items: [
       adjustment('2026-09-12', { placeRegionCode: ' 440000 ', place: 'ZZ_F605P3_旧文本' }),
@@ -36,17 +54,17 @@ it('AC-HA-F605-04 预演和实际导入接受省份文本；规整、空白省�
       adjustment('2026-09-14', { placeRegionCode: null }),
     ],
   };
-  const before = await session.records(employee.id);
-  const preview = await session.request('POST', `${path}/forward-update-preview`, { body });
+  const before = await readRecords();
+  const preview = await request('POST', `${path}/forward-update-preview`, { body });
   expect(preview.status, await preview.clone().text()).toBe(200);
   expect(await preview.json()).toMatchObject({ items: [{}, {}, {}] });
-  expect(await session.records(employee.id)).toEqual(before);
+  expect(await readRecords()).toEqual(before);
 
   const options = { ifMatch: hired.employeeRevision, idempotencyKey: randomUUID(), body };
-  const imported = await session.request('POST', path, options);
+  const imported = await request('POST', path, options);
   expect(imported.status, await imported.clone().text()).toBe(200);
   const first = await imported.json();
-  const records = await session.records(employee.id);
+  const records = await readRecords();
   expect(records).toHaveLength(before.length + 3);
   for (const [effectiveDate, placeRegionCode] of [
     ['2026-09-12', '440000'],
@@ -58,12 +76,12 @@ it('AC-HA-F605-04 预演和实际导入接受省份文本；规整、空白省�
       place: 'ZZ_F605P3_旧文本',
     });
   }
-  const revision = (await session.getEmployee(employee.id)).revision;
-  const replay = await session.request('POST', path, options);
+  const revision = (await read<Employee>(employeePath)).revision;
+  const replay = await request('POST', path, options);
   expect(replay.status, await replay.clone().text()).toBe(200);
   expect(await replay.json()).toEqual(first);
-  expect(await session.records(employee.id)).toEqual(records);
-  expect((await session.getEmployee(employee.id)).revision).toBe(revision);
+  expect(await readRecords()).toEqual(records);
+  expect((await read<Employee>(employeePath)).revision).toBe(revision);
 });
 
 it.each([
