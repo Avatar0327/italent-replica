@@ -154,8 +154,15 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
       `GET ${ONBOARDING}/my/integration/tasks/:id`,
       `PATCH ${SCHEMES}/:id`,
       `PATCH ${TASK_POOL}/:id`,
+      `POST ${INTEGRATION}/plans`,
+      `POST ${INTEGRATION}/plans/:id/restart`,
+      `POST ${INTEGRATION}/plans/:id/sync-task-text`,
+      `POST ${INTEGRATION}/plans/:id/terminate`,
+      `POST ${INTEGRATION}/plans/start-batch`,
       `POST ${SCHEMES}`,
       `POST ${TASK_POOL}`,
+      `POST ${INTEGRATION}/tasks/:id/remind`,
+      `POST ${ONBOARDING}/my/integration/tasks/:id/complete`,
     ]);
     const created = await run((tx) => port.create(tx, context(), entry));
     expect(await run((tx) => port.create(tx, context(), entry))).toEqual(created);
