@@ -2,7 +2,7 @@
  * 调动明细的基线刷新（R2-T08 §2.5 / §6.3 路由 8、9，BE-11c-b 第 2 轮 P2-3）：员工现行任职或 revision 在建行后被外部改动，
  * 提交 409 `ORG_ADJUSTMENT_BASELINE_CHANGED` 后，申请人显式刷新（单行或整单）把基线改成当前值再提交。
  * 刷新是“带权的确认”：先按申请人**当前**权限逐行走与保存同一条授权链（新建口径，事务内、锁住申请单之后），
- * 再重取基线；只确认版本，不豁免业务约束（范围、同日入职等仍由整单校验按生效日重判）。每行一条 `org-adjustment.rebase` 审计。
+ * 再重取基线；只确认版本，不豁免业务约束（范围仍由整单校验按生效日重判）。每行一条 `org-adjustment.rebase` 审计。
  */
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';

@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
 import { transferWorld, type TransferWorld } from './AC-OA-11cb-support.js';
 import { E } from './AC-OA-exec-support.js';
-import { BASE, onlyPeople } from './AC-OA-head-support.js';
+import { BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { cmd } from './support/tenant-api.js';
 
@@ -42,7 +42,7 @@ async function consequences(w: TransferWorld, id: string) {
         (SELECT count(*)::int FROM transfer_on_trials WHERE business_id=${id}) AS trials,
         (SELECT count(*)::int FROM transfer_linkage_items WHERE business_id=${id}) AS items,
         (SELECT count(*)::int FROM employment_outbox WHERE business_id=${id}
-          AND event_type='employment.transfer.linkage.salary_reminder') AS reminders,
+          AND event_type='transfer.linkage.salary_reminder') AS reminders,
         (SELECT count(*)::int FROM employment_outbox WHERE business_id=${id}
           AND event_type='employment.org-adjustment.linkage.pending') AS pending,
         (SELECT count(*)::int FROM employment_payload_versions WHERE business_id=${id}
@@ -73,7 +73,19 @@ it.each([
     contract: { targetId: contractId, fields: { endDate: '2029-01-01' } },
   });
   w.setNow(executionTime);
-  await w.run();
+  if (pending) {
+    await expect(
+      w.run({
+        hooks: {
+          afterGroup: () => {
+            throw new Error('合成中断：组已提交，申请单未收尾');
+          },
+        },
+      }),
+    ).rejects.toThrow('组已提交，申请单未收尾');
+    w.advance();
+  }
+  expect((await w.run()).completed).toEqual([adjustment.id]);
 
   const [row] = await w.transferRows(adjustment.id);
   expect(row).toMatchObject({ exec_phase: 2, execution_result: 1, created_business_id: null });
@@ -116,6 +128,7 @@ it.each([
     });
     expect(await w.contractChanges(mover)).toEqual([]);
     expect((await details(w, adjustment.id)).items[0]).toMatchObject({
+      sameDay: true,
       executionResult: 1,
       linkageStatus: { status: 'pending' },
     });
@@ -140,6 +153,15 @@ it.each([
   expect(visible).toMatchObject({ executionResult: 1, linkageStatus: { status: 'executed', failedItemCount: 0 } });
   expect(visible).not.toHaveProperty('inPlaceBusinessId');
   expect(visible).not.toHaveProperty('linkageVersionId');
+  w.setNow(DUE);
+  await expectError(
+    await w.call('DELETE', `/api/tenant/employment/businesses/${hire.id}`, {
+      ifMatch: (await current(w, mover))!.revision,
+    }),
+    409,
+    'CONFLICT',
+    'EMPLOYMENT_LINKED_CHANGES_EXIST',
+  );
   w.access.employment = onlyPeople(w.a, ordinaryHire);
   const hidden = await w.call('GET', `${BASE}/${adjustment.id}/items/transfer`);
   expect(await hidden.text()).not.toContain('linkageStatus');
@@ -151,8 +173,10 @@ it('AC-OA-21 同一入职已有补齐计划：第二单组失败，保留原快�
   const original = (await current(w, mover))!;
   const first = await approve(w, mover, { adjustSalary: true });
   await w.run();
-  expect(await w.transferRows(first.id)).toMatchObject([{ execution_result: 1 }]);
+  const rows = await w.transferRows(first.id);
+  expect(rows, JSON.stringify(rows)).toMatchObject([{ execution_result: 1 }]);
 
+  w.advance(60_000);
   const second = await approve(w, mover, { onTrial: { months: 2 } }, w.a);
   await w.run();
   expect(await w.transferRows(second.id)).toMatchObject([
@@ -160,6 +184,38 @@ it('AC-OA-21 同一入职已有补齐计划：第二单组失败，保留原快�
   ]);
   expect(await current(w, mover)).toMatchObject({ id: original.id, fields: { departmentId: w.b } });
   expect(await consequences(w, original.id)).toMatchObject({ snapshots: 1, pending: 1, runs: 0 });
+});
+
+it('AC-OA-21 两次无补齐项就地改：保留未提交的经理，前值来自各自上一个快照', async () => {
+  const w = await transferWorld(testDb().db, 'f601-snapshots');
+  const manager = await w.staff(w.a);
+  const person = await w.employee('ZZ_同日带经理');
+  const hired = await w.call('POST', `/api/tenant/employment/employees/${person.id}/businesses`, {
+    ifMatch: person.revision,
+    body: withLoginEmail(person.id, {
+      kind: 'hire',
+      mode: 'direct',
+      effectiveDate: E,
+      fields: { employType: 'internal', departmentId: w.a, directManagerId: manager },
+    }),
+  });
+  expect(hired.status, await hired.clone().text()).toBe(201);
+  w.access.deniedFields.add('directManagerId');
+  w.access.deniedFields.add('transferItems.directManagerId');
+  const first = await approve(w, person.id);
+  expect((await w.run()).completed).toEqual([first.id]);
+
+  w.advance();
+  const second = await approve(w, person.id, undefined, w.a);
+  expect((await details(w, second.id)).items[0]).toMatchObject({ sameDay: true, originalDepartmentId: w.b });
+  expect((await w.run()).completed).toEqual([second.id]);
+  expect(await current(w, person.id)).toMatchObject({ fields: { departmentId: w.a, directManagerId: manager } });
+  expect((await details(w, first.id)).items[0]).toMatchObject({ originalDepartmentId: w.a, executionResult: 1 });
+  const [next] = (await details(w, second.id)).items;
+  expect(next).toMatchObject({ originalDepartmentId: w.b, executionResult: 1 });
+  expect(next).not.toHaveProperty('linkageStatus');
+  w.access.employment = only(w.a);
+  expect((await details(w, second.id)).items).toEqual([]);
 });
 
 async function employeeRevision(w: TransferWorld, employeeId: string) {
@@ -190,8 +246,10 @@ it('AC-OA-21 执行时现行任职改为调动：失败 BASELINE_CHANGED，不�
   expect(await current(w, mover)).toMatchObject({ kind: 'transfer', fields: { departmentId: w.a } });
 });
 
-it.each([false, true])('AC-OA-17/21 下属 UUID < 本人：调度与 HR 重试共用完整员工锁（先失败=%s）', async (failFirst) => {
-  const w = await transferWorld(testDb().db, `f601-duty-${failFirst}`);
+it.each(['定时', 'HR 重试', '子项重试'])('AC-OA-17/21 下属 UUID < 本人：%s后职责转交并可安全重跑', async (mode) => {
+  const failFirst = mode === 'HR 重试';
+  const failItem = mode === '子项重试';
+  const w = await transferWorld(testDb().db, 'f601-duty');
   const people = [await w.employee('ZZ_甲'), await w.employee('ZZ_乙')].sort((a, b) => a.id.localeCompare(b.id));
   const [subordinate, mover] = people as [(typeof people)[number], (typeof people)[number]];
   const receiver = await w.staff(w.b);
@@ -228,11 +286,25 @@ it.each([false, true])('AC-OA-17/21 下属 UUID < 本人：调度与 HR 重试�
     dutyTransfer: { subordinates: [{ employeeId: subordinate.id, receiverId: receiver, relation: 'direct' }] },
   });
   await w.run();
+  const rows = await w.transferRows(adjustment.id);
+  expect(rows, JSON.stringify(rows)).toMatchObject([{ execution_result: 1 }]);
   expect(await consequences(w, hire.id)).toMatchObject({ runs: 0, items: 0 });
 
   const setContractDeleted = (deleted: boolean) =>
     w.inTenant((tx) => tx.execute(sql`UPDATE contract_records SET deleted=${deleted} WHERE id=${contractId}`));
+  const subordinateManager = async (directManagerId: string | null) => {
+    const record = (await current(w, subordinate.id))!;
+    const res = await w.call('PATCH', `/api/tenant/employment/records/${record.id}`, {
+      ifMatch: record.revision,
+      body: { fields: { directManagerId } },
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+  };
   if (failFirst) await setContractDeleted(true);
+  if (failItem) {
+    w.setNow(DUE);
+    await subordinateManager(null);
+  }
   const due = await schedule(w, DUE);
   if (failFirst) {
     expect(due.flatMap((run) => run.failed)).toEqual([hire.id]);
@@ -256,6 +328,35 @@ it.each([false, true])('AC-OA-17/21 下属 UUID < 本人：调度与 HR 重试�
     expect(await retry.json()).toMatchObject({ activation: { status: 'effective' } });
   } else {
     expect(due.flatMap((run) => run.activated)).toEqual([hire.id]);
+  }
+  if (failItem) {
+    expect((await details(w, adjustment.id)).items[0]).toMatchObject({
+      executionResult: 1,
+      linkageStatus: { status: 'executed', failedItemCount: 1 },
+    });
+    await subordinateManager(mover.id);
+    const retryItem = await w.inTenant(
+      async (tx) =>
+        resultRows<{ id: string; revision: number }>(
+          await tx.execute(sql`SELECT id,revision FROM transfer_linkage_items WHERE business_id=${hire.id}`),
+        )[0]!,
+    );
+    const retry = await w.call('POST', `/api/tenant/employment/transfers/linkage-items/${retryItem.id}/retry`, {
+      ifMatch: retryItem.revision,
+      body: {},
+    });
+    expect(retry.status, await retry.clone().text()).toBe(200);
+    expect(await retry.json()).toMatchObject({ status: 'succeeded' });
+    const [attempted] = await w.inTenant(async (tx) =>
+      resultRows<{ attempt_count: number }>(
+        await tx.execute(sql`SELECT attempt_count FROM transfer_linkage_items WHERE id=${retryItem.id}`),
+      ),
+    );
+    expect(attempted?.attempt_count).toBe(2);
+    expect((await details(w, adjustment.id)).items[0]).toMatchObject({
+      executionResult: 1,
+      linkageStatus: { status: 'executed', failedItemCount: 0 },
+    });
   }
   const executedOn = failFirst ? '2026-11-02' : E;
   const transferred = await current(w, subordinate.id, executedOn);

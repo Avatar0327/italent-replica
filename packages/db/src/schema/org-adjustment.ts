@@ -29,6 +29,7 @@ import { employmentBusinessObjects, employmentEmployees, employmentRecords } fro
 import { jobLevelObjects, jobPositionObjects, jobPostObjects } from './job.js';
 import { orgObjects, orgVersions } from './org.js';
 import { tenantMemberships, tenants } from './tenancy.js';
+import { transferLinkageVersions } from './transfer.js';
 
 const id = () =>
   uuid('id')
@@ -437,6 +438,8 @@ export const orgAdjustmentTransferItems = pgTable(
     generatedByItemId: uuid('generated_by_item_id'),
     generatedReason: text('generated_reason'),
     createdBusinessId: uuid('created_business_id'),
+    inPlaceBusinessId: uuid('in_place_business_id'),
+    linkageVersionId: uuid('linkage_version_id'),
     execPhase: smallint('exec_phase').notNull().default(0),
     executionResult: smallint('execution_result'),
     executionReason: text('execution_reason'),
@@ -464,6 +467,20 @@ export const orgAdjustmentTransferItems = pgTable(
         employmentBusinessObjects.employeeId,
         employmentBusinessObjects.id,
       ],
+    }),
+    foreignKey({
+      name: 'org_adjustment_transfer_in_place_fk',
+      columns: [t.tenantId, t.employeeId, t.inPlaceBusinessId],
+      foreignColumns: [
+        employmentBusinessObjects.tenantId,
+        employmentBusinessObjects.employeeId,
+        employmentBusinessObjects.id,
+      ],
+    }),
+    foreignKey({
+      name: 'org_adjustment_transfer_linkage_version_fk',
+      columns: [t.tenantId, t.linkageVersionId],
+      foreignColumns: [transferLinkageVersions.tenantId, transferLinkageVersions.id],
     }),
     ...(
       [
