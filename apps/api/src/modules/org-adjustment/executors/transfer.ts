@@ -20,7 +20,9 @@ import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
 import { loadWorld, type ItemWorld } from '../item-tree.js';
 import { loadAdjustment } from '../service.js';
-import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
+import { applicantScopes, applicantSubjectCheck, outOfScope, type ApplicantScopeOf } from './applicant-scope.js';
+import { authorizeSourceOrg, type OrgSourceExecutor } from './context.js';
+import { transferBaseline } from './transfer-baseline.js';
 
 const table = orgAdjustmentTransferItems;
 type TransferRow = Omit<typeof table.$inferSelect, 'linkage'> & { readonly linkage: LinkageOptions | null };
@@ -43,7 +45,8 @@ async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
 const participantsOf = (rows: readonly TransferRow[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
-export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: GroupExecutor): GroupExecutor {
+export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgSourceExecutor): GroupExecutor {
+  const checkApplicant = applicantSubjectCheck(scopeOf);
   return async (tx, input) => {
     // §7.5：阶段 1 只续任职分页。没有生成行的组织组直接走原执行器。
     if (
@@ -79,7 +82,10 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: Grou
     await assertTransferPlanHeld(tx, ctx, first, planned.slice(1));
     await sealTransferLocks(tx, ctx);
 
+    // 忙锁或接管后，排期开始时的成员状态不能用来授权本次 T1。
+    if (executeSource && !(await checkApplicant(tx, adjustment, input))) throw outOfScope();
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
+    const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
     const plans: { row: TransferRow; source: EmploymentRecord | null; departmentId: string }[] = [];
     for (const row of rows) {
       if (row.createdBusinessId) continue;
@@ -102,21 +108,22 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: Grou
     let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
       const employee = await lockEmploymentEmployee(tx, ctx, row.employeeId);
-      if (source?.id !== row.baseRecordId || employee.revision !== row.baseEmployeeRevision) throw baselineChanged();
+      const baseline = await transferBaseline(tx, input, row, source, employee.revision);
+      if (!baseline) throw baselineChanged();
       if (row.generatedReason === NEW_HEAD_MANAGER) {
         executed ??= await executedWorld(tx, input);
         if (!(await managerBasisHolds(tx, executed, row))) throw baselineChanged();
       }
       if (
-        source.effectiveDate === adjustment.effectiveDate &&
-        ['hire', 'rehire', 'retire_rehire'].includes(source.kind)
+        baseline.effectiveDate === adjustment.effectiveDate &&
+        ['hire', 'rehire', 'retire_rehire'].includes(baseline.kind)
       )
         throw new AppError('CONFLICT', '同日入职的组织调整调动暂不可用', {
           reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
         });
     }
     // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
-    const outcome = executeSource ? await executeSource(tx, input) : 'done';
+    const outcome = executeSource ? await executeSource(tx, input, sourceOrg) : 'done';
     if (outcome === 'busy') return outcome;
     for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
