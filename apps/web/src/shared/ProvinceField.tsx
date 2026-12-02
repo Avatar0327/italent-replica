@@ -1,4 +1,4 @@
-import { Button, Select, Space } from 'antd';
+import { Button, Flex, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { useApiClient, useSession } from '../foundation/Session.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
@@ -103,7 +103,7 @@ export function ProvinceSelect({
     if (next === undefined || options.some((option) => option.value === next)) onChange?.(next ?? null);
   });
   return (
-    <Space direction="vertical" size={0} style={{ width: '100%' }}>
+    <Flex vertical>
       <Select
         id={id}
         aria-label={label}
@@ -112,13 +112,13 @@ export function ProvinceSelect({
         virtual={false}
         loading={directory.loading}
         disabled={lock.disabled || !directory.options}
-        placeholder={text.choose}
+        placeholder={text.empty}
         value={value ?? undefined}
         options={options}
         filterOption={(query, option) => !!option && [option.value, option.label].some((item) => item.includes(query))}
         onChange={change}
       />
       {directory.failed && <DirectoryError retry={directory.retry} />}
-    </Space>
+    </Flex>
   );
 }

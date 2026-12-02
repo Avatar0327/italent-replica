@@ -80,18 +80,18 @@ function control(name: string, kind: Kind, row: Values): ReactNode {
   if (kind === 'decimal') return <InputNumber min={0} />;
   return <Input maxLength={2000} />;
 }
+export function staffFieldDisplay(name: string, row: Values) {
+  if (isProvince(name)) return <ProvinceName value={row[name]} />;
+  if (name === EMPLOYMENT_TYPE_FIELD) return employmentTypeLabel(row);
+  return fieldValue(name, row[name], 'long');
+}
+
 const field = (name: string, kind: Kind, access: FormField['access'], row: Values): FormField => ({
   name,
   label: label(name),
   control: control(name, kind, row),
   access,
-  display: isProvince(name) ? (
-    <ProvinceName value={row[name]} />
-  ) : name === EMPLOYMENT_TYPE_FIELD ? (
-    employmentTypeLabel(row)
-  ) : (
-    fieldValue(name, row[name], 'long')
-  ),
+  display: staffFieldDisplay(name, row),
 });
 
 function provinceDenial(
