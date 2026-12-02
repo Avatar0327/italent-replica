@@ -105,7 +105,12 @@ function loadBoard<T>(
         months,
         tree,
         data: inside ? filterMovementRows(data, inside) : data,
-        establishment: inside ? establishment.filter((e) => inside({ departmentId: e.orgId })) : establishment,
+        // 编制对象与对象里的实有人员都按同一部门谓词裁剪：占编范围只定谁占编，不能绕过请求的部门条件
+        establishment: inside
+          ? establishment
+              .filter((e) => inside({ departmentId: e.orgId }))
+              .map((e) => ({ ...e, occupants: e.occupants.filter(inside) }))
+          : establishment,
       };
       return finish(tx, movementLookupsByComponent(lookup, query.linkage));
     },
