@@ -713,7 +713,7 @@ export const DIGESTS: Digests = {
     assertNoReportingCycle: '009d8382a261',
   },
   'apps/api/src/modules/employment/reporting-disclosure.ts': {
-    canShowReportingPath: 'e285dc93a4d6',
+    canShowReportingPath: 'f8c1df57529c',
   },
   'apps/api/src/modules/employment/retirement-actions.ts': {
     requireRetirementRestorePermission: 'e6218ab70072',

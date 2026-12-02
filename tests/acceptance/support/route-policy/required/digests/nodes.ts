@@ -742,7 +742,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/approval/adapters.ts#businessRevision': ['08f03b9bb8ab', 'f9728c8659a6'],
   'apps/api/src/modules/approval/adapters.ts#completedTransferDates': ['aeb59528126e', '694ba4988efa'],
   'apps/api/src/modules/approval/adapters.ts#customValues': ['23659b1414a4', 'bb1117e3491d'],
-  'apps/api/src/modules/approval/adapters.ts#employmentAdapter': ['aaf80ba6bbb2', 'bee5396df298'],
+  'apps/api/src/modules/approval/adapters.ts#employmentAdapter': ['836eacd8c692', 'bee5396df298'],
   'apps/api/src/modules/approval/adapters.ts#employmentPatch': ['1aff87576774', '34726e1b8047'],
   'apps/api/src/modules/approval/adapters.ts#employmentPresetChanges': ['c1342675f689', '4bb0374799a1'],
   'apps/api/src/modules/approval/adapters.ts#employmentTransition': ['f2134690dcb2', '101da19eeeeb'],
@@ -3876,7 +3876,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/reporting-cycle.ts#insertedWindow': ['cb90a67ee9eb', '64907b27d110'],
   'apps/api/src/modules/employment/reporting-cycle.ts#recordWindow': ['f2fbdd061d3e', '62e8e764268e'],
   'apps/api/src/modules/employment/reporting-cycle.ts#windowBefore': ['6708cd445fc0', 'e3b0c44298fc'],
-  'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath': ['e285dc93a4d6', '4c2d4aebca91'],
+  'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath': ['f8c1df57529c', '4c2d4aebca91'],
   'apps/api/src/modules/employment/retire-rehire-eligibility.ts#RETIRE_REHIRE_REQUIRES_RETIREMENT': [
     'ed86e2a5f659',
     'e3b0c44298fc',
