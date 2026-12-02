@@ -557,6 +557,7 @@ export const GRAPH: Graph = {
     '#customValues',
     '#employmentAdapter',
     '#employmentPatch',
+    '#employmentPresetChanges',
     '#employmentTransition',
     '#exitConditionValues',
     '#exitMetadata',
@@ -588,7 +589,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/retirement-application.ts#assertRetirementFields',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferBusiness',
-    'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
     'apps/api/src/modules/employment/write-service.ts#updateEmploymentBusiness',
     'apps/api/src/modules/establishment/store.ts#lockEstablishment',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
@@ -597,6 +597,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/approval/types.ts#PROFILE_FORM_FIELDS',
     'packages/domain/src/approval/types.ts#approvalTypeOfBusiness',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/approval/adapters.ts#employmentPresetChanges': [
+    '#same',
+    'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
   ],
   'apps/api/src/modules/approval/adapters.ts#employmentTransition': [
     '#businessRevision',

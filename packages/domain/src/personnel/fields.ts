@@ -5,6 +5,12 @@ export interface PersonnelField {
   readonly kind: FieldKind;
   readonly system?: boolean;
 }
+/**
+ * F-605 §2、§4 / DEC-1035：C1 先登记可配置的省份字段，P1 / P2 随各自持久层启用业务载荷。
+ * 获准读到的 null 表示未填，缺查看权省略键。写入省略键表示未提交，显式 null 同样要求该字段编辑权。
+ */
+export const PLACE_REGION_FIELD = { code: 'placeRegionCode', kind: 'text' } as const satisfies PersonnelField;
+export const NATIVE_REGION_FIELD = { code: 'nativeRegionCode', kind: 'text' } as const satisfies PersonnelField;
 export const EMPLOYEE_EDITABLE_FIELDS: readonly PersonnelField[] = [
   // DEC-685①：金额以十进制字符串传递，不经过浮点数。
   { code: 'dailyWageStandard', kind: 'money' },

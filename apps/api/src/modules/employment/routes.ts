@@ -1,3 +1,4 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { CUSTOM_FIELD_OBJECT_TYPES } from '@italent/domain';
 import { withEstablishmentConfirmation } from './activation-checks.js';
 import { deleteConfirmed, splitConfirmed } from './establishment-confirmation.js';
@@ -19,7 +20,7 @@ import { AppError } from '../../errors.js';
 import { pauseDisclosureHandler } from '../org-adjustment/pause-disclosure.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
-import { getModuleViewableFields } from '../permission/module-access.js';
+import { authorizeInTransaction, getModuleViewableFields } from '../permission/module-access.js';
 import { provisionEmployeeUser } from '../permission/user-provisioning.js';
 import {
   readSettings,
@@ -43,6 +44,7 @@ import {
   requireEmployeeInScope,
   requireEmploymentScope,
   requireEmploymentWrite,
+  requirePlaceRegionPreviewWrite,
   requireScopedEmploymentObject,
   trimEmploymentResponse,
   EMPLOYEE_OBJECT,
@@ -50,7 +52,7 @@ import {
 } from './context.js';
 import { createEmployee, employeeName, getEmployee, listEmployees } from './employees.js';
 import { EmploymentError } from './errors.js';
-import { normalizeEmploymentInput, normalizeBusinessPatch } from './fields.js';
+import { normalizeEmploymentInput, normalizeBusinessPatch, rejectPlaceRegionInput } from './fields.js';
 import { previewEmploymentEditForwardUpdate, previewEmploymentForwardUpdate } from './forward-preview.js';
 import { createExitApplication } from './exit-application.js';
 import { isCancelReplay, isCancellableState } from './exit-cancel.js';
@@ -305,6 +307,7 @@ function registerEmployeeBusinessCreate(router: Hono<TenantEnv>, deps: TenantRou
       });
     }
     if (input.fields.departmentId !== undefined) requireEmploymentScope(ctx, id, input.fields.departmentId);
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     const gate: ExitGateTarget = {
       employeeId: id,
       kind: input.kind,
@@ -433,17 +436,21 @@ function registerInheritancePreview(router: Hono<TenantEnv>, deps: TenantRouteDe
     const id = uuidParam(c);
     const ctx = await readPageContext(c, deps, 'detail', id);
     const input = normalizeEmploymentInput(ctx, await jsonBody(c));
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     const prepared = await withTenant(deps.db, ctx.tenantId, async (tx) => {
       if (!(await getEmployee(tx, ctx.tenantId, id, queryDate(c, ctx), ctx.scope)))
         throw new AppError('NOT_FOUND', '员工不存在');
-      return prepareInheritance(tx, ctx, { ...input, employeeId: id });
+      const values = await prepareInheritance(tx, ctx, { ...input, employeeId: id });
+      await requirePermission(authorizeInTransaction(deps.authorize, tx), {
+        ...ctx,
+        action: 'object.button',
+        resource: 'TenantBase.EmploymentRecord#Employment.Preview@detail',
+      });
+      requireEmploymentScope(ctx, id, values.fields.departmentId);
+      await requirePlaceRegionPreviewWrite(tx, ctx, 'create', input.fields);
+      await validateProvinceCode(tx, input.fields.placeRegionCode, 'placeRegionCode');
+      return values;
     });
-    await requirePermission(deps.authorize, {
-      ...ctx,
-      action: 'object.button',
-      resource: 'TenantBase.EmploymentRecord#Employment.Preview@detail',
-    });
-    requireEmploymentScope(ctx, id, prepared.fields.departmentId);
     return c.json(await trimEmploymentResponse(deps, ctx, inheritancePreview(prepared)));
   });
 }
@@ -1117,6 +1124,7 @@ function registerForwardUpdates(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
     const id = uuidParam(c);
     const ctx = await readPageContext(c, deps, 'detail', id);
     const input = normalizeEmploymentInput(ctx, await jsonBody(c));
+    if (isExitKind(input.kind)) rejectPlaceRegionInput(input.fields);
     await requirePreviewButton(deps, ctx);
     return c.json(
       await trimEmploymentResponse(
@@ -1238,6 +1246,7 @@ async function requireDraftEditPermission(
   current: Awaited<ReturnType<typeof requireEmployeeTransferBusiness>>,
   options: { readonly commandOnly?: boolean },
 ) {
+  if (ctx.managerTransfer) rejectPlaceRegionInput(input.fields);
   await requireEmploymentWrite(ctx, 'update', current ?? input, 'Employment.Edit', undefined, {
     commandOnly: writeIsCommandOnly(options, input, current),
   });

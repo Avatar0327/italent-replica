@@ -44,70 +44,105 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
     'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
   ],
+  'apps/api/src/modules/analytics/contract-board-candidates.ts#masters': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/analytics/contract-board-candidates.ts#requireContractCandidates': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    '#masters',
+    'apps/api/src/modules/contracts/master-list.ts#hasContractMasterListScope',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
+  'apps/api/src/modules/analytics/contract-board-query.ts#contractBoardQuery': [
+    'apps/api/src/modules/analytics/board-query.ts#readBoardQuery',
+    '#spec',
+  ],
+  'apps/api/src/modules/analytics/contract-board-query.ts#fields': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#term',
+  ],
+  'apps/api/src/modules/analytics/contract-board-query.ts#sources': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#term',
+    'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
+  ],
+  'apps/api/src/modules/analytics/contract-board-query.ts#spec': ['#fields', '#sources'],
+  'apps/api/src/modules/analytics/contract-board-query.ts#term': ['#CONTRACT_TERM_TYPES'],
   'apps/api/src/modules/analytics/contract-board-routes.ts#boardContext': [
-    '#boardFilter',
-    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'packages/domain/src/analytics/hr-structure.ts#CONTRACT_BOARD_OBJECT',
   ],
-  'apps/api/src/modules/analytics/contract-board-routes.ts#boardFilter': [
-    'apps/api/src/modules/analytics/contract-board.ts#CONTRACT_TERM_TYPES',
+  'apps/api/src/modules/analytics/contract-board-routes.ts#boardDates': [
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
+  ],
+  'apps/api/src/modules/analytics/contract-board-routes.ts#boardReadContext': [
+    'apps/api/src/modules/analytics/contract-board-query.ts#contractBoardQuery',
+    '#boardDates',
+    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
+    'packages/domain/src/analytics/hr-structure.ts#CONTRACT_BOARD_OBJECT',
   ],
   'apps/api/src/modules/analytics/contract-board-routes.ts#componentQuery': [
     'apps/api/src/modules/analytics/contract-board.ts#isGroupedContractComponent',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
     'packages/domain/src/analytics/hr-structure.ts#CONTRACT_BOARD_COMPONENTS',
   ],
+  'apps/api/src/modules/analytics/contract-board-routes.ts#loadContractBoard': [
+    'apps/api/src/modules/analytics/contract-board-candidates.ts#requireContractCandidates',
+    'apps/api/src/modules/analytics/contract-board.ts#requireContractLinkage',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
+  ],
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board': [
     '#CONTRACT_BOARD_BASE',
     '#boardContext',
+    '#boardReadContext',
+    '#loadContractBoard',
     'apps/api/src/modules/analytics/contract-board.ts#contractBoardComponents',
-    'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
   ],
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board/components/:code':
     [
       '#CONTRACT_BOARD_BASE',
       '#boardContext',
+      '#boardReadContext',
       '#componentQuery',
+      '#loadContractBoard',
       'apps/api/src/modules/analytics/contract-board.ts#contractBoardPage',
-      'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
+      'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+      'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/contract-board-routes.ts#route:GET /api/tenant/analytics/contract-board/components/:code/export':
     [
       'apps/api/src/modules/analytics/component-export.ts#COMPONENT_EXPORT_PAGE',
       'apps/api/src/modules/analytics/component-export.ts#exportComponent',
-      'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
       '#CONTRACT_BOARD_BASE',
       '#boardContext',
+      '#boardReadContext',
       '#componentQuery',
+      '#loadContractBoard',
       'apps/api/src/modules/analytics/contract-board.ts#contractBoardPage',
-      'apps/api/src/modules/analytics/hr-dashboard.ts#dashboardRenewalTypes',
       'packages/domain/src/analytics/hr-structure.ts#CONTRACT_BOARD_OBJECT',
     ],
   'apps/api/src/modules/analytics/contract-board.ts#SIGN_GROUPS': [
     'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
   ],
   'apps/api/src/modules/analytics/contract-board.ts#boardRows': [
-    '#candidates',
-    '#isGroupedContractComponent',
-    'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
-  ],
-  'apps/api/src/modules/analytics/contract-board.ts#candidates': [
     '#CHANGE_OPERATIONS',
     '#SIGN_GROUPS',
     '#changes',
     '#expiring',
-    '#signed',
+    '#isGroupedContractComponent',
+    '#visibleSigned',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
   ],
   'apps/api/src/modules/analytics/contract-board.ts#changes': ['#filtered'],
   'apps/api/src/modules/analytics/contract-board.ts#contractBoardComponents': [
-    '#CONTRACT_TERM_TYPES',
+    'apps/api/src/modules/analytics/contract-board-query.ts#CONTRACT_TERM_TYPES',
     '#boardRows',
     '#isGroupedContractComponent',
     '#masterNames',
+    '#visibleSigned',
     'apps/api/src/modules/analytics/hr-structure-board.ts#ratio',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'packages/domain/src/analytics/hr-structure.ts#CONTRACT_BOARD_COMPONENTS',
@@ -127,10 +162,20 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/contract-board.ts#masterNames': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/analytics/contract-board.ts#requireContractLinkage': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    '#SIGN_GROUPS',
+    '#visibleSigned',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
   'apps/api/src/modules/analytics/contract-board.ts#signed': [
     '#filtered',
     'apps/api/src/modules/analytics/hr-dashboard.ts#inServiceFrom',
     'apps/api/src/modules/contracts/queries.ts#contractInForce',
+  ],
+  'apps/api/src/modules/analytics/contract-board.ts#visibleSigned': [
+    '#signed',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
   ],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope': [
     '#dateQuery',
@@ -163,6 +208,7 @@ export const GRAPH: Graph = {
       '#dashboardContext',
       '#indicatorQuery',
       'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage',
+      'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-dashboard/indicators/:code/export':
@@ -288,6 +334,7 @@ export const GRAPH: Graph = {
     '#codeOf',
     '#establishmentColumns',
     '#exitReason',
+    '#exitTenureKey',
     '#exitWhereabouts',
     '#exitsIn',
     '#grouped',
@@ -297,7 +344,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#withinOneMonth',
     'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
     'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
-    'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': ['#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#byId': [
@@ -309,7 +355,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-board.ts#establishmentColumns': [
     'apps/api/src/modules/analytics/hr-structure-board.ts#ratio',
   ],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitPieKeys': ['#exitSubsegment', '#exitType', '#segmentKey'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitPointKeys': [
+    '#exitPieKeys',
+    '#exitReason',
+    '#exitTenureKey',
+    '#exitWhereabouts',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitReason': ['#NONE_LABEL', '#codeOf'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitSubsegment': ['#exitType'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#exitTenureKey': [
+    'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitType': [
     '#NONE_LABEL',
     '#codeOf',
@@ -317,8 +374,13 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitWhereabouts': ['#NONE_LABEL', '#codeOf'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#exitsIn': ['#unique', '#within'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement': ['#filterMovementRows'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#grouped': ['#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#hiresIn': ['#unique', '#within'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#matchExitPoints': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    '#exitPointKeys',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#movementComponents': [
     '#RULES',
     '#unique',
@@ -326,9 +388,39 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_COMPONENTS',
     'packages/domain/src/analytics/hr-movement.ts#leaveRate',
   ],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#movementLookupsByComponent': [
+    '#exitPointKeys',
+    '#matchExitPoints',
+  ],
   'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers': ['#RULES', '#unique'],
   'apps/api/src/modules/analytics/hr-movement-board.ts#opening': ['#unique'],
-  'apps/api/src/modules/analytics/hr-movement-board.ts#twoLevel': ['#bySegment', '#exitType', '#grouped'],
+  'apps/api/src/modules/analytics/hr-movement-board.ts#twoLevel': [
+    '#bySegment',
+    '#exitSubsegment',
+    '#exitType',
+    '#grouped',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#exitTuple': [
+    '#exitCode',
+    'packages/domain/src/analytics/hr-movement.ts#MOVEMENT_RETIREMENT_TYPE',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#movementBoardQuery': [
+    'apps/api/src/modules/analytics/board-query.ts#readBoardQuery',
+    '#spec',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#requireMovementDepartment': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#sources': ['#exitTuple', '#tenureKeys'],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#spec': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#sources',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-query.ts#tenureKeys': [
+    'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
+    'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
+  ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#dedupe': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
   ],
@@ -413,16 +505,23 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORTS',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': [
-    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
   ],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentOf': [
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#boardReadContext': [
+    'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#movementBoardQuery',
+    'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentQuery': [
+    'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_COMPONENTS',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#filterEstablishment',
-    'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement',
+    'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovementRows',
+    'apps/api/src/modules/analytics/hr-movement-board.ts#movementLookupsByComponent',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#movementDepartmentPredicate',
+    'apps/api/src/modules/analytics/hr-movement-query.ts#requireMovementDepartment',
     'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment',
     'apps/api/src/modules/analytics/hr-movement.ts#loadMovement',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
@@ -446,40 +545,36 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-structure.ts#jobDictionary',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
   ],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#requireComponentMembers': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
-  ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#movementComponents',
     '#HR_MOVEMENT_BASE',
     '#boardContext',
+    '#boardReadContext',
     '#loadBoard',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code': [
+    'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
     '#HR_MOVEMENT_BASE',
     '#boardContext',
-    '#componentOf',
+    '#boardReadContext',
+    '#componentQuery',
     '#loadBoard',
     '#projectMember',
-    '#requireComponentMembers',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
-    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
+    'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+    'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
     'apps/api/src/modules/job/context.ts#pageQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
     [
       'apps/api/src/modules/analytics/component-export.ts#COMPONENT_EXPORT_PAGE',
       'apps/api/src/modules/analytics/component-export.ts#exportComponent',
-      'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
+      'apps/api/src/modules/analytics/hr-movement-board.ts#movementMembers',
       '#HR_MOVEMENT_BASE',
       '#boardContext',
-      '#componentOf',
+      '#boardReadContext',
+      '#componentQuery',
       '#loadBoard',
       '#projectMember',
-      '#requireComponentMembers',
-      'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
-      'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
       'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT',
     ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report': [
@@ -562,6 +657,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#categories': [
+    'packages/domain/src/analytics/hr-process-dashboard.ts#APPROVAL_CATEGORIES',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#fields': [
+    'apps/api/src/modules/analytics/board-query.ts#boardUuid',
+    '#categories',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#processBoardQuery': [
+    'apps/api/src/modules/analytics/board-query.ts#readBoardQuery',
+    '#spec',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
+    'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates',
+  ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#spec': ['#fields'],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': [
     '#DETAIL_COLUMNS',
     '#DETAIL_ROW_COLUMN',
@@ -578,14 +689,10 @@ export const GRAPH: Graph = {
     '#DATE_MIN',
     'apps/api/src/modules/org/read-model.ts#validIsoDate',
   ],
-  'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#filters': [
-    '#UUID',
-    'packages/domain/src/analytics/hr-process-dashboard.ts#APPROVAL_CATEGORIES',
-  ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#processContext': [
+    'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#processBoardQuery',
     '#approvalVisible',
     '#dateParam',
-    '#filters',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'apps/api/src/modules/permission/module-route-access.ts#requestScope',
     'packages/domain/src/analytics/hr-process-dashboard.ts#HR_PROCESS_DASHBOARD_OBJECT',
@@ -599,10 +706,14 @@ export const GRAPH: Graph = {
     '#INSTANCE_COLUMN',
     '#IN_FLIGHT_EXPORT_COLUMNS',
   ],
+  'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#readProcessBoard': [
+    'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates',
+  ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard':
     [
       '#HR_PROCESS_DASHBOARD_BASE',
       '#processContext',
+      '#readProcessBoard',
       '#window',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessOverview',
     ],
@@ -612,20 +723,22 @@ export const GRAPH: Graph = {
       '#componentOf',
       '#detailFilter',
       '#processContext',
+      '#readProcessBoard',
       '#window',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage',
+      'apps/api/src/modules/analytics/name-disclosure.ts#discloseProcessNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export':
     [
       'apps/api/src/modules/analytics/component-export.ts#COMPONENT_EXPORT_PAGE',
       'apps/api/src/modules/analytics/component-export.ts#exportComponent',
-      'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
       '#HR_PROCESS_DASHBOARD_BASE',
       '#componentOf',
       '#detailFilter',
       '#processContext',
       '#processExportColumns',
+      '#readProcessBoard',
       'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage',
       'packages/domain/src/analytics/hr-process-dashboard.ts#HR_PROCESS_DASHBOARD_OBJECT',
     ],
@@ -638,6 +751,7 @@ export const GRAPH: Graph = {
     '#approvedInstance',
     '#employmentAt',
     '#inWindow',
+    '#matchesCondition',
     '#offerCounted',
     'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
@@ -653,6 +767,7 @@ export const GRAPH: Graph = {
     '#employmentAt',
     '#inWindow',
     '#localDate',
+    '#matchesCondition',
     '#userLeft',
     'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
@@ -723,6 +838,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-structure-board.ts#average': [
     'packages/domain/src/hr-analysis/segments.ts#segmentAverage',
   ],
+  'apps/api/src/modules/analytics/hr-structure-board.ts#categoryColumns': ['#count', '#present'],
   'apps/api/src/modules/analytics/hr-structure-board.ts#componentMembers': ['#RULES', '#member'],
   'apps/api/src/modules/analytics/hr-structure-board.ts#dictionaryLabel': [
     '#NONE',
@@ -744,11 +860,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-structure-board.ts#isGrouped': ['#RULES'],
   'apps/api/src/modules/analytics/hr-structure-board.ts#positionColumns': [
     '#EMPLOY_TYPES',
+    '#categoryColumns',
     '#count',
     '#genders',
-    '#present',
     '#probation',
     '#ratio',
+    '#sourceColumns',
     '#total',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
@@ -769,6 +886,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/hr-analysis/segments.ts#tenureSample',
     'packages/domain/src/hr-analysis/segments.ts#tenureSegment',
   ],
+  'apps/api/src/modules/analytics/hr-structure-board.ts#sourceColumns': ['#count', '#present', '#sourceKey'],
   'apps/api/src/modules/analytics/hr-structure-board.ts#structureComponents': [
     '#RULES',
     '#componentMembers',
@@ -808,6 +926,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/employment-types.ts#listEmploymentTypes',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/analytics/hr-structure-position.ts#SOURCE_OBJECT': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/analytics/hr-structure-position.ts#positionCategories': [
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
+  'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
+    '#HIDDEN',
+    '#SOURCE_OBJECT',
+    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/analytics/hr-structure-query.ts#fields': [
     'apps/api/src/modules/analytics/board-query.ts#boardUuid',
@@ -852,6 +986,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts#employTypeQuery': [
     'packages/domain/src/analytics/hr-structure.ts#HR_STRUCTURE_REPORT_EMPLOY_TYPES',
   ],
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#exportPositionCsv': [
+    'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv',
+    'apps/api/src/modules/analytics/stat-report-csv.ts#reportCsvLimit',
+    'packages/domain/src/analytics/hr-structure.ts#HR_STRUCTURE_REPORT_OBJECT',
+  ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery': ['#canonicalUuid'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#loadBoardPeople': [
     'apps/api/src/modules/analytics/hr-structure-board.ts#structureRowsByComponent',
@@ -860,8 +999,12 @@ export const GRAPH: Graph = {
     '#lookupOf',
     'apps/api/src/modules/analytics/hr-structure.ts#structurePeople',
   ],
-  'apps/api/src/modules/analytics/hr-structure-routes.ts#loadPeople': [
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#loadReport': [
     'apps/api/src/modules/analytics/hr-structure-board.ts#filterPeople',
+    'apps/api/src/modules/analytics/hr-structure-board.ts#structureReport',
+    'apps/api/src/modules/analytics/hr-structure-position.ts#positionCategories',
+    'apps/api/src/modules/analytics/hr-structure-position.ts#positionSourceAccess',
+    '#employTypes',
     '#lookupOf',
     'apps/api/src/modules/analytics/hr-structure.ts#structurePeople',
   ],
@@ -876,6 +1019,12 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#reportOf': [
     'packages/domain/src/analytics/hr-structure.ts#HR_STRUCTURE_REPORTS',
+  ],
+  'apps/api/src/modules/analytics/hr-structure-routes.ts#reportQuery': [
+    'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
+    '#POSITION_QUERY_KEYS',
+    '#departmentFilter',
+    '#employTypeQuery',
   ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure': [
     'apps/api/src/modules/analytics/hr-structure-board.ts#structureComponents',
@@ -893,6 +1042,8 @@ export const GRAPH: Graph = {
       '#componentQuery',
       '#loadBoardPeople',
       '#projectMember',
+      'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure',
+      'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames',
       'apps/api/src/modules/job/context.ts#pageQuery',
     ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/components/:code/export':
@@ -909,26 +1060,15 @@ export const GRAPH: Graph = {
       'packages/domain/src/analytics/hr-structure.ts#HR_STRUCTURE_OBJECT',
     ],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report':
-    [
-      'apps/api/src/modules/analytics/hr-structure-board.ts#structureReport',
-      '#HR_STRUCTURE_BASE',
-      '#departmentFilter',
-      '#employTypeQuery',
-      '#employTypes',
-      '#loadPeople',
-      '#reportContext',
-      '#reportOf',
-    ],
+    ['#HR_STRUCTURE_BASE', '#loadReport', '#reportContext', '#reportOf', '#reportQuery'],
   'apps/api/src/modules/analytics/hr-structure-routes.ts#route:GET /api/tenant/analytics/hr-structure/reports/:report/export':
     [
-      'apps/api/src/modules/analytics/hr-structure-board.ts#structureReport',
       '#HR_STRUCTURE_BASE',
-      '#departmentFilter',
-      '#employTypeQuery',
-      '#employTypes',
-      '#loadPeople',
+      '#exportPositionCsv',
+      '#loadReport',
       '#reportContext',
       '#reportOf',
+      '#reportQuery',
       'apps/api/src/modules/analytics/stat-report-export.ts#exportMode',
       'apps/api/src/modules/analytics/stat-report-export.ts#exportStatReport',
       'apps/api/src/modules/analytics/stat-report-layout.ts#qualitySheet',
@@ -960,6 +1100,39 @@ export const GRAPH: Graph = {
     '#categoryName',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#ORGANIZATION_OBJECT': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#discloseNames': [
+    '#SNAPSHOT',
+    '#resolveNameDisclosure',
+    '#withPersonOrgNames',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#discloseProcessNames': [
+    '#SNAPSHOT',
+    '#resolveNameDisclosure',
+    '#withProcessNames',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': [
+    '#NAME_FIELD',
+    '#NONE',
+    '#ORGANIZATION_OBJECT',
+    '#arrayOf',
+    '#failClosed',
+    '#once',
+    '#unique',
+    'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+    'apps/api/src/modules/permission/scope-audit.ts#creatorSql',
+    'apps/api/src/modules/personnel/access.ts#personScope',
+    'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+  ],
+  'apps/api/src/modules/analytics/name-disclosure.ts#withPersonOrgNames': ['#nameOf'],
+  'apps/api/src/modules/analytics/name-disclosure.ts#withProcessNames': ['#idOf', '#nameOf'],
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
@@ -978,6 +1151,16 @@ export const GRAPH: Graph = {
     '#readOrganizationCandidates',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': [
+    'apps/api/src/audit/record.ts#recordOperationLog',
+    '#reportCsvLimit',
+    '#uniqueLabels',
+    'apps/api/src/modules/hr-analysis/roster-csv.ts#rosterCsv',
+  ],
+  'apps/api/src/modules/analytics/stat-report-csv.ts#reportCsvLimit': [
+    'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
+    'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
   ],
   'apps/api/src/modules/analytics/stat-report-export.ts#exportStatReport': [
     'apps/api/src/audit/record.ts#recordOperationLog',

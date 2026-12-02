@@ -4,6 +4,7 @@
  * 解析（requestScope），与审批披露（参与人 / adminScope）一起在 hr-process-dashboard.ts 的 SQL 内叠加，先于分页。
  * 审批管理员分支（转交 / 干预按钮 + 业务范围）只放宽可见的审批实例，登记为披露义务（同审批中心异常管理员交接）。
  */
+import { nameDisclosure } from './name-disclosure.js';
 import { list, SCOPE_AT } from './scopes.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
@@ -11,15 +12,27 @@ const BASE = '/api/tenant/analytics/hr-process-dashboard';
 const EXPORT = `${BASE}/components/:code/export`;
 const ROUTES = 'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts';
 const DATA = 'apps/api/src/modules/analytics/hr-process-dashboard.ts';
+const QUERY = 'apps/api/src/modules/analytics/hr-process-dashboard-query.ts';
 const MRA = 'apps/api/src/modules/permission/module-route-access.ts';
 const OBJECT = 'TenantBase.HrProcessDashboard';
 const ACCESS = 'apps/api/src/modules/approval/access.ts';
+
+const processCall = (path: string): Evidence => {
+  let outlet = 'detail';
+  if (path === BASE) outlet = 'overview';
+  if (path === EXPORT) outlet = 'export';
+  return {
+    role: 'call',
+    unit: `${ROUTES}#route:GET ${path}`,
+    anchor: `const p = await processContext(c, deps, '${outlet}')`,
+  };
+};
 
 const view = (path: string): Obligation => ({
   perm: `obj:${OBJECT}:view`,
   facts: ['object:objectContext', `objectOp:${OBJECT}:view`],
   at: [
-    { role: 'call', unit: `${ROUTES}#route:GET ${path}`, anchor: 'const p = await processContext(c, deps)' },
+    processCall(path),
     {
       role: 'impl',
       unit: `${ROUTES}#processContext`,
@@ -37,6 +50,26 @@ const view = (path: string): Obligation => ({
       unit: 'packages/domain/src/analytics/hr-process-dashboard.ts#HR_PROCESS_DASHBOARD_OBJECT',
       anchor: "'TenantBase.HrProcessDashboard'",
     },
+    {
+      role: 'call',
+      unit: `${ROUTES}#processContext`,
+      anchor: 'const { conditions } = processBoardQuery(c, outlet)',
+    },
+    {
+      role: 'call',
+      unit: `${ROUTES}#route:GET ${path}`,
+      anchor: '= await readProcessBoard(deps, p,',
+    },
+    {
+      role: 'call',
+      unit: `${ROUTES}#readProcessBoard`,
+      anchor: 'await requireProcessCandidates(tx, p.tenantId, p.asOf, p.conditions)',
+    },
+    {
+      role: 'impl',
+      unit: `${QUERY}#requireProcessCandidates`,
+      anchor: 'if (department.values.some((id) => !ids.has(id))) unavailableBoardSelection()',
+    },
   ] satisfies Evidence[],
 });
 
@@ -47,7 +80,7 @@ const approvalAdmin = (path: string, code: 'adminTransfer' | 'adminIntervene'): 
   facts: ['button:adminScope(buttons)', 'scope:adminScope'],
   note: '审批管理员按钮 + 业务范围内的实例也计入看板（approvalVisible），按钮不足只少看实例，不拒绝请求',
   at: [
-    { role: 'call', unit: `${ROUTES}#route:GET ${path}`, anchor: 'const p = await processContext(c, deps)' },
+    processCall(path),
     { role: 'impl', unit: `${ROUTES}#processContext`, anchor: 'approval: await approvalVisible(deps, base)' },
     {
       role: 'impl',
@@ -86,7 +119,14 @@ const exportView = view(EXPORT);
 
 export const HR_PROCESS_DASHBOARD: RequiredTable = {
   [`GET ${BASE}`]: read(BASE),
-  [`GET ${BASE}/components/:code`]: read(`${BASE}/components/:code`),
+  [`GET ${BASE}/components/:code`]: [
+    ...read(`${BASE}/components/:code`),
+    ...nameDisclosure(
+      ROUTES,
+      `${BASE}/components/:code`,
+      'items: await discloseProcessNames(deps, p.base, p.asOf, found.items)',
+    ),
+  ],
   [`GET ${EXPORT}`]: [
     {
       ...exportView,

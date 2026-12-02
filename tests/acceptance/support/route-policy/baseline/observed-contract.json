@@ -3802,7 +3802,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3811,8 +3816,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
-          "scope.all",
-          "scopeSql"
+          "scope.all"
         ]
       }
     },
@@ -3833,17 +3837,24 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.ContractBoard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -3864,7 +3875,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3874,7 +3890,8 @@
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -3926,13 +3943,18 @@
       },
       "module": "hr-dashboard",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrDashboard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scopeSql",
@@ -4020,6 +4042,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4181,7 +4204,11 @@
         "button": [
           "adminScope(buttons)"
         ],
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4189,6 +4216,7 @@
         ],
         "scope": [
           "adminScope",
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -4357,6 +4385,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4388,6 +4417,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -10639,6 +10669,87 @@
         ],
         "scope": [
           "scopeSql"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/plans": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/plans/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/tasks/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
         ]
       }
     },

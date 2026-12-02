@@ -8,6 +8,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -162,5 +163,31 @@ export const onboardingIntegrationTasks = pgTable(
       AND ${t.startOn} <= ${t.dueOn} AND (${t.status} = 'completed') = (${t.completedAt} IS NOT NULL)
       AND ${t.reminderDays} >= 0`,
     ),
+  ],
+);
+
+export const onboardingIntegrationAssignees = pgTable(
+  'onboarding_integration_assignees',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    taskId: uuid('task_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    active: boolean('active').notNull().default(true),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.taskId, table.userId], name: 'onboarding_integration_assignees_pk' }),
+    foreignKey({
+      name: 'onboarding_integration_assignees_task_fk',
+      columns: [table.tenantId, table.taskId],
+      foreignColumns: [onboardingIntegrationTasks.tenantId, onboardingIntegrationTasks.id],
+    }),
+    foreignKey({
+      name: 'onboarding_integration_assignees_member_fk',
+      columns: [table.tenantId, table.userId],
+      foreignColumns: [tenantMemberships.tenantId, tenantMemberships.userId],
+    }),
+    index('onboarding_integration_assignees_inbox')
+      .on(table.tenantId, table.userId, table.taskId)
+      .where(sql`${table.active}`),
   ],
 );
