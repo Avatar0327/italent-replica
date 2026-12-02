@@ -3806,7 +3806,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/reporting-cycle.ts#recordWindow': ['f2fbdd061d3e', '62e8e764268e'],
   'apps/api/src/modules/employment/reporting-cycle.ts#windowBefore': ['6708cd445fc0', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/retain-field-origins.ts#currentValue': ['e8bb0d777e4e', 'cbe64d8c606e'],
-  'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': ['a49ac1a26377', '2085d03998f6'],
+  'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': ['02384e22e389', '2085d03998f6'],
   'apps/api/src/modules/employment/retire-rehire-eligibility.ts#RETIRE_REHIRE_REQUIRES_RETIREMENT': [
     'ed86e2a5f659',
     'e3b0c44298fc',
