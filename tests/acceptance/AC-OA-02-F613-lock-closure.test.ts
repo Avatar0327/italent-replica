@@ -203,7 +203,7 @@ it('AC-OA-02 生成调动端口拒绝：整组回滚，回执不披露员工在�
       userId: w.hr.id,
       timezone: w.tenant.timezone,
       now: w.clock(),
-      commandId: cmd(),
+      commandId: cmd().commandId,
       expectedRevision: 0,
     };
     await w.inTenant(async (tx) => {
