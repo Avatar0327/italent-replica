@@ -4,11 +4,12 @@ import { expect, it } from 'vitest';
 import { EMP_TODAY, employmentSession, type Employee, type EmploymentRecord } from './AC-EMP-support.js';
 import { importOperator } from './support/exit-import-operator.js';
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
+import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
 async function fixture(label: string) {
   const session = await employmentSession(database().db, label);
-  const employee = await session.employee(label, `${label}_${randomUUID().slice(0, 8)}`);
+  const employee = await session.employee(label, `${label}_${uniqueSuffix()}`);
   const org = await session.org(`${label}_部门`, { establishedOn: '2026-01-01' });
   const hired = await session.business(
     employee.id,
