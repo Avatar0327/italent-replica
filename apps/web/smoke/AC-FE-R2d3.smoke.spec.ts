@@ -105,7 +105,7 @@ test('AC-FE-R2d3-02 筛选字段不可见时不显示控件；无按钮时详情
 });
 
 test('AC-FE-R2d3-03 直接实习转正：试用期自动算、超编确认后同一上下文重提、成功后刷新', async ({ page }) => {
-  const { queries, server } = await setup(page);
+  const { queries, server } = await setup(page, { extraFields: ['placeRegionCode'] });
   const sent: ReturnType<typeof posted>[] = [];
   await page.route(`**/employment/interns/${employee}/regularize`, (route) => {
     sent.push(posted(route.request()));
@@ -118,6 +118,7 @@ test('AC-FE-R2d3-03 直接实习转正：试用期自动算、超编确认后同
   });
   await openDetail(page, 'interning');
   await page.getByRole('button', { name: '实习转正', exact: true }).click();
+  await expect(dialog(page).getByRole('combobox', { name: '工作地省份' })).toHaveCount(0);
   for (const section of ['员工信息', '任职信息', '试用期信息', '汇报关系', '合同协议'])
     await expect(dialog(page).getByRole('heading', { name: section, exact: true })).toBeVisible();
   await date(page, '实习转正日期', '2026-10-16');

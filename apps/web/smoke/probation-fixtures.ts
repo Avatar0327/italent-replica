@@ -200,7 +200,7 @@ async function routePermissions(page: Page, buttons: string[], editableFields: s
       json: {
         objectCode: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!),
         dataOperations: { read: true, create: true, update: true },
-        viewableFields: ['name', 'code', 'departmentId', 'postId', 'effectiveDate'],
+        viewableFields: [...new Set(['name', 'code', 'departmentId', 'postId', 'effectiveDate', ...editableFields])],
         editableFields,
         buttons: buttons.map((buttonCode) => ({ buttonCode, level: 'detail' })),
       },

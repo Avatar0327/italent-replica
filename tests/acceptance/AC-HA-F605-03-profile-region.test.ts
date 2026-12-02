@@ -6,6 +6,10 @@ import { useTestDb } from '@italent/testkit';
 import { beforeAll, expect, it } from 'vitest';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
 import { rows } from '../../apps/api/src/modules/personnel/store.js';
+import { createBody } from '../../apps/web/src/intern/create-model.js';
+import { projectFields } from '../../apps/web/src/foundation/forms/values.js';
+import type { ObjectPermission } from '../../apps/web/src/foundation/permission-model.js';
+import { personEditable, recordBody, recordEditable } from '../../apps/web/src/personnel/edit-model.js';
 import { createWorld, NOW } from './AC-IN-BE-R2d4c-support.js';
 import { addMember, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
 import { auditApi } from './AC-AUD-support.js';
@@ -118,6 +122,75 @@ type History = { items: Record<string, unknown>[] };
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeAll(async () => {
   f = await fixture();
+});
+
+it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省份，伪造城市或撤权不写入', async () => {
+  const employmentObject = 'TenantBase.EmploymentRecord';
+  const permission = async (object: string) =>
+    json<ObjectPermission>(await f.request('GET', `/api/tenant/permission/me/objects/${object}`));
+  const directory = await json<{ items: { code: string; name: string; level: number }[] }>(
+    await f.request('GET', '/api/tenant/insurance/regions'),
+  );
+  expect(directory.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ code: native, name: '北京市', level: 1 }),
+      expect.objectContaining({ code: place, name: '广东省', level: 1 }),
+    ]),
+  );
+  expect(directory.items.every(({ level }) => level === 1)).toBe(true);
+  const input = f.intern({}, {});
+  const adapted = createBody({ [workplace]: place, [field]: native }, undefined, false);
+  const { employeeId, id } = await json<InternReceipt>(
+    await f.create({
+      ...input,
+      fields: { ...input.fields, [workplace]: adapted.fields[workplace] },
+      profile: adapted.profile,
+    }),
+    201,
+  );
+  const path = `${employees}/${employeeId}`;
+  const recordPath = `${employment}/records/${id}`;
+  const profile = () => f.request('GET', path).then((res) => json(res));
+  const record = () => f.request('GET', recordPath).then((res) => json(res));
+  expect(await profile()).toHaveProperty(field, native);
+  expect((await record()).fields).toHaveProperty(workplace, place);
+
+  const original = await record();
+  const editable = recordEditable(await permission(employmentObject), original);
+  expect(editable).toContain(workplace);
+  const clear = recordBody(
+    projectFields(
+      { [workplace]: null },
+      [workplace].filter((key) => editable.includes(key)),
+    ),
+  );
+  await json(await f.request('PATCH', recordPath, { ifMatch: Number(original.revision), body: clear }));
+  expect((await record()).fields).toHaveProperty(workplace, null);
+  expect(await profile()).toHaveProperty(field, native);
+
+  const current = await profile();
+  expect(personEditable(await permission(PERSONNEL_OBJECT))).toContain(field);
+  expect(await json(await f.patch(employeeId, Number(current.revision), { [field]: '440100' }), 400)).toMatchObject({
+    error: { code: 'VALIDATION_FAILED', details: { reason: 'REGION_NOT_PROVINCE' } },
+  });
+  expect(await profile()).toEqual(current);
+  const other = await fixture(f.as.user);
+  expect(await json(await other.patch(employeeId, Number(current.revision), { [field]: null }), 404)).toMatchObject({
+    error: { code: 'NOT_FOUND' },
+  });
+  expect(await profile()).toEqual(current);
+  try {
+    await f.grantField(true, false);
+    expect(personEditable(await permission(PERSONNEL_OBJECT))).not.toContain(field);
+    expect(await json(await f.patch(employeeId, Number(current.revision), { [field]: null }), 403)).toMatchObject({
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(await profile()).toEqual(current);
+  } finally {
+    await f.grantField(true, true);
+  }
+  await json(await f.patch(employeeId, Number(current.revision), { [field]: null }));
+  expect(await profile()).toHaveProperty(field, null);
 });
 
 it('AC-HA-F605-03 HR 首写、旧文本编辑沿用、重聘继承、显式清空，各版本保留', async () => {

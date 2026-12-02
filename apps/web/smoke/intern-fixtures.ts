@@ -118,6 +118,7 @@ function listed(view: InternViewKey, visible: readonly string[]) {
 export interface Options {
   buttons?: string[];
   viewableFields?: string[];
+  extraFields?: string[];
 }
 /**
  * 可变的“服务端状态”：用例在写接口里改它，写后回读（员工 / 申请单 revision、列表）按它返回。
@@ -157,8 +158,8 @@ export async function setup(page: Page, options: Options = {}) {
       json: {
         objectCode: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!),
         dataOperations: { read: true, create: true, update: true },
-        viewableFields: options.viewableFields ?? viewable,
-        editableFields: options.viewableFields ?? viewable,
+        viewableFields: [...(options.viewableFields ?? viewable), ...(options.extraFields ?? [])],
+        editableFields: [...(options.viewableFields ?? viewable), ...(options.extraFields ?? [])],
         buttons: (options.buttons ?? allButtons).map((buttonCode) => ({ buttonCode, level: 'detail' })),
       },
     }),
