@@ -1,0 +1,298 @@
+import { randomUUID } from 'node:crypto';
+import { bootstrapTenantAdmin } from '@italent/api';
+import { grantMembership, pgErrorCode, sql, withTenant } from '@italent/db';
+import { CONTRACT_OBJECT, PERSONNEL_OBJECT } from '@italent/domain';
+import { useTestDb } from '@italent/testkit';
+import { beforeAll, expect, it } from 'vitest';
+import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
+import { rows } from '../../apps/api/src/modules/personnel/store.js';
+import { createWorld, NOW } from './AC-IN-BE-R2d4c-support.js';
+import { addMember, createProfile, grant, makeGrantable, setObjectPermission } from './AC-PRM-support.js';
+import { auditApi } from './AC-AUD-support.js';
+import { cmd, tenantApi, type RequestOptions } from './support/tenant-api.js';
+
+const database = useTestDb();
+const field = 'nativeRegionCode';
+const workplace = 'placeRegionCode';
+const native = '110000';
+const place = '440000';
+const employees = '/api/tenant/personnel/employees';
+const employment = '/api/tenant/employment';
+const clock = () => NOW;
+
+async function json<T = Record<string, unknown>>(response: Response, status = 200): Promise<T> {
+  expect(response.status, await response.clone().text()).toBe(status);
+  return (await response.json()) as T;
+}
+
+async function fixture(existingUser?: string) {
+  const { db } = database();
+  const c = await createWorld(db, 'f605-profile-' + randomUUID());
+  const { tenant, user: admin } = c.w.session;
+  const api = tenantApi(db, { authorize: undefined, clock });
+  const asAdmin = { user: admin.id, tenant: tenant.id };
+  const adminRecord = await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: admin.id }, cmd());
+  const world = { db, tenant, admin, api, asAdmin, adminRecord };
+  const user = existingUser ?? (await addMember(world, 'f605-profile-hr')).id;
+  if (existingUser) await grantMembership(db, { tenantId: tenant.id, userId: user, expectedRevision: 0 }, cmd());
+  const as = { user, tenant: tenant.id };
+  const profile = await createProfile(world, 'f605-profile-hr');
+  await makeGrantable(world, [profile.id]);
+  await json(await grant(world, user, profile.id), 201);
+  const grantObject = async (code: string, view = true, edit = true) => {
+    const object = objectCatalog.get(code)!;
+    await json(
+      await setObjectPermission(
+        world,
+        profile,
+        {
+          dataOperations: { create: true, update: true, delete: false },
+          fields: object.fields.map((f) => ({
+            fieldCode: f.code,
+            view: f.code === field ? view : true,
+            edit: !f.system && (f.code === field ? edit : true),
+          })),
+          buttons: object.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
+        },
+        code,
+      ),
+    );
+  };
+  for (const code of [PERSONNEL_OBJECT, CONTRACT_OBJECT, 'TenantBase.Employee', 'TenantBase.EmploymentRecord'])
+    await grantObject(code);
+  await json(
+    await api.request('PUT', `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`, {
+      ...asAdmin,
+      ifMatch: 0,
+      body: { targetKind: 'app', targetCode: '', seeAll: true },
+    }),
+  );
+
+  const request = (method: string, url: string, options?: RequestOptions) =>
+    api.request(method, url, { ...options, ...as });
+  const patch = (id: string, revision: number, body: object, idempotencyKey?: string) =>
+    request('PATCH', `${employees}/${id}`, { ifMatch: revision, body, idempotencyKey });
+  const contract = { typeId: c.typeId, companyId: c.companyId, endDate: '2027-09-30' };
+  const intern = (profile: object, fields: object = {}) =>
+    c.hireBody({ effectiveDate: '2026-09-01', profile, contract, fields: { departmentId: c.w.org.id, ...fields } });
+  const create = (body: object, ifMatch = 0, idempotencyKey?: string) =>
+    request('POST', `${employment}/interns`, { body, ifMatch, idempotencyKey });
+  const state = () =>
+    withTenant(db, tenant.id, async (tx) =>
+      rows(
+        await tx.execute(sql`
+    SELECT
+      (SELECT count(*) FROM personnel_employee_versions) AS versions,
+      (SELECT count(*) FROM employment_employees) AS employees,
+      (SELECT count(*) FROM employment_records) AS records,
+      (SELECT count(*) FROM contract_records) AS contracts,
+      (SELECT count(*) FROM command_ledger WHERE response_status BETWEEN 200 AND 299) AS successes,
+      (SELECT count(*) FROM audit_events) AS audits
+    `),
+      ),
+    );
+  return {
+    db,
+    c,
+    as,
+    patch,
+    request,
+    intern,
+    create,
+    contract,
+    state,
+    grantField: (view: boolean, edit: boolean) => grantObject(PERSONNEL_OBJECT, view, edit),
+    grantAudit: async () =>
+      json(
+        await api.request('POST', '/api/tenant/permission/admins', {
+          ...asAdmin,
+          body: { userId: user, role: 'audit_admin', grantableAdminRoles: [], grantableProfileIds: [] },
+        }),
+        201,
+      ),
+  };
+}
+
+type InternReceipt = { employeeId: string; id: string; profile: Record<string, unknown> };
+type History = { items: Record<string, unknown>[] };
+let f: Awaited<ReturnType<typeof fixture>>;
+beforeAll(async () => {
+  f = await fixture();
+});
+
+it('AC-HA-F605-03 HR 首写、旧文本编辑沿用、重聘继承、显式清空，各版本保留', async () => {
+  const { employeeId, id } = await json<InternReceipt>(
+    await f.create(f.intern({}, { [workplace]: place, place: '合成工作地点' })),
+    201,
+  );
+  const path = `${employees}/${employeeId}`;
+  const initial = await json(await f.request('GET', path));
+  expect(initial).toMatchObject({ revision: 0, [field]: null });
+  const saved = await json(await f.patch(employeeId, 0, { [field]: native, registAddress: '合成旧籍贯' }));
+  expect(saved).toMatchObject({ revision: 1, [field]: native, registAddress: '合成旧籍贯' });
+  expect(saved).not.toHaveProperty(workplace);
+  expect(saved).not.toHaveProperty('nativeRegionLevel');
+  const changed = await json(await f.patch(employeeId, 1, { registAddress: '合成新籍贯' }));
+  expect(changed).toMatchObject({ revision: 2, [field]: native, registAddress: '合成新籍贯' });
+  const entry = await json(await f.request('GET', `${employment}/records/${id}`));
+  expect(entry.fields).toMatchObject({ [workplace]: place, place: '合成工作地点' });
+  expect(entry.fields).not.toHaveProperty(field);
+
+  await f.c.w.leave(employeeId);
+  const rehire = f.c.rehireBody(employeeId, { contract: f.contract, profile: { engName: 'Synthetic Rehire' } });
+  const rehired = await json<InternReceipt>(await f.create(rehire, await f.c.w.revision(employeeId)), 201);
+  expect(rehired.employeeId).toBe(employeeId);
+  expect(rehired.profile).toMatchObject({ [field]: native, engName: 'Synthetic Rehire', revision: 3 });
+  expect((await json(await f.request('GET', `${employment}/records/${rehired.id}`))).fields).toHaveProperty(
+    workplace,
+    null,
+  );
+  expect(await json(await f.patch(employeeId, 3, { [field]: null }))).toMatchObject({ revision: 4, [field]: null });
+  const history = await json<History>(await f.request('GET', path + '/history'));
+  expect(history.items.map((row) => [row.revision, row[field]])).toEqual([
+    [4, null],
+    [3, native],
+    [2, native],
+    [1, native],
+  ]);
+  for (const row of history.items) {
+    expect(row).not.toHaveProperty('nativeRegionLevel');
+    expect(row).not.toHaveProperty(workplace);
+  }
+  const list = await json<History>(await f.request('GET', employees));
+  expect(list.items.some((row) => row.id === employeeId)).toBe(true);
+  for (const row of list.items) expect(row).not.toHaveProperty(field);
+});
+
+it('AC-HA-F605-03 非法省份和错误归属均拒绝，档案版本与实习一体事务不变', async () => {
+  const { employeeId } = await json<InternReceipt>(await f.create(f.intern({})), 201);
+  const before = await f.state();
+  for (const [value, reason] of [
+    [440000, 'REGION_CODE_INVALID'],
+    ['', 'REGION_CODE_INVALID'],
+    [' 广东省 ', 'REGION_CODE_INVALID'],
+    ['440000.0', 'REGION_CODE_INVALID'],
+    ['440000 ', 'REGION_CODE_INVALID'],
+    ['９９９９９９', 'REGION_CODE_INVALID'],
+    ['999999', 'REGION_CODE_NOT_FOUND'],
+    ['440100', 'REGION_NOT_PROVINCE'],
+  ] as const) {
+    for (const response of [
+      await f.patch(employeeId, 0, { [field]: value }),
+      await f.create(f.intern({ [field]: value })),
+    ]) {
+      expect(await json(response, 400)).toMatchObject({
+        error: { code: 'VALIDATION_FAILED', details: { field, reason } },
+      });
+    }
+  }
+  for (const response of [
+    await f.patch(employeeId, 0, { [workplace]: place }),
+    await f.patch(employeeId, 0, { nativeRegionLevel: 2 }),
+    await f.create(f.intern({ [workplace]: place })),
+    await f.create(f.intern({}, { [field]: native })),
+  ]) {
+    expect(await json(response, 400)).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+  }
+  expect(await f.state()).toEqual(before);
+});
+
+it('AC-HA-F605-03 撤字段权后同一人员详情、历史、实习回执、档案回执与审计均不披露', async () => {
+  // 实习重放用省份以外的写字段，撤籍贯权限后命令仍可重放，但必须裁掉旧回执。
+  const first = await json<InternReceipt>(await f.create(f.intern({ [field]: native })), 201);
+  expect(first.profile).toHaveProperty(field, native);
+  await f.c.w.leave(first.employeeId);
+  const body = f.c.rehireBody(first.employeeId, { contract: f.contract, profile: { engName: 'Synthetic Receipt' } });
+  const rev = await f.c.w.revision(first.employeeId);
+  const internKey = randomUUID();
+  const second = await json<InternReceipt>(await f.create(body, rev, internKey), 201);
+  expect(second.profile).toHaveProperty(field, native);
+  const path = `${employees}/${first.employeeId}`;
+  const patchKey = randomUUID();
+  const patch = () => f.patch(first.employeeId, 2, { registAddress: '合成旧文本权限仍在' }, patchKey);
+  expect(await json(await patch())).toHaveProperty(field, native);
+  expect(await json(await f.request('GET', path))).toHaveProperty(field, native);
+  const history = async () => json<History>(await f.request('GET', path + '/history'));
+  expect((await history()).items.map((row) => row[field])).toEqual([native, native, native]);
+  await f.grantAudit();
+  const audit = auditApi(f.db, clock, { authorize: undefined });
+  const auditPage = () => audit.dataChanges(f.as, { objectId: first.employeeId, limit: '100' });
+  const auditRow = (await auditPage()).items.find((row) => row.changes.some((change) => change.field === field));
+  expect(auditRow?.changes).toContainEqual(expect.objectContaining({ field, from: null, to: native }));
+  const stored = () =>
+    withTenant(f.db, f.as.tenant, async (tx) =>
+      rows(
+        await tx.execute(sql`SELECT before, after FROM audit_events WHERE object_type=${PERSONNEL_OBJECT}
+      AND object_id=${first.employeeId} AND (after ? ${field} OR before ? ${field})`),
+      ),
+    );
+  expect(await stored()).toEqual([expect.objectContaining({ after: expect.objectContaining({ [field]: native }) })]);
+
+  await f.grantField(false, false);
+  try {
+    const before = await f.state();
+    const replay = await json<InternReceipt>(await f.create(body, rev, internKey), 201);
+    expect(replay.id).toBe(second.id);
+    expect(replay.profile).toHaveProperty('engName', 'Synthetic Receipt');
+    expect(replay.profile).not.toHaveProperty(field);
+    expect(await json(await patch())).not.toHaveProperty(field);
+    const detail = await json(await f.request('GET', path));
+    expect(detail).toHaveProperty('registAddress', '合成旧文本权限仍在');
+    expect(detail).not.toHaveProperty(field);
+    for (const row of (await history()).items) expect(row).not.toHaveProperty(field);
+    expect(await json(await f.patch(first.employeeId, 3, { [field]: null }), 403)).toMatchObject({
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(await json(await f.create(f.intern({ [field]: native }), 0), 403)).toMatchObject({
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(JSON.stringify(await auditPage())).not.toContain(field);
+    expect(JSON.stringify(await audit.dataChange(f.as, auditRow!.id))).not.toContain(field);
+    expect(await f.state()).toEqual(before);
+  } finally {
+    await f.grantField(true, true);
+  }
+});
+
+it('AC-HA-F605-03 同一 HR 有两租户字段权，异租户档案详情、历史和写入均不可达', async () => {
+  const first = await json<InternReceipt>(await f.create(f.intern({ [field]: native })), 201);
+  const other = await fixture(f.as.user);
+  const local = await json<InternReceipt>(await other.create(other.intern({ [field]: place })), 201);
+  expect(await json(await other.request('GET', `${employees}/${local.employeeId}`))).toHaveProperty(field, place);
+  const before = await f.state();
+  const otherBefore = await other.state();
+  const path = `${employees}/${first.employeeId}`;
+  for (const response of [
+    await other.request('GET', path),
+    await other.request('GET', path + '/history'),
+    await other.patch(first.employeeId, 1, { [field]: null }),
+    await other.create(other.c.rehireBody(first.employeeId, { contract: other.contract, profile: { [field]: place } })),
+  ]) {
+    expect(await json(response, 404)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  }
+  expect(await other.state()).toEqual(otherBefore);
+  expect(await f.state()).toEqual(before);
+});
+
+it('AC-HA-F605-03 档案数据库约束拒绝内部写入城市、省份不存在和辅助列伪造', async () => {
+  const { employeeId } = await json<InternReceipt>(await f.create(f.intern({ [field]: native })), 201);
+  const before = await f.state();
+  const attempt = (code: string | null, level: number) =>
+    withTenant(f.db, f.as.tenant, (tx) =>
+      tx.execute(sql`
+      INSERT INTO personnel_employee_versions
+        (tenant_id, employee_id, revision, command_id, created_by, native_region_code, native_region_level)
+      VALUES (${f.as.tenant}, ${employeeId}, 2, ${randomUUID()}, ${f.as.user}, ${code}, ${level})
+    `),
+    );
+  for (const [code, level, errorCode] of [
+    ['440100', 1, '23503'],
+    ['999999', 1, '23503'],
+    ['440100', 2, '23514'],
+    [null, 2, '23514'],
+  ] as const) {
+    const error = await attempt(code, level).catch((error: unknown) => error);
+    expect(pgErrorCode(error)).toBe(errorCode);
+  }
+  expect(await f.state()).toEqual(before);
+});

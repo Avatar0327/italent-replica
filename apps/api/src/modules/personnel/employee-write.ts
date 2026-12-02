@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
-import { EMPLOYEE_FIELDS, PERSONNEL_OBJECT } from '@italent/domain';
+import { EMPLOYEE_FIELDS, NATIVE_REGION_FIELD, PERSONNEL_OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { validateProvinceCode, writeWithProvinceCode } from '../insurance/province-code.js';
 import { audit, assertRevision, camel, insert, lockPerson, rows, type PersonnelContext, type Row } from './store.js';
 import { requireEnabledIdentityTypes } from './identity-types.js';
 import { normalizeDailyWageStandard, normalizeRetirementRange, validateDates } from './validation.js';
@@ -33,6 +34,7 @@ export async function appendEmployee(
     EMPLOYEE_FIELDS.map((f) => [f.code, previous?.[f.code] ?? (f.code === 'name' ? person.name : null)]),
   );
   const after = { ...before, ...patch };
+  await validateProvinceCode(tx, patch.nativeRegionCode, NATIVE_REGION_FIELD.code);
   // 所有可信写入与 HTTP 写入共用金额边界，审计中的新值与数据库中的规范值一致。
   if (Object.hasOwn(patch, 'dailyWageStandard'))
     after.dailyWageStandard = normalizeDailyWageStandard(patch.dailyWageStandard);
@@ -55,18 +57,25 @@ export async function appendEmployee(
     customPatch,
   );
   const revision = Number(previous?.revision ?? 0) + 1;
-  await insert(tx, 'personnel_employee_versions', {
-    ...after,
-    customFields: JSON.stringify(custom.merged),
-    id: randomUUID(),
-    employeeId,
-    tenantId: ctx.tenantId,
-    revision,
-    previousVersionId: previous?.id ?? null,
-    commandId: ctx.commandId,
-    createdBy: ctx.userId,
-    createdAt: ctx.now.toISOString(),
-  });
+  await writeWithProvinceCode(
+    tx,
+    after.nativeRegionCode,
+    NATIVE_REGION_FIELD.code,
+    'personnel_employee_versions_native_region_fk',
+    (savepoint) =>
+      insert(savepoint, 'personnel_employee_versions', {
+        ...after,
+        customFields: JSON.stringify(custom.merged),
+        id: randomUUID(),
+        employeeId,
+        tenantId: ctx.tenantId,
+        revision,
+        previousVersionId: previous?.id ?? null,
+        commandId: ctx.commandId,
+        createdBy: ctx.userId,
+        createdAt: ctx.now.toISOString(),
+      }),
+  );
   // 审计只记变化的自定义字段 ID，前值取上一版；字段权限裁剪由审计读取端按 customFields.<id> 完成。
   const changed = Object.keys(custom.after).length > 0;
   await audit(
