@@ -1,5 +1,5 @@
 import { bootstrapTenantAdmin } from '@italent/api';
-import { sql, withTenant } from '@italent/db';
+import { and, auditOperationLogs, eq, sql, withTenant } from '@italent/db';
 import { HR_MOVEMENT_OBJECT, HR_MOVEMENT_REPORT_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -252,10 +252,18 @@ it('AC-HA-F605-11 只有看板权时拒绝，外租户方案及伪造省份、�
   }
   expect(await logs()).toHaveLength(before);
   const foreignLogs = await withTenant(x.w.db, x.other.tenant.id, async (tx) =>
-    tx.execute(sql`SELECT 1 FROM audit_operation_logs
-      WHERE tenant_id=${x.other.tenant.id} AND object_type=${HR_MOVEMENT_REPORT_OBJECT} AND object_id='establishment'`),
+    tx
+      .select({ id: auditOperationLogs.id })
+      .from(auditOperationLogs)
+      .where(
+        and(
+          eq(auditOperationLogs.tenantId, x.other.tenant.id),
+          eq(auditOperationLogs.objectType, HR_MOVEMENT_REPORT_OBJECT),
+          eq(auditOperationLogs.objectId, 'establishment'),
+        ),
+      ),
   );
-  expect(foreignLogs.rows).toEqual([]);
+  expect(foreignLogs).toEqual([]);
 });
 
 it('AC-HA-F605-11 编制对象的占编方案无法完整读取时拒绝退回分析范围口径', async () => {
