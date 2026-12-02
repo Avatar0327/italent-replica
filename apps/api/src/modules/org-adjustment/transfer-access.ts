@@ -375,11 +375,11 @@ export async function authorizeTransferRows(
   if (rows.length) await transferGate(deps, ctx).rejudge(tx, view, rows);
 }
 
-/** 审批人编辑一行时用于授权的新旧两侧（首次编辑时的整行，存在命令台账里供重放重判）。 */
-export interface ApproverEditRecord {
-  readonly before: TransferItem;
-  readonly after: TransferItem;
-}
+/** 首次审批编辑的授权依据，存入命令台账供重放。空侧表示生成行的新建或删除。 */
+export type ApproverEditRecord =
+  | { readonly before: TransferItem; readonly after: TransferItem }
+  | { readonly before: null; readonly after: TransferItem }
+  | { readonly before: TransferItem; readonly after: null };
 
 /**
  * 审批中编辑的同键重放（第 3 轮 P2-1、第 4 轮 P2-2）：行已按首次编辑落库，所以按命令台账里记下的首次新旧两侧，
@@ -393,6 +393,11 @@ export async function rejudgeApproverEdits(
   view: AdjustmentView,
   edits: readonly ApproverEditRecord[],
 ): Promise<void> {
-  const env: Env = { deps, base, button: HEAD_BUTTONS.approve };
-  for (const { before, after } of edits) await saveRow(tx, env, view, after.employeeId, after, before);
+  const gate = transferGate(deps, base, 'current_approver');
+  const generated = gate.generated();
+  for (const { before, after } of edits) {
+    if (after === null) await generated.remove(tx, view, before);
+    else if (before === null) await generated.save(tx, view, after.employeeId, after, null);
+    else await gate.save(tx, view, after.employeeId, after, before);
+  }
 }
