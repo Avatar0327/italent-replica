@@ -103,7 +103,8 @@ it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错�
   ]);
   expect(
     await world.q(world.sql`SELECT employee_id::text, native_region_code AS province, regist_address AS text
-    FROM personnel_employee_versions WHERE employee_id IN (${rows[0]!.employee_id}::uuid, ${rows[1]!.employee_id}::uuid)`),
+    FROM personnel_employee_versions
+    WHERE employee_id IN (${rows[0]!.employee_id}::uuid, ${rows[1]!.employee_id}::uuid)`),
   ).toEqual(
     expect.arrayContaining([
       { employee_id: rows[0]!.employee_id, province: '110000', text: 'ZZ_F605P3_S' },
