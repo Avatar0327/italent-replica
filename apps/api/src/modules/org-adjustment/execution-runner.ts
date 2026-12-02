@@ -255,12 +255,28 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
     // 遇忙时执行器没写过任何进度：提交回执丢失与否结果都是“本刻让出”，不能交给 confirmStep（进度没变会被判回滚而计次）
     if (step.busy) return 'busy' as const;
     if (step.before !== undefined) return confirmStep(run, group, step.before, error);
-    if (error instanceof AppError && error.status < 500) {
-      const details = (error.details ?? {}) as { reason?: string };
-      return recordFailure(run, group, failed(details.reason ?? error.code, error.message));
-    }
+    if (error instanceof AppError && error.status < 500)
+      return recordFailure(run, group, businessFailure(group, error));
     return recordRetry(run, group, error);
   }
+}
+
+const SHARED_FAILURE_REASONS = new Set([
+  'APPLICANT_OUT_OF_SCOPE',
+  'BASELINE_CHANGED',
+  'ORG_ADJUSTMENT_BASELINE_CHANGED',
+  'DEPENDENCY_FAILED',
+  'ORG_EMPLOYMENT_PLAN_CHANGED',
+  'EXECUTION_STATE_DIVERGED',
+]);
+
+function businessFailure(group: ExecutionGroup, error: AppError): Failure {
+  const reason = (error.details as { reason?: string } | undefined)?.reason ?? error.code;
+  if (group.lead.adjustType === 'transfer' || !group.items.some((item) => item.adjustType === 'transfer'))
+    return failed(reason, error.message);
+
+  // §4.5：组织行和调动行的可见范围不同，共享的失败回执只公布组级原因，不传播端口返回的行内数据。
+  return failed(SHARED_FAILURE_REASONS.has(reason) ? reason : error.code, '组织调整执行组未完成');
 }
 
 async function resetAttempts(tx: Tx, run: Run, group: ExecutionGroup) {
