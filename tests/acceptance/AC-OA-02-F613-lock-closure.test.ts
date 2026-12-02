@@ -3,10 +3,16 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
+import { lockEmploymentBusiness, readEmploymentEmployee } from '../../apps/api/src/modules/employment/record-store.js';
+import {
+  appendEmploymentState,
+  createEmploymentBusiness,
+} from '../../apps/api/src/modules/employment/write-service.js';
 import { EMPTY_SCOPE, type ModuleScope } from '../../apps/api/src/modules/permission/scope-types.js';
 import { setup } from './AC-OA-02-05-support.js';
 import { E } from './AC-OA-exec-support.js';
 import { withHeldLock } from './support/pg-interleave.js';
+import { cmd } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const onlyEmployees = (...personIds: string[]): ModuleScope => ({
@@ -15,8 +21,11 @@ const onlyEmployees = (...personIds: string[]): ModuleScope => ({
   terms: [{ dimension: 'reporting', orgIds: [], personIds }],
 });
 
-async function approved(label: string, paginate = false) {
+type World = Awaited<ReturnType<typeof setup>>;
+
+async function approved(label: string, paginate = false, beforeItems?: (world: World) => Promise<void>) {
   const c = await setup(testDb().db, label);
+  await beforeItems?.(c);
   const { w, unit, view, headChange } = c;
   const versionCount = await w.versionCount(unit);
   const before = await w.orgAt(unit);
@@ -59,7 +68,7 @@ async function expectWholeGroupFailed(c: Case, reason: string) {
   expect(await w.headRow(view.id)).toMatchObject({ success_count: 0, failure_count: 4, pauses: 0 });
 }
 
-it('一名生成行员工执行前失去任职范围：来源和所有生成行一起失败', async () => {
+it('AC-OA-02 一名生成行员工执行前失去任职范围：来源和所有生成行一起失败', async () => {
   const c = await approved('f613-scope');
   c.w.scopes.employment = onlyEmployees(c.sub2, c.newHead);
 
@@ -68,7 +77,7 @@ it('一名生成行员工执行前失去任职范围：来源和所有生成行�
   await expectWholeGroupFailed(c, 'APPLICANT_OUT_OF_SCOPE');
 });
 
-it('终审后一个生成行的员工 revision 变了：全组 BASELINE_CHANGED', async () => {
+it('AC-OA-02 终审后一个生成行的员工 revision 变了：全组 BASELINE_CHANGED', async () => {
   const c = await approved('f613-stale');
   await c.w.inTenant((tx) =>
     tx.execute(sql`UPDATE employment_employees SET revision=revision+1
@@ -80,7 +89,7 @@ it('终审后一个生成行的员工 revision 变了：全组 BASELINE_CHANGED'
   await expectWholeGroupFailed(c, 'BASELINE_CHANGED');
 });
 
-it('终审后来源组织基线变化：同组生成行不写任职', async () => {
+it('AC-OA-02 终审后来源组织基线变化：同组生成行不写任职', async () => {
   const c = await approved('f613-stale-org');
   const res = await c.w.patchOrg(c.unit, { effectiveDate: '2026-10-01', shortName: 'ZZ_外部变更' });
   expect(res.status, await res.clone().text()).toBe(200);
@@ -92,7 +101,7 @@ it('终审后来源组织基线变化：同组生成行不写任职', async () =
   await expectWholeGroupFailed({ ...c, versionCount, before }, 'ORG_ADJUSTMENT_BASELINE_CHANGED');
 });
 
-it('同单改名新增任职与换负责人：到期后两种联动均成功且经理正确', async () => {
+it('AC-OA-02 同单改名新增任职与换负责人：到期后两种联动均成功且经理正确', async () => {
   const c = await approved('f613-rename', true);
 
   await c.w.run();
@@ -112,7 +121,7 @@ it('同单改名新增任职与换负责人：到期后两种联动均成功且�
   }
 });
 
-it('T1 提交后接管：生成行已提交，T2 单人失败仅影响组织行的分页结果', async () => {
+it('AC-OA-02 T1 提交后接管：生成行已提交，T2 单人失败仅影响组织行的分页结果', async () => {
   const c = await approved('f613-resume', true);
   const { w, unit, view, pageOnly } = c;
   const holderToken = 'f613-resume';
@@ -158,27 +167,65 @@ it('T1 提交后接管：生成行已提交，T2 单人失败仅影响组织行�
   }
 });
 
-it.runIf(Boolean(process.env.TEST_DATABASE_URL))('生成行员工锁被占：来源行尚未写入，放锁后整组成功', async () => {
-  const c = await approved('f613-lock');
-  const { w, unit, view, sub2 } = c;
-  const holderToken = 'f613-lock';
-  await withHeldLock(
-    {
-      run: w.inTenant,
-      take: (tx) =>
-        tx.execute(sql`SELECT id FROM employment_employees WHERE tenant_id=${w.tenant.id} AND id=${sub2}::uuid
+it.runIf(Boolean(process.env.TEST_DATABASE_URL))(
+  'AC-OA-02 生成行员工锁被占：来源行尚未写入，放锁后整组成功',
+  async () => {
+    const c = await approved('f613-lock');
+    const { w, unit, view, sub2 } = c;
+    const holderToken = 'f613-lock';
+    await withHeldLock(
+      {
+        run: w.inTenant,
+        take: (tx) =>
+          tx.execute(sql`SELECT id FROM employment_employees WHERE tenant_id=${w.tenant.id} AND id=${sub2}::uuid
           FOR NO KEY UPDATE`),
-    },
-    async (lock) => {
-      expect(await lock.track(w.run({ holderToken }))).toMatchObject({ stopped: 'busy', completed: [] });
-      expect(await w.versionCount(unit), '生成行员工未拿到锁时，来源组织不得先写').toBe(c.versionCount);
-      expect(await source(c)).toMatchObject({ exec_phase: 0, execution_result: null });
-      for (const row of await generated(c))
-        expect(row).toMatchObject({ exec_phase: 0, execution_result: null, created_business_id: null });
-    },
-  );
+      },
+      async (lock) => {
+        expect(await lock.track(w.run({ holderToken }))).toMatchObject({ stopped: 'busy', completed: [] });
+        expect(await w.versionCount(unit), '生成行员工未拿到锁时，来源组织不得先写').toBe(c.versionCount);
+        expect(await source(c)).toMatchObject({ exec_phase: 0, execution_result: null });
+        for (const row of await generated(c))
+          expect(row).toMatchObject({ exec_phase: 0, execution_result: null, created_business_id: null });
+      },
+    );
 
-  expect(await w.run({ holderToken })).toMatchObject({ completed: [view.id] });
-  expect(await w.headRow(view.id)).toMatchObject({ success_count: 4, failure_count: 0, pauses: 0 });
-  expect(await manager(c, sub2)).toBe(c.newHead);
+    expect(await w.run({ holderToken })).toMatchObject({ completed: [view.id] });
+    expect(await w.headRow(view.id)).toMatchObject({ success_count: 4, failure_count: 0, pauses: 0 });
+    expect(await manager(c, sub2)).toBe(c.newHead);
+  },
+);
+
+it('AC-OA-02 生成调动端口拒绝：整组回滚，回执不披露员工在途调动', async () => {
+  const c = await approved('f613-pending-transfer', false, async ({ w, unit, newHead }) => {
+    // 此申请在生成前已批准，生成行基线仍有效；实际拒绝来自调动写入端口。
+    const ctx = {
+      tenantId: w.tenant.id,
+      userId: w.hr.id,
+      timezone: w.tenant.timezone,
+      now: w.clock(),
+      commandId: cmd(),
+      expectedRevision: 0,
+    };
+    await w.inTenant(async (tx) => {
+      const employee = await readEmploymentEmployee(tx, ctx, newHead);
+      const pending = await createEmploymentBusiness(tx, { ...ctx, expectedRevision: employee.revision }, newHead, {
+        kind: 'transfer',
+        mode: 'application',
+        effectiveDate: '2026-12-01',
+        fields: { departmentId: unit },
+      });
+      const business = await lockEmploymentBusiness(tx, { ...ctx, expectedRevision: pending.revision }, pending.id);
+      await appendEmploymentState(tx, ctx, business, 'in_review');
+      await appendEmploymentState(tx, ctx, business, 'approved');
+    });
+  });
+
+  await c.w.run();
+
+  expect(await source(c)).toMatchObject({
+    execution_result: 2,
+    execution_reason: 'CONFLICT',
+    execution_message: '组织调整执行组未完成',
+  });
+  await expectWholeGroupFailed(c, 'CONFLICT');
 });
