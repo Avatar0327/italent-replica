@@ -79,15 +79,15 @@ async function setup() {
   const profile = await createProfile(admin, 'f605-s5-report-reader');
   const boardProfile = await createProfile(admin, 'f605-s5-board-reader');
   await makeGrantable(admin, [profile.id, boardProfile.id]);
-  await ok(await grant(admin, full.id, profile.id), 201);
+  const fullGrant = await ok<{ id: string; revision: number }>(await grant(admin, full.id, profile.id), 201);
   await ok(await grant(admin, reader.id, profile.id), 201);
   await ok(await grant(admin, boardUser.id, boardProfile.id), 201);
   const access = { dataOperations: { create: false, update: false, delete: false }, fields: [], buttons: [] };
   await ok(await setObjectPermission(admin, profile, access, HR_MOVEMENT_REPORT_OBJECT));
   await ok(await setObjectPermission(admin, boardProfile, access, HR_MOVEMENT_OBJECT));
   const list = `${HR_MOVEMENT_REPORT_OBJECT}.list`;
-  const put = async (path: string, body: unknown) =>
-    ok(await api.request('PUT', `${BASE}${path}`, { ...w.who, ifMatch: 0, body }));
+  const put = async (path: string, body: unknown, ifMatch = 0) =>
+    ok<{ revision: number }>(await api.request('PUT', `${BASE}${path}`, { ...w.who, ifMatch, body }));
   await put(`/scope-policies/TenantBase/${HR_MOVEMENT_REPORT_OBJECT}/page/${list}`, {
     rules: [{ dimension: 'management' }],
   });
@@ -98,10 +98,13 @@ async function setup() {
     orgRanges: [{ orgId: parent.id, includeDescendants: false }],
   });
 
-  await put(`/scopes/${full.id}/TenantBase`, {
-    kind: 'org_range',
-    orgRanges: [parent, outside].map(({ id: orgId }) => ({ orgId, includeDescendants: true })),
-  });
+  const setFullScope = (orgIds: readonly string[], ifMatch: number) =>
+    put(
+      `/scopes/${full.id}/TenantBase`,
+      { kind: 'org_range', orgRanges: orgIds.map((orgId) => ({ orgId, includeDescendants: true })) },
+      ifMatch,
+    );
+  const fullScope = await setFullScope([parent.id, outside.id], 0);
 
   return {
     w,
@@ -115,6 +118,11 @@ async function setup() {
     other,
     otherScheme,
     full,
+    admin,
+    profile,
+    fullGrant,
+    fullScope,
+    setFullScope,
     reader,
     boardUser,
     emptyUser,
@@ -291,26 +299,84 @@ it('AC-HA-F605-11 成功审计写入失败时不给附件', async () => {
   expect(await logs()).toHaveLength(before);
 });
 
-it('AC-HA-F605-11 10,001 物理行返回授权总数，缩小部门后仍可下载', async () => {
-  // 批量造数只放大容量行基数：新增对象用不同期间起点，全部覆盖取数日。
+it('AC-HA-F605-11 同一调用者下载成功后撤销报表查看权，原样重放被拒且无新日志', async () => {
+  const before = (await logs()).length;
+  const file = await csv(await download());
+  expect(file.at(-1)).toEqual(['合计', '13', '', '', '', '', '', '']);
+  const authorized = await logs();
+  expect(authorized).toHaveLength(before + 1);
+
+  await ok(
+    await x.api.request('POST', `${BASE}/grants/${x.fullGrant.id}/revoke`, {
+      ...x.w.who,
+      ifMatch: x.fullGrant.revision,
+    }),
+  );
+  try {
+    await reject(await download(), 403, 'FORBIDDEN');
+    expect(await logs()).toHaveLength(authorized.length);
+  } finally {
+    await ok(await grant(x.admin, x.full.id, x.profile.id), 201);
+  }
+
+  expect(await csv(await download())).toEqual(file);
+  expect(await logs()).toHaveLength(authorized.length + 1);
+});
+
+async function insertExtraCapacities(orgId: string, count: number) {
+  // 跳过夹具的两个年度起点，以 count 条新容量精确构造行数边界。
   await x.w.x.sqlRows(sql`WITH objects AS (
     INSERT INTO establishment_objects(tenant_id, org_id, scheme_id, period_start, period_end)
-    SELECT ${x.w.tenantId}::uuid, ${x.outside.id}::uuid, ${x.schemeId}::uuid, '2026-10-06'::date - n, '2026-12-31'
-    FROM generate_series(0, 9998) n
-    WHERE '2026-10-06'::date - n <> '2026-01-01'
+    SELECT ${x.w.tenantId}::uuid, ${orgId}::uuid, ${x.schemeId}::uuid, '2026-10-06'::date - n, '2026-12-31'
+    FROM generate_series(0, ${count}::int + 1) n
+    WHERE '2026-10-06'::date - n NOT IN ('2025-01-01', '2026-01-01')
     RETURNING id
   )
   INSERT INTO establishment_versions(tenant_id, object_id, version_no, start_date, local_capacity)
   SELECT ${x.w.tenantId}::uuid, id, 1, '2026-10-06', 1 FROM objects`);
-  const before = (await logs()).length;
-  const response = await download();
+}
+
+async function expectExportLimit(response: Response) {
   expect(response.status, await response.clone().text()).toBe(422);
   expect(response.headers.get('content-disposition')).toBeNull();
-  expect(await response.json()).toMatchObject({
-    error: { code: 'VALIDATION_FAILED', details: { reason: 'EXPORT_ROW_LIMIT', total: 10001, limit: 10000 } },
+  expect(await response.json()).toEqual({
+    error: {
+      code: 'VALIDATION_FAILED',
+      message: '导出最多 10000 行，请缩小筛选范围',
+      details: { reason: 'EXPORT_ROW_LIMIT', total: 10001, limit: 10000 },
+    },
   });
-  expect(await logs()).toHaveLength(before);
+}
+
+it('AC-HA-F605-11 同一调用者缩范围后原样重放，JSON、CSV、合计及超限错误只反映当前范围', async () => {
+  const initial = (await logs()).length;
+  const full = await page();
+  expect(full.rows.map(({ key }) => key).sort()).toEqual([x.current.id, x.hidden.id].sort());
+  const fullFile = await csv(await download());
+  expectProjection(full, fullFile);
+  expect(fullFile.at(-1)).toEqual(['合计', '13', '', '', '', '', '', '']);
+  expect(await logs()).toHaveLength(initial + 1);
+
+  await insertExtraCapacities(x.outside.id, 9_998);
+  await expectExportLimit(await download());
+  expect(await logs()).toHaveLength(initial + 1);
+
   const query = `${asOf}&departmentId=${x.parent.id}`;
-  expectProjection(await page(query), await csv(await download(query)));
-  expect(await logs()).toHaveLength(before + 1);
+  const filtered = await page(query);
+  expectProjection(filtered, await csv(await download(query)));
+
+  await x.setFullScope([x.parent.id], x.fullScope.revision);
+  const scoped = await page();
+  expect(scoped.rows.map(({ key }) => key)).toEqual([x.current.id]);
+  expect(scoped.summary.cells.localCapacity).toBe(10);
+  expect(scoped).toEqual(filtered);
+  const scopedFile = await csv(await download());
+  expectProjection(scoped, scopedFile);
+  expect(scopedFile.at(-1)).toEqual(['合计', '10', '', '', '', '', '', '']);
+  expect(await logs()).toHaveLength(initial + 3);
+
+  // 再让范围内独立超限。10,001 是授权行数，不能把范围外的 9,999 行合入错误。
+  await insertExtraCapacities(x.parent.id, 9_999);
+  await expectExportLimit(await download());
+  expect(await logs()).toHaveLength(initial + 3);
 }, 60_000);
