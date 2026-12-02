@@ -164,6 +164,36 @@ test('AC-HA-F605-05 拒权回填：实习转正申请撤直线经理编辑权，
   expect(submitted).toEqual([{ body: {} }]);
 });
 
+test('AC-HA-F605-05 拒权重读：实习员工回读 503，重试前锁定且不显示撤编经理', async ({ page }) => {
+  const { created, submitted, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, select, '广东省');
+  await choose(form, '直线经理', '合成经理');
+  state.revokeProvince('directManagerId');
+  let fail = true;
+  const records = `/employment/employees/${employee}/records`;
+  await page.route(`**${records}?*`, (route) => (fail ? route.fulfill({ status: 503 }) : route.fallback()));
+  const readFailure = page.waitForResponse((response) => response.url().includes(records) && response.status() === 503);
+  await submit.click();
+  await readFailure;
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  expect(created).toHaveLength(1);
+  expect(submitted).toHaveLength(0);
+  fail = false;
+  await form.getByRole('button', { name: /重\s*读/ }).click();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+  expect(created[1]!.body.fields).not.toHaveProperty('directManagerId');
+  expect(submitted).toEqual([{ body: {} }]);
+});
+
 /** 提交后等到本单回读确实在途（挂起中）。 */
 async function submitAndHold(page: Page, state: { hold: boolean; release?: () => void }) {
   state.hold = true;

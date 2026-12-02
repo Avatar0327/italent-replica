@@ -90,6 +90,7 @@ async function openPerson(page: Page, name: string, view: 'upcoming' | 'all' | '
   await row.getByRole('button', named('查看详情')).click();
 }
 const preview = (form: Locator) => form.getByRole('button', named('预览')).click();
+const readNotice = '读取最新记录失败，请重读后再提交';
 
 const trial = { probation: true, probationMonths: 3, probationEndDate: '2027-01-26' };
 async function fillTrial(form: Locator) {
@@ -200,18 +201,83 @@ async function applyAndReschedule({ page }: { page: Page }) {
   await form.getByRole('button', named('取消')).click();
   await dialog(page).getByRole('button', named('查看返聘申请')).click();
   await expect(item(dialog(page), '返聘生效日期').locator('input')).toHaveValue('2026-10-19');
+  await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const response = await page.request.get(`${manifest.url}${pathname}`);
+    const permission = await response.json();
+    permission.viewableFields.push('placeRegionCode');
+    await route.fulfill({ json: permission });
+  });
   await page.reload();
   await expect(item(dialog(page), '返聘生效日期').locator('input')).toHaveValue('2026-10-19');
   expect(calls.filter((call) => call.path === `${path}/businesses`)).toHaveLength(1);
+  await assertRescheduleReadFailure(page, String(create!.json.id));
 }
 
-for (const [step, revokeRemarks] of [
+async function assertRescheduleReadFailure(page: Page, businessId: string) {
+  const form = dialog(page);
+  const date = item(form, '返聘生效日期').locator('input');
+  const commit = form.getByRole('button', save);
+  await pickDate(form, '返聘生效日期', '2026-10-18');
+  await preview(form);
+  await expect(form.getByText('返聘预览通过')).toBeVisible();
+  let rejected = 0;
+  let fail = true;
+  await page.route(`**/employment/businesses/${businessId}`, (route) => {
+    if (!fail) return route.fallback();
+    if (route.request().method() === 'PATCH') {
+      rejected += 1;
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '需要重核权限' } } });
+    }
+    return route.fulfill({ status: 503 });
+  });
+  const failed = page.waitForResponse((response) => response.url().endsWith(businessId) && response.status() === 503);
+  await commit.click();
+  await failed;
+  await expect(form.getByRole('button', named('预览'))).toBeDisabled();
+  await expect(commit).toBeDisabled();
+  await expect(date).not.toHaveValue('2026-10-18');
+  await expect(form.getByText(readNotice)).toBeVisible();
+  expect(rejected).toBe(1);
+  fail = false;
+  await form.getByRole('button', named('重读')).click();
+  await expect(date).toHaveValue('2026-10-18');
+  await preview(form);
+  await commit.click();
+  await expect(form.getByText('返聘日期已保存')).toBeVisible();
+}
+
+async function employeeRetry(page: Page, path: string) {
+  let fail = false;
+  await page.route(`**${path}`, (route) => (fail ? route.fulfill({ status: 503 }) : route.fallback()));
+  return {
+    expectFailure() {
+      fail = true;
+      return page.waitForResponse((response) => response.url().endsWith(path) && response.status() === 503);
+    },
+    async recover(form: Locator, failure: Promise<unknown>, assertWrites: () => void) {
+      await failure;
+      await expect(form.getByRole('button', named('预览'))).toBeDisabled();
+      await expect(form.getByText(readNotice)).toBeVisible();
+      assertWrites();
+      fail = false;
+      await form.getByRole('button', named('重读')).click();
+    },
+  };
+}
+
+for (const [step, revokeRemarks, failEmployee] of [
   ['preview', false],
   ['create', false],
   ['preview', true],
   ['create', true],
+  ['preview', true, true],
+  ['create', true, true],
 ] as const) {
-  const effect = revokeRemarks ? '拒权回填：备注撤编后不得复活' : '拒权清理：不再显示或发送省份';
+  const effect = [
+    revokeRemarks ? '拒权回填：备注撤编后不得复活' : '拒权清理：不再显示或发送省份',
+    ...(failEmployee ? ['拒权重读：员工 GET 503'] : []),
+  ].join(' ');
   test(`AC-HA-F605-05 返聘申请 ${step} ${effect}`, async ({ page }) => {
     await setupLive(page);
     const province = 'placeRegionCode';
@@ -232,6 +298,7 @@ for (const [step, revokeRemarks] of [
       await route.fulfill({ json: permission });
     });
     const base = `${root}/employees/${manifest.applying}`;
+    const employeeRead = await employeeRetry(page, base);
     const attempts: { endpoint: string; fields: Record<string, unknown> }[] = [];
     await page.route(`**${base}/*`, async (route) => {
       const endpoint = new URL(route.request().url()).pathname.split('/').at(-1)!;
@@ -263,6 +330,7 @@ for (const [step, revokeRemarks] of [
       await expect(form.getByText('返聘预览通过')).toBeVisible();
     }
     granted = false;
+    const failed = failEmployee ? employeeRead.expectFailure() : undefined;
     if (step === 'preview') await preview(form);
     else await form.getByRole('button', save).click();
     await expect.poll(() => attempts.at(-1)?.fields).toHaveProperty(province, '440000');
@@ -270,6 +338,8 @@ for (const [step, revokeRemarks] of [
     await expect(form).toBeVisible();
     await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
     await expect(form.getByRole('button', save)).toBeDisabled();
+    if (failed)
+      await employeeRead.recover(form, failed, () => expect(attempts).toHaveLength(step === 'preview' ? 1 : 2));
     if (revokeRemarks) {
       expect(attempts.at(-1)?.fields).toHaveProperty('remarks', '合成未保存备注');
       await expect(remarks).toHaveCount(0);
