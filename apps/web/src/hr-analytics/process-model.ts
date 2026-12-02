@@ -22,6 +22,7 @@ const COUNT_CODES = new Set<HrProcessComponentCode>([
   'lateSubmitByCategory',
   'lateSubmitByInitiator',
   'lateApprovalByCategory',
+  'lateApprovalByApprover',
 ]);
 const CATEGORY_CODES = new Set<HrProcessComponentCode>([
   'durationByCategory',
@@ -132,9 +133,6 @@ export function processSections(components: readonly ProcessComponent[]) {
 export const isProcessRatio = ({ code, module }: HrProcessComponent) =>
   module === 'usage' || code === 'nonCompliantByWeek';
 
-/** 7.2.15 回执是任务级聚合，规格要实例级排名：首版只显示占位，不出图、不读明细（U6，DEC-962，F-543）。 */
-export const processUnavailable = (code: HrProcessComponentCode) => code === 'lateApprovalByApprover';
-
 export const isProcessStat = (component: HrProcessComponent) =>
   ['inFlightCount', 'inFlightAbnormal', 'inFlightWaiting'].includes(component.code) ||
   LAG_CARDS.has(component.code) ||
@@ -149,6 +147,7 @@ export const processDrillLabel = (component: HrProcessComponent, drill: ProcessD
 /** 维度列名：应用分区按回执分组主体（docs/08_设计/R2-T10 §B51 7.1.20～24）。 */
 export function processDimension({ code, module }: HrProcessComponent) {
   if (code === 'lateSubmitByInitiator') return p.initiatorId;
+  if (code === 'lateApprovalByApprover') return p.approverId;
   if (code === 'offerApprovalRate') return p.offerDepartment;
   if (code === 'contractApprovalRate') return p.signingCompany;
   return module === 'usage' ? p.secondLevelOrg : undefined;
@@ -161,6 +160,10 @@ function categoryName(value: string) {
 function abnormalName(value: string) {
   return p.abnormalTypes[value as keyof typeof p.abnormalTypes] ?? value;
 }
+
+// DEC-1028：固定分组键参与排名和钻取，明细审批人为空。
+const isSystemApprovalGroup = (code: HrProcessComponentCode, key: string) =>
+  code === 'lateApprovalByApprover' && key === 'system';
 
 function groupName(code: HrProcessComponentCode, key: string) {
   if (code === 'inFlightAbnormal') return abnormalName(key);
@@ -229,7 +232,7 @@ export function processPoints(component: ProcessComponent): ProcessPoint[] {
   const { code, groups } = component;
   const points = groups.map((item) => {
     const { key, label, series } = item;
-    const categoryLabel = label || groupName(code, key);
+    const categoryLabel = isSystemApprovalGroup(code, key) ? p.systemApproval : label || groupName(code, key);
     return {
       key: JSON.stringify([key, series]),
       category: key,
@@ -240,8 +243,8 @@ export function processPoints(component: ProcessComponent): ProcessPoint[] {
       drill: { group: key, series: series ?? undefined },
     };
   });
-  // 7.2.13 排名：数量降序，同值按键（docs/08_设计/R2-T10 §B51）
-  if (code === 'lateSubmitByInitiator') {
+  // 7.2.13 / 7.2.15：按服务端分组数量降序，同值按键。
+  if (code === 'lateSubmitByInitiator' || code === 'lateApprovalByApprover') {
     points.sort((a, b) => (b.value ?? 0) - (a.value ?? 0) || byKey(a.category, b.category));
   }
   return points;
@@ -364,7 +367,10 @@ export function processDetailTable(data: ProcessDetail): DisplayTable {
     total: data.total,
     rows: data.items.map((row) => ({
       ...row,
-      group: typeof row.group === 'string' ? groupName(data.code, row.group) : null,
+      group:
+        typeof row.group === 'string' && !isSystemApprovalGroup(data.code, row.group)
+          ? groupName(data.code, row.group)
+          : null,
       series: typeof row.series === 'string' ? categoryName(row.series) : null,
       hit: typeof row.hit === 'boolean' ? p.hit[String(row.hit) as keyof typeof p.hit] : null,
     })),
