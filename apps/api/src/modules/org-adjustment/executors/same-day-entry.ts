@@ -39,7 +39,7 @@ export async function applySameDayEntry(
     businessId,
     { fields: { ...transferTargetFields(row), departmentId } },
     'api',
-    { orgAdjustmentEntry: { withEstablishment: row.withEstablishment } },
+    { orgAdjustmentEntry: true },
   );
   const version = options ? await appendLinkageVersion(tx, context, { businessId, employeeId }, options) : null;
   if (version) {

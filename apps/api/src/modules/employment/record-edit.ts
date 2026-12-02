@@ -1,5 +1,4 @@
 import { validateProvinceCode } from '../insurance/province-code.js';
-import { carryEstablishment } from '../establishment/carried-transfer.js';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { assertNotPausedByOrgAdjustment } from '../org-adjustment/pause.js';
 import { reconcileCompletion } from '../transfer/completion.js';
@@ -87,7 +86,7 @@ interface RecordEditOptions {
   forwardUpdate?: boolean;
   linkageDate?: string;
   establishmentWarnings?: EstablishmentWarning[];
-  orgAdjustmentEntry?: { readonly withEstablishment: boolean };
+  orgAdjustmentEntry?: true;
 }
 
 /** 内部编辑端口；页面、人员、交接的入口接入时保留真实 entry，不模拟审批权限。 */
@@ -138,11 +137,9 @@ export async function editEmploymentRecord(
   // REQ-EMP-003 / 07 A7：控编预测与实际传播使用同一条件，历史、兼职和批量记录只改自身。
   const propagates = options.forwardUpdate !== false && isForwardEditSupported({ ...record, entry, today });
   const warnings = entry === 'import' ? (options.establishmentWarnings ?? []) : undefined;
-  await checkEditedCapacity(tx, ctx, record, after, {
-    propagates,
-    warnings,
-    carry: orgAdjustmentEntry?.withEstablishment,
-  });
+  // R2-T08 §5.8 第 11 项：同日就地改只校验占编，向后传播也不重算带编分配。
+  const reconcileCarried = orgAdjustmentEntry ? false : undefined;
+  await checkEditedCapacity(tx, ctx, record, after, { propagates, warnings, reconcileCarried });
   business.payload = await appendForwardPayload(tx, ctx, business.payload, after, id, true, changes, origins);
   const meta = orgAdjustmentEntry ? { trigger: `org-adjustment:${ctx.orgAdjustmentId}` } : undefined;
   await auditEmployment(
@@ -165,6 +162,7 @@ export async function editEmploymentRecord(
       before: record,
       after,
       establishmentWarnings: warnings,
+      reconcileCarried,
     });
   }
   if (record.effectiveDate > today)
@@ -185,10 +183,9 @@ async function checkEditedCapacity(
   ctx: EmploymentContext,
   record: EmploymentRecord,
   { fields }: ForwardValues,
-  options: { propagates: boolean; carry?: boolean; warnings?: EstablishmentWarning[] },
+  options: { propagates: boolean; reconcileCarried?: false; warnings?: EstablishmentWarning[] },
 ) {
   const { id, employeeId, effectiveDate } = record;
-  if (options.carry) await carryEstablishment(tx, ctx, id, effectiveDate, record.fields, fields);
   if (await affectsEstablishmentOccupancy(tx, ctx, record.fields, fields, effectiveDate))
     await assertEstablishmentCapacity(
       tx,
@@ -202,6 +199,7 @@ async function checkEditedCapacity(
         departmentId: fields.departmentId,
         positionId: fields.positionId,
         propagates: options.propagates,
+        reconcileCarried: options.reconcileCarried,
       },
       options.warnings,
     );
