@@ -296,6 +296,47 @@ describe('AC-HA-F605-09 年度、各月、各机构报表及下载', () => {
     for (const log of written) expect(log.attachment).toMatchObject({ filter: { employType: 'intern' } });
   });
 
+  it.each([
+    ['employmentSource', 'hireSource'],
+    ['transferTypeCode', 'transferType'],
+    ['employType', 'employType'],
+    ['effectiveDate', 'recordStart'],
+  ] as const)('单独撤销 %s 只关闭对应 B54 能力', async (revoked, capability) => {
+    const before = await report('flow', parent());
+    const granted = fields.filter((field) => field !== revoked);
+    await x.setFields(sourceObject, granted);
+    try {
+      const response = await x.get(path('flow', parent()));
+      expect(response.status, await response.clone().text()).toBe(200);
+      const body = (await response.json()) as { capabilities: Record<string, unknown>; tables: ReportTable[] };
+      const enabled = ['employType', 'hireSource', 'recordStart', 'transferType'];
+      expect(Object.keys(body.capabilities).sort()).toEqual(enabled.filter((key) => key !== capability));
+      const columns = before.columns.filter(({ key }) => !key.startsWith(`${capability}:`));
+      const after = body.tables[0]!;
+      expect(after.columns).toEqual(columns);
+      expect(after.summary.cells).toEqual(
+        Object.fromEntries(columns.map(({ key }) => [key, before.summary.cells[key]])),
+      );
+      expect((await csv(parent()))[0]).toEqual(['组织', ...columns.map(({ label }) => label)]);
+
+      for (const [field, filter, totals] of [
+        ['employType', 'employType=intern', { yearEnd: 1, hires: 0, exits: 1 }],
+        ['effectiveDate', dates('2026-01-01'), { yearEnd: 0, hires: 1, exits: 0 }],
+      ] as const) {
+        const query = `${parent()}&${filter}`;
+        if (field === revoked) {
+          await reject(path('flow', query), 403, 'FORBIDDEN');
+          await reject(path('flow', query, true), 403, 'FORBIDDEN');
+        } else {
+          expect((await report('flow', query)).summary.cells).toMatchObject(totals);
+          await csv(query);
+        }
+      }
+    } finally {
+      await x.setFields(sourceObject, fields);
+    }
+  });
+
   it('撤字段权后旧分项消失，显式筛选被拒，省份与旧工作地点权均不替代', async () => {
     const before = await report('flow', parent());
     const auditBefore = await logs();
