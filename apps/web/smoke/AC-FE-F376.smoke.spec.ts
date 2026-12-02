@@ -1,6 +1,7 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect, employee } from './fixtures.js';
-import { applicationId, business, employeeRevision, openDetail, rows, setup } from './intern-fixtures.js';
+import { applicationId, business, employeeRevision, manager, openDetail, rows, setup } from './intern-fixtures.js';
+import { choose } from './contracts-fixtures.js';
 import {
   company,
   editor,
@@ -36,7 +37,8 @@ async function enterFrom(page: Page, from: string, entry = '/interns') {
 async function application(page: Page, from = '/staff', withProvince = false) {
   const extraFields = withProvince ? ['placeRegionCode'] : [];
   const extraEditableFields = [...extraFields];
-  const fixture = await setup(page, { extraFields, extraEditableFields });
+  const readOnlyFields: string[] = [];
+  const fixture = await setup(page, { extraFields, extraEditableFields, readOnlyFields });
   if (withProvince) {
     fixture.server.record.placeRegionCode = '110000';
     await routeProvinces(page);
@@ -49,8 +51,9 @@ async function application(page: Page, from = '/staff', withProvince = false) {
     release: undefined as (() => void) | undefined,
     holdCreate: false,
     releaseCreate: undefined as (() => void) | undefined,
-    revokeProvince() {
+    revokeProvince(...fields: string[]) {
       extraEditableFields.pop();
+      readOnlyFields.push(...fields);
     },
   };
   const receipt = (status: string, revision: number) =>
@@ -132,6 +135,33 @@ test('AC-HA-F605-05 拒权清理：实习转正申请不显示旧省份，重提
   await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
   expect(created).toHaveLength(2);
   expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+});
+
+test('AC-HA-F605-05 拒权回填：实习转正申请撤直线经理编辑权，回填为空且重提不写', async ({ page }) => {
+  const { created, submitted, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const province = form.getByRole('combobox', { name: '工作地省份' });
+  const managerSelect = form.getByRole('combobox', { name: '直线经理' });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, province, '广东省');
+  await choose(form, '直线经理', '合成经理');
+  state.revokeProvince('directManagerId');
+  await submit.click();
+  await expect
+    .poll(() => created[0]?.body.fields)
+    .toMatchObject({
+      placeRegionCode: '440000',
+      directManagerId: manager,
+    });
+  await expect(province).toHaveCount(0);
+  await expect(managerSelect).toBeDisabled();
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(2);
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+  expect(created[1]!.body.fields).not.toHaveProperty('directManagerId');
+  expect(submitted).toEqual([{ body: {} }]);
 });
 
 /** 提交后等到本单回读确实在途（挂起中）。 */

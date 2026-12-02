@@ -205,11 +205,19 @@ async function applyAndReschedule({ page }: { page: Page }) {
   expect(calls.filter((call) => call.path === `${path}/businesses`)).toHaveLength(1);
 }
 
-for (const step of ['preview', 'create'] as const) {
-  test(`AC-HA-F605-05 拒权清理：返聘申请 ${step} 拒绝后不再显示或发送省份`, async ({ page }) => {
+for (const [step, revokeRemarks] of [
+  ['preview', false],
+  ['create', false],
+  ['preview', true],
+  ['create', true],
+] as const) {
+  const effect = revokeRemarks ? '拒权回填：备注撤编后不得复活' : '拒权清理：不再显示或发送省份';
+  test(`AC-HA-F605-05 返聘申请 ${step} ${effect}`, async ({ page }) => {
     await setupLive(page);
     const province = 'placeRegionCode';
     let granted = true;
+    let restoreRemarks = false;
+    let rejectPreview = false;
     await routeProvinces(page);
     await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
       const { pathname } = new URL(route.request().url());
@@ -217,7 +225,9 @@ for (const step of ['preview', 'create'] as const) {
       const permission = await response.json();
       for (const key of ['viewableFields', 'editableFields']) {
         permission[key] = permission[key].filter((field: string) => field !== province);
-        if (granted) permission[key].push(province);
+        if (granted || (revokeRemarks && key === 'viewableFields')) permission[key].push(province);
+        if (revokeRemarks && !granted && !restoreRemarks && key === 'editableFields')
+          permission[key] = permission[key].filter((field: string) => field !== 'remarks');
       }
       await route.fulfill({ json: permission });
     });
@@ -228,6 +238,10 @@ for (const step of ['preview', 'create'] as const) {
       if (!['forward-update-preview', 'businesses'].includes(endpoint)) return route.fallback();
       const { fields } = route.request().postDataJSON();
       attempts.push({ endpoint, fields });
+      if (rejectPreview && endpoint === 'forward-update-preview') {
+        rejectPreview = false;
+        return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '重新核对权限' } } });
+      }
       if (!Object.hasOwn(fields, province)) {
         if (endpoint === 'forward-update-preview') return route.fallback();
         return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: '合成：阻止实际建单' } } });
@@ -241,6 +255,8 @@ for (const step of ['preview', 'create'] as const) {
     await pickDate(form, '返聘生效日期', '2026-10-18');
     await choose(form, '雇佣关系', '内部员工');
     const select = form.getByRole('combobox', { name: '工作地省份' });
+    const remarks = form.getByLabel('备注', { exact: true });
+    if (revokeRemarks) await remarks.fill('合成未保存备注');
     await chooseProvince(page, select, '广东省');
     if (step === 'create') {
       await preview(form);
@@ -254,12 +270,22 @@ for (const step of ['preview', 'create'] as const) {
     await expect(form).toBeVisible();
     await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
     await expect(form.getByRole('button', save)).toBeDisabled();
+    if (revokeRemarks) {
+      expect(attempts.at(-1)?.fields).toHaveProperty('remarks', '合成未保存备注');
+      await expect(remarks).toHaveCount(0);
+      restoreRemarks = rejectPreview = true;
+      await preview(form);
+      await expect(remarks).toHaveValue('');
+    }
     await preview(form);
     await expect(form.getByText('返聘预览通过')).toBeVisible();
     await form.getByRole('button', save).click();
     await expect(form.getByText('合成：阻止实际建单')).toBeVisible();
     expect(attempts.at(-1)).toMatchObject({ endpoint: 'businesses' });
-    for (const attempt of attempts.slice(-2)) expect(attempt.fields).not.toHaveProperty(province);
+    for (const attempt of attempts.slice(-2)) {
+      expect(attempt.fields).not.toHaveProperty(province);
+      if (revokeRemarks) expect(attempt.fields).not.toHaveProperty('remarks');
+    }
   });
 }
 

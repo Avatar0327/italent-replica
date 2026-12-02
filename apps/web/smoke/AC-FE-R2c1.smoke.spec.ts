@@ -354,6 +354,57 @@ for (const draft of [false, true]) {
   });
 }
 
+for (const revokeDate of [false, true]) {
+  test(`AC-HA-F605-05 拒权回填：${revokeDate ? '双字段只读取回读值' : '日期仍可编辑，PATCH 后按新版本提交原单'}`, async ({
+    page,
+  }) => {
+    const province = 'placeRegionCode';
+    const editableFields = [...defaultEditable, province];
+    const { server } = await setup(page, { editableFields, visible: [province] });
+    server.business = {
+      revision: 1,
+      status: 'draft',
+      mode: 'application',
+      effectiveDate: '2026-11-01',
+      probationResult: 'pass',
+      fields: { [province]: '110000' },
+    };
+    await routeProvinces(page);
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    const form = dialog(page, '转正申请');
+    const provinceSelect = form.getByRole('combobox', { name: '工作地省份' });
+    const date = form.getByLabel('转正日期', { exact: true });
+    const submit = form.getByRole('button', { name: /提\s*交$/ });
+    await chooseProvince(page, provinceSelect, '广东省');
+    await date.fill('2026-11-20');
+    editableFields.pop();
+    if (revokeDate) editableFields.splice(editableFields.indexOf('effectiveDate'), 1);
+    server.rejectProvince = true;
+    server.business.revision = 2;
+    server.business.effectiveDate = '2026-11-06';
+    const rejected = { effectiveDate: '2026-11-20', fields: { [province]: '440000' } };
+    await submit.click();
+    await expect.poll(() => server.writes[0]?.body).toEqual(rejected);
+    await expect(provinceSelect).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    if (revokeDate) await expect(date).toBeDisabled();
+    await expect(date).toHaveValue(revokeDate ? '2026-11-06' : '2026-11-20');
+    await submit.click();
+    const held = `/api/tenant/employment/businesses/${businessId}`;
+    const expected = revokeDate
+      ? [['POST', submitPath, '2', {}]]
+      : [
+          ['PATCH', held, '2', { effectiveDate: '2026-11-20' }],
+          ['POST', submitPath, '3', {}],
+        ];
+    await expect
+      .poll(() => server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body]))
+      .toEqual([['PATCH', held, '1', rejected], ...expected]);
+    await expect(form).toHaveCount(0);
+  });
+}
+
 test('AC-FE-R2c1-11 申请第二步失败后重新进入页面：找回原草稿同单提交，不再建第二张（P2-4）', async ({ page }) => {
   const { server } = await setup(page);
   server.rejectSubmits = 1;
