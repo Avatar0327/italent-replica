@@ -39,6 +39,19 @@ export interface ItemWorld {
   readonly transferSources: ReadonlyMap<string, string | null>;
 }
 
+/** 生成行跟随暂存的来源组织行（§3 暂存明细，DEC-644 A-8）：只做授权与格式校验，不进业务校验、基线、生成依据与执行。 */
+export const followsStaged = (row: { readonly generatedByItemId: string | null }, staged: ReadonlySet<string>) =>
+  row.generatedByItemId !== null && staged.has(row.generatedByItemId);
+
+/**
+ * 参加整单业务校验与基线的调动行（P2-09）：去掉跟随暂存来源的生成行。提交 / 重提、审批中编辑、同意前兜底与路由 7
+ * 都经 `assertWhole` / `checkWorld` 用这一份；授权（§6.3）仍对全部行判。
+ */
+export function liveTransfers(world: Pick<ItemWorld, 'items' | 'transfers'>): TransferItem[] {
+  const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  return world.transfers.filter((row) => !followsStaged(row, staged));
+}
+
 /** `view` 可以是改后的头（审批中编辑的候选状态）；组织快照按它的生效日取。 */
 export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView): Promise<ItemWorld> {
   const items = await loadItems(tx, tenantId, view.id);

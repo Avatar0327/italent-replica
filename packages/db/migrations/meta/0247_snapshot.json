@@ -1,5 +1,5 @@
 {
-  "id": "6f0fdd95-8fe7-454b-ba46-8770542730b0",
+  "id": "95447a0d-c880-4b8c-91ed-e3d3c1e4b5ce",
   "prevId": "127594c3-2bc5-4803-b0b1-5d7f3f70a3d5",
   "version": "7",
   "dialect": "postgresql",
@@ -17257,6 +17257,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "native_region_code": {
+          "name": "native_region_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "marry_category": {
           "name": "marry_category",
           "type": "text",
@@ -17586,6 +17592,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "native_region_level": {
+          "name": "native_region_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -17614,6 +17627,21 @@
           "columnsTo": [
             "tenant_id",
             "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "personnel_employee_versions_native_region_fk": {
+          "name": "personnel_employee_versions_native_region_fk",
+          "tableFrom": "personnel_employee_versions",
+          "tableTo": "admin_regions",
+          "columnsFrom": [
+            "native_region_code",
+            "native_region_level"
+          ],
+          "columnsTo": [
+            "code",
+            "level"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -17662,6 +17690,10 @@
         "personnel_employee_custom_fields_object": {
           "name": "personnel_employee_custom_fields_object",
           "value": "jsonb_typeof(\"personnel_employee_versions\".\"custom_fields\") = 'object'"
+        },
+        "personnel_employee_versions_native_region_level": {
+          "name": "personnel_employee_versions_native_region_level",
+          "value": "\"personnel_employee_versions\".\"native_region_level\" = 1"
         },
         "personnel_employee_revision_positive": {
           "name": "personnel_employee_revision_positive",
@@ -76197,18 +76229,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "assessment_id": {
-          "name": "assessment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "assessment_receipt_at": {
-          "name": "assessment_receipt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "revision": {
           "name": "revision",
           "type": "integer",
@@ -76402,21 +76422,6 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
-        },
-        "onboarding_task_assessment_fk": {
-          "name": "onboarding_task_assessment_fk",
-          "tableFrom": "onboarding_integration_tasks",
-          "tableTo": "employment_probation_assessments",
-          "columnsFrom": [
-            "tenant_id",
-            "assessment_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -76436,14 +76441,6 @@
             "tenant_id",
             "plan_id",
             "task_key"
-          ]
-        },
-        "onboarding_task_assessment_unique": {
-          "name": "onboarding_task_assessment_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "assessment_id"
           ]
         }
       },

@@ -137,29 +137,17 @@ const covering = (day: string) => sql`o.period_start <= ${day}::date AND o.perio
     ) sv WHERE sv.stop_date >= ${day}::date
   )`;
 
-export async function listCapacities(
-  tx: Tx,
-  tenantId: string,
-  asOf: string,
-  filters: {
-    orgId?: string;
-    schemeId?: string;
-    periodStart?: string;
-    scope?: Parameters<typeof scopeSql>[0];
-    /** 只取期间覆盖该日、方案在该日有效的对象（人员流动看板 / 组织编制统计按时点取数用）。 */
-    covering?: string;
-  },
-  page: { limit: number; offset: number },
-): Promise<CapacityRecord[]> {
-  if (
-    !Number.isInteger(page.limit) ||
-    page.limit < 1 ||
-    page.limit > 200 ||
-    !Number.isSafeInteger(page.offset) ||
-    page.offset < 0
-  ) {
-    throw new AppError('VALIDATION_FAILED', '分页参数超出允许范围');
-  }
+interface CapacityFilters {
+  orgId?: string;
+  orgIds?: readonly string[];
+  schemeId?: string;
+  periodStart?: string;
+  scope?: Parameters<typeof scopeSql>[0];
+  /** 只取期间覆盖该日、方案在该日有效的对象。 */
+  covering?: string;
+}
+
+function capacityCandidates(tenantId: string, asOf: string, filters: CapacityFilters) {
   const conditions = [sql`o.tenant_id = ${tenantId}`];
   if (filters.scope)
     conditions.push(
@@ -172,12 +160,47 @@ export async function listCapacities(
   if (filters.schemeId) conditions.push(sql`o.scheme_id = ${filters.schemeId}::uuid`);
   if (filters.periodStart) conditions.push(sql`o.period_start = ${filters.periodStart}::date`);
   if (filters.covering) conditions.push(covering(filters.covering));
+  if (filters.orgIds) {
+    conditions.push(sql`o.org_id IN (
+      SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(filters.orgIds)}::jsonb)
+    )`);
+  }
+  conditions.push(sql`EXISTS (
+    SELECT 1 FROM establishment_versions v WHERE v.tenant_id = o.tenant_id
+      AND v.object_id = o.id AND v.start_date <= ${asOf}::date
+  )`);
+  return sql.join(conditions, sql` AND `);
+}
+
+export async function countCapacities(tx: Tx, tenantId: string, asOf: string, filters: CapacityFilters) {
+  const [row] = rowsOf<{ total: string }>(
+    await tx.execute(sql`
+      SELECT count(*)::text AS total FROM establishment_objects o
+      WHERE ${capacityCandidates(tenantId, asOf, filters)}
+    `),
+  );
+  return Number(row!.total);
+}
+
+export async function listCapacities(
+  tx: Tx,
+  tenantId: string,
+  asOf: string,
+  filters: CapacityFilters,
+  page: { limit: number; offset: number },
+): Promise<CapacityRecord[]> {
+  if (
+    !Number.isInteger(page.limit) ||
+    page.limit < 1 ||
+    page.limit > 200 ||
+    !Number.isSafeInteger(page.offset) ||
+    page.offset < 0
+  ) {
+    throw new AppError('VALIDATION_FAILED', '分页参数超出允许范围');
+  }
   const result = await tx.execute(sql`
-    SELECT o.id FROM establishment_objects o
-    WHERE ${sql.join(conditions, sql` AND `)} AND EXISTS (
-      SELECT 1 FROM establishment_versions v WHERE v.tenant_id = o.tenant_id
-        AND v.object_id = o.id AND v.start_date <= ${asOf}::date
-    ) ORDER BY o.period_start, o.org_id, o.id LIMIT ${page.limit} OFFSET ${page.offset}
+    SELECT o.id FROM establishment_objects o WHERE ${capacityCandidates(tenantId, asOf, filters)}
+    ORDER BY o.period_start, o.org_id, o.id LIMIT ${page.limit} OFFSET ${page.offset}
   `);
   const rows = rowsOf<{ id: string }>(result);
   return readCapacityBatch(

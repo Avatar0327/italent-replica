@@ -98,6 +98,12 @@ export async function hiddenTransferIds(
   return new Set(transfers.filter((row) => !shown.has(row.id)).map((row) => row.id));
 }
 
+/** 调动分区对本人是否披露，与读接口同一判定：分区字段全被遮蔽时整区不披露，连行数也不能回显（第 5 轮 P2-02）。 */
+export async function transferSectionShown(tx: Tx, deps: Deps, ctx: TenantContext): Promise<boolean> {
+  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
+  return transferSectionDisclosed({ fields });
+}
+
 /**
  * 错误信封里调动行的隐藏集合 = 读接口看不到的行 ∪（调动分区字段全被遮蔽时的全部行）（第 3 轮 P2-2）。
  * 读接口在分区字段全遮蔽时整个分区不披露，信封也不能带任何调动行 ID。写路径的“行不可达”判定仍用 `hiddenTransferIds`。
@@ -109,8 +115,7 @@ export async function hiddenTransferRows(
   adjustmentId: string,
   hiddenOrg: ReadonlySet<string>,
 ): Promise<ReadonlySet<string>> {
-  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
-  if (transferSectionDisclosed({ fields })) return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg);
+  if (await transferSectionShown(tx, deps, ctx)) return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg);
   return new Set((await loadTransfers(tx, ctx.tenantId, adjustmentId)).map((row) => row.id));
 }
 

@@ -6,6 +6,7 @@ import { sql, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { rowsOf } from '../org/read-model.js';
 import type { WriteContext } from './service.js';
+import type { TransferItem } from './transfer-items-store.js';
 
 export interface OrgItemContent {
   readonly name: string | null;
@@ -183,8 +184,18 @@ export async function loadItemTrail(tx: Tx, tenantId: string, items: readonly Or
   );
 }
 
+/**
+ * 本条命令实际删除 / 生成的调动生成行（内部列，响应前由路由剥掉）：随结果存进命令台账，
+ * 同键重放按这批行的新旧两侧用当前权限重判，不重写（P2-03）。
+ */
+export interface GeneratedBasis {
+  readonly removed: readonly TransferItem[];
+  readonly created: readonly TransferItem[];
+}
+
 export interface ItemsResult {
   readonly adjustmentId: string;
   readonly revision: number;
   readonly items: readonly OrgItem[];
+  readonly generated?: GeneratedBasis;
 }

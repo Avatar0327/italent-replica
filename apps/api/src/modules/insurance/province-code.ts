@@ -1,4 +1,4 @@
-import { adminRegions, eq, type Tx } from '@italent/db';
+import { adminRegions, eq, pgErrorCode, type Tx } from '@italent/db';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 
@@ -14,9 +14,10 @@ export function provinceCodeError(field: string, reason: ProvinceCodeReason) {
 }
 
 /** F-605 §2：各业务入口在通过自身授权后，使用同一省级字典语义。 */
-export async function validateProvinceCode(tx: Tx, code: string | null | undefined, field: string) {
+export async function validateProvinceCode(tx: Tx, code: unknown, field: string) {
   if (code === null || code === undefined) return;
-  if (!provinceCodeSchema.safeParse(code).success) throw provinceCodeError(field, 'REGION_CODE_INVALID');
+  if (typeof code !== 'string' || !provinceCodeSchema.safeParse(code).success)
+    throw provinceCodeError(field, 'REGION_CODE_INVALID');
   const [region] = await tx
     .select({ level: adminRegions.level })
     .from(adminRegions)
@@ -24,4 +25,38 @@ export async function validateProvinceCode(tx: Tx, code: string | null | undefin
     .limit(1);
   if (!region) throw provinceCodeError(field, 'REGION_CODE_NOT_FOUND');
   if (region.level !== 1) throw provinceCodeError(field, 'REGION_NOT_PROVINCE');
+}
+
+/** F-605 §2：保存点回滚后，仅省份外键冲突可以重新查字典并映射为字段错误。 */
+export async function writeWithProvinceCode(
+  tx: Tx,
+  code: unknown,
+  field: string,
+  constraint: string,
+  write: (tx: Tx) => Promise<unknown>,
+) {
+  if (typeof code !== 'string') {
+    await write(tx);
+    return;
+  }
+  try {
+    await tx.transaction(write);
+  } catch (error) {
+    if (pgErrorCode(error) === '23503' && violatedConstraint(error, constraint))
+      await validateProvinceCode(tx, code, field);
+    throw error;
+  }
+}
+
+function violatedConstraint(error: unknown, name: string): boolean {
+  for (let depth = 0; depth < 5 && typeof error === 'object' && error !== null; depth++) {
+    const { constraint, constraint_name, cause } = error as {
+      constraint?: unknown;
+      constraint_name?: unknown;
+      cause?: unknown;
+    };
+    if (constraint === name || constraint_name === name) return true;
+    error = cause;
+  }
+  return false;
 }
