@@ -219,7 +219,7 @@ export interface Send {
     verify?(latest: Values): void;
   };
   /** 明确拒绝后重读；409 revision 冲突仍由内核展示差异、显式确认。 */
-  rejected?(): Promise<void>;
+  rejected?(error: unknown): Promise<void>;
 }
 /**
  * 一个提交点（resource + 对象 id + 动作）：409 冲突、结果未知、明确拒绝都交内核；服务端要求二次确认时
@@ -276,7 +276,7 @@ export function useInternCommand(
         const status = (error as { status?: number } | undefined)?.status;
         if (status && [403, 409, 422].includes(status)) {
           if ((error as { code?: string }).code === 'REVISION_CONFLICT') await cmd.form.reload?.();
-          else await send.rejected?.();
+          else await send.rejected?.(error);
         }
         throw error;
       } finally {

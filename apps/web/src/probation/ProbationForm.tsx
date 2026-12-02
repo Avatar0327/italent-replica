@@ -18,6 +18,7 @@ import { useRead } from '../part-time/useRead.js';
 import { EmploymentProvince } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
+import { useProvinceDenial } from '../shared/useProvinceDenial.js';
 import {
   regularizeSend,
   targetOf,
@@ -498,13 +499,14 @@ function useRegularizationTarget(
   draft: ApplicationDraft | undefined,
   opening: Latest,
   read: EditorProps['read'],
-  found: (names: Values) => void,
+  fresh: Latest | undefined,
+  setNames: React.Dispatch<React.SetStateAction<Values>>,
 ) {
   const readDraft = useDraftRead(employeeId);
-  if (!draft) return targetOf(employeeId, opening, read);
-  return targetOf(employeeId, draft, async (): Promise<Latest> => {
+  if (!draft) return targetOf(employeeId, fresh ?? opening, read);
+  return targetOf(employeeId, fresh ?? draft, async (): Promise<Latest> => {
     const latest = await readDraft(draft.id);
-    found(latest.names);
+    setNames((saved) => ({ ...saved, ...latest.names }));
     return { id: employeeId, revision: latest.revision, values: latest.values };
   });
 }
@@ -522,6 +524,7 @@ function RegularizeEditor(props: RegularizeProps) {
   const draft = application ? (own?.draft ?? recovery?.draft) : undefined;
   const temporary = application && !draft ? recovery?.temporary : undefined;
   const [form] = Form.useForm();
+  const denial = useProvinceDenial(form, object, draft?.id ?? employeeId);
   const results = useResults();
   const pending = useTemporaryResult(form, temporary, results);
   // 草稿单的已存结果名称（保存时名称）：打开时取原单，409 重读 / 暂存冲突进入别的单时取最新一次读到的
@@ -529,11 +532,10 @@ function RegularizeEditor(props: RegularizeProps) {
   const options = withSaved(results.options, draft ? names : pending);
   // 第二步的 If-Match 是草稿单 revision：409 重读读草稿单并投影全部字段（同一次 GET，rf347_1 P2-1），
   // 未改的字段随最新；恢复槽仍是员工（换入口也绕不开未知锁）
-  const target = useRegularizationTarget(employeeId, draft, opening, read, (latest) =>
-    setNames((saved) => ({ ...saved, ...latest })),
-  );
+  const target = useRegularizationTarget(employeeId, draft, opening, read, denial.latest, setNames);
   const cmd = useProbationCommand(employees, target, application ? 'apply' : 'regularize', () => refresh());
-  const provinceEditable = !!application && allowed && province.editable && Object.hasOwn(cmd.full, workplaceProvince);
+  const showProvince = application && denial.ready && province.visible;
+  const provinceEditable = !!showProvince && allowed && province.editable && Object.hasOwn(cmd.full, workplaceProvince);
   const fields = provinceEditable ? [...dateFields, workplaceProvince] : dateFields;
   const openingControls = projectFields(opening.values, dateFields);
   const stagedAt = { revision: recovery?.revision ?? 0, values: temporary?.values ?? openingControls };
@@ -547,7 +549,7 @@ function RegularizeEditor(props: RegularizeProps) {
   });
   const autoSubmit = useRef(false);
   // 表单锁与暂存按钮只看命令状态与权限；暂存不校验必填，启用字典为空也能暂存（rf347_1 P2-5）
-  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed;
+  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed || !!denial.reading;
   // 新建提交要有启用的试用结果；已存草稿带着已存结果提交，不受启用字典为空限制（F-347 e）
   const submitLocked = !draft && !results.options.length;
   const { destination, ...sends } = useSends(employeeId, fields, (made, values) =>
@@ -559,6 +561,7 @@ function RegularizeEditor(props: RegularizeProps) {
     const confirmed = cmd.confirmedValues(fields);
     const changed = !!draft && fields.some((field) => !sameValue(values[field], confirmed[field]));
     const send = regularizeSend(sends, { application, draft, changed }, values);
+    if (showProvince) send.rejected = (cause) => denial.recover(cause, cmd.form, target.read!);
     if (!(await cmd.submit(values, fields, send))) return;
     // 建草稿 / 改草稿已确认才自动进入提交（同实习）；提交失败时草稿保留，由用户显式重提同一张单
     if (application && (!draft || changed)) return void (autoSubmit.current = true);
@@ -592,7 +595,7 @@ function RegularizeEditor(props: RegularizeProps) {
         initial={draft?.values ?? { ...opening.values, ...temporary?.values }}
         results={options}
         date={dateAccess}
-        province={application && province.visible ? { values: cmd.full, editable: provinceEditable } : undefined}
+        province={showProvince ? { values: cmd.full, editable: provinceEditable } : undefined}
       />
     </Shell>
   );

@@ -16,6 +16,7 @@ import { refPaths } from '../part-time/references.js';
 import { EmploymentProvince } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
+import { useProvinceDenial } from '../shared/useProvinceDenial.js';
 import type { Latest } from '../foundation/forms/store.js';
 import {
   employeePath,
@@ -116,7 +117,11 @@ function useRegularizeRead(employeeId: string, draft: ApplicationDraft | undefin
   };
 }
 
-function useRejectedRead(read: () => Promise<Latest>, refresh: FormProps['refresh']) {
+function useRejectedRead(
+  read: () => Promise<Latest>,
+  refresh: FormProps['refresh'],
+  recover: (cause: unknown) => Promise<boolean> | undefined,
+) {
   const [latest, setLatest] = useState<Latest>();
   const [readError, setReadError] = useState(false);
   const [reading, setReading] = useState(false);
@@ -134,7 +139,11 @@ function useRejectedRead(read: () => Promise<Latest>, refresh: FormProps['refres
       setReading(false);
     }
   };
-  return { latest, readError, reading, reread };
+  const rejected = async (cause: unknown) => {
+    setLatest(undefined);
+    if (!(await recover(cause))) await reread();
+  };
+  return { latest, readError, reading, reread, rejected };
 }
 
 /** intern-views：按写后本单的真实状态选择视图，不按浏览器日期推算。 */
@@ -178,26 +187,28 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
   const autoSubmit = useRef<Located>(undefined);
   const permissions = usePermissions(object);
   const permission = permissions.snapshot.objects[object];
+  const operations = permission?.dataOperations;
   const [form] = Form.useForm();
-  const baseline = draft?.values ?? opening.values;
+  const denial = useProvinceDenial(form, object, draft?.id ?? employeeId);
+  const baseline = denial.latest?.values ?? draft?.values ?? opening.values;
   const readCurrent = useRegularizeRead(employeeId, draft, read);
-  const target = { id: employeeId, revision: draft?.revision ?? opening.revision, baseline, read: readCurrent };
+  const revision = denial.latest?.revision ?? draft?.revision ?? opening.revision;
+  const target = { id: employeeId, revision, baseline, read: readCurrent };
   const settled = useSettledRefresh(!!application, !!draft, refresh);
   const cmd = useInternCommand(interns, target, application ? 'apply' : 'regularize', settled);
-  const readback = useRejectedRead(readCurrent, refresh);
-  const current = cmd.form.state?.latest?.values ?? readback.latest?.values ?? baseline;
-  const provinceEditable =
-    !!application && !draft && !!permission?.dataOperations.update && Object.hasOwn(current, workplaceProvince);
+  const readback = useRejectedRead(readCurrent, refresh, (cause) =>
+    permission?.viewableFields.includes(workplaceProvince)
+      ? denial.recover(cause, cmd.form, readCurrent, () => forgetDraftProvince(draft, saved.put))
+      : undefined,
+  );
+  const current = denial.ready ? (cmd.form.state?.latest?.values ?? readback.latest?.values ?? baseline) : {};
+  const provinceEditable = application && !draft && operations?.update && Object.hasOwn(current, workplaceProvince);
   const editable = editableFields(provinceEditable ? [...formFields, workplaceProvince] : formFields, permission);
   useDraftRefill(cmd.form, editable, form);
   const [error, setError] = useState<unknown>();
-  const locked =
-    cmd.disabled ||
-    readback.reading ||
-    readback.readError ||
-    !permission?.dataOperations.create ||
-    !permissions.can('Employment.Create') ||
-    (application && (!permission?.dataOperations.update || !permissions.can('Employment.Submit')));
+  const readable = !denial.reading && !readback.reading && !readback.readError;
+  const mayApply = !application || (operations?.update && permissions.can('Employment.Submit'));
+  const locked = cmd.disabled || !readable || !operations?.create || !permissions.can('Employment.Create') || !mayApply;
   const firstBody = application ? applicationBody : regularizeBody;
   // 用户显式提交（含重提）领新票；自动提交第二步沿用第一步的票据，贯穿“创建 → 提交”整条链
   const submit = async (carried?: Located) => {
@@ -223,7 +234,7 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
           if (application) created = createdDraft(receipt, values);
           return { path: employeePath(employeeId), id: employeeId, revision: Number(receipt.employeeRevision) };
         },
-        rejected: readback.reread,
+        rejected: readback.rejected,
       });
       if (!done) return;
       if (created) {
@@ -253,6 +264,12 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
   return { form, baseline, current, permission, editable, cmd, error, locked, submit, draft, readback };
 }
 type Located = ReturnType<FormProps['navigation']>;
+
+function forgetDraftProvince(draft: ApplicationDraft | undefined, put: (draft: ApplicationDraft) => void) {
+  if (!draft) return;
+  const { [workplaceProvince]: _province, ...values } = draft.values;
+  put({ ...draft, values });
+}
 
 function RegularizeEditor(props: EditorProps) {
   const { form, baseline, current, permission, editable, cmd, error, locked, submit, draft, readback } =

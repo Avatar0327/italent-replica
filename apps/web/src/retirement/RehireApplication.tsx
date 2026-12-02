@@ -1,6 +1,6 @@
-import { Alert, Button, Descriptions, Form, Modal, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Modal, Space, message } from 'antd';
 import { useCallback, useState } from 'react';
-import { ApiError, rejectionMessage } from '../foundation/client.js';
+import { rejectionMessage } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { FormLock } from '../foundation/forms/FormLock.js';
 import { slotKey } from '../foundation/forms/slot.js';
@@ -27,6 +27,7 @@ import {
 import { RehireFields } from './RehirePlan.js';
 import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
+import { useProvinceDenial } from '../shared/useProvinceDenial.js';
 import type { Latest } from '../foundation/forms/store.js';
 
 const businesses = `${apiRoot}/businesses`;
@@ -54,16 +55,13 @@ export function RehireApplication(props: Props) {
 }
 
 type EditorProps = Props & { opening: Latest; read(): Promise<Latest> };
-function refreshProvinceOnDenial(error: unknown, form: ReturnType<typeof Form.useForm>[0], refresh: () => void) {
-  if (!(error instanceof ApiError) || ![403, 404].includes(error.status)) return;
-  form.resetFields([place]);
-  refresh();
-}
-
 function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorProps) {
   const [form] = Form.useForm();
   const [saved, setSaved] = useState(false);
-  const [snapshot, setSnapshot] = useState(opening);
+  const [confirmedSnapshot, setSnapshot] = useState(opening);
+  const denial = useProvinceDenial(form, object, id ?? employeeId);
+  const snapshot =
+    denial.latest && denial.latest.revision >= confirmedSnapshot.revision ? denial.latest : confirmedSnapshot;
   const employee = employeePath(employeeId);
   const collection = `${employee}/businesses`;
   const path = id ? slotKey(businesses, id) : collection;
@@ -76,25 +74,29 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     : applicantFields.filter(
         (key) => fieldAccess(permission, rehireFields[key as keyof typeof rehireFields] ?? key).editable,
       );
-  if (!id && permissions.field(place).editable) availableFields.push(place);
+  if (!id && denial.ready && permissions.field(place).editable) availableFields.push(place);
   const editable = writable ? availableFields : [];
   const target = { ...snapshot, baseline: snapshot.values, read, collection: !id };
   const cmd = useRetireCommand(id ? businesses : collection, target, 'retire_rehire', async () => {});
   useDraftRefill(cmd.form, editable, form);
 
   const watched = Form.useWatch([], { form, preserve: true }) as Values | undefined;
-  const bodyOf = (values: Values) => rehireApplicationBody(id ? { ...cmd.full, ...values } : values);
+  const bodyOf = (values: Values) => rehireApplicationBody({ ...(id && cmd.full), [place]: undefined, ...values });
   const draft = projectFields(watched, editable);
   const preview = useRetirementPreview(`${employee}/forward-update-preview`, bodyOf(draft));
-  const locked = cmd.disabled || editable.length === 0 || !access.preview;
+  const locked = cmd.disabled || denial.reading || editable.length === 0 || !access.preview;
   const changed = !id || !sameValue(draft.effectiveDate, cmd.full.effectiveDate);
   const formValues = async () => {
     const values = await form.validateFields().catch(() => undefined);
     return values && projectFields(values as Values, editable);
   };
+  const rejected = async (error: unknown) => {
+    if (permissions.field(place).visible && (await denial.recover(error, cmd.form, read, preview.reset)))
+      void message.error(rejectionMessage(error));
+  };
   const runPreview = async () => {
     const values = await formValues();
-    if (values) await preview.run(bodyOf(values));
+    if (values) await rejected(await preview.run(bodyOf(values)));
   };
   const submit = async () => {
     const values = await formValues();
@@ -128,11 +130,11 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
         setSaved(true);
       } else onCreated(confirmed.id);
     } catch (error) {
-      if (cmd.form.peek()?.status !== 'unknown') refreshProvinceOnDenial(error, form, permissions.refresh);
+      await rejected(error);
     }
   };
 
-  const current = cmd.form.state?.latest?.values ?? snapshot.values;
+  const current = denial.ready ? cmd.full : { effectiveDate: cmd.full.effectiveDate };
   return { form, cmd, access, editable, locked, changed, preview, runPreview, submit, saved, setSaved, current };
 }
 
@@ -197,14 +199,14 @@ function RehireEditor(props: EditorProps) {
             )
           )}
           {!id && <RehireFields editable={editable} />}
-          <RehireProvince editable={editable.includes(place)} existing={!!id} values={current} />
+          <RehireProvince editable={editable.includes(place)} values={current} />
         </Form>
       </FormLock>
     </Modal>
   );
 }
 
-function RehireProvince({ editable, existing, values }: { editable: boolean; existing: boolean; values: Values }) {
+function RehireProvince({ editable, values }: { editable: boolean; values: Values }) {
   const access = usePermissions(object).field(place);
   if (!access.visible) return null;
   if (editable)
@@ -213,7 +215,7 @@ function RehireProvince({ editable, existing, values }: { editable: boolean; exi
         <ProvinceSelect label={provinceText.place} />
       </Form.Item>
     );
-  if (existing && !Object.hasOwn(values, place)) return null;
+  if (!Object.hasOwn(values, place)) return null;
   return (
     <Form.Item label={provinceText.place}>
       <ProvinceName value={values[place]} />
