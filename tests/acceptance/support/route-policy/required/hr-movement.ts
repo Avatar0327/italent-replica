@@ -73,6 +73,9 @@ function report(path: string): Obligation[] {
     {
       ...access,
       need: { scope: 'list', predicate: 'hrMovement.visibility' },
+      ...(path === REPORT_EXPORT
+        ? { note: 'F-605 S5：编制 CSV 复用报表范围与期末日方案口径，只有编制对象、七列及本级编制合计' }
+        : {}),
       at: [
         ...access.at,
         entry,
@@ -93,7 +96,48 @@ function report(path: string): Obligation[] {
         },
         ...(path === REPORT_EXPORT
           ? ([
-              { role: 'call', unit: `${ROUTES}#route:GET ${path}`, anchor: 'return exportReportCsv(' },
+              {
+                role: 'call',
+                unit: `${ROUTES}#route:GET ${path}`,
+                anchor: 'return exportFlowCsv(c, deps, ctx, table!)',
+              },
+              { role: 'call', unit: `${ROUTES}#exportFlowCsv`, anchor: 'return exportReportCsv(' },
+              {
+                role: 'scope',
+                unit: 'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
+                anchor: 'const scope = await requestScope(c, deps, base, object)',
+              },
+              {
+                role: 'call',
+                unit: `${ROUTES}#route:GET ${REPORT_EXPORT}`,
+                anchor: 'return exportEstablishmentCsv(c, deps, ctx)',
+              },
+              {
+                role: 'call',
+                unit: `${ROUTES}#exportEstablishmentCsv`,
+                anchor: 'await loadEstablishmentReport(deps, ctx, period, departmentId)',
+              },
+              {
+                role: 'scope',
+                unit: `${ROUTES}#loadEstablishmentReport`,
+                anchor: 'countCapacities(tx, base.tenantId, day, { scope, covering: day, orgIds })',
+              },
+              {
+                role: 'scope',
+                unit: `${DATA}#loadEstablishment`,
+                anchor: 'listCapacities(tx, a.tenantId, day, filters, { limit, offset })',
+              },
+              {
+                role: 'scope',
+                unit: `${DATA}#loadEstablishment`,
+                anchor: 'snapshots(tx, { ...a, asOf: day }, [day],',
+              },
+              {
+                role: 'impl',
+                unit: 'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff',
+                anchor: 'matchesOccupancy(m.occupancy, e.occupancyRanges)',
+              },
+              { role: 'call', unit: `${ROUTES}#exportEstablishmentCsv`, anchor: "rowHeader: '编制对象'" },
               { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'recordOperationLog(tx, {' },
               { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'return c.body(file)' },
             ] satisfies Evidence[])
@@ -188,7 +232,7 @@ export const HR_MOVEMENT: RequiredTable = {
         {
           role: 'scope',
           unit: `${DATA}#loadEstablishment`,
-          anchor: 'listCapacities(tx, a.tenantId, day, { scope: a.scope, covering: day }, { limit, offset })',
+          anchor: 'listCapacities(tx, a.tenantId, day, filters, { limit, offset })',
         },
         {
           role: 'impl',

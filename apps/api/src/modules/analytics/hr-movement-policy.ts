@@ -59,6 +59,7 @@ export const HR_MOVEMENT_POLICIES = defineTable('hr-movement', {
   ),
   [`GET ${HR_MOVEMENT_BASE}/reports/:report/export`]: report(
     ['file'],
-    'F-482 / F-605 §7：员工流动 CSV、各月及各机构 XLSX 复用授权投影，成功日志提交后交付',
+    'F-482 各月 / 各机构 XLSX；F-605 §7 员工流动 CSV 复用授权投影，组织编制 CSV 只含授权编制对象行名、' +
+      '方案口径七列和本级编制合计。同页面报表投影，成功操作日志提交后交付',
   ),
 });

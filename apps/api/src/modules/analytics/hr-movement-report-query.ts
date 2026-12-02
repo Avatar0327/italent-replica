@@ -19,7 +19,7 @@ const integer = (raw: string | undefined, name: string, min: number, max: number
 };
 
 /** 年份默认 asOf 所在年；各机构默认该年最后可用的月份。 */
-function periodOf(c: Context, asOf: string): ReportPeriod {
+export function periodOf(c: Context, asOf: string): ReportPeriod {
   const thisYear = Number(asOf.slice(0, 4));
   const year = integer(c.req.query('year'), 'year', 1900, thisYear) ?? thisYear;
   const last = year === thisYear ? Number(asOf.slice(5, 7)) : 12;

@@ -75,6 +75,10 @@ export interface TransferGate {
     view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
+  /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
+  reach(tx: Tx, employeeId: string): Promise<void>;
+  /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
+  generated(): TransferGate;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
   rejudge(
     tx: Tx,
@@ -140,7 +144,11 @@ export interface TransferWrite {
   readonly result: TransferResult;
 }
 
-/** 路由 16：新增一行；同单已有该员工、超过 500 条、目标 / 来源不在调整范围均拒绝。 */
+/**
+ * 路由 16：新增一行；同单已有该员工、超过 500 条、目标 / 来源不在调整范围均拒绝。员工的范围与授权已在命令守卫里
+ * 先判（路由 `check`），这里的上限 / 重复回执只按申请人可见的行（`hiddenTransfers` 为读接口看不到的调动行，P2-02）；
+ * 调动分区整区不可见时为 null，413 只按实际总数拒绝、不回显行数（第 5 轮 P2-02）。
+ */
 export async function addTransferItem(
   tx: Tx,
   ctx: WriteContext,
@@ -148,45 +156,68 @@ export async function addTransferItem(
   input: AddTransferInput,
   gate: TransferGate,
   hidden: ReadonlySet<string>,
+  hiddenTransfers: ReadonlySet<string> | null,
 ): Promise<TransferWrite> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  const count = world.transfers.length + 1;
-  if (count > TRANSFER_ITEM_LIMIT) {
-    throw new AppError('PAYLOAD_TOO_LARGE', `调动明细最多 ${TRANSFER_ITEM_LIMIT} 条`, {
-      reason: 'ORG_ADJUSTMENT_LIMIT_EXCEEDED',
-      section: 'transfer',
-      limit: TRANSFER_ITEM_LIMIT,
-      count,
-    });
-  }
+  const shown = hiddenTransfers && world.transfers.filter((row) => !hiddenTransfers.has(row.id)).length + 1;
+  assertTransferLimit(world.transfers.length + 1, shown ?? undefined);
   if (world.transfers.some((row) => row.employeeId === input.employeeId)) throw duplicate(input.employeeId);
   const draft = draftOf(EMPTY, input);
   assertOrgItemTarget(world, draft, hidden);
   const prepared = await gate.save(tx, view, input.employeeId, draft, null);
   const base = await captureBaseline(tx, ctx.tenantId, input.employeeId, view.effectiveDate);
-  const row: TransferItem = {
+  const seq = await nextTransferSeq(tx, ctx.tenantId, id);
+  const row = newTransferRow(ctx, id, input.employeeId, draft, prepared, seq, base, null);
+  assertTransferInRange(world, row, base.departmentId);
+  await insertTransfer(tx, row);
+  return { status: 201, result: await finish(tx, ctx, world, 'org-adjustment.transfer-item.create', [[null, row]]) };
+}
+
+/**
+ * 500 条上限（§5.6）：`total` 为写入后的总数（含申请人看不到的行），只用来判；回执的 `count` 只给申请人可见的行数
+ * （`shown`，含本次），不给则不回显。手写行与换负责人生成行共用；生成行的候选含范围外员工，不回显（P2-02）。
+ */
+export function assertTransferLimit(total: number, shown?: number) {
+  if (total <= TRANSFER_ITEM_LIMIT) return;
+  throw new AppError('PAYLOAD_TOO_LARGE', `调动明细最多 ${TRANSFER_ITEM_LIMIT} 条`, {
+    reason: 'ORG_ADJUSTMENT_LIMIT_EXCEEDED',
+    section: 'transfer',
+    limit: TRANSFER_ITEM_LIMIT,
+    ...(shown === undefined ? {} : { count: shown }),
+  });
+}
+
+/** 新行：内容 + gate 规范化结果 + 基线；生成行（11c2）带来源组织行与原因，手写行传 null。 */
+export function newTransferRow(
+  ctx: WriteContext,
+  adjustmentId: string,
+  employeeId: string,
+  draft: TransferContent,
+  prepared: TransferInput,
+  seq: number,
+  base: { readonly recordId: string; readonly revision: number },
+  generated: { readonly itemId: string; readonly reason: string } | null,
+): TransferItem {
+  return {
     ...draft,
     ...resolved(prepared),
     id: randomUUID(),
     tenantId: ctx.tenantId,
-    adjustmentId: id,
-    seq: await nextTransferSeq(tx, ctx.tenantId, id),
-    employeeId: input.employeeId,
+    adjustmentId,
+    seq,
+    employeeId,
     baseRecordId: base.recordId,
     baseEmployeeRevision: base.revision,
     positionItemId: null, // 同单职位引用随 11d
-    generatedByItemId: null,
-    generatedReason: null,
+    generatedByItemId: generated?.itemId ?? null,
+    generatedReason: generated?.reason ?? null,
     createdBusinessId: null,
     execPhase: 0,
     executionResult: null,
     executionReason: null,
     executionMessage: null,
   };
-  assertTransferInRange(world, row, base.departmentId);
-  await insertTransfer(tx, row);
-  return { status: 201, result: await finish(tx, ctx, world, 'org-adjustment.transfer-item.create', [[null, row]]) };
 }
 
 /** 路由 17：改一行内容（员工与基线不变）。生成行（11c2）不能单独改。 */
@@ -295,7 +326,7 @@ function ownRow(world: ItemWorld, itemId: string): TransferItem {
   return row;
 }
 
-const duplicate = (employeeId: string) =>
+export const duplicate = (employeeId: string) =>
   new AppError('CONFLICT', '本单已有该员工的调动明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE', employeeId });
 
 /** 生效日现行任职 + 员工 revision；没有现行任职的员工不能调动；同日入职走 11c2 才开放。 */
