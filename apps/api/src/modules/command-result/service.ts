@@ -7,14 +7,22 @@ import type { TenantContext } from '../../tenant-context.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
+import { INTEGRATION_FORM_RESULT } from '../onboarding/integration-task-result.js';
 import { PREPARATION_COMMAND_RESULTS } from '../onboarding/preparation-work-result.js';
 import { WELCOME_COMMAND_RESULTS } from '../onboarding/welcome-result.js';
-import { createCommandResultRegistry, type CommandResultDeps, type CommandResultRegistration } from './registry.js';
+import {
+  createCommandResultRegistry,
+  voidedSchema,
+  type CommandResultDeps,
+  type CommandResultRegistration,
+  type VoidedChecks,
+} from './registry.js';
 
 const commandResultRegistry = createCommandResultRegistry([
   ...ESIGN_COMMAND_RESULTS,
   ...INTEGRATION_POOL_COMMAND_RESULTS,
   ...INTEGRATION_SCHEME_COMMAND_RESULTS,
+  INTEGRATION_FORM_RESULT,
   ...PREPARATION_COMMAND_RESULTS,
   ...WELCOME_COMMAND_RESULTS,
 ]);
@@ -94,6 +102,16 @@ export async function readOwnCommandResult(
   };
 }
 
+/**
+ * 作废行整体按登记类型的严格 schema 解析（F-599 第 4 轮）：复核字段（`ref`、`orgIds`、是否改组织的标记）逐项
+ * 与写入口登记的内容同口径，缺字段、多字段、类型或格式不符都是台账异常，返回 undefined，调用方一律按不存在，
+ * 不得把“缺键”当作合法省略而放宽授权。
+ */
+function voidedChecks(registration: CommandResultRegistration, body: unknown): VoidedChecks | undefined {
+  const parsed = (registration.voidedPayload ?? voidedSchema({})).safeParse(body);
+  return parsed.success ? (parsed.data as VoidedChecks) : undefined;
+}
+
 async function voidedVisible(
   tx: Tx,
   deps: CommandResultDeps | undefined,
@@ -101,10 +119,10 @@ async function voidedVisible(
   registration: CommandResultRegistration,
   body: unknown,
 ) {
-  if (!deps) return false;
-  const { ref } = (body ?? {}) as { ref?: unknown };
+  const checks = voidedChecks(registration, body);
+  if (!deps || !checks) return false;
   try {
-    await registration.authorizeVoided?.(tx, deps, ctx, typeof ref === 'string' ? ref : undefined);
+    await registration.authorizeVoided?.(tx, deps, ctx, checks.ref, checks.orgIds);
     return true;
   } catch (error) {
     if (error instanceof AppError && error.code === 'NOT_FOUND') return false;

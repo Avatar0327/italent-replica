@@ -5,6 +5,8 @@
 import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
+  'apps/api/src/modules/command-result/registry.ts#voidedLowerRef': ['#voidedRef'],
+  'apps/api/src/modules/command-result/registry.ts#voidedSchema': ['#voidedRollbackStatus'],
   'apps/api/src/modules/command-result/routes.ts#route:GET /api/tenant/commands/:commandId/result': [
     '#COMMAND_ID',
     'apps/api/src/modules/command-result/service.ts#readOwnCommandResult',
@@ -15,6 +17,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS',
+    'apps/api/src/modules/onboarding/integration-task-result.ts#INTEGRATION_FORM_RESULT',
     'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS',
   ],
@@ -29,4 +32,8 @@ export const GRAPH: Graph = {
     '#voidedVisible',
   ],
   'apps/api/src/modules/command-result/service.ts#summaryOf': ['#UUID'],
+  'apps/api/src/modules/command-result/service.ts#voidedChecks': [
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
+  ],
+  'apps/api/src/modules/command-result/service.ts#voidedVisible': ['#voidedChecks'],
 };

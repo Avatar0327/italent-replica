@@ -129,6 +129,8 @@ export async function createRig(
 function placeholderFor(routePath: string, name: string): string {
   if (UUID_PARAM.test(name)) return PLACEHOLDER_UUID;
   if (name === 'appCode') return ORG_EMPLOYEE_APP;
+  // F-605 S2：同一路径的 position 分支实际触达可选任职披露；quality 的 XLSX 回归由 F-482 验收。
+  if (name === 'report' && routePath.startsWith('/api/tenant/analytics/hr-structure/reports/')) return 'position';
   const domains = domainConstants();
   if (name === 'kind' && routePath.includes('/personnel/')) return domains['personnel.subset']?.[0] ?? 'probe';
   if (name === 'kind' && routePath.includes('/job/')) return domains['job.kind']?.[0] ?? 'probe';

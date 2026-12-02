@@ -342,6 +342,11 @@ it('AC-HA-F547-04 B51 在途明细按固定顺序投影，真实标题和节点�
     departmentId: f.inside,
     directManagerId: f.manager.employeeId,
     initiatorUserId: f.w.hr.id,
+    // 明细名称披露（F-542）：在 JSON 明细里补名称；发起人账号没绑员工，只有 ID。下载列仍按 F-547 白名单，不含名称
+    currentApproverName: '合成经理',
+    directManagerName: '合成经理',
+    departmentName: '合成甲部',
+    initiatorName: null,
     startedAt: at('2026-10-12'),
     arrivedAt: at('2026-10-12'),
     businessDate: '2026-10-15',
@@ -453,7 +458,7 @@ it('AC-HA-F547-06 B51 重复成功各记一次，审计存储失败无附件和�
 
 it('AC-HA-F547-02/07 B51 任务按节点导出，未知组件和 7.2.15 占位无文件无成功日志', async () => {
   const code = 'lateApprovalByApprover';
-  expect((await details(get, code, WINDOW)).map(({ id }) => id)).toEqual([f.late.task]);
+  expect((await details(get, code, WINDOW)).map(({ id }) => id)).toEqual([f.late.id]);
   const taskCode = 'taskDurationByNode';
   const query = `${WINDOW}&group=${encodeURIComponent(NODE)}`;
   const tasks = await details(get, taskCode, query);

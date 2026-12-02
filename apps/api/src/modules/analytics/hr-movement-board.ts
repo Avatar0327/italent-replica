@@ -1,6 +1,7 @@
 /**
  * 人员流动分析看板 6.25～6.32、3.1.36 的计算（docs/02_业务建模/35“补充：BE-13…”B50）。
- * 输入是 loadMovement 的同一份行集（已叠加数据范围与部门筛选）；每个组件只定义“计入谁”和“分到哪组”，
+ * 输入是 loadMovement 的同一份行集（已叠加数据范围与部门筛选）；联动只裁剪三张离职分布的窗口行。
+ * 每个组件只定义“计入谁”和“分到哪组”，
  * 数字、分组计数与明细都从这一份定义得出，按员工去重，数字 = 明细条数。流动情况报表（B54）共用期末、入职等工具；
  * 离职在看板按离职生效日（最后工作日 + 1）判断是否在职、归月（DEC-729），报表另按最后工作日归期。
  * 按近 12 个月窗口计人数的组件（6.27、6.29～6.32）读 data.window（每人最后一条，见 hr-movement.ts attributeWindow），
@@ -19,6 +20,10 @@ import {
   type HrMovementCode,
   type MovementMonth,
 } from '@italent/domain';
+import { matchesOccupancy, occupancyEmployTypes } from '../establishment/employment-check.js';
+import { WORKING_TYPES } from './hr-dashboard.js';
+import { unavailableBoardSelection, type BoardLinkage } from './board-query.js';
+import type { MovementSource } from './hr-movement-query.js';
 import type { MovementData, MovementEstablishment, MovementExit } from './hr-movement.js';
 import { ratio } from './hr-structure-board.js';
 import type { OrgTree } from './hr-structure.js';
@@ -55,13 +60,17 @@ export const exitsIn = (data: MovementData, month: MovementMonth) =>
  */
 export function filterMovement(data: MovementData, tree: OrgTree, departmentId?: string): MovementData {
   if (!departmentId) return data;
-  const inside = (m: { departmentId: string | null }) => tree.chain(m.departmentId).includes(departmentId);
+  return filterMovementRows(data, (m) => tree.chain(m.departmentId).includes(departmentId));
+}
+
+export function filterMovementRows(data: MovementData, inside: (member: Member) => boolean): MovementData {
   return {
     ...data,
     snapshots: new Map([...data.snapshots].map(([day, people]) => [day, people.filter(inside)])),
     exits: data.exits.filter(inside),
     hires: data.hires.filter(inside),
     transfers: data.transfers.filter(inside),
+    internalExits: data.internalExits.filter(inside),
     window: {
       exits: data.window.exits.filter(inside),
       hires: data.window.hires.filter(inside),
@@ -156,13 +165,24 @@ const byId = (id: string | null, label: (id: string) => string): Keyed =>
   id ? { key: id, label: label(id), empty: false } : { key: SEGMENT_NONE, label: NONE_LABEL, empty: true };
 
 /** 两层分组（6.29 / 6.30）：先离职类型（parent = null），再 [...类型, 原因（去向）| null]（parent = 类型键）。 */
-function twoLevel(exits: readonly MovementExit[], second: (e: MovementExit) => { code: string | null; label: string }) {
+type ExitSubgroup = (exit: MovementExit) => { code: string | null; label: string };
+
+function exitSubsegment(exit: MovementExit, second: ExitSubgroup): CodeSegment {
+  const sub = second(exit);
+  return { parts: [...exitType(exit).parts, sub.code], label: sub.label };
+}
+
+function exitTenureKey(exit: MovementExit) {
+  return tenureSegment(exit.entryDate, exit.lastWorkDate, exit.workYearCompanyBefore);
+}
+
+function twoLevel(exits: readonly MovementExit[], second: ExitSubgroup) {
   return grouped(exits, (e) => bySegment(exitType(e))).flatMap((type) => [
     { ...type, parent: null },
-    ...grouped(type.members, (e) => {
-      const sub = second(e);
-      return bySegment({ parts: [...exitType(e).parts, sub.code], label: sub.label });
-    }).map((group) => ({ ...group, parent: type.key })),
+    ...grouped(type.members, (e) => bySegment(exitSubsegment(e, second))).map((group) => ({
+      ...group,
+      parent: type.key,
+    })),
   ]);
 }
 
@@ -203,16 +223,16 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
     groups: [...TENURE_SEGMENTS, { key: SEGMENT_NONE, label: NONE_LABEL }].map(({ key, label }) => ({
       key,
       label,
-      members: x.data.window.exits.filter(
-        (e) => tenureSegment(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore) === key,
-      ),
+      members: x.data.window.exits.filter((e) => exitTenureKey(e) === key),
     })),
   }),
   // 窗口 = 近 12 个自然月（含 asOf 所在月），司龄 ≤ 0.083 年（F-431②）；
   // ratio = 该部门人数 ÷ 近 12 个月“入职一个月内离职”的总人数（不是部门在职人数）；先取每人最后一次离职，再看它是否
   // 入职一个月内离职（司龄按那次离职所在任职周期的入职日期算）
+  // 规格口径只计正式员工，不含实习生（F-544，DEC-962 U11）；概览与明细共用这一处裁剪
   '6.32': (x) => {
-    const early = x.data.window.exits.filter((e) =>
+    // 先裁剪离职当次为正式员工的候选，再每人取末次、判司龄（F-544）：同一人后来重聘为实习生的离职不挤掉它
+    const early = x.data.internalExits.filter((e) =>
       withinOneMonth(e.entryDate, e.lastWorkDate, e.workYearCompanyBefore),
     );
     return { members: early, groups: grouped(early, (e) => byId(e.departmentId, (id) => x.tree.name(id))) };
@@ -223,15 +243,67 @@ const RULES: Readonly<Record<HrMovementCode, (x: MovementLookup) => Computed>> =
     groups: x.establishment.map((e) => ({
       key: e.id,
       label: x.tree.name(e.orgId),
-      members: actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId),
-      columns: establishmentColumns(e, actualStaff(x.data, x.months.at(-1)!.end, x.tree, e.orgId).length),
+      members: actualStaff(x.tree, e),
+      columns: establishmentColumns(e, actualStaff(x.tree, e).length),
     })),
   }),
 };
 
-/** 某组织（含下级）在 day 的时点在职人员。 */
-export const actualStaff = (data: MovementData, day: string, tree: OrgTree, orgId: string) =>
-  unique((data.snapshots.get(day) ?? []).filter((m) => tree.chain(m.departmentId).includes(orgId)));
+function exitPieKeys(exit: MovementExit, second: ExitSubgroup) {
+  return [segmentKey(exitType(exit).parts), segmentKey(exitSubsegment(exit, second).parts)];
+}
+
+const exitPointKeys: Readonly<Record<MovementSource, (exit: MovementExit) => readonly string[]>> = {
+  '6.29': (exit) => exitPieKeys(exit, exitReason),
+  '6.30': (exit) => exitPieKeys(exit, exitWhereabouts),
+  '6.31': (exit) => [exitTenureKey(exit)],
+};
+
+function matchExitPoints(exits: readonly MovementExit[], { source, points }: BoardLinkage<MovementSource>) {
+  const wanted = new Set(points.map(({ group }) => group));
+  const found = new Set<string>();
+  const employees = new Set<string>();
+  for (const exit of exits) {
+    for (const key of exitPointKeys[source](exit)) {
+      if (!wanted.has(key)) continue;
+      found.add(key);
+      employees.add(exit.employeeId);
+    }
+  }
+  if (found.size !== wanted.size) unavailableBoardSelection();
+  return { source, employees };
+}
+
+/** F-608 §2.3、§5.1：所有来源按同一授权窗口复核；只有另外两张离职分布取交集。 */
+export function movementLookupsByComponent(x: MovementLookup, linkage: readonly BoardLinkage<MovementSource>[]) {
+  const exits = x.data.window.exits;
+  const sourceMatches = linkage.map((link) => matchExitPoints(exits, link));
+  return (code: HrMovementCode): MovementLookup => {
+    if (!Object.hasOwn(exitPointKeys, code)) return x;
+    const applied = sourceMatches.filter(({ source }) => source !== code);
+    if (applied.length === 0) return x;
+    const matches = exits.filter((exit) => applied.every(({ employees }) => employees.has(exit.employeeId)));
+    return { ...x, data: { ...x.data, window: { ...x.data.window, exits: matches } } };
+  };
+}
+
+/**
+ * 某编制对象（含下级组织）在取数日的实有人员：时点在职、不在方案的不占编组织里，且命中所属方案的占编人员范围
+ * （F-546，与预增 / 预减同一个 matchesOccupancy 与组织排除；方案没配范围时内部员工 + 实习生全部计占编）。
+ */
+export const actualStaff = (tree: OrgTree, e: MovementEstablishment) => {
+  // 没配范围时只计内部员工 + 实习生；配了范围按范围里列出的雇佣关系（含外部人员）匹配
+  const types = occupancyEmployTypes(e.occupancyRanges, WORKING_TYPES);
+  return unique(
+    e.occupants.filter(
+      (m) =>
+        types.includes(m.occupancy.employType ?? '') &&
+        !e.excludedOrgIds.includes(m.departmentId ?? '') &&
+        tree.chain(m.departmentId).includes(e.orgId) &&
+        matchesOccupancy(m.occupancy, e.occupancyRanges),
+    ),
+  );
+};
 export const establishmentColumns = (e: MovementEstablishment, actual: number): EstablishmentColumns => ({
   orgId: e.orgId,
   localCapacity: e.localCapacity,
@@ -259,9 +331,9 @@ export function movementMembers(code: HrMovementCode, x: MovementLookup, group?:
 }
 
 /** 看板 9 个组件（与图形无关的数据）：value = 去重人数（series 为 null），groups 带各自的计数。 */
-export function movementComponents(x: MovementLookup) {
+export function movementComponents(lookup: (code: HrMovementCode) => MovementLookup) {
   return HR_MOVEMENT_COMPONENTS.map((component) => {
-    const computed = RULES[component.code](x);
+    const computed = RULES[component.code](lookup(component.code));
     const value = computed.members ? unique(computed.members).length : null;
     const groups = computed.groups.map(({ members, columns, ...group }) => {
       const count = unique(members).length;

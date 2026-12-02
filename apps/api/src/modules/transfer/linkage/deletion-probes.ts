@@ -41,9 +41,10 @@ const RELATION_LABELS = { direct: '直线经理', dotted: '虚线经理' } as co
 async function subordinateProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord): Promise<LinkedChange[]> {
   if (record.kind !== 'transfer') return [];
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const rows = rowsOf<{ relation: DutyRelation; count: number }>(
+  const rows = rowsOf<{ relation: DutyRelation; count: number; ids: string[] }>(
     await tx.execute(sql`
-      SELECT i.relation, count(DISTINCT i.subordinate_id)::int AS count FROM transfer_linkage_items i
+      SELECT i.relation, count(DISTINCT i.subordinate_id)::int AS count,
+        array_agg(DISTINCT i.subordinate_id::text) AS ids FROM transfer_linkage_items i
       WHERE i.tenant_id=${ctx.tenantId} AND i.business_id=${record.id}::uuid
         AND i.item_type='duty_subordinate' AND i.status='succeeded'
         AND EXISTS (
@@ -69,6 +70,7 @@ async function subordinateProbe(tx: Tx, ctx: EmploymentContext, record: Employme
     label: `${row.count} 名员工的${RELATION_LABELS[row.relation]}`,
     relation: row.relation,
     count: Number(row.count),
+    targets: { employeeIds: row.ids },
   }));
 }
 
@@ -81,9 +83,10 @@ const ROLE_LABELS = { person_in_charge: '负责人', shop_owner: '店长', hrbp:
 async function orgRoleProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord): Promise<LinkedChange[]> {
   if (record.kind !== 'transfer') return [];
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const rows = rowsOf<{ role: OrgRole; count: number }>(
+  const rows = rowsOf<{ role: OrgRole; count: number; ids: string[] }>(
     await tx.execute(sql`
-      SELECT i.org_role AS role, count(DISTINCT i.org_id)::int AS count FROM transfer_linkage_items i
+      SELECT i.org_role AS role, count(DISTINCT i.org_id)::int AS count,
+        array_agg(DISTINCT i.org_id::text) AS ids FROM transfer_linkage_items i
       WHERE i.tenant_id=${ctx.tenantId} AND i.business_id=${record.id}::uuid
         AND i.item_type='duty_org_role' AND i.status='succeeded'
         AND EXISTS (
@@ -106,6 +109,7 @@ async function orgRoleProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRe
     label: `${row.count} 个组织的${ROLE_LABELS[row.role]}`,
     role: row.role,
     count: Number(row.count),
+    targets: { orgIds: row.ids },
   }));
 }
 

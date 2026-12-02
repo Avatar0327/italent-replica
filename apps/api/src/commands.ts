@@ -47,6 +47,7 @@ export interface CommandGuard {
 export interface Command {
   /** 客户端命令 ID（Idempotency-Key 请求头）；必填。 */
   readonly id: string | undefined;
+  readonly commandType?: string;
   /** 决定“同内容”的请求指纹（方法、路径、前置 revision、请求体等）。 */
   readonly fingerprint: unknown;
   readonly execute: (tx: Tx, commandId: string) => Promise<CommandResult>;
@@ -54,6 +55,10 @@ export interface Command {
   readonly guard?: CommandGuard;
   /** 作废回执（DEC-956）里登记的来源标识（如任务 ID）：独立回查按它复核当前权限，不披露其内容。缺省不记录。 */
   readonly voidRef?: string;
+  /** 作废回执（DEC-956）里登记的请求目标组织：创建没有对象引用，回查按它复核当前范围（F-599）。只存复核所需的组织 ID。 */
+  readonly voidOrgIds?: readonly string[];
+  /** 改组织的写入口明确登记“本次是否请求变更组织”，回查时只有明确登记为否才可省略 orgIds。 */
+  readonly voidOrgsChanged?: boolean;
 }
 
 const COMMAND_ID = /^[A-Za-z0-9:_-]{1,100}$/;
@@ -75,10 +80,15 @@ export function voidedCommandHttpStatus(entry: Pick<CommandResultRow, 'responseS
 }
 type CommandResultRow = typeof commandLedger.$inferSelect;
 
-const voidedBody = (rollbackHttpStatus: number, ref?: string) => ({
+const voidedBody = (
+  rollbackHttpStatus: number,
+  { voidRef: ref, voidOrgIds: orgIds, voidOrgsChanged: orgsChanged }: Command,
+) => ({
   code: 'COMMAND_VOIDED',
   rollbackHttpStatus,
   ...(ref ? { ref } : {}),
+  ...(orgIds?.length ? { orgIds } : {}),
+  ...(orgsChanged === undefined ? {} : { orgsChanged }),
 });
 
 export async function runCommand(db: Db, ctx: TenantContext, command: Command): Promise<CommandResult> {
@@ -91,7 +101,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const request = currentAuditRequest();
   if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
   const actorUserId = auditActor(ctx.userId);
-  const commandType = commandTypeOf(request?.method, request?.path);
+  const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let phase: CommandPhase = 'execute';
   let startedLedgerWrite = false;
   try {
@@ -157,7 +167,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
               commandType,
               createdAt,
               responseStatus: 409,
-              responseBody: voidedBody(rollbackHttpStatus, command.voidRef),
+              responseBody: voidedBody(rollbackHttpStatus, command),
             })
         : undefined,
     );

@@ -1,12 +1,12 @@
 import { Button, TreeSelect } from 'antd';
 import { useState } from 'react';
 import type { ApiClient } from '../foundation/client.js';
-import type { QueryField } from '../hr-reports/ReportFilters.js';
 import { useReportRetryWait } from '../hr-reports/ReportReadState.js';
 import { m as report } from '../hr-reports/messages.js';
 import { useReportRead } from '../hr-reports/useReportRead.js';
 import { m } from './messages.js';
-import { candidateUuid, canRetryRead } from './model.js';
+import type { BoardQueryField } from './BoardQueryFilters.js';
+import { candidateUuid, canRetryRead, readStatus } from './model.js';
 
 export interface OrgCandidate {
   id: string;
@@ -15,7 +15,7 @@ export interface OrgCandidate {
   enabled: boolean;
 }
 
-type List<T> = { items: T[] };
+type List<T> = { items: T[]; hasDataPermission?: boolean };
 
 export function useCandidates<T>(
   path: string | null,
@@ -24,9 +24,15 @@ export function useCandidates<T>(
   const [generation, next] = useState(0);
   const read = useReportRead<List<T>>(path, generation, load);
   const waiting = useReportRetryWait(read.failure?.retryAt ?? 0);
+  let availability: BoardQueryField['availability'];
+  if (read.loading) availability = 'loading';
+  else if (read.failure && readStatus(read.error) !== 403) availability = 'unavailable';
   return {
     items: read.data?.items ?? [],
+    available: Boolean(read.data && read.data.hasDataPermission !== false),
     loading: read.loading,
+    error: read.error,
+    availability,
     retry: canRetryRead(read.error) ? () => next((value) => value + 1) : undefined,
     waiting,
   };
@@ -60,7 +66,7 @@ export function organizationField(
   key: string,
   label: string,
   includeChildren?: string | null,
-): QueryField {
+): BoardQueryField {
   const treeData = state.items.map(({ id, name, parentId, enabled }) => ({
     id,
     parentId,
@@ -70,6 +76,8 @@ export function organizationField(
   return {
     key,
     label,
+    options: treeData.map(({ value, title }) => ({ value, label: title })),
+    availability: state.availability,
     control: (value, busy, change) => (
       <>
         <TreeSelect<string>

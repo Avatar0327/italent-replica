@@ -17,7 +17,7 @@ import { employmentApprovalHooks } from '../employment/approval-hooks.js';
 import { withEstablishmentConfirmation } from '../employment/activation-checks.js';
 import { auditEmployment, requireEmploymentWrite } from '../employment/context.js';
 import { readEmploymentSettings } from '../employment/configuration.js';
-import { normalizeEmploymentInput } from '../employment/fields.js';
+import { normalizeEmploymentInput, rejectPlaceRegionInput } from '../employment/fields.js';
 import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import { loadEmploymentBusiness } from '../employment/read-model.js';
 import { transitionEmployment } from '../employment/transitions.js';
@@ -73,6 +73,7 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '调动表单字段不合法', parsed.error.issues);
   const input = parsed.data;
+  if (input.initiator !== 'hr') rejectPlaceRegionInput(input.fields);
   const linkage = input.linkage === undefined || input.linkage === null ? null : normalizeLinkage(input.linkage);
   // 12 附录：本人调动表单没有薪资、合同、试岗等区块，人事申请入口不能带联动。
   if (input.initiator !== 'hr' && linkage?.esign)

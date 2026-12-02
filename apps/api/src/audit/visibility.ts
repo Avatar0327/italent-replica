@@ -71,6 +71,7 @@ import { INTENTION_AUDIT_TYPE, intentionCreator } from '../modules/employment/re
 import { employmentVisibilitySql } from '../modules/employment/visibility.js';
 import { ADD_SCHEMES_FIELDS, QR_OBJECT } from '../modules/onboarding/codes-access.js';
 import { codeAccess } from '../modules/onboarding/codes-scope.js';
+import { LEGAL_ENTITY_AUDIT_TYPE, maySetLegalEntity } from '../modules/org/legal-entity.js';
 import { visibleRoots } from '../modules/onboarding/collection-config-scope.js';
 import { SCHEME_FIELDS, SCHEME_SCOPE, SCHEME_SETTINGS } from '../modules/onboarding/integration-schemes-access.js';
 import { PLAN_OBJECT, planVisibleForPlanSql } from '../modules/onboarding/integration-views-access.js';
@@ -86,6 +87,12 @@ import { survey360AuditScope } from '../modules/survey360/access.js';
 import { OPEN_READ } from '../modules/qualification/access.js';
 import { type SourceRedactor } from './qualification-sources.js';
 import { auditRedactors } from './source-registry.js';
+import {
+  INTEGRATION_PLAN_AUDIT_TYPE,
+  IntegrationFormAuditFields,
+  integrationAuditFieldScope,
+  integrationFormVisibleSql,
+} from './integration-form.js';
 import { survey360PersonAuditFields } from './survey360-person.js';
 import { IDP_AUDIT_ACTIONS, IDP_ORG_OBJECTS, IDP_PERSON_OBJECTS } from '../modules/idp/access.js';
 import { KEY_INFO, keyInfoScopeSql, keyInfoSnapshot, type KeyInfoSpec } from '../modules/idp/key-info-scope.js';
@@ -130,6 +137,8 @@ interface Rule {
   readonly types: readonly string[];
   /** 权限对象：查看权限、数据范围与字段权限都按它解析。 */
   readonly objectCode: string;
+  /** 某些敏感变更还须通过业务入口的动作授权。 */
+  readonly authorize?: (deps: Deps, ctx: TenantContext) => Promise<boolean>;
   /** 同一对象下需要单独授“看全部”的数据集（编制方案，DEC-121）。 */
   readonly view?: string;
   /**
@@ -603,10 +612,9 @@ const RULES: readonly Rule[] = [
     )`,
   },
   {
-    types: ['onboarding-integration-plan'],
+    types: [INTEGRATION_PLAN_AUDIT_TYPE],
     objectCode: PLAN_OBJECT,
     objectPermission: true,
-    // 计划审计只含回执与状态键（无表单 / 方案内容），按字段白名单展示；可见性与融入视图一致：员工须同时在任职与融入两个范围内。
     fixedFields: [
       'id',
       'staffId',
@@ -786,6 +794,13 @@ const RULES: readonly Rule[] = [
   orgRule(['organization'], ORG, (row, viewer) =>
     creatorSql(viewer.tenantId, row.objectId, 'org.create', 'organization'),
   ),
+  {
+    // F-602：记录与归属查询同一按钮和编辑权；快照、差异和字段筛选复用 Organization 的字段权限。
+    ...orgRule([LEGAL_ENTITY_AUDIT_TYPE], ORG, (row, viewer) =>
+      creatorSql(viewer.tenantId, row.objectId, 'org.create', 'organization'),
+    ),
+    authorize: (deps, ctx) => maySetLegalEntity(deps.authorize, ctx),
+  },
   // 逐行回执：归属是导入的组织（冲突行为上级组织），创建人按该组织判断（与 authorizeOrgResult 一致）
   orgRule(['org_import_result'], ORG, (row, viewer) =>
     creatorSql(viewer.tenantId, sql`${row.org}`, 'org.create', 'organization'),
@@ -1100,6 +1115,7 @@ export interface AuditViewer {
   readonly withheld: SQL;
   /** 该行不展示逐份答案（DEC-358②），与 withheld 分别判断。 */
   readonly answersWithheld: SQL;
+  readonly integrationFormVisible: SQL;
   /** 查询出口按查看人当前的源对象范围与源字段权裁剪“带出值”（任职资格，qualification-sources.ts）。 */
   readonly redact: SourceRedactor['redact'];
   /** 该日志适用的查看字段；undefined = 不限字段。row = 该行的 withheld / answersWithheld 列（不传按脱敏处理）。 */
@@ -1115,10 +1131,29 @@ export interface AuditViewer {
 interface RowMasks {
   readonly withheld?: boolean | null;
   readonly answersWithheld?: boolean | null;
+  readonly integrationFormVisible?: boolean | null;
 }
 
 const EVENT = 'audit_events';
 const TASK = 'audit_operation_logs';
+
+function visibleEventScopes(
+  entries: Iterable<ResolvedRule>,
+  viewer: Viewer,
+  field: string | undefined,
+  integrationFormVisible: SQL,
+) {
+  return [...entries].map(
+    (entry) => sql`(${eventTypes(entry.rule)}
+      AND ${entry.rule.visible(entry.scope, rowOf(EVENT), viewer, entry.inputs)}
+      AND ${entry.linkage?.visible ?? sql`true`}
+      AND ${
+        entry.rule.types.includes(INTEGRATION_PLAN_AUDIT_TYPE)
+          ? integrationAuditFieldScope([...(entry.fields ?? [])], field, integrationFormVisible)
+          : (entry.linkage?.matches(field) ?? entryFieldScope(entry, field))
+      })`,
+  );
+}
 
 /** 在查询事务之外解析（范围解析各自开租户事务）；返回的谓词放进查询的 WHERE，分页之前生效。 */
 export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string): Promise<AuditViewer> {
@@ -1133,12 +1168,12 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
   const config = await resolveConfigFields(deps, ctx, present);
   const viewer = { tenantId: ctx.tenantId, userId: ctx.userId };
   const redact = await auditRedactors(deps, ctx, present);
-  const events = [...resolved.values()].map(
-    (entry) => sql`(${eventTypes(entry.rule)}
-      AND ${entry.rule.visible(entry.scope, rowOf(EVENT), viewer, entry.inputs)}
-      AND ${entry.linkage?.visible ?? sql`true`}
-      AND ${entry.linkage?.matches(field) ?? entryFieldScope(entry, field)})`,
-  );
+  const integration = resolved.get(RULE_BY_TYPE.get(INTEGRATION_PLAN_AUDIT_TYPE)!);
+  const integrationFormVisible =
+    integration && (integration.inputs.objectFields?.has('formValues') ?? true)
+      ? integrationFormVisibleSql(ctx)
+      : sql`false`;
+  const events = visibleEventScopes(resolved.values(), viewer, field, integrationFormVisible);
   const item = itemRow();
   // transfer-linkage 目前只写数据变更事件；未来新增任务写入须单独登记逐行字段规则。
   const tasks = [...resolved.values()]
@@ -1185,6 +1220,7 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
       ${orgRun ? orgAdjustmentCount(orgRun, viewer) : sql`NULL::int`})`,
     withheld: maskColumn([...resolved.values()], 'withheld'),
     answersWithheld: maskColumn([...resolved.values()], 'answersWithheld'),
+    integrationFormVisible,
     redact,
     fieldsOf: (objectType, action, paths, row) => {
       if (objectType === TRANSFER_LINKAGE) return new ExactAuditFields(paths ?? []);
@@ -1193,6 +1229,8 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
       if (isConfigLog(objectType, action)) return undefined;
       const rule = RULE_BY_TYPE.get(objectType);
       const entry = rule ? resolved.get(rule) : undefined;
+      if (objectType === INTEGRATION_PLAN_AUDIT_TYPE)
+        return new IntegrationFormAuditFields(entry?.fields ?? [], row?.integrationFormVisible === true);
       return entry?.withheld ? maskedFields(entry, action, row) : entry?.fields;
     },
   };
@@ -1289,6 +1327,7 @@ async function desensitized(deps: Deps, ctx: TenantContext, rule: Rule, fields: 
 }
 
 async function resolveRule(deps: Deps, ctx: TenantContext, rule: Rule): Promise<ResolvedRule | undefined> {
+  if (rule.authorize && !(await rule.authorize(deps, ctx))) return undefined;
   const fixed = rule.fixedFields ? new Set(rule.fixedFields) : undefined;
   // 与业务接口 objectContext 同一开关：没有该对象的查看权限，审计里也看不到（第三轮 P1-3）
   const canView = () => deps.authorize({ ...ctx, action: 'object.view', resource: rule.objectCode, fields: [] });

@@ -105,11 +105,68 @@ const settings = (method: string): Obligation => ({
 });
 const READ = "const ctx = await context(c, deps, 'read')";
 
+const LEGAL_ENTITY = '/organizations/:id/legal-entity';
+const LEGAL_ENTITY_SERVICE = 'apps/api/src/modules/org/legal-entity.ts';
+function legalEntityPermissions(method: 'GET' | 'POST'): readonly Obligation[] {
+  const operation = op(method, LEGAL_ENTITY, 'update', "const ctx = await context(c, deps, 'update')");
+  const gate = [
+    call(
+      method,
+      LEGAL_ENTITY,
+      method === 'GET'
+        ? 'await authorizeLegalEntity(tx, deps, ctx, id)'
+        : 'guard: { before: (tx) => authorizeLegalEntity(tx, deps, ctx, id) }',
+    ),
+    {
+      role: 'impl',
+      unit: `${ROUTES}#authorizeLegalEntity`,
+      anchor: 'maySetLegalEntity(authorizeInTransaction(deps.authorize, tx), ctx)',
+    },
+  ] as const;
+  return [
+    {
+      ...operation,
+      facts: [...(operation.facts ?? []), 'object:object.* 动作'],
+      at: [
+        ...operation.at,
+        ...gate,
+        {
+          role: 'impl',
+          unit: `${LEGAL_ENTITY_SERVICE}#maySetLegalEntity`,
+          anchor: "action: 'object.update', resource: OBJECT, fields: ['companyId', 'startDate']",
+        },
+      ],
+    },
+    {
+      perm: `btn:${OBJ}#setLegalEntity@detail`,
+      facts: ['button:button()', 'button:buttonResource', 'button:object.button'],
+      at: [
+        call(method, LEGAL_ENTITY, "await button(deps, ctx, OBJECT, ORG_LEGAL_ENTITY_BUTTON, 'detail')"),
+        ...gate,
+        BUTTON,
+        {
+          role: 'impl',
+          unit: `${LEGAL_ENTITY_SERVICE}#maySetLegalEntity`,
+          anchor: "action: 'object.button', resource: buttonResource(OBJECT, ORG_LEGAL_ENTITY_BUTTON, 'detail')",
+        },
+        {
+          role: 'const',
+          unit: 'packages/domain/src/permission/module-actions.ts#ORG_LEGAL_ENTITY_BUTTON',
+          anchor: "'setLegalEntity'",
+        },
+        ...OBJECT_CONST,
+      ],
+    },
+  ];
+}
+
 export const ORG: RequiredTable = {
   'GET /api/tenant/org/organizations': [op('GET', '/organizations', 'view', READ)],
   'GET /api/tenant/org/organizations/tree': [op('GET', '/organizations/tree', 'view', READ)],
   'GET /api/tenant/org/organizations/chart': [op('GET', '/organizations/chart', 'view', READ)],
   'GET /api/tenant/org/organizations/:id': [op('GET', '/organizations/:id', 'view', READ)],
+  'GET /api/tenant/org/organizations/:id/legal-entity': legalEntityPermissions('GET'),
+  'POST /api/tenant/org/organizations/:id/legal-entity': legalEntityPermissions('POST'),
   'GET /api/tenant/org/settings': [settings('GET')],
   'GET /api/tenant/org/views': [op('GET', '/views', 'view', READ)],
   'GET /api/tenant/org/custom-field-definitions': [op('GET', '/custom-field-definitions', 'view', READ)],

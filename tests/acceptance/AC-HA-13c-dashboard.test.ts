@@ -410,7 +410,7 @@ describe('AC-HA-13c ③ 流程质量（已通过、6 类核心流程）', () => 
 
   it('7.2.14 / 15 晚审批（完成 > 业务日期且发起 < 业务日期，完成 = 业务日期不算）：按类别、按审批人', async () => {
     await board.expectComponent('lateApprovalByCategory', { all: instances('d') });
-    await board.expectGroup('lateApprovalByApprover', { group: f.boss.userId }, [f.flows.d.task]);
+    await board.expectGroup('lateApprovalByApprover', { group: f.boss.userId }, instances('d'));
   });
 
   it('7.2.16～19 发起 / 完成 − 业务日期 平均天数，及按类别拆分', async () => {

@@ -109,6 +109,7 @@ import type { TransferInitiator } from '../transfer/access.js';
 
 // ---- 对象 ----------------------------------------------------------------------------------------------------
 const EMPLOYMENT = MODULE_OBJECTS.employmentRecord.code;
+const PLACE_REGION_PREVIEW = 'employment.placeRegionPreviewWrite';
 const EMPLOYEE = MODULE_OBJECTS.employee.code;
 const SETTINGS = MODULE_OBJECTS.employmentSettings.code;
 const CUSTOM_FIELD = MODULE_OBJECTS.employmentCustomField.code;
@@ -759,7 +760,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: INITIATOR_BUTTON,
-    guards: ['transfer.direct', 'transfer.previewInput', 'employment.employeePreviewWrite', TRANSFER_SOURCE],
+    guards: [
+      'transfer.direct',
+      'transfer.previewInput',
+      'employment.employeePreviewWrite',
+      TRANSFER_SOURCE,
+      PLACE_REGION_PREVIEW,
+    ],
     scope: guardScope('transfer.previewScope', NF_EMPLOYEE),
     fields: projector('transfer.preview', 'transfer.preview'),
     write: previewWrite,
@@ -1025,13 +1032,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     fields: RESPONSE,
     ...byId,
   }),
-  // 继承预览：resource=id 人员范围 404「任职数据不存在」；getEmployee 带范围 404「员工不存在」；prepareInheritance 后才查按钮
-  // Employment.Preview(detail)；再按继承出的部门 requireEmploymentScope（employment.inheritanceDepartment，404「任职数据不存在」）
+  // F-605 §3.1 / §4：继承预览沿用 Employment.Preview(detail) 和员工、目标部门范围。
+  // 带 placeRegionCode 时额外按 EmploymentRecord 校验新增字段权，响应由 employment.response 裁剪。
   'POST /employees/:id/preview': object({
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: ['employment.inheritanceDepartment'],
+    guards: ['employment.inheritanceDepartment', PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.employee', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1636,7 +1643,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [LINKAGE],
+    guards: [LINKAGE, PLACE_REGION_PREVIEW],
     scope: guardScope('employment.forwardPreview', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1649,7 +1656,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [DIRECT_OPERATION, LINKAGE],
+    guards: [DIRECT_OPERATION, LINKAGE, PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.business', NF_BUSINESS),
     fields: RESPONSE,
     write: previewWrite,
@@ -1691,6 +1698,25 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       'lockEmploymentBusiness',
       'assertRevision',
       'requireScopedEmploymentObject',
+      'requireLinkedEmploymentRecord',
+    ]),
+    ...byId,
+  }),
+  // F-361① S2 档案页签删除任职记录（DEC-939 U2-B）：If-Match 必填；body 严格 { reason?, confirmed? }（400，原因 ≤200 字）；
+  // object.delete + Employment.Delete；authorizeBusinessWrite（写入口径 404，不带调动目标例外）；recordDeleteGuard 只含当前授权
+  // （首次 / 重放 / 回查同一出口）；命令内锁后判有效且非离职 / 退休（409 CONFLICT）、员工不被删空（409 EMPLOYMENT_SOLE_RECORD）；
+  // 删除内核同 DELETE /businesses/:id（在途申请、联动、前驱可见等守卫）；联动错误按操作人字段权 / 范围投影（record-delete-disclosure.ts）
+  'DELETE /records/:id': object({
+    object: EMPLOYMENT,
+    operation: 'delete',
+    button: button('Employment.Delete', 'detail'),
+    guards: [LINKAGE],
+    scope: BUSINESS_WRITE,
+    fields: RESPONSE,
+    write: employmentCommand([
+      'lockEmploymentBusiness',
+      'assertRevision',
+      'assertNoPendingApplication',
       'requireLinkedEmploymentRecord',
     ]),
     ...byId,

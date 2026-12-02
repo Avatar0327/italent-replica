@@ -4,7 +4,12 @@ import { sql, type Tx } from '@italent/db';
 import { z } from 'zod';
 import { assertRevision } from './context.js';
 import { AppError } from '../../errors.js';
-import { normalizeBusinessPatch, normalizeEmploymentInput, parseEmploymentInput } from './fields.js';
+import {
+  normalizeBusinessPatch,
+  normalizeEmploymentInput,
+  parseEmploymentInput,
+  rejectPlaceRegionInput,
+} from './fields.js';
 import { editEmploymentRecord } from './record-edit.js';
 import { lockEmploymentEmployee, rowsOf } from './record-store.js';
 import { createEmploymentBusiness } from './write-service.js';
@@ -34,6 +39,11 @@ export function normalizeEmploymentImport(input: unknown) {
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '任职导入批次不合法', parsed.error.issues);
   const edited = parsed.data.items.filter((item) => item.operation === 'edit').map((item) => item.id);
   if (new Set(edited).size !== edited.length) throw new AppError('VALIDATION_FAILED', '批次不能重复编辑同一任职记录');
+  // F-605 §3.3：结构化任职导入随 P3 开放，不能由 P1 的宽字段 schema 提前接入。
+  for (const item of parsed.data.items) {
+    const row = item.operation === 'create' ? item.business : item.patch;
+    if (row && typeof row === 'object') rejectPlaceRegionInput((row as { fields?: object }).fields);
+  }
   assertDistinctSameDayTransitions(parsed.data.items);
   return parsed.data;
 }

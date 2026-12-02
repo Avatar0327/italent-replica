@@ -7,10 +7,10 @@ import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { tenantDate } from '../foundation/dates.js';
-import { AppliedFilters, QueryFilters } from '../hr-reports/ReportFilters.js';
-import type { Filters } from '../hr-reports/model.js';
+import { AppliedFilters } from '../hr-reports/ReportFilters.js';
 import { BoardChart } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
+import { BoardQueryFilters } from './BoardQueryFilters.js';
 import { BoardReadFeedback } from './ReadState.js';
 import { useContractFilterFields } from './ContractBoardFilters.js';
 import {
@@ -96,10 +96,11 @@ function ContractSections({
 
 function ContractBoard({ today, refresh }: { today: string; refresh(): void }) {
   const initial = initialContractFilters(today);
-  const board = useBoardRead<Filters, Target, ContractOverview, ContractDetail>(
+  const board = useBoardRead<Target, ContractOverview, ContractDetail>(
     initial,
     contractOverviewUrl,
     ({ target, asOf, page }, filters) => contractDetailUrl(target.card.code, { ...filters, asOf }, page, target.group),
+    'contract',
   );
   const { data, read, detail, selected, waiting, forbidden } = board;
   const fields = useContractFilterFields(!forbidden && !board.login);
@@ -116,14 +117,14 @@ function ContractBoard({ today, refresh }: { today: string; refresh(): void }) {
     <>
       {!forbidden && (
         <div className="list-card hr-dashboard-filters">
-          <QueryFilters
+          <BoardQueryFilters
             fields={fields}
-            initial={initial}
+            memory={board.memory}
             busy={read.loading}
             applied={applied}
             submitDisabled={waiting}
             validate={(filters) => validContractFilters(filters, today)}
-            apply={(filters) => board.apply({ ...filters, asOf: today })}
+            apply={(filters, customDates) => board.apply({ ...filters, asOf: today }, customDates)}
           />
           {data && <p className="hr-dashboard-date">{m.asOf(data.asOf)}</p>}
         </div>
@@ -172,7 +173,11 @@ export function HrContractBoardPage() {
   return (
     <section className="list-page hr-dashboard hr-contract-board">
       <DecisionNote id="hr-contract-board" />
-      <ContractBoard key={`${session.tenantId}/${session.identityKey}/${today}`} today={today} refresh={refresh} />
+      <ContractBoard
+        key={JSON.stringify([session.tenantId, session.userId, session.identityKey, today])}
+        today={today}
+        refresh={refresh}
+      />
     </section>
   );
 }
