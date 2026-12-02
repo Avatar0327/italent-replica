@@ -11,6 +11,7 @@ import {
   sent,
   setupCreate,
 } from './intern-create-fixtures.js';
+import { routeProvinces } from './province-fixtures.js';
 
 // F-376（F-285 R3 P2-R3-F1）：已发出的写命令照常确认，但离页 / 期间发生导航后，迟到回调不得再导航。
 const dialog = (page: Page) => page.getByRole('dialog', { name: '实习转正申请', exact: true });
@@ -32,8 +33,12 @@ async function enterFrom(page: Page, from: string, entry = '/interns') {
 }
 
 /** 实习转正申请两步真实回执（POST 创建 → submit），提交后的本单 GET 回读可受控挂起。 */
-async function application(page: Page, from = '/staff') {
-  const fixture = await setup(page);
+async function application(page: Page, from = '/staff', withProvince = false) {
+  const fixture = await setup(page, { extraFields: withProvince ? ['placeRegionCode'] : [] });
+  if (withProvince) {
+    fixture.server.record.placeRegionCode = '110000';
+    await routeProvinces(page);
+  }
   const created: ReturnType<typeof posted>[] = [];
   const submitted: ReturnType<typeof posted>[] = [];
   const state = {
@@ -87,6 +92,22 @@ async function application(page: Page, from = '/staff') {
   await dialog(page).getByRole('radio', { name: '否', exact: true }).check();
   return { created, submitted, state };
 }
+
+test('AC-HA-F605-05 实习转正申请可清空当前工作地省份，提交已有单时不重写', async ({ page }) => {
+  const { created, submitted } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await expect(select).toBeVisible();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  const item = form.locator('.ant-form-item').filter({ has: select });
+  await item.locator('.ant-select').hover();
+  await item.locator('.ant-select-clear').click();
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(1);
+  expect(created[0]!.body.fields).toHaveProperty('placeRegionCode', null);
+  expect(submitted).toEqual([{ body: {} }]);
+});
 
 /** 提交后等到本单回读确实在途（挂起中）。 */
 async function submitAndHold(page: Page, state: { hold: boolean; release?: () => void }) {

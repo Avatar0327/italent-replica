@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
+import type { Values } from '../foundation/forms/values.js';
+import { applicationBody as probationApplication } from '../probation/model.js';
 import { createAccess, createBody } from './create-model.js';
 import { providedFields } from './create-profile.js';
-import { regularizeBody } from './model.js';
+import { applicationBody as internApplication, regularizeBody } from './model.js';
 
 const native = 'nativeRegionCode';
 const place = 'placeRegionCode';
@@ -32,4 +34,18 @@ it('实习籍贯编辑权来自档案对象而非任职对象；直接实习转�
     departmentId: 'department',
     probation: false,
   });
+});
+
+const applications = [
+  ['转正申请', probationApplication],
+  ['实习转正申请', internApplication],
+] as const;
+
+it.each(applications)('%s 只提交实际修改的工作地省份，清空发 null', (_name, adapter) => {
+  const body: (values: Values, revision: number, baseline: Values) => Values = adapter;
+  const baseline = { [place]: '110000' };
+  expect(body({ [place]: '440000' }, 4, baseline)).toMatchObject({ fields: { [place]: '440000' } });
+  expect(body({ [place]: null }, 4, baseline).fields).toHaveProperty(place, null);
+  expect(body(baseline, 4, baseline).fields ?? {}).not.toHaveProperty(place);
+  expect(body({}, 4, baseline).fields ?? {}).not.toHaveProperty(place);
 });

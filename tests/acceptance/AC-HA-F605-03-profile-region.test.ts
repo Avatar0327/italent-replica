@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { bootstrapTenantAdmin } from '@italent/api';
+import { bootstrapTenantAdmin, createPermissionAuthorizer } from '@italent/api';
 import { grantMembership, pgErrorCode, sql, withTenant } from '@italent/db';
 import { CONTRACT_OBJECT, PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, expect, it } from 'vitest';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
 import { rows } from '../../apps/api/src/modules/personnel/store.js';
+import { installMissingSeeds } from '../../apps/api/src/seeds/index.js';
 import { createBody } from '../../apps/web/src/intern/create-model.js';
 import { projectFields } from '../../apps/web/src/foundation/forms/values.js';
 import { fieldAccess, type ObjectPermission } from '../../apps/web/src/foundation/permission-model.js';
@@ -21,6 +22,8 @@ const native = '110000';
 const place = '440000';
 const employees = '/api/tenant/personnel/employees';
 const employment = '/api/tenant/employment';
+const employmentObject = 'TenantBase.EmploymentRecord';
+const permissionBase = '/api/tenant/permission';
 const clock = () => NOW;
 
 async function json<T = Record<string, unknown>>(response: Response, status = 200): Promise<T> {
@@ -28,11 +31,11 @@ async function json<T = Record<string, unknown>>(response: Response, status = 20
   return (await response.json()) as T;
 }
 
-async function fixture(existingUser?: string) {
+async function fixture(existingUser?: string, scoped = false) {
   const { db } = database();
   const c = await createWorld(db, 'f605-profile-' + randomUUID());
   const { tenant, user: admin } = c.w.session;
-  const api = tenantApi(db, { authorize: undefined, clock });
+  const api = tenantApi(db, { authorize: createPermissionAuthorizer(db, undefined, clock), clock });
   const asAdmin = { user: admin.id, tenant: tenant.id };
   const adminRecord = await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: admin.id }, cmd());
   const world = { db, tenant, admin, api, asAdmin, adminRecord };
@@ -42,7 +45,7 @@ async function fixture(existingUser?: string) {
   const profile = await createProfile(world, 'f605-profile-hr');
   await makeGrantable(world, [profile.id]);
   await json(await grant(world, user, profile.id), 201);
-  const grantObject = async (code: string, view = true, edit = true) => {
+  const grantObject = async (code: string, view = true, edit = true, controlled = field) => {
     const object = objectCatalog.get(code)!;
     await json(
       await setObjectPermission(
@@ -52,8 +55,8 @@ async function fixture(existingUser?: string) {
           dataOperations: { create: true, update: true, delete: false },
           fields: object.fields.map((f) => ({
             fieldCode: f.code,
-            view: f.code === field ? view : true,
-            edit: !f.system && (f.code === field ? edit : true),
+            view: f.code === controlled ? view : true,
+            edit: !f.system && (f.code === controlled ? edit : true),
           })),
           buttons: object.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
         },
@@ -61,15 +64,23 @@ async function fixture(existingUser?: string) {
       ),
     );
   };
-  for (const code of [PERSONNEL_OBJECT, CONTRACT_OBJECT, 'TenantBase.Employee', 'TenantBase.EmploymentRecord'])
+  for (const code of [PERSONNEL_OBJECT, CONTRACT_OBJECT, 'TenantBase.Employee', employmentObject])
     await grantObject(code);
-  await json(
-    await api.request('PUT', `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`, {
+  const setScope = (orgId: string, revision: number) =>
+    api.request('PUT', `${permissionBase}/scopes/${user}/TenantBase`, {
       ...asAdmin,
-      ifMatch: 0,
-      body: { targetKind: 'app', targetCode: '', seeAll: true },
-    }),
-  );
+      ifMatch: revision,
+      body: { kind: 'org_range', orgRanges: [{ orgId, includeDescendants: false }] },
+    });
+  if (scoped) await json(await setScope(c.w.org.id, 0));
+  else
+    await json(
+      await api.request('PUT', `${permissionBase}/profiles/${profile.id}/data-scopes/TenantBase`, {
+        ...asAdmin,
+        ifMatch: 0,
+        body: { targetKind: 'app', targetCode: '', seeAll: true },
+      }),
+    );
 
   const request = (method: string, url: string, options?: RequestOptions) =>
     api.request(method, url, { ...options, ...as });
@@ -105,6 +116,8 @@ async function fixture(existingUser?: string) {
     contract,
     state,
     grantField: (view: boolean, edit: boolean) => grantObject(PERSONNEL_OBJECT, view, edit),
+    grantWorkplace: (view: boolean, edit: boolean) => grantObject(employmentObject, view, edit, workplace),
+    setScope,
     grantAudit: async () =>
       json(
         await api.request('POST', '/api/tenant/permission/admins', {
@@ -124,7 +137,6 @@ beforeAll(async () => {
 });
 
 it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省份，伪造城市或撤权不写入', async () => {
-  const employmentObject = 'TenantBase.EmploymentRecord';
   const permission = async (object: string) =>
     json<ObjectPermission>(await f.request('GET', `/api/tenant/permission/me/objects/${object}`));
   const directory = await json<{ items: { code: string; name: string; level: number }[] }>(
@@ -186,6 +198,67 @@ it('AC-HA-F605-05 前端登记按实时授权保存、清空及回读两种省�
   }
   await json(await f.patch(employeeId, Number(current.revision), { [field]: null }));
   expect(await profile()).toHaveProperty(field, null);
+});
+
+it('AC-HA-F605-05 两类转正申请按真实范围和独立字段权保存、清空、回读', async () => {
+  const app = await fixture(undefined, true);
+  const { w } = app.c;
+  await withTenant(app.db, app.as.tenant, (tx) =>
+    installMissingSeeds(
+      tx,
+      { tenantId: app.as.tenant, actorUserId: null, now: NOW, commandId: randomUUID() },
+      { modules: ['employment-probation'] },
+    ),
+  );
+  for (const kind of ['regularization', 'intern_regularization'] as const) {
+    const hr = kind === 'regularization';
+    const { employee } = await w.hire('合成转正申请', hr ? 'internal' : 'intern', {
+      fields: { departmentId: w.org.id, employType: hr ? 'internal' : 'intern', [workplace]: native },
+      ...(hr ? { probation: true, probationMonths: 2 } : {}),
+    });
+    const path = `${employment}/employees/${employee.id}/businesses`;
+    const create = (value: string | null, ifMatch: number) =>
+      app.request('POST', path, {
+        ifMatch,
+        body: {
+          kind,
+          mode: 'application',
+          effectiveDate: '2026-11-01',
+          ...(hr ? { probationResult: 'normal' } : { probation: false }),
+          fields: { [workplace]: value },
+        },
+      });
+    const revision = await w.revision(employee.id);
+    await app.grantWorkplace(true, false);
+    expect(await json(await create(place, revision), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    await app.grantWorkplace(true, true);
+    const draft = await json<{ id: string; revision: number }>(await create(place, revision), 201);
+    const detail = `${employment}/businesses/${draft.id}`;
+    const saved = await json(await app.request('GET', detail));
+    expect(saved).toMatchObject({ kind, status: 'draft', fields: { [workplace]: place } });
+    await app.grantWorkplace(true, false);
+    const patch = () =>
+      app.request('PATCH', detail, { ifMatch: draft.revision, body: { fields: { [workplace]: null } } });
+    expect(await json(await patch(), 403)).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    expect(await json(await app.request('GET', detail))).toEqual(saved);
+    await app.grantWorkplace(true, true);
+    await json(await patch());
+    expect(await json(await app.request('GET', detail))).toMatchObject({ fields: { [workplace]: null } });
+  }
+  const { employee } = await w.hire('合成调出范围实习生', 'intern');
+  const revision = await w.revision(employee.id);
+  await json(await app.setScope(w.other.id, 1));
+  const denied = await app.request('POST', `${employment}/employees/${employee.id}/businesses`, {
+    ifMatch: revision,
+    body: {
+      kind: 'intern_regularization',
+      mode: 'application',
+      effectiveDate: '2026-11-01',
+      fields: { [workplace]: place },
+    },
+  });
+  expect([403, 404]).toContain(denied.status);
+  expect(await w.revision(employee.id)).toBe(revision);
 });
 
 it('AC-HA-F605-03 HR 首写、旧文本编辑沿用、重聘继承、显式清空，各版本保留', async () => {

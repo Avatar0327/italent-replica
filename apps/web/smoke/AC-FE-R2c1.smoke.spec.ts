@@ -1,6 +1,16 @@
 import type { Page } from '@playwright/test';
 import { test, expect, employee, user } from './fixtures.js';
-import { businessId, defaultEditable, openDetail, peer, person, setup, switchView } from './probation-fixtures.js';
+import {
+  businessId,
+  defaultEditable,
+  openDetail,
+  peer,
+  person,
+  recordId,
+  setup,
+  switchView,
+} from './probation-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 const named = (name: string) => ({ name: new RegExp(`^${name.split('').join('\\s*')}$`) });
 const dialog = (page: Page, title: string) => page.getByRole('dialog', { name: title, exact: true });
@@ -261,6 +271,41 @@ test('AC-FE-R2c1-10 申请第二步失败后刷新页面：找回原草稿同单
     [create, '4'],
     [submitPath, '1'],
     [submitPath, '1'],
+  ]);
+});
+
+test('AC-HA-F605-05 转正申请编辑工作地省份，重新打开从同一草稿回读并清空', async ({ page }) => {
+  const { server } = await setup(page, { editableFields: [...defaultEditable, 'placeRegionCode'] });
+  server.rejectSubmits = 1;
+  await routeProvinces(page);
+  await page.route(`**/employment/records/${recordId}`, (route) =>
+    route.fulfill({ json: { id: recordId, employeeId: employee, fields: { placeRegionCode: '110000' } } }),
+  );
+  const open = async () => {
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    return dialog(page, '转正申请');
+  };
+  const form = await open();
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await expect(select).toBeVisible();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await chooseProvince(page, select, '广东省');
+  await pickResult(page, form);
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(form).toContainText('没有可用的转正流程');
+  expect(server.writes[0]!.body.fields).toEqual({ placeRegionCode: '440000' });
+  await page.reload();
+  await open();
+  await expect(form.getByText('广东省', { exact: true })).toBeVisible();
+  const item = form.locator('.ant-form-item').filter({ has: select });
+  await item.locator('.ant-select').hover();
+  await item.locator('.ant-select-clear').click();
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.slice(2).map(({ method, ifMatch, body }) => [method, ifMatch, body])).toEqual([
+    ['PATCH', '1', { fields: { placeRegionCode: null } }],
+    ['POST', '2', {}],
   ]);
 });
 

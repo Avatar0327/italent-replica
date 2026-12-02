@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { previewInput, transferBody } from './api.js';
 import { applyPendingDraft } from './draft-restore.js';
+import { withReread } from './hr-conflict.js';
 import type { FieldMode, TransferFormModel } from './types.js';
 
 const place = 'placeRegionCode';
@@ -31,7 +32,7 @@ const model = (
       name: '合成调动',
       isStandard: true,
       excludedAutofillFields: [],
-      fieldModes: { [code]: mode },
+      fieldModes: { [code]: mode, 'preset:place': 'editable' },
       customFields: [],
     },
   },
@@ -56,4 +57,21 @@ it('另一员工的旧暂存不能回填到新对象；权限撤销后同一原�
   expect(applyPendingDraft(stale).fields).not.toHaveProperty(place);
   const revoked = { ...model('readonly', '440000'), fields: {}, pendingDraft: { ...cache, employeeId: 'employee' } };
   expect(applyPendingDraft(revoked).fields).not.toHaveProperty(place);
+});
+
+it('调动改回北京后遇到 409，确认重读后仍只重提其他任职改动', () => {
+  const changed = model('editable', '440000');
+  const restored = { ...changed, fields: { ...changed.fields, [place]: '110000' } };
+  expect(transferBody(restored, 'direct').fields).not.toHaveProperty(place);
+  const latest = { [place]: '310000' };
+  const preview = {
+    ...restored.preview!,
+    employeeRevision: 2,
+    fields: latest,
+    before: { fields: latest, customFields: {} },
+  };
+  const reread = withReread(restored, 'employee', { preview });
+  expect(transferBody(reread, 'direct').fields).toEqual({ place: '合成地点' });
+  expect(reread.fields[place] ?? reread.preview?.fields[place]).toBe('310000');
+  expect(transferBody(withReread(changed, 'employee', { preview }), 'direct').fields).toHaveProperty(place, '440000');
 });

@@ -23,6 +23,7 @@ export interface Business {
   mode: 'direct' | 'application';
   effectiveDate: string;
   probationResult: string;
+  fields?: Record<string, unknown>;
   /** 保存时的名称快照（regularization_results.result_name）；不写时取字典当前名称（旧行回落，DEC-402）。 */
   probationResultName?: string | null;
 }
@@ -66,6 +67,7 @@ function info(server: Server) {
   const business = picked(server);
   return {
     employeeId: employee,
+    recordId,
     revision: server.employeeRevision,
     ...server.probation,
     regularizationDate: business?.effectiveDate ?? server.regularizationDate,
@@ -141,7 +143,7 @@ function business(server: Server) {
     probation: false,
     probationMonths: null,
     probationEndDate: null,
-    fields: { departmentId: department },
+    fields: { departmentId: department, ...current.fields },
     customFields: {},
     employeeStatus: current.status === 'effective' ? 1 : 2,
     entryStatus: null,
@@ -309,7 +311,7 @@ async function routeDrafts(page: Page, server: Server) {
     server.writes.push(write);
     const current = server.business!;
     if (write.ifMatch !== String(current.revision)) return route.fulfill({ status: 409, json: conflict });
-    const { effectiveDate, probationResult } = write.body as Partial<Business>;
+    const { effectiveDate, probationResult, fields } = write.body as Partial<Business>;
     const changed = !!probationResult && !sameCode(probationResult, current.probationResult);
     if (changed && !server.results.some((item) => item.enabled && sameCode(item.code, probationResult)))
       return route.fulfill({
@@ -326,6 +328,7 @@ async function routeDrafts(page: Page, server: Server) {
       ...current,
       ...(effectiveDate ? { effectiveDate } : {}),
       ...(changed ? { probationResult, probationResultName: resultName(server, probationResult) } : {}),
+      ...(fields ? { fields: { ...current.fields, ...fields } } : {}),
       revision: current.revision + 1,
     };
     return route.fulfill({ json: business(server) });
@@ -423,6 +426,7 @@ async function routeWrites(page: Page, server: Server) {
       effectiveDate: String(write.body.effectiveDate),
       probationResult: String(write.body.probationResult),
       probationResultName: resultName(server, String(write.body.probationResult)),
+      fields: write.body.fields as Business['fields'],
     };
     server.employeeRevision += 1;
     return route.fulfill({ status: 201, json: business(server) });
