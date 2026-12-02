@@ -965,6 +965,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/actions.ts#withdraw',
     'apps/api/src/modules/approval/context.ts#schedulerAwareContext',
     'apps/api/src/modules/approval/store.ts#activeInstanceOf',
+    'apps/api/src/modules/approval/store.ts#loadInstance',
     'apps/api/src/modules/employment/assessment-access.ts#requireAssessmentResubmitRight',
     'apps/api/src/modules/employment/assessment-store.ts#loadAssessment',
     'apps/api/src/modules/employment/assessment-store.ts#saveAssessment',
