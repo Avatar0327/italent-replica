@@ -105,6 +105,8 @@ export interface OrgTree {
   name(orgId: string): string;
   /** 自身在前、逐级上溯到租户根组织（上级链断开或成环时止于最后一个可达节点）。 */
   chain(orgId: string | null): string[];
+  /** 部门筛选使用同一条行政链，含所选部门。 */
+  subtree(orgId: string): string[];
   /** 最近的“机构”大类组织（含自身，不含根）；没有时回落租户根组织。 */
   institution(orgId: string | null): string;
   /** 一级组织 = 租户根下第一层；挂在根上的人归根组织。 */
@@ -136,6 +138,7 @@ export async function orgTree(tx: Tx, tenantId: string, asOf: string): Promise<O
     root: tenantId,
     name: (orgId) => nodes.get(orgId)?.name ?? orgId,
     chain,
+    subtree: (orgId) => [orgId, ...[...nodes.keys()].filter((id) => id !== orgId && chain(id).includes(orgId))],
     institution: (orgId) =>
       chain(orgId).find((id) => id !== tenantId && nodes.get(id)?.broadType === '机构') ?? tenantId,
     level1: (orgId) => {

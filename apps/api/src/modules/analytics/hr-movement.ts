@@ -312,18 +312,6 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
   };
 }
 
-/** 只取时点人数（组织编制页签只用实有人员，不加载整年流动数据）。 */
-export async function loadSnapshots(tx: Tx, a: MovementContext, days: readonly string[]): Promise<MovementData> {
-  const none = { exits: [], hires: [], transfers: [] };
-  return {
-    snapshots: await snapshots(tx, a, [...new Set(days)]),
-    ...none,
-    window: none,
-    internalExits: [],
-    transferTypes: new Map(),
-  };
-}
-
 /** 3.1.36 / 组织编制统计的一行：一个组织在取数日所在编制期间的组织编制（本级 / 含下级）。 */
 export interface MovementEstablishment {
   readonly id: string;
@@ -345,30 +333,39 @@ const CAPACITY_LIMIT = 5_000;
 /**
  * 编制模块的组织编制：取数日 day 时各编制对象的最新版本，只取期间覆盖 day（开始 ≤ day ≤ 结束）、方案在 day 有效的对象，
  * 过滤在 SQL 里做（listCapacities 的 covering），按数据范围裁剪（scopeSql / 创建人范围照旧）。已结束方案的历史对象
- * 不进候选，不会因“方案在该时点不存在”让整板报 404，也不占 5000 的上限。取满 5000 条后再探第 5001 条，确有才报 413。
+ * 不进候选。看板保留 5000 条读上限，编制报表使用同一快照内已判限的部门候选。
  * 预增 / 预减由 establishment 提供业务来源投影；沿用报表自身的员工范围，来源不向 HTTP 披露。
  */
 export async function loadEstablishment(
   tx: Tx,
   a: EmploymentContext & Pick<DashboardAsOf, 'scope'>,
   day: string,
+  selection?: { readonly orgIds?: readonly string[]; readonly count: number },
 ): Promise<MovementEstablishment[]> {
-  const read = (limit: number, offset: number) =>
-    listCapacities(tx, a.tenantId, day, { scope: a.scope, covering: day }, { limit, offset });
+  const filters = { scope: a.scope, covering: day, orgIds: selection?.orgIds };
+  const read = (limit: number, offset: number) => listCapacities(tx, a.tenantId, day, filters, { limit, offset });
+  const max = selection?.count ?? CAPACITY_LIMIT;
   const rows: CapacityRecord[] = [];
-  for (let offset = 0; offset < CAPACITY_LIMIT; offset += CAPACITY_PAGE) {
-    const page = await read(CAPACITY_PAGE, offset);
+  for (let offset = 0; offset < max; offset += CAPACITY_PAGE) {
+    const limit = Math.min(CAPACITY_PAGE, max - offset);
+    const page = await read(limit, offset);
     rows.push(...page);
-    if (page.length < CAPACITY_PAGE) break;
+    if (page.length < limit) break;
   }
-  if (rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
+  if (!selection && rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
     throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+  if (!rows.length) return [];
   const schemes = new Map(
     (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
   );
-  const rangesOf = (capacity: CapacityRecord) => schemes.get(capacity.schemeId)?.occupancyRanges ?? [];
+  const schemeOf = (capacity: CapacityRecord) => {
+    const scheme = schemes.get(capacity.schemeId);
+    // 空占编条件是有效配置，缺失方案则无法确认占编口径。
+    if (!scheme) throw new AppError('SERVICE_UNAVAILABLE', '暂无法确认组织编制的占编方案');
+    return scheme;
+  };
   // 方案明确列出的雇佣关系（含外部人员）才会让对应的人参与实有与预增 / 预减；其他流动指标仍是内部员工 + 实习生（F-546）
-  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(rangesOf(c), WORKING_TYPES)))];
+  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(schemeOf(c).occupancyRanges, WORKING_TYPES)))];
   // P1-1：复用两报表实有人员的同日可见集合；未来目标部门可见不能扩大员工候选。
   const visible =
     (await snapshots(tx, { ...a, asOf: day }, [day], [...new Set([...WORKING_TYPES, ...types])])).get(day) ?? [];
@@ -387,8 +384,8 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
-    occupancyRanges: rangesOf(capacity),
-    excludedOrgIds: schemes.get(capacity.schemeId)?.excludedOrgIds ?? [],
+    occupancyRanges: schemeOf(capacity).occupancyRanges,
+    excludedOrgIds: schemeOf(capacity).excludedOrgIds,
     occupants: visible,
   }));
 }
