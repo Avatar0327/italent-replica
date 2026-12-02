@@ -2,6 +2,7 @@ import './support/exit-gate-enforced.js';
 import { sql } from '@italent/db';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
+import { commandResultPath, parseCommandResult } from '../../apps/web/src/foundation/forms/command-result.js';
 import { installExitSeeds } from './AC-EXIT-support.js';
 import { tenantApi } from './support/tenant-api.js';
 import { useTestDb } from '@italent/testkit';
@@ -9,6 +10,23 @@ import { expect, it } from 'vitest';
 import { base, restricted, world } from './support/integration-plans-world.js';
 
 const database = useTestDb();
+
+async function expectCommandReceipt(
+  response: Response,
+  commandId: string,
+  expected: { commandType: string; businessId: string | null; revision: number | null; httpStatus: 200 | 201 },
+) {
+  expect(response.status, commandId).toBe(200);
+  const body = await response.json();
+  expect.soft(() => parseCommandResult(body, commandId), commandId).not.toThrow();
+  expect.soft(body, commandId).toEqual({
+    ...expected,
+    commandId,
+    status: 'succeeded',
+    businessType: null,
+    completedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.+Z$/),
+  });
+}
 
 it('F-586 视图动作与写入口同权限，离职撤销计划和未完成任务', async () => {
   const fixture = await world(database, 'be16-3b-exit');
@@ -84,8 +102,13 @@ it('AC-ON-BE16-05 批量逐对象验版及裁剪，重放与回查复核当前�
     ],
   });
   expect(await w.json(await submit())).toMatchObject({ items: [{ id: a.cycleId }, { id: stale.cycleId }] });
-  const lookup = () => api.request('GET', `/api/tenant/commands/${key}/result`, w.as);
-  expect(await w.json(await lookup())).toMatchObject({ status: 'succeeded', businessId: null });
+  const lookup = () => api.request('GET', commandResultPath(key), w.as);
+  await expectCommandReceipt(await lookup(), key, {
+    commandType: `POST ${base}/plans/start-batch`,
+    businessId: null,
+    revision: null,
+    httpStatus: 200,
+  });
   rights.plan = [];
   expect(await w.json(await submit())).toEqual({ items: [] });
   expect((await lookup()).status).toBe(404);
@@ -171,4 +194,42 @@ it('AC-ON-BE16-05 催办、同步和重发检查当前版本，撤按钮后无�
       status: 'open',
     }),
   ]);
+});
+
+it('AC-ON-BE16-05 F-120 单项 HR 命令的真实回查可由前端解析，撤范围统一返回 404', async () => {
+  const w = await world(database, 'be16-3b-f120');
+  const person = await w.hire('融入命令回查员工', w.orgB);
+  const rights = { employment: [w.orgB], plan: [w.orgB] };
+  const api = restricted(w, rights);
+  const keys: string[] = [];
+  type Receipt = { id: string; revision: number };
+  const command = async (path: string, revision: number, body: unknown = {}, httpStatus: 200 | 201 = 200) => {
+    const key = `integration-f120-${keys.length}`;
+    keys.push(key);
+    const response = await api.request('POST', `${base}${path}`, {
+      ...w.as,
+      ifMatch: revision,
+      body,
+      idempotencyKey: key,
+    });
+    expect(response.status, await response.clone().text()).toBe(httpStatus);
+    const receipt = (await response.json()) as Receipt;
+    await expectCommandReceipt(await api.request('GET', commandResultPath(key), w.as), key, {
+      commandType: `POST ${base}${path.replace(/\/[0-9a-f-]{36}(?=\/|$)/i, '/:id')}`,
+      businessId: receipt.id,
+      revision: receipt.revision,
+      httpStatus,
+    });
+    return receipt;
+  };
+  const plan = await command('/plans', 0, { staffId: person.cycleId }, 201);
+  const [task] = await w.taskRows(plan.id);
+  await command(`/tasks/${task!.id}/remind`, task!.revision);
+  const synced = await command(`/plans/${plan.id}/sync-task-text`, plan.revision, {
+    targets: [{ id: task!.id, revision: task!.revision }],
+  });
+  const ended = await command(`/plans/${plan.id}/terminate`, synced.revision);
+  await command(`/plans/${plan.id}/restart`, ended.revision);
+  rights.plan = [];
+  for (const key of keys) expect((await api.request('GET', commandResultPath(key), w.as)).status).toBe(404);
 });

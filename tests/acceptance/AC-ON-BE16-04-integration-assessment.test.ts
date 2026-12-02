@@ -23,10 +23,12 @@ it.each([
   ['regularization', 'complete'],
   ['probation', 'revoked'],
   ['regularization', 'terminated'],
+  ['probation', 'withdrawn'],
+  ['probation', 'withdrawal_disabled'],
   ['probation', 'departed'],
 ] as const)('AC-ON-BE16-04/05 %s %s 真实考核审批、当前权限和迟到回执', async (type, outcome) => {
   const { db } = database();
-  const w = await assessmentWorld(db, `integration-${type}`);
+  const w = await assessmentWorld(db, `integration-${type}`, { assessmentWithdrawal: outcome === 'withdrawn' });
   const person = await w.probationer('融入考核员工');
   const run = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, w.tenant.id, fn);
   const read = async (planId: string) =>
@@ -109,6 +111,48 @@ it.each([
     status: 'in_review',
   });
   expect(await w.instance(linked.assessmentId)).toMatchObject({ approvalType: `${type}_assessment` });
+  if (outcome === 'withdrawn' || outcome === 'withdrawal_disabled') {
+    const planPath = `${base}/plans/${plan.id}`;
+    const initial = await w.json<{ revision: number }>(await w.request(w.hr.id, 'GET', planPath));
+    const sync = (planRevision: number, taskRevision: number) =>
+      post(`${planPath}/sync-task-text`, { targets: [{ id: task.id, revision: taskRevision }] }, planRevision);
+    const first = await w.json<{ revision: number }>(await sync(initial.revision, receipt.revision));
+    const synced = await w.json<{ revision: number }>(await sync(first.revision, receipt.revision + 1));
+    const approval = await w.instance(linked.assessmentId);
+    expect(approval.status).toBe('running');
+    expect(synced.revision, '显式同步后计划与审批实例须使用不同版本').not.toBe(approval.revision);
+    expect((await post(`${planPath}/terminate`, {}, first.revision)).status).toBe(409);
+    const ended = await w.json<{ revision: number; status: string }>(
+      await post(`${planPath}/terminate`, {}, synced.revision),
+    );
+    expect(ended.status).toBe('terminated');
+    if (outcome === 'withdrawal_disabled') {
+      expect(await w.instance(linked.assessmentId)).toMatchObject({
+        id: approval.id,
+        status: 'running',
+        revision: approval.revision,
+      });
+      expect(await w.get(linked.assessmentId)).toMatchObject({ status: 'in_review' });
+      const blockedRestart = await post(`${planPath}/restart`, {}, ended.revision);
+      expect(blockedRestart.status).toBe(409);
+      expect(await blockedRestart.json()).toMatchObject({
+        error: { details: { reason: 'INTEGRATION_ASSESSMENT_IN_FLIGHT' } },
+      });
+      return;
+    }
+    expect(await w.instance(linked.assessmentId), '撤销计划须实际撤回原审批').toMatchObject({
+      id: approval.id,
+      status: 'withdrawn',
+      revision: approval.revision + 1,
+    });
+    expect(await w.get(linked.assessmentId)).toMatchObject({ status: 'cancelled' });
+    const restarted = await w.json<{ id: string; status: string }>(
+      await post(`${planPath}/restart`, {}, ended.revision),
+    );
+    expect(restarted).toMatchObject({ status: 'active' });
+    expect(restarted.id).not.toBe(plan.id);
+    return;
+  }
   if (outcome === 'terminated') {
     const acted = (action: string, ifMatch: number) =>
       w.request(w.exceptionAdmin, 'POST', `${base}/plans/${plan.id}/${action}`, { ifMatch, body: {} });
