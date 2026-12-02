@@ -8,9 +8,11 @@ import {
   appendEmploymentState,
   createEmploymentBusiness,
 } from '../../apps/api/src/modules/employment/write-service.js';
+import { RUNNER_LEASE_MS } from '../../apps/api/src/modules/org-adjustment/runner-lease.js';
 import { EMPTY_SCOPE, type ModuleScope } from '../../apps/api/src/modules/permission/scope-types.js';
 import { setup } from './AC-OA-02-05-support.js';
 import { E } from './AC-OA-exec-support.js';
+import { rename } from './AC-OA-items-support.js';
 import { withHeldLock } from './support/pg-interleave.js';
 import { cmd } from './support/tenant-api.js';
 
@@ -145,7 +147,8 @@ it('AC-OA-02 T1 提交后接管：生成行已提交，T2 单人失败仅影响�
     [2, 1],
   ]);
   w.scopes.employment = onlyEmployees(...people(c));
-  await w.run({ holderToken });
+  w.advance(RUNNER_LEASE_MS + 1);
+  expect(await w.run({ holderToken: 'f613-resume-takeover' })).toMatchObject({ claimed: true, completed: [view.id] });
 
   expect(await generated(c)).toEqual(committed);
   expect(await source(c)).toMatchObject({
@@ -228,4 +231,51 @@ it('AC-OA-02 生成调动端口拒绝：整组回滚，回执不披露员工在�
     execution_message: '组织调整执行组未完成',
   });
   await expectWholeGroupFailed(c, 'CONFLICT');
+});
+
+it.each([false, true])('AC-OA-02 父组织分页推进子组基线，外部推进=%s', async (external) => {
+  const c = await approved(`f613-cross-group-${external}`, false, async ({ w, view, top }) => {
+    await w.item(view.id, rename(top, { addEmployment: true }));
+  });
+  const { w, view, top, unit, sub2 } = c;
+  const [parent, child] = [...(await w.outcomes(view.id)).values()];
+  const parentVersions = await w.versionCount(top);
+
+  await w.run({
+    hooks: {
+      afterGroup: async ({ id }) => {
+        if (external && id === parent!.id)
+          await w.inTenant((tx) =>
+            tx.execute(sql`UPDATE employment_employees SET revision=revision+1
+            WHERE tenant_id=${w.tenant.id} AND id=${sub2}::uuid`),
+          );
+      },
+    },
+  });
+
+  const outcomes = await w.outcomes(view.id);
+  expect(outcomes.get(parent!.id)).toMatchObject({ execution_result: 1, employment_done: 3 });
+  expect(await w.versionCount(top)).toBe(parentVersions + 1);
+  const childResult = external ? 2 : 1;
+  const reason = external ? 'BASELINE_CHANGED' : null;
+  expect(outcomes.get(child!.id), '子组只能承认父组已提交的任职快照').toMatchObject({
+    execution_result: childResult,
+    execution_reason: reason,
+  });
+  expect(await w.versionCount(unit)).toBe(c.versionCount + (external ? 0 : 1));
+  expect(await w.headRow(view.id)).toMatchObject({
+    success_count: external ? 1 : 5,
+    failure_count: external ? 4 : 0,
+    pauses: 0,
+  });
+  for (const row of await generated(c)) {
+    expect(row).toMatchObject({ execution_result: childResult, execution_reason: reason });
+    expect(Boolean(row.created_business_id)).toBe(!external);
+  }
+  for (const id of people(c)) {
+    const expectedManager = id === c.newHead ? (external ? null : c.boss) : external ? c.oldHead : c.newHead;
+    expect(await manager(c, id)).toBe(expectedManager);
+    expect(await added(c, id)).toHaveLength(1);
+    expect((await w.records(id)).filter((row) => row.kind === 'transfer')).toHaveLength(external ? 0 : 1);
+  }
 });
