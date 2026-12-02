@@ -6945,7 +6945,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/record-edit.ts#checkEditedCapacity': [
     'apps/api/src/modules/employment/activation-checks.ts#assertEstablishmentCapacity',
-    'apps/api/src/modules/establishment/carried-transfer.ts#carryEstablishment',
     'apps/api/src/modules/establishment/employment-check.ts#affectsEstablishmentOccupancy',
   ],
   'apps/api/src/modules/employment/record-edit.ts#confirmedRecordOrigins': [
