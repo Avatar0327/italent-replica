@@ -199,14 +199,37 @@ it('AC-FE-F607 7.2.15 实例总数对齐 7.2.14，图仅前十且显示系统处
     expect(systemBar, '系统处理横条应按实例数显示，并能打开明细').not.toBeNull();
     await act(async () => systemBar!.click());
 
-    const rows = await waitFor(() => {
-      const items = Array.from(document.querySelectorAll('[role="dialog"] tbody tr[data-row-key]'));
-      return items.length === 2 ? items : null;
-    });
+    const detailRows = () => Array.from(document.querySelectorAll('[role="dialog"] tbody tr[data-row-key]'));
+    const rows = await waitFor(() => (detailRows().length === 2 ? detailRows() : null));
     expect(requests.find(({ pathname }) => pathname === detailPath)?.searchParams.get('group')).toBe('system');
     expect(rows.map((row) => Array.from(row.querySelectorAll('td'), (cell) => cell.textContent))).toEqual(
       [...systemIds].sort().map((id) => [id, '—']),
     );
+
+    const eleventh = [...manual.values()].sort().at(-1)!;
+    const instance = [...manual].find(([, approver]) => approver === eleventh)![0];
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .ant-drawer-close')!.click());
+    await waitFor(() => !detailRows().length || null);
+
+    await act(async () => card.querySelector<HTMLButtonElement>('button[aria-label="查看详情"]')!.click());
+    await waitFor(() => detailRows().length === 12 || null);
+    const detailRequests = () => requests.filter(({ pathname }) => pathname === detailPath);
+    expect(detailRequests().at(-1)?.searchParams.has('group'), '查看详情应先读全量实例').toBe(false);
+
+    const group = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="分组"]')!;
+    const press = (key: string, keyCode: number) =>
+      act(async () => group.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true })));
+    await press('Enter', 13);
+    await waitFor(() => group.getAttribute('aria-expanded') === 'true' || null);
+    // 从「全部分组」向上回绕，选中前十以外的最后一个分组。
+    await press('ArrowUp', 38);
+    const active = document.getElementById(group.getAttribute('aria-activedescendant') ?? '');
+    expect(active?.getAttribute('aria-label'), '抽屉分组应包含第十一组').toBe(eleventh);
+    await press('Enter', 13);
+
+    const selected = await waitFor(() => (detailRows().length === 1 ? detailRows()[0] : null));
+    expect(detailRequests().at(-1)?.searchParams.get('group')).toBe(eleventh);
+    expect(Array.from(selected.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([instance, eleventh]);
   } finally {
     await act(async () => root.unmount());
     host.remove();
