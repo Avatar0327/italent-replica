@@ -1,4 +1,5 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
+import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
 import { dueEntryCaseEmployees, finishDueEntryCases } from './entry-case.js';
 import { dueHandoverCandidates, readDueHandoverEnabled, runDueHandovers } from './exit-handover-launch.js';
@@ -321,4 +322,5 @@ async function runSlot(db: Db, slot: number, clock: () => Date, onError: (error:
   await runCollectionCreationSlot(db, clock, onError);
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
   await runWelcomeLetterSlot(db, clock, onError);
+  await runIntegrationOpeningSlot(db, clock, onError);
 }

@@ -43,9 +43,9 @@ export const day = (ordinal: number) => ({ unit: 'day', ordinal }) as const;
 export type World = Awaited<ReturnType<typeof world>>;
 
 /** 方案甲：三个任务——已逾期、即将到期（提醒 3 天）、尚未开始；方案乙：单任务。 */
-export async function world(database: () => { db: Db }, label: string) {
+export async function world(database: () => { db: Db }, label: string, timezone = 'UTC') {
   const { db } = database();
-  const s = await employmentSession(db, label, { timezone: 'UTC' });
+  const s = await employmentSession(db, label, { timezone });
   s.setNow(now.toISOString());
   const tenantId = s.tenant.id;
   const as = { user: s.user.id, tenant: tenantId };
@@ -111,7 +111,7 @@ export async function world(database: () => { db: Db }, label: string) {
   const ctx = (expectedRevision = 0) => ({
     tenantId,
     userId: s.user.id,
-    timezone: 'UTC',
+    timezone,
     expectedRevision,
     commandId: randomUUID(),
     now: new Date(now.getTime() + ++revision),

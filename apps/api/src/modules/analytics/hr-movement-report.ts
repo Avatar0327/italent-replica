@@ -317,7 +317,7 @@ function outflow(exits: readonly MovementExit[], sequences: readonly DictionaryI
  * 组织编制统计：每个编制对象一行，编制与实有人员都取 day（年底与 asOf 较早者）；合计只汇总本级编制（含下级编制与
  * 实有人员逐级包含，相加会重复计数）。
  */
-function establishmentTable(x: ReportLookup, day: string) {
+function establishmentTable(x: ReportLookup) {
   interface Cell {
     readonly local: number | null;
     readonly inclusive: number | null;
@@ -341,10 +341,10 @@ function establishmentTable(x: ReportLookup, day: string) {
       key: e.id,
       label: x.tree.name(e.orgId),
       group: {
-        ...establishmentColumns(e, actualStaff(x.data, day, x.tree, e.orgId).length),
+        ...establishmentColumns(e, actualStaff(x.tree, e).length),
         local: e.localCapacity,
         inclusive: e.inclusiveCapacity,
-        actual: actualStaff(x.data, day, x.tree, e.orgId).length,
+        actual: actualStaff(x.tree, e).length,
       },
     }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh') || a.key.localeCompare(b.key));
@@ -418,6 +418,6 @@ export function movementReport(code: HrMovementReportCode, period: ReportPeriod,
     case 'outflow':
       return outflow(raw.exits, x.sequences, x.exitDictionaries);
     case 'establishment':
-      return establishmentTable(x, span.end);
+      return establishmentTable(x);
   }
 }

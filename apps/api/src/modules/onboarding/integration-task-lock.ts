@@ -5,13 +5,19 @@ import {
   onboardingIntegrationTasks as tasks,
   type Tx,
 } from '@italent/db';
-import { advisoryLock, asUuid } from '../../advisory-lock.js';
+import { advisoryLock, asUuid, tryAdvisoryLock } from '../../advisory-lock.js';
 import { AppError } from '../../errors.js';
 
 export const integrationMissing = () => new AppError('NOT_FOUND', '融入计划或任务不存在');
 
+const staffLock = (tenantId: string, staffId: string) =>
+  [asUuid(tenantId), ':integration-plan:', asUuid(staffId)] as const;
+
 export const lockIntegrationStaff = (tx: Tx, tenantId: string, staffId: string) =>
-  advisoryLock(tx, asUuid(tenantId), ':integration-plan:', asUuid(staffId));
+  advisoryLock(tx, ...staffLock(tenantId, staffId));
+
+export const tryLockIntegrationStaff = (tx: Tx, tenantId: string, staffId: string) =>
+  tryAdvisoryLock(tx, ...staffLock(tenantId, staffId));
 
 export async function lockIntegrationPlan(tx: Tx, tenantId: string, planId: string) {
   const where = and(eq(plans.tenantId, tenantId), eq(plans.id, planId));

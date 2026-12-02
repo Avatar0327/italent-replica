@@ -42,12 +42,12 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
     hrDashboardPage: '940e93ac60ed',
-    indicatorRows: '2a2ce234f174',
+    indicatorRows: '2b42f2b08632',
     pageRows: '75e6a62ba7ec',
   },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
-    loadBoard: '76863ba3009e',
+    loadBoard: 'eb89bd5c2e53',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
@@ -57,8 +57,8 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
-    loadEstablishment: '9d1aaa21936a',
-    loadMovement: '6dcd74d67e1f',
+    loadEstablishment: '691e52440876',
+    loadMovement: 'f4d1d879777d',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
     requireProcessCandidates: '643b871130c1',
@@ -2542,7 +2542,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '0c861c124bea',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',
   'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage': '897faf88302f',
-  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': 'd76277a6cea4',
+  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': '33f076dd14b9',
   'apps/api/src/modules/analytics/hr-dashboard.ts#pageRows': '377049583bce',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': '8c88fc787a2c',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': '6afda6854d9e',
@@ -2557,8 +2557,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'b1ba560dc863',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
     'baf43a98850f',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '9c213e793bfb',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': '32c4e047085a',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '0a4f1b51f033',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': '49fc4373792b',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#approvalVisible': '55c173015a83',
