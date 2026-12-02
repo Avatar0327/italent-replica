@@ -1,5 +1,5 @@
 /** R2-T08 §7.4 / §8.3：跨日调动沿用任职、编制和调动联动的事务内端口。 */
-import { and, eq, inArray, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
+import { and, eq, inArray, orgAdjustmentOrgItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
@@ -16,6 +16,9 @@ import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
 import { createTransferCore, normalizeTransferInput } from '../../transfer/service.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
+import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
+import { loadWorld, type ItemWorld } from '../item-tree.js';
+import { loadAdjustment } from '../service.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
 
 const table = orgAdjustmentTransferItems;
@@ -87,9 +90,14 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       plans.push({ row, source, departmentId: department.id });
     }
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
+    let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
       const employee = await lockEmploymentEmployee(tx, ctx, row.employeeId);
       if (source?.id !== row.baseRecordId || employee.revision !== row.baseEmployeeRevision) throw baselineChanged();
+      if (row.generatedReason === NEW_HEAD_MANAGER) {
+        executed ??= await executedWorld(tx, input);
+        if (!(await managerBasisHolds(tx, executed, row))) throw baselineChanged();
+      }
       if (
         source.effectiveDate === adjustment.effectiveDate &&
         ['hire', 'rehire', 'retire_rehire'].includes(source.kind)
@@ -98,12 +106,30 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
           reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
         });
     }
-    for (const { row, departmentId } of plans) {
+    for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
-      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId);
+      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId, source);
     }
     return 'done';
   };
+}
+
+/**
+ * 生成行的依据按“生效日现值 + 本单已执行成功的组织行”复核（第 5 轮 P2-06，设计 §2.5）：本单上级行先行执行成功时
+ * 按它，未执行成功或被单外改过时按库里生效日的现值，与行里存的经理不一致即记 BASELINE_CHANGED，不写旧经理。
+ */
+async function executedWorld(tx: Tx, input: GroupInput): Promise<ItemWorld> {
+  const { tenantId, adjustment } = input;
+  const view = await loadAdjustment(tx, tenantId, adjustment.id);
+  if (!view) throw baselineChanged();
+  const items = orgAdjustmentOrgItems;
+  const done = await tx
+    .select({ id: items.id })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), eq(items.adjustmentId, adjustment.id), eq(items.executionResult, 1)));
+  const ids = new Set(done.map((item) => item.id));
+  const world = await loadWorld(tx, tenantId, view);
+  return { ...world, items: world.items.filter((item) => ids.has(item.id)) };
 }
 
 /**
@@ -135,13 +161,29 @@ async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
   return { id: target.created_org_id, itemId: row.departmentItemId };
 }
 
+/**
+ * 虚线经理（§8.2 生成行不动它）：明细指定了就按明细；生成行没指定时，表单可编辑才把生效日现行值作为输入带上
+ * （可编辑字段未必自动带出，不带会被清空）；只读 / 隐藏 / 未配置时不当输入传（会被当作人工输入拒绝，P2-04），
+ * 交给任职继承按表单规则沿用前驱的值（employment/inheritance.ts applyPresetInheritance）。
+ */
+async function keptDotted(tx: Tx, ctx: EmploymentContext, row: TransferRow, source: EmploymentRecord | null) {
+  if (row.dottedManagerId !== null || row.dottedManagerSpecified) return { dottedManagerId: row.dottedManagerId };
+  if (!row.generatedByItemId || !source?.fields.dottedManagerId) return {};
+  const form = await resolveTransferForm(tx, ctx.tenantId, row.formId);
+  return form.fieldModes['preset:dottedManagerId'] === 'editable'
+    ? { dottedManagerId: source.fields.dottedManagerId }
+    : {};
+}
+
 async function applyTransfer(
   tx: Tx,
   ctx: EmploymentContext,
   input: GroupInput,
   row: TransferRow,
   departmentId: string,
+  source: EmploymentRecord | null,
 ) {
+  const dotted = await keptDotted(tx, ctx, row, source);
   // 类型与表单由调用方显式提供；任职 change_type 只标识组织调整来源。
   const normalized = await normalizeTransferInput(tx, ctx, {
     initiator: 'hr',
@@ -156,7 +198,7 @@ async function applyTransfer(
       postId: row.postId,
       levelId: row.levelId,
       directManagerId: row.directManagerId,
-      ...(row.dottedManagerId !== null || row.dottedManagerSpecified ? { dottedManagerId: row.dottedManagerId } : {}),
+      ...dotted,
     },
   });
   const form = await resolveTransferForm(tx, ctx.tenantId, normalized.employment.formId);

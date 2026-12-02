@@ -2905,6 +2905,17 @@ export const EMPLOYMENT: RequiredTable = {
             'await authorize(authorizer, access, operation, payload, operation)',
           ),
           fn(INTERN_PROFILE, 'writeInternProfile', 'await requireInternProfileAccess(tx, deps, ctx, plan, employeeId)'),
+          fn(INTERN_PROFILE, 'planInternProfile', 'employeeInput(ordinary, { allowNativeRegion: true })'),
+          fn(
+            INTERN_PROFILE,
+            'writeInternProfile',
+            'await appendEmployee(tx, personnel, employeeId, plan.fields, false)',
+          ),
+          fn(
+            `${SRC}/personnel/employee-write.ts`,
+            'appendEmployee',
+            'await validateProvinceCode(tx, patch.nativeRegionCode, NATIVE_REGION_FIELD.code)',
+          ),
           fn(INTERN_PROFILE, 'requireInternProfileAccess', 'scope = await personnelCreationScope('),
           fn(
             `${SRC}/permission/scope-resolver.ts`,
@@ -2959,6 +2970,8 @@ export const EMPLOYMENT: RequiredTable = {
               'projectInternProfile',
               'const visible = await getModuleViewableFieldsInTransaction(deps, ctx, PERSONNEL_OBJECT, tx)',
             ),
+            fn(INTERN_PROFILE, 'projectInternProfile', 'profile: trimWithFields(profile as Row, visible)'),
+            fn(`${SRC}/personnel/access.ts`, 'trimWithFields', 'key === NATIVE_REGION_FIELD.code'),
           ],
         ),
         purpose: 'disclosure:profile' as const,

@@ -9,12 +9,19 @@
  * POST /regularizations 都经它校验试用结果、取默认转正日期、写试用结果（第 1 轮审查 P2-3）；
  * 实习转正（intern_regularization，F-215 / BE-6a）的资格检查由 #386 在同一入口按业务类型接入。
  */
-import { isUuid, sql, type Tx } from '@italent/db';
+import { isUuid, sql, withTenant, type Tx } from '@italent/db';
 import { defaultRegularizationDate, tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
+import type { TenantRouteDeps } from '../../routes.js';
 import { employmentApprovalHooks } from './approval-hooks.js';
 import { auditEmployment, requireEmployeeInScope } from './context.js';
+import {
+  canShowDepartmentName,
+  DEPARTMENT_DISABLED_REASON,
+  DepartmentDisabledError,
+  departmentDisabledMessage,
+} from './department-disabled-error.js';
 import { loadProbationCycle } from './probation.js';
 import { requireEnabledProbationEntry } from './probation-results.js';
 import {
@@ -207,7 +214,13 @@ export interface RegularizationReceiptItem {
   readonly businessId: string | null;
   readonly effectiveDate: string | null;
   readonly businessStatus: string | null;
-  readonly error: { readonly code: string; readonly message: string; readonly details?: unknown } | null;
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly details?: unknown;
+    /** 台账内部定位，响应投影时剥除。 */
+    readonly disclosedDepartmentId?: string;
+  } | null;
 }
 
 /** 转正日期：统一填写的优先；否则按本人预计试用结束日取次日（F-205），没有预计结束日则这一人失败。 */
@@ -282,11 +295,50 @@ export async function regularizeEmployees(tx: Tx, ctx: EmploymentContext, input:
         businessId: null,
         effectiveDate: null,
         businessStatus: null,
-        error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) },
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details ? { details: error.details } : {}),
+          ...(error instanceof DepartmentDisabledError && error.disclosedDepartmentId
+            ? { disclosedDepartmentId: error.disclosedDepartmentId }
+            : {}),
+        },
       });
     }
   }
   const items = input.items.map((item) => receipts.get(item.employeeId)!);
   const succeeded = items.filter((item) => item.status === 'succeeded').length;
   return { total: items.length, succeeded, failed: items.length - succeeded, items };
+}
+
+/** F-612：批量失败行会存入命令台账；首次响应与重放都按当前组织权限裁剪，内部定位字段不进信封。 */
+export async function discloseRegularizationReceipt(deps: TenantRouteDeps, ctx: EmploymentContext, body: unknown) {
+  if (!body || typeof body !== 'object' || !('items' in body) || !Array.isArray(body.items)) return body;
+  const receipt = body as Awaited<ReturnType<typeof regularizeEmployees>>;
+  const departmentIds = new Set(receipt.items.map((item) => item.error?.disclosedDepartmentId));
+  departmentIds.delete(undefined);
+  const current = { ...ctx, now: deps.clock() };
+  const readable = departmentIds.size
+    ? await withTenant(deps.db, ctx.tenantId, async (tx) => {
+        const allowed = new Set<string>();
+        for (const id of departmentIds) if (id && (await canShowDepartmentName(tx, current, id))) allowed.add(id);
+        return allowed;
+      }).catch(() => new Set<string>())
+    : new Set<string>();
+  const items = receipt.items.map((item) => {
+    if (!item.error) return item;
+    const { disclosedDepartmentId, ...error } = item.error;
+    const details = error.details as { reason?: string; disabledOn?: string } | undefined;
+    if (details?.reason === DEPARTMENT_DISABLED_REASON && !readable.has(disclosedDepartmentId ?? '')) {
+      return {
+        ...item,
+        error: {
+          ...error,
+          message: details.disabledOn ? departmentDisabledMessage(details.disabledOn) : '任职部门已被停用，请检查',
+        },
+      };
+    }
+    return { ...item, error };
+  });
+  return { ...receipt, items };
 }
