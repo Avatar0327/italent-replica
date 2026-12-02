@@ -27,7 +27,7 @@ import {
 import { RehireFields } from './RehirePlan.js';
 import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
-import { useProvinceDenial } from '../shared/useProvinceDenial.js';
+import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
 import type { Latest } from '../foundation/forms/store.js';
 
 const businesses = `${apiRoot}/businesses`;
@@ -58,15 +58,13 @@ type EditorProps = Props & { opening: Latest; read(): Promise<Latest> };
 function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorProps) {
   const [form] = Form.useForm();
   const [saved, setSaved] = useState(false);
-  const [confirmedSnapshot, setSnapshot] = useState(opening);
+  const [stored, setSnapshot] = useState(opening);
   const denial = useProvinceDenial(form, object, id ?? employeeId);
-  const snapshot =
-    denial.latest && denial.latest.revision >= confirmedSnapshot.revision ? denial.latest : confirmedSnapshot;
+  const snapshot = denial.latest && denial.latest.revision >= stored.revision ? denial.latest : stored;
   const employee = employeePath(employeeId);
   const collection = `${employee}/businesses`;
   const path = id ? slotKey(businesses, id) : collection;
-  const permissions = usePermissions(object);
-  const permission = permissions.snapshot.objects[object];
+  const permission = usePermissions(object).snapshot.objects[object];
   const access = rehireApplicationAccess(permission);
   const writable = id ? access.edit : access.create;
   const availableFields = id
@@ -74,8 +72,9 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     : applicantFields.filter(
         (key) => fieldAccess(permission, rehireFields[key as keyof typeof rehireFields] ?? key).editable,
       );
-  if (!id && denial.ready && permissions.field(place).editable) availableFields.push(place);
+  if (!id && denial.ready && fieldAccess(permission, place).editable) availableFields.push(place);
   const editable = writable ? availableFields : [];
+  useDeniedRefill(denial.refill, access.preview ? editable : []);
   const target = { ...snapshot, baseline: snapshot.values, read, collection: !id };
   const cmd = useRetireCommand(id ? businesses : collection, target, 'retire_rehire', async () => {});
   useDraftRefill(cmd.form, editable, form);
@@ -90,13 +89,14 @@ function useRehireEditor({ id, employeeId, opening, read, onCreated }: EditorPro
     const values = await form.validateFields().catch(() => undefined);
     return values && projectFields(values as Values, editable);
   };
-  const rejected = async (error: unknown) => {
-    if (permissions.field(place).visible && (await denial.recover(error, cmd.form, read, preview.reset)))
+  const rejected = async (error: unknown, previewBase?: Values) => {
+    const recovery = { invalidate: preview.reset, preview: previewBase };
+    if (fieldAccess(permission, place).visible && (await denial.recover(error, cmd.form, read, recovery)))
       void message.error(rejectionMessage(error));
   };
   const runPreview = async () => {
     const values = await formValues();
-    if (values) await rejected(await preview.run(bodyOf(values)));
+    if (values) await rejected(await preview.run(bodyOf(values)), cmd.full);
   };
   const submit = async () => {
     const values = await formValues();

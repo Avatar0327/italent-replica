@@ -16,7 +16,7 @@ import { refPaths } from '../part-time/references.js';
 import { EmploymentProvince } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
-import { useProvinceDenial } from '../shared/useProvinceDenial.js';
+import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
 import type { Latest } from '../foundation/forms/store.js';
 import {
   employeePath,
@@ -117,11 +117,8 @@ function useRegularizeRead(employeeId: string, draft: ApplicationDraft | undefin
   };
 }
 
-function useRejectedRead(
-  read: () => Promise<Latest>,
-  refresh: FormProps['refresh'],
-  recover: (cause: unknown) => Promise<boolean> | undefined,
-) {
+type Recover = (cause: unknown) => Promise<boolean> | undefined;
+function useRejectedRead(read: EditorProps['read'], refresh: FormProps['refresh'], recover: Recover) {
   const [latest, setLatest] = useState<Latest>();
   const [readError, setReadError] = useState(false);
   const [reading, setReading] = useState(false);
@@ -190,15 +187,14 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
   const operations = permission?.dataOperations;
   const [form] = Form.useForm();
   const denial = useProvinceDenial(form, object, draft?.id ?? employeeId);
-  const baseline = denial.latest?.values ?? draft?.values ?? opening.values;
+  const { revision, values: baseline } = denial.latest ?? draft ?? opening;
   const readCurrent = useRegularizeRead(employeeId, draft, read);
-  const revision = denial.latest?.revision ?? draft?.revision ?? opening.revision;
   const target = { id: employeeId, revision, baseline, read: readCurrent };
   const settled = useSettledRefresh(!!application, !!draft, refresh);
   const cmd = useInternCommand(interns, target, application ? 'apply' : 'regularize', settled);
   const readback = useRejectedRead(readCurrent, refresh, (cause) =>
     permission?.viewableFields.includes(workplaceProvince)
-      ? denial.recover(cause, cmd.form, readCurrent, () => forgetDraftProvince(draft, saved.put))
+      ? denial.recover(cause, cmd.form, readCurrent, { invalidate: () => forgetDraftProvince(draft, saved.put) })
       : undefined,
   );
   const current = denial.ready ? (cmd.form.state?.latest?.values ?? readback.latest?.values ?? baseline) : {};
@@ -206,9 +202,10 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
   const editable = editableFields(provinceEditable ? [...formFields, workplaceProvince] : formFields, permission);
   useDraftRefill(cmd.form, editable, form);
   const [error, setError] = useState<unknown>();
-  const readable = !denial.reading && !readback.reading && !readback.readError;
   const mayApply = !application || (operations?.update && permissions.can('Employment.Submit'));
-  const locked = cmd.disabled || !readable || !operations?.create || !permissions.can('Employment.Create') || !mayApply;
+  const allowed = operations?.create && permissions.can('Employment.Create') && mayApply;
+  useDeniedRefill(denial.refill, !draft && allowed ? editable : []);
+  const locked = cmd.disabled || denial.reading || readback.reading || readback.readError || !allowed;
   const firstBody = application ? applicationBody : regularizeBody;
   // 用户显式提交（含重提）领新票；自动提交第二步沿用第一步的票据，贯穿“创建 → 提交”整条链
   const submit = async (carried?: Located) => {

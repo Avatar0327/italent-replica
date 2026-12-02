@@ -18,7 +18,7 @@ import { useRead } from '../part-time/useRead.js';
 import { EmploymentProvince } from '../shared/ProvinceField.js';
 import { provinceText } from '../shared/province-messages.js';
 import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
-import { useProvinceDenial } from '../shared/useProvinceDenial.js';
+import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
 import {
   regularizeSend,
   targetOf,
@@ -330,7 +330,7 @@ function useSends(
     return {
       id: String(receipt.id),
       revision: Number(receipt.revision),
-      values: provinceProjection(receipt.fields as Values | undefined),
+      values: { effectiveDate: receipt.effectiveDate, ...provinceProjection(receipt.fields as Values | undefined) },
     };
   };
   const step = (id?: string, values?: Values): Send => ({
@@ -504,7 +504,7 @@ function useRegularizationTarget(
 ) {
   const readDraft = useDraftRead(employeeId);
   if (!draft) return targetOf(employeeId, fresh ?? opening, read);
-  return targetOf(employeeId, fresh ?? draft, async (): Promise<Latest> => {
+  return targetOf(employeeId, fresh && fresh.revision >= draft.revision ? fresh : draft, async (): Promise<Latest> => {
     const latest = await readDraft(draft.id);
     setNames((saved) => ({ ...saved, ...latest.names }));
     return { id: employeeId, revision: latest.revision, values: latest.values };
@@ -542,6 +542,7 @@ function RegularizeEditor(props: RegularizeProps) {
   const staging = useStage(employeeId, stagedAt, openingControls, dateFields, setFound);
   const staged = application && !draft;
   useDraftRefill(cmd.form, fields, form);
+  useDeniedRefill(denial.refill, allowed ? fields : []);
   useDraftRefill(staged ? staging.cmd.form : undefined, dateFields, form);
   useFoundDraft(found, staging.cmd, form, (next) => {
     setOwn({ draft: next, created: false });
@@ -551,7 +552,6 @@ function RegularizeEditor(props: RegularizeProps) {
   // 表单锁与暂存按钮只看命令状态与权限；暂存不校验必填，启用字典为空也能暂存（rf347_1 P2-5）
   const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed || !!denial.reading;
   // 新建提交要有启用的试用结果；已存草稿带着已存结果提交，不受启用字典为空限制（F-347 e）
-  const submitLocked = !draft && !results.options.length;
   const { destination, ...sends } = useSends(employeeId, fields, (made, values) =>
     setOwn({ draft: { ...made, values: { ...projectFields(values, dateFields), ...made.values } }, created: true }),
   );
@@ -580,7 +580,7 @@ function RegularizeEditor(props: RegularizeProps) {
       cmd={cmd}
       error={error}
       locked={locked}
-      submitLocked={submitLocked}
+      submitLocked={!draft && !results.options.length}
       onClose={onClose}
       onSubmit={() => void submit()}
       okText={application ? m.submit : m.save}
