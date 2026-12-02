@@ -187,75 +187,119 @@ describe("F-036 S1' 传播命令和删除保留", () => {
     ['同日后操作草稿', 'draft', '2026-11-01', '2026-10-01'],
     ['同日后操作驳回申请', 'rejected', '2026-11-01', '2026-10-01'],
     ['计划日在前但执行日投影靠后的草稿', 'draft', '2026-10-31', '2026-11-02'],
-  ] as const)('AC-ORG-43：删除来源为%s保留传播后的字段，不追加目标载荷', async (_title, state, planned, now) => {
-    const { db } = database();
-    const { session, employee, hired } = await forwardFixture(db, `org43-${state}-${planned}`);
-    const source = await session.business(
-      employee.id,
-      { kind: 'transfer', mode: 'direct', effectiveDate: '2026-11-01', fields: { place: '甲' } },
-      hired.employeeRevision,
-    );
-    const target = await session.business(
-      employee.id,
-      { kind: 'transfer', mode: 'application', effectiveDate: planned, fields: { place: '甲' } },
-      source.employeeRevision,
-    );
-    if (state === 'rejected') {
-      let revision = target.revision;
-      for (const action of ['submit', 'reject'] as const) {
-        const result = await runEmploymentTransition(
-          db,
-          {
-            tenantId: session.tenant.id,
-            userId: session.user.id,
-            timezone: session.tenant.timezone,
-            now: new Date(`${now}T01:00:00Z`),
-            commandId: randomUUID(),
-            expectedRevision: revision,
-          },
-          { id: target.id, action },
-        );
-        expect(result.status).toBe(200);
-        revision = (result.body as EmploymentBusiness).revision;
+    ['有异员工高版本的同日后操作草稿', 'draft', '2026-11-01', '2026-10-01', true],
+    ['有异员工高版本的同日后操作驳回申请', 'rejected', '2026-11-01', '2026-10-01', true],
+  ] as const)(
+    'AC-ORG-43：删除来源为%s保留传播后的字段，不追加目标载荷',
+    async (_title, state, planned, now, withUnrelated) => {
+      const { db } = database();
+      const { session, employee, hired, org } = await forwardFixture(db, `org43-${state}-${planned}`);
+      const source = await session.business(
+        employee.id,
+        { kind: 'transfer', mode: 'direct', effectiveDate: '2026-11-01', fields: { place: '甲' } },
+        hired.employeeRevision,
+      );
+      const target = await session.business(
+        employee.id,
+        { kind: 'transfer', mode: 'application', effectiveDate: planned, fields: { place: '甲' } },
+        source.employeeRevision,
+      );
+      if (state === 'rejected') {
+        let revision = target.revision;
+        for (const action of ['submit', 'reject'] as const) {
+          const result = await runEmploymentTransition(
+            db,
+            {
+              tenantId: session.tenant.id,
+              userId: session.user.id,
+              timezone: session.tenant.timezone,
+              now: new Date(`${now}T01:00:00Z`),
+              commandId: randomUUID(),
+              expectedRevision: revision,
+            },
+            { id: target.id, action },
+          );
+          expect(result.status).toBe(200);
+          revision = (result.body as EmploymentBusiness).revision;
+        }
       }
-    }
-    const current = async () => (await ok(await session.request('GET', `/businesses/${target.id}`))).json();
-    const history = () => fieldHistory(db, session.tenant.id, target.id);
-    expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '甲' } });
-    session.setNow(`${now}T01:00:00Z`);
-    const patch = await ok(
-      await session.request('PATCH', `/records/${source.id}`, {
-        ifMatch: source.revision,
-        body: { fields: { place: '乙' } },
-      }),
-    );
-    const { revision } = (await patch.json()) as { revision: number };
-    expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '乙' } });
-    const before = await history();
-    const place = before.origins.findLast((origin) => origin.field === 'preset:place');
-    expect(place).toMatchObject({ kind: 'forward-update', source: source.id });
-    await ok(await session.request('DELETE', `/businesses/${source.id}`, { ifMatch: revision }));
-    expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '乙' } });
-    const after = await history();
-    expect(after.versions).toEqual(before.versions);
-    expect(after.origins.slice(0, before.origins.length)).toEqual(before.origins);
-    const appended = after.origins.slice(before.origins.length);
-    expect(appended.every((origin) => origin.kind === 'retain')).toBe(true);
-    expect(
-      appended.filter((origin) => origin.field === 'preset:place'),
-      '删除来源后必须保留后续申请的传播值',
-    ).toEqual([
-      expect.objectContaining({
-        kind: 'retain',
-        field: 'preset:place',
-        value: '乙',
-        reason: 'source-deleted',
-        ref: place?.seq,
-        payload_version_id: before.versions.at(-1)?.id,
-        record_id: null,
-      }),
-    ]);
-  });
+      const current = async () => (await ok(await session.request('GET', `/businesses/${target.id}`))).json();
+      const history = () => fieldHistory(db, session.tenant.id, target.id);
+      expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '甲' } });
+      session.setNow(`${now}T01:00:00Z`);
+      const patch = await ok(
+        await session.request('PATCH', `/records/${source.id}`, {
+          ifMatch: source.revision,
+          body: { fields: { place: '乙' } },
+        }),
+      );
+      const { revision } = (await patch.json()) as { revision: number };
+      expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '乙' } });
+      const before = await history();
+      const place = before.origins.findLast((origin) => origin.field === 'preset:place');
+      expect(place).toMatchObject({ kind: 'forward-update', source: source.id });
+      const unrelated = withUnrelated
+        ? await (async () => {
+            const other = await session.employee('计划日干扰员工');
+            const record = await session.business(
+              other.id,
+              {
+                kind: 'hire',
+                mode: 'direct',
+                effectiveDate: '2026-09-01',
+                fields: { employType: 'internal', departmentId: org.id, place: '独立地点' },
+              },
+              other.revision,
+            );
+            expect(record).toMatchObject({ employeeId: other.id, effectiveDate: '2026-09-01' });
+            let currentRevision = record.revision;
+            for (const place of ['地点一', '地点二', '地点三', '地点四']) {
+              const updated = await ok(
+                await session.request('PATCH', `/records/${record.id}`, {
+                  ifMatch: currentRevision,
+                  body: { fields: { place } },
+                }),
+              );
+              currentRevision = ((await updated.json()) as { revision: number }).revision;
+            }
+            const otherHistory = await fieldHistory(db, session.tenant.id, record.id);
+            const maxVersion = await withTenant(
+              db,
+              session.tenant.id,
+              async (tx) =>
+                resultRows<{ version_no: number }>(
+                  await tx.execute(sql`SELECT version_no FROM employment_payload_versions
+                WHERE tenant_id=${session.tenant.id} AND business_id<>${record.id} ORDER BY version_no DESC LIMIT 1`),
+                )[0],
+            );
+            expect(otherHistory.versions.at(-1)?.version_no).toBeGreaterThan(maxVersion!.version_no);
+            return { id: record.id, history: otherHistory };
+          })()
+        : undefined;
+      await ok(await session.request('DELETE', `/businesses/${source.id}`, { ifMatch: revision }));
+      if (unrelated) expect(await fieldHistory(db, session.tenant.id, unrelated.id)).toEqual(unrelated.history);
+      expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '乙' } });
+      const after = await history();
+      expect(after.versions).toEqual(before.versions);
+      expect(after.origins.slice(0, before.origins.length)).toEqual(before.origins);
+      const appended = after.origins.slice(before.origins.length);
+      expect(appended.every((origin) => origin.kind === 'retain')).toBe(true);
+      expect(
+        appended.filter((origin) => origin.field === 'preset:place'),
+        '删除来源后必须保留后续申请的传播值',
+      ).toEqual([
+        expect.objectContaining({
+          kind: 'retain',
+          field: 'preset:place',
+          value: '乙',
+          reason: 'source-deleted',
+          ref: place?.seq,
+          payload_version_id: before.versions.at(-1)?.id,
+          record_id: null,
+        }),
+      ]);
+    },
+  );
 
   it('AC-ORG-45：关闭与恢复试用分别登记 2→3 与 3→2，另一员工零命中也登记', async () => {
     const { db } = database();
