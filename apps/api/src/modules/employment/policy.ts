@@ -1661,6 +1661,15 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     fields: RESPONSE,
     write: previewWrite,
     ...byId,
+    optional: {
+      reportingPath: object({
+        object: EMPLOYEE,
+        operation: 'view',
+        button: noButton('只决定循环汇报拒绝是否给出实名路径'),
+        scope: listScope('employment.reportingPath'),
+        fields: fixed(['name'], 'F-616：姓名、直线经理字段及路径上各人的详情范围均可见', EMPLOYEE),
+      }),
+    },
   }),
   // 导入预览：readPageContext(list, resource=id)（人员范围 404「任职数据不存在」）；normalizeEmploymentImport 400；
   // Employment.Preview(detail)；authorizeImport(preview)：create 行查输入部门范围、edit 行 authorizeBusinessWrite（写入口径，
