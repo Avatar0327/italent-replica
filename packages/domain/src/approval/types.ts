@@ -24,7 +24,13 @@ import { MODULE_OBJECTS } from '../permission/module-actions.js';
 import { IDP_APP } from '../idp/catalog.js';
 import { TALENT_REVIEW_OBJECTS } from '../talent-review/catalog.js';
 import { PERSONNEL_OBJECT } from '../personnel/catalog.js';
-import { EMPLOYEE_EDITABLE_FIELDS, PLACE_REGION_FIELD, SUBSETS, type SubsetKind } from '../personnel/fields.js';
+import {
+  EMPLOYEE_EDITABLE_FIELDS,
+  NATIVE_REGION_FIELD,
+  PLACE_REGION_FIELD,
+  SUBSETS,
+  type SubsetKind,
+} from '../personnel/fields.js';
 
 /** 审批人表达式（REQ-APV-002；F-028 / DEC-230 新增「直接上级」）。 */
 export const APPROVER_EXPRESSIONS = [
@@ -461,7 +467,10 @@ const employmentFormFields = [
   ...PROFILE_FORM_FIELDS,
 ];
 const personnelFormFields = [...new Set(Object.values(SUBSETS).flatMap((subset) => subset.fields.map((f) => f.code)))];
-const employeeInfoFormFields = EMPLOYEE_EDITABLE_FIELDS.filter((f) => !f.system).map((f) => f.code);
+// F-605 §3.2：个人信息变更审批沿用原准入清单。
+const employeeInfoFormFields = EMPLOYEE_EDITABLE_FIELDS.filter(
+  (f) => !f.system && f.code !== NATIVE_REGION_FIELD.code,
+).map((f) => f.code);
 
 /**
  * employee_info：个人信息变更（员工信息主表），发起入口留待后续业务接入（DEC-116），尚无运行时适配器。

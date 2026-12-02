@@ -1,8 +1,8 @@
-import { validateProvinceCode } from '../insurance/province-code.js';
+import { writeWithProvinceCode } from '../insurance/province-code.js';
 import { employmentDashboardDate, refreshApprovedDashboardDate } from '../approval/dashboard-date.js';
 import { validateEmploymentForm } from './employment-forms.js';
 import { validateEmploymentType } from './employment-types.js';
-import { isUuid, pgErrorCode, sql, type Tx } from '@italent/db';
+import { isUuid, sql, type Tx } from '@italent/db';
 import { PART_TIME_KIND } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { assertRevision } from './context.js';
@@ -316,32 +316,13 @@ async function insertVersionRow(tx: Tx, table: string, input: Record<string, unk
     sql`, `,
   );
   const statement = sql`INSERT INTO ${sql.identifier(table)} (${columns}) VALUES (${parameters})`;
-  const region = values.placeRegionCode;
-  if (!VERSION_TABLES.has(table) || typeof region !== 'string') {
+  if (!VERSION_TABLES.has(table)) {
     await tx.execute(statement);
     return;
   }
-  try {
-    // F-605 §2：用保存点先撤销失败写入，才能复查可能发生变化的字典。
-    await tx.transaction((savepoint) => savepoint.execute(statement));
-  } catch (error) {
-    if (pgErrorCode(error) === '23503' && violatedConstraint(error, `${table}_place_region_fk`))
-      await validateProvinceCode(tx, region, 'placeRegionCode');
-    throw error;
-  }
-}
-
-function violatedConstraint(error: unknown, name: string): boolean {
-  for (let depth = 0; depth < 5 && typeof error === 'object' && error !== null; depth++) {
-    const { constraint, constraint_name, cause } = error as {
-      constraint?: unknown;
-      constraint_name?: unknown;
-      cause?: unknown;
-    };
-    if (constraint === name || constraint_name === name) return true;
-    error = cause;
-  }
-  return false;
+  await writeWithProvinceCode(tx, values.placeRegionCode, 'placeRegionCode', `${table}_place_region_fk`, (savepoint) =>
+    savepoint.execute(statement),
+  );
 }
 
 function versionValues(input: Record<string, unknown>, status?: VersionStatus): Record<string, unknown> {
