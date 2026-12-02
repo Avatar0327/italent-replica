@@ -125,9 +125,25 @@ export function activeOrg(world: ItemWorld, orgId: string, field = TARGET_ORG_FI
   return org;
 }
 
+/** 联动输入的组合只看行自身（DEC-1030 A）：开关没开却给了新负责人的上级 → 400，暂存行与正式行同判。 */
+export function validateLinkageInput(item: OrgItem) {
+  if (item.newHeadManagerId !== null && item.adjustNewHeadManager !== true) {
+    throw invalid('newHeadManagerId', '只有选择调整新负责人上级时才能指定新负责人的上级');
+  }
+}
+
+/**
+ * 保存路径（新增 / 修改 / 拖拽 / 审批中编辑）共用的行内容校验：联动输入组合暂存行也判（P2-12），
+ * 内容完整只判正式行（暂存行随完成再判，§3 暂存明细）。
+ */
+export function validateSavedContent(item: OrgItem, current: OrgRecord | undefined) {
+  validateLinkageInput(item);
+  if (!item.isStaged) validateContent(item, current);
+}
+
 /**
  * 内容完整：新增须有名称与上级；改组织至少改一项、改名 / 改上级须选是否新增任职（OA-R3，与组织直改同一判断）；
- * 负责人变化时两项联动必填（11e 前只能选“否”），未变化不许填。
+ * 负责人变化时两项联动必填（选“是”按 §8.2 生成调动行，BE-11c2-a），未变化不许填。
  */
 export function validateContent(item: OrgItem, current: OrgRecord | undefined) {
   if (item.adjustType === 1) {
@@ -150,6 +166,7 @@ export function validateContent(item: OrgItem, current: OrgRecord | undefined) {
   if (changed && flags.some((flag) => flag === null)) {
     throw invalid('transferOldHeadSubordinates', '负责人变化时必须选择是否转移原负责人下属及是否调整新负责人上级');
   }
+  validateLinkageInput(item);
   if (!changed && flags.some((flag) => flag !== null)) {
     throw invalid('transferOldHeadSubordinates', '负责人未变化时不能选择负责人联动');
   }
