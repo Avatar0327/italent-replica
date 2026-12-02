@@ -8,6 +8,7 @@ import {
   assertTransferPlanHeld,
   existingTransferEmployees,
   lockTransferParticipants,
+  sealTransferLocks,
 } from '../../employment/transfer-locks.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
@@ -28,7 +29,7 @@ const baselineChanged = () => new AppError('CONFLICT', '员工任职基线已变
 const missingDependency = () => new AppError('CONFLICT', '所依赖的同单明细未执行成功', { reason: 'DEPENDENCY_FAILED' });
 
 async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
-  const ids = input.group.items.map((item) => item.id);
+  const ids = input.group.items.filter((item) => item.adjustType === 'transfer').map((item) => item.id);
   const rows = await tx
     .select()
     .from(table)
@@ -42,8 +43,15 @@ async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
 const participantsOf = (rows: readonly TransferRow[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
-export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
+export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: GroupExecutor): GroupExecutor {
   return async (tx, input) => {
+    // §7.5：阶段 1 只续任职分页。没有生成行的组织组直接走原执行器。
+    if (
+      executeSource &&
+      (input.group.lead.execPhase === 1 || !input.group.items.some((item) => item.adjustType === 'transfer'))
+    )
+      return executeSource(tx, input);
+
     const { tenantId, timezone, now, commandId, adjustment } = input;
     const ctx: EmploymentContext = {
       tenantId,
@@ -69,6 +77,7 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       throw new AppError('CONFLICT', '联动参与人员已变化，请刷新后重试', { reason: 'ORG_EMPLOYMENT_PLAN_CHANGED' });
     }
     await assertTransferPlanHeld(tx, ctx, first, planned.slice(1));
+    await sealTransferLocks(tx, ctx);
 
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     const plans: { row: TransferRow; source: EmploymentRecord | null; departmentId: string }[] = [];
@@ -106,17 +115,20 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
           reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
         });
     }
+    // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
+    const outcome = executeSource ? await executeSource(tx, input) : 'done';
+    if (outcome === 'busy') return outcome;
     for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
       await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId, source);
     }
-    return 'done';
+    return outcome;
   };
 }
 
 /**
- * 生成行的依据按“生效日现值 + 本单已执行成功的组织行”复核（第 5 轮 P2-06，设计 §2.5）：本单上级行先行执行成功时
- * 按它，未执行成功或被单外改过时按库里生效日的现值，与行里存的经理不一致即记 BASELINE_CHANGED，不写旧经理。
+ * 设计 §2.5：保留本组来源行的拟调整内容；其他组织行只用本单已成功执行的行。
+ * 上级未成功执行时按生效日现值复核经理，避免使用未落地的变更。
  */
 async function executedWorld(tx: Tx, input: GroupInput): Promise<ItemWorld> {
   const { tenantId, adjustment } = input;
@@ -129,7 +141,7 @@ async function executedWorld(tx: Tx, input: GroupInput): Promise<ItemWorld> {
     .where(and(eq(items.tenantId, tenantId), eq(items.adjustmentId, adjustment.id), eq(items.executionResult, 1)));
   const ids = new Set(done.map((item) => item.id));
   const world = await loadWorld(tx, tenantId, view);
-  return { ...world, items: world.items.filter((item) => ids.has(item.id)) };
+  return { ...world, items: world.items.filter((item) => item.id === input.group.id || ids.has(item.id)) };
 }
 
 /**
