@@ -264,16 +264,21 @@ describe('AC-HA-F605-02 经真实授权器校验任职省份 HTTP 入口', () =>
     expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
   });
 
-  it('AC-HA-F605-02 P3 结构化导入前向预览仍禁止提交省份', async () => {
+  it('AC-HA-F605-04 结构化导入预演只接受独立的省份编辑权', async () => {
     await hr.configure('province');
     const path = `${base}/employees/${f.employee.id}/import/forward-update-preview`;
     const revision = await hr.revision(`${base}/records/${f.start.id}`);
     const item = (fields: object) => ({ operation: 'edit', id: f.start.id, revision, patch: { fields } });
     await json(await hr.request('POST', path, { body: { items: [item({ place: '合成导入对照' })] } }));
     const before = await effects(f.world.db, f.admin.tenant);
-    expect(
-      await json(await hr.request('POST', path, { body: { items: [item({ placeRegionCode: province })] } }), 400),
-    ).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+    const body = { items: [item({ placeRegionCode: province })] };
+    expect(await json(await hr.request('POST', path, { body }))).toMatchObject({ items: [{}] });
+    for (const adjacent of ['place', 'nativeRegionCode'] as const) {
+      await hr.configure(adjacent);
+      expect(await json(await hr.request('POST', path, { body }), 403)).toMatchObject({
+        error: { code: 'FORBIDDEN' },
+      });
+    }
     expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
   });
 });
