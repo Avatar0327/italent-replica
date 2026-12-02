@@ -50,8 +50,7 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
         AND r.employee_id=target_payload.employee_id AND r.id=target_payload.business_id
       LEFT JOIN employment_timeline t ON t.tenant_id=r.tenant_id AND t.employee_id=r.employee_id AND t.record_id=r.id
       LEFT JOIN employment_timeline anchor ON anchor.tenant_id=target_payload.tenant_id
-        AND anchor.employee_id=target_payload.employee_id
-        AND anchor.record_id=${source.id}::uuid
+        AND anchor.employee_id=target_payload.employee_id AND anchor.record_id=${source.id}::uuid
       LEFT JOIN LATERAL (
         SELECT to_jsonb(v) AS body FROM employment_payload_versions v
         WHERE v.tenant_id=r.tenant_id AND v.employee_id=r.employee_id AND v.business_id=r.id AND v.is_record_snapshot
@@ -60,8 +59,7 @@ export async function retainDeletedSource(tx: Tx, ctx: EmploymentContext, source
       WHERE (s.state='effective' AND r.id IS NOT NULL AND (
           (t.start_date,t.sort_order)>(anchor.start_date,anchor.sort_order)
           OR ((t.record_id IS NULL OR anchor.record_id IS NULL)
-            AND employment_follows(target_payload.tenant_id,${source.id}::uuid,r.id))
-        ))
+            AND employment_follows(target_payload.tenant_id,${source.id}::uuid,r.id))))
         OR (s.state IN ('draft','in_review','approved','rejected') AND r.id IS NULL
           AND ${pendingAfterSource(
             ctx,
