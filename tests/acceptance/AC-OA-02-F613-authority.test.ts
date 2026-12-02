@@ -1,6 +1,6 @@
 /** F-613 第 2 轮：真实授权配置、执行器默认范围解析及两个明细分区的披露。 */
 import { bootstrapTenantAdmin } from '@italent/api';
-import { sql } from '@italent/db';
+import { getTenant, sql } from '@italent/db';
 import { CONTRACT_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -34,7 +34,8 @@ const ok = async (response: Response, status = 200) =>
   expect(response.status, await response.clone().text()).toBe(status);
 
 async function permission({ w, view }: Case) {
-  const { db, tenant, clock } = w;
+  const { db, clock } = w;
+  const tenant = (await getTenant(db, w.tenant.id))!;
   const api = tenantApi(db, { clock, authorize: createPermissionAuthorizer(db, undefined, clock) });
   const admin = await addMember({ db, tenant } as Parameters<typeof addMember>[0], 'f613-admin');
   const adminRecord = await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: admin.id }, cmd());
