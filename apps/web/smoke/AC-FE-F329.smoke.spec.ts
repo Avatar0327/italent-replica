@@ -184,10 +184,9 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
     editableFields: string[];
     viewableFields: string[];
   };
-  let reads = 0;
+  let unavailable = true;
   await page.route('**/insurance/regions*', (route) => {
-    reads += 1;
-    return reads === 1
+    return unavailable
       ? route.fulfill({ status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE' } } })
       : route.fulfill({
           json: { items: [{ code: '440000', parentCode: null, level: 1, name: '广东省' }] },
@@ -207,8 +206,10 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
   const form = drawer(page);
   const province = item(form, '籍贯省份');
   const select = province.getByRole('combobox');
+  await expect(province.getByRole('alert')).toContainText('省份字典读取失败');
   await expect(select).toBeDisabled();
   expect(server.writes).toHaveLength(0);
+  unavailable = false;
   await province.getByRole('button', named('重试')).click();
   await select.fill('440000');
   await page.getByRole('option', { name: '广东省', exact: true }).click();
