@@ -22,8 +22,10 @@ import { exitCandidates } from '../employment/exit-queries.js';
 import { listExitDictionary } from '../employment/exit-dictionaries.js';
 import { rowsOf } from '../employment/read-model.js';
 import { listCapacities, type CapacityRecord } from '../establishment/capacity-read.js';
+import { occupancyEmployTypes } from '../establishment/employment-check.js';
 import { readOrganizationProjections } from '../establishment/projection-read.js';
-import type { EmploymentContext } from '../employment/types.js';
+import { loadSchemeBatch, type OccupancyRange } from '../establishment/schemes.js';
+import type { EmploymentContext, PresetFields } from '../employment/types.js';
 import { readTransferCatalog } from '../transfer/configuration.js';
 import {
   current,
@@ -61,6 +63,8 @@ export interface MovementExit extends MovementPerson {
   readonly entryDate: string | null;
   readonly workYearCompanyBefore: number;
   readonly keyPerson: boolean;
+  /** 离职那段任职的雇佣关系（6.32 只计正式员工，F-544）。 */
+  readonly employType: string;
   readonly typeCode: string | null;
   readonly typeName: string | null;
   readonly reasonCode: string | null;
@@ -81,14 +85,25 @@ export interface MovementTransfer {
   readonly effectiveDate: string;
   readonly typeCode: string | null;
 }
+/** 时点在职的一个人；occupancy 是方案占编条件会用到的任职字段（F-546），按方案占编范围裁剪实有人员时用。 */
+export interface SnapshotPerson {
+  readonly employeeId: string;
+  readonly departmentId: string | null;
+  readonly occupancy: Partial<PresetFields>;
+}
 export interface MovementData {
   /** 日期 → 当天在职的人（每人一行）。 */
-  readonly snapshots: ReadonlyMap<string, readonly { employeeId: string; departmentId: string | null }[]>;
+  readonly snapshots: ReadonlyMap<string, readonly SnapshotPerson[]>;
   readonly exits: readonly MovementExit[];
   readonly hires: readonly MovementHire[];
   readonly transfers: readonly MovementTransfer[];
   /** 统计窗口内每人最后一条（attributeWindow），按窗口计人数的出口只读这里。 */
   readonly window: MovementRecords;
+  /**
+   * 离职当次为正式员工（internal）的候选里每人最后一条（F-544，仅 6.32 用）：先裁剪再去重，
+   * 同一人后来重聘为实习生的离职不挤掉它；和 window 一样在部门筛选之前定归属。
+   */
+  readonly internalExits: readonly MovementExit[];
   /** 调动异动类型编码 → 名称（asOf 当天的调动字典）。 */
   readonly transferTypes: ReadonlyMap<string, string>;
 }
@@ -115,13 +130,17 @@ function latestPerEmployee<T extends { employeeId: string }>(
   }
   return items.filter((item) => latest.get(item.employeeId) === item);
 }
+/** 离职按（最后工作日, 单据 id）每人取最后一条；6.32 在先裁剪候选之后用同一规则（F-544）。 */
+export function attributeExits(exits: readonly MovementExit[]): readonly MovementExit[] {
+  return latestPerEmployee(exits, (e) => [e.lastWorkDate, e.billId]);
+}
 /**
  * 窗口归属的唯一实现：离职按（最后工作日, 单据 id）、入职按（开始日期, 任职记录 id）、调动按（生效日期, 单据 id）取最后一条。
  * 离职生效日 = 最后工作日 + 1，看板按生效日开窗也是同一顺序。
  */
 export function attributeWindow(records: MovementRecords): MovementRecords {
   return {
-    exits: latestPerEmployee(records.exits, (e) => [e.lastWorkDate, e.billId]),
+    exits: attributeExits(records.exits),
     hires: latestPerEmployee(records.hires, (h) => [h.startDate, h.recordId]),
     transfers: latestPerEmployee(records.transfers, (t) => [t.effectiveDate, t.businessId]),
   };
@@ -144,7 +163,34 @@ const PROFILE = sql`LEFT JOIN LATERAL (SELECT v.gender, v.birthday::text AS birt
     v.education_level AS "educationLevel" FROM personnel_employee_versions v
   WHERE v.tenant_id=m.tenant_id AND v.employee_id=m.employee_id ORDER BY v.revision DESC LIMIT 1) pv ON true`;
 
-async function snapshots(tx: Tx, a: MovementContext, days: readonly string[]) {
+/** 方案占编条件可用的任职字段（schemes.ts 的白名单，键与 PresetFields 同名）。 */
+const OCCUPANCY_FIELDS: Readonly<Record<string, string>> = {
+  employType: 'employ_type',
+  employmentForm: 'employment_form',
+  employmentType: 'employment_type',
+  employmentSource: 'employment_source',
+  positionId: 'position_id',
+  postId: 'post_id',
+  levelId: 'level_id',
+  gradeId: 'grade_id',
+  sequenceId: 'sequence_id',
+  dimension1: 'dimension1',
+  dimension2: 'dimension2',
+  dimension3: 'dimension3',
+  dimension4: 'dimension4',
+  dimension5: 'dimension5',
+};
+const OCCUPANCY = sql`jsonb_build_object(${sql.join(
+  Object.entries(OCCUPANCY_FIELDS).map(([key, column]) => sql`${key}::text, ${current(column)}`),
+  sql`, `,
+)})`;
+
+async function snapshots(
+  tx: Tx,
+  a: MovementContext,
+  days: readonly string[],
+  types: readonly string[] = WORKING_TYPES,
+) {
   const filtered = hasMovementFilters(a.cohort);
   const attributes = filtered
     ? sql`, r.id AS record_id, t.start_date, ${current('employ_type')} AS employ_type`
@@ -156,17 +202,18 @@ async function snapshots(tx: Tx, a: MovementContext, days: readonly string[]) {
     sql`m.start_date`,
     sql`m.employ_type`,
   );
-  const rows = rowsOf<{ day: string; employeeId: string; departmentId: string | null }>(
-    await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId"
+  const rows = rowsOf<{ day: string } & SnapshotPerson>(
+    await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId",
+        m.occupancy
       FROM unnest(${dateArray(days)}) d(day)
       JOIN LATERAL (SELECT DISTINCT ON (r.employee_id) r.employee_id, ${current('department_id')} AS org_id,
-          NULL::uuid AS creator_id ${attributes}
-        ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(WORKING_TYPES))}
+          ${OCCUPANCY} AS occupancy, NULL::uuid AS creator_id ${attributes}
+        ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(types))}
         ORDER BY r.employee_id, t.start_date DESC, t.sort_order DESC) m ON true
       WHERE ${employmentVisible(a, sql`m`)} ${cohort}
       ORDER BY day, m.employee_id`),
   );
-  const byDay = new Map<string, { employeeId: string; departmentId: string | null }[]>(days.map((d) => [d, []]));
+  const byDay = new Map<string, SnapshotPerson[]>(days.map((d) => [d, []]));
   for (const { day, ...person } of rows) byDay.get(day)?.push(person);
   return byDay;
 }
@@ -200,14 +247,14 @@ function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: Exit
           WHERE v.tenant_id=er.tenant_id AND v.business_id=er.id AND v.is_record_snapshot
           ORDER BY v.version_no DESC LIMIT 1), er.work_year_company_before)::double precision
         FROM employment_records er WHERE er.tenant_id=b.tenant_id AND er.id=b.id) AS "workYearCompanyBefore",
-      prev.is_key_person AS "keyPerson",`,
+      prev.is_key_person AS "keyPerson", dc.employ_type AS "employType",`,
   };
   const where = sql`s.state='effective' AND ${EXIT_DATED[window.dating](window.from, window.to)}
     AND dc.employ_type IN (${WORKING}) ${cohort}`;
   return sql`SELECT ${kind}::text AS kind, x.id AS "billId", x."employeeId" AS employee_id, x."departmentId" AS org_id,
       NULL::uuid AS creator_id, ${a.tenantId}::uuid AS tenant_id, x."employeeId", x."departmentId", x."sequenceId",
       x."lastWorkDate", x."entryDate", x."workYearCompanyBefore", x."keyPerson",
-      x."exitTypeCode", x."exitTypeName", x."reasonCode",
+      x."employType", x."exitTypeCode", x."exitTypeName", x."reasonCode",
       x."reasonName", x."whereaboutsCode", x."whereaboutsName"
     FROM (${exitCandidates(a.tenantId, undefined, [where], sql`b.id`, extended)}) x`;
 }
@@ -221,6 +268,7 @@ async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
   return rowsOf<MovementExit>(
     await tx.execute(sql`SELECT m.kind, m."billId", m."employeeId", m."departmentId", m."sequenceId", m."lastWorkDate",
         (m."lastWorkDate"::date + 1)::text AS "effectiveDate", m."entryDate", m."workYearCompanyBefore", m."keyPerson",
+        m."employType",
         m."exitTypeCode" AS "typeCode", m."exitTypeName" AS "typeName", m."reasonCode", m."reasonName",
         m."whereaboutsCode", m."whereaboutsName", pv.*
       FROM (${exitRows(a, 'leave', window)} UNION ALL ${exitRows(a, 'retirement', window)}) m
@@ -302,6 +350,7 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
     snapshots: await snapshots(tx, a, [...new Set(window.days)]),
     ...records,
     window: attributeWindow(records),
+    internalExits: attributeExits(records.exits.filter((e) => e.employType === 'internal')),
     transferTypes: new Map(catalog.types.map((type) => [type.code, type.name])),
   };
 }
@@ -309,7 +358,13 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
 /** 只取时点人数（组织编制页签只用实有人员，不加载整年流动数据）。 */
 export async function loadSnapshots(tx: Tx, a: MovementContext, days: readonly string[]): Promise<MovementData> {
   const none = { exits: [], hires: [], transfers: [] };
-  return { snapshots: await snapshots(tx, a, [...new Set(days)]), ...none, window: none, transferTypes: new Map() };
+  return {
+    snapshots: await snapshots(tx, a, [...new Set(days)]),
+    ...none,
+    window: none,
+    internalExits: [],
+    transferTypes: new Map(),
+  };
 }
 
 /** 3.1.36 / 组织编制统计的一行：一个组织在取数日所在编制期间的组织编制（本级 / 含下级）。 */
@@ -320,6 +375,12 @@ export interface MovementEstablishment {
   readonly inclusiveCapacity: number | null;
   readonly pendingIn: number;
   readonly pendingOut: number;
+  /** 编制对象所属方案的占编人员范围（空 = 内部员工 + 实习生全部计占编），实有人员按它裁剪（F-546）。 */
+  readonly occupancyRanges: readonly OccupancyRange[];
+  /** 方案的不占编组织：这些组织里的人不参与人数统计（规格 18 方案设置），与预增 / 预减同一个排除口径。 */
+  readonly excludedOrgIds: readonly string[];
+  /** 取数日可见的在职人员（含方案范围明确列出的外部人员，各编制对象共用同一数组），实有人员从中按方案裁剪。 */
+  readonly occupants: readonly SnapshotPerson[];
 }
 const CAPACITY_PAGE = 200;
 const CAPACITY_LIMIT = 5_000;
@@ -345,8 +406,15 @@ export async function loadEstablishment(
   }
   if (rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
     throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+  const schemes = new Map(
+    (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
+  );
+  const rangesOf = (capacity: CapacityRecord) => schemes.get(capacity.schemeId)?.occupancyRanges ?? [];
+  // 方案明确列出的雇佣关系（含外部人员）才会让对应的人参与实有与预增 / 预减；其他流动指标仍是内部员工 + 实习生（F-546）
+  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(rangesOf(c), WORKING_TYPES)))];
   // P1-1：复用两报表实有人员的同日可见集合；未来目标部门可见不能扩大员工候选。
-  const visible = (await snapshots(tx, { ...a, asOf: day }, [day])).get(day) ?? [];
+  const visible =
+    (await snapshots(tx, { ...a, asOf: day }, [day], [...new Set([...WORKING_TYPES, ...types])])).get(day) ?? [];
   const projections = await readOrganizationProjections(
     tx,
     a,
@@ -362,6 +430,9 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
+    occupancyRanges: rangesOf(capacity),
+    excludedOrgIds: schemes.get(capacity.schemeId)?.excludedOrgIds ?? [],
+    occupants: visible,
   }));
 }
 

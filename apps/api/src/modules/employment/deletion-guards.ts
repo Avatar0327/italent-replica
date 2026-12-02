@@ -13,6 +13,7 @@ import { establishmentPeriodStartsWithin } from '../establishment/employment-che
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
 import { assertEstablishmentCapacity } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo, requireLinkedEmploymentRecord } from './context.js';
+import { departmentDisabled } from './department-disabled-error.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { rowsOf } from './record-store.js';
 import { validateEmploymentReferences } from './references.js';
@@ -186,11 +187,7 @@ export async function assertRestoredPredecessor(
   if (fields.departmentId && !options.delegateIntervalChecks) {
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, fields.departmentId, window.from);
     if (disabled && (window.to === null || disabled.disabledOn < window.to))
-      throw new AppError(
-        'VALIDATION_FAILED',
-        `任职部门【${disabled.name}】已被停用（停用日期：${disabled.disabledOn}），请检查`,
-        { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: disabled.disabledOn },
-      );
+      throw await departmentDisabled(tx, ctx, fields.departmentId, disabled);
   }
   await validateRestoredReferences(tx, ctx, previous, window, options.delegateIntervalChecks === true);
   const moved = fields.departmentId !== deleted.fields.departmentId || fields.positionId !== deleted.fields.positionId;

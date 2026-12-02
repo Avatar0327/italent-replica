@@ -78,15 +78,19 @@ export async function dispatchNewIntegrationTasks(
   return [...failures, ...dispatched];
 }
 
-export async function openScheduledIntegrationTask(tx: Tx, ctx: BusinessContext, taskId: string) {
-  const day = tenantLocalDate(ctx.now, ctx.timezone);
+export function integrationOpeningDay(now: Date, timezone: string) {
   const localTime = new Intl.DateTimeFormat('en-GB', {
-    timeZone: ctx.timezone,
+    timeZone: timezone,
     hourCycle: 'h23',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(ctx.now);
-  if (localTime < '06:30') return { opened: false };
+  }).format(now);
+  return localTime >= '06:30' ? tenantLocalDate(now, timezone) : null;
+}
+
+export async function openScheduledIntegrationTask(tx: Tx, ctx: BusinessContext, taskId: string) {
+  const day = integrationOpeningDay(ctx.now, ctx.timezone);
+  if (!day) return { opened: false };
   const { plan, task } = await lockIntegrationTask(tx, ctx.tenantId, taskId);
   if (plan.status !== 'active' || task.status !== 'scheduled' || task.startOn > day) return { opened: false };
   if (isMentorAssignee(task.assignee)) {

@@ -42,7 +42,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-dashboard.ts': {
     employmentVisible: 'ecbe2e7e6a06',
     hrDashboardPage: '940e93ac60ed',
-    indicatorRows: '2a2ce234f174',
+    indicatorRows: '2b42f2b08632',
     pageRows: '75e6a62ba7ec',
   },
   'apps/api/src/modules/analytics/hr-movement-cohort.ts': {
@@ -55,7 +55,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
     currentReportScope: '2b735e62fb39',
-    loadBoard: '76863ba3009e',
+    loadBoard: 'eb89bd5c2e53',
     projectMember: '083cc831a2c8',
     reportContext: 'b0a4dab20cff',
     reportTables: '5c18759fb558',
@@ -66,8 +66,8 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': 'b91e2d962d01',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
-    loadEstablishment: '9d1aaa21936a',
-    loadMovement: '6dcd74d67e1f',
+    loadEstablishment: '691e52440876',
+    loadMovement: 'f4d1d879777d',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
     requireProcessCandidates: '643b871130c1',
@@ -681,7 +681,7 @@ export const DIGESTS: Digests = {
     'route:GET /probation-views': '563cd6c5068e',
     'route:POST /businesses/:id/regularization-date': '6dbba7fd3a46',
     'route:POST /probation-results': '6b1c61cbbb81',
-    'route:POST /regularizations': '52b92717eba2',
+    'route:POST /regularizations': '70b8c1e2b22d',
     'route:PUT /employees/:id/probation': '604dbfac27aa',
     'route:PUT /employees/:id/regularization-draft': 'a3845527dbc7',
     'route:PUT /probation-results/:id': 'e1504b0925a6',
@@ -2551,7 +2551,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '0c861c124bea',
   'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible': 'a7ff02b4963a',
   'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage': '897faf88302f',
-  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': 'd76277a6cea4',
+  'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': '33f076dd14b9',
   'apps/api/src/modules/analytics/hr-dashboard.ts#pageRows': '377049583bce',
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#SOURCE_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementCohortPredicate': 'aa3641518ce6',
@@ -2573,8 +2573,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'bafc7bb757df',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
     '7ecdc10af8c9',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '9c213e793bfb',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': '32c4e047085a',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '0a4f1b51f033',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': '49fc4373792b',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#approvalVisible': '55c173015a83',
@@ -3018,7 +3018,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/probation-routes.ts#route:GET /probation-views': 'e76cb7aa6f74',
   'apps/api/src/modules/employment/probation-routes.ts#route:POST /businesses/:id/regularization-date': '93c81e7fe7fb',
   'apps/api/src/modules/employment/probation-routes.ts#route:POST /probation-results': '82eae773dae0',
-  'apps/api/src/modules/employment/probation-routes.ts#route:POST /regularizations': '4f772beb7b4f',
+  'apps/api/src/modules/employment/probation-routes.ts#route:POST /regularizations': '5954622a8865',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/probation': '98ec4c8d2cb9',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/regularization-draft': 'a6f0fe33f871',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /probation-results/:id': '598aaee12ea9',
