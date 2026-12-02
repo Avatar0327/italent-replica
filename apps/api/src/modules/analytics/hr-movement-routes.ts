@@ -294,7 +294,10 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
   });
 
   registerComponentExportRoute(router, deps);
+  registerMovementReportRoutes(router, deps);
+}
 
+function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get(`${HR_MOVEMENT_BASE}/reports/:report`, async (c) => {
     const ctx = await reportContext(c, deps);
     const report = HR_MOVEMENT_REPORTS.find((item) => item.code === c.req.param('report'));
