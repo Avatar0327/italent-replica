@@ -16,9 +16,10 @@ export async function canShowReportingPath(
   ctx: EmploymentContext,
   employeeIds: readonly string[],
 ): Promise<boolean> {
-  if (!ctx.authorize) return ctx.userId === SYSTEM_USER_ID;
+  const authorizer = ctx.reportingDisclosureAuthorize ?? ctx.authorize;
+  if (!authorizer) return ctx.userId === SYSTEM_USER_ID;
   if (!employeeIds.length) return false;
-  const authorize = authorizeInTransaction(ctx.authorize, tx);
+  const authorize = authorizeInTransaction(authorizer, tx);
   const deps = { authorize, clock: () => ctx.now };
   try {
     if (!(await authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }))) return false;
