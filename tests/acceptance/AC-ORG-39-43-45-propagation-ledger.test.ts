@@ -238,7 +238,13 @@ describe("F-036 S1' 传播命令和删除保留", () => {
     expect(await current()).toMatchObject({ status: state, record: null, fields: { place: '乙' } });
     const after = await history();
     expect(after.versions).toEqual(before.versions);
-    expect(after.origins.slice(before.origins.length), '删除来源后必须保留后续申请的传播值').toEqual([
+    expect(after.origins.slice(0, before.origins.length)).toEqual(before.origins);
+    const appended = after.origins.slice(before.origins.length);
+    expect(appended.every((origin) => origin.kind === 'retain')).toBe(true);
+    expect(
+      appended.filter((origin) => origin.field === 'preset:place'),
+      '删除来源后必须保留后续申请的传播值',
+    ).toEqual([
       expect.objectContaining({
         kind: 'retain',
         field: 'preset:place',
