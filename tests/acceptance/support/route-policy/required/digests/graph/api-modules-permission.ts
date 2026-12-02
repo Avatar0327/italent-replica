@@ -60,7 +60,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/permission/auto-held.ts#assertNotAutoHeld': ['#isAutoHeld'],
   'apps/api/src/modules/permission/auto-held.ts#isAutoHeld': ['#AUTO_HELD_CODES'],
+  'apps/api/src/modules/permission/catalog.ts#integrationDefaults': [
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
   'apps/api/src/modules/permission/catalog.ts#objectCatalog': [
+    '#onboardingIntegration',
     'packages/domain/src/evaluation/catalog.ts#EVALUATION_OBJECTS',
     'packages/domain/src/evaluation/flow-catalog.ts#EVALUATION_FLOW_OBJECTS',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
@@ -69,6 +73,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/platform/employee-self-service.ts#SELF_APPLICATION_OBJECTS',
     'packages/domain/src/qualification/catalog.ts#QUALIFICATION_OBJECTS',
     'packages/domain/src/survey360/catalog.ts#SURVEY360_OBJECTS',
+  ],
+  'apps/api/src/modules/permission/catalog.ts#onboardingIntegration': [
+    '#integrationDefaults',
+    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_BUTTON',
+    'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_FIELDS',
   ],
   'apps/api/src/modules/permission/data-scope-admin.ts#applyGrantScopes': ['#assignUserAppScope'],
   'apps/api/src/modules/permission/data-scope-admin.ts#assignUserAppScope': [
