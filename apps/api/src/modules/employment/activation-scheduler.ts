@@ -1,5 +1,6 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
+import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
 import { dueEntryCaseEmployees, finishDueEntryCases } from './entry-case.js';
 import { dueHandoverCandidates, readDueHandoverEnabled, runDueHandovers } from './exit-handover-launch.js';
@@ -324,4 +325,5 @@ async function runSlot(db: Db, slot: number, clock: () => Date, onError: (error:
   await runWelcomeLetterSlot(db, clock, onError);
   // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
   await runPreparationSlot(db, clock, onError);
+  await runIntegrationOpeningSlot(db, clock, onError);
 }

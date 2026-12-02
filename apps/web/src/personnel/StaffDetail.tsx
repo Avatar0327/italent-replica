@@ -1,7 +1,7 @@
 import { codeText } from '../foundation/code-text.js';
 import { Avatar, Space } from 'antd';
 import { ApiError } from '../foundation/client.js';
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { PERSONNEL_OBJECT } from '@italent/domain';
 import { DetailPage } from '../foundation/templates.js';
 import { ReadPanel } from './ReadPanel.js';
@@ -40,7 +40,13 @@ export function StaffDetail({
   const result = useRead<Row>(`/api/tenant/personnel/employees/${encodeURIComponent(employeeId)}`);
   const permission = usePermissions(PERSONNEL_OBJECT);
   const row = useReloadedRow(result, employeeId, reload);
+  const [deletion, setDeletion] = useState({ employeeId, revision: 0 });
+  const recordRefresh = deletion.employeeId === employeeId ? deletion.revision : 0;
   const name = permission.field('name').visible && row ? displayValue(row.name) : m.detail;
+  const refreshPerson = () => {
+    result.refresh();
+    onSaved?.();
+  };
   return (
     <DetailPage
       open
@@ -49,13 +55,7 @@ export function StaffDetail({
       defaultTab={initialTab}
       actions={
         <>
-          <EditPersonButton
-            employeeId={employeeId}
-            saved={() => {
-              result.refresh();
-              onSaved?.();
-            }}
-          />
+          <EditPersonButton employeeId={employeeId} saved={refreshPerson} />
           {actions}
         </>
       }
@@ -86,7 +86,17 @@ export function StaffDetail({
           </ReadPanel>
         </>
       }
-      tabs={detailTabs(row, employeeId, result, initialTab !== undefined)}
+      tabs={detailTabs(
+        row,
+        employeeId,
+        result,
+        initialTab !== undefined || (recordRefresh > 0 && result.loading),
+        recordRefresh,
+        () => {
+          setDeletion({ employeeId, revision: recordRefresh + 1 });
+          refreshPerson();
+        },
+      )}
     />
   );
 }
@@ -100,6 +110,8 @@ function detailTabs(
   employeeId: string,
   result: { loading: boolean; error?: unknown; refresh(): void },
   independent: boolean,
+  recordRefresh: number,
+  onDeleted: () => void,
 ) {
   if (!row && !independent) return undefined;
   return [
@@ -107,12 +119,12 @@ function detailTabs(
       key: 'profile',
       label: m.profile,
       children: row ? (
-        <PersonnelProfile row={row} employeeId={employeeId} />
+        <PersonnelProfile row={row} employeeId={employeeId} recordRefresh={recordRefresh} />
       ) : (
         <ReadPanel {...result}>{null}</ReadPanel>
       ),
     },
-    { key: 'records', label: m.records, children: <EmploymentRecords employeeId={employeeId} /> },
+    { key: 'records', label: m.records, children: <EmploymentRecords employeeId={employeeId} onDeleted={onDeleted} /> },
     { key: 'part-time', label: partTime.profileTab, children: <EmployeePartTimes employeeId={employeeId} /> },
   ];
 }
