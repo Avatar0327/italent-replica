@@ -270,16 +270,18 @@ describe('AC-HA-F605-02 经真实授权器校验任职省份 HTTP 入口', () =>
     const revision = await hr.revision(`${base}/records/${f.start.id}`);
     const item = (fields: object) => ({ operation: 'edit', id: f.start.id, revision, patch: { fields } });
     await json(await hr.request('POST', path, { body: { items: [item({ place: '合成导入对照' })] } }));
-    const before = await effects(f.world.db, f.admin.tenant);
     const body = { items: [item({ placeRegionCode: province })] };
+    const previewBefore = await effects(f.world.db, f.admin.tenant);
     expect(await json(await hr.request('POST', path, { body }))).toMatchObject({ items: [{}] });
+    expect(await effects(f.world.db, f.admin.tenant)).toEqual(previewBefore);
     for (const adjacent of ['place', 'nativeRegionCode'] as const) {
       await hr.configure(adjacent);
+      const before = await effects(f.world.db, f.admin.tenant);
       expect(await json(await hr.request('POST', path, { body }), 403)).toMatchObject({
         error: { code: 'FORBIDDEN' },
       });
+      expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
     }
-    expect(await effects(f.world.db, f.admin.tenant)).toEqual(before);
   });
 });
 

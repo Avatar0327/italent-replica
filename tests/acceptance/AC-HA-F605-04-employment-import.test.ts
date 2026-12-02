@@ -1,16 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
-import { forwardFixture } from './AC-FWD-support.js';
+import { employmentSession } from './AC-EMP-support.js';
 
 const database = useTestDb();
+async function fixture(label: string) {
+  const session = await employmentSession(database().db, label);
+  const employee = await session.employee(label, `${label}_${randomUUID().slice(0, 8)}`);
+  const org = await session.org(`${label}_部门`, { establishedOn: '2026-01-01' });
+  const hired = await session.business(
+    employee.id,
+    {
+      kind: 'hire',
+      mode: 'direct',
+      effectiveDate: '2026-09-01',
+      fields: { employType: 'internal', departmentId: org.id, place: `${label}_地点` },
+    },
+    employee.revision,
+  );
+  return { session, employee, hired };
+}
+
 const adjustment = (effectiveDate: string, fields: object) => ({
   operation: 'create',
   business: { kind: 'transfer', mode: 'direct', effectiveDate, fields },
 });
 
 it('AC-HA-F605-04 预演和实际导入接受省份文本；规整、空白省略、显式清空与重放', async () => {
-  const { session, employee, hired } = await forwardFixture(database().db, 'ZZ_F605P3_Import');
+  const { session, employee, hired } = await fixture('ZZ_F605P3_Import');
   const path = `/employees/${employee.id}/import`;
   const body = {
     items: [
@@ -55,7 +72,7 @@ it.each([
   [440000, 'REGION_CODE_INVALID'],
   [{ code: '440000', name: 'ZZ_F605P3_伪造候选' }, 'REGION_CODE_INVALID'],
 ] as const)('AC-HA-F605-04 拒绝非省级或伪造候选 %j；整批零业务写入', async (value, reason) => {
-  const { session, employee, hired } = await forwardFixture(database().db, 'ZZ_F605P3_Invalid');
+  const { session, employee, hired } = await fixture('ZZ_F605P3_Invalid');
   const path = `/employees/${employee.id}/import`;
   const body = {
     items: [

@@ -29,13 +29,13 @@ async function workbook(response: Response) {
 async function fixture(label: string) {
   const world = await importWorld(database().db, `zz_f605p3_${label}`);
   const dept = await world.dept(`ZZ_F605P3_${label}`);
-  const row = (rowNo: number, extra: object = {}) => ({
+  const inputRow = (rowNo: number, extra: object = {}) => ({
     ...world.row(rowNo, dept.code),
     name: `ZZ_F605P3_${label}_${rowNo}`,
     email: `zz_f605p3_${label}_${rowNo}@example.com`,
     ...extra,
   });
-  return { ...world, row };
+  return { ...world, inputRow };
 }
 
 it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错误文件同步清理', async () => {
@@ -49,15 +49,15 @@ it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错�
     body: {
       fileName: 'ZZ_F605P3_Rows.xlsx',
       rows: [
-        world.row(2, {
+        world.inputRow(2, {
           placeRegionCode: provinceText,
           nativeRegionCode: '110000',
           place: 'ZZ_F605P3_J',
           registAddress: 'ZZ_F605P3_S',
         }),
-        world.row(3, { placeRegionCode: ' ', nativeRegionCode: null }),
-        world.row(4, { placeRegionCode: '440100', nativeRegionCode: '999999' }),
-        world.row(5, { placeRegionCode: '4.4e5', nativeRegionCode: '110000' }),
+        world.inputRow(3, { placeRegionCode: ' ', nativeRegionCode: null }),
+        world.inputRow(4, { placeRegionCode: '440100', nativeRegionCode: '999999' }),
+        world.inputRow(5, { placeRegionCode: '4.4e5', nativeRegionCode: '110000' }),
       ],
     },
   };
@@ -92,7 +92,7 @@ it('AC-HA-F605-04 AA/AB 落在各自版本，失败行不建档，原值与错�
   const records = (employeeId: string | null) =>
     world.q(world.sql`
     SELECT place_region_code AS province, place FROM employment_records WHERE employee_id=${employeeId}::uuid
-    ORDER BY effective_date`);
+    ORDER BY start_date`);
   expect(await records(rows[0]!.employee_id)).toEqual([
     { province: '440000', place: 'ZZ_F605P3_J' },
     { province: '440000', place: 'ZZ_F605P3_J' },
@@ -186,7 +186,7 @@ it.each([
     user: operator.userId,
     tenant: world.tenantId,
     idempotencyKey: randomUUID(),
-    body: { fileName: 'ZZ_F605P3_Revoked.xlsx', rows: [world.row(2, { [field]: '110000' })] },
+    body: { fileName: 'ZZ_F605P3_Revoked.xlsx', rows: [world.inputRow(2, { [field]: '110000' })] },
   };
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -222,7 +222,7 @@ it.each([
 it('AC-HA-F605-04 F-493 拒绝伪造省份候选；不建立批次或员工', async () => {
   const world = await fixture('Forged');
   const before = [await world.batchCount(), await world.employeeCount()];
-  const response = await world.submit([world.row(2, { placeRegionCode: { code: '440000', level: 1 } })]);
+  const response = await world.submit([world.inputRow(2, { placeRegionCode: { code: '440000', level: 1 } })]);
   expect(await json(response, 400)).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
   expect([await world.batchCount(), await world.employeeCount()]).toEqual(before);
 });

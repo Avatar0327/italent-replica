@@ -518,6 +518,8 @@ const RAW_COLUMNS = [
   'exit_reason_name',
   'whereabouts_name',
   'exit_note',
+  'place_region_code',
+  'native_region_code',
 ] as const;
 const PURGE_BATCHES = 20;
 
