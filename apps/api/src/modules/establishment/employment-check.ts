@@ -279,6 +279,14 @@ export async function establishmentPeriodStartsWithin(
   return rows.map((row) => row.day);
 }
 
+/**
+ * 方案参与统计的雇佣关系：配了占编人员范围就取范围里列出的（明确纳入外部人员时它也在内），没配范围用 fallback
+ * （报表默认的内部员工 + 实习生）。F-546：实有与预增 / 预减共用，不扩大其他流动指标的人员口径。
+ */
+export function occupancyEmployTypes(ranges: readonly OccupancyRange[], fallback: readonly string[]): string[] {
+  return ranges.length ? [...new Set(ranges.map((range) => range.employmentType))] : [...fallback];
+}
+
 export function matchesOccupancy(fields: Partial<PresetFields>, ranges: readonly OccupancyRange[]): boolean {
   return (
     !ranges.length ||

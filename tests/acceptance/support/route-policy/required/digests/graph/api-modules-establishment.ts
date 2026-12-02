@@ -391,6 +391,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/establishment/projection-read.ts#readOrganizationProjections': [
     'apps/api/src/modules/establishment/employment-check.ts#matchesOccupancy',
+    'apps/api/src/modules/establishment/employment-check.ts#occupancyEmployTypes',
     'apps/api/src/modules/establishment/membership-windows.ts#clipMembership',
     'apps/api/src/modules/establishment/membership-windows.ts#membershipWindows',
     '#projectionSources',
