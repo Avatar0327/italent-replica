@@ -18,7 +18,7 @@ function expectDisabled(error: Awaited<ReturnType<typeof errorOf>>) {
   expect(error.details).toEqual({ reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: DISABLED_ON });
 }
 
-describe('AC-EMP-F612 停用部门名称按组织详情权限披露', () => {
+describe('AC-EMP-F612 停用部门名称按组织详情权限披露（行为测试：权限为替身，生产授权解析见 -real 文件）', () => {
   it.each([
     { key: 'allowed', label: '组织范围与名称字段均可见', detailStatus: 200 },
     { key: 'no-name', label: '仅关闭组织名称字段权', detailStatus: 200 },
