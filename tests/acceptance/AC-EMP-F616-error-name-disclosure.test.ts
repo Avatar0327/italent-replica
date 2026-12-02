@@ -27,17 +27,17 @@ async function expectDetailName(operator: Operator, path: string, name: string |
   else expect(body).toMatchObject({ name });
 }
 
-async function expectRefused(w: RecordWorld, request: () => Promise<Response>, status: number, reason: string) {
-  const before = await w.effects();
+async function expectRefused(world: RecordWorld, request: () => Promise<Response>, status: number, reason: string) {
+  const before = await world.effects();
   const error = await errorOf(await request());
   expect(error).toMatchObject({ status, code: status === 400 ? 'VALIDATION_FAILED' : 'CONFLICT', details: { reason } });
-  expect(await w.effects()).toEqual(before);
+  expect(await world.effects()).toEqual(before);
   return error;
 }
 
-async function hireIn(w: RecordWorld, name: string, departmentId: string, directManagerId: string) {
-  const employee = await w.session.employee(name);
-  await w.session.business(
+async function hireIn(world: RecordWorld, name: string, departmentId: string, directManagerId: string) {
+  const employee = await world.session.employee(name);
+  await world.session.business(
     employee.id,
     { kind: 'hire', mode: 'direct', effectiveDate: '2026-09-02', fields: { departmentId, directManagerId } },
     employee.revision,
@@ -47,10 +47,10 @@ async function hireIn(w: RecordWorld, name: string, departmentId: string, direct
 
 describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
   it.each(['编辑待入职', '直接新增兼职'])('%s：撤组织名称权后设立日错误信封全文无部门名', async (kind) => {
-    const w = await recordWorld(database().db, `f616-founded-${kind}`);
-    const late = await w.session.org(LATE_ORG, { establishedOn: FOUNDED });
-    const operator = await realOperator(w);
-    await operator.setScope(w.a.id, w.b.id, late.id);
+    const world = await recordWorld(database().db, `f616-founded-${kind}`);
+    const late = await world.session.org(LATE_ORG, { establishedOn: FOUNDED });
+    const operator = await realOperator(world);
+    await operator.setScope(world.a.id, world.b.id, late.id);
     const detail = `${ORG}/${late.id}`;
     await expectDetailName(operator, detail, LATE_ORG);
 
@@ -58,7 +58,7 @@ describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
     let named: string;
     let generic: string;
     if (kind === '编辑待入职') {
-      const pending = await addPending({ ...w, org: w.a }, START);
+      const pending = await addPending({ ...world, org: world.a }, START);
       request = () =>
         operator.request('PATCH', `${EMPLOYMENT}/records/${pending.recordId}`, {
           ifMatch: pending.business.revision,
@@ -70,7 +70,7 @@ describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
       named = generic.replace('任职部门', `任职部门【${LATE_ORG}】`);
     } else {
       request = () =>
-        operator.request('POST', `${EMPLOYMENT}/employees/${w.subject.employee.id}/part-times`, {
+        operator.request('POST', `${EMPLOYMENT}/employees/${world.subject.employee.id}/part-times`, {
           body: { partTimeType: 'secondment', startDate: START, fields: { departmentId: late.id } },
         });
       generic = `兼职开始日期（${START}）不能早于兼职部门的最早生效日期（${FOUNDED}）`;
@@ -78,14 +78,14 @@ describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
     }
 
     const reason = 'ENTRY_BEFORE_DEPARTMENT_FOUNDED';
-    expect(await expectRefused(w, request, 400, reason)).toMatchObject({
+    expect(await expectRefused(world, request, 400, reason)).toMatchObject({
       message: named,
       details: { founded: FOUNDED },
     });
 
     await operator.setOrganizationFields('name');
     await expectDetailName(operator, detail, null);
-    const denied = await expectRefused(w, request, 400, reason);
+    const denied = await expectRefused(world, request, 400, reason);
     expect(denied.text).not.toContain(LATE_ORG);
     expect(denied).toMatchObject({ message: generic, details: { founded: FOUNDED } });
   });
@@ -96,31 +96,33 @@ describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
     ['通用编辑', '撤员工姓名权'],
     ['通用编辑', '缩中间经理范围'],
   ])('%s：%s后循环汇报信封不泄露路径', async (kind, restriction) => {
-    const w = await recordWorld(database().db, `f616-cycle-${kind}`);
-    const subject = w.subject.employee.id;
-    const intermediate = await hireIn(w, INTERMEDIATE, w.c.id, subject);
-    const candidate = await hireIn(w, CANDIDATE, w.b.id, intermediate.id);
-    const operator = await realOperator(w);
+    const world = await recordWorld(database().db, `f616-cycle-${kind}`);
+    const subject = world.subject.employee.id;
+    const intermediate = await hireIn(world, INTERMEDIATE, world.c.id, subject);
+    const candidate = await hireIn(world, CANDIDATE, world.b.id, intermediate.id);
+    const operator = await realOperator(world);
     await operator.setEmployeeFields();
-    await operator.setScope(w.a.id, w.b.id, w.c.id);
+    await operator.setScope(world.a.id, world.b.id, world.c.id);
     const detail = `${EMPLOYMENT}/employees/${intermediate.id}`;
     await expectDetailName(operator, detail, INTERMEDIATE);
 
     const fields = { directManagerId: candidate.id };
-    const employeeRevision = (await w.session.getEmployee(subject)).revision;
-    const businessRevision = (await w.business(w.toB.id)).revision;
+    const employeeRevision = (await world.session.getEmployee(subject)).revision;
+    const businessRevision = (await world.business(world.toB.id)).revision;
     const request = () =>
       kind === '通用新增'
         ? operator.request('POST', `${EMPLOYMENT}/employees/${subject}/businesses`, {
             ifMatch: employeeRevision,
             body: { kind: 'transfer', mode: 'direct', effectiveDate: START, fields },
           })
-        : operator.request('PATCH', `${EMPLOYMENT}/records/${w.toB.id}`, {
+        : operator.request('PATCH', `${EMPLOYMENT}/records/${world.toB.id}`, {
             ifMatch: businessRevision,
             body: { fields },
           });
     const reason = 'REPORTING_CYCLE';
-    const allowed = await expectRefused(w, request, 400, reason);
+    const allowed = await expectRefused(world, request, 400, reason);
+    const details = { reason, fields: { directManagerId: '直线经理会形成循环汇报' } };
+    expect(allowed.details).toEqual({ ...details, from: kind === '通用新增' ? START : '2026-09-10' });
     expect(allowed.message).toBe(
       `存在以下循环汇报，请修改。${SUBJECT} 的直线经理汇报线循环：${SUBJECT}→${CANDIDATE}→${INTERMEDIATE}→${SUBJECT}`,
     );
@@ -129,40 +131,41 @@ describe('AC-EMP-F616：沿用生产授权装配投影拒绝信封', () => {
       await operator.setEmployeeFields('name');
       await expectDetailName(operator, detail, null);
     } else {
-      await operator.setScope(w.a.id, w.b.id);
+      await operator.setScope(world.a.id, world.b.id);
       expect((await operator.request('GET', detail)).status).toBe(404);
     }
-    const denied = await expectRefused(w, request, 400, reason);
+    const denied = await expectRefused(world, request, 400, reason);
     for (const value of [INTERMEDIATE, SUBJECT, CANDIDATE, subject, candidate.id, intermediate.id]) {
       expect(denied.text).not.toContain(value);
     }
     expect(denied.message).toBe('存在循环汇报，请修改直线经理');
+    expect(denied.details).toEqual(details);
   });
 
   it.each(['name', 'shopOwnerId'])('旧通用删除：撤 %s 字段权后联动信封全文不含部门名与角色', async (field) => {
-    const { w, transfer } = await linkedWorld(database().db, `f616-linked-${field}`);
-    const operator = await realOperator(w);
-    await operator.setScope(w.a.id, w.b.id, w.to.id);
-    const detail = `${ORG}/${w.to.id}`;
+    const { w: world, transfer } = await linkedWorld(database().db, `f616-linked-${field}`);
+    const operator = await realOperator(world);
+    await operator.setScope(world.a.id, world.b.id, world.to.id);
+    const detail = `${ORG}/${world.to.id}`;
     await expectDetailName(operator, detail, ROLE_ORG);
-    const revision = (await w.business(transfer.id)).revision;
+    const revision = (await world.business(transfer.id)).revision;
     const request = () => operator.request('DELETE', `${EMPLOYMENT}/businesses/${transfer.id}`, { ifMatch: revision });
     const reason = 'EMPLOYMENT_LINKED_CHANGES_EXIST';
-    const allowed = await expectRefused(w, request, 409, reason);
+    const allowed = await expectRefused(world, request, 409, reason);
     expect(allowed.message).toContain(`【${ROLE_ORG}】负责人、店长`);
     expect(allowed.details?.linkages).toContainEqual(
-      expect.objectContaining({ kind: 'organization', orgId: w.to.id, roles: ['personInCharge', 'shopOwner'] }),
+      expect.objectContaining({ kind: 'organization', orgId: world.to.id, roles: ['personInCharge', 'shopOwner'] }),
     );
 
     await operator.setOrganizationFields(field);
     const response = await operator.request('GET', detail);
     expect(response.status).toBe(200);
     expect(await response.json()).not.toHaveProperty(field);
-    const denied = await expectRefused(w, request, 409, reason);
+    const denied = await expectRefused(world, request, 409, reason);
     expect(denied.text).not.toContain(ROLE_ORG);
     expect(denied.text).not.toContain('负责人');
     expect(denied.text).not.toContain('店长');
-    expect(denied.text).not.toContain(w.to.id);
+    expect(denied.text).not.toContain(world.to.id);
     expect(denied.message).toBe(GENERIC_LINKED);
     expect(denied.details).toEqual({ reason });
   });
