@@ -136,6 +136,58 @@ export interface AppDeps {
   readonly formulaIdBinding?: boolean;
 }
 
+// 默认 32KB 之外放宽的接口（各自仍有上限）；createApp 里 limitBody 使用
+const BODY_LIMIT_EXCEPTIONS = [
+  ...PERMISSION_BODY_LIMITS,
+  // F-326 §4.2：公共变量描述 32766 个 UTF-16 码元，良构文本最坏约 98KB。
+  { method: 'POST', path: /^\/api\/tenant\/approval\/variables$/, maxSize: 128 * 1024 },
+  // F-326 §4.2：编辑同样放宽到 128KiB，启停仍走默认 32KB。
+  { method: 'PATCH', path: /^\/api\/tenant\/approval\/variables\/[^/]+$/, maxSize: 128 * 1024 },
+  // F-326 §4.2：500 行、15 列、20000 个 UUID 的标准 JSON 最坏约 0.89 MB。
+  { method: 'PUT', path: /^\/api\/tenant\/approval\/matrices\/[^/]+\/structure$/, maxSize: 1024 * 1024 },
+  ...ESIGN_BODY_LIMITS, // F-481：模板正文 ≤20000 字，上限 128KB
+  // DEC-422：继任规则保存放宽到 64KB；B2b 等级复用同一例外，其余接口仍为 32KB。
+  { method: 'POST', path: /^\/api\/tenant\/succession\/populations$/, maxSize: 64 * 1024 },
+  { method: 'PUT', path: /^\/api\/tenant\/succession\/populations\/[^/]+$/, maxSize: 64 * 1024 },
+  { method: 'POST', path: /^\/api\/tenant\/succession\/(risk|health)-levels$/, maxSize: 64 * 1024 },
+  { method: 'PUT', path: /^\/api\/tenant\/succession\/(risk|health)-levels\/(?!order$)[^/]+$/, maxSize: 64 * 1024 },
+  // F-479：附件上传 10MiB 原文的 base64（≈13.4MB）+ 余量；其余附件接口仍为 32KB
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/onboarding\/entries\/[^/]+\/materials\/[^/]+\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  // F-361②（F-479 §10）：人员子集附件上传，上限同上
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/personnel\/employees\/[^/]+\/subsets\/[^/]+\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/account\/avatar\/attachments\/[^/]+\/upload$/,
+    maxSize: MODEL_IMAGE_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/talent\/criteria\/[^/]+\/model-image\/attachments\/[^/]+\/upload$/,
+    maxSize: MODEL_IMAGE_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/contracts\/imports(?:\/(?:preview|errors))?$/,
+    maxSize: 16 * 1024 * 1024,
+  },
+  { method: 'POST', path: /^\/api\/tenant\/contracts\/batch$/, maxSize: 1024 * 1024 },
+  // F-493 §5：历史离职导入最多 1000 行 JSON，放宽到 1 MiB；预览与其他导入接口仍为 32KB
+  { method: 'POST', path: /^\/api\/tenant\/employment\/exits\/import$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
+];
+
 export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAuth?: AddAuthPorts } {
   const formulaIdBinding = resolveFormulaIdBinding(deps);
   // F-082 契约 §10：开关打开时前置能力（items 投影、响应 / 重放投影、审计裁剪）任一未登记即拒绝启动
@@ -148,61 +200,7 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   useMiddleware(root, '*', auditRequestContext(deps.clock ?? (() => new Date())), 'auditRequestContext');
   useMiddleware(root, '*', requireJson, 'requireJson');
   // 默认 32KB；只有登记的个别接口放宽且仍有上限（身份对象权限整对象替换，见 permission/routes.ts）
-  useMiddleware(
-    root,
-    '*',
-    limitBody(DEFAULT_BODY_LIMIT, [
-      ...PERMISSION_BODY_LIMITS,
-      // F-326 §4.2：公共变量描述 32766 个 UTF-16 码元，良构文本最坏约 98KB。
-      { method: 'POST', path: /^\/api\/tenant\/approval\/variables$/, maxSize: 128 * 1024 },
-      // F-326 §4.2：编辑同样放宽到 128KiB，启停仍走默认 32KB。
-      { method: 'PATCH', path: /^\/api\/tenant\/approval\/variables\/[^/]+$/, maxSize: 128 * 1024 },
-      // F-326 §4.2：500 行、15 列、20000 个 UUID 的标准 JSON 最坏约 0.89 MB。
-      { method: 'PUT', path: /^\/api\/tenant\/approval\/matrices\/[^/]+\/structure$/, maxSize: 1024 * 1024 },
-      ...ESIGN_BODY_LIMITS, // F-481：模板正文 ≤20000 字，上限 128KB
-      // DEC-422：继任规则保存放宽到 64KB；B2b 等级复用同一例外，其余接口仍为 32KB。
-      { method: 'POST', path: /^\/api\/tenant\/succession\/populations$/, maxSize: 64 * 1024 },
-      { method: 'PUT', path: /^\/api\/tenant\/succession\/populations\/[^/]+$/, maxSize: 64 * 1024 },
-      { method: 'POST', path: /^\/api\/tenant\/succession\/(risk|health)-levels$/, maxSize: 64 * 1024 },
-      { method: 'PUT', path: /^\/api\/tenant\/succession\/(risk|health)-levels\/(?!order$)[^/]+$/, maxSize: 64 * 1024 },
-      // F-479：附件上传 10MiB 原文的 base64（≈13.4MB）+ 余量；其余附件接口仍为 32KB
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/attachments\/[^/]+\/upload$/,
-        maxSize: ATTACHMENT_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/onboarding\/entries\/[^/]+\/materials\/[^/]+\/attachments\/[^/]+\/upload$/,
-        maxSize: ATTACHMENT_BODY_LIMIT,
-      },
-      // F-361②（F-479 §10）：人员子集附件上传，上限同上
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/personnel\/employees\/[^/]+\/subsets\/[^/]+\/attachments\/[^/]+\/upload$/,
-        maxSize: ATTACHMENT_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/account\/avatar\/attachments\/[^/]+\/upload$/,
-        maxSize: MODEL_IMAGE_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/talent\/criteria\/[^/]+\/model-image\/attachments\/[^/]+\/upload$/,
-        maxSize: MODEL_IMAGE_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/contracts\/imports(?:\/(?:preview|errors))?$/,
-        maxSize: 16 * 1024 * 1024,
-      },
-      { method: 'POST', path: /^\/api\/tenant\/contracts\/batch$/, maxSize: 1024 * 1024 },
-      // F-493 §5：历史离职导入最多 1000 行 JSON，放宽到 1 MiB；预览与其他导入接口仍为 32KB
-      { method: 'POST', path: /^\/api\/tenant\/employment\/exits\/import$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
-    ]),
-    'limitBody',
-  );
+  useMiddleware(root, '*', limitBody(DEFAULT_BODY_LIMIT, BODY_LIMIT_EXCEPTIONS), 'limitBody');
 
   root.get('/healthz', async (c) => {
     if (deps.db) {
