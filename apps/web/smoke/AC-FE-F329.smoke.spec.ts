@@ -197,13 +197,22 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
     'TenantBase.EmployeeInformation': {
       ...profile,
       editableFields: [...profile.editableFields, field],
-      viewableFields: [...profile.viewableFields, field],
+      viewableFields: [...profile.viewableFields, 'registAddress', field],
     },
   });
-  Object.assign(server.person, { [field]: null });
-  const edit = page.getByRole('row', { name: /合成林晓/ }).getByRole('button', named('编辑人员'));
+  Object.assign(server.person, { registAddress: '合成籍贯', [field]: null });
+  await page
+    .getByRole('row', { name: /合成林晓/ })
+    .getByRole('button', named('编辑人员'))
+    .click();
+  await expect(drawer(page).getByText('籍贯省份', { exact: true })).toHaveCount(0);
+  await drawer(page).getByRole('button', named('取消')).click();
+  await page.getByRole('button', { name: '合成林晓', exact: true }).click();
+  const basic = page.getByRole('region', { name: '员工信息', exact: true });
+  await expect(basic.getByText('合成籍贯', { exact: true })).toBeVisible();
+  const edit = basic.getByRole('button', named('编辑籍贯省份'));
   await edit.click();
-  const form = drawer(page);
+  const form = page.getByRole('dialog', { name: '编辑籍贯省份', exact: true });
   const province = item(form, '籍贯省份');
   const select = province.getByRole('combobox');
   await expect(province.getByRole('alert')).toContainText('省份字典读取失败');
@@ -215,6 +224,7 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
   await page.getByRole('option', { name: '广东省', exact: true }).click();
   await form.getByRole('button', save).click();
   await expect(form).toHaveCount(0);
+  await expect(basic.getByText('广东省', { exact: true })).toBeVisible();
   await edit.click();
   await expect(province).toContainText('广东省');
   await province.locator('.ant-select').hover();
@@ -225,6 +235,16 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
     ['PATCH', personPath, '1', { [field]: '440000' }],
     ['PATCH', personPath, '2', { [field]: null }],
   ]);
+  await edit.click();
+  await select.fill('440000');
+  await page.getByRole('option', { name: '广东省', exact: true }).click();
+  server.next.push('abort');
+  await form.getByRole('button', save).click();
+  await expect(form.getByText('结果待确认', { exact: false })).toBeVisible();
+  await form.getByRole('button', named('取消')).click();
+  await page.getByRole('dialog', { name: '员工档案', exact: true }).getByRole('button', named('编辑人员')).click();
+  await expect(drawer(page).getByRole('button', save)).toBeDisabled();
+  expect(brief(server.writes).slice(2)).toEqual([['PATCH', personPath, '3', { [field]: '440000' }]]);
 });
 
 test('AC-HA-F605-05 任职省份：读取字典全名，保存断线后仍锁定原任职且不重提', async ({ page }) => {

@@ -16,9 +16,10 @@ const grant = (editableFields: string[], viewableFields = editableFields) => ({
 it('档案基础信息在籍贯之后登记独立字段，只有精确查看及编辑权可写', () => {
   const fields = profileSections.find((section) => section.key === 'basic')!.fields;
   expect(fields[fields.indexOf('registAddress') + 1]).toBe(native);
-  expect(personEditable(grant([native]))).toContain(native);
-  expect(personEditable(grant(['registAddress', place]))).not.toContain(native);
-  expect(personEditable(grant([], [native]))).not.toContain(native);
+  expect(personEditable(grant(['name', native]))).toEqual(['name']);
+  expect(personEditable(grant(['name', native]), true)).toEqual([native]);
+  expect(personEditable(grant(['registAddress', place]), true)).toEqual([]);
+  expect(personEditable(grant([], [native]), true)).toEqual([]);
 });
 
 it('任职补正按当前对象和独立字段编辑权登记省份，不借相邻字段或专用入口', () => {
