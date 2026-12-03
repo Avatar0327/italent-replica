@@ -6,6 +6,7 @@ import { and, eq, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { rowsOf } from '../approval/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
+import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
   readonly id: string;
@@ -25,7 +26,14 @@ interface OrgExecutionItem {
 type TransferRow = typeof orgAdjustmentTransferItems.$inferSelect;
 type TransferExecutionItem = Pick<
   TransferRow,
-  'id' | 'seq' | 'employeeId' | 'departmentId' | 'departmentItemId' | 'execPhase' | 'executionResult'
+  | 'id'
+  | 'seq'
+  | 'employeeId'
+  | 'departmentId'
+  | 'departmentItemId'
+  | 'generatedByItemId'
+  | 'execPhase'
+  | 'executionResult'
 > & { readonly adjustType: 'transfer' };
 
 export type ExecutionItem = OrgExecutionItem | TransferExecutionItem;
@@ -108,20 +116,42 @@ export async function loadExecutionItems(
       employeeId: t.employeeId,
       departmentId: t.departmentId,
       departmentItemId: t.departmentItemId,
+      generatedByItemId: t.generatedByItemId,
       execPhase: t.execPhase,
       executionResult: t.executionResult,
     })
     .from(t)
-    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId), sql`${t.generatedByItemId} IS NULL`));
-  // 生成行随 11c2 / 11d 的发起组接入；这里仅发现独立的用户行。
-  return [...orgs, ...transfers.map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' }))];
+    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId)));
+  // 暂存的来源组织行不执行，它的生成行跟随不执行（§8.2：不进数据量、暂停范围与执行组）
+  const staged = new Set(
+    rowsOf<{ id: string }>(
+      await tx.execute(sql`SELECT id FROM org_adjustment_org_items
+        WHERE tenant_id=${tenantId} AND adjustment_id=${adjustmentId}::uuid AND is_staged`),
+    ).map((row) => row.id),
+  );
+  return [
+    ...orgs,
+    ...transfers
+      .filter((item) => !followsStaged(item, staged))
+      .map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' })),
+  ];
 }
 
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
   const orgItems = items.filter((item) => item.adjustType !== 'transfer');
-  const leads = items.filter((item) => item.adjustType === 'transfer' || !item.cascadedFromItemId);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
+  const generatedByLead = new Map<string, TransferExecutionItem[]>();
+  const leads = items.filter((item) => {
+    if (item.adjustType !== 'transfer') return !item.cascadedFromItemId;
+    const source = item.generatedByItemId && byId.get(item.generatedByItemId);
+    // §7.4：本批只合入新增 / 变更组织的负责人联动。停用转移的组内依赖由 BE-11d 接入。
+    if (!source || source.adjustType === 3) return true;
+    const generated = generatedByLead.get(source.id) ?? [];
+    generated.push(item);
+    generatedByLead.set(source.id, generated);
+    return false;
+  });
   const depth = (item: OrgExecutionItem, next: (i: OrgExecutionItem) => OrgExecutionItem | undefined) => {
     const seen = new Set([item.id]);
     for (let cur = next(item); cur && !seen.has(cur.id); cur = next(cur)) seen.add(cur.id);
@@ -144,7 +174,10 @@ export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonl
     items:
       lead.adjustType === 'transfer'
         ? [lead]
-        : orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+        : [
+            ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+            ...(generatedByLead.get(lead.id) ?? []),
+          ],
   }));
 }
 
@@ -255,13 +288,19 @@ export async function groupScope(
   return [...scope].sort();
 }
 
-/** 组织明细仍可分页，调动组为同分区单事务；表名只从受控的组类型取得。 */
-export function executionTable(group: ExecutionGroup) {
-  return sql.identifier(
-    group.lead.adjustType === 'transfer' ? 'org_adjustment_transfer_items' : 'org_adjustment_org_items',
-  );
+/** 混合组按物理表读取 / 回写，但仍在同一个 fenced 事务中。 */
+export function executionPartitions(items: readonly ExecutionItem[]) {
+  const orgIds: string[] = [];
+  const transferIds: string[] = [];
+  for (const item of items) (item.adjustType === 'transfer' ? transferIds : orgIds).push(item.id);
+  return [
+    { table: sql.identifier('org_adjustment_org_items'), ids: orgIds },
+    { table: sql.identifier('org_adjustment_transfer_items'), ids: transferIds },
+  ].filter(({ ids }) => ids.length);
 }
 
 export function executionRefs(item: ExecutionItem) {
-  return item.adjustType === 'transfer' ? [item.departmentItemId] : [item.parentItemId, item.transferToItemId];
+  return item.adjustType === 'transfer'
+    ? [item.departmentItemId, item.generatedByItemId]
+    : [item.parentItemId, item.transferToItemId];
 }

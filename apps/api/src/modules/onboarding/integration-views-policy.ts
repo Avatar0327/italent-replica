@@ -1,6 +1,7 @@
 import { defineTable } from '../../route-policy/index.js';
 import {
   all,
+  button,
   BAD_REQUEST,
   fixed,
   listScope,
@@ -11,6 +12,7 @@ import {
 } from '../../route-policy/presets.js';
 import type { FieldsPolicy, ScopePolicy } from '../../route-policy/types.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
+import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
 const DEC = 'R2-T01 §7.3 / DEC-967';
@@ -31,12 +33,13 @@ const detail = fixed(
     'snapshot',
     'tasks',
     'history',
+    'availableActions',
   ],
   DEC,
 );
 const listed = listScope('onboarding.planVisibleSql');
 const point = pointScope({ param: 'id' }, 'onboarding.readIntegrationPlan', NOT_FOUND);
-const viewButton = noButton('融入视图只读，无按钮；发起 / 撤销等写入口随 16b-3b 装配');
+const viewButton = noButton('融入查询；行操作另按写入口授权');
 
 /** 视图须同时有任职记录与融入对象的查看权和数据范围（二者取交集）。 */
 function carriers(fields: FieldsPolicy, scope: ScopePolicy) {
@@ -45,8 +48,25 @@ function carriers(fields: FieldsPolicy, scope: ScopePolicy) {
   );
 }
 
+function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[]) {
+  const fields = fixed(['availableActions'], DEC);
+  return Object.fromEntries(
+    keys.map((key) => {
+      const [code, level, operation] = integrationActions[key];
+      return [key, object({ object: PLAN_OBJECT, operation, scope, fields, button: button(`BE16.${code}`, level) })];
+    }),
+  );
+}
+const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
+
 export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
   'GET /views': all(carriers(counts, listed), counts),
-  'GET /views/:view': all(carriers(page, listed), page, { invalidId: BAD_REQUEST }),
-  'GET /plans/:id': all(carriers(detail, point), detail, { invalidId: BAD_REQUEST }),
+  'GET /views/:view': all(carriers(page, listed), page, {
+    invalidId: BAD_REQUEST,
+    optional: rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']),
+  }),
+  'GET /plans/:id': all(carriers(detail, point), detail, {
+    invalidId: BAD_REQUEST,
+    optional: rowActions(point, [...planActions, 'remind']),
+  }),
 });

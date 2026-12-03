@@ -156,8 +156,8 @@ async function requireScopes(tx: Tx, bound: Deps, ctx: TenantContext, input: Act
 }
 
 export interface ItemAuthorization {
-  /** 入口或行按钮：[对象编码, 按钮编码, 层级]。 */
-  readonly button: readonly [objectCode: string, code: string, level: ButtonLevel];
+  /** 入口或行按钮：[对象编码, 按钮编码, 层级]；换负责人的生成行不另判按钮（§8.2），为空。 */
+  readonly button?: readonly [objectCode: string, code: string, level: ButtonLevel];
   readonly subjectOrgId: string;
   /** 行涉及的已有组织（空值与重复自动略去）。 */
   readonly orgIds: readonly (string | null | undefined)[];
@@ -166,12 +166,14 @@ export interface ItemAuthorization {
 /** 组织明细写授权：按钮 → 主体组织在主对象范围（404 同申请单不存在）→ 行组织逐个在组织对象范围（404 同组织不存在）。 */
 export async function authorizeItem(tx: Tx, deps: Deps, ctx: TenantContext, input: ItemAuthorization): Promise<void> {
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
-  const [objectCode, code, level] = input.button;
-  await requirePermission(bound.authorize, {
-    ...ctx,
-    action: 'object.button',
-    resource: buttonResource(objectCode, code, level),
-  });
+  if (input.button) {
+    const [objectCode, code, level] = input.button;
+    await requirePermission(bound.authorize, {
+      ...ctx,
+      action: 'object.button',
+      resource: buttonResource(objectCode, code, level),
+    });
+  }
   const orgIds = [...new Set(input.orgIds.filter((orgId): orgId is string => Boolean(orgId)))];
   await requireScopes(tx, bound, ctx, {
     actor: 'applicant',

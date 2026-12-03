@@ -72,6 +72,8 @@ const headWrite = (fields: FieldsFrom, preconditions: readonly string[]) =>
 const DETAIL = ORG_ADJUSTMENT_DETAIL_OBJECT_CODE;
 const ITEMS = `${BASE}/:id/org-items`;
 const itemsShape = shape('orgAdjustment.items');
+/** 换负责人生成调动行（BE-11c2-a）走人工调动同一条授权链：来源员工范围与联动写权。 */
+const GENERATED_GUARDS = ['transfer.source', 'employment.linkage'] as const;
 /** `authorizeItem`：主体组织不在 OrganizationApproval 范围 → 404「组织调整申请不存在」；行涉及的组织不在组织范围 → 404。 */
 const itemScope = guardScope('orgAdjustment.item', NOT_FOUND);
 const ITEM_EDIT = [...EDIT, 'orgAdjustment.itemLimits'];
@@ -233,15 +235,19 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
       ),
     ),
     'body',
+    GENERATED_GUARDS,
   ),
   [`PATCH ${ITEMS}/:itemId`]: itemRoute(
     buttonOnly(DETAIL, button('EditOrgApprovalDetail', 'list_row'), FORBIDDEN),
     'body',
+    GENERATED_GUARDS,
   ),
-  // 删行：连带行随发起行删；被引用 / 连带行本身 409
+  // 删行：连带行随发起行删；被引用 / 连带行本身 409。换负责人生成行（11c2-a）随组织行删，
+  // 按调动行删除口径（gate.remove）判写权；字段写权由守卫 orgAdjustment.item 判
   [`DELETE ${ITEMS}/:itemId`]: itemRoute(
     buttonOnly(DETAIL, button('DelteOrgApprovalDetail', 'list_row'), FORBIDDEN),
-    none('删行无请求体，不提取字段'),
+    { guard: 'orgAdjustment.item' },
+    GENERATED_GUARDS,
   ),
   // 路由 16～18：调动明细新增 / 修改 / 删除
   [`POST ${TRANSFERS}`]: transferRoute('body'),

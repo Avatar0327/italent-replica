@@ -112,7 +112,8 @@ function facts(c: ProcessContext): SQL {
   const creator = sql`CASE WHEN i.business_type='employment' THEN ${employment}
     WHEN i.business_type='offer' THEN o.created_by ELSE i.initiator_user_id END`;
   const inner = sql`SELECT i.id, i.business_type, i.approval_category AS category, i.business_date, i.status, i.title,
-      i.initiator_user_id AS initiator, i.subject_employee_id AS subject, i.created_at, i.completed_at, i.version_id,
+      i.initiator_user_id AS initiator, i.subject_employee_id AS subject, i.created_at, i.completed_at,
+      i.version_id, i.round,
       ${localDate(c, sql`i.created_at`)} AS started_on, ${localDate(c, sql`i.completed_at`)} AS completed_on,
       CASE WHEN i.business_type='offer' THEN array_remove(ARRAY[o.department_id], NULL)
         WHEN i.business_type='offer_batch' THEN COALESCE(ob.orgs, ARRAY[]::uuid[])
@@ -151,17 +152,25 @@ function facts(c: ProcessContext): SQL {
     WHERE ${visible} AND ${matchesCondition(c, 'departmentId', sql`x.orgs`)}`;
 }
 
+// F-611 / F-543：t 是候选任务，f 是已通过范围与审批披露校验的实例。
+// 按 approval/task-history.ts 排除撤回原同意及不同激活的失效下游；同一激活的会签其他席位仍有效。
+const EFFECTIVE_TASK = sql`t.round=f.round AND NOT EXISTS (
+  SELECT 1 FROM approval_tasks r JOIN approval_tasks p ON p.tenant_id=r.tenant_id AND p.id=r.parent_task_id
+  WHERE r.tenant_id=t.tenant_id AND r.instance_id=t.instance_id AND r.round=t.round
+    AND r.origin='retrieve' AND (r.parent_task_id=t.id
+      OR (t.seq>p.seq AND t.seq<r.seq AND t.activation_id IS DISTINCT FROM r.activation_id)))`;
+
 /**
- * 已通过实例的已同意任务（时效 08 / 09、晚审批 15 的主体）。
+ * 已通过实例当前轮的有效同意任务（时效 08 / 09）。
  * F-416 / 规格 35 B51：节点按名称跨流程、版本归并；概览与钻取共用原始名称，不截断或规范化。
  */
 const doneTasks = (c: ProcessContext) => sql`SELECT t.id, t.instance_id,
     t.assignee_user_id AS approver,
-    n.name AS node_name, ${days(sql`t.created_at`, sql`t.acted_at`)} AS duration, f.core, f.late_approval
+    n.name AS node_name, ${days(sql`t.created_at`, sql`t.acted_at`)} AS duration, f.core
   FROM facts f JOIN approval_tasks t ON t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
     AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
   LEFT JOIN approval_process_nodes n ON n.tenant_id=t.tenant_id AND n.version_id=f.version_id AND n.node_key=t.node_key
-  WHERE f.status='approved'`;
+  WHERE f.status='approved' AND ${EFFECTIVE_TASK}`;
 
 /** 已通过实例 ID（业务单据的“审批总量”：走了流程且审批通过）。 */
 const approvedInstance = (c: ProcessContext, type: string, id: SQL) => sql`(SELECT ai.id FROM approval_instances ai
@@ -295,8 +304,12 @@ function listColumns(c: ProcessContext): SQL {
     'waitBucket', CASE WHEN f.wait_days IS NULL THEN NULL WHEN f.wait_days > ${WAIT_LONGER} THEN 'gt7'
       WHEN f.wait_days > ${WAIT_LONG} THEN 'gt3' ELSE 'le3' END,
     'approvedCount', (SELECT count(*) FROM approval_tasks t WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id
-      AND t.status='approved'))`;
+      AND t.status='approved' AND ${EFFECTIVE_TASK}))`;
 }
+
+/** 7.2.15 无可归属审批人的办结实例所在的固定分组（DEC-1028 A）：键不会与用户 ID 冲突，展示名由 label 给出。 */
+const SYSTEM_GROUP = 'system';
+const SYSTEM_LABEL = '系统处理';
 
 type Spec = Pick & { readonly from: SQL };
 function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>> {
@@ -325,7 +338,22 @@ function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>
     lateSubmitByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_submit` },
     lateSubmitByInitiator: { grp: sql`f.initiator`, from: sql`${QUALITY} AND f.late_submit` },
     lateApprovalByCategory: { grp: sql`f.category`, from: sql`${QUALITY} AND f.late_approval` },
-    lateApprovalByApprover: task({ grp: sql`t.approver`, value: NULL }, sql`t.core AND t.late_approval`),
+    // F-543 / DEC-1027 A、DEC-1028 A：按审批实例聚合，合计 = 7.2.14 晚审批实例数。有效任务 = 最后一轮里未被撤回作废的
+    // 已同意 / 已跳过任务（作废判定与 approval/task-history.ts 同源：被撤回的同意，及撤回点之后其他激活的下游任务）。
+    // 归属人 = 最后进入的节点（按该节点本次激活的首个任务序号，没有激活编号的旧任务按自身序号）上办理最晚的已同意人，
+    // 同刻取任务序号大者；该节点由系统处理（主体回避 / 自动跳过、无人审批自动通过）无可归属的人时，实例归固定分组 system。
+    lateApprovalByApprover: {
+      grp: sql`COALESCE(l.approver::text, ${SYSTEM_GROUP})`,
+      label: sql`CASE WHEN l.approver IS NULL THEN ${SYSTEM_LABEL} END`,
+      from: sql`FROM facts f LEFT JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
+        WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status IN ('approved','skipped')
+          AND ${EFFECTIVE_TASK}
+        ORDER BY COALESCE((SELECT MIN(e.seq) FROM approval_tasks e WHERE e.tenant_id=t.tenant_id
+            AND e.instance_id=t.instance_id AND e.activation_id=t.activation_id), t.seq) DESC,
+          (t.status='approved' AND t.assignee_user_id IS NOT NULL AND t.acted_at IS NOT NULL) DESC,
+          t.acted_at DESC NULLS LAST, t.seq DESC LIMIT 1) l ON true
+        WHERE f.status='approved' AND f.core AND f.late_approval`,
+    },
     submitLag: { value: SUBMIT_LAG, from: LAGGED },
     submitLagByCategory: { grp: sql`f.category`, value: SUBMIT_LAG, from: LAGGED },
     approveLag: { value: APPROVE_LAG, from: LAGGED },

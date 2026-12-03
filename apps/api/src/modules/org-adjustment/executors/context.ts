@@ -8,9 +8,10 @@ import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { rowsOf } from '../../approval/context.js';
 import { loadOrgSnapshot, type OrgRecord } from '../../org/read-model.js';
 import type { OrgWriteContext } from '../../org/write-service.js';
-import type { GroupInput } from '../execution-groups.js';
+import type { ExecutionOutcome, GroupInput } from '../execution-groups.js';
 import { BASELINE_CHANGED } from '../item-check.js';
 import { loadItems, type OrgItem } from '../items-store.js';
+import type { applicantScopes } from './applicant-scope.js';
 
 export interface ExecutionColumns {
   readonly execPhase: number;
@@ -51,6 +52,26 @@ export async function createdOrgOf(tx: Tx, input: GroupInput, itemId: string | n
 /** 新上级：既有组织直接用；引用同单新增行时解析为其正式 ID。 */
 export async function parentOf(tx: Tx, input: GroupInput, item: OrgItem) {
   return item.parentOrgId ?? (await createdOrgOf(tx, input, item.parentItemId));
+}
+
+interface SourceOrgPlan {
+  readonly item: ExecItem;
+  readonly parentId: string | null;
+}
+
+export type OrgSourceExecutor = (tx: Tx, input: GroupInput, source?: SourceOrgPlan) => Promise<ExecutionOutcome>;
+
+/** §7.4：混合组在检查任一基线之前授权来源组织及解析后的正式上级。 */
+export async function authorizeSourceOrg(
+  tx: Tx,
+  input: GroupInput,
+  scope: ReturnType<typeof applicantScopes>,
+  item?: ExecItem,
+): Promise<SourceOrgPlan> {
+  const source = item ?? (await groupItems(tx, input))[0]!;
+  const parentId = await parentOf(tx, input, source);
+  await scope.orgs([source.targetOrgId, parentId]);
+  return { item: source, parentId };
 }
 
 /** 执行身份为系统用户；带本单 ID，本单暂停行不拦本单写入（§7.6）。expectedRevision 取对象当前值。 */

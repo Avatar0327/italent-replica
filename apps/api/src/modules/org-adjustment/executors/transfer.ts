@@ -1,13 +1,15 @@
 /** R2-T08 §7.4 / §8.3：跨日调动沿用任职、编制和调动联动的事务内端口。 */
-import { and, eq, inArray, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
+import { and, eq, inArray, orgAdjustmentOrgItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
+import { ENTRY_KINDS } from '../../employment/employee-status.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
 import { lockEmploymentEmployee, rowsOf } from '../../employment/record-store.js';
 import {
   assertTransferPlanHeld,
   existingTransferEmployees,
   lockTransferParticipants,
+  sealTransferLocks,
 } from '../../employment/transfer-locks.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
@@ -16,16 +18,26 @@ import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
 import { createTransferCore, normalizeTransferInput } from '../../transfer/service.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
-import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
+import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
+import { loadWorld, type ItemWorld } from '../item-tree.js';
+import { loadAdjustment } from '../service.js';
+import type { TransferItem } from '../transfer-items-store.js';
+import { applicantScopes, applicantSubjectCheck, outOfScope, type ApplicantScopeOf } from './applicant-scope.js';
+import { authorizeSourceOrg, type OrgSourceExecutor } from './context.js';
+import { applySameDayEntry } from './same-day-entry.js';
+import { transferBaseline } from './transfer-baseline.js';
 
 const table = orgAdjustmentTransferItems;
-type TransferRow = Omit<typeof table.$inferSelect, 'linkage'> & { readonly linkage: LinkageOptions | null };
 
 const baselineChanged = () => new AppError('CONFLICT', '员工任职基线已变化', { reason: 'BASELINE_CHANGED' });
 const missingDependency = () => new AppError('CONFLICT', '所依赖的同单明细未执行成功', { reason: 'DEPENDENCY_FAILED' });
 
-async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
-  const ids = input.group.items.map((item) => item.id);
+function isSameDayEntry(record: EmploymentRecord | null, date: string): record is EmploymentRecord {
+  return record?.effectiveDate === date && ENTRY_KINDS.includes(record.kind);
+}
+
+async function groupRows(tx: Tx, input: GroupInput): Promise<TransferItem[]> {
+  const ids = input.group.items.filter((item) => item.adjustType === 'transfer').map((item) => item.id);
   const rows = await tx
     .select()
     .from(table)
@@ -36,11 +48,19 @@ async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
   return rows.map((row) => ({ ...row, linkage: row.linkage as LinkageOptions | null }));
 }
 
-const participantsOf = (rows: readonly TransferRow[]) =>
+const participantsOf = (rows: readonly TransferItem[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
-export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
+export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgSourceExecutor): GroupExecutor {
+  const checkApplicant = applicantSubjectCheck(scopeOf);
   return async (tx, input) => {
+    // §7.5：阶段 1 只续任职分页。没有生成行的组织组直接走原执行器。
+    if (
+      executeSource &&
+      (input.group.lead.execPhase === 1 || !input.group.items.some((item) => item.adjustType === 'transfer'))
+    )
+      return executeSource(tx, input);
+
     const { tenantId, timezone, now, commandId, adjustment } = input;
     const ctx: EmploymentContext = {
       tenantId,
@@ -66,11 +86,15 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       throw new AppError('CONFLICT', '联动参与人员已变化，请刷新后重试', { reason: 'ORG_EMPLOYMENT_PLAN_CHANGED' });
     }
     await assertTransferPlanHeld(tx, ctx, first, planned.slice(1));
+    await sealTransferLocks(tx, ctx);
 
+    // 忙锁或接管后，排期开始时的成员状态不能用来授权本次 T1。
+    if (executeSource && !(await checkApplicant(tx, adjustment, input))) throw outOfScope();
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
-    const plans: { row: TransferRow; source: EmploymentRecord | null; departmentId: string }[] = [];
+    const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
+    const plans: { row: TransferItem; source: EmploymentRecord | null; departmentId: string }[] = [];
     for (const row of rows) {
-      if (row.createdBusinessId) continue;
+      if (row.createdBusinessId || row.inPlaceBusinessId) continue;
       const department = await targetDepartment(tx, input, row);
       const source = await findCurrentRecord(tx, tenantId, row.employeeId, adjustment.effectiveDate);
       await scope.orgs([
@@ -87,23 +111,51 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       plans.push({ row, source, departmentId: department.id });
     }
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
+    let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
       const employee = await lockEmploymentEmployee(tx, ctx, row.employeeId);
-      if (source?.id !== row.baseRecordId || employee.revision !== row.baseEmployeeRevision) throw baselineChanged();
-      if (
-        source.effectiveDate === adjustment.effectiveDate &&
-        ['hire', 'rehire', 'retire_rehire'].includes(source.kind)
-      )
-        throw new AppError('CONFLICT', '同日入职的组织调整调动暂不可用', {
-          reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
-        });
+      const baseline = await transferBaseline(tx, input, row, source, employee.revision);
+      if (!baseline) throw baselineChanged();
+      if (row.generatedReason === NEW_HEAD_MANAGER) {
+        executed ??= await executedWorld(tx, input);
+        if (!(await managerBasisHolds(tx, executed, row))) throw baselineChanged();
+      }
+      // §8.3：同单分页可以解释基线推进；同日 / 跨日标记变化仍不能切换执行路径。
+      if (isSameDayEntry(baseline, adjustment.effectiveDate) !== isSameDayEntry(source, adjustment.effectiveDate))
+        throw baselineChanged();
     }
-    for (const { row, departmentId } of plans) {
+    // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
+    const outcome = executeSource ? await executeSource(tx, input, sourceOrg) : 'done';
+    if (outcome === 'busy') return outcome;
+    for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
-      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId);
+      const current = { ...ctx, expectedRevision: revision };
+      if (isSameDayEntry(source, adjustment.effectiveDate)) {
+        await applySameDayEntry(tx, current, row, source, departmentId);
+      } else {
+        await applyTransfer(tx, current, input, row, departmentId, source);
+      }
     }
-    return 'done';
+    return outcome;
   };
+}
+
+/**
+ * 设计 §2.5：保留本组来源行的拟调整内容；其他组织行只用本单已成功执行的行。
+ * 上级未成功执行时按生效日现值复核经理，避免使用未落地的变更。
+ */
+async function executedWorld(tx: Tx, input: GroupInput): Promise<ItemWorld> {
+  const { tenantId, adjustment } = input;
+  const view = await loadAdjustment(tx, tenantId, adjustment.id);
+  if (!view) throw baselineChanged();
+  const items = orgAdjustmentOrgItems;
+  const done = await tx
+    .select({ id: items.id })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), eq(items.adjustmentId, adjustment.id), eq(items.executionResult, 1)));
+  const ids = new Set(done.map((item) => item.id));
+  const world = await loadWorld(tx, tenantId, view);
+  return { ...world, items: world.items.filter((item) => item.id === input.group.id || ids.has(item.id)) };
 }
 
 /**
@@ -120,7 +172,7 @@ async function lockPlanned(tx: Tx, ctx: EmploymentContext, first: string, rest: 
   return outcome === 'acquired' ? 'acquired' : 'busy';
 }
 
-async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
+async function targetDepartment(tx: Tx, input: GroupInput, row: TransferItem) {
   if (row.positionItemId) throw missingDependency(); // 同单职位引用由 11d 接通。
   if (row.departmentId) return { id: row.departmentId };
   if (!row.departmentItemId) throw missingDependency();
@@ -135,13 +187,29 @@ async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
   return { id: target.created_org_id, itemId: row.departmentItemId };
 }
 
+/**
+ * 虚线经理（§8.2 生成行不动它）：明细指定了就按明细；生成行没指定时，表单可编辑才把生效日现行值作为输入带上
+ * （可编辑字段未必自动带出，不带会被清空）；只读 / 隐藏 / 未配置时不当输入传（会被当作人工输入拒绝，P2-04），
+ * 交给任职继承按表单规则沿用前驱的值（employment/inheritance.ts applyPresetInheritance）。
+ */
+async function keptDotted(tx: Tx, ctx: EmploymentContext, row: TransferItem, source: EmploymentRecord | null) {
+  if (row.dottedManagerId !== null || row.dottedManagerSpecified) return { dottedManagerId: row.dottedManagerId };
+  if (!row.generatedByItemId || !source?.fields.dottedManagerId) return {};
+  const form = await resolveTransferForm(tx, ctx.tenantId, row.formId);
+  return form.fieldModes['preset:dottedManagerId'] === 'editable'
+    ? { dottedManagerId: source.fields.dottedManagerId }
+    : {};
+}
+
 async function applyTransfer(
   tx: Tx,
   ctx: EmploymentContext,
   input: GroupInput,
-  row: TransferRow,
+  row: TransferItem,
   departmentId: string,
+  source: EmploymentRecord | null,
 ) {
+  const dotted = await keptDotted(tx, ctx, row, source);
   // 类型与表单由调用方显式提供；任职 change_type 只标识组织调整来源。
   const normalized = await normalizeTransferInput(tx, ctx, {
     initiator: 'hr',
@@ -156,7 +224,7 @@ async function applyTransfer(
       postId: row.postId,
       levelId: row.levelId,
       directManagerId: row.directManagerId,
-      ...(row.dottedManagerId !== null || row.dottedManagerSpecified ? { dottedManagerId: row.dottedManagerId } : {}),
+      ...dotted,
     },
   });
   const form = await resolveTransferForm(tx, ctx.tenantId, normalized.employment.formId);

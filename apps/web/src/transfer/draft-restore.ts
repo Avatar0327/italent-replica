@@ -3,6 +3,7 @@
  * 读取按真实接口形状核对（GET /businesses/:id、GET /transfers/:id/linkage）；回填走 F-142 内核（DEC-502①）。
  */
 import { changedFields } from '../foundation/forms/values.js';
+import { provinceMode, withoutProvince } from './province.js';
 import { emptyLinkage, INSURANCE_ADJUST_KEYS } from './linkage-api.js';
 import type { FieldMode, FieldValues, LinkageDraft, TransferCatalog, TransferFormModel } from './types.js';
 
@@ -171,7 +172,7 @@ export function restoreDraft(model: TransferFormModel, draft: DraftSnapshot): Tr
     pendingDraft: { employeeId: draft.employeeId, fields: draft.fields, customFields: draft.customFields },
     draftOf: { employeeId: draft.employeeId, id: draft.id },
   };
-  return same && model.preview ? applyPendingDraft(next) : { ...next, preview: null };
+  return same && model.preview ? applyPendingDraft(next) : { ...next, preview: null, provinceBaseline: undefined };
 }
 
 /**
@@ -197,9 +198,10 @@ export function applyPendingDraft(model: TransferFormModel): TransferFormModel {
   const rest = withoutPending(model);
   if (pending.employeeId !== model.employeeId) return rest;
   const { fieldModes } = model.preview.form;
+  const preset = provinceMode(model) === 'editable' ? pending.fields : withoutProvince(pending.fields);
   return {
     ...rest,
-    fields: { ...rest.fields, ...editedValues('preset', pending.fields, model.preview.fields, fieldModes) },
+    fields: { ...rest.fields, ...editedValues('preset', preset, model.preview.fields, fieldModes) },
     customFields: {
       ...rest.customFields,
       ...editedValues('custom', pending.customFields, model.preview.customFields, fieldModes),

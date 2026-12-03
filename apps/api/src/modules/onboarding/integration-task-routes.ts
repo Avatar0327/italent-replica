@@ -1,9 +1,11 @@
 import { withTenant, type Tx } from '@italent/db';
+import { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { policedSub } from '../../route-policy/index.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantContext, type TenantEnv } from '../../tenant-context.js';
-import { pageQuery, uuidParam } from '../job/context.js';
+import { pageQuery, parseBody, revision, uuidParam } from '../job/context.js';
+import { completeIntegrationForm } from './integration-task-complete.js';
 import { requireMyIntegrationView } from './integration-task-access.js';
 import { MY_INTEGRATION_POLICIES } from './integration-task-policy.js';
 import { listMyIntegration, readMyIntegrationPlan, readMyIntegrationTask } from './integration-task-read.js';
@@ -33,5 +35,18 @@ export const registerMyIntegrationRoutes: TenantRouteModule = (router, deps) => 
   module.get('/my/integration/tasks/:id', (context) =>
     readMine(context, deps, (tx, tenant, fields) => readMyIntegrationTask(tx, tenant, fields, uuidParam(context))),
   );
+  module.post('/my/integration/tasks/:id/complete', async (context) => {
+    const tenant = tenantOf(context);
+    const expectedRevision = revision(context);
+    const { values } = await parseBody(context, z.strictObject({ values: z.record(z.string(), z.unknown()) }));
+    const result = await completeIntegrationForm(
+      deps,
+      { ...tenant, now: deps.clock(), commandId: '', expectedRevision },
+      uuidParam(context),
+      context.req.header('idempotency-key'),
+      values,
+    );
+    return context.json(result.body, result.status);
+  });
   router.route('/api/tenant/onboarding', module);
 };

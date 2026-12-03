@@ -66,6 +66,7 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${SERVICE}#commandResultRegistry`,
           anchor:
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
+            '...INTEGRATION_COMMAND_RESULTS, ' +
             '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
             '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS, ' +
             '...MATERIAL_WORK_COMMAND_RESULTS,])',

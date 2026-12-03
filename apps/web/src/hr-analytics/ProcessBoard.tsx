@@ -30,7 +30,6 @@ import {
   processResultFilters,
   processSections,
   processTrend,
-  processUnavailable,
   validProcessFilters,
   type ProcessComponent,
   type ProcessDetail,
@@ -150,7 +149,8 @@ function ProcessRatioTable({
 }
 
 function ProcessChart({ component, open }: { component: ProcessComponent; open?: OpenDrill }) {
-  const points = processPoints(component);
+  const allPoints = processPoints(component);
+  const points = component.code === 'lateApprovalByApprover' ? allPoints.slice(0, 10) : allPoints;
   const trend = trends[component.code as keyof typeof trends];
   const ratio = isProcessRatio(component);
   const data = (trend || ratio) && processTrend(component, points);
@@ -221,9 +221,8 @@ function ProcessCard({
 }) {
   const { code, name } = component;
   const list = code === 'inFlightList';
-  const unavailable = processUnavailable(code);
   const metrics = isProcessStat(component);
-  const chart = !list && !unavailable && (!metrics || code === 'inFlightAbnormal' || isProcessRatio(component));
+  const chart = !list && (!metrics || code === 'inFlightAbnormal' || isProcessRatio(component));
   return (
     <article
       aria-label={name}
@@ -233,7 +232,7 @@ function ProcessCard({
     >
       <header>
         <h3>{name}</h3>
-        {!list && !metrics && !unavailable && (
+        {!list && !metrics && (
           <Button
             type="link"
             aria-label={m.viewDetails}
@@ -247,7 +246,6 @@ function ProcessCard({
       </header>
       {metrics && <ProcessMetrics component={component} open={open} />}
       {list && <ProcessList board={board} />}
-      {unavailable && <p className="board-chart-empty">{m.statisticsUnavailable}</p>}
       {chart && <ProcessChart component={component} open={open} />}
     </article>
   );

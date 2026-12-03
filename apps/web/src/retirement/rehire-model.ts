@@ -51,7 +51,10 @@ export const rehireApplicationBody = (values: Values) => ({
   kind: 'retire_rehire',
   mode: 'application',
   effectiveDate: values.effectiveDate,
-  fields: pick(values, rehireFields),
+  fields: {
+    ...pick(values, rehireFields),
+    ...pick(values, { placeRegionCode: 'placeRegionCode' }),
+  },
 });
 
 export function rehireApplicationAccess(permission?: ObjectPermission) {
@@ -73,6 +76,7 @@ export function businessValues(business: Values): Values {
   return {
     effectiveDate: business.effectiveDate,
     ...Object.fromEntries(Object.entries(rehireFields).map(([field, key]) => [field, fields?.[key]])),
+    ...(fields && Object.hasOwn(fields, 'placeRegionCode') ? { placeRegionCode: fields.placeRegionCode } : {}),
   };
 }
 

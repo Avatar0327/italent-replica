@@ -4,7 +4,12 @@
  * 先叠加可见谓词再分组（hr-structure.ts structurePeople）；合同情况在每个组件的候选行上叠加（contract-board.ts boardRows）。
  * 响应只含固定键的计数、分组与 ID；报表的列由字典展开，单元格是范围内的计数 / 平均值。
  */
-import { CONTRACT_BOARD_OBJECT, HR_STRUCTURE_OBJECT, HR_STRUCTURE_REPORT_OBJECT } from '@italent/domain';
+import {
+  CONTRACT_BOARD_OBJECT,
+  HR_STRUCTURE_OBJECT,
+  HR_STRUCTURE_REPORT_OBJECT,
+  MODULE_OBJECTS,
+} from '@italent/domain';
 import { defineTable } from '../../route-policy/index.js';
 import { fixed, listScope, noButton, object } from '../../route-policy/presets.js';
 import { CONTRACT_BOARD_BASE } from './contract-board-routes.js';
@@ -24,7 +29,19 @@ const read =
       ...(optional ? { optional } : {}),
     });
 const board = read(HR_STRUCTURE_OBJECT, 'hrStructure.visibility', ['hrStructure.candidates']);
-const report = read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility');
+const report = (keys: readonly string[], description: string) =>
+  object({
+    ...read(HR_STRUCTURE_REPORT_OBJECT, 'hrStructure.visibility')(fixed(keys, description)),
+    optional: {
+      positionEmployment: object({
+        object: MODULE_OBJECTS.employmentRecord.code,
+        operation: 'view',
+        button: noButton('任职结构的类别、来源只在有源对象及字段查看权时披露'),
+        scope: listScope('hrStructure.positionEmployment'),
+        fields: fixed(keys, 'F-605 §6.1–6.2：仅按任职记录 list 范围与对应字段查看权投影类别和来源列'),
+      }),
+    },
+  });
 const contract = read(CONTRACT_BOARD_OBJECT, 'contractBoard.visibility', [
   'contractBoard.candidates',
   'contractBoard.linkage',
@@ -39,17 +56,13 @@ export const HR_STRUCTURE_POLICIES = defineTable('hr-structure', {
     fixed(['file'], 'hr-structure-routes.ts 下载：CSV 固定为范围内明细的 id、employeeId、organizationId'),
   ),
   [`GET ${HR_STRUCTURE_BASE}/reports/:report`]: report(
-    fixed(
-      ['asOf', 'report', 'name', 'employType', 'hasDataPermission', 'columns', 'rows', 'summary'],
-      'hr-structure-routes.ts 报表：固定键，单元格是范围内的计数 / 平均值',
-    ),
+    ['asOf', 'report', 'name', 'employType', 'hasDataPermission', 'columns', 'rows', 'summary'],
+    'F-605 §6.2：固定报表键，任职类别与来源计数再按当前任职字段及范围裁剪',
   ),
-  // F-482 导出（员工素质结构）：响应是 xlsx 文件，内容 = 同一份报表（同一对象查看权与数据范围裁剪），不新增授权项
+  // F-482 素质结构 XLSX、F-605 任职结构 CSV 共用报表查看对象及各自页面投影。
   [`GET ${HR_STRUCTURE_BASE}/reports/:report/export`]: report(
-    fixed(
-      ['file'],
-      'hr-structure-routes.ts 报表导出：xlsx 文件，行列与页面报表同一份范围内的计数 / 平均值；每次成功导出写一条对象操作日志',
-    ),
+    ['file'],
+    'F-482 / F-605 §7：素质 XLSX 或任职 CSV，复用对应报表的授权行列，成功日志提交后交付',
   ),
 });
 

@@ -1,7 +1,19 @@
-import { and, auditEvents, eq, grantMembership, sql } from '@italent/db';
+import {
+  and,
+  auditEvents,
+  eq,
+  grantMembership,
+  onboardingIntegrationAssignees,
+  onboardingIntegrationTasks,
+  revokeMembership,
+  sql,
+  type Db,
+} from '@italent/db';
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as audit from '../../apps/api/src/audit/record.js';
+import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { completeIntegrationForm } from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
 import { auditApi } from './AC-AUD-support.js';
@@ -65,7 +77,7 @@ async function configure(
           due: day(21),
           tasks: assignees.map(({ rule, visible, start = 1 }) => ({
             poolTaskId,
-            start: day(start),
+            start: start === 8 ? { unit: 'week', ordinal: 2 } : day(start),
             due: day(21),
             assignee: rule,
             employeeVisible: visible,
@@ -81,6 +93,7 @@ async function configure(
   });
   return {
     orgId: org.id,
+    employeeId: employee.employeeId,
     staffId: employee.cycleId,
     self: { tenant: fixture.tenantId, user: await account(fixture, employee.employeeId) },
   };
@@ -98,7 +111,7 @@ async function account(fixture: World, employeeId: string) {
   return link!.user_id;
 }
 
-it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开放办理写入口', async () => {
+it('本人 HTTP 只见本人可见任务，受托人只见所托任务并可经 HTTP 办理', async () => {
   const fixture = await world(database, 'be16-3a-reads');
   const outsider = await seedTenantWithMember(fixture.db, 'be16-3a-outsider');
   await grantMembership(
@@ -147,15 +160,13 @@ it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开�
   const delegatedList = await fixture.json(await fixture.api.request('GET', `${mine}/plans`, fixture.as));
   expect(delegatedList.items).toEqual([]);
   expect(delegatedList.todos).toEqual([expect.objectContaining({ id: delegated.id })]);
-  expect(
-    (
-      await fixture.api.request('POST', `${path}/complete`, {
-        ...fixture.as,
-        ifMatch: 1,
-        body: { values: { ack: true } },
-      })
-    ).status,
-  ).toBe(404);
+  const completed = await fixture.api.request('POST', `${path}/complete`, {
+    ...fixture.as,
+    ifMatch: delegated.revision,
+    body: { values: { ack: true } },
+  });
+  expect(completed.status, '受托表单应经真实 HTTP 完成').toBe(200);
+  expect(await completed.json()).toEqual({ id: delegated.id, revision: delegated.revision + 1, status: 'completed' });
 });
 
 it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
@@ -379,3 +390,177 @@ it('AC-ON-BE16-03：表单审计记录字段前后值且重放不重复，字段
   );
   await expectMasked();
 });
+
+async function runIntegrationPoll(db: Db, at: string, instances = 1) {
+  const errors: unknown[] = [];
+  const options = { clock: () => new Date(at), onError: (error: unknown) => errors.push(error) };
+  const schedulers = Array.from({ length: instances }, () => startEmploymentActivationScheduler(db, options));
+  await Promise.all(schedulers.map((scheduler) => scheduler.stop()));
+  return errors;
+}
+
+const todosFor = (fixture: World, taskId: string) =>
+  fixture.run((tx) =>
+    tx
+      .select()
+      .from(onboardingIntegrationAssignees)
+      .where(
+        and(
+          eq(onboardingIntegrationAssignees.tenantId, fixture.tenantId),
+          eq(onboardingIntegrationAssignees.taskId, taskId),
+        ),
+      ),
+  );
+
+const openTaskAudits = (fixture: World, planId: string) =>
+  fixture.run((tx) =>
+    tx
+      .select()
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.tenantId, fixture.tenantId),
+          eq(auditEvents.objectId, planId),
+          eq(auditEvents.action, 'onboarding.integration_plan.open_task'),
+        ),
+      ),
+  );
+
+it('AC-ON-02 / AC-ON-BE16-03 HTTP 发起后生产轮询按租户 06:30 和当天任职重算待办，双实例及补跑仅开启一次', async () => {
+  const fixture = await world(database, 'be16-3a2-clock', 'Asia/Shanghai');
+  const old = await fixture.hire('ZZ_BE16_原上级', fixture.orgA);
+  const next = await fixture.hire('ZZ_BE16_新上级', fixture.orgA);
+  const oldUser = await account(fixture, old.employeeId);
+  const nextUser = await account(fixture, next.employeeId);
+  const outsider = await seedTenantWithMember(fixture.db, 'be16-3a2-outsider');
+  const target = await configure(
+    fixture,
+    [
+      { rule: { type: 'role', role: 'direct_manager' }, visible: false, start: 8 },
+      { rule: { type: 'member', id: oldUser }, visible: false, start: 8 },
+      { rule: { type: 'employee' }, visible: true, start: 9 },
+    ],
+    old.employeeId,
+  );
+  const started = await fixture.api.request('POST', `${base}/plans`, {
+    ...fixture.as,
+    ifMatch: 0,
+    body: { staffId: target.staffId },
+  });
+  expect(started.status, '手动发起应创建含第 2 周任务的计划').toBe(201);
+  const plan = (await started.json()) as { id: string };
+  const [managerTask, revokedTask, laterTask] = (await fixture.taskRows(plan.id)).sort(
+    (a, b) => a.sequence - b.sequence,
+  );
+  expect(managerTask?.startOn).toBe('2026-11-25');
+  await fixture.business(target.employeeId, {
+    kind: 'transfer',
+    mode: 'direct',
+    effectiveDate: '2026-11-25',
+    fields: { directManagerId: next.employeeId },
+  });
+  await revokeMembership(fixture.db, { tenantId: fixture.tenantId, userId: oldUser, expectedRevision: 1 }, cmd());
+
+  const readManager = async () => (await fixture.taskRows(plan.id)).find(({ id }) => id === managerTask!.id);
+  expect(await runIntegrationPoll(fixture.db, '2026-11-24T22:29:00Z')).toEqual([]);
+  expect(await readManager()).toMatchObject({ status: 'scheduled', revision: managerTask!.revision });
+  expect(await todosFor(fixture, managerTask!.id)).toEqual([]);
+
+  expect(await runIntegrationPoll(fixture.db, '2026-11-24T22:30:00Z', 2)).toEqual([]);
+  expect(await readManager(), '租户 06:30 生产轮询应开启到期任务').toMatchObject({
+    status: 'open',
+    revision: managerTask!.revision + 1,
+  });
+  expect(await runIntegrationPoll(fixture.db, '2026-11-24T22:35:00Z')).toEqual([]);
+  expect(await todosFor(fixture, managerTask!.id)).toEqual([
+    { tenantId: fixture.tenantId, taskId: managerTask!.id, userId: nextUser, active: true },
+  ]);
+  expect(await todosFor(fixture, revokedTask!.id)).toEqual([]);
+  expect((await fixture.taskRows(plan.id)).find(({ id }) => id === laterTask!.id)?.status).toBe('scheduled');
+  expect(await openTaskAudits(fixture, plan.id)).toHaveLength(2);
+  expect(
+    rowsOf(
+      await fixture.run((tx) =>
+        tx.execute(sql`
+    SELECT payload->>'code' AS code FROM approval_notifications
+    WHERE tenant_id = ${fixture.tenantId} AND business_type = 'onboarding_integration' AND business_id = ${plan.id}
+  `),
+      ),
+    ),
+  ).toEqual([{ code: 'INTEGRATION_ASSIGNEE_EMPTY' }]);
+
+  const at = new Date('2026-11-24T22:35:00Z');
+  const api = restricted(fixture, { plan: [], employment: [] }, at);
+  const path = `${mine}/tasks/${managerTask!.id}`;
+  expect((await api.request('GET', path, { tenant: fixture.tenantId, user: nextUser })).status).toBe(200);
+  expect((await api.request('GET', path, { tenant: fixture.tenantId, user: oldUser })).status).toBe(403);
+  expect((await api.request('GET', path, { tenant: outsider.tenant.id, user: outsider.user.id })).status).toBe(404);
+});
+
+it('AC-ON-BE16-03 生产轮询逐任务提交，失败后继续跨页，离职办理人无待办', async () => {
+  const fixture = await world(database, 'be16-3a2-retry');
+  const departed = await fixture.hire('ZZ_BE16_离职办理人', fixture.orgA);
+  const departedUser = await account(fixture, departed.employeeId);
+  const target = await configure(fixture, [
+    { rule: { type: 'member', id: departedUser }, visible: false, start: 7 },
+    { rule: { type: 'employee' }, visible: true, start: 8 },
+  ]);
+  const plan = await fixture.start(target.staffId, target.orgId);
+  const [first, second] = (await fixture.taskRows(plan.id)).sort((a, b) => a.startOn.localeCompare(b.startOn));
+  await fixture.business(departed.employeeId, {
+    kind: 'leave',
+    mode: 'direct',
+    lastWorkDate: '2026-11-23',
+    fields: {},
+  });
+
+  const { id: _id, taskKey: _key, ...row } = second!;
+  // 让失败项和本批其它任务排在待验证任务之前，后者只能由续跑游标取到。
+  await fixture.run((tx) =>
+    tx.insert(onboardingIntegrationTasks).values(
+      Array.from({ length: 100 }, () => ({
+        ...row,
+        taskKey: randomUUID(),
+        startOn: first!.startOn,
+      })),
+    ),
+  );
+
+  const record = audit.recordAudit;
+  const spy = vi.spyOn(audit, 'recordAudit').mockImplementation((tx, event) => {
+    const after = event.after as { taskId?: string } | undefined;
+    if (event.action === 'onboarding.integration_plan.open_task' && after?.taskId === first!.id)
+      return Promise.reject(new Error('模拟开启审计暂不可写'));
+    return record(tx, event);
+  });
+  try {
+    const errors = await runIntegrationPoll(fixture.db, '2026-11-25T06:35:00Z');
+    const state = new Map((await fixture.taskRows(plan.id)).map((task) => [task.id, task.status]));
+    expect(state.get(second!.id), '首候选失败后同轮仍须开启后续候选').toBe('open');
+    expect(state.get(first!.id)).toBe('scheduled');
+    expect(errors).toHaveLength(1);
+    expect(await openTaskAudits(fixture, plan.id)).toHaveLength(101);
+    expect(await todosFor(fixture, first!.id)).toEqual([]);
+    const [notice] = rowsOf<{ count: number }>(
+      await fixture.run((tx) =>
+        tx.execute(sql`
+      SELECT count(*)::int AS count FROM approval_notifications
+      WHERE tenant_id = ${fixture.tenantId} AND business_type = 'onboarding_integration' AND business_id = ${plan.id}
+    `),
+      ),
+    );
+    expect(notice?.count).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await runIntegrationPoll(fixture.db, '2026-11-25T06:40:00Z')).toEqual([]);
+  expect((await fixture.taskRows(plan.id)).find(({ id }) => id === first!.id)?.status).toBe('open');
+  expect(await todosFor(fixture, first!.id)).toEqual([]);
+  expect(await openTaskAudits(fixture, plan.id)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        after: expect.objectContaining({ taskId: first!.id, code: 'INTEGRATION_ASSIGNEE_EMPTY' }),
+      }),
+    ]),
+  );
+}, 60_000);

@@ -12,7 +12,7 @@ import { assertDeactivationVacant } from '../org/deactivation.js';
 import { rowsOf } from '../org/read-model.js';
 import { ORG_CODE_DUPLICATE } from './envelope.js';
 import { assertItemRules, planStop, validateContent } from './item-rules.js';
-import { orgContext, PLAN_MESSAGES, planIssues, type ItemWorld } from './item-tree.js';
+import { liveTransfers, orgContext, PLAN_MESSAGES, planIssues, type ItemWorld } from './item-tree.js';
 import type { OrgItem } from './items-store.js';
 
 export interface ItemIssue {
@@ -108,7 +108,7 @@ function headInOrg(
   partTime: ReadonlySet<string>,
 ): boolean {
   const employeeId = item.personInChargeId!;
-  const mine = world.transfers.filter((row) => row.employeeId === employeeId);
+  const mine = liveTransfers(world).filter((row) => row.employeeId === employeeId);
   const movesIn = mine.some((row) =>
     item.targetOrgId ? row.departmentId === item.targetOrgId : row.departmentItemId === item.id,
   );

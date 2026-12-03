@@ -384,6 +384,7 @@ export const GRAPH: Graph = {
   ],
   'packages/domain/src/approval/types.ts#employeeInfoFormFields': [
     'packages/domain/src/personnel/fields.ts#EMPLOYEE_EDITABLE_FIELDS',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
   'packages/domain/src/approval/types.ts#employmentFormFields': [
     '#PROFILE_FORM_FIELDS',

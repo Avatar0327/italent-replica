@@ -6,6 +6,7 @@ import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
   'packages/domain/src/onboarding/permission.ts#ONBOARDING_BUTTONS': ['#action', '#rowAndDetail'],
+  'packages/domain/src/onboarding/permission.ts#ONBOARDING_MENTOR_RELATION_BUTTON': ['#action'],
   'packages/domain/src/onboarding/permission.ts#rowAndDetail': ['#action'],
   'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice': [
     '#PREPARATION_NOTICE_TEMPLATES',
