@@ -1,5 +1,6 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import type { Tx } from '@italent/db';
-import { requireEmploymentScope } from './context.js';
+import { requireEmploymentScope, requirePlaceRegionPreviewWrite } from './context.js';
 import { emptyPresetFields, type EmploymentBusinessInput, type EmploymentContext } from './types.js';
 import { normalizeEmploymentInput } from './fields.js';
 import { prepareInheritance, resolveEffectiveInheritance } from './inheritance.js';
@@ -29,8 +30,11 @@ export async function previewEmploymentForwardUpdate(
     requireEmploymentScope(ctx, employeeId, normalized.fields.departmentId);
   await assertNotBeforeCurrentCycle(tx, ctx, employeeId, normalized);
   if (normalized.kind === 'retire_rehire') await assertBusinessSequence(tx, ctx, employeeId, normalized);
-  if (NEW_CYCLE_KINDS.includes(normalized.kind))
+  await requirePlaceRegionPreviewWrite(tx, ctx, 'create', normalized.fields);
+  if (NEW_CYCLE_KINDS.includes(normalized.kind)) {
+    await validateProvinceCode(tx, normalized.fields.placeRegionCode, 'placeRegionCode');
     return { employeeRevision: employee.revision, changes: [], skipped: [], wholeRecordSkips: [] };
+  }
   const selected = await selectEmploymentCycle(tx, ctx, employeeId, normalized);
   const prepared = await prepareInheritance(tx, ctx, { ...normalized, employeeId, staffId: selected.cycle.id });
   const resolved = await resolveEffectiveInheritance(tx, ctx, prepared, {
@@ -39,6 +43,7 @@ export async function previewEmploymentForwardUpdate(
   });
   const after = { ...resolved, fields: { ...resolved.fields, jobNumber: employee.code } };
   requireEmploymentScope(ctx, employeeId, after.fields.departmentId);
+  await validateProvinceCode(tx, normalized.fields.placeRegionCode, 'placeRegionCode');
   const reporting = await newRecordReporting(
     tx,
     ctx,
@@ -79,7 +84,7 @@ export async function previewEmploymentEditForwardUpdate(
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, id, today, ctx.scope);
   if (!record) throw new AppError('CONFLICT', '只能预览有效任职记录的编辑');
-  const { values: after } = await editedValues(tx, ctx, record, input);
+  const { values: after } = await editedValues(tx, ctx, record, input, true);
   const reporting = await editedRecordReporting(tx, ctx, record, input);
   await validateEmploymentReferences(tx, ctx, after.fields, record.effectiveDate, reporting);
   if (!isForwardEditSupported({ ...record, entry: 'import', today }))

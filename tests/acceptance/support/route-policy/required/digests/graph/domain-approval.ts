@@ -384,6 +384,7 @@ export const GRAPH: Graph = {
   ],
   'packages/domain/src/approval/types.ts#employeeInfoFormFields': [
     'packages/domain/src/personnel/fields.ts#EMPLOYEE_EDITABLE_FIELDS',
+    'packages/domain/src/personnel/fields.ts#NATIVE_REGION_FIELD',
   ],
   'packages/domain/src/approval/types.ts#employmentFormFields': [
     '#PROFILE_FORM_FIELDS',
@@ -395,6 +396,7 @@ export const GRAPH: Graph = {
     '#PROFILE_FORM_FIELDS',
     '#employmentFormFields',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
   'packages/domain/src/approval/types.ts#hasExit': ['#nodeExits'],
   'packages/domain/src/approval/types.ts#idpType': ['#IDP_PLAN_OBJECT'],

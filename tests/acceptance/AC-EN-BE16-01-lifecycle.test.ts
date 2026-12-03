@@ -149,10 +149,20 @@ describe('AC-EN-BE16-01 阶段事务端口', () => {
       `GET ${TASK_POOL}/categories`,
       `GET ${INTEGRATION}/views`,
       `GET ${INTEGRATION}/views/:view`,
+      `GET ${ONBOARDING}/my/integration/plans`,
+      `GET ${ONBOARDING}/my/integration/plans/:id`,
+      `GET ${ONBOARDING}/my/integration/tasks/:id`,
       `PATCH ${SCHEMES}/:id`,
       `PATCH ${TASK_POOL}/:id`,
+      `POST ${INTEGRATION}/plans`,
+      `POST ${INTEGRATION}/plans/:id/restart`,
+      `POST ${INTEGRATION}/plans/:id/sync-task-text`,
+      `POST ${INTEGRATION}/plans/:id/terminate`,
+      `POST ${INTEGRATION}/plans/start-batch`,
       `POST ${SCHEMES}`,
       `POST ${TASK_POOL}`,
+      `POST ${INTEGRATION}/tasks/:id/remind`,
+      `POST ${ONBOARDING}/my/integration/tasks/:id/complete`,
     ]);
     const created = await run((tx) => port.create(tx, context(), entry));
     expect(await run((tx) => port.create(tx, context(), entry))).toEqual(created);
@@ -449,20 +459,28 @@ describe('AC-EN-BE16-01 阶段表约束', () => {
     const handle = await createTestDb({ migrateBefore: '_be16_collection_tasks' });
     try {
       const { run, entry, context } = await fixture('ZZ_BE16_COLLECTION_UPGRADE', handle.db);
-      const [old] = await run((tx) =>
-        tx
-          .insert(cases)
-          .values({
-            tenantId: context().tenantId,
-            employeeId: entry.employeeId,
-            rootBusinessId: entry.businessId,
-            currentBusinessId: entry.businessId,
-            pendingDate: entry.pendingDate,
-          })
-          .returning(),
+      // 旧结构里还没有 0244 新增的 prep_* 列：只写旧列，不能用带全部列的 ORM 插入。
+      const [old] = await run(async (tx) =>
+        rowsOf<{ id: string }>(
+          await tx.execute(sql`INSERT INTO onboarding_entry_cases
+            (tenant_id, employee_id, root_business_id, current_business_id, pending_date)
+            VALUES (${context().tenantId}, ${entry.employeeId}, ${entry.businessId}, ${entry.businessId},
+              ${entry.pendingDate}) RETURNING id`),
+        ),
       );
       await handle.migrate();
-      expect(await run((tx) => tx.select().from(cases))).toEqual([old]);
+      expect(await run((tx) => tx.select().from(cases))).toMatchObject([
+        {
+          id: old!.id,
+          prepEpoch: 0,
+          prepCheckedAt: null,
+          prepRetryAt: null,
+          prepFailures: 0,
+          prepRemindRetryAt: null,
+          prepLaunchAttempt: 0,
+          prepRemindAttempt: 0,
+        },
+      ]);
       expect(await run((tx) => tx.select().from(onboardingCollectionTasks))).toEqual([]);
       expect(await run((tx) => tx.select().from(onboardingCollectionJobs))).toEqual([]);
     } finally {

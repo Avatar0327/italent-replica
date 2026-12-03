@@ -7,6 +7,7 @@ const SOURCE = 'apps/api/src/modules/esign/source-command-result.ts';
 const TASK = 'apps/api/src/modules/esign/source-result-access.ts';
 const POOL = 'apps/api/src/modules/onboarding/integration-pool-result.ts';
 const PREPARATION = 'apps/api/src/modules/onboarding/preparation-work-result.ts';
+const INTEGRATION_FORM = 'apps/api/src/modules/onboarding/integration-task-result.ts';
 const POOL_ACCESS = 'apps/api/src/modules/onboarding/integration-pool-access.ts';
 const WELCOME_RESULT = 'apps/api/src/modules/onboarding/welcome-result.ts';
 const WELCOME_ACCESS = 'apps/api/src/modules/onboarding/welcome-access.ts';
@@ -56,7 +57,7 @@ export const COMMAND_RESULT: RequiredTable = {
     {
       perm: 'guard:command.result.registered',
       facts: ['guard:command.result.registered'],
-      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备办理核当前受托关系',
+      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备与融入办理核当前受托关系',
       at: [
         DISPATCH,
         {
@@ -64,7 +65,9 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${SERVICE}#commandResultRegistry`,
           anchor:
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
-            '...INTEGRATION_SCHEME_COMMAND_RESULTS, ...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS,])',
+            '...INTEGRATION_COMMAND_RESULTS, ' +
+            '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
+            '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS,])',
         },
         {
           role: 'impl',
@@ -90,6 +93,11 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'impl',
           unit: `${PREPARATION}#requireVisible`,
           anchor: 'if (id) await requirePreparationReceiptVisible(tx, ctx, id);',
+        },
+        {
+          role: 'impl',
+          unit: `${INTEGRATION_FORM}#requireVisible`,
+          anchor: 'await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id))',
         },
         {
           role: 'impl',

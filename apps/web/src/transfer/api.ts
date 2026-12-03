@@ -3,6 +3,7 @@ import { jobReferences, text } from './messages.js';
 import { OPTIONS_PATH as EMPLOYMENT_TYPE_OPTIONS } from '../employment-types/model.js';
 import type { Choice, TransferAction, TransferBusiness, TransferFormModel, TransferPreview } from './types.js';
 import { ApiError, commandId, createApiClient, rejectionMessage } from '../foundation/client.js';
+import { transferFields } from './province.js';
 
 export const EMPLOYMENT_API = '/api/tenant/employment';
 export const TRANSFER_API = `${EMPLOYMENT_API}/transfers`;
@@ -55,7 +56,7 @@ export function previewInput(model: TransferFormModel) {
     effectiveDate: model.effectiveDate,
     transferTypeCode: model.transferTypeCode,
     ...(model.reasonCode ? { reasonCode: model.reasonCode } : {}),
-    fields: model.fields,
+    fields: transferFields(model),
     customFields: model.customFields,
   };
 }

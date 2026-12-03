@@ -1,4 +1,5 @@
 import { EMPLOYEE_STATUS_LABELS } from '@italent/domain';
+import { provinceText } from '../shared/province-messages.js';
 
 export const m = {
   title: '员工',
@@ -58,9 +59,21 @@ export const m = {
   chainHint: '按服务端版本链顺序展示；同日多条记录保留原顺序，当前生效标记以服务端为准。',
   referenceHint: '关联对象暂以可见 ID 展示，名称解析待后端补充。',
   recordCount: (n: number) => `本页 ${n} 条记录`,
+  recordDelete: {
+    title: '删除任职',
+    confirm: '删除的任职将不可恢复，是否继续',
+    reason: '删除原因（选填，最多 200 字）',
+    tooLong: '删除原因不能超过 200 个字',
+    success: '删除任职记录成功',
+    conflict: '记录已变更，请刷新后重试',
+    refresh: '刷新列表',
+    hidden: (count: number) => `另有 ${count} 个无权查看的申请`,
+    applicationStates: { in_review: '审批中', approved: '已批未生效' } as Record<string, string>,
+  },
   /** F-329：原站三类编辑入口（DEC-705）。 */
   editing: {
     person: '编辑人员',
+    nativeProvince: '编辑籍贯省份',
     job: '编辑任职',
     create: '新增',
     edit: '编辑',
@@ -105,6 +118,9 @@ export const m = {
     householdCategory: '户口类别',
     householdAddress: '户籍所在地',
     registAddress: '籍贯',
+    nativeRegionCode: provinceText.native,
+    placeRegionCode: provinceText.place,
+    place: '工作地点',
     officePhone: '办公电话',
     workEmail: '工作邮箱',
     backupMail: '个人邮箱',

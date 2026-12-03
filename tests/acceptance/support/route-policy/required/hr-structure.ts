@@ -4,6 +4,7 @@
  * 数据范围在同一对象上解析（requestScope），由 hr-structure.ts structurePeople 在 SQL 内叠加。无按钮、无业务写入。
  */
 import { nameDisclosure } from './name-disclosure.js';
+import { list } from './scopes.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/analytics/hr-structure';
@@ -104,6 +105,89 @@ function candidateChecks(path: string): Obligation[] {
   ];
 }
 
+const REPORT = `${BASE}/reports/:report`;
+const REPORT_EXPORT = `${REPORT}/export`;
+const POSITION = 'apps/api/src/modules/analytics/hr-structure-position.ts';
+const STRUCTURE_DATA = 'apps/api/src/modules/analytics/hr-structure.ts';
+const CSV = 'apps/api/src/modules/analytics/stat-report-csv.ts';
+
+function reportChecks(path: string): Obligation[] {
+  const primary = view(path, 'TenantBase.HrStructureReport', 'HR_STRUCTURE_REPORT_OBJECT', 'reportContext');
+  const entry: Evidence = {
+    role: 'call',
+    unit: `${ROUTES}#route:GET ${path}`,
+    anchor: 'const result = await loadReport(deps, ctx, report.code, query)',
+  };
+  return [
+    {
+      ...primary,
+      need: list('hrStructure.visibility'),
+      at: [
+        ...primary.at,
+        entry,
+        {
+          role: 'scope',
+          unit: 'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
+          anchor: 'const scope = await requestScope(c, deps, base, object)',
+        },
+        {
+          role: 'scope',
+          unit: `${STRUCTURE_DATA}#structurePeople`,
+          anchor: 'structurePeopleWhere(tx, a, employTypes, employmentVisible(a, sql`m`))',
+        },
+        ...(path === REPORT_EXPORT
+          ? ([
+              {
+                role: 'call',
+                unit: `${ROUTES}#route:GET ${path}`,
+                anchor: 'return exportPositionCsv(c, deps, ctx, result, report.name)',
+              },
+              { role: 'call', unit: `${ROUTES}#exportPositionCsv`, anchor: 'return exportReportCsv(' },
+              { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'recordOperationLog(tx, {' },
+              { role: 'impl', unit: `${CSV}#exportReportCsv`, anchor: 'return c.body(file)' },
+            ] satisfies Evidence[])
+          : []),
+      ],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentRecord:view',
+      purpose: 'disclosure:positionEmployment',
+      facts: ['object:object.* 动作'],
+      need: list('hrStructure.positionEmployment'),
+      note: '任职对象仅裁类别与来源。两字段分别验权，按任职记录 list 范围与报表范围取交集，查询与 CSV 同投影',
+      at: [
+        entry,
+        {
+          role: 'call',
+          unit: `${ROUTES}#loadReport`,
+          anchor: "report === 'position' ? await positionSourceAccess(tx, deps, base) : undefined",
+        },
+        {
+          role: 'impl',
+          unit: `${POSITION}#positionSourceAccess`,
+          anchor: "action: 'object.view', resource: SOURCE_OBJECT",
+        },
+        { role: 'const', unit: `${POSITION}#SOURCE_OBJECT`, anchor: 'MODULE_OBJECTS.employmentRecord.code' },
+        {
+          role: 'impl',
+          unit: `${POSITION}#positionSourceAccess`,
+          anchor: 'getModuleViewableFieldsInTransaction(deps, ctx, SOURCE_OBJECT, tx)',
+        },
+        {
+          role: 'scope',
+          unit: `${POSITION}#positionSourceAccess`,
+          anchor: 'resolveModuleScopeInTransaction(deps, ctx, tx, SOURCE_OBJECT, `${SOURCE_OBJECT}.list`)',
+        },
+        {
+          role: 'scope',
+          unit: `${POSITION}#positionSourceAccess`,
+          anchor: 'employmentVisibilitySql(scope,',
+        },
+      ],
+    },
+  ];
+}
+
 export const HR_STRUCTURE: RequiredTable = {
   [`GET ${BASE}`]: [board(BASE), ...candidateChecks(BASE)],
   [`GET ${BASE}/components/:code`]: [
@@ -146,15 +230,6 @@ export const HR_STRUCTURE: RequiredTable = {
     },
     ...candidateChecks(EXPORT),
   ],
-  [`GET ${BASE}/reports/:report`]: [
-    view(`${BASE}/reports/:report`, 'TenantBase.HrStructureReport', 'HR_STRUCTURE_REPORT_OBJECT', 'reportContext'),
-  ],
-  [`GET ${BASE}/reports/:report/export`]: [
-    view(
-      `${BASE}/reports/:report/export`,
-      'TenantBase.HrStructureReport',
-      'HR_STRUCTURE_REPORT_OBJECT',
-      'reportContext',
-    ),
-  ],
+  [`GET ${REPORT}`]: reportChecks(REPORT),
+  [`GET ${REPORT_EXPORT}`]: reportChecks(REPORT_EXPORT),
 };

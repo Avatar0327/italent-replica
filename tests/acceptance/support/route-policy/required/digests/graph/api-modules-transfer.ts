@@ -115,6 +115,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferBusiness': [
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/record-store.ts#snapshotFields',
@@ -501,7 +502,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/linkage/validation.ts#requireEligiblePeople': [
     'apps/api/src/modules/employment/org-people.ts#ineligibleOrgPeople',
     '#notEligible',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': [
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',
@@ -707,12 +707,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/preview.ts#previewTransferChecked': [
     'apps/api/src/modules/employment/configuration.ts#getCustomFieldsForInheritance',
     'apps/api/src/modules/employment/configuration.ts#readEmploymentSettings',
+    'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
     'apps/api/src/modules/employment/inheritance.ts#inheritancePreview',
     'apps/api/src/modules/employment/inheritance.ts#prepareInheritance',
     'apps/api/src/modules/employment/inheritance.ts#resolveEffectiveInheritance',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/record-store.ts#readEmploymentEmployee',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
@@ -912,6 +914,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/transfer/service.ts#normalizeTransferInput': [
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
     'apps/api/src/modules/transfer/configuration.ts#readTransferCatalog',
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',

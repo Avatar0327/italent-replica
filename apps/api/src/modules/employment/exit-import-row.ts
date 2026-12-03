@@ -24,7 +24,7 @@ import { auditEmployment } from './context.js';
 import { createEmployee } from './employees.js';
 import { auditTask } from './exit-account-store.js';
 import { dutyTransferTiming, selectedStaffOf } from './exit-application.js';
-import { emailKey, isoOf, type ImportRowInput, type RowError } from './exit-import-shape.js';
+import { emailKey, isoOf, regionErrorOf, type ImportRowInput, type RowError } from './exit-import-shape.js';
 import type { ResolvedImportRow } from './exit-import-resolve.js';
 import { lockEmploymentBusiness, lockEmploymentEmployee, rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -87,6 +87,7 @@ export function profilePatch(row: ImportRowInput): Row {
   put('birthday', isoOf(row.birthday));
   put('householdAddress', row.householdAddress);
   put('registAddress', row.registAddress);
+  put('nativeRegionCode', row.nativeRegionCode?.trim() ?? null);
   put('gender', option(PROFILE_GENDER_OPTIONS, row.gender));
   put('nation', option(PROFILE_NATION_OPTIONS, row.nation));
   put('politicalStatus', option(PROFILE_POLITICAL_STATUS_OPTIONS, row.politicalStatus));
@@ -98,7 +99,7 @@ export function profileFormatErrors(patch: Row): RowError[] {
   const errors: RowError[] = [];
   for (const [key, value] of Object.entries(patch)) {
     try {
-      employeeInput({ [key]: value });
+      employeeInput({ [key]: value }, { allowNativeRegion: true });
     } catch (error) {
       if (!(error instanceof AppError)) throw error;
       errors.push({ column: PROFILE_COLUMN[key] ?? null, reason: 'INVALID_FORMAT' });
@@ -110,6 +111,8 @@ export function profileFormatErrors(patch: Row): RowError[] {
 
 /** 业务拒绝（4xx AppError）转成行级错误：能按字段回指到列的报该列，其余按行级系统错误处理。 */
 export function rowErrorOf(error: AppError): RowError {
+  const region = regionErrorOf(error);
+  if (region) return region;
   const field = (error.details as { field?: unknown } | undefined)?.field;
   const column = typeof field === 'string' ? REFERENCE_COLUMN[field] : undefined;
   if (column) return { column, reason: error.message.includes('停用') ? 'REFERENCE_DISABLED' : 'REFERENCE_NOT_FOUND' };
@@ -148,6 +151,7 @@ export async function writeImportRow(
     ...(resolved.postId ? { postId: resolved.postId } : {}),
     ...(resolved.levelId ? { levelId: resolved.levelId } : {}),
     ...(row.place ? { place: row.place } : {}),
+    ...(row.placeRegionCode ? { placeRegionCode: row.placeRegionCode.trim() } : {}),
   };
   await createEmploymentBusiness(
     tx,

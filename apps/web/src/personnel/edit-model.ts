@@ -1,6 +1,15 @@
 // F-329（DEC-705）：员工档案按原站三类入口分别编辑，不做整页编辑。
 // 原站依据 docs/02_业务建模/17 补充「F-329 员工档案的编辑入口」；本文件只放入口判断、字段与回执核对。
-import { EMPLOYEE_FIELDS, SUBSETS, buttonsOf, type PersonnelField, type SubsetKind } from '@italent/domain';
+import {
+  EMPLOYEE_FIELDS,
+  EMPLOYEE_STATUS,
+  NATIVE_REGION_FIELD,
+  PLACE_REGION_FIELD,
+  SUBSETS,
+  buttonsOf,
+  type PersonnelField,
+  type SubsetKind,
+} from '@italent/domain';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { validObject } from '../foundation/forms/ConflictCommands.js';
 import { m } from './messages.js';
@@ -39,6 +48,7 @@ export const recordFields = [
   'dottedManagerId',
   'employmentType',
   'place',
+  PLACE_REGION_FIELD.code,
   'remarks',
 ] as const;
 /** 本单位经历由任职记录同步，这些字段后端拒绝修改（apps/api/src/modules/personnel/subsets.ts）。 */
@@ -64,8 +74,9 @@ const writablePerson = new Set(EMPLOYEE_FIELDS.filter((field) => !field.system).
 const granted = (p: Permission, operation: string, button: string, level: string): p is ObjectPermission =>
   !!p && !p.summary && p.dataOperations[operation] === true && canButton(p, button, level);
 
-export function personEditable(p: Permission): string[] {
+export function personEditable(p: Permission, provinceOnly = false): string[] {
   if (!granted(p, 'update', 'update', 'detail')) return [];
+  if (provinceOnly) return fieldAccess(p, NATIVE_REGION_FIELD.code).editable ? [NATIVE_REGION_FIELD.code] : [];
   const preset = [...personInfoFields, ...personJobFields].filter(
     (name) => writablePerson.has(name) && fieldAccess(p, name).editable,
   );
@@ -196,7 +207,15 @@ export function recordEditable(p: Permission, record: Item): string[] {
   const kind = record.kind;
   if (typeof kind !== 'string' || !Object.hasOwn(m.kinds, kind)) return [];
   if (exitKinds.has(kind) && !canButton(p, buttonsOf(kind).edit, 'detail')) return [];
-  return recordFields.filter((name) => fieldAccess(p, name).editable);
+  const fields = record.fields;
+  const region =
+    fields &&
+    typeof fields === 'object' &&
+    Object.hasOwn(fields, PLACE_REGION_FIELD.code) &&
+    !exitKinds.has(kind) &&
+    record.employeeStatus !== EMPLOYEE_STATUS.pendingEntry &&
+    kind !== 'part_time';
+  return recordFields.filter((name) => fieldAccess(p, name).editable && (name !== PLACE_REGION_FIELD.code || region));
 }
 
 /** 任职编辑请求体按后端 normalizeBusinessPatch：预置字段包在 fields 里。 */

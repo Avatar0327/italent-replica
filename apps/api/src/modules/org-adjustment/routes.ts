@@ -66,6 +66,7 @@ import {
 import { rowOrgIds, submitAdjustment, withdrawAdjustment } from './submission.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
+import type { TransferGate } from './transfer-items.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -239,7 +240,9 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const entry = ORG_ITEM_ENTRY_BUTTONS[input.entry];
     await button(deps, ctx, entry.objectCode, entry.code, entry.level);
     await writeFields(deps, ctx, OBJECT, 'update', itemFieldCodes(Object.keys(input)));
+    const gate = transferGate(deps, ctx);
     return itemCommand(c, deps, ctx, id, input, {
+      generated: gate,
       button: [entry.objectCode, entry.code, entry.level],
       orgIds: () => [
         input.targetOrgId,
@@ -249,7 +252,15 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       authorizeFields: (tx) =>
         authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input)),
       execute: async (tx, commandCtx) =>
-        addOrgItem(tx, commandCtx, id, input, orgScopeAuthorizer(deps, ctx), await hiddenItemIds(tx, deps, ctx, id)),
+        addOrgItem(
+          tx,
+          commandCtx,
+          id,
+          input,
+          orgScopeAuthorizer(deps, ctx),
+          await hiddenItemIds(tx, deps, ctx, id),
+          gate,
+        ),
     });
   });
 
@@ -260,7 +271,9 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const input = await parseBody(c, patchItemSchema);
     await button(deps, ctx, ...ROW_EDIT);
     await writeFields(deps, ctx, OBJECT, 'update', itemFieldCodes(Object.keys(input)));
+    const gate = transferGate(deps, ctx);
     return itemCommand(c, deps, ctx, id, input, {
+      generated: gate,
       button: ROW_EDIT,
       orgIds: (rows) => [...storedRowOrgs(rows, itemId), ...inputOrgs(input)],
       authorizeFields: async (tx, { items, hidden }) => {
@@ -272,17 +285,24 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       },
       execute: async (tx, commandCtx) => ({
         status: 200,
-        result: await patchOrgItem(tx, commandCtx, id, itemId, input, await hiddenItemIds(tx, deps, ctx, id)),
+        result: await patchOrgItem(tx, commandCtx, id, itemId, input, await hiddenItemIds(tx, deps, ctx, id), gate),
       }),
     });
   });
 
+  registerItemDelete(router, deps);
+  registerRebaseRoutes(router, deps);
+  registerTransferRoutes(router, deps);
+}
+
+function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.delete(`${ITEMS}/:itemId`, async (c) => {
     const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
     const id = uuidParam(c);
     const itemId = uuidParam(c, 'itemId');
     const rowDelete = [DETAIL, 'DelteOrgApprovalDetail', 'list_row'] as const;
     await button(deps, ctx, ...rowDelete);
+    const gate = transferGate(deps, ctx);
     return itemCommand(
       c,
       deps,
@@ -290,19 +310,20 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       id,
       {},
       {
+        generated: gate,
         button: rowDelete,
         orgIds: (rows) => storedRowOrgs(rows, itemId),
         execute: async (tx, commandCtx) => {
           const hidden = await hiddenItemIds(tx, deps, ctx, id);
           const hiddenTransfers = await hiddenTransferRows(tx, deps, ctx, id, hidden);
-          return { status: 200, result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenTransfers) };
+          return {
+            status: 200,
+            result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenTransfers, gate),
+          };
         },
       },
     );
   });
-
-  registerRebaseRoutes(router, deps);
-  registerTransferRoutes(router, deps);
 }
 
 function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
@@ -465,6 +486,8 @@ interface ItemCommand {
   readonly authorizeFields?: (tx: Tx, rows: StoredRows) => Promise<void>;
   /** 整单刷新：调动分区按申请人当前权限的复核（P2-3），首次与重放都经过。 */
   readonly authorizeTransfers?: (tx: Tx, view: AdjustmentView, rows: StoredRows) => Promise<void>;
+  /** 写组织明细会生成 / 删除调动行（换负责人，§8.2）：同键重放时按当前权限复核本单现有的生成行。 */
+  readonly generated?: TransferGate;
   execute(tx: Tx, ctx: ScopeBusinessContext): Promise<ItemWrite>;
 }
 
@@ -500,6 +523,14 @@ async function itemCommand(
         await command.authorizeTransfers?.(tx, stored, { items, hidden });
       },
       replayed: async (tx, stored) => {
+        // 只复核本条命令实际生成 / 删除的生成行（台账里的授权依据）：旧值按删除口径、新值按保存口径，不看别的命令的生成行
+        const basis = (stored.body as ItemsResult).generated;
+        if (command.generated && (basis?.removed.length || basis?.created.length)) {
+          const view = await loadAdjustment(tx, ctx.tenantId, id);
+          if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+          if (basis.removed.length) await command.generated.rejudgeRemoved(tx, view, basis.removed);
+          if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
+        }
         if (command.authorizeTransfers) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
           if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
@@ -532,7 +563,8 @@ const ITEM_FOLLOWS: Readonly<Record<string, string>> = {
   transferToItemId: 'transferToOrgId',
 };
 
-async function trimItems(deps: TenantRouteDeps, ctx: ScopeBusinessContext, result: ItemsResult) {
+async function trimItems(deps: TenantRouteDeps, ctx: ScopeBusinessContext, full: ItemsResult) {
+  const { generated: _basis, ...result } = full; // 生成行授权依据只供重放重判，不属于响应
   const fields = await getModuleViewableFields(deps, ctx, OBJECT);
   if (!fields) return result;
   const keep = (key: string) => ITEM_IDENTITY.has(key) || fields.has(`orgItems.${ITEM_FOLLOWS[key] ?? key}`);

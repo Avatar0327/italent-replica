@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
+import { ApiError } from './client.js';
 import {
   emptyPermissions,
   loadSnapshot,
@@ -13,7 +14,7 @@ interface PermissionState {
   loading: boolean;
   error?: unknown;
   refresh(): void;
-  ensure(object: string, signal: AbortSignal): Promise<ObjectPermission | undefined>;
+  ensure(object: string, signal: AbortSignal, mode?: 'recovery'): Promise<ObjectPermission | undefined>;
 }
 const PermissionContext = createContext<PermissionState>({
   snapshot: emptyPermissions,
@@ -24,6 +25,7 @@ const PermissionContext = createContext<PermissionState>({
   },
 });
 const ObjectContext = createContext<string | undefined>(undefined);
+const noObjectAccess = { dataOperations: {}, viewableFields: [], editableFields: [], buttons: [] };
 export function PermissionObject({ object, children }: { object?: string; children: ReactNode }) {
   return <ObjectContext.Provider value={object}>{children}</ObjectContext.Provider>;
 }
@@ -72,19 +74,21 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
     return () => current.controller.abort();
   }, [api, context.tenantId, context.identityKey, generation]);
   const ensure = useCallback(
-    async (object: string, signal: AbortSignal) => {
+    async (object: string, signal: AbortSignal, mode?: 'recovery') => {
       if (state.loading || state.error || signal.aborted) return undefined;
+      const fresh = mode === 'recovery';
       const cached = state.snapshot.objects[object];
-      if (cached && !cached.summary) return cached;
+      if (!fresh && cached && !cached.summary) return cached;
       const current = epoch.current;
       let pending = current.objects.get(object);
-      if (!pending) {
+      if (fresh || !pending) {
         // 同一快照周期共用请求；单个消费者卸载不会中断其他消费者，刷新或换身份统一取消。
         pending = fetchObjectPermission(api, object, current.controller.signal).then((permission) => {
-          if (!current.controller.signal.aborted && permission)
+          const next = permission ?? { objectCode: object, ...noObjectAccess };
+          if (!current.controller.signal.aborted && current.objects.get(object) === pending && (permission || fresh))
             setState((value) => ({
               ...value,
-              snapshot: { ...value.snapshot, objects: { ...value.snapshot.objects, [object]: permission } },
+              snapshot: { ...value.snapshot, objects: { ...value.snapshot.objects, [object]: next } },
             }));
           return permission;
         });
@@ -94,6 +98,8 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
         const permission = await pending;
         return signal.aborted || current.controller.signal.aborted ? undefined : permission;
       } catch (error) {
+        // 拒权恢复的临时读取失败交给原表单继续锁定并重读。
+        if (fresh && error instanceof ApiError && (error.status === 0 || error.status >= 500)) return undefined;
         if (!signal.aborted && !current.controller.signal.aborted) setState((value) => ({ ...value, error }));
         return undefined;
       }

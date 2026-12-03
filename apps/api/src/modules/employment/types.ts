@@ -46,6 +46,7 @@ export const PRESET_FIELD_NAMES = [
   'levelId',
   'gradeId',
   'place',
+  'placeRegionCode',
   'directManagerId',
   'dottedManagerId',
   'employmentType',
@@ -76,6 +77,7 @@ export interface PresetFields {
   readonly levelId: string | null;
   readonly gradeId: string | null;
   readonly place: string | null;
+  readonly placeRegionCode: string | null;
   readonly directManagerId: string | null;
   readonly dottedManagerId: string | null;
   readonly employmentType: string | null;
@@ -118,6 +120,7 @@ export interface EmploymentContext {
   readonly scopeEmployeeId?: string;
   readonly scopeEmployeeCreatorId?: string | null;
   readonly authorize?: Authorizer;
+  readonly reportingDisclosureAuthorize?: Authorizer;
   readonly objectCode?: string;
   readonly trustedScopeBypass?: boolean;
   /**

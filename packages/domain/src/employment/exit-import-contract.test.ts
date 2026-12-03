@@ -69,11 +69,12 @@ describe('F-493 日期规整（设计 §3.2：三种格式）', () => {
 });
 
 describe('F-493 原因码与错误文案（设计 §3.3，AC-DM-30-F493-32 纯函数部分）', () => {
-  it('原因码集合 19 个，每个都有非空中文文案，页面上不出现英文原因码', () => {
-    expect(EXIT_IMPORT_REASONS).toHaveLength(19);
-    expect(new Set(EXIT_IMPORT_REASONS).size).toBe(19);
+  it('AC-HA-F605-04 原因码集合 22 个，每个都有非空中文文案，页面上不出现英文原因码', () => {
+    expect(EXIT_IMPORT_REASONS).toHaveLength(22);
+    expect(new Set(EXIT_IMPORT_REASONS).size).toBe(22);
     for (const reason of EXIT_IMPORT_REASONS) {
-      const column = reason === 'SUBMITTER_FORBIDDEN' || reason === 'SYSTEM_ERROR' ? null : 'D';
+      const fieldColumn = reason.startsWith('REGION_') ? 'AA' : 'D';
+      const column = reason === 'SUBMITTER_FORBIDDEN' || reason === 'SYSTEM_ERROR' ? null : fieldColumn;
       const text = exitImportErrorText(column, reason, 'zzf496nope', 200);
       expect(text, reason).toMatch(/[一-龥]/);
       expect(text, reason).not.toContain(reason);
@@ -146,7 +147,7 @@ describe('F-493 原因码与错误文案（设计 §3.3，AC-DM-30-F493-32 纯�
   });
 
   it('带列原因码给了未知列、没给列时报错（编程错误不静默出空文案）', () => {
-    expect(() => exitImportErrorText('AA', 'REQUIRED', '')).toThrow();
+    expect(() => exitImportErrorText('AC', 'REQUIRED', '')).toThrow();
     expect(() => exitImportErrorText(null, 'REQUIRED', '')).toThrow();
     expect(() => exitImportErrorText('B', 'NO_SUCH_REASON', '')).toThrow();
   });

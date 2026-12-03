@@ -225,12 +225,14 @@ describe('AC-HA-13b 第 2 轮返工回归', () => {
     const onlyP = table(await c.report('monthly', `${AS_OF}&departmentId=${P.id}`), 'monthly').summary.cells;
     expect(onlyP).toMatchObject({ hires: 1, exits: 1 });
 
-    const full = await c.report('flow', AS_OF);
+    // F-605 允许分项列随筛选后的样本变化。此处用只有报表查看权的投影比较固定总列。
+    const annual = movementClient(w.db, w.who, restrictedAuthorizer({}));
+    const full = await annual.report('flow', AS_OF);
     for (const [org, count] of [
       [P, 0],
       [Q, 1],
     ] as const) {
-      const single = table(await c.report('flow', `${AS_OF}&departmentId=${org.id}`), 'flow');
+      const single = table(await annual.report('flow', `${AS_OF}&departmentId=${org.id}`), 'flow');
       expect(row(full, 'flow', org.id) ?? null, org.id).toEqual(count ? single.summary.cells : null);
       expect(single.summary.cells).toMatchObject({ hires: count, exits: count });
     }

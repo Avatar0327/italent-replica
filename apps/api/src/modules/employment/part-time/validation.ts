@@ -22,6 +22,7 @@ import { partTimeCurrentEndSql } from './span-sql.js';
 import { uuidArray, type PartTimeRecordRow } from './store.js';
 import { getCustomFieldsForInheritance } from '../configuration.js';
 import { requireScopedEmploymentObject } from '../context.js';
+import { canShowDepartmentName } from '../department-disabled-error.js';
 import { businessDate, validateCustomValue } from '../fields.js';
 import { rowsOf } from '../record-store.js';
 import { assertEmploymentDepartmentAvailableWithin, validateEmploymentReferences } from '../references.js';
@@ -172,12 +173,14 @@ async function assertNotBeforeFounded(tx: Tx, ctx: EmploymentContext, department
     await tx.execute(sql`SELECT name, start_date::text AS founded FROM org_versions
       WHERE tenant_id=${ctx.tenantId} AND org_id=${departmentId}::uuid ORDER BY start_date, version_no LIMIT 1`),
   );
-  if (first && startDate < first.founded)
+  if (first && startDate < first.founded) {
+    const department = (await canShowDepartmentName(tx, ctx, departmentId)) ? `兼职部门【${first.name}】` : '兼职部门';
     throw new AppError(
       'VALIDATION_FAILED',
-      `兼职开始日期（${startDate}）不能早于兼职部门【${first.name}】的最早生效日期（${first.founded}）`,
+      `兼职开始日期（${startDate}）不能早于${department}的最早生效日期（${first.founded}）`,
       { reason: 'ENTRY_BEFORE_DEPARTMENT_FOUNDED', founded: first.founded },
     );
+  }
 }
 
 /**

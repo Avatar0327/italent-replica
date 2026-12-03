@@ -11,7 +11,9 @@ import { registerIntegrationPoolRoutes } from './modules/onboarding/integration-
 import { registerWelcomeRoutes } from './modules/onboarding/welcome-routes.js';
 import { registerIntegrationSchemeRoutes } from './modules/onboarding/integration-schemes-routes.js';
 import { registerQrCodes } from './modules/onboarding/codes-routes.js';
+import { createAddAuth, type AddAuthDelivery, type AddAuthPorts } from './modules/onboarding/add-auth.js';
 import { registerIntegrationViewRoutes } from './modules/onboarding/integration-views-routes.js';
+import { registerMyIntegrationRoutes } from './modules/onboarding/integration-task-routes.js';
 import { registerOnboardingContract } from './modules/onboarding/entry-lifecycle.js';
 import { registerOfferRoutes } from './modules/offer/routes.js';
 import { registerEmployeeSelfServiceRoutes } from './modules/employee-self-service/routes.js';
@@ -80,6 +82,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerIntegrationSchemeRoutes, // BE-16 16b-1 融入方案
   registerQrCodes, // BE-16 16a-6a 扫码管理（二维码、添加方案、公共说明页）
   registerIntegrationViewRoutes, // BE-16 16b-2 融入计划只读与五视图
+  registerMyIntegrationRoutes,
   registerWelcomeRoutes, // BE-16 16a-7 欢迎信与手册
   registerEmploymentRoutes, // R1-T05 任职记录版本链
   registerPersonnelRoutes, // R1-T12 人员信息与子集
@@ -119,6 +122,7 @@ export interface AppDeps {
   /** 授权钩子；缺省按权限模型判定（R1-T01），无数据库时一律拒绝。测试可注入替身。 */
   readonly authorize?: Authorizer | undefined;
   readonly clock?: () => Date;
+  readonly onboardingAddAuth?: AddAuthDelivery;
   /** 额外的租户路由模块（后续业务模块、测试夹具）。 */
   readonly tenantRoutes?: readonly TenantRouteModule[];
   /** 额外租户路由模块的声明登记表（F-039）：每条注册都必须在表里有声明，否则 createApp 抛错。 */
@@ -130,7 +134,7 @@ export interface AppDeps {
   readonly formulaIdBinding?: boolean;
 }
 
-export function createApp(deps: AppDeps = {}): Hono {
+export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAuth?: AddAuthPorts } {
   const formulaIdBinding = resolveFormulaIdBinding(deps);
   // F-082 契约 §10：开关打开时前置能力（items 投影、响应 / 重放投影、审计裁剪）任一未登记即拒绝启动
   if (formulaIdBinding) assertFormulaBindingCapabilities();
@@ -219,6 +223,11 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.onError(handleError);
   // 缺失声明即失败（DEC-300 / DEC-303）：任何未声明、别名或未登记中间件都在这里抛错，应用无法启动
   verifyRouteDeclarations(app);
+  if (deps.db && deps.onboardingAddAuth) {
+    return Object.assign(app, {
+      onboardingAddAuth: createAddAuth(deps.db, deps.clock ?? (() => new Date()), deps.onboardingAddAuth),
+    });
+  }
   return app;
 }
 

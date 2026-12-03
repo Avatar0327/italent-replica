@@ -9,7 +9,8 @@ import { assertNoReportingCycle, insertedWindow, type ReportingWindow } from './
 import type { EmploymentContext, PresetFields } from './types.js';
 import { AppError } from '../../errors.js';
 import { lockOrganizationSettings } from '../org/locks.js';
-import { employmentDepartmentDisable, type EmploymentDepartmentDisable } from '../org/employment-validity.js';
+import { employmentDepartmentDisable } from '../org/employment-validity.js';
+import { canShowDepartmentName, departmentDisabled } from './department-disabled-error.js';
 
 /**
  * DEC-150：只扩展新增任职业务及申请修改；历史记录编辑、向后引用判定保留各自已有日期口径。
@@ -92,10 +93,10 @@ export async function assertEmploymentDepartmentAvailable(
 ): Promise<void> {
   if (departmentId) {
     await lockOrganizationSettings(tx, ctx.tenantId);
-    if (entry) await assertNotBeforeFounded(tx, ctx.tenantId, departmentId, effectiveDate);
+    if (entry) await assertNotBeforeFounded(tx, ctx, departmentId, effectiveDate);
     // 等待锁期间可能已提交停用版本；必须在获得锁之后重新读取。
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, departmentId, effectiveDate);
-    if (disabled) throw departmentDisabled(disabled, entry ? effectiveDate : undefined);
+    if (disabled) throw await departmentDisabled(tx, ctx, departmentId, disabled, entry ? effectiveDate : undefined);
     await assertOrg(tx, ctx.tenantId, departmentId, effectiveDate);
   }
 }
@@ -117,7 +118,8 @@ export async function assertEmploymentDepartmentAvailableWithin(
   if (!departmentId) return;
   await lockOrganizationSettings(tx, ctx.tenantId);
   const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, departmentId, from);
-  if (disabled && (to === null || disabled.disabledOn < to)) throw departmentDisabled(disabled, entryDate);
+  if (disabled && (to === null || disabled.disabledOn < to))
+    throw await departmentDisabled(tx, ctx, departmentId, disabled, entryDate);
 }
 
 /**
@@ -134,36 +136,23 @@ async function assertImportedTenureDepartment(
   const departmentId = fields.departmentId;
   if (!departmentId) return;
   await lockOrganizationSettings(tx, ctx.tenantId);
-  await assertNotBeforeFounded(tx, ctx.tenantId, departmentId, entryDate);
+  await assertNotBeforeFounded(tx, ctx, departmentId, entryDate);
 }
 
-/**
- * 停用拒绝的统一构造。entryDate 只在入职类业务（entry）传入：停用日不晚于入职日（入职时已处于停用期内）给“在入职日期时为停用状态”
- * 提示，否则给“已被停用（停用日期）”提示（W-433 / 436 / 437，提示语照搬原站）。
- */
-function departmentDisabled(disabled: EmploymentDepartmentDisable, entryDate?: string): AppError {
-  const atEntry = entryDate !== undefined && disabled.disabledOn <= entryDate;
-  return new AppError(
-    'VALIDATION_FAILED',
-    atEntry
-      ? `任职部门【${disabled.name}】在入职日期（${entryDate}）时为停用状态，请检查`
-      : `任职部门【${disabled.name}】已被停用（停用日期：${disabled.disabledOn}），请检查`,
-    { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: disabled.disabledOn },
-  );
-}
-
-async function assertNotBeforeFounded(tx: Tx, tenantId: string, departmentId: string, entryDate: string) {
+async function assertNotBeforeFounded(tx: Tx, ctx: EmploymentContext, departmentId: string, entryDate: string) {
   const [first] = rowsOf<{ name: string; founded: string }>(
     await tx.execute(sql`SELECT name, start_date::text AS founded FROM org_versions
-      WHERE tenant_id=${tenantId} AND org_id=${departmentId}::uuid ORDER BY start_date, version_no LIMIT 1`),
+      WHERE tenant_id=${ctx.tenantId} AND org_id=${departmentId}::uuid ORDER BY start_date, version_no LIMIT 1`),
   );
-  if (first && entryDate < first.founded)
+  if (first && entryDate < first.founded) {
+    const department = (await canShowDepartmentName(tx, ctx, departmentId)) ? `任职部门【${first.name}】` : '任职部门';
     throw new AppError(
       'VALIDATION_FAILED',
-      `入职日期（${entryDate}）不能早于任职部门【${first.name}】的最早生效日期（${first.founded}），` +
+      `入职日期（${entryDate}）不能早于${department}的最早生效日期（${first.founded}），` +
         '请检查修改入职日期或通过修改部门的设立日期来调整部门最早生效日期',
       { reason: 'ENTRY_BEFORE_DEPARTMENT_FOUNDED', founded: first.founded },
     );
+  }
 }
 
 /** 循环汇报校验的对象：哪名员工，被校验的记录在时间轴上实际生效的区间（为空则不校验）。 */
@@ -227,8 +216,7 @@ export async function validateEmploymentReferences(
     );
     if (!employee) throw invalid('managerId', '经理在任职生效日必须处于在职状态');
   }
-  if (reporting)
-    await assertNoReportingCycle(tx, tenantId, reporting.employeeId, fields.directManagerId, reporting.window);
+  if (reporting) await assertNoReportingCycle(tx, ctx, reporting.employeeId, fields.directManagerId, reporting.window);
 }
 
 /** 本次写入是否明确设置了直线经理（新增 / 申请看表单显式字段，编辑看补丁）。 */

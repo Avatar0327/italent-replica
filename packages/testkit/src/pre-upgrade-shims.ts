@@ -67,6 +67,20 @@ export const PRE_UPGRADE_SHIMS: readonly PreUpgradeShim[] = [
     type: 'numeric',
     migration: 'f432_seniority_correction',
   },
+  // F-605 P1：旧库夹具通过当前 API 追加任职时，业务列由 0245 在正式迁移中重新加入。
+  {
+    table: 'employment_payload_versions',
+    column: 'place_region_code',
+    type: 'text',
+    migration: 'f605_employment_region',
+  },
+  { table: 'employment_records', column: 'place_region_code', type: 'text', migration: 'f605_employment_region' },
+  {
+    table: 'personnel_employee_versions',
+    column: 'native_region_code',
+    type: 'text',
+    migration: 'f605_personnel_region',
+  },
   // F-036 S5（DEC-991）：删除已生效业务时墓碑记下删除前在时间轴上的生效日。
   {
     table: 'employment_record_tombstones',
