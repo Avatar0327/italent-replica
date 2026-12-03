@@ -182,6 +182,7 @@ export const GRAPH: Graph = {
     '#resolveLateExecution',
   ],
   'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild': [
+    'packages/domain/src/employment/employ-type.ts#resolveCycleEmployType',
     '#rebuildFactKey',
     '#referenceFields',
     '#same',

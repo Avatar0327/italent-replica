@@ -5272,6 +5272,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
+    'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
@@ -9349,7 +9350,10 @@ export const GRAPH: Graph = {
     '#assertNoInternCycleSuccessor',
     '#selectEmploymentCycle',
   ],
-  'apps/api/src/modules/employment/write-service.ts#effectiveEmployType': ['#NEW_CYCLE_KINDS'],
+  'apps/api/src/modules/employment/write-service.ts#effectiveEmployType': [
+    '#NEW_CYCLE_KINDS',
+    'packages/domain/src/employment/employ-type.ts#resolveCycleEmployType',
+  ],
   'apps/api/src/modules/employment/write-service.ts#forwardMaterializedRecord': [
     'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment',
     'apps/api/src/modules/employment/types.ts#emptyPresetFields',
@@ -9367,6 +9371,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/field-origin-store.ts#applicabilityOf',
   ],
   'apps/api/src/modules/employment/write-service.ts#latestTimelineRecord': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/write-service.ts#materializeEmploymentRecord': [
@@ -9461,7 +9468,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/write-service.ts#selectEmploymentCycle': [
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#loadEmploymentCycle',
   ],
   'apps/api/src/modules/employment/write-service.ts#sequenceViolation': [
     'apps/api/src/modules/employment/retire-rehire-eligibility.ts#RETIRE_REHIRE_REQUIRES_RETIREMENT',
