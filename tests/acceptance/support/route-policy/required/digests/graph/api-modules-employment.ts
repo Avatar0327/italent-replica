@@ -5055,14 +5055,19 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/intern-regularization.ts#internRegularizationInput': [
     'apps/api/src/modules/employment/entry-options.ts#isRegularizationProbationValid',
+    'apps/api/src/modules/employment/fields.ts#presetFieldsSchema',
     '#id',
     'packages/domain/src/employment/probation.ts#PROBATION_MONTHS_MAX',
     'packages/domain/src/employment/probation.ts#PROBATION_MONTHS_MIN',
   ],
+  'apps/api/src/modules/employment/intern-regularization.ts#parseInternRegularizationInput': [
+    '#internRegularizationInput',
+    'apps/api/src/modules/insurance/province-code.ts#provinceCodeError',
+  ],
   'apps/api/src/modules/employment/intern-regularization.ts#regularizationBusiness': ['#regularizationFields'],
   'apps/api/src/modules/employment/intern-regularization.ts#regularizeIntern': [
     '#confirmEstablishment',
-    '#regularizationFields',
+    '#regularizationBusiness',
     'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
   ],
   'apps/api/src/modules/employment/intern-routes.ts#route:GET /interns': [
@@ -5100,9 +5105,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireEmploymentScope',
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     'apps/api/src/modules/employment/context.ts#runWrite',
-    'apps/api/src/modules/employment/entry-routes.ts#parse',
     'apps/api/src/modules/employment/exit-guards.ts#internRegularizationGuard',
-    'apps/api/src/modules/employment/intern-regularization.ts#internRegularizationInput',
+    'apps/api/src/modules/employment/intern-regularization.ts#parseInternRegularizationInput',
     'apps/api/src/modules/employment/intern-regularization.ts#regularizationBusiness',
     'apps/api/src/modules/employment/intern-regularization.ts#regularizeIntern',
     'apps/api/src/modules/job/context.ts#revision',
@@ -7332,7 +7336,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput': [
     '#MAX_BATCH_REGULARIZATION',
+    '#isSingleDirect',
     '#schema',
+    '#singleDirectSchema',
+    'apps/api/src/modules/insurance/province-code.ts#provinceCodeError',
   ],
   'apps/api/src/modules/employment/regularization.ts#regularizationDate': [
     'apps/api/src/modules/employment/probation.ts#loadProbationCycle',
@@ -7351,7 +7358,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/regularization.ts#requireRegularizationResult': [
     'apps/api/src/modules/employment/probation-results.ts#requireEnabledProbationEntry',
   ],
-  'apps/api/src/modules/employment/regularization.ts#schema': ['#MAX_BATCH_REGULARIZATION'],
+  'apps/api/src/modules/employment/regularization.ts#schema': ['#MAX_BATCH_REGULARIZATION', '#itemSchema'],
+  'apps/api/src/modules/employment/regularization.ts#singleDirectSchema': [
+    'apps/api/src/modules/employment/fields.ts#presetFieldsSchema',
+    '#itemSchema',
+    '#schema',
+  ],
   'apps/api/src/modules/employment/regularization.ts#updateRegularizationApplication': [
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
