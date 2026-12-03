@@ -21,7 +21,7 @@ export async function rename(
 }
 
 export async function edit(w: ActivationWorld, id: string, fields: Record<string, unknown>) {
-  const { revision } = await w.session.record(id);
+  const { revision } = await w.business(id);
   const response = await w.session.request('PATCH', `/records/${id}`, { ifMatch: revision, body: { fields } });
   expect(response.status, await response.clone().text()).toBe(200);
 }

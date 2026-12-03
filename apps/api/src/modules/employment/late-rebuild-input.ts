@@ -171,6 +171,57 @@ async function hasReplayCommand(
   return row?.blocked ?? true;
 }
 
+async function loadRebuildTargetOrigins(tx: Tx, ctx: EmploymentContext, employeeId: string, ids: string[]) {
+  const table = employmentFieldOrigins;
+  const policies = ['copy', 'inherit', 'none'];
+  const origins = ids.length
+    ? await tx
+        .selectDistinctOn([table.businessId, table.fieldCode, table.originKind])
+        .from(table)
+        .where(and(eq(table.tenantId, ctx.tenantId), eq(table.employeeId, employeeId), inArray(table.businessId, ids)))
+        .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
+    : [];
+  if (origins.some(({ originKind }) => !policies.includes(originKind))) return undefined;
+  const grouped = new Map<string, typeof origins>();
+  for (const row of origins) {
+    const group = grouped.get(row.businessId);
+    if (group) group.push(row);
+    else grouped.set(row.businessId, [row]);
+  }
+  return grouped;
+}
+
+async function readFinalOrder(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  cycle: string,
+  candidates: readonly TimelineRow[],
+  a: string,
+) {
+  const position = await timelinePosition(tx, ctx, business.employeeId, a, business.id);
+  const finalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, a, position.order);
+  if (!finalPredecessor || finalPredecessor.staffId !== cycle) return undefined;
+  const split = candidates.findIndex(({ date, order }) => date > a || (date === a && order >= position.order));
+  const sorted = [...candidates];
+  sorted.splice(split < 0 ? sorted.length : split, 0, {
+    id: business.id,
+    kind: 'transfer',
+    date: a,
+    order: position.order,
+  });
+  const last = sorted.at(-1)!;
+  const [nextCycle] = rowsOf<{ date: string }>(
+    await tx.execute(sql`
+    SELECT start_date::text AS date FROM employment_timeline
+    WHERE tenant_id=${ctx.tenantId} AND employee_id=${business.employeeId} AND staff_id<>${cycle}
+      AND (start_date,sort_order)>(${last.date}::date,${last.order})
+    ORDER BY start_date,sort_order LIMIT 1
+  `),
+  );
+  return { sorted, nextCycle };
+}
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -196,36 +247,16 @@ export async function readRebuildInput(
   if (await hasUncoveredBusiness(tx, ctx, business, cycle, p)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
-  const table = employmentFieldOrigins;
-  const policies = ['copy', 'inherit', 'none'];
-  const origins = ids.length
-    ? await tx
-        .selectDistinctOn([table.businessId, table.fieldCode, table.originKind])
-        .from(table)
-        .where(
-          and(
-            eq(table.tenantId, ctx.tenantId),
-            eq(table.employeeId, business.employeeId),
-            inArray(table.businessId, ids),
-          ),
-        )
-        .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
-    : [];
-  if (origins.some(({ originKind }) => !policies.includes(originKind))) return undefined;
+  const grouped = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids);
+  if (!grouped) return undefined;
   if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
 
-  const position = await timelinePosition(tx, ctx, business.employeeId, a, business.id);
-  const finalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, a, position.order);
-  if (!finalPredecessor || finalPredecessor.staffId !== cycle) return undefined;
+  const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
+  if (!timeline) return undefined;
+  const { sorted, nextCycle } = timeline;
   const targets = new Map(
     (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => [target.id, target]),
   );
-  const grouped = new Map<string, typeof origins>();
-  for (const row of origins) {
-    const group = grouped.get(row.businessId);
-    if (group) group.push(row);
-    else grouped.set(row.businessId, [row]);
-  }
   const fieldsOf = (id: string) =>
     foldFieldOrigins(
       (grouped.get(id) ?? []).map((row) => ({
@@ -238,23 +269,6 @@ export async function readRebuildInput(
     [...ownFields]
       .filter(([, state]) => state.override && effectiveOrigin(state).lastWriter === state.override)
       .map(([code]) => code),
-  );
-  const split = candidates.findIndex(({ date, order }) => date > a || (date === a && order >= position.order));
-  const sorted = [...candidates];
-  sorted.splice(split < 0 ? sorted.length : split, 0, {
-    id: business.id,
-    kind: 'transfer',
-    date: a,
-    order: position.order,
-  });
-  const last = sorted.at(-1)!;
-  const [nextCycle] = rowsOf<{ date: string }>(
-    await tx.execute(sql`
-    SELECT start_date::text AS date FROM employment_timeline
-    WHERE tenant_id=${ctx.tenantId} AND employee_id=${business.employeeId} AND staff_id<>${cycle}
-      AND (start_date,sort_order)>(${last.date}::date,${last.order})
-    ORDER BY start_date,sort_order LIMIT 1
-  `),
   );
   const records = sorted.map<Plan[0][number]>(({ id, date }, index) => ({
     id,

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 const directory = new URL('../../apps/api/src/modules/employment/', import.meta.url);
-const files = readdirSync(directory, { recursive: true })
+const files = readdirSync(directory, { recursive: true, encoding: 'utf8' })
   .filter((name) => name.endsWith('.ts'))
   .map((name) => [name, readFileSync(new URL(name, directory), 'utf8')] as const);
 

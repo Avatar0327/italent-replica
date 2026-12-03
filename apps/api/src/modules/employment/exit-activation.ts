@@ -360,8 +360,7 @@ async function runSteps(
   business: LockedEmploymentBusiness,
   exit: ExitRow,
   source: ExitActivationSource,
-  trigger: ActivationTrigger,
-  actor: RebuildActor,
+  options: ExitActivationOptions,
   heads: ReadonlyMap<string, number>,
 ) {
   const planned = await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, business.payload.effectiveDate);
@@ -372,7 +371,7 @@ async function runSteps(
     releaseDate: exit.preReleaseDate,
   };
   const before: TimelineSegment[] = await loadTimelineSegments(tx, ctx, business.employeeId);
-  const landing = await beginLanding(tx, ctx, business, { trigger, actor }, planned);
+  const landing = await beginLanding(tx, ctx, business, { ...options, actor: options.actor ?? null }, planned);
   const late = landing.exit;
   if (late.postponed) {
     await revalidateAfterPostponement(tx, ctx, business, exit, late.lastWorkDate, source);
@@ -439,7 +438,7 @@ async function runSteps(
     reEmployed: retirement?.reEmployed === true,
   });
   // 审批落地由调用命令统一递增一次业务 revision；调度 / 重试 / 内部入口在这里递增
-  if (trigger !== 'approval') await bumpEmploymentBusiness(tx, ctx, business);
+  if (options.trigger !== 'approval') await bumpEmploymentBusiness(tx, ctx, business);
   return late;
 }
 
@@ -532,9 +531,7 @@ export async function activateExit(
   const saved = { state: business.state, eventNo: business.eventNo, payload: business.payload };
   let late: Awaited<ReturnType<typeof runSteps>>;
   try {
-    late = await tx.transaction((savepoint) =>
-      runSteps(savepoint, ctx, business, exit, source, options.trigger, options.actor ?? null, heads),
-    );
+    late = await tx.transaction((savepoint) => runSteps(savepoint, ctx, business, exit, source, options, heads));
   } catch (error) {
     const failure = activationFailureOf(error) ?? ruleRejection(error);
     if (!failure) throw error;

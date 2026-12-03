@@ -1047,16 +1047,8 @@ export async function materializeEmploymentRecord(
   const newCycle = NEW_CYCLE_KINDS.includes(payload.kind);
   const selected = await cycleForMaterialization(tx, ctx, business, newCycle, position);
   const { staffId, entryDate, traineeStartDate, sourceStaffId } = cycleIdentity(payload, selected);
-  const inherited = await resolveLanding(
-    tx,
-    ctx,
-    business,
-    {
-      staffId: sourceStaffId,
-      predecessor: selected?.predecessor ?? null,
-    },
-    options.rebuilt,
-  );
+  const effective = { staffId: sourceStaffId, predecessor: selected?.predecessor ?? null };
+  const inherited = await resolveLanding(tx, ctx, business, effective, options.rebuilt);
   const employType = effectiveEmployType(payload, selected);
   const fields = await materializedFields(tx, ctx, business, inherited, employType, position.order, traineeStartDate);
   await requireScopedEmploymentObject(tx, ctx, business.employeeId, fields.departmentId);
