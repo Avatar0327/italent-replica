@@ -112,7 +112,8 @@ function facts(c: ProcessContext): SQL {
   const creator = sql`CASE WHEN i.business_type='employment' THEN ${employment}
     WHEN i.business_type='offer' THEN o.created_by ELSE i.initiator_user_id END`;
   const inner = sql`SELECT i.id, i.business_type, i.approval_category AS category, i.business_date, i.status, i.title,
-      i.initiator_user_id AS initiator, i.subject_employee_id AS subject, i.created_at, i.completed_at, i.version_id,
+      i.initiator_user_id AS initiator, i.subject_employee_id AS subject, i.created_at, i.completed_at,
+      i.version_id, i.round,
       ${localDate(c, sql`i.created_at`)} AS started_on, ${localDate(c, sql`i.completed_at`)} AS completed_on,
       CASE WHEN i.business_type='offer' THEN array_remove(ARRAY[o.department_id], NULL)
         WHEN i.business_type='offer_batch' THEN COALESCE(ob.orgs, ARRAY[]::uuid[])
@@ -151,8 +152,16 @@ function facts(c: ProcessContext): SQL {
     WHERE ${visible} AND ${matchesCondition(c, 'departmentId', sql`x.orgs`)}`;
 }
 
+// F-611 / F-543：t 是候选任务，f 是已通过范围与审批披露校验的实例。
+// 按 approval/task-history.ts 排除撤回原同意及不同激活的失效下游；同一激活的会签其他席位仍有效。
+const EFFECTIVE_TASK = sql`t.round=f.round AND NOT EXISTS (
+  SELECT 1 FROM approval_tasks r JOIN approval_tasks p ON p.tenant_id=r.tenant_id AND p.id=r.parent_task_id
+  WHERE r.tenant_id=t.tenant_id AND r.instance_id=t.instance_id AND r.round=t.round
+    AND r.origin='retrieve' AND (r.parent_task_id=t.id
+      OR (t.seq>p.seq AND t.seq<r.seq AND t.activation_id IS DISTINCT FROM r.activation_id)))`;
+
 /**
- * 已通过实例的已同意任务（时效 08 / 09、晚审批 15 的主体）。
+ * 已通过实例当前轮的有效同意任务（时效 08 / 09）。
  * F-416 / 规格 35 B51：节点按名称跨流程、版本归并；概览与钻取共用原始名称，不截断或规范化。
  */
 const doneTasks = (c: ProcessContext) => sql`SELECT t.id, t.instance_id,
@@ -161,7 +170,7 @@ const doneTasks = (c: ProcessContext) => sql`SELECT t.id, t.instance_id,
   FROM facts f JOIN approval_tasks t ON t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status='approved'
     AND t.acted_at IS NOT NULL AND t.assignee_user_id IS NOT NULL
   LEFT JOIN approval_process_nodes n ON n.tenant_id=t.tenant_id AND n.version_id=f.version_id AND n.node_key=t.node_key
-  WHERE f.status='approved'`;
+  WHERE f.status='approved' AND ${EFFECTIVE_TASK}`;
 
 /** 已通过实例 ID（业务单据的“审批总量”：走了流程且审批通过）。 */
 const approvedInstance = (c: ProcessContext, type: string, id: SQL) => sql`(SELECT ai.id FROM approval_instances ai
@@ -295,7 +304,7 @@ function listColumns(c: ProcessContext): SQL {
     'waitBucket', CASE WHEN f.wait_days IS NULL THEN NULL WHEN f.wait_days > ${WAIT_LONGER} THEN 'gt7'
       WHEN f.wait_days > ${WAIT_LONG} THEN 'gt3' ELSE 'le3' END,
     'approvedCount', (SELECT count(*) FROM approval_tasks t WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id
-      AND t.status='approved'))`;
+      AND t.status='approved' AND ${EFFECTIVE_TASK}))`;
 }
 
 /** 7.2.15 无可归属审批人的办结实例所在的固定分组（DEC-1028 A）：键不会与用户 ID 冲突，展示名由 label 给出。 */
@@ -338,12 +347,7 @@ function specs(c: ProcessContext): Readonly<Record<HrProcessComponentCode, Spec>
       label: sql`CASE WHEN l.approver IS NULL THEN ${SYSTEM_LABEL} END`,
       from: sql`FROM facts f LEFT JOIN LATERAL (SELECT t.assignee_user_id AS approver FROM approval_tasks t
         WHERE t.tenant_id=${c.tenantId} AND t.instance_id=f.id AND t.status IN ('approved','skipped')
-          AND t.round=(SELECT i.round FROM approval_instances i WHERE i.tenant_id=t.tenant_id AND i.id=t.instance_id)
-          AND NOT EXISTS (SELECT 1 FROM approval_tasks r JOIN approval_tasks p
-              ON p.tenant_id=r.tenant_id AND p.id=r.parent_task_id
-            WHERE r.tenant_id=t.tenant_id AND r.instance_id=t.instance_id AND r.round=t.round
-              AND r.origin='retrieve' AND (r.parent_task_id=t.id
-                OR (t.seq>p.seq AND t.seq<r.seq AND t.activation_id IS DISTINCT FROM r.activation_id)))
+          AND ${EFFECTIVE_TASK}
         ORDER BY COALESCE((SELECT MIN(e.seq) FROM approval_tasks e WHERE e.tenant_id=t.tenant_id
             AND e.instance_id=t.instance_id AND e.activation_id=t.activation_id), t.seq) DESC,
           (t.status='approved' AND t.assignee_user_id IS NOT NULL AND t.acted_at IS NOT NULL) DESC,
