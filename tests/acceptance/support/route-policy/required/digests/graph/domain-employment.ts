@@ -179,6 +179,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/contracts/rules.ts#addDays',
     '#resolveLateExecution',
   ],
+  'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild': [
+    '#rebuildFactKey',
+    '#referenceFields',
+    '#same',
+  ],
   'packages/domain/src/employment/part-time-constants.ts#partTimeBusinessField': ['#PERMISSION_CODE'],
   'packages/domain/src/employment/part-time-constants.ts#partTimePermissionCode': ['#PERMISSION_CODE'],
   'packages/domain/src/employment/part-time-constants.ts#partTimePermissionFields': ['#partTimePermissionCode'],
