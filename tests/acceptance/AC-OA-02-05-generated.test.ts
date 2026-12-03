@@ -4,7 +4,7 @@
  *    生成行类型取预置 in_department、表单取该类型默认表单、原因为空；部门等取生效日现值，虚线经理不动；
  *  - AC-OA-05（生成行部分）：生成行计入 500 行上限；与手写行同员工 → 整次写入 409；
  *  - 生成行按调动明细同一授权判定（写入 / 提交），任一行不过整次写入失败；
- *  - 改负责人 / 改选项重新生成，删组织行连带删除生成行；执行时各行独立成组，组织行失败则依赖失败。
+ *  - 改负责人 / 改选项重新生成，删组织行连带删除生成行；执行时生成行与来源组织行同组，同成同败。
  */
 import { runEmploymentActivations } from '@italent/api';
 import { sql } from '@italent/db';
@@ -193,7 +193,7 @@ describe('AC-OA-02 / AC-OA-05 生成行的拒绝：整次写入失败，不留�
   });
 });
 
-describe('AC-OA-02 生成行的执行：各行独立成组，随组织行先落地', () => {
+describe('AC-OA-02 生成行的执行：与来源组织行同组', () => {
   async function approvedHeadChange(label: string) {
     const ctx = await setup(testDb().db, label);
     const { w, view, headChange } = ctx;
@@ -234,7 +234,7 @@ describe('AC-OA-02 生成行的执行：各行独立成组，随组织行先落�
     expect(head[0]!.person_in_charge_id).toBe(newHead);
   });
 
-  it('组织行执行失败：生成行 DEPENDENCY_FAILED，不改任何人的直线经理', async () => {
+  it('组织行执行失败：生成行随同组失败，不改任何人的直线经理', async () => {
     const { w, oldHead, newHead, sub1, view } = await approvedHeadChange('oa02-dependency');
     w.access.org = only(w.b); // 单据所属组织不在申请人组织层范围内 → 负责人变更行失败
 
@@ -244,7 +244,8 @@ describe('AC-OA-02 生成行的执行：各行独立成组，随组织行先落�
     expect(org).toMatchObject({ execution_result: 2 });
     const rows = await w.transferRows(view.id);
     expect(rows).toHaveLength(3);
-    for (const row of rows) expect(row).toMatchObject({ execution_result: 2, execution_reason: 'DEPENDENCY_FAILED' });
+    for (const row of rows)
+      expect(row).toMatchObject({ execution_result: 2, execution_reason: 'APPLICANT_OUT_OF_SCOPE' });
     expect(await managerOf(w, sub1)).toBe(oldHead);
     expect(await managerOf(w, newHead)).toBeNull();
   });

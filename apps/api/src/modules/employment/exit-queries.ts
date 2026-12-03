@@ -249,6 +249,8 @@ export interface CandidateSource {
   /** 追加的选择列，每列以逗号结尾。 */
   readonly columns: SQL;
   readonly joins: SQL;
+  /** 仅供需要按离职前驱任职筛选的候选源使用，每列以逗号开头。 */
+  readonly predecessorColumns?: SQL;
 }
 export const LEAVE_SOURCE: CandidateSource = { kind: 'leave', columns: sql``, joins: sql`` };
 
@@ -303,6 +305,7 @@ function candidates(
         COALESCE(snap.position_id, r.position_id) AS position_id,
         CASE WHEN snap.id IS NULL THEN r.sequence_id ELSE snap.sequence_id END AS sequence_id,
         COALESCE(CASE WHEN snap.id IS NULL THEN r.is_key_person ELSE snap.is_key_person END, false) AS is_key_person
+        ${source.predecessorColumns ?? sql``}
       FROM employment_timeline t
       JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
       LEFT JOIN LATERAL (SELECT v.id, v.department_id, v.position_id, v.sequence_id, v.is_key_person

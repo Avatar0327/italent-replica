@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { choose, item, named, pickDate, save } from './contracts-fixtures.js';
 import type { startRetirementBackend } from './retirement-live-backend.js';
 import { switchView } from './retirement-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 type Manifest = Awaited<ReturnType<typeof startRetirementBackend>>['manifest'];
 type Call = { path: string; method: string; body: unknown; status: number; json: Record<string, unknown> };
@@ -89,6 +90,7 @@ async function openPerson(page: Page, name: string, view: 'upcoming' | 'all' | '
   await row.getByRole('button', named('查看详情')).click();
 }
 const preview = (form: Locator) => form.getByRole('button', named('预览')).click();
+const readNotice = '读取最新记录失败，请重读后再提交';
 
 const trial = { probation: true, probationMonths: 3, probationEndDate: '2027-01-26' };
 async function fillTrial(form: Locator) {
@@ -161,7 +163,7 @@ test('AC-FE-R2c3c-01 同时返聘预览和创建走退休专用入口，详情�
   await expect(dialog(page).getByText('无编制部门', { exact: true })).toBeVisible();
 });
 
-test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日期、新增并改期', async ({ page }) => {
+async function applyAndReschedule({ page }: { page: Page }) {
   const calls = await setupLive(page);
   await openPerson(page, '合成提前返聘员工', 'processing');
   await expect(dialog(page).getByRole('button', named('退休返聘申请'))).toBeVisible({ timeout: 5000 });
@@ -199,10 +201,227 @@ test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日�
   await form.getByRole('button', named('取消')).click();
   await dialog(page).getByRole('button', named('查看返聘申请')).click();
   await expect(item(dialog(page), '返聘生效日期').locator('input')).toHaveValue('2026-10-19');
+  await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const response = await page.request.get(`${manifest.url}${pathname}`);
+    const permission = await response.json();
+    permission.viewableFields.push('placeRegionCode');
+    await route.fulfill({ json: permission });
+  });
   await page.reload();
   await expect(item(dialog(page), '返聘生效日期').locator('input')).toHaveValue('2026-10-19');
   expect(calls.filter((call) => call.path === `${path}/businesses`)).toHaveLength(1);
+  await assertRescheduleReadFailure(page, String(create!.json.id));
+}
+
+async function assertRescheduleReadFailure(page: Page, businessId: string) {
+  const form = dialog(page);
+  const date = item(form, '返聘生效日期').locator('input');
+  const commit = form.getByRole('button', save);
+  await pickDate(form, '返聘生效日期', '2026-10-18');
+  await preview(form);
+  await expect(form.getByText('返聘预览通过')).toBeVisible();
+  let rejected = 0;
+  let fail = true;
+  await page.route(`**/employment/businesses/${businessId}`, (route) => {
+    if (!fail) return route.fallback();
+    if (route.request().method() === 'PATCH') {
+      rejected += 1;
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '需要重核权限' } } });
+    }
+    return route.fulfill({ status: 503 });
+  });
+  const failed = page.waitForResponse((response) => response.url().endsWith(businessId) && response.status() === 503);
+  await commit.click();
+  await failed;
+  await expect(form.getByRole('button', named('预览'))).toBeDisabled();
+  await expect(commit).toBeDisabled();
+  await expect(date).not.toHaveValue('2026-10-18');
+  await expect(form.getByText(readNotice)).toBeVisible();
+  expect(rejected).toBe(1);
+  fail = false;
+  await form.getByRole('button', named('重读')).click();
+  await expect(date).toHaveValue('2026-10-18');
+  await preview(form);
+  await commit.click();
+  await expect(form.getByText('返聘日期已保存')).toBeVisible();
+}
+
+async function employeeRetry(page: Page, path: string) {
+  let fail = false;
+  await page.route(`**${path}`, (route) => (fail ? route.fulfill({ status: 503 }) : route.fallback()));
+  return {
+    expectFailure() {
+      fail = true;
+      return page.waitForResponse((response) => response.url().endsWith(path) && response.status() === 503);
+    },
+    async recover(form: Locator, failure: Promise<unknown>, assertWrites: () => void) {
+      await failure;
+      await expect(form.getByRole('button', named('预览'))).toBeDisabled();
+      await expect(form.getByText(readNotice)).toBeVisible();
+      assertWrites();
+      fail = false;
+      await form.getByRole('button', named('重读')).click();
+    },
+  };
+}
+
+for (const [step, revokeRemarks, failEmployee] of [
+  ['preview', false],
+  ['create', false],
+  ['preview', true],
+  ['create', true],
+  ['preview', true, true],
+  ['create', true, true],
+] as const) {
+  const effect = [
+    revokeRemarks ? '拒权回填：备注撤编后不得复活' : '拒权清理：不再显示或发送省份',
+    ...(failEmployee ? ['拒权重读：员工 GET 503'] : []),
+  ].join(' ');
+  test(`AC-HA-F605-05 返聘申请 ${step} ${effect}`, async ({ page }) => {
+    await setupLive(page);
+    const province = 'placeRegionCode';
+    let granted = true;
+    let restoreRemarks = false;
+    let rejectPreview = false;
+    await routeProvinces(page);
+    await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
+      const { pathname } = new URL(route.request().url());
+      const response = await page.request.get(`${manifest.url}${pathname}`);
+      const permission = await response.json();
+      for (const key of ['viewableFields', 'editableFields']) {
+        permission[key] = permission[key].filter((field: string) => field !== province);
+        if (granted || (revokeRemarks && key === 'viewableFields')) permission[key].push(province);
+        if (revokeRemarks && !granted && !restoreRemarks && key === 'editableFields')
+          permission[key] = permission[key].filter((field: string) => field !== 'remarks');
+      }
+      await route.fulfill({ json: permission });
+    });
+    const base = `${root}/employees/${manifest.applying}`;
+    const employeeRead = await employeeRetry(page, base);
+    const attempts: { endpoint: string; fields: Record<string, unknown> }[] = [];
+    await page.route(`**${base}/*`, async (route) => {
+      const endpoint = new URL(route.request().url()).pathname.split('/').at(-1)!;
+      if (!['forward-update-preview', 'businesses'].includes(endpoint)) return route.fallback();
+      const { fields } = route.request().postDataJSON();
+      attempts.push({ endpoint, fields });
+      if (rejectPreview && endpoint === 'forward-update-preview') {
+        rejectPreview = false;
+        return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '重新核对权限' } } });
+      }
+      if (!Object.hasOwn(fields, province)) {
+        if (endpoint === 'forward-update-preview') return route.fallback();
+        return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: '合成：阻止实际建单' } } });
+      }
+      if (endpoint === 'forward-update-preview' && step === 'create') return route.fulfill({ json: {} });
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
+    });
+    await openPerson(page, '合成提前返聘员工', 'processing');
+    await dialog(page).getByRole('button', named('退休返聘申请')).click();
+    const form = page.getByRole('dialog', { name: '退休返聘申请', exact: true });
+    await pickDate(form, '返聘生效日期', '2026-10-18');
+    await choose(form, '雇佣关系', '内部员工');
+    const select = form.getByRole('combobox', { name: '工作地省份' });
+    const remarks = form.getByLabel('备注', { exact: true });
+    if (revokeRemarks) await remarks.fill('合成未保存备注');
+    await chooseProvince(page, select, '广东省');
+    if (step === 'create') {
+      await preview(form);
+      await expect(form.getByText('返聘预览通过')).toBeVisible();
+    }
+    granted = false;
+    const failed = failEmployee ? employeeRead.expectFailure() : undefined;
+    if (step === 'preview') await preview(form);
+    else await form.getByRole('button', save).click();
+    await expect.poll(() => attempts.at(-1)?.fields).toHaveProperty(province, '440000');
+    await expect(select).toHaveCount(0);
+    await expect(form).toBeVisible();
+    await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+    await expect(form.getByRole('button', save)).toBeDisabled();
+    if (failed)
+      await employeeRead.recover(form, failed, () => expect(attempts).toHaveLength(step === 'preview' ? 1 : 2));
+    if (revokeRemarks) {
+      expect(attempts.at(-1)?.fields).toHaveProperty('remarks', '合成未保存备注');
+      await expect(remarks).toHaveCount(0);
+      restoreRemarks = rejectPreview = true;
+      await preview(form);
+      await expect(remarks).toHaveValue('');
+    }
+    await preview(form);
+    await expect(form.getByText('返聘预览通过')).toBeVisible();
+    await form.getByRole('button', save).click();
+    await expect(form.getByText('合成：阻止实际建单')).toBeVisible();
+    expect(attempts.at(-1)).toMatchObject({ endpoint: 'businesses' });
+    for (const attempt of attempts.slice(-2)) {
+      expect(attempt.fields).not.toHaveProperty(province);
+      if (revokeRemarks) expect(attempt.fields).not.toHaveProperty('remarks');
+    }
+  });
+}
+
+test('AC-HA-F605-05 权限 GET 403：返聘重新授权后旧日期与备注不再进入预览或建单', async ({ page }) => {
+  await setupLive(page);
+  let denied = false;
+  const forbidden = { status: 403, json: { error: { code: 'FORBIDDEN', message: '整对象权限已撤销' } } };
+  await routeProvinces(page);
+  await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', async (route) => {
+    if (denied) return route.fulfill(forbidden);
+    const { pathname } = new URL(route.request().url());
+    const response = await page.request.get(`${manifest.url}${pathname}`);
+    const permission = await response.json();
+    permission.viewableFields.push('placeRegionCode');
+    permission.editableFields.push('placeRegionCode');
+    await route.fulfill({ json: permission });
+  });
+  const attempts: { endpoint: string; body: Record<string, unknown> }[] = [];
+  await page.route(`**${root}/employees/${manifest.applying}/*`, async (route) => {
+    const endpoint = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    if (!['forward-update-preview', 'businesses'].includes(endpoint)) return route.fallback();
+    attempts.push({ endpoint, body: route.request().postDataJSON() });
+    if (denied) return route.fulfill(forbidden);
+    if (endpoint === 'forward-update-preview') return route.fallback();
+    return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: '合成：阻止实际建单' } } });
+  });
+  await openPerson(page, '合成提前返聘员工', 'processing');
+  await dialog(page).getByRole('button', named('退休返聘申请')).click();
+  const form = page.getByRole('dialog', { name: '退休返聘申请', exact: true });
+  const date = item(form, '返聘生效日期').locator('input');
+  const remarks = form.getByLabel('备注', { exact: true });
+  const previewButton = form.getByRole('button', named('预览'));
+  const saveButton = form.getByRole('button', save);
+  await pickDate(form, '返聘生效日期', '2026-10-18');
+  await choose(form, '雇佣关系', '内部员工');
+  await remarks.fill('合成未保存备注');
+  await chooseProvince(page, form.getByRole('combobox', { name: '工作地省份' }), '广东省');
+  denied = true;
+  await preview(form);
+  await expect(form.getByText(readNotice)).toBeVisible();
+  await expect(saveButton).toBeDisabled();
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]).toMatchObject({
+    endpoint: 'forward-update-preview',
+    body: { effectiveDate: '2026-10-18', fields: { remarks: '合成未保存备注', placeRegionCode: '440000' } },
+  });
+  denied = false;
+  await form.getByRole('button', named('重读')).click();
+  await expect(previewButton).toBeEnabled();
+  await expect(date).toHaveValue('');
+  await expect(remarks).toHaveValue('');
+  await pickDate(form, '返聘生效日期', '2026-10-19');
+  await choose(form, '雇佣关系', '内部员工');
+  await preview(form);
+  await expect(form.getByText('返聘预览通过')).toBeVisible();
+  await saveButton.click();
+  await expect(form.getByText('合成：阻止实际建单')).toBeVisible();
+  expect(attempts.slice(1).map(({ endpoint }) => endpoint)).toEqual(['forward-update-preview', 'businesses']);
+  for (const { body } of attempts.slice(1)) {
+    expect(body.effectiveDate).toBe('2026-10-19');
+    expect(body.fields).not.toHaveProperty('remarks');
+    expect(body.fields).not.toHaveProperty('placeRegionCode');
+  }
 });
+
+test('AC-FE-R2c3c-02 在途退休的返聘申请预览、真实拒绝保留日期、新增并改期', applyAndReschedule);
 
 test('AC-FE-R2c3c-03 编辑退休只提交交接人，退休日期与返聘字段只读', async ({ page }) => {
   const calls = await setupLive(page);

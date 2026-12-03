@@ -1,5 +1,5 @@
 {
-  "id": "c78c1e04-a09c-41ca-825a-3f2aec105cb7",
+  "id": "e1480c9f-ec70-4e94-a5ef-a424873f8d51",
   "prevId": "6f0fdd95-8fe7-454b-ba46-8770542730b0",
   "version": "7",
   "dialect": "postgresql",
@@ -71621,58 +71621,6 @@
           "notNull": true,
           "default": 1
         },
-        "prep_epoch": {
-          "name": "prep_epoch",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_checked_at": {
-          "name": "prep_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_retry_at": {
-          "name": "prep_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_failures": {
-          "name": "prep_failures",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_remind_retry_at": {
-          "name": "prep_remind_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prep_launch_attempt": {
-          "name": "prep_launch_attempt",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_remind_attempt": {
-          "name": "prep_remind_attempt",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "prep_config_seen": {
-          "name": "prep_config_seen",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -71875,10 +71823,6 @@
         "onboarding_entry_cases_revision_positive": {
           "name": "onboarding_entry_cases_revision_positive",
           "value": "\"onboarding_entry_cases\".\"revision\" > 0"
-        },
-        "onboarding_entry_cases_prep_state": {
-          "name": "onboarding_entry_cases_prep_state",
-          "value": "\"onboarding_entry_cases\".\"prep_epoch\" >= 0 AND \"onboarding_entry_cases\".\"prep_failures\" >= 0 AND \"onboarding_entry_cases\".\"prep_launch_attempt\" >= 0 AND \"onboarding_entry_cases\".\"prep_remind_attempt\" >= 0"
         },
         "onboarding_entry_cases_dates_finite": {
           "name": "onboarding_entry_cases_dates_finite",
@@ -77572,13 +77516,6 @@
           "notNull": true,
           "default": 1
         },
-        "config_version": {
-          "name": "config_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -77910,13 +77847,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": 1
-        },
-        "config_version": {
-          "name": "config_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "created_at": {
           "name": "created_at",
@@ -78833,6 +78763,385 @@
           "value": "(\"onboarding_integration_mentor_relations\".\"revoked_by\" IS NULL) = (\"onboarding_integration_mentor_relations\".\"revoked_at\" IS NULL)"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_auth_attempts": {
+      "name": "onboarding_add_auth_attempts",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "locked_until": {
+          "name": "locked_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "onboarding_add_auth_attempt_scheme_fk": {
+          "name": "onboarding_add_auth_attempt_scheme_fk",
+          "tableFrom": "onboarding_add_auth_attempts",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk": {
+          "name": "onboarding_add_auth_attempts_tenant_id_scheme_id_fingerprint_pk",
+          "columns": [
+            "tenant_id",
+            "scheme_id",
+            "fingerprint"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_add_auth_attempt_failures": {
+          "name": "onboarding_add_auth_attempt_failures",
+          "value": "\"onboarding_add_auth_attempts\".\"failures\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_challenges": {
+      "name": "onboarding_add_challenges",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "policy_version": {
+          "name": "policy_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "proof_digest": {
+          "name": "proof_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivery": {
+          "name": "delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "onboarding_add_challenge_tenant_window": {
+          "name": "onboarding_add_challenge_tenant_window",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issued_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "onboarding_add_challenge_channel_window": {
+          "name": "onboarding_add_challenge_channel_window",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "scheme_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issued_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_add_challenge_code_fk": {
+          "name": "onboarding_add_challenge_code_fk",
+          "tableFrom": "onboarding_add_challenges",
+          "tableTo": "onboarding_public_codes",
+          "columnsFrom": [
+            "tenant_id",
+            "code_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_add_challenge_scheme_fk": {
+          "name": "onboarding_add_challenge_scheme_fk",
+          "tableFrom": "onboarding_add_challenges",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_challenges_tenant_id_digest_pk": {
+          "name": "onboarding_add_challenges_tenant_id_digest_pk",
+          "columns": [
+            "tenant_id",
+            "digest"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_add_challenge_delivery": {
+          "name": "onboarding_add_challenge_delivery",
+          "value": "\"onboarding_add_challenges\".\"delivery\" IN ('unknown','sent','failed')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_add_sessions": {
+      "name": "onboarding_add_sessions",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheme_id": {
+          "name": "scheme_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "policy_version": {
+          "name": "policy_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "onboarding_add_session_expiry": {
+          "name": "onboarding_add_session_expiry",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "onboarding_add_session_code_fk": {
+          "name": "onboarding_add_session_code_fk",
+          "tableFrom": "onboarding_add_sessions",
+          "tableTo": "onboarding_public_codes",
+          "columnsFrom": [
+            "tenant_id",
+            "code_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_add_session_scheme_fk": {
+          "name": "onboarding_add_session_scheme_fk",
+          "tableFrom": "onboarding_add_sessions",
+          "tableTo": "onboarding_add_schemes",
+          "columnsFrom": [
+            "tenant_id",
+            "scheme_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_add_sessions_tenant_id_digest_pk": {
+          "name": "onboarding_add_sessions_tenant_id_digest_pk",
+          "columns": [
+            "tenant_id",
+            "digest"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

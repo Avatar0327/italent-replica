@@ -578,10 +578,13 @@ const employmentAdapter: BusinessAdapter = {
     const { exit, employment, datesOnly } = splitExitEdit(input);
     if (!Object.keys(exit).length || !datesOnly) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
-      await updateEmploymentBusiness(tx, { ...ctx, expectedRevision }, id, employmentPatch(employment), {
-        approvalEdit: true,
-        ...ctx.exitReschedule,
-      });
+      await updateEmploymentBusiness(
+        tx,
+        { ...ctx, expectedRevision, reportingDisclosureAuthorize: ctx.handlingAuthorize },
+        id,
+        employmentPatch(employment),
+        { approvalEdit: true, ...ctx.exitReschedule },
+      );
     }
     if (Object.keys(exit).length) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
