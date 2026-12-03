@@ -176,7 +176,7 @@ it('AC-FE-R2f-08 编制沿用服务端本级合计，含下级执行率按回执
   );
 });
 
-it.each(codes)('AC-FE-R2f-08 / 11 %s 区分范围外部门、空范围、无查看权，并拒绝下载', async (code) => {
+it.each(codes)('AC-FE-R2f-08 / 11 %s 区分范围外部门、空范围、无查看权，并拒绝 XLSX 下载', async (code) => {
   const path = pathOf(code);
   const outside = await read(code, pathOf(code, x.outside.id));
   const empty = await read(code, path, x.empty);
@@ -187,5 +187,7 @@ it.each(codes)('AC-FE-R2f-08 / 11 %s 区分范围外部门、空范围、无查�
     for (const table of tables) expect(table.rows).toEqual([]);
   }
   expect((await x.get(path, x.denied)).status).toBe(403);
-  expect((await x.get(`${reportOf(code)!.endpoint}/export?mode=data`)).status).toBe(404);
+  const xlsx = await x.get(`${reportOf(code)!.endpoint}/export?mode=data`);
+  expect(xlsx.status).toBe(code === 'establishment' ? 400 : 404);
+  expect(xlsx.headers.get('content-disposition')).toBeNull();
 });
