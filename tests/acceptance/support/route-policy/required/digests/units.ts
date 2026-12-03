@@ -722,6 +722,12 @@ export const DIGESTS: Digests = {
     requireExitEditRights: '79a409abe52e',
     requireInternRegularizationAccess: '0da754dbe046',
   },
+  'apps/api/src/modules/employment/reporting-cycle.ts': {
+    assertNoReportingCycle: '009d8382a261',
+  },
+  'apps/api/src/modules/employment/reporting-disclosure.ts': {
+    canShowReportingPath: 'f8c1df57529c',
+  },
   'apps/api/src/modules/employment/retirement-actions.ts': {
     requireRetirementRestorePermission: 'e6218ab70072',
     retirementRestoreActions: 'b42a112b2397',
@@ -3102,6 +3108,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/replay-guard.ts#requireExitCommandAccess': 'c81e9e84eb76',
   'apps/api/src/modules/employment/replay-guard.ts#requireExitEditRights': '2007bd7eaee2',
   'apps/api/src/modules/employment/replay-guard.ts#requireInternRegularizationAccess': '3c948e23ce46',
+  'apps/api/src/modules/employment/reporting-cycle.ts#assertNoReportingCycle': '6d0410e7334e',
+  'apps/api/src/modules/employment/reporting-disclosure.ts#canShowReportingPath': '4c2d4aebca91',
   'apps/api/src/modules/employment/retirement-actions.ts#requireRetirementRestorePermission': 'd87befd60cb4',
   'apps/api/src/modules/employment/retirement-actions.ts#retirementRestoreActions': '65957e320848',
   'apps/api/src/modules/employment/retirement-actions.ts#retirementRestoreContext': '86eedf239f97',
