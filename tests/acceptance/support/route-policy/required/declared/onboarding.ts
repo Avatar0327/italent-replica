@@ -1,3 +1,4 @@
+/* eslint-disable max-len -- 登记区路由原文不可折行，且登记区数组内不能带注释（merge:main 核对） */
 import type { ModuleDeclared } from '../../module-declared.js';
 
 /** onboarding 模块的 F-039 共享集合声明（DEC-475④）：新增 / 删除本模块路由时只改这里。 */
@@ -26,7 +27,6 @@ export const ONBOARDING_DECLARED: ModuleDeclared = {
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive',
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments',
     'POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload',
-    // eslint-disable-next-line max-len -- 路由原文不可折行
     'GET /api/tenant/onboarding/entries/:businessId/materials/:id/submissions/:submissionId/attachments/:fileId/content',
     'GET /api/tenant/onboarding/preparation-items',
     'GET /api/tenant/onboarding/preparation-items/:id',
