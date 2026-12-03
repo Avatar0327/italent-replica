@@ -2079,6 +2079,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/preparation-config-input.ts#validatePreparationItem',
     'apps/api/src/modules/onboarding/preparation-config-input.ts#validatePreparationRule',
     'apps/api/src/modules/onboarding/preparation-config-scope.ts#preparationConfigMissing',
+    '#currentConfigVersion',
     '#detail',
     '#identity',
     '#recordPreparationConfigChange',
