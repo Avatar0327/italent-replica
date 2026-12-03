@@ -127,7 +127,7 @@ export function useBusinessRead(id: string) {
 }
 
 /** 当前主职任职（记录链 isCurrent + primary）；字段按可见字段裁剪后缺键，投影时为空。 */
-async function currentRecord(api: Api, employeeId: string) {
+export async function currentRecord(api: Api, employeeId: string) {
   for (let page = 1; page <= 5; page += 1) {
     const path = `${employeePath(employeeId)}/records?page=${page}&pageSize=200`;
     const { items } = await api.request<{ items: Values[] }>(path);
@@ -204,7 +204,7 @@ function ask(confirmation: Confirmation) {
 export interface Send {
   path: string;
   /** values = 内核最新全量里当前可提交的字段 + 人工修改的字段（claude_fe_rules b）。 */
-  body(values: Values): Values;
+  body(values: Values, revision: number, baseline: Values): Values;
   /**
    * 回执校验：用实际提交的 command.revision；不符抛错，内核按结果未知锁定。
    * 返回写后回读的对象（路径、id、revision 下限）。
@@ -219,7 +219,7 @@ export interface Send {
     verify?(latest: Values): void;
   };
   /** 明确拒绝后重读；409 revision 冲突仍由内核展示差异、显式确认。 */
-  rejected?(): Promise<void>;
+  rejected?(error: unknown): Promise<void>;
 }
 /**
  * 一个提交点（resource + 对象 id + 动作）：409 冲突、结果未知、明确拒绝都交内核；服务端要求二次确认时
@@ -276,7 +276,7 @@ export function useInternCommand(
         const status = (error as { status?: number } | undefined)?.status;
         if (status && [403, 409, 422].includes(status)) {
           if ((error as { code?: string }).code === 'REVISION_CONFLICT') await cmd.form.reload?.();
-          else await send.rejected?.();
+          else await send.rejected?.(error);
         }
         throw error;
       } finally {
@@ -308,7 +308,8 @@ async function submitConfirmed(run: Run, input: Submitting) {
         editableFields,
         send: async ({ edited, command }: { edited: Values; command: Command<Values> }) => {
           // 未改的可提交字段取最新全量：重读后服务端的新值不会被打开时的旧值覆盖
-          const body = send.body({ ...projectFields(full, editableFields), ...edited });
+          const baseline = projectFields(full, editableFields);
+          const body = send.body({ ...baseline, ...edited }, command.revision!, baseline);
           const raw = await post({ ...command, body: { ...body, ...extra } });
           await settle(send.accept(raw, command.revision!));
           return { id };

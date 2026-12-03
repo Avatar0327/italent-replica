@@ -5,6 +5,7 @@
  */
 import {
   EXIT_IMPORT_COLUMNS,
+  EXIT_IMPORT_PROVINCE_COLUMNS,
   EXIT_IMPORT_ROW_LIMIT,
   PROFILE_GENDER_OPTIONS,
   PROFILE_NATION_OPTIONS,
@@ -12,6 +13,7 @@ import {
   checkProfileOption,
   normalizeExitImportDate,
   type ExitImportReason,
+  type ExitImportProvinceKey,
   type ExitImportRowKey,
 } from '@italent/domain';
 import { z } from 'zod';
@@ -23,10 +25,23 @@ const VALUE_MAX = 2000;
 const FILE_NAME_MAX = 255;
 
 export type RowError = { readonly column: string | null; readonly reason: ExitImportReason };
-export type ImportRowInput = { readonly rowNo: number } & Readonly<Record<ExitImportRowKey, string | null>>;
+export type ImportRowInput = { readonly rowNo: number } & Readonly<
+  Record<ExitImportRowKey | ExitImportProvinceKey, string | null>
+>;
 export interface ExitImportBody {
   readonly fileName: string;
   readonly rows: readonly ImportRowInput[];
+}
+
+export function regionErrorOf(error: unknown): RowError | undefined {
+  if (!(error instanceof AppError) || error.code !== 'VALIDATION_FAILED') return;
+  const { field, reason } = (error.details ?? {}) as { field?: string; reason?: string };
+  const column = EXIT_IMPORT_PROVINCE_COLUMNS.find((entry) => entry.key === field)?.letter;
+  if (
+    column &&
+    (reason === 'REGION_CODE_INVALID' || reason === 'REGION_CODE_NOT_FOUND' || reason === 'REGION_NOT_PROVINCE')
+  )
+    return { column, reason };
 }
 
 const KEYS = EXIT_IMPORT_COLUMNS.flatMap((c) => (c.key ? [c.key] : []));
@@ -34,6 +49,8 @@ const cell = z.string().max(VALUE_MAX).nullable();
 const rowSchema = z.strictObject({
   rowNo: z.int().min(1).max(1_000_000),
   ...(Object.fromEntries(KEYS.map((key) => [key, cell])) as Record<ExitImportRowKey, typeof cell>),
+  placeRegionCode: cell.optional(),
+  nativeRegionCode: cell.optional(),
 });
 const bodySchema = z.strictObject({ fileName: z.string(), rows: z.array(rowSchema).min(1) });
 
@@ -61,6 +78,8 @@ export function parseExitImportBody(raw: unknown): ExitImportBody {
   const rows = parsed.data.rows.map((row) => ({
     rowNo: row.rowNo,
     ...(Object.fromEntries(KEYS.map((key) => [key, clean(row[key])])) as Record<ExitImportRowKey, string | null>),
+    placeRegionCode: row.placeRegionCode?.trim() ? row.placeRegionCode : null,
+    nativeRegionCode: row.nativeRegionCode?.trim() ? row.nativeRegionCode : null,
   }));
   if (new Set(rows.map((row) => row.rowNo)).size !== rows.length)
     throw new AppError('VALIDATION_FAILED', '行号不能重复', { reason: 'DUPLICATE_ROW_NO' });

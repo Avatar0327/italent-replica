@@ -203,13 +203,13 @@ const ob = (perm: string, facts: readonly string[], evidence: readonly Evidence[
   ...(note ? { note } : {}),
 });
 
-const placeRegionPreview = (site: Evidence, path?: Evidence): Obligation =>
+const placeRegionPreview = (site: Evidence, ...path: Evidence[]): Obligation =>
   ob(
     'guard:employment.placeRegionPreviewWrite',
     [],
     [
       site,
-      ...(path ? [path] : []),
+      ...path,
       {
         role: 'impl',
         unit: `${CTX}#requirePlaceRegionPreviewWrite`,
@@ -352,6 +352,20 @@ function exitImportDownloadObligations(route: keyof typeof DOWNLOAD_PATH): Oblig
           : fn(EXIT_IMPORT_DOWNLOAD, 'exitImportSourceFile', 'AND submitted_by='),
       ],
       '提交人归属：不是本人提交的批次（含他人、他租户的）一律 404，不泄露存在性',
+    ),
+    ob(
+      'guard:employment.exitImportProvinceFiles',
+      [],
+      [
+        fn(
+          EXIT_IMPORT_FILE,
+          'viewableColumns',
+          'fields?.has(field) || (fields === undefined && !isProvinceColumn(letter))',
+        ),
+        fn(EXIT_IMPORT_FILE, 'appendProvinceHeaders', 'shown.has(letter) && rows.some'),
+        ...(route === 'error-file' ? [fn(EXIT_IMPORT_FILE, 'errorCell', 'hidden && isProvinceColumn')] : []),
+      ],
+      '只返回 XLSX；AA、AB 分别使用任职、档案的明确字段查看权，错误报告不披露撤权列的描述',
     ),
   ];
 }
@@ -3274,6 +3288,36 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/records/:id/forward-update-preview': [
+    {
+      perm: `obj:${EMPLOYEE}:view`,
+      purpose: 'disclosure:reportingPath',
+      need: list('employment.reportingPath'),
+      facts: ['object:object.* 动作'],
+      note: 'F-616：操作人能看姓名与直线经理字段，且整条路径按员工和任职详情范围可见，才给出实名路径。',
+      at: [
+        at(
+          EMP,
+          'POST',
+          '/records/:id/forward-update-preview',
+          'previewEmploymentEditForwardUpdate(tx, ctx, id, input)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-cycle.ts`,
+          'assertNoReportingCycle',
+          'await canShowReportingPath(tx, ctx, cycle.path)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-disclosure.ts`,
+          'canShowReportingPath',
+          "action: 'object.view', resource: EMPLOYEE_OBJECT",
+        ),
+        {
+          role: 'scope',
+          unit: `${SRC}/employment/reporting-disclosure.ts#canShowReportingPath`,
+          anchor: 'await requireEmployeeInScope(tx, { ...ctx, scope }, id)',
+        },
+      ],
+    },
     placeRegionPreview(
       at(EMP, 'POST', '/records/:id/forward-update-preview', 'previewEmploymentEditForwardUpdate(tx, ctx, id, input)'),
       {
@@ -3305,6 +3349,19 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/employees/:id/import/forward-update-preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/import/forward-update-preview', 'previewEmploymentImport(tx, ctx, id, input)'),
+      fn(
+        `${SRC}/employment/forward-preview.ts`,
+        'previewEmploymentForwardUpdate',
+        "requirePlaceRegionPreviewWrite(tx, ctx, 'create', normalized.fields)",
+      ),
+      fn(
+        `${SRC}/employment/record-edit.ts`,
+        'editedValues',
+        "requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields)",
+      ),
+    ),
     recordView(
       at(
         EMP,

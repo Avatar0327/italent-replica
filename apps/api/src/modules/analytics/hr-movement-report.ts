@@ -46,6 +46,7 @@ import type {
   MovementHire,
   MovementPerson,
   MovementRecords,
+  MovementTransfer,
 } from './hr-movement.js';
 import type { DictionaryItem, OrgTree } from './hr-structure.js';
 
@@ -61,7 +62,7 @@ interface Slice {
   readonly opening: readonly Member[];
   readonly closing: readonly Member[];
   readonly hires: readonly MovementHire[];
-  readonly transfers: readonly Member[];
+  readonly transfers: readonly MovementTransfer[];
   readonly exits: readonly MovementExit[];
 }
 interface Column<T> {
@@ -176,6 +177,63 @@ const flowColumns: Column<Slice>[] = [
   { key: 'growthRate', label: '绝对增长率', value: (s) => growthRate(net(s), s.opening.length, s.closing.length) },
   { key: 'totalChange', label: '累计变动量', value: (s) => s.hires.length + s.transfers.length + s.exits.length },
 ];
+
+/** 只从已归属当前层级的代表事件取列；空值与范围外在 SQL 投影中已区分。 */
+function flowDimension<T>(
+  all: Slice,
+  prefix: 'hireSource' | 'transferType',
+  items: (slice: Slice) => readonly T[],
+  pick: (item: T) => { readonly value: string | null } | null | undefined,
+  name: (value: string) => string,
+): Column<Slice>[] {
+  const present = new Map<string, string>();
+  const counts = new WeakMap<Slice, Map<string, number>>();
+  function countsOf(slice: Slice) {
+    let values = counts.get(slice);
+    if (values) return values;
+    values = new Map();
+    for (const event of items(slice)) {
+      const disclosed = pick(event);
+      if (!disclosed) continue;
+      const value = disclosed.value?.trim() ? disclosed.value : null;
+      const key = `${prefix}:${JSON.stringify([value])}`;
+      if (slice === all) present.set(key, value === null ? '未填' : name(value));
+      values.set(key, (values.get(key) ?? 0) + 1);
+    }
+    counts.set(slice, values);
+    return values;
+  }
+  countsOf(all);
+  return [...present]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, label]) => ({
+      key,
+      label,
+      value: (slice) => countsOf(slice).get(key) ?? 0,
+    }));
+}
+
+function flowReportColumns(all: Slice, transferTypes: MovementData['transferTypes']) {
+  const sources = flowDimension(
+    all,
+    'hireSource',
+    (slice) => slice.hires,
+    (event) => event.hireSource,
+    (value) => value,
+  );
+  const types = flowDimension(
+    all,
+    'transferType',
+    (slice) => slice.transfers,
+    (event) => event.transferType,
+    (value) => transferTypes.get(value) ?? '名称不可用',
+  );
+  return flowColumns.flatMap((column) => {
+    if (column.key === 'hires') return [column, ...sources];
+    if (column.key === 'transfers') return [column, ...types];
+    return [column];
+  });
+}
 
 // ---- 流入 / 流出：职务序列 × 人员属性 -------------------------------------------------------------------------------
 
@@ -393,7 +451,7 @@ export function movementReport(
       const rows = sliceBy(raw, rowOf);
       // 合计只算进了某一行的记录（下钻时 parentId 以外的不算）；不下钻时每条都进一级组织行，即全部
       const all = sliceBy(raw, (d) => (rowOf(d) === null ? null : 'all')).get('all') ?? EMPTY_SLICE;
-      return [table('flow', '员工流动统计', flowColumns, orgRows(rows, x.tree), all)];
+      return [table('flow', '员工流动统计', flowReportColumns(all, x.data.transferTypes), orgRows(rows, x.tree), all)];
     }
     case 'monthly': {
       const months = yearMonths(period.year, period.asOf);

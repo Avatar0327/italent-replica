@@ -25,13 +25,13 @@ function masterKey(env: Readonly<Record<string, string | undefined>> = process.e
   return null;
 }
 
-const subkey = (domain: 'locator' | 'seal'): Buffer | null => {
+const subkey = (domain: 'locator' | 'seal' | 'add-auth'): Buffer | null => {
   const master = masterKey();
   return master && createHmac('sha256', master).update(`onboarding-code:${domain}`).digest();
 };
 
 /** 签发与预览需要密钥；缺失（生产未配置）按服务暂不可用，不降级为明文或无校验。 */
-function requireKey(domain: 'locator' | 'seal'): Buffer {
+function requireKey(domain: 'locator' | 'seal' | 'add-auth'): Buffer {
   const key = subkey(domain);
   if (!key) throw new AppError('SERVICE_UNAVAILABLE', '码服务暂不可用');
   return key;
@@ -47,6 +47,9 @@ const mac = (key: Buffer, tenantPart: string, publicId: string) =>
   b64url(createHmac('sha256', key).update(`${tenantPart}.${publicId}`).digest().subarray(0, 16));
 
 export const digestOf = (secret: string) => createHash('sha256').update(secret, 'utf8').digest('hex');
+
+export const addAuthDigest = (parts: readonly string[]) =>
+  createHmac('sha256', requireKey('add-auth')).update(JSON.stringify(parts)).digest('hex');
 
 export interface MintedToken {
   readonly token: string;

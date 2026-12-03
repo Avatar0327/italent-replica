@@ -185,7 +185,7 @@ function AdjustmentSection(props: HrTransferFormProps) {
   const people = model.employees.filter((item) => item.id !== model.employeeId);
   return (
     <SectionFrame section="adjustment" busy={busy}>
-      {model.preview ? <EmploymentFields {...props} /> : <p>{text.readyHint}</p>}
+      {model.preview ? <EmploymentFields {...props} provinceWritable={props.writable} /> : <p>{text.readyHint}</p>}
       {model.linkage && model.preview && (
         <LinkageAccess catalog={model.catalog} codes={['dutyTransfer']}>
           <DutyFields draft={model.linkage} people={people} change={(patch) => onLinkage?.(patch)} />

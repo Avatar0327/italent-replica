@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { LinkageFields } from '../../transfer/LinkageFields.js';
 import { missingTransferRequiredFields, requiredTransferFields, type CustomFieldOption } from '@italent/domain';
 import { text, presetLabels, jobReferences } from '../../transfer/messages.js';
+import { ProvincePair } from '../../transfer/ProvincePair.js';
+import { province } from '../../transfer/province.js';
 import type { Choice, FieldValue, TransferFormModel, TransferFormProps } from '../../transfer/types.js';
 import { EMPLOYMENT_TYPE_FIELD } from '../../employment-types/labels.js';
 
@@ -156,7 +158,7 @@ function EffectiveDateSelection({ model, onSelection }: TransferFormProps) {
   );
 }
 
-export function EmploymentFields(props: TransferFormProps) {
+export function EmploymentFields(props: TransferFormProps & { provinceWritable?: boolean }) {
   const form = props.model.preview!.form;
   const required = new Set(requiredTransferFields(form));
   return (
@@ -166,6 +168,10 @@ export function EmploymentFields(props: TransferFormProps) {
         {Object.entries(form.fieldModes).map(([field, mode]) => {
           if (mode === 'hidden' || mode === 'absent') return null;
           const [source, code] = field.split(':') as ['preset' | 'custom', string];
+          if (source === 'preset' && code === province)
+            return props.provinceWritable === undefined ? null : (
+              <ProvincePair key={field} {...props} writable={props.provinceWritable} />
+            );
           const values = source === 'preset' ? props.model.preview!.fields : props.model.preview!.customFields;
           if (!Object.hasOwn(values, code)) return null;
           const custom = form.customFields.find((item) => item.id === code);
