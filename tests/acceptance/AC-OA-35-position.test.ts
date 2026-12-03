@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { sql } from '@italent/db';
+import { approvalTasks, eq, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { createJobObject, updateJobObject } from '../../apps/api/src/modules/job/write-service.js';
-import { transferWorld } from './AC-OA-11cb-support.js';
+import { FORM_ID, TRANSFER_TYPE, transferWorld } from './AC-OA-11cb-support.js';
+import { POSITION, realPositionWorld } from './AC-OA-35-position-permission-support.js';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { E } from './AC-OA-exec-support.js';
-import { BASE, expectError, only } from './AC-OA-head-support.js';
+import { BASE, expectError, MAIN, only } from './AC-OA-head-support.js';
 import { newOrg, stop } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
@@ -308,7 +309,7 @@ it('职位预览增量按字段裁剪，范围外行在读写出口均不可探�
 });
 
 async function readItems(
-  w: Awaited<ReturnType<typeof transferWorld>>,
+  w: Pick<Awaited<ReturnType<typeof transferWorld>>, 'call'>,
   url: string,
   section: 'transfer' | 'position',
   user?: string,
@@ -318,52 +319,115 @@ async function readItems(
   return ((await response.json()) as { items: Record<string, unknown>[] }).items;
 }
 
-it.each(['新增', '修改', '删除', '提交', '原键重放'])('第 2 轮 P1 只撤申请单职位名称写权时拒绝%s', async (action) => {
-  const { w, view, url, send, post } = await fixture('oa-r2-position-main-auth');
-  const original = { adjustType: 1, orgId: w.a, name: '旧职位名', postId: post.id };
+async function realPositionFixture(label: string, approval = false) {
+  const w = await realPositionWorld(testDb().db, label, approval);
+  const view = await w.newAdjustment();
+  const url = `${BASE}/${view.id}`;
+  const send = async (method: string, suffix: string, body?: unknown, ifMatch?: number, idempotencyKey?: string) =>
+    w.call(method, url + suffix, { ifMatch: ifMatch ?? (await w.state(view.id)).revision, body, idempotencyKey });
+  const original = { adjustType: 1, orgId: approval ? w.b : w.a, name: '旧职位名', postId: w.post.id };
   const key = randomUUID();
-  const saved = await send('POST', '/position-items', original, view.revision, key);
-  expect(saved.status, await saved.clone().text()).toBe(201);
-  const before = await readItems(w, url, 'position');
-  const path = `/position-items/${before[0]!.id}`;
-  const state = await w.state(view.id);
-  const commands = {
-    新增: () => send('POST', '/position-items', { ...original, name: '新增职位名' }),
-    修改: () => send('PATCH', path, { name: '修改职位名' }),
-    删除: () => send('DELETE', path),
-    提交: () => w.submit(view.id),
-    原键重放: () => send('POST', '/position-items', original, view.revision, key),
+  const saved = await w.seed.json<{ items: [{ id: string }] }>(
+    await send('POST', '/position-items', original, view.revision, key),
+    201,
+  );
+  const revokeNameWrite = async () => {
+    const before = await w.myObject(MAIN);
+    const position = await w.myObject(POSITION);
+    expect(before.editableFields).toContain('positionItems.name');
+    expect(position.editableFields).toContain('name');
+    await w.writeObject(MAIN, { fieldCode: 'positionItems.name', view: true });
+    expect(await w.myObject(MAIN)).toEqual({
+      ...before,
+      editableFields: before.editableFields.filter((field) => field !== 'positionItems.name'),
+    });
+    expect(await w.myObject(POSITION)).toEqual(position);
   };
-  w.access.deniedFields.add('positionItems.name');
-  await expectError(await commands[action as keyof typeof commands](), 403, 'FORBIDDEN');
-  expect(await readItems(w, url, 'position')).toEqual(before);
-  expect(await w.state(view.id)).toEqual(state);
+  return { w, view, url, send, original, key, positionId: saved.items[0].id, revokeNameWrite };
+}
+
+it.each(['新增', '修改', '删除', '提交', '原键重放'] as const)(
+  'AC-OA-35-position 真实身份只撤申请单职位名称写权时拒绝%s',
+  async (action) => {
+    const { w, view, url, send, original, key, positionId, revokeNameWrite } = await realPositionFixture(
+      'oa-position-auth',
+      action === '提交',
+    );
+    const before = await readItems(w, url, 'position');
+    const state = await w.state(view.id);
+    const storedRows = await w.positionRows(view.id);
+    expect(storedRows).toHaveLength(1);
+    const path = `/position-items/${positionId}`;
+    const commands = {
+      新增: () => send('POST', '/position-items', { ...original, name: '新增职位名' }),
+      修改: () => send('PATCH', path, { name: '修改职位名' }),
+      删除: () => send('DELETE', path),
+      提交: () => send('POST', '/submit', {}),
+      原键重放: () => send('POST', '/position-items', original, view.revision, key),
+    };
+    await revokeNameWrite();
+    await expectError(await commands[action](), 403, 'FORBIDDEN');
+    expect(await readItems(w, url, 'position')).toEqual(before);
+    expect(await w.positionRows(view.id)).toEqual(storedRows);
+    expect(await w.state(view.id)).toEqual(state);
+  },
+);
+
+it('AC-OA-35-position 真实身份只撤职位名称写权后仍可修改有权字段', async () => {
+  const { w, view, url, send, original, positionId, revokeNameWrite } = await realPositionFixture('oa-position-edit');
+  const before = await w.state(view.id);
+  await revokeNameWrite();
+  const changed = await send('PATCH', `/position-items/${positionId}`, { orgId: w.b });
+  expect(changed.status, await changed.clone().text()).toBe(200);
+  expect(await readItems(w, url, 'position')).toMatchObject([{ id: positionId, name: original.name, orgId: w.b }]);
+  expect(await w.state(view.id)).toEqual({ ...before, revision: before.revision + 1 });
 });
 
-it('第 2 轮 P2 调动职位引用按现值、冻结办理份和字段查看权返回', async () => {
-  const { w, view, url, addPosition } = await fixture('oa-r2-transfer-read', ['transferItems.positionId']);
-  const first = await addPosition({ orgId: w.b });
-  const second = await addPosition({ orgId: w.b });
-  const employee = await w.staff(w.a);
+it('AC-OA-35-position 真实字段权裁剪现值及冻结办理份的调动职位引用', async () => {
+  const { w, view, url, send, original, positionId: first } = await realPositionFixture('oa-transfer-read', true);
+  const [hrbp, head] = w.approvers;
   const {
-    items: [row],
-  } = await w.transfer(view.id, w.transferBody(employee, { orgId: w.b }, { positionItemId: first }));
-  await w.submitted(view.id);
-  await w.acted(view.id, w.hrbp, 'approve');
-  const edit = await w.act(view.id, w.head, 'edit', {
-    fields: { 'transferItems.positionId': [{ itemId: row!.id, value: { itemRef: second } }] },
-  });
-  expect(edit.status, await edit.clone().text()).toBe(200);
-  expect(await readItems(w, url, 'transfer')).toMatchObject([
-    { id: row!.id, positionId: null, positionItemId: second },
+    items: [{ id: second }],
+  } = await w.seed.json<{ items: [{ id: string }] }>(
+    await send('POST', '/position-items', { ...original, name: '另一合成职位' }),
+    201,
+  );
+  const employee = await w.seed.employee('合成调动员工');
+  await w.seed.hire(employee.id, { departmentId: w.a, employType: 'internal' });
+  const {
+    items: [{ id: transferId }],
+  } = await w.seed.json<{ items: [{ id: string }] }>(
+    await send('POST', '/transfer-items', {
+      employeeId: employee.id,
+      department: { orgId: w.b },
+      transferTypeCode: TRANSFER_TYPE,
+      formId: FORM_ID,
+      positionItemId: first,
+    }),
+    201,
+  );
+  await w.seed.json(await send('POST', '/submit', {}));
+  await w.seed.json(await w.act(view.id, hrbp!, 'approve', { comment: '合成审批意见' }));
+  await w.seed.json(
+    await w.act(view.id, head!, 'edit', {
+      fields: {
+        'transferItems.positionId': [{ itemId: transferId, value: { itemRef: second } }],
+      },
+    }),
+  );
+
+  const users = [w.applicant, hrbp!.userId];
+  const visible = await Promise.all(users.map((user) => readItems(w, url, 'transfer', user)));
+  expect(visible).toMatchObject([
+    [{ id: transferId, positionId: null, positionItemId: second }],
+    [{ id: transferId, positionId: null, positionItemId: first }],
   ]);
-  expect(await readItems(w, url, 'transfer', w.hrbp.userId)).toMatchObject([
-    { id: row!.id, positionId: null, positionItemId: first },
-  ]);
-  w.access.hiddenFields.add('transferItems.positionId');
-  for (const user of [w.hr.id, w.hrbp.userId]) {
+  await w.writeObject(MAIN, { fieldCode: 'transferItems.positionId', view: false });
+  for (const user of users) {
+    const permission = await w.myObject(MAIN, user);
+    expect(permission.viewableFields).not.toContain('transferItems.positionId');
     const [hidden] = await readItems(w, url, 'transfer', user);
-    expect(hidden).toMatchObject({ id: row!.id });
+    expect(hidden).toMatchObject({ id: transferId });
     expect(hidden).not.toHaveProperty('positionId');
     expect(hidden).not.toHaveProperty('positionItemId');
   }
@@ -396,6 +460,27 @@ it.each(['同时', '仅职位', '仅调动'])('第 2 轮 P2 审批%s编辑职位
       { ifMatch: instance.revision, body: { fields }, idempotencyKey: editKey },
       w.hrbp.userId,
     );
+  const approvalEffects = async () => ({
+    tasks: await w.inTenant((tx) =>
+      tx.select().from(approvalTasks).where(eq(approvalTasks.instanceId, instance.id)).orderBy(approvalTasks.seq),
+    ),
+    businessVersion: await w.businessVersion(view.id),
+    // 仅比较本单业务变更日志，独立的失败请求记录允许正常追加。
+    audits: await w.inTenant(async (tx) =>
+      resultRows(
+        await tx.execute(sql`SELECT id, action, object_type, object_id, before, after, changes FROM audit_events
+          WHERE (object_type = 'org-adjustment' AND object_id = ${view.id})
+            OR (object_type = 'org-adjustment-item' AND object_id = ${positionItemId})
+            OR (object_type = 'org-adjustment-transfer-item' AND object_id = ${transferItemId})
+            OR (object_type = 'approval-instance' AND object_id = ${instance.id})
+            OR (object_type = 'approval-task' AND object_id IN (
+              SELECT id::text FROM approval_tasks WHERE instance_id = ${instance.id}
+            ))
+          ORDER BY id`),
+      ),
+    ),
+  });
+  const before = side === '同时' ? undefined : await approvalEffects();
   const response = await request();
   expect(response.status, await response.clone().text()).toBe(side === '同时' ? 200 : 400);
   const target = side === '同时' ? w.b : w.a;
@@ -406,6 +491,18 @@ it.each(['同时', '仅职位', '仅调动'])('第 2 轮 P2 审批%s编辑职位
     const replay = await request();
     expect(replay.status, await replay.clone().text()).toBe(200);
     expect(await w.revisionOf(view.id)).toBe(revision + 1);
+  } else {
+    expect(before?.tasks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: task.id, status: 'pending' })]),
+    );
+    expect(before?.businessVersion).toBe(`revision:${revision}`);
+    expect(before?.audits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ object_type: 'org-adjustment-item', object_id: positionItemId }),
+        expect.objectContaining({ object_type: 'org-adjustment-transfer-item', object_id: transferItemId }),
+      ]),
+    );
+    expect(await approvalEffects()).toEqual(before);
   }
   expect((await w.instance(view.id)).revision).toBe(instance.revision + Number(side === '同时'));
 });
