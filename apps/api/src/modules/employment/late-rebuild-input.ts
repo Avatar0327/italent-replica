@@ -4,6 +4,7 @@ import {
   foldFieldOrigins,
   planLateRebuild,
   rebuildFactKey,
+  type EmployType,
   type FieldOriginKind,
   type RebuildFact,
   type RebuildFactResult,
@@ -31,7 +32,7 @@ import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED } from './late-transfer.js';
 import { operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
-import { materializeEmploymentRecord } from './write-service.js';
+import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
 
 const BLOCKING_STATES = sql`('draft','in_review','approved','rejected')`;
 
@@ -49,6 +50,7 @@ export interface RebuildInput {
   readonly originalPredecessor: EmploymentRecord;
   readonly targets: ReadonlyMap<string, EmploymentRecord>;
   readonly cycle: string;
+  readonly pendingCycleEmployType?: EmployType;
   readonly overlay: ReadonlySet<string>;
 }
 
@@ -294,6 +296,9 @@ export async function readRebuildInput(
     records,
     targets,
     cycle,
+    pendingCycleEmployType: record
+      ? undefined
+      : (await loadEmploymentCycle(tx, ctx, business.employeeId, cycle)).employType,
     originalPredecessor,
     overlay,
     predecessor: { id: originalPredecessor.id, values: values(originalPredecessor) },
@@ -325,7 +330,7 @@ async function plan(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBu
   const facts = new Map<string, RebuildFactResult>();
   const available = new Map<string, boolean>();
   for (;;) {
-    const result = planLateRebuild(input.records, input.predecessor, business.id, facts);
+    const result = planLateRebuild(input.records, input.predecessor, business.id, facts, input.pendingCycleEmployType);
     if ('steps' in result) return result.steps;
     for (const fact of result.missing) {
       const key = rebuildFactKey(fact);

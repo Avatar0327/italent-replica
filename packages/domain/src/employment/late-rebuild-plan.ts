@@ -1,3 +1,4 @@
+import { resolveCycleEmployType, type EmployType } from './employ-type.js';
 import type { FieldOriginKind } from './field-origins.js';
 
 interface RebuildField {
@@ -56,6 +57,7 @@ export function planLateRebuild(
   firstPredecessor: { readonly id: string; readonly values: ReadonlyMap<string, unknown> },
   landingId: string,
   facts: RebuildFacts,
+  pendingCycleEmployType?: EmployType,
 ): { readonly missing: readonly RebuildFact[] } | { readonly steps: readonly RebuildStep[] } {
   let previous = firstPredecessor;
   const steps: RebuildStep[] = [];
@@ -95,6 +97,11 @@ export function planLateRebuild(
         });
     }
     if (missing.length) return { missing };
+    if (record.id === landingId && pendingCycleEmployType !== undefined) {
+      // §6.5.1：系统派生值进入本轮结果，供后续复制，不生成普通继承来源。
+      const predecessorType = previous.values.get('preset:employType') as EmployType | null | undefined;
+      values.set('preset:employType', resolveCycleEmployType(predecessorType, pendingCycleEmployType));
+    }
     const step = { id: record.id, values, origins, changes, skipped };
     steps.push(step);
     previous = step;

@@ -26,7 +26,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
-import { changedInputFields, clearedTransferFields, tenantLocalDate } from '@italent/domain';
+import { changedInputFields, clearedTransferFields, resolveCycleEmployType, tenantLocalDate } from '@italent/domain';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
 import { readEmploymentSettings } from './configuration.js';
@@ -738,16 +738,20 @@ export async function selectEmploymentCycle(
   if (input.expectedStaffId && previous.staffId !== input.expectedStaffId) {
     throw new AppError('CONFLICT', '任职业务前后顺序不合法', { reason: 'EMPLOYMENT_CYCLE_MISMATCH' });
   }
+  return { cycle: await loadEmploymentCycle(tx, ctx, employeeId, previous.staffId), predecessor: previous };
+}
+
+export async function loadEmploymentCycle(tx: Tx, ctx: EmploymentContext, employeeId: string, staffId: string) {
   const [cycle] = rowsOf<EmploymentCycleRow>(
     await tx.execute(sql`
       SELECT id, entry_date::text AS "entryDate", entry_type AS "entryType", employ_type AS "employType"
       FROM employment_cycles
       WHERE tenant_id = ${ctx.tenantId} AND employee_id = ${employeeId}::uuid
-        AND id = ${previous.staffId}::uuid LIMIT 1
+        AND id = ${staffId}::uuid LIMIT 1
     `),
   );
   if (!cycle) throw new AppError('SERVICE_UNAVAILABLE', '任职周期不可用');
-  return { cycle, predecessor: previous };
+  return cycle;
 }
 
 interface PayloadAppendOptions {
@@ -1180,7 +1184,10 @@ function effectiveEmployType(payload: EmploymentPayloadRow, selected?: SelectedE
   if (payload.kind === 'intern_regularization') return 'internal';
   if (NEW_CYCLE_KINDS.includes(payload.kind)) return payload.fields.employType ?? 'internal';
   const sameCycle = selected?.predecessor?.staffId === selected?.cycle.id;
-  return (sameCycle ? selected?.predecessor?.fields.employType : null) ?? selected?.cycle.employType ?? 'internal';
+  return resolveCycleEmployType(
+    sameCycle ? selected?.predecessor?.fields.employType : null,
+    selected?.cycle.employType,
+  );
 }
 
 function customAudit(fields: Readonly<Record<string, unknown>>): Record<string, unknown> {
