@@ -21,6 +21,15 @@ import { patchItemSchema, type ItemPatch } from './item-validation.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  persistPosition,
+  positionPatch,
+  positionPatchOf,
+  validatePosition,
+  type PositionRow,
+} from './position-items.js';
 import { assertHeadPatch, loadAdjustment, persistHead, type AdjustmentView } from './service.js';
 import { rowOrgIds } from './submission.js';
 import { rejudgeApproverEdits, transferGate, type ApproverEditRecord } from './transfer-access.js';
@@ -39,15 +48,6 @@ import { assertWhole } from './whole-check.js';
 type Row = Readonly<Record<string, unknown>>;
 
 const ITEM_PREFIX = 'orgItems.';
-import {
-  authorizePosition,
-  persistPosition,
-  positionPatch,
-  positionPatchOf,
-  validatePosition,
-  type PositionRow,
-} from './position-items.js';
-
 const POSITION_PREFIX = 'positionItems.';
 type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow };
 const TRANSFER_PREFIX = 'transferItems.';
@@ -193,17 +193,23 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
   if (head) await authorizeApprover(tx, ctx, next, fields);
   await assertRowsInScope(tx, ctx, [...before, ...after]);
-  const transferEdits = await authorizeTransferEdits(tx, ctx, next, world, transferPatches, hidden);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const positionEdits = await planPositionEdits(tx, ctx, next, world, fields);
-  const revised = new Map(positionEdits.map(({ after }) => [after.id, after]));
-  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  const positionEdits = planPositionEdits(world, fields);
   const candidate = {
     ...world,
     items: planned.items,
-    positions: world.positions.map((row) => revised.get(row.id) ?? row),
-    transfers: world.transfers.map((row) => edited.get(row.id) ?? row),
+    positions: revisedPositions(world.positions, positionEdits, 'after'),
   };
+  for (const edit of positionEdits) {
+    await asRowMissing(async () => {
+      await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);
+      await validatePosition(tx, candidate, edit.after);
+    });
+    ctx.editRecords?.push(edit);
+  }
+  const transferEdits = await authorizeTransferEdits(tx, ctx, { ...world, view }, candidate, transferPatches, hidden);
+  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  candidate.transfers = world.transfers.map((row) => edited.get(row.id) ?? row);
   if (head) await assertHeadPatch(tx, candidate, head);
   await assertWhole(tx, candidate, ctx.now);
   if (head) await persistHead(tx, ctx, view, head);
@@ -213,12 +219,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   for (const edit of positionEdits) await persistPosition(tx, ctx, next, edit);
 }
 
-/**
- * 审批人改调动行（第 2 轮 P2-1）：行须存在、不是生成行、审批人看得到（任职范围、目标部门范围），否则与不存在同一 400；
- * 再按审批人当前权限走与申请人保存同一条授权链（transferGate：`EditApprovalIngApply` + 字段写权 + 范围 + 调动表单 +
- * 联动 / 带编，新旧两侧都判），范围类 404 与行不存在同一 400（存在性不外泄，F-339 ③）。返回改前改后的整行。
- */
-async function planPositionEdits(tx: Tx, ctx: ApprovalContext, view: AdjustmentView, world: ItemWorld, fields: Row) {
+function planPositionEdits(world: ItemWorld, fields: Row) {
   const raw = new Map<string, Record<string, unknown>>();
   for (const [code, entries] of Object.entries(fields)) {
     if (!code.startsWith(POSITION_PREFIX)) continue;
@@ -237,40 +238,43 @@ async function planPositionEdits(tx: Tx, ctx: ApprovalContext, view: AdjustmentV
     if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
     const before = world.positions.find((row) => row.id === id);
     if (!before) throw invalid('positionItems', ROW_MISSING);
-    const after = positionPatchOf(before, patch.data);
-    const edit: PositionEdit = { section: 'position', before, after };
-    await asRowMissing(async () => {
-      await authorizePosition(tx, approverDeps(ctx), ctx, view, edit, true);
-      await validatePosition(tx, world, after);
-    });
-    edits.push(edit);
-    ctx.editRecords?.push(edit);
+    edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
   }
   return edits;
 }
 
+function revisedPositions(rows: readonly PositionRow[], edits: readonly PositionEdit[], side: 'before' | 'after') {
+  const revised = new Map(edits.map((edit) => [edit[side].id, edit[side]]));
+  return rows.map((row) => revised.get(row.id) ?? row);
+}
+
+/**
+ * 审批人改调动行（第 2 轮 P2-1）：行须存在、不是生成行、审批人看得到（任职范围、目标部门范围），否则与不存在同一 400；
+ * 再按审批人当前权限走与申请人保存同一条授权链（transferGate：`EditApprovalIngApply` + 字段写权 + 范围 + 调动表单 +
+ * 联动 / 带编，新旧两侧都判），范围类 404 与行不存在同一 400（存在性不外泄，F-339 ③）。返回改前改后的整行。
+ */
 async function authorizeTransferEdits(
   tx: Tx,
   ctx: ApprovalContext,
-  view: AdjustmentView,
   world: ItemWorld,
+  candidate: ItemWorld,
   patches: ReadonlyMap<string, TransferPatch>,
   hiddenOrg: ReadonlySet<string>,
 ): Promise<[TransferItem, TransferItem][]> {
   if (!patches.size) return [];
   const rows = [...patches.keys()].map((rowId) => world.transfers.find((row) => row.id === rowId));
-  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, view.id, hiddenOrg);
+  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, world.view.id, hiddenOrg);
   if (rows.some((row) => !row || row.generatedByItemId || hiddenRows.has(row.id))) {
     throw invalid('transferItems', ROW_MISSING);
   }
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-  const gate = transferGate(approverDeps(ctx), base, 'current_approver');
+  const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: world, after: candidate });
   const edits: [TransferItem, TransferItem][] = [];
   for (const row of rows as TransferItem[]) {
     const draft = draftOf(row, patches.get(row.id)!);
     const prepared = await asRowMissing(async () => {
-      assertOrgItemTarget(world, draft, hiddenOrg);
-      return gate.save(tx, view, row.employeeId, draft, row);
+      assertOrgItemTarget(candidate, draft, hiddenOrg);
+      return gate.save(tx, candidate.view, row.employeeId, draft, row);
     });
     const after = { ...row, ...draft, ...resolved(prepared) };
     edits.push([row, after]);
@@ -352,15 +356,16 @@ export async function replayApproverEdit(
       if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
       await authorizeApprover(tx, ctx, view, fields);
       const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-      await rejudgeApproverEdits(
-        tx,
-        approverDeps(ctx),
-        base,
-        view,
-        records.filter((record): record is ApproverEditRecord => !('section' in record)),
-      );
-      for (const record of records)
-        if ('section' in record) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
+      const transfers = records.filter((record): record is ApproverEditRecord => !('section' in record));
+      const positions = records.filter((record): record is PositionEdit => 'section' in record);
+      const current = transfers.length && positions.length ? await loadPositions(tx, ctx.tenantId, id) : undefined;
+      // 重放使用首次编辑记录的新旧职位，且仍以当前权限判断两侧范围。
+      const sides = current && {
+        before: { positions: revisedPositions(current, positions, 'before') },
+        after: { positions: revisedPositions(current, positions, 'after') },
+      };
+      await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
+      for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
     },
     id,
   );

@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, jobPositionVersions, orgAdjustmentPositionItems as table, type Tx } from '@italent/db';
-import { isInAdjustmentRange, MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
+import {
+  isInAdjustmentRange,
+  MODULE_OBJECTS,
+  ORG_ADJUSTMENT_OBJECT_CODE,
+  ORG_ADJUSTMENT_SECTION_FIELDS,
+} from '@italent/domain';
 import { z } from 'zod';
 import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
@@ -15,6 +20,7 @@ import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
+import type { OrgItem } from './items-store.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -98,11 +104,11 @@ export function positionPatchOf(row: PositionRow, patch: PositionPatch): Positio
   };
 }
 
-async function anchorOrg(tx: Tx, tenantId: string, adjustmentId: string, itemId: string) {
+async function anchorOrg(tx: Tx, row: PositionRow, items?: readonly OrgItem[]) {
   const { loadItems } = await import('./items-store.js');
-  const rows = new Map((await loadItems(tx, tenantId, adjustmentId)).map((row) => [row.id, row]));
+  const rows = new Map((items ?? (await loadItems(tx, row.tenantId, row.adjustmentId))).map((item) => [item.id, item]));
   const seen = new Set<string>();
-  let id: string | null = itemId;
+  let id = row.orgItemId;
   while (id && !seen.has(id)) {
     seen.add(id);
     const row = rows.get(id);
@@ -114,7 +120,7 @@ async function anchorOrg(tx: Tx, tenantId: string, adjustmentId: string, itemId:
 }
 
 /** 源、实际新组织、上级职位及基线组织均按当前范围复核；同单新组织先以其既有祖先验权。 */
-export async function positionOrganizations(tx: Tx, row: PositionRow, date: string) {
+export async function positionOrganizations(tx: Tx, row: PositionRow, date: string, items?: readonly OrgItem[]) {
   const current = await positionBase(tx, row, date);
   const original = await positionOriginal(tx, row);
   const parents = [
@@ -127,8 +133,22 @@ export async function positionOrganizations(tx: Tx, row: PositionRow, date: stri
     const record = await loadJobObject(tx, row.tenantId, 'positions', parent, date, true);
     if (record?.orgId) parentOrgs.push(record.orgId);
   }
-  const target = row.orgItemId ? await anchorOrg(tx, row.tenantId, row.adjustmentId, row.orgItemId) : row.orgId;
+  const target = row.orgItemId ? await anchorOrg(tx, row, items) : row.orgId;
   return [current?.orgId, original?.orgId, target, ...parentOrgs].filter((id): id is string => !!id);
+}
+
+/** §6.3：新增的旧侧与删除的新侧为空，显式清空上级仍算一次字段写入。 */
+function positionFieldWrites({ before, after }: PositionChange) {
+  const value = (row: PositionRow | null, key: keyof PositionRow) => {
+    if (key === 'orgId' && row?.orgItemId) return `item:${row.orgItemId}`;
+    if (key === 'parentPositionId') return row?.parentSpecified ? (row.parentPositionId ?? '') : null;
+    return row?.[key] ?? null;
+  };
+  const fields = ORG_ADJUSTMENT_SECTION_FIELDS.positionItems.filter((code) => {
+    const key = code.slice('positionItems.'.length) as keyof PositionRow;
+    return value(before, key) !== value(after, key);
+  });
+  return Object.fromEntries(fields.map((field) => [field, null]));
 }
 
 export async function authorizePosition(
@@ -149,7 +169,6 @@ export async function authorizePosition(
     subjectOrgId: view.approvalSubjectOrgId,
     orgIds: [],
   });
-  await requireObjectWrite(authorize, ctx, { objectCode: OBJECT, operation: 'update', payload: {} });
   if (row.adjustmentId !== view.id) throw positionMissing();
   const orgIds = (await Promise.all(sides.map((side) => positionOrganizations(tx, side, view.effectiveDate)))).flat();
   try {
@@ -161,6 +180,16 @@ export async function authorizePosition(
   const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, POSITION);
   if (orgIds.some((orgId) => !scopeAllows(scope, { orgId }))) throw positionMissing();
   const base = row.adjustType === 4 ? await positionBase(tx, row, view.effectiveDate) : undefined;
+  // 复制补齐的名称和职务也会落入申请单，须在写前按补齐后的值授权。
+  const after =
+    base && change.after && !change.before
+      ? { ...row, name: row.name ?? base.name, postId: row.postId ?? base.postId ?? null }
+      : change.after;
+  await requireObjectWrite(authorize, ctx, {
+    objectCode: OBJECT,
+    operation: 'update',
+    payload: positionFieldWrites({ before: change.before, after }),
+  });
   await requireObjectWrite(authorize, ctx, {
     objectCode: POSITION,
     operation,

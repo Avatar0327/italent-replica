@@ -65,7 +65,8 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
           button: [OBJECT, ...HEAD_BUTTONS.update],
         });
         const row = itemId && (await loadPositions(tx, ctx.tenantId, id)).find((position) => position.id === itemId);
-        if (row) await authorizePosition(tx, deps, ctx, view, { before: row, after: null });
+        if (row)
+          await authorizePosition(tx, deps, ctx, view, { before: row, after: operation === 'delete' ? null : row });
       },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);

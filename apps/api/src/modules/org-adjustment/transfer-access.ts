@@ -38,6 +38,7 @@ import { notEligible } from '../transfer/linkage/validation.js';
 import { previewTransferChecked } from '../transfer/preview.js';
 import { normalizeTransferInput, requireTransferWrite } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
 import { loadPositions, positionOrganizations, positionReference } from './position-items.js';
@@ -270,6 +271,26 @@ export function assertLinkageSupported(linkage: unknown): void {
   });
 }
 
+type PositionReferences = Pick<ItemWorld, 'positions'> & Partial<Pick<ItemWorld, 'items' | 'view'>>;
+type PositionSides = { before: PositionReferences; after: PositionReferences };
+
+async function authorizePositionReference(
+  tx: Tx,
+  env: Env,
+  view: View,
+  state: PositionReferences,
+  row: TransferContent,
+) {
+  const position = state.positions.find((item) => item.id === row.positionItemId);
+  const sideView = state.view ?? view;
+  if (position)
+    await authorizeItem(tx, env.deps, env.base, {
+      subjectOrgId: sideView.approvalSubjectOrgId,
+      orgIds: await positionOrganizations(tx, position, sideView.effectiveDate, state.items),
+    });
+  positionReference(state.positions, row);
+}
+
 async function saveRow(
   tx: Tx,
   env: Env,
@@ -278,6 +299,7 @@ async function saveRow(
   draft: TransferContent,
   before: TransferItem | null,
   touched?: Readonly<Record<string, null>>,
+  positionSides?: PositionSides,
 ) {
   assertLinkageSupported(draft.linkage);
   const ctx = await employment(tx, env);
@@ -286,17 +308,14 @@ async function saveRow(
   const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
   const virtual = draft.positionItemId || before?.positionItemId;
   if (virtual) {
-    const positions = await loadPositions(tx, ctx.tenantId, view.id);
-    for (const side of [before, draft]) {
-      if (!side) continue;
-      const row = positions.find((item) => item.id === side.positionItemId);
-      if (row)
-        await authorizeItem(tx, env.deps, env.base, {
-          subjectOrgId: view.approvalSubjectOrgId,
-          orgIds: await positionOrganizations(tx, row, view.effectiveDate),
-        });
-      positionReference(positions, side);
-    }
+    const sides =
+      positionSides ??
+      (await loadPositions(tx, ctx.tenantId, view.id).then((positions) => ({
+        before: { positions },
+        after: { positions },
+      })));
+    if (before?.positionItemId) await authorizePositionReference(tx, env, view, sides.before, before);
+    if (draft.positionItemId) await authorizePositionReference(tx, env, view, sides.after, draft);
   }
   const input = virtual
     ? {
@@ -368,10 +387,12 @@ export function transferGate(
   deps: TransferAuthorityDeps,
   base: TenantContext,
   actor: TransferActor = 'applicant',
+  positionSides?: PositionSides,
 ): TransferGate {
   const env: Env = { deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
   return {
-    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
+    save: (tx, view, employeeId, draft, before) =>
+      saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate({ ...env, button: undefined }),
@@ -419,7 +440,8 @@ export async function rejudgeApproverEdits(
   base: TenantContext,
   view: AdjustmentView,
   edits: readonly ApproverEditRecord[],
+  positionSides?: PositionSides,
 ): Promise<void> {
-  const env: Env = { deps, base, button: HEAD_BUTTONS.approve };
-  for (const { before, after } of edits) await saveRow(tx, env, view, after.employeeId, after, before);
+  const gate = transferGate(deps, base, 'current_approver', positionSides);
+  for (const { before, after } of edits) await gate.save(tx, view, after.employeeId, after, before);
 }
