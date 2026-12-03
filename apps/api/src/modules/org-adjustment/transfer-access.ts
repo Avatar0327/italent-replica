@@ -25,6 +25,7 @@ import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { requireTransferSource } from '../transfer/access.js';
+import { prepareHeadTransferBatch } from '../transfer/head-batch.js';
 import {
   authorizeContractChange,
   authorizeLinkageWrite,
@@ -324,10 +325,33 @@ const GENERATED_TOUCHED = { 'transferItems.employeeId': null } as const;
 const isGeneratedRow = (before: TransferItem | null, after: TransferContent | null) =>
   Boolean(before?.generatedByItemId ?? (after as Partial<TransferItem> | null)?.generatedByItemId);
 
+async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
+  const ctx = await employment(tx, env);
+  const batch = await prepareHeadTransferBatch(tx, ctx, ids, view.effectiveDate);
+  const authorized = new Map<string, Promise<LinkageAccess>>();
+  return {
+    currentFields: batch.currentFields,
+    async save(employeeId: string, draft: TransferContent) {
+      // 只有 head-change 的无附加联动、无带编新建可合并相同部门和相同字段的授权。
+      if (draft.linkage || draft.withEstablishment)
+        return saveRow(tx, env, view, employeeId, draft, null, GENERATED_TOUCHED);
+      const key = JSON.stringify([draft.departmentId, Object.keys(changedTransferFields(null, draft))]);
+      const access =
+        authorized.get(key) ?? authorizeChange(tx, env, view, ctx, employeeId, null, draft, GENERATED_TOUCHED);
+      authorized.set(key, access);
+      await access;
+      return batch.save(employeeId, transferRaw(view.effectiveDate, draft));
+    },
+  };
+}
+
 /** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
 function generatedGate(env: Env): TransferGate {
   return {
     save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
+    ...(env.actor === 'current_approver'
+      ? { headBatch: (tx: Tx, view: View, ids: readonly string[]) => headBatch(tx, env, view, ids) }
+      : {}),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate(env),

@@ -191,13 +191,20 @@ async function generate(
   const found = await candidates(tx, world, item, reasons);
   if (!found.length) return [];
   const generated = gate.generated();
-  for (const entry of found) await generated.reach(tx, entry.employeeId);
+  const batch = await generated.headBatch?.(
+    tx,
+    world.view,
+    found.map((entry) => entry.employeeId),
+  );
+  if (!batch) for (const entry of found) await generated.reach(tx, entry.employeeId);
   const wanted = withManagers(world, item, found);
   const view = world.view;
   const type = await presetType(tx, ctx, view);
   const prepared = [];
   for (const entry of wanted) {
-    const fields = (await findCurrentRecord(tx, ctx.tenantId, entry.employeeId, view.effectiveDate))?.fields;
+    const fields = batch
+      ? await batch.currentFields(entry.employeeId)
+      : (await findCurrentRecord(tx, ctx.tenantId, entry.employeeId, view.effectiveDate))?.fields;
     if (!fields?.departmentId) throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
     const draft: TransferContent = {
       ...EMPTY,
@@ -209,7 +216,10 @@ async function generate(
       transferTypeCode: HEAD_TRANSFER_TYPE,
       formId: type.formId,
     };
-    prepared.push({ entry, draft, input: await generated.save(tx, view, entry.employeeId, draft, null) });
+    const input = batch
+      ? await batch.save(entry.employeeId, draft)
+      : await generated.save(tx, view, entry.employeeId, draft, null);
+    prepared.push({ entry, draft, input });
   }
   assertTransferLimit(kept.length + wanted.length);
   const taken = new Set(kept.map((row) => row.employeeId));
