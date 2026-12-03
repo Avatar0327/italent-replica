@@ -194,7 +194,7 @@ function report(path: string): Obligation[] {
         {
           role: 'scope',
           unit: `${DATA}#exitRows`,
-          anchor: "movementDimension(a.tenantId, a.cohort, 'groupValue', record, sql\`prev.cohort_group_value\`)",
+          anchor: "movementDimension(a.tenantId, a.cohort, 'groupValue', record, sql`prev.cohort_group_value`)",
         },
         {
           role: 'impl',

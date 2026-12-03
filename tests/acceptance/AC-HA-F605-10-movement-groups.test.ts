@@ -133,8 +133,17 @@ async function fixture() {
   );
 
   // 底表非空，最新记录快照显式清空。两段都验，防止入职或离职 SQL 用 COALESCE。
-  const blank = await w.hire('合成清空任职', '2026-02-01', inside, { placeRegionCode: '110000' });
-  const blankEntry = (await w.x.session.records(blank.id, '2026-02-01')).find((r) => r.isCurrent)!;
+  const blank = await w.x.session.employee('合成清空任职');
+  const blankEntry = await w.x.session.business(
+    blank.id,
+    {
+      kind: 'hire',
+      mode: 'direct',
+      effectiveDate: '2026-02-01',
+      fields: { employType: 'internal', departmentId: inside.id, placeRegionCode: '110000' },
+    },
+    blank.revision,
+  );
   const blankPredecessor = await adjust(blank.id, '2026-04-01', { placeRegionCode: '110000' });
   for (const record of [blankPredecessor, blankEntry]) {
     const response = await w.x.session.request('PATCH', `/records/${record.id}`, {
@@ -166,7 +175,8 @@ beforeAll(async () => {
 });
 
 function route(code: string, query = '', file = false) {
-  return `${root}/${code}${file ? '/export' : ''}?asOf=${MOVEMENT_TODAY}&departmentId=${x.parent.id}${query ? `&${query}` : ''}`;
+  const params = `asOf=${MOVEMENT_TODAY}&departmentId=${x.parent.id}`;
+  return `${root}/${code}${file ? '/export' : ''}?${params}${query ? `&${query}` : ''}`;
 }
 function logs() {
   return exportLogs(x.w.db, x.w.tenantId, HR_MOVEMENT_REPORT_OBJECT);
