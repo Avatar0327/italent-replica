@@ -886,6 +886,7 @@ export async function validateTransferReposition(
 
 interface MaterializeOptions {
   forwardUpdate?: boolean;
+  rebuilt?: ForwardValues & { readonly origins: readonly FieldOriginDraft[] };
   forwardTrigger?: 'import';
   establishmentWarnings?: EstablishmentWarning[];
   /** 离职落地（exit-activation.ts）：不作为状态传播的来源（设计 §5.6）。 */
@@ -962,9 +963,10 @@ async function resolveLanding(
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
   effective: { staffId: string; predecessor: EmploymentRecord | null },
+  rebuilt?: MaterializeOptions['rebuilt'],
 ) {
-  const resolved = await resolveEffectiveInheritance(tx, ctx, business.payload, effective);
-  return recordLandingResolutions(tx, ctx, business, resolved, effective);
+  const resolved = await resolveEffectiveInheritance(tx, ctx, { ...business.payload, ...rebuilt }, effective);
+  return recordLandingResolutions(tx, ctx, business, resolved, effective, rebuilt?.origins);
 }
 
 type LandingResolved = Awaited<ReturnType<typeof resolveEffectiveInheritance>>;
@@ -975,6 +977,7 @@ async function recordLandingResolutions(
   business: LockedEmploymentBusiness,
   resolved: LandingResolved,
   effective: { staffId: string; predecessor: EmploymentRecord | null },
+  origins: readonly FieldOriginDraft[] = [],
 ) {
   // 落地时延迟字段都已解析，谓词看到的是已确定的部门。
   const candidate = { fields: resolved.fields, deferredFieldCodes: [] };
@@ -991,7 +994,7 @@ async function recordLandingResolutions(
     : resolved;
   const resolutions = [...resolved.resolutions, ...(reopened.length ? reopenedBase.resolutions : [])];
   const final = { ...reopenedBase, resolutions };
-  const rows = landingRows(final);
+  const rows = [...origins, ...landingRows(final)];
   const settled = await settleFieldValues(
     tx,
     ctx,
@@ -1044,10 +1047,16 @@ export async function materializeEmploymentRecord(
   const newCycle = NEW_CYCLE_KINDS.includes(payload.kind);
   const selected = await cycleForMaterialization(tx, ctx, business, newCycle, position);
   const { staffId, entryDate, traineeStartDate, sourceStaffId } = cycleIdentity(payload, selected);
-  const inherited = await resolveLanding(tx, ctx, business, {
-    staffId: sourceStaffId,
-    predecessor: selected?.predecessor ?? null,
-  });
+  const inherited = await resolveLanding(
+    tx,
+    ctx,
+    business,
+    {
+      staffId: sourceStaffId,
+      predecessor: selected?.predecessor ?? null,
+    },
+    options.rebuilt,
+  );
   const employType = effectiveEmployType(payload, selected);
   const fields = await materializedFields(tx, ctx, business, inherited, employType, position.order, traineeStartDate);
   await requireScopedEmploymentObject(tx, ctx, business.employeeId, fields.departmentId);

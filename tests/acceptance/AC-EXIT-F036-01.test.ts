@@ -1,7 +1,7 @@
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { endWorld } from './AC-INTERN-end-support.js';
-import { landingState } from './AC-ORG-38-support.js';
+import { approveTask, landingState } from './AC-ORG-38-support.js';
 
 const database = useTestDb();
 
@@ -12,7 +12,8 @@ it('AC-EXIT-F036-01 迟到结束实习先拒绝原区间，失败前没有改期
   const regularization = await w.applyRegularization(employee.id, '2026-10-22');
   const exit = await w.terminateOk(employee.id, { endDate: '2026-10-20', confirmed: true });
   expect(exit.status).toBe('approved');
-  expect(await w.approveAt(regularization, '2026-10-23T01:00:00Z')).toBe('effective');
+  await approveTask(db, w.session.tenant.id, regularization, '2026-10-23T01:00:00Z');
+  expect(await w.statusOf(regularization)).toBe('effective');
 
   const state = () => landingState(db, w.session.tenant.id, employee.id);
   const before = await state();

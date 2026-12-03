@@ -42,3 +42,18 @@ it('AC-TRF-74 原区间只在 beginLanding 改期前读取一次，区间拒绝�
   const all = files.map(([, source]) => source).join('\n');
   expect(all.match(/function assertNoRebuildRequired\(([^)]*)\)/)?.[1]).not.toMatch(/\b(?:tx|Tx)\b/);
 });
+
+it('AC-TRF-74 系统身份只由定时生效队列构造', () => {
+  const constructions = files.flatMap(([file, source]) =>
+    source
+      .split('\n')
+      .filter((line) => /\{\s*kind:\s*'system'\s*\}/.test(line) && !line.includes('type RebuildActor'))
+      .map((line) => ({ file, line })),
+  );
+  expect(constructions).toEqual([
+    {
+      file: 'activation-service.ts',
+      line: expect.stringMatching(/trigger === 'scheduler'\s*\?\s*\{ kind: 'system' \}/),
+    },
+  ]);
+});

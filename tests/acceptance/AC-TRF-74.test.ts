@@ -2,7 +2,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
 import { personnelHooks } from '../../apps/api/src/modules/employment/personnel-hooks.js';
-import { edit, landingState, rename } from './AC-ORG-38-support.js';
+import { approveTask, edit, landingState, rename } from './AC-ORG-38-support.js';
 import { activationWorld, seedLegacyOrgDeactivation } from './AC-TRF-activation-support.js';
 
 const database = useTestDb();
@@ -175,10 +175,13 @@ it('AC-TRF-74 段 ④ 写到中途失败时，改期、载荷、时间轴及台�
   const w = await activationWorld(db, 'f036-rollback');
   const { employee, hire } = await w.hired();
   const late = await w.approve(await w.apply(employee.id, p, {}), at('2026-10-01'));
-  await rename(w, w.from, '2026-10-07');
+  const org = await rename(w, w.from, '2026-10-07');
+  await rename(w, org, '2026-10-11');
   w.session.setNow(at('2026-10-09'));
   await edit(w, hire.id, { place: '更正地点' });
-  const target = (await w.session.records(employee.id, '2026-10-09')).find(({ kind }) => kind === 'org_adjustment')!;
+  const target = (await w.session.records(employee.id, '2026-10-11')).find(
+    ({ effectiveDate }) => effectiveDate === '2026-10-11',
+  )!;
   const state = () => landingState(db, w.session.tenant.id, employee.id);
   const before = await state();
   const sync = personnelHooks.sync;
@@ -200,6 +203,73 @@ it('AC-TRF-74 段 ④ 写到中途失败时，改期、载荷、时间轴及台�
     expect(
       (await w.auditEvents(target.id)).filter(({ action }) => action === 'employment.org-adjustment.rebased'),
     ).toEqual([]);
+  } finally {
+    port.mockRestore();
+  }
+});
+
+it.each(['B', 'C'] as const)('AC-TRF-74 路径 %s 前序未解决时不写改期、任职与台账', async (path) => {
+  const { db } = database();
+  const w = await activationWorld(db, `f036-block-${path}`);
+  const { employee } = await w.hired();
+  const day = '2026-10-03';
+  const late =
+    path === 'C'
+      ? await w.session.business(
+          employee.id,
+          {
+            kind: 'transfer',
+            mode: 'direct',
+            effectiveDate: p,
+            fields: { departmentId: w.from.id, isDepartmentHead: true },
+          },
+          (await w.session.getEmployee(employee.id)).revision,
+        )
+      : await w.approve(await w.apply(employee.id, p, {}), at('2026-10-01'));
+  const prior = await w.approve(await w.apply(employee.id, day, { departmentId: w.to.id }), at('2026-10-01'));
+  await seedLegacyOrgDeactivation(w, day);
+  expect(await w.runScheduler(at(day))).toMatchObject({ failed: [prior.id], errors: [] });
+  const state = () => landingState(db, w.session.tenant.id, employee.id);
+  const before = await state();
+  expect(await w.runScheduler(at(a))).toMatchObject({ suspended: [late.id], activated: [], failed: [], errors: [] });
+  expect((await w.business(late.id)).activation).toMatchObject({
+    status: 'suspended',
+    failureReason: 'PREDECESSOR_FAILED',
+    blockedByBusinessId: prior.id,
+  });
+  expect(await state()).toEqual(before);
+  expect((await w.retry(late, at(a))).status).toBe(409);
+  expect(await state()).toEqual(before);
+});
+
+it('AC-TRF-74 路径 A 新保存点回滚改期与落地，审批待办仍办结', async () => {
+  const { db } = database();
+  const w = await activationWorld(db, 'f036-approval-savepoint');
+  const { employee } = await w.hired();
+  const late = await w.apply(employee.id, p, {});
+  const state = () => landingState(db, w.session.tenant.id, employee.id);
+  const before = await state();
+  const sync = personnelHooks.sync;
+  const port = vi.spyOn(personnelHooks, 'sync').mockImplementation(async (...args) => {
+    if (args[3] === late.id)
+      throw new AppError('CONFLICT', '测试注入：审批落地失败', {
+        activationFailure: { reason: 'RULE_REJECTED', detail: { code: 'TEST_APPROVAL_LANDING_FAILURE' } },
+      });
+    await sync(...args);
+  });
+  try {
+    await approveTask(db, w.session.tenant.id, late.id, at(a));
+    expect(await w.business(late.id)).toMatchObject({
+      status: 'approved',
+      effectiveDate: p,
+      activation: { status: 'failed', failureReason: 'RULE_REJECTED' },
+    });
+    expect(await state()).toEqual(before);
+    const audits = await w.auditEvents(late.id);
+    expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual([]);
+    expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toMatchObject([
+      { after: { reason: 'RULE_REJECTED', detail: { code: 'TEST_APPROVAL_LANDING_FAILURE' } } },
+    ]);
   } finally {
     port.mockRestore();
   }

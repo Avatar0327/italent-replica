@@ -5,7 +5,7 @@ import type { ActivationWorld } from './AC-TRF-activation-support.js';
 import { tenantApi } from './support/tenant-api.js';
 
 export async function rename(
-  w: ActivationWorld,
+  w: Pick<ActivationWorld, 'db' | 'session'>,
   org: { id: string; revision: number; name: string },
   effectiveDate: string,
 ) {
@@ -48,4 +48,34 @@ export function landingState(db: Db, tenant: string, employee: string) {
         FROM employment_propagation_commands WHERE tenant_id=${tenant} AND employee_id=${employee} ORDER BY seq`),
     ),
   }));
+}
+
+/** 读取真实待办的办理人和 revision，再由审批中心入口提交。 */
+export async function approveTask(db: Db, tenant: string, businessId: string, at: string) {
+  const [task] = await withTenant(db, tenant, async (tx) =>
+    resultRows<{
+      id: string;
+      assignee: string;
+      revision: number;
+    }>(
+      await tx.execute(sql`
+    SELECT t.id, t.assignee_user_id AS assignee, i.revision FROM approval_tasks t
+    JOIN approval_instances i ON i.tenant_id=t.tenant_id AND i.id=t.instance_id
+    WHERE t.tenant_id=${tenant} AND i.business_id=${businessId} AND t.status='pending'
+  `),
+    ),
+  );
+  expect(task).toBeDefined();
+  const api = tenantApi(db, { clock: () => new Date(at) });
+  const response = await api.request('POST', `/api/tenant/approval/tasks/${task!.id}/approve`, {
+    user: task!.assignee,
+    tenant,
+    ifMatch: task!.revision,
+    body: {},
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    status: 'approved',
+    tasks: expect.arrayContaining([expect.objectContaining({ id: task!.id, status: 'approved' })]),
+  });
 }

@@ -1,3 +1,4 @@
+import type { LandingOptions } from './late-rebuild.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 /**
  * 到期待生效业务的落地（R1-T08）：定时任务与 HR 重试共用同一条按序推进逻辑。
@@ -100,6 +101,7 @@ export async function activateDueBusinesses(
   trigger: Exclude<ActivationTrigger, 'approval'>,
   retryBusinessId?: string,
 ): Promise<ActivationResult> {
+  const options: LandingOptions = { trigger, actor: trigger === 'scheduler' ? { kind: 'system' } : null };
   const result: ActivationResult = { activated: [], failed: [], suspended: [] };
   let queue = await dueQueue(tx, ctx, employeeId);
   // 本轮尚未解决的前序，按队列顺序：失败未修正的、本轮失败的、被挂起的。每条后序对照全部而不只是最近一次失败，
@@ -131,7 +133,7 @@ export async function activateDueBusinesses(
     // 走过离职门禁的离职 / 退休（有扩展行）；可信造数（无扩展行）保持其他业务的 activate 端口行为
     if (isExitKind(item.kind) && (await loadExitRequest(tx, ctx.tenantId, item.id))) {
       // 离职只经 activateExit 单一编排器：它自己记生效尝试（生效 / 失败 / 挂起），这里只汇总结果
-      const outcome = await activateExit(tx, { ...ctx, expectedRevision: item.revision }, item.id, { trigger });
+      const outcome = await activateExit(tx, { ...ctx, expectedRevision: item.revision }, item.id, options);
       if (outcome.outcome === 'effective') {
         result.activated.push(item.id);
         queue = await dueQueue(tx, ctx, employeeId);
@@ -154,7 +156,7 @@ export async function activateDueBusinesses(
       }
       continue;
     }
-    const failure = await activateWithJudgement(tx, ctx, item);
+    const failure = await activateWithJudgement(tx, ctx, item, options);
     if (failure) {
       await recordActivationAttempt(tx, ctx, item, { outcome: 'failed', trigger, ...failure });
       result.failed.push(item.id);

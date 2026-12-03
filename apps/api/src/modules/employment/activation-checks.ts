@@ -1,4 +1,4 @@
-import { postponeLateTransfer } from './late-transfer.js';
+import { beginLanding, finishLanding, type LandingOptions } from './late-rebuild.js';
 import { assertPredecessorsSettled } from './linkage-dependency.js';
 import { resolveLateExecution, tenantLocalDate } from '@italent/domain';
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
@@ -201,6 +201,7 @@ export async function activateWithJudgement(
   tx: Tx,
   ctx: EmploymentContext,
   item: PendingActivation,
+  options: LandingOptions = { trigger: 'retry', actor: null },
 ): Promise<ActivationFailure | null> {
   // 定时生效与重试都属于迟到执行：联动按实际执行日对齐（DEC-186，transfer/linkage/execute.ts）。
   ctx = { ...ctx, deferredExecution: true };
@@ -217,7 +218,7 @@ export async function activateWithJudgement(
           activationFailure: { reason: 'EMPLOYEE_DEPARTED_BEFORE_TRANSFER', detail: { businessId: item.id } },
         });
       if (item.materialized && item.kind === 'transfer') {
-        await postponeLateTransfer(savepoint, ctx, business);
+        await finishLanding(savepoint, ctx, await beginLanding(savepoint, ctx, business, options));
         if (item.reminderOnly && item.effectiveDate < tenantLocalDate(ctx.now, ctx.timezone))
           await bumpEmploymentBusiness(savepoint, ctx, business);
       }
@@ -229,7 +230,7 @@ export async function activateWithJudgement(
           : transitionEmployment(
               savepoint,
               { ...ctx, expectedRevision: item.revision },
-              { id: item.id, action: 'activate' },
+              { id: item.id, action: 'activate', landing: options },
             ));
       return null;
     });

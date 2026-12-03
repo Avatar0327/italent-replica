@@ -1,0 +1,103 @@
+import type { FieldOriginKind } from './field-origins.js';
+
+interface RebuildField {
+  readonly fieldCode: string;
+  readonly originKind: Extract<FieldOriginKind, 'inherit' | 'copy' | 'resolved'>;
+  readonly sourceRecordId: string | null;
+}
+
+interface RebuildRecord {
+  readonly id: string;
+  readonly date: string;
+  readonly to: string | null;
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly fields: readonly RebuildField[];
+}
+
+export interface RebuildFact {
+  readonly fieldCode: string;
+  readonly value: string;
+  readonly date: string;
+  readonly window?: { readonly targetId: string; readonly from: string; readonly to: string | null };
+}
+
+type RejectReason = 'REFERENCE_UNAVAILABLE' | 'REPORTING_CYCLE';
+export type RebuildFactResult = true | RejectReason;
+export type RebuildFacts = ReadonlyMap<string, RebuildFactResult>;
+
+export const rebuildFactKey = ({ fieldCode, value, date, window }: RebuildFact) =>
+  JSON.stringify([fieldCode, value, date, window?.targetId, window?.from, window?.to]);
+
+const referenceFields = new Set([
+  'preset:departmentId',
+  'preset:positionId',
+  'preset:postId',
+  'preset:levelId',
+  'preset:gradeId',
+  'preset:sequenceId',
+  'preset:professionalLineId',
+  'preset:directManagerId',
+  'preset:dottedManagerId',
+]);
+
+export interface RebuildStep {
+  readonly id: string;
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly origins: readonly (RebuildField & { readonly value: unknown })[];
+  readonly changes: readonly string[];
+  readonly skipped: readonly { readonly field: string; readonly reason: RejectReason }[];
+}
+
+const same = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+
+/** F-036 §6.3：按最终位置单遍求值。遇到第一条缺事实的记录，返回它需要的全部事实键。 */
+export function planLateRebuild(
+  records: readonly RebuildRecord[],
+  firstPredecessor: { readonly id: string; readonly values: ReadonlyMap<string, unknown> },
+  landingId: string,
+  facts: RebuildFacts,
+): { readonly missing: readonly RebuildFact[] } | { readonly steps: readonly RebuildStep[] } {
+  let previous = firstPredecessor;
+  const steps: RebuildStep[] = [];
+  for (const record of records) {
+    const values = new Map(record.values);
+    const origins: RebuildStep['origins'][number][] = [];
+    const changes: string[] = [];
+    const skipped: RebuildStep['skipped'][number][] = [];
+    const missing: RebuildFact[] = [];
+    for (const field of record.fields) {
+      const { fieldCode } = field;
+      const value = previous.values.get(fieldCode) ?? null;
+      const changed = !same(record.values.get(fieldCode), value);
+      if (changed && record.id !== landingId && typeof value === 'string' && referenceFields.has(fieldCode)) {
+        const fact: RebuildFact = {
+          fieldCode,
+          value,
+          date: record.date,
+          ...(fieldCode === 'preset:directManagerId' && record.to !== record.date
+            ? { window: { targetId: record.id, from: record.date, to: record.to } }
+            : {}),
+        };
+        const result = facts.get(rebuildFactKey(fact));
+        if (result === undefined) missing.push(fact);
+        else if (result !== true) skipped.push({ field: fieldCode.slice('preset:'.length), reason: result });
+        if (result !== true) continue;
+      }
+      if (changed) {
+        values.set(fieldCode, value);
+        changes.push(fieldCode);
+      }
+      if (changed || field.sourceRecordId !== previous.id)
+        origins.push({
+          ...field,
+          value,
+          sourceRecordId: previous.id,
+        });
+    }
+    if (missing.length) return { missing };
+    const step = { id: record.id, values, origins, changes, skipped };
+    steps.push(step);
+    previous = step;
+  }
+  return { steps };
+}

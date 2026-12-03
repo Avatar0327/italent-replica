@@ -170,7 +170,10 @@ async function sweepTenant(
   for (const employeeId of batch) {
     try {
       const outcome = await withTenant(db, tenant.id, async (tx) => {
-        const lock = await lockTransferParticipants(tx, ctx, employeeId, [], { skipLocked: true });
+        const lock = await lockTransferParticipants(tx, ctx, employeeId, [], {
+          skipLocked: true,
+          lockBusinessHeads: true,
+        });
         if (lock !== 'acquired') return lock;
         // 交接与离职生效彼此独立：生效失败也不推迟已到期交接（DM-R12）。
         await runDueHandovers(tx, ctx, employeeId);
