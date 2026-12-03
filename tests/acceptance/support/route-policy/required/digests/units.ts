@@ -80,7 +80,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-process-dashboard.ts': {
     businesses: 'ca49bd49a9f4',
-    facts: 'e03ea3e5fe3e',
+    facts: 'b4a6015fda1f',
     hrProcessPage: '00162e8dd832',
   },
   'apps/api/src/modules/analytics/hr-structure-candidates.ts': {
