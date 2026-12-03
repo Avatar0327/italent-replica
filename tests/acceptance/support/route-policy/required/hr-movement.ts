@@ -74,7 +74,7 @@ function report(path: string): Obligation[] {
       ...access,
       need: { scope: 'list', predicate: 'hrMovement.visibility' },
       ...(path === REPORT_EXPORT
-        ? { note: 'F-605 S5：编制 CSV 复用报表范围与期末日方案口径，只有编制对象、七列及本级编制合计' }
+        ? { note: 'F-605 S4/S5：流出 CSV 每次输出一张授权表；编制 CSV 复用期末日方案，仅编制对象、七列及本级编制合计' }
         : {}),
       at: [
         ...access.at,
@@ -99,9 +99,9 @@ function report(path: string): Obligation[] {
               {
                 role: 'call',
                 unit: `${ROUTES}#route:GET ${path}`,
-                anchor: 'return exportFlowCsv(c, deps, ctx, table!)',
+                anchor: 'return exportMovementCsv(c, deps, ctx, report.code, query.groupBy, table)',
               },
-              { role: 'call', unit: `${ROUTES}#exportFlowCsv`, anchor: 'return exportReportCsv(' },
+              { role: 'call', unit: `${ROUTES}#exportMovementCsv`, anchor: 'return exportReportCsv(' },
               {
                 role: 'scope',
                 unit: 'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
@@ -149,13 +149,13 @@ function report(path: string): Obligation[] {
       purpose: 'disclosure:movementEmployment',
       facts: ['object:object.* 动作'],
       need: { scope: 'list', predicate: 'hrMovement.movementEmployment' },
-      note: 'F-605 §6.1：字段权和任职记录范围决定分项与筛选；未使用新筛选的总列保持报表范围',
+      note: 'F-605 §6.1：权限与任职记录范围裁剪分项和事件特征；未用新筛选的流出原因表保持报表范围',
       at: [
         entry,
         {
           role: 'call',
           unit: `${ROUTES}#reportTables`,
-          anchor: "await movementSourceAccess(tx, deps, base, code === 'flow', filters)",
+          anchor: 'await movementSourceAccess(tx, deps, base, code, filters, groupBy)',
         },
         {
           role: 'impl',
@@ -180,6 +180,27 @@ function report(path: string): Obligation[] {
           anchor: 'sourceVisible(tenantId, cohort.scope, record)',
         },
         { role: 'scope', unit: `${COHORT}#movementDimension`, anchor: 'sourceVisible(tenantId, cohort.scope, record)' },
+        {
+          role: 'impl',
+          unit: `${COHORT}#movementSourceAccess`,
+          anchor: "fields?.has(group === 'level' ? 'levelId' : PLACE_REGION_FIELD.code)",
+        },
+        {
+          role: 'scope',
+          unit: `${DATA}#loadHireRows`,
+          anchor:
+            "movementDimension(a.tenantId, a.cohort, 'groupValue', record, current(MOVEMENT_GROUP_COLUMN[dimension]))",
+        },
+        {
+          role: 'scope',
+          unit: `${DATA}#exitRows`,
+          anchor: "movementDimension(a.tenantId, a.cohort, 'groupValue', record, sql\`prev.cohort_group_value\`)",
+        },
+        {
+          role: 'impl',
+          unit: `${ROUTES}#reportTables`,
+          anchor: 'if (table !== undefined) requireOutflowTable(table, groupBy)',
+        },
       ],
     },
   ];
@@ -217,7 +238,7 @@ export const HR_MOVEMENT: RequiredTable = {
           unit: `${DATA}#loadMovement`,
           anchor:
             'exits: await exits(tx, a, { from, to, dating: window.exitDating }), ' +
-            'hires: await hires(tx, a, from, to), transfers: await transfers(tx, a, from, to)',
+            'hires: await loadHireRows(tx, a, from, to), transfers: await transfers(tx, a, from, to)',
         },
         {
           role: 'scope',
