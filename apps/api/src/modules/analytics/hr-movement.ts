@@ -40,6 +40,7 @@ import {
 import {
   hasMovementFilters,
   movementCohortPredicate,
+  MOVEMENT_GROUP_COLUMN,
   movementDimension,
   type MovementCohort,
 } from './hr-movement-cohort.js';
@@ -49,6 +50,8 @@ export interface MovementPerson {
   readonly employeeId: string;
   readonly departmentId: string | null;
   readonly sequenceId: string | null;
+  /** SQL NULL 是无权披露，JSON 内的 value 为 NULL 才是有权查看的未填。 */
+  readonly groupValue?: { readonly value: string | null } | null;
   readonly gender: string | null;
   readonly birthday: string | null;
   readonly educationLevel: string | null;
@@ -227,27 +230,39 @@ const EXIT_DATED: Readonly<Record<ExitDating, (from: string, to: string) => SQL>
 /** 序列与关键人员取 exitCandidates 的前驱记录 prev（离职前最后一段任职的最新记录快照，没有快照取底表）。 */
 function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: ExitWindow): SQL {
   const source = exitSource(kind);
+  const dimension = a.cohort?.dimension;
+  const record = {
+    id: sql`prev.cohort_record_id`,
+    employee: sql`b.employee_id`,
+    department: sql`prev.cohort_department_id`,
+  };
+  const group = dimension
+    ? movementDimension(a.tenantId, a.cohort, 'groupValue', record, sql`prev.cohort_group_value`)
+    : sql``;
   const cohort = movementCohortPredicate(
     a.tenantId,
     a.cohort,
-    { id: sql`prev.cohort_record_id`, employee: sql`b.employee_id`, department: sql`prev.cohort_department_id` },
+    record,
     sql`prev.cohort_start_date`,
     sql`dc.employ_type`,
   );
   const extended = {
     ...source,
-    predecessorColumns: hasMovementFilters(a.cohort)
-      ? sql`, CASE WHEN r.staff_id=x.staff_id AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement')
+    predecessorSnapshotColumns: dimension ? sql`, v.${sql.identifier(MOVEMENT_GROUP_COLUMN[dimension])}` : undefined,
+    predecessorColumns:
+      dimension || hasMovementFilters(a.cohort)
+        ? sql`, CASE WHEN r.staff_id=x.staff_id AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement')
             THEN r.id END AS cohort_record_id,
           CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS cohort_department_id,
-          t.start_date AS cohort_start_date`
-      : undefined,
+          t.start_date AS cohort_start_date
+          ${dimension ? sql`, ${current(MOVEMENT_GROUP_COLUMN[dimension])} AS cohort_group_value` : sql``}`
+        : undefined,
     columns: sql`${source.columns} dc.entry_date::text AS "entryDate", prev.sequence_id AS "sequenceId",
       (SELECT COALESCE((SELECT v.work_year_company_before FROM employment_payload_versions v
           WHERE v.tenant_id=er.tenant_id AND v.business_id=er.id AND v.is_record_snapshot
           ORDER BY v.version_no DESC LIMIT 1), er.work_year_company_before)::double precision
         FROM employment_records er WHERE er.tenant_id=b.tenant_id AND er.id=b.id) AS "workYearCompanyBefore",
-      prev.is_key_person AS "keyPerson", dc.employ_type AS "employType",`,
+      prev.is_key_person AS "keyPerson", dc.employ_type AS "employType" ${group},`,
   };
   const where = sql`s.state='effective' AND ${EXIT_DATED[window.dating](window.from, window.to)}
     AND dc.employ_type IN (${WORKING}) ${cohort}`;
@@ -255,7 +270,7 @@ function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: Exit
       NULL::uuid AS creator_id, ${a.tenantId}::uuid AS tenant_id, x."employeeId", x."departmentId", x."sequenceId",
       x."lastWorkDate", x."entryDate", x."workYearCompanyBefore", x."keyPerson",
       x."employType", x."exitTypeCode", x."exitTypeName", x."reasonCode",
-      x."reasonName", x."whereaboutsCode", x."whereaboutsName"
+      x."reasonName", x."whereaboutsCode", x."whereaboutsName" ${groupValueColumn(a, sql`x`)}
     FROM (${exitCandidates(a.tenantId, undefined, [where], sql`b.id`, extended)}) x`;
 }
 
@@ -264,13 +279,17 @@ interface ExitWindow {
   readonly to: string;
   readonly dating: ExitDating;
 }
+function groupValueColumn(a: MovementContext, alias: SQL) {
+  return a.cohort?.dimension ? sql`, ${alias}."groupValue"` : sql``;
+}
+
 async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
   return rowsOf<MovementExit>(
     await tx.execute(sql`SELECT m.kind, m."billId", m."employeeId", m."departmentId", m."sequenceId", m."lastWorkDate",
         (m."lastWorkDate"::date + 1)::text AS "effectiveDate", m."entryDate", m."workYearCompanyBefore", m."keyPerson",
         m."employType",
         m."exitTypeCode" AS "typeCode", m."exitTypeName" AS "typeName", m."reasonCode", m."reasonName",
-        m."whereaboutsCode", m."whereaboutsName", pv.*
+        m."whereaboutsCode", m."whereaboutsName", pv.* ${groupValueColumn(a, sql`m`)}
       FROM (${exitRows(a, 'leave', window)} UNION ALL ${exitRows(a, 'retirement', window)}) m
       ${PROFILE}
       WHERE ${employmentVisible(a, sql`m`)}
@@ -278,17 +297,21 @@ async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
   );
 }
 
-async function hires(tx: Tx, a: MovementContext, from: string, to: string) {
+async function loadHireRows(tx: Tx, a: MovementContext, from: string, to: string) {
   const record = { id: sql`r.id`, employee: sql`r.employee_id`, department: current('department_id') };
   const cohort = movementCohortPredicate(a.tenantId, a.cohort, record, sql`t.start_date`, current('employ_type'));
   const source = movementDimension(a.tenantId, a.cohort, 'hireSource', record, current('employment_source'));
+  const dimension = a.cohort?.dimension;
+  const group = dimension
+    ? movementDimension(a.tenantId, a.cohort, 'groupValue', record, current(MOVEMENT_GROUP_COLUMN[dimension]))
+    : sql``;
   const projected = a.cohort?.capabilities.hireSource ? sql`, m."hireSource"` : sql``;
   return rowsOf<MovementHire>(
     await tx.execute(sql`SELECT m.record_id AS "recordId", m.employee_id AS "employeeId", m.org_id AS "departmentId",
-        m."sequenceId", m."startDate", pv.* ${projected}
+        m."sequenceId", m."startDate", pv.* ${projected} ${groupValueColumn(a, sql`m`)}
       FROM (SELECT r.tenant_id, r.id AS record_id, r.employee_id, ${current('department_id')} AS org_id,
           NULL::uuid AS creator_id,
-          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate" ${source}
+          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate" ${source} ${group}
         ${entriesFrom({ tenantId: a.tenantId, asOf: to }, 'hired', from)} ${cohort}) m
       ${PROFILE}
       WHERE ${employmentVisible(a, sql`m`)}
@@ -343,7 +366,7 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
   const catalog = await readTransferCatalog(tx, a.tenantId, a.asOf);
   const records = {
     exits: await exits(tx, a, { from, to, dating: window.exitDating }),
-    hires: await hires(tx, a, from, to),
+    hires: await loadHireRows(tx, a, from, to),
     transfers: await transfers(tx, a, from, to),
   };
   return {

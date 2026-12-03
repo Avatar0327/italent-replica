@@ -19,8 +19,8 @@ import {
 import { enqueueCollectionCreation, retireCollectionCreation } from './collection-jobs.js';
 import { retireCollectionSubmission } from './collection-approval.js';
 import { generateMaterialList } from './material-list.js';
-import { rebaseEntryPreparations } from './preparation-launch-state.js';
-import { reconcileEntryPreparations } from './preparation-reconcile.js';
+import { rebaseEntryPreparations, scheduleResetPatch } from './preparation-launch-state.js';
+import { reconcileEmployeeFacts, reconcileEntryPreparations } from './preparation-reconcile.js';
 import { registerEntrySourceEvents } from '../employment/entry-source-events.js';
 import { enqueueWelcomeLetter } from './welcome-jobs.js';
 
@@ -142,7 +142,14 @@ const lifecycle: EntryLifecyclePort = {
     await retireCollectionSubmission(tx, ctx, current, change.kind === 'replace');
     const [updated] = await tx
       .update(cases)
-      .set({ ...patch, revision: current.revision + 1, updatedAt: ctx.now, updatedBy: ctx.userId })
+      // 已办或已关闭的阶段也要按当前规则重新扫描欠缺的事项，所以每次迁移都让调度状态换代
+      .set({
+        ...patch,
+        ...scheduleResetPatch(),
+        revision: current.revision + 1,
+        updatedAt: ctx.now,
+        updatedBy: ctx.userId,
+      })
       .where(and(eq(cases.tenantId, ctx.tenantId), eq(cases.id, current.id)))
       .returning();
     if (!updated) return unavailable();
@@ -155,6 +162,7 @@ const lifecycle: EntryLifecyclePort = {
     await auditCase(tx, ctx, change.kind, current, updated);
     return updated;
   },
+  factsChanged: reconcileEmployeeFacts,
   async lockForWrite(tx, ctx, ref, allowedStates) {
     // 调用方已按 §6.2 锁员工。在阶段锁之前复核业务头，避免阶段写与改期逆序。
     const [business] = await tx

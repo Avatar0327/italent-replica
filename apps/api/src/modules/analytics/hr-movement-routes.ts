@@ -4,10 +4,10 @@
  * - GET …/hr-movement/components/:code?group=&page=&pageSize=：构成数字（或某个分组）的人员明细，分页；
  * - GET …/hr-movement/components/:code/export：授权明细全量 CSV，成功交付前写操作日志（F-547）；
  * - GET …/hr-movement/reports/:report?asOf=&year=&month=&departmentId=&parentId=：六个页签的行 × 列。
- * - GET …/hr-movement/reports/:report/export：员工流动和组织编制 CSV（F-605 §7），各月 / 各机构 XLSX（F-482）。
+ * - GET …/hr-movement/reports/:report/export：员工流动、流入、流出和组织编制 CSV（F-605 §7），各月 / 各机构 XLSX（F-482）。
  * 看板对象 TenantBase.HrMovement、报表对象 TenantBase.HrMovementReport，各自的查看权与数据范围。
  */
-import { withTenant, type Tx } from '@italent/db';
+import { adminRegions, and, asc, eq, inArray, withTenant, type Tx } from '@italent/db';
 import {
   HR_MOVEMENT_COMPONENTS,
   HR_MOVEMENT_OBJECT,
@@ -32,7 +32,7 @@ import type { BoardOutlet } from './board-query.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
 import { resolveNameDisclosure, withPersonOrgNames } from './name-disclosure.js';
 import { analyticsScope } from './hr-dashboard-routes.js';
-import { loadEstablishment, loadExitDictionaries, loadMovement } from './hr-movement.js';
+import { loadEstablishment, loadExitDictionaries, loadMovement, type MovementPerson } from './hr-movement.js';
 import {
   filterMovement,
   filterMovementRows,
@@ -43,8 +43,8 @@ import {
   type MovementLookup,
 } from './hr-movement-board.js';
 import { movementBoardQuery, movementDepartmentPredicate, requireMovementDepartment } from './hr-movement-query.js';
-import { movementSourceAccess } from './hr-movement-cohort.js';
-import { isAnnualOrMonthlyReport, movementReportQuery, periodOf } from './hr-movement-report-query.js';
+import { movementSourceAccess, type MovementGroup } from './hr-movement-cohort.js';
+import { isMovementWorkbook, movementReportQuery, periodOf, requireOutflowTable } from './hr-movement-report-query.js';
 import { establishmentTable, movementReport, reportWindow, type ReportPeriod } from './hr-movement-report.js';
 import { exportReportCsv } from './stat-report-csv.js';
 import { institutionSheet, monthlySheet } from './stat-report-layout.js';
@@ -154,31 +154,62 @@ function reportTables(
   query: ReturnType<typeof movementReportQuery>,
 ) {
   const { base, asOf } = ctx;
-  const { period, departmentId, parentId, filters } = query;
+  const { period, departmentId, parentId, filters, groupBy, table } = query;
   return withTenant(
     deps.db,
     base.tenantId,
     async (tx) => {
-      const extended = isAnnualOrMonthlyReport(code);
       const scope = await currentReportScope(c, deps, tx);
-      const cohort = extended ? await movementSourceAccess(tx, deps, base, code === 'flow', filters) : undefined;
+      const cohort = await movementSourceAccess(tx, deps, base, code, filters, groupBy);
+      if (table !== undefined) requireOutflowTable(table, groupBy);
       const a = { tenantId: base.tenantId, asOf, scope, cohort };
       const tree = await orgTree(tx, base.tenantId, asOf);
-      const sequences = await jobDictionary(tx, base.tenantId, asOf, 'sequence');
       const window = reportWindow(code, period);
-      const data = await loadMovement(tx, a, window);
+      const data = filterMovement(await loadMovement(tx, a, window), tree, departmentId);
+      const dictionary =
+        code === 'inflow' || code === 'outflow'
+          ? await featureDictionary(
+              tx,
+              base.tenantId,
+              asOf,
+              groupBy ?? 'sequence',
+              data.window[code === 'inflow' ? 'hires' : 'exits'],
+            )
+          : [];
       const tables = movementReport(code, period, {
         tree,
-        sequences,
+        grouping: { groupBy: groupBy ?? 'sequence', dictionary },
         exitDictionaries:
           code === 'outflow' ? await loadExitDictionaries(tx, base.tenantId) : { types: [], reasons: [] },
-        data: filterMovement(data, tree, departmentId),
+        data,
         parentId,
       });
-      return { tables, hasDataPermission: scope.hasDataPermission, capabilities: cohort?.capabilities, filters };
+      return { tables, hasDataPermission: scope.hasDataPermission, capabilities: cohort.capabilities, filters };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+}
+
+/** F-605 §6.1：只有已获准的代表事件参与新增名称解析。 */
+async function featureDictionary(
+  tx: Tx,
+  tenantId: string,
+  asOf: string,
+  groupBy: MovementGroup,
+  events: readonly MovementPerson[],
+) {
+  if (groupBy === 'sequence') return jobDictionary(tx, tenantId, asOf, 'sequence');
+  const ids = [...new Set(events.flatMap(({ groupValue }) => (groupValue?.value == null ? [] : [groupValue.value])))];
+  if (groupBy === 'level') return jobDictionary(tx, tenantId, asOf, 'level', ids);
+  if (!ids.length) return [];
+  const provinces = await tx
+    .select({ id: adminRegions.code, name: adminRegions.name })
+    .from(adminRegions)
+    .where(and(eq(adminRegions.level, 1), inArray(adminRegions.code, ids)))
+    .orderBy(asc(adminRegions.code));
+  // 组合外键要求每个非空工作地指向省级字典。字典异常按存储失败处理。
+  if (provinces.length !== ids.length) throw new AppError('INTERNAL_ERROR', '工作地省份字典不一致');
+  return provinces;
 }
 
 async function currentReportScope(c: Context<TenantEnv>, deps: TenantRouteDeps, tx: Tx) {
@@ -305,12 +336,18 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
   registerMovementReportRoutes(router, deps);
 }
 
-function exportFlowCsv(
+const MOVEMENT_ROW_HEADERS = { sequence: '职务序列', level: '职级', place: '工作地省份' } as const;
+
+function exportMovementCsv(
   c: Context<TenantEnv>,
   deps: TenantRouteDeps,
   ctx: Analytics,
+  code: 'flow' | 'inflow' | 'outflow',
+  groupBy: MovementGroup = 'sequence',
   table: ReturnType<typeof movementReport>[number],
 ) {
+  const rowHeader =
+    code === 'flow' ? '组织' : table.key === 'reasons' ? '离职类型 / 原因' : MOVEMENT_ROW_HEADERS[groupBy];
   return exportReportCsv(
     c,
     deps,
@@ -318,10 +355,11 @@ function exportFlowCsv(
     {
       family: 'hr-movement',
       object: HR_MOVEMENT_REPORT_OBJECT,
-      reportCode: 'flow',
+      reportCode: code,
+      ...(code === 'outflow' ? { table: table.key } : {}),
       name: table.name,
       asOf: ctx.asOf,
-      rowHeader: '组织',
+      rowHeader,
     },
     table,
   );
@@ -354,7 +392,8 @@ function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRoute
       ...head,
       hasDataPermission,
       tables,
-      ...(capabilities ? { capabilities } : {}),
+      capabilities,
+      ...(query.groupBy ? { groupBy: query.groupBy } : {}),
       ...(filters.employType ? { employType: filters.employType } : {}),
       ...(filters.recordStart
         ? { recordStartFrom: filters.recordStart.from, recordStartTo: filters.recordStart.to }
@@ -367,21 +406,23 @@ function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRoute
     const code = c.req.param('report');
     if (code === 'establishment') return exportEstablishmentCsv(c, deps, ctx);
     const report = HR_MOVEMENT_REPORTS.find((item) => item.code === code);
-    if (!report || !isAnnualOrMonthlyReport(report.code)) throw new AppError('NOT_FOUND', '该报表没有导出');
+    if (!report || report.code === 'establishment') throw new AppError('NOT_FOUND', '该报表没有导出');
     const query = movementReportQuery(c, report.code, ctx.asOf, true);
-    const mode = report.code === 'flow' ? undefined : exportMode(c);
+    const mode = isMovementWorkbook(report.code) ? exportMode(c) : undefined;
     const { period, departmentId } = query;
-    const {
-      tables: [table],
-      filters,
-    } = await reportTables(c, deps, ctx, report.code, query);
-    if (!mode) return exportFlowCsv(c, deps, ctx, table!);
+    const { tables, filters } = await reportTables(c, deps, ctx, report.code, query);
+    if (!isMovementWorkbook(report.code)) {
+      const table = query.table === undefined ? tables[0] : tables.find(({ key }) => key === query.table);
+      if (!table) throw new AppError('INTERNAL_ERROR', '报表未生成所请求的表格');
+      return exportMovementCsv(c, deps, ctx, report.code, query.groupBy, table);
+    }
+    const [table] = tables;
     const rows = table!.rows.map((row) => ({ label: row.label, cells: row.cells }));
     return exportStatReport(c, deps, ctx.base, {
       object: HR_MOVEMENT_REPORT_OBJECT,
       reportCode: report.code,
       fileName: `${report.name}.xlsx`,
-      mode,
+      mode: mode!,
       filter: {
         asOf: ctx.asOf,
         year: period.year,

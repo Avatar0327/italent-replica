@@ -23,7 +23,6 @@ const setupR4 = (label: string, options: Parameters<typeof setup>[2] = {}) => se
 type Ctx = Awaited<ReturnType<typeof setupR4>>;
 
 const BASELINE_CHANGED = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
-const LINKAGE_EDIT = 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE';
 
 /** 上级组织 top 换负责人（不勾联动）。 */
 const superiorHead = (c: Ctx, personInChargeId: string) => ({
@@ -251,37 +250,39 @@ describe('P2-09暂存来源的生成行：提交 / 同意只做授权与格式�
   });
 });
 
-describe('P2-11 审批中拒绝会改变其他行联动结果的编辑（DEC-1029）', () => {
+describe('F-604 审批中编辑时重算其他行的默认经理', () => {
   async function approving(label: string, subordinate: (c: Ctx) => Promise<Record<string, unknown>>) {
     const c = await setupR4(label, { nodes: oaNodes([{ editableFields: ['orgItems.personInChargeId'] }]) });
     const top = await c.w.item(c.view.id, superiorHead(c, await c.w.staff(c.top)));
     await c.w.item(c.view.id, c.headChange(await subordinate(c)));
     await c.w.submitted(c.view.id);
-    const before = { rows: await storedRows(c.w, c.view.id), items: await c.w.rows(c.view.id) };
+    const rowsBefore = await storedRows(c.w, c.view.id);
+    const newSuperior = await c.w.staff(c.top);
     const res = await c.w.act(c.view.id, c.w.hrbp, 'edit', {
-      fields: { 'orgItems.personInChargeId': [{ itemId: top.items[0]!.id, value: await c.w.staff(c.top) }] },
+      fields: { 'orgItems.personInChargeId': [{ itemId: top.items[0]!.id, value: newSuperior }] },
     });
-    return { c, res, before };
+    return { c, res, rowsBefore, newSuperior };
   }
 
-  it('改上级负责人致下级默认经理生成行变化：400，组织行与生成行都不变', async () => {
-    const { c, res, before } = await approving('r4-edit-superior', async () => ({
+  it('改上级负责人致下级默认经理变化：按新负责人重生成调动行', async () => {
+    const { c, res, newSuperior } = await approving('r4-edit-superior', async () => ({
       transferOldHeadSubordinates: false,
     }));
 
-    await expectError(res, 400, 'VALIDATION_FAILED', LINKAGE_EDIT);
-    expect(await storedRows(c.w, c.view.id)).toEqual(before.rows);
-    expect(await c.w.rows(c.view.id)).toEqual(before.items);
+    await ok(res);
+    const [row] = await storedRows(c.w, c.view.id);
+    expect(row).toMatchObject({ employee_id: c.newHead, generated_reason: 'new_head_manager' });
+    expect(row?.direct_manager_id).toBe(newSuperior);
   });
 
   it('对照：下级显式指定了新负责人经理，不受上级负责人影响，编辑成功', async () => {
-    const { c, res, before } = await approving('r4-edit-explicit', async (ctx) => ({
+    const { c, res, rowsBefore } = await approving('r4-edit-explicit', async (ctx) => ({
       transferOldHeadSubordinates: false,
       newHeadManagerId: await ctx.w.staff(ctx.w.a),
     }));
 
     await ok(res);
-    expect(await storedRows(c.w, c.view.id)).toEqual(before.rows);
+    expect(await storedRows(c.w, c.view.id)).toEqual(rowsBefore);
   });
 });
 

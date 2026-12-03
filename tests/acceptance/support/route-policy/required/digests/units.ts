@@ -51,29 +51,31 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-movement-cohort.ts': {
     SOURCE_OBJECT: '7ef703fc06b6',
     movementCohortPredicate: 'ad28d3f48eee',
-    movementDimension: 'fb4bd47f1794',
-    movementSourceAccess: 'e895fd42b710',
+    movementDimension: '7479ff609bde',
+    movementSourceAccess: 'd7b6de57aace',
     sourceVisible: '2ad02c7f26a6',
   },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
     currentReportScope: '2b735e62fb39',
     exportEstablishmentCsv: '4f49dc37fe1d',
-    exportFlowCsv: 'f56a3b23671a',
+    exportMovementCsv: '7c58aa932766',
     loadBoard: 'eb89bd5c2e53',
     loadEstablishmentReport: 'eb875e60fe03',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
-    reportTables: '2ac3f5039754',
+    reportTables: '5577980c0ac1',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
     'route:GET /api/tenant/analytics/hr-movement/components/:code': '43e6cc4ba6c0',
     'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '5c591bf13199',
-    'route:GET /api/tenant/analytics/hr-movement/reports/:report': '18cf78c44dfc',
-    'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '435a6d6e9704',
+    'route:GET /api/tenant/analytics/hr-movement/reports/:report': '33f9fffdb00d',
+    'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': 'b1e1f0d871a0',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
+    exitRows: '4b831c2dfebd',
     loadEstablishment: '345fa5e73f02',
-    loadMovement: 'f4d1d879777d',
+    loadHireRows: '5c39eb81ac48',
+    loadMovement: 'cabe91a05473',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
     requireProcessCandidates: '643b871130c1',
@@ -451,7 +453,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/employee-status.ts': {
     lockPendingEntry: 'de29f5ad6f4a',
-    switchProbationStatus: '8674c73d1637',
+    switchProbationStatus: 'acfd3cd0efd2',
   },
   'apps/api/src/modules/employment/employment-form-routes.ts': {
     'route:GET /employment-forms': 'ebb70ad98bc6',
@@ -612,7 +614,7 @@ export const DIGESTS: Digests = {
     previewEmploymentForwardUpdate: 'f087204b2444',
   },
   'apps/api/src/modules/employment/forward-update.ts': {
-    forwardUpdateEmployment: '7e5d7e767b75',
+    forwardUpdateEmployment: 'c5f7e075ebcf',
   },
   'apps/api/src/modules/employment/handled-read.ts': {
     selectHandledRead: '8a4056c7f6b1',
@@ -700,7 +702,7 @@ export const DIGESTS: Digests = {
     decideEmploymentRead: 'bf63d478fe69',
   },
   'apps/api/src/modules/employment/record-edit.ts': {
-    editEmploymentRecord: 'e677184c969f',
+    editEmploymentRecord: '4fa0b4d42ed0',
     editedValues: '7f7773b74b80',
   },
   'apps/api/src/modules/employment/record-list.ts': {
@@ -1482,7 +1484,7 @@ export const DIGESTS: Digests = {
     PREPARATION_SETTINGS: 'd46e12d3dcef',
   },
   'apps/api/src/modules/onboarding/preparation-config.ts': {
-    writePreparationConfig: '998584ca27cf',
+    writePreparationConfig: 'ab94cb9839f8',
   },
   'apps/api/src/modules/onboarding/preparation-launch-read.ts': {
     listMyPreparations: '18fe2b1ddfab',
@@ -1571,7 +1573,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/head-change.ts': {
     dropGenerated: 'f8da168b067e',
     dropRows: '29df173f8afa',
-    generate: '93e825b513a8',
+    generate: '7ab62e1826e9',
     syncHeadRows: '74ff9d71dd12',
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
@@ -1612,10 +1614,10 @@ export const DIGESTS: Digests = {
     authorizeDutySubordinates: '8e7b2bf9789f',
     authorizeTransferRows: '41872f457245',
     employment: 'e220097587dc',
-    generatedGate: '86b99e7a6490',
-    removeRow: 'a62f37c137f0',
+    generatedGate: 'b8bcc3088db5',
+    removeRow: 'c832d30fdfa1',
     saveRow: '2d98533cf552',
-    transferGate: 'b7b4e934bd15',
+    transferGate: 'a0501154b830',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
     rebaseTransferRoute: 'a01d843e4a52',
@@ -1757,7 +1759,7 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/personnel/custom-field-definitions': 'e1e6f951a36d',
   },
   'apps/api/src/modules/personnel/employee-write.ts': {
-    appendEmployee: 'ab73757cc3ad',
+    appendEmployee: 'cedb4e720b6d',
   },
   'apps/api/src/modules/personnel/http.ts': {
     write: '8e2beafec305',
@@ -2441,7 +2443,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/transfer/service.ts': {
     createTransfer: 'a93014cde890',
-    normalizeTransferInput: 'b711194e32b1',
+    normalizeTransferInput: 'b87149f1e38c',
     requireDirectTransfer: '51a8e83b978b',
     requireTransferEditedWrite: '6bb5ad536546',
     requireTransferWrite: '2a9f6e41f020',
@@ -2621,17 +2623,17 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#SOURCE_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementCohortPredicate': 'aa3641518ce6',
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementDimension': 'acd58b17870a',
-  'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementSourceAccess': '7fbcf03ce27a',
+  'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementSourceAccess': '4b05ac0f9936',
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#sourceVisible': '544b9c337c0c',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': '8c88fc787a2c',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#currentReportScope': '1a1379a9b9ed',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#exportEstablishmentCsv': 'a436297cde63',
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportFlowCsv': '0b146e33c957',
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportMovementCsv': '51378446914f',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': '6afda6854d9e',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadEstablishmentReport': '0d8f1c5a58f3',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#projectMember': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': '3b25725172cf',
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#reportTables': '5ed2212b01fa',
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#reportTables': '0c941948aaf5',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': '2b87103e7c0f',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code':
     '0777e8848041',
@@ -2640,9 +2642,11 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report':
     '7f010b1480ce',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
-    'abfcfd9fe4b4',
+    '41563a6e164d',
+  'apps/api/src/modules/analytics/hr-movement.ts#exitRows': 'bd3117133b8d',
   'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '1236e2f6d25d',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadHireRows': '7c3b8598b4c1',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': '43761ef938c7',
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': '49fc4373792b',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#approvalVisible': '55c173015a83',
@@ -3034,7 +3038,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-routes.ts#runExitCancel': '77a97e1fd31f',
   'apps/api/src/modules/employment/forward-import.ts#schema': '3f414175b116',
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': '1cd669920157',
-  'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': '0d7c5ab3906c',
+  'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': 'e808028f9b09',
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
   'apps/api/src/modules/employment/intern-actions.ts#requireRevokeAccess': '28203aac1ec9',
   'apps/api/src/modules/employment/intern-actions.ts#rowActions': '75815f414437',
@@ -3650,7 +3654,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/preparation-config-routes.ts#route:POST /preparation-rules': 'a7236d8a0581',
   'apps/api/src/modules/onboarding/preparation-config-routes.ts#writeConfig': '85c13bc49fcf',
   'apps/api/src/modules/onboarding/preparation-config-scope.ts#PREPARATION_SETTINGS': '962a8dd9a03e',
-  'apps/api/src/modules/onboarding/preparation-config.ts#writePreparationConfig': '71129f0fb7a5',
+  'apps/api/src/modules/onboarding/preparation-config.ts#writePreparationConfig': 'ebe0fd18fb68',
   'apps/api/src/modules/onboarding/preparation-launch-read.ts#listMyPreparations': '73f04d5b6698',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#PREPARATION_BUTTONS': 'd0e6a336f7e8',
   'apps/api/src/modules/onboarding/preparation-work-access.ts#entryPreparationActions': '5700043cdd67',
@@ -3764,8 +3768,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': '50401f327f79',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows': '8b649ccdd853',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': 'dc418a6e5d74',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': '755a916e66b6',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': '2a2e763a5a15',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': 'e2d5e62c3953',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': 'f7017bd38894',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': 'e0ad0e42d83b',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '4dc2d21825b7',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#rebaseTransferRoute': '486538280a50',
@@ -3886,7 +3890,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/personnel/change-requests.ts#resubmitChangeInTransaction': '7c8efb1c9624',
   'apps/api/src/modules/personnel/custom-field-routes.ts#route:GET /api/tenant/personnel/custom-field-definitions':
     '86ea8ffffacc',
-  'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': 'd420ef1c7364',
+  'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': 'f95fb7b3ddec',
   'apps/api/src/modules/personnel/http.ts#write': '8c1d03f5a600',
   'apps/api/src/modules/personnel/lists.ts#listOptions': '974e14f1d59d',
   'apps/api/src/modules/personnel/lists.ts#listSubsets': 'b0457a655ccb',
