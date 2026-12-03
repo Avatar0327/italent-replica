@@ -1,5 +1,5 @@
 {
-  "id": "6f0fdd95-8fe7-454b-ba46-8770542730b0",
+  "id": "ee02303a-c677-4de4-aaef-c08b573babaa",
   "prevId": "f60492c0-f875-47c5-a2a2-0384480fe094",
   "version": "7",
   "dialect": "postgresql",
@@ -68886,6 +68886,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "in_place_business_id": {
+          "name": "in_place_business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "linkage_version_id": {
+          "name": "linkage_version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "exec_phase": {
           "name": "exec_phase",
           "type": "smallint",
@@ -68993,6 +69005,38 @@
           "columnsTo": [
             "tenant_id",
             "employee_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_adjustment_transfer_in_place_fk": {
+          "name": "org_adjustment_transfer_in_place_fk",
+          "tableFrom": "org_adjustment_transfer_items",
+          "tableTo": "employment_business_objects",
+          "columnsFrom": [
+            "tenant_id",
+            "employee_id",
+            "in_place_business_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "employee_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_adjustment_transfer_linkage_version_fk": {
+          "name": "org_adjustment_transfer_linkage_version_fk",
+          "tableFrom": "org_adjustment_transfer_items",
+          "tableTo": "transfer_linkage_versions",
+          "columnsFrom": [
+            "tenant_id",
+            "linkage_version_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -76229,18 +76273,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "assessment_id": {
-          "name": "assessment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "assessment_receipt_at": {
-          "name": "assessment_receipt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "revision": {
           "name": "revision",
           "type": "integer",
@@ -76434,21 +76466,6 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
-        },
-        "onboarding_task_assessment_fk": {
-          "name": "onboarding_task_assessment_fk",
-          "tableFrom": "onboarding_integration_tasks",
-          "tableTo": "employment_probation_assessments",
-          "columnsFrom": [
-            "tenant_id",
-            "assessment_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -76468,14 +76485,6 @@
             "tenant_id",
             "plan_id",
             "task_key"
-          ]
-        },
-        "onboarding_task_assessment_unique": {
-          "name": "onboarding_task_assessment_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "assessment_id"
           ]
         }
       },
