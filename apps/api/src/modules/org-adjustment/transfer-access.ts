@@ -308,12 +308,11 @@ async function saveRow(
   const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
   const virtual = draft.positionItemId || before?.positionItemId;
   if (virtual) {
-    const sides =
-      positionSides ??
-      (await loadPositions(tx, ctx.tenantId, view.id).then((positions) => ({
-        before: { positions },
-        after: { positions },
-      })));
+    let sides = positionSides;
+    if (!sides) {
+      const current = { positions: await loadPositions(tx, ctx.tenantId, view.id) };
+      sides = { before: current, after: current };
+    }
     if (before?.positionItemId) await authorizePositionReference(tx, env, view, sides.before, before);
     if (draft.positionItemId) await authorizePositionReference(tx, env, view, sides.after, draft);
   }
