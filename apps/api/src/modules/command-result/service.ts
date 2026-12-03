@@ -5,6 +5,7 @@ import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js'
 import { AppError, ERROR_STATUS, type ErrorCode } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
+import { INTEGRATION_COMMAND_RESULTS } from '../onboarding/integration-commands-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
 import { INTEGRATION_FORM_RESULT } from '../onboarding/integration-task-result.js';
@@ -21,6 +22,7 @@ import {
 const commandResultRegistry = createCommandResultRegistry([
   ...ESIGN_COMMAND_RESULTS,
   ...INTEGRATION_POOL_COMMAND_RESULTS,
+  ...INTEGRATION_COMMAND_RESULTS,
   ...INTEGRATION_SCHEME_COMMAND_RESULTS,
   INTEGRATION_FORM_RESULT,
   ...PREPARATION_COMMAND_RESULTS,

@@ -37,6 +37,12 @@ import {
   WORKING_TYPES,
   type DashboardAsOf,
 } from './hr-dashboard.js';
+import {
+  hasMovementFilters,
+  movementCohortPredicate,
+  movementDimension,
+  type MovementCohort,
+} from './hr-movement-cohort.js';
 
 /** 一条流动记录的人员属性（分段统计用）；departmentId 是该记录归属的部门。 */
 export interface MovementPerson {
@@ -67,10 +73,12 @@ export interface MovementExit extends MovementPerson {
   readonly whereaboutsName: string | null;
 }
 export interface MovementHire extends MovementPerson {
+  readonly hireSource?: { readonly value: string | null } | null;
   readonly recordId: string;
   readonly startDate: string;
 }
 export interface MovementTransfer {
+  readonly transferType?: { readonly value: string | null } | null;
   readonly businessId: string;
   readonly employeeId: string;
   readonly departmentId: string | null;
@@ -141,7 +149,9 @@ export function attributeWindow(records: MovementRecords): MovementRecords {
 /** 离职按哪个日期落进统计区间：看板按离职生效日（B50），报表按最后工作日（B54，DEC-729）。 */
 export type ExitDating = 'effectiveDate' | 'lastWorkDate';
 
-type MovementContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'>;
+type MovementContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'> & {
+  readonly cohort?: MovementCohort;
+};
 const WORKING = sql.join(
   WORKING_TYPES.map((type) => sql`${type}`),
   sql`, `,
@@ -181,15 +191,26 @@ async function snapshots(
   days: readonly string[],
   types: readonly string[] = WORKING_TYPES,
 ) {
+  const filtered = hasMovementFilters(a.cohort);
+  const attributes = filtered
+    ? sql`, r.id AS record_id, t.start_date, ${current('employ_type')} AS employ_type`
+    : sql``;
+  const cohort = movementCohortPredicate(
+    a.tenantId,
+    a.cohort,
+    { id: sql`m.record_id`, employee: sql`m.employee_id`, department: sql`m.org_id` },
+    sql`m.start_date`,
+    sql`m.employ_type`,
+  );
   const rows = rowsOf<{ day: string } & SnapshotPerson>(
     await tx.execute(sql`SELECT d.day::text AS day, m.employee_id AS "employeeId", m.org_id AS "departmentId",
         m.occupancy
       FROM unnest(${dateArray(days)}) d(day)
       JOIN LATERAL (SELECT DISTINCT ON (r.employee_id) r.employee_id, ${current('department_id')} AS org_id,
-          ${OCCUPANCY} AS occupancy, NULL::uuid AS creator_id
+          ${OCCUPANCY} AS occupancy, NULL::uuid AS creator_id ${attributes}
         ${inServiceFrom({ tenantId: a.tenantId, asOf: sql`d.day` }, employType(types))}
         ORDER BY r.employee_id, t.start_date DESC, t.sort_order DESC) m ON true
-      WHERE ${employmentVisible(a, sql`m`)}
+      WHERE ${employmentVisible(a, sql`m`)} ${cohort}
       ORDER BY day, m.employee_id`),
   );
   const byDay = new Map<string, SnapshotPerson[]>(days.map((d) => [d, []]));
@@ -206,8 +227,21 @@ const EXIT_DATED: Readonly<Record<ExitDating, (from: string, to: string) => SQL>
 /** 序列与关键人员取 exitCandidates 的前驱记录 prev（离职前最后一段任职的最新记录快照，没有快照取底表）。 */
 function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: ExitWindow): SQL {
   const source = exitSource(kind);
+  const cohort = movementCohortPredicate(
+    a.tenantId,
+    a.cohort,
+    { id: sql`prev.cohort_record_id`, employee: sql`b.employee_id`, department: sql`prev.cohort_department_id` },
+    sql`prev.cohort_start_date`,
+    sql`dc.employ_type`,
+  );
   const extended = {
     ...source,
+    predecessorColumns: hasMovementFilters(a.cohort)
+      ? sql`, CASE WHEN r.staff_id=x.staff_id AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement')
+            THEN r.id END AS cohort_record_id,
+          CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS cohort_department_id,
+          t.start_date AS cohort_start_date`
+      : undefined,
     columns: sql`${source.columns} dc.entry_date::text AS "entryDate", prev.sequence_id AS "sequenceId",
       (SELECT COALESCE((SELECT v.work_year_company_before FROM employment_payload_versions v
           WHERE v.tenant_id=er.tenant_id AND v.business_id=er.id AND v.is_record_snapshot
@@ -216,7 +250,7 @@ function exitRows(a: MovementContext, kind: 'leave' | 'retirement', window: Exit
       prev.is_key_person AS "keyPerson", dc.employ_type AS "employType",`,
   };
   const where = sql`s.state='effective' AND ${EXIT_DATED[window.dating](window.from, window.to)}
-    AND dc.employ_type IN (${WORKING})`;
+    AND dc.employ_type IN (${WORKING}) ${cohort}`;
   return sql`SELECT ${kind}::text AS kind, x.id AS "billId", x."employeeId" AS employee_id, x."departmentId" AS org_id,
       NULL::uuid AS creator_id, ${a.tenantId}::uuid AS tenant_id, x."employeeId", x."departmentId", x."sequenceId",
       x."lastWorkDate", x."entryDate", x."workYearCompanyBefore", x."keyPerson",
@@ -245,13 +279,17 @@ async function exits(tx: Tx, a: MovementContext, window: ExitWindow) {
 }
 
 async function hires(tx: Tx, a: MovementContext, from: string, to: string) {
+  const record = { id: sql`r.id`, employee: sql`r.employee_id`, department: current('department_id') };
+  const cohort = movementCohortPredicate(a.tenantId, a.cohort, record, sql`t.start_date`, current('employ_type'));
+  const source = movementDimension(a.tenantId, a.cohort, 'hireSource', record, current('employment_source'));
+  const projected = a.cohort?.capabilities.hireSource ? sql`, m."hireSource"` : sql``;
   return rowsOf<MovementHire>(
     await tx.execute(sql`SELECT m.record_id AS "recordId", m.employee_id AS "employeeId", m.org_id AS "departmentId",
-        m."sequenceId", m."startDate", pv.*
+        m."sequenceId", m."startDate", pv.* ${projected}
       FROM (SELECT r.tenant_id, r.id AS record_id, r.employee_id, ${current('department_id')} AS org_id,
           NULL::uuid AS creator_id,
-          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate"
-        ${entriesFrom({ tenantId: a.tenantId, asOf: to }, 'hired', from)}) m
+          ${current('sequence_id')} AS "sequenceId", t.start_date::text AS "startDate" ${source}
+        ${entriesFrom({ tenantId: a.tenantId, asOf: to }, 'hired', from)} ${cohort}) m
       ${PROFILE}
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY m."startDate", m.employee_id`),
@@ -263,23 +301,28 @@ async function hires(tx: Tx, a: MovementContext, from: string, to: string) {
  * 雇佣关系取调动形成的任职记录的当前值（有快照取快照），只计内部员工 + 实习生（审查 P2-3）。
  */
 async function transfers(tx: Tx, a: MovementContext, from: string, to: string) {
+  const record = { id: sql`r.id`, employee: sql`r.employee_id`, department: current('department_id') };
+  const cohort = movementCohortPredicate(a.tenantId, a.cohort, record, sql`r.start_date`, current('employ_type'));
+  const type = movementDimension(a.tenantId, a.cohort, 'transferType', record, sql`tr.transfer_type_code`);
+  const projected = a.cohort?.capabilities.transferType ? sql`, m."transferType"` : sql``;
+  const department = a.cohort?.scope ? sql`, v.department_id` : sql``;
   return rowsOf<MovementTransfer>(
     await tx.execute(sql`SELECT m.business_id AS "businessId", m.employee_id AS "employeeId",
-        m.org_id AS "departmentId", m."effectiveDate", m."typeCode"
+        m.org_id AS "departmentId", m."effectiveDate", m."typeCode" ${projected}
       FROM (SELECT b.id AS business_id, b.employee_id, p.department_id AS org_id, NULL::uuid AS creator_id,
-          p.effective_date::text AS "effectiveDate", tr.transfer_type_code AS "typeCode"
+          p.effective_date::text AS "effectiveDate", tr.transfer_type_code AS "typeCode" ${type}
         FROM employment_business_objects b
         JOIN LATERAL (SELECT p.* FROM employment_payload_versions p
           WHERE p.tenant_id=b.tenant_id AND p.business_id=b.id ORDER BY p.version_no DESC LIMIT 1) p ON true
         JOIN LATERAL (SELECT s.state FROM employment_state_events s
           WHERE s.tenant_id=b.tenant_id AND s.business_id=b.id ORDER BY s.event_no DESC LIMIT 1) s ON true
         JOIN employment_records r ON r.tenant_id=b.tenant_id AND r.id=b.id
-        LEFT JOIN LATERAL (SELECT v.id, v.employ_type FROM employment_payload_versions v
+        LEFT JOIN LATERAL (SELECT v.id, v.employ_type ${department} FROM employment_payload_versions v
           WHERE v.tenant_id=r.tenant_id AND v.business_id=r.id AND v.is_record_snapshot
           ORDER BY v.version_no DESC LIMIT 1) snap ON true
         LEFT JOIN transfer_requests tr ON tr.tenant_id=b.tenant_id AND tr.business_id=b.id
         WHERE b.tenant_id=${a.tenantId} AND p.kind='transfer' AND s.state='effective'
-          AND p.effective_date BETWEEN ${from}::date AND ${to}::date AND ${employType(WORKING_TYPES)}) m
+          AND p.effective_date BETWEEN ${from}::date AND ${to}::date AND ${employType(WORKING_TYPES)} ${cohort}) m
       WHERE ${employmentVisible(a, sql`m`)}
       ORDER BY m."effectiveDate", m.employee_id`),
   );
@@ -312,18 +355,6 @@ export async function loadMovement(tx: Tx, a: MovementContext, window: MovementW
   };
 }
 
-/** 只取时点人数（组织编制页签只用实有人员，不加载整年流动数据）。 */
-export async function loadSnapshots(tx: Tx, a: MovementContext, days: readonly string[]): Promise<MovementData> {
-  const none = { exits: [], hires: [], transfers: [] };
-  return {
-    snapshots: await snapshots(tx, a, [...new Set(days)]),
-    ...none,
-    window: none,
-    internalExits: [],
-    transferTypes: new Map(),
-  };
-}
-
 /** 3.1.36 / 组织编制统计的一行：一个组织在取数日所在编制期间的组织编制（本级 / 含下级）。 */
 export interface MovementEstablishment {
   readonly id: string;
@@ -345,30 +376,39 @@ const CAPACITY_LIMIT = 5_000;
 /**
  * 编制模块的组织编制：取数日 day 时各编制对象的最新版本，只取期间覆盖 day（开始 ≤ day ≤ 结束）、方案在 day 有效的对象，
  * 过滤在 SQL 里做（listCapacities 的 covering），按数据范围裁剪（scopeSql / 创建人范围照旧）。已结束方案的历史对象
- * 不进候选，不会因“方案在该时点不存在”让整板报 404，也不占 5000 的上限。取满 5000 条后再探第 5001 条，确有才报 413。
+ * 不进候选。看板保留 5000 条读上限，编制报表使用同一快照内已判限的部门候选。
  * 预增 / 预减由 establishment 提供业务来源投影；沿用报表自身的员工范围，来源不向 HTTP 披露。
  */
 export async function loadEstablishment(
   tx: Tx,
   a: EmploymentContext & Pick<DashboardAsOf, 'scope'>,
   day: string,
+  selection?: { readonly orgIds?: readonly string[]; readonly count: number },
 ): Promise<MovementEstablishment[]> {
-  const read = (limit: number, offset: number) =>
-    listCapacities(tx, a.tenantId, day, { scope: a.scope, covering: day }, { limit, offset });
+  const filters = { scope: a.scope, covering: day, orgIds: selection?.orgIds };
+  const read = (limit: number, offset: number) => listCapacities(tx, a.tenantId, day, filters, { limit, offset });
+  const max = selection?.count ?? CAPACITY_LIMIT;
   const rows: CapacityRecord[] = [];
-  for (let offset = 0; offset < CAPACITY_LIMIT; offset += CAPACITY_PAGE) {
-    const page = await read(CAPACITY_PAGE, offset);
+  for (let offset = 0; offset < max; offset += CAPACITY_PAGE) {
+    const limit = Math.min(CAPACITY_PAGE, max - offset);
+    const page = await read(limit, offset);
     rows.push(...page);
-    if (page.length < CAPACITY_PAGE) break;
+    if (page.length < limit) break;
   }
-  if (rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
+  if (!selection && rows.length === CAPACITY_LIMIT && (await read(1, CAPACITY_LIMIT)).length)
     throw new AppError('PAYLOAD_TOO_LARGE', '编制对象超过单次统计上限');
+  if (!rows.length) return [];
   const schemes = new Map(
     (await loadSchemeBatch(tx, a.tenantId, [...new Set(rows.map((c) => c.schemeId))], day)).map((s) => [s.id, s]),
   );
-  const rangesOf = (capacity: CapacityRecord) => schemes.get(capacity.schemeId)?.occupancyRanges ?? [];
+  const schemeOf = (capacity: CapacityRecord) => {
+    const scheme = schemes.get(capacity.schemeId);
+    // 空占编条件是有效配置，缺失方案则无法确认占编口径。
+    if (!scheme) throw new AppError('SERVICE_UNAVAILABLE', '暂无法确认组织编制的占编方案');
+    return scheme;
+  };
   // 方案明确列出的雇佣关系（含外部人员）才会让对应的人参与实有与预增 / 预减；其他流动指标仍是内部员工 + 实习生（F-546）
-  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(rangesOf(c), WORKING_TYPES)))];
+  const types = [...new Set(rows.flatMap((c) => occupancyEmployTypes(schemeOf(c).occupancyRanges, WORKING_TYPES)))];
   // P1-1：复用两报表实有人员的同日可见集合；未来目标部门可见不能扩大员工候选。
   const visible =
     (await snapshots(tx, { ...a, asOf: day }, [day], [...new Set([...WORKING_TYPES, ...types])])).get(day) ?? [];
@@ -387,8 +427,8 @@ export async function loadEstablishment(
     inclusiveCapacity: capacity.inclusiveCapacity,
     pendingIn: projections[index]!.pendingIn,
     pendingOut: projections[index]!.pendingOut,
-    occupancyRanges: rangesOf(capacity),
-    excludedOrgIds: schemes.get(capacity.schemeId)?.excludedOrgIds ?? [],
+    occupancyRanges: schemeOf(capacity).occupancyRanges,
+    excludedOrgIds: schemeOf(capacity).excludedOrgIds,
     occupants: visible,
   }));
 }

@@ -7,6 +7,10 @@ function action(name: string, level: ButtonDefinition['level'], requires?: DataO
 const rowAndDetail = (name: string, requires: DataOperation) =>
   [action(name, 'list_row', requires), action(name, 'detail', requires)] as const;
 
+/** DEC-1051：融入面板的维护动作与关系字段由租户单独授权。 */
+export const ONBOARDING_MENTOR_RELATION_BUTTON = action('IntegrationMentorMaintain', 'list_row', 'update');
+export const ONBOARDING_MENTOR_RELATION_FIELDS = ['mentorEmployeeId', 'mentorStartOn', 'mentorEndOn'] as const;
+
 /** R2-T01 §9.2～9.3。双对象操作的按钮放在任职记录，业务对象 CRUD 和范围由写入口独立验证。 */
 export const ONBOARDING_BUTTONS = {
   employmentRecord: [
