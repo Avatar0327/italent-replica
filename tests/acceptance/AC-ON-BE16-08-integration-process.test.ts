@@ -107,7 +107,7 @@ it('AC-ON-BE16-08 升级保留旧动作，旧行没有流程类型和绑定，�
   }
 });
 
-it('AC-ON-BE16-08 数据库动作三选一，公开创建、编辑及挂接仍拒绝流程动作', async () => {
+it('AC-ON-BE16-08 数据库动作三选一，公开创建和编辑仍拒绝流程动作', async () => {
   const { db } = database();
   const { tenant, user } = await seedTenantWithMember(db, 'f617a_pool');
   const request = requests(db, { tenant: tenant.id, user: user.id });
@@ -135,6 +135,9 @@ it('AC-ON-BE16-08 数据库动作三选一，公开创建、编辑及挂接仍�
     expect(await write(change).then(() => 'ok', pgErrorCode), '互斥 CHECK 拒绝混用或没有动作的行').toBe('23514');
   await write(expose);
   expect(await (await request('GET', `${poolPath}/${id}`)).json()).toMatchObject({ action: process, revision: 1 });
+  const restored = await request('PATCH', `${poolPath}/${id}`, { action: form }, 1);
+  expect(restored.status, await restored.clone().text()).toBe(200);
+  expect(await (await request('GET', `${poolPath}/${id}`)).json()).toMatchObject({ action: form, revision: 2 });
 });
 
 async function formScheme(w: Awaited<ReturnType<typeof world>>) {
@@ -166,8 +169,7 @@ async function formScheme(w: Awaited<ReturnType<typeof world>>) {
   };
   const saved = await request('POST', `${base}/schemes`, scheme);
   expect(saved.status, await saved.clone().text()).toBe(201);
-  const { id } = (await saved.json()) as { id: string };
-  return { poolTaskId, org, scheme, id, request };
+  return { poolTaskId, org, scheme, request };
 }
 
 it('AC-ON-BE16-08 绕过配置写入后，禁止挂接和新计划；既有快照继续按原表单办理', async () => {
@@ -190,7 +192,7 @@ it('AC-ON-BE16-08 绕过配置写入后，禁止挂接和新计划；既有快�
     400,
   );
   const staffId = await w.staff('禁止启用流程的员工', org.id);
-  await expect(w.start(staffId, org.id)).rejects.toMatchObject({ code: 'CONFLICT', ...unavailable });
+  await requireUnavailable(await request('POST', `${base}/plans`, { staffId }), 409);
   expect(
     await w.run((tx) =>
       tx.select().from(onboardingIntegrationPlans).where(eq(onboardingIntegrationPlans.staffId, staffId)),
@@ -350,7 +352,7 @@ it('AC-ON-BE16-08 全局类型、缺失适配器、占位适配器和停用适�
     },
     authorizeReceipt: async () => {},
     canResubmit: async () => false,
-    close: async () => 'preserved',
+    close: async () => 'preserved' as const,
   } as const;
   expect(APPROVAL_TYPES[approvalType]).toBeDefined();
   expect(resolve(approvalType)).toBeUndefined();
