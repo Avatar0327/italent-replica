@@ -10,7 +10,7 @@ import { readXlsx, valueAt } from './support/xlsx-read.js';
 
 const database = useTestDb();
 
-it('现有模板准入下载 28 个表头，AA/AB 是文本列且无预填内容', async () => {
+it('AC-HA-F605-06 现有模板准入下载 28 个表头，AA/AB 是文本列且无预填内容', async () => {
   const world = await importWorld(database().db, 'F605F2Template');
   const operator = await importOperator(world);
   const response = await operator.get('/exits/import/template');
@@ -28,7 +28,7 @@ it('现有模板准入下载 28 个表头，AA/AB 是文本列且无预填内容
   expect(book.entries.get('xl/_rels/workbook.xml.rels')).toMatch(/\/styles" Target="styles.xml"/);
 });
 
-it('下载表头回填后走浏览器解析与真实 HTTP；市级和未知值各报本列，其他行仍写入', async () => {
+it('AC-HA-F605-06 下载表头回填后走浏览器解析与真实 HTTP；市级和未知值各报本列，其他行仍写入', async () => {
   const world = await importWorld(database().db, 'F605F2Rows');
   const departmentCode = 'F605F2-01';
   await world.dept('合成部门', { code: departmentCode });
