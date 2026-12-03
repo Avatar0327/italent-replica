@@ -52,11 +52,67 @@ function read(key: string, need: Need, scopeAt: readonly Evidence[]): Obligation
   ];
 }
 
+function availableActions(key: string, need: Need, scopeAt: Evidence): Obligation[] {
+  const buttons = [
+    ['terminate', 'IntegrationTerminate', 'detail', 'update'],
+    ['restart', 'IntegrationRestart', 'detail', 'update'],
+    ['syncTaskText', 'IntegrationSyncTaskText', 'detail', 'update'],
+    ['remind', 'IntegrationRemind', 'detail', 'update'],
+    ...(key === 'GET /views/:view'
+      ? [
+          ['start', 'IntegrationStart', 'list_row', 'create'],
+          ['startBatch', 'IntegrationStartBatch', 'list', 'create'],
+        ]
+      : []),
+  ];
+  const at = [
+    route(key),
+    unit('call', 'views-routes.ts', 'rowActions', 'await allowedIntegrationAction(tx, deps, ctx, action)'),
+    unit('call', 'commands.ts', 'allowedIntegrationAction', 'await requireIntegrationAction(tx, deps, ctx, action)'),
+    scopeAt,
+  ];
+  return buttons.flatMap(([action, button, level, operation]) => {
+    const purpose = `disclosure:${action}` as const;
+    return [
+      {
+        perm: `obj:${PLAN}:${operation}`,
+        purpose,
+        need,
+        at: [
+          ...at,
+          unit('impl', 'commands-access.ts', 'requireIntegrationAction', 'await requireObjectWrite(authorize, ctx,'),
+        ],
+      },
+      {
+        perm: `btn:${PLAN}#BE16.${button}@${level}`,
+        purpose,
+        need,
+        facts: ['button:buttonResource', 'button:object.button'],
+        at: [
+          ...at,
+          unit('impl', 'commands-access.ts', 'requireIntegrationAction', "action: 'object.button'"),
+          unit('const', 'commands-access.ts', 'integrationActions', `['${button}', '${level}', '${operation}']`),
+        ],
+      },
+    ];
+  });
+}
+
+const listScopeAt = visibleScope('views.ts', 'listIntegrationView');
+const planScopeAt = visibleScope(
+  'plans-read.ts',
+  'readIntegrationPlan',
+  'const visible = planVisibleForPlanSql(scopes, today);',
+);
+
 export const ONBOARDING_PLANS: RequiredTable = {
   [`GET ${BASE}/views`]: read('GET /views', list, [visibleScope('views.ts', 'countView')]),
-  [`GET ${BASE}/views/:view`]: read('GET /views/:view', list, [visibleScope('views.ts', 'listIntegrationView')]),
-  [`GET ${BASE}/plans/:id`]: read('GET /plans/:id', point, [
-    // 详情用自足谓词 planVisibleForPlanSql（自带周期与当前任职连接，口径同 planVisibleSql）
-    visibleScope('plans-read.ts', 'readIntegrationPlan', 'const visible = planVisibleForPlanSql(scopes, today);'),
-  ]),
+  [`GET ${BASE}/views/:view`]: [
+    ...read('GET /views/:view', list, [listScopeAt]),
+    ...availableActions('GET /views/:view', list, listScopeAt),
+  ],
+  [`GET ${BASE}/plans/:id`]: [
+    ...read('GET /plans/:id', point, [planScopeAt]),
+    ...availableActions('GET /plans/:id', point, planScopeAt),
+  ],
 };

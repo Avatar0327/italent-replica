@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { employmentProbationAssessments } from './employment-probation.js';
 import { employmentBusinessObjects, employmentCycles } from './employment.js';
 import { onboardingIntegrationSchemes } from './onboarding-integration-schemes.js';
 import { onboardingIntegrationTaskPool } from './onboarding-integration-pool.js';
@@ -135,6 +136,8 @@ export const onboardingIntegrationTasks = pgTable(
     completedAt: timestamp('completed_at', { withTimezone: true }),
     result: jsonb('result').$type<Readonly<Record<string, unknown>>>(),
     carriedFromTaskId: uuid('carried_from_task_id'),
+    assessmentId: uuid('assessment_id'),
+    assessmentReceiptAt: timestamp('assessment_receipt_at', { withTimezone: true }),
     revision: integer('revision').notNull().default(1),
     createdAt: utc('created_at'),
     updatedAt: utc('updated_at'),
@@ -153,6 +156,12 @@ export const onboardingIntegrationTasks = pgTable(
       columns: [t.tenantId, t.poolTaskId],
       foreignColumns: [onboardingIntegrationTaskPool.tenantId, onboardingIntegrationTaskPool.id],
     }).onDelete('restrict'),
+    unique('onboarding_task_assessment_unique').on(t.tenantId, t.assessmentId),
+    foreignKey({
+      name: 'onboarding_task_assessment_fk',
+      columns: [t.tenantId, t.assessmentId],
+      foreignColumns: [employmentProbationAssessments.tenantId, employmentProbationAssessments.id],
+    }),
     index('onboarding_task_plan').on(t.tenantId, t.planId, t.stageSequence, t.sequence, t.id),
     index('onboarding_task_start').on(t.tenantId, t.status, t.startOn, t.id),
     index('onboarding_task_due').on(t.tenantId, t.status, t.dueOn, t.id),

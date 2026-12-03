@@ -14,7 +14,7 @@ import type { MyIntegrationAccess } from './integration-task-access.js';
 const receipt = z.strictObject({
   id: voidedLowerRef,
   revision: z.number().int().positive(),
-  status: z.literal('completed'),
+  status: z.enum(['completed', 'processing']),
 });
 
 async function requireVisible(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string | undefined) {
