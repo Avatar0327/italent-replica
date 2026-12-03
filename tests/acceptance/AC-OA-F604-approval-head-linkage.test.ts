@@ -355,19 +355,54 @@ describe('AC-OA-02 / 05 / 14 F-604 审批中编辑负责人联动', () => {
     expect(await state(current)).toEqual(deleted);
   });
 
-  it('超过 500 行时拒绝整次生成，信封不回显总数', { timeout: 240_000 }, async () => {
+  it('501 行混有范围外下属：先返回 404，信封和单据均不披露候选', async () => {
+    const c = await base('f604-mixed-limit', [TRANSFER]);
+    const { w, view, headChange, oldHead, sub1 } = c;
+    const outsideOrg = await c.orgUnder(w.b, oldHead);
+    const outside = await w.employee('合成越界候选');
+    await w.hire(outside.id, { departmentId: outsideOrg, directManagerId: oldHead });
+    const id = view.id;
+    const itemId = (await w.item(id, headChange({ transferOldHeadSubordinates: false }))).items[0]!.id;
+    await w.submitted(id);
+    await cloneStaff(testDb().db, w.tenant.id, sub1, 497);
+    const approver = await realApprover({ w, id });
+    await approver.scope(false);
+    const before = await state({ w, id });
+    const send = await approver.request({ [TRANSFER]: patch(itemId, true) });
+
+    const response = await send();
+    await denied(response, 404, outside.id, sub1, c.sub2, c.newHead);
+    const text = await response.clone().text();
+    expect(text).not.toContain(outsideOrg);
+    expect(text).not.toContain('501');
+    expect(await state({ w, id })).toEqual(before);
+  });
+
+  it('超过 500 行时拒绝整次生成，信封不回显总数', { timeout: 120_000 }, async () => {
+    let started = performance.now();
+    const mark = (phase: string) => {
+      const now = performance.now();
+      console.info(`F-604 timing ${phase} ${((now - started) / 1000).toFixed(3)}s`);
+      started = now;
+    };
     const { w, view, headChange, sub1 } = await base('f604-limit', [TRANSFER]);
     const itemId = (await w.item(view.id, headChange({ transferOldHeadSubordinates: false }))).items[0]!.id;
     await w.submitted(view.id);
+    mark('base');
     await cloneStaff(testDb().db, w.tenant.id, sub1, 498);
+    mark('cloneStaff 498');
     const current = { w, id: view.id };
     const approver = await realApprover(current);
+    mark('realApprover');
     const before = await state(current);
     const send = await approver.request({ [TRANSFER]: patch(itemId, true) });
+    mark('request preparation');
     const res = await send();
+    mark('approval request');
 
     await expectError(res, 413, 'PAYLOAD_TOO_LARGE', 'ORG_ADJUSTMENT_LIMIT_EXCEEDED');
     expect((await bodyOf(res)).error?.details).not.toHaveProperty('count');
     expect(await state(current)).toEqual(before);
+    mark('assertions');
   });
 });
