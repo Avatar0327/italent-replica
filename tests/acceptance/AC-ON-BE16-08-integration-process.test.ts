@@ -284,7 +284,8 @@ async function bindingFixture(label: string) {
     w
       .run((tx) =>
         tx.execute(sql`
-    INSERT INTO ${table} (tenant_id, task_id, launch_no, approval_type, business_type, business_id, approval_instance_id)
+    INSERT INTO ${table}
+      (tenant_id, task_id, launch_no, approval_type, business_type, business_id, approval_instance_id)
     VALUES (${binding.tenantId}, ${binding.taskId}, ${binding.launchNo}, ${approvalType},
       'employment', ${binding.businessId}, ${binding.instanceId})`),
       )
