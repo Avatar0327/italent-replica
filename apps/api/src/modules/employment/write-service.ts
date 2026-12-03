@@ -127,6 +127,7 @@ export interface CreateEmploymentOptions {
   readonly rescheduledExit?: true;
   readonly withEstablishment?: boolean;
   readonly forwardUpdate?: boolean;
+  readonly forwardTrigger?: 'import';
   /** 变动类型只由可信的系统联动传入（如职位变更同步直线经理，F-006），不开放给请求体。 */
   readonly changeType?: ChangeType;
   /** R2-T08 §8.3：已审批的组织调整产物只豁免人工直接调动开关。 */
@@ -896,6 +897,7 @@ export async function validateTransferReposition(
 
 interface MaterializeOptions {
   forwardUpdate?: boolean;
+  forwardTrigger?: 'import';
   establishmentWarnings?: EstablishmentWarning[];
   /** 离职落地（exit-activation.ts）：不作为状态传播的来源（设计 §5.6）。 */
   skipStatusPropagation?: boolean;
@@ -1168,6 +1170,7 @@ async function propagateMaterializedStatus(
       { id: business.id, employeeId: business.employeeId, staffId, effectiveDate: business.payload.effectiveDate },
       predecessor.employeeStatus,
       row.employeeStatus,
+      business.payload.kind === 'regularization' ? 'regularization' : 'materialize',
     );
   return row;
 }
@@ -1208,10 +1211,11 @@ async function forwardMaterializedRecord(
   staffId: string,
   predecessor: EmploymentRecord | null,
   after: ForwardValues,
-  options: { establishmentWarnings?: EstablishmentWarning[] } = {},
+  options: Pick<MaterializeOptions, 'establishmentWarnings' | 'forwardTrigger'>,
 ) {
   await forwardUpdateEmployment(tx, ctx, {
-    ...options,
+    establishmentWarnings: options.establishmentWarnings,
+    trigger: options.forwardTrigger ?? 'materialize',
     employeeId: business.employeeId,
     businessId: business.id,
     staffId,

@@ -78,6 +78,15 @@ export interface TransferGate {
   reach(tx: Tx, employeeId: string): Promise<void>;
   /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
   generated(): TransferGate;
+  /** 审批中新建生成行：先按原顺序判所有来源，再批量准备同一生效日的调动表单。 */
+  headBatch?(
+    tx: Tx,
+    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    ids: readonly string[],
+  ): Promise<{
+    currentFields(employeeId: string): Promise<PresetFields | undefined>;
+    save(employeeId: string, draft: TransferContent): Promise<TransferInput>;
+  }>;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
   rejudge(
     tx: Tx,

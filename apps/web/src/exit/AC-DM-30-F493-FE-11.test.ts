@@ -15,6 +15,8 @@ const access = vi.hoisted(() => ({
   create: true,
   buttons: [{ buttonCode: 'Employment.DimissionImport', level: 'list' }] as { buttonCode: string; level: string }[],
   loading: false,
+  scope: { status: 'ready', items: [] },
+  viewable: ['placeRegionCode'],
 }));
 vi.mock('../foundation/Permissions.js', () => ({
   usePermissions: () => ({
@@ -23,6 +25,7 @@ vi.mock('../foundation/Permissions.js', () => ({
     refresh() {},
     menus: [],
     snapshot: {
+      scope: access.scope,
       menus: [],
       objects: access.loading
         ? {}
@@ -30,7 +33,7 @@ vi.mock('../foundation/Permissions.js', () => ({
             [OBJECT]: {
               objectCode: OBJECT,
               dataOperations: { create: access.create, list: true },
-              viewableFields: [],
+              viewableFields: access.viewable,
               editableFields: [],
               buttons: access.buttons,
             },
@@ -175,6 +178,8 @@ beforeEach(() => {
   access.create = true;
   access.buttons = [{ buttonCode: 'Employment.DimissionImport', level: 'list' }];
   access.loading = false;
+  access.scope = { status: 'ready', items: [] };
+  access.viewable = ['placeRegionCode'];
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -369,6 +374,44 @@ describe('AC-DM-30-F493-FE-11 导入历史页', () => {
     await click('下载导入错误报告', row);
     expect(urls().slice(2)).toEqual([`${LIST}/${item('1').id}/error-file`]);
     expect(downloads).toEqual(['合成历史离职1.xlsx', '下载导入错误报告.xlsx']);
+  });
+
+  it.each([
+    ['合成历史离职1.xlsx', 'source-file'],
+    ['下载导入错误报告', 'error-file'],
+  ])('AC-HA-F605-06 撤省份查看权后丢弃已发请求的旧 %s，下一次只保存新回执', async (label, file) => {
+    const pending = deferred();
+    const downloading = xlsx('合成撤权前.xlsx');
+    const lateBody = new Promise<Blob>((resolve) => {
+      void pending.promise.then((response) => response.blob().then(resolve));
+    });
+    const readBody = vi.spyOn(downloading, 'blob').mockReturnValue(lateBody);
+    const createUrl = vi.fn(() => 'blob:synthetic');
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static override createObjectURL = createUrl;
+        static override revokeObjectURL = vi.fn();
+      },
+    );
+    const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    fetcher.mockResolvedValueOnce(listOf([item('1')])).mockResolvedValueOnce(downloading);
+    await render();
+    await click(label, rows()[0]!);
+    expect(readBody).toHaveBeenCalledOnce();
+    const signal = fetcher.mock.calls[1]?.[1]?.signal as AbortSignal;
+    access.viewable = [];
+    access.scope = { status: 'ready', items: [] };
+    await render();
+    await act(async () => pending.resolve(xlsx('合成撤权前.xlsx')));
+    await settle();
+    expect(createUrl, '撤权前已返回响应头的旧附件也不可创建下载 URL').not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(true);
+    fetcher.mockResolvedValueOnce(xlsx('合成按现权裁剪.xlsx'));
+    await click(label, rows()[0]!);
+    expect(urls().slice(1)).toEqual([`${LIST}/${item('1').id}/${file}`, `${LIST}/${item('1').id}/${file}`]);
+    expect(save).toHaveBeenCalledOnce();
   });
 
   it.each([
