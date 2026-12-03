@@ -98,6 +98,31 @@ export interface PreUpgradeTableShim {
 }
 
 export const PRE_UPGRADE_TABLE_SHIMS: readonly PreUpgradeTableShim[] = [
+  {
+    table: 'employment_propagation_commands',
+    migration: 'f036_propagation_commands',
+    columns: [
+      { name: 'tenant_id', type: 'uuid' },
+      { name: 'id', type: 'uuid' },
+      { name: 'seq', type: 'bigint' },
+      { name: 'employee_id', type: 'uuid' },
+      { name: 'kind', type: 'text' },
+      { name: 'trigger', type: 'text' },
+      { name: 'source_business_id', type: 'uuid' },
+      { name: 'source_version_no', type: 'integer' },
+      { name: 'source_record_id', type: 'uuid' },
+      { name: 'source_point_date', type: 'date' },
+      { name: 'source_point_order', type: 'integer' },
+      { name: 'until_date', type: 'date' },
+      { name: 'until_order', type: 'integer' },
+      { name: 'changes', type: 'jsonb' },
+      { name: 'config', type: 'jsonb' },
+      { name: 'target_count', type: 'integer' },
+      { name: 'command_id', type: 'text' },
+      { name: 'actor_user_id', type: 'uuid' },
+      { name: 'created_at', type: 'timestamp with time zone' },
+    ],
+  },
   // F-036：旧结构用当前 API 造任职载荷时，来源行临时进同样受租户隔离的垫片。
   {
     table: 'employment_field_origins',
@@ -178,13 +203,22 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
   const added = PRE_UPGRADE_SHIMS.filter((s) => tables.has(s.table) && !present.has(`${s.table}.${s.column}`));
   const addedTables = PRE_UPGRADE_TABLE_SHIMS.filter((s) => !tables.has(s.table));
   if (!added.length && !addedTables.length) return handle;
+  const temporaryOriginSeq = addedTables.some((shim) => shim.table === 'employment_field_origins');
   await handle.db.transaction(async (tx) => {
+    if (temporaryOriginSeq) {
+      await tx.execute(sql`CREATE SEQUENCE employment_origin_seq`);
+      await tx.execute(sql`GRANT USAGE, SELECT ON SEQUENCE employment_origin_seq TO app_user`);
+    }
     for (const s of addedTables) {
       const columns = s.columns.map((column) => sql`${ident(column.name)} ${sql.raw(column.type)}`);
       await tx.execute(sql`CREATE TABLE ${ident(s.table)} (${sql.join(columns, sql`, `)})`);
       await tx.execute(sql`SELECT enable_tenant_isolation(${s.table}::regclass)`);
       await tx.execute(sql`GRANT SELECT, INSERT ON ${ident(s.table)} TO app_user`);
     }
+    if (temporaryOriginSeq)
+      await tx.execute(
+        sql`ALTER TABLE employment_field_origins ALTER COLUMN seq SET DEFAULT nextval('employment_origin_seq')`,
+      );
     for (const s of added) {
       await tx.execute(sql`ALTER TABLE ${ident(s.table)} ADD COLUMN ${ident(s.column)} ${sql.raw(s.type)}`);
     }
@@ -201,6 +235,7 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
           for (const s of [...addedTables].reverse()) {
             await tx.execute(sql`DROP TABLE ${ident(s.table)}`);
           }
+          if (temporaryOriginSeq) await tx.execute(sql`DROP SEQUENCE employment_origin_seq`);
         });
         pending = false;
       }

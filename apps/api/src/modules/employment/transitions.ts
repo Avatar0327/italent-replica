@@ -46,6 +46,7 @@ import {
   type LockedEmploymentBusiness,
 } from './record-store.js';
 import { isDetachedRecord, loadPlannedEffectiveDate, removeEmploymentTimeline } from './timeline.js';
+import { retainDeletedSource } from './retain-field-origins.js';
 import { assertNoLinkedChanges, assertNoPendingApplication, assertRestoredPredecessor } from './deletion-guards.js';
 import type {
   BusinessKind,
@@ -466,6 +467,7 @@ async function deleteEmploymentBusiness(
       await assertNoLinkedChanges(tx, ctx, record);
       await assertRegularizationNotPropagated(tx, ctx, business);
     }
+    if (!isExitKind(business.payload.kind)) await retainDeletedSource(tx, ctx, business);
     await insertEmploymentRow(tx, 'employment_record_tombstones', {
       id: randomUUID(),
       tenantId: ctx.tenantId,
