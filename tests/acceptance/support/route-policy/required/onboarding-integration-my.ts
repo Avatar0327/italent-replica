@@ -30,7 +30,47 @@ function read(path: string, name: string, scope: Need, anchor: string): Obligati
   ];
 }
 
+const completeAt = [
+  unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'await completeIntegrationForm('),
+  unit('call', 'complete', 'completeIntegrationForm', 'await checkedTask(tx, deps, ctx, id, true)'),
+  unit('call', 'complete', 'checkedTask', 'await requireFormFields(tx, deps, ctx)'),
+  unit('scope', 'complete', 'requireFormDelegation', 'AND a.active AND'),
+];
+
+const completeScope: Need = { scope: 'guard', guard: 'onboarding.requireFormDelegation' };
+
 export const ONBOARDING_INTEGRATION_MY: RequiredTable = {
+  [`POST ${BASE}/tasks/:id/complete`]: [
+    {
+      perm: `obj:${OBJECT}:view`,
+      need: completeScope,
+      facts: ['object:object.* 动作', `objectOp:${OBJECT}:view`],
+      at: [
+        ...completeAt,
+        unit('impl', 'access', 'requireMyIntegrationView', "action: 'object.view', resource: MY_INTEGRATION"),
+      ],
+    },
+    {
+      perm: `obj:${OBJECT}:update`,
+      need: completeScope,
+      facts: ['object:requireObjectWrite（对象写操作权）'],
+      at: [...completeAt, unit('impl', 'complete', 'requireFormFields', "operation: 'update'")],
+    },
+    { perm: 'guard:onboarding.requireFormDelegation', at: completeAt },
+    {
+      perm: `btn:${OBJECT}#BE16.IntegrationComplete@detail`,
+      facts: ['button:buttonResource', 'button:object.button'],
+      at: [
+        ...completeAt,
+        unit(
+          'impl',
+          'complete',
+          'requireFormFields',
+          "buttonResource(MY_INTEGRATION, 'BE16.IntegrationComplete', 'detail')",
+        ),
+      ],
+    },
+  ],
   [`GET ${BASE}/plans`]: read(
     '/plans',
     'listMyIntegration',

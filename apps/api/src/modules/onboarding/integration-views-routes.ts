@@ -8,6 +8,14 @@ import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
 import { pageQuery, uuidParam } from '../job/context.js';
 import { authorizeInTransaction, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import {
+  allowedIntegrationAction,
+  hasUnclosedIntegrationAssessment,
+  integrationRemindUsers,
+} from './integration-commands.js';
+import { integrationCycle, type IntegrationCommandAction } from './integration-commands-access.js';
+import { and, eq, onboardingIntegrationPlans as plans, onboardingIntegrationTasks as tasks } from '@italent/db';
+import { registerIntegrationCommands } from './integration-commands-routes.js';
 import { readIntegrationPlan } from './integration-plans-read.js';
 import { assertViewFields, projectPlanDetail, projectViewRow } from './integration-views-fields.js';
 import { PLAN_OBJECT, PLAN_ROOT, planScopes, requirePlanView } from './integration-views-access.js';
@@ -45,6 +53,69 @@ async function viewContext(c: Context<TenantEnv>, deps: TenantRouteDeps, tx: Tx)
   return { tenant, scopes, fields, today: tenantLocalDate(deps.clock(), tenant.timezone) };
 }
 
+async function rowActions(
+  tx: Tx,
+  deps: TenantRouteDeps,
+  tenant: ReturnType<typeof tenantOf>,
+  fields: ReadonlySet<string> | undefined,
+  view: ViewName,
+  rows: Record<string, unknown>[],
+) {
+  const ctx = { ...tenant, now: deps.clock(), expectedRevision: 0, commandId: '' };
+  const start = view === 'not-started';
+  if (
+    fields &&
+    !(start ? ['cycleId', 'id', 'revision', 'status'] : ['id', 'revision', 'status']).every((field) =>
+      fields.has(field),
+    )
+  )
+    return rows.map(() => ({}));
+  const possible: IntegrationCommandAction[] = start
+    ? ['start', 'startBatch']
+    : view === 'initiated'
+      ? ['terminate', 'restart', 'syncTaskText']
+      : ['remind'];
+  const allowed = new Set<IntegrationCommandAction>();
+  for (const action of possible) if (await allowedIntegrationAction(tx, deps, ctx, action)) allowed.add(action);
+  const results: { availableActions: IntegrationCommandAction[]; revision?: number }[] = [];
+  for (const row of rows) {
+    const actions: IntegrationCommandAction[] = [];
+    const cycle = allowed.size ? await integrationCycle(tx, deps, ctx, String(row.cycleId)) : undefined;
+    if (cycle?.active) {
+      if (start) actions.push(...allowed);
+      else if (view === 'initiated') {
+        if (row.status === 'active' && allowed.has('terminate')) actions.push('terminate');
+        if (row.status === 'active' && allowed.has('syncTaskText')) actions.push('syncTaskText');
+        if (
+          row.status === 'terminated' &&
+          allowed.has('restart') &&
+          !(await hasUnclosedIntegrationAssessment(tx, tenant.tenantId, String(row.id)))
+        )
+          actions.push('restart');
+      } else if (row.status === 'open' && allowed.has('remind')) {
+        const [task] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.tenantId, tenant.tenantId), eq(tasks.id, String(row.id))));
+        const [plan] = task
+          ? await tx
+              .select()
+              .from(plans)
+              .where(and(eq(plans.tenantId, tenant.tenantId), eq(plans.id, task.planId)))
+          : [];
+        if (task && plan && (await integrationRemindUsers(tx, plan, task, cycle.today)).length) actions.push('remind');
+      }
+    }
+    results.push({
+      availableActions: actions,
+      ...(start && actions.includes('startBatch') && typeof row.employeeRevision === 'number'
+        ? { revision: row.employeeRevision }
+        : {}),
+    });
+  }
+  return results;
+}
+
 export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) => {
   const module = policedSub(router, INTEGRATION_VIEW_POLICIES, () => new Hono<TenantEnv>());
 
@@ -63,7 +134,11 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
       assertViewFields(view, query, fields);
       const result = await listIntegrationView(tx, tenant.tenantId, scopes, view, { today, ...query }, paging, fields);
-      return c.json({ items: result.items.map((row) => projectViewRow(view, row, fields)), total: result.total });
+      const actions = await rowActions(tx, deps, tenant, fields, view, result.items);
+      return c.json({
+        items: result.items.map((row, index) => ({ ...projectViewRow(view, row, fields), ...actions[index] })),
+        total: result.total,
+      });
     }),
   );
   module.get('/plans/:id', (c) =>
@@ -71,9 +146,32 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
       const id = uuidParam(c);
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
       const detail = await readIntegrationPlan(tx, tenant.tenantId, scopes, id, today);
-      return c.json(projectPlanDetail(detail, fields));
+      const [actions] = await rowActions(tx, deps, tenant, fields, 'initiated', [
+        {
+          ...detail,
+          status: detail.history[0]?.id === detail.id ? detail.status : null,
+        },
+      ]);
+      const taskActions = await rowActions(
+        tx,
+        deps,
+        tenant,
+        fields,
+        'tasks',
+        detail.tasks.map((task) => ({ ...task, cycleId: detail.cycleId })),
+      );
+      const projected = projectPlanDetail(detail, fields);
+      return c.json({
+        ...projected,
+        ...actions,
+        tasks: (projected.tasks as Record<string, unknown>[]).map((task, index) => ({
+          ...task,
+          ...taskActions[index],
+        })),
+      });
     }),
   );
 
   router.route(PLAN_ROOT, module);
+  registerIntegrationCommands(router, deps);
 };

@@ -8,7 +8,7 @@ import { planMissing, planVisibleForPlanSql, type PlanScopes } from './integrati
  */
 export async function readIntegrationPlan(tx: Tx, tenantId: string, scopes: PlanScopes, id: string, today: string) {
   const visible = planVisibleForPlanSql(scopes, today);
-  const [head] = rowsOf<Record<string, unknown> & { cycleId: string; snapshot: Record<string, unknown> }>(
+  const [head] = rowsOf<{ id: string; status: string; cycleId: string; snapshot: Record<string, unknown> }>(
     await tx.execute(sql`
     SELECT p.id, p.revision, p.staff_id AS "cycleId", p.scheme_id AS "schemeId", p.snapshot->'name' AS name,
       p.status, p.entry_on::text AS "startOn", p.attempt, p.origin,
