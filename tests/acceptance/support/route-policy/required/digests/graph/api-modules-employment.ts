@@ -6861,6 +6861,7 @@ export const GRAPH: Graph = {
     '#columnName',
     'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
   ],
+  'apps/api/src/modules/employment/read-model.ts#transferCandidateRecords': ['#listEmploymentRecordsByIds', '#rowsOf'],
   'apps/api/src/modules/employment/receipt-names.ts#namesOf': ['#isPlainObject', '#namesOf'],
   'apps/api/src/modules/employment/receipt-names.ts#takeReceiptNames': ['#RECEIPT_NAMES_KEY', '#isPlainObject'],
   'apps/api/src/modules/employment/receipt-names.ts#withReceiptNames': [

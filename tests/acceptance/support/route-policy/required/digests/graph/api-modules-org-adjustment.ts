@@ -1446,9 +1446,19 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': [
     '#GENERATED_TOUCHED',
     '#generatedGate',
+    '#headBatch',
     '#reachEmployee',
     '#removeRow',
     '#saveRow',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#headBatch': [
+    '#GENERATED_TOUCHED',
+    '#authorizeChange',
+    '#changedTransferFields',
+    '#employment',
+    '#saveRow',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw',
+    'apps/api/src/modules/transfer/head-batch.ts#prepareHeadTransferBatch',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#linkageAccess': [
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',

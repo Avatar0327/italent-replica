@@ -1524,7 +1524,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/head-change.ts': {
     dropGenerated: 'f8da168b067e',
     dropRows: '29df173f8afa',
-    generate: '93e825b513a8',
+    generate: '7ab62e1826e9',
     syncHeadRows: '74ff9d71dd12',
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
@@ -1565,7 +1565,7 @@ export const DIGESTS: Digests = {
     authorizeDutySubordinates: '8e7b2bf9789f',
     authorizeTransferRows: '41872f457245',
     employment: 'e220097587dc',
-    generatedGate: '86b99e7a6490',
+    generatedGate: 'b8bcc3088db5',
     removeRow: 'c832d30fdfa1',
     saveRow: '2d98533cf552',
     transferGate: 'a0501154b830',
@@ -2394,7 +2394,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/transfer/service.ts': {
     createTransfer: 'a93014cde890',
-    normalizeTransferInput: 'b711194e32b1',
+    normalizeTransferInput: 'b87149f1e38c',
     requireDirectTransfer: '51a8e83b978b',
     requireTransferEditedWrite: '6bb5ad536546',
     requireTransferWrite: '2a9f6e41f020',
@@ -3685,7 +3685,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': '50401f327f79',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows': '8b649ccdd853',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': 'dc418a6e5d74',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': '755a916e66b6',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': 'e2d5e62c3953',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': 'f7017bd38894',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': 'e0ad0e42d83b',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '4dc2d21825b7',
