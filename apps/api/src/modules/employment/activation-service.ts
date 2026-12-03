@@ -78,6 +78,8 @@ async function waitingRehire(
   trigger: ActivationTrigger,
   result: ActivationResult,
 ): Promise<PendingActivation | null> {
+  // 同日就地改的返聘已经落地，这次到期只执行补齐项。
+  if (item.materialized) return null;
   const decision = await retireRehireActivationDecision(tx, ctx, item);
   if (!decision) return null;
   // 只去重等待通知；失败只有显式重试才能再进这里，必须保留本次失败次数与审计。
@@ -199,7 +201,7 @@ export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId
     throw new AppError('CONFLICT', '该申请没有生效失败或挂起，等待定时生效', { reason: 'NOT_FAILED' });
   if (item.plannedDate > tenantLocalDate(ctx.now, ctx.timezone))
     throw new AppError('CONFLICT', '尚未到任职生效日期', { reason: 'EFFECTIVE_DATE_NOT_REACHED' });
-  const rehireDecision = await retireRehireActivationDecision(tx, ctx, item);
+  const rehireDecision = item.materialized ? null : await retireRehireActivationDecision(tx, ctx, item);
   const blocker =
     item.reminderOnly || rehireDecision
       ? undefined

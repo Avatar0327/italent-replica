@@ -1,4 +1,6 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
+import type { Authorizer } from '../../authorization.js';
+import { runIntegrationReceiptSlot } from '../onboarding/integration-process-receipts.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
@@ -265,6 +267,7 @@ export function startEmploymentActivationScheduler(
     readonly intervalMs?: number;
     readonly clock?: () => Date;
     readonly onError?: (error: unknown) => void;
+    readonly integrationAuthorize?: Authorizer;
   } = {},
 ): EmploymentActivationScheduler {
   const intervalMs = options.intervalMs ?? 5 * 60_000;
@@ -276,7 +279,7 @@ export function startEmploymentActivationScheduler(
   const tick = () => {
     if (running) return;
     const slot = Math.floor(clock().getTime() / intervalMs) * intervalMs;
-    running = runSlot(db, slot, clock, onError)
+    running = runSlot(db, slot, clock, onError, options.integrationAuthorize)
       .catch(onError)
       .finally(() => {
         running = null;
@@ -296,7 +299,13 @@ export function startEmploymentActivationScheduler(
   };
 }
 
-async function runSlot(db: Db, slot: number, clock: () => Date, onError: (error: unknown) => void): Promise<void> {
+async function runSlot(
+  db: Db,
+  slot: number,
+  clock: () => Date,
+  onError: (error: unknown) => void,
+  integrationAuthorize?: Authorizer,
+): Promise<void> {
   const report = (run: EmploymentActivationRun | undefined) => {
     // 非业务错误不记失败、下一轮重试；这里只上报，便于运维发现持续出错的员工。
     if (run?.errors.length) onError(new Error(`定时生效部分员工未处理：${JSON.stringify(run)}`));
@@ -326,4 +335,5 @@ async function runSlot(db: Db, slot: number, clock: () => Date, onError: (error:
   // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
   await runPreparationSlot(db, clock, onError);
   await runIntegrationOpeningSlot(db, clock, onError);
+  await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
 }
