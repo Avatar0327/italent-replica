@@ -159,6 +159,8 @@ export async function deleteOrgItem(
       itemId: referencing.id,
     });
   }
+  if (world.positions.some((row) => row.orgItemId && ids.has(row.orgItemId)))
+    throw new AppError('CONFLICT', '组织明细已被职位引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
   // 调动行把目标部门指向同单新增组织（departmentItemId）：先改调动行，免得执行时引用悬空（§2.3）
   const transferRefs = world.transfers.filter((row) => row.departmentItemId !== null && ids.has(row.departmentItemId));
   if (transferRefs.length) {

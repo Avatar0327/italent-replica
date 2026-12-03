@@ -340,7 +340,10 @@ async function storedResults(run: Run, group: ExecutionGroup) {
 }
 
 function loadRunItems(tx: Tx, run: Run) {
-  return loadExecutionItems(tx, run.lease.tenantId, run.adjustment.id, { includeTransfers: !!run.executors.transfer });
+  return loadExecutionItems(tx, run.lease.tenantId, run.adjustment.id, {
+    includeTransfers: !!run.executors.transfer,
+    includePositions: !!run.executors.position,
+  });
 }
 
 async function reloadGroup(tx: Tx, run: Run, group: ExecutionGroup): Promise<ExecutionGroup> {

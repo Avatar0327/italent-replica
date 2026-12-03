@@ -1,0 +1,136 @@
+import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
+import type { Context, Hono } from 'hono';
+import { z } from 'zod';
+import { runCommand } from '../../commands.js';
+import { AppError } from '../../errors.js';
+import type { TenantRouteDeps } from '../../routes.js';
+import type { TenantContext, TenantEnv } from '../../tenant-context.js';
+import { parseBody, revision, uuidParam } from '../job/context.js';
+import { getModuleViewableFields } from '../permission/module-access.js';
+import { button, objectContext } from '../permission/module-route-access.js';
+import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
+import { bumpRevision } from './items-store.js';
+import { loadWorld } from './item-tree.js';
+import {
+  authorizePosition,
+  loadPositions,
+  newPosition,
+  persistPosition,
+  positionAdd,
+  positionMissing,
+  positionPatch,
+  positionPatchOf,
+  validatePosition,
+  positionReference,
+  type PositionAdd,
+  type PositionChange,
+  type PositionPatch,
+} from './position-items.js';
+import { projectPosition } from './position-read.js';
+import { editable, loadAdjustment } from './service.js';
+
+const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
+const BASE = '/api/tenant/org-adjustment/adjustments/:id/position-items';
+type Operation = 'add' | 'patch' | 'delete' | 'rebase';
+
+export function registerPositionRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
+  router.post(BASE, (c) => positionCommand(c, deps, 'add'));
+  router.patch(`${BASE}/:itemId`, (c) => positionCommand(c, deps, 'patch'));
+  router.delete(`${BASE}/:itemId`, (c) => positionCommand(c, deps, 'delete'));
+}
+
+export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, operation: Operation) {
+  const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
+  const id = uuidParam(c);
+  const itemId = operation === 'add' ? null : uuidParam(c, 'itemId');
+  await button(deps, ctx, OBJECT, ...HEAD_BUTTONS.update);
+  const input =
+    operation === 'add'
+      ? await parseBody(c, positionAdd)
+      : operation === 'patch'
+        ? await parseBody(c, positionPatch)
+        : operation === 'rebase'
+          ? await parseBody(c, z.strictObject({}))
+          : {};
+  const result = await runCommand(deps.db, ctx, {
+    id: c.req.header('idempotency-key'),
+    fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body: input },
+    guard: {
+      before: async (tx) => {
+        const view = await loadAdjustment(tx, ctx.tenantId, id, true);
+        if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+        await authorizeItem(tx, deps, ctx, {
+          subjectOrgId: view.approvalSubjectOrgId,
+          orgIds: [],
+          button: [OBJECT, ...HEAD_BUTTONS.update],
+        });
+        const row = itemId && (await loadPositions(tx, ctx.tenantId, id)).find((position) => position.id === itemId);
+        if (row) await authorizePosition(tx, deps, ctx, view, { before: row, after: null });
+      },
+      replayed: async (tx, receipt) => {
+        const view = await loadAdjustment(tx, ctx.tenantId, id);
+        if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+        await authorizePosition(tx, deps, ctx, view, (receipt.body as { change: PositionChange }).change);
+      },
+    },
+    execute: async (tx, commandId) => {
+      const write = { ...ctx, commandId };
+      const view = await editable(tx, write, id);
+      const world = await loadWorld(tx, ctx.tenantId, view);
+      const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;
+      if (itemId && !before) throw positionMissing();
+      let after = before
+        ? operation === 'delete'
+          ? null
+          : positionPatchOf(before, input as PositionPatch)
+        : newPosition(write, world, input as PositionAdd);
+      await authorizePosition(tx, deps, ctx, view, { before, after });
+      if (after) {
+        if (
+          !before &&
+          after.targetPositionId &&
+          world.positions.some((row) => row.targetPositionId === after!.targetPositionId)
+        )
+          throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
+        const base = await validatePosition(tx, world, after);
+        if (operation === 'add' || operation === 'rebase') after = { ...after, baseVersionId: base?.versionId ?? null };
+        if (base && after.adjustType === 4 && !before)
+          after = { ...after, name: after.name ?? base.name, postId: after.postId ?? base.postId ?? null };
+      }
+      const referenced = before && world.transfers.filter((row) => row.positionItemId === before.id);
+      if (referenced && referenced.length && !after)
+        throw new AppError('CONFLICT', '职位明细已被引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
+      if (after && referenced) for (const transfer of referenced) positionReference([after], transfer);
+      const change = { before, after };
+      await persistPosition(tx, write, view, change);
+      return {
+        status: operation === 'add' ? 201 : 200,
+        body: { adjustmentId: id, revision: await bumpRevision(tx, write, id), change },
+      };
+    },
+  });
+  return positionReply(c, deps, ctx, result);
+}
+
+async function positionReply(
+  c: Context<TenantEnv>,
+  deps: TenantRouteDeps,
+  ctx: TenantContext,
+  result: { body: unknown; status: number },
+) {
+  const {
+    adjustmentId,
+    revision: next,
+    change,
+  } = result.body as {
+    adjustmentId: string;
+    revision: number;
+    change: PositionChange;
+  };
+  const fields = await getModuleViewableFields(deps, ctx, OBJECT);
+  c.header('ETag', `"${next}"`);
+  return c.json(
+    { adjustmentId, revision: next, items: [projectPosition(change.after ?? change.before!, fields)] },
+    result.status as 200 | 201,
+  );
+}

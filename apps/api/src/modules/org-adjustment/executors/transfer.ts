@@ -22,6 +22,7 @@ import { loadWorld, type ItemWorld } from '../item-tree.js';
 import { loadAdjustment } from '../service.js';
 import type { TransferItem } from '../transfer-items-store.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
+import { resolvePositionId } from './position.js';
 import { applySameDayEntry } from './same-day-entry.js';
 
 const table = orgAdjustmentTransferItems;
@@ -89,7 +90,8 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
         await scope.employee(id, await findCurrentRecord(tx, tenantId, id, adjustment.effectiveDate));
       }
       if (row.linkage?.contract) await scope.contract(row.employeeId, row.linkage.contract.targetId);
-      plans.push({ row, source, departmentId: department.id });
+      const positionId = row.positionItemId ? await resolvePositionId(tx, input, row.positionItemId) : row.positionId;
+      plans.push({ row: { ...row, positionId }, source, departmentId: department.id });
     }
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
     let executed: ItemWorld | undefined;
@@ -148,7 +150,6 @@ async function lockPlanned(tx: Tx, ctx: EmploymentContext, first: string, rest: 
 }
 
 async function targetDepartment(tx: Tx, input: GroupInput, row: TransferItem) {
-  if (row.positionItemId) throw missingDependency(); // 同单职位引用由 11d 接通。
   if (row.departmentId) return { id: row.departmentId };
   if (!row.departmentItemId) throw missingDependency();
   const [target] = rowsOf<{ created_org_id: string | null }>(
