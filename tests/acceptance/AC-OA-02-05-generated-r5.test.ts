@@ -11,7 +11,6 @@ import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-mo
 import { setup, storedRows } from './AC-OA-02-05-support.js';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { E } from './AC-OA-exec-support.js';
-import { expectError } from './AC-OA-head-support.js';
 import { newOrg, rename } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { cmd } from './support/tenant-api.js';
@@ -20,7 +19,6 @@ const testDb = useTestDb();
 const setupR5 = (label: string, options: Parameters<typeof setup>[2] = {}) => setup(testDb().db, label, options);
 type Ctx = Awaited<ReturnType<typeof setupR5>>;
 
-const LINKAGE_EDIT = 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE';
 const ok = async (res: Response, status = 200) => expect(res.status, await res.clone().text()).toBe(status);
 
 /** 上级组织 top 换负责人（不勾联动）。 */
@@ -101,7 +99,7 @@ describe('P2-06 执行写任职前复核生成依据：终审后上级组织负�
   });
 });
 
-describe('P2-11 审批中编辑：按生成逻辑的上级解析比较下级实际默认经理，只有结果变了才拒绝', () => {
+describe('P2-11 审批中编辑：按生成逻辑的上级解析重算下级实际默认经理，只有结果变了才换行', () => {
   const approving = (label: string) =>
     setupR5(label, { nodes: oaNodes([{ editableFields: ['orgItems.personInChargeId'] }]) });
   const snapshot = async (c: Ctx) => ({ rows: await storedRows(c.w, c.view.id), items: await orgItems(c) });
@@ -120,7 +118,7 @@ describe('P2-11 审批中编辑：按生成逻辑的上级解析比较下级实�
     expect((await orgItems(c)).find((item) => item.id === top)?.person_in_charge_id).toBe(c.boss);
   });
 
-  it('暂存下级经 parentItemId 引用同单暂存上级，改上级负责人：400，组织行与生成行都不变', async () => {
+  it('暂存下级经 parentItemId 引用同单暂存上级，改上级负责人后生成行随之更新', async () => {
     const c = await approving('r5-edit-staged-parent');
     const [first, second] = [await c.w.staff(c.top), await c.w.staff(c.top)];
     await c.w.item(c.view.id, rename(c.w.b));
@@ -130,11 +128,8 @@ describe('P2-11 审批中编辑：按生成逻辑的上级解析比较下级实�
     await c.w.item(c.view.id, lower);
     expect((await storedRows(c.w, c.view.id)).map((row) => row.direct_manager_id)).toEqual([first]);
     await c.w.submitted(c.view.id);
-    const before = await snapshot(c);
-
-    const res = await editHead(c, parent, second);
-    await expectError(res, 400, 'VALIDATION_FAILED', LINKAGE_EDIT);
-    expect(await storedRows(c.w, c.view.id)).toEqual(before.rows);
-    expect(await orgItems(c)).toEqual(before.items);
+    await ok(await editHead(c, parent, second));
+    expect((await storedRows(c.w, c.view.id)).map((row) => row.direct_manager_id)).toEqual([second]);
+    expect((await orgItems(c)).find((item) => item.id === parent)?.person_in_charge_id).toBe(second);
   });
 });

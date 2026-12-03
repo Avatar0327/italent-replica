@@ -1462,6 +1462,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/entry-pending-contract.ts#releasePendingContract',
     'apps/api/src/modules/employment/entry-probation.ts#clearPendingProbation',
     'apps/api/src/modules/employment/entry-probation.ts#saveEntryProbation',
+    'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged',
     'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailable',
     'apps/api/src/modules/employment/rehire-seniority.ts#completeRehireSeniority',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
@@ -1493,6 +1494,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',
     '#appendStatusVersion',
     '#propagationTargets',
+    'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
   ],
   'apps/api/src/modules/employment/employee-status.ts#propagationTargets': [
@@ -4785,10 +4787,16 @@ export const GRAPH: Graph = {
     '#latestForwardSourceVersion',
   ],
   'apps/api/src/modules/employment/forward-store.ts#systemForwardOrigins': ['#forwardFieldCode'],
+  'apps/api/src/modules/employment/forward-update.ts#beginForwardCommand': [
+    'apps/api/src/modules/employment/forward-rules.ts#FORWARD_PRESET_FIELDS',
+    'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
+    'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
+    'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand',
+  ],
   'apps/api/src/modules/employment/forward-update.ts#candidates': [
     '#TARGET_LIMIT',
-    '#pendingAfterSource',
     '#sourceOrder',
+    'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -4806,16 +4814,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
     'apps/api/src/modules/employment/forward-rules.ts#skipsWholeRecord',
     'apps/api/src/modules/employment/forward-store.ts#loadForwardSource',
+    '#beginForwardCommand',
     '#candidates',
     '#remindWholeRecordSkip',
     '#writeForwardTarget',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
-  ],
-  'apps/api/src/modules/employment/forward-update.ts#pendingAfterSource': [
-    'apps/api/src/modules/employment/activation-store.ts#QUEUE_SHIFTED_KINDS',
-    'apps/api/src/modules/employment/activation-store.ts#finalExecutionDateSql',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
-    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/forward-update.ts#remindWholeRecordSkip': [
@@ -5276,6 +5278,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/linkage-dependency.ts#matchesWildcard': ['#ROLE_WILDCARD'],
   'apps/api/src/modules/employment/onboarding-entry-port.ts#entryLifecyclePort': ['#installed'],
+  'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged': ['#installed'],
   'apps/api/src/modules/employment/org-adjustment-projection.ts#projectOrgAdjustmentRecords': [
     'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges',
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
@@ -6604,6 +6607,13 @@ export const GRAPH: Graph = {
     '#sortedBy',
     'packages/domain/src/employment/part-time-constants.ts#PART_TIME_SERVICE_TYPES',
   ],
+  'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource': [
+    'apps/api/src/modules/employment/activation-store.ts#QUEUE_SHIFTED_KINDS',
+    'apps/api/src/modules/employment/activation-store.ts#finalExecutionDateSql',
+    'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks': ['#hooks'],
   'apps/api/src/modules/employment/personnel-reader.ts#ASSIGNMENT_COLUMNS': ['#INCUMBENT_COLUMNS'],
   'apps/api/src/modules/employment/personnel-reader.ts#query': [
@@ -6853,6 +6863,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/probation.ts#normalizeProbationInfo',
     'packages/domain/src/employment/probation.ts#resolveDeferredProbation',
   ],
+  'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
@@ -6896,6 +6909,7 @@ export const GRAPH: Graph = {
     '#columnName',
     'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
   ],
+  'apps/api/src/modules/employment/read-model.ts#transferCandidateRecords': ['#listEmploymentRecordsByIds', '#rowsOf'],
   'apps/api/src/modules/employment/receipt-names.ts#namesOf': ['#isPlainObject', '#namesOf'],
   'apps/api/src/modules/employment/receipt-names.ts#takeReceiptNames': ['#RECEIPT_NAMES_KEY', '#isPlainObject'],
   'apps/api/src/modules/employment/receipt-names.ts#withReceiptNames': [
@@ -7521,6 +7535,17 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/employment/retain-field-origins.ts#currentValue': [
+    'apps/api/src/modules/employment/read-model.ts#columnName',
+  ],
+  'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource': [
+    'apps/api/src/modules/employment/field-origin-store.ts#appendFieldOrigins',
+    'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
+    'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#currentValue',
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/retire-rehire-eligibility.ts#hasPendingRetirement': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -9062,6 +9087,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/rehire-seniority.ts#restoreRehireSeniority',
+    'apps/api/src/modules/employment/retain-field-origins.ts#retainDeletedSource',
     'apps/api/src/modules/employment/status-hooks.ts#employeeStatusHooks',
     'apps/api/src/modules/employment/timeline.ts#isDetachedRecord',
     'apps/api/src/modules/employment/timeline.ts#removeEmploymentTimeline',

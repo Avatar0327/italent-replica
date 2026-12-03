@@ -118,7 +118,11 @@ export async function importEmploymentRecords(tx: Tx, ctx: EmploymentContext, em
   await lockEmploymentEmployee(tx, ctx, employeeId, ctx.expectedRevision);
   await validateImportRevisions(tx, ctx, employeeId, input);
   const warnings: EstablishmentWarning[] = [];
-  const createOptions = { forwardUpdate: input.updateLaterEmployment !== '否', establishmentWarnings: warnings };
+  const createOptions = {
+    forwardUpdate: input.updateLaterEmployment !== '否',
+    establishmentWarnings: warnings,
+    forwardTrigger: 'import' as const,
+  };
   const results = [];
   for (const [index, item] of input.items.entries()) {
     try {

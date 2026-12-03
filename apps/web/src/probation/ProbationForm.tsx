@@ -7,14 +7,18 @@ import { FormLock, LockedField } from '../foundation/forms/FormLock.js';
 import { slotKey } from '../foundation/forms/slot.js';
 import type { Latest } from '../foundation/forms/store.js';
 import { useDraftRefill } from '../foundation/forms/useCommandForm.js';
-import { projectFields, sameValue, type Values } from '../foundation/forms/values.js';
+import { changedFields, projectFields, type Values } from '../foundation/forms/values.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
 import { PageState } from '../foundation/PageState.js';
-import type { ApplicationDraft } from '../intern/commands.js';
+import { currentRecord, type ApplicationDraft } from '../intern/commands.js';
 import { acceptBusiness } from '../intern/model.js';
 import { WithOpening } from '../intern/RegularizeForm.js';
 import { useRead } from '../part-time/useRead.js';
+import { EmploymentProvince, ProvinceRecoveryNotice } from '../shared/ProvinceField.js';
+import { provinceText } from '../shared/province-messages.js';
+import { provinceProjection, workplaceProvince } from '../shared/province-values.js';
+import { useDeniedRefill, useProvinceDenial } from '../shared/useProvinceDenial.js';
 import {
   regularizeSend,
   targetOf,
@@ -69,12 +73,29 @@ export interface FormProps {
 
 const unchanged = (values: Values) => values;
 /** 打开基线与 409 重读共用一个读取：试用详情的 revision 与值来自同一次响应；投影须是稳定引用，否则上层重渲染即重读。 */
-export function useProbationRead(employeeId: string, project: (values: Values) => Values = unchanged) {
+export function useProbationRead(
+  employeeId: string,
+  project: (values: Values) => Values = unchanged,
+  withProvince = false,
+) {
   const api = useApiClient();
   return useCallback(async (): Promise<Latest> => {
-    const { revision, values } = probationValues(await api.request(probationPath(employeeId)), employeeId);
-    return { id: employeeId, revision, values: project(values) };
-  }, [api, employeeId, project]);
+    const controls = async () => probationValues(await api.request(probationPath(employeeId)), employeeId);
+    let current = await controls();
+    if (!withProvince) return { id: employeeId, revision: current.revision, values: project(current.values) };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const record = await currentRecord(api, employeeId);
+      const latest = await controls();
+      if (latest.revision === current.revision)
+        return {
+          id: employeeId,
+          revision: latest.revision,
+          values: { ...project(latest.values), ...provinceProjection(record?.fields as Values | undefined) },
+        };
+      current = latest;
+    }
+    throw new Error(m.invalidReceipt);
+  }, [api, employeeId, project, withProvince]);
 }
 
 type FieldProps = { name: string; label: string; required?: boolean; children: ReactNode };
@@ -121,7 +142,7 @@ function Shell(props: ShellProps & { onSubmit(): void; okText?: string; extra?: 
         </Space>
       }
     >
-      <CommandStatus submission={cmd.form} labels={m.fields} />
+      <CommandStatus submission={cmd.form} labels={{ ...m.fields, [workplaceProvince]: provinceText.place }} />
       {!!error && !cmd.form.state?.error && <Alert type="error" showIcon message={rejectionMessage(error)} />}
       <FormLock locked={locked}>{props.children}</FormLock>
     </Modal>
@@ -256,8 +277,13 @@ const openingRegularize = (values: Values): Values => ({
 
 /** B7 直接转正 / B8 转正申请：转正日期默认预计结束日次日（F-205），试用结果必填。 */
 export function RegularizeForm(props: FormProps & { application?: boolean }) {
-  const read = useProbationRead(props.row.employeeId!, openingRegularize);
   const recovery = useRegularizationRecovery(props.row.employeeId!, !!props.application);
+  const province = usePermissions(object).field(workplaceProvince);
+  const read = useProbationRead(
+    props.row.employeeId!,
+    openingRegularize,
+    !!props.application && province.visible && !recovery.recovery?.draft,
+  );
   const title = props.application ? m.entries.apply : m.entries.regularize;
   // 申请先读服务端暂存与草稿单（F-347）；读取失败不当作没有草稿开表单，否则会另建第二张
   if (!recovery.done)
@@ -301,9 +327,13 @@ function useSends(
   const kept = (raw: Values, sent: number, id?: string) => {
     const receipt = acceptBusiness(raw, { employeeId, kind: 'regularization', sent, id });
     if (receipt.status !== 'draft' || receipt.mode !== 'application') throw new Error(m.invalidReceipt);
-    return { id: String(receipt.id), revision: Number(receipt.revision) };
+    return {
+      id: String(receipt.id),
+      revision: Number(receipt.revision),
+      values: { effectiveDate: receipt.effectiveDate, ...provinceProjection(receipt.fields as Values | undefined) },
+    };
   };
-  const step = (id?: string): Send => ({
+  const step = (id?: string, values?: Values): Send => ({
     path: id ? `${slotKey(businesses, id)}/submit` : `${slotKey(employees, employeeId)}/businesses`,
     body: id ? () => ({}) : applicationBody,
     accept: (raw, sent) => {
@@ -313,6 +343,7 @@ function useSends(
         return { path: slotKey(businesses, id), id, revision: Number(receipt.revision), verify };
       }
       const made = kept(raw, sent);
+      if (values) saved(made, values);
       return { path: slotKey(businesses, made.id), ...made };
     },
   });
@@ -322,27 +353,11 @@ function useSends(
     body: (sent, _revision, base) => draftPatchBody(sent, base, fields),
     accept: (raw, sent) => {
       const made = kept(raw, sent, id);
-      saved({ ...made, values: {} }, values);
+      saved(made, values);
       return { path: slotKey(businesses, id), ...made };
     },
   });
-  return {
-    direct,
-    step: (id?: string, values?: Values): Send => {
-      const send = step(id);
-      if (id || !values) return send;
-      return {
-        ...send,
-        accept: (raw, sent) => {
-          const check = send.accept(raw, sent)!;
-          saved({ id: check.id, revision: check.revision, values: {} }, values);
-          return check;
-        },
-      };
-    },
-    patch,
-    destination,
-  };
+  return { direct, step, patch, destination };
 }
 
 type FoundDraft = ApplicationDraft & { names: Values };
@@ -479,11 +494,38 @@ function useDateAccess() {
 }
 
 type RegularizeProps = EditorProps & { recovery?: Recovery };
+function useRegularizationTarget(
+  employeeId: string,
+  draft: ApplicationDraft | undefined,
+  opening: Latest,
+  read: EditorProps['read'],
+  fresh: Latest | undefined,
+  setNames: React.Dispatch<React.SetStateAction<Values>>,
+) {
+  const readDraft = useDraftRead(employeeId);
+  if (!draft) return { ...targetOf(employeeId, fresh ?? opening, read), readDenied: read };
+  const readDenied = async () => {
+    const latest = await readDraft(draft.id);
+    const publish = () => setNames((saved) => ({ ...saved, ...latest.names }));
+    return { id: employeeId, revision: latest.revision, values: latest.values, publish };
+  };
+  const baseline = fresh && fresh.revision >= draft.revision ? fresh : draft;
+  return {
+    ...targetOf(employeeId, baseline, async () => {
+      const { publish, ...latest } = await readDenied();
+      publish();
+      return latest;
+    }),
+    readDenied,
+  };
+}
+
 function RegularizeEditor(props: RegularizeProps) {
   const { row, application, onClose, onDone, refresh, opening, read, recovery } = props;
   const employeeId = row.employeeId!;
   const allowed = useRegularizeAllowed(application);
-  const { fields, ...dateAccess } = useDateAccess();
+  const { fields: dateFields, ...dateAccess } = useDateAccess();
+  const province = usePermissions(object).field(workplaceProvince);
   // 本次弹窗建 / 改过的草稿、暂存冲突重读到的申请单优先，否则沿用打开时找回的原申请单（服务端仍是草稿）：
   // 都只提交同一张单（DEC-103）
   const [own, setOwn] = useState<{ draft: ApplicationDraft; created: boolean }>();
@@ -491,6 +533,7 @@ function RegularizeEditor(props: RegularizeProps) {
   const draft = application ? (own?.draft ?? recovery?.draft) : undefined;
   const temporary = application && !draft ? recovery?.temporary : undefined;
   const [form] = Form.useForm();
+  const denial = useProvinceDenial(form, object, draft?.id ?? employeeId);
   const results = useResults();
   const pending = useTemporaryResult(form, temporary, results);
   // 草稿单的已存结果名称（保存时名称）：打开时取原单，409 重读 / 暂存冲突进入别的单时取最新一次读到的
@@ -498,40 +541,35 @@ function RegularizeEditor(props: RegularizeProps) {
   const options = withSaved(results.options, draft ? names : pending);
   // 第二步的 If-Match 是草稿单 revision：409 重读读草稿单并投影全部字段（同一次 GET，rf347_1 P2-1），
   // 未改的字段随最新；恢复槽仍是员工（换入口也绕不开未知锁）
-  const readDraft = useDraftRead(employeeId);
-  const reread = draft
-    ? async (): Promise<Latest> => {
-        const latest = await readDraft(draft.id);
-        setNames((saved) => ({ ...saved, ...latest.names }));
-        return { id: employeeId, revision: latest.revision, values: latest.values };
-      }
-    : read;
-  // 冲突基线只来自 targetOf：草稿单的 revision 与值同一张单，否则员工打开时的同一次 GET（rf347_2，DEC-431①）
-  const target = targetOf(employeeId, draft ?? opening, reread);
+  const target = useRegularizationTarget(employeeId, draft, opening, read, denial.latest, setNames);
   const cmd = useProbationCommand(employees, target, application ? 'apply' : 'regularize', () => refresh());
-  const stagedAt = { revision: recovery?.revision ?? 0, values: temporary?.values ?? opening.values };
-  const staging = useStage(employeeId, stagedAt, opening.values, fields, setFound);
+  const showProvince = application && denial.ready && province.visible;
+  const provinceEditable = !!showProvince && allowed && province.editable && Object.hasOwn(cmd.full, workplaceProvince);
+  const fields = provinceEditable ? [...dateFields, workplaceProvince] : dateFields;
+  const openingControls = projectFields(opening.values, dateFields);
+  const stagedAt = { revision: recovery?.revision ?? 0, values: temporary?.values ?? openingControls };
+  const staging = useStage(employeeId, stagedAt, openingControls, dateFields, setFound);
   const staged = application && !draft;
   useDraftRefill(cmd.form, fields, form);
-  useDraftRefill(staged ? staging.cmd.form : undefined, fields, form);
+  useDeniedRefill(denial.refill, allowed ? fields : []);
+  useDraftRefill(staged ? staging.cmd.form : undefined, dateFields, form);
   useFoundDraft(found, staging.cmd, form, (next) => {
     setOwn({ draft: next, created: false });
     setNames(next.names);
   });
   const autoSubmit = useRef(false);
   // 表单锁与暂存按钮只看命令状态与权限；暂存不校验必填，启用字典为空也能暂存（rf347_1 P2-5）
-  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed;
+  const locked = cmd.disabled || (staged && staging.cmd.disabled) || !allowed || !denial.ready;
   // 新建提交要有启用的试用结果；已存草稿带着已存结果提交，不受启用字典为空限制（F-347 e）
-  const submitLocked = !draft && !results.options.length;
   const { destination, ...sends } = useSends(employeeId, fields, (made, values) =>
-    setOwn({ draft: { ...made, values: projectFields(values, fields) }, created: true }),
+    setOwn({ draft: { ...made, values: { ...projectFields(values, dateFields), ...made.values } }, created: true }),
   );
   const { error, submit } = useSubmit(form, async (values) => {
     validateRegularize(values, dateAccess.editable);
     // 与当前已确认 revision 的服务端值比（rf347_2 P2-1）：409 核对后改回打开时的值也要先 PATCH，不能跳过直接提交
-    const confirmed = cmd.confirmedValues(fields);
-    const changed = !!draft && fields.some((field) => !sameValue(values[field], confirmed[field]));
+    const changed = !!draft && changedFields(values, cmd.full, fields).length > 0;
     const send = regularizeSend(sends, { application, draft, changed }, values);
+    if (showProvince) send.rejected = (cause) => denial.recover(cause, cmd.form, target.readDenied);
     if (!(await cmd.submit(values, fields, send))) return;
     // 建草稿 / 改草稿已确认才自动进入提交（同实习）；提交失败时草稿保留，由用户显式重提同一张单
     if (application && (!draft || changed)) return void (autoSubmit.current = true);
@@ -540,7 +578,7 @@ function RegularizeEditor(props: RegularizeProps) {
     onDone();
   });
   useEffect(() => {
-    if (!autoSubmit.current || !draft) return;
+    if (locked || !autoSubmit.current || !draft) return;
     autoSubmit.current = false;
     void submit();
   });
@@ -550,21 +588,23 @@ function RegularizeEditor(props: RegularizeProps) {
       cmd={cmd}
       error={error}
       locked={locked}
-      submitLocked={submitLocked}
+      submitLocked={!draft && !results.options.length}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={() => !locked && void submit()}
       okText={application ? m.submit : m.save}
-      extra={staged && staging.button(form, cmd.disabled || staging.cmd.disabled || !allowed)}
+      extra={staged && staging.button(form, locked)}
     >
       {staged && <CommandStatus submission={staging.cmd.form} labels={m.fields} />}
       {draft && <Alert type="info" message={own?.created ? m.draftCreated : m.draftRecovered} />}
-      {temporary && <TemporaryNotice onClear={() => form.setFieldsValue(opening.values)} />}
+      {temporary && <TemporaryNotice onClear={() => denial.ready && form.setFieldsValue(openingControls)} />}
+      <ProvinceRecoveryNotice retry={denial.retry} />
       {!draft && results.data && !results.options.length && <Alert type="warning" message={m.noResults} />}
       <RegularizeFields
         form={form}
-        initial={draft?.values ?? temporary?.values ?? opening.values}
+        initial={draft?.values ?? { ...opening.values, ...temporary?.values }}
         results={options}
         date={dateAccess}
+        province={showProvince ? { values: cmd.full, editable: provinceEditable } : undefined}
       />
     </Shell>
   );
@@ -578,6 +618,7 @@ type FieldsProps = {
   results: ResultOption[];
   date: DateAccess;
   dateRequired?: boolean;
+  province?: Parameters<typeof EmploymentProvince>[0];
 };
 function RegularizeFields(props: FieldsProps) {
   return (
@@ -594,6 +635,7 @@ function RegularizeFields(props: FieldsProps) {
       <Field name="probationResult" label={m.fields.probationResult!} required>
         <Select aria-label={m.fields.probationResult} options={props.results} />
       </Field>
+      {props.province && <EmploymentProvince {...props.province} />}
     </Form>
   );
 }

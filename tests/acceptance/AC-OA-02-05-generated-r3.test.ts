@@ -1,6 +1,6 @@
 /**
- * BE-11c2-a 第 3 轮（DEC-1040 P2-06、DEC-1029 P2-11、DEC-1030 P2-12 选 A）：
- * 整单刷新不给过期的生成行换新基线，提交继续被拒并提示从来源行重新生成；审批中不能编辑负责人联动字段；
+ * BE-11c2-a 第 3 轮（DEC-1040 P2-06、DEC-1030 P2-12 选 A）及 F-604：
+ * 整单刷新不给过期的生成行换新基线，提交继续被拒并提示从来源行重新生成；审批中编辑负责人联动字段重算生成行；
  * 新负责人没有默认经理（或经理就是自己）一律 400，开关关闭时给 newHeadManagerId 同样 400。
  * 红测都落在业务断言上（状态码 / 落库 / 基线值），不依赖未实现的函数名。
  */
@@ -132,27 +132,39 @@ describe('P2-06 整单刷新不给过期的生成行换新基线（DEC-1040）',
   });
 });
 
-describe('P2-11 审批中不支持编辑负责人联动字段（DEC-1029，F-604 后补）', () => {
-  it('审批中编辑负责人联动开关 → 400，组织行与生成行都不变', async () => {
+describe('F-604 审批中编辑负责人联动字段', () => {
+  it('关闭原下属转交：移除原下属生成行，保留新负责人经理行及审批待办', async () => {
     const editable = ['orgItems.personInChargeId', 'orgItems.transferOldHeadSubordinates', 'orgItems.name'];
     const c = await setup(testDb().db, 'r3-approval-edit', { nodes: oaNodes([{ editableFields: editable }]) });
     const { w, view, headChange } = c;
     const created = await w.item(view.id, headChange());
     const itemId = created.items[0]!.id;
     await w.submitted(view.id);
-    const rowsBefore = await storedRows(w, view.id);
-    const itemsBefore = await w.rows(view.id);
+    const state = await w.state(view.id);
+    const instance = await w.instance(view.id);
 
     const res = await w.act(view.id, w.hrbp, 'edit', {
       fields: { 'orgItems.transferOldHeadSubordinates': [{ itemId, value: false }] },
     });
 
-    await expectError(res, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE');
-    expect(await storedRows(w, view.id)).toEqual(rowsBefore);
-    expect(await w.rows(view.id)).toEqual(itemsBefore);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await storedRows(w, view.id)).toMatchObject([
+      { employee_id: c.newHead, generated_reason: 'new_head_manager', direct_manager_id: c.boss },
+    ]);
+    expect(await w.state(view.id)).toEqual({ ...state, revision: state.revision + 1 });
+    expect(await w.businessVersion(view.id)).toBe(`revision:${state.revision + 1}`);
+    expect(await w.instance(view.id)).toMatchObject({
+      id: instance.id,
+      status: 'running',
+      currentNodeKey: instance.currentNodeKey,
+      tasks: instance.tasks,
+    });
+    await w.acted(view.id, w.hrbp, 'approve');
+    await w.acted(view.id, w.head, 'approve');
+    expect((await w.instance(view.id)).status).toBe('approved');
   });
 
-  it('审批中改负责人 → 400', async () => {
+  it('更换新负责人：旧来源生成集合被替换，新负责人从原下属集合排除', async () => {
     const editable = ['orgItems.personInChargeId'];
     const c = await setup(testDb().db, 'r3-approval-edit-head', { nodes: oaNodes([{ editableFields: editable }]) });
     const { w, view, headChange, sub1 } = c;
@@ -163,7 +175,17 @@ describe('P2-11 审批中不支持编辑负责人联动字段（DEC-1029，F-604
     const changed = await w.act(view.id, w.hrbp, 'edit', {
       fields: { 'orgItems.personInChargeId': [{ itemId, value: sub1 }] },
     });
-    await expectError(changed, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE');
+    expect(changed.status, await changed.clone().text()).toBe(200);
+    const generated = (await storedRows(w, view.id)).map((row) => ({
+      employee: row.employee_id,
+      reason: row.generated_reason,
+      manager: row.direct_manager_id,
+      source: row.generated_by_item_id,
+    }));
+    expect(generated).toEqual([
+      { employee: c.sub2, reason: 'old_head_subordinate', manager: sub1, source: itemId },
+      { employee: sub1, reason: 'new_head_manager', manager: c.boss, source: itemId },
+    ]);
   });
 });
 
