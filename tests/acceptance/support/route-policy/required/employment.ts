@@ -3288,6 +3288,36 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/records/:id/forward-update-preview': [
+    {
+      perm: `obj:${EMPLOYEE}:view`,
+      purpose: 'disclosure:reportingPath',
+      need: list('employment.reportingPath'),
+      facts: ['object:object.* 动作'],
+      note: 'F-616：操作人能看姓名与直线经理字段，且整条路径按员工和任职详情范围可见，才给出实名路径。',
+      at: [
+        at(
+          EMP,
+          'POST',
+          '/records/:id/forward-update-preview',
+          'previewEmploymentEditForwardUpdate(tx, ctx, id, input)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-cycle.ts`,
+          'assertNoReportingCycle',
+          'await canShowReportingPath(tx, ctx, cycle.path)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-disclosure.ts`,
+          'canShowReportingPath',
+          "action: 'object.view', resource: EMPLOYEE_OBJECT",
+        ),
+        {
+          role: 'scope',
+          unit: `${SRC}/employment/reporting-disclosure.ts#canShowReportingPath`,
+          anchor: 'await requireEmployeeInScope(tx, { ...ctx, scope }, id)',
+        },
+      ],
+    },
     placeRegionPreview(
       at(EMP, 'POST', '/records/:id/forward-update-preview', 'previewEmploymentEditForwardUpdate(tx, ctx, id, input)'),
       {
