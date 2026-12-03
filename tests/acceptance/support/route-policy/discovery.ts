@@ -115,7 +115,15 @@ export async function createRig(
         tenant: tenant.id,
         user: user.id,
         body,
-        ...(method === 'GET' ? {} : { ifMatch: 1 }),
+        ...(method === 'GET'
+          ? {}
+          : {
+              ifMatch:
+                path === '/api/tenant/onboarding/integration/plans' ||
+                path === '/api/tenant/onboarding/integration/plans/start-batch'
+                  ? 0
+                  : 1,
+            }),
       });
     },
   };
@@ -222,7 +230,18 @@ function unreachedReason(status: number): UnreachedReason {
 async function send(rig: DiscoveryRig, route: ManifestRoute, routePath: string) {
   rig.double.configure({});
   rig.double.reset();
-  const response = await rig.send(route.method, routePath, route.method === 'GET' ? undefined : {});
+  const target = { id: PLACEHOLDER_UUID, revision: 1 };
+  const integrationBodies: Record<string, unknown> = {
+    '/api/tenant/onboarding/integration/plans': { staffId: PLACEHOLDER_UUID },
+    '/api/tenant/onboarding/integration/plans/start-batch': { targets: [target] },
+    '/api/tenant/onboarding/integration/plans/:id/sync-task-text': { targets: [target] },
+    '/api/tenant/onboarding/my/integration/tasks/:id/complete': { values: {} },
+  };
+  const response = await rig.send(
+    route.method,
+    routePath,
+    route.method === 'GET' ? undefined : (integrationBodies[route.path] ?? {}),
+  );
   return { outcome: await observeWithError(response), double: rig.double };
 }
 

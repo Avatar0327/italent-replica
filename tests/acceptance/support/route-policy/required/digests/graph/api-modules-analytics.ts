@@ -842,7 +842,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
-  'apps/api/src/modules/analytics/hr-process-dashboard.ts#doneTasks': ['#days'],
+  'apps/api/src/modules/analytics/hr-process-dashboard.ts#doneTasks': ['#EFFECTIVE_TASK', '#days'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#employmentAt': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#SNAPSHOT',
     'apps/api/src/modules/analytics/hr-dashboard.ts#current',
@@ -872,12 +872,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#inWindow': ['#localDate'],
-  'apps/api/src/modules/analytics/hr-process-dashboard.ts#listColumns': ['#iso', '#userLeft'],
+  'apps/api/src/modules/analytics/hr-process-dashboard.ts#listColumns': ['#EFFECTIVE_TASK', '#iso', '#userLeft'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#select': ['#NULL'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#specs': [
     '#APPROVED',
     '#APPROVE_LAG',
     '#DURATION',
+    '#EFFECTIVE_TASK',
     '#IN_FLIGHT',
     '#LAGGED',
     '#QUALITY',

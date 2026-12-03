@@ -10,9 +10,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/employment-check.ts#employmentEstablishmentExceeded',
   ],
   'apps/api/src/modules/employment/activation-checks.ts#activateMaterializedLinkage': [
+    'apps/api/src/modules/employment/employee-status.ts#ENTRY_KINDS',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/transfer-linkage.ts#applyTransferLinkage',
+    'apps/api/src/modules/transfer/linkage/execute.ts#applyTransferCrossLinkage',
   ],
   'apps/api/src/modules/employment/activation-checks.ts#activateWithJudgement': [
     '#activateMaterializedLinkage',
@@ -102,6 +104,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#operationKey',
   ],
+  'apps/api/src/modules/employment/activation-store.ts#pendingActivationState': ['#pendingOrgAdjustmentLinkage'],
   'apps/api/src/modules/employment/activation-store.ts#pendingActivations': [
     '#QUEUE_LIMIT',
     '#QUEUE_SHIFTED_KINDS',
@@ -113,6 +116,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#operationKey',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/employment/activation-store.ts#pendingOrgAdjustmentLinkage': [
+    '#ORG_ADJUSTMENT_LINKAGE_PENDING',
   ],
   'apps/api/src/modules/employment/activation-store.ts#recordActivationAttempt': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
@@ -6937,6 +6943,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/entry-source-events.ts#entrySourceEvents',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
   ],
+  'apps/api/src/modules/employment/record-edit.ts#checkEditedCapacity': [
+    'apps/api/src/modules/employment/activation-checks.ts#assertEstablishmentCapacity',
+    'apps/api/src/modules/establishment/employment-check.ts#affectsEstablishmentOccupancy',
+  ],
   'apps/api/src/modules/employment/record-edit.ts#confirmedRecordOrigins': [
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
     'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
@@ -6944,7 +6954,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#SAME_VALUE_CONFIRMATION',
   ],
   'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': [
-    'apps/api/src/modules/employment/activation-checks.ts#assertEstablishmentCapacity',
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/employee-status.ts#isPendingEntryRecord',
     'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
@@ -6956,10 +6965,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     '#bumpAndNotifyEntry',
+    '#checkEditedCapacity',
     '#editOrigins',
     '#editedRecordReporting',
     '#editedValues',
     '#recordEditDiff',
+    '#requireOrgAdjustmentEntryEdit',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailable',
     'apps/api/src/modules/employment/references.ts#validateEmploymentReferences',
@@ -6967,7 +6978,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/transfer-linkage.ts#validateTransferSubordinates',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferBusiness',
     'apps/api/src/modules/employment/write-service.ts#requireSavedBusiness',
-    'apps/api/src/modules/establishment/employment-check.ts#affectsEstablishmentOccupancy',
     'apps/api/src/modules/org-adjustment/pause.ts#assertNotPausedByOrgAdjustment',
     'apps/api/src/modules/transfer/completion.ts#reconcileCompletion',
     'apps/api/src/modules/transfer/required-fields.ts#assertRequiredTransferFields',
@@ -7003,6 +7013,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#changedInputFields',
   ],
   'apps/api/src/modules/employment/record-edit.ts#recordEditDiff': ['#customAudit'],
+  'apps/api/src/modules/employment/record-edit.ts#requireOrgAdjustmentEntryEdit': [
+    'apps/api/src/modules/employment/employee-status.ts#ENTRY_KINDS',
+    'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
+  ],
   'apps/api/src/modules/employment/record-events.ts#eventColumns': ['#TIMELINE_ALIAS'],
   'apps/api/src/modules/employment/record-events.ts#recordEventDueSql': ['#RECORD_CREATE_EVENT', '#eventColumns'],
   'apps/api/src/modules/employment/record-list.ts#WORKING_STATUSES': [
@@ -8928,6 +8942,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/transfer-locks.ts#lockTransferHeads': ['#heldIds', '#lockHeads'],
   'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants': ['#acquire'],
   'apps/api/src/modules/employment/transfer-locks.ts#participants': [
+    'apps/api/src/modules/employment/activation-store.ts#pendingOrgAdjustmentLinkage',
     'apps/api/src/modules/employment/exit-duty-participants.ts#pendingClearSubordinates',
     'apps/api/src/modules/employment/exit-replacement-plan.ts#remainingExitDuties',
     'apps/api/src/modules/employment/part-time/linkage-participants.ts#partTimeLinkageParticipants',

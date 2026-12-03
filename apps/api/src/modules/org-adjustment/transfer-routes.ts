@@ -204,6 +204,8 @@ function publicRow(row: TransferItem) {
     executionReason: _reason,
     executionMessage: _message,
     createdBusinessId: _created,
+    inPlaceBusinessId: _inPlace,
+    linkageVersionId: _linkageVersion,
     tenantId: _tenant,
     adjustmentId: _adjustment,
     ...rest

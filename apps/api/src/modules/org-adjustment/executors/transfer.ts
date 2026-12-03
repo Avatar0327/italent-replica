@@ -2,6 +2,7 @@
 import { and, eq, inArray, orgAdjustmentOrgItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
+import { ENTRY_KINDS } from '../../employment/employee-status.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
 import { lockEmploymentEmployee, rowsOf } from '../../employment/record-store.js';
 import {
@@ -19,15 +20,16 @@ import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
 import { loadWorld, type ItemWorld } from '../item-tree.js';
 import { loadAdjustment } from '../service.js';
+import type { TransferItem } from '../transfer-items-store.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
+import { applySameDayEntry } from './same-day-entry.js';
 
 const table = orgAdjustmentTransferItems;
-type TransferRow = Omit<typeof table.$inferSelect, 'linkage'> & { readonly linkage: LinkageOptions | null };
 
 const baselineChanged = () => new AppError('CONFLICT', '员工任职基线已变化', { reason: 'BASELINE_CHANGED' });
 const missingDependency = () => new AppError('CONFLICT', '所依赖的同单明细未执行成功', { reason: 'DEPENDENCY_FAILED' });
 
-async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
+async function groupRows(tx: Tx, input: GroupInput): Promise<TransferItem[]> {
   const ids = input.group.items.map((item) => item.id);
   const rows = await tx
     .select()
@@ -39,7 +41,7 @@ async function groupRows(tx: Tx, input: GroupInput): Promise<TransferRow[]> {
   return rows.map((row) => ({ ...row, linkage: row.linkage as LinkageOptions | null }));
 }
 
-const participantsOf = (rows: readonly TransferRow[]) =>
+const participantsOf = (rows: readonly TransferItem[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
 export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
@@ -71,9 +73,9 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
     await assertTransferPlanHeld(tx, ctx, first, planned.slice(1));
 
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
-    const plans: { row: TransferRow; source: EmploymentRecord | null; departmentId: string }[] = [];
+    const plans: { row: TransferItem; source: EmploymentRecord | null; departmentId: string }[] = [];
     for (const row of rows) {
-      if (row.createdBusinessId) continue;
+      if (row.createdBusinessId || row.inPlaceBusinessId) continue;
       const department = await targetDepartment(tx, input, row);
       const source = await findCurrentRecord(tx, tenantId, row.employeeId, adjustment.effectiveDate);
       await scope.orgs([
@@ -98,17 +100,16 @@ export function transferExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
         executed ??= await executedWorld(tx, input);
         if (!(await managerBasisHolds(tx, executed, row))) throw baselineChanged();
       }
-      if (
-        source.effectiveDate === adjustment.effectiveDate &&
-        ['hire', 'rehire', 'retire_rehire'].includes(source.kind)
-      )
-        throw new AppError('CONFLICT', '同日入职的组织调整调动暂不可用', {
-          reason: 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE',
-        });
     }
     for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
-      await applyTransfer(tx, { ...ctx, expectedRevision: revision }, input, row, departmentId, source);
+      const current = { ...ctx, expectedRevision: revision };
+      // 基线已在闭包锁内按记录 ID 和员工 revision 复核（DEC-1024）。
+      if (source?.effectiveDate === adjustment.effectiveDate && ENTRY_KINDS.includes(source.kind)) {
+        await applySameDayEntry(tx, current, row, source, departmentId);
+      } else {
+        await applyTransfer(tx, current, input, row, departmentId, source);
+      }
     }
     return 'done';
   };
@@ -146,7 +147,7 @@ async function lockPlanned(tx: Tx, ctx: EmploymentContext, first: string, rest: 
   return outcome === 'acquired' ? 'acquired' : 'busy';
 }
 
-async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
+async function targetDepartment(tx: Tx, input: GroupInput, row: TransferItem) {
   if (row.positionItemId) throw missingDependency(); // 同单职位引用由 11d 接通。
   if (row.departmentId) return { id: row.departmentId };
   if (!row.departmentItemId) throw missingDependency();
@@ -166,7 +167,7 @@ async function targetDepartment(tx: Tx, input: GroupInput, row: TransferRow) {
  * （可编辑字段未必自动带出，不带会被清空）；只读 / 隐藏 / 未配置时不当输入传（会被当作人工输入拒绝，P2-04），
  * 交给任职继承按表单规则沿用前驱的值（employment/inheritance.ts applyPresetInheritance）。
  */
-async function keptDotted(tx: Tx, ctx: EmploymentContext, row: TransferRow, source: EmploymentRecord | null) {
+async function keptDotted(tx: Tx, ctx: EmploymentContext, row: TransferItem, source: EmploymentRecord | null) {
   if (row.dottedManagerId !== null || row.dottedManagerSpecified) return { dottedManagerId: row.dottedManagerId };
   if (!row.generatedByItemId || !source?.fields.dottedManagerId) return {};
   const form = await resolveTransferForm(tx, ctx.tenantId, row.formId);
@@ -179,7 +180,7 @@ async function applyTransfer(
   tx: Tx,
   ctx: EmploymentContext,
   input: GroupInput,
-  row: TransferRow,
+  row: TransferItem,
   departmentId: string,
   source: EmploymentRecord | null,
 ) {
