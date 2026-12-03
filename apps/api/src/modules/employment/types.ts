@@ -120,6 +120,7 @@ export interface EmploymentContext {
   readonly scopeEmployeeId?: string;
   readonly scopeEmployeeCreatorId?: string | null;
   readonly authorize?: Authorizer;
+  readonly reportingDisclosureAuthorize?: Authorizer;
   readonly objectCode?: string;
   readonly trustedScopeBypass?: boolean;
   /**

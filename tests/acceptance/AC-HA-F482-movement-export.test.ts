@@ -336,7 +336,7 @@ describe('AC-HA-F482 流动情况两张统计报表导出', () => {
       [`${BASE}/reports/monthly/export?${AS_OF}`, 400],
       [exportPath(BASE, 'monthly', AS_OF, 'pdf'), 400],
       [exportPath(BASE, 'institution', `${AS_OF}&year=2026&month=13`, 'data'), 400],
-      [exportPath(BASE, 'flow', AS_OF, 'data'), 404],
+      [exportPath(BASE, 'flow', AS_OF, 'data'), 400], // F-605：flow CSV 拒绝 XLSX 的 mode
       [exportPath(BASE, 'unknown', AS_OF, 'data'), 404],
       [
         exportPath(BASE, 'monthly', AS_OF, 'data'),

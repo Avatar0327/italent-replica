@@ -502,7 +502,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/linkage/validation.ts#requireEligiblePeople': [
     'apps/api/src/modules/employment/org-people.ts#ineligibleOrgPeople',
     '#notEligible',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': [
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',

@@ -8,7 +8,7 @@
 import { sql, type Tx } from '@italent/db';
 import { rowsOf } from '../org/read-model.js';
 import { loadItems, type OrgItem } from './items-store.js';
-import { loadTransfers, sourceDepartments, type TransferItem } from './transfer-items-store.js';
+import { loadTransfers, transferBaselines, type TransferItem } from './transfer-items-store.js';
 import { loadPreviewInput, type PreviewInput, type PreviewLoad } from './preview-input.js';
 import { loadHead, memberNames, orgNamesAt, rangesOf, type HeadRow, type RangeOrg } from './queries.js';
 
@@ -29,6 +29,7 @@ export interface OrgContent {
   readonly transfers?: readonly TransferItem[];
   readonly transferResults?: readonly ExecutionResult[];
   readonly transferSources?: Readonly<Record<string, string | null>>;
+  readonly sameDayTransfers?: readonly string[];
   /** 基线版本 ID → 行政上级组织 ID（“变更前”从版本链取，不单独建列）。 */
   readonly parents: Readonly<Record<string, string | null>>;
   /** 组织 ID → 单据生效日的名称。 */
@@ -87,7 +88,8 @@ export async function loadOrgContent(
   const items = await loadItems(tx, tenantId, adjustmentId);
   const parents = await baselineParents(tx, tenantId, items);
   const transfers = await loadTransfers(tx, tenantId, adjustmentId);
-  const transferSources = await sourceDepartments(tx, tenantId, transfers);
+  const baselines = await transferBaselines(tx, tenantId, transfers);
+  const transferSources = new Map(baselines.map((row) => [row.id, row.departmentId]));
   const orgIds = items.flatMap((item) => [item.targetOrgId, item.parentOrgId, item.transferToOrgId]);
   const names = await orgNamesAt(
     tx,
@@ -111,6 +113,7 @@ export async function loadOrgContent(
     transfers,
     transferResults: await transferExecutionResults(tx, tenantId, adjustmentId),
     transferSources: Object.fromEntries(transferSources),
+    sameDayTransfers: baselines.filter((row) => row.sameDay).map((row) => row.id),
     parents,
     names: Object.fromEntries(names),
     preview:

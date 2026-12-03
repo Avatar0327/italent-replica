@@ -38,7 +38,7 @@ export const LINKED_CHANGES_REASON = 'EMPLOYMENT_LINKED_CHANGES_EXIST';
 
 /**
  * DEC-012 / DEC-172 的拒绝。响应详情与历史完全一致（linkages 不含 targets）；targets 与 linkages 同序，
- * 供新路由的拒绝投影按目标对象自身的读口径逐项验权，通用 DELETE /businesses/:id 不使用它。
+ * 供拒绝投影按目标对象自身的读口径逐项验权。
  */
 export class LinkedChangesError extends AppError {
   readonly targets: readonly (LinkageTargets | undefined)[];
