@@ -129,7 +129,6 @@ export async function loadExecutionItems(
         WHERE tenant_id=${tenantId} AND adjustment_id=${adjustmentId}::uuid AND is_staged`),
     ).map((row) => row.id),
   );
-  // 换负责人生成行（11c2-a）与手写行同样独立成组，经 executionRefs 依赖来源组织行；停用转移生成行随 11d。
   return [
     ...orgs,
     ...transfers
@@ -141,8 +140,18 @@ export async function loadExecutionItems(
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
   const orgItems = items.filter((item) => item.adjustType !== 'transfer');
-  const leads = items.filter((item) => item.adjustType === 'transfer' || !item.cascadedFromItemId);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
+  const generatedByLead = new Map<string, TransferExecutionItem[]>();
+  const leads = items.filter((item) => {
+    if (item.adjustType !== 'transfer') return !item.cascadedFromItemId;
+    const source = item.generatedByItemId && byId.get(item.generatedByItemId);
+    // §7.4：本批只合入新增 / 变更组织的负责人联动。停用转移的组内依赖由 BE-11d 接入。
+    if (!source || source.adjustType === 3) return true;
+    const generated = generatedByLead.get(source.id) ?? [];
+    generated.push(item);
+    generatedByLead.set(source.id, generated);
+    return false;
+  });
   const depth = (item: OrgExecutionItem, next: (i: OrgExecutionItem) => OrgExecutionItem | undefined) => {
     const seen = new Set([item.id]);
     for (let cur = next(item); cur && !seen.has(cur.id); cur = next(cur)) seen.add(cur.id);
@@ -165,7 +174,10 @@ export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonl
     items:
       lead.adjustType === 'transfer'
         ? [lead]
-        : orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+        : [
+            ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+            ...(generatedByLead.get(lead.id) ?? []),
+          ],
   }));
 }
 
@@ -276,11 +288,15 @@ export async function groupScope(
   return [...scope].sort();
 }
 
-/** 组织明细仍可分页，调动组为同分区单事务；表名只从受控的组类型取得。 */
-export function executionTable(group: ExecutionGroup) {
-  return sql.identifier(
-    group.lead.adjustType === 'transfer' ? 'org_adjustment_transfer_items' : 'org_adjustment_org_items',
-  );
+/** 混合组按物理表读取 / 回写，但仍在同一个 fenced 事务中。 */
+export function executionPartitions(items: readonly ExecutionItem[]) {
+  const orgIds: string[] = [];
+  const transferIds: string[] = [];
+  for (const item of items) (item.adjustType === 'transfer' ? transferIds : orgIds).push(item.id);
+  return [
+    { table: sql.identifier('org_adjustment_org_items'), ids: orgIds },
+    { table: sql.identifier('org_adjustment_transfer_items'), ids: transferIds },
+  ].filter(({ ids }) => ids.length);
 }
 
 export function executionRefs(item: ExecutionItem) {
