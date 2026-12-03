@@ -15,8 +15,13 @@ import type { EmploymentContext } from './types.js';
 const ORGANIZATION = MODULE_OBJECTS.organization.code;
 export const DEPARTMENT_DISABLED_REASON = 'EMPLOYMENT_DEPARTMENT_DISABLED';
 
-/** F-612：停用校验读到的组织版本只有在操作人可读组织详情的名称时才可进入错误信封。 */
-export async function canShowDepartmentName(tx: Tx, ctx: EmploymentContext, departmentId: string): Promise<boolean> {
+/** F-612 / F-616：组织名称只能按操作人的组织详情查看权、字段权及数据范围进入错误信封。 */
+export async function canShowDepartmentName(
+  tx: Tx,
+  ctx: EmploymentContext,
+  departmentId: string,
+  alsoRequired: readonly string[] = [],
+): Promise<boolean> {
   // 定时生效的系统主体保留原审计诊断；审批等无授权器的用户上下文无法证明名称可见。
   if (!ctx.authorize) return ctx.userId === SYSTEM_USER_ID;
   const authorize = authorizeInTransaction(ctx.authorize, tx);
@@ -24,7 +29,7 @@ export async function canShowDepartmentName(tx: Tx, ctx: EmploymentContext, depa
   try {
     if (!(await authorize({ ...ctx, action: 'object.view', resource: ORGANIZATION, fields: [] }))) return false;
     const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORGANIZATION, tx);
-    if (fields && !fields.has('name')) return false;
+    if (fields && (!fields.has('name') || !alsoRequired.every((field) => fields.has(field)))) return false;
     const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, ORGANIZATION, `${ORGANIZATION}.detail`);
     const creatorId = hasCreatorScope(scope)
       ? await creatorOf(tx, ctx.tenantId, departmentId, 'org.create', 'organization')

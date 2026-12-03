@@ -1,6 +1,6 @@
 /**
  * R2-T01 §7.2 融入计划受信端口：生成快照、撤销、重新发起、任务收口。
- * 本片不挂 HTTP 写入口（发起 / 撤销装配归 16b-3b）；调用方负责员工与周期授权，并提供可信的匹配事实。
+ * 调用方负责员工与周期授权，并提供可信的匹配事实。
  */
 import {
   and,
@@ -8,6 +8,7 @@ import {
   employmentBusinessObjects,
   eq,
   inArray,
+  onboardingIntegrationAssignees as assignees,
   onboardingIntegrationPlans as plans,
   onboardingIntegrationTaskPool as pool,
   onboardingIntegrationTasks as tasks,
@@ -25,6 +26,7 @@ import {
   tenantLocalDate,
 } from '@italent/domain';
 import { recordAudit } from '../../audit/record.js';
+import { auditActor } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
 import { assertRevision } from '../employment/context.js';
 import { rowsOf } from '../employment/record-store.js';
@@ -58,7 +60,7 @@ function receipt(plan: PlanRow, taskCount: number, replayed = false) {
 async function audit(tx: Tx, ctx: BusinessContext, action: string, plan: PlanRow, before: unknown, after: unknown) {
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
-    actorUserId: ctx.userId,
+    actorUserId: auditActor(ctx.userId),
     commandId: ctx.commandId,
     occurredAt: ctx.now,
     action: `onboarding.integration_plan.${action}`,
@@ -226,6 +228,12 @@ export async function terminateIntegrationPlan(tx: Tx, ctx: BusinessContext, pla
     throw conflict(reason, plan.status === 'completed' ? '已完成的融入计划不能撤销' : '融入计划已终止');
   }
   assertRevision(ctx.expectedRevision, plan.revision);
+  const closing = sql`SELECT id FROM onboarding_integration_tasks
+    WHERE tenant_id = ${tenantId} AND plan_id = ${plan.id} AND status IN ('scheduled', 'open')`;
+  await tx
+    .update(assignees)
+    .set({ active: false })
+    .where(and(eq(assignees.tenantId, tenantId), sql`${assignees.taskId} IN (${closing})`));
   await tx
     .update(tasks)
     .set({ status: 'terminated', revision: sql`${tasks.revision} + 1`, updatedAt: now })
@@ -293,7 +301,17 @@ export async function restartIntegrationPlan(tx: Tx, ctx: BusinessContext, planI
 }
 
 function carry(task: TaskRow, planId: string, done: boolean, today: string, now: Date): TaskInsert {
-  const { id, planId: _plan, status: _status, completedAt, result, revision: _revision, ...frozen } = task;
+  const {
+    id,
+    planId: _plan,
+    status: _status,
+    completedAt,
+    result,
+    revision: _revision,
+    assessmentId: _assessment,
+    assessmentReceiptAt: _receipt,
+    ...frozen
+  } = task;
   return {
     ...frozen,
     planId,

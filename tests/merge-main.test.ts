@@ -151,6 +151,68 @@ describe('迁移编号合并时分配（planRenumber）', () => {
     expect(none.renames).toEqual([]);
     expect(none.journal).toEqual(main);
   });
+
+  it('列车累计基线：B 的同号迁移在 A 合并结果上顺延，when 和快照链继续递进', () => {
+    const mainEntry = entry(248, 'main_last', 400);
+    const main = journal(mainEntry);
+    const mainSnapshot: Snapshot = { id: 'main-248', prevId: 'main-247', tables: {} };
+    const branchASnapshot: Snapshot = { id: 'branch-a', prevId: mainSnapshot.id, tables: { table_a: {} } };
+    const branchBSnapshot: Snapshot = { id: 'branch-b', prevId: mainSnapshot.id, tables: { table_b: {} } };
+    const cases = [
+      { label: 'A、B 的原 when 都不晚于 main', whenA: 390, whenB: 400 },
+      { label: 'A 的原 when 晚于 B，且两者都晚于 main', whenA: 500, whenB: 450 },
+    ];
+
+    for (const { label, whenA, whenB } of cases) {
+      const branchA = journal(mainEntry, entry(249, 'branch_a', whenA));
+      const branchB = journal(mainEntry, entry(249, 'branch_b', whenB));
+      const trainBaseline = planRenumber(main, branchA).journal;
+      const mergedA = trainBaseline.entries.at(-1)!;
+      expect(trainBaseline.entries, label).toEqual([
+        mainEntry,
+        expect.objectContaining({ idx: 249, tag: '0249_branch_a' }),
+      ]);
+      expect(mergedA.when, label).toBeGreaterThan(mainEntry.when);
+
+      const planB = planRenumber(trainBaseline, branchB);
+      const mergedB = planB.journal.entries.at(-1)!;
+      expect(mergedB.idx, label).toBe(250);
+      expect(planB.journal.entries, label).toEqual([
+        mainEntry,
+        mergedA,
+        expect.objectContaining({ idx: 250, tag: '0250_branch_b' }),
+      ]);
+      expect(mergedB.when, label).toBeGreaterThan(mergedA.when);
+      expect(
+        planB.renames.map(({ baseIdx }) => baseIdx),
+        label,
+      ).toEqual([248]);
+
+      const rebasedA = rebaseSnapshots(mainSnapshot, [branchASnapshot], mainSnapshot);
+      expect(rebasedA.conflicts, label).toEqual([]);
+      const mergedASnapshot = rebasedA.snapshots[0]!;
+      const rebasedB = rebaseSnapshots(mainSnapshot, [branchBSnapshot], mergedASnapshot);
+      expect(rebasedB.conflicts, label).toEqual([]);
+      const mergedBSnapshot = rebasedB.snapshots[0]!;
+      expect(mergedBSnapshot, label).toEqual({
+        id: branchBSnapshot.id,
+        prevId: branchASnapshot.id,
+        tables: { table_a: {}, table_b: {} },
+      });
+      const snapshots = new Map([
+        [mergedA.idx, mergedASnapshot],
+        [mergedB.idx, mergedBSnapshot],
+      ]);
+      expect(
+        migrationDrift(planB, {
+          journal: planB.journal,
+          snapshotAt: (idx) => snapshots.get(idx),
+          mainLastIdx: mergedA.idx,
+        }),
+        label,
+      ).toEqual([]);
+    }
+  });
 });
 
 describe('SQL 摘要（sqlDigest：原始内容的 sha256）与空迁移判定', () => {

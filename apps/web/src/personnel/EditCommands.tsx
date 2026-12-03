@@ -4,7 +4,7 @@
 import { Alert, App, Button, Drawer, Input, InputNumber, Modal, Popconfirm, Space, Switch, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { PERSONNEL_OBJECT } from '@italent/domain';
-import { rejectionMessage, type Command } from '../foundation/client.js';
+import { ApiError, rejectionMessage, type Command } from '../foundation/client.js';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
@@ -28,6 +28,7 @@ import {
   personReceipt,
   recordBody,
   recordEditable,
+  recordFields,
   recordReceipt,
   subsetEditable,
   subsetFields,
@@ -44,6 +45,7 @@ import type { ProfileSubset } from './useSubsetAccess.js';
 import { m, subsetLabels } from './messages.js';
 import { sendWithEstablishmentConfirm, useEstablishmentConfirm } from '../transfer/establishment-confirm.js';
 import { deleteRecord, RecordDeleteError } from './record-delete.js';
+import { ProvinceName, ProvinceSelect } from '../shared/ProvinceField.js';
 import './personnel.css';
 
 type Api = ReturnType<typeof useApiClient>;
@@ -55,6 +57,10 @@ const subsetPath = (employeeId: string, kind: ProfileSubset) => `${personPath(em
 const label = (name: string) => m.editing.labels[name] ?? m.labels[name] ?? name;
 const revisionOf = (command: Command<Values>) => command.revision ?? 0;
 const required = [{ required: true, whitespace: true, message: m.editing.required }];
+const native = 'nativeRegionCode';
+const place = 'placeRegionCode';
+const isProvince = (name: string) => name === native || name === place;
+const personTitle = (editable: string[]) => (editable.includes(native) ? m.editing.nativeProvince : m.editing.person);
 /** 引用字段沿用合同模块的候选（按服务端权限有界读取），经理选人员。 */
 const references: Record<string, string> = {
   departmentId: refPaths.departmentId,
@@ -65,6 +71,7 @@ const references: Record<string, string> = {
 };
 
 function control(name: string, kind: Kind, row: Values): ReactNode {
+  if (isProvince(name)) return <ProvinceSelect label={label(name)} />;
   if (references[name]) return <RefSelect path={references[name]} ariaLabel={label(name)} />;
   if (name === EMPLOYMENT_TYPE_FIELD)
     return <EmploymentTypeSelect ariaLabel={label(name)} currentName={row.employmentTypeName} />;
@@ -74,13 +81,43 @@ function control(name: string, kind: Kind, row: Values): ReactNode {
   if (kind === 'decimal') return <InputNumber min={0} />;
   return <Input maxLength={2000} />;
 }
+export function staffFieldDisplay(name: string, row: Values) {
+  if (isProvince(name)) return <ProvinceName value={row[name]} />;
+  if (name === EMPLOYMENT_TYPE_FIELD) return employmentTypeLabel(row);
+  return fieldValue(name, row[name], 'long');
+}
+
 const field = (name: string, kind: Kind, access: FormField['access'], row: Values): FormField => ({
   name,
   label: label(name),
   control: control(name, kind, row),
   access,
-  display: name === EMPLOYMENT_TYPE_FIELD ? employmentTypeLabel(row) : fieldValue(name, row[name], 'long'),
+  display: staffFieldDisplay(name, row),
 });
+
+function provinceDenial(
+  visible: boolean,
+  refresh: () => void,
+  saved: () => void,
+  form: CommandForm,
+  close: () => void,
+) {
+  return (error: unknown): never => {
+    if (
+      visible &&
+      error instanceof ApiError &&
+      [403, 404].includes(error.status) &&
+      form.peek()?.status !== 'unknown'
+    ) {
+      form.clear();
+      void message.error(rejectionMessage(error));
+      refresh();
+      saved();
+      close();
+    }
+    throw error;
+  };
+}
 /** 读回最新版本：内核核对差异后按最新版本重提（DEC-067 先回查再重提）。 */
 const reader = (api: Api, path: string, values: (raw: Row) => Values) => async () => {
   const raw = await api.request<Row>(path);
@@ -94,20 +131,27 @@ const rowFailure = (form: { peek(): { status: string } | undefined; clear(): voi
   return true;
 };
 
-/** 抬头与列表行的「编辑人员」：原站同一张抽屉，分员工信息、任职信息两节。 */
-export function EditPersonButton({ employeeId, saved }: { employeeId: string; saved(): void }) {
+type PersonButtonProps = { employeeId: string; saved(): void; provinceOnly?: boolean };
+/** 抬头与列表行共用 F-329 两节抽屉；档案籍贯省份单项复用相同的写入内核。 */
+export function EditPersonButton({ employeeId, saved, provinceOnly }: PersonButtonProps) {
   const permission = usePermissions(PERSONNEL_OBJECT);
-  const editable = personEditable(permission.snapshot.objects[PERSONNEL_OBJECT]);
+  const editable = personEditable(permission.snapshot.objects[PERSONNEL_OBJECT], provinceOnly);
   const [open, setOpen] = useState(false);
   if (!editable.length) return null;
   return (
     <>
       <Button type="link" onClick={() => setOpen(true)}>
-        {m.editing.person}
+        {personTitle(editable)}
       </Button>
       {open && (
         <PersonnelCommands>
-          <PersonDrawer employeeId={employeeId} editable={editable} close={() => setOpen(false)} saved={saved} />
+          <PersonDrawer
+            key={employeeId}
+            employeeId={employeeId}
+            editable={editable}
+            close={() => setOpen(false)}
+            saved={saved}
+          />
         </PersonnelCommands>
       )}
     </>
@@ -119,7 +163,7 @@ function PersonDrawer(props: { employeeId: string; editable: string[]; close(): 
   const result = useRead<Row>(personPath(props.employeeId));
   if (!result.data || !validObject(result.data))
     return (
-      <Drawer open title={m.editing.person} onClose={props.close}>
+      <Drawer open title={personTitle(props.editable)} onClose={props.close}>
         <ReadPanel {...result}>{null}</ReadPanel>
       </Drawer>
     );
@@ -129,18 +173,19 @@ function PersonDrawer(props: { employeeId: string; editable: string[]; close(): 
 function PersonForm({ row, editable, close, saved }: { row: Row; editable: string[]; close(): void; saved(): void }) {
   const api = useApiClient();
   const permission = usePermissions(PERSONNEL_OBJECT);
+  const provinceOnly = editable.includes(native);
   const path = personPath(row.id);
   const writer = useConflictCommand(
     people,
     // 快照取平铺后的行：控件与差异比较都用 custom:<id> 键，嵌套的 customFields 对不上会把没改的字段当成改动（P2-1）。
     { id: row.id, revision: Number(row.revision), values: flattenCustom(row) },
     reader(api, path, flattenCustom),
-    { action: 'edit' },
+    { action: provinceOnly ? 'edit-native-province' : 'edit' },
   );
   const custom = usePersonnelCustomFields();
   // 提交范围：预置字段 + 定义目录里仍存在的自定义字段（已删定义的权限键不进请求体）。
   const submittable = [
-    ...editable.filter((name) => !isCustomKey(name)),
+    ...editable.filter((name) => !isCustomKey(name) && (name !== native || Object.hasOwn(writer.full, name))),
     ...custom.keys.filter((key) => editable.includes(key)),
   ];
   const customItem = (key: string) => ({
@@ -157,11 +202,15 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
     ...field(
       name,
       personFieldKind(name),
-      { visible: permission.field(name).visible, editable: editable.includes(name) },
+      {
+        visible: permission.field(name).visible && (name !== native || Object.hasOwn(writer.full, name)),
+        editable: submittable.includes(name),
+      },
       writer.full,
     ),
     rules: ['name', 'email'].includes(name) ? required : undefined,
   });
+  const employeeFields = provinceOnly ? [item(native)] : [...personInfoFields.map(item), ...customFields];
   return (
     <FormOverlay
       open
@@ -169,11 +218,11 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
       className="personnel-edit-form"
       recordKey={path}
       submission={writer.form}
-      title={m.editing.person}
+      title={personTitle(editable)}
       initialValues={flattenCustom(row)}
       groups={[
-        { title: m.employeeInfo, fields: [...personInfoFields.map(item), ...customFields] },
-        { title: m.recordFields, fields: personJobFields.map(item) },
+        { title: m.employeeInfo, fields: employeeFields },
+        ...(provinceOnly ? [] : [{ title: m.recordFields, fields: personJobFields.map(item) }]),
       ]}
       onClose={() => {
         if (writer.stale) saved();
@@ -182,19 +231,18 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
       onSubmit={async (values) => {
         // 补丁语义：没有改动不发空请求。
         if (!changedFields(values, writer.full, submittable).length) return;
-        await writer.run({
-          values,
-          editableFields: submittable,
-          // 平铺的 custom:<id> 收进 customFields 再发（F-474-6c）；回执仍按提交时的版本核对。
-          send: async ({ command }) =>
-            personReceipt(
-              await api.request(path, { method: 'PATCH', command: { ...command, body: customBody(command.body) } }),
-              {
-                id: row.id,
-                revision: revisionOf(command),
-              },
-            ),
-        });
+        await writer
+          .run({
+            values,
+            editableFields: submittable,
+            // 平铺的 custom:<id> 收进 customFields 再发（F-474-6c）；回执仍按提交时的版本核对。
+            send: async ({ command }) =>
+              personReceipt(
+                await api.request(path, { method: 'PATCH', command: { ...command, body: customBody(command.body) } }),
+                { id: row.id, revision: revisionOf(command) },
+              ),
+          })
+          .catch(provinceDenial(provinceOnly, permission.refresh, saved, writer.form, close));
         saved();
       }}
     />
@@ -387,7 +435,14 @@ export function RecordEdit({
       </Button>
       {open && (
         <PersonnelCommands>
-          <RecordForm record={record} editable={editable} close={() => setOpen(false)} saved={saved} />
+          <RecordForm
+            key={JSON.stringify([record.id, fieldAccess(permission, place)])}
+            record={record}
+            editable={editable}
+            viewProvince={fieldAccess(permission, place).visible}
+            close={() => setOpen(false)}
+            saved={saved}
+          />
         </PersonnelCommands>
       )}
     </>
@@ -537,15 +592,18 @@ function RecordDeleteStatus({ form, refresh }: { form: CommandForm; refresh(): v
 function RecordForm({
   record,
   editable,
+  viewProvince,
   close,
   saved,
 }: {
   record: Row;
   editable: string[];
+  viewProvince: boolean;
   close(): void;
   saved(): void;
 }) {
   const api = useApiClient();
+  const permissions = usePermissions();
   const confirmEstablishment = useEstablishmentConfirm();
   const path = `${records}/${encodeURIComponent(record.id)}`;
   const preset = (raw: Row) => ({ ...((raw.fields ?? {}) as Values) });
@@ -556,7 +614,11 @@ function RecordForm({
     reader(api, path, preset),
     { action: 'edit' },
   );
-  const fields = editable.map((name) => field(name, undefined, { visible: true, editable: true }, writer.full));
+  const canReadProvince = viewProvince && Object.hasOwn(writer.full, place);
+  const submittable = editable.filter((name) => name !== place || canReadProvince);
+  const fields = recordFields
+    .filter((name) => submittable.includes(name) || (name === place && canReadProvince))
+    .map((name) => field(name, undefined, { visible: true, editable: submittable.includes(name) }, writer.full));
   return (
     <FormOverlay
       open
@@ -571,13 +633,13 @@ function RecordForm({
         close();
       }}
       onSubmit={async (submitted) => {
-        if (!changedFields(submitted, writer.full, editable).length) return;
+        if (!changedFields(submitted, writer.full, submittable).length) return;
         // F-026 / F-110：超编确认重提使用新的内核命令，结果未知时原槽锁定实际发出的 ID。
         await sendWithEstablishmentConfirm(
           (confirmed) =>
             writer.run({
               values: submitted,
-              editableFields: editable,
+              editableFields: submittable,
               send: async ({ command }) => {
                 const raw = await api.request(path, {
                   method: 'PATCH',
@@ -590,7 +652,7 @@ function RecordForm({
               },
             }),
           confirmEstablishment,
-        );
+        ).catch(provinceDenial(canReadProvince, permissions.refresh, saved, writer.form, close));
         saved();
       }}
     />
