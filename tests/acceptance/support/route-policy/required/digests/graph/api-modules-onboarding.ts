@@ -989,6 +989,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-plans.ts#frozenTasks': [
     '#conflict',
+    'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor',
+    'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessUnavailable',
     'apps/api/src/modules/onboarding/integration-schemes-input.ts#integrationDate',
     'packages/domain/src/onboarding/integration-plan.ts#integrationReminderDays',
   ],
@@ -1074,12 +1076,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-pool-input.ts#checkIntegrationPoolAction': [
     '#actionSchema',
     '#categoryEnabled',
+    '#integrationProcessUnavailable',
   ],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#formField': ['#fieldCode'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationPoolOptions': [
     '#categoryEnabled',
     '#names',
     'packages/domain/src/employment/assessment.ts#ASSESSMENT_TYPES',
+  ],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor': [
+    '#requiredProcessPorts',
+    'packages/domain/src/approval/types.ts#APPROVAL_TYPES',
+    'packages/domain/src/approval/types.ts#isApprovalType',
   ],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolCreateBody': ['#poolCategory'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolPatchBody': ['#poolCreateBody'],
@@ -1455,6 +1463,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/onboarding/integration-assignee.ts#resolveIntegrationAssignees',
+    'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessUnavailable',
     'apps/api/src/modules/onboarding/integration-process.ts#requireIntegrationAssessment',
     'apps/api/src/modules/onboarding/integration-task-access.ts#MY_INTEGRATION',
     '#requireFormDelegation',

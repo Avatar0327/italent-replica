@@ -1400,7 +1400,7 @@ export const DIGESTS: Digests = {
     requireMyIntegrationView: 'f7f906f86b5d',
   },
   'apps/api/src/modules/onboarding/integration-task-complete.ts': {
-    checkedTask: 'b7da86645acd',
+    checkedTask: 'caaaca795b98',
     completeIntegrationForm: 'ee680bac9a2c',
     requireFormDelegation: '8f3bc0b4b192',
     requireFormFields: '65ce8cff798e',
@@ -3593,7 +3593,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql': 'f27bdad17e81',
   'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql': '7a645dc8391f',
   'apps/api/src/modules/onboarding/integration-task-access.ts#requireMyIntegrationView': 'ad552170d24d',
-  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': 'f8b485dad9d0',
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': 'ee24e8f7c257',
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': 'd5a83f60ee33',
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormDelegation': 'c33f5ab1c0bc',
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormFields': '7d427f7f7cd1',
