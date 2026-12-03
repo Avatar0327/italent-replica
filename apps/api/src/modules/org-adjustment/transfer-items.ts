@@ -1,7 +1,7 @@
 /**
  * 调动明细增改删（R2-T08 §6.1 路由 16～18，BE-11c-b）。每次写：锁申请单 → revision → 申请人与状态（同改头）→
  * 500 条上限 → 同员工只一行 → 员工现行任职基线 → 授权与调动表单校验（gate，与人工调动同一条链）→
- * 同日入职关口 → 调整范围 → 写行 → revision + 1 → 每行一条审计。
+ * 调整范围 → 写行 → revision + 1 → 每行一条审计。
  * 基线（`base_record_id` + `base_employee_revision`）在建行时取生效日现行任职；“变更前”部门不单独建列（硬规则 3）。
  * 授权与表单校验由调用方注入（`TransferGate`）：服务本身不碰权限与请求上下文，首次与幂等重放用同一个 gate。
  */
@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { rowsOf } from '../employment/record-store.js';
+import type { PresetFields } from '../employment/types.js';
 import { invalid } from '../org/validation.js';
 import type { TransferInput } from '../transfer/service.js';
 import { TRANSFER_DEPARTMENT_FIELD } from './envelope.js';
@@ -29,8 +30,6 @@ import {
 } from './transfer-items-store.js';
 
 export const TRANSFER_ITEM_LIMIT = 500;
-export const SAME_DAY_ENTRY = 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE';
-const ENTRY_KINDS = ['hire', 'rehire', 'retire_rehire'];
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const reference = z.union([z.strictObject({ orgId: uuid }), z.strictObject({ itemId: uuid })]);
@@ -90,13 +89,20 @@ export interface TransferGate {
   rejudgeRemoved(tx: Tx, view: AdjustmentView, rows: readonly TransferItem[]): Promise<void>;
 }
 
-/** 行内容 → normalizeTransferInput 的原始入参（HR 入口、直接生效口径，与执行器同形）。 */
-export function transferRaw(effectiveDate: string, row: TransferContent): Record<string, unknown> {
-  const fields: Record<string, unknown> = {};
+/** 同日快照与调动保存使用同一组输入字段；现有明细中仅虚线经理能区分未填与显式清空。 */
+export function transferTargetFields(row: TransferContent): Partial<PresetFields> {
+  const fields: Record<string, string | null> = {};
   for (const key of ['departmentId', 'positionId', 'postId', 'levelId', 'directManagerId'] as const) {
     if (row[key]) fields[key] = row[key];
   }
   if (row.dottedManagerSpecified) fields.dottedManagerId = row.dottedManagerId;
+  return fields;
+}
+
+/** 行内容 → normalizeTransferInput 的原始入参（HR 入口、直接生效口径，与执行器同形）。 */
+export function transferRaw(effectiveDate: string, row: TransferContent): Record<string, unknown> {
+  const linkage = row.linkage;
+  const trial = linkage?.onTrial;
   return {
     initiator: 'hr',
     transferTypeCode: row.transferTypeCode,
@@ -104,10 +110,14 @@ export function transferRaw(effectiveDate: string, row: TransferContent): Record
     mode: 'direct',
     effectiveDate,
     formId: row.formId,
-    fields,
+    fields: transferTargetFields(row),
     submit: false,
     withEstablishment: row.withEstablishment,
-    ...(row.linkage ? { linkage: row.linkage } : {}),
+    ...(linkage
+      ? {
+          linkage: { ...linkage, ...(trial ? { onTrial: { ...trial, startDate: trial.startDate ?? undefined } } : {}) },
+        }
+      : {}),
   };
 }
 
@@ -213,6 +223,8 @@ export function newTransferRow(
     generatedByItemId: generated?.itemId ?? null,
     generatedReason: generated?.reason ?? null,
     createdBusinessId: null,
+    inPlaceBusinessId: null,
+    linkageVersionId: null,
     execPhase: 0,
     executionResult: null,
     executionReason: null,
@@ -329,13 +341,10 @@ function ownRow(world: ItemWorld, itemId: string): TransferItem {
 export const duplicate = (employeeId: string) =>
   new AppError('CONFLICT', '本单已有该员工的调动明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE', employeeId });
 
-/** 生效日现行任职 + 员工 revision；没有现行任职的员工不能调动；同日入职走 11c2 才开放。 */
+/** 生效日现行任职 + 员工 revision；没有现行任职的员工不能调动。 */
 export async function captureBaseline(tx: Tx, tenantId: string, employeeId: string, effectiveDate: string) {
   const record = await findCurrentRecord(tx, tenantId, employeeId, effectiveDate);
   if (!record) throw invalid('employeeId', '员工在生效日没有现行任职');
-  if (record.effectiveDate === effectiveDate && ENTRY_KINDS.includes(record.kind)) {
-    throw new AppError('CONFLICT', '同日入职的组织调整调动暂不可用', { reason: SAME_DAY_ENTRY });
-  }
   const [employee] = rowsOf<{ revision: number }>(
     await tx.execute(sql`SELECT revision FROM employment_employees
       WHERE tenant_id = ${tenantId} AND id = ${employeeId}::uuid`),

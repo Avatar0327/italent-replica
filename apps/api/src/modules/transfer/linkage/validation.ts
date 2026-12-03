@@ -38,6 +38,8 @@ export async function validateLinkage(
   options: LinkageOptions,
   /** 调动生效日：社保方案按生效日当月判定有效（缺省取租户当日，离职转交不带社保调整值）。 */
   effectiveDate: string = tenantLocalDate(ctx.now, ctx.timezone),
+  /** §8.3 同日就地改的任职关系可能到入职日才成立；常规调动、离职仍按租户当日。 */
+  dutyAsOf = tenantLocalDate(ctx.now, ctx.timezone),
 ): Promise<void> {
   if (options.esign) await validateSignTemplates(tx, ctx.tenantId, options.esign.templateIds);
   await validateInsuranceAdjust(tx, ctx.tenantId, insuranceAdjustOf(options), effectiveDate);
@@ -51,14 +53,14 @@ export async function validateLinkage(
     ...(options.dutyTransfer?.subordinates.flatMap((item) => [item.employeeId, item.receiverId]) ?? []),
     ...(options.dutyTransfer?.orgRoles.map((item) => item.receiverId) ?? []),
   ];
-  await requireEligiblePeople(tx, ctx, employeeId, people);
+  await requireEligiblePeople(tx, ctx, employeeId, people, dutyAsOf);
   for (const item of options.dutyTransfer?.subordinates ?? []) {
     if (item.receiverId === item.employeeId) throw notEligible();
-    await requireReportingSubordinate(tx, ctx, employeeId, item.employeeId, item.relation);
+    await requireReportingSubordinate(tx, ctx, employeeId, item.employeeId, item.relation, dutyAsOf);
   }
   // 组织范围授权在 access.ts authorizeOrgRole（F-017 requireTransferOrganizationScope）；这里只校验调动人担任该角色。
   for (const item of options.dutyTransfer?.orgRoles ?? [])
-    await requireRoleHolder(tx, ctx, employeeId, item.orgId, item.role);
+    await requireRoleHolder(tx, ctx, employeeId, item.orgId, item.role, dutyAsOf);
 }
 
 export const notEligible = () =>
@@ -67,10 +69,15 @@ export const notEligible = () =>
   });
 
 /** 跨租户、离职与不存在的人员一律同一错误，不按 UUID 探测原因（与新增下属同口径）。 */
-async function requireEligiblePeople(tx: Tx, ctx: EmploymentContext, employeeId: string, ids: readonly string[]) {
+async function requireEligiblePeople(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  ids: readonly string[],
+  asOf: string,
+) {
   if (ids.includes(employeeId)) throw notEligible();
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
-  if ((await ineligibleOrgPeople(tx, ctx.tenantId, ids, today)).length) throw notEligible();
+  if ((await ineligibleOrgPeople(tx, ctx.tenantId, ids, asOf)).length) throw notEligible();
 }
 
 /** 下属当前须汇报给调动人；其当前任职将被改写，按 DEC-178 / DEC-084 判定操作人能否改写。 */
@@ -80,8 +87,9 @@ export async function requireReportingSubordinate(
   employeeId: string,
   subordinateId: string,
   relation: DutyRelation,
+  asOf = tenantLocalDate(ctx.now, ctx.timezone),
 ) {
-  const record = await findCurrentRecord(tx, ctx.tenantId, subordinateId, tenantLocalDate(ctx.now, ctx.timezone));
+  const record = await findCurrentRecord(tx, ctx.tenantId, subordinateId, asOf);
   if (!record) throw notEligible();
   // DEC-178：下属当前任职按 F-015 的 DEC-177 可见判定，可见即可改写，不可见整单拒绝（DEC-084 拒绝码）。
   await requireLinkedEmploymentRecord(tx, ctx, subordinateId, record.fields.departmentId, record.id);
