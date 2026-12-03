@@ -787,7 +787,7 @@ export const DIGESTS: Digests = {
     employmentWithdrawalFailure: '148a6020239b',
   },
   'apps/api/src/modules/employment/write-service.ts': {
-    materializeEmploymentRecord: '38c4b92f718d',
+    materializeEmploymentRecord: '6c94cf797da9',
   },
   'apps/api/src/modules/esign/mine.ts': {
     listMine: '13c4a0b5154f',
