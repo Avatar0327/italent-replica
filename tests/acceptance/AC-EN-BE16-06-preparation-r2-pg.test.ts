@@ -5,7 +5,7 @@
  * - P2-5（调度忙锁有界等待）属定时发起，3b2 恢复时一并带回。
  */
 import { randomUUID } from 'node:crypto';
-import { sql } from '@italent/db';
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
@@ -80,5 +80,60 @@ run('BE-16 16a-3b 第 2 轮：真 PostgreSQL 并发', () => {
     expect([first.status, second.status], await first.clone().text()).toEqual([202, 202]);
     expect((await w.tasks()).map((row) => row.status)).toEqual(['completed', 'completed']);
   });
-  // P2-5（调度忙锁不整轮阻塞、退避补记）随定时发起剪出本片，归 3b2 恢复。
+  // 第 3 轮：改期事务同时持员工锁和阶段行锁时，记退避的 UPDATE 也不能无上限等锁
+  // 3b2 第 2 轮 P2-2：没抢到作业（员工锁或阶段行被占）一律不执行、不记账，不算失败也不退避；候选不丢，释放后下一轮即发起
+  it.each([
+    ['员工行锁', false, 0, 2],
+    ['员工行锁和阶段行锁（改期事务）', true, 0, 2],
+  ])(
+    'AC-EN-02 P2-5 某候选的%s被长期持有：调度不整轮阻塞，其余候选照常发起',
+    async (_name, withStage, failures, total) => {
+      const w = await prepWorld(testDb().db, 'ZZ_BE16_R2PG_BUSY' + (withStage ? 'S' : ''));
+      const a = await w.member(ZZ + 'BA');
+      await w.configure([{ kind: 'member', id: a.id }]);
+      await w.pending(ZZ + 'BUSY1', '2026-10-08');
+      await w.pending(ZZ + 'BUSY2', '2026-10-08');
+      const cases = await withTenant(w.db, w.tenant, async (tx) =>
+        rowsOf<{ id: string; employeeId: string }>(
+          await tx.execute(sql`SELECT id, employee_id AS "employeeId" FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} ORDER BY id`),
+        ),
+      );
+      // 同一轮里排在准备步骤之前的采集创建作业（另一切片）等员工锁没有上限；先收掉它，隔离出准备步骤本身的有界等锁。
+      await withTenant(w.db, w.tenant, (tx) =>
+        tx.execute(sql`UPDATE onboarding_collection_jobs SET status = 'done' WHERE tenant_id = ${w.tenant}`),
+      );
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const lockedReady = new Promise<void>((resolve) => (locked = resolve));
+      const holder = withTenant(w.db, w.tenant, async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM employment_employees
+        WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.employeeId} FOR NO KEY UPDATE`);
+        if (withStage)
+          await tx.execute(sql`SELECT 1 FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id} FOR UPDATE`);
+        locked();
+        await held;
+      });
+      await lockedReady;
+      w.clock.now = new Date('2026-10-05T12:00:00Z');
+      const polling = w.poll();
+      await Promise.race([polling, new Promise((resolve) => setTimeout(resolve, 8000))]);
+      const launched = (await w.tasks()).length;
+      release();
+      await holder;
+      await polling;
+      expect(launched).toBe(1);
+      await w.poll();
+      const [busy] = await withTenant(w.db, w.tenant, async (tx) =>
+        rowsOf<{ failures: number }>(
+          await tx.execute(sql`SELECT prep_failures AS failures FROM onboarding_entry_cases
+          WHERE tenant_id = ${w.tenant} AND id = ${cases[0]!.id}`),
+        ),
+      );
+      expect(busy!.failures).toBe(failures);
+      expect((await w.tasks()).length).toBe(total);
+    },
+  );
 });

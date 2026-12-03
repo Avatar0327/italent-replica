@@ -171,6 +171,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/personnel/tenure.ts#computeTenure',
   ],
   'apps/api/src/modules/personnel/employee-write.ts#appendEmployee': [
+    'apps/api/src/modules/employment/onboarding-entry-port.ts#notifyEntryFactsChanged',
     'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/insurance/province-code.ts#writeWithProvinceCode',
     'apps/api/src/modules/personnel/attachments.ts#validateAttachments',

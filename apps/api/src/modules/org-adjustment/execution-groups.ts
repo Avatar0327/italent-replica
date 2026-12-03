@@ -144,7 +144,6 @@ export async function loadExecutionItems(
         WHERE tenant_id=${tenantId} AND adjustment_id=${adjustmentId}::uuid AND is_staged`),
     ).map((row) => row.id),
   );
-  // 换负责人生成行（11c2-a）与手写行同样独立成组，经 executionRefs 依赖来源组织行；停用转移生成行随 11d。
   return [
     ...orgs,
     ...positionItems,
@@ -157,8 +156,19 @@ export async function loadExecutionItems(
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
   const orgItems = items.filter(isOrg);
-  const leads = items.filter((item) => !isOrg(item) || !item.cascadedFromItemId);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
+  const generatedByLead = new Map<string, TransferExecutionItem[]>();
+  const leads = items.filter((item) => {
+    if (isOrg(item)) return !item.cascadedFromItemId;
+    if (item.adjustType === 'position') return true;
+    const source = item.generatedByItemId && byId.get(item.generatedByItemId);
+    // §7.4：新增 / 变更组织与负责人调动同组。停用转移留给 BE-11d2。
+    if (!source || source.adjustType === 3) return true;
+    const generated = generatedByLead.get(source.id) ?? [];
+    generated.push(item);
+    generatedByLead.set(source.id, generated);
+    return false;
+  });
   const depth = (item: OrgExecutionItem, next: (i: OrgExecutionItem) => OrgExecutionItem | undefined) => {
     const seen = new Set([item.id]);
     for (let cur = next(item); cur && !seen.has(cur.id); cur = next(cur)) seen.add(cur.id);
@@ -179,9 +189,12 @@ export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonl
   return ranked.map(({ lead }): ExecutionGroup => ({
     id: lead.id,
     lead,
-    items: !isOrg(lead)
-      ? [lead]
-      : orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+    items: isOrg(lead)
+      ? [
+          ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+          ...(generatedByLead.get(lead.id) ?? []),
+        ]
+      : [lead],
   }));
 }
 
@@ -296,11 +309,21 @@ export async function groupScope(
   return [...scope].sort();
 }
 
-/** 组织明细仍可分页，调动组为同分区单事务；表名只从受控的组类型取得。 */
-export function executionTable(group: ExecutionGroup) {
-  return sql.identifier(
-    isOrg(group.lead) ? 'org_adjustment_org_items' : `org_adjustment_${group.lead.adjustType}_items`,
-  );
+/** 按物理表读写组员，仍在同一 fenced 事务中。 */
+export function executionPartitions(items: readonly ExecutionItem[]) {
+  const orgIds: string[] = [];
+  const transferIds: string[] = [];
+  const positionIds: string[] = [];
+  for (const item of items) {
+    if (isOrg(item)) orgIds.push(item.id);
+    else if (item.adjustType === 'transfer') transferIds.push(item.id);
+    else positionIds.push(item.id);
+  }
+  return [
+    { table: sql.identifier('org_adjustment_org_items'), ids: orgIds },
+    { table: sql.identifier('org_adjustment_transfer_items'), ids: transferIds },
+    { table: sql.identifier('org_adjustment_position_items'), ids: positionIds },
+  ].filter(({ ids }) => ids.length);
 }
 
 export function executionRefs(item: ExecutionItem) {

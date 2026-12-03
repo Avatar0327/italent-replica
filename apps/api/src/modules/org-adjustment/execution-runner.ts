@@ -14,12 +14,13 @@ import { lockOrganizationSettings } from '../org/locks.js';
 import {
   executionGroupsOf,
   executionRefs,
-  executionTable,
+  executionPartitions,
   groupScope,
   loadAdjustmentHead,
   loadExecutionItems,
   type AdjustmentHead,
   type ExecutionGroup,
+  type ExecutionItem,
   type GroupExecutor,
   type GroupExecutors,
 } from './execution-groups.js';
@@ -222,10 +223,10 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
   const step: { before?: string; busy?: boolean } = {};
   try {
     return await fenced(run.db, run.lease, async (tx) => {
-      const settled = await settledResult(tx, run, group);
+      const states = await groupStates(tx, run, group);
+      const settled = settledResult(states, group);
       if (settled !== null) return settled === 1 ? ('done' as const) : ('failed' as const);
       const fresh = await reloadGroup(tx, run, group);
-      const before = await progressMark(tx, run, group);
       const input = { tenantId: run.lease.tenantId, timezone: run.tenant.timezone, now: run.lease.clock() };
       const result = await executor(tx, {
         ...input,
@@ -234,9 +235,18 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
         commandId: run.commandId,
       });
       if (result === 'done') await succeedGroup(tx, run, group);
-      // §7.7“连续 5 次”：页提交成功就清零，与分页进度同一事务落库；否则分散在各页的瞬时错误会累计成 EXECUTION_ERROR。
-      else if (result === 'pending') await resetAttempts(tx, run, group);
-      step.before = before;
+      else if (result === 'pending') {
+        // §7.5：T1 同事务完成生成调动并留下组织行的分页进度。T2 / T3 只续组织任职追加。
+        if (fresh.lead.execPhase === 0)
+          await succeedItems(
+            tx,
+            run,
+            fresh.items.filter((item) => item.adjustType === 'transfer'),
+          );
+        // §7.7：连续失败次数随成功提交的页清零。
+        await resetAttempts(tx, run, group);
+      }
+      step.before = progressMark(states);
       step.busy = result === 'busy';
       return result;
     });
@@ -245,12 +255,28 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
     // 遇忙时执行器没写过任何进度：提交回执丢失与否结果都是“本刻让出”，不能交给 confirmStep（进度没变会被判回滚而计次）
     if (step.busy) return 'busy' as const;
     if (step.before !== undefined) return confirmStep(run, group, step.before, error);
-    if (error instanceof AppError && error.status < 500) {
-      const details = (error.details ?? {}) as { reason?: string };
-      return recordFailure(run, group, failed(details.reason ?? error.code, error.message));
-    }
+    if (error instanceof AppError && error.status < 500)
+      return recordFailure(run, group, businessFailure(group, error));
     return recordRetry(run, group, error);
   }
+}
+
+const SHARED_FAILURE_REASONS = new Set([
+  'APPLICANT_OUT_OF_SCOPE',
+  'BASELINE_CHANGED',
+  'ORG_ADJUSTMENT_BASELINE_CHANGED',
+  'DEPENDENCY_FAILED',
+  'ORG_EMPLOYMENT_PLAN_CHANGED',
+  'EXECUTION_STATE_DIVERGED',
+]);
+
+function businessFailure(group: ExecutionGroup, error: AppError): Failure {
+  const reason = (error.details as { reason?: string } | undefined)?.reason ?? error.code;
+  if (group.lead.adjustType === 'transfer' || !group.items.some((item) => item.adjustType === 'transfer'))
+    return failed(reason, error.message);
+
+  // §4.5：组织行和调动行的可见范围不同，共享的失败回执只公布组级原因，不传播端口返回的行内数据。
+  return failed(SHARED_FAILURE_REASONS.has(reason) ? reason : error.code, '组织调整执行组未完成');
 }
 
 async function resetAttempts(tx: Tx, run: Run, group: ExecutionGroup) {
@@ -270,9 +296,10 @@ async function confirmStep(run: Run, group: ExecutionGroup, before: string, erro
   let verdict: 'done' | 'failed' | 'pending' | 'rolled-back';
   try {
     verdict = await fenced(run.db, run.lease, async (tx) => {
-      const settled = await settledResult(tx, run, group);
+      const states = await groupStates(tx, run, group);
+      const settled = settledResult(states, group);
       if (settled !== null) return settled === 1 ? 'done' : 'failed';
-      return (await progressMark(tx, run, group)) === before ? 'rolled-back' : 'pending';
+      return progressMark(states) === before ? 'rolled-back' : 'pending';
     });
   } catch (recheckError) {
     if (recheckError instanceof FencingLost) throw recheckError;
@@ -281,15 +308,29 @@ async function confirmStep(run: Run, group: ExecutionGroup, before: string, erro
   return verdict === 'rolled-back' ? recordRetry(run, group, error) : verdict;
 }
 
-/** 本组各行当前内容的指纹（执行列整行摘要）：一步提交前后不同 = 这一步已落库。 */
-async function progressMark(tx: Tx, run: Run, group: ExecutionGroup) {
-  const [row] = rowsOf<{ mark: string }>(
-    await tx.execute(sql`SELECT coalesce(md5(string_agg(i::text, '|' ORDER BY i.id)), '') AS mark
-      FROM ${executionTable(group)} i
-      WHERE i.tenant_id=${run.lease.tenantId} AND i.adjustment_id=${run.adjustment.id}::uuid
-        AND i.id=ANY(${idsOf(group)}::uuid[])`),
+interface StoredItem {
+  readonly id: string;
+  readonly exec_phase: number;
+  readonly execution_result: number | null;
+  readonly mark: string;
+}
+
+function partitionFilter(run: Run, ids: readonly string[]) {
+  return sql`tenant_id=${run.lease.tenantId} AND adjustment_id=${run.adjustment.id}::uuid
+    AND id=ANY(${`{${ids.join(',')}}`}::uuid[])`;
+}
+
+async function groupStates(tx: Tx, run: Run, group: ExecutionGroup) {
+  const queries = executionPartitions(group.items).map(
+    ({ table, ids }) => sql`SELECT id, exec_phase, execution_result, md5(i::text) AS mark
+      FROM ${table} i WHERE ${partitionFilter(run, ids)}`,
   );
-  return row!.mark;
+  return rowsOf<StoredItem>(await tx.execute(sql`${sql.join(queries, sql` UNION ALL `)} ORDER BY id`));
+}
+
+/** 各分区执行列的行摘要：提交回执丢失时，比较全部组员的进度。 */
+function progressMark(states: readonly StoredItem[]) {
+  return states.map((row) => row.mark).join('|');
 }
 
 async function recordFailure(run: Run, group: ExecutionGroup, failure: Failure) {
@@ -307,7 +348,7 @@ async function recordRetry(run: Run, group: ExecutionGroup, error: unknown) {
   const { tenantId } = run.lease;
   const message = (error instanceof Error ? error.message : String(error)).slice(0, 500);
   const counted = await fenced(run.db, run.lease, async (tx) => {
-    const settled = await settledResult(tx, run, group);
+    const settled = settledResult(await groupStates(tx, run, group), group);
     if (settled !== null) return { settled };
     const [row] = rowsOf<{ attempts: number }>(
       await tx.execute(sql`INSERT INTO org_adjustment_group_attempts
@@ -329,13 +370,7 @@ async function recordRetry(run: Run, group: ExecutionGroup, error: unknown) {
 }
 
 async function storedResults(run: Run, group: ExecutionGroup) {
-  const { tenantId } = run.lease;
-  const rows = await withTenant(run.db, tenantId, async (tx) =>
-    rowsOf<{ id: string; execution_result: number | null }>(
-      await tx.execute(sql`SELECT id, execution_result FROM ${executionTable(group)}
-        WHERE tenant_id=${tenantId} AND adjustment_id=${run.adjustment.id}::uuid AND id=ANY(${idsOf(group)}::uuid[])`),
-    ),
-  );
+  const rows = await withTenant(run.db, run.lease.tenantId, (tx) => groupStates(tx, run, group));
   return rows.map((row) => [row.id, row.execution_result] as const);
 }
 
@@ -353,33 +388,31 @@ async function reloadGroup(tx: Tx, run: Run, group: ExecutionGroup): Promise<Exe
 }
 
 /** 组内各行都已收尾（exec_phase=2）时取组首行的执行结果；否则 null。 */
-async function settledResult(tx: Tx, run: Run, group: ExecutionGroup) {
-  const rows = rowsOf<{ id: string; exec_phase: number; execution_result: number | null }>(
-    await tx.execute(sql`SELECT id, exec_phase, execution_result FROM ${executionTable(group)}
-      WHERE tenant_id=${run.lease.tenantId} AND adjustment_id=${run.adjustment.id}::uuid
-        AND id=ANY(${idsOf(group)}::uuid[])`),
-  );
-  if (!rows.length || rows.some((row) => row.exec_phase !== 2)) return null;
+function settledResult(rows: readonly StoredItem[], group: ExecutionGroup) {
+  if (rows.length !== group.items.length || rows.some((row) => row.exec_phase !== 2)) return null;
   return rows.find((row) => row.id === group.id)?.execution_result ?? null;
+}
+
+async function succeedItems(tx: Tx, run: Run, items: readonly ExecutionItem[]) {
+  for (const { table, ids } of executionPartitions(items))
+    await tx.execute(sql`UPDATE ${table} SET execution_result=coalesce(execution_result, 1), exec_phase=2
+      WHERE ${partitionFilter(run, ids)} AND exec_phase<>2`);
 }
 
 async function succeedGroup(tx: Tx, run: Run, group: ExecutionGroup) {
   // 执行器可先写逐行结果（如 EMPLOYMENT_PARTIAL，§7.5）；未写的行记成功。
-  await tx.execute(sql`UPDATE ${executionTable(group)} SET execution_result=coalesce(execution_result, 1), exec_phase=2
-    WHERE tenant_id=${run.lease.tenantId} AND adjustment_id=${run.adjustment.id}::uuid
-      AND id=ANY(${idsOf(group)}::uuid[])`);
+  await succeedItems(tx, run, group.items);
   await audit(tx, run, 'group.succeeded', { groupItemId: group.id });
 }
 
 async function failGroup(tx: Tx, run: Run, group: ExecutionGroup, failure: Failure) {
-  await tx.execute(sql`UPDATE ${executionTable(group)} SET execution_result=2, exec_phase=2,
-      execution_reason=${failure.reason}, execution_message=${failure.message}
-    WHERE tenant_id=${run.lease.tenantId} AND adjustment_id=${run.adjustment.id}::uuid
-      AND id=ANY(${idsOf(group)}::uuid[])`);
+  // 分页之后的失败只收尾未完成行；T1 同事务落库的生成调动已经执行。
+  for (const { table, ids } of executionPartitions(group.items))
+    await tx.execute(sql`UPDATE ${table} SET execution_result=2, exec_phase=2,
+        execution_reason=${failure.reason}, execution_message=${failure.message}
+      WHERE ${partitionFilter(run, ids)} AND exec_phase<>2`);
   await audit(tx, run, 'group.failed', { groupItemId: group.id, ...failure });
 }
-
-const idsOf = (group: ExecutionGroup) => `{${group.items.map((item) => item.id).join(',')}}`;
 
 /** §7.8 收尾：N / M 按非暂存行计；删暂停、队列 done、站内消息通知申请人（模板 OrgAdjustmentExecuted）。 */
 async function finalize(tx: Tx, run: Run) {

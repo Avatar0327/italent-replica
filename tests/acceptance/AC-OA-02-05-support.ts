@@ -35,7 +35,11 @@ export async function storedRows(w: TransferWorld, id: string): Promise<Generate
 }
 
 /** 上级组织 top（负责人 boss）下的 unit（负责人 oldHead），两名直属下级与候选新负责人都在 unit。 */
-export async function setup(db: Db, label: string, options: Parameters<typeof transferWorld>[2] = {}) {
+export async function setup(
+  db: Db,
+  label: string,
+  options: Parameters<typeof transferWorld>[2] & { outsideSubordinates?: 0 | 1 | 2 } = {},
+) {
   const w = await transferWorld(db, label, options);
   const boss = await w.staff(w.a);
   const oldHead = await w.staff(w.a);
@@ -54,12 +58,13 @@ export async function setup(db: Db, label: string, options: Parameters<typeof tr
   };
   const top = await orgUnder(w.a, boss);
   const unit = await orgUnder(top, oldHead);
-  const subordinate = async () => {
+  const subordinate = async (outside: boolean) => {
     const created = await w.employee(`ZZ_下属${uniqueSuffix()}`);
-    await w.hire(created.id, { departmentId: unit, directManagerId: oldHead });
+    await w.hire(created.id, { departmentId: outside ? w.b : unit, directManagerId: oldHead });
     return created.id;
   };
-  const [sub1, sub2] = [await subordinate(), await subordinate()];
+  const outside = options.outsideSubordinates ?? 0;
+  const [sub1, sub2] = [await subordinate(outside > 0), await subordinate(outside > 1)];
   const newHead = await w.staff(unit); // 新负责人本来就在本组织（HEAD_NOT_IN_ORG 不在本片范围）
   const view = await w.created(w.headBody({ adjustmentRange: [w.a, w.b] }));
   const headChange = (over: Record<string, unknown> = {}) => ({

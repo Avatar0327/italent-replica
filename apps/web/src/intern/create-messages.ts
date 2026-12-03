@@ -1,3 +1,5 @@
+import { provinceText } from '../shared/province-messages.js';
+
 export const c = {
   title: '新增实习生',
   invalidEmail: '请输入有效的电子邮件',
@@ -20,11 +22,13 @@ export const c = {
     engName: '其他语言姓名',
     dailyWageStandard: '日工资标准',
     graduateDate: '毕业日期',
+    nativeRegionCode: provinceText.native,
     idType: '证件类型',
     idNumber: '证件号码',
     effectiveDate: '实习开始日期',
     departmentId: '实习部门',
     positionId: '实习职位',
+    placeRegionCode: provinceText.place,
     directManagerId: '直线经理',
     dottedManagerId: '虚线经理',
     companyId: '合同公司',

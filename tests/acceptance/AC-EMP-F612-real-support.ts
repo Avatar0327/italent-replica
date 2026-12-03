@@ -59,6 +59,12 @@ export async function realOperator(w: RecordWorld) {
     expect(response.status, await response.clone().text()).toBe(200);
   }
 
+  async function setEmployeeFields(...hidden: string[]) {
+    const definition = MODULE_OBJECTS.employee;
+    const response = await setObjectPermission(seed, profile, permissionOf(definition, hidden), definition.code);
+    expect(response.status, await response.clone().text()).toBe(200);
+  }
+
   let scopeRevision = 0;
   /** 组织范围写入租户基础应用的（用户 × 应用）数据范围；组织详情与任职记录共用它。 */
   async function setScope(...orgIds: string[]) {
@@ -73,5 +79,5 @@ export async function realOperator(w: RecordWorld) {
 
   const request = (method: string, path: string, options: RequestOptions = {}) =>
     api.request(method, path, { ...options, ...as });
-  return { as, api, request, setScope, setOrganizationFields };
+  return { as, api, request, setScope, setOrganizationFields, setEmployeeFields };
 }
