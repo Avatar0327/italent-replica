@@ -40,11 +40,15 @@ describe('AC-HA-13b B54 流动情况报表', () => {
 
   it('流动统计：一级组织 × 年初 / 入职 / 调动 / 离职 / 年底 / 净增长 / 绝对增长率 / 累计变动量', async () => {
     const report = await c.report('flow', AS_OF);
+    const unfilledSource = `hireSource:${key(null)}`;
+    const crossDepartment = `transferType:${key('cross_department')}`;
     expect({ year: report.year, kind: report.kind }).toEqual({ year: 2026, kind: 'table' });
     expect(table(report, 'flow').columns.map((column) => column.key)).toEqual([
       'yearStart',
       'hires',
+      unfilledSource,
       'transfers',
+      crossDepartment,
       'exits',
       'yearEnd',
       'netGrowth',
@@ -55,7 +59,9 @@ describe('AC-HA-13b B54 流动情况报表', () => {
     expect(row(report, 'flow', w.A.id)).toEqual({
       yearStart: 5,
       hires: 2,
+      [unfilledSource]: 2,
       transfers: 1,
+      [crossDepartment]: 1,
       exits: 3,
       yearEnd: 4,
       netGrowth: -1,
@@ -66,7 +72,9 @@ describe('AC-HA-13b B54 流动情况报表', () => {
     expect(row(report, 'flow', w.B.id)).toEqual({
       yearStart: 0,
       hires: 1,
+      [unfilledSource]: 1,
       transfers: 0,
+      [crossDepartment]: 0,
       exits: 1,
       yearEnd: 1,
       netGrowth: 1,

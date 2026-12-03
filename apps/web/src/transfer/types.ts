@@ -62,6 +62,7 @@ export interface TransferFormModel {
   readonly fields: FieldValues;
   readonly customFields: FieldValues;
   readonly preview: TransferPreview | null;
+  readonly provinceBaseline?: FieldValue | undefined;
   /** HR 入口的联动草稿；本人申请没有联动区块。 */
   readonly linkage?: LinkageDraft;
   /** 可变更的合同（该员工当前有效、操作人可见）。 */

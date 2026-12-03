@@ -1,3 +1,4 @@
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { createPendingEntryCase } from './entry-case.js';
 import { applyInternSeniority } from './intern-seniority.js';
 import { applyRehireSeniority } from './rehire-seniority.js';
@@ -42,7 +43,12 @@ import { assertInternRegularizationEligible, resolveInFlightRegularization } fro
 import { forwardUpdateEmployment } from './forward-update.js';
 import type { ForwardValues } from './forward-rules.js';
 import { emptyPresetFields } from './types.js';
-import { INHERITED_FIELDS, normalizeBusinessPatch, normalizeEmploymentInput } from './fields.js';
+import {
+  INHERITED_FIELDS,
+  normalizeBusinessPatch,
+  normalizeEmploymentInput,
+  rejectPlaceRegionInput,
+} from './fields.js';
 import {
   prepareInheritance,
   prepareEmploymentPatch,
@@ -198,6 +204,7 @@ export async function createEmploymentBusiness(
     (options.rescheduledExit === true && normalized.kind === 'leave') || importedLeave,
     options.importedTenure?.until,
   );
+  await validateProvinceCode(tx, normalized.fields.placeRegionCode, 'placeRegionCode');
   const id = await initializeEmploymentBusiness(
     tx,
     ctx,
@@ -451,6 +458,7 @@ export async function updateEmploymentBusiness(
   const business = await lockExitForEdit(tx, ctx, id);
   // 员工自助单据上同值的职位、职务、职级、序列不算本次输入（DEC-950），其后一律用扣完之后的这份。
   const current = (await requireEmployeeTransferBusiness(tx, ctx, id, businessPatch)) ?? businessPatch;
+  if (isExitKind(business.payload.kind) || ctx.managerTransfer) rejectPlaceRegionInput(current.fields);
   const remaining = await replanEditableExit(tx, ctx, business, current, {
     pendingTransferAck,
     confirmed,
@@ -487,6 +495,7 @@ export async function updateEmploymentBusiness(
     requestFields,
   });
   await validatePreparedEmployment(tx, ctx, business.employeeId, normalized.kind, prepared, effective.fields, business);
+  await validateProvinceCode(tx, remaining.fields?.placeRegionCode, 'placeRegionCode');
   await assertEstablishmentCapacity(tx, ctx, {
     businessId: id,
     employeeId: business.employeeId,
@@ -528,6 +537,8 @@ function omitUnchangedInheritedFields(
   if (startsNewCycle) return patch;
   // DEC-977：同值重提不构成覆盖，改期时由 DEC-041 重新取前驱。
   const entered = new Set([...before.explicitFieldCodes, ...changedInputFields(before, patch)]);
+  // F-605 §2：即使当前载荷尚未解析而呈 NULL，显式清空也要阻止生效时再沿用前驱。
+  if (patch.fields?.placeRegionCode === null) entered.add('preset:placeRegionCode');
   const unchangedEditable = (code: string) => fieldModes[code] === 'editable' && !entered.has(code);
   const fields = { ...patch.fields };
   for (const field of INHERITED_FIELDS) {

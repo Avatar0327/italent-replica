@@ -1,3 +1,4 @@
+import { PLACE_REGION_FIELD } from '@italent/domain';
 import { ApiError } from '../foundation/client.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { isBlank, type Values } from '../foundation/forms/values.js';
@@ -17,7 +18,14 @@ export interface Selected {
   candidate: Candidate;
   revision: number;
 }
-export const employmentFields = ['effectiveDate', 'departmentId', 'positionId', 'directManagerId', 'dottedManagerId'];
+export const employmentFields = [
+  'effectiveDate',
+  'departmentId',
+  'positionId',
+  PLACE_REGION_FIELD.code,
+  'directManagerId',
+  'dottedManagerId',
+];
 export const contractFields = ['companyId', 'endDate', 'typeId', 'termType', 'termMonths'];
 export const controlFields = ['loginEmail'];
 export const docKey = (v: Values) => JSON.stringify([String(v.idType ?? '').trim(), String(v.idNumber ?? '').trim()]);
@@ -39,6 +47,10 @@ export function createAccess(
   const profileField = profileAccess(profile, education);
   const field = (name: string) => {
     if (profileFields.includes(name)) return profileField(name);
+    if (name === PLACE_REGION_FIELD.code) {
+      const access = fieldAccess(employment, name);
+      return { ...access, editable: access.editable && employment?.dataOperations.create === true };
+    }
     return controlFields.includes(name) ? { visible: true, editable: true } : fieldAccess(permission(name), name);
   };
   return {

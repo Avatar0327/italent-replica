@@ -49,15 +49,25 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
       FROM approval_notifications n
       LEFT JOIN approval_instances i ON i.tenant_id=n.tenant_id AND i.id=n.instance_id
       WHERE n.tenant_id=${tenantId} AND n.recipient_user_id=${userId}::uuid
+        AND (n.business_type IS DISTINCT FROM 'onboarding_integration_task' OR EXISTS (
+          SELECT 1 FROM onboarding_integration_tasks t
+          JOIN onboarding_integration_plans p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+          JOIN onboarding_integration_assignees a ON a.tenant_id=t.tenant_id AND a.task_id=t.id
+          WHERE t.tenant_id=n.tenant_id AND t.id=n.business_id AND p.status='active' AND t.status='open'
+            AND a.user_id=n.recipient_user_id AND a.active
+        ))
       ORDER BY n.created_at DESC,n.id LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
   return rows.map((row) => {
     const template = (row.template_code as string | null) ?? null;
     // 目录里有的模板码渲染标题 / 正文（DEC-045：界面不显示模板码）；没有的为 null
     const payload = (row.payload as Record<string, unknown> | null) ?? null;
-    const rendered = template?.startsWith('esign_')
-      ? { ...renderEsignNotice(template, payload), sender: null }
-      : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
+    const rendered =
+      template === 'onboarding_integration_remind'
+        ? { title: '融入任务催办', body: '请在我的融入任务中查看待办。', sender: null }
+        : template?.startsWith('esign_')
+          ? { ...renderEsignNotice(template, payload), sender: null }
+          : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
     return {
       id: String(row.id),
       instanceId: (row.instance_id as string | null) ?? null,

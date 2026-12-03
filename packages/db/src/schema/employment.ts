@@ -1,3 +1,4 @@
+import { adminRegions } from './admin-regions.js';
 import { employmentForms } from './employment-forms.js';
 import { employmentTypes } from './employment-types.js';
 /**
@@ -149,6 +150,8 @@ function presetFields() {
     levelId: uuid('level_id'),
     gradeId: uuid('grade_id'),
     place: text('place'),
+    placeRegionCode: text('place_region_code'),
+    placeRegionLevel: smallint('place_region_level').notNull().default(1),
     directManagerId: uuid('direct_manager_id'),
     dottedManagerId: uuid('dotted_manager_id'),
     employmentType: uuid('employment_type'),
@@ -176,6 +179,8 @@ interface PresetColumns {
   readonly workYearCompanyBefore: AnyPgColumn;
   readonly employmentForm: AnyPgColumn;
   readonly employmentType: AnyPgColumn;
+  readonly placeRegionCode: AnyPgColumn;
+  readonly placeRegionLevel: AnyPgColumn;
   readonly tenantId: AnyPgColumn;
   readonly departmentId: AnyPgColumn;
   readonly positionId: AnyPgColumn;
@@ -192,6 +197,13 @@ interface PresetColumns {
 
 function presetRules(name: string, t: PresetColumns): PgTableExtraConfigValue[] {
   return [
+    // F-605 §2：辅助列固定省级，组合外键保留业务字段 NULL。
+    check(`${name}_place_region_level`, sql`${t.placeRegionLevel} = 1`),
+    foreignKey({
+      name: `${name}_place_region_fk`,
+      columns: [t.placeRegionCode, t.placeRegionLevel],
+      foreignColumns: [adminRegions.code, adminRegions.level],
+    }),
     foreignKey({
       name: `${name}_form_fk`,
       columns: [t.tenantId, t.employmentForm],

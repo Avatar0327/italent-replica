@@ -21,6 +21,7 @@ import {
 import { AppError } from '../../errors.js';
 import { auditEmployment, requireLinkedEmploymentRecord, requireScopedEmploymentObject } from './context.js';
 import { entryOfferHooks } from './entry-offer-hooks.js';
+import { notifyEntryFactsChanged } from './onboarding-entry-port.js';
 import { releasePendingContract, type PendingContract } from './entry-pending-contract.js';
 import { clearPendingProbation, saveEntryProbation } from './entry-probation.js';
 import { findPredecessor, loadEmploymentRecord } from './read-model.js';
@@ -185,6 +186,7 @@ export async function completePendingEntry(
       hiredRecordId: recordId,
       hiredOn: record.effectiveDate,
     });
+  else await notifyEntryFactsChanged(tx, ctx, record.employeeId); // 入职日在未来：人员状态已变，准备事项按新事实重算
   await entryOfferHooks.entryCompleted(tx, ctx, { employeeId: record.employeeId, businessId: recordId });
   return reloadRecord(tx, ctx, recordId);
 }

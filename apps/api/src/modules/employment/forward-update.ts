@@ -30,6 +30,7 @@ import { pendingAfterSource } from './pending-execution-order.js';
 import type { EmploymentContext, EmploymentState } from './types.js';
 
 export interface ForwardSource {
+  readonly reconcileCarried?: false;
   readonly establishmentWarnings?: EstablishmentWarning[];
   readonly employeeId: string;
   readonly businessId?: string;
@@ -269,6 +270,7 @@ async function writeForwardTarget(
         fields: nextValues.fields,
         departmentId: nextValues.fields.departmentId,
         positionId: nextValues.fields.positionId,
+        reconcileCarried: source.reconcileCarried,
       },
       source.establishmentWarnings,
     );

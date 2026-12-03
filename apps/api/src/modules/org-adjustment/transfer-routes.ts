@@ -20,7 +20,7 @@ import { trimError } from './envelope.js';
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
 import { button, objectContext, writeFields } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, HEAD_BUTTONS } from './access.js';
-import { hiddenItemIds, hiddenTransferIds, ROW_NOT_FOUND } from './hidden-rows.js';
+import { hiddenItemIds, hiddenTransferIds, ROW_NOT_FOUND, transferSectionShown } from './hidden-rows.js';
 import { rebaseTransferItem } from './transfer-rebase.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 import { LINKAGE_CODE, transferGate } from './transfer-access.js';
@@ -71,8 +71,13 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
       kind: 'save',
       gate,
       check: (tx, view) => gate.save(tx, view, input.employeeId, draftOf(EMPTY, input), null),
-      execute: async (tx, commandCtx) =>
-        addTransferItem(tx, commandCtx, id, input, gate, await hiddenItemIds(tx, deps, ctx, id)),
+      execute: async (tx, commandCtx) => {
+        const hiddenOrg = await hiddenItemIds(tx, deps, ctx, id);
+        // 调动分区整区不披露时为 null：413 只按实际总数拒绝、不回显行数（第 5 轮 P2-02）
+        const shown = await transferSectionShown(tx, deps, ctx);
+        const hiddenRows = shown ? await hiddenTransferIds(tx, deps, ctx, id, hiddenOrg) : null;
+        return addTransferItem(tx, commandCtx, id, input, gate, hiddenOrg, hiddenRows);
+      },
     });
   });
 
@@ -199,6 +204,8 @@ function publicRow(row: TransferItem) {
     executionReason: _reason,
     executionMessage: _message,
     createdBusinessId: _created,
+    inPlaceBusinessId: _inPlace,
+    linkageVersionId: _linkageVersion,
     tenantId: _tenant,
     adjustmentId: _adjustment,
     ...rest

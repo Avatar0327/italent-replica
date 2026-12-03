@@ -21,6 +21,14 @@ export type ActivationTrigger = 'scheduler' | 'retry' | 'approval' | 'retirement
 export const PREDECESSOR_FAILED = 'PREDECESSOR_FAILED';
 /** DEC-278③：迟到执行区间内另有记录，需重建、待 HR 处理（late-transfer.ts 判定）。 */
 export const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
+export const ORG_ADJUSTMENT_LINKAGE_PENDING = 'employment.org-adjustment.linkage.pending';
+
+/** R2-T08 §8.3：只把组织调整挂在原入职上的未执行计划纳入到期和员工锁闭包。 */
+export const pendingOrgAdjustmentLinkage = sql`(
+  p.kind IN ('hire','rehire','retire_rehire') AND EXISTS (
+    SELECT 1 FROM employment_outbox o WHERE o.tenant_id=b.tenant_id AND o.business_id=b.id
+      AND o.event_type=${ORG_ADJUSTMENT_LINKAGE_PENDING})
+  AND NOT EXISTS (SELECT 1 FROM transfer_linkage_runs r WHERE r.tenant_id=b.tenant_id AND r.business_id=b.id))`;
 
 export interface PendingActivation {
   readonly id: string;
@@ -64,7 +72,8 @@ export const pendingActivationState = (timezone: string) => sql`((s.state='appro
     AND NOT EXISTS (SELECT 1 FROM employment_activation_attempts done
       WHERE done.tenant_id=b.tenant_id AND done.business_id=b.id AND done.outcome='effective')
     AND NOT EXISTS (SELECT 1 FROM employment_outbox o WHERE o.tenant_id=b.tenant_id AND o.business_id=b.id
-      AND o.event_type='employment.transfer.linked')))`;
+      AND o.event_type='employment.transfer.linked')
+    OR s.state='effective' AND ${pendingOrgAdjustmentLinkage}))`;
 
 /**
  * 已失效的“员工已离职”失败（离职设计 §5.8，B4 第 1 轮 P2-4）：未来直接调动 T 被离职摘下后到期复查记

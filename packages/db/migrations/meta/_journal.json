@@ -1718,10 +1718,73 @@
       "breakpoints": true
     },
     {
+      "idx": 245,
+      "version": "7",
+      "when": 1796101230268,
+      "tag": "0245_f605_employment_region",
+      "breakpoints": true
+    },
+    {
+      "idx": 246,
+      "version": "7",
+      "when": 1796140972664,
+      "tag": "0246_be16_integration_assignees",
+      "breakpoints": true
+    },
+    {
       "idx": 247,
       "version": "7",
-      "when": 1796141142783,
-      "tag": "0247_f036_propagation_commands",
+      "when": 1796168171495,
+      "tag": "0247_f605_personnel_region",
+      "breakpoints": true
+    },
+    {
+      "idx": 248,
+      "version": "7",
+      "when": 1796168171496,
+      "tag": "0248_be16_mentor_relations",
+      "breakpoints": true
+    },
+    {
+      "idx": 249,
+      "version": "7",
+      "when": 1796212490125,
+      "tag": "0249_f601_same_day_linkage",
+      "breakpoints": true
+    },
+    {
+      "idx": 250,
+      "version": "7",
+      "when": 1796212490126,
+      "tag": "0250_be16_integration_assessment",
+      "breakpoints": true
+    },
+    {
+      "idx": 251,
+      "version": "7",
+      "when": 1796212490127,
+      "tag": "0251_be16_add_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 252,
+      "version": "7",
+      "when": 1796212490128,
+      "tag": "0252_f605_exit_import_provinces",
+      "breakpoints": true
+    },
+    {
+      "idx": 253,
+      "version": "7",
+      "when": 1796212490129,
+      "tag": "0253_be16_prep_schedule_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 254,
+      "version": "7",
+      "when": 1796212490130,
+      "tag": "0254_f036_propagation_commands",
       "breakpoints": true
     }
   ]

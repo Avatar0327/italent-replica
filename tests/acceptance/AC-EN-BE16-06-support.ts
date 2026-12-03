@@ -2,9 +2,9 @@
 import { approvalNotifications, eq, grantMembership, sql, withTenant } from '@italent/db';
 import { expect } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
+import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
-import { driveLaunch } from './support/prep-launch-driver.js';
 import { addHire, hireBody, entryWorld } from './AC-EN-BE2a-support.js';
 import { newUser } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
@@ -41,7 +41,11 @@ export async function prepWorld(db: Db, label: string, start = '2026-10-01T12:00
     await grantMembership(db, { tenantId: tenant, userId: created.id, expectedRevision: 0 }, cmd());
     return { id: created.id, request: as(created.id) };
   };
-  const poll = () => driveLaunch(db, tenant, clock.now);
+  const poll = async () => {
+    const errors: unknown[] = [];
+    await startEmploymentActivationScheduler(db, { clock: () => clock.now, onError: (e) => errors.push(e) }).stop();
+    expect(errors).toEqual([]);
+  };
   const configure = async (assignees: object[], extra: { item?: object; rule?: object } = {}) => {
     const code = 'ZZ_BE16_' + uniqueSuffix().toUpperCase();
     const item = await json<{ id: string }>(
@@ -51,7 +55,7 @@ export async function prepWorld(db: Db, label: string, start = '2026-10-01T12:00
       }),
       201,
     );
-    const rule = await json<{ id: string }>(
+    const rule = await json<{ id: string; revision: number }>(
       await admin('POST', '/preparation-rules', {
         ifMatch: 0,
         body: {
