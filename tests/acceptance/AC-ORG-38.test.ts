@@ -11,7 +11,7 @@ it('AC-ORG-38 首轮重建时 L 继承 O 的规划结果，窗口外的组织调
   const w = await activationWorld(db, 'f036-first-rebuild');
   const { employee, hire } = await w.hired();
   const late = await w.approve(await w.apply(employee.id, '2026-10-05', {}), '2026-10-01T02:00:00Z');
-  expect(late.status).toBe('approved');
+  expect(late).toMatchObject({ status: 'approved', fields: { employType: null } });
   const org = await rename(w, w.from, '2026-10-07');
   const next = await rename(w, org, '2026-10-11');
   await rename(w, next, '2026-10-13');
@@ -20,7 +20,7 @@ it('AC-ORG-38 首轮重建时 L 继承 O 的规划结果，窗口外的组织调
   );
   expect(adjustments).toHaveLength(3);
   const [inside, outside, later] = adjustments;
-  expect(adjustments.map(({ fields }) => fields.place)).toEqual(['原地点', '原地点', '原地点']);
+  for (const { fields } of adjustments) expect(fields).toMatchObject({ place: '原地点', employType: 'internal' });
   w.session.setNow('2026-10-09T01:00:00Z');
   await edit(w, hire.id, { place: '更正地点' });
   expect((await w.session.record(inside!.id)).fields.place).toBe('原地点');
@@ -32,7 +32,7 @@ it('AC-ORG-38 首轮重建时 L 继承 O 的规划结果，窗口外的组织调
     failed: [],
     errors: [],
   });
-  expect((await w.session.record(late.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(late.id)).fields).toMatchObject({ place: '更正地点', employType: 'internal' });
   const after = await state();
   expect(after.timeline.map(({ id }) => id)).toEqual([hire.id, inside!.id, late.id, outside!.id, later!.id]);
   for (const [record, predecessor] of [
@@ -40,7 +40,16 @@ it('AC-ORG-38 首轮重建时 L 继承 O 的规划结果，窗口外的组织调
     [outside!, late],
     [later!, outside!],
   ] as const) {
-    expect((await w.session.record(record.id)).fields.place).toBe('更正地点');
+    expect.soft((await w.session.record(record.id)).fields, record.effectiveDate).toMatchObject({
+      place: '更正地点',
+      employType: 'internal',
+    });
+    expect
+      .soft(
+        after.origins.filter(({ id, field }) => id === record.id && field === 'preset:employType').slice(-1),
+        record.effectiveDate,
+      )
+      .toMatchObject([{ kind: 'copy', source: predecessor.id, value: 'internal' }]);
     expect(after.payloads.filter(({ id }) => id === record.id)).toHaveLength(
       before.payloads.filter(({ id }) => id === record.id).length + 1,
     );
@@ -51,6 +60,8 @@ it('AC-ORG-38 首轮重建时 L 继承 O 的规划结果，窗口外的组织调
       (await w.auditEvents(record.id)).filter(({ action }) => action === 'employment.org-adjustment.rebased'),
     ).toHaveLength(1);
   }
+  // L 的雇佣关系由落地派生，只有复制该值的组织调整才登记 copy。
+  expect(after.origins.filter(({ id, field }) => id === late.id && field === 'preset:employType')).toEqual([]);
   expect(after.origins.filter(({ id, field }) => id === late.id && field === 'preset:place').slice(-1)).toMatchObject([
     { kind: 'inherit', source: inside!.id, value: '更正地点' },
   ]);
