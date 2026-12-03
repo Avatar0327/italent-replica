@@ -32,8 +32,9 @@ export function operationKey(tenantId: string, businessId: SQL): SQL {
  * 全部只调用本函数（§5.0A.1 D-1～D-18）。
  */
 export function plannedEffectiveDate(tenantId: string, businessId: SQL, fallback: SQL): SQL {
-  return sql`COALESCE((SELECT p.planned_effective_date FROM employment_payload_versions p
-      WHERE p.tenant_id=${tenantId} AND p.business_id=${businessId} ORDER BY p.version_no DESC LIMIT 1), ${fallback})`;
+  return sql`COALESCE((SELECT planned_payload.planned_effective_date FROM employment_payload_versions planned_payload
+      WHERE planned_payload.tenant_id=${tenantId} AND planned_payload.business_id=${businessId}
+      ORDER BY planned_payload.version_no DESC LIMIT 1), ${fallback})`;
 }
 
 /** 读一个业务的计划生效日（`plannedEffectiveDate` 的取值入口）：调用方在已锁定业务的事务内用，没有载荷时取 fallback。 */

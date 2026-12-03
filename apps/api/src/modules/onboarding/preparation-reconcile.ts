@@ -5,6 +5,7 @@
  * 旧办理人被回收、新办理人收到待办。已办理的任务保持历史事实；其余编辑（事实未变）不动任务版本，不打断 If-Match。
  */
 import { and, eq, onboardingEntryCases as cases, onboardingPreparationTasks as tasks, sql, type Tx } from '@italent/db';
+import type { SQL } from 'drizzle-orm';
 import type { ESignSourceEvent, ESignSourceEventContext } from '@italent/domain';
 import { isPendingEntryRecord } from '../employment/employee-status.js';
 import { loadEmploymentRecord } from '../employment/read-model.js';
@@ -14,24 +15,32 @@ import {
   matchesPreparationRule,
   preparationDay,
   preparationFacts,
+  resetPreparationSchedule,
   updatePreparationTask,
 } from './preparation-launch-state.js';
 import { notifyPreparation, openAssignees } from './preparation-notify.js';
 
 export async function reconcileEntryPreparations(tx: Tx, ctx: ESignSourceEventContext, event: ESignSourceEvent) {
   if (event.source !== 'entry' || event.change !== 'changed') return;
+  await reconcileStage(tx, ctx, eq(cases.currentBusinessId, event.sourceId), `e${event.revision ?? 0}`);
+}
+
+/** P2-3：提前办理入职 / 人员资料编辑改的是匹配事实，与任职编辑同一套换代 + 重算（调用方已持员工锁）。 */
+export const reconcileEmployeeFacts = (tx: Tx, ctx: EntryLifecycleContext, employeeId: string) =>
+  reconcileStage(tx, ctx, eq(cases.employeeId, employeeId), `f${ctx.commandId}`);
+
+async function reconcileStage(tx: Tx, ctx: EntryLifecycleContext, owner: SQL, period: string) {
   const [stage] = await tx
     .select()
     .from(cases)
-    .where(
-      and(eq(cases.tenantId, ctx.tenantId), eq(cases.currentBusinessId, event.sourceId), eq(cases.state, 'pending')),
-    )
+    .where(and(eq(cases.tenantId, ctx.tenantId), owner, eq(cases.state, 'pending')))
     .for('update');
   if (!stage) return;
-  const actor: EntryLifecycleContext = { ...ctx };
-  const day = preparationDay(actor);
+  // 事实变化后欠缺的事项可能已匹配新规则：阶段版本不变，调度状态换代，由定时发起补发（P2-6）
+  await resetPreparationSchedule(tx, ctx.tenantId, stage.id);
+  const day = preparationDay(ctx);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, stage.currentBusinessId, day);
-  const facts = record && isPendingEntryRecord(record) ? await preparationFacts(tx, actor, record) : null;
+  const facts = record && isPendingEntryRecord(record) ? await preparationFacts(tx, ctx, record) : null;
   const unfinished = await tx
     .select()
     .from(tasks)
@@ -51,22 +60,14 @@ export async function reconcileEntryPreparations(tx: Tx, ctx: ESignSourceEventCo
     const users = closing ? [] : (resolved.users ?? []);
     if (!closing && task.status === 'scheduled') continue;
     if (!closing && users.length === before.length && users.every((id) => before.includes(id))) continue;
-    await updatePreparationTask(
-      tx,
-      actor,
-      stage,
-      task,
-      closing ? 'closed' : 'open',
-      users,
-      closing ? 'close' : 'rebase',
-    );
+    await updatePreparationTask(tx, ctx, stage, task, closing ? 'closed' : 'open', users, closing ? 'close' : 'rebase');
     const name = task.formSnapshot.name;
     const note = (userId: string, templateCode: string, kind: 'todo' | 'message') =>
-      notifyPreparation(tx, actor, {
+      notifyPreparation(tx, ctx, {
         taskId: task.id,
         userId,
         kind,
-        period: `e${event.revision ?? 0}`,
+        period,
         templateCode,
         payload: { name },
       });

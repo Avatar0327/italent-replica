@@ -14,6 +14,7 @@ import { isBlank, sameValue, type Values } from '../foundation/forms/values.js';
 import { canButton, type ObjectPermission } from '../foundation/permission-model.js';
 import { DirectError } from '../part-time/direct-api.js';
 import { m } from './messages.js';
+import { provinceChanges, provinceProjection, workplaceProvince } from '../shared/province-values.js';
 
 export const object = 'TenantBase.EmploymentRecord';
 export const personObject = 'TenantBase.Employee';
@@ -212,12 +213,14 @@ export function regularizationsBody(values: Values, items: readonly Pinned[]): V
   };
 }
 /** 通用入口建草稿（routes.ts createRegularizationViaBusinesses）：If-Match = 员工 revision。 */
-export function applicationBody(values: Values): Values {
+export function applicationBody(values: Values, _revision?: number, baseline: Values = {}): Values {
+  const fields = provinceChanges(values, baseline);
   return {
     kind: 'regularization',
     mode: 'application',
     ...(isBlank(values.effectiveDate) ? {} : { effectiveDate: values.effectiveDate }),
     probationResult: values.probationResult,
+    ...(Object.hasOwn(fields, workplaceProvince) ? { fields } : {}),
   };
 }
 
@@ -286,6 +289,7 @@ export function recoveredDraft(latest: Values, employeeId: string, id: string) {
   const values: Values = {
     effectiveDate: typeof latest.effectiveDate === 'string' ? latest.effectiveDate : null,
     probationResult: typeof latest.probationResult === 'string' ? latest.probationResult : null,
+    ...provinceProjection(latest.fields as Values | undefined),
   };
   const names: Values =
     typeof latest.probationResult === 'string' && typeof latest.probationResultName === 'string'
@@ -330,10 +334,17 @@ export function acceptTemporary(raw: unknown, employeeId: string, sent: number):
  * 不再把停用结果发回去；新选的结果照常带上，停用项仍由服务端拒绝。base 是 If-Match 那个 revision 的服务端值
  * （commands.tsx confirmedValues，rf347_2 P2-1）：409 核对后改回打开时的值也算差异，照样送达。
  */
-export const draftPatchBody = (values: Values, base: Values, fields: readonly string[] = regularizeFields): Values =>
-  Object.fromEntries(
-    fields.filter((field) => !sameValue(values[field], base[field])).map((field) => [field, values[field]]),
-  );
+export function draftPatchBody(values: Values, base: Values, fields: readonly string[] = regularizeFields): Values {
+  const province = fields.includes(workplaceProvince) ? provinceChanges(values, base) : {};
+  return {
+    ...Object.fromEntries(
+      fields
+        .filter((field) => field !== workplaceProvince && !sameValue(values[field], base[field]))
+        .map((field) => [field, values[field]]),
+    ),
+    ...(Object.hasOwn(province, workplaceProvince) ? { fields: province } : {}),
+  };
+}
 
 /** 写后的目的视图：直接转正（含审批通过未到期）进“已转正”，申请提交后进“转正审批中”（PB-R1）。 */
 const destinations: Record<string, ProbationView> = {

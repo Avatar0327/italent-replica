@@ -2,6 +2,7 @@ import { Alert, Button, Space, Tooltip } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Can, DecisionNote, usePermissions, useSession } from '../foundation/index.js';
+import { province } from './province.js';
 import { TransferApplication } from '../self-service/shared/TransferApplication.js';
 import { hrWriteAccess, type HrFormMode } from './hr-form-model.js';
 import { hrFormText as h, listText as t } from './messages.js';
@@ -126,6 +127,7 @@ function TransferFormPage({ kind, onBack }: { kind: FormKind; onBack(): void }) 
   const session = useSession();
   const permissions = usePermissions(record);
   const writable = hrWriteAccess(permissions.snapshot.objects[record]);
+  const access = permissions.field(province);
   return (
     <section className="hr-transfer-form-page">
       <header className="transfer-form-head">
@@ -137,7 +139,14 @@ function TransferFormPage({ kind, onBack }: { kind: FormKind; onBack(): void }) 
       <Can object={record} button="Transfer.Hr">
         <div className="legacy-page r1c-transfer-form">
           <TransferApplication
-            key={`${session.tenantId}/${session.identityKey}/${kind}`}
+            key={JSON.stringify([
+              session.tenantId,
+              session.identityKey,
+              kind,
+              access.visible,
+              access.editable,
+              writable,
+            ])}
             tenantId={session.tenantId}
             initiator="hr"
             hrScope={JSON.stringify([session.tenantId, session.identityKey])}

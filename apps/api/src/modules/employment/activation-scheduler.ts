@@ -1,6 +1,7 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
 import type { Authorizer } from '../../authorization.js';
 import { runIntegrationReceiptSlot } from '../onboarding/integration-process-receipts.js';
+import { runPreparationSlot } from '../onboarding/preparation-remind.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
 import { dueEntryCaseEmployees, finishDueEntryCases } from './entry-case.js';
@@ -331,6 +332,8 @@ async function runSlot(
   await runCollectionCreationSlot(db, clock, onError);
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
   await runWelcomeLetterSlot(db, clock, onError);
+  // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
+  await runPreparationSlot(db, clock, onError);
   await runIntegrationOpeningSlot(db, clock, onError);
   await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
 }

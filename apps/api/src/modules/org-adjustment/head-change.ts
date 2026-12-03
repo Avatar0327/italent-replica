@@ -411,8 +411,7 @@ export async function generationBasisIssues(tx: Tx, world: ItemWorld): Promise<I
 
 /**
  * 执行写任职前复核新负责人一行的经理依据（第 5 轮 P2-06，设计 §2.5）：与提交关口同一个 `basisHolds`，在“生效日现值
- * + 本单已执行成功的组织行”上重算默认经理，与行里存的经理不一致即失效。原下属行不在此重算：来源行执行后已改写
- * 生效日负责人，“谁是原下属”由员工基线与来源组织行的组织基线（执行依赖）把关。
+ * + 本组来源行与本单已执行成功的组织行”上重算默认经理。原下属行由员工基线与同组来源组织行的基线把关。
  */
 export async function managerBasisHolds(
   tx: Tx,
