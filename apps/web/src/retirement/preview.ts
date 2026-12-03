@@ -16,6 +16,10 @@ export function useRetirementPreview(path: string, input: Values) {
     loading: current?.loading,
     attempted: !!result,
     matches: (values: Values) => !!current?.data && sameValue(current.input, values),
+    reset() {
+      active.current?.abort();
+      setResult(undefined);
+    },
     async run(values: Values) {
       active.current?.abort();
       const controller = new AbortController();
@@ -26,7 +30,9 @@ export function useRetirementPreview(path: string, input: Values) {
         const data = await send(path, 'POST', newCommand(values), controller.signal);
         if (!controller.signal.aborted) setResult({ ...request, data });
       } catch (error) {
-        if (!controller.signal.aborted) setResult({ ...request, error });
+        if (controller.signal.aborted) return;
+        setResult({ ...request, error });
+        return error;
       }
     },
   };

@@ -70,7 +70,7 @@ import { importEmploymentRecords, normalizeEmploymentImport, previewEmploymentIm
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { editEmploymentRecord } from './record-edit.js';
 import { deleteEmploymentRecord, normalizeRecordDelete } from './record-delete.js';
-import { discloseRecordDeleteBlock } from './record-delete-disclosure.js';
+import { discloseLegacyLinkedBlock, discloseRecordDeleteBlock } from './record-delete-disclosure.js';
 import { exitCommandGuard } from './exit-guards.js';
 import {
   importWriteGuard,
@@ -97,6 +97,7 @@ import { employmentWithdrawalFailure } from './withdraw-eligibility.js';
 import {
   disclosePendingApplications,
   PendingApplicationError,
+  LinkedChangesError,
   ReportingCycleDeletionError,
 } from './deletion-guards.js';
 import { visibleEmploymentRecords } from './visibility.js';
@@ -778,6 +779,7 @@ async function discloseDeletionBlock<T>(deps: TenantRouteDeps, ctx: EmploymentCo
   try {
     return await write;
   } catch (error) {
+    if (error instanceof LinkedChangesError) throw await discloseLegacyLinkedBlock(deps, ctx, error);
     if (!(error instanceof PendingApplicationError) && !(error instanceof ReportingCycleDeletionError)) throw error;
     const viewable = await getModuleViewableFields(deps, ctx, 'TenantBase.EmploymentRecord');
     if (error instanceof PendingApplicationError)
@@ -1195,7 +1197,7 @@ function registerForwardUpdates(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
 }
 
 function registerRecordDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
-  // F-361① S2：档案页签删除任职记录（DEC-939 U2-B）；通用 DELETE /businesses/:id 与待入职专用删除契约不变（DEC-942）
+  // F-361① S2：档案页签删除任职记录（DEC-939 U2-B）；F-616 只收紧通用删除的拒绝披露，不改删除规则（DEC-942）。
   router.delete('/records/:id', async (c) => {
     const id = uuidParam(c);
     const ctx = await readContext(c, deps, 'object.delete', revision(c));

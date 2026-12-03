@@ -119,7 +119,7 @@ function detailTabs(
       key: 'profile',
       label: m.profile,
       children: row ? (
-        <PersonnelProfile row={row} employeeId={employeeId} recordRefresh={recordRefresh} />
+        <PersonnelProfile row={row} employeeId={employeeId} recordRefresh={recordRefresh} saved={result.refresh} />
       ) : (
         <ReadPanel {...result}>{null}</ReadPanel>
       ),
