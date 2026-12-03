@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, employee, user } from './fixtures.js';
-import { businessId, openDetail, peer, person, setup, switchView } from './probation-fixtures.js';
+import { businessId, defaultEditable, openDetail, peer, person, setup, switchView } from './probation-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 const named = (name: string) => ({ name: new RegExp(`^${name.split('').join('\\s*')}$`) });
 const dialog = (page: Page, title: string) => page.getByRole('dialog', { name: title, exact: true });
@@ -88,10 +89,11 @@ test('AC-FE-R2c1-02 编辑试用期：改月数推算预计结束日，PUT 带�
 });
 
 test('AC-FE-R2c1-03 直接转正：试用结果必填，默认预计结束日次日，转正后人员在“已转正”', async ({ page }) => {
-  const { server } = await setup(page);
+  const { server } = await setup(page, { editableFields: [...defaultEditable, 'placeRegionCode'] });
   await openDetail(page);
   await page.getByRole('button', named('转正')).click();
   const form = dialog(page, '转正');
+  await expect(form.getByRole('combobox', { name: '工作地省份' })).toHaveCount(0);
   await expect(form.getByLabel('转正日期', { exact: true })).toHaveValue('2026-11-01');
   await form.getByRole('button', named('保存')).click();
   expect(server.writes).toHaveLength(0);
@@ -99,6 +101,7 @@ test('AC-FE-R2c1-03 直接转正：试用结果必填，默认预计结束日次
   await form.getByRole('button', named('保存')).click();
   await expect(form).toHaveCount(0);
   expect(server.writes).toHaveLength(1);
+  expect(JSON.stringify(server.writes[0]!.body)).not.toContain('placeRegionCode');
   expect(server.writes[0]).toMatchObject({
     path: '/api/tenant/employment/regularizations',
     ifMatch: undefined,
@@ -260,6 +263,308 @@ test('AC-FE-R2c1-10 申请第二步失败后刷新页面：找回原草稿同单
     [submitPath, '1'],
     [submitPath, '1'],
   ]);
+});
+
+test('AC-HA-F605-05 转正申请编辑工作地省份，重新打开从同一草稿回读并清空', async ({ page }) => {
+  const { server } = await setup(page, { editableFields: [...defaultEditable, 'placeRegionCode'] });
+  server.rejectSubmits = 1;
+  await routeProvinces(page);
+  await page.route(`**/employment/employees/${employee}/records?*`, (route) =>
+    route.fulfill({
+      json: { items: [{ isCurrent: true, serviceType: 'primary', fields: { placeRegionCode: '110000' } }] },
+    }),
+  );
+  const open = async () => {
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    return dialog(page, '转正申请');
+  };
+  const form = await open();
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await expect(select).toBeVisible();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await chooseProvince(page, select, '广东省');
+  await pickResult(page, form);
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(form).toContainText('没有可用的转正流程');
+  expect(server.writes[0]!.body.fields).toEqual({ placeRegionCode: '440000' });
+  await page.reload();
+  await open();
+  await expect(form.getByText('广东省', { exact: true })).toBeVisible();
+  const item = form.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: '工作地省份' }) });
+  await item.locator('.ant-select').hover();
+  await item.locator('.ant-select-clear').click();
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.slice(2).map(({ method, ifMatch, body }) => [method, ifMatch, body])).toEqual([
+    ['PATCH', '1', { fields: { placeRegionCode: null } }],
+    ['POST', '2', {}],
+  ]);
+});
+
+for (const draft of [false, true]) {
+  test(`AC-HA-F605-05 拒权清理：转正申请${draft ? '草稿 PATCH 后只读' : '建单后隐藏'}且重提不写省份`, async ({
+    page,
+  }) => {
+    const province = 'placeRegionCode';
+    const editableFields = [...defaultEditable, province];
+    const { server } = await setup(page, { editableFields, visible: draft ? [province] : [] });
+    let view = true;
+    await routeProvinces(page);
+    await page.route(`**/employment/employees/${employee}/records?*`, (route) =>
+      route.fulfill({
+        json: { items: [{ isCurrent: true, serviceType: 'primary', fields: view ? { [province]: '110000' } : {} }] },
+      }),
+    );
+    if (draft)
+      server.business = {
+        revision: 1,
+        mode: 'application',
+        status: 'draft',
+        effectiveDate: '2026-11-01',
+        probationResult: 'pass',
+        fields: { [province]: '110000' },
+      };
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    const form = dialog(page, '转正申请');
+    const select = form.getByRole('combobox', { name: '工作地省份' });
+    await expect(select).toBeVisible();
+    await chooseProvince(page, select, '广东省');
+    if (!draft) await pickResult(page, form);
+    editableFields.pop();
+    view = draft;
+    if (server.business) {
+      server.business.revision += 1;
+      server.business.fields = { [province]: null };
+    }
+    server.rejectProvince = true;
+    await form.getByRole('button', { name: /提\s*交$/ }).click();
+    await expect.poll(() => server.writes[0]?.body.fields).toEqual({ [province]: '440000' });
+    await expect(select).toHaveCount(0);
+    await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+    await expect(form.getByText('北京市', { exact: true })).toHaveCount(0);
+    const region = form.locator('.ant-form-item').filter({ has: page.getByText('工作地省份', { exact: true }) });
+    await expect(region.getByText('未填', { exact: true })).toHaveCount(draft ? 1 : 0);
+    await form.getByRole('button', { name: /提\s*交$/ }).click();
+    await expect(form).toHaveCount(0);
+    expect(server.writes[1]!.path).toBe(draft ? submitPath : create);
+    expect(server.writes[1]!.ifMatch).toBe(draft ? '2' : '4');
+    expect(server.writes[1]!.body.fields ?? {}).not.toHaveProperty(province);
+  });
+}
+
+for (const revokeDate of [false, true]) {
+  test(`AC-HA-F605-05 拒权回填：${revokeDate ? '双字段只读取回读值' : '日期仍可编辑，PATCH 后按新版本提交原单'}`, async ({
+    page,
+  }) => {
+    const province = 'placeRegionCode';
+    const editableFields = [...defaultEditable, province];
+    const { server } = await setup(page, { editableFields, visible: [province] });
+    server.business = {
+      revision: 1,
+      status: 'draft',
+      mode: 'application',
+      effectiveDate: '2026-11-01',
+      probationResult: 'pass',
+      fields: { [province]: '110000' },
+    };
+    await routeProvinces(page);
+    await openDetail(page);
+    await page.getByRole('button', named('转正申请')).click();
+    const form = dialog(page, '转正申请');
+    const provinceSelect = form.getByRole('combobox', { name: '工作地省份' });
+    const date = form.getByLabel('转正日期', { exact: true });
+    const submit = form.getByRole('button', { name: /提\s*交$/ });
+    await chooseProvince(page, provinceSelect, '广东省');
+    await date.fill('2026-11-20');
+    editableFields.pop();
+    if (revokeDate) editableFields.splice(editableFields.indexOf('effectiveDate'), 1);
+    server.rejectProvince = true;
+    server.business.revision = 2;
+    server.business.effectiveDate = '2026-11-06';
+    const rejected = { effectiveDate: '2026-11-20', fields: { [province]: '440000' } };
+    await submit.click();
+    await expect.poll(() => server.writes[0]?.body).toEqual(rejected);
+    await expect(provinceSelect).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    if (revokeDate) await expect(date).toBeDisabled();
+    await expect(date).toHaveValue(revokeDate ? '2026-11-06' : '2026-11-20');
+    await submit.click();
+    const held = `/api/tenant/employment/businesses/${businessId}`;
+    const expected = revokeDate
+      ? [['POST', submitPath, '2', {}]]
+      : [
+          ['PATCH', held, '2', { effectiveDate: '2026-11-20' }],
+          ['POST', submitPath, '3', {}],
+        ];
+    await expect
+      .poll(() => server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body]))
+      .toEqual([['PATCH', held, '1', rejected], ...expected]);
+    await expect(form).toHaveCount(0);
+  });
+}
+
+test('AC-HA-F605-05 拒权重读：草稿 GET 503 锁定写入，重读后按新版本提交原单', async ({ page }) => {
+  const province = 'placeRegionCode';
+  const editableFields = [...defaultEditable, province];
+  const { server } = await setup(page, { editableFields, visible: [province] });
+  const held = `/api/tenant/employment/businesses/${businessId}`;
+  server.business = {
+    revision: 1,
+    status: 'draft',
+    mode: 'application',
+    effectiveDate: '2026-11-01',
+    probationResult: 'pass',
+    fields: { [province]: '110000' },
+  };
+  await routeProvinces(page);
+  await openDetail(page);
+  await page.getByRole('button', named('转正申请')).click();
+  const form = dialog(page, '转正申请');
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  const date = form.getByLabel('转正日期', { exact: true });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, select, '广东省');
+  await date.fill('2026-11-20');
+  editableFields.splice(0, editableFields.length);
+  server.rejectProvince = true;
+  let fail = true;
+  await page.route(`**${held}`, (route) =>
+    fail && route.request().method() === 'GET' ? route.fulfill({ status: 503 }) : route.fallback(),
+  );
+  const readFailure = page.waitForResponse((response) => response.url().endsWith(held) && response.status() === 503);
+  await submit.click();
+  await readFailure;
+  await expect(date).not.toHaveValue('2026-11-20');
+  await expect(submit).toBeDisabled();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  expect(server.writes).toHaveLength(1);
+  fail = false;
+  server.business.revision = 2;
+  await form.getByRole('button', named('重读')).click();
+  await expect(date).toHaveValue('2026-11-01');
+  await expect(date).toBeDisabled();
+  await expect(select).toHaveCount(0);
+  await submit.click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body])).toEqual([
+    ['PATCH', held, '1', { effectiveDate: '2026-11-20', fields: { [province]: '440000' } }],
+    ['POST', submitPath, '2', {}],
+  ]);
+});
+
+test('AC-HA-F605-05 权限 GET 403：重新授权后只按服务端值提交转正原单', async ({ page }) => {
+  const province = 'placeRegionCode';
+  const { server } = await setup(page, { editableFields: [...defaultEditable, province] });
+  const held = `/api/tenant/employment/businesses/${businessId}`;
+  server.business = {
+    revision: 1,
+    status: 'draft',
+    mode: 'application',
+    effectiveDate: '2026-11-01',
+    probationResult: 'pass',
+    fields: { [province]: '110000' },
+  };
+  await routeProvinces(page);
+  await openDetail(page);
+  await page.getByRole('button', named('转正申请')).click();
+  const form = dialog(page, '转正申请');
+  const date = form.getByLabel('转正日期', { exact: true });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, form.getByRole('combobox', { name: '工作地省份' }), '广东省');
+  await date.fill('2026-11-20');
+  server.rejectProvince = true;
+  let denied = true;
+  await page.route('**/permission/me/objects/TenantBase.EmploymentRecord', (route) =>
+    denied
+      ? route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '整对象权限已撤销' } } })
+      : route.fallback(),
+  );
+  await submit.click();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(server.writes).toHaveLength(1);
+  denied = false;
+  server.business.revision = 2;
+  await form.getByRole('button', named('重读')).click();
+  await expect(submit).toBeEnabled();
+  await expect(date).toHaveValue('2026-11-01');
+  await submit.click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body])).toEqual([
+    ['PATCH', held, '1', { effectiveDate: '2026-11-20', fields: { [province]: '440000' } }],
+    ['POST', submitPath, '2', {}],
+  ]);
+});
+
+test('AC-HA-F605-05 权限 GET 503：弹窗保持锁定直至权限与原单重读成功', async ({ page }) => {
+  const province = 'placeRegionCode';
+  const editableFields = [...defaultEditable, province];
+  const { server } = await setup(page, { editableFields, visible: [province] });
+  const held = `/api/tenant/employment/businesses/${businessId}`;
+  server.business = {
+    revision: 1,
+    status: 'draft',
+    mode: 'application',
+    effectiveDate: '2026-11-01',
+    probationResult: 'pass',
+    fields: { [province]: '110000' },
+  };
+  await routeProvinces(page);
+  await openDetail(page);
+  await page.getByRole('button', named('转正申请')).click();
+  const form = dialog(page, '转正申请');
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, form.getByRole('combobox', { name: '工作地省份' }), '广东省');
+  editableFields.pop();
+  server.rejectProvince = true;
+
+  const unavailable = { status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE', message: '权限服务暂不可用' } } };
+  const permissionPath = '**/permission/me/objects/TenantBase.EmploymentRecord';
+  const reads: string[] = [];
+  await page.route(permissionPath, (route) => {
+    reads.push('permission');
+    return reads.length === 1 ? route.fulfill(unavailable) : route.fallback();
+  });
+  let releaseDraft!: () => void;
+  const draftRead = new Promise<void>((resolve) => {
+    releaseDraft = resolve;
+  });
+  await page.route(`**${held}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      reads.push('draft');
+      await draftRead;
+    }
+    await route.fallback();
+  });
+
+  await submit.click();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(reads).toEqual(['permission']);
+  expect(server.writes).toHaveLength(1);
+  server.business.revision = 2;
+  await form.getByRole('button', named('重读')).click();
+  try {
+    await expect.poll(() => reads).toEqual(['permission', 'permission', 'draft']);
+    await expect(submit).toBeDisabled();
+    expect(server.writes).toHaveLength(1);
+  } finally {
+    releaseDraft();
+  }
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(form).toHaveCount(0);
+  expect(server.writes.map(({ method, path, ifMatch, body }) => [method, path, ifMatch, body])).toEqual([
+    ['PATCH', held, '1', { fields: { [province]: '440000' } }],
+    ['POST', submitPath, '2', {}],
+  ]);
+
+  // 首次加载相同对象时，503 仍由页面级错误页接管。
+  await page.route(permissionPath, (route) => route.fulfill(unavailable));
+  await page.reload();
+  await expect(page.getByRole('alert').getByText('加载失败，请稍后重试', { exact: true })).toBeVisible();
 });
 
 test('AC-FE-R2c1-11 申请第二步失败后重新进入页面：找回原草稿同单提交，不再建第二张（P2-4）', async ({ page }) => {

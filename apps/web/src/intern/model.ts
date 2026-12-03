@@ -11,6 +11,7 @@ import {
 import { ApiError } from '../foundation/client.js';
 import { isBlank, projectFields, type Values } from '../foundation/forms/values.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
+import { provinceChanges, provinceProjection } from '../shared/province-values.js';
 import { m } from './messages.js';
 
 export const object = 'TenantBase.EmploymentRecord';
@@ -180,9 +181,11 @@ export function editableFields(fields: readonly string[], p: ObjectPermission | 
  * 转正日期为空，默认有试用期（补证 R2f1）。默认带出的值就是基线，用户没改就不算修改。
  */
 export function openingValues(record?: Values): Values {
+  const fields = record?.fields as Values | undefined;
   return {
     effectiveDate: null,
-    ...projectFields(record?.fields as Values | undefined, ['departmentId', ...reportingFields]),
+    ...projectFields(fields, ['departmentId', ...reportingFields]),
+    ...provinceProjection(fields),
     probation: true,
     probationMonths: null,
     probationEndDate: null,
@@ -256,13 +259,13 @@ export function regularizeBody(values: Values): Values {
   };
 }
 /** 通用申请先创建 draft，再按草稿 revision 提交审批（F-284 HTTP 契约）。 */
-export function applicationBody(values: Values): Values {
+export function applicationBody(values: Values, _revision?: number, baseline: Values = {}): Values {
   const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizeBody(values);
   return {
     kind: 'intern_regularization',
     mode: 'application',
     effectiveDate,
-    fields,
+    fields: { ...fields, ...provinceChanges(values, baseline) },
     probation,
     ...(probation ? { probationMonths, probationEndDate } : {}),
   };

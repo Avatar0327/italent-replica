@@ -31,7 +31,7 @@ export interface Send {
   /** 回执校验用实际提交的 revision；不符抛错，内核按结果未知锁定。不返回回读对象时只刷新列表（批量）。 */
   accept(raw: Values, sent: number): Readback | undefined;
   /** 明确拒绝后重读；409 revision 冲突由内核展示差异、显式确认。 */
-  rejected?(): Promise<void>;
+  rejected?(error: unknown): Promise<unknown>;
 }
 /** 转正表单的三种提交命令（ProbationForm useSends 给出）。 */
 export interface RegularizeSends {
@@ -158,7 +158,7 @@ export function useProbationCommand(resource: string, target: Target, action: st
         const status = (error as { status?: number } | undefined)?.status;
         if (status && [403, 409, 422].includes(status)) {
           if ((error as { code?: string }).code === 'REVISION_CONFLICT') await cmd.form.reload?.();
-          else await send.rejected?.();
+          else await send.rejected?.(error);
         }
         throw error;
       } finally {

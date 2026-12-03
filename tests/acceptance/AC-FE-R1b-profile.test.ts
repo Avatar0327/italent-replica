@@ -15,9 +15,9 @@ const grid = (row: Record<string, unknown>, fields: string[]) =>
   renderToStaticMarkup(createElement(FieldGrid, { row, fields, allowed: fields }));
 
 describe('AC-FE-R1b-03 人员信息分区按原站', () => {
-  it('人员字段合为一个“员工信息”分区，字段顺序与原站一致', () => {
+  it('人员字段合为一个“员工信息”分区，F-605 籍贯省份紧随籍贯，原有字段顺序不变', () => {
     expect(profileSections.map((section: { title: string }) => section.title)).toEqual(['员工信息']);
-    expect(profileSections[0].fields.slice(0, 19)).toEqual([
+    expect(profileSections[0].fields.slice(0, 20)).toEqual([
       'name',
       'engName',
       'email',
@@ -34,6 +34,7 @@ describe('AC-FE-R1b-03 人员信息分区按原站', () => {
       'householdCategory',
       'householdAddress',
       'registAddress',
+      'nativeRegionCode',
       'officePhone',
       'mobilePhone',
       'contactAddress',
