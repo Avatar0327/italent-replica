@@ -7,6 +7,7 @@ import { and, asc, eq, exitImportRows, inArray, type Tx } from '@italent/db';
 import {
   EXIT_IMPORT_BUTTON,
   EXIT_IMPORT_COLUMNS,
+  EXIT_IMPORT_PROVINCE_COLUMNS,
   exitImportErrorText,
   normalizeExitImportDate,
   PERSONNEL_OBJECT,
@@ -80,7 +81,11 @@ const FIELD_OF: Readonly<Record<string, readonly [object: string, field: string]
   W: [RECORD, 'exitTypeCode'],
   X: [RECORD, 'reasonCode'],
   Y: [RECORD, 'whereaboutsCode'],
+  AA: [RECORD, 'placeRegionCode'],
+  AB: [PERSONNEL_OBJECT, 'nativeRegionCode'],
 };
+
+const isProvinceColumn = (letter: string) => EXIT_IMPORT_PROVINCE_COLUMNS.some((column) => column.letter === letter);
 
 /** 提交人当前有查看权的列字母（设计 §8.2：按当前字段权裁剪，原始值不外泄）。 */
 export async function viewableColumns(deps: TenantRouteDeps, ctx: EmploymentContext): Promise<ReadonlySet<string>> {
@@ -90,7 +95,7 @@ export async function viewableColumns(deps: TenantRouteDeps, ctx: EmploymentCont
   const shown = new Set<string>(['A', 'Z']);
   for (const [letter, [object, field]] of Object.entries(FIELD_OF)) {
     const fields = viewable.get(object);
-    if (fields === undefined || fields.has(field)) shown.add(letter);
+    if (fields?.has(field) || (fields === undefined && !isProvinceColumn(letter))) shown.add(letter);
   }
   return shown;
 }
@@ -114,6 +119,7 @@ function errorCell(row: ErrorFileRow, shown: ReadonlySet<string>): string {
   const texts: string[] = [];
   for (const error of row.errors) {
     const hidden = error.column !== null && !shown.has(error.column);
+    if (hidden && isProvinceColumn(error.column!)) continue;
     const text = hidden
       ? exitImportErrorText(error.column, 'FIELD_HIDDEN')
       : exitImportErrorText(
@@ -129,12 +135,14 @@ function errorCell(row: ErrorFileRow, shown: ReadonlySet<string>): string {
 
 export function errorWorkbook(rows: readonly ErrorFileRow[], shown: ReadonlySet<string>): Buffer {
   const sheet = headerSheet();
+  const provinces = appendProvinceHeaders(sheet, rows, shown, true);
   rows.forEach((row, index) => {
     const line = index + 2;
     sheet.set(`A${line}`, errorCell(row, shown));
     for (const column of EXIT_IMPORT_COLUMNS.slice(1))
       if (shown.has(column.letter))
         sheet.set(`${column.letter}${line}`, dataValue(column.letter, row.values[column.letter] ?? null));
+    for (const [letter, output] of provinces) sheet.set(`${output}${line}`, row.values[letter] ?? null);
   });
   return statWorkbook(sheet);
 }
@@ -142,10 +150,9 @@ export function errorWorkbook(rows: readonly ErrorFileRow[], shown: ReadonlySet<
 /** 一行的 25 个原始列：列字母 → 提交时的原文（B～Z；A 无来源）。 */
 function rawValues(row: typeof exitImportRows.$inferSelect): Record<string, string | null> {
   return Object.fromEntries(
-    EXIT_IMPORT_COLUMNS.filter((column) => column.key !== null).map((column) => [
-      column.letter,
-      (row as unknown as Record<string, string | null>)[column.key!] ?? null,
-    ]),
+    [...EXIT_IMPORT_COLUMNS, ...EXIT_IMPORT_PROVINCE_COLUMNS]
+      .filter((column) => column.key !== null)
+      .map((column) => [column.letter, (row as unknown as Record<string, string | null>)[column.key!] ?? null]),
   );
 }
 
@@ -181,9 +188,27 @@ export async function loadSourceFileRows(tx: Tx, tenantId: string, batchId: stri
  */
 export function sourceWorkbook(rows: readonly ErrorFileRow[], shown: ReadonlySet<string>): Buffer {
   const sheet = headerSheet();
+  const provinces = appendProvinceHeaders(sheet, rows, shown, false);
   rows.forEach((row, index) => {
     for (const column of EXIT_IMPORT_COLUMNS.slice(1))
       if (shown.has(column.letter)) sheet.set(`${column.letter}${index + 2}`, row.values[column.letter] ?? null);
+    for (const [letter, output] of provinces) sheet.set(`${output}${index + 2}`, row.values[letter] ?? null);
   });
   return statWorkbook(sheet);
+}
+
+function appendProvinceHeaders(
+  sheet: StatSheet,
+  rows: readonly ErrorFileRow[],
+  shown: ReadonlySet<string>,
+  compact: boolean,
+) {
+  const columns = EXIT_IMPORT_PROVINCE_COLUMNS.filter(
+    ({ letter }) => shown.has(letter) && rows.some((row) => row.values[letter] != null),
+  );
+  return columns.map(({ letter, name }, index) => {
+    const output = compact ? EXIT_IMPORT_PROVINCE_COLUMNS[index]!.letter : letter;
+    sheet.set(`${output}1`, name);
+    return [letter, output] as const;
+  });
 }

@@ -3520,16 +3520,21 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-import-file.ts#RECORD': [
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
   ],
+  'apps/api/src/modules/employment/exit-import-file.ts#appendProvinceHeaders': [
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
+  ],
   'apps/api/src/modules/employment/exit-import-file.ts#dataValue': [
     '#DATE_COLUMNS',
     'packages/domain/src/employment/exit-import-contract.ts#normalizeExitImportDate',
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#errorCell': [
+    '#isProvinceColumn',
     'apps/api/src/modules/employment/exit-import-shape.ts#exitImportLimitOf',
     'packages/domain/src/employment/exit-import-contract.ts#exitImportErrorText',
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#errorWorkbook': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#statWorkbook',
+    '#appendProvinceHeaders',
     '#dataValue',
     '#errorCell',
     '#headerSheet',
@@ -3539,10 +3544,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/stat-xlsx.ts#StatSheet',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_COLUMNS',
   ],
+  'apps/api/src/modules/employment/exit-import-file.ts#isProvinceColumn': [
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
+  ],
   'apps/api/src/modules/employment/exit-import-file.ts#loadErrorFileRows': ['#rawValues'],
   'apps/api/src/modules/employment/exit-import-file.ts#loadSourceFileRows': ['#rawValues'],
   'apps/api/src/modules/employment/exit-import-file.ts#rawValues': [
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_COLUMNS',
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#requireExitImportButton': [
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
@@ -3558,6 +3567,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#sourceWorkbook': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#statWorkbook',
+    '#appendProvinceHeaders',
     '#headerSheet',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_COLUMNS',
   ],
@@ -3567,6 +3577,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#viewableColumns': [
     '#FIELD_OF',
+    '#isProvinceColumn',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
   ],
   'apps/api/src/modules/employment/exit-import-history.ts#listExitImportHistory': [
@@ -3602,7 +3613,10 @@ export const GRAPH: Graph = {
     '#findDictionary',
     '#findJob',
     'apps/api/src/modules/employment/exit-import-shape.ts#isoOf',
+    'apps/api/src/modules/employment/exit-import-shape.ts#regionErrorOf',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
     'packages/domain/src/employment/exit-import.ts#exitImportEffectiveDate',
   ],
   'apps/api/src/modules/employment/exit-import-row.ts#assertOnlyImportedBusinesses': [
@@ -3630,7 +3644,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/user-provisioning.ts#lockPersonLink',
     'apps/api/src/system-actor.ts#auditActor',
   ],
-  'apps/api/src/modules/employment/exit-import-row.ts#rowErrorOf': ['#REFERENCE_COLUMN'],
+  'apps/api/src/modules/employment/exit-import-row.ts#rowErrorOf': [
+    '#REFERENCE_COLUMN',
+    'apps/api/src/modules/employment/exit-import-shape.ts#regionErrorOf',
+  ],
   'apps/api/src/modules/employment/exit-import-row.ts#settleEffective': [
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -3683,6 +3700,9 @@ export const GRAPH: Graph = {
     '#bodySchema',
     '#clean',
     'packages/domain/src/employment/exit-import.ts#EXIT_IMPORT_ROW_LIMIT',
+  ],
+  'apps/api/src/modules/employment/exit-import-shape.ts#regionErrorOf': [
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
   ],
   'apps/api/src/modules/employment/exit-import-shape.ts#rowSchema': ['#KEYS', '#cell'],
   'apps/api/src/modules/employment/exit-import-shape.ts#shapeErrors': [
@@ -4641,15 +4661,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/fields.ts#parseEmploymentInput',
   ],
   'apps/api/src/modules/employment/forward-import.ts#importEmploymentRecords': [
-    'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch',
-    'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
-    '#importRecordRevision',
+    '#importProvinceError',
     '#lockImportParticipants',
     '#normalizeEmploymentImport',
     '#validateImportRevisions',
-    'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord',
+    '#writeImportItem',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
-    'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
   ],
   'apps/api/src/modules/employment/forward-import.ts#importRecordRevision': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -4660,20 +4677,35 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
   ],
   'apps/api/src/modules/employment/forward-import.ts#normalizeEmploymentImport': [
-    'apps/api/src/modules/employment/fields.ts#rejectPlaceRegionInput',
+    'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch',
+    'apps/api/src/modules/employment/fields.ts#parseEmploymentInput',
     '#assertDistinctSameDayTransitions',
+    '#cleanImportProvince',
+    '#importProvinceError',
     '#schema',
   ],
   'apps/api/src/modules/employment/forward-import.ts#previewEmploymentImport': [
     'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch',
     'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    '#importProvinceError',
     '#normalizeEmploymentImport',
     'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentEditForwardUpdate',
     'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate',
   ],
+  'apps/api/src/modules/employment/forward-import.ts#schema': [
+    'apps/api/src/modules/employment/fields.ts#normalizedUuid',
+  ],
   'apps/api/src/modules/employment/forward-import.ts#validateImportRevisions': [
     'apps/api/src/modules/employment/context.ts#assertRevision',
     '#importRecordRevision',
+  ],
+  'apps/api/src/modules/employment/forward-import.ts#writeImportItem': [
+    'apps/api/src/modules/employment/fields.ts#normalizeBusinessPatch',
+    'apps/api/src/modules/employment/fields.ts#normalizeEmploymentInput',
+    '#importRecordRevision',
+    'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord',
+    'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
+    'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
   ],
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentEditForwardUpdate': [
     'apps/api/src/modules/employment/forward-rules.ts#isForwardEditSupported',

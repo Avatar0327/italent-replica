@@ -109,8 +109,10 @@ export const exitImportRows = pgTable(
     exitReasonName: raw('exit_reason_name'),
     whereaboutsName: raw('whereabouts_name'),
     exitNote: raw('exit_note'),
+    placeRegionCode: raw('place_region_code'),
+    nativeRegionCode: raw('native_region_code'),
     status: text('status').notNull().default('pending'),
-    /** `[{ column: 'A'..'Z' | null, reason }]`，只存列字母和原因码，不存值。 */
+    /** `[{ column: 'A'..'AB' | null, reason }]`，只存列字母和原因码，不存值。 */
     errors: jsonb('errors')
       .$type<{ column: string | null; reason: string }[]>()
       .notNull()

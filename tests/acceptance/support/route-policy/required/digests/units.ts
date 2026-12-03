@@ -563,12 +563,15 @@ export const DIGESTS: Digests = {
     tickHandoverItem: '4e308a4a5be9',
   },
   'apps/api/src/modules/employment/exit-import-download.ts': {
-    exitImportErrorFile: 'ece1366674b1',
+    exitImportErrorFile: '9e5ac9cd294a',
     exitImportSourceFile: 'c6696c5640f7',
   },
   'apps/api/src/modules/employment/exit-import-file.ts': {
+    appendProvinceHeaders: 'bf3bdf387d01',
+    errorCell: 'bd4079a18e6a',
     requireExitImportButton: '6af404a6d69d',
     requireExitImportDownloadAccess: 'dda1a1e1060d',
+    viewableColumns: '825673313560',
   },
   'apps/api/src/modules/employment/exit-import-history.ts': {
     listExitImportHistory: 'd38f7ddc938a',
@@ -603,7 +606,7 @@ export const DIGESTS: Digests = {
     runExitCancel: '7d4ae03fb552',
   },
   'apps/api/src/modules/employment/forward-import.ts': {
-    schema: 'c7b8883502d5',
+    schema: '8651bda1b2d9',
   },
   'apps/api/src/modules/employment/forward-preview.ts': {
     previewEmploymentForwardUpdate: 'f087204b2444',
@@ -2992,8 +2995,11 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-handover.ts#tickHandoverItem': '37afb6be75dd',
   'apps/api/src/modules/employment/exit-import-download.ts#exitImportErrorFile': '6b431a6f051e',
   'apps/api/src/modules/employment/exit-import-download.ts#exitImportSourceFile': '67d0becc80c8',
+  'apps/api/src/modules/employment/exit-import-file.ts#appendProvinceHeaders': '135327edc531',
+  'apps/api/src/modules/employment/exit-import-file.ts#errorCell': '7f5f1b53109e',
   'apps/api/src/modules/employment/exit-import-file.ts#requireExitImportButton': '4162032a8306',
   'apps/api/src/modules/employment/exit-import-file.ts#requireExitImportDownloadAccess': '816c06b8f0ef',
+  'apps/api/src/modules/employment/exit-import-file.ts#viewableColumns': 'c4db19dd2948',
   'apps/api/src/modules/employment/exit-import-history.ts#listExitImportHistory': '021e9e358b59',
   'apps/api/src/modules/employment/exit-import.ts#requireExitImportAccess': 'a5a74c1714f0',
   'apps/api/src/modules/employment/exit-import.ts#requireExitImportProfileAccess': 'f7dd7f24747e',
@@ -3020,7 +3026,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-routes.ts#route:POST /exits/import': 'e8029f1d8fe7',
   'apps/api/src/modules/employment/exit-routes.ts#route:PUT /exits/dictionaries/:dict/:id': 'b2603d8f2177',
   'apps/api/src/modules/employment/exit-routes.ts#runExitCancel': '77a97e1fd31f',
-  'apps/api/src/modules/employment/forward-import.ts#schema': '12907b33413c',
+  'apps/api/src/modules/employment/forward-import.ts#schema': '3f414175b116',
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': '1cd669920157',
   'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': '0d7c5ab3906c',
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
