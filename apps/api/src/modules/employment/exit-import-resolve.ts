@@ -4,9 +4,10 @@
  * 前一步有错的行不进下一步（同一步内的错误一起收齐）。
  */
 import { sql, type Tx } from '@italent/db';
-import { exitImportEffectiveDate, type ExitDictionaryKind } from '@italent/domain';
+import { EXIT_IMPORT_PROVINCE_COLUMNS, exitImportEffectiveDate, type ExitDictionaryKind } from '@italent/domain';
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { rowsOf } from './record-store.js';
-import { isoOf, type ImportRowInput, type RowError } from './exit-import-shape.js';
+import { isoOf, regionErrorOf, type ImportRowInput, type RowError } from './exit-import-shape.js';
 
 export interface ResolvedImportRow {
   readonly departmentId: string;
@@ -132,6 +133,16 @@ export async function resolveImportRow(
     const result = await findDictionary(tx, tenantId, kind, value);
     if ('error' in result) fail(column, result.error);
     else codes[column] = result.code;
+  }
+  for (const { key } of EXIT_IMPORT_PROVINCE_COLUMNS) {
+    if (!key) continue;
+    try {
+      await validateProvinceCode(tx, row[key]?.trim(), key);
+    } catch (error) {
+      const region = regionErrorOf(error);
+      if (!region) throw error;
+      errors.push(region);
+    }
   }
   if (errors.length) return { errors };
 

@@ -1,9 +1,11 @@
+import { ENTRY_KINDS } from './employee-status.js';
 import { postponeLateTransfer } from './late-transfer.js';
 import { assertPredecessorsSettled } from './linkage-dependency.js';
 import { resolveLateExecution, tenantLocalDate } from '@italent/domain';
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
 import { bumpEmploymentBusiness, lockEmploymentBusiness } from './record-store.js';
 import { loadEmploymentRecord } from './read-model.js';
+import { applyTransferCrossLinkage } from '../transfer/linkage/execute.js';
 import { applyTransferLinkage } from './transfer-linkage.js';
 import { isDetachedRecord } from './timeline.js';
 /**
@@ -252,9 +254,10 @@ export function activationFailureOf(error: unknown): ActivationFailure | null {
   return null;
 }
 
-/** 直接未来调动已有任职记录：联动完成同样推进业务/员工 revision，旧页面不能沿用生效前版本提交。 */
+/** 已有任职记录时只执行联动，完成后推进业务 / 员工 revision。 */
 async function activateMaterializedLinkage(tx: Tx, ctx: EmploymentContext, item: PendingActivation) {
   const business = await lockEmploymentBusiness(tx, { ...ctx, expectedRevision: item.revision }, item.id);
-  await applyTransferLinkage(tx, ctx, item.id);
+  if (item.kind === 'transfer') await applyTransferLinkage(tx, ctx, item.id);
+  else if (ENTRY_KINDS.includes(item.kind)) await applyTransferCrossLinkage(tx, ctx, item);
   await bumpEmploymentBusiness(tx, ctx, business);
 }

@@ -105,7 +105,9 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
       };
     case 'not-started':
       return {
-        select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn"`,
+        select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn",
+          (SELECT e.revision FROM employment_employees e WHERE e.tenant_id=c.tenant_id AND e.id=c.employee_id)
+            AS "employeeRevision"`,
         from: sql`FROM employment_cycles c ${currentRecordSql(query.today)}`,
         where: sql`${tenant} AND c.entry_date <= ${today} AND cur.effective AND ${CANDIDATE_STATUSES}
           AND cur.entry_status IS DISTINCT FROM 1 AND c.entry_type IN (${entryKinds()})

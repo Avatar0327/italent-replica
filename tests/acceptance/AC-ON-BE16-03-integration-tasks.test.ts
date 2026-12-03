@@ -77,7 +77,7 @@ async function configure(
           due: day(21),
           tasks: assignees.map(({ rule, visible, start = 1 }) => ({
             poolTaskId,
-            start: day(start),
+            start: start === 8 ? { unit: 'week', ordinal: 2 } : day(start),
             due: day(21),
             assignee: rule,
             employeeVisible: visible,
@@ -111,7 +111,7 @@ async function account(fixture: World, employeeId: string) {
   return link!.user_id;
 }
 
-it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开放办理写入口', async () => {
+it('本人 HTTP 只见本人可见任务，受托人只见所托任务并可经 HTTP 办理', async () => {
   const fixture = await world(database, 'be16-3a-reads');
   const outsider = await seedTenantWithMember(fixture.db, 'be16-3a-outsider');
   await grantMembership(
@@ -160,15 +160,13 @@ it('本人 HTTP 只见本人可见任务，受托人只见所托任务，不开�
   const delegatedList = await fixture.json(await fixture.api.request('GET', `${mine}/plans`, fixture.as));
   expect(delegatedList.items).toEqual([]);
   expect(delegatedList.todos).toEqual([expect.objectContaining({ id: delegated.id })]);
-  expect(
-    (
-      await fixture.api.request('POST', `${path}/complete`, {
-        ...fixture.as,
-        ifMatch: 1,
-        body: { values: { ack: true } },
-      })
-    ).status,
-  ).toBe(404);
+  const completed = await fixture.api.request('POST', `${path}/complete`, {
+    ...fixture.as,
+    ifMatch: delegated.revision,
+    body: { values: { ack: true } },
+  });
+  expect(completed.status, '受托表单应经真实 HTTP 完成').toBe(200);
+  expect(await completed.json()).toEqual({ id: delegated.id, revision: delegated.revision + 1, status: 'completed' });
 });
 
 it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
@@ -428,7 +426,7 @@ const openTaskAudits = (fixture: World, planId: string) =>
       ),
   );
 
-it('AC-ON-BE16-03 生产轮询按租户 06:30 和当天任职重算待办，双实例及补跑仅开启一次', async () => {
+it('AC-ON-02 / AC-ON-BE16-03 HTTP 发起后生产轮询按租户 06:30 和当天任职重算待办，双实例及补跑仅开启一次', async () => {
   const fixture = await world(database, 'be16-3a2-clock', 'Asia/Shanghai');
   const old = await fixture.hire('ZZ_BE16_原上级', fixture.orgA);
   const next = await fixture.hire('ZZ_BE16_新上级', fixture.orgA);
@@ -444,7 +442,13 @@ it('AC-ON-BE16-03 生产轮询按租户 06:30 和当天任职重算待办，双�
     ],
     old.employeeId,
   );
-  const plan = await fixture.start(target.staffId, target.orgId);
+  const started = await fixture.api.request('POST', `${base}/plans`, {
+    ...fixture.as,
+    ifMatch: 0,
+    body: { staffId: target.staffId },
+  });
+  expect(started.status, '手动发起应创建含第 2 周任务的计划').toBe(201);
+  const plan = (await started.json()) as { id: string };
   const [managerTask, revokedTask, laterTask] = (await fixture.taskRows(plan.id)).sort(
     (a, b) => a.sequence - b.sequence,
   );
