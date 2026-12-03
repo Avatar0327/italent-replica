@@ -1903,12 +1903,8 @@
           "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
           "checkScope",
-          "creator scope",
           "employment scope",
           "scope.all",
           "visible()"
@@ -18535,9 +18531,6 @@
           "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
           "checkScope",
           "creator scope",
@@ -29541,9 +29534,6 @@
         "objectOp": [
           "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
-        ],
-        "postcheck": [
-          "org result"
         ],
         "scope": [
           "checkScope",

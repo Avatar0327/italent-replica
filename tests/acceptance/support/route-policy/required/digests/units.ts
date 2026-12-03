@@ -1605,7 +1605,7 @@ export const DIGESTS: Digests = {
     employment: 'e220097587dc',
     generatedGate: '86b99e7a6490',
     removeRow: 'a62f37c137f0',
-    saveRow: '6f003c5c47a2',
+    saveRow: '9d1931d07d02',
     transferGate: '6ccb7662ad11',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
