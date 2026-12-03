@@ -60,6 +60,7 @@ const required = [{ required: true, whitespace: true, message: m.editing.require
 const native = 'nativeRegionCode';
 const place = 'placeRegionCode';
 const isProvince = (name: string) => name === native || name === place;
+const personTitle = (editable: string[]) => (editable.includes(native) ? m.editing.nativeProvince : m.editing.person);
 /** 引用字段沿用合同模块的候选（按服务端权限有界读取），经理选人员。 */
 const references: Record<string, string> = {
   departmentId: refPaths.departmentId,
@@ -130,21 +131,22 @@ const rowFailure = (form: { peek(): { status: string } | undefined; clear(): voi
   return true;
 };
 
-/** 抬头与列表行的「编辑人员」：原站同一张抽屉，分员工信息、任职信息两节。 */
-export function EditPersonButton({ employeeId, saved }: { employeeId: string; saved(): void }) {
+type PersonButtonProps = { employeeId: string; saved(): void; provinceOnly?: boolean };
+/** 抬头与列表行共用 F-329 两节抽屉；档案籍贯省份单项复用相同的写入内核。 */
+export function EditPersonButton({ employeeId, saved, provinceOnly }: PersonButtonProps) {
   const permission = usePermissions(PERSONNEL_OBJECT);
-  const editable = personEditable(permission.snapshot.objects[PERSONNEL_OBJECT]);
+  const editable = personEditable(permission.snapshot.objects[PERSONNEL_OBJECT], provinceOnly);
   const [open, setOpen] = useState(false);
   if (!editable.length) return null;
   return (
     <>
       <Button type="link" onClick={() => setOpen(true)}>
-        {m.editing.person}
+        {personTitle(editable)}
       </Button>
       {open && (
         <PersonnelCommands>
           <PersonDrawer
-            key={JSON.stringify([employeeId, permission.field(native)])}
+            key={employeeId}
             employeeId={employeeId}
             editable={editable}
             close={() => setOpen(false)}
@@ -161,7 +163,7 @@ function PersonDrawer(props: { employeeId: string; editable: string[]; close(): 
   const result = useRead<Row>(personPath(props.employeeId));
   if (!result.data || !validObject(result.data))
     return (
-      <Drawer open title={m.editing.person} onClose={props.close}>
+      <Drawer open title={personTitle(props.editable)} onClose={props.close}>
         <ReadPanel {...result}>{null}</ReadPanel>
       </Drawer>
     );
@@ -171,13 +173,14 @@ function PersonDrawer(props: { employeeId: string; editable: string[]; close(): 
 function PersonForm({ row, editable, close, saved }: { row: Row; editable: string[]; close(): void; saved(): void }) {
   const api = useApiClient();
   const permission = usePermissions(PERSONNEL_OBJECT);
+  const provinceOnly = editable.includes(native);
   const path = personPath(row.id);
   const writer = useConflictCommand(
     people,
     // 快照取平铺后的行：控件与差异比较都用 custom:<id> 键，嵌套的 customFields 对不上会把没改的字段当成改动（P2-1）。
     { id: row.id, revision: Number(row.revision), values: flattenCustom(row) },
     reader(api, path, flattenCustom),
-    { action: 'edit' },
+    { action: provinceOnly ? 'edit-native-province' : 'edit' },
   );
   const custom = usePersonnelCustomFields();
   // 提交范围：预置字段 + 定义目录里仍存在的自定义字段（已删定义的权限键不进请求体）。
@@ -207,6 +210,7 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
     ),
     rules: ['name', 'email'].includes(name) ? required : undefined,
   });
+  const employeeFields = provinceOnly ? [item(native)] : [...personInfoFields.map(item), ...customFields];
   return (
     <FormOverlay
       open
@@ -214,11 +218,11 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
       className="personnel-edit-form"
       recordKey={path}
       submission={writer.form}
-      title={m.editing.person}
+      title={personTitle(editable)}
       initialValues={flattenCustom(row)}
       groups={[
-        { title: m.employeeInfo, fields: [...personInfoFields.map(item), ...customFields] },
-        { title: m.recordFields, fields: personJobFields.map(item) },
+        { title: m.employeeInfo, fields: employeeFields },
+        ...(provinceOnly ? [] : [{ title: m.recordFields, fields: personJobFields.map(item) }]),
       ]}
       onClose={() => {
         if (writer.stale) saved();
@@ -238,7 +242,7 @@ function PersonForm({ row, editable, close, saved }: { row: Row; editable: strin
                 { id: row.id, revision: revisionOf(command) },
               ),
           })
-          .catch(provinceDenial(permission.field(native).visible, permission.refresh, saved, writer.form, close));
+          .catch(provinceDenial(provinceOnly, permission.refresh, saved, writer.form, close));
         saved();
       }}
     />

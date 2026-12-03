@@ -224,7 +224,7 @@ test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保
   await page.getByRole('option', { name: '广东省', exact: true }).click();
   await form.getByRole('button', save).click();
   await expect(form).toHaveCount(0);
-  await expect(basic.getByText('广东省', { exact: true })).toBeVisible();
+  await expect(basic.getByRole('cell', { name: '籍贯省份 广东省 编辑籍贯省份', exact: true })).toBeVisible();
   await edit.click();
   await expect(province).toContainText('广东省');
   await province.locator('.ant-select').hover();

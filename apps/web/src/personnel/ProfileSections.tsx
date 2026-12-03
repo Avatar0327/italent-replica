@@ -11,7 +11,14 @@ import { useSubsetAccess, type ProfileSubset } from './useSubsetAccess.js';
 import { displayValue, profileSections, recordPeriod, type Row } from './model.js';
 import { m, subsetLabels } from './messages.js';
 import type { ObjectPermission } from '../foundation/permission-model.js';
-import { RecordDelete, RecordEdit, staffFieldDisplay, SubsetCreate, SubsetRowCommands } from './EditCommands.js';
+import {
+  EditPersonButton,
+  RecordDelete,
+  RecordEdit,
+  staffFieldDisplay,
+  SubsetCreate,
+  SubsetRowCommands,
+} from './EditCommands.js';
 import { usePersonnelCustomFields } from './custom-fields.js';
 import { customText, flattenCustom, type CustomDefinition } from './custom-model.js';
 
@@ -20,12 +27,14 @@ export function FieldGrid({
   fields,
   allowed,
   custom,
+  nativeEditor,
 }: {
   row: Record<string, unknown>;
   fields: string[];
   allowed: readonly string[];
   /** F-474-6c：自定义字段按定义显示（有查看权就显示，未填写时是占位而不是隐藏）。 */
   custom?: Readonly<Record<string, CustomDefinition>>;
+  nativeEditor?: ReactNode;
 }) {
   const visible = fields.filter((key) => allowed.includes(key) && (Object.hasOwn(row, key) || !!custom?.[key]));
   return visible.length ? (
@@ -36,7 +45,12 @@ export function FieldGrid({
       items={visible.map((key) => ({
         key,
         label: custom?.[key]?.name ?? m.labels[key],
-        children: custom?.[key] ? customText(custom[key], row[key]) : staffFieldDisplay(key, row),
+        children: (
+          <>
+            {custom?.[key] ? customText(custom[key], row[key]) : staffFieldDisplay(key, row)}
+            {key === 'nativeRegionCode' && nativeEditor}
+          </>
+        ),
       }))}
     />
   ) : (
@@ -75,10 +89,12 @@ export function PersonnelProfile({
   row,
   employeeId,
   recordRefresh,
+  saved,
 }: {
   row: Row;
   employeeId: string;
   recordRefresh?: number;
+  saved?(): void;
 }) {
   const prefix = useId();
   const [active, setActive] = useState<string>();
@@ -108,6 +124,7 @@ export function PersonnelProfile({
               fields={section.key === 'basic' ? [...section.fields, ...custom.keys] : section.fields}
               allowed={allowed}
               custom={custom.byKey}
+              nativeEditor={saved && <EditPersonButton employeeId={employeeId} saved={saved} provinceOnly />}
             />
           </CollapsibleSection>
         ))}

@@ -30,7 +30,6 @@ export const personInfoFields = [
   'birthday',
   'gender',
   'mobilePhone',
-  NATIVE_REGION_FIELD.code,
 ] as const;
 /** 任职信息节：入职日期、工号、人员状态由任职业务维护，只读展示；部门、职务、经理等走「编辑任职」。 */
 export const personJobFields = [
@@ -75,8 +74,9 @@ const writablePerson = new Set(EMPLOYEE_FIELDS.filter((field) => !field.system).
 const granted = (p: Permission, operation: string, button: string, level: string): p is ObjectPermission =>
   !!p && !p.summary && p.dataOperations[operation] === true && canButton(p, button, level);
 
-export function personEditable(p: Permission): string[] {
+export function personEditable(p: Permission, provinceOnly = false): string[] {
   if (!granted(p, 'update', 'update', 'detail')) return [];
+  if (provinceOnly) return fieldAccess(p, NATIVE_REGION_FIELD.code).editable ? [NATIVE_REGION_FIELD.code] : [];
   const preset = [...personInfoFields, ...personJobFields].filter(
     (name) => writablePerson.has(name) && fieldAccess(p, name).editable,
   );

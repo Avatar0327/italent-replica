@@ -73,6 +73,7 @@ export const m = {
   /** F-329：原站三类编辑入口（DEC-705）。 */
   editing: {
     person: '编辑人员',
+    nativeProvince: '编辑籍贯省份',
     job: '编辑任职',
     create: '新增',
     edit: '编辑',
