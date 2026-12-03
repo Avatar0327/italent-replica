@@ -64,7 +64,7 @@ export async function realPositionWorld(db: Db, label: string, approval = false)
           fields: fields.map((field) =>
             field.fieldCode === revoke?.fieldCode ? { ...field, edit: false, view: revoke.view } : field,
           ),
-          buttons,
+          buttons: [...buttons],
         },
         objectCode,
       ),
