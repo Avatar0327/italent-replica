@@ -461,7 +461,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-report.ts#movementReport': [
     '#EMPTY_SLICE',
     '#dedupe',
-    '#establishmentTable',
     '#flowColumns',
     '#inflow',
     '#monthColumns',
@@ -523,6 +522,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_COMPONENTS',
   ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportEstablishmentCsv': [
+    '#loadEstablishmentReport',
+    '#periodOf',
+    '#validateEstablishmentQuery',
+    'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
+    'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv',
+    'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
+    'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
+  ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovementRows',
     'apps/api/src/modules/analytics/hr-movement-board.ts#movementLookupsByComponent',
@@ -533,6 +541,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
     'packages/domain/src/analytics/hr-movement.ts#movementMonths',
   ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#loadEstablishmentReport': [
+    'apps/api/src/modules/analytics/hr-movement-report.ts#establishmentTable',
+    'apps/api/src/modules/analytics/hr-movement-report.ts#reportWindow',
+    'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment',
+    'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
+    'apps/api/src/modules/establishment/capacity-read.ts#countCapacities',
+    'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
+  ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#periodOf': ['#integer'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': [
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#analyticsScope',
@@ -540,14 +556,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportTables': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#filterEstablishment',
     'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement',
     'apps/api/src/modules/analytics/hr-movement-report.ts#movementReport',
     'apps/api/src/modules/analytics/hr-movement-report.ts#reportWindow',
-    'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment',
     'apps/api/src/modules/analytics/hr-movement.ts#loadExitDictionaries',
     'apps/api/src/modules/analytics/hr-movement.ts#loadMovement',
-    'apps/api/src/modules/analytics/hr-movement.ts#loadSnapshots',
     'apps/api/src/modules/analytics/hr-structure.ts#jobDictionary',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
   ],
@@ -585,9 +598,11 @@ export const GRAPH: Graph = {
     ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report': [
     '#HR_MOVEMENT_BASE',
+    '#loadEstablishmentReport',
     '#periodOf',
     '#reportContext',
     '#reportTables',
+    '#validateEstablishmentQuery',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORTS',
   ],
@@ -595,6 +610,7 @@ export const GRAPH: Graph = {
     [
       '#EXPORTABLE',
       '#HR_MOVEMENT_BASE',
+      '#exportEstablishmentCsv',
       '#periodOf',
       '#reportContext',
       '#reportTables',
@@ -605,6 +621,10 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/analytics/stat-report-layout.ts#monthlySheet',
       'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
     ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#validateEstablishmentQuery': [
+    'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
+    '#ESTABLISHMENT_QUERY_KEYS',
+  ],
   'apps/api/src/modules/analytics/hr-movement.ts#OCCUPANCY': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#current',
     '#OCCUPANCY_FIELDS',
@@ -655,7 +675,6 @@ export const GRAPH: Graph = {
     '#transfers',
     'apps/api/src/modules/transfer/configuration.ts#readTransferCatalog',
   ],
-  'apps/api/src/modules/analytics/hr-movement.ts#loadSnapshots': ['#snapshots'],
   'apps/api/src/modules/analytics/hr-movement.ts#snapshots': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#WORKING_TYPES',
     'apps/api/src/modules/analytics/hr-dashboard.ts#current',
@@ -772,7 +791,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
-  'apps/api/src/modules/analytics/hr-process-dashboard.ts#doneTasks': ['#days'],
+  'apps/api/src/modules/analytics/hr-process-dashboard.ts#doneTasks': ['#EFFECTIVE_TASK', '#days'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#employmentAt': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#SNAPSHOT',
     'apps/api/src/modules/analytics/hr-dashboard.ts#current',
@@ -802,12 +821,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#inWindow': ['#localDate'],
-  'apps/api/src/modules/analytics/hr-process-dashboard.ts#listColumns': ['#iso', '#userLeft'],
+  'apps/api/src/modules/analytics/hr-process-dashboard.ts#listColumns': ['#EFFECTIVE_TASK', '#iso', '#userLeft'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#select': ['#NULL'],
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#specs': [
     '#APPROVED',
     '#APPROVE_LAG',
     '#DURATION',
+    '#EFFECTIVE_TASK',
     '#IN_FLIGHT',
     '#LAGGED',
     '#QUALITY',

@@ -314,15 +314,6 @@ export const establishmentColumns = (e: MovementEstablishment, actual: number): 
   executionRate: e.inclusiveCapacity === null ? null : ratio(actual + e.pendingIn - e.pendingOut, e.inclusiveCapacity),
 });
 
-/** 部门筛选（含下级）下只列所选组织及其下级的编制对象。 */
-export function filterEstablishment(
-  rows: readonly MovementEstablishment[],
-  tree: OrgTree,
-  departmentId?: string,
-): MovementEstablishment[] {
-  return departmentId ? rows.filter((e) => tree.chain(e.orgId).includes(departmentId)) : [...rows];
-}
-
 /** 组件明细（group 给出时只取该组）；series / table 组件必须指定分组，返回 undefined 由路由报 400。 */
 export function movementMembers(code: HrMovementCode, x: MovementLookup, group?: string): Member[] | undefined {
   const computed = RULES[code](x);

@@ -214,7 +214,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/queries.ts#orgNamesAt',
     'apps/api/src/modules/org-adjustment/queries.ts#rangesOf',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#loadTransfers',
-    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#sourceDepartments',
+    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselines',
   ],
   'apps/api/src/modules/org-adjustment/content.ts#transferExecutionResults': [
     'apps/api/src/modules/org/read-model.ts#rowsOf',
@@ -260,6 +260,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#TRANSFER_SECTION',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#projectTransfer',
+    'apps/api/src/modules/org-adjustment/transfer-read.ts#sameDayLinkageStatuses',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#visibleContractCodes',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#visibleTransfers',
   ],
@@ -1482,13 +1483,10 @@ export const GRAPH: Graph = {
     '#transferBaselineIssues',
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems': [
-    'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/org-adjustment/item-tree.ts#OUT_OF_RANGE',
     'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers',
-    '#ENTRY_KINDS',
     '#issue',
     '#transferBaselineIssues',
-    'apps/api/src/modules/org-adjustment/transfer-items.ts#SAME_DAY_ENTRY',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#transferMiss',
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#transferBaselineIssues': [
@@ -1511,7 +1509,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-items-store.ts#nextTransferSeq': [
     'apps/api/src/modules/org/read-model.ts#rowsOf',
   ],
-  'apps/api/src/modules/org-adjustment/transfer-items-store.ts#sourceDepartments': [
+  'apps/api/src/modules/org-adjustment/transfer-items-store.ts#sourceDepartments': ['#transferBaselines'],
+  'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselines': [
+    '#transferBaselineDepartment',
+    '#transferBaselineFrom',
     'apps/api/src/modules/org/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#addTransferItem': [
@@ -1543,8 +1544,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    '#ENTRY_KINDS',
-    '#SAME_DAY_ENTRY',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#content': ['#reference', '#uuid'],
@@ -1588,7 +1587,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/org-adjustment/range.ts#isInAdjustmentRange',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferMisses': ['#transferMiss'],
+  'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw': ['#transferTargetFields'],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#employmentAllowed': [
+    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselineDepartment',
+    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselineFrom',
     'apps/api/src/modules/org/read-model.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
@@ -1596,6 +1598,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
     '#visibleContract',
     'packages/domain/src/org-adjustment/status.ts#ORG_ADJUSTMENT_ITEM_RESULT_LABELS',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#sameDayLinkageStatuses': [
+    'apps/api/src/modules/employment/activation-store.ts#ORG_ADJUSTMENT_LINKAGE_PENDING',
+    'apps/api/src/modules/org/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#visibleContract': [
     'apps/api/src/modules/org-adjustment/transfer-snapshot.ts#contractEntries',

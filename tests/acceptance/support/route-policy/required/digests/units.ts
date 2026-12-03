@@ -45,19 +45,24 @@ export const DIGESTS: Digests = {
     indicatorRows: '2b42f2b08632',
     pageRows: '75e6a62ba7ec',
   },
+  'apps/api/src/modules/analytics/hr-movement-board.ts': {
+    actualStaff: 'dba2dddd079d',
+  },
   'apps/api/src/modules/analytics/hr-movement-routes.ts': {
     boardContext: '2780cdbd0237',
+    exportEstablishmentCsv: '4f49dc37fe1d',
     loadBoard: 'eb89bd5c2e53',
+    loadEstablishmentReport: 'eb875e60fe03',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
     'route:GET /api/tenant/analytics/hr-movement/components/:code': '43e6cc4ba6c0',
     'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '5c591bf13199',
-    'route:GET /api/tenant/analytics/hr-movement/reports/:report': 'ff3b4defe5f6',
-    'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '3a3476699cff',
+    'route:GET /api/tenant/analytics/hr-movement/reports/:report': '8151c8c1b8db',
+    'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': '5da507c3e102',
   },
   'apps/api/src/modules/analytics/hr-movement.ts': {
-    loadEstablishment: '691e52440876',
+    loadEstablishment: '345fa5e73f02',
     loadMovement: 'f4d1d879777d',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
@@ -75,7 +80,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-process-dashboard.ts': {
     businesses: 'ca49bd49a9f4',
-    facts: 'e03ea3e5fe3e',
+    facts: 'b4a6015fda1f',
     hrProcessPage: '00162e8dd832',
   },
   'apps/api/src/modules/analytics/hr-structure-candidates.ts': {
@@ -682,7 +687,7 @@ export const DIGESTS: Digests = {
     decideEmploymentRead: 'bf63d478fe69',
   },
   'apps/api/src/modules/employment/record-edit.ts': {
-    editEmploymentRecord: '7204bfb12616',
+    editEmploymentRecord: 'e677184c969f',
     editedValues: '7f7773b74b80',
   },
   'apps/api/src/modules/employment/record-list.ts': {
@@ -2565,8 +2570,11 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-dashboard.ts#hrDashboardPage': '897faf88302f',
   'apps/api/src/modules/analytics/hr-dashboard.ts#indicatorRows': '33f076dd14b9',
   'apps/api/src/modules/analytics/hr-dashboard.ts#pageRows': '377049583bce',
+  'apps/api/src/modules/analytics/hr-movement-board.ts#actualStaff': 'eb4124d97a90',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': '8c88fc787a2c',
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportEstablishmentCsv': 'ab7d2a5a3e72',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': '6afda6854d9e',
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#loadEstablishmentReport': '0d8f1c5a58f3',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#projectMember': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportContext': '3b25725172cf',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': '2b87103e7c0f',
@@ -2575,10 +2583,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/components/:code/export':
     'e314651c4471',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report':
-    'b1ba560dc863',
+    '074fd22d0d4f',
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
-    'baf43a98850f',
-  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '0a4f1b51f033',
+    'cb5ccc6f6513',
+  'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': '1236e2f6d25d',
   'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': 'f286a33515fa',
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts#requireProcessCandidates': '49fc4373792b',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#IN_FLIGHT_EXPORT_COLUMNS': 'a2508fa7785d',
@@ -3029,7 +3037,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/regularization-draft': 'a6f0fe33f871',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /probation-results/:id': '598aaee12ea9',
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': '80e6771af0b0',
-  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': '24f43c7995ba',
+  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': 'd0156b346405',
   'apps/api/src/modules/employment/record-edit.ts#editedValues': '0f87db898f6e',
   'apps/api/src/modules/employment/record-list.ts#requireViewableFilters': 'f5174f751364',
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': '9a944cef7503',
