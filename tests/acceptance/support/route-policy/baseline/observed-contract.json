@@ -4125,6 +4125,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4156,6 +4157,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
