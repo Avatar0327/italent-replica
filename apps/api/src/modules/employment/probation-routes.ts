@@ -205,9 +205,11 @@ export function registerProbationRoutes(
   router.post('/regularizations', async (c) => {
     const ctx = await readContext(c, deps, 'object.create');
     const input = parseRegularizationInput(await jsonBody(c));
+    const fields = input.items[0]?.fields;
     const payload = {
       kind: 'regularization',
       mode: input.mode,
+      ...(fields ? { fields } : {}),
       ...(input.effectiveDate ? { effectiveDate: input.effectiveDate } : {}),
     };
     await requireEmploymentWrite(ctx, 'create', payload, 'Employment.Create');
