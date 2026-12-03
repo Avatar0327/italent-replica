@@ -687,7 +687,7 @@ export const DIGESTS: Digests = {
     decideEmploymentRead: 'bf63d478fe69',
   },
   'apps/api/src/modules/employment/record-edit.ts': {
-    editEmploymentRecord: '7204bfb12616',
+    editEmploymentRecord: 'e677184c969f',
     editedValues: '7f7773b74b80',
   },
   'apps/api/src/modules/employment/record-list.ts': {
@@ -3037,7 +3037,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/regularization-draft': 'a6f0fe33f871',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /probation-results/:id': '598aaee12ea9',
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': '80e6771af0b0',
-  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': '24f43c7995ba',
+  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': 'd0156b346405',
   'apps/api/src/modules/employment/record-edit.ts#editedValues': '0f87db898f6e',
   'apps/api/src/modules/employment/record-list.ts#requireViewableFilters': 'f5174f751364',
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': '9a944cef7503',

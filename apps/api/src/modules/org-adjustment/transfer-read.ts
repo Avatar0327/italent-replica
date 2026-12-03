@@ -9,11 +9,17 @@
  */
 import { sql, type Tx } from '@italent/db';
 import { CONTRACT_OBJECT, ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_ITEM_RESULT_LABELS } from '@italent/domain';
+import { ORG_ADJUSTMENT_LINKAGE_PENDING } from '../employment/activation-store.js';
 import { rowsOf } from '../org/read-model.js';
 import { scopeSql } from '../permission/module-access.js';
 import type { OrgContent } from './content.js';
 import { canSee, orgInScope, type Disclosure } from './disclosure.js';
-import { contractOwners, type TransferItem } from './transfer-items-store.js';
+import {
+  contractOwners,
+  transferBaselineDepartment,
+  transferBaselineFrom,
+  type TransferItem,
+} from './transfer-items-store.js';
 import { contractEntries } from './transfer-snapshot.js';
 
 export const TRANSFER_SECTION = 'transfer';
@@ -33,12 +39,10 @@ async function employmentAllowed(tx: Tx, tenantId: string, disclosure: RowScope,
   const scope = disclosure.employmentScope;
   if (!scope) return new Set(rows.map((row) => row.id));
   if (!rows.length) return new Set<string>();
-  const allowed = scopeSql(scope, { person: sql`t.employee_id`, org: sql`r.department_id` });
+  const allowed = scopeSql(scope, { person: sql`t.employee_id`, org: transferBaselineDepartment });
   const found = rowsOf<{ id: string; allowed: boolean }>(
     await tx.execute(sql`SELECT t.id, ${allowed} AS allowed
-      FROM org_adjustment_transfer_items t
-      JOIN employment_records r
-        ON r.tenant_id = t.tenant_id AND r.employee_id = t.employee_id AND r.id = t.base_record_id
+      ${transferBaselineFrom}
       WHERE t.tenant_id = ${tenantId} AND t.id = ANY(${`{${rows.map((row) => row.id).join(',')}}`}::uuid[])`),
   );
   return new Set(found.filter((row) => row.allowed).map((row) => row.id));
@@ -63,13 +67,60 @@ export async function visibleTransfers(
   return { rows, hiddenRowCount: all.length - rows.length };
 }
 
+type LinkageStatus =
+  | { readonly status: 'pending' }
+  | { readonly status: 'executed'; readonly failedItemCount: number }
+  | { readonly status: 'failed'; readonly reason: string | null };
+
+interface LinkageState {
+  readonly id: string;
+  readonly executed: boolean;
+  readonly failedItemCount: number;
+  readonly pending: boolean;
+  readonly outcome: string | null;
+  readonly reason: string | null;
+}
+
+/** §8.3：仅对已通过分区及行披露的明细读补齐项状态，冻结份按其原有执行态上限。 */
+export async function sameDayLinkageStatuses(tx: Tx, tenantId: string, rows: readonly TransferItem[]) {
+  const ids = rows.filter((row) => row.inPlaceBusinessId && row.linkageVersionId).map((row) => row.id);
+  const statuses = new Map<string, LinkageStatus>();
+  if (ids.length === 0) return statuses;
+  const found = rowsOf<LinkageState>(
+    await tx.execute(sql`
+      SELECT t.id, r.business_id IS NOT NULL AS executed,
+        (SELECT count(*)::int FROM transfer_linkage_items i WHERE i.tenant_id=t.tenant_id
+          AND i.business_id=t.in_place_business_id AND i.status='failed') AS "failedItemCount",
+        EXISTS (SELECT 1 FROM employment_outbox o WHERE o.tenant_id=t.tenant_id
+          AND o.business_id=t.in_place_business_id AND o.event_type=${ORG_ADJUSTMENT_LINKAGE_PENDING}) AS pending,
+        a.outcome, a.reason
+      FROM org_adjustment_transfer_items t
+      LEFT JOIN transfer_linkage_runs r ON r.tenant_id=t.tenant_id AND r.business_id=t.in_place_business_id
+        AND r.version_id=t.linkage_version_id
+      LEFT JOIN LATERAL (
+        SELECT outcome, reason FROM employment_activation_attempts a
+        WHERE a.tenant_id=t.tenant_id AND a.business_id=t.in_place_business_id
+        ORDER BY a.attempt_no DESC LIMIT 1
+      ) a ON true
+      WHERE t.tenant_id=${tenantId} AND t.id=ANY(${`{${ids.join(',')}}`}::uuid[])`),
+  );
+  for (const row of found) {
+    if (row.executed) statuses.set(row.id, { status: 'executed', failedItemCount: row.failedItemCount });
+    else if (row.outcome === 'failed') statuses.set(row.id, { status: 'failed', reason: row.reason });
+    else if (row.pending) statuses.set(row.id, { status: 'pending' });
+  }
+  return statuses;
+}
+
 export interface TransferContext {
   /** 本查看人可见的合同变更逐行编码（容器可见 ∧ 合同对象判定通过）。 */
   readonly contractCodes: ReadonlySet<string>;
   readonly fields: ReadonlySet<string> | undefined;
+  readonly linkageStatuses: ReadonlyMap<string, LinkageStatus>;
   readonly names: ReadonlyMap<string, string>;
   readonly sources: ReadonlyMap<string, string | null>;
   readonly results: ReadonlyMap<string, { result: 1 | 2 | null; reason: string | null; message: string | null }>;
+  readonly sameDayTransfers: ReadonlySet<string>;
 }
 
 /** 行身份与基线列总是返回；内容列按 `transferItems.<字段>`；合同变更逐行编码各自裁剪。 */
@@ -85,7 +136,10 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
     baseRecordId: row.baseRecordId,
     baseEmployeeRevision: row.baseEmployeeRevision,
   };
-  if (see('employeeId')) out.employeeId = row.employeeId;
+  if (see('employeeId')) {
+    out.employeeId = row.employeeId;
+    if (context.sameDayTransfers.has(row.id)) out.sameDay = true;
+  }
   if (see('departmentId')) {
     const original = context.sources.get(row.id) ?? null;
     Object.assign(out, {
@@ -105,6 +159,8 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   if (see('trial')) out.trial = linkage?.onTrial ?? null;
   if (see('adjustSalary')) out.adjustSalary = linkage?.adjustSalary ?? false;
   out.contractChange = visibleContract(row, context.contractCodes);
+  const status = context.linkageStatuses.get(row.id);
+  if (status) out.linkageStatus = status;
   const result = context.results.get(row.id);
   const code = result?.result ?? null;
   return Object.assign(out, {

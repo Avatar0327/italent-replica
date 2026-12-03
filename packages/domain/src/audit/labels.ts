@@ -416,6 +416,8 @@ export const ORG_ADJUSTMENT_AUDIT_ACTIONS = [
   'org-adjustment.item.create',
   'org-adjustment.item.update',
   'org-adjustment.item.delete',
+  'org-adjustment.item.in-place',
+  'employment.org-adjustment.linkage.pending',
   'org-adjustment.approved',
   'org-adjustment.rejected',
   'org-adjustment.disapproved',
