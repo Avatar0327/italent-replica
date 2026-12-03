@@ -20,6 +20,7 @@ import { CONTENT_KEYS, type OrgItem } from './items-store.js';
 import { projectHeadRows } from './queries.js';
 import {
   projectTransfer,
+  sameDayLinkageStatuses,
   TRANSFER_SECTION,
   transferSectionDisclosed,
   visibleContractCodes,
@@ -106,8 +107,10 @@ async function readTransferItems(tx: Tx, tenantId: string, disclosure: Disclosur
   const context = {
     fields: disclosure.fields,
     contractCodes: await visibleContractCodes(tx, tenantId, disclosure, rows),
+    linkageStatuses: await sameDayLinkageStatuses(tx, tenantId, rows),
     names: new Map(Object.entries(source.names)),
     sources: new Map(Object.entries(source.transferSources ?? {})),
+    sameDayTransfers: new Set(source.sameDayTransfers),
     results: new Map((source.transferResults ?? []).map((row) => [row.id, row])),
   };
   const items = rows.map((row) => projectTransfer(row, context));

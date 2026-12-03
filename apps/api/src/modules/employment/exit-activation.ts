@@ -26,6 +26,7 @@ import { settleExitDuties } from './exit-duty-clear.js';
 import { runExitEffectiveHooks, type ExitActivationSource } from './exit-confirmation.js';
 // 订阅方在加载时登记到 effective 端口（F-229 作废在途考核）；编排器是唯一调用端口的地方，随它一起加载
 import './exit-void-assessments.js';
+import '../onboarding/integration-process-exit.js';
 import './exit-terminate-flows.js';
 // 离职生效写黑名单（BE-8b1）同样订阅 effective 端口
 import './exit-blacklist.js';

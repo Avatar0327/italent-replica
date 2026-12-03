@@ -3,6 +3,7 @@
  * 事务本地设置跟随保存点回滚，不能用进程缓存替代数据库持锁事实。
  */
 import { isUuid, sql, type Tx } from '@italent/db';
+import { pendingOrgAdjustmentLinkage } from './activation-store.js';
 import { pendingClearSubordinates } from './exit-duty-participants.js';
 import { remainingExitDuties } from './exit-replacement-plan.js';
 import { AppError } from '../../errors.js';
@@ -42,7 +43,8 @@ async function participants(
       JOIN LATERAL (SELECT state FROM employment_state_events s
         WHERE s.tenant_id=b.tenant_id AND s.business_id=b.id ORDER BY event_no DESC LIMIT 1) s ON true
       WHERE b.tenant_id=${ctx.tenantId} AND b.employee_id=ANY(${array([...ids])})
-        AND p.kind IN ('transfer','leave','retirement') AND s.state NOT IN ('deleted','disapproved','voided')
+        AND (p.kind IN ('transfer','leave','retirement') OR (s.state='effective' AND ${pendingOrgAdjustmentLinkage}))
+        AND s.state NOT IN ('deleted','disapproved','voided')
         AND NOT EXISTS (SELECT 1 FROM employment_outbox o WHERE o.tenant_id=b.tenant_id
           AND o.business_id=b.id AND o.event_type='employment.transfer.linked')
         AND NOT EXISTS (SELECT 1 FROM transfer_linkage_runs r WHERE r.tenant_id=b.tenant_id
