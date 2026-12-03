@@ -1562,11 +1562,11 @@ export const DIGESTS: Digests = {
     rewrite: '689b82414a07',
   },
   'apps/api/src/modules/org-adjustment/position-items.ts': {
-    authorizePosition: '95755a2106b0',
+    authorizePosition: 'd4a3be21d8e4',
   },
   'apps/api/src/modules/org-adjustment/position-routes.ts': {
     OBJECT: 'b007f3f6067a',
-    positionCommand: '5b211b1164df',
+    positionCommand: 'f31039131fa8',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId': 'fa3a1ed35c6d',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId': '96ca44e6a141',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/position-items': 'e084ffdc0bae',
@@ -1605,8 +1605,8 @@ export const DIGESTS: Digests = {
     employment: 'e220097587dc',
     generatedGate: '86b99e7a6490',
     removeRow: 'a62f37c137f0',
-    saveRow: '06a540ec775a',
-    transferGate: 'b7b4e934bd15',
+    saveRow: '6f003c5c47a2',
+    transferGate: '6ccb7662ad11',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
     rebaseTransferRoute: 'a01d843e4a52',
@@ -3703,7 +3703,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': '502096ef4fe6',
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': '988321e3e53f',
-  'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': '399ee8c9c3f4',
+  'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': '890bf4972e68',
   'apps/api/src/modules/org-adjustment/position-routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/position-routes.ts#positionCommand': '3a9c7ae1dd8e',
   'apps/api/src/modules/org-adjustment/position-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId':
@@ -3753,8 +3753,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': 'dc418a6e5d74',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': '755a916e66b6',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': '2a2e763a5a15',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': '996da51f7636',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '4dc2d21825b7',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': '7dd6119e132f',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '5e5f60260e0a',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#rebaseTransferRoute': '486538280a50',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId':
     '83cd5245791c',
