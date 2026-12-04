@@ -11,7 +11,7 @@
  * 重试预算（F-454）：attempt_count 只会在“非业务异常且仍是到期候选”期间累计——业务失败 / 成功落账后记录不再是候选，
  * 只有菜单覆盖才会让它回到候选，而覆盖把 attempt_count 清零（service.saveRecord），所以到记次时它就是“上次覆盖以来连续
  * 非业务异常的次数”，业务失败不占预算，不必另起列。记次只记抛错的那一条（RecordRunError 带出记录 ID 与当时的 revision）；
- * 定位不到具体记录（取锁、读取等整人级步骤出错）时按整人口径：该人全部到期记录一起记次，revision 取本轮开始时的快照。
+ * 定位不到具体记录（取锁、读取等整人级步骤出错）时按整人口径：该人全部到期记录一起记次，revision 取读本页时的快照。
  * 覆盖并发（第 1 轮审查 P2-1）：补记在回滚之后另开事务，其间菜单覆盖可能已提交——覆盖复用记录 ID、revision 加一、预算清零，
  * 跨日请求下新记录还满足到期条件。所以记次只认“出错时的 revision”：补记锁后 revision 变了 = 已是新提交，跳过不记、不落账。
  */
@@ -27,8 +27,7 @@ import { dutyItemFailure, executeDutyItem, type DutyItemFailure } from '../trans
 import type { DutyRecordRow, DutyTarget } from './duties.js';
 import { auditRecord, dutyItemOf } from './service.js';
 
-/** 每租户每轮最多办理的被转交人数（有界查询）；未办完的下一轮继续。 */
-const PEOPLE_PER_RUN = 100;
+const PEOPLE_PER_PAGE = 100;
 /** 非业务异常的执行次数上限：取同类定时任务的口径（组织调整执行 MAX_GROUP_ATTEMPTS、360 凭据维护 FAILING_ATTEMPTS 均为 5）。 */
 const MAX_ERROR_ATTEMPTS = 5;
 /** 到上限后的失败原因，与组织调整执行“多次执行出错”同码同文案。 */
@@ -63,6 +62,26 @@ export const runErrorCode = (error: unknown) => {
   return cause instanceof AppError || cause instanceof EmploymentError ? cause.code : 'INTERNAL_ERROR';
 };
 
+/** DEC-1041：游标取本页最后一名候选，忙锁不会挡住后续页；下轮从头重新扫描。 */
+async function* duePeople(db: Db, tenantId: string, today: string) {
+  for (let after: string | null = null; ;) {
+    const cursor: string | null = after;
+    const { people, snapshot } = await withTenant(db, tenantId, async (tx) => {
+      const people = rowsOf<{ employeeId: string }>(
+        await tx.execute(sql`SELECT DISTINCT employee_id AS "employeeId" FROM duty_transfer_records
+          WHERE tenant_id=${tenantId} AND source=${DUTY_TRANSFER_SOURCE.menu}
+            AND status=${DUTY_TRANSFER_STATUS.unfinished} AND failure_code IS NULL AND transfer_date<=${today}::date
+            ${cursor ? sql`AND employee_id>${cursor}::uuid` : sql``}
+          ORDER BY employee_id LIMIT ${PEOPLE_PER_PAGE}`),
+      );
+      return { people, snapshot: await dueRevisions(tx, tenantId, people, today) };
+    });
+    if (!people.length) return;
+    after = people.at(-1)!.employeeId;
+    for (const { employeeId } of people) yield { employeeId, revisions: snapshot.get(employeeId) };
+  }
+}
+
 export async function runDueMenuDutyTransfers(
   db: Db,
   tenant: { readonly id: string; readonly timezone: string },
@@ -78,17 +97,8 @@ export async function runDueMenuDutyTransfers(
     commandId,
     expectedRevision: 0,
   };
-  const { people, snapshot } = await withTenant(db, tenant.id, async (tx) => {
-    const people = rowsOf<{ employeeId: string }>(
-      await tx.execute(sql`SELECT DISTINCT employee_id::text AS "employeeId" FROM duty_transfer_records
-        WHERE tenant_id=${tenant.id} AND source=${DUTY_TRANSFER_SOURCE.menu}
-          AND status=${DUTY_TRANSFER_STATUS.unfinished} AND failure_code IS NULL AND transfer_date<=${today}::date
-        ORDER BY 1 LIMIT ${PEOPLE_PER_RUN}`),
-    );
-    return { people, snapshot: await dueRevisions(tx, tenant.id, people, today) };
-  });
   const run = { completed: 0, failed: 0, skippedLocked: 0, errors: [] as DutyTransferRun['errors'][number][] };
-  for (const { employeeId } of people) {
+  for await (const { employeeId, revisions } of duePeople(db, tenant.id, today)) {
     try {
       const outcome = await withTenant(db, tenant.id, (tx) => runPerson(tx, ctx, employeeId, today));
       if (outcome === 'busy') run.skippedLocked += 1;
@@ -101,7 +111,7 @@ export async function runDueMenuDutyTransfers(
       const culprits =
         error instanceof RecordRunError
           ? new Map([[error.recordId, error.revision]])
-          : (snapshot.get(employeeId) ?? new Map<string, number>());
+          : (revisions ?? new Map<string, number>());
       await countAttempt(db, ctx, employeeId, today, culprits).catch((countError: unknown) => {
         run.errors.push({ employeeId, code: ATTEMPT_COUNT_FAILED, cause: runErrorCode(countError) });
       });
@@ -114,7 +124,7 @@ export async function runDueMenuDutyTransfers(
  * 整人回滚后另开事务记执行次数与时间：未到上限不写失败原因，仍是到期候选、下轮重试；
  * 到上限的记录按既有失败口径落账（失败原因、revision、失败审计），不再是候选。
  * culprits = 应记次的记录（ID → 出错时的 revision）：单条出错只有那一条（其余到期记录整人回滚、没出过错，不占预算）；
- * 整人口径是本轮开始时该人全部到期记录。锁后 revision 与之不符 = 期间被菜单覆盖，已是新提交，不记（P2-1）。
+ * 整人口径是本页读取时该人全部到期记录。锁后 revision 与之不符 = 期间被菜单覆盖，已是新提交，不记（P2-1）。
  * 锁序（F-454，P3-3）：与菜单提交、runPerson 一样先取参与人锁（skipLocked），再锁记录行；拿不到说明菜单提交 / 联动正占着，
  * 本轮不记（errors 里已有本轮的异常，下轮再记）。选这条而不是只改按 id 排序，是因为参与人锁串行了同一被转交人的所有写入口，
  * 记录行锁之间不可能成环，同时菜单覆盖永远先于或后于一次完整的记次，不会出现读到旧 revision 就落账。
@@ -142,7 +152,7 @@ async function countAttempt(
   });
 }
 
-/** 本轮开始时各被转交人到期记录的 revision 快照（整人级步骤出错时，记次只认这些版本）。 */
+/** 读取该页各被转交人到期记录的 revision 快照（整人级步骤出错时，记次只认这些版本）。 */
 async function dueRevisions(tx: Tx, tenantId: string, people: readonly { employeeId: string }[], today: string) {
   const snapshot = new Map<string, Map<string, number>>();
   if (people.length === 0) return snapshot;

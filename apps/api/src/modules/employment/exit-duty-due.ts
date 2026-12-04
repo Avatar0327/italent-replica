@@ -15,13 +15,11 @@ import { rowsOf } from './record-store.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 import type { EmploymentContext } from './types.js';
 
-/** 每租户每轮最多办理的离职单数（有界查询）；未办完的下一轮继续。 */
-const EXITS_PER_RUN = 100;
+const EXITS_PER_PAGE = 100;
 
 interface DueExit {
   readonly businessId: string;
   readonly employeeId: string;
-  readonly date: string;
 }
 
 /** 清空计划保留历史版本，须先取最新版本再判断有没有职责。 */
@@ -39,6 +37,24 @@ const dueCondition = (tenantId: string, today: string) => sql`
   )
   AND NOT EXISTS (SELECT 1 FROM transfer_linkage_runs r WHERE r.tenant_id=e.tenant_id AND r.business_id=e.business_id)`;
 
+/** DEC-1041：按不随改期变化的业务单 ID 推进，忙锁跳过的单由下一轮重扫。 */
+async function* dueExits(db: Db, tenantId: string, today: string) {
+  for (let after: string | null = null; ;) {
+    const cursor: string | null = after;
+    const page = await withTenant(db, tenantId, async (tx) =>
+      rowsOf<DueExit>(
+        await tx.execute(sql`SELECT e.business_id AS "businessId", e.employee_id AS "employeeId"
+          FROM exit_requests e WHERE ${dueCondition(tenantId, today)}
+            ${cursor ? sql`AND e.business_id>${cursor}::uuid` : sql``}
+          ORDER BY e.business_id LIMIT ${EXITS_PER_PAGE}`),
+      ),
+    );
+    if (!page.length) return;
+    after = page.at(-1)!.businessId;
+    yield* page;
+  }
+}
+
 export async function runDueExitDutyTransfers(
   db: Db,
   tenant: { readonly id: string; readonly timezone: string },
@@ -54,16 +70,8 @@ export async function runDueExitDutyTransfers(
     commandId,
     expectedRevision: 0,
   };
-  const due = await withTenant(db, tenant.id, async (tx) =>
-    rowsOf<DueExit>(
-      await tx.execute(sql`SELECT e.business_id::text AS "businessId", e.employee_id::text AS "employeeId",
-          e.duty_transfer_date::text AS date
-        FROM exit_requests e WHERE ${dueCondition(tenant.id, today)}
-        ORDER BY e.duty_transfer_date, e.business_id LIMIT ${EXITS_PER_RUN}`),
-    ),
-  );
   const run = { completed: 0, failed: 0, skippedLocked: 0, errors: [] as DutyTransferRun['errors'][number][] };
-  for (const exit of due) {
+  for await (const exit of dueExits(db, tenant.id, today)) {
     try {
       const outcome = await withTenant(db, tenant.id, (tx) => runOne(tx, ctx, exit, today));
       if (outcome === 'busy') run.skippedLocked += 1;
