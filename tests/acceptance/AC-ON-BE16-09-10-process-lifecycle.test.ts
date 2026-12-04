@@ -9,10 +9,11 @@ import {
   commandLedger,
   employmentBusinessObjects as business,
   eq,
+  onboardingIntegrationAssignees as assignees,
   onboardingIntegrationProcessBindings as bindings,
   onboardingIntegrationTaskPool as pool,
   onboardingIntegrationTasks as tasks,
-  sql,
+  permissionUserPersonLinks,
   type Tx,
 } from '@italent/db';
 import { APPROVAL_TYPES } from '@italent/domain';
@@ -452,15 +453,26 @@ it('AC-ON-BE16-10 当前租户和任务关系及原业务 CRUD、范围、按钮
       .where(eq(tasks.id, task.id)),
   );
   await expect(w.submit(task)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const [owner] = await w.run((tx) =>
+    tx
+      .select({ userId: permissionUserPersonLinks.userId })
+      .from(permissionUserPersonLinks)
+      .where(eq(permissionUserPersonLinks.employeeId, w.subject.employeeId)),
+  );
+  await expect(w.submit(task, { userId: owner!.userId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await w.run(async (tx) => {
-    await tx.execute(sql`UPDATE permission_user_person_links SET user_id = ${w.as.user}, revision = revision + 1
-      WHERE tenant_id = ${w.tenantId} AND employee_id = ${w.subject.employeeId}`);
-    await tx.update(tasks).set({ assignee: task.assignee, employeeVisible: false }).where(eq(tasks.id, task.id));
+    await tx.insert(assignees).values({ tenantId: w.tenantId, taskId: task.id, userId: owner!.userId });
+    await tx
+      .update(tasks)
+      .set({ assignee: { type: 'employee' }, employeeVisible: false })
+      .where(eq(tasks.id, task.id));
   });
-  await expect(w.submit(task)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(w.submit(task, { userId: owner!.userId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(await w.counts()).toEqual(before);
 
-  await w.run((tx) => tx.update(tasks).set({ employeeVisible: true }).where(eq(tasks.id, task.id)));
+  await w.run((tx) =>
+    tx.update(tasks).set({ assignee: task.assignee, employeeVisible: true }).where(eq(tasks.id, task.id)),
+  );
   await expect(w.submit(task)).resolves.toMatchObject({ body: { status: 'processing' } });
   const after = await w.counts();
   w.policy.inScope = false;
