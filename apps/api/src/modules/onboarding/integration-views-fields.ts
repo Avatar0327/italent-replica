@@ -9,6 +9,7 @@
  * 筛选、视图、汇总同样先看字段权：用到未授权字段判断的请求在查询前拒绝，不靠事后裁剪响应来掩盖统计。
  */
 import { AppError } from '../../errors.js';
+import { projectEmployeeDisplay } from '../employment/employees.js';
 import type { ViewName } from './integration-views.js';
 
 /** 字段编码集合；undefined 表示该角色未做字段限制。 */
@@ -108,7 +109,17 @@ function projectSnapshot(snapshot: Json, viewable: Viewable): Json {
   return { ...pick(snapshot, SNAPSHOT, viewable), stages };
 }
 
-export const projectViewRow = (view: ViewName, row: Json, viewable: Viewable) => pick(row, VIEW_ROWS[view], viewable);
+export interface ViewRow extends Json {
+  readonly employeeName: string;
+  readonly employeeCode: string | null;
+}
+
+export function projectViewRow(view: ViewName, row: ViewRow, viewable: Viewable, employeeFields: Viewable): Json {
+  return {
+    ...pick(row, VIEW_ROWS[view], viewable),
+    ...projectEmployeeDisplay({ name: row.employeeName, code: row.employeeCode }, employeeFields),
+  };
+}
 
 export interface PlanDetail extends Json {
   readonly snapshot: Json;

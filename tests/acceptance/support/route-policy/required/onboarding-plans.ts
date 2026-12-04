@@ -109,6 +109,23 @@ export const ONBOARDING_PLANS: RequiredTable = {
   [`GET ${BASE}/views`]: read('GET /views', list, [visibleScope('views.ts', 'countView')]),
   [`GET ${BASE}/views/:view`]: [
     ...read('GET /views/:view', list, [listScopeAt]),
+    {
+      perm: 'obj:TenantBase.Employee:view',
+      purpose: 'disclosure:employeeDisplay',
+      need: list,
+      facts: ['object:object.* 动作', 'objectOp:TenantBase.Employee:view'],
+      at: [
+        unit('call', 'views-routes.ts', 'route:GET /views/:view', 'await employeeDisplayFields(tx, deps, tenant)'),
+        unit('impl', 'views-routes.ts', 'employeeDisplayFields', "action: 'object.view', resource: EMPLOYEE_OBJECT"),
+        unit(
+          'impl',
+          'views-routes.ts',
+          'employeeDisplayFields',
+          'getModuleViewableFieldsInTransaction(deps, tenant, EMPLOYEE_OBJECT, tx)',
+        ),
+        listScopeAt,
+      ],
+    },
     ...availableActions('GET /views/:view', list, listScopeAt),
   ],
   [`GET ${BASE}/plans/:id`]: [
