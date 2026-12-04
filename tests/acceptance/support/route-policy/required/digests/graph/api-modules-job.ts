@@ -534,7 +534,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/store.ts#auditJob',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
-  'apps/api/src/modules/job/store.ts#auditJob': ['apps/api/src/audit/record.ts#recordAudit'],
+  'apps/api/src/modules/job/store.ts#auditJob': [
+    'apps/api/src/audit/record.ts#recordAudit',
+    'apps/api/src/system-actor.ts#auditActor',
+  ],
   'apps/api/src/modules/job/store.ts#insertRow': ['#snakeCase'],
   'apps/api/src/modules/job/uniqueness.ts#assertJobCodeAvailable': [
     'apps/api/src/modules/job/metadata.ts#JOB_KINDS',
