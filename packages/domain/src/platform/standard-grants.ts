@@ -103,6 +103,9 @@ export const SEE_ALL_BACKFILL_APPROVED: readonly SeeAllBackfillApproval[] = [
   // R2-T09a、DEC-415：职责转交记录（按被转交人控范围）给本模块的预置管理员
   approve('standard_org_system_admin', 'TenantBase', 'entity', 'TenantBase.DutyTransferCommon', 'DEC-415'),
   approve('standard_hr_admin', 'TenantBase', 'entity', 'TenantBase.DutyTransferCommon', 'DEC-415'),
+  // F-548 §6：报表定义只给两位模块预置管理员看全部。
+  approve('standard_org_system_admin', 'TenantBase', 'entity', 'TenantBase.HrReportDesign', 'DEC-415'),
+  approve('standard_hr_admin', 'TenantBase', 'entity', 'TenantBase.HrReportDesign', 'DEC-415'),
   // DEC-767：HR 专员 / HR 经理（看板专用身份）预置五个看板类对象的看全部；人事管理员不再预置（上方 DEC-415 行只剩系统管理员）
   approve('standard_hr_dashboard_specialist', 'TenantBase', 'entity', 'TenantBase.HrDashboard', 'DEC-767'),
   approve('standard_hr_dashboard_manager', 'TenantBase', 'entity', 'TenantBase.HrDashboard', 'DEC-767'),
