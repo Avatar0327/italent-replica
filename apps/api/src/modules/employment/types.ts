@@ -1,6 +1,6 @@
 import type { Authorizer } from '../../authorization.js';
 import type { resolveModuleScope } from '../permission/module-access.js';
-import type { EmployeeStatusCode, EntryStatusCode } from '@italent/domain';
+import type { EmployeeStatusCode, EmployType, EntryStatusCode } from '@italent/domain';
 import type { ActivationSummary } from './activation-store.js';
 export const BUSINESS_KINDS = [
   'hire',
@@ -34,7 +34,7 @@ export type ChangeType = (typeof CHANGE_TYPES)[number];
  */
 export type EmploymentState =
   'draft' | 'in_review' | 'approved' | 'rejected' | 'disapproved' | 'voided' | 'effective' | 'deleted';
-export type EmployType = 'internal' | 'intern' | 'external';
+export type { EmployType } from '@italent/domain';
 export type CustomValue = string | number | boolean | null;
 export type CustomFields = Readonly<Record<string, CustomValue>>;
 export type FormId = string;

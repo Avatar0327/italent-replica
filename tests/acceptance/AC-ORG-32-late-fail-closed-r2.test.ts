@@ -309,35 +309,46 @@ it('反例：区间为空的简单迟到审批落地：改到批准当天生效�
 });
 
 const KIND_ENTRIES = WINDOW_KINDS.flatMap((kind) => ENTRIES.map((entry) => [kind, entry] as const));
-it.each(KIND_ENTRIES)(
-  'S1-P2-01 未落地申请迟到执行，区间内有已落地的%s（%s 入口）→ 记需重建待 HR，任职不变',
-  async (kind, entry) => {
-    const w = await activationWorld(database().db, `org32r2kind-${kind}-${entry}`);
-    const person = await w.hired();
-    // 有在途调动申请时不能再保存直接调动（TRANSFER_IN_REVIEW / APPROVED_PENDING）：其他直接调动先于申请保存。
-    const direct = kind === 'transfer' ? await windowRecord(w, person.employee.id, kind) : null;
-    const submitted = await lateApplication(w, person.employee.id);
-    const late = entry === 'scheduler' ? await w.approve(submitted, '2026-10-01T02:00:00Z') : submitted;
-    const other = direct ?? (await windowRecord(w, person.employee.id, kind));
-    const before = await snapshot(w, person.employee.id);
-    if (entry === 'approval') expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
-    else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
-    await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
-    if (kind === 'transfer' && entry === 'scheduler') {
-      // 区间内的直接调动本身也迟到：它是前一笔的 blocker、区间为空照常顺延；HR 重试前一笔后按原计划日排在前。
-      expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ effectiveDate: '2026-10-10' });
-      const retried = await w.retry(late, '2026-10-10T02:00:00Z');
-      expect(retried.status, await retried.clone().text()).toBe(200);
-      const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
-        (r) => r.effectiveDate === '2026-10-10',
-      );
-      expect(sameDay.map((r) => r.id)).toEqual([late.id, other.id]);
-      return;
-    }
-    expect(await snapshot(w, person.employee.id)).toEqual(before);
-    expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ id: other.id, isCurrent: true });
-  },
-);
+it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已落地的%s（%s 入口）', async (kind, entry) => {
+  const w = await activationWorld(database().db, `org32r2kind-${kind}-${entry}`);
+  const person = await w.hired();
+  // 有在途调动申请时不能再保存直接调动（TRANSFER_IN_REVIEW / APPROVED_PENDING）：其他直接调动先于申请保存。
+  const direct = kind === 'transfer' ? await windowRecord(w, person.employee.id, kind) : null;
+  const submitted = await lateApplication(w, person.employee.id);
+  const late = entry === 'scheduler' ? await w.approve(submitted, '2026-10-01T02:00:00Z') : submitted;
+  const other = direct ?? (await windowRecord(w, person.employee.id, kind));
+  // S2a′ 接管系统调度遇纯复制组织调整，另外七个场景仍沿用原失败回执。
+  if (kind === 'org_adjustment' && entry === 'scheduler') {
+    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({
+      activated: [late.id],
+      failed: [],
+      errors: [],
+    });
+    const records = await w.session.records(person.employee.id, '2026-10-10');
+    expect(records.slice(-2).map(({ id, effectiveDate }) => [id, effectiveDate])).toEqual([
+      [other.id, '2026-10-08'],
+      [late.id, '2026-10-10'],
+    ]);
+    return;
+  }
+  const before = await snapshot(w, person.employee.id);
+  if (entry === 'approval') expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
+  else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
+  await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
+  if (kind === 'transfer' && entry === 'scheduler') {
+    // 区间内的直接调动本身也迟到：它是前一笔的 blocker、区间为空照常顺延；HR 重试前一笔后按原计划日排在前。
+    expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ effectiveDate: '2026-10-10' });
+    const retried = await w.retry(late, '2026-10-10T02:00:00Z');
+    expect(retried.status, await retried.clone().text()).toBe(200);
+    const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
+      (r) => r.effectiveDate === '2026-10-10',
+    );
+    expect(sameDay.map((r) => r.id)).toEqual([late.id, other.id]);
+    return;
+  }
+  expect(await snapshot(w, person.employee.id)).toEqual(before);
+  expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ id: other.id, isCurrent: true });
+});
 
 const managerOf = async (w: ActivationWorld, hireId: string) => (await w.business(hireId)).fields.directManagerId;
 /** 组织当前版本上的负责人 / 店长（联动 isDepartmentHead / isStoreManager 的跨对象结果）。 */

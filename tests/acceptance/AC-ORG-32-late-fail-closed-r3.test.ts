@@ -7,6 +7,7 @@
  */
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { edit } from './AC-ORG-38-support.js';
 import { versions } from './AC-JOB-sequence-support.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
 import { tenantApi } from './support/tenant-api.js';
@@ -63,7 +64,7 @@ async function expectRebuildRequired(
   expect(blockers.sort()).toEqual([...blockerIds].sort());
 }
 
-it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核区间，补入的组织调整 → 记需重建，任职不变；HR 重试同样', async () => {
+it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核区间，补入带人工覆盖的组织调整 → 记需重建，任职不变；HR 重试同样', async () => {
   const w = await activationWorld(database().db, 'org32r3deferred');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -77,6 +78,9 @@ it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核�
   const adjustment = (await w.session.records(person.employee.id, '2026-10-08')).find(
     (r) => r.kind === 'org_adjustment',
   )!;
+  // S2a′ 仍拒绝带人工意图的目标。点名同值记录覆盖行，且不会发传播命令。
+  w.session.setNow('2026-10-08T01:00:00Z');
+  await edit(w, adjustment.id, { place: adjustment.fields.place });
   const before = await snapshot(w, person.employee.id);
   expect(before.records.map((r) => r.kind)).toEqual(['hire', 'org_adjustment']);
   // 同日调度：T1 的区间含 T2 与组织调整 → 需重建；T2 是 T1 的 blocker、不挂起，但它自己的原计划区间 [10-07, 10-10)
