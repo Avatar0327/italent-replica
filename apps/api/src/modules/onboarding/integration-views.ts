@@ -5,9 +5,10 @@
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
 import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
+import { personnelHooks } from '../employment/personnel-hooks.js';
 import { rowsOf } from '../employment/record-store.js';
 import { currentRecordSql, planVisibleSql, type PlanScopes } from './integration-views-access.js';
-import { canOrderBy, viewAvailable, type Viewable } from './integration-views-fields.js';
+import { canOrderBy, viewAvailable, type Viewable, type ViewRow } from './integration-views-fields.js';
 
 export const VIEW_NAMES = ['initiated', 'due-soon', 'overdue', 'tasks', 'not-started'] as const;
 export type ViewName = (typeof VIEW_NAMES)[number];
@@ -106,8 +107,7 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
     case 'not-started':
       return {
         select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn",
-          (SELECT e.revision FROM employment_employees e WHERE e.tenant_id=c.tenant_id AND e.id=c.employee_id)
-            AS "employeeRevision"`,
+          e.revision AS "employeeRevision"`,
         from: sql`FROM employment_cycles c ${currentRecordSql(query.today)}`,
         where: sql`${tenant} AND c.entry_date <= ${today} AND cur.effective AND ${CANDIDATE_STATUSES}
           AND cur.entry_status IS DISTINCT FROM 1 AND c.entry_type IN (${entryKinds()})
@@ -129,9 +129,11 @@ export async function listIntegrationView(
 ) {
   const { select, from, where, order } = source(tenantId, view, query, viewable);
   const visible = planVisibleSql(scopes);
-  const items = rowsOf<Record<string, unknown>>(
-    await tx.execute(sql`SELECT ${select} ${from} WHERE ${where} AND ${visible}
-      ORDER BY ${order} LIMIT ${page.limit} OFFSET ${page.offset}`),
+  const name = personnelHooks.currentName(tenantId, sql`e.id`, sql`e.name`);
+  const items = rowsOf<ViewRow>(
+    await tx.execute(sql`SELECT ${select}, ${name} AS "employeeName", e.code AS "employeeCode" ${from}
+      JOIN employment_employees e ON e.tenant_id = c.tenant_id AND e.id = c.employee_id
+      WHERE ${where} AND ${visible} ORDER BY ${order} LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
   return { items, total: await countView(tx, tenantId, scopes, view, query, viewable) };
 }

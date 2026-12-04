@@ -39,3 +39,9 @@
 .hr-report-department {
   min-width: 220px;
 }
+.hr-report-table-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}

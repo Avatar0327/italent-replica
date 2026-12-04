@@ -6,6 +6,7 @@ import { AppError } from '../../errors.js';
 import { policedSub } from '../../route-policy/index.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
+import { EMPLOYEE_OBJECT } from '../employment/context.js';
 import { pageQuery, uuidParam } from '../job/context.js';
 import { authorizeInTransaction, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
 import {
@@ -51,6 +52,12 @@ async function viewContext(c: Context<TenantEnv>, deps: TenantRouteDeps, tx: Tx)
   const fields = await getModuleViewableFieldsInTransaction(deps, tenant, PLAN_OBJECT, tx);
   c.header('Cache-Control', 'private, no-store');
   return { tenant, scopes, fields, today: tenantLocalDate(deps.clock(), tenant.timezone) };
+}
+
+async function employeeDisplayFields(tx: Tx, deps: TenantRouteDeps, tenant: ReturnType<typeof tenantOf>) {
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  if (!(await authorize({ ...tenant, action: 'object.view', resource: EMPLOYEE_OBJECT }))) return new Set<string>();
+  return getModuleViewableFieldsInTransaction(deps, tenant, EMPLOYEE_OBJECT, tx);
 }
 
 async function rowActions(
@@ -134,9 +141,13 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
       assertViewFields(view, query, fields);
       const result = await listIntegrationView(tx, tenant.tenantId, scopes, view, { today, ...query }, paging, fields);
+      const employeeFields = await employeeDisplayFields(tx, deps, tenant);
       const actions = await rowActions(tx, deps, tenant, fields, view, result.items);
       return c.json({
-        items: result.items.map((row, index) => ({ ...projectViewRow(view, row, fields), ...actions[index] })),
+        items: result.items.map((row, index) => ({
+          ...projectViewRow(view, row, fields, employeeFields),
+          ...actions[index],
+        })),
         total: result.total,
       });
     }),
