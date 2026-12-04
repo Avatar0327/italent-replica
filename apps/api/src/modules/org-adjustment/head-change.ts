@@ -397,7 +397,8 @@ async function basisHolds(
 export async function generationBasisIssues(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
   const issues: ItemIssue[] = [];
   for (const item of world.items) {
-    if (item.isStaged) continue;
+    // 停用转移（§8.4）的生成行由 deactivation-transfer.ts 复核
+    if (item.isStaged || item.adjustType === 3) continue;
     const stored = world.transfers.filter((row) => row.generatedByItemId === item.id);
     if (!stored.length && !generates(item)) continue;
     if (await basisHolds(tx, world, item, stored)) continue;

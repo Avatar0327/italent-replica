@@ -30,6 +30,7 @@ import {
   deleteTransferItem,
   draftOf,
   EMPTY,
+  patchDraft,
   patchTransferItem,
   patchTransferSchema,
   type TransferGate,
@@ -95,7 +96,7 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
       gate,
       check: async (tx, view) => {
         const row = (await loadTransfers(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
-        if (row) await gate.save(tx, view, row.employeeId, draftOf(row, input), row);
+        if (row) await gate.save(tx, view, row.employeeId, await patchDraft(tx, view, row, input), row);
       },
       execute: async (tx, commandCtx) =>
         patchTransferItem(tx, commandCtx, id, itemId, input, gate, await hiddenItemIds(tx, deps, ctx, id)),

@@ -5,6 +5,7 @@
 import type { GroupExecutors } from '../execution-groups.js';
 import { applicantSubjectCheck, resolveApplicantScope, type ApplicantScopeOf } from './applicant-scope.js';
 import { orgChangeExecutor, orgDeactivateExecutor } from './org-change.js';
+import { deactivationGroupExecutor } from './deactivation-group.js';
 import { orgCreateExecutor } from './org-create.js';
 import { positionExecutor } from './position.js';
 import { transferExecutor } from './transfer.js';
@@ -18,7 +19,7 @@ export function transferExecutors(scopeOf: ApplicantScopeOf = resolveApplicantSc
   return {
     1: transferExecutor(scopeOf, orgCreateExecutor(scopeOf)),
     2: transferExecutor(scopeOf, orgChangeExecutor(scopeOf)),
-    3: orgDeactivateExecutor(scopeOf),
+    3: deactivationGroupExecutor(scopeOf),
     transfer: transferExecutor(scopeOf),
     position: positionExecutor(scopeOf),
   };

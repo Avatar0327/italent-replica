@@ -20,6 +20,7 @@ import {
   type Submitted,
   validateSavedContent,
 } from './item-rules.js';
+import { deactivationChanged, syncDeactivationRows } from './deactivation-transfer.js';
 import { syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
@@ -95,14 +96,15 @@ export async function addOrgItem(
   }
   assertPlan(world, world.items, [...world.items, ...written]);
   for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
-  const generated = await syncHeadRows(
+  const grown = { ...world, items: [...world.items, ...written] };
+  const generated = await syncDeactivationRows(
     tx,
     ctx,
-    { ...world, items: [...world.items, ...written] },
+    grown,
     gate,
     null,
     written[0]!,
-    world.items,
+    await syncHeadRows(tx, ctx, grown, gate, null, written[0]!, world.items),
   );
   const revision = await finish(
     tx,
@@ -179,7 +181,16 @@ export async function deleteOrgItem(
   );
   // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
   const rest = items.filter((item) => !ids.has(item.id));
-  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
+  const shrunk = { ...world, items: rest };
+  const generated = await syncDeactivationRows(
+    tx,
+    ctx,
+    shrunk,
+    gate,
+    lead,
+    null,
+    await syncHeadRows(tx, ctx, shrunk, gate, lead, null, items),
+  );
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -228,6 +239,9 @@ export async function planRevisions(
     if (!before) throw invalid('orgItems', '组织调整明细不存在或不能单独修改');
     assertItemFields(before.adjustType, patch);
     const after: OrgItem = { ...before, ...toContent(patch) };
+    // 停用转移的生成行随申请人写入时的人员 / 职位依据，审批人不能改目标（改了也不会重新生成）
+    if (deactivationChanged(before, after))
+      throw invalid('transferTo', '审批中不能修改停用行的转移目标，请退回申请人修改');
     const current = before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined;
     validateSavedContent(after, current);
     items = items.map((item) => (item.id === after.id ? after : item));
@@ -269,7 +283,16 @@ async function rewrite(
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
-  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
+  const next = { ...world, items };
+  const generated = await syncDeactivationRows(
+    tx,
+    ctx,
+    next,
+    gate,
+    before,
+    after,
+    await syncHeadRows(tx, ctx, next, gate, before, after, world.items),
+  );
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
   return { revision, items: [after], generated };
 }

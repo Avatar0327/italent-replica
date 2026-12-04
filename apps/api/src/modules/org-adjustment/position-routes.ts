@@ -10,7 +10,7 @@ import { getModuleViewableFields } from '../permission/module-access.js';
 import { button, objectContext } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
 import { bumpRevision } from './items-store.js';
-import { loadWorld } from './item-tree.js';
+import { loadWorld, type ItemWorld } from './item-tree.js';
 import {
   authorizePosition,
   loadPositions,
@@ -25,6 +25,7 @@ import {
   type PositionAdd,
   type PositionChange,
   type PositionPatch,
+  type PositionRow,
 } from './position-items.js';
 import { projectPosition } from './position-read.js';
 import { editable, loadAdjustment } from './service.js';
@@ -80,6 +81,11 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
       const world = await loadWorld(tx, ctx.tenantId, view);
       const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;
       if (itemId && !before) throw positionMissing();
+      // §8.4：停用转移生成的职位停用行随来源停用行，不能单独改 / 删
+      if (before?.generatedByItemId)
+        throw new AppError('CONFLICT', '系统生成的职位明细随来源行，不能单独修改或删除', {
+          reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
+        });
       let after = before
         ? operation === 'delete'
           ? null
@@ -94,6 +100,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         )
           throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
         const base = await validatePosition(tx, world, after);
+        assertSharedPositionFree(world, after, base);
         if (operation === 'add' || operation === 'rebase') after = { ...after, baseVersionId: base?.versionId ?? null };
         if (base && after.adjustType === 4 && !before)
           after = { ...after, name: after.name ?? base.name, postId: after.postId ?? base.postId ?? null };
@@ -111,6 +118,19 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
     },
   });
   return positionReply(c, deps, ctx, result);
+}
+
+/** DEC-1082②：单独搬动共享职位的所属组织时，本单仍有人要引用它（调动行指向该职位）就拒绝；没人引用才放行。 */
+function assertSharedPositionFree(
+  world: ItemWorld,
+  after: PositionRow,
+  base: { orgId?: string | null } | null | undefined,
+) {
+  if (!base || after.adjustType !== 2 || !after.orgId || after.orgId === base.orgId) return;
+  if (!world.transfers.some((row) => row.positionId === after.targetPositionId)) return;
+  throw new AppError('CONFLICT', '本单仍有人员引用该职位，不能单独调整其所属组织', {
+    reason: 'ORG_ADJUSTMENT_POSITION_STILL_REFERENCED',
+  });
 }
 
 async function positionReply(

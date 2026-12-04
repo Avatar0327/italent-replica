@@ -19,6 +19,7 @@ import { TRANSFER_DEPARTMENT_FIELD } from './envelope.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
+import type { PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   auditTransfer,
@@ -30,6 +31,8 @@ import {
 } from './transfer-items-store.js';
 
 export const TRANSFER_ITEM_LIMIT = 500;
+/** 非空部门停用转移（§8.4，BE-11d2）生成调动行的原因。 */
+export const DEACTIVATION_TRANSFER = 'deactivation_transfer';
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const reference = z.union([z.strictObject({ orgId: uuid }), z.strictObject({ itemId: uuid })]);
@@ -88,6 +91,8 @@ export interface TransferGate {
     currentFields(employeeId: string): Promise<PresetFields | undefined>;
     save(employeeId: string, draft: TransferContent): Promise<TransferInput>;
   }>;
+  /** 停用转移（§8.4）生成的职位停用行：写前按职位写权与范围判（与手写职位停用行同一条链），不另判按钮以外的东西。 */
+  authorizePositions(tx: Tx, view: AdjustmentView, changes: readonly PositionChange[]): Promise<void>;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
   rejudge(
     tx: Tx,
@@ -254,8 +259,9 @@ export async function patchTransferItem(
 ): Promise<TransferWrite> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  const before = ownRow(world, itemId);
-  const merged = draftOf(before, patch);
+  const before = world.transfers.find((item) => item.id === itemId);
+  if (!before) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  const merged = await patchDraft(tx, view, before, patch, world);
   assertOrgItemTarget(world, merged, hidden);
   const prepared = await gate.save(tx, view, before.employeeId, merged, before);
   const after: TransferItem = { ...before, ...merged, ...resolved(prepared) };
@@ -343,15 +349,42 @@ export function assertOrgItemTarget(world: ItemWorld, draft: TransferContent, hi
   if (item.adjustType !== 1) throw invalid('department', '调动目标只能引用本单新增的组织明细');
 }
 
+const generatedError = () =>
+  new AppError('CONFLICT', '系统生成的调动明细随来源行，不能单独修改或删除', {
+    reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
+  });
+
 function ownRow(world: ItemWorld, itemId: string): TransferItem {
   const row = world.transfers.find((item) => item.id === itemId);
   if (!row) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
-  if (row.generatedByItemId) {
-    throw new AppError('CONFLICT', '系统生成的调动明细随来源行，不能单独修改或删除', {
-      reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
-    });
-  }
+  if (row.generatedByItemId) throw generatedError();
   return row;
+}
+
+/** 批量转移开启时，停用转移生成行只允许分批改目标部门（DEC-1082②）；其余生成行一律不能单独改。 */
+export function retargetable(world: Pick<ItemWorld, 'items'>, row: TransferItem, patch: TransferPatch) {
+  if (row.generatedReason !== DEACTIVATION_TRANSFER) return false;
+  const source = world.items.find((item) => item.id === row.generatedByItemId);
+  return source?.batchTransfer === true && Object.keys(patch).join() === 'department';
+}
+
+/**
+ * 改调动行的草稿：手写行直接叠加；停用转移生成行分批改目标时，职位引用只按他新部门重算（DEC-1082②），
+ * 路由守卫与写服务共用，两边判同一份草稿。
+ */
+export async function patchDraft(
+  tx: Tx,
+  view: AdjustmentView,
+  row: TransferItem,
+  patch: TransferPatch,
+  world?: ItemWorld,
+): Promise<TransferContent> {
+  const draft = draftOf(row, patch);
+  if (!row.generatedByItemId) return draft;
+  const loaded = world ?? (await loadWorld(tx, row.tenantId, view));
+  if (!retargetable(loaded, row, patch)) throw generatedError();
+  const { retargetPosition } = await import('./deactivation-transfer.js');
+  return retargetPosition(tx, loaded, row, draft);
 }
 
 export const duplicate = (employeeId: string) =>

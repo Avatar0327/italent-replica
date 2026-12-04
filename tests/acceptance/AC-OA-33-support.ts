@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { type Db, sql } from '@italent/db';
 import { expect } from 'vitest';
+import type { JobInput } from '../../apps/api/src/modules/job/types.js';
 import { createJobObject } from '../../apps/api/src/modules/job/write-service.js';
 import { transferWorld } from './AC-OA-11cb-support.js';
 import { stop } from './AC-OA-items-support.js';
@@ -23,7 +24,7 @@ export async function deactivationWorld(db: Db, label: string) {
     commandId: randomUUID(),
   });
   const job = (kind: 'posts' | 'positions', input: Json) =>
-    w.inTenant((tx) => createJobObject(tx, ctx(), kind, { startDate: '2020-01-01', ...input }));
+    w.inTenant((tx) => createJobObject(tx, ctx(), kind, { startDate: '2020-01-01', ...input } as JobInput));
   const post = await job('posts', { name: '合成职务甲' });
   const otherPost = await job('posts', { name: '合成职务乙' });
   const position = (orgId: string, name: string, postId = post.id) => job('positions', { name, postId, orgId });
@@ -75,12 +76,15 @@ export async function deactivationWorld(db: Db, label: string) {
       );
       return row!.enabled;
     });
+  /** 生效日当天的现行任职：取最新业务头的最新载荷版本（同日入职就地改部门只写载荷版本，不新增任职记录）。 */
   const recordOf = (employeeId: string) =>
     w.inTenant(async (tx) => {
       const [row] = resultRows<{ department_id: string | null; position_id: string | null }>(
-        await tx.execute(sql`SELECT department_id, position_id FROM employment_records
-          WHERE employee_id = ${employeeId} AND start_date <= '2026-11-01'::date
-          ORDER BY start_date DESC, created_at DESC LIMIT 1`),
+        await tx.execute(sql`SELECT p.department_id, p.position_id FROM employment_payload_versions p
+          WHERE p.employee_id = ${employeeId} AND p.business_id = (SELECT r.id FROM employment_records r
+            WHERE r.employee_id = ${employeeId} AND r.start_date <= '2026-11-01'::date
+            ORDER BY r.start_date DESC, r.created_at DESC LIMIT 1)
+          ORDER BY p.version_no DESC LIMIT 1`),
       );
       return row!;
     });

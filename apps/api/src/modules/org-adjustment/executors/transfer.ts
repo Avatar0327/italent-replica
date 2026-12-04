@@ -52,9 +52,23 @@ async function groupRows(tx: Tx, input: GroupInput): Promise<TransferItem[]> {
 const participantsOf = (rows: readonly TransferItem[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
-export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgSourceExecutor): GroupExecutor {
+/**
+ * 停用转移组（§8.4，BE-11d2）：人员调动先落地，再由 `finish` 停用源职位与组织。停用必须在人员迁出之后，
+ * 所以不能像新增 / 变更那样把组织执行放在调动之前；职位写端口取 J → O，故在组织设置锁之前先取 J（`lockJob`）。
+ */
+export interface StopGroupHooks {
+  readonly lockJob: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
+  readonly finish: GroupExecutor;
+}
+
+export function transferExecutor(
+  scopeOf: ApplicantScopeOf,
+  executeSource?: OrgSourceExecutor,
+  stop?: StopGroupHooks,
+): GroupExecutor {
   const checkApplicant = applicantSubjectCheck(scopeOf);
   return async (tx, input) => {
+    if (stop && !input.group.items.some((item) => item.adjustType === 'transfer')) return stop.finish(tx, input);
     // §7.5：阶段 1 只续任职分页。没有生成行的组织组直接走原执行器。
     if (
       executeSource &&
@@ -80,6 +94,7 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgS
     // §9.1：fencing 已由运行器取得。先完成①②，再取单据③与组织设置④；核心的员工锁只能重入。
     await tx.execute(sql`SELECT id FROM org_adjustments
       WHERE tenant_id=${tenantId} AND id=${adjustment.id}::uuid FOR UPDATE`);
+    await stop?.lockJob(tx, ctx);
     await lockOrganizationSettings(tx, tenantId);
     const rows = await groupRows(tx, input);
     const actual = participantsOf(rows);
@@ -93,25 +108,7 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgS
     if (executeSource && !(await checkApplicant(tx, adjustment, input))) throw outOfScope();
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
-    const plans: { row: TransferItem; source: EmploymentRecord | null; departmentId: string }[] = [];
-    for (const row of rows) {
-      if (row.createdBusinessId || row.inPlaceBusinessId) continue;
-      const department = await targetDepartment(tx, input, row);
-      const source = await findCurrentRecord(tx, tenantId, row.employeeId, adjustment.effectiveDate);
-      await scope.orgs([
-        source?.fields.departmentId,
-        ...(row.linkage?.dutyTransfer?.orgRoles.map((role) => role.orgId) ?? []),
-      ]);
-      if (department.itemId) await scope.createdOrg(department.id, department.itemId);
-      else await scope.orgs([department.id]);
-      await scope.employee(row.employeeId, source);
-      for (const id of dutySubordinateIds(row.linkage)) {
-        await scope.employee(id, await findCurrentRecord(tx, tenantId, id, adjustment.effectiveDate));
-      }
-      if (row.linkage?.contract) await scope.contract(row.employeeId, row.linkage.contract.targetId);
-      const positionId = row.positionItemId ? await resolvePositionId(tx, input, row.positionItemId) : row.positionId;
-      plans.push({ row: { ...row, positionId }, source, departmentId: department.id });
-    }
+    const plans = await planRows(tx, input, scope, rows);
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
     let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
@@ -138,8 +135,44 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgS
         await applyTransfer(tx, current, input, row, departmentId, source);
       }
     }
-    return outcome;
+    return stop ? stop.finish(tx, input) : outcome;
   };
+}
+
+interface RowPlan {
+  readonly row: TransferItem;
+  readonly source: EmploymentRecord | null;
+  readonly departmentId: string;
+}
+
+/** 逐行复核申请人范围并解析目标部门 / 职位；跳过已落地（含同日原地改）的行。 */
+async function planRows(
+  tx: Tx,
+  input: GroupInput,
+  scope: ReturnType<typeof applicantScopes>,
+  rows: readonly TransferItem[],
+): Promise<RowPlan[]> {
+  const { tenantId, adjustment } = input;
+  const plans: RowPlan[] = [];
+  for (const row of rows) {
+    if (row.createdBusinessId || row.inPlaceBusinessId) continue;
+    const department = await targetDepartment(tx, input, row);
+    const source = await findCurrentRecord(tx, tenantId, row.employeeId, adjustment.effectiveDate);
+    await scope.orgs([
+      source?.fields.departmentId,
+      ...(row.linkage?.dutyTransfer?.orgRoles.map((role) => role.orgId) ?? []),
+    ]);
+    if (department.itemId) await scope.createdOrg(department.id, department.itemId);
+    else await scope.orgs([department.id]);
+    await scope.employee(row.employeeId, source);
+    for (const id of dutySubordinateIds(row.linkage)) {
+      await scope.employee(id, await findCurrentRecord(tx, tenantId, id, adjustment.effectiveDate));
+    }
+    if (row.linkage?.contract) await scope.contract(row.employeeId, row.linkage.contract.targetId);
+    const positionId = row.positionItemId ? await resolvePositionId(tx, input, row.positionItemId) : row.positionId;
+    plans.push({ row: { ...row, positionId }, source, departmentId: department.id });
+  }
+  return plans;
 }
 
 /**

@@ -42,7 +42,13 @@ import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
-import { loadPositions, positionOrganizations, positionReference } from './position-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  positionOrganizations,
+  positionReference,
+  type PositionChange,
+} from './position-items.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
@@ -390,6 +396,13 @@ async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
   };
 }
 
+/** 生成的职位停用行：与手写职位明细同一条授权链（职位写权 + 组织范围），审批人口径用审批按钮。 */
+async function authorizePositions(tx: Tx, env: Env, view: AdjustmentView, changes: readonly PositionChange[]) {
+  for (const change of changes) {
+    await authorizePosition(tx, env.deps, env.base, view, change, env.actor === 'current_approver');
+  }
+}
+
 /** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
 function generatedGate(env: Env): TransferGate {
   return {
@@ -399,6 +412,7 @@ function generatedGate(env: Env): TransferGate {
       : {}),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
     generated: () => generatedGate(env),
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
@@ -423,6 +437,7 @@ export function transferGate(
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
     generated: () => generatedGate({ ...env, button: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {
