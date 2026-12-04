@@ -61,6 +61,7 @@ import {
   resolveEffectiveInheritance,
   resolveReopenedFields,
   type PreparedFormInheritance,
+  type EffectiveInheritancePoint,
   type PreparedInheritance,
 } from './inheritance.js';
 import { findPredecessor, loadEmploymentBusiness } from './read-model.js';
@@ -1002,9 +1003,15 @@ export async function validateTransferReposition(
   );
 }
 
+interface LandingValues extends ForwardValues {
+  readonly origins: readonly FieldOriginDraft[];
+}
+
 interface MaterializeOptions {
   forwardUpdate?: boolean;
-  rebuilt?: ForwardValues & { readonly origins: readonly FieldOriginDraft[] };
+  rebuilt?: LandingValues;
+  /** S2a′ 已用规划后的同周期前驱折叠，供实际落地和后续复制共用。 */
+  projectedLanding?: LandingValues;
   forwardTrigger?: 'import';
   establishmentWarnings?: EstablishmentWarning[];
   /** 离职落地（exit-activation.ts）：不作为状态传播的来源（设计 §5.6）。 */
@@ -1072,22 +1079,19 @@ function cycleIdentity(payload: LockedEmploymentBusiness['payload'], selected: S
   };
 }
 
-/**
- * F-036 §4.4.2 写点 #16、§5.3：落地先定有效部门，再判已有覆盖值，最后解析仍待定的字段，
- * 并登记最终的解析结果（值、取值的前驱、原因）；不追加载荷版本。
- */
-async function recordLandingResolutions(
+/** F-036 §5.3 / §6.3：按实际插入点的前驱折叠落地值与来源草稿，可在写入前用于重建规划。 */
+export async function projectRecordLanding(
   tx: Tx,
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
-  rebuilt?: MaterializeOptions['rebuilt'],
-) {
+  effective: EffectiveInheritancePoint,
+  rebuilt?: LandingValues,
+): Promise<LandingValues> {
   const positionApplies =
     business.payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
       ? employeePositionApplicability(tx, ctx, business.payload.effectiveDate)
       : undefined;
-  const projected = await projectLanding(
+  return projectLanding(
     tx,
     ctx,
     {
@@ -1098,8 +1102,6 @@ async function recordLandingResolutions(
     },
     effective,
   );
-  await appendPayloadFieldOrigins(tx, ctx, business.payload, business.id, projected.origins);
-  return projected;
 }
 
 /** 与实际落地按同一日期和插入点取前驱。预检只读，落地时才追加来源行。 */
@@ -1146,7 +1148,7 @@ async function projectLanding(
   tx: Tx,
   ctx: EmploymentContext,
   { prepared, businessId, positionApplies, pending = [] }: LandingCandidate,
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ) {
   const resolved = await resolveEffectiveInheritance(tx, ctx, prepared, effective);
   // 已解析的部门用于复判覆盖、解析结果与继承三层；回落后重新待定的字段再从同一前驱解析。
@@ -1222,7 +1224,10 @@ export async function materializeEmploymentRecord(
   const selected = await cycleForMaterialization(tx, ctx, business, newCycle, position);
   const { staffId, entryDate, traineeStartDate, sourceStaffId } = cycleIdentity(payload, selected);
   const effective = { staffId: sourceStaffId, predecessor: selected?.predecessor ?? null };
-  const inherited = await recordLandingResolutions(tx, ctx, business, effective, options.rebuilt);
+  const inherited =
+    options.projectedLanding ?? (await projectRecordLanding(tx, ctx, business, effective, options.rebuilt));
+  // F-036 §4.4.2 #16：实际落地一次追加重建来源、解析行和适用性判定。
+  await appendPayloadFieldOrigins(tx, ctx, payload, business.id, inherited.origins);
   const employType = effectiveEmployType(payload, selected);
   const fields = await materializedFields(tx, ctx, business, inherited, employType, position.order, traineeStartDate);
   await requireScopedEmploymentObject(tx, ctx, business.employeeId, fields.departmentId);

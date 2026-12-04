@@ -555,11 +555,16 @@ const RESOLUTION_FIRST = ['preset:departmentId', 'preset:positionId'];
 const byResolutionOrder = (a: string, b: string) =>
   (RESOLUTION_FIRST.indexOf(a) + 1 || 99) - (RESOLUTION_FIRST.indexOf(b) + 1 || 99);
 
+export interface EffectiveInheritancePoint {
+  readonly staffId: string;
+  readonly predecessor: Pick<EmploymentRecord, 'id' | 'staffId' | 'fields' | 'customFields'> | null;
+}
+
 export async function resolveEffectiveInheritance(
   _tx: Tx,
   _ctx: EmploymentContext,
   prepared: PreparedInheritance,
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ): Promise<{ fields: PresetFields; customFields: CustomFields; resolutions: FieldResolution[] }> {
   const fields = { ...prepared.fields };
   const customFields = { ...prepared.customFields };
@@ -584,7 +589,7 @@ export async function resolveEffectiveInheritance(
 
 function resolveFromPredecessor(
   deferredCodes: readonly string[],
-  previous: EmploymentRecord | null,
+  previous: EffectiveInheritancePoint['predecessor'],
   fields: PresetFields,
   customFields: Record<string, CustomValue>,
 ): FieldResolution[] {
@@ -615,7 +620,7 @@ export function resolveReopenedFields(
     customFields: CustomFields;
     formSnapshot: Pick<PreparedInheritance['formSnapshot'], 'startsNewCycle'>;
   },
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ) {
   const fields = { ...base.fields };
   const customFields = { ...base.customFields };

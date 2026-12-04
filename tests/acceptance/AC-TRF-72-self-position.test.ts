@@ -250,7 +250,7 @@ describe('F-029 第 2 轮：本人调动按解析后的职位校验', () => {
   });
 });
 
-it('F-029 第 4 轮：迟到本人调动后纯复制组织调整继承清空的职位', async () => {
+it('AC-TRF-72 F-029 第 4 轮：迟到本人调动后纯复制组织调整继承清空的职位', async () => {
   const { s, person, target, position } = await world('f029-late-copy-position');
   const { w } = s;
   const options = await ownOptions(s, person.userId, target);
