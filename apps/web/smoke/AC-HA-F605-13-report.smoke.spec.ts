@@ -27,7 +27,7 @@ function deferred() {
 
 async function select(page: Page, field: string, option: string) {
   await main(page).getByRole('combobox', { name: field, exact: true }).press('ArrowDown');
-  await page.getByRole('option', { name: option, exact: true }).click();
+  await page.locator('.ant-select-dropdown:visible').getByText(option, { exact: true }).click();
 }
 
 async function download(page: Page, region: string, name: string) {
@@ -97,9 +97,13 @@ test('AC-HA-F605-13 流出按成功结果逐表下载，草稿维度不改变文
   const reads: URLSearchParams[] = [];
   const exports: URLSearchParams[] = [];
   const downloads: string[] = [];
+  let snapshots = 0;
   let permitted = true;
   let pause = false;
   page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  page.on('request', (request) => {
+    if (request.url().endsWith('/permission/me/snapshot')) snapshots += 1;
+  });
   // 模拟文件传输已经进入浏览器，即使取消网络请求仍返回成功。
   await page.addInitScript(() => {
     const fetchFile = window.fetch;
@@ -171,6 +175,8 @@ test('AC-HA-F605-13 流出按成功结果逐表下载，草稿维度不改变文
     await expect(main(page).getByLabel('任职开始日期起')).toHaveCount(0);
     await expect(main(page).getByText('河北省')).toHaveCount(0);
     await expect(query(page)).toBeEnabled();
+    expect(snapshots).toBe(2);
+    expect(reads).toHaveLength(3);
     const arrived = page.waitForResponse(
       (response) => response.status() === 200 && response.url().includes('/outflow/export'),
     );
@@ -213,8 +219,8 @@ test('AC-HA-F605-13 任职结构按服务端列序下载 CSV，撤权后查询�
   });
   await page.goto('/hr-structure-reports/position');
   await expect(main(page).locator('thead th')).toHaveText(['一级组织', '合计', '男', '合成推荐', '合成类别']);
-  const saved = page.waitForEvent('download');
   await expect(actionButton(main(page), '下载'), '任职结构应提供当前表 CSV').toBeEnabled();
+  const saved = page.waitForEvent('download');
   await actionButton(main(page), '下载').click();
   expect((await saved).suggestedFilename()).toBe(fileName);
   expect(Object.fromEntries(exports[0]!)).toEqual({

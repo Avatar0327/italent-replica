@@ -58,11 +58,13 @@ async function reader(w: MovementWorld, org: { id: string }) {
 
 async function fixture() {
   const w = await movementWorld(database().db);
-  const employee = await w.hire('合成省份离职', '2026-01-01', w.A, { placeRegionCode: '130000' });
+  const department = await w.org('合成报表验收部门');
+  const other = await w.org('合成范围外部门');
+  const employee = await w.hire('合成省份离职', '2026-01-01', department, { placeRegionCode: '130000' });
   await w.leave(employee.id, '2026-06-01', { type: w.T.vol, reason: w.R.dev });
-  const outside = await w.hire('合成其他部门离职', '2026-01-01', w.B, { placeRegionCode: '310000' });
+  const outside = await w.hire('合成其他部门离职', '2026-01-01', other, { placeRegionCode: '310000' });
   await w.leave(outside.id, '2026-06-01');
-  return { w, ...(await reader(w, w.A)) };
+  return { w, department, ...(await reader(w, department)) };
 }
 let x: Awaited<ReturnType<typeof fixture>>;
 beforeAll(async () => {
@@ -76,7 +78,7 @@ async function read(path: string) {
 }
 
 it('AC-HA-F605-13 当前流出两张表的授权行、表键及文件名走真实 HTTP，撤工作地权拒绝手造请求', async () => {
-  const filters = { ...initialFilters('outflow', asOf), groupBy: 'place', departmentId: x.w.A.id };
+  const filters = { ...initialFilters('outflow', asOf), groupBy: 'place', departmentId: x.department.id };
   const data = await read(reportUrl(report, filters));
   const tables = tablesOf('outflow', data);
   expect(
@@ -93,8 +95,8 @@ it('AC-HA-F605-13 当前流出两张表的授权行、表键及文件名走真�
     );
     const csv = parseCsv(await response.text());
     expect(csv[0]?.[0]).toBe(table.columns[0]?.label);
-    expect(csv.slice(1, -1).map((row) => row[0])).toEqual(table.rows.map((row) => row._label));
-    expect(csv.at(-1)?.[0]).toBe('合计');
+    const cells = (row: Record<string, unknown>) => table.columns.map(({ key }) => String(row[key] ?? ''));
+    expect(csv.slice(1)).toEqual([...table.rows.map(cells), cells(table.summary!)]);
   }
 
   const previous = await exportLogs(x.w.db, x.w.tenantId, HR_MOVEMENT_REPORT_OBJECT);

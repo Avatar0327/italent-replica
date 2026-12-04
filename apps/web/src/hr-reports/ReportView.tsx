@@ -1,10 +1,11 @@
 import { Alert, Button, Space } from 'antd';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { PersonnelReport } from '@italent/domain';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
+import type { ServerSnapshot } from '../foundation/permission-snapshot.js';
 import { useSession } from '../foundation/Session.js';
 import { descriptions, m, movementDescriptions } from './messages.js';
 import {
@@ -18,9 +19,9 @@ import {
   rosterResultFilters,
   statistical,
   structureReport,
-  supportsStatExport,
   type Column,
   type Filters,
+  type MovementCapabilities,
   type ReportData,
   type ReportFailure,
   type Row,
@@ -68,40 +69,67 @@ function useReportPage(report: PersonnelReport) {
   const [query, setQuery] = useState({ filters: initial, page: 1, generation: 0, trail: [] as OrganizationStep[] });
   const [exportFailure, setExportFailure] = useState<ReportFailure>();
   const [lastColumns, setLastColumns] = useState(noColumns);
+  const [lastCapabilities, setLastCapabilities] = useState<MovementCapabilities>();
+  const [permissionAttempt, retryPermission] = useState(0);
+  const exportStatus = statusOf(exportFailure?.error);
+  const stat = structure || isMovement;
   const parentId = query.trail.at(-1)?.id;
   const readFilters = parentId ? { ...query.filters, parentId } : query.filters;
-  const read = useReportRead<ReportData>(reportUrl(report, readFilters, query.page), query.generation);
-  const waiting = useReportRetryWait(Math.max(read.failure?.retryAt ?? 0, exportFailure?.retryAt ?? 0));
-  const exportStatus = statusOf(exportFailure?.error);
+  const readPath = stat && exportStatus === 403 ? null : reportUrl(report, readFilters, query.page);
+  const read = useReportRead<ReportData>(readPath, query.generation);
+  const files = useMemo(() => new AbortController(), [read.key, query.page]);
   const readStatus = statusOf(read.error);
+  const permissionDenied = stat && (readStatus === 403 || exportStatus === 403);
+  const permission = useReportRead<ServerSnapshot>(
+    permissionDenied ? '/api/tenant/permission/me/snapshot' : null,
+    permissionAttempt,
+  );
+  const departmentObject = structure ? 'HrStructureReport' : 'HrMovementReport';
+  const permissionReady = permission.data?.apps.some(
+    (app) => app.visible && app.entryObjects.includes(`TenantBase.${departmentObject}`),
+  );
+  const waiting = useReportRetryWait(
+    Math.max(read.failure?.retryAt ?? 0, exportFailure?.retryAt ?? 0, permission.failure?.retryAt ?? 0),
+  );
   const loginRequired = checksAccess && (readStatus === 401 || exportStatus === 401);
   const exportDenied = checksAccess && exportStatus === 403;
-  const data = exportDenied || loginRequired ? undefined : read.data;
+  const data = permissionDenied || exportDenied || loginRequired ? undefined : read.data;
   const rosterPage = roster && data && 'items' in data ? data : undefined;
   const reported = data && 'items' in data ? data.columns : undefined;
+  const movementData = isMovement && data && 'tables' in data ? data : undefined;
 
   // 同一权限周期内只保留表单所需的列元数据，便于修改失败的查询条件。
   const clearColumns = exportDenied || loginRequired || readStatus === 403 || readStatus === 404;
   const knownColumns = clearColumns ? noColumns : reported;
   if (roster && knownColumns && lastColumns !== knownColumns) setLastColumns(knownColumns);
   const columns = roster ? (knownColumns ?? lastColumns) : (reported ?? noColumns);
+  const capabilities = clearColumns ? undefined : movementData ? movementData.capabilities : lastCapabilities;
+  if (capabilities !== lastCapabilities) setLastCapabilities(capabilities);
   const resultFilters = rosterPage ? rosterResultFilters(query.filters, rosterPage) : undefined;
   const filtersChanged = Boolean(rosterPage && !resultFilters);
   const resultDate = structure && data && 'asOf' in data ? data.asOf : undefined;
   const fixedFilters = resultDate ? { ...query.filters, asOf: resultDate } : query.filters;
-  const responseFilters =
-    isMovement && data && 'tables' in data ? movementResultFilters(query.filters, data) : fixedFilters;
+  const responseFilters = movementData ? movementResultFilters(query.filters, movementData) : fixedFilters;
   const applied = roster ? resultFilters : responseFilters;
 
   function request(filters: Filters, page: number, trail = query.trail) {
-    if (waiting) return;
+    if (waiting || (permissionDenied && !permissionReady)) return;
+    files.abort();
     setExportFailure(undefined);
     setQuery((current) => ({ filters, page, trail, generation: current.generation + 1 }));
   }
 
   function changePage(page: number) {
-    if (statistical(report.code)) setQuery((current) => ({ ...current, page }));
-    else request(applied ?? query.filters, page);
+    if (stat) {
+      if (page === query.page) return;
+      files.abort();
+      setQuery((current) => ({ ...current, page }));
+    } else request(applied ?? query.filters, page);
+  }
+
+  function onExportFailure(failure?: ReportFailure) {
+    if (stat && [401, 403].includes(statusOf(failure?.error) ?? 0)) files.abort();
+    setExportFailure(failure);
   }
 
   return {
@@ -109,6 +137,7 @@ function useReportPage(report: PersonnelReport) {
     structure,
     isMovement,
     columns,
+    capabilities,
     initial,
     query,
     read,
@@ -120,11 +149,18 @@ function useReportPage(report: PersonnelReport) {
     applied,
     resultFilters,
     exportFailure,
-    setExportFailure,
+    onExportFailure,
+    files,
+    parentId,
+    permission,
+    permissionDenied,
+    retryPermission: () => retryPermission((attempt) => attempt + 1),
+    queryBlocked: waiting || (permissionDenied && !permissionReady),
+    departmentObject,
     request,
     changePage,
-    departmentsAllowed: !exportDenied && readStatus !== 403,
-    showHierarchy: !exportDenied && readStatus !== 403 && readStatus !== 404,
+    departmentsAllowed: !permissionDenied,
+    showHierarchy: !permissionDenied && readStatus !== 404,
     canRetry: !checksAccess || readStatus === undefined || [0, 429, 500, 502, 503].includes(readStatus),
   };
 }
@@ -136,6 +172,7 @@ function ReportContent({ report, title, back }: { report: PersonnelReport; title
     structure,
     isMovement,
     columns,
+    capabilities,
     initial,
     query,
     read,
@@ -146,14 +183,26 @@ function ReportContent({ report, title, back }: { report: PersonnelReport; title
     applied,
     resultFilters,
     exportFailure,
+    permission,
+    permissionDenied,
+    retryPermission,
+    queryBlocked,
+    departmentObject,
     request,
     canRetry,
     departmentsAllowed,
   } = result;
-  if (loginRequired) return <PageState kind="login" />;
+  if (loginRequired || statusOf(permission.error) === 401) return <PageState kind="login" />;
 
   const description = isMovement && !back ? movementDescriptions[report.code] : descriptions[report.code];
-  const departmentObject = structure ? 'HrStructureReport' : 'HrMovementReport';
+  // 权限变动后丢弃筛选草稿。只有操作者显式查询才能再次生成可下载结果。
+  const filterKey = JSON.stringify([
+    permissionDenied,
+    capabilities?.employType,
+    capabilities?.recordStart,
+    capabilities?.groupBy,
+  ]);
+  const filterBase = permissionDenied ? initial : (applied ?? query.filters);
   return (
     <section className="list-page">
       <header className="page-heading">
@@ -165,17 +214,19 @@ function ReportContent({ report, title, back }: { report: PersonnelReport; title
         {isMovement && back && <p>{m.movementHint}</p>}
         {roster && <p>{m.rosterPopulation}</p>}
         <ReportFilters
+          key={filterKey}
           code={report.code}
-          initial={initial}
+          initial={filterBase}
           columns={columns}
-          busy={read.loading}
-          blocked={waiting}
+          capabilities={capabilities}
+          busy={read.loading || permission.loading}
+          blocked={queryBlocked}
           applied={(structure || isMovement) && data ? applied : resultFilters}
           departments={
             structure || isMovement
               ? {
                   allowed: departmentsAllowed,
-                  committed: query.filters,
+                  committed: permissionDenied ? initial : query.filters,
                   object: departmentObject,
                 }
               : undefined
@@ -188,16 +239,32 @@ function ReportContent({ report, title, back }: { report: PersonnelReport; title
           waiting={waiting}
           retry={canRetry ? () => request(query.filters, query.page) : undefined}
         />
+        {permission.error && (
+          <ReportReadState loading={false} error={permission.error} waiting={waiting} retry={retryPermission} />
+        )}
         {exportDenied && <Alert type="error" role="alert" message={errorText(exportFailure?.error, true)} />}
-        <ReportResults code={report.code} result={result} />
+        <ReportResults report={report} result={result} />
       </div>
     </section>
   );
 }
 
-function ReportResults({ code, result }: { code: string; result: ReturnType<typeof useReportPage> }) {
+function ReportResults({ report, result }: { report: PersonnelReport; result: ReturnType<typeof useReportPage> }) {
+  const { code } = report;
   const { tenantId } = useSession();
-  const { applied, changePage, data, filtersChanged, query, request, showHierarchy, waiting } = result;
+  const {
+    applied,
+    changePage,
+    data,
+    files,
+    filtersChanged,
+    onExportFailure,
+    query,
+    read,
+    request,
+    showHierarchy,
+    waiting,
+  } = result;
   const flow = code === 'flow';
   const { trail } = query;
 
@@ -233,6 +300,21 @@ function ReportResults({ code, result }: { code: string; result: ReturnType<type
             drilled={trail.length > 0}
             renderLabel={flow ? renderOrganization : undefined}
             changePage={changePage}
+            outflowActions={
+              code === 'outflow' && applied
+                ? (table, page) => (
+                    <StatExport
+                      key={JSON.stringify([read.key, table, page])}
+                      report={report}
+                      filters={applied}
+                      table={table}
+                      scope={files.signal}
+                      disabled={waiting}
+                      onFailure={onExportFailure}
+                    />
+                  )
+                : undefined
+            }
           />
         </>
       )}
@@ -284,24 +366,25 @@ function ReportActions({
   back?: () => void;
   result: ReturnType<typeof useReportPage>;
 }) {
-  const { read, data, applied, waiting, exportDenied, exportFailure, setExportFailure } = result;
+  const { read, data, applied, query, parentId, files, waiting, exportDenied, exportFailure, onExportFailure } = result;
   const isStat = statistical(report.code);
   const permission = usePermissions(isStat ? undefined : 'TenantBase.HrRoster');
   const canExport = !permission.loading && !permission.error && permission.can('export', 'list');
   return (
     <Space>
       {back && <Button onClick={back}>{m.back}</Button>}
-      {supportsStatExport(report.code) && data && applied && (
-        <StatExport key={read.key} report={report} filters={applied} disabled={waiting} onFailure={setExportFailure} />
+      {isStat && report.code !== 'outflow' && data && applied && (
+        <StatExport
+          key={JSON.stringify([read.key, query.page])}
+          report={report}
+          filters={parentId ? { ...applied, parentId } : applied}
+          scope={files.signal}
+          disabled={waiting}
+          onFailure={onExportFailure}
+        />
       )}
       {!isStat && data && applied && canExport && (
-        <ReportExport
-          key={read.key}
-          report={report}
-          filters={applied}
-          disabled={waiting}
-          onFailure={setExportFailure}
-        />
+        <ReportExport key={read.key} report={report} filters={applied} disabled={waiting} onFailure={onExportFailure} />
       )}
       {!exportDenied && exportFailure && <span role="alert">{errorText(exportFailure.error, true)}</span>}
     </Space>

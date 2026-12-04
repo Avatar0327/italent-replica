@@ -133,7 +133,7 @@ test.beforeEach(async ({ page }) => {
     });
 });
 
-test('AC-FE-R2f-08 从页签访问流入、流出和编制，三页复用时点、年度和部门筛选且无下载', async ({ page }) => {
+test('AC-FE-R2f-08 从页签访问流入、流出和编制，三页复用基础筛选并分别提供表级下载', async ({ page }) => {
   await page.goto(`${entry}/inflow`);
   const tabs = main(page).getByRole('navigation', { name: '流动情况' });
   for (const [code, name] of Object.entries(names) as [Code, string][]) {
@@ -147,14 +147,13 @@ test('AC-FE-R2f-08 从页签访问流入、流出和编制，三页复用时点�
     await expect(main(page).getByLabel('月份', { exact: true })).toHaveCount(0);
     await expect(main(page).getByLabel('包含下级', { exact: true })).toHaveCount(0);
     await expect(main(page).getByRole('navigation', { name: '组织层级' })).toHaveCount(0);
-    await expect(main(page).getByRole('button', { name: /下载|导出/ })).toHaveCount(0);
-    const expectedLabel = code === 'inflow' ? '职务序列' : code === 'outflow' ? '离职类型 / 原因' : '组织';
+    await expect(actionButton(main(page), '下载')).toHaveCount(code === 'outflow' ? 2 : 1);
+    const expectedLabel = code === 'inflow' ? '职务序列' : code === 'outflow' ? '离职类型 / 原因' : '编制对象';
     await expect(reportGroup.getByRole('columnheader').first()).toHaveText(expectedLabel);
     if (code === 'outflow')
       await expect(group(page, sequenceName).getByRole('columnheader').first()).toHaveText('职务序列');
     if (code === 'inflow') await expect(reportGroup.locator('tbody')).toContainText('26.5');
     if (code === 'establishment') {
-      await expect(main(page).getByText('按分析范围统计', { exact: false })).toBeVisible();
       await expect(reportGroup.locator('tbody')).toContainText('12.5%');
       await expect(reportGroup.locator('tfoot td')).toHaveText(['合计', '8', '—', '—', '—', '—', '—', '—']);
     }
