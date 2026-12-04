@@ -7,6 +7,9 @@ const today = snapshotFixture.session.today;
 const base = '/api/tenant/analytics';
 const main = (page: Page) => page.locator('.shell-workspace');
 const query = (page: Page) => actionButton(main(page), '查询');
+const reasonName = '离职类型与原因';
+const featureName = '离职人员属性';
+const region = (page: Page, name: string) => main(page).getByRole('region', { name, exact: true });
 const report = (kind: string, code: string, file = false) =>
   `**${base}/${kind}/reports/${code}${file ? '/export' : ''}?*`;
 const movement = (code: string, file = false) => report('hr-movement', code, file);
@@ -30,16 +33,20 @@ async function select(page: Page, field: string, option: string) {
   await page.locator('.ant-select-dropdown:visible').getByText(option, { exact: true }).click();
 }
 
-async function download(page: Page, region: string, name: string) {
+async function download(page: Page, tableName: string, name: string) {
   const file = page.waitForEvent('download');
-  await actionButton(main(page).getByRole('region', { name: region, exact: true }), '下载').click();
+  await actionButton(region(page, tableName), '下载').click();
   expect((await file).suggestedFilename()).toBe(name);
 }
 
 function outflow(p: URLSearchParams, permitted = true) {
   const groupBy = p.get('groupBy');
-  const places = groupBy === 'place';
-  const levels = groupBy === 'level';
+  const groups = {
+    place: { table: 'places', key: '130000', label: '河北省' },
+    level: { table: 'levels', key: 'synthetic', label: '合成职级' },
+    sequence: { table: 'sequences', key: 'synthetic', label: '合成序列' },
+  };
+  const { table, key, label } = groupBy === 'place' || groupBy === 'level' ? groups[groupBy] : groups.sequence;
   return {
     ...movementPage('outflow', p),
     name: '员工流出统计',
@@ -53,22 +60,16 @@ function outflow(p: URLSearchParams, permitted = true) {
     tables: [
       {
         key: 'reasons',
-        name: '离职类型与原因',
+        name: reasonName,
         columns: [{ key: 'count', label: '人数' }],
         rows: [{ key: 'reason', label: '合成类型 / 合成原因', cells: { count: 1 } }],
         summary: { cells: { count: 1 } },
       },
       {
-        key: places ? 'places' : levels ? 'levels' : 'sequences',
-        name: '离职人员属性',
+        key: table,
+        name: featureName,
         columns: [{ key: 'total', label: '合计' }],
-        rows: [
-          {
-            key: places ? '130000' : 'synthetic',
-            label: places ? '河北省' : levels ? '合成职级' : '合成序列',
-            cells: { total: 1 },
-          },
-        ],
+        rows: [{ key, label, cells: { total: 1 } }],
         summary: { cells: { total: 1 } },
       },
     ],
@@ -91,6 +92,44 @@ test.beforeEach(async ({ page }) => {
   );
   await page.route('**/hr-analysis/reports', (route) => route.fulfill({ json: reportCatalog() }));
 });
+
+async function verifyAppliedOutflow(page: Page, reads: URLSearchParams[], exports: URLSearchParams[]) {
+  const feature = region(page, featureName);
+  await expect(feature.getByRole('columnheader').first()).toHaveText('职务序列');
+  await expect(main(page).getByRole('combobox', { name: '分组维度' }), '展示回执允许的分组').toBeEnabled();
+  expect(reads[0]?.has('groupBy')).toBe(false);
+  expect(reads[0]?.has('employType')).toBe(false);
+  await select(page, '分组维度', '职级');
+  await query(page).click();
+  await expect(feature.getByRole('columnheader').first()).toHaveText('职级');
+  await expect(feature.getByText('合成职级')).toBeVisible();
+  await select(page, '分组维度', '工作地省份');
+  await download(page, featureName, `hr-movement-outflow-levels-${today}.csv`);
+  expect(exports.at(-1)?.get('groupBy')).toBe('level');
+  await select(page, '雇佣关系', '实习生');
+  await main(page).getByLabel('任职开始日期起').fill('2026-01-01');
+  await query(page).click();
+  await expect(main(page).getByText('请检查筛选条件和日期范围')).toBeVisible();
+  expect(reads).toHaveLength(2);
+  await main(page).getByLabel('任职开始日期止').fill('2026-03-01');
+  await query(page).click();
+  await expect(feature.getByRole('columnheader').first()).toHaveText('工作地省份');
+  await expect(feature.getByText('河北省')).toBeVisible();
+  const applied = Object.fromEntries(reads.at(-1)!);
+  expect(applied).toMatchObject({
+    employType: 'intern',
+    groupBy: 'place',
+    recordStartFrom: '2026-01-01',
+    recordStartTo: '2026-03-01',
+  });
+  for (const [name, key] of [
+    [reasonName, 'reasons'],
+    [featureName, 'places'],
+  ] as const) {
+    await download(page, name, `hr-movement-outflow-${key}-${today}.csv`);
+    expect(Object.fromEntries(exports.at(-1)!)).toEqual({ ...applied, table: key });
+  }
+}
 
 test('AC-HA-F605-13 流出按成功结果逐表下载，草稿维度不改变文件，撤权丢弃迟到附件且不重放', async ({ page }) => {
   const delayed = deferred();
@@ -126,48 +165,14 @@ test('AC-HA-F605-13 流出按成功结果逐表下载，草稿维度不改变文
     return csv(route, `hr-movement-outflow-${table}-${today}.csv`, '合计,1\r\n');
   });
   await page.goto('/hr-movement-reports/outflow');
-  const feature = main(page).getByRole('region', { name: '离职人员属性', exact: true });
-  await expect(feature.getByRole('columnheader').first()).toHaveText('职务序列');
-  await expect(main(page).getByRole('combobox', { name: '分组维度' }), '展示回执允许的分组').toBeEnabled();
-  expect(reads[0]?.has('groupBy')).toBe(false);
-  expect(reads[0]?.has('employType')).toBe(false);
-  await select(page, '分组维度', '职级');
-  await query(page).click();
-  await expect(feature.getByRole('columnheader').first()).toHaveText('职级');
-  await expect(feature.getByText('合成职级')).toBeVisible();
-  await select(page, '分组维度', '工作地省份');
-  await download(page, '离职人员属性', `hr-movement-outflow-levels-${today}.csv`);
-  expect(exports.at(-1)?.get('groupBy')).toBe('level');
-  await select(page, '雇佣关系', '实习生');
-  await main(page).getByLabel('任职开始日期起').fill('2026-01-01');
-  await query(page).click();
-  await expect(main(page).getByText('请检查筛选条件和日期范围')).toBeVisible();
-  expect(reads).toHaveLength(2);
-  await main(page).getByLabel('任职开始日期止').fill('2026-03-01');
-  await query(page).click();
-  await expect(feature.getByRole('columnheader').first()).toHaveText('工作地省份');
-  await expect(feature.getByText('河北省')).toBeVisible();
-  const applied = Object.fromEntries(reads.at(-1)!);
-  expect(applied).toMatchObject({
-    employType: 'intern',
-    groupBy: 'place',
-    recordStartFrom: '2026-01-01',
-    recordStartTo: '2026-03-01',
-  });
-  for (const [name, key] of [
-    ['离职类型与原因', 'reasons'],
-    ['离职人员属性', 'places'],
-  ]) {
-    await download(page, name!, `hr-movement-outflow-${key}-${today}.csv`);
-    expect(Object.fromEntries(exports.at(-1)!)).toEqual({ ...applied, table: key });
-  }
-
+  await verifyAppliedOutflow(page, reads, exports);
+  const feature = region(page, featureName);
   pause = true;
   try {
     await actionButton(feature, '下载').click();
     await expect.poll(() => exports.length).toBe(4);
     permitted = false;
-    await actionButton(main(page).getByRole('region', { name: '离职类型与原因' }), '下载').click();
+    await actionButton(region(page, reasonName), '下载').click();
     await expect(main(page).getByText('无权导出该报表')).toBeVisible();
     await expect(main(page).getByRole('table')).toHaveCount(0);
     await expect(main(page).getByRole('combobox', { name: '分组维度' })).toHaveCount(0);

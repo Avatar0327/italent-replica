@@ -148,7 +148,7 @@ test('AC-FE-R2f-08 从页签访问流入、流出和编制，三页复用基础�
     await expect(main(page).getByLabel('包含下级', { exact: true })).toHaveCount(0);
     await expect(main(page).getByRole('navigation', { name: '组织层级' })).toHaveCount(0);
     await expect(actionButton(main(page), '下载')).toHaveCount(code === 'outflow' ? 2 : 1);
-    const expectedLabel = code === 'inflow' ? '职务序列' : code === 'outflow' ? '离职类型 / 原因' : '编制对象';
+    const expectedLabel = { inflow: '职务序列', outflow: '离职类型 / 原因', establishment: '编制对象' }[code];
     await expect(reportGroup.getByRole('columnheader').first()).toHaveText(expectedLabel);
     if (code === 'outflow')
       await expect(group(page, sequenceName).getByRole('columnheader').first()).toHaveText('职务序列');

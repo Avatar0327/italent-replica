@@ -116,22 +116,19 @@ function FilterControl({
   change(value: string): void;
 }) {
   const value = draft[field.key] ?? '';
-  if (field.options)
+  if (field.options) {
+    const emptyLabel = field.emptyOption ?? (roster ? m.rosterStatuses : m.all);
+    const prependEmpty = field.emptyOption !== undefined || !['employType', 'groupBy'].includes(field.key);
     return (
       <Select
         aria-label={field.label}
         value={value}
         disabled={busy}
-        options={
-          field.emptyOption
-            ? [{ value: '', label: field.emptyOption }, ...field.options]
-            : field.key === 'employType' || field.key === 'groupBy'
-              ? field.options
-              : [{ value: '', label: roster ? m.rosterStatuses : m.all }, ...field.options]
-        }
+        options={prependEmpty ? [{ value: '', label: emptyLabel }, ...field.options] : field.options}
         onChange={change}
       />
     );
+  }
   return (
     <Input
       aria-label={field.label}
