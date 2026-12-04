@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Tx } from '@italent/db';
 import { addDays, resolveLateExecution, resolveLateLeave, tenantLocalDate } from '@italent/domain';
+import { defaultAuthorizer, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { lockEstablishment } from '../establishment/store.js';
+import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
@@ -15,8 +17,17 @@ import { loadPlannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
 import { materializeEmploymentRecord } from './write-service.js';
 
-/** §6.4：只有调度队列构造系统身份。空身份沿用原区间门禁。 */
-export type RebuildActor = { readonly kind: 'system' } | null;
+/** §6.4：只有调度队列构造系统身份，操作人缺少注入时按空范围。 */
+export type RebuildActor =
+  | { readonly kind: 'system' }
+  | { readonly kind: 'operator'; readonly scope: ModuleScope; readonly authorize: Authorizer };
+
+export function operatorRebuildActor({
+  scope = EMPTY_SCOPE,
+  authorize = defaultAuthorizer,
+}: Pick<EmploymentContext, 'scope' | 'authorize'> = {}): RebuildActor {
+  return { kind: 'operator', scope, authorize };
+}
 
 export interface LandingOptions {
   readonly trigger: ActivationTrigger;
@@ -35,6 +46,7 @@ interface LateLanding {
   readonly p: string;
   readonly a: string;
   readonly baselineWindow: LateWindow;
+  readonly actor: RebuildActor;
   readonly input?: RebuildInput;
   readonly prechecked?: boolean;
   readonly repositionFailure?: unknown;
@@ -59,7 +71,7 @@ function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
   });
 }
 
-/** F-036 §10.2：条件 a、h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
+/** F-036 §10.2：条件 h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
 const canRebuild = (landing: LateLanding) => landing.input !== undefined;
 
 export async function beginLanding(
@@ -95,17 +107,15 @@ export async function beginLanding(
   if (!(resolved?.late ?? resolveLateExecution({ plannedEffectiveDate: p, executionDate: a }).late))
     return bindLanding(tx, { ...base, record, exit, late: false });
 
-  const scheduler =
-    options.trigger === 'scheduler' &&
-    options.actor?.kind === 'system' &&
-    ctx.userId === SYSTEM_USER_ID &&
-    kind === 'transfer';
-  // 调度在员工闭包后已取齐业务头。组织、编制只取锁，规划期间不更改编制。
-  if (scheduler) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
+  const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
+  const actor = scheduler || options.actor.kind === 'operator' ? options.actor : operatorRebuildActor();
+  const rebuild = kind === 'transfer';
+  // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
+  if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
   const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a);
-  const input = scheduler ? await readRebuildInput(tx, ctx, business, record, p, a) : undefined;
-  const late = { p, a, baselineWindow, input };
+  const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a) : undefined;
+  const late = { p, a, baselineWindow, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
   const prechecked = precheck ? canRebuild(late) : undefined;
   if (prechecked === false) assertNoRebuildRequired(late);
@@ -131,7 +141,7 @@ export async function finishLanding(tx: Tx, ctx: EmploymentContext, landing: Lan
     if (!enabled) assertNoRebuildRequired(late);
     if (late.repositionFailure) throw late.repositionFailure;
     if (enabled && late.input) {
-      await applyRebuildPlan(tx, ctx, business, record, late.input, late.a);
+      await applyRebuildPlan(tx, ctx, business, record, late.input, late.a, late.actor);
       return;
     }
   }

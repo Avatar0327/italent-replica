@@ -12,7 +12,8 @@ it('AC-ORG-44 受限 HR 首次重试重算每条目标并审计，缩到调入�
   x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
   const { revision } = await x.business();
   const key = randomUUID();
-  x.restrict([x.from, x.to]);
+  // 首次仅有调入部门和该员工的可见范围，调出部门的 O 不具备直接编辑范围。
+  x.restrict([x.to], { includeEmployee: true });
   const first = await x.w.json(await x.retry(revision, key));
   expect(first).toMatchObject({ status: 'effective' });
   await x.expectRebuilt();

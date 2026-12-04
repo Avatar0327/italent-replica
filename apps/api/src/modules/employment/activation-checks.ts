@@ -1,4 +1,4 @@
-import { beginLanding, finishLanding, type LandingOptions } from './late-rebuild.js';
+import { operatorRebuildActor, beginLanding, finishLanding, type LandingOptions } from './late-rebuild.js';
 import { ENTRY_KINDS } from './employee-status.js';
 import { assertPredecessorsSettled } from './linkage-dependency.js';
 import { resolveLateExecution, tenantLocalDate } from '@italent/domain';
@@ -203,7 +203,7 @@ export async function activateWithJudgement(
   tx: Tx,
   ctx: EmploymentContext,
   item: PendingActivation,
-  options: LandingOptions = { trigger: 'retry', actor: null },
+  options: LandingOptions = { trigger: 'retry', actor: operatorRebuildActor() },
 ): Promise<ActivationFailure | null> {
   // 定时生效与重试都属于迟到执行：联动按实际执行日对齐（DEC-186，transfer/linkage/execute.ts）。
   ctx = { ...ctx, deferredExecution: true };

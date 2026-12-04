@@ -865,7 +865,7 @@ function registerActivation(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             )
           : sameOrderScopeGuard(deps, ctx, {
               ...transferReceiptNames(current.kind),
-              lock: { businessId: id }, // 员工行 → 业务头 → 封口 → 读授权（F-560）
+              lock: { businessId: id, allHeads: true }, // 重建可能写其他任职头（F-036 §6.3）
               writeScope: { businessId: id, employeeId: current.employeeId },
               authorize: (_tx, scoped) => requireEmploymentWrite(scoped, 'update', {}, 'Employment.RetryActivation'),
             }),

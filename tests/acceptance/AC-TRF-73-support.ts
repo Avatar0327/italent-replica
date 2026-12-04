@@ -80,9 +80,21 @@ export async function operatorScene(db: Db, label: string, late = true) {
   w.setNow(AT);
   const { rights, authorize } = revocable();
   const api = tenantApi(db, { authorize, clock: w.clock });
-  const restrict = (orgIds: readonly string[], writePlace = true) => {
+  const restrict = (
+    orgIds: readonly string[],
+    { writePlace = true, currentEmployment = true, includeEmployee = false } = {},
+  ) => {
     // 仅在命令事务内返回收窄后的任职权限，验证入口权限不能替代重建权限。
-    rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: orgScope(tenant.id, DAY, ...orgIds) };
+    const scope = orgScope(tenant.id, DAY, ...orgIds);
+    rights.objectScopes = {
+      [MODULE_OBJECTS.employmentRecord.code]: {
+        ...scope,
+        terms: [
+          ...(currentEmployment ? scope.terms! : [{ dimension: 'organization' as const, orgIds, personIds: [] }]),
+          ...(includeEmployee ? [{ dimension: 'management' as const, orgIds: [], personIds: [employee.id] }] : []),
+        ],
+      },
+    };
     rights.deny = writePlace ? undefined : deniesFieldWrite('place');
   };
   const approve = (body: object = {}, user = assignee.userId) =>

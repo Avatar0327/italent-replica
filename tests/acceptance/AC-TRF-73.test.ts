@@ -17,27 +17,34 @@ describe.each([false, true])('AC-TRF-73 编辑并同意=%s', (edit) => {
     ['乙：工作地无写权', FIELD, 'field'],
   ])('%s：审批完成，重建零写入', async (_label, code, denial) => {
     const x = await operatorScene(database().db, 'f036-approval-refused');
-    x.restrict(denial === 'before' ? [x.to] : denial === 'after' ? [x.from] : [x.from, x.to], denial !== 'field');
+    x.restrict(denial === 'before' ? [x.to] : denial === 'after' ? [x.from] : [x.from, x.to], {
+      writePlace: denial !== 'field',
+      // 只授权旧部门，避免“员工当前范围内”本身覆盖写后部门。
+      currentEmployment: denial !== 'after',
+    });
     x.expectApproved(await x.w.json<InstanceView>(await x.approve(request)));
     x.expectApproved(await x.instance());
-    expect(await x.business()).toMatchObject({
+    expect.soft(await x.business()).toMatchObject({
       status: 'approved',
       record: null,
       fields: { remarks: edit ? '节点填写' : '原备注' },
       activation: { status: 'failed', failureCount: 1, failureReason: 'RULE_REJECTED' },
     });
     const after = await x.state();
-    expect(after.timeline).toEqual(x.before.timeline);
-    expect(after.commands).toEqual(x.before.commands);
+    expect.soft(after.timeline).toEqual(x.before.timeline);
+    expect.soft(after.commands).toEqual(x.before.commands);
     const payloads = x.before.payloads.filter(({ id }) => id === x.application.id);
-    expect(after.payloads).toEqual(
-      edit
-        ? [...x.before.payloads, { id: x.application.id, version: payloads.at(-1)!.version + 1, date: x.planned }].sort(
-            (a, b) => a.id.localeCompare(b.id) || a.version - b.version,
-          )
-        : x.before.payloads,
-    );
-    expect(after.origins).toEqual(
+    expect
+      .soft(after.payloads)
+      .toEqual(
+        edit
+          ? [
+              ...x.before.payloads,
+              { id: x.application.id, version: payloads.at(-1)!.version + 1, date: x.planned },
+            ].sort((a, b) => a.id.localeCompare(b.id) || a.version - b.version)
+          : x.before.payloads,
+      );
+    expect.soft(after.origins).toEqual(
       edit
         ? [
             ...x.before.origins,
@@ -51,7 +58,7 @@ describe.each([false, true])('AC-TRF-73 编辑并同意=%s', (edit) => {
           ]
         : x.before.origins,
     );
-    expect(await x.audits()).toEqual([]);
+    expect.soft(await x.audits()).toEqual([]);
     expect(await x.failures()).toEqual([ruleFailure(code)]);
   });
 
@@ -67,7 +74,7 @@ describe.each([false, true])('AC-TRF-73 编辑并同意=%s', (edit) => {
 
 it('AC-TRF-73 非迟到的普通同意：空任职范围仍按审批基线落地', async () => {
   const x = await operatorScene(database().db, 'f036-on-time-approval', false);
-  x.restrict([], false);
+  x.restrict([], { writePlace: false });
   x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
   expect(await x.business()).toMatchObject({
     status: 'effective',
@@ -95,7 +102,7 @@ it('AC-TRF-73 非办理人 403，待办和申请未推进', async () => {
 
 it('AC-TRF-73 仅有范围的 HR 重试仍失败，补足字段写权后重新提交成功', async () => {
   const x = await operatorScene(database().db, 'f036-hr-retry');
-  x.restrict([x.from, x.to], false);
+  x.restrict([x.from, x.to], { writePlace: false });
   x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
   await expect(x.w.json(await x.retry())).resolves.toMatchObject({
     status: 'approved',
