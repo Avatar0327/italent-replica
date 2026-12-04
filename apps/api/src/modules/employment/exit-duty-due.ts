@@ -22,12 +22,13 @@ interface DueExit {
   readonly employeeId: string;
 }
 
-/** 清空计划保留历史版本，须先取最新版本再判断有没有职责。 */
-const dueCondition = (tenantId: string, today: string) => sql`
+const dueState = (tenantId: string, today: string) => sql`
   e.tenant_id=${tenantId} AND e.duty_transfer_timing='specified_date' AND e.duty_transfer_date<=${today}::date
   AND (SELECT s.state FROM employment_state_events s WHERE s.tenant_id=e.tenant_id AND s.business_id=e.business_id
-    ORDER BY s.event_no DESC LIMIT 1) = 'approved'
-  AND EXISTS (
+    ORDER BY s.event_no DESC LIMIT 1) = 'approved'`;
+
+/** 清空计划保留历史版本，须先取最新版本再判断有没有职责。 */
+const pendingPlan = sql`EXISTS (
     SELECT 1 FROM transfer_linkage_duties d
     WHERE d.tenant_id=e.tenant_id AND d.version_id=(
       SELECT v.id FROM transfer_linkage_versions v
@@ -38,15 +39,15 @@ const dueCondition = (tenantId: string, today: string) => sql`
   AND NOT EXISTS (SELECT 1 FROM transfer_linkage_runs r WHERE r.tenant_id=e.tenant_id AND r.business_id=e.business_id)`;
 
 /** DEC-1041：按不随改期变化的业务单 ID 推进，忙锁跳过的单由下一轮重扫。 */
-async function* dueExits(db: Db, tenantId: string, today: string) {
+async function* dueExits(db: Db, tenantId: string, today: string, pageSize: number) {
   for (let after: string | null = null; ;) {
     const cursor: string | null = after;
     const page: DueExit[] = await withTenant(db, tenantId, async (tx) =>
       rowsOf<DueExit>(
         await tx.execute(sql`SELECT e.business_id AS "businessId", e.employee_id AS "employeeId"
-          FROM exit_requests e WHERE ${dueCondition(tenantId, today)}
+          FROM exit_requests e WHERE ${dueState(tenantId, today)} AND ${pendingPlan}
             ${cursor ? sql`AND e.business_id>${cursor}::uuid` : sql``}
-          ORDER BY e.business_id LIMIT ${EXITS_PER_PAGE}`),
+          ORDER BY e.business_id LIMIT ${pageSize}`),
       ),
     );
     if (!page.length) return;
@@ -60,6 +61,7 @@ export async function runDueExitDutyTransfers(
   tenant: { readonly id: string; readonly timezone: string },
   now: Date,
   commandId: string,
+  pageSize = EXITS_PER_PAGE,
 ): Promise<DutyTransferRun> {
   const today = tenantLocalDate(now, tenant.timezone);
   const ctx: EmploymentContext = {
@@ -71,7 +73,7 @@ export async function runDueExitDutyTransfers(
     expectedRevision: 0,
   };
   const run = { completed: 0, failed: 0, skippedLocked: 0, errors: [] as DutyTransferRun['errors'][number][] };
-  for await (const exit of dueExits(db, tenant.id, today)) {
+  for await (const exit of dueExits(db, tenant.id, today, pageSize)) {
     try {
       const outcome = await withTenant(db, tenant.id, (tx) => runOne(tx, ctx, exit, today));
       if (outcome === 'busy') run.skippedLocked += 1;
@@ -94,10 +96,10 @@ async function runOne(
 ) {
   const lock = await lockTransferParticipants(tx, ctx, exit.employeeId, [], { skipLocked: true });
   if (lock !== 'acquired') return 'busy' as const;
-  // 锁后重读：等锁期间可能已被确认 / 落地 / 撤销 / 改期，不再满足到期条件就当没有
+  // 锁后重读状态和日期；是否已有执行行及最新计划是否清空，由同一事务的 applyDutyTransfer 复核。
   const [still] = rowsOf<{ date: string }>(
     await tx.execute(sql`SELECT e.duty_transfer_date::text AS date FROM exit_requests e
-      WHERE e.business_id=${exit.businessId}::uuid AND ${dueCondition(ctx.tenantId, today)}`),
+      WHERE e.business_id=${exit.businessId}::uuid AND ${dueState(ctx.tenantId, today)}`),
   );
   if (!still) return { completed: 0, failed: 0 };
   const items = await executeExitDutyTransfer(

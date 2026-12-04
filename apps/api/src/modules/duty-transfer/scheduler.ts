@@ -62,23 +62,23 @@ export const runErrorCode = (error: unknown) => {
   return cause instanceof AppError || cause instanceof EmploymentError ? cause.code : 'INTERNAL_ERROR';
 };
 
-function duePeoplePage(db: Db, tenantId: string, today: string, after: string | null) {
+function duePeoplePage(db: Db, tenantId: string, today: string, after: string | null, pageSize: number) {
   return withTenant(db, tenantId, async (tx) => {
     const people = rowsOf<{ employeeId: string }>(
       await tx.execute(sql`SELECT DISTINCT employee_id AS "employeeId" FROM duty_transfer_records
         WHERE tenant_id=${tenantId} AND source=${DUTY_TRANSFER_SOURCE.menu}
           AND status=${DUTY_TRANSFER_STATUS.unfinished} AND failure_code IS NULL AND transfer_date<=${today}::date
           ${after ? sql`AND employee_id>${after}::uuid` : sql``}
-        ORDER BY employee_id LIMIT ${PEOPLE_PER_PAGE}`),
+        ORDER BY employee_id LIMIT ${pageSize}`),
     );
     return { people, snapshot: await dueRevisions(tx, tenantId, people, today) };
   });
 }
 
 /** DEC-1041：游标取本页最后一名候选，忙锁不会挡住后续页；下轮从头重新扫描。 */
-async function* duePeople(db: Db, tenantId: string, today: string) {
+async function* duePeople(db: Db, tenantId: string, today: string, pageSize: number) {
   for (let after: string | null = null; ;) {
-    const { people, snapshot } = await duePeoplePage(db, tenantId, today, after);
+    const { people, snapshot } = await duePeoplePage(db, tenantId, today, after, pageSize);
     if (!people.length) return;
     after = people.at(-1)!.employeeId;
     for (const { employeeId } of people) yield { employeeId, revisions: snapshot.get(employeeId) };
@@ -90,6 +90,7 @@ export async function runDueMenuDutyTransfers(
   tenant: { readonly id: string; readonly timezone: string },
   now: Date,
   commandId: string,
+  pageSize = PEOPLE_PER_PAGE,
 ): Promise<DutyTransferRun> {
   const today = tenantLocalDate(now, tenant.timezone);
   const ctx: EmploymentContext = {
@@ -101,7 +102,7 @@ export async function runDueMenuDutyTransfers(
     expectedRevision: 0,
   };
   const run = { completed: 0, failed: 0, skippedLocked: 0, errors: [] as DutyTransferRun['errors'][number][] };
-  for await (const { employeeId, revisions } of duePeople(db, tenant.id, today)) {
+  for await (const { employeeId, revisions } of duePeople(db, tenant.id, today, pageSize)) {
     try {
       const outcome = await withTenant(db, tenant.id, (tx) => runPerson(tx, ctx, employeeId, today));
       if (outcome === 'busy') run.skippedLocked += 1;

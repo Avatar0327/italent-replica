@@ -21,23 +21,56 @@ import { testDbMode, useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
 import { runDueMenuDutyTransfers } from '../../apps/api/src/modules/duty-transfer/scheduler.js';
 import { runDueExitDutyTransfers } from '../../apps/api/src/modules/employment/exit-duty-due.js';
+import { currentDuties } from '../../apps/api/src/modules/duty-transfer/duties.js';
+import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
+import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
+import { createOrganization } from '../../apps/api/src/modules/org/write-service.js';
 import * as transferLocks from '../../apps/api/src/modules/employment/transfer-locks.js';
-import { dutyExitWorld } from './AC-DT-exit-support.js';
-import { menuWorld } from './AC-DT-menu-support.js';
+import { seedTenantWithMember } from './support/tenant-api.js';
 
-type PeopleWorld = Awaited<ReturnType<typeof menuWorld>>;
+type PeopleWorld = Awaited<ReturnType<typeof pagingWorld>>;
 
 const database = useTestDb();
 const DUE = '2026-10-12';
 const NOW = new Date(`${DUE}T02:00:00Z`);
-const TOTAL = 250;
+// 4 + 4 + 1：末单必须跨过两个满页执行。
+const PAGE_SIZE = 4;
+const TOTAL = 2 * PAGE_SIZE + 1;
 const BUSY = 2;
 const result = (completed: number, skippedLocked = 0) => ({ completed, failed: 0, skippedLocked, errors: [] });
 
+/** 调度直接从已批准单据开始，只需租户、操作人和一个在用部门。 */
+async function pagingWorld(db: Db, label: string) {
+  const { tenant, user } = await seedTenantWithMember(db, label);
+  const department = await withTenant(db, tenant.id, (tx) =>
+    createOrganization(
+      tx,
+      {
+        tenantId: tenant.id,
+        userId: user.id,
+        rootName: tenant.name,
+        timezone: tenant.timezone,
+        now: NOW,
+        commandId: randomUUID(),
+        expectedRevision: 0,
+      },
+      { name: '合成转交部门', establishedOn: '2026-01-01', parents: { admin: { parentId: tenant.id } } },
+    ),
+  );
+  const sqlRows = <T>(statement: ReturnType<typeof sql>) =>
+    withTenant(db, tenant.id, async (tx) => rowsOf<T>(await tx.execute(statement)));
+  const managerOf = (employeeId: string) =>
+    withTenant(
+      db,
+      tenant.id,
+      async (tx) => (await findCurrentRecord(tx, tenant.id, employeeId, DUE))?.fields.directManagerId ?? null,
+    );
+  return { tenant, user, departmentId: department.id, sqlRows, managerOf };
+}
+
 /** 批量建入职版本链与下属关系，调度使用真实读模型、执行器和台账。 */
 async function people(db: Db, world: PeopleWorld) {
-  const tenantId = world.session.tenant.id;
-  const receiverId = world.employee.id;
+  const tenantId = world.tenant.id;
   const entryDate = '2026-09-01';
   const person = (name: string, directManagerId: string | null) => ({
     employeeId: randomUUID(),
@@ -51,12 +84,13 @@ async function people(db: Db, world: PeopleWorld) {
     const holder = person(`合成转交人${i}`, null);
     return { holder, subordinate: person(`合成下属${i}`, holder.employeeId) };
   });
-  const rows = pairs.flatMap(({ holder, subordinate }) => [holder, subordinate]);
+  const receiver = person('合成接收人', null);
+  const rows = [receiver, ...pairs.flatMap(({ holder, subordinate }) => [holder, subordinate])];
   const employment = (row: (typeof rows)[number]) => ({
     tenantId,
     employeeId: row.employeeId,
     kind: 'hire',
-    departmentId: world.from.id,
+    departmentId: world.departmentId,
     directManagerId: row.directManagerId,
     employeeStatus: EMPLOYEE_STATUS.probation,
     entryStatus: ENTRY_STATUS.normal,
@@ -128,12 +162,12 @@ async function people(db: Db, world: PeopleWorld) {
     employeeId: holder.employeeId,
     staffId: holder.staffId,
     subordinateId: subordinate.employeeId,
-    receiverId,
+    receiverId: receiver.employeeId,
   }));
 }
 
 async function seedMenu(db: Db, world: PeopleWorld) {
-  const { tenant, user } = world.session;
+  const { tenant, user } = world;
   const targets = (await people(db, world)).map((person) => ({ ...person, id: randomUUID() }));
   await withTenant(db, tenant.id, (tx) =>
     tx.insert(dutyTransferRecords).values(
@@ -157,7 +191,7 @@ async function seedMenu(db: Db, world: PeopleWorld) {
 }
 
 async function seedExits(db: Db, world: PeopleWorld) {
-  const { tenant, user } = world.session;
+  const { tenant, user } = world;
   const tenantId = tenant.id;
   const targets = (await people(db, world)).map((person) => ({
     ...person,
@@ -262,58 +296,68 @@ async function withBusyEmployees<T>(db: Db, tenantId: string, ids: readonly stri
   }
 }
 
-it('AC-DT-F614 菜单转交跨页处理 250 人，忙锁留到下一轮，每条只结算一次', async () => {
+it('AC-DT-F614 菜单转交跨三页，忙锁留到下一轮，每条只结算一次', async () => {
   const db = database().db;
-  const world = await menuWorld(db, 'F614-菜单游标');
-  const tenant = world.session.tenant;
+  const world = await pagingWorld(db, 'f614-menu');
+  const { tenant } = world;
   const targets = await seedMenu(db, world);
-  const busy = [targets[17]!, targets[99]!];
+  const busy = [targets[0]!, targets[PAGE_SIZE - 1]!];
   const busyIds = busy.map(({ employeeId }) => employeeId);
-  const scheduler = () => runDueMenuDutyTransfers(db, tenant, NOW, randomUUID());
+  const scheduler = () => runDueMenuDutyTransfers(db, tenant, NOW, randomUUID(), PAGE_SIZE);
   const ledger = () =>
     world.sqlRows<{ id: string; status: number; attempts: number }>(sql`
       SELECT id, status, attempt_count AS attempts FROM duty_transfer_records WHERE tenant_id=${tenant.id}`);
 
   const first = await withBusyEmployees(db, tenant.id, busyIds, scheduler);
-  expect(first, '同一轮须处理全部未锁的 248 人').toEqual(result(TOTAL - BUSY, BUSY));
+  expect(first, '同一轮须处理全部未锁的职责转交').toEqual(result(TOTAL - BUSY, BUSY));
   const entries = new Map((await ledger()).map((row) => [row.id, row]));
   expect(entries.size).toBe(TOTAL);
   for (const { id, employeeId } of targets) {
     const locked = busyIds.includes(employeeId);
     expect(entries.get(id)).toEqual({ id, status: locked ? 0 : 1, attempts: locked ? 0 : 1 });
   }
-  expect(await world.managerOf(targets[249]!.subordinateId, DUE)).toBe(targets[249]!.receiverId);
-  expect(await world.managerOf(busy[0]!.subordinateId, DUE)).toBe(busy[0]!.employeeId);
+  const last = targets.at(-1)!;
+  expect(await world.managerOf(last.subordinateId)).toBe(last.receiverId);
+  expect(await world.managerOf(busy[0]!.subordinateId)).toBe(busy[0]!.employeeId);
 
   expect(await scheduler()).toEqual(result(BUSY));
-  expect(await world.managerOf(busy[0]!.subordinateId, DUE)).toBe(busy[0]!.receiverId);
+  expect(await world.managerOf(busy[0]!.subordinateId)).toBe(busy[0]!.receiverId);
   expect(await scheduler()).toEqual(result(0));
   expect(await ledger()).toEqual(expect.arrayContaining(targets.map(({ id }) => ({ id, status: 1, attempts: 1 }))));
 }, 120_000);
 
-it('AC-DT-F614 离职指定日期转交跨页处理 250 单，忙锁留到下一轮，每单只落一条联动', async () => {
+it('AC-DT-F614 离职指定日期转交跨三页，忙锁留到下一轮，每单只落一条联动', async () => {
   const db = database().db;
-  const world = await dutyExitWorld(db, 'F614-离职游标');
-  const tenant = world.session.tenant;
+  const world = await pagingWorld(db, 'f614-exit');
+  const { tenant } = world;
   const targets = await seedExits(db, world);
-  const busy = [targets[17]!, targets[99]!];
+  const busy = [targets[0]!, targets[PAGE_SIZE - 1]!];
   const busyIds = busy.map(({ employeeId }) => employeeId);
-  const scheduler = () => runDueExitDutyTransfers(db, tenant, NOW, randomUUID());
-  const runs = async () =>
-    (
-      await world.sqlRows<{ id: string }>(sql`
-      SELECT business_id AS id FROM transfer_linkage_runs WHERE tenant_id=${tenant.id} ORDER BY business_id
-    `)
-    ).map(({ id }) => id);
+  const scheduler = () => runDueExitDutyTransfers(db, tenant, NOW, randomUUID(), PAGE_SIZE);
+  const runs = () =>
+    world.sqlRows<{ id: string; items: number; attempts: number }>(sql`
+      SELECT r.business_id AS id, count(i.id)::int AS items, min(i.attempt_count)::int AS attempts
+      FROM transfer_linkage_runs r LEFT JOIN transfer_linkage_items i
+        ON i.tenant_id=r.tenant_id AND i.business_id=r.business_id
+      WHERE r.tenant_id=${tenant.id}
+      GROUP BY r.business_id ORDER BY r.business_id
+    `);
+  const executed = ({ id }: { id: string }) => ({ id, items: 1, attempts: 1 });
 
   const first = await withBusyEmployees(db, tenant.id, busyIds, scheduler);
-  expect(first, '同一轮须处理全部未锁的 248 单').toEqual(result(TOTAL - BUSY, BUSY));
-  expect(await runs()).toEqual(targets.filter(({ employeeId }) => !busyIds.includes(employeeId)).map(({ id }) => id));
-  expect(await world.managerOf(targets[249]!.subordinateId, DUE)).toBe(targets[249]!.receiverId);
-  expect(await world.managerOf(busy[0]!.subordinateId, DUE)).toBe(busy[0]!.employeeId);
+  expect(first, '同一轮须处理全部未锁的离职单').toEqual(result(TOTAL - BUSY, BUSY));
+  expect(await runs()).toEqual(targets.filter(({ employeeId }) => !busyIds.includes(employeeId)).map(executed));
+  const last = targets.at(-1)!;
+  expect(await world.managerOf(last.subordinateId)).toBe(last.receiverId);
+  expect(await world.managerOf(busy[0]!.subordinateId)).toBe(busy[0]!.employeeId);
 
   expect(await scheduler()).toEqual(result(BUSY));
-  expect(await world.managerOf(busy[0]!.subordinateId, DUE)).toBe(busy[0]!.receiverId);
+  expect(await world.managerOf(busy[0]!.subordinateId)).toBe(busy[0]!.receiverId);
   expect(await scheduler()).toEqual(result(0));
-  expect(await runs()).toEqual(targets.map(({ id }) => id));
+  expect(await runs()).toEqual(targets.map(executed));
+  // 离职联动改在任职快照上，候选不能只看基础记录的旧经理。
+  const duties = await withTenant(db, tenant.id, (tx) => currentDuties(tx, tenant.id, last.receiverId, DUE));
+  expect(duties.map(({ subordinateId }) => subordinateId).sort()).toEqual(
+    targets.map(({ subordinateId }) => subordinateId).sort(),
+  );
 }, 120_000);
