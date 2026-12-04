@@ -1,0 +1,123 @@
+import { runEmploymentActivations } from '@italent/api';
+import { useTestDb } from '@italent/testkit';
+import { describe, expect, it } from 'vitest';
+import { BASE, DATE, LATER, ok, selfWorld, type SelfWorld } from './AC-TRF-F036S4-support.js';
+
+import { cmd } from './support/tenant-api.js';
+
+const db = useTestDb();
+const OWN = '/api/tenant/self-service/transfer';
+
+async function world(label: string) {
+  const s = await selfWorld(db().db, label);
+  const target = await s.w.org('合成目标部门');
+  const post = await s.jobs.post();
+  const position = await s.jobs.position(post);
+  const person = await s.employee('合成员工', { positionId: position, postId: post });
+  return { s, person, target, position, post };
+}
+
+async function approve(s: SelfWorld, draft: { id: string }, actor: string) {
+  const instance = await s.w.instanceOf(draft.id, actor);
+  await ok(await s.w.taskAction(s.reviewer.userId, s.w.pending(instance)[0]!.id, 'approve', instance.revision));
+}
+
+async function land(s: SelfWorld, draft: { id: string }, date = DATE) {
+  s.w.setNow(`${date}T02:00:00Z`);
+  const run = await runEmploymentActivations(db().db, cmd(), { tenantId: s.w.tenant.id }, { clock: s.w.clock });
+  expect(run.runs).toMatchObject([{ activated: [draft.id], failed: [] }]);
+  expect(await s.w.business(draft.id)).toMatchObject({ status: 'effective' });
+}
+
+async function ownOptions(s: SelfWorld, user: string, departmentId: string) {
+  const as = s.w.as(user);
+  const profile = await s.w.json<{ employee: { revision: number } }>(
+    await s.api.request('GET', '/api/tenant/self-service/profile', as),
+  );
+  return {
+    ...as,
+    ifMatch: profile.employee.revision,
+    idempotencyKey: 'f029-create-own',
+    body: { effectiveDate: DATE, fields: { departmentId: departmentId.toUpperCase() } },
+  };
+}
+
+describe('AC-TRF-72 本人调动真实职位归属', () => {
+  it.each([true, false])('本人预览、提交、重放与落地，跨部门=%s', async (crosses) => {
+    const { s, person, target, position } = await world(`f029-own-${crosses}`);
+    const departmentId = crosses ? target : s.source;
+    const options = await ownOptions(s, person.userId, departmentId);
+    const preview = await s.w.json(
+      await s.api.request('POST', `${OWN}/preview`, { ...s.w.as(person.userId), body: options.body }),
+    );
+    expect(preview).toMatchObject({
+      positionCleared: crosses,
+      fields: { departmentId },
+    });
+    const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
+    const replay = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
+    expect(replay.id).toBe(saved.id);
+    expect(await s.show(saved.id)).toMatchObject({ fields: { positionId: crosses ? null : position } });
+    expect(await s.originKinds(saved.id, 'preset:positionId')).toEqual(
+      crosses ? expect.arrayContaining(['inherit', 'fallback']) : ['inherit'],
+    );
+    await approve(s, saved, person.userId);
+    await land(s, saved);
+    expect(await s.w.business(saved.id)).toMatchObject({
+      record: { fields: { departmentId, positionId: crosses ? null : position } },
+    });
+  });
+
+  it('本人草稿改 B 后回落，备注保存不改变来源；改回 A 则恢复', async () => {
+    const { s, person, target, position } = await world('f029-restore');
+    const draft = await s.draftOf(person);
+    expect(await s.origin(draft.id, 'positionId')).toEqual({ value: position, kind: 'inherit' });
+    await ok(await s.patch(person, draft.id, { fields: { departmentId: target, positionId: position.toUpperCase() } }));
+    expect(await s.show(draft.id)).toMatchObject({ fields: { departmentId: target, positionId: null } });
+    await ok(await s.patch(person, draft.id, { fields: { remarks: '合成备注', positionId: null } }));
+    expect(await s.originKinds(draft.id, 'preset:positionId')).toHaveLength(2);
+    await ok(await s.patch(person, draft.id, { fields: { departmentId: s.source } }));
+    expect(await s.origin(draft.id, 'positionId')).toEqual({ value: position, kind: 'inherit' });
+    expect(await s.originKinds(draft.id, 'preset:positionId')).toEqual(
+      expect.arrayContaining(['inherit', 'fallback', 'restore']),
+    );
+  });
+
+  it('审批节点可补目标部门职位，落地保留审批来源', async () => {
+    const { s, person, target, post } = await world('f029-approval');
+    const options = await ownOptions(s, person.userId, target);
+    const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
+    const position = await s.jobs.position(post, target);
+    await s.reviewEdit(person, saved.id, { positionId: position });
+    expect(await s.origin(saved.id, 'positionId')).toEqual({ value: position, kind: 'approval-edit' });
+    await approve(s, saved, person.userId);
+    await land(s, saved);
+    expect(await s.w.business(saved.id)).toMatchObject({ record: { fields: { positionId: position } } });
+  });
+
+  it('历史任职补职位仅向后替换匹配值，来源登记为 HR 补录与向后更新', async () => {
+    const { s, person, target, post } = await world('f029-history');
+    const options = await ownOptions(s, person.userId, target);
+    const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
+    await approve(s, saved, person.userId);
+    await land(s, saved);
+
+    const later = await s.w.json<{ id: string }>(
+      await s.w.request(s.w.hr.id, 'POST', `${BASE}/employees/${person.employeeId}/businesses`, {
+        ifMatch: (await ownOptions(s, person.userId, target)).ifMatch,
+        body: {
+          kind: 'transfer',
+          mode: 'direct',
+          effectiveDate: LATER,
+          fields: { departmentId: target, positionId: null },
+        },
+      }),
+      201,
+    );
+    s.w.setNow('2026-11-01T02:00:00Z');
+    const position = await s.jobs.position(post, target);
+    await ok(await s.hrEditCurrent(person, { positionId: position }, undefined, saved.id));
+    expect(await s.origin(saved.id, 'positionId')).toEqual({ value: position, kind: 'hr-record' });
+    expect(await s.origin(later.id, 'positionId')).toEqual({ value: position, kind: 'forward-update' });
+  });
+});
