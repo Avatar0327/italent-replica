@@ -73,8 +73,8 @@ async function requireFormDelegation(tx: Tx, ctx: TenantContext, id: string, loc
 
 type LockedTask = Awaited<ReturnType<typeof lockIntegrationTask>>;
 
-async function requireCurrentDelegation(tx: Tx, ctx: BusinessContext, { plan, task }: LockedTask) {
-  await requireFormDelegation(tx, ctx, task.id, true);
+async function requireCurrentDelegation(tx: Tx, ctx: BusinessContext, { plan, task }: LockedTask, lock = true) {
+  await requireFormDelegation(tx, ctx, task.id, lock);
   const resolved = await resolveIntegrationAssignees(tx, plan, task, tenantLocalDate(ctx.now, ctx.timezone));
   if (!resolved.users?.includes(ctx.userId)) throw integrationMissing();
 }
@@ -92,18 +92,18 @@ export async function requireBoundIntegrationActor(
 
 async function checkedTask(
   tx: Tx,
-  deps: MyIntegrationAccess,
+  deps: MyIntegrationAccess & { readonly processRegistrations?: IntegrationProcessRegistrations },
   ctx: BusinessContext,
   id: string,
-  registrations: IntegrationProcessRegistrations,
+  lock: boolean,
 ): Promise<LockedTask & { process?: IntegrationProcessAdapter }> {
   const { authorize, fields } = await requireFormFields(tx, deps, ctx);
   await requireFormDelegation(tx, ctx, id, false);
-  const locked = await lockIntegrationTask(tx, ctx.tenantId, id, ctx);
-  await requireCurrentDelegation(tx, ctx, locked);
+  const locked = await lockIntegrationTask(tx, ctx.tenantId, id, lock ? ctx : undefined);
+  await requireCurrentDelegation(tx, ctx, locked, lock);
   const { plan, task } = locked;
   if (task.action?.type === 'process') {
-    const process = boundProcessAdapter(frozenProcessType(task), registrations);
+    const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
     requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
     await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
     return { ...locked, process };
@@ -121,7 +121,7 @@ async function checkedTask(
 }
 
 export async function requireIntegrationFormReceipt(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string) {
-  await checkedTask(tx, deps, { ...ctx, now: deps.clock(), commandId: '', expectedRevision: 0 }, id, {});
+  await checkedTask(tx, deps, { ...ctx, now: deps.clock(), commandId: '', expectedRevision: 0 }, id, true);
 }
 
 const valuesByKind = { text: z.string(), number: z.number(), boolean: z.boolean(), date: z.iso.date() };
@@ -146,13 +146,14 @@ function validatedForm(task: IntegrationTaskRow, values: Record<string, unknown>
 }
 
 export function completeIntegrationForm(
-  deps: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
+  access: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
   ctx: BusinessContext,
   id: string,
   key: string | undefined,
   values: Record<string, unknown>,
   registrations: IntegrationProcessRegistrations = {},
 ) {
+  const deps = { ...access, processRegistrations: registrations };
   let locked: Awaited<ReturnType<typeof checkedTask>>;
   return runCommand(deps.db, ctx, {
     id: key,
@@ -161,7 +162,7 @@ export function completeIntegrationForm(
     fingerprint: { action: 'integration.complete-form', id, revision: ctx.expectedRevision, values },
     guard: {
       before: async (tx) => {
-        locked = await checkedTask(tx, deps, ctx, id, registrations);
+        locked = await checkedTask(tx, deps, ctx, id, true);
       },
       replayed: async (tx) => {
         if (locked.process)

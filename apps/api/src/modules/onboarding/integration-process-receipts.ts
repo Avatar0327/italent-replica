@@ -31,7 +31,6 @@ import {
   frozenProcessType,
   latestProcessBinding,
   verifiedProcessInstance,
-  type ProcessBinding,
 } from './integration-process-lifecycle.js';
 import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
 
@@ -141,13 +140,15 @@ interface BoundReceipt {
   eventId: string;
   taskId: string;
   instanceId: string;
+  initiatorUserId: string;
   revision: number;
 }
 
 function boundReceipts(tx: Tx, ctx: BusinessContext, after?: string) {
   // §4：只从已提交的批准事件发现待处理项。已批准是终态，F-417 的看板日期刷新仍可推进实例 revision。
   return tx.execute(sql`
-    SELECT o.id AS "eventId", b.task_id AS "taskId", o.object_id AS "instanceId", o.revision
+    SELECT o.id AS "eventId", b.task_id AS "taskId", o.object_id AS "instanceId", o.revision,
+      i.initiator_user_id AS "initiatorUserId"
     FROM approval_outbox o
     JOIN onboarding_integration_process_bindings b
       ON b.tenant_id = o.tenant_id AND b.approval_instance_id = o.object_id
@@ -162,6 +163,16 @@ function boundReceipts(tx: Tx, ctx: BusinessContext, after?: string) {
         WHERE latest.tenant_id = b.tenant_id AND latest.task_id = b.task_id AND latest.launch_no > b.launch_no)
       AND (${after ?? null}::uuid IS NULL OR o.id > ${after ?? null}::uuid)
     ORDER BY o.id LIMIT 100`);
+}
+
+async function allowsBoundReceipt(authorize: () => Promise<void>) {
+  try {
+    await authorize();
+    return true;
+  } catch (error) {
+    if (!integrationDenied(error)) throw error;
+    return false;
+  }
 }
 
 async function applyBoundReceipt(
@@ -180,23 +191,23 @@ async function applyBoundReceipt(
   const type = frozenProcessType(task);
   if (binding.approvalType !== type || !(await activeProcessCycle(tx, ctx, plan))) return;
   const adapter = boundProcessAdapter(type, registrations);
-  const instance = await verifiedProcessInstance(tx, tenantId, plan, type, adapter, binding);
-  if (instance?.status !== 'approved' || instance.revision < receipt.revision) return;
-
   const actor = {
     ...ctx,
-    userId: instance.initiatorUserId,
+    userId: receipt.initiatorUserId,
     expectedRevision: task.revision,
     commandId: `integration-process-approved:${receipt.eventId}`,
   };
-  let outcome: NonNullable<ProcessBinding['approvalReceiptResult']> = 'completed';
-  try {
-    await requireBoundIntegrationActor(tx, deps, actor, locked);
-    await adapter.authorizeReceipt(tx, actor, binding);
-  } catch (error) {
-    if (!integrationDenied(error)) throw error;
-    outcome = 'discarded';
-  }
+  // 先复核并锁任务的办理关系。实例发起人在取到业务、审批锁后仍需和候选中的发起人一致。
+  const taskAllowed = await allowsBoundReceipt(() => requireBoundIntegrationActor(tx, deps, actor, locked));
+  const instance = await verifiedProcessInstance(tx, tenantId, plan, type, adapter, binding);
+  if (
+    instance?.status !== 'approved' ||
+    instance.revision < receipt.revision ||
+    instance.initiatorUserId !== actor.userId
+  )
+    return;
+  const allowed = taskAllowed && (await allowsBoundReceipt(() => adapter.authorizeReceipt(tx, actor, binding)));
+  const outcome = allowed ? 'completed' : 'discarded';
   if (outcome === 'completed') {
     // 业务单和审批实例引用保存在绑定表，任务结果与审计沿原任务对象披露口径。
     await settleLockedIntegrationTask(tx, actor, locked, {});
