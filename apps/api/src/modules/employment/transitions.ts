@@ -221,21 +221,7 @@ export async function transitionEmployment<T>(
             executionDate: tenantLocalDate(ctx.now, ctx.timezone),
           }).effectiveDate
         : payload.effectiveDate;
-    const predecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, effectiveDate);
-    const inherited = await resolveEffectiveInheritance(
-      tx,
-      ctx,
-      { ...payload, effectiveDate },
-      {
-        staffId: payload.selectedStaffId ?? predecessor?.staffId ?? '',
-        predecessor,
-      },
-    );
-    const positionApplies =
-      payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
-        ? employeePositionApplicability(tx, ctx, effectiveDate)
-        : undefined;
-    const fields = await employeePositionForChecks(inherited.fields, positionApplies);
+    const fields = await transitionEmploymentFields(tx, ctx, business, effectiveDate);
     // DEC-196：保存草稿之后组织可能已停用；提交与审批须在停用共用锁内复查。
     if (payload.kind === 'transfer')
       await assertEmploymentDepartmentAvailable(tx, ctx, fields.departmentId, effectiveDate);
@@ -289,6 +275,30 @@ export async function transitionEmployment<T>(
   if (input.action === 'submit') await clearSubmittedRegularizationDraft(tx, ctx, business);
   const finish = () => (finishReplacement ? finishReplacement() : requireSavedBusiness(tx, ctx, business.id));
   return finishEmploymentTransition<EmploymentBusiness | T>(tx, ctx, business, input.action, finish);
+}
+
+async function transitionEmploymentFields(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  effectiveDate: string,
+) {
+  const { payload } = business;
+  const predecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, effectiveDate);
+  const inherited = await resolveEffectiveInheritance(
+    tx,
+    ctx,
+    { ...payload, effectiveDate },
+    {
+      staffId: payload.selectedStaffId ?? predecessor?.staffId ?? '',
+      predecessor,
+    },
+  );
+  const positionApplies =
+    payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
+      ? employeePositionApplicability(tx, ctx, effectiveDate)
+      : undefined;
+  return employeePositionForChecks(inherited.fields, positionApplies);
 }
 
 /**

@@ -173,20 +173,6 @@ export async function editEmploymentRecord(
   await validateEmploymentReferences(tx, ctx, after.fields, record.effectiveDate, reporting, linkageDate);
   const { beforeAudit, afterAudit, changes } = recordEditDiff(record, after, hasNamedChanges);
   const origins = await editOrigins(tx, ctx, { id, business, record }, patch, after.fields, changes, linkageDate);
-  if (
-    derivedManager !== undefined &&
-    derivedManager !== record.fields.directManagerId &&
-    after.fields.positionId &&
-    linkageDate === undefined
-  )
-    origins.push({
-      fieldCode: 'preset:directManagerId',
-      originKind: 'derive-edit',
-      value: derivedManager,
-      derivationRule: 'position-manager',
-      referenceId: after.fields.positionId,
-      sourceBusinessId: id,
-    });
   if (!changes.length && !orgAdjustmentEntry) return requireSavedBusiness(tx, ctx, id);
   // DEC-292：本人调动自动置空后的历史补录也按值匹配向后更新，使用同一控编门禁。
   const standardPropagation = isForwardEditSupported({ ...record, entry, today });
@@ -326,16 +312,18 @@ function editedRecordOrigins(
     const fieldCode = forwardFieldCode(field);
     if (named.has(fieldCode)) {
       origins.push({ fieldCode, originKind: 'hr-record', value: after });
-    } else if (field === 'sequenceId' && fields.postId) {
-      // 未点名序列时，editedValues 中唯一能改写序列的是 DEC-107 职务派生。
-      origins.push({
-        fieldCode,
-        originKind: 'derive-edit',
-        value: after,
-        derivationRule: 'post-sequence',
-        referenceId: fields.postId,
-        sourceBusinessId: businessId,
-      });
+    } else {
+      const referenceId =
+        field === 'sequenceId' ? fields.postId : field === 'directManagerId' ? fields.positionId : null;
+      if (referenceId)
+        origins.push({
+          fieldCode,
+          originKind: 'derive-edit',
+          value: after,
+          derivationRule: field === 'sequenceId' ? 'post-sequence' : 'position-manager',
+          referenceId,
+          sourceBusinessId: businessId,
+        });
     }
   }
   return origins;

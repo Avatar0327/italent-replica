@@ -2,6 +2,7 @@ import {
   employeePositionApplicability,
   employeePositionForChecks,
   isEmployeeTransfer,
+  POSITION_FIELD,
 } from '../transfer/employee-position.js';
 import { validateProvinceCode } from '../insurance/province-code.js';
 import { createPendingEntryCase } from './entry-case.js';
@@ -188,30 +189,14 @@ export async function createEmploymentBusiness(
   const selected = NEW_CYCLE_KINDS.includes(normalized.kind)
     ? undefined
     : await selectEmploymentCycle(tx, ctx, employee.id, normalized);
-  const inherited = await prepareInheritance(tx, ctx, {
-    ...normalized,
-    employeeId: employee.id,
-    staffId: selected?.cycle.id,
-    retainedEmploymentForm: options.retainedEmploymentForm,
-  });
-  const initial = options.positionManagerDerivation ? withPositionManagerDerivation(inherited) : inherited;
-  const actor = originActorKind(ctx, { employeeId, selfServiceEmployeeId: ctx.selfServiceEmployeeId }, options);
-  const positionApplies =
-    normalized.kind === 'transfer' && ctx.selfServiceEmployeeId === employee.id
-      ? employeePositionApplicability(tx, ctx, normalized.effectiveDate)
-      : undefined;
-  const settled = positionApplies
-    ? await settleFieldValues(tx, ctx, undefined, initial, {
-        pending: formFieldOrigins(initial, normalized, { actor }),
-        positionApplies,
-      })
-    : undefined;
-  const prepared = settled ? applySettledFields(initial, settled) : initial;
-  const effective = await resolveEffectiveInheritance(tx, ctx, prepared, {
-    staffId: selected?.cycle.id ?? '',
-    predecessor: selected?.predecessor ?? null,
-  });
-  const effectiveFields = await employeePositionForChecks(effective.fields, positionApplies);
+  const { prepared, effectiveFields, settled, actor } = await prepareCreatedPayload(
+    tx,
+    ctx,
+    employee.id,
+    normalized,
+    selected,
+    options,
+  );
   await validatePreparedEmployment(
     tx,
     ctx,
@@ -259,6 +244,41 @@ export async function createEmploymentBusiness(
   const created = { ...payloadAudit(payload), ...pendingAudit };
   await auditEmployment(tx, ctx, 'employment.business.create', 'employment-business', id, null, created);
   return requireSavedBusiness(tx, ctx, id);
+}
+
+async function prepareCreatedPayload(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  normalized: NormalizedEmploymentInput,
+  selected: SelectedEmploymentCycle | undefined,
+  options: CreateEmploymentOptions,
+) {
+  const inherited = await prepareInheritance(tx, ctx, {
+    ...normalized,
+    employeeId: employeeId,
+    staffId: selected?.cycle.id,
+    retainedEmploymentForm: options.retainedEmploymentForm,
+  });
+  const initial = options.positionManagerDerivation ? withPositionManagerDerivation(inherited) : inherited;
+  const actor = originActorKind(ctx, { employeeId, selfServiceEmployeeId: ctx.selfServiceEmployeeId }, options);
+  const positionApplies =
+    normalized.kind === 'transfer' && ctx.selfServiceEmployeeId === employeeId
+      ? employeePositionApplicability(tx, ctx, normalized.effectiveDate)
+      : undefined;
+  const settled = positionApplies
+    ? await settleFieldValues(tx, ctx, undefined, initial, {
+        pending: formFieldOrigins(initial, normalized, { actor }),
+        positionApplies,
+      })
+    : undefined;
+  const prepared = settled ? applySettledFields(initial, settled) : initial;
+  const effective = await resolveEffectiveInheritance(tx, ctx, prepared, {
+    staffId: selected?.cycle.id ?? '',
+    predecessor: selected?.predecessor ?? null,
+  });
+  const effectiveFields = await employeePositionForChecks(effective.fields, positionApplies);
+  return { prepared, effectiveFields, settled, actor };
 }
 
 // 29 PB-R9：直接转正即“提交”，有转正流程在审批中时拒绝；申请在提交时判（transitions.ts）
@@ -506,14 +526,8 @@ export async function updateEmploymentBusiness(
     throw new AppError('CONFLICT', '审批中的申请只能由当前审批节点修改', { reason: 'APPROVAL_IN_PROGRESS' });
   }
   const before = business.payload;
-  const employeeTransfer = before.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, id));
-  // 待定在载荷里也显示为空，但审批节点显式清空须覆盖落地时的继承策略（F-036 §5.3）。
-  const approvalPositionClear =
-    employeeTransfer &&
-    options.approvalEdit === true &&
-    remaining.fields?.positionId === null &&
-    before.deferredFieldCodes.includes(POSITION_FIELD);
-  const { normalized, patch, requestFields } = normalizePatchedInput(ctx, before, remaining, approvalPositionClear);
+  const change = await prepareEmployeeAwarePatch(tx, ctx, before, remaining, options);
+  const { normalized } = change;
   await assertRegularizationApplication(tx, ctx, business, normalized);
   await assertNotBeforeCurrentCycle(tx, ctx, business.employeeId, normalized);
   await assertBusinessSequence(tx, ctx, business.employeeId, normalized);
@@ -526,14 +540,10 @@ export async function updateEmploymentBusiness(
         expectedStaffId: before.selectedStaffId,
       });
   const { prepared, effectiveFields, settled } = await prepareEditedPayload(tx, ctx, {
+    ...change,
     business,
-    normalized,
-    patch,
     selected,
     options,
-    requestFields,
-    employeeTransfer,
-    approvalPositionClear,
   });
   await validatePreparedEmployment(tx, ctx, business.employeeId, normalized.kind, prepared, effectiveFields, business);
   await validateProvinceCode(tx, remaining.fields?.placeRegionCode, 'placeRegionCode');
@@ -568,6 +578,27 @@ export async function updateEmploymentBusiness(
     business.payload.id,
   );
   return requireSavedBusiness(tx, ctx, id);
+}
+
+async function prepareEmployeeAwarePatch(
+  tx: Tx,
+  ctx: EmploymentContext,
+  before: EmploymentPayloadRow,
+  remaining: EmploymentBusinessPatch,
+  options: RescheduleOptions,
+) {
+  const employeeTransfer = before.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, before.businessId));
+  // 待定在载荷里也显示为空，但审批节点显式清空须覆盖落地时的继承策略（F-036 §5.3）。
+  const approvalPositionClear =
+    employeeTransfer &&
+    options.approvalEdit === true &&
+    remaining.fields?.positionId === null &&
+    before.deferredFieldCodes.includes(POSITION_FIELD);
+  return {
+    ...normalizePatchedInput(ctx, before, remaining, approvalPositionClear),
+    employeeTransfer,
+    approvalPositionClear,
+  };
 }
 
 function omitUnchangedInheritedFields(

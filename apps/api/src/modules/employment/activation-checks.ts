@@ -1,3 +1,4 @@
+import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { ENTRY_KINDS } from './employee-status.js';
 import { postponeLateTransfer } from './late-transfer.js';
 import { assertPredecessorsSettled } from './linkage-dependency.js';
@@ -178,7 +179,7 @@ async function precheck(tx: Tx, ctx: EmploymentContext, item: PendingActivation)
       : item.effectiveDate;
   const record = item.materialized ? await loadEmploymentRecord(tx, ctx.tenantId, businessId, effectiveDate) : null;
   const departmentId = record ? record.fields.departmentId : item.departmentId;
-  const positionId = record ? record.fields.positionId : item.positionId;
+  let positionId = record ? record.fields.positionId : item.positionId;
   const orgEnabled = (orgId: string) =>
     createTxOrgHierarchyReader(tx).isEnabled({ tenantId: ctx.tenantId, orgId: orgId as OrgId, asOf: effectiveDate });
   if (departmentId && !(await orgEnabled(departmentId)))
@@ -187,8 +188,19 @@ async function precheck(tx: Tx, ctx: EmploymentContext, item: PendingActivation)
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, departmentId, effectiveDate);
     if (disabled) return { reason: 'TARGET_ORG_DISABLED', detail: { departmentId, disabledOn: disabled.disabledOn } };
   }
-  if (positionId && !(await loadJobObject(tx, ctx.tenantId, 'positions', positionId, effectiveDate)))
-    return { reason: 'TARGET_POSITION_DISABLED', detail: { positionId } };
+  if (positionId) {
+    const position = await loadJobObject(tx, ctx.tenantId, 'positions', positionId, effectiveDate);
+    if (!position) return { reason: 'TARGET_POSITION_DISABLED', detail: { positionId } };
+    // 本人申请中保存的职位可能因有效归属变化而在落地时回落。控编预检按预计落地值判断。
+    if (
+      !record &&
+      departmentId &&
+      position.orgId !== departmentId &&
+      kind === 'transfer' &&
+      (await isEmployeeTransfer(tx, ctx, businessId))
+    )
+      positionId = null;
+  }
   const target = { businessId, employeeId, kind, departmentId, positionId, effectiveDate, fields: record?.fields };
   if (departmentId && (await establishmentExceeded(tx, ctx, target)))
     return { reason: 'ESTABLISHMENT_EXCEEDED', detail: { departmentId } };
