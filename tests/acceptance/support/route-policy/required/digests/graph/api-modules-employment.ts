@@ -1553,6 +1553,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS_CODES',
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS_CODES',
   ],
+  'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#trimModuleFields',
+  ],
   'apps/api/src/modules/employment/employment-form-routes.ts#route:GET /employment-forms': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/employment-forms.ts#listEmploymentForms',
@@ -7096,6 +7100,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/record-list.ts#projectRows': [
     'apps/api/src/modules/employment/context.ts#trimEmploymentResponse',
+    'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay',
     'apps/api/src/modules/org/org-display.ts#orgDisplays',
   ],
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': [
