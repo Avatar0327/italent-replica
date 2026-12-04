@@ -15,7 +15,7 @@ import {
   recordEventReadySql,
   type RecordEventRecheck,
 } from '../../apps/api/src/modules/employment/record-events.js';
-import { postponeLateTransfer } from '../../apps/api/src/modules/employment/late-transfer.js';
+import { beginLanding, finishLanding } from '../../apps/api/src/modules/employment/late-rebuild.js';
 import { lockEmploymentBusiness, lockEmploymentEmployee } from '../../apps/api/src/modules/employment/record-store.js';
 import type { EmploymentContext } from '../../apps/api/src/modules/employment/types.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
@@ -111,7 +111,8 @@ export async function f055World(db: Db, label: string, options: { timezone?: str
     );
     const ctx = { ...context(at), expectedRevision: Number(head!.revision) };
     const business = await lockEmploymentBusiness(tx, ctx, recordId);
-    await postponeLateTransfer(tx, ctx, business);
+    const landing = await beginLanding(tx, ctx, business, { trigger: 'retry', actor: null });
+    await finishLanding(tx, ctx, landing);
   }
 
   async function postpone(recordId: string, at: string) {

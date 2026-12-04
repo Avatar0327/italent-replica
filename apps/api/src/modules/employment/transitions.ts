@@ -8,7 +8,7 @@ import { getTenant } from '@italent/db';
 import { restoreRehireSeniority } from './rehire-seniority.js';
 import { assertRegularizationApplication } from './regularization-eligibility.js';
 import { reverseCarriedEstablishment, assertReleasedEstablishment } from '../establishment/carried-transfer.js';
-import { postponeLateTransfer } from './late-transfer.js';
+import { beginLanding, finishLanding, type LandingOptions } from './late-rebuild.js';
 import { activationFailureOf, assertEstablishmentCapacity } from './activation-checks.js';
 import { lockTransferBusiness } from './transfer-locks.js';
 import { assertEmploymentDepartmentAvailable } from './references.js';
@@ -66,7 +66,6 @@ import { assertTransferLinkageSubmittable } from '../transfer/linkage/service.js
 import {
   appendEmploymentState,
   assertBusinessSequence,
-  materializeEmploymentRecord,
   NEW_CYCLE_KINDS,
   requireSavedBusiness,
 } from './write-service.js';
@@ -90,6 +89,8 @@ export interface EmploymentTransitionInput {
   readonly action: (typeof ACTIONS)[number];
   /** 离职提交时的在途调动确认令牌（R2-T03 §8）；其他业务不接受。 */
   readonly ack?: string;
+  /** 仅由同事务生效编排端口传入。 */
+  readonly landing?: LandingOptions;
   /**
    * 只有离职撤销入口（exit-cancel.ts cancelExit，已按 §6B 做区间变化校验）传入：通用 revoke / delete 对离职单一律 409
    * USE_EXIT_CANCEL，不留绕过 §6B 的删除路径（设计 §4 / §18.1 末段）。
@@ -264,9 +265,8 @@ export async function transitionEmployment<T>(
     // R1-T08：定时任务与 HR 重试经此端口按队列逐条落地（activation-service.ts）；前序未落地时不得越过它（DEC-108 / 112）；
     // 前序因区间内含本业务而记 REBUILD_REQUIRED、且无跨对象联动依赖时例外（设计 §2.5）。
     await assertPredecessorsSettled(tx, ctx, business.employeeId, business.id);
-    await postponeLateTransfer(tx, ctx, business);
-    // materialize 同事务完成向后更新、审计与 outbox。
-    await materializeEmploymentRecord(tx, ctx, business);
+    const landing = await beginLanding(tx, ctx, business, input.landing ?? { trigger: 'retry', actor: null });
+    await finishLanding(tx, ctx, landing);
     await appendEmploymentState(tx, ctx, business, 'effective');
   } else {
     await appendEmploymentState(tx, ctx, business, STATE_AFTER[input.action]);
@@ -316,11 +316,35 @@ async function approveEmploymentBusiness(tx: Tx, ctx: EmploymentContext, busines
     return;
   }
   const before = await blockingPredecessors(tx, ctx, predecessors, business.id);
+  const settle = async (landingTx: Tx, landing: Awaited<ReturnType<typeof beginLanding>>) => {
+    if (!before.length) {
+      await finishLanding(landingTx, ctx, landing);
+      await appendEmploymentState(landingTx, ctx, business, 'effective');
+      return;
+    }
+    const blocker = unresolvedPredecessor(before);
+    if (item && blocker)
+      await recordActivationAttempt(
+        landingTx,
+        ctx,
+        item,
+        { outcome: 'suspended', trigger: 'approval', reason: PREDECESSOR_FAILED, blockedBy: blocker.failedId },
+        { bumpRevision: false },
+      );
+  };
+  const options = { trigger: 'approval', actor: null } as const;
+  const saved = { payload: business.payload, state: business.state, eventNo: business.eventNo };
+  let late: boolean;
   try {
-    await postponeLateTransfer(tx, ctx, business);
+    late = await tx.transaction(async (savepoint) => {
+      const landing = await beginLanding(savepoint, ctx, business, options);
+      if (landing.late) await settle(savepoint, landing);
+      return !!landing.late;
+    });
   } catch (error) {
     const failure = activationFailureOf(error);
     if (!failure || !item) throw error;
+    Object.assign(business, saved);
     // 本命令结束时统一递增一次业务 revision，失败记录不另行递增。
     await recordActivationAttempt(
       tx,
@@ -331,22 +355,8 @@ async function approveEmploymentBusiness(tx: Tx, ctx: EmploymentContext, busines
     );
     return;
   }
-  if (!before.length) {
-    await materializeEmploymentRecord(tx, ctx, business);
-    await appendEmploymentState(tx, ctx, business, 'effective');
-    return;
-  }
-  const blocker = unresolvedPredecessor(before);
-  if (item && blocker) {
-    // 本命令结束时统一递增一次业务 revision，挂起记录不另行递增。
-    await recordActivationAttempt(
-      tx,
-      ctx,
-      item,
-      { outcome: 'suspended', trigger: 'approval', reason: PREDECESSOR_FAILED, blockedBy: blocker.failedId },
-      { bumpRevision: false },
-    );
-  }
+  // 非迟到落地仍在外层事务执行，其错误沿用原端口语义。
+  if (!late) await settle(tx, await beginLanding(tx, ctx, business, options));
 }
 
 /**

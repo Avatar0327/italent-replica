@@ -32,7 +32,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
-import { changedInputFields, clearedTransferFields, tenantLocalDate } from '@italent/domain';
+import { changedInputFields, clearedTransferFields, resolveCycleEmployType, tenantLocalDate } from '@italent/domain';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
 import { readEmploymentSettings } from './configuration.js';
@@ -841,16 +841,20 @@ export async function selectEmploymentCycle(
   if (input.expectedStaffId && previous.staffId !== input.expectedStaffId) {
     throw new AppError('CONFLICT', '任职业务前后顺序不合法', { reason: 'EMPLOYMENT_CYCLE_MISMATCH' });
   }
+  return { cycle: await loadEmploymentCycle(tx, ctx, employeeId, previous.staffId), predecessor: previous };
+}
+
+export async function loadEmploymentCycle(tx: Tx, ctx: EmploymentContext, employeeId: string, staffId: string) {
   const [cycle] = rowsOf<EmploymentCycleRow>(
     await tx.execute(sql`
       SELECT id, entry_date::text AS "entryDate", entry_type AS "entryType", employ_type AS "employType"
       FROM employment_cycles
       WHERE tenant_id = ${ctx.tenantId} AND employee_id = ${employeeId}::uuid
-        AND id = ${previous.staffId}::uuid LIMIT 1
+        AND id = ${staffId}::uuid LIMIT 1
     `),
   );
   if (!cycle) throw new AppError('SERVICE_UNAVAILABLE', '任职周期不可用');
-  return { cycle, predecessor: previous };
+  return cycle;
 }
 
 interface PayloadAppendOptions {
@@ -1000,6 +1004,7 @@ export async function validateTransferReposition(
 
 interface MaterializeOptions {
   forwardUpdate?: boolean;
+  rebuilt?: ForwardValues & { readonly origins: readonly FieldOriginDraft[] };
   forwardTrigger?: 'import';
   establishmentWarnings?: EstablishmentWarning[];
   /** 离职落地（exit-activation.ts）：不作为状态传播的来源（设计 §5.6）。 */
@@ -1071,11 +1076,12 @@ function cycleIdentity(payload: LockedEmploymentBusiness['payload'], selected: S
  * F-036 §4.4.2 写点 #16、§5.3：落地先定有效部门，再判已有覆盖值，最后解析仍待定的字段，
  * 并登记最终的解析结果（值、取值的前驱、原因）；不追加载荷版本。
  */
-async function resolveLanding(
+async function recordLandingResolutions(
   tx: Tx,
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
   effective: { staffId: string; predecessor: EmploymentRecord | null },
+  rebuilt?: MaterializeOptions['rebuilt'],
 ) {
   const positionApplies =
     business.payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
@@ -1084,7 +1090,12 @@ async function resolveLanding(
   const projected = await projectLanding(
     tx,
     ctx,
-    { prepared: business.payload, businessId: business.id, positionApplies },
+    {
+      prepared: { ...business.payload, ...rebuilt },
+      businessId: business.id,
+      positionApplies,
+      pending: rebuilt?.origins,
+    },
     effective,
   );
   await appendPayloadFieldOrigins(tx, ctx, business.payload, business.id, projected.origins);
@@ -1210,10 +1221,8 @@ export async function materializeEmploymentRecord(
   const newCycle = NEW_CYCLE_KINDS.includes(payload.kind);
   const selected = await cycleForMaterialization(tx, ctx, business, newCycle, position);
   const { staffId, entryDate, traineeStartDate, sourceStaffId } = cycleIdentity(payload, selected);
-  const inherited = await resolveLanding(tx, ctx, business, {
-    staffId: sourceStaffId,
-    predecessor: selected?.predecessor ?? null,
-  });
+  const effective = { staffId: sourceStaffId, predecessor: selected?.predecessor ?? null };
+  const inherited = await recordLandingResolutions(tx, ctx, business, effective, options.rebuilt);
   const employType = effectiveEmployType(payload, selected);
   const fields = await materializedFields(tx, ctx, business, inherited, employType, position.order, traineeStartDate);
   await requireScopedEmploymentObject(tx, ctx, business.employeeId, fields.departmentId);
@@ -1334,7 +1343,10 @@ function effectiveEmployType(payload: EmploymentPayloadRow, selected?: SelectedE
   if (payload.kind === 'intern_regularization') return 'internal';
   if (NEW_CYCLE_KINDS.includes(payload.kind)) return payload.fields.employType ?? 'internal';
   const sameCycle = selected?.predecessor?.staffId === selected?.cycle.id;
-  return (sameCycle ? selected?.predecessor?.fields.employType : null) ?? selected?.cycle.employType ?? 'internal';
+  return resolveCycleEmployType(
+    sameCycle ? selected?.predecessor?.fields.employType : null,
+    selected?.cycle.employType,
+  );
 }
 
 function customAudit(fields: Readonly<Record<string, unknown>>): Record<string, unknown> {
