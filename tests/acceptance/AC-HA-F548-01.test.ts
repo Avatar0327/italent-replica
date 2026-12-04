@@ -51,7 +51,7 @@ describe('AC-HA-F548-01 报表设计授权契约', () => {
       await withTenant(db, tenantId, (tx) =>
         grantStandardProfile(
           tx,
-          { tenantId, actorUserId: null, now: new Date(), ...cmd() },
+          { tenantId, now: new Date(), ...cmd() },
           {
             userId: user.id,
             profile: { id: profileId, code: role, name: role, licenseType: 'core_hr' },
