@@ -2,6 +2,7 @@
 import { sql, type Tx } from '@italent/db';
 import { renderEsignNotice, renderExitNotice, renderPreparationNotice } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
+import { MATERIAL_NOTICE_BUSINESS, renderMaterialNotice } from '../onboarding/material-work-notices.js';
 import { rowsOf } from './context.js';
 import { visibleRecordInstances } from './disclosure.js';
 import { withActorNames } from './store.js';
@@ -41,14 +42,21 @@ export async function listTodos(tx: Tx, tenantId: string, userId: string, page: 
   }));
 }
 
-export async function listNotifications(tx: Tx, tenantId: string, userId: string, page: Page) {
+export async function listNotifications(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  page: Page,
+  material: { filter: SQL; names: SQL },
+) {
   // 业务引用：挂业务单的消息用自己的，挂审批实例的取实例所属业务单，收件人据此回到业务单（F-420，F-400 R2 P3-5）
   const rows = rowsOf(
     await tx.execute(sql`SELECT n.*,COALESCE(n.business_type,i.business_type) AS ref_type,
-        COALESCE(n.business_id,i.business_id) AS ref_id
+        COALESCE(n.business_id,i.business_id) AS ref_id,${material.names} AS material_names
       FROM approval_notifications n
       LEFT JOIN approval_instances i ON i.tenant_id=n.tenant_id AND i.id=n.instance_id
       WHERE n.tenant_id=${tenantId} AND n.recipient_user_id=${userId}::uuid
+        AND ${material.filter}
         AND (n.business_type IS DISTINCT FROM 'onboarding_integration_task' OR EXISTS (
           SELECT 1 FROM onboarding_integration_tasks t
           JOIN onboarding_integration_plans p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
@@ -62,8 +70,10 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
     const template = (row.template_code as string | null) ?? null;
     // 目录里有的模板码渲染标题 / 正文（DEC-045：界面不显示模板码）；没有的为 null
     const payload = (row.payload as Record<string, unknown> | null) ?? null;
-    const rendered =
-      template === 'onboarding_integration_remind'
+    const isMaterial = row.business_type === MATERIAL_NOTICE_BUSINESS;
+    const rendered = isMaterial
+      ? renderMaterialNotice(row.material_names)
+      : template === 'onboarding_integration_remind'
         ? { title: '融入任务催办', body: '请在我的融入任务中查看待办。', sender: null }
         : template?.startsWith('esign_')
           ? { ...renderEsignNotice(template, payload), sender: null }
@@ -72,7 +82,7 @@ export async function listNotifications(tx: Tx, tenantId: string, userId: string
       id: String(row.id),
       instanceId: (row.instance_id as string | null) ?? null,
       businessType: (row.ref_type as string | null) ?? null,
-      businessId: (row.ref_id as string | null) ?? null,
+      businessId: isMaterial ? null : ((row.ref_id as string | null) ?? null),
       taskId: (row.task_id as string | null) ?? null,
       kind: String(row.kind),
       channel: String(row.channel),

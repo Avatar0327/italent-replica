@@ -69,7 +69,18 @@ export interface TransferInput {
   readonly linkageAccess?: LinkageAccess;
 }
 
-export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw: unknown): Promise<TransferInput> {
+/** 同一租户命令内可复用调动配置读取，仍逐表单走相同的解析校验。 */
+export interface TransferFormReads {
+  catalog(date: string): ReturnType<typeof readTransferCatalog>;
+  form(id: string): ReturnType<typeof resolveTransferForm>;
+}
+
+export async function normalizeTransferInput(
+  tx: Tx,
+  ctx: EmploymentContext,
+  raw: unknown,
+  reads?: TransferFormReads,
+): Promise<TransferInput> {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '调动表单字段不合法', parsed.error.issues);
   const input = parsed.data;
@@ -81,7 +92,8 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
   if (input.initiator === 'employee' && hasLinkage(linkage))
     throw new AppError('VALIDATION_FAILED', '本人调动申请不能设置联动业务', { reason: 'TRANSFER_LINKAGE_NOT_ALLOWED' });
   if (input.formId === 'standard') throw new AppError('VALIDATION_FAILED', '调动接口必须选择真实表单');
-  const catalog = await readTransferCatalog(tx, ctx.tenantId, input.effectiveDate);
+  const catalog = await (reads?.catalog(input.effectiveDate) ??
+    readTransferCatalog(tx, ctx.tenantId, input.effectiveDate));
   const type = catalog.types.find((item) => item.code === input.transferTypeCode);
   if (!type) throw new AppError('VALIDATION_FAILED', '调动类型在生效日不可用');
   if (
@@ -108,7 +120,7 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
     (input.initiator !== 'hr' && input.mode !== 'application')
   )
     throw new AppError('VALIDATION_FAILED', '表单与调动入口不匹配', { reason: 'TRANSFER_FORM_ENTRY_MISMATCH' });
-  await resolveTransferForm(tx, ctx.tenantId, employment.formId);
+  await (reads?.form(employment.formId) ?? resolveTransferForm(tx, ctx.tenantId, employment.formId));
   if (input.initiator === 'employee')
     await requireEmployeeTransferFields(
       tx,

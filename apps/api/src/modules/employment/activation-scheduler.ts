@@ -3,6 +3,7 @@ import type { Authorizer } from '../../authorization.js';
 import { runIntegrationReceiptSlot } from '../onboarding/integration-process-receipts.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
+import { runMaterialReminderSlot } from '../onboarding/material-work-reminders.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
 import { dueEntryCaseEmployees, finishDueEntryCases } from './entry-case.js';
 import { dueHandoverCandidates, readDueHandoverEnabled, runDueHandovers } from './exit-handover-launch.js';
@@ -339,4 +340,5 @@ async function runSlot(
   await runPreparationSlot(db, clock, onError);
   await runIntegrationOpeningSlot(db, clock, onError);
   await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
+  await runMaterialReminderSlot(db, clock, onError);
 }

@@ -3569,6 +3569,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-import-file.ts#templateWorkbook': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#statWorkbook',
     '#headerSheet',
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_COLUMNS',
+    'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_PROVINCE_COLUMNS',
   ],
   'apps/api/src/modules/employment/exit-import-file.ts#viewableColumns': [
     '#FIELD_OF',
@@ -6998,6 +7000,7 @@ export const GRAPH: Graph = {
     '#columnName',
     'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
   ],
+  'apps/api/src/modules/employment/read-model.ts#transferCandidateRecords': ['#listEmploymentRecordsByIds', '#rowsOf'],
   'apps/api/src/modules/employment/receipt-names.ts#namesOf': ['#isPlainObject', '#namesOf'],
   'apps/api/src/modules/employment/receipt-names.ts#takeReceiptNames': ['#RECEIPT_NAMES_KEY', '#isPlainObject'],
   'apps/api/src/modules/employment/receipt-names.ts#withReceiptNames': [
