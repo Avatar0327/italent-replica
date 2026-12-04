@@ -106,6 +106,29 @@ function probationWriteGuard(
   });
 }
 
+/**
+ * 单人直接转正（可带 fields.placeRegionCode，F-619）：先取员工行与业务头锁、封口，再读当前授权并校验实际字段载荷
+ * （同 F-565 的同单守卫）。probationWriteGuard 在锁外读授权，等员工行锁期间被收回的省份编辑权仍会被沿用。
+ * 重放复核沿用 probationWriteGuard.replayed：回执里的员工按当前范围复核；批量与申请不带省份，仍走 probationWriteGuard。
+ */
+function lockedRegularizationGuard(deps: TenantRouteDeps, ctx: EmploymentContext, payload: object, employeeId: string) {
+  const base = probationWriteGuard(deps, ctx, 'create', payload, []);
+  const locked = sameOrderScopeGuard(deps, ctx, {
+    ...transferReceiptNames('regularization'),
+    lock: { employeeId },
+    authorize: async (_tx, scoped) => {
+      await requirePermission(scoped.authorize!, {
+        ...scoped,
+        action: 'object.create',
+        resource: scoped.objectCode!,
+        fields: [],
+      });
+      await requireEmploymentWrite(scoped, 'create', payload, 'Employment.Create');
+    },
+  });
+  return { ...locked, replayed: base.replayed };
+}
+
 /** 通用入口请求体里的试用结果（转正控制项，不进任职字段校验）；不是对象或没带时原样返回。 */
 export function splitProbationResult(body: unknown): { rawInput: unknown; probationResult: unknown } {
   if (body === null || typeof body !== 'object' || Array.isArray(body) || !('probationResult' in body))
@@ -220,7 +243,10 @@ export function registerProbationRoutes(
       input,
       async (tx, context) => ({ status: 200, body: await regularizeEmployees(tx, context, input) }),
       {
-        guard: probationWriteGuard(deps, ctx, 'create', payload, []),
+        guard:
+          input.mode === 'direct' && input.items.length === 1
+            ? lockedRegularizationGuard(deps, ctx, payload, input.items[0]!.employeeId)
+            : probationWriteGuard(deps, ctx, 'create', payload, []),
         project: (body, current) => discloseRegularizationReceipt(deps, current, body),
       },
     );
