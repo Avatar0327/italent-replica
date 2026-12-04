@@ -374,10 +374,9 @@ async function requireRebuildTarget(
     if (code.startsWith('preset:') && code !== 'preset:employType') return [code.slice('preset:'.length)];
     return [];
   });
-  if (!fields.length) return;
+  const payload = Object.fromEntries(fields.map((field) => [field, null]));
   try {
-    const payload = Object.fromEntries(fields.map((field) => [field, null]));
-    await requireEmploymentWrite({ ...scoped, authorize: actor.authorize }, 'update', payload);
+    if (fields.length) await requireEmploymentWrite({ ...scoped, authorize: actor.authorize }, 'update', payload);
   } catch (error) {
     if (error instanceof AppError && error.code === 'FORBIDDEN') rejectRebuildTarget('REBUILD_FIELD_WRITE_DENIED');
     throw error;
