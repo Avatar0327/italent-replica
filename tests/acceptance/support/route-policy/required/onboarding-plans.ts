@@ -113,7 +113,8 @@ export const ONBOARDING_PLANS: RequiredTable = {
       perm: 'obj:TenantBase.Employee:view',
       purpose: 'disclosure:employeeDisplay',
       need: list,
-      facts: ['object:object.* 动作', 'objectOp:TenantBase.Employee:view'],
+      facts: [],
+      note: 'F-585：员工字段权只决定可见行的展示字段，由显式披露义务和事务内授权锚点核验。',
       at: [
         unit('call', 'views-routes.ts', 'route:GET /views/:view', 'await employeeDisplayFields(tx, deps, tenant)'),
         unit('impl', 'views-routes.ts', 'employeeDisplayFields', "action: 'object.view', resource: EMPLOYEE_OBJECT"),
