@@ -20,6 +20,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { CommandResult } from '../../apps/api/src/commands.js';
 import { AppError } from '../../apps/api/src/errors.js';
+import { refreshApprovedDashboardDate } from '../../apps/api/src/modules/approval/dashboard-date.js';
 import { candidates, evaluate, replicaMatch } from '../../apps/api/src/modules/approval/matching.js';
 import type { IntegrationProcessAdapter } from '../../apps/api/src/modules/onboarding/integration-process-adapter.js';
 import * as tasksComplete from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
@@ -86,7 +87,7 @@ async function fixture(label: string, options: { scheduled?: boolean; admit?: bo
         .insert(approvalProcesses)
         .values({
           tenantId: w.tenantId,
-          code: type,
+          code: `${type}-${randomUUID()}`,
           approvalType: type,
           objectCode: APPROVAL_TYPES[type].objectCode,
           createdBy: w.as.user,
@@ -99,9 +100,6 @@ async function fixture(label: string, options: { scheduled?: boolean; admit?: bo
           processId: process!.id,
           versionNo: 1,
           name: '测试流程',
-          status: 'published',
-          publishedAt: w.ctx().now,
-          publishedBy: w.as.user,
           exceptionAdminUserId: w.as.user,
           conditionExpression: matches ? '' : '1',
           createdBy: w.as.user,
@@ -116,6 +114,10 @@ async function fixture(label: string, options: { scheduled?: boolean; admit?: bo
           operator: 'eq',
           valueText: 'other',
         });
+      await tx
+        .update(approvalProcessVersions)
+        .set({ status: 'published', publishedAt: w.ctx().now, publishedBy: w.as.user })
+        .where(eq(approvalProcessVersions.id, version!.id));
       await tx
         .update(approvalProcesses)
         .set({ status: 'active', currentVersionId: version!.id })
@@ -392,15 +394,10 @@ it('AC-ON-BE16-09 失配、混入请求值和错周期原子回滚，重放和�
   await expect(w.submit(task)).rejects.toMatchObject(noMatch);
   expect(await w.counts()).toEqual(before);
 
-  const processId = await w.publish(approvalType, false);
+  await w.publish(approvalType, false);
   await expect(w.submit(task)).rejects.toMatchObject(noMatch);
   expect(await w.counts()).toEqual(before);
-  await w.run((tx) =>
-    tx
-      .update(approvalProcessVersions)
-      .set({ conditionExpression: 'not 1' })
-      .where(eq(approvalProcessVersions.processId, processId)),
-  );
+  await w.publish();
   w.policy.wrongCycle = true;
   await expect(w.submit(task)).rejects.toMatchObject({ code: 'CONFLICT' });
   expect(await w.counts()).toEqual(before);
@@ -456,8 +453,8 @@ it('AC-ON-BE16-10 当前租户和任务关系及原业务 CRUD、范围、按钮
   );
   await expect(w.submit(task)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await w.run(async (tx) => {
-    await tx.execute(sql`INSERT INTO permission_user_person_links (tenant_id, user_id, employee_id)
-      VALUES (${w.tenantId}, ${w.as.user}, ${w.subject.employeeId})`);
+    await tx.execute(sql`UPDATE permission_user_person_links SET user_id = ${w.as.user}, revision = revision + 1
+      WHERE tenant_id = ${w.tenantId} AND employee_id = ${w.subject.employeeId}`);
     await tx.update(tasks).set({ assignee: task.assignee, employeeVisible: false }).where(eq(tasks.id, task.id));
   });
   await expect(w.submit(task)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -511,9 +508,11 @@ it('AC-ON-BE16-09 即时批准经持久回执完成，停用类型仍保留旧�
   w.policy.immediate = true;
   await w.submit(task);
   expect(await w.taskRows(plan.id)).toMatchObject([{ status: 'open' }]);
+  const [binding] = await w.bound();
+  await w.run((tx) => refreshApprovedDashboardDate(tx, w.ctx(), 'employment', binding!.businessId, '2026-11-24'));
   w.registrations.transfer.enabled = false;
   await Promise.all([w.consume(), w.consume()]);
-  expect(await w.bound()).toMatchObject([{ approvalReceiptResult: 'completed' }]);
+  expect(await w.bound()).toMatchObject([{ approvalReceiptResult: 'completed', approvalReceiptRevision: 1 }]);
   expect(await w.taskRows(plan.id)).toMatchObject([{ status: 'completed', revision: task.revision + 2 }]);
 });
 
@@ -553,4 +552,7 @@ it('AC-ON-BE16-09 可重提与未知关闭失败，明确收口才允许新代�
   expect(restarted.attempt).toBe(2);
   expect(await w.taskRows(restarted.id)).toMatchObject([{ action: task.action, status: 'open', revision: 1 }]);
   expect(await w.bound()).toHaveLength(2);
+  await w.decision(current!.approvalInstanceId, 'approved', 3);
+  await w.consume();
+  expect(await w.taskRows(restarted.id)).toMatchObject([{ status: 'open', revision: 1 }]);
 });
