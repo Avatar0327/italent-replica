@@ -3674,6 +3674,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/probation-routes.ts#date': ['922ec50a469d', 'fa363758b0fe'],
   'apps/api/src/modules/employment/probation-routes.ts#draftDateControl': ['2e322f2c49e4', '23563625f78a'],
   'apps/api/src/modules/employment/probation-routes.ts#enabledQuery': ['a746010b1b19', 'fa363758b0fe'],
+  'apps/api/src/modules/employment/probation-routes.ts#lockedRegularizationGuard': ['9987ade04e70', 'e9b080c24c97'],
   'apps/api/src/modules/employment/probation-routes.ts#probationWriteGuard': ['7aa708088939', '258ff42dd682'],
   'apps/api/src/modules/employment/probation-routes.ts#splitProbationResult': ['24c6cb6cc362', '4d0a8e013e58'],
   'apps/api/src/modules/employment/probation-routes.ts#trimRegularizationDraft': ['e40f40ab4350', '8813c20f34e0'],

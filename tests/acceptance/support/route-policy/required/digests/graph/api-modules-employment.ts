@@ -6672,6 +6672,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/same-order-guard.ts#sameOrderScopeGuard',
     'apps/api/src/modules/transfer/same-order-guard.ts#transferReceiptNames',
   ],
+  'apps/api/src/modules/employment/probation-routes.ts#lockedRegularizationGuard': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    '#probationWriteGuard',
+    'apps/api/src/modules/transfer/same-order-guard.ts#sameOrderScopeGuard',
+    'apps/api/src/modules/transfer/same-order-guard.ts#transferReceiptNames',
+  ],
   'apps/api/src/modules/employment/probation-routes.ts#probationWriteGuard': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/context.ts#commandContext',
@@ -6737,6 +6744,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#readContext',
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     'apps/api/src/modules/employment/context.ts#runWrite',
+    '#lockedRegularizationGuard',
     '#probationWriteGuard',
     'apps/api/src/modules/employment/regularization.ts#discloseRegularizationReceipt',
     'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput',
