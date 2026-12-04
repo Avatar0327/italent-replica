@@ -1905,6 +1905,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "scope.all",
           "scopeSql",
