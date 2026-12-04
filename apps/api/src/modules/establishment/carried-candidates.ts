@@ -1,5 +1,6 @@
 import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
+import { parentOrg } from './org-reader.js';
 import { rowsOf, type EstablishmentContext } from './store.js';
 
 /** 只读取时点可用性元数据；不让未参与调编的未来/停用/排除对象进入授权及唯一性判断。 */
@@ -34,4 +35,29 @@ export async function carriedCandidates(
   }
   if (records.length > 1000) throw new AppError('PAYLOAD_TOO_LARGE', '带编调动涉及的编制超过单次处理上限');
   return records;
+}
+
+/** DEC-295②：从直接行政上级开始，按调动生效日的链逐级查询，仅选最近有当期编制的一层。 */
+export async function carriedAncestorCandidates(
+  tx: Tx,
+  ctx: EstablishmentContext,
+  sourceId: string,
+  effectiveDate: string,
+  today: string,
+  scope: () => Promise<Pick<EstablishmentContext, 'authorizeCapacityLookup' | 'authorizeCapacityScope'>> = async () =>
+    ctx,
+) {
+  const seen = new Set([sourceId]);
+  let ancestor = await parentOrg(tx, ctx.tenantId, sourceId, effectiveDate);
+  if (!ancestor) return [];
+  const ancestorCtx = { ...ctx, ...(await scope()) };
+  while (ancestor) {
+    if (seen.has(ancestor) || seen.size >= 10000) throw new AppError('SERVICE_UNAVAILABLE', '行政链超出处理范围');
+    seen.add(ancestor);
+    await ancestorCtx.authorizeCapacityLookup?.(tx, ancestor);
+    const candidates = await carriedCandidates(tx, ancestorCtx, [ancestor], effectiveDate, today);
+    if (candidates.length) return candidates;
+    ancestor = await parentOrg(tx, ctx.tenantId, ancestor, effectiveDate);
+  }
+  return [];
 }
