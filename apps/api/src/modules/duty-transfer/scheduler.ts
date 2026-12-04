@@ -62,23 +62,23 @@ export const runErrorCode = (error: unknown) => {
   return cause instanceof AppError || cause instanceof EmploymentError ? cause.code : 'INTERNAL_ERROR';
 };
 
+function duePeoplePage(db: Db, tenantId: string, today: string, after: string | null) {
+  return withTenant(db, tenantId, async (tx) => {
+    const people = rowsOf<{ employeeId: string }>(
+      await tx.execute(sql`SELECT DISTINCT employee_id AS "employeeId" FROM duty_transfer_records
+        WHERE tenant_id=${tenantId} AND source=${DUTY_TRANSFER_SOURCE.menu}
+          AND status=${DUTY_TRANSFER_STATUS.unfinished} AND failure_code IS NULL AND transfer_date<=${today}::date
+          ${after ? sql`AND employee_id>${after}::uuid` : sql``}
+        ORDER BY employee_id LIMIT ${PEOPLE_PER_PAGE}`),
+    );
+    return { people, snapshot: await dueRevisions(tx, tenantId, people, today) };
+  });
+}
+
 /** DEC-1041：游标取本页最后一名候选，忙锁不会挡住后续页；下轮从头重新扫描。 */
 async function* duePeople(db: Db, tenantId: string, today: string) {
   for (let after: string | null = null; ;) {
-    const cursor: string | null = after;
-    const { people, snapshot } = await withTenant<{
-      people: { employeeId: string }[];
-      snapshot: ReadonlyMap<string, ReadonlyMap<string, number>>;
-    }>(db, tenantId, async (tx) => {
-      const people = rowsOf<{ employeeId: string }>(
-        await tx.execute(sql`SELECT DISTINCT employee_id AS "employeeId" FROM duty_transfer_records
-          WHERE tenant_id=${tenantId} AND source=${DUTY_TRANSFER_SOURCE.menu}
-            AND status=${DUTY_TRANSFER_STATUS.unfinished} AND failure_code IS NULL AND transfer_date<=${today}::date
-            ${cursor ? sql`AND employee_id>${cursor}::uuid` : sql``}
-          ORDER BY employee_id LIMIT ${PEOPLE_PER_PAGE}`),
-      );
-      return { people, snapshot: await dueRevisions(tx, tenantId, people, today) };
-    });
+    const { people, snapshot } = await duePeoplePage(db, tenantId, today, after);
     if (!people.length) return;
     after = people.at(-1)!.employeeId;
     for (const { employeeId } of people) yield { employeeId, revisions: snapshot.get(employeeId) };
