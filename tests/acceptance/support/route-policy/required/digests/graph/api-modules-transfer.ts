@@ -154,6 +154,12 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#EMPLOYEE_SAME_VALUE_FIELDS',
     'packages/domain/src/employment/field-origins.ts#sameAsSavedValue',
   ],
+  'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability': [
+    'apps/api/src/modules/job/read-model.ts#loadJobObject',
+  ],
+  'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/transfer/form-configuration.ts#formInput': ['#modes'],
   'apps/api/src/modules/transfer/form-configuration.ts#listTransferForms': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
@@ -734,6 +740,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/configuration.ts#readEmploymentSettings',
     'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
+    'apps/api/src/modules/employment/field-origin-store.ts#settleFieldValues',
+    'apps/api/src/modules/employment/field-origin-write.ts#applySettledFields',
     'apps/api/src/modules/employment/inheritance.ts#inheritancePreview',
     'apps/api/src/modules/employment/inheritance.ts#prepareInheritance',
     'apps/api/src/modules/employment/inheritance.ts#resolveEffectiveInheritance',
@@ -742,6 +750,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields',
+    'apps/api/src/modules/transfer/employee-position.ts#POSITION_FIELD',
+    'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort',
     '#accessOf',

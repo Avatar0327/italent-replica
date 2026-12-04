@@ -378,7 +378,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employee-self-service/transfer.ts': {
     ownTransferInput: '39cbe940fbc7',
-    ownTransferPreview: '1251dd2e1f1e',
+    ownTransferPreview: '466e62b6838f',
   },
   'apps/api/src/modules/employment/all-people.ts': {
     'route:GET /all-people': '2218165f65c3',
@@ -702,8 +702,8 @@ export const DIGESTS: Digests = {
     decideEmploymentRead: 'bf63d478fe69',
   },
   'apps/api/src/modules/employment/record-edit.ts': {
-    editEmploymentRecord: '4fa0b4d42ed0',
-    editedValues: '7f7773b74b80',
+    editEmploymentRecord: 'c8b890deb525',
+    editedValues: '8ba9173a5b46',
   },
   'apps/api/src/modules/employment/record-list.ts': {
     requireViewableFilters: '2d77f9277bca',
@@ -2395,7 +2395,7 @@ export const DIGESTS: Digests = {
     transferDirectActions: '8c20c786ccb9',
   },
   'apps/api/src/modules/transfer/employee-policy.ts': {
-    requireEmployeeTransferBusiness: '24640d114575',
+    requireEmployeeTransferBusiness: '3f1d29f22dd1',
   },
   'apps/api/src/modules/transfer/linkage/approval.ts': {
     linkageFieldValues: '5f92b834c5f8',
@@ -2424,7 +2424,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/transfer/preview.ts': {
     previewTransfer: 'eb3721109be8',
-    previewTransferChecked: '6b313cd3979a',
+    previewTransferChecked: '0720ce3b973b',
   },
   'apps/api/src/modules/transfer/routes.ts': {
     authorizeBusinessWrite: '93e23cc9a0f4',
@@ -2436,7 +2436,7 @@ export const DIGESTS: Digests = {
     'route:GET /transfers/self': '8e3a0f39db70',
     'route:GET /transfers/settings': 'db9300878c3d',
     'route:POST /transfers/employees/:id': '0b37e708ab15',
-    'route:POST /transfers/employees/:id/preview': '3bb3080d0e09',
+    'route:POST /transfers/employees/:id/preview': '781359b8f452',
     'route:PUT /transfers/forms/:formId': '091a8cae7f12',
     'route:PUT /transfers/settings': '73e6f68878ef',
     visibleTransferForm: '58afe8a1e69a',
@@ -3099,8 +3099,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /employees/:id/regularization-draft': 'a6f0fe33f871',
   'apps/api/src/modules/employment/probation-routes.ts#route:PUT /probation-results/:id': '598aaee12ea9',
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': '80e6771af0b0',
-  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': 'd0156b346405',
-  'apps/api/src/modules/employment/record-edit.ts#editedValues': '0f87db898f6e',
+  'apps/api/src/modules/employment/record-edit.ts#editEmploymentRecord': 'a346f9ac323a',
+  'apps/api/src/modules/employment/record-edit.ts#editedValues': '5263cabdfd56',
   'apps/api/src/modules/employment/record-list.ts#requireViewableFilters': 'f5174f751364',
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': '9a944cef7503',
   'apps/api/src/modules/employment/regularization-reschedule.ts#rescheduleRegularization': 'cdda3cbdeba6',
@@ -4367,7 +4367,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/manager-routes.ts#route:GET /transfers/manager/team': 'b30deab09b8b',
   'apps/api/src/modules/transfer/manager-routes.ts#route:GET /transfers/manager/todos': '5a21b6229ea8',
   'apps/api/src/modules/transfer/preview.ts#previewTransfer': '816cda88dd5c',
-  'apps/api/src/modules/transfer/preview.ts#previewTransferChecked': '93ed94056512',
+  'apps/api/src/modules/transfer/preview.ts#previewTransferChecked': '2f7401df4930',
   'apps/api/src/modules/transfer/routes.ts#authorizeBusinessWrite': '012374a9aee4',
   'apps/api/src/modules/transfer/routes.ts#configurationContext': '627bca51f7c9',
   'apps/api/src/modules/transfer/routes.ts#route:DELETE /transfers/employees/:id/draft/:businessId': 'e4543776eb41',
@@ -4377,7 +4377,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/routes.ts#route:GET /transfers/self': '6cda48dbd5fe',
   'apps/api/src/modules/transfer/routes.ts#route:GET /transfers/settings': 'cdfcdd861f5e',
   'apps/api/src/modules/transfer/routes.ts#route:POST /transfers/employees/:id': '957030d66dcf',
-  'apps/api/src/modules/transfer/routes.ts#route:POST /transfers/employees/:id/preview': 'c73ecbad2b2f',
+  'apps/api/src/modules/transfer/routes.ts#route:POST /transfers/employees/:id/preview': 'fb460a037b7a',
   'apps/api/src/modules/transfer/routes.ts#route:PUT /transfers/forms/:formId': '12ab9964ed5d',
   'apps/api/src/modules/transfer/routes.ts#route:PUT /transfers/settings': 'c225d6ed449e',
   'apps/api/src/modules/transfer/routes.ts#visibleTransferForm': '82d44ef14009',

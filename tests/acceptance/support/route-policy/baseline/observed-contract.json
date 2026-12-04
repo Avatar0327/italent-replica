@@ -24821,6 +24821,9 @@
         "button": [
           "object.button"
         ],
+        "domain": [
+          "transfer.initiator"
+        ],
         "fieldsIn": [
           "requireEmploymentWrite"
         ],
