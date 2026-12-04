@@ -1,6 +1,6 @@
 /**
  * R2-T01 §7.2 融入计划受信端口：生成快照、撤销、重新发起、任务收口。
- * 本片不挂 HTTP 写入口（发起 / 撤销装配归 16b-3b）；调用方负责员工与周期授权，并提供可信的匹配事实。
+ * 调用方负责员工与周期授权，并提供可信的匹配事实。
  */
 import {
   and,
@@ -8,6 +8,7 @@ import {
   employmentBusinessObjects,
   eq,
   inArray,
+  onboardingIntegrationAssignees as assignees,
   onboardingIntegrationPlans as plans,
   onboardingIntegrationTaskPool as pool,
   onboardingIntegrationTasks as tasks,
@@ -24,16 +25,18 @@ import {
   integrationTaskStartStatus,
   tenantLocalDate,
 } from '@italent/domain';
-import { advisoryLock, asUuid } from '../../advisory-lock.js';
 import { recordAudit } from '../../audit/record.js';
+import { auditActor } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
 import { assertRevision } from '../employment/context.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { BusinessContext } from '../job/context.js';
+import { integrationProcessAdapterFor, integrationProcessUnavailable } from './integration-pool-input.js';
 import { integrationDate, type IntegrationMatchFacts } from './integration-schemes-input.js';
 import { matchIntegrationScheme, type SchemeView } from './integration-schemes-read.js';
-
-export const INTEGRATION_PLAN_AUDIT = 'onboarding-integration-plan';
+import { isMentorAssignee } from './integration-assignee.js';
+import { lockIntegrationPlan, lockIntegrationStaff, lockIntegrationTask } from './integration-task-lock.js';
+import { dispatchNewIntegrationTasks, INTEGRATION_PLAN_AUDIT, mentorFailures } from './integration-task-start.js';
 
 type PlanRow = typeof plans.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
@@ -49,17 +52,16 @@ export interface StartIntegrationPlanInput {
 }
 
 const conflict = (reason: string, message: string) => new AppError('CONFLICT', message, { reason });
-const planMissing = () => new AppError('NOT_FOUND', '融入计划或任务不存在');
-
 function receipt(plan: PlanRow, taskCount: number, replayed = false) {
   const { id, staffId, attempt, status, revision } = plan;
-  return { id, staffId, attempt, status, revision, taskCount, replayed };
+  const failures = mentorFailures(plan);
+  return { id, staffId, attempt, status, revision, taskCount, replayed, ...(failures.length ? { failures } : {}) };
 }
 
 async function audit(tx: Tx, ctx: BusinessContext, action: string, plan: PlanRow, before: unknown, after: unknown) {
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
-    actorUserId: ctx.userId,
+    actorUserId: auditActor(ctx.userId),
     commandId: ctx.commandId,
     occurredAt: ctx.now,
     action: `onboarding.integration_plan.${action}`,
@@ -70,10 +72,6 @@ async function audit(tx: Tx, ctx: BusinessContext, action: string, plan: PlanRow
   });
 }
 
-/** 同一周期的发起、撤销、重发、收口共用一把锁，单周期只会有一条进行中计划。 */
-const lockStaff = (tx: Tx, tenantId: string, staffId: string) =>
-  advisoryLock(tx, asUuid(tenantId), ':integration-plan:', asUuid(staffId));
-
 async function readCycle(tx: Tx, tenantId: string, staffId: string) {
   const [cycle] = rowsOf<{ employeeId: string; entryOn: string }>(
     await tx.execute(sql`
@@ -82,17 +80,6 @@ async function readCycle(tx: Tx, tenantId: string, staffId: string) {
   );
   if (!cycle) throw new AppError('NOT_FOUND', '任职周期不存在');
   return cycle;
-}
-
-/** 先按计划取周期锁，再对计划行加锁重读，避免等锁期间读到旧状态。 */
-async function lockPlan(tx: Tx, tenantId: string, planId: string): Promise<PlanRow> {
-  const where = and(eq(plans.tenantId, tenantId), eq(plans.id, planId));
-  const [head] = await tx.select({ staffId: plans.staffId }).from(plans).where(where);
-  if (!head) throw planMissing();
-  await lockStaff(tx, tenantId, head.staffId);
-  const [plan] = await tx.select().from(plans).where(where).for('update');
-  if (!plan) throw planMissing();
-  return plan;
 }
 
 async function frozenTasks(tx: Tx, tenantId: string, scheme: SchemeView, entryOn: string) {
@@ -108,6 +95,9 @@ async function frozenTasks(tx: Tx, tenantId: string, scheme: SchemeView, entryOn
     stage.tasks.map((task, index): Omit<TaskInsert, 'tenantId' | 'planId' | 'status'> => {
       const item = byId.get(task.poolTaskId);
       if (!item) throw conflict('INTEGRATION_POOL_TASK_MISSING', '方案引用的任务池条目不存在');
+      if (item.processApprovalType !== null && !integrationProcessAdapterFor(item.processApprovalType)) {
+        throw integrationProcessUnavailable('execution');
+      }
       return {
         taskKey: task.id!,
         stageKey: stage.id!,
@@ -145,7 +135,14 @@ async function insertPlan(tx: Tx, values: typeof plans.$inferInsert) {
 
 /** 开始日期已到（含当天）的任务立即未完成，其余等调度开启（§7.2）。 */
 const withStatus = (rows: Omit<TaskInsert, 'tenantId' | 'planId' | 'status'>[], today: string) =>
-  rows.map((row) => ({ ...row, status: integrationTaskStartStatus(row.startOn, today) }));
+  rows
+    .filter(({ assignee }) => !isMentorAssignee(assignee))
+    .map((row) => ({ ...row, status: integrationTaskStartStatus(row.startOn, today) }));
+
+async function insertAndDispatch(tx: Tx, ctx: BusinessContext, plan: PlanRow, rows: TaskInsert[], today: string) {
+  const inserted = rows.length ? await tx.insert(tasks).values(rows).returning() : [];
+  return dispatchNewIntegrationTasks(tx, ctx, plan, inserted, today);
+}
 
 /** 来源业务必须属于该周期员工；库级复合外键兜底，这里先给出可读的 409（不依赖 23503 回滚整个事务）。 */
 async function requireOwnBusiness(tx: Tx, tenantId: string, employeeId: string, businessId?: string) {
@@ -165,7 +162,7 @@ async function requireOwnBusiness(tx: Tx, tenantId: string, employeeId: string, 
 
 export async function startIntegrationPlan(tx: Tx, ctx: BusinessContext, input: StartIntegrationPlanInput) {
   const { tenantId } = ctx;
-  await lockStaff(tx, tenantId, input.staffId);
+  await lockIntegrationStaff(tx, tenantId, input.staffId);
   const cycle = await readCycle(tx, tenantId, input.staffId);
   await requireOwnBusiness(tx, tenantId, cycle.employeeId, input.sourceBusinessId);
   const history = await tx
@@ -201,9 +198,20 @@ export async function startIntegrationPlan(tx: Tx, ctx: BusinessContext, input: 
     createdAt: ctx.now,
     updatedAt: ctx.now,
   });
-  if (rows.length)
-    await tx.insert(tasks).values(rows.map((row) => ({ ...row, tenantId, planId: plan.id, createdAt: ctx.now })));
-  await audit(tx, ctx, 'start', plan, null, receipt(plan, rows.length));
+  const dispatch = await insertAndDispatch(
+    tx,
+    ctx,
+    plan,
+    rows.map((row) => ({
+      ...row,
+      tenantId,
+      planId: plan.id,
+      createdAt: ctx.now,
+      updatedAt: ctx.now,
+    })),
+    today,
+  );
+  await audit(tx, ctx, 'start', plan, null, { ...receipt(plan, rows.length), dispatch });
   return receipt(plan, rows.length);
 }
 
@@ -218,12 +226,18 @@ async function countTasks(tx: Tx, tenantId: string, planId: string) {
 /** 撤销：只对进行中计划生效；未完成任务终止，已完成任务及成果保留（§7.2）。 */
 export async function terminateIntegrationPlan(tx: Tx, ctx: BusinessContext, planId: string) {
   const { tenantId, now } = ctx;
-  const plan = await lockPlan(tx, tenantId, planId);
+  const plan = await lockIntegrationPlan(tx, tenantId, planId);
   if (!canTerminateIntegrationPlan(plan.status)) {
     const reason = plan.status === 'completed' ? 'INTEGRATION_PLAN_COMPLETED' : 'INTEGRATION_PLAN_TERMINATED';
     throw conflict(reason, plan.status === 'completed' ? '已完成的融入计划不能撤销' : '融入计划已终止');
   }
   assertRevision(ctx.expectedRevision, plan.revision);
+  const closing = sql`SELECT id FROM onboarding_integration_tasks
+    WHERE tenant_id = ${tenantId} AND plan_id = ${plan.id} AND status IN ('scheduled', 'open')`;
+  await tx
+    .update(assignees)
+    .set({ active: false })
+    .where(and(eq(assignees.tenantId, tenantId), sql`${assignees.taskId} IN (${closing})`));
   await tx
     .update(tasks)
     .set({ status: 'terminated', revision: sql`${tasks.revision} + 1`, updatedAt: now })
@@ -244,7 +258,7 @@ export async function terminateIntegrationPlan(tx: Tx, ctx: BusinessContext, pla
  */
 export async function restartIntegrationPlan(tx: Tx, ctx: BusinessContext, planId: string) {
   const { tenantId, now } = ctx;
-  const previous = await lockPlan(tx, tenantId, planId);
+  const previous = await lockIntegrationPlan(tx, tenantId, planId);
   if (!canRestartIntegrationPlan(previous.status)) {
     const reason = previous.status === 'active' ? 'INTEGRATION_PLAN_ACTIVE' : 'INTEGRATION_PLAN_COMPLETED';
     throw conflict(reason, previous.status === 'active' ? '进行中的融入计划需先撤销' : '已完成的融入计划无需重新发起');
@@ -281,15 +295,27 @@ export async function restartIntegrationPlan(tx: Tx, ctx: BusinessContext, planI
     createdAt: now,
     updatedAt: now,
   });
-  if (old.length)
-    await tx.insert(tasks).values(old.map((task) => carry(task, plan.id, kept.has(task.taskKey), today, now)));
-  const result = receipt(plan, old.length);
-  await audit(tx, ctx, 'restart', plan, receipt(previous, old.length), result);
+  const rows = old
+    .filter(({ assignee }) => !isMentorAssignee(assignee))
+    .map((task) => carry(task, plan.id, kept.has(task.taskKey), today, now));
+  const dispatch = await insertAndDispatch(tx, ctx, plan, rows, today);
+  const result = receipt(plan, rows.length);
+  await audit(tx, ctx, 'restart', plan, receipt(previous, old.length), { ...result, dispatch });
   return result;
 }
 
 function carry(task: TaskRow, planId: string, done: boolean, today: string, now: Date): TaskInsert {
-  const { id, planId: _plan, status: _status, completedAt, result, revision: _revision, ...frozen } = task;
+  const {
+    id,
+    planId: _plan,
+    status: _status,
+    completedAt,
+    result,
+    revision: _revision,
+    assessmentId: _assessment,
+    assessmentReceiptAt: _receipt,
+    ...frozen
+  } = task;
   return {
     ...frozen,
     planId,
@@ -309,20 +335,19 @@ export async function settleIntegrationTask(
   taskId: string,
   result: Readonly<Record<string, unknown>> = {},
 ) {
+  return settleLockedIntegrationTask(tx, ctx, await lockIntegrationTask(tx, ctx.tenantId, taskId), result);
+}
+
+export async function settleLockedIntegrationTask(
+  tx: Tx,
+  ctx: BusinessContext,
+  { plan, task }: Awaited<ReturnType<typeof lockIntegrationTask>>,
+  result: Readonly<Record<string, unknown>>,
+  options?: { readonly auditFormValues: boolean },
+) {
   const { tenantId, now } = ctx;
-  const [head] = await tx
-    .select({ planId: tasks.planId })
-    .from(tasks)
-    .where(and(eq(tasks.tenantId, tenantId), eq(tasks.id, taskId)));
-  if (!head) throw planMissing();
-  const plan = await lockPlan(tx, tenantId, head.planId);
+  const taskId = task.id;
   if (plan.status !== 'active') throw conflict('INTEGRATION_PLAN_NOT_ACTIVE', '融入计划已结束');
-  const [task] = await tx
-    .select()
-    .from(tasks)
-    .where(and(eq(tasks.tenantId, tenantId), eq(tasks.id, taskId)))
-    .for('update');
-  if (!task) throw planMissing();
   if (task.status !== 'open') throw conflict('INTEGRATION_TASK_NOT_OPEN', '融入任务当前不可完成');
   assertRevision(ctx.expectedRevision, task.revision);
   await tx
@@ -333,7 +358,9 @@ export async function settleIntegrationTask(
     .select({ status: tasks.status })
     .from(tasks)
     .where(and(eq(tasks.tenantId, tenantId), eq(tasks.planId, plan.id)));
-  const next = integrationPlanAfterSettle(statuses.map(({ status }) => status));
+  const next = mentorFailures(plan).length
+    ? 'active'
+    : integrationPlanAfterSettle(statuses.map(({ status }) => status));
   if (next === 'completed') {
     await tx
       .update(plans)
@@ -341,6 +368,23 @@ export async function settleIntegrationTask(
       .where(and(eq(plans.tenantId, tenantId), eq(plans.id, plan.id)));
   }
   const after = { id: plan.id, taskId, planStatus: next };
-  await audit(tx, ctx, 'settle', plan, { taskStatus: task.status }, after);
-  return { ...after, taskRevision: task.revision + 1 };
+  const taskRevision = task.revision + 1;
+  await audit(
+    tx,
+    ctx,
+    'settle',
+    plan,
+    {
+      taskStatus: task.status,
+      taskRevision: task.revision,
+      ...(options?.auditFormValues ? { formValues: task.result } : {}),
+    },
+    {
+      ...after,
+      taskStatus: 'completed',
+      taskRevision,
+      ...(options?.auditFormValues ? { formValues: result } : {}),
+    },
+  );
+  return { ...after, taskRevision };
 }

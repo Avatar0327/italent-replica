@@ -3,6 +3,7 @@
  * 一级组织 × 列；默认雇佣关系 = 内部员工（不含实习生），可切到实习生 / 全部；带时点与部门筛选。
  * 固定夹具（asOf = 2026-10-01）：一级组织 机构A（甲、乙）、部门B（丙、丁）；实习生戊在机构A。
  */
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -137,7 +138,7 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       'employType:intern',
       'employType:intern:ratio',
     ]);
-    // 职务序列 / 职级按 asOf 当天有效的字典项展开（没人用的也有列）；人员来源 / 人员类别按出现的值展开
+    // 职务序列 / 职级按 asOf 当天有效的字典项展开（没人用的也有列）；人员类别按当日字典及已授权的引用 ID 展开，来源按已授权的出现值展开
     for (const key of [
       `sequence:${x.s1.id}`,
       `sequence:${x.s2.id}`,
@@ -148,15 +149,14 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       'status:3',
       'source:内部推荐',
       'source:社会招聘',
-      'category:合成类别甲',
+      `category:${x.category.id}`,
       'gender:男',
       'gender:女',
     ])
       expect(keys, key).toContain(key);
     expect(report.columns.find((column) => column.key === `sequence:${x.s3.id}`)!.label).toBe('序列丙');
-    // 人员类别：任职存字典 ID，列键与表头都是名称（F-323a × BE-13a）
-    expect(report.columns.find((column) => column.key === 'category:合成类别甲')!.label).toBe('合成类别甲');
-    expect(keys.some((key) => key === `category:${x.category.id}`)).toBe(false);
+    // F-605 §6.2：类别用 ID 区分，表头仍显示当前名称。
+    expect(report.columns.find((column) => column.key === `category:${x.category.id}`)!.label).toBe('合成类别甲');
     expect(row(report, x.a.id)).toMatchObject({
       total: 2,
       'employType:internal': 2,
@@ -166,7 +166,7 @@ describe('AC-HA-13a B53 员工结构报表', () => {
       'status:3': 1,
       'source:内部推荐': 1,
       'source:社会招聘': 1,
-      'category:合成类别甲': 1,
+      [`category:${x.category.id}`]: 1,
       [`sequence:${x.s1.id}`]: 1,
       [`sequence:${x.s2.id}`]: 1,
       [`sequence:${x.s3.id}`]: 0,
@@ -208,23 +208,26 @@ describe('AC-HA-13a B53 员工结构报表', () => {
     const categoryKeys = async () =>
       (await c.report('position', AS_OF)).columns.filter((column) => column.key.startsWith('category:'));
     const renamed = await x.w.editCategory(x.category, { name: '合成类别乙' });
-    expect(await categoryKeys()).toEqual([{ key: 'category:合成类别乙', label: '合成类别乙' }]);
-    expect(row(await c.report('position', AS_OF), x.a.id)).toMatchObject({ 'category:合成类别乙': 1 });
+    const key = `category:${x.category.id}`;
+    const presets = await x.w.sqlRows<{ id: string; name: string }>(sql`SELECT id, name FROM employment_types
+      WHERE tenant_id=${x.w.tenantId} AND preset_key IS NOT NULL ORDER BY display_order, id`);
+    const presetColumns = presets.map(({ id, name }) => ({ key: `category:${id}`, label: name }));
+    const item = { key, label: '合成类别乙' };
+    const empty = { key: 'category:', label: '未填' };
+    expect(await categoryKeys()).toEqual([item, ...presetColumns, empty]);
+    expect(row(await c.report('position', AS_OF), x.a.id)).toMatchObject({ [key]: 1 });
     await c.expectCount(
       STRUCTURE_BASE,
       '6.01',
       ids(x.jia),
       `${AS_OF}&employmentType=${encodeURIComponent('合成类别乙')}`,
     );
-    await c.expectCount(STRUCTURE_BASE, '6.01', [], `${AS_OF}&employmentType=${encodeURIComponent('合成类别甲')}`);
+    const categoryQuery = (name: string) =>
+      c.get(`${STRUCTURE_BASE}?${AS_OF}&employmentType=${encodeURIComponent(name)}`);
+    expect((await categoryQuery('合成类别甲')).status).toBe(403);
     // 停用不影响已有引用的显示
     await x.w.editCategory(renamed, 'disable');
-    expect(await categoryKeys()).toEqual([{ key: 'category:合成类别乙', label: '合成类别乙' }]);
-    await c.expectCount(
-      STRUCTURE_BASE,
-      '6.01',
-      ids(x.jia),
-      `${AS_OF}&employmentType=${encodeURIComponent('合成类别乙')}`,
-    );
+    expect(await categoryKeys()).toEqual([...presetColumns, item, empty]);
+    expect((await categoryQuery('合成类别乙')).status).toBe(403);
   });
 });

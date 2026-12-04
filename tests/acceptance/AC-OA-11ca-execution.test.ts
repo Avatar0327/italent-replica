@@ -319,7 +319,7 @@ it('依赖组失败及人员范围撤销各按业务失败回写，调动业务�
   ]);
 });
 
-it('职位 / 编制 / 兼职写入口维持未注册，负责人两项联动继续拒绝（调动写入口已由 BE-11c-b 注册）', async () => {
+it('职位 / 编制 / 兼职写入口维持未注册（调动写入口已由 BE-11c-b 注册，负责人联动已由 BE-11c2-a 开放）', async () => {
   const w = await itemsWorld(testDb().db, 'ZZ_BE11C_CLOSED');
   const view = await w.created();
   for (const section of ['position-items', 'establishment-items', 'part-time-items']) {
@@ -328,23 +328,6 @@ it('职位 / 编制 / 兼职写入口维持未注册，负责人两项联动继�
       const response = await w.call(method, `${BASE}/${view.id}/${section}${suffix}`, { ifMatch: view.revision });
       expect(response.status, `${method} ${section}`).toBe(404);
     }
-  }
-  const worker = await w.person('ZZ_BE11C_负责人', w.a);
-  for (const key of ['transferOldHeadSubordinates', 'adjustNewHeadManager']) {
-    await expectError(
-      await w.addItem(view.id, {
-        entry: 'detail.change',
-        adjustType: 2,
-        targetOrgId: w.a,
-        personInChargeId: worker.employeeId,
-        transferOldHeadSubordinates: false,
-        adjustNewHeadManager: false,
-        [key]: true,
-      }),
-      400,
-      'VALIDATION_FAILED',
-      'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-    );
   }
 });
 

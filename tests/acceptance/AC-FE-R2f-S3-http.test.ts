@@ -32,6 +32,7 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
   const parent = await org('parent');
   const child = await org('child', parent);
   const internDept = await org('intern', parent);
+  const formalDept = await org('formal', parent);
   const outside = await org('outside');
 
   async function hire(name: string, departmentId: string, effectiveDate: string, employType = 'internal') {
@@ -48,6 +49,9 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
   await w.effectiveExit(exited, '2026-01-31');
   const intern = await hire('intern_exit', internDept.id, '2026-10-01', 'intern');
   await w.effectiveExit(intern, '2026-10-20');
+  // 正对照：正式员工同样 10 月入职、短司龄离职，6.32 计 1 人（规格 35「F-431 补」②）
+  const formal = await hire('formal_exit', formalDept.id, '2026-10-05');
+  await w.effectiveExit(formal, '2026-10-18');
   await hire('out_of_scope', outside.id, '2026-02-01');
 
   const api = tenantApi(db, { authorize: undefined, clock: () => new Date(today + 'T01:00:00Z') });
@@ -113,9 +117,17 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
     count: 1,
   });
   expect(groups('6.26', await overview(outside.id)).every(({ count }) => count === 0)).toBe(true);
-  expect((await overview(internDept.id)).components.find(({ code }) => code === '6.32')).toMatchObject({
+  // F-544（DEC-962）：6.32 只计范围内正式员工，实习生 10/1 入职 10/20 离职不计（规格 35 第 148 行）
+  const movement632 = async (departmentId: string) =>
+    (await overview(departmentId)).components.find(({ code }) => code === '6.32');
+  expect(await movement632(internDept.id)).toMatchObject({ value: 0, groups: [] });
+  expect(await movement632(formalDept.id)).toMatchObject({
     value: 1,
-    groups: [{ key: internDept.id, count: 1, ratio: 1 }],
+    groups: [{ key: formalDept.id, count: 1, ratio: 1 }],
+  });
+  expect(await movement632(parent.id)).toMatchObject({
+    value: 1,
+    groups: [{ key: formalDept.id, count: 1, ratio: 1 }],
   });
 
   const detail = async (code: string, group?: string, page = '1') => {

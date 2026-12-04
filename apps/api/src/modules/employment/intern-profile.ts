@@ -1,6 +1,6 @@
 /** F-322 / DEC-685：实习一体写入复用档案与教育子集端口，不直接改系统反写列。 */
 import { withTenant, type Tx } from '@italent/db';
-import { PERSONNEL_OBJECT, SUBSETS, tenantLocalDate } from '@italent/domain';
+import { NATIVE_REGION_FIELD, PERSONNEL_OBJECT, SUBSETS, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { authorize, requirePerson, trimWithFields } from '../personnel/access.js';
@@ -26,6 +26,7 @@ const PROFILE_FIELDS = [
   'idType',
   'idNumber',
   'dailyWageStandard',
+  NATIVE_REGION_FIELD.code,
 ];
 const EDUCATION_FIELDS: Record<string, string> = {
   educationLevel: 'educationLevel',
@@ -43,7 +44,7 @@ export function planInternProfile(value: Row): InternProfilePlan {
   if (Object.keys(value).some((field) => !allowed.has(field)))
     throw new AppError('VALIDATION_FAILED', '实习生资料含不支持的字段');
   const ordinary = Object.fromEntries(Object.entries(value).filter(([field]) => PROFILE_FIELDS.includes(field)));
-  const fields = Object.keys(ordinary).length ? employeeInput(ordinary) : {};
+  const fields = Object.keys(ordinary).length ? employeeInput(ordinary, { allowNativeRegion: true }) : {};
   const hasEducation = ['educationLevel', 'lastSchool', 'major'].some((field) => Object.hasOwn(value, field));
   if (!hasEducation) {
     if (Object.hasOwn(value, 'graduateDate'))

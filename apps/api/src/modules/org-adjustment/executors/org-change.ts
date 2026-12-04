@@ -12,26 +12,34 @@ import { orgEmploymentTargetsPage, requiresEmploymentChoice } from '../../org/em
 import { updateOrganization, type OrganizationPatch } from '../../org/write-service.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
-import { assertBaseline, groupItems, liveOrg, markItem, orgWriteContext, parentOf, type ExecItem } from './context.js';
+import {
+  assertBaseline,
+  authorizeSourceOrg,
+  groupItems,
+  liveOrg,
+  markItem,
+  orgWriteContext,
+  type ExecItem,
+  type OrgSourceExecutor,
+} from './context.js';
 import { linkEmploymentPage } from './org-employment.js';
 
-export function orgChangeExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
-  return async (tx, input) => {
-    const [item] = await groupItems(tx, input);
-    if (item!.execPhase === 1) return linkEmploymentPage(tx, scopeOf, input, item!);
-    await lockOrganizationSettings(tx, input.tenantId);
-    const parentId = await parentOf(tx, input, item!);
-    // 新上级按解析后的正式 ID 复核（同单新增行引用时原始列为空），见 org-create.ts。
-    await applicantScopes(tx, scopeOf, input, input.adjustment).orgs([item!.targetOrgId, parentId]);
-    await assertBaseline(tx, input, [item!]);
-    const patch = await changePatch(tx, input, item!, parentId);
-    const ctx = await orgWriteContext(tx, input, item!.targetOrgId!);
-    const saved = await updateOrganization(tx, ctx, item!.targetOrgId!, patch, { employmentLinkage: 'deferred' });
+export function orgChangeExecutor(scopeOf: ApplicantScopeOf): OrgSourceExecutor {
+  return async (tx, input, source) => {
+    const item = source?.item ?? (await groupItems(tx, input))[0]!;
+    if (item.execPhase === 1) return linkEmploymentPage(tx, scopeOf, input, item);
+    if (!source) await lockOrganizationSettings(tx, input.tenantId);
+    const { parentId } =
+      source ?? (await authorizeSourceOrg(tx, input, applicantScopes(tx, scopeOf, input, input.adjustment), item));
+    await assertBaseline(tx, input, [item]);
+    const patch = await changePatch(tx, input, item, parentId);
+    const ctx = await orgWriteContext(tx, input, item.targetOrgId!);
+    const saved = await updateOrganization(tx, ctx, item.targetOrgId!, patch, { employmentLinkage: 'deferred' });
     const date = input.adjustment.effectiveDate;
     const link =
       patch.addEmployment === true &&
       (await orgEmploymentTargetsPage(tx, input.tenantId, saved.id, date, null, 1)).length > 0;
-    await markItem(tx, input, item!.id, { executedVersionId: saved.versionId, ...(link && { execPhase: 1 }) });
+    await markItem(tx, input, item.id, { executedVersionId: saved.versionId, ...(link && { execPhase: 1 }) });
     return link ? 'pending' : 'done';
   };
 }

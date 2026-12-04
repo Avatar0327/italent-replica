@@ -14,14 +14,15 @@ const database = useTestDb();
 afterEach(() => vi.restoreAllMocks());
 
 describe('AC-DM-30-F493 前后端契约', () => {
-  it('真模板 → 26 列解析 → 原键 POST 202 / 重放 → 三人落库 → 列表直接离职', async () => {
+  it('真模板 → 28 列解析 → 原键 POST 202 / 重放 → 三人落库 → 列表直接离职', async () => {
     const world = await importWorld(database().db, uniqueSuffix());
     const department = await world.dept('合成前端契约部门');
     const template = await world.session.request('GET', '/exits/import/template');
     expect(template.status).toBe(200);
     expect(decodeURIComponent(template.headers.get('content-disposition')!)).toContain('历史离职人员导入模板.xlsx');
     const sheet = await readXlsx(new Uint8Array(await template.arrayBuffer()));
-    expect(sheet.rows.map((row) => row.cells)).toEqual([importHeader]);
+    const header = [...importHeader, '工作地省份编码', '籍贯省份编码'];
+    expect(sheet.rows.map((row) => row.cells)).toEqual([header]);
     const rows = requiredRows(3).map((row, i) => {
       row[0] = '旧错误原文';
       row[2] = `frontend.${i}.${uniqueSuffix()}@example.com`;
@@ -29,8 +30,9 @@ describe('AC-DM-30-F493 前后端契约', () => {
       return row;
     });
     const fileName = '合成前端导入.xlsx';
-    const parsed = importRowsOf(await readXlsx(await buildXlsx([importHeader, ...rows])), fileName);
-    if ('error' in parsed) throw new Error(parsed.error);
+    const parsed = importRowsOf(await readXlsx(await buildXlsx([header, ...rows])), fileName);
+    expect(parsed).toHaveProperty('rows');
+    if (!('rows' in parsed)) return;
     const statuses: number[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, init) => {
       const response = await world.session.request('POST', String(path).replace('/api/tenant/employment', ''), {

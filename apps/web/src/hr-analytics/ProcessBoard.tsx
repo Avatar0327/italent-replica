@@ -3,13 +3,13 @@ import { Button } from 'antd';
 import { APPROVAL_CATEGORIES, APPROVAL_CATEGORY_NAMES } from '@italent/domain';
 import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
-import { QueryFilters } from '../hr-reports/ReportFilters.js';
 import { ReadOnlyReportTable } from '../hr-reports/ReportTable.js';
 import { m as report } from '../hr-reports/messages.js';
 import { cellText, pageSize, type Filters } from '../hr-reports/model.js';
 import { organizationField, useCandidates, type OrgCandidate } from './BoardCandidates.js';
 import { BoardChart, ChartItem } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
+import { BoardQueryFilters } from './BoardQueryFilters.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback, ReadState } from './ReadState.js';
 import { BoardFrame, useBoardPng, type BoardProps } from './BoardPng.js';
@@ -30,7 +30,6 @@ import {
   processResultFilters,
   processSections,
   processTrend,
-  processUnavailable,
   validProcessFilters,
   type ProcessComponent,
   type ProcessDetail,
@@ -53,7 +52,7 @@ const categoryField = {
 };
 
 type Target = { component: ProcessComponent; filters: Filters; drill: ProcessDrill; pointKey?: string };
-type ProcessRead = ReturnType<typeof useBoardRead<Filters, Target, ProcessOverview, ProcessDetail>>;
+type ProcessRead = ReturnType<typeof useBoardRead<Target, ProcessOverview, ProcessDetail>>;
 type OpenDrill = (drill: ProcessDrill, pointKey?: string) => void;
 
 const trends = {
@@ -150,7 +149,8 @@ function ProcessRatioTable({
 }
 
 function ProcessChart({ component, open }: { component: ProcessComponent; open?: OpenDrill }) {
-  const points = processPoints(component);
+  const allPoints = processPoints(component);
+  const points = component.code === 'lateApprovalByApprover' ? allPoints.slice(0, 10) : allPoints;
   const trend = trends[component.code as keyof typeof trends];
   const ratio = isProcessRatio(component);
   const data = (trend || ratio) && processTrend(component, points);
@@ -221,9 +221,8 @@ function ProcessCard({
 }) {
   const { code, name } = component;
   const list = code === 'inFlightList';
-  const unavailable = processUnavailable(code);
   const metrics = isProcessStat(component);
-  const chart = !list && !unavailable && (!metrics || code === 'inFlightAbnormal' || isProcessRatio(component));
+  const chart = !list && (!metrics || code === 'inFlightAbnormal' || isProcessRatio(component));
   return (
     <article
       aria-label={name}
@@ -233,7 +232,7 @@ function ProcessCard({
     >
       <header>
         <h3>{name}</h3>
-        {!list && !metrics && !unavailable && (
+        {!list && !metrics && (
           <Button
             type="link"
             aria-label={m.viewDetails}
@@ -247,7 +246,6 @@ function ProcessCard({
       </header>
       {metrics && <ProcessMetrics component={component} open={open} />}
       {list && <ProcessList board={board} />}
-      {unavailable && <p className="board-chart-empty">{m.statisticsUnavailable}</p>}
       {chart && <ProcessChart component={component} open={open} />}
     </article>
   );
@@ -313,10 +311,11 @@ function ProcessDetails({
 }
 
 export function ProcessBoard({ title, today, refresh }: BoardProps) {
-  const board = useBoardRead<Filters, Target, ProcessOverview, ProcessDetail>(
+  const board = useBoardRead<Target, ProcessOverview, ProcessDetail>(
     processDefaults(today),
     processOverviewUrl,
     ({ target, page }) => processDetailUrl(target.component.code, target.filters, page, target.drill),
+    'process',
     (data, filters, page) =>
       data.components.some(({ code }) => code === 'inFlightList')
         ? processDetailUrl('inFlightList', processResultFilters(filters, data), page, {})
@@ -340,14 +339,16 @@ export function ProcessBoard({ title, today, refresh }: BoardProps) {
     <BoardFrame heading={title} png={png}>
       {!forbidden && (
         <div className="list-card hr-dashboard-filters">
-          <QueryFilters
+          <BoardQueryFilters
             fields={[...dateFields, categoryField, department]}
-            initial={board.filters}
+            memory={board.memory}
             busy={read.loading}
             submitDisabled={waiting}
             applied={applied}
             validate={validProcessFilters}
-            apply={(filters) => board.apply({ ...filters, asOf: applied?.asOf ?? board.filters.asOf! })}
+            apply={(filters, customDates) =>
+              board.apply({ ...filters, asOf: applied?.asOf ?? board.filters.asOf! }, customDates)
+            }
           />
         </div>
       )}

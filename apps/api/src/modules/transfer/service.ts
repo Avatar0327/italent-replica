@@ -17,7 +17,7 @@ import { employmentApprovalHooks } from '../employment/approval-hooks.js';
 import { withEstablishmentConfirmation } from '../employment/activation-checks.js';
 import { auditEmployment, requireEmploymentWrite } from '../employment/context.js';
 import { readEmploymentSettings } from '../employment/configuration.js';
-import { normalizeEmploymentInput } from '../employment/fields.js';
+import { normalizeEmploymentInput, rejectPlaceRegionInput } from '../employment/fields.js';
 import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import { loadEmploymentBusiness } from '../employment/read-model.js';
 import { transitionEmployment } from '../employment/transitions.js';
@@ -69,10 +69,22 @@ export interface TransferInput {
   readonly linkageAccess?: LinkageAccess;
 }
 
-export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw: unknown): Promise<TransferInput> {
+/** 同一租户命令内可复用调动配置读取，仍逐表单走相同的解析校验。 */
+export interface TransferFormReads {
+  catalog(date: string): ReturnType<typeof readTransferCatalog>;
+  form(id: string): ReturnType<typeof resolveTransferForm>;
+}
+
+export async function normalizeTransferInput(
+  tx: Tx,
+  ctx: EmploymentContext,
+  raw: unknown,
+  reads?: TransferFormReads,
+): Promise<TransferInput> {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '调动表单字段不合法', parsed.error.issues);
   const input = parsed.data;
+  if (input.initiator !== 'hr') rejectPlaceRegionInput(input.fields);
   const linkage = input.linkage === undefined || input.linkage === null ? null : normalizeLinkage(input.linkage);
   // 12 附录：本人调动表单没有薪资、合同、试岗等区块，人事申请入口不能带联动。
   if (input.initiator !== 'hr' && linkage?.esign)
@@ -80,7 +92,8 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
   if (input.initiator === 'employee' && hasLinkage(linkage))
     throw new AppError('VALIDATION_FAILED', '本人调动申请不能设置联动业务', { reason: 'TRANSFER_LINKAGE_NOT_ALLOWED' });
   if (input.formId === 'standard') throw new AppError('VALIDATION_FAILED', '调动接口必须选择真实表单');
-  const catalog = await readTransferCatalog(tx, ctx.tenantId, input.effectiveDate);
+  const catalog = await (reads?.catalog(input.effectiveDate) ??
+    readTransferCatalog(tx, ctx.tenantId, input.effectiveDate));
   const type = catalog.types.find((item) => item.code === input.transferTypeCode);
   if (!type) throw new AppError('VALIDATION_FAILED', '调动类型在生效日不可用');
   if (
@@ -107,7 +120,7 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
     (input.initiator !== 'hr' && input.mode !== 'application')
   )
     throw new AppError('VALIDATION_FAILED', '表单与调动入口不匹配', { reason: 'TRANSFER_FORM_ENTRY_MISMATCH' });
-  await resolveTransferForm(tx, ctx.tenantId, employment.formId);
+  await (reads?.form(employment.formId) ?? resolveTransferForm(tx, ctx.tenantId, employment.formId));
   if (input.initiator === 'employee')
     await requireEmployeeTransferFields(
       tx,

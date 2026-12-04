@@ -112,35 +112,32 @@ it('AC-FE-R2f-01/09/11 单授 B55 的真实入口、主数据独立授权和统�
     typeId: labor.id,
     termType: 'fixed',
   });
-  const narrowed = await overview(query);
-  expect(byCode(narrowed, 'changeCreate')?.value).toBe(1);
   const detail = (code: ContractBoardCode, params: URLSearchParams, group?: string) =>
     get(contractDetailUrl(code, { ...Object.fromEntries(params), asOf: TODAY }, 1, group)).then(
       json<{ total: number; items: { id: string; employeeId: string }[] }>,
     );
-  const changes = await detail('changeCreate', query);
-  expect(changes.total).toBe(1);
-  expect(changes.items[0]?.id).toBeOneOf(requestIds);
-  expect(changes.items[0]?.id).not.toBe(first.id);
-  query.set('changeFrom', '2026-03-01');
-  query.set('changeTo', '2026-12-31');
-  const later = await overview(query);
-  expect(byCode(later, 'changeCreate')?.value).toBe(0);
-  expect(byCode(later, 'signByType')?.value).toBe(1);
-  expect(byCode(later, '3.1.17')?.value).toBe(1);
-  expect(await detail('signByType', query, labor.id)).toMatchObject({
-    total: 1,
-    items: [{ id: first.id, employeeId: worker.id }],
-  });
+
+  const rejectCandidates = async () => {
+    const params = { ...Object.fromEntries(query), asOf: TODAY };
+    for (const path of [
+      contractOverviewUrl(params),
+      contractDetailUrl('changeCreate', params, 1),
+      `${CONTRACT_BOARD_BASE}/components/changeCreate/export?${new URLSearchParams(params)}`,
+    ]) {
+      const response = await get(path);
+      expect(response.status).toBe(403);
+      expect(response.headers.get('content-disposition')).toBeNull();
+      expect(await response.json()).toEqual({
+        error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' },
+      });
+    }
+  };
+  await rejectCandidates();
   expect(await detail('signByTermType', new URLSearchParams(), 'fixed')).toMatchObject({
     total: 1,
     items: [{ id: second.id, employeeId: worker.id }],
   });
   expect(await detail('signByTermType', new URLSearchParams(), 'none')).toMatchObject({ total: 0, items: [] });
-  expect(await detail('3.1.17', query)).toMatchObject({
-    total: 1,
-    items: [{ id: first.id, employeeId: worker.id }],
-  });
 
   for (let index = 1; index <= 10; index++) {
     const extra = await kit.master('companies', `${prefix}法人${index}`);
@@ -164,10 +161,7 @@ it('AC-FE-R2f-01/09/11 单授 B55 的真实入口、主数据独立授权和统�
   const companies = '/api/tenant/contracts/master-data/companies?page=1&pageSize=200';
   const types = '/api/tenant/contracts/master-data/types?page=1&pageSize=200';
   const choices = (path: string) => get(path).then(json<{ items: Record<string, unknown>[] }>);
-  for (const [object, names] of [
-    [MODULE_OBJECTS.contractCompany.code, ['id', 'name']],
-    [MODULE_OBJECTS.contractType.code, ['id']],
-  ] as const) {
+  const showCandidateFields = async (object: string, names: string[]) => {
     const view = await setObjectPermission(
       world,
       candidateProfile,
@@ -178,11 +172,14 @@ it('AC-FE-R2f-01/09/11 单授 B55 的真实入口、主数据独立授权和统�
       object,
     );
     expect(view.status, await view.clone().text()).toBe(200);
-  }
+  };
+  await showCandidateFields(MODULE_OBJECTS.contractCompany.code, ['id', 'name']);
+  await showCandidateFields(MODULE_OBJECTS.contractType.code, ['id']);
   await makeGrantable(world, [candidateProfile.id]);
   expect((await grant(world, reader.id, candidateProfile.id)).status).toBe(201);
   expect(await choices(companies)).toEqual({ items: [] });
   expect(await choices(types)).toEqual({ items: [] });
+  await rejectCandidates();
   for (const targetCode of [MODULE_OBJECTS.contractCompany.code, MODULE_OBJECTS.contractType.code]) {
     const allow = await api.request(
       'PUT',
@@ -198,6 +195,31 @@ it('AC-FE-R2f-01/09/11 单授 B55 的真实入口、主数据独立授权和统�
   expect((await choices(companies)).items).toContainEqual({ id: company.id, name: `${prefix}company` });
   expect((await choices(types)).items).toContainEqual({ id: labor.id });
   expect(byCode(await overview(), 'signByCompany')?.value).toBe(11);
+
+  await rejectCandidates();
+  await showCandidateFields(MODULE_OBJECTS.contractType.code, ['id', 'name']);
+  expect((await choices(types)).items).toContainEqual({ id: labor.id, name: `${prefix}labor` });
+
+  const narrowed = await overview(query);
+  expect(byCode(narrowed, 'changeCreate')?.value).toBe(1);
+  const changes = await detail('changeCreate', query);
+  expect(changes.total).toBe(1);
+  expect(changes.items[0]?.id).toBeOneOf(requestIds);
+  expect(changes.items[0]?.id).not.toBe(first.id);
+  query.set('changeFrom', '2026-03-01');
+  query.set('changeTo', '2026-12-31');
+  const later = await overview(query);
+  expect(byCode(later, 'changeCreate')?.value).toBe(0);
+  expect(byCode(later, 'signByType')?.value).toBe(1);
+  expect(byCode(later, '3.1.17')?.value).toBe(1);
+  expect(await detail('signByType', query, labor.id)).toMatchObject({
+    total: 1,
+    items: [{ id: first.id, employeeId: worker.id }],
+  });
+  expect(await detail('3.1.17', query)).toMatchObject({
+    total: 1,
+    items: [{ id: first.id, employeeId: worker.id }],
+  });
 
   const foreign = await structureWorld(db, `${prefix}foreign`);
   for (const path of [

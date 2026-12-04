@@ -7,11 +7,14 @@ import { registerPreparationConfig } from './modules/onboarding/preparation-conf
 import { registerPreparationWork } from './modules/onboarding/preparation-work-routes.js';
 import { registerCollectionConfig } from './modules/onboarding/collection-config-routes.js';
 import { registerMaterialConfig } from './modules/onboarding/material-config-routes.js';
+import { registerMaterialWork } from './modules/onboarding/material-work-routes.js';
 import { registerIntegrationPoolRoutes } from './modules/onboarding/integration-pool-routes.js';
 import { registerWelcomeRoutes } from './modules/onboarding/welcome-routes.js';
 import { registerIntegrationSchemeRoutes } from './modules/onboarding/integration-schemes-routes.js';
 import { registerQrCodes } from './modules/onboarding/codes-routes.js';
+import { createAddAuth, type AddAuthDelivery, type AddAuthPorts } from './modules/onboarding/add-auth.js';
 import { registerIntegrationViewRoutes } from './modules/onboarding/integration-views-routes.js';
+import { registerMyIntegrationRoutes } from './modules/onboarding/integration-task-routes.js';
 import { registerOnboardingContract } from './modules/onboarding/entry-lifecycle.js';
 import { registerOfferRoutes } from './modules/offer/routes.js';
 import { registerEmployeeSelfServiceRoutes } from './modules/employee-self-service/routes.js';
@@ -73,6 +76,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerOnboardingContract, // BE-16 事务端口装配
   registerCollectionConfig, // BE-16 采集配置
   registerMaterialConfig, // BE-16 材料规则和清单
+  registerMaterialWork,
   registerPreparationConfig, // BE-16 准备配置
   registerCollectionTasks, // BE-16 采集任务
   registerPreparationWork, // BE-16 准备办理
@@ -80,6 +84,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerIntegrationSchemeRoutes, // BE-16 16b-1 融入方案
   registerQrCodes, // BE-16 16a-6a 扫码管理（二维码、添加方案、公共说明页）
   registerIntegrationViewRoutes, // BE-16 16b-2 融入计划只读与五视图
+  registerMyIntegrationRoutes,
   registerWelcomeRoutes, // BE-16 16a-7 欢迎信与手册
   registerEmploymentRoutes, // R1-T05 任职记录版本链
   registerPersonnelRoutes, // R1-T12 人员信息与子集
@@ -119,6 +124,7 @@ export interface AppDeps {
   /** 授权钩子；缺省按权限模型判定（R1-T01），无数据库时一律拒绝。测试可注入替身。 */
   readonly authorize?: Authorizer | undefined;
   readonly clock?: () => Date;
+  readonly onboardingAddAuth?: AddAuthDelivery;
   /** 额外的租户路由模块（后续业务模块、测试夹具）。 */
   readonly tenantRoutes?: readonly TenantRouteModule[];
   /** 额外租户路由模块的声明登记表（F-039）：每条注册都必须在表里有声明，否则 createApp 抛错。 */
@@ -130,7 +136,59 @@ export interface AppDeps {
   readonly formulaIdBinding?: boolean;
 }
 
-export function createApp(deps: AppDeps = {}): Hono {
+// 默认 32KB 之外放宽的接口（各自仍有上限）；createApp 里 limitBody 使用
+const BODY_LIMIT_EXCEPTIONS = [
+  ...PERMISSION_BODY_LIMITS,
+  // F-326 §4.2：公共变量描述 32766 个 UTF-16 码元，良构文本最坏约 98KB。
+  { method: 'POST', path: /^\/api\/tenant\/approval\/variables$/, maxSize: 128 * 1024 },
+  // F-326 §4.2：编辑同样放宽到 128KiB，启停仍走默认 32KB。
+  { method: 'PATCH', path: /^\/api\/tenant\/approval\/variables\/[^/]+$/, maxSize: 128 * 1024 },
+  // F-326 §4.2：500 行、15 列、20000 个 UUID 的标准 JSON 最坏约 0.89 MB。
+  { method: 'PUT', path: /^\/api\/tenant\/approval\/matrices\/[^/]+\/structure$/, maxSize: 1024 * 1024 },
+  ...ESIGN_BODY_LIMITS, // F-481：模板正文 ≤20000 字，上限 128KB
+  // DEC-422：继任规则保存放宽到 64KB；B2b 等级复用同一例外，其余接口仍为 32KB。
+  { method: 'POST', path: /^\/api\/tenant\/succession\/populations$/, maxSize: 64 * 1024 },
+  { method: 'PUT', path: /^\/api\/tenant\/succession\/populations\/[^/]+$/, maxSize: 64 * 1024 },
+  { method: 'POST', path: /^\/api\/tenant\/succession\/(risk|health)-levels$/, maxSize: 64 * 1024 },
+  { method: 'PUT', path: /^\/api\/tenant\/succession\/(risk|health)-levels\/(?!order$)[^/]+$/, maxSize: 64 * 1024 },
+  // F-479：附件上传 10MiB 原文的 base64（≈13.4MB）+ 余量；其余附件接口仍为 32KB
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/onboarding\/entries\/[^/]+\/materials\/[^/]+\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  // F-361②（F-479 §10）：人员子集附件上传，上限同上
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/personnel\/employees\/[^/]+\/subsets\/[^/]+\/attachments\/[^/]+\/upload$/,
+    maxSize: ATTACHMENT_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/account\/avatar\/attachments\/[^/]+\/upload$/,
+    maxSize: MODEL_IMAGE_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/talent\/criteria\/[^/]+\/model-image\/attachments\/[^/]+\/upload$/,
+    maxSize: MODEL_IMAGE_BODY_LIMIT,
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/tenant\/contracts\/imports(?:\/(?:preview|errors))?$/,
+    maxSize: 16 * 1024 * 1024,
+  },
+  { method: 'POST', path: /^\/api\/tenant\/contracts\/batch$/, maxSize: 1024 * 1024 },
+  // F-493 §5：历史离职导入最多 1000 行 JSON，放宽到 1 MiB；预览与其他导入接口仍为 32KB
+  { method: 'POST', path: /^\/api\/tenant\/employment\/exits\/import$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
+];
+
+export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAuth?: AddAuthPorts } {
   const formulaIdBinding = resolveFormulaIdBinding(deps);
   // F-082 契约 §10：开关打开时前置能力（items 投影、响应 / 重放投影、审计裁剪）任一未登记即拒绝启动
   if (formulaIdBinding) assertFormulaBindingCapabilities();
@@ -142,56 +200,7 @@ export function createApp(deps: AppDeps = {}): Hono {
   useMiddleware(root, '*', auditRequestContext(deps.clock ?? (() => new Date())), 'auditRequestContext');
   useMiddleware(root, '*', requireJson, 'requireJson');
   // 默认 32KB；只有登记的个别接口放宽且仍有上限（身份对象权限整对象替换，见 permission/routes.ts）
-  useMiddleware(
-    root,
-    '*',
-    limitBody(DEFAULT_BODY_LIMIT, [
-      ...PERMISSION_BODY_LIMITS,
-      // F-326 §4.2：公共变量描述 32766 个 UTF-16 码元，良构文本最坏约 98KB。
-      { method: 'POST', path: /^\/api\/tenant\/approval\/variables$/, maxSize: 128 * 1024 },
-      // F-326 §4.2：编辑同样放宽到 128KiB，启停仍走默认 32KB。
-      { method: 'PATCH', path: /^\/api\/tenant\/approval\/variables\/[^/]+$/, maxSize: 128 * 1024 },
-      // F-326 §4.2：500 行、15 列、20000 个 UUID 的标准 JSON 最坏约 0.89 MB。
-      { method: 'PUT', path: /^\/api\/tenant\/approval\/matrices\/[^/]+\/structure$/, maxSize: 1024 * 1024 },
-      ...ESIGN_BODY_LIMITS, // F-481：模板正文 ≤20000 字，上限 128KB
-      // DEC-422：继任规则保存放宽到 64KB；B2b 等级复用同一例外，其余接口仍为 32KB。
-      { method: 'POST', path: /^\/api\/tenant\/succession\/populations$/, maxSize: 64 * 1024 },
-      { method: 'PUT', path: /^\/api\/tenant\/succession\/populations\/[^/]+$/, maxSize: 64 * 1024 },
-      { method: 'POST', path: /^\/api\/tenant\/succession\/(risk|health)-levels$/, maxSize: 64 * 1024 },
-      { method: 'PUT', path: /^\/api\/tenant\/succession\/(risk|health)-levels\/(?!order$)[^/]+$/, maxSize: 64 * 1024 },
-      // F-479：附件上传 10MiB 原文的 base64（≈13.4MB）+ 余量；其余附件接口仍为 32KB
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/attachments\/[^/]+\/upload$/,
-        maxSize: ATTACHMENT_BODY_LIMIT,
-      },
-      // F-361②（F-479 §10）：人员子集附件上传，上限同上
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/personnel\/employees\/[^/]+\/subsets\/[^/]+\/attachments\/[^/]+\/upload$/,
-        maxSize: ATTACHMENT_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/account\/avatar\/attachments\/[^/]+\/upload$/,
-        maxSize: MODEL_IMAGE_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/talent\/criteria\/[^/]+\/model-image\/attachments\/[^/]+\/upload$/,
-        maxSize: MODEL_IMAGE_BODY_LIMIT,
-      },
-      {
-        method: 'POST',
-        path: /^\/api\/tenant\/contracts\/imports(?:\/(?:preview|errors))?$/,
-        maxSize: 16 * 1024 * 1024,
-      },
-      { method: 'POST', path: /^\/api\/tenant\/contracts\/batch$/, maxSize: 1024 * 1024 },
-      // F-493 §5：历史离职导入最多 1000 行 JSON，放宽到 1 MiB；预览与其他导入接口仍为 32KB
-      { method: 'POST', path: /^\/api\/tenant\/employment\/exits\/import$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
-    ]),
-    'limitBody',
-  );
+  useMiddleware(root, '*', limitBody(DEFAULT_BODY_LIMIT, BODY_LIMIT_EXCEPTIONS), 'limitBody');
 
   root.get('/healthz', async (c) => {
     if (deps.db) {
@@ -219,6 +228,11 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.onError(handleError);
   // 缺失声明即失败（DEC-300 / DEC-303）：任何未声明、别名或未登记中间件都在这里抛错，应用无法启动
   verifyRouteDeclarations(app);
+  if (deps.db && deps.onboardingAddAuth) {
+    return Object.assign(app, {
+      onboardingAddAuth: createAddAuth(deps.db, deps.clock ?? (() => new Date()), deps.onboardingAddAuth),
+    });
+  }
   return app;
 }
 

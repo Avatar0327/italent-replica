@@ -18,9 +18,12 @@ export const deniesFieldWrite = (field: string) => (request: Request) =>
   request.action === 'object.update' && (request.fields ?? []).includes(field);
 
 const FIELDS = new Set<string>([
-  ...[MODULE_OBJECTS.employmentRecord, MODULE_OBJECTS.employee, MODULE_OBJECTS.employmentSettings].flatMap((object) =>
-    object.fields.map((field) => field.code),
-  ),
+  ...[
+    MODULE_OBJECTS.employmentRecord,
+    MODULE_OBJECTS.employee,
+    MODULE_OBJECTS.employmentSettings,
+    MODULE_OBJECTS.organization,
+  ].flatMap((object) => object.fields.map((field) => field.code)),
   'id',
   'revision',
 ]);
@@ -40,6 +43,8 @@ export function revocable() {
     entryScope?: ModuleScope;
     /** 带事务与不带事务的字段查看权都收窄到这组（F-181a 读口按字段投影）。 */
     fields?: ReadonlySet<string>;
+    /** 只在带事务的字段解析上收窄（入口仍放行）：F-361 第 2 轮“拒绝投影重新解析字段权”。 */
+    txFields?: ReadonlySet<string>;
   } = {};
   const authorize: Authorizer = () => true;
   registerScopeProvider(authorize, {
@@ -51,7 +56,7 @@ export function revocable() {
       return tx && rights.emptyScope ? EMPTY_SCOPE : { ...EMPTY_SCOPE, all: true, hasDataPermission: true };
     },
     authorize: async (request, tx) => !(tx && rights.deny?.(request)),
-    fields: async () => rights.fields ?? FIELDS,
+    fields: async (_tenant, _user, _object, tx) => (tx && rights.txFields) || rights.fields || FIELDS,
   });
   return { rights, authorize };
 }

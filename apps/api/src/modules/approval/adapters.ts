@@ -399,6 +399,23 @@ async function completedTransferDates(
   return { ...dates, actualEffectiveDate: business.effectiveDate };
 }
 
+/** 专用审批表单沿用其白名单，省份也不进入需要披露的变化清单。 */
+function employmentPresetChanges(
+  formFields: readonly string[],
+  fields: PresetFields,
+  values: Row,
+  originals: Row | null,
+) {
+  const placeRegionApplicable = formFields.includes('placeRegionCode');
+  if (!placeRegionApplicable) {
+    delete values.placeRegionCode;
+    delete originals?.placeRegionCode;
+  }
+  return PRESET_FIELD_NAMES.filter(
+    (field) => (field !== 'placeRegionCode' || placeRegionApplicable) && !same(fields[field], originals?.[field]),
+  );
+}
+
 const employmentAdapter: BusinessAdapter = {
   async lock(tx, ctx, businessId, reassignFrom) {
     const [owner] = rowsOf<{ employee_id: string; kind: string }>(
@@ -489,7 +506,7 @@ const employmentAdapter: BusinessAdapter = {
       ...Object.keys(customValues(before?.customFields)),
     ]);
     const changedFields = [
-      ...PRESET_FIELD_NAMES.filter((field) => !same(fields[field], originals?.[field])),
+      ...employmentPresetChanges(type.formFields, fields, values, originals),
       ...[...customCodes].filter((code) => !same(values[code], originals?.[code])),
       // 业务日期是本单新内容，审批人必须看得到；最后工作日只在离职 / 退休单上出现。
       'effectiveDate',
@@ -561,10 +578,13 @@ const employmentAdapter: BusinessAdapter = {
     const { exit, employment, datesOnly } = splitExitEdit(input);
     if (!Object.keys(exit).length || !datesOnly) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
-      await updateEmploymentBusiness(tx, { ...ctx, expectedRevision }, id, employmentPatch(employment), {
-        approvalEdit: true,
-        ...ctx.exitReschedule,
-      });
+      await updateEmploymentBusiness(
+        tx,
+        { ...ctx, expectedRevision, reportingDisclosureAuthorize: ctx.handlingAuthorize },
+        id,
+        employmentPatch(employment),
+        { approvalEdit: true, ...ctx.exitReschedule },
+      );
     }
     if (Object.keys(exit).length) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);

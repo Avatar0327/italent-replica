@@ -141,6 +141,7 @@ export async function latestJobObject(
 export interface JobListQuery {
   readonly scope?: Parameters<typeof scopeSql>[0];
   readonly asOf: string;
+  readonly ids?: readonly string[];
   readonly name?: string;
   readonly orgId?: string;
   readonly enabled?: boolean;
@@ -158,6 +159,7 @@ export async function listJobObjects(tx: Tx, tenantId: string, kind: JobKind, qu
         creator: creatorSql(tenantId, sql`v.object_id`, 'job.create', kind),
       }),
     );
+  if (query.ids) predicates.push(sql`v.object_id = ANY(${`{${query.ids.join(',')}}`}::uuid[])`);
   if (query.enabled !== undefined) predicates.push(sql`v.enabled = ${query.enabled}`);
   if (query.name !== undefined) predicates.push(sql`v.name = ${query.name}`);
   if (query.orgId !== undefined) {

@@ -385,6 +385,26 @@
       "obj:TenantBase.OnboardingMaterial:view"
     ]
   },
+  "GET /api/tenant/onboarding/entries/:businessId/materials/:id/submissions/:submissionId/attachments/:fileId/content": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9339bf2d9bb9",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingMaterial"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingMaterial:view"
+    ]
+  },
   "GET /api/tenant/onboarding/entries/:businessId/preparations": {
     "all": {
       "code": "NOT_FOUND",
@@ -597,6 +617,56 @@
     "trace": [
       "admin:other_settings",
       "obj:TenantBase.EmploymentSettings:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/integration/plans": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/integration/plans/:id": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "GET /api/tenant/onboarding/my/integration/tasks/:id": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "obj:TenantBase.OnboardingIntegration:view"
     ]
   },
   "GET /api/tenant/onboarding/my/preparations": {
@@ -1073,6 +1143,101 @@
     "scopeQueries": [],
     "trace": []
   },
+  "POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "1c2def8dd437",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "74c6531c6d33",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "53fc96123bd5",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/entries/:businessId/materials/:id/submit": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "08be3d4d4bf7",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "validation"
+    },
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/tenant/onboarding/entries/:businessId/materials/remind": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "110a421d1834",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingMaterial"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.EmploymentRecord#BE16.MaterialRemind@detail",
+      "obj:TenantBase.EmploymentRecord:update",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingMaterial:update",
+      "obj:TenantBase.OnboardingMaterial:view"
+    ]
+  },
   "POST /api/tenant/onboarding/entries/:businessId/preparations/remind": {
     "all": {
       "code": "VALIDATION_FAILED",
@@ -1140,6 +1305,110 @@
     "scopeQueries": [],
     "trace": []
   },
+  "POST /api/tenant/onboarding/integration/plans": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentRecord/-",
+      "scope:TenantBase/TenantBase.OnboardingIntegration/-"
+    ],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationStart@list_row",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:create",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "POST /api/tenant/onboarding/integration/plans/:id/restart": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationRestart@detail",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:update",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "POST /api/tenant/onboarding/integration/plans/:id/sync-task-text": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationSyncTaskText@detail",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:update",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "POST /api/tenant/onboarding/integration/plans/:id/terminate": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationTerminate@detail",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:update",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
+  "POST /api/tenant/onboarding/integration/plans/start-batch": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentRecord/-",
+      "scope:TenantBase/TenantBase.OnboardingIntegration/-"
+    ],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationStartBatch@list",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:create",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
   "POST /api/tenant/onboarding/integration/schemes": {
     "all": {
       "code": "VALIDATION_FAILED",
@@ -1166,6 +1435,28 @@
       "obj:TenantBase.EmploymentSettings:create"
     ]
   },
+  "POST /api/tenant/onboarding/integration/tasks/:id/remind": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationRemind@detail",
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingIntegration:update",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
+  },
   "POST /api/tenant/onboarding/material-rules": {
     "all": {
       "code": "VALIDATION_FAILED",
@@ -1178,6 +1469,27 @@
     },
     "scopeQueries": [],
     "trace": []
+  },
+  "POST /api/tenant/onboarding/my/integration/tasks/:id/complete": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "e83f27badfa1",
+      "status": 404
+    },
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingIntegration"
+    ],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OnboardingIntegration#BE16.IntegrationComplete@detail",
+      "obj:TenantBase.OnboardingIntegration:update",
+      "obj:TenantBase.OnboardingIntegration:view"
+    ]
   },
   "POST /api/tenant/onboarding/my/preparations/:id/complete": {
     "all": {

@@ -19,6 +19,7 @@ import { validIsoDate } from '../org/read-model.js';
 import { objectContext, requestScope } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import { COMPONENT_EXPORT_PAGE, exportComponent, validateComponentExportQuery } from './component-export.js';
+import { discloseNames } from './name-disclosure.js';
 import { dashboardRenewalTypes, hrDashboardCounts, hrDashboardPage, type DashboardAsOf } from './hr-dashboard.js';
 
 export const HR_DASHBOARD_BASE = '/api/tenant/analytics/hr-dashboard';
@@ -144,11 +145,22 @@ export function registerHrDashboardRoutes(router: Hono<TenantEnv>, deps: TenantR
     const result = await withTenant(deps.db, base.tenantId, async (tx) =>
       hrDashboardPage(tx, indicator.code, await dashboardAt(tx, context), page),
     );
+    // 部门类指标的明细 ID 就是部门 ID（F-542）；名称按组织 / 人员权限披露，与其它看板同一份规则。
+    const items = await discloseNames(
+      deps,
+      base,
+      asOf,
+      result.items.map((item) => ({
+        ...item,
+        organizationId: indicator.subject === 'org' ? item.id : item.organizationId,
+      })),
+    );
     return c.json({
       asOf,
       ...(from === undefined ? {} : { from }),
       ...indicator,
       ...result,
+      items,
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: scope.hasDataPermission,

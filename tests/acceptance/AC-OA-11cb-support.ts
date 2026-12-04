@@ -199,8 +199,17 @@ export async function transferWorld(db: Db, label: string, options: Parameters<t
     return ((await res.json()) as { id: string }).id;
   }
 
-  /** 另一家法人公司（合同主数据）：联动里把合同的法人公司字段改成它；部门没有法人归属，故不构成跨法人部门调动。 */
+  /** 另一家法人公司（合同主数据）：联动里把合同的法人公司字段改成它；部门归属法人另经 appendLegalEntityVersion（F-574）。 */
   const otherLegalCompany = (name = 'ZZ_另一法人公司') => contractMaster('companies', `${name}${uniqueSuffix()}`);
+
+  async function contractCompanyOf(contractId: string) {
+    return inTenant(async (tx) => {
+      const [row] = resultRows<{ company_id: string }>(
+        await tx.execute(sql`SELECT company_id FROM contract_records WHERE id = ${contractId}`),
+      );
+      return row!.company_id;
+    });
+  }
 
   async function contractChanges(employeeId: string) {
     return inTenant(async (tx) =>
@@ -215,6 +224,7 @@ export async function transferWorld(db: Db, label: string, options: Parameters<t
     ...w,
     contractOf,
     otherLegalCompany,
+    contractCompanyOf,
     contractChanges,
     inTenant,
     transferBody,

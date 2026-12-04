@@ -109,6 +109,8 @@ import type { TransferInitiator } from '../transfer/access.js';
 
 // ---- 对象 ----------------------------------------------------------------------------------------------------
 const EMPLOYMENT = MODULE_OBJECTS.employmentRecord.code;
+const PLACE_REGION_PREVIEW = 'employment.placeRegionPreviewWrite';
+const EXIT_IMPORT_PROVINCE_FILES = 'employment.exitImportProvinceFiles';
 const EMPLOYEE = MODULE_OBJECTS.employee.code;
 const SETTINGS = MODULE_OBJECTS.employmentSettings.code;
 const CUSTOM_FIELD = MODULE_OBJECTS.employmentCustomField.code;
@@ -507,11 +509,11 @@ const IMPORT_ROWS: RowsPolicy = {
   target: { param: 'id' },
   batch: 'atomic',
 };
-/** 导入预览：同一逐行分支，但不查按钮与字段权，只查范围（authorizeImport(preview=true)）。 */
+/** 导入预览：逐行复核范围；带省份的行在预览端口按实际操作复核该字段的写权。 */
 const IMPORT_PREVIEW_ROWS: RowsPolicy = {
   path: 'items[*]',
   operation: { from: 'body', path: 'items[*].operation', map: { create: 'view', edit: 'view' } },
-  fields: none('只读预览：逐行不查按钮与字段权（authorizeImport preview=true），只查范围'),
+  fields: none('只读预览：逐行不查按钮；工作地省份写权由 employment.placeRegionPreviewWrite 核对'),
   target: { param: 'id' },
   batch: 'atomic',
 };
@@ -759,7 +761,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: INITIATOR_BUTTON,
-    guards: ['transfer.direct', 'transfer.previewInput', 'employment.employeePreviewWrite', TRANSFER_SOURCE],
+    guards: [
+      'transfer.direct',
+      'transfer.previewInput',
+      'employment.employeePreviewWrite',
+      TRANSFER_SOURCE,
+      PLACE_REGION_PREVIEW,
+    ],
     scope: guardScope('transfer.previewScope', NF_EMPLOYEE),
     fields: projector('transfer.preview', 'transfer.preview'),
     write: previewWrite,
@@ -1025,13 +1033,13 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     fields: RESPONSE,
     ...byId,
   }),
-  // 继承预览：resource=id 人员范围 404「任职数据不存在」；getEmployee 带范围 404「员工不存在」；prepareInheritance 后才查按钮
-  // Employment.Preview(detail)；再按继承出的部门 requireEmploymentScope（employment.inheritanceDepartment，404「任职数据不存在」）
+  // F-605 §3.1 / §4：继承预览沿用 Employment.Preview(detail) 和员工、目标部门范围。
+  // 带 placeRegionCode 时额外按 EmploymentRecord 校验新增字段权，响应由 employment.response 裁剪。
   'POST /employees/:id/preview': object({
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: ['employment.inheritanceDepartment'],
+    guards: ['employment.inheritanceDepartment', PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.employee', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1306,13 +1314,20 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       guards: [LINKAGE, 'employment.entryContract', 'employment.internProfile'],
       write: employmentWrite(
         'body.fields+customFields',
-        ['lockEmploymentEmployee', 'assertRevision', 'requireScopedEmploymentObject', 'requireInternProfileAccess'],
+        [
+          'lockEmploymentEmployee',
+          'assertRevision',
+          'requireScopedEmploymentObject',
+          'requireInternProfileAccess',
+          'validateProvinceCode',
+        ],
         { controls: ['employeeId', 'code', 'name', 'loginEmail', 'contract', 'profile'] },
       ),
       optional: {
         profile: object({
           object: 'TenantBase.EmployeeInformation',
           operation: 'view',
+          // F-605 §4：籍贯省份只由独立档案分支按当前范围及字段权披露。
           button: noButton('资料回执按当前档案查看权披露'),
           scope: pointScope({ derived: 'employment.internProfile' }, 'personnel.employee', denied(404, 'NOT_FOUND')),
           fields: projector('employment.internProfile', 'personnel.employee'),
@@ -1636,7 +1651,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [LINKAGE],
+    guards: [LINKAGE, PLACE_REGION_PREVIEW],
     scope: guardScope('employment.forwardPreview', NF_DATA),
     fields: RESPONSE,
     write: previewWrite,
@@ -1649,11 +1664,20 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     object: EMPLOYMENT,
     operation: 'view',
     button: button('Employment.Preview', 'detail'),
-    guards: [DIRECT_OPERATION, LINKAGE],
+    guards: [DIRECT_OPERATION, LINKAGE, PLACE_REGION_PREVIEW],
     scope: pointScope({ param: 'id' }, 'employment.business', NF_BUSINESS),
     fields: RESPONSE,
     write: previewWrite,
     ...byId,
+    optional: {
+      reportingPath: object({
+        object: EMPLOYEE,
+        operation: 'view',
+        button: noButton('只决定循环汇报拒绝是否给出实名路径'),
+        scope: listScope('employment.reportingPath'),
+        fields: fixed(['name'], 'F-616：姓名、直线经理字段及路径上各人的详情范围均可见', EMPLOYEE),
+      }),
+    },
   }),
   // 导入预览：readPageContext(list, resource=id)（人员范围 404「任职数据不存在」）；normalizeEmploymentImport 400；
   // Employment.Preview(detail)；authorizeImport(preview)：create 行查输入部门范围、edit 行 authorizeBusinessWrite（写入口径，
@@ -1669,6 +1693,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       DIRECT_OPERATION,
       'employment.employeeTransferBusiness',
       LINKAGE,
+      PLACE_REGION_PREVIEW,
     ],
     scope: guardScope('employment.scope', NF_DATA),
     fields: RESPONSE,
@@ -1691,6 +1716,25 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       'lockEmploymentBusiness',
       'assertRevision',
       'requireScopedEmploymentObject',
+      'requireLinkedEmploymentRecord',
+    ]),
+    ...byId,
+  }),
+  // F-361① S2 档案页签删除任职记录（DEC-939 U2-B）：If-Match 必填；body 严格 { reason?, confirmed? }（400，原因 ≤200 字）；
+  // object.delete + Employment.Delete；authorizeBusinessWrite（写入口径 404，不带调动目标例外）；recordDeleteGuard 只含当前授权
+  // （首次 / 重放 / 回查同一出口）；命令内锁后判有效且非离职 / 退休（409 CONFLICT）、员工不被删空（409 EMPLOYMENT_SOLE_RECORD）；
+  // 删除内核同 DELETE /businesses/:id（在途申请、联动、前驱可见等守卫）；联动错误按操作人字段权 / 范围投影（record-delete-disclosure.ts）
+  'DELETE /records/:id': object({
+    object: EMPLOYMENT,
+    operation: 'delete',
+    button: button('Employment.Delete', 'detail'),
+    guards: [LINKAGE],
+    scope: BUSINESS_WRITE,
+    fields: RESPONSE,
+    write: employmentCommand([
+      'lockEmploymentBusiness',
+      'assertRevision',
+      'assertNoPendingApplication',
       'requireLinkedEmploymentRecord',
     ]),
     ...byId,
@@ -2068,7 +2112,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
   // F-493 S3c 模板：固定形状只有 26 个列名的 xlsx；功能权 + 导入按钮（设计 §8.2 末条，文件不含任何租户数据，不查范围）。
   'GET /exits/import/template': importFileButton(),
   // F-493 S3c 错误文件（设计 §8.2）：只给提交人（批次不是本人的 / 他租户的一律 404）；每次下载复核当前功能权、导入按钮、
-  // 人员 / 档案两个对象的看全部范围（不豁免提交人；任职对象不查范围）；内容按提交人当前字段查看权逐列裁剪，无权的列置空、错误原文换成“无查看权限”文案。
+  // 人员 / 档案两个对象的看全部范围；现行字段权裁剪。AA、AB 无独立查看权时移除整列及对应错误，不使用旧列权限。
   'GET /exits/import/batches/:id/error-file': all(
     [
       importFileButton(),
@@ -2081,10 +2125,10 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       }),
     ],
     projector('employment.exitImportErrorFile', 'employment.exitImportErrorFile'),
-    byId,
+    { ...byId, guards: [EXIT_IMPORT_PROVINCE_FILES] },
   ),
   // F-493 S3d 原文件（设计 §8.4）：权限链同错误文件（功能权 + 导入按钮 + 人员 / 档案看全部 + 提交人归属）；
-  // 执行中也可下载；过期或已清理 404 EXIT_IMPORT_FILE_EXPIRED；内容按当前字段查看权逐列置空。
+  // 执行中也可下载；过期或已清理 404 EXIT_IMPORT_FILE_EXPIRED；AA、AB 只按各自查看权保留原值。
   'GET /exits/import/batches/:id/source-file': all(
     [
       importFileButton(),
@@ -2097,7 +2141,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       }),
     ],
     projector('employment.exitImportSourceFile', 'employment.exitImportSourceFile'),
-    byId,
+    { ...byId, guards: [EXIT_IMPORT_PROVINCE_FILES] },
   ),
   // F-493 S3d 导入历史列表（设计 §8.4）：功能权 + 导入按钮；只列提交人本人的批次，不要求看全部范围（不含人员数据）。
   'GET /exits/import/batches': all(

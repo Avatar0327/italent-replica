@@ -249,6 +249,10 @@ export interface CandidateSource {
   /** 追加的选择列，每列以逗号结尾。 */
   readonly columns: SQL;
   readonly joins: SQL;
+  /** 仅供需要按离职前驱任职筛选或取值的候选源使用，每列以逗号开头。 */
+  readonly predecessorColumns?: SQL;
+  /** 对应 predecessorColumns 读取的额外快照列，每列以逗号开头。 */
+  readonly predecessorSnapshotColumns?: SQL;
 }
 export const LEAVE_SOURCE: CandidateSource = { kind: 'leave', columns: sql``, joins: sql`` };
 
@@ -303,10 +307,11 @@ function candidates(
         COALESCE(snap.position_id, r.position_id) AS position_id,
         CASE WHEN snap.id IS NULL THEN r.sequence_id ELSE snap.sequence_id END AS sequence_id,
         COALESCE(CASE WHEN snap.id IS NULL THEN r.is_key_person ELSE snap.is_key_person END, false) AS is_key_person
+        ${source.predecessorColumns ?? sql``}
       FROM employment_timeline t
       JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
       LEFT JOIN LATERAL (SELECT v.id, v.department_id, v.position_id, v.sequence_id, v.is_key_person
-        FROM employment_payload_versions v
+        ${source.predecessorSnapshotColumns ?? sql``} FROM employment_payload_versions v
         WHERE v.tenant_id=r.tenant_id AND v.business_id=r.id AND v.is_record_snapshot
         ORDER BY v.version_no DESC LIMIT 1) snap ON true
       WHERE t.tenant_id=b.tenant_id AND t.employee_id=b.employee_id AND t.start_date<=p.last_work_date

@@ -1,5 +1,5 @@
 /**
- * 最小 .xlsx 读取（F-139b，历史离职导入）：只取第一个工作表各单元格的值。
+ * 最小 .xlsx 读取（F-139b，历史离职导入）：读取第一个工作表的值及类型信息。
  * 不新增依赖：ZIP 中央目录自己读，deflate 用浏览器自带的 DecompressionStream；
  * 不读样式、批注、合并单元格，公式取缓存值；日期单元格是序列号，由调用方按列和工作簿日期系统换算。
  */
@@ -8,6 +8,8 @@ export interface SheetRow {
   /** Excel 实际行号（1 起），空行不出现。 */
   rowNo: number;
   cells: Cell[];
+  /** 有内容的非文本格及公式格，使用从 0 起算的列索引。 */
+  nonText?: ReadonlySet<number>;
 }
 export interface Sheet {
   rows: SheetRow[];
@@ -109,8 +111,7 @@ const columnOf = (ref: string | undefined) => {
   return column;
 };
 
-function cellValue(tag: string, inner: string, shared: string[]): Cell {
-  const type = attr(tag, 't');
+function cellValue(type: string | undefined, inner: string, shared: string[]): Cell {
   if (type === 'inlineStr') return textOf(inner);
   const raw = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
   if (raw === undefined) return null;
@@ -132,15 +133,20 @@ function sheetRows(xml: string, shared: string[]): SheetRow[] {
   for (const row of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
     physical++;
     const values = new Map<number, Cell>();
+    const nonText = new Set<number>();
     let next = 0;
     let width = 0;
     for (const cell of (row[2] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const column = columnOf(attr(cell[1]!, 'r'));
       const at = column < 0 ? next : column;
       next = at + 1;
-      const value = cellValue(cell[1]!, cell[2] ?? '', shared);
-      // 空字符串（无文本的 inlineStr、空 <v> 等）回读为空白，与 null 同样不计数、不占位；坐标已在上面推进
-      if (value === null || value === '') continue;
+      const type = attr(cell[1]!, 't');
+      const inner = cell[2] ?? '';
+      const formula = /<(?:[\w.-]+:)?f(?=[\s/>])/.test(inner);
+      const value = cellValue(type, inner, shared);
+      // 即使没有缓存值，公式仍须参与 AA/AB 校验。纯样式格不占展开预算。
+      if (!formula && (value === null || value === '')) continue;
+      if (formula || (type !== 'inlineStr' && type !== 's')) nonText.add(at);
       if (++count > XLSX_CELL_LIMIT) throw new XlsxError('too many cells', 'limit');
       values.set(at, value);
       width = Math.max(width, next);
@@ -148,7 +154,7 @@ function sheetRows(xml: string, shared: string[]): SheetRow[] {
     if (!width) continue;
     if ((expanded += width) > XLSX_CELL_LIMIT) throw new XlsxError('too many cells', 'limit');
     const cells = Array.from({ length: width }, (_, i) => values.get(i) ?? null);
-    rows.push({ rowNo: Number(attr(row[1]!, 'r') ?? physical), cells });
+    rows.push({ rowNo: Number(attr(row[1]!, 'r') ?? physical), cells, ...(nonText.size ? { nonText } : {}) });
   }
   return rows;
 }

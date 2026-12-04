@@ -9,14 +9,20 @@ import { exportLimitResponse, rosterCsv } from '../hr-analysis/roster-csv.js';
 
 export const COMPONENT_EXPORT_PAGE = { limit: ROSTER_EXPORT_MAX_ROWS, offset: 0 } as const;
 
-export function validateComponentExportQuery(c: Context, allowed: readonly string[]) {
+export function validateComponentExportQuery(
+  c: Context,
+  allowed: readonly string[],
+  message = '下载查询包含不支持或重复的参数',
+) {
   const seen = new Set<string>();
-  for (const key of new URL(c.req.url).searchParams.keys()) {
+  const params = new URL(c.req.url).searchParams;
+  for (const key of params.keys()) {
     if (!allowed.includes(key) || seen.has(key)) {
-      throw new AppError('VALIDATION_FAILED', '下载查询包含不支持或重复的参数');
+      throw new AppError('VALIDATION_FAILED', message);
     }
     seen.add(key);
   }
+  return params;
 }
 
 interface Column {

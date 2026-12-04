@@ -82,6 +82,7 @@ export * from './analytics/hr-process-dashboard.js';
 export * from './analytics/hr-structure.js';
 export * from './analytics/team-dashboard.js';
 export * from './analytics/hr-movement.js';
+export * from './org/legal-entity.js';
 export * from './org-adjustment/index.js';
 export * from './employment/exit-handover.js';
 export * from './employment/employment-forms.js';
@@ -95,6 +96,8 @@ export * from './employment/custom-field-definitions.js';
 
 export {
   ONBOARDING_BUTTONS,
+  ONBOARDING_MENTOR_RELATION_BUTTON,
+  ONBOARDING_MENTOR_RELATION_FIELDS,
   ONBOARDING_ENTRY_STATUS_FIELDS,
   ONBOARDING_FORM_FIELDS,
   ENTRY_INFO_COLLECTION_PROCESS,

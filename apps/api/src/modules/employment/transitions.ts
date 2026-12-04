@@ -46,6 +46,7 @@ import {
   type LockedEmploymentBusiness,
 } from './record-store.js';
 import { isDetachedRecord, loadPlannedEffectiveDate, removeEmploymentTimeline } from './timeline.js';
+import { retainDeletedSource } from './retain-field-origins.js';
 import { assertNoLinkedChanges, assertNoPendingApplication, assertRestoredPredecessor } from './deletion-guards.js';
 import type {
   BusinessKind,
@@ -91,6 +92,8 @@ export interface EmploymentTransitionInput {
   readonly cancelling?: true;
   /** F-140 替代：恢复守卫以同事务后继离职的最终生效日截止。 */
   readonly restoreUntil?: string;
+  /** F-361① S2（DEC-1026①）：档案页签删除填的原因，已由入口归一化；只并入 `employment.record.delete` 的 before 快照。 */
+  readonly deleteReason?: string;
 }
 
 /** 可信审批 / 定时任务调用入口；审批动作只经审批中心（R1-T07），到期生效由 R1-T08 定时任务经 activate 端口落地。 */
@@ -431,7 +434,7 @@ async function deleteEmploymentBusiness(
   tx: Tx,
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
-  { cancelling, restoreUntil }: EmploymentTransitionInput,
+  { cancelling, restoreUntil, deleteReason }: EmploymentTransitionInput,
   replacing: boolean,
 ): Promise<{ id: string; kind: string; date: string } | null> {
   const closesEntryCase = !replacing && ENTRY_KINDS.includes(business.payload.kind) && business.state === 'effective';
@@ -464,6 +467,7 @@ async function deleteEmploymentBusiness(
       await assertNoLinkedChanges(tx, ctx, record);
       await assertRegularizationNotPropagated(tx, ctx, business);
     }
+    if (!isExitKind(business.payload.kind)) await retainDeletedSource(tx, ctx, business);
     await insertEmploymentRow(tx, 'employment_record_tombstones', {
       id: randomUUID(),
       tenantId: ctx.tenantId,
@@ -487,7 +491,7 @@ async function deleteEmploymentBusiness(
         if (kept) previous = { id: kept.id, kind: kept.kind, date: kept.effectiveDate };
       }
     }
-    await auditDeletedRecord(tx, ctx, business, raw, record);
+    await auditDeletedRecord(tx, ctx, business, raw, record, deleteReason);
     // R3-T05 设计 §5.4：删除已生效记录（如误办的离职）通知订阅方，是否恢复由订阅方按自己的口径决定
     if (record)
       await employeeStatusHooks.recordDeleted(tx, ctx, {
@@ -544,6 +548,7 @@ async function auditDeletedRecord(
   business: LockedEmploymentBusiness,
   raw: Record<string, unknown>,
   record: EmploymentRecord | null,
+  deleteReason?: string,
 ) {
   const snapshot = record ? undefined : await detachedSnapshot(tx, ctx, business.id);
   const mirrored = record ?? (snapshot ? snapshotRecord(snapshot) : null);
@@ -567,6 +572,8 @@ async function auditDeletedRecord(
             ),
           }
         : {}),
+      // 原因只进 before 键 deleteReason（after 恒为 null）；未填时不留这个键，读取按任职对象字段权裁剪
+      ...(deleteReason ? { deleteReason } : {}),
     },
     null,
   );

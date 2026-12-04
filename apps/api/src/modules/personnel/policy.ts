@@ -178,6 +178,7 @@ export const PERSONNEL_POLICIES = defineTable('personnel', {
     operation: 'view',
     button: detailButton,
     scope: employeePoint('id'),
+    // F-605 §4：籍贯省份经档案字段查看权投影。
     // includeSubsets=true 时嵌套各子集（nestedSubsets）：逐对象 object.view（无权限的子集跳过）+ 各自范围 + trimSubset
     fields: projector('personnel.employeeWithSubsets', 'personnel.employeeDetail'),
     ...byUuid,
@@ -198,7 +199,13 @@ export const PERSONNEL_POLICIES = defineTable('personnel', {
     button: button('update', 'detail'),
     scope: employeePoint('id'),
     fields: employeeShape,
-    write: personnelWrite('body+customFields', 'id', ['lockPerson', 'validateAttachments', 'assertRevision']),
+    // F-605 §3.2：籍贯省份按档案字段权进入实际写载荷，同一租户命令内校验省级字典。
+    write: personnelWrite('body+customFields', 'id', [
+      'lockPerson',
+      'validateAttachments',
+      'assertRevision',
+      'validateProvinceCode',
+    ]),
     ...byUuid,
   }),
   [`POST ${EMPLOYEES}/:id/attachments`]: object({
@@ -228,6 +235,7 @@ export const PERSONNEL_POLICIES = defineTable('personnel', {
     operation: 'view',
     button: button('history', 'detail'),
     scope: employeePoint('id'),
+    // F-605 §4：历史按当前档案字段查看权逐版本裁剪籍贯省份。
     fields: employeeShape,
     ...byUuid,
   }),

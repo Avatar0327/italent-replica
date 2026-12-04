@@ -1,12 +1,15 @@
 /** BE-16 16b-0。任务池为租户级任职设置，配置字段与管理员能力在命令内再次复核。 */
 import { ONBOARDING_COLLECTION } from './onboarding-collection.js';
 import { ONBOARDING_MATERIAL } from './onboarding-material.js';
+import { ONBOARDING_MATERIAL_WORK } from './onboarding-material-work.js';
 import { PREPARATION_REQUIRED } from './onboarding-preparation.js';
 import { ONBOARDING_PREP_WORK } from './onboarding-prep-work.js';
 import { ONBOARDING_TASKS } from './onboarding-tasks.js';
 import { ONBOARDING_WELCOME } from './onboarding-welcome.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 import { ONBOARDING_PLANS } from './onboarding-plans.js';
+import { ONBOARDING_INTEGRATION_COMMANDS } from './onboarding-integration-commands.js';
+import { ONBOARDING_INTEGRATION_MY } from './onboarding-integration-my.js';
 import { ONBOARDING_SCHEMES } from './onboarding-schemes.js';
 import { ONBOARDING_CODES } from './onboarding-codes.js';
 
@@ -130,7 +133,10 @@ export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_SCHEMES,
   ...ONBOARDING_CODES,
   ...ONBOARDING_PLANS,
+  ...ONBOARDING_INTEGRATION_COMMANDS,
+  ...ONBOARDING_INTEGRATION_MY,
   ...ONBOARDING_MATERIAL,
+  ...ONBOARDING_MATERIAL_WORK,
   ...ONBOARDING_WELCOME,
   [`GET ${BASE}/categories`]: read(
     'GET /categories',

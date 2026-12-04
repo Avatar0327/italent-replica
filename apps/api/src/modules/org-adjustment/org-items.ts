@@ -18,8 +18,9 @@ import {
   existingOrg,
   planStop,
   type Submitted,
-  validateContent,
+  validateSavedContent,
 } from './item-rules.js';
+import { syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
 import {
@@ -34,6 +35,7 @@ import {
   updateItem,
 } from './items-store.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
+import type { TransferGate } from './transfer-items.js';
 
 export const ORG_ITEM_LIMIT = 100;
 
@@ -50,6 +52,7 @@ export async function addOrgItem(
   input: AddItemInput,
   authorize: CascadeAuthorizer,
   hidden: ReadonlySet<string>,
+  gate: TransferGate,
 ): Promise<ItemWrite> {
   const view = await editable(tx, ctx, id);
   assertRefsReachable(input, hidden);
@@ -62,7 +65,7 @@ export async function addOrgItem(
   const existing = target && world.items.find((item) => item.targetOrgId === target.id);
   if (existing) {
     if (drag && existing.adjustType === 2 && !existing.cascadedFromItemId) {
-      return { status: 200, result: await dragOnto(tx, ctx, world, existing, content) };
+      return { status: 200, result: await dragOnto(tx, ctx, world, existing, content, gate) };
     }
     throw duplicate(target.id);
   }
@@ -77,7 +80,7 @@ export async function addOrgItem(
     cascadedFromItemId: null,
     isStaged: input.isStaged ?? false,
   };
-  if (!item.isStaged) validateContent(item, target);
+  validateSavedContent(item, target);
   await assertItemRules(tx, ctx.now, world, [...world.items, item], item, 'all');
   const cascaded = item.adjustType === 3 && !item.isStaged ? await cascade(tx, world, item, target!, authorize) : [];
   const written = numbered(world.items, [item, ...cascaded]);
@@ -92,6 +95,15 @@ export async function addOrgItem(
   }
   assertPlan(world, world.items, [...world.items, ...written]);
   for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
+  const generated = await syncHeadRows(
+    tx,
+    ctx,
+    { ...world, items: [...world.items, ...written] },
+    gate,
+    null,
+    written[0]!,
+    world.items,
+  );
   const revision = await finish(
     tx,
     ctx,
@@ -99,7 +111,7 @@ export async function addOrgItem(
     'org-adjustment.item.create',
     written.map((row) => [null, row]),
   );
-  return { status: 201, result: { adjustmentId: id, revision, items: written } };
+  return { status: 201, result: { adjustmentId: id, revision, items: written, generated } };
 }
 
 /** 路由 5：改一行内容（行身份与基线不变）；连带行随发起行，不能单独改。 */
@@ -110,6 +122,7 @@ export async function patchOrgItem(
   itemId: string,
   patch: ItemPatch,
   hidden: ReadonlySet<string>,
+  gate: TransferGate,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
@@ -117,7 +130,7 @@ export async function patchOrgItem(
   assertRefsReachable(patch, hidden);
   assertItemFields(before.adjustType, patch);
   const after: OrgItem = { ...before, ...toContent(patch) };
-  return { adjustmentId: id, ...(await rewrite(tx, ctx, world, before, after, Object.keys(patch))) };
+  return { adjustmentId: id, ...(await rewrite(tx, ctx, world, before, after, Object.keys(patch), gate)) };
 }
 
 /** 路由 6：删一行及其连带行；被本单其它行引用（上级 / 转移组织指向它）时拒绝。返回被删的行（供重放复核范围）。 */
@@ -128,11 +141,12 @@ export async function deleteOrgItem(
   itemId: string,
   hidden: ReadonlySet<string>,
   hiddenTransfers: ReadonlySet<string>,
+  gate: TransferGate,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
   const items = world.items;
-  ownRow(items, itemId, hidden);
+  const lead = ownRow(items, itemId, hidden);
   const removed = items.filter((item) => item.id === itemId || item.cascadedFromItemId === itemId);
   const ids = new Set(removed.map((item) => item.id));
   const referencing = items.find(
@@ -161,6 +175,9 @@ export async function deleteOrgItem(
     items,
     items.filter((item) => !ids.has(item.id)),
   );
+  // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
+  const rest = items.filter((item) => !ids.has(item.id));
+  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -169,7 +186,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed };
+  return { adjustmentId: id, revision, items: removed, generated };
 }
 
 async function dragOnto(
@@ -178,6 +195,7 @@ async function dragOnto(
   world: ItemWorld,
   before: OrgItem,
   content: OrgItemContent,
+  gate: TransferGate,
 ): Promise<ItemsResult> {
   const after: OrgItem = {
     ...before,
@@ -185,7 +203,7 @@ async function dragOnto(
     parentItemId: content.parentItemId,
     addEmployment: content.addEmployment,
   };
-  return { adjustmentId: world.view.id, ...(await rewrite(tx, ctx, world, before, after, [])) };
+  return { adjustmentId: world.view.id, ...(await rewrite(tx, ctx, world, before, after, [], gate)) };
 }
 
 export type ItemChange = readonly [before: OrgItem, after: OrgItem];
@@ -209,7 +227,7 @@ export async function planRevisions(
     assertItemFields(before.adjustType, patch);
     const after: OrgItem = { ...before, ...toContent(patch) };
     const current = before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined;
-    if (!after.isStaged) validateContent(after, current);
+    validateSavedContent(after, current);
     items = items.map((item) => (item.id === after.id ? after : item));
     changes.push([before, after]);
   }
@@ -242,14 +260,16 @@ async function rewrite(
   before: OrgItem,
   after: OrgItem,
   submitted: Submitted,
+  gate: TransferGate,
 ): Promise<Omit<ItemsResult, 'adjustmentId'>> {
-  if (!after.isStaged) validateContent(after, before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined);
+  validateSavedContent(after, before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined);
   const items = world.items.map((item) => (item.id === after.id ? after : item));
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
+  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
-  return { revision, items: [after] };
+  return { revision, items: [after], generated };
 }
 
 /**

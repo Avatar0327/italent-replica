@@ -31,7 +31,7 @@ interface OrganizationCandidate {
 }
 
 /** DEC-961：筛选树按租户时点列出行政节点，包含停用版本。只从数据库读取候选所需字段。 */
-async function readOrganizationCandidates(tx: Tx, tenantId: string, asOf: string) {
+export async function readOrganizationCandidates(tx: Tx, tenantId: string, asOf: string) {
   const nodes = rowsOf<OrganizationCandidate>(
     await tx.execute(sql`
       SELECT v.org_id AS id, v.name, l.parent_org_id AS "parentId", v.enabled

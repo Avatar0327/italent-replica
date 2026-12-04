@@ -13,17 +13,42 @@ import { establishmentPeriodStartsWithin } from '../establishment/employment-che
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
 import { assertEstablishmentCapacity } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo, requireLinkedEmploymentRecord } from './context.js';
+import { departmentDisabled } from './department-disabled-error.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { rowsOf } from './record-store.js';
 import { validateEmploymentReferences } from './references.js';
 import { findReportingCycle, type ReportingWindow } from './reporting-cycle.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
 
-/** 一项仍在的联动结果；label 原样拼进提示，其余字段作为机读详情返回。 */
+/** 联动改写过的对象 ID：只在服务端内部用于逐对象验权（F-361 第 2 轮），不进响应详情。 */
+export interface LinkageTargets {
+  readonly employeeIds?: readonly string[];
+  readonly orgIds?: readonly string[];
+}
+
+/** 一项仍在的联动结果；label 原样拼进提示，其余字段作为机读详情返回（targets 除外）。 */
 export interface LinkedChange {
   readonly kind: string;
   readonly label: string;
+  readonly targets?: LinkageTargets;
   readonly [detail: string]: unknown;
+}
+
+export const LINKED_CHANGES_REASON = 'EMPLOYMENT_LINKED_CHANGES_EXIST';
+
+/**
+ * DEC-012 / DEC-172 的拒绝。响应详情与历史完全一致（linkages 不含 targets）；targets 与 linkages 同序，
+ * 供拒绝投影按目标对象自身的读口径逐项验权。
+ */
+export class LinkedChangesError extends AppError {
+  readonly targets: readonly (LinkageTargets | undefined)[];
+  constructor(message: string, changes: readonly LinkedChange[]) {
+    super('CONFLICT', message, {
+      reason: LINKED_CHANGES_REASON,
+      linkages: changes.map(({ targets: _targets, ...visible }) => visible),
+    });
+    this.targets = changes.map((change) => change.targets);
+  }
 }
 
 /** 在删除命令的事务内调用，只读；返回空数组表示没有仍在的联动。 */
@@ -101,6 +126,8 @@ export async function disclosePendingApplications(
   ctx: EmploymentContext,
   error: PendingApplicationError,
   viewable: ReadonlySet<string> | undefined,
+  /** 档案删除（F-361）按字段权同样裁剪 status；通用删除保持“状态是协议元数据”的既有契约。 */
+  options: { readonly trimStatus?: boolean } = {},
 ): Promise<AppError> {
   const shown = (field: string) => viewable === undefined || viewable.has(field);
   const applications: Record<string, string>[] = [];
@@ -110,7 +137,7 @@ export async function disclosePendingApplications(
       ...(shown('id') ? { id: item.id } : {}),
       ...(shown('kind') ? { kind: item.kind } : {}),
       ...(shown('effectiveDate') ? { effectiveDate: item.effectiveDate } : {}),
-      status: item.status,
+      ...(!options.trimStatus || shown('status') ? { status: item.status } : {}),
     });
   }
   return new AppError('CONFLICT', PENDING_MESSAGE, {
@@ -160,11 +187,7 @@ export async function assertRestoredPredecessor(
   if (fields.departmentId && !options.delegateIntervalChecks) {
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, fields.departmentId, window.from);
     if (disabled && (window.to === null || disabled.disabledOn < window.to))
-      throw new AppError(
-        'VALIDATION_FAILED',
-        `任职部门【${disabled.name}】已被停用（停用日期：${disabled.disabledOn}），请检查`,
-        { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: disabled.disabledOn },
-      );
+      throw await departmentDisabled(tx, ctx, fields.departmentId, disabled);
   }
   await validateRestoredReferences(tx, ctx, previous, window, options.delegateIntervalChecks === true);
   const moved = fields.departmentId !== deleted.fields.departmentId || fields.positionId !== deleted.fields.positionId;
@@ -250,7 +273,7 @@ export async function assertNoLinkedChanges(tx: Tx, ctx: EmploymentContext, reco
   const listed = labels.length > 1 ? `${labels.slice(0, -1).join('、')}及${labels.at(-1)}` : labels[0];
   // 中文与数字之间留一个空格，与 DEC-172 的提示示例“及 N 名员工的直线经理”一致。
   const message = `已联动修改${listed}，请先调整后再删除`.replace(/([一-鿿】])(\d)/gu, '$1 $2');
-  throw new AppError('CONFLICT', message, { reason: 'EMPLOYMENT_LINKED_CHANGES_EXIST', linkages: changes });
+  throw new LinkedChangesError(message, changes);
 }
 
 interface OrganizationLinked {
@@ -285,10 +308,17 @@ async function organizationLinkage(tx: Tx, ctx: EmploymentContext, record: Emplo
         label: `【${roles.name}】${roles.roles.map((role) => ROLE_LABELS[role]).join('、')}`,
         orgId: linked.departmentId,
         roles: roles.roles,
+        targets: { orgIds: [linked.departmentId] },
       });
   }
-  const count = await remainingSubordinates(tx, ctx, linked.addedSubordinateIds ?? [], record.employeeId, today);
-  if (count) changes.push({ kind: 'directManager', label: `${count} 名员工的直线经理`, count });
+  const ids = await remainingSubordinates(tx, ctx, linked.addedSubordinateIds ?? [], record.employeeId, today);
+  if (ids.length)
+    changes.push({
+      kind: 'directManager',
+      label: `${ids.length} 名员工的直线经理`,
+      count: ids.length,
+      targets: { employeeIds: ids },
+    });
   return changes;
 }
 
@@ -325,18 +355,18 @@ async function remainingOrgRoles(
   return { roles, name: row?.name ?? '' };
 }
 
-/** 新增下属今天及以后的任职里直线经理仍是本人的人数（任职快照优先于原始记录，同 read-model.ts）。 */
+/** 新增下属今天及以后的任职里直线经理仍是本人的员工（任职快照优先于原始记录，同 read-model.ts）。 */
 async function remainingSubordinates(
   tx: Tx,
   ctx: EmploymentContext,
   subordinateIds: readonly string[],
   employeeId: string,
   today: string,
-): Promise<number> {
-  if (!subordinateIds.length) return 0;
-  const [row] = rowsOf<{ count: number }>(
+): Promise<string[]> {
+  if (!subordinateIds.length) return [];
+  const rows = rowsOf<{ id: string }>(
     await tx.execute(sql`
-      SELECT count(DISTINCT t.employee_id)::int AS count FROM employment_timeline t
+      SELECT DISTINCT t.employee_id::text AS id FROM employment_timeline t
       JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
       LEFT JOIN LATERAL (
         SELECT p.direct_manager_id, true AS present FROM employment_payload_versions p
@@ -349,5 +379,5 @@ async function remainingSubordinates(
           =${employeeId}::uuid
     `),
   );
-  return Number(row?.count ?? 0);
+  return rows.map((row) => row.id);
 }

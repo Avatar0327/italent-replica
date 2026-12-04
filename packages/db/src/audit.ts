@@ -225,7 +225,8 @@ async function resolveReferences(
   changes: readonly AuditFieldChange[],
 ): Promise<AuditFieldChange[]> {
   const wanted = new Map<AuditReferenceKind, Set<string>>();
-  const kindOf = (field: string) => auditReferenceKind(field.split('.').at(-1) ?? field);
+  const kindOf = (field: string) =>
+    field.startsWith('formValues.') ? undefined : auditReferenceKind(field.split('.').at(-1) ?? field);
   for (const change of changes) {
     const kind = kindOf(change.field);
     if (!kind) continue;

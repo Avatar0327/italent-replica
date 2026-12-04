@@ -7,9 +7,11 @@ const SOURCE = 'apps/api/src/modules/esign/source-command-result.ts';
 const TASK = 'apps/api/src/modules/esign/source-result-access.ts';
 const POOL = 'apps/api/src/modules/onboarding/integration-pool-result.ts';
 const PREPARATION = 'apps/api/src/modules/onboarding/preparation-work-result.ts';
+const INTEGRATION_FORM = 'apps/api/src/modules/onboarding/integration-task-result.ts';
 const POOL_ACCESS = 'apps/api/src/modules/onboarding/integration-pool-access.ts';
 const WELCOME_RESULT = 'apps/api/src/modules/onboarding/welcome-result.ts';
 const WELCOME_ACCESS = 'apps/api/src/modules/onboarding/welcome-access.ts';
+const MATERIAL_RESULT = 'apps/api/src/modules/onboarding/material-work-result.ts';
 const SCHEMES = 'apps/api/src/modules/onboarding/integration-schemes';
 const SCHEME_RESULT_SCOPE: Evidence = {
   role: 'scope',
@@ -56,7 +58,7 @@ export const COMMAND_RESULT: RequiredTable = {
     {
       perm: 'guard:command.result.registered',
       facts: ['guard:command.result.registered'],
-      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备办理核当前受托关系',
+      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备与融入办理核当前受托关系',
       at: [
         DISPATCH,
         {
@@ -64,7 +66,10 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${SERVICE}#commandResultRegistry`,
           anchor:
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
-            '...INTEGRATION_SCHEME_COMMAND_RESULTS, ...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS,])',
+            '...INTEGRATION_COMMAND_RESULTS, ' +
+            '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
+            '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS, ' +
+            '...MATERIAL_WORK_COMMAND_RESULTS,])',
         },
         {
           role: 'impl',
@@ -75,6 +80,11 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
           anchor: 'return registration.project(body, meta)',
+        },
+        {
+          role: 'impl',
+          unit: `${MATERIAL_RESULT}#MATERIAL_WORK_COMMAND_RESULTS`,
+          anchor: 'await requireMaterialWorkAccess(tx, deps, ctx, action)',
         },
         {
           role: 'impl',
@@ -93,13 +103,41 @@ export const COMMAND_RESULT: RequiredTable = {
         },
         {
           role: 'impl',
+          unit: `${INTEGRATION_FORM}#requireVisible`,
+          anchor: 'await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id))',
+        },
+        {
+          role: 'impl',
           unit: `${SERVICE}#voidedVisible`,
-          anchor: 'await registration.authorizeVoided?.(tx, deps, ctx, typeof ref',
+          anchor: 'await registration.authorizeVoided?.(tx, deps, ctx, checks.ref, checks.orgIds)',
         },
         {
           role: 'impl',
           unit: `${WELCOME_RESULT}#WELCOME_COMMAND_RESULTS`,
           anchor: 'await resource.requireWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation)',
+        },
+        {
+          role: 'impl',
+          unit: `${WELCOME_RESULT}#WELCOME_COMMAND_RESULTS`,
+          anchor:
+            'hideDeniedVoided(() => resource.requireWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation))',
+        },
+        // F-599：三类作废回执在交出“未执行”摘要前复核当前授权，撤权按 404
+        {
+          role: 'impl',
+          unit: `${POOL}#INTEGRATION_POOL_COMMAND_RESULTS`,
+          anchor:
+            'hideDeniedVoided(() => requirePoolWrite(authorizeInTransaction(deps.authorize, tx), ctx, operation))',
+        },
+        {
+          role: 'impl',
+          unit: `${SCHEMES}-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS`,
+          anchor: 'await readScheme(tx, ctx.tenantId, scope, ref)',
+        },
+        {
+          role: 'impl',
+          unit: `${SOURCE}#ESIGN_COMMAND_RESULTS`,
+          anchor: 'await requireSource(tx, deps, ctx, ref)',
         },
         {
           role: 'impl',

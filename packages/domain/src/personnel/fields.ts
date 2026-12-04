@@ -5,6 +5,12 @@ export interface PersonnelField {
   readonly kind: FieldKind;
   readonly system?: boolean;
 }
+/**
+ * F-605 §2、§4 / DEC-1035：两个独立的业务字段，各归自己的对象。
+ * 获准读到的 null 表示未填，缺查看权省略键。写入省略键表示未提交，显式 null 同样要求该字段编辑权。
+ */
+export const PLACE_REGION_FIELD = { code: 'placeRegionCode', kind: 'text' } as const satisfies PersonnelField;
+export const NATIVE_REGION_FIELD = { code: 'nativeRegionCode', kind: 'text' } as const satisfies PersonnelField;
 export const EMPLOYEE_EDITABLE_FIELDS: readonly PersonnelField[] = [
   // DEC-685①：金额以十进制字符串传递，不经过浮点数。
   { code: 'dailyWageStandard', kind: 'money' },
@@ -18,6 +24,7 @@ export const EMPLOYEE_EDITABLE_FIELDS: readonly PersonnelField[] = [
   { code: 'nation', kind: 'text' },
   { code: 'nationality', kind: 'text' },
   { code: 'registAddress', kind: 'text' },
+  NATIVE_REGION_FIELD,
   { code: 'marryCategory', kind: 'text' },
   { code: 'politicalStatus', kind: 'text' },
   { code: 'workDate', kind: 'date' },

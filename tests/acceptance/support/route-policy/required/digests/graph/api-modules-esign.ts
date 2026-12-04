@@ -312,6 +312,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/esign/source-command-result.ts#ESIGN_COMMAND_RESULTS': [
     'apps/api/src/modules/approval/resolver.ts#isActiveAccount',
+    'apps/api/src/modules/command-result/registry.ts#hideDeniedVoided',
+    'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     '#SOURCES',
     '#projectSourceSignReceipt',
     'apps/api/src/modules/esign/source-result-access.ts#authorizeSourceSignTask',

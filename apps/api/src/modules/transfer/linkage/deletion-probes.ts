@@ -5,6 +5,7 @@
  */
 import { sql, type Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
+import { ENTRY_KINDS } from '../../employment/employee-status.js';
 import { registerDeletionLinkageProbe, type LinkedChange } from '../../employment/deletion-guards.js';
 import { rowsOf } from '../../employment/record-store.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
@@ -18,9 +19,21 @@ export function registerTransferDeletionProbes(): void {
   registerDeletionLinkageProbe('transfer-linkage:part-time', partTimeEndProbe);
 }
 
+/** §8.3：同日就地改也可能已落地跨对象变更，复用既有删除保护。 */
+async function hasCrossLinkage(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord) {
+  if (record.kind === 'transfer') return true;
+  if (!ENTRY_KINDS.includes(record.kind)) return false;
+  const [event] = rowsOf(
+    await tx.execute(sql`SELECT 1 FROM employment_outbox
+    WHERE tenant_id=${ctx.tenantId} AND business_id=${record.id}::uuid
+      AND event_type='transfer.linkage.executed' LIMIT 1`),
+  );
+  return Boolean(event);
+}
+
 /** 联动生成的新合同仍有效、且没有被之后的合同版本取代（HR 再次变更、续签、终止都算已调整）。 */
 async function contractProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord): Promise<LinkedChange[]> {
-  if (record.kind !== 'transfer') return [];
+  if (!(await hasCrossLinkage(tx, ctx, record))) return [];
   const [row] = rowsOf<{ count: number }>(
     await tx.execute(sql`
       SELECT count(*)::int AS count FROM transfer_linkage_runs r
@@ -39,11 +52,12 @@ const RELATION_LABELS = { direct: '直线经理', dotted: '虚线经理' } as co
 
 /** 转交成功的下属，今天及以后的任职里直线 / 虚线经理仍是接收人（任职快照优先于原始记录，同 read-model.ts）。 */
 async function subordinateProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord): Promise<LinkedChange[]> {
-  if (record.kind !== 'transfer') return [];
+  if (!(await hasCrossLinkage(tx, ctx, record))) return [];
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const rows = rowsOf<{ relation: DutyRelation; count: number }>(
+  const rows = rowsOf<{ relation: DutyRelation; count: number; ids: string[] }>(
     await tx.execute(sql`
-      SELECT i.relation, count(DISTINCT i.subordinate_id)::int AS count FROM transfer_linkage_items i
+      SELECT i.relation, count(DISTINCT i.subordinate_id)::int AS count,
+        array_agg(DISTINCT i.subordinate_id::text) AS ids FROM transfer_linkage_items i
       WHERE i.tenant_id=${ctx.tenantId} AND i.business_id=${record.id}::uuid
         AND i.item_type='duty_subordinate' AND i.status='succeeded'
         AND EXISTS (
@@ -69,6 +83,7 @@ async function subordinateProbe(tx: Tx, ctx: EmploymentContext, record: Employme
     label: `${row.count} 名员工的${RELATION_LABELS[row.relation]}`,
     relation: row.relation,
     count: Number(row.count),
+    targets: { employeeIds: row.ids },
   }));
 }
 
@@ -79,11 +94,12 @@ const ROLE_LABELS = { person_in_charge: '负责人', shop_owner: '店长', hrbp:
 
 /** 转交成功的组织角色，今天生效的组织版本及其后的版本里仍由接收人担任（取版本口径同 deletion-guards.ts）。 */
 async function orgRoleProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRecord): Promise<LinkedChange[]> {
-  if (record.kind !== 'transfer') return [];
+  if (!(await hasCrossLinkage(tx, ctx, record))) return [];
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const rows = rowsOf<{ role: OrgRole; count: number }>(
+  const rows = rowsOf<{ role: OrgRole; count: number; ids: string[] }>(
     await tx.execute(sql`
-      SELECT i.org_role AS role, count(DISTINCT i.org_id)::int AS count FROM transfer_linkage_items i
+      SELECT i.org_role AS role, count(DISTINCT i.org_id)::int AS count,
+        array_agg(DISTINCT i.org_id::text) AS ids FROM transfer_linkage_items i
       WHERE i.tenant_id=${ctx.tenantId} AND i.business_id=${record.id}::uuid
         AND i.item_type='duty_org_role' AND i.status='succeeded'
         AND EXISTS (
@@ -106,6 +122,7 @@ async function orgRoleProbe(tx: Tx, ctx: EmploymentContext, record: EmploymentRe
     label: `${row.count} 个组织的${ROLE_LABELS[row.role]}`,
     role: row.role,
     count: Number(row.count),
+    targets: { orgIds: row.ids },
   }));
 }
 

@@ -8,11 +8,17 @@ import type { PageResult } from '../foundation/client.js';
 import { ReadPanel } from './ReadPanel.js';
 import { useRead } from './useRead.js';
 import { useSubsetAccess, type ProfileSubset } from './useSubsetAccess.js';
-import { displayValue, fieldValue, profileSections, recordPeriod, type Row } from './model.js';
+import { displayValue, profileSections, recordPeriod, type Row } from './model.js';
 import { m, subsetLabels } from './messages.js';
 import type { ObjectPermission } from '../foundation/permission-model.js';
-import { EMPLOYMENT_TYPE_FIELD, employmentTypeLabel } from '../employment-types/labels.js';
-import { RecordEdit, SubsetCreate, SubsetRowCommands } from './EditCommands.js';
+import {
+  EditPersonButton,
+  RecordDelete,
+  RecordEdit,
+  staffFieldDisplay,
+  SubsetCreate,
+  SubsetRowCommands,
+} from './EditCommands.js';
 import { usePersonnelCustomFields } from './custom-fields.js';
 import { customText, flattenCustom, type CustomDefinition } from './custom-model.js';
 
@@ -21,12 +27,14 @@ export function FieldGrid({
   fields,
   allowed,
   custom,
+  nativeEditor,
 }: {
   row: Record<string, unknown>;
   fields: string[];
   allowed: readonly string[];
   /** F-474-6c：自定义字段按定义显示（有查看权就显示，未填写时是占位而不是隐藏）。 */
   custom?: Readonly<Record<string, CustomDefinition>>;
+  nativeEditor?: ReactNode;
 }) {
   const visible = fields.filter((key) => allowed.includes(key) && (Object.hasOwn(row, key) || !!custom?.[key]));
   return visible.length ? (
@@ -37,11 +45,12 @@ export function FieldGrid({
       items={visible.map((key) => ({
         key,
         label: custom?.[key]?.name ?? m.labels[key],
-        children: custom?.[key]
-          ? customText(custom[key], row[key])
-          : key === EMPLOYMENT_TYPE_FIELD
-            ? employmentTypeLabel(row)
-            : fieldValue(key, row[key], 'long'),
+        children: (
+          <>
+            {custom?.[key] ? customText(custom[key], row[key]) : staffFieldDisplay(key, row)}
+            {key === 'nativeRegionCode' && nativeEditor}
+          </>
+        ),
       }))}
     />
   ) : (
@@ -76,7 +85,17 @@ function CollapsibleSection({
 }
 
 /** 原站“人员信息”页签：基本信息与各子集纵向排列，右侧档案导航点击后滚动到对应分区。 */
-export function PersonnelProfile({ row, employeeId }: { row: Row; employeeId: string }) {
+export function PersonnelProfile({
+  row,
+  employeeId,
+  recordRefresh,
+  saved,
+}: {
+  row: Row;
+  employeeId: string;
+  recordRefresh?: number;
+  saved?(): void;
+}) {
   const prefix = useId();
   const [active, setActive] = useState<string>();
   const permission = usePermissions(PERSONNEL_OBJECT);
@@ -105,6 +124,7 @@ export function PersonnelProfile({ row, employeeId }: { row: Row; employeeId: st
               fields={section.key === 'basic' ? [...section.fields, ...custom.keys] : section.fields}
               allowed={allowed}
               custom={custom.byKey}
+              nativeEditor={saved && <EditPersonButton employeeId={employeeId} saved={saved} provinceOnly />}
             />
           </CollapsibleSection>
         ))}
@@ -115,7 +135,7 @@ export function PersonnelProfile({ row, employeeId }: { row: Row; employeeId: st
         )}
         {kinds.map((kind) => (
           <SubsetRows
-            key={`${employeeId}/${kind}`}
+            key={`${employeeId}/${kind}/${kind === 'jobhistory' ? (recordRefresh ?? 0) : 0}`}
             id={anchor(kind)}
             employeeId={employeeId}
             kind={kind}
@@ -174,7 +194,7 @@ function RecordTag({ current }: { current: boolean }) {
   if (current) return <Tag className="staff-current-tag">{m.current}</Tag>;
   return <Tag>{m.historical}</Tag>;
 }
-export function EmploymentRecords({ employeeId }: { employeeId: string }) {
+export function EmploymentRecords({ employeeId, onDeleted }: { employeeId: string; onDeleted?(): void }) {
   const [page, setPage] = useState(1);
   const object = 'TenantBase.EmploymentRecord';
   const permission = usePermissions(object);
@@ -205,6 +225,15 @@ export function EmploymentRecords({ employeeId }: { employeeId: string }) {
                   <RecordTag current={row.isCurrent} />
                 )}
                 <RecordEdit record={row} permission={grant} saved={result.refresh} />
+                <RecordDelete
+                  record={row}
+                  permission={grant}
+                  refresh={result.refresh}
+                  saved={() => {
+                    result.refresh();
+                    onDeleted?.();
+                  }}
+                />
               </header>
               <FieldGrid row={row} allowed={allowed} fields={['staffId', 'entryDate', 'employeeStatus']} />
               <FieldGrid
@@ -218,6 +247,8 @@ export function EmploymentRecords({ employeeId }: { employeeId: string }) {
                   'levelId',
                   'directManagerId',
                   'employmentType',
+                  'place',
+                  'placeRegionCode',
                 ]}
               />
             </section>

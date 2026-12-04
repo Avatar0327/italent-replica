@@ -203,6 +203,23 @@ const ob = (perm: string, facts: readonly string[], evidence: readonly Evidence[
   ...(note ? { note } : {}),
 });
 
+const placeRegionPreview = (site: Evidence, ...path: Evidence[]): Obligation =>
+  ob(
+    'guard:employment.placeRegionPreviewWrite',
+    [],
+    [
+      site,
+      ...path,
+      {
+        role: 'impl',
+        unit: `${CTX}#requirePlaceRegionPreviewWrite`,
+        anchor: 'fields: { placeRegionCode: fields.placeRegionCode }',
+      },
+      WRITE_OBJECT,
+    ],
+    'F-605：仅带新字段时，在既有对象范围与预览入口内核对实际写字段；响应走现行字段投影',
+  );
+
 const EXIT_IMPORT = `${SRC}/employment/exit-import.ts`;
 /** F-493：历史离职导入的入口权限链（requireExitImportAccess，设计 §6.1）。 */
 function exitImportObligations(): Obligation[] {
@@ -335,6 +352,20 @@ function exitImportDownloadObligations(route: keyof typeof DOWNLOAD_PATH): Oblig
           : fn(EXIT_IMPORT_DOWNLOAD, 'exitImportSourceFile', 'AND submitted_by='),
       ],
       '提交人归属：不是本人提交的批次（含他人、他租户的）一律 404，不泄露存在性',
+    ),
+    ob(
+      'guard:employment.exitImportProvinceFiles',
+      [],
+      [
+        fn(
+          EXIT_IMPORT_FILE,
+          'viewableColumns',
+          'fields?.has(field) || (fields === undefined && !isProvinceColumn(letter))',
+        ),
+        fn(EXIT_IMPORT_FILE, 'appendProvinceHeaders', 'shown.has(letter) && rows.some'),
+        ...(route === 'error-file' ? [fn(EXIT_IMPORT_FILE, 'errorCell', 'hidden && isProvinceColumn')] : []),
+      ],
+      '只返回 XLSX；AA、AB 分别使用任职、档案的明确字段查看权，错误报告不披露撤权列的描述',
     ),
   ];
 }
@@ -1783,6 +1814,14 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/transfers/employees/:id/preview': [
+    placeRegionPreview(
+      at(TRF, 'POST', '/transfers/employees/:id/preview', 'return previewTransfer(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/transfer/preview.ts#previewTransferChecked`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, context, 'create', input.employment.fields)",
+      },
+    ),
     recordView(
       at(TRF, 'POST', '/transfers/employees/:id/preview', "const ctx = await readPageContext(c, deps, 'detail')"),
     ),
@@ -2487,6 +2526,9 @@ export const EMPLOYMENT: RequiredTable = {
     },
   ),
   'POST /api/tenant/employment/employees/:id/preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/preview', "requirePlaceRegionPreviewWrite(tx, ctx, 'create', input.fields)"),
+    ),
     recordView(at(EMP, 'POST', '/employees/:id/preview', "const ctx = await readPageContext(c, deps, 'detail', id)"), [
       'object:readPageContext',
       'object:object.* 动作',
@@ -2500,7 +2542,7 @@ export const EMPLOYMENT: RequiredTable = {
       'guard:employment.inheritanceDepartment',
       [],
       [
-        at(EMP, 'POST', '/employees/:id/preview', 'requireEmploymentScope(ctx, id, prepared.fields.departmentId)'),
+        at(EMP, 'POST', '/employees/:id/preview', 'requireEmploymentScope(ctx, id, values.fields.departmentId)'),
         EMPLOYMENT_SCOPE,
       ],
     ),
@@ -2877,6 +2919,17 @@ export const EMPLOYMENT: RequiredTable = {
             'await authorize(authorizer, access, operation, payload, operation)',
           ),
           fn(INTERN_PROFILE, 'writeInternProfile', 'await requireInternProfileAccess(tx, deps, ctx, plan, employeeId)'),
+          fn(INTERN_PROFILE, 'planInternProfile', 'employeeInput(ordinary, { allowNativeRegion: true })'),
+          fn(
+            INTERN_PROFILE,
+            'writeInternProfile',
+            'await appendEmployee(tx, personnel, employeeId, plan.fields, false)',
+          ),
+          fn(
+            `${SRC}/personnel/employee-write.ts`,
+            'appendEmployee',
+            'await validateProvinceCode(tx, patch.nativeRegionCode, NATIVE_REGION_FIELD.code)',
+          ),
           fn(INTERN_PROFILE, 'requireInternProfileAccess', 'scope = await personnelCreationScope('),
           fn(
             `${SRC}/permission/scope-resolver.ts`,
@@ -2931,6 +2984,8 @@ export const EMPLOYMENT: RequiredTable = {
               'projectInternProfile',
               'const visible = await getModuleViewableFieldsInTransaction(deps, ctx, PERSONNEL_OBJECT, tx)',
             ),
+            fn(INTERN_PROFILE, 'projectInternProfile', 'profile: trimWithFields(profile as Row, visible)'),
+            fn(`${SRC}/personnel/access.ts`, 'trimWithFields', 'key === NATIVE_REGION_FIELD.code'),
           ],
         ),
         purpose: 'disclosure:profile' as const,
@@ -3185,6 +3240,14 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/employees/:id/forward-update-preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/forward-update-preview', 'previewEmploymentForwardUpdate(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/employment/forward-preview.ts#previewEmploymentForwardUpdate`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, ctx, 'create', normalized.fields)",
+      },
+    ),
     recordView(
       at(
         EMP,
@@ -3225,6 +3288,44 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/records/:id/forward-update-preview': [
+    {
+      perm: `obj:${EMPLOYEE}:view`,
+      purpose: 'disclosure:reportingPath',
+      need: list('employment.reportingPath'),
+      facts: ['object:object.* 动作'],
+      note: 'F-616：操作人能看姓名与直线经理字段，且整条路径按员工和任职详情范围可见，才给出实名路径。',
+      at: [
+        at(
+          EMP,
+          'POST',
+          '/records/:id/forward-update-preview',
+          'previewEmploymentEditForwardUpdate(tx, ctx, id, input)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-cycle.ts`,
+          'assertNoReportingCycle',
+          'await canShowReportingPath(tx, ctx, cycle.path)',
+        ),
+        fn(
+          `${SRC}/employment/reporting-disclosure.ts`,
+          'canShowReportingPath',
+          "action: 'object.view', resource: EMPLOYEE_OBJECT",
+        ),
+        {
+          role: 'scope',
+          unit: `${SRC}/employment/reporting-disclosure.ts#canShowReportingPath`,
+          anchor: 'await requireEmployeeInScope(tx, { ...ctx, scope }, id)',
+        },
+      ],
+    },
+    placeRegionPreview(
+      at(EMP, 'POST', '/records/:id/forward-update-preview', 'previewEmploymentEditForwardUpdate(tx, ctx, id, input)'),
+      {
+        role: 'impl',
+        unit: `${SRC}/employment/record-edit.ts#editedValues`,
+        anchor: "requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields)",
+      },
+    ),
     recordView(
       at(EMP, 'POST', '/records/:id/forward-update-preview', "const ctx = await readPageContext(c, deps, 'detail')"),
     ),
@@ -3248,6 +3349,19 @@ export const EMPLOYMENT: RequiredTable = {
     ),
   ],
   'POST /api/tenant/employment/employees/:id/import/forward-update-preview': [
+    placeRegionPreview(
+      at(EMP, 'POST', '/employees/:id/import/forward-update-preview', 'previewEmploymentImport(tx, ctx, id, input)'),
+      fn(
+        `${SRC}/employment/forward-preview.ts`,
+        'previewEmploymentForwardUpdate',
+        "requirePlaceRegionPreviewWrite(tx, ctx, 'create', normalized.fields)",
+      ),
+      fn(
+        `${SRC}/employment/record-edit.ts`,
+        'editedValues',
+        "requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields)",
+      ),
+    ),
     recordView(
       at(
         EMP,
@@ -3611,6 +3725,31 @@ export const EMPLOYMENT: RequiredTable = {
     at(ENTRY, 'PATCH', '/pending-entries/:id', 'body: await editPendingEntry(tx, context, id, input)'),
     'PATCH',
   ),
+  // F-361① S2：档案页签删除任职记录；写入口径范围 authorizeBusinessWrite（不带调动目标例外），删除内核同通用删除
+  'DELETE /api/tenant/employment/records/:id': [
+    ob(
+      `obj:${RECORD}:delete`,
+      ['object:readContext(object.*)', 'objectOp:TenantBase.EmploymentRecord:delete', 'object:object.* 动作'],
+      [
+        at(EMP, 'DELETE', '/records/:id', "const ctx = await readContext(c, deps, 'object.delete', revision(c))"),
+        READ,
+        at(EMP, 'DELETE', '/records/:id', "await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete')"),
+        WRITE_DELETE,
+        RECORD_CONST,
+      ],
+    ),
+    ob(
+      `btn:${RECORD}#Employment.Delete@detail`,
+      ['button:requireEmploymentWrite(按钮)'],
+      [
+        at(EMP, 'DELETE', '/records/:id', "await requireEmploymentWrite(ctx, 'delete', {}, 'Employment.Delete')"),
+        WRITE_BUTTON,
+        RECORD_CONST,
+      ],
+    ),
+    businessWrite(at(EMP, 'DELETE', '/records/:id', 'await authorizeBusinessWrite(deps, ctx, id)')),
+    linkage(at(EMP, 'DELETE', '/records/:id', 'const body = await deleteEmploymentRecord(')),
+  ],
   'DELETE /api/tenant/employment/pending-entries/:id': [
     ob(
       `obj:${RECORD}:delete`,

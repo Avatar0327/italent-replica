@@ -323,6 +323,19 @@ export async function requireEmploymentWrite(
   }
 }
 
+/** 预演沿用入口的查看门禁，带入省份时再核对该操作的精确写字段权。 */
+export async function requirePlaceRegionPreviewWrite(
+  tx: Tx,
+  ctx: EmploymentContext,
+  operation: 'create' | 'update',
+  fields: { readonly placeRegionCode?: string | null } | undefined,
+) {
+  if (!fields || !Object.hasOwn(fields, 'placeRegionCode') || !ctx.authorize) return;
+  await requireEmploymentWrite({ ...ctx, authorize: authorizeInTransaction(ctx.authorize, tx) }, operation, {
+    fields: { placeRegionCode: fields.placeRegionCode },
+  });
+}
+
 /**
  * 已办冻结读取（F-476 P4）时失败详情的额外取舍：字段再叠办理披露集合（办理时上限 ∩ 办理节点表单），
  * 失败详情里的后续记录按读取人的当前数据范围判可见——它们不是本人办理的那份内容，不享受 DEC-834④ 的范围例外。
