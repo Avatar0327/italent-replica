@@ -5,6 +5,7 @@ import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { isActiveAccount } from '../approval/resolver.js';
 import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
+import type { EmploymentRecord } from '../employment/types.js';
 import { findCurrentRecord, rowsOf } from '../employment/read-model.js';
 import { lockEmploymentEmployee } from '../employment/record-store.js';
 import type { BusinessContext } from '../job/context.js';
@@ -82,15 +83,24 @@ export async function integrationCycle(
   const employee = lock ? await lockEmploymentEmployee(tx, ctx, cycle.employeeId) : undefined;
   if (lock) cycle = await query();
   const current = await findCurrentRecord(tx, ctx.tenantId, cycle.employeeId, today);
-  const active =
-    current?.staffId === id &&
+  return { ...cycle, employee, current, active: integrationCycleIsActive(current, id, cycle, today), today };
+}
+
+export function integrationCycleIsActive(
+  current: EmploymentRecord | null,
+  staffId: string,
+  cycle: { entryOn: string; kind: string },
+  today: string,
+) {
+  return (
+    current?.staffId === staffId &&
     cycle.entryOn <= today &&
     ENTRY_LIKE_KINDS.some((kind) => kind === cycle.kind) &&
     [EMPLOYEE_STATUS.probation, EMPLOYEE_STATUS.regular, EMPLOYEE_STATUS.informal].some(
       (status) => status === current.employeeStatus,
     ) &&
-    current.entryStatus !== ENTRY_STATUS.cancelled;
-  return { ...cycle, employee, current, active, today };
+    current.entryStatus !== ENTRY_STATUS.cancelled
+  );
 }
 
 export function requireActiveIntegrationCycle(active: boolean) {

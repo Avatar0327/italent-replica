@@ -1,4 +1,14 @@
-import { and, eq, onboardingIntegrationTasks as tasks, sql, withTenant, type Db, type Tx } from '@italent/db';
+import {
+  and,
+  eq,
+  onboardingIntegrationProcessBindings as processBindings,
+  onboardingIntegrationTasks as tasks,
+  sql,
+  withTenant,
+  type Db,
+  type Tx,
+} from '@italent/db';
+import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
 import type { Authorizer } from '../../authorization.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
@@ -11,8 +21,19 @@ import { integrationDenied } from './integration-commands-access.js';
 import { tryLockEmployee } from './employee-try-lock.js';
 import { settleLockedIntegrationTask } from './integration-plans.js';
 import { closeIntegrationTodos } from './integration-process.js';
-import { requireIntegrationFormReceipt } from './integration-task-complete.js';
+import { requireBoundIntegrationActor, requireIntegrationFormReceipt } from './integration-task-complete.js';
 import { lockIntegrationTask } from './integration-task-lock.js';
+import type { MyIntegrationAccess } from './integration-task-access.js';
+import type { IntegrationProcessRegistrations } from './integration-process-adapter.js';
+import {
+  activeProcessCycle,
+  boundProcessAdapter,
+  frozenProcessType,
+  latestProcessBinding,
+  verifiedProcessInstance,
+  type ProcessBinding,
+} from './integration-process-lifecycle.js';
+import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
 
 interface Candidate {
   id: string;
@@ -114,4 +135,119 @@ export async function runIntegrationReceiptSlot(
       after = page.at(-1)!.id;
     }
   }
+}
+
+interface BoundReceipt {
+  eventId: string;
+  taskId: string;
+  instanceId: string;
+  revision: number;
+}
+
+function boundReceipts(tx: Tx, ctx: BusinessContext, after?: string) {
+  // §4：只从已提交的批准事件发现待处理项。已批准是终态，F-417 的看板日期刷新仍可推进实例 revision。
+  return tx.execute(sql`
+    SELECT o.id AS "eventId", b.task_id AS "taskId", o.object_id AS "instanceId", o.revision
+    FROM approval_outbox o
+    JOIN onboarding_integration_process_bindings b
+      ON b.tenant_id = o.tenant_id AND b.approval_instance_id = o.object_id
+    JOIN approval_instances i ON i.tenant_id = b.tenant_id AND i.id = b.approval_instance_id
+    JOIN onboarding_integration_tasks t ON t.tenant_id = b.tenant_id AND t.id = b.task_id
+    JOIN onboarding_integration_plans p ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+    WHERE o.tenant_id = ${ctx.tenantId} AND o.event_type = 'approval.instance.approved'
+      AND o.object_type = 'approval-instance' AND o.created_at <= ${ctx.now.toISOString()}::timestamptz
+      AND i.status = 'approved' AND o.revision <= i.revision
+      AND t.status = 'open' AND p.status = 'active' AND b.approval_receipt_revision IS NULL
+      AND NOT EXISTS (SELECT 1 FROM onboarding_integration_process_bindings latest
+        WHERE latest.tenant_id = b.tenant_id AND latest.task_id = b.task_id AND latest.launch_no > b.launch_no)
+      AND (${after ?? null}::uuid IS NULL OR o.id > ${after ?? null}::uuid)
+    ORDER BY o.id LIMIT 100`);
+}
+
+async function applyBoundReceipt(
+  tx: Tx,
+  deps: MyIntegrationAccess,
+  ctx: BusinessContext,
+  receipt: BoundReceipt,
+  registrations: IntegrationProcessRegistrations,
+) {
+  const { tenantId } = ctx;
+  const locked = await lockIntegrationTask(tx, tenantId, receipt.taskId, ctx);
+  const { plan, task } = locked;
+  if (plan.status !== 'active' || task.status !== 'open' || task.action?.type !== 'process') return;
+  const binding = await latestProcessBinding(tx, tenantId, task.id);
+  if (binding?.approvalInstanceId !== receipt.instanceId || binding.approvalReceiptRevision !== null) return;
+  const type = frozenProcessType(task);
+  if (binding.approvalType !== type || !(await activeProcessCycle(tx, ctx, plan))) return;
+  const adapter = boundProcessAdapter(type, registrations);
+  const instance = await verifiedProcessInstance(tx, tenantId, plan, type, adapter, binding);
+  if (instance?.status !== 'approved' || instance.revision < receipt.revision) return;
+
+  const actor = {
+    ...ctx,
+    userId: instance.initiatorUserId,
+    expectedRevision: task.revision,
+    commandId: `integration-process-approved:${receipt.eventId}`,
+  };
+  let outcome: NonNullable<ProcessBinding['approvalReceiptResult']> = 'completed';
+  try {
+    await requireBoundIntegrationActor(tx, deps, actor, locked);
+    await adapter.authorizeReceipt(tx, actor, binding);
+  } catch (error) {
+    if (!integrationDenied(error)) throw error;
+    outcome = 'discarded';
+  }
+  if (outcome === 'completed') {
+    // 业务单和审批实例引用保存在绑定表，任务结果与审计沿原任务对象披露口径。
+    await settleLockedIntegrationTask(tx, actor, locked, {});
+    await closeIntegrationTodos(tx, tenantId, task.id, actor.userId);
+  } else {
+    await recordAudit(tx, {
+      tenantId,
+      actorUserId: null,
+      commandId: actor.commandId,
+      occurredAt: ctx.now,
+      action: 'onboarding.integration_plan.discard_process_receipt',
+      objectType: INTEGRATION_PLAN_AUDIT,
+      objectId: plan.id,
+      before: null,
+      after: { taskId: task.id, approvalReceiptResult: outcome },
+    });
+  }
+  await tx
+    .update(processBindings)
+    .set({
+      approvalReceiptRevision: receipt.revision,
+      approvalReceiptResult: outcome,
+    })
+    .where(
+      and(
+        eq(processBindings.tenantId, tenantId),
+        eq(processBindings.taskId, task.id),
+        eq(processBindings.launchNo, binding.launchNo),
+      ),
+    );
+}
+
+/** F-617 §4：受信调用方按租户逐页消费，生产轮询装配归 F-617c。 */
+export async function runBoundIntegrationReceiptPage(
+  deps: MyIntegrationAccess & { db: Db },
+  ctx: BusinessContext,
+  registrations: IntegrationProcessRegistrations,
+  after?: string,
+  onError: (error: unknown) => void = (error) => {
+    throw error;
+  },
+) {
+  const page = await withTenant(deps.db, ctx.tenantId, async (tx) =>
+    rowsOf<BoundReceipt>(await boundReceipts(tx, ctx, after)),
+  );
+  for (const candidate of page) {
+    try {
+      await withTenant(deps.db, ctx.tenantId, (tx) => applyBoundReceipt(tx, deps, ctx, candidate, registrations));
+    } catch (error) {
+      onError(error);
+    }
+  }
+  return page.length === 100 ? page.at(-1)!.eventId : undefined;
 }

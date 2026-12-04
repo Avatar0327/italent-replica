@@ -15,11 +15,16 @@ interface ProcessReference {
 /** F-617 §1 / §3：业务归属方以原授权和同一事务实现端口，调用方提供当前成员与可信的员工周期。 */
 export interface IntegrationProcessAdapter {
   readonly businessType: BusinessType;
+  /** 按租户锁定源业务单并返回员工与任职周期；无法定位时返回 null。 */
   locate(tx: Tx, tenantId: string, businessId: string): Promise<ProcessSubject | null>;
+  /** 复核原入口的 CRUD、功能、目标范围及实际载荷的字段权；此步无写入。 */
   authorizeLaunch(tx: Tx, ctx: BusinessContext, subject: ProcessSubject): Promise<void>;
   checkDuplicate(tx: Tx, ctx: BusinessContext, subject: ProcessSubject): Promise<void>;
+  /** 走原入口的业务版本、当前发布版本与首节点校验；审批 started outbox 沿用本命令 ID。 */
   launch(tx: Tx, ctx: BusinessContext, subject: ProcessSubject): Promise<ProcessReference>;
+  /** 按原单冻结的载荷复核现权；403/404 只用于明确拒权，读失败须抛出。 */
   authorizeReceipt(tx: Tx, ctx: BusinessContext, reference: ProcessReference): Promise<void>;
+  /** false 表示已确认业务收口且任何原入口都不能恢复；状态未知时须抛出。 */
   canResubmit(tx: Tx, ctx: BusinessContext, reference: ProcessReference): Promise<boolean>;
   close(
     tx: Tx,
