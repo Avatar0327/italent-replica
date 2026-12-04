@@ -6314,13 +6314,13 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '07a917b02f9e',
     'e3b0c44298fc',
   ],
-  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['7c0082e157a2', 'f8cc7ec0ce77'],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['d2830498cbe1', '829757e56d43'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': [
-    'aff73754ed70',
+    'e42a9092cf2c',
     'dec553edccc1',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireCurrentDelegation': [
-    'cf5da5785188',
+    '566142bfe424',
     '7019f3d85c8d',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormDelegation': [
@@ -6329,7 +6329,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormFields': ['65ce8cff798e', '7d427f7f7cd1'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationFormReceipt': [
-    'c1b40a31c1a6',
+    '60475ce7c9c9',
     '8b5c4cff7c4d',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#validatedForm': ['e1bf1020bb6a', 'd8fabd5f11a7'],
