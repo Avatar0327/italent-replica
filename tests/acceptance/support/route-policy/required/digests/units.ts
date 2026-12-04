@@ -809,7 +809,7 @@ export const DIGESTS: Digests = {
     'route:GET /settings': '88817bb26d28',
     'route:PATCH /businesses/:id': '2ae4b82695dd',
     'route:PATCH /records/:id': '8d165d4e384f',
-    'route:POST /businesses/:id/activation/retry': 'de7c4517b232',
+    'route:POST /businesses/:id/activation/retry': 'b5ca0c1928cb',
     'route:POST /custom-fields': '42724e490382',
     'route:POST /employees': '2791ed53c87c',
     'route:POST /employees/:id/businesses': '22e8e5cd4091',
