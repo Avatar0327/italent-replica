@@ -7,6 +7,7 @@ import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import type { ServerSnapshot } from '../foundation/permission-snapshot.js';
 import { useSession } from '../foundation/Session.js';
+import type { DepartmentContext } from './DepartmentFilter.js';
 import { descriptions, m, movementDescriptions } from './messages.js';
 import {
   cellText,
@@ -58,7 +59,7 @@ export function ReportView({
   );
 }
 
-function useReportQuery(report: PersonnelReport, stat: boolean, departmentObject: string) {
+function useReportQuery(report: PersonnelReport, stat: boolean, departmentObject: DepartmentContext['object']) {
   const session = useSession();
   const today = session.today ?? tenantDate(new Date(), session.timezone);
   const [initial] = useState(() => initialFilters(report.code, today));
@@ -129,7 +130,7 @@ function useReportPage(report: PersonnelReport) {
   const isMovement = movement(report.code);
   const stat = structure || isMovement;
   const checksAccess = roster || stat;
-  const departmentObject = structure ? 'HrStructureReport' : 'HrMovementReport';
+  const departmentObject: DepartmentContext['object'] = structure ? 'HrStructureReport' : 'HrMovementReport';
   const state = useReportQuery(report, stat, departmentObject);
   const { read, readStatus, exportStatus, permissionDenied, query, request, changeLocalPage } = state;
   const [lastColumns, setLastColumns] = useState(noColumns);
@@ -255,7 +256,7 @@ function ReportContent({ report, title, back }: { report: PersonnelReport; title
           waiting={waiting}
           retry={canRetry ? () => request(query.filters, query.page) : undefined}
         />
-        {permission.error && (
+        {permission.failure && (
           <ReportReadState loading={false} error={permission.error} waiting={waiting} retry={retryPermission} />
         )}
         {exportDenied && <Alert type="error" role="alert" message={errorText(exportFailure?.error, true)} />}
