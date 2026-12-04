@@ -10,7 +10,7 @@ import { authorizeOrgResult } from '../permission/org-result-scope.js';
 import { resolveDataScope } from '../permission/scope-resolver.js';
 import { rowsOf, type CapacityScopeChecks } from './store.js';
 
-/** 到期或迟到时可能落到新上级。后台端口只按原业务经办人当前范围查上级，组织调整按申请人。 */
+/** 到期或迟到时可能落到新上级。用原业务经办人的当前范围复核同次调编，组织调整按申请人。 */
 export async function deferredCarriedScope(
   tx: Tx,
   ctx: EmploymentContext,

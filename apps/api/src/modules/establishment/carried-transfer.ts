@@ -22,7 +22,7 @@ import { readCapacity, type CapacityRecord } from './capacity-read.js';
 import { updateCapacity } from './capacity-service.js';
 import { loadScheme, type SchemeRecord } from './schemes.js';
 import { audit, lockEstablishment, rowsOf, type EstablishmentContext } from './store.js';
-import { carriedAncestorCandidates, carriedCandidates } from './carried-candidates.js';
+import { authorizeCarriedCandidates, carriedAncestorCandidates, findCarriedCandidates } from './carried-candidates.js';
 import {
   authorizeInTransaction,
   getModuleViewableFieldsInTransaction,
@@ -62,24 +62,27 @@ export async function carryEstablishment(
   target: Partial<PresetFields>,
 ) {
   await lockEstablishment(tx, ctx, { initializeDefault: false });
-  const context = await employmentCapacityContext(tx, ctx);
+  const base = await employmentCapacityContext(tx, ctx);
   const sourceId = source.departmentId;
   if (!sourceId || !target.departmentId) throw new AppError('VALIDATION_FAILED', '带编调动必须有调出和调入部门');
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const records = await carriedCandidates(tx, context, [sourceId, target.departmentId], effectiveDate, today);
+  const orgIds = [sourceId, target.departmentId];
+  const records = await findCarriedCandidates(tx, ctx.tenantId, orgIds, effectiveDate, today);
   const sourcesAtLevel = records.filter(({ orgId }) => orgId === sourceId);
+  const ancestorScope =
+    ctx.carriedAncestorScope ?? (ctx.authorize ? undefined : () => deferredCarriedScope(tx, ctx, businessId, today));
+  // 上级查找解析的执行时范围适用于整笔调编，先授权全部参与对象，再读取任一方的详情。
+  const currentScope = sourcesAtLevel.length ? undefined : await ancestorScope?.();
+  const context = currentScope
+    ? { ...base, ...currentScope, authorizeCapacity: base.authorizeCapacity ?? currentScope.authorizeCapacityScope }
+    : base;
+  await authorizeCarriedCandidates(tx, context, orgIds, records);
   const sourceRecords = sourcesAtLevel.length
     ? sourcesAtLevel
-    : await carriedAncestorCandidates(
-        tx,
-        context,
-        sourceId,
-        effectiveDate,
-        today,
-        ctx.carriedAncestorScope ??
-          (ctx.authorize ? undefined : () => deferredCarriedScope(tx, ctx, businessId, today)),
-      );
+    : await carriedAncestorCandidates(tx, context, sourceId, effectiveDate, today);
   const targetRecords = records.filter(({ orgId }) => orgId === target.departmentId);
+  const existing = await carriedAllocations(tx, ctx.tenantId, businessId);
+  await authorizeAllocationCapacities(tx, ctx, context, existing);
   const sources = await readCarriedTargets(tx, context, sourceRecords, today);
   const targets = await readCarriedTargets(tx, context, targetRecords, today);
   // TODO(需取证 #78)：多方案并存时不能自行决定转移哪一个方案或同时调编。
@@ -109,11 +112,9 @@ export async function carryEstablishment(
     delta(leaving.record, leaving.scheme, source.positionId, -1),
     delta(joining.record, joining.scheme, target.positionId, 1),
   ];
-  const existing = await carriedAllocations(tx, ctx.tenantId, businessId);
   if (signature(existing) === signature(deltas)) return;
   // 编辑 / 重提 / 迟到跨周期复查：旧分配的回退与新分配的调编是同一个净变化单元（F-400 r4，DEC-431①），
   // 每个编制对象只写一次最终值；分两段写时，回退旧分配的中间值可能越过整数上限或细分下限，而最终状态合法。
-  await authorizeAllocationCapacities(tx, ctx, context, existing);
   const changes = [
     ...existing.map((row) => ({ businessId, action: 'reverse' as const, change: reversal(row) })),
     ...deltas.map((change) => ({ businessId, action: 'adjust' as const, change })),
