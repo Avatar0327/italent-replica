@@ -278,7 +278,7 @@ async function prepareCreatedPayload(
     predecessor: selected?.predecessor ?? null,
   });
   const effectiveFields = await employeePositionForChecks(effective.fields, positionApplies);
-  return { prepared, effectiveFields, settled, actor };
+  return { prepared, effectiveFields, settled, actor } as const;
 }
 
 // 29 PB-R9：直接转正即“提交”，有转正流程在审批中时拒绝；申请在提交时判（transitions.ts）
