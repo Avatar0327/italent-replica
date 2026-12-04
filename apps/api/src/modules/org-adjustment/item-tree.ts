@@ -20,6 +20,8 @@ import { loadItems, type OrgItem } from './items-store.js';
 import type { AdjustmentView } from './service.js';
 import { loadTransfers, sourceDepartments, type TransferItem } from './transfer-items-store.js';
 
+import { loadPositions, type PositionRow } from './position-items.js';
+
 export const OUT_OF_RANGE = 'ORG_ADJUSTMENT_OUT_OF_RANGE';
 export const PLAN_MESSAGES: Record<OrgPlanReason, string> = {
   ORG_ADJUSTMENT_CYCLE: '上级组织不能是该组织自己或其下级',
@@ -36,6 +38,7 @@ export interface ItemWorld {
   readonly orgs: ReadonlyMap<string, OrgRecord>;
   /** 调动明细（BE-11c-b）与各行基线任职里的来源部门（“变更前”不单独建列）。 */
   readonly transfers: TransferItem[];
+  readonly positions: PositionRow[];
   readonly transferSources: ReadonlyMap<string, string | null>;
 }
 
@@ -58,7 +61,16 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
   const snapshot = await loadOrgSnapshot(tx, tenantId, view.effectiveDate);
   const transfers = await loadTransfers(tx, tenantId, view.id);
   const transferSources = await sourceDepartments(tx, tenantId, transfers);
-  return { tenantId, view, items, orgs: new Map(snapshot.map((org) => [org.id, org])), transfers, transferSources };
+  const positions = await loadPositions(tx, tenantId, view.id);
+  return {
+    tenantId,
+    view,
+    items,
+    positions,
+    orgs: new Map(snapshot.map((org) => [org.id, org])),
+    transfers,
+    transferSources,
+  };
 }
 
 /** 复用组织模块只读判断所需的上下文：只用到租户与当前时刻（编码预占是否过期），不落组织版本。 */

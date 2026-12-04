@@ -13,6 +13,7 @@ import type { ItemIssue } from './item-check.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { BASIS_STALE, generationBasisIssues } from './head-change.js';
 import { liveTransfers, OUT_OF_RANGE, type ItemWorld } from './item-tree.js';
+import { positionReference } from './position-items.js';
 import { transferMiss } from './transfer-items.js';
 import type { TransferItem } from './transfer-items-store.js';
 
@@ -57,6 +58,12 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
   for (const row of liveTransfers(world)) {
     if (transferMiss(world, row, world.transferSources.get(row.id) ?? null)) {
       issues.push(issue(row, OUT_OF_RANGE, '调动的来源或目标组织不在本单调整范围内'));
+    }
+    try {
+      positionReference(world.positions, row);
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      issues.push(issue(row, 'ORG_ADJUSTMENT_ITEM_REFERENCE', '调动目标引用的职位明细不可用'));
     }
     const referenced = row.departmentItemId ? orgItems.get(row.departmentItemId) : undefined;
     if (row.departmentItemId && (!referenced || referenced.isStaged)) {

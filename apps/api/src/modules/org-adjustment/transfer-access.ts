@@ -39,8 +39,10 @@ import { notEligible } from '../transfer/linkage/validation.js';
 import { previewTransferChecked } from '../transfer/preview.js';
 import { normalizeTransferInput, requireTransferWrite } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
+import { loadPositions, positionOrganizations, positionReference } from './position-items.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
@@ -57,6 +59,7 @@ const FIELD_CODE: Readonly<Record<string, string>> = {
   departmentId: 'transferItems.departmentId',
   departmentItemId: 'transferItems.departmentId',
   positionId: 'transferItems.positionId',
+  positionItemId: 'transferItems.positionId',
   postId: 'transferItems.postId',
   levelId: 'transferItems.levelId',
   directManagerId: 'transferItems.directManagerId',
@@ -104,7 +107,7 @@ interface Env {
   /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
   readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
 }
-type View = Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>;
+type View = Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
 
 const contexts = new WeakMap<Tx, { readonly base: TenantContext; readonly built: Promise<EmploymentContext> }>();
 
@@ -270,6 +273,26 @@ export function assertLinkageSupported(linkage: unknown): void {
   });
 }
 
+type PositionReferences = Pick<ItemWorld, 'positions'> & Partial<Pick<ItemWorld, 'items' | 'view'>>;
+type PositionSides = { before: PositionReferences; after: PositionReferences };
+
+async function authorizePositionReference(
+  tx: Tx,
+  env: Env,
+  view: View,
+  state: PositionReferences,
+  row: TransferContent,
+) {
+  const position = state.positions.find((item) => item.id === row.positionItemId);
+  const sideView = state.view ?? view;
+  if (position)
+    await authorizeItem(tx, env.deps, env.base, {
+      subjectOrgId: sideView.approvalSubjectOrgId,
+      orgIds: await positionOrganizations(tx, position, sideView.effectiveDate, state.items),
+    });
+  positionReference(state.positions, row);
+}
+
 async function saveRow(
   tx: Tx,
   env: Env,
@@ -278,16 +301,38 @@ async function saveRow(
   draft: TransferContent,
   before: TransferItem | null,
   touched?: Readonly<Record<string, null>>,
+  positionSides?: PositionSides,
 ) {
   assertLinkageSupported(draft.linkage);
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
-  const input = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
+  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  const virtual = draft.positionItemId || before?.positionItemId;
+  if (virtual) {
+    let sides = positionSides;
+    if (!sides) {
+      const current = { positions: await loadPositions(tx, ctx.tenantId, view.id) };
+      sides = { before: current, after: current };
+    }
+    if (before?.positionItemId) await authorizePositionReference(tx, env, view, sides.before, before);
+    if (draft.positionItemId) await authorizePositionReference(tx, env, view, sides.after, draft);
+  }
+  const input = virtual
+    ? {
+        ...parsed,
+        writable: {
+          ...parsed.writable,
+          fields: { ...parsed.employment.fields, positionId: draft.positionItemId },
+        },
+      }
+    : parsed;
   await requireTransferWrite(ctx, input);
   // 目标部门是同单新增组织时没有正式 ID：预览只判已选的部门（未选部门的场景表单允许预览）
   const preview = await previewTransferChecked(tx, ctx, employeeId, input);
   await requireTransferWrite(preview.context, input);
+  if (draft.positionItemId && preview.value.form.fieldModes['preset:positionId'] !== 'editable')
+    throw new AppError('VALIDATION_FAILED', '当前调动表单不允许修改职位');
   await authorizeLinkageWrite(tx, ctx, access, {
     employeeId,
     operation: before ? 'update' : 'create',
@@ -370,10 +415,12 @@ export function transferGate(
   deps: TransferAuthorityDeps,
   base: TenantContext,
   actor: TransferActor = 'applicant',
+  positionSides?: PositionSides,
 ): TransferGate {
   const env: Env = { deps, base, actor, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
   return {
-    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
+    save: (tx, view, employeeId, draft, before) =>
+      saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate({ ...env, button: undefined }),
@@ -421,8 +468,9 @@ export async function rejudgeApproverEdits(
   base: TenantContext,
   view: AdjustmentView,
   edits: readonly ApproverEditRecord[],
+  positionSides?: PositionSides,
 ): Promise<void> {
-  const gate = transferGate(deps, base, 'current_approver');
+  const gate = transferGate(deps, base, 'current_approver', positionSides);
   const generated = gate.generated();
   for (const { before, after } of edits) {
     if (after === null) await generated.remove(tx, view, before);

@@ -36,6 +36,7 @@ const reference = z.union([z.strictObject({ orgId: uuid }), z.strictObject({ ite
 const content = {
   department: reference,
   positionId: uuid.nullable().optional(),
+  positionItemId: uuid.nullable().optional(),
   postId: uuid.nullable().optional(),
   levelId: uuid.nullable().optional(),
   directManagerId: uuid.nullable().optional(),
@@ -64,14 +65,14 @@ export type TransferPatch = z.infer<typeof patchTransferSchema>;
 export interface TransferGate {
   save(
     tx: Tx,
-    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
     employeeId: string,
     draft: TransferContent,
     before: TransferItem | null,
   ): Promise<TransferInput>;
   remove(
     tx: Tx,
-    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
   /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
@@ -135,6 +136,7 @@ export type TransferContent = Pick<
   | 'departmentId'
   | 'departmentItemId'
   | 'positionId'
+  | 'positionItemId'
   | 'postId'
   | 'levelId'
   | 'directManagerId'
@@ -228,7 +230,6 @@ export function newTransferRow(
     employeeId,
     baseRecordId: base.recordId,
     baseEmployeeRevision: base.revision,
-    positionItemId: null, // 同单职位引用随 11d
     generatedByItemId: generated?.itemId ?? null,
     generatedReason: generated?.reason ?? null,
     createdBusinessId: null,
@@ -285,6 +286,7 @@ export const EMPTY: TransferContent = {
   departmentId: null,
   departmentItemId: null,
   positionId: null,
+  positionItemId: null,
   postId: null,
   levelId: null,
   directManagerId: null,
@@ -325,7 +327,12 @@ export function draftOf(base: TransferContent, input: Partial<AddTransferInput>)
       ? { departmentId: input.department.orgId, departmentItemId: null }
       : { departmentId: null, departmentItemId: input.department.itemId }
     : {};
-  return { ...base, ...department, ...contentOf(input) };
+  if (input.positionId && input.positionItemId) throw invalid('positionId', '只能选择一个职位');
+  const position =
+    input.positionItemId !== undefined || input.positionId !== undefined
+      ? { positionItemId: input.positionItemId ?? null, positionId: input.positionId ?? null }
+      : {};
+  return { ...base, ...department, ...contentOf(input), ...position };
 }
 
 /** 目标引用本单新增组织行时：行须存在且是新增（隐藏行与不存在同一 404）。 */
