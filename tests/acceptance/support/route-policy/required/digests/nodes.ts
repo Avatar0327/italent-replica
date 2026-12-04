@@ -4467,11 +4467,16 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/establishment/capacity-service.ts#subdivisionDelta': ['8af00583deca', 'd916faf8bf03'],
   'apps/api/src/modules/establishment/capacity-service.ts#syncAncestors': ['4349a787ba03', 'b31b74cb00b2'],
   'apps/api/src/modules/establishment/capacity-service.ts#updateCapacity': ['11d93a911b24', '30dd4e295f72'],
+  'apps/api/src/modules/establishment/carried-candidates.ts#authorizeCarriedCandidates': [
+    'a8fb1db437d3',
+    '3d04c7266633',
+  ],
   'apps/api/src/modules/establishment/carried-candidates.ts#carriedAncestorCandidates': [
-    'd4e557ddfc54',
+    '1728c85da030',
     '464ac92f7b5f',
   ],
-  'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates': ['fef093e9d04e', '68f5303c1eff'],
+  'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates': ['d5bb9109a548', '3acda1fce502'],
+  'apps/api/src/modules/establishment/carried-candidates.ts#findCarriedCandidates': ['ec912770f75a', '9a75a06c4aab'],
   'apps/api/src/modules/establishment/carried-scope.ts#deferredCarriedScope': ['f412522e330f', 'd01024c24048'],
   'apps/api/src/modules/establishment/carried-transfer.ts#applyCapacityNet': ['7ad872918c32', '2dae90d58242'],
   'apps/api/src/modules/establishment/carried-transfer.ts#assertReleasedEstablishment': [
@@ -4486,7 +4491,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/establishment/carried-transfer.ts#byCapacity': ['c4f565f8196e', 'f82fee3afe42'],
   'apps/api/src/modules/establishment/carried-transfer.ts#carriedAllocations': ['345f7eccd9ec', 'b96ebe375fbc'],
   'apps/api/src/modules/establishment/carried-transfer.ts#carriedSourceName': ['cd52d67badc4', 'af012084765f'],
-  'apps/api/src/modules/establishment/carried-transfer.ts#carryEstablishment': ['9e36e40f39fa', '29413761d418'],
+  'apps/api/src/modules/establishment/carried-transfer.ts#carryEstablishment': ['a3a33c20608b', '0d36e5784653'],
   'apps/api/src/modules/establishment/carried-transfer.ts#delta': ['e64cc9120b60', '41903ba0cf58'],
   'apps/api/src/modules/establishment/carried-transfer.ts#groupAllocations': ['7b9f86af75ec', '00d692a38977'],
   'apps/api/src/modules/establishment/carried-transfer.ts#markReversed': ['209335ecf792', '6caec38d3a2c'],

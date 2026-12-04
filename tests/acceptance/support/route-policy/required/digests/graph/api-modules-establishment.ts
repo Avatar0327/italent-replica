@@ -121,6 +121,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/org-reader.ts#parentOrg',
   ],
   'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates': [
+    '#authorizeCarriedCandidates',
+    '#findCarriedCandidates',
+  ],
+  'apps/api/src/modules/establishment/carried-candidates.ts#findCarriedCandidates': [
     'apps/api/src/modules/establishment/store.ts#rowsOf',
   ],
   'apps/api/src/modules/establishment/carried-scope.ts#deferredCarriedScope': [
@@ -157,8 +161,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/establishment/carried-transfer.ts#carryEstablishment': [
     'apps/api/src/modules/establishment/capacity-read.ts#readCapacity',
+    'apps/api/src/modules/establishment/carried-candidates.ts#authorizeCarriedCandidates',
     'apps/api/src/modules/establishment/carried-candidates.ts#carriedAncestorCandidates',
-    'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates',
+    'apps/api/src/modules/establishment/carried-candidates.ts#findCarriedCandidates',
     'apps/api/src/modules/establishment/carried-scope.ts#deferredCarriedScope',
     '#applyCapacityNet',
     '#assertReleasedEstablishment',
