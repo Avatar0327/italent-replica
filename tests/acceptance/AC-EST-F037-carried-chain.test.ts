@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Authorizer } from '@italent/api';
-import { sql, withTenant } from '@italent/db';
-import { MODULE_OBJECTS } from '@italent/domain';
+import { sql, withTenant, type Tx } from '@italent/db';
+import { MODULE_OBJECTS, STANDARD_PROFILES } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
+import { assignUserAppScope } from '../../apps/api/src/modules/permission/data-scope-admin.js';
+import { grantStandardProfile, installProfile } from '../../apps/api/src/modules/permission/standard-profiles.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { readCapacity } from '../../apps/api/src/modules/establishment/capacity-read.js';
 import { rowsOf } from '../../apps/api/src/modules/establishment/store.js';
@@ -295,8 +297,8 @@ it.each([true, false])('AC-EST-F037 组织调整带编：执行时上级仍在�
   }
 });
 
-it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原经办人当前编制范围=%s', async (allowed) => {
-  const w = await carriedWorld(database().db, `f037-deferred-${allowed}`);
+async function deferredWorld(label: string) {
+  const w = await carriedWorld(database().db, label);
   const tenantId = w.session.tenant.id;
   const userId = w.session.user.id;
   const parent = await w.session.org('合成新周期编制上级', { establishedOn: '2026-01-01' });
@@ -322,8 +324,17 @@ it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原�
     expect(result.status, await result.clone().text()).toBe(201);
     nextIds.push(((await result.json()) as { id: string }).id);
   }
-  const readNext = () =>
-    withTenant(w.db, tenantId, (tx) => Promise.all(nextIds.map((id) => readCapacity(tx, tenantId, id, '2027-01-02'))));
+  const readAtExecution = (ids = nextIds) =>
+    withTenant(w.db, tenantId, (tx) => Promise.all(ids.map((id) => readCapacity(tx, tenantId, id, '2027-01-02'))));
+  return { w, parent, api, nextIds, readAtExecution };
+}
+
+it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原经办人当前编制范围=%s', async (allowed) => {
+  const { w, parent, api, nextIds, readAtExecution } = await deferredWorld(`f037-deferred-${allowed}`);
+  const {
+    tenant: { id: tenantId },
+    user: { id: userId },
+  } = w.session;
   const person = await w.hired();
   const saved = await w.save(person, { mode: 'application', submit: true, effectiveDate: '2026-12-31' });
   expect(saved.status, await saved.clone().text()).toBe(201);
@@ -337,7 +348,7 @@ it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原�
     body: { kind: 'org_range', orgRanges: orgIds.map((orgId) => ({ orgId, includeDescendants: false })) },
   });
   expect(scope.status, await scope.clone().text()).toBe(200);
-  const before = { ...(await snapshot(w, person)), next: await readNext() };
+  const before = { ...(await snapshot(w, person)), next: await readAtExecution() };
   const run = await w.runScheduler('2027-01-02T01:00:00Z');
   expect(run).toMatchObject({
     activated: allowed ? [business.id] : [],
@@ -346,7 +357,7 @@ it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原�
   });
   if (allowed) {
     expect((await w.capacities()).map((row) => row.localCapacity)).toEqual([2, 1]);
-    expect((await readNext()).map((row) => row.localCapacity)).toEqual([1, 1]);
+    expect((await readAtExecution()).map((row) => row.localCapacity)).toEqual([1, 1]);
     expect((await allocations(w)).filter((row) => !row.reversed)).toEqual([
       { capacityId: nextIds[0], localDelta: -1, reversed: false },
       { capacityId: nextIds[1], localDelta: 1, reversed: false },
@@ -363,8 +374,87 @@ it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原�
       ),
     );
     expect(attempt).toEqual([{ detail: { code: 'NOT_FOUND', message: '编制在该时点不存在', rule: null } }]);
-    expect({ ...(await snapshot(w, person)), next: await readNext() }).toEqual(before);
+    expect({ ...(await snapshot(w, person)), next: await readAtExecution() }).toEqual(before);
   }
+});
+
+it('AC-EST-F037 P2-1 迟到跨年前仅撤去调入编制范围，拒绝且原分配与两期额度不变', async () => {
+  const { w, parent, nextIds, readAtExecution } = await deferredWorld('f037-destination-revoked');
+  const { tenant, user } = w.session;
+  const now = new Date('2026-10-01T01:00:00Z');
+  const ids = [w.from.id, parent.id, w.to.id];
+  const scope = (tx: Tx, orgIds: string[], revision: number) =>
+    assignUserAppScope(
+      tx,
+      { tenantId: tenant.id, userId: user.id, now, commandId: randomUUID() },
+      user.id,
+      'TenantBase',
+      revision,
+      {
+        kind: 'org_range',
+        orgRanges: orgIds.map((orgId) => ({ orgId, dimension: 'admin', includeDescendants: false })),
+      },
+    );
+  await withTenant(w.db, tenant.id, async (tx) => {
+    const write = { tenantId: tenant.id, actorUserId: null, now, commandId: randomUUID() };
+    const standard = STANDARD_PROFILES.find(({ code }) => code === 'standard_hr_specialist')!;
+    const profile = await installProfile(tx, write, standard);
+    await grantStandardProfile(tx, write, { userId: user.id, profile });
+    await scope(tx, ids, 0);
+  });
+  const api = tenantApi(w.db, { authorize: undefined, clock: () => now });
+  const asHr = { user: user.id, tenant: tenant.id };
+  const person = await w.hired();
+  const saved = await api.request('POST', `/api/tenant/employment/transfers/employees/${person.employee.id}`, {
+    ...asHr,
+    ifMatch: person.hire.employeeRevision,
+    body: {
+      initiator: 'hr',
+      transferTypeCode: 'cross_department',
+      mode: 'application',
+      submit: true,
+      effectiveDate: '2026-12-31',
+      withEstablishment: true,
+      fields: { departmentId: w.to.id, positionId: w.targetPosition },
+    },
+  });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  const business = (await saved.json()) as { id: string };
+  await w.approve(business, '2026-10-02T01:00:00Z');
+  await withTenant(w.db, tenant.id, (tx) => scope(tx, [w.from.id, parent.id], 1));
+  for (const [id, status] of [
+    [w.sourceCapacity, 200],
+    [nextIds[0], 200],
+    [nextIds[1], 404],
+  ] as const) {
+    const response = await api.request('GET', `/api/tenant/establishment/capacities/${id}?asOf=2027-01-02`, asHr);
+    expect(response.status, await response.clone().text()).toBe(status);
+  }
+  const footprint = async () => ({
+    ...(await snapshot(w, person)),
+    atExecution: await readAtExecution([w.sourceCapacity, w.targetCapacity, ...nextIds]),
+  });
+  const before = await footprint();
+  expect(before.atExecution.map(({ localCapacity }) => localCapacity)).toEqual([2, 1, 2, 0]);
+  expect(before.allocations).toEqual([
+    { capacityId: w.sourceCapacity, localDelta: -1, reversed: false },
+    { capacityId: w.targetCapacity, localDelta: 1, reversed: false },
+  ]);
+
+  const run = await w.runScheduler('2027-01-02T01:00:00Z');
+  expect(run).toMatchObject({ activated: [], failed: [business.id], errors: [] });
+  const [attempt] = await withTenant(w.db, tenant.id, async (tx) =>
+    rowsOf(
+      await tx.execute(sql`
+      SELECT reason,detail FROM employment_activation_attempts WHERE tenant_id=${tenant.id} AND business_id=${business.id}
+      ORDER BY attempt_no DESC LIMIT 1`),
+    ),
+  );
+  expect(attempt).toEqual({
+    reason: 'RULE_REJECTED',
+    detail: { code: 'NOT_FOUND', message: '编制在该时点不存在', rule: null },
+  });
+  expect(await footprint()).toEqual(before);
 });
 
 it('AC-EST-F037 无组织名称查看权时，调出侧拒绝文案不带部门名', async () => {
