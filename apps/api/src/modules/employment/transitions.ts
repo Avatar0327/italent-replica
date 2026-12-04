@@ -1,3 +1,8 @@
+import {
+  employeePositionApplicability,
+  employeePositionForChecks,
+  isEmployeeTransfer,
+} from '../transfer/employee-position.js';
 import { closeDeletedEntryCase } from './entry-case.js';
 import { getTenant } from '@italent/db';
 import { restoreRehireSeniority } from './rehire-seniority.js';
@@ -217,7 +222,7 @@ export async function transitionEmployment<T>(
           }).effectiveDate
         : payload.effectiveDate;
     const predecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, effectiveDate);
-    const { fields } = await resolveEffectiveInheritance(
+    const inherited = await resolveEffectiveInheritance(
       tx,
       ctx,
       { ...payload, effectiveDate },
@@ -226,6 +231,11 @@ export async function transitionEmployment<T>(
         predecessor,
       },
     );
+    const positionApplies =
+      payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
+        ? employeePositionApplicability(tx, ctx, effectiveDate)
+        : undefined;
+    const fields = await employeePositionForChecks(inherited.fields, positionApplies);
     // DEC-196：保存草稿之后组织可能已停用；提交与审批须在停用共用锁内复查。
     if (payload.kind === 'transfer')
       await assertEmploymentDepartmentAvailable(tx, ctx, fields.departmentId, effectiveDate);

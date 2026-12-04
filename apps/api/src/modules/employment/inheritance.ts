@@ -83,6 +83,8 @@ export interface InheritanceInput {
    * 候选里其余的键是沿用上一版的覆盖值，不受“当前表单是否允许编辑”约束，也不触发派生；缺省 = 候选里全是输入（创建）。
    */
   readonly requestFieldCodes?: ReadonlySet<string>;
+  /** 审批节点已有职位编辑授权，员工发起表单的模式仍用于继承。 */
+  readonly approvalPositionEdit?: true;
   /** 修改已保存申请时上一版的派生记录：改期时依据未变的派生按新日期重取。 */
   readonly previousDerivations?: readonly FieldDerivation[];
   /** F-363：仅待入职重建服务传入锁内旧引用；不由 HTTP 请求体解析。 */
@@ -154,6 +156,7 @@ async function applyExplicitPresetFields(
     if (
       input.kind === 'transfer' &&
       isRequestInput(input, `preset:${field}`) &&
+      !(field === 'positionId' && input.approvalPositionEdit) &&
       fieldMode(`preset:${field}`) !== 'editable'
     )
       throw new AppError('VALIDATION_FAILED', '当前表单不允许编辑此任职字段');

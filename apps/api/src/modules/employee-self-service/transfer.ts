@@ -81,6 +81,7 @@ export async function ownTransferPreview(
   const catalog = await readTransferCatalog(tx, ctx.tenantId, input.employment.effectiveDate);
   return {
     employeeId: preview.value.employeeId,
+    positionCleared: visible.has('departmentId') && preview.value.positionCleared === true,
     employeeRevision: preview.value.employeeRevision,
     allowDirectTransfer: preview.value.allowDirectTransfer,
     allowedActions: preview.value.allowedActions,

@@ -54,6 +54,8 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
       positionCleared: crosses,
       fields: { departmentId },
     });
+    expect(JSON.stringify(preview)).not.toContain(position);
+    expect(preview).not.toHaveProperty('form.fieldModes.preset:positionId');
     const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
     const replay = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, options), 201);
     expect(replay.id).toBe(saved.id);
@@ -95,6 +97,38 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     expect(await s.w.business(saved.id)).toMatchObject({ record: { fields: { positionId: position } } });
   });
 
+  it('审批补入的职位回落后，额外保存备注不丢失延迟继承', async () => {
+    const { s, person, target, position } = await world('f029-deferred');
+    await ok(await s.formModes({ 'preset:positionId': 'absent' }));
+    const draft = await s.draftOf(person);
+    expect(await s.originKinds(draft.id, 'preset:positionId')).toEqual(['deferred']);
+    await ok(await s.submit(person, draft.id));
+    await s.reviewEdit(person, draft.id, { positionId: position }, true);
+    await ok(await s.patch(person, draft.id, { fields: { departmentId: target } }));
+    expect(await s.show(draft.id)).toMatchObject({ fields: { departmentId: target, positionId: null } });
+    await ok(await s.patch(person, draft.id, { fields: { remarks: '合成备注' } }));
+    expect(await s.originKinds(draft.id, 'preset:positionId')).toEqual(
+      expect.arrayContaining(['deferred', 'approval-edit', 'fallback']),
+    );
+    await ok(await s.submit(person, draft.id));
+    await approve(s, draft, person.userId);
+    await land(s, draft);
+    expect(await s.w.business(draft.id)).toMatchObject({ record: { fields: { positionId: null } } });
+    expect(await s.origin(draft.id, 'positionId')).toEqual({ value: null, kind: 'resolved' });
+  });
+
+  it('审批明确清空尚待继承的职位，落地不再从前驱取值', async () => {
+    const { s, person } = await world('f029-approval-clear');
+    await ok(await s.formModes({ 'preset:positionId': 'absent' }));
+    const draft = await s.draftOf(person);
+    await ok(await s.submit(person, draft.id));
+    await s.reviewEdit(person, draft.id, { positionId: null });
+    expect(await s.origin(draft.id, 'positionId')).toEqual({ value: null, kind: 'approval-edit' });
+    await approve(s, draft, person.userId);
+    await land(s, draft);
+    expect(await s.w.business(draft.id)).toMatchObject({ record: { fields: { positionId: null } } });
+  });
+
   it('历史任职补职位仅向后替换匹配值，来源登记为 HR 补录与向后更新', async () => {
     const { s, person, target, post } = await world('f029-history');
     const options = await ownOptions(s, person.userId, target);
@@ -115,9 +149,15 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
       201,
     );
     s.w.setNow('2026-11-01T02:00:00Z');
-    const position = await s.jobs.position(post, target);
+    const parent = await s.jobs.position(post, target);
+    const manager = await s.w.person('合成职位上级任岗人', target, { positionId: parent });
+    const position = await s.jobs.position(post, target, parent);
     await ok(await s.hrEditCurrent(person, { positionId: position }, undefined, saved.id));
     expect(await s.origin(saved.id, 'positionId')).toEqual({ value: position, kind: 'hr-record' });
     expect(await s.origin(later.id, 'positionId')).toEqual({ value: position, kind: 'forward-update' });
+    for (const id of [saved.id, later.id]) {
+      expect(await s.w.business(id)).toMatchObject({ record: { fields: { directManagerId: manager.employeeId } } });
+      expect(await s.originKinds(id, 'preset:directManagerId')).toContain('derive-edit');
+    }
   });
 });

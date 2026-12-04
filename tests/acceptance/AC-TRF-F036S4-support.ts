@@ -57,8 +57,13 @@ export async function selfWorld(db: Db, label: string) {
       await w.grantHrJobUnit();
       return created<{ id: string }>('levels', { ...base(), level: 1, levelTypeId: type.id }).then((row) => row.id);
     },
-    position: (postId: string, orgId = source) =>
-      created<{ id: string }>('positions', { ...base(), orgId, postId }).then((row) => row.id),
+    position: (postId: string, orgId = source, parentId?: string) =>
+      created<{ id: string }>('positions', {
+        ...base(),
+        orgId,
+        postId,
+        ...(parentId ? { parents: { admin: { parentId } } } : {}),
+      }).then((row) => row.id),
   };
 
   /** 原任职里职位、职务、职级、序列都有值的一组基础数据。 */
