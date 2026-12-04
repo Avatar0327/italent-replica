@@ -164,6 +164,7 @@ const insidePages = (pages: ReturnType<typeof paginate>) =>
   pages.every((p) => p.draws.every((d) => (d.t === 'line' ? d.y : d.t === 'rect' ? d.y + d.h : d.y) <= A4.height));
 
 describe('AC-360-F060 R2 P2-2 PDF 长行拆分续接', () => {
+  // F-623：两个入口分别下载并独立渲染供字节比对，共生成四份多页 PDF。
   it('合法长题干：尾文在后续页可见，所有绘制都在页内（管理端与收件人链接两个入口）', async () => {
     const { s, reportId } = await scene('f060r2-long', true);
     const json = await s.w.ok<Record<string, unknown>>(s.w.request('GET', `${s.path}/reports/${reportId}`));
@@ -191,7 +192,7 @@ describe('AC-360-F060 R2 P2-2 PDF 长行拆分续接', () => {
     expect(Buffer.from(await viaLink.arrayBuffer()).equals(await renderPdf(reportDocument(linkJson as never)))).toBe(
       true,
     );
-  });
+  }, 90_000);
 
   it('所有表格块的长行都续页：指标名称 + 定义、评估详情、认知偏差、评价关系表', () => {
     const long = Array.from({ length: 200 }, (_, i) => `行${i}`).join('\n');

@@ -15,8 +15,8 @@ export interface EntryRecord {
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
-export async function entryWorld(db: Db, label: string) {
-  const session = await employmentSession(db, label);
+export async function entryWorld(db: Db, label: string, options: { timezone?: string } = {}) {
+  const session = await employmentSession(db, label, options);
   const org = await session.org(`入职部门-${label}`, { establishedOn: '2026-01-01' });
   return { db, session, org };
 }

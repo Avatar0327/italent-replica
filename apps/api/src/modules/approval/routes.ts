@@ -111,6 +111,7 @@ import {
   type HandoverResult,
 } from './handover.js';
 import { listAdminLogs, listInstances, listNotifications, listTodos } from './queries.js';
+import { materialNoticeReader } from '../onboarding/material-work-notices.js';
 import { simulateByObject, simulateProcess } from './simulation.js';
 import {
   activeInstanceOf,
@@ -625,8 +626,8 @@ function registerReadRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.get('/notifications', async (c) => {
     const ctx = readCtx(c, deps);
     const page = pageQuery(c);
-    const items = await withTenant(deps.db, ctx.tenantId, (tx) =>
-      listNotifications(tx, ctx.tenantId, ctx.userId, page),
+    const items = await withTenant(deps.db, ctx.tenantId, async (tx) =>
+      listNotifications(tx, ctx.tenantId, ctx.userId, page, await materialNoticeReader(tx, deps, ctx)),
     );
     return c.json({ items, page: page.page, pageSize: page.pageSize });
   });

@@ -11,6 +11,7 @@ const INTEGRATION_FORM = 'apps/api/src/modules/onboarding/integration-task-resul
 const POOL_ACCESS = 'apps/api/src/modules/onboarding/integration-pool-access.ts';
 const WELCOME_RESULT = 'apps/api/src/modules/onboarding/welcome-result.ts';
 const WELCOME_ACCESS = 'apps/api/src/modules/onboarding/welcome-access.ts';
+const MATERIAL_RESULT = 'apps/api/src/modules/onboarding/material-work-result.ts';
 const SCHEMES = 'apps/api/src/modules/onboarding/integration-schemes';
 const SCHEME_RESULT_SCOPE: Evidence = {
   role: 'scope',
@@ -67,7 +68,8 @@ export const COMMAND_RESULT: RequiredTable = {
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
             '...INTEGRATION_COMMAND_RESULTS, ' +
             '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
-            '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS,])',
+            '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS, ' +
+            '...MATERIAL_WORK_COMMAND_RESULTS,])',
         },
         {
           role: 'impl',
@@ -78,6 +80,11 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
           anchor: 'return registration.project(body, meta)',
+        },
+        {
+          role: 'impl',
+          unit: `${MATERIAL_RESULT}#MATERIAL_WORK_COMMAND_RESULTS`,
+          anchor: 'await requireMaterialWorkAccess(tx, deps, ctx, action)',
         },
         {
           role: 'impl',

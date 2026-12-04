@@ -5,9 +5,39 @@ import {
   INTEGRATION_POOL_FORM_KINDS,
   type IntegrationPoolCategory,
 } from '@italent/db';
-import { ASSESSMENT_NAME_MAX, ASSESSMENT_TYPES } from '@italent/domain';
+import { APPROVAL_TYPES, ASSESSMENT_NAME_MAX, ASSESSMENT_TYPES, isApprovalType } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
+import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
+
+const requiredProcessPorts = [
+  'locate',
+  'authorizeLaunch',
+  'checkDuplicate',
+  'launch',
+  'authorizeReceipt',
+  'canResubmit',
+  'close',
+] as const satisfies readonly (keyof IntegrationProcessAdapter)[];
+
+/** F-617 §1：全局类型与业务显式登记取交集。生产没有登记，配置和生命周期接线留待后续切片。 */
+export function integrationProcessAdapterFor(
+  approvalType: string,
+  registrations: IntegrationProcessRegistrations = {},
+): IntegrationProcessAdapter | undefined {
+  if (!isApprovalType(approvalType) || APPROVAL_TYPES[approvalType].adapter === 'probation_assessment') return;
+  const registration = Object.hasOwn(registrations, approvalType) ? registrations[approvalType] : undefined;
+  const adapter = registration?.adapter;
+  if (registration?.enabled !== true || !adapter?.businessType) return;
+  if (requiredProcessPorts.every((port) => typeof adapter[port] === 'function'))
+    return adapter as IntegrationProcessAdapter;
+}
+
+export function integrationProcessUnavailable(phase: 'configuration' | 'execution') {
+  return new AppError(phase === 'configuration' ? 'VALIDATION_FAILED' : 'CONFLICT', '融入办理流程暂未开放', {
+    reason: 'INTEGRATION_PROCESS_UNAVAILABLE',
+  });
+}
 
 const names: Record<IntegrationPoolCategory, string> = {
   administrative: '行政事项',
@@ -80,9 +110,7 @@ export function checkIntegrationPoolAction(category: IntegrationPoolCategory, va
       reason: 'INTEGRATION_PERFORMANCE_ACTIVITY_UNAVAILABLE',
     });
   }
-  if (type === 'process') {
-    throw new AppError('VALIDATION_FAILED', '融入办理流程暂未开放', { reason: 'INTEGRATION_PROCESS_UNAVAILABLE' });
-  }
+  if (type === 'process') throw integrationProcessUnavailable('configuration');
   if (!categoryEnabled(category)) {
     throw new AppError('VALIDATION_FAILED', '该融入任务类别暂未开放', { reason: 'INTEGRATION_CATEGORY_UNAVAILABLE' });
   }
