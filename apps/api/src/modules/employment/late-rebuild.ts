@@ -29,6 +29,8 @@ export function operatorRebuildActor({
   return { kind: 'operator', scope, authorize };
 }
 
+export const EMPTY_ACTOR = operatorRebuildActor();
+
 export interface LandingOptions {
   readonly trigger: ActivationTrigger;
   readonly actor: RebuildActor;
@@ -108,7 +110,7 @@ export async function beginLanding(
     return bindLanding(tx, { ...base, record, exit, late: false });
 
   const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
-  const actor = scheduler || options.actor.kind === 'operator' ? options.actor : operatorRebuildActor();
+  const actor = scheduler || options.actor.kind === 'operator' ? options.actor : EMPTY_ACTOR;
   const rebuild = kind === 'transfer';
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });

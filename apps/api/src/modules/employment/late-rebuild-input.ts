@@ -12,8 +12,7 @@ import {
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
-import { requireObjectWrite } from '../permission/object-write.js';
-import { auditEmployment, employmentRecordVisibleTo, EMPLOYMENT_OBJECT } from './context.js';
+import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import type { RebuildActor } from './late-rebuild.js';
 import { loadFieldOrigins, type FieldOriginDraft } from './field-origin-store.js';
 import { appendPayloadFieldOrigins } from './field-origin-write.js';
@@ -377,11 +376,8 @@ async function requireRebuildTarget(
   });
   if (!fields.length) return;
   try {
-    await requireObjectWrite(actor.authorize, ctx, {
-      objectCode: EMPLOYMENT_OBJECT,
-      operation: 'update',
-      payload: Object.fromEntries(fields.map((field) => [field, null])),
-    });
+    const payload = Object.fromEntries(fields.map((field) => [field, null]));
+    await requireEmploymentWrite({ ...scoped, authorize: actor.authorize }, 'update', payload);
   } catch (error) {
     if (error instanceof AppError && error.code === 'FORBIDDEN') rejectRebuildTarget('REBUILD_FIELD_WRITE_DENIED');
     throw error;

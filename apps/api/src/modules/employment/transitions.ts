@@ -3,13 +3,7 @@ import { getTenant } from '@italent/db';
 import { restoreRehireSeniority } from './rehire-seniority.js';
 import { assertRegularizationApplication } from './regularization-eligibility.js';
 import { reverseCarriedEstablishment, assertReleasedEstablishment } from '../establishment/carried-transfer.js';
-import {
-  operatorRebuildActor,
-  beginLanding,
-  finishLanding,
-  type LandingOptions,
-  type RebuildActor,
-} from './late-rebuild.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, type LandingOptions, type RebuildActor } from './late-rebuild.js';
 import { activationFailureOf, assertEstablishmentCapacity } from './activation-checks.js';
 import { lockTransferBusiness } from './transfer-locks.js';
 import { assertEmploymentDepartmentAvailable } from './references.js';
@@ -188,6 +182,14 @@ async function sealOnSubmit(
     await sealAttachments(tx, ctx, { id: businessId, attachmentRefs: row.attachmentRefs });
 }
 
+// DEC-195② / DEC-272：审批通过时已过计划日的调动改到批准当天。
+async function approvalLandingDate(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
+  return resolveLateExecution({
+    plannedEffectiveDate: await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, business.payload.effectiveDate),
+    executionDate: tenantLocalDate(ctx.now, ctx.timezone),
+  });
+}
+
 /** 同事务编排端口；审批中心（R1-T07）对操作者、节点与参与人规则负责。 */
 export function transitionEmployment(
   tx: Tx,
@@ -216,16 +218,12 @@ export async function transitionEmployment<T>(
   // 调动业务的员工侧校验留在主函数里：F-039 按调用邻近度探测 transfer write，下沉一层会被判为口径变弱
   if (input.action === 'submit') await requireEmployeeTransferBusiness(tx, ctx, input.id);
   await assertSubmitPreconditions(tx, ctx, input.action, business);
-  let approvalActor = operatorRebuildActor();
+  let approvalActor = EMPTY_ACTOR;
   if (input.action === 'submit' || input.action === 'approve') {
     const { payload } = business;
-    // DEC-195② / DEC-272：审批通过时已过计划生效日的调动改到批准当天（共用判定函数，起点是 §5.0A 计划生效日，D-8）。
     const late =
       input.action === 'approve' && payload.kind === 'transfer'
-        ? resolveLateExecution({
-            plannedEffectiveDate: await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, payload.effectiveDate),
-            executionDate: tenantLocalDate(ctx.now, ctx.timezone),
-          })
+        ? await approvalLandingDate(tx, ctx, business)
         : undefined;
     const effectiveDate = late?.effectiveDate ?? payload.effectiveDate;
     const predecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, effectiveDate);
@@ -281,12 +279,7 @@ export async function transitionEmployment<T>(
     // R1-T08：定时任务与 HR 重试经此端口按队列逐条落地（activation-service.ts）；前序未落地时不得越过它（DEC-108 / 112）；
     // 前序因区间内含本业务而记 REBUILD_REQUIRED、且无跨对象联动依赖时例外（设计 §2.5）。
     await assertPredecessorsSettled(tx, ctx, business.employeeId, business.id);
-    const landing = await beginLanding(
-      tx,
-      ctx,
-      business,
-      input.landing ?? { trigger: 'retry', actor: operatorRebuildActor() },
-    );
+    const landing = await beginLanding(tx, ctx, business, input.landing ?? { trigger: 'retry', actor: EMPTY_ACTOR });
     await finishLanding(tx, ctx, landing);
     await appendEmploymentState(tx, ctx, business, 'effective');
   } else {
