@@ -446,7 +446,8 @@ it('AC-EST-F037 P2-1 迟到跨年前仅撤去调入编制范围，拒绝且原�
   const [attempt] = await withTenant(w.db, tenant.id, async (tx) =>
     rowsOf(
       await tx.execute(sql`
-      SELECT reason,detail FROM employment_activation_attempts WHERE tenant_id=${tenant.id} AND business_id=${business.id}
+      SELECT reason,detail FROM employment_activation_attempts
+      WHERE tenant_id=${tenant.id} AND business_id=${business.id}
       ORDER BY attempt_no DESC LIMIT 1`),
     ),
   );
