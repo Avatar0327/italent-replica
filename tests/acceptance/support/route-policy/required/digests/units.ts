@@ -2543,7 +2543,7 @@ export const DIGESTS: Digests = {
     ORG_ADJUSTMENT_OBJECT_CODE: '011609a4568b',
   },
   'packages/domain/src/permission/module-actions.ts': {
-    MODULE_OBJECTS: '0ddbba22a244',
+    MODULE_OBJECTS: '698b2268e732',
     'MODULE_OBJECTS>contractCompany': '570603d1608a',
     'MODULE_OBJECTS>eSignRecord': 'a8f11caf0da1',
     'MODULE_OBJECTS>eSignSettings': '884af10c17e4',
@@ -3330,7 +3330,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/hr-analysis/report-routes.ts#availability': '084687eb2a6d',
   'apps/api/src/modules/hr-analysis/report-routes.ts#requireReportObjects': '5fb30443d332',
   'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports': '66f34bc05808',
-  'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code': '6e4a3044efb0',
+  'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code': 'f81b0ef2e4b8',
   'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code/export':
     '49a51e6aa8bb',
   'apps/api/src/modules/hr-analysis/roster-access.ts#CONTRACT_OBJECT': '962a8dd9a03e',
@@ -4471,7 +4471,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'packages/domain/src/offer/rules.ts#OFFER_OBJECT': 'e3b0c44298fc',
   'packages/domain/src/org-adjustment/entry-buttons.ts#ORG_ITEM_ENTRY_BUTTONS': '91839983af98',
   'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE': 'e3b0c44298fc',
-  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '97b085eafabd',
+  'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS': '29c5f9be0a53',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>contractCompany': '7268a9736af9',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignRecord': 'd8a5ba2c4f33',
   'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS>eSignSettings': '7268a9736af9',

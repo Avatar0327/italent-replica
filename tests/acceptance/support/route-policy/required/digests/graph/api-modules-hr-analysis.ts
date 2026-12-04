@@ -73,13 +73,13 @@ export const GRAPH: Graph = {
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#SCHEMAS': [
-    '#ROSTER_BASES',
     '#isoDate',
     '#paging',
     '#person',
     '#rosterSchema',
     '#text',
     'packages/domain/src/hr-analysis/reports.ts#MOVEMENT_CATEGORIES',
+    'packages/domain/src/hr-analysis/reports.ts#ROSTER_BASES',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#availability': [
     '#LABEL_OF',
@@ -101,6 +101,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#requireFilterRights': [
     'apps/api/src/modules/hr-analysis/roster-access.ts#requireFilterField',
+    'packages/domain/src/hr-analysis/reports.ts#REPORT_FILTER_GATES',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#requireReportObjects': ['#REQUIRED_LABEL'],
   'apps/api/src/modules/hr-analysis/report-routes.ts#rosterSchema': ['#isoDate', '#paging', '#person', '#text'],
@@ -112,7 +113,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code': [
     '#BASE',
     '#DEDICATED_COLUMNS',
-    '#ROSTER_BASES',
     '#parseQuery',
     '#reportOf',
     '#requireFilterRights',
@@ -121,6 +121,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/hr-analysis/roster-access.ts#rosterAccess',
     'apps/api/src/modules/hr-analysis/roster-query.ts#trimRosterRow',
     'apps/api/src/modules/job/context.ts#pageQuery',
+    'packages/domain/src/hr-analysis/reports.ts#ROSTER_BASES',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/hr-analysis/report-routes.ts#route:GET /api/tenant/hr-analysis/reports/:code/export': [
@@ -147,9 +148,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/hr-analysis/report-queries.ts#listHistory',
     'apps/api/src/modules/hr-analysis/report-queries.ts#listLedger',
     'apps/api/src/modules/hr-analysis/report-queries.ts#listMovements',
-    '#ROSTER_BASES',
     'apps/api/src/modules/hr-analysis/roster-query.ts#countRoster',
     'apps/api/src/modules/hr-analysis/roster-query.ts#listRoster',
+    'packages/domain/src/hr-analysis/reports.ts#ROSTER_BASES',
   ],
   'apps/api/src/modules/hr-analysis/roster-access.ts#CONTRACT_OBJECT': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
