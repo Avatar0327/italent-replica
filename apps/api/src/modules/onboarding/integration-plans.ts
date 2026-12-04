@@ -31,6 +31,7 @@ import { AppError } from '../../errors.js';
 import { assertRevision } from '../employment/context.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { BusinessContext } from '../job/context.js';
+import { integrationProcessAdapterFor, integrationProcessUnavailable } from './integration-pool-input.js';
 import { integrationDate, type IntegrationMatchFacts } from './integration-schemes-input.js';
 import { matchIntegrationScheme, type SchemeView } from './integration-schemes-read.js';
 import { isMentorAssignee } from './integration-assignee.js';
@@ -94,6 +95,9 @@ async function frozenTasks(tx: Tx, tenantId: string, scheme: SchemeView, entryOn
     stage.tasks.map((task, index): Omit<TaskInsert, 'tenantId' | 'planId' | 'status'> => {
       const item = byId.get(task.poolTaskId);
       if (!item) throw conflict('INTEGRATION_POOL_TASK_MISSING', '方案引用的任务池条目不存在');
+      if (item.processApprovalType !== null && !integrationProcessAdapterFor(item.processApprovalType)) {
+        throw integrationProcessUnavailable('execution');
+      }
       return {
         taskKey: task.id!,
         stageKey: stage.id!,

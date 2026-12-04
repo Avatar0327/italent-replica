@@ -191,9 +191,17 @@
     "all": {
       "status": 200
     },
-    "fieldQueries": [],
-    "scopeQueries": [],
-    "trace": []
+    "fieldQueries": [
+      "fields:TenantBase.OnboardingMaterial"
+    ],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentRecord/TenantBase.EmploymentRecord.detail",
+      "scope:TenantBase/TenantBase.OnboardingMaterial/TenantBase.OnboardingMaterial.detail"
+    ],
+    "trace": [
+      "obj:TenantBase.EmploymentRecord:view",
+      "obj:TenantBase.OnboardingMaterial:view"
+    ]
   },
   "GET /api/tenant/approval/processes": {
     "all": {
