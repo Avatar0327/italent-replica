@@ -38,6 +38,7 @@ import {
   unique,
   type Member,
 } from './hr-movement-board.js';
+import { MOVEMENT_FEATURE_TABLE, type MovementGroup } from './hr-movement-cohort.js';
 import type {
   ExitDictionaries,
   MovementData,
@@ -235,7 +236,7 @@ function flowReportColumns(all: Slice, transferTypes: MovementData['transferType
   });
 }
 
-// ---- 流入 / 流出：职务序列 × 人员属性 -------------------------------------------------------------------------------
+// ---- 流入 / 流出：事件归属维度 × 人员属性 -------------------------------------------------------------------------------
 
 const count = <T>(key: string, label: string, test: (item: T) => boolean): Column<readonly T[]> => ({
   key,
@@ -253,24 +254,44 @@ function profileColumns<T extends MovementPerson>(): Column<readonly T[]>[] {
     ),
   ];
 }
-/** 序列行：先按序列分组、再在行内按员工去重（items 是未去重的记录，同 sliceBy）。 */
-function sequenceRows<T extends MovementPerson>(items: readonly T[], sequences: readonly DictionaryItem[]) {
-  const keyOf = (p: T) => p.sequenceId ?? SEGMENT_NONE;
-  const present = new Set(items.map(keyOf));
-  const known = sequences.filter((s) => present.has(s.id)).map((s) => ({ key: s.id, label: s.name }));
-  const other = [...present]
-    .filter((key) => key !== SEGMENT_NONE && !known.some((s) => s.key === key))
-    .sort()
-    .map((key) => ({ key, label: key }));
-  const none = present.has(SEGMENT_NONE) ? [{ key: SEGMENT_NONE, label: NONE_LABEL }] : [];
-  return [...known, ...other, ...none].map((row) => ({
-    ...row,
-    group: unique(items.filter((p) => keyOf(p) === row.key)),
-  }));
+interface FeatureGrouping {
+  readonly groupBy: MovementGroup;
+  readonly dictionary: readonly Pick<DictionaryItem, 'id' | 'name'>[];
+}
+
+/** 新维度在代表事件确定后裁剪；不可见和有权但空值分开处理。 */
+function visibleFeatures<T extends MovementPerson>(items: readonly T[], grouping: FeatureGrouping) {
+  return grouping.groupBy === 'sequence' ? items : items.filter((item) => item.groupValue != null);
+}
+
+function featureRows<T extends MovementPerson>(items: readonly T[], { groupBy, dictionary }: FeatureGrouping) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const value = groupBy === 'sequence' ? item.sequenceId : item.groupValue?.value;
+    const key = value ?? SEGMENT_NONE;
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  const rows: Row<readonly T[]>[] = [];
+  for (const { id, name } of dictionary) {
+    const group = groups.get(id);
+    if (!group) continue;
+    rows.push({ key: id, label: name, group });
+    groups.delete(id);
+  }
+  const none = groups.get(SEGMENT_NONE);
+  groups.delete(SEGMENT_NONE);
+  for (const key of [...groups.keys()].sort()) {
+    rows.push({ key, label: groupBy === 'sequence' ? key : '名称不可用', group: groups.get(key)! });
+  }
+  if (none) rows.push({ key: SEGMENT_NONE, label: groupBy === 'sequence' ? NONE_LABEL : '未填', group: none });
+  return rows;
 }
 
 /** hires 为窗口归属后的入职（每人一条）。 */
-function inflow(hires: readonly MovementHire[], sequences: readonly DictionaryItem[], asOf: string) {
+function inflow(hires: readonly MovementHire[], grouping: FeatureGrouping, asOf: string) {
+  const features = visibleFeatures(hires, grouping);
   const columns: Column<readonly MovementHire[]>[] = [
     ...profileColumns<MovementHire>(),
     ...AGE_SEGMENTS.map((s) =>
@@ -282,7 +303,7 @@ function inflow(hires: readonly MovementHire[], sequences: readonly DictionaryIt
       value: (items) => segmentAverage(items.map((p) => ageSample(p.birthday, asOf)).filter((v) => v !== null)),
     },
   ];
-  return [table('inflow', '员工流入统计', columns, sequenceRows(hires, sequences), unique(hires))];
+  return [table('inflow', '员工流入统计', columns, featureRows(features, grouping), features)];
 }
 
 /**
@@ -316,7 +337,8 @@ function codeColumns(
  * exits 为窗口归属后的离职（每人一条，类型 / 原因取最后一次）。原因行键 = JSON 元组 [...离职类型段, 原因编码 | null]；
  * 类型列只数离职（kind = leave），退休单独一列（键 retirement，与字典编码 retirement 的列 type:retirement 分开）。
  */
-function outflow(exits: readonly MovementExit[], sequences: readonly DictionaryItem[], dictionaries: ExitDictionaries) {
+function outflow(exits: readonly MovementExit[], grouping: FeatureGrouping, dictionaries: ExitDictionaries) {
+  const features = visibleFeatures(exits, grouping);
   const reasonKey = (e: MovementExit) => JSON.stringify([...exitType(e).parts, exitReason(e).code]);
   const reasonRows = [...new Map(exits.map((e) => [reasonKey(e), e])).entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -329,8 +351,8 @@ function outflow(exits: readonly MovementExit[], sequences: readonly DictionaryI
     e.kind === 'leave' && e.typeCode
       ? { code: e.typeCode, label: e.typeName ?? e.typeCode }
       : { code: null, label: '' };
-  const types = codeColumns(exits, dictionaries.types, leaveType);
-  const reasons = codeColumns(exits, dictionaries.reasons, exitReason);
+  const types = codeColumns(features, dictionaries.types, leaveType);
+  const reasons = codeColumns(features, dictionaries.reasons, exitReason);
   const columns: Column<readonly MovementExit[]>[] = [
     ...profileColumns<MovementExit>(),
     ...TENURE_SEGMENTS.map((s) =>
@@ -365,7 +387,7 @@ function outflow(exits: readonly MovementExit[], sequences: readonly DictionaryI
       reasonRows,
       unique(exits),
     ),
-    table('sequences', '离职人员属性', columns, sequenceRows(exits, sequences), unique(exits)),
+    table(MOVEMENT_FEATURE_TABLE[grouping.groupBy], '离职人员属性', columns, featureRows(features, grouping), features),
   ];
 }
 
@@ -425,7 +447,7 @@ function monthlyTotal(rows: readonly Row<Slice>[]) {
 export interface ReportLookup {
   readonly tree: OrgTree;
   readonly data: MovementData;
-  readonly sequences: readonly DictionaryItem[];
+  readonly grouping: FeatureGrouping;
   readonly exitDictionaries: ExitDictionaries;
   /** 流动统计按组织层级下钻：给出时行 = 该组织的直接下级（人员直接挂在它上面时归它自己）。 */
   readonly parentId?: string;
@@ -468,8 +490,8 @@ export function movementReport(
       return [table('institution', '各机构入离职统计', monthColumns, rows, whole)];
     }
     case 'inflow':
-      return inflow(raw.hires, x.sequences, period.asOf);
+      return inflow(whole.hires, x.grouping, period.asOf);
     case 'outflow':
-      return outflow(raw.exits, x.sequences, x.exitDictionaries);
+      return outflow(whole.exits, x.grouping, x.exitDictionaries);
   }
 }

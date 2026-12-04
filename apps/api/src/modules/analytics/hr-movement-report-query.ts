@@ -3,13 +3,23 @@ import type { Context } from 'hono';
 import { AppError } from '../../errors.js';
 import { validateComponentExportQuery } from './component-export.js';
 import { dateQuery } from './hr-dashboard-routes.js';
-import { MOVEMENT_EMPLOY_TYPES, type MovementFilters } from './hr-movement-cohort.js';
+import {
+  MOVEMENT_EMPLOY_TYPES,
+  MOVEMENT_FEATURE_TABLE,
+  MOVEMENT_GROUPS,
+  type MovementFilters,
+  type MovementGroup,
+} from './hr-movement-cohort.js';
 import type { ReportPeriod } from './hr-movement-report.js';
 import { uuidQuery } from './hr-structure-routes.js';
 
-const REPORTS = ['flow', 'monthly', 'institution'] as const;
-export const isAnnualOrMonthlyReport = (code: HrMovementReportCode): code is (typeof REPORTS)[number] =>
-  (REPORTS as readonly HrMovementReportCode[]).includes(code);
+export const isMovementWorkbook = (code: HrMovementReportCode) => code === 'monthly' || code === 'institution';
+
+export function requireOutflowTable(table: string, groupBy: MovementGroup = 'sequence') {
+  if (table !== 'reasons' && table !== MOVEMENT_FEATURE_TABLE[groupBy]) {
+    throw new AppError('VALIDATION_FAILED', 'table 必须是流出报表当前维度下的表键');
+  }
+}
 
 const integer = (raw: string | undefined, name: string, min: number, max: number) => {
   if (raw === undefined) return undefined;
@@ -42,12 +52,24 @@ function movementFilters(c: Context): MovementFilters {
 
 export function movementReportQuery(c: Context, code: HrMovementReportCode, asOf: string, exportFile = false) {
   const keys = ['asOf', 'year', 'departmentId'];
-  if (code === 'flow') keys.push('parentId', 'recordStartFrom', 'recordStartTo');
+  const features = code === 'inflow' || code === 'outflow';
+  if (code === 'flow') keys.push('parentId');
+  if (code === 'flow' || features) keys.push('recordStartFrom', 'recordStartTo');
+  if (features) keys.push('groupBy');
+  if (code === 'outflow' && exportFile) keys.push('table');
   if (code === 'institution') keys.push('month');
-  if (isAnnualOrMonthlyReport(code)) keys.push('employType');
-  if (exportFile && code !== 'flow') keys.push('mode');
+  if (code !== 'establishment') keys.push('employType');
+  if (exportFile && isMovementWorkbook(code)) keys.push('mode');
   validateComponentExportQuery(c, keys, '流动情况报表查询包含不支持或重复的参数');
+  const selected = c.req.query('groupBy');
+  const groupBy = MOVEMENT_GROUPS.find((group) => group === selected);
+  if (selected !== undefined && !groupBy) {
+    throw new AppError('VALIDATION_FAILED', 'groupBy 只能是 sequence / level / place');
+  }
   return {
+    groupBy,
+    // 空缺也留待字段鉴权之后处理，和无效表键采用同一优先级。
+    table: code === 'outflow' && exportFile ? (c.req.query('table') ?? '') : undefined,
     period: periodOf(c, asOf),
     departmentId: uuidQuery(c, 'departmentId'),
     parentId: uuidQuery(c, 'parentId'),

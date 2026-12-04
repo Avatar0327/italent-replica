@@ -20,7 +20,7 @@ import {
   type Submitted,
   validateSavedContent,
 } from './item-rules.js';
-import { changesDependents, headLinkageChanged, syncHeadRows } from './head-change.js';
+import { syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
 import {
@@ -228,35 +228,17 @@ export async function planRevisions(
     if (!before) throw invalid('orgItems', '组织调整明细不存在或不能单独修改');
     assertItemFields(before.adjustType, patch);
     const after: OrgItem = { ...before, ...toContent(patch) };
-    // 生成行随负责人联动选项重算，审批中编辑不重算（DEC-1029：F-604 后补，此前一律拒绝），免得生成行与选项不一致
-    if (
-      headLinkageChanged(before, after) &&
-      (before.transferOldHeadSubordinates ||
-        after.transferOldHeadSubordinates ||
-        before.adjustNewHeadManager ||
-        after.adjustNewHeadManager)
-    ) {
-      throw linkageEditNotAvailable();
-    }
     const current = before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined;
     validateSavedContent(after, current);
     items = items.map((item) => (item.id === after.id ? after : item));
     changes.push([before, after]);
   }
-  // 间接联动同样拒绝（DEC-1029，P2-11）：按生成逻辑解析，本单任一行的默认经理有变化就拒绝（审批中不重算生成行）；
-  // 同一请求里只改了名称等非联动字段的行照样比较（第 6 轮），自身联动字段变了的行上面已拒
-  if (changesDependents(world, { ...world, items })) throw linkageEditNotAvailable();
   for (const [, after] of changes) {
     await assertItemRules(tx, now, world, items, after, Object.keys(patches.get(after.id)!));
   }
   assertPlan(world, world.items, items);
   return { items, changes };
 }
-
-const linkageEditNotAvailable = () =>
-  new AppError('VALIDATION_FAILED', '审批中不能修改带负责人联动的负责人与联动选项', {
-    reason: 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE',
-  });
 
 /** 写入规划好的明细，每行一条审计；revision 由调用方统一 + 1（整次编辑只 + 1）。 */
 export async function persistRevisions(

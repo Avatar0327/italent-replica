@@ -19,12 +19,13 @@ import type { TenantContext } from '../../tenant-context.js';
 import { employmentCapacityContext } from '../permission/module-capacity-authorization.js';
 import { carriedCandidates } from '../establishment/carried-candidates.js';
 import { authorizeCarriedWrites } from '../establishment/carried-transfer.js';
-import { EMPLOYMENT_OBJECT, requireLinkedEmploymentRecord } from '../employment/context.js';
+import { EMPLOYMENT_OBJECT, requireEmploymentWrite, requireLinkedEmploymentRecord } from '../employment/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { requireTransferSource } from '../transfer/access.js';
+import { prepareHeadTransferBatch } from '../transfer/head-batch.js';
 import {
   authorizeContractChange,
   authorizeLinkageWrite,
@@ -102,6 +103,7 @@ export type TransferActor = 'applicant' | 'current_approver';
 interface Env {
   readonly deps: TransferAuthorityDeps;
   readonly base: TenantContext;
+  readonly actor: TransferActor;
   /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
   readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
 }
@@ -349,6 +351,10 @@ async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, row.employeeId, row, null);
   await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
+  // §6.3 删除按旧值复核。关闭审批联动时可能没有新行经过保存门禁。
+  if (env.actor === 'current_approver' && row.generatedByItemId) {
+    await requireEmploymentWrite(ctx, 'create', { fields: transferRaw(view.effectiveDate, row).fields });
+  }
   await authorizeLinkageWrite(tx, ctx, access, {
     employeeId: row.employeeId,
     operation: 'update',
@@ -364,10 +370,33 @@ const GENERATED_TOUCHED = { 'transferItems.employeeId': null } as const;
 const isGeneratedRow = (before: TransferItem | null, after: TransferContent | null) =>
   Boolean(before?.generatedByItemId ?? (after as Partial<TransferItem> | null)?.generatedByItemId);
 
+async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
+  const ctx = await employment(tx, env);
+  const batch = await prepareHeadTransferBatch(tx, ctx, ids, view.effectiveDate);
+  const authorized = new Map<string, Promise<LinkageAccess>>();
+  return {
+    currentFields: batch.currentFields,
+    async save(employeeId: string, draft: TransferContent) {
+      // 只有 head-change 的无附加联动、无带编新建可合并相同部门和相同字段的授权。
+      if (draft.linkage || draft.withEstablishment)
+        return saveRow(tx, env, view, employeeId, draft, null, GENERATED_TOUCHED);
+      const key = JSON.stringify([draft.departmentId, Object.keys(changedTransferFields(null, draft))]);
+      const access =
+        authorized.get(key) ?? authorizeChange(tx, env, view, ctx, employeeId, null, draft, GENERATED_TOUCHED);
+      authorized.set(key, access);
+      await access;
+      return batch.save(employeeId, transferRaw(view.effectiveDate, draft));
+    },
+  };
+}
+
 /** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
 function generatedGate(env: Env): TransferGate {
   return {
     save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
+    ...(env.actor === 'current_approver'
+      ? { headBatch: (tx: Tx, view: View, ids: readonly string[]) => headBatch(tx, env, view, ids) }
+      : {}),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
     generated: () => generatedGate(env),
@@ -388,7 +417,7 @@ export function transferGate(
   actor: TransferActor = 'applicant',
   positionSides?: PositionSides,
 ): TransferGate {
-  const env: Env = { deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
+  const env: Env = { deps, base, actor, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
   return {
     save: (tx, view, employeeId, draft, before) =>
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
@@ -422,11 +451,11 @@ export async function authorizeTransferRows(
   if (rows.length) await transferGate(deps, ctx).rejudge(tx, view, rows);
 }
 
-/** 审批人编辑一行时用于授权的新旧两侧（首次编辑时的整行，存在命令台账里供重放重判）。 */
-export interface ApproverEditRecord {
-  readonly before: TransferItem;
-  readonly after: TransferItem;
-}
+/** 首次审批编辑的授权依据，存入命令台账供重放。空侧表示生成行的新建或删除。 */
+export type ApproverEditRecord =
+  | { readonly before: TransferItem; readonly after: TransferItem }
+  | { readonly before: null; readonly after: TransferItem }
+  | { readonly before: TransferItem; readonly after: null };
 
 /**
  * 审批中编辑的同键重放（第 3 轮 P2-1、第 4 轮 P2-2）：行已按首次编辑落库，所以按命令台账里记下的首次新旧两侧，
@@ -442,5 +471,10 @@ export async function rejudgeApproverEdits(
   positionSides?: PositionSides,
 ): Promise<void> {
   const gate = transferGate(deps, base, 'current_approver', positionSides);
-  for (const { before, after } of edits) await gate.save(tx, view, after.employeeId, after, before);
+  const generated = gate.generated();
+  for (const { before, after } of edits) {
+    if (after === null) await generated.remove(tx, view, before);
+    else if (before === null) await generated.save(tx, view, after.employeeId, after, null);
+    else await gate.save(tx, view, after.employeeId, after, before);
+  }
 }

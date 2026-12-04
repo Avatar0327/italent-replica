@@ -163,12 +163,15 @@ export async function jobDictionary(
   tenantId: string,
   asOf: string,
   kind: 'sequence' | 'level',
+  ids?: readonly string[],
 ): Promise<DictionaryItem[]> {
+  if (ids?.length === 0) return [];
+  const referenced = ids ? sql`AND object_id = ANY(${`{${ids.join(',')}}`}::uuid[])` : sql``;
   const table = sql.identifier(kind === 'sequence' ? 'job_sequence_versions' : 'job_level_versions');
   const rows = rowsOf<{ id: string; name: string; active: boolean }>(
     await tx.execute(sql`SELECT id, name, active FROM (SELECT DISTINCT ON (object_id) object_id AS id, name, code,
         display_order, enabled AND stop_date>=${asOf}::date AS active
-      FROM ${table} WHERE tenant_id=${tenantId} AND start_date<=${asOf}::date
+      FROM ${table} WHERE tenant_id=${tenantId} AND start_date<=${asOf}::date ${referenced}
       ORDER BY object_id, start_date DESC, version_no DESC) d
       ORDER BY display_order NULLS LAST, code COLLATE "C", id`),
   );

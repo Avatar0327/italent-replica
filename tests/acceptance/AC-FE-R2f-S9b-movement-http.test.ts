@@ -188,6 +188,6 @@ it.each(codes)('AC-FE-R2f-08 / 11 %s 区分范围外部门、空范围、无查�
   }
   expect((await x.get(path, x.denied)).status).toBe(403);
   const xlsx = await x.get(`${reportOf(code)!.endpoint}/export?mode=data`);
-  expect(xlsx.status).toBe(code === 'establishment' ? 400 : 404);
+  expect(xlsx.status).toBe(400);
   expect(xlsx.headers.get('content-disposition')).toBeNull();
 });
