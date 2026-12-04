@@ -5220,6 +5220,7 @@ export const GRAPH: Graph = {
     '#applyTarget',
     '#originRows',
     '#plan',
+    '#rebuiltLanding',
     '#snapshots',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand',
@@ -5257,6 +5258,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#plan': [
     '#readFact',
+    '#rebuiltLanding',
+    '#snapshots',
+    'apps/api/src/modules/employment/write-service.ts#projectRecordLanding',
+    'apps/api/src/modules/transfer/employee-position.ts#POSITION_FIELD',
+    'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer',
     'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
   ],
@@ -5286,6 +5292,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#rebuiltLanding': ['#originRows', '#snapshots'],
   'apps/api/src/modules/employment/late-rebuild.ts#assertNoRebuildRequired': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
@@ -9403,6 +9410,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/write-service.ts#materializeEmploymentRecord': [
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
     'apps/api/src/modules/employment/cycles.ts#assertNotBeforeCurrentCycle',
+    'apps/api/src/modules/employment/field-origin-write.ts#appendPayloadFieldOrigins',
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
     'apps/api/src/modules/employment/reporting-cycle.ts#windowBefore',
     'apps/api/src/modules/employment/timeline.ts#employmentTimelineNeighbors',
@@ -9421,8 +9429,8 @@ export const GRAPH: Graph = {
     '#insertNewEmploymentCycle',
     '#materializedFields',
     '#notifyMaterialized',
+    '#projectRecordLanding',
     '#propagateMaterializedStatus',
-    '#recordLandingResolutions',
     '#registerCompletion',
     '#validateMaterializedReferences',
     'apps/api/src/modules/transfer/required-fields.ts#assertRequiredTransferFields',
@@ -9491,15 +9499,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/inheritance.ts#resolveReopenedFields',
     '#landingRows',
   ],
-  'apps/api/src/modules/employment/write-service.ts#propagateMaterializedStatus': [
-    'apps/api/src/modules/employment/employee-status.ts#propagateEmployeeStatus',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-  ],
-  'apps/api/src/modules/employment/write-service.ts#recordLandingResolutions': [
-    'apps/api/src/modules/employment/field-origin-write.ts#appendPayloadFieldOrigins',
+  'apps/api/src/modules/employment/write-service.ts#projectRecordLanding': [
     '#projectLanding',
     'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability',
     'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer',
+  ],
+  'apps/api/src/modules/employment/write-service.ts#propagateMaterializedStatus': [
+    'apps/api/src/modules/employment/employee-status.ts#propagateEmployeeStatus',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/write-service.ts#registerCompletion': [
     'apps/api/src/modules/transfer/completion.ts#openCompletion',
