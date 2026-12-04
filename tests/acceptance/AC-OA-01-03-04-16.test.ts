@@ -170,19 +170,15 @@ describe('AC-OA-01 改名 / 改上级必填“是否新增任职”（OA-R3）�
   });
 });
 
-describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提交；填转移组织 409（11d 前）', () => {
-  it('校验报 ORG_SUBTREE_NOT_EMPTY；填转移组织写入 409；人员在下级也拦', async () => {
+describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提交；填转移组织生成调动行放行（11d2）', () => {
+  it('校验报 ORG_SUBTREE_NOT_EMPTY；填转移组织写入 201 并生成人员调动行；人员在下级也拦', async () => {
     const w = await itemsWorld(testDb().db, 'oa03');
     const child = await w.org(`下级${randomUUID()}`, w.a);
     await w.person('在职员工', child);
+    const transferView = await w.created();
+    const transferred = await w.addItem(transferView.id, stop(w.a, { transferTo: { orgId: w.b } }));
+    expect(transferred.status, await transferred.clone().text()).toBe(201);
     const view = await w.created();
-    await expectError(
-      await w.addItem(view.id, stop(w.a, { transferTo: { orgId: w.b } })),
-      409,
-      'CONFLICT',
-      'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE',
-    );
-    expect(await w.rows(view.id)).toEqual([]);
     await w.item(view.id, stop(w.a));
     const result = await w.checked(view.id);
     expect(result.valid).toBe(false);
