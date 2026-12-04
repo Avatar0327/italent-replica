@@ -1860,6 +1860,7 @@
           "checkScope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -18424,6 +18425,7 @@
           "creator scope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -18485,6 +18487,7 @@
           "creator scope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -29476,6 +29479,7 @@
           "creator scope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [

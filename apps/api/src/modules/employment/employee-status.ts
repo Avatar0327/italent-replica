@@ -1,5 +1,6 @@
 import { applyCurrentEntryCase } from './entry-case.js';
 import type { FieldOriginDraft } from './field-origin-store.js';
+import { beginPropagationCommand, type PropagationTrigger } from './propagation-command-store.js';
 import { completeRehireSeniority } from './rehire-seniority.js';
 /**
  * 人员状态 / 入职状态的业务流转端口（F-022；docs/02_业务建模/15 §9、29 PB-R7、34 EN-R8～R11）。
@@ -166,7 +167,7 @@ export async function completePendingEntry(
     { ...record, fields },
     { employeeStatus, entryStatus: record.entryStatus },
   );
-  await propagateEmployeeStatus(tx, ctx, record, record.employeeStatus, employeeStatus);
+  await propagateEmployeeStatus(tx, ctx, record, record.employeeStatus, employeeStatus, 'entry-completion');
   // F-188：办理入职后人员状态已定，待入职阶段的试用期不再保留；BE-3：试用期信息写入任职上的版本链，开始日 = 入职日
   await clearPendingProbation(tx, ctx, recordId);
   await saveEntryProbation(
@@ -215,7 +216,7 @@ export async function switchProbationStatus(
   const to = probation ? EMPLOYEE_STATUS.probation : EMPLOYEE_STATUS.regular;
   if (record.employeeStatus === from)
     await appendStatusSnapshot(tx, ctx, business, record, { employeeStatus: to, entryStatus: record.entryStatus });
-  await propagateEmployeeStatus(tx, ctx, record, from, to);
+  await propagateEmployeeStatus(tx, ctx, record, from, to, 'probation-adjustment');
 }
 
 async function reloadRecord(tx: Tx, ctx: EmploymentContext, recordId: string): Promise<EmploymentRecord> {
@@ -359,11 +360,26 @@ export async function propagateEmployeeStatus(
   source: Pick<EmploymentRecord, 'id' | 'employeeId' | 'staffId' | 'effectiveDate'>,
   from: number,
   to: EmployeeStatusCode,
+  trigger: Extract<PropagationTrigger, 'entry-completion' | 'probation-adjustment' | 'regularization' | 'materialize'>,
   /** 只改到这个位置之前（转正改期推后时的区间上界，DEC-589）；在途申请按生效日早于 until.date 判。 */
   until?: TimelinePoint,
 ): Promise<void> {
   if (from === to) return;
-  for (const target of await propagationTargets(tx, ctx, source, from, until)) {
+  const recordCommand = await beginPropagationCommand(
+    tx,
+    ctx,
+    { ...source, businessId: source.id },
+    {
+      kind: 'status-propagate',
+      trigger,
+      changes: [{ field: 'status:employeeStatus', before: from, after: to }],
+      config: ['status:employeeStatus'],
+      untilDate: until?.date,
+      untilOrder: until?.order,
+    },
+  );
+  const targets = await propagationTargets(tx, ctx, source, from, until);
+  for (const target of targets) {
     await requireLinkedEmploymentRecord(tx, ctx, source.employeeId, target.departmentId, target.payload.businessId);
     const effective = target.state === 'effective';
     const record = effective
@@ -393,6 +409,7 @@ export async function propagateEmployeeStatus(
       versionId,
     );
   }
+  await recordCommand(targets.length);
 }
 
 /** 调用方已持员工锁；候选限本周期、排在源记录之后，状态按当前快照（生效记录）或最新载荷（在途申请）比较。 */
