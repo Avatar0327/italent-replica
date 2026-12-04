@@ -189,7 +189,7 @@ export async function createEmploymentBusiness(
   const selected = NEW_CYCLE_KINDS.includes(normalized.kind)
     ? undefined
     : await selectEmploymentCycle(tx, ctx, employee.id, normalized);
-  const { prepared, effectiveFields, settled, actor } = await prepareCreatedPayload(
+  const { prepared, checks, settled, actor } = await prepareCreatedPayload(
     tx,
     ctx,
     employee.id,
@@ -203,7 +203,7 @@ export async function createEmploymentBusiness(
     employee.id,
     normalized.kind,
     prepared,
-    effectiveFields,
+    checks,
     undefined,
     (options.rescheduledExit === true && normalized.kind === 'leave') || importedLeave,
     options.importedTenure?.until,
@@ -215,7 +215,7 @@ export async function createEmploymentBusiness(
     employee.id,
     normalized,
     selected?.predecessor?.fields ?? {},
-    effectiveFields,
+    checks.effectiveFields,
     options,
   );
   // DEC-569：黑名单人员不允许再入职——新周期入职类（含添加待入职、改期重建）保存时拦截，放在编制校验之后
@@ -266,19 +266,43 @@ async function prepareCreatedPayload(
     normalized.kind === 'transfer' && ctx.selfServiceEmployeeId === employeeId
       ? employeePositionApplicability(tx, ctx, normalized.effectiveDate)
       : undefined;
+  const pending = positionApplies ? formFieldOrigins(initial, normalized, { actor }) : undefined;
   const settled = positionApplies
-    ? await settleFieldValues(tx, ctx, undefined, initial, {
-        pending: formFieldOrigins(initial, normalized, { actor }),
-        positionApplies,
-      })
+    ? await settleFieldValues(tx, ctx, undefined, initial, { pending, positionApplies })
     : undefined;
   const prepared = settled ? applySettledFields(initial, settled) : initial;
-  const effective = await resolveEffectiveInheritance(tx, ctx, prepared, {
-    staffId: selected?.cycle.id ?? '',
-    predecessor: selected?.predecessor ?? null,
-  });
-  const effectiveFields = await employeePositionForChecks(effective.fields, positionApplies);
-  return { prepared, effectiveFields, settled, actor } as const;
+  const checks = await prepareEmploymentChecks(tx, ctx, prepared, selected, { positionApplies, pending });
+  return { prepared, checks, settled, actor } as const;
+}
+
+interface PreparedChecks {
+  readonly effectiveFields: PresetFields;
+  readonly referenceFields?: PresetFields;
+}
+
+async function prepareEmploymentChecks(
+  tx: Tx,
+  ctx: EmploymentContext,
+  prepared: PreparedInheritance,
+  selected: SelectedEmploymentCycle | undefined,
+  source: Omit<LandingCandidate, 'prepared'>,
+  requestedPosition?: PresetFields['positionId'],
+): Promise<PreparedChecks> {
+  const predecessor = { staffId: selected?.cycle.id ?? '', predecessor: selected?.predecessor ?? null };
+  if (source.positionApplies && prepared.deferredFieldCodes.includes('preset:departmentId')) {
+    // 部门待定只影响保存载荷。引用校验按前驱解析后的归属检查，当前请求点名的职位仍严格校验。
+    const { fields } = await projectLanding(tx, ctx, { ...source, prepared }, predecessor);
+    return {
+      effectiveFields: fields,
+      referenceFields: {
+        ...prepared.fields,
+        departmentId: fields.departmentId,
+        positionId: requestedPosition === undefined ? fields.positionId : requestedPosition,
+      },
+    };
+  }
+  const { fields } = await resolveEffectiveInheritance(tx, ctx, prepared, predecessor);
+  return { effectiveFields: await employeePositionForChecks(fields, source.positionApplies) };
 }
 
 // 29 PB-R9：直接转正即“提交”，有转正流程在审批中时拒绝；申请在提交时判（transitions.ts）
@@ -329,7 +353,7 @@ export async function validateNewCycleEmployment(
   if (!NEW_CYCLE_KINDS.includes(input.kind)) throw new AppError('VALIDATION_FAILED', '只有入职类业务可以干跑');
   const prepared = await prepareInheritance(tx, ctx, { ...input, employeeId, staffId: undefined });
   const effective = await resolveEffectiveInheritance(tx, ctx, prepared, { staffId: '', predecessor: null });
-  await validatePreparedEmployment(tx, ctx, employeeId, input.kind, prepared, effective.fields);
+  await validatePreparedEmployment(tx, ctx, employeeId, input.kind, prepared, { effectiveFields: effective.fields });
 }
 
 /** 初始业务头纯装配；继承与引用门禁仍在创建入口直接调用，保留 F-039 的强制调用点。 */
@@ -492,11 +516,15 @@ async function prepareEditedPayload(tx: Tx, ctx: EmploymentContext, input: Edite
     },
   );
   const prepared = applySettledFields(patched, settled);
-  const effective = await resolveEffectiveInheritance(tx, ctx, prepared, {
-    staffId: selected?.cycle.id ?? '',
-    predecessor: selected?.predecessor ?? null,
-  });
-  return { prepared, effectiveFields: await employeePositionForChecks(effective.fields, positionApplies), settled };
+  const checks = await prepareEmploymentChecks(
+    tx,
+    ctx,
+    prepared,
+    selected,
+    { businessId: business.id, pending: drafts, positionApplies },
+    patch.fields?.positionId,
+  );
+  return { prepared, checks, settled };
 }
 
 export async function updateEmploymentBusiness(
@@ -539,13 +567,14 @@ export async function updateEmploymentBusiness(
         effectiveDate: normalized.effectiveDate,
         expectedStaffId: before.selectedStaffId,
       });
-  const { prepared, effectiveFields, settled } = await prepareEditedPayload(tx, ctx, {
+  const { prepared, checks, settled } = await prepareEditedPayload(tx, ctx, {
     ...change,
     business,
     selected,
     options,
   });
-  await validatePreparedEmployment(tx, ctx, business.employeeId, normalized.kind, prepared, effectiveFields, business);
+  await validatePreparedEmployment(tx, ctx, business.employeeId, normalized.kind, prepared, checks, business);
+  const { effectiveFields } = checks;
   await validateProvinceCode(tx, remaining.fields?.placeRegionCode, 'placeRegionCode');
   await assertEstablishmentCapacity(tx, ctx, {
     businessId: id,
@@ -1048,34 +1077,76 @@ async function resolveLanding(
   business: LockedEmploymentBusiness,
   effective: { staffId: string; predecessor: EmploymentRecord | null },
 ) {
-  const resolved = await resolveEffectiveInheritance(tx, ctx, business.payload, effective);
   const positionApplies =
     business.payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, business.id))
       ? employeePositionApplicability(tx, ctx, business.payload.effectiveDate)
       : undefined;
-  return recordLandingResolutions(tx, ctx, business, resolved, effective, positionApplies);
+  const projected = await projectLanding(
+    tx,
+    ctx,
+    { prepared: business.payload, businessId: business.id, positionApplies },
+    effective,
+  );
+  await appendPayloadFieldOrigins(tx, ctx, business.payload, business.id, projected.origins);
+  return projected;
+}
+
+/** 与实际落地按同一日期和插入点取前驱。预检只读，落地时才追加来源行。 */
+export async function previewPendingEmployeeTransferFields(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  effectiveDate: string,
+): Promise<PresetFields | undefined> {
+  if (!(await isEmployeeTransfer(tx, ctx, business.id))) return undefined;
+  const position = await timelinePosition(tx, ctx, business.employeeId, effectiveDate, business.id);
+  const payload = { ...business.payload, effectiveDate };
+  const selected = await cycleForMaterialization(tx, ctx, { ...business, payload }, false, position).catch(
+    (error: unknown) => {
+      // 没有同周期前驱时无法预演，仍由前序、迟到及落地门禁按原顺序判定。
+      if (error instanceof AppError && (error.code === 'VALIDATION_FAILED' || error.code === 'CONFLICT')) return;
+      throw error;
+    },
+  );
+  if (!selected) return undefined;
+  const { fields } = await projectLanding(
+    tx,
+    ctx,
+    {
+      prepared: payload,
+      businessId: business.id,
+      positionApplies: employeePositionApplicability(tx, ctx, effectiveDate),
+    },
+    { staffId: selected.cycle.id, predecessor: selected.predecessor },
+  );
+  return { ...fields, employType: effectiveEmployType(payload, selected) };
 }
 
 type LandingResolved = Awaited<ReturnType<typeof resolveEffectiveInheritance>>;
 
-async function recordLandingResolutions(
+interface LandingCandidate {
+  readonly prepared: PreparedInheritance;
+  readonly businessId?: string;
+  readonly positionApplies?: PositionApplicability;
+  readonly pending?: readonly FieldOriginDraft[];
+}
+
+async function projectLanding(
   tx: Tx,
   ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  resolved: LandingResolved,
+  { prepared, businessId, positionApplies, pending = [] }: LandingCandidate,
   effective: { staffId: string; predecessor: EmploymentRecord | null },
-  positionApplies?: PositionApplicability,
 ) {
-  // 落地时延迟字段都已解析，谓词看到的是已确定的部门。
+  const resolved = await resolveEffectiveInheritance(tx, ctx, prepared, effective);
+  // 已解析的部门用于复判覆盖、解析结果与继承三层；回落后重新待定的字段再从同一前驱解析。
   const candidate = { fields: resolved.fields, deferredFieldCodes: [] };
-  // 先只读判一遍：覆盖值被退回后重新待定的字段，要在部门之后补解析。
-  const preview = await settleFieldValues(tx, ctx, business.id, candidate, { positionApplies });
+  const preview = await settleFieldValues(tx, ctx, businessId, candidate, { pending, positionApplies });
   const resolvedCodes = new Set(resolved.resolutions.map(({ fieldCode }) => fieldCode));
   const reopened = [...preview.deferred].filter((code) => !resolvedCodes.has(code));
   const reopenedBase = reopened.length
     ? resolveReopenedFields(
         reopened,
-        { fields: resolved.fields, customFields: resolved.customFields, formSnapshot: business.payload.formSnapshot },
+        { fields: resolved.fields, customFields: resolved.customFields, formSnapshot: prepared.formSnapshot },
         effective,
       )
     : resolved;
@@ -1085,11 +1156,10 @@ async function recordLandingResolutions(
   const settled = await settleFieldValues(
     tx,
     ctx,
-    business.id,
+    businessId,
     { fields: final.fields, deferredFieldCodes: [] },
-    { pending: rows, positionApplies },
+    { pending: [...pending, ...rows], positionApplies },
   );
-  await appendPayloadFieldOrigins(tx, ctx, business.payload, business.id, settled.origins);
   const fields: Record<string, unknown> = { ...final.fields };
   const customFields: Record<string, unknown> = { ...final.customFields };
   for (const [code, value] of settled.values) {
@@ -1100,6 +1170,7 @@ async function recordLandingResolutions(
     ...final,
     fields: fields as unknown as typeof final.fields,
     customFields: customFields as typeof final.customFields,
+    origins: settled.origins,
   };
 }
 
@@ -1382,7 +1453,7 @@ async function validatePreparedEmployment(
   employeeId: string,
   kind: BusinessKind,
   prepared: PreparedInheritance,
-  effectiveFields: PresetFields,
+  { effectiveFields, referenceFields = prepared.fields }: PreparedChecks,
   existing?: LockedEmploymentBusiness,
   terminatingSnapshot = false,
   importedUntil?: string,
@@ -1391,6 +1462,8 @@ async function validatePreparedEmployment(
   if (kind === 'transfer')
     await validateTransferSubordinates(tx, ctx, employeeId, effectiveFields, prepared.effectiveDate);
   await requireScopedEmploymentObject(tx, ctx, employeeId, prepared.fields.departmentId, existing?.id);
+  if (referenceFields.departmentId !== prepared.fields.departmentId)
+    await requireScopedEmploymentObject(tx, ctx, employeeId, referenceFields.departmentId, existing?.id);
   // DEC-108 / PR #54：审批中编辑保留原提交操作顺序；草稿/驳回单重提时排在同日最后。
   const reporting = await newRecordReporting(
     tx,
@@ -1403,7 +1476,7 @@ async function validatePreparedEmployment(
   await validateNewEmploymentReferences(
     tx,
     ctx,
-    prepared.fields,
+    referenceFields,
     prepared.effectiveDate,
     reporting,
     NEW_CYCLE_KINDS.includes(kind),
