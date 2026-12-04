@@ -1,6 +1,6 @@
 /**
  * BE-11c2-a 第 6 轮（审查 P2-11 / P2-02）：
- *  - P2-11：同一审批编辑请求里改上级负责人、同时只改下级名称等非联动字段，下级照样按实际默认经理比较，400 且不写；
+ *  - P2-11：同一审批编辑请求里改上级负责人、同时只改下级名称等非联动字段，下级照样按新默认经理重生成（F-604）；
  *  - P2-02：用真实授权器与管理员保存的字段授权、数据范围固化“有权 → 413、撤查看权 → 403（先于 413）”；
  *    整区不披露时 413 不回显行数，在上限校验处单独验证（真实权限下可编辑字段必须可查看，到不了这一步）。
  */
@@ -32,13 +32,12 @@ const testDb = useTestDb();
 type Ctx = Awaited<ReturnType<typeof setup>>;
 
 const LIMIT = 'ORG_ADJUSTMENT_LIMIT_EXCEEDED';
-const LINKAGE_EDIT = 'ORG_ADJUSTMENT_HEAD_LINKAGE_EDIT_NOT_AVAILABLE';
 const [HEAD, NAME] = ['orgItems.personInChargeId', 'orgItems.name'];
 
 /** 组织行落库内容（含负责人与名称），用于“拒绝后未写入”的比对。 */
 const orgItems = (c: Ctx) =>
   c.w.inTenant(async (tx) =>
-    resultRows(
+    resultRows<{ id: string; name: string; person_in_charge_id: string | null }>(
       await tx.execute(sql`SELECT id, seq, adjust_type, target_org_id, parent_item_id, is_staged, name,
           person_in_charge_id FROM org_adjustment_org_items WHERE adjustment_id = ${c.view.id} ORDER BY seq`),
     ),
@@ -56,18 +55,19 @@ describe('P2-11 审批编辑：同一请求只改了名称的下级行，照样�
         ...(formal ? { 'orgItems.addEmployment': [{ itemId: lower, value: false }] } : {}),
       },
     });
-  /** 提交后改：400 联动不可编辑，组织行与生成行都保持提交时的样子（生成行仍指向原上级负责人）。 */
-  async function rejected(c: Ctx, upper: string, head: string, lower: string, planned: string, formal = false) {
+  /** 提交后一起改，生成行取最终候选状态里的上级负责人。 */
+  async function regenerated(c: Ctx, upper: string, head: string, lower: string, planned: string, formal = false) {
     expect((await storedRows(c.w, c.view.id)).map((row) => row.direct_manager_id)).toEqual([planned]);
     await c.w.submitted(c.view.id);
-    const before = { rows: await storedRows(c.w, c.view.id), items: await orgItems(c) };
-
-    await expectError(await editBoth(c, upper, head, lower, formal), 400, 'VALIDATION_FAILED', LINKAGE_EDIT);
-    expect(await storedRows(c.w, c.view.id)).toEqual(before.rows);
-    expect(await orgItems(c)).toEqual(before.items);
+    const res = await editBoth(c, upper, head, lower, formal);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await storedRows(c.w, c.view.id)).toMatchObject([{ generated_by_item_id: lower, direct_manager_id: head }]);
+    const items = await orgItems(c);
+    expect(items.find((item) => item.id === upper)?.person_in_charge_id).toBe(head);
+    expect(items.find((item) => item.id === lower)?.name).toMatch(/^ZZ_改名/);
   }
 
-  it('正式行：top 换负责人甲→乙，同时只改 unit 行名称 → 400，不写', async () => {
+  it('正式行：top 换负责人甲→乙，同时只改 unit 行名称，生成行经理改为乙', async () => {
     const c = await approving('r6-edit-formal');
     const [first, second] = [await c.w.staff(c.top), await c.w.staff(c.top)];
     const superior = {
@@ -76,16 +76,16 @@ describe('P2-11 审批编辑：同一请求只改了名称的下级行，照样�
     };
     const upper = (await c.w.item(c.view.id, superior)).items[0]!.id;
     const lower = (await c.w.item(c.view.id, c.headChange({ transferOldHeadSubordinates: false }))).items[0]!.id;
-    await rejected(c, upper, second, lower, first, true);
+    await regenerated(c, upper, second, lower, first, true);
   });
 
-  it('暂存行：暂存上级负责人甲→乙，同时只改经 parentItemId 引用它的暂存下级名称 → 400，不写', async () => {
+  it('暂存行：暂存上级负责人甲→乙，同时只改经 parentItemId 引用它的暂存下级名称，生成行经理改为乙', async () => {
     const c = await approving('r6-edit-staged');
     const [first, second] = [await c.w.staff(c.top), await c.w.staff(c.top)];
     const upper = (await c.w.item(c.view.id, newOrg(c.top, { isStaged: true, personInChargeId: first }))).items[0]!.id;
     const staged = { isStaged: true, transferOldHeadSubordinates: false, parent: { itemId: upper } };
     const lower = (await c.w.item(c.view.id, c.headChange(staged))).items[0]!.id;
-    await rejected(c, upper, second, lower, first);
+    await regenerated(c, upper, second, lower, first);
   });
 });
 

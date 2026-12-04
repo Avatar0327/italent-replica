@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import {
   and,
+  approvalNotifications,
   auditEvents,
   commandLedger,
   employmentBusinessObjects,
   eq,
   onboardingEntryCases,
-  onboardingMaterialItems,
+  onboardingMaterialSubmissions,
+  permissionUserPersonLinks,
   sql,
   withTenant,
 } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
-import { useTestDb } from '@italent/testkit';
+import { createTestDb, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
+import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
+import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
+import { png, sha256 } from './AC-ATT-support.js';
 import { withLoginEmail } from './AC-EMP-support.js';
 import { addPending, entryAction, entryWorld, hireBody } from './AC-EN-BE2a-support.js';
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
@@ -25,20 +30,29 @@ const record = MODULE_OBJECTS.employmentRecord.code;
 const material = MODULE_OBJECTS.onboardingMaterial.code;
 const now = new Date('2026-10-01T12:00:00Z');
 
-async function world(label: string) {
-  const { db } = testDb();
-  const w = await entryWorld(db, label);
+async function world(label: string, timezone = 'Asia/Shanghai', db = testDb().db) {
+  const w = await entryWorld(db, label, { timezone });
   const tenant = w.session.tenant.id;
   const user = w.session.user.id;
   const rights = {
     admin: true,
     edit: true,
     material: true,
+    attachmentWrite: true,
+    materialButton: true,
     settingsOrgs: [w.org.id],
     entryOrgs: [w.org.id],
     materialOrgs: [w.org.id],
     entryFields: new Set(['id', 'materialStatus']),
-    materialFields: new Set(['id', 'definitionId', 'status', 'required', 'allowSupplement', 'revision']),
+    materialFields: new Set([
+      'id',
+      'definitionId',
+      'status',
+      'required',
+      'allowSupplement',
+      'revision',
+      'attachmentId',
+    ]),
   };
   const authorize: Authorizer = ({ action, resource, fields }) => {
     if (action === 'admin.other_settings' || action === 'tenant.employment.configuration.write') return rights.admin;
@@ -47,7 +61,14 @@ async function world(label: string) {
         (action === 'object.view' || action === 'object.create' || (action === 'object.update' && rights.edit)) &&
         fields?.includes('materialRules') === true
       );
-    return action === 'object.view' && (resource === record || (resource === material && rights.material));
+    if (action === 'object.button') return rights.materialButton;
+    if (resource === record) return action === 'object.view' || action === 'object.update';
+    return (
+      resource === material &&
+      rights.material &&
+      (action === 'object.view' ||
+        (action === 'object.update' && (!fields?.includes('attachmentId') || rights.attachmentWrite)))
+    );
   };
   registerScopeProvider(authorize, {
     authorize: async (request) => authorize(request),
@@ -85,8 +106,366 @@ async function json<T>(res: Response, status: number): Promise<T> {
 
 type Receipt = { id: string; revision: number; status: string };
 type Rule = Receipt & { items: { id: string; name: string; required: boolean; allowSupplement: boolean }[] };
-type Item = { id: string; definitionId: string; status: string; required: boolean; allowSupplement: boolean };
+type Submission = { id: string; version: number; receivedAt: string | null; attachments: { id: string }[] };
+type Item = Receipt & {
+  definitionId: string;
+  required: boolean;
+  allowSupplement: boolean;
+  availableActions: string[];
+  submissions?: Submission[];
+};
 const definition = (name: string, required: boolean) => ({ name, required, allowSupplement: true });
+
+async function workFixture(label: string, timezone?: string, remindDays?: number, db = testDb().db) {
+  const w = await world(label, timezone, db);
+  w.rights.materialFields.add('submittedAt');
+  w.rights.materialFields.add('receivedAt');
+  await json(
+    await w.request('POST', w.rules, {
+      ifMatch: 0,
+      body: {
+        name: 'ZZ_BE16_WORK_RULE',
+        orgIds: [w.org.id],
+        priority: 10,
+        ...(remindDays === undefined ? {} : { remindAfterHire: true, remindDays }),
+        items: [definition('ZZ_BE16_CERT', true), { ...definition('ZZ_BE16_ID', true), allowSupplement: false }],
+      },
+    }),
+    201,
+  );
+  const entry = await addPending(w, '2026-09-29');
+  const base = `/onboarding/entries/${entry.recordId}/materials`;
+  const items = async (businessId = entry.recordId) =>
+    (await json<{ items: Item[] }>(await w.list(businessId), 200)).items;
+  const write = (path: string, body: object, ifMatch: number, idempotencyKey?: string) =>
+    w.request('POST', path, {
+      body: { businessRevision: entry.business.revision, ...body },
+      ifMatch,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+  return { ...w, entry, base, items, write };
+}
+
+async function upload(w: Awaited<ReturnType<typeof workFixture>>, item: Item, filename: string) {
+  const bytes = png();
+  const path = `${w.base}/${item.id}/attachments`;
+  const registered = await json<Receipt>(
+    await w.write(
+      path,
+      { filename, contentType: 'image/png', byteSize: bytes.length, sha256: sha256(bytes) },
+      item.revision,
+    ),
+    201,
+  );
+  await json(
+    await w.write(`${path}/${registered.id}/upload`, { base64: '!'.repeat(33 * 1024) }, registered.revision),
+    400,
+  );
+  return json<Receipt>(
+    await w.write(`${path}/${registered.id}/upload`, { base64: bytes.toString('base64') }, registered.revision),
+    200,
+  );
+}
+
+it('AC-EN-BE16-07 办理状态由实际收件驱动，不接受未知附件', async () => {
+  const w = await workFixture('ZZ_BE16_MATERIAL_STATE');
+  const [item] = await w.items();
+  const path = `${w.base}/${item!.id}/submit`;
+  await json(await w.write(path, { attachmentIds: [randomUUID()] }, item!.revision), 400);
+  await json(
+    await w.write(path, { attachmentIds: [], businessRevision: w.entry.business.revision + 1 }, item!.revision),
+    409,
+  );
+  expect((await w.items())[0]).toMatchObject({ status: 'pending', revision: item!.revision });
+  const response = await w.write(path, { attachmentIds: [] }, item!.revision);
+  expect((await w.items())[0], await response.text()).toMatchObject({
+    status: 'submitted',
+    revision: item!.revision + 1,
+  });
+  const command = randomUUID();
+  const remind = () =>
+    w.request('POST', `${w.base}/remind`, { ifMatch: w.entry.business.revision, body: {}, idempotencyKey: command });
+  await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .insert(permissionUserPersonLinks)
+      .values({ tenantId: w.tenant, userId: w.session.user.id, employeeId: w.entry.employee.id })
+      .onConflictDoNothing(),
+  );
+  expect(await json(await remind(), 200)).toEqual({ status: 'pending' });
+  expect(await json(await remind(), 200)).toEqual({ status: 'pending' });
+  const notifications = await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .select({ status: approvalNotifications.status })
+      .from(approvalNotifications)
+      .where(eq(approvalNotifications.commandId, command)),
+  );
+  expect(notifications).toEqual([{ status: 'pending' }]);
+});
+
+it.each(['字段', '材料对象', '材料范围', '任职范围'] as const)(
+  'AC-EN-BE16-08 催办通知读取复核当前%s权且不占用不可见行的分页',
+  async (revoked) => {
+    const w = await workFixture('ZZ_BE16_REMIND_REVOKE');
+    const ordinary = randomUUID();
+    const commandId = randomUUID();
+    await withTenant(w.db, w.tenant, (tx) =>
+      tx
+        .insert(permissionUserPersonLinks)
+        .values({ tenantId: w.tenant, userId: w.session.user.id, employeeId: w.entry.employee.id })
+        .onConflictDoNothing(),
+    );
+    expect(
+      await json(
+        await w.request('POST', `${w.base}/remind`, {
+          ifMatch: w.entry.business.revision,
+          body: {},
+          idempotencyKey: commandId,
+        }),
+        200,
+      ),
+    ).toEqual({ status: 'pending' });
+    const recipient = await withTenant(w.db, w.tenant, async (tx) => {
+      const [notice] = await tx
+        .select()
+        .from(approvalNotifications)
+        .where(eq(approvalNotifications.commandId, commandId));
+      await tx.insert(approvalNotifications).values({
+        tenantId: w.tenant,
+        recipientUserId: notice!.recipientUserId,
+        businessId: ordinary,
+        businessType: 'employment',
+        kind: 'message',
+        channel: 'inbox',
+        commandId: randomUUID(),
+        createdAt: new Date('2026-09-28T00:00:00Z'),
+      });
+      return notice!.recipientUserId;
+    });
+    const inbox = async (page = 1) =>
+      (
+        await json<{ items: { title: string | null; body: string | null; businessId: string | null }[] }>(
+          await w.request('GET', `/approval/notifications?page=${page}&pageSize=1`, { user: recipient }),
+          200,
+        )
+      ).items;
+    expect(await inbox()).toMatchObject([
+      { title: '入职材料催办', body: expect.stringContaining('ZZ_BE16_CERT、ZZ_BE16_ID') },
+    ]);
+    expect(await inbox(2)).toMatchObject([{ businessId: ordinary }]);
+    if (revoked === '字段') {
+      w.rights.materialFields.delete('definitionId');
+      const list = () => w.request('GET', w.base, { user: recipient });
+      const { items } = await json<{ items: Item[] }>(await list(), 200);
+      expect(items[0]).toBeDefined();
+      expect(items[0]).not.toHaveProperty('definitionName');
+      expect(await inbox()).toMatchObject([{ title: '入职材料催办', body: '有入职材料尚未办结', businessId: null }]);
+      w.rights.materialFields.add('definitionId');
+      expect(await inbox()).toMatchObject([
+        { title: '入职材料催办', body: expect.stringContaining('ZZ_BE16_CERT、ZZ_BE16_ID'), businessId: null },
+      ]);
+      return;
+    }
+    if (revoked === '材料对象') w.rights.material = false;
+    if (revoked === '材料范围') w.rights.materialOrgs = [];
+    if (revoked === '任职范围') w.rights.entryOrgs = [];
+    await json(await w.request('GET', w.base, { user: recipient }), revoked === '材料对象' ? 403 : 404);
+    expect(await inbox()).toMatchObject([{ businessId: ordinary }]);
+    expect(await inbox(2)).toEqual([]);
+  },
+);
+
+it('AC-EN-BE16-08 真实登记上传、绑定再验权、接收重放与补交保留历史', async () => {
+  const w = await workFixture('ZZ_BE16_MATERIAL_FILES');
+  const [first, second] = await w.items();
+  const item = first!;
+  const other = second!;
+  const path = `${w.base}/${item.id}`;
+  w.rights.attachmentWrite = false;
+  await json(await w.write(`${path}/submit`, { attachmentIds: [] }, item.revision), 403);
+  w.rights.attachmentWrite = true;
+  await json(await w.write(`${path}/attachments`, { filename: 'x'.repeat(33 * 1024) }, item.revision), 413);
+  const file = await upload(w, item, 'ZZ_BE16_FIRST.png');
+  const orphan = `${path}/submissions/${randomUUID()}/attachments/${file.id}/content`;
+  await json(await w.request('GET', orphan), 404);
+  await json(await w.write(`${w.base}/${other.id}/submit`, { attachmentIds: [file.id] }, other.revision), 400);
+  const submit = async (revision: number, attachmentId: string) =>
+    json<Receipt>(await w.write(`${path}/submit`, { attachmentIds: [attachmentId] }, revision), 200);
+  const submitted = await submit(item.revision, file.id);
+  const [submission] = (await w.items())[0]!.submissions!;
+  expect(submission).toMatchObject({ version: 1, receivedAt: null, attachments: [{ id: file.id }] });
+  const download = `${path}/submissions/${submission!.id}/attachments/${file.id}/content`;
+  const bytes = await w.request('GET', download);
+  expect(bytes.status, await bytes.clone().text()).toBe(200);
+  expect(Buffer.from(await bytes.arrayBuffer())).toEqual(png());
+  w.rights.materialFields.delete('attachmentId');
+  await json(await w.request('GET', download), 404);
+  expect((await w.items())[0]).not.toHaveProperty('submissions');
+  w.rights.materialFields.add('attachmentId');
+  w.rights.materialOrgs = [];
+  await json(await w.request('GET', download), 404);
+  w.rights.materialOrgs = [w.org.id];
+  const outside = await world('ZZ_BE16_FOREIGN_FILE');
+  await json(await outside.request('GET', download), 404);
+  await json(
+    await outside.request('POST', `${path}/receive`, {
+      ifMatch: submitted.revision,
+      body: { version: 1, businessRevision: w.entry.business.revision },
+    }),
+    404,
+  );
+  await json(await w.write(`${path}/receive`, { version: 2 }, submitted.revision), 409);
+
+  const idempotencyKey = randomUUID();
+  const receive = () => w.write(`${path}/receive`, { version: 1 }, submitted.revision, idempotencyKey);
+  const received = await json<Receipt>(await receive(), 200);
+  expect(await json(await receive(), 200)).toEqual(received);
+  expect(await json(await w.request('GET', `/commands/${idempotencyKey}/result`), 200)).toMatchObject({
+    status: 'succeeded',
+    commandId: idempotencyKey,
+  });
+  const audit = await withTenant(w.db, w.tenant, (tx) =>
+    tx
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.tenantId, w.tenant),
+          eq(auditEvents.objectId, item.id),
+          eq(auditEvents.commandId, idempotencyKey),
+        ),
+      ),
+  );
+  expect(audit).toHaveLength(1);
+  w.rights.materialButton = false;
+  await json(await receive(), 403);
+  await json(await w.request('GET', `/commands/${idempotencyKey}/result`), 404);
+  expect((await w.items())[0]!.availableActions).toEqual([]);
+  w.rights.materialButton = true;
+  const replacement = await upload(w, (await w.items())[0]!, 'ZZ_BE16_SECOND.png');
+  await submit(received.revision, replacement.id);
+  expect((await w.items())[0]).toMatchObject({
+    status: 'submitted',
+    submissions: [
+      { version: 1, receivedAt: expect.any(String), attachments: [{ id: file.id }] },
+      { version: 2, receivedAt: null, attachments: [{ id: replacement.id }] },
+    ],
+  });
+  expect((await w.request('GET', download)).status).toBe(200);
+});
+
+it('AC-EN-BE16-08 升级保留 16a-4a 清单，新增提交表在无租户上下文时不可见', async () => {
+  const handle = await createTestDb({ migrateBefore: '_be16_material_work' });
+  try {
+    const w = await workFixture('ZZ_BE16_MATERIAL_UPGRADE', undefined, undefined, handle.db);
+    expect(
+      rowsOf<{ name: string | null }>(
+        await handle.db.execute(sql`SELECT to_regclass('public.onboarding_material_submissions') AS name`),
+      )[0]?.name,
+    ).toBeNull();
+    await handle.migrate();
+    await handle.migrate();
+    const [item] = await w.items();
+    expect(item).toMatchObject({ status: 'pending', revision: 1 });
+    await json(await w.write(`${w.base}/${item!.id}/submit`, { attachmentIds: [] }, item!.revision), 200);
+    expect(await withTenant(handle.db, w.tenant, (tx) => tx.select().from(onboardingMaterialSubmissions))).toHaveLength(
+      1,
+    );
+    expect(
+      await handle.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL ROLE app_user`);
+        return tx.select().from(onboardingMaterialSubmissions);
+      }),
+    ).toHaveLength(0);
+  } finally {
+    await handle.close();
+  }
+});
+
+it('AC-EN-BE16-08 生产轮询按两个租户的本地窗口聚合去重，离职或到期不再催办', async () => {
+  const east = await workFixture('ZZ_BE16_REMIND_EAST', 'Asia/Shanghai', 5);
+  const west = await workFixture('ZZ_BE16_REMIND_WEST', 'America/Chicago', 3);
+  for (const w of [east, west]) {
+    const result = await entryAction(w, w.entry.recordId, 'complete', { probation: false });
+    expect(result.status, await result.clone().text()).toBe(200);
+    const linked = await withTenant(w.db, w.tenant, (tx) =>
+      tx.select().from(permissionUserPersonLinks).where(eq(permissionUserPersonLinks.employeeId, w.entry.employee.id)),
+    );
+    if (!linked.length)
+      await withTenant(w.db, w.tenant, (tx) =>
+        tx
+          .insert(permissionUserPersonLinks)
+          .values({ tenantId: w.tenant, userId: w.session.user.id, employeeId: w.entry.employee.id }),
+      );
+  }
+  const notices = (w: typeof east) =>
+    withTenant(w.db, w.tenant, (tx) =>
+      tx
+        .select()
+        .from(approvalNotifications)
+        .where(
+          and(
+            eq(approvalNotifications.tenantId, w.tenant),
+            eq(approvalNotifications.businessType, 'onboarding_material'),
+          ),
+        ),
+    );
+  const poll = async (at: string) => {
+    const errors: unknown[] = [];
+    await startEmploymentActivationScheduler(east.db, {
+      clock: () => new Date(at),
+      onError: (error) => errors.push(error),
+    }).stop();
+    expect(errors).toEqual([]);
+  };
+  await poll('2026-09-30T21:59:00Z');
+  expect(await notices(east)).toHaveLength(0);
+  expect(await notices(west)).toHaveLength(0);
+  await poll('2026-09-30T22:00:00Z');
+  expect(await notices(east)).toHaveLength(1);
+  expect(await notices(west)).toHaveLength(0);
+  await poll('2026-09-30T22:55:00Z');
+  await poll('2026-10-01T11:00:00Z');
+  await poll('2026-10-01T11:55:00Z');
+  expect(await notices(east)).toHaveLength(1);
+  expect(await notices(west)).toHaveLength(1);
+  const recipient = (await notices(east))[0]!.recipientUserId;
+  const inbox = async (w: typeof east) =>
+    (
+      await json<{ items: { title: string; body: string; status: string }[] }>(
+        await w.request('GET', '/approval/notifications', { user: recipient }),
+        200,
+      )
+    ).items.filter(({ title }) => title === '入职材料催办');
+  expect(await inbox(east)).toMatchObject([
+    { body: expect.stringContaining('ZZ_BE16_CERT、ZZ_BE16_ID'), status: 'pending' },
+  ]);
+  await withTenant(east.db, east.tenant, (tx) =>
+    tx.delete(permissionUserPersonLinks).where(eq(permissionUserPersonLinks.employeeId, east.entry.employee.id)),
+  );
+  expect(await inbox(east)).toEqual([]);
+  await withTenant(east.db, east.tenant, (tx) =>
+    tx.insert(permissionUserPersonLinks).values({
+      tenantId: east.tenant,
+      userId: recipient,
+      employeeId: east.entry.employee.id,
+    }),
+  );
+  await poll('2026-10-01T22:00:00Z');
+  await poll('2026-10-01T22:55:00Z');
+  await poll('2026-10-02T11:00:00Z');
+  expect(await notices(east)).toHaveLength(2);
+  expect(await notices(west)).toHaveLength(1);
+  east.session.setNow('2026-10-02T17:00:00Z');
+  const employed = await east.session.getEmployee(east.entry.employee.id);
+  await east.session.business(
+    east.entry.employee.id,
+    { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-02' },
+    employed.revision,
+  );
+  await poll('2026-10-02T22:00:00Z');
+  expect(await notices(east)).toHaveLength(2);
+  expect(await notices(west)).toHaveLength(1);
+});
 
 it('AC-EN-BE16-07 按 DEC-983 归档并在命令重放时重新检查编辑权和组织范围', async () => {
   const w = await world('ZZ_BE16_MATERIAL_CONFIG');
@@ -163,21 +542,23 @@ it('AC-EN-BE16-07 同一阶段清单取优先规则、冻结定义并投影六�
     ),
   );
 
-  // 材料办理由 16a-4b 交付。这里经租户事务造真实投影状态。
-  async function setStatus(id: string, next: 'submitted' | 'received') {
-    await withTenant(w.db, w.tenant, (tx) =>
-      tx
-        .update(onboardingMaterialItems)
-        .set({ status: next, submittedAt: now, receivedAt: next === 'received' ? now : null })
-        .where(and(eq(onboardingMaterialItems.tenantId, w.tenant), eq(onboardingMaterialItems.id, id))),
+  const post = async (item: Item, action: 'submit' | 'receive') =>
+    json<Item>(
+      await w.request('POST', `/onboarding/entries/${target.recordId}/materials/${item.id}/${action}`, {
+        ifMatch: item.revision,
+        body: {
+          businessRevision: target.business.revision,
+          ...(action === 'submit' ? { attachmentIds: [] } : { version: 1 }),
+        },
+      }),
+      200,
     );
-  }
-  await setStatus(items[0]!.id, 'submitted');
+  const first = await post(items[0]!, 'submit');
   expect(await status(target.recordId)).toBe('partial');
-  await setStatus(items[1]!.id, 'submitted');
+  const second = await post(items[1]!, 'submit');
   expect(await status(target.recordId)).toBe('submitted');
-  await setStatus(items[0]!.id, 'received');
-  await setStatus(items[1]!.id, 'received');
+  await post(first, 'receive');
+  await post(second, 'receive');
   expect(await status(target.recordId)).toBe('received');
   const filtered = await json<{ items: { id: string }[] }>(
     await w.entries('&materialStatus=received&sortBy=materialStatus&pageSize=1'),
@@ -285,6 +666,7 @@ it('AC-EN-BE16-07 P2-1 组织调整造成规则冲突时原子拒绝，修正规
   const created = await json<{ id: string }>(await create(), 201);
   expect(await json(await create(), 201)).toMatchObject({ id: created.id });
   expect(await json(await w.list(created.id), 200)).toEqual({
+    businessRevision: 1,
     items: [expect.objectContaining({ required: true, status: 'pending' })],
   });
 });

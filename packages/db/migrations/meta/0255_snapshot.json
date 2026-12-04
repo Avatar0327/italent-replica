@@ -1,5 +1,5 @@
 {
-  "id": "065ddaab-5e56-4d9e-9b0a-5d43ef25ef65",
+  "id": "dfe544d5-83d0-47a5-a9db-394fe9f26813",
   "prevId": "78f70c25-f7ee-433e-bd1e-a35264187743",
   "version": "7",
   "dialect": "postgresql",
@@ -75586,12 +75586,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "process_approval_type": {
-          "name": "process_approval_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "revision": {
           "name": "revision",
           "type": "integer",
@@ -75780,7 +75774,7 @@
         },
         "onboarding_integration_pool_action": {
           "name": "onboarding_integration_pool_action",
-          "value": "(\"onboarding_integration_task_pool\".\"category\" = 'probation_assessment'\n        AND \"onboarding_integration_task_pool\".\"assessment_type\" IS NOT NULL AND \"onboarding_integration_task_pool\".\"assessment_type\" IN ('probation', 'regularization')\n        AND \"onboarding_integration_task_pool\".\"assessment_name\" IS NOT NULL AND char_length(btrim(\"onboarding_integration_task_pool\".\"assessment_name\")) BETWEEN 1 AND 100\n        AND \"onboarding_integration_task_pool\".\"form_fields\" IS NULL AND \"onboarding_integration_task_pool\".\"process_approval_type\" IS NULL)\n        OR (\"onboarding_integration_task_pool\".\"category\" <> 'probation_assessment' AND \"onboarding_integration_task_pool\".\"assessment_type\" IS NULL AND \"onboarding_integration_task_pool\".\"assessment_name\" IS NULL\n        AND ((\"onboarding_integration_task_pool\".\"form_fields\" IS NOT NULL AND jsonb_typeof(\"onboarding_integration_task_pool\".\"form_fields\") = 'array'\n          AND \"onboarding_integration_task_pool\".\"process_approval_type\" IS NULL)\n        OR (\"onboarding_integration_task_pool\".\"form_fields\" IS NULL AND \"onboarding_integration_task_pool\".\"process_approval_type\" IS NOT NULL\n          AND char_length(btrim(\"onboarding_integration_task_pool\".\"process_approval_type\")) > 0)))"
+          "value": "(\"onboarding_integration_task_pool\".\"category\" = 'probation_assessment'\n        AND \"onboarding_integration_task_pool\".\"assessment_type\" IS NOT NULL AND \"onboarding_integration_task_pool\".\"assessment_type\" IN ('probation', 'regularization')\n        AND \"onboarding_integration_task_pool\".\"assessment_name\" IS NOT NULL AND char_length(btrim(\"onboarding_integration_task_pool\".\"assessment_name\")) BETWEEN 1 AND 100\n        AND \"onboarding_integration_task_pool\".\"form_fields\" IS NULL)\n        OR (\"onboarding_integration_task_pool\".\"category\" <> 'probation_assessment' AND \"onboarding_integration_task_pool\".\"assessment_type\" IS NULL AND \"onboarding_integration_task_pool\".\"assessment_name\" IS NULL\n        AND \"onboarding_integration_task_pool\".\"form_fields\" IS NOT NULL AND jsonb_typeof(\"onboarding_integration_task_pool\".\"form_fields\") = 'array')"
         }
       },
       "isRLSEnabled": false
@@ -79472,8 +79466,8 @@
       },
       "isRLSEnabled": false
     },
-    "public.onboarding_integration_process_bindings": {
-      "name": "onboarding_integration_process_bindings",
+    "public.onboarding_material_reminders": {
+      "name": "onboarding_material_reminders",
       "schema": "",
       "columns": {
         "tenant_id": {
@@ -79482,79 +79476,82 @@
           "primaryKey": false,
           "notNull": true
         },
-        "task_id": {
-          "name": "task_id",
+        "case_id": {
+          "name": "case_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "launch_no": {
-          "name": "launch_no",
-          "type": "integer",
+        "next_remind_on": {
+          "name": "next_remind_on",
+          "type": "date",
           "primaryKey": false,
           "notNull": true
         },
-        "approval_type": {
-          "name": "approval_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "business_type": {
-          "name": "business_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "business_id": {
-          "name": "business_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "approval_instance_id": {
-          "name": "approval_instance_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "approval_receipt_revision": {
-          "name": "approval_receipt_revision",
-          "type": "integer",
+        "retry_at": {
+          "name": "retry_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
-        "approval_receipt_result": {
-          "name": "approval_receipt_result",
-          "type": "text",
+        "failures": {
+          "name": "failures",
+          "type": "integer",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true,
+          "default": 0
         }
       },
-      "indexes": {},
+      "indexes": {
+        "onboarding_material_reminders_due": {
+          "name": "onboarding_material_reminders_due",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "next_remind_on",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "case_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
-        "onboarding_process_binding_task_fk": {
-          "name": "onboarding_process_binding_task_fk",
-          "tableFrom": "onboarding_integration_process_bindings",
-          "tableTo": "onboarding_integration_tasks",
+        "onboarding_material_reminders_tenant_id_tenants_id_fk": {
+          "name": "onboarding_material_reminders_tenant_id_tenants_id_fk",
+          "tableFrom": "onboarding_material_reminders",
+          "tableTo": "tenants",
           "columnsFrom": [
-            "tenant_id",
-            "task_id"
+            "tenant_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "onboarding_process_binding_instance_fk": {
-          "name": "onboarding_process_binding_instance_fk",
-          "tableFrom": "onboarding_integration_process_bindings",
-          "tableTo": "approval_instances",
+        "onboarding_material_reminder_case_fk": {
+          "name": "onboarding_material_reminder_case_fk",
+          "tableFrom": "onboarding_material_reminders",
+          "tableTo": "onboarding_entry_cases",
           "columnsFrom": [
             "tenant_id",
-            "approval_instance_id"
+            "case_id"
           ],
           "columnsTo": [
             "tenant_id",
@@ -79565,43 +79562,272 @@
         }
       },
       "compositePrimaryKeys": {
-        "onboarding_process_binding_pk": {
-          "name": "onboarding_process_binding_pk",
+        "onboarding_material_reminders_tenant_id_case_id_pk": {
+          "name": "onboarding_material_reminders_tenant_id_case_id_pk",
           "columns": [
             "tenant_id",
-            "task_id",
-            "launch_no"
+            "case_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_material_reminders_retry": {
+          "name": "onboarding_material_reminders_retry",
+          "value": "\"onboarding_material_reminders\".\"failures\" >= 0 AND (\"onboarding_material_reminders\".\"retry_at\" IS NULL) = (\"onboarding_material_reminders\".\"failures\" = 0)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_material_submission_files": {
+      "name": "onboarding_material_submission_files",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "submission_id": {
+          "name": "submission_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_id": {
+          "name": "file_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "onboarding_material_submission_files_tenant_id_tenants_id_fk": {
+          "name": "onboarding_material_submission_files_tenant_id_tenants_id_fk",
+          "tableFrom": "onboarding_material_submission_files",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_material_submission_file_submission_fk": {
+          "name": "onboarding_material_submission_file_submission_fk",
+          "tableFrom": "onboarding_material_submission_files",
+          "tableTo": "onboarding_material_submissions",
+          "columnsFrom": [
+            "tenant_id",
+            "submission_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_material_submission_file_attachment_fk": {
+          "name": "onboarding_material_submission_file_attachment_fk",
+          "tableFrom": "onboarding_material_submission_files",
+          "tableTo": "attachment_files",
+          "columnsFrom": [
+            "tenant_id",
+            "file_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "onboarding_material_submission_files_tenant_id_submission_id_position_pk": {
+          "name": "onboarding_material_submission_files_tenant_id_submission_id_position_pk",
+          "columns": [
+            "tenant_id",
+            "submission_id",
+            "position"
           ]
         }
       },
       "uniqueConstraints": {
-        "onboarding_process_binding_instance": {
-          "name": "onboarding_process_binding_instance",
+        "onboarding_material_submission_file_owner": {
+          "name": "onboarding_material_submission_file_owner",
           "nullsNotDistinct": false,
           "columns": [
             "tenant_id",
-            "approval_instance_id"
-          ]
-        },
-        "onboarding_process_binding_business": {
-          "name": "onboarding_process_binding_business",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "business_type",
-            "business_id"
+            "file_id"
           ]
         }
       },
       "policies": {},
       "checkConstraints": {
-        "onboarding_process_binding_launch": {
-          "name": "onboarding_process_binding_launch",
-          "value": "\"onboarding_integration_process_bindings\".\"launch_no\" > 0"
+        "onboarding_material_submission_file_position": {
+          "name": "onboarding_material_submission_file_position",
+          "value": "\"onboarding_material_submission_files\".\"position\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.onboarding_material_submissions": {
+      "name": "onboarding_material_submissions",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
         },
-        "onboarding_process_binding_receipt": {
-          "name": "onboarding_process_binding_receipt",
-          "value": "(\"onboarding_integration_process_bindings\".\"approval_receipt_revision\" IS NULL) = (\"onboarding_integration_process_bindings\".\"approval_receipt_result\" IS NULL)\n        AND (\"onboarding_integration_process_bindings\".\"approval_receipt_revision\" IS NULL OR \"onboarding_integration_process_bindings\".\"approval_receipt_revision\" > 0)\n        AND (\"onboarding_integration_process_bindings\".\"approval_receipt_result\" IS NULL OR \"onboarding_integration_process_bindings\".\"approval_receipt_result\" IN ('completed', 'discarded'))"
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "item_id": {
+          "name": "item_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "submitted_at": {
+          "name": "submitted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "submitted_by": {
+          "name": "submitted_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "received_by": {
+          "name": "received_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "onboarding_material_submissions_tenant_id_tenants_id_fk": {
+          "name": "onboarding_material_submissions_tenant_id_tenants_id_fk",
+          "tableFrom": "onboarding_material_submissions",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_material_submission_item_fk": {
+          "name": "onboarding_material_submission_item_fk",
+          "tableFrom": "onboarding_material_submissions",
+          "tableTo": "onboarding_material_items",
+          "columnsFrom": [
+            "tenant_id",
+            "item_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_material_submission_submitter_fk": {
+          "name": "onboarding_material_submission_submitter_fk",
+          "tableFrom": "onboarding_material_submissions",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "submitted_by"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "onboarding_material_submission_receiver_fk": {
+          "name": "onboarding_material_submission_receiver_fk",
+          "tableFrom": "onboarding_material_submissions",
+          "tableTo": "tenant_memberships",
+          "columnsFrom": [
+            "tenant_id",
+            "received_by"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "onboarding_material_submissions_tenant_id": {
+          "name": "onboarding_material_submissions_tenant_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "id"
+          ]
+        },
+        "onboarding_material_submission_version": {
+          "name": "onboarding_material_submission_version",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "item_id",
+            "version"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "onboarding_material_submission_version_positive": {
+          "name": "onboarding_material_submission_version_positive",
+          "value": "\"onboarding_material_submissions\".\"version\" > 0"
+        },
+        "onboarding_material_submission_receipt": {
+          "name": "onboarding_material_submission_receipt",
+          "value": "(\"onboarding_material_submissions\".\"received_at\" IS NULL) = (\"onboarding_material_submissions\".\"received_by\" IS NULL)\n        AND (\"onboarding_material_submissions\".\"received_at\" IS NULL OR \"onboarding_material_submissions\".\"received_at\" >= \"onboarding_material_submissions\".\"submitted_at\")"
         }
       },
       "isRLSEnabled": false

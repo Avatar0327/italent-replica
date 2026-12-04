@@ -321,25 +321,37 @@ function applyPresetInheritance(
   return originPolicies;
 }
 
+interface InheritanceBatchData {
+  readonly form: Awaited<ReturnType<typeof resolveTransferForm>>;
+  readonly customFields: readonly CustomFieldDefinition[];
+  readonly employee: { readonly code: string | null };
+  readonly predecessor: EmploymentRecord | null;
+}
+
 export async function prepareInheritance(
   tx: Tx,
   ctx: EmploymentContext,
   input: InheritanceInput,
   frozenForm?: TrustedFormSnapshot,
   previousCustomFields?: CustomFields,
+  batch?: InheritanceBatchData,
 ): Promise<PreparedFormInheritance> {
   businessDate(input.effectiveDate);
   let configured =
     input.kind === 'transfer'
-      ? await applyInitiatorFieldModes(tx, ctx, await resolveTransferForm(tx, ctx.tenantId, input.formId))
+      ? await applyInitiatorFieldModes(
+          tx,
+          ctx,
+          batch?.form ?? (await resolveTransferForm(tx, ctx.tenantId, input.formId)),
+        )
       : resolveForm(input.formId);
   configured = await selfServiceForm(tx, ctx, input, configured);
   const form = frozenForm ? frozenFormModes(frozenForm) : configured;
-  const employee = await employeeCode(tx, ctx.tenantId, input.employeeId);
+  const employee = batch?.employee ?? (await employeeCode(tx, ctx.tenantId, input.employeeId));
   const parsedFields = presetFieldsSchema.safeParse(input.fields ?? {});
   if (!parsedFields.success) throw new AppError('VALIDATION_FAILED', '任职预置字段不合法');
   const fields = emptyFields();
-  const definitions = (await getCustomFieldsForInheritance(tx, ctx.tenantId)).map((field) => ({
+  const definitions = (batch?.customFields ?? (await getCustomFieldsForInheritance(tx, ctx.tenantId))).map((field) => ({
     ...field,
     inherit: frozenForm ? (frozenForm.customInheritance[field.id] ?? false) : field.inherit,
   }));
@@ -348,9 +360,12 @@ export async function prepareInheritance(
   const derivedOrigins: FieldDerivation[] = [];
   const deferredFieldCodes: string[] = [];
   const startsNewCycle = NEW_CYCLES.includes(input.kind);
-  const previous = startsNewCycle
-    ? null
-    : await findPredecessor(tx, ctx.tenantId, input.employeeId, input.effectiveDate);
+  let previous: EmploymentRecord | null = null;
+  if (!startsNewCycle) {
+    previous = batch
+      ? batch.predecessor
+      : await findPredecessor(tx, ctx.tenantId, input.employeeId, input.effectiveDate);
+  }
   const eligible = previous && (!input.staffId || previous.staffId === input.staffId) ? previous : null;
   const metadata = snapshotForm(input, form, startsNewCycle, definitions);
   const originPolicies = applyPresetInheritance(metadata, eligible, fields, deferredFieldCodes);

@@ -3,10 +3,12 @@ import {
   admin,
   BAD_REQUEST,
   all,
+  button,
   fixed,
   guardScope,
   listScope,
   noButton,
+  noFields,
   noScope,
   NOT_FOUND,
   object,
@@ -16,6 +18,7 @@ import {
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { MATERIAL } from './material-list.js';
 import { SETTINGS } from './collection-config-scope.js';
+import { MATERIAL_BUTTONS } from './material-work-access.js';
 
 const adminRead = admin('other_settings');
 const adminConfig = admin('other_settings', { alias: 'tenant.employment.configuration.write' });
@@ -118,6 +121,8 @@ function materialConfigChange(operation: 'create' | 'update', archive = false) {
 function materialListRead() {
   const fields = projector('onboarding.readMaterialList', 'onboarding.materialList');
   const scope = guardScope('onboarding.materialEntryScope', NOT_FOUND);
+  const target = guardScope('onboarding.requireMaterialTarget', NOT_FOUND);
+  const actions = noFields('仅决定材料办理动作的可用性');
   return all(
     [EMPLOYMENT_OBJECT, MATERIAL].map((code) =>
       object({
@@ -129,7 +134,32 @@ function materialListRead() {
       }),
     ),
     fields,
-    { invalidId: BAD_REQUEST },
+    {
+      invalidId: BAD_REQUEST,
+      optional: {
+        availableActions: all(
+          [
+            ...Object.values(MATERIAL_BUTTONS).map((code) =>
+              object({
+                object: EMPLOYMENT_OBJECT,
+                operation: 'update',
+                scope: target,
+                fields: actions,
+                button: button(code, 'detail'),
+              }),
+            ),
+            object({
+              object: MATERIAL,
+              operation: 'update',
+              scope: target,
+              fields: actions,
+              button: noButton('办理按钮由任职对象判定'),
+            }),
+          ],
+          actions,
+        ),
+      },
+    },
   );
 }
 
