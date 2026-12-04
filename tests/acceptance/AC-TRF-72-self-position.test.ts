@@ -1,6 +1,7 @@
 import { runEmploymentActivations } from '@italent/api';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { landingState } from './AC-ORG-38-support.js';
 import { BASE, DATE, LATER, ok, selfWorld, type SelfWorld } from './AC-TRF-F036S4-support.js';
 
 import { cmd } from './support/tenant-api.js';
@@ -247,4 +248,55 @@ describe('F-029 第 2 轮：本人调动按解析后的职位校验', () => {
       'fallback',
     ]);
   });
+});
+
+it('F-029 第 4 轮：迟到本人调动后纯复制组织调整继承清空的职位', async () => {
+  const { s, person, target, position } = await world('f029-late-copy-position');
+  const { w } = s;
+  const options = await ownOptions(s, person.userId, target);
+  const saved = await w.json<{ id: string }>(
+    await s.api.request('POST', OWN, { ...options, body: { ...options.body, effectiveDate: '2026-10-05' } }),
+    201,
+  );
+  await approve(s, saved, person.userId);
+  expect(await w.business(saved.id)).toMatchObject({
+    status: 'approved',
+    record: null,
+    fields: { departmentId: target, positionId: null },
+  });
+
+  const orgPath = `/api/tenant/org/organizations/${s.source}`;
+  let org = await w.json<{ revision: number }>(await w.request(w.hr.id, 'GET', orgPath));
+  for (const effectiveDate of ['2026-10-07', '2026-10-11']) {
+    org = await w.json<{ revision: number }>(
+      await w.request(w.hr.id, 'PATCH', orgPath, {
+        ifMatch: org.revision,
+        body: { name: `合成改名-${effectiveDate}`, effectiveDate, addEmployment: true },
+      }),
+    );
+  }
+  const state = () => landingState(db().db, w.tenant.id, person.employeeId);
+  const before = await state();
+  const inside = before.timeline.find(({ date }) => date === '2026-10-07')!;
+  const later = before.timeline.find(({ date }) => date === '2026-10-11')!;
+  expect(before.origins).toContainEqual({
+    id: later.id,
+    field: 'preset:positionId',
+    kind: 'copy',
+    source: inside.id,
+    value: position,
+  });
+
+  await land(s, saved, '2026-10-10');
+  expect(await w.business(saved.id)).toMatchObject({
+    record: { fields: { departmentId: target, positionId: null } },
+  });
+  const after = await state();
+  expect(after.timeline.map(({ id }) => id)).toEqual([person.recordId, inside.id, saved.id, later.id]);
+  expect
+    .soft(await w.business(later.id))
+    .toMatchObject({ record: { fields: { departmentId: target, positionId: null } } });
+  expect
+    .soft(after.origins.filter(({ id, field }) => id === later.id && field === 'preset:positionId').slice(-1))
+    .toEqual([{ id: later.id, field: 'preset:positionId', kind: 'copy', source: saved.id, value: null }]);
 });
