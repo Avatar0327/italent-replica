@@ -175,7 +175,7 @@ describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提�
     const w = await itemsWorld(testDb().db, 'oa03');
     const child = await w.org(`下级${randomUUID()}`, w.a);
     await w.person('在职员工', child);
-    const transferView = await w.created();
+    const transferView = await w.created(w.head({ adjustmentRange: [w.a, w.b] }));
     const transferred = await w.addItem(transferView.id, stop(w.a, { transferTo: { orgId: w.b } }));
     expect(transferred.status, await transferred.clone().text()).toBe(201);
     const view = await w.created();
