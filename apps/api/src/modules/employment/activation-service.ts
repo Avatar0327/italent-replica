@@ -1,4 +1,4 @@
-import type { LandingOptions } from './late-rebuild.js';
+import { operatorRebuildActor, type LandingOptions } from './late-rebuild.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 /**
  * 到期待生效业务的落地（R1-T08）：定时任务与 HR 重试共用同一条按序推进逻辑。
@@ -103,7 +103,10 @@ export async function activateDueBusinesses(
   trigger: Exclude<ActivationTrigger, 'approval'>,
   retryBusinessId?: string,
 ): Promise<ActivationResult> {
-  const options: LandingOptions = { trigger, actor: trigger === 'scheduler' ? { kind: 'system' } : null };
+  const options: LandingOptions = {
+    trigger,
+    actor: trigger === 'scheduler' ? { kind: 'system' } : operatorRebuildActor(ctx),
+  };
   const result: ActivationResult = { activated: [], failed: [], suspended: [] };
   let queue = await dueQueue(tx, ctx, employeeId);
   // 本轮尚未解决的前序，按队列顺序：失败未修正的、本轮失败的、被挂起的。每条后序对照全部而不只是最近一次失败，

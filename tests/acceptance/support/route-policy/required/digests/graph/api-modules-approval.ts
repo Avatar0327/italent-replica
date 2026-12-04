@@ -588,6 +588,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/retirement-application.ts#assertRetirementFields',
+    'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferBusiness',
     'apps/api/src/modules/employment/write-service.ts#updateEmploymentBusiness',
     'apps/api/src/modules/establishment/store.ts#lockEstablishment',
@@ -604,7 +605,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/approval/adapters.ts#employmentTransition': [
     '#businessRevision',
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     'apps/api/src/modules/employment/transitions.ts#transitionEmployment',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/approval/adapters.ts#exitConditionValues': ['#exitInitiation'],
   'apps/api/src/modules/approval/adapters.ts#exitInitiation': [
