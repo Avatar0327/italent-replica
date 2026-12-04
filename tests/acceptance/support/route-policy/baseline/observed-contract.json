@@ -22884,6 +22884,9 @@
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
         ],
+        "postcheck": [
+          "org result"
+        ],
         "scope": [
           "checkScope",
           "employment scope",
