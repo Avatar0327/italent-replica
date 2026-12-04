@@ -22,7 +22,9 @@ describe.each([false, true])('AC-TRF-73 编辑并同意=%s', (edit) => {
       // 只授权旧部门，避免“员工当前范围内”本身覆盖写后部门。
       currentEmployment: denial !== 'after',
     });
-    x.expectApproved(await x.w.json<InstanceView>(await x.approve(request)));
+    const response = await x.approve(request);
+    expect.soft(response.status, await response.clone().text()).toBe(200);
+    if (response.ok) x.expectApproved((await response.json()) as InstanceView);
     x.expectApproved(await x.instance());
     expect.soft(await x.business()).toMatchObject({
       status: 'approved',
@@ -89,8 +91,8 @@ it('AC-TRF-73 非迟到的普通同意：空任职范围仍按审批基线落地
 it('AC-TRF-73 非办理人 403，待办和申请未推进', async () => {
   const x = await operatorScene(database().db, 'f036-other-approver');
   const response = await x.approve({}, x.w.exceptionAdmin);
-  expect(response.status).toBe(403);
-  expect(await errorCode(response)).toBe('FORBIDDEN');
+  expect.soft(response.status).toBe(403);
+  if (!response.ok) expect.soft(await errorCode(response)).toBe('FORBIDDEN');
   expect(await x.instance()).toMatchObject({
     status: 'running',
     tasks: expect.arrayContaining([expect.objectContaining({ id: x.task.id, status: 'pending' })]),
