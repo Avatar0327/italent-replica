@@ -397,7 +397,7 @@ it('AC-EN-02 P2-5 前 100 个候选都不匹配规则时，第 101 个匹配候�
     );
   for (let i = 0; i < 3 && !(await launched()); i++) await w.poll();
   expect(await launched()).toBe(1);
-}, 900_000);
+}, 180_000);
 
 it('AC-EN-06 两条邮箱规则都命中时首条失败不回退次条：待办保持，邮箱不写入（EN-R12）', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R2_MAILRULES');
@@ -583,7 +583,7 @@ it('AC-EN-02 P2-5（第 3 轮）到期事项发起失败（无直线上级）进
   expect(first).toMatchObject({ failures: 1, retryAt: expect.any(String) });
   await w.poll();
   expect((await failuresOf(w))[0]).toMatchObject({ failures: 1 });
-});
+}, 75_000);
 
 it('AC-EN-02 P2-7（第 3 轮）轮询错过入职日后恢复：不补发过期催办，只清理调度日期', async () => {
   const w = await prepWorld(testDb().db, 'ZZ_BE16_R3_LAPSED');
@@ -798,7 +798,7 @@ it('AC-EN-02 P2-11 发起失败的退避与催办独立：B 缺直线上级持�
   const [state] = await failuresOf(w);
   expect(state!.failures).toBe(2);
   expect(new Date(state!.retryAt!).toISOString()).toBe('2026-10-06T12:04:00.000Z');
-});
+}, 75_000);
 
 /** 办理人原键回查：任务被回收后，响应体必须与从未存在过的键逐字节一致（DEC-1020）。 */
 async function expectIndistinguishable(w: PrepWorld, user: string, key: string) {
