@@ -64,6 +64,7 @@ export function readIntegrationPoolTask(tx: Tx, tenantId: string, id: string) {
 }
 
 function storedAction(row: IntegrationPoolTask) {
+  if (row.processApprovalType !== null) return { type: 'process', approvalType: row.processApprovalType };
   return row.category === 'probation_assessment'
     ? { type: 'assessment', assessmentType: row.assessmentType, name: row.assessmentName }
     : { type: 'form', fields: row.formFields };
@@ -160,6 +161,7 @@ export async function updateIntegrationPoolTask(tx: Tx, ctx: PoolContext, id: st
       category,
       enabled: input.enabled,
       ...actionColumns(action),
+      processApprovalType: null,
       revision: before.revision + 1,
       updatedBy: ctx.userId,
       updatedAt: ctx.now,

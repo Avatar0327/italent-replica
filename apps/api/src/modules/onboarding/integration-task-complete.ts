@@ -12,7 +12,7 @@ import type { BusinessContext } from '../job/context.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { settleLockedIntegrationTask } from './integration-plans.js';
-import { checkIntegrationPoolAction } from './integration-pool-input.js';
+import { checkIntegrationPoolAction, integrationProcessUnavailable } from './integration-pool-input.js';
 import { assertRevision } from '../employment/context.js';
 import { integrationConflict } from './integration-commands-access.js';
 import {
@@ -77,6 +77,7 @@ async function checkedTask(tx: Tx, deps: MyIntegrationAccess, ctx: BusinessConte
   await requireFormDelegation(tx, ctx, id, lock);
   const resolved = await resolveIntegrationAssignees(tx, plan, task, tenantLocalDate(ctx.now, ctx.timezone));
   if (!resolved.users?.includes(ctx.userId)) throw integrationMissing();
+  if (task.action?.type === 'process') throw integrationProcessUnavailable('execution');
   if (task.action?.assessmentType) await requireIntegrationAssessment(tx, deps, ctx, plan, task);
   else {
     if (fields && !fields.has('formValues')) throw new AppError('FORBIDDEN', '没有查看融入办理表单的权限');
