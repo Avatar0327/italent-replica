@@ -41,7 +41,7 @@ const dueCondition = (tenantId: string, today: string) => sql`
 async function* dueExits(db: Db, tenantId: string, today: string) {
   for (let after: string | null = null; ;) {
     const cursor: string | null = after;
-    const page = await withTenant(db, tenantId, async (tx) =>
+    const page: DueExit[] = await withTenant(db, tenantId, async (tx) =>
       rowsOf<DueExit>(
         await tx.execute(sql`SELECT e.business_id AS "businessId", e.employee_id AS "employeeId"
           FROM exit_requests e WHERE ${dueCondition(tenantId, today)}

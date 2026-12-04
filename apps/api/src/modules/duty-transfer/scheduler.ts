@@ -66,7 +66,10 @@ export const runErrorCode = (error: unknown) => {
 async function* duePeople(db: Db, tenantId: string, today: string) {
   for (let after: string | null = null; ;) {
     const cursor: string | null = after;
-    const { people, snapshot } = await withTenant(db, tenantId, async (tx) => {
+    const { people, snapshot } = await withTenant<{
+      people: { employeeId: string }[];
+      snapshot: ReadonlyMap<string, ReadonlyMap<string, number>>;
+    }>(db, tenantId, async (tx) => {
       const people = rowsOf<{ employeeId: string }>(
         await tx.execute(sql`SELECT DISTINCT employee_id AS "employeeId" FROM duty_transfer_records
           WHERE tenant_id=${tenantId} AND source=${DUTY_TRANSFER_SOURCE.menu}
