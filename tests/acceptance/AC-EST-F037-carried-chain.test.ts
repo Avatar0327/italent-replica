@@ -6,6 +6,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import { readCapacity } from '../../apps/api/src/modules/establishment/capacity-read.js';
 import { rowsOf } from '../../apps/api/src/modules/establishment/store.js';
 import { transferWorld } from './AC-OA-11cb-support.js';
 import { carriedWorld } from './AC-TRF-47-EST-08-support.js';
@@ -292,4 +293,88 @@ it.each([true, false])('AC-EST-F037 组织调整带编：执行时上级仍在�
     expect(await capacityIds()).toEqual([]);
     expect((await w.currentRecord(employee))?.department_id).toBe(origin);
   }
+});
+
+it.each([true, false])('AC-EST-F037 迟到跨年调动：新周期上级在原经办人当前编制范围=%s', async (allowed) => {
+  const w = await carriedWorld(database().db, `f037-deferred-${allowed}`);
+  const tenantId = w.session.tenant.id;
+  const userId = w.session.user.id;
+  const parent = await w.session.org('合成新周期编制上级', { establishedOn: '2026-01-01' });
+  const api = tenantApi(w.db, { clock: () => new Date('2026-10-01T01:00:00Z') });
+  const move = await api.request('PATCH', `/api/tenant/org/organizations/${w.from.id}`, {
+    user: userId,
+    tenant: tenantId,
+    ifMatch: w.from.revision,
+    body: { effectiveDate: '2026-10-01', addEmployment: false, parents: { admin: { parentId: parent.id } } },
+  });
+  expect(move.status, await move.clone().text()).toBe(200);
+  const nextIds: string[] = [];
+  for (const [orgId, fields] of [
+    [parent.id, { reservedLocal: 2, subdivisions: [] }],
+    [w.to.id, { subdivisions: [{ positionId: w.targetPosition, localCapacity: 0, inclusiveCapacity: null }] }],
+  ] as const) {
+    const result = await w.write('establishment/capacities', {
+      orgId,
+      schemeId: w.scheme.id,
+      periodStart: '2027-01-01',
+      ...fields,
+    });
+    expect(result.status, await result.clone().text()).toBe(201);
+    nextIds.push(((await result.json()) as { id: string }).id);
+  }
+  const readNext = () =>
+    withTenant(w.db, tenantId, (tx) => Promise.all(nextIds.map((id) => readCapacity(tx, tenantId, id, '2027-01-02'))));
+  const person = await w.hired();
+  const saved = await w.save(person, { mode: 'application', submit: true, effectiveDate: '2026-12-31' });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  const business = (await saved.json()) as { id: string };
+  await w.approve(business, '2026-10-02T01:00:00Z');
+  const orgIds = allowed ? [w.from.id, w.to.id, parent.id] : [w.from.id, w.to.id];
+  const scope = await api.request('PUT', `/api/tenant/permission/scopes/${userId}/TenantBase`, {
+    user: userId,
+    tenant: tenantId,
+    ifMatch: 0,
+    body: { kind: 'org_range', orgRanges: orgIds.map((orgId) => ({ orgId, includeDescendants: false })) },
+  });
+  expect(scope.status, await scope.clone().text()).toBe(200);
+  const before = { ...(await snapshot(w, person)), next: await readNext() };
+  const run = await w.runScheduler('2027-01-02T01:00:00Z');
+  expect(run).toMatchObject({
+    activated: allowed ? [business.id] : [],
+    failed: allowed ? [] : [business.id],
+    errors: [],
+  });
+  if (allowed) {
+    expect((await w.capacities()).map((row) => row.localCapacity)).toEqual([2, 1]);
+    expect((await readNext()).map((row) => row.localCapacity)).toEqual([1, 1]);
+    expect((await allocations(w)).filter((row) => !row.reversed)).toEqual([
+      { capacityId: nextIds[0], localDelta: -1, reversed: false },
+      { capacityId: nextIds[1], localDelta: 1, reversed: false },
+    ]);
+  } else {
+    expect(await w.business(business.id)).toMatchObject({
+      activation: { status: 'failed', failureReason: 'RULE_REJECTED' },
+    });
+    const attempt = await withTenant(w.db, tenantId, async (tx) =>
+      rowsOf(
+        await tx.execute(sql`
+        SELECT detail FROM employment_activation_attempts WHERE tenant_id=${tenantId} AND business_id=${business.id}
+        ORDER BY attempt_no DESC LIMIT 1`),
+      ),
+    );
+    expect(attempt).toEqual([{ detail: { code: 'NOT_FOUND', message: '编制在该时点不存在', rule: null } }]);
+    expect({ ...(await snapshot(w, person)), next: await readNext() }).toEqual(before);
+  }
+});
+
+it('AC-EST-F037 无组织名称查看权时，调出侧拒绝文案不带部门名', async () => {
+  const w = await carriedWorld(database().db, 'f037-source-name');
+  const rootId = w.session.tenant.id;
+  const org = await child(w, rootId);
+  const person = await employeeIn(w, org.id);
+  const before = await snapshot(w, person);
+  const denied = await restrictedSave(w, person, org.id, [org.id, rootId, w.to.id])();
+  expect(denied.status, await denied.clone().text()).toBe(409);
+  expect(await denied.json()).toMatchObject({ error: { code: 'CONFLICT', message: unavailable('') } });
+  expect(await snapshot(w, person)).toEqual(before);
 });
