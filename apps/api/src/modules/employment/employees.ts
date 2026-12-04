@@ -9,11 +9,18 @@ import {
   type EntryStatusCode,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
-import { assertRevision, auditEmployment, employmentScopePredicate, employmentCreator } from './context.js';
+import {
+  assertRevision,
+  auditEmployment,
+  EMPLOYEE_OBJECT,
+  employmentScopePredicate,
+  employmentCreator,
+} from './context.js';
 import { businessDate } from './fields.js';
 import { checkPage, rowsOf } from './read-model.js';
 import type { EmploymentContext, EmploymentScope, PageQuery } from './types.js';
 import { employeeAvatarSql, type AvatarReference } from '../avatar/references.js';
+import { trimModuleFields } from '../permission/module-access.js';
 
 /**
  * 员工概要状态（R1 既有口径），F-022 起由当前生效主职版本的人员状态派生（同一口径，不另判业务类型）：
@@ -32,6 +39,19 @@ export interface Employee {
   readonly employeeStatus: EmployeeStatusCode | null;
   readonly entryStatus: EntryStatusCode | null;
 }
+
+/** 任职列表和融入视图的展示列沿用员工档案字段权，裁剪后再映射响应键。 */
+export function projectEmployeeDisplay(
+  { name, code }: Pick<Employee, 'name' | 'code'>,
+  fields: ReadonlySet<string> | undefined,
+) {
+  const visible = trimModuleFields(EMPLOYEE_OBJECT, fields, { name, code });
+  return {
+    ...('name' in visible ? { employeeName: visible.name } : {}),
+    ...('code' in visible ? { employeeCode: visible.code } : {}),
+  };
+}
+
 export interface EmployeeFilters {
   readonly view?: 'labor';
   readonly status?: EmployeeStatus;
