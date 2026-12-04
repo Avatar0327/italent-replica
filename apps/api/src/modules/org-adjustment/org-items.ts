@@ -96,15 +96,24 @@ export async function addOrgItem(
   }
   assertPlan(world, world.items, [...world.items, ...written]);
   for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
-  const grown = { ...world, items: [...world.items, ...written] };
-  const generated = await syncDeactivationRows(
+  const generated = await syncHeadRows(
     tx,
     ctx,
-    grown,
+    { ...world, items: [...world.items, ...written] },
     gate,
     null,
     written[0]!,
-    await syncHeadRows(tx, ctx, grown, gate, null, written[0]!, world.items),
+    world.items,
+  );
+  // §8.4：停用行在头部联动生成之后再补停用转移的调动行与职位停用行
+  const withStop = await syncDeactivationRows(
+    tx,
+    ctx,
+    { ...world, items: [...world.items, ...written] },
+    gate,
+    null,
+    written[0]!,
+    generated,
   );
   const revision = await finish(
     tx,
@@ -113,7 +122,7 @@ export async function addOrgItem(
     'org-adjustment.item.create',
     written.map((row) => [null, row]),
   );
-  return { status: 201, result: { adjustmentId: id, revision, items: written, generated } };
+  return { status: 201, result: { adjustmentId: id, revision, items: written, generated: withStop } };
 }
 
 /** 路由 5：改一行内容（行身份与基线不变）；连带行随发起行，不能单独改。 */
@@ -181,16 +190,8 @@ export async function deleteOrgItem(
   );
   // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
   const rest = items.filter((item) => !ids.has(item.id));
-  const shrunk = { ...world, items: rest };
-  const generated = await syncDeactivationRows(
-    tx,
-    ctx,
-    shrunk,
-    gate,
-    lead,
-    null,
-    await syncHeadRows(tx, ctx, shrunk, gate, lead, null, items),
-  );
+  const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
+  const withStop = await syncDeactivationRows(tx, ctx, { ...world, items: rest }, gate, lead, null, generated);
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -199,7 +200,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed, generated };
+  return { adjustmentId: id, revision, items: removed, generated: withStop };
 }
 
 async function dragOnto(
@@ -283,18 +284,10 @@ async function rewrite(
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
-  const next = { ...world, items };
-  const generated = await syncDeactivationRows(
-    tx,
-    ctx,
-    next,
-    gate,
-    before,
-    after,
-    await syncHeadRows(tx, ctx, next, gate, before, after, world.items),
-  );
+  const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
+  const withStop = await syncDeactivationRows(tx, ctx, { ...world, items }, gate, before, after, generated);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
-  return { revision, items: [after], generated };
+  return { revision, items: [after], generated: withStop };
 }
 
 /**
