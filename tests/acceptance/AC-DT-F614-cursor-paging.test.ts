@@ -66,18 +66,16 @@ async function people(db: Db, world: PeopleWorld) {
     await tx
       .insert(employmentEmployees)
       .values(rows.map(({ employeeId, name }) => ({ id: employeeId, tenantId, name })));
-    await tx
-      .insert(employmentCycles)
-      .values(
-        rows.map(({ employeeId, staffId }) => ({
-          id: staffId,
-          tenantId,
-          employeeId,
-          entryDate,
-          entryType: 'hire',
-          employType: 'internal',
-        })),
-      );
+    await tx.insert(employmentCycles).values(
+      rows.map(({ employeeId, staffId }) => ({
+        id: staffId,
+        tenantId,
+        employeeId,
+        entryDate,
+        entryType: 'hire',
+        employType: 'internal',
+      })),
+    );
     await tx
       .insert(employmentBusinessObjects)
       .values(rows.map(({ employeeId, businessId }) => ({ id: businessId, tenantId, employeeId })));
