@@ -2,15 +2,28 @@
  * AC-ORG-40（F-036 S3′）：人工值与 system-input 在迟到重建后保持；甲（HR 补录点名同值）与丙（HR 补录只改备注）同一夹具。
  * 第一个用例的写入都发生在后续记录生成之前（不产生向后传播命令），“来源变化”指 HR 更正了被复制前驱的历史值（同 AC-ORG-38）；
  * 第二个用例：迟到调动 L 改期到 O 之后，L 在旧位置发出的向后更新作废，O 取最终前驱的值（§6.5.2）。
+ * 第三个用例：O 先由 HR 点名同值，L 的更正再按值覆盖 O；作废 L 的旧传播后，O 回到 HR 人工确认的值。
+ * 各用例都经来源接口核对：重建后的现值与有效来源一致。
  */
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { landingState, rename, edit } from './AC-ORG-38-support.js';
-import { activationWorld } from './AC-TRF-activation-support.js';
+import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
 
 const at = (day: string) => `${day}T01:00:00Z`;
 
 const database = useTestDb();
+
+/** 来源接口（GET …/field-origins）返回的工作地：现值、有效来源种类与来源业务。 */
+async function placeOrigin(w: ActivationWorld, id: string) {
+  const response = await w.session.request('GET', `/businesses/${id}/field-origins`);
+  expect(response.status, await response.clone().text()).toBe(200);
+  const { fields } = (await response.json()) as {
+    fields: { fieldCode: string; value: unknown; origin: { kind: string; sourceBusinessId: string | null } | null }[];
+  };
+  const row = fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;
+  return { value: row.value, kind: row.origin?.kind ?? null, source: row.origin?.sourceBusinessId ?? null };
+}
 
 it('AC-ORG-40 人工值保持：甲点名同值保持，丙只补备注则工作地跟随前驱，直接显式值与补录值保持', async () => {
   const { db } = database();
@@ -92,6 +105,11 @@ it('AC-ORG-40 人工值保持：甲点名同值保持，丙只补备注则工作
   expect(after.commands.filter(({ trigger }) => trigger === 'late-execution')).toEqual([
     { source: late.id, trigger: 'late-execution', targets: 0 },
   ]);
+  // 现值与有效来源一致。
+  expect(await placeOrigin(w, bing.id)).toEqual({ value: '更正地点', kind: 'copy', source: hire.id });
+  expect(await placeOrigin(w, jia.id)).toEqual({ value: '原地点', kind: 'hr-record', source: null });
+  expect(await placeOrigin(w, supplement.id)).toEqual({ value: '补录地点', kind: 'hr-record', source: null });
+  expect(await placeOrigin(w, explicit.id)).toEqual({ value: '显式地点', kind: 'hr-input', source: null });
 });
 
 it('AC-ORG-40 旧位置传播作废：L 在 O 之前被更正的工作地，迟到改期到 O 之后不再传给 O，O 回到最终前驱的值', async () => {
@@ -129,5 +147,43 @@ it('AC-ORG-40 旧位置传播作废：L 在 O 之前被更正的工作地，迟�
     value: '原地点',
   });
   // L 自己的人工更正保持。
+  expect((await w.session.record(late.id, '2026-10-13')).fields.place).toBe('更正地点');
+  // 来源接口不再返回 L 的旧传播行：新追加的 copy 行取代它，现值与有效来源一致。
+  expect(await placeOrigin(w, o.id)).toEqual({ value: '原地点', kind: 'copy', source: hire.id });
+});
+
+it('AC-ORG-40 旧传播作废后回到人工值：O 先点名同值，L 的更正按值覆盖 O，迟到改期后 O 恢复 HR 确认的值', async () => {
+  const { db } = database();
+  const w = await activationWorld(db, 'f036-s3p-stale-over-manual');
+  const { employee, hire } = await w.hired();
+  const late = await w.session.business(
+    employee.id,
+    { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-05', fields: { place: '调动地点' } },
+    (await w.session.getEmployee(employee.id)).revision,
+  );
+  await rename(w, w.from, '2026-10-07');
+  const o = (await w.session.records(employee.id, '2026-10-13')).find(({ kind }) => kind === 'org_adjustment')!;
+
+  // HR 先对 O 的工作地点名同值（hr-record），再更正 L：L 的向后更新按值匹配覆盖 O。
+  w.session.setNow(at('2026-10-06'));
+  await edit(w, o.id, { place: '调动地点' });
+  expect(await placeOrigin(w, o.id)).toEqual({ value: '调动地点', kind: 'hr-record', source: null });
+  await edit(w, late.id, { place: '更正地点' });
+  expect(await placeOrigin(w, o.id)).toEqual({ value: '更正地点', kind: 'forward-update', source: late.id });
+  const before = await landingState(db, w.session.tenant.id, employee.id);
+
+  // 10-10 调度把 L 挪到 O 之后：L 的旧传播作废，O 回到 HR 人工确认的值，不跟随最终前驱 H。
+  expect(await w.runScheduler(at('2026-10-10'))).toMatchObject({ failed: [], errors: [] });
+  const after = await landingState(db, w.session.tenant.id, employee.id);
+  expect(after.timeline.map(({ id }) => id)).toEqual([hire.id, o.id, late.id]);
+  expect((await w.session.record(o.id, '2026-10-13')).fields.place).toBe('调动地点');
+  expect(await placeOrigin(w, o.id)).toEqual({ value: '调动地点', kind: 'hr-record', source: null });
+  // 人工值是有效来源：不追加 O 的工作地来源行，只追加恢复后的载荷版本。
+  expect(after.origins.filter(({ id, field }) => id === o.id && field === 'preset:place')).toEqual(
+    before.origins.filter(({ id, field }) => id === o.id && field === 'preset:place'),
+  );
+  expect(after.payloads.filter(({ id }) => id === o.id)).toHaveLength(
+    before.payloads.filter(({ id }) => id === o.id).length + 1,
+  );
   expect((await w.session.record(late.id, '2026-10-13')).fields.place).toBe('更正地点');
 });
