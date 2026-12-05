@@ -4,28 +4,35 @@ import {
   INTEGRATION_POOL_DEFERRED_CATEGORIES,
   INTEGRATION_POOL_FORM_KINDS,
   type IntegrationPoolCategory,
+  type Tx,
 } from '@italent/db';
-import { APPROVAL_TYPES, ASSESSMENT_NAME_MAX, ASSESSMENT_TYPES, isApprovalType } from '@italent/domain';
+import {
+  APPROVAL_TYPES,
+  ASSESSMENT_NAME_MAX,
+  ASSESSMENT_TYPES,
+  isApprovalType,
+  type ApprovalTypeCode,
+} from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { hasPublishedProcess, readProcessRegistrations } from './integration-process-registry.js';
 
-const requiredProcessPorts = [
-  'locate',
-  'authorizeLaunch',
-  'checkDuplicate',
-  'launch',
-  'authorizeReceipt',
-  'canResubmit',
-  'close',
-] as const satisfies readonly (keyof IntegrationProcessAdapter)[];
+/** 端口按用途分组：路由只要求自己会调用的那组（F-039 声明与实际检查对应），缺省要求全部。 */
+const processPorts = {
+  read: ['locate', 'canResubmit'],
+  launch: ['authorizeLaunch', 'checkDuplicate', 'launch', 'authorizeReceipt'],
+  close: ['close'],
+} as const satisfies Record<string, readonly (keyof IntegrationProcessAdapter)[]>;
+export type ProcessCapability = keyof typeof processPorts;
+const allCapabilities = Object.keys(processPorts) as ProcessCapability[];
 
 /** F-617 §1：全局类型与业务显式登记取交集。停用的适配器只为已有绑定保留处理能力。 */
 export function integrationProcessAdapterFor(
   approvalType: string,
   registrations: IntegrationProcessRegistrations = {},
   phase: 'launch' | 'bound' = 'launch',
+  capabilities: readonly ProcessCapability[] = allCapabilities,
 ): IntegrationProcessAdapter | undefined {
   if (!isApprovalType(approvalType) || APPROVAL_TYPES[approvalType].adapter === 'probation_assessment') return;
   const registration = Object.hasOwn(registrations, approvalType) ? registrations[approvalType] : undefined;
@@ -36,7 +43,7 @@ export function integrationProcessAdapterFor(
     adapter?.businessType !== APPROVAL_TYPES[approvalType].adapter
   )
     return;
-  if (requiredProcessPorts.every((port) => typeof adapter[port] === 'function'))
+  if (capabilities.every((group) => processPorts[group].every((port) => typeof adapter[port] === 'function')))
     return adapter as IntegrationProcessAdapter;
 }
 
@@ -70,10 +77,32 @@ export function integrationProcessCategoryEnabled(code: string) {
   );
 }
 
-export function integrationPoolOptions() {
+/** 候选流程类型：生产登记且同租户有可用发布流程的类型（F-617 §1，只给类型码与名称）。 */
+export async function integrationProcessChoices(tx: Tx, tenantId: string) {
+  const registrations = configurationProcesses();
+  const choices: { code: string; name: string }[] = [];
+  for (const code of Object.keys(registrations))
+    if (
+      isApprovalType(code) &&
+      integrationProcessAdapterFor(code, registrations, 'launch', ['read']) &&
+      (await hasPublishedProcess(tx, tenantId, code))
+    )
+      choices.push({ code, name: APPROVAL_TYPES[code].name });
+  return choices;
+}
+
+/** 新配置（创建、改配、重新启用、挂接）的同租户发布态门禁；已有条目的停用与读取不经过这里。 */
+export async function requireConfigurableProcess(tx: Tx, tenantId: string, action: IntegrationPoolAction) {
+  if (action.type !== 'process') return;
+  if (!(await hasPublishedProcess(tx, tenantId, action.approvalType as ApprovalTypeCode)))
+    throw integrationProcessUnavailable('configuration');
+}
+
+export function integrationPoolOptions(processTypes: readonly { code: string; name: string }[] = []) {
   return {
     items: INTEGRATION_POOL_CATEGORIES.map((code) => ({ code, name: names[code], enabled: categoryEnabled(code) })),
     assessmentTypes: INTEGRATION_POOL_ASSESSMENT_TYPES.map((code) => ({ code, name: ASSESSMENT_TYPES[code] })),
+    processTypes,
   };
 }
 
@@ -120,12 +149,14 @@ export type PoolPatchInput = z.output<typeof poolPatchBody>;
 
 /** 配置期只判“该类型是否有生产适配器”：授权在发起、回执时按当时的现权复核（F-617 §1）。 */
 const configurationProcesses = () =>
-  productionProcessRegistrations({ authorize: () => Promise.resolve(false), clock: () => new Date(0) });
+  readProcessRegistrations({ authorize: () => Promise.resolve(false), clock: () => new Date(0) });
 
 function checkedProcessAction(category: IntegrationPoolCategory, value: unknown): IntegrationPoolAction {
   const parsed = actionSchema.safeParse(value);
   if (!parsed.success || parsed.data.type !== 'process') throw integrationProcessUnavailable('configuration');
-  if (!integrationProcessAdapterFor(parsed.data.approvalType, configurationProcesses())) {
+  if (!isApprovalType(parsed.data.approvalType))
+    throw new AppError('VALIDATION_FAILED', '审批类型未注册', { reason: 'APPROVAL_TYPE_UNKNOWN' });
+  if (!integrationProcessAdapterFor(parsed.data.approvalType, configurationProcesses(), 'launch', ['read'])) {
     throw integrationProcessUnavailable('configuration');
   }
   if (!integrationProcessCategoryEnabled(category)) {

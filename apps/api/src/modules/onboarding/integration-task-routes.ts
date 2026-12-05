@@ -8,7 +8,7 @@ import { pageQuery, parseBody, revision, uuidParam } from '../job/context.js';
 import { completeIntegrationForm } from './integration-task-complete.js';
 import { requireMyIntegrationView } from './integration-task-access.js';
 import { MY_INTEGRATION_POLICIES } from './integration-task-policy.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { launchProcessRegistrations } from './integration-process-registry.js';
 import { listMyIntegration, readMyIntegrationPlan, readMyIntegrationTask } from './integration-task-read.js';
 
 type Read = (tx: Tx, tenant: TenantContext, fields: ReadonlySet<string> | undefined) => Promise<unknown>;
@@ -46,7 +46,7 @@ export const registerMyIntegrationRoutes: TenantRouteModule = (router, deps) => 
       uuidParam(context),
       context.req.header('idempotency-key'),
       values,
-      productionProcessRegistrations(deps),
+      launchProcessRegistrations(deps),
     );
     return context.json(result.body, result.status);
   });

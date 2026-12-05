@@ -32,6 +32,26 @@ function mine(kind: 'plans' | 'plan' | 'task') {
 }
 
 const receipt = fixed(['id', 'revision', 'status'], 'R2-T01 §9.1');
+/**
+ * F-617c：流程动作首发实际会走转正原入口的创建与提交检查（DEC-1096）：对象新增 + Employment.Create + 员工范围，
+ * 再是 Employment.Submit + 业务写范围（沿员工数据范围，范围外按不存在）。表单类任务不进入这些检查，由适配器在事务内逐项复核。
+ */
+const launchRights = [
+  object({
+    object: EMPLOYMENT_OBJECT,
+    operation: 'create',
+    button: button('Employment.Create', 'detail'),
+    scope: guardScope('employment.scope', NOT_FOUND),
+    fields: receipt,
+  }),
+  object({
+    object: EMPLOYMENT_OBJECT,
+    operation: 'update',
+    button: button('Employment.Submit', 'detail'),
+    scope: guardScope('employment.scope', NOT_FOUND),
+    fields: receipt,
+  }),
+];
 const delegated = guardScope('onboarding.requireFormDelegation', NOT_FOUND);
 const complete = object({
   object: MY_INTEGRATION,
@@ -55,13 +75,7 @@ export const MY_INTEGRATION_POLICIES = defineTable('onboarding', {
         fields: receipt,
       }),
       complete,
-      object({
-        object: EMPLOYMENT_OBJECT,
-        operation: 'create',
-        button: noButton('转正原入口按钮由适配器逐项复核'),
-        scope: guardScope('employment.linkage', NOT_FOUND),
-        fields: receipt,
-      }),
+      ...launchRights,
     ],
     receipt,
     {

@@ -2,12 +2,12 @@ import { sql } from '@italent/db';
 import { exitPostEffectHooks } from '../employment/exit-post-effect-hooks.js';
 import { rowsOf } from '../employment/read-model.js';
 import { closeIntegrationProcesses } from './integration-process-close.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { closeProcessRegistrations } from './integration-process-registry.js';
 import { terminateIntegrationPlan } from './integration-plans.js';
 
 /** 离职收口只读确认原业务已被离职联动作废，不做任何授权判断，所以授权器一律拒绝、不会被误用。 */
 const exitRegistrations = () =>
-  productionProcessRegistrations({ authorize: () => Promise.resolve(false), clock: () => new Date(0) });
+  closeProcessRegistrations({ authorize: () => Promise.resolve(false), clock: () => new Date(0) });
 
 exitPostEffectHooks.onEffective(async (tx, ctx, event) => {
   // 离职事务已持有员工锁：从离职单取周期，退休返聘也只终止原周期。

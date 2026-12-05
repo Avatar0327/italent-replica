@@ -1,4 +1,4 @@
-import { processAdapterObligations } from './onboarding-integration-process.js';
+import { withdrawObligations } from './onboarding-integration-process.js';
 import type { Evidence, Need, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/onboarding/integration';
@@ -49,14 +49,17 @@ function commands(key: string, action: string, button: string, level: string, op
     },
     { perm: `obj:${PLAN}:${operation}`, need, facts: ['object:requireObjectWrite（对象写操作权）'], at: evidence },
     { perm: 'guard:onboarding.integrationCommandTarget', at },
-    ...processAdapterObligations(
-      [
-        batch
-          ? unit('call', 'commands-batch', 'runIntegrationBatch', 'productionProcessRegistrations(deps)')
-          : unit('call', 'commands-routes', 'writeIntegration', 'productionProcessRegistrations(deps)'),
-      ],
-      !batch,
-    ),
+    ...(action === 'terminate'
+      ? withdrawObligations([
+          unit('call', 'commands-routes', 'terminatedIntegration', 'closeProcessRegistrations(deps)'),
+          unit(
+            'call',
+            'process-lifecycle',
+            'closeBoundIntegrationProcess',
+            'await adapter.close(savepoint, ctx, binding, reason)',
+          ),
+        ])
+      : []),
     {
       perm: `btn:${PLAN}#BE16.${button}@${level}`,
       facts: ['button:buttonResource', 'button:object.button'],

@@ -143,7 +143,7 @@ async function readRegisteredCommandResult(
   meta: Parameters<CommandResultRegistration['project']>[1],
 ): Promise<RegisteredResult | undefined> {
   try {
-    await registration.authorize(tx, deps, ctx, body);
+    await registration.authorize(tx, deps, ctx, body, meta.commandId);
     return registration.project(body, meta);
   } catch (error) {
     // 来源缺失、越界与任务错绑走路由统一的 404 信封。

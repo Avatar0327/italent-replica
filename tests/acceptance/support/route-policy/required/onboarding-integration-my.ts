@@ -1,4 +1,4 @@
-import { processAdapterObligations } from './onboarding-integration-process.js';
+import { launchObligations } from './onboarding-integration-process.js';
 import type { Evidence, Need, Obligation, RequiredTable } from './types.js';
 
 const BASE = '/api/tenant/onboarding/my/integration';
@@ -58,8 +58,9 @@ export const ONBOARDING_INTEGRATION_MY: RequiredTable = {
       at: [...completeAt, unit('impl', 'complete', 'requireFormFields', "operation: 'update'")],
     },
     { perm: 'guard:onboarding.requireFormDelegation', at: completeAt },
-    ...processAdapterObligations([
-      unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'productionProcessRegistrations(deps)'),
+    ...launchObligations([
+      unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'launchProcessRegistrations(deps)'),
+      unit('call', 'complete', 'checkedTask', 'await process.authorizeLaunch(tx, ctx, {'),
     ]),
     {
       perm: `btn:${OBJECT}#BE16.IntegrationComplete@detail`,

@@ -12,7 +12,7 @@ import type { TenantRouteDeps } from '../../routes.js';
 import type { BusinessContext } from '../job/context.js';
 import { integrationDenied, requireIntegrationAction } from './integration-commands-access.js';
 import type { IntegrationProcessRegistrations } from './integration-process-adapter.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { readProcessRegistrations } from './integration-process-registry.js';
 import {
   createIntegrationPlan,
   integrationCommandTarget,
@@ -109,7 +109,7 @@ async function runIntegrationBatch(
             },
           },
           execute: (tx, commandId) =>
-            startBatchTarget(tx, { ...targetCtx, commandId }, id, target.cycle, productionProcessRegistrations(deps)),
+            startBatchTarget(tx, { ...targetCtx, commandId }, id, target.cycle, readProcessRegistrations(deps)),
         });
         items.push(result.body as Item);
       } catch (error) {

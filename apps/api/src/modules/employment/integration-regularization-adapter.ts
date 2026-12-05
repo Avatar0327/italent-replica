@@ -6,7 +6,7 @@
 import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { requirePermission } from '../../authorization.js';
-import { activeInstanceOf } from '../approval/store.js';
+import { latestInstanceOf } from '../approval/store.js';
 import type { BusinessContext } from '../job/context.js';
 import type { IntegrationProcessAdapter } from '../onboarding/integration-process-adapter.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
@@ -15,9 +15,8 @@ import { employmentApprovalHooks } from './approval-hooks.js';
 import { EMPLOYMENT_OBJECT, requireEmployeeInScope, requireEmploymentWrite } from './context.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { assertProbationProcessesIdle } from './probation-guard.js';
-import { requireEnabledProbationEntry } from './probation-results.js';
 import { lockEmploymentEmployee, rowsOf } from './record-store.js';
-import { createRegularizationBusiness } from './regularization.js';
+import { createRegularizationBusiness, regularizationDate } from './regularization.js';
 import { requireBusinessWriteScope } from './replay-guard.js';
 import { requireEmploymentTransitionWrite } from './transition-access.js';
 import { transitionEmployment } from './transitions.js';
@@ -54,12 +53,18 @@ async function businessRow(tx: Tx, tenantId: string, id: string, lock: boolean) 
   return row;
 }
 
-async function requireResultEnabled(tx: Tx, tenantId: string) {
+const RESULT_UNAVAILABLE = new Set(['PROBATION_RESULT_DISABLED', 'PROBATION_RESULT_UNKNOWN']);
+
+/** 实际建单校验抛出的字典项停用 / 缺失属于租户配置状态：融入办理按冲突回滚，其余校验保留原错误码。 */
+async function createMapped(tx: Tx, scoped: EmploymentContext, employeeId: string) {
   try {
-    await requireEnabledProbationEntry(tx, tenantId, PRESET_RESULT);
+    return await createRegularizationBusiness(tx, scoped, employeeId, {
+      ...REQUEST_BODY,
+      probationResult: PRESET_RESULT,
+    });
   } catch (error) {
-    // 字典项停用 / 缺失属于租户配置状态，融入办理按冲突回滚而不是请求参数错误
-    if (error instanceof AppError && error.code === 'VALIDATION_FAILED')
+    const reason = error instanceof AppError ? (error.details as { reason?: string } | undefined)?.reason : undefined;
+    if (error instanceof AppError && error.code === 'VALIDATION_FAILED' && reason && RESULT_UNAVAILABLE.has(reason))
       throw new AppError('CONFLICT', '预置试用结果“正常转正”不可用，请先在试用结果字典启用', {
         reason: 'INTEGRATION_PROCESS_RESULT_UNAVAILABLE',
       });
@@ -67,21 +72,28 @@ async function requireResultEnabled(tx: Tx, tenantId: string) {
   }
 }
 
+/**
+ * 首发与回执共用的现权校验（DEC-1016）：对象新增、Employment.Create 与按实际载荷（含已解析的转正日期）的字段写权、
+ * 员工范围、Employment.Submit。载荷只含创建入口真正写入的字段。
+ */
+async function requireLaunchRights(tx: Tx, scoped: EmploymentContext, employeeId: string, effectiveDate: string) {
+  await requirePermission(scoped.authorize!, {
+    ...scoped,
+    action: 'object.create',
+    resource: EMPLOYMENT_OBJECT,
+    fields: [],
+  });
+  await requireEmploymentWrite(scoped, 'create', { ...REQUEST_BODY, effectiveDate }, 'Employment.Create');
+  await requireEmployeeInScope(tx, scoped, employeeId);
+  await requireEmploymentTransitionWrite(scoped, 'submit');
+}
+
 /** 首发：创建转正业务单并提交审批；任一步失败整笔回滚，由调用方事务保证。 */
 async function launchRegularization(tx: Tx, deps: Deps, ctx: BusinessContext, employeeId: string) {
   const scoped = await scopedContext(tx, deps, ctx);
-  await requireResultEnabled(tx, ctx.tenantId);
   // 融入任务的 revision 不是员工 revision：创建入口要的是员工当前版本，锁后读出即可
   const employee = await lockEmploymentEmployee(tx, scoped, employeeId);
-  const created = await createRegularizationBusiness(
-    tx,
-    { ...scoped, expectedRevision: employee.revision },
-    employeeId,
-    {
-      ...REQUEST_BODY,
-      probationResult: PRESET_RESULT,
-    },
-  );
+  const created = await createMapped(tx, { ...scoped, expectedRevision: employee.revision }, employeeId);
   await requireBusinessWriteScope(tx, scoped.authorize!, scoped, created.id);
   await requireEmployeeTransferBusiness(tx, scoped, created.id);
   await requireSavedValuesApplicable(tx, scoped, created.id);
@@ -91,7 +103,8 @@ async function launchRegularization(tx: Tx, deps: Deps, ctx: BusinessContext, em
     { id: created.id, action: 'submit' },
   );
   await employmentApprovalHooks.submitted(tx, scoped, created.id);
-  const instance = await activeInstanceOf(tx, ctx.tenantId, 'employment', created.id, false);
+  // 即时批准时引擎已在提交事务内把实例置为 approved，所以按刚建的业务单读含终态的最新实例
+  const instance = await latestInstanceOf(tx, ctx.tenantId, 'employment', created.id);
   if (!instance) throw new AppError('CONFLICT', '转正申请未进入审批', { reason: 'INTEGRATION_PROCESS_NOT_STARTED' });
   return { businessId: created.id, approvalInstanceId: instance.id };
 }
@@ -117,7 +130,10 @@ async function closeRegularization(
   return 'closed' as const;
 }
 
-export function regularizationIntegrationAdapter(deps: Deps): IntegrationProcessAdapter {
+type Ports = IntegrationProcessAdapter;
+
+/** 只读定位与可恢复判断：起计划、批量、重启等 HR 命令只需要这些，不碰任何转正授权（F-039 声明按此划分）。 */
+export function regularizationReadPorts(): Pick<Ports, 'businessType' | 'locate' | 'canResubmit'> {
   return {
     businessType: 'employment',
     async locate(tx, tenantId, businessId) {
@@ -134,17 +150,24 @@ export function regularizationIntegrationAdapter(deps: Deps): IntegrationProcess
       if (!row || row.kind !== 'regularization' || row.mode !== 'application' || !row.staffId) return null;
       return { employeeId: row.employeeId, staffId: row.staffId };
     },
+    async canResubmit(tx, ctx, reference) {
+      const { state } = await businessRow(tx, ctx.tenantId, reference.businessId, false);
+      if (state && RESUMABLE.has(state)) return true;
+      if (state && CLOSED.has(state)) return false;
+      throw new AppError('SERVICE_UNAVAILABLE', '转正申请状态未知，不能确认已收口');
+    },
+  };
+}
+
+/** 办理入口与批准回执：创建 + 提交的现权复核都在这里（DEC-1096、DEC-1016）。 */
+export function regularizationLaunchPorts(
+  deps: Deps,
+): Pick<Ports, 'authorizeLaunch' | 'checkDuplicate' | 'launch' | 'authorizeReceipt'> {
+  return {
     async authorizeLaunch(tx, ctx, subject) {
       const scoped = await scopedContext(tx, deps, ctx);
-      await requirePermission(scoped.authorize!, {
-        ...scoped,
-        action: 'object.create',
-        resource: EMPLOYMENT_OBJECT,
-        fields: [],
-      });
-      await requireEmploymentWrite(scoped, 'create', REQUEST_BODY, 'Employment.Create');
-      await requireEmployeeInScope(tx, scoped, subject.employeeId);
-      await requireEmploymentTransitionWrite(scoped, 'submit');
+      const effectiveDate = await regularizationDate(tx, scoped, subject.employeeId);
+      await requireLaunchRights(tx, scoped, subject.employeeId, effectiveDate);
     },
     async checkDuplicate(tx, ctx, subject) {
       await assertProbationProcessesIdle(tx, await scopedContext(tx, deps, ctx), {
@@ -154,23 +177,15 @@ export function regularizationIntegrationAdapter(deps: Deps): IntegrationProcess
     },
     launch: (tx, ctx, subject) => launchRegularization(tx, deps, ctx, subject.employeeId),
     async authorizeReceipt(tx, ctx, reference) {
-      // 回执以审批发起人的当前现权复核：与创建入口同一对象新增权、员工范围与业务写范围
+      // 回执以审批发起人的当前现权复核：与首发同一套检查，载荷取原单已落库的转正日期
       const scoped = await scopedContext(tx, deps, ctx);
-      await requirePermission(scoped.authorize!, {
-        ...scoped,
-        action: 'object.create',
-        resource: EMPLOYMENT_OBJECT,
-        fields: [],
-      });
       const business = await requireBusinessWriteScope(tx, scoped.authorize!, scoped, reference.businessId);
-      await requireEmployeeInScope(tx, scoped, business.employeeId);
+      await requireLaunchRights(tx, scoped, business.employeeId, business.effectiveDate);
     },
-    async canResubmit(tx, ctx, reference) {
-      const { state } = await businessRow(tx, ctx.tenantId, reference.businessId, false);
-      if (state && RESUMABLE.has(state)) return true;
-      if (state && CLOSED.has(state)) return false;
-      throw new AppError('SERVICE_UNAVAILABLE', '转正申请状态未知，不能确认已收口');
-    },
-    close: (tx, ctx, reference, reason) => closeRegularization(tx, deps, ctx, reference.businessId, reason),
   };
+}
+
+/** HR 终止时的撤回：资格即原撤回入口的资格（写权、按钮、业务范围与原发起人）。 */
+export function regularizationClosePorts(deps: Deps): Pick<Ports, 'close'> {
+  return { close: (tx, ctx, reference, reason) => closeRegularization(tx, deps, ctx, reference.businessId, reason) };
 }

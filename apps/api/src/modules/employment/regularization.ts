@@ -224,7 +224,7 @@ export interface RegularizationReceiptItem {
 }
 
 /** 转正日期：统一填写的优先；否则按本人预计试用结束日取次日（F-205），没有预计结束日则这一人失败。 */
-async function regularizationDate(tx: Tx, ctx: EmploymentContext, employeeId: string, unified?: string) {
+export async function regularizationDate(tx: Tx, ctx: EmploymentContext, employeeId: string, unified?: string) {
   if (unified) return unified;
   const cycle = await loadProbationCycle(tx, ctx.tenantId, employeeId, tenantLocalDate(ctx.now, ctx.timezone));
   if (!cycle?.info.expectedEndDate)

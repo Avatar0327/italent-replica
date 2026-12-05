@@ -30,7 +30,8 @@ export const voidedLowerRef = voidedRef.refine((ref) => ref === ref.toLowerCase(
 /** 授权与投影在发起人匹配后的同一租户事务内执行。 */
 export interface CommandResultRegistration {
   readonly commandType: string;
-  authorize(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, body: unknown): Promise<void>;
+  /** `commandId` 是台账里的命令 ID：需要按该次发起定位绑定的类型（F-617 流程动作）据此复核。 */
+  authorize(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, body: unknown, commandId: string): Promise<void>;
   /** 台账行的命令 ID 与完成时间随第二参数给出；需要保持 F-120 摘要契约的类型自行带上，其余类型忽略。 */
   project(
     body: unknown,

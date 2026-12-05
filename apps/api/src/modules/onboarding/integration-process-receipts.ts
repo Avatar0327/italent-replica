@@ -32,7 +32,7 @@ import {
   latestProcessBinding,
   verifiedProcessInstance,
 } from './integration-process-lifecycle.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { launchProcessRegistrations } from './integration-process-registry.js';
 import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
 
 interface Candidate {
@@ -273,7 +273,7 @@ export async function runIntegrationProcessReceiptSlot(
 ) {
   const now = clock();
   const deps = { db, authorize, clock };
-  const registrations = productionProcessRegistrations(deps);
+  const registrations = launchProcessRegistrations(deps);
   for await (const tenant of activeTenants(db, null)) {
     const ctx = {
       tenantId: tenant.id,

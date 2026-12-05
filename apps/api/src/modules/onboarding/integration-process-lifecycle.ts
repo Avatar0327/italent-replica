@@ -24,6 +24,7 @@ import {
   integrationProcessUnavailable,
 } from './integration-pool-input.js';
 import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
+import { hasPublishedProcess } from './integration-process-registry.js';
 import { integrationMissing, lockIntegrationTask } from './integration-task-lock.js';
 import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
 
@@ -32,8 +33,9 @@ export type ProcessBinding = typeof bindings.$inferSelect;
 const processAction = z.strictObject({ type: z.literal('process'), approvalType: z.string() });
 const inFlight = () => integrationConflict('INTEGRATION_PROCESS_IN_FLIGHT', '请在原业务流程上办理或等待收口');
 
+/** 办理与回执只需要读 + 办理端口；终止收口另取 close（见 closeBoundIntegrationProcess）。 */
 export function boundProcessAdapter(approvalType: string, registrations: IntegrationProcessRegistrations) {
-  const adapter = integrationProcessAdapterFor(approvalType, registrations, 'bound');
+  const adapter = integrationProcessAdapterFor(approvalType, registrations, 'bound', ['read', 'launch']);
   if (!adapter) throw integrationProcessUnavailable('execution');
   return adapter;
 }
@@ -51,18 +53,10 @@ export async function requirePublishedIntegrationProcess(
   type: string,
   registrations: IntegrationProcessRegistrations,
 ) {
-  if (!isApprovalType(type) || !integrationProcessAdapterFor(type, registrations))
+  if (!isApprovalType(type) || !integrationProcessAdapterFor(type, registrations, 'launch', ['read']))
     throw integrationProcessUnavailable('execution');
   // §1：这里只核对当前发布版本是否存在，源业务提交端口在锁内按实际快照匹配。
-  const [published] = rowsOf(
-    await tx.execute(sql`
-    SELECT 1 FROM approval_processes p
-    JOIN approval_process_versions v ON v.tenant_id = p.tenant_id AND v.id = p.current_version_id
-      AND v.process_id = p.id
-    WHERE p.tenant_id = ${tenantId} AND p.approval_type = ${type} AND p.status = 'active'
-      AND p.object_code = ${APPROVAL_TYPES[type].objectCode} AND v.status = 'published'
-    ORDER BY p.id LIMIT 1`),
-  );
+  const published = await hasPublishedProcess(tx, tenantId, type);
   if (!published) throw integrationConflict('APPROVAL_PROCESS_NOT_MATCHED', '没有匹配的已发布审批流程');
 }
 
@@ -171,7 +165,7 @@ export async function requireProcessRestart(
     const type = frozenProcessType(locked);
     const binding = await latestProcessBinding(tx, ctx.tenantId, locked.id);
     if (binding) {
-      const adapter = integrationProcessAdapterFor(type, registrations, 'bound');
+      const adapter = integrationProcessAdapterFor(type, registrations, 'bound', ['read']);
       if (!adapter || !(await explicitlyClosed(tx, ctx, plan, locked, binding, adapter, true))) throw inFlight();
     }
     await requirePublishedIntegrationProcess(tx, ctx.tenantId, type, registrations);
@@ -293,7 +287,7 @@ export async function closeBoundIntegrationProcess(
     return 'preserved';
   const binding = await latestProcessBinding(tx, ctx.tenantId, task.id);
   if (!binding || binding.approvalType !== frozenProcessType(task)) return 'preserved';
-  const adapter = integrationProcessAdapterFor(binding.approvalType, registrations, 'bound');
+  const adapter = integrationProcessAdapterFor(binding.approvalType, registrations, 'bound', ['read', 'close']);
   if (!adapter) return 'preserved';
   const instance = await verifiedProcessInstance(tx, ctx.tenantId, plan, binding.approvalType, adapter, binding);
   if (!instance || (reason === 'terminate' && instance.initiatorUserId !== ctx.userId)) return 'preserved';

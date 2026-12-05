@@ -27,6 +27,7 @@ import {
   type MyIntegrationAccess,
 } from './integration-task-access.js';
 import { integrationMissing, lockIntegrationTask } from './integration-task-lock.js';
+import { launchProcessRegistrations } from './integration-process-registry.js';
 import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
 import {
   activeProcessCycle,
@@ -122,8 +123,24 @@ async function checkedTask(
   return locked;
 }
 
-export async function requireIntegrationFormReceipt(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string) {
-  await checkedTask(tx, deps, { ...ctx, now: deps.clock(), commandId: '', expectedRevision: 0 }, id, true);
+/** F-120 回查：流程动作用生产注册表，并按台账命令 ID 定位该次发起的绑定再复核现权（作废行无命令 ID，只验可见）。 */
+export async function requireIntegrationFormReceipt(
+  tx: Tx,
+  deps: MyIntegrationAccess,
+  ctx: TenantContext,
+  id: string,
+  commandId = '',
+) {
+  const business = { ...ctx, now: deps.clock(), commandId, expectedRevision: 0 };
+  const checked = await checkedTask(
+    tx,
+    { ...deps, processRegistrations: launchProcessRegistrations(deps) },
+    business,
+    id,
+    true,
+  );
+  if (checked.process && commandId)
+    await authorizeProcessReplay(tx, business, checked.plan, checked.task, checked.process);
 }
 
 const valuesByKind = { text: z.string(), number: z.number(), boolean: z.boolean(), date: z.iso.date() };

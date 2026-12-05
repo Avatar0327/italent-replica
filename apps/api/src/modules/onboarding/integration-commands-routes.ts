@@ -21,7 +21,7 @@ import { startIntegrationBatch } from './integration-commands-batch.js';
 import { INTEGRATION_COMMAND_POLICIES } from './integration-commands-policy.js';
 import { PLAN_ROOT } from './integration-views-access.js';
 import { closeIntegrationProcesses } from './integration-process-close.js';
-import { productionProcessRegistrations } from './integration-process-registry.js';
+import { closeProcessRegistrations, readProcessRegistrations } from './integration-process-registry.js';
 
 export const integrationCommandPaths = {
   start: '/plans',
@@ -52,7 +52,7 @@ const writeContext = (c: Context<TenantEnv>, deps: TenantRouteDeps) => ({
 async function terminatedIntegration(...args: Parameters<typeof withdrawIntegrationAssessments>) {
   const [tx, deps, ctx, planId] = args;
   await withdrawIntegrationAssessments(...args);
-  await closeIntegrationProcesses(tx, ctx, planId, productionProcessRegistrations(deps), 'terminate');
+  await closeIntegrationProcesses(tx, ctx, planId, closeProcessRegistrations(deps), 'terminate');
 }
 
 export const integrationCommandType = (action: IntegrationCommandAction) =>
@@ -99,7 +99,7 @@ async function writeIntegration(
           id,
           target,
           'targets' in input ? input.targets : [],
-          productionProcessRegistrations(deps),
+          readProcessRegistrations(deps),
         );
         await after?.(tx, deps, context, id);
         const { id: resultId, revision, status } = result;

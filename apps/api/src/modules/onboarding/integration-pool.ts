@@ -13,6 +13,7 @@ import { AppError } from '../../errors.js';
 import { requireNew } from '../job/context.js';
 import {
   checkIntegrationPoolAction,
+  requireConfigurableProcess,
   type IntegrationPoolAction,
   type PoolCreateInput,
   type PoolPatchInput,
@@ -77,6 +78,7 @@ export async function lockIntegrationPoolTaskForAttachment(tx: Tx, tenantId: str
   if (!task.enabled) {
     throw new AppError('VALIDATION_FAILED', '融入任务定义已停用', { reason: 'INTEGRATION_TASK_DISABLED' });
   }
+  await requireConfigurableProcess(tx, tenantId, action);
   return poolTaskView(task, action);
 }
 
@@ -129,6 +131,7 @@ async function lockAtRevision(tx: Tx, ctx: PoolContext, id: string) {
 export async function createIntegrationPoolTask(tx: Tx, ctx: PoolContext, input: PoolCreateInput) {
   requireNew(ctx);
   const action = checkIntegrationPoolAction(input.category, input.action);
+  await requireConfigurableProcess(tx, ctx.tenantId, action);
   const [row] = await tx
     .insert(pool)
     .values({
@@ -155,6 +158,9 @@ export async function updateIntegrationPoolTask(tx: Tx, ctx: PoolContext, id: st
   const before = await lockAtRevision(tx, ctx, id);
   const category = input.category ?? before.category;
   const action = checkIntegrationPoolAction(category, input.action === undefined ? storedAction(before) : input.action);
+  // 停用与不改配置的保存沿用原条目；改配或重新启用形成新配置，须重验发布态
+  if (input.action !== undefined || (input.enabled === true && !before.enabled))
+    await requireConfigurableProcess(tx, ctx.tenantId, action);
   const [row] = await tx
     .update(pool)
     .set({

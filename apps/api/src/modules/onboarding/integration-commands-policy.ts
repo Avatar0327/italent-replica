@@ -7,7 +7,6 @@ import {
   fixed,
   guardScope,
   noButton,
-  noScope,
   NOT_FOUND,
   object,
   write,
@@ -16,15 +15,16 @@ import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
-/** F-617c：融入办理类任务沿转正原入口授权，新增权与员工范围 / 任职联动由适配器在事务内复核（DEC-1096）。 */
-const processCreate = (fields: FieldsPolicy, linked: boolean) =>
+/**
+ * F-617c：只有“终止”会真正进入转正业务——按原撤回入口的资格（Employment.Withdraw、业务写范围、原发起人）收口在途转正申请
+ * （DEC-1096）。其余命令只处理融入对象，适配器只读定位 / 判断可恢复，不做任何转正授权，所以不声明。
+ */
+const processWithdraw = (fields: FieldsPolicy) =>
   object({
     object: EMPLOYMENT_OBJECT,
-    operation: 'create',
-    button: noButton('转正原入口按钮由适配器逐项复核'),
-    scope: linked
-      ? guardScope('employment.linkage', NOT_FOUND)
-      : noScope('批量启动只做对象新增权复核，联动复核在单条回执'),
+    operation: 'update',
+    button: button('Employment.Withdraw', 'detail'),
+    scope: guardScope('employment.scope', NOT_FOUND),
     fields,
   });
 
@@ -45,7 +45,7 @@ function command(action: IntegrationCommandAction) {
         object({ object: code, operation: 'view', button: noButton('任职记录与融入范围取交集'), fields, scope }),
       ),
       object({ object: PLAN_OBJECT, operation, button: button(`BE16.${code}`, level), fields, scope }),
-      processCreate(fields, action !== 'startBatch'),
+      ...(action === 'terminate' ? [processWithdraw(fields)] : []),
     ],
     fields,
     {
