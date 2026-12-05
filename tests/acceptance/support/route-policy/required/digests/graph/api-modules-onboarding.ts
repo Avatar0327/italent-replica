@@ -825,6 +825,7 @@ export const GRAPH: Graph = {
     '#keyOf',
     '#startBatchTarget',
     'apps/api/src/modules/onboarding/integration-commands.ts#integrationCommandTarget',
+    'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations',
   ],
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#startBatchTarget': [
     'apps/api/src/audit/failures.ts#commandFailureEntry',
@@ -865,8 +866,8 @@ export const GRAPH: Graph = {
     '#writeIntegration',
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/terminate': [
+    '#terminatedIntegration',
     '#writeIntegration',
-    'apps/api/src/modules/onboarding/integration-commands.ts#withdrawIntegrationAssessments',
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/start-batch': [
     'apps/api/src/modules/job/context.ts#parseBody',
@@ -882,6 +883,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#targetsInput': [
     'apps/api/src/modules/employment/fields.ts#normalizedUuid',
+  ],
+  'apps/api/src/modules/onboarding/integration-commands-routes.ts#terminatedIntegration': [
+    'apps/api/src/modules/onboarding/integration-commands.ts#withdrawIntegrationAssessments',
+    'apps/api/src/modules/onboarding/integration-process-close.ts#closeIntegrationProcesses',
+    'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations',
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeContext': [
     'apps/api/src/modules/job/context.ts#revision',
@@ -902,6 +908,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-commands.ts#integrationCommandTarget',
     'apps/api/src/modules/onboarding/integration-commands.ts#notifyIntegrationStartFailure',
     'apps/api/src/modules/onboarding/integration-commands.ts#visibleIntegrationTarget',
+    'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations',
   ],
   'apps/api/src/modules/onboarding/integration-commands.ts#allowedIntegrationAction': [
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
@@ -1083,7 +1090,17 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-pool-input.ts#checkIntegrationPoolAction': [
     '#actionSchema',
     '#categoryEnabled',
+    '#checkedProcessAction',
+  ],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#checkedProcessAction': [
+    '#actionSchema',
+    '#configurationProcesses',
+    '#integrationProcessAdapterFor',
+    '#integrationProcessCategoryEnabled',
     '#integrationProcessUnavailable',
+  ],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#configurationProcesses': [
+    'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations',
   ],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#formField': ['#fieldCode'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationPoolOptions': [
@@ -1204,6 +1221,9 @@ export const GRAPH: Graph = {
     '#receipt',
     '#storedAction',
   ],
+  'apps/api/src/modules/onboarding/integration-process-close.ts#closeIntegrationProcesses': [
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#closeBoundIntegrationProcess',
+  ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#activeProcessCycle': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
@@ -1220,6 +1240,16 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter': [
     'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor',
     'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessUnavailable',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#closeBoundIntegrationProcess': [
+    'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
+    'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor',
+    '#explicitlyClosed',
+    '#frozenProcessType',
+    '#latestProcessBinding',
+    '#preserveClose',
+    '#verifiedProcessInstance',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#lockIntegrationTask',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#explicitlyClosed': [
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
@@ -1270,6 +1300,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/store.ts#loadInstance',
     'packages/domain/src/approval/types.ts#APPROVAL_TYPES',
     'packages/domain/src/approval/types.ts#isApprovalType',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations': [
+    'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationIntegrationAdapter',
   ],
   'apps/api/src/modules/onboarding/integration-process.ts#requireIntegrationAssessment': [
     'apps/api/src/modules/employment/assessment-access.ts#requireAssessmentWrite',
@@ -1668,6 +1701,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#parseBody',
     'apps/api/src/modules/job/context.ts#revision',
     'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations',
     'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm',
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
