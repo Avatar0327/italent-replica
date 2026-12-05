@@ -1249,6 +1249,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#authorizeProcessReplay': [
+    'apps/api/src/modules/onboarding/integration-commands-access.ts#requireActiveIntegrationCycle',
+    '#activeProcessCycle',
     '#frozenProcessType',
     '#onTask',
     '#startedOutbox',
@@ -1604,12 +1606,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': [
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter',
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#frozenProcessType',
     'apps/api/src/modules/onboarding/integration-process.ts#requireIntegrationAssessment',
     'apps/api/src/modules/onboarding/integration-task-access.ts#MY_INTEGRATION',
     '#requireCurrentDelegation',
     '#requireFormDelegation',
     '#requireFormFields',
-    '#requireIntegrationProcessLaunch',
     'apps/api/src/modules/onboarding/integration-task-lock.ts#lockIntegrationTask',
     'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
   ],
@@ -1623,6 +1626,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-process.ts#startIntegrationAssessment',
     '#INTEGRATION_FORM_COMMAND',
     '#checkedTask',
+    '#requireIntegrationProcessLaunch',
     '#validatedForm',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireCurrentDelegation': [
@@ -1652,8 +1656,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationProcessLaunch': [
     'apps/api/src/modules/onboarding/integration-commands-access.ts#requireActiveIntegrationCycle',
     'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#activeProcessCycle',
-    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter',
-    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#frozenProcessType',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#validatedForm': [
     'apps/api/src/modules/onboarding/integration-pool-input.ts#checkIntegrationPoolAction',

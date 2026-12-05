@@ -3247,8 +3247,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'e7b84d29f2b7',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
-    '078e091c035b',
-    '0c7af0e123fc',
+    '92a57a2d9d73',
+    '8a2a5e51a403',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
     '0a328acba5a4',
@@ -6232,8 +6232,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '2b88f18c01f3',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#authorizeProcessReplay': [
-    '49ad845597af',
-    'c60d20cf602b',
+    '194e884de783',
+    'ea5b68b90f12',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter': [
     'b8fa2634cec4',
@@ -6410,10 +6410,10 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '07a917b02f9e',
     'e3b0c44298fc',
   ],
-  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['54a00241aa64', '2d494d15b938'],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['c5a492126cfa', '5dfa927e1a4d'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': [
-    'e42a9092cf2c',
-    'dec553edccc1',
+    '47ec8a9758f6',
+    'b87a742d3fe9',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireCurrentDelegation': [
     '566142bfe424',
@@ -6429,8 +6429,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'e244f3069167',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationProcessLaunch': [
-    'ac27c0bf5dd3',
-    '9a444a99ffe6',
+    '3d6ba513d88d',
+    'b89ea77887f1',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#validatedForm': ['e1bf1020bb6a', 'd8fabd5f11a7'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#valuesByKind': ['96567b51df07', '809fa76c3191'],
