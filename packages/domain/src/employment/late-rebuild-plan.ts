@@ -173,11 +173,9 @@ export function planLateRebuild(
           sourceRecordId: previous.id,
         });
     }
-    // §6.5.3：派生字段最后算，用折叠后的引用；引用没变就保持，不读配置也不记锚点。
-    if (record.id !== landingId) {
-      const context = { record, values, changes, origins, derive, derivations, accepted };
-      for (const field of record.derived ?? []) planDerived(field, context);
-    }
+    // §6.5.3：派生字段最后算，用折叠后的引用；引用没变就保持，不读配置也不记锚点。L 与目标同一规则。
+    const context = { record, values, changes, origins, derive, derivations, accepted };
+    for (const field of record.derived ?? []) planDerived(field, context);
     if (missing.length || derive.length) return { missing, derive };
     if (record.id === landingId && pendingCycleEmployType !== undefined) {
       // §6.5.1：系统派生值进入本轮结果，供后续复制，不生成普通继承来源。

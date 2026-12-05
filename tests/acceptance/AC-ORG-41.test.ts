@@ -21,7 +21,7 @@ function textOf(node: unknown): string {
   return Array.isArray(chunk.value) ? chunk.value.join('') : typeof chunk.value === 'string' ? chunk.value : '';
 }
 
-/** 包一层库连接：数事务里同时提到 needles 全部片段的语句条数。 */
+/** 包一层库连接：数事务里同时提到 needles 全部片段的查询语句条数（只数读职务 / 职位当前版本的查询，不数审计里按名称取职务名的查询）。 */
 function statementCounter(db: Db, needles: readonly string[]) {
   let count = 0;
   const wrapTx = <T extends object>(tx: T): T =>
@@ -218,13 +218,13 @@ describe('AC-ORG-41 同一次重建里同一 (规则, 引用) 只读一次配置
     const s = await sequenceScene(database().db, `f036-s3p-config-once-${uniqueSuffix()}`, 'post');
     await s.changeSequence('posts', s.postY.id, s.sequences.c.id, '2026-10-08');
     await s.editHire({ postId: s.postY.id });
-    const reads = statementCounter(database().db, ['job_post_versions', s.postY.id, 'version_no desc']);
+    const reads = statementCounter(database().db, ['o.revision', 'job_post_versions', s.postY.id, 'version_no desc']);
 
     expect(await s.run(ACTUAL, reads.db)).toMatchObject({ failed: [], errors: [] });
     for (const id of [s.o.id, s.o2.id, s.late.id])
       expect.soft((await s.read(id)).fields, id).toMatchObject({ postId: s.postY.id, sequenceId: s.sequences.c.id });
-    // 5 = 重建里职务 Y 的配置 1 次 + 落地校验、F-007 联动等其他读取 4 次（与本规则无关、不随重建记录数增长）；
-    // 修复前 O、O2 各读一次配置，共 7。
-    expect(reads.count()).toBe(5);
+    // 4 = 重建里职务 Y 的配置 1 次 + O、O2 目标级可用性判断各 1 次（按各自生效日，不属于配置读取）+ L 的落地校验 1 次；
+    // 不缓存时 O、O2、L 各读一次配置，共 6。
+    expect(reads.count()).toBe(4);
   });
 });

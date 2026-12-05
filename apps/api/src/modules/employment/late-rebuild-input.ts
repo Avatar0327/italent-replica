@@ -205,13 +205,37 @@ const DERIVATIONS = {
   'position-manager': { field: 'preset:directManagerId', reference: 'preset:positionId' },
 } as const;
 
-async function loadRebuildTargetOrigins(tx: Tx, ctx: EmploymentContext, employeeId: string, ids: string[]) {
+/** L 的来源行（forward-update 传播、关联的 derive-edit）只对排在 L 之后的目标有效（§6.5.2）。 */
+const LANDING_PROPAGATED_KINDS = ['forward-update', 'derive-edit'];
+
+/**
+ * @param stale 最终位置排在 L 之前的目标：L 旧位置上发出的传播已作废，这些来源行不参与折叠，
+ *   字段回到有效的人工覆盖或最终前驱的值。
+ */
+async function loadRebuildTargetOrigins(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  ids: string[],
+  stale: { readonly landingId: string; readonly ids: readonly string[] },
+) {
   const table = employmentFieldOrigins;
+  const voided = stale.ids.length
+    ? sql`NOT (${inArray(table.businessId, [...stale.ids])} AND ${eq(table.sourceBusinessId, stale.landingId)}
+        AND ${inArray(table.originKind, LANDING_PROPAGATED_KINDS)})`
+    : undefined;
   const origins = ids.length
     ? await tx
         .selectDistinctOn([table.businessId, table.fieldCode, table.originKind])
         .from(table)
-        .where(and(eq(table.tenantId, ctx.tenantId), eq(table.employeeId, employeeId), inArray(table.businessId, ids)))
+        .where(
+          and(
+            eq(table.tenantId, ctx.tenantId),
+            eq(table.employeeId, employeeId),
+            inArray(table.businessId, ids),
+            voided,
+          ),
+        )
         .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
     : [];
   if (origins.some(({ originKind }) => !REBUILDABLE_KINDS.has(originKind))) return undefined;
@@ -315,13 +339,14 @@ export async function readRebuildInput(
   if (await hasUncoveredBusiness(tx, ctx, business, cycle, p)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
-  const grouped = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids);
-  if (!grouped) return undefined;
-  if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
-
   const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
   if (!timeline) return undefined;
   const { sorted, nextCycle } = timeline;
+  const landingIndex = sorted.findIndex(({ id }) => id === business.id);
+  const stale = { landingId: business.id, ids: sorted.slice(0, landingIndex).map(({ id }) => id) };
+  const grouped = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, stale);
+  if (!grouped) return undefined;
+  if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
   const targets = new Map(
     (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => [target.id, target]),
   );
@@ -338,6 +363,9 @@ export async function readRebuildInput(
       .filter(([, state]) => state.override && effectiveOrigin(state).lastWriter === state.override)
       .map(([code]) => code),
   );
+  // L 自己的派生字段（如落地前被同步带入的序列）同样按折叠后的引用重算，走与目标相同的锚点规则。
+  const ownDerived = derivedFieldsOf(ownFields);
+  if (!ownDerived) return undefined;
   const derivedOf = new Map<string, readonly RebuildDerived[]>();
   for (const id of ids) {
     const derived = derivedFieldsOf(fieldsOf(id));
@@ -349,7 +377,7 @@ export async function readRebuildInput(
     date,
     to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
     values: values(id === business.id ? (record ?? business.payload) : targets.get(id)!),
-    derived: derivedOf.get(id),
+    derived: id === business.id ? ownDerived : derivedOf.get(id),
     fields: rebuildFieldsOf(id === business.id ? ownFields : fieldsOf(id)),
   }));
   return {
@@ -386,23 +414,44 @@ async function readFact(
   return true;
 }
 
-/** §6.5.3：先按 (字段, 规则, 引用) 定点取这条记录最近的锚点；没有就按重建当刻 a 的配置读一次。 */
+/**
+ * 重建当刻 a 的配置读取。取不到有效版本（职位已停用 / 不存在）是“没有产出”，字段保持；
+ * 读到有效版本而序列明确为空是“产出为空”，写空并记空值锚点（§6.5.3）。
+ */
+async function readConfig(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  { rule, referenceId }: RebuildDerivation,
+  a: string,
+): Promise<RebuildDerivationResult> {
+  if (rule === 'position-sequence') {
+    const position = await loadJobObject(tx, ctx.tenantId, 'positions', referenceId, a);
+    if (!position) return null;
+    return { value: typeof position.sequenceId === 'string' ? position.sequenceId : null };
+  }
+  const value = await resolveDerivation(tx, ctx.tenantId, employeeId, a, { rule, referenceId });
+  return value === undefined ? null : { value };
+}
+
+/**
+ * §6.5.3：先按 (字段, 规则, 引用) 定点取这条记录最近的锚点；没命中就读重建当刻 a 的配置。
+ * §6.3：同一次重建里同一 (规则, 引用) 的配置只读一次（含没有产出），锚点按记录各查各的。
+ */
 async function readDerivation(
   tx: Tx,
   ctx: EmploymentContext,
   employeeId: string,
   derive: RebuildDerivation,
   a: string,
+  configs: Map<string, RebuildDerivationResult>,
 ): Promise<RebuildDerivationResult> {
   const { recordId, fieldCode, rule, referenceId } = derive;
   const [anchor] = await loadDerivationAnchors(tx, ctx, recordId, [{ fieldCode, rule, referenceId }]);
   if (anchor) return { value: (anchor.value ?? null) as string | null };
-  if (rule === 'position-sequence') {
-    const position = await loadJobObject(tx, ctx.tenantId, 'positions', referenceId, a);
-    return typeof position?.sequenceId === 'string' ? { value: position.sequenceId } : null;
-  }
-  const value = await resolveDerivation(tx, ctx.tenantId, employeeId, a, { rule, referenceId });
-  return value === undefined ? null : { value };
+  const key = JSON.stringify([rule, referenceId.toLowerCase()]);
+  if (!configs.has(key)) configs.set(key, await readConfig(tx, ctx, employeeId, derive, a));
+  return configs.get(key)!;
 }
 
 async function plan(
@@ -415,6 +464,7 @@ async function plan(
   const facts = new Map<string, RebuildFactResult>();
   const derivations = new Map<string, RebuildDerivationResult>();
   const available = new Map<string, boolean>();
+  const configs = new Map<string, RebuildDerivationResult>();
   for (;;) {
     const result = planLateRebuild(
       input.records,
@@ -431,7 +481,8 @@ async function plan(
     }
     for (const derive of result.derive) {
       const key = rebuildDerivationKey(derive);
-      if (!derivations.has(key)) derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a));
+      if (!derivations.has(key))
+        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs));
     }
   }
 }

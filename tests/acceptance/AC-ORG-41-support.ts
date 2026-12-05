@@ -75,8 +75,11 @@ export async function sequenceScene(
     expect(response.status, await response.clone().text()).toBe(200);
     revisions.set(id, ((await response.json()) as { revision: number }).revision);
   };
+  // 初始锚点走设计 §7.1 的显式同步入口 POST …/sync-sequence：先改序列，再提交同步，最后执行已入队任务。
   const sync = async (kind: 'posts' | 'positions', id: string, sequenceId: string) => {
-    await patchJob(kind, id, { sequenceId, effectiveDate: '2026-10-05', syncSequenceToAssignments: true });
+    await patchJob(kind, id, { sequenceId, effectiveDate: '2026-10-05' });
+    const queued = await call('POST', `${kind}/sync-sequence`, { items: [{ id, revision: revisions.get(id) }] });
+    expect(queued.status, await queued.clone().text()).toBe(202);
     expect(await worker(db, w.tenant.id)).toMatchObject({ completed: 1, failed: 0 });
   };
   if (source !== 'position') await sync('posts', postX.id, b.id);
@@ -111,7 +114,7 @@ export async function sequenceScene(
     );
     return runs[0]!;
   };
-  /** 职务 / 职位的序列在 effectiveDate 起换成 sequenceId，不同步到员工（不传 syncSequenceToAssignments）。 */
+  /** 职务 / 职位的序列在 effectiveDate 起换成 sequenceId。非空序列的保存仍会自动入队同步任务，夹具暂不执行已入队任务。 */
   const changeSequence = (kind: 'posts' | 'positions', id: string, sequenceId: string | null, effectiveDate: string) =>
     patchJob(kind, id, { sequenceId, effectiveDate });
   return {
