@@ -25086,7 +25086,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "employment visibility",
+          "scope.all"
         ]
       }
     },
