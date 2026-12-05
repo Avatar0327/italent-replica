@@ -50,15 +50,23 @@ function commands(key: string, action: string, button: string, level: string, op
     { perm: `obj:${PLAN}:${operation}`, need, facts: ['object:requireObjectWrite（对象写操作权）'], at: evidence },
     { perm: 'guard:onboarding.integrationCommandTarget', at },
     ...(action === 'terminate'
-      ? withdrawObligations([
-          unit('call', 'commands-routes', 'terminatedIntegration', 'closeProcessRegistrations(deps)'),
-          unit(
-            'call',
-            'process-lifecycle',
-            'closeBoundIntegrationProcess',
-            'await adapter.close(savepoint, ctx, binding, reason)',
-          ),
-        ])
+      ? withdrawObligations(
+          [unit('call', 'commands-routes', 'terminatedIntegration', 'closeProcessRegistrations(deps)')],
+          [
+            unit(
+              'call',
+              'process-lifecycle',
+              'closeBoundIntegrationProcess',
+              'return withdrawBoundIntegrationProcess(tx, ctx, { plan, task, binding, adapter }, reason);',
+            ),
+            unit(
+              'impl',
+              'process-lifecycle',
+              'withdrawBoundIntegrationProcess',
+              'await adapter.close(savepoint, ctx, binding, reason)',
+            ),
+          ],
+        )
       : []),
     {
       perm: `btn:${PLAN}#BE16.${button}@${level}`,

@@ -158,8 +158,9 @@ export async function updateIntegrationPoolTask(tx: Tx, ctx: PoolContext, id: st
   const before = await lockAtRevision(tx, ctx, id);
   const category = input.category ?? before.category;
   const action = checkIntegrationPoolAction(category, input.action === undefined ? storedAction(before) : input.action);
-  // 停用与不改配置的保存沿用原条目；改配或重新启用形成新配置，须重验发布态
-  if (input.action !== undefined || (input.enabled === true && !before.enabled))
+  // 停用与不改配置的保存沿用原条目；改动作、改类别或重新启用都形成新配置，须重验发布态
+  const reconfigured = input.action !== undefined || category !== before.category;
+  if (reconfigured || (input.enabled === true && !before.enabled))
     await requireConfigurableProcess(tx, ctx.tenantId, action);
   const [row] = await tx
     .update(pool)

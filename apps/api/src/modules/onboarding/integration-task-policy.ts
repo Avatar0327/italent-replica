@@ -12,7 +12,6 @@ import {
   object,
   projector,
 } from '../../route-policy/presets.js';
-import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { MY_INTEGRATION } from './integration-task-access.js';
 
 function mine(kind: 'plans' | 'plan' | 'task') {
@@ -32,33 +31,18 @@ function mine(kind: 'plans' | 'plan' | 'task') {
 }
 
 const receipt = fixed(['id', 'revision', 'status'], 'R2-T01 §9.1');
-/**
- * F-617c：流程动作首发实际会走转正原入口的创建与提交检查（DEC-1096）：对象新增 + Employment.Create + 员工范围，
- * 再是 Employment.Submit + 业务写范围（沿员工数据范围，范围外按不存在）。表单类任务不进入这些检查，由适配器在事务内逐项复核。
- */
-const launchRights = [
-  object({
-    object: EMPLOYMENT_OBJECT,
-    operation: 'create',
-    button: button('Employment.Create', 'detail'),
-    scope: guardScope('employment.scope', NOT_FOUND),
-    fields: receipt,
-  }),
-  object({
-    object: EMPLOYMENT_OBJECT,
-    operation: 'update',
-    button: button('Employment.Submit', 'detail'),
-    scope: guardScope('employment.scope', NOT_FOUND),
-    fields: receipt,
-  }),
-];
 const delegated = guardScope('onboarding.requireFormDelegation', NOT_FOUND);
+/**
+ * F-617c：只有流程动作任务的首发才进入转正原入口的创建与提交检查（DEC-1096），表单、测评任务不进入，
+ * 所以登记为具名条件守卫 onboarding.integrationProcessLaunch（必需项表按 when: 关联任职记录的新增 / 更新与两个按钮）。
+ */
 const complete = object({
   object: MY_INTEGRATION,
   operation: 'update',
   button: button('BE16.IntegrationComplete', 'detail'),
   scope: delegated,
   fields: receipt,
+  guards: ['onboarding.integrationProcessLaunch'],
 });
 
 export const MY_INTEGRATION_POLICIES = defineTable('onboarding', {
@@ -75,7 +59,6 @@ export const MY_INTEGRATION_POLICIES = defineTable('onboarding', {
         fields: receipt,
       }),
       complete,
-      ...launchRights,
     ],
     receipt,
     {

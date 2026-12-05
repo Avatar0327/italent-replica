@@ -1,4 +1,3 @@
-import type { FieldsPolicy } from '../../route-policy/types.js';
 import { defineTable } from '../../route-policy/index.js';
 import {
   all,
@@ -16,18 +15,9 @@ import { integrationActions, type IntegrationCommandAction } from './integration
 import { PLAN_OBJECT } from './integration-views-access.js';
 
 /**
- * F-617c：只有“终止”会真正进入转正业务——按原撤回入口的资格（Employment.Withdraw、业务写范围、原发起人）收口在途转正申请
- * （DEC-1096）。其余命令只处理融入对象，适配器只读定位 / 判断可恢复，不做任何转正授权，所以不声明。
+ * F-617c：只有“终止”且计划里有本人发起、仍在途的转正申请时，才按原撤回入口的资格（Employment.Withdraw、业务写范围、
+ * 原发起人）收口（DEC-1096），所以登记为具名条件守卫 onboarding.integrationProcessWithdraw；其余命令只处理融入对象，不声明。
  */
-const processWithdraw = (fields: FieldsPolicy) =>
-  object({
-    object: EMPLOYMENT_OBJECT,
-    operation: 'update',
-    button: button('Employment.Withdraw', 'detail'),
-    scope: guardScope('employment.scope', NOT_FOUND),
-    fields,
-  });
-
 function command(action: IntegrationCommandAction) {
   const fields = fixed(
     action === 'startBatch'
@@ -44,8 +34,14 @@ function command(action: IntegrationCommandAction) {
       ...[EMPLOYMENT_OBJECT, PLAN_OBJECT].map((code) =>
         object({ object: code, operation: 'view', button: noButton('任职记录与融入范围取交集'), fields, scope }),
       ),
-      object({ object: PLAN_OBJECT, operation, button: button(`BE16.${code}`, level), fields, scope }),
-      ...(action === 'terminate' ? [processWithdraw(fields)] : []),
+      object({
+        object: PLAN_OBJECT,
+        operation,
+        button: button(`BE16.${code}`, level),
+        fields,
+        scope,
+        ...(action === 'terminate' ? { guards: ['onboarding.integrationProcessWithdraw'] } : {}),
+      }),
     ],
     fields,
     {

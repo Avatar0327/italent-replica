@@ -273,6 +273,34 @@ export async function startBoundIntegrationProcess(
 }
 
 const preserveClose = new Error('保留原流程绑定');
+interface BoundProcess {
+  plan: Cycle;
+  task: IntegrationTaskRow;
+  binding: ProcessBinding;
+  adapter: IntegrationProcessAdapter;
+}
+
+/**
+ * F-039 条件守卫 onboarding.integrationProcessWithdraw：只有本人发起、仍在途的流程才按业务原撤回入口的资格收口；
+ * 其余终止不进入业务授权。不满足资格（拒绝 / 冲突）保留原绑定。
+ */
+async function withdrawBoundIntegrationProcess(
+  tx: Tx,
+  ctx: BusinessContext,
+  { plan, task, binding, adapter }: BoundProcess,
+  reason: 'terminate' | 'exit',
+) {
+  try {
+    return await tx.transaction(async (savepoint) => {
+      if ((await adapter.close(savepoint, ctx, binding, reason)) !== 'closed') throw preserveClose;
+      return (await explicitlyClosed(savepoint, ctx, plan, task, binding, adapter, true)) ? 'closed' : 'preserved';
+    });
+  } catch (error) {
+    if (error === preserveClose || integrationDenied(error) || (error instanceof AppError && error.status === 409))
+      return 'preserved';
+    throw error;
+  }
+}
 
 /** §5：调用方负责计划终止及现权。原业务和离职接线在 F-617c。 */
 export async function closeBoundIntegrationProcess(
@@ -293,14 +321,5 @@ export async function closeBoundIntegrationProcess(
   if (!instance || (reason === 'terminate' && instance.initiatorUserId !== ctx.userId)) return 'preserved';
   if (await explicitlyClosed(tx, ctx, plan, task, binding, adapter, true)) return 'closed';
   if (!['running', 'returned', 'withdrawn'].includes(instance.status)) return 'preserved';
-  try {
-    return await tx.transaction(async (savepoint) => {
-      if ((await adapter.close(savepoint, ctx, binding, reason)) !== 'closed') throw preserveClose;
-      return (await explicitlyClosed(savepoint, ctx, plan, task, binding, adapter, true)) ? 'closed' : 'preserved';
-    });
-  } catch (error) {
-    if (error === preserveClose || integrationDenied(error) || (error instanceof AppError && error.status === 409))
-      return 'preserved';
-    throw error;
-  }
+  return withdrawBoundIntegrationProcess(tx, ctx, { plan, task, binding, adapter }, reason);
 }

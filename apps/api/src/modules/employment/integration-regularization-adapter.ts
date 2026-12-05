@@ -73,18 +73,22 @@ async function createMapped(tx: Tx, scoped: EmploymentContext, employeeId: strin
 }
 
 /**
- * 首发与回执共用的现权校验（DEC-1016）：对象新增、Employment.Create 与按实际载荷（含已解析的转正日期）的字段写权、
- * 员工范围、Employment.Submit。载荷只含创建入口真正写入的字段。
+ * 首发与回执共用的现权校验（DEC-1016），分两段：先验对象新增与员工范围，范围外一律同形 404；
+ * 再按实际载荷（含已解析的转正日期）验 Employment.Create 字段写权与 Employment.Submit。默认转正日读的是试用信息，
+ * 必须夹在两段之间，范围外的人看不到“缺预计试用结束日”。
  */
-async function requireLaunchRights(tx: Tx, scoped: EmploymentContext, employeeId: string, effectiveDate: string) {
+async function requireLaunchTarget(tx: Tx, scoped: EmploymentContext, employeeId: string) {
   await requirePermission(scoped.authorize!, {
     ...scoped,
     action: 'object.create',
     resource: EMPLOYMENT_OBJECT,
     fields: [],
   });
-  await requireEmploymentWrite(scoped, 'create', { ...REQUEST_BODY, effectiveDate }, 'Employment.Create');
   await requireEmployeeInScope(tx, scoped, employeeId);
+}
+
+async function requireLaunchWrite(scoped: EmploymentContext, effectiveDate: string) {
+  await requireEmploymentWrite(scoped, 'create', { ...REQUEST_BODY, effectiveDate }, 'Employment.Create');
   await requireEmploymentTransitionWrite(scoped, 'submit');
 }
 
@@ -166,8 +170,8 @@ export function regularizationLaunchPorts(
   return {
     async authorizeLaunch(tx, ctx, subject) {
       const scoped = await scopedContext(tx, deps, ctx);
-      const effectiveDate = await regularizationDate(tx, scoped, subject.employeeId);
-      await requireLaunchRights(tx, scoped, subject.employeeId, effectiveDate);
+      await requireLaunchTarget(tx, scoped, subject.employeeId);
+      await requireLaunchWrite(scoped, await regularizationDate(tx, scoped, subject.employeeId));
     },
     async checkDuplicate(tx, ctx, subject) {
       await assertProbationProcessesIdle(tx, await scopedContext(tx, deps, ctx), {
@@ -180,7 +184,8 @@ export function regularizationLaunchPorts(
       // 回执以审批发起人的当前现权复核：与首发同一套检查，载荷取原单已落库的转正日期
       const scoped = await scopedContext(tx, deps, ctx);
       const business = await requireBusinessWriteScope(tx, scoped.authorize!, scoped, reference.businessId);
-      await requireLaunchRights(tx, scoped, business.employeeId, business.effectiveDate);
+      await requireLaunchTarget(tx, scoped, business.employeeId);
+      await requireLaunchWrite(scoped, business.effectiveDate);
     },
   };
 }

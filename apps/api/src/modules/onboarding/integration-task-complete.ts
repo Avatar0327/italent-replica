@@ -91,6 +91,22 @@ export async function requireBoundIntegrationActor(
   await requireCurrentDelegation(tx, ctx, locked);
 }
 
+/**
+ * F-039 条件守卫 onboarding.integrationProcessLaunch：只有流程动作任务才进入业务原入口的创建与提交检查（DEC-1096），
+ * 表单、测评任务不经过这里。
+ */
+async function requireIntegrationProcessLaunch(
+  tx: Tx,
+  deps: { readonly processRegistrations?: IntegrationProcessRegistrations },
+  ctx: BusinessContext,
+  { plan, task }: LockedTask,
+) {
+  const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
+  requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
+  await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
+  return process;
+}
+
 async function checkedTask(
   tx: Tx,
   deps: MyIntegrationAccess & { readonly processRegistrations?: IntegrationProcessRegistrations },
@@ -105,12 +121,8 @@ async function checkedTask(
   const { authorize, fields } = await requireFormFields(tx, deps, ctx);
   await requireCurrentDelegation(tx, ctx, locked, lock);
   const { plan, task } = locked;
-  if (task.action?.type === 'process') {
-    const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
-    requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
-    await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
-    return { ...locked, process };
-  }
+  if (task.action?.type === 'process')
+    return { ...locked, process: await requireIntegrationProcessLaunch(tx, deps, ctx, locked) };
   if (task.action?.assessmentType) await requireIntegrationAssessment(tx, deps, ctx, plan, task);
   else {
     if (fields && !fields.has('formValues')) throw new AppError('FORBIDDEN', '没有查看融入办理表单的权限');

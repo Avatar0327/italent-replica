@@ -58,10 +58,13 @@ export const ONBOARDING_INTEGRATION_MY: RequiredTable = {
       at: [...completeAt, unit('impl', 'complete', 'requireFormFields', "operation: 'update'")],
     },
     { perm: 'guard:onboarding.requireFormDelegation', at: completeAt },
-    ...launchObligations([
-      unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'launchProcessRegistrations(deps)'),
-      unit('call', 'complete', 'checkedTask', 'await process.authorizeLaunch(tx, ctx, {'),
-    ]),
+    ...launchObligations(
+      [unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'launchProcessRegistrations(deps)')],
+      [
+        unit('call', 'complete', 'checkedTask', "if (task.action?.type === 'process')"),
+        unit('impl', 'complete', 'requireIntegrationProcessLaunch', 'await process.authorizeLaunch(tx, ctx, {'),
+      ],
+    ),
     {
       perm: `btn:${OBJECT}#BE16.IntegrationComplete@detail`,
       facts: ['button:buttonResource', 'button:object.button'],
