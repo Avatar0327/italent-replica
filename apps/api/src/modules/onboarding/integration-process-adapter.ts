@@ -22,8 +22,11 @@ export interface IntegrationProcessAdapter {
   checkDuplicate(tx: Tx, ctx: BusinessContext, subject: ProcessSubject): Promise<void>;
   /** 走原入口的业务版本、当前发布版本与首节点校验；审批 started outbox 沿用本命令 ID。 */
   launch(tx: Tx, ctx: BusinessContext, subject: ProcessSubject): Promise<ProcessReference>;
-  /** 按原单冻结的载荷复核现权；403/404 只用于明确拒权，读失败须抛出。 */
-  authorizeReceipt(tx: Tx, ctx: BusinessContext, reference: ProcessReference): Promise<void>;
+  /**
+   * 回查、重放与批准回执的现权复核：先按调用方已核实的计划员工验员工范围，再读原单验写范围，载荷取原单已落库的值，
+   * 不读首发时才需要的默认值。403/404 只用于明确拒权，读失败须抛出。
+   */
+  authorizeReceipt(tx: Tx, ctx: BusinessContext, subject: ProcessSubject, reference: ProcessReference): Promise<void>;
   /** false 表示已确认业务收口且任何原入口都不能恢复；状态未知时须抛出。 */
   canResubmit(tx: Tx, ctx: BusinessContext, reference: ProcessReference): Promise<boolean>;
   close(

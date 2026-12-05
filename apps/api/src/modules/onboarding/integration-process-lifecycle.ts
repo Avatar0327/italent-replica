@@ -17,7 +17,12 @@ import { loadInstance } from '../approval/store.js';
 import { findCurrentRecord, rowsOf } from '../employment/read-model.js';
 import type { BusinessContext } from '../job/context.js';
 import type { IntegrationPlanRow, IntegrationTaskRow } from './integration-assignee.js';
-import { integrationConflict, integrationCycleIsActive, integrationDenied } from './integration-commands-access.js';
+import {
+  integrationConflict,
+  integrationCycleIsActive,
+  integrationDenied,
+  requireActiveIntegrationCycle,
+} from './integration-commands-access.js';
 import {
   integrationProcessAdapterFor,
   integrationProcessCategoryEnabled,
@@ -187,7 +192,9 @@ export async function authorizeProcessReplay(
   task: IntegrationTaskRow,
   adapter: IntegrationProcessAdapter,
 ) {
-  // 源审批发起事件和绑定同事务提交，用命令 ID 定位该次发起，避免拿最新代给旧回执授权。
+  // 回查与重放的唯一授权顺序（DEC-1016）：源审批发起事件和绑定同事务提交，先只用命令 ID 定位该次发起（不读业务单、
+  // 实例与试用信息，避免拿最新代给旧回执授权）；再由业务适配器按计划员工范围、原单写范围与原单日期复核现权；
+  // 通过后才核对业务单与实例，最后才看任职周期这一状态。范围外与缺绑定同为 404，F-120 统一信封下响应体相同。
   const [row] = await tx
     .select({ binding: bindings })
     .from(bindings)
@@ -199,6 +206,7 @@ export async function authorizeProcessReplay(
     .limit(1)
     .for('update', { of: bindings });
   if (!row || row.binding.approvalType !== frozenProcessType(task)) throw integrationMissing();
+  await adapter.authorizeReceipt(tx, ctx, plan, row.binding);
   const instance = await verifiedProcessInstance(
     tx,
     ctx.tenantId,
@@ -208,7 +216,7 @@ export async function authorizeProcessReplay(
     row.binding,
   );
   if (!instance || instance.initiatorUserId !== ctx.userId) throw integrationMissing();
-  await adapter.authorizeReceipt(tx, ctx, row.binding);
+  requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
 }
 
 export async function startBoundIntegrationProcess(

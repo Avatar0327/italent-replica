@@ -62,6 +62,12 @@ export const ONBOARDING_INTEGRATION_MY: RequiredTable = {
       [unit('call', 'routes', 'route:POST /my/integration/tasks/:id/complete', 'launchProcessRegistrations(deps)')],
       [
         unit('call', 'complete', 'checkedTask', "if (task.action?.type === 'process')"),
+        unit(
+          'call',
+          'complete',
+          'completeIntegrationForm',
+          'await requireIntegrationProcessLaunch(tx, ctx, locked, process)',
+        ),
         unit('impl', 'complete', 'requireIntegrationProcessLaunch', 'await process.authorizeLaunch(tx, ctx, {'),
       ],
     ),

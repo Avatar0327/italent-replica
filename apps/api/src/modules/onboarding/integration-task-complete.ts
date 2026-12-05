@@ -92,19 +92,18 @@ export async function requireBoundIntegrationActor(
 }
 
 /**
- * F-039 条件守卫 onboarding.integrationProcessLaunch：只有流程动作任务才进入业务原入口的创建与提交检查（DEC-1096），
- * 表单、测评任务不经过这里。
+ * F-039 条件守卫 onboarding.integrationProcessLaunch：只有流程动作任务的命令首次执行才进入业务原入口的创建与提交检查
+ * （DEC-1096），表单、测评任务不经过这里。适配器先验员工范围、再读默认转正日；任职周期是状态检查，放在授权之后。
+ * 回查与重放不经过这里，由 authorizeProcessReplay 按命令 ID 定位绑定后按原单复核（DEC-1016）。
  */
 async function requireIntegrationProcessLaunch(
   tx: Tx,
-  deps: { readonly processRegistrations?: IntegrationProcessRegistrations },
   ctx: BusinessContext,
-  { plan, task }: LockedTask,
+  { plan }: LockedTask,
+  process: IntegrationProcessAdapter,
 ) {
-  const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
-  requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
   await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
-  return process;
+  requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
 }
 
 async function checkedTask(
@@ -121,8 +120,9 @@ async function checkedTask(
   const { authorize, fields } = await requireFormFields(tx, deps, ctx);
   await requireCurrentDelegation(tx, ctx, locked, lock);
   const { plan, task } = locked;
+  // 流程动作这里只解析适配器：首发、重放、回查各自的源业务复核顺序不同，分别在命令首次执行与 authorizeProcessReplay
   if (task.action?.type === 'process')
-    return { ...locked, process: await requireIntegrationProcessLaunch(tx, deps, ctx, locked) };
+    return { ...locked, process: boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {}) };
   if (task.action?.assessmentType) await requireIntegrationAssessment(tx, deps, ctx, plan, task);
   else {
     if (fields && !fields.has('formValues')) throw new AppError('FORBIDDEN', '没有查看融入办理表单的权限');
@@ -202,6 +202,8 @@ export function completeIntegrationForm(
     },
     execute: async (tx, commandId) => {
       const { plan, task, process } = locked;
+      // 默认转正日只在命令首次执行时读取与校验：重放命中台账不会走到这里（DEC-1016）
+      if (process) await requireIntegrationProcessLaunch(tx, ctx, locked, process);
       if (process || task.action?.assessmentType) {
         if (plan.status !== 'active' || task.status !== 'open')
           throw integrationConflict('INTEGRATION_TASK_NOT_OPEN', '融入任务当前不可办理');

@@ -207,7 +207,7 @@ async function applyBoundReceipt(
     instance.initiatorUserId !== actor.userId
   )
     return;
-  const allowed = taskAllowed && (await allowsBoundReceipt(() => adapter.authorizeReceipt(tx, actor, binding)));
+  const allowed = taskAllowed && (await allowsBoundReceipt(() => adapter.authorizeReceipt(tx, actor, plan, binding)));
   const outcome = allowed ? 'completed' : 'discarded';
   if (outcome === 'completed') {
     // 业务单和审批实例引用保存在绑定表，任务结果与审计沿原任务对象披露口径。
