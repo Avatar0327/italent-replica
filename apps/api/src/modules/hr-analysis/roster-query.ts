@@ -124,6 +124,7 @@ export async function listRoster(
         r.current_employee_status AS employee_status, r.last_work_date::text AS own_last_work_date,
         nx.last_work_date AS next_last_work_date, jl.name AS level_name, jp.name AS position_name,
         r.current_fields->>'department_id' AS department_id, r.current_fields->>'place' AS place,
+        r.current_fields->>'employ_type' AS employ_type,
         (SELECT et.name FROM employment_types et WHERE et.tenant_id=${ctx.tenantId}
           AND et.id::text=r.current_fields->>'employment_type') AS employment_type,
         r.current_fields->>'employment_form' AS employment_form,
@@ -157,8 +158,9 @@ function rosterRow(row: Row, asOf: string, organizations: Awaited<ReturnType<typ
     employeeName: row.employee_name,
     code: row.code,
     level: row.level_name ?? null,
-    // 以下四列只给全部人员列表（F-474-4c）用；花名册 / 报表的可见列里没有它们，trimRosterRow 会裁掉
     email: profile.email ?? null,
+    employType: row.employ_type ?? null,
+    // 以下三列只给全部人员列表（F-474-4c）用；花名册 / 报表的可见列里没有它们，trimRosterRow 会裁掉
     idType: profile.idType ?? null,
     positionName: row.position_name ?? null,
     departmentName: org?.levels.at(-1) ?? null,

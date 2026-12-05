@@ -20,15 +20,21 @@ const requiredProcessPorts = [
   'close',
 ] as const satisfies readonly (keyof IntegrationProcessAdapter)[];
 
-/** F-617 §1：全局类型与业务显式登记取交集。生产没有登记，配置和生命周期接线留待后续切片。 */
+/** F-617 §1：全局类型与业务显式登记取交集。停用的适配器只为已有绑定保留处理能力。 */
 export function integrationProcessAdapterFor(
   approvalType: string,
   registrations: IntegrationProcessRegistrations = {},
+  phase: 'launch' | 'bound' = 'launch',
 ): IntegrationProcessAdapter | undefined {
   if (!isApprovalType(approvalType) || APPROVAL_TYPES[approvalType].adapter === 'probation_assessment') return;
   const registration = Object.hasOwn(registrations, approvalType) ? registrations[approvalType] : undefined;
   const adapter = registration?.adapter;
-  if (registration?.enabled !== true || !adapter?.businessType) return;
+  if (
+    !registration ||
+    (phase === 'launch' && registration.enabled !== true) ||
+    adapter?.businessType !== APPROVAL_TYPES[approvalType].adapter
+  )
+    return;
   if (requiredProcessPorts.every((port) => typeof adapter[port] === 'function'))
     return adapter as IntegrationProcessAdapter;
 }
@@ -51,8 +57,16 @@ const names: Record<IntegrationPoolCategory, string> = {
   other: '其他',
 };
 
-function categoryEnabled(code: IntegrationPoolCategory): boolean {
+function categoryEnabled(code: string): boolean {
   return !INTEGRATION_POOL_DEFERRED_CATEGORIES.some((deferred) => deferred === code);
+}
+
+export function integrationProcessCategoryEnabled(code: string) {
+  return (
+    (INTEGRATION_POOL_CATEGORIES as readonly string[]).includes(code) &&
+    code !== 'probation_assessment' &&
+    categoryEnabled(code)
+  );
 }
 
 export function integrationPoolOptions() {

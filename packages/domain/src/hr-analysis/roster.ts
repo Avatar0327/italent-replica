@@ -38,7 +38,8 @@ export const ROSTER_COLUMNS: readonly RosterColumn[] = [
   person('major', '专业'),
   person('mobilePhone', '手机'),
   person('idNumber', '证件号码'),
-  // 规格 17：个人邮箱 = BackupMail（Email 是登录 / 主邮箱，不在名册里）
+  // 规格 17：个人邮箱 = BackupMail；邮箱 = Email（登录 / 主邮箱），F-551（DEC-1031）起作为独立列返回，字段权各随各的
+  person('email', '邮箱'),
   person('backupMail', '个人邮箱'),
   person('registAddress', '籍贯'),
   person('householdAddress', '户籍所在地'),
@@ -65,6 +66,7 @@ export const ROSTER_COLUMNS: readonly RosterColumn[] = [
     ],
   },
   record('employmentType', '人员类别'),
+  record('employType', '雇佣关系'),
   {
     key: 'companyTenureYears',
     label: '累计司龄（年）',
@@ -107,6 +109,13 @@ export const TERM_TYPE_LABELS: Readonly<Record<string, string>> = {
   task: '以完成一定工作任务为期限',
 };
 
+/** 雇佣关系的显示名（导出 CSV 用；与报表的雇佣关系列同一份文案）。 */
+export const EMPLOY_TYPE_LABELS: Readonly<Record<string, string>> = {
+  internal: '内部员工',
+  intern: '实习生',
+  external: '外部人员',
+};
+
 const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
 
 /**
@@ -126,6 +135,7 @@ export function rosterCellText(key: string, value: unknown): string {
   if (value === null || value === undefined) return '';
   if (key === 'employeeStatus') return EMPLOYEE_STATUS_LABELS[value as EmployeeStatusCode] ?? String(value);
   if (key === 'contractTermType') return TERM_TYPE_LABELS[String(value)] ?? String(value);
+  if (key === 'employType') return EMPLOY_TYPE_LABELS[String(value)] ?? String(value);
   if (typeof value === 'boolean') return value ? '是' : '否';
   return String(value);
 }
