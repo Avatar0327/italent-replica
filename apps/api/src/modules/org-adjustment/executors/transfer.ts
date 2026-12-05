@@ -131,7 +131,7 @@ export function transferExecutor(scopeOf: ApplicantScopeOf, executeSource?: OrgS
     if (outcome === 'busy') return outcome;
     for (const { row, departmentId, source } of plans) {
       const revision = (await lockEmploymentEmployee(tx, ctx, row.employeeId)).revision;
-      const current = { ...ctx, expectedRevision: revision };
+      const current = { ...ctx, expectedRevision: revision, carriedAncestorScope: scope.carriedAncestorScope };
       if (isSameDayEntry(source, adjustment.effectiveDate)) {
         await applySameDayEntry(tx, current, row, source, departmentId);
       } else {
