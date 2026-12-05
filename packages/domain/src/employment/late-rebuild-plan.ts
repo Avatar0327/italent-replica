@@ -21,7 +21,10 @@ interface RebuildRecord {
   readonly id: string;
   readonly date: string;
   readonly to: string | null;
+  /** 库中当前值（载荷）；`changes` 按它比。 */
   readonly values: ReadonlyMap<string, unknown>;
+  /** §6.5.2 第 1 步：有作废传播行的字段，从作废判定后仍有效的覆盖行取起点值。 */
+  readonly kept?: ReadonlyMap<string, unknown>;
   readonly fields: readonly RebuildField[];
   readonly derived?: readonly RebuildDerived[];
 }
@@ -82,8 +85,8 @@ const same = (left: unknown, right: unknown) => JSON.stringify(left ?? null) ===
 
 interface DerivedContext {
   readonly record: RebuildRecord;
-  readonly values: Map<string, unknown>;
-  readonly changes: string[];
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly write: (fieldCode: string, value: unknown) => void;
   readonly origins: RebuildStep['origins'][number][];
   readonly derive: RebuildDerivation[];
   readonly derivations: RebuildDerivations;
@@ -93,7 +96,7 @@ interface DerivedContext {
 /** 一个派生字段：折叠后的引用没变保持；锚点没命中记下待取；规则没产出保持；取到值先过目标级拒绝再写。 */
 function planDerived(
   field: RebuildDerived,
-  { record, values, changes, origins, derive, derivations, accepted }: DerivedContext,
+  { record, values, write, origins, derive, derivations, accepted }: DerivedContext,
 ) {
   const referenceId = values.get(field.refField);
   if (typeof referenceId !== 'string' || referenceId.toLowerCase() === field.currentRef?.toLowerCase()) return;
@@ -106,10 +109,7 @@ function planDerived(
   if (found === null) return;
   const changed = !same(record.values.get(field.fieldCode), found.value);
   if (!accepted(field.fieldCode, found.value, changed)) return;
-  if (changed) {
-    values.set(field.fieldCode, found.value);
-    changes.push(field.fieldCode);
-  }
+  write(field.fieldCode, found.value);
   origins.push({
     fieldCode: field.fieldCode,
     originKind: 'derive',
@@ -140,6 +140,14 @@ export function planLateRebuild(
     const skipped: RebuildStep['skipped'][number][] = [];
     const missing: RebuildFact[] = [];
     const derive: RebuildDerivation[] = [];
+    // 写入后的值与库中值不同才算改写：起点值、继承与派生先后写同一字段时以最后一次为准。
+    const write = (fieldCode: string, value: unknown) => {
+      values.set(fieldCode, value);
+      const listed = changes.indexOf(fieldCode);
+      const changed = !same(record.values.get(fieldCode), value);
+      if (changed && listed < 0) changes.push(fieldCode);
+      if (!changed && listed >= 0) changes.splice(listed, 1);
+    };
     // 引用字段换成与库中不同的值，先过目标级拒绝规则（§6.5.2）；返回 true 才写。
     const accepted = (fieldCode: string, value: unknown, changed: boolean) => {
       if (!changed || record.id === landingId || typeof value !== 'string' || !referenceFields.has(fieldCode))
@@ -157,15 +165,14 @@ export function planLateRebuild(
       else if (result !== true) skipped.push({ field: fieldCode.slice('preset:'.length), reason: result });
       return result === true;
     };
+    for (const [fieldCode, value] of record.kept ?? [])
+      if (accepted(fieldCode, value, !same(record.values.get(fieldCode), value))) write(fieldCode, value);
     for (const field of record.fields) {
       const { fieldCode } = field;
       const value = previous.values.get(fieldCode) ?? null;
       const changed = !same(record.values.get(fieldCode), value);
       if (!accepted(fieldCode, value, changed)) continue;
-      if (changed) {
-        values.set(fieldCode, value);
-        changes.push(fieldCode);
-      }
+      if (changed) write(fieldCode, value);
       if (changed || field.sourceRecordId !== previous.id)
         origins.push({
           ...field,
@@ -174,7 +181,7 @@ export function planLateRebuild(
         });
     }
     // §6.5.3：派生字段最后算，用折叠后的引用；引用没变就保持，不读配置也不记锚点。L 与目标同一规则。
-    const context = { record, values, changes, origins, derive, derivations, accepted };
+    const context = { record, values, write, origins, derive, derivations, accepted };
     for (const field of record.derived ?? []) planDerived(field, context);
     if (missing.length || derive.length) return { missing, derive };
     if (record.id === landingId && pendingCycleEmployType !== undefined) {

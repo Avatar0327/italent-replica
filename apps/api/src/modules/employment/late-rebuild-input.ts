@@ -22,7 +22,13 @@ import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import type { RebuildActor } from './late-rebuild.js';
-import { loadDerivationAnchors, loadFieldOrigins, type FieldOriginDraft } from './field-origin-store.js';
+import {
+  liveOriginSql,
+  loadDerivationAnchors,
+  loadFieldOrigins,
+  type FieldOriginDraft,
+  type FinalPosition,
+} from './field-origin-store.js';
 import { resolveDerivation } from './field-derivations.js';
 import { appendPayloadFieldOrigins } from './field-origin-write.js';
 import { loadJobObject } from '../job/read-model.js';
@@ -63,6 +69,8 @@ export interface RebuildInput {
   readonly cycle: string;
   readonly pendingCycleEmployType?: EmployType;
   readonly overlay: ReadonlySet<string>;
+  /** L 的最终位置：作废判定与锚点查询按它判（§6.5.2）。 */
+  readonly moved: FinalPosition;
 }
 
 function values({ fields, customFields }: ForwardValues) {
@@ -205,37 +213,26 @@ const DERIVATIONS = {
   'position-manager': { field: 'preset:directManagerId', reference: 'preset:positionId' },
 } as const;
 
-/** L 的来源行（forward-update 传播、关联的 derive-edit）只对排在 L 之后的目标有效（§6.5.2）。 */
-const LANDING_PROPAGATED_KINDS = ['forward-update', 'derive-edit'];
-
 /**
- * @param stale 最终位置排在 L 之前的目标：L 旧位置上发出的传播已作废，这些来源行不参与折叠，
- *   字段回到有效的人工覆盖或最终前驱的值。
+ * 目标各种类最新的有效来源行：按 L 的最终位置做统一作废判定（`liveOriginSql`），作废行不参与折叠，
+ * 字段回到仍有效的覆盖或最终前驱的值。`voided` 是有作废行的字段，重建从有效覆盖行重新取值。
  */
 async function loadRebuildTargetOrigins(
   tx: Tx,
   ctx: EmploymentContext,
   employeeId: string,
   ids: string[],
-  stale: { readonly landingId: string; readonly ids: readonly string[] },
+  moved: FinalPosition,
 ) {
   const table = employmentFieldOrigins;
-  const voided = stale.ids.length
-    ? sql`NOT (${inArray(table.businessId, [...stale.ids])} AND ${eq(table.sourceBusinessId, stale.landingId)}
-        AND ${inArray(table.originKind, LANDING_PROPAGATED_KINDS)})`
-    : undefined;
+  const live = liveOriginSql('"employment_field_origins"', moved);
+  const tenant = eq(table.tenantId, ctx.tenantId);
+  const scoped = and(tenant, eq(table.employeeId, employeeId), inArray(table.businessId, ids));
   const origins = ids.length
     ? await tx
         .selectDistinctOn([table.businessId, table.fieldCode, table.originKind])
         .from(table)
-        .where(
-          and(
-            eq(table.tenantId, ctx.tenantId),
-            eq(table.employeeId, employeeId),
-            inArray(table.businessId, ids),
-            voided,
-          ),
-        )
+        .where(and(scoped, live))
         .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
     : [];
   if (origins.some(({ originKind }) => !REBUILDABLE_KINDS.has(originKind))) return undefined;
@@ -245,7 +242,29 @@ async function loadRebuildTargetOrigins(
     if (group) group.push(row);
     else grouped.set(row.businessId, [row]);
   }
-  return grouped;
+  const voided = ids.length
+    ? await tx
+        .selectDistinct({ id: table.businessId, fieldCode: table.fieldCode })
+        .from(table)
+        .where(and(scoped, sql`NOT ${live}`))
+    : [];
+  return { grouped, voided: new Set(voided.map(({ id, fieldCode }) => `${id}|${fieldCode}`)) };
+}
+
+/** §6.5.2 第 1 步：有作废行的字段，起点是作废判定后仍有效的覆盖行的值，不沿用被旧传播改写的载荷。 */
+function keptValuesOf<Row extends OriginRow>(
+  id: string,
+  states: ReadonlyMap<string, FieldOriginState<Row>>,
+  voided: ReadonlySet<string>,
+) {
+  return new Map(
+    [...states].flatMap(([fieldCode, state]) => {
+      const { lastWriter } = effectiveOrigin(state);
+      return voided.has(`${id}|${fieldCode}`) && lastWriter && lastWriter === state.override
+        ? [[fieldCode, lastWriter.value] as const]
+        : [];
+    }),
+  );
 }
 
 /** §6.5.3：有效来源行是派生类的字段，规则和引用必须成对且对得上字段，否则无法判断依据，须人工重建。 */
@@ -342,10 +361,11 @@ export async function readRebuildInput(
   const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
   if (!timeline) return undefined;
   const { sorted, nextCycle } = timeline;
-  const landingIndex = sorted.findIndex(({ id }) => id === business.id);
-  const stale = { landingId: business.id, ids: sorted.slice(0, landingIndex).map(({ id }) => id) };
-  const grouped = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, stale);
-  if (!grouped) return undefined;
+  const { date, order } = sorted.find(({ id }) => id === business.id)!;
+  const moved = { id: business.id, date, order };
+  const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, moved);
+  if (!loaded) return undefined;
+  const { grouped, voided } = loaded;
   if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
   const targets = new Map(
     (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => [target.id, target]),
@@ -377,6 +397,7 @@ export async function readRebuildInput(
     date,
     to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
     values: values(id === business.id ? (record ?? business.payload) : targets.get(id)!),
+    kept: id === business.id ? undefined : keptValuesOf(id, fieldsOf(id), voided),
     derived: id === business.id ? ownDerived : derivedOf.get(id),
     fields: rebuildFieldsOf(id === business.id ? ownFields : fieldsOf(id)),
   }));
@@ -389,6 +410,7 @@ export async function readRebuildInput(
       : (await loadEmploymentCycle(tx, ctx, business.employeeId, cycle)).employType,
     originalPredecessor,
     overlay,
+    moved,
     predecessor: { id: originalPredecessor.id, values: values(originalPredecessor) },
   };
 }
@@ -445,9 +467,10 @@ async function readDerivation(
   derive: RebuildDerivation,
   a: string,
   configs: Map<string, RebuildDerivationResult>,
+  moved: FinalPosition,
 ): Promise<RebuildDerivationResult> {
   const { recordId, fieldCode, rule, referenceId } = derive;
-  const [anchor] = await loadDerivationAnchors(tx, ctx, recordId, [{ fieldCode, rule, referenceId }]);
+  const [anchor] = await loadDerivationAnchors(tx, ctx, recordId, [{ fieldCode, rule, referenceId }], moved);
   if (anchor) return { value: (anchor.value ?? null) as string | null };
   const key = JSON.stringify([rule, referenceId.toLowerCase()]);
   if (!configs.has(key)) configs.set(key, await readConfig(tx, ctx, employeeId, derive, a));
@@ -482,7 +505,7 @@ async function plan(
     for (const derive of result.derive) {
       const key = rebuildDerivationKey(derive);
       if (!derivations.has(key))
-        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs));
+        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.moved));
     }
   }
 }
