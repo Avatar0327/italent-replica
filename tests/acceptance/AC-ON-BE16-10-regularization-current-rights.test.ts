@@ -8,8 +8,9 @@ import { describe, expect, it } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
 import { EMPTY_SCOPE, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
+import { failWith500, withLedgerFault } from './support/f537-rollback.js';
 import { useSubjectMapping } from './support/f048.js';
-import { EMPLOYMENT, PLAN, PLAN_FIELDS, restrictedAuthorizer } from './support/integration-plans-world.js';
+import { base, EMPLOYMENT, PLAN, PLAN_FIELDS, restrictedAuthorizer } from './support/integration-plans-world.js';
 import {
   EMPLOYMENT as EMPLOYMENT_API,
   ONBOARDING,
@@ -120,16 +121,26 @@ describe('AC-ON-BE16-10 批准回执按发起人当前权限复核（P2-1）', (
   });
 });
 
-describe('AC-ON-BE16-10 首发按实际业务载荷验字段写权（P2-2）', () => {
-  it('缺转正日期字段写权：403，业务头、审批实例、绑定、台账与两侧 outbox 均零新增', async () => {
-    const w = await world('date-field');
-    const { plan, task } = await w.startPlan();
+// 第 5 轮审查 P2-2：首发先验字段写权与按钮、不读默认转正日，拒权时员工有没有预计试用结束日都看不出来
+describe('AC-ON-BE16-10 首发按业务载荷字段验写权与按钮（P2-2）', () => {
+  it.each([
+    ['转正日期字段写权', DATE_FIELD],
+    ['Employment.Submit 按钮', SUBMIT_BUTTON],
+  ])('撤%s：有无预计试用结束日都同形 403，业务头、审批实例、绑定、台账与两侧 outbox 均零新增', async (name, denied) => {
+    const w = await world(`write-${name}`);
+    const due = await w.startPlan();
+    const regular = await w.planFor((await w.person('融入正式员工', w.department)).employeeId);
     const before = await w.counts();
-    const denied = await w.launchWith(w.restricted(DATE_FIELD), task.id, task.revision, w.hr.id, 'f617c-date-field');
-    expect(denied.status, await denied.clone().text()).toBe(403);
+    const bodies: unknown[] = [];
+    for (const { task } of [due, regular]) {
+      const response = await w.launchWith(w.restricted(denied), task.id, task.revision, w.hr.id, `f617c-${task.id}`);
+      expect(response.status, await response.clone().text()).toBe(403);
+      bodies.push(await response.json());
+    }
+    expect(bodies[1]).toEqual(bodies[0]);
     expect(await w.counts()).toEqual(before);
-    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision });
-    const allowed = await w.launch(task.id, task.revision, 'f617c-date-field-ok');
+    expect(await w.readTask(due.plan.id)).toMatchObject({ status: 'open', revision: due.task.revision });
+    const allowed = await w.launch(due.task.id, due.task.revision, 'f617c-write-ok');
     expect(allowed.status, await allowed.clone().text()).toBe(200);
   });
 });
@@ -212,19 +223,51 @@ describe('AC-ON-BE16-10 F-120 回查与重放按现权复核（P2-3）', () => {
     expect(bodies[1]).toEqual(bodies[0]);
   });
 
-  // 第 4 轮审查 P2：同键异内容的 409 也是台账出口，须先按原命令复核现权，范围外与未用键同形 404（DEC-1016）
-  it('撤任职范围后旧键异内容与未用键同形 404；恢复范围后旧键异内容 409', async () => {
+  // 第 4、5 轮审查 P2：旧键的两种 409（同键异内容、原命令作废）都是台账出口，须先复核现权（DEC-1016）：
+  // 本任务的成功发起按原命令复核，表单回执与作废行按本次流程目标复核；范围外与未用键同形 404，恢复后才报原 409
+  it('撤任职范围后旧发起键、表单回执、作废行与未用键同形 404 且零写入；恢复范围后各报原 409', async () => {
     const w = await world('conflict');
-    const { task } = await w.launched('f617c-conflict');
+    const fields = [{ code: 'note', label: '备注', kind: 'text', required: true }];
+    const form = await w.created(`${base}/task-pool`, w.poolBody({ type: 'form', fields }, 'administrative'));
+    const { plan, task } = await w.startPlan(w.hr.id, [form.id]);
+    const formTask = await w.readTask(plan.id, 'form');
+    const filled = await w.post(
+      w.completePath(formTask.id),
+      { values: { note: '合成' } },
+      formTask.revision,
+      'f617c-form',
+    );
+    expect(filled.status, await filled.clone().text()).toBe(200);
+    const faulty = tenantApi(withLedgerFault(database().db, failWith500), {
+      clock: w.clock,
+      authorize: w.deny(() => false),
+    });
+    const failed = await w.launchWith(faulty, task.id, task.revision, w.hr.id, 'f617c-voided');
+    expect(failed.status, await failed.clone().text()).toBeGreaterThanOrEqual(500);
+    expect((await w.launch(task.id, task.revision, 'f617c-conflict')).status).toBe(200);
+    const keys = [
+      ['f617c-conflict', 1],
+      ['f617c-form', 1],
+      ['f617c-voided', 0],
+      [undefined, 1],
+    ] as const;
+    const before = await w.counts();
     const bodies: unknown[] = [];
-    for (const commandId of ['f617c-conflict', undefined]) {
-      const denied = await w.launchWith(apiWith(w, outOfScope()), task.id, task.revision + 1, w.hr.id, commandId);
+    for (const [commandId, offset] of keys) {
+      const denied = await w.launchWith(apiWith(w, outOfScope()), task.id, task.revision + offset, w.hr.id, commandId);
       expect(denied.status, await denied.clone().text()).toBe(404);
       bodies.push(await denied.json());
     }
-    expect(bodies[1]).toEqual(bodies[0]);
-    const conflict = await w.launch(task.id, task.revision + 1, 'f617c-conflict');
-    expect([conflict.status, (await errorOf(conflict)).code]).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
+    expect(bodies.slice(1)).toEqual([bodies[0], bodies[0], bodies[0]]);
+    expect(await w.counts()).toEqual(before);
+    const codes: unknown[] = [];
+    for (const [commandId, offset] of keys.slice(0, 3)) {
+      const conflict = await w.launch(task.id, task.revision + offset, commandId!);
+      codes.push([conflict.status, (await errorOf(conflict)).code]);
+    }
+    const voided = [409, 'COMMAND_VOIDED'];
+    expect(codes).toEqual([[409, 'IDEMPOTENCY_CONFLICT'], [409, 'IDEMPOTENCY_CONFLICT'], voided]);
+    expect(await w.counts()).toEqual(before);
   });
 
   it('撤办理关系后：回查按不存在处理，重放被拒', async () => {
@@ -243,7 +286,8 @@ describe('AC-ON-BE16-10 F-120 回查与重放按现权复核（P2-3）', () => {
 });
 
 describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写入（P2-8）', () => {
-  it('HR 的任职数据范围外：有无预计试用结束日都是同形 404 且零写入；范围内缺结束日才报缺日期', async () => {
+  // 授权不读试用信息（第 5 轮 P2-2）：正式员工的具体原因由原建单入口在授权之后报出，与 /regularizations 同序
+  it('HR 的任职数据范围外：有无预计试用结束日都是同形 404 且零写入；范围内才报非试用员工的具体原因', async () => {
     const w = await world('scope');
     const due = await w.startPlan();
     const regular = await w.planFor((await w.person('融入正式员工', w.department)).employeeId);
@@ -256,8 +300,8 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     }
     expect(bodies[1]).toEqual(bodies[0]);
     expect(await w.counts()).toEqual(before);
-    const missing = await w.launch(regular.task.id, regular.task.revision, 'f617c-scope-regular');
-    expect((await errorOf(missing)).details?.reason).toBe('PROBATION_END_DATE_MISSING');
+    const specific = await w.launch(regular.task.id, regular.task.revision, 'f617c-scope-regular');
+    expect([specific.status, (await errorOf(specific)).details?.reason]).toEqual([409, 'ACTIVE_EMPLOYMENT_REQUIRED']);
     const allowed = await w.launch(due.task.id, due.task.revision, 'f617c-scope-in');
     expect(allowed.status, await allowed.clone().text()).toBe(200);
   });
@@ -282,6 +326,32 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     expect(await w.counts()).toEqual(before);
     const allowed = await w.launch(task.id, task.revision, 'f617c-linkage-full');
     expect(allowed.status, await allowed.clone().text()).toBe(200);
+  });
+
+  // 第 5 轮审查 P2-3：员工主档由 HR 建，独立转正申请由别人从原入口提交。只有“使用用户”维度的 HR 看得到员工、
+  // 看不到这张申请（DEC-177）：与员工越范围同形 404，不披露原单；看得到原单时才报审批中冲突
+  it('互斥命中看不到的独立转正申请：与员工越范围同形 404 且零写入；看得到时 409 审批中', async () => {
+    const w = await world('duplicate');
+    const due = await w.probationer('融入申请员工', { createdBy: w.hr.id });
+    await w.startPlan();
+    const { task } = await w.planFor(due.employeeId);
+    const items = [{ employeeId: due.employeeId, revision: await w.employeeRevision(due.employeeId) }];
+    const body = { mode: 'application', probationResult: 'normal', effectiveDate: '2026-12-01', items };
+    const applied = await w.request(await w.member('转正申请人'), 'POST', `${EMPLOYMENT_API}/regularizations`, {
+      body,
+    });
+    expect(((await applied.json()) as { items: unknown[] }).items[0]).toMatchObject({ status: 'succeeded' });
+    const before = await w.counts();
+    const bodies: unknown[] = [];
+    for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope()]) {
+      const denied = await w.launchWith(apiWith(w, authorize), task.id, task.revision);
+      expect(denied.status, await denied.clone().text()).toBe(404);
+      bodies.push(await denied.json());
+    }
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(await w.counts()).toEqual(before);
+    const visible = await w.launch(task.id, task.revision, 'f617c-duplicate');
+    expect([visible.status, (await errorOf(visible)).details?.reason]).toEqual([409, 'PROBATION_PROCESS_IN_REVIEW']);
   });
 
   // 实际融入办理人 HR 只配融入权、拒源业务权（不用默认 allowAll）：能读本融入任务，但响应不披露业务单与实例；
