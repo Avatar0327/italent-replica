@@ -72,6 +72,45 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     });
   });
 
+  it('DEC-1100 有职位编辑权的本人可选择新部门职位，并以员工输入落地', async () => {
+    const { s, person, target, post } = await world('f029-position-authorized');
+    await person.positionEdit(true);
+    const positionId = await s.jobs.position(post, target);
+    const options = await ownOptions(s, person.userId, target);
+    const body = { ...options.body, fields: { ...options.body.fields, positionId } };
+    const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, { ...options, body }), 201);
+    const preview = await s.w.json(await s.api.request('POST', `${OWN}/preview`, { ...s.w.as(person.userId), body }));
+    expect(preview).toMatchObject({
+      positionCleared: false,
+      form: { fieldModes: { 'preset:positionId': 'editable' } },
+      fields: { departmentId: target, positionId },
+    });
+    expect(await s.origin(saved.id, 'positionId')).toEqual({ value: positionId, kind: 'employee-input' });
+    await approve(s, saved, person.userId);
+    await land(s, saved);
+    expect(await s.w.business(saved.id)).toMatchObject({ record: { fields: { departmentId: target, positionId } } });
+  });
+
+  it('DEC-1100 无职位编辑权的本人指定新部门职位返回 FORBIDDEN', async () => {
+    const { s, person, target, post } = await world('f029-position-forbidden');
+    const positionId = await s.jobs.position(post, target);
+    const options = await ownOptions(s, person.userId, target);
+    const body = { ...options.body, fields: { ...options.body.fields, positionId } };
+    const response = await s.api.request('POST', OWN, { ...options, body });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  });
+
+  it('DEC-1100 有职位编辑权也不能选择其他部门的职位', async () => {
+    const { s, person, target, position } = await world('f029-position-outside');
+    await person.positionEdit(true);
+    const options = await ownOptions(s, person.userId, target);
+    const body = { ...options.body, fields: { ...options.body.fields, positionId: position } };
+    const response = await s.api.request('POST', OWN, { ...options, body });
+    expect(response.status, await response.clone().text()).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { details: { field: 'positionId' } } });
+  });
+
   it('本人草稿改 B 后回落，备注保存不改变来源；改回 A 则恢复', async () => {
     const { s, person, target, position } = await world('f029-restore');
     const draft = await s.draftOf(person);

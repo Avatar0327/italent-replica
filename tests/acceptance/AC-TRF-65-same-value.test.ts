@@ -60,7 +60,7 @@ const forbidden = async (response: Response) => {
   expect(response.status, await response.clone().text()).toBe(403);
 };
 
-/** 甲（DEC-950 原例）：构造 F-029 启用前已保存的员工自填值，再走真实同值命令 K0。 */
+/** 甲（DEC-950 原例）：员工按 DEC-1100 新建并自填职位，随后走同值命令 K0。 */
 async function alpha(label: string) {
   const s = await selfWorld(database().db, label);
   const base = await s.catalog();
@@ -76,27 +76,7 @@ async function alpha(label: string) {
     positionId: base.position,
   });
   await person.positionEdit(true);
-  const draft = await s.draftOf(person);
-  await ok(await s.hrEditDraft(draft.id, { positionId: p1 }, draft.revision));
-  // F-029 封住了员工写入新职位的真实入口。沿用真实 HR 写出的载荷，仅构造待测的最后写入来源。
-  await withTenant(s.w.db, s.w.tenant.id, async (tx) => {
-    const [version] = resultRows<{ id: string }>(
-      await tx.execute(sql`
-        SELECT id FROM employment_payload_versions
-        WHERE tenant_id=${s.w.tenant.id} AND business_id=${draft.id}::uuid ORDER BY version_no DESC LIMIT 1
-      `),
-    );
-    await appendFieldOrigins(tx, { tenantId: s.w.tenant.id, userId: person.userId, now: s.w.clock() }, [
-      {
-        businessId: draft.id,
-        payloadVersionId: version!.id,
-        employeeId: person.employeeId,
-        fieldCode: 'preset:positionId',
-        originKind: 'employee-input',
-        value: p1,
-      },
-    ]);
-  });
+  const draft = await s.draftOf(person, { positionId: p1 });
   const revision = (await s.show(draft.id)).revision;
   const k0 = { key: `k0-${label}`, revision, body: { fields: { positionId: p1 } } };
   const first = await ok(await s.patch(person, draft.id, k0.body, k0));
@@ -352,7 +332,7 @@ describe('AC-TRF-65 ④ 新建、预览带这四个字段任一个（值、null�
     { name: '本人预览', path: () => '/api/tenant/self-service/transfer/preview' },
   ] as const;
 
-  it('四个入口 × 四字段 × 三种值（同值、null、大写 UUID）全部 403，不因同值放行', async () => {
+  it('无职位编辑权时，四个入口 × 四字段 × 三种值（同值、null、大写 UUID）全部 403', async () => {
     const b = await beta('f036s4-65-4');
     const same: Record<Four, string> = {
       positionId: b.base.position,
@@ -395,7 +375,7 @@ describe('AC-TRF-65 ④ 新建、预览带这四个字段任一个（值、null�
     expect(seen).toHaveLength(ENTRIES.length * FOUR.length * 3);
   });
 
-  it('通用员工预览：有无职位编辑权限，显式传职位均返回 403（DEC-232）', async () => {
+  it('通用员工预览：显式职位按字段编辑权判定（DEC-1100）', async () => {
     const a = await alpha('f036s4-65-4-dec205');
     await a.person.positionEdit(false);
     const preview = (positionId: unknown) =>
@@ -413,7 +393,7 @@ describe('AC-TRF-65 ④ 新建、预览带这四个字段任一个（值、null�
       });
     await forbidden(await preview(a.p1));
     await a.person.positionEdit(true);
-    await forbidden(await preview(a.p1));
+    await ok(await preview(a.p1));
   });
 });
 
@@ -444,10 +424,10 @@ describe('AC-TRF-65 ④′ 通用员工预览只按请求里真正编辑的业�
     return { s, base, person, preview };
   }
 
-  it('最小字段授权：省略职位的预览仍是 200，显式带职位 403', async () => {
+  it('最小字段授权：省略或显式提交有编辑权的职位均可预览', async () => {
     const m = await minimal('f036s4-65-4p-allow');
     await ok(await m.preview({}));
-    await forbidden(await m.preview({ positionId: m.base.position }));
+    await ok(await m.preview({ positionId: m.base.position }));
   });
 
   it('同一最小授权收回职位编辑权后，带职位的预览仍是 403（字段权限先于表单校验）', async () => {
