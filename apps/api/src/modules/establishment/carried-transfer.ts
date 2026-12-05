@@ -1,5 +1,16 @@
-import { and, eq, establishmentObjects, inArray, sql, transferEstablishmentAllocations, type Tx } from '@italent/db';
-import { tenantLocalDate } from '@italent/domain';
+import {
+  and,
+  desc,
+  eq,
+  establishmentObjects,
+  inArray,
+  lte,
+  orgVersions,
+  sql,
+  transferEstablishmentAllocations,
+  type Tx,
+} from '@italent/db';
+import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { employmentCapacityContext } from '../permission/module-capacity-authorization.js';
 import type { EmploymentContext, PresetFields } from '../employment/types.js';
@@ -11,7 +22,14 @@ import { readCapacity, type CapacityRecord } from './capacity-read.js';
 import { updateCapacity } from './capacity-service.js';
 import { loadScheme, type SchemeRecord } from './schemes.js';
 import { audit, lockEstablishment, rowsOf, type EstablishmentContext } from './store.js';
-import { carriedCandidates } from './carried-candidates.js';
+import { authorizeCarriedCandidates, carriedAncestorCandidates, findCarriedCandidates } from './carried-candidates.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+} from '../permission/module-access.js';
+import { authorizeOrgResult } from '../permission/org-result-scope.js';
+import { deferredCarriedScope } from './carried-scope.js';
 
 type Allocation = typeof transferEstablishmentAllocations.$inferSelect;
 type Delta = Pick<
@@ -43,57 +61,60 @@ export async function carryEstablishment(
   source: Partial<PresetFields>,
   target: Partial<PresetFields>,
 ) {
-  const context = await employmentCapacityContext(tx, ctx);
-  await lockEstablishment(tx, context, { initializeDefault: false });
-  if (!source.departmentId || !target.departmentId)
-    throw new AppError('VALIDATION_FAILED', '带编调动必须有调出和调入部门');
+  await lockEstablishment(tx, ctx, { initializeDefault: false });
+  const base = await employmentCapacityContext(tx, ctx);
+  const sourceId = source.departmentId;
+  if (!sourceId || !target.departmentId) throw new AppError('VALIDATION_FAILED', '带编调动必须有调出和调入部门');
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const records = await carriedCandidates(
-    tx,
-    context,
-    [source.departmentId, target.departmentId],
-    effectiveDate,
-    today,
-  );
-  const capacities: { record: CapacityRecord; scheme: SchemeRecord }[] = [];
-  for (const { id } of records) {
-    try {
-      const record = await readCapacity(tx, ctx.tenantId, id, today);
-      const scheme = await loadScheme(tx, ctx.tenantId, record.schemeId, today);
-      if (scheme.enabled && !scheme.excludedOrgIds.includes(record.orgId)) capacities.push({ record, scheme });
-    } catch (error) {
-      // 与 targetCapacities 同口径：尚未生效的对象不参与有效方案唯一性判断。
-      if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
-    }
-  }
-  const sources = capacities.filter(({ record }) => record.orgId === source.departmentId);
-  const targets = capacities.filter(({ record }) => record.orgId === target.departmentId);
+  const orgIds = [sourceId, target.departmentId];
+  const records = await findCarriedCandidates(tx, ctx.tenantId, orgIds, effectiveDate, today);
+  const sourcesAtLevel = records.filter(({ orgId }) => orgId === sourceId);
+  const ancestorScope =
+    ctx.carriedAncestorScope ?? (ctx.authorize ? undefined : () => deferredCarriedScope(tx, ctx, businessId, today));
+  // 上级查找解析的执行时范围适用于整笔调编，先授权全部参与对象，再读取任一方的详情。
+  const currentScope = sourcesAtLevel.length ? undefined : await ancestorScope?.();
+  const context = currentScope
+    ? { ...base, ...currentScope, authorizeCapacity: base.authorizeCapacity ?? currentScope.authorizeCapacityScope }
+    : base;
+  await authorizeCarriedCandidates(tx, context, orgIds, records);
+  const sourceRecords = sourcesAtLevel.length
+    ? sourcesAtLevel
+    : await carriedAncestorCandidates(tx, context, sourceId, effectiveDate, today);
+  const targetRecords = records.filter(({ orgId }) => orgId === target.departmentId);
+  const existing = await carriedAllocations(tx, ctx.tenantId, businessId);
+  await authorizeAllocationCapacities(tx, ctx, context, existing);
+  const sources = await readCarriedTargets(tx, context, sourceRecords, today);
+  const targets = await readCarriedTargets(tx, context, targetRecords, today);
   // TODO(需取证 #78)：多方案并存时不能自行决定转移哪一个方案或同时调编。
   if (sources.length > 1 || targets.length > 1)
     throw new AppError('CONFLICT', '带编调动的编制方案不唯一，分配规则待确认', {
       reason: 'ESTABLISHMENT_SCHEME_AMBIGUOUS',
     });
+  const [leaving] = sources;
+  const [joining] = targets;
+  const { matchesOccupancy } = await import('./employment-check.js');
+  // DEC-279②、编制规格 §11：以调动前任职判占编，包括方案排除的调出部门。
+  if (
+    !leaving ||
+    leaving.scheme.excludedOrgIds.includes(sourceId) ||
+    !matchesOccupancy(source, leaving.scheme.occupancyRanges)
+  ) {
+    return rejectUnoccupiedSource(tx, ctx, sourceId, effectiveDate);
+  }
   // TODO(需取证 #78)：缺少成对编制对象时不自动创建，也不只调整一边。
   if (
-    !sources.length ||
-    !targets.length ||
-    sources.length !== targets.length ||
-    sources.some(
-      ({ record }) =>
-        !targets.some(
-          ({ record: other }) => other.schemeId === record.schemeId && other.periodStart === record.periodStart,
-        ),
-    )
+    !joining ||
+    leaving.record.schemeId !== joining.record.schemeId ||
+    leaving.record.periodStart !== joining.record.periodStart
   )
     throw new AppError('CONFLICT', '调出和调入部门须有相同方案与周期的编制', { reason: 'ESTABLISHMENT_PAIR_REQUIRED' });
-  const deltas: Delta[] = [];
-  for (const { record, scheme } of sources) deltas.push(delta(record, scheme, source.positionId, -1));
-  for (const { record, scheme } of targets) deltas.push(delta(record, scheme, target.positionId, 1));
-  const existing = await carriedAllocations(tx, ctx.tenantId, businessId);
+  const deltas = [
+    delta(leaving.record, leaving.scheme, source.positionId, -1),
+    delta(joining.record, joining.scheme, target.positionId, 1),
+  ];
   if (signature(existing) === signature(deltas)) return;
   // 编辑 / 重提 / 迟到跨周期复查：旧分配的回退与新分配的调编是同一个净变化单元（F-400 r4，DEC-431①），
   // 每个编制对象只写一次最终值；分两段写时，回退旧分配的中间值可能越过整数上限或细分下限，而最终状态合法。
-  await authorizeAllocationCapacities(tx, ctx, context, existing);
   const changes = [
     ...existing.map((row) => ({ businessId, action: 'reverse' as const, change: reversal(row) })),
     ...deltas.map((change) => ({ businessId, action: 'adjust' as const, change })),
@@ -114,6 +135,59 @@ export async function carryEstablishment(
     );
     if (business) await assertReleasedEstablishment(tx, ctx, businessId, business.employeeId, existing);
   }
+}
+
+async function rejectUnoccupiedSource(tx: Tx, ctx: EmploymentContext, orgId: string, effectiveDate: string) {
+  const name = await carriedSourceName(tx, ctx, orgId, effectiveDate);
+  throw new AppError(
+    'CONFLICT',
+    `找不到调动前部门【${name}】及其上级部门对应周期的编制，或该人员调动前不占编，无法执行带编制调动`,
+    { reason: 'ESTABLISHMENT_PAIR_REQUIRED' },
+  );
+}
+
+/** DEC-279 原文只带调出部门名；不能通过校验回执或后台失败记录补出不可见的组织字段。 */
+async function carriedSourceName(tx: Tx, ctx: EmploymentContext, orgId: string, effectiveDate: string) {
+  if (!ctx.authorize) return '';
+  const deps = { authorize: authorizeInTransaction(ctx.authorize, tx), clock: () => ctx.now };
+  const objectCode = MODULE_OBJECTS.organization.code;
+  if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: objectCode }))) return '';
+  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, objectCode, tx);
+  if (fields && !fields.has('name')) return '';
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, objectCode);
+  try {
+    await authorizeOrgResult(tx, ctx, scope, orgId, false);
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') return '';
+    throw error;
+  }
+  const [org] = await tx
+    .select({ name: orgVersions.name })
+    .from(orgVersions)
+    .where(
+      and(
+        eq(orgVersions.tenantId, ctx.tenantId),
+        eq(orgVersions.orgId, orgId),
+        lte(orgVersions.startDate, effectiveDate),
+      ),
+    )
+    .orderBy(desc(orgVersions.startDate), desc(orgVersions.versionNo))
+    .limit(1);
+  return org?.name ?? '';
+}
+
+async function readCarriedTargets(
+  tx: Tx,
+  ctx: EstablishmentContext,
+  candidates: readonly { id: string }[],
+  today: string,
+) {
+  const targets: { record: CapacityRecord; scheme: SchemeRecord }[] = [];
+  for (const { id } of candidates) {
+    const target = await readCarriedTarget(tx, ctx, id, today);
+    if (target) targets.push(target);
+  }
+  return targets;
 }
 
 /**

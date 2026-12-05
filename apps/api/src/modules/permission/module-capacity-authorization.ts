@@ -11,14 +11,9 @@ import {
   getModuleViewableFieldsInTransaction,
   resolveModuleScopeInTransaction,
 } from './module-access.js';
-import type { CapacityScopeTarget, EstablishmentContext } from '../establishment/store.js';
+import type { CapacityScopeChecks, CapacityScopeTarget, EstablishmentContext } from '../establishment/store.js';
 
-/** HTTP 提供事务内钩子；自动补月、跨期调整、复制和同步祖先不能越过发起人的范围/字段权限。 */
-export function capacityContext(
-  deps: Pick<TenantRouteDeps, 'authorize'>,
-  ctx: ScopeBusinessContext,
-  scope: ModuleScope,
-): EstablishmentContext {
+export function capacityScopeChecks(ctx: ScopeBusinessContext, scope: ModuleScope): CapacityScopeChecks {
   const authorizeCapacityScope = async (tx: Tx, change: CapacityScopeTarget) => {
     const creator =
       change.operation === 'create'
@@ -37,6 +32,22 @@ export function capacityContext(
       throw error;
     }
   };
+  return {
+    // 对象创建人规则必须通过候选 ID 判断，其余范围先按组织挡住，避免读取范围外上级的编制候选。
+    authorizeCapacityLookup: async (tx, orgId) => {
+      if (!hasCreatorScope(scope)) await authorizeCapacityScope(tx, { operation: 'update', orgId });
+    },
+    authorizeCapacityScope,
+  };
+}
+
+/** HTTP 提供事务内钩子；自动补月、跨期调整、复制和同步祖先不能越过发起人的范围/字段权限。 */
+export function capacityContext(
+  deps: Pick<TenantRouteDeps, 'authorize'>,
+  ctx: ScopeBusinessContext,
+  scope: ModuleScope,
+): EstablishmentContext {
+  const checks = capacityScopeChecks(ctx, scope);
   // 与 GET /schemes/:id 同口径：详情页方案看全部（或创建人规则）命中，且方案 name 字段可读，才披露方案名称
   const canDiscloseSchemeName = async (tx: Tx, schemeId: string) => {
     const bound = { authorize: authorizeInTransaction(deps.authorize, tx), clock: () => ctx.now };
@@ -64,9 +75,9 @@ export function capacityContext(
   return {
     ...ctx,
     canDiscloseSchemeName,
-    authorizeCapacityScope,
+    ...checks,
     authorizeCapacity: async (tx, change) => {
-      await authorizeCapacityScope(tx, change);
+      await checks.authorizeCapacityScope(tx, change);
       await writeFields(
         { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) },
         ctx,
