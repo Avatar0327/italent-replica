@@ -72,8 +72,8 @@ export async function regularizationWorld(db: Db, label: string) {
   /** 计划里的融入任务；`kind` 缺省取转正申请（流程动作）任务。 */
   const readTask = async (planId: string, kind: 'process' | 'form' = 'process') =>
     (
-      await rows<{ id: string; status: string; revision: number }>(
-        sql`SELECT id::text, status, revision FROM onboarding_integration_tasks
+      await rows<{ id: string; status: string; revision: number; result: unknown }>(
+        sql`SELECT id::text, status, revision, result FROM onboarding_integration_tasks
           WHERE tenant_id=${tenantId} AND plan_id=${planId}::uuid AND COALESCE(action->>'type', 'form')=${kind}`,
       )
     )[0]!;

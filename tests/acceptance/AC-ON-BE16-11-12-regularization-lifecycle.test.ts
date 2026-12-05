@@ -399,7 +399,7 @@ describe('AC-ON-BE16-11 待办、新一代与旧回执隔离（P2-7）', () => {
     const restarted = await planAction(w, plan.id, 'restart', await planRevision(w, plan.id));
     expect(restarted.status, await restarted.clone().text()).toBeLessThan(300);
     const fresh = ((await restarted.json()) as { id: string }).id;
-    expect(await w.readTask(fresh, 'form')).toMatchObject({ status: 'completed' });
+    expect(await w.readTask(fresh, 'form')).toMatchObject({ status: 'completed', result: { note: '合成' } });
     const next = await w.readTask(fresh);
     const discards = await auditCount(w, DISCARD);
     const relaunch = await w.launch(next.id, next.revision, 'f617c-exit-restore-new');

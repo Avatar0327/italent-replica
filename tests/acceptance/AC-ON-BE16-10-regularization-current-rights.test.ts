@@ -7,10 +7,15 @@ import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
-import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import { EMPTY_SCOPE, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
 import { useSubjectMapping } from './support/f048.js';
 import { EMPLOYMENT, PLAN, PLAN_FIELDS, restrictedAuthorizer } from './support/integration-plans-world.js';
-import { regularizationWorld, type RegularizationWorld } from './support/integration-regularization-world.js';
+import {
+  EMPLOYMENT as EMPLOYMENT_API,
+  ONBOARDING,
+  regularizationWorld,
+  type RegularizationWorld,
+} from './support/integration-regularization-world.js';
 import { tenantApi } from './support/tenant-api.js';
 import { uniqueSuffix } from './support/unique.js';
 
@@ -22,20 +27,49 @@ const apiWith = (w: RegularizationWorld, authorize: Authorizer) =>
   tenantApi(database().db, { clock: w.clock, authorize });
 /** 只撤任职数据范围：融入计划范围与其余授权齐全。 */
 const outOfScope = (employment: string[] = []) => restrictedAuthorizer({ employment, plan: 'all' });
-/** 任职数据范围只有“使用用户”维度（本人建的员工与业务），其余同 outOfScope。 */
-const ownRecordsOnly = (creatorId: string) => {
+/** 任职数据范围只有给定的维度（按业务日解析），其余同 outOfScope。 */
+const employmentTerms = (terms: (asOf: string) => ScopeTerm[]) => {
   const authorize: Authorizer = () => true;
-  const using = { dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId };
   registerScopeProvider(authorize, {
     authorize: async () => true,
     fields: async (_tenant, _user, code) => new Set(code === PLAN ? PLAN_FIELDS : ['*']),
-    scope: async ({ objectCode }) =>
+    scope: async ({ objectCode, asOf }) =>
       objectCode === EMPLOYMENT
-        ? { ...EMPTY_SCOPE, hasDataPermission: true, terms: [using] }
+        ? { ...EMPTY_SCOPE, hasDataPermission: true, terms: terms(asOf) }
         : { ...EMPTY_SCOPE, all: true, hasDataPermission: true },
   });
   return authorize;
 };
+/** 任职数据范围只有“使用用户”维度（本人建的员工与业务）。 */
+const ownRecordsOnly = (creatorId: string) =>
+  employmentTerms(() => [{ dimension: 'using_user', orgIds: [], personIds: [], creatorId }]);
+/** 任职数据范围只剩一个部门（按组织查在岗人员）：调入该部门的员工在范围内，仍归原部门的旧单按部门落在范围外。 */
+const departmentOnly = (tenantId: string, orgId: string) =>
+  employmentTerms((asOf) => [
+    {
+      dimension: 'organization',
+      orgIds: [orgId],
+      personIds: [],
+      personQuery: { kind: 'organization', tenantId, asOf },
+    },
+  ]);
+/** 只有融入办理权：任职对象、任职按钮与任职数据范围一律拒绝（源业务权限全撤），融入对象与其余授权齐全。 */
+const integrationOnly = () => {
+  const authorize: Authorizer = (request) => !request.resource?.includes('Employment');
+  registerScopeProvider(authorize, {
+    authorize: async (request) => authorize(request),
+    fields: async (_tenant, _user, code) => new Set(code === PLAN ? PLAN_FIELDS : code === EMPLOYMENT ? [] : ['*']),
+    scope: async ({ objectCode }) =>
+      objectCode === EMPLOYMENT ? EMPTY_SCOPE : { ...EMPTY_SCOPE, all: true, hasDataPermission: true },
+  });
+  return authorize;
+};
+/** 台账里复制一条同发起人、同响应的命令，但没有对应绑定：对照“缺绑定”。 */
+const orphanOf = (w: RegularizationWorld, from: string, to: string) =>
+  w.rows(sql`INSERT INTO command_ledger (tenant_id, command_id, request_hash, response_status, response_body,
+      created_at, actor_user_id, command_type)
+    SELECT tenant_id, ${to}::text, request_hash, response_status, response_body, created_at, actor_user_id,
+      command_type FROM command_ledger WHERE tenant_id=${w.tenant.id} AND command_id=${from}`);
 const errorOf = async (response: Response) =>
   ((await response.json()) as { error: { code: string; details?: { reason?: string } } }).error;
 /** F-120 成功摘要的完整形状：只披露融入任务，不带业务单与审批实例。 */
@@ -135,12 +169,47 @@ describe('AC-ON-BE16-10 F-120 回查与重放按现权复核（P2-3）', () => {
       expect(lookup.status, await lookup.clone().text()).toBe(200);
       expect(await lookup.json()).toEqual(summary(commandId, current.id, revision));
     }
-    await w.rows(sql`INSERT INTO command_ledger (tenant_id, command_id, request_hash, response_status, response_body,
-        created_at, actor_user_id, command_type)
-      SELECT tenant_id, 'f617c-orphan', request_hash, response_status, response_body, created_at, actor_user_id,
-        command_type FROM command_ledger WHERE tenant_id=${w.tenant.id} AND command_id='f617c-gen-b'`);
+    await orphanOf(w, 'f617c-gen-b', 'f617c-orphan');
     const orphan = await w.request(w.hr.id, 'GET', resultOf('f617c-orphan'));
     expect(orphan.status, await orphan.clone().text()).toBe(404);
+  });
+
+  // DEC-1016：审批未通过后关闭试用期，默认转正日没了，任务仍待办、员工仍在同一周期。回查与重放不读默认转正日，
+  // 按原单已落库的日期复核。员工调去乙部门、HR 只剩乙部门范围时，员工在范围内，404 来自旧单（甲部门）的写范围，
+  // 与缺绑定的响应体相同。
+  it('默认转正日被清空后全权仍回查到原成功回执、重放原样返回；旧单越范围与缺绑定同形 404', async () => {
+    const w = await world('lookup-cleared');
+    const { plan, task, businessId } = await w.launched('f617c-cleared');
+    await w.approveAs(businessId, w.staff.userId);
+    await w.decideAs(businessId, w.head.userId, 'disagree');
+    const away = await w.org(`融入乙部门${uniqueSuffix()}`);
+    const employee = `${EMPLOYMENT_API}/employees/${w.staff.employeeId}`;
+    const moved = await w.request(w.hr.id, 'POST', `${employee}/businesses`, {
+      ifMatch: await w.employeeRevision(w.staff.employeeId),
+      body: { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-01', fields: { departmentId: away } },
+    });
+    expect(moved.status, await moved.clone().text()).toBe(201);
+    const ifMatch = await w.employeeRevision(w.staff.employeeId);
+    const cleared = await w.request(w.hr.id, 'PUT', `${employee}/probation`, {
+      ifMatch,
+      body: { hasProbation: false },
+    });
+    expect(cleared.status, await cleared.clone().text()).toBe(200);
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open' });
+    const lookup = await w.request(w.hr.id, 'GET', resultOf('f617c-cleared'));
+    expect(lookup.status, await lookup.clone().text()).toBe(200);
+    expect(await lookup.json()).toEqual(summary('f617c-cleared', task.id, task.revision + 1));
+    const replay = await w.launch(task.id, task.revision, 'f617c-cleared');
+    expect(replay.status, await replay.clone().text()).toBe(200);
+    await orphanOf(w, 'f617c-cleared', 'f617c-cleared-orphan');
+    const scoped = apiWith(w, departmentOnly(w.tenant.id, away));
+    const bodies: unknown[] = [];
+    for (const commandId of ['f617c-cleared', 'f617c-cleared-orphan']) {
+      const denied = await scoped.request('GET', resultOf(commandId), { tenant: w.tenant.id, user: w.hr.id });
+      expect(denied.status, await denied.clone().text()).toBe(404);
+      bodies.push(await denied.json());
+    }
+    expect(bodies[1]).toEqual(bodies[0]);
   });
 
   it('撤办理关系后：回查按不存在处理，重放被拒', async () => {
@@ -200,35 +269,34 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     expect(allowed.status, await allowed.clone().text()).toBe(200);
   });
 
-  // 发起 HR 是实例发起人，按审批中心参与人规则（disclosure.ts assertCanOpen）可看本单，与原转正入口一致；
-  // 这里核对的是只有融入权、不是参与人也看不到源业务的人。
-  it('真实审批节点：只有融入办理权的 HR 不能审批；缺源业务可见性时实例与关联都不披露', async () => {
+  // 实际融入办理人 HR 只配融入权、拒源业务权（不用默认 allowAll）：能读本融入任务，但响应不披露业务单与实例；
+  // 不是节点审批人，审批被拒、实例不推进。F-120 回查先过命令归属（command-result/service.ts），对照只能用原发起人：
+  // HR 撤掉自己的源业务权限后回查 404，恢复全权后 200。
+  it('真实审批节点：只有融入权的 HR 读得到任务但不见业务单与实例，审批被拒且实例不推进，回查 404', async () => {
     const w = await world('node');
-    const { businessId, binding } = await w.launched('f617c-node');
+    const { task, businessId, binding } = await w.launched('f617c-node');
     const view = await w.instanceOf(businessId);
     const node = w.pending(view).find((item) => item.assigneeUserId === w.staff.userId)!;
-    const outside = apiWith(w, outOfScope());
-    const peer = await w.member('融入协办人');
-    const read = (path: string) => outside.request('GET', path, { tenant: w.tenant.id, user: peer });
-    const responses = [
-      await w.taskAction(w.hr.id, node.id, 'approve', view.revision, { comment: '合成意见' }),
-      await outside.request('POST', `/api/tenant/approval/tasks/${node.id}/approve`, {
-        tenant: w.tenant.id,
-        user: peer,
-        ifMatch: view.revision,
-        body: { comment: '合成意见' },
-      }),
-      await read(`/api/tenant/approval/instances/${binding.instanceId}`),
-      await read(resultOf('f617c-node')),
-    ];
-    for (const response of responses) {
+    const api = apiWith(w, integrationOnly());
+    const as = { tenant: w.tenant.id, user: w.hr.id };
+    const read = await api.request('GET', `${ONBOARDING}/my/integration/tasks/${task.id}`, as);
+    expect(read.status, await read.clone().text()).toBe(200);
+    const approve = await api.request('POST', `/api/tenant/approval/tasks/${node.id}/approve`, {
+      ...as,
+      ifMatch: view.revision,
+      body: { comment: '合成意见' },
+    });
+    expect([403, 404], await approve.clone().text()).toContain(approve.status);
+    const lookup = await api.request('GET', resultOf('f617c-node'), as);
+    expect(lookup.status, await lookup.clone().text()).toBe(404);
+    for (const response of [read, approve, lookup]) {
       const text = await response.text();
-      expect([403, 404], text).toContain(response.status);
       for (const secret of [businessId, binding.instanceId]) expect(text).not.toContain(secret);
     }
     const after = await w.instanceOf(businessId);
     expect(after.revision).toBe(view.revision);
     expect(w.pending(after)).toEqual(w.pending(view));
+    expect((await w.request(w.hr.id, 'GET', resultOf('f617c-node'))).status).toBe(200);
   });
 
   it('动态办理关系：部门负责人换人后，旧负责人即使关系行仍有效也被拒，零写入', async () => {
