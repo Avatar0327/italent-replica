@@ -11,6 +11,7 @@ import { button, objectContext } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
 import { bumpRevision } from './items-store.js';
 import { loadWorld } from './item-tree.js';
+import { assertNoMovedReference } from './position-moves.js';
 import {
   authorizePosition,
   loadPositions,
@@ -80,6 +81,11 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
       const world = await loadWorld(tx, ctx.tenantId, view);
       const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;
       if (itemId && !before) throw positionMissing();
+      // §8.4：停用转移生成的职位停用行随来源停用行，不能单独改 / 删
+      if (before?.generatedByItemId)
+        throw new AppError('CONFLICT', '系统生成的职位明细随来源行，不能单独修改或删除', {
+          reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
+        });
       let after = before
         ? operation === 'delete'
           ? null
@@ -94,6 +100,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         )
           throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
         const base = await validatePosition(tx, world, after);
+        await assertNoMovedReference(tx, ctx.tenantId, view, transferTargets(world), [after]);
         if (operation === 'add' || operation === 'rebase') after = { ...after, baseVersionId: base?.versionId ?? null };
         if (base && after.adjustType === 4 && !before)
           after = { ...after, name: after.name ?? base.name, postId: after.postId ?? base.postId ?? null };
@@ -112,6 +119,10 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
   });
   return positionReply(c, deps, ctx, result);
 }
+
+/** 本单调动行直接引用的职位：这些职位不得被搬离原部门（共用职位引用检查的统一入口，P2-3）。 */
+const transferTargets = (world: Awaited<ReturnType<typeof loadWorld>>) =>
+  new Set(world.transfers.flatMap((row) => (row.positionId ? [row.positionId] : [])));
 
 async function positionReply(
   c: Context<TenantEnv>,

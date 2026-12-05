@@ -6734,6 +6734,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks': ['#hooks'],
   'apps/api/src/modules/employment/personnel-reader.ts#ASSIGNMENT_COLUMNS': ['#INCUMBENT_COLUMNS'],
+  'apps/api/src/modules/employment/personnel-reader.ts#hasPositionIncumbents': [
+    '#query',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/personnel-reader.ts#query': [
     'apps/api/src/modules/employment/fields.ts#businessDate',
     '#INCUMBENT_COLUMNS',

@@ -276,7 +276,7 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
     const patch = positionPatch.safeParse(input);
     if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
     const before = world.positions.find((row) => row.id === id);
-    if (!before) throw invalid('positionItems', ROW_MISSING);
+    if (!before || before.generatedByItemId) throw invalid('positionItems', ROW_MISSING);
     edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
   }
   return edits;

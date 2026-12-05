@@ -8,7 +8,7 @@ import { POSITION, realPositionWorld } from './AC-OA-35-position-permission-supp
 import { oaNodes } from './AC-OA-approval-support.js';
 import { E } from './AC-OA-exec-support.js';
 import { BASE, expectError, MAIN, only } from './AC-OA-head-support.js';
-import { newOrg, stop } from './AC-OA-items-support.js';
+import { newOrg } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
@@ -139,7 +139,7 @@ it.each([false, true])('AC-OA-35-position 新组织、职位、调动依赖链�
   }
 });
 
-it('AC-OA-42-position 保存及改头均禁止职位出范围，非空停用转移仍 409', async () => {
+it('AC-OA-42-position 保存及改头均禁止职位出范围', async () => {
   const { w, view, position, addPosition } = await fixture('oa42-pos');
   await addPosition({ orgId: w.b });
   const revision = (await w.stored(view.id))!.revision;
@@ -150,13 +150,6 @@ it('AC-OA-42-position 保存及改头均禁止职位出范围，非空停用转�
     'ORG_ADJUSTMENT_OUT_OF_RANGE',
   );
   await expectError(await position({ orgId: w.subject }), 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_OUT_OF_RANGE');
-  await w.staff(w.a);
-  await expectError(
-    await w.addItem(view.id, stop(w.a, { transferTo: { orgId: w.b } })),
-    409,
-    'CONFLICT',
-    'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE',
-  );
   expect((await w.stored(view.id))!.revision).toBe(revision);
 });
 
