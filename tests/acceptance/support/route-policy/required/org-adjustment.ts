@@ -616,7 +616,61 @@ function reader(path: string, anchor: string): Obligation[] {
 }
 const READER_ANCHOR = 'await orgAdjustmentDisclosure(tx, deps, ctx, id)';
 
+const POSITIONS = `${BASE}/:id/position-items`;
+const POSITION_ROUTES = 'apps/api/src/modules/org-adjustment/position-routes.ts';
+const POSITION_ITEMS = 'apps/api/src/modules/org-adjustment/position-items.ts';
+const positionAnchor = (anchor: string): Evidence => unitAt(POSITION_ROUTES, 'positionCommand', anchor);
+const positionWrite = (method: string, path: string, operation: string): Obligation[] => {
+  const route: Evidence = {
+    role: 'call',
+    unit: `${POSITION_ROUTES}#route:${method} ${path}`,
+    anchor: `positionCommand(c, deps, '${operation}')`,
+  };
+  const judge = positionAnchor('await authorizePosition(tx, deps, ctx, view, { before, after })');
+  return [
+    {
+      perm: `obj:${OBJ}:update`,
+      facts: ['object:objectContext', `objectOp:${OBJ}:update`, 'object:requireObjectWrite（对象写操作权）'],
+      at: [
+        route,
+        positionAnchor("objectContext(c, deps, OBJECT, 'update', revision(c))"),
+        CONTEXT,
+        { role: 'const', unit: `${POSITION_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
+        ...OBJECT_CONST.slice(1),
+        judge,
+        unitAt(POSITION_ITEMS, 'authorizePosition', 'objectCode: POSITION'),
+        HEAD_WRITE[1]!,
+      ],
+    },
+    {
+      perm: `btn:${OBJ}#EditAdjustOrgDetailBtn@detail`,
+      facts: ['button:button()', 'button:buttonResource', 'button:object.button'],
+      at: [
+        route,
+        positionAnchor('await button(deps, ctx, OBJECT, ...HEAD_BUTTONS.update)'),
+        BUTTON,
+        judge,
+        ITEM_BUTTON,
+      ],
+    },
+    {
+      perm: 'guard:orgAdjustment.item',
+      facts: ['guard:orgAdjustment.item'],
+      at: [
+        route,
+        judge,
+        unitAt(POSITION_ITEMS, 'authorizePosition', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(POSITION_ITEMS, 'authorizePosition', 'scopeAllows(scope, { orgId })'),
+        SCOPES,
+      ],
+    },
+  ];
+};
+
 export const ORG_ADJUSTMENT: RequiredTable = {
+  [`POST ${POSITIONS}`]: positionWrite('POST', POSITIONS, 'add'),
+  [`PATCH ${POSITIONS}/:itemId`]: positionWrite('PATCH', `${POSITIONS}/:itemId`, 'patch'),
+  [`DELETE ${POSITIONS}/:itemId`]: positionWrite('DELETE', `${POSITIONS}/:itemId`, 'delete'),
   [`POST ${BASE}`]: [
     op('POST', BASE, 'create', undefined, true),
     btn('POST', BASE, 'AddAdjustOrgApprovalBtn', 'list'),

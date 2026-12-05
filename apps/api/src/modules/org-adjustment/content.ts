@@ -12,6 +12,8 @@ import { loadTransfers, transferBaselines, type TransferItem } from './transfer-
 import { loadPreviewInput, type PreviewInput, type PreviewLoad } from './preview-input.js';
 import { loadHead, memberNames, orgNamesAt, rangesOf, type HeadRow, type RangeOrg } from './queries.js';
 
+import { loadPositions, positionOriginal, positionOrganizations, type PositionRow } from './position-items.js';
+
 export interface ExecutionResult {
   readonly id: string;
   readonly result: 1 | 2 | null;
@@ -26,6 +28,9 @@ export interface OrgContent {
   readonly items: readonly OrgItem[];
   readonly results: readonly ExecutionResult[];
   /** 调动明细与其执行结果、基线任职部门（“变更前”）；办理份是 P1 形状（无调动分区）时缺省，读作没有调动明细。 */
+  readonly positions?: readonly PositionRow[];
+  readonly positionOrgs?: Readonly<Record<string, readonly string[]>>;
+  readonly positionBefore?: Readonly<Record<string, string | null>>;
   readonly transfers?: readonly TransferItem[];
   readonly transferResults?: readonly ExecutionResult[];
   readonly transferSources?: Readonly<Record<string, string | null>>;
@@ -86,6 +91,13 @@ export async function loadOrgContent(
   const head = await loadHead(tx, tenantId, adjustmentId);
   if (!head) return null;
   const items = await loadItems(tx, tenantId, adjustmentId);
+  const positions = await loadPositions(tx, tenantId, adjustmentId);
+  const positionOrgs = await Promise.all(
+    positions.map(async (row) => [row.id, await positionOrganizations(tx, row, head.effectiveDate)] as const),
+  );
+  const positionBefore = await Promise.all(
+    positions.map(async (row) => [row.id, (await positionOriginal(tx, row))?.orgId ?? null] as const),
+  );
   const parents = await baselineParents(tx, tenantId, items);
   const transfers = await loadTransfers(tx, tenantId, adjustmentId);
   const baselines = await transferBaselines(tx, tenantId, transfers);
@@ -111,6 +123,9 @@ export async function loadOrgContent(
     items,
     results: await executionResults(tx, tenantId, adjustmentId),
     transfers,
+    positions,
+    positionOrgs: Object.fromEntries(positionOrgs),
+    positionBefore: Object.fromEntries(positionBefore),
     transferResults: await transferExecutionResults(tx, tenantId, adjustmentId),
     transferSources: Object.fromEntries(transferSources),
     sameDayTransfers: baselines.filter((row) => row.sameDay).map((row) => row.id),

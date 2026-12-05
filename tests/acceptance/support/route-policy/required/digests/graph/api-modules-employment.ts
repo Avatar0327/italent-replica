@@ -21,6 +21,7 @@ export const GRAPH: Graph = {
     '#activationFailureOf',
     '#precheck',
     '#ruleRejection',
+    'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR',
     'apps/api/src/modules/employment/late-rebuild.ts#beginLanding',
     'apps/api/src/modules/employment/late-rebuild.ts#finishLanding',
     'apps/api/src/modules/employment/linkage-dependency.ts#assertPredecessorsSettled',
@@ -62,6 +63,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-activation.ts#activateExit',
     'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/exit-gate.ts#loadExitRequest',
+    'apps/api/src/modules/employment/late-rebuild.ts#operatorRebuildActor',
   ],
   'apps/api/src/modules/employment/activation-service.ts#dueQueue': [
     'apps/api/src/modules/employment/activation-store.ts#pendingActivations',
@@ -1555,6 +1557,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS_CODES',
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS_CODES',
   ],
+  'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#trimModuleFields',
+  ],
   'apps/api/src/modules/employment/employment-form-routes.ts#route:GET /employment-forms': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/employment-forms.ts#listEmploymentForms',
@@ -2346,6 +2352,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-projection.ts#loadTimelineSegments',
     'apps/api/src/modules/employment/exit-void-applications.ts#voidInFlightApplications',
     'apps/api/src/modules/employment/intern-eligibility.ts#assertInternEndable',
+    'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR',
     'apps/api/src/modules/employment/late-rebuild.ts#beginLanding',
     'apps/api/src/modules/employment/late-rebuild.ts#finishLanding',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
@@ -5221,6 +5228,7 @@ export const GRAPH: Graph = {
     '#originRows',
     '#plan',
     '#rebuiltLanding',
+    '#requireRebuildTarget',
     '#snapshots',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand',
@@ -5293,12 +5301,20 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuiltLanding': ['#originRows', '#snapshots'],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
+    'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    '#rejectRebuildTarget',
+    '#snapshots',
+  ],
+  'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR': ['#operatorRebuildActor'],
   'apps/api/src/modules/employment/late-rebuild.ts#assertNoRebuildRequired': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#beginLanding': [
     'apps/api/src/modules/employment/activation-checks.ts#ruleRejection',
     'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput',
+    '#EMPTY_ACTOR',
     '#assertNoRebuildRequired',
     '#bindLanding',
     '#canRebuild',
@@ -5321,6 +5337,10 @@ export const GRAPH: Graph = {
     '#canRebuild',
     '#landingTransactions',
     'apps/api/src/modules/employment/write-service.ts#materializeEmploymentRecord',
+  ],
+  'apps/api/src/modules/employment/late-rebuild.ts#operatorRebuildActor': [
+    'apps/api/src/authorization.ts#defaultAuthorizer',
+    'apps/api/src/modules/permission/scope-types.ts#EMPTY_SCOPE',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#postponeLateExit': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
@@ -7211,6 +7231,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/record-list.ts#projectRows': [
     'apps/api/src/modules/employment/context.ts#trimEmploymentResponse',
+    'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay',
     'apps/api/src/modules/org/org-display.ts#orgDisplays',
   ],
   'apps/api/src/modules/employment/record-list.ts#route:GET /records': [
@@ -9147,6 +9168,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/activation-store.ts#PREDECESSOR_FAILED',
     'apps/api/src/modules/employment/exit-activation.ts#activateExit',
   ],
+  'apps/api/src/modules/employment/transitions.ts#approvalLandingDate': [
+    'apps/api/src/modules/employment/timeline.ts#loadPlannedEffectiveDate',
+    'packages/domain/src/employment/late-execution.ts#resolveLateExecution',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/transitions.ts#approveBusiness': [
     'apps/api/src/modules/employment/exit-activation.ts#activateIfDue',
     'apps/api/src/modules/employment/exit-confirmation.ts#confirmExit',
@@ -9241,6 +9267,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/transitions.ts#transitionEmployment': [
     'apps/api/src/modules/employment/activation-checks.ts#assertEstablishmentCapacity',
     'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
+    'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR',
     'apps/api/src/modules/employment/late-rebuild.ts#beginLanding',
     'apps/api/src/modules/employment/late-rebuild.ts#finishLanding',
     'apps/api/src/modules/employment/linkage-dependency.ts#assertPredecessorsSettled',
@@ -9248,11 +9275,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/references.ts#assertEmploymentDepartmentAvailable',
     'apps/api/src/modules/employment/regularization-drafts.ts#clearSubmittedRegularizationDraft',
-    'apps/api/src/modules/employment/timeline.ts#loadPlannedEffectiveDate',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferBusiness',
     '#ACTIONS',
     '#STATE_AFTER',
     '#activateExitPort',
+    '#approvalLandingDate',
     '#approveBusiness',
     '#assertSubmitPreconditions',
     '#assertTransition',
@@ -9269,7 +9296,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferBusiness',
     'apps/api/src/modules/transfer/linkage/service.ts#assertTransferLinkageSubmittable',
     'apps/api/src/modules/transfer/required-fields.ts#assertRequiredTransferFields',
-    'packages/domain/src/employment/late-execution.ts#resolveLateExecution',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/transitions.ts#transitionEmploymentFields': [

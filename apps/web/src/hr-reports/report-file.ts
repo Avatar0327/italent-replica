@@ -24,7 +24,11 @@ export async function readReportFile(path: string, tenantId: string, signal: Abo
 }
 
 /** 页面卸载时取消文件读取并释放 URL，迟到回执也不得触发保存。 */
-export function useReportFileDownload(disabled: boolean, onFailure: (failure?: ReportFailure) => void) {
+export function useReportFileDownload(
+  disabled: boolean,
+  onFailure: (failure?: ReportFailure) => void,
+  scope?: AbortSignal,
+) {
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const urls = useRef(new Set<string>());
@@ -37,14 +41,15 @@ export function useReportFileDownload(disabled: boolean, onFailure: (failure?: R
     };
   }, []);
   async function save(load: (signal: AbortSignal) => Promise<{ blob: Blob; name: string }>) {
-    if (disabled || controller.current) return;
+    if (disabled || controller.current || scope?.aborted) return;
     setBusy(true);
     onFailure();
     const active = new AbortController();
     controller.current = active;
+    const signal = scope ? AbortSignal.any([active.signal, scope]) : active.signal;
     try {
-      const { blob, name } = await load(active.signal);
-      if (active.signal.aborted) return;
+      const { blob, name } = await load(signal);
+      if (signal.aborted) return;
       const url = URL.createObjectURL(blob);
       urls.current.add(url);
       const link = document.createElement('a');
@@ -56,7 +61,7 @@ export function useReportFileDownload(disabled: boolean, onFailure: (failure?: R
         if (urls.current.delete(url)) URL.revokeObjectURL(url);
       }, 1000);
     } catch (error) {
-      if (!active.signal.aborted) onFailure(reportFailure(error));
+      if (!signal.aborted) onFailure(reportFailure(error));
     } finally {
       if (!active.signal.aborted) {
         controller.current = null;
