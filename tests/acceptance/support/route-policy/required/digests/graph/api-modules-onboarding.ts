@@ -1656,8 +1656,17 @@ export const GRAPH: Graph = {
     '#list',
     '#pick',
   ],
-  'apps/api/src/modules/onboarding/integration-views-fields.ts#projectViewRow': ['#VIEW_ROWS', '#pick'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#projectViewRow': [
+    'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay',
+    '#VIEW_ROWS',
+    '#pick',
+  ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#viewAvailable': ['#VIEW_NEEDS', '#allowed'],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#employeeDisplayFields': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#filters': [
     '#day',
     'apps/api/src/modules/onboarding/integration-views.ts#TASK_STATUSES',
@@ -1680,6 +1689,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#pageQuery',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#assertViewFields',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectViewRow',
+    '#employeeDisplayFields',
     '#parseFilters',
     '#rowActions',
     '#viewContext',
@@ -1716,6 +1726,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/employee-status.ts#ENTRY_LIKE_KINDS',
   ],
   'apps/api/src/modules/onboarding/integration-views.ts#listIntegrationView': [
+    'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql',
     '#countView',

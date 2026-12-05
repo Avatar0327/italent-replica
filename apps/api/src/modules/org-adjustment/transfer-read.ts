@@ -150,7 +150,8 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
       originalDepartmentName: orgName(original),
     });
   }
-  for (const key of ['positionId', 'postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
+  if (see('positionId')) Object.assign(out, { positionId: row.positionId, positionItemId: row.positionItemId ?? null });
+  for (const key of ['postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
     if (see(key)) out[key] = row[key];
   }
   if (see('directManagerId')) Object.assign(out, { dottedManagerId: row.dottedManagerId });

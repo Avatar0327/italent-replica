@@ -161,6 +161,7 @@ function writeCtx(c: C, deps: TenantRouteDeps): ApprovalContext {
     ...readCtx(c, deps),
     expectedRevision: revision(c),
     exitEditAuthorize: deps.authorize,
+    lateRebuildAuthorize: deps.authorize,
     handlingAuthorize: deps.authorize,
   };
 }
