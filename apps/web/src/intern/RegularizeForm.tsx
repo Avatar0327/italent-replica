@@ -198,7 +198,7 @@ function useRegularize({ row, application, onDone, refresh, navigation, opening,
       : undefined,
   );
   const current = ready ? (cmd.form.state?.latest?.values ?? readback.latest?.values ?? baseline) : {};
-  const provinceEditable = application && !draft && operations?.update && Object.hasOwn(current, workplaceProvince);
+  const provinceEditable = !draft && (!application || operations?.update) && Object.hasOwn(current, workplaceProvince);
   const editable = editableFields(provinceEditable ? [...formFields, workplaceProvince] : formFields, permission);
   useDraftRefill(cmd.form, editable, form);
   const [error, setError] = useState<unknown>();

@@ -204,12 +204,18 @@ export function acceptAdjust(raw: unknown, employeeId: string, sent: number) {
 
 export type Pinned = { employeeId: string; revision: number };
 /** POST /regularizations（regularization.ts 严格体）：不带 If-Match，员工 revision 逐人放在 items 里。 */
-export function regularizationsBody(values: Values, items: readonly Pinned[]): Values {
+export function regularizationsBody(values: Values, items: readonly Pinned[], baseline?: Values): Values {
+  // 批量入口没有单人字段基线，即便只选一人，也只发送原有的批量字段。
+  const fields = baseline && items.length === 1 ? provinceChanges(values, baseline) : {};
   return {
     mode: 'direct',
     ...(isBlank(values.effectiveDate) ? {} : { effectiveDate: values.effectiveDate }),
     probationResult: values.probationResult,
-    items: items.map(({ employeeId, revision }) => ({ employeeId, revision })),
+    items: items.map(({ employeeId, revision }) => ({
+      employeeId,
+      revision,
+      ...(Object.hasOwn(fields, workplaceProvince) ? { fields } : {}),
+    })),
   };
 }
 /** 通用入口建草稿（routes.ts createRegularizationViaBusinesses）：If-Match = 员工 revision。 */

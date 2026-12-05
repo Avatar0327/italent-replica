@@ -27,6 +27,7 @@ export interface EstablishmentContext {
   readonly now: Date;
   readonly commandId: string;
   readonly expectedRevision: number;
+  readonly authorizeCapacityLookup?: (tx: Tx, orgId: string) => Promise<void>;
   readonly authorizeCapacityScope?: (tx: Tx, target: CapacityScopeTarget) => Promise<void>;
   /**
    * 当前操作人能否在错误提示里看到该方案的名称：方案详情查看范围命中且名称字段可读（DEC-121）。
@@ -40,6 +41,10 @@ export interface EstablishmentContext {
     },
   ) => Promise<void>;
 }
+
+export type CapacityScopeChecks = Required<
+  Pick<EstablishmentContext, 'authorizeCapacityLookup' | 'authorizeCapacityScope'>
+>;
 
 /** 容量、方案、占编和复制共用租户锁，避免“分别合法、合起来超编”的并发写入。 */
 export async function lockEstablishment(

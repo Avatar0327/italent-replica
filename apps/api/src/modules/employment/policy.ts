@@ -1336,7 +1336,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
       ...byId,
     },
   ),
-  // 直接实习转正：If-Match 必填；body 严格（合同 / 工号 / 入职日期不受理，400）；resource=id 人员范围 404「任职数据不存在」 +
+  // 直接实习转正：If-Match 必填；仅 fields.placeRegionCode 可随现有字段提交；resource=id 人员范围 404「任职数据不存在」 +
   // 看全部的写别名；requireEmploymentWrite('create', 实际写入字段, Employment.Create)；requireEmploymentScope（人员 + 目标部门）；
   // 命令内 internRegularizationGuard 按当前授权重过；非在职实习生 409 NOT_INTERN、有审批中转正申请 409
   // INTERN_REGULARIZATION_IN_PROGRESS；createEmploymentBusiness 直接落地（严格控编 409、DEC-178 联动）；非严格超编未确认 409
@@ -2548,8 +2548,8 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     ...byId,
   }),
   // 单个 / 批量转正（B7 / B8，PB-R8）：不要求 If-Match（items[*].revision 逐人比对员工 revision）；body 严格
-  // { mode, effectiveDate?, probationResult, items[1～100] }，同一员工重复 400；试用结果须为字典启用项（400）；
-  // requireEmploymentWrite('create', { kind, mode, effectiveDate? }, Employment.Create)；命令内逐人保存点：员工范围
+  // { mode, effectiveDate?, probationResult, items[1～100] }，仅单人直接转正允许 items[0].fields.placeRegionCode；
+  // 同一员工重复或试用结果不在启用项时 400；requireEmploymentWrite 同时检查本次省份输入与共享字段；命令内逐人保存点：员工范围
   // （requireEmployeeInScope 404）→ 转正日期（统一填写或 F-205 默认，缺预计结束日 400）→ createEmploymentBusiness（直接转正
   // 互斥 409、生效即向后传播正式）→ 申请则 transitionEmployment(submit) + 审批中心发起；单人失败只记在本人回执
   'POST /regularizations': object({
@@ -2561,7 +2561,7 @@ export const EMPLOYMENT_POLICIES = defineTable('employment', {
     fields: projector('employment.regularizationReceipt', 'employment.regularizationReceipt'),
     rows: {
       path: 'items[*]',
-      fields: none('字段取自共享的 { kind, mode, effectiveDate }，不逐行提取'),
+      fields: 'body.fields+customFields',
       target: { body: 'items[*].employeeId' },
       batch: 'receipt',
     },
