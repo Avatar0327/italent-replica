@@ -1550,7 +1550,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/command-result/service.ts#latestFailureGroup': ['c0081166b9c5', 'f174a8f63f77'],
   'apps/api/src/modules/command-result/service.ts#ledgerStatus': ['a569403d24e6', 'e3b0c44298fc'],
   'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': ['75ad433f6b94', 'd1f6048313d5'],
-  'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': ['dc339a3c1776', '19453c7ecdc7'],
+  'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': ['65202ba7fc9a', '19453c7ecdc7'],
   'apps/api/src/modules/command-result/service.ts#summaryOf': ['44b8536e5086', 'd64844e0ff2c'],
   'apps/api/src/modules/command-result/service.ts#voidedChecks': ['5e0563bd4840', 'aca33a96fc15'],
   'apps/api/src/modules/command-result/service.ts#voidedVisible': ['d8495e54f4ac', 'b1313c641c0f'],
@@ -3224,23 +3224,39 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '85f6e1a7c5e7',
     'e3b0c44298fc',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#RESULT_UNAVAILABLE': [
+    '85663423a2e3',
+    '82583603a31b',
+  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#RESUMABLE': ['1aa008e82392', '82583603a31b'],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': ['212b7e21dada', '6a6ef75b9dc9'],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': [
     '3a8d77b84d35',
     '6b52c01e43f5',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#createMapped': [
+    '9804d438cd59',
+    '6fae212a98aa',
+  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': [
-    'cfceada1f4ac',
-    'ca8772a4bdc0',
+    '684fa5b71b38',
+    '4c77bf9b800e',
   ],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationIntegrationAdapter': [
-    'ec42dab3373b',
-    'fdb767f299ec',
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationClosePorts': [
+    '191e8f4c951d',
+    'e7b84d29f2b7',
   ],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireResultEnabled': [
-    '1b1eb97a299c',
-    '7fed156c6e04',
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
+    '3817fa8e9327',
+    '87579f3b8017',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
+    '0a328acba5a4',
+    'b96cc3c40e09',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchRights': [
+    '4fe624cd0d84',
+    'a9703a1e5941',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#scopedContext': [
     '7d334bd84d1c',
@@ -3906,7 +3922,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/regularization.ts#launchRegularization': ['a43ec17ea3fd', 'da80d6812a33'],
   'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput': ['839b70c3922f', 'bd6ebfebd08b'],
   'apps/api/src/modules/employment/regularization.ts#patchedProbationResult': ['1787cbed0a22', 'fa363758b0fe'],
-  'apps/api/src/modules/employment/regularization.ts#regularizationDate': ['f139c58d2bc7', 'f3358976e2d6'],
+  'apps/api/src/modules/employment/regularization.ts#regularizationDate': ['7f7563adec30', 'f3358976e2d6'],
   'apps/api/src/modules/employment/regularization.ts#regularizeEmployees': ['fd557a31557b', '05c9aab981ef'],
   'apps/api/src/modules/employment/regularization.ts#regularizeOne': ['783a0d02bf5e', 'e7d39c809936'],
   'apps/api/src/modules/employment/regularization.ts#requireRegularizationResult': ['6875c7cafe7c', 'a234362200ce'],
@@ -6066,7 +6082,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '6171193dccba',
   ],
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#keyOf': ['d84db0bbb709', '599e0caac118'],
-  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': ['64e8524eda7a', 'c6a61556f923'],
+  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': ['7fbba8c8e085', 'aa4f42fb2df0'],
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#startBatchTarget': ['de9a6139de94', '3843a07dcdf3'],
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#startIntegrationBatch': [
     'a14eb03d92e9',
@@ -6090,11 +6106,11 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#startInput': ['9b00c5fefab4', '667bc5aea267'],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#targetsInput': ['7ac187bb5148', 'f914b90c8a57'],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#terminatedIntegration': [
-    '9f049652140c',
-    '4bc5b5ebbc4b',
+    '309e6af609b3',
+    '6bae62bfccdc',
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeContext': ['69020cc3fd7e', 'da4898b8e7cb'],
-  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': ['56274e9b581c', 'e5e5b8d6b9b7'],
+  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': ['564a23b3bb50', 'b026a91296d0'],
   'apps/api/src/modules/onboarding/integration-commands.ts#allowedIntegrationAction': ['454fa4f031c3', 'a8df1eadc52a'],
   'apps/api/src/modules/onboarding/integration-commands.ts#createIntegrationPlan': ['4577172c9c13', '05934eaf1e78'],
   'apps/api/src/modules/onboarding/integration-commands.ts#executeIntegrationCommand': ['b880878f52f4', '3cb7f66c0ff1'],
@@ -6140,23 +6156,28 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolView': ['08ad8884484e', 'c9c6b2d62656'],
   'apps/api/src/modules/onboarding/integration-pool-access.ts#requirePoolWrite': ['b3aaa8cbbcda', 'c45cd7eaf26a'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#actionSchema': ['9c615c6e4f6a', '2ca146250b2f'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#allCapabilities': ['6f71eb2ed22d', '9de57985a99f'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#categoryEnabled': ['f099a05b78a5', 'd83ad5c7485a'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#checkIntegrationPoolAction': [
     'bf3181f474a6',
     '4e4698caa0b5',
   ],
-  'apps/api/src/modules/onboarding/integration-pool-input.ts#checkedProcessAction': ['c4fd5567b94d', '6068f40a0800'],
-  'apps/api/src/modules/onboarding/integration-pool-input.ts#configurationProcesses': ['9c8909cafdea', 'b3061c5b13df'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#checkedProcessAction': ['b01b7bf14de8', '982a0bfa944e'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#configurationProcesses': ['df12d43789ac', 'fd9d4fcf5382'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#fieldCode': ['790bdd387a08', 'fa363758b0fe'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#formField': ['3e3878a7f606', 'cb3afbf5325d'],
-  'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationPoolOptions': ['c805b21b0f0b', '83c077dbfd80'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationPoolOptions': ['288aa6851840', '83c077dbfd80'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor': [
-    'a4eae13109ca',
-    'fffc62dff0d6',
+    '6f6dd4e4b775',
+    '6915f2897a5a',
   ],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessCategoryEnabled': [
     '120e44fc1763',
     '5915f5662852',
+  ],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessChoices': [
+    'c522018a0b2b',
+    '4e82e2bb3a86',
   ],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessUnavailable': [
     '0b14b2e1b1cf',
@@ -6166,7 +6187,11 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolCategory': ['e7b3924c12e0', '4d069add8ff6'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolCreateBody': ['bf2ed525173d', '68d4ed6fe0ca'],
   'apps/api/src/modules/onboarding/integration-pool-input.ts#poolPatchBody': ['c1aacd40ebbe', 'c368c8462dd3'],
-  'apps/api/src/modules/onboarding/integration-pool-input.ts#requiredProcessPorts': ['5b0260767809', 'e3b0c44298fc'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#processPorts': ['59cf1afb968b', 'e3b0c44298fc'],
+  'apps/api/src/modules/onboarding/integration-pool-input.ts#requireConfigurableProcess': [
+    '8c29fcec224f',
+    'c3ca91f01e57',
+  ],
   'apps/api/src/modules/onboarding/integration-pool-result.ts#INTEGRATION_POOL_COMMAND_RESULTS': [
     'a7057b536d4b',
     '0967e67bbae8',
@@ -6180,20 +6205,20 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#poolWriteResponse': ['71f3af8f8c33', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-pool.ts#actionColumns': ['8c40a4bbb88d', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-pool.ts#auditPoolTask': ['86f628926353', 'd0b5f9ee552e'],
-  'apps/api/src/modules/onboarding/integration-pool.ts#createIntegrationPoolTask': ['33d9a1824734', '316a73853e7f'],
+  'apps/api/src/modules/onboarding/integration-pool.ts#createIntegrationPoolTask': ['f8d0e9231c85', 'ca4fed2c2591'],
   'apps/api/src/modules/onboarding/integration-pool.ts#deleteIntegrationPoolTask': ['83d806071698', '2d933c82d6b2'],
   'apps/api/src/modules/onboarding/integration-pool.ts#getPoolTask': ['ae5f5e854f7d', '4b87ade788b6'],
   'apps/api/src/modules/onboarding/integration-pool.ts#listIntegrationPoolTasks': ['dd103b9edc94', '604c83a2d38d'],
   'apps/api/src/modules/onboarding/integration-pool.ts#lockAtRevision': ['e452da449cd3', 'a817c268533c'],
   'apps/api/src/modules/onboarding/integration-pool.ts#lockIntegrationPoolTaskForAttachment': [
-    '5a71705708c6',
-    '2765cf087275',
+    'c278aad8936f',
+    '1d42bf0033dc',
   ],
   'apps/api/src/modules/onboarding/integration-pool.ts#poolTaskView': ['005b09e637df', '86af6d6db8b1'],
   'apps/api/src/modules/onboarding/integration-pool.ts#readIntegrationPoolTask': ['836253faecf0', 'ab84f496a910'],
   'apps/api/src/modules/onboarding/integration-pool.ts#receipt': ['38c4313a4c27', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-pool.ts#storedAction': ['72e2d0f12358', 'e3b0c44298fc'],
-  'apps/api/src/modules/onboarding/integration-pool.ts#updateIntegrationPoolTask': ['bd800329a856', 'abb3d24ddf71'],
+  'apps/api/src/modules/onboarding/integration-pool.ts#updateIntegrationPoolTask': ['533595cadbdd', 'dec889d78da1'],
   'apps/api/src/modules/onboarding/integration-process-close.ts#closeIntegrationProcesses': [
     'ffd7c0fda13f',
     'e16e3670525e',
@@ -6207,11 +6232,11 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'c60d20cf602b',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter': [
-    'cec8b7e88685',
+    'b8fa2634cec4',
     'c228013ff36b',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#closeBoundIntegrationProcess': [
-    '0e9c7120f18d',
+    '3fab47f4d970',
     '07cbb6d1169c',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#explicitlyClosed': ['fbc471a54f27', '5b4875d47be8'],
@@ -6228,12 +6253,12 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#preserveClose': ['eace7800cb69', '825533de8af1'],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#processAction': ['d16518c63f28', 'd4c8d57c01ae'],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#requireProcessRestart': [
-    '6b1217645c69',
+    'c76428f6d59d',
     'bcf8f0796cb7',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#requirePublishedIntegrationProcess': [
-    '7984d87e2108',
-    '3315854a7692',
+    '428e7e59dfad',
+    '229f0c0a06bd',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#startBoundIntegrationProcess': [
     '7bfd3db61e62',
@@ -6244,10 +6269,23 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'dc7ebb1c4eef',
     '5754b198e0b6',
   ],
-  'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations': [
-    '7f9bc7d5abc1',
-    'ca77257daea9',
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#closeProcessRegistrations': [
+    '877ec3c0900c',
+    '4e1710f7b496',
   ],
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#hasPublishedProcess': [
+    '53938f961b30',
+    'a15983bd3d01',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#launchProcessRegistrations': [
+    '300e2a996bd3',
+    '2b330cf4a839',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#readProcessRegistrations': [
+    '622ee8fb19ee',
+    'e69b3ab8bd79',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-registry.ts#registered': ['91bf79ee2bfb', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-process.ts#closeIntegrationTodos': ['82a8efb1dd78', '5e44b06c2473'],
   'apps/api/src/modules/onboarding/integration-process.ts#requireIntegrationAssessment': [
     '183901626706',
@@ -6379,8 +6417,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormFields': ['65ce8cff798e', '7d427f7f7cd1'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationFormReceipt': [
-    '60475ce7c9c9',
-    '8b5c4cff7c4d',
+    'd4c68373caef',
+    'e244f3069167',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#validatedForm': ['e1bf1020bb6a', 'd8fabd5f11a7'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#valuesByKind': ['96567b51df07', '809fa76c3191'],
@@ -6399,11 +6437,11 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-task-read.ts#taskFrom': ['8122dcda3d44', '7a645dc8391f'],
   'apps/api/src/modules/onboarding/integration-task-read.ts#visible': ['1d1e7cbee49c', '76a9d3488043'],
   'apps/api/src/modules/onboarding/integration-task-result.ts#INTEGRATION_FORM_RESULT': [
-    'e59df9663fa5',
+    '2e1cf78828af',
     '73eac1b72776',
   ],
   'apps/api/src/modules/onboarding/integration-task-result.ts#receipt': ['dc157de15100', '4ccc11d0ce2e'],
-  'apps/api/src/modules/onboarding/integration-task-result.ts#requireVisible': ['6d2fbeb1a0b4', '6c4a885fe63a'],
+  'apps/api/src/modules/onboarding/integration-task-result.ts#requireVisible': ['b96ef4abf448', '6c4a885fe63a'],
   'apps/api/src/modules/onboarding/integration-task-routes.ts#readMine': ['fb3025d11d51', '6713fe7a151f'],
   'apps/api/src/modules/onboarding/integration-task-start.ts#INTEGRATION_PLAN_AUDIT': ['87becb6c4980', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-task-start.ts#dispatch': ['9851b02f2e7a', '3029c2351bd0'],

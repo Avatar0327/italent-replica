@@ -273,7 +273,7 @@ export const DIGESTS: Digests = {
     commandResultRegistry: '25fa1e5a460f',
     latestFailureGroup: 'c0081166b9c5',
     readOwnCommandResult: '75ad433f6b94',
-    readRegisteredCommandResult: 'dc339a3c1776',
+    readRegisteredCommandResult: '65202ba7fc9a',
     voidedVisible: 'd8495e54f4ac',
   },
   'apps/api/src/modules/contracts/context.ts': {
@@ -620,7 +620,8 @@ export const DIGESTS: Digests = {
     selectHandledRead: '8a4056c7f6b1',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
-    regularizationIntegrationAdapter: 'ec42dab3373b',
+    closeRegularization: '3a8d77b84d35',
+    requireLaunchRights: '4fe624cd0d84',
   },
   'apps/api/src/modules/employment/intern-actions.ts': {
     requireRevokeAccess: '8f3da55b73bc',
@@ -1334,7 +1335,7 @@ export const DIGESTS: Digests = {
     requireIntegrationAction: '0d8454c834b4',
   },
   'apps/api/src/modules/onboarding/integration-commands-batch.ts': {
-    runIntegrationBatch: '64e8524eda7a',
+    runIntegrationBatch: '7fbba8c8e085',
   },
   'apps/api/src/modules/onboarding/integration-commands-routes.ts': {
     'route:POST /plans': 'fd48e039c9a4',
@@ -1343,7 +1344,8 @@ export const DIGESTS: Digests = {
     'route:POST /plans/:id/terminate': 'c6404e5d9309',
     'route:POST /plans/start-batch': '9995013fb942',
     'route:POST /tasks/:id/remind': '144fc4aa0746',
-    writeIntegration: '56274e9b581c',
+    terminatedIntegration: '309e6af609b3',
+    writeIntegration: '564a23b3bb50',
   },
   'apps/api/src/modules/onboarding/integration-commands.ts': {
     allowedIntegrationAction: '454fa4f031c3',
@@ -1368,12 +1370,12 @@ export const DIGESTS: Digests = {
     'route:DELETE /:id': 'd241087be6f4',
     'route:GET /': '191a8241b2ad',
     'route:GET /:id': 'bdd12daa4395',
-    'route:GET /categories': 'b964b4d2452d',
+    'route:GET /categories': '93b9c5b24fe0',
     'route:PATCH /:id': 'e762e59295c0',
     'route:POST /': '5ca03dcd174f',
   },
-  'apps/api/src/modules/onboarding/integration-process-registry.ts': {
-    productionProcessRegistrations: '7f9bc7d5abc1',
+  'apps/api/src/modules/onboarding/integration-process-lifecycle.ts': {
+    closeBoundIntegrationProcess: '3fab47f4d970',
   },
   'apps/api/src/modules/onboarding/integration-schemes-access.ts': {
     SCHEME_FIELDS: '9eefddbd79b6',
@@ -1419,14 +1421,14 @@ export const DIGESTS: Digests = {
     readMyIntegrationTask: '1f02581c67f1',
   },
   'apps/api/src/modules/onboarding/integration-task-result.ts': {
-    requireVisible: '6d2fbeb1a0b4',
+    requireVisible: 'b96ef4abf448',
   },
   'apps/api/src/modules/onboarding/integration-task-routes.ts': {
     readMine: 'fb3025d11d51',
     'route:GET /my/integration/plans': 'e9c98450dac4',
     'route:GET /my/integration/plans/:id': '270998440abd',
     'route:GET /my/integration/tasks/:id': 'b5f185660cd1',
-    'route:POST /my/integration/tasks/:id/complete': 'a7767e17e953',
+    'route:POST /my/integration/tasks/:id/complete': '253008be51ff',
   },
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
@@ -3063,8 +3065,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': '1cd669920157',
   'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': 'e808028f9b09',
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationIntegrationAdapter':
-    'fdb767f299ec',
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchRights': 'a9703a1e5941',
   'apps/api/src/modules/employment/intern-actions.ts#requireRevokeAccess': '28203aac1ec9',
   'apps/api/src/modules/employment/intern-actions.ts#rowActions': '75815f414437',
   'apps/api/src/modules/employment/intern-create.ts#createInternEntry': '93cde734e116',
@@ -3575,14 +3577,15 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationActions': 'e3b0c44298fc',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationCycle': 'ec45b765081f',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction': '2bc3f20198ea',
-  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': 'c6a61556f923',
+  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': 'aa4f42fb2df0',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/restart': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/sync-task-text': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/terminate': 'a0e2c84557f3',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/start-batch': 'f91e37acc90f',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /tasks/:id/remind': '2b99129f941e',
-  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': 'e5e5b8d6b9b7',
+  'apps/api/src/modules/onboarding/integration-commands-routes.ts#terminatedIntegration': '6bae62bfccdc',
+  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': 'b026a91296d0',
   'apps/api/src/modules/onboarding/integration-commands.ts#allowedIntegrationAction': 'a8df1eadc52a',
   'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': '34f6c98a3998',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_FIELDS': 'e3b0c44298fc',
@@ -3597,10 +3600,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:DELETE /:id': '6a3e879901cf',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:GET /': '1bb7558a4715',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:GET /:id': '0b739b10b163',
-  'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:GET /categories': 'd3e5b26e4caf',
+  'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:GET /categories': '229613a67593',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:PATCH /:id': 'd5b04f8c30a3',
   'apps/api/src/modules/onboarding/integration-pool-routes.ts#route:POST /': 'fd6bdb361a38',
-  'apps/api/src/modules/onboarding/integration-process-registry.ts#productionProcessRegistrations': 'ca77257daea9',
+  'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#closeBoundIntegrationProcess': '07cbb6d1169c',
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS': 'e3b0c44298fc',
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_WRITE_ALIAS': 'e3b0c44298fc',
@@ -3636,7 +3639,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/plans/:id': '3331c3445eb6',
   'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/tasks/:id': '443f710e1cbd',
   'apps/api/src/modules/onboarding/integration-task-routes.ts#route:POST /my/integration/tasks/:id/complete':
-    '9eb39e3a9d49',
+    '460e01b701b5',
   'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes': 'c71422ff0413',
   'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': '143b1755e8ff',

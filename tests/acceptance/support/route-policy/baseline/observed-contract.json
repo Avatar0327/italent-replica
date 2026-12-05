@@ -28682,24 +28682,18 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
-        ],
-        "guard": [
-          "employment.linkage"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
-          "employment visibility",
-          "scope.all"
+          "employment visibility"
         ]
       }
     },
@@ -28730,24 +28724,18 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
-        ],
-        "guard": [
-          "employment.linkage"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
-          "employment visibility",
-          "scope.all"
+          "employment visibility"
         ]
       }
     },
@@ -28778,24 +28766,18 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
-        ],
-        "guard": [
-          "employment.linkage"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
-          "employment visibility",
-          "scope.all"
+          "employment visibility"
         ]
       }
     },
@@ -28826,24 +28808,18 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
-        ],
-        "guard": [
-          "employment.linkage"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
-          "employment visibility",
-          "scope.all"
+          "employment visibility"
         ]
       }
     },
@@ -28874,7 +28850,6 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
         ],
         "object": [
@@ -28882,7 +28857,6 @@
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ]
@@ -28985,24 +28959,18 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireEmploymentWrite",
           "requireObjectWrite"
-        ],
-        "guard": [
-          "employment.linkage"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
-          "employment visibility",
-          "scope.all"
+          "employment visibility"
         ]
       }
     },
@@ -29069,23 +29037,14 @@
         ],
         "fieldsIn": [
           "requireEmploymentWrite",
-          "requireObjectWrite",
-          "transfer write"
-        ],
-        "guard": [
-          "employment.linkage"
+          "requireObjectWrite"
         ],
         "object": [
           "object.* 动作",
           "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
-          "TenantBase.EmploymentRecord:create",
           "TenantBase.OnboardingIntegration:view"
-        ],
-        "scope": [
-          "employment visibility",
-          "scope.all"
         ]
       }
     },
