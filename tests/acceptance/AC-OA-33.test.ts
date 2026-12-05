@@ -3,24 +3,22 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { transferWorld } from './AC-OA-11cb-support.js';
-import { deactivationWorld, type DeactivationWorld, type Json } from './AC-OA-33-support.js';
+import {
+  allowDuplicateNames,
+  deactivationWorld,
+  footprint,
+  populatedWorld,
+  type DeactivationWorld,
+  type Json,
+} from './AC-OA-33-support.js';
 import { BASE, only, expectError } from './AC-OA-head-support.js';
 import { E } from './AC-OA-exec-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
 const world = (label: string) => deactivationWorld(testDb().db, label);
 
-/** 源部门 + 子部门各一个职位与一名员工；目标部门（B）有同名同职务职位。 */
-async function populated(label: string) {
-  const w = await world(label);
-  const pSrc = await w.position(w.src, '职位甲');
-  const pSub = await w.position(w.sub, '职位乙');
-  const tSrc = await w.position(w.b, '职位甲');
-  const tSub = await w.position(w.b, '职位乙');
-  const e1 = await w.hireIn(w.src, pSrc.id);
-  const e2 = await w.hireIn(w.sub, pSub.id);
-  return { w, pSrc, pSub, tSrc, tSub, e1, e2 };
-}
+const populated = (label: string) => populatedWorld(testDb().db, label);
 
 const created = async (w: DeactivationWorld, over: Json = {}) => {
   const res = await w.addStop(over);
@@ -59,16 +57,30 @@ it('AC-OA-33 非空部门（含子部门、人员、职位）停用转移：生�
   expect((await w.transfers()).every((r) => r.execution_result === 1)).toBe(true);
 });
 
-it('DEC-1082① 反：目标部门没有同名职位不复制，整单 409 且不留行、不披露', async () => {
-  const w = await world('oa33-nomatch');
+it('DEC-1082① 无同名职位：复制新职位，人员落在复制出的职位上（走职位明细创建链）', async () => {
+  const w = await world('oa33-copy');
   const pSrc = await w.position(w.src, '职位甲');
-  await w.hireIn(w.src, pSrc.id);
-  const revision = (await w.stored(w.view.id))!.revision;
-  const res = await w.addStop();
-  await expectError(res.clone(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_POSITION_UNMATCHED');
-  await w.expectNoDisclosure(res, [pSrc.id, '职位甲']);
-  await w.untouched();
-  expect((await w.stored(w.view.id))!.revision).toBe(revision);
+  const e1 = await w.hireIn(w.src, pSrc.id);
+  await created(w);
+  const copies = (await w.positionRows()).filter((r) => r.adjust_type === 4);
+  expect(copies).toHaveLength(1);
+  expect(copies[0]).toMatchObject({ source_position_id: pSrc.id, org_id: w.b });
+  expect(copies[0]!.generated_by_item_id).toBeTruthy();
+  const [row] = await w.transfers();
+  expect(row).toMatchObject({ employee_id: e1, position_id: null, position_item_id: copies[0]!.id });
+  await w.approve();
+  expect((await w.run()).completed).toEqual([w.view.id]);
+  const made = (await w.positionRows()).find((r) => r.adjust_type === 4)!.created_position_id!;
+  expect(made).toBeTruthy();
+  expect(await w.recordOf(e1)).toEqual({ department_id: w.b, position_id: made });
+  expect(await w.enabledOf(made)).toBe(true);
+  expect(await w.enabledOf(pSrc.id)).toBe(false);
+  const [info] = await w.inTenant(async (tx) =>
+    resultRows<{ name: string; org_id: string; post_id: string }>(
+      await tx.execute(sql`SELECT name, org_id, post_id FROM job_position_versions WHERE object_id = ${made}`),
+    ),
+  );
+  expect(info).toMatchObject({ name: '职位甲', org_id: w.b, post_id: w.post.id });
 });
 
 it('DEC-1082① 反：同名异职务整单 409，响应体不含候选明细', async () => {
@@ -76,19 +88,16 @@ it('DEC-1082① 反：同名异职务整单 409，响应体不含候选明细', 
   const pSrc = await w.position(w.src, '职位甲');
   const other = await w.position(w.b, '职位甲', w.otherPost.id);
   await w.hireIn(w.src, pSrc.id);
+  const mark = await w.mark();
   const res = await w.addStop();
   await expectError(res.clone(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_POSITION_UNMATCHED');
   await w.expectNoDisclosure(res, [other.id, '职位甲', w.otherPost.id]);
-  await w.untouched();
+  await w.untouched(mark);
 });
 
 async function duplicatesAllowed(label: string) {
   const w = await world(label);
-  const settings = await w.call('PUT', '/api/tenant/job/settings', {
-    ifMatch: 0,
-    body: { allowDuplicatePositionNames: true, adjustEmployeeDirectManager: false, startDate: '2020-01-01' },
-  });
-  expect(settings.status, await settings.clone().text()).toBe(200);
+  await allowDuplicateNames(w);
   const pSrc = await w.position(w.src, '职位甲');
   await w.hireIn(w.src, pSrc.id);
   return { w, pSrc };
@@ -98,10 +107,11 @@ it('DEC-1082① 反：多个同名同职务整单 409，响应体不含候选明
   const { w } = await duplicatesAllowed('oa33-many');
   const first = await w.position(w.b, '职位甲');
   const second = await w.position(w.b, '职位甲');
+  const mark = await w.mark();
   const res = await w.addStop();
   await expectError(res.clone(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_POSITION_UNMATCHED');
   await w.expectNoDisclosure(res, [first.id, second.id, '职位甲']);
-  await w.untouched();
+  await w.untouched(mark);
 });
 
 it('DEC-1082① 正：同名异职务与同名同职务并存时，只匹配唯一的同名同职务', async () => {
@@ -167,20 +177,20 @@ it('DEC-1082② 单独移动共用职位：仍有人指向原部门拒绝，无�
   expect(ok.status, await ok.clone().text()).toBe(201);
 });
 
-it('AC-OA-33 ③ 前制造失败：整组回滚，源组织、职位、先转的人员都不变', async () => {
+it('AC-OA-33 ③ 失败：两名人员已真实转完，整组回滚——任职版本、业务单、审计、outbox、职位、组织都不变', async () => {
   const { w, pSrc, pSub, e1, e2 } = await populated('oa33-rollback');
   await created(w);
   await w.approve();
-  // 第二个人的基线在审批后被外部改动：其调动在第一个人转完之后失败
-  const [first, second] = [e1, e2].sort();
-  await w.inTenant((tx) =>
-    tx.execute(sql`UPDATE employment_employees SET revision = revision + 1 WHERE id = ${second}`),
-  );
+  // 审批后源职位乙被外部改出新版本：人员转移（②）都能写完，停用源职位（③）才发现依据已变
+  await w.editPosition(pSub.id, { responsibilities: '审批后外部改动' });
+  const [recordsBefore, footprintBefore] = [await Promise.all([e1, e2].map((id) => w.records(id))), await footprint(w)];
   await w.run();
   expect((await w.transfers()).every((r) => r.execution_result === 2)).toBe(true);
   expect((await w.positionRows()).every((r) => r.execution_result === 2)).toBe(true);
-  expect(await w.recordOf(first!)).toMatchObject({ department_id: first === e1 ? w.src : w.sub });
-  expect(await w.recordOf(second!)).toMatchObject({ department_id: second === e1 ? w.src : w.sub });
+  expect(await Promise.all([e1, e2].map((id) => w.records(id)))).toEqual(recordsBefore);
+  expect(await w.recordOf(e1)).toMatchObject({ department_id: w.src });
+  expect(await w.recordOf(e2)).toMatchObject({ department_id: w.sub });
+  expect(await footprint(w)).toEqual(footprintBefore);
   expect(await w.orgAt(w.src)).toMatchObject({ enabled: true });
   expect(await w.orgAt(w.sub)).toMatchObject({ enabled: true });
   expect(await w.enabledOf(pSrc.id)).toBe(true);
@@ -210,8 +220,9 @@ it('AC-OA-33 整支含编制或兼职的停用转移仍 409 ORG_ADJUSTMENT_TRANS
     await tx.execute(sql`INSERT INTO establishment_objects (tenant_id, org_id, scheme_id, period_start, period_end)
       VALUES (${withCapacity.tenant.id}, ${withCapacity.sub}, ${schemeId}, '2026-01-01', '2026-12-31')`);
   });
+  const capacityMark = await withCapacity.mark();
   await expectError(await withCapacity.addStop(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE');
-  await withCapacity.untouched();
+  await withCapacity.untouched(capacityMark);
 
   const withPartTime = await world('oa33-parttime');
   const person = await withPartTime.hireIn(withPartTime.b);
@@ -221,24 +232,26 @@ it('AC-OA-33 整支含编制或兼职的停用转移仍 409 ORG_ADJUSTMENT_TRANS
     body: { partTimeType: 'part_time', startDate: '2026-09-10', fields: { departmentId: withPartTime.sub } },
   });
   expect(part.status, await part.clone().text()).toBe(201);
+  const partMark = await withPartTime.mark();
   await expectError(await withPartTime.addStop(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE');
-  await withPartTime.untouched();
+  await withPartTime.untouched(partMark);
 });
 
 it('AC-OA-33 越权反例：目标部门、源员工超出申请人范围 404/403；跨租户目标不可用；均不留行', async () => {
   const { w } = await populated('oa33-scope');
+  const mark = await w.mark();
   w.access.org = only(w.a);
   const denied = await w.addStop();
   expect([403, 404], await denied.clone().text()).toContain(denied.status);
-  await w.untouched();
+  await w.untouched(mark);
   w.access.org = only(w.a, w.b);
   w.scopes.employment = only(w.sub);
   const hidden = await w.addStop();
   expect(hidden.status, await hidden.clone().text()).toBe(404);
-  await w.untouched();
+  await w.untouched(mark);
   w.scopes.employment = only(w.a, w.b);
   const foreign = await transferWorld(testDb().db, 'oa33-foreign');
   const cross = await w.addStop({ transferTo: { orgId: foreign.b } });
   expect([400, 404], await cross.clone().text()).toContain(cross.status);
-  await w.untouched();
+  await w.untouched(mark);
 });

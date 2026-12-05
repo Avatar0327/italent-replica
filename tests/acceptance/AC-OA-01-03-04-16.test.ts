@@ -178,6 +178,17 @@ describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提�
     const transferView = await w.created(w.head({ adjustmentRange: [w.a, w.b] }));
     const transferred = await w.addItem(transferView.id, stop(w.a, { transferTo: { orgId: w.b } }));
     expect(transferred.status, await transferred.clone().text()).toBe(201);
+    // 写入成功不够：下级部门的在职员工须生成指向转移组织的调动行，且挂在发起行名下
+    const generated = await withTenant(testDb().db, w.tenant.id, async (tx) =>
+      resultRows<{ department_id: string; generated_by_item_id: string; reason: string }>(
+        await tx.execute(sql`SELECT department_id, generated_by_item_id, generated_reason AS reason
+          FROM org_adjustment_transfer_items WHERE adjustment_id = ${transferView.id}`),
+      ),
+    );
+    const lead = (await w.rows(transferView.id)).find((row) => row.adjust_type === 3)!;
+    expect(generated).toEqual([
+      { department_id: w.b, generated_by_item_id: lead.id, reason: 'deactivation_transfer' },
+    ]);
     const view = await w.created();
     await w.item(view.id, stop(w.a));
     const result = await w.checked(view.id);
