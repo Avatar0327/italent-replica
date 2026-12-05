@@ -13,22 +13,35 @@ import {
   onboardingIntegrationProcessBindings as bindings,
   onboardingIntegrationTaskPool as pool,
   onboardingIntegrationTasks as tasks,
+  permissionGrants,
+  permissionProfileApps,
+  permissionProfileButtons,
+  permissionProfileFields,
+  permissionProfileObjects,
+  permissionProfiles,
   permissionUserPersonLinks,
+  sql,
   type Tx,
 } from '@italent/db';
-import { APPROVAL_TYPES } from '@italent/domain';
-import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { APPROVAL_TYPES, buttonResource } from '@italent/domain';
+import { testDbMode, useTestDb } from '@italent/testkit';
+import { expect, it, vi } from 'vitest';
+import type { Authorizer } from '../../apps/api/src/authorization.js';
 import type { CommandResult } from '../../apps/api/src/commands.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { refreshApprovedDashboardDate } from '../../apps/api/src/modules/approval/dashboard-date.js';
 import { candidates, evaluate, replicaMatch } from '../../apps/api/src/modules/approval/matching.js';
+import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
+import { lockEmploymentEmployee } from '../../apps/api/src/modules/employment/record-store.js';
 import type { IntegrationProcessAdapter } from '../../apps/api/src/modules/onboarding/integration-process-adapter.js';
 import * as tasksComplete from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
 import * as plans from '../../apps/api/src/modules/onboarding/integration-plans.js';
 import * as receipts from '../../apps/api/src/modules/onboarding/integration-process-receipts.js';
 import { completeIntegrationForm } from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
+import { MY_INTEGRATION } from '../../apps/api/src/modules/onboarding/integration-task-access.js';
 import { openScheduledIntegrationTask } from '../../apps/api/src/modules/onboarding/integration-task-start.js';
+import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
+import { scopeAppOf } from '../../apps/api/src/modules/permission/module-access.js';
 import { base, day, world } from './support/integration-plans-world.js';
 import { allowAll, tenantApi } from './support/tenant-api.js';
 
@@ -251,10 +264,16 @@ async function fixture(label: string, options: { scheduled?: boolean; admit?: bo
     w.run((tx) => Reflect.apply(plans.restartIntegrationPlan, undefined, [tx, w.ctx(plan.revision), plan.id, reg]));
   const submit = (
     task: Task,
-    options: { key?: string; values?: Record<string, unknown>; userId?: string; tenantId?: string } = {},
+    options: {
+      key?: string;
+      values?: Record<string, unknown>;
+      userId?: string;
+      tenantId?: string;
+      authorize?: Authorizer;
+    } = {},
   ): Promise<CommandResult> =>
     Reflect.apply(completeIntegrationForm, undefined, [
-      deps,
+      { ...deps, authorize: options.authorize ?? deps.authorize },
       { ...w.ctx(task.revision), tenantId: options.tenantId ?? w.tenantId, userId: options.userId ?? w.as.user },
       task.id,
       options.key ?? command,
@@ -567,4 +586,96 @@ it('AC-ON-BE16-09 可重提与未知关闭失败，明确收口才允许新代�
   await w.decision(current!.approvalInstanceId, 'approved', 3);
   await w.consume();
   expect(await w.taskRows(restarted.id)).toMatchObject([{ status: 'open', revision: 1 }]);
+});
+
+it.skipIf(testDbMode() !== 'pg').each([
+  { mode: '首发', replay: false },
+  { mode: '同键重放', replay: true },
+])('AC-ON-BE16-10 PG 员工锁等待期间撤销办理按钮后拒绝$mode', async ({ replay }) => {
+  const w = await fixture(replay ? 'f617b-revoke-replay' : 'f617b-revoke-first');
+  const { plan, task } = await w.seedFrozenProcess();
+  await w.publish();
+  const buttonCode = 'BE16.IntegrationComplete';
+  const level = 'detail';
+  const { tenantId } = w;
+  const objectCode = MY_INTEGRATION;
+  const profileId = await w.run(async (tx) => {
+    const [profile] = await tx
+      .insert(permissionProfiles)
+      .values({ tenantId, code: 'F617B_COMPLETE', name: '融入办理测试身份' })
+      .returning();
+    const object = { tenantId, profileId: profile!.id, objectCode };
+    await tx.insert(permissionProfileApps).values({
+      tenantId,
+      profileId: profile!.id,
+      appCode: scopeAppOf(objectCode),
+    });
+    await tx.insert(permissionProfileObjects).values({
+      ...object,
+      canCreate: false,
+      canUpdate: true,
+      canDelete: false,
+    });
+    await tx
+      .insert(permissionProfileFields)
+      .values(
+        ['id', 'revision', 'status'].map((fieldCode) => ({ ...object, fieldCode, canView: true, canEdit: false })),
+      );
+    await tx.insert(permissionProfileButtons).values({ ...object, buttonCode, level });
+    await tx.insert(permissionGrants).values({ tenantId, profileId: profile!.id, userId: w.as.user });
+    return profile!.id;
+  });
+  const authorize = createPermissionAuthorizer(w.db, undefined, () => w.ctx().now);
+  const button = { ...w.ctx(), action: 'object.button', resource: buttonResource(objectCode, buttonCode, level) };
+  expect(await authorize(button)).toBe(true);
+  if (replay) {
+    await expect(w.submit(task, { authorize })).resolves.toEqual({
+      status: 200,
+      body: { id: task.id, revision: task.revision + 1, status: 'processing' },
+    });
+  }
+  const before = await w.counts();
+  const [beforeTask] = await w.taskRows(plan.id);
+  let pending: Promise<unknown> | undefined;
+  try {
+    await w.run(async (tx) => {
+      await lockEmploymentEmployee(tx, w.ctx(), w.subject.employeeId);
+      pending = w.submit(task, { authorize }).catch((error: unknown) => error);
+      // 持锁事务此时只持员工行锁。另一连接（会话角色可见全部会话）确认请求事务确实在等该事务，作为撤权屏障。
+      const [self] = rowsOf<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`));
+      await vi.waitFor(
+        async () => {
+          const waiters = rowsOf(
+            await w.db.execute(sql`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+            AND ${self!.pid}::int = ANY(pg_blocking_pids(pid))`),
+          );
+          expect(waiters).toHaveLength(1);
+        },
+        { timeout: 8_000 },
+      );
+      const removed = await tx
+        .delete(permissionProfileButtons)
+        .where(
+          and(
+            eq(permissionProfileButtons.tenantId, tenantId),
+            eq(permissionProfileButtons.profileId, profileId),
+            eq(permissionProfileButtons.objectCode, objectCode),
+            eq(permissionProfileButtons.buttonCode, buttonCode),
+            eq(permissionProfileButtons.level, level),
+          ),
+        )
+        .returning({ buttonCode: permissionProfileButtons.buttonCode });
+      expect(removed).toEqual([{ buttonCode }]);
+    });
+  } finally {
+    // 屏障断言失败也先释放持锁事务，再等待请求结束。
+    await pending;
+  }
+  expect(await authorize(button)).toBe(false);
+  expect(await pending, '员工锁释放后必须按当前按钮权拒绝办理或回执').toMatchObject({
+    status: 403,
+    code: 'FORBIDDEN',
+  });
+  expect(await w.counts(), '撤权后的请求不能增加业务单、实例、绑定、成功台账或 outbox').toEqual(before);
+  expect(await w.taskRows(plan.id)).toMatchObject([{ status: 'open', revision: beforeTask!.revision }]);
 });
