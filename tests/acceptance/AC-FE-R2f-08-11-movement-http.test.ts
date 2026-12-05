@@ -103,7 +103,7 @@ it('AC-FE-R2f-08 B54 年度下钻和月表走真实 HTTP，各机构与各月 XL
   expect(child.rows.map(({ key }) => key)).not.toContain(world.A.id);
   expect((await drill(world.B.id)).summary.cells).toMatchObject({ yearStart: 0, yearEnd: 0 });
   // F-605 的年度下载是 CSV，拒收 XLSX 的 mode。
-  const invalidFlow = await x.get(reportUrl(flow!, filters, undefined, true, 'data'));
+  const invalidFlow = await x.get(`${reportUrl(flow!, filters, undefined, true)}&mode=data`);
   expect(invalidFlow.status).toBe(400);
   expect(await invalidFlow.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
   expect(invalidFlow.headers.get('content-disposition')).toBeNull();

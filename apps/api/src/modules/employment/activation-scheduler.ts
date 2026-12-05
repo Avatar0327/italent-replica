@@ -1,7 +1,9 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
 import type { Authorizer } from '../../authorization.js';
 import { runIntegrationReceiptSlot } from '../onboarding/integration-process-receipts.js';
+import { runPreparationSlot } from '../onboarding/preparation-remind.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
+import { runMaterialReminderSlot } from '../onboarding/material-work-reminders.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
 import { dueEntryCaseEmployees, finishDueEntryCases } from './entry-case.js';
 import { dueHandoverCandidates, readDueHandoverEnabled, runDueHandovers } from './exit-handover-launch.js';
@@ -173,7 +175,10 @@ async function sweepTenant(
   for (const employeeId of batch) {
     try {
       const outcome = await withTenant(db, tenant.id, async (tx) => {
-        const lock = await lockTransferParticipants(tx, ctx, employeeId, [], { skipLocked: true });
+        const lock = await lockTransferParticipants(tx, ctx, employeeId, [], {
+          skipLocked: true,
+          lockBusinessHeads: true,
+        });
         if (lock !== 'acquired') return lock;
         // 交接与离职生效彼此独立：生效失败也不推迟已到期交接（DM-R12）。
         await runDueHandovers(tx, ctx, employeeId);
@@ -331,6 +336,9 @@ async function runSlot(
   await runCollectionCreationSlot(db, clock, onError);
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
   await runWelcomeLetterSlot(db, clock, onError);
+  // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
+  await runPreparationSlot(db, clock, onError);
   await runIntegrationOpeningSlot(db, clock, onError);
   await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
+  await runMaterialReminderSlot(db, clock, onError);
 }

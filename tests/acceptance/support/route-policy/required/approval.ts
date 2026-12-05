@@ -12,6 +12,7 @@ const DIR = 'apps/api/src/modules/approval';
 const ROUTES = `${DIR}/routes.ts`;
 const ACCESS = `${DIR}/access.ts`;
 const ACTIONS = `${DIR}/actions.ts`;
+const MATERIAL_NOTICE = 'apps/api/src/modules/onboarding/material-work-notices.ts';
 const INSTANCE = 'TenantBase.ApprovalInstance';
 const route = (method: string, path: string, anchor: string): Evidence => ({
   role: 'call',
@@ -416,10 +417,47 @@ export const APPROVAL: RequiredTable = {
       perm: 'own:approval.recipient',
       facts: ['own:listTodos / listNotifications / listInstances'],
       at: [
-        route('GET', '/notifications', 'listNotifications(tx, ctx.tenantId, ctx.userId, page)'),
+        route(
+          'GET',
+          '/notifications',
+          'listNotifications(tx, ctx.tenantId, ctx.userId, page, await materialNoticeReader(tx, deps, ctx))',
+        ),
         fn('listNotifications', 'recipient_user_id=', `${DIR}/queries.ts`),
       ],
     },
+    ...[
+      ['TenantBase.EmploymentRecord', 'EMPLOYMENT_OBJECT'],
+      ['TenantBase.OnboardingMaterial', 'MATERIAL'],
+    ].map(([code, resource]): Obligation => ({
+      perm: `obj:${code}:view`,
+      purpose: 'disclosure:materialNotice',
+      need: list('onboarding.materialNoticeReader'),
+      facts: ['object:object.* 动作'],
+      note: '仅对本人材料催办；当前对象与范围在分页前过滤。正文用当前材料 definitionId 字段权，不返回阶段 ID。',
+      at: [
+        route('GET', '/notifications', 'await materialNoticeReader(tx, deps, ctx)'),
+        {
+          role: 'impl',
+          unit: `${MATERIAL_NOTICE}#materialNoticeReader`,
+          anchor: `action: 'object.view', resource: ${resource}`,
+        },
+        {
+          role: 'scope',
+          unit: `${MATERIAL_NOTICE}#materialNoticeReader`,
+          anchor: 'scopedRecord(ctx.tenantId, phaseRecord, scopes)',
+        },
+        {
+          role: 'scope',
+          unit: `${DIR}/queries.ts#listNotifications`,
+          anchor: 'material.filter',
+        },
+        {
+          role: 'impl',
+          unit: `${MATERIAL_NOTICE}#materialNoticeReader`,
+          anchor: "fields.has('definitionId') ? liveMaterialNoticeNames() : noNames",
+        },
+      ],
+    })),
   ],
   'GET /api/tenant/approval/instances': [
     {

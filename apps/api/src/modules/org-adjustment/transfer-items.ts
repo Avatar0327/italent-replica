@@ -36,6 +36,7 @@ const reference = z.union([z.strictObject({ orgId: uuid }), z.strictObject({ ite
 const content = {
   department: reference,
   positionId: uuid.nullable().optional(),
+  positionItemId: uuid.nullable().optional(),
   postId: uuid.nullable().optional(),
   levelId: uuid.nullable().optional(),
   directManagerId: uuid.nullable().optional(),
@@ -64,20 +65,29 @@ export type TransferPatch = z.infer<typeof patchTransferSchema>;
 export interface TransferGate {
   save(
     tx: Tx,
-    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
     employeeId: string,
     draft: TransferContent,
     before: TransferItem | null,
   ): Promise<TransferInput>;
   remove(
     tx: Tx,
-    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
   /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
   reach(tx: Tx, employeeId: string): Promise<void>;
   /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
   generated(): TransferGate;
+  /** 审批中新建生成行：先按原顺序判所有来源，再批量准备同一生效日的调动表单。 */
+  headBatch?(
+    tx: Tx,
+    view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
+    ids: readonly string[],
+  ): Promise<{
+    currentFields(employeeId: string): Promise<PresetFields | undefined>;
+    save(employeeId: string, draft: TransferContent): Promise<TransferInput>;
+  }>;
   /** 幂等重放（保存类）：结果行与（有则）变更前的行，按新旧两侧用当前权限再判，不重写。 */
   rejudge(
     tx: Tx,
@@ -126,6 +136,7 @@ export type TransferContent = Pick<
   | 'departmentId'
   | 'departmentItemId'
   | 'positionId'
+  | 'positionItemId'
   | 'postId'
   | 'levelId'
   | 'directManagerId'
@@ -219,7 +230,6 @@ export function newTransferRow(
     employeeId,
     baseRecordId: base.recordId,
     baseEmployeeRevision: base.revision,
-    positionItemId: null, // 同单职位引用随 11d
     generatedByItemId: generated?.itemId ?? null,
     generatedReason: generated?.reason ?? null,
     createdBusinessId: null,
@@ -276,6 +286,7 @@ export const EMPTY: TransferContent = {
   departmentId: null,
   departmentItemId: null,
   positionId: null,
+  positionItemId: null,
   postId: null,
   levelId: null,
   directManagerId: null,
@@ -316,7 +327,12 @@ export function draftOf(base: TransferContent, input: Partial<AddTransferInput>)
       ? { departmentId: input.department.orgId, departmentItemId: null }
       : { departmentId: null, departmentItemId: input.department.itemId }
     : {};
-  return { ...base, ...department, ...contentOf(input) };
+  if (input.positionId && input.positionItemId) throw invalid('positionId', '只能选择一个职位');
+  const position =
+    input.positionItemId !== undefined || input.positionId !== undefined
+      ? { positionItemId: input.positionItemId ?? null, positionId: input.positionId ?? null }
+      : {};
+  return { ...base, ...department, ...contentOf(input), ...position };
 }
 
 /** 目标引用本单新增组织行时：行须存在且是新增（隐藏行与不存在同一 404）。 */

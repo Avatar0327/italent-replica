@@ -1,4 +1,4 @@
-import { EXIT_IMPORT_BUTTON } from '@italent/domain';
+import { EXIT_IMPORT_BUTTON, EXIT_IMPORT_PROVINCE_COLUMNS } from '@italent/domain';
 import { Alert, App, Button, Modal, Space } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
@@ -8,7 +8,13 @@ import { useConflictCommand, type Sending } from '../foundation/forms/ConflictCo
 import { canButton, type ObjectPermission } from '../foundation/permission-model.js';
 import { useApiClient, useSession } from '../foundation/Session.js';
 import { xi } from './messages.js';
-import { importPath, importRowsOf, parseImportReceipt, type ImportRow } from './exit-import-model.js';
+import {
+  importPath,
+  importRowsOf,
+  parseImportReceipt,
+  type ImportRow,
+  type ProvinceIssue,
+} from './exit-import-model.js';
 import { ExitImportTemplate } from './ExitImportTemplate.js';
 import { XlsxError, readXlsx } from './xlsx-reader.js';
 
@@ -28,11 +34,11 @@ export function ExitImportEntry(props: { permission: ObjectPermission | undefine
 }
 
 type Loaded = { rows: ImportRow[]; fileName: string };
-type Picked = { reading?: boolean; error?: string; loaded?: Loaded };
+type Picked = { reading?: boolean; error?: string; issues?: ProvinceIssue[]; loaded?: Loaded };
 async function load(file: File): Promise<Picked> {
   try {
     const parsed = importRowsOf(await readXlsx(new Uint8Array(await file.arrayBuffer())), file.name);
-    return 'error' in parsed ? parsed : { loaded: { rows: parsed.rows, fileName: file.name } };
+    return 'rows' in parsed ? { loaded: { rows: parsed.rows, fileName: file.name } } : parsed;
   } catch (error) {
     return { error: error instanceof XlsxError && error.reason === 'limit' ? xi.errors.tooBig : xi.errors.unreadable };
   }
@@ -142,6 +148,26 @@ function ExitImport(props: { onClose(): void; onImported(): Promise<unknown> }) 
           onChange={(event) => void pick(event.target.files?.[0])}
         />
         {file.error && <Alert type="error" showIcon message={file.error} />}
+        {file.issues && (
+          <Alert
+            type="error"
+            showIcon
+            message={xi.errors.provinceFile}
+            description={
+              <ul className="exit-import-issues">
+                {file.issues.map(({ rowNo, column }) => (
+                  <li key={`${rowNo}/${column}`}>
+                    {xi.errors.provinceCell(
+                      rowNo,
+                      column,
+                      EXIT_IMPORT_PROVINCE_COLUMNS.find(({ letter }) => letter === column)!.name,
+                    )}
+                  </li>
+                ))}
+              </ul>
+            }
+          />
+        )}
         <CommandStatus submission={cmd.form} />
       </Space>
     </Modal>

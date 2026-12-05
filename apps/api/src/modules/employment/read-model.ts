@@ -218,6 +218,43 @@ export async function findCurrentRecord(tx: Tx, tenantId: string, employeeId: st
   return row ? record(row) : null;
 }
 
+/** 按同一生效日批量读当前记录及插入前驱。前驱仍按同日最后一条排序，不假设它等于当前记录。 */
+export async function transferCandidateRecords(tx: Tx, tenantId: string, employeeIds: readonly string[], date: string) {
+  const ids = sql`${`{${employeeIds.join(',')}}`}::uuid[]`;
+  const timeline = rowsOf<{ employeeId: string; currentId: string | null; previousId: string | null }>(
+    await tx.execute(sql`
+      SELECT e.id AS "employeeId", current_row.record_id AS "currentId", previous_row.record_id AS "previousId"
+      FROM employment_employees e
+      LEFT JOIN LATERAL (
+        SELECT t.record_id FROM employment_timeline t
+        JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
+        JOIN employment_business_objects b ON b.tenant_id=r.tenant_id AND b.id=r.id
+        WHERE t.tenant_id=e.tenant_id AND r.employee_id=e.id AND t.valid_during @> ${date}::date
+        ORDER BY t.start_date,t.sort_order,t.record_id LIMIT 1
+      ) current_row ON true
+      LEFT JOIN LATERAL (
+        SELECT t.record_id FROM employment_timeline t
+        WHERE t.tenant_id=e.tenant_id AND t.employee_id=e.id AND t.start_date<=${date}::date
+        ORDER BY t.start_date DESC,t.sort_order DESC LIMIT 1
+      ) previous_row ON true
+      WHERE e.tenant_id=${tenantId} AND e.id=ANY(${ids})
+    `),
+  );
+  const recordIds = [...new Set(timeline.flatMap(({ currentId, previousId }) => [currentId, previousId]))].filter(
+    (id): id is string => id !== null,
+  );
+  const records = new Map((await listEmploymentRecordsByIds(tx, tenantId, recordIds, date)).map((r) => [r.id, r]));
+  return new Map(
+    timeline.map(({ employeeId, currentId, previousId }) => [
+      employeeId,
+      {
+        current: (currentId && records.get(currentId)) || null,
+        predecessor: (previousId && records.get(previousId)) || null,
+      },
+    ]),
+  );
+}
+
 /**
  * 转正单当前的试用结果：最新一版；F-347 之前写的行没有名称快照，回落到当前字典名称。
  * 非转正单（或历史上没写结果）返回 null。

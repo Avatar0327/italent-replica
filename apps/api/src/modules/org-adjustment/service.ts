@@ -11,6 +11,7 @@ import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
 import { rowsOf } from '../org/read-model.js';
+import { positionIssues, positionMisses } from './position-items.js';
 import { checkOrgItems } from './item-check.js';
 import { type ItemWorld, loadWorld, OUT_OF_RANGE, outOfRange } from './item-tree.js';
 import { checkTransferItems } from './transfer-check.js';
@@ -116,6 +117,7 @@ export async function assertHeadPatch(tx: Tx, world: ItemWorld, patch: HeadPatch
   const misses = [
     ...outOfRange(world, world.items, next.adjustmentRange).map((miss) => ({ section: 'org', ...miss })),
     ...transferMisses(world),
+    ...(await positionMisses(tx, world)),
   ];
   if (misses.length) {
     throw new AppError('VALIDATION_FAILED', '已有明细不在新的调整范围内', { reason: OUT_OF_RANGE, items: misses });
@@ -181,7 +183,11 @@ export async function checkWorld(tx: Tx, world: ItemWorld, now: Date) {
     [view.approvalSubjectOrgId, ...view.adjustmentRange],
     view.effectiveDate,
   );
-  const items = [...(await checkOrgItems(tx, world, now)), ...(await checkTransferItems(tx, world))];
+  const items = [
+    ...(await checkOrgItems(tx, world, now)),
+    ...(await checkTransferItems(tx, world)),
+    ...(await positionIssues(tx, world)),
+  ];
   const all = [...(orgIds.length > 0 ? [{ reason: ORG_INACTIVE, orgIds }] : []), ...items];
   const errors = all.slice(0, CHECK_LIMIT);
   return { valid: all.length === 0, errors, warnings: [], ...(all.length > CHECK_LIMIT && { truncated: true }) };

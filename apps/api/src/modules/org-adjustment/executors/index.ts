@@ -6,6 +6,7 @@ import type { GroupExecutors } from '../execution-groups.js';
 import { applicantSubjectCheck, resolveApplicantScope, type ApplicantScopeOf } from './applicant-scope.js';
 import { orgChangeExecutor, orgDeactivateExecutor } from './org-change.js';
 import { orgCreateExecutor } from './org-create.js';
+import { positionExecutor } from './position.js';
 import { transferExecutor } from './transfer.js';
 
 export function orgExecutors(scopeOf: ApplicantScopeOf = resolveApplicantScope): GroupExecutors {
@@ -14,7 +15,13 @@ export function orgExecutors(scopeOf: ApplicantScopeOf = resolveApplicantScope):
 
 /** 生产默认执行器（BE-11c-b 起运行器默认用它）：组织三类 + 调动明细同一组织内的执行器。 */
 export function transferExecutors(scopeOf: ApplicantScopeOf = resolveApplicantScope): GroupExecutors {
-  return { ...orgExecutors(scopeOf), transfer: transferExecutor(scopeOf) };
+  return {
+    1: transferExecutor(scopeOf, orgCreateExecutor(scopeOf)),
+    2: transferExecutor(scopeOf, orgChangeExecutor(scopeOf)),
+    3: orgDeactivateExecutor(scopeOf),
+    transfer: transferExecutor(scopeOf),
+    position: positionExecutor(scopeOf),
+  };
 }
 
 export { applicantSubjectCheck, resolveApplicantScope, type ApplicantScopeOf };

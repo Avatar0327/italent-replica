@@ -5,7 +5,8 @@ import { linkageApproval } from '../transfer/linkage/approval.js';
 import type { ForeignField } from './foreign-fields.js';
 import { queueExitAccount } from '../employment/exit-account-store.js';
 import { plannedEffectiveDate } from '../employment/timeline.js';
-import { lockTransferBusiness } from '../employment/transfer-locks.js';
+import { lockAllParticipantHeads, lockTransferBusiness } from '../employment/transfer-locks.js';
+import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 /**
  * 业务适配：把任职申请、人员自助变更申请转换为审批快照（表单值、变更前原值、变化字段、条件取值、路由部门），
  * 并在审批结束时调用各模块已有的可信端口（任职状态机 / 申请落地），与审批写入同事务。
@@ -41,7 +42,7 @@ import { parseExitPatch, updateExitFields } from '../employment/exit-application
 import { businessKind, loadExitRequest } from '../employment/exit-gate.js';
 import { assertRetirementFields, loadRetirementRequest } from '../employment/retirement-application.js';
 import { requireExitEditRights } from '../employment/replay-guard.js';
-import { authorizeInTransaction } from '../permission/module-access.js';
+import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { transitionEmployment } from '../employment/transitions.js';
 import { PRESET_FIELD_NAMES, type PresetFields } from '../employment/types.js';
 import { updateEmploymentBusiness } from '../employment/write-service.js';
@@ -211,7 +212,22 @@ async function employmentTransition(
   action: 'approve' | 'reject' | 'disapprove' | 'withdraw',
 ) {
   const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
-  await transitionEmployment(tx, { ...ctx, expectedRevision }, { id, action });
+  const authorize = ctx.lateRebuildAuthorize;
+  await transitionEmployment(
+    tx,
+    { ...ctx, expectedRevision },
+    {
+      id,
+      action,
+      approvalRebuildActor:
+        authorize &&
+        (async () => ({
+          kind: 'operator',
+          scope: await resolveModuleScopeInTransaction({ authorize, clock: () => ctx.now }, ctx, tx, EMPLOYMENT_OBJECT),
+          authorize: authorizeInTransaction(authorize, tx),
+        })),
+    },
+  );
 }
 
 async function latestPayload(tx: Tx, tenantId: string, businessId: string) {
@@ -426,6 +442,8 @@ const employmentAdapter: BusinessAdapter = {
     if (!owner) throw new AppError('NOT_FOUND', '任职业务不存在');
     await lockTransferBusiness(tx, ctx, businessId);
     await lockEmploymentEmployee(tx, ctx, owner.employee_id);
+    // F-036 §6.3：迟到审批可能写其他任职头，须先于组织和编制锁取齐。
+    if (owner.kind === 'transfer') await lockAllParticipantHeads(tx, ctx);
     await tx.execute(sql`SELECT 1 FROM employment_business_objects
       WHERE tenant_id=${ctx.tenantId} AND id=${businessId}::uuid FOR UPDATE`);
     // org/locks.ts：员工 / 业务 → 组织 → 编制 → 实例；审批推进时只重入资源锁。
@@ -456,8 +474,10 @@ const employmentAdapter: BusinessAdapter = {
         FROM employment_business_objects b
         WHERE b.tenant_id=${ctx.tenantId} AND b.id = ANY(${`{${businessIds.join(',')}}`}::uuid[]) ORDER BY b.id`),
     );
-    if (rows.some((row) => row.kind === 'transfer')) await lockEstablishment(tx, ctx, { initializeDefault: false });
-    else if (rows.length && (await mayAdvanceBusiness(tx, ctx, businessIds, options.reassignFrom))) {
+    if (rows.some((row) => row.kind === 'transfer')) {
+      await lockAllParticipantHeads(tx, ctx);
+      await lockEstablishment(tx, ctx, { initializeDefault: false });
+    } else if (rows.length && (await mayAdvanceBusiness(tx, ctx, businessIds, options.reassignFrom))) {
       await lockOrganizationSettings(tx, ctx.tenantId);
       // 离职合席结算会当场进入生效链：有未落地调动申请时还要取编制锁（与 lock 的离职分支同一个取锁函数）
       for (const row of rows.filter((item) => item.kind === 'leave' || item.kind === 'retirement'))

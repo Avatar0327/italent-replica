@@ -191,13 +191,20 @@ async function generate(
   const found = await candidates(tx, world, item, reasons);
   if (!found.length) return [];
   const generated = gate.generated();
-  for (const entry of found) await generated.reach(tx, entry.employeeId);
+  const batch = await generated.headBatch?.(
+    tx,
+    world.view,
+    found.map((entry) => entry.employeeId),
+  );
+  if (!batch) for (const entry of found) await generated.reach(tx, entry.employeeId);
   const wanted = withManagers(world, item, found);
   const view = world.view;
   const type = await presetType(tx, ctx, view);
   const prepared = [];
   for (const entry of wanted) {
-    const fields = (await findCurrentRecord(tx, ctx.tenantId, entry.employeeId, view.effectiveDate))?.fields;
+    const fields = batch
+      ? await batch.currentFields(entry.employeeId)
+      : (await findCurrentRecord(tx, ctx.tenantId, entry.employeeId, view.effectiveDate))?.fields;
     if (!fields?.departmentId) throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
     const draft: TransferContent = {
       ...EMPTY,
@@ -209,7 +216,10 @@ async function generate(
       transferTypeCode: HEAD_TRANSFER_TYPE,
       formId: type.formId,
     };
-    prepared.push({ entry, draft, input: await generated.save(tx, view, entry.employeeId, draft, null) });
+    const input = batch
+      ? await batch.save(entry.employeeId, draft)
+      : await generated.save(tx, view, entry.employeeId, draft, null);
+    prepared.push({ entry, draft, input });
   }
   assertTransferLimit(kept.length + wanted.length);
   const taken = new Set(kept.map((row) => row.employeeId));
@@ -259,12 +269,45 @@ export function shiftedDependents(before: ItemWorld, after: ItemWorld, changed: 
   );
 }
 
+/** 审批编辑按整批最终组织行计算。自身联动变化重算两类，仅默认经理变化重算经理行。 */
+export function headRowsToReplace(before: ItemWorld, after: ItemWorld) {
+  const previous = new Map(before.items.map((row) => [row.id, row]));
+  const affected = new Map<string, ReadonlySet<string>>();
+  for (const row of after.items) {
+    if (headLinkageChanged(previous.get(row.id) ?? null, row)) affected.set(row.id, BOTH);
+  }
+  for (const row of shiftedDependents(before, after, new Set(affected.keys()))) {
+    affected.set(row.id, MANAGER_ONLY);
+  }
+  return affected;
+}
+
 /**
- * 审批中编辑据此拒绝（DEC-1029）：改动会让本单任一行的默认经理变化，审批中不重算生成行。不排除本次请求触及的行：
- * 只改名称等非联动字段的行，默认经理同样会随上级变化（第 6 轮 P2-11）。
+ * F-604：先按改前的申请单复核并删完这批旧生成行，再按改后的申请单生成。两条来源交换员工时，
+ * 同员工校验只看最终保留的行与本批新行。已有来源组织行满足外键，校验失败由审批命令一并回滚。
  */
-export const changesDependents = (before: ItemWorld, after: ItemWorld) =>
-  shiftedDependents(before, after, new Set()).length > 0;
+export async function replaceApprovalHeadRows(
+  tx: Tx,
+  ctx: WriteContext,
+  before: ItemWorld,
+  after: ItemWorld,
+  gate: TransferGate,
+  affected: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<GeneratedBasis> {
+  const stale = after.transfers.filter(
+    (row) =>
+      row.generatedByItemId && row.generatedReason && affected.get(row.generatedByItemId)?.has(row.generatedReason),
+  );
+  const removed = await dropRows(tx, ctx, before, gate, stale);
+  const kept = after.transfers.filter((row) => !stale.includes(row));
+  const created: TransferItem[] = [];
+  for (const item of after.items) {
+    const reasons = affected.get(item.id);
+    if (!reasons) continue;
+    created.push(...(await generate(tx, ctx, after, gate, item, reasons, [...kept, ...created])));
+  }
+  return { removed, created };
+}
 
 /**
  * 组织行写入 / 删除后同步生成行（`after` 为 null 表示删除，`world.items` 须是改后的明细，`priorItems` 为改前的）：
@@ -368,8 +411,7 @@ export async function generationBasisIssues(tx: Tx, world: ItemWorld): Promise<I
 
 /**
  * 执行写任职前复核新负责人一行的经理依据（第 5 轮 P2-06，设计 §2.5）：与提交关口同一个 `basisHolds`，在“生效日现值
- * + 本单已执行成功的组织行”上重算默认经理，与行里存的经理不一致即失效。原下属行不在此重算：来源行执行后已改写
- * 生效日负责人，“谁是原下属”由员工基线与来源组织行的组织基线（执行依赖）把关。
+ * + 本组来源行与本单已执行成功的组织行”上重算默认经理。原下属行由员工基线与同组来源组织行的基线把关。
  */
 export async function managerBasisHolds(
   tx: Tx,
