@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ROSTER_COLUMNS, ROSTER_FIXED_COLUMNS, rosterCellText, tenureYears } from './roster.js';
 
 describe('时点花名册列与取值（BE-12a）', () => {
-  it('除“人员”固定列外共 49 列，key 与标签都不重复，固定列是姓名 + 工号', () => {
-    expect(ROSTER_COLUMNS).toHaveLength(49);
+  it('除“人员”固定列外共 51 列，key 与标签都不重复，固定列是姓名 + 工号', () => {
+    expect(ROSTER_COLUMNS).toHaveLength(51);
     expect(ROSTER_FIXED_COLUMNS.map((column) => column.label)).toEqual(['姓名', '工号']);
     const all = [...ROSTER_FIXED_COLUMNS, ...ROSTER_COLUMNS];
     expect(new Set(all.map((column) => column.key)).size).toBe(all.length);

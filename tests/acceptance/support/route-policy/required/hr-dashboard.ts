@@ -19,7 +19,7 @@ const view = (path: string): Obligation => ({
     {
       role: 'call',
       unit: `${ROUTES}#route:GET ${path}`,
-      anchor: 'const { base, scope, asOf } = await dashboardContext(c, deps)',
+      anchor: 'const context = await dashboardContext(c, deps)',
     },
     {
       role: 'impl',
