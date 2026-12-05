@@ -4529,12 +4529,18 @@ export const GRAPH: Graph = {
     '#requireKey',
   ],
   'apps/api/src/modules/employment/field-origin-store.ts#applicabilityOf': ['#applicability'],
+  'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql': [
+    '#textList',
+    'packages/domain/src/employment/field-origins.ts#SOURCE_PROPAGATED_KINDS',
+  ],
   'apps/api/src/modules/employment/field-origin-store.ts#loadDerivationAnchors': [
+    '#liveOriginSql',
     '#selectOrigins',
     '#textList',
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
   'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOriginRows': [
+    '#liveOriginSql',
     '#selectOrigins',
     '#textList',
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_OVERRIDES',
@@ -5259,8 +5265,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#operationKey',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#keptValuesOf': [
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
-    '#LANDING_PROPAGATED_KINDS',
+    'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql',
     '#REBUILDABLE_KINDS',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originalPoint': [
@@ -5298,6 +5307,7 @@ export const GRAPH: Graph = {
     '#followingRecords',
     '#hasReplayCommand',
     '#hasUncoveredBusiness',
+    '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#originalPoint',
     '#readFinalOrder',
