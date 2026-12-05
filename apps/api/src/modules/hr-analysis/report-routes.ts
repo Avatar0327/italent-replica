@@ -15,6 +15,8 @@ import {
   MOVEMENT_DETAIL_COLUMNS,
   PERSONNEL_OBJECT,
   PERSONNEL_REPORTS,
+  REPORT_FILTER_GATES,
+  ROSTER_BASES,
   ROSTER_EXPORT_MAX_ROWS,
   reportCellLabel,
   rosterCellText,
@@ -61,15 +63,6 @@ const LABEL_OF = {
   hrStructureReport: '员工结构报表',
 } as const;
 const REQUIRED_LABEL = { person: '员工档案', record: '任职记录', contract: '合同' } as const;
-
-/** 名册类报表的人员口径（asOf 当天的主职任职状态 + 雇佣关系）。1.1.01 含退休 / 离职。 */
-const ROSTER_BASES: Readonly<Record<string, RosterBase>> = {
-  '1.01': { statuses: [2, 3], employTypes: ['internal'] },
-  '1.04': { statuses: [2, 3], employTypes: ['intern'] },
-  '1.05': { statuses: [2, 3], employTypes: ['external'] },
-  '1.08': { statuses: [2, 3], employTypes: ['internal', 'intern'] },
-  '1.1.01': { statuses: [2, 3, 6, 8], employTypes: ['internal', 'intern', 'external'] },
-};
 
 function rosterSchema(base: RosterBase, withAsOf: boolean) {
   return z.strictObject({
@@ -134,12 +127,9 @@ function requireReportObjects(rights: RosterAccess, report: PersonnelReport) {
 }
 
 function requireFilterRights(rights: RosterAccess, params: Record<string, unknown>) {
-  if (params.name) requireFilterField(rights, 'person', 'name');
-  if (params.email) requireFilterField(rights, 'person', 'email');
-  if (params.workDateFrom || params.workDateTo) requireFilterField(rights, 'person', 'workDate');
-  if (params.employeeStatus) requireFilterField(rights, 'person', 'employeeStatus');
-  if (params.number) requireFilterField(rights, 'contract', 'number');
-  if (params.category) requireFilterField(rights, 'record', 'kind');
+  for (const [key, [source, field]] of Object.entries(REPORT_FILTER_GATES)) {
+    if (params[key]) requireFilterField(rights, source, field);
+  }
 }
 
 interface Source {

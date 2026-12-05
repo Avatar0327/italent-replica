@@ -408,7 +408,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/module-actions.ts#ORG_EMPLOYEE_APP',
   ],
   'apps/api/src/modules/permission/module-access.ts#scopeSql': ['#inIds', '#personSql', '#terms'],
-  'apps/api/src/modules/permission/module-access.ts#trimModuleResponse': ['#getModuleViewableFields'],
+  'apps/api/src/modules/permission/module-access.ts#trimModuleFields': ['#RESPONSE_ENVELOPE'],
+  'apps/api/src/modules/permission/module-access.ts#trimModuleResponse': [
+    '#getModuleViewableFields',
+    '#trimModuleFields',
+  ],
   'apps/api/src/modules/permission/module-capacity-authorization.ts#capacityContext': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
