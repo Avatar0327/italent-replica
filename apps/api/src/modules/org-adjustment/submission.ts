@@ -7,6 +7,7 @@
  * - 审批结果：通过 → 2（执行状态保持 1 未执行，BE-10c 不写执行队列）、驳回 → 6、不同意 → 3、审批侧撤回 → 0。
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
+import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
@@ -154,6 +155,8 @@ export async function authorizeSubmission(tx: Tx, deps: OwnerDeps, ctx: TenantCo
   await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(items));
   // 调动行同口径逐行重判（§6.3 提交 / 重提列）：与路由 10 共用一个事务内函数，审批中心重提不再只判头与组织行
   await authorizeTransferRows(tx, deps, ctx, stored);
+  for (const after of await loadPositions(tx, ctx.tenantId, stored.id))
+    await authorizePosition(tx, deps, ctx, stored, { before: null, after });
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */
