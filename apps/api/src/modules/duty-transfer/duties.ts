@@ -34,7 +34,7 @@ export const dutyKey = (duty: DutyTarget) =>
     : `sub:${duty.subordinateId}:${duty.relation}`;
 
 /** holder 为承担人的过滤条件（列名 holder）；停用组织不列（转交只针对仍在用的组织）。 */
-function dutiesSql(tenantId: string, asOf: string, holder: (column: SQL) => SQL): SQL {
+function dutiesSql(tenantId: string, asOf: string, holder: (column: SQL) => SQL, subordinateCandidates?: SQL): SQL {
   const manager = (column: string) => sql.raw(`CASE WHEN s.present THEN s.${column} ELSE r.${column} END`);
   return sql`
     SELECT role.holder::text AS "holderId", 1 AS "dutyType", v.org_id::text AS "orgId", role.code AS "orgRole",
@@ -60,6 +60,7 @@ function dutiesSql(tenantId: string, asOf: string, holder: (column: SQL) => SQL)
       ('dotted', ${manager('dotted_manager_id')})) rel(code, holder)
     WHERE t.tenant_id=${tenantId} AND t.valid_during @> ${asOf}::date
       AND r.kind NOT IN ('leave','retirement') AND r.service_type='primary' AND ${holder(sql`rel.holder`)}
+      ${subordinateCandidates ? sql`AND t.record_id IN (${subordinateCandidates})` : sql``}
   `;
 }
 
@@ -67,8 +68,17 @@ type DutyRow = Omit<Duty, 'key' | 'description'> & { readonly name: string; read
 
 /** 某人在 asOf 当日承担的职责：组织角色在前、下属在后，各按编码排序。 */
 export async function currentDuties(tx: Tx, tenantId: string, employeeId: string, asOf: string): Promise<Duty[]> {
+  // 先用原记录与任一快照缩小候选，再按当日最新快照复核实际经理。离职预锁会反复调用此查询。
+  const candidates = sql`
+    SELECT id FROM employment_records WHERE tenant_id=${tenantId}
+      AND ${employeeId}::uuid IN (direct_manager_id, dotted_manager_id)
+    UNION
+    SELECT business_id FROM employment_payload_versions
+    WHERE tenant_id=${tenantId} AND is_record_snapshot
+      AND ${employeeId}::uuid IN (direct_manager_id, dotted_manager_id)`;
   const rows = rowsOf<DutyRow>(
-    await tx.execute(sql`SELECT * FROM (${dutiesSql(tenantId, asOf, (c) => sql`${c}=${employeeId}::uuid`)}) d
+    await tx.execute(sql`
+      SELECT * FROM (${dutiesSql(tenantId, asOf, (c) => sql`${c}=${employeeId}::uuid`, candidates)}) d
       ORDER BY "dutyType", sort, "orgRole", relation`),
   );
   // sort 只用于排序，不进响应（第 2 轮 P2-6 顺带）。

@@ -8,7 +8,9 @@ import { PROBATION_MONTHS_MAX, PROBATION_MONTHS_MIN } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import { employmentEstablishmentAssessment } from '../establishment/employment-check.js';
+import { provinceCodeError } from '../insurance/province-code.js';
 import { isRegularizationProbationValid } from './entry-options.js';
+import { presetFieldsSchema } from './fields.js';
 import type { EmploymentBusiness, EmploymentContext, PresetFields } from './types.js';
 import { createEmploymentBusiness } from './write-service.js';
 
@@ -18,7 +20,7 @@ const id = z.uuid();
  * （月数* 1～6、预计结束*：不传按月数算）、汇报关系；合同协议本次不新增、员工信息只是带出，都不受理。
  * 入职日期与工号不受理：任职工号 = 员工编码；入职日期 = 转正日（DEC-797，转正开新任职周期，原实习开始日存在新周期上）。confirmed = 已确认超编提示。
  */
-export const internRegularizationInput = z
+const internRegularizationInput = z
   .strictObject({
     effectiveDate: z.string().min(1),
     departmentId: id,
@@ -29,16 +31,25 @@ export const internRegularizationInput = z
     probationMonths: z.int().min(PROBATION_MONTHS_MIN).max(PROBATION_MONTHS_MAX).optional(),
     probationEndDate: z.iso.date().optional(),
     confirmed: z.boolean().optional(),
+    fields: presetFieldsSchema.pick({ placeRegionCode: true }).optional(),
   })
   .refine(isRegularizationProbationValid, {
     message: '有试用期时必须填写试用期(月)；无试用期时不能填写试用期信息',
     path: ['probationMonths'],
   });
-export type InternRegularizationInput = z.infer<typeof internRegularizationInput>;
+type InternRegularizationInput = z.infer<typeof internRegularizationInput>;
+
+export function parseInternRegularizationInput(raw: unknown): InternRegularizationInput {
+  const parsed = internRegularizationInput.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  if (parsed.error.issues.some(({ path }) => path.join('.') === 'fields.placeRegionCode'))
+    throw provinceCodeError('placeRegionCode', 'REGION_CODE_INVALID');
+  throw new AppError('VALIDATION_FAILED', '请求字段不合法', parsed.error.issues);
+}
 
 type RegularizationFieldsInput = Pick<
   InternRegularizationInput,
-  'departmentId' | 'positionId' | 'directManagerId' | 'dottedManagerId'
+  'departmentId' | 'positionId' | 'directManagerId' | 'dottedManagerId' | 'fields'
 >;
 
 /** 直接转正写入的任职业务载荷：字段写权限按它校验（入口、命令内复核、读口下发动作共用）。 */
@@ -51,11 +62,16 @@ export function regularizationBusiness(input: RegularizationFieldsInput & { read
   };
 }
 
-/** 写入的任职字段（字段写权限、数据范围都按它校验）：部门 + 请求里给出的职位 / 汇报关系。 */
-export function regularizationFields(input: RegularizationFieldsInput): Partial<PresetFields> {
+/** 写入的任职字段（字段写权限、数据范围都按它校验）：部门 + 请求里给出的职位 / 汇报关系 / 工作地省份。 */
+function regularizationFields(input: RegularizationFieldsInput): Partial<PresetFields> {
   const { departmentId, positionId, directManagerId, dottedManagerId } = input;
   const given = Object.entries({ positionId, directManagerId, dottedManagerId }).filter(([, v]) => v !== undefined);
-  return { departmentId, ...Object.fromEntries(given) };
+  const province = input.fields?.placeRegionCode;
+  return {
+    departmentId,
+    ...Object.fromEntries(given),
+    ...(province === undefined ? {} : { placeRegionCode: province }),
+  };
 }
 
 export async function regularizeIntern(
@@ -71,12 +87,7 @@ export async function regularizeIntern(
     tx,
     ctx,
     employeeId,
-    {
-      kind: 'intern_regularization',
-      mode: 'direct',
-      effectiveDate: input.effectiveDate,
-      fields: regularizationFields(input),
-    },
+    regularizationBusiness(input),
     // 试用期信息由 createEmploymentBusiness 经 #391 的唯一写入口 saveEntryProbation 写入版本表（DEC-585），来源 = 实习转正；
     // 开始日 = 转正日，预计结束日不传时按月数推算，手填不得早于开始日（PROBATION_END_BEFORE_START）
     { ...options, entry: { probation, probationMonths, probationEndDate } },
