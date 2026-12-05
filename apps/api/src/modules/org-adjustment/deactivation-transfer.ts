@@ -162,7 +162,12 @@ export async function resolvePlacement(
   return { kind: 'match', positionId: same[0]!.id };
 }
 
-async function sourceOf(tx: Tx, tenantId: string, positionId: string, date: string): Promise<Source | undefined> {
+export async function sourceOf(
+  tx: Tx,
+  tenantId: string,
+  positionId: string,
+  date: string,
+): Promise<Source | undefined> {
   const record = await loadJobObject(tx, tenantId, 'positions', positionId, date, true);
   return record
     ? {
@@ -526,8 +531,37 @@ export async function copyHolds(tx: Tx, tenantId: string, date: string, copy: Po
   return !orgId || !(await namedAt(tx, tenantId, orgId, date, { name: copy.name ?? '', postId: copy.postId })).length;
 }
 
-const atTarget = (row: PositionRow, item: OrgItem) =>
+type DefaultTarget = Pick<OrgItem, 'transferToOrgId' | 'transferToItemId'>;
+
+const atTarget = (row: PositionRow, item: DefaultTarget) =>
   row.orgId === item.transferToOrgId && row.orgItemId === item.transferToItemId;
+
+/**
+ * 无人任职的启用职位在默认目标仍有落点（P2-11）：复制 → 须有同键复制行；匹配 → 唯一同名同职务仍在（被匹配的职位
+ * 改名 / 停用 / 改职务都会让它不成立）；有人任职的由逐行调动的 `placementHolds` 判。提交 / 审批前与执行前共用；
+ * 执行时 `orgId` 传已解析的正式部门 ID。
+ */
+export async function idleHolds(
+  tx: Tx,
+  tenantId: string,
+  date: string,
+  source: Source | undefined,
+  copies: readonly PositionRow[],
+  target: DefaultTarget,
+  orgId = target.transferToOrgId,
+): Promise<boolean> {
+  if (source && (await hasPositionIncumbents(tx, { tenantId, positionId: source.id, asOf: date }))) return true;
+  let placement: Placement;
+  try {
+    placement = await resolvePlacement(tx, tenantId, date, orgId, source);
+  } catch (error) {
+    if (error instanceof AppError && isReason(error, UNMATCHED)) return false;
+    throw error;
+  }
+  if (placement.kind === 'match') return true;
+  const key = keyOf(placement.source);
+  return copies.some((row) => atTarget(row, target) && keyOf(row) === key);
+}
 
 /**
  * 依据核对（P2-4、P2-11）：整支人员与源职位集合只比集合；无人任职的启用职位在默认目标仍须有同键复制或唯一匹配；
@@ -553,12 +587,7 @@ async function basisHolds(
   )
     return false;
   const copies = stored.filter((row) => row.adjustType === 4);
-  for (const info of pop.positions) {
-    if (await hasPositionIncumbents(tx, { tenantId, positionId: info.id, asOf: date })) continue;
-    const placement = await resolvePlacement(tx, tenantId, date, item.transferToOrgId, info);
-    const key = placement.kind === 'copy' ? keyOf(placement.source) : null;
-    if (key && !copies.some((row) => atTarget(row, item) && keyOf(row) === key)) return false;
-  }
+  for (const info of pop.positions) if (!(await idleHolds(tx, tenantId, date, info, copies, item))) return false;
   for (const copy of copies) if (!(await copyHolds(tx, tenantId, date, copy))) return false;
   for (const row of rows) if (!(await placementHolds(tx, tenantId, date, row, copies))) return false;
   return true;

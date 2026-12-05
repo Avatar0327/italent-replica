@@ -17,7 +17,7 @@ import { resolveTransferForm } from '../../transfer/configuration.js';
 import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/input.js';
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
 import { createTransferCore, normalizeTransferInput } from '../../transfer/service.js';
-import type { GroupExecutor, GroupInput } from '../execution-groups.js';
+import type { ExecutionOutcome, GroupExecutor, GroupInput } from '../execution-groups.js';
 import { managerBasisHolds, NEW_HEAD_MANAGER } from '../head-change.js';
 import { loadWorld, type ItemWorld } from '../item-tree.js';
 import { loadAdjustment } from '../service.js';
@@ -53,17 +53,23 @@ const participantsOf = (rows: readonly TransferItem[]) =>
   [...new Set(rows.flatMap((row) => [row.employeeId, ...dutySubordinateIds(row.linkage)]))].sort();
 
 /**
- * 停用转移组（§8.4，BE-11d2）：人员调动先落地，再由 `finish` 停用源职位与组织。停用必须在人员迁出之后，
- * 所以不能像新增 / 变更那样把组织执行放在调动之前；职位写端口取 J → O，故在组织设置锁之前先取 J（`lockJob`）。
+ * 停用转移组（§8.4，BE-11d2）：同一把组锁 / J 锁内严格三段（DEC-385③）——范围段、落点段只读，全部通过才进入
+ * 写入段；写入段按依赖图 ① 复制职位 → ② 人员调动 → ③ 停用源职位 → ⑥ 停用组织（停用必须在人员迁出之后）。
+ * 职位写端口取 J → O，故在组织设置锁之前先取 J（`lockJob`）。
  */
 export interface StopGroupHooks {
   readonly lockJob: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
-  /**
-   * 组锁与逐行范围复核之后、基线比对之前（§6.3，P2-2）：复核停用行自身目标，按逐行已解析的正式部门重判落点，
-   * 再把复制明细落成职位（P2-4）。
-   */
-  readonly prepare: (tx: Tx, input: GroupInput, plans: readonly RowPlan[]) => Promise<unknown>;
-  readonly finish: GroupExecutor;
+  /** 范围段（逐行调动已由 `planRows` 复核）与落点段，按逐行已解析的正式部门重判；返回写入段。 */
+  readonly plan: (tx: Tx, input: GroupInput, plans: readonly RowPlan[]) => Promise<StopWrites>;
+  /** 没有调动行的停用组：同样三段，只是没有 ②。 */
+  readonly idle: GroupExecutor;
+}
+
+export interface StopWrites {
+  /** ① 落复制职位：调动行引用的职位明细随后才能解析成正式职位。 */
+  readonly copies: () => Promise<void>;
+  /** ③～⑥ 人员调动之后停用源职位与组织。 */
+  readonly finish: () => Promise<ExecutionOutcome>;
 }
 
 export function transferExecutor(
@@ -73,7 +79,7 @@ export function transferExecutor(
 ): GroupExecutor {
   const checkApplicant = applicantSubjectCheck(scopeOf);
   return async (tx, input) => {
-    if (stop && !input.group.items.some((item) => item.adjustType === 'transfer')) return stop.finish(tx, input);
+    if (stop && !input.group.items.some((item) => item.adjustType === 'transfer')) return stop.idle(tx, input);
     // §7.5：阶段 1 只续任职分页。没有生成行的组织组直接走原执行器。
     if (
       executeSource &&
@@ -120,17 +126,11 @@ export function transferExecutor(
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
     const targets = await planRows(tx, input, scope, rows);
-    await stop?.prepare(tx, input, targets);
-    const plans: RowPlan[] = [];
-    for (const plan of targets) {
-      const itemId = plan.row.positionItemId;
-      plans.push(
-        itemId ? { ...plan, row: { ...plan.row, positionId: await resolvePositionId(tx, input, itemId) } } : plan,
-      );
-    }
-    // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
+    const writes = await stop?.plan(tx, input, targets);
+    // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。基线不看职位引用，
+    // 所以排在解析职位明细之前（外部依赖已由运行器拦截），停用转移组的复制职位才能留到写入段再落。
     let executed: ItemWorld | undefined;
-    for (const { row, source } of plans) {
+    for (const { row, source } of targets) {
       const employee = await lockEmploymentEmployee(tx, ctx, row.employeeId);
       const baseline = await transferBaseline(tx, input, row, source, employee.revision);
       if (!baseline) throw baselineChanged();
@@ -142,6 +142,8 @@ export function transferExecutor(
       if (isSameDayEntry(baseline, adjustment.effectiveDate) !== isSameDayEntry(source, adjustment.effectiveDate))
         throw baselineChanged();
     }
+    await writes?.copies();
+    const plans = await resolvePositions(tx, input, targets);
     // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
     const outcome = executeSource ? await executeSource(tx, input, sourceOrg) : 'done';
     if (outcome === 'busy') return outcome;
@@ -154,7 +156,7 @@ export function transferExecutor(
         await applyTransfer(tx, current, input, row, departmentId, source);
       }
     }
-    return stop ? stop.finish(tx, input) : outcome;
+    return writes ? writes.finish() : outcome;
   };
 }
 
@@ -162,6 +164,18 @@ export interface RowPlan {
   readonly row: TransferItem;
   readonly source: EmploymentRecord | null;
   readonly departmentId: string;
+}
+
+/** 调动行引用的职位明细解析成正式职位；停用转移组的复制职位此时已由写入段 ① 落库。 */
+async function resolvePositions(tx: Tx, input: GroupInput, targets: readonly RowPlan[]) {
+  const plans: RowPlan[] = [];
+  for (const plan of targets) {
+    const itemId = plan.row.positionItemId;
+    plans.push(
+      itemId ? { ...plan, row: { ...plan.row, positionId: await resolvePositionId(tx, input, itemId) } } : plan,
+    );
+  }
+  return plans;
 }
 
 /** 逐行复核申请人范围并解析目标部门（职位明细引用待复制行落成后再解析）；跳过已落地（含同日原地改）的行。 */
