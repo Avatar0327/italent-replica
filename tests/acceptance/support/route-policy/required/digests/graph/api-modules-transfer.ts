@@ -742,6 +742,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
     'apps/api/src/modules/employment/field-origin-store.ts#settleFieldValues',
     'apps/api/src/modules/employment/field-origin-write.ts#applySettledFields',
+    'apps/api/src/modules/employment/field-origin-write.ts#formFieldOrigins',
     'apps/api/src/modules/employment/inheritance.ts#inheritancePreview',
     'apps/api/src/modules/employment/inheritance.ts#prepareInheritance',
     'apps/api/src/modules/employment/inheritance.ts#resolveEffectiveInheritance',
