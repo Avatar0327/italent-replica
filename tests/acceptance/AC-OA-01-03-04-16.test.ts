@@ -186,9 +186,7 @@ describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提�
       ),
     );
     const lead = (await w.rows(transferView.id)).find((row) => row.adjust_type === 3)!;
-    expect(generated).toEqual([
-      { department_id: w.b, generated_by_item_id: lead.id, reason: 'deactivation_transfer' },
-    ]);
+    expect(generated).toEqual([{ department_id: w.b, generated_by_item_id: lead.id, reason: 'deactivation_transfer' }]);
     const view = await w.created();
     await w.item(view.id, stop(w.a));
     const result = await w.checked(view.id);
