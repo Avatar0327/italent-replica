@@ -6314,7 +6314,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '07a917b02f9e',
     'e3b0c44298fc',
   ],
-  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['d2830498cbe1', '829757e56d43'],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['76d5ab385dfa', 'a86229225caa'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': [
     'e42a9092cf2c',
     'dec553edccc1',
