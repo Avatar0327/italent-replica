@@ -141,13 +141,14 @@ it('DEC-1082② 正：分批改目标，职位引用只按本人新部门重算�
   expect(tSrc.id).not.toBe(cSrc.id);
 });
 
-it('DEC-1082② 反：新部门没有同名同职务职位时改目标 409；未开分批转移不可改生成行', async () => {
+it('DEC-1082② 反：新部门只有同名异职务职位时改目标 409；未开分批转移不可改生成行', async () => {
   const { w, e1 } = await populated('oa33-batch-neg');
   const c = await w.orgOn('目标丁', w.b, '2020-01-01');
+  const other = await w.position(c, '职位甲', w.otherPost.id);
   await created(w);
   const [mine] = (await w.transfers()).filter((r) => r.employee_id === e1);
   const res = await w.patchTransfer(w.view.id, mine!.id, { department: { orgId: c } });
-  await w.expectNoDisclosure(res, ['职位甲']);
+  await w.expectNoDisclosure(res, ['职位甲', other.id]);
   expect((await w.transfers()).find((r) => r.employee_id === e1)!.department_id).toBe(w.b);
   const fixed = await world('oa33-batch-off');
   const p = await fixed.position(fixed.src, '职位甲');
@@ -161,6 +162,23 @@ it('DEC-1082② 反：新部门没有同名同职务职位时改目标 409；未
     'CONFLICT',
     'ORG_ADJUSTMENT_ITEM_GENERATED',
   );
+});
+
+it('DEC-1082② 正：新部门没有同名职位时改目标，按本人新部门复制职位，执行后落在复制出的职位上', async () => {
+  const { w, e1 } = await populated('oa33-batch-copy');
+  const c = await w.orgOn('目标戊', w.b, '2020-01-01');
+  await created(w);
+  const [mine] = (await w.transfers()).filter((r) => r.employee_id === e1);
+  const res = await w.patchTransfer(w.view.id, mine!.id, { department: { orgId: c } });
+  expect(res.status, await res.clone().text()).toBe(200);
+  const row = (await w.transfers()).find((r) => r.employee_id === e1)!;
+  expect(row).toMatchObject({ department_id: c, position_id: null });
+  expect(row.position_item_id).toBeTruthy();
+  await w.approve();
+  expect((await w.run()).completed).toEqual([w.view.id]);
+  const record = await w.recordOf(e1);
+  expect(record.department_id).toBe(c);
+  expect(record.position_id).toBeTruthy();
 });
 
 it('DEC-1082② 单独移动共用职位：仍有人指向原部门拒绝，无人指向时允许', async () => {

@@ -58,6 +58,8 @@ const participantsOf = (rows: readonly TransferItem[]) =>
  */
 export interface StopGroupHooks {
   readonly lockJob: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
+  /** 人员调动前：逐行重判职位落点并把复制明细落成职位（P2-4）。 */
+  readonly prepare: (tx: Tx, input: GroupInput) => Promise<unknown>;
   readonly finish: GroupExecutor;
 }
 
@@ -88,13 +90,19 @@ export function transferExecutor(
     };
     const planned = participantsOf(await groupRows(tx, input));
     const first = planned[0]!;
-    const locked = await lockPlanned(tx, ctx, first, planned.slice(1));
+    const lockAdjustment = () =>
+      tx.execute(sql`SELECT id FROM org_adjustments
+        WHERE tenant_id=${tenantId} AND id=${adjustment.id}::uuid FOR UPDATE`);
+    // §9.1：fencing 已由运行器取得。常规组先完成①②再取单据③与组织设置④；核心的员工锁只能重入。
+    // 停用转移组要写职位（J），HR 直接改职位是 J → 员工，所以它先取 ③ → J 再逐人 SKIP LOCKED（从不排队等员工锁，
+    // 不可能与 HR 的 J → 员工形成环，P2-9）。
+    if (stop) {
+      await lockAdjustment();
+      await stop.lockJob(tx, ctx);
+    }
     // 参与员工行锁被 HR 事务持有：本次尝试到此为止，什么都没写，下一时间槽重来（不等锁、不计失败）。
-    if (locked === 'busy') return 'busy';
-    // §9.1：fencing 已由运行器取得。先完成①②，再取单据③与组织设置④；核心的员工锁只能重入。
-    await tx.execute(sql`SELECT id FROM org_adjustments
-      WHERE tenant_id=${tenantId} AND id=${adjustment.id}::uuid FOR UPDATE`);
-    await stop?.lockJob(tx, ctx);
+    if ((await lockPlanned(tx, ctx, first, planned.slice(1))) === 'busy') return 'busy';
+    if (!stop) await lockAdjustment();
     await lockOrganizationSettings(tx, tenantId);
     const rows = await groupRows(tx, input);
     const actual = participantsOf(rows);
@@ -108,6 +116,7 @@ export function transferExecutor(
     if (executeSource && !(await checkApplicant(tx, adjustment, input))) throw outOfScope();
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
+    await stop?.prepare(tx, input);
     const plans = await planRows(tx, input, scope, rows);
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
     let executed: ItemWorld | undefined;

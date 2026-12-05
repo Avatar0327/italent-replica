@@ -6,6 +6,7 @@
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { positionIssues } from './position-items.js';
+import { assertNoMovedReference } from './position-moves.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { assertWorldBaselines } from './baseline.js';
 import type { ItemWorld } from './item-tree.js';
@@ -15,6 +16,9 @@ import { assertTransferBaselines } from './transfer-check.js';
 export async function assertWhole(tx: Tx, world: ItemWorld, now: Date): Promise<void> {
   assertWorldBaselines(world);
   await assertTransferBaselines(tx, world);
+  // 先改后停、先停后改、经新增组织搬：整单只有这一处把“被调动引用的职位”与“搬走它的职位明细”放在一起判（P2-3）
+  const referenced = new Set(world.transfers.flatMap((row) => (row.positionId ? [row.positionId] : [])));
+  await assertNoMovedReference(tx, world.tenantId, world.view, referenced, world.positions);
   const stale = (await positionIssues(tx, world)).filter((issue) => issue.reason === BASELINE_CHANGED);
   if (stale.length) throw new AppError('CONFLICT', '职位基线已变化', { reason: BASELINE_CHANGED, items: stale });
   const { errors } = await checkWorld(tx, world, now);

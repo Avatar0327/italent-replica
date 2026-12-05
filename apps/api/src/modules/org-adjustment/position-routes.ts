@@ -10,7 +10,8 @@ import { getModuleViewableFields } from '../permission/module-access.js';
 import { button, objectContext } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
 import { bumpRevision } from './items-store.js';
-import { loadWorld, type ItemWorld } from './item-tree.js';
+import { loadWorld } from './item-tree.js';
+import { assertNoMovedReference } from './position-moves.js';
 import {
   authorizePosition,
   loadPositions,
@@ -25,7 +26,6 @@ import {
   type PositionAdd,
   type PositionChange,
   type PositionPatch,
-  type PositionRow,
 } from './position-items.js';
 import { projectPosition } from './position-read.js';
 import { editable, loadAdjustment } from './service.js';
@@ -100,7 +100,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         )
           throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
         const base = await validatePosition(tx, world, after);
-        assertSharedPositionFree(world, after, base);
+        await assertNoMovedReference(tx, ctx.tenantId, view, transferTargets(world), [after]);
         if (operation === 'add' || operation === 'rebase') after = { ...after, baseVersionId: base?.versionId ?? null };
         if (base && after.adjustType === 4 && !before)
           after = { ...after, name: after.name ?? base.name, postId: after.postId ?? base.postId ?? null };
@@ -120,18 +120,9 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
   return positionReply(c, deps, ctx, result);
 }
 
-/** DEC-1082②：单独搬动共享职位的所属组织时，本单仍有人要引用它（调动行指向该职位）就拒绝；没人引用才放行。 */
-function assertSharedPositionFree(
-  world: ItemWorld,
-  after: PositionRow,
-  base: { orgId?: string | null } | null | undefined,
-) {
-  if (!base || after.adjustType !== 2 || !after.orgId || after.orgId === base.orgId) return;
-  if (!world.transfers.some((row) => row.positionId === after.targetPositionId)) return;
-  throw new AppError('CONFLICT', '本单仍有人员引用该职位，不能单独调整其所属组织', {
-    reason: 'ORG_ADJUSTMENT_POSITION_STILL_REFERENCED',
-  });
-}
+/** 本单调动行直接引用的职位：这些职位不得被搬离原部门（共用职位引用检查的统一入口，P2-3）。 */
+const transferTargets = (world: Awaited<ReturnType<typeof loadWorld>>) =>
+  new Set(world.transfers.flatMap((row) => (row.positionId ? [row.positionId] : [])));
 
 async function positionReply(
   c: Context<TenantEnv>,

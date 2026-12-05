@@ -19,7 +19,8 @@ import { TRANSFER_DEPARTMENT_FIELD } from './envelope.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
-import type { PositionChange } from './position-items.js';
+import type { CopyNeed } from './deactivation-transfer.js';
+import { loadPositions, type PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   auditTransfer,
@@ -80,6 +81,13 @@ export interface TransferGate {
   ): Promise<void>;
   /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
   reach(tx: Tx, employeeId: string): Promise<void>;
+  /** 分批改目标（§8.4）：先判范围与可达，再查目标部门的职位候选；范围外的部门不会因有无同名职位而回执不同（P2-1）。 */
+  authorizeRetarget(
+    tx: Tx,
+    view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
+    row: TransferItem,
+    draft: TransferContent,
+  ): Promise<void>;
   /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
   generated(): TransferGate;
   /** 审批中新建生成行：先按原顺序判所有来源，再批量准备同一生效日的调动表单。 */
@@ -261,14 +269,38 @@ export async function patchTransferItem(
   const world = await loadWorld(tx, ctx.tenantId, view);
   const before = world.transfers.find((item) => item.id === itemId);
   if (!before) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
-  const merged = await patchDraft(tx, view, before, patch, world);
-  assertOrgItemTarget(world, merged, hidden);
+  const { draft, copy } = await patchDraft(tx, view, before, patch, gate, world);
+  assertOrgItemTarget(world, draft, hidden);
+  // 目标部门没有同名职位时由系统落一条复制明细，调动行引用它（DEC-1082①）；它须先落库，保存校验才读得到
+  const placed = copy ? await placeCopy(tx, ctx, world, gate, before, draft, copy) : null;
+  const merged = placed ? { ...draft, positionItemId: placed.id, positionId: null } : draft;
   const prepared = await gate.save(tx, view, before.employeeId, merged, before);
   const after: TransferItem = { ...before, ...merged, ...resolved(prepared) };
   assertTransferInRange(world, after, world.transferSources.get(before.id) ?? null);
   await updateTransfer(tx, after);
+  if (before.generatedByItemId) await dropOrphanCopies(tx, ctx, world, gate, after);
   const result = await finish(tx, ctx, world, 'org-adjustment.transfer-item.update', [[before, after]]);
   return { status: 200, result };
+}
+
+async function placeCopy(
+  tx: Tx,
+  ctx: WriteContext,
+  world: ItemWorld,
+  gate: TransferGate,
+  row: TransferItem,
+  draft: TransferContent,
+  copy: CopyNeed,
+) {
+  const { ensureCopyRow } = await import('./deactivation-transfer.js');
+  return ensureCopyRow(tx, ctx, world, gate, row, draft, copy);
+}
+
+async function dropOrphanCopies(tx: Tx, ctx: WriteContext, world: ItemWorld, gate: TransferGate, after: TransferItem) {
+  const { pruneCopies } = await import('./deactivation-transfer.js');
+  const transfers = world.transfers.map((row) => (row.id === after.id ? after : row));
+  const positions = await loadPositions(tx, ctx.tenantId, world.view.id);
+  await pruneCopies(tx, ctx, world, gate, after.generatedByItemId!, transfers, positions);
 }
 
 /** 路由 18：删一行。被删的行随结果返回，供重放复核范围。 */
@@ -361,11 +393,15 @@ function ownRow(world: ItemWorld, itemId: string): TransferItem {
   return row;
 }
 
-/** 批量转移开启时，停用转移生成行只允许分批改目标部门（DEC-1082②）；其余生成行一律不能单独改。 */
+/** 分批改目标允许改的字段：目标部门、直线经理、虚线经理（DEC-1082②，可单改也可同改）。 */
+const RETARGET_KEYS = new Set(['department', 'directManagerId', 'dottedManagerId']);
+
+/** 批量转移开启时，停用转移生成行只允许分批改目标部门与上级（DEC-1082②）；其余生成行一律不能单独改。 */
 export function retargetable(world: Pick<ItemWorld, 'items'>, row: TransferItem, patch: TransferPatch) {
   if (row.generatedReason !== DEACTIVATION_TRANSFER) return false;
   const source = world.items.find((item) => item.id === row.generatedByItemId);
-  return source?.batchTransfer === true && Object.keys(patch).join() === 'department';
+  const keys = Object.keys(patch);
+  return source?.batchTransfer === true && keys.length > 0 && keys.every((key) => RETARGET_KEYS.has(key));
 }
 
 /**
@@ -377,12 +413,16 @@ export async function patchDraft(
   view: AdjustmentView,
   row: TransferItem,
   patch: TransferPatch,
+  gate: TransferGate,
   world?: ItemWorld,
-): Promise<TransferContent> {
+): Promise<{ draft: TransferContent; copy: CopyNeed | null }> {
   const draft = draftOf(row, patch);
-  if (!row.generatedByItemId) return draft;
+  if (!row.generatedByItemId) return { draft, copy: null };
   const loaded = world ?? (await loadWorld(tx, row.tenantId, view));
   if (!retargetable(loaded, row, patch)) throw generatedError();
+  // 先授权再查候选；只改上级时职位引用保持原值，改部门才按新部门重算（P2-1、P2-6）
+  await gate.authorizeRetarget(tx, view, row, draft);
+  if (!patch.department) return { draft, copy: null };
   const { retargetPosition } = await import('./deactivation-transfer.js');
   return retargetPosition(tx, loaded, row, draft);
 }

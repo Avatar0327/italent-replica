@@ -49,6 +49,7 @@ import {
   positionReference,
   type PositionChange,
 } from './position-items.js';
+import { assertNoMovedReference } from './position-moves.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
@@ -314,6 +315,11 @@ async function saveRow(
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
   const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
+  if (draft.positionId && env.button && !isGeneratedRow(before, draft)) {
+    const positions = positionSides?.after.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
+    await assertNoMovedReference(tx, ctx.tenantId, view, new Set([draft.positionId]), positions);
+  }
   const virtual = draft.positionItemId || before?.positionItemId;
   if (virtual) {
     let sides = positionSides;
@@ -346,6 +352,16 @@ async function saveRow(
     before: before?.linkage ?? null,
   });
   return input;
+}
+
+/**
+ * 分批改目标（DEC-1082②）：先判申请人按钮、主体组织、新旧目标部门范围、字段写权与员工可达，再去查目标部门的职位候选，
+ * 范围外的目标部门不会因“有无同名职位”而得到不同的回执（P2-1）。
+ */
+async function authorizeRetarget(tx: Tx, env: Env, view: View, row: TransferItem, draft: TransferContent) {
+  const ctx = await employment(tx, env);
+  await authorizeChange(tx, env, view, ctx, row.employeeId, row, draft);
+  await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
 }
 
 /** 只判员工可达（任职对象写权 + 员工在任职范围，范围外 404）：换负责人先过它再判经理（P2-02）。 */
@@ -412,6 +428,7 @@ function generatedGate(env: Env): TransferGate {
       : {}),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
     authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
     generated: () => generatedGate(env),
     async rejudge(tx, view, rows, previous) {
@@ -437,6 +454,7 @@ export function transferGate(
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
     reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
     authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
     generated: () => generatedGate({ ...env, button: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
