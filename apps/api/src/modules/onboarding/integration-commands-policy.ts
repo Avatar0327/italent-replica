@@ -1,3 +1,4 @@
+import type { FieldsPolicy } from '../../route-policy/types.js';
 import { defineTable } from '../../route-policy/index.js';
 import {
   all,
@@ -6,6 +7,7 @@ import {
   fixed,
   guardScope,
   noButton,
+  noScope,
   NOT_FOUND,
   object,
   write,
@@ -13,6 +15,18 @@ import {
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
+
+/** F-617c：融入办理类任务沿转正原入口授权，新增权与员工范围 / 任职联动由适配器在事务内复核（DEC-1096）。 */
+const processCreate = (fields: FieldsPolicy, linked: boolean) =>
+  object({
+    object: EMPLOYMENT_OBJECT,
+    operation: 'create',
+    button: noButton('转正原入口按钮由适配器逐项复核'),
+    scope: linked
+      ? guardScope('employment.linkage', NOT_FOUND)
+      : noScope('批量启动只做对象新增权复核，联动复核在单条回执'),
+    fields,
+  });
 
 function command(action: IntegrationCommandAction) {
   const fields = fixed(
@@ -31,6 +45,7 @@ function command(action: IntegrationCommandAction) {
         object({ object: code, operation: 'view', button: noButton('任职记录与融入范围取交集'), fields, scope }),
       ),
       object({ object: PLAN_OBJECT, operation, button: button(`BE16.${code}`, level), fields, scope }),
+      processCreate(fields, action !== 'startBatch'),
     ],
     fields,
     {

@@ -12,6 +12,7 @@ import {
   object,
   projector,
 } from '../../route-policy/presets.js';
+import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { MY_INTEGRATION } from './integration-task-access.js';
 
 function mine(kind: 'plans' | 'plan' | 'task') {
@@ -54,6 +55,13 @@ export const MY_INTEGRATION_POLICIES = defineTable('onboarding', {
         fields: receipt,
       }),
       complete,
+      object({
+        object: EMPLOYMENT_OBJECT,
+        operation: 'create',
+        button: noButton('转正原入口按钮由适配器逐项复核'),
+        scope: guardScope('employment.linkage', NOT_FOUND),
+        fields: receipt,
+      }),
     ],
     receipt,
     {
