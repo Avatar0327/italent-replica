@@ -11,7 +11,7 @@ import {
 import { ApiError } from '../foundation/client.js';
 import { isBlank, projectFields, type Values } from '../foundation/forms/values.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
-import { provinceChanges, provinceProjection } from '../shared/province-values.js';
+import { provinceChanges, provinceProjection, workplaceProvince } from '../shared/province-values.js';
 import { m } from './messages.js';
 
 export const object = 'TenantBase.EmploymentRecord';
@@ -249,8 +249,7 @@ export function regularizeFieldErrors(error: unknown) {
 const present = (values: Values, keys: readonly string[]) =>
   Object.fromEntries(keys.filter((key) => !isBlank(values[key])).map((key) => [key, values[key]]));
 
-/** POST /interns/:id/regularize（intern-regularization.ts internRegularizationInput，严格体）。 */
-export function regularizeBody(values: Values): Values {
+function regularizationControls(values: Values): Values {
   const probation = values.probation === true;
   return {
     ...present(values, ['effectiveDate', 'departmentId', ...reportingFields]),
@@ -258,9 +257,14 @@ export function regularizeBody(values: Values): Values {
     ...(probation ? present(values, ['probationMonths', 'probationEndDate']) : {}),
   };
 }
+/** POST /interns/:id/regularize（intern-regularization.ts 严格体）。 */
+export function regularizeBody(values: Values, _revision?: number, baseline: Values = {}): Values {
+  const fields = provinceChanges(values, baseline);
+  return { ...regularizationControls(values), ...(Object.hasOwn(fields, workplaceProvince) ? { fields } : {}) };
+}
 /** 通用申请先创建 draft，再按草稿 revision 提交审批（F-284 HTTP 契约）。 */
 export function applicationBody(values: Values, _revision?: number, baseline: Values = {}): Values {
-  const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizeBody(values);
+  const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizationControls(values);
   return {
     kind: 'intern_regularization',
     mode: 'application',
