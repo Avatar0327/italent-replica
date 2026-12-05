@@ -1626,6 +1626,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-process.ts#startIntegrationAssessment',
     '#INTEGRATION_FORM_COMMAND',
     '#checkedTask',
+    '#isLaunchReceipt',
     '#requireIntegrationProcessLaunch',
     '#validatedForm',
   ],

@@ -6412,9 +6412,10 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['c5a492126cfa', '5dfa927e1a4d'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': [
-    '47ec8a9758f6',
-    'b87a742d3fe9',
+    '7d1c4eb6a4ce',
+    'd63f78c72d53',
   ],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#isLaunchReceipt': ['7dfbb95e25e0', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireCurrentDelegation': [
     '566142bfe424',
     '7019f3d85c8d',
