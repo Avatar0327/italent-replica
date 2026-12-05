@@ -319,10 +319,16 @@ it('依赖组失败及人员范围撤销各按业务失败回写，调动业务�
   ]);
 });
 
-it('职位 / 编制 / 兼职写入口维持未注册（调动写入口已由 BE-11c-b 注册，负责人联动已由 BE-11c2-a 开放）', async () => {
+it('职位写入口执行校验，编制与兼职写入口维持未注册', async () => {
   const w = await itemsWorld(testDb().db, 'ZZ_BE11C_CLOSED');
   const view = await w.created();
-  for (const section of ['position-items', 'establishment-items', 'part-time-items']) {
+  const position = `${BASE}/${view.id}/position-items`;
+  const missing = `${position}/${randomUUID()}`;
+  const options = { ifMatch: view.revision, body: {} };
+  await expectError(await w.call('POST', position, options), 400, 'VALIDATION_FAILED');
+  await expectError(await w.call('PATCH', missing, options), 400, 'VALIDATION_FAILED');
+  await expectError(await w.call('DELETE', missing, { ifMatch: view.revision }), 404, 'NOT_FOUND');
+  for (const section of ['establishment-items', 'part-time-items']) {
     for (const method of ['POST', 'PATCH', 'DELETE']) {
       const suffix = method === 'POST' ? '' : `/${randomUUID()}`;
       const response = await w.call(method, `${BASE}/${view.id}/${section}${suffix}`, { ifMatch: view.revision });

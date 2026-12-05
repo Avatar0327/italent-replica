@@ -104,6 +104,20 @@ const itemRoute = (buttons: RoutePolicy, fields: FieldsFrom, guards: readonly st
  */
 const transferShape = shape('orgAdjustment.transferItems');
 const transferScope = guardScope('orgAdjustment.item', NOT_FOUND);
+const POSITIONS = `${BASE}/:id/position-items`;
+const positionRoute = (fields: FieldsFrom) =>
+  object({
+    object: OBJECT,
+    operation: 'update',
+    button: button('EditAdjustOrgDetailBtn', 'detail'),
+    scope: guardScope('orgAdjustment.item', NOT_FOUND),
+    fields: shape('orgAdjustment.positionItems'),
+    write: write(fields, 'orgAdjustment.positionItem', 'orgAdjustment.positionItemReplay', {
+      ledger: 'single',
+      preconditions: EDIT,
+    }),
+    ...byId,
+  });
 const TRANSFERS = `${BASE}/:id/transfer-items`;
 const transferRoute = (fields: FieldsFrom) =>
   object({
@@ -254,6 +268,9 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
   [`PATCH ${TRANSFERS}/:itemId`]: transferRoute('body'),
   // 删行无请求体，但命令内仍按旧联动判合同 / 职责转交等写权（gate.remove），字段写权由守卫 orgAdjustment.item 判
   [`DELETE ${TRANSFERS}/:itemId`]: transferRoute({ guard: 'orgAdjustment.item' }),
+  [`POST ${POSITIONS}`]: positionRoute('body'),
+  [`PATCH ${POSITIONS}/:itemId`]: positionRoute('body'),
+  [`DELETE ${POSITIONS}/:itemId`]: positionRoute({ guard: 'orgAdjustment.item' }),
   // 路由 8：单行刷新基线；section = org 按组织行，= transfer 按调动行（隐藏 / 不存在同一 404，再按当前权限重判）
   // 无请求体；调动行重判经保存链复核任职 / 联动写权，字段写权由守卫 orgAdjustment.item 判
   // 按钮按 section 分两条链（第 3 轮 P2-4，与路由 4 的入口九选一同形，用 any 逐支登记证据）：

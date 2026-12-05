@@ -14,6 +14,10 @@ export const GRAPH: Graph = {
   'packages/domain/src/hr-analysis/reports.ts#FIXED': ['#col'],
   'packages/domain/src/hr-analysis/reports.ts#MOVEMENT_DETAIL_COLUMNS': ['#FIXED', '#col'],
   'packages/domain/src/hr-analysis/reports.ts#PERSONNEL_REPORTS': ['#analysis'],
+  'packages/domain/src/hr-analysis/reports.ts#ROSTER_BASES': [
+    'packages/domain/src/hr-analysis/roster.ts#ROSTER_EMPLOYEE_STATUSES',
+    'packages/domain/src/hr-analysis/roster.ts#ROSTER_EMPLOY_TYPES',
+  ],
   'packages/domain/src/hr-analysis/reports.ts#analysis': ['#BASE'],
   'packages/domain/src/hr-analysis/reports.ts#reportCellLabel': ['#CELL_LABELS'],
   'packages/domain/src/hr-analysis/roster.ts#ROSTER_COLUMNS': ['#contract', '#person', '#record'],

@@ -1,27 +1,13 @@
-/**
- * DEC-186：迟到执行的调动改到实际执行日——追加载荷版本并重建日期投影，保留底表、业务 ID 与原计划日审计。
- * DEC-278③（F-036 完成迟到重建前的窄口径 fail-closed，第 2 轮起不豁免未落地申请）：[计划日, 实际执行日) 内同一员工
- * 另有其他任职版本或业务时拒绝执行，记 REBUILD_REQUIRED 交 HR；区间内没有其他记录的简单迟到照常顺延。
- * 审批落地、定时生效、HR 重试三类入口都经 postponeLateTransfer 做同一判定（设计 §2）。
- */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
-import { resolveLateExecution, tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
+import { resolveLateExecution } from '@italent/domain';
 import { validateTransferReposition } from './write-service.js';
 import { personnelHooks } from './personnel-hooks.js';
 import { rederiveRepositionedStatus } from './employee-status.js';
 import { REBUILD_REQUIRED } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, rowsOf, type LockedEmploymentBusiness } from './record-store.js';
-import {
-  insertEmploymentTimeline,
-  loadPlannedEffectiveDate,
-  operationKey,
-  plannedEffectiveDate,
-  timelinePosition,
-} from './timeline.js';
+import { insertEmploymentTimeline, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
 
 export { REBUILD_REQUIRED };
@@ -108,41 +94,14 @@ export async function lateWindowBlockers(
   return { blockers: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-/** 调动与离职（exit-activation.ts 步骤 0）共用的区间判定：区间非空即 fail-closed。 */
-export async function assertNoRebuildRequired(
+export async function postponeLateTransfer(
   tx: Tx,
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
-  planned: string,
-  executionDate: string,
+  today: string,
+  record: EmploymentRecord | null,
 ) {
-  const { blockers, truncated } = await lateWindowBlockers(tx, ctx, business, planned, executionDate);
-  if (!blockers.length) return;
-  // activation-checks.ts / transitions.ts 把 activationFailure 记为生效失败（DEC-052）：审计 + HR 待办，任职不写入。
-  throw new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
-    reason: REBUILD_REQUIRED,
-    activationFailure: {
-      reason: REBUILD_REQUIRED,
-      detail: { plannedEffectiveDate: planned, executionDate, blockers, truncated },
-    },
-  });
-}
-
-/** 未落地申请的原计划日：载荷版本的人工计划列（批准当天已顺延但未落地的申请不丢原区间，F-140 约束 2）。 */
-function originalPlannedDate(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
-  return loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, business.payload.effectiveDate);
-}
-
-export async function postponeLateTransfer(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
   const previous = business.payload;
-  if (previous.kind !== 'transfer') return;
-  const record = await loadEmploymentRecord(tx, ctx.tenantId, business.id, today);
-  // 区间按原计划日判定（已落地取时间轴行，未落地取人工计划日），在任何写入之前：批准当天已顺延、但因前序
-  // 未落地留在队列的申请同日再执行时，最新载荷已是执行日，仍须复核原计划区间（设计 §2.3，S2-P2-01）。
-  const planned = record ? record.effectiveDate : await originalPlannedDate(tx, ctx, business);
-  if (resolveLateExecution({ plannedEffectiveDate: planned, executionDate: today }).late)
-    await assertNoRebuildRequired(tx, ctx, business, planned, today);
   // 是否追加改期版本只看最新载荷（DEC-272）：已顺延到执行日的不再追加。
   if (!resolveLateExecution({ plannedEffectiveDate: previous.effectiveDate, executionDate: today }).late) return;
   const next = {
