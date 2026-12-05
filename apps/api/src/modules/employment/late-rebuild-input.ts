@@ -299,7 +299,7 @@ async function readFinalOrder(
   // 目标按最终位置排序：同日让出顺序号的记录取后移后的位置，与 L 的相对先后和插入后的时间轴一致。
   const at = new Map(final.map((point) => [point.id, point]));
   const sorted = [...candidates.map((row) => ({ ...row, ...at.get(row.id) })), { ...moved, kind: 'transfer' }].sort(
-    (x, y) => (x.date === y.date ? x.order - y.order : x.date < y.date ? -1 : 1),
+    (x, y) => x.date.localeCompare(y.date) || x.order - y.order,
   );
   const last = sorted.at(-1)!;
   const [nextCycle] = rowsOf<{ date: string }>(
