@@ -3,11 +3,12 @@
  * HR 撤销计划与离职生效按原业务入口的现有资格收口（DEC-1096：试用结果固定“正常转正”，发起人可经原入口改）。
  */
 import './support/exit-gate-enforced.js';
-import { sql } from '@italent/db';
+import { sql, withTenant, type Tx } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { installExitSeeds } from './AC-EXIT-support.js';
 import { base } from './support/integration-plans-world.js';
+import { waitForBlocked, withHeldLock } from './support/pg-interleave.js';
 import {
   EMPLOYMENT,
   ONBOARDING,
@@ -56,6 +57,30 @@ const bindingOf = async (w: RegularizationWorld, businessId: string) =>
   (await w.bindings()).find((binding) => binding.businessId === businessId);
 const planAction = (w: RegularizationWorld, planId: string, action: 'terminate' | 'restart', revision: number) =>
   w.post(`${base}/plans/${planId}/${action}`, {}, revision, undefined, w.hr.id);
+/** 试用员工按 10-02 直接离职（10-03 生效）；返回离职单 ID。 */
+async function directLeave(w: RegularizationWorld) {
+  const leave = await w.post(
+    `${EMPLOYMENT}/employees/${w.staff.employeeId}/businesses`,
+    { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-02', fields: {} },
+    await w.employeeRevision(w.staff.employeeId),
+  );
+  expect(leave.status, await leave.clone().text()).toBe(201);
+  return ((await leave.json()) as { id: string }).id;
+}
+/**
+ * 离职生效的平台命令按 `emp-act:<时间槽>` 去重，同一测试文件共用一个库：两条用例落在同一时间槽时，后跑的那条
+ * 会拿到前一条的重放结果、离职根本不生效。新增的离职用例各占一个时间槽（同一业务日 10-03）。
+ */
+const SLOT = {
+  restore: '2026-10-03T11:00:00Z',
+  approveFirst: '2026-10-03T12:00:00Z',
+  exitFirst: '2026-10-03T13:00:00Z',
+} as const;
+const planRevision = async (w: RegularizationWorld, planId: string) =>
+  (
+    await w.rows<{ revision: number }>(sql`SELECT revision FROM onboarding_integration_plans
+      WHERE tenant_id=${w.tenant.id} AND id=${planId}::uuid`)
+  )[0]!.revision;
 
 describe('AC-ON-BE16-11 经真实审批办理，只有有效 approved 收口', () => {
   it('通过：节点未完成回执不收口；批准后消费者完成任务并关闭待办，重复消费无副作用', async () => {
@@ -289,8 +314,8 @@ describe('AC-ON-BE16-11 待办、新一代与旧回执隔离（P2-7）', () => {
     const first = await launched(w, 'f617c-gen-1');
     await selfApprove(w, first.businessId);
     await headDecides(w, first.businessId, 'disagree');
-    await w.schedule();
-    expect(await w.business(first.businessId)).toMatchObject({ status: 'disapproved' });
+    // 旧代终态事件先不消费：新代发起后才第一次跑调度，旧事件迟到
+    expect(await w.instanceOf(first.businessId)).toMatchObject({ status: 'disapproved' });
     const current = await w.readTask(first.plan.id);
     const second = await w.launch(first.task.id, current.revision, 'f617c-gen-2');
     expect(second.status, await second.clone().text()).toBe(200);
@@ -301,7 +326,10 @@ describe('AC-ON-BE16-11 待办、新一代与旧回执隔离（P2-7）', () => {
     expect(next.instanceId).not.toBe(first.binding.instanceId);
     expect(await w.business(first.businessId)).toMatchObject({ status: 'disapproved' });
     await w.schedule();
-    expect((await w.readTask(first.plan.id)).status).toBe('open');
+    expect(await w.readTask(first.plan.id)).toMatchObject({ status: 'open', revision: current.revision + 1 });
+    expect((await w.bindings()).map((binding) => binding.result)).toEqual([null, null]);
+    expect(await myTodos(w)).toContain(first.task.id);
+    expect(await auditCount(w, DISCARD)).toBe(0);
     await selfApprove(w, next.businessId);
     await headDecides(w, next.businessId, 'approve');
     await w.schedule();
@@ -345,6 +373,99 @@ describe('AC-ON-BE16-11 待办、新一代与旧回执隔离（P2-7）', () => {
     expect((await bindingOf(w, old.businessId))?.result).toBeNull();
     expect((await bindingOf(w, created.businessId))?.result).toBe('completed');
     expect(await auditCount(w, DISCARD)).toBe(0);
+    expect(w.errors).toEqual([]);
+  });
+
+  it('离职撤销恢复周期后显式重启再发起：已完成项保留，旧代迟到的批准事件不串入新任务、绑定、待办与审计', async () => {
+    const w = await world('exit-restore');
+    await installExitSeeds(database().db, w.tenant.id);
+    const fields = [{ code: 'note', label: '备注', kind: 'text', required: true }];
+    const form = await w.created(`${base}/task-pool`, w.poolBody({ type: 'form', fields }, 'administrative'));
+    const { plan, task } = await w.startPlan(w.hr.id, [form.id]);
+    const formTask = await w.readTask(plan.id, 'form');
+    const filled = await w.post(w.completePath(formTask.id), { values: { note: '合成' } }, formTask.revision);
+    expect(filled.status, await filled.clone().text()).toBe(200);
+    expect((await w.launch(task.id, task.revision, 'f617c-exit-restore-old')).status).toBe(200);
+    const [old] = await w.bindings();
+    await selfApprove(w, old!.businessId);
+    await headDecides(w, old!.businessId, 'approve');
+    const leaveId = await directLeave(w);
+    w.setNow(SLOT.restore);
+    await w.schedule();
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
+    const leave = await w.business(leaveId);
+    const cancelled = await w.post(`${EMPLOYMENT}/exits/${leaveId}/cancel`, { reason: '录入有误' }, leave.revision);
+    expect(cancelled.status, await cancelled.clone().text()).toBe(200);
+    const restarted = await planAction(w, plan.id, 'restart', await planRevision(w, plan.id));
+    expect(restarted.status, await restarted.clone().text()).toBeLessThan(300);
+    const fresh = ((await restarted.json()) as { id: string }).id;
+    expect(await w.readTask(fresh, 'form')).toMatchObject({ status: 'completed' });
+    const next = await w.readTask(fresh);
+    const discards = await auditCount(w, DISCARD);
+    const relaunch = await w.launch(next.id, next.revision, 'f617c-exit-restore-new');
+    expect(relaunch.status, await relaunch.clone().text()).toBe(200);
+    await w.schedule();
+    expect(await w.readTask(fresh)).toMatchObject({ status: 'open', revision: next.revision + 1 });
+    const created = (await w.bindings()).find((binding) => binding.businessId !== old!.businessId)!;
+    expect(created.result).toBeNull();
+    expect(await w.business(old!.businessId)).toMatchObject({ status: 'voided' });
+    expect(await myTodos(w)).toContain(next.id);
+    expect(await auditCount(w, DISCARD)).toBe(discards);
+    expect(w.errors).toEqual([]);
+  });
+});
+
+/**
+ * 真 PG 双顺序：持锁会话占住“先到一方取到员工锁之后才取”的那一行，先到一方带着员工锁停在屏障上，后到一方此时进场。
+ * 批准先：批准停在审批实例行；离职调度对员工行 SKIP LOCKED，本时间槽让路。离职先：离职生效停在融入计划行（离职收口
+ * 终止计划），批准在员工锁上排队，放行后读到已作废的实例。
+ */
+describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-ON-BE16-12 真 PG 批准与离职抢员工锁（P2-7）', () => {
+  it.each(['批准先', '离职先'] as const)('%s：无死锁，转正单作废、任务终止不收口', async (order) => {
+    const w = await world(`pg-${order}`);
+    const { db } = database();
+    await installExitSeeds(db, w.tenant.id);
+    const key = order === '批准先' ? 'approve-first' : 'exit-first'; // 幂等键走请求头，只能是 ASCII
+    const { plan, task, businessId, binding } = await launched(w, `f617c-pg-${key}`);
+    await selfApprove(w, businessId);
+    const view = await w.instanceOf(businessId);
+    const node = w.pending(view).find((item) => item.assigneeUserId === w.head.userId)!;
+    await directLeave(w);
+    const slot = order === '批准先' ? SLOT.approveFirst : SLOT.exitFirst;
+    w.setNow(slot);
+    const approve = () => w.taskAction(w.head.userId, node.id, 'approve', view.revision, { comment: '合成意见' });
+    const [table, rowId] =
+      order === '批准先' ? ['approval_instances', binding.instanceId] : ['onboarding_integration_plans', plan.id];
+    const barrier = {
+      run: <R>(fn: (tx: Tx) => Promise<R>) => withTenant(db, w.tenant.id, fn),
+      take: (tx: Tx) =>
+        tx.execute(sql`SELECT id FROM ${sql.raw(table)}
+          WHERE tenant_id=${w.tenant.id} AND id=${rowId}::uuid FOR UPDATE`),
+    };
+    const { approving } = await withHeldLock(barrier, async (lock) => {
+      if (order === '批准先') {
+        const approving = lock.track(approve());
+        await waitForBlocked(db, 1); // 批准已持员工锁，停在审批实例行
+        await w.schedule(); // 离职调度对员工行 SKIP LOCKED：本轮跳过，转正单仍在审批中
+        expect(await w.business(businessId)).toMatchObject({ status: 'in_review' });
+        return { approving };
+      }
+      lock.track(w.schedule());
+      await waitForBlocked(db, 1); // 离职生效已持员工锁，停在融入计划行
+      const approving = lock.track(approve());
+      await waitForBlocked(db, 2); // 批准在员工锁上排队
+      return { approving };
+    });
+    const response = await approving;
+    const text = await response.text();
+    expect(text).not.toContain('APPROVAL_CONCURRENT_CONFLICT');
+    expect(response.status, text).toBe(order === '批准先' ? 200 : 409);
+    w.setNow(new Date(Date.parse(slot) + 5 * 60_000).toISOString());
+    await w.schedule();
+    expect(await w.business(businessId)).toMatchObject({ status: 'voided' });
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
+    expect((await bindingOf(w, businessId))?.result).not.toBe('completed');
+    expect(await w.todoCount(task.id)).toBe(0);
     expect(w.errors).toEqual([]);
   });
 });

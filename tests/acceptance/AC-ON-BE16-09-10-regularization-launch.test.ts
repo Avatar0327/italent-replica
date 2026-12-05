@@ -148,7 +148,7 @@ describe('AC-ON-BE16-09 配置发布态：候选、新建、改配、挂接共�
     expect(await processTypes(w)).toEqual([]);
   });
 
-  it('流程不可用后：新建、改配、重新启用与方案挂接都返回 INTEGRATION_PROCESS_UNAVAILABLE', async () => {
+  it('流程不可用后：新建、改配（动作或只改类别）、重新启用与方案挂接都返回 INTEGRATION_PROCESS_UNAVAILABLE', async () => {
     const w = await world('config-unavailable');
     const draft = await w.created(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'regularization' }));
     await discardProcess(w);
@@ -165,6 +165,9 @@ describe('AC-ON-BE16-09 配置发布态：候选、新建、改配、挂接共�
     });
     expect(reconfigured.status).toBe(400);
     expect(await reasonOf(reconfigured)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
+    const recategorized = await patch(draft.id, draft.revision, { category: 'administrative' });
+    expect(recategorized.status, '工作融入 → 行政事项也是新配置').toBe(400);
+    expect(await reasonOf(recategorized)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
   });
 
   it('已有条目仍可读取与停用；停用后重新启用按发布态重验', async () => {

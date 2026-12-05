@@ -36,7 +36,21 @@ export async function regularizationWorld(db: Db, label: string) {
     action,
   });
   type Assignee = string | Record<string, unknown>;
-  const schemeBody = (poolTaskId: string, orgIds: string[] = [w.department], assignee: Assignee = w.hr.id) => ({
+  const schemeTask = (poolTaskId: string, assignee: Assignee) => ({
+    poolTaskId,
+    start: day(1),
+    due: day(90),
+    assignee: typeof assignee === 'string' ? { type: 'member', id: assignee } : assignee,
+    employeeVisible: true,
+    reminder: { mode: 'inherit' },
+  });
+  /** `extra`：同一阶段里排在转正申请之后的其他任务池条目（如普通表单任务）。 */
+  const schemeBody = (
+    poolTaskId: string,
+    orgIds: string[] = [w.department],
+    assignee: Assignee = w.hr.id,
+    extra: string[] = [],
+  ) => ({
     name: { 'zh-CN': `融入转正方案${uniqueSuffix()}` },
     orgIds,
     stages: [
@@ -44,39 +58,35 @@ export async function regularizationWorld(db: Db, label: string) {
         name: '转正',
         start: day(1),
         due: day(90),
-        tasks: [
-          {
-            poolTaskId,
-            start: day(1),
-            due: day(90),
-            assignee: typeof assignee === 'string' ? { type: 'member', id: assignee } : assignee,
-            employeeVisible: true,
-            reminder: { mode: 'inherit' },
-          },
-        ],
+        tasks: [poolTaskId, ...extra].map((id) => schemeTask(id, assignee)),
       },
     ],
   });
-  const cycleId = async () =>
+  const cycleId = async (employeeId = staff.employeeId) =>
     (
       await rows<{ id: string }>(
         sql`SELECT id::text FROM employment_cycles
-          WHERE tenant_id=${tenantId} AND employee_id=${staff.employeeId}::uuid`,
+          WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid`,
       )
     )[0]!.id;
-  const readTask = async (planId: string) =>
+  /** 计划里的融入任务；`kind` 缺省取转正申请（流程动作）任务。 */
+  const readTask = async (planId: string, kind: 'process' | 'form' = 'process') =>
     (
       await rows<{ id: string; status: string; revision: number }>(
         sql`SELECT id::text, status, revision FROM onboarding_integration_tasks
-          WHERE tenant_id=${tenantId} AND plan_id=${planId}::uuid`,
+          WHERE tenant_id=${tenantId} AND plan_id=${planId}::uuid AND COALESCE(action->>'type', 'form')=${kind}`,
       )
     )[0]!;
-  /** 配置转正申请任务 → 建方案 → 为试用员工起计划；返回融入任务（待发起）。 */
-  const startPlan = async (assignee: Assignee = w.hr.id) => {
-    const pool = await created(`${base}/task-pool`, poolBody({ type: 'process', approvalType: 'regularization' }));
-    await created(`${base}/schemes`, schemeBody(pool.id, [w.department], assignee));
-    const plan = await created(`${base}/plans`, { staffId: await cycleId() });
+  /** 按已有方案为指定员工起计划（缺省为试用员工）。 */
+  const planFor = async (employeeId = staff.employeeId) => {
+    const plan = await created(`${base}/plans`, { staffId: await cycleId(employeeId) });
     return { plan, task: await readTask(plan.id) };
+  };
+  /** 配置转正申请任务 → 建方案 → 为试用员工起计划；返回融入任务（待发起）。 */
+  const startPlan = async (assignee: Assignee = w.hr.id, extra: string[] = []) => {
+    const pool = await created(`${base}/task-pool`, poolBody({ type: 'process', approvalType: 'regularization' }));
+    await created(`${base}/schemes`, schemeBody(pool.id, [w.department], assignee, extra));
+    return planFor();
   };
   const completePath = (taskId: string) => `${ONBOARDING}/my/integration/tasks/${taskId}/complete`;
   const launch = (taskId: string, revision: number, commandId: string, user = w.hr.id) =>
@@ -135,13 +145,14 @@ export async function regularizationWorld(db: Db, label: string) {
     expect(response.status, await response.clone().text()).toBe(200);
   };
 
-  const approveAs = async (businessId: string, userId: string) => {
+  const decideAs = async (businessId: string, userId: string, action: 'approve' | 'reject' | 'disagree') => {
     const view = await w.instanceOf(businessId);
     const pending = w.pending(view).find((item) => item.assigneeUserId === userId);
     expect(pending, `${userId} 没有待办`).toBeDefined();
-    const response = await w.taskAction(userId, pending!.id, 'approve', view.revision, { comment: '合成意见' });
+    const response = await w.taskAction(userId, pending!.id, action, view.revision, { comment: '合成意见' });
     expect(response.status, await response.clone().text()).toBe(200);
   };
+  const approveAs = (businessId: string, userId: string) => decideAs(businessId, userId, 'approve');
   /** 员工自评 → 部门负责人，两个人工节点都同意（预置转正流程）。 */
   const approveAll = async (businessId: string) => {
     await approveAs(businessId, staff.userId);
@@ -218,6 +229,7 @@ export async function regularizationWorld(db: Db, label: string) {
     poolBody,
     schemeBody,
     startPlan,
+    planFor,
     readTask,
     completePath,
     launch,
@@ -232,6 +244,7 @@ export async function regularizationWorld(db: Db, label: string) {
     schedule,
     errors,
     deny,
+    decideAs,
     approveAs,
     approveAll,
     launched,
