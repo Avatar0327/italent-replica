@@ -4941,6 +4941,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/employment-forms.ts#validateSelectedEmploymentForm',
     'apps/api/src/modules/employment/employment-types.ts#validateSelectedEmploymentType',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#WRITE_PAYLOAD': ['#REQUEST_BODY'],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
@@ -4973,11 +4974,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
     '#launchRegularization',
+    '#requireConflictVisible',
     '#requireLaunchTarget',
     '#requireLaunchWrite',
     '#scopedContext',
     'apps/api/src/modules/employment/probation-guard.ts#assertProbationProcessesIdle',
-    'apps/api/src/modules/employment/regularization.ts#regularizationDate',
     'apps/api/src/modules/employment/replay-guard.ts#requireBusinessWriteScope',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
@@ -4986,6 +4987,11 @@ export const GRAPH: Graph = {
     '#businessRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
+    'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId',
+    'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
@@ -4993,7 +4999,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': [
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
-    '#REQUEST_BODY',
+    '#WRITE_PAYLOAD',
     'apps/api/src/modules/employment/transition-access.ts#requireEmploymentTransitionWrite',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#scopedContext': [
@@ -6692,6 +6698,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/probation-guard.ts#regularizationInReview': [
     '#PROBATION_PROCESS_IN_REVIEW',
+    '#regularizationInReviewId',
+  ],
+  'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/probation-results.ts#atLimit': ['#PROBATION_RESULT_LIMIT'],

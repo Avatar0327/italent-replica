@@ -3229,6 +3229,10 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '82583603a31b',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#RESUMABLE': ['1aa008e82392', '82583603a31b'],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#WRITE_PAYLOAD': [
+    'f8430590e5d0',
+    '0f69c8a15a98',
+  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': ['212b7e21dada', '6a6ef75b9dc9'],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': [
     '3a8d77b84d35',
@@ -3247,20 +3251,24 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'e7b84d29f2b7',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
-    '92a57a2d9d73',
-    '8a2a5e51a403',
+    '5e6a6b7aa5d8',
+    'aae41eabe7eb',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
     '0a328acba5a4',
     'b96cc3c40e09',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
+    'd50fd904e6dc',
+    'b7f3b71a13c5',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'd6abf4435314',
     '9c4d15a09456',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': [
-    '5a212a778911',
-    '8b4bc048cb1b',
+    'a15a7bbcd62d',
+    '446e59a170fd',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#scopedContext': [
     '7d334bd84d1c',
@@ -3702,7 +3710,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/probation-guard.ts#PROBATION_PROCESS_IN_REVIEW': ['1508890fa848', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/probation-guard.ts#assertProbationProcessesIdle': ['3a4120eb6457', '0330ab1bb22f'],
   'apps/api/src/modules/employment/probation-guard.ts#checks': ['b99defb72985', 'f82fee3afe42'],
-  'apps/api/src/modules/employment/probation-guard.ts#regularizationInReview': ['c1c193d7d910', '7cdd53d26697'],
+  'apps/api/src/modules/employment/probation-guard.ts#regularizationInReview': ['aa85bdd34f4e', '88f4240a2df6'],
+  'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId': ['046e8b735060', 'f3b71127b550'],
   'apps/api/src/modules/employment/probation-results.ts#AUDIT': ['d85efd085adc', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/probation-results.ts#PROBATION_RESULT_LIMIT': ['2bbeb73647cb', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/probation-results.ts#atLimit': ['5ad93c9850ff', 'fa9eda2f7d80'],
@@ -3926,7 +3935,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/regularization.ts#launchRegularization': ['a43ec17ea3fd', 'da80d6812a33'],
   'apps/api/src/modules/employment/regularization.ts#parseRegularizationInput': ['839b70c3922f', 'bd6ebfebd08b'],
   'apps/api/src/modules/employment/regularization.ts#patchedProbationResult': ['1787cbed0a22', 'fa363758b0fe'],
-  'apps/api/src/modules/employment/regularization.ts#regularizationDate': ['7f7563adec30', 'f3358976e2d6'],
+  'apps/api/src/modules/employment/regularization.ts#regularizationDate': ['f139c58d2bc7', 'f3358976e2d6'],
   'apps/api/src/modules/employment/regularization.ts#regularizeEmployees': ['fd557a31557b', '05c9aab981ef'],
   'apps/api/src/modules/employment/regularization.ts#regularizeOne': ['783a0d02bf5e', 'e7d39c809936'],
   'apps/api/src/modules/employment/regularization.ts#requireRegularizationResult': ['6875c7cafe7c', 'a234362200ce'],
@@ -6412,7 +6421,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': ['c5a492126cfa', '5dfa927e1a4d'],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#completeIntegrationForm': [
-    '7d1c4eb6a4ce',
+    'd56afa4c6b19',
     'd63f78c72d53',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#isLaunchReceipt': ['7dfbb95e25e0', 'e3b0c44298fc'],

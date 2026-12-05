@@ -623,7 +623,7 @@ export const DIGESTS: Digests = {
     closeRegularization: '3a8d77b84d35',
     launchRegularization: '684fa5b71b38',
     requireLaunchTarget: 'd6abf4435314',
-    requireLaunchWrite: '5a212a778911',
+    requireLaunchWrite: 'a15a7bbcd62d',
   },
   'apps/api/src/modules/employment/intern-actions.ts': {
     requireRevokeAccess: '8f3da55b73bc',
@@ -1414,7 +1414,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/onboarding/integration-task-complete.ts': {
     checkedTask: 'c5a492126cfa',
-    completeIntegrationForm: '7d1c4eb6a4ce',
+    completeIntegrationForm: 'd56afa4c6b19',
     requireFormDelegation: '8f3bc0b4b192',
     requireFormFields: '65ce8cff798e',
     requireIntegrationProcessLaunch: '3d6ba513d88d',
@@ -3072,7 +3072,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': '9c4d15a09456',
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': '8b4bc048cb1b',
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': '446e59a170fd',
   'apps/api/src/modules/employment/intern-actions.ts#requireRevokeAccess': '28203aac1ec9',
   'apps/api/src/modules/employment/intern-actions.ts#rowActions': '75815f414437',
   'apps/api/src/modules/employment/intern-create.ts#createInternEntry': '93cde734e116',
