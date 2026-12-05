@@ -3,12 +3,14 @@
  * HR 撤销计划与离职生效按原业务入口的现有资格收口（DEC-1096：试用结果固定“正常转正”，发起人可经原入口改）。
  */
 import './support/exit-gate-enforced.js';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { installExitSeeds } from './AC-EXIT-support.js';
 import { base } from './support/integration-plans-world.js';
 import {
   EMPLOYMENT,
+  ONBOARDING,
   regularizationWorld,
   type RegularizationWorld,
 } from './support/integration-regularization-world.js';
@@ -39,6 +41,19 @@ async function act(
 const selfApprove = (w: RegularizationWorld, id: string) => act(w, id, w.staff.userId, 'approve');
 const headDecides = (w: RegularizationWorld, id: string, action: 'approve' | 'reject' | 'disagree') =>
   act(w, id, w.head.userId, action);
+/** HR 本人的真实待办（生产读口，只列 open 任务）。 */
+const myTodos = async (w: RegularizationWorld) =>
+  (
+    await w.json<{ todos: { id: string }[] }>(await w.request(w.hr.id, 'GET', `${ONBOARDING}/my/integration/plans`))
+  ).todos.map((todo) => todo.id);
+const auditCount = async (w: RegularizationWorld, action: string) =>
+  (
+    await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM audit_events
+      WHERE tenant_id=${w.tenant.id} AND action=${action}`)
+  )[0]!.n;
+const DISCARD = 'onboarding.integration_plan.discard_process_receipt';
+const bindingOf = async (w: RegularizationWorld, businessId: string) =>
+  (await w.bindings()).find((binding) => binding.businessId === businessId);
 const planAction = (w: RegularizationWorld, planId: string, action: 'terminate' | 'restart', revision: number) =>
   w.post(`${base}/plans/${planId}/${action}`, {}, revision, undefined, w.hr.id);
 
@@ -175,11 +190,14 @@ describe('AC-ON-BE16-12 HR 撤销计划与离职生效', () => {
     expect(await second.readTask(target.plan.id)).toMatchObject({ status: 'terminated' });
   });
 
-  it('离职生效：在途转正申请作废、计划终止；迟到批准不复活，旧单未收口时拒绝重发', async () => {
+  it('离职生效：在途转正申请作废、计划终止；迟到批准被拒，旧单已收口但周期失效时拒绝重发与重启', async () => {
     const w = await world('exit');
     await installExitSeeds(database().db, w.tenant.id);
     const { plan, task, businessId } = await launched(w, 'f617c-exit');
     await selfApprove(w, businessId);
+    const pendingView = await w.instanceOf(businessId);
+    const latePending = w.pending(pendingView).find((item) => item.assigneeUserId === w.head.userId);
+    expect(latePending, '离职前负责人节点应有待办').toBeDefined();
     const leave = await w.post(
       `${EMPLOYMENT}/employees/${w.staff.employeeId}/businesses`,
       { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-02', fields: {} },
@@ -191,12 +209,142 @@ describe('AC-ON-BE16-12 HR 撤销计划与离职生效', () => {
     expect(await w.business(businessId)).toMatchObject({ status: 'voided' });
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
     expect(await w.todoCount(task.id)).toBe(0);
-    const view = await w.instanceOf(businessId);
-    const late = w.pending(view).find((item) => item.assigneeUserId === w.head.userId);
-    if (late)
-      expect((await w.taskAction(w.head.userId, late.id, 'approve', view.revision)).status).toBeGreaterThanOrEqual(400);
+    const late = await w.taskAction(w.head.userId, latePending!.id, 'approve', pendingView.revision);
+    expect(late.status, await late.clone().text()).toBeGreaterThanOrEqual(400);
+    const before = await w.counts();
+    const relaunch = await w.launch(task.id, (await w.readTask(plan.id)).revision, 'f617c-exit-relaunch');
+    expect(relaunch.status).toBeGreaterThanOrEqual(400);
+    const ended = (
+      await w.rows<{ revision: number }>(sql`SELECT revision FROM onboarding_integration_plans
+      WHERE tenant_id=${w.tenant.id} AND id=${plan.id}::uuid`)
+    )[0]!;
+    const restart = await planAction(w, plan.id, 'restart', ended.revision);
+    expect(restart.status, await restart.clone().text()).toBe(409);
     await w.schedule();
+    expect(await w.counts()).toEqual(before);
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
     expect(await w.bindings()).toEqual([expect.objectContaining({ result: null })]);
+  });
+
+  it('离职先生效、批准回执已排队：同一轮先作废后消费，回执作废留审计，任务不收口', async () => {
+    const w = await world('exit-queued');
+    await installExitSeeds(database().db, w.tenant.id);
+    const { plan, task, businessId } = await launched(w, 'f617c-exit-queued');
+    await selfApprove(w, businessId);
+    await headDecides(w, businessId, 'approve');
+    const leave = await w.post(
+      `${EMPLOYMENT}/employees/${w.staff.employeeId}/businesses`,
+      { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-02', fields: {} },
+      await w.employeeRevision(w.staff.employeeId),
+    );
+    expect(leave.status, await leave.clone().text()).toBe(201);
+    w.setNow('2026-10-03T09:00:00Z');
+    await w.schedule();
+
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
+    expect(await w.todoCount(task.id)).toBe(0);
+    expect((await bindingOf(w, businessId))?.result).not.toBe('completed');
+    expect(await auditCount(w, DISCARD)).toBeLessThanOrEqual(1);
+    await w.schedule();
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'terminated' });
+    expect(w.errors).toEqual([]);
+  });
+
+  it('回执先收口、离职后生效：已完成的任务保持完成，离职不回改成果', async () => {
+    const w = await world('exit-after-complete');
+    await installExitSeeds(database().db, w.tenant.id);
+    const { plan, businessId } = await launched(w, 'f617c-exit-after');
+    await selfApprove(w, businessId);
+    await headDecides(w, businessId, 'approve');
+    await w.schedule();
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'completed' });
+    const leave = await w.post(
+      `${EMPLOYMENT}/employees/${w.staff.employeeId}/businesses`,
+      { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-02', fields: {} },
+      await w.employeeRevision(w.staff.employeeId),
+    );
+    expect(leave.status, await leave.clone().text()).toBe(201);
+    w.setNow('2026-10-03T10:00:00Z');
+    await w.schedule();
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'completed' });
+    expect((await bindingOf(w, businessId))?.result).toBe('completed');
+    expect(await auditCount(w, DISCARD)).toBe(0);
+    expect(w.errors).toEqual([]);
+  });
+});
+
+describe('AC-ON-BE16-11 待办、新一代与旧回执隔离（P2-7）', () => {
+  it('HR 在完成前后查真实待办：批准收口后该任务退出待办', async () => {
+    const w = await world('todos');
+    const { task, businessId } = await launched(w, 'f617c-todos');
+    expect(await myTodos(w)).toContain(task.id);
+    await selfApprove(w, businessId);
+    await headDecides(w, businessId, 'approve');
+    await w.schedule();
+    expect(await myTodos(w)).not.toContain(task.id);
+  });
+
+  it('终态未通过后经融入入口新开一代：新旧绑定、实例与业务单分开，旧单不被改写，旧回执重放不串到新代', async () => {
+    const w = await world('new-generation');
+    const first = await launched(w, 'f617c-gen-1');
+    await selfApprove(w, first.businessId);
+    await headDecides(w, first.businessId, 'disagree');
+    await w.schedule();
+    expect(await w.business(first.businessId)).toMatchObject({ status: 'disapproved' });
+    const current = await w.readTask(first.plan.id);
+    const second = await w.launch(first.task.id, current.revision, 'f617c-gen-2');
+    expect(second.status, await second.clone().text()).toBe(200);
+    const all = await w.bindings();
+    expect(all.map((binding) => binding.launchNo)).toEqual([1, 2]);
+    const next = all[1]!;
+    expect(next.businessId).not.toBe(first.businessId);
+    expect(next.instanceId).not.toBe(first.binding.instanceId);
+    expect(await w.business(first.businessId)).toMatchObject({ status: 'disapproved' });
+    await w.schedule();
+    expect((await w.readTask(first.plan.id)).status).toBe('open');
+    await selfApprove(w, next.businessId);
+    await headDecides(w, next.businessId, 'approve');
+    await w.schedule();
+    expect((await w.readTask(first.plan.id)).status).toBe('completed');
+    const final = await w.bindings();
+    expect(final[0]).toMatchObject({ launchNo: 1, result: null });
+    expect(final[1]).toMatchObject({ launchNo: 2, result: 'completed' });
+    await w.schedule();
+    expect(await w.bindings()).toEqual(final);
+    expect(await auditCount(w, DISCARD)).toBe(0);
+  });
+
+  it('旧单收口后显式重启计划再发起：新 attempt 的任务、绑定与审计独立，旧代成果与事件不串入', async () => {
+    const w = await world('restart');
+    const old = await launched(w, 'f617c-restart-old');
+    const ended = await planAction(w, old.plan.id, 'terminate', 1);
+    expect(ended.status, await ended.clone().text()).toBe(200);
+    const endedRevision = ((await ended.json()) as { revision: number }).revision;
+    const blocked = await planAction(w, old.plan.id, 'restart', endedRevision);
+    expect(blocked.status, '旧业务单仍是可重提草稿时不能重启').toBe(409);
+    const draft = await w.business(old.businessId);
+    expect(draft.status).toBe('draft');
+    const removed = await w.request(w.hr.id, 'DELETE', `${EMPLOYMENT}/businesses/${old.businessId}`, {
+      ifMatch: draft.revision,
+    });
+    expect(removed.status, await removed.clone().text()).toBeLessThan(300);
+    const restarted = await planAction(w, old.plan.id, 'restart', endedRevision);
+    expect(restarted.status, await restarted.clone().text()).toBeLessThan(300);
+    const fresh = (await restarted.json()) as { id: string };
+    expect(fresh.id).not.toBe(old.plan.id);
+    const freshTask = await w.readTask(fresh.id);
+    expect(freshTask).toMatchObject({ status: 'open' });
+    const relaunch = await w.launch(freshTask.id, freshTask.revision, 'f617c-restart-new');
+    expect(relaunch.status, await relaunch.clone().text()).toBe(200);
+    const created = (await w.bindings()).find((binding) => binding.businessId !== old.businessId)!;
+    await selfApprove(w, created.businessId);
+    await headDecides(w, created.businessId, 'approve');
+    await w.schedule();
+    expect(await w.readTask(fresh.id)).toMatchObject({ status: 'completed' });
+    expect(await w.readTask(old.plan.id)).toMatchObject({ status: 'terminated' });
+    expect((await bindingOf(w, old.businessId))?.result).toBeNull();
+    expect((await bindingOf(w, created.businessId))?.result).toBe('completed');
+    expect(await auditCount(w, DISCARD)).toBe(0);
+    expect(w.errors).toEqual([]);
   });
 });

@@ -5,10 +5,12 @@
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { useSubjectMapping } from './support/f048.js';
 import { base } from './support/integration-plans-world.js';
 import { regularizationWorld } from './support/integration-regularization-world.js';
 
 const database = useTestDb();
+const mapSubjects = useSubjectMapping();
 const world = (label: string) => regularizationWorld(database().db, label);
 const reasonOf = async (response: Response) =>
   ((await response.json()) as { error?: { details?: { reason?: string } } }).error?.details?.reason;
@@ -86,6 +88,7 @@ describe('AC-ON-BE16-09 发起：同一套对象、同一条绑定', () => {
     const before = await w.counts();
     const blocked = await w.launch(task.id, task.revision, 'f617c-disabled');
     expect(blocked.status, await blocked.clone().text()).toBe(409);
+    expect(await reasonOf(blocked)).toBe('INTEGRATION_PROCESS_RESULT_UNAVAILABLE');
     expect(await w.counts()).toEqual(before);
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision });
     await w.setDictionaryEnabled('normal', true);
@@ -103,6 +106,81 @@ describe('AC-ON-BE16-09 发起：同一套对象、同一条绑定', () => {
     expect(blocked.status).toBeGreaterThanOrEqual(400);
     expect(blocked.status).toBeLessThan(500);
     expect(await w.counts()).toEqual(before);
+  });
+});
+
+describe('AC-ON-BE16-09 即时批准：提交事务内已通过也能完成绑定并由生产消费者结算（P2-4）', () => {
+  it('流程只含部门负责人节点并命中多主体回避自动跳过：首发 200，实例 approved，回执消费后任务完成', async () => {
+    const w = await world('immediate');
+    mapSubjects(() => [w.head.employeeId]);
+    const { plan, task } = await w.startPlan();
+    await w.immediateProcess();
+    const launched = await w.launch(task.id, task.revision, 'f617c-immediate');
+    expect(launched.status, await launched.clone().text()).toBe(200);
+    const [binding] = await w.bindings();
+    expect(await w.instanceOf(binding!.businessId)).toMatchObject({ id: binding!.instanceId, status: 'approved' });
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open' });
+    await w.schedule();
+    expect(await w.bindings()).toEqual([expect.objectContaining({ result: 'completed' })]);
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'completed' });
+    expect(w.errors).toEqual([]);
+  });
+});
+
+describe('AC-ON-BE16-09 配置发布态：候选、新建、改配、挂接共用同租户检查（P2-5）', () => {
+  const processTypes = async (w: Awaited<ReturnType<typeof world>>) =>
+    (
+      await w.json<{ processTypes: { code: string }[] }>(
+        await w.request(w.hr.id, 'GET', `${base}/task-pool/categories`),
+      )
+    ).processTypes.map((item) => item.code);
+  const discardProcess = (w: Awaited<ReturnType<typeof world>>) =>
+    w.rows(sql`UPDATE approval_processes SET status='discarded'
+      WHERE tenant_id=${w.tenant.id} AND approval_type='regularization'`);
+
+  it('候选只在有已发布流程时给出转正申请；未知类型返回 APPROVAL_TYPE_UNKNOWN', async () => {
+    const w = await world('choices');
+    expect(await processTypes(w)).toEqual(['regularization']);
+    const unknown = await w.post(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'no_such_type' }));
+    expect(unknown.status).toBe(400);
+    expect(await reasonOf(unknown)).toBe('APPROVAL_TYPE_UNKNOWN');
+    await discardProcess(w);
+    expect(await processTypes(w)).toEqual([]);
+  });
+
+  it('流程不可用后：新建、改配、重新启用与方案挂接都返回 INTEGRATION_PROCESS_UNAVAILABLE', async () => {
+    const w = await world('config-unavailable');
+    const draft = await w.created(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'regularization' }));
+    await discardProcess(w);
+    const created = await w.post(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'regularization' }));
+    expect(created.status).toBe(400);
+    expect(await reasonOf(created)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
+    const attach = await w.post(`${base}/schemes`, w.schemeBody(draft.id));
+    expect(attach.status).toBe(400);
+    expect(await reasonOf(attach)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
+    const patch = (id: string, revision: number, body: unknown) =>
+      w.request(w.hr.id, 'PATCH', `${base}/task-pool/${id}`, { ifMatch: revision, body });
+    const reconfigured = await patch(draft.id, draft.revision, {
+      action: { type: 'process', approvalType: 'regularization' },
+    });
+    expect(reconfigured.status).toBe(400);
+    expect(await reasonOf(reconfigured)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
+  });
+
+  it('已有条目仍可读取与停用；停用后重新启用按发布态重验', async () => {
+    const w = await world('config-existing');
+    const entry = await w.created(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'regularization' }));
+    await discardProcess(w);
+    const read = await w.request(w.hr.id, 'GET', `${base}/task-pool/${entry.id}`);
+    expect(read.status, await read.clone().text()).toBe(200);
+    const patch = (revision: number, body: unknown) =>
+      w.request(w.hr.id, 'PATCH', `${base}/task-pool/${entry.id}`, { ifMatch: revision, body });
+    const off = await patch(entry.revision, { enabled: false });
+    expect(off.status, await off.clone().text()).toBe(200);
+    const next = ((await off.json()) as { revision: number }).revision;
+    const on = await patch(next, { enabled: true });
+    expect(on.status).toBe(400);
+    expect(await reasonOf(on)).toBe('INTEGRATION_PROCESS_UNAVAILABLE');
   });
 });
 

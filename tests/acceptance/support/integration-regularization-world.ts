@@ -35,7 +35,8 @@ export async function regularizationWorld(db: Db, label: string) {
     category,
     action,
   });
-  const schemeBody = (poolTaskId: string, orgIds: string[] = [w.department], assignee = w.hr.id) => ({
+  type Assignee = string | Record<string, unknown>;
+  const schemeBody = (poolTaskId: string, orgIds: string[] = [w.department], assignee: Assignee = w.hr.id) => ({
     name: { 'zh-CN': `融入转正方案${uniqueSuffix()}` },
     orgIds,
     stages: [
@@ -48,7 +49,7 @@ export async function regularizationWorld(db: Db, label: string) {
             poolTaskId,
             start: day(1),
             due: day(90),
-            assignee: { type: 'member', id: assignee },
+            assignee: typeof assignee === 'string' ? { type: 'member', id: assignee } : assignee,
             employeeVisible: true,
             reminder: { mode: 'inherit' },
           },
@@ -71,7 +72,7 @@ export async function regularizationWorld(db: Db, label: string) {
       )
     )[0]!;
   /** 配置转正申请任务 → 建方案 → 为试用员工起计划；返回融入任务（待发起）。 */
-  const startPlan = async (assignee = w.hr.id) => {
+  const startPlan = async (assignee: Assignee = w.hr.id) => {
     const pool = await created(`${base}/task-pool`, poolBody({ type: 'process', approvalType: 'regularization' }));
     await created(`${base}/schemes`, schemeBody(pool.id, [w.department], assignee));
     const plan = await created(`${base}/plans`, { staffId: await cycleId() });
@@ -89,6 +90,8 @@ export async function regularizationWorld(db: Db, label: string) {
       (SELECT count(*)::int FROM approval_instances WHERE tenant_id=${tenantId}) AS instances,
       (SELECT count(*)::int FROM onboarding_integration_process_bindings WHERE tenant_id=${tenantId}) AS bindings,
       (SELECT count(*)::int FROM approval_outbox WHERE tenant_id=${tenantId}) AS outbox,
+      (SELECT count(*)::int FROM employment_business_objects WHERE tenant_id=${tenantId}) AS heads,
+      (SELECT count(*)::int FROM employment_outbox WHERE tenant_id=${tenantId}) AS "employmentOutbox",
       (SELECT count(*)::int FROM command_ledger WHERE tenant_id=${tenantId}) AS ledger`)
     )[0]!;
   const bindings = () =>
@@ -132,6 +135,43 @@ export async function regularizationWorld(db: Db, label: string) {
     expect(response.status, await response.clone().text()).toBe(200);
   };
 
+  const approveAs = async (businessId: string, userId: string) => {
+    const view = await w.instanceOf(businessId);
+    const pending = w.pending(view).find((item) => item.assigneeUserId === userId);
+    expect(pending, `${userId} 没有待办`).toBeDefined();
+    const response = await w.taskAction(userId, pending!.id, 'approve', view.revision, { comment: '合成意见' });
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+  /** 员工自评 → 部门负责人，两个人工节点都同意（预置转正流程）。 */
+  const approveAll = async (businessId: string) => {
+    await approveAs(businessId, staff.userId);
+    await approveAs(businessId, w.head.userId);
+  };
+  /** 起计划并成功首发；返回融入任务、计划与业务单。 */
+  const launched = async (commandId: string) => {
+    const { plan, task } = await startPlan();
+    const response = await launch(task.id, task.revision, commandId);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const [binding] = await bindings();
+    return { plan, task, binding: binding!, businessId: binding!.businessId };
+  };
+  /** 即时批准夹具：废弃预置转正流程，改发一个只含部门负责人节点的流程；配合 useSubjectMapping 把负责人映射成主体，命中多主体回避自动跳过。 */
+  const immediateProcess = async () => {
+    await rows(sql`UPDATE approval_processes SET status='discarded'
+      WHERE tenant_id=${tenantId} AND approval_type='regularization'`);
+    await w.publishedProcess({
+      approvalType: 'regularization',
+      conditions: { items: [{ no: 1, field: 'processCode', operator: 'eq', value: 'ProbationProcessNew' }] },
+      nodes: [
+        {
+          key: 'head',
+          approver: { type: 'department', value: 'record_department_head' },
+          actions: { avoidSelf: false, avoidSubjects: true },
+        },
+      ],
+    });
+  };
+
   const errors: unknown[] = [];
   /** 生产回执调度：连跑两轮，覆盖“一轮消费、一轮空转 / 重复”。 */
   const schedule = async (authorize: Authorizer = allowAll) => {
@@ -142,11 +182,17 @@ export async function regularizationWorld(db: Db, label: string) {
         onError: (error) => errors.push(error),
       }).stop();
   };
-  const restricted = (denied: (request: { action: string; resource: string }) => boolean) =>
-    tenantApi(db, {
-      clock: w.clock,
-      authorize: (request) => !denied({ action: request.action, resource: request.resource ?? '' }),
-    });
+  type Denied = (request: { action: string; resource: string; fields: string[] }) => boolean;
+  /** 授权器：谓词命中的请求一律拒绝（按动作、资源与字段）。 */
+  const deny =
+    (denied: Denied): Authorizer =>
+    (request) =>
+      !denied({
+        action: request.action,
+        resource: request.resource ?? '',
+        fields: [...((request as { fields?: readonly string[] }).fields ?? [])],
+      });
+  const restricted = (denied: Denied) => tenantApi(db, { clock: w.clock, authorize: deny(denied) });
   /** 以受限授权器发起办理（模拟办理时缺业务授权或字段权）。 */
   const launchWith = (
     api: ReturnType<typeof restricted>,
@@ -185,6 +231,11 @@ export async function regularizationWorld(db: Db, label: string) {
     setDictionaryEnabled,
     schedule,
     errors,
+    deny,
+    approveAs,
+    approveAll,
+    launched,
+    immediateProcess,
     restricted,
     launchWith,
   };
