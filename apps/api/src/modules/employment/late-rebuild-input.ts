@@ -23,11 +23,12 @@ import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
+  finalTimelineSql,
   liveOriginSql,
   loadDerivationAnchors,
   loadFieldOrigins,
   type FieldOriginDraft,
-  type FinalPosition,
+  type FinalOrder,
 } from './field-origin-store.js';
 import { resolveDerivation } from './field-derivations.js';
 import { appendPayloadFieldOrigins } from './field-origin-write.js';
@@ -47,7 +48,7 @@ import {
 import { validateNewEmploymentReferences } from './references.js';
 import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED } from './late-transfer.js';
-import { operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
+import { finalTimelineOrder, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
 import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
 
@@ -69,8 +70,8 @@ export interface RebuildInput {
   readonly cycle: string;
   readonly pendingCycleEmployType?: EmployType;
   readonly overlay: ReadonlySet<string>;
-  /** L 的最终位置：作废判定与锚点查询按它判（§6.5.2）。 */
-  readonly moved: FinalPosition;
+  /** 与插入一致的最终位置（L 与同日让位的记录）：作废判定、锚点与来源读取都按它判（§6.5.2）。 */
+  readonly final: FinalOrder;
 }
 
 function values({ fields, customFields }: ForwardValues) {
@@ -214,7 +215,7 @@ const DERIVATIONS = {
 } as const;
 
 /**
- * 目标各种类最新的有效来源行：按 L 的最终位置做统一作废判定（`liveOriginSql`），作废行不参与折叠，
+ * 目标各种类最新的有效来源行：按最终顺序做统一作废判定（`liveOriginSql`），作废行不参与折叠，
  * 字段回到仍有效的覆盖或最终前驱的值。`voided` 是有作废行的字段，重建从有效覆盖行重新取值。
  */
 async function loadRebuildTargetOrigins(
@@ -222,10 +223,10 @@ async function loadRebuildTargetOrigins(
   ctx: EmploymentContext,
   employeeId: string,
   ids: string[],
-  moved: FinalPosition,
+  final: FinalOrder,
 ) {
   const table = employmentFieldOrigins;
-  const live = liveOriginSql('"employment_field_origins"', moved);
+  const live = liveOriginSql('"employment_field_origins"', final);
   const tenant = eq(table.tenantId, ctx.tenantId);
   const scoped = and(tenant, eq(table.employeeId, employeeId), inArray(table.businessId, ids));
   const origins = ids.length
@@ -291,27 +292,27 @@ async function readFinalOrder(
   candidates: readonly TimelineRow[],
   a: string,
 ) {
-  const position = await timelinePosition(tx, ctx, business.employeeId, a, business.id);
-  const finalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, a, position.order);
+  const final = await finalTimelineOrder(tx, ctx, business.employeeId, business.id, a);
+  const [moved] = final;
+  const finalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, a, moved.order);
   if (!finalPredecessor || finalPredecessor.staffId !== cycle) return undefined;
-  const split = candidates.findIndex(({ date, order }) => date > a || (date === a && order >= position.order));
-  const sorted = [...candidates];
-  sorted.splice(split < 0 ? sorted.length : split, 0, {
-    id: business.id,
-    kind: 'transfer',
-    date: a,
-    order: position.order,
-  });
+  // 目标按最终位置排序：同日让出顺序号的记录取后移后的位置，与 L 的相对先后和插入后的时间轴一致。
+  const at = new Map(final.map((point) => [point.id, point]));
+  const sorted = [...candidates.map((row) => ({ ...row, ...at.get(row.id) })), { ...moved, kind: 'transfer' }].sort(
+    (x, y) => (x.date === y.date ? x.order - y.order : x.date < y.date ? -1 : 1),
+  );
   const last = sorted.at(-1)!;
   const [nextCycle] = rowsOf<{ date: string }>(
     await tx.execute(sql`
-    SELECT start_date::text AS date FROM employment_timeline
-    WHERE tenant_id=${ctx.tenantId} AND employee_id=${business.employeeId} AND staff_id<>${cycle}
-      AND (start_date,sort_order)>(${last.date}::date,${last.order})
-    ORDER BY start_date,sort_order LIMIT 1
+    SELECT f.start_date::text AS date
+    FROM ${finalTimelineSql(sql`${ctx.tenantId}::uuid`, sql`${business.employeeId}::uuid`, final)} AS f
+    JOIN employment_timeline t ON t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId}
+      AND t.record_id=f.record_id AND t.staff_id<>${cycle}
+    WHERE (f.start_date,f.sort_order)>(${last.date}::date,${last.order})
+    ORDER BY f.start_date,f.sort_order LIMIT 1
   `),
   );
-  return { sorted, nextCycle };
+  return { sorted, final, nextCycle };
 }
 
 /** 继承 / 复制 / 延迟解析的字段进入折叠；人工覆盖与派生类有效来源行不参与（保持当前值或另算）。 */
@@ -360,10 +361,8 @@ export async function readRebuildInput(
   const ids = candidates.map(({ id }) => id);
   const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
   if (!timeline) return undefined;
-  const { sorted, nextCycle } = timeline;
-  const { date, order } = sorted.find(({ id }) => id === business.id)!;
-  const moved = { id: business.id, date, order };
-  const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, moved);
+  const { sorted, final, nextCycle } = timeline;
+  const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, final);
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
   if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
@@ -377,7 +376,7 @@ export async function readRebuildInput(
         originKind: row.originKind as FieldOriginKind,
       })),
     );
-  const ownFields = await loadFieldOrigins(tx, ctx, business.id);
+  const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
   const overlay = new Set(
     [...ownFields]
       .filter(([, state]) => state.override && effectiveOrigin(state).lastWriter === state.override)
@@ -410,7 +409,7 @@ export async function readRebuildInput(
       : (await loadEmploymentCycle(tx, ctx, business.employeeId, cycle)).employType,
     originalPredecessor,
     overlay,
-    moved,
+    final,
     predecessor: { id: originalPredecessor.id, values: values(originalPredecessor) },
   };
 }
@@ -467,10 +466,10 @@ async function readDerivation(
   derive: RebuildDerivation,
   a: string,
   configs: Map<string, RebuildDerivationResult>,
-  moved: FinalPosition,
+  final: FinalOrder,
 ): Promise<RebuildDerivationResult> {
   const { recordId, fieldCode, rule, referenceId } = derive;
-  const [anchor] = await loadDerivationAnchors(tx, ctx, recordId, [{ fieldCode, rule, referenceId }], moved);
+  const [anchor] = await loadDerivationAnchors(tx, ctx, recordId, [{ fieldCode, rule, referenceId }], final);
   if (anchor) return { value: (anchor.value ?? null) as string | null };
   const key = JSON.stringify([rule, referenceId.toLowerCase()]);
   if (!configs.has(key)) configs.set(key, await readConfig(tx, ctx, employeeId, derive, a));
@@ -505,7 +504,7 @@ async function plan(
     for (const derive of result.derive) {
       const key = rebuildDerivationKey(derive);
       if (!derivations.has(key))
-        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.moved));
+        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.final));
     }
   }
 }
@@ -610,9 +609,10 @@ export async function applyRebuildPlan(
 ) {
   const steps = await plan(tx, ctx, business, input, a);
   const authorizedTargets = new Map<string, EmploymentRecord>();
-  // 按写入前的当前任职校验全部目标，避免 L 先落地后扩大操作人可见范围。
+  // 按写入前的当前任职校验全部目标，避免 L 先落地后扩大操作人可见范围。只恢复人工值（仅有 changes）的目标同样要写快照，
+  // 也同样先过操作人范围与字段写权检查（DEC-1016）。
   for (const step of steps) {
-    if (step.id === business.id || (!step.origins.length && !step.skipped.length)) continue;
+    if (step.id === business.id || (!step.changes.length && !step.origins.length && !step.skipped.length)) continue;
     const target = input.targets.get(step.id)!;
     await requireRebuildTarget(tx, ctx, actor, target, step);
     authorizedTargets.set(step.id, target);
