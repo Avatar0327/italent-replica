@@ -93,7 +93,7 @@ describe('AC-ORG-41 职位同步序列与“职务不变、职位变了”', () 
 });
 
 describe('AC-ORG-41 不重新取值的情形', () => {
-  it('引用没变、配置中途改了：值不变，不追加锚点，O 的载荷版本与来源行零写入', async () => {
+  it('引用没变、配置中途改了：序列值不变，序列字段上不追加锚点也不追加来源行', async () => {
     const s = await sequenceScene(database().db, `f036-s3p-unchanged-${uniqueSuffix()}`, 'post');
     const { b, c } = s.sequences;
     await s.changeSequence('posts', s.postX.id, c.id, '2026-10-08');
