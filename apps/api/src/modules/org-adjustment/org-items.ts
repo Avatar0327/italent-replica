@@ -20,6 +20,7 @@ import {
   type Submitted,
   validateSavedContent,
 } from './item-rules.js';
+import { deactivationChanged, syncDeactivationRows } from './deactivation-transfer.js';
 import { syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
@@ -104,6 +105,16 @@ export async function addOrgItem(
     written[0]!,
     world.items,
   );
+  // §8.4：停用行在头部联动生成之后再补停用转移的调动行与职位停用行
+  const withStop = await syncDeactivationRows(
+    tx,
+    ctx,
+    { ...world, items: [...world.items, ...written] },
+    gate,
+    null,
+    written[0]!,
+    generated,
+  );
   const revision = await finish(
     tx,
     ctx,
@@ -111,7 +122,7 @@ export async function addOrgItem(
     'org-adjustment.item.create',
     written.map((row) => [null, row]),
   );
-  return { status: 201, result: { adjustmentId: id, revision, items: written, generated } };
+  return { status: 201, result: { adjustmentId: id, revision, items: written, generated: withStop } };
 }
 
 /** 路由 5：改一行内容（行身份与基线不变）；连带行随发起行，不能单独改。 */
@@ -180,6 +191,7 @@ export async function deleteOrgItem(
   // 生成行外键指向来源组织行，先删生成行（按删除口径授权）再删组织行
   const rest = items.filter((item) => !ids.has(item.id));
   const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
+  const withStop = await syncDeactivationRows(tx, ctx, { ...world, items: rest }, gate, lead, null, generated);
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -188,7 +200,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed, generated };
+  return { adjustmentId: id, revision, items: removed, generated: withStop };
 }
 
 async function dragOnto(
@@ -228,6 +240,9 @@ export async function planRevisions(
     if (!before) throw invalid('orgItems', '组织调整明细不存在或不能单独修改');
     assertItemFields(before.adjustType, patch);
     const after: OrgItem = { ...before, ...toContent(patch) };
+    // 停用转移的生成行随申请人写入时的人员 / 职位依据，审批人不能改目标（改了也不会重新生成）
+    if (deactivationChanged(before, after))
+      throw invalid('transferTo', '审批中不能修改停用行的转移目标，请退回申请人修改');
     const current = before.targetOrgId ? existingOrg(world, before.targetOrgId) : undefined;
     validateSavedContent(after, current);
     items = items.map((item) => (item.id === after.id ? after : item));
@@ -270,8 +285,9 @@ async function rewrite(
   assertPlan(world, world.items, items);
   await updateItem(tx, ctx.tenantId, world.view.id, after);
   const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
+  const withStop = await syncDeactivationRows(tx, ctx, { ...world, items }, gate, before, after, generated);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
-  return { revision, items: [after], generated };
+  return { revision, items: [after], generated: withStop };
 }
 
 /**

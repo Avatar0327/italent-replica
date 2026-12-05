@@ -29,9 +29,15 @@ import { recordAudit } from '../../audit/record.js';
 import { auditActor } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
 import { assertRevision } from '../employment/context.js';
-import { rowsOf } from '../employment/record-store.js';
+import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import type { BusinessContext } from '../job/context.js';
-import { integrationProcessAdapterFor, integrationProcessUnavailable } from './integration-pool-input.js';
+import { integrationProcessCategoryEnabled, integrationProcessUnavailable } from './integration-pool-input.js';
+import {
+  activeProcessCycle,
+  requireProcessRestart,
+  requirePublishedIntegrationProcess,
+} from './integration-process-lifecycle.js';
+import type { IntegrationProcessRegistrations } from './integration-process-adapter.js';
 import { integrationDate, type IntegrationMatchFacts } from './integration-schemes-input.js';
 import { matchIntegrationScheme, type SchemeView } from './integration-schemes-read.js';
 import { isMentorAssignee } from './integration-assignee.js';
@@ -82,22 +88,39 @@ async function readCycle(tx: Tx, tenantId: string, staffId: string) {
   return cycle;
 }
 
-async function frozenTasks(tx: Tx, tenantId: string, scheme: SchemeView, entryOn: string) {
+async function frozenTasks(
+  tx: Tx,
+  ctx: BusinessContext,
+  cycle: Awaited<ReturnType<typeof readCycle>> & { staffId: string },
+  scheme: SchemeView,
+  registrations: IntegrationProcessRegistrations,
+) {
+  const { tenantId } = ctx;
+  const { entryOn } = cycle;
   const poolIds = [...new Set(scheme.stages.flatMap((stage) => stage.tasks.map((task) => task.poolTaskId)))];
   const items = poolIds.length
     ? await tx
         .select()
         .from(pool)
         .where(and(eq(pool.tenantId, tenantId), inArray(pool.id, poolIds)))
+        .orderBy(pool.id)
+        .for('share')
     : [];
+  const processTypes = new Set<string>();
+  for (const item of items) {
+    if (item.processApprovalType === null) continue;
+    if (!item.enabled || !integrationProcessCategoryEnabled(item.category))
+      throw integrationProcessUnavailable('execution');
+    processTypes.add(item.processApprovalType);
+  }
+  for (const type of processTypes) await requirePublishedIntegrationProcess(tx, tenantId, type, registrations);
+  if (processTypes.size && !(await activeProcessCycle(tx, ctx, cycle)))
+    throw conflict('INTEGRATION_CYCLE_INACTIVE', '当前任职周期不可办理融入业务');
   const byId = new Map(items.map((item) => [item.id, item]));
   return scheme.stages.flatMap((stage, stageIndex) =>
     stage.tasks.map((task, index): Omit<TaskInsert, 'tenantId' | 'planId' | 'status'> => {
       const item = byId.get(task.poolTaskId);
       if (!item) throw conflict('INTEGRATION_POOL_TASK_MISSING', '方案引用的任务池条目不存在');
-      if (item.processApprovalType !== null && !integrationProcessAdapterFor(item.processApprovalType)) {
-        throw integrationProcessUnavailable('execution');
-      }
       return {
         taskKey: task.id!,
         stageKey: stage.id!,
@@ -108,11 +131,14 @@ async function frozenTasks(tx: Tx, tenantId: string, scheme: SchemeView, entryOn
         name: item.name,
         description: item.description,
         category: item.category,
-        action: {
-          assessmentType: item.assessmentType,
-          assessmentName: item.assessmentName,
-          formFields: item.formFields,
-        },
+        action:
+          item.processApprovalType !== null
+            ? { type: 'process', approvalType: item.processApprovalType }
+            : {
+                assessmentType: item.assessmentType,
+                assessmentName: item.assessmentName,
+                formFields: item.formFields,
+              },
         assignee: task.assignee,
         employeeVisible: task.employeeVisible,
         reminderDays: integrationReminderDays(task.reminder, scheme.reminder),
@@ -160,10 +186,16 @@ async function requireOwnBusiness(tx: Tx, tenantId: string, employeeId: string, 
   if (!row) throw conflict('INTEGRATION_SOURCE_BUSINESS_MISMATCH', '来源业务不属于该任职周期的员工');
 }
 
-export async function startIntegrationPlan(tx: Tx, ctx: BusinessContext, input: StartIntegrationPlanInput) {
+export async function startIntegrationPlan(
+  tx: Tx,
+  ctx: BusinessContext,
+  input: StartIntegrationPlanInput,
+  registrations: IntegrationProcessRegistrations = {},
+) {
   const { tenantId } = ctx;
-  await lockIntegrationStaff(tx, tenantId, input.staffId);
   const cycle = await readCycle(tx, tenantId, input.staffId);
+  await lockEmploymentEmployee(tx, ctx, cycle.employeeId);
+  await lockIntegrationStaff(tx, tenantId, input.staffId);
   await requireOwnBusiness(tx, tenantId, cycle.employeeId, input.sourceBusinessId);
   const history = await tx
     .select()
@@ -180,7 +212,10 @@ export async function startIntegrationPlan(tx: Tx, ctx: BusinessContext, input: 
   const scheme = await matchIntegrationScheme(tx, tenantId, input.facts);
   if (!scheme) throw conflict('INTEGRATION_SCHEME_NOT_MATCHED', '没有匹配的融入方案');
   const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const rows = withStatus(await frozenTasks(tx, tenantId, scheme, cycle.entryOn), today);
+  const rows = withStatus(
+    await frozenTasks(tx, ctx, { ...cycle, staffId: input.staffId }, scheme, registrations),
+    today,
+  );
   const plan = await insertPlan(tx, {
     tenantId,
     employeeId: cycle.employeeId,
@@ -256,9 +291,14 @@ export async function terminateIntegrationPlan(tx: Tx, ctx: BusinessContext, pla
  * 重新发起：用原计划的方案快照生成新 attempt。已完成任务按方案任务稳定标识保留并引用原成果，
  * 其余任务沿用原日期、按当日重开；不重新启动已完成的外部流程（§7.2）。
  */
-export async function restartIntegrationPlan(tx: Tx, ctx: BusinessContext, planId: string) {
+export async function restartIntegrationPlan(
+  tx: Tx,
+  ctx: BusinessContext,
+  planId: string,
+  registrations: IntegrationProcessRegistrations = {},
+) {
   const { tenantId, now } = ctx;
-  const previous = await lockIntegrationPlan(tx, tenantId, planId);
+  const previous = await lockIntegrationPlan(tx, tenantId, planId, ctx);
   if (!canRestartIntegrationPlan(previous.status)) {
     const reason = previous.status === 'active' ? 'INTEGRATION_PLAN_ACTIVE' : 'INTEGRATION_PLAN_COMPLETED';
     throw conflict(reason, previous.status === 'active' ? '进行中的融入计划需先撤销' : '已完成的融入计划无需重新发起');
@@ -277,6 +317,7 @@ export async function restartIntegrationPlan(tx: Tx, ctx: BusinessContext, planI
     .from(tasks)
     .where(and(eq(tasks.tenantId, tenantId), eq(tasks.planId, previous.id)))
     .orderBy(tasks.stageSequence, tasks.sequence, tasks.id);
+  await requireProcessRestart(tx, ctx, previous, old, registrations);
   const kept = integrationCarriedTaskKeys(old);
   const today = tenantLocalDate(now, ctx.timezone);
   const plan = await insertPlan(tx, {
@@ -335,7 +376,9 @@ export async function settleIntegrationTask(
   taskId: string,
   result: Readonly<Record<string, unknown>> = {},
 ) {
-  return settleLockedIntegrationTask(tx, ctx, await lockIntegrationTask(tx, ctx.tenantId, taskId), result);
+  const locked = await lockIntegrationTask(tx, ctx.tenantId, taskId, ctx);
+  if (locked.task.action?.type === 'process') throw integrationProcessUnavailable('execution');
+  return settleLockedIntegrationTask(tx, ctx, locked, result);
 }
 
 export async function settleLockedIntegrationTask(
