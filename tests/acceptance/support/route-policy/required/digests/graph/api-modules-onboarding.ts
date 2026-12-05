@@ -1260,13 +1260,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessUnavailable',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#closeBoundIntegrationProcess': [
-    'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
     'apps/api/src/modules/onboarding/integration-pool-input.ts#integrationProcessAdapterFor',
     '#explicitlyClosed',
     '#frozenProcessType',
     '#latestProcessBinding',
-    '#preserveClose',
     '#verifiedProcessInstance',
+    '#withdrawBoundIntegrationProcess',
     'apps/api/src/modules/onboarding/integration-task-lock.ts#lockIntegrationTask',
   ],
   'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#explicitlyClosed': [
@@ -1317,6 +1316,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/store.ts#loadInstance',
     'packages/domain/src/approval/types.ts#APPROVAL_TYPES',
     'packages/domain/src/approval/types.ts#isApprovalType',
+  ],
+  'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#withdrawBoundIntegrationProcess': [
+    'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
+    '#explicitlyClosed',
+    '#preserveClose',
   ],
   'apps/api/src/modules/onboarding/integration-process-registry.ts#closeProcessRegistrations': [
     'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationClosePorts',
@@ -1600,15 +1604,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#checkedTask': [
-    'apps/api/src/modules/onboarding/integration-commands-access.ts#requireActiveIntegrationCycle',
-    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#activeProcessCycle',
-    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter',
-    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#frozenProcessType',
     'apps/api/src/modules/onboarding/integration-process.ts#requireIntegrationAssessment',
     'apps/api/src/modules/onboarding/integration-task-access.ts#MY_INTEGRATION',
     '#requireCurrentDelegation',
     '#requireFormDelegation',
     '#requireFormFields',
+    '#requireIntegrationProcessLaunch',
     'apps/api/src/modules/onboarding/integration-task-lock.ts#lockIntegrationTask',
     'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
   ],
@@ -1647,6 +1648,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#authorizeProcessReplay',
     'apps/api/src/modules/onboarding/integration-process-registry.ts#launchProcessRegistrations',
     '#checkedTask',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationProcessLaunch': [
+    'apps/api/src/modules/onboarding/integration-commands-access.ts#requireActiveIntegrationCycle',
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#activeProcessCycle',
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#boundProcessAdapter',
+    'apps/api/src/modules/onboarding/integration-process-lifecycle.ts#frozenProcessType',
   ],
   'apps/api/src/modules/onboarding/integration-task-complete.ts#validatedForm': [
     'apps/api/src/modules/onboarding/integration-pool-input.ts#checkIntegrationPoolAction',

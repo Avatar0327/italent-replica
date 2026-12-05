@@ -4973,7 +4973,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
     '#launchRegularization',
-    '#requireLaunchRights',
+    '#requireLaunchTarget',
+    '#requireLaunchWrite',
     '#scopedContext',
     'apps/api/src/modules/employment/probation-guard.ts#assertProbationProcessesIdle',
     'apps/api/src/modules/employment/regularization.ts#regularizationDate',
@@ -4985,10 +4986,12 @@ export const GRAPH: Graph = {
     '#businessRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchRights': [
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     'apps/api/src/modules/employment/context.ts#requireEmployeeInScope',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': [
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     '#REQUEST_BODY',
     'apps/api/src/modules/employment/transition-access.ts#requireEmploymentTransitionWrite',
