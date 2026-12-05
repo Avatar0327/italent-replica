@@ -254,7 +254,7 @@ async function prepareCreatedPayload(
   normalized: NormalizedEmploymentInput,
   selected: SelectedEmploymentCycle | undefined,
   options: CreateEmploymentOptions,
-  inherited: PreparedInheritance,
+  inherited: PreparedFormInheritance,
 ) {
   const initial = options.positionManagerDerivation ? withPositionManagerDerivation(inherited) : inherited;
   const actor = originActorKind(ctx, { employeeId, selfServiceEmployeeId: ctx.selfServiceEmployeeId }, options);
