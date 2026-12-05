@@ -5,6 +5,7 @@
 import { sql, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { rowsOf } from '../org/read-model.js';
+import type { PositionChange } from './position-items.js';
 import type { WriteContext } from './service.js';
 import type { TransferItem } from './transfer-items-store.js';
 
@@ -191,6 +192,8 @@ export async function loadItemTrail(tx: Tx, tenantId: string, items: readonly Or
 export interface GeneratedBasis {
   readonly removed: readonly TransferItem[];
   readonly created: readonly TransferItem[];
+  /** 停用转移（§8.4）本条命令新建 / 删除的职位停用行，随台账供重放复核职位写权。 */
+  readonly positions?: readonly PositionChange[];
 }
 
 export interface ItemsResult {

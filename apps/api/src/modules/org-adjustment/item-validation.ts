@@ -149,7 +149,7 @@ export function assertEntryType(input: AddItemInput) {
   if (peer && input.parent !== undefined) throw invalid('parent', '新建同级组织的上级取同级组织的上级，不能另选');
 }
 
-/** 只许本类型（入口）的字段；11d / 11e 前未开放的能力按关口拒绝。 */
+/** 只许本类型（入口）的字段；11e 前未开放的编制同步按关口拒绝（停用转移自 11d2 起开放，含编制 / 兼职的整支在生成时拒绝）。 */
 export function assertItemFields(kind: 1 | 2 | 3 | 'drag', input: Partial<Record<ItemFieldKey, unknown>>) {
   const allowed = new Set(ALLOWED[kind]);
   const extra = (Object.keys(fields) as ItemFieldKey[]).find((key) => input[key] !== undefined && !allowed.has(key));
@@ -158,11 +158,6 @@ export function assertItemFields(kind: 1 | 2 | 3 | 'drag', input: Partial<Record
   if (input.syncEstablishment === true || establishment.slice(1).some((key) => input[key] != null)) {
     throw new AppError('VALIDATION_FAILED', '编制同步随编制模块上线后开放', {
       reason: 'ORG_ADJUSTMENT_ESTABLISHMENT_SYNC_NOT_AVAILABLE',
-    });
-  }
-  if (input.transferTo != null) {
-    throw new AppError('CONFLICT', '停用转移组织随人员与职位明细上线后开放', {
-      reason: 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE',
     });
   }
 }

@@ -8,6 +8,7 @@
 import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { employeesInOrgs } from '../employment/org-people.js';
+import { deactivationBasisIssues, generatesTransfers } from './deactivation-transfer.js';
 import { assertDeactivationVacant } from '../org/deactivation.js';
 import { rowsOf } from '../org/read-model.js';
 import { ORG_CODE_DUPLICATE } from './envelope.js';
@@ -139,6 +140,11 @@ async function stopIssues(tx: Tx, world: ItemWorld, live: readonly OrgItem[]) {
   for (const item of live) {
     const target = item.targetOrgId ? world.orgs.get(item.targetOrgId) : undefined;
     if (item.adjustType !== 3 || item.cascadedFromItemId || !target) continue;
+    if (generatesTransfers(item)) {
+      // 带转移目标：人员与职位由生成行承接，不再要求整支为空，改核对生成依据未变（§8.4）
+      issues.push(...(await deactivationBasisIssues(tx, world, item)));
+      continue;
+    }
     try {
       await assertDeactivationVacant(tx, ctx, await planStop(tx, world, target, async () => {}));
     } catch (error) {
