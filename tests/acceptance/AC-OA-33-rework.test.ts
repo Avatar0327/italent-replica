@@ -252,7 +252,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
     const [held, ran] = await Promise.allSettled([holder, w.run()]);
     expect(held.status, String((held as PromiseRejectedResult).reason)).toBe('fulfilled');
     expect(ran.status, String((ran as PromiseRejectedResult).reason)).toBe('fulfilled');
-    expect((ran as PromiseFulfilledResult<{ completed: string[] }>).value.completed).toEqual([w.view.id]);
+    expect((ran as unknown as PromiseFulfilledResult<{ completed: string[] }>).value.completed).toEqual([w.view.id]);
   },
   180_000,
 );

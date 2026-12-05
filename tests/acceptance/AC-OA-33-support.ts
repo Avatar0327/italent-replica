@@ -57,7 +57,8 @@ export async function deactivationWorld(db: Db, label: string) {
         execution_reason: string | null;
       }>(
         await tx.execute(sql`SELECT id, employee_id, department_id, position_id, position_item_id,
-            direct_manager_id, dotted_manager_id, generated_by_item_id, generated_reason, execution_result, execution_reason
+            direct_manager_id, dotted_manager_id, generated_by_item_id, generated_reason,
+            execution_result, execution_reason
           FROM org_adjustment_transfer_items
           WHERE adjustment_id = ${view.id} ORDER BY seq`),
       ),
