@@ -5259,7 +5259,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#operationKey',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': ['#REBUILDABLE_KINDS'],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
+    '#LANDING_PROPAGATED_KINDS',
+    '#REBUILDABLE_KINDS',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originalPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#timelinePosition',
@@ -5271,10 +5274,13 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildDerivationKey',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#readDerivation': [
+  'apps/api/src/modules/employment/late-rebuild-input.ts#readConfig': [
     'apps/api/src/modules/employment/field-derivations.ts#resolveDerivation',
-    'apps/api/src/modules/employment/field-origin-store.ts#loadDerivationAnchors',
     'apps/api/src/modules/job/read-model.ts#loadJobObject',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#readDerivation': [
+    'apps/api/src/modules/employment/field-origin-store.ts#loadDerivationAnchors',
+    '#readConfig',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readFact': [
     'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges',
