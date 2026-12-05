@@ -93,7 +93,8 @@ export async function requireBoundIntegrationActor(
 
 /**
  * F-039 条件守卫 onboarding.integrationProcessLaunch：只有流程动作任务的命令首次执行才进入业务原入口的创建与提交检查
- * （DEC-1096），表单、测评任务不经过这里。适配器先验员工范围、再读默认转正日；任职周期是状态检查，放在授权之后。
+ * （DEC-1096），表单、测评任务不经过这里。适配器先验员工范围、再验字段写权与按钮，不读默认转正日；
+ * 任职周期是状态检查，放在授权之后。
  * 回查与重放不经过这里，由 authorizeProcessReplay 按命令 ID 定位绑定后按原单复核（DEC-1016）。
  */
 async function requireIntegrationProcessLaunch(
@@ -206,9 +207,13 @@ export function completeIntegrationForm(
         locked = await checkedTask(tx, deps, ctx, id, true);
       },
       replayed: authorizeOriginal,
-      // 旧键是本任务的流程发起时，同键异内容也先按原命令复核现权再报 409：范围外与未用键同为 404（DEC-1016）
-      conflicted: async (tx, original) => {
-        if (isLaunchReceipt(original, id)) await authorizeOriginal(tx);
+      // 旧键报 409 之前先复核现权，范围外与未用键同为 404（DEC-1016）：本任务的成功发起回执按原命令及绑定复核，
+      // 其余（表单回执、别的流程、作废行）按本次流程目标复核；现权通过后才保留原 409
+      conflicted: async (tx, original, voided) => {
+        const { plan, process } = locked;
+        if (!process) return;
+        if (!voided && isLaunchReceipt(original, id)) await authorizeOriginal(tx);
+        else await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
       },
     },
     execute: async (tx, commandId) => {

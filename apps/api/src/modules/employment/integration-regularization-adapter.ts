@@ -4,6 +4,7 @@
  * 试用结果固定取预置“正常转正”，发起人此后可经原业务入口修改（草稿 / 撤回 / 驳回单）。
  */
 import { sql, type Tx } from '@italent/db';
+import { tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { requirePermission } from '../../authorization.js';
 import { latestInstanceOf } from '../approval/store.js';
@@ -14,9 +15,10 @@ import type { TenantRouteDeps } from '../../routes.js';
 import { employmentApprovalHooks } from './approval-hooks.js';
 import { EMPLOYMENT_OBJECT, requireEmployeeInScope, requireEmploymentWrite } from './context.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
-import { assertProbationProcessesIdle } from './probation-guard.js';
+import { assertProbationProcessesIdle, regularizationInReviewId } from './probation-guard.js';
+import { loadEmploymentBusiness } from './read-model.js';
 import { lockEmploymentEmployee, rowsOf } from './record-store.js';
-import { createRegularizationBusiness, regularizationDate } from './regularization.js';
+import { createRegularizationBusiness } from './regularization.js';
 import { requireBusinessWriteScope } from './replay-guard.js';
 import { requireEmploymentTransitionWrite } from './transition-access.js';
 import { transitionEmployment } from './transitions.js';
@@ -27,6 +29,8 @@ import { employmentWithdrawalFailure } from './withdraw-eligibility.js';
 /** DEC-1096：预置“正常转正”，与默认转正日（预计试用结束日次日）同为“按期转正”。 */
 const PRESET_RESULT = 'normal';
 const REQUEST_BODY = { kind: 'regularization', mode: 'application' } as const;
+/** 字段授权只看载荷键（object-write.ts）：转正日期的取值不参与判定，授权时不读试用信息。 */
+const WRITE_PAYLOAD = { ...REQUEST_BODY, effectiveDate: null };
 /** 业务单仍可由原入口继续办理的状态：草稿（含撤回）、被驳回、审批中。 */
 const RESUMABLE = new Set(['draft', 'rejected', 'in_review']);
 const CLOSED = new Set(['approved', 'disapproved', 'voided', 'effective', 'deleted']);
@@ -74,8 +78,8 @@ async function createMapped(tx: Tx, scoped: EmploymentContext, employeeId: strin
 
 /**
  * 首发与回执共用的现权校验（DEC-1016），分两段：先验对象新增与员工范围，范围外一律同形 404；
- * 再按实际载荷验 Employment.Create 字段写权与 Employment.Submit。首发的载荷含默认转正日，读的是试用信息，
- * 必须夹在两段之间，范围外的人看不到“缺预计试用结束日”；回执的载荷取原单已落库的日期，不再读默认值。
+ * 再验 Employment.Create 字段写权与 Employment.Submit。两段都不读试用信息：缺预计试用结束日的 400 留到建单时，
+ * 拒权的人无论员工有没有结束日都只得到同一个 403。
  */
 async function requireLaunchTarget(tx: Tx, scoped: EmploymentContext, employeeId: string) {
   await requirePermission(scoped.authorize!, {
@@ -87,9 +91,22 @@ async function requireLaunchTarget(tx: Tx, scoped: EmploymentContext, employeeId
   await requireEmployeeInScope(tx, scoped, employeeId);
 }
 
-async function requireLaunchWrite(scoped: EmploymentContext, effectiveDate: string) {
-  await requireEmploymentWrite(scoped, 'create', { ...REQUEST_BODY, effectiveDate }, 'Employment.Create');
+async function requireLaunchWrite(scoped: EmploymentContext) {
+  await requireEmploymentWrite(scoped, 'create', WRITE_PAYLOAD, 'Employment.Create');
   await requireEmploymentTransitionWrite(scoped, 'submit');
+}
+
+/**
+ * 互斥命中的审批中转正单按原任职入口的详情口径（DEC-177 可见 + 任职查看权）复核：看不到时按员工越范围处理，
+ * 与 requireEmployeeInScope 同形 404，不披露原单（DEC-1016）；看得到才交给互斥检查报具体原因。
+ */
+async function requireConflictVisible(tx: Tx, scoped: EmploymentContext, employeeId: string) {
+  const id = await regularizationInReviewId(tx, scoped, { employeeId, action: 'apply' });
+  if (!id) return;
+  const today = tenantLocalDate(scoped.now, scoped.timezone);
+  const visible = await loadEmploymentBusiness(tx, scoped.tenantId, id, today, scoped.scope);
+  const readable = { ...scoped, action: 'tenant.employment.read', resource: employeeId };
+  if (!visible || !(await scoped.authorize!(readable))) throw new AppError('NOT_FOUND', '任职数据不存在');
 }
 
 /** 首发：创建转正业务单并提交审批；任一步失败整笔回滚，由调用方事务保证。 */
@@ -171,28 +188,21 @@ export function regularizationLaunchPorts(
     async authorizeLaunch(tx, ctx, subject) {
       const scoped = await scopedContext(tx, deps, ctx);
       await requireLaunchTarget(tx, scoped, subject.employeeId);
-      await requireLaunchWrite(scoped, await regularizationDate(tx, scoped, subject.employeeId));
+      await requireLaunchWrite(scoped);
     },
     async checkDuplicate(tx, ctx, subject) {
-      await assertProbationProcessesIdle(tx, await scopedContext(tx, deps, ctx), {
-        employeeId: subject.employeeId,
-        action: 'apply',
-      });
+      const scoped = await scopedContext(tx, deps, ctx);
+      await requireConflictVisible(tx, scoped, subject.employeeId);
+      await assertProbationProcessesIdle(tx, scoped, { employeeId: subject.employeeId, action: 'apply' });
     },
     launch: (tx, ctx, subject) => launchRegularization(tx, deps, ctx, subject.employeeId),
     async authorizeReceipt(tx, ctx, subject, reference) {
       // 回执以审批发起人的当前现权复核（DEC-1016）：先用已核实的计划员工验员工范围，范围外同形 404，
-      // 再读原单验写范围；字段写权按原单已落库的转正日期，不读当前试用信息（默认转正日只在首发读取）
+      // 再读原单验写范围，最后验字段写权与按钮；都不读当前试用信息
       const scoped = await scopedContext(tx, deps, ctx);
       await requireLaunchTarget(tx, scoped, subject.employeeId);
-      const business = await requireBusinessWriteScope(
-        tx,
-        scoped.authorize!,
-        scoped,
-        reference.businessId,
-        subject.employeeId,
-      );
-      await requireLaunchWrite(scoped, business.effectiveDate);
+      await requireBusinessWriteScope(tx, scoped.authorize!, scoped, reference.businessId, subject.employeeId);
+      await requireLaunchWrite(scoped);
     },
   };
 }

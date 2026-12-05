@@ -50,9 +50,7 @@ const EMPLOYEE_SCOPE: Evidence = {
 /** 首发：chain = 路由 → 办理端口的调用点（含 launchProcessRegistrations）；carrier = 条件守卫的分支与实现。 */
 export function launchObligations(chain: Evidence[], carrier: Evidence[]): Obligation[] {
   const purpose = 'when:onboarding.integrationProcessLaunch';
-  const create = write(
-    "await requireEmploymentWrite(scoped, 'create', { ...REQUEST_BODY, effectiveDate }, 'Employment.Create');",
-  );
+  const create = write("await requireEmploymentWrite(scoped, 'create', WRITE_PAYLOAD, 'Employment.Create');");
   const submit = [
     write("await requireEmploymentTransitionWrite(scoped, 'submit');"),
     impl(`${ACCESS}#requireEmploymentTransitionWrite`, 'await requireEmploymentWrite(ctx, operation, {}, button)'),

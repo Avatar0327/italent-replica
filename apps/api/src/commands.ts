@@ -42,8 +42,11 @@ export interface CommandResult {
 export interface CommandGuard {
   before(tx: Tx): Promise<void>;
   replayed?(tx: Tx, result: CommandResult): Promise<void>;
-  /** 同键异内容、返回 409 之前调用，入参是台账里的原结果：需按原命令复核现权的流程在此拒绝（DEC-1016）。缺省直接 409。 */
-  conflicted?(tx: Tx, original: CommandResult): Promise<void>;
+  /**
+   * 命中台账但要报 409 之前调用（同键异内容 IDEMPOTENCY_CONFLICT、原命令已作废 COMMAND_VOIDED），入参是台账里的原结果
+   * 与是否作废行：需按原命令或本次目标复核现权的流程在此拒绝，越范围与未用键同形（DEC-1016）。缺省直接 409。
+   */
+  conflicted?(tx: Tx, original: CommandResult, voided: boolean): Promise<void>;
 }
 
 export interface Command {
@@ -239,12 +242,10 @@ async function findReplay(
   const [entry] = await tx.select().from(commandLedger).where(eq(commandLedger.commandId, commandId));
   if (!entry) return undefined;
   const original = { status: entry.responseStatus as ContentfulStatusCode, body: entry.responseBody };
-  if (entry.requestHash !== requestHash) {
-    await guard?.conflicted?.(tx, original);
-    throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');
-  }
-  if (voidedCommandHttpStatus(entry) !== undefined) {
-    throw new AppError('COMMAND_VOIDED', '原命令已作废，请核对后重新提交');
-  }
+  const conflict = entry.requestHash !== requestHash;
+  const voided = voidedCommandHttpStatus(entry) !== undefined;
+  if (conflict || voided) await guard?.conflicted?.(tx, original, voided);
+  if (conflict) throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');
+  if (voided) throw new AppError('COMMAND_VOIDED', '原命令已作废，请核对后重新提交');
   return original;
 }
