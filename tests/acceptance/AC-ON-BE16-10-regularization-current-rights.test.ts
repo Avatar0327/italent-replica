@@ -212,6 +212,21 @@ describe('AC-ON-BE16-10 F-120 回查与重放按现权复核（P2-3）', () => {
     expect(bodies[1]).toEqual(bodies[0]);
   });
 
+  // 第 4 轮审查 P2：同键异内容的 409 也是台账出口，须先按原命令复核现权，范围外与未用键同形 404（DEC-1016）
+  it('撤任职范围后旧键异内容与未用键同形 404；恢复范围后旧键异内容 409', async () => {
+    const w = await world('conflict');
+    const { task } = await w.launched('f617c-conflict');
+    const bodies: unknown[] = [];
+    for (const commandId of ['f617c-conflict', undefined]) {
+      const denied = await w.launchWith(apiWith(w, outOfScope()), task.id, task.revision + 1, w.hr.id, commandId);
+      expect(denied.status, await denied.clone().text()).toBe(404);
+      bodies.push(await denied.json());
+    }
+    expect(bodies[1]).toEqual(bodies[0]);
+    const conflict = await w.launch(task.id, task.revision + 1, 'f617c-conflict');
+    expect([conflict.status, (await errorOf(conflict)).code]).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
+  });
+
   it('撤办理关系后：回查按不存在处理，重放被拒', async () => {
     const w = await world('lookup-relation');
     const { task } = await w.startPlan();
