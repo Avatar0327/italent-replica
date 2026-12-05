@@ -4346,7 +4346,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/write-service.ts#notifyMaterialized': ['44bb4858d098', '96c3a7190351'],
   'apps/api/src/modules/employment/write-service.ts#omitUnchangedInheritedFields': ['b21e52ee02f3', 'e51542ae8a31'],
   'apps/api/src/modules/employment/write-service.ts#payloadAudit': ['2ecdaacd62fa', 'a07abb433940'],
-  'apps/api/src/modules/employment/write-service.ts#prepareCreatedPayload': ['deee56c4206f', 'ae5cda001ff4'],
+  'apps/api/src/modules/employment/write-service.ts#prepareCreatedPayload': ['1312e0731459', 'ae5cda001ff4'],
   'apps/api/src/modules/employment/write-service.ts#prepareEditedPayload': ['6cd9df3fd9ae', 'fab993074af0'],
   'apps/api/src/modules/employment/write-service.ts#prepareEmployeeAwarePatch': ['9ceed9acd236', 'ce2599997b01'],
   'apps/api/src/modules/employment/write-service.ts#prepareEmploymentChecks': ['cc567ab86539', '809dcf2b1c03'],
