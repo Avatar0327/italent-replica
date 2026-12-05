@@ -97,9 +97,11 @@ async function checkedTask(
   id: string,
   lock: boolean,
 ): Promise<LockedTask & { process?: IntegrationProcessAdapter }> {
-  const { authorize, fields } = await requireFormFields(tx, deps, ctx);
+  await requireFormFields(tx, deps, ctx);
   await requireFormDelegation(tx, ctx, id, false);
   const locked = await lockIntegrationTask(tx, ctx.tenantId, id, lock ? ctx : undefined);
+  // 等锁期间权限可能已被撤销：取得员工／计划／任务锁后按现权完整重验，再进入首发或重放（DEC-1016）。
+  const { authorize, fields } = await requireFormFields(tx, deps, ctx);
   await requireCurrentDelegation(tx, ctx, locked, lock);
   const { plan, task } = locked;
   if (task.action?.type === 'process') {
