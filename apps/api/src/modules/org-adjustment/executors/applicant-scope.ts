@@ -14,6 +14,8 @@ import { isEmploymentRecordVisible } from '../../employment/visibility.js';
 import type { EmploymentRecord } from '../../employment/types.js';
 import type { CascadeAuthorizer } from '../../org/deactivation.js';
 import { loadOrgSnapshot } from '../../org/read-model.js';
+import type { CapacityScopeChecks } from '../../establishment/store.js';
+import { capacityScopeChecks } from '../../permission/module-capacity-authorization.js';
 import { scopeAllows, scopeAppOf } from '../../permission/module-access.js';
 import { authorizeOrgResult } from '../../permission/org-result-scope.js';
 import { resolveDataScope } from '../../permission/scope-resolver.js';
@@ -151,5 +153,33 @@ export function applicantScopes(tx: Tx, scopeOf: ApplicantScopeOf, at: ScopeAt, 
       throw error;
     }
   };
-  return { orgs, createdOrg, cascade, employment, employee, contract };
+  const carriedAncestorScope = async (): Promise<CapacityScopeChecks> => {
+    const scope = await scopeOf(tx, query(at, adjustment, MODULE_OBJECTS.establishment.code));
+    const checks = capacityScopeChecks(ctx, scope);
+    return applicantCapacityChecks(checks, orgs);
+  };
+  return { orgs, createdOrg, cascade, employment, employee, contract, carriedAncestorScope };
+}
+
+function applicantCapacityChecks(
+  checks: CapacityScopeChecks,
+  orgs: (ids: readonly string[]) => Promise<void>,
+): CapacityScopeChecks {
+  return {
+    authorizeCapacityLookup: (tx, orgId) =>
+      checkApplicantCapacity(async () => {
+        await orgs([orgId]);
+        await checks.authorizeCapacityLookup(tx, orgId);
+      }),
+    authorizeCapacityScope: (tx, target) => checkApplicantCapacity(() => checks.authorizeCapacityScope(tx, target)),
+  };
+}
+
+async function checkApplicantCapacity(check: () => Promise<void>) {
+  try {
+    await check();
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') throw outOfScope();
+    throw error;
+  }
 }

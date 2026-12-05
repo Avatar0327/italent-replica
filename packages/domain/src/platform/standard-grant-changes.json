@@ -1,14 +1,8 @@
 {
-  "reason": "F-605 C1（DEC-1035）：工作地省份与籍贯省份的查看、编辑权限仅预置给组织员工的系统管理员和人事管理员。",
+  "reason": "F-548 S0（DEC-415 / DEC-1032）：仅为组织员工的系统管理员和人事管理员预置报表定义的看全部。",
   "add": [
-    "standard_hr_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:edit",
-    "standard_hr_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:view",
-    "standard_hr_admin/TenantBase.EmploymentRecord/field:placeRegionCode:edit",
-    "standard_hr_admin/TenantBase.EmploymentRecord/field:placeRegionCode:view",
-    "standard_org_system_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:edit",
-    "standard_org_system_admin/TenantBase.EmployeeInformation/field:nativeRegionCode:view",
-    "standard_org_system_admin/TenantBase.EmploymentRecord/field:placeRegionCode:edit",
-    "standard_org_system_admin/TenantBase.EmploymentRecord/field:placeRegionCode:view"
+    "standard_hr_admin/seeAll:TenantBase:entity:TenantBase.HrReportDesign",
+    "standard_org_system_admin/seeAll:TenantBase:entity:TenantBase.HrReportDesign"
   ],
   "remove": []
 }

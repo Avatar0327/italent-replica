@@ -2,6 +2,7 @@
 import { ROSTER_EXPORT_MAX_ROWS } from '@italent/domain';
 export const m = {
   title: '报表',
+  designTitle: '报表设计',
   back: '返回报表',
   query: '查询',
   export: '导出',

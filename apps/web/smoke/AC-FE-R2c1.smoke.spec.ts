@@ -90,10 +90,16 @@ test('AC-FE-R2c1-02 编辑试用期：改月数推算预计结束日，PUT 带�
 
 test('AC-FE-R2c1-03 直接转正：试用结果必填，默认预计结束日次日，转正后人员在“已转正”', async ({ page }) => {
   const { server } = await setup(page, { editableFields: [...defaultEditable, 'placeRegionCode'] });
+  await routeProvinces(page);
+  await page.route('**/employment/employees/*/records*', (route) =>
+    route.fulfill({
+      json: { items: [{ isCurrent: true, serviceType: 'primary', fields: { placeRegionCode: '110000' } }] },
+    }),
+  );
   await openDetail(page);
   await page.getByRole('button', named('转正')).click();
   const form = dialog(page, '转正');
-  await expect(form.getByRole('combobox', { name: '工作地省份' })).toHaveCount(0);
+  await chooseProvince(page, form.getByRole('combobox', { name: '工作地省份' }), '广东省');
   await expect(form.getByLabel('转正日期', { exact: true })).toHaveValue('2026-11-01');
   await form.getByRole('button', named('保存')).click();
   expect(server.writes).toHaveLength(0);
@@ -101,7 +107,6 @@ test('AC-FE-R2c1-03 直接转正：试用结果必填，默认预计结束日次
   await form.getByRole('button', named('保存')).click();
   await expect(form).toHaveCount(0);
   expect(server.writes).toHaveLength(1);
-  expect(JSON.stringify(server.writes[0]!.body)).not.toContain('placeRegionCode');
   expect(server.writes[0]).toMatchObject({
     path: '/api/tenant/employment/regularizations',
     ifMatch: undefined,
@@ -109,7 +114,7 @@ test('AC-FE-R2c1-03 直接转正：试用结果必填，默认预计结束日次
       mode: 'direct',
       effectiveDate: '2026-11-01',
       probationResult: 'pass',
-      items: [{ employeeId: employee, revision: 4 }],
+      items: [{ employeeId: employee, revision: 4, fields: { placeRegionCode: '440000' } }],
     },
   });
   await expect(page.getByRole('button', { name: '已转正', exact: true, pressed: true })).toBeVisible();

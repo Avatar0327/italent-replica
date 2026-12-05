@@ -17,7 +17,7 @@ import { requirePermission, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { employmentCapacityContext } from '../permission/module-capacity-authorization.js';
-import { carriedCandidates } from '../establishment/carried-candidates.js';
+import { carriedAncestorCandidates, carriedCandidates } from '../establishment/carried-candidates.js';
 import { authorizeCarriedWrites } from '../establishment/carried-transfer.js';
 import { EMPLOYMENT_OBJECT, requireEmploymentWrite, requireLinkedEmploymentRecord } from '../employment/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
@@ -215,6 +215,10 @@ async function authorizeEstablishment(
   const capacity = await employmentCapacityContext(tx, ctx);
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   const candidates = await carriedCandidates(tx, capacity, orgIds, view.effectiveDate, today);
+  const sourceId = source?.fields.departmentId;
+  if (sourceId && !candidates.some(({ orgId }) => orgId === sourceId)) {
+    candidates.push(...(await carriedAncestorCandidates(tx, capacity, sourceId, view.effectiveDate, today)));
+  }
   await authorizeCarriedWrites(tx, capacity, candidates, today);
 }
 

@@ -1629,6 +1629,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeEstablishment': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
+    'apps/api/src/modules/establishment/carried-candidates.ts#carriedAncestorCandidates',
     'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates',
     'apps/api/src/modules/establishment/carried-transfer.ts#authorizeCarriedWrites',
     'apps/api/src/modules/permission/module-capacity-authorization.ts#employmentCapacityContext',
