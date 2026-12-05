@@ -3,29 +3,21 @@
  * 依赖图决定顺序：组织停用的空置校验要求整支已无人员与启用职位，所以停用放在最后；职位按 J → O 取锁，
  * 与 `positionExecutor` 同序。整组在运行器的同一 fenced 事务里，任一步失败整组回滚（含人员调动）。
  */
-import {
-  and,
-  eq,
-  inArray,
-  orgAdjustmentOrgItems,
-  orgAdjustmentPositionItems as table,
-  orgAdjustmentTransferItems as transferTable,
-  type Tx,
-} from '@italent/db';
+import { and, eq, inArray, orgAdjustmentOrgItems, orgAdjustmentPositionItems as table, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { lockJobTenant } from '../../job/settings.js';
 import type { JobPatch } from '../../job/types.js';
 import { updateJobObject } from '../../job/write-service.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
-import { placementHolds } from '../deactivation-transfer.js';
+import { copyHolds, placementHolds } from '../deactivation-transfer.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { positionBase, positionOrganizations, positionPayload } from '../position-items.js';
 import { DEACTIVATION_TRANSFER } from '../transfer-items.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
 import { orgDeactivateExecutor } from './org-change.js';
 import { executePositionRow, missingPositionDependency } from './position.js';
-import { transferExecutor } from './transfer.js';
+import { transferExecutor, type RowPlan } from './transfer.js';
 
 function jobContext(input: GroupInput) {
   const { tenantId, timezone, now, commandId, adjustment } = input;
@@ -68,49 +60,33 @@ async function disableSourcePositions(tx: Tx, input: GroupInput, scopeOf: Applic
 
 const baselineChanged = () => new AppError('CONFLICT', '职位匹配依据已变化', { reason: 'BASELINE_CHANGED' });
 
-/** 本组内由停用行生成的职位行（复制行 / 停用行）与调动行，取本事务内的最新值。 */
-async function groupedRows(tx: Tx, input: GroupInput) {
+/** 本组内由停用行生成的职位行（复制行 / 停用行），取本事务内的最新值。 */
+async function groupedPositions(tx: Tx, input: GroupInput) {
   const { tenantId, adjustment, group } = input;
-  const ids = (type: 'position' | 'transfer') =>
-    group.items.filter((item) => item.adjustType === type).map((item) => item.id);
-  const positions = ids('position').length
-    ? await tx
-        .select()
-        .from(table)
-        .where(
-          and(eq(table.tenantId, tenantId), eq(table.adjustmentId, adjustment.id), inArray(table.id, ids('position'))),
-        )
-        .orderBy(table.seq)
-    : [];
-  const transfers = ids('transfer').length
-    ? await tx
-        .select()
-        .from(transferTable)
-        .where(
-          and(
-            eq(transferTable.tenantId, tenantId),
-            eq(transferTable.adjustmentId, adjustment.id),
-            inArray(transferTable.id, ids('transfer')),
-          ),
-        )
-    : [];
-  return { positions, transfers };
+  const ids = group.items.filter((item) => item.adjustType === 'position').map((item) => item.id);
+  if (!ids.length) return [];
+  return tx
+    .select()
+    .from(table)
+    .where(and(eq(table.tenantId, tenantId), eq(table.adjustmentId, adjustment.id), inArray(table.id, ids)))
+    .orderBy(table.seq);
 }
 
-/**
- * 人员调动前（§8.4 第 1 步，P2-4）：每一行按“该人当前职位 × 该行实际目标部门”重判落点，
- * 与已存的引用不一致（目标部门新增了同名职位、被匹配的职位改名 / 停用、原职位变了）即整组失败；
- * 判过之后才把复制明细落成正式职位，调动行再引用它们。持有 J 锁，判到写入之间没有别的职位写入。
- */
-async function preparePlacements(tx: Tx, input: GroupInput, scopeOf: ApplicantScopeOf) {
-  const { positions, transfers } = await groupedRows(tx, input);
-  const copies = positions.filter((row) => row.adjustType === 4);
-  const date = input.adjustment.effectiveDate;
-  for (const row of transfers) {
-    if (row.generatedReason !== DEACTIVATION_TRANSFER) continue;
-    if (!(await placementHolds(tx, input.tenantId, date, row, copies))) throw baselineChanged();
-  }
-  for (const row of copies) if (!row.createdPositionId) await executePositionRow(tx, input, scopeOf, row);
+/** 同单新增组织落成的正式部门；该行未执行成功即依赖失败。 */
+async function createdOrg(tx: Tx, input: GroupInput, itemId: string) {
+  const [created] = await tx
+    .select({ id: orgAdjustmentOrgItems.createdOrgId })
+    .from(orgAdjustmentOrgItems)
+    .where(
+      and(
+        eq(orgAdjustmentOrgItems.tenantId, input.tenantId),
+        eq(orgAdjustmentOrgItems.adjustmentId, input.adjustment.id),
+        eq(orgAdjustmentOrgItems.id, itemId),
+        eq(orgAdjustmentOrgItems.executionResult, 1),
+      ),
+    );
+  if (!created?.id) throw missingPositionDependency();
+  return created.id;
 }
 
 /**
@@ -122,20 +98,29 @@ async function assertLeadTarget(tx: Tx, input: GroupInput, scopeOf: ApplicantSco
   if (lead.adjustType !== 3) return;
   const scope = applicantScopes(tx, scopeOf, input, input.adjustment);
   if (lead.transferToOrgId) await scope.orgs([lead.transferToOrgId]);
-  else if (lead.transferToItemId) {
-    const [created] = await tx
-      .select({ id: orgAdjustmentOrgItems.createdOrgId })
-      .from(orgAdjustmentOrgItems)
-      .where(
-        and(
-          eq(orgAdjustmentOrgItems.tenantId, input.tenantId),
-          eq(orgAdjustmentOrgItems.adjustmentId, input.adjustment.id),
-          eq(orgAdjustmentOrgItems.id, lead.transferToItemId),
-          eq(orgAdjustmentOrgItems.executionResult, 1),
-        ),
-      );
-    if (!created?.id) throw missingPositionDependency();
-    await scope.createdOrg(created.id, lead.transferToItemId);
+  else if (lead.transferToItemId)
+    await scope.createdOrg(await createdOrg(tx, input, lead.transferToItemId), lead.transferToItemId);
+}
+
+/**
+ * 组锁之后、基线比对与任何写入之前（§6.3 第 524 行，P2-2）：先复核停用行自身目标的申请人范围（逐行目标已由
+ * `planRows` 复核），再按逐行已解析的正式部门 ID 重判落点（P2-4）——与已存引用不一致即整组失败；每条待落的复制行
+ * 也按其正式落点部门复核“仍无同名职位”，之后才落成正式职位。持有 J 锁，判到写入之间没有别的职位写入。
+ * 只有职位行的分支没有 `plans`，同样经过这里（`finish`）。
+ */
+async function preparePlacements(tx: Tx, input: GroupInput, scopeOf: ApplicantScopeOf, plans: readonly RowPlan[]) {
+  await assertLeadTarget(tx, input, scopeOf);
+  const copies = (await groupedPositions(tx, input)).filter((row) => row.adjustType === 4);
+  const date = input.adjustment.effectiveDate;
+  for (const { row, departmentId } of plans) {
+    if (row.generatedReason !== DEACTIVATION_TRANSFER) continue;
+    if (!(await placementHolds(tx, input.tenantId, date, row, copies, departmentId))) throw baselineChanged();
+  }
+  for (const row of copies) {
+    if (row.createdPositionId) continue;
+    const orgId = row.orgItemId ? await createdOrg(tx, input, row.orgItemId) : row.orgId;
+    if (!(await copyHolds(tx, input.tenantId, date, row, orgId))) throw baselineChanged();
+    await executePositionRow(tx, input, scopeOf, row);
   }
 }
 
@@ -143,11 +128,12 @@ export function deactivationGroupExecutor(scopeOf: ApplicantScopeOf): GroupExecu
   const deactivate = orgDeactivateExecutor(scopeOf);
   return transferExecutor(scopeOf, undefined, {
     lockJob: (tx, ctx) => lockJobTenant(tx, ctx),
-    prepare: (tx, input) => preparePlacements(tx, input, scopeOf),
+    prepare: (tx, input, plans) => preparePlacements(tx, input, scopeOf, plans),
     finish: async (tx, input) => {
-      await assertLeadTarget(tx, input, scopeOf);
       await lockJobTenant(tx, jobContext(input));
       await lockOrganizationSettings(tx, input.tenantId);
+      if (!input.group.items.some((item) => item.adjustType === 'transfer'))
+        await preparePlacements(tx, input, scopeOf, []);
       await disableSourcePositions(tx, input, scopeOf);
       return deactivate(tx, input);
     },

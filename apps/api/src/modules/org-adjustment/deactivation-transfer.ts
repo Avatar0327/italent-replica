@@ -15,6 +15,7 @@ import { AppError } from '../../errors.js';
 import { hasCapacityFrom } from '../establishment/capacity-exists.js';
 import { activeEmployees } from '../employment/org-people.js';
 import { countDepartmentPartTimes } from '../employment/part-time/store.js';
+import { hasPositionIncumbents } from '../employment/personnel-reader.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { PresetFields } from '../employment/types.js';
@@ -26,7 +27,7 @@ import { BASELINE_CHANGED, type ItemIssue } from './item-check.js';
 import type { ItemWorld } from './item-tree.js';
 import type { GeneratedBasis, OrgItem } from './items-store.js';
 import { assertNoMovedReference } from './position-moves.js';
-import { persistPosition, type PositionChange, type PositionRow } from './position-items.js';
+import { loadPositions, persistPosition, type PositionChange, type PositionRow } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import {
   assertTransferInRange,
@@ -117,7 +118,13 @@ export interface Source {
  * 目标部门里与原职位同名的启用职位，在库里按生效日、部门、名称过滤并把同职务的排在前面，最多取 2 条（P2-5）：
  * 够判“恰有 1 个同名同职务”，也不会因职位多而被截断后在内存里误判。
  */
-async function namedAt(tx: Tx, tenantId: string, orgId: string, date: string, source: Source): Promise<PositionInfo[]> {
+async function namedAt(
+  tx: Tx,
+  tenantId: string,
+  orgId: string,
+  date: string,
+  source: Pick<Source, 'name' | 'postId'>,
+): Promise<PositionInfo[]> {
   return rowsOf<PositionInfo>(
     await tx.execute(sql`
       SELECT v.object_id AS id, v.id AS "versionId", v.org_id AS "orgId", v.name, v.post_id AS "postId"
@@ -168,7 +175,8 @@ async function sourceOf(tx: Tx, tenantId: string, positionId: string, date: stri
 }
 
 /** 复制行按（名称，职务）归并：同名同职务的多个原职位在目标部门只复制一次，避免复制出新的重名。 */
-const copyKey = (name: string | null, postId: string | null) => `${name}\u0000${postId ?? ''}`;
+const keyOf = (source: { readonly name: string | null; readonly postId: string | null }) =>
+  `${source.name}\u0000${source.postId ?? ''}`;
 
 interface Person {
   readonly employeeId: string;
@@ -178,26 +186,26 @@ interface Person {
 interface PlannedPerson extends Person {
   /** 匹配到的目标职位；落点是复制时为 null。 */
   readonly positionId: string | null;
-  /** 落点是复制时的归并键（copyKey），否则为 null。 */
+  /** 落点是复制时的归并键（keyOf），否则为 null。 */
   readonly copy: string | null;
 }
 
-interface Plan {
-  readonly people: readonly PlannedPerson[];
+interface Population {
+  readonly people: readonly Person[];
+  /** 整支启用中的职位（待停用）。 */
   readonly positions: readonly PositionInfo[];
-  readonly copies: ReadonlyMap<string, Source>;
 }
 
 /**
- * 算出整支的人员、落点（匹配 / 复制）和待停用职位，不写库。`reach` 在人员收集后、匹配之前被调用，
- * 让调用方先对每名人员做范围复核（范围外 404 先于任何职位匹配的 409）。
+ * 整支的人员与待停用职位（与落点无关，P2-4）：提交 / 执行前按它比对集合，生成也从它出发。
+ * `reach` 在人员收集后、任何职位查询之前被调用，让调用方先对每名人员连同目标做授权（范围外 404 先于 409，P2-1）。
  */
-async function plan(
+async function population(
   tx: Tx,
   world: ItemWorld,
   item: OrgItem,
   reach: (employeeIds: readonly string[]) => Promise<void>,
-): Promise<Plan> {
+): Promise<Population> {
   const { tenantId, view } = world;
   const date = view.effectiveDate;
   const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
@@ -214,32 +222,47 @@ async function plan(
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
-  const placed = new Map<string, Placement>();
-  const copies = new Map<string, Source>();
-  const people: PlannedPerson[] = [];
+  const people: Person[] = [];
   for (const { id } of found) {
     const record = await findCurrentRecord(tx, tenantId, id, date);
     if (!record?.fields.departmentId)
       throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
-    const current = record.fields.positionId ?? null;
-    let placement: Placement | null = null;
-    if (current) {
-      if (!placed.has(current)) {
-        const source = await sourceOf(tx, tenantId, current, date);
-        placed.set(current, await resolvePlacement(tx, tenantId, date, item.transferToOrgId, source));
-      }
-      placement = placed.get(current)!;
-    }
-    const copy = placement?.kind === 'copy' ? copyKey(placement.source.name, placement.source.postId) : null;
-    if (placement?.kind === 'copy' && !copies.has(copy!)) copies.set(copy!, placement.source);
-    people.push({
-      employeeId: id,
-      fields: record.fields,
-      positionId: placement?.kind === 'match' ? placement.positionId : null,
-      copy,
-    });
+    people.push({ employeeId: id, fields: record.fields });
   }
-  return { people, positions, copies };
+  return { people, positions };
+}
+
+/**
+ * 默认落点（DEC-1082①，§8.4，P2-11）：整支每个启用职位（含无人任职的）都在“转移到”部门走匹配或复制，
+ * 再按人员现职位关联；现职位不在启用集合里的人单独解析。同键复制只落一行，无人任职的来源排在前面，
+ * 分批改目标清理复制行时据此保留无人职位的默认复制（`pruneCopies`）。
+ */
+async function placements(tx: Tx, tenantId: string, date: string, orgId: string | null, pop: Population) {
+  const placed = new Map<string, Placement>();
+  const resolve = async (id: string, source?: Source) => {
+    if (!placed.has(id))
+      placed.set(
+        id,
+        await resolvePlacement(tx, tenantId, date, orgId, source ?? (await sourceOf(tx, tenantId, id, date))),
+      );
+    return placed.get(id)!;
+  };
+  const held = new Set(pop.people.map((person) => person.fields.positionId));
+  const ordered = [...pop.positions.filter((info) => !held.has(info.id)), ...pop.positions];
+  for (const info of ordered) await resolve(info.id, info);
+  const people: PlannedPerson[] = [];
+  for (const person of pop.people) {
+    const current = person.fields.positionId ?? null;
+    const placement = current ? await resolve(current) : null;
+    const positionId = placement?.kind === 'match' ? placement.positionId : null;
+    people.push({ ...person, positionId, copy: placement?.kind === 'copy' ? keyOf(placement.source) : null });
+  }
+  const copies = new Map<string, Source>();
+  for (const placement of placed.values()) {
+    if (placement.kind === 'copy' && !copies.has(keyOf(placement.source)))
+      copies.set(keyOf(placement.source), placement.source);
+  }
+  return { people, copies };
 }
 
 async function transferType(tx: Tx, tenantId: string, date: string) {
@@ -361,11 +384,22 @@ async function generate(
   kept: readonly TransferItem[],
 ): Promise<GeneratedBasis> {
   const generated = gate.generated();
-  const { people, positions, copies } = await plan(tx, world, item, async (ids) => {
-    for (const id of ids) await generated.reach(tx, id);
-  });
   const view = world.view;
   const type = await transferType(tx, ctx.tenantId, view.effectiveDate);
+  const target = { orgId: item.transferToOrgId, orgItemId: item.transferToItemId };
+  const base: TransferContent = {
+    ...EMPTY,
+    departmentId: target.orgId,
+    departmentItemId: target.orgItemId,
+    transferTypeCode: TRANSFER_TYPE,
+    formId: type.formId,
+  };
+  // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
+  const pop = await population(tx, world, item, async (ids) => {
+    for (const id of ids) await generated.reach(tx, id, { view, draft: base });
+  });
+  const positions = pop.positions;
+  const { people, copies } = await placements(tx, ctx.tenantId, view.effectiveDate, target.orgId, pop);
   assertTransferLimit(kept.length + people.length);
   const taken = new Set(kept.map((row) => row.employeeId));
   const clash = people.find((person) => taken.has(person.employeeId));
@@ -374,7 +408,6 @@ async function generate(
   await assertPositionRows(tx, world, world.positions, positions, copies.size, matched);
   // 职位行先落库：人员调动按复制行的明细 ID 引用它，保存人员时从库里读到
   const last = world.positions.reduce((max, row) => Math.max(max, row.seq), 0);
-  const target = { orgId: item.transferToOrgId, orgItemId: item.transferToItemId };
   const copyRows = new Map(
     [...copies].map(([key, source], index) => [key, copyPosition(ctx, view, item, source, target, last + index + 1)]),
   );
@@ -387,16 +420,12 @@ async function generate(
   const prepared = [];
   for (const person of people) {
     const draft: TransferContent = {
-      ...EMPTY,
-      departmentId: item.transferToOrgId,
-      departmentItemId: item.transferToItemId,
+      ...base,
       positionId: person.positionId,
       positionItemId: person.copy ? copyRows.get(person.copy)!.id : null,
       postId: person.fields.postId ?? null,
       levelId: person.fields.levelId ?? null,
       directManagerId: person.fields.directManagerId ?? null,
-      transferTypeCode: TRANSFER_TYPE,
-      formId: type.formId,
     };
     prepared.push({ person, draft, input: await generated.save(tx, view, person.employeeId, draft, null) });
   }
@@ -460,7 +489,8 @@ type StoredRow = Pick<
 /**
  * 一行调动的职位引用是否仍是按“该人当前职位 × 该行实际目标部门”算出的落点（P2-4）：
  * 匹配 → 引用的就是现在唯一匹配的职位；复制 → 引用同来源行生成的复制行、目标一致、名称与职务一致。
- * 目标部门新增了同名职位、被匹配的职位改名 / 停用、原职位变了都会让它不成立。提交 / 审批前与执行前共用。
+ * 目标部门新增了同名职位、被匹配的职位改名 / 停用、原职位变了都会让它不成立。提交 / 审批前与执行前共用；
+ * 执行时 `orgId` 传已解析的正式部门 ID（目标是同单新增组织时，它此时已建成，可能已有同名职位）。
  */
 export async function placementHolds(
   tx: Tx,
@@ -468,19 +498,14 @@ export async function placementHolds(
   date: string,
   row: StoredRow,
   copies: readonly PositionRow[],
+  orgId: string | null = row.departmentId,
 ): Promise<boolean> {
   const record = await findCurrentRecord(tx, tenantId, row.employeeId, date);
   const current = record?.fields.positionId ?? null;
   if (!current) return !row.positionId && !row.positionItemId;
   let placement: Placement;
   try {
-    placement = await resolvePlacement(
-      tx,
-      tenantId,
-      date,
-      row.departmentId,
-      await sourceOf(tx, tenantId, current, date),
-    );
+    placement = await resolvePlacement(tx, tenantId, date, orgId, await sourceOf(tx, tenantId, current, date));
   } catch (error) {
     if (error instanceof AppError && isReason(error, UNMATCHED)) return false;
     throw error;
@@ -492,13 +517,55 @@ export async function placementHolds(
     !row.positionId &&
     copy.orgId === row.departmentId &&
     copy.orgItemId === row.departmentItemId &&
-    copyKey(copy.name, copy.postId) === copyKey(placement.source.name, placement.source.postId)
+    keyOf(copy) === keyOf(placement.source)
   );
 }
 
+/** 复制行仍成立：落点部门（执行时传已解析的正式 ID）还没有同名职位；目标是未建成的新增组织时恒成立。 */
+export async function copyHolds(tx: Tx, tenantId: string, date: string, copy: PositionRow, orgId = copy.orgId) {
+  return !orgId || !(await namedAt(tx, tenantId, orgId, date, { name: copy.name ?? '', postId: copy.postId })).length;
+}
+
+const atTarget = (row: PositionRow, item: OrgItem) =>
+  row.orgId === item.transferToOrgId && row.orgItemId === item.transferToItemId;
+
 /**
- * 提交 / 审批前复核（P2-06 同口径）：停用行的人员与待停用职位按当前依据重算，与已存生成行比较；
- * 人员集合或停用职位集合变了、或某一行的职位落点不再成立（按该行实际目标逐行重判，P2-4）即 409，提示在停用行重新生成。
+ * 依据核对（P2-4、P2-11）：整支人员与源职位集合只比集合；无人任职的启用职位在默认目标仍须有同键复制或唯一匹配；
+ * 每条复制行仍成立；每条调动行按它自己的目标逐行重判落点。
+ */
+async function basisHolds(
+  tx: Tx,
+  world: ItemWorld,
+  item: OrgItem,
+  rows: readonly TransferItem[],
+  stored: readonly PositionRow[],
+) {
+  const { tenantId } = world;
+  const date = world.view.effectiveDate;
+  const pop = await population(tx, world, item, async () => undefined);
+  const people = new Set(rows.map((row) => row.employeeId));
+  const disabled = new Set(stored.filter((row) => row.adjustType === 3).map((row) => row.targetPositionId));
+  if (
+    pop.people.length !== people.size ||
+    !pop.people.every((person) => people.has(person.employeeId)) ||
+    pop.positions.length !== disabled.size ||
+    !pop.positions.every((info) => disabled.has(info.id))
+  )
+    return false;
+  const copies = stored.filter((row) => row.adjustType === 4);
+  for (const info of pop.positions) {
+    if (await hasPositionIncumbents(tx, { tenantId, positionId: info.id, asOf: date })) continue;
+    const placement = await resolvePlacement(tx, tenantId, date, item.transferToOrgId, info);
+    const key = placement.kind === 'copy' ? keyOf(placement.source) : null;
+    if (key && !copies.some((row) => atTarget(row, item) && keyOf(row) === key)) return false;
+  }
+  for (const copy of copies) if (!(await copyHolds(tx, tenantId, date, copy))) return false;
+  for (const row of rows) if (!(await placementHolds(tx, tenantId, date, row, copies))) return false;
+  return true;
+}
+
+/**
+ * 提交 / 审批前复核（P2-06 同口径）：依据有一项不成立即 409，提示在停用行重新生成（`basisHolds`）。
  * 整支含编制 / 兼职是另一种 409（NOT_AVAILABLE），照原样抛出而不是折成“依据已变”（P2-8）。
  * 带“转移到”的停用行没有生成行也算依据已变（整支原本有人 / 有职位）。
  */
@@ -507,22 +574,15 @@ export async function deactivationBasisIssues(tx: Tx, world: ItemWorld, item: Or
   const rows = world.transfers.filter(
     (row) => row.generatedByItemId === item.id && row.generatedReason === DEACTIVATION_TRANSFER,
   );
-  const stored = world.positions.filter((row) => row.generatedByItemId === item.id);
   let holds: boolean;
   try {
-    const current = await plan(tx, world, item, async () => undefined);
-    const people = new Set(rows.map((row) => row.employeeId));
-    const disabled = new Set(stored.filter((row) => row.adjustType === 3).map((row) => row.targetPositionId));
-    holds =
-      current.people.length === people.size &&
-      current.people.every((person) => people.has(person.employeeId)) &&
-      current.positions.length === disabled.size &&
-      current.positions.every((info) => disabled.has(info.id));
-    const copies = stored.filter((row) => row.adjustType === 4);
-    for (const row of holds ? rows : []) {
-      holds = await placementHolds(tx, world.tenantId, world.view.effectiveDate, row, copies);
-      if (!holds) break;
-    }
+    holds = await basisHolds(
+      tx,
+      world,
+      item,
+      rows,
+      world.positions.filter((row) => row.generatedByItemId === item.id),
+    );
   } catch (error) {
     if (!(error instanceof AppError) || isReason(error, NOT_AVAILABLE)) throw error;
     holds = false;
@@ -542,6 +602,7 @@ export interface CopyNeed {
 /**
  * 改目标后该人的职位引用只按新部门重算（DEC-1082②）：原职位在新部门恰有 1 个同名同职务 → 匹配；没有同名 → 复制；
  * 其余 409 且不披露候选。目标是本单新增组织（只有 departmentItemId）时没有现成职位，同样复制。
+ * 匹配到的职位与手写行、生成同走一条引用校验：同单已有把它搬走的职位明细即 409（P2-3）。
  */
 export async function retargetPosition(
   tx: Tx,
@@ -556,12 +617,15 @@ export async function retargetPosition(
   if (!current) return { draft: none, copy: null };
   const source = await sourceOf(tx, tenantId, current, view.effectiveDate);
   const placement = await resolvePlacement(tx, tenantId, view.effectiveDate, draft.departmentId ?? null, source);
-  return placement.kind === 'match'
-    ? { draft: { ...none, positionId: placement.positionId }, copy: null }
-    : { draft: none, copy: { source: placement.source } };
+  if (placement.kind === 'copy') return { draft: none, copy: { source: placement.source } };
+  await assertNoMovedReference(tx, tenantId, view, new Set([placement.positionId]), world.positions);
+  return { draft: { ...none, positionId: placement.positionId }, copy: null };
 }
 
-/** 分批改目标落在“复制”时：复用同来源行已生成的同目标同名复制行，没有就新建一条（授权、审计同生成时）。 */
+/**
+ * 分批改目标落在“复制”时：复用同来源行已生成的同目标同名复制行，没有就新建一条（授权、审计同生成时）。
+ * 新建的行随 `change` 返回，计入本命令的内部回执；500 条上限在命令收尾统一判（`settleCopies`，P2-7）。
+ */
 export async function ensureCopyRow(
   tx: Tx,
   ctx: WriteContext,
@@ -570,30 +634,31 @@ export async function ensureCopyRow(
   row: TransferItem,
   draft: TransferContent,
   need: CopyNeed,
-): Promise<PositionRow> {
-  const key = copyKey(need.source.name, need.source.postId);
+): Promise<{ row: PositionRow; change: PositionChange | null }> {
+  const key = keyOf(need.source);
+  const target = { orgId: draft.departmentId ?? null, orgItemId: draft.departmentItemId ?? null };
   const found = world.positions.find(
     (entry) =>
       entry.generatedByItemId === row.generatedByItemId &&
       entry.adjustType === 4 &&
-      entry.orgId === (draft.departmentId ?? null) &&
-      entry.orgItemId === (draft.departmentItemId ?? null) &&
-      copyKey(entry.name, entry.postId) === key,
+      entry.orgId === target.orgId &&
+      entry.orgItemId === target.orgItemId &&
+      keyOf(entry) === key,
   );
-  if (found) return found;
+  if (found) return { row: found, change: null };
   const lead = world.items.find((item) => item.id === row.generatedByItemId)!;
-  const target = { orgId: draft.departmentId ?? null, orgItemId: draft.departmentItemId ?? null };
   const seq = world.positions.reduce((max, entry) => Math.max(max, entry.seq), 0) + 1;
-  const after = copyPosition(ctx, world.view, lead, need.source, target, seq);
-  const change: PositionChange = { before: null, after };
-  await assertPositionRows(tx, world, world.positions, [], 1, new Set());
+  const change: PositionChange = { before: null, after: copyPosition(ctx, world.view, lead, need.source, target, seq) };
   await gate.authorizePositions(tx, world.view, [change]);
   await persistPosition(tx, ctx, world.view, change);
-  return after;
+  return { row: change.after!, change };
 }
 
-/** 分批改目标后，不再被任何调动行引用的生成复制行随之删除（否则会白复制一个职位）。 */
-export async function pruneCopies(
+/**
+ * 分批改目标后，不再被任何调动行引用的生成复制行随之删除（否则会白复制一个职位）；
+ * 默认目标上来源职位无人任职的复制是该职位自己的落点（P2-11），保留。返回被删的行。
+ */
+async function pruneCopies(
   tx: Tx,
   ctx: WriteContext,
   world: ItemWorld,
@@ -601,12 +666,39 @@ export async function pruneCopies(
   leadId: string,
   transfers: readonly TransferItem[],
   positions: readonly PositionRow[],
-): Promise<void> {
+): Promise<PositionChange[]> {
   const used = new Set(transfers.map((row) => row.positionItemId));
-  const orphans = positions
-    .filter((row) => row.generatedByItemId === leadId && row.adjustType === 4 && !used.has(row.id))
-    .map((before): PositionChange => ({ before, after: null }));
-  if (!orphans.length) return;
+  const lead = world.items.find((item) => item.id === leadId)!;
+  const orphans: PositionChange[] = [];
+  for (const row of positions) {
+    if (row.generatedByItemId !== leadId || row.adjustType !== 4 || used.has(row.id)) continue;
+    const asOf = world.view.effectiveDate;
+    const vacant =
+      atTarget(row, lead) &&
+      !(await hasPositionIncumbents(tx, { tenantId: world.tenantId, positionId: row.sourcePositionId!, asOf }));
+    if (!vacant) orphans.push({ before: row, after: null });
+  }
+  if (!orphans.length) return [];
   await gate.authorizePositions(tx, world.view, orphans);
   for (const change of orphans) await persistPosition(tx, ctx, world.view, change);
+  return orphans;
+}
+
+/**
+ * 分批改目标的职位明细收尾：清理复制行后按命令结束时的条数（保留 + 新增 − 删除）判 500 条上限，超出整条回滚（P2-7）；
+ * 返回本命令实际新增与删除的职位明细，写进内部回执，供同键重放按两侧复核当前授权（P2-12）。
+ */
+export async function settleCopies(
+  tx: Tx,
+  ctx: WriteContext,
+  world: ItemWorld,
+  gate: TransferGate,
+  after: TransferItem,
+  added: PositionChange | null,
+): Promise<PositionChange[]> {
+  const transfers = world.transfers.map((row) => (row.id === after.id ? after : row));
+  const positions = await loadPositions(tx, ctx.tenantId, world.view.id);
+  const removed = await pruneCopies(tx, ctx, world, gate, after.generatedByItemId!, transfers, positions);
+  if (positions.length - removed.length > POSITION_LIMIT) throw limitExceeded();
+  return [...(added ? [added] : []), ...removed];
 }

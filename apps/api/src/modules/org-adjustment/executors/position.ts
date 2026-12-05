@@ -11,7 +11,7 @@ import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { lockJobTenant } from '../../job/settings.js';
 import type { JobInput, JobPatch } from '../../job/types.js';
 import { createJobObject, updateJobObject } from '../../job/write-service.js';
-import { readPositionAssignments } from '../../employment/personnel-reader.js';
+import { hasPositionIncumbents } from '../../employment/personnel-reader.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import {
@@ -68,13 +68,14 @@ async function assertMoveHeld(tx: Tx, input: GroupInput, row: PositionRowData, b
     )
     .limit(1);
   if (referenced) throw stillReferenced();
-  const page = await readPositionAssignments(tx, {
+  // 按“职位 + 原部门”做存在性查询，不分页读任职（分页上限 200，P2-3）
+  const query = {
     tenantId,
     positionId: row.targetPositionId!,
     asOf: adjustment.effectiveDate,
-    limit: 500,
-  });
-  if (page.hasMore || page.items.some((item) => item.departmentId === baseOrgId)) throw stillReferenced();
+    departmentId: baseOrgId,
+  };
+  if (await hasPositionIncumbents(tx, query)) throw stillReferenced();
 }
 
 /** 一条职位明细的落地（新增 / 复制 / 变更 / 停用共用）：组织与范围复核、基线、写职位；复制行记下新职位 ID。 */

@@ -58,8 +58,11 @@ const participantsOf = (rows: readonly TransferItem[]) =>
  */
 export interface StopGroupHooks {
   readonly lockJob: (tx: Tx, ctx: EmploymentContext) => Promise<unknown>;
-  /** 人员调动前：逐行重判职位落点并把复制明细落成职位（P2-4）。 */
-  readonly prepare: (tx: Tx, input: GroupInput) => Promise<unknown>;
+  /**
+   * 组锁与逐行范围复核之后、基线比对之前（§6.3，P2-2）：复核停用行自身目标，按逐行已解析的正式部门重判落点，
+   * 再把复制明细落成职位（P2-4）。
+   */
+  readonly prepare: (tx: Tx, input: GroupInput, plans: readonly RowPlan[]) => Promise<unknown>;
   readonly finish: GroupExecutor;
 }
 
@@ -116,8 +119,15 @@ export function transferExecutor(
     if (executeSource && !(await checkApplicant(tx, adjustment, input))) throw outOfScope();
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     const sourceOrg = executeSource ? await authorizeSourceOrg(tx, input, scope) : undefined;
-    await stop?.prepare(tx, input);
-    const plans = await planRows(tx, input, scope, rows);
+    const targets = await planRows(tx, input, scope, rows);
+    await stop?.prepare(tx, input, targets);
+    const plans: RowPlan[] = [];
+    for (const plan of targets) {
+      const itemId = plan.row.positionItemId;
+      plans.push(
+        itemId ? { ...plan, row: { ...plan.row, positionId: await resolvePositionId(tx, input, itemId) } } : plan,
+      );
+    }
     // 先复核全组基线，再写任一任职；上一行联动可能已推进下一行的员工 revision。
     let executed: ItemWorld | undefined;
     for (const { row, source } of plans) {
@@ -148,13 +158,13 @@ export function transferExecutor(
   };
 }
 
-interface RowPlan {
+export interface RowPlan {
   readonly row: TransferItem;
   readonly source: EmploymentRecord | null;
   readonly departmentId: string;
 }
 
-/** 逐行复核申请人范围并解析目标部门 / 职位；跳过已落地（含同日原地改）的行。 */
+/** 逐行复核申请人范围并解析目标部门（职位明细引用待复制行落成后再解析）；跳过已落地（含同日原地改）的行。 */
 async function planRows(
   tx: Tx,
   input: GroupInput,
@@ -178,8 +188,7 @@ async function planRows(
       await scope.employee(id, await findCurrentRecord(tx, tenantId, id, adjustment.effectiveDate));
     }
     if (row.linkage?.contract) await scope.contract(row.employeeId, row.linkage.contract.targetId);
-    const positionId = row.positionItemId ? await resolvePositionId(tx, input, row.positionItemId) : row.positionId;
-    plans.push({ row: { ...row, positionId }, source, departmentId: department.id });
+    plans.push({ row, source, departmentId: department.id });
   }
   return plans;
 }

@@ -20,7 +20,7 @@ import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import type { CopyNeed } from './deactivation-transfer.js';
-import { loadPositions, type PositionChange } from './position-items.js';
+import type { PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   auditTransfer,
@@ -79,8 +79,18 @@ export interface TransferGate {
     view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
     row: TransferItem,
   ): Promise<void>;
-  /** 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。 */
-  reach(tx: Tx, employeeId: string): Promise<void>;
+  /**
+   * 只判员工是否可达（范围外 404）：换负责人在判经理、上限、重复之前先对每名受影响员工过一遍（P2-02）。
+   * 给了 `target` 时连同目标按调动同一套目标任职范围判（停用转移生成在查候选职位之前，P2-1）。
+   */
+  reach(
+    tx: Tx,
+    employeeId: string,
+    target?: {
+      readonly view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
+      draft: TransferContent;
+    },
+  ): Promise<void>;
   /** 分批改目标（§8.4）：先判范围与可达，再查目标部门的职位候选；范围外的部门不会因有无同名职位而回执不同（P2-1）。 */
   authorizeRetarget(
     tx: Tx,
@@ -171,6 +181,8 @@ export interface TransferResult {
    * 同键重放按新旧两侧重判（第 3 轮 P2-1：清空合同联动这类只在旧侧才有的授权不能在重放时丢掉）。
    */
   readonly previous?: readonly (TransferItem | null)[];
+  /** 内部列：本命令实际新增 / 删除的职位明细（分批改目标的复制行），重放按两侧复核当前授权（P2-12）。 */
+  readonly positions?: readonly PositionChange[];
 }
 
 export interface TransferWrite {
@@ -273,14 +285,14 @@ export async function patchTransferItem(
   assertOrgItemTarget(world, draft, hidden);
   // 目标部门没有同名职位时由系统落一条复制明细，调动行引用它（DEC-1082①）；它须先落库，保存校验才读得到
   const placed = copy ? await placeCopy(tx, ctx, world, gate, before, draft, copy) : null;
-  const merged = placed ? { ...draft, positionItemId: placed.id, positionId: null } : draft;
+  const merged = placed ? { ...draft, positionItemId: placed.row.id, positionId: null } : draft;
   const prepared = await gate.save(tx, view, before.employeeId, merged, before);
   const after: TransferItem = { ...before, ...merged, ...resolved(prepared) };
   assertTransferInRange(world, after, world.transferSources.get(before.id) ?? null);
   await updateTransfer(tx, after);
-  if (before.generatedByItemId) await dropOrphanCopies(tx, ctx, world, gate, after);
+  const positions = before.generatedByItemId ? await settle(tx, ctx, world, gate, after, placed?.change ?? null) : [];
   const result = await finish(tx, ctx, world, 'org-adjustment.transfer-item.update', [[before, after]]);
-  return { status: 200, result };
+  return { status: 200, result: positions.length ? { ...result, positions } : result };
 }
 
 async function placeCopy(
@@ -296,11 +308,16 @@ async function placeCopy(
   return ensureCopyRow(tx, ctx, world, gate, row, draft, copy);
 }
 
-async function dropOrphanCopies(tx: Tx, ctx: WriteContext, world: ItemWorld, gate: TransferGate, after: TransferItem) {
-  const { pruneCopies } = await import('./deactivation-transfer.js');
-  const transfers = world.transfers.map((row) => (row.id === after.id ? after : row));
-  const positions = await loadPositions(tx, ctx.tenantId, world.view.id);
-  await pruneCopies(tx, ctx, world, gate, after.generatedByItemId!, transfers, positions);
+async function settle(
+  tx: Tx,
+  ctx: WriteContext,
+  world: ItemWorld,
+  gate: TransferGate,
+  after: TransferItem,
+  added: PositionChange | null,
+) {
+  const { settleCopies } = await import('./deactivation-transfer.js');
+  return settleCopies(tx, ctx, world, gate, after, added);
 }
 
 /** 路由 18：删一行。被删的行随结果返回，供重放复核范围。 */
@@ -420,9 +437,10 @@ export async function patchDraft(
   if (!row.generatedByItemId) return { draft, copy: null };
   const loaded = world ?? (await loadWorld(tx, row.tenantId, view));
   if (!retargetable(loaded, row, patch)) throw generatedError();
-  // 先授权再查候选；只改上级时职位引用保持原值，改部门才按新部门重算（P2-1、P2-6）
+  // 先授权再查候选；部门引用实际变了才按新部门重算职位，原样带回部门的经理编辑保持职位引用（P2-1、P2-6）
   await gate.authorizeRetarget(tx, view, row, draft);
-  if (!patch.department) return { draft, copy: null };
+  const moved = draft.departmentId !== row.departmentId || draft.departmentItemId !== row.departmentItemId;
+  if (!moved) return { draft, copy: null };
   const { retargetPosition } = await import('./deactivation-transfer.js');
   return retargetPosition(tx, loaded, row, draft);
 }
