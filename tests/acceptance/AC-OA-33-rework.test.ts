@@ -17,6 +17,7 @@ import {
 } from './AC-OA-33-support.js';
 import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
 const world = (label: string) => deactivationWorld(testDb().db, label);
@@ -233,6 +234,19 @@ it('P2-8 保存后新增兼职 / 编制再提交：仍是 409 ORG_ADJUSTMENT_TRA
   );
 });
 
+/** 轮询 pg_stat_activity，直到本库有后端处于锁等待（最多 30 秒）。 */
+async function waitForLockWait() {
+  for (let i = 0; i < 300; i += 1) {
+    const [row] = resultRows<{ n: number }>(
+      await testDb().db.execute(sql`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`),
+    );
+    if (row!.n > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('执行器没有进入锁等待');
+}
+
 it.skipIf(!process.env.TEST_DATABASE_URL)(
   'P2-9 锁序：他人持职务体系锁再等同一员工时，停用组不得反向等待（真 PG 双事务交错）',
   async () => {
@@ -240,16 +254,22 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
     await created(w);
     await w.approve();
     let holding!: () => void;
+    let release!: () => void;
     const ready = new Promise<void>((resolve) => (holding = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
     // 模拟 HR 直接改职位：先持职务体系锁 J，再去同步直线经理而锁员工
     const holder = w.inTenant(async (tx) => {
       await lockJobTenant(tx, w.jobContext());
       holding();
-      await new Promise((resolve) => setTimeout(resolve, 2500));
+      await released;
       await tx.execute(sql`SELECT id FROM employment_employees WHERE id = ${e1}::uuid FOR UPDATE`);
     });
     await ready;
-    const [held, ran] = await Promise.allSettled([holder, w.run()]);
+    const running = w.run();
+    // 第二同步点：库里看到执行器的后端在等锁（它已走到取 J 处），才放持 J 一方去锁员工，确认两事务真的交错
+    await waitForLockWait();
+    release();
+    const [held, ran] = await Promise.allSettled([holder, running]);
     expect(held.status, String((held as PromiseRejectedResult).reason)).toBe('fulfilled');
     expect(ran.status, String((ran as PromiseRejectedResult).reason)).toBe('fulfilled');
     expect((ran as unknown as PromiseFulfilledResult<{ completed: string[] }>).value.completed).toEqual([w.view.id]);
