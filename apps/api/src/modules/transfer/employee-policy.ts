@@ -30,10 +30,8 @@ export async function requireEmployeeTransferFields(
   fields: Partial<PresetFields>,
   employeeId?: string,
   requestFields: object = fields,
-  checkPosition = true,
 ) {
-  if (checkPosition && Object.hasOwn(requestFields, 'positionId'))
-    throw new AppError('FORBIDDEN', '本人调动的职位由 HR 补充');
+  // DEC-1100：职位交给入口已有的 requireEmploymentWrite 按本次输入校验字段写权。
   if ([...EMPLOYEE_READONLY_FIELDS].some((field) => Object.hasOwn(requestFields, field)))
     throw new AppError('FORBIDDEN', '员工调动的职务、职级和职务序列只读');
   if (!fields.directManagerId) return;
@@ -155,7 +153,6 @@ export async function requireEmployeeTransferBusiness(
     { ...explicit, departmentId: saved.departmentId, ...current?.fields },
     payload.employeeId as string,
     current?.fields ?? {},
-    own === true,
   );
   await requireTrustedSavedFields(tx, ctx, businessId);
   return current;

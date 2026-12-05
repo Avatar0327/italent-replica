@@ -24,6 +24,8 @@ export function EmployeeTransfer({
   useEffect(() => {
     if (state.saved) onSaved();
   }, [state.saved, onSaved]);
+  const preview = state.model.preview;
+  const showHrPositionHint = preview?.positionCleared && preview.form.fieldModes['preset:positionId'] !== 'editable';
   return (
     <section className="employee-transfer" aria-busy={state.busy || state.loadingPreview}>
       {state.error && <p role="alert">{state.error}</p>}
@@ -48,7 +50,7 @@ export function EmployeeTransfer({
           onReferenceQuery={state.referenceQuery}
         />
       )}
-      {!state.loadingPreview && state.model.preview?.positionCleared && <p role="status">{text.positionCleared}</p>}
+      {!state.loadingPreview && showHrPositionHint && <p role="status">{text.positionCleared}</p>}
       <p>{text.referenceBoundary}</p>
       <fieldset disabled>
         <legend>{text.partTime}</legend>

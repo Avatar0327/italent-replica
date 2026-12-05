@@ -190,14 +190,14 @@ export async function createEmploymentBusiness(
   const selected = NEW_CYCLE_KINDS.includes(normalized.kind)
     ? undefined
     : await selectEmploymentCycle(tx, ctx, employee.id, normalized);
-  const { prepared, checks, settled, actor } = await prepareCreatedPayload(
-    tx,
-    ctx,
-    employee.id,
-    normalized,
-    selected,
-    options,
-  );
+  const inherited = await prepareInheritance(tx, ctx, {
+    ...normalized,
+    employeeId: employee.id,
+    staffId: selected?.cycle.id,
+    retainedEmploymentForm: options.retainedEmploymentForm,
+  });
+  const creation = await prepareCreatedPayload(tx, ctx, employee.id, normalized, selected, options, inherited);
+  const { prepared, checks, settled, actor } = creation;
   await validatePreparedEmployment(
     tx,
     ctx,
@@ -254,13 +254,8 @@ async function prepareCreatedPayload(
   normalized: NormalizedEmploymentInput,
   selected: SelectedEmploymentCycle | undefined,
   options: CreateEmploymentOptions,
+  inherited: PreparedInheritance,
 ) {
-  const inherited = await prepareInheritance(tx, ctx, {
-    ...normalized,
-    employeeId: employeeId,
-    staffId: selected?.cycle.id,
-    retainedEmploymentForm: options.retainedEmploymentForm,
-  });
   const initial = options.positionManagerDerivation ? withPositionManagerDerivation(inherited) : inherited;
   const actor = originActorKind(ctx, { employeeId, selfServiceEmployeeId: ctx.selfServiceEmployeeId }, options);
   const positionApplies =
@@ -272,7 +267,14 @@ async function prepareCreatedPayload(
     ? await settleFieldValues(tx, ctx, undefined, initial, { pending, positionApplies })
     : undefined;
   const prepared = settled ? applySettledFields(initial, settled) : initial;
-  const checks = await prepareEmploymentChecks(tx, ctx, prepared, selected, { positionApplies, pending });
+  const checks = await prepareEmploymentChecks(
+    tx,
+    ctx,
+    prepared,
+    selected,
+    { positionApplies, pending },
+    normalized.fields.positionId,
+  );
   return { prepared, checks, settled, actor } as const;
 }
 

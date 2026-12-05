@@ -1,6 +1,6 @@
 import { employeePositionApplicability, POSITION_FIELD } from './employee-position.js';
 import { settleFieldValues } from '../employment/field-origin-store.js';
-import { applySettledFields } from '../employment/field-origin-write.js';
+import { applySettledFields, formFieldOrigins } from '../employment/field-origin-write.js';
 import { validateProvinceCode } from '../insurance/province-code.js';
 import type { Tx } from '@italent/db';
 import { partTimePermissionCode, tenantLocalDate } from '@italent/domain';
@@ -55,7 +55,10 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
   const positionApplies =
     input.initiator === 'employee' ? employeePositionApplicability(tx, ctx, inherited.effectiveDate) : undefined;
   const settled = positionApplies
-    ? await settleFieldValues(tx, ctx, undefined, inherited, { pending: inherited.originPolicies, positionApplies })
+    ? await settleFieldValues(tx, ctx, undefined, inherited, {
+        pending: formFieldOrigins(inherited, input.employment, { actor: 'employee-input' }),
+        positionApplies,
+      })
     : undefined;
   const prepared = settled ? applySettledFields(inherited, settled) : inherited;
   const context = await transferTargetContext(tx, ctx, employeeId, input, prepared.fields.departmentId);
@@ -70,19 +73,24 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
     predecessor: before,
   });
   const positionCleared =
-    settled?.origins.some(({ fieldCode, originKind }) => fieldCode === POSITION_FIELD && originKind === 'fallback') ||
+    (!effective.fields.positionId &&
+      settled?.origins.some(
+        ({ fieldCode, originKind }) => fieldCode === POSITION_FIELD && originKind === 'fallback',
+      )) ||
     (await positionApplies?.(effective.fields.positionId, { fields: effective.fields, deferredFieldCodes: [] })) ===
       false;
   const form = await resolveTransferForm(tx, ctx.tenantId, input.employment.formId);
   const fieldModes = { ...prepared.formSnapshot.fieldModes };
-  if (positionApplies) delete fieldModes[POSITION_FIELD];
+  // DEC-1100：本人表单保留已按字段写权裁剪为可编辑的职位。
+  const hideEmployeePosition = positionApplies !== undefined && fieldModes[POSITION_FIELD] !== 'editable';
+  if (hideEmployeePosition) delete fieldModes[POSITION_FIELD];
   const displayed = { ...prepared, formSnapshot: { ...prepared.formSnapshot, fieldModes } };
   const settings = await readEmploymentSettings(tx, ctx.tenantId);
   const visible = (prefix: string, fields: object) =>
     Object.fromEntries(
       Object.entries(fields).filter(
         ([field]) =>
-          (!positionApplies || `${prefix}:${field}` !== POSITION_FIELD) &&
+          (!hideEmployeePosition || `${prefix}:${field}` !== POSITION_FIELD) &&
           !['hidden', 'absent'].includes(form.fieldModes[`${prefix}:${field}`] ?? 'editable'),
       ),
     );
