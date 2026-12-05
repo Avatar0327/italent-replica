@@ -1,0 +1,159 @@
+/**
+ * F-617c AC-ON-BE16-09 / 10：首个生产类型“转正申请”（DEC-1096，试用结果固定取预置“正常转正”）。
+ * 全程走原任务池 / 方案 / 计划 / 融入办理 HTTP；发起、拒绝、回滚都按业务表行数核对（零写入）。
+ */
+import { sql } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
+import { describe, expect, it } from 'vitest';
+import { base } from './support/integration-plans-world.js';
+import { regularizationWorld } from './support/integration-regularization-world.js';
+
+const database = useTestDb();
+const world = (label: string) => regularizationWorld(database().db, label);
+const reasonOf = async (response: Response) =>
+  ((await response.json()) as { error?: { details?: { reason?: string } } }).error?.details?.reason;
+
+describe('AC-ON-BE16-09 配置：只开放已登记的转正申请', () => {
+  it('转正申请可配置；未登记类型、类别不符、外租户引用都被拒', async () => {
+    const w = await world('config');
+    const other = await world('config-other');
+    const ok = await w.post(`${base}/task-pool`, w.poolBody({ type: 'process', approvalType: 'regularization' }));
+    expect(ok.status, await ok.clone().text()).toBe(201);
+    for (const action of [
+      { type: 'process', approvalType: 'transfer' },
+      { type: 'process', approvalType: 'no_such_type' },
+      { type: 'process', approvalType: 'probation_assessment' },
+    ]) {
+      const rejected = await w.post(`${base}/task-pool`, w.poolBody(action));
+      expect(rejected.status, JSON.stringify(action)).toBe(400);
+    }
+    const mixedCategory = await w.post(
+      `${base}/task-pool`,
+      w.poolBody({ type: 'process', approvalType: 'regularization' }, 'probation_assessment'),
+    );
+    expect(mixedCategory.status).toBe(400);
+    const foreign = await other.created(
+      `${base}/task-pool`,
+      other.poolBody({ type: 'process', approvalType: 'regularization' }),
+    );
+    const attach = await w.post(`${base}/schemes`, w.schemeBody(foreign.id));
+    expect([400, 404]).toContain(attach.status);
+  });
+});
+
+describe('AC-ON-BE16-09 发起：同一套对象、同一条绑定', () => {
+  it('首发创建转正申请并提交审批；同键重放、并发、过期 revision 都不多写', async () => {
+    const w = await world('launch');
+    const { plan, task } = await w.startPlan();
+    const before = await w.counts();
+    const stale = await w.launch(task.id, task.revision + 5, 'f617c-stale');
+    expect(stale.status).toBe(409);
+    expect(await w.counts()).toEqual(before);
+
+    const launched = await w.launch(task.id, task.revision, 'f617c-launch');
+    expect(launched.status, await launched.clone().text()).toBe(200);
+    const receipt = (await launched.json()) as { status: string; revision: number };
+    expect(receipt).toMatchObject({ status: 'processing', revision: task.revision + 1 });
+    const replay = await w.launch(task.id, task.revision, 'f617c-launch');
+    expect(await replay.json()).toEqual(receipt);
+
+    const [binding] = await w.bindings();
+    expect(await w.bindings()).toHaveLength(1);
+    expect(binding).toMatchObject({ launchNo: 1, revision: null, result: null });
+    expect(await w.counts()).toMatchObject({ results: 1, instances: 1, bindings: 1 });
+    expect(await w.business(binding!.businessId)).toMatchObject({ status: 'in_review' });
+    expect(await w.resultCodes(binding!.businessId)).toEqual(['normal']);
+    expect(await w.instanceOf(binding!.businessId)).toMatchObject({ id: binding!.instanceId, status: 'running' });
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision + 1 });
+  });
+
+  it('同一任务并发发起只产生一套对象与一条绑定', async () => {
+    const w = await world('concurrent');
+    const { task } = await w.startPlan();
+    const responses = await Promise.all(
+      ['f617c-race-a', 'f617c-race-b'].map((commandId) => w.launch(task.id, task.revision, commandId)),
+    );
+    for (const response of responses) expect([200, 409]).toContain(response.status);
+    expect(responses.some((response) => response.status === 200)).toBe(true);
+    expect(await w.bindings()).toHaveLength(1);
+    expect(await w.counts()).toMatchObject({ results: 1, instances: 1, bindings: 1 });
+  });
+
+  it('试用结果字典项“正常转正”停用：409 并整笔回滚，任务仍待办', async () => {
+    const w = await world('disabled-normal');
+    const { plan, task } = await w.startPlan();
+    await w.setDictionaryEnabled('normal', false);
+    const before = await w.counts();
+    const blocked = await w.launch(task.id, task.revision, 'f617c-disabled');
+    expect(blocked.status, await blocked.clone().text()).toBe(409);
+    expect(await w.counts()).toEqual(before);
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision });
+    await w.setDictionaryEnabled('normal', true);
+    const retried = await w.launch(task.id, task.revision, 'f617c-disabled-retry');
+    expect(retried.status, await retried.clone().text()).toBe(200);
+  });
+
+  it('按类型匹配审批流程：没有可用流程时报错，不留业务单', async () => {
+    const w = await world('no-process');
+    const { task } = await w.startPlan();
+    await w.rows(sql`UPDATE approval_processes SET status='discarded'
+      WHERE tenant_id=${w.tenant.id} AND approval_type='regularization'`);
+    const before = await w.counts();
+    const blocked = await w.launch(task.id, task.revision, 'f617c-no-process');
+    expect(blocked.status).toBeGreaterThanOrEqual(400);
+    expect(blocked.status).toBeLessThan(500);
+    expect(await w.counts()).toEqual(before);
+  });
+});
+
+describe('AC-ON-BE16-10 越权：每一种缺失都不产生任何写入', () => {
+  it('缺业务新增权 / 缺按钮 / 非办理人 / 外租户用户，均拒绝且零写入', async () => {
+    const w = await world('overreach');
+    const other = await world('overreach-other');
+    const { plan, task } = await w.startPlan();
+    const before = await w.counts();
+    const denials = [
+      w.launchWith(
+        w.restricted((r) => r.action === 'object.create' && r.resource === 'TenantBase.EmploymentRecord'),
+        task.id,
+        task.revision,
+      ),
+      w.launchWith(
+        w.restricted((r) => r.resource.includes('Employment.Create')),
+        task.id,
+        task.revision,
+      ),
+      w.launchWith(
+        w.restricted((r) => r.resource.includes('Employment.Submit')),
+        task.id,
+        task.revision,
+      ),
+      w.launch(task.id, task.revision, 'f617c-not-assignee', w.exceptionAdmin),
+      w.launch(task.id, task.revision, 'f617c-foreign-user', other.hr.id),
+    ];
+    for (const response of await Promise.all(denials)) {
+      expect(response.status, await response.clone().text()).toBeGreaterThanOrEqual(400);
+      expect(response.status).toBeLessThan(500);
+    }
+    expect(await w.counts()).toEqual(before);
+    expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision });
+  });
+
+  it('已发起后收回业务新增权：同键重放被拒，不泄露回执也不新增对象', async () => {
+    const w = await world('replay-revoked');
+    const { task } = await w.startPlan();
+    const launched = await w.launch(task.id, task.revision, 'f617c-replay-revoked');
+    expect(launched.status, await launched.clone().text()).toBe(200);
+    const after = await w.counts();
+    const replay = await w.launchWith(
+      w.restricted((r) => r.action === 'object.create' && r.resource === 'TenantBase.EmploymentRecord'),
+      task.id,
+      task.revision,
+      w.hr.id,
+      'f617c-replay-revoked',
+    );
+    expect(replay.status).toBe(403);
+    expect(await reasonOf(replay)).not.toBe('INTEGRATION_PROCESS_UNAVAILABLE');
+    expect(await w.counts()).toEqual(after);
+  });
+});
