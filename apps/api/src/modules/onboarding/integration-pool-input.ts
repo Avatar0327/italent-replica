@@ -9,6 +9,7 @@ import { APPROVAL_TYPES, ASSESSMENT_NAME_MAX, ASSESSMENT_TYPES, isApprovalType }
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
+import { productionProcessRegistrations } from './integration-process-registry.js';
 
 const requiredProcessPorts = [
   'locate',
@@ -96,6 +97,7 @@ const actionSchema = z.discriminatedUnion('type', [
     assessmentType: z.enum(INTEGRATION_POOL_ASSESSMENT_TYPES),
     name: z.string().trim().min(1).max(ASSESSMENT_NAME_MAX),
   }),
+  z.strictObject({ type: z.literal('process'), approvalType: z.string().min(1).max(100) }),
 ]);
 export type IntegrationPoolAction = z.output<typeof actionSchema>;
 
@@ -116,6 +118,24 @@ export const poolPatchBody = poolCreateBody
 export type PoolCreateInput = z.output<typeof poolCreateBody>;
 export type PoolPatchInput = z.output<typeof poolPatchBody>;
 
+/** 配置期只判“该类型是否有生产适配器”：授权在发起、回执时按当时的现权复核（F-617 §1）。 */
+const configurationProcesses = () =>
+  productionProcessRegistrations({ authorize: () => Promise.resolve(false), clock: () => new Date(0) });
+
+function checkedProcessAction(category: IntegrationPoolCategory, value: unknown): IntegrationPoolAction {
+  const parsed = actionSchema.safeParse(value);
+  if (!parsed.success || parsed.data.type !== 'process') throw integrationProcessUnavailable('configuration');
+  if (!integrationProcessAdapterFor(parsed.data.approvalType, configurationProcesses())) {
+    throw integrationProcessUnavailable('configuration');
+  }
+  if (!integrationProcessCategoryEnabled(category)) {
+    throw new AppError('VALIDATION_FAILED', '融入任务类别与办理动作不匹配', {
+      reason: 'INTEGRATION_CATEGORY_ACTION_MISMATCH',
+    });
+  }
+  return parsed.data;
+}
+
 /** R2-T01 §7.1：创建、编辑、挂接与后续执行共用同一个解码口径。 */
 export function checkIntegrationPoolAction(category: IntegrationPoolCategory, value: unknown): IntegrationPoolAction {
   const { type, assessmentType } = (value ?? {}) as Partial<Record<'type' | 'assessmentType', unknown>>;
@@ -124,7 +144,7 @@ export function checkIntegrationPoolAction(category: IntegrationPoolCategory, va
       reason: 'INTEGRATION_PERFORMANCE_ACTIVITY_UNAVAILABLE',
     });
   }
-  if (type === 'process') throw integrationProcessUnavailable('configuration');
+  if (type === 'process') return checkedProcessAction(category, value);
   if (!categoryEnabled(category)) {
     throw new AppError('VALIDATION_FAILED', '该融入任务类别暂未开放', { reason: 'INTEGRATION_CATEGORY_UNAVAILABLE' });
   }

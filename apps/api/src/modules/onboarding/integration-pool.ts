@@ -81,9 +81,11 @@ export async function lockIntegrationPoolTaskForAttachment(tx: Tx, tenantId: str
 }
 
 function actionColumns(action: IntegrationPoolAction) {
+  const none = { assessmentType: null, assessmentName: null, formFields: null, processApprovalType: null };
+  if (action.type === 'process') return { ...none, processApprovalType: action.approvalType };
   return action.type === 'assessment'
-    ? { assessmentType: action.assessmentType, assessmentName: action.name, formFields: null }
-    : { assessmentType: null, assessmentName: null, formFields: action.fields };
+    ? { ...none, assessmentType: action.assessmentType, assessmentName: action.name }
+    : { ...none, formFields: action.fields };
 }
 
 export function poolTaskView(row: IntegrationPoolTask, action = storedAction(row)) {
@@ -161,7 +163,6 @@ export async function updateIntegrationPoolTask(tx: Tx, ctx: PoolContext, id: st
       category,
       enabled: input.enabled,
       ...actionColumns(action),
-      processApprovalType: null,
       revision: before.revision + 1,
       updatedBy: ctx.userId,
       updatedAt: ctx.now,

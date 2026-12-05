@@ -52,7 +52,7 @@ describe('AC-ON-BE16-11 经真实审批办理，只有有效 approved 收口', (
     await headDecides(w, businessId, 'approve');
     await w.schedule();
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'completed', revision: task.revision + 2 });
-    expect(await w.todoCount(task.id)).toBe(0);
+    expect(await w.todoCount(task.id, w.hr.id)).toBe(0);
     expect(await w.bindings()).toEqual([expect.objectContaining({ result: 'completed' })]);
     await w.schedule();
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'completed', revision: task.revision + 2 });
@@ -68,9 +68,9 @@ describe('AC-ON-BE16-11 经真实审批办理，只有有效 approved 收口', (
     const rejected = await w.business(businessId);
     expect(rejected.status).toBe('rejected');
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision + 1 });
-    const patched = await w.patchResult(businessId, rejected.revision, 'early');
+    const patched = await w.patchResult(businessId, rejected.revision, 'delayed');
     expect(patched.status, await patched.clone().text()).toBe(200);
-    expect(await w.resultCodes(businessId)).toEqual(['normal', 'early']);
+    expect(await w.resultCodes(businessId)).toEqual(['normal', 'delayed']);
     const resubmitted = await w.businessAction(businessId, 'submit', (await w.business(businessId)).revision);
     expect(resubmitted.status, await resubmitted.clone().text()).toBe(200);
     expect(await w.bindings()).toEqual([expect.objectContaining({ businessId, instanceId: binding.instanceId })]);
@@ -129,7 +129,7 @@ describe('AC-ON-BE16-11 经真实审批办理，只有有效 approved 收口', (
     await selfApprove(w, businessId);
     await headDecides(w, businessId, 'approve');
     await w.schedule(
-      (request) => !(request.action === 'object.query' && request.resource === 'TenantBase.EmploymentRecord'),
+      (request) => !(request.action === 'object.create' && request.resource === 'TenantBase.EmploymentRecord'),
     );
     expect(await w.readTask(plan.id)).toMatchObject({ status: 'open', revision: task.revision + 1 });
     expect(await w.todoCount(task.id)).toBe(1);

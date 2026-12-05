@@ -106,10 +106,12 @@ export async function regularizationWorld(db: Db, label: string) {
       await rows<{ code: string }>(sql`SELECT result_code AS code FROM employment_regularization_results
         WHERE tenant_id=${tenantId} AND business_id=${businessId}::uuid ORDER BY version_no`)
     ).map((row) => row.code);
-  const todoCount = async (taskId: string) =>
+  /** 仍在待办的办理人数；`except` 为实际办理人——完成时按设计保留其关系以便重读回执。 */
+  const todoCount = async (taskId: string, except?: string) =>
     (
       await rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM onboarding_integration_assignees
-        WHERE tenant_id=${tenantId} AND task_id=${taskId}::uuid AND active`)
+        WHERE tenant_id=${tenantId} AND task_id=${taskId}::uuid AND active
+        AND (${except ?? null}::uuid IS NULL OR user_id <> ${except ?? null}::uuid)`)
     )[0]!.n;
   const businessAction = (id: string, action: 'submit' | 'withdraw' | 'revoke', revision: number, user = w.hr.id) =>
     w.request(user, 'POST', `${EMPLOYMENT}/businesses/${id}/${action}`, { ifMatch: revision, body: {} });
@@ -141,7 +143,10 @@ export async function regularizationWorld(db: Db, label: string) {
       }).stop();
   };
   const restricted = (denied: (request: { action: string; resource: string }) => boolean) =>
-    tenantApi(db, { clock: w.clock, authorize: (request) => !denied(request) });
+    tenantApi(db, {
+      clock: w.clock,
+      authorize: (request) => !denied({ action: request.action, resource: request.resource ?? '' }),
+    });
   /** 以受限授权器发起办理（模拟办理时缺业务授权或字段权）。 */
   const launchWith = (
     api: ReturnType<typeof restricted>,

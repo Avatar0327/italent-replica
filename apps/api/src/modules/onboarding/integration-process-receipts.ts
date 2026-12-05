@@ -32,6 +32,7 @@ import {
   latestProcessBinding,
   verifiedProcessInstance,
 } from './integration-process-lifecycle.js';
+import { productionProcessRegistrations } from './integration-process-registry.js';
 import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
 
 interface Candidate {
@@ -240,7 +241,7 @@ async function applyBoundReceipt(
     );
 }
 
-/** F-617 §4：受信调用方按租户逐页消费，生产轮询装配归 F-617c。 */
+/** F-617 §4：受信调用方按租户逐页消费。 */
 export async function runBoundIntegrationReceiptPage(
   deps: MyIntegrationAccess & { db: Db },
   ctx: BusinessContext,
@@ -261,4 +262,36 @@ export async function runBoundIntegrationReceiptPage(
     }
   }
   return page.length === 100 ? page.at(-1)!.eventId : undefined;
+}
+
+/** F-617c：生产回执轮询。按租户翻页消费已批准事件，授权器与定时器其余部分共用同一份（默认取平台授权器）。 */
+export async function runIntegrationProcessReceiptSlot(
+  db: Db,
+  clock: () => Date,
+  onError: (error: unknown) => void,
+  authorize = createPermissionAuthorizer(db, undefined, clock),
+) {
+  const now = clock();
+  const deps = { db, authorize, clock };
+  const registrations = productionProcessRegistrations(deps);
+  for await (const tenant of activeTenants(db, null)) {
+    const ctx = {
+      tenantId: tenant.id,
+      timezone: tenant.timezone,
+      userId: SYSTEM_USER_ID,
+      now,
+      commandId: 'be16-integration-process',
+      expectedRevision: 0,
+    };
+    let after: string | undefined;
+    do {
+      after = await runBoundIntegrationReceiptPage(deps, ctx, registrations, after, (error) => {
+        const code = error instanceof AppError ? error.code : 'INTERNAL_ERROR';
+        onError(new Error(`融入办理流程回执未处理（${code}）`));
+      }).catch((error: unknown) => {
+        onError(error);
+        return undefined;
+      });
+    } while (after);
+  }
 }
