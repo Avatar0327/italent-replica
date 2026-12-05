@@ -1642,17 +1642,17 @@ export const DIGESTS: Digests = {
     authorizeDutySubordinates: '8e7b2bf9789f',
     authorizeTransferRows: '41872f457245',
     employment: 'e220097587dc',
-    generatedGate: '5b974e55b9fd',
+    generatedGate: '40e90000fed9',
     removeRow: 'c832d30fdfa1',
     saveRow: '1ac4dd680145',
-    transferGate: '88e62d78dbc9',
+    transferGate: '28d5fa5c0032',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
     rebaseTransferRoute: 'a01d843e4a52',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': 'd4d2d0f3e1a0',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': '2b6fbd7e0147',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items': '36cf456304f7',
-    transferCommand: '3e7a5d2be204',
+    transferCommand: '405e0a0b3cee',
   },
   'apps/api/src/modules/org/employment-linkage.ts': {
     authorizeOrgEmploymentReplay: 'fc158c7c64c2',
@@ -3818,7 +3818,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': '1376e17a5d18',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': 'f7017bd38894',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': 'e36a4f878112',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '290fe842b436',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '8912dadead8b',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#rebaseTransferRoute': '486538280a50',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId':
     '83cd5245791c',
@@ -3826,7 +3826,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '93cbe9a06d93',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items':
     'b2241d1c8678',
-  'apps/api/src/modules/org-adjustment/transfer-routes.ts#transferCommand': '6c52ffda9315',
+  'apps/api/src/modules/org-adjustment/transfer-routes.ts#transferCommand': '18e26192b37b',
   'apps/api/src/modules/org/employment-linkage.ts#authorizeOrgEmploymentReplay': 'e8222d212587',
   'apps/api/src/modules/org/legal-entity.ts#maySetLegalEntity': '64702e53c598',
   'apps/api/src/modules/org/routes.ts#OBJECT': '962a8dd9a03e',
