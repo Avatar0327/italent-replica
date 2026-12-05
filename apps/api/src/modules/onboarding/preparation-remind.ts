@@ -2,7 +2,18 @@
  * 准备事项的手动发起 / 催办与生产定时（R2-T01 §8；16a-3b1 手动、16a-3b2 定时）。
  * 通知只登记站内待发（pending）；重复调度由通知键去重，不多发。锁序与发起内核一致：员工 → 业务头 → 阶段 → 任务。
  */
-import { and, eq, inArray, onboardingPreparationTasks as tasks, sql, withTenant, type Db, type Tx } from '@italent/db';
+import {
+  and,
+  connectionCode,
+  eq,
+  inArray,
+  onboardingPreparationTasks as tasks,
+  pgErrorCode,
+  sql,
+  withTenant,
+  type Db,
+  type Tx,
+} from '@italent/db';
 import { addDays, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
@@ -185,6 +196,20 @@ function busy(error: unknown) {
   return code(error) === '55P03' || code((error as { cause?: unknown } | undefined)?.cause) === '55P03';
 }
 
+const DISCONNECTED_SQL_STATES = new Set(['08006', '25P03', '57P01', '57P02', '57P05']);
+
+function disconnected(error: unknown) {
+  const driverCode = connectionCode(error);
+  // 只有驱动错误码或明确终止会话的 SQLSTATE 能证明连接失效。
+  return (driverCode && driverCode !== 'CONNECTION_LOST') || DISCONNECTED_SQL_STATES.has(pgErrorCode(error) ?? '');
+}
+
+function waitForConnectionClose(): Promise<never> {
+  // F-618：postgres.js 会独立拒绝外层事务（由外层 catch 记日志）。让已断开的回调停在这里，
+  // 否则回调结束会让驱动尝试向已关闭的 socket 发 COMMIT / ROLLBACK（含保存点）。
+  return new Promise(() => undefined);
+}
+
 /** 单个候选取业务 / 阶段锁的等待上限与整轮预算：定时器共享一个时点，准备步骤不能无限串行等锁拖住后面的步骤。 */
 const LOCK_WAIT_MS = 1500;
 const SLOT_BUDGET_MS = 30_000;
@@ -286,8 +311,15 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
               if (!(await claim(tx, tenant.id, job.label, ref, ctx.now))) return;
               let outcome: Outcome = 'ok';
               try {
-                outcome = (await tx.transaction((savepoint) => job.run(savepoint, ctx, ref))) ? 'failed' : 'ok';
+                const failed = await tx.transaction((savepoint) =>
+                  job.run(savepoint, ctx, ref).catch((error: unknown) => {
+                    if (disconnected(error)) return waitForConnectionClose();
+                    throw error;
+                  }),
+                );
+                outcome = failed ? 'failed' : 'ok';
               } catch (error) {
+                if (disconnected(error)) return waitForConnectionClose();
                 // 过期候选（改期 / 取消 / 被他人先处理）与忙锁退避一段时间让出窗口；其余错误按失败记账并上报
                 outcome = stale(error) || busy(error) ? 'busy' : 'failed';
                 if (outcome === 'failed') onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
