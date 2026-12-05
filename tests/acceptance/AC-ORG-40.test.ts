@@ -3,6 +3,8 @@
  * 第一个用例的写入都发生在后续记录生成之前（不产生向后传播命令），“来源变化”指 HR 更正了被复制前驱的历史值（同 AC-ORG-38）；
  * 第二个用例：迟到调动 L 改期到 O 之后，L 在旧位置发出的向后更新作废，O 取最终前驱的值（§6.5.2）。
  * 第三个用例：O 先由 HR 点名同值，L 的更正再按值覆盖 O；作废 L 的旧传播后，O 回到 HR 人工确认的值。
+ * 第四个用例：L 后连续 O1、O2，O2 的前驱与其余字段都不变、只恢复人工值，仍须写目标快照（第 3 轮审查 P2-7）。
+ * 第五个用例：O2 生效日即执行日，L 同日插在 O2 之前；作废判定按插入后的最终相对顺序，L 的传播仍有效（P2-8）。
  * 各用例都经来源接口核对：重建后的现值与有效来源一致。
  */
 import { useTestDb } from '@italent/testkit';
@@ -186,4 +188,69 @@ it('AC-ORG-40 旧传播作废后回到人工值：O 先点名同值，L 的更�
     before.payloads.filter(({ id }) => id === o.id).length + 1,
   );
   expect((await w.session.record(late.id, '2026-10-13')).fields.place).toBe('更正地点');
+});
+
+/** L 后连续两条组织调整 O1、O2：HR 先点名确认 O2 的工作地，再更正 L，L 的向后更新覆盖 O1、O2。 */
+async function keptScene(name: string, secondDate: string) {
+  const { db } = database();
+  const w = await activationWorld(db, name);
+  const { employee, hire } = await w.hired();
+  const late = await w.session.business(
+    employee.id,
+    { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-05', fields: { place: '调动地点' } },
+    (await w.session.getEmployee(employee.id)).revision,
+  );
+  const org1 = await rename(w, w.from, '2026-10-07');
+  await rename(w, org1, secondDate);
+  const adjustment = async (date: string) =>
+    (await w.session.records(employee.id, '2026-10-13')).find(
+      ({ kind, effectiveDate }) => kind === 'org_adjustment' && effectiveDate === date,
+    )!;
+  const o1 = await adjustment('2026-10-07');
+  const o2 = await adjustment(secondDate);
+
+  w.session.setNow(at('2026-10-06'));
+  await edit(w, o2.id, { place: '调动地点' });
+  expect(await placeOrigin(w, o2.id)).toEqual({ value: '调动地点', kind: 'hr-record', source: null });
+  await edit(w, late.id, { place: '更正地点' });
+  expect(await placeOrigin(w, o1.id)).toEqual({ value: '更正地点', kind: 'forward-update', source: late.id });
+  expect(await placeOrigin(w, o2.id)).toEqual({ value: '更正地点', kind: 'forward-update', source: late.id });
+  const before = await landingState(db, w.session.tenant.id, employee.id);
+  // L 是已物化的直接调动（仅提醒复查），不计入 activated；是否重建看时间轴与载荷。
+  expect(await w.runScheduler(at('2026-10-10'))).toMatchObject({ failed: [], errors: [] });
+  const after = await landingState(db, w.session.tenant.id, employee.id);
+  const place = async (id: string) => (await w.session.record(id, '2026-10-13')).fields.place;
+  const placeRows = (state: typeof before, id: string) =>
+    state.origins.filter((row) => row.id === id && row.field === 'preset:place');
+  const versions = (state: typeof before, id: string) => state.payloads.filter((row) => row.id === id).length;
+  return { w, hire, late, o1, o2, before, after, place, placeRows, versions };
+}
+
+it('AC-ORG-40 仅恢复人工值也写目标快照：L 改期到 O1、O2 之后，O2 的前驱仍是 O1，O2 新增一版并恢复 HR 确认的值', async () => {
+  const { w, hire, late, o1, o2, before, after, place, placeRows, versions } = await keptScene(
+    'f036-s3p-kept-only',
+    '2026-10-08',
+  );
+  expect(after.timeline.map(({ id }) => id)).toEqual([hire.id, o1.id, o2.id, late.id]);
+  // O1 复制前驱：L 的旧传播作废后回到最终前驱 H 的值。
+  expect(await place(o1.id)).toBe('原地点');
+  expect(await placeOrigin(w, o1.id)).toEqual({ value: '原地点', kind: 'copy', source: hire.id });
+  // O2 的前驱与其余字段都没变，只恢复人工值：仍须新增一版快照，现值与有效来源一致。
+  expect(versions(after, o2.id)).toBe(versions(before, o2.id) + 1);
+  expect(await place(o2.id)).toBe('调动地点');
+  expect(await placeOrigin(w, o2.id)).toEqual({ value: '调动地点', kind: 'hr-record', source: null });
+  expect(placeRows(after, o2.id)).toEqual(placeRows(before, o2.id));
+  expect(await place(late.id)).toBe('更正地点');
+});
+
+it('AC-ORG-40 同日插入对照：O2 生效日即执行日，L 按计划日插在 O2 之前，L 的传播仍有效，O2 保持更正值', async () => {
+  const { w, hire, late, o1, o2, after, place } = await keptScene('f036-s3p-same-day', '2026-10-10');
+  // O2 让出顺序号，L 排在它之前：时间轴为 [H, O1, L, O2]。
+  expect(after.timeline.map(({ id }) => id)).toEqual([hire.id, o1.id, late.id, o2.id]);
+  expect(after.timeline.filter(({ date }) => date === '2026-10-10').map(({ id }) => id)).toEqual([late.id, o2.id]);
+  expect(await placeOrigin(w, o1.id)).toEqual({ value: '原地点', kind: 'copy', source: hire.id });
+  // L 最终仍在 O2 之前：L 发出的向后更新不作废，O2 的工作地与有效来源都仍是 L 的更正。
+  expect(await place(o2.id)).toBe('更正地点');
+  expect(await placeOrigin(w, o2.id)).toEqual({ value: '更正地点', kind: 'forward-update', source: late.id });
+  expect(await place(late.id)).toBe('更正地点');
 });
