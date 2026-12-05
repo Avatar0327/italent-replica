@@ -246,3 +246,47 @@ it('AC-TRF-74 路径 A 新保存点回滚改期与落地，审批待办仍办结
     port.mockRestore();
   }
 });
+
+// 设计 §10.2 条件 e：S3′ 不重放传播命令。窗口内的组织调整生成之后，HR 更正了当时的当前记录（入职），留下一条
+// 来源在前、目标在窗口内的传播命令；迟到调动落地时它仍需重放，须继续记 REBUILD_REQUIRED，不改期、不写三张表。
+it('AC-TRF-74 条件 e 负例：窗口内有仍需重放的传播命令时，迟到落地记需重建，原计划区间与三张表零写入', async () => {
+  const { db } = database();
+  const w = await activationWorld(db, 'f036-replay-command');
+  const { employee, hire } = await w.hired();
+  const late = await w.approve(await w.apply(employee.id, p, { place: '调动地点' }), at('2026-10-01'));
+  await rename(w, w.from, '2026-10-07');
+  const adjustment = (await w.session.records(employee.id, '2026-10-07')).find(
+    ({ kind }) => kind === 'org_adjustment',
+  )!;
+  // 2026-10-06：入职记录仍是当前记录，更正它会向后传播到刚生成的组织调整，并登记一条传播命令。
+  w.session.setNow(at('2026-10-06'));
+  await edit(w, hire.id, { place: '更正地点' });
+  const state = () => landingState(db, w.session.tenant.id, employee.id);
+  const before = await state();
+  expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
+
+  expect(await w.runScheduler(at(a))).toMatchObject({ activated: [], failed: [late.id], errors: [] });
+  expect((await w.business(late.id)).activation).toMatchObject({
+    status: 'failed',
+    failureReason: 'REBUILD_REQUIRED',
+  });
+  const failed = (await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.activation.failed');
+  expect(failed).toHaveLength(1);
+  expect(failed[0]!.after).toMatchObject({
+    reason: 'REBUILD_REQUIRED',
+    detail: { plannedEffectiveDate: p, executionDate: a },
+  });
+  expect((failed[0]!.after!.detail as { blockers: { id: string }[] }).blockers.map(({ id }) => id)).toEqual([
+    adjustment.id,
+  ]);
+  // 任职时间轴、字段来源、传播命令三张表一行不动；改期版本也没有追加。
+  const after = await state();
+  expect(after.timeline).toEqual(before.timeline);
+  expect(after.origins).toEqual(before.origins);
+  expect(after.commands).toEqual(before.commands);
+  expect(after.payloads).toEqual(before.payloads);
+  expect((await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual(
+    [],
+  );
+  expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+});

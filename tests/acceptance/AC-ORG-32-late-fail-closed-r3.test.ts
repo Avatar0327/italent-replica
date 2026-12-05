@@ -8,7 +8,7 @@
  */
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
-import { edit } from './AC-ORG-38-support.js';
+import { edit, landingState } from './AC-ORG-38-support.js';
 import { versions } from './AC-JOB-sequence-support.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
 import { tenantApi } from './support/tenant-api.js';
@@ -99,6 +99,33 @@ it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核�
   const retriedT1 = await w.retry(t1, '2026-10-10T04:00:00Z');
   expect(retriedT1.status, await retriedT1.clone().text()).toBe(200);
   await expectRebuildRequired(w, t1, [adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
+});
+
+// 设计 §10.2 条件 e：S3′ 不重放传播命令。窗口内的组织调整生成后，HR 更正了当时仍是当前记录的入职，留下一条来源在前、
+// 目标在窗口内的传播命令；同日再执行时它仍需重放，不得因为窗口里只剩可重建的组织调整就落地。
+it('S2-P2-01 条件 e 负例：已顺延未落地的申请，区间内有仍需重放的传播命令 → 仍记需重建，三张表零写入', async () => {
+  const w = await activationWorld(database().db, 'org32r3replay');
+  const person = await w.hired();
+  const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
+  await rename(w, w.from, '2026-10-07');
+  const adjustment = (await w.session.records(person.employee.id, '2026-10-07')).find(
+    (r) => r.kind === 'org_adjustment',
+  )!;
+  w.session.setNow('2026-10-06T01:00:00Z');
+  await edit(w, person.hire.id, { place: '更正地点' });
+  const state = () => landingState(w.db, w.session.tenant.id, person.employee.id);
+  const before = await state();
+  expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
+  const snapshotBefore = await snapshot(w, person.employee.id);
+
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [], failed: [t1.id], errors: [] });
+  await expectRebuildRequired(w, t1, [adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
+  const after = await state();
+  expect(after.timeline).toEqual(before.timeline);
+  expect(after.origins).toEqual(before.origins);
+  expect(after.commands).toEqual(before.commands);
+  expect(after.payloads).toEqual(before.payloads);
+  expect(await snapshot(w, person.employee.id)).toEqual(snapshotBefore);
 });
 
 /** 主管 M、接收人 R 入职；下属 S 入职并汇报给 M。 */

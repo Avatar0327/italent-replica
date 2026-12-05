@@ -9,7 +9,12 @@ import { cmd } from './support/tenant-api.js';
 export type SyncSource = 'post' | 'position' | 'post-then-position';
 
 /** L 的计划日 p=10-05、O 的生效日 d=10-07（p<d<a）、实际执行日 a=10-10；F-007 记录 O2 排在 a 之后。 */
-export async function sequenceScene(db: Db, label: string, source: SyncSource) {
+export async function sequenceScene(
+  db: Db,
+  label: string,
+  source: SyncSource,
+  options: { lateKeepsPosition?: boolean } = {},
+) {
   const w = await orgPeopleWorld(db, label);
   const org = await w.org('派生部门');
   const [a, b, c, d] = [
@@ -33,7 +38,13 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
   // L：计划日 10-05 的直接调动，不改职务和职位，由定时任务在 10-10 迟到落地。
   const late = await w.business(
     person.id,
-    { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-05', fields: { place: '调动地点' } },
+    {
+      kind: 'transfer',
+      mode: 'direct',
+      effectiveDate: '2026-10-05',
+      // lateKeepsPosition：L 显式写入原职位，落地时不继承 HR 换上的新职位（新职位只经 O 的重建被引用）。
+      fields: { place: '调动地点', ...(options.lateKeepsPosition ? { positionId: positionP1.id } : {}) },
+    },
     await revision(),
   );
   // O（10-07）与其后的 F-007 记录 O2（10-11）都由组织改名联动生成，策略是复制前驱。
@@ -89,9 +100,9 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
     const edited = await w.request('PATCH', `/records/${person.recordId}`, { ifMatch, body: { fields } });
     expect(edited.status, await edited.clone().text()).toBe(200);
   };
-  const run = async (date: string) => {
+  const run = async (date: string, runDb: Db = db) => {
     const { runs } = await runEmploymentActivations(
-      db,
+      runDb,
       cmd(),
       { tenantId: w.tenant.id },
       {
@@ -101,7 +112,7 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
     return runs[0]!;
   };
   /** 职务 / 职位的序列在 effectiveDate 起换成 sequenceId，不同步到员工（不传 syncSequenceToAssignments）。 */
-  const changeSequence = (kind: 'posts' | 'positions', id: string, sequenceId: string, effectiveDate: string) =>
+  const changeSequence = (kind: 'posts' | 'positions', id: string, sequenceId: string | null, effectiveDate: string) =>
     patchJob(kind, id, { sequenceId, effectiveDate });
   return {
     w,
@@ -121,6 +132,7 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
     editHire,
     run,
     changeSequence,
+    patchJob,
   };
 }
 export type SequenceScene = Awaited<ReturnType<typeof sequenceScene>>;
