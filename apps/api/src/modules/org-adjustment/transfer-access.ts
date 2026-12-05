@@ -118,6 +118,8 @@ interface Env {
   readonly actor: TransferActor;
   /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
   readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
+  /** 职位明细两侧（审批人改单 / 分批复制的重放，P2-12）；不给时按库里当前的职位明细判。 */
+  readonly positionSides?: PositionSides;
 }
 type View = Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
 
@@ -318,6 +320,7 @@ async function saveRow(
   assertLinkageSupported(draft.linkage);
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
+  positionSides ??= env.positionSides;
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
   const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
   // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
@@ -484,7 +487,8 @@ export function transferGate(
   actor: TransferActor = 'applicant',
   positionSides?: PositionSides,
 ): TransferGate {
-  const env: Env = { deps, base, actor, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
+  const button = actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve;
+  const env: Env = { deps, base, actor, button, positionSides };
   return {
     save: (tx, view, employeeId, draft, before) =>
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
@@ -492,11 +496,11 @@ export function transferGate(
     reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
     authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
     authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
-    generated: () => generatedGate({ ...env, button: undefined }),
+    generated: () => generatedGate({ ...env, button: undefined, positionSides: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
-        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null, undefined, positionSides);
+        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null);
       }
     },
     /** 删除类重放：被删的行是旧值，按删除口径再判（不重写）。 */
