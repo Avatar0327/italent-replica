@@ -156,7 +156,7 @@ export function useProbationCommand(resource: string, target: Target, action: st
         }
       } catch (error) {
         const status = (error as { status?: number } | undefined)?.status;
-        if (status && [403, 409, 422].includes(status)) {
+        if (status && ([403, 409, 422].includes(status) || (status === 404 && send.rejected))) {
           if ((error as { code?: string }).code === 'REVISION_CONFLICT') await cmd.form.reload?.();
           else await send.rejected?.(error);
         }

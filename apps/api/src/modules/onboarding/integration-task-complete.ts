@@ -1,5 +1,4 @@
 import { sql, type IntegrationPoolCategory, type Tx } from '@italent/db';
-import { lockEmploymentEmployee } from '../employment/record-store.js';
 import { buttonResource, tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { requirePermission } from '../../authorization.js';
@@ -12,9 +11,9 @@ import type { BusinessContext } from '../job/context.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { settleLockedIntegrationTask } from './integration-plans.js';
-import { checkIntegrationPoolAction, integrationProcessUnavailable } from './integration-pool-input.js';
+import { checkIntegrationPoolAction } from './integration-pool-input.js';
 import { assertRevision } from '../employment/context.js';
-import { integrationConflict } from './integration-commands-access.js';
+import { integrationConflict, requireActiveIntegrationCycle } from './integration-commands-access.js';
 import {
   closeIntegrationTodos,
   requireIntegrationAssessment,
@@ -28,6 +27,16 @@ import {
   type MyIntegrationAccess,
 } from './integration-task-access.js';
 import { integrationMissing, lockIntegrationTask } from './integration-task-lock.js';
+import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
+import {
+  activeProcessCycle,
+  authorizeProcessReplay,
+  boundProcessAdapter,
+  frozenProcessType,
+  startBoundIntegrationProcess,
+} from './integration-process-lifecycle.js';
+
+export { closeBoundIntegrationProcess } from './integration-process-lifecycle.js';
 
 export const INTEGRATION_FORM_COMMAND = 'POST /api/tenant/onboarding/my/integration/tasks/:id/complete';
 
@@ -62,22 +71,45 @@ async function requireFormDelegation(tx: Tx, ctx: TenantContext, id: string, loc
   if (!allowed) throw integrationMissing();
 }
 
-async function checkedTask(tx: Tx, deps: MyIntegrationAccess, ctx: BusinessContext, id: string, lock: boolean) {
-  const { authorize, fields } = await requireFormFields(tx, deps, ctx);
-  await requireFormDelegation(tx, ctx, id, false);
-  const [head] = rowsOf<{ employeeId: string }>(
-    await tx.execute(sql`
-    SELECT p.employee_id AS "employeeId" FROM onboarding_integration_tasks t
-    JOIN onboarding_integration_plans p ON p.id = t.plan_id AND p.tenant_id = t.tenant_id
-    WHERE t.tenant_id = ${ctx.tenantId} AND t.id = ${id}::uuid`),
-  );
-  if (!head) throw integrationMissing();
-  if (lock) await lockEmploymentEmployee(tx, ctx, head.employeeId);
-  const { plan, task } = await lockIntegrationTask(tx, ctx.tenantId, id);
-  await requireFormDelegation(tx, ctx, id, lock);
+type LockedTask = Awaited<ReturnType<typeof lockIntegrationTask>>;
+
+async function requireCurrentDelegation(tx: Tx, ctx: BusinessContext, { plan, task }: LockedTask, lock = true) {
+  await requireFormDelegation(tx, ctx, task.id, lock);
   const resolved = await resolveIntegrationAssignees(tx, plan, task, tenantLocalDate(ctx.now, ctx.timezone));
   if (!resolved.users?.includes(ctx.userId)) throw integrationMissing();
-  if (task.action?.type === 'process') throw integrationProcessUnavailable('execution');
+}
+
+/** 回执按实际发起人重验融入办理权，调用方已持员工及任务锁。 */
+export async function requireBoundIntegrationActor(
+  tx: Tx,
+  deps: MyIntegrationAccess,
+  ctx: BusinessContext,
+  locked: LockedTask,
+) {
+  await requireFormFields(tx, deps, ctx);
+  await requireCurrentDelegation(tx, ctx, locked);
+}
+
+async function checkedTask(
+  tx: Tx,
+  deps: MyIntegrationAccess & { readonly processRegistrations?: IntegrationProcessRegistrations },
+  ctx: BusinessContext,
+  id: string,
+  lock: boolean,
+): Promise<LockedTask & { process?: IntegrationProcessAdapter }> {
+  await requireFormFields(tx, deps, ctx);
+  await requireFormDelegation(tx, ctx, id, false);
+  const locked = await lockIntegrationTask(tx, ctx.tenantId, id, lock ? ctx : undefined);
+  // 等锁期间权限可能已被撤销：取得员工／计划／任务锁后按现权完整重验，再进入首发或重放（DEC-1016）。
+  const { authorize, fields } = await requireFormFields(tx, deps, ctx);
+  await requireCurrentDelegation(tx, ctx, locked, lock);
+  const { plan, task } = locked;
+  if (task.action?.type === 'process') {
+    const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
+    requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
+    await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
+    return { ...locked, process };
+  }
   if (task.action?.assessmentType) await requireIntegrationAssessment(tx, deps, ctx, plan, task);
   else {
     if (fields && !fields.has('formValues')) throw new AppError('FORBIDDEN', '没有查看融入办理表单的权限');
@@ -87,7 +119,7 @@ async function checkedTask(tx: Tx, deps: MyIntegrationAccess, ctx: BusinessConte
       payload: { formValues: true },
     });
   }
-  return { plan, task };
+  return locked;
 }
 
 export async function requireIntegrationFormReceipt(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string) {
@@ -116,13 +148,15 @@ function validatedForm(task: IntegrationTaskRow, values: Record<string, unknown>
 }
 
 export function completeIntegrationForm(
-  deps: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
+  access: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
   ctx: BusinessContext,
   id: string,
   key: string | undefined,
   values: Record<string, unknown>,
+  registrations: IntegrationProcessRegistrations = {},
 ) {
-  let locked: Awaited<ReturnType<typeof lockIntegrationTask>>;
+  const deps = { ...access, processRegistrations: registrations };
+  let locked: Awaited<ReturnType<typeof checkedTask>>;
   return runCommand(deps.db, ctx, {
     id: key,
     commandType: INTEGRATION_FORM_COMMAND,
@@ -132,16 +166,22 @@ export function completeIntegrationForm(
       before: async (tx) => {
         locked = await checkedTask(tx, deps, ctx, id, true);
       },
+      replayed: async (tx) => {
+        if (locked.process)
+          await authorizeProcessReplay(tx, { ...ctx, commandId: key! }, locked.plan, locked.task, locked.process);
+      },
     },
     execute: async (tx, commandId) => {
-      const { plan, task } = locked;
-      if (task.action?.assessmentType) {
+      const { plan, task, process } = locked;
+      if (process || task.action?.assessmentType) {
         if (plan.status !== 'active' || task.status !== 'open')
           throw integrationConflict('INTEGRATION_TASK_NOT_OPEN', '融入任务当前不可办理');
         assertRevision(ctx.expectedRevision, task.revision);
         return {
           status: 200,
-          body: await startIntegrationAssessment(tx, deps, { ...ctx, commandId }, plan, task, values),
+          body: process
+            ? await startBoundIntegrationProcess(tx, { ...ctx, commandId }, plan, task, values, registrations, process)
+            : await startIntegrationAssessment(tx, deps, { ...ctx, commandId }, plan, task, values),
         };
       }
       const result = await settleLockedIntegrationTask(

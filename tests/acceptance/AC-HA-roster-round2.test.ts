@@ -43,8 +43,9 @@ describe('P2-1 个人邮箱列 = BackupMail（规格 17 身份与基本信息）
     expect(byCode('HG0002')).toMatchObject({ backupMail: 'backup2@example.com' });
     expect(byCode('HG0003')).toMatchObject({ backupMail: null });
     expect(page.columns.find((column) => column.label === '个人邮箱')?.key).toBe('backupMail');
-    for (const item of page.items) expect(item).not.toHaveProperty('email');
-    expect(JSON.stringify(page.items)).not.toContain('main1@example.com');
+    // F-551（DEC-1031）起名册另有“邮箱”列（email），个人邮箱列不受影响
+    expect(page.columns.find((column) => column.label === '邮箱')?.key).toBe('email');
+    expect(byCode('HG0001')).toMatchObject({ email: 'main1@example.com' });
   });
 
   it('CSV 的“个人邮箱”列同样是 backupMail（主邮箱值不出现在该列）', async () => {
@@ -56,7 +57,9 @@ describe('P2-1 个人邮箱列 = BackupMail（规格 17 身份与基本信息）
     expect(cell('HG0001')).toBe('backup1@example.com');
     expect(cell('HG0002')).toBe('backup2@example.com');
     expect(cell('HG0003')).toBe('');
-    expect(lines.flat()).not.toContain('main1@example.com');
+    // 主邮箱只出现在“邮箱”列
+    const mainColumn = lines[0]!.indexOf('邮箱');
+    expect(lines.find((line) => line[1] === 'HG0001')![mainColumn]).toBe('main1@example.com');
   });
 
   it('字段权随 backupMail：无 backupMail 查看权该列缺席；只无 email 查看权该列仍在', async () => {
