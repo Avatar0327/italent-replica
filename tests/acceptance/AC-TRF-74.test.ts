@@ -290,3 +290,68 @@ it('AC-TRF-74 条件 e 负例：窗口内有仍需重放的传播命令时，迟
   );
   expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
 });
+
+// 第 3 轮（第 2 轮审查 P2-6）：原区间非空且不可重建（条件 e）时，各路径都按段 ① 固定的原区间拒绝。
+// 路径 A 有一笔已到期未执行的前序：漏掉审批写入前的预判时，L 会留下改期版本、不记失败（I1 不进段 ④）。
+// 路径 C、C′ 的 L 已物化：段 ④ 若在重定位后重读区间，区间恒为空，L 会照基线落地。
+it.each(['A', 'C', 'C′'] as const)(
+  'AC-TRF-74 路径 %s 原区间非空且有仍需重放的传播命令：记需重建，零写入',
+  async (path) => {
+    const { db } = database();
+    const w = await activationWorld(db, `f036-replay-${path}`);
+    const { employee, hire } = await w.hired();
+    const revision = async () => (await w.session.getEmployee(employee.id)).revision;
+    const direct = async (fields: Record<string, unknown>) =>
+      w.session.business(employee.id, { kind: 'transfer', mode: 'direct', effectiveDate: p, fields }, await revision());
+    const prior =
+      path === 'A'
+        ? await w.approve(await w.apply(employee.id, '2026-10-03', { departmentId: w.to.id }), at('2026-10-01'))
+        : undefined;
+    const late =
+      path === 'A'
+        ? await w.apply(employee.id, p, { place: '调动地点' })
+        : await direct({ departmentId: w.to.id, ...(path === 'C' ? { isDepartmentHead: true } : {}) });
+    // C、C′ 的 L 已物化、员工随它进了调入部门，组织调整由调入部门改名生成。
+    await rename(w, path === 'A' ? w.from : w.to, '2026-10-08');
+    const adjustment = (await w.session.records(employee.id, '2026-10-08')).find(
+      ({ kind }) => kind === 'org_adjustment',
+    )!;
+    // 2026-10-02：入职仍是当前记录，更正它向后传播到原区间内的组织调整，留下一条来源在区间之前的传播命令。
+    w.session.setNow(at('2026-10-02'));
+    await edit(w, hire.id, { place: '更正地点' });
+    const state = () => landingState(db, w.session.tenant.id, employee.id);
+    const before = await state();
+    expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
+    expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+
+    if (path === 'A') {
+      const prerequisite = (await w.business(prior!.id)).activation;
+      const approved = await w.approve(late, at(a));
+      expect(approved).toMatchObject({
+        status: 'approved',
+        effectiveDate: p,
+        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+      });
+      expect((await w.business(prior!.id)).activation).toEqual(prerequisite);
+    } else {
+      expect(await w.runScheduler(at(a))).toMatchObject({ activated: [], failed: [late.id], errors: [] });
+      expect(await w.business(late.id)).toMatchObject({
+        effectiveDate: p,
+        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+      });
+    }
+    const audits = await w.auditEvents(late.id);
+    const failed = audits.filter(({ action }) => action === 'employment.activation.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.after).toMatchObject({
+      reason: 'REBUILD_REQUIRED',
+      detail: { plannedEffectiveDate: p, executionDate: a },
+    });
+    expect((failed[0]!.after!.detail as { blockers: { id: string }[] }).blockers.map(({ id }) => id)).toEqual([
+      adjustment.id,
+    ]);
+    expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual([]);
+    expect(await state()).toEqual(before);
+    expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  },
+);

@@ -128,6 +128,45 @@ it('S2-P2-01 条件 e 负例：已顺延未落地的申请，区间内有仍需�
   expect(await snapshot(w, person.employee.id)).toEqual(snapshotBefore);
 });
 
+// 第 3 轮（第 2 轮审查 P2-6）：已顺延但未落地的 T2，最新载荷日已是执行当天；它的原计划区间 [10-07, 10-10) 里留有
+// 仍需重放的传播命令，同日调度时须按原计划日复核、仍记需重建。若段 ① 误取最新载荷日，区间为空、T2 会直接落地。
+it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有仍需重放的传播命令 → 记需重建，原区间不变，三张表零写入', async () => {
+  const w = await activationWorld(database().db, 'org32r3deferredreplay');
+  const person = await w.hired();
+  const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
+  const t2 = await w.approve(
+    await w.apply(person.employee.id, '2026-10-07', { departmentId: w.to.id, place: 'T2' }),
+    '2026-10-10T01:00:00Z',
+  );
+  expect(t2).toMatchObject({ status: 'approved', effectiveDate: '2026-10-10' });
+  await rename(w, w.from, '2026-10-09');
+  const adjustment = (await w.session.records(person.employee.id, '2026-10-09')).find(
+    (r) => r.kind === 'org_adjustment',
+  )!;
+  // 10-08 入职仍是当前记录：更正它向后传播到 10-09 的组织调整，登记一条来源在 T2 原区间之前的传播命令。
+  w.session.setNow('2026-10-08T01:00:00Z');
+  await edit(w, person.hire.id, { place: '更正地点' });
+  const state = () => landingState(w.db, w.session.tenant.id, person.employee.id);
+  const before = await state();
+  expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
+  const snapshotBefore = await snapshot(w, person.employee.id);
+
+  expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
+    activated: [],
+    failed: [t1.id, t2.id],
+    errors: [],
+  });
+  await expectRebuildRequired(w, t1, [t2.id, adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
+  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
+  const after = await state();
+  expect(after.timeline).toEqual(before.timeline);
+  expect(after.origins).toEqual(before.origins);
+  expect(after.commands).toEqual(before.commands);
+  expect(after.payloads).toEqual(before.payloads);
+  expect(await snapshot(w, person.employee.id)).toEqual(snapshotBefore);
+  expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+});
+
 /** 主管 M、接收人 R 入职；下属 S 入职并汇报给 M。 */
 async function managerScene(label: string) {
   const w = await activationWorld(database().db, label);
