@@ -42,6 +42,8 @@ export interface CommandResult {
 export interface CommandGuard {
   before(tx: Tx): Promise<void>;
   replayed?(tx: Tx, result: CommandResult): Promise<void>;
+  /** 同键异内容、返回 409 之前调用，入参是台账里的原结果：需按原命令复核现权的流程在此拒绝（DEC-1016）。缺省直接 409。 */
+  conflicted?(tx: Tx, original: CommandResult): Promise<void>;
 }
 
 export interface Command {
@@ -219,7 +221,7 @@ export async function replayAfterFailure(
  */
 async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise<CommandResult | undefined> {
   await guard?.before(tx);
-  const replay = await findReplay(tx, key.commandId, key.requestHash);
+  const replay = await findReplay(tx, key.commandId, key.requestHash, guard);
   if (replay) await guard?.replayed?.(tx, replay);
   return replay;
 }
@@ -228,14 +230,21 @@ export function commandHash(userId: string, fingerprint: unknown): string {
   return createHash('sha256').update(JSON.stringify({ userId, fingerprint })).digest('hex');
 }
 
-async function findReplay(tx: Tx, commandId: string, requestHash: string): Promise<CommandResult | undefined> {
+async function findReplay(
+  tx: Tx,
+  commandId: string,
+  requestHash: string,
+  guard?: CommandGuard,
+): Promise<CommandResult | undefined> {
   const [entry] = await tx.select().from(commandLedger).where(eq(commandLedger.commandId, commandId));
   if (!entry) return undefined;
+  const original = { status: entry.responseStatus as ContentfulStatusCode, body: entry.responseBody };
   if (entry.requestHash !== requestHash) {
+    await guard?.conflicted?.(tx, original);
     throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');
   }
   if (voidedCommandHttpStatus(entry) !== undefined) {
     throw new AppError('COMMAND_VOIDED', '原命令已作废，请核对后重新提交');
   }
-  return { status: entry.responseStatus as ContentfulStatusCode, body: entry.responseBody };
+  return original;
 }

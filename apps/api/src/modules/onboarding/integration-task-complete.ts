@@ -2,7 +2,7 @@ import { sql, type IntegrationPoolCategory, type Tx } from '@italent/db';
 import { buttonResource, tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { requirePermission } from '../../authorization.js';
-import { runCommand } from '../../commands.js';
+import { runCommand, type CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
@@ -176,6 +176,12 @@ function validatedForm(task: IntegrationTaskRow, values: Record<string, unknown>
   return result.data;
 }
 
+/** 台账原结果是本任务的流程发起回执（startBoundIntegrationProcess 的返回体），不是别的命令。 */
+function isLaunchReceipt({ status, body }: CommandResult, taskId: string) {
+  const receipt = body as { id?: unknown; status?: unknown } | null;
+  return status === 200 && receipt?.id === taskId && receipt.status === 'processing';
+}
+
 export function completeIntegrationForm(
   access: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
   ctx: BusinessContext,
@@ -186,6 +192,10 @@ export function completeIntegrationForm(
 ) {
   const deps = { ...access, processRegistrations: registrations };
   let locked: Awaited<ReturnType<typeof checkedTask>>;
+  const authorizeOriginal = async (tx: Tx) => {
+    if (locked.process)
+      await authorizeProcessReplay(tx, { ...ctx, commandId: key! }, locked.plan, locked.task, locked.process);
+  };
   return runCommand(deps.db, ctx, {
     id: key,
     commandType: INTEGRATION_FORM_COMMAND,
@@ -195,9 +205,10 @@ export function completeIntegrationForm(
       before: async (tx) => {
         locked = await checkedTask(tx, deps, ctx, id, true);
       },
-      replayed: async (tx) => {
-        if (locked.process)
-          await authorizeProcessReplay(tx, { ...ctx, commandId: key! }, locked.plan, locked.task, locked.process);
+      replayed: authorizeOriginal,
+      // 旧键是本任务的流程发起时，同键异内容也先按原命令复核现权再报 409：范围外与未用键同为 404（DEC-1016）
+      conflicted: async (tx, original) => {
+        if (isLaunchReceipt(original, id)) await authorizeOriginal(tx);
       },
     },
     execute: async (tx, commandId) => {
