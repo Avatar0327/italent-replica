@@ -80,7 +80,10 @@ export async function sequenceScene(
     await patchJob(kind, id, { sequenceId, effectiveDate: '2026-10-05' });
     const queued = await call('POST', `${kind}/sync-sequence`, { items: [{ id, revision: revisions.get(id) }] });
     expect(queued.status, await queued.clone().text()).toBe(202);
-    expect(await worker(db, w.tenant.id)).toMatchObject({ completed: 1, failed: 0 });
+    // 非空序列的 PATCH 已自动入队一条同步任务，加上显式提交的这条，共执行 2 条且都成功。
+    const ran = await worker(db, w.tenant.id);
+    expect(ran.failed).toBe(0);
+    expect(ran.completed).toBe(2);
   };
   if (source !== 'position') await sync('posts', postX.id, b.id);
   if (byPosition) await sync('positions', positionP1.id, source === 'position' ? b.id : c.id);
