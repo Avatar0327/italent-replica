@@ -43,8 +43,8 @@ export const STANDARD_GRANT_ENTRY = 'permission/standard-profile-grants';
  * 按合并结果统一定为 main + 1 并重算指纹、改写 AC-PLAT-F061-grants 的 HISTORY。这两行请保持单行字面量写法（脚本按行改写）。
  * 本 PR 有意增删的编码写进同目录 standard-grant-changes.json（F-097），守卫测试以分叉点的编码为基线核对实际增删。
  */
-export const STANDARD_GRANT_VERSION = 62;
-export const STANDARD_GRANT_DIGEST = '2878016cca5355ab';
+export const STANDARD_GRANT_VERSION = 63;
+export const STANDARD_GRANT_DIGEST = '4cc24fa8bbf9cc38';
 
 /**
  * 预置“看全部”补装批准清单（D3 = A′，DEC-374②）：看全部属于数据范围扩大，存量租户的标准身份只对**这里明确列出**的目标补，
@@ -103,6 +103,9 @@ export const SEE_ALL_BACKFILL_APPROVED: readonly SeeAllBackfillApproval[] = [
   // R2-T09a、DEC-415：职责转交记录（按被转交人控范围）给本模块的预置管理员
   approve('standard_org_system_admin', 'TenantBase', 'entity', 'TenantBase.DutyTransferCommon', 'DEC-415'),
   approve('standard_hr_admin', 'TenantBase', 'entity', 'TenantBase.DutyTransferCommon', 'DEC-415'),
+  // F-548 §6：报表定义只给两位模块预置管理员看全部。
+  approve('standard_org_system_admin', 'TenantBase', 'entity', 'TenantBase.HrReportDesign', 'DEC-415'),
+  approve('standard_hr_admin', 'TenantBase', 'entity', 'TenantBase.HrReportDesign', 'DEC-415'),
   // DEC-767：HR 专员 / HR 经理（看板专用身份）预置五个看板类对象的看全部；人事管理员不再预置（上方 DEC-415 行只剩系统管理员）
   approve('standard_hr_dashboard_specialist', 'TenantBase', 'entity', 'TenantBase.HrDashboard', 'DEC-767'),
   approve('standard_hr_dashboard_manager', 'TenantBase', 'entity', 'TenantBase.HrDashboard', 'DEC-767'),
