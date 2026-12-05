@@ -23,6 +23,8 @@ export interface ExitClearTarget {
   readonly reEmployed: boolean;
 }
 
+const keepsDuties = (exit: ExitClearTarget) => exit.kind === 'retirement' && exit.reEmployed;
+
 /** asOf 当日落地将被清空的职责：当前承担的减去最新转交计划已覆盖的；退休同时返聘的为空。 */
 export async function exitDutiesToClear(
   tx: Tx,
@@ -30,7 +32,7 @@ export async function exitDutiesToClear(
   exit: ExitClearTarget,
   asOf: string,
 ): Promise<Duty[]> {
-  if (exit.kind === 'retirement' && exit.reEmployed) return [];
+  if (keepsDuties(exit)) return [];
   const plan = (await latestLinkage(tx, tenantId, exit.businessId))?.options.dutyTransfer ?? null;
   return uncoveredDuties(tx, tenantId, exit.employeeId, asOf, plan);
 }
@@ -62,9 +64,12 @@ export async function pendingClearSubordinates(
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   const found = new Set<string>();
   for (const exit of exits) {
+    if (keepsDuties(exit)) continue;
+    // 日期影响当前职责，已保存的转交计划在本次规划中只需读一次。锁后复核会重新规划。
+    const plan = (await latestLinkage(tx, ctx.tenantId, exit.businessId))?.options.dutyTransfer ?? null;
     const late = today > exit.plannedDate ? today : exit.plannedDate;
     for (const day of new Set([exit.plannedDate, exit.effectiveDate, late]))
-      for (const duty of await exitDutiesToClear(tx, ctx.tenantId, exit, day))
+      for (const duty of await uncoveredDuties(tx, ctx.tenantId, exit.employeeId, day, plan))
         if (duty.subordinateId) found.add(duty.subordinateId.toLowerCase());
   }
   return [...found];

@@ -2742,12 +2742,15 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-duty-participants.ts#exitDutiesToClear': [
     'apps/api/src/modules/duty-transfer/uncovered.ts#uncoveredDuties',
+    '#keepsDuties',
     'apps/api/src/modules/transfer/linkage/store.ts#latestLinkage',
   ],
   'apps/api/src/modules/employment/exit-duty-participants.ts#pendingClearSubordinates': [
-    '#exitDutiesToClear',
+    'apps/api/src/modules/duty-transfer/uncovered.ts#uncoveredDuties',
+    '#keepsDuties',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+    'apps/api/src/modules/transfer/linkage/store.ts#latestLinkage',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/exit-duty-timing.ts#chooseDutyTransferTiming': ['#invalid'],
