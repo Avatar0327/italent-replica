@@ -6,6 +6,7 @@ import { and, eq, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { rowsOf } from '../approval/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
+import { loadPositions, positionOrganizations, type PositionRow } from './position-items.js';
 import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
@@ -31,16 +32,23 @@ type TransferExecutionItem = Pick<
   | 'employeeId'
   | 'departmentId'
   | 'departmentItemId'
+  | 'positionItemId'
   | 'generatedByItemId'
   | 'execPhase'
   | 'executionResult'
 > & { readonly adjustType: 'transfer' };
 
-export type ExecutionItem = OrgExecutionItem | TransferExecutionItem;
+type PositionExecutionItem = Omit<PositionRow, 'adjustType'> & {
+  readonly adjustType: 'position';
+  readonly operation: number;
+};
+export type ExecutionItem = OrgExecutionItem | TransferExecutionItem | PositionExecutionItem;
+const isOrg = (item: ExecutionItem): item is OrgExecutionItem => typeof item.adjustType === 'number';
 
 export interface ExecutionSections {
   /** 排期默认开启（BE-11c-b）；运行器按是否登记了调动执行器决定。 */
   readonly includeTransfers?: boolean;
+  readonly includePositions?: boolean;
 }
 
 export interface ExecutionGroup {
@@ -107,7 +115,13 @@ export async function loadExecutionItems(
         AND NOT i.is_staged AND NOT coalesce(s.is_staged, false)
       ORDER BY i.seq`),
   );
-  if (!sections.includeTransfers) return orgs;
+  const positions = sections.includePositions ? await loadPositions(tx, tenantId, adjustmentId) : [];
+  const positionItems: PositionExecutionItem[] = positions.map((row) => ({
+    ...row,
+    operation: row.adjustType,
+    adjustType: 'position',
+  }));
+  if (!sections.includeTransfers) return [...orgs, ...positionItems];
   const t = orgAdjustmentTransferItems;
   const transfers = await tx
     .select({
@@ -116,6 +130,7 @@ export async function loadExecutionItems(
       employeeId: t.employeeId,
       departmentId: t.departmentId,
       departmentItemId: t.departmentItemId,
+      positionItemId: t.positionItemId,
       generatedByItemId: t.generatedByItemId,
       execPhase: t.execPhase,
       executionResult: t.executionResult,
@@ -131,6 +146,7 @@ export async function loadExecutionItems(
   );
   return [
     ...orgs,
+    ...positionItems,
     ...transfers
       .filter((item) => !followsStaged(item, staged))
       .map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' })),
@@ -139,13 +155,14 @@ export async function loadExecutionItems(
 
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
-  const orgItems = items.filter((item) => item.adjustType !== 'transfer');
+  const orgItems = items.filter(isOrg);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
   const generatedByLead = new Map<string, TransferExecutionItem[]>();
   const leads = items.filter((item) => {
-    if (item.adjustType !== 'transfer') return !item.cascadedFromItemId;
+    if (isOrg(item)) return !item.cascadedFromItemId;
+    if (item.adjustType === 'position') return true;
     const source = item.generatedByItemId && byId.get(item.generatedByItemId);
-    // §7.4：本批只合入新增 / 变更组织的负责人联动。停用转移的组内依赖由 BE-11d 接入。
+    // §7.4：新增 / 变更组织与负责人调动同组。停用转移留给 BE-11d2。
     if (!source || source.adjustType === 3) return true;
     const generated = generatedByLead.get(source.id) ?? [];
     generated.push(item);
@@ -157,27 +174,27 @@ export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonl
     for (let cur = next(item); cur && !seen.has(cur.id); cur = next(cur)) seen.add(cur.id);
     return seen.size - 1;
   };
-  const orgLeads = leads.filter((item) => item.adjustType !== 'transfer');
+  const orgLeads = leads.filter(isOrg);
   const orgDepth = await targetDepths(tx, tenantId, orgLeads, date);
   const changedAbove = await changedAncestorCounts(tx, tenantId, orgLeads, byId, date);
   const rank = (item: ExecutionItem): [number, number] => {
     if (item.adjustType === 1) return [1, depth(item, (i) => byId.get(i.parentItemId ?? ''))];
     if (item.adjustType === 2) return [2, changedAbove.get(item.id) ?? 0];
-    if (item.adjustType === 'transfer') return [3, 0];
-    return [4, -(orgDepth.get(item.targetOrgId!) ?? 0)];
+    if (item.adjustType === 'transfer') return [4, 0];
+    if (item.adjustType === 'position') return [item.operation === 1 || item.operation === 4 ? 3 : 5, 0];
+    return [6, -(orgDepth.get(item.targetOrgId!) ?? 0)];
   };
   const ranked = leads.map((lead) => ({ lead, rank: rank(lead) }));
   ranked.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.lead.seq - b.lead.seq);
   return ranked.map(({ lead }): ExecutionGroup => ({
     id: lead.id,
     lead,
-    items:
-      lead.adjustType === 'transfer'
-        ? [lead]
-        : [
-            ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
-            ...(generatedByLead.get(lead.id) ?? []),
-          ],
+    items: isOrg(lead)
+      ? [
+          ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+          ...(generatedByLead.get(lead.id) ?? []),
+        ]
+      : [lead],
   }));
 }
 
@@ -266,11 +283,15 @@ export async function groupScope(
   items: readonly ExecutionItem[],
   date: string,
 ): Promise<string[]> {
-  const byId = new Map(items.filter((item) => item.adjustType !== 'transfer').map((item) => [item.id, item]));
+  const byId = new Map(items.filter(isOrg).map((item) => [item.id, item]));
   const scope = new Set<string>();
   const subtrees: string[] = [];
   const add = (id: string | null | undefined) => id && scope.add(id);
   for (const item of group.items) {
+    if (item.adjustType === 'position') {
+      for (const id of await positionOrganizations(tx, { ...item, adjustType: item.operation }, date)) add(id);
+      continue;
+    }
     if (item.adjustType === 'transfer') {
       const source = await findCurrentRecord(tx, tenantId, item.employeeId, date);
       add(source?.fields.departmentId);
@@ -288,19 +309,25 @@ export async function groupScope(
   return [...scope].sort();
 }
 
-/** 混合组按物理表读取 / 回写，但仍在同一个 fenced 事务中。 */
+/** 按物理表读写组员，仍在同一 fenced 事务中。 */
 export function executionPartitions(items: readonly ExecutionItem[]) {
   const orgIds: string[] = [];
   const transferIds: string[] = [];
-  for (const item of items) (item.adjustType === 'transfer' ? transferIds : orgIds).push(item.id);
+  const positionIds: string[] = [];
+  for (const item of items) {
+    if (isOrg(item)) orgIds.push(item.id);
+    else if (item.adjustType === 'transfer') transferIds.push(item.id);
+    else positionIds.push(item.id);
+  }
   return [
     { table: sql.identifier('org_adjustment_org_items'), ids: orgIds },
     { table: sql.identifier('org_adjustment_transfer_items'), ids: transferIds },
+    { table: sql.identifier('org_adjustment_position_items'), ids: positionIds },
   ].filter(({ ids }) => ids.length);
 }
 
 export function executionRefs(item: ExecutionItem) {
-  return item.adjustType === 'transfer'
-    ? [item.departmentItemId, item.generatedByItemId]
-    : [item.parentItemId, item.transferToItemId];
+  if (isOrg(item)) return [item.parentItemId, item.transferToItemId];
+  if (item.adjustType === 'position') return [item.orgItemId];
+  return [item.departmentItemId, item.positionItemId, item.generatedByItemId];
 }

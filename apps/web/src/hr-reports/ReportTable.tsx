@@ -12,6 +12,7 @@ import {
   type ReportData,
   type Row,
 } from './model.js';
+type TableActions = (key: string, page: number) => ReactNode;
 export function ReportTable({
   code,
   data,
@@ -20,22 +21,30 @@ export function ReportTable({
   paginationDisabled,
   drilled,
   renderLabel,
+  outflowActions,
 }: {
   code: string;
   data: ReportData;
   paginationDisabled?: boolean;
   drilled?: boolean;
   renderLabel?(row: Row): ReactNode;
+  outflowActions?: TableActions;
   page: number;
   changePage(page: number): void;
 }) {
-  // 空范围由后端明确告知，不从零值统计行反推权限或人数。
-  if (data.hasDataPermission === false) return <Empty description={m.empty} />;
   const tables = tablesOf(code, data, drilled);
   if (code === 'outflow')
     return tables.map((table) => (
-      <OutflowTable key={table.key} table={table} paginationDisabled={paginationDisabled} />
+      <OutflowTable
+        key={table.key}
+        table={table}
+        emptyScope={data.hasDataPermission === false}
+        paginationDisabled={paginationDisabled}
+        actions={outflowActions}
+      />
     ));
+  // 空范围由后端明确告知，不从零值统计行反推权限或人数。
+  if (data.hasDataPermission === false) return <Empty description={m.empty} />;
   const roster = code === 'roster' && 'items' in data ? data : undefined;
   const organizationRowId = code === 'flow' ? '_organizationId' : undefined;
   return (
@@ -58,9 +67,27 @@ export function ReportTable({
   );
 }
 
-function OutflowTable({ table, paginationDisabled }: { table: DisplayTable; paginationDisabled?: boolean }) {
+function OutflowTable({
+  table,
+  emptyScope,
+  paginationDisabled,
+  actions,
+}: {
+  table: DisplayTable;
+  emptyScope: boolean;
+  paginationDisabled?: boolean;
+  actions?: TableActions;
+}) {
   // 设计 §4.7：流出按表键持有页码；重新查询时旧结果卸载，合计始终来自完整回执。
   const [page, changePage] = useState(1);
+  const download = actions?.(table.key, page);
+  if (emptyScope)
+    return (
+      <section aria-label={table.name}>
+        <TableHeading name={table.name} actions={download} />
+        <Empty description={m.empty} />
+      </section>
+    );
   return (
     <ReadOnlyReportTable
       table={table}
@@ -70,7 +97,19 @@ function OutflowTable({ table, paginationDisabled }: { table: DisplayTable; pagi
       changePage={changePage}
       paginationDisabled={paginationDisabled}
       showEmptySummary
+      actions={download}
     />
+  );
+}
+
+function TableHeading({ name, actions }: { name?: string; actions?: ReactNode }) {
+  return actions ? (
+    <header className="hr-report-table-heading">
+      {name && <h2>{name}</h2>}
+      {actions}
+    </header>
+  ) : (
+    name && <h2>{name}</h2>
   );
 }
 
@@ -87,6 +126,7 @@ export function ReadOnlyReportTable({
   scrollY,
   renderCell,
   renderLabel,
+  actions,
 }: {
   table: DisplayTable;
   rows?: Row[];
@@ -100,11 +140,12 @@ export function ReadOnlyReportTable({
   scrollY?: number;
   renderCell?(key: string, value: unknown, row: Row): ReactNode;
   renderLabel?(row: Row): ReactNode;
+  actions?: ReactNode;
 }) {
   const summary = table.summary;
   return (
     <section aria-label={table.name}>
-      {table.name && <h2>{table.name}</h2>}
+      <TableHeading name={table.name} actions={actions} />
       <Table<Row>
         size="middle"
         columns={table.columns.map((column) => ({

@@ -2,6 +2,9 @@
  * 组织对象范围外的明细行（读接口“隐藏行”的同一判定）：整单校验信封要把这些行的问题折叠掉（F-339 ②）。
  * 判定本身在 disclosure.ts 的 `visibleItems`（目标 / 新上级 / 转移目标逐个在组织范围，引用的行也须可见），这里只取它的补集。
  */
+import { loadAdjustment } from './service.js';
+import { loadPositions, positionOrganizations } from './position-items.js';
+import { positionSectionShown, visiblePositions } from './position-read.js';
 import type { Tx } from '@italent/db';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -13,7 +16,13 @@ import {
 } from '../permission/module-access.js';
 import { AppError } from '../../errors.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
-import { loadOrgCreators, orgAdjustmentDisclosure, orgSectionDisclosed, visibleItems } from './disclosure.js';
+import {
+  loadOrgCreators,
+  orgAdjustmentDisclosure,
+  orgSectionDisclosed,
+  visibleItems,
+  type Disclosure,
+} from './disclosure.js';
 import { loadItems, type OrgItem } from './items-store.js';
 import { transferSectionDisclosed, visibleTransfers } from './transfer-read.js';
 import { loadTransfers } from './transfer-items-store.js';
@@ -124,6 +133,27 @@ export async function hiddenTransferRows(
  * 组织分区字段全被遮蔽时整区折叠（与读接口同一规则，第 5 轮同根因）；调动行的引用可见性仍只看组织范围（`org`），
  * 不随组织分区是否披露变化（detail.ts）。
  */
+async function hiddenPositions(
+  tx: Tx,
+  ctx: TenantContext,
+  view: { id: string; effectiveDate: string },
+  disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'>,
+) {
+  const positions = await loadPositions(tx, ctx.tenantId, view.id);
+  const items = await loadItems(tx, ctx.tenantId, view.id);
+  const positionOrgs = Object.fromEntries(
+    await Promise.all(
+      positions.map(async (row) => [row.id, await positionOrganizations(tx, row, view.effectiveDate)] as const),
+    ),
+  );
+  const visible = new Set(
+    positionSectionShown(disclosure)
+      ? visiblePositions({ positions, items, positionOrgs }, disclosure).map((row) => row.id)
+      : [],
+  );
+  return positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
+}
+
 export async function hiddenEnvelopeIds(
   tx: Tx,
   deps: Deps,
@@ -135,7 +165,11 @@ export async function hiddenEnvelopeIds(
   const orgRows = orgSectionDisclosed({ fields })
     ? org
     : new Set((await loadItems(tx, ctx.tenantId, adjustmentId)).map((item) => item.id));
-  return new Set([...orgRows, ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org))]);
+  const view = await loadAdjustment(tx, ctx.tenantId, adjustmentId);
+  const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
+  const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
+  const positions = view ? await hiddenPositions(tx, ctx, view, { fields, orgScope, orgCreators }) : [];
+  return new Set([...orgRows, ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org)), ...positions]);
 }
 
 /** 审批人回调信封的披露视图：折叠行集合 + 错误字段裁剪用的可见字段集（与读接口同一份 `disclosure.fields`）。 */
@@ -175,7 +209,10 @@ export async function envelopeViewForViewer(
     if (error instanceof AppError && error.code === 'NOT_FOUND') return null;
     throw error;
   });
-  if (!disclosure) return { hidden: new Set([...items, ...transfers].map((row) => row.id)), fields: new Set() };
+  if (!disclosure) {
+    const positions = await loadPositions(tx, ctx.tenantId, adjustmentId);
+    return { hidden: new Set([...items, ...transfers, ...positions].map((row) => row.id)), fields: new Set() };
+  }
   const visibleOrg = new Set(visibleItems(disclosure, items).items.map((item) => item.id));
   const shownOrg = orgSectionDisclosed(disclosure) ? visibleOrg : new Set<string>();
   const shownTransfer = new Set(
@@ -187,5 +224,6 @@ export async function envelopeViewForViewer(
     ...items.filter((item) => !shownOrg.has(item.id)),
     ...transfers.filter((row) => !shownTransfer.has(row.id)),
   ];
-  return { hidden: new Set(hidden.map((row) => row.id)), fields: disclosure.fields };
+  const positions = await hiddenPositions(tx, ctx, disclosure.view, disclosure);
+  return { hidden: new Set([...hidden.map((row) => row.id), ...positions]), fields: disclosure.fields };
 }

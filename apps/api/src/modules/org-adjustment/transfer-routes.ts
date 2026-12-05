@@ -47,6 +47,7 @@ const FIELD_CODE: Readonly<Record<string, string>> = {
   employeeId: 'employeeId',
   department: 'departmentId',
   positionId: 'positionId',
+  positionItemId: 'positionId',
   postId: 'postId',
   levelId: 'levelId',
   directManagerId: 'directManagerId',

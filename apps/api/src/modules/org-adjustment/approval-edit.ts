@@ -5,8 +5,8 @@
  * 调整范围与所改行涉及的组织在组织对象范围；改头 / 改行的业务规则与申请人改单相同。整次编辑 revision 只 + 1。
  * 载荷：头字段按编码给值；明细字段 `orgItems.<列>` 给 `[{ itemId, value }]`，上级 / 转移组织的值是组织 ID 或
  * `{ itemRef }`（与快照同形）。行不存在、跨单、连带行一律 400 且不回显行 ID（范围外与不存在同口径，F-339 ③）。
- * 一次构造、一次校验、一次写入（§4.4）：先在内存里算出“改后的头 + 改后的明细”，对这份候选状态跑头校验与整单关口
- * （whole-check，与提交 / 重提、同意前同一入口），全部通过才写头、写行、revision + 1；任何一步失败都不写。
+ * 对“改后的头 + 改后的明细”执行头校验与整单关口（whole-check，与提交 / 重提、同意前同一入口）。
+ * 负责人联动生成行在同一事务内重建并纳入候选，校验通过后写头、组织行、手写调动行，统一推进 revision；失败全部回滚。
  * 错误信封按审批人字段查看权裁剪（F-339 ②）。
  */
 import type { Tx } from '@italent/db';
@@ -14,13 +14,23 @@ import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
 import { invalid } from '../org/validation.js';
-import { authorizeHead, orgScopeAuthorizer } from './access.js';
+import { authorizeHead, authorizeOrgFields, orgScopeAuthorizer } from './access.js';
 import { trimmedForViewer } from './envelope.js';
+import { headRowsToReplace, replaceApprovalHeadRows } from './head-change.js';
 import { hiddenAmong, hiddenTransferIds } from './hidden-rows.js';
 import { patchItemSchema, type ItemPatch } from './item-validation.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
-import { bumpRevision, type OrgItem } from './items-store.js';
+import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  persistPosition,
+  positionPatch,
+  positionPatchOf,
+  validatePosition,
+  type PositionRow,
+} from './position-items.js';
 import { assertHeadPatch, loadAdjustment, persistHead, type AdjustmentView } from './service.js';
 import { rowOrgIds } from './submission.js';
 import { rejudgeApproverEdits, transferGate, type ApproverEditRecord } from './transfer-access.js';
@@ -30,15 +40,18 @@ import {
   patchTransferSchema,
   persistTransferEdits,
   resolved,
+  type TransferGate,
   type TransferPatch,
 } from './transfer-items.js';
-import type { TransferItem } from './transfer-items-store.js';
+import { sourceDepartments, type TransferItem } from './transfer-items-store.js';
 import { normalizeHead, patchSchema, type HeadPatch } from './validation.js';
 import { assertWhole } from './whole-check.js';
 
 type Row = Readonly<Record<string, unknown>>;
 
 const ITEM_PREFIX = 'orgItems.';
+const POSITION_PREFIX = 'positionItems.';
+type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow };
 const TRANSFER_PREFIX = 'transferItems.';
 /** 审批中可改的调动明细列；员工 / 联动区块（合同、职责转交、调薪、试岗）不在审批中改，要改请驳回后由申请人改。 */
 const TRANSFER_COLUMNS = new Set([
@@ -63,7 +76,10 @@ const reference = (value: unknown) => {
 
 function parseHead(fields: Row): HeadPatch | undefined {
   const head = Object.fromEntries(
-    Object.entries(fields).filter(([code]) => !code.startsWith(ITEM_PREFIX) && !code.startsWith(TRANSFER_PREFIX)),
+    Object.entries(fields).filter(
+      ([code]) =>
+        !code.startsWith(ITEM_PREFIX) && !code.startsWith(TRANSFER_PREFIX) && !code.startsWith(POSITION_PREFIX),
+    ),
   );
   if (!Object.keys(head).length) return undefined;
   const parsed = patchSchema.safeParse(head);
@@ -97,6 +113,10 @@ function parseItems(fields: Row): Map<string, ItemPatch> {
 
 /** 调动明细一列的值 → 改行载荷（与申请人 PATCH 同形）：目标部门是组织 ID 或 `{ itemRef }`，直线经理可带虚线经理。 */
 function transferPatchOf(column: string, value: unknown, code: string): Record<string, unknown> {
+  if (column === 'positionId') {
+    const ref = (value as { itemRef?: unknown } | null)?.itemRef;
+    return ref === undefined ? { positionId: value } : { positionItemId: ref };
+  }
   if (column === 'departmentId') {
     if (typeof value === 'string') return { department: { orgId: value } };
     const ref = (value as { itemRef?: unknown } | null)?.itemRef;
@@ -148,6 +168,25 @@ async function authorizeApprover(tx: Tx, ctx: ApprovalContext, head: AdjustmentV
 
 const approverDeps = (ctx: ApprovalContext) => ({ authorize: ctx.exitEditAuthorize!, clock: () => ctx.now });
 
+/** §6.3：组织字段按来源行的新增或变更口径复核，首次执行和同键重放共用。 */
+async function authorizeOrgEdits(
+  tx: Tx,
+  ctx: ApprovalContext,
+  patches: ReadonlyMap<string, ItemPatch>,
+  items: readonly OrgItem[],
+) {
+  const writes = { create: new Set<string>(), update: new Set<string>() };
+  for (const [id, patch] of patches) {
+    const item = items.find((row) => row.id === id && !row.cascadedFromItemId);
+    if (!item) throw invalid('orgItems', ROW_MISSING);
+    const keys = item.adjustType === 1 ? writes.create : writes.update;
+    for (const key of Object.keys(patch)) keys.add(key);
+  }
+  const deps = approverDeps(ctx);
+  await authorizeOrgFields(tx, deps, ctx, 'create', [...writes.create]);
+  await authorizeOrgFields(tx, deps, ctx, 'update', [...writes.update]);
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -175,20 +214,77 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
   if (head) await authorizeApprover(tx, ctx, next, fields);
   await assertRowsInScope(tx, ctx, [...before, ...after]);
-  const transferEdits = await authorizeTransferEdits(tx, ctx, next, world, transferPatches, hidden);
+  await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  const positionEdits = planPositionEdits(world, fields);
   const candidate = {
     ...world,
     items: planned.items,
-    transfers: world.transfers.map((row) => edited.get(row.id) ?? row),
+    positions: revisedPositions(world.positions, positionEdits, 'after'),
   };
-  if (head) await assertHeadPatch(tx, candidate, head);
-  await assertWhole(tx, candidate, ctx.now);
+  for (const edit of positionEdits) {
+    await asRowMissing(async () => {
+      await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);
+      await validatePosition(tx, candidate, edit.after);
+    });
+    ctx.editRecords?.push(edit);
+  }
+  const beforeWorld = { ...world, view };
+  const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
+  const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });
+  const transferEdits = await authorizeTransferEdits(tx, ctx, world, candidate, transferPatches, hidden, gate);
+  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  const afterEdits = { ...candidate, transfers: world.transfers.map((row) => edited.get(row.id) ?? row) };
+  const affected = headRowsToReplace(world, afterEdits);
+  if ([...affected.keys()].some((itemId) => hidden.has(itemId))) throw invalid('orgItems', ROW_MISSING);
+  const generated = await replaceApprovalHeadRows(tx, ctx, beforeWorld, afterEdits, gate, affected);
+  const removed = new Set(generated.removed.map((row) => row.id));
+  const revised = {
+    ...afterEdits,
+    transfers: [...afterEdits.transfers.filter((row) => !removed.has(row.id)), ...generated.created],
+    transferSources: new Map([
+      ...afterEdits.transferSources,
+      ...(await sourceDepartments(tx, ctx.tenantId, generated.created)),
+    ]),
+  };
+  if (head) await assertHeadPatch(tx, revised, head);
+  await assertWhole(tx, revised, ctx.now);
   if (head) await persistHead(tx, ctx, view, head);
   else await bumpRevision(tx, ctx, id);
   await persistRevisions(tx, ctx, next, planned.changes);
   await persistTransferEdits(tx, ctx, next, transferEdits);
+  for (const edit of positionEdits) await persistPosition(tx, ctx, next, edit);
+  for (const before of generated.removed) ctx.editRecords?.push({ before, after: null } satisfies ApproverEditRecord);
+  for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
+}
+
+function planPositionEdits(world: ItemWorld, fields: Row) {
+  const raw = new Map<string, Record<string, unknown>>();
+  for (const [code, entries] of Object.entries(fields)) {
+    if (!code.startsWith(POSITION_PREFIX)) continue;
+    if (!Array.isArray(entries) || !entries.length) throw invalid(code, '明细字段须按行给值');
+    const key = code.slice(POSITION_PREFIX.length);
+    for (const entry of entries as { itemId?: unknown; value?: unknown }[]) {
+      if (typeof entry?.itemId !== 'string' || !('value' in entry)) throw invalid(code, '明细字段须按行给值');
+      const id = entry.itemId.toLowerCase();
+      const ref = key === 'orgId' && (entry.value as { itemRef?: unknown } | null)?.itemRef;
+      raw.set(id, { ...raw.get(id), ...(ref ? { orgItemId: ref } : { [key]: entry.value }) });
+    }
+  }
+  const edits: PositionEdit[] = [];
+  for (const [id, input] of raw) {
+    const patch = positionPatch.safeParse(input);
+    if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
+    const before = world.positions.find((row) => row.id === id);
+    if (!before) throw invalid('positionItems', ROW_MISSING);
+    edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
+  }
+  return edits;
+}
+
+function revisedPositions(rows: readonly PositionRow[], edits: readonly PositionEdit[], side: 'before' | 'after') {
+  const revised = new Map(edits.map((edit) => [edit[side].id, edit[side]]));
+  return rows.map((row) => revised.get(row.id) ?? row);
 }
 
 /**
@@ -199,25 +295,24 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
 async function authorizeTransferEdits(
   tx: Tx,
   ctx: ApprovalContext,
-  view: AdjustmentView,
   world: ItemWorld,
+  candidate: ItemWorld,
   patches: ReadonlyMap<string, TransferPatch>,
   hiddenOrg: ReadonlySet<string>,
+  gate: TransferGate,
 ): Promise<[TransferItem, TransferItem][]> {
   if (!patches.size) return [];
   const rows = [...patches.keys()].map((rowId) => world.transfers.find((row) => row.id === rowId));
-  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, view.id, hiddenOrg);
+  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, world.view.id, hiddenOrg);
   if (rows.some((row) => !row || row.generatedByItemId || hiddenRows.has(row.id))) {
     throw invalid('transferItems', ROW_MISSING);
   }
-  const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-  const gate = transferGate(approverDeps(ctx), base, 'current_approver');
   const edits: [TransferItem, TransferItem][] = [];
   for (const row of rows as TransferItem[]) {
     const draft = draftOf(row, patches.get(row.id)!);
     const prepared = await asRowMissing(async () => {
-      assertOrgItemTarget(world, draft, hiddenOrg);
-      return gate.save(tx, view, row.employeeId, draft, row);
+      assertOrgItemTarget(candidate, draft, hiddenOrg);
+      return gate.save(tx, candidate.view, row.employeeId, draft, row);
     });
     const after = { ...row, ...draft, ...resolved(prepared) };
     edits.push([row, after]);
@@ -282,14 +377,14 @@ export async function assertApprovable(tx: Tx, ctx: ApprovalContext, id: string)
 
 /**
  * 审批中编辑 / 编辑并同意的同键重放（第 3 轮 P2-1、第 4 轮 P2-2）：首次成功后撤了编辑按钮、字段权或范围，原键重放也要拒绝。
- * 头与明细按审批人当前授权（authorizeApprover）判；调动行按命令台账里记下的首次新旧两侧，走保存同一条授权链重判。
+ * 头与明细按审批人当前授权（authorizeApprover）判；手写调动和生成行按台账记录的首次新旧两侧，重走对应授权链。
  */
 export async function replayApproverEdit(
   tx: Tx,
   ctx: ApprovalContext,
   id: string,
   fields: Row,
-  records: readonly ApproverEditRecord[],
+  records: readonly (ApproverEditRecord | PositionEdit)[],
 ): Promise<void> {
   await trimmedForViewer(
     tx,
@@ -298,8 +393,19 @@ export async function replayApproverEdit(
       const view = await loadAdjustment(tx, ctx.tenantId, id);
       if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
       await authorizeApprover(tx, ctx, view, fields);
+      const patches = parseItems(fields);
+      if (patches.size) await authorizeOrgEdits(tx, ctx, patches, await loadItems(tx, ctx.tenantId, id));
       const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-      await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, records);
+      const transfers = records.filter((record): record is ApproverEditRecord => !('section' in record));
+      const positions = records.filter((record): record is PositionEdit => 'section' in record);
+      const current = transfers.length && positions.length ? await loadPositions(tx, ctx.tenantId, id) : undefined;
+      // 重放使用首次编辑记录的新旧职位，且仍以当前权限判断两侧范围。
+      const sides = current && {
+        before: { positions: revisedPositions(current, positions, 'before') },
+        after: { positions: revisedPositions(current, positions, 'after') },
+      };
+      await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
+      for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
     },
     id,
   );

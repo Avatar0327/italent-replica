@@ -5,6 +5,8 @@
  */
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
+import { positionIssues } from './position-items.js';
+import { BASELINE_CHANGED } from './item-check.js';
 import { assertWorldBaselines } from './baseline.js';
 import type { ItemWorld } from './item-tree.js';
 import { checkWorld } from './service.js';
@@ -13,6 +15,8 @@ import { assertTransferBaselines } from './transfer-check.js';
 export async function assertWhole(tx: Tx, world: ItemWorld, now: Date): Promise<void> {
   assertWorldBaselines(world);
   await assertTransferBaselines(tx, world);
+  const stale = (await positionIssues(tx, world)).filter((issue) => issue.reason === BASELINE_CHANGED);
+  if (stale.length) throw new AppError('CONFLICT', '职位基线已变化', { reason: BASELINE_CHANGED, items: stale });
   const { errors } = await checkWorld(tx, world, now);
   const first = errors[0] as { reason: string; message?: string } | undefined;
   if (first) {

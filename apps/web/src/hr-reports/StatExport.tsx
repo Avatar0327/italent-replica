@@ -3,41 +3,59 @@ import type { PersonnelReport } from '@italent/domain';
 import { useSession } from '../foundation/Session.js';
 import { m } from './messages.js';
 import { readReportFile, useReportFileDownload } from './report-file.js';
-import { reportUrl, type ExportMode, type Filters, type ReportFailure } from './model.js';
+import { reportUrl, supportsStatExport, type ExportMode, type Filters, type ReportFailure } from './model.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-/** 服务端文件名走 filename*（UTF-8 百分号编码）；取不到就用报表名，文件名规则 = 报表名.xlsx。 */
-function fileNameOf(response: Response, fallback: string) {
-  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1];
+function fileNameOf(response: Response) {
+  const disposition = response.headers.get('content-disposition') ?? '';
+  if (!/^attachment(?:;|$)/i.test(disposition)) return;
+  const encoded = /;\s*filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  const plain = /;\s*filename="([^"]+)"/i.exec(disposition)?.[1];
   try {
-    return encoded ? decodeURIComponent(encoded) : fallback;
+    const name = encoded ? decodeURIComponent(encoded) : plain;
+    if (name && !/[\\/]/.test(name)) return name;
   } catch {
-    return fallback;
+    return undefined;
   }
 }
-/** 三张统计报表的「下载▾」：两项（含公式 / 仅数据），用页面已运行的筛选；不做订阅与打印（DEC-809③）。 */
+
+/** F-605 §7：新表直接下载 CSV，三张已有工作簿保留原来的两个模式。 */
 export function StatExport({
   report,
   filters,
+  table,
+  scope,
   disabled,
   onFailure,
 }: {
   report: PersonnelReport;
   filters: Filters;
+  table?: string;
+  scope: AbortSignal;
   disabled: boolean;
   onFailure(failure?: ReportFailure): void;
 }) {
   const session = useSession();
-  const { busy, save } = useReportFileDownload(disabled, onFailure);
-  const start = (mode: ExportMode) =>
+  const { busy, save } = useReportFileDownload(disabled, onFailure, scope);
+  const workbook = supportsStatExport(report.code);
+  const start = (mode?: ExportMode) =>
     save(async (signal) => {
-      const url = reportUrl(report, filters, undefined, true, mode);
-      const response = await readReportFile(url, session.tenantId, signal, XLSX);
+      const url = reportUrl(report, table ? { ...filters, table } : filters, undefined, true, mode);
+      const response = await readReportFile(url, session.tenantId, signal, workbook ? XLSX : 'text/csv');
+      const fallback = report.code === 'quality' ? m.qualityFileName : `${report.name}.xlsx`;
+      const name = fileNameOf(response) ?? (workbook ? fallback : undefined);
+      if (!name || !name.endsWith(workbook ? '.xlsx' : '.csv')) throw new Error(m.exportFailed);
       const blob = await response.blob();
       if (!blob.size) throw new Error(m.exportFailed);
-      return { blob, name: fileNameOf(response, `${report.name}.xlsx`) };
+      return { blob, name };
     });
+  if (!workbook)
+    return (
+      <Button loading={busy} disabled={disabled || busy} onClick={() => void start()}>
+        {m.download}
+      </Button>
+    );
   return (
     <Dropdown
       trigger={['click']}

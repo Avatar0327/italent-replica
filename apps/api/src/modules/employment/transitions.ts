@@ -3,7 +3,7 @@ import { getTenant } from '@italent/db';
 import { restoreRehireSeniority } from './rehire-seniority.js';
 import { assertRegularizationApplication } from './regularization-eligibility.js';
 import { reverseCarriedEstablishment, assertReleasedEstablishment } from '../establishment/carried-transfer.js';
-import { postponeLateTransfer } from './late-transfer.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, type LandingOptions, type RebuildActor } from './late-rebuild.js';
 import { activationFailureOf, assertEstablishmentCapacity } from './activation-checks.js';
 import { lockTransferBusiness } from './transfer-locks.js';
 import { assertEmploymentDepartmentAvailable } from './references.js';
@@ -46,6 +46,7 @@ import {
   type LockedEmploymentBusiness,
 } from './record-store.js';
 import { isDetachedRecord, loadPlannedEffectiveDate, removeEmploymentTimeline } from './timeline.js';
+import { retainDeletedSource } from './retain-field-origins.js';
 import { assertNoLinkedChanges, assertNoPendingApplication, assertRestoredPredecessor } from './deletion-guards.js';
 import type {
   BusinessKind,
@@ -60,7 +61,6 @@ import { assertTransferLinkageSubmittable } from '../transfer/linkage/service.js
 import {
   appendEmploymentState,
   assertBusinessSequence,
-  materializeEmploymentRecord,
   NEW_CYCLE_KINDS,
   requireSavedBusiness,
 } from './write-service.js';
@@ -84,6 +84,10 @@ export interface EmploymentTransitionInput {
   readonly action: (typeof ACTIONS)[number];
   /** 离职提交时的在途调动确认令牌（R2-T03 §8）；其他业务不接受。 */
   readonly ack?: string;
+  /** 仅由同事务生效编排端口传入。 */
+  readonly landing?: LandingOptions;
+  /** 审批中心在命令事务内解析，只有迟到调动需要调用。 */
+  readonly approvalRebuildActor?: () => Promise<RebuildActor>;
   /**
    * 只有离职撤销入口（exit-cancel.ts cancelExit，已按 §6B 做区间变化校验）传入：通用 revoke / delete 对离职单一律 409
    * USE_EXIT_CANCEL，不留绕过 §6B 的删除路径（设计 §4 / §18.1 末段）。
@@ -122,11 +126,12 @@ async function approveBusiness(
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
   exitRow: Awaited<ReturnType<typeof loadExitRequest>>,
+  actor: RebuildActor,
 ) {
   // 离职类型只对离职必填；退休不要求（R2-T04 §3.3）
   if (exitRow && business.payload.kind === 'leave') assertExitHrFields(exitRow);
   await appendEmploymentState(tx, ctx, business, 'approved');
-  if (!exitRow) return approveEmploymentBusiness(tx, { ...ctx, deferredExecution: true }, business);
+  if (!exitRow) return approveEmploymentBusiness(tx, { ...ctx, deferredExecution: true }, business, actor);
   const { effectiveDate, mode } = business.payload;
   await confirmExit(tx, ctx, {
     id: business.id,
@@ -177,6 +182,14 @@ async function sealOnSubmit(
     await sealAttachments(tx, ctx, { id: businessId, attachmentRefs: row.attachmentRefs });
 }
 
+// DEC-195② / DEC-272：审批通过时已过计划日的调动改到批准当天。
+async function approvalLandingDate(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
+  return resolveLateExecution({
+    plannedEffectiveDate: await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, business.payload.effectiveDate),
+    executionDate: tenantLocalDate(ctx.now, ctx.timezone),
+  });
+}
+
 /** 同事务编排端口；审批中心（R1-T07）对操作者、节点与参与人规则负责。 */
 export function transitionEmployment(
   tx: Tx,
@@ -205,16 +218,14 @@ export async function transitionEmployment<T>(
   // 调动业务的员工侧校验留在主函数里：F-039 按调用邻近度探测 transfer write，下沉一层会被判为口径变弱
   if (input.action === 'submit') await requireEmployeeTransferBusiness(tx, ctx, input.id);
   await assertSubmitPreconditions(tx, ctx, input.action, business);
+  let approvalActor = EMPTY_ACTOR;
   if (input.action === 'submit' || input.action === 'approve') {
     const { payload } = business;
-    // DEC-195② / DEC-272：审批通过时已过计划生效日的调动改到批准当天（共用判定函数，起点是 §5.0A 计划生效日，D-8）。
-    const effectiveDate =
+    const late =
       input.action === 'approve' && payload.kind === 'transfer'
-        ? resolveLateExecution({
-            plannedEffectiveDate: await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, payload.effectiveDate),
-            executionDate: tenantLocalDate(ctx.now, ctx.timezone),
-          }).effectiveDate
-        : payload.effectiveDate;
+        ? await approvalLandingDate(tx, ctx, business)
+        : undefined;
+    const effectiveDate = late?.effectiveDate ?? payload.effectiveDate;
     const predecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, effectiveDate);
     const { fields } = await resolveEffectiveInheritance(
       tx,
@@ -245,6 +256,7 @@ export async function transitionEmployment<T>(
       positionId: fields.positionId,
       fields,
     });
+    if (late?.late && input.approvalRebuildActor) approvalActor = await input.approvalRebuildActor();
   }
   await sealOnSubmit(tx, ctx, input.action, business.id, gatedExit?.row);
   const released = ['delete', 'withdraw', 'revoke', 'reject', 'disapprove'].includes(input.action)
@@ -257,7 +269,7 @@ export async function transitionEmployment<T>(
     // 前一条的结束日随删除恢复，其同步履历也要同事务跟着变（AC-TRF-08）。
     if (previous) await personnelHooks.sync(tx, ctx, business.employeeId, previous.id, previous.kind, previous.date);
   } else if (input.action === 'approve') {
-    await approveBusiness(tx, ctx, business, gatedExit?.row);
+    await approveBusiness(tx, ctx, business, gatedExit?.row, approvalActor);
   } else if (input.action === 'activate' && gatedExit?.row) {
     await activateExitPort(tx, ctx, business.id);
   } else if (input.action === 'activate') {
@@ -267,9 +279,8 @@ export async function transitionEmployment<T>(
     // R1-T08：定时任务与 HR 重试经此端口按队列逐条落地（activation-service.ts）；前序未落地时不得越过它（DEC-108 / 112）；
     // 前序因区间内含本业务而记 REBUILD_REQUIRED、且无跨对象联动依赖时例外（设计 §2.5）。
     await assertPredecessorsSettled(tx, ctx, business.employeeId, business.id);
-    await postponeLateTransfer(tx, ctx, business);
-    // materialize 同事务完成向后更新、审计与 outbox。
-    await materializeEmploymentRecord(tx, ctx, business);
+    const landing = await beginLanding(tx, ctx, business, input.landing ?? { trigger: 'retry', actor: EMPTY_ACTOR });
+    await finishLanding(tx, ctx, landing);
     await appendEmploymentState(tx, ctx, business, 'effective');
   } else {
     await appendEmploymentState(tx, ctx, business, STATE_AFTER[input.action]);
@@ -286,7 +297,12 @@ export async function transitionEmployment<T>(
  * 前序生效失败未修正时记“因前序业务失败挂起”（DEC-112）。迟到落地区间内另有记录时（DEC-278③，设计 §2.3）审批动作
  * 本身成功、申请停在审批通过，同事务记一次生效失败 REBUILD_REQUIRED 交 HR。
  */
-async function approveEmploymentBusiness(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
+async function approveEmploymentBusiness(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  actor: RebuildActor,
+) {
   if (tenantLocalDate(ctx.now, ctx.timezone) < business.payload.effectiveDate) return;
   const { item, before: predecessors } = await activationPredecessors(tx, ctx, business.employeeId, business.id);
   const rehireDecision = item && (await retireRehireActivationDecision(tx, ctx, item));
@@ -295,11 +311,35 @@ async function approveEmploymentBusiness(tx: Tx, ctx: EmploymentContext, busines
     return;
   }
   const before = await blockingPredecessors(tx, ctx, predecessors, business.id);
+  const settle = async (landingTx: Tx, landing: Awaited<ReturnType<typeof beginLanding>>) => {
+    if (!before.length) {
+      await finishLanding(landingTx, ctx, landing);
+      await appendEmploymentState(landingTx, ctx, business, 'effective');
+      return;
+    }
+    const blocker = unresolvedPredecessor(before);
+    if (item && blocker)
+      await recordActivationAttempt(
+        landingTx,
+        ctx,
+        item,
+        { outcome: 'suspended', trigger: 'approval', reason: PREDECESSOR_FAILED, blockedBy: blocker.failedId },
+        { bumpRevision: false },
+      );
+  };
+  const options = { trigger: 'approval', actor } as const;
+  const saved = { payload: business.payload, state: business.state, eventNo: business.eventNo };
+  let late: boolean;
   try {
-    await postponeLateTransfer(tx, ctx, business);
+    late = await tx.transaction(async (savepoint) => {
+      const landing = await beginLanding(savepoint, ctx, business, options);
+      if (landing.late) await settle(savepoint, landing);
+      return !!landing.late;
+    });
   } catch (error) {
     const failure = activationFailureOf(error);
     if (!failure || !item) throw error;
+    Object.assign(business, saved);
     // 本命令结束时统一递增一次业务 revision，失败记录不另行递增。
     await recordActivationAttempt(
       tx,
@@ -310,22 +350,8 @@ async function approveEmploymentBusiness(tx: Tx, ctx: EmploymentContext, busines
     );
     return;
   }
-  if (!before.length) {
-    await materializeEmploymentRecord(tx, ctx, business);
-    await appendEmploymentState(tx, ctx, business, 'effective');
-    return;
-  }
-  const blocker = unresolvedPredecessor(before);
-  if (item && blocker) {
-    // 本命令结束时统一递增一次业务 revision，挂起记录不另行递增。
-    await recordActivationAttempt(
-      tx,
-      ctx,
-      item,
-      { outcome: 'suspended', trigger: 'approval', reason: PREDECESSOR_FAILED, blockedBy: blocker.failedId },
-      { bumpRevision: false },
-    );
-  }
+  // 非迟到落地仍在外层事务执行，其错误沿用原端口语义。
+  if (!late) await settle(tx, await beginLanding(tx, ctx, business, options));
 }
 
 /**
@@ -466,6 +492,7 @@ async function deleteEmploymentBusiness(
       await assertNoLinkedChanges(tx, ctx, record);
       await assertRegularizationNotPropagated(tx, ctx, business);
     }
+    if (!isExitKind(business.payload.kind)) await retainDeletedSource(tx, ctx, business);
     await insertEmploymentRow(tx, 'employment_record_tombstones', {
       id: randomUUID(),
       tenantId: ctx.tenantId,

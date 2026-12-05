@@ -416,10 +416,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementDimension': ['#sourceVisible'],
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementSourceAccess': [
     '#MOVEMENT_EMPLOY_TYPES',
+    '#MOVEMENT_GROUPS',
     '#SOURCE_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'packages/domain/src/personnel/fields.ts#PLACE_REGION_FIELD',
   ],
   'apps/api/src/modules/analytics/hr-movement-cohort.ts#sourceVisible': [
     'apps/api/src/modules/employment/context.ts#employmentCreator',
@@ -446,19 +448,22 @@ export const GRAPH: Graph = {
     'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
     'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
   ],
-  'apps/api/src/modules/analytics/hr-movement-report-query.ts#isAnnualOrMonthlyReport': ['#REPORTS'],
   'apps/api/src/modules/analytics/hr-movement-report-query.ts#movementFilters': [
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
     'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_EMPLOY_TYPES',
   ],
   'apps/api/src/modules/analytics/hr-movement-report-query.ts#movementReportQuery': [
     'apps/api/src/modules/analytics/component-export.ts#validateComponentExportQuery',
-    '#isAnnualOrMonthlyReport',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_GROUPS',
+    '#isMovementWorkbook',
     '#movementFilters',
     '#periodOf',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#uuidQuery',
   ],
   'apps/api/src/modules/analytics/hr-movement-report-query.ts#periodOf': ['#integer'],
+  'apps/api/src/modules/analytics/hr-movement-report-query.ts#requireOutflowTable': [
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_FEATURE_TABLE',
+  ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#dedupe': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
   ],
@@ -467,6 +472,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-movement-board.ts#establishmentColumns',
     '#table',
   ],
+  'apps/api/src/modules/analytics/hr-movement-report.ts#featureRows': [
+    'apps/api/src/modules/analytics/hr-movement-board.ts#NONE_LABEL',
+    'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
+  ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#flowColumns': [
     '#net',
     '#size',
@@ -474,11 +483,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#flowReportColumns': ['#flowColumns', '#flowDimension'],
   'apps/api/src/modules/analytics/hr-movement-report.ts#inflow': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
     '#count',
+    '#featureRows',
     '#profileColumns',
-    '#sequenceRows',
     '#table',
+    '#visibleFeatures',
     'packages/domain/src/hr-analysis/segments.ts#AGE_SEGMENTS',
     'packages/domain/src/hr-analysis/segments.ts#ageSample',
     'packages/domain/src/hr-analysis/segments.ts#ageSegment',
@@ -510,11 +519,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-movement-board.ts#exitReason',
     'apps/api/src/modules/analytics/hr-movement-board.ts#exitType',
     'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_FEATURE_TABLE',
     '#codeColumns',
     '#count',
+    '#featureRows',
     '#profileColumns',
-    '#sequenceRows',
     '#table',
+    '#visibleFeatures',
     'packages/domain/src/analytics/hr-movement.ts#MOVEMENT_RETIREMENT_TYPE',
     'packages/domain/src/hr-analysis/segments.ts#TENURE_SEGMENTS',
     'packages/domain/src/hr-analysis/segments.ts#segmentAverage',
@@ -532,11 +543,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-report.ts#reportWindow': [
     '#snapshotDays',
     'packages/domain/src/analytics/hr-movement.ts#yearMonths',
-  ],
-  'apps/api/src/modules/analytics/hr-movement-report.ts#sequenceRows': [
-    'apps/api/src/modules/analytics/hr-movement-board.ts#NONE_LABEL',
-    'apps/api/src/modules/analytics/hr-movement-board.ts#unique',
-    'packages/domain/src/hr-analysis/segments.ts#SEGMENT_NONE',
   ],
   'apps/api/src/modules/analytics/hr-movement-report.ts#sliceBy': ['#PARTS', '#dedupe'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': [
@@ -567,9 +573,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/hr-analysis/roster-csv.ts#exportLimitResponse',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
   ],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportFlowCsv': [
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#exportMovementCsv': [
+    '#MOVEMENT_ROW_HEADERS',
     'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv',
     'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_REPORT_OBJECT',
+  ],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#featureDictionary': [
+    'apps/api/src/modules/analytics/hr-structure.ts#jobDictionary',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#loadBoard': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovementRows',
@@ -597,13 +607,13 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#reportTables': [
     'apps/api/src/modules/analytics/hr-movement-board.ts#filterMovement',
     'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementSourceAccess',
-    'apps/api/src/modules/analytics/hr-movement-report-query.ts#isAnnualOrMonthlyReport',
+    'apps/api/src/modules/analytics/hr-movement-report-query.ts#requireOutflowTable',
     'apps/api/src/modules/analytics/hr-movement-report.ts#movementReport',
     'apps/api/src/modules/analytics/hr-movement-report.ts#reportWindow',
     '#currentReportScope',
+    '#featureDictionary',
     'apps/api/src/modules/analytics/hr-movement.ts#loadExitDictionaries',
     'apps/api/src/modules/analytics/hr-movement.ts#loadMovement',
-    'apps/api/src/modules/analytics/hr-structure.ts#jobDictionary',
     'apps/api/src/modules/analytics/hr-structure.ts#orgTree',
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement': [
@@ -649,11 +659,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#route:GET /api/tenant/analytics/hr-movement/reports/:report/export':
     [
-      'apps/api/src/modules/analytics/hr-movement-report-query.ts#isAnnualOrMonthlyReport',
+      'apps/api/src/modules/analytics/hr-movement-report-query.ts#isMovementWorkbook',
       'apps/api/src/modules/analytics/hr-movement-report-query.ts#movementReportQuery',
       '#HR_MOVEMENT_BASE',
       '#exportEstablishmentCsv',
-      '#exportFlowCsv',
+      '#exportMovementCsv',
       '#reportContext',
       '#reportTables',
       'apps/api/src/modules/analytics/stat-report-export.ts#exportMode',
@@ -677,26 +687,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement.ts#attributeExits': ['#latestPerEmployee'],
   'apps/api/src/modules/analytics/hr-movement.ts#attributeWindow': ['#attributeExits', '#latestPerEmployee'],
   'apps/api/src/modules/analytics/hr-movement.ts#exitRows': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
     'apps/api/src/modules/analytics/hr-dashboard.ts#exitSource',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_GROUP_COLUMN',
     'apps/api/src/modules/analytics/hr-movement-cohort.ts#hasMovementFilters',
     'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementCohortPredicate',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementDimension',
     '#EXIT_DATED',
     '#WORKING',
+    '#groupValueColumn',
     'apps/api/src/modules/employment/exit-queries.ts#candidates',
   ],
   'apps/api/src/modules/analytics/hr-movement.ts#exits': [
     'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
     '#PROFILE',
     '#exitRows',
-    'apps/api/src/modules/employment/read-model.ts#rowsOf',
-  ],
-  'apps/api/src/modules/analytics/hr-movement.ts#hires': [
-    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
-    'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
-    'apps/api/src/modules/analytics/hr-dashboard.ts#entriesFrom',
-    'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementCohortPredicate',
-    'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementDimension',
-    '#PROFILE',
+    '#groupValueColumn',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/analytics/hr-movement.ts#loadEstablishment': [
@@ -712,11 +718,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/hr-movement.ts#loadExitDictionaries': [
     'apps/api/src/modules/employment/exit-dictionaries.ts#listExitDictionary',
   ],
+  'apps/api/src/modules/analytics/hr-movement.ts#loadHireRows': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#employmentVisible',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#entriesFrom',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#MOVEMENT_GROUP_COLUMN',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementCohortPredicate',
+    'apps/api/src/modules/analytics/hr-movement-cohort.ts#movementDimension',
+    '#PROFILE',
+    '#groupValueColumn',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
   'apps/api/src/modules/analytics/hr-movement.ts#loadMovement': [
     '#attributeExits',
     '#attributeWindow',
     '#exits',
-    '#hires',
+    '#loadHireRows',
     '#snapshots',
     '#transfers',
     'apps/api/src/modules/transfer/configuration.ts#readTransferCatalog',

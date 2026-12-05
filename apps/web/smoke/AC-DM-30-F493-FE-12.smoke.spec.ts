@@ -2,7 +2,7 @@
 // 后端为 f493-live-server.mjs 的隔离库与真实执行器；列名对照模板接口下载件，不另抄一份。
 import { test, expect } from './fixtures.js';
 import { setupExits } from './exit-list-fixtures.js';
-import { importHeader, requiredRows } from './exit-import-fixtures.js';
+import { buildXlsx, importHeader, requiredRows } from './exit-import-fixtures.js';
 import { forwardImport, readDownload, spawnImportBackend, uploadImport, type LiveManifest } from './f493-live-spawn.js';
 import { readXlsx } from '../src/exit/xlsx-reader.js';
 
@@ -58,8 +58,45 @@ test('FE-12 真后端导入后在导入历史看到结果，错误报告与导�
   const template = await page.request.get(`${manifest.url}/api/tenant/employment/exits/import/template`);
   expect(template.ok()).toBe(true);
   const header = (await readXlsx(new Uint8Array(await template.body()))).rows[0]!.cells;
-  expect(source.rows[0]!.cells).toEqual(header);
+  expect(header).toEqual([...source.rows[0]!.cells, '工作地省份编码', '籍贯省份编码']);
   expect(source.rows.slice(1).map((item) => item.cells[1])).toEqual(['合成1', '合成2']);
   expect(await page.locator('body').textContent()).not.toMatch(/\b(running|succeeded|failed|EXIT_[A-Z_]+)\b/);
   expect(requests.filter((item) => item.path.endsWith('/batches')).map((item) => item.status)).toContain(200);
+});
+
+test('AC-HA-F605-06 弹窗展示 AA 公式和 AB 数值的独立错误，修正为文本后才能保存', async ({ page }) => {
+  await setupExits(page, [{ buttonCode: 'Employment.DimissionImport', level: 'list' }]);
+  const requests = await forwardImport(page, manifest);
+  await page.getByRole('button', { name: '导入历史离职人员', exact: true }).click();
+  const modal = page.getByRole('dialog');
+  const download = page.waitForEvent('download');
+  await modal.getByRole('button', { name: '下载模板' }).click();
+  const template = await readDownload(await download);
+  expect(template.rows[0]!.cells.slice(26)).toEqual(['工作地省份编码', '籍贯省份编码']);
+  const header = template.rows[0]!.cells;
+  const row = requiredRows(1)[0]!;
+  row[2] = 'synthetic.f605f2@example.com';
+  row[3] = manifest.departmentCode;
+  const invalid = await buildXlsx([header, row], {
+    rowsXml: '<row r="3"><c r="AA3" t="str"><f>"440000"</f><v>440000</v></c><c r="AB3"><v>110000</v></c></row>',
+  });
+  const pick = (buffer: Uint8Array) =>
+    modal.getByLabel('选择 Excel 文件').setInputFiles({
+      name: '合成省份导入.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(buffer),
+    });
+  const save = modal.getByRole('button', { name: /^保\s*存$/ });
+  await pick(invalid);
+  await expect(modal.getByText(/第 3 行.*AA.*工作地省份编码/)).toBeVisible();
+  await expect(modal.getByText(/第 3 行.*AB.*籍贯省份编码/)).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect(requests.filter(({ path }) => path.endsWith('/exits/import'))).toEqual([]);
+  await pick(await buildXlsx([header, [...row, '440000', '110000']]));
+  await expect(modal.getByText(/第 3 行/)).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(modal).toHaveCount(0);
+  expect(requests.filter(({ path }) => path.endsWith('/exits/import')).map(({ status }) => status)).toEqual([202]);
+  expect((await page.request.get(`${manifest.url}/__smoke/idle`)).ok()).toBe(true);
 });

@@ -31,7 +31,13 @@ function headerSheet(): StatSheet {
   return sheet;
 }
 
-export const templateWorkbook = (): Buffer => statWorkbook(headerSheet());
+/** F-605 §3.3：在既有模板出口启用 AA/AB 文本列，并保持错误文件的独立裁剪。 */
+export function templateWorkbook(): Buffer {
+  const sheet = headerSheet();
+  for (const { letter, name } of EXIT_IMPORT_PROVINCE_COLUMNS) sheet.set(`${letter}1`, name);
+  const first = EXIT_IMPORT_COLUMNS.length + 1;
+  return statWorkbook(sheet, [first, first + EXIT_IMPORT_PROVINCE_COLUMNS.length - 1]);
+}
 
 /**
  * 下载入口权限复核（设计 §8.2）：每次下载都按提交人“当前”权限判，不豁免提交人。
