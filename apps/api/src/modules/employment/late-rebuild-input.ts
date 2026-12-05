@@ -11,6 +11,7 @@ import {
   type RebuildStep,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { isEmployeeTransfer, POSITION_FIELD } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import type { RebuildActor } from './late-rebuild.js';
@@ -33,7 +34,7 @@ import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED } from './late-transfer.js';
 import { operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
-import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
+import { loadEmploymentCycle, materializeEmploymentRecord, projectRecordLanding } from './write-service.js';
 
 const BLOCKING_STATES = sql`('draft','in_review','approved','rejected')`;
 
@@ -327,21 +328,59 @@ async function readFact(
   return true;
 }
 
-async function plan(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness, input: RebuildInput) {
+async function plan(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  input: RebuildInput,
+  record: EmploymentRecord | null,
+) {
   const facts = new Map<string, RebuildFactResult>();
   const available = new Map<string, boolean>();
-  for (;;) {
-    const result = planLateRebuild(input.records, input.predecessor, business.id, facts, input.pendingCycleEmployType);
-    if ('steps' in result) return result.steps;
-    for (const fact of result.missing) {
-      const key = rebuildFactKey(fact);
-      if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
+  async function stepsFor(records: Plan[0], predecessor: Plan[1]) {
+    for (;;) {
+      const result = planLateRebuild(records, predecessor, business.id, facts, input.pendingCycleEmployType);
+      if ('steps' in result) return result.steps;
+      for (const fact of result.missing) {
+        const key = rebuildFactKey(fact);
+        if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
+      }
     }
   }
+  if (record || !(await isEmployeeTransfer(tx, ctx, business.id)))
+    return { steps: await stepsFor(input.records, input.predecessor) };
+
+  const index = input.records.findIndex(({ id }) => id === business.id);
+  const prefix = await stepsFor(input.records.slice(0, index + 1), input.predecessor);
+  const landing = prefix[index]!;
+  const previous = prefix[index - 1] ?? input.predecessor;
+  // F-036 §6.3：这里取已规划的前驱值，后续复制才能看见本人调动适用性折叠后的职位。
+  const projectedLanding = await projectRecordLanding(
+    tx,
+    ctx,
+    business,
+    {
+      staffId: input.cycle,
+      predecessor: { id: previous.id, staffId: input.cycle, ...snapshots(previous.values) },
+    },
+    rebuiltLanding(landing),
+  );
+  const following = await stepsFor(input.records.slice(index + 1), {
+    id: landing.id,
+    values: new Map(landing.values).set(POSITION_FIELD, projectedLanding.fields.positionId),
+  });
+  return { steps: [...prefix, ...following], projectedLanding };
 }
 
 function originRows(step: RebuildStep): FieldOriginDraft[] {
   return step.origins.map((origin) => ({ ...origin, sourceBusinessId: origin.sourceRecordId }));
+}
+
+function rebuiltLanding(step: RebuildStep) {
+  return {
+    ...snapshots(step.values),
+    origins: originRows(step).filter(({ originKind }) => originKind !== 'resolved'),
+  };
 }
 
 /** F-036 §6.4：只转换重建目标的拒绝。审批及落地其他权限错误仍沿用各自的语义。 */
@@ -438,7 +477,7 @@ export async function applyRebuildPlan(
   a: string,
   actor: RebuildActor,
 ) {
-  const steps = await plan(tx, ctx, business, input);
+  const { steps, projectedLanding } = await plan(tx, ctx, business, input, record);
   const authorizedTargets = new Map<string, EmploymentRecord>();
   // 按写入前的当前任职校验全部目标，避免 L 先落地后扩大操作人可见范围。
   for (const step of steps) {
@@ -452,9 +491,9 @@ export async function applyRebuildPlan(
       if (authorizedTargets.has(step.id)) await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
       continue;
     }
-    const next = snapshots(step.values);
-    const origins = originRows(step);
     if (record) {
+      const next = snapshots(step.values);
+      const origins = originRows(step);
       const end = input.records.find(({ id }) => id === step.id)!.to;
       if (step.changes.length)
         await validateNewEmploymentReferences(
@@ -476,7 +515,7 @@ export async function applyRebuildPlan(
     } else {
       await materializeEmploymentRecord(tx, ctx, business, {
         forwardUpdate: false,
-        rebuilt: { ...next, origins: origins.filter(({ originKind }) => originKind !== 'resolved') },
+        ...(projectedLanding ? { projectedLanding } : { rebuilt: rebuiltLanding(step) }),
       });
     }
 

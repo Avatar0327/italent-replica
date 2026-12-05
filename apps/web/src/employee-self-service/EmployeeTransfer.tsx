@@ -48,6 +48,7 @@ export function EmployeeTransfer({
           onReferenceQuery={state.referenceQuery}
         />
       )}
+      {!state.loadingPreview && state.model.preview?.positionCleared && <p role="status">{text.positionCleared}</p>}
       <p>{text.referenceBoundary}</p>
       <fieldset disabled>
         <legend>{text.partTime}</legend>

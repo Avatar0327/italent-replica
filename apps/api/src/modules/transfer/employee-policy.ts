@@ -30,7 +30,10 @@ export async function requireEmployeeTransferFields(
   fields: Partial<PresetFields>,
   employeeId?: string,
   requestFields: object = fields,
+  checkPosition = true,
 ) {
+  if (checkPosition && Object.hasOwn(requestFields, 'positionId'))
+    throw new AppError('FORBIDDEN', '本人调动的职位由 HR 补充');
   if ([...EMPLOYEE_READONLY_FIELDS].some((field) => Object.hasOwn(requestFields, field)))
     throw new AppError('FORBIDDEN', '员工调动的职务、职级和职务序列只读');
   if (!fields.directManagerId) return;
@@ -143,8 +146,8 @@ export async function requireEmployeeTransferBusiness(
   if (patch?.fields && Object.hasOwn(patch.fields, 'departmentId') && !Object.hasOwn(patch.fields, 'directManagerId'))
     delete (explicit as Record<string, unknown>).directManagerId;
   // J1：先定本次输入。只有单据本人才有同值放行；HR、审批人改这张单据照旧出现键即判。
-  const current =
-    patch && (await isOwnDraft(tx, ctx, payload.employeeId as string)) ? withoutSameValueFields(saved, patch) : patch;
+  const own = patch && (await isOwnDraft(tx, ctx, payload.employeeId as string));
+  const current = own ? withoutSameValueFields(saved, patch) : patch;
   await requireEmployeeTransferFields(
     tx,
     ctx,
@@ -152,6 +155,7 @@ export async function requireEmployeeTransferBusiness(
     { ...explicit, departmentId: saved.departmentId, ...current?.fields },
     payload.employeeId as string,
     current?.fields ?? {},
+    own === true,
   );
   await requireTrustedSavedFields(tx, ctx, businessId);
   return current;

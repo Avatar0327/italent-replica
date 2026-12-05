@@ -1,3 +1,6 @@
+import { employeePositionApplicability, POSITION_FIELD } from './employee-position.js';
+import { settleFieldValues } from '../employment/field-origin-store.js';
+import { applySettledFields } from '../employment/field-origin-write.js';
 import { validateProvinceCode } from '../insurance/province-code.js';
 import type { Tx } from '@italent/db';
 import { partTimePermissionCode, tenantLocalDate } from '@italent/domain';
@@ -48,7 +51,13 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
     await requireTransferEditedWrite(accessContext, input);
   }
   const employee = await readEmploymentEmployee(tx, ctx, employeeId);
-  const prepared = await prepareInheritance(tx, ctx, { ...input.employment, employeeId });
+  const inherited = await prepareInheritance(tx, ctx, { ...input.employment, employeeId });
+  const positionApplies =
+    input.initiator === 'employee' ? employeePositionApplicability(tx, ctx, inherited.effectiveDate) : undefined;
+  const settled = positionApplies
+    ? await settleFieldValues(tx, ctx, undefined, inherited, { pending: inherited.originPolicies, positionApplies })
+    : undefined;
+  const prepared = settled ? applySettledFields(inherited, settled) : inherited;
   const context = await transferTargetContext(tx, ctx, employeeId, input, prepared.fields.departmentId);
   // 未选部门的场景表单允许预览；有目标时与保存使用同一范围判定。
   if (prepared.fields.departmentId)
@@ -60,12 +69,21 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
     staffId: before?.staffId ?? '',
     predecessor: before,
   });
+  const positionCleared =
+    settled?.origins.some(({ fieldCode, originKind }) => fieldCode === POSITION_FIELD && originKind === 'fallback') ||
+    (await positionApplies?.(effective.fields.positionId, { fields: effective.fields, deferredFieldCodes: [] })) ===
+      false;
   const form = await resolveTransferForm(tx, ctx.tenantId, input.employment.formId);
+  const fieldModes = { ...prepared.formSnapshot.fieldModes };
+  if (positionApplies) delete fieldModes[POSITION_FIELD];
+  const displayed = { ...prepared, formSnapshot: { ...prepared.formSnapshot, fieldModes } };
   const settings = await readEmploymentSettings(tx, ctx.tenantId);
   const visible = (prefix: string, fields: object) =>
     Object.fromEntries(
       Object.entries(fields).filter(
-        ([field]) => !['hidden', 'absent'].includes(form.fieldModes[`${prefix}:${field}`] ?? 'editable'),
+        ([field]) =>
+          (!positionApplies || `${prefix}:${field}` !== POSITION_FIELD) &&
+          !['hidden', 'absent'].includes(form.fieldModes[`${prefix}:${field}`] ?? 'editable'),
       ),
     );
   // “兼职调整”区（R2-T05 §4.7）：兼职模块装配后才有；本人调动不开此区（DEC-200 / F-020）
@@ -81,10 +99,11 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
       employeeId,
       form: {
         ...form,
-        fieldModes: prepared.formSnapshot.fieldModes,
+        fieldModes,
         customFields: await getCustomFieldsForInheritance(tx, ctx.tenantId),
       },
-      ...inheritancePreview(prepared),
+      ...inheritancePreview(displayed),
+      ...(positionApplies ? { positionCleared } : {}),
       before: before
         ? { fields: visible('preset', before.fields), customFields: visible('custom', before.customFields) }
         : null,

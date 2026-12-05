@@ -69,6 +69,9 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
     return c.json({
       ...((await trimEmploymentResponse(deps, ctx, preview.value)) as object),
       form: visibleForm,
+      ...(preview.value.positionCleared !== undefined
+        ? { positionCleared: (viewable === undefined || viewable.has('departmentId')) && preview.value.positionCleared }
+        : {}),
       employeeRevision,
       allowDirectTransfer,
       allowedActions,
