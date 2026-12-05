@@ -317,13 +317,22 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
   const submitted = await lateApplication(w, person.employee.id);
   const late = entry === 'scheduler' ? await w.approve(submitted, '2026-10-01T02:00:00Z') : submitted;
   const other = direct ?? (await windowRecord(w, person.employee.id, kind));
-  // S2a′ 接管系统调度遇纯复制组织调整，另外七个场景仍沿用原失败回执。
-  if (kind === 'org_adjustment' && entry === 'scheduler') {
-    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({
-      activated: [late.id],
-      failed: [],
-      errors: [],
-    });
+  // 纯复制 O 位于 L 之前，前驱和值都没有变化。S2b′ 开放审批后，可信审批即使没有任职范围也能落地 L 自身。
+  if (kind === 'org_adjustment') {
+    if (entry === 'approval') {
+      const unchanged = await w.business(other.id);
+      expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('effective');
+      expect(await w.business(other.id)).toMatchObject({ revision: unchanged.revision, fields: unchanged.fields });
+      expect((await w.auditEvents(other.id)).some(({ action }) => action === 'employment.org-adjustment.rebased')).toBe(
+        false,
+      );
+    } else {
+      expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({
+        activated: [late.id],
+        failed: [],
+        errors: [],
+      });
+    }
     const records = await w.session.records(person.employee.id, '2026-10-10');
     expect(records.slice(-2).map(({ id, effectiveDate }) => [id, effectiveDate])).toEqual([
       [other.id, '2026-10-08'],

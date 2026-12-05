@@ -55,7 +55,7 @@ import {
   type VoidedApplication,
 } from './exit-void-applications.js';
 import { assertInternEndable } from './intern-eligibility.js';
-import { beginLanding, finishLanding, type RebuildActor } from './late-rebuild.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, type RebuildActor } from './late-rebuild.js';
 import { loadRetirementRequest, rederiveRetireType } from './retirement-application.js';
 import { createRetirementRehire } from './retirement-rehire.js';
 import { blockingPredecessors } from './linkage-dependency.js';
@@ -372,7 +372,7 @@ async function runSteps(
     releaseDate: exit.preReleaseDate,
   };
   const before: TimelineSegment[] = await loadTimelineSegments(tx, ctx, business.employeeId);
-  const landing = await beginLanding(tx, ctx, business, { ...options, actor: options.actor ?? null }, planned);
+  const landing = await beginLanding(tx, ctx, business, { ...options, actor: options.actor ?? EMPTY_ACTOR }, planned);
   const late = landing.exit;
   if (late.postponed) {
     await revalidateAfterPostponement(tx, ctx, business, exit, late.lastWorkDate, source);

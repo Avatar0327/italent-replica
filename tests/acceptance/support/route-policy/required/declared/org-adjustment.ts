@@ -16,6 +16,8 @@ export const ORG_ADJUSTMENT_DECLARED: ModuleDeclared = {
     'PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId',
     'POST /api/tenant/org-adjustment/adjustments/:id/transfer-items',
     'PATCH /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId',
+    'POST /api/tenant/org-adjustment/adjustments/:id/position-items',
+    'PATCH /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId',
     'GET /api/tenant/org-adjustment/adjustments/:id/preview/export',
   ],
 };

@@ -12,7 +12,8 @@ import {
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
-import { auditEmployment } from './context.js';
+import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
+import type { RebuildActor } from './late-rebuild.js';
 import { loadFieldOrigins, type FieldOriginDraft } from './field-origin-store.js';
 import { appendPayloadFieldOrigins } from './field-origin-write.js';
 import { availableForwardChanges } from './forward-references.js';
@@ -343,6 +344,45 @@ function originRows(step: RebuildStep): FieldOriginDraft[] {
   return step.origins.map((origin) => ({ ...origin, sourceBusinessId: origin.sourceRecordId }));
 }
 
+/** F-036 §6.4：只转换重建目标的拒绝。审批及落地其他权限错误仍沿用各自的语义。 */
+function rejectRebuildTarget(code: 'LINKED_RECORD_OUT_OF_SCOPE' | 'REBUILD_FIELD_WRITE_DENIED'): never {
+  throw new AppError('CONFLICT', '迟到重建目标不在操作权限内', {
+    activationFailure: { reason: 'RULE_REJECTED', detail: { code, affected: 1 } },
+  });
+}
+
+async function requireRebuildTarget(
+  tx: Tx,
+  ctx: EmploymentContext,
+  actor: RebuildActor,
+  target: EmploymentRecord,
+  step: RebuildStep,
+) {
+  if (actor.kind === 'system') return;
+  const scoped = { ...ctx, scope: actor.scope };
+  const before = target.fields.departmentId;
+  const after = snapshots(step.values).fields.departmentId;
+  if (
+    !(await employmentRecordVisibleTo(tx, scoped, target.employeeId, before, target.id)) ||
+    (after !== before && !(await employmentRecordVisibleTo(tx, scoped, target.employeeId, after, target.id)))
+  ) {
+    rejectRebuildTarget('LINKED_RECORD_OUT_OF_SCOPE');
+  }
+  // 人员状态与任职周期派生的 employType 属于系统字段；其余写入按实际改写字段校验。
+  const fields = step.changes.flatMap((code) => {
+    if (code.startsWith('custom:')) return [code];
+    if (code.startsWith('preset:') && code !== 'preset:employType') return [code.slice('preset:'.length)];
+    return [];
+  });
+  const payload = Object.fromEntries(fields.map((field) => [field, null]));
+  try {
+    if (fields.length) await requireEmploymentWrite({ ...scoped, authorize: actor.authorize }, 'update', payload);
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'FORBIDDEN') rejectRebuildTarget('REBUILD_FIELD_WRITE_DENIED');
+    throw error;
+  }
+}
+
 async function applyTarget(
   tx: Tx,
   ctx: EmploymentContext,
@@ -350,7 +390,6 @@ async function applyTarget(
   record: EmploymentRecord,
   step: RebuildStep,
 ) {
-  if (!step.origins.length && !step.skipped.length) return;
   const target = await lockEmploymentBusiness(tx, { ...ctx, expectedRevision: record.revision }, record.id);
   const next = snapshots(step.values);
   const origins = originRows(step);
@@ -397,11 +436,20 @@ export async function applyRebuildPlan(
   record: EmploymentRecord | null,
   input: RebuildInput,
   a: string,
+  actor: RebuildActor,
 ) {
   const steps = await plan(tx, ctx, business, input);
+  const authorizedTargets = new Map<string, EmploymentRecord>();
+  // 按写入前的当前任职校验全部目标，避免 L 先落地后扩大操作人可见范围。
+  for (const step of steps) {
+    if (step.id === business.id || (!step.origins.length && !step.skipped.length)) continue;
+    const target = input.targets.get(step.id)!;
+    await requireRebuildTarget(tx, ctx, actor, target, step);
+    authorizedTargets.set(step.id, target);
+  }
   for (const step of steps) {
     if (step.id !== business.id) {
-      await applyTarget(tx, ctx, business, input.targets.get(step.id)!, step);
+      if (authorizedTargets.has(step.id)) await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
       continue;
     }
     const next = snapshots(step.values);
