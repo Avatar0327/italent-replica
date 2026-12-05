@@ -96,6 +96,7 @@ it.each(cases)('AC-ORG-42 继承矩阵 / $field / $chain', async ({ field, chain
   expect(adjustments).toHaveLength(chain === 'F-006→F-007' ? 2 : 1);
   // 调动记录按矩阵不继承这些字段，创建时的组织调整据此为空（纯 F-007 复制调动记录，同样为空）。
   for (const record of adjustments) expect(read(record)).toEqual(null);
+  const expected = chain === 'F-007' ? hireValue : null;
   const result = await runEmploymentActivations(
     db,
     cmd(),
@@ -105,8 +106,8 @@ it.each(cases)('AC-ORG-42 继承矩阵 / $field / $chain', async ({ field, chain
   expect(result.runs[0]).toMatchObject({ failed: [], errors: [] });
   for (const record of adjustments) {
     const rebuilt = await w.record(record.id, '2026-10-09');
-    // 创建时没继承的字段，重建后仍为空（不从前驱补回）。
-    expect.soft(read(rebuilt), `组织调整 ${record.id} 的 ${field}`).toEqual(null);
+    // 表单类策略行（none）创建时没继承，重建后仍为空，不从前驱补回；纯 F-007 的策略行是 copy，跟随最终前驱（入职记录）。
+    expect.soft(read(rebuilt), `组织调整 ${record.id} 的 ${field}`).toEqual(expected);
     expect.soft(rebuilt.fields.place).toBe('原地点');
     // 系统派生的雇佣关系不被清成空。
     expect.soft(rebuilt.fields.employType, `组织调整 ${record.id} 的 employType`).toBe('internal');

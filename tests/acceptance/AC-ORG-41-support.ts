@@ -80,17 +80,6 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
           ORDER BY seq`),
       ),
     );
-  const counts = (id: string) =>
-    withTenant(db, w.tenant.id, async (tx) => {
-      const [row] = resultRows<{ versions: number; origins: number; commands: number }>(
-        await tx.execute(sql`SELECT
-          (SELECT count(*)::int FROM employment_payload_versions WHERE tenant_id=${w.tenant.id} AND business_id=${id}) AS versions,
-          (SELECT count(*)::int FROM employment_field_origins WHERE tenant_id=${w.tenant.id} AND business_id=${id}) AS origins,
-          (SELECT count(*)::int FROM employment_propagation_commands WHERE tenant_id=${w.tenant.id}
-            AND employee_id=${person.id}) AS commands`),
-      );
-      return row!;
-    });
   /** HR 更正历史记录（入职 H）；此时 O 已生效，H 不再是当前记录，不向后传播。 */
   const editHire = async (fields: Record<string, unknown>) => {
     w.setNow('2026-10-09T01:00:00Z');
@@ -129,7 +118,6 @@ export async function sequenceScene(db: Db, label: string, source: SyncSource) {
     o2,
     read,
     originsOf,
-    counts,
     editHire,
     run,
     changeSequence,

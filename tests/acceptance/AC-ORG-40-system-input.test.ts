@@ -187,6 +187,7 @@ it.each([
   expect((await w.records(person.id, '2026-10-10')).find((r) => r.isCurrent)).toMatchObject({
     id: transfer.id,
     effectiveDate: '2026-10-10',
-    fields: { remarks: '仅改备注的迟到调动', place: '原地点' },
+    // L 落在组织调整之后，工作地跟随它的前驱（组织调整的最终值）。
+    fields: { remarks: '仅改备注的迟到调动', place: '最终 B' },
   });
 });

@@ -49,33 +49,23 @@ it.each([
   const after = await state();
 
   const audits = await w.auditEvents(late.id);
-  if (day === a) {
-    expect(run).toMatchObject({ failed: [], errors: [] });
-    expect(business).toMatchObject({ effectiveDate: a, activation: { status: 'effective' } });
-    expect(after.timeline.find(({ id }) => id === late.id)).toMatchObject({ date: a });
-    expect(after.payloads).toHaveLength(before.payloads.length + 1);
-    expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toHaveLength(1);
-    expect(after.payloads.filter(({ id }) => id === adjustment.id)).toEqual(
-      before.payloads.filter(({ id }) => id === adjustment.id),
-    );
-  } else {
-    expect.soft(run).toMatchObject({ failed: [late.id], errors: [] });
-    expect.soft(business).toMatchObject({ effectiveDate: p, activation: { failureReason: 'REBUILD_REQUIRED' } });
-    expect.soft(after).toEqual(before);
-    expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toMatchObject([
-      {
-        after: {
-          reason: 'REBUILD_REQUIRED',
-          detail: {
-            plannedEffectiveDate: p,
-            executionDate: a,
-            blockers: [expect.objectContaining({ id: adjustment.id })],
-          },
-        },
-      },
-    ]);
-    expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual([]);
-  }
+  // F-036 S3′（DEC-278②）：窗口内带人工覆盖（hr-record）的组织调整不再挡住迟到调动，改为落地时重建，
+  // 人工值保持；原先 C / C′ 在此记 REBUILD_REQUIRED，现与 C′ 空区间同一结果。
+  expect(run).toMatchObject({ failed: [], errors: [] });
+  expect(business).toMatchObject({ effectiveDate: a, activation: { status: 'effective' } });
+  expect(after.timeline.find(({ id }) => id === late.id)).toMatchObject({ date: a });
+  // 空区间：只多迟到调动一条改期版本；原区间非空：迟到调动多一条改期版本与一条重建版本，组织调整随前驱换回入职记录多一条。
+  expect(after.payloads).toHaveLength(before.payloads.length + (day === a ? 1 : 3));
+  expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toHaveLength(1);
+  expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toEqual([]);
+  const placeOrigins = (state: typeof after) =>
+    state.origins.filter(({ id, field }) => id === adjustment.id && field === 'preset:place');
+  // 人工补录的工作地（hr-record）重建后保持，不追加来源行；空区间时组织调整在 a 当天、不在重建范围。
+  expect(placeOrigins(after)).toEqual(placeOrigins(before));
+  expect((await w.session.record(adjustment.id)).fields.place).toBe('人工补录地点');
+  expect(after.payloads.filter(({ id }) => id === adjustment.id)).toHaveLength(
+    before.payloads.filter(({ id }) => id === adjustment.id).length + (day === a ? 0 : 1),
+  );
 });
 
 it.each([
@@ -116,25 +106,6 @@ it.each([
   expect(after.origins).toEqual(before.origins);
   expect(after.timeline).toEqual(before.timeline);
   expect((await w.business(predecessor.id)).activation).toEqual(prior);
-  if (window) {
-    expect.soft(approved.activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
-    expect.soft(approved.effectiveDate).toBe(p);
-    expect.soft(after.payloads).toEqual(before.payloads);
-    expect.soft(reschedules).toEqual([]);
-    expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toMatchObject([
-      {
-        after: {
-          reason: 'REBUILD_REQUIRED',
-          detail: {
-            plannedEffectiveDate: p,
-            executionDate: a,
-            blockers: [expect.objectContaining({ id: adjustment.id })],
-          },
-        },
-      },
-    ]);
-    return;
-  }
   expect.soft(approved.effectiveDate).toBe(a);
   expect.soft(after.payloads).toHaveLength(before.payloads.length + 1);
   expect.soft(reschedules).toHaveLength(1);
@@ -164,10 +135,11 @@ it.each([
   expect(settled.commands.filter(({ trigger }) => trigger === 'late-execution')).toEqual([
     { source: late.id, trigger: 'late-execution', targets: 0 },
   ]);
+  // 原区间非空时，组织调整带人工覆盖（hr-record）：重建后保持人工值；原区间为空时它没有覆盖，跟随更正后的前驱。
   expect(settled.payloads.filter(({ id }) => id === adjustment.id)).toHaveLength(
-    beforeScheduler.payloads.filter(({ id }) => id === adjustment.id).length + 1,
+    beforeScheduler.payloads.filter(({ id }) => id === adjustment.id).length + (window ? 0 : 1),
   );
-  expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(adjustment.id)).fields.place).toBe(window ? '人工补录地点' : '更正地点');
 });
 
 it('AC-TRF-74 段 ④ 写到中途失败时，改期、载荷、时间轴及台账一起回滚', async () => {
