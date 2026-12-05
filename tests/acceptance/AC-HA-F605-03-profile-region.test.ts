@@ -3,7 +3,7 @@ import { bootstrapTenantAdmin, createPermissionAuthorizer } from '@italent/api';
 import { grantMembership, pgErrorCode, sql, withTenant } from '@italent/db';
 import { CONTRACT_OBJECT, PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
 import { rows } from '../../apps/api/src/modules/personnel/store.js';
 import { installMissingSeeds } from '../../apps/api/src/seeds/index.js';
@@ -259,6 +259,149 @@ it('AC-HA-F605-05 两类转正申请按真实范围和独立字段权保存、�
   });
   expect([403, 404]).toContain(denied.status);
   expect(await w.revision(employee.id)).toBe(revision);
+});
+
+describe('AC-HA-F605-05 直接转正命令的省份字段矩阵', () => {
+  let app: Awaited<ReturnType<typeof fixture>>;
+  async function directFixture(scoped = false) {
+    const owner = await fixture(undefined, scoped);
+    await withTenant(owner.db, owner.as.tenant, (tx) =>
+      installMissingSeeds(
+        tx,
+        { tenantId: owner.as.tenant, actorUserId: null, now: NOW, commandId: randomUUID() },
+        { modules: ['employment-probation'] },
+      ),
+    );
+    return owner;
+  }
+  beforeAll(async () => {
+    app = await directFixture();
+  });
+
+  async function subject(kind: 'regularization' | 'intern_regularization', owner = app) {
+    const { w } = owner.c;
+    const hr = kind === 'regularization';
+    const employType = hr ? 'internal' : 'intern';
+    const { employee, hireId } = await w.hire('合成直接转正', employType, {
+      fields: { departmentId: w.org.id, employType, [workplace]: native },
+      ...(hr ? { probation: true, probationMonths: 2 } : {}),
+    });
+    const revision = await w.revision(employee.id);
+    const effectiveDate = '2026-10-01';
+    const item = { employeeId: employee.id, revision };
+    const batch = (items: object[], mode = 'direct') =>
+      owner.request('POST', employment + '/regularizations', {
+        body: { mode, effectiveDate, probationResult: 'normal', items },
+      });
+    const submit = (value: unknown, idempotencyKey?: string) => {
+      const fields = value === undefined ? {} : { fields: { [workplace]: value } };
+      return hr
+        ? owner.request('POST', employment + '/regularizations', {
+            idempotencyKey,
+            body: { mode: 'direct', effectiveDate, probationResult: 'normal', items: [{ ...item, ...fields }] },
+          })
+        : owner.request('POST', employment + '/interns/' + employee.id + '/regularize', {
+            ifMatch: revision,
+            idempotencyKey,
+            body: { effectiveDate, departmentId: w.org.id, probation: false, ...fields },
+          });
+    };
+    const records = async () =>
+      json<{ items: { id: string; fields: Record<string, unknown> }[] }>(
+        await owner.request('GET', employment + '/employees/' + employee.id + '/records'),
+      );
+    return { employee, hireId, revision, item, batch, submit, records, hr, w };
+  }
+
+  describe.each(['regularization', 'intern_regularization'] as const)('%s', (kind) => {
+    it.each([place, null, undefined])('按输入 %s 落库并回读任职', async (value) => {
+      const s = await subject(kind);
+      const result = await json<{ id?: string; items?: { businessId: string }[] }>(
+        await s.submit(value),
+        s.hr ? 200 : 201,
+      );
+      const businessId = s.hr ? result.items?.[0]?.businessId : result.id;
+      expect(businessId).toBeTruthy();
+      const saved = await json(await app.request('GET', employment + '/businesses/' + businessId));
+      const expected = value === undefined ? native : value;
+      expect(saved).toMatchObject({ kind, status: 'effective', record: { fields: { [workplace]: expected } } });
+      expect((await s.records()).items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: s.hireId, fields: expect.objectContaining({ [workplace]: native }) }),
+        ]),
+      );
+    });
+
+    it.each([
+      ['440100', 'REGION_NOT_PROVINCE'],
+      ['999999', 'REGION_CODE_NOT_FOUND'],
+      [440000, 'REGION_CODE_INVALID'],
+    ])('拒绝非法编码 %s', async (value, reason) => {
+      const s = await subject(kind);
+      expect(await json(await s.submit(value), 400)).toMatchObject({
+        error: { code: 'VALIDATION_FAILED', details: { field: workplace, reason } },
+      });
+      expect(await s.w.revision(s.employee.id)).toBe(s.revision);
+    });
+
+    it('看全范围、旧工作地及籍贯字段权不能代替省份编辑权，撤权后重放同样拒绝', async () => {
+      const s = await subject(kind);
+      const idempotencyKey = randomUUID();
+      try {
+        await app.grantWorkplace(true, false);
+        expect(await json(await s.submit(place, idempotencyKey), 403)).toMatchObject({
+          error: { code: 'FORBIDDEN' },
+        });
+        expect(await s.w.revision(s.employee.id)).toBe(s.revision);
+        await app.grantWorkplace(true, true);
+        await json(await s.submit(place, idempotencyKey), s.hr ? 200 : 201);
+        await app.grantWorkplace(true, false);
+        expect(await json(await s.submit(place, idempotencyKey), 403)).toMatchObject({
+          error: { code: 'FORBIDDEN' },
+        });
+      } finally {
+        await app.grantWorkplace(true, true);
+      }
+    });
+  });
+
+  it('字段编辑权不能替代当前人员范围，撤范围后同键不能拿到回执', async () => {
+    const scoped = await directFixture(true);
+    const hr = await subject('regularization', scoped);
+    const intern = await subject('intern_regularization', scoped);
+    const key = randomUUID();
+    await json(await hr.submit(place, key));
+    await json(await scoped.setScope(scoped.c.w.other.id, 1));
+    expect(await json(await hr.submit(place, key), 404)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await json(await intern.submit(place), 404)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await intern.w.revision(intern.employee.id)).toBe(intern.revision);
+  });
+
+  it('批量直接转正及批量申请还是严格字段白名单', async () => {
+    const first = await subject('regularization');
+    const second = await subject('regularization');
+    const fields = { [workplace]: place };
+    for (const response of [
+      await first.batch([{ ...first.item, fields }, second.item]),
+      await first.batch([{ ...first.item, fields }], 'application'),
+      await first.batch([{ ...first.item, fields }, second.item], 'application'),
+    ]) {
+      expect(await json(response, 400)).toMatchObject({
+        error: {
+          code: 'VALIDATION_FAILED',
+          details: expect.arrayContaining([
+            expect.objectContaining({
+              code: 'unrecognized_keys',
+              keys: ['fields'],
+              path: ['items', 0],
+            }),
+          ]),
+        },
+      });
+    }
+    expect(await first.w.revision(first.employee.id)).toBe(first.revision);
+    expect(await second.w.revision(second.employee.id)).toBe(second.revision);
+  });
 });
 
 it('AC-HA-F605-03 HR 首写、旧文本编辑沿用、重聘继承、显式清空，各版本保留', async () => {

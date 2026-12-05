@@ -14,6 +14,7 @@ import { defaultRegularizationDate, tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
+import { provinceCodeError } from '../insurance/province-code.js';
 import { employmentApprovalHooks } from './approval-hooks.js';
 import { auditEmployment, requireEmployeeInScope } from './context.js';
 import {
@@ -22,6 +23,7 @@ import {
   DepartmentDisabledError,
   departmentDisabledMessage,
 } from './department-disabled-error.js';
+import { presetFieldsSchema } from './fields.js';
 import { loadProbationCycle } from './probation.js';
 import { requireEnabledProbationEntry } from './probation-results.js';
 import {
@@ -180,25 +182,37 @@ export async function updateRegularizationApplication(
 
 export const MAX_BATCH_REGULARIZATION = 100;
 
+const itemSchema = z.strictObject({ employeeId: z.string().refine(isUuid), revision: z.int().min(0) });
 const schema = z.strictObject({
   mode: z.enum(['direct', 'application']),
   effectiveDate: z.iso.date().optional(),
   probationResult: z.string().trim().min(1).max(100).optional(),
-  items: z
-    .array(z.strictObject({ employeeId: z.string().refine(isUuid), revision: z.int().min(0) }))
-    .min(1)
-    .max(MAX_BATCH_REGULARIZATION),
+  items: z.array(itemSchema).min(1).max(MAX_BATCH_REGULARIZATION),
 });
-export type RegularizationInput = z.infer<typeof schema>;
+// F-605 §3.1：仅单人直接转正接收省份，批量和申请继续使用原严格结构。
+const singleDirectSchema = schema.extend({
+  mode: z.literal('direct'),
+  items: z.tuple([itemSchema.extend({ fields: presetFieldsSchema.pick({ placeRegionCode: true }).optional() })]),
+});
+type RegularizationItem = z.infer<typeof singleDirectSchema>['items'][number];
+export type RegularizationInput = Omit<z.infer<typeof schema>, 'items'> & { items: RegularizationItem[] };
+
+function isSingleDirect(raw: unknown) {
+  const request = raw as { mode?: unknown; items?: unknown } | null | undefined;
+  return request?.mode === 'direct' && Array.isArray(request.items) && request.items.length === 1;
+}
 
 export function parseRegularizationInput(raw: unknown): RegularizationInput {
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success)
+  const parsed = (isSingleDirect(raw) ? singleDirectSchema : schema).safeParse(raw);
+  if (!parsed.success) {
+    if (parsed.error.issues.some(({ path }) => path.join('.') === 'items.0.fields.placeRegionCode'))
+      throw provinceCodeError('placeRegionCode', 'REGION_CODE_INVALID');
     throw new AppError(
       'VALIDATION_FAILED',
       `转正须填写方式、试用结果与 1～${MAX_BATCH_REGULARIZATION} 名员工`,
       parsed.error.issues,
     );
+  }
   const ids = parsed.data.items.map((item) => item.employeeId.toLowerCase());
   if (new Set(ids).size !== ids.length)
     throw new AppError('VALIDATION_FAILED', '同一员工不能在一次转正中重复出现', { reason: 'DUPLICATE_EMPLOYEE' });
@@ -246,6 +260,7 @@ async function regularizeOne(
     kind: 'regularization',
     mode: input.mode,
     probationResult: input.probationResult,
+    ...(item.fields ? { fields: item.fields } : {}),
     ...(input.effectiveDate ? { effectiveDate: input.effectiveDate } : {}),
   });
 }
@@ -289,6 +304,9 @@ export async function regularizeEmployees(tx: Tx, ctx: EmploymentContext, input:
       });
     } catch (error) {
       if (!(error instanceof AppError)) throw error;
+      // 单人直接转正的省份错误采用 F-605 §2 的字段级 HTTP 400，其余业务失败沿用逐人回执。
+      const details = error.details as { field?: string } | undefined;
+      if (error.code === 'VALIDATION_FAILED' && details?.field === 'placeRegionCode') throw error;
       receipts.set(item.employeeId, {
         employeeId: item.employeeId,
         status: 'failed',

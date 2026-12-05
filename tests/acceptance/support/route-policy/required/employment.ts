@@ -2725,6 +2725,7 @@ export const EMPLOYMENT: RequiredTable = {
           '/interns/:id/regularize',
           "const ctx = await readContext(c, deps, 'object.create', revision(c), id)",
         ),
+        at(INTERN, 'POST', '/interns/:id/regularize', 'const business = regularizationBusiness(input)'),
         READ,
         WRITE_OBJECT,
       ],
@@ -3900,6 +3901,7 @@ export const EMPLOYMENT: RequiredTable = {
       ['object:readContext(object.*)', 'objectOp:TenantBase.EmploymentRecord:create', 'object:object.* 动作'],
       [
         at(PROBATION, 'POST', '/regularizations', "const ctx = await readContext(c, deps, 'object.create')"),
+        at(PROBATION, 'POST', '/regularizations', 'const fields = input.items[0]?.fields'),
         READ,
         WRITE_OBJECT,
       ],

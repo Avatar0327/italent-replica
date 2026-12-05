@@ -4,6 +4,7 @@
  * 人事报表 3 张与员工花名册（沿用既有接口，目录只引用）。每列声明受哪个对象的哪个字段权约束，列表与导出共用。
  */
 import {
+  EMPLOY_TYPE_LABELS,
   ROSTER_COLUMNS,
   ROSTER_EMPLOY_TYPES,
   ROSTER_EMPLOYEE_STATUSES,
@@ -288,7 +289,7 @@ const CELL_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = 
     intern_regularization: '实习转正',
     part_time: '兼职',
   },
-  employType: { internal: '内部员工', intern: '实习生', external: '外部人员' },
+  employType: EMPLOY_TYPE_LABELS,
 };
 
 /** 报表导出单元格里的码值转中文（花名册类的列沿用 rosterCellText）。 */

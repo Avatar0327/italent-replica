@@ -35,7 +35,7 @@ import {
 } from './intern-create.js';
 import { projectInternProfile } from './intern-profile.js';
 import { internRowActions } from './intern-actions.js';
-import { internRegularizationInput, regularizationBusiness, regularizeIntern } from './intern-regularization.js';
+import { parseInternRegularizationInput, regularizationBusiness, regularizeIntern } from './intern-regularization.js';
 import { internTerminationGate, internTerminationInput, terminateIntern } from './intern-termination.js';
 import { INTERN_SORT_FIELDS, listInternView, type InternViewItem, type InternViewSort } from './intern-views.js';
 import { matchRehire, rehireMatchInput } from './rehire-match.js';
@@ -57,7 +57,7 @@ export function registerInternRoutes(router: Hono<TenantEnv>, deps: TenantRouteD
   router.post('/interns/:id/regularize', async (c) => {
     const id = uuidParam(c);
     const ctx = await readContext(c, deps, 'object.create', revision(c), id);
-    const input = parse(internRegularizationInput, await jsonBody(c));
+    const input = parseInternRegularizationInput(await jsonBody(c));
     // 字段写权限按实际写入的任职字段校验，口径同通用新增
     const business = regularizationBusiness(input);
     await requireEmploymentWrite(ctx, 'create', business, 'Employment.Create');
