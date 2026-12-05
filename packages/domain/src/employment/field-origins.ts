@@ -14,6 +14,11 @@ export const FIELD_ORIGIN_OVERRIDES = [
   'retain',
 ] as const;
 export const FIELD_ORIGIN_ANCHORS = ['derive', 'derive-edit', 'sequence-sync'] as const;
+/**
+ * 由来源记录向后传播写下的覆盖（向后更新与连带派生）。来源最终不在目标之前（迟到调动改期到目标之后）时，
+ * 这些行作废，不再是有效来源（F-036 §6.5.2），判定见 API 层 `liveOriginSql`。
+ */
+export const SOURCE_PROPAGATED_KINDS = ['forward-update', 'derive-edit'] as const;
 export type FieldOriginPolicy = (typeof FIELD_ORIGIN_POLICIES)[number];
 export type FieldOriginKind =
   FieldOriginPolicy | (typeof FIELD_ORIGIN_OVERRIDES)[number] | 'resolved' | 'fallback' | 'restore';

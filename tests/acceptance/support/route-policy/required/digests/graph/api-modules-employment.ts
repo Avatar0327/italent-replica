@@ -4532,12 +4532,19 @@ export const GRAPH: Graph = {
     '#requireKey',
   ],
   'apps/api/src/modules/employment/field-origin-store.ts#applicabilityOf': ['#applicability'],
+  'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql': [
+    '#finalTimelineSql',
+    '#textList',
+    'packages/domain/src/employment/field-origins.ts#SOURCE_PROPAGATED_KINDS',
+  ],
   'apps/api/src/modules/employment/field-origin-store.ts#loadDerivationAnchors': [
+    '#liveOriginSql',
     '#selectOrigins',
     '#textList',
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
   'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOriginRows': [
+    '#liveOriginSql',
     '#selectOrigins',
     '#textList',
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_OVERRIDES',
@@ -5216,6 +5223,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
+    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#applyRebuildPlan': [
     'apps/api/src/modules/employment/configuration.ts#getCustomFieldsForInheritance',
     'apps/api/src/modules/employment/field-origin-write.ts#appendPayloadFieldOrigins',
@@ -5245,6 +5255,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#derivedFieldsOf': [
+    '#DERIVATIONS',
+    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#followingRecords': [
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -5258,33 +5273,54 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#operationKey',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#keptValuesOf': [
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
+    'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql',
+    '#REBUILDABLE_KINDS',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originalPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#timelinePosition',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#plan': [
+    '#readDerivation',
     '#readFact',
     'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild',
+    'packages/domain/src/employment/late-rebuild-plan.ts#rebuildDerivationKey',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#readConfig': [
+    'apps/api/src/modules/employment/field-derivations.ts#resolveDerivation',
+    'apps/api/src/modules/job/read-model.ts#loadJobObject',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#readDerivation': [
+    'apps/api/src/modules/employment/field-origin-store.ts#loadDerivationAnchors',
+    '#readConfig',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readFact': [
     'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges',
     'apps/api/src/modules/employment/reporting-cycle.ts#findReportingCycle',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readFinalOrder': [
+    'apps/api/src/modules/employment/field-origin-store.ts#finalTimelineSql',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'apps/api/src/modules/employment/timeline.ts#timelinePosition',
+    'apps/api/src/modules/employment/timeline.ts#finalTimelineOrder',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
+    '#derivedFieldsOf',
     '#followingRecords',
     '#hasReplayCommand',
     '#hasUncoveredBusiness',
+    '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#originalPoint',
     '#readFinalOrder',
+    '#rebuildFieldsOf',
     '#values',
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
@@ -5292,6 +5328,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildFieldsOf': [
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
     'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
@@ -9042,6 +9081,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/timeline.ts#employmentTimelineNeighbors': ['#neighborsAt', '#timelinePosition'],
+  'apps/api/src/modules/employment/timeline.ts#finalTimelineOrder': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#timelinePosition',
+    '#yieldingSql',
+  ],
   'apps/api/src/modules/employment/timeline.ts#insertEmploymentTimeline': [
     '#neighborsAt',
     '#shiftSameDay',
@@ -9071,6 +9115,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/timeline.ts#shiftSameDay': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#yieldingSql',
   ],
   'apps/api/src/modules/employment/timeline.ts#timelinePosition': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
