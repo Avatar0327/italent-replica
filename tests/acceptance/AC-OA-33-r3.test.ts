@@ -293,12 +293,20 @@ it('P2-11 只有无人任职的启用职位：目标部门无同名 → 复制 +
   expect(await w.orgAt(w.src)).toMatchObject({ enabled: false });
 });
 
-it('P2-11 反：无人任职的启用职位在目标部门已有唯一同名同职务 → 只停用，不复制', async () => {
+it('P2-11 反：无人任职的启用职位在目标部门已有唯一同名同职务 → 只停用，不复制；匹配保持时执行成功', async () => {
   const w = await world('r3-p211-match');
   const pSrc = await w.position(w.src, '职位甲');
-  await w.position(w.b, '职位甲');
+  const match = await w.position(w.b, '职位甲');
   await ok(await w.addStop(), 201);
   expect((await w.positionRows()).map((r) => [r.adjust_type, r.target_position_id])).toEqual([[3, pSrc.id]]);
+  // 第 4 轮：执行期在落点段按正式目标重判，匹配仍成立 → 整组成功，B 只有原匹配职位
+  await w.approve();
+  expect((await w.run()).completed).toEqual([w.view.id]);
+  expect((await w.positionRows()).map((r) => [r.execution_result, r.execution_reason])).toEqual([[1, null]]);
+  expect(await w.enabledOf(pSrc.id)).toBe(false);
+  expect(await w.enabledOf(match.id)).toBe(true);
+  expect(await namedCount(w, w.b, '职位甲')).toBe(1);
+  expect(await w.orgAt(w.src)).toMatchObject({ enabled: false });
 });
 
 /** 同键重放：同一请求体、同一 If-Match、同一幂等键。 */
