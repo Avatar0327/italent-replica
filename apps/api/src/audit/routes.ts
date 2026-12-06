@@ -9,17 +9,7 @@
  * 在分页之前完成；配置类对象（DEC-203）持日志审计即可见。失败命令审计不含业务字段值，路径里的对象编号打码。
  * 时间条件为租户时区的业务日期，受租户保留期约束（一次最多查 queryMonths 个月，最远 retainMonths 个月）。
  */
-import {
-  auditCommandFailures,
-  auditEvents,
-  auditOperationLogs,
-  and,
-  desc,
-  eq,
-  lte,
-  sql,
-  withTenant,
-} from '@italent/db';
+import { auditCommandFailures, auditEvents, auditOperationLogs, and, desc, eq, sql, withTenant } from '@italent/db';
 import {
   AUDIT_BEHAVIOR_LABELS,
   AUDIT_BEHAVIORS,
@@ -180,15 +170,13 @@ function registerTaskLogs(router: Hono<TenantEnv>, deps: TenantRouteDeps): void 
     filters.push(await survey360FailureVisibility(deps, ctx, sql`${auditCommandFailures.path}`));
     return c.json(
       await withTenant(deps.db, ctx.tenantId, async (tx) => {
-        const now = deps.clock();
-        const window = queryWindow(c, now, ctx.timezone, await tenantRetention(tx, ctx.tenantId));
+        const window = queryWindow(c, deps.clock(), ctx.timezone, await tenantRetention(tx, ctx.tenantId));
         const limit = pageLimit(c);
         const t = auditCommandFailures;
         const rows = await tx
           .select()
           .from(t)
-          // 拒绝边界内登记的拒绝记为对齐后的时刻（DEC-1124）：到该时刻才对审计读者可见，首次可读时点不早于回应
-          .where(and(...filters, ...pageConditions(c, t, window, ctx), lte(t.occurredAt, now)))
+          .where(and(...filters, ...pageConditions(c, t, window, ctx)))
           .orderBy(desc(t.occurredAt), desc(t.id))
           .limit(limit + 1);
         const page = paginate(rows, limit);

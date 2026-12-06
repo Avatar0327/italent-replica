@@ -83,7 +83,7 @@ interface FailClosed {
 const failClosedSlot = new AsyncLocalStorage<FailClosed>();
 
 /**
- * 拒绝边界（DEC-1123）：起点到截止时刻的固定时长，其中最后 SETTLE_MS 留给取消、事务退出与失败审计，其余是复核预算。
+ * 拒绝边界（DEC-1123）：起点到截止时刻的固定时长，其中最后 SETTLE_MS 留给取消与事务退出，其余是复核预算。
  * 依据：正常情况下起点之后的检查连同复核在数十毫秒内（F-617c 第 11 轮实测），预算与余量各留数倍；截止时刻即这类拒绝的固定时延。
  */
 const BOUNDARY_MS = 800;
@@ -92,8 +92,9 @@ const CANCEL_RETRY_MS = 10;
 
 /**
  * 开启拒绝边界（DEC-1123）：从此刻起计时。此后登记失败即关的拒绝（未获披露授权的拒绝）不论在哪一步、经过多少语句，
- * 都在事务回滚、锁释放与失败审计之后，于应用层等到同一截止时刻再回应：不在事务里等，不延长持锁。同一次执行只认第一次开启。
- * 失败审计对外的时间也记为该截止时刻（请求时钟下），不记真实写入时点（DEC-1124）。
+ * 都在事务回滚、锁释放之后，于应用层等到同一截止时刻，再提交失败审计并回应：不在事务里等，不延长持锁。同一次执行只认
+ * 第一次开启。失败审计对外的时间记为该截止时刻（请求时钟下），不记真实写入时点（DEC-1124）；记录以提交为可见边界，
+ * 两侧都不早于截止时刻可读，不靠比较读写节点的时钟（DEC-1126）。
  */
 export function openRejectionBoundary() {
   const slot = failClosedSlot.getStore();
@@ -142,16 +143,16 @@ export async function recheckWithinBoundary<T>(tx: Tx, recheck: () => Promise<T>
   }
 }
 
-/** 登记的拒绝在事务退出、失败审计之后，于应用层等到拒绝边界的截止时刻再交出（DEC-1123）；未开启或已过截止原样交出。 */
-async function atBoundary<E>(slot: FailClosed, error: E): Promise<E> {
-  const wait = slot.error && slot.deadline !== undefined ? slot.deadline - performance.now() : 0;
+/**
+ * 登记的拒绝在业务事务退出后，于应用层按单调时钟等到拒绝边界的截止时刻，返回对外的失败审计时间（对齐后的时刻，DEC-1124），
+ * 随后才提交失败审计并回应（DEC-1123、DEC-1126）：审计提交即对审计读者可见，两侧都在截止之后。已过截止不等。
+ * 未登记或未开启边界的失败不等，返回空，照常取写入时的请求时钟。
+ */
+async function untilBoundary(slot: FailClosed): Promise<Date | undefined> {
+  if (!slot.error || slot.deadline === undefined) return undefined;
+  const wait = slot.deadline - performance.now();
   if (wait > 0) await sleep(wait);
-  return error;
-}
-
-/** 与 atBoundary 同条件：登记的拒绝的失败审计记为对齐后的时刻（DEC-1124）；其余失败照常取写入时的请求时钟。 */
-function alignedTime(slot: FailClosed): Date | undefined {
-  return slot.error && slot.deadline !== undefined ? slot.alignedAt : undefined;
+  return slot.alignedAt;
 }
 
 /**
@@ -260,9 +261,10 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS) >= 500;
     const rollbackHttpStatus =
       failure.outcome === 'storage_unwritable' ? 503 : (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS);
+    // 登记的拒绝先等到截止时刻，再提交失败审计：提交即可见边界（DEC-1126）
     const voided = await recordCommandFailure(
       db,
-      { ...ctx, occurredAt: alignedTime(failClosed) },
+      { ...ctx, occurredAt: await untilBoundary(failClosed) },
       commandId,
       auditedFailure(failure, mappedStatus(final)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
@@ -280,7 +282,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
             })
         : undefined,
     );
-    throw await atBoundary(failClosed, failureResponse(final, failure, commandId, voided));
+    throw failureResponse(final, failure, commandId, voided);
   }
 }
 
