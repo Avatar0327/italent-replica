@@ -95,12 +95,19 @@ export function setAuditFallbackSink(sink: (record: AuditFallbackRecord) => void
   };
 }
 
+/**
+ * 失败审计行的上下文。`occurredAt` 是对外公开的事件时间，给了就优先于请求时钟：拒绝边界内登记的拒绝传对齐后的时刻，
+ * 不落真实写入时点（DEC-1124）；`now` 是没有请求上下文时的兜底。
+ */
+interface FailureContext {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly now?: Date;
+  readonly occurredAt?: Date;
+}
+
 /** 失败命令审计行；与业务写入同一事务写入的调用方（批量子项的确定失败回执）也用它，保证口径一致。 */
-export function commandFailureEntry(
-  ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
-  commandId: string,
-  failure: CommandFailure,
-) {
+export function commandFailureEntry(ctx: FailureContext, commandId: string, failure: CommandFailure) {
   const request = currentAuditRequest();
   return {
     id: randomUUID(),
@@ -111,14 +118,14 @@ export function commandFailureEntry(
     confirmedRollback: undefined,
     method: request?.method ?? null,
     path: request?.path ?? null,
-    occurredAt: request?.clock() ?? ctx.now ?? new Date(),
+    occurredAt: ctx.occurredAt ?? request?.clock() ?? ctx.now ?? new Date(),
     ...(request ? { source: request.source } : {}),
   };
 }
 
 export async function recordCommandFailure(
   db: Db,
-  ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
+  ctx: FailureContext,
   commandId: string,
   failure: CommandFailure,
   voidOldCommand?: (tx: Tx, occurredAt: Date) => Promise<boolean>,

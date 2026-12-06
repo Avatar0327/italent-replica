@@ -75,6 +75,8 @@ interface FailClosed {
   error?: AppError;
   /** 拒绝边界的截止时刻（performance.now 毫秒），未开启为空。 */
   deadline?: number;
+  /** 同一截止时刻在请求时钟下的值：登记的拒绝对外公开的失败审计时间（DEC-1124）。 */
+  alignedAt?: Date;
   /** 本命令的连接池：复核超出预算时从另一条连接取消本事务会话的当前语句。 */
   readonly db: Db;
 }
@@ -91,10 +93,13 @@ const CANCEL_RETRY_MS = 10;
 /**
  * 开启拒绝边界（DEC-1123）：从此刻起计时。此后登记失败即关的拒绝（未获披露授权的拒绝）不论在哪一步、经过多少语句，
  * 都在事务回滚、锁释放与失败审计之后，于应用层等到同一截止时刻再回应：不在事务里等，不延长持锁。同一次执行只认第一次开启。
+ * 失败审计对外的时间也记为该截止时刻（请求时钟下），不记真实写入时点（DEC-1124）。
  */
 export function openRejectionBoundary() {
   const slot = failClosedSlot.getStore();
-  if (slot && slot.deadline === undefined) slot.deadline = performance.now() + BOUNDARY_MS;
+  if (!slot || slot.deadline !== undefined) return;
+  slot.deadline = performance.now() + BOUNDARY_MS;
+  slot.alignedAt = new Date((currentAuditRequest()?.clock() ?? new Date()).getTime() + BOUNDARY_MS);
 }
 
 /**
@@ -142,6 +147,11 @@ async function atBoundary<E>(slot: FailClosed, error: E): Promise<E> {
   const wait = slot.error && slot.deadline !== undefined ? slot.deadline - performance.now() : 0;
   if (wait > 0) await sleep(wait);
   return error;
+}
+
+/** 与 atBoundary 同条件：登记的拒绝的失败审计记为对齐后的时刻（DEC-1124）；其余失败照常取写入时的请求时钟。 */
+function alignedTime(slot: FailClosed): Date | undefined {
+  return slot.error && slot.deadline !== undefined ? slot.alignedAt : undefined;
 }
 
 /**
@@ -252,7 +262,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       failure.outcome === 'storage_unwritable' ? 503 : (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS);
     const voided = await recordCommandFailure(
       db,
-      ctx,
+      { ...ctx, occurredAt: alignedTime(failClosed) },
       commandId,
       auditedFailure(failure, mappedStatus(final)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
