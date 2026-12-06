@@ -30,18 +30,22 @@ const apiWith = (w: RegularizationWorld, authorize: Authorizer) =>
   tenantApi(database().db, { clock: w.clock, authorize });
 /** 只撤任职数据范围：融入计划范围与其余授权齐全。 */
 const outOfScope = (employment: string[] = []) => restrictedAuthorizer({ employment, plan: 'all' });
+/** 断连夹具每次 pg_terminate_backend 的返回：终止失败时随后的人工抛错同样得 404，须在请求后断言为 true。 */
+const terminated: unknown[] = [];
+type Given = ScopeTerm[] | 'policy' | 'close' | undefined;
 /** 按范围查询给维度（'policy' 按库里真实策略解析）：不给维度的查询与其余对象全开，其余授权齐全。 */
-const scopedBy = (terms: (query: ScopeQuery) => ScopeTerm[] | 'policy' | 'close' | undefined) => {
+const scopedBy = (terms: (query: ScopeQuery) => Given | Promise<Given>) => {
   const authorize: Authorizer = () => true;
   registerScopeProvider(authorize, {
     authorize: async () => true,
     fields: async (_tenant, _user, code) => new Set(code === PLAN ? PLAN_FIELDS : ['*']),
     scope: async (query, tx) => {
-      const given = terms(query);
+      const given = await terms(query);
       // 'close'：另开连接终止本事务所在的后端（租户事务内的角色无权自终止）后即失败，模拟复核途中连接关闭（只真 PG）
       if (given === 'close') {
         const [own] = rowsOf<{ pid: number }>(await tx!.execute(sql`SELECT pg_backend_pid()::int AS pid`));
-        await database().db.execute(sql`SELECT pg_terminate_backend(${own!.pid})`);
+        const ended = await database().db.execute(sql`SELECT pg_terminate_backend(${own!.pid}) AS ok`);
+        terminated.push(rowsOf<{ ok: boolean }>(ended)[0]?.ok);
         throw new Error('复核途中连接已被终止');
       }
       if (given === 'policy')
@@ -118,6 +122,36 @@ const orphanOf = (w: RegularizationWorld, from: string, to: string) =>
       command_type FROM command_ledger WHERE tenant_id=${w.tenant.id} AND command_id=${from}`);
 const errorOf = async (response: Response) =>
   ((await response.json()) as { error: { code: string; details?: { reason?: string } } }).error;
+/** 互斥用例的共同前置：HR 建的试用员工与 HR 名下待发起的融入任务；apply() 由他人从原入口提交转正申请（审批中）。 */
+const mutexCase = async (w: RegularizationWorld, extra: string[] = []) => {
+  const due = await w.probationer('融入申请员工', { createdBy: w.hr.id });
+  const { plan } = await w.startPlan(w.hr.id, extra);
+  const { task } = await w.planFor(due.employeeId);
+  const items = [{ employeeId: due.employeeId, revision: await w.employeeRevision(due.employeeId) }];
+  const body = { mode: 'application', probationResult: 'normal', effectiveDate: '2026-12-01', items };
+  const bodies: unknown[] = [];
+  const deny = async (api: ReturnType<typeof apiWith>, commandId?: string) => {
+    const denied = await w.launchWith(api, task.id, task.revision, w.hr.id, commandId);
+    expect(denied.status, await denied.clone().text()).toBe(404);
+    bodies.push(await denied.json());
+  };
+  const apply = async () => {
+    const path = `${EMPLOYMENT_API}/regularizations`;
+    const applied = await w.request(await w.member('转正申请人'), 'POST', path, { body });
+    const [original] = ((await applied.json()) as { items: { status: string; businessId: string }[] }).items;
+    expect(original).toMatchObject({ status: 'succeeded' });
+    return original!.businessId;
+  };
+  /** 各次拒绝与首个（基准）响应逐字段同形，失败审计逐列同形且为 business_failed / NOT_FOUND / 404。 */
+  const sameShape = async () => {
+    expect(bodies).toEqual(bodies.map(() => bodies[0]));
+    const audits = await w.rows(sql`SELECT to_jsonb(f) - 'id' - 'command_id' - 'occurred_at' - 'trace_id' AS row
+      FROM audit_command_failures f WHERE tenant_id=${w.tenant.id}`);
+    expect(audits).toEqual(bodies.map(() => audits[0]));
+    expect(audits[0]).toMatchObject({ row: { outcome: 'business_failed', error_code: 'NOT_FOUND', http_status: 404 } });
+  };
+  return { plan, task, deny, apply, sameShape };
+};
 /** F-120 成功摘要的完整形状：只披露融入任务，不带业务单与审批实例。 */
 const summary = (commandId: string, taskId: string, revision: number) => ({
   commandId,
@@ -378,42 +412,90 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   // 第 6 轮审查 P2：员工范围与写权不变，只把任职详情页范围设为“使用用户”，同样按原任职详情入口判
   // 第 7 轮审查 P2：详情页配「组织关系／HRBP」且根节点超 200，详情入口本身 413；复核不能确认可见即失败关闭，同形 404
   // 第 8 轮审查 P2：复核途中连接被关、驱动拒绝外层事务（真 PG），响应与失败审计仍与无原单逐字段同形（DEC-1118）
+  // 第 9 轮审查 P3：断连夹具须确认终止成功；无原单基准请求前后各取一次计数
   it('互斥命中看不到的独立转正申请（含只改详情页范围、详情页范围超限）：同形 404 且零写入；开放时 409', async () => {
     const w = await world('duplicate');
-    const due = await w.probationer('融入申请员工', { createdBy: w.hr.id });
-    await w.startPlan();
-    const { task } = await w.planFor(due.employeeId);
-    const items = [{ employeeId: due.employeeId, revision: await w.employeeRevision(due.employeeId) }];
-    const body = { mode: 'application', probationResult: 'normal', effectiveDate: '2026-12-01', items };
-    const bodies: unknown[] = [];
-    const deny = async (api: ReturnType<typeof apiWith>) => {
-      const denied = await w.launchWith(api, task.id, task.revision);
-      expect(denied.status, await denied.clone().text()).toBe(404);
-      bodies.push(await denied.json());
-    };
+    const { task, deny, apply, sameShape } = await mutexCase(w);
+    const initial = await w.counts();
     await deny(apiWith(w, outOfScope())); // 无原单：转正申请提交前员工越范围，作同形基准
-    const applied = await w.request(await w.member('转正申请人'), 'POST', `${EMPLOYMENT_API}/regularizations`, {
-      body,
-    });
-    const [original] = ((await applied.json()) as { items: { status: string; businessId: string }[] }).items;
-    expect(original).toMatchObject({ status: 'succeeded' });
+    expect(await w.counts()).toEqual(initial);
+    const businessId = await apply();
     await hrbpOverflow(w);
     const overflow = detailPage('policy');
-    const path = `${EMPLOYMENT_API}/businesses/${original!.businessId}`;
+    const path = `${EMPLOYMENT_API}/businesses/${businessId}`;
     const detail = await apiWith(w, overflow).request('GET', path, { tenant: w.tenant.id, user: w.hr.id });
     expect([detail.status, (await errorOf(detail)).code]).toEqual([413, 'PAYLOAD_TOO_LARGE']);
     const before = await w.counts();
     for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope(), detailPage(usingUser(w.hr.id)), overflow])
       await deny(apiWith(w, authorize));
-    if (testDbMode() === 'pg') await deny(await closingApi(w, detailPage('close')));
-    expect(bodies).toEqual(bodies.map(() => bodies[0]));
-    const audits = await w.rows(sql`SELECT to_jsonb(f) - 'id' - 'command_id' - 'occurred_at' - 'trace_id' AS row
-      FROM audit_command_failures f WHERE tenant_id=${w.tenant.id}`);
-    expect(audits).toEqual(bodies.map(() => audits[0]));
-    expect(audits[0]).toMatchObject({ row: { outcome: 'business_failed', error_code: 'NOT_FOUND', http_status: 404 } });
+    if (testDbMode() === 'pg') {
+      await deny(await closingApi(w, detailPage('close')));
+      expect(terminated.splice(0)).toEqual([true]);
+    }
+    await sameShape();
     expect(await w.counts()).toEqual(before);
     const visible = await w.launchWith(apiWith(w, detailPage()), task.id, task.revision);
     expect([visible.status, (await errorOf(visible)).details?.reason]).toEqual([409, 'PROBATION_PROCESS_IN_REVIEW']);
+    expect(await w.counts()).toEqual(before);
+  });
+
+  // 第 9 轮审查 P2-1：A 复核途中，同一办理人用同一命令键办理另一有权任务 B 并先提交。A 回查会读到 B 的台账；
+  // 登记仍在且 A 未写成功台账时须跳过回查，按登记同形 404，不被重放 / 409 / 403 覆盖（DEC-1119，只真 PG）
+  it.skipIf(testDbMode() !== 'pg')('复核途中同键另一任务先提交：仍同形 404、审计同形、零业务写入', async () => {
+    const w = await world('race');
+    const form = await w.created(`${base}/task-pool`, w.poolBody({ type: 'form', fields: [] }, 'administrative'));
+    const { plan, deny, apply, sameShape } = await mutexCase(w, [form.id]);
+    const other = await w.readTask(plan.id, 'form');
+    await deny(apiWith(w, outOfScope())); // 无原单 + 员工越范围：同形基准
+    await apply();
+    let raced: Response | undefined;
+    const racing = scopedBy(async ({ pageCode }) => {
+      if (pageCode !== `${EMPLOYMENT}.detail`) return undefined;
+      raced ??= await w.post(w.completePath(other.id), { values: {} }, other.revision, 'f617c-race');
+      return usingUser(w.hr.id);
+    });
+    const before = await w.counts();
+    await deny(apiWith(w, racing), 'f617c-race');
+    expect(raced?.status, await raced?.clone().text()).toBe(200);
+    await sameShape();
+    expect(await w.counts()).toEqual({ ...before, ledger: before.ledger! + 1 }); // 只多 B 的成功台账
+  });
+
+  // 第 9 轮审查 P2-2：数据库维护对 approval_instances 持 ACCESS EXCLUSIVE 锁时，详情复核读实例会一直等待。
+  // 复核段设可取消的等待上限，到点与无原单同形 404、审计同形、时延同一量级，零业务写入（DEC-1119，只真 PG）
+  it.skipIf(testDbMode() !== 'pg')('实例表被持锁时互斥复核限时同形 404：响应、审计、时延量级与无原单一致', async () => {
+    const w = await world('locked');
+    const { deny, apply, sameShape } = await mutexCase(w);
+    /** 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理；5 秒内未返回即失败，不等锁释放。 */
+    const underLock = async (api: ReturnType<typeof apiWith>) => {
+      let release!: () => void;
+      let locked!: () => void;
+      const ready = new Promise<void>((resolve) => (locked = resolve));
+      const holder = withTenant(database().db, w.tenant.id, async (tx) => {
+        await tx.execute(sql`LOCK TABLE approval_instances IN ACCESS EXCLUSIVE MODE`);
+        await new Promise<void>((resolve) => ((release = resolve), locked()));
+      });
+      await Promise.race([ready, holder]);
+      const start = Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise(
+        (_, reject) => (timer = setTimeout(() => reject(new Error('持锁 5 秒内未返回')), 5000)),
+      );
+      try {
+        await Promise.race([deny(api), limit]);
+        return Date.now() - start;
+      } finally {
+        clearTimeout(timer);
+        release();
+        await holder;
+      }
+    };
+    const baseline = await underLock(apiWith(w, outOfScope())); // 无原单 + 员工越范围
+    await apply();
+    const before = await w.counts();
+    const blocked = await underLock(apiWith(w, detailPage(usingUser(w.hr.id))));
+    expect(blocked - baseline).toBeLessThan(1000); // 时延同一量级：只多出复核段的等待上限
+    await sameShape();
     expect(await w.counts()).toEqual(before);
   });
 
