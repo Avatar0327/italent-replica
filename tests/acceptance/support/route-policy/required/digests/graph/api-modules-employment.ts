@@ -5223,6 +5223,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands': [
+    '#COMMAND_LIMIT',
+    '#before',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
@@ -5262,9 +5267,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#followingRecords': [
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-  ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#hasReplayCommand': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#hasUncoveredBusiness': [
@@ -5312,15 +5314,17 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
+    'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands',
     '#derivedFieldsOf',
     '#followingRecords',
-    '#hasReplayCommand',
     '#hasUncoveredBusiness',
     '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#originalPoint',
+    '#pinnedOf',
     '#readFinalOrder',
     '#rebuildFieldsOf',
+    '#statusesOf',
     '#values',
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
@@ -5328,6 +5332,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
+    'packages/domain/src/employment/late-rebuild-status.ts#statusDisagreement',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildFieldsOf': [
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
