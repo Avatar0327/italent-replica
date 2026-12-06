@@ -89,4 +89,41 @@ describe('AC-ORG-39 职位相关的重放目标级规则', () => {
       { field: 'positionId', reason: 'REFERENCE_UNAVAILABLE' },
     ]);
   });
+  it('AC-ORG-39 镜像已撤销部门与职位变更：来源 O 重建后的起点已是新部门与新职位，整条不跳过，工作地照常匹配', async () => {
+    const s = await sequenceScene(database().db, `f036-s4p-mirrorskip-${uniqueSuffix()}`, 'position', {
+      hirePlace: '原地点',
+      lateFields: ({ orgId, positionP2 }) => ({ departmentId: orgId, positionId: positionP2, place: '原地点' }),
+    });
+    const org2 = await s.w.org('第二部门');
+    const p3 = await s.w.job('positions', '职位 P3', {
+      orgId: org2.id,
+      postId: s.postX.id,
+      sequenceId: s.sequences.a.id,
+    });
+    // O（10-07）已生效，HR 在 10-08 改 O：部门、职位、工作地同时变，向后传播给 O2（此刻复制 H，值与变动前一致）。
+    s.w.setNow('2026-10-08T01:00:00Z');
+    const { revision: ifMatch } = (await (await s.w.request('GET', `/businesses/${s.o.id}`)).json()) as {
+      revision: number;
+    };
+    const edited = await s.w.request('PATCH', `/records/${s.o.id}`, {
+      ifMatch,
+      body: { fields: { departmentId: org2.id, positionId: p3.id, place: '乙地点' } },
+    });
+    expect(edited.status, await edited.clone().text()).toBe(200);
+    expect((await s.read(s.o2.id)).fields, '夹具：传播已写入 O2').toMatchObject({
+      departmentId: org2.id,
+      positionId: p3.id,
+      place: '乙地点',
+    });
+    // H 此后是历史记录，改成同样的新部门与新职位（不向后传播）：L 落地后 O 的起点复制 H，部门与职位的前后值相同。
+    s.w.setNow('2026-10-09T01:00:00Z');
+    await s.editHire({ departmentId: org2.id, positionId: p3.id });
+    await land(s);
+    // O2 起点复制 L（原部门、P2、原地点）：部门与职位不匹配命令，但镜像后它们没有净变化，整条不跳过，工作地匹配并改成乙地点。
+    expect((await s.read(s.o2.id)).fields).toMatchObject({
+      departmentId: s.org.id,
+      positionId: s.positionP2.id,
+      place: '乙地点',
+    });
+  });
 });

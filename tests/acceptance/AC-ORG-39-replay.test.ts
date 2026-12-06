@@ -4,6 +4,7 @@
  * 10-11 的组织调整 O（窗口外）都复制前驱；HR 在 10-02 改 H（当前记录），向后传播给 I 与 O。
  * L 落地后 I、O 的起点复制 L 得到变动前的值，只有重放命令才能再改成命令的“变动后”。
  */
+import { foldFieldOrigins, type FieldOriginKind } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { edit, landingState, rename } from './AC-ORG-38-support.js';
@@ -105,6 +106,36 @@ async function skippedOf({ w }: Scene, id: string) {
 
 async function land({ w, late }: Scene) {
   expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [late.id], failed: [], errors: [] });
+}
+
+/** 目标某字段折叠后的有效来源（生产折叠函数）：删除判定、人工保留都按它认依据。 */
+async function effectiveWriter({ db, w }: Scene, id: string, field: string) {
+  const rows = await withTenant(db, w.session.tenant.id, async (tx) =>
+    resultRows<{
+      seq: string;
+      kind: string;
+      value: unknown;
+      ref: string | null;
+      reason: string | null;
+      source: string | null;
+    }>(
+      await tx.execute(sql`SELECT seq::text AS seq, origin_kind AS kind, value, ref_seq::text AS ref, reason,
+        COALESCE(source_business_id, source_record_id) AS source FROM employment_field_origins
+        WHERE tenant_id=${w.session.tenant.id} AND business_id=${id}::uuid AND field_code=${field} ORDER BY seq`),
+    ),
+  );
+  const folded = foldFieldOrigins(
+    rows.map((row) => ({
+      seq: BigInt(row.seq),
+      fieldCode: field,
+      originKind: row.kind as FieldOriginKind,
+      value: row.value,
+      refSeq: row.ref === null ? null : BigInt(row.ref),
+      reason: row.reason,
+      source: row.source,
+    })),
+  );
+  return folded.get(field)?.lastWriter ?? null;
 }
 
 describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
@@ -299,5 +330,72 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     // 夹具里调入部门 10-09 起停用：O 的部门仍按 H 的命令被拒，与 I 的工作地命令互不影响。
     expect(await skippedOf(s, outside.id)).toEqual([{ field: 'departmentId', reason: 'REFERENCE_UNAVAILABLE' }]);
     expect(commandsExceptLate(after, late.id)).toEqual(commandsExceptLate(before, late.id));
+  });
+  it('AC-ORG-39 来源在 W 里且重建起点与原前值不同：I 先同值确认再连续编辑，历史 H 之后被改，O 仍命中 I 的整条命令链', async () => {
+    const s = await replayScene(`f036-s4p-mirror-${crypto.randomUUID()}`, 'department');
+    const { w, hire, inside, outside } = s;
+    w.session.setNow('2026-10-08T01:00:00Z');
+    // I 先同值确认工作地（人工底值，不发命令），再连续编辑两次：第一条命令的“变动前”是被确认的乙地点，不是 I 重建后的起点。
+    await edit(w, inside.id, { place: '乙地点' });
+    await edit(w, inside.id, { place: '丙地点' });
+    await edit(w, inside.id, { place: '丁地点' });
+    // H 此时是历史记录（I 已生效），改成戊地点不再向后传播，但 L 落地重建后 I 的起点复制 H 得戊地点：与原前值不同。
+    await edit(w, hire.id, { place: '戊地点' });
+    for (const id of [inside.id, outside.id])
+      expect((await w.session.record(id)).fields.place, '夹具：I 的编辑已传播到 O').toBe('丁地点');
+    await land(s);
+    expect((await w.session.record(inside.id)).fields.place, 'I 的最后一次手改保持').toBe('丁地点');
+    // O 起点复制 L（原地点）：H 的命令改成乙地点，I 的两条命令各按自己那一版的前后值接着改成丙、丁。
+    expect((await w.session.record(outside.id)).fields.place).toBe('丁地点');
+    expect(await effectiveWriter(s, outside.id, 'preset:place')).toMatchObject({
+      originKind: 'forward-update',
+      source: inside.id,
+      value: '丁地点',
+    });
+  });
+
+  it('AC-ORG-39 值相同但依据已变：L 也写乙地点，O 复制 L 后旧命令不再匹配，旧的向后传播不得仍是有效来源', async () => {
+    const s = await replayScene(`f036-s4p-basis-${crypto.randomUUID()}`, 'department', {
+      lateFields: { place: '乙地点' },
+    });
+    const { w, hire, outside } = s;
+    expect(await effectiveWriter(s, outside.id, 'preset:place'), '夹具：落地前有效来源是 H 的向后传播').toMatchObject({
+      originKind: 'forward-update',
+      source: hire.id,
+    });
+    await land(s);
+    expect((await w.session.record(outside.id)).fields.place).toBe('乙地点');
+    // 值没变，但依据变成了复制 L：旧 forward-update 要撤回，否则删除判定会继续按 H 的依赖处理。
+    expect(await effectiveWriter(s, outside.id, 'preset:place')).toMatchObject({ originKind: 'copy', value: '乙地点' });
+  });
+  it('AC-ORG-39 只改备注的空命令不占读取上限：同一来源堆出 2001 条空命令，迟到落地仍照常重放有效命令', async () => {
+    const s = await replayScene(`f036-s4p-empty-${crypto.randomUUID()}`, 'department');
+    const { db, w, inside, outside } = s;
+    // 备注不在传播字段清单里：真实编辑会发一条 changes 为空的命令。夹具把这条真实命令的行复制出 2000 份（只换 seq 与 id）。
+    w.session.setNow('2026-10-08T01:00:00Z');
+    await edit(w, inside.id, { remarks: '合成备注' });
+    const tenant = w.session.tenant.id;
+    const cloned = await withTenant(db, tenant, async (tx) => {
+      const [empty] = resultRows<{ id: string }>(
+        await tx.execute(sql`SELECT id FROM employment_propagation_commands
+          WHERE tenant_id=${tenant} AND source_business_id=${inside.id}::uuid AND changes='[]'::jsonb
+          ORDER BY seq DESC LIMIT 1`),
+      );
+      expect(empty, '夹具：备注编辑登记了一条空命令').toBeDefined();
+      await tx.execute(sql`INSERT INTO employment_propagation_commands (tenant_id, employee_id, kind, trigger,
+          source_business_id, source_version_no, source_record_id, source_point_date, source_point_order, until_date,
+          until_order, changes, config, target_count, actor_user_id)
+        SELECT tenant_id, employee_id, kind, trigger, source_business_id, source_version_no, source_record_id,
+          source_point_date, source_point_order, until_date, until_order, changes, config, target_count, actor_user_id
+        FROM employment_propagation_commands c CROSS JOIN generate_series(1, 2000)
+        WHERE c.tenant_id=${tenant} AND c.id=${empty!.id}::uuid`);
+      return resultRows<{ count: number }>(
+        await tx.execute(sql`SELECT count(*)::int AS count FROM employment_propagation_commands
+          WHERE tenant_id=${tenant} AND source_business_id=${inside.id}::uuid AND changes='[]'::jsonb`),
+      )[0]!.count;
+    });
+    expect(cloned, '夹具：空命令超过 2000 条').toBeGreaterThan(2000);
+    await land(s);
+    expect((await w.session.record(outside.id)).fields.place, 'O 仍按 H 的命令重放').toBe('乙地点');
   });
 });

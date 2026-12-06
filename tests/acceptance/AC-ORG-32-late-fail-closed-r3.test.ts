@@ -183,7 +183,11 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   )!;
   // 10-08 入职仍是当前记录：更正它向后传播到 10-09 的组织调整，登记一条来源在 T2 原区间之前的传播命令。
   w.session.setNow('2026-10-08T01:00:00Z');
-  await edit(w, person.hire.id, { place: '更正地点' });
+  await edit(w, person.hire.id, { place: '更正地点', remarks: '更正备注' });
+  // 备注不在传播字段里：组织调整的备注只有被原区间 [10-07, 10-10) 重建才会改接入职的更正值（继承）。
+  expect((await w.session.record(adjustment.id)).fields.remarks ?? '', '夹具：落地前组织调整的备注还是旧值').not.toBe(
+    '更正备注',
+  );
   const before = await landingState(w.db, w.session.tenant.id, person.employee.id);
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
 
@@ -194,10 +198,14 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   });
   await expectRebuildRequired(w, t1, [t2.id, adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
   expect((await w.business(t2.id)).activation).toMatchObject({ status: 'effective' });
-  expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(adjustment.id)).fields).toMatchObject({ place: '更正地点', remarks: '更正备注' });
+  const landed = await landingState(w.db, w.session.tenant.id, person.employee.id);
+  expect(
+    landed.origins.filter((row) => row.id === adjustment.id && row.field === 'preset:remarks').at(-1),
+    '备注：T2 按原区间重建，改接入职的更正值',
+  ).toMatchObject({ kind: 'copy', source: person.hire.id, value: '更正备注' });
   expect((await w.session.record(t2.id)).fields.place).toBe('T2');
   // 失败的 T1 不写任何东西：T1 的载荷与来源行仍只有申请时的那些，组织调整的工作地来源行与重放前逐行相同。
-  const landed = await landingState(w.db, w.session.tenant.id, person.employee.id);
   const placeRows = (s: typeof landed, id: string) =>
     s.origins.filter((row) => row.id === id && row.field === 'preset:place');
   expect(placeRows(landed, adjustment.id)).toEqual(placeRows(before, adjustment.id));

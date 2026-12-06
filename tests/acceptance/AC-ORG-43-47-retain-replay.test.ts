@@ -5,9 +5,11 @@
  * 随后 F（10-12）由组织改名联动生成，复制 T 的值；最后 L（计划日 10-05）申请工作地“落地地点”，10-10 迟到落地，
  * 排在 T 之前，T 的前驱从 S 换成 L。
  */
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { edit, landingState, rename } from './AC-ORG-38-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 import { activationWorld } from './AC-TRF-activation-support.js';
 
 const database = useTestDb();
@@ -147,6 +149,39 @@ describe('F-036 S4′ retain 行与迟到重建', () => {
       target.id,
       follower.id,
     ]);
+  });
+  it('AC-ORG-43 保护：retain 比旧传播命令新时，命令不得盖掉保留值（命令的变动前值恰等于保留值）', async () => {
+    const s = await retainScene(`f036-s4p-retain-race-${crypto.randomUUID()}`, { deleteSource: true });
+    const { db, w, employee, hire, target } = s;
+    const tenant = w.session.tenant.id;
+    // 克隆一条真实命令，改成“来源 H（在重建集合之外，不做镜像）、保留地点 → 竞争地点”，创建序号排在 T 的 retain 行之前：旧命令与保留值竞争。
+    await withTenant(db, tenant, async (tx) => {
+      const [{ seq }] = resultRows<{ seq: string }>(
+        await tx.execute(sql`SELECT min(seq)::text AS seq FROM employment_field_origins
+          WHERE tenant_id=${tenant} AND business_id=${target.id}::uuid AND origin_kind='retain'`),
+      ) as [{ seq: string }];
+      const [point] = resultRows<{ date: string; order: number; version: number }>(
+        await tx.execute(sql`SELECT t.start_date::text AS date, t.sort_order AS "order",
+            (SELECT max(version_no) FROM employment_payload_versions
+              WHERE tenant_id=${tenant} AND business_id=${hire.id}::uuid)::int AS version
+          FROM employment_timeline t WHERE t.tenant_id=${tenant} AND t.record_id=${hire.id}::uuid`),
+      );
+      const changes = JSON.stringify([{ field: 'preset:place', before: '保留地点', after: '竞争地点' }]);
+      await tx.execute(sql`INSERT INTO employment_propagation_commands (seq, tenant_id, employee_id, kind, trigger,
+          source_business_id, source_version_no, source_record_id, source_point_date, source_point_order, until_date,
+          until_order, changes, config, target_count, actor_user_id)
+        SELECT ${(BigInt(seq) - 1n).toString()}::bigint, tenant_id, employee_id, kind, trigger, ${hire.id}::uuid,
+          ${point!.version}, ${hire.id}::uuid, ${point!.date}::date, ${point!.order}, NULL, NULL,
+          ${changes}::jsonb, config, 0, actor_user_id
+        FROM employment_propagation_commands WHERE tenant_id=${tenant} AND employee_id=${employee.id}::uuid
+          AND kind<>'status-propagate' ORDER BY seq LIMIT 1`);
+    });
+    const before = await state(s);
+    await land(s);
+    const after = await state(s);
+    expect((await w.session.record(target.id)).fields.place, '保留值比旧命令新，不被命令盖掉').toBe('保留地点');
+    expect(effectiveOf(after, target.id, 'preset:place')).toMatchObject({ kind: 'retain', value: '保留地点' });
+    expect(payloadsOf(after, target.id), '值没变：不追加目标载荷').toEqual(payloadsOf(before, target.id));
   });
   it('AC-ORG-43 保护：比传播命令新的人工值不被重放覆盖（即使它恰好等于命令的变动前值）', async () => {
     const s = await retainScene(`f036-s4p-manual-${crypto.randomUUID()}`, { deleteSource: false });

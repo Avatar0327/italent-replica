@@ -89,6 +89,13 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
   const before = await state();
   const targetIds = before.timeline.filter(({ id }) => id !== hire.id).map(({ id }) => id);
   expect(targetIds).toHaveLength(late ? (chain ? 3 : 2) : 0);
+  if (chain) {
+    // 两条工作地命令发出时目标都是“原地点”，与各自的变动前值（甲 → 丙、丙 → 原地点）都不匹配：登记的命中数为 0，
+    // 迟到重建里它们才命中，所以过滤“零命中命令”会让 O2 的来源断言失败。
+    const fromHire = before.commands.filter(({ source }) => source === hire.id);
+    expect(fromHire.length).toBeGreaterThanOrEqual(2);
+    expect(fromHire.every(({ targets }) => targets === 0)).toBe(true);
+  }
   for (const id of targetIds) {
     expect((await w.business(id)).fields).toMatchObject({ departmentId: from, place: '原地点' });
     const origins = before.origins.filter((origin) => origin.id === id);
