@@ -2,10 +2,11 @@
  * F-617c AC-ON-BE16-10（第 2 轮 P2-1/2/3）：首发、批准回执、F-120 回查与重放都按当前授权复核（DEC-1016）。
  * 全程走 HTTP 与生产回执调度器；零写入按业务头、审批实例、绑定、台账与两侧 outbox 逐表核对。
  */
-import { sql, withTenant } from '@italent/db';
-import { useTestDb } from '@italent/testkit';
+import { createPgDb, sql, withTenant } from '@italent/db';
+import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
+import { rowsOf } from '../../apps/api/src/modules/approval/context.js';
 import { registerScopeProvider, scopeAppOf } from '../../apps/api/src/modules/permission/module-access.js';
 import { resolveDataScope } from '../../apps/api/src/modules/permission/scope-resolver.js';
 import { EMPTY_SCOPE, type ScopeQuery, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
@@ -30,13 +31,19 @@ const apiWith = (w: RegularizationWorld, authorize: Authorizer) =>
 /** 只撤任职数据范围：融入计划范围与其余授权齐全。 */
 const outOfScope = (employment: string[] = []) => restrictedAuthorizer({ employment, plan: 'all' });
 /** 按范围查询给维度（'policy' 按库里真实策略解析）：不给维度的查询与其余对象全开，其余授权齐全。 */
-const scopedBy = (terms: (query: ScopeQuery) => ScopeTerm[] | 'policy' | undefined) => {
+const scopedBy = (terms: (query: ScopeQuery) => ScopeTerm[] | 'policy' | 'close' | undefined) => {
   const authorize: Authorizer = () => true;
   registerScopeProvider(authorize, {
     authorize: async () => true,
     fields: async (_tenant, _user, code) => new Set(code === PLAN ? PLAN_FIELDS : ['*']),
     scope: async (query, tx) => {
       const given = terms(query);
+      // 'close'：另开连接终止本事务所在的后端（租户事务内的角色无权自终止）后即失败，模拟复核途中连接关闭（只真 PG）
+      if (given === 'close') {
+        const [own] = rowsOf<{ pid: number }>(await tx!.execute(sql`SELECT pg_backend_pid()::int AS pid`));
+        await database().db.execute(sql`SELECT pg_terminate_backend(${own!.pid})`);
+        throw new Error('复核途中连接已被终止');
+      }
       if (given === 'policy')
         return tx
           ? resolveDataScope(tx, query)
@@ -48,6 +55,13 @@ const scopedBy = (terms: (query: ScopeQuery) => ScopeTerm[] | 'policy' | undefin
   });
   return authorize;
 };
+/** 「连接被关」用例另用一个连接池：驱动会在被关连接上留下永不结束的 rollback，此池不 end()，删库时由 FORCE 断开。 */
+const closingApi = async (w: RegularizationWorld, authorize: Authorizer) => {
+  const [own] = rowsOf<{ name: string }>(await database().db.execute(sql`SELECT current_database() AS name`));
+  const url = new URL(process.env.TEST_DATABASE_URL!);
+  url.pathname = `/${own!.name}`;
+  return tenantApi(createPgDb(url.toString(), { max: 2 }).db, { clock: w.clock, authorize });
+};
 /** 任职数据范围只有给定的维度（按业务日解析），其余同 outOfScope。 */
 const employmentTerms = (terms: (asOf: string) => ScopeTerm[]) =>
   scopedBy(({ objectCode, asOf }) => (objectCode === EMPLOYMENT ? terms(asOf) : undefined));
@@ -57,7 +71,7 @@ const usingUser = (creatorId: string): ScopeTerm[] => [
 /** 任职数据范围只有“使用用户”维度（本人建的员工与业务）。 */
 const ownRecordsOnly = (creatorId: string) => employmentTerms(() => usingUser(creatorId));
 /** 实体范围与写权全开，只单设任职详情页（页面兼数据源）范围，即页面策略覆盖实体；不给维度时详情页也全开。 */
-const detailPage = (terms?: ScopeTerm[] | 'policy') =>
+const detailPage = (terms?: ScopeTerm[] | 'policy' | 'close') =>
   scopedBy(({ pageCode }) => (pageCode === `${EMPLOYMENT}.detail` ? terms : undefined));
 /** 第 7 轮审查 P2 的配置：任职详情页策略只有「组织关系／HRBP」，HR 对应人员担任 201 个生效组织的 HRBP（根节点超 200）。 */
 const hrbpOverflow = async (w: RegularizationWorld) => {
@@ -363,6 +377,7 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   // 看不到这张申请（DEC-177）：与员工越范围同形 404，不披露原单；看得到原单时才报审批中冲突。
   // 第 6 轮审查 P2：员工范围与写权不变，只把任职详情页范围设为“使用用户”，同样按原任职详情入口判
   // 第 7 轮审查 P2：详情页配「组织关系／HRBP」且根节点超 200，详情入口本身 413；复核不能确认可见即失败关闭，同形 404
+  // 第 8 轮审查 P2：复核途中连接被关、驱动拒绝外层事务（真 PG），响应与失败审计仍与无原单逐字段同形（DEC-1118）
   it('互斥命中看不到的独立转正申请（含只改详情页范围、详情页范围超限）：同形 404 且零写入；开放时 409', async () => {
     const w = await world('duplicate');
     const due = await w.probationer('融入申请员工', { createdBy: w.hr.id });
@@ -370,6 +385,13 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     const { task } = await w.planFor(due.employeeId);
     const items = [{ employeeId: due.employeeId, revision: await w.employeeRevision(due.employeeId) }];
     const body = { mode: 'application', probationResult: 'normal', effectiveDate: '2026-12-01', items };
+    const bodies: unknown[] = [];
+    const deny = async (api: ReturnType<typeof apiWith>) => {
+      const denied = await w.launchWith(api, task.id, task.revision);
+      expect(denied.status, await denied.clone().text()).toBe(404);
+      bodies.push(await denied.json());
+    };
+    await deny(apiWith(w, outOfScope())); // 无原单：转正申请提交前员工越范围，作同形基准
     const applied = await w.request(await w.member('转正申请人'), 'POST', `${EMPLOYMENT_API}/regularizations`, {
       body,
     });
@@ -381,13 +403,14 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     const detail = await apiWith(w, overflow).request('GET', path, { tenant: w.tenant.id, user: w.hr.id });
     expect([detail.status, (await errorOf(detail)).code]).toEqual([413, 'PAYLOAD_TOO_LARGE']);
     const before = await w.counts();
-    const bodies: unknown[] = [];
-    for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope(), detailPage(usingUser(w.hr.id)), overflow]) {
-      const denied = await w.launchWith(apiWith(w, authorize), task.id, task.revision);
-      expect(denied.status, await denied.clone().text()).toBe(404);
-      bodies.push(await denied.json());
-    }
-    expect(bodies.slice(1)).toEqual([bodies[0], bodies[0], bodies[0]]);
+    for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope(), detailPage(usingUser(w.hr.id)), overflow])
+      await deny(apiWith(w, authorize));
+    if (testDbMode() === 'pg') await deny(await closingApi(w, detailPage('close')));
+    expect(bodies).toEqual(bodies.map(() => bodies[0]));
+    const audits = await w.rows(sql`SELECT to_jsonb(f) - 'id' - 'command_id' - 'occurred_at' - 'trace_id' AS row
+      FROM audit_command_failures f WHERE tenant_id=${w.tenant.id}`);
+    expect(audits).toEqual(bodies.map(() => audits[0]));
+    expect(audits[0]).toMatchObject({ row: { outcome: 'business_failed', error_code: 'NOT_FOUND', http_status: 404 } });
     expect(await w.counts()).toEqual(before);
     const visible = await w.launchWith(apiWith(w, detailPage()), task.id, task.revision);
     expect([visible.status, (await errorOf(visible)).details?.reason]).toEqual([409, 'PROBATION_PROCESS_IN_REVIEW']);
