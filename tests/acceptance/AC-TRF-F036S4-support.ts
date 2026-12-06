@@ -57,6 +57,8 @@ export async function selfWorld(db: Db, label: string) {
       await w.grantHrJobUnit();
       return created<{ id: string }>('levels', { ...base(), level: 1, levelTypeId: type.id }).then((row) => row.id);
     },
+    grade: () => created<{ id: string }>('grades', { ...base(), grade: 1 }).then((row) => row.id),
+    professionalLine: () => created<{ id: string }>('professional-lines', base()).then((row) => row.id),
     position: (postId: string, orgId = source, parentId?: string) =>
       created<{ id: string }>('positions', {
         ...base(),
@@ -109,20 +111,33 @@ export async function selfWorld(db: Db, label: string) {
     await grantable(false);
     await makeGrantable(admin, [profile.id]);
     await w.json(await grant(admin, person.userId, profile.id), 201);
-    await w.json(
-      await admin.api.request('PUT', `/api/tenant/permission/scopes/${person.userId}/TenantBase`, {
-        ...admin.asAdmin,
-        ifMatch: 0,
-        body: { kind: 'org_range', orgRanges: [{ orgId: source, includeDescendants: false }] },
-      }),
-    );
+    let scopeRevision = 0;
+    const orgScope = async (...orgIds: string[]) => {
+      const scope = await w.json<{ revision: number }>(
+        await admin.api.request('PUT', `/api/tenant/permission/scopes/${person.userId}/TenantBase`, {
+          ...admin.asAdmin,
+          ifMatch: scopeRevision,
+          body: { kind: 'org_range', orgRanges: orgIds.map((orgId) => ({ orgId, includeDescendants: false })) },
+        }),
+      );
+      scopeRevision = scope.revision;
+    };
+    const objectScope = async (targetCode: string) =>
+      w.json(
+        await admin.api.request('PUT', `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`, {
+          ...admin.asAdmin,
+          ifMatch: 0,
+          body: { targetKind: 'entity', targetCode, seeAll: true },
+        }),
+      );
+    await orgScope(source);
     const recordId = resultRows<{ id: string }>(
       await withTenant(db, w.tenant.id, (tx) =>
         tx.execute(sql`SELECT id FROM employment_records
           WHERE tenant_id = ${w.tenant.id} AND employee_id = ${person.employeeId}::uuid`),
       ),
     )[0]!.id;
-    return { ...person, recordId, positionEdit: grantable };
+    return { ...person, recordId, positionEdit: grantable, orgScope, objectScope };
   }
   type Employee = Awaited<ReturnType<typeof employee>>;
 

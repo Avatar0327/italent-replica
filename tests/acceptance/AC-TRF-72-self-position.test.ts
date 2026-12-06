@@ -1,7 +1,9 @@
 import { runEmploymentActivations } from '@italent/api';
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { landingState } from './AC-ORG-38-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 import { BASE, DATE, LATER, ok, selfWorld, type SelfWorld } from './AC-TRF-F036S4-support.js';
 
 import { cmd } from './support/tenant-api.js';
@@ -44,7 +46,132 @@ async function ownOptions(s: SelfWorld, user: string, departmentId?: string) {
   };
 }
 
+async function candidateIds(s: SelfWorld, userId: string, field: string) {
+  const query = await s.w.json<{ items: { id: string }[] }>(
+    await s.api.request('GET', `${OWN}/references/${field}?asOf=${DATE}`, s.w.as(userId)),
+  );
+  return query.items.map(({ id }) => id);
+}
+
+async function writeCounts(s: SelfWorld, employeeId: string) {
+  const tenant = s.w.tenant.id;
+  return withTenant(
+    db().db,
+    tenant,
+    async (tx) =>
+      resultRows<{ businesses: number; payloads: number; origins: number }>(
+        await tx.execute(sql`SELECT
+        (SELECT count(*)::int FROM employment_business_objects WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS businesses,
+        (SELECT count(*)::int FROM employment_payload_versions WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS payloads,
+        (SELECT count(*)::int FROM employment_field_origins WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS origins`),
+      )[0]!,
+  );
+}
+
+const candidateScenarios = [
+  ['positionId', 'self'],
+  ['positionId', 'generic'],
+  ['departmentId', 'self'],
+  ['gradeId', 'self'],
+  ['professionalLineId', 'self'],
+  ['dottedManagerId', 'self'],
+] as const;
+
+async function candidateScenario(field: (typeof candidateScenarios)[number][0], entry: string) {
+  const { s, person, target, post } = await world(`f029-candidate-${field}-${entry}`);
+  await person.positionEdit(true);
+  let id: string;
+  let grant = () => person.orgScope(s.source, target);
+  switch (field) {
+    case 'departmentId':
+      await ok(
+        await s.w.request(s.w.hr.id, 'PUT', `${BASE}/transfers/settings`, {
+          ifMatch: 0,
+          body: { unrestrictTargetDepartment: false, autoPopulate: true },
+        }),
+      );
+      id = target;
+      break;
+    case 'positionId':
+      id = await s.jobs.position(post, target);
+      break;
+    case 'gradeId':
+      id = await s.jobs.grade();
+      grant = () => person.objectScope('TenantBase.JobGrade').then(() => undefined);
+      break;
+    case 'professionalLineId':
+      id = await s.jobs.professionalLine();
+      grant = () => person.objectScope('TenantBase.JobProfessionalLine').then(() => undefined);
+      break;
+    case 'dottedManagerId':
+      await ok(await s.formModes({ 'preset:dottedManagerId': 'editable' }));
+      id = (await s.w.person('合成候选员工', target)).employeeId;
+  }
+  const value = id;
+  const departmentId = field === 'positionId' || field === 'departmentId' ? target : s.source;
+  const options = await ownOptions(s, person.userId, departmentId);
+  const fields = { departmentId, [field]: value };
+  const body = { effectiveDate: DATE, fields };
+  const send =
+    entry === 'self'
+      ? () => s.api.request('POST', OWN, { ...options, body })
+      : () =>
+          s.api.request('POST', `${BASE}/transfers/employees/${person.employeeId}`, {
+            ...options,
+            body: {
+              ...body,
+              initiator: 'employee',
+              mode: 'application',
+              formId: 'TenantBase.TransferMultiFormView',
+              transferTypeCode: 'in_department',
+            },
+          });
+  return { s, person, target, departmentId, id, value, grant, send };
+}
+
 describe('AC-TRF-72 本人调动真实职位归属', () => {
+  it.each(candidateScenarios)('%s · %s · 候选范围外拒绝且零写入，授予范围后保存', async (field, entry) => {
+    const { s, person, departmentId, id, value, grant, send } = await candidateScenario(field, entry);
+    const counts = await writeCounts(s, person.employeeId);
+    expect(await candidateIds(s, person.userId, field)).not.toContain(id);
+    const denied = await send();
+    const after = await writeCounts(s, person.employeeId);
+    expect(denied.status, await denied.clone().text()).toBe(field === 'departmentId' ? 404 : 400);
+    expect(await denied.json()).toMatchObject(
+      field === 'departmentId'
+        ? { error: { code: 'NOT_FOUND' } }
+        : { error: { code: 'VALIDATION_FAILED', details: { field } } },
+    );
+    expect(after).toEqual(counts);
+    await grant();
+    expect(await candidateIds(s, person.userId, field)).toContain(id);
+    const saved = await s.w.json<{ id: string }>(await send(), 201);
+    expect(await s.show(saved.id)).toMatchObject({ fields: { departmentId, [field]: value } });
+  });
+
+  it('本人修改草稿须复核新职位范围，撤权后同值回传仍按 DEC-950 保存', async () => {
+    const { s, person, target, post } = await world('f029-candidate-patch');
+    await person.positionEdit(true);
+    const positionId = await s.jobs.position(post, target);
+    const draft = await s.draftOf(person, { departmentId: target });
+    const counts = await writeCounts(s, person.employeeId);
+    expect(await candidateIds(s, person.userId, 'positionId')).not.toContain(positionId);
+    const denied = await s.patch(person, draft.id, { fields: { positionId } });
+    const after = await writeCounts(s, person.employeeId);
+    expect(denied.status, await denied.clone().text()).toBe(400);
+    expect(await denied.json()).toMatchObject({
+      error: { code: 'VALIDATION_FAILED', details: { field: 'positionId' } },
+    });
+    expect(after).toEqual(counts);
+    await person.orgScope(s.source, target);
+    expect(await candidateIds(s, person.userId, 'positionId')).toContain(positionId);
+    await ok(await s.patch(person, draft.id, { fields: { positionId } }));
+    await person.orgScope(s.source);
+    expect(await candidateIds(s, person.userId, 'positionId')).not.toContain(positionId);
+    await ok(await s.patch(person, draft.id, { fields: { positionId: positionId.toUpperCase() } }));
+    expect(await s.show(draft.id)).toMatchObject({ fields: { departmentId: target, positionId } });
+  });
+
   it.each([true, false])('本人预览、提交、重放与落地，跨部门=%s', async (crosses) => {
     const { s, person, target, position } = await world(`f029-own-${crosses}`);
     const departmentId = crosses ? target : s.source;
@@ -76,6 +203,8 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     const { s, person, target, post } = await world('f029-position-authorized');
     await person.positionEdit(true);
     const positionId = await s.jobs.position(post, target);
+    await person.orgScope(s.source, target);
+    expect(await candidateIds(s, person.userId, 'positionId')).toContain(positionId);
     const options = await ownOptions(s, person.userId, target);
     const body = { ...options.body, fields: { ...options.body.fields, positionId } };
     const saved = await s.w.json<{ id: string }>(await s.api.request('POST', OWN, { ...options, body }), 201);
