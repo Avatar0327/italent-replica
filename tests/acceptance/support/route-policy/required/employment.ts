@@ -654,9 +654,10 @@ const INITIATOR_BUTTON = (call: Evidence, facts: readonly string[] = ['button:re
   );
 // F-036-S5 第 3 轮：详情与来源接口的同单调动门禁收进 read-decision.ts 的 decideEmploymentRead（现值读取才过门禁，
 // 已办冻结份按 DEC-834④ 不套当前范围）。义务与改动前相同，只是强制调用点多一跳：路由 → decideEmploymentRead → 门禁。
+// F-617c 第 7 轮：门禁所在的取数决定抽成 loadDecided（事务内详情复核共用），证据单元随之改为它，锚点不变。
 const READ_DECISION_GATE: Evidence = {
   role: 'impl',
-  unit: `${SRC}/employment/read-decision.ts#decideEmploymentRead`,
+  unit: `${SRC}/employment/read-decision.ts#loadDecided`,
   anchor: 'const ctx = read.frozen ? entry : await transferBusinessContext(tx, entry, id)',
 };
 const readDecisionGuards = (call: Evidence): Obligation[] => [
