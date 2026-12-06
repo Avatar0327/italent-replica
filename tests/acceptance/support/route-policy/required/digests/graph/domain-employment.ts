@@ -181,8 +181,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/contracts/rules.ts#addDays',
     '#resolveLateExecution',
   ],
+  'packages/domain/src/employment/late-rebuild-plan.ts#planDerived': ['#rebuildDerivationKey', '#same'],
   'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild': [
     'packages/domain/src/employment/employ-type.ts#resolveCycleEmployType',
+    '#planDerived',
     '#rebuildFactKey',
     '#referenceFields',
     '#same',

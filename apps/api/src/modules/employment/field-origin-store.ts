@@ -1,9 +1,11 @@
 import { and, employmentFieldOrigins, eq, sql, type Tx } from '@italent/db';
+import type { SQL } from 'drizzle-orm';
 import {
   FIELD_ORIGIN_ANCHORS,
   FIELD_ORIGIN_OVERRIDES,
   FIELD_ORIGIN_POLICIES,
   FORM_DEPENDENCY_RESET,
+  SOURCE_PROPAGATED_KINDS,
   effectiveOrigin,
   foldFieldOrigins,
   projectOriginMarkers,
@@ -12,6 +14,7 @@ import {
   type FieldOriginState,
   type OriginDerivationRule,
 } from '@italent/domain';
+import type { FinalPosition } from './timeline.js';
 import type { EmploymentContext, PresetFields } from './types.js';
 
 type StoredOrigin = Omit<typeof employmentFieldOrigins.$inferSelect, 'originKind' | 'derivationRule'> & {
@@ -88,13 +91,52 @@ const textList = (values: readonly string[]) =>
     sql`, `,
   );
 
+/**
+ * 迟到重建规划时 L 还在原位置（段 ① 读，段 ② 才改期）：`finalTimelineOrder` 一次算出与插入完全一致的最终位置，
+ * 作废判定、目标收集、锚点与来源读取都按它读时间轴，不再各自推算。
+ */
+export type FinalOrder = readonly FinalPosition[];
+
+/** 按最终顺序读一名员工的时间轴：`final` 中的记录取最终位置，其余取现位置。 */
+export function finalTimelineSql(tenantId: SQL, employeeId: SQL, final: FinalOrder = []) {
+  const current = sql`SELECT p.record_id, p.start_date, p.sort_order FROM employment_timeline p
+    WHERE p.tenant_id = ${tenantId} AND p.employee_id = ${employeeId}`;
+  if (!final.length) return sql`(${current})`;
+  const ids = sql.join(
+    final.map(({ id }) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const rows = sql.join(
+    final.map(({ id, date, order }) => sql`(${id}::uuid, ${date}::date, ${order}::int)`),
+    sql`, `,
+  );
+  return sql`(${current} AND p.record_id <> ALL(ARRAY[${ids}])
+    UNION ALL SELECT * FROM (VALUES ${rows}) AS f(record_id, start_date, sort_order))`;
+}
+
+/**
+ * F-036 §6.5.2 统一作废判定：来源行 `alias` 是来源记录向后传播写下的覆盖，而来源记录最终位置不在目标之前
+ * （迟到调动改期到目标之后）时，它在旧位置发出的传播作废。来源读取、锚点查询与重建取值共用这一条件，
+ * 重建写入后的现值与来源接口返回的有效来源出自同一判定。来源或目标不在时间轴上的行不作废。
+ */
+export function liveOriginSql(alias: string, final?: FinalOrder) {
+  const o = sql.raw(alias);
+  const positions = finalTimelineSql(sql`${o}.tenant_id`, sql`${o}.employee_id`, final);
+  return sql`NOT (${o}.origin_kind IN (${textList(SOURCE_PROPAGATED_KINDS)})
+    AND ${o}.source_business_id IS DISTINCT FROM ${o}.business_id
+    AND EXISTS (SELECT 1 FROM ${positions} AS s, ${positions} AS t
+      WHERE s.record_id = ${o}.source_business_id AND t.record_id = ${o}.business_id
+        AND (s.start_date, s.sort_order) >= (t.start_date, t.sort_order)))`;
+}
+
 export async function loadFieldOrigins(
   tx: Tx,
   ctx: Pick<EmploymentContext, 'tenantId'>,
   businessId: string,
   fieldCodes?: readonly string[],
+  final?: FinalOrder,
 ) {
-  return foldFieldOrigins(await loadFieldOriginRows(tx, ctx, businessId, fieldCodes));
+  return foldFieldOrigins(await loadFieldOriginRows(tx, ctx, businessId, fieldCodes, final));
 }
 
 async function loadFieldOriginRows(
@@ -102,6 +144,7 @@ async function loadFieldOriginRows(
   ctx: Pick<EmploymentContext, 'tenantId'>,
   businessId: string,
   fieldCodes?: readonly string[],
+  final?: FinalOrder,
 ) {
   if (fieldCodes?.length === 0) return [];
   const target = sql`o.tenant_id = ${ctx.tenantId}::uuid AND o.business_id = ${businessId}::uuid`;
@@ -117,14 +160,20 @@ async function loadFieldOriginRows(
           WHERE ${target} AND o.field_code > f.field_code ORDER BY o.field_code LIMIT 1
         ) AS next
       )`;
-  const candidates = [FIELD_ORIGIN_POLICIES, ['resolved'], FIELD_ORIGIN_OVERRIDES].map(
-    (kinds) => sql`
+  // 覆盖取作废判定后仍有效的最新一行：作废的旧传播之下，更早的人工覆盖重新生效。
+  const groups = [
+    [FIELD_ORIGIN_POLICIES],
+    [['resolved']],
+    [FIELD_ORIGIN_OVERRIDES, liveOriginSql('o', final)],
+  ] as const;
+  const candidates = groups.map(
+    ([kinds, live]) => sql`
     SELECT latest.id, latest.field_code, latest.seq FROM field_codes AS f
     CROSS JOIN LATERAL (
       SELECT head.id, head.field_code, head.seq FROM unnest(ARRAY[${textList(kinds)}]) AS k(kind)
       CROSS JOIN LATERAL (
         SELECT o.id, o.field_code, o.seq FROM employment_field_origins o
-        WHERE ${target} AND o.field_code = f.field_code AND o.origin_kind = k.kind
+        WHERE ${target} AND o.field_code = f.field_code AND o.origin_kind = k.kind ${live ? sql`AND ${live}` : sql``}
         ORDER BY o.seq DESC NULLS LAST LIMIT 1
       ) AS head
       ORDER BY head.seq DESC LIMIT 1
@@ -180,6 +229,7 @@ export async function loadDerivationAnchors(
   ctx: Pick<EmploymentContext, 'tenantId'>,
   businessId: string,
   keys: readonly DerivationAnchorKey[],
+  final?: FinalOrder,
 ): Promise<readonly StoredOrigin[]> {
   if (!keys.length) return [];
   const tuples = keys.map(
@@ -196,6 +246,7 @@ export async function loadDerivationAnchors(
       WHERE o.tenant_id = ${ctx.tenantId}::uuid AND o.business_id = ${businessId}::uuid
         AND o.field_code = k.field_code AND o.derivation_rule = k.rule AND o.reference_id = k.reference_id
         AND o.derivation_rule IS NOT NULL AND o.origin_kind IN (${textList(FIELD_ORIGIN_ANCHORS)})
+        AND ${liveOriginSql('o', final)}
       ORDER BY o.seq DESC NULLS LAST LIMIT 1
     ) AS anchor`,
   );
