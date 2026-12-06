@@ -122,12 +122,12 @@ export async function selfWorld(db: Db, label: string) {
       );
       scopeRevision = scope.revision;
     };
-    const objectScope = async (targetCode: string) =>
+    const referenceScope = async (targetCode: string, targetKind: 'entity' | 'page' = 'entity') =>
       w.json(
         await admin.api.request('PUT', `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`, {
           ...admin.asAdmin,
           ifMatch: 0,
-          body: { targetKind: 'entity', targetCode, seeAll: true },
+          body: { targetKind, targetCode, seeAll: true },
         }),
       );
     await orgScope(source);
@@ -137,7 +137,7 @@ export async function selfWorld(db: Db, label: string) {
           WHERE tenant_id = ${w.tenant.id} AND employee_id = ${person.employeeId}::uuid`),
       ),
     )[0]!.id;
-    return { ...person, recordId, positionEdit: grantable, orgScope, objectScope };
+    return { ...person, recordId, positionEdit: grantable, orgScope, referenceScope };
   }
   type Employee = Awaited<ReturnType<typeof employee>>;
 

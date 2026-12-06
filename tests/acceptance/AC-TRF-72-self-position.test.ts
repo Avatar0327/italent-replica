@@ -75,6 +75,7 @@ const candidateScenarios = [
   ['gradeId', 'self'],
   ['professionalLineId', 'self'],
   ['dottedManagerId', 'self'],
+  ['addedSubordinateIds', 'generic'],
 ] as const;
 
 async function candidateScenario(field: (typeof candidateScenarios)[number][0], entry: string) {
@@ -97,17 +98,34 @@ async function candidateScenario(field: (typeof candidateScenarios)[number][0], 
       break;
     case 'gradeId':
       id = await s.jobs.grade();
-      grant = () => person.objectScope('TenantBase.JobGrade').then(() => undefined);
+      grant = () => person.referenceScope('TenantBase.JobGrade').then(() => undefined);
       break;
     case 'professionalLineId':
       id = await s.jobs.professionalLine();
-      grant = () => person.objectScope('TenantBase.JobProfessionalLine').then(() => undefined);
+      grant = () => person.referenceScope('TenantBase.JobProfessionalLine').then(() => undefined);
       break;
     case 'dottedManagerId':
       await ok(await s.formModes({ 'preset:dottedManagerId': 'editable' }));
       id = (await s.w.person('合成候选员工', target)).employeeId;
+      break;
+    case 'addedSubordinateIds': {
+      // 实体写范围已有 B；详情页的候选范围为空。这两个数据范围可以分别配置。
+      await grant();
+      const object = 'TenantBase.EmploymentRecord';
+      const page = `${object}.detail`;
+      await ok(
+        await s.admin.api.request('PUT', `/api/tenant/permission/scope-policies/TenantBase/${object}/page/${page}`, {
+          ...s.admin.asAdmin,
+          ifMatch: 0,
+          body: { rules: [] },
+        }),
+      );
+      id = (await s.w.person('合成候选下属', target)).employeeId;
+      grant = () => person.referenceScope(page, 'page').then(() => undefined);
+      break;
+    }
   }
-  const value = id;
+  const value = field === 'addedSubordinateIds' ? [id] : id;
   const departmentId = field === 'positionId' || field === 'departmentId' ? target : s.source;
   const options = await ownOptions(s, person.userId, departmentId);
   const fields = { departmentId, [field]: value };
