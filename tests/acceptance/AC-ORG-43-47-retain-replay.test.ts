@@ -115,4 +115,29 @@ describe('F-036 S4′ retain 行与迟到重建', () => {
       follower.id,
     ]);
   });
+  it('AC-ORG-43 保护：比传播命令新的人工值不被重放覆盖（即使它恰好等于命令的变动前值）', async () => {
+    const s = await retainScene(`f036-s4p-manual-${crypto.randomUUID()}`, { deleteSource: false });
+    const { w, target, follower } = s;
+    // 先删掉排在 T 之后的 F：这样改 T 不再向后传播，不产生以 T 为来源的新命令（那会让重建不自动进行）。
+    const removed = await w.session.request('DELETE', `/businesses/${follower.id}`, {
+      ifMatch: (await w.business(follower.id)).revision,
+    });
+    expect(removed.status, await removed.clone().text()).toBe(200);
+    // HR 在传播之后把 T 的工作地手改回“来源地点”，正好等于命令的变动前值：只靠值匹配会被命令再次改成“保留地点”。
+    await edit(w, target.id, { place: '来源地点' });
+    const before = await state(s);
+    await land(s);
+    const after = await state(s);
+    expect((await w.session.record(target.id)).fields.place).toBe('来源地点');
+    expect(
+      after.origins.filter(
+        ({ id, field, kind }) => id === target.id && field === 'preset:place' && kind === 'forward-update',
+      ),
+      '不得再追加传播命令的覆盖行',
+    ).toEqual(
+      before.origins.filter(
+        ({ id, field, kind }) => id === target.id && field === 'preset:place' && kind === 'forward-update',
+      ),
+    );
+  });
 });

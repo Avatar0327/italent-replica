@@ -185,4 +185,18 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     expect(await skippedOf(s, inside.id)).toEqual([]);
     expect(commandsExceptLate(after, late.id)).toEqual(commandsExceptLate(before, late.id));
   });
+  it('AC-ORG-39 保护：命令的来源本身在重建集合里时不自动重放，迟到记录不落地、不写任何数据', async () => {
+    const s = await replayScene(`f036-s4p-insource-${crypto.randomUUID()}`, 'department');
+    const { w, late, inside } = s;
+    // HR 在 10-08 改 I（此时是当前记录），向后传播给 O；这条命令的来源 I 排在 L 之后，前后值要按重建后的整版还原，本片不做。
+    w.session.setNow('2026-10-08T01:00:00Z');
+    await edit(w, inside.id, { place: '丙地点' });
+    const before = await state(s);
+    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [] });
+    expect((await w.business(late.id)).activation).toMatchObject({
+      status: 'failed',
+      failureReason: 'REBUILD_REQUIRED',
+    });
+    expect(await state(s), '失败不写任何任职数据').toEqual(before);
+  });
 });
