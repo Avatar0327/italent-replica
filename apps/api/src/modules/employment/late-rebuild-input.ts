@@ -1,27 +1,32 @@
 import { and, employmentFieldOrigins, eq, inArray, sql, type Tx } from '@italent/db';
 import {
   FIELD_ORIGIN_ANCHORS,
+  FORM_DEPENDENCY_RESET,
   effectiveOrigin,
   foldFieldOrigins,
   planLateRebuild,
   rebuildDerivationKey,
   rebuildFactKey,
   type EmployType,
+  type EmployeeStatusCode,
   type FieldOriginKind,
   type FieldOriginState,
   type OriginDerivationRule,
   type OriginRow,
   type RebuildDerivation,
   type RebuildDerivationResult,
+  type RebuildCommand,
   type RebuildDerived,
   type RebuildFact,
   type RebuildFactResult,
+  type RebuildPropagated,
   type RebuildStep,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
+import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
   finalTimelineSql,
@@ -48,7 +53,7 @@ import {
 } from './record-store.js';
 import { validateNewEmploymentReferences } from './references.js';
 import { findReportingCycle } from './reporting-cycle.js';
-import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED } from './late-transfer.js';
+import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED, type LateWindow } from './late-transfer.js';
 import { finalTimelineOrder, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
 import { loadEmploymentCycle, materializeEmploymentRecord, projectRecordLanding } from './write-service.js';
@@ -165,36 +170,7 @@ async function hasUncoveredBusiness(
   return row?.blocked ?? true;
 }
 
-async function hasReplayCommand(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  cycle: string,
-  targets: readonly string[],
-) {
-  if (!targets.length) return false;
-  const [row] = rowsOf<{ blocked: boolean }>(
-    await tx.execute(sql`
-    SELECT EXISTS (
-      SELECT 1 FROM employment_propagation_commands c
-      JOIN employment_timeline source ON source.tenant_id=c.tenant_id AND source.employee_id=c.employee_id
-        AND source.record_id=c.source_record_id AND source.staff_id=${cycle}
-        AND (source.start_date,source.sort_order)=(c.source_point_date,c.source_point_order)
-      JOIN employment_timeline target ON target.tenant_id=c.tenant_id AND target.employee_id=c.employee_id
-        AND target.record_id=ANY(${`{${targets.join(',')}}`}::uuid[])
-        AND (source.start_date,source.sort_order)<(target.start_date,target.sort_order)
-      WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${business.employeeId}
-        AND c.source_business_id<>${business.id} AND c.trigger<>'late-execution'
-        AND (c.until_date IS NULL OR (target.start_date,target.sort_order)<(c.until_date,c.until_order))
-        AND c.seq > (SELECT min(o.seq) FROM employment_field_origins o
-          WHERE o.tenant_id=c.tenant_id AND o.employee_id=c.employee_id AND o.business_id=target.record_id)
-    ) AS blocked
-  `),
-  );
-  return row?.blocked ?? true;
-}
-
-/** 人工覆盖与派生类来源都能重建；固定值（retain）、状态传播、延迟 / 判定行仍须人工重建。 */
+/** 人工覆盖、派生类来源、固定值（retain）与状态传播行都能重建；延迟 / 判定行仍须人工重建。 */
 const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
   'copy',
   'inherit',
@@ -205,6 +181,8 @@ const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
   'approval-edit',
   'hr-record',
   'forward-update',
+  'retain',
+  'status-propagate',
   ...FIELD_ORIGIN_ANCHORS,
 ]);
 
@@ -237,7 +215,10 @@ async function loadRebuildTargetOrigins(
         .where(and(scoped, live))
         .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
     : [];
-  if (origins.some(({ originKind }) => !REBUILDABLE_KINDS.has(originKind))) return undefined;
+  // 重置行（清掉一条覆盖，F-036 §6.5.2 第 2 步重放失效的传播结果时也用它）折叠后只是少了一条覆盖，可重建。
+  const rebuildable = ({ originKind, reason }: (typeof origins)[number]) =>
+    REBUILDABLE_KINDS.has(originKind) || (originKind === 'fallback' && reason === FORM_DEPENDENCY_RESET);
+  if (!origins.every(rebuildable)) return undefined;
   const grouped = new Map<string, typeof origins>();
   for (const row of origins) {
     const group = grouped.get(row.businessId);
@@ -285,6 +266,68 @@ function derivedFieldsOf<Row extends OriginRow & { derivationRule: string | null
   return derived;
 }
 
+/** 当前有效的人工覆盖行（含 retain）的 seq：比命令新的人工值不被重放盖掉（§6.5.2 第 2 步）；传播结果行不算，底下的人工行算。 */
+function pinnedOf<Row extends OriginRow>(
+  states: ReadonlyMap<string, FieldOriginState<Row>>,
+  propagated: ReadonlyMap<string, RebuildPropagated>,
+) {
+  return new Map([
+    ...[...states].flatMap(([fieldCode, { override }]) =>
+      override && override.originKind !== 'forward-update' && override.originKind !== 'status-propagate'
+        ? [[fieldCode, override.seq] as const]
+        : [],
+    ),
+    ...[...propagated].flatMap(([fieldCode, { base }]) => (base ? [[fieldCode, base.seq] as const] : [])),
+  ]);
+}
+
+interface OriginLike extends OriginRow {
+  readonly sourceBusinessId: string | null;
+  readonly sourceVersionNo: number | null;
+  readonly value: unknown;
+}
+
+/**
+ * §6.5.2 第 2 步：当前有效来源行是 forward-update、且来源命令仍在重放集合里（来源、版本、字段都对得上）的字段，
+ * 这条覆盖行是旧传播的结果而不是人工起点，重建要从底值重新匹配命令。底值是它之下仍有效的人工覆盖行，没有就复制前驱。
+ * 对不上任何命令的 forward-update（如迟到落地自己登记的）仍按人工起点处理。
+ */
+function propagatedOf<Row extends OriginLike>(
+  states: ReadonlyMap<string, FieldOriginState<Row>>,
+  rows: readonly {
+    readonly fieldCode: string;
+    readonly originKind: string;
+    readonly seq: bigint;
+    readonly value: unknown;
+  }[],
+  commands: readonly RebuildCommand[],
+) {
+  const propagated = new Map<string, RebuildPropagated>();
+  for (const [fieldCode, state] of states) {
+    const row = state.override;
+    if (!row || row.originKind !== 'forward-update' || effectiveOrigin(state).lastWriter !== row) continue;
+    const { sourceBusinessId: sourceId, sourceVersionNo } = row;
+    const explained = commands.some(
+      (command) =>
+        command.sourceId === sourceId &&
+        command.sourceVersionNo === sourceVersionNo &&
+        command.changes.some(({ field }) => field === fieldCode),
+    );
+    if (!explained) continue;
+    const base = rows
+      .filter((item) => item.fieldCode === fieldCode && MANUAL_KINDS.has(item.originKind) && item.seq < row.seq)
+      .sort((a, b) => (a.seq < b.seq ? 1 : -1))[0];
+    propagated.set(fieldCode, {
+      seq: row.seq,
+      sourceId,
+      sourceVersionNo,
+      value: row.value,
+      ...(base ? { base: { kind: base.originKind as FieldOriginKind, value: base.value, seq: base.seq } } : {}),
+    });
+  }
+  return propagated;
+}
+
 async function readFinalOrder(
   tx: Tx,
   ctx: EmploymentContext,
@@ -319,10 +362,13 @@ async function readFinalOrder(
 /** 继承 / 复制 / 延迟解析的字段进入折叠；人工覆盖与派生类有效来源行不参与（保持当前值或另算）。 */
 function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null }>(
   states: ReadonlyMap<string, FieldOriginState<Row>>,
+  propagated: ReadonlyMap<string, RebuildPropagated>,
 ) {
   return [...states].flatMap(([fieldCode, state]) => {
     const { policy, policyRow, override, resolved } = state;
-    if (override && effectiveOrigin(state).lastWriter === override) return [];
+    const live = propagated.get(fieldCode);
+    // 有人工底值的传播结果字段不复制前驱，起点就是底值（`kept`）。
+    if (override && effectiveOrigin(state).lastWriter === override && (!live || live.base)) return [];
     const originKind = policy === 'deferred' ? 'resolved' : policy;
     if (originKind !== 'copy' && originKind !== 'inherit' && originKind !== 'resolved') return [];
     return [
@@ -335,6 +381,37 @@ function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null
   });
 }
 
+type FoldedFields = Parameters<typeof derivedFieldsOf>[0];
+
+/** L 自己人工覆盖且当前生效的字段：重建时在目标之上叠加。 */
+function overlayOf(ownFields: FoldedFields) {
+  return new Set(
+    [...ownFields]
+      .filter(([, state]) => state.override && effectiveOrigin(state).lastWriter === state.override)
+      .map(([code]) => code),
+  );
+}
+
+/** L 与各目标的派生字段按折叠后的引用重算（L 自己的派生字段如落地前被同步带入的序列，走与目标相同的锚点规则）。 */
+function derivedMapsOf(ids: readonly string[], ownFields: FoldedFields, fieldsOf: (id: string) => FoldedFields) {
+  const ownDerived = derivedFieldsOf(ownFields);
+  if (!ownDerived) return undefined;
+  const derivedOf = new Map<string, readonly RebuildDerived[]>();
+  for (const id of ids) {
+    const derived = derivedFieldsOf(fieldsOf(id));
+    if (!derived) return undefined;
+    derivedOf.set(id, derived);
+  }
+  return { ownDerived, derivedOf };
+}
+
+/** 需重建的回执：`activationFailure.reason = REBUILD_REQUIRED`，与迟到落地门禁的口径一致。 */
+const rebuildRequired = (message: string, detail: Record<string, unknown>) =>
+  new AppError('CONFLICT', message, {
+    reason: REBUILD_REQUIRED,
+    activationFailure: { reason: REBUILD_REQUIRED, detail },
+  });
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -342,6 +419,7 @@ export async function readRebuildInput(
   record: EmploymentRecord | null,
   p: string,
   a: string,
+  baseline: LateWindow,
 ): Promise<RebuildInput | undefined> {
   const start = await originalPoint(tx, ctx, business, p);
   const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
@@ -351,12 +429,7 @@ export async function readRebuildInput(
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
   if (candidates.some(({ kind }) => kind !== 'org_adjustment')) return undefined;
   if (candidates.length > LATE_WINDOW_LIMIT)
-    throw new AppError('CONFLICT', '迟到重建目标超过上限', {
-      activationFailure: {
-        reason: REBUILD_REQUIRED,
-        detail: { plannedEffectiveDate: p, executionDate: a, truncated: true },
-      },
-    });
+    throw rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
   if (await hasUncoveredBusiness(tx, ctx, business, cycle, p)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
@@ -366,41 +439,43 @@ export async function readRebuildInput(
   const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, final);
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
-  if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
-  const targets = new Map(
-    (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => [target.id, target]),
-  );
+  const inCycle = sorted.filter(({ id }) => id !== business.id);
+  const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
+  // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
+  // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
+  if (!replay)
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
+  const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
-    foldFieldOrigins(
-      (grouped.get(id) ?? []).map((row) => ({
-        ...row,
-        originKind: row.originKind as FieldOriginKind,
-      })),
-    );
+    foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
   const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
-  const overlay = new Set(
-    [...ownFields]
-      .filter(([, state]) => state.override && effectiveOrigin(state).lastWriter === state.override)
-      .map(([code]) => code),
-  );
-  // L 自己的派生字段（如落地前被同步带入的序列）同样按折叠后的引用重算，走与目标相同的锚点规则。
-  const ownDerived = derivedFieldsOf(ownFields);
-  if (!ownDerived) return undefined;
-  const derivedOf = new Map<string, readonly RebuildDerived[]>();
-  for (const id of ids) {
-    const derived = derivedFieldsOf(fieldsOf(id));
-    if (!derived) return undefined;
-    derivedOf.set(id, derived);
-  }
-  const records = sorted.map<Plan[0][number]>(({ id, date }, index) => ({
-    id,
-    date,
-    to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
-    values: values(id === business.id ? (record ?? business.payload) : targets.get(id)!),
-    kept: id === business.id ? undefined : keptValuesOf(id, fieldsOf(id), voided),
-    derived: id === business.id ? ownDerived : derivedOf.get(id),
-    fields: rebuildFieldsOf(id === business.id ? ownFields : fieldsOf(id)),
-  }));
+  const overlay = overlayOf(ownFields);
+  const derivedMaps = derivedMapsOf(ids, ownFields, fieldsOf);
+  if (!derivedMaps) return undefined;
+  const { ownDerived, derivedOf } = derivedMaps;
+  const records = sorted.map<Plan[0][number]>(({ id, date }, index) => {
+    const own = id === business.id;
+    const states = own ? ownFields : fieldsOf(id);
+    const commands = replay.get(id);
+    const propagated = own
+      ? new Map<string, RebuildPropagated>()
+      : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
+    // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
+    const base = new Map([...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])));
+    return {
+      id,
+      date,
+      to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
+      values: values(own ? (record ?? business.payload) : targets.get(id)!),
+      commands: commands?.forward,
+      pinned: own ? undefined : pinnedOf(states, propagated),
+      kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
+      propagated: own ? undefined : propagated,
+      derived: own ? ownDerived : derivedOf.get(id),
+      fields: rebuildFieldsOf(states, propagated),
+      ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
+    };
+  });
   return {
     records,
     targets,
@@ -411,7 +486,11 @@ export async function readRebuildInput(
     originalPredecessor,
     overlay,
     final,
-    predecessor: { id: originalPredecessor.id, values: values(originalPredecessor) },
+    predecessor: {
+      id: originalPredecessor.id,
+      values: values(originalPredecessor),
+      employeeStatus: originalPredecessor.employeeStatus,
+    },
   };
 }
 
@@ -575,8 +654,10 @@ async function requireRebuildTarget(
   ) {
     rejectRebuildTarget('LINKED_RECORD_OUT_OF_SCOPE');
   }
-  // 人员状态与任职周期派生的 employType 属于系统字段；其余写入按实际改写字段校验。
-  const fields = step.changes.flatMap((code) => {
+  // 人员状态与任职周期派生的 employType 属于系统字段；其余写入按实际写入的字段校验：值有变化的，
+  // 以及登记了覆盖 / 重置行的字段（值与库中相同也算写入来源，§6.4）。复制类来源行只是改接前驱，不算。
+  const written = step.origins.filter(({ originKind }) => !['copy', 'inherit', 'resolved'].includes(originKind));
+  const fields = [...new Set([...step.changes, ...written.map(({ fieldCode }) => fieldCode)])].flatMap((code) => {
     if (code.startsWith('custom:')) return [code];
     if (code.startsWith('preset:') && code !== 'preset:employType') return [code.slice('preset:'.length)];
     return [];
@@ -601,8 +682,12 @@ async function applyTarget(
   const next = snapshots(step.values);
   const origins = originRows(step);
   const before = values(record);
-  if (step.changes.length) {
-    target.payload = await appendForwardPayload(tx, ctx, target.payload, next, source.id, true, [], origins);
+  const status =
+    step.employeeStatus === undefined
+      ? undefined
+      : { employeeStatus: step.employeeStatus as EmployeeStatusCode, entryStatus: record.entryStatus };
+  if (step.changes.length || status) {
+    target.payload = await appendForwardPayload(tx, ctx, target.payload, next, source.id, true, [], origins, status);
     await bumpEmploymentBusiness(tx, ctx, target);
     // 目标快照已递增员工版次，外层接下来还可能递增 L 的版次。
     source.employee.revision = target.employee.revision;
@@ -610,8 +695,9 @@ async function applyTarget(
   } else {
     await appendPayloadFieldOrigins(tx, ctx, target.payload, record.id, origins);
   }
-  const diff = (fields: ReadonlyMap<string, unknown>) => ({
+  const diff = (fields: ReadonlyMap<string, unknown>, employeeStatus?: number) => ({
     departmentId: fields.get('preset:departmentId'),
+    ...(status ? { employeeStatus } : {}),
     ...Object.fromEntries(
       step.changes
         .filter((code) => code.startsWith('preset:'))
@@ -629,8 +715,8 @@ async function applyTarget(
     'employment.org-adjustment.rebased',
     'employment-record',
     record.id,
-    diff(before),
-    { ...diff(step.values), skipped: step.skipped },
+    diff(before, record.employeeStatus),
+    { ...diff(step.values, step.employeeStatus), skipped: step.skipped },
     target.payload.id,
     { sourceBusinessId: source.id },
   );

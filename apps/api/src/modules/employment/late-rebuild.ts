@@ -116,7 +116,7 @@ export async function beginLanding(
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
   const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a);
-  const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a) : undefined;
+  const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow) : undefined;
   const late = { p, a, baselineWindow, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
   const prechecked = precheck ? canRebuild(late) : undefined;
