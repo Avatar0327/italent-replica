@@ -398,4 +398,33 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     await land(s);
     expect((await w.session.record(outside.id)).fields.place, 'O 仍按 H 的命令重放').toBe('乙地点');
   });
+  it('AC-ORG-39 读取上限按目标记录数，不按历史命令条数：前置当前记录堆出 1100 条非空命令，窗口内只有两个目标，迟到落地照常', async () => {
+    const s = await replayScene(`f036-s4p-cap-${crypto.randomUUID()}`, 'department');
+    const { db, w, hire, outside } = s;
+    // 设计 §6.9 / §9 U3：超限的是 W 或值匹配候选的“后续记录数”。H 被反复编辑会留下很多条非空命令，它们不是目标。
+    // 夹具把 H 那条真实的非空命令行复制出 1100 份（只换 seq 与 id）：旧命令同值，重放时首条之后都不再命中。
+    const tenant = w.session.tenant.id;
+    const total = await withTenant(db, tenant, async (tx) => {
+      const [real] = resultRows<{ id: string }>(
+        await tx.execute(sql`SELECT id FROM employment_propagation_commands
+          WHERE tenant_id=${tenant} AND source_business_id=${hire.id}::uuid AND changes<>'[]'::jsonb
+          ORDER BY seq DESC LIMIT 1`),
+      );
+      expect(real, '夹具：HR 编辑 H 登记了一条非空命令').toBeDefined();
+      await tx.execute(sql`INSERT INTO employment_propagation_commands (tenant_id, employee_id, kind, trigger,
+          source_business_id, source_version_no, source_record_id, source_point_date, source_point_order, until_date,
+          until_order, changes, config, target_count, actor_user_id)
+        SELECT tenant_id, employee_id, kind, trigger, source_business_id, source_version_no, source_record_id,
+          source_point_date, source_point_order, until_date, until_order, changes, config, target_count, actor_user_id
+        FROM employment_propagation_commands c CROSS JOIN generate_series(1, 1100)
+        WHERE c.tenant_id=${tenant} AND c.id=${real!.id}::uuid`);
+      return resultRows<{ count: number }>(
+        await tx.execute(sql`SELECT count(*)::int AS count FROM employment_propagation_commands
+          WHERE tenant_id=${tenant} AND source_business_id=${hire.id}::uuid AND changes<>'[]'::jsonb`),
+      )[0]!.count;
+    });
+    expect(total, '夹具：非空命令超过 1000 条').toBeGreaterThan(1000);
+    await land(s);
+    expect((await w.session.record(outside.id)).fields.place, 'O 仍按 H 的命令重放').toBe('乙地点');
+  });
 });
