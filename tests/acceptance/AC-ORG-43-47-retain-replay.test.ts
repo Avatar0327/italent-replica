@@ -1,0 +1,103 @@
+/**
+ * AC-ORG-43 / AC-ORG-47（F-036 S4′）：来源被删除后，目标上的 retain 行在迟到重建里继续生效（设计 §6.5.2 第 1 步）。
+ * 夹具：H 入职；S 是 09-20 的直接调动（工作地“来源地点”）；T 是 10-07 的组织调整，复制 S；
+ * HR 把 S 的工作地改成“保留地点”并向后传播给 T；之后 S 被删除，T 上留下 retain 行；
+ * 随后 O（10-11）由组织改名联动生成，复制 T 的值；最后 L（计划日 10-05）申请工作地“落地地点”，10-10 迟到落地。
+ */
+import { useTestDb } from '@italent/testkit';
+import { describe, expect, it } from 'vitest';
+import { edit, landingState, rename } from './AC-ORG-38-support.js';
+import { activationWorld } from './AC-TRF-activation-support.js';
+
+const database = useTestDb();
+
+async function retainScene(label: string, options: { deleteSource: boolean }) {
+  const { db } = database();
+  const w = await activationWorld(db, label);
+  const { employee, hire } = await w.hired();
+  const source = await w.session.business(
+    employee.id,
+    { kind: 'transfer', mode: 'direct', effectiveDate: '2026-09-20', fields: { place: '来源地点' } },
+    (await w.session.getEmployee(employee.id)).revision,
+  );
+  const org = await rename(w, w.from, '2026-10-07');
+  // HR 改 S：S 是当前记录、T 是未来记录，所以“保留地点”向后传播给 T。
+  await edit(w, source.id, { place: '保留地点' });
+  if (options.deleteSource) {
+    const deleted = await w.session.request('DELETE', `/businesses/${source.id}`, {
+      ifMatch: (await w.business(source.id)).revision,
+    });
+    expect(deleted.status, await deleted.clone().text()).toBe(200);
+  }
+  await rename(w, org, '2026-10-11');
+  const [target, follower] = (await w.session.records(employee.id, '2026-10-11')).filter(
+    ({ kind }) => kind === 'org_adjustment',
+  );
+  // L 在来源处理之后才申请：显式写入工作地“落地地点”，所以不是传播命令的目标。
+  w.session.setNow('2026-10-02T01:00:00Z');
+  const late = await w.approve(await w.apply(employee.id, '2026-10-05', { place: '落地地点' }), '2026-10-02T02:00:00Z');
+  return { db, w, employee, hire, source, late, target: target!, follower: follower! };
+}
+
+type Scene = Awaited<ReturnType<typeof retainScene>>;
+type State = Awaited<ReturnType<typeof landingState>>;
+
+const state = ({ db, w, employee }: Scene) => landingState(db, w.session.tenant.id, employee.id);
+const payloadsOf = (s: State, id: string) => s.payloads.filter((row) => row.id === id);
+const retainedOf = (s: State, id: string) => s.origins.filter((row) => row.id === id && row.kind === 'retain');
+
+async function land({ w, late }: Scene) {
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [late.id], failed: [], errors: [] });
+}
+
+describe('F-036 S4′ retain 行与迟到重建', () => {
+  it('AC-ORG-43 删除来源后保留当前值（含系统派生的雇佣关系类型），重建不改写、不追加载荷', async () => {
+    const s = await retainScene(`f036-s4p-retain-${crypto.randomUUID()}`, { deleteSource: true });
+    const { w, target } = s;
+    const before = await state(s);
+    expect(
+      retainedOf(before, target.id).map(({ field, value }) => [field, value]),
+      '夹具：删除来源时依赖它的字段都留下 retain 行',
+    ).toEqual(
+      expect.arrayContaining([
+        ['preset:place', '保留地点'],
+        ['preset:employType', 'internal'],
+      ]),
+    );
+    await land(s);
+    const after = await state(s);
+    expect((await w.session.record(target.id)).fields).toMatchObject({ place: '保留地点', employType: 'internal' });
+    expect(payloadsOf(after, target.id), '值没变：不追加目标载荷').toEqual(payloadsOf(before, target.id));
+    expect(retainedOf(after, target.id), 'retain 行原样保留，不重复追加').toEqual(retainedOf(before, target.id));
+  });
+
+  it('AC-ORG-43 对照：来源只被改期（未删除）时不产生 retain 行，传播结果仍是覆盖行', async () => {
+    const s = await retainScene(`f036-s4p-noretain-${crypto.randomUUID()}`, { deleteSource: false });
+    const { w, target, follower, source } = s;
+    await land(s);
+    const after = await state(s);
+    expect(after.origins.filter(({ kind }) => kind === 'retain')).toEqual([]);
+    expect((await w.session.record(source.id)).fields.place).toBe('保留地点');
+    for (const { id } of [target, follower]) {
+      expect((await w.session.record(id)).fields).toMatchObject({ place: '保留地点' });
+    }
+  });
+
+  it('AC-ORG-47 来源删除后目标保留 retain 值，前驱值变了也不改；其后的复制记录读到保留值', async () => {
+    const s = await retainScene(`f036-s4p-follow-${crypto.randomUUID()}`, { deleteSource: true });
+    const { w, late, target, follower } = s;
+    const before = await state(s);
+    await land(s);
+    const after = await state(s);
+    // 前驱从“已删除的 S”换成 L（工作地“落地地点”）；T 仍取 retain 的“保留地点”，O 复制 T 的结果。
+    expect((await w.session.record(late.id)).fields.place).toBe('落地地点');
+    expect((await w.session.record(target.id)).fields.place).toBe('保留地点');
+    expect((await w.session.record(follower.id)).fields.place).toBe('保留地点');
+    expect(payloadsOf(after, follower.id), '跟随者值没变：不追加载荷').toEqual(payloadsOf(before, follower.id));
+    expect(
+      after.origins.filter(({ id, field }) => id === follower.id && field === 'preset:place').at(-1),
+      '跟随者的来源仍是复制 T',
+    ).toMatchObject({ kind: 'copy', source: target.id, value: '保留地点' });
+    expect(after.timeline.map(({ id }) => id)).toEqual([s.hire.id, late.id, target.id, follower.id]);
+  });
+});
