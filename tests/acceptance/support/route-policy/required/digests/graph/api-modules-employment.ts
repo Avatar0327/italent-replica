@@ -5332,7 +5332,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#finalTimelineOrder',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput': [
-    'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
     'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands',
     '#derivedMapsOf',
@@ -5346,6 +5345,7 @@ export const GRAPH: Graph = {
     '#propagatedOf',
     '#readFinalOrder',
     '#rebuildFieldsOf',
+    '#rebuildRequired',
     '#values',
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
@@ -5355,6 +5355,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildFieldsOf': [
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildRequired': [
+    'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
     'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
