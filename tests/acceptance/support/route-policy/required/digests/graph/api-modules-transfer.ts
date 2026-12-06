@@ -132,6 +132,7 @@ export const GRAPH: Graph = {
     '#requireEmployeeTransferFields',
     '#requireTrustedSavedFields',
     '#withoutSameValueFields',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
   ],
   'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields': [
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
@@ -159,6 +160,32 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeeDepartmentChoices': [
+    'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
+    'apps/api/src/modules/transfer/configuration.ts#readTransferSettings',
+    '#employmentScope',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeeJobChoices': [
+    'apps/api/src/modules/job/read-model.ts#listJobObjects',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    '#jobObjects',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeePersonChoices': [
+    'apps/api/src/modules/employment/employees.ts#listEmployees',
+    '#employmentScope',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employmentScope': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences': [
+    'apps/api/src/modules/job/validation.ts#invalid',
+    '#EMPLOYEE_JOB_FIELDS',
+    '#employeeDepartmentChoices',
+    '#employeeJobChoices',
+    '#employeePersonChoices',
+    '#point',
   ],
   'apps/api/src/modules/transfer/form-configuration.ts#formInput': ['#modes'],
   'apps/api/src/modules/transfer/form-configuration.ts#listTransferForms': [
@@ -732,6 +759,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/transfer/preview.ts#previewTransfer': [
     'apps/api/src/modules/transfer/access.ts#transferDirectActions',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     '#accessOf',
     '#previewTransferChecked',
   ],
@@ -847,6 +875,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     'apps/api/src/modules/transfer/linkage/input.ts#dutySubordinateIds',
     'apps/api/src/modules/transfer/linkage/routes.ts#preauthorizeLinkage',
     'apps/api/src/modules/transfer/linkage/routes.ts#recheckLinkage',
@@ -917,6 +946,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#requireSavedBusiness',
     'apps/api/src/modules/transfer/draft-slot.ts#occupiesDraftSlot',
     'apps/api/src/modules/transfer/draft-slot.ts#releaseTransferDraft',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/input.ts#dutySubordinateIds',
     'apps/api/src/modules/transfer/linkage/service.ts#saveNewTransferLinkage',

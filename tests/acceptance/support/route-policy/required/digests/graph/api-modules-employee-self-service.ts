@@ -270,25 +270,22 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employee-self-service/references.ts#referenceChoices': [
     'apps/api/src/modules/employee-self-service/access.ts#transferFieldAccess',
-    '#JOB_FIELDS',
     '#PERSON_FIELDS',
-    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
-    'apps/api/src/modules/employment/employees.ts#listEmployees',
     'apps/api/src/modules/employment/fields.ts#businessDate',
-    'apps/api/src/modules/job/read-model.ts#listJobObjects',
-    'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
-    'apps/api/src/modules/transfer/configuration.ts#readTransferSettings',
     'apps/api/src/modules/transfer/employee-managers.ts#managerChoices',
     'apps/api/src/modules/transfer/employee-policy.ts#EMPLOYEE_READONLY_FIELDS',
+    'apps/api/src/modules/transfer/employee-references.ts#EMPLOYEE_JOB_FIELDS',
+    'apps/api/src/modules/transfer/employee-references.ts#employeeDepartmentChoices',
+    'apps/api/src/modules/transfer/employee-references.ts#employeeJobChoices',
+    'apps/api/src/modules/transfer/employee-references.ts#employeePersonChoices',
   ],
   'apps/api/src/modules/employee-self-service/references.ts#referenceLabels': [
-    '#JOB_FIELDS',
     '#PERSON_FIELDS',
     'apps/api/src/modules/employment/employees.ts#employeeName',
     'apps/api/src/modules/employment/employment-types.ts#employmentTypeName',
     'apps/api/src/modules/job/read-model.ts#loadJobObject',
     'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
+    'apps/api/src/modules/transfer/employee-references.ts#EMPLOYEE_JOB_FIELDS',
   ],
   'apps/api/src/modules/employee-self-service/routes.ts#readSelfApplication': [
     'apps/api/src/modules/employee-self-service/access.ts#selfAccess',
@@ -362,6 +359,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employee-self-service/routes.ts#selfTransferGuard': [
     'apps/api/src/modules/employee-self-service/access.ts#requireSelfServiceButtons',
     'apps/api/src/modules/employee-self-service/transfer.ts#ownTransferInput',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
   ],
   'apps/api/src/modules/employee-self-service/transfer.ts#ownTransferInput': [
     'apps/api/src/modules/employee-self-service/access.ts#transferFieldAccess',

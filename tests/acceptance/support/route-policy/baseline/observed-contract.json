@@ -16749,6 +16749,7 @@
           "transferBusinessContext"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -25776,6 +25777,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -25830,7 +25832,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -31395,6 +31399,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
