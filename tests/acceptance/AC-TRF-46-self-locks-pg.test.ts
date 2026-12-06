@@ -98,16 +98,22 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-TRF-46 本人提交�
         await w.api.request('GET', '/api/tenant/self-service/profile', w.as(w.person.userId)),
       );
       expect(profile.employee.revision).toBe(w.revision);
-      const counts = await withTenant(w.db, w.tenant.id, async (tx) =>
-        rowsOf<{ businesses: number; audits: number }>(
+      const { counts, approvals } = await withTenant(w.db, w.tenant.id, async (tx) => {
+        const counts = rowsOf<{ businesses: number; audits: number }>(
           await tx.execute(sql`
         SELECT (SELECT count(*)::int FROM employment_business_objects
           WHERE tenant_id=${w.tenant.id} AND employee_id=${w.person.employeeId}::uuid) AS businesses,
           (SELECT count(*)::int FROM audit_events WHERE command_id=${w.command}) AS audits
       `),
-        ),
-      );
+        );
+        const [approvals] = rowsOf<{ count: number }>(
+          await tx.execute(sql`SELECT count(*)::int AS count FROM approval_instances
+            WHERE tenant_id=${w.tenant.id} AND initiator_user_id=${w.person.userId}::uuid`),
+        );
+        return { counts, approvals };
+      });
       expect(counts[0]).toEqual({ businesses: 1, audits: 0 });
+      expect(approvals).toEqual({ count: 0 });
     } finally {
       release.resolve();
       await Promise.allSettled([disabling, ...(submitting ? [submitting] : [])]);

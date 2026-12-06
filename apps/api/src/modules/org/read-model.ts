@@ -70,11 +70,12 @@ export async function loadOrgSnapshot(
     readonly id?: string;
     readonly name?: string;
     readonly includeDisabled?: boolean;
+    readonly includeExpired?: boolean;
     readonly dimension?: OrgDimension;
   },
 ): Promise<OrgRecord[]> {
   const rows = await orgSnapshotQuery(tx, tenantId, asOf, page, filter);
-  const selected = rows.filter(({ version }) => version.stopDate >= asOf);
+  const selected = filter?.includeExpired ? rows : rows.filter(({ version }) => version.stopDate >= asOf);
   const versionIds = selected.map(({ version }) => version.id);
   const links = versionIds.length
     ? await tx
@@ -196,7 +197,7 @@ function snapshotConditions(
   filter: Parameters<typeof loadOrgSnapshot>[4],
 ) {
   return and(
-    sql`${current.stopDate} >= ${asOf}::date`,
+    ...(filter?.includeExpired ? [] : [sql`${current.stopDate} >= ${asOf}::date`]),
     ...(filter?.name !== undefined ? [eq(current.name, filter.name)] : []),
     ...(filter?.includeDisabled === false ? [eq(current.enabled, true)] : []),
     ...(filter?.dimension && filter.dimension !== 'admin'
