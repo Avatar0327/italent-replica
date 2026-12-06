@@ -59,7 +59,7 @@ export async function ownTransferPreview(
   // 预览不是命令，没有台账出口：事务第一步查三个本人调动按钮，先于输入解析（契约 §2.3.1）
   await requireSelfServiceButtons(tx, ctx);
   const input = await ownTransferInput(tx, ctx, raw, originalDeps);
-  const preview = await previewTransfer(tx, ctx, employeeId, input);
+  const preview = await previewTransfer(tx, ctx, employeeId, input, originalDeps);
   const visible = await transferFieldAccess(tx, originalDeps, ctx);
   const authorize = authorizeInTransaction(ctx.authorize!, tx);
   const fieldModes: Record<string, 'editable' | 'readonly'> = {};

@@ -15,6 +15,7 @@ import { loadFieldOrigins } from '../employment/field-origin-store.js';
 import { camelRow, rowsOf, snapshotFields } from '../employment/record-store.js';
 import type { EmploymentBusinessPatch, EmploymentContext, PresetFields } from '../employment/types.js';
 import { requireManagerCandidate } from './employee-managers.js';
+import { requireEmployeeTransferReferences } from './employee-references.js';
 
 // DEC-209：员工发起业务的只读上限，不因入口或额外身份的编辑权放开。单一来源在 domain（C1-2b，DEC-399）。
 export const EMPLOYEE_READONLY_FIELDS: ReadonlySet<string> = new Set(DOMAIN_READONLY_FIELDS);
@@ -117,6 +118,7 @@ export async function requireEmployeeTransferBusiness(
   ctx: EmploymentContext,
   businessId: string,
   patch?: EmploymentBusinessPatch,
+  authorizePatch?: (current: EmploymentBusinessPatch | undefined) => Promise<void>,
 ): Promise<EmploymentBusinessPatch | undefined> {
   const [row] = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
@@ -127,7 +129,10 @@ export async function requireEmployeeTransferBusiness(
     WHERE tr.tenant_id=${ctx.tenantId} AND tr.business_id=${businessId}::uuid AND tr.initiator='employee'
   `),
   );
-  if (!row) return patch;
+  if (!row) {
+    await authorizePatch?.(patch);
+    return patch;
+  }
   rejectPlaceRegionInput(patch?.fields);
   const payload = camelRow(row);
   const saved = snapshotFields(payload);
@@ -155,5 +160,14 @@ export async function requireEmployeeTransferBusiness(
     current?.fields ?? {},
   );
   await requireTrustedSavedFields(tx, ctx, businessId);
+  await authorizePatch?.(current);
+  if (authorizePatch && own && current?.fields && ctx.authorize)
+    await requireEmployeeTransferReferences(
+      tx,
+      { authorize: ctx.authorize, clock: () => ctx.now },
+      ctx,
+      current.effectiveDate ?? (payload.effectiveDate as string),
+      current.fields,
+    );
   return current;
 }

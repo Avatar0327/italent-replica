@@ -1237,8 +1237,11 @@ async function requireDraftEditWrite(
   input: EmploymentBusinessPatch,
   options: { readonly commandOnly?: boolean },
 ) {
-  const current = await inTx((tx) => requireEmployeeTransferBusiness(tx, ctx, id, input));
-  await requireDraftEditPermission(ctx, input, current, options);
+  await inTx((tx) =>
+    requireEmployeeTransferBusiness(tx, ctx, id, input, (current) =>
+      requireDraftEditPermission(ctx, input, current, options),
+    ),
+  );
 }
 
 /** 草稿编辑的字段写权校验（授权器自己的连接，不能放在事务里等）；`current` 是扣掉同值字段之后的本次输入。 */

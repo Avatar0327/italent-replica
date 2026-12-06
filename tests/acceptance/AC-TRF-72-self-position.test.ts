@@ -61,9 +61,12 @@ async function writeCounts(s: SelfWorld, employeeId: string) {
     async (tx) =>
       resultRows<{ businesses: number; payloads: number; origins: number }>(
         await tx.execute(sql`SELECT
-        (SELECT count(*)::int FROM employment_business_objects WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS businesses,
-        (SELECT count(*)::int FROM employment_payload_versions WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS payloads,
-        (SELECT count(*)::int FROM employment_field_origins WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS origins`),
+        (SELECT count(*)::int FROM employment_business_objects
+          WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS businesses,
+        (SELECT count(*)::int FROM employment_payload_versions
+          WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS payloads,
+        (SELECT count(*)::int FROM employment_field_origins
+          WHERE tenant_id=${tenant} AND employee_id=${employeeId}) AS origins`),
       )[0]!,
   );
 }

@@ -16,6 +16,7 @@ import { transferDirectActions, requireTransferSource } from './access.js';
 import { transferPartTimePort, type OngoingPartTimes } from './linkage/part-time.js';
 import { requireTransferEditedWrite, transferTargetContext, type TransferInput } from './service.js';
 import { requireEmployeeTransferFields } from './employee-policy.js';
+import { requireEmployeeTransferReferences, type EmployeeReferenceDeps } from './employee-references.js';
 
 const accessOf = (tx: Tx, ctx: EmploymentContext, input: TransferInput) => {
   const managed = { ...ctx, managerTransfer: input.initiator === 'manager' };
@@ -23,8 +24,18 @@ const accessOf = (tx: Tx, ctx: EmploymentContext, input: TransferInput) => {
 };
 
 /** 人工调动预览：在 `previewTransferChecked` 之上补 UI 披露用的 allowedActions（直接调动开关只影响披露，不拒绝请求）。 */
-export async function previewTransfer(tx: Tx, ctx: EmploymentContext, employeeId: string, input: TransferInput) {
+export async function previewTransfer(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  input: TransferInput,
+  referenceDeps?: EmployeeReferenceDeps,
+) {
   const preview = await previewTransferChecked(tx, ctx, employeeId, input);
+  if (input.initiator === 'employee' && (referenceDeps || ctx.authorize)) {
+    const deps = referenceDeps ?? { authorize: ctx.authorize!, clock: () => ctx.now };
+    await requireEmployeeTransferReferences(tx, deps, ctx, input.employment.effectiveDate, input.employment.fields);
+  }
   const direct = preview.value.allowDirectTransfer;
   return {
     ...preview,
