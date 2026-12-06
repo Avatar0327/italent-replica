@@ -461,13 +461,15 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     expect(await w.counts()).toEqual({ ...before, ledger: before.ledger! + 1 }); // 只多 B 的成功台账
   });
 
-  // 第 9 轮审查 P2-2：数据库维护对 approval_instances 持 ACCESS EXCLUSIVE 锁时，详情复核读实例会一直等待。
-  // 复核段设可取消的等待上限，到点与无原单同形 404、审计同形、时延同一量级，零业务写入（DEC-1119，只真 PG）
-  it.skipIf(testDbMode() !== 'pg')('实例表被持锁时互斥复核限时同形 404：响应、审计、时延量级与无原单一致', async () => {
+  // 第 9、10 轮审查 P2-2：两条未获披露授权的拒绝（无原单＋员工越范围 / 命中不可读原单）同一起点计时、同一边界回应
+  // （DEC-1123）。(a) 另一连接对 approval_instances 持 ACCESS EXCLUSIVE 锁到请求返回；(b) 持锁 150ms 即放，复核语句慢
+  // 而不触任何单条上限。两侧各采样 3 次取中位数，差须 < 50ms：第 10 轮实现差约 185ms（a）、逾 100ms（b），对齐后只剩
+  // 计时抖动（数毫秒），50ms 远低于前者、远高于后者。响应与审计同形、零业务写入（只真 PG）
+  it.skipIf(testDbMode() !== 'pg')('实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入', async () => {
     const w = await world('locked');
     const { deny, apply, sameShape } = await mutexCase(w);
-    /** 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理；5 秒内未返回即失败，不等锁释放。 */
-    const underLock = async (api: ReturnType<typeof apiWith>) => {
+    /** 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，否则请求返回后放。 */
+    const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
       let release!: () => void;
       let locked!: () => void;
       const ready = new Promise<void>((resolve) => (locked = resolve));
@@ -476,25 +478,32 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
         await new Promise<void>((resolve) => ((release = resolve), locked()));
       });
       await Promise.race([ready, holder]);
-      const start = Date.now();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const limit = new Promise(
-        (_, reject) => (timer = setTimeout(() => reject(new Error('持锁 5 秒内未返回')), 5000)),
-      );
+      const timer = holdMs === undefined ? undefined : setTimeout(() => release(), holdMs);
+      const start = performance.now();
       try {
-        await Promise.race([deny(api), limit]);
-        return Date.now() - start;
+        await deny(api);
+        return Math.round(performance.now() - start);
       } finally {
         clearTimeout(timer);
         release();
         await holder;
       }
     };
-    const baseline = await underLock(apiWith(w, outOfScope())); // 无原单 + 员工越范围
+    const sampled = async (api: ReturnType<typeof apiWith>) => {
+      const runs = { held: [] as number[], slow: [] as number[] };
+      for (let i = 0; i < 3; i += 1) runs.held.push(await timed(api));
+      for (let i = 0; i < 3; i += 1) runs.slow.push(await timed(api, 150));
+      return runs;
+    };
+    const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
+    const baseline = await sampled(apiWith(w, outOfScope())); // 无原单 + 员工越范围
     await apply();
     const before = await w.counts();
-    const blocked = await underLock(apiWith(w, detailPage(usingUser(w.hr.id))));
-    expect(blocked - baseline).toBeLessThan(1000); // 时延同一量级：只多出复核段的等待上限
+    const hidden = await sampled(apiWith(w, detailPage(usingUser(w.hr.id)))); // 命中不可读原单
+    const report = JSON.stringify({ baseline, hidden });
+    console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
+    for (const key of ['held', 'slow'] as const)
+      expect(Math.abs(median(hidden[key]) - median(baseline[key])), report).toBeLessThan(50);
     await sameShape();
     expect(await w.counts()).toEqual(before);
   });
