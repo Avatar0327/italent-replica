@@ -4,6 +4,7 @@
  * HR 在 10-08 改 O（当时的当前记录），命令向后传播给 O2；L 落地时 O 在重建集合里。
  */
 import { sql, withTenant } from '@italent/db';
+import { effectiveOrigin, foldFieldOrigins, type FieldOriginKind } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +15,28 @@ import { resultRows } from './AC-ORG-people-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
+
+/** 字段折叠后的有效来源（生产折叠函数）。 */
+async function effectiveWriter(s: SequenceScene, id: string, field: string) {
+  const rows = await withTenant(database().db, s.w.tenant.id, async (tx) =>
+    resultRows<{ seq: string; kind: FieldOriginKind; value: unknown; refSeq: string | null; reason: string | null }>(
+      await tx.execute(sql`SELECT seq::text AS seq, origin_kind AS kind, value, ref_seq::text AS "refSeq", reason
+        FROM employment_field_origins WHERE tenant_id=${s.w.tenant.id} AND business_id=${id} AND field_code=${field}`),
+    ),
+  );
+  return effectiveOrigin(
+    foldFieldOrigins(
+      rows.map((row) => ({
+        seq: BigInt(row.seq),
+        fieldCode: field,
+        originKind: row.kind,
+        value: row.value,
+        refSeq: row.refSeq === null ? null : BigInt(row.refSeq),
+        reason: row.reason,
+      })),
+    ).get(field),
+  ).lastWriter;
+}
 
 /** HR 在 10-08 改 O（此时 O 是当前记录，O2 是未来记录，所以登记向后传播命令）。 */
 async function editO(s: SequenceScene, fields: Record<string, unknown>) {
@@ -37,8 +60,9 @@ describe('AC-ORG-41 镜像按发令版本折叠：来源自己的派生值不是
     // L 的序列是自己的同步锚点值，正是 O 发令前的值：命令命中，O2 仍取 HR 在 O 上改成的序列。
     expect((await s.read(s.late.id)).fields.sequenceId).toBe(syncRow!.value);
     expect((await s.read(s.o2.id)).fields).toMatchObject({ sequenceId: c.id });
-    expect((await s.originsOf(s.o2.id, 'preset:sequenceId')).at(-1)).toMatchObject({
-      kind: 'forward-update',
+    // 命令命中后沿用库中同一条传播结果：折叠后的有效来源仍是 O 的向后传播，没被撤回。
+    expect(await effectiveWriter(s, s.o2.id, 'preset:sequenceId')).toMatchObject({
+      originKind: 'forward-update',
       value: c.id,
     });
   });

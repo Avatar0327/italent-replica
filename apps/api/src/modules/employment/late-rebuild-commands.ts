@@ -1,14 +1,14 @@
 import { sql, type Tx } from '@italent/db';
-import type { RebuildCommand, StatusCommand } from '@italent/domain';
-import { LATE_WINDOW_LIMIT } from './late-transfer.js';
+import {
+  FIELD_ORIGIN_ANCHORS,
+  foldFieldOrigins,
+  type FieldOriginKind,
+  type OriginRow,
+  type RebuildCommand,
+  type StatusCommand,
+} from '@italent/domain';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
-
-/**
- * 与 W 同口径的上限（设计 §6.9：W 或值匹配候选超过 1000 条交 HR 人工重建）；只对已按目标校验过的候选计数。
- * `late-transfer` 与本文件互相引用，模块加载顺序不同时顶层常量会读到未初始化的值，所以用时再取。
- */
-const commandLimit = () => LATE_WINDOW_LIMIT;
 
 /** 人工写入的来源：来源记录上这些字段在发令前已是人工值，不随前驱重建，发令的“变动前”不做镜像。 */
 export const MANUAL_KINDS: ReadonlySet<string> = new Set([
@@ -19,6 +19,9 @@ export const MANUAL_KINDS: ReadonlySet<string> = new Set([
   'hr-record',
   'retain',
 ]);
+
+/** 发令前有效来源是锚点类（派生）时，值由引用配置取得而不是复制前驱，“变动前”也不随前驱重建。 */
+const ANCHOR_KINDS: ReadonlySet<string> = new Set(FIELD_ORIGIN_ANCHORS);
 
 interface Point {
   readonly date: string;
@@ -56,7 +59,9 @@ const before = (left: Point, right: Point) =>
  *   记的是旧位置）；来源记录还在本周期里即可。
  * - 命令还得创建在目标之后（之前的命令目标创建时已经带上）。已删除的来源在时间轴上没有位置，自然不入选。
  * 候选必须对至少一个目标同时满足：创建序号在目标之后、来源最终位置在目标之前、不是目标自身、在 `until` 之前，
- * 且变更集非空（只改备注的普通编辑会发空命令）。读取上限只对这样的候选计数，超限返回 `undefined`。
+ * 且变更集非空（只改备注的普通编辑会发空命令）。
+ * 读取上限是目标记录数（§6.9、§9 U3），已由调用方在取目标时判定；历史命令条数不设上限：前置当前记录被反复编辑
+ * 会留下很多条命令，它们不是重建目标，不能让迟到调动无故进入人工重建。
  */
 export async function loadReplayCommands(
   tx: Tx,
@@ -65,7 +70,7 @@ export async function loadReplayCommands(
   landingId: string,
   cycle: string,
   targets: readonly Target[],
-): Promise<ReadonlyMap<string, ReplayCommands> | undefined> {
+): Promise<ReadonlyMap<string, ReplayCommands>> {
   const replay = new Map<string, ReplayCommands>();
   if (!targets.length) return replay;
   const ids = `{${targets.map(({ id }) => id).join(',')}}`;
@@ -103,10 +108,9 @@ export async function loadReplayCommands(
         AS t(id, date, ord, created)
       WHERE t.id<>q."sourceId" AND q.seq>t.created AND (q."startDate", q."startOrder") < (t.date, t.ord)
         AND (q."untilDate" IS NULL OR (q."untilDate", COALESCE(q."untilOrder", 0)) > (t.date, t.ord)))
-    ORDER BY q.seq LIMIT ${commandLimit() + 1}
+    ORDER BY q.seq
   `),
   );
-  if (commands.length > commandLimit()) return undefined;
   const inside = new Set(targets.map(({ id }) => id));
   const starts = await mirroredFields(
     tx,
@@ -149,29 +153,53 @@ function assignToTarget(
 }
 
 /**
- * 重建集合里的来源对每条命令的每个字段：发令前这个字段在来源上的最近一条来源行（按发令版本之前的载荷版本取）
- * 不是人工值，才说明“变动前”是来源随前驱重建的结果，要镜像成重建后的起点；是人工值（含同值确认）就保持原前值。
- * 返回 `seq|字段` 的集合。
+ * 重建集合里的来源对每条命令的每个字段：按发令那一版之前的来源行折叠出有效来源（折叠规则同字段来源折叠）。
+ * 有效来源是复制 / 继承 / 解析值（或没有来源行）才说明“变动前”是来源随前驱重建的结果，要镜像成重建后的起点；
+ * 是人工值（含同值确认、保留）或锚点（派生、序列同步）就保持命令原来的前值。返回 `seq|字段` 的集合。
  */
 async function mirroredFields(tx: Tx, ctx: EmploymentContext, employeeId: string, sources: readonly CommandRow[]) {
   if (!sources.length) return new Set<string>();
-  const rows = rowsOf<{ seq: string; field: string; kind: string | null }>(
+  const sourceIds = [...new Set(sources.map(({ sourceId }) => sourceId))];
+  const fields = [...new Set(sources.flatMap(({ changes }) => changes.map(({ field }) => field)))];
+  const rows = rowsOf<{
+    id: string;
+    seq: string;
+    version: number;
+    field: string;
+    kind: FieldOriginKind;
+    refSeq: string | null;
+    reason: string | null;
+  }>(
     await tx.execute(sql`
-    SELECT c.seq::text AS seq, change->>'field' AS field, prev.kind
-    FROM employment_propagation_commands c
-    CROSS JOIN LATERAL jsonb_array_elements(c.changes) change
-    LEFT JOIN LATERAL (
-      SELECT o.origin_kind AS kind FROM employment_field_origins o
-      JOIN employment_payload_versions pv ON pv.tenant_id=o.tenant_id AND pv.id=o.payload_version_id
-      WHERE o.tenant_id=c.tenant_id AND o.employee_id=c.employee_id AND o.business_id=c.source_record_id
-        AND o.field_code=change->>'field' AND pv.version_no < c.source_version_no
-      ORDER BY pv.version_no DESC, o.seq DESC LIMIT 1
-    ) prev ON true
-    WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${employeeId}
-      AND c.seq=ANY(${`{${sources.map(({ seq }) => seq).join(',')}}`}::bigint[])
+    SELECT o.business_id AS id, o.seq::text AS seq, pv.version_no AS version, o.field_code AS field,
+      o.origin_kind AS kind, o.ref_seq::text AS "refSeq", o.reason
+    FROM employment_field_origins o
+    JOIN employment_payload_versions pv ON pv.tenant_id=o.tenant_id AND pv.id=o.payload_version_id
+    WHERE o.tenant_id=${ctx.tenantId} AND o.employee_id=${employeeId}
+      AND o.business_id=ANY(${`{${sourceIds.join(',')}}`}::uuid[]) AND o.field_code=ANY(${pgTextArray(fields)}::text[])
   `),
   );
-  return new Set(
-    rows.filter(({ kind }) => !kind || !MANUAL_KINDS.has(kind)).map(({ seq, field }) => `${seq}|${field}`),
-  );
+  const mirrored = new Set<string>();
+  for (const command of sources) {
+    const own = rows.filter(({ id, version }) => id === command.sourceId && version < command.version);
+    const folded = foldFieldOrigins(
+      own.map<OriginRow>((row) => ({
+        seq: BigInt(row.seq),
+        fieldCode: row.field,
+        originKind: row.kind,
+        value: null,
+        refSeq: row.refSeq === null ? null : BigInt(row.refSeq),
+        reason: row.reason,
+      })),
+    );
+    for (const { field } of command.changes) {
+      const kind = folded.get(field)?.lastWriter?.originKind;
+      if (!kind || !(MANUAL_KINDS.has(kind) || ANCHOR_KINDS.has(kind))) mirrored.add(`${command.seq}|${field}`);
+    }
+  }
+  return mirrored;
 }
+
+/** 文本数组字面量：元素加引号并转义，字段编码里即使出现逗号或引号也不会拆开。 */
+const pgTextArray = (items: readonly string[]) =>
+  `{${items.map((item) => `"${item.replace(/(["\\])/g, '\\$1')}"`).join(',')}}`;

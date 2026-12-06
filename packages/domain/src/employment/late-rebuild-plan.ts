@@ -198,6 +198,8 @@ interface ReplayContext {
   readonly accepted: (fieldCode: string, value: unknown, changed: boolean) => boolean;
   /** 来源在重建集合里时，来源重建后的前驱值（§6.5.2 镜像）。 */
   readonly mirror: (command: RebuildCommand) => RebuildCommand;
+  /** 起点复制被目标级拒绝的字段：保持库中值与旧来源，不重放命令、不撤回传播、不记来源行（§6.5.2）。 */
+  readonly frozen: ReadonlySet<string>;
 }
 
 interface Chain {
@@ -245,7 +247,15 @@ function dropStalePropagation(
  * 库中已不成立的传播结果行）时登记一条以最后命中命令为来源的 forward-update。库中本来就是同一条传播结果
  * （来源、版本、值都相同）不重复登记。派生字段留给 §6.5.3；比命令新的人工值（含 `retain`）不被命令盖掉。
  */
-function replayCommands({ record, values, write, origins, accepted, mirror }: ReplayContext): readonly string[] {
+function replayCommands({
+  record,
+  values,
+  write,
+  origins,
+  accepted,
+  mirror,
+  frozen,
+}: ReplayContext): readonly string[] {
   const reset: string[] = [];
   const derived = new Set((record.derived ?? []).map(({ fieldCode }) => fieldCode));
   const chains = new Map<string, Chain>();
@@ -256,6 +266,7 @@ function replayCommands({ record, values, write, origins, accepted, mirror }: Re
       const chain = chains.get(field);
       const pin = record.pinned?.get(field);
       const matches =
+        !frozen.has(field) &&
         !chain?.rejected &&
         command.config.includes(field) &&
         !derived.has(field) &&
@@ -275,7 +286,7 @@ function replayCommands({ record, values, write, origins, accepted, mirror }: Re
   // 库中有仍有效的传播结果、重放没有命中的字段：依据已不成立。值相同也要撤回（只写必要的来源行），
   // 否则优先级更高的旧传播仍是有效来源，后续删除判定会继续按它的依赖处理（§6.5.2 第 2 步）。
   for (const [field, live] of record.propagated ?? [])
-    if (!chains.has(field)) dropStalePropagation(field, live, origins, reset);
+    if (!chains.has(field) && !frozen.has(field)) dropStalePropagation(field, live, origins, reset);
   return reset;
 }
 
@@ -297,8 +308,9 @@ function settleChain(
   }
   const final = values.get(field);
   const live = record.propagated?.get(field);
+  // 末条命令仍是库中同一条传播结果（来源、版本、值都没变）：不论链有没有回到起点，都零写入。
+  if (sameAsLive(live, final, chain.last)) return;
   if (!same(final, chain.start)) {
-    if (sameAsLive(live, final, chain.last)) return;
     const { command, before } = chain.last!;
     origins.push({
       fieldCode: field,
@@ -389,6 +401,36 @@ function statusWrite(
   return outcome.status;
 }
 
+/**
+ * §6.5.2 第 1 步：起点值——作废传播后仍有效的覆盖行（`kept`）与复制前驱的字段。被目标级拒绝的字段返回在集合里：
+ * 它们保持库中值与旧来源，后续不重放、不撤回、不记来源行。
+ */
+function copyStart(
+  record: RebuildRecord,
+  previous: { readonly id: string; readonly values: ReadonlyMap<string, unknown> },
+  write: ReplayContext['write'],
+  origins: RebuildStep['origins'][number][],
+  accepted: ReplayContext['accepted'],
+) {
+  const frozen = new Set<string>();
+  for (const [fieldCode, value] of record.kept ?? []) {
+    if (accepted(fieldCode, value, !same(record.values.get(fieldCode), value))) write(fieldCode, value);
+    else frozen.add(fieldCode);
+  }
+  for (const field of record.fields) {
+    const { fieldCode } = field;
+    const value = previous.values.get(fieldCode) ?? null;
+    const changed = !same(record.values.get(fieldCode), value);
+    if (!accepted(fieldCode, value, changed)) {
+      frozen.add(fieldCode);
+      continue;
+    }
+    if (changed) write(fieldCode, value);
+    if (changed || field.sourceRecordId !== previous.id) origins.push({ ...field, value, sourceRecordId: previous.id });
+  }
+  return frozen;
+}
+
 /** F-036 §6.3：按最终位置单遍求值。遇到第一条缺事实的记录，返回它需要的全部事实键。 */
 export function planLateRebuild(
   records: readonly RebuildRecord[],
@@ -426,22 +468,8 @@ export function planLateRebuild(
       if (!changed && listed >= 0) changes.splice(listed, 1);
     };
     const accepted = acceptedOf(record, landingId, facts, missing, skipped);
-    for (const [fieldCode, value] of record.kept ?? [])
-      if (accepted(fieldCode, value, !same(record.values.get(fieldCode), value))) write(fieldCode, value);
-    for (const field of record.fields) {
-      const { fieldCode } = field;
-      const value = previous.values.get(fieldCode) ?? null;
-      const changed = !same(record.values.get(fieldCode), value);
-      if (!accepted(fieldCode, value, changed)) continue;
-      if (changed) write(fieldCode, value);
-      if (changed || field.sourceRecordId !== previous.id)
-        origins.push({
-          ...field,
-          value,
-          sourceRecordId: previous.id,
-        });
-    }
-    for (const fieldCode of replayCommands({ record, values, write, origins, accepted, mirror })) {
+    const frozen = copyStart(record, previous, write, origins, accepted);
+    for (const fieldCode of replayCommands({ record, values, write, origins, accepted, mirror, frozen })) {
       const field = record.fields.find((item) => item.fieldCode === fieldCode);
       // 起点复制行本轮已经写过（值与来源都是新的）就不重复。
       const written = origins.some((row) => row.fieldCode === fieldCode && row.originKind === field?.originKind);

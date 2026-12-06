@@ -437,7 +437,6 @@ export async function readRebuildInput(
   const { grouped, voided } = loaded;
   const inCycle = sorted.filter(({ id }) => id !== business.id);
   const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
-  if (!replay) return undefined;
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
     foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
