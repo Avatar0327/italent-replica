@@ -33,9 +33,14 @@ async function scene(label: string, dates: readonly [string, string] = ['2026-10
 
 const state = ({ w }: { w: ActivationWorld }, employee: string) => landingState(w.db, w.session.tenant.id, employee);
 
-async function expectRejected(w: ActivationWorld, late: { id: string }) {
+/** 拒绝回执：调度结果、业务上的失败状态，以及失败审计里保留的旧窗口明细（设计 §6.1、§10.2：非空窗口保留段①的明细）。 */
+async function expectRejected(w: ActivationWorld, late: { id: string }, blockerIds: readonly string[]) {
   expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [], failed: [late.id], errors: [] });
   expect((await w.business(late.id)).activation).toMatchObject({ status: 'failed', failureReason: REBUILD_REQUIRED });
+  const failed = (await w.auditEvents(late.id)).find((event) => event.action === 'employment.activation.failed');
+  const detail = failed?.after?.detail as { blockers: { id: string }[]; truncated: boolean };
+  expect(detail.blockers.map(({ id }) => id), '失败审计的阻塞明细是旧窗口 [计划日, 执行日) 内的记录').toEqual(blockerIds);
+  expect(detail.truncated).toBe(false);
 }
 
 describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {
@@ -45,7 +50,7 @@ describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {
     await edit(s.w, s.inside.id, { place: '丙地点' });
     const before = await state(s, s.employee.id);
 
-    await expectRejected(s.w, s.late);
+    await expectRejected(s.w, s.late, [s.inside.id]);
     expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
   });
 
@@ -55,7 +60,7 @@ describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {
     await edit(s.w, s.inside.id, { place: '丙地点' });
     const before = await state(s, s.employee.id);
 
-    await expectRejected(s.w, s.late);
+    await expectRejected(s.w, s.late, []);
     expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
   });
 
@@ -95,7 +100,7 @@ describe('AC-ORG-39 B 类：来源被同日落地的迟到调动让出顺序号'
     await edit(s.w, s.sameDay.id, { place: '当日地点' });
     const before = await state(s, s.employee.id);
 
-    await expectRejected(s.w, s.late);
+    await expectRejected(s.w, s.late, [s.early.id]);
     expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
   });
 
@@ -105,7 +110,7 @@ describe('AC-ORG-39 B 类：来源被同日落地的迟到调动让出顺序号'
     await edit(s.w, s.sameDay.id, { place: '当日地点' });
     const before = await state(s, s.employee.id);
 
-    await expectRejected(s.w, s.late);
+    await expectRejected(s.w, s.late, []);
     expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
   });
 
