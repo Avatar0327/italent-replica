@@ -5001,7 +5001,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
     'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId',
-    'apps/api/src/modules/employment/read-decision.ts#detailReadableInTransaction',
+    'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'apps/api/src/authorization.ts#requirePermission',
@@ -6950,17 +6950,16 @@ export const GRAPH: Graph = {
     'apps/api/src/authorization.ts#requirePermission',
     '#loadDecided',
   ],
-  'apps/api/src/modules/employment/read-decision.ts#detailReadableInTransaction': [
-    'apps/api/src/authorization.ts#requirePermission',
-    'apps/api/src/modules/employment/approval-content.ts#selectEmploymentReadInTransaction',
-    'apps/api/src/modules/employment/context.ts#detailPageContextInTransaction',
-    '#isUnreadable',
-    '#loadDecided',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
-  ],
   'apps/api/src/modules/employment/read-decision.ts#loadDecided': [
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
     'apps/api/src/modules/transfer/service.ts#transferBusinessContext',
+  ],
+  'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/employment/approval-content.ts#selectEmploymentReadInTransaction',
+    'apps/api/src/modules/employment/context.ts#detailPageContextInTransaction',
+    '#loadDecided',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/read-decision.ts#sourceReadable': [
     'apps/api/src/modules/employment/approval-content.ts#selectEmploymentRead',

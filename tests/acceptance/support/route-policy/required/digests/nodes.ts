@@ -3266,8 +3266,8 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'b96cc3c40e09',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
-    '8a16ffb25962',
-    'f3f2c3afbcbc',
+    '7427e9d5e253',
+    '291b625fb42b',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'd6abf4435314',
@@ -3769,9 +3769,12 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'fcb3508be43b',
   ],
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': ['58757c1364b1', '1fa04318e93d'],
-  'apps/api/src/modules/employment/read-decision.ts#detailReadableInTransaction': ['81131ba06a38', '4efe93e7cfeb'],
   'apps/api/src/modules/employment/read-decision.ts#isUnreadable': ['56982e98a78d', '583ee92c250c'],
   'apps/api/src/modules/employment/read-decision.ts#loadDecided': ['c42b109e5851', 'e6c9337f51e9'],
+  'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction': [
+    '742c53dfde16',
+    'e1a7731a9035',
+  ],
   'apps/api/src/modules/employment/read-decision.ts#sourceReadable': ['78e424318d7f', '30c66d710660'],
   'apps/api/src/modules/employment/read-model.ts#checkPage': ['2b5f27a65764', 'dddd8541f48f'],
   'apps/api/src/modules/employment/read-model.ts#columnName': ['ac2774763274', 'e3b0c44298fc'],
