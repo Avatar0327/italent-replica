@@ -136,9 +136,15 @@ it('S2-P2-01 条件 e（S4′）：已顺延未落地的申请，区间内有要
   const landed = await state();
   // 窗口内：起点复制入职的更正值，命令前后值已一致；两个字段的来源行与载荷一行不变。
   expect((await w.session.record(adjustment.id)).fields).toMatchObject({ place: '更正地点', remarks: '更正备注' });
-  expect(rowsOf(landed, adjustment.id, 'preset:place'), '工作地：传播行与重放结果一致，不追加').toEqual(
-    rowsOf(before, adjustment.id, 'preset:place'),
-  );
+  // 旧传播的依据不成立（起点已是更正值，命令前值“原地点”不再匹配）：值相同也撤回，并补一条当前值的复制行，
+  // 不让有效来源回落到记着旧值的复制行（P2-c）。
+  const placeBefore = rowsOf(before, adjustment.id, 'preset:place');
+  const placeLanded = rowsOf(landed, adjustment.id, 'preset:place');
+  expect(placeLanded.slice(0, placeBefore.length), '工作地：旧来源行不动').toEqual(placeBefore);
+  expect(placeLanded.slice(placeBefore.length), '工作地：撤回旧传播，补当前值的复制行').toMatchObject([
+    { kind: 'fallback' },
+    { kind: 'copy', source: person.hire.id, value: '更正地点' },
+  ]);
   expect(rowsOf(landed, adjustment.id, 'preset:remarks').slice(0, -1), '备注：旧来源行保留').toEqual(
     rowsOf(before, adjustment.id, 'preset:remarks'),
   );
@@ -208,7 +214,13 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   // 失败的 T1 不写任何东西：T1 的载荷与来源行仍只有申请时的那些，组织调整的工作地来源行与重放前逐行相同。
   const placeRows = (s: typeof landed, id: string) =>
     s.origins.filter((row) => row.id === id && row.field === 'preset:place');
-  expect(placeRows(landed, adjustment.id)).toEqual(placeRows(before, adjustment.id));
+  expect(placeRows(landed, adjustment.id).slice(0, placeRows(before, adjustment.id).length)).toEqual(
+    placeRows(before, adjustment.id),
+  );
+  expect(placeRows(landed, adjustment.id).slice(placeRows(before, adjustment.id).length)).toMatchObject([
+    { kind: 'fallback' },
+    { kind: 'copy', source: person.hire.id, value: '更正地点' },
+  ]);
   expect(landed.payloads.filter((row) => row.id === t1.id)).toEqual(before.payloads.filter((row) => row.id === t1.id));
   expect(placeRows(landed, t1.id)).toEqual(placeRows(before, t1.id));
 });

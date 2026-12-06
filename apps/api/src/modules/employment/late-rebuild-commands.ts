@@ -4,8 +4,11 @@ import { LATE_WINDOW_LIMIT } from './late-transfer.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
 
-/** 与 W 同口径的上限（设计 §6.9：W 或值匹配候选超过 1000 条交 HR 人工重建）；只对已按目标校验过的候选计数。 */
-const COMMAND_LIMIT = LATE_WINDOW_LIMIT;
+/**
+ * 与 W 同口径的上限（设计 §6.9：W 或值匹配候选超过 1000 条交 HR 人工重建）；只对已按目标校验过的候选计数。
+ * `late-transfer` 与本文件互相引用，模块加载顺序不同时顶层常量会读到未初始化的值，所以用时再取。
+ */
+const commandLimit = () => LATE_WINDOW_LIMIT;
 
 /** 人工写入的来源：来源记录上这些字段在发令前已是人工值，不随前驱重建，发令的“变动前”不做镜像。 */
 export const MANUAL_KINDS: ReadonlySet<string> = new Set([
@@ -100,10 +103,10 @@ export async function loadReplayCommands(
         AS t(id, date, ord, created)
       WHERE t.id<>q."sourceId" AND q.seq>t.created AND (q."startDate", q."startOrder") < (t.date, t.ord)
         AND (q."untilDate" IS NULL OR (q."untilDate", COALESCE(q."untilOrder", 0)) > (t.date, t.ord)))
-    ORDER BY q.seq LIMIT ${COMMAND_LIMIT + 1}
+    ORDER BY q.seq LIMIT ${commandLimit() + 1}
   `),
   );
-  if (commands.length > COMMAND_LIMIT) return undefined;
+  if (commands.length > commandLimit()) return undefined;
   const inside = new Set(targets.map(({ id }) => id));
   const starts = await mirroredFields(
     tx,

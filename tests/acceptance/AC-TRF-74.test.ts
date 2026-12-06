@@ -269,8 +269,14 @@ it('AC-TRF-74 条件 e（S4′）：窗口内有要重放的传播命令时，�
   const landed = await landingState(db, w.session.tenant.id, employee.id);
   const placeRows = (st: typeof landed, id: string) =>
     st.origins.filter((row) => row.id === id && row.field === 'preset:place');
-  // 窗口内的组织调整：重放结果与库中值一致，来源行（复制入职 + 更正传播行）与载荷逐行不变，没有多余写入。
-  expect(placeRows(landed, adjustment.id)).toEqual(placeRows(before, adjustment.id));
+  // 窗口内的组织调整：值与库中一致、载荷不变；旧来源行不动。入职的更正值已经在起点上（命令前值“原地点”不再匹配），
+  // 旧传播依据不成立：追加撤回行和当前值的复制行，有效来源回到入职的复制（P2-c）。
+  const placeBefore = placeRows(before, adjustment.id);
+  expect(placeRows(landed, adjustment.id).slice(0, placeBefore.length)).toEqual(placeBefore);
+  expect(placeRows(landed, adjustment.id).slice(placeBefore.length)).toMatchObject([
+    { kind: 'fallback' },
+    { kind: 'copy', source: hire.id, value: '更正地点' },
+  ]);
   expect(landed.payloads.filter((row) => row.id === adjustment.id)).toEqual(
     before.payloads.filter((row) => row.id === adjustment.id),
   );
@@ -355,12 +361,13 @@ it.each(['A', 'C', 'C′'] as const)(
       return;
     }
     // C、C′：L 已物化，改期后组织调整的前驱换成入职，重放由 L 的落地追加一版：来源是入职的复制行，值为更正值。
-    expect(placeRows(landed, adjustment.id).slice(0, -1), '旧来源行保留').toEqual(placeRows(before, adjustment.id));
-    expect(placeRows(landed, adjustment.id).at(-1)).toMatchObject({
-      kind: 'copy',
-      source: hire.id,
-      value: '更正地点',
-    });
+    const placeBefore = placeRows(before, adjustment.id);
+    expect(placeRows(landed, adjustment.id).slice(0, placeBefore.length), '旧来源行保留').toEqual(placeBefore);
+    // 起点复制入职的更正值（新的复制行），旧传播依据不成立，随后撤回（P2-c）：有效来源是这条复制行。
+    expect(placeRows(landed, adjustment.id).slice(placeBefore.length)).toMatchObject([
+      { kind: 'copy', source: hire.id, value: '更正地点' },
+      { kind: 'fallback' },
+    ]);
     expect(payloadsOf(landed, adjustment.id)).toHaveLength(payloadsOf(before, adjustment.id).length + 1);
     expect(landed.commands.filter(({ trigger }) => trigger === 'late-execution')).toHaveLength(1);
   },

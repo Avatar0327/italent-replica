@@ -217,19 +217,26 @@ function sameAsLive(live: RebuildPropagated | undefined, value: unknown, last: C
 }
 
 /** 库中仍有效的传播结果行不再成立：有人工底值就重新登记它，没有就用重置行清掉这条覆盖（§6.5.2 第 2 步）。 */
-function dropStalePropagation(fieldCode: string, live: RebuildPropagated, origins: RebuildStep['origins'][number][]) {
+function dropStalePropagation(
+  fieldCode: string,
+  live: RebuildPropagated,
+  origins: RebuildStep['origins'][number][],
+  reset: string[],
+) {
   const { base } = live;
-  origins.push(
-    base
-      ? { fieldCode, originKind: base.kind, sourceRecordId: null, value: base.value }
-      : {
-          fieldCode,
-          originKind: 'fallback',
-          sourceRecordId: null,
-          refSeq: live.seq,
-          reason: FORM_DEPENDENCY_RESET,
-        },
-  );
+  if (base) {
+    origins.push({ fieldCode, originKind: base.kind, sourceRecordId: null, value: base.value });
+    return;
+  }
+  // 没有人工底值：重置行只清掉覆盖，有效来源回落到继承 / 复制行，它记的值可能是旧前驱的，要由调用方补一条当前值的行。
+  reset.push(fieldCode);
+  origins.push({
+    fieldCode,
+    originKind: 'fallback',
+    sourceRecordId: null,
+    refSeq: live.seq,
+    reason: FORM_DEPENDENCY_RESET,
+  });
 }
 
 /**
@@ -238,7 +245,8 @@ function dropStalePropagation(fieldCode: string, live: RebuildPropagated, origin
  * 库中已不成立的传播结果行）时登记一条以最后命中命令为来源的 forward-update。库中本来就是同一条传播结果
  * （来源、版本、值都相同）不重复登记。派生字段留给 §6.5.3；比命令新的人工值（含 `retain`）不被命令盖掉。
  */
-function replayCommands({ record, values, write, origins, accepted, mirror }: ReplayContext) {
+function replayCommands({ record, values, write, origins, accepted, mirror }: ReplayContext): readonly string[] {
+  const reset: string[] = [];
   const derived = new Set((record.derived ?? []).map(({ fieldCode }) => fieldCode));
   const chains = new Map<string, Chain>();
   for (const original of record.commands ?? []) {
@@ -263,11 +271,12 @@ function replayCommands({ record, values, write, origins, accepted, mirror }: Re
       write(field, after);
     }
   }
-  for (const [field, chain] of chains) settleChain(field, chain, record, values, write, origins);
+  for (const [field, chain] of chains) settleChain(field, chain, record, values, write, origins, reset);
   // 库中有仍有效的传播结果、重放没有命中的字段：依据已不成立。值相同也要撤回（只写必要的来源行），
   // 否则优先级更高的旧传播仍是有效来源，后续删除判定会继续按它的依赖处理（§6.5.2 第 2 步）。
   for (const [field, live] of record.propagated ?? [])
-    if (!chains.has(field)) dropStalePropagation(field, live, origins);
+    if (!chains.has(field)) dropStalePropagation(field, live, origins, reset);
+  return reset;
 }
 
 function settleChain(
@@ -277,6 +286,7 @@ function settleChain(
   values: ReadonlyMap<string, unknown>,
   write: ReplayContext['write'],
   origins: RebuildStep['origins'][number][],
+  reset: string[],
 ) {
   if (chain.rejected) {
     // 恢复库中当前值，并撤回这个字段在本次重建里已排的来源行（起点复制行等）。
@@ -298,7 +308,7 @@ function settleChain(
       matchBefore: before,
       value: final,
     });
-  } else if (live) dropStalePropagation(field, live, origins);
+  } else if (live) dropStalePropagation(field, live, origins, reset);
 }
 
 /** 状态传播（§6.5.2 第 2 步、第 4 步）：每个目标按前一条的状态依次重放命中的命令；没有命令的目标保持库中状态。 */
@@ -431,7 +441,13 @@ export function planLateRebuild(
           sourceRecordId: previous.id,
         });
     }
-    replayCommands({ record, values, write, origins, accepted, mirror });
+    for (const fieldCode of replayCommands({ record, values, write, origins, accepted, mirror })) {
+      const field = record.fields.find((item) => item.fieldCode === fieldCode);
+      // 起点复制行本轮已经写过（值与来源都是新的）就不重复。
+      const written = origins.some((row) => row.fieldCode === fieldCode && row.originKind === field?.originKind);
+      if (field && !written)
+        origins.push({ ...field, value: values.get(fieldCode) ?? null, sourceRecordId: previous.id });
+    }
     // §6.5.3：派生字段最后算，用折叠后的引用；引用没变就保持，不读配置也不记锚点。L 与目标同一规则。
     const context = { record, values, write, origins, derive, derivations, accepted };
     for (const field of record.derived ?? []) planDerived(field, context);
