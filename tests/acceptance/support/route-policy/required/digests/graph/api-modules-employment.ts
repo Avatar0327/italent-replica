@@ -5237,7 +5237,7 @@ export const GRAPH: Graph = {
     '#MANUAL_KINDS',
     '#pgTextArray',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
+    'packages/domain/src/employment/field-origins.ts#createOriginFold',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
