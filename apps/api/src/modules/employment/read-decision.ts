@@ -97,25 +97,20 @@ export async function sourceReadable(
 }
 
 /**
- * 事务内按原任职详情入口（GET /businesses/:id）判操作人能不能读这张任职业务单（F-617c，DEC-1016）：入口上下文
+ * 事务内按原任职详情入口（GET /businesses/:id）的读取决定走一遍这张任职业务单（F-617c，DEC-1016）：入口上下文
  * （对象查看权 + 详情页面 / 数据源 / 实体范围，页面可覆盖实体）、内容来源、取数决定（DEC-177）与任职查看权都与详情
- * 是同一组函数，只是都在调用方事务里跑；“读不到”与 sourceReadable 同口径。事务内按原入口复核原单可见性都走这里。
+ * 是同一组函数，只是都在调用方事务里跑。正常返回才算确认可读；否则抛详情会抛的错误，这里不归类——
+ * 对外怎么答由调用方定（融入互斥复核一律失败即关，DEC-1117）。
  */
-export async function detailReadableInTransaction(
+export async function requireDetailReadableInTransaction(
   tx: Tx,
   deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
   tenant: TenantContext,
   id: string,
-): Promise<boolean> {
-  try {
-    const entry = await detailPageContextInTransaction(tx, deps, tenant);
-    const read = await selectEmploymentReadInTransaction(tx, deps, entry, id);
-    const asOf = () => tenantLocalDate(entry.now, entry.timezone);
-    const { ctx, value } = await loadDecided(tx, entry, id, asOf, read);
-    await requirePermission(entry.authorize!, { ...ctx, action: 'tenant.employment.read', resource: value.employeeId });
-    return true;
-  } catch (error) {
-    if (isUnreadable(error)) return false;
-    throw error;
-  }
+): Promise<void> {
+  const entry = await detailPageContextInTransaction(tx, deps, tenant);
+  const read = await selectEmploymentReadInTransaction(tx, deps, entry, id);
+  const asOf = () => tenantLocalDate(entry.now, entry.timezone);
+  const { ctx, value } = await loadDecided(tx, entry, id, asOf, read);
+  await requirePermission(entry.authorize!, { ...ctx, action: 'tenant.employment.read', resource: value.employeeId });
 }
