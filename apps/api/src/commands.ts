@@ -10,7 +10,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { commandLedger, type Db, eq, IdempotencyConflictError, type Tx, withTenant } from '@italent/db';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { commandLedger, type Db, eq, IdempotencyConflictError, sql, type Tx, withTenant } from '@italent/db';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   auditedFailure,
@@ -69,13 +70,85 @@ export interface Command {
 
 const COMMAND_ID = /^[A-Za-z0-9:_-]{1,100}$/;
 
-/** 每次命令执行一份的失败即关登记位（DEC-1118），只在 execute 回调内可见。 */
-const failClosedSlot = new AsyncLocalStorage<{ error?: AppError }>();
+/** 每次命令执行一份的失败即关登记位（DEC-1118）与拒绝边界（DEC-1123），只在 execute 回调内可见。 */
+interface FailClosed {
+  error?: AppError;
+  /** 拒绝边界的截止时刻（performance.now 毫秒），未开启为空。 */
+  deadline?: number;
+  /** 本命令的连接池：复核超出预算时从另一条连接取消本事务会话的当前语句。 */
+  readonly db: Db;
+}
+const failClosedSlot = new AsyncLocalStorage<FailClosed>();
+
+/**
+ * 拒绝边界（DEC-1123）：起点到截止时刻的固定时长，其中最后 SETTLE_MS 留给取消、事务退出与失败审计，其余是复核预算。
+ * 依据：正常情况下起点之后的检查连同复核在数十毫秒内（F-617c 第 11 轮实测），预算与余量各留数倍；截止时刻即这类拒绝的固定时延。
+ */
+const BOUNDARY_MS = 800;
+const SETTLE_MS = 300;
+const CANCEL_RETRY_MS = 10;
+
+/**
+ * 开启拒绝边界（DEC-1123）：从此刻起计时。此后登记失败即关的拒绝（未获披露授权的拒绝）不论在哪一步、经过多少语句，
+ * 都在事务回滚、锁释放与失败审计之后，于应用层等到同一截止时刻再回应：不在事务里等，不延长持锁。同一次执行只认第一次开启。
+ */
+export function openRejectionBoundary() {
+  const slot = failClosedSlot.getStore();
+  if (slot && slot.deadline === undefined) slot.deadline = performance.now() + BOUNDARY_MS;
+}
+
+/**
+ * 在拒绝边界的可取消预算内复核（DEC-1123）：从边界起点统一计时，到截止时刻前 SETTLE_MS 为止，不按单条语句或单次等锁计，
+ * 多条语句、慢查询、锁等待都在同一预算内。到点仍未返回即从连接池另一条连接取消本事务会话的当前语句，复核随即失败；
+ * 空闲时到达的取消会被数据库忽略，所以每 CANCEL_RETRY_MS 重发直到复核结束，并等最后一次取消返回才交还事务，取消不会落到
+ * 随后的回滚上。到点后复核即使返回也按失败处理；起点后的检查已耗尽预算则不复核。单连接的嵌入式库（PGlite）没有另一条连接、
+ * 也没有别的会话持锁，只按复核结果处理。未开启边界时原样执行。
+ */
+export async function recheckWithinBoundary<T>(tx: Tx, recheck: () => Promise<T>): Promise<T> {
+  const slot = failClosedSlot.getStore();
+  if (slot?.deadline === undefined) return recheck();
+  const result: unknown = await tx.execute(
+    sql`SELECT pg_backend_pid() AS pid, strpos(version(), 'PGlite') > 0 AS embedded`,
+  );
+  const [session] = (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as {
+    pid: number;
+    embedded: boolean;
+  }[];
+  if (session!.embedded) return recheck();
+  const budget = slot.deadline - SETTLE_MS - performance.now();
+  if (budget <= 0) throw new Error('起点后的检查已耗尽拒绝边界的复核预算');
+  let settled = false;
+  let cancelling: Promise<unknown> | undefined;
+  const cancel = async () => {
+    while (!settled) {
+      await slot.db.execute(sql`SELECT pg_cancel_backend(${session!.pid})`);
+      if (!settled) await sleep(CANCEL_RETRY_MS);
+    }
+  };
+  const timer = setTimeout(() => (cancelling = cancel().catch(() => undefined)), budget);
+  try {
+    const value = await recheck();
+    if (cancelling) throw new Error('复核超出拒绝边界的时间预算');
+    return value;
+  } finally {
+    settled = true;
+    clearTimeout(timer);
+    await cancelling;
+  }
+}
+
+/** 登记的拒绝在事务退出、失败审计之后，于应用层等到拒绝边界的截止时刻再交出（DEC-1123）；未开启或已过截止原样交出。 */
+async function atBoundary<E>(slot: FailClosed, error: E): Promise<E> {
+  const wait = slot.error && slot.deadline !== undefined ? slot.deadline - performance.now() : 0;
+  if (wait > 0) await sleep(wait);
+  return error;
+}
 
 /**
  * 失败即关（DEC-1118）：执行中命中须复核才能披露的对象时，先登记“复核未确认时对外的错误”，复核确认可读后调用返回的
- * 函数撤销。事务退出后登记仍在，不论外层是该错误本身、连接关闭、驱动拒绝外层事务还是存储不可写，一律按登记的错误
- * 回查台账、归类、记失败审计并回应，与该错误原样抛出同形；登记不在时各路径保持原分类。调用方仍须自行抛出该错误。
+ * 函数撤销；已判定的未获披露授权的拒绝也登记，与之共用同一拒绝边界（DEC-1123）。事务退出后登记仍在，不论外层是该错误本身、
+ * 连接关闭、驱动拒绝外层事务还是存储不可写，一律按登记的错误归类、记失败审计并回应，与该错误原样抛出同形；
+ * 登记不在时各路径保持原分类。调用方仍须自行抛出该错误。
  */
 export function holdFailClosed(error: AppError): () => void {
   const slot = failClosedSlot.getStore();
@@ -126,7 +199,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let phase: CommandPhase = 'execute';
   let startedLedgerWrite = false;
-  const failClosed: { error?: AppError } = {};
+  const failClosed: FailClosed = { db };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
       // 台账键保护同租户同键的写入与作废；发起人键保留 F-120 失败回查的隔离。
@@ -197,7 +270,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
             })
         : undefined,
     );
-    throw failureResponse(final, failure, commandId, voided);
+    throw await atBoundary(failClosed, failureResponse(final, failure, commandId, voided));
   }
 }
 
