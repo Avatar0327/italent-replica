@@ -4957,6 +4957,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#capRecheckWaits': [
+    '#RECHECK_LOCK_WAIT',
+    '#RECHECK_STATEMENT_LIMIT',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': [
     'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
     '#businessRow',
@@ -5000,6 +5005,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
+    '#capRecheckWaits',
     'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId',
     'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction',
   ],
