@@ -30,6 +30,7 @@ export * from './employment/employee-status.js';
 export * from './employment/employ-type.js';
 export * from './employment/field-origins.js';
 export * from './employment/late-rebuild-plan.js';
+export * from './employment/late-rebuild-status.js';
 export * from './employment/late-execution.js';
 export * from './employment/execution-order.js';
 export * from './employment/exit-occupancy.js';

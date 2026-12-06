@@ -6,6 +6,7 @@ import {
   planLateRebuild,
   rebuildDerivationKey,
   rebuildFactKey,
+  statusDisagreement,
   type EmployType,
   type FieldOriginKind,
   type FieldOriginState,
@@ -21,6 +22,7 @@ import {
 import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
+import { loadReplayCommands, type ReplayCommands } from './late-rebuild-commands.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
   finalTimelineSql,
@@ -164,36 +166,7 @@ async function hasUncoveredBusiness(
   return row?.blocked ?? true;
 }
 
-async function hasReplayCommand(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  cycle: string,
-  targets: readonly string[],
-) {
-  if (!targets.length) return false;
-  const [row] = rowsOf<{ blocked: boolean }>(
-    await tx.execute(sql`
-    SELECT EXISTS (
-      SELECT 1 FROM employment_propagation_commands c
-      JOIN employment_timeline source ON source.tenant_id=c.tenant_id AND source.employee_id=c.employee_id
-        AND source.record_id=c.source_record_id AND source.staff_id=${cycle}
-        AND (source.start_date,source.sort_order)=(c.source_point_date,c.source_point_order)
-      JOIN employment_timeline target ON target.tenant_id=c.tenant_id AND target.employee_id=c.employee_id
-        AND target.record_id=ANY(${`{${targets.join(',')}}`}::uuid[])
-        AND (source.start_date,source.sort_order)<(target.start_date,target.sort_order)
-      WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${business.employeeId}
-        AND c.source_business_id<>${business.id} AND c.trigger<>'late-execution'
-        AND (c.until_date IS NULL OR (target.start_date,target.sort_order)<(c.until_date,c.until_order))
-        AND c.seq > (SELECT min(o.seq) FROM employment_field_origins o
-          WHERE o.tenant_id=c.tenant_id AND o.employee_id=c.employee_id AND o.business_id=target.record_id)
-    ) AS blocked
-  `),
-  );
-  return row?.blocked ?? true;
-}
-
-/** 人工覆盖与派生类来源都能重建；固定值（retain）、状态传播、延迟 / 判定行仍须人工重建。 */
+/** 人工覆盖、派生类来源、固定值（retain）与状态传播行都能重建；延迟 / 判定行仍须人工重建。 */
 const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
   'copy',
   'inherit',
@@ -204,6 +177,8 @@ const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
   'approval-edit',
   'hr-record',
   'forward-update',
+  'retain',
+  'status-propagate',
   ...FIELD_ORIGIN_ANCHORS,
 ]);
 
@@ -284,6 +259,17 @@ function derivedFieldsOf<Row extends OriginRow & { derivationRule: string | null
   return derived;
 }
 
+/** 当前有效的人工覆盖行（含 retain）的 seq：比命令新的人工值不被重放盖掉（§6.5.2 第 2 步）。 */
+function pinnedOf<Row extends OriginRow>(states: ReadonlyMap<string, FieldOriginState<Row>>) {
+  return new Map(
+    [...states].flatMap(([fieldCode, { override }]) =>
+      override && override.originKind !== 'forward-update' && override.originKind !== 'status-propagate'
+        ? [[fieldCode, override.seq] as const]
+        : [],
+    ),
+  );
+}
+
 async function readFinalOrder(
   tx: Tx,
   ctx: EmploymentContext,
@@ -334,6 +320,21 @@ function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null
   });
 }
 
+/** 每条记录参与状态核对的状态：目标取库中状态加其状态传播命令，落地记录与不在重建集合里的记录不带命令。 */
+function statusesOf(
+  sorted: readonly { readonly id: string }[],
+  targets: ReadonlyMap<string, EmploymentRecord & { employeeStatus: number }>,
+  replay: ReadonlyMap<string, ReplayCommands>,
+  landingId: string,
+) {
+  return sorted.map(({ id }) => {
+    const target = targets.get(id);
+    if (!target || id === landingId) return { id, employeeStatus: 0 };
+    const commands = replay.get(id)?.status;
+    return { id, employeeStatus: target.employeeStatus, commands: commands?.length ? commands : undefined };
+  });
+}
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -365,17 +366,12 @@ export async function readRebuildInput(
   const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, final);
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
-  if (await hasReplayCommand(tx, ctx, business, cycle, ids)) return undefined;
-  const targets = new Map(
-    (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => [target.id, target]),
-  );
+  const inCycle = sorted.filter(({ id }) => id !== business.id);
+  const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
+  if (!replay) return undefined;
+  const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
-    foldFieldOrigins(
-      (grouped.get(id) ?? []).map((row) => ({
-        ...row,
-        originKind: row.originKind as FieldOriginKind,
-      })),
-    );
+    foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
   const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
   const overlay = new Set(
     [...ownFields]
@@ -396,10 +392,15 @@ export async function readRebuildInput(
     date,
     to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
     values: values(id === business.id ? (record ?? business.payload) : targets.get(id)!),
+    commands: replay.get(id)?.forward,
+    pinned: id === business.id ? undefined : pinnedOf(fieldsOf(id)),
     kept: id === business.id ? undefined : keptValuesOf(id, fieldsOf(id), voided),
     derived: id === business.id ? ownDerived : derivedOf.get(id),
     fields: rebuildFieldsOf(id === business.id ? ownFields : fieldsOf(id)),
   }));
+  // 状态传播单独判（§6.5.2 第 2 步）：按最终前驱重放仍有效的状态命令，结果与库中状态不一致就不自动重建。
+  const statuses = statusesOf(sorted, targets, replay, business.id);
+  if (statusDisagreement(statuses, originalPredecessor.employeeStatus, business.id) !== undefined) return undefined;
   return {
     records,
     targets,

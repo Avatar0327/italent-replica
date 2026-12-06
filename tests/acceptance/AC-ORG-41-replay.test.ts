@@ -12,7 +12,7 @@ const database = useTestDb();
 
 describe('AC-ORG-41 引用经传播命令改变', () => {
   it('职务经传播改成 Y：重放后 O、O2 仍是 Y，序列沿用传播当时的锚点，不按落地当日重取', async () => {
-    const s = await sequenceScene(database().db, `f036-s4p-ref-${uniqueSuffix()}`, 'post', { lateKeepsPosition: true });
+    const s = await sequenceScene(database().db, `f036-s4p-ref-${uniqueSuffix()}`, 'post');
     const { b, c } = s.sequences;
     // HR 改 H：L（计划日 10-05）还在未来，H 是当前记录，O、O2 是未来记录，所以向后传播。
     s.w.setNow('2026-10-04T01:00:00Z');
@@ -33,7 +33,13 @@ describe('AC-ORG-41 引用经传播命令改变', () => {
     }
     const before = await Promise.all([s.o.id, s.o2.id].map((id) => s.originsOf(id, 'preset:sequenceId')));
 
-    expect(await s.run('2026-10-10')).toMatchObject({ activated: [s.late.id], failed: [], errors: [] });
+    const ran = await s.run('2026-10-10');
+    expect(ran).toMatchObject({ failed: [], errors: [] });
+    const landed = (await (await s.w.request('GET', `/businesses/${s.late.id}`)).json()) as {
+      status: string;
+      effectiveDate: string;
+    };
+    expect(landed, 'L 在执行日落地').toMatchObject({ status: 'effective', effectiveDate: '2026-10-10' });
     for (const id of [s.o.id, s.o2.id]) {
       expect.soft((await s.read(id)).fields, id).toMatchObject({ postId: s.postY.id, sequenceId: b.id });
     }

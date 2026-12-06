@@ -17,12 +17,29 @@ export interface RebuildDerived {
   readonly currentRef: string | null;
 }
 
-interface RebuildRecord {
+/**
+ * §6.5.2 第 2 步要在这条记录上重放的普通传播命令（`trigger` 不是 `late-execution`）：API 层已判完来源仍有效
+ * （没删除、同周期、仍排在目标之前、`source_point` 等于来源位置）、命令创建在目标之后。
+ * `changes` 是命令发出时（`source_version_no` 那一版）记下的前后值，来源不在重建范围内时前后值就是它。
+ */
+export interface RebuildCommand {
+  readonly seq: bigint;
+  readonly sourceId: string;
+  readonly sourceVersionNo: number;
+  readonly changes: readonly { readonly field: string; readonly before: unknown; readonly after: unknown }[];
+  readonly config: readonly string[];
+}
+
+export interface RebuildRecord {
   readonly id: string;
   readonly date: string;
   readonly to: string | null;
   /** 库中当前值（载荷）；`changes` 按它比。 */
   readonly values: ReadonlyMap<string, unknown>;
+  /** 按 `seq` 升序。 */
+  readonly commands?: readonly RebuildCommand[];
+  /** 当前有效的人工覆盖行（含 `retain`）的 `seq`：它比命令新时，命令不得盖掉这个值（§6.5.2 第 2 步、§6.7）。 */
+  readonly pinned?: ReadonlyMap<string, bigint>;
   /** §6.5.2 第 1 步：有作废传播行的字段，从作废判定后仍有效的覆盖行取起点值。 */
   readonly kept?: ReadonlyMap<string, unknown>;
   readonly fields: readonly RebuildField[];
@@ -72,10 +89,12 @@ export interface RebuildStep {
   readonly id: string;
   readonly values: ReadonlyMap<string, unknown>;
   readonly origins: readonly (Omit<RebuildField, 'originKind'> & {
-    readonly originKind: RebuildField['originKind'] | 'derive';
+    readonly originKind: RebuildField['originKind'] | 'derive' | 'forward-update';
     readonly value: unknown;
     readonly derivationRule?: OriginDerivationRule;
     readonly referenceId?: string;
+    readonly sourceVersionNo?: number;
+    readonly matchBefore?: unknown;
   })[];
   readonly changes: readonly string[];
   readonly skipped: readonly { readonly field: string; readonly reason: RejectReason }[];
@@ -93,6 +112,19 @@ interface DerivedContext {
   readonly accepted: (fieldCode: string, value: unknown, changed: boolean) => boolean;
 }
 
+function anchoredByCommand(record: RebuildRecord, field: RebuildDerived, referenceId: string) {
+  return (record.commands ?? []).some(({ changes }) => {
+    const reference = changes.find(({ field: code }) => code === field.refField);
+    const derived = changes.find(({ field: code }) => code === field.fieldCode);
+    return (
+      reference !== undefined &&
+      derived !== undefined &&
+      String(reference.after).toLowerCase() === referenceId.toLowerCase() &&
+      same(record.values.get(field.fieldCode), derived.after)
+    );
+  });
+}
+
 /** 一个派生字段：折叠后的引用没变保持；锚点没命中记下待取；规则没产出保持；取到值先过目标级拒绝再写。 */
 function planDerived(
   field: RebuildDerived,
@@ -100,6 +132,8 @@ function planDerived(
 ) {
   const referenceId = values.get(field.refField);
   if (typeof referenceId !== 'string' || referenceId.toLowerCase() === field.currentRef?.toLowerCase()) return;
+  // §6.5.3：引用是被传播命令改的，派生值已随同一条命令写下（传播当时的锚点）：沿用，不按落地当日重取。
+  if (anchoredByCommand(record, field, referenceId)) return;
   const request = { recordId: record.id, fieldCode: field.fieldCode, rule: field.rule, referenceId };
   const found = derivations.get(rebuildDerivationKey(request));
   if (found === undefined) {
@@ -118,6 +152,62 @@ function planDerived(
     derivationRule: field.rule,
     referenceId,
   });
+}
+
+const DEPARTMENT = 'preset:departmentId';
+const POSITION = 'preset:positionId';
+
+/**
+ * DEC-078 / DEC-120 特殊规则②，与 API 层 `skipsWholeRecord`（forward-rules.ts）同口径；领域层不能引用 API 层，
+ * 所以按命令记下的变更集还原：命令里出现的部门、职位就是发出命令时变了的字段。
+ */
+function skipsWholeRecord(command: RebuildCommand, values: ReadonlyMap<string, unknown>) {
+  const department = command.changes.find(({ field }) => field === DEPARTMENT);
+  const position = command.changes.find(({ field }) => field === POSITION);
+  if (!department || !position) return false;
+  return !(same(values.get(DEPARTMENT), department.before) && same(values.get(POSITION), position.before));
+}
+
+interface ReplayContext {
+  readonly record: RebuildRecord;
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly write: (fieldCode: string, value: unknown) => void;
+  readonly origins: RebuildStep['origins'][number][];
+  readonly accepted: (fieldCode: string, value: unknown, changed: boolean) => boolean;
+}
+
+/**
+ * §6.5.2 第 2 步：先整条跳过，再逐字段按“此刻的值等于变动前值”匹配，最后过目标级拒绝规则才写。
+ * 派生字段（序列、直线经理的来源）留给 §6.5.3；比命令新的人工值（含 `retain`）不被命令盖掉。
+ */
+function replayCommands({ record, values, write, origins, accepted }: ReplayContext) {
+  const derived = new Set((record.derived ?? []).map(({ fieldCode }) => fieldCode));
+  for (const command of record.commands ?? []) {
+    if (skipsWholeRecord(command, values)) continue;
+    const matched = command.changes.filter(({ field, before }) => {
+      const pin = record.pinned?.get(field);
+      return (
+        command.config.includes(field) &&
+        !derived.has(field) &&
+        !(pin !== undefined && pin > command.seq) &&
+        same(values.get(field), before)
+      );
+    });
+    for (const { field, before, after } of matched) {
+      const changed = !same(record.values.get(field), after);
+      if (!accepted(field, after, changed)) continue;
+      write(field, after);
+      if (changed)
+        origins.push({
+          fieldCode: field,
+          originKind: 'forward-update',
+          sourceRecordId: command.sourceId,
+          sourceVersionNo: command.sourceVersionNo,
+          matchBefore: before,
+          value: after,
+        });
+    }
+  }
 }
 
 /** F-036 §6.3：按最终位置单遍求值。遇到第一条缺事实的记录，返回它需要的全部事实键。 */
@@ -162,7 +252,12 @@ export function planLateRebuild(
       };
       const result = facts.get(rebuildFactKey(fact));
       if (result === undefined) missing.push(fact);
-      else if (result !== true) skipped.push({ field: fieldCode.slice('preset:'.length), reason: result });
+      else if (result !== true) {
+        // 起点复制和命令重放可能先后撞上同一个被拒字段：回执里只记一次。
+        const field = fieldCode.slice('preset:'.length);
+        if (!skipped.some((item) => item.field === field && item.reason === result))
+          skipped.push({ field, reason: result });
+      }
       return result === true;
     };
     for (const [fieldCode, value] of record.kept ?? [])
@@ -180,6 +275,7 @@ export function planLateRebuild(
           sourceRecordId: previous.id,
         });
     }
+    replayCommands({ record, values, write, origins, accepted });
     // §6.5.3：派生字段最后算，用折叠后的引用；引用没变就保持，不读配置也不记锚点。L 与目标同一规则。
     const context = { record, values, write, origins, derive, derivations, accepted };
     for (const field of record.derived ?? []) planDerived(field, context);

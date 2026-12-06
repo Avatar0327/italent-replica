@@ -73,6 +73,13 @@ const state = ({ db, w, employee }: Scene) => landingState(db, w.session.tenant.
 const payloadsOf = (s: State, id: string) => s.payloads.filter((row) => row.id === id);
 const originsOf = (s: State, id: string, field: string) =>
   s.origins.filter((row) => row.id === id && row.field === field);
+/**
+ * 重建后目标追加的来源行（来源表只增不改，按 seq 排序，所以是 before 之后的尾部）。O 排在 L 之后，重建要把它的复制来源
+ * 从原前驱改接到 L，所以会追加“复制 L”的来源行；重放被拒的字段不得再追加任何覆盖行（forward-update）。
+ */
+const appendedOrigins = (before: State, after: State, id: string) =>
+  after.origins.filter((row) => row.id === id).slice(before.origins.filter((row) => row.id === id).length);
+
 /** 命令台账只比 L 之外的来源：L 落地自己会登记迟到命令与落地命令。 */
 const commandsExceptLate = (s: State, late: string) => s.commands.filter(({ source }) => source !== late);
 
@@ -86,7 +93,7 @@ async function land({ w, late }: Scene) {
 }
 
 describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
-  it('AC-ORG-39 经理在目标区间成环：重放跳过经理、工作地照常匹配，三类行数不变', async () => {
+  it('AC-ORG-39 经理在目标区间成环：重放跳过经理、工作地照常匹配，载荷版本、命令台账不变且不追加覆盖行', async () => {
     const s = await replayScene(`f036-s4p-cycle-${crypto.randomUUID()}`, 'cycle');
     const { w, late, original, inside, outside } = s;
     for (const { id } of [inside, outside]) {
@@ -108,9 +115,9 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
       expect(await skippedOf(s, id)).toEqual([{ field: 'directManagerId', reason: 'REPORTING_CYCLE' }]);
     }
     expect(
-      after.origins.filter(({ id }) => id === outside.id),
-      'O 的来源行数不变',
-    ).toEqual(before.origins.filter(({ id }) => id === outside.id));
+      appendedOrigins(before, after, outside.id).filter(({ kind }) => kind !== 'copy'),
+      'O 只追加改接到 L 的复制行，不追加覆盖行',
+    ).toEqual([]);
     expect(commandsExceptLate(after, late.id)).toEqual(commandsExceptLate(before, late.id));
   });
 
@@ -122,14 +129,20 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
       ifMatch: (await w.business(cycleRecord!.id)).revision,
     });
     expect(deleted.status, await deleted.clone().text()).toBe(200);
+    // 删除来源后，传播到新经理自己 10-11 组织调整上的“汇报给本人”按删除规则保留；对照要的是不成环，所以清掉这个保留值。
+    const [retained] = (await w.session.records(next.id, '2026-10-11')).filter(
+      ({ kind, effectiveDate }) => kind === 'org_adjustment' && effectiveDate === '2026-10-11',
+    );
+    await edit(w, retained!.id, { directManagerId: null });
     const before = await state(s);
     await land(s);
     const after = await state(s);
     for (const { id } of [inside, outside]) {
       expect((await w.session.record(id)).fields).toMatchObject({ place: '乙地点', directManagerId: next.id });
       expect(payloadsOf(after, id)).toHaveLength(payloadsOf(before, id).length + 1);
+      // I 排在 L 之前，起点直接复制 H 的新经理；O 排在 L 之后，起点是 L 的原经理，只有重放命令才能换成新经理。
       expect(originsOf(after, id, 'preset:directManagerId').at(-1)).toMatchObject({
-        kind: 'forward-update',
+        kind: id === outside.id ? 'forward-update' : 'copy',
         source: hire.id,
         value: next.id,
       });
@@ -137,7 +150,7 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     }
   });
 
-  it('AC-ORG-39 引用在目标生效日不可用：部门保持，工作地照常匹配，三类行数不变', async () => {
+  it('AC-ORG-39 引用在目标生效日不可用：部门保持，工作地照常匹配，载荷版本、命令台账不变且不追加覆盖行', async () => {
     const s = await replayScene(`f036-s4p-unavailable-${crypto.randomUUID()}`, 'department');
     const { w, late, inside, outside } = s;
     expect((await w.session.record(inside.id)).fields, '夹具：10-07 部门可用，传播已写入').toMatchObject({
@@ -158,9 +171,9 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
       '不可用的部门不得追加指向停用部门的来源行',
     ).not.toContain(w.to.id);
     expect(
-      after.origins.filter(({ id }) => id === outside.id),
-      'O 的来源行数不变',
-    ).toEqual(before.origins.filter(({ id }) => id === outside.id));
+      appendedOrigins(before, after, outside.id).filter(({ kind }) => kind !== 'copy'),
+      'O 只追加改接到 L 的复制行，不追加覆盖行',
+    ).toEqual([]);
     expect(await skippedOf(s, outside.id)).toEqual([{ field: 'departmentId', reason: 'REFERENCE_UNAVAILABLE' }]);
     // I 的部门可用：传播结果是覆盖行，重放后保持，不报跳过。
     expect((await w.session.record(inside.id)).fields).toMatchObject({ place: '乙地点', departmentId: w.to.id });

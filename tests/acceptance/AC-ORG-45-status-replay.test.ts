@@ -42,7 +42,12 @@ async function runLate(w: PbWorld, lateId: string) {
 }
 
 async function statusOf(w: PbWorld, id: string) {
-  const { employeeStatus, entryStatus } = await w.session.record(id);
+  const response = await w.session.request('GET', `/businesses/${id}`);
+  expect(response.status, await response.clone().text()).toBe(200);
+  const { employeeStatus, entryStatus } = (await response.json()) as {
+    employeeStatus: number;
+    entryStatus: number | null;
+  };
   return { employeeStatus, entryStatus };
 }
 
@@ -74,11 +79,15 @@ describe('F-036 S4′ 状态传播与迟到重建', () => {
     expect(await statusOf(w, late.id)).toEqual({ employeeStatus: 3, entryStatus: null });
     expect(await statusOf(w, business.id), '入职记录不受影响').toMatchObject({ employeeStatus: 2 });
     const after = await landingState(db, w.session.tenant.id, employee.id);
-    expect(after.timeline.map(({ id }) => id)).toEqual([business.id, regularization, late.id, inside!.id, outside!.id]);
-    // 状态没变：目标没有追加载荷版本。
-    for (const { id } of [inside!, outside!]) {
-      expect(after.payloads.filter((row) => row.id === id)).toEqual(before.payloads.filter((row) => row.id === id));
-    }
+    expect(after.timeline.map(({ id }) => id)).toEqual([business.id, regularization, inside!.id, late.id, outside!.id]);
+    // I 排在 L 之前、状态没变：不追加载荷版本；O 排在 L 之后，只因复制了 L 的工作地追加一版，状态仍是正式。
+    expect(after.payloads.filter((row) => row.id === inside!.id)).toEqual(
+      before.payloads.filter((row) => row.id === inside!.id),
+    );
+    expect(after.payloads.filter((row) => row.id === outside!.id)).toHaveLength(
+      before.payloads.filter((row) => row.id === outside!.id).length + 1,
+    );
+    expect((await w.session.record(outside!.id)).fields.place).toBe('落地地点');
   });
 
   it('AC-ORG-45 转正推后：区间内目标由正式改回试用、区间外保持正式，窗口内的记录不被区间影响', async () => {
