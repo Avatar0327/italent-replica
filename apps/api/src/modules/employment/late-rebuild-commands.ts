@@ -216,8 +216,16 @@ async function mirroredFields(tx: Tx, ctx: EmploymentContext, employeeId: string
     ORDER BY o.business_id, o.field_code, o.seq
   `),
   );
+  // 查询按（来源，字段，seq）排序：单遍切成每个键一组，组内保持 seq 升序，不再按键重扫整份结果。
+  const groups = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const key = `${row.id}|${row.field}`;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
   for (const { id, field, commands } of keys) {
-    const own = rows.filter((row) => row.id === id && row.field === field);
+    const own = groups.get(`${id}|${field}`) ?? [];
     const fold = createOriginFold();
     let next = 0;
     for (const { seq, version } of commands) {
