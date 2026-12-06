@@ -464,7 +464,7 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   // 第 9、10 轮审查 P2-2：两条未获披露授权的拒绝（无原单＋员工越范围 / 命中不可读原单）同一起点计时、同一边界回应
   // （DEC-1123）。(a) 另一连接对 approval_instances 持 ACCESS EXCLUSIVE 锁到请求返回；(b) 持锁 150ms 即放，复核语句慢
   // 而不触任何单条上限。两侧各采样 3 次取中位数，差须 < 50ms：第 10 轮实现差约 185ms（a）、逾 100ms（b），对齐后只剩
-  // 计时抖动（数毫秒），50ms 远低于前者、远高于后者。响应与审计同形、零业务写入（只真 PG）
+  // 计时抖动（数毫秒），50ms 远低于前者、远高于后者。另加无阻塞样本（第 12 轮审查 P3）。响应与审计同形、零业务写入（只真 PG）
   it.skipIf(testDbMode() !== 'pg')('实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入', async () => {
     const w = await world('locked');
     const { deny, apply, sameShape } = await mutexCase(w);
@@ -472,8 +472,24 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     /** 随真实时间推进的业务时钟（起点为本世界业务时刻）：失败审计时间与响应时刻在同一时钟下比较（第 11 轮审查 P2-3）。 */
     const live = () => new Date(w.clock().getTime() + performance.now() - t0);
     const liveApi = (authorize: Authorizer) => tenantApi(database().db, { clock: live, authorize });
-    const answered: [string, number][] = []; // 按采样顺序的（命令键，响应时刻）：基准 held、slow，命中 held、slow
-    /** 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，否则请求返回后放。 */
+    const answered: [string, number][] = []; // 按采样顺序的（命令键，响应时刻）：基准 held、slow、free，命中同序
+    const auditor = detailPage(usingUser(w.hr.id)); // 办理人：有 admin.audit_log，无原单详情权
+    /** 审计读节点：时钟比办理节点快 / 慢 skew 毫秒，按命令键读失败审计列表（第 12 轮审查 P2-3、P2）。 */
+    const reader = (skew: number) => {
+      const api = tenantApi(database().db, { clock: () => new Date(live().getTime() + skew), authorize: auditor });
+      return async (commandId: string) => {
+        const path = `/api/tenant/audit/command-failures?commandId=${commandId}`;
+        const response = await api.request('GET', path, { tenant: w.tenant.id, user: w.hr.id });
+        expect(response.status, await response.clone().text()).toBe(200);
+        return ((await response.json()) as { items: { occurredAt: string }[] }).items;
+      };
+    };
+    const [ahead, behind] = [reader(400), reader(-400)];
+    /**
+     * 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，0 为办理前即放锁
+     * （无阻塞），不给则请求返回后放。办理途中快 400ms 的读节点在起点后 430、700ms 读，须读不到（两侧都还没回应）；
+     * 回应后慢 400ms 的读节点立即读，须读到（以提交为可见边界，不按读写节点的时钟比较）。
+     */
     const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
       let release!: () => void;
       let locked!: () => void;
@@ -483,13 +499,27 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
         await new Promise<void>((resolve) => ((release = resolve), locked()));
       });
       await Promise.race([ready, holder]);
-      const timer = holdMs === undefined ? undefined : setTimeout(() => release(), holdMs);
+      if (holdMs === 0) {
+        release();
+        await holder;
+      }
+      const timer = holdMs ? setTimeout(() => release(), holdMs) : undefined;
       const start = performance.now();
       try {
         const commandId = `f617c-at-${answered.length}`;
+        const early = [430, 700].map(async (at) => {
+          await new Promise((resolve) => setTimeout(resolve, start + at - performance.now()));
+          return [(await ahead(commandId)).length, performance.now() - start];
+        });
         await deny(api, commandId);
         answered.push([commandId, live().getTime()]);
-        return Math.round(performance.now() - start);
+        const elapsed = performance.now() - start;
+        for (const [seen, readAt] of await Promise.all(early)) {
+          expect(seen, `${commandId} 回应前快读节点读不到`).toBe(0);
+          expect(readAt, `${commandId} 读取先于回应完成`).toBeLessThan(elapsed);
+        }
+        expect(await behind(commandId), `${commandId} 回应后慢读节点即可读`).toHaveLength(1);
+        return Math.round(elapsed);
       } finally {
         clearTimeout(timer);
         release();
@@ -497,46 +527,37 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       }
     };
     const sampled = async (api: ReturnType<typeof apiWith>) => {
-      const runs = { held: [] as number[], slow: [] as number[] };
+      const runs = { held: [] as number[], slow: [] as number[], free: [] as number[] };
       for (let i = 0; i < 3; i += 1) runs.held.push(await timed(api));
       for (let i = 0; i < 3; i += 1) runs.slow.push(await timed(api, 150));
+      for (let i = 0; i < 3; i += 1) runs.free.push(await timed(api, 0));
       return runs;
     };
     const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
     const baseline = await sampled(liveApi(outOfScope())); // 无原单 + 员工越范围
     await apply();
     const before = await w.counts();
-    const auditor = detailPage(usingUser(w.hr.id)); // 办理人：有 admin.audit_log，无原单详情权
     const hidden = await sampled(liveApi(auditor)); // 命中不可读原单
     const report = JSON.stringify({ baseline, hidden });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
-    for (const key of ['held', 'slow'] as const)
+    for (const key of ['held', 'slow', 'free'] as const)
       expect(Math.abs(median(hidden[key]) - median(baseline[key])), report).toBeLessThan(50);
     await sameShape();
     expect(await w.counts()).toEqual(before);
     // 第 11 轮审查 P2-3：办理人经审计接口按命令键读两侧失败审计。对外的审计时间取对齐后的时刻：与各自响应时刻之差两侧
-    // 同口径（中位数差 < 同一 50ms，第 11 轮实现约 510ms / 140ms）；记录到该时刻才对审计读者可见（早 1ms 的读者读不到）
-    const audited = async (commandId: string, clock: () => Date) => {
-      const path = `/api/tenant/audit/command-failures?commandId=${commandId}`;
-      const as = { tenant: w.tenant.id, user: w.hr.id };
-      const response = await tenantApi(database().db, { clock, authorize: auditor }).request('GET', path, as);
-      expect(response.status, await response.clone().text()).toBe(200);
-      return ((await response.json()) as { items: { occurredAt: string }[] }).items;
-    };
+    // 同口径（中位数差 < 同一 50ms，第 11 轮实现约 510ms / 140ms）
     const occurred: number[] = [];
     for (const [id] of answered) {
-      const items = await audited(id, live);
+      const items = await ahead(id);
       expect(items, id).toHaveLength(1);
       occurred.push(Date.parse(items[0]!.occurredAt));
     }
     const lags = occurred.map((at, i) => at - answered[i]![1]);
     console.info(`F-617c 审计时间减响应时刻（毫秒）${JSON.stringify(lags)}`);
-    for (const from of [0, 3]) {
-      const gap = Math.abs(median(lags.slice(from + 6, from + 9)) - median(lags.slice(from, from + 3)));
+    for (const from of [0, 3, 6]) {
+      const gap = Math.abs(median(lags.slice(from + 9, from + 12)) - median(lags.slice(from, from + 3)));
       expect(gap, JSON.stringify(lags)).toBeLessThan(50);
     }
-    for (const [i, [id]] of answered.entries())
-      expect(await audited(id, () => new Date(occurred[i]! - 1)), `${id} 对齐时刻前不可读`).toEqual([]);
   });
 
   // 实际融入办理人 HR 只配融入权、拒源业务权（不用默认 allowAll）：能读本融入任务，但响应不披露业务单与实例；
@@ -606,5 +627,70 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       for (const secret of [businessId, binding.instanceId, 'f617c-borrow']) expect(text).not.toContain(secret);
     }
     expect(await w.counts()).toEqual(before);
+  });
+});
+
+// 第 12 轮审查 P2（审计可见性）：普通失败审计以提交为可见边界，不按读写节点的时钟比较。写节点比读节点快 400ms 时提交后
+// 立即可读；读到首屏、取得游标后，慢节点再写入、时间早于游标的记录，续页按 (occurred_at, id) 倒序读到。期望值手写
+describe('AC-ON-BE16-10 普通失败审计跨节点可读、游标续页不漏读（第 12 轮审查 P2）', () => {
+  const failures = async (label: string) => {
+    const w = await world(label);
+    const { task } = await w.startPlan();
+    const base = w.clock().getTime();
+    /** 时钟为 base + offset 的写节点按过期版本号办理一次：409，普通失败审计记写节点的时钟。 */
+    const failAt = async (offset: number, commandId: string) => {
+      const api = tenantApi(database().db, { clock: () => new Date(base + offset) });
+      const response = await w.launchWith(api, task.id, task.revision + 1, w.hr.id, commandId);
+      expect(response.status, await response.clone().text()).toBe(409);
+    };
+    /** 时钟为 base 的读节点读一页失败审计：每条为 [命令键, 审计时间相对 base 的毫秒]。 */
+    const page = async (query: string) => {
+      const api = tenantApi(database().db, { clock: () => new Date(base) });
+      const path = `/api/tenant/audit/command-failures?${query}`;
+      const response = await api.request('GET', path, { tenant: w.tenant.id, user: w.hr.id });
+      expect(response.status, await response.clone().text()).toBe(200);
+      const body = (await response.json()) as {
+        items: { commandId: string; occurredAt: string }[];
+        nextCursor: string | null;
+      };
+      return {
+        rows: body.items.map((item) => [item.commandId, Date.parse(item.occurredAt) - base]),
+        next: body.nextCursor,
+      };
+    };
+    return { failAt, page };
+  };
+
+  it('写节点比读节点快 400ms：普通失败审计提交后读节点立即可读', async () => {
+    const { failAt, page } = await failures('cross-node');
+    await failAt(400, 'f617c-fast');
+    expect((await page('commandId=f617c-fast')).rows).toEqual([['f617c-fast', 400]]);
+  });
+
+  it('读到首屏、取得游标后慢节点再写入的记录，续页不漏读', async () => {
+    const { failAt, page } = await failures('cursor');
+    await failAt(-3000, 'f617c-a');
+    await failAt(-2000, 'f617c-b');
+    await failAt(-1000, 'f617c-c');
+    await failAt(400, 'f617c-fast'); // 快节点
+    const first = await page('limit=2');
+    await failAt(-1500, 'f617c-slow'); // 首屏之后，慢节点写入
+    const pages = [first.rows];
+    for (let next = first.next; next && pages.length < 5;) {
+      const more = await page(`limit=2&cursor=${next}`);
+      pages.push(more.rows);
+      next = more.next;
+    }
+    expect(pages).toEqual([
+      [
+        ['f617c-fast', 400],
+        ['f617c-c', -1000],
+      ],
+      [
+        ['f617c-slow', -1500],
+        ['f617c-b', -2000],
+      ],
+      [['f617c-a', -3000]],
+    ]);
   });
 });
