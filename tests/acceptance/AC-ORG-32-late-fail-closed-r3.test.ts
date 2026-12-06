@@ -101,9 +101,9 @@ it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核�
   await expectRebuildRequired(w, t1, [adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
 });
 
-// 设计 §10.2 条件 e：S3′ 不重放传播命令。窗口内的组织调整生成后，HR 更正了当时仍是当前记录的入职，留下一条来源在前、
-// 目标在窗口内的传播命令；同日再执行时它仍需重放，不得因为窗口里只剩可重建的组织调整就落地。
-it('S2-P2-01 条件 e 负例：已顺延未落地的申请，区间内有仍需重放的传播命令 → 仍记需重建，三张表零写入', async () => {
+// 设计 §10.2 条件 e（S4′ 起不再挡）：窗口内的组织调整生成后，HR 更正了当时仍是当前记录的入职，留下一条来源在前、
+// 目标在窗口内的传播命令；同日再执行时由规划内核重放它，T1 落地，组织调整仍是更正值。
+it('S2-P2-01 条件 e（S4′）：已顺延未落地的申请，区间内有要重放的传播命令 → 自动重建落地，目标保持更正值', async () => {
   const w = await activationWorld(database().db, 'org32r3replay');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -113,24 +113,19 @@ it('S2-P2-01 条件 e 负例：已顺延未落地的申请，区间内有仍需�
   )!;
   w.session.setNow('2026-10-06T01:00:00Z');
   await edit(w, person.hire.id, { place: '更正地点' });
-  const state = () => landingState(w.db, w.session.tenant.id, person.employee.id);
-  const before = await state();
+  const before = await landingState(w.db, w.session.tenant.id, person.employee.id);
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
-  const snapshotBefore = await snapshot(w, person.employee.id);
 
-  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [], failed: [t1.id], errors: [] });
-  await expectRebuildRequired(w, t1, [adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  const after = await state();
-  expect(after.timeline).toEqual(before.timeline);
-  expect(after.origins).toEqual(before.origins);
-  expect(after.commands).toEqual(before.commands);
-  expect(after.payloads).toEqual(before.payloads);
-  expect(await snapshot(w, person.employee.id)).toEqual(snapshotBefore);
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [t1.id], failed: [], errors: [] });
+  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(t1.id)).fields.place).toBe('T1');
 });
 
 // 第 3 轮（第 2 轮审查 P2-6）：已顺延但未落地的 T2，最新载荷日已是执行当天；它的原计划区间 [10-07, 10-10) 里留有
-// 仍需重放的传播命令，同日调度时须按原计划日复核、仍记需重建。若段 ① 误取最新载荷日，区间为空、T2 会直接落地。
-it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有仍需重放的传播命令 → 记需重建，原区间不变，三张表零写入', async () => {
+// 要重放的传播命令。S4′ 起传播命令不再挡 T2；T1 的窗口里仍有独立业务 T2（条件 b），照旧记需重建。
+// 若段 ① 误取最新载荷日，T2 的区间为空，组织调整不会被重建，更正值就丢了：所以断言落地后组织调整仍是更正值。
+it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有要重放的传播命令 → T2 自动重建落地，T1 仍被 T2 挡住', async () => {
   const w = await activationWorld(database().db, 'org32r3deferredreplay');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -146,25 +141,18 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   // 10-08 入职仍是当前记录：更正它向后传播到 10-09 的组织调整，登记一条来源在 T2 原区间之前的传播命令。
   w.session.setNow('2026-10-08T01:00:00Z');
   await edit(w, person.hire.id, { place: '更正地点' });
-  const state = () => landingState(w.db, w.session.tenant.id, person.employee.id);
-  const before = await state();
+  const before = await landingState(w.db, w.session.tenant.id, person.employee.id);
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
-  const snapshotBefore = await snapshot(w, person.employee.id);
 
   expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
-    activated: [],
-    failed: [t1.id, t2.id],
+    activated: [t2.id],
+    failed: [t1.id],
     errors: [],
   });
   await expectRebuildRequired(w, t1, [t2.id, adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
-  const after = await state();
-  expect(after.timeline).toEqual(before.timeline);
-  expect(after.origins).toEqual(before.origins);
-  expect(after.commands).toEqual(before.commands);
-  expect(after.payloads).toEqual(before.payloads);
-  expect(await snapshot(w, person.employee.id)).toEqual(snapshotBefore);
+  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'effective' });
   expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(t2.id)).fields.place).toBe('T2');
 });
 
 /** 主管 M、接收人 R 入职；下属 S 入职并汇报给 M。 */
