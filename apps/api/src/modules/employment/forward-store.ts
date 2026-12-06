@@ -4,6 +4,7 @@ import { auditEmployment } from './context.js';
 import { changedDerivationKeys, derivationFields, type DerivationRule } from './field-derivations.js';
 import { loadDerivationAnchors, type FieldOriginDraft } from './field-origin-store.js';
 import { insertEmploymentRow, rowsOf, type EmploymentPayloadRow } from './record-store.js';
+import type { VersionStatus } from './employee-status.js';
 import type { ForwardFieldChange, ForwardValues } from './forward-rules.js';
 import type { EmploymentContext, PresetFields } from './types.js';
 
@@ -38,6 +39,7 @@ export async function appendForwardPayload(
   isRecordSnapshot: boolean,
   changes: readonly ForwardFieldChange[],
   origins: readonly FieldOriginDraft[],
+  status?: VersionStatus,
 ): Promise<EmploymentPayloadRow> {
   const codes = changes.map(({ field }) => forwardFieldCode(field));
   const next: EmploymentPayloadRow = {
@@ -57,7 +59,7 @@ export async function appendForwardPayload(
     tx,
     'employment_payload_versions',
     { ...metadata, ...fields, createdAt: ctx.now.toISOString() },
-    { ctx, origins, recordId: isRecordSnapshot ? next.businessId : undefined },
+    { ctx, origins, recordId: isRecordSnapshot ? next.businessId : undefined, status },
   );
   return { ...next, ...markers };
 }
