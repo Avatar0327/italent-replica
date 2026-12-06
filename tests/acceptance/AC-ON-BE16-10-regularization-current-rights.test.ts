@@ -468,6 +468,11 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   it.skipIf(testDbMode() !== 'pg')('实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入', async () => {
     const w = await world('locked');
     const { deny, apply, sameShape } = await mutexCase(w);
+    const t0 = performance.now();
+    /** 随真实时间推进的业务时钟（起点为本世界业务时刻）：失败审计时间与响应时刻在同一时钟下比较（第 11 轮审查 P2-3）。 */
+    const live = () => new Date(w.clock().getTime() + performance.now() - t0);
+    const liveApi = (authorize: Authorizer) => tenantApi(database().db, { clock: live, authorize });
+    const answered: [string, number][] = []; // 按采样顺序的（命令键，响应时刻）：基准 held、slow，命中 held、slow
     /** 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，否则请求返回后放。 */
     const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
       let release!: () => void;
@@ -481,7 +486,9 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       const timer = holdMs === undefined ? undefined : setTimeout(() => release(), holdMs);
       const start = performance.now();
       try {
-        await deny(api);
+        const commandId = `f617c-at-${answered.length}`;
+        await deny(api, commandId);
+        answered.push([commandId, live().getTime()]);
         return Math.round(performance.now() - start);
       } finally {
         clearTimeout(timer);
@@ -496,16 +503,40 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       return runs;
     };
     const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
-    const baseline = await sampled(apiWith(w, outOfScope())); // 无原单 + 员工越范围
+    const baseline = await sampled(liveApi(outOfScope())); // 无原单 + 员工越范围
     await apply();
     const before = await w.counts();
-    const hidden = await sampled(apiWith(w, detailPage(usingUser(w.hr.id)))); // 命中不可读原单
+    const auditor = detailPage(usingUser(w.hr.id)); // 办理人：有 admin.audit_log，无原单详情权
+    const hidden = await sampled(liveApi(auditor)); // 命中不可读原单
     const report = JSON.stringify({ baseline, hidden });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
     for (const key of ['held', 'slow'] as const)
       expect(Math.abs(median(hidden[key]) - median(baseline[key])), report).toBeLessThan(50);
     await sameShape();
     expect(await w.counts()).toEqual(before);
+    // 第 11 轮审查 P2-3：办理人经审计接口按命令键读两侧失败审计。对外的审计时间取对齐后的时刻：与各自响应时刻之差两侧
+    // 同口径（中位数差 < 同一 50ms，第 11 轮实现约 510ms / 140ms）；记录到该时刻才对审计读者可见（早 1ms 的读者读不到）
+    const audited = async (commandId: string, clock: () => Date) => {
+      const path = `/api/tenant/audit/command-failures?commandId=${commandId}`;
+      const as = { tenant: w.tenant.id, user: w.hr.id };
+      const response = await tenantApi(database().db, { clock, authorize: auditor }).request('GET', path, as);
+      expect(response.status, await response.clone().text()).toBe(200);
+      return ((await response.json()) as { items: { occurredAt: string }[] }).items;
+    };
+    const occurred: number[] = [];
+    for (const [id] of answered) {
+      const items = await audited(id, live);
+      expect(items, id).toHaveLength(1);
+      occurred.push(Date.parse(items[0]!.occurredAt));
+    }
+    const lags = occurred.map((at, i) => at - answered[i]![1]);
+    console.info(`F-617c 审计时间减响应时刻（毫秒）${JSON.stringify(lags)}`);
+    for (const from of [0, 3]) {
+      const gap = Math.abs(median(lags.slice(from + 6, from + 9)) - median(lags.slice(from, from + 3)));
+      expect(gap, JSON.stringify(lags)).toBeLessThan(50);
+    }
+    for (const [i, [id]] of answered.entries())
+      expect(await audited(id, () => new Date(occurred[i]! - 1)), `${id} 对齐时刻前不可读`).toEqual([]);
   });
 
   // 实际融入办理人 HR 只配融入权、拒源业务权（不用默认 allowAll）：能读本融入任务，但响应不披露业务单与实例；
