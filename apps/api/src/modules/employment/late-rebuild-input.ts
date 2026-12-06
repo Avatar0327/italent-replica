@@ -443,12 +443,7 @@ export async function readRebuildInput(
   // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
   // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
   if (!replay)
-    throw rebuildRequired('迟到执行需重建，待 HR 处理', {
-      plannedEffectiveDate: p,
-      executionDate: a,
-      blockers: baseline.blockers,
-      truncated: baseline.truncated,
-    });
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
     foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
