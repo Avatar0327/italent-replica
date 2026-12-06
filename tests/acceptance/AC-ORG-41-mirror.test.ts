@@ -6,6 +6,7 @@
 import { sql, withTenant } from '@italent/db';
 import { effectiveOrigin, foldFieldOrigins, type FieldOriginKind } from '@italent/domain';
 import type * as Domain from '@italent/domain';
+import type * as RecordStore from '../../apps/api/src/modules/employment/record-store.js';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -47,7 +48,7 @@ vi.mock('@italent/domain', async (importOriginal) => {
 // 分组访问量计数：包住 `rowsOf` 返回的数组，数元素下标的读取次数（单遍分组每行读一次；循环内 filter 每个键都重读整份）。
 const reads = vi.hoisted(() => ({ results: [] as { length: number; gets: number; sample: unknown }[] }));
 vi.mock('../../apps/api/src/modules/employment/record-store.js', async (importOriginal) => {
-  const store = await importOriginal<typeof import('../../apps/api/src/modules/employment/record-store.js')>();
+  const store = await importOriginal<typeof RecordStore>();
   return {
     ...store,
     rowsOf: ((result: never) => {

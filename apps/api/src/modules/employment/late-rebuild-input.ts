@@ -404,6 +404,13 @@ function derivedMapsOf(ids: readonly string[], ownFields: FoldedFields, fieldsOf
   return { ownDerived, derivedOf };
 }
 
+/** 需重建的回执：`activationFailure.reason = REBUILD_REQUIRED`，与迟到落地门禁的口径一致。 */
+const rebuildRequired = (message: string, detail: Record<string, unknown>) =>
+  new AppError('CONFLICT', message, {
+    reason: REBUILD_REQUIRED,
+    activationFailure: { reason: REBUILD_REQUIRED, detail },
+  });
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -420,12 +427,7 @@ export async function readRebuildInput(
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
   if (candidates.some(({ kind }) => kind !== 'org_adjustment')) return undefined;
   if (candidates.length > LATE_WINDOW_LIMIT)
-    throw new AppError('CONFLICT', '迟到重建目标超过上限', {
-      activationFailure: {
-        reason: REBUILD_REQUIRED,
-        detail: { plannedEffectiveDate: p, executionDate: a, truncated: true },
-      },
-    });
+    throw rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
   if (await hasUncoveredBusiness(tx, ctx, business, cycle, p)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
@@ -440,12 +442,11 @@ export async function readRebuildInput(
   // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
   // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
   if (!replay)
-    throw new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
-      reason: REBUILD_REQUIRED,
-      activationFailure: {
-        reason: REBUILD_REQUIRED,
-        detail: { plannedEffectiveDate: p, executionDate: a, blockers: [], truncated: false, unrestorable: true },
-      },
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', {
+      plannedEffectiveDate: p,
+      executionDate: a,
+      blockers: [],
+      truncated: false,
     });
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
