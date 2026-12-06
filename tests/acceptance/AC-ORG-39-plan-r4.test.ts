@@ -3,7 +3,13 @@
  * - 起点复制被目标级拒绝的字段，之后不得再撤回旧传播、不得补任何来源行：被拒字段“不记来源行”，库值与旧来源原样保留。
  * - 命令链回到起点、末条命令仍是库中同一条传播结果（来源、版本、值都没变）时，载荷与来源行都零写入。
  */
-import { planLateRebuild, rebuildFactKey, type RebuildFacts, type RebuildRecord } from '@italent/domain';
+import {
+  planLateRebuild,
+  rebuildFactKey,
+  type RebuildFactResult,
+  type RebuildFacts,
+  type RebuildRecord,
+} from '@italent/domain';
 import { describe, expect, it } from 'vitest';
 
 const MANAGER = 'preset:directManagerId';
@@ -105,7 +111,7 @@ describe('F-036 S4′ 第 4 轮：起点被拒的字段不再重放命令', () =
         fields: [{ fieldCode: MANAGER, originKind: 'copy', sourceRecordId: 'X' }],
       },
       { [MANAGER]: 'C' },
-      new Map([
+      new Map<string, RebuildFactResult>([
         [rejected, 'REPORTING_CYCLE'],
         [allowed, true],
       ]),

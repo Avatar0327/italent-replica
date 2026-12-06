@@ -1,9 +1,8 @@
 import { sql, type Tx } from '@italent/db';
 import {
+  createOriginFold,
   FIELD_ORIGIN_ANCHORS,
-  foldFieldOrigins,
   type FieldOriginKind,
-  type OriginRow,
   type RebuildCommand,
   type StatusCommand,
 } from '@italent/domain';
@@ -62,6 +61,13 @@ const before = (left: Point, right: Point) =>
  * 且变更集非空（只改备注的普通编辑会发空命令）。
  * 读取上限是目标记录数（§6.9、§9 U3），已由调用方在取目标时判定；历史命令条数不设上限：前置当前记录被反复编辑
  * 会留下很多条命令，它们不是重建目标，不能让迟到调动无故进入人工重建。
+ *
+ * 入口 fail-closed（DEC-1125，自动重建登记为 F-636）：来源在重建集合里的命令，下面两类无法由最终前驱还原，只要它会被
+ * 某个目标重放就返回 `undefined`（调用方记 REBUILD_REQUIRED，零写入）：
+ * - A 类：命令某字段发令前的有效来源是 `forward-update`（快照取自另一条传播）。依据：来源自己的字段来源行折叠到发令那
+ *   一版之前。普通情形（发令前是复制 / 继承 / 人工 / 锚点）不命中。
+ * - B 类：来源在最终时间轴上的位置不是台账记的 `source_point`（同日落地的迟到调动让它后移一位）。依据：目标列表里来源的
+ *   最终位置与候选查询读到的起点（= 台账位置）比较。来源位置不变、或让位的记录不是命令来源，都不命中。
  */
 export async function loadReplayCommands(
   tx: Tx,
@@ -70,7 +76,7 @@ export async function loadReplayCommands(
   landingId: string,
   cycle: string,
   targets: readonly Target[],
-): Promise<ReadonlyMap<string, ReplayCommands>> {
+): Promise<ReadonlyMap<string, ReplayCommands> | undefined> {
   const replay = new Map<string, ReplayCommands>();
   if (!targets.length) return replay;
   const ids = `{${targets.map(({ id }) => id).join(',')}}`;
@@ -112,26 +118,36 @@ export async function loadReplayCommands(
   `),
   );
   const inside = new Set(targets.map(({ id }) => id));
-  const starts = await mirroredFields(
-    tx,
-    ctx,
-    employeeId,
-    commands.filter(({ kind, sourceId }) => kind !== 'status-propagate' && inside.has(sourceId)),
-  );
+  const sources = commands.filter(({ kind, sourceId }) => kind !== 'status-propagate' && inside.has(sourceId));
+  const { starts, unrestorable } = await mirroredFields(tx, ctx, employeeId, sources);
+  const finalPoint = new Map(targets.map((target) => [target.id, target]));
+  const blocked = new Set(unrestorable);
+  for (const { seq, sourceId, startDate, startOrder } of sources) {
+    const point = finalPoint.get(sourceId)!;
+    if (point.date !== startDate || point.order !== startOrder) blocked.add(seq);
+  }
   for (const target of targets) {
-    replay.set(target.id, assignToTarget(commands, target, created.get(target.id) ?? 0n, inside, starts));
+    const assigned = assignToTarget(commands, target, created.get(target.id) ?? 0n, { inside, starts, blocked });
+    if (!assigned) return undefined;
+    replay.set(target.id, assigned);
   }
   return replay;
 }
 
-/** 命令对目标适用：来源在目标之前、目标在区间上界之前，且命令创建在目标之后（之前的目标创建时已带上）。 */
+/**
+ * 命令对目标适用：来源在目标之前、目标在区间上界之前，且命令创建在目标之后（之前的目标创建时已带上）。
+ * 适用的命令在 `blocked` 里（无法还原的 A / B 类）时返回 `undefined`。
+ */
 function assignToTarget(
   commands: readonly CommandRow[],
   target: Target,
   createdSeq: bigint,
-  inside: ReadonlySet<string>,
-  starts: ReadonlySet<string>,
-): ReplayCommands {
+  {
+    inside,
+    starts,
+    blocked,
+  }: { inside: ReadonlySet<string>; starts: ReadonlySet<string>; blocked: ReadonlySet<string> },
+): ReplayCommands | undefined {
   const forward: RebuildCommand[] = [];
   const status: StatusCommand[] = [];
   for (const row of commands) {
@@ -144,6 +160,7 @@ function assignToTarget(
       if (change) status.push({ seq, sourceId: row.sourceId, from: Number(change.before), to: Number(change.after) });
       continue;
     }
+    if (blocked.has(row.seq)) return undefined;
     const changes = inside.has(row.sourceId)
       ? row.changes.map((change) => ({ ...change, fromStart: starts.has(`${row.seq}|${change.field}`) }))
       : row.changes;
@@ -155,49 +172,72 @@ function assignToTarget(
 /**
  * 重建集合里的来源对每条命令的每个字段：按发令那一版之前的来源行折叠出有效来源（折叠规则同字段来源折叠）。
  * 有效来源是复制 / 继承 / 解析值（或没有来源行）才说明“变动前”是来源随前驱重建的结果，要镜像成重建后的起点；
- * 是人工值（含同值确认、保留）或锚点（派生、序列同步）就保持命令原来的前值。返回 `seq|字段` 的集合。
+ * 是人工值（含同值确认、保留）或锚点（派生、序列同步）就保持命令原来的前值，二者都返回 `seq|字段` 的集合 `starts`
+ * （前者）。有效来源是向后传播（forward-update）的命令，其 seq 进 `unrestorable`（调用方 fail-closed）。
+ *
+ * 读取与折叠只做一遍：按（来源，字段）取发令版本之前的来源行（上限是该字段最晚一条命令的版本），按 `seq` 升序增量折叠，
+ * 命令按版本升序在途中读有效来源。依赖：来源行的 `seq` 与载荷版本同序（同一事务里先写版本、后写来源行，只追加）。
  */
 async function mirroredFields(tx: Tx, ctx: EmploymentContext, employeeId: string, sources: readonly CommandRow[]) {
-  if (!sources.length) return new Set<string>();
-  const sourceIds = [...new Set(sources.map(({ sourceId }) => sourceId))];
-  const fields = [...new Set(sources.flatMap(({ changes }) => changes.map(({ field }) => field)))];
+  const starts = new Set<string>();
+  const unrestorable = new Set<string>();
+  if (!sources.length) return { starts, unrestorable };
+  // (来源, 字段) → 发令那几条命令（版本升序）
+  const asked = new Map<string, { id: string; field: string; commands: { seq: string; version: number }[] }>();
+  for (const { sourceId, seq, version, changes } of [...sources].sort((a, b) => a.version - b.version))
+    for (const { field } of changes) {
+      const key = `${sourceId}|${field}`;
+      const entry = asked.get(key) ?? { id: sourceId, field, commands: [] };
+      entry.commands.push({ seq, version });
+      asked.set(key, entry);
+    }
+  const keys = [...asked.values()];
+  const caps = keys.map(({ commands }) => Math.max(...commands.map(({ version }) => version)));
+  const ids = `{${keys.map(({ id }) => id).join(',')}}`;
+  const fieldCodes = pgTextArray(keys.map(({ field }) => field));
+  const capList = `{${caps.join(',')}}`;
   const rows = rowsOf<{
     id: string;
+    field: string;
     seq: string;
     version: number;
-    field: string;
     kind: FieldOriginKind;
     refSeq: string | null;
     reason: string | null;
   }>(
     await tx.execute(sql`
-    SELECT o.business_id AS id, o.seq::text AS seq, pv.version_no AS version, o.field_code AS field,
+    SELECT o.business_id AS id, o.field_code AS field, o.seq::text AS seq, pv.version_no AS version,
       o.origin_kind AS kind, o.ref_seq::text AS "refSeq", o.reason
-    FROM employment_field_origins o
+    FROM unnest(${ids}::uuid[], ${fieldCodes}::text[], ${capList}::int[]) AS t(id, field, cap)
+    JOIN employment_field_origins o ON o.tenant_id=${ctx.tenantId} AND o.employee_id=${employeeId}
+      AND o.business_id=t.id AND o.field_code=t.field
     JOIN employment_payload_versions pv ON pv.tenant_id=o.tenant_id AND pv.id=o.payload_version_id
-    WHERE o.tenant_id=${ctx.tenantId} AND o.employee_id=${employeeId}
-      AND o.business_id=ANY(${`{${sourceIds.join(',')}}`}::uuid[]) AND o.field_code=ANY(${pgTextArray(fields)}::text[])
+      AND pv.version_no < t.cap
+    ORDER BY o.business_id, o.field_code, o.seq
   `),
   );
-  const mirrored = new Set<string>();
-  for (const command of sources) {
-    const own = rows.filter(({ id, version }) => id === command.sourceId && version < command.version);
-    const folded = foldFieldOrigins(
-      own.map<OriginRow>((row) => ({
-        seq: BigInt(row.seq),
-        fieldCode: row.field,
-        originKind: row.kind,
-        value: null,
-        refSeq: row.refSeq === null ? null : BigInt(row.refSeq),
-        reason: row.reason,
-      })),
-    );
-    for (const { field } of command.changes) {
-      const kind = folded.get(field)?.lastWriter?.originKind;
-      if (!kind || !(MANUAL_KINDS.has(kind) || ANCHOR_KINDS.has(kind))) mirrored.add(`${command.seq}|${field}`);
+  for (const { id, field, commands } of keys) {
+    const own = rows.filter((row) => row.id === id && row.field === field);
+    const fold = createOriginFold();
+    let next = 0;
+    for (const { seq, version } of commands) {
+      for (; next < own.length && own[next]!.version < version; next += 1) {
+        const row = own[next]!;
+        fold.add({
+          seq: BigInt(row.seq),
+          fieldCode: field,
+          originKind: row.kind,
+          value: null,
+          refSeq: row.refSeq === null ? null : BigInt(row.refSeq),
+          reason: row.reason,
+        });
+      }
+      const kind = fold.lastWriter(field)?.originKind;
+      if (kind === 'forward-update') unrestorable.add(seq);
+      else if (!kind || !(MANUAL_KINDS.has(kind) || ANCHOR_KINDS.has(kind))) starts.add(`${seq}|${field}`);
     }
   }
-  return mirrored;
+  return { starts, unrestorable };
 }
 
 /** 文本数组字面量：元素加引号并转义，字段编码里即使出现逗号或引号也不会拆开。 */

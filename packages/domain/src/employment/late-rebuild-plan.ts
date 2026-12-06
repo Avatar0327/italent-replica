@@ -290,6 +290,12 @@ function replayCommands({
   return reset;
 }
 
+/** 撤回某字段在本次重建里已排的来源行（只有起点复制暂记的行）。 */
+function dropFieldOrigins(field: string, origins: RebuildStep['origins'][number][]) {
+  for (let index = origins.length - 1; index >= 0; index -= 1)
+    if (origins[index]!.fieldCode === field) origins.splice(index, 1);
+}
+
 function settleChain(
   field: string,
   chain: Chain,
@@ -302,14 +308,17 @@ function settleChain(
   if (chain.rejected) {
     // 恢复库中当前值，并撤回这个字段在本次重建里已排的来源行（起点复制行等）。
     write(field, record.values.get(field));
-    for (let index = origins.length - 1; index >= 0; index -= 1)
-      if (origins[index]!.fieldCode === field) origins.splice(index, 1);
+    dropFieldOrigins(field, origins);
     return;
   }
   const final = values.get(field);
   const live = record.propagated?.get(field);
   // 末条命令仍是库中同一条传播结果（来源、版本、值都没变）：不论链有没有回到起点，都零写入。
-  if (sameAsLive(live, final, chain.last)) return;
+  // 起点复制暂记的复制行（前驱换了、值没变也会记）一并丢掉：库中的传播结果优先级更高，有效来源不变。
+  if (sameAsLive(live, final, chain.last)) {
+    dropFieldOrigins(field, origins);
+    return;
+  }
   if (!same(final, chain.start)) {
     const { command, before } = chain.last!;
     origins.push({
