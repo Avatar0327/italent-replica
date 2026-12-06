@@ -64,6 +64,49 @@ describe('F-036 S4′ 第 4 轮：起点被拒的字段不撤回旧传播', () =
   });
 });
 
+describe('F-036 S4′ 第 4 轮：起点被拒的字段不再重放命令', () => {
+  it('AC-ORG-39 库中值恰等于后一条命令的变动前：仍保持库值，不改写也不记来源行', () => {
+    const rejected = rebuildFactKey({
+      fieldCode: MANAGER,
+      value: 'C',
+      date: DATE,
+      window: { targetId: 'O', from: DATE, to: null },
+    });
+    const allowed = rebuildFactKey({
+      fieldCode: MANAGER,
+      value: 'D',
+      date: DATE,
+      window: { targetId: 'O', from: DATE, to: null },
+    });
+    const step = plan(
+      {
+        id: 'O',
+        date: DATE,
+        to: null,
+        values: new Map([[MANAGER, 'B']]),
+        commands: [
+          {
+            seq: 7n,
+            sourceId: 'H',
+            sourceVersionNo: 3,
+            changes: [{ field: MANAGER, before: 'B', after: 'D' }],
+            config,
+          },
+        ],
+        fields: [{ fieldCode: MANAGER, originKind: 'copy', sourceRecordId: 'X' }],
+      },
+      { [MANAGER]: 'C' },
+      new Map([
+        [rejected, 'REPORTING_CYCLE'],
+        [allowed, true],
+      ]),
+    );
+    expect(step.values.get(MANAGER)).toBe('B');
+    expect(step.changes).toEqual([]);
+    expect(step.origins.filter(({ fieldCode }) => fieldCode === MANAGER)).toEqual([]);
+  });
+});
+
 describe('F-036 S4′ 第 4 轮：命令链回到起点时先核对末条依据', () => {
   // H 先把工作地甲改乙、再改回甲，两条都传播到 O；O 的库值是甲，有效来源是第二条命令（H 的第 3 版）。
   const chain = [
