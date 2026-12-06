@@ -3227,14 +3227,6 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '91af3b97efbd',
     'e3b0c44298fc',
   ],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#RECHECK_LOCK_WAIT': [
-    '81d2f13687b9',
-    'e3b0c44298fc',
-  ],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#RECHECK_STATEMENT_LIMIT': [
-    '4a062165a3f3',
-    'e3b0c44298fc',
-  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#REQUEST_BODY': [
     '85f6e1a7c5e7',
     'e3b0c44298fc',
@@ -3249,10 +3241,6 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '0f69c8a15a98',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': ['212b7e21dada', '6a6ef75b9dc9'],
-  'apps/api/src/modules/employment/integration-regularization-adapter.ts#capRecheckWaits': [
-    'c6413617f041',
-    'd9771c1632ef',
-  ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': [
     '3a8d77b84d35',
     '6b52c01e43f5',
@@ -3260,6 +3248,10 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#createMapped': [
     '9804d438cd59',
     '6fae212a98aa',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#holdIfHidden': [
+    '2bd6b506b09e',
+    '4cc36313a6ad',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': [
     '684fa5b71b38',
@@ -3270,16 +3262,16 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     'e7b84d29f2b7',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
-    '3d2ced11bc04',
-    'aae41eabe7eb',
+    'bf9f21de637d',
+    '07e9b1d26ef2',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
     '0a328acba5a4',
     'b96cc3c40e09',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
-    'c786fb77affa',
-    'ffdbdcec88c0',
+    '4479ce94738e',
+    'f7a6afe1fa34',
   ],
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
     'd6abf4435314',
