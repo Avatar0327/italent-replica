@@ -5223,19 +5223,21 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
-  'apps/api/src/modules/employment/late-rebuild-commands.ts#assignToTarget': ['#before'],
-  'apps/api/src/modules/employment/late-rebuild-commands.ts#commandLimit': [
-    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#ANCHOR_KINDS': [
+    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#assignToTarget': ['#before'],
   'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands': [
     '#assignToTarget',
-    '#commandLimit',
     '#mirroredFields',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-rebuild-commands.ts#mirroredFields': [
+    '#ANCHOR_KINDS',
     '#MANUAL_KINDS',
+    '#pgTextArray',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',

@@ -182,6 +182,7 @@ export const GRAPH: Graph = {
     '#resolveLateExecution',
   ],
   'packages/domain/src/employment/late-rebuild-plan.ts#acceptedOf': ['#rebuildFactKey', '#referenceFields'],
+  'packages/domain/src/employment/late-rebuild-plan.ts#copyStart': ['#same'],
   'packages/domain/src/employment/late-rebuild-plan.ts#dropStalePropagation': [
     'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
   ],
@@ -189,6 +190,7 @@ export const GRAPH: Graph = {
   'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild': [
     'packages/domain/src/employment/employ-type.ts#resolveCycleEmployType',
     '#acceptedOf',
+    '#copyStart',
     '#mirrorOf',
     '#planDerived',
     '#planStatus',
