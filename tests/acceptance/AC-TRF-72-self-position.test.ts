@@ -150,7 +150,80 @@ async function candidateScenario(field: (typeof candidateScenarios)[number][0], 
   return { s, person, target, departmentId, id, value, grant, send };
 }
 
+const unavailableScenarios = [
+  { field: 'departmentId', entry: 'self', resource: '/org/organizations', reason: 'EMPLOYMENT_DEPARTMENT_DISABLED' },
+  {
+    field: 'departmentId',
+    entry: 'self',
+    resource: '/org/organizations',
+    reason: 'EMPLOYMENT_DEPARTMENT_DISABLED',
+    stopDate: '2026-10-09',
+  },
+  { field: 'positionId', entry: 'self', resource: '/job/positions', targetField: 'positions' },
+  { field: 'gradeId', entry: 'self', resource: '/job/grades', targetField: 'grades' },
+  {
+    field: 'professionalLineId',
+    entry: 'self',
+    resource: '/job/professional-lines',
+    targetField: 'professional-lines',
+  },
+  { field: 'dottedManagerId', entry: 'self', targetField: 'managerId' },
+  { field: 'addedSubordinateIds', entry: 'generic', reason: 'TRANSFER_PERSON_NOT_ELIGIBLE' },
+] as const;
+
+async function makeCandidateUnavailable(s: SelfWorld, id: string, resource?: string, stopDate?: string) {
+  if (resource) {
+    await ok(
+      await s.w.request(s.w.hr.id, 'PATCH', `/api/tenant${resource}/${id}`, {
+        ifMatch: 1,
+        body: { ...(stopDate ? { stopDate } : { enabled: false }), effectiveDate: '2026-10-03' },
+      }),
+    );
+    return;
+  }
+  const employee = `${BASE}/employees/${id}`;
+  const { revision } = await s.w.json<{ revision: number }>(await s.w.request(s.w.hr.id, 'GET', employee));
+  await ok(
+    await s.w.request(s.w.hr.id, 'POST', `${employee}/businesses`, {
+      ifMatch: revision,
+      body: { kind: 'leave', mode: 'direct', lastWorkDate: '2026-09-30' },
+    }),
+    201,
+  );
+}
+
 describe('AC-TRF-72 本人调动真实职位归属', () => {
+  it.each(unavailableScenarios)('$field · 范围外不披露状态，范围内返回既有不可用口径', async (scenario) => {
+    const { field, entry } = scenario;
+    const { s, person, id, grant, send } = await candidateScenario(field, entry);
+    await makeCandidateUnavailable(
+      s,
+      id,
+      'resource' in scenario ? scenario.resource : undefined,
+      'stopDate' in scenario ? scenario.stopDate : undefined,
+    );
+    const counts = await writeCounts(s, person.employeeId);
+    const hidden = await send();
+    expect(hidden.status, await hidden.clone().text()).toBe(field === 'departmentId' ? 404 : 400);
+    expect(await hidden.json()).toMatchObject(
+      field === 'departmentId'
+        ? { error: { code: 'NOT_FOUND', message: '任职数据不存在' } }
+        : { error: { code: 'VALIDATION_FAILED', details: { field } } },
+    );
+    await grant();
+    if (field === 'dottedManagerId') await person.referenceScope('TenantBase.EmploymentRecord');
+    expect(await candidateIds(s, person.userId, field)).not.toContain(id);
+    const unavailable = await send();
+    expect(unavailable.status, await unavailable.clone().text()).toBe(400);
+    expect(await unavailable.json()).toMatchObject({
+      error: {
+        code: 'VALIDATION_FAILED',
+        details: 'reason' in scenario ? { reason: scenario.reason } : { field: scenario.targetField },
+      },
+    });
+    expect(await writeCounts(s, person.employeeId)).toEqual(counts);
+  });
+
   it.each(candidateScenarios)('%s · %s · 候选范围外拒绝且零写入，授予范围后保存', async (field, entry) => {
     const { s, person, departmentId, id, value, grant, send } = await candidateScenario(field, entry);
     const counts = await writeCounts(s, person.employeeId);
