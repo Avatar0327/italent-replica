@@ -1,10 +1,21 @@
 import { sql, type Tx } from '@italent/db';
 import type { RebuildCommand, StatusCommand } from '@italent/domain';
+import { LATE_WINDOW_LIMIT } from './late-transfer.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
 
-/** 一名员工与这次重建相关的有效传播命令上限；超过就不自动重建（交 HR 人工重建，§6.9）。 */
-const COMMAND_LIMIT = 2000;
+/** 与 W 同口径的上限（设计 §6.9：W 或值匹配候选超过 1000 条交 HR 人工重建）；只对已按目标校验过的候选计数。 */
+const COMMAND_LIMIT = LATE_WINDOW_LIMIT;
+
+/** 人工写入的来源：来源记录上这些字段在发令前已是人工值，不随前驱重建，发令的“变动前”不做镜像。 */
+export const MANUAL_KINDS: ReadonlySet<string> = new Set([
+  'employee-input',
+  'hr-input',
+  'system-input',
+  'approval-edit',
+  'hr-record',
+  'retain',
+]);
 
 interface Point {
   readonly date: string;
@@ -41,7 +52,8 @@ const before = (left: Point, right: Point) =>
  * - 状态传播命令：按命令自己记下的起点与区间上界 `until` 独立入选，不要求来源仍在原位置（转正推后留下的回滚命令
  *   记的是旧位置）；来源记录还在本周期里即可。
  * - 命令还得创建在目标之后（之前的命令目标创建时已经带上）。已删除的来源在时间轴上没有位置，自然不入选。
- * 读取上限只对已按上述条件筛过的候选计数，超限返回 `undefined`。
+ * 候选必须对至少一个目标同时满足：创建序号在目标之后、来源最终位置在目标之前、不是目标自身、在 `until` 之前，
+ * 且变更集非空（只改备注的普通编辑会发空命令）。读取上限只对这样的候选计数，超限返回 `undefined`。
  */
 export async function loadReplayCommands(
   tx: Tx,
@@ -63,11 +75,10 @@ export async function loadReplayCommands(
   `),
     ).map(({ id, seq }) => [id, BigInt(seq)] as const),
   );
-  const [firstTarget, lastTarget] = [targets[0]!, targets[targets.length - 1]!];
-  const oldest = targets.reduce(
-    (min, { id }) => ((created.get(id) ?? 0n) < min ? (created.get(id) ?? 0n) : min),
-    1n << 62n,
-  );
+  const columns = (pick: (target: Target) => string | number) => `{${targets.map(pick).join(',')}}`;
+  const dates = columns(({ date }) => date);
+  const orders = columns(({ order }) => order);
+  const createds = columns(({ id }) => (created.get(id) ?? 0n).toString());
   const commands = rowsOf<CommandRow>(
     await tx.execute(sql`
     SELECT q.seq::text AS seq, q.kind, q."sourceId", q.version, q."startDate"::text AS "startDate",
@@ -82,24 +93,26 @@ export async function loadReplayCommands(
         AND (c.kind='status-propagate'
           OR (source.start_date,source.sort_order)=(c.source_point_date,c.source_point_order))
       WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${employeeId}
-        AND c.source_business_id<>${landingId} AND c.trigger<>'late-execution' AND c.seq>${oldest.toString()}::bigint
+        AND c.source_business_id<>${landingId} AND c.trigger<>'late-execution' AND jsonb_array_length(c.changes) > 0
     ) q
-    WHERE (q."startDate", q."startOrder") < (${lastTarget.date}::date, ${lastTarget.order}::int)
-      AND (q."untilDate" IS NULL
-        OR (q."untilDate", COALESCE(q."untilOrder", 0)) > (${firstTarget.date}::date, ${firstTarget.order}::int))
+    WHERE EXISTS (
+      SELECT 1 FROM unnest(${ids}::uuid[], ${dates}::date[], ${orders}::int[], ${createds}::bigint[])
+        AS t(id, date, ord, created)
+      WHERE t.id<>q."sourceId" AND q.seq>t.created AND (q."startDate", q."startOrder") < (t.date, t.ord)
+        AND (q."untilDate" IS NULL OR (q."untilDate", COALESCE(q."untilOrder", 0)) > (t.date, t.ord)))
     ORDER BY q.seq LIMIT ${COMMAND_LIMIT + 1}
   `),
   );
   if (commands.length > COMMAND_LIMIT) return undefined;
   const inside = new Set(targets.map(({ id }) => id));
-  const firsts = await firstEdits(
+  const starts = await mirroredFields(
     tx,
     ctx,
     employeeId,
-    [...new Set(commands.map(({ sourceId }) => sourceId))].filter((id) => inside.has(id)),
+    commands.filter(({ kind, sourceId }) => kind !== 'status-propagate' && inside.has(sourceId)),
   );
   for (const target of targets) {
-    replay.set(target.id, assignToTarget(commands, target, created.get(target.id) ?? 0n, inside, firsts));
+    replay.set(target.id, assignToTarget(commands, target, created.get(target.id) ?? 0n, inside, starts));
   }
   return replay;
 }
@@ -110,7 +123,7 @@ function assignToTarget(
   target: Target,
   createdSeq: bigint,
   inside: ReadonlySet<string>,
-  firsts: ReadonlyMap<string, bigint>,
+  starts: ReadonlySet<string>,
 ): ReplayCommands {
   const forward: RebuildCommand[] = [];
   const status: StatusCommand[] = [];
@@ -125,24 +138,37 @@ function assignToTarget(
       continue;
     }
     const changes = inside.has(row.sourceId)
-      ? row.changes.map((change) => ({ ...change, fromStart: firsts.get(`${row.sourceId}|${change.field}`) === seq }))
+      ? row.changes.map((change) => ({ ...change, fromStart: starts.has(`${row.seq}|${change.field}`) }))
       : row.changes;
     forward.push({ seq, sourceId: row.sourceId, sourceVersionNo: row.version, changes, config: row.config });
   }
   return { forward, status };
 }
 
-/** 重建集合里的来源对每个字段的第一次编辑命令：它的“变动前”是来源重建前的起点，不是上一次编辑的结果。 */
-async function firstEdits(tx: Tx, ctx: EmploymentContext, employeeId: string, sourceIds: readonly string[]) {
-  if (!sourceIds.length) return new Map<string, bigint>();
-  const rows = rowsOf<{ sourceId: string; field: string; seq: string }>(
+/**
+ * 重建集合里的来源对每条命令的每个字段：发令前这个字段在来源上的最近一条来源行（按发令版本之前的载荷版本取）
+ * 不是人工值，才说明“变动前”是来源随前驱重建的结果，要镜像成重建后的起点；是人工值（含同值确认）就保持原前值。
+ * 返回 `seq|字段` 的集合。
+ */
+async function mirroredFields(tx: Tx, ctx: EmploymentContext, employeeId: string, sources: readonly CommandRow[]) {
+  if (!sources.length) return new Set<string>();
+  const rows = rowsOf<{ seq: string; field: string; kind: string | null }>(
     await tx.execute(sql`
-    SELECT c.source_record_id AS "sourceId", change->>'field' AS field, min(c.seq)::text AS seq
-    FROM employment_propagation_commands c CROSS JOIN LATERAL jsonb_array_elements(c.changes) change
-    WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${employeeId} AND c.kind<>'status-propagate'
-      AND c.trigger<>'late-execution' AND c.source_record_id=ANY(${`{${sourceIds.join(',')}}`}::uuid[])
-    GROUP BY 1, 2
+    SELECT c.seq::text AS seq, change->>'field' AS field, prev.kind
+    FROM employment_propagation_commands c
+    CROSS JOIN LATERAL jsonb_array_elements(c.changes) change
+    LEFT JOIN LATERAL (
+      SELECT o.origin_kind AS kind FROM employment_field_origins o
+      JOIN employment_payload_versions pv ON pv.tenant_id=o.tenant_id AND pv.id=o.payload_version_id
+      WHERE o.tenant_id=c.tenant_id AND o.employee_id=c.employee_id AND o.business_id=c.source_record_id
+        AND o.field_code=change->>'field' AND pv.version_no < c.source_version_no
+      ORDER BY pv.version_no DESC, o.seq DESC LIMIT 1
+    ) prev ON true
+    WHERE c.tenant_id=${ctx.tenantId} AND c.employee_id=${employeeId}
+      AND c.seq=ANY(${`{${sources.map(({ seq }) => seq).join(',')}}`}::bigint[])
   `),
   );
-  return new Map(rows.map(({ sourceId, field, seq }) => [`${sourceId}|${field}`, BigInt(seq)] as const));
+  return new Set(
+    rows.filter(({ kind }) => !kind || !MANUAL_KINDS.has(kind)).map(({ seq, field }) => `${seq}|${field}`),
+  );
 }

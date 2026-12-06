@@ -25,7 +25,7 @@ import {
 import { AppError } from '../../errors.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
-import { loadReplayCommands } from './late-rebuild-commands.js';
+import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
   finalTimelineSql,
@@ -279,15 +279,6 @@ function pinnedOf<Row extends OriginRow>(
     ...[...propagated].flatMap(([fieldCode, { base }]) => (base ? [[fieldCode, base.seq] as const] : [])),
   ]);
 }
-
-const MANUAL_KINDS: ReadonlySet<string> = new Set([
-  'employee-input',
-  'hr-input',
-  'system-input',
-  'approval-edit',
-  'hr-record',
-  'retain',
-]);
 
 interface OriginLike extends OriginRow {
   readonly sourceBusinessId: string | null;

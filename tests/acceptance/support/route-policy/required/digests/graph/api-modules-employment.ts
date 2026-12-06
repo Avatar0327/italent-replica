@@ -5223,14 +5223,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
-  'apps/api/src/modules/employment/late-rebuild-commands.ts#assignToTarget': ['#before'],
-  'apps/api/src/modules/employment/late-rebuild-commands.ts#firstEdits': [
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#COMMAND_LIMIT': [
+    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
   ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#assignToTarget': ['#before'],
   'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands': [
     '#COMMAND_LIMIT',
     '#assignToTarget',
-    '#firstEdits',
+    '#mirroredFields',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#mirroredFields': [
+    '#MANUAL_KINDS',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
@@ -5304,7 +5308,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#propagatedOf': [
-    '#MANUAL_KINDS',
+    'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readConfig': [

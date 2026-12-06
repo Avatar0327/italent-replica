@@ -179,12 +179,14 @@ const POSITION = 'preset:positionId';
 
 /**
  * DEC-078 / DEC-120 特殊规则②，与 API 层 `skipsWholeRecord`（forward-rules.ts）同口径；领域层不能引用 API 层，
- * 所以按命令记下的变更集还原：命令里出现的部门、职位就是发出命令时变了的字段。
+ * 所以按命令记下的变更集还原：命令里部门、职位都真正变了（镜像之后前后不同）才算“同时变化”，
+ * 镜像已把其中一项撤销的命令不整条跳过，其余字段仍逐个匹配。
  */
 function skipsWholeRecord(command: RebuildCommand, values: ReadonlyMap<string, unknown>) {
   const department = command.changes.find(({ field }) => field === DEPARTMENT);
   const position = command.changes.find(({ field }) => field === POSITION);
-  if (!department || !position) return false;
+  if (!department || !position || same(department.before, department.after) || same(position.before, position.after))
+    return false;
   return !(same(values.get(DEPARTMENT), department.before) && same(values.get(POSITION), position.before));
 }
 
@@ -262,9 +264,10 @@ function replayCommands({ record, values, write, origins, accepted, mirror }: Re
     }
   }
   for (const [field, chain] of chains) settleChain(field, chain, record, values, write, origins);
-  // 库中有仍有效的传播结果、重放没有命中的字段：起点（复制或人工底值）与它不同，这条结果行就不成立了。
+  // 库中有仍有效的传播结果、重放没有命中的字段：依据已不成立。值相同也要撤回（只写必要的来源行），
+  // 否则优先级更高的旧传播仍是有效来源，后续删除判定会继续按它的依赖处理（§6.5.2 第 2 步）。
   for (const [field, live] of record.propagated ?? [])
-    if (!chains.has(field) && !same(values.get(field), live.value)) dropStalePropagation(field, live, origins);
+    if (!chains.has(field)) dropStalePropagation(field, live, origins);
 }
 
 function settleChain(
@@ -295,7 +298,7 @@ function settleChain(
       matchBefore: before,
       value: final,
     });
-  } else if (live && !same(live.value, final)) dropStalePropagation(field, live, origins);
+  } else if (live) dropStalePropagation(field, live, origins);
 }
 
 /** 状态传播（§6.5.2 第 2 步、第 4 步）：每个目标按前一条的状态依次重放命中的命令；没有命令的目标保持库中状态。 */
