@@ -5223,6 +5223,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#ANCHOR_KINDS': [
+    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#assignToTarget': ['#before'],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands': [
+    '#assignToTarget',
+    '#mirroredFields',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-commands.ts#mirroredFields': [
+    '#ANCHOR_KINDS',
+    '#MANUAL_KINDS',
+    '#pgTextArray',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'packages/domain/src/employment/field-origins.ts#createOriginFold',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
@@ -5260,11 +5276,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#derivedMapsOf': ['#derivedFieldsOf'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#followingRecords': [
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-  ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#hasReplayCommand': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#hasUncoveredBusiness': [
@@ -5279,10 +5293,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
     'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql',
     '#REBUILDABLE_KINDS',
+    'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originalPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#timelinePosition',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#overlayOf': [
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#plan': [
     '#readDerivation',
@@ -5290,6 +5308,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/late-rebuild-plan.ts#planLateRebuild',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildDerivationKey',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#propagatedOf': [
+    'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readConfig': [
     'apps/api/src/modules/employment/field-derivations.ts#resolveDerivation',
@@ -5310,27 +5332,32 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#finalTimelineOrder',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput': [
-    'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
-    '#derivedFieldsOf',
+    'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands',
+    '#derivedMapsOf',
     '#followingRecords',
-    '#hasReplayCommand',
     '#hasUncoveredBusiness',
     '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#originalPoint',
+    '#overlayOf',
+    '#pinnedOf',
+    '#propagatedOf',
     '#readFinalOrder',
     '#rebuildFieldsOf',
+    '#rebuildRequired',
     '#values',
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
     'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
-    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildFieldsOf': [
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildRequired': [
+    'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
     'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',

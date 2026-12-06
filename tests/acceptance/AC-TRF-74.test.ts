@@ -247,9 +247,9 @@ it('AC-TRF-74 路径 A 新保存点回滚改期与落地，审批待办仍办结
   }
 });
 
-// 设计 §10.2 条件 e：S3′ 不重放传播命令。窗口内的组织调整生成之后，HR 更正了当时的当前记录（入职），留下一条
-// 来源在前、目标在窗口内的传播命令；迟到调动落地时它仍需重放，须继续记 REBUILD_REQUIRED，不改期、不写三张表。
-it('AC-TRF-74 条件 e 负例：窗口内有仍需重放的传播命令时，迟到落地记需重建，原计划区间与三张表零写入', async () => {
+// 设计 §10.2 条件 e（S4′ 起不再挡）：窗口内的组织调整生成之后，HR 更正了当时的当前记录（入职），留下一条
+// 来源在前、目标在窗口内的传播命令；迟到调动落地时由规划内核重放它，目标保持“更正地点”，迟到调动照常落地。
+it('AC-TRF-74 条件 e（S4′）：窗口内有要重放的传播命令时，迟到落地自动重建，重放后目标仍是更正值', async () => {
   const { db } = database();
   const w = await activationWorld(db, 'f036-replay-command');
   const { employee, hire } = await w.hired();
@@ -261,41 +261,42 @@ it('AC-TRF-74 条件 e 负例：窗口内有仍需重放的传播命令时，迟
   // 2026-10-06：入职记录仍是当前记录，更正它会向后传播到刚生成的组织调整，并登记一条传播命令。
   w.session.setNow(at('2026-10-06'));
   await edit(w, hire.id, { place: '更正地点' });
-  const state = () => landingState(db, w.session.tenant.id, employee.id);
-  const before = await state();
+  const before = await landingState(db, w.session.tenant.id, employee.id);
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
 
-  expect(await w.runScheduler(at(a))).toMatchObject({ activated: [], failed: [late.id], errors: [] });
-  expect((await w.business(late.id)).activation).toMatchObject({
-    status: 'failed',
-    failureReason: 'REBUILD_REQUIRED',
-  });
-  const failed = (await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.activation.failed');
-  expect(failed).toHaveLength(1);
-  expect(failed[0]!.after).toMatchObject({
-    reason: 'REBUILD_REQUIRED',
-    detail: { plannedEffectiveDate: p, executionDate: a },
-  });
-  expect((failed[0]!.after!.detail as { blockers: { id: string }[] }).blockers.map(({ id }) => id)).toEqual([
-    adjustment.id,
+  expect(await w.runScheduler(at(a))).toMatchObject({ activated: [late.id], failed: [], errors: [] });
+  expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+  const landed = await landingState(db, w.session.tenant.id, employee.id);
+  const placeRows = (st: typeof landed, id: string) =>
+    st.origins.filter((row) => row.id === id && row.field === 'preset:place');
+  // 窗口内的组织调整：值与库中一致、载荷不变；旧来源行不动。入职的更正值已经在起点上（命令前值“原地点”不再匹配），
+  // 旧传播依据不成立：追加撤回行和当前值的复制行，有效来源回到入职的复制（P2-c）。
+  const placeBefore = placeRows(before, adjustment.id);
+  expect(placeRows(landed, adjustment.id).slice(0, placeBefore.length)).toEqual(placeBefore);
+  expect(placeRows(landed, adjustment.id).slice(placeBefore.length)).toMatchObject([
+    { kind: 'fallback' },
+    { kind: 'copy', source: hire.id, value: '更正地点' },
   ]);
-  // 任职时间轴、字段来源、传播命令三张表一行不动；改期版本也没有追加。
-  const after = await state();
-  expect(after.timeline).toEqual(before.timeline);
-  expect(after.origins).toEqual(before.origins);
-  expect(after.commands).toEqual(before.commands);
-  expect(after.payloads).toEqual(before.payloads);
-  expect((await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual(
-    [],
+  expect(landed.payloads.filter((row) => row.id === adjustment.id)).toEqual(
+    before.payloads.filter((row) => row.id === adjustment.id),
   );
+  const edits = (st: typeof landed) =>
+    st.commands.filter(({ trigger }) => !['materialize', 'late-execution'].includes(trigger));
+  expect(edits(landed), '更正登记的传播命令保持原样，不重复登记').toEqual(edits(before));
+  // 迟到调动自己的显式值不被更正值覆盖，来源行只增不改（落地追加一个版本）。
+  expect(placeRows(landed, late.id)).toEqual(placeRows(before, late.id));
+  expect(landed.payloads.filter((row) => row.id === late.id).length).toBeGreaterThan(
+    before.payloads.filter((row) => row.id === late.id).length,
+  );
+  expect((await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.activation.failed')).toEqual([]);
   expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+  expect((await w.session.record(late.id)).fields.place).toBe('调动地点');
 });
 
-// 第 3 轮（第 2 轮审查 P2-6）：原区间非空且不可重建（条件 e）时，各路径都按段 ① 固定的原区间拒绝。
 // 路径 A 有一笔已到期未执行的前序：漏掉审批写入前的预判时，L 会留下改期版本、不记失败（I1 不进段 ④）。
 // 路径 C、C′ 的 L 已物化：段 ④ 若在重定位后重读区间，区间恒为空，L 会照基线落地。
 it.each(['A', 'C', 'C′'] as const)(
-  'AC-TRF-74 路径 %s 原区间非空且有仍需重放的传播命令：记需重建，零写入',
+  'AC-TRF-74 路径 %s（S4′）原区间非空且有要重放的传播命令：不再挡落地',
   async (path) => {
     const { db } = database();
     const w = await activationWorld(db, `f036-replay-${path}`);
@@ -327,31 +328,47 @@ it.each(['A', 'C', 'C′'] as const)(
     if (path === 'A') {
       const prerequisite = (await w.business(prior!.id)).activation;
       const approved = await w.approve(late, at(a));
-      expect(approved).toMatchObject({
-        status: 'approved',
-        effectiveDate: p,
-        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
-      });
+      expect(approved.activation?.failureReason ?? null, '传播命令不再导致需重建').toBeNull();
       expect((await w.business(prior!.id)).activation).toEqual(prerequisite);
     } else {
-      expect(await w.runScheduler(at(a))).toMatchObject({ activated: [], failed: [late.id], errors: [] });
-      expect(await w.business(late.id)).toMatchObject({
-        effectiveDate: p,
-        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+      // C′ 的 L 无联动、已物化（reminderOnly）：复查不计入 activated，但它必须没有失败，且被改到执行日。
+      expect(await w.runScheduler(at(a))).toMatchObject({
+        activated: path === 'C' ? [late.id] : [],
+        failed: [],
+        errors: [],
       });
+      expect(await w.business(late.id)).toMatchObject({ status: 'effective', effectiveDate: a });
     }
+    const landed = await state();
+    const placeRows = (st: typeof landed, id: string) =>
+      st.origins.filter((row) => row.id === id && row.field === 'preset:place');
+    const payloadsOf = (st: typeof landed, id: string) => st.payloads.filter((row) => row.id === id);
+    const edits = (st: typeof landed) =>
+      st.commands.filter(({ trigger }) => !['materialize', 'late-execution'].includes(trigger));
     const audits = await w.auditEvents(late.id);
-    const failed = audits.filter(({ action }) => action === 'employment.activation.failed');
-    expect(failed).toHaveLength(1);
-    expect(failed[0]!.after).toMatchObject({
-      reason: 'REBUILD_REQUIRED',
-      detail: { plannedEffectiveDate: p, executionDate: a },
-    });
-    expect((failed[0]!.after!.detail as { blockers: { id: string }[] }).blockers.map(({ id }) => id)).toEqual([
-      adjustment.id,
+    expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toEqual([]);
+    expect((await w.session.record(adjustment.id)).fields.place, '重放后目标仍是更正值').toBe('更正地点');
+    // 更正登记的传播命令不重复登记，L 自己的来源行不变。
+    expect(edits(landed)).toEqual(edits(before));
+    expect(placeRows(landed, late.id)).toEqual(placeRows(before, late.id));
+    if (path === 'A') {
+      // 前序未落地：L 只追加一个改期版本和审计，目标载荷、字段来源、传播命令一行不多。
+      expect(landed.origins).toEqual(before.origins);
+      expect(landed.commands).toEqual(before.commands);
+      expect(payloadsOf(landed, adjustment.id)).toEqual(payloadsOf(before, adjustment.id));
+      expect(payloadsOf(landed, late.id)).toHaveLength(payloadsOf(before, late.id).length + 1);
+      expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toHaveLength(1);
+      return;
+    }
+    // C、C′：L 已物化，改期后组织调整的前驱换成入职，重放由 L 的落地追加一版：来源是入职的复制行，值为更正值。
+    const placeBefore = placeRows(before, adjustment.id);
+    expect(placeRows(landed, adjustment.id).slice(0, placeBefore.length), '旧来源行保留').toEqual(placeBefore);
+    // 起点复制入职的更正值（新的复制行），旧传播依据不成立，随后撤回（P2-c）：有效来源是这条复制行。
+    expect(placeRows(landed, adjustment.id).slice(placeBefore.length)).toMatchObject([
+      { kind: 'copy', source: hire.id, value: '更正地点' },
+      { kind: 'fallback' },
     ]);
-    expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toEqual([]);
-    expect(await state()).toEqual(before);
-    expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
+    expect(payloadsOf(landed, adjustment.id)).toHaveLength(payloadsOf(before, adjustment.id).length + 1);
+    expect(landed.commands.filter(({ trigger }) => trigger === 'late-execution')).toHaveLength(1);
   },
 );

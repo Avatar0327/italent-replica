@@ -13,7 +13,14 @@ export async function sequenceScene(
   db: Db,
   label: string,
   source: SyncSource,
-  options: { lateKeepsPosition?: boolean } = {},
+  options: {
+    lateKeepsPosition?: boolean;
+    lateKeepsPost?: boolean;
+    /** 入职时的工作地。 */
+    hirePlace?: string;
+    /** L 显式写入的其它字段（覆盖默认值）。 */
+    lateFields?: (ids: { orgId: string; positionP1: string; positionP2: string }) => Record<string, unknown>;
+  } = {},
 ) {
   const w = await orgPeopleWorld(db, label);
   const org = await w.org('派生部门');
@@ -33,6 +40,7 @@ export async function sequenceScene(
     postId: postX.id,
     ...(byPosition ? { positionId: positionP1.id } : {}),
     sequenceId: a.id,
+    ...(options.hirePlace ? { place: options.hirePlace } : {}),
   });
   const revision = async () => (await w.getEmployee(person.id)).revision;
   // L：计划日 10-05 的直接调动，不改职务和职位，由定时任务在 10-10 迟到落地。
@@ -43,7 +51,13 @@ export async function sequenceScene(
       mode: 'direct',
       effectiveDate: '2026-10-05',
       // lateKeepsPosition：L 显式写入原职位，落地时不继承 HR 换上的新职位（新职位只经 O 的重建被引用）。
-      fields: { place: '调动地点', ...(options.lateKeepsPosition ? { positionId: positionP1.id } : {}) },
+      fields: {
+        place: '调动地点',
+        ...(options.lateKeepsPosition ? { positionId: positionP1.id } : {}),
+        // lateKeepsPost：L 显式写入原职务，落地时不继承 HR 换上的新职务，O2 只能靠重放传播命令才换成新职务。
+        ...(options.lateKeepsPost ? { postId: postX.id } : {}),
+        ...options.lateFields?.({ orgId: org.id, positionP1: positionP1.id, positionP2: positionP2.id }),
+      },
     },
     await revision(),
   );
@@ -106,6 +120,14 @@ export async function sequenceScene(
     const edited = await w.request('PATCH', `/records/${person.recordId}`, { ifMatch, body: { fields } });
     expect(edited.status, await edited.clone().text()).toBe(200);
   };
+  /** HR 在 at 时刻改 H：H 是当前记录，O、O2 是未来记录，所以向后传播并登记命令。 */
+  const editHireAt = async (at: string, fields: Record<string, unknown>) => {
+    w.setNow(`${at}T01:00:00Z`);
+    const loaded = await w.request('GET', `/businesses/${person.recordId}`);
+    const { revision: ifMatch } = (await loaded.json()) as { revision: number };
+    const edited = await w.request('PATCH', `/records/${person.recordId}`, { ifMatch, body: { fields } });
+    expect(edited.status, await edited.clone().text()).toBe(200);
+  };
   const run = async (date: string, runDb: Db = db) => {
     const { runs } = await runEmploymentActivations(
       runDb,
@@ -136,6 +158,7 @@ export async function sequenceScene(
     read,
     originsOf,
     editHire,
+    editHireAt,
     run,
     changeSequence,
     patchJob,
