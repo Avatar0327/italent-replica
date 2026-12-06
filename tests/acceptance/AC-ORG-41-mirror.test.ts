@@ -5,8 +5,9 @@
  */
 import { sql, withTenant } from '@italent/db';
 import { effectiveOrigin, foldFieldOrigins, type FieldOriginKind } from '@italent/domain';
+import type * as Domain from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { loadReplayCommands } from '../../apps/api/src/modules/employment/late-rebuild-commands.js';
 import type { EmploymentContext } from '../../apps/api/src/modules/employment/types.js';
@@ -15,6 +16,33 @@ import { resultRows } from './AC-ORG-people-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
+
+// 折叠读量计数：生产折叠函数（以及增量折叠器，若有）一共消费了多少条来源行。
+const folded = vi.hoisted(() => ({ rows: 0 }));
+vi.mock('@italent/domain', async (importOriginal) => {
+  const domain = await importOriginal<typeof Domain>();
+  const reducer = (domain as { createOriginFold?: () => { add: (row: never) => unknown } }).createOriginFold;
+  return {
+    ...domain,
+    foldFieldOrigins: ((rows) => {
+      folded.rows += rows.length;
+      return domain.foldFieldOrigins(rows);
+    }) as typeof domain.foldFieldOrigins,
+    ...(reducer && {
+      createOriginFold: () => {
+        const fold = reducer();
+        const add = fold.add.bind(fold);
+        return {
+          ...fold,
+          add: (row: never) => {
+            folded.rows += 1;
+            return add(row);
+          },
+        };
+      },
+    }),
+  };
+});
 
 /** 字段折叠后的有效来源（生产折叠函数）。 */
 async function effectiveWriter(s: SequenceScene, id: string, field: string) {
@@ -48,23 +76,102 @@ async function editO(s: SequenceScene, fields: Record<string, unknown>) {
 }
 
 describe('AC-ORG-41 镜像按发令版本折叠：来源自己的派生值不是前驱值', () => {
-  it('O 发令前的序列是自己命中同步锚点的值（sequence-sync）：O2 重放时“变动前”仍是该值，替换不被漏掉', async () => {
-    const s = await sequenceScene(database().db, `f036-s4p-mirror-${uniqueSuffix()}`, 'post');
-    const { c } = s.sequences;
-    const syncRow = (await s.originsOf(s.o.id, 'preset:sequenceId')).at(-1);
-    expect(syncRow, '夹具：O 发令前的序列来自同步锚点').toMatchObject({ kind: 'sequence-sync' });
-    await editO(s, { sequenceId: c.id });
-    expect((await s.read(s.o2.id)).fields, '夹具：命令已传播给 O2').toMatchObject({ sequenceId: c.id });
+  // L 落地后在 O 之后（时间轴 H、O、L、O2）：O 的前驱由 L 换成 H，O2 的前驱由 O 换成 L。
+  // O 上两条命令性质相反：工作地发令前是复制 L（要镜像成 H 的值），序列发令前是自己命中的同步锚点（保持原前值）。
+  // 两种顺序各跑一遍：只按第一条判，或完全不镜像，都会在其中一个字段上错。
+  it.each([{ order: ['place', 'sequence'] as const }, { order: ['sequence', 'place'] as const }])(
+    'AC-ORG-41 O 发令 $order：序列保持锚点、工作地镜像，O2 各取各的',
+    async ({ order }) => {
+      const s = await sequenceScene(database().db, `f036-s4p-mirror-${uniqueSuffix()}`, 'post', {
+        hirePlace: '初始地点',
+      });
+      const { c, d } = s.sequences;
+      const syncRow = (await s.originsOf(s.o.id, 'preset:sequenceId')).at(-1);
+      expect(syncRow, '夹具：O 发令前的序列来自同步锚点').toMatchObject({ kind: 'sequence-sync' });
+      const edits = { place: { place: '地点一' }, sequence: { sequenceId: c.id } } as const;
+      for (const name of order) await editO(s, edits[name]);
+      // 真实入口更正已成历史的 H（O 已生效，H 不再是当前记录，不向后传播）：H 的序列与 O 的同步锚点不同。
+      await s.editHire({ sequenceId: d.id });
+      expect((await s.read(s.hire)).fields.sequenceId, '夹具：H 的序列与 O 的锚点不同').toBe(d.id);
+      expect(d.id).not.toBe(syncRow!.value);
+      expect((await s.read(s.o2.id)).fields, '夹具：命令已传播给 O2').toMatchObject({
+        sequenceId: c.id,
+        place: '地点一',
+      });
+
+      expect(await s.run('2026-10-10')).toMatchObject({ failed: [], errors: [] });
+      // L 的序列是自己的同步锚点值，正是 O 发令前的值；L 的工作地是 O 发令前复制来的值。
+      expect((await s.read(s.late.id)).fields.sequenceId).toBe(syncRow!.value);
+      expect((await s.read(s.late.id)).fields.place).toBe('调动地点');
+      // 序列：锚点不镜像，命令命中，O2 取 HR 在 O 上改成的序列，折叠后的有效来源仍是 O 的向后传播。
+      expect((await s.read(s.o2.id)).fields.sequenceId).toBe(c.id);
+      expect(await effectiveWriter(s, s.o2.id, 'preset:sequenceId')).toMatchObject({
+        originKind: 'forward-update',
+        value: c.id,
+      });
+      // 工作地：镜像成 O 新前驱 H 的值，与 O2 的新前驱 L 的值对不上，命令不命中，O2 随 L。
+      expect((await s.read(s.o2.id)).fields.place).toBe('调动地点');
+    },
+  );
+});
+
+describe('AC-ORG-41 镜像逐条判：同一字段前后几条命令的发令前来源不同，不能沿用第一条的判定', () => {
+  it('O 连改工作地：一（发令前复制 L，镜像）→ 改回 L 的值（发令前人工，不镜像）→ 二；只有第三条按原前值命中', async () => {
+    const s = await sequenceScene(database().db, `f036-s4p-chain-${uniqueSuffix()}`, 'post', { hirePlace: '初始地点' });
+    // O2 落地后的起点是 L 的“调动地点”。第 1 条镜像成 H 的“初始地点”不命中；第 2 条原前值“地点一”不命中；
+    // 第 3 条发令前是人工值，保持原前值“调动地点”，恰与起点相同，命中后 O2 取“地点二”。
+    // 若第 3 条也被当成要镜像的（沿用第 1 条的判定），前值变成“初始地点”，命令漏掉。
+    for (const place of ['地点一', '调动地点', '地点二']) await editO(s, { place });
+    expect((await s.read(s.o2.id)).fields.place, '夹具：命令已传播给 O2').toBe('地点二');
 
     expect(await s.run('2026-10-10')).toMatchObject({ failed: [], errors: [] });
-    // L 的序列是自己的同步锚点值，正是 O 发令前的值：命令命中，O2 仍取 HR 在 O 上改成的序列。
-    expect((await s.read(s.late.id)).fields.sequenceId).toBe(syncRow!.value);
-    expect((await s.read(s.o2.id)).fields).toMatchObject({ sequenceId: c.id });
-    // 命令命中后沿用库中同一条传播结果：折叠后的有效来源仍是 O 的向后传播，没被撤回。
-    expect(await effectiveWriter(s, s.o2.id, 'preset:sequenceId')).toMatchObject({
-      originKind: 'forward-update',
-      value: c.id,
+    expect((await s.read(s.o2.id)).fields.place).toBe('地点二');
+  });
+});
+
+describe('AC-ORG-41 镜像读取量：来源在重建集合里时，折叠量随来源行线性增长', () => {
+  it('O 连发 N 条命令：折叠消费的来源行不超过来源自身该字段行数的两倍（不是每条命令重折叠前缀的 N²）', async () => {
+    const s = await sequenceScene(database().db, `f036-s4p-volume-${uniqueSuffix()}`, 'post', {
+      hirePlace: '初始地点',
     });
+    const edits = 24;
+    for (let index = 0; index < edits; index += 1) await editO(s, { place: `地点${index}` });
+
+    const { w } = s;
+    const db = database().db;
+    const ownRows = await withTenant(db, w.tenant.id, async (tx) =>
+      resultRows<{ n: number }>(
+        await tx.execute(sql`SELECT count(*)::int AS n FROM employment_field_origins
+          WHERE tenant_id=${w.tenant.id} AND business_id=${s.o.id} AND field_code='preset:place'`),
+      ),
+    );
+    folded.rows = 0;
+    const replay = await withTenant(db, w.tenant.id, async (tx) => {
+      const points = resultRows<{ id: string; date: string; order: number; cycle: string }>(
+        await tx.execute(sql`SELECT record_id AS id, start_date::text AS date, sort_order AS "order", staff_id AS cycle
+          FROM employment_timeline WHERE tenant_id=${w.tenant.id} AND employee_id=${s.person.id}
+          AND record_id = ANY(${`{${s.o.id},${s.o2.id}}`}::uuid[]) ORDER BY start_date, sort_order`),
+      );
+      const context = {
+        tenantId: w.tenant.id,
+        userId: w.user.id,
+        timezone: w.tenant.timezone,
+        now: new Date('2026-10-10T01:00:00Z'),
+        commandId: randomUUID(),
+        expectedRevision: 0,
+      } satisfies EmploymentContext;
+      return loadReplayCommands(
+        tx,
+        context,
+        s.person.id,
+        s.late.id,
+        points[0]!.cycle,
+        points.map(({ id, date, order }) => ({ id, date, order })),
+      );
+    });
+    const fromO = replay!.get(s.o2.id)!.forward.filter(({ sourceId }) => sourceId === s.o.id);
+    expect(fromO.length, '夹具：N 条命令都入选').toBe(edits);
+    expect(folded.rows, `来源行共 ${ownRows[0]!.n} 条`).toBeLessThanOrEqual(2 * ownRows[0]!.n);
   });
 });
 

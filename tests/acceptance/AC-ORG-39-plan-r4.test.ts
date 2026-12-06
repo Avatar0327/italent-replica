@@ -35,10 +35,19 @@ describe('F-036 S4′ 第 4 轮：起点被拒的字段不撤回旧传播', () =
     config,
   };
 
+  // 没有人工底值：起点来自复制前驱（C），被拒；有人工底值：作废传播后仍有效的覆盖值（kept，C）被拒，fields 里没有这个字段。
   it.each([
-    { name: '没有人工底值', base: undefined },
-    { name: '有人工底值', base: { kind: 'hr-input' as const, value: 'B', seq: 3n } },
-  ])('AC-ORG-39 起点被拒（$name）：值与旧来源保持，该字段零新增来源行，回执只记一次拒绝', ({ base }) => {
+    {
+      name: '没有人工底值',
+      base: undefined,
+      extra: { fields: [{ fieldCode: MANAGER, originKind: 'copy' as const, sourceRecordId: 'X' }] },
+    },
+    {
+      name: '有人工底值',
+      base: { kind: 'hr-input' as const, value: 'B', seq: 3n },
+      extra: { kept: new Map([[MANAGER, 'C']]), fields: [] },
+    },
+  ])('AC-ORG-39 起点被拒（$name）：值与旧来源保持，该字段零新增来源行，回执只记一次拒绝', ({ base, extra }) => {
     const step = plan(
       {
         id: 'O',
@@ -49,7 +58,7 @@ describe('F-036 S4′ 第 4 轮：起点被拒的字段不撤回旧传播', () =
         propagated: new Map([
           [MANAGER, { seq: 6n, sourceId: 'H', sourceVersionNo: 2, value: 'B', ...(base ? { base } : {}) }],
         ]),
-        fields: [{ fieldCode: MANAGER, originKind: 'copy', sourceRecordId: 'X' }],
+        ...extra,
       },
       { [MANAGER]: 'C' },
       rejectedFacts,
@@ -130,6 +139,24 @@ describe('F-036 S4′ 第 4 轮：命令链回到起点时先核对末条依据'
     expect(
       step.origins.filter(({ fieldCode }) => fieldCode === PLACE),
       '不撤回也不补行',
+    ).toEqual([]);
+  });
+
+  it('AC-ORG-39 新旧前驱的值不同但都等于链终值（L 插在 H 与 O 之间）：复制行改接 L 也不留，载荷与来源行零写入', () => {
+    // O 原来复制 H（H 的工作地经 甲→乙→甲 两条命令传播给 O）；L 的工作地也是甲，插在 H 与 O 之间。
+    // 起点复制先暂记“复制 L = 甲”，命令链收敛回甲且末条依据仍是 H 的同一版：有效来源没变，暂记的复制行必须随之丢掉。
+    const step = plan(
+      {
+        ...record(3),
+        fields: [{ fieldCode: PLACE, originKind: 'copy', sourceRecordId: 'H' }],
+      },
+      { [PLACE]: '甲' },
+    );
+    expect(step.values.get(PLACE)).toBe('甲');
+    expect(step.changes).toEqual([]);
+    expect(
+      step.origins.filter(({ fieldCode }) => fieldCode === PLACE),
+      '不留暂记的复制行',
     ).toEqual([]);
   });
 
