@@ -73,10 +73,10 @@ const SERVICE = `${SRC}/transfer/service.ts`;
 const RECORD = 'TenantBase.EmploymentRecord';
 const EMPLOYEE = 'TenantBase.Employee';
 
-// 权限判断在 contextOf 内（readContext 只做 tenantOf 后转调，F-493 S3b 抽出供后台执行器复用）；路由经 readContext 可达
+// 权限判断在 contextOf → entryContext 内（F-493 S3b 抽出供后台执行器复用，F-617c 再抽出供事务内按原详情入口复核）
 const READ: Evidence = {
   role: 'impl',
-  unit: `${CTX}#contextOf`,
+  unit: `${CTX}#entryContext`,
   anchor: 'await requirePermission(deps.authorize, { ...tenant, action: operation, resource: objectCode,',
 };
 const PAGE: Evidence = {

@@ -84,7 +84,34 @@ export async function contextOf(
   objectCode = EMPLOYMENT_OBJECT,
   pageCode?: string,
 ): Promise<EmploymentContext> {
-  const operation = action === 'tenant.employment.read' ? 'object.view' : action;
+  const result = await entryContext(tenant, action, expectedRevision, objectCode, {
+    authorize: deps.authorize,
+    clock: deps.clock,
+    scope: (context) =>
+      resolveModuleScope(deps, context, tenantLocalDate(context.now, tenant.timezone), objectCode, pageCode),
+  });
+  return resource ? bindEmployeeResource(deps, result, operationOf(action), resource) : result;
+}
+
+/** 入口上下文的解析来源：HTTP 入口用请求的授权器与范围；事务内复核把两者都绑定到调用方事务。 */
+interface EntryDeps extends Pick<TenantRouteDeps, 'authorize' | 'clock'> {
+  readonly scope: (context: TenantContext & { readonly now: Date }) => Promise<EmploymentScope>;
+}
+
+const operationOf = (action: string) => (action === 'tenant.employment.read' ? 'object.view' : action);
+
+/**
+ * 入口上下文的公共部分：对象操作权 → 按对象 / 页面码解析数据范围（页面兼数据源，scope-resolver 按页面 / 数据源 / 实体
+ * 的优先级合成，页面可覆盖实体）→ 受信旁路。contextOf 与事务内的原入口复核共用，口径不分叉。
+ */
+async function entryContext(
+  tenant: TenantContext,
+  action: string,
+  expectedRevision: number,
+  objectCode: string,
+  deps: EntryDeps,
+): Promise<EmploymentContext> {
+  const operation = operationOf(action);
   await requirePermission(deps.authorize, {
     ...tenant,
     action: operation,
@@ -99,12 +126,26 @@ export async function contextOf(
     'TenantBase.EmploymentCustomField',
     'TenantBase.EmploymentType',
   ].includes(objectCode);
-  const scope = configuration
-    ? undefined
-    : await resolveModuleScope(deps, context, tenantLocalDate(now, tenant.timezone), objectCode, pageCode);
+  const scope = configuration ? undefined : await deps.scope(context);
   const trustedScopeBypass = await deps.authorize({ ...tenant, action: 'data.scope.all' });
-  const result = { ...context, scope, authorize: deps.authorize, objectCode, trustedScopeBypass };
-  return resource ? bindEmployeeResource(deps, result, operation, resource) : result;
+  return { ...context, scope, authorize: deps.authorize, objectCode, trustedScopeBypass };
+}
+
+/**
+ * 原任职详情入口（readPageContext 'detail'）在调用方事务内的同一份上下文（F-617c，DEC-1016）：同一个 entryContext、
+ * 同一页面码，授权器与范围解析都绑定本事务。事务内“按原入口复核原单可见性”都由这里取上下文，不另写近似判断。
+ */
+export function detailPageContextInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: TenantContext,
+): Promise<EmploymentContext> {
+  const pageCode = `${EMPLOYMENT_OBJECT}.detail`; // 与 readPageContext(c, deps, 'detail') 同码
+  return entryContext(tenant, 'tenant.employment.read', 0, EMPLOYMENT_OBJECT, {
+    authorize: authorizeInTransaction(deps.authorize, tx),
+    clock: deps.clock,
+    scope: (context) => resolveModuleScopeInTransaction(deps, context, tx, EMPLOYMENT_OBJECT, pageCode),
+  });
 }
 
 /**

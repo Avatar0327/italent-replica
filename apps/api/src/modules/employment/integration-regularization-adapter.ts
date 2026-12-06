@@ -4,7 +4,6 @@
  * 试用结果固定取预置“正常转正”，发起人此后可经原业务入口修改（草稿 / 撤回 / 驳回单）。
  */
 import { sql, type Tx } from '@italent/db';
-import { tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { requirePermission } from '../../authorization.js';
 import { latestInstanceOf } from '../approval/store.js';
@@ -16,7 +15,7 @@ import { employmentApprovalHooks } from './approval-hooks.js';
 import { EMPLOYMENT_OBJECT, requireEmployeeInScope, requireEmploymentWrite } from './context.js';
 import { requireSavedValuesApplicable } from './field-origin-write.js';
 import { assertProbationProcessesIdle, regularizationInReviewId } from './probation-guard.js';
-import { loadEmploymentBusiness } from './read-model.js';
+import { detailReadableInTransaction } from './read-decision.js';
 import { lockEmploymentEmployee, rowsOf } from './record-store.js';
 import { createRegularizationBusiness } from './regularization.js';
 import { requireBusinessWriteScope } from './replay-guard.js';
@@ -97,16 +96,19 @@ async function requireLaunchWrite(scoped: EmploymentContext) {
 }
 
 /**
- * 互斥命中的审批中转正单按原任职入口的详情口径（DEC-177 可见 + 任职查看权）复核：看不到时按员工越范围处理，
- * 与 requireEmployeeInScope 同形 404，不披露原单（DEC-1016）；看得到才交给互斥检查报具体原因。
+ * 互斥命中的审批中转正单按原任职详情入口复核可读（DEC-1016）：详情页面 / 数据源 / 实体范围（页面可覆盖实体）、
+ * DEC-177 可见、已办冻结份与任职查看权都与详情同一组函数。读不到时按员工越范围处理，与 requireEmployeeInScope
+ * 同形 404，不披露原单；读得到才交给互斥检查报具体原因。
  */
-async function requireConflictVisible(tx: Tx, scoped: EmploymentContext, employeeId: string) {
+async function requireConflictVisible(
+  tx: Tx,
+  deps: Deps,
+  ctx: BusinessContext,
+  scoped: EmploymentContext,
+  employeeId: string,
+) {
   const id = await regularizationInReviewId(tx, scoped, { employeeId, action: 'apply' });
-  if (!id) return;
-  const today = tenantLocalDate(scoped.now, scoped.timezone);
-  const visible = await loadEmploymentBusiness(tx, scoped.tenantId, id, today, scoped.scope);
-  const readable = { ...scoped, action: 'tenant.employment.read', resource: employeeId };
-  if (!visible || !(await scoped.authorize!(readable))) throw new AppError('NOT_FOUND', '任职数据不存在');
+  if (id && !(await detailReadableInTransaction(tx, deps, ctx, id))) throw new AppError('NOT_FOUND', '任职数据不存在');
 }
 
 /** 首发：创建转正业务单并提交审批；任一步失败整笔回滚，由调用方事务保证。 */
@@ -192,7 +194,7 @@ export function regularizationLaunchPorts(
     },
     async checkDuplicate(tx, ctx, subject) {
       const scoped = await scopedContext(tx, deps, ctx);
-      await requireConflictVisible(tx, scoped, subject.employeeId);
+      await requireConflictVisible(tx, deps, ctx, scoped, subject.employeeId);
       await assertProbationProcessesIdle(tx, scoped, { employeeId: subject.employeeId, action: 'apply' });
     },
     launch: (tx, ctx, subject) => launchRegularization(tx, deps, ctx, subject.employeeId),

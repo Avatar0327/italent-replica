@@ -4,11 +4,14 @@
  * 入口只接收“入口授权上下文”（不带调动例外）：每个业务各自重新算一遍，不借别的业务算出的例外上下文。
  */
 import { withTenant, type Tx } from '@italent/db';
+import { tenantLocalDate } from '@italent/domain';
 import { requirePermission } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
+import type { TenantContext } from '../../tenant-context.js';
 import { transferBusinessContext } from '../transfer/service.js';
-import { selectEmploymentRead, type EmploymentRead } from './approval-content.js';
+import { selectEmploymentRead, selectEmploymentReadInTransaction, type EmploymentRead } from './approval-content.js';
+import { detailPageContextInTransaction } from './context.js';
 import { loadEmploymentBusiness } from './read-model.js';
 import type { EmploymentBusiness, EmploymentContext } from './types.js';
 
@@ -19,6 +22,16 @@ export interface ReadDecision<T> {
   readonly read: EmploymentRead;
   /** `inSnapshot` 在值所在的同一个只读快照里取到的附带数据。 */
   readonly extra: T;
+}
+
+/** 取数决定（详情与事务内复核共用）：按选定的内容来源过同单调动门禁与数据范围，取不到抛 NOT_FOUND。 */
+async function loadDecided(tx: Tx, entry: EmploymentContext, id: string, asOf: () => string, read: EmploymentRead) {
+  // 已办冻结份是本人办理时那份，不套当前数据范围（DEC-834④）；现值读取先过同单调动团队门禁。
+  const ctx = read.frozen ? entry : await transferBusinessContext(tx, entry, id);
+  const scope = read.frozen || ctx.transferTarget ? undefined : ctx.scope;
+  const value = await loadEmploymentBusiness(tx, ctx.tenantId, id, asOf(), scope);
+  if (!value) throw new AppError('NOT_FOUND', '任职业务不存在');
+  return { ctx, value };
 }
 
 /**
@@ -39,11 +52,7 @@ export async function decideEmploymentRead<T = undefined>(
     deps.db,
     entry.tenantId,
     async (tx) => {
-      // 已办冻结份是本人办理时那份，不套当前数据范围（DEC-834④）；现值读取先过同单调动团队门禁。
-      const ctx = read.frozen ? entry : await transferBusinessContext(tx, entry, id);
-      const scope = read.frozen || ctx.transferTarget ? undefined : ctx.scope;
-      const value = await loadEmploymentBusiness(tx, ctx.tenantId, id, asOf(), scope);
-      if (!value) throw new AppError('NOT_FOUND', '任职业务不存在');
+      const { ctx, value } = await loadDecided(tx, entry, id, asOf, read);
       return { value, ctx, extra: (inSnapshot ? await inSnapshot(tx, ctx, value) : undefined) as T };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -80,6 +89,30 @@ export async function sourceReadable(
 ): Promise<boolean> {
   try {
     await decideEmploymentRead(deps, entry, sourceId, () => asOf, await selectEmploymentRead(deps, entry, sourceId));
+    return true;
+  } catch (error) {
+    if (isUnreadable(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * 事务内按原任职详情入口（GET /businesses/:id）判操作人能不能读这张任职业务单（F-617c，DEC-1016）：入口上下文
+ * （对象查看权 + 详情页面 / 数据源 / 实体范围，页面可覆盖实体）、内容来源、取数决定（DEC-177）与任职查看权都与详情
+ * 是同一组函数，只是都在调用方事务里跑；“读不到”与 sourceReadable 同口径。事务内按原入口复核原单可见性都走这里。
+ */
+export async function detailReadableInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: TenantContext,
+  id: string,
+): Promise<boolean> {
+  try {
+    const entry = await detailPageContextInTransaction(tx, deps, tenant);
+    const read = await selectEmploymentReadInTransaction(tx, deps, entry, id);
+    const asOf = () => tenantLocalDate(entry.now, entry.timezone);
+    const { ctx, value } = await loadDecided(tx, entry, id, asOf, read);
+    await requirePermission(entry.authorize!, { ...ctx, action: 'tenant.employment.read', resource: value.employeeId });
     return true;
   } catch (error) {
     if (isUnreadable(error)) return false;
