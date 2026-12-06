@@ -24,12 +24,16 @@ async function replayScene(label: string, kind: 'cycle' | 'department') {
   const [inside, outside] = (await w.session.records(employee.id, '2026-10-11')).filter(
     ({ kind: recordKind }) => recordKind === 'org_adjustment',
   );
-  // 成环：新经理 10-07 起汇报给 H，H 的 10-07 起各记录若再以新经理为经理就成环。
+  // 成环：新经理 10-08 起汇报给 H，H 的 10-07 起各记录若再以新经理为经理就成环。
+  // 取 10-08 而不是 10-07：新经理自己 10-07 也有一条组织联动记录，同日两条的先后不确定，会让成环起点漂到 10-11；
+  // 10-08 晚于 H 当前记录的区间（到 10-07 止），HR 编辑 H 当时不成环，而 I（10-07 起）、O（10-11 起）的区间里都会成环。
+  // 成环调动在 10-08 当天就生效；若留到定时任务里，它和 L 在同一轮落地，先后不定，成环起点会漂到落地日。
+  if (kind === 'cycle') w.session.setNow('2026-10-08T01:00:00Z');
   const cycleRecord =
     kind === 'cycle'
       ? await w.session.business(
           next.id,
-          { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-07', fields: { directManagerId: employee.id } },
+          { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-08', fields: { directManagerId: employee.id } },
           (await w.session.getEmployee(next.id)).revision,
         )
       : undefined;
@@ -106,7 +110,8 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     await land(s);
     const after = await state(s);
     for (const { id } of [inside, outside]) {
-      expect((await w.session.record(id)).fields).toMatchObject({ place: '乙地点', directManagerId: original.id });
+      const fields = (await w.session.record(id)).fields;
+      expect(fields).toMatchObject({ place: '乙地点', directManagerId: original.id });
       expect(payloadsOf(after, id), '目标载荷版本数不变').toEqual(payloadsOf(before, id));
       expect(
         originsOf(after, id, 'preset:directManagerId').map(({ value }) => value),
