@@ -161,6 +161,8 @@ export interface ReportingCheck {
   readonly window: ReportingWindow | null;
 }
 
+export const unavailableEmploymentManager = () => invalid('managerId', '经理在任职生效日必须处于在职状态');
+
 /**
  * docs/02_业务建模/15 §8：以任职生效日解析引用，不取对象的当前版本。
  * reporting：本次写入明确设置了直线经理时传入，另校验不得形成循环汇报（`19` §3.1 Q-M0-58）；
@@ -214,7 +216,7 @@ export async function validateEmploymentReferences(
           AND t.valid_during @> ${managerAsOf}::date AND r.kind NOT IN ('leave', 'retirement') LIMIT 1
       `),
     );
-    if (!employee) throw invalid('managerId', '经理在任职生效日必须处于在职状态');
+    if (!employee) throw unavailableEmploymentManager();
   }
   if (reporting) await assertNoReportingCycle(tx, ctx, reporting.employeeId, fields.directManagerId, reporting.window);
 }

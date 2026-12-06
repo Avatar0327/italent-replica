@@ -16,6 +16,11 @@ export function hasTransferLinkage(fields: PresetFields): boolean {
   return fields.isDepartmentHead === true || fields.isStoreManager === true || !!fields.addedSubordinateIds?.length;
 }
 
+export const ineligibleTransferSubordinate = () =>
+  new AppError('VALIDATION_FAILED', '新增下属须为本租户在职员工且不能为本人', {
+    reason: 'TRANSFER_PERSON_NOT_ELIGIBLE',
+  });
+
 /** 保存与生效都检查人员；保存时按当前操作者范围校验，审批/定时端口只执行已授权的单据。 */
 export async function validateTransferSubordinates(
   tx: Tx,
@@ -30,9 +35,7 @@ export async function validateTransferSubordinates(
   const ids = [...new Set((fields.addedSubordinateIds ?? []).map((id) => id.toLowerCase()))];
   if (!ids.length) return;
   if (ids.includes(employeeId) || (await ineligibleOrgPeople(tx, ctx.tenantId, ids, asOf)).length)
-    throw new AppError('VALIDATION_FAILED', '新增下属须为本租户在职员工且不能为本人', {
-      reason: 'TRANSFER_PERSON_NOT_ELIGIBLE',
-    });
+    throw ineligibleTransferSubordinate();
   for (const id of ids) {
     const record = await findCurrentRecord(tx, ctx.tenantId, id, asOf);
     if (!record) throw new AppError('VALIDATION_FAILED', '新增下属没有当前任职');

@@ -145,13 +145,14 @@ export interface JobListQuery {
   readonly name?: string;
   readonly orgId?: string;
   readonly enabled?: boolean;
+  readonly includeExpired?: boolean;
   readonly limit: number;
   readonly offset: number;
 }
 
 export async function listJobObjects(tx: Tx, tenantId: string, kind: JobKind, query: JobListQuery) {
   checkPage(query.limit, query.offset);
-  const predicates = [sql`v.stop_date >= ${query.asOf}::date`];
+  const predicates = [query.includeExpired ? sql`true` : sql`v.stop_date >= ${query.asOf}::date`];
   if (query.scope)
     predicates.push(
       scopeSql(query.scope, {
