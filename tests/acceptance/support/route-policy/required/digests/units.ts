@@ -8,7 +8,7 @@ import type { Digests } from '../types.js';
 export const DIGESTS: Digests = {
   'apps/api/src/audit/routes.ts': {
     auditContext: 'd5b4775d58c3',
-    'route:GET /api/tenant/audit/command-failures': '9ac7295f99cb',
+    'route:GET /api/tenant/audit/command-failures': 'e2c73bd38fc2',
     'route:GET /api/tenant/audit/data-changes': 'dcc21074fa55',
     'route:GET /api/tenant/audit/data-changes/:id': 'dfa96793df49',
     'route:GET /api/tenant/audit/operation-logs': 'b6857e645117',
@@ -2619,7 +2619,7 @@ export const DIGESTS: Digests = {
 /** 根的绑定指纹：局部标识符 → 解析目标的按序清单的摘要（别名交换、转导出改指、遮蔽全局都会改变它）。 */
 export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/audit/routes.ts#auditContext': 'ac02878f0b13',
-  'apps/api/src/audit/routes.ts#route:GET /api/tenant/audit/command-failures': '2d9b4d876442',
+  'apps/api/src/audit/routes.ts#route:GET /api/tenant/audit/command-failures': '49e5aca403d6',
   'apps/api/src/audit/routes.ts#route:GET /api/tenant/audit/data-changes': '3716330f525f',
   'apps/api/src/audit/routes.ts#route:GET /api/tenant/audit/data-changes/:id': '4a5d1edd24bd',
   'apps/api/src/audit/routes.ts#route:GET /api/tenant/audit/operation-logs': 'e453470a6384',
