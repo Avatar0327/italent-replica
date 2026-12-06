@@ -34,6 +34,12 @@ const WRITE_PAYLOAD = { ...REQUEST_BODY, effectiveDate: null };
 /** 业务单仍可由原入口继续办理的状态：草稿（含撤回）、被驳回、审批中。 */
 const RESUMABLE = new Set(['draft', 'rejected', 'in_review']);
 const CLOSED = new Set(['approved', 'disapproved', 'voided', 'effective', 'deleted']);
+/**
+ * 原单复核段的数据库等待上限（DEC-1119）：复核只做无锁读，正常不等锁；数据库维护持表级排他锁等异常等待到点即取消，
+ * 按不能确认可读处理，时延与无原单的拒绝同一量级。只在复核段生效，确认可读后恢复事务原值，不改其他路径与原任职详情入口。
+ */
+const RECHECK_LOCK_WAIT = '200ms';
+const RECHECK_STATEMENT_LIMIT = '2s';
 
 type Deps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 
@@ -102,6 +108,7 @@ async function requireLaunchWrite(scoped: EmploymentContext) {
  * 读不到、查看权拒绝、范围解析超限 413、办理份缺失 503 及任何未预期异常——一律按员工越范围处理，与
  * requireEmployeeInScope 同码同文 404，不披露原单；抛出即整单回滚，零业务写入。这里不按错误码白名单归类。
  * 命中即向命令执行器登记失败即关、复核正常返回才撤销（DEC-1118）：复核途中连接关闭、驱动直接拒绝外层事务时也同此 404。
+ * 复核段设数据库等待上限，到点同此 404；登记在时执行器不再回查台账，同键别的请求的台账不覆盖此 404（DEC-1119）。
  */
 async function requireConflictVisible(
   tx: Tx,
@@ -115,11 +122,26 @@ async function requireConflictVisible(
   const hidden = new AppError('NOT_FOUND', '任职数据不存在');
   const confirmed = holdFailClosed(hidden);
   try {
+    const restore = await capRecheckWaits(tx);
     await requireDetailReadableInTransaction(tx, deps, ctx, id);
+    await restore();
   } catch {
     throw hidden;
   }
   confirmed();
+}
+
+/** 复核段局部设等待上限（set_config 事务内语义，随事务结束失效），返回恢复事务原值的函数（DEC-1119）。 */
+async function capRecheckWaits(tx: Tx) {
+  const [previous] = rowsOf<{ lock: string; statement: string }>(
+    await tx.execute(sql`SELECT current_setting('lock_timeout') AS lock,
+      current_setting('statement_timeout') AS statement`),
+  );
+  const apply = (lock: string, statement: string) =>
+    tx.execute(sql`SELECT set_config('lock_timeout', ${lock}, true),
+      set_config('statement_timeout', ${statement}, true)`);
+  await apply(RECHECK_LOCK_WAIT, RECHECK_STATEMENT_LIMIT);
+  return () => apply(previous!.lock, previous!.statement);
 }
 
 /** 首发：创建转正业务单并提交审批；任一步失败整笔回滚，由调用方事务保证。 */

@@ -153,11 +153,12 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       return result;
     });
   } catch (raw) {
-    // DEC-1118：登记仍在时外层错误不参与归类（连接关闭经驱动拒绝事务会成 503，与未命中可区分）
+    // 登记仍在时外层错误不参与归类（DEC-1118）；未写成功台账时也不回查：同键台账只能来自别的请求，会覆盖登记（DEC-1119）
     const error = failClosed.error ?? raw;
     let final: unknown = error;
     let recheckFailed = false;
     try {
+      if (failClosed.error && !startedLedgerWrite) throw error;
       // 回查同样经过 ledgerExit：撤权后，并发败者也拿不到先提交者的结果（#199 第 3 轮）
       return await replayAfterFailure(db, ctx.tenantId, key, error, command.guard);
     } catch (thrown) {
