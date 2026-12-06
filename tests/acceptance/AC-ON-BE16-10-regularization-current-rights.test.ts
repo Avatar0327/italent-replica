@@ -7,7 +7,7 @@ import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
-import { EMPTY_SCOPE, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
+import { EMPTY_SCOPE, type ScopeQuery, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
 import { failWith500, withLedgerFault } from './support/f537-rollback.js';
 import { useSubjectMapping } from './support/f048.js';
 import { base, EMPLOYMENT, PLAN, PLAN_FIELDS, restrictedAuthorizer } from './support/integration-plans-world.js';
@@ -28,22 +28,32 @@ const apiWith = (w: RegularizationWorld, authorize: Authorizer) =>
   tenantApi(database().db, { clock: w.clock, authorize });
 /** 只撤任职数据范围：融入计划范围与其余授权齐全。 */
 const outOfScope = (employment: string[] = []) => restrictedAuthorizer({ employment, plan: 'all' });
-/** 任职数据范围只有给定的维度（按业务日解析），其余同 outOfScope。 */
-const employmentTerms = (terms: (asOf: string) => ScopeTerm[]) => {
+/** 按范围查询给维度：不给维度的查询与其余对象全开，其余授权齐全。 */
+const scopedBy = (terms: (query: ScopeQuery) => ScopeTerm[] | undefined) => {
   const authorize: Authorizer = () => true;
   registerScopeProvider(authorize, {
     authorize: async () => true,
     fields: async (_tenant, _user, code) => new Set(code === PLAN ? PLAN_FIELDS : ['*']),
-    scope: async ({ objectCode, asOf }) =>
-      objectCode === EMPLOYMENT
-        ? { ...EMPTY_SCOPE, hasDataPermission: true, terms: terms(asOf) }
-        : { ...EMPTY_SCOPE, all: true, hasDataPermission: true },
+    scope: async (query) => {
+      const given = terms(query);
+      return given
+        ? { ...EMPTY_SCOPE, hasDataPermission: true, terms: given }
+        : { ...EMPTY_SCOPE, all: true, hasDataPermission: true };
+    },
   });
   return authorize;
 };
+/** 任职数据范围只有给定的维度（按业务日解析），其余同 outOfScope。 */
+const employmentTerms = (terms: (asOf: string) => ScopeTerm[]) =>
+  scopedBy(({ objectCode, asOf }) => (objectCode === EMPLOYMENT ? terms(asOf) : undefined));
+const usingUser = (creatorId: string): ScopeTerm[] => [
+  { dimension: 'using_user', orgIds: [], personIds: [], creatorId },
+];
 /** 任职数据范围只有“使用用户”维度（本人建的员工与业务）。 */
-const ownRecordsOnly = (creatorId: string) =>
-  employmentTerms(() => [{ dimension: 'using_user', orgIds: [], personIds: [], creatorId }]);
+const ownRecordsOnly = (creatorId: string) => employmentTerms(() => usingUser(creatorId));
+/** 实体范围与写权全开，只单设任职详情页（页面兼数据源）范围，即页面策略覆盖实体；不给维度时详情页也全开。 */
+const detailPage = (terms?: ScopeTerm[]) =>
+  scopedBy(({ pageCode }) => (pageCode === `${EMPLOYMENT}.detail` ? terms : undefined));
 /** 任职数据范围只剩一个部门（按组织查在岗人员）：调入该部门的员工在范围内，仍归原部门的旧单按部门落在范围外。 */
 const departmentOnly = (tenantId: string, orgId: string) =>
   employmentTerms((asOf) => [
@@ -329,8 +339,9 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   });
 
   // 第 5 轮审查 P2-3：员工主档由 HR 建，独立转正申请由别人从原入口提交。只有“使用用户”维度的 HR 看得到员工、
-  // 看不到这张申请（DEC-177）：与员工越范围同形 404，不披露原单；看得到原单时才报审批中冲突
-  it('互斥命中看不到的独立转正申请：与员工越范围同形 404 且零写入；看得到时 409 审批中', async () => {
+  // 看不到这张申请（DEC-177）：与员工越范围同形 404，不披露原单；看得到原单时才报审批中冲突。
+  // 第 6 轮审查 P2：员工范围与写权不变，只把任职详情页范围设为“使用用户”，同样按原任职详情入口判
+  it('互斥命中看不到的独立转正申请（含只改详情页范围）：同形 404 且零写入；详情页开放时 409 审批中', async () => {
     const w = await world('duplicate');
     const due = await w.probationer('融入申请员工', { createdBy: w.hr.id });
     await w.startPlan();
@@ -343,15 +354,16 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     expect(((await applied.json()) as { items: unknown[] }).items[0]).toMatchObject({ status: 'succeeded' });
     const before = await w.counts();
     const bodies: unknown[] = [];
-    for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope()]) {
+    for (const authorize of [ownRecordsOnly(w.hr.id), outOfScope(), detailPage(usingUser(w.hr.id))]) {
       const denied = await w.launchWith(apiWith(w, authorize), task.id, task.revision);
       expect(denied.status, await denied.clone().text()).toBe(404);
       bodies.push(await denied.json());
     }
-    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies.slice(1)).toEqual([bodies[0], bodies[0]]);
     expect(await w.counts()).toEqual(before);
-    const visible = await w.launch(task.id, task.revision, 'f617c-duplicate');
+    const visible = await w.launchWith(apiWith(w, detailPage()), task.id, task.revision);
     expect([visible.status, (await errorOf(visible)).details?.reason]).toEqual([409, 'PROBATION_PROCESS_IN_REVIEW']);
+    expect(await w.counts()).toEqual(before);
   });
 
   // 实际融入办理人 HR 只配融入权、拒源业务权（不用默认 allowAll）：能读本融入任务，但响应不披露业务单与实例；
