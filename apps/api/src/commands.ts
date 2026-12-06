@@ -8,6 +8,7 @@
  * 失败本身按“业务失败 / 存储不可写 / 结果未知”三类另记审计
  * （R1-T16，audit/failures.ts），结果未知时返回 503 RESULT_UNKNOWN，提示按原命令 ID 回查。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { commandLedger, type Db, eq, IdempotencyConflictError, type Tx, withTenant } from '@italent/db';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -68,6 +69,22 @@ export interface Command {
 
 const COMMAND_ID = /^[A-Za-z0-9:_-]{1,100}$/;
 
+/** 每次命令执行一份的失败即关登记位（DEC-1118），只在 execute 回调内可见。 */
+const failClosedSlot = new AsyncLocalStorage<{ error?: AppError }>();
+
+/**
+ * 失败即关（DEC-1118）：执行中命中须复核才能披露的对象时，先登记“复核未确认时对外的错误”，复核确认可读后调用返回的
+ * 函数撤销。事务退出后登记仍在，不论外层是该错误本身、连接关闭、驱动拒绝外层事务还是存储不可写，一律按登记的错误
+ * 回查台账、归类、记失败审计并回应，与该错误原样抛出同形；登记不在时各路径保持原分类。调用方仍须自行抛出该错误。
+ */
+export function holdFailClosed(error: AppError): () => void {
+  const slot = failClosedSlot.getStore();
+  if (slot) slot.error = error;
+  return () => {
+    if (slot) slot.error = undefined;
+  };
+}
+
 /** F-537：按租户和发起人隔离，避免结果查询受他人同键写入影响。 */
 export const commandExecutionKey = (tenantId: string, userId: string, commandId: string) =>
   ['command-execution:', asUuid(tenantId), ':', userId.toLowerCase(), ':', commandId] as const;
@@ -109,6 +126,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let phase: CommandPhase = 'execute';
   let startedLedgerWrite = false;
+  const failClosed: { error?: AppError } = {};
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
       // 台账键保护同租户同键的写入与作废；发起人键保留 F-120 失败回查的隔离。
@@ -119,7 +137,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       );
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
-      const result = await command.execute(tx, commandId);
+      const result = await failClosedSlot.run(failClosed, () => command.execute(tx, commandId));
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
         tenantId: ctx.tenantId,
@@ -134,7 +152,9 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       phase = 'commit';
       return result;
     });
-  } catch (error) {
+  } catch (raw) {
+    // DEC-1118：登记仍在时外层错误不参与归类（连接关闭经驱动拒绝事务会成 503，与未命中可区分）
+    const error = failClosed.error ?? raw;
     let final: unknown = error;
     let recheckFailed = false;
     try {

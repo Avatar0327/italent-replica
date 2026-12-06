@@ -6,6 +6,7 @@
 import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { requirePermission } from '../../authorization.js';
+import { holdFailClosed } from '../../commands.js';
 import { latestInstanceOf } from '../approval/store.js';
 import type { BusinessContext } from '../job/context.js';
 import type { IntegrationProcessAdapter } from '../onboarding/integration-process-adapter.js';
@@ -100,6 +101,7 @@ async function requireLaunchWrite(scoped: EmploymentContext) {
  * 页面可覆盖实体；DEC-177、已办冻结份与任职查看权，与详情同一组函数）才交给互斥检查报 409 审批中。除此之外的一切结果——
  * 读不到、查看权拒绝、范围解析超限 413、办理份缺失 503 及任何未预期异常——一律按员工越范围处理，与
  * requireEmployeeInScope 同码同文 404，不披露原单；抛出即整单回滚，零业务写入。这里不按错误码白名单归类。
+ * 命中即向命令执行器登记失败即关、复核正常返回才撤销（DEC-1118）：复核途中连接关闭、驱动直接拒绝外层事务时也同此 404。
  */
 async function requireConflictVisible(
   tx: Tx,
@@ -110,11 +112,14 @@ async function requireConflictVisible(
 ) {
   const id = await regularizationInReviewId(tx, scoped, { employeeId, action: 'apply' });
   if (!id) return;
+  const hidden = new AppError('NOT_FOUND', '任职数据不存在');
+  const confirmed = holdFailClosed(hidden);
   try {
     await requireDetailReadableInTransaction(tx, deps, ctx, id);
   } catch {
-    throw new AppError('NOT_FOUND', '任职数据不存在');
+    throw hidden;
   }
+  confirmed();
 }
 
 /** 首发：创建转正业务单并提交审批；任一步失败整笔回滚，由调用方事务保证。 */
