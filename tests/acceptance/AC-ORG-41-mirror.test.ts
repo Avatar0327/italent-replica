@@ -44,6 +44,27 @@ vi.mock('@italent/domain', async (importOriginal) => {
   };
 });
 
+// 分组访问量计数：包住 `rowsOf` 返回的数组，数元素下标的读取次数（单遍分组每行读一次；循环内 filter 每个键都重读整份）。
+const reads = vi.hoisted(() => ({ results: [] as { length: number; gets: number; sample: unknown }[] }));
+vi.mock('../../apps/api/src/modules/employment/record-store.js', async (importOriginal) => {
+  const store = await importOriginal<typeof import('../../apps/api/src/modules/employment/record-store.js')>();
+  return {
+    ...store,
+    rowsOf: ((result: never) => {
+      const rows = store.rowsOf(result) as unknown[];
+      if (!Array.isArray(rows)) return rows;
+      const seen = { length: rows.length, gets: 0, sample: rows[0] };
+      reads.results.push(seen);
+      return new Proxy(rows, {
+        get: (target, prop, receiver) => {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) seen.gets += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    }) as typeof store.rowsOf,
+  };
+});
+
 /** 字段折叠后的有效来源（生产折叠函数）。 */
 async function effectiveWriter(s: SequenceScene, id: string, field: string) {
   const rows = await withTenant(database().db, s.w.tenant.id, async (tx) =>
@@ -172,6 +193,51 @@ describe('AC-ORG-41 镜像读取量：来源在重建集合里时，折叠量随
     const fromO = replay!.get(s.o2.id)!.forward.filter(({ sourceId }) => sourceId === s.o.id);
     expect(fromO.length, '夹具：N 条命令都入选').toBe(edits);
     expect(folded.rows, `来源行共 ${ownRows[0]!.n} 条`).toBeLessThanOrEqual(2 * ownRows[0]!.n);
+  });
+});
+
+describe('AC-ORG-41 镜像读取量：多个（来源，字段）键时，查询结果只单遍分组', () => {
+  it('O 一次改 4 个字段、连改 8 次：来源行共 R 条，对查询结果的逐行读取不超过 2R（不是每个键重扫整份的 K×R）', async () => {
+    const s = await sequenceScene(database().db, `f036-s4p-multikey-${uniqueSuffix()}`, 'post', {
+      hirePlace: '初始地点',
+    });
+    const fields = ['place', 'dimension1', 'dimension2', 'dimension3'];
+    const edits = 8;
+    for (let index = 0; index < edits; index += 1)
+      await editO(s, Object.fromEntries(fields.map((field) => [field, `${field}${index}`])));
+
+    const { w } = s;
+    reads.results.length = 0;
+    const replay = await withTenant(database().db, w.tenant.id, async (tx) => {
+      const points = resultRows<{ id: string; date: string; order: number; cycle: string }>(
+        await tx.execute(sql`SELECT record_id AS id, start_date::text AS date, sort_order AS "order", staff_id AS cycle
+          FROM employment_timeline WHERE tenant_id=${w.tenant.id} AND employee_id=${s.person.id}
+          AND record_id = ANY(${`{${s.o.id},${s.o2.id}}`}::uuid[]) ORDER BY start_date, sort_order`),
+      );
+      const context = {
+        tenantId: w.tenant.id,
+        userId: w.user.id,
+        timezone: w.tenant.timezone,
+        now: new Date('2026-10-10T01:00:00Z'),
+        commandId: randomUUID(),
+        expectedRevision: 0,
+      } satisfies EmploymentContext;
+      reads.results.length = 0;
+      return loadReplayCommands(
+        tx,
+        context,
+        s.person.id,
+        s.late.id,
+        points[0]!.cycle,
+        points.map(({ id, date, order }) => ({ id, date, order })),
+      );
+    });
+    const fromO = replay!.get(s.o2.id)!.forward.filter(({ sourceId }) => sourceId === s.o.id);
+    expect(fromO.length, '夹具：8 条命令都入选').toBe(edits);
+    const mirror = reads.results.filter(({ sample }) => !!sample && typeof sample === 'object' && 'refSeq' in sample);
+    expect(mirror, '夹具：镜像加载读到来源行').toHaveLength(1);
+    expect(mirror[0]!.length, '夹具：多个键共享同一份查询结果').toBeGreaterThanOrEqual(fields.length * edits);
+    expect(mirror[0]!.gets).toBeLessThanOrEqual(2 * mirror[0]!.length);
   });
 });
 

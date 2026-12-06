@@ -6,6 +6,7 @@
  * 识别条件：A 看来源自己的字段来源行折叠到发令那一版之前的有效来源是否为 forward-update；B 看来源在最终时间轴上的位置
  * 与台账 `source_point` 是否不同。两者都只在命令确实会被某个目标重放时才拒绝，普通场景（发令前是复制 / 人工 / 锚点，
  * 来源位置不变，或命令的来源不是被让位的记录）照常自动重建。
+ * 第 6 轮：命中时旧窗口 [计划日, 执行日) 可能为空（旧门禁因此放行），所以拒绝必须在改期之前直接抛出，两类各补一个旧窗口为空的入口用例。
  */
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
@@ -16,12 +17,12 @@ const database = useTestDb();
 const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
 
 /** H 入职；I（10-07）与 O（10-11）由组织改名联动生成；HR 在 10-02 改 H 的工作地，向后传播给 I 与 O；L 计划日 10-05。 */
-async function scene(label: string) {
+async function scene(label: string, dates: readonly [string, string] = ['2026-10-07', '2026-10-11']) {
   const w = await activationWorld(database().db, label);
   const { employee, hire } = await w.hired();
-  const org = await rename(w, w.from, '2026-10-07');
-  await rename(w, org, '2026-10-11');
-  const [inside, outside] = (await w.session.records(employee.id, '2026-10-11')).filter(
+  const org = await rename(w, w.from, dates[0]);
+  await rename(w, org, dates[1]);
+  const [inside, outside] = (await w.session.records(employee.id, dates[1])).filter(
     ({ kind }) => kind === 'org_adjustment',
   );
   w.session.setNow('2026-10-02T01:00:00Z');
@@ -48,6 +49,16 @@ describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {
     expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
   });
 
+  it('命中且旧窗口为空：I、O 都在落地日之后（10-12、10-14），旧门禁无 blocker 也必须 REBUILD_REQUIRED，零写入', async () => {
+    const s = await scene('f036-s4p-a-empty-window', ['2026-10-12', '2026-10-14']);
+    s.w.session.setNow('2026-10-08T01:00:00Z');
+    await edit(s.w, s.inside.id, { place: '丙地点' });
+    const before = await state(s, s.employee.id);
+
+    await expectRejected(s.w, s.late);
+    expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
+  });
+
   it('不命中：I 被改的字段发令前是复制来源（不是传播）→ 照常自动重建落地，命令沿用', async () => {
     const s = await scene('f036-s4p-a-miss');
     s.w.session.setNow('2026-10-08T01:00:00Z');
@@ -63,15 +74,16 @@ describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {
 });
 
 /** H 入职；R（10-07）、I（10-10，与 L 落地日同日）、O（10-11）由组织改名联动生成；L 计划日 10-05、10-10 落地。 */
-async function sameDayScene(label: string) {
+async function sameDayScene(label: string, withEarly = true) {
   const w = await activationWorld(database().db, label);
   const { employee } = await w.hired();
-  const first = await rename(w, w.from, '2026-10-07');
+  const first = withEarly ? await rename(w, w.from, '2026-10-07') : w.from;
   const second = await rename(w, first, '2026-10-10');
   await rename(w, second, '2026-10-11');
-  const [early, sameDay, outside] = (await w.session.records(employee.id, '2026-10-11')).filter(
+  const adjustments = (await w.session.records(employee.id, '2026-10-11')).filter(
     ({ kind }) => kind === 'org_adjustment',
   );
+  const [early, sameDay, outside] = withEarly ? adjustments : [undefined, ...adjustments];
   const late = await w.approve(await w.apply(employee.id, '2026-10-05', { place: '调动地点' }), '2026-10-03T02:00:00Z');
   return { w, employee, late, early: early!, sameDay: sameDay!, outside: outside! };
 }
@@ -79,6 +91,16 @@ async function sameDayScene(label: string) {
 describe('AC-ORG-39 B 类：来源被同日落地的迟到调动让出顺序号', () => {
   it('命中：I 与 L 落地日同日（L 插在它前面、I 后移一位），HR 在当日改过 I → REBUILD_REQUIRED，零写入', async () => {
     const s = await sameDayScene('f036-s4p-b-hit');
+    s.w.session.setNow('2026-10-10T00:30:00Z');
+    await edit(s.w, s.sameDay.id, { place: '当日地点' });
+    const before = await state(s, s.employee.id);
+
+    await expectRejected(s.w, s.late);
+    expect(await state(s, s.employee.id), '载荷、时间轴、来源行、命令台账都不动').toEqual(before);
+  });
+
+  it('命中且旧窗口为空：没有 10-07 的 R，旧窗口 [10-05, 10-10) 里没有任何记录，也必须 REBUILD_REQUIRED，零写入', async () => {
+    const s = await sameDayScene('f036-s4p-b-empty-window', false);
     s.w.session.setNow('2026-10-10T00:30:00Z');
     await edit(s.w, s.sameDay.id, { place: '当日地点' });
     const before = await state(s, s.employee.id);
