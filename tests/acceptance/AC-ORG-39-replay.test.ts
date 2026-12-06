@@ -283,7 +283,9 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     const s = await replayScene(`f036-s4p-insource-${crypto.randomUUID()}`, 'department');
     const { db, w, late, inside, outside } = s;
     // HR 在 10-08 两次改 I（此时是当前记录），向后传播给 O；这两条命令的来源 I 排在 L 之后，在重建集合里。
+    // 先同值确认 I 的工作地：否则发令前 I 的有效来源是 H 传播来的结果（DEC-1125 A 类，入口拒绝，见 AC-ORG-39-fail-closed）。
     w.session.setNow('2026-10-08T01:00:00Z');
+    await edit(w, inside.id, { place: '乙地点' });
     await edit(w, inside.id, { place: '丙地点' });
     await edit(w, inside.id, { place: '丁地点' });
     expect((await w.session.record(outside.id)).fields.place, '夹具：传播已把 O 改成丁地点').toBe('丁地点');
