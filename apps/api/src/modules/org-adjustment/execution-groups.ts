@@ -157,13 +157,12 @@ export async function loadExecutionItems(
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
   const orgItems = items.filter(isOrg);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
-  const generatedByLead = new Map<string, TransferExecutionItem[]>();
+  const generatedByLead = new Map<string, (TransferExecutionItem | PositionExecutionItem)[]>();
   const leads = items.filter((item) => {
     if (isOrg(item)) return !item.cascadedFromItemId;
-    if (item.adjustType === 'position') return true;
+    // §7.4 / §8.4：新增 / 变更 / 停用转移生成的调动行与停用职位行，同来源组织行一组执行
     const source = item.generatedByItemId && byId.get(item.generatedByItemId);
-    // §7.4：新增 / 变更组织与负责人调动同组。停用转移留给 BE-11d2。
-    if (!source || source.adjustType === 3) return true;
+    if (!source) return true;
     const generated = generatedByLead.get(source.id) ?? [];
     generated.push(item);
     generatedByLead.set(source.id, generated);

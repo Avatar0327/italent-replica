@@ -543,11 +543,12 @@ async function itemCommand(
       replayed: async (tx, stored) => {
         // 只复核本条命令实际生成 / 删除的生成行（台账里的授权依据）：旧值按删除口径、新值按保存口径，不看别的命令的生成行
         const basis = (stored.body as ItemsResult).generated;
-        if (command.generated && (basis?.removed.length || basis?.created.length)) {
+        if (command.generated && (basis?.removed.length || basis?.created.length || basis?.positions?.length)) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
           if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
           if (basis.removed.length) await command.generated.rejudgeRemoved(tx, view, basis.removed);
           if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
+          if (basis.positions?.length) await command.generated.authorizePositions(tx, view, basis.positions);
         }
         if (command.authorizeTransfers) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);

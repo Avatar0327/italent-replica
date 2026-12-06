@@ -19,7 +19,12 @@ import type { TenantContext } from '../../tenant-context.js';
 import { employmentCapacityContext } from '../permission/module-capacity-authorization.js';
 import { carriedAncestorCandidates, carriedCandidates } from '../establishment/carried-candidates.js';
 import { authorizeCarriedWrites } from '../establishment/carried-transfer.js';
-import { EMPLOYMENT_OBJECT, requireEmploymentWrite, requireLinkedEmploymentRecord } from '../employment/context.js';
+import {
+  EMPLOYMENT_OBJECT,
+  requireEmploymentWrite,
+  requireLinkedEmploymentRecord,
+  requireScopedEmploymentObject,
+} from '../employment/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
@@ -37,12 +42,19 @@ import type { LinkageOptions } from '../transfer/linkage/input.js';
 import { normalizeLinkage } from '../transfer/linkage/input.js';
 import { notEligible } from '../transfer/linkage/validation.js';
 import { previewTransferChecked } from '../transfer/preview.js';
-import { normalizeTransferInput, requireTransferWrite } from '../transfer/service.js';
+import { normalizeTransferInput, requireTransferWrite, transferTargetContext } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
-import { loadPositions, positionOrganizations, positionReference } from './position-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  positionOrganizations,
+  positionReference,
+  type PositionChange,
+} from './position-items.js';
+import { assertNoMovedReference } from './position-moves.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
@@ -106,6 +118,8 @@ interface Env {
   readonly actor: TransferActor;
   /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
   readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
+  /** 职位明细两侧（审批人改单 / 分批复制的重放，P2-12）；不给时按库里当前的职位明细判。 */
+  readonly positionSides?: PositionSides;
 }
 type View = Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
 
@@ -310,8 +324,14 @@ async function saveRow(
   assertLinkageSupported(draft.linkage);
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
+  positionSides ??= env.positionSides;
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
   const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
+  if (draft.positionId && env.button && !isGeneratedRow(before, draft)) {
+    const positions = positionSides?.after.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
+    await assertNoMovedReference(tx, ctx.tenantId, view, new Set([draft.positionId]), positions);
+  }
   const virtual = draft.positionItemId || before?.positionItemId;
   if (virtual) {
     let sides = positionSides;
@@ -346,9 +366,50 @@ async function saveRow(
   return input;
 }
 
-/** 只判员工可达（任职对象写权 + 员工在任职范围，范围外 404）：换负责人先过它再判经理（P2-02）。 */
-async function reachEmployee(tx: Tx, env: Env, employeeId: string) {
-  await requireTransferSource(tx, await employment(tx, env), employeeId, INITIATOR);
+/**
+ * 目标任职范围（P2-1）：与调动预览同一判定（previewTransferChecked）——目标部门在任职写入范围内，
+ * 或标准表单 + 租户开启目标部门放宽。目标是同单新增组织（还没有正式 ID）时与预览一样不判。
+ */
+async function requireTargetScope(
+  tx: Tx,
+  ctx: EmploymentContext,
+  view: View,
+  employeeId: string,
+  draft: TransferContent,
+) {
+  if (!draft.departmentId) return;
+  const bare = { ...draft, positionId: null, positionItemId: null };
+  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, bare));
+  const target = await transferTargetContext(tx, ctx, employeeId, parsed, draft.departmentId);
+  await requireScopedEmploymentObject(tx, target, employeeId, draft.departmentId);
+}
+
+/**
+ * 分批改目标（DEC-1082②）：先判申请人按钮、主体组织、新旧目标部门范围、字段写权、员工可达与目标任职范围，
+ * 再去查目标部门的职位候选，范围外的目标部门不会因“有无同名职位 / 是否歧义”而得到不同的回执（P2-1）。
+ */
+async function authorizeRetarget(tx: Tx, env: Env, view: View, row: TransferItem, draft: TransferContent) {
+  const ctx = await employment(tx, env);
+  await authorizeChange(tx, env, view, ctx, row.employeeId, row, draft);
+  await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
+  await requireTargetScope(tx, ctx, view, row.employeeId, draft);
+}
+
+/**
+ * 只判员工可达（任职对象写权 + 员工在任职范围，范围外 404）：换负责人先过它再判经理（P2-02）。
+ * 停用转移生成时带上目标：按新建口径过授权链并判目标任职范围，全在查候选职位之前（P2-1）。
+ */
+async function reachEmployee(
+  tx: Tx,
+  env: Env,
+  employeeId: string,
+  target?: { readonly view: View; readonly draft: TransferContent },
+) {
+  const ctx = await employment(tx, env);
+  await requireTransferSource(tx, ctx, employeeId, INITIATOR);
+  if (!target) return;
+  await authorizeChange(tx, env, target.view, ctx, employeeId, null, target.draft, GENERATED_TOUCHED);
+  await requireTargetScope(tx, ctx, target.view, employeeId, target.draft);
 }
 
 async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
@@ -394,6 +455,13 @@ async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
   };
 }
 
+/** 生成的职位停用行：与手写职位明细同一条授权链（职位写权 + 组织范围），审批人口径用审批按钮。 */
+async function authorizePositions(tx: Tx, env: Env, view: AdjustmentView, changes: readonly PositionChange[]) {
+  for (const change of changes) {
+    await authorizePosition(tx, env.deps, env.base, view, change, env.actor === 'current_approver');
+  }
+}
+
 /** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
 function generatedGate(env: Env): TransferGate {
   return {
@@ -402,7 +470,9 @@ function generatedGate(env: Env): TransferGate {
       ? { headBatch: (tx: Tx, view: View, ids: readonly string[]) => headBatch(tx, env, view, ids) }
       : {}),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
-    reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
+    reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
     generated: () => generatedGate(env),
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
@@ -421,13 +491,16 @@ export function transferGate(
   actor: TransferActor = 'applicant',
   positionSides?: PositionSides,
 ): TransferGate {
-  const env: Env = { deps, base, actor, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
+  const button = actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve;
+  const env: Env = { deps, base, actor, button, positionSides };
   return {
     save: (tx, view, employeeId, draft, before) =>
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
-    reach: (tx, employeeId) => reachEmployee(tx, env, employeeId),
-    generated: () => generatedGate({ ...env, button: undefined }),
+    reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
+    generated: () => generatedGate({ ...env, button: undefined, positionSides: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
