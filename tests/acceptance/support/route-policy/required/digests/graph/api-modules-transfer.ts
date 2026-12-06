@@ -179,13 +179,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
-  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences': [
-    'apps/api/src/modules/job/validation.ts#invalid',
-    '#EMPLOYEE_JOB_FIELDS',
+  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeDepartmentReference': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled',
+    'apps/api/src/modules/org/employment-validity.ts#employmentDepartmentDisable',
     '#employeeDepartmentChoices',
+    '#point',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences': [
+    'apps/api/src/modules/employment/references.ts#unavailableEmploymentManager',
+    'apps/api/src/modules/employment/transfer-linkage.ts#ineligibleTransferSubordinate',
+    'apps/api/src/modules/job/validation.ts#invalid',
+    'apps/api/src/modules/job/validation.ts#unavailableJobReference',
+    '#EMPLOYEE_JOB_FIELDS',
     '#employeeJobChoices',
     '#employeePersonChoices',
     '#point',
+    '#requireEmployeeDepartmentReference',
   ],
   'apps/api/src/modules/transfer/form-configuration.ts#formInput': ['#modes'],
   'apps/api/src/modules/transfer/form-configuration.ts#listTransferForms': [

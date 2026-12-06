@@ -7375,10 +7375,14 @@ export const GRAPH: Graph = {
     '#setsDirectManager',
     'apps/api/src/modules/employment/reporting-cycle.ts#insertedWindow',
   ],
+  'apps/api/src/modules/employment/references.ts#unavailableEmploymentManager': [
+    'apps/api/src/modules/job/validation.ts#invalid',
+  ],
   'apps/api/src/modules/employment/references.ts#validateEmploymentReferences': [
     'apps/api/src/modules/employment/employment-forms.ts#validateEmploymentForm',
     'apps/api/src/modules/employment/employment-types.ts#validateEmploymentType',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    '#unavailableEmploymentManager',
     '#validatePositionRanges',
     'apps/api/src/modules/employment/reporting-cycle.ts#assertNoReportingCycle',
     'apps/api/src/modules/establishment/org-reader.ts#assertOrg',
@@ -9184,6 +9188,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
     'apps/api/src/modules/employment/org-people.ts#ineligibleOrgPeople',
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
+    '#ineligibleTransferSubordinate',
     'apps/api/src/modules/org/write-service.ts#requireTransferOrganizationScope',
   ],
   'apps/api/src/modules/employment/transfer-locks.ts#acquire': [
