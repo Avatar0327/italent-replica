@@ -39,7 +39,10 @@ async function expectRejected(w: ActivationWorld, late: { id: string }, blockerI
   expect((await w.business(late.id)).activation).toMatchObject({ status: 'failed', failureReason: REBUILD_REQUIRED });
   const failed = (await w.auditEvents(late.id)).find((event) => event.action === 'employment.activation.failed');
   const detail = failed?.after?.detail as { blockers: { id: string }[]; truncated: boolean };
-  expect(detail.blockers.map(({ id }) => id), '失败审计的阻塞明细是旧窗口 [计划日, 执行日) 内的记录').toEqual(blockerIds);
+  expect(
+    detail.blockers.map(({ id }) => id),
+    '失败审计的阻塞明细是旧窗口 [计划日, 执行日) 内的记录',
+  ).toEqual(blockerIds);
   expect(detail.truncated).toBe(false);
 }
 

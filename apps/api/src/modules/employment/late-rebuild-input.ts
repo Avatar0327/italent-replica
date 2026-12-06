@@ -52,7 +52,7 @@ import {
 } from './record-store.js';
 import { validateNewEmploymentReferences } from './references.js';
 import { findReportingCycle } from './reporting-cycle.js';
-import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED } from './late-transfer.js';
+import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED, type LateWindow } from './late-transfer.js';
 import { finalTimelineOrder, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
 import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
@@ -418,6 +418,7 @@ export async function readRebuildInput(
   record: EmploymentRecord | null,
   p: string,
   a: string,
+  baseline: LateWindow,
 ): Promise<RebuildInput | undefined> {
   const start = await originalPoint(tx, ctx, business, p);
   const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
@@ -445,8 +446,8 @@ export async function readRebuildInput(
     throw rebuildRequired('迟到执行需重建，待 HR 处理', {
       plannedEffectiveDate: p,
       executionDate: a,
-      blockers: [],
-      truncated: false,
+      blockers: baseline.blockers,
+      truncated: baseline.truncated,
     });
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
