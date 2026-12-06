@@ -80,6 +80,11 @@ describe('F-036 S4′ 状态传播与迟到重建', () => {
     expect(await statusOf(w, business.id), '入职记录不受影响').toMatchObject({ employeeStatus: 2 });
     const after = await landingState(db, w.session.tenant.id, employee.id);
     expect(after.timeline.map(({ id }) => id)).toEqual([business.id, regularization, inside!.id, late.id, outside!.id]);
+    // 区间内目标的状态来自转正单的传播命令，而不是复制前驱：重放结果与库中一致，有效来源仍是传播行（不被复制行替换）。
+    expect(
+      after.origins.filter(({ id, field }) => id === inside!.id && field === 'status:employeeStatus').at(-1),
+      '区间内目标的状态来源',
+    ).toMatchObject({ kind: 'status-propagate', value: 3 });
     // I 排在 L 之前、状态没变：不追加载荷版本；O 排在 L 之后，只因复制了 L 的工作地追加一版，状态仍是正式。
     expect(after.payloads.filter((row) => row.id === inside!.id)).toEqual(
       before.payloads.filter((row) => row.id === inside!.id),

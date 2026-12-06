@@ -266,6 +266,22 @@ it('AC-TRF-74 条件 e（S4′）：窗口内有要重放的传播命令时，�
 
   expect(await w.runScheduler(at(a))).toMatchObject({ activated: [late.id], failed: [], errors: [] });
   expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+  const landed = await landingState(db, w.session.tenant.id, employee.id);
+  const placeRows = (st: typeof landed, id: string) =>
+    st.origins.filter((row) => row.id === id && row.field === 'preset:place');
+  // 窗口内的组织调整：重放结果与库中值一致，来源行（复制入职 + 更正传播行）与载荷逐行不变，没有多余写入。
+  expect(placeRows(landed, adjustment.id)).toEqual(placeRows(before, adjustment.id));
+  expect(landed.payloads.filter((row) => row.id === adjustment.id)).toEqual(
+    before.payloads.filter((row) => row.id === adjustment.id),
+  );
+  const edits = (st: typeof landed) =>
+    st.commands.filter(({ trigger }) => !['materialize', 'late-execution'].includes(trigger));
+  expect(edits(landed), '更正登记的传播命令保持原样，不重复登记').toEqual(edits(before));
+  // 迟到调动自己的显式值不被更正值覆盖，来源行只增不改（落地追加一个版本）。
+  expect(placeRows(landed, late.id)).toEqual(placeRows(before, late.id));
+  expect(landed.payloads.filter((row) => row.id === late.id).length).toBeGreaterThan(
+    before.payloads.filter((row) => row.id === late.id).length,
+  );
   expect((await w.auditEvents(late.id)).filter(({ action }) => action === 'employment.activation.failed')).toEqual([]);
   expect((await w.session.record(adjustment.id)).fields.place).toBe('更正地点');
   expect((await w.session.record(late.id)).fields.place).toBe('调动地点');
@@ -317,8 +333,35 @@ it.each(['A', 'C', 'C′'] as const)(
       });
       expect(await w.business(late.id)).toMatchObject({ status: 'effective', effectiveDate: a });
     }
+    const landed = await state();
+    const placeRows = (st: typeof landed, id: string) =>
+      st.origins.filter((row) => row.id === id && row.field === 'preset:place');
+    const payloadsOf = (st: typeof landed, id: string) => st.payloads.filter((row) => row.id === id);
+    const edits = (st: typeof landed) =>
+      st.commands.filter(({ trigger }) => !['materialize', 'late-execution'].includes(trigger));
     const audits = await w.auditEvents(late.id);
     expect(audits.filter(({ action }) => action === 'employment.activation.failed')).toEqual([]);
     expect((await w.session.record(adjustment.id)).fields.place, '重放后目标仍是更正值').toBe('更正地点');
+    // 更正登记的传播命令不重复登记，L 自己的来源行不变。
+    expect(edits(landed)).toEqual(edits(before));
+    expect(placeRows(landed, late.id)).toEqual(placeRows(before, late.id));
+    if (path === 'A') {
+      // 前序未落地：L 只追加一个改期版本和审计，目标载荷、字段来源、传播命令一行不多。
+      expect(landed.origins).toEqual(before.origins);
+      expect(landed.commands).toEqual(before.commands);
+      expect(payloadsOf(landed, adjustment.id)).toEqual(payloadsOf(before, adjustment.id));
+      expect(payloadsOf(landed, late.id)).toHaveLength(payloadsOf(before, late.id).length + 1);
+      expect(audits.filter(({ action }) => action === 'employment.transfer.rescheduled')).toHaveLength(1);
+      return;
+    }
+    // C、C′：L 已物化，改期后组织调整的前驱换成入职，重放由 L 的落地追加一版：来源是入职的复制行，值为更正值。
+    expect(placeRows(landed, adjustment.id).slice(0, -1), '旧来源行保留').toEqual(placeRows(before, adjustment.id));
+    expect(placeRows(landed, adjustment.id).at(-1)).toMatchObject({
+      kind: 'copy',
+      source: hire.id,
+      value: '更正地点',
+    });
+    expect(payloadsOf(landed, adjustment.id)).toHaveLength(payloadsOf(before, adjustment.id).length + 1);
+    expect(landed.commands.filter(({ trigger }) => trigger === 'late-execution')).toHaveLength(1);
   },
 );

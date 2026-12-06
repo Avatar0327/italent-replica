@@ -8,16 +8,25 @@ import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { edit, landingState, rename } from './AC-ORG-38-support.js';
 import { activationWorld } from './AC-TRF-activation-support.js';
+import { sql, withTenant } from '@italent/db';
+import { resultRows } from './AC-ORG-people-support.js';
 import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 
-async function replayScene(label: string, kind: 'cycle' | 'department') {
+interface SceneOptions {
+  /** L 显式写入的字段（覆盖默认的“写回变动前的值”）。 */
+  readonly lateFields?: Record<string, unknown>;
+}
+
+/** restore：库中经理已被命令链改成“二经理”，链的第二步（改给会成环的新经理）被拒。 */
+async function replayScene(label: string, kind: 'cycle' | 'department' | 'restore', options: SceneOptions = {}) {
   const { db } = database();
   const w = await activationWorld(db, label);
   const { employee, hire } = await w.hired();
   const { employee: original } = await w.hired('合成原经理');
   const { employee: next } = await w.hired('合成新经理');
+  const { employee: second } = await w.hired('合成二经理');
   await edit(w, hire.id, { directManagerId: original.id });
   const org = await rename(w, w.from, '2026-10-07');
   await rename(w, org, '2026-10-11');
@@ -28,9 +37,9 @@ async function replayScene(label: string, kind: 'cycle' | 'department') {
   // 取 10-08 而不是 10-07：新经理自己 10-07 也有一条组织联动记录，同日两条的先后不确定，会让成环起点漂到 10-11；
   // 10-08 晚于 H 当前记录的区间（到 10-07 止），HR 编辑 H 当时不成环，而 I（10-07 起）、O（10-11 起）的区间里都会成环。
   // 成环调动在 10-08 当天就生效；若留到定时任务里，它和 L 在同一轮落地，先后不定，成环起点会漂到落地日。
-  if (kind === 'cycle') w.session.setNow('2026-10-08T01:00:00Z');
+  if (kind !== 'department') w.session.setNow('2026-10-08T01:00:00Z');
   const cycleRecord =
-    kind === 'cycle'
+    kind !== 'department'
       ? await w.session.business(
           next.id,
           { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-08', fields: { directManagerId: employee.id } },
@@ -53,10 +62,11 @@ async function replayScene(label: string, kind: 'cycle' | 'department') {
   }
   // HR 改 H：H 是当前记录、I 与 O 是未来记录，所以向后传播并登记一条命令；被拒的字段当时就跳过。
   w.session.setNow('2026-10-02T01:00:00Z');
+  if (kind === 'restore') await edit(w, hire.id, { directManagerId: second.id });
   await edit(
     w,
     hire.id,
-    kind === 'cycle' ? { place: '乙地点', directManagerId: next.id } : { place: '乙地点', departmentId: w.to.id },
+    kind === 'department' ? { place: '乙地点', departmentId: w.to.id } : { place: '乙地点', directManagerId: next.id },
   );
   // L 在 HR 编辑之后才申请：显式写回变动前的值，所以不是这条传播命令的目标。
   const late = await w.approve(
@@ -64,10 +74,11 @@ async function replayScene(label: string, kind: 'cycle' | 'department') {
       place: '原地点',
       directManagerId: original.id,
       departmentId: w.from.id,
+      ...options.lateFields,
     }),
     '2026-10-03T02:00:00Z',
   );
-  return { db, w, employee, hire, late, original, next, inside: inside!, outside: outside!, cycleRecord };
+  return { db, w, employee, hire, late, original, next, second, inside: inside!, outside: outside!, cycleRecord };
 }
 
 type Scene = Awaited<ReturnType<typeof replayScene>>;
@@ -118,6 +129,10 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
         '被拒的经理不得追加指向新经理的来源行',
       ).not.toContain(s.next.id);
       expect(await skippedOf(s, id)).toEqual([{ field: 'directManagerId', reason: 'REPORTING_CYCLE' }]);
+      expect(
+        originsOf(after, id, 'preset:directManagerId'),
+        '经理的来源行一条不增（被拒字段撤回整条链，连复制行也不重排）',
+      ).toEqual(originsOf(before, id, 'preset:directManagerId'));
     }
     expect(
       appendedOrigins(before, after, outside.id).filter(({ kind }) => kind !== 'copy'),
@@ -185,18 +200,104 @@ describe('F-036 S4′ 重放传播命令的目标级拒绝', () => {
     expect(await skippedOf(s, inside.id)).toEqual([]);
     expect(commandsExceptLate(after, late.id)).toEqual(commandsExceptLate(before, late.id));
   });
-  it('AC-ORG-39 保护：命令的来源本身在重建集合里时不自动重放，迟到记录不落地、不写任何数据', async () => {
+  it('AC-ORG-39 旧传播结果不是起点：L 显式改了工作地，O 复制 L 后命令的“变动前”不匹配，不能保留旧传播的乙地点', async () => {
+    const s = await replayScene(`f036-s4p-oldstart-${crypto.randomUUID()}`, 'department', {
+      lateFields: { place: '丙地点' },
+    });
+    const { w, inside, outside } = s;
+    for (const { id } of [inside, outside]) {
+      expect((await w.session.record(id)).fields.place, '夹具：旧命令（原地点→乙地点）已把它们改成乙地点').toBe(
+        '乙地点',
+      );
+    }
+    await land(s);
+    // O 排在 L 之后：起点复制 L 的丙地点；命令要求“此刻为原地点”才改，丙地点不匹配，所以是丙地点而不是旧传播的乙地点。
+    expect((await w.session.record(outside.id)).fields.place).toBe('丙地点');
+    // I 排在 L 之前（窗口内、落地日之前），不受 L 影响，仍是传播结果。
+    expect((await w.session.record(inside.id)).fields.place).toBe('乙地点');
+  });
+
+  it('AC-ORG-39 目标级拒绝恢复库值：链上第二步成环被拒，经理保持库中的二经理、不留中间来源行，同一命令的工作地照写', async () => {
+    const s = await replayScene(`f036-s4p-restore-${crypto.randomUUID()}`, 'restore');
+    const { w, second, original, next, inside, outside } = s;
+    for (const { id } of [inside, outside]) {
+      expect(
+        (await w.session.record(id)).fields,
+        '夹具：第一步已把经理改成二经理，第二步成环被拒、工作地已写',
+      ).toMatchObject({
+        directManagerId: second.id,
+        place: '乙地点',
+      });
+    }
+    const before = await state(s);
+    await land(s);
+    const after = await state(s);
+    for (const { id } of [inside, outside]) {
+      expect((await w.session.record(id)).fields).toMatchObject({ directManagerId: second.id, place: '乙地点' });
+      // L 的经理是原经理：起点复制它，重放第一步改成二经理，第二步被拒后整条链恢复库里的二经理。
+      expect(
+        originsOf(after, id, 'preset:directManagerId').map(({ value }) => value),
+        '不得追加指向新经理或原经理的中间来源行',
+      ).not.toContain(next.id);
+      expect(
+        appendedOrigins(before, after, id).filter(({ field }) => field === 'preset:directManagerId'),
+        '被拒字段整条链撤回，不追加任何来源行',
+      ).toEqual([]);
+      expect(originsOf(after, id, 'preset:directManagerId').at(-1)).not.toMatchObject({ value: original.id });
+      expect(await skippedOf(s, id)).toEqual([{ field: 'directManagerId', reason: 'REPORTING_CYCLE' }]);
+    }
+  });
+
+  it('AC-ORG-39 来源在重建集合 W 里：同一来源编辑两次，按来源重建后的前后值重放，O 的工作地来源落在最后一次编辑', async () => {
     const s = await replayScene(`f036-s4p-insource-${crypto.randomUUID()}`, 'department');
-    const { w, late, inside } = s;
-    // HR 在 10-08 改 I（此时是当前记录），向后传播给 O；这条命令的来源 I 排在 L 之后，前后值要按重建后的整版还原，本片不做。
+    const { db, w, late, inside, outside } = s;
+    // HR 在 10-08 两次改 I（此时是当前记录），向后传播给 O；这两条命令的来源 I 排在 L 之后，在重建集合里。
     w.session.setNow('2026-10-08T01:00:00Z');
     await edit(w, inside.id, { place: '丙地点' });
+    await edit(w, inside.id, { place: '丁地点' });
+    expect((await w.session.record(outside.id)).fields.place, '夹具：传播已把 O 改成丁地点').toBe('丁地点');
+    const commandsOfInside = () =>
+      withTenant(db, w.session.tenant.id, async (tx) =>
+        resultRows<{ version: number; changes: { field: string; before: unknown; after: unknown }[]; count: number }>(
+          await tx.execute(sql`SELECT source_version_no AS version, changes, target_count AS count
+            FROM employment_propagation_commands
+            WHERE tenant_id=${w.session.tenant.id} AND source_record_id=${inside.id}::uuid
+              AND trigger<>'late-execution' ORDER BY seq`),
+        ),
+      );
+    const placeEdits = (await commandsOfInside()).filter(({ changes }) =>
+      changes.some(({ field }) => field === 'preset:place'),
+    );
+    expect(
+      placeEdits.map(({ changes }) => changes.find(({ field }) => field === 'preset:place')),
+      '夹具：两条命令，丙→丁串成链',
+    ).toEqual([
+      { field: 'preset:place', before: '乙地点', after: '丙地点' },
+      { field: 'preset:place', before: '丙地点', after: '丁地点' },
+    ]);
     const before = await state(s);
-    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [] });
-    expect((await w.business(late.id)).activation).toMatchObject({
-      status: 'failed',
-      failureReason: 'REBUILD_REQUIRED',
-    });
-    expect(await state(s), '失败不写任何任职数据').toEqual(before);
+    await land(s);
+    const after = await state(s);
+    // I 自己：人工编辑比传播新，保持最后一次手改。
+    expect((await w.session.record(inside.id)).fields.place).toBe('丁地点');
+    // O 起点复制 L（原地点）：H 的命令回到乙地点，I 的两条命令按 I 重建后的前后值接着改成丙、丁。
+    expect((await w.session.record(outside.id)).fields.place).toBe('丁地点');
+    const overrides = (x: State) => originsOf(x, outside.id, 'preset:place').filter(({ kind }) => kind !== 'copy');
+    // 链收敛后的终值与库里仍有效的传播结果（I 的第二条命令）同源同版本同值，所以不重复登记覆盖行。
+    expect(overrides(after), '覆盖行不增不减，最后一条仍是 I 最后一次编辑的传播结果').toEqual(overrides(before));
+    // 目标 O 的有效传播结果来自 I 的最后一次编辑（来源与版本号以命令台账为准）。
+    const [lastOverride] = await withTenant(db, w.session.tenant.id, async (tx) =>
+      resultRows<{ source: string; version: number; value: unknown }>(
+        await tx.execute(sql`SELECT COALESCE(source_business_id, source_record_id) AS source,
+          source_version_no AS version, value FROM employment_field_origins
+          WHERE tenant_id=${w.session.tenant.id} AND business_id=${outside.id}::uuid
+            AND field_code='preset:place' AND origin_kind='forward-update' ORDER BY seq DESC LIMIT 1`),
+      ),
+    );
+    expect(lastOverride).toEqual({ source: inside.id, version: placeEdits.at(-1)!.version, value: '丁地点' });
+    expect(await commandsOfInside(), '落地不改历史命令').toEqual(placeEdits);
+    // 夹具里调入部门 10-09 起停用：O 的部门仍按 H 的命令被拒，与 I 的工作地命令互不影响。
+    expect(await skippedOf(s, outside.id)).toEqual([{ field: 'departmentId', reason: 'REFERENCE_UNAVAILABLE' }]);
+    expect(commandsExceptLate(after, late.id)).toEqual(commandsExceptLate(before, late.id));
   });
 });
