@@ -4,6 +4,7 @@ export const text = {
   records: '人事申请',
   applications: '我的申请',
   transfer: '本人调动申请',
+  positionCleared: '职位由 HR 补充',
   tenant: '租户编号',
   enter: '进入',
   changeTenant: '切换租户',

@@ -6,7 +6,7 @@ import { normalizeEmploymentInput } from './fields.js';
 import { prepareInheritance, resolveEffectiveInheritance } from './inheritance.js';
 import { readEmploymentEmployee } from './record-store.js';
 import { newRecordReporting, validateEmploymentReferences } from './references.js';
-import { editedRecordReporting, editedValues } from './record-edit.js';
+import { editedRecordReporting, editedValues, positionSupplementForwardValues } from './record-edit.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { isForwardEditSupported } from './forward-rules.js';
 import { AppError } from '../../errors.js';
@@ -84,10 +84,11 @@ export async function previewEmploymentEditForwardUpdate(
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, id, today, ctx.scope);
   if (!record) throw new AppError('CONFLICT', '只能预览有效任职记录的编辑');
-  const { values: after } = await editedValues(tx, ctx, record, input, true);
-  const reporting = await editedRecordReporting(tx, ctx, record, input);
+  const { values: after, supplement, derivedManager } = await editedValues(tx, ctx, record, input, true);
+  const reporting = await editedRecordReporting(tx, ctx, record, input, derivedManager !== undefined);
   await validateEmploymentReferences(tx, ctx, after.fields, record.effectiveDate, reporting);
-  if (!isForwardEditSupported({ ...record, entry: 'import', today }))
+  const standardPropagation = isForwardEditSupported({ ...record, entry: 'import', today });
+  if (!standardPropagation && !(supplement && record.serviceType === 'primary'))
     return { changes: [], skipped: [], wholeRecordSkips: [] };
   return forwardUpdateEmployment(
     tx,
@@ -98,7 +99,7 @@ export async function previewEmploymentEditForwardUpdate(
       staffId: record.staffId,
       effectiveDate: record.effectiveDate,
       before: record,
-      after,
+      after: standardPropagation ? after : positionSupplementForwardValues(record, after, derivedManager),
     },
     true,
   );
