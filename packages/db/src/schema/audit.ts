@@ -97,8 +97,8 @@ export const auditCommandFailures = pgTable(
 /**
  * 同键在途（F-617c 第 14 轮，DEC-1131）：登记的拒绝（未获披露授权）在业务事务退出后要等到共同截止才提交失败审计。
  * 这段时间命令锁已放，新审计尚不可读，同键回查（F-120、任职类型删除回查）会回退到同键旧失败记录而暴露两侧差异。
- * 本表在业务事务提交的同一刻留下标记，失败审计提交时在同一事务里删除；回查见到标记按“在途”处理，与命令锁仍被持有时同形。
- * 只存（租户、办理人、命令键），不存任何业务内容；标记超过 1 分钟视为遗留（等待期间进程退出，F-635），回查不再采信。
+ * 本表在登记时由另一条连接留下标记，失败审计提交时在同一事务里删除；回查见到标记按“在途”处理，与命令锁仍被持有时同形。
+ * 每次尝试一行（DEC-1133）。只存（租户、办理人、命令键、尝试），不存任何业务内容；标记超过 1 分钟视为遗留（等待期间进程退出，F-635），回查不再采信。
  */
 export const commandRejectionsInFlight = pgTable(
   'command_rejections_in_flight',
@@ -106,11 +106,18 @@ export const commandRejectionsInFlight = pgTable(
     tenantId: tenantId(),
     actorUserId: uuid('actor_user_id').notNull(),
     commandId: text('command_id').notNull(),
+    /** 每次尝试一行（DEC-1133）：同键重叠的多笔各自登记、各自清除，只要还有一笔未结束，回查就仍按在途处理。 */
+    attemptId: uuid('attempt_id').notNull().defaultRandom(),
     startedAt: timestamp('started_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
   },
-  (t) => [primaryKey({ name: 'command_rejections_in_flight_pk', columns: [t.tenantId, t.actorUserId, t.commandId] })],
+  (t) => [
+    primaryKey({
+      name: 'command_rejections_in_flight_pk',
+      columns: [t.tenantId, t.actorUserId, t.commandId, t.attemptId],
+    }),
+  ],
 );
 
 /**

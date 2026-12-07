@@ -27,7 +27,7 @@ import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
 import type { TenantContext } from './tenant-context.js';
 import { advisoryLock, advisoryLockSharedPair, asUuid } from './advisory-lock.js';
-import { clearRejectionInFlight, markRejectionInFlight } from './command-rejection.js';
+import { clearRejectionInFlight, markRejectionInFlight, newAttemptId } from './command-rejection.js';
 
 export interface CommandResult {
   readonly status: ContentfulStatusCode;
@@ -83,8 +83,8 @@ interface FailClosed {
   /** 同键在途标记的归属（DEC-1131）。 */
   readonly scope: TenantContext;
   readonly commandId: string;
-  /** 已留下在途标记。 */
-  marked?: boolean;
+  /** 本次尝试的在途标记编号（DEC-1133）；登记时才有。 */
+  attemptId?: string;
 }
 const failClosedSlot = new AsyncLocalStorage<FailClosed>();
 
@@ -173,10 +173,11 @@ export async function holdFailClosed(error: AppError): Promise<() => void> {
   const confirmed = () => {
     if (slot) slot.error = undefined;
   };
-  if (slot?.deadline !== undefined && !slot.marked) {
-    slot.marked = true;
-    // 登记当时就留下同键在途标记，早于复核、业务事务退出与任何连接故障；此后事务退出路径上不再等任何语句（DEC-1131）
-    await markRejectionInFlight(slot.db, slot.scope, slot.commandId, slot.deadline - SETTLE_MS - performance.now());
+  if (slot?.deadline !== undefined && !slot.attemptId) {
+    slot.attemptId = newAttemptId();
+    // 登记当时就留下本次尝试的同键在途标记，早于复核、业务事务退出与任何连接故障；此后事务退出路径上不再等任何语句（DEC-1131、DEC-1133）
+    const waitMs = slot.deadline - SETTLE_MS - performance.now();
+    await markRejectionInFlight(slot.db, slot.scope, slot.commandId, slot.attemptId, waitMs);
   }
   return confirmed;
 }
@@ -303,9 +304,9 @@ function mappedStatus(error: unknown): number | undefined {
   return mapped instanceof AppError ? mapped.status : undefined;
 }
 
-/** 失败审计提交的同一事务里清除在途标记（只有开启了拒绝边界的失败写过标记）。 */
-const settleInFlight = (slot: FailClosed, ctx: TenantContext, commandId: string) =>
-  slot.deadline === undefined ? undefined : (tx: Tx) => clearRejectionInFlight(tx, ctx, commandId);
+/** 失败审计提交的同一事务里清除本次尝试的在途标记（只有登记过拒绝的尝试留过标记）。 */
+const settleInFlight = ({ attemptId }: FailClosed, ctx: TenantContext, commandId: string) =>
+  attemptId === undefined ? undefined : (tx: Tx) => clearRejectionInFlight(tx, ctx, commandId, attemptId);
 
 /**
  * 执行命令。登记的拒绝已在登记时留下同键在途标记（holdFailClosed，DEC-1131）：事务退出放命令锁起到失败审计提交止，回查据此
@@ -313,7 +314,7 @@ const settleInFlight = (slot: FailClosed, ctx: TenantContext, commandId: string)
  */
 async function executeFailClosed(tx: Tx, command: Command, slot: FailClosed) {
   const result = await failClosedSlot.run(slot, () => command.execute(tx, slot.commandId));
-  if (slot.marked && !slot.error) await clearRejectionInFlight(tx, slot.scope, slot.commandId);
+  if (slot.attemptId && !slot.error) await clearRejectionInFlight(tx, slot.scope, slot.commandId, slot.attemptId);
   return result;
 }
 

@@ -1,4 +1,5 @@
 import { and, commandRejectionsInFlight as inFlight, eq, sql, withTenant, type Db, type Tx } from '@italent/db';
+import { randomUUID } from 'node:crypto';
 
 /**
  * 同键在途（F-617c 第 14 轮，DEC-1131）：登记的拒绝从业务事务退出到失败审计提交之间，命令锁已放而新审计尚不可读，
@@ -18,17 +19,17 @@ interface Scope {
  * 内嵌库（PGlite）单连接，另开事务会等死当前事务，且没有跨节点读者，跳过。写不进去时不改变拒绝本身的回应
  * （存储不可写与连接池耗尽同属 DEC-1124 资源耗尽，F-635）。
  */
-export async function markRejectionInFlight(db: Db, scope: Scope, commandId: string, waitMs: number) {
+export async function markRejectionInFlight(
+  db: Db,
+  scope: Scope,
+  commandId: string,
+  attemptId: string,
+  waitMs: number,
+) {
   if (isEmbedded(db)) return;
   try {
     const write = withTenant(db, scope.tenantId, (own) =>
-      own
-        .insert(inFlight)
-        .values({ tenantId: scope.tenantId, actorUserId: scope.userId, commandId })
-        .onConflictDoUpdate({
-          target: [inFlight.tenantId, inFlight.actorUserId, inFlight.commandId],
-          set: { startedAt: sql`clock_timestamp()` },
-        }),
+      own.insert(inFlight).values({ tenantId: scope.tenantId, actorUserId: scope.userId, commandId, attemptId }),
     );
     write.catch(() => undefined);
     await Promise.race([write, new Promise((resolve) => setTimeout(resolve, Math.max(waitMs, 0)))]);
@@ -45,8 +46,10 @@ function isEmbedded(db: Db) {
   return typeof (db as unknown as { $client?: unknown }).$client !== 'function';
 }
 
-/** 失败审计提交的同一事务里清除标记。 */
-export async function clearRejectionInFlight(tx: Tx, scope: Scope, commandId: string) {
+export const newAttemptId = () => randomUUID();
+
+/** 失败审计提交的同一事务里清除本次尝试的标记；同键其他尝试的标记不动。 */
+export async function clearRejectionInFlight(tx: Tx, scope: Scope, commandId: string, attemptId: string) {
   await tx
     .delete(inFlight)
     .where(
@@ -54,11 +57,12 @@ export async function clearRejectionInFlight(tx: Tx, scope: Scope, commandId: st
         eq(inFlight.tenantId, scope.tenantId),
         eq(inFlight.actorUserId, scope.userId),
         eq(inFlight.commandId, commandId),
+        eq(inFlight.attemptId, attemptId),
       ),
     );
 }
 
-/** 本人同键是否有未过期的在途标记（回查出口共用）。 */
+/** 本人同键是否还有未过期的在途标记（任一尝试；回查出口共用）。 */
 export async function rejectionInFlight(tx: Tx, scope: Scope, commandId: string) {
   const [marker] = await tx
     .select({ commandId: inFlight.commandId })

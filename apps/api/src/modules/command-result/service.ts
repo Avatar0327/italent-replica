@@ -89,8 +89,10 @@ export async function readOwnCommandResult(
       completedAt: entry.createdAt.toISOString(),
     };
   }
-  // 登记的拒绝已放命令锁但失败审计未提交时，同键在途标记仍在：与锁被持有同形，不回退旧失败记录（DEC-1131）
-  if (!idle || (await rejectionInFlight(tx, ctx, commandId))) return undefined;
+  // 登记的拒绝已放命令锁但失败审计未提交时，同键在途标记仍在：与锁被持有同形，不回退旧失败记录（DEC-1131）。
+  // 在途标记不论锁是否被持有都照查，两侧走同一条查询路径，不凭耗时区分（DEC-1133）
+  const pending = await rejectionInFlight(tx, ctx, commandId);
+  if (!idle || pending) return undefined;
   const latest = await latestFailureGroup(tx, ctx, commandId);
   if (!latest?.occurredAt || latest.hasUncertain) return undefined;
   const commandType = commandTypeOf(latest.method, latest.path);
