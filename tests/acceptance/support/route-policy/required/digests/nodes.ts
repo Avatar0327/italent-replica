@@ -1551,7 +1551,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/command-result/service.ts#commandResultRegistry': ['25fa1e5a460f', '0d12169e7479'],
   'apps/api/src/modules/command-result/service.ts#latestFailureGroup': ['c0081166b9c5', 'f174a8f63f77'],
   'apps/api/src/modules/command-result/service.ts#ledgerStatus': ['a569403d24e6', 'e3b0c44298fc'],
-  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': ['647401654662', 'fd43dd0ca616'],
+  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': ['7081f85092a9', 'fd43dd0ca616'],
   'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': ['65202ba7fc9a', '19453c7ecdc7'],
   'apps/api/src/modules/command-result/service.ts#summaryOf': ['44b8536e5086', 'd64844e0ff2c'],
   'apps/api/src/modules/command-result/service.ts#voidedChecks': ['5e0563bd4840', 'aca33a96fc15'],

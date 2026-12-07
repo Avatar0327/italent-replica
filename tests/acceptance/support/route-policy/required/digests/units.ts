@@ -272,7 +272,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/command-result/service.ts': {
     commandResultRegistry: '25fa1e5a460f',
     latestFailureGroup: 'c0081166b9c5',
-    readOwnCommandResult: '647401654662',
+    readOwnCommandResult: '7081f85092a9',
     readRegisteredCommandResult: '65202ba7fc9a',
     voidedVisible: 'd8495e54f4ac',
   },
