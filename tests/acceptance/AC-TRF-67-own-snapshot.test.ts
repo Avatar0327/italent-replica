@@ -6,7 +6,7 @@
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { landingState } from './AC-ORG-38-support.js';
-import { lateScene } from './AC-TRF-67-support.js';
+import { businessRevision, lateScene } from './AC-TRF-67-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
@@ -17,9 +17,8 @@ it('AC-TRF-67 P2-2：已落地独立业务按自身快照匹配，前驱被历�
   const b = await s.transfer('2026-10-08', {});
   expect(await s.fieldsOf(b.id)).toMatchObject({ place: '原地点' });
   // HR 把入职记录的工作地改成乙地点：历史编辑不向后传播，B 保持“原地点”。
-  const hire = await s.w.record(s.person.recordId, '2026-10-15');
   const edited = await s.w.request('PATCH', `/records/${s.person.recordId}`, {
-    ifMatch: hire.revision,
+    ifMatch: await businessRevision(s.w, s.person.recordId),
     body: { fields: { place: '乙地点' } },
   });
   expect(edited.status, await edited.clone().text()).toBe(200);

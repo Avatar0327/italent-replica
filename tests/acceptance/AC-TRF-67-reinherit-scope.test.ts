@@ -8,7 +8,7 @@
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { landingState } from './AC-ORG-38-support.js';
-import { lateScene } from './AC-TRF-67-support.js';
+import { businessRevision, lateScene } from './AC-TRF-67-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
@@ -18,14 +18,17 @@ async function scene(name: string) {
   const s = await lateScene(database().db, `f036-s5p-67-scope-${name}-${uniqueSuffix()}`);
   const late = await s.lateTransfer({ departmentId: s.market.id });
   const confirmed = await s.w.request('PATCH', `/records/${late.id}`, {
-    ifMatch: (await s.w.record(late.id, '2026-10-15')).revision,
+    ifMatch: await businessRevision(s.w, late.id),
     body: { fields: { place: '原地点' } },
   });
   expect(confirmed.status, await confirmed.clone().text()).toBe(200);
   // 批量编辑不向后传播（单条编辑会把新值传播给 L，确认行也随之被覆盖）。
   const hire = await s.w.record(s.person.recordId, '2026-10-15');
   const edited = await s.w.request('POST', '/records/batch-edit', {
-    body: { items: [{ id: hire.id, revision: hire.revision }], patch: { fields: { place: '前驱新地点' } } },
+    body: {
+      items: [{ id: hire.id, revision: await businessRevision(s.w, hire.id) }],
+      patch: { fields: { place: '前驱新地点' } },
+    },
   });
   expect(edited.status, await edited.clone().text()).toBe(200);
   /** L 的工作地来源行（按序）：最后一行决定当前来源。 */

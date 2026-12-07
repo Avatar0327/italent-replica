@@ -23,6 +23,13 @@ export const lateEvents = (db: Db, tenantId: string, like: string) =>
 
 export type LateWorld = Awaited<ReturnType<typeof orgPeopleWorld>>;
 
+/** 业务（记录）当前的修订号：PATCH /records/:id 的 If-Match 取它（记录读模型不带修订号）。 */
+export async function businessRevision(w: LateWorld, id: string): Promise<number> {
+  const loaded = await w.request('GET', `/businesses/${id}`);
+  expect(loaded.status, await loaded.clone().text()).toBe(200);
+  return ((await loaded.json()) as { revision: number }).revision;
+}
+
 export async function lateScene(db: Db, label: string) {
   const w = await orgPeopleWorld(db, label);
   const [sales, market, rd, lounge] = [
