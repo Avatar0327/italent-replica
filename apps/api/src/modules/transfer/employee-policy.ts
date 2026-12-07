@@ -15,6 +15,7 @@ import { loadFieldOrigins } from '../employment/field-origin-store.js';
 import { camelRow, rowsOf, snapshotFields } from '../employment/record-store.js';
 import type { EmploymentBusinessPatch, EmploymentContext, PresetFields } from '../employment/types.js';
 import { requireManagerCandidate } from './employee-managers.js';
+import { requireEmployeeTransferReferences } from './employee-references.js';
 
 // DEC-209：员工发起业务的只读上限，不因入口或额外身份的编辑权放开。单一来源在 domain（C1-2b，DEC-399）。
 export const EMPLOYEE_READONLY_FIELDS: ReadonlySet<string> = new Set(DOMAIN_READONLY_FIELDS);
@@ -31,6 +32,7 @@ export async function requireEmployeeTransferFields(
   employeeId?: string,
   requestFields: object = fields,
 ) {
+  // DEC-1100：职位交给入口已有的 requireEmploymentWrite 按本次输入校验字段写权。
   if ([...EMPLOYEE_READONLY_FIELDS].some((field) => Object.hasOwn(requestFields, field)))
     throw new AppError('FORBIDDEN', '员工调动的职务、职级和职务序列只读');
   if (!fields.directManagerId) return;
@@ -116,6 +118,7 @@ export async function requireEmployeeTransferBusiness(
   ctx: EmploymentContext,
   businessId: string,
   patch?: EmploymentBusinessPatch,
+  authorizePatch?: (current: EmploymentBusinessPatch | undefined) => Promise<void>,
 ): Promise<EmploymentBusinessPatch | undefined> {
   const [row] = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
@@ -126,7 +129,10 @@ export async function requireEmployeeTransferBusiness(
     WHERE tr.tenant_id=${ctx.tenantId} AND tr.business_id=${businessId}::uuid AND tr.initiator='employee'
   `),
   );
-  if (!row) return patch;
+  if (!row) {
+    await authorizePatch?.(patch);
+    return patch;
+  }
   rejectPlaceRegionInput(patch?.fields);
   const payload = camelRow(row);
   const saved = snapshotFields(payload);
@@ -143,8 +149,8 @@ export async function requireEmployeeTransferBusiness(
   if (patch?.fields && Object.hasOwn(patch.fields, 'departmentId') && !Object.hasOwn(patch.fields, 'directManagerId'))
     delete (explicit as Record<string, unknown>).directManagerId;
   // J1：先定本次输入。只有单据本人才有同值放行；HR、审批人改这张单据照旧出现键即判。
-  const current =
-    patch && (await isOwnDraft(tx, ctx, payload.employeeId as string)) ? withoutSameValueFields(saved, patch) : patch;
+  const own = patch && (await isOwnDraft(tx, ctx, payload.employeeId as string));
+  const current = own ? withoutSameValueFields(saved, patch) : patch;
   await requireEmployeeTransferFields(
     tx,
     ctx,
@@ -154,5 +160,14 @@ export async function requireEmployeeTransferBusiness(
     current?.fields ?? {},
   );
   await requireTrustedSavedFields(tx, ctx, businessId);
+  await authorizePatch?.(current);
+  if (authorizePatch && own && current?.fields && ctx.authorize)
+    await requireEmployeeTransferReferences(
+      tx,
+      { authorize: ctx.authorize, clock: () => ctx.now },
+      ctx,
+      current.effectiveDate ?? (payload.effectiveDate as string),
+      current.fields,
+    );
   return current;
 }

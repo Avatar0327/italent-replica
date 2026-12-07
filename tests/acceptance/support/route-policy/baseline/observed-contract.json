@@ -16749,6 +16749,7 @@
           "transferBusinessContext"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -24960,6 +24961,9 @@
         "button": [
           "object.button"
         ],
+        "domain": [
+          "transfer.initiator"
+        ],
         "fieldsIn": [
           "requireEmploymentWrite"
         ],
@@ -25773,6 +25777,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -25827,7 +25832,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -31392,6 +31399,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",

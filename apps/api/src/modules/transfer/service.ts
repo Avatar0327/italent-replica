@@ -33,6 +33,7 @@ import {
 } from './access.js';
 import { readTransferCatalog, readTransferSettings, resolveTransferForm } from './configuration.js';
 import { requireEmployeeTransferFields } from './employee-policy.js';
+import { requireEmployeeTransferReferences, type EmployeeReferenceDeps } from './employee-references.js';
 import { dutySubordinateIds, normalizeLinkage, type LinkageOptions } from './linkage/input.js';
 import { saveNewTransferLinkage, type LinkageTarget } from './linkage/service.js';
 import type { LinkageAccess } from './linkage/access.js';
@@ -174,7 +175,13 @@ export async function transferTargetContext(
     : ctx;
 }
 
-export async function createTransfer(tx: Tx, ctx: EmploymentContext, employeeId: string, input: TransferInput) {
+export async function createTransfer(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  input: TransferInput,
+  referenceDeps: EmployeeReferenceDeps,
+) {
   if (input.initiator === 'employee') ctx = { ...ctx, selfServiceEmployeeId: employeeId };
   ctx = { ...ctx, managerTransfer: input.initiator === 'manager' };
   // F-008 / org/locks.ts：参与员工闭包 → 业务 → 组织 → 编制 → 审批实例；锁内重验关系/范围。
@@ -192,6 +199,14 @@ export async function createTransfer(tx: Tx, ctx: EmploymentContext, employeeId:
   const sourceContext = { ...ctx, transferTarget: undefined };
   ctx = await transferTargetContext(tx, sourceContext, employeeId, input, prepared.fields.departmentId);
   await requireTransferWrite(ctx, input);
+  if (input.initiator === 'employee')
+    await requireEmployeeTransferReferences(
+      tx,
+      referenceDeps,
+      ctx,
+      input.employment.effectiveDate,
+      input.employment.fields,
+    );
   if (input.employment.mode === 'direct') await requireDirectTransfer(tx, ctx);
   const form = await resolveTransferForm(tx, ctx.tenantId, input.employment.formId);
   // F-181a：暂存按（经办人 × 员工）一份——暂存 / 提交先换掉自己旧的暂存单（同事务，失败整体回滚）。

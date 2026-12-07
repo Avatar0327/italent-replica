@@ -53,6 +53,7 @@ export function projectEmployeeDisplay(
 }
 
 export interface EmployeeFilters {
+  readonly ids?: readonly string[];
   readonly view?: 'labor';
   readonly status?: EmployeeStatus;
   readonly employeeStatus?: number;
@@ -178,6 +179,7 @@ export async function listEmployees(
   return rowsOf<Employee>(
     await tx.execute(sql`
     SELECT * FROM (${employeeQuery(tenantId, asOf, scope, filters.view === 'labor')}) employee WHERE true
+      ${filters.ids ? sql`AND id=ANY(${`{${filters.ids.join(',')}}`}::uuid[])` : sql``}
       ${filters.status ? sql`AND status=${filters.status}` : sql``}
       ${filters.employeeStatus === undefined ? sql`` : sql`AND "employeeStatus"=${filters.employeeStatus}`}
       ${filters.entryStatus === undefined ? sql`` : sql`AND "entryStatus"=${filters.entryStatus}`}

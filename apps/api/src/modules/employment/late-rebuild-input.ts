@@ -24,6 +24,7 @@ import {
   type RebuildStep,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment } from './context.js';
 import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
@@ -75,7 +76,7 @@ import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED, type LateWindow } from './late-transfer.js';
 import { finalTimelineOrder, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
-import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
+import { loadEmploymentCycle, materializeEmploymentRecord, projectRecordLanding } from './write-service.js';
 
 interface TimelineRow {
   readonly id: string;
@@ -677,27 +678,48 @@ async function plan(
   records: RebuildInput['records'],
   a: string,
   { facts, derivations, available, configs }: PlanCaches,
+  record: EmploymentRecord | null,
 ) {
-  for (;;) {
-    const result = planLateRebuild(
-      records,
-      input.predecessor,
-      business.id,
-      facts,
-      input.pendingCycleEmployType,
-      derivations,
-    );
-    if ('steps' in result) return result.steps;
-    for (const fact of result.missing) {
-      const key = rebuildFactKey(fact);
-      if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
-    }
-    for (const derive of result.derive) {
-      const key = rebuildDerivationKey(derive);
-      if (!derivations.has(key))
-        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.final));
+  async function stepsFor(rows: Plan[0], predecessor: Plan[1]) {
+    for (;;) {
+      const result = planLateRebuild(rows, predecessor, business.id, facts, input.pendingCycleEmployType, derivations);
+      if ('steps' in result) return result.steps;
+      for (const fact of result.missing) {
+        const key = rebuildFactKey(fact);
+        if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
+      }
+      for (const derive of result.derive) {
+        const key = rebuildDerivationKey(derive);
+        if (!derivations.has(key))
+          derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.final));
+      }
     }
   }
+  if (record || !(await isEmployeeTransfer(tx, ctx, business.id)))
+    return { steps: await stepsFor(records, input.predecessor), projectedLanding: undefined };
+
+  // F-029：本人调动的 L 先按实际插入点折叠落地值，其后各条再以折叠后的值为前驱规划（§6.3、§6.5.3）。
+  const index = records.findIndex(({ id }) => id === business.id);
+  const own = records[index]!;
+  const prefix = await stepsFor(records.slice(0, index), input.predecessor);
+  const previous = prefix.at(-1) ?? input.predecessor;
+  const base = (await stepsFor([{ ...own, derived: undefined }], previous))[0]!;
+  const effective = {
+    staffId: input.cycle,
+    predecessor: { id: previous.id, staffId: input.cycle, ...snapshots(previous.values) },
+  };
+  // 先折叠 L 的职位适用性，派生与后续复制都读取处置后的引用。
+  let projectedLanding = await projectRecordLanding(tx, ctx, business, effective, rebuiltLanding(base));
+  let landing = base;
+  if (own.derived?.length) {
+    const derived = (await stepsFor([{ ...own, values: values(projectedLanding), fields: [] }], previous))[0]!;
+    if (derived.origins.length) {
+      landing = { ...derived, origins: [...landing.origins, ...derived.origins] };
+      projectedLanding = await projectRecordLanding(tx, ctx, business, effective, rebuiltLanding(landing));
+    }
+  }
+  const following = await stepsFor(records.slice(index + 1), { id: landing.id, values: values(projectedLanding) });
+  return { steps: [...prefix, landing, ...following], projectedLanding };
 }
 
 /** 迟到命令命中的字段登记在来源行里时，版本号先用占位，L 落地后换成它当时的最新载荷版本（§4.4.2 #6）。 */
@@ -719,6 +741,13 @@ function originRows(step: AppliedStep): FieldOriginDraft[] {
     sourceBusinessId: origin.sourceRecordId,
     ...(origin.sourceVersionNo === LATE_VERSION_PLACEHOLDER ? { sourceVersionNo: step.late?.version } : {}),
   }));
+}
+
+function rebuiltLanding(step: RebuildStep) {
+  return {
+    ...snapshots(step.values),
+    origins: originRows(step).filter(({ originKind }) => originKind !== 'resolved'),
+  };
 }
 
 async function requireRebuildTarget(
@@ -900,21 +929,22 @@ export async function applyRebuildPlan(
   actor: RebuildActor,
 ) {
   const caches = planCaches();
-  const first = await plan(tx, ctx, business, input, input.records, a, caches);
+  const run = (records: RebuildInput['records']) => plan(tx, ctx, business, input, records, a, caches, record);
+  const { steps: first, projectedLanding: firstLanding } = await run(input.records);
   const custom = (await getCustomFieldsForInheritance(tx, ctx.tenantId))
     .filter(({ inherit }) => inherit)
     .map(({ id }) => id);
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
   const late = lateForwardOf(
     input.originalPredecessor,
-    snapshots(first.find(({ id }) => id === business.id)!.values),
+    firstLanding ?? snapshots(first.find(({ id }) => id === business.id)!.values),
     input.overlay,
     custom,
     business.id,
   );
-  const planned = late.command
-    ? await plan(tx, ctx, business, input, withLateCommand(input.records, late.command, input.forwardIds), a, caches)
-    : first;
+  const second = late.command ? await run(withLateCommand(input.records, late.command, input.forwardIds)) : undefined;
+  const planned = second?.steps ?? first;
+  const projectedLanding = second ? second.projectedLanding : firstLanding;
   const skips: LateSkip[] = [];
   const skipCache = new Map<string, boolean>();
   const preValues = new Map(first.map((step) => [step.id, snapshots(step.values)]));
@@ -938,7 +968,7 @@ export async function applyRebuildPlan(
   const inflightWarnings = await capacityProbes(tx, ctx, business.id, input, steps, inflight.targets, warnings);
   // L 先写：迟到命令登记在 L 的最新载荷版本上，其余目标的来源行都指向它。
   const own = steps.find(({ id }) => id === business.id)!;
-  await applyLanding(tx, ctx, business, record, input, a, own);
+  await applyLanding(tx, ctx, business, record, input, a, own, projectedLanding);
   const after = (await loadEmploymentRecord(tx, ctx.tenantId, business.id, a))!;
   if (after.staffId !== input.cycle) throw new AppError('CONFLICT', '重建的任职周期已变化');
   const before = input.originalPredecessor;
@@ -980,6 +1010,7 @@ async function applyLanding(
   input: RebuildInput,
   a: string,
   step: AppliedStep,
+  projectedLanding: Awaited<ReturnType<typeof projectRecordLanding>> | undefined,
 ) {
   const next = snapshots(step.values);
   const origins = originRows(step);
@@ -1003,6 +1034,6 @@ async function applyLanding(
   }
   await materializeEmploymentRecord(tx, ctx, business, {
     forwardUpdate: false,
-    rebuilt: { ...next, origins: origins.filter(({ originKind }) => originKind !== 'resolved') },
+    ...(projectedLanding ? { projectedLanding } : { rebuilt: rebuiltLanding(step) }),
   });
 }
