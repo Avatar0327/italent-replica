@@ -1,10 +1,10 @@
 /**
- * 第 2 轮（S1-P2-01 / S1-P2-02 / P3；DEC-278 补登“不豁免未落地申请”）：
- * - 迟到执行的窄口径 fail-closed 对未落地的迟到调动同样生效：审批落地、定时生效、HR 重试三类入口都按
- *   [计划日, 实际执行日) 判定；区间内的其他申请不分状态（草稿 / 审批中 / 已驳回 / 已批准未落地）都算；
- * - REBUILD_REQUIRED 的 blockers 不受 DEC-112 前序失败门禁挂起：后一笔区间为空先顺延，HR 再重试前一笔即成功；
- * - 区间内记录超过上限时仍记 REBUILD_REQUIRED，blockers 截断并标记 truncated。
- * 每例比对任职 / 载荷版本 / 时间轴（占编由它投影）/ 人员状态 / 调编占用的前后快照。
+ * 第 2 轮（S1-P2-01 / S1-P2-02 / P3；DEC-278）在 S5′（DEC-1128）后的口径：
+ * - 设计 §10.2 条件 b 取消：区间 [计划日, 实际执行日) 内的其他申请（草稿 / 审批中 / 已驳回 / 已批准未落地）、
+ *   已落地的直接调动 / 转正，都不再记需重建，迟到执行自动重建并落地——在途申请是向后更新的候选，值对不上就原样保留；
+ * - 两笔带联动的迟到调动（含同一下属上的联动）按计划日先后都落地，不再挂起 / 失败，跨对象结果与按期执行一致；
+ * - 仍记 REBUILD_REQUIRED 的只有离职 / 退休等仍由 HR 处理的区间记录（条件 g、h 与离职属 S6′ 范围）；
+ * - 区间内记录超过上限时 lateWindowBlockers 仍截断并标记 truncated（该函数仍用于其余阻断判断）。
  */
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
@@ -182,8 +182,23 @@ async function expectRebuildRequired(
   expect(events.some((event) => event.action === 'employment.transfer.rescheduled')).toBe(false);
 }
 
+/** S5′ 整单拒绝（DEC-178、DEC-1016）：审批人没有任职范围，值匹配会改写的候选对其不可见 → 零写入，记 RULE_REJECTED。 */
+async function expectOutOfScopeRejected(w: ActivationWorld, late: { id: string }, affected: number) {
+  expect((await w.business(late.id)).activation).toMatchObject({
+    status: 'failed',
+    failureReason: 'RULE_REJECTED',
+    failureCount: 1,
+  });
+  const failed = (await w.auditEvents(late.id)).filter((event) => event.action === 'employment.activation.failed');
+  expect(failed).toHaveLength(1);
+  expect(failed[0]!.after).toMatchObject({
+    reason: 'RULE_REJECTED',
+    detail: { code: 'LINKED_RECORD_OUT_OF_SCOPE', affected },
+  });
+}
+
 it.each(STATES)(
-  'S1-P2-01 审批落地：区间内有未落地申请（%s）→ 批准成功但不落地，记需重建待 HR，任职不变',
+  'S1-P2-01 审批落地：区间内有未落地申请（%s）→ S5′ 起不再记需重建；审批人无范围时候选不可见，整单拒绝、零写入',
   async (state) => {
     const w = await activationWorld(database().db, `org32r2apv-${state}`);
     const person = await w.hired();
@@ -191,79 +206,63 @@ it.each(STATES)(
     const other = await application(w, person.employee.id, '2026-10-08', state);
     const before = await snapshot(w, person.employee.id);
     expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
-    await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
+    await expectOutOfScopeRejected(w, late, 1);
     expect(await snapshot(w, person.employee.id)).toEqual(before);
-    expect((await w.business(other.id)).status).toBe(state);
+    expect(await w.business(other.id)).toMatchObject({ status: state, fields: { place: '申请地点' } });
   },
 );
 
 it.each(UNMATERIALIZED)(
-  'S1-P2-01 定时生效与 HR 重试：已批准申请迟到执行，区间内有未落地申请（%s）→ 记需重建，重试仍失败',
+  'S1-P2-01 定时生效：已批准申请迟到执行，区间内有未落地申请（%s）→ S5′ 起自动重建并落地，申请原样保留',
   async (state) => {
     const w = await activationWorld(database().db, `org32r2sch-${state}`);
     const person = await w.hired();
     const late = await w.approve(await lateApplication(w, person.employee.id), '2026-10-01T02:00:00Z');
     expect(late.status).toBe('approved');
     const other = await application(w, person.employee.id, '2026-10-08', state);
-    const before = await snapshot(w, person.employee.id);
     expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({
-      activated: [],
-      failed: [late.id],
+      activated: [late.id],
+      failed: [],
       errors: [],
     });
-    await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
-    expect(await snapshot(w, person.employee.id)).toEqual(before);
-    const retried = await w.retry(late, '2026-10-11T01:00:00Z');
-    expect(retried.status, await retried.clone().text()).toBe(200);
-    await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-11' }, 2);
-    expect(await snapshot(w, person.employee.id)).toEqual(before);
-    expect((await w.business(other.id)).status).toBe(state);
+    expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
+    expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({ fields: { departmentId: w.to.id } });
+    expect(await w.business(other.id)).toMatchObject({ status: state, fields: { place: '申请地点' } });
   },
 );
 
-it('S1-P2-02 后一笔为已批准未落地申请：不被前序失败门禁挡住、区间为空先顺延；HR 重试前一笔后按原计划日排序', async () => {
+it('S1-P2-02 后一笔为已批准未落地申请：S5′ 起两笔都落地，按原计划日排序，后一笔的“变更前”读到前一笔', async () => {
   const w = await activationWorld(database().db, 'org32r2approved');
   const person = await w.hired();
   const late = await w.approve(await lateApplication(w, person.employee.id), '2026-10-01T02:00:00Z');
   const other = await application(w, person.employee.id, '2026-10-08', 'approved');
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
-  expect(run).toMatchObject({ failed: [late.id], errors: [] });
-  expect(run.activated).toEqual([other.id]);
-  await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  expect((await w.business(other.id)).activation).toMatchObject({ status: 'effective' });
-  expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({
-    effectiveDate: '2026-10-10',
-    isCurrent: true,
-  });
-  const retried = await w.retry(late, '2026-10-10T02:00:00Z');
-  expect(retried.status, await retried.clone().text()).toBe(200);
-  expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+  expect(run).toMatchObject({ failed: [], errors: [] });
+  expect([...run.activated].sort()).toEqual([late.id, other.id].sort());
   const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
     (r) => r.effectiveDate === '2026-10-10',
   );
   expect(sameDay.map((r) => r.id)).toEqual([late.id, other.id]);
   expect(sameDay.find((r) => r.isCurrent)?.id).toBe(other.id);
-  // 前一笔补插在后一笔之前：R1 向后更新把后一笔的部门从调出部门改为调入部门，后一笔的“变更前”读到前一笔。
   expect(departmentBefore(await w.session.record(other.id, '2026-10-10'))).toBe(w.to.id);
 });
 
 it.each(['rejected', 'approved'] as const)(
-  'P3 已落地的直接未来调动：区间内有%s的申请 → 记需重建待 HR',
+  'P3 已落地的直接未来调动：区间内有%s的申请 → S5′ 起照常迟到落地',
   async (state) => {
     const w = await activationWorld(database().db, `org32r2direct-${state}`);
     const person = await w.hired();
     const late = await lateDirect(w, person.employee.id, w.to.id);
     const other = await application(w, person.employee.id, '2026-10-08', state);
-    const before = await snapshot(w, person.employee.id);
     const run = await w.runScheduler('2026-10-10T01:00:00Z');
-    expect(run).toMatchObject({ failed: [late.id], errors: [] });
-    await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
+    expect(run).toMatchObject({ failed: [], errors: [] });
+    expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
     if (state === 'rejected') {
-      expect(await snapshot(w, person.employee.id)).toEqual(before);
+      expect(run.activated).toEqual([]);
       expect((await w.business(other.id)).status).toBe('rejected');
       return;
     }
-    // 已批准的后笔是前序失败的 blocker：不挂起，区间为空照常顺延落地。
+    // 已落地的直接调动不计入 activated；已批准的后笔随后照常顺延落地，现行值是它。
     expect(run.activated).toEqual([other.id]);
     expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({
       effectiveDate: '2026-10-10',
@@ -340,21 +339,27 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
     ]);
     return;
   }
+  if (kind !== 'leave') {
+    // S5′：区间内已落地的直接调动 / 转正是独立业务，成为向后更新的候选；迟到执行自动重建并落地，不再记需重建。
+    if (entry === 'approval') await w.approve(late, '2026-10-10T01:00:00Z');
+    else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
+    if (entry === 'approval') {
+      // 区间内的直接调动 / 转正沿用调出部门（值与 L 的“变更前”相同），是向后更新的候选；审批人无范围 → 整单拒绝、零写入。
+      await expectOutOfScopeRejected(w, late, 1);
+      return;
+    }
+    expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+    expect((await w.business(late.id)).activation).not.toMatchObject({ status: 'failed' });
+    expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({ fields: { departmentId: w.to.id } });
+    const events = await w.auditEvents(late.id);
+    expect(events.some((event) => event.action === 'employment.activation.failed')).toBe(false);
+    return;
+  }
+  // 离职 / 退休在 L 之前仍由 HR 处理（S5′ 不改，设计 §10.2 与 S6′ 范围）。
   const before = await snapshot(w, person.employee.id);
   if (entry === 'approval') expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
   else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
   await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  if (kind === 'transfer' && entry === 'scheduler') {
-    // 区间内的直接调动本身也迟到：它是前一笔的 blocker、区间为空照常顺延；HR 重试前一笔后按原计划日排在前。
-    expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ effectiveDate: '2026-10-10' });
-    const retried = await w.retry(late, '2026-10-10T02:00:00Z');
-    expect(retried.status, await retried.clone().text()).toBe(200);
-    const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
-      (r) => r.effectiveDate === '2026-10-10',
-    );
-    expect(sameDay.map((r) => r.id)).toEqual([late.id, other.id]);
-    return;
-  }
   expect(await snapshot(w, person.employee.id)).toEqual(before);
   expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ id: other.id, isCurrent: true });
 });
@@ -392,12 +397,10 @@ async function expectLinkageApplied(
     });
   }
 }
-/** 两笔触及同一个下属 → 有跨对象联动依赖，不豁免（设计 §2.5）。 */
-const dependent = (first: Link, second: Link) => first === 'subordinate' && second === 'subordinate';
 
 const MATRIX = LINKS.flatMap((first) => LINKS.map((second) => [first, second] as const));
 it.each(MATRIX)(
-  'S1-P2-02 两笔带联动的迟到调动（前 %s / 后 %s）：后笔不被挂起、区间为空先顺延；重试前笔成功并按原计划日排序',
+  'S1-P2-02 两笔带联动的迟到调动（前 %s / 后 %s）：S5′ 起都落地，按原计划日排序，跨对象结果与按期执行一致',
   async (first, second) => {
     const w = await activationWorld(database().db, `org32r2lnk-${first}-${second}`);
     const finalOrg = await w.session.org('最终部门', { establishedOn: '2026-01-01' });
@@ -406,33 +409,11 @@ it.each(MATRIX)(
     const one = await linkedTransfer(w, person.employee.id, w.to.id, '2026-10-05', first, subordinate.employee.id);
     const two = await linkedTransfer(w, person.employee.id, finalOrg.id, '2026-10-07', second, subordinate.employee.id);
     const run = await w.runScheduler('2026-10-10T01:00:00Z');
-    expect(run).toMatchObject({ failed: [one.id], errors: [] });
-    if (dependent(first, second)) {
-      // S2-P2-02：同一下属上的联动有先后依赖，后笔不先顺延——维持 DEC-112 门禁挂起，下属经理不变，交 HR 处理。
-      expect(run).toMatchObject({ activated: [], suspended: [two.id] });
-      expect((await w.business(two.id)).activation).toMatchObject({
-        status: 'suspended',
-        failureReason: 'PREDECESSOR_FAILED',
-        blockedByBusinessId: one.id,
-      });
-      expect(await managerOf(w, subordinate.hire.id)).toBeNull();
-      expect((await w.retry(two, '2026-10-10T02:00:00Z')).status).toBe(409);
-      expect((await w.retry(one, '2026-10-10T03:00:00Z')).status).toBe(200);
-      await expectRebuildRequired(w, one, [two.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
-      expect(await managerOf(w, subordinate.hire.id)).toBeNull();
-      return;
+    expect(run).toMatchObject({ failed: [], suspended: [], errors: [] });
+    expect(run.activated).toEqual([one.id, two.id]);
+    for (const business of [one, two]) {
+      expect((await w.business(business.id)).activation).toMatchObject({ status: 'effective' });
     }
-    // 带联动的后笔不是 reminderOnly：不因前序失败挂起，顺延落地后计入 activated。
-    expect(run.activated).toEqual([two.id]);
-    await expectRebuildRequired(w, one, [two.id], { planned: '2026-10-05', execution: '2026-10-10' });
-    expect((await w.business(two.id)).activation).toMatchObject({ status: 'effective' });
-    expect(await w.session.record(two.id, '2026-10-10')).toMatchObject({
-      effectiveDate: '2026-10-10',
-      isCurrent: true,
-    });
-    const retried = await w.retry(one, '2026-10-10T02:00:00Z');
-    expect(retried.status, await retried.clone().text()).toBe(200);
-    expect((await w.business(one.id)).activation).toMatchObject({ status: 'effective' });
     const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
       (r) => r.effectiveDate === '2026-10-10',
     );

@@ -14,7 +14,6 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { activateWithJudgement } from '../../apps/api/src/modules/employment/activation-checks.js';
 import { pendingActivations } from '../../apps/api/src/modules/employment/activation-store.js';
-import { versions } from './AC-JOB-sequence-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
 import { tenantApi } from './support/tenant-api.js';
@@ -33,19 +32,6 @@ function context(w: ActivationWorld, at: string) {
     now: new Date(at),
     commandId: randomUUID(),
     expectedRevision: 0,
-  };
-}
-
-/** 失败 / 挂起会递增业务 revision（HR 须基于最新结果重试），任职比对时去掉它。 */
-const withoutRevision = (record: object) =>
-  Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'revision'));
-
-/** 任职（不含 revision）、载荷版本、人员状态：被拒绝或挂起的执行不得写入任何任职数据。 */
-async function snapshot(w: ActivationWorld, employeeId: string) {
-  return {
-    records: (await w.session.records(employeeId, '2026-10-12')).map(withoutRevision),
-    versions: await versions(w.db, w.session.tenant.id, employeeId),
-    employeeStatus: (await w.session.getEmployee(employeeId)).status,
   };
 }
 
@@ -146,51 +132,32 @@ it('对照组：三笔按期执行 → T1 把 S 的经理写为 M，T2 把 U 的
   expect(await managerOf(w, u.hire.id)).toBe(m.employee.id);
 });
 
-it('S3-P2-01 三笔队列：T2 是最近一次失败且与 T3 无关，但 T3 与 T1 触及同一下属 → T3 仍按 T1 挂起；重试不改 S 的经理', async () => {
-  const { w, m, s, u, t1, t2, t3 } = await chainScene('org32r4chain');
-  const before = await snapshot(w, m.employee.id);
+it('S3-P2-01 三笔队列：S5′ 起 T1、T3 照常迟到落地；T2 仍因 T1 已重排的后续落地（条件 g，S6′ 范围）记需重建', async () => {
+  const { w, r, s, u, t1, t2, t3 } = await chainScene('org32r4chain');
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
-  expect(run).toMatchObject({ activated: [], failed: [t1.id, t2.id], suspended: [t3.id], errors: [] });
-  await expectRebuildRequired(w, t1, [t2.id, t3.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  await expectRebuildRequired(w, t2, [t3.id], { planned: '2026-10-07', execution: '2026-10-10' });
-  await expectSuspended(w, t3, t1);
-  expect(await managerOf(w, s.hire.id)).toBe(m.employee.id);
+  expect(run).toMatchObject({ failed: [t2.id], suspended: [], errors: [] });
+  expect(run.activated.sort()).toEqual([t1.id, t3.id].sort());
+  for (const t of [t1, t3]) expect((await w.business(t.id)).activation).toMatchObject({ status: 'effective' });
+  // T1 把 S 的经理写为 M，T3 再把 S 转交给 R；T2 没落地，U 的经理仍空。
+  expect(await managerOf(w, s.hire.id)).toBe(r.employee.id);
   expect(await managerOf(w, u.hire.id)).toBeNull();
-  expect(await snapshot(w, m.employee.id)).toEqual(before);
-  // HR 依次重试：T3 不能越过失败的 T1；T2、T1 的区间仍含后笔 → 再记需重建。S 的经理始终是 M——按期执行时最终为 R，
-  // 但 F-036 前这组只能由 HR 处理，任何一笔都不得以倒序落地（先 T3 再 T1 会把 S 的经理写回 M 并覆盖转交结果）。
-  const retriedT3 = await w.retry(t3, '2026-10-10T02:00:00Z');
-  expect(retriedT3.status).toBe(409);
-  expect(await retriedT3.json()).toMatchObject({
-    error: { details: { reason: PREDECESSOR_FAILED, blockedByBusinessId: t1.id } },
-  });
-  const retriedT2 = await w.retry(t2, '2026-10-10T03:00:00Z');
-  expect(retriedT2.status, await retriedT2.clone().text()).toBe(200);
-  await expectRebuildRequired(w, t2, [t3.id], { planned: '2026-10-07', execution: '2026-10-10' }, 2);
-  await expectSuspended(w, t3, t1);
-  const retriedT1 = await w.retry(t1, '2026-10-10T04:00:00Z');
-  expect(retriedT1.status, await retriedT1.clone().text()).toBe(200);
-  await expectRebuildRequired(w, t1, [t2.id, t3.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
-  await expectSuspended(w, t3, t1);
-  expect(await managerOf(w, s.hire.id)).toBe(m.employee.id);
-  expect(await managerOf(w, u.hire.id)).toBeNull();
-  expect(await snapshot(w, m.employee.id)).toEqual(before);
-  // t1 / t2 失败，t3 因 t1 挂起，三条都在待办里
-  expect((await w.todos()).map((item) => item.id)).toEqual([t1.id, t2.id, t3.id]);
+  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'failed', failureReason: REBUILD_REQUIRED });
+  expect((await w.todos()).map((item) => item.id)).toEqual([t2.id]);
 });
 
-it('S3-P2-01 已落地直接调动的生效入口与申请 activate 端口同一套前序复核：前序失败未修正时拒绝执行、不动下属经理', async () => {
-  const { w, m, s, t1, t2, t3 } = await chainScene('org32r4entry');
-  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [t1.id, t2.id], suspended: [t3.id] });
+it('S3-P2-01 已落地直接调动的生效入口与申请 activate 端口同一套前序复核：前序失败未修正时拒绝执行、不动角色持有人', async () => {
+  // S5′ 之后链式夹具的前序不再失败；仍记需重建的是部门延迟继承的角色夹具（T1 失败、T2 挂起）。
+  const { w, m, t1, t2 } = await roleScene('org32r4entry', ROLES[0], 'direct');
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [t1.id], suspended: [t2.id] });
   const ctx = context(w, '2026-10-10T02:00:00Z');
   const failure = await withTenant(w.db, w.session.tenant.id, async (tx) => {
-    const item = (await pendingActivations(tx, ctx, m.employee.id)).find((entry) => entry.id === t3.id)!;
+    const item = (await pendingActivations(tx, ctx, m.employee.id)).find((entry) => entry.id === t2.id)!;
     return activateWithJudgement(tx, ctx, item);
   });
   expect(failure).toMatchObject({ reason: 'RULE_REJECTED', detail: { rule: 'ACTIVATION_PREDECESSOR_PENDING' } });
-  expect(await managerOf(w, s.hire.id)).toBe(m.employee.id);
-  expect((await w.outboxEvents(t3.id)).map((event) => event.eventType)).not.toContain('employment.transfer.linked');
-  expect(await w.session.record(t3.id, '2026-10-10')).toMatchObject({ effectiveDate: '2026-10-08' });
+  expect((await orgRoles(w, w.from.id)).head).toBe(m.employee.id);
+  expect((await w.outboxEvents(t2.id)).map((event) => event.eventType)).not.toContain('employment.transfer.linked');
+  expect(await w.session.record(t2.id, '2026-10-10')).toMatchObject({ effectiveDate: '2026-10-07' });
 });
 
 const ROLES = [

@@ -65,7 +65,7 @@ async function expectRebuildRequired(
   expect(blockers.sort()).toEqual([...blockerIds].sort());
 }
 
-it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核区间；T2 区间只剩带人工覆盖的组织调整 → 重建后落地，T1 仍被未落地的 T2 挡住，HR 重试仍需重建', async () => {
+it('S2-P2-01 已顺延未落地的申请同日再执行：S5′ 起 T1 带着未落地的 T2 直接落地，T2 因组织调整已被重建过一次而需重建', async () => {
   const w = await activationWorld(database().db, 'org32r3deferred');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -85,20 +85,21 @@ it('S2-P2-01 已顺延未落地的申请同日再执行：按原计划日复核�
   const before = await snapshot(w, person.employee.id);
   expect(before.records.map((r) => r.kind)).toEqual(['hire', 'org_adjustment']);
   // F-036 S3′（DEC-278②）：原先带人工覆盖的组织调整让两笔都记 REBUILD_REQUIRED；现在它可重建。
-  // 同日调度：T1 的区间含 T2（未落地的申请）与组织调整，仍需重建；T2 是 T1 的 blocker、不挂起，
-  // 按它自己的原计划区间 [10-07, 10-10) 复核，只剩可重建的组织调整 → 重建后落地，不得因最新载荷已是当天而跳过复核。
+  // 同日调度（S5′）：T1 的区间含未落地的 T2 与可重建的组织调整，不再需重建——T1 先落地并重建组织调整，T2 作为在途申请
+  // 按值匹配（工作地 T2 与前驱值不同，不命中）。T2 随后按自己的原计划区间 [10-07, 10-10) 复核，区间里的组织调整已被 T1
+  // 重建过一次，第二次重建属于 S6′，此前维持 fail-closed。
   expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
-    activated: [t2.id],
-    failed: [t1.id],
+    activated: [t1.id],
+    failed: [t2.id],
     errors: [],
   });
-  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'effective' });
-  await expectRebuildRequired(w, t1, [t2.id, adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  // HR 重试：T2 已落地（原计划日 10-07 仍在 T1 的区间内），属于第二笔迟到落地，S6′ 之前维持 fail-closed：
-  // T1 再次记 REBUILD_REQUIRED，blockers 只剩组织调整，不覆盖已落地的 T2。
-  const retriedT1 = await w.retry(t1, '2026-10-10T04:00:00Z');
-  expect(retriedT1.status, await retriedT1.clone().text()).toBe(200);
-  await expectRebuildRequired(w, t1, [adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
+  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
+  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
+  // HR 重试 T2：区间里的组织调整仍是被 T1 重建过的版本，继续需重建；T1 不受影响。
+  const retriedT2 = await w.retry(t2, '2026-10-10T04:00:00Z');
+  expect(retriedT2.status, await retriedT2.clone().text()).toBe(200);
+  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' }, 2);
+  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
 });
 
 // 设计 §10.2 条件 e（S4′ 起不再挡）：窗口内的组织调整生成后，HR 更正了当时仍是当前记录的入职，留下一条来源在前、
@@ -172,9 +173,10 @@ it('S2-P2-01 条件 e（S4′）：已顺延未落地的申请，区间内有要
 });
 
 // 第 3 轮（第 2 轮审查 P2-6）：已顺延但未落地的 T2，最新载荷日已是执行当天；它的原计划区间 [10-07, 10-10) 里留有
-// 要重放的传播命令。S4′ 起传播命令不再挡 T2；T1 的窗口里仍有独立业务 T2（条件 b），照旧记需重建。
-// 若段 ① 误取最新载荷日，T2 的区间为空，组织调整不会被重建，更正值就丢了：所以断言落地后组织调整仍是更正值。
-it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有要重放的传播命令 → T2 自动重建落地，T1 仍被 T2 挡住', async () => {
+// 要重放的传播命令。S4′ 起传播命令不再挡；S5′ 起 T1 窗口里的独立业务 T2 也不再挡，T1 先落地并重建组织调整，
+// 更正值由 T1 的重建重放保住；T2 随后因组织调整已被重建过一次而需重建（S6′ 才开放第二次重建）。
+// 若段 ① 误取最新载荷日，T1 的区间为空，组织调整不会被重建，更正值就丢了：所以断言落地后组织调整仍是更正值。
+it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有要重放的传播命令 → T1 自动重建落地并保住更正值，T2 待第二次重建', async () => {
   const w = await activationWorld(database().db, 'org32r3deferredreplay');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -198,31 +200,24 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
 
   expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
-    activated: [t2.id],
-    failed: [t1.id],
+    activated: [t1.id],
+    failed: [t2.id],
     errors: [],
   });
-  await expectRebuildRequired(w, t1, [t2.id, adjustment.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'effective' });
+  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
+  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
   expect((await w.session.record(adjustment.id)).fields).toMatchObject({ place: '更正地点', remarks: '更正备注' });
   const landed = await landingState(w.db, w.session.tenant.id, person.employee.id);
   expect(
     landed.origins.filter((row) => row.id === adjustment.id && row.field === 'preset:remarks').at(-1),
-    '备注：T2 按原区间重建，改接入职的更正值',
+    '备注：T1 按原区间重建，改接入职的更正值',
   ).toMatchObject({ kind: 'copy', source: person.hire.id, value: '更正备注' });
-  expect((await w.session.record(t2.id)).fields.place).toBe('T2');
-  // 失败的 T1 不写任何东西：T1 的载荷与来源行仍只有申请时的那些，组织调整的工作地来源行与重放前逐行相同。
+  expect((await w.session.record(t1.id)).fields.place).toBe('T1');
+  // 失败的 T2 不写任何东西：T2 的载荷与来源行仍只有申请时的那些。
   const placeRows = (s: typeof landed, id: string) =>
     s.origins.filter((row) => row.id === id && row.field === 'preset:place');
-  expect(placeRows(landed, adjustment.id).slice(0, placeRows(before, adjustment.id).length)).toEqual(
-    placeRows(before, adjustment.id),
-  );
-  expect(placeRows(landed, adjustment.id).slice(placeRows(before, adjustment.id).length)).toMatchObject([
-    { kind: 'fallback' },
-    { kind: 'copy', source: person.hire.id, value: '更正地点' },
-  ]);
-  expect(landed.payloads.filter((row) => row.id === t1.id)).toEqual(before.payloads.filter((row) => row.id === t1.id));
-  expect(placeRows(landed, t1.id)).toEqual(placeRows(before, t1.id));
+  expect(landed.payloads.filter((row) => row.id === t2.id)).toEqual(before.payloads.filter((row) => row.id === t2.id));
+  expect(placeRows(landed, t2.id)).toEqual(placeRows(before, t2.id));
 });
 
 /** 主管 M、接收人 R 入职；下属 S 入职并汇报给 M。 */
@@ -283,24 +278,13 @@ it('对照组：按期执行时 T1 先把 S 的经理写为 M，T2 再把 S 转�
   expect(await managerOf(w, s.hire.id)).toBe(r.employee.id);
 });
 
-it('S2-P2-02 两笔触及同一下属：有跨对象联动依赖，后笔不豁免、维持前序门禁挂起；S 的经理不被倒序执行覆盖', async () => {
-  const { w, m, s, t1, t2 } = await managerScene('org32r3dependent');
+it('S2-P2-02 两笔触及同一下属：S5′ 起前笔不再因区间内的后笔而失败，按计划日先后执行，S 的经理最终为 R', async () => {
+  const { w, r, s, t1, t2 } = await managerScene('org32r3dependent');
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
-  expect(run).toMatchObject({ activated: [], failed: [t1.id], suspended: [t2.id], errors: [] });
-  await expectRebuildRequired(w, t1, [t2.id], { planned: '2026-10-05', execution: '2026-10-10' });
-  expect((await w.business(t2.id)).activation).toMatchObject({
-    status: 'suspended',
-    failureReason: 'PREDECESSOR_FAILED',
-    blockedByBusinessId: t1.id,
-  });
-  expect(await managerOf(w, s.hire.id)).toBe(m.employee.id);
-  // 被挂起的后笔不能越过失败的前序单独重试；前序重试仍因后笔在区间内记需重建，交 HR 处理（F-036 前）。
-  expect((await w.retry(t2, '2026-10-10T02:00:00Z')).status).toBe(409);
-  const retried = await w.retry(t1, '2026-10-10T03:00:00Z');
-  expect(retried.status, await retried.clone().text()).toBe(200);
-  await expectRebuildRequired(w, t1, [t2.id], { planned: '2026-10-05', execution: '2026-10-10' }, 2);
-  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'suspended' });
-  expect(await managerOf(w, s.hire.id)).toBe(m.employee.id);
-  // 待办：失败的 t1 与因前序失败挂起的 t2 各一条（离职设计 §10.1：挂起项同样出现在 HR 待办）
-  expect((await w.todos()).map((item) => item.id)).toEqual([t1.id, t2.id]);
+  expect(run).toMatchObject({ failed: [], suspended: [], errors: [] });
+  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'effective' });
+  // 同日按原计划日排序（DEC-195①）：T1 先把 S 的经理写为 M，T2 再把 S 转交给 R，与按期执行的结果一致。
+  expect(await managerOf(w, s.hire.id)).toBe(r.employee.id);
+  expect((await w.todos()).map((item) => item.id)).toEqual([]);
 });

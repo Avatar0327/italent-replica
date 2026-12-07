@@ -16,7 +16,7 @@ const DAY = '2026-10-10';
  * HR 在 10-02 把 H 改成“丙地点”再改回“原地点”，两条命令（乙→丙、丙→原）当时都没命中它们（它们是“原地点”）。
  * L 在 10-10 落地后 O2 改复制 L（乙），只有重放命令才能再回到“原地点”（设计 §6.5.2 第 2 步，P2-1 越权场景）。
  */
-export async function operatorScene(db: Db, label: string, late = true, chain = false) {
+export async function operatorScene(db: Db, label: string, late = true, chain = false, candidate = false) {
   const w = await approvalWorld(db, label);
   const { tenant } = w;
   const from = await w.org('调出部门');
@@ -42,8 +42,19 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
     ],
   });
   const state = () => landingState(db, tenant.id, employee.id);
+  /** S5′：区间内没有组织调整，只有一条同员工的在途申请草稿（计划日 10-08，部门仍是调出部门）作为向后更新候选。 */
+  const inflight: { id?: string } = {};
   const prepare = async () => {
     if (!late) return;
+    if (candidate) {
+      const draft = await w.application(
+        employee.id,
+        { departmentId: from, place: '候选地点' },
+        { effectiveDate: '2026-10-08' },
+      );
+      inflight.id = draft.id;
+      return;
+    }
     let revision = org.revision;
     const rename = async (effectiveDate: string) => {
       const result = await w.json<{ revision: number }>(
@@ -88,7 +99,7 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
   if (!chain) await prepare();
   const before = await state();
   const targetIds = before.timeline.filter(({ id }) => id !== hire.id).map(({ id }) => id);
-  expect(targetIds).toHaveLength(late ? (chain ? 3 : 2) : 0);
+  expect(targetIds).toHaveLength(late && !candidate ? (chain ? 3 : 2) : 0);
   if (chain) {
     // 两条工作地命令发出时目标都是“原地点”，与各自的变动前值（甲 → 丙、丙 → 原地点）都不匹配：登记的命中数为 0，
     // 迟到重建里它们才命中，所以过滤“零命中命令”会让 O2 的来源断言失败。
@@ -108,7 +119,7 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
   const api = tenantApi(db, { authorize, clock: w.clock });
   const restrict = (
     orgIds: readonly string[],
-    { writePlace = true, currentEmployment = true, includeEmployee = false } = {},
+    { writePlace = true, currentEmployment = true, includeEmployee = false, deniedField = 'place' } = {},
   ) => {
     // 仅在命令事务内返回收窄后的任职权限，验证入口权限不能替代重建权限。
     const scope = orgScope(tenant.id, DAY, ...orgIds);
@@ -121,7 +132,7 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
         ],
       },
     };
-    rights.deny = writePlace ? undefined : deniesFieldWrite('place');
+    rights.deny = writePlace ? undefined : deniesFieldWrite(deniedField);
   };
   const approve = (body: object = {}, user = assignee.userId) =>
     api.request('POST', `/api/tenant/approval/tasks/${task!.id}/approve`, {
@@ -205,6 +216,7 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
     to,
     planned,
     application,
+    inflight,
     task: task!,
     before,
     targetIds,
