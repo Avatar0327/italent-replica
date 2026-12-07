@@ -695,73 +695,181 @@ describe('AC-ON-BE16-10 普通失败审计跨节点可读、游标续页不漏�
   });
 });
 
-// 第 13 轮审查 P2-1（同键在途）：同一办理人先用某个命令键留下普通 409 失败（任职类型过期版本删除，无成功台账），
-// 再用同键办理融入任务。实例表持锁时两种拒绝（无原单＋员工越范围 / 命中不可读原单）各在复核期间、回应前用同键
-// 回查两个出口：越范围一侧业务事务已退出而新审计未提交，命中侧仍在复核。两侧都须同形——不回退到旧失败记录。期望值手写
-describe('AC-ON-BE16-10 同键回查在拒绝在途期间两侧同形（第 13 轮审查 P2-1）', () => {
-  it.skipIf(testDbMode() !== 'pg')('F-120 与任职类型删除回查：两侧在途期间同形，审计提交后仍为同一结果', async () => {
-    const w = await world('inflight');
+// 第 13 轮审查 P2-1、第 14 轮审查 P2-1/P2-2（同键在途）：同一办理人先用某个命令键留下普通 409 失败（任职类型过期版本删除，
+// 无成功台账），再用同键办理融入任务。两种拒绝（无原单＋员工越范围 / 命中不可读原单）在途期间，用同键回查两个出口
+// （F-120、任职类型删除回查）须两侧同形、同耗时，不回退到旧失败记录；同键重叠的多笔按尝试登记，先结束的不清掉后一笔。期望值手写
+describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在途期间两侧同形（第 13、14 轮审查）', () => {
+  /** 留下旧失败的节点比读节点快 skew 毫秒（时间更晚的旧失败不会被后写的新审计盖住）。 */
+  const setup = async (label: string, keys: string[], skew = 0) => {
+    const w = await world(label);
     const { deny, apply } = await mutexCase(w);
     const type = await w.created(`${EMPLOYMENT_API}/employment-types`, {
       name: '合成待删类别',
       displayOrder: 1,
       effectiveDate: '2020-01-01',
     });
-    const keys = { range: 'f617c-fly-range', hit: 'f617c-fly-hit' };
-    for (const key of Object.values(keys)) {
-      const old = await w.request(w.hr.id, 'DELETE', `${EMPLOYMENT_API}/employment-types/${type.id}`, {
+    const writer = tenantApi(database().db, { clock: () => new Date(w.clock().getTime() + skew) });
+    for (const key of keys) {
+      const old = await writer.request('DELETE', `${EMPLOYMENT_API}/employment-types/${type.id}`, {
+        tenant: w.tenant.id,
+        user: w.hr.id,
         ifMatch: 0,
         idempotencyKey: key,
       });
       expect(old.status, await old.clone().text()).toBe(409);
+      const ledger = await w.rows(
+        sql`SELECT 1 FROM command_ledger WHERE tenant_id=${w.tenant.id} AND command_id=${key}`,
+      );
+      expect(ledger, '旧失败没有成功台账').toEqual([]);
     }
     await apply();
-    /** 两个按命令键读结果的出口：F-120 与任职类型删除回查（原版本 0）。 */
+    /** 两个按命令键读结果的出口并发调用：F-120 与任职类型删除回查（原版本 0），各带自己的耗时。 */
     const lookups = async (key: string) => {
-      const result = await w.request(w.hr.id, 'GET', resultOf(key));
-      const removed = await w.request(
-        w.hr.id,
-        'GET',
-        `${EMPLOYMENT_API}/employment-types/${type.id}/delete-result/${key}?revision=0`,
-      );
-      return { result: [result.status, await errorOf(result)], removed: [removed.status, await removed.json()] };
+      const timed = async (path: string) => {
+        const start = performance.now();
+        const response = await w.request(w.hr.id, 'GET', path);
+        return { status: response.status, body: await response.json(), ms: performance.now() - start };
+      };
+      const [result, removed] = await Promise.all([
+        timed(resultOf(key)),
+        timed(`${EMPLOYMENT_API}/employment-types/${type.id}/delete-result/${key}?revision=0`),
+      ]);
+      return {
+        shape: { result: [result.status, result.body], removed: [removed.status, removed.body] },
+        ms: [result.ms, removed.ms],
+      };
     };
     const expected = (key: string) => ({
-      result: [404, expect.objectContaining({ code: 'NOT_FOUND' })],
+      result: [404, { error: { code: 'NOT_FOUND', message: '没有找到本人发起的该命令结果' } }],
       removed: [200, { commandId: key, id: type.id, revision: 0, status: 'unknown' }],
     });
-    /** 另一连接对 approval_instances 持 ACCESS EXCLUSIVE 锁到请求返回；在途期间（起点后 400、700ms）各回查一次。 */
-    const inFlight = async (api: ReturnType<typeof apiWith>, key: string) => {
+    /** 另一连接对 table 持 ACCESS EXCLUSIVE 锁到 during 结束。 */
+    const holding = async <T>(table: string, during: () => Promise<T>) => {
       let release!: () => void;
       let locked!: () => void;
       const ready = new Promise<void>((resolve) => (locked = resolve));
       const holder = withTenant(database().db, w.tenant.id, async (tx) => {
-        await tx.execute(sql`LOCK TABLE approval_instances IN ACCESS EXCLUSIVE MODE`);
+        await tx.execute(sql.raw(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`));
         await new Promise<void>((resolve) => ((release = resolve), locked()));
       });
       await Promise.race([ready, holder]);
-      const start = performance.now();
       try {
-        const probes = [400, 700].map(async (at) => {
-          await new Promise((resolve) => setTimeout(resolve, start + at - performance.now()));
-          return lookups(key);
-        });
-        await deny(api, key);
-        return await Promise.all(probes);
+        return await during();
       } finally {
         release();
         await holder;
       }
     };
+    const count = async (query: ReturnType<typeof sql>) => (await w.rows<{ n: number }>(query))[0]!.n;
+    const audits = (key: string) =>
+      count(sql`SELECT count(*)::int AS n FROM audit_command_failures WHERE tenant_id=${w.tenant.id}
+        AND command_id=${key} AND outcome='business_failed' AND error_code='NOT_FOUND' AND http_status=404`);
+    const markers = () => count(sql`SELECT count(*)::int AS n FROM command_rejections_in_flight`);
+    return { w, deny, lookups, expected, holding, audits, markers };
+  };
+  const at = (start: number, offset: number) =>
+    new Promise((resolve) => setTimeout(resolve, Math.max(start + offset - performance.now(), 0)));
+
+  it('F-120 与任职类型删除回查：两侧在途期间同形，审计提交后各新增一条 404 审计', async () => {
+    const keys = { range: 'f617c-fly-range', hit: 'f617c-fly-hit' };
+    const { w, deny, lookups, expected, holding, audits, markers } = await setup('inflight', Object.values(keys));
+    /** 另一连接对 approval_instances 持锁到请求返回；在途期间（起点后 400、700ms）各回查一次。 */
+    const inFlight = (api: ReturnType<typeof apiWith>, key: string) =>
+      holding('approval_instances', async () => {
+        const start = performance.now();
+        const probes = [400, 700].map(async (offset) => (await at(start, offset), (await lookups(key)).shape));
+        await deny(api, key);
+        return Promise.all(probes);
+      });
     const range = await inFlight(apiWith(w, outOfScope()), keys.range);
     const hit = await inFlight(apiWith(w, detailPage(usingUser(w.hr.id))), keys.hit);
     expect(range, '越范围一侧').toEqual([expected(keys.range), expected(keys.range)]);
     expect(hit, '命中不可读原单一侧').toEqual([expected(keys.hit), expected(keys.hit)]);
-    expect(await lookups(keys.range)).toEqual(expected(keys.range));
-    expect(await lookups(keys.hit)).toEqual(expected(keys.hit));
-    const left = await withTenant(database().db, w.tenant.id, (tx) =>
-      tx.execute(sql`SELECT count(*)::int AS n FROM command_rejections_in_flight`),
-    );
-    expect(rowsOf<{ n: number }>(left)[0]!.n, '失败审计提交后在途标记已清除').toBe(0);
+    for (const key of Object.values(keys)) {
+      expect((await lookups(key)).shape, '结束后返回值').toEqual(expected(key));
+      expect(await audits(key), '两侧各新增一条 business_failed / NOT_FOUND / 404 审计').toBe(1);
+    }
+    expect(await markers(), '失败审计提交后在途标记已清除').toBe(0);
   });
+
+  it('回查在途标记时两侧数据库往返一致：标记表被锁住时，持锁复核与已放锁两侧耗时中位数差 < 50ms', async () => {
+    const keys = { range: 'f617c-time-range', hit: 'f617c-time-hit' };
+    const { w, deny, lookups, expected, holding } = await setup('timing', Object.values(keys));
+    // 命中一侧：approval_instances 被锁，复核卡住、到约 +520ms 预算用尽才退出，其间一直持命令锁；越范围一侧：不锁，业务事务
+    // 几十毫秒内退出、早已放命令锁，到 +800ms 才提交失败审计。两侧各自在标记已写后三次锁住标记表 100ms，锁内回查两个出口：
+    // 回查在途标记的那次读取在两侧都会等到解锁；哪一侧少查一次，耗时就差出近百毫秒（两侧分开跑，因为删除回查共用字典锁）
+    const sides = {
+      hit: {
+        api: () => apiWith(w, detailPage(usingUser(w.hr.id))),
+        offsets: [80, 190, 300],
+        table: 'approval_instances',
+      },
+      range: { api: () => apiWith(w, outOfScope()), offsets: [100, 230, 360], table: undefined },
+    };
+    const done = {
+      hit: [] as Awaited<ReturnType<typeof lookups>>[],
+      range: [] as Awaited<ReturnType<typeof lookups>>[],
+    };
+    for (const side of ['hit', 'range'] as const) {
+      const { api, offsets, table } = sides[side];
+      const probes: ReturnType<typeof lookups>[] = [];
+      const run = async () => {
+        const start = performance.now();
+        const pending = deny(api(), keys[side]);
+        for (const offset of offsets) {
+          await at(start, offset);
+          await holding('command_rejections_in_flight', async () => {
+            probes.push(lookups(keys[side]));
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          });
+        }
+        return pending;
+      };
+      await (table ? holding(table, run) : run());
+      done[side] = await Promise.all(probes);
+    }
+    const median = (values: number[]) => [...values].sort((x, y) => x - y)[1]!;
+    for (const endpoint of [0, 1]) {
+      const [hit, range] = [done.hit, done.range].map((side) => side.map((probe) => probe.ms[endpoint]!));
+      expect(Math.abs(median(range!) - median(hit!)), `出口 ${endpoint} 两侧耗时（ms）${range} / ${hit}`).toBeLessThan(
+        50,
+      );
+    }
+    for (const side of ['hit', 'range'] as const) {
+      for (const probe of done[side]) expect(probe.shape).toEqual(expected(keys[side]));
+    }
+  });
+
+  // 同一办理人、同一命令键，两条不同的融入任务重叠办理：后到的晚 300ms，先到的先提交审计。先到的提交后、后到的未结束期间，
+  // 旧失败记录（写节点快 60 秒，不会被新审计盖住）不得被回查读到
+  type Side = (w: RegularizationWorld) => Authorizer;
+  const range: Side = () => outOfScope();
+  const hit: Side = (w) => detailPage(usingUser(w.hr.id));
+  it.each([
+    ['先越范围、后命中不可读原单', range, hit],
+    ['先命中不可读原单、后越范围', hit, range],
+    ['两笔都越范围，先后截止', range, range],
+  ] as [string, Side, Side][])(
+    '同键重叠（%s）：先结束的一笔提交审计后，回查两侧仍同形，不回退旧失败',
+    async (_name, first, second) => {
+      const key = 'f617c-overlap';
+      const { w, deny, lookups, expected, holding, audits, markers } = await setup('overlap', [key], 60_000);
+      const seen = await holding('approval_instances', async () => {
+        const start = performance.now();
+        const runs = Promise.all([
+          deny(apiWith(w, first(w)), key),
+          at(start, 300).then(() => deny(apiWith(w, second(w)), key)),
+        ]);
+        await at(start, 950);
+        const state = { audits: await audits(key), markers: await markers(), lookups: (await lookups(key)).shape };
+        await runs;
+        return state;
+      });
+      expect(seen.lookups).toEqual(expected(key));
+      expect(seen.audits, '先结束的一笔已提交失败审计').toBe(1);
+      expect(seen.markers, '后一笔未结束，仍留一个在途标记').toBe(1);
+      expect(await markers()).toBe(0);
+      expect(await audits(key)).toBe(2);
+    },
+  );
 });
