@@ -5228,17 +5228,29 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
   ],
+  'apps/api/src/modules/employment/late-forward.ts#afterLatePlanned': [
+    'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+  ],
   'apps/api/src/modules/employment/late-forward.ts#auditCapacityWarning': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
   ],
+  'apps/api/src/modules/employment/late-forward.ts#countLateInflight': [
+    'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
+    '#inflightFilter',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/late-forward.ts#inflightFilter': [
+    '#PENDING_STATES',
+    '#afterLatePlanned',
+    'packages/domain/src/employment/part-time-constants.ts#PART_TIME_KIND',
+  ],
   'apps/api/src/modules/employment/late-forward.ts#inflightRows': [
     'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
-    '#PENDING_STATES',
-    'apps/api/src/modules/employment/pending-execution-order.ts#pendingAfterSource',
+    '#inflightFilter',
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/record-store.ts#snapshotFields',
-    'packages/domain/src/employment/part-time-constants.ts#PART_TIME_KIND',
   ],
   'apps/api/src/modules/employment/late-forward.ts#lateForwardOf': [
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
@@ -5376,6 +5388,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#inflightWithinLimit': [
+    'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
+    'apps/api/src/modules/employment/late-forward.ts#countLateInflight',
+    '#rebuildRequired',
+    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#isLateOrigin': [
     'apps/api/src/modules/employment/late-forward.ts#LATE_VERSION_PLACEHOLDER',
   ],
@@ -5437,6 +5455,7 @@ export const GRAPH: Graph = {
     '#derivedMapsOf',
     '#followingRecords',
     '#hasRescheduledLanding',
+    '#inflightWithinLimit',
     '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#manualFieldsByRecord',
@@ -5448,7 +5467,6 @@ export const GRAPH: Graph = {
     '#rebuildFieldsOf',
     '#rebuildRequired',
     '#values',
-    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
     'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
