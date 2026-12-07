@@ -67,7 +67,7 @@ it('AC-TRF-67 P2-2b：已落地独立业务被旧传播命令改过，L 只改�
     kind: 'forward-update',
     value: '乙地点',
   });
-  expect(await s.land()).toMatchObject({ failed: [], errors: [] });
+  expect(await s.land('2026-10-07')).toMatchObject({ failed: [], errors: [] });
   expect(await s.fieldsOf(late.id)).toMatchObject({ remarks: '迟到备注' });
   expect(await s.fieldsOf(b.id)).toMatchObject({ place: '乙地点' });
   expect(await trace()).toEqual(before);

@@ -156,6 +156,21 @@ export async function countLateInflight(
   return row?.total ?? 0;
 }
 
+/** 在途候选的（业务、部门），最多 `limit + 1` 条：候选超限回执前的授权校验用（review r3 P2-1）。 */
+export async function lateInflightDepartments(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  limit = TARGET_LIMIT,
+) {
+  return rowsOf<{ id: string; departmentId: string | null }>(
+    await tx.execute(sql`SELECT b.id, p.department_id AS "departmentId" ${inflightFilter(ctx, business, cycle, a)}
+      ORDER BY b.id LIMIT ${limit + 1}`),
+  );
+}
+
 /** 在途申请候选。数量已由 `countLateInflight` 在规划入口把关；这里的上限只是兜底，不静默截断。 */
 async function inflightRows(
   tx: Tx,

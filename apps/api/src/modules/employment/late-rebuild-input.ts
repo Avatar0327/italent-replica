@@ -46,6 +46,7 @@ import { appendForwardPayload, forwardFieldCode, loadForwardSource } from './for
 import {
   auditCapacityWarning,
   countLateInflight,
+  lateInflightDepartments,
   lateAuditMeta,
   lateForwardOf,
   LATE_VERSION_PLACEHOLDER,
@@ -371,14 +372,10 @@ function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null
   return [...states].flatMap(([fieldCode, state]) => {
     const { policy, policyRow, override, resolved } = state;
     const live = propagated.get(fieldCode);
+    // 重继承：旧同值确认不再决定当前值，记重置行结束它的取值效力（历史保留），来源接口才不会把新值归给它。
+    const reinherit = own && confirmedOnly(state);
     // 有人工底值的传播结果字段不复制前驱，起点就是底值（`kept`）。
-    if (
-      override &&
-      effectiveOrigin(state).lastWriter === override &&
-      (!live || live.base) &&
-      !(own && confirmedOnly(state))
-    )
-      return [];
+    if (override && effectiveOrigin(state).lastWriter === override && (!live || live.base) && !reinherit) return [];
     const originKind = policy === 'deferred' ? 'resolved' : policy;
     if (originKind !== 'copy' && originKind !== 'inherit' && originKind !== 'resolved') return [];
     return [
@@ -386,6 +383,7 @@ function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null
         fieldCode,
         originKind,
         sourceRecordId: (originKind === 'resolved' ? resolved : policyRow)?.sourceRecordId ?? null,
+        ...(reinherit && override && effectiveOrigin(state).lastWriter === override ? { suspend: override.seq } : {}),
       } as const,
     ];
   });
@@ -451,20 +449,51 @@ const manualFieldsByRecord = (ids: readonly string[], fieldsOf: (id: string) => 
  * 在途候选数。向后更新的目标上限按“已落地的独立业务 + 在途候选”合计；超限与区间内记录超限同一口径记需重建，
  * 改期之前抛出、零写入（review r2 P2-4）。不能留给写入阶段抛裸的 PAYLOAD_TOO_LARGE，那样审批整体失败。
  */
+/** 超限前的目标授权：已落地候选与在途候选的部门都要对操作人可见，否则整单拒绝（与未超限时同一回执）。 */
+async function authorizeCandidates(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  cycle: string,
+  candidates: readonly { readonly id: string }[],
+  a: string,
+  actor: RebuildActor,
+) {
+  if (actor.kind === 'system') return;
+  const ids = candidates.slice(0, TARGET_LIMIT + 1).map(({ id }) => id);
+  const landed = (await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((target) => ({
+    id: target.id,
+    departmentId: target.fields.departmentId ?? null,
+  }));
+  for (const { id, departmentId } of [...landed, ...(await lateInflightDepartments(tx, ctx, business, cycle, a))])
+    await requireRebuildScope(
+      tx,
+      ctx,
+      actor,
+      { employeeId: business.employeeId, businessId: id },
+      { before: departmentId, after: departmentId },
+      [],
+    );
+}
+
 async function inflightWithinLimit(
   tx: Tx,
   ctx: EmploymentContext,
   business: LockedEmploymentBusiness,
   cycle: string,
-  candidates: readonly { readonly kind: string }[],
+  candidates: readonly { readonly id: string; readonly kind: string }[],
   p: string,
   a: string,
+  actor: RebuildActor,
 ) {
-  const tooMany = () =>
-    rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
-  if (candidates.length > LATE_WINDOW_LIMIT) throw tooMany();
+  // 超限回执也在目标授权之后（DEC-1016，review r3 P2-1）：操作人看不到的候选不能靠“是否跨过上限”改变公开回执。
+  const tooMany = async () => {
+    await authorizeCandidates(tx, ctx, business, cycle, candidates, a, actor);
+    return rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
+  };
+  if (candidates.length > LATE_WINDOW_LIMIT) throw await tooMany();
   const count = await countLateInflight(tx, ctx, business, cycle, a);
-  if (candidates.filter(({ kind }) => kind !== 'org_adjustment').length + count > TARGET_LIMIT) throw tooMany();
+  if (candidates.filter(({ kind }) => kind !== 'org_adjustment').length + count > TARGET_LIMIT) throw await tooMany();
   return count;
 }
 
@@ -476,6 +505,7 @@ export async function readRebuildInput(
   p: string,
   a: string,
   baseline: LateWindow,
+  actor: RebuildActor,
 ): Promise<RebuildInput | undefined> {
   const start = await originalPoint(tx, ctx, business, p);
   const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
@@ -483,7 +513,7 @@ export async function readRebuildInput(
   if (!originalPredecessor || !cycle || originalPredecessor.staffId !== cycle) return undefined;
 
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
-  const inflightCount = await inflightWithinLimit(tx, ctx, business, cycle, candidates, p, a);
+  const inflightCount = await inflightWithinLimit(tx, ctx, business, cycle, candidates, p, a, actor);
   if (await hasRescheduledLanding(tx, ctx, business, cycle)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
@@ -516,10 +546,15 @@ export async function readRebuildInput(
   const records = sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
     const own = id === business.id;
     const states = own ? ownFields : fieldsOf(id);
+    // 独立业务从自己保存的快照出发，只接收本次迟到的值匹配命令（§6.3、§6.6）：旧传播命令已落在快照里，
+    // 再从快照重放会命中不了，规划器随后追加 fallback，撤掉 B 仍有效的 forward-update 来源（review r3 P2-2）。
+    const independent = !own && kind !== 'org_adjustment';
     const commands = replay.get(id);
-    const propagated = own
-      ? new Map<string, RebuildPropagated>()
-      : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
+    const forward = independent ? undefined : commands?.forward;
+    const propagated =
+      own || independent
+        ? new Map<string, RebuildPropagated>()
+        : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
     // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
     const base = new Map([...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])));
     return {
@@ -527,7 +562,7 @@ export async function readRebuildInput(
       date,
       to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
       values: values(own ? (record ?? business.payload) : targets.get(id)!),
-      commands: commands?.forward,
+      commands: forward,
       pinned: own ? undefined : pinnedOf(states, propagated),
       kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
       propagated: own ? undefined : propagated,
