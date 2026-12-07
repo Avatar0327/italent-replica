@@ -150,25 +150,60 @@ async function candidateScenario(field: (typeof candidateScenarios)[number][0], 
   return { s, person, target, departmentId, id, value, grant, send };
 }
 
+const INVALID_REFERENCE = '引用对象不存在、未生效、已停用或不在当前租户';
+const departmentDisabled = (disabledOn: string) => ({
+  code: 'VALIDATION_FAILED',
+  message: `任职部门已被停用（停用日期：${disabledOn}），请检查`,
+  details: { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn },
+});
+const invalidField = (field: string, message = INVALID_REFERENCE) => ({
+  code: 'VALIDATION_FAILED',
+  message,
+  details: { field },
+});
+/** 范围外（隐藏）对象的完整错误信封：只有通用文案与请求字段，不得多带名称、状态、停用日期等（F-637）。 */
+const HIDDEN_MESSAGES: Record<string, string> = {
+  dottedManagerId: '经理在任职生效日必须处于在职状态且在可选范围内',
+  addedSubordinateIds: '新增下属不在可选范围',
+};
+const hiddenBody = (field: string) => ({
+  error:
+    field === 'departmentId'
+      ? { code: 'NOT_FOUND', message: '任职数据不存在' }
+      : invalidField(field, HIDDEN_MESSAGES[field]),
+});
+
 const unavailableScenarios = [
-  { field: 'departmentId', entry: 'self', resource: '/org/organizations', reason: 'EMPLOYMENT_DEPARTMENT_DISABLED' },
+  { field: 'departmentId', entry: 'self', resource: '/org/organizations', error: departmentDisabled('2026-10-03') },
   {
     field: 'departmentId',
     entry: 'self',
     resource: '/org/organizations',
-    reason: 'EMPLOYMENT_DEPARTMENT_DISABLED',
     stopDate: '2026-10-09',
+    error: departmentDisabled('2026-10-10'),
   },
-  { field: 'positionId', entry: 'self', resource: '/job/positions', targetField: 'positions' },
-  { field: 'gradeId', entry: 'self', resource: '/job/grades', targetField: 'grades' },
+  { field: 'positionId', entry: 'self', resource: '/job/positions', error: invalidField('positions') },
+  { field: 'gradeId', entry: 'self', resource: '/job/grades', error: invalidField('grades') },
   {
     field: 'professionalLineId',
     entry: 'self',
     resource: '/job/professional-lines',
-    targetField: 'professional-lines',
+    error: invalidField('professional-lines'),
   },
-  { field: 'dottedManagerId', entry: 'self', targetField: 'managerId' },
-  { field: 'addedSubordinateIds', entry: 'generic', reason: 'TRANSFER_PERSON_NOT_ELIGIBLE' },
+  {
+    field: 'dottedManagerId',
+    entry: 'self',
+    error: invalidField('managerId', '经理在任职生效日必须处于在职状态'),
+  },
+  {
+    field: 'addedSubordinateIds',
+    entry: 'generic',
+    error: {
+      code: 'VALIDATION_FAILED',
+      message: '新增下属须为本租户在职员工且不能为本人',
+      details: { reason: 'TRANSFER_PERSON_NOT_ELIGIBLE' },
+    },
+  },
 ] as const;
 
 async function makeCandidateUnavailable(s: SelfWorld, id: string, resource?: string, stopDate?: string) {
@@ -205,22 +240,13 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     const counts = await writeCounts(s, person.employeeId);
     const hidden = await send();
     expect(hidden.status, await hidden.clone().text()).toBe(field === 'departmentId' ? 404 : 400);
-    expect(await hidden.json()).toMatchObject(
-      field === 'departmentId'
-        ? { error: { code: 'NOT_FOUND', message: '任职数据不存在' } }
-        : { error: { code: 'VALIDATION_FAILED', details: { field } } },
-    );
+    expect(await hidden.json()).toEqual(hiddenBody(field));
     await grant();
     if (field === 'dottedManagerId') await person.referenceScope('TenantBase.EmploymentRecord');
     expect(await candidateIds(s, person.userId, field)).not.toContain(id);
     const unavailable = await send();
     expect(unavailable.status, await unavailable.clone().text()).toBe(400);
-    expect(await unavailable.json()).toMatchObject({
-      error: {
-        code: 'VALIDATION_FAILED',
-        details: 'reason' in scenario ? { reason: scenario.reason } : { field: scenario.targetField },
-      },
-    });
+    expect(await unavailable.json()).toEqual({ error: scenario.error });
     expect(await writeCounts(s, person.employeeId)).toEqual(counts);
   });
 
@@ -231,11 +257,7 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     const denied = await send();
     const after = await writeCounts(s, person.employeeId);
     expect(denied.status, await denied.clone().text()).toBe(field === 'departmentId' ? 404 : 400);
-    expect(await denied.json()).toMatchObject(
-      field === 'departmentId'
-        ? { error: { code: 'NOT_FOUND' } }
-        : { error: { code: 'VALIDATION_FAILED', details: { field } } },
-    );
+    expect(await denied.json()).toEqual(hiddenBody(field));
     expect(after).toEqual(counts);
     await grant();
     expect(await candidateIds(s, person.userId, field)).toContain(id);
@@ -253,9 +275,7 @@ describe('AC-TRF-72 本人调动真实职位归属', () => {
     const denied = await s.patch(person, draft.id, { fields: { positionId } });
     const after = await writeCounts(s, person.employeeId);
     expect(denied.status, await denied.clone().text()).toBe(400);
-    expect(await denied.json()).toMatchObject({
-      error: { code: 'VALIDATION_FAILED', details: { field: 'positionId' } },
-    });
+    expect(await denied.json()).toEqual(hiddenBody('positionId'));
     expect(after).toEqual(counts);
     await person.orgScope(s.source, target);
     expect(await candidateIds(s, person.userId, 'positionId')).toContain(positionId);
