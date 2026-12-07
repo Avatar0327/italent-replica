@@ -321,18 +321,35 @@ it('AC-JOB-08 审批中追加版本、作废不改；已批未来、同日多条
     { tenantId: s.world.tenant.id },
     { clock: () => new Date('2026-10-09T01:00:00Z') },
   );
-  // DEC-278（第 2 轮，不豁免未落地申请）：三笔已批准申请都迟到，前序的区间含后序 → 前两笔记需重建、同日末条先落地；
-  // HR 依次重试后两者按原计划日 / 操作序号排在前，最终顺序与如期执行一致。
-  expect(run.runs[0]).toMatchObject({ failed: [first.id, second.id], activated: [sameDay.id], errors: [] });
-  s.world.setNow('2026-10-09T02:00:00Z');
-  for (const late of [second, first]) {
-    const current = (await (await s.world.request('GET', `/businesses/${late.id}`)).json()) as { revision: number };
-    const retried = await s.world.request('POST', `/businesses/${late.id}/activation/retry`, {
-      ifMatch: current.revision,
-      body: {},
+  // S5'（设计 §10.2，DEC-1137）：条件 b 放开，前序区间含后序不再一律记需重建，迟到的前序直接按实际执行日落地；
+  // 同日末条先落地后，操作序号更靠前的后序申请仍记 REBUILD_REQUIRED（多笔迟到归条件 g，S6'）。
+  expect(run.runs[0]).toMatchObject({ failed: [second.id], activated: [first.id, sameDay.id], errors: [] });
+  const status = async (id: string) =>
+    (await (await s.world.request('GET', `/businesses/${id}`)).json()) as never as {
+      status: string;
+      effectiveDate: string;
+      activation: { status: string; failureReason: string | null; failureCount: number };
+    };
+  for (const id of [first.id, sameDay.id]) {
+    expect(await status(id)).toMatchObject({
+      status: 'effective',
+      effectiveDate: '2026-10-09',
+      activation: { status: 'effective', failureCount: 0, failureReason: null },
     });
-    expect(retried.status, await retried.clone().text()).toBe(200);
   }
+  expect(await status(second.id)).toMatchObject({
+    status: 'approved',
+    effectiveDate: '2026-10-07',
+    activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
+  });
+  // 第二笔由 HR 重试：此时前序已在时间轴上，按原计划日与操作序号排在前序之后、同日末条之前
+  s.world.setNow('2026-10-09T02:00:00Z');
+  const secondNow = (await (await s.world.request('GET', `/businesses/${second.id}`)).json()) as { revision: number };
+  const retried = await s.world.request('POST', `/businesses/${second.id}/activation/retry`, {
+    ifMatch: secondNow.revision,
+    body: {},
+  });
+  expect(retried.status, await retried.clone().text()).toBe(200);
   const records = await s.world.records(s.employee.id, '2026-10-09');
   expect(records.map((r) => r.id)).toEqual([
     s.employee.recordId,
