@@ -25,8 +25,8 @@ import {
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import { requireRebuildScope } from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
-import { pendingAfterSource } from './pending-execution-order.js';
 import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
+import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentState } from './types.js';
 
 /**
@@ -35,9 +35,6 @@ import type { EmploymentContext, EmploymentState } from './types.js';
  */
 export const LATE_COMMAND_SEQ = 2n ** 62n;
 export const LATE_VERSION_PLACEHOLDER = -1;
-
-/** 候选下界取原计划位置 p（DEC-943 U1 选 A，按值替换）；不做成开关。 */
-export const CANDIDATE_FLOOR = 'planned';
 
 export interface LateForward {
   readonly before: ForwardValues;
@@ -108,9 +105,17 @@ export interface LateSkip {
 const PENDING_STATES = sql`('draft','in_review','approved','rejected')`;
 
 /**
- * 在途申请候选（DEC-195 投影）：同一任职周期、尚未落地、实际执行日排在 L 之后。L 按实际执行日 a 比较，
- * 原计划日只作并列时的次序（设计 §6.6、§6.9）。超过上限整体拒绝，不静默截断。
+ * 候选下界取 L 的原计划位置（DEC-943 U1 选 A，按值替换；不做成开关）：（计划日，操作序号）排在 L 之后的在途申请。
+ * 不能用实际执行日投影比较：转正等不顺延的单据计划日 10-08 早于 L 的实际执行日 10-10，却仍排在 L（计划日 10-05）之后
+ * （review r2 P2-1）；投影只用于执行排序（pending-execution-order.ts）。
  */
+function afterLatePlanned(ctx: EmploymentContext, lateId: string, a: string) {
+  const late = sql`${lateId}::uuid`;
+  return sql`(${plannedEffectiveDate(ctx.tenantId, sql`b.id`, sql`p.effective_date`)},${operationKey(ctx.tenantId, sql`b.id`)})
+    > (${plannedEffectiveDate(ctx.tenantId, late, sql`${a}::date`)},${operationKey(ctx.tenantId, late)})`;
+}
+
+/** 在途申请候选：同一任职周期、尚未落地、原计划位置排在 L 之后（设计 §6.6、§6.9）。超过上限整体拒绝，不静默截断。 */
 async function inflightRows(
   tx: Tx,
   ctx: EmploymentContext,
@@ -131,11 +136,7 @@ async function inflightRows(
       AND p.kind<>${PART_TIME_KIND} AND p.selected_staff_id=${cycle}::uuid AND s.state IN ${PENDING_STATES}
       AND NOT EXISTS (SELECT 1 FROM employment_records r
         WHERE r.tenant_id=b.tenant_id AND r.employee_id=b.employee_id AND r.id=b.id)
-      AND ${pendingAfterSource(
-        ctx,
-        { businessId: business.id, effectiveDate: sql`${a}::date` },
-        { businessId: sql`b.id`, kind: sql`p.kind`, effectiveDate: sql`p.effective_date` },
-      )}
+      AND ${afterLatePlanned(ctx, business.id, a)}
     ORDER BY p.effective_date,b.created_at,b.id LIMIT ${TARGET_LIMIT + 1}
   `),
   );
