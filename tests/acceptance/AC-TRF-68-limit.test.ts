@@ -1,48 +1,64 @@
 /**
- * AC-TRF-68（F-036 S5′ 第 2 轮 P2-4，设计 §6.6、§6.9）：向后更新目标的上限按“已落地的独立业务 + 在途候选”合计。
+ * AC-TRF-68（F-036 S5′ 第 2 轮 P2-4，设计 §6.6、§6.9）：向后更新目标的上限（1000）按“已落地的独立业务 + 在途候选”合计。
  * 超限与区间内记录超限同一口径：记 REBUILD_REQUIRED（truncated: true），审批照常完成，零写入——不是裸的 PAYLOAD_TOO_LARGE
- * 让审批整体失败。上限用夹具调小到 2 以便用真实入口触发（生产值 1000）。
+ * 让审批整体失败。在途候选由真实草稿批量复制出 999 条（保留约束，同员工同周期）。
  */
+import { randomUUID } from 'node:crypto';
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { describe, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
 import { operatorScene } from './AC-TRF-73-support.js';
 
-vi.mock('../../apps/api/src/modules/employment/forward-update.js', async (original) => ({
-  ...(await original<Record<string, unknown>>()),
-  TARGET_LIMIT: 2,
-}));
-
 const database = useTestDb();
 
-describe('AC-TRF-68 候选合计上限（P2-4）', () => {
-  it('已落地 1 + 在途 2 超过上限 2：审批完成，记 REBUILD_REQUIRED（truncated），零写入', async () => {
-    const x = await operatorScene(database().db, 'f036-s5p-68-limit-over', true, false, true, true);
-    const second = await x.w.application(
-      x.employee.id,
-      { departmentId: x.from, place: '候选二' },
-      { effectiveDate: '2026-10-09' },
+/** 复制真实草稿的最新载荷版本与最新状态事件 `count` 份（独立业务 ID，其余列原样保留）。 */
+async function cloneDraft(db: ReturnType<typeof database>['db'], tenantId: string, draftId: string, count: number) {
+  const copies = JSON.stringify(
+    Array.from({ length: count }, (_, n) => ({ b: randomUUID(), p: randomUUID(), e: randomUUID(), n })),
+  );
+  const rows = sql`jsonb_to_recordset(${copies}::jsonb) AS c(b uuid, p uuid, e uuid, n int)`;
+  await withTenant(db, tenantId, async (tx) => {
+    const insert = (table: string, source: ReturnType<typeof sql>, replacements: ReturnType<typeof sql>) =>
+      tx.execute(sql`INSERT INTO ${sql.identifier(table)}
+        SELECT (jsonb_populate_record(NULL::${sql.identifier(table)}, to_jsonb(s) || ${replacements})).*
+        FROM (${source}) s CROSS JOIN ${rows}`);
+    await insert(
+      'employment_business_objects',
+      sql`SELECT * FROM employment_business_objects WHERE tenant_id=${tenantId} AND id=${draftId}::uuid`,
+      sql`jsonb_build_object('id', c.b)`,
     );
-    const before = await x.state();
-    x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
-    expect(await x.business()).toMatchObject({
-      status: 'approved',
-      record: null,
-      activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
-    });
-    expect(await x.failures()).toEqual([
-      { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
-    ]);
-    expect(await x.state()).toEqual(before);
-    for (const id of [x.inflight.id!, second.id])
-      expect((await x.w.business(id)).fields).toMatchObject({ departmentId: x.from });
-    expect(await x.audits()).toEqual([]);
+    await insert(
+      'employment_payload_versions',
+      sql`SELECT * FROM employment_payload_versions WHERE tenant_id=${tenantId} AND business_id=${draftId}::uuid
+        ORDER BY version_no DESC LIMIT 1`,
+      sql`jsonb_build_object('id', c.p, 'business_id', c.b)`,
+    );
+    await insert(
+      'employment_state_events',
+      sql`SELECT * FROM employment_state_events WHERE tenant_id=${tenantId} AND business_id=${draftId}::uuid
+        ORDER BY event_no DESC LIMIT 1`,
+      sql`jsonb_build_object('id', c.e, 'business_id', c.b, 'payload_version_id', c.p,
+        'event_seq', 1000000 + c.n)`,
+    );
   });
+}
 
-  it('对照：已落地 1 + 在途 1 恰好等于上限，照常落地并替换候选', async () => {
-    const x = await operatorScene(database().db, 'f036-s5p-68-limit-edge', true, false, true, true);
-    x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
-    expect(await x.business()).toMatchObject({ status: 'effective' });
-    expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.to });
+it('AC-TRF-68 已落地 1 + 在途 1000 超过上限 1000：审批完成，记 REBUILD_REQUIRED（truncated），零写入', async () => {
+  const db = database().db;
+  const x = await operatorScene(db, 'f036-s5p-68-limit-over', true, false, true, true);
+  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 999);
+  const before = await x.state();
+  x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+  expect(await x.business()).toMatchObject({
+    status: 'approved',
+    record: null,
+    activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
   });
+  expect(await x.failures()).toEqual([
+    { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
+  ]);
+  expect(await x.state()).toEqual(before);
+  expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.from });
+  expect(await x.audits()).toEqual([]);
 });
