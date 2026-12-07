@@ -510,9 +510,10 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     /**
      * 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，0 为办理前即放锁
      * （无阻塞），不给则请求返回后放。办理途中快 400ms 的读节点在起点后 430、700ms 读，须读不到（两侧都还没回应）；
-     * 回应后慢 400ms 的读节点立即读，须读到（以提交为可见边界，不按读写节点的时钟比较）。
+     * 回应后慢 400ms 的读节点立即读，须读到（以提交为可见边界，不按读写节点的时钟比较）。早读偏晚（晚发起，或完成离回应不足
+     * 60ms）可能在提交后才执行、证明不了“回应前不可读”：整次作废重采，不放过也不误判；回应早于 790ms 则直接判失败。
      */
-    const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
+    const timedOnce = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
       let release!: () => void;
       let locked!: () => void;
       const ready = new Promise<void>((resolve) => (locked = resolve));
@@ -531,16 +532,16 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
         const commandId = `f617c-at-${answered.length}`;
         const early = [430, 700].map(async (at) => {
           await new Promise((resolve) => setTimeout(resolve, start + at - performance.now()));
-          return [(await ahead(commandId)).length, performance.now() - start];
+          return [performance.now() - start - at, (await ahead(commandId)).length, performance.now() - start] as const;
         });
         await deny(api, commandId);
         answered.push([commandId, live().getTime()]);
         const elapsed = performance.now() - start;
-        for (const [seen, readAt] of await Promise.all(early)) {
-          expect(seen, `${commandId} 回应前快读节点读不到`).toBe(0);
-          expect(readAt, `${commandId} 读取先于回应完成`).toBeLessThan(elapsed);
-        }
+        const reads = await Promise.all(early);
+        expect(elapsed, `${commandId} 回应不早于固定截止（800ms）`).toBeGreaterThanOrEqual(790);
         expect(await behind(commandId), `${commandId} 回应后慢读节点即可读`).toHaveLength(1);
+        if (reads.some(([issued, , readAt]) => issued > 60 || elapsed - readAt < 60)) return undefined;
+        for (const [, seen] of reads) expect(seen, `${commandId} 回应前快读节点读不到`).toBe(0);
         return Math.round(elapsed);
       } finally {
         clearTimeout(timer);
@@ -548,12 +549,11 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
         await holder;
       }
     };
+    const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number, tries = 4): Promise<number> =>
+      (await timedOnce(api, holdMs)) ?? (tries > 1 ? timed(api, holdMs, tries - 1) : expect.fail('快读样本连续偏晚'));
     const sampled = async (api: ReturnType<typeof apiWith>) => {
-      const runs = { held: [] as number[], slow: [] as number[], free: [] as number[] };
-      for (let i = 0; i < 3; i += 1) runs.held.push(await timed(api));
-      for (let i = 0; i < 3; i += 1) runs.slow.push(await timed(api, 150));
-      for (let i = 0; i < 3; i += 1) runs.free.push(await timed(api, 0));
-      return runs;
+      const three = async (hold?: number) => [await timed(api, hold), await timed(api, hold), await timed(api, hold)];
+      return { held: await three(), slow: await three(150), free: await three(0) };
     };
     const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
     const baseline = await sampled(liveApi(outOfScope())); // 无原单 + 员工越范围
