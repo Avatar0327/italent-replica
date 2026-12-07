@@ -508,7 +508,8 @@ export async function readRebuildInput(
       propagated: own ? undefined : propagated,
       // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
       derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
-      fields: rebuildFieldsOf(states, propagated, own && inCycle.length > 0),
+      // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
+      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && inCycle.length > 0) : [],
       ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
     };
   });

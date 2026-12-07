@@ -33,11 +33,17 @@ it('AC-TRF-67 DEC-975：确认工作地后前驱改值，区间内有记录的�
     },
   });
   expect(edited.status, await edited.clone().text()).toBe(200);
-  // 区间内的独立业务：迟到落地不再因它转人工，而是重建。
+  // 区间内的独立业务：迟到落地不再因它转人工，而是重建。独立业务不重新折叠（§6.3），它的工作地是自己保存的值：
+  // 保存时由 HR 显式填成前驱的新值，L 在新位置（排在它之后）继承的就是这条最新前驱的值。
   w.session.setNow('2026-10-06T01:00:00Z');
   await w.session.business(
     employee.id,
-    { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-06', fields: { remarks: '区间内业务' } },
+    {
+      kind: 'transfer',
+      mode: 'direct',
+      effectiveDate: '2026-10-06',
+      fields: { remarks: '区间内业务', place: '前驱新地点' },
+    },
     (await w.session.getEmployee(employee.id)).revision,
   );
 
