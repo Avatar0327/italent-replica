@@ -74,7 +74,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
-          anchor: 'await registration.authorize(tx, deps, ctx, body)',
+          anchor: 'await registration.authorize(tx, deps, ctx, body, meta.commandId)',
         },
         {
           role: 'impl',
@@ -104,7 +104,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'impl',
           unit: `${INTEGRATION_FORM}#requireVisible`,
-          anchor: 'await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id))',
+          anchor: 'await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id, commandId))',
         },
         {
           role: 'impl',
