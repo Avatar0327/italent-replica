@@ -48,19 +48,28 @@ it('AC-TRF-69 离职记录的部门被替换：落地不被拦截，只记 capac
   expect(warnings[0]!.payload.meta).toMatchObject({ recordKind: 'leave', sourceBusinessId: late.id });
 });
 
-it('AC-ORG-44 capacity_warning 只在部门确实被替换时出现：部门没被替换的离职记录不记警告', async () => {
+it('AC-ORG-44 capacity_warning 只在部门确实被替换时出现：部门对不上变动前值的离职记录不被替换、不记警告', async () => {
   const w = await activationWorld(database().db, 'f036-s5p-44-none');
   const { employee } = await w.hired();
-  await w.session.business(
+  const other = await w.session.org('第三部门', { establishedOn: '2026-01-01' });
+  const late = await w.session.business(
     employee.id,
     { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-05', fields: { departmentId: w.to.id } },
     (await w.session.getEmployee(employee.id)).revision,
   );
-  await w.session.business(
+  const leave = await w.session.business(
     employee.id,
     { kind: 'leave', mode: 'direct', lastWorkDate: '2026-10-12', fields: {} },
     (await w.session.getEmployee(employee.id)).revision,
   );
+  // 离职记录的部门由 HR 改成第三个部门：既不是 L 的变动前值（调出部门），也不是 L 的值。
+  const edited = await w.session.request('PATCH', `/records/${leave.id}`, {
+    ifMatch: (await w.business(leave.id)).revision,
+    body: { fields: { departmentId: other.id } },
+  });
+  expect(edited.status, await edited.clone().text()).toBe(200);
   expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
+  expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.business(leave.id)).fields.departmentId).toBe(other.id);
   expect(await lateEvents(w.db, w.session.tenant.id, WARNING)).toEqual([]);
 });
