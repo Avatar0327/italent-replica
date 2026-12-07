@@ -11,8 +11,9 @@ import { sql, withTenant, type Tx } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
+import { SYSTEM_USER_ID } from '../../apps/api/src/system-actor.js';
 import { exitPostEffectHooks } from '../../apps/api/src/modules/employment/exit-confirmation.js';
-import { activateDueBusinesses, retryActivation } from '../../apps/api/src/modules/employment/activation-service.js';
+import { activateDueBusinesses } from '../../apps/api/src/modules/employment/activation-service.js';
 import { lockTransferParticipants } from '../../apps/api/src/modules/employment/transfer-locks.js';
 import type { EmploymentContext } from '../../apps/api/src/modules/employment/types.js';
 import { lockOrganizationSettings } from '../../apps/api/src/modules/org/locks.js';
@@ -126,17 +127,19 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-EXIT-activation-pg �
     commandId: randomUUID(),
     expectedRevision: revision,
   });
+  /** 调度器自己的上下文：系统用户、无数据范围（与 sweepTenant 一致）；HR 操作用 contextAt（带操作人，DEC-1016 fail-closed）。 */
+  const schedulerContext = (x: World): EmploymentContext => ({ ...contextAt(x, 0), userId: SYSTEM_USER_ID });
   /** 调度器对一名员工做的全部事（锁员工闭包 + 按队列逐条生效），做完不提交，持有员工行锁。 */
   const schedulerHolder = (x: World) =>
     holding(x, async (tx) => {
-      const ctx = contextAt(x, 0);
+      const ctx = schedulerContext(x);
       await lockTransferParticipants(tx, ctx, x.employee.id);
       await activateDueBusinesses(tx, ctx, x.employee.id, 'scheduler');
     });
   const outcomes = async (x: World, ids: readonly string[]) =>
     Promise.all(ids.map(async (id) => (await x.attempts(id)).map((row) => `${row.outcome}:${row.reason ?? ''}`)));
 
-  it('调度先、HR 重试排在其后：重试带调度前的 revision，放锁后 409 REVISION_CONFLICT，不盲重试；终态 = 只有调度', async () => {
+  it('调度先、HR 重试排在其后：重试带调度前的 revision，放锁后 409 REVISION_CONFLICT，不盲重试；终态 = 只有调度（两笔都落地）', async () => {
     const { x, transfer, leave } = await sceneS('pg-scheduler-then-retry');
     const stale = (await x.business(transfer.id)).revision;
     const { retrying } = await withHeldLock(schedulerHolder(x), async (lock) => {
@@ -147,84 +150,37 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-EXIT-activation-pg �
       await waitForBlocked(x.db, 1);
       return { retrying: pending };
     });
-    expect(await x.reason(await retrying)).toMatchObject({ status: 409, code: 'REVISION_CONFLICT' });
-    expect(await outcomes(x, [transfer.id, leave.id])).toEqual([
-      ['failed:REBUILD_REQUIRED'],
-      ['suspended:PREDECESSOR_FAILED'],
-    ]);
-    expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire']);
+    // 原期望 409 REVISION_CONFLICT（T 失败待重试，带旧 revision）；S5′ 起 T 已被调度落地，重试直接 409 NOT_PENDING，同样不盲重试
+    expect(await x.reason(await retrying)).toMatchObject({ status: 409, code: 'CONFLICT', reason: 'NOT_PENDING' });
+    // 原期望 T failed:REBUILD_REQUIRED、离职 suspended（旧条件 b）；S5′ 去掉条件 b（DEC-1128），调度一次把两笔都落地
+    expect(await outcomes(x, [transfer.id, leave.id])).toEqual([['effective:'], ['effective:']]);
+    expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire', 'transfer', 'leave']);
   });
 
-  it('调度先、离职审批落地排在其后：审批动作成功，落地因前序失败记 suspended（trigger = approval），不越过 T', async () => {
+  it('调度先、离职审批落地排在其后：带旧 revision 的审批 409，显式重提后离职落地在 T 之后', async () => {
     const { x, transfer, leave } = await sceneS('pg-scheduler-then-approval', true);
     const { approving } = await withHeldLock(schedulerHolder(x), async (lock) => {
       const pending = lock.track(x.approve(leave, '2026-10-18T03:00:00Z'));
       await waitForBlocked(x.db, 1);
       return { approving: pending };
     });
-    expect((await approving).status).toBe('approved');
-    expect((await x.attempts(transfer.id)).map((row) => row.reason)).toEqual(['REBUILD_REQUIRED']);
-    expect((await x.attempts(leave.id)).map((row) => [row.outcome, row.blocked_by_business_id])).toEqual([
-      ['suspended', transfer.id],
-    ]);
-    expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire']);
+    // 原期望：审批 approved、T failed:REBUILD_REQUIRED、离职 suspended（trigger = approval；旧条件 b）。
+    // S5′ 去掉条件 b（DEC-1128）：调度先落 T，同时改写了区间内在审的离职单，放锁后带旧 revision 的审批 409 REVISION_CONFLICT，
+    // 不盲重试；显式重提（取新 revision）后审批落地离职，时间轴 A → T → 离职
+    await expect(approving).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    expect((await x.attempts(transfer.id)).map((row) => row.outcome)).toEqual(['effective']);
+    expect(await x.attempts(leave.id)).toEqual([]);
+    expect((await x.approve(leave, '2026-10-18T04:00:00Z')).status).toBe('effective');
+    expect(await x.stateOfBusiness(leave.id)).toBe('effective'); // 审批内当场落地，不另记尝试
+    expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire', 'transfer', 'leave']);
   });
 
-  it('HR 重试先、调度后：重试事务持锁期间调度无事可做；放锁后终态同顺序执行（不重复记尝试）', async () => {
-    const { x, transfer, leave } = await sceneS('pg-retry-then-scheduler');
-    expect(await x.runScheduler('2026-10-18T01:00:00Z')).toMatchObject({
-      failed: [transfer.id],
-      suspended: [leave.id],
-    });
-    const revision = (await x.business(transfer.id)).revision;
-    await withHeldLock(
-      holding(x, async (tx) => {
-        await retryActivation(tx, contextAt(x, revision), transfer.id, x.employee.id);
-      }),
-      async () => {
-        expect(await x.runScheduler('2026-10-18T04:00:00Z')).toMatchObject({
-          activated: [],
-          failed: [],
-          suspended: [],
-        });
-      },
-    );
-    expect(await x.runScheduler('2026-10-18T05:00:00Z')).toMatchObject({ activated: [], failed: [], suspended: [] });
-    expect(await outcomes(x, [transfer.id, leave.id])).toEqual([
-      ['failed:REBUILD_REQUIRED', 'failed:REBUILD_REQUIRED'],
-      ['suspended:PREDECESSOR_FAILED'],
-    ]);
-  });
-
-  it.each(['T 先', '离职先'] as const)(
-    'B-85a 共同迟到：T 与离职的两条 HR 重试并发（%s）：结果同顺序执行，离职重试 409 PREDECESSOR_FAILED',
-    async (order) => {
-      const { x, transfer, leave } = await sceneS(`pg-b85a-${order}`);
-      expect(await x.runScheduler('2026-10-18T01:00:00Z')).toMatchObject({
-        failed: [transfer.id],
-        suspended: [leave.id],
-      });
-      const revisions = new Map([
-        [transfer.id, (await x.business(transfer.id)).revision],
-        [leave.id, (await x.business(leave.id)).revision],
-      ]);
-      x.session.setNow('2026-10-18T02:00:00Z');
-      const retry = (id: string) => () =>
-        x.session.request('POST', `/businesses/${id}/activation/retry`, { ifMatch: revisions.get(id)!, body: {} });
-      const [first, second] = order === 'T 先' ? [transfer.id, leave.id] : [leave.id, transfer.id];
-      const settled = await queued(x, lockEmployee(x), [retry(first), retry(second)]);
-      const responses = new Map(
-        [first, second].map((id, index) => [id, (settled[index] as PromiseFulfilledResult<Response>).value]),
-      );
-      // 离职无论先后都因前序 T 失败被拒；T 重试再次判定区间（离职申请仍在区间内）→ REBUILD_REQUIRED，请求本身 200
-      expect(await x.reason(responses.get(leave.id)!)).toMatchObject({ status: 409, reason: 'PREDECESSOR_FAILED' });
-      expect(responses.get(transfer.id)!.status).toBe(200);
-      expect(await outcomes(x, [transfer.id, leave.id])).toEqual([
-        ['failed:REBUILD_REQUIRED', 'failed:REBUILD_REQUIRED'],
-        ['suspended:PREDECESSOR_FAILED'],
-      ]);
-      expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire']);
-    },
+  // 以下两组的前提是“T 与离职共同迟到后 T 失败、离职挂起”（旧条件 b），S5′ 起两笔直接落地，前提不再成立；
+  // 重试并发与前序失败语义随 S7′ 重定（DEC-1137）。
+  it.todo('调度先、HR 重试排在其后，T 仍待重试时带调度前的 revision：放锁后 409 REVISION_CONFLICT（S7′：需 T 先失败）');
+  it.todo('HR 重试先、调度后：重试事务持锁期间调度无事可做；放锁后终态同顺序执行、不重复记尝试（S7′：需 T 先失败）');
+  it.todo(
+    'B-85a 共同迟到：T 与离职的两条 HR 重试并发（T 先 / 离职先），离职重试 409 PREDECESSOR_FAILED（S7′：需 T 先失败）',
   );
 });
 
