@@ -27,6 +27,7 @@ import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
 import type { TenantContext } from './tenant-context.js';
 import { advisoryLock, advisoryLockSharedPair, asUuid } from './advisory-lock.js';
+import { clearRejectionInFlight, markRejectionInFlight } from './command-rejection.js';
 
 export interface CommandResult {
   readonly status: ContentfulStatusCode;
@@ -202,14 +203,12 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   if (commandId === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!COMMAND_ID.test(commandId)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
   const requestHash = commandHash(ctx.userId, command.fingerprint);
-
   const key = { commandId, requestHash };
   const request = currentAuditRequest();
   if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
   const actorUserId = auditActor(ctx.userId);
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
-  let phase: CommandPhase = 'execute';
-  let startedLedgerWrite = false;
+  let [phase, startedLedgerWrite]: [CommandPhase, boolean] = ['execute', false];
   const failClosed: FailClosed = { db };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
@@ -221,7 +220,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       );
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
-      const result = await failClosedSlot.run(failClosed, () => command.execute(tx, commandId));
+      const result = await executeFailClosed(db, tx, ctx, command, failClosed);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
         tenantId: ctx.tenantId,
@@ -281,6 +280,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
               responseBody: voidedBody(rollbackHttpStatus, command),
             })
         : undefined,
+      settleInFlight(failClosed, ctx, commandId),
     );
     throw failureResponse(final, failure, commandId, voided);
   }
@@ -290,6 +290,24 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
 function mappedStatus(error: unknown): number | undefined {
   const mapped = mappedError(error);
   return mapped instanceof AppError ? mapped.status : undefined;
+}
+
+/** 失败审计提交的同一事务里清除在途标记（只有开启了拒绝边界的失败写过标记）。 */
+const settleInFlight = (slot: FailClosed, ctx: TenantContext, commandId: string) =>
+  slot.deadline === undefined ? undefined : (tx: Tx) => clearRejectionInFlight(tx, ctx, commandId);
+
+/**
+ * 执行命令；登记的拒绝（已开启拒绝边界）在业务事务退出前留下同键在途标记：事务退出放命令锁起到失败审计提交止，回查据此与锁被持有时同形
+ * （DEC-1131）。等待上限到截止前一刻，写不进去不改变拒绝的回应。
+ */
+async function executeFailClosed(db: Db, tx: Tx, ctx: TenantContext, command: Command, slot: FailClosed) {
+  try {
+    return await failClosedSlot.run(slot, () => command.execute(tx, command.id!));
+  } finally {
+    if (slot.error && slot.deadline !== undefined) {
+      await markRejectionInFlight(db, tx, ctx, command.id!, slot.deadline - SETTLE_MS - performance.now());
+    }
+  }
 }
 
 async function voidCommand(tx: Tx, entry: typeof commandLedger.$inferInsert): Promise<boolean> {

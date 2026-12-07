@@ -759,5 +759,9 @@ describe('AC-ON-BE16-10 同键回查在拒绝在途期间两侧同形（第 13 �
     expect(hit, '命中不可读原单一侧').toEqual([expected(keys.hit), expected(keys.hit)]);
     expect(await lookups(keys.range)).toEqual(expected(keys.range));
     expect(await lookups(keys.hit)).toEqual(expected(keys.hit));
+    const left = await withTenant(database().db, w.tenant.id, (tx) =>
+      tx.execute(sql`SELECT count(*)::int AS n FROM command_rejections_in_flight`),
+    );
+    expect(rowsOf<{ n: number }>(left)[0]!.n, '失败审计提交后在途标记已清除').toBe(0);
   });
 });

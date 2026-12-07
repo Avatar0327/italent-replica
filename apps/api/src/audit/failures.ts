@@ -129,6 +129,8 @@ export async function recordCommandFailure(
   commandId: string,
   failure: CommandFailure,
   voidOldCommand?: (tx: Tx, occurredAt: Date) => Promise<boolean>,
+  /** 与失败审计同事务的收尾（清除同键在途标记，DEC-1131）。 */
+  settle?: (tx: Tx) => Promise<void>,
 ): Promise<boolean> {
   const request = currentAuditRequest();
   if (request) request.state.failureRecorded = true;
@@ -138,6 +140,7 @@ export async function recordCommandFailure(
       // DEC-956：事务一起提交作废台账与回滚证据。写任一项失败时，查询无法读到半份结论。
       const voided = await voidOldCommand?.(tx, entry.occurredAt);
       await insertCommandFailure(tx, { ...entry, confirmedRollback: voided ? true : undefined });
+      await settle?.(tx);
       return voided ?? false;
     });
   } catch (storageError) {

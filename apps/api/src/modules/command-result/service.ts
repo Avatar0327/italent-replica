@@ -1,6 +1,7 @@
 import { auditCommandFailures, and, commandLedger, eq, sql, type Tx } from '@italent/db';
 import { tryAdvisoryLock } from '../../advisory-lock.js';
 import { commandTypeOf } from '../../command-type.js';
+import { rejectionInFlight } from '../../command-rejection.js';
 import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js';
 import { AppError, ERROR_STATUS, type ErrorCode } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
@@ -51,7 +52,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * 1. 先按（租户，命令 ID）查台账，不带发起人条件：台账里有这个命令 ID 就已有权威归属，不是本人（含发起人为空的
  *    历史 / 系统行）直接 undefined，不得再回退到失败审计——否则别人用同一命令 ID 碰撞留下的失败审计会被当成“本人失败”；
  * 2. DEC-956：只有已作废的本人台账行可给出未执行结论；审计证明回滚本身不能阻止旧键后续写入。
- * 3. 台账没有且本人同键写入不在途，才看本人最新时间整组失败审计；其中任一条不确定则维持未知。
+ * 3. 台账没有且本人同键写入不在途（命令锁空闲且无登记的拒绝在途标记），才看本人最新时间整组失败审计；其中任一条不确定则维持未知。
  * 摘要只取台账响应里的 id / revision / kind；登记类型（F-553）的成功回执则以同一事务授权后得到的投影为准。整个查询只读。
  */
 export async function readOwnCommandResult(
@@ -88,7 +89,8 @@ export async function readOwnCommandResult(
       completedAt: entry.createdAt.toISOString(),
     };
   }
-  if (!idle) return undefined;
+  // 登记的拒绝已放命令锁但失败审计未提交时，同键在途标记仍在：与锁被持有同形，不回退旧失败记录（DEC-1131）
+  if (!idle || (await rejectionInFlight(tx, ctx, commandId))) return undefined;
   const latest = await latestFailureGroup(tx, ctx, commandId);
   if (!latest?.occurredAt || latest.hasUncertain) return undefined;
   const commandType = commandTypeOf(latest.method, latest.path);
