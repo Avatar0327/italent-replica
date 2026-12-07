@@ -98,7 +98,12 @@ describe('AC-EMP-19（第二轮）改期后按新位置重新继承人员状态'
     // 区间 [10-05, 10-08) 内的转正不再挡路：原期望 failed:[T] / REBUILD_REQUIRED / blockers=[转正]
     // → 新期望 T 落地（依据：DEC-1128 去掉条件 b）。
     // 直接调动本就在时间轴上，迟到落地只顺延日期，调度不把它报告为 activated（reminderOnly）
-    expect(await w.runScheduler('2026-10-08T01:00:00Z')).toMatchObject({ failed: [], suspended: [], errors: [] });
+    expect(await w.runScheduler('2026-10-08T01:00:00Z')).toMatchObject({
+      activated: [],
+      failed: [],
+      suspended: [],
+      errors: [],
+    });
     expect(await w.business(transfer.id)).toMatchObject({
       status: 'effective',
       effectiveDate: '2026-10-08',

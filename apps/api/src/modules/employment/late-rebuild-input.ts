@@ -108,6 +108,12 @@ function values({ fields, customFields }: ForwardValues) {
   ]);
 }
 
+const predecessorOf = (row: ForwardValues & Pick<RebuildInput['predecessor'], 'id' | 'employeeStatus'>) => ({
+  id: row.id,
+  values: values(row),
+  employeeStatus: row.employeeStatus,
+});
+
 function snapshots(values: RebuildStep['values']): ForwardValues {
   const fields = Object.fromEntries(
     [...values]
@@ -527,8 +533,8 @@ export async function readRebuildInput(
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
   const inCycle = sorted.filter(({ id }) => id !== business.id);
-  // DEC-975 重继承只看阶段② 是不是真的要重建：L 的新位置之前有记录（含组织调整），或有在途候选要向后更新。
-  // 纯顺延（区间为空）与只有排在新位置之后的记录，都沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
+  // DEC-975 重继承只看阶段② 是否真要重建：新位置之前有记录（含组织调整）或有在途候选；
+  // 纯顺延与只有排在新位置之后的记录，沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
   const reinherit = landed > 0 || inflightCount > 0;
   const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
   // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
@@ -546,11 +552,9 @@ export async function readRebuildInput(
   const records = sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
     const own = id === business.id;
     const states = own ? ownFields : fieldsOf(id);
-    // 独立业务从自己保存的快照出发，只接收本次迟到的值匹配命令（§6.3、§6.6）：旧传播命令已落在快照里，
-    // 再从快照重放会命中不了，规划器随后追加 fallback，撤掉 B 仍有效的 forward-update 来源（review r3 P2-2）。
+    // 独立业务从保存的快照出发，只接收本次迟到值匹配（§6.3）：重放旧传播命令会撤掉它有效的来源（review r3 P2-2）。
     const independent = !own && kind !== 'org_adjustment';
     const commands = replay.get(id);
-    const forward = independent ? undefined : commands?.forward;
     const propagated =
       own || independent
         ? new Map<string, RebuildPropagated>()
@@ -562,7 +566,7 @@ export async function readRebuildInput(
       date,
       to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
       values: values(own ? (record ?? business.payload) : targets.get(id)!),
-      commands: forward,
+      commands: independent ? undefined : commands?.forward,
       pinned: own ? undefined : pinnedOf(states, propagated),
       kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
       propagated: own ? undefined : propagated,
@@ -585,11 +589,7 @@ export async function readRebuildInput(
     final,
     forwardIds: new Set(candidates.filter(({ kind }) => kind !== 'org_adjustment').map(({ id }) => id)),
     manual: manualFieldsByRecord(ids, fieldsOf),
-    predecessor: {
-      id: originalPredecessor.id,
-      values: values(originalPredecessor),
-      employeeStatus: originalPredecessor.employeeStatus,
-    },
+    predecessor: predecessorOf(originalPredecessor),
   };
 }
 

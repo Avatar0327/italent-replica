@@ -4,10 +4,15 @@
  * 入口只用内部编排器（activateExit）；调动一侧走公开的调度 / 审批端口（关口只拦离职）。
  */
 import './support/exit-gate-enforced.js';
+import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { pendingActivations } from '../../apps/api/src/modules/employment/activation-store.js';
+import { operatorRebuildActor } from '../../apps/api/src/modules/employment/late-rebuild.js';
+import { runEmploymentTransition } from '../../apps/api/src/modules/employment/transitions.js';
+import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import { revocable } from './support/revocable-rights.js';
 import { queueContext } from './AC-EXIT-queue-support.js';
 import { exitActivationWorld, type ExitActivationWorld } from './AC-EXIT-activation-support.js';
 
@@ -69,7 +74,7 @@ describe('AC-DM-26 B-11 迟到调动与离职交错（§10.1，场景 S：T 计�
   });
   it.todo('② 后半：T 失败后 HR 重试 T 仍失败、离职仍挂起（S7′：T 失败源于区间内离职，条件 h 放开后重定）');
 
-  it('③ 离职 10-18 才批准：T 尚未执行 → 审批落地不落地、不记尝试；T 10-18 才批准：T 因无数据范围整单拒绝，离职挂起', async () => {
+  it('③ 前半：离职 10-18 才批准，T 尚未执行 → 审批落地不落地、不记尝试', async () => {
     const x = await world('b11-3a');
     const transfer = await approvedTransfer(x, '2026-10-10');
     const leave = await x.approvedLeave('2026-10-15', '2026-10-18');
@@ -77,22 +82,41 @@ describe('AC-DM-26 B-11 迟到调动与离职交错（§10.1，场景 S：T 计�
     expect(await x.attempts(leave.id)).toEqual([]);
     expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire']);
     expect(await x.stateOfBusiness(transfer.id)).toBe('approved');
+  });
 
+  // 原后半（区间内离职触发 T 重建失败、离职因终止依赖挂起）是条件 b / h 的语义，随 S7′ 重定（DEC-1137、DEC-1138）。
+  it.todo('③ 后半（失败侧）：T 10-18 才批准且区间内有离职，T 重建失败、离职因终止依赖挂起（S7′：条件 h 放开后重定）');
+
+  it('③ 后半（成功侧）：T 10-18 才批准，审批入口有范围与字段写权 → T 落地，离职随后按序落地', async () => {
     const y = await world('b11-3b');
     const leaveB = await y.directLeave('2026-10-15');
     const applied = await y.apply(y.employee.id, '2026-10-10', { departmentId: y.to.id });
-    await y.approve(applied, '2026-10-18T02:00:00Z');
-    // 原期望 REBUILD_REQUIRED（条件 b）。S5′ 起区间内的离职是在途候选：审批端口的测试上下文不带数据范围，
-    // 按 DEC-1016 fail-closed 整单拒绝（RULE_REJECTED / LINKED_RECORD_OUT_OF_SCOPE），T 仍失败，离职因前序失败挂起。
-    expect((await y.attempts(applied.id))[0]).toMatchObject({
-      outcome: 'failed',
-      reason: 'RULE_REJECTED',
-      detail: { code: 'LINKED_RECORD_OUT_OF_SCOPE' },
-    });
-    expect(await y.activate(leaveB.id, '2026-10-18', { trigger: 'approval' })).toMatchObject({
-      outcome: 'suspended',
-      blockedByBusinessId: applied.id,
-    });
+    const { authorize } = revocable();
+    const result = await runEmploymentTransition(
+      y.db,
+      {
+        tenantId: y.session.tenant.id,
+        userId: y.session.user.id,
+        timezone: y.session.tenant.timezone,
+        now: new Date('2026-10-18T02:00:00Z'),
+        commandId: randomUUID(),
+        expectedRevision: (await y.business(applied.id)).revision,
+      },
+      {
+        id: applied.id,
+        action: 'approve',
+        approvalRebuildActor: async () =>
+          operatorRebuildActor({ scope: { ...EMPTY_SCOPE, all: true, hasDataPermission: true }, authorize }),
+      },
+    );
+    expect(result.body).toMatchObject({ status: 'effective', effectiveDate: '2026-10-18' });
+    expect(await y.attempts(applied.id)).toEqual([]);
+    expect(await y.activate(leaveB.id, '2026-10-18', { trigger: 'approval' })).toMatchObject({ outcome: 'effective' });
+    expect((await y.timeline()).map((row) => [row.kind, row.start_date])).toEqual([
+      ['hire', '2026-09-01'],
+      ['transfer', '2026-10-18'],
+      ['leave', '2026-10-18'],
+    ]);
   });
 
   it.todo('HR 删除失败的 T 后重试离职：简单顺延成功（L′ = 10-17、E′ = 10-18），计划日仍是 10-16（S7′：需 T 先失败）');

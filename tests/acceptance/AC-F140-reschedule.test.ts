@@ -65,6 +65,19 @@ describe('F-140b1 未生效改期与重新入队', () => {
     ]);
     expect((await x.attempts(transfer.id)).map((r) => r.outcome)).toEqual(['effective']);
     expect(await x.todos()).toEqual([]);
+    // DEC-1137：T 先落地、离职随后，两笔实际生效日都是 11-01（离职计划日仍是 10-30 / 10-25），待生效队列清空。
+    expect((await x.timeline()).map((row) => [row.kind, row.start_date])).toEqual([
+      ['hire', '2026-09-01'],
+      ['transfer', '2026-11-01'],
+      ['leave', '2026-11-01'],
+    ]);
+    expect((await x.versions(leave.id)).at(-1)).toMatchObject({
+      effective_date: '2026-11-01',
+      planned: name === 'F-1' ? '2026-10-30' : '2026-10-25',
+    });
+    await withTenant(x.db, x.session.tenant.id, async (tx) => {
+      expect(await pendingActivations(tx, context(x, '2026-11-01'), x.employee.id)).toEqual([]);
+    });
   });
 
   it('F-2：改早跨过 T，确认后共同迟到，两笔留给 HR', async () => {

@@ -155,7 +155,7 @@ export async function operatorScene(
   const api = tenantApi(db, { authorize, clock: w.clock });
   const restrict = (
     orgIds: readonly string[],
-    { writePlace = true, currentEmployment = true, includeEmployee = false, deniedField = 'place' } = {},
+    { writePlace = true, currentEmployment = true, includeEmployee = false, deniedField = 'place', entry = false } = {},
   ) => {
     // 仅在命令事务内返回收窄后的任职权限，验证入口权限不能替代重建权限。
     const scope = orgScope(tenant.id, DAY, ...orgIds);
@@ -169,6 +169,8 @@ export async function operatorScene(
       },
     };
     rights.deny = writePlace ? undefined : deniesFieldWrite(deniedField);
+    // entry：读取入口（事务外）也按同一范围解析，供真实 GET 区分新旧部门角色。
+    rights.entryScope = entry ? rights.objectScopes[MODULE_OBJECTS.employmentRecord.code] : undefined;
   };
   const approve = (body: object = {}, user = assignee.userId) =>
     api.request('POST', `/api/tenant/approval/tasks/${task!.id}/approve`, {

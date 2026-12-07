@@ -60,15 +60,31 @@ describe.each(CANDIDATES)('AC-TRF-68 候选整单拒绝（%s）', (kind, candida
     expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.to, place: x.inflight.place });
   });
 
+  it('HR 重试：候选写前写后都可见、仅缺部门字段写权，整单拒绝，三处零写入（review r3 P2-4）', async () => {
+    const x = await scene(`f036-s5p-68-retry-field-${kind}`, candidate);
+    x.restrict([x.to]);
+    x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+    x.restrict([x.from, x.to], { writePlace: false, deniedField: 'departmentId' });
+    expect((await x.retry((await x.business()).revision)).status).toBe(200);
+    expect(await x.business()).toMatchObject({ status: 'approved', record: null, activation: { status: 'failed' } });
+    expect(await x.failures()).toEqual([ruleFailure(SCOPE), ruleFailure(FIELD, 'retry')]);
+    expect(await x.state()).toEqual(x.before);
+    expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.from });
+    expect(await x.audits()).toEqual([]);
+  });
+
   it('替换后真实查询：调入部门角色经读取入口看到被替换成调入部门的候选', async () => {
     const x = await scene(`f036-s5p-68-roles-${kind}`, candidate);
     x.restrict([x.to]);
     x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
     x.restrict([x.from, x.to]);
     expect((await x.retry((await x.business()).revision)).status).toBe(200);
-    x.restrict([x.to]);
+    x.restrict([x.to], { currentEmployment: false, entry: true });
     const read = await x.read(`/businesses/${x.inflight.id}`);
     expect(read.status, await read.clone().text()).toBe(200);
     expect(await read.json()).toMatchObject({ fields: { departmentId: x.to, place: x.inflight.place } });
+    // 只有旧部门范围的角色（不含员工当前部门）：候选已改成调入部门，同一次读取查不到（统一 404，不泄露存在）。
+    x.restrict([x.from], { currentEmployment: false, entry: true });
+    expect((await x.read(`/businesses/${x.inflight.id}`)).status).toBe(404);
   });
 });

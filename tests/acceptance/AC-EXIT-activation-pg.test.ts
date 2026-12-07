@@ -139,7 +139,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-EXIT-activation-pg �
   const outcomes = async (x: World, ids: readonly string[]) =>
     Promise.all(ids.map(async (id) => (await x.attempts(id)).map((row) => `${row.outcome}:${row.reason ?? ''}`)));
 
-  it('调度先、HR 重试排在其后：重试带调度前的 revision，放锁后 409 REVISION_CONFLICT，不盲重试；终态 = 只有调度（两笔都落地）', async () => {
+  it('调度先、HR 重试排在其后：重试带调度前的 revision，放锁后 409 NOT_PENDING，不盲重试；终态 = 只有调度（两笔都落地）', async () => {
     const { x, transfer, leave } = await sceneS('pg-scheduler-then-retry');
     const stale = (await x.business(transfer.id)).revision;
     const { retrying } = await withHeldLock(schedulerHolder(x), async (lock) => {
