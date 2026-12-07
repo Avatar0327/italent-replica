@@ -82,7 +82,7 @@ async function remove(session: EmploymentSession, id: string, at = '2026-10-01T0
 }
 
 describe('AC-EMP-19（第二轮）改期后按新位置重新继承人员状态', () => {
-  it('迟到调动越过转正：F-036 前按 DEC-278③ 记需重建待 HR，人员状态既不倒退也不前移', async () => {
+  it('迟到调动越过转正：S5′ 起自动落地（DEC-1128 去掉条件 b），人员状态既不倒退也不前移', async () => {
     const w = await activationWorld(testDb().db, 'f022-late-cross');
     const { employee } = await probationHire(w.session, w.from.id);
     const transfer = await w.session.business(
@@ -90,28 +90,33 @@ describe('AC-EMP-19（第二轮）改期后按新位置重新继承人员状态'
       { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-05', fields: { departmentId: w.to.id } },
       (await w.session.getEmployee(employee.id)).revision,
     );
-    const regularization = await w.session.business(
+    await w.session.business(
       employee.id,
       { kind: 'regularization', mode: 'direct', effectiveDate: '2026-10-06', fields: {} },
       (await w.session.getEmployee(employee.id)).revision,
     );
-    const before = await statuses(w.session, employee.id, '2026-10-08');
-    expect(before.map((record) => [record.kind, record.effectiveDate, record.employeeStatus])).toEqual([
-      ['hire', '2026-09-01', 2],
-      ['transfer', '2026-10-05', 2],
-      ['regularization', '2026-10-06', 3],
-    ]);
-    // 区间 [10-05, 10-08) 内有转正版本：迟到执行拒绝、交 HR（重建后按新位置取正式的逻辑归 F-036）。
-    expect(await w.runScheduler('2026-10-08T01:00:00Z')).toMatchObject({ failed: [transfer.id], errors: [] });
-    expect((await w.business(transfer.id)).activation).toMatchObject({
-      status: 'failed',
-      failureReason: 'REBUILD_REQUIRED',
+    // 区间 [10-05, 10-08) 内的转正不再挡路：原期望 failed:[T] / REBUILD_REQUIRED / blockers=[转正]
+    // → 新期望 T 落地（依据：DEC-1128 去掉条件 b）。
+    // 直接调动本就在时间轴上，迟到落地只顺延日期，调度不把它报告为 activated（reminderOnly）
+    expect(await w.runScheduler('2026-10-08T01:00:00Z')).toMatchObject({
+      activated: [],
+      failed: [],
+      suspended: [],
+      errors: [],
     });
-    const failed = (await w.auditEvents(transfer.id)).find((event) => event.action === 'employment.activation.failed');
-    expect((failed?.after?.detail as { blockers: { id: string }[] }).blockers.map((item) => item.id)).toEqual([
-      regularization.id,
+    expect(await w.business(transfer.id)).toMatchObject({
+      status: 'effective',
+      effectiveDate: '2026-10-08',
+      activation: { status: 'effective', failureReason: null },
+    });
+    // 人员状态按实际位置取前驱：10-06 已转正（3），实际 10-08 落地的调动不倒退回试用（2）
+    expect(
+      (await statuses(w.session, employee.id, '2026-10-08')).map((r) => [r.kind, r.effectiveDate, r.employeeStatus]),
+    ).toEqual([
+      ['hire', '2026-09-01', 2],
+      ['regularization', '2026-10-06', 3],
+      ['transfer', '2026-10-08', 3],
     ]);
-    expect(await statuses(w.session, employee.id, '2026-10-08')).toEqual(before);
   });
 
   it('改期申请越过转正：申请改到转正之后，追加的载荷版本为正式', async () => {

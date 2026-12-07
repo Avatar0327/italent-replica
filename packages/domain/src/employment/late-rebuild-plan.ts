@@ -5,6 +5,8 @@ interface RebuildField {
   readonly fieldCode: string;
   readonly originKind: Extract<FieldOriginKind, 'inherit' | 'copy' | 'resolved'>;
   readonly sourceRecordId: string | null;
+  /** 重继承时要结束取值效力的旧同值确认行的 seq（DEC-975）：先追加 fallback 重置行，再记新的继承行，旧行留作历史。 */
+  readonly suspend?: bigint;
 }
 
 /** F-036 §6.5.3：当前有效来源行是派生类（derive / derive-edit / sequence-sync）的派生字段。 */
@@ -435,7 +437,17 @@ function copyStart(
       continue;
     }
     if (changed) write(fieldCode, value);
-    if (changed || field.sourceRecordId !== previous.id) origins.push({ ...field, value, sourceRecordId: previous.id });
+    const { suspend, ...row } = field;
+    if (suspend !== undefined)
+      origins.push({
+        fieldCode,
+        originKind: 'fallback',
+        sourceRecordId: null,
+        refSeq: suspend,
+        reason: FORM_DEPENDENCY_RESET,
+      });
+    if (changed || suspend !== undefined || row.sourceRecordId !== previous.id)
+      origins.push({ ...row, value, sourceRecordId: previous.id });
   }
   return frozen;
 }

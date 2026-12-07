@@ -299,6 +299,8 @@ export interface SettledFields {
   readonly deferred: ReadonlySet<string>;
   /** 判定之后有效值仍来自人工覆盖的字段。 */
   readonly explicit: ReadonlySet<string>;
+  /** 台账里有人工覆盖、但判定之后它已不是有效来源（被回落挂起）的字段。 */
+  readonly inactive: ReadonlySet<string>;
   /** 本次保存应写的全部来源行（含判定行）。 */
   readonly origins: FieldOriginDraft[];
 }
@@ -342,9 +344,10 @@ export async function settleFieldValues(
   const values = new Map<string, unknown>();
   const deferred = new Set<string>();
   const explicit = new Set<string>();
+  const inactive = new Set<string>();
   const codes = new Set(applicability.keys());
   if (options.positionApplies) codes.add('preset:positionId');
-  if (!codes.size) return { values, deferred, explicit, origins: [...(options.pending ?? [])] };
+  if (!codes.size) return { values, deferred, explicit, inactive, origins: [...(options.pending ?? [])] };
   const stored = businessId ? await loadFieldOriginRows(tx, ctx, businessId, [...codes]) : [];
   const storedStates = foldFieldOrigins(stored);
   const head = stored.reduce((max, row) => (row.seq > max ? row.seq : max), 0n);
@@ -397,10 +400,11 @@ export async function settleFieldValues(
     const next = effectiveOrigin({ ...state, suspended });
     values.set(fieldCode, next.value);
     if (next.lastWriter && next.lastWriter === state.override) explicit.add(fieldCode);
+    else if (state.override) inactive.add(fieldCode);
     // 覆盖值与解析值都退回后，延迟策略的字段重新回到“待定”，由落地时的前驱解析。
     if (state.policy === 'deferred' && !next.lastWriter) deferred.add(fieldCode);
   }
-  return { values, deferred, explicit, origins: [...origins, ...decisions] };
+  return { values, deferred, explicit, inactive, origins: [...origins, ...decisions] };
 }
 
 /** 最多三条候选值。先读当期引用，再由统一折叠函数生成回落或恢复。 */

@@ -373,7 +373,7 @@ describe('AC-EMP-32 pending：未落地的业务一律仍待解析（第 4 轮�
     }
   });
 
-  it('改期后仍待前序（调度因前序区间含本单记需重建，未落地）：生效日之后工作地仍 pending', async () => {
+  it("改期后前序区间含本单：S5' 起直接落地，生效日当天与之后工作地不再 pending（DEC-1137）", async () => {
     const x = await activationWorld(database().db, `emp32-resched-${uniqueSuffix()}`, { today: '2026-10-01' });
     await closedAutoPopulate(x);
     const person = await x.hired('改期员工');
@@ -386,10 +386,14 @@ describe('AC-EMP-32 pending：未落地的业务一律仍待解析（第 4 轮�
     expect(rescheduled, '前提：后单已审批通过、尚未落地').toMatchObject({ status: 'approved' });
     expect(rescheduled.effectiveDate, '前提：后单的生效日已因迟到审批而改期').not.toBe('2026-10-06');
     expect(pendingCodes(await originsAt(x, later.id, '2026-10-08')), '后单（调度前）').toContain('preset:place');
+    // 条件 b 已放开（设计 §10.2）：前序区间含后序不再记 REBUILD_REQUIRED，两笔都按实际执行日落地
     const run = await x.runScheduler('2026-10-09T01:00:00Z');
-    expect(run, '前提：前序记需重建而没有落地').toMatchObject({ failed: [earlier.id] });
-    for (const day of ['2026-10-09', '2026-10-12']) {
-      expect(pendingCodes(await originsAt(x, earlier.id, day)), day).toContain('preset:place');
+    expect(run).toMatchObject({ failed: [], activated: [earlier.id, later.id] });
+    for (const id of [earlier.id, later.id]) {
+      expect(await x.business(id), id).toMatchObject({ status: 'effective', effectiveDate: '2026-10-09' });
+      for (const day of ['2026-10-09', '2026-10-12']) {
+        expect(pendingCodes(await originsAt(x, id, day)), `${id} ${day}`).not.toContain('preset:place');
+      }
     }
   });
 });

@@ -40,18 +40,6 @@ async function ack(x: World, id: string, lastWorkDate: string) {
   return { pendingTransferAck: failure.ackToken };
 }
 const latest = async (x: World, id: string) => (await x.attempts(id)).at(-1);
-async function failedPair(label: string) {
-  const x = await world(label);
-  const leave = await x.directLeave('2026-10-15');
-  const transfer = await x.transferIn('approved', '2026-10-20');
-  await changed(x, leave.id, '2026-10-08', '2026-10-29');
-  expect(await x.runScheduler('2026-11-01T01:00:00Z')).toMatchObject({
-    failed: [transfer.id],
-    suspended: [leave.id],
-  });
-  return { x, leave, transfer };
-}
-
 describe('F-140b1 未生效改期与重新入队', () => {
   it.each([
     ['F-1', '2026-10-29'],
@@ -65,11 +53,31 @@ describe('F-140b1 未生效改期与重新入队', () => {
     if (name === 'F-3') await changed(x, leave.id, '2026-10-09', last!);
     expect((await x.versions(leave.id)).at(-1)!.planned).toBe(name === 'F-1' ? '2026-10-30' : '2026-10-25');
     expect((await x.exitRow(leave.id))!.pre_release_date).toEqual(release);
+    // 原期望 failed:[T]、suspended:[离职]、T 仍 approved（旧条件 b）；S5′ 去掉条件 b（DEC-1128），两笔都落地（DEC-1137）
     expect(await x.runScheduler('2026-11-01T01:00:00Z')).toMatchObject({
-      failed: [transfer.id],
-      suspended: [leave.id],
+      activated: [transfer.id, leave.id],
+      failed: [],
+      suspended: [],
     });
-    expect(await x.stateOfBusiness(transfer.id)).toBe('approved');
+    expect([await x.stateOfBusiness(transfer.id), await x.stateOfBusiness(leave.id)]).toEqual([
+      'effective',
+      'effective',
+    ]);
+    expect((await x.attempts(transfer.id)).map((r) => r.outcome)).toEqual(['effective']);
+    expect(await x.todos()).toEqual([]);
+    // DEC-1137：T 先落地、离职随后，两笔实际生效日都是 11-01（离职计划日仍是 10-30 / 10-25），待生效队列清空。
+    expect((await x.timeline()).map((row) => [row.kind, row.start_date])).toEqual([
+      ['hire', '2026-09-01'],
+      ['transfer', '2026-11-01'],
+      ['leave', '2026-11-01'],
+    ]);
+    expect((await x.versions(leave.id)).at(-1)).toMatchObject({
+      effective_date: '2026-11-01',
+      planned: name === 'F-1' ? '2026-10-30' : '2026-10-25',
+    });
+    await withTenant(x.db, x.session.tenant.id, async (tx) => {
+      expect(await pendingActivations(tx, context(x, '2026-11-01'), x.employee.id)).toEqual([]);
+    });
   });
 
   it('F-2：改早跨过 T，确认后共同迟到，两笔留给 HR', async () => {
@@ -128,46 +136,25 @@ describe('F-140b1 未生效改期与重新入队', () => {
     );
   });
 
-  it('F-6 / DEC-688：旧失败失效，R6 新失败立即有待办，T 下次调度重新挂起', async () => {
-    const { x, leave, transfer } = await failedPair('f6');
-    at(x, '2026-11-01');
-    const before = await x.stateOf(x.employee.id);
-    const token = await ack(x, leave.id, '2026-10-15');
-    expect((await x.stateOf(x.employee.id)).businesses).toEqual(before.businesses);
-    await changed(x, leave.id, '2026-11-01', '2026-10-15', token);
-    expect((await x.attempts(leave.id)).map((r) => [r.outcome, r.reason])).toEqual([
-      ['suspended', 'PREDECESSOR_FAILED'],
-      ['replanned', 'REPLANNED'],
-      ['failed', 'REBUILD_REQUIRED'],
-    ]);
-    expect((await x.attempts(transfer.id)).map((r) => [r.outcome, r.reason])).toEqual([
-      ['failed', 'REBUILD_REQUIRED'],
-      ['replanned', 'REPLANNED'],
-    ]);
-    expect((await x.todos()).map((r) => r.id)).toEqual([leave.id]);
-    expect(await x.runScheduler('2026-11-01T04:00:00Z')).toMatchObject({ suspended: [transfer.id] });
-    expect(await latest(x, transfer.id)).toMatchObject({ outcome: 'suspended', blocked_by_business_id: leave.id });
-  });
+  // 以下用例的前提都是“T 与离职共同迟到后 T 失败、离职挂起”（旧条件 b），S5′ 起两笔直接落地，前提不再成立；
+  // 失败 / 挂起 / 重新入队语义随 S7′（条件 h：离职与调动交错的失败）重定（DEC-1137）。
+  it.todo('F-6 / DEC-688：旧失败失效，R6 新失败立即有待办，T 下次调度重新挂起（S7′：需 T 先失败）');
 
-  it.each([false, true])('F-7 / F-8：改期后撤销（共同迟到=%s），T 可落地', async (late) => {
-    let x: World, leave: { id: string }, transfer: { id: string };
-    if (late) ({ x, leave, transfer } = await failedPair('f8'));
-    else {
-      x = await world('f7');
-      leave = await x.directLeave('2026-10-15');
-      transfer = await x.transferIn('approved', '2026-10-20');
-      await changed(x, leave.id, '2026-10-08', '2026-10-29');
-    }
-    at(x, late ? '2026-11-02' : '2026-10-09');
+  it('F-7：改期后撤销，T 可落地', async () => {
+    const x = await world('f7');
+    const leave = await x.directLeave('2026-10-15');
+    const transfer = await x.transferIn('approved', '2026-10-20');
+    await changed(x, leave.id, '2026-10-08', '2026-10-29');
+    at(x, '2026-10-09');
     const cancelled = await x.session.request('POST', `/exits/${leave.id}/cancel`, {
       ifMatch: (await x.business(leave.id)).revision,
       body: { reason: '合成撤销原因' },
     });
     expect(cancelled.status, await cancelled.clone().text()).toBe(200);
-    if (late) expect((await x.retry(transfer, '2026-11-02T03:00:00Z')).status).toBe(200);
-    else expect(await x.runScheduler('2026-11-01T01:00:00Z')).toMatchObject({ activated: [transfer.id] });
+    expect(await x.runScheduler('2026-11-01T01:00:00Z')).toMatchObject({ activated: [transfer.id] });
     expect(await x.stateOfBusiness(transfer.id)).toBe('effective');
   });
+  it.todo('F-8：共同迟到后撤销离职，HR 重试 T 落地（S7′：需 T 先失败、离职挂起）');
 
   it.each(['scheduler', 'retry'])('F-14 / Q-4：失败改到未来，只有这一笔业务也能由 %s 生效', async (entry) => {
     const x = await world(`f14-${entry}`);
@@ -419,20 +406,7 @@ describe('F-140b1 事务与边界', () => {
     expect(await x.versions(leave.id)).toHaveLength(2);
   });
 
-  it('DEC-688 相关失败虽豁免逾期，改晚跨停用仍整体拒绝', async () => {
-    const { x, leave } = await failedPair('related-occupancy');
-    await seedLegacyOrgDeactivation(x, '2026-11-05', x.from);
-    await seedLegacyOrgDeactivation(x, '2026-11-05', x.to);
-    at(x, '2026-11-01');
-    const before = await x.stateOf(x.employee.id);
-    expect(await x.reason(await patch(x, leave.id, '2026-11-19'))).toMatchObject({
-      status: 409,
-      reason: 'EMPLOYMENT_DEPARTMENT_DISABLED',
-    });
-    const after = await x.stateOf(x.employee.id);
-    expect(after.businesses).toEqual(before.businesses);
-    expect(after.attempts).toEqual(before.attempts);
-  });
+  it.todo('DEC-688 相关失败虽豁免逾期，改晚跨停用仍整体拒绝（S7′：需 T 先失败、离职挂起）');
   it('同计划日期不是改期：日期单独重提不写载荷、尝试或事件', async () => {
     const x = await world('same-plan');
     const leave = await x.directLeave('2026-10-15');
@@ -534,13 +508,7 @@ describe('F-140b1 事务与边界', () => {
     expect((await x.business(leave.id)).effectiveDate).toBe('2026-10-30');
   });
 
-  it('Q-2 / Q-3：改晚解除依赖，两笔重新排队，不把 replanned 当失败前序', async () => {
-    const { x, leave, transfer } = await failedPair('replanned-queue');
-    await changed(x, leave.id, '2026-11-01', '2026-11-19');
-    expect(await latest(x, transfer.id)).toMatchObject({ outcome: 'replanned' });
-    expect(await x.runScheduler('2026-11-01T03:00:00Z')).toMatchObject({ activated: [transfer.id], suspended: [] });
-    expect(await x.runScheduler('2026-11-20T01:00:00Z')).toMatchObject({ activated: [leave.id], failed: [] });
-  });
+  it.todo('Q-2 / Q-3：改晚解除依赖，两笔重新排队，不把 replanned 当失败前序（S7′：需 T 先失败、离职挂起）');
 
   it('Q-5 effective 分支：关联的已落地调动标为 replanned 后详情没有旧失败标记', async () => {
     const x = await world('effective-summary');
