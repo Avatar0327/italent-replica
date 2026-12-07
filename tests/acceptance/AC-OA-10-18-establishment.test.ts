@@ -95,13 +95,14 @@ it('编制明细 CRUD：改 / 删保留命令 revision，同键重放重验授�
   await w.capacity(w.a, 5);
   const key = randomUUID();
   const body = { operation: 2, orgId: w.a, delta: -1 };
-  const saved = await w.estSend('POST', '', body, undefined, key);
+  const base = (await w.stored(w.view.id))!.revision;
+  const saved = await w.estSend('POST', '', body, base, key);
   expect(saved.status, await saved.clone().text()).toBe(201);
   const id = ((await saved.json()) as { items: [{ id: string }] }).items[0].id;
   w.access.org = only(w.b);
-  await expectError(await w.estSend('POST', '', body, undefined, key), 404, 'NOT_FOUND');
-  await expectError(await w.estSend('PATCH', `/${id}`, { delta: -2 }), 404, 'NOT_FOUND', 'ROW_NOT_FOUND');
-  await expectError(await w.estSend('DELETE', `/${randomUUID()}`), 404, 'NOT_FOUND', 'ROW_NOT_FOUND');
+  await expectError(await w.estSend('POST', '', body, base, key), 404, 'NOT_FOUND');
+  await expectError(await w.estSend('PATCH', `/${id}`, { delta: -2 }), 404, 'NOT_FOUND');
+  await expectError(await w.estSend('DELETE', `/${randomUUID()}`), 404, 'NOT_FOUND');
   w.access.org = only(w.a, w.b);
   const changed = await w.estSend('PATCH', `/${id}`, { delta: -2 });
   expect(changed.status, await changed.clone().text()).toBe(200);

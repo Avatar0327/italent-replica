@@ -667,7 +667,80 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
   ];
 };
 
+// ---- 编制明细（BE-11e，路由 25～27）----------------------------------------------------------------------------
+const ESTABLISHMENTS = `${BASE}/:id/establishment-items`;
+const EST_ROUTES = 'apps/api/src/modules/org-adjustment/establishment-routes.ts';
+const EST_ITEMS = 'apps/api/src/modules/org-adjustment/establishment-items.ts';
+const estAnchor = (anchor: string): Evidence => unitAt(EST_ROUTES, 'establishmentCommand', anchor);
+const establishmentWrite = (method: string, path: string, operation: string, code: string): Obligation[] => {
+  const route: Evidence = {
+    role: 'call',
+    unit: `${EST_ROUTES}#route:${method} ${path}`,
+    anchor: `establishmentCommand(c, deps, '${operation}')`,
+  };
+  const apply = estAnchor('applyEstablishment(tx, deps, { ...ctx, commandId }');
+  const judge = unitAt(
+    EST_ROUTES,
+    'applyEstablishment',
+    'await authorizeEstablishment(tx, deps, ctx, view, { before, after }, rowButton)',
+  );
+  return [
+    {
+      perm: `obj:${OBJ}:update`,
+      facts: ['object:objectContext', `objectOp:${OBJ}:update`, 'object:requireObjectWrite（对象写操作权）'],
+      at: [
+        route,
+        estAnchor("objectContext(c, deps, OBJECT, 'update', revision(c))"),
+        CONTEXT,
+        { role: 'const', unit: `${EST_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
+        ...OBJECT_CONST.slice(1),
+        apply,
+        judge,
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'objectCode: OBJECT'),
+        HEAD_WRITE[1]!,
+      ],
+    },
+    {
+      perm: `btn:${DETAIL_OBJ}#${code}@list_row`,
+      facts: ['button:button()', 'button:buttonResource', 'button:object.button'],
+      at: [
+        route,
+        estAnchor('await button(deps, ctx, rowButton[0], rowButton[1], rowButton[2])'),
+        BUTTON,
+        apply,
+        judge,
+        ITEM_BUTTON,
+      ],
+    },
+    {
+      perm: 'guard:orgAdjustment.item',
+      facts: ['guard:orgAdjustment.item'],
+      at: [
+        route,
+        apply,
+        judge,
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'scopeAllows(scope, { orgId })'),
+        SCOPES,
+      ],
+    },
+  ];
+};
+
 export const ORG_ADJUSTMENT: RequiredTable = {
+  [`POST ${ESTABLISHMENTS}`]: establishmentWrite('POST', ESTABLISHMENTS, 'add', 'AddOrgEstApprovalOfOrgApprovalDetail'),
+  [`PATCH ${ESTABLISHMENTS}/:itemId`]: establishmentWrite(
+    'PATCH',
+    `${ESTABLISHMENTS}/:itemId`,
+    'patch',
+    'EditOrgEstApprovalOfOrgApprovalDetail',
+  ),
+  [`DELETE ${ESTABLISHMENTS}/:itemId`]: establishmentWrite(
+    'DELETE',
+    `${ESTABLISHMENTS}/:itemId`,
+    'delete',
+    'DelOrgEstApprovalOfOrgApprovalDetail',
+  ),
   [`POST ${POSITIONS}`]: positionWrite('POST', POSITIONS, 'add'),
   [`PATCH ${POSITIONS}/:itemId`]: positionWrite('PATCH', `${POSITIONS}/:itemId`, 'patch'),
   [`DELETE ${POSITIONS}/:itemId`]: positionWrite('DELETE', `${POSITIONS}/:itemId`, 'delete'),

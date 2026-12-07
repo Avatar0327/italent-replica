@@ -4,6 +4,7 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { loadAdjustmentHead, loadExecutionItems } from '../../apps/api/src/modules/org-adjustment/execution-groups.js';
+import { withEstablishmentGroup } from '../../apps/api/src/modules/org-adjustment/executors/establishment-end.js';
 import { transferExecutor } from '../../apps/api/src/modules/org-adjustment/executors/transfer.js';
 import { estWorld } from './AC-OA-11e-support.js';
 import { ALL } from './AC-OA-head-support.js';
@@ -29,7 +30,7 @@ async function carriedWorld(label: string, underG: boolean) {
   const allocations = () =>
     w.inTenant(async (tx) =>
       resultRows(
-        await tx.execute(sql`SELECT capacity_id, local_delta, inclusive_delta, reversed_at
+        await tx.execute(sql`SELECT capacity_id, local_delta, inclusive_delta, reversed
         FROM transfer_establishment_allocations ORDER BY capacity_id, id`),
       ),
     );
@@ -75,7 +76,7 @@ it('AC-OA-52 切换后：同组两条带编调动互调（中间态越界、终�
     const items = await loadExecutionItems(tx, w.tenant.id, w.view.id, { includeTransfers: true });
     const [lead] = items;
     const ctx = { tenantId: w.tenant.id, timezone: w.tenant.timezone, userId: w.hr.id, now: w.clock() };
-    await transferExecutor(async () => ALL)(tx, {
+    await withEstablishmentGroup(transferExecutor(async () => ALL))(tx, {
       ...ctx,
       commandId: randomUUID(),
       adjustment,

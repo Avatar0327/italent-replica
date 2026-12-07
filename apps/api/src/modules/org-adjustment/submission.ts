@@ -7,6 +7,7 @@
  * - 审批结果：通过 → 2（执行状态保持 1 未执行，BE-10c 不写执行队列）、驳回 → 6、不同意 → 3、审批侧撤回 → 0。
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
+import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
 import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
@@ -26,6 +27,7 @@ import { trimmedForViewer } from './envelope.js';
 import { loadWorld } from './item-tree.js';
 import { loadItems, loadItemTrail, type OrgItem } from './items-store.js';
 import { audit, editable, loadAdjustment, type AdjustmentView, type WriteContext } from './service.js';
+import { approverReadable, type ReadableOrgs } from './later-versions.js';
 import { assertWhole } from './whole-check.js';
 import { authorizeTransferRows } from './transfer-access.js';
 
@@ -33,8 +35,8 @@ const NOT_FOUND = '组织调整申请不存在';
 const BUSINESS = { businessType: 'org_adjustment' } as const;
 
 /** 提交关口（提交 / 重提共用）：整单关口按库里的头与明细（whole-check）。暂存行不判基线、除被引用外不报问题。 */
-async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView) {
-  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now);
+async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableOrgs) {
+  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now, readable);
 }
 
 /**
@@ -52,9 +54,15 @@ async function setStatus(tx: Tx, ctx: WriteContext, before: AdjustmentView, stat
 }
 
 /** 路由 10：0 / 6 → 1，交审批引擎（首节点为空等拒绝时整笔回滚，DEC-054）。 */
-export async function submitAdjustment(tx: Tx, ctx: WriteContext, id: string, fields: FieldAccess) {
+export async function submitAdjustment(
+  tx: Tx,
+  ctx: WriteContext,
+  id: string,
+  fields: FieldAccess,
+  readable?: ReadableOrgs,
+) {
   const before = await editable(tx, ctx, id);
-  await assertSubmittable(tx, ctx, before);
+  await assertSubmittable(tx, ctx, before, readable);
   const view = await setStatus(tx, ctx, before, STATUS.reviewing, 'submit');
   const { startOrResume } = await import('../approval/engine.js');
   await startOrResume(tx, { ...ctx, expectedRevision: 0, fields }, { ...BUSINESS, businessId: id });
@@ -113,7 +121,7 @@ async function resubmit(tx: Tx, ctx: ApprovalContext, id: string, corrections: o
   if (before.approvalStatus !== STATUS.rejected) {
     throw new AppError('CONFLICT', '申请单当前状态不能重新提交', { reason: 'ORG_ADJUSTMENT_NOT_EDITABLE' });
   }
-  await assertSubmittable(tx, ctx, before);
+  await assertSubmittable(tx, ctx, before, approverReadable(tx, ctx));
   await setStatus(tx, ctx, before, STATUS.reviewing, 'resubmit');
 }
 
@@ -157,6 +165,9 @@ export async function authorizeSubmission(tx: Tx, deps: OwnerDeps, ctx: TenantCo
   await authorizeTransferRows(tx, deps, ctx, stored);
   for (const after of await loadPositions(tx, ctx.tenantId, stored.id))
     await authorizePosition(tx, deps, ctx, stored, { before: null, after });
+  // 编制明细同口径按“新建”重判（§6.3 提交 / 重提列）
+  for (const after of await loadEstablishments(tx, ctx.tenantId, stored.id))
+    await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after });
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */

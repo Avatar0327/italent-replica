@@ -8,6 +8,13 @@
  * 明细（4～6、8～9）的字段按 OrganizationApproval 的 `orgItems.*` 判；守卫经 `authorizeItem` 判按钮、主体组织与行涉及的
  * 组织（请求里的与库里现有行的），重放再按结果行复核组织范围；响应按 `orgItems.*` 查看权裁剪，校验信封随之隐去组织 ID。
  */
+import {
+  authorizeEstablishment,
+  currentCapacity,
+  loadEstablishments,
+  persistEstablishment,
+} from './establishment-items.js';
+import { establishmentCommand, registerEstablishmentRoutes } from './establishment-routes.js';
 import { withTenant, type Tx } from '@italent/db';
 import {
   ORG_ADJUSTMENT_DETAIL_OBJECT_CODE,
@@ -63,6 +70,7 @@ import {
   voidAdjustment,
   type AdjustmentView,
 } from './service.js';
+import { establishmentReadable } from './later-versions.js';
 import { rowOrgIds, submitAdjustment, withdrawAdjustment } from './submission.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
@@ -209,7 +217,13 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       },
       execute: async (tx, commandCtx) => {
         try {
-          return await submitAdjustment(tx, commandCtx, id, approvalFields(deps, ctx));
+          return await submitAdjustment(
+            tx,
+            commandCtx,
+            id,
+            approvalFields(deps, ctx),
+            establishmentReadable(tx, deps, ctx),
+          );
         } catch (error) {
           const folded = foldHiddenError(error, await hiddenEnvelopeIds(tx, deps, ctx, id));
           // 发起人提交出口：停用的新上级与审批中心重提同口径（F-427）；其余出口按命中的字段判
@@ -298,6 +312,7 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   registerRebaseRoutes(router, deps);
   registerTransferRoutes(router, deps);
   registerPositionRoutes(router, deps);
+  registerEstablishmentRoutes(router, deps);
 }
 
 function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
@@ -335,6 +350,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   // 路由 8：单行刷新基线；组织与调动明细，其它 section 一律 404
   router.post(`${BASE}/:id/items/:section/:itemId/rebase`, async (c) => {
     if (c.req.param('section') === 'position') return positionCommand(c, deps, 'rebase');
+    if (c.req.param('section') === 'establishment') return establishmentCommand(c, deps, 'rebase');
     if (c.req.param('section') === 'transfer') return rebaseTransferRoute(c, deps);
     const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
     const id = uuidParam(c);
@@ -372,6 +388,8 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         await authorizeTransferRows(tx, deps, ctx, view);
         for (const after of await loadPositions(tx, ctx.tenantId, id))
           await authorizePosition(tx, deps, ctx, view, { before: null, after });
+        for (const after of await loadEstablishments(tx, ctx.tenantId, id))
+          await authorizeEstablishment(tx, deps, ctx, view, { before: null, after });
       },
       execute: async (tx, commandCtx) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
@@ -380,6 +398,14 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
           const base = await positionBase(tx, before, view.effectiveDate);
           if (base)
             await persistPosition(tx, commandCtx, view, {
+              before,
+              after: { ...before, baseVersionId: base.versionId },
+            });
+        }
+        for (const before of await loadEstablishments(tx, ctx.tenantId, id)) {
+          const base = before.orgId ? await currentCapacity(tx, ctx.tenantId, before.orgId, view.effectiveDate) : null;
+          if (base)
+            await persistEstablishment(tx, commandCtx, view, {
               before,
               after: { ...before, baseVersionId: base.versionId },
             });

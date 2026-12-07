@@ -1807,6 +1807,13 @@
       "when": 1796313363009,
       "tag": "0257_be11d1_position_items",
       "breakpoints": true
+    },
+    {
+      "idx": 258,
+      "version": "7",
+      "when": 1796648765980,
+      "tag": "0258_be11e_establishment_items",
+      "breakpoints": true
     }
   ]
 }

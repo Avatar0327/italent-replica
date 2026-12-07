@@ -12,6 +12,7 @@ import { AppError } from '../../errors.js';
 import { validIsoDate } from '../org/read-model.js';
 import { ensureDefaultScheme } from './default-scheme.js';
 import { recordAudit } from '../../audit/record.js';
+import type { EstablishmentGroupCollector } from './group-collector.js';
 
 export interface CapacityScopeTarget {
   readonly operation: 'create' | 'update';
@@ -27,6 +28,10 @@ export interface EstablishmentContext {
   readonly now: Date;
   readonly commandId: string;
   readonly expectedRevision: number;
+  /** 组织调整执行器调用时带本单 ID：编制审计标 `trigger = org-adjustment:<id>`（R2-T08 §5.7）。 */
+  readonly orgAdjustmentId?: string;
+  /** 组织调整执行组的编制收集器（§5.8）：组内写入登记在此，提交前一次性校验。 */
+  readonly orgAdjustmentGroup?: EstablishmentGroupCollector;
   readonly authorizeCapacityLookup?: (tx: Tx, orgId: string) => Promise<void>;
   readonly authorizeCapacityScope?: (tx: Tx, target: CapacityScopeTarget) => Promise<void>;
   /**
@@ -98,6 +103,11 @@ export async function audit(
   before: unknown,
   after: unknown,
 ): Promise<void> {
+  // 与职位 / 任职审计同口径：组织调整触发的写入在 after 上标来源（R2-T08 §5.7）
+  const tagged =
+    ctx.orgAdjustmentId && after && typeof after === 'object' && !Array.isArray(after)
+      ? { ...after, trigger: `org-adjustment:${ctx.orgAdjustmentId}` }
+      : after;
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
     actorUserId: ctx.userId,
@@ -105,7 +115,7 @@ export async function audit(
     objectType,
     objectId,
     before,
-    after,
+    after: tagged,
     commandId: ctx.commandId,
     occurredAt: ctx.now,
   });
@@ -113,7 +123,7 @@ export async function audit(
     tenantId: ctx.tenantId,
     eventType: action,
     objectId,
-    payload: { objectType, before, after, commandId: ctx.commandId },
+    payload: { objectType, before, after: tagged, commandId: ctx.commandId },
     createdAt: ctx.now,
   });
 }

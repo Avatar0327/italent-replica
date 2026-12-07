@@ -12,6 +12,7 @@ import { loadTransfers, transferBaselines, type TransferItem } from './transfer-
 import { loadPreviewInput, type PreviewInput, type PreviewLoad } from './preview-input.js';
 import { loadHead, memberNames, orgNamesAt, rangesOf, type HeadRow, type RangeOrg } from './queries.js';
 
+import { establishmentOrganizations, loadEstablishments, type EstablishmentRow } from './establishment-items.js';
 import { loadPositions, positionOriginal, positionOrganizations, type PositionRow } from './position-items.js';
 
 export interface ExecutionResult {
@@ -31,6 +32,9 @@ export interface OrgContent {
   readonly positions?: readonly PositionRow[];
   readonly positionOrgs?: Readonly<Record<string, readonly string[]>>;
   readonly positionBefore?: Readonly<Record<string, string | null>>;
+  /** 编制明细及其涉及的组织（引用本单新增组织时取其挂靠组织）；办理份是更早形状时缺省，读作没有编制明细。 */
+  readonly establishments?: readonly EstablishmentRow[];
+  readonly establishmentOrgs?: Readonly<Record<string, readonly string[]>>;
   readonly transfers?: readonly TransferItem[];
   readonly transferResults?: readonly ExecutionResult[];
   readonly transferSources?: Readonly<Record<string, string | null>>;
@@ -98,6 +102,10 @@ export async function loadOrgContent(
   const positionBefore = await Promise.all(
     positions.map(async (row) => [row.id, (await positionOriginal(tx, row))?.orgId ?? null] as const),
   );
+  const establishments = await loadEstablishments(tx, tenantId, adjustmentId);
+  const establishmentOrgs = await Promise.all(
+    establishments.map(async (row) => [row.id, await establishmentOrganizations(tx, row)] as const),
+  );
   const parents = await baselineParents(tx, tenantId, items);
   const transfers = await loadTransfers(tx, tenantId, adjustmentId);
   const baselines = await transferBaselines(tx, tenantId, transfers);
@@ -124,6 +132,8 @@ export async function loadOrgContent(
     results: await executionResults(tx, tenantId, adjustmentId),
     transfers,
     positions,
+    establishments,
+    establishmentOrgs: Object.fromEntries(establishmentOrgs),
     positionOrgs: Object.fromEntries(positionOrgs),
     positionBefore: Object.fromEntries(positionBefore),
     transferResults: await transferExecutionResults(tx, tenantId, adjustmentId),

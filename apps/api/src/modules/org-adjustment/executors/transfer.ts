@@ -96,6 +96,7 @@ export function transferExecutor(
       userId: SYSTEM_USER_ID,
       expectedRevision: 0,
       orgAdjustmentId: adjustment.id,
+      orgAdjustmentGroup: input.establishment,
     };
     const planned = participantsOf(await groupRows(tx, input));
     const first = planned[0]!;
@@ -305,7 +306,7 @@ async function applyTransfer(
       saveLinkage: (target) => saveNewTransferLinkage(tx, ctx, target, row.linkage),
     },
   );
-  // §5.8：本片不传组收集器；编制即时校验失败由运行器回滚本组。
+  // §5.8：携带编制不逐条校验层级约束，由 `withEstablishmentGroup` 在组内全部写完后统一校验。
   await tx
     .update(table)
     .set({ createdBusinessId: business.id })

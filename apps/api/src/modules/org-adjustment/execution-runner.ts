@@ -5,6 +5,7 @@
 import { sql, withTenant, type Db, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
+import { GROUP_CONSTRAINT_FAILED } from '../establishment/group-collector.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { rowsOf, schedulerAwareContext } from '../approval/context.js';
 import { notifyMessage } from '../approval/notifications.js';
@@ -272,6 +273,8 @@ const SHARED_FAILURE_REASONS = new Set([
 
 function businessFailure(group: ExecutionGroup, error: AppError): Failure {
   const reason = (error.details as { reason?: string } | undefined)?.reason ?? error.code;
+  // §5.8：组末最终层级约束失败的文案是固定常量（不含行内数据），组织行与调动行共享回执时也照实公布
+  if (reason === GROUP_CONSTRAINT_FAILED) return failed(reason, error.message);
   if (group.lead.adjustType === 'transfer' || !group.items.some((item) => item.adjustType === 'transfer'))
     return failed(reason, error.message);
 
@@ -378,6 +381,7 @@ function loadRunItems(tx: Tx, run: Run) {
   return loadExecutionItems(tx, run.lease.tenantId, run.adjustment.id, {
     includeTransfers: !!run.executors.transfer,
     includePositions: !!run.executors.position,
+    includeEstablishments: !!run.executors.establishment,
   });
 }
 
