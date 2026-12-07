@@ -45,6 +45,7 @@ import { availableForwardChanges } from './forward-references.js';
 import { appendForwardPayload, forwardFieldCode, loadForwardSource } from './forward-store.js';
 import {
   auditCapacityWarning,
+  countLateInflight,
   lateAuditMeta,
   lateForwardOf,
   LATE_VERSION_PLACEHOLDER,
@@ -58,6 +59,7 @@ import {
   type LateInflight,
   type LateSkip,
 } from './late-forward.js';
+import { TARGET_LIMIT } from './forward-update.js';
 import { personnelHooks } from './personnel-hooks.js';
 import { beginPropagationCommand } from './propagation-command-store.js';
 import { findPredecessor, listEmploymentRecordsByIds, loadEmploymentRecord } from './read-model.js';
@@ -445,6 +447,27 @@ const manualFieldsByRecord = (ids: readonly string[], fieldsOf: (id: string) => 
     ]),
   );
 
+/**
+ * 在途候选数。向后更新的目标上限按“已落地的独立业务 + 在途候选”合计；超限与区间内记录超限同一口径记需重建，
+ * 改期之前抛出、零写入（review r2 P2-4）。不能留给写入阶段抛裸的 PAYLOAD_TOO_LARGE，那样审批整体失败。
+ */
+async function inflightWithinLimit(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  cycle: string,
+  candidates: readonly { readonly kind: string }[],
+  p: string,
+  a: string,
+) {
+  const tooMany = () =>
+    rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
+  if (candidates.length > LATE_WINDOW_LIMIT) throw tooMany();
+  const count = await countLateInflight(tx, ctx, business, cycle, a);
+  if (candidates.filter(({ kind }) => kind !== 'org_adjustment').length + count > TARGET_LIMIT) throw tooMany();
+  return count;
+}
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -460,8 +483,7 @@ export async function readRebuildInput(
   if (!originalPredecessor || !cycle || originalPredecessor.staffId !== cycle) return undefined;
 
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
-  if (candidates.length > LATE_WINDOW_LIMIT)
-    throw rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
+  const inflightCount = await inflightWithinLimit(tx, ctx, business, cycle, candidates, p, a);
   if (await hasRescheduledLanding(tx, ctx, business, cycle)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
@@ -475,6 +497,9 @@ export async function readRebuildInput(
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
   const inCycle = sorted.filter(({ id }) => id !== business.id);
+  // DEC-975 重继承只看阶段② 是不是真的要重建：L 的新位置之前有记录（含组织调整），或有在途候选要向后更新。
+  // 纯顺延（区间为空）与只有排在新位置之后的记录，都沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
+  const reinherit = landed > 0 || inflightCount > 0;
   const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
   // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
   // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
@@ -509,7 +534,7 @@ export async function readRebuildInput(
       // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
       derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
       // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
-      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && inCycle.length > 0) : [],
+      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && reinherit) : [],
       ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
     };
   });

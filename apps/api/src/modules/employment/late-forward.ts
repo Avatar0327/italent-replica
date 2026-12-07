@@ -111,21 +111,19 @@ const PENDING_STATES = sql`('draft','in_review','approved','rejected')`;
  */
 function afterLatePlanned(ctx: EmploymentContext, lateId: string, a: string) {
   const late = sql`${lateId}::uuid`;
-  return sql`(${plannedEffectiveDate(ctx.tenantId, sql`b.id`, sql`p.effective_date`)},${operationKey(ctx.tenantId, sql`b.id`)})
+  const own = sql`b.id`;
+  return sql`(${plannedEffectiveDate(ctx.tenantId, own, sql`p.effective_date`)},${operationKey(ctx.tenantId, own)})
     > (${plannedEffectiveDate(ctx.tenantId, late, sql`${a}::date`)},${operationKey(ctx.tenantId, late)})`;
 }
 
-/** 在途申请候选：同一任职周期、尚未落地、原计划位置排在 L 之后（设计 §6.6、§6.9）。超过上限整体拒绝，不静默截断。 */
-async function inflightRows(
-  tx: Tx,
+/** 在途申请候选的筛选：同一任职周期、尚未落地、原计划位置排在 L 之后（设计 §6.6、§6.9）。 */
+function inflightFilter(
   ctx: EmploymentContext,
   business: { readonly id: string; readonly employeeId: string },
   cycle: string,
   a: string,
 ) {
-  const rows = rowsOf<Record<string, unknown>>(
-    await tx.execute(sql`
-    SELECT p.*,s.state FROM employment_business_objects b
+  return sql`FROM employment_business_objects b
     JOIN LATERAL (SELECT * FROM employment_payload_versions p
       WHERE p.tenant_id=b.tenant_id AND p.employee_id=b.employee_id AND p.business_id=b.id
       ORDER BY p.version_no DESC LIMIT 1) p ON true
@@ -136,7 +134,39 @@ async function inflightRows(
       AND p.kind<>${PART_TIME_KIND} AND p.selected_staff_id=${cycle}::uuid AND s.state IN ${PENDING_STATES}
       AND NOT EXISTS (SELECT 1 FROM employment_records r
         WHERE r.tenant_id=b.tenant_id AND r.employee_id=b.employee_id AND r.id=b.id)
-      AND ${afterLatePlanned(ctx, business.id, a)}
+      AND ${afterLatePlanned(ctx, business.id, a)}`;
+}
+
+/**
+ * 在途候选数，最多数到 `limit + 1`（够判断是否超限即可）。落地与候选合计的上限由调用方判（P2-4）：
+ * 超限在改期之前以需重建回执处理，不能等到写入阶段才抛出（review r2 P2-4）。
+ */
+export async function countLateInflight(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  limit = TARGET_LIMIT,
+) {
+  const [row] = rowsOf<{ total: number }>(
+    await tx.execute(sql`SELECT count(*)::int AS total FROM
+      (SELECT 1 ${inflightFilter(ctx, business, cycle, a)} LIMIT ${limit + 1}) AS found`),
+  );
+  return row?.total ?? 0;
+}
+
+/** 在途申请候选。数量已由 `countLateInflight` 在规划入口把关；这里的上限只是兜底，不静默截断。 */
+async function inflightRows(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+) {
+  const rows = rowsOf<Record<string, unknown>>(
+    await tx.execute(sql`
+    SELECT p.*,s.state ${inflightFilter(ctx, business, cycle, a)}
     ORDER BY p.effective_date,b.created_at,b.id LIMIT ${TARGET_LIMIT + 1}
   `),
   );
