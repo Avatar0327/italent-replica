@@ -32,12 +32,17 @@ function mine(kind: 'plans' | 'plan' | 'task') {
 
 const receipt = fixed(['id', 'revision', 'status'], 'R2-T01 §9.1');
 const delegated = guardScope('onboarding.requireFormDelegation', NOT_FOUND);
+/**
+ * F-617c：只有流程动作任务的首发才进入转正原入口的创建与提交检查（DEC-1096），表单、测评任务不进入，
+ * 所以登记为具名条件守卫 onboarding.integrationProcessLaunch（必需项表按 when: 关联任职记录的新增 / 更新与两个按钮）。
+ */
 const complete = object({
   object: MY_INTEGRATION,
   operation: 'update',
   button: button('BE16.IntegrationComplete', 'detail'),
   scope: delegated,
   fields: receipt,
+  guards: ['onboarding.integrationProcessLaunch'],
 });
 
 export const MY_INTEGRATION_POLICIES = defineTable('onboarding', {

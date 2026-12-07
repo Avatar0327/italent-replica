@@ -1,6 +1,9 @@
 import { runCollectionCreationSlot } from '../onboarding/collection-jobs.js';
 import type { Authorizer } from '../../authorization.js';
-import { runIntegrationReceiptSlot } from '../onboarding/integration-process-receipts.js';
+import {
+  runIntegrationProcessReceiptSlot,
+  runIntegrationReceiptSlot,
+} from '../onboarding/integration-process-receipts.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runMaterialReminderSlot } from '../onboarding/material-work-reminders.js';
@@ -340,5 +343,6 @@ async function runSlot(
   await runPreparationSlot(db, clock, onError);
   await runIntegrationOpeningSlot(db, clock, onError);
   await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
+  await runIntegrationProcessReceiptSlot(db, clock, onError, integrationAuthorize);
   await runMaterialReminderSlot(db, clock, onError);
 }

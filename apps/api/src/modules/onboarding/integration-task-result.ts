@@ -17,18 +17,25 @@ const receipt = z.strictObject({
   status: z.enum(['completed', 'processing']),
 });
 
-async function requireVisible(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string | undefined) {
+async function requireVisible(
+  tx: Tx,
+  deps: MyIntegrationAccess,
+  ctx: TenantContext,
+  id: string | undefined,
+  commandId?: string,
+) {
   if (!id) throw integrationMissing();
-  await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id));
+  await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id, commandId));
 }
 
 export const INTEGRATION_FORM_RESULT: CommandResultRegistration = {
   commandType: INTEGRATION_FORM_COMMAND,
-  authorize(tx, deps, ctx, body) {
+  authorize(tx, deps, ctx, body, commandId) {
     const result = receipt.safeParse(body);
-    return requireVisible(tx, deps, ctx, result.data?.id);
+    return requireVisible(tx, deps, ctx, result.data?.id, commandId);
   },
-  authorizeVoided: requireVisible,
+  // 作废行没有命令 ID：只验任务可见，不带第 5 个参数（那是组织范围，不是命令 ID）
+  authorizeVoided: (tx, deps, ctx, ref) => requireVisible(tx, deps, ctx, ref),
   voidedPayload: voidedSchema({ ref: voidedLowerRef }),
   project(body, { commandId, completedAt }) {
     const { id, revision } = receipt.parse(body);

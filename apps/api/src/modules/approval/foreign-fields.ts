@@ -73,7 +73,7 @@ export function capForeign(visible: ForeignVisible, ceiling: ReadonlySet<string>
 
 /** 按某用户在事务内解析嵌套字段可见性；按对象记忆授权、范围与字段集合。 */
 export function foreignVisibility(
-  deps: Pick<TenantRouteDeps, 'authorize' | 'db' | 'clock'>,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
   ctx: TenantContext,
   tx: Tx,
 ): ForeignVisible {
@@ -108,7 +108,7 @@ export function foreignVisibility(
 }
 
 async function objectAccess(
-  deps: Pick<TenantRouteDeps, 'authorize' | 'db' | 'clock'>,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
   ctx: TenantContext,
   tx: Tx,
   objectCode: string,

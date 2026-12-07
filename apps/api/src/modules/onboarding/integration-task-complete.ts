@@ -2,7 +2,7 @@ import { sql, type IntegrationPoolCategory, type Tx } from '@italent/db';
 import { buttonResource, tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { requirePermission } from '../../authorization.js';
-import { runCommand } from '../../commands.js';
+import { runCommand, type CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
@@ -27,6 +27,7 @@ import {
   type MyIntegrationAccess,
 } from './integration-task-access.js';
 import { integrationMissing, lockIntegrationTask } from './integration-task-lock.js';
+import { launchProcessRegistrations } from './integration-process-registry.js';
 import type { IntegrationProcessAdapter, IntegrationProcessRegistrations } from './integration-process-adapter.js';
 import {
   activeProcessCycle,
@@ -90,6 +91,22 @@ export async function requireBoundIntegrationActor(
   await requireCurrentDelegation(tx, ctx, locked);
 }
 
+/**
+ * F-039 条件守卫 onboarding.integrationProcessLaunch：只有流程动作任务的命令首次执行才进入业务原入口的创建与提交检查
+ * （DEC-1096），表单、测评任务不经过这里。适配器先验员工范围、再验字段写权与按钮，不读默认转正日；
+ * 任职周期是状态检查，放在授权之后。
+ * 回查与重放不经过这里，由 authorizeProcessReplay 按命令 ID 定位绑定后按原单复核（DEC-1016）。
+ */
+async function requireIntegrationProcessLaunch(
+  tx: Tx,
+  ctx: BusinessContext,
+  { plan }: LockedTask,
+  process: IntegrationProcessAdapter,
+) {
+  await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
+  requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
+}
+
 async function checkedTask(
   tx: Tx,
   deps: MyIntegrationAccess & { readonly processRegistrations?: IntegrationProcessRegistrations },
@@ -104,12 +121,9 @@ async function checkedTask(
   const { authorize, fields } = await requireFormFields(tx, deps, ctx);
   await requireCurrentDelegation(tx, ctx, locked, lock);
   const { plan, task } = locked;
-  if (task.action?.type === 'process') {
-    const process = boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {});
-    requireActiveIntegrationCycle(await activeProcessCycle(tx, ctx, plan));
-    await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
-    return { ...locked, process };
-  }
+  // 流程动作这里只解析适配器：首发、重放、回查各自的源业务复核顺序不同，分别在命令首次执行与 authorizeProcessReplay
+  if (task.action?.type === 'process')
+    return { ...locked, process: boundProcessAdapter(frozenProcessType(task), deps.processRegistrations ?? {}) };
   if (task.action?.assessmentType) await requireIntegrationAssessment(tx, deps, ctx, plan, task);
   else {
     if (fields && !fields.has('formValues')) throw new AppError('FORBIDDEN', '没有查看融入办理表单的权限');
@@ -122,8 +136,24 @@ async function checkedTask(
   return locked;
 }
 
-export async function requireIntegrationFormReceipt(tx: Tx, deps: MyIntegrationAccess, ctx: TenantContext, id: string) {
-  await checkedTask(tx, deps, { ...ctx, now: deps.clock(), commandId: '', expectedRevision: 0 }, id, true);
+/** F-120 回查：流程动作用生产注册表，并按台账命令 ID 定位该次发起的绑定再复核现权（作废行无命令 ID，只验可见）。 */
+export async function requireIntegrationFormReceipt(
+  tx: Tx,
+  deps: MyIntegrationAccess,
+  ctx: TenantContext,
+  id: string,
+  commandId = '',
+) {
+  const business = { ...ctx, now: deps.clock(), commandId, expectedRevision: 0 };
+  const checked = await checkedTask(
+    tx,
+    { ...deps, processRegistrations: launchProcessRegistrations(deps) },
+    business,
+    id,
+    true,
+  );
+  if (checked.process && commandId)
+    await authorizeProcessReplay(tx, business, checked.plan, checked.task, checked.process);
 }
 
 const valuesByKind = { text: z.string(), number: z.number(), boolean: z.boolean(), date: z.iso.date() };
@@ -147,6 +177,12 @@ function validatedForm(task: IntegrationTaskRow, values: Record<string, unknown>
   return result.data;
 }
 
+/** 台账原结果是本任务的流程发起回执（startBoundIntegrationProcess 的返回体），不是别的命令。 */
+function isLaunchReceipt({ status, body }: CommandResult, taskId: string) {
+  const receipt = body as { id?: unknown; status?: unknown } | null;
+  return status === 200 && receipt?.id === taskId && receipt.status === 'processing';
+}
+
 export function completeIntegrationForm(
   access: MyIntegrationAccess & Pick<TenantRouteDeps, 'db'>,
   ctx: BusinessContext,
@@ -157,6 +193,10 @@ export function completeIntegrationForm(
 ) {
   const deps = { ...access, processRegistrations: registrations };
   let locked: Awaited<ReturnType<typeof checkedTask>>;
+  const authorizeOriginal = async (tx: Tx) => {
+    if (locked.process)
+      await authorizeProcessReplay(tx, { ...ctx, commandId: key! }, locked.plan, locked.task, locked.process);
+  };
   return runCommand(deps.db, ctx, {
     id: key,
     commandType: INTEGRATION_FORM_COMMAND,
@@ -166,13 +206,20 @@ export function completeIntegrationForm(
       before: async (tx) => {
         locked = await checkedTask(tx, deps, ctx, id, true);
       },
-      replayed: async (tx) => {
-        if (locked.process)
-          await authorizeProcessReplay(tx, { ...ctx, commandId: key! }, locked.plan, locked.task, locked.process);
+      replayed: authorizeOriginal,
+      // 旧键报 409 之前先复核现权，范围外与未用键同为 404（DEC-1016）：本任务的成功发起回执按原命令及绑定复核，
+      // 其余（表单回执、别的流程、作废行）按本次流程目标复核；现权通过后才保留原 409
+      conflicted: async (tx, original, voided) => {
+        const { plan, process } = locked;
+        if (!process) return;
+        if (!voided && isLaunchReceipt(original, id)) await authorizeOriginal(tx);
+        else await process.authorizeLaunch(tx, ctx, { employeeId: plan.employeeId, staffId: plan.staffId });
       },
     },
     execute: async (tx, commandId) => {
       const { plan, task, process } = locked;
+      // 默认转正日只在命令首次执行时读取与校验：重放命中台账不会走到这里（DEC-1016）
+      if (process) await requireIntegrationProcessLaunch(tx, ctx, locked, process);
       if (process || task.action?.assessmentType) {
         if (plan.status !== 'active' || task.status !== 'open')
           throw integrationConflict('INTEGRATION_TASK_NOT_OPEN', '融入任务当前不可办理');

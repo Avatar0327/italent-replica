@@ -202,7 +202,8 @@ export const GRAPH: Graph = {
     '#pickCodes',
     '#pickCustom',
   ],
-  'apps/api/src/modules/employment/approval-content.ts#selectEmploymentRead': [
+  'apps/api/src/modules/employment/approval-content.ts#selectEmploymentRead': ['#selectEmploymentReadInTransaction'],
+  'apps/api/src/modules/employment/approval-content.ts#selectEmploymentReadInTransaction': [
     'apps/api/src/modules/approval/context.ts#approvalError',
     'apps/api/src/modules/approval/disclosure.ts#disclosedFields',
     'apps/api/src/modules/approval/foreign-fields.ts#foreignVisibility',
@@ -1255,11 +1256,18 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/employment/context.ts#contextOf': [
-    'apps/api/src/authorization.ts#requirePermission',
     '#EMPLOYMENT_OBJECT',
     '#bindEmployeeResource',
+    '#entryContext',
+    '#operationOf',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScope',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/employment/context.ts#detailPageContextInTransaction': [
+    '#EMPLOYMENT_OBJECT',
+    '#entryContext',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/employment/context.ts#employmentCreator': [
     'apps/api/src/modules/permission/scope-audit.ts#firstCreatorSql',
@@ -1271,6 +1279,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/context.ts#employmentScopePredicate': [
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
+  ],
+  'apps/api/src/modules/employment/context.ts#entryContext': [
+    'apps/api/src/authorization.ts#requirePermission',
+    '#operationOf',
   ],
   'apps/api/src/modules/employment/context.ts#functionContext': [
     'apps/api/src/authorization.ts#requirePermission',
@@ -4959,6 +4971,72 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/employment-forms.ts#validateSelectedEmploymentForm',
     'apps/api/src/modules/employment/employment-types.ts#validateSelectedEmploymentType',
   ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#WRITE_PAYLOAD': ['#REQUEST_BODY'],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#businessRow': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': [
+    'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
+    '#businessRow',
+    '#scopedContext',
+    'apps/api/src/modules/employment/transitions.ts#transitionEmployment',
+    'apps/api/src/modules/employment/withdraw-eligibility.ts#employmentWithdrawalFailure',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#createMapped': [
+    '#PRESET_RESULT',
+    '#REQUEST_BODY',
+    '#RESULT_UNAVAILABLE',
+    'apps/api/src/modules/employment/regularization.ts#createRegularizationBusiness',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': [
+    'apps/api/src/modules/approval/store.ts#latestInstanceOf',
+    'apps/api/src/modules/employment/approval-hooks.ts#employmentApprovalHooks',
+    'apps/api/src/modules/employment/field-origin-write.ts#requireSavedValuesApplicable',
+    '#createMapped',
+    '#scopedContext',
+    'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
+    'apps/api/src/modules/employment/replay-guard.ts#requireBusinessWriteScope',
+    'apps/api/src/modules/employment/transitions.ts#transitionEmployment',
+    'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferBusiness',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationClosePorts': [
+    '#closeRegularization',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationLaunchPorts': [
+    '#holdIfHidden',
+    '#launchRegularization',
+    '#requireConflictVisible',
+    '#requireLaunchTarget',
+    '#requireLaunchWrite',
+    '#scopedContext',
+    'apps/api/src/modules/employment/probation-guard.ts#assertProbationProcessesIdle',
+    'apps/api/src/modules/employment/replay-guard.ts#requireBusinessWriteScope',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#regularizationReadPorts': [
+    '#CLOSED',
+    '#RESUMABLE',
+    '#businessRow',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireConflictVisible': [
+    'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId',
+    'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/employment/context.ts#requireEmployeeInScope',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchWrite': [
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    '#WRITE_PAYLOAD',
+    'apps/api/src/modules/employment/transition-access.ts#requireEmploymentTransitionWrite',
+  ],
+  'apps/api/src/modules/employment/integration-regularization-adapter.ts#scopedContext': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
   'apps/api/src/modules/employment/intern-actions.ts#internRowActions': [
     'apps/api/src/modules/employment/context.ts#tryWriteContext',
     '#rowActions',
@@ -6835,6 +6913,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/probation-guard.ts#regularizationInReview': [
     '#PROBATION_PROCESS_IN_REVIEW',
+    '#regularizationInReviewId',
+  ],
+  'apps/api/src/modules/employment/probation-guard.ts#regularizationInReviewId': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/probation-results.ts#atLimit': ['#PROBATION_RESULT_LIMIT'],
@@ -7079,8 +7160,18 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/read-decision.ts#decideEmploymentRead': [
     'apps/api/src/authorization.ts#requirePermission',
+    '#loadDecided',
+  ],
+  'apps/api/src/modules/employment/read-decision.ts#loadDecided': [
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
     'apps/api/src/modules/transfer/service.ts#transferBusinessContext',
+  ],
+  'apps/api/src/modules/employment/read-decision.ts#requireDetailReadableInTransaction': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/employment/approval-content.ts#selectEmploymentReadInTransaction',
+    'apps/api/src/modules/employment/context.ts#detailPageContextInTransaction',
+    '#loadDecided',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/read-decision.ts#sourceReadable': [
     'apps/api/src/modules/employment/approval-content.ts#selectEmploymentRead',

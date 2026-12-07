@@ -14,6 +14,10 @@ import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
+/**
+ * F-617c：只有“终止”且计划里有本人发起、仍在途的转正申请时，才按原撤回入口的资格（Employment.Withdraw、业务写范围、
+ * 原发起人）收口（DEC-1096），所以登记为具名条件守卫 onboarding.integrationProcessWithdraw；其余命令只处理融入对象，不声明。
+ */
 function command(action: IntegrationCommandAction) {
   const fields = fixed(
     action === 'startBatch'
@@ -30,7 +34,14 @@ function command(action: IntegrationCommandAction) {
       ...[EMPLOYMENT_OBJECT, PLAN_OBJECT].map((code) =>
         object({ object: code, operation: 'view', button: noButton('任职记录与融入范围取交集'), fields, scope }),
       ),
-      object({ object: PLAN_OBJECT, operation, button: button(`BE16.${code}`, level), fields, scope }),
+      object({
+        object: PLAN_OBJECT,
+        operation,
+        button: button(`BE16.${code}`, level),
+        fields,
+        scope,
+        ...(action === 'terminate' ? { guards: ['onboarding.integrationProcessWithdraw'] } : {}),
+      }),
     ],
     fields,
     {
