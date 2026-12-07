@@ -694,3 +694,70 @@ describe('AC-ON-BE16-10 普通失败审计跨节点可读、游标续页不漏�
     ]);
   });
 });
+
+// 第 13 轮审查 P2-1（同键在途）：同一办理人先用某个命令键留下普通 409 失败（任职类型过期版本删除，无成功台账），
+// 再用同键办理融入任务。实例表持锁时两种拒绝（无原单＋员工越范围 / 命中不可读原单）各在复核期间、回应前用同键
+// 回查两个出口：越范围一侧业务事务已退出而新审计未提交，命中侧仍在复核。两侧都须同形——不回退到旧失败记录。期望值手写
+describe('AC-ON-BE16-10 同键回查在拒绝在途期间两侧同形（第 13 轮审查 P2-1）', () => {
+  it.skipIf(testDbMode() !== 'pg')('F-120 与任职类型删除回查：两侧在途期间同形，审计提交后仍为同一结果', async () => {
+    const w = await world('inflight');
+    const { deny, apply } = await mutexCase(w);
+    const type = await w.created(`${EMPLOYMENT_API}/employment-types`, {
+      name: '合成待删类别',
+      displayOrder: 1,
+      effectiveDate: '2020-01-01',
+    });
+    const keys = { range: 'f617c-fly-range', hit: 'f617c-fly-hit' };
+    for (const key of Object.values(keys)) {
+      const old = await w.request(w.hr.id, 'DELETE', `${EMPLOYMENT_API}/employment-types/${type.id}`, {
+        ifMatch: 0,
+        idempotencyKey: key,
+      });
+      expect(old.status, await old.clone().text()).toBe(409);
+    }
+    await apply();
+    /** 两个按命令键读结果的出口：F-120 与任职类型删除回查（原版本 0）。 */
+    const lookups = async (key: string) => {
+      const result = await w.request(w.hr.id, 'GET', resultOf(key));
+      const removed = await w.request(
+        w.hr.id,
+        'GET',
+        `${EMPLOYMENT_API}/employment-types/${type.id}/delete-result/${key}?revision=0`,
+      );
+      return { result: [result.status, await errorOf(result)], removed: [removed.status, await removed.json()] };
+    };
+    const expected = (key: string) => ({
+      result: [404, expect.objectContaining({ code: 'NOT_FOUND' })],
+      removed: [200, { commandId: key, id: type.id, revision: 0, status: 'unknown' }],
+    });
+    /** 另一连接对 approval_instances 持 ACCESS EXCLUSIVE 锁到请求返回；在途期间（起点后 400、700ms）各回查一次。 */
+    const inFlight = async (api: ReturnType<typeof apiWith>, key: string) => {
+      let release!: () => void;
+      let locked!: () => void;
+      const ready = new Promise<void>((resolve) => (locked = resolve));
+      const holder = withTenant(database().db, w.tenant.id, async (tx) => {
+        await tx.execute(sql`LOCK TABLE approval_instances IN ACCESS EXCLUSIVE MODE`);
+        await new Promise<void>((resolve) => ((release = resolve), locked()));
+      });
+      await Promise.race([ready, holder]);
+      const start = performance.now();
+      try {
+        const probes = [400, 700].map(async (at) => {
+          await new Promise((resolve) => setTimeout(resolve, start + at - performance.now()));
+          return lookups(key);
+        });
+        await deny(api, key);
+        return await Promise.all(probes);
+      } finally {
+        release();
+        await holder;
+      }
+    };
+    const range = await inFlight(apiWith(w, outOfScope()), keys.range);
+    const hit = await inFlight(apiWith(w, detailPage(usingUser(w.hr.id))), keys.hit);
+    expect(range, '越范围一侧').toEqual([expected(keys.range), expected(keys.range)]);
+    expect(hit, '命中不可读原单一侧').toEqual([expected(keys.hit), expected(keys.hit)]);
+    expect(await lookups(keys.range)).toEqual(expected(keys.range));
+    expect(await lookups(keys.hit)).toEqual(expected(keys.hit));
+  });
+});
