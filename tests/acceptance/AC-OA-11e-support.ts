@@ -27,8 +27,9 @@ export async function estWorld(
   db: Parameters<typeof deactivationWorld>[0],
   label: string,
   schemeOver: Record<string, unknown> = {},
+  options: Parameters<typeof deactivationWorld>[2] = {},
 ) {
-  const w = await deactivationWorld(db, label);
+  const w = await deactivationWorld(db, label, options);
   const post = async (path: string, body: object) => {
     const res = await w.call('POST', `${EST}/${path}`, { ifMatch: 0, body });
     expect(res.status, await res.clone().text()).toBe(201);

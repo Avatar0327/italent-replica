@@ -72,6 +72,8 @@ export interface HeadAccess {
   hiddenByUser: Map<string, Set<string>>;
   /** 没有申请单对象查看权（object.view）。 */
   viewDenied?: boolean;
+  /** 没有编制对象查看权（object.view）：编制详情 / 读取同款当前读授权。 */
+  establishmentViewDenied?: boolean;
 }
 
 const catalogFields = (objectCode: string) =>
@@ -101,6 +103,8 @@ export async function headWorld(db: Db, label: string) {
     if (req.action === 'object.create' || req.action === 'object.update')
       return !(req.fields ?? []).some((f) => access.deniedFields.has(f));
     if (req.action === 'object.view' && req.resource === MAIN) return !access.viewDenied;
+    if (req.action === 'object.view' && req.resource === MODULE_OBJECTS.establishment.code)
+      return !access.establishmentViewDenied;
     return true;
   };
   const authorize: Authorizer = decide;
