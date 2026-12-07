@@ -934,11 +934,14 @@ export async function applyRebuildPlan(
   const custom = (await getCustomFieldsForInheritance(tx, ctx.tenantId))
     .filter(({ inherit }) => inherit)
     .map(({ id }) => id);
+  // 参与字段按落地折叠后的有效来源取（§6.6）：职位等覆盖因适用性回落后不再是有效来源，不能继续驱动传播；
+  // 目标规划与传播台账共用这一份集合，避免回落的旧覆盖让范围外草稿的命中与否泄露出来（DEC-1016）。
+  const participating = new Set([...input.overlay].filter((code) => !firstLanding?.inactive?.has(code)));
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
   const late = lateForwardOf(
     input.originalPredecessor,
     firstLanding ?? snapshots(first.find(({ id }) => id === business.id)!.values),
-    input.overlay,
+    participating,
     custom,
     business.id,
   );
@@ -981,7 +984,7 @@ export async function applyRebuildPlan(
       trigger: 'late-execution',
       changes: matchingForwardChanges(before, after, before, custom).flatMap(({ field, ...change }) => {
         const code = forwardFieldCode(field);
-        return input.overlay.has(code) ? [{ field: code, ...change }] : [];
+        return participating.has(code) ? [{ field: code, ...change }] : [];
       }),
       config: [...FORWARD_PRESET_FIELDS.map(forwardFieldCode), ...custom.map((id) => `custom:${id}`)],
     },

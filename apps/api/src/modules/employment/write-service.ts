@@ -1007,6 +1007,8 @@ export async function validateTransferReposition(
 
 interface LandingValues extends ForwardValues {
   readonly origins: readonly FieldOriginDraft[];
+  /** 落地折叠后人工覆盖已回落、不再是有效来源的字段（迟到重建的参与字段据此剔除，设计 §6.6）。 */
+  readonly inactive?: ReadonlySet<string>;
 }
 
 interface MaterializeOptions {
@@ -1186,6 +1188,7 @@ async function projectLanding(
     fields: fields as unknown as typeof final.fields,
     customFields: customFields as typeof final.customFields,
     origins: settled.origins,
+    inactive: settled.inactive,
   };
 }
 
