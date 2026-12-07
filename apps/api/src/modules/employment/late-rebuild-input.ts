@@ -362,7 +362,8 @@ async function readFinalOrder(
 function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null }>(
   states: ReadonlyMap<string, FieldOriginState<Row>>,
   propagated: ReadonlyMap<string, RebuildPropagated>,
-  /** L 自己：同值确认不是人工意图，字段在新位置重新继承（DEC-975），确认行仍留在台账里。 */
+  /** L 自己且区间内有记录要重建：同值确认不是人工意图，字段在新位置重新继承（DEC-975），确认行仍留在台账里；
+   区间为空的顺延仍按 S3 carry-only 沿用已物化值。 */
   own = false,
 ) {
   return [...states].flatMap(([fieldCode, state]) => {
@@ -507,7 +508,7 @@ export async function readRebuildInput(
       propagated: own ? undefined : propagated,
       // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
       derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
-      fields: rebuildFieldsOf(states, propagated, own),
+      fields: rebuildFieldsOf(states, propagated, own && inCycle.length > 0),
       ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
     };
   });
