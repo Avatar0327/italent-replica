@@ -231,7 +231,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       );
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
-      const result = await executeFailClosed(tx, ctx, command, failClosed);
+      const result = await executeFailClosed(tx, command, failClosed);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
         tenantId: ctx.tenantId,
@@ -311,9 +311,9 @@ const settleInFlight = (slot: FailClosed, ctx: TenantContext, commandId: string)
  * 执行命令。登记的拒绝已在登记时留下同键在途标记（holdFailClosed，DEC-1131）：事务退出放命令锁起到失败审计提交止，回查据此
  * 与锁被持有时同形。复核确认可读后撤销了登记、命令又正常返回的，标记随业务事务一并清除；其余失败由失败审计的事务清除。
  */
-async function executeFailClosed(tx: Tx, ctx: TenantContext, command: Command, slot: FailClosed) {
-  const result = await failClosedSlot.run(slot, () => command.execute(tx, command.id!));
-  if (slot.marked && !slot.error) await clearRejectionInFlight(tx, ctx, command.id!);
+async function executeFailClosed(tx: Tx, command: Command, slot: FailClosed) {
+  const result = await failClosedSlot.run(slot, () => command.execute(tx, slot.commandId));
+  if (slot.marked && !slot.error) await clearRejectionInFlight(tx, slot.scope, slot.commandId);
   return result;
 }
 
