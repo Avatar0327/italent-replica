@@ -88,7 +88,7 @@ export function registerEmploymentActivationChecks(implementation: EmploymentAct
 export function establishmentExceeded(tx: Tx, ctx: EmploymentContext, target: ActivationTarget): Promise<boolean> {
   return checks.establishmentExceeded(tx, ctx, target);
 }
-async function establishmentAssessment(
+export async function establishmentAssessment(
   tx: Tx,
   ctx: EmploymentContext,
   target: ActivationTarget,

@@ -1,0 +1,344 @@
+import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand, type RebuildRecord } from '@italent/domain';
+import { sql, type Tx } from '@italent/db';
+import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
+import { AppError } from '../../errors.js';
+import { establishmentAssessment } from './activation-checks.js';
+import { auditEmployment, employmentRecordVisibleTo } from './context.js';
+import { loadFieldOrigins } from './field-origin-store.js';
+import { TARGET_LIMIT } from './forward-update.js';
+import {
+  applyForwardChanges,
+  matchingForwardChanges,
+  skipsWholeRecord,
+  wholeRecordSkipReminder,
+  type ForwardFieldChange,
+  type ForwardValues,
+} from './forward-rules.js';
+import { availableForwardChanges, referenceCheckDate } from './forward-references.js';
+import {
+  appendForwardPayload,
+  auditForwardTarget,
+  forwardFieldCode,
+  forwardTargetOrigins,
+  loadForwardSource,
+} from './forward-store.js';
+import { MANUAL_KINDS } from './late-rebuild-commands.js';
+import { requireRebuildScope } from './late-rebuild-guard.js';
+import type { RebuildActor } from './late-rebuild.js';
+import { pendingAfterSource } from './pending-execution-order.js';
+import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
+import type { EmploymentContext, EmploymentState } from './types.js';
+
+/**
+ * 迟到命令在重放链里的序号：比任何人工覆盖行的序号都大，值匹配不豁免人工值（§6.6）；
+ * 命中后在来源行里写的版本号先用占位，L 落地后换成 L 当时的最新载荷版本（§4.4.2 #6）。
+ */
+export const LATE_COMMAND_SEQ = 2n ** 62n;
+export const LATE_VERSION_PLACEHOLDER = -1;
+
+/** 候选下界取原计划位置 p（DEC-943 U1 选 A，按值替换）；不做成开关。 */
+export const CANDIDATE_FLOOR = 'planned';
+
+export interface LateForward {
+  readonly before: ForwardValues;
+  /** 只保留 L 自己有覆盖层的字段，其余字段与 before 相同（§6.6“参与字段”）。 */
+  readonly after: ForwardValues;
+  readonly changes: readonly ForwardFieldChange[];
+  readonly command: RebuildCommand | undefined;
+  readonly custom: readonly string[];
+}
+
+export function lateForwardOf(
+  before: ForwardValues,
+  landed: ForwardValues,
+  overlay: ReadonlySet<string>,
+  custom: readonly string[],
+  landingId: string,
+): LateForward {
+  const pick = <T extends object>(prefix: string, base: T, next: T) =>
+    Object.fromEntries(
+      Object.entries(next).map(([key, value]) => [key, overlay.has(`${prefix}${key}`) ? value : base[key as keyof T]]),
+    );
+  const after = {
+    fields: pick('preset:', before.fields, landed.fields),
+    customFields: pick('custom:', before.customFields, landed.customFields),
+  } as unknown as ForwardValues;
+  const changes = matchingForwardChanges(before, after, before, custom);
+  const command: RebuildCommand | undefined = changes.length
+    ? {
+        seq: LATE_COMMAND_SEQ,
+        sourceId: landingId,
+        sourceVersionNo: LATE_VERSION_PLACEHOLDER,
+        changes: changes.map(({ field, before: from, after: to }) => ({
+          field: forwardFieldCode(field),
+          before: from,
+          after: to,
+        })),
+        config: [...Object.keys(before.fields).map((key) => `preset:${key}`), ...custom.map((id) => `custom:${id}`)],
+      }
+    : undefined;
+  return { before, after, changes, command, custom };
+}
+
+/** 把迟到命令挂到独立业务记录上（组织调整不是候选，DEC-943 U2）。 */
+export function withLateCommand(
+  records: readonly RebuildRecord[],
+  command: RebuildCommand | undefined,
+  candidates: ReadonlySet<string>,
+): RebuildRecord[] {
+  return records.map((record) =>
+    command && candidates.has(record.id) ? { ...record, commands: [...(record.commands ?? []), command] } : record,
+  );
+}
+
+export interface LateInflight {
+  readonly payload: EmploymentPayloadRow;
+  readonly status: EmploymentState;
+  readonly accepted: readonly ForwardFieldChange[];
+  readonly next: ForwardValues;
+  readonly overrodeManualIntent: readonly string[];
+}
+
+export interface LateSkip {
+  readonly businessId: string;
+  readonly effectiveDate: string;
+  readonly fields: readonly string[];
+}
+
+const PENDING_STATES = sql`('draft','in_review','approved','rejected')`;
+
+/**
+ * 在途申请候选（DEC-195 投影）：同一任职周期、尚未落地、实际执行日排在 L 之后。L 按实际执行日 a 比较，
+ * 原计划日只作并列时的次序（设计 §6.6、§6.9）。超过上限整体拒绝，不静默截断。
+ */
+async function inflightRows(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+) {
+  const rows = rowsOf<Record<string, unknown>>(
+    await tx.execute(sql`
+    SELECT p.*,s.state FROM employment_business_objects b
+    JOIN LATERAL (SELECT * FROM employment_payload_versions p
+      WHERE p.tenant_id=b.tenant_id AND p.employee_id=b.employee_id AND p.business_id=b.id
+      ORDER BY p.version_no DESC LIMIT 1) p ON true
+    JOIN LATERAL (SELECT state FROM employment_state_events s
+      WHERE s.tenant_id=b.tenant_id AND s.employee_id=b.employee_id AND s.business_id=b.id
+      ORDER BY s.event_no DESC LIMIT 1) s ON true
+    WHERE b.tenant_id=${ctx.tenantId} AND b.employee_id=${business.employeeId}::uuid AND b.id<>${business.id}::uuid
+      AND p.kind<>${PART_TIME_KIND} AND p.selected_staff_id=${cycle}::uuid AND s.state IN ${PENDING_STATES}
+      AND NOT EXISTS (SELECT 1 FROM employment_records r
+        WHERE r.tenant_id=b.tenant_id AND r.employee_id=b.employee_id AND r.id=b.id)
+      AND ${pendingAfterSource(
+        ctx,
+        { businessId: business.id, effectiveDate: sql`${a}::date` },
+        { businessId: sql`b.id`, kind: sql`p.kind`, effectiveDate: sql`p.effective_date` },
+      )}
+    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${TARGET_LIMIT + 1}
+  `),
+  );
+  if (rows.length > TARGET_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
+  return rows.map((raw) => {
+    const { state, ...row } = camelRow(raw);
+    return {
+      payload: { ...row, fields: snapshotFields(row) } as unknown as EmploymentPayloadRow,
+      status: state as EmploymentState,
+    };
+  });
+}
+
+/** 人工填过的字段被迟到命令按值替换：审计里列出，保留“有意设回旧值也被替换”这一已知局限的可追溯性（§6.6）。 */
+export async function manualFieldsOf(tx: Tx, ctx: EmploymentContext, businessId: string, codes: readonly string[]) {
+  const states = await loadFieldOrigins(tx, ctx, businessId, codes);
+  return codes.filter((code) => {
+    const state = states.get(code);
+    const override = state?.override;
+    return (
+      !!state && !!override && effectiveOrigin(state).lastWriter === override && MANUAL_KINDS.has(override.originKind)
+    );
+  });
+}
+
+const fieldNamesOf = (changes: readonly ForwardFieldChange[]) => changes.map(({ field }) => field);
+
+/**
+ * 职位与部门同时变化、目标的部门职位对不匹配：整条跳过（DEC-120，记录级）。只提醒对操作人可见的记录，
+ * 不可见的静默跳过，不暴露其字段值（DEC-177）。返回是否整条跳过。
+ */
+export async function remindWholeRecordSkip(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  late: LateForward,
+  target: { readonly businessId: string; readonly effectiveDate: string } & ForwardValues,
+  actor: RebuildActor,
+  cache: Map<string, boolean>,
+  skips: LateSkip[],
+  /** 目标在值匹配之前的值（本次重建重算后）。库中值可能还带着“L 排在原计划位置”时继承来的值，不能拿来判整条跳过。 */
+  pre: ForwardValues = target,
+): Promise<boolean> {
+  if (!skipsWholeRecord(late.before, late.after, pre)) return false;
+  const visible =
+    actor.kind === 'system' ||
+    (await employmentRecordVisibleTo(
+      tx,
+      { ...ctx, scope: actor.scope },
+      employeeId,
+      target.fields.departmentId,
+      target.businessId,
+    ));
+  if (!visible) return true;
+  const reminders = wholeRecordSkipReminder(late.before, late.after, pre, late.custom);
+  const { accepted } = await availableForwardChanges(tx, ctx, reminders, referenceCheckDate(target), cache);
+  skips.push({ businessId: target.businessId, effectiveDate: target.effectiveDate, fields: fieldNamesOf(accepted) });
+  return true;
+}
+
+/** 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。 */
+export async function planLateInflight(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  late: LateForward,
+  actor: RebuildActor,
+) {
+  const targets: LateInflight[] = [];
+  const skips: LateSkip[] = [];
+  if (!late.changes.length) return { targets, skips };
+  const cache = new Map<string, boolean>();
+  for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
+    if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
+    const changes = matchingForwardChanges(late.before, late.after, payload, late.custom);
+    const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
+      employeeId: business.employeeId,
+      businessId: payload.businessId,
+      effectiveDate: payload.effectiveDate,
+      effective: false,
+    });
+    if (!accepted.length) continue;
+    const next = applyForwardChanges(payload, accepted);
+    // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。
+    await requireRebuildScope(
+      tx,
+      ctx,
+      actor,
+      { employeeId: business.employeeId, businessId: payload.businessId },
+      { before: payload.fields.departmentId, after: next.fields.departmentId },
+      accepted.map(({ field }) => field),
+    );
+    const manual = await manualFieldsOf(
+      tx,
+      ctx,
+      payload.businessId,
+      accepted.map(({ field }) => forwardFieldCode(field)),
+    );
+    targets.push({ payload, status, accepted, next, overrodeManualIntent: manual });
+  }
+  return { targets, skips };
+}
+
+export interface LateAuditContext {
+  readonly sourceBusinessId: string;
+  readonly plannedEffectiveDate: string;
+  readonly actualEffectiveDate: string;
+  readonly skips: readonly LateSkip[];
+}
+
+/** DEC-269：标明迟到执行触发的向后更新；每条被值匹配替换的记录一条（已生效与在途申请同一口径）。 */
+export const lateAuditMeta = (
+  late: LateAuditContext,
+  fields: readonly string[],
+  overrodeManualIntent: readonly string[],
+) => ({
+  trigger: 'late-execution',
+  sourceBusinessId: late.sourceBusinessId,
+  plannedEffectiveDate: late.plannedEffectiveDate,
+  actualEffectiveDate: late.actualEffectiveDate,
+  fields,
+  overrodeManualIntent,
+  wholeRecordSkips: late.skips,
+});
+
+export async function writeLateInflight(
+  tx: Tx,
+  ctx: EmploymentContext,
+  source: { readonly id: string },
+  late: LateForward,
+  target: LateInflight,
+  audit: LateAuditContext,
+) {
+  const sourceVersion = await loadForwardSource(tx, ctx, source.id, late.before.fields, late.after.fields);
+  const next = await appendForwardPayload(
+    tx,
+    ctx,
+    target.payload,
+    target.next,
+    source.id,
+    false,
+    target.accepted,
+    forwardTargetOrigins(sourceVersion, target.accepted),
+  );
+  await auditForwardTarget(
+    tx,
+    ctx,
+    next,
+    target.accepted,
+    sourceVersion.versionNo,
+    lateAuditMeta(audit, fieldNamesOf(target.accepted), target.overrodeManualIntent),
+  );
+  return next;
+}
+
+export interface CapacityProbe {
+  readonly businessId: string;
+  readonly employeeId: string;
+  readonly kind: string;
+  readonly effectiveDate: string;
+  readonly before: ForwardValues['fields'];
+  readonly after: ForwardValues['fields'];
+}
+
+const EXIT_KINDS: ReadonlySet<string> = new Set(['leave', 'retirement']);
+
+/**
+ * 部门被替换造成超编，或离职 / 退休记录的部门被替换：只记警告，不拦截、不重算编制（DEC-269，设计 §6.6）。
+ * 写入前判定（与传播写入同一口径），返回是否要记。
+ */
+export async function wouldWarnCapacity(tx: Tx, ctx: EmploymentContext, probe: CapacityProbe): Promise<boolean> {
+  const { before, after } = probe;
+  if (before.departmentId === after.departmentId && before.positionId === after.positionId) return false;
+  if (EXIT_KINDS.has(probe.kind)) return before.departmentId !== after.departmentId;
+  if (!(await affectsEstablishmentOccupancy(tx, ctx, before, after, probe.effectiveDate))) return false;
+  const assessment = await establishmentAssessment(tx, ctx, {
+    businessId: probe.businessId,
+    employeeId: probe.employeeId,
+    kind: 'transfer',
+    effectiveDate: probe.effectiveDate,
+    fields: after,
+    departmentId: after.departmentId,
+    positionId: after.positionId,
+  });
+  return assessment !== 'none';
+}
+
+export async function auditCapacityWarning(
+  tx: Tx,
+  ctx: EmploymentContext,
+  probe: CapacityProbe & { readonly payloadVersionId: string; readonly sourceBusinessId: string },
+) {
+  await auditEmployment(
+    tx,
+    ctx,
+    'employment.forward-update.capacity_warning',
+    'employment-record',
+    probe.businessId,
+    { departmentId: probe.before.departmentId, positionId: probe.before.positionId },
+    { departmentId: probe.after.departmentId, positionId: probe.after.positionId },
+    probe.payloadVersionId,
+    { recordKind: probe.kind, sourceBusinessId: probe.sourceBusinessId, trigger: 'late-execution' },
+  );
+}
