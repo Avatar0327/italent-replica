@@ -1,3 +1,4 @@
+import { employeePositionApplicability, isEmployeeTransfer } from '../transfer/employee-position.js';
 import { sql, type Tx } from '@italent/db';
 import { FORM_DEPENDENCY_RESET, changedInputFields, requestInputFields } from '@italent/domain';
 import { AppError } from '../../errors.js';
@@ -59,7 +60,7 @@ export async function fieldOriginEditor(
 
 interface FormOriginInput {
   readonly request?: EmploymentBusinessPatch;
-  readonly businessId: string;
+  readonly businessId?: string;
   readonly actor: ReturnType<typeof originActorKind>;
   readonly before?: EmploymentPayloadRow;
 }
@@ -245,10 +246,17 @@ export async function requireSavedValuesApplicable(
   if (!row) return;
   const payload = camelRow(row);
   const savedDeferred = new Set(payload.deferredFieldCodes as string[]);
-  const settled = await settleFieldValues(tx, ctx, businessId, {
-    fields: snapshotFields(payload),
-    deferredFieldCodes: [...savedDeferred],
-  });
+  const positionApplies =
+    payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, businessId))
+      ? employeePositionApplicability(tx, ctx, payload.effectiveDate as string)
+      : undefined;
+  const settled = await settleFieldValues(
+    tx,
+    ctx,
+    businessId,
+    { fields: snapshotFields(payload), deferredFieldCodes: [...savedDeferred] },
+    { positionApplies },
+  );
   const decided = new Set(
     settled.origins
       .filter(({ originKind }) => originKind === 'fallback' || originKind === 'restore')

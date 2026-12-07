@@ -65,7 +65,7 @@ async function expectRebuildRequired(w: ActivationWorld, late: { id: string }, b
   expect(events.some((event) => event.action === 'employment.transfer.rescheduled')).toBe(false);
 }
 
-it('AC-ORG-32 区间内有组织调整：拒绝执行并记需重建待 HR，任职不变，HR 重试仍失败', async () => {
+it('AC-ORG-38 区间内只有纯复制组织调整：直接未来调动定时顺延并按最终前驱重算', async () => {
   const w = await activationWorld(database().db, 'org32fcadj');
   const person = await w.hired();
   const late = await lateTransfer(w, person.employee.id, w.to.id);
@@ -73,18 +73,18 @@ it('AC-ORG-32 区间内有组织调整：拒绝执行并记需重建待 HR，任
   const adjustment = (await w.session.records(person.employee.id, '2026-10-09')).find(
     (r) => r.kind === 'org_adjustment',
   )!;
-  const before = await snapshot(w, person.employee.id);
-  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
-  await expectRebuildRequired(w, late, [adjustment.id]);
-  expect(await snapshot(w, person.employee.id)).toEqual(before);
-  const retried = await w.retry(late, '2026-10-11T01:00:00Z');
-  expect(retried.status, await retried.clone().text()).toBe(200);
-  expect((await w.business(late.id)).activation).toMatchObject({
-    status: 'failed',
-    failureReason: REBUILD_REQUIRED,
-    failureCount: 2,
+  expect(adjustment.fields).toMatchObject({ departmentId: w.to.id, place: '新地点' });
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
+  expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+  expect(await w.session.record(adjustment.id, '2026-10-10')).toMatchObject({
+    effectiveDate: '2026-10-09',
+    fields: { departmentId: w.from.id, place: '原地点' },
   });
-  expect(await snapshot(w, person.employee.id)).toEqual(before);
+  expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({
+    effectiveDate: '2026-10-10',
+    fields: { departmentId: w.to.id, place: '新地点' },
+  });
+  expect((await w.retry(late, '2026-10-11T01:00:00Z')).status).toBe(409);
 });
 
 it.each(['draft', 'in_review'] as const)(

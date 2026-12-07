@@ -9,9 +9,10 @@ import {
   NOT_FOUND,
   object,
   pointScope,
+  projector,
 } from '../../route-policy/presets.js';
 import type { FieldsPolicy, ScopePolicy } from '../../route-policy/types.js';
-import { EMPLOYMENT_OBJECT } from '../employment/context.js';
+import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
@@ -59,12 +60,24 @@ function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[
 }
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 
+const employeeDisplay = object({
+  object: EMPLOYEE_OBJECT,
+  operation: 'view',
+  button: noButton('F-585：只决定范围内融入行的员工姓名与工号披露'),
+  scope: listed,
+  fields: fixed(['name', 'code'], 'F-585：裁剪员工字段后映射为 employeeName / employeeCode', EMPLOYEE_OBJECT),
+});
+
 export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
   'GET /views': all(carriers(counts, listed), counts),
-  'GET /views/:view': all(carriers(page, listed), page, {
-    invalidId: BAD_REQUEST,
-    optional: rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']),
-  }),
+  'GET /views/:view': all(
+    carriers(page, listed),
+    projector('onboarding.projectViewRow', 'onboarding.integrationViews'),
+    {
+      invalidId: BAD_REQUEST,
+      optional: { ...rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']), employeeDisplay },
+    },
+  ),
   'GET /plans/:id': all(carriers(detail, point), detail, {
     invalidId: BAD_REQUEST,
     optional: rowActions(point, [...planActions, 'remind']),

@@ -25,6 +25,7 @@ export interface TransferCatalog {
   readonly reasons: readonly { code: string; name: string; transferTypeCode: string | null }[];
 }
 export interface TransferPreview {
+  positionCleared?: boolean;
   readonly basicFieldModes?: Readonly<Record<'effectiveDate' | 'reasonCode', FieldMode>>;
   readonly requiredFieldsUnavailable?: boolean;
   readonly form: {

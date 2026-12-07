@@ -27,6 +27,7 @@ import {
   trimEmploymentResponse,
   type EmploymentContext,
 } from './context.js';
+import { projectEmployeeDisplay } from './employees.js';
 import { resolveDepartmentIds } from './exit-queries.js';
 import { normalizedUuid } from './fields.js';
 import { listEmploymentRecordsByIds, rowsOf } from './read-model.js';
@@ -104,7 +105,7 @@ export function parseRecordListQuery(c: Context): RecordListFilter {
 }
 
 interface Viewable {
-  readonly employee: (field: string) => boolean;
+  readonly employee: ReadonlySet<string> | undefined;
   readonly person: (field: string) => boolean;
   readonly employment: (field: string) => boolean;
 }
@@ -116,15 +117,15 @@ async function viewableFor(deps: TenantRouteDeps, ctx: EmploymentContext): Promi
     getModuleViewableFields(deps, ctx, EMPLOYMENT_OBJECT),
   ]);
   const has = (set: ReadonlySet<string> | undefined) => (field: string) => set === undefined || set.has(field);
-  return { employee: has(employee), person: has(person), employment: has(employment) };
+  return { employee, person: has(person), employment: has(employment) };
 }
 
 /** 筛选用到的字段必须可见，否则 403（同离职 / 实习视图）。 */
 function requireViewableFilters(filter: RecordListFilter, show: Viewable): void {
   const allowed =
-    (!filter.name || show.employee('name')) &&
+    (!filter.name || show.employee?.has('name') !== false) &&
     (!filter.email || show.person('email')) &&
-    (filter.employeeStatus === undefined || show.employee('employeeStatus')) &&
+    (filter.employeeStatus === undefined || show.employee?.has('employeeStatus') !== false) &&
     (!filter.departmentId || show.employment('departmentId')) &&
     // 是否当前生效 / 任职类型是任职记录字段：隐藏后仍能用筛选比对行集合会恢复字段值，同其它不可见字段一律 403
     (filter.current === undefined || show.employment('isCurrent')) &&
@@ -247,8 +248,7 @@ async function projectRows(
       // id / employeeId 是行标识（跳转键），不带字段权；serviceType 与其它任职字段一样随字段权裁剪（审查 R1 P2-2）
       id: row.id,
       employeeId: record.employeeId,
-      ...(show.employee('code') ? { employeeCode: row.code } : {}),
-      ...(show.employee('name') ? { employeeName: row.name } : {}),
+      ...projectEmployeeDisplay(row, show.employee),
       ...trimmed[index],
       ...('departmentId' in (trimmed[index]!.fields as object)
         ? {

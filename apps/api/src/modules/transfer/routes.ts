@@ -1,3 +1,4 @@
+import { requireEmployeeTransferReferences } from './employee-references.js';
 import { readManagerReferences } from './manager-references.js';
 import { registerManagerRoutes } from './manager-routes.js';
 import { rowsOf } from '../employment/record-store.js';
@@ -69,6 +70,9 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
     return c.json({
       ...((await trimEmploymentResponse(deps, ctx, preview.value)) as object),
       form: visibleForm,
+      ...(preview.value.positionCleared !== undefined
+        ? { positionCleared: (viewable === undefined || viewable.has('departmentId')) && preview.value.positionCleared }
+        : {}),
       employeeRevision,
       allowDirectTransfer,
       allowedActions,
@@ -116,11 +120,17 @@ function registerTransferCreate(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
       raw,
       async (tx, context) => ({
         status: 201,
-        body: await createTransfer(tx, context, id, {
-          ...prepared.input,
-          // 守卫必先于执行体跑；万一没跑，带联动时按空范围走（合同变更 404），不放行。
-          linkageAccess: linkageAccess ?? (prepared.input.linkage ? {} : undefined),
-        }),
+        body: await createTransfer(
+          tx,
+          context,
+          id,
+          {
+            ...prepared.input,
+            // 守卫必先于执行体跑；万一没跑，带联动时按空范围走（合同变更 404），不放行。
+            linkageAccess: linkageAccess ?? (prepared.input.linkage ? {} : undefined),
+          },
+          deps,
+        ),
       }),
       {
         // 命令事务内按当前授权重过对象 / 来源 / 字段写权限，来源与目标部门例外按当前范围重算（统一 guard）
@@ -146,6 +156,10 @@ function registerTransferCreate(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
             if (prepared.input.employment.mode === 'direct') await requireDirectTransfer(tx, scoped);
           },
           afterTarget: async (tx, scoped) => {
+            if (prepared.input.initiator === 'employee') {
+              const { effectiveDate, fields } = prepared.input.employment;
+              await requireEmployeeTransferReferences(tx, deps, scoped, effectiveDate, fields);
+            }
             linkageAccess = await recheckLinkage(deps, tx, scoped, linkageInput);
           },
         }),

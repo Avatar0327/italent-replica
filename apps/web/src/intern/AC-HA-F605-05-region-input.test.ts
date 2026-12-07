@@ -25,15 +25,24 @@ it('实习建档的两种省份分别进入任职和档案，不把未选择的�
   expect(createBody({}, undefined, false).fields).not.toHaveProperty(place);
 });
 
-it('实习籍贯编辑权来自档案对象而非任职对象；直接实习转正不序列化省份', () => {
+it('实习籍贯编辑权来自档案对象', () => {
   expect(createAccess(undefined, undefined, undefined, grant([native])).field(native).editable).toBe(true);
   expect(createAccess(undefined, grant([native]), undefined, grant(['registAddress'])).field(native).visible).toBe(
     false,
   );
-  expect(regularizeBody({ [place]: '440000', departmentId: 'department' })).toEqual({
+});
+
+it('直接实习转正只提交已修改的省份，显式清空发 null', () => {
+  const baseline = { [place]: '110000', departmentId: 'department' };
+  const body: (values: Values, revision: number, baseline: Values) => Values = regularizeBody;
+  expect(body({ ...baseline, [place]: '440000' }, 4, baseline)).toEqual({
     departmentId: 'department',
     probation: false,
+    fields: { [place]: '440000' },
   });
+  expect(body({ ...baseline, [place]: null }, 4, baseline).fields).toEqual({ [place]: null });
+  expect(body(baseline, 4, baseline)).not.toHaveProperty('fields');
+  expect(body({ departmentId: 'department' }, 4, baseline)).not.toHaveProperty('fields');
 });
 
 const applications = [

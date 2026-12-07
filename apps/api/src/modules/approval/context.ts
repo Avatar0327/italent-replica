@@ -40,6 +40,8 @@ export interface ApprovalContext extends TenantContext {
    * 就按操作人复核 HR 范围并在事务外取连接，会拦住调动、合同等业务的审批（#388 CI 回归）。
    */
   readonly exitEditAuthorize?: Authorizer;
+  /** F-036 §6.4：只判迟到重建的其他任职目标。 */
+  readonly lateRebuildAuthorize?: Authorizer;
   /**
    * 办理份捕获的授权器（审批路由注入，F-476 P8 P2-1，DEC-869）：业务 provider 在办理事务内按办理人算源对象的披露上限
    * （行范围与字段）；未注入时按看不到处理（fail-closed）。

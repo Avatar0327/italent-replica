@@ -1,9 +1,10 @@
+import { previewPendingEmployeeTransferFields } from './write-service.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, type LandingOptions } from './late-rebuild.js';
 import { ENTRY_KINDS } from './employee-status.js';
-import { postponeLateTransfer } from './late-transfer.js';
 import { assertPredecessorsSettled } from './linkage-dependency.js';
 import { resolveLateExecution, tenantLocalDate } from '@italent/domain';
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
-import { bumpEmploymentBusiness, lockEmploymentBusiness } from './record-store.js';
+import { bumpEmploymentBusiness, lockEmploymentBusiness, type LockedEmploymentBusiness } from './record-store.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { applyTransferCrossLinkage } from '../transfer/linkage/execute.js';
 import { applyTransferLinkage } from './transfer-linkage.js';
@@ -164,7 +165,12 @@ export function ruleRejection(error: unknown): ActivationFailure | null {
   return null;
 }
 
-async function precheck(tx: Tx, ctx: EmploymentContext, item: PendingActivation): Promise<ActivationFailure | null> {
+async function precheck(
+  tx: Tx,
+  ctx: EmploymentContext,
+  item: PendingActivation,
+  business: LockedEmploymentBusiness,
+): Promise<ActivationFailure | null> {
   const { id: businessId, employeeId, kind } = item;
   // 离职 / 退休记录不占用部门与编制：跳过部门 / 职位可用性与控编检查（离职设计 R-O5；在职段延长由 §6B 在 0c 校验）
   if (kind === 'leave' || kind === 'retirement') return null;
@@ -177,8 +183,13 @@ async function precheck(tx: Tx, ctx: EmploymentContext, item: PendingActivation)
         }).effectiveDate
       : item.effectiveDate;
   const record = item.materialized ? await loadEmploymentRecord(tx, ctx.tenantId, businessId, effectiveDate) : null;
-  const departmentId = record ? record.fields.departmentId : item.departmentId;
-  const positionId = record ? record.fields.positionId : item.positionId;
+  const fields =
+    record?.fields ??
+    (!item.materialized && kind === 'transfer'
+      ? await previewPendingEmployeeTransferFields(tx, ctx, business, effectiveDate)
+      : undefined);
+  const departmentId = fields ? fields.departmentId : item.departmentId;
+  const positionId = fields ? fields.positionId : item.positionId;
   const orgEnabled = (orgId: string) =>
     createTxOrgHierarchyReader(tx).isEnabled({ tenantId: ctx.tenantId, orgId: orgId as OrgId, asOf: effectiveDate });
   if (departmentId && !(await orgEnabled(departmentId)))
@@ -189,7 +200,7 @@ async function precheck(tx: Tx, ctx: EmploymentContext, item: PendingActivation)
   }
   if (positionId && !(await loadJobObject(tx, ctx.tenantId, 'positions', positionId, effectiveDate)))
     return { reason: 'TARGET_POSITION_DISABLED', detail: { positionId } };
-  const target = { businessId, employeeId, kind, departmentId, positionId, effectiveDate, fields: record?.fields };
+  const target = { businessId, employeeId, kind, departmentId, positionId, effectiveDate, fields };
   if (departmentId && (await establishmentExceeded(tx, ctx, target)))
     return { reason: 'ESTABLISHMENT_EXCEEDED', detail: { departmentId } };
   return null;
@@ -203,6 +214,7 @@ export async function activateWithJudgement(
   tx: Tx,
   ctx: EmploymentContext,
   item: PendingActivation,
+  options: LandingOptions = { trigger: 'retry', actor: EMPTY_ACTOR },
 ): Promise<ActivationFailure | null> {
   // 定时生效与重试都属于迟到执行：联动按实际执行日对齐（DEC-186，transfer/linkage/execute.ts）。
   ctx = { ...ctx, deferredExecution: true };
@@ -219,11 +231,11 @@ export async function activateWithJudgement(
           activationFailure: { reason: 'EMPLOYEE_DEPARTED_BEFORE_TRANSFER', detail: { businessId: item.id } },
         });
       if (item.materialized && item.kind === 'transfer') {
-        await postponeLateTransfer(savepoint, ctx, business);
+        await finishLanding(savepoint, ctx, await beginLanding(savepoint, ctx, business, options));
         if (item.reminderOnly && item.effectiveDate < tenantLocalDate(ctx.now, ctx.timezone))
           await bumpEmploymentBusiness(savepoint, ctx, business);
       }
-      const failure = await precheck(savepoint, ctx, item);
+      const failure = await precheck(savepoint, ctx, item, business);
       if (failure) throw new AppError('CONFLICT', '生效条件不满足', { activationFailure: failure });
       if (!item.reminderOnly)
         await (item.materialized
@@ -231,7 +243,7 @@ export async function activateWithJudgement(
           : transitionEmployment(
               savepoint,
               { ...ctx, expectedRevision: item.revision },
-              { id: item.id, action: 'activate' },
+              { id: item.id, action: 'activate', landing: options },
             ));
       return null;
     });

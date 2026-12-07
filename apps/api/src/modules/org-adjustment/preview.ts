@@ -26,6 +26,8 @@ import { canSee, orgInScope, visibleItems, type Disclosure } from './disclosure.
 import type { OrgItem } from './items-store.js';
 import { exceedsPreviewLimit, type PreviewOrg, previewTooLarge, type PreviewTree } from './preview-input.js';
 
+import { visiblePositions } from './position-read.js';
+
 export { establishmentByOrg, headNames, pickScheme } from './preview-input.js';
 
 type Mark = 'added' | 'changed' | 'deactivated';
@@ -39,6 +41,7 @@ export interface PreviewNode {
   personInChargeName: string | null;
   /** 编制原值（含下级）；没有编制、本单新增或看不到时为 null。 */
   establishment: number | null;
+  positionDelta?: number;
   mark: Mark | null;
   masked: string[];
   children: PreviewNode[];
@@ -121,6 +124,19 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
   }
   // 子树之外的组织不参与向上找最近可见祖先（原行为：只在调整范围子树内找）
   const parentOf = (orgId: string) => orgs.get(orgId)?.parentId ?? null;
+  if (['orgId', 'adjustType', 'targetPositionId'].every((key) => canSee(disclosure.fields, `positionItems.${key}`))) {
+    const add = (key: string | null, delta: number) => {
+      const node = key && drafts.get(key)?.node;
+      if (node) node.positionDelta = (node.positionDelta ?? 0) + delta;
+    };
+    for (const row of visiblePositions(content, disclosure)) {
+      const old = content.positionBefore?.[row.id] ?? null;
+      const next = row.orgId ?? row.orgItemId;
+      if (row.adjustType === 1 || row.adjustType === 4) add(next, 1);
+      if (row.adjustType === 3 || (row.adjustType === 2 && next && old !== next)) add(old, -1);
+      if (row.adjustType === 2 && next && old !== next) add(next, 1);
+    }
+  }
   const roots = assemble(drafts, range, parentOf);
   return { adjustmentId: head.id, effectiveDate: head.effectiveDate, roots };
 }

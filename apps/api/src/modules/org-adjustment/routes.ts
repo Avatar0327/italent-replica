@@ -67,6 +67,8 @@ import { rowOrgIds, submitAdjustment, withdrawAdjustment } from './submission.js
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
+import { positionCommand, registerPositionRoutes } from './position-routes.js';
+import { authorizePosition, loadPositions, persistPosition, positionBase } from './position-items.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -202,6 +204,8 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         await authorizeItemFieldWrites(tx, deps, ctx, writtenItemFieldCodes(items, trail));
         // 调动行：全部行按新建口径复核来源员工、任职字段、目标部门与联动授权（§6.3 提交列）
         await authorizeTransferRows(tx, deps, ctx, stored);
+        for (const after of await loadPositions(tx, ctx.tenantId, id))
+          await authorizePosition(tx, deps, ctx, stored, { before: null, after });
       },
       execute: async (tx, commandCtx) => {
         try {
@@ -293,6 +297,7 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   registerItemDelete(router, deps);
   registerRebaseRoutes(router, deps);
   registerTransferRoutes(router, deps);
+  registerPositionRoutes(router, deps);
 }
 
 function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
@@ -329,6 +334,7 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
 function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   // 路由 8：单行刷新基线；组织与调动明细，其它 section 一律 404
   router.post(`${BASE}/:id/items/:section/:itemId/rebase`, async (c) => {
+    if (c.req.param('section') === 'position') return positionCommand(c, deps, 'rebase');
     if (c.req.param('section') === 'transfer') return rebaseTransferRoute(c, deps);
     const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
     const id = uuidParam(c);
@@ -364,8 +370,20 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
           throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         }
         await authorizeTransferRows(tx, deps, ctx, view);
+        for (const after of await loadPositions(tx, ctx.tenantId, id))
+          await authorizePosition(tx, deps, ctx, view, { before: null, after });
       },
       execute: async (tx, commandCtx) => {
+        const view = await loadAdjustment(tx, ctx.tenantId, id, true);
+        if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+        for (const before of await loadPositions(tx, ctx.tenantId, id)) {
+          const base = await positionBase(tx, before, view.effectiveDate);
+          if (base)
+            await persistPosition(tx, commandCtx, view, {
+              before,
+              after: { ...before, baseVersionId: base.versionId },
+            });
+        }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
         return { status: 200, result: await rebaseAll(tx, commandCtx, id) };
       },
@@ -525,11 +543,12 @@ async function itemCommand(
       replayed: async (tx, stored) => {
         // 只复核本条命令实际生成 / 删除的生成行（台账里的授权依据）：旧值按删除口径、新值按保存口径，不看别的命令的生成行
         const basis = (stored.body as ItemsResult).generated;
-        if (command.generated && (basis?.removed.length || basis?.created.length)) {
+        if (command.generated && (basis?.removed.length || basis?.created.length || basis?.positions?.length)) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
           if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
           if (basis.removed.length) await command.generated.rejudgeRemoved(tx, view, basis.removed);
           if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
+          if (basis.positions?.length) await command.generated.authorizePositions(tx, view, basis.positions);
         }
         if (command.authorizeTransfers) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);

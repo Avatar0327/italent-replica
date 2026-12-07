@@ -282,7 +282,7 @@ export function RegularizeForm(props: FormProps & { application?: boolean }) {
   const read = useProbationRead(
     props.row.employeeId!,
     openingRegularize,
-    !!props.application && province.visible && !recovery.recovery?.draft,
+    province.visible && !recovery.recovery?.draft,
   );
   const title = props.application ? m.entries.apply : m.entries.regularize;
   // 申请先读服务端暂存与草稿单（F-347）；读取失败不当作没有草稿开表单，否则会另建第二张
@@ -317,7 +317,7 @@ function useSends(
   const direct: Send = {
     path: regularizations,
     ifMatch: false,
-    body: (values, revision) => regularizationsBody(values, [{ employeeId, revision }]),
+    body: (values, revision, base) => regularizationsBody(values, [{ employeeId, revision }], base),
     accept: (raw, revision) => {
       const id = acceptRegularizations(raw, [{ employeeId, revision }]).succeeded[0]!.businessId!;
       return { path: slotKey(businesses, id), id, revision: 0, verify };
@@ -543,7 +543,7 @@ function RegularizeEditor(props: RegularizeProps) {
   // 未改的字段随最新；恢复槽仍是员工（换入口也绕不开未知锁）
   const target = useRegularizationTarget(employeeId, draft, opening, read, denial.latest, setNames);
   const cmd = useProbationCommand(employees, target, application ? 'apply' : 'regularize', () => refresh());
-  const showProvince = application && denial.ready && province.visible;
+  const showProvince = denial.ready && province.visible;
   const provinceEditable = !!showProvince && allowed && province.editable && Object.hasOwn(cmd.full, workplaceProvince);
   const fields = provinceEditable ? [...dateFields, workplaceProvince] : dateFields;
   const openingControls = projectFields(opening.values, dateFields);

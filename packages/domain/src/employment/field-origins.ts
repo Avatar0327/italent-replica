@@ -14,6 +14,11 @@ export const FIELD_ORIGIN_OVERRIDES = [
   'retain',
 ] as const;
 export const FIELD_ORIGIN_ANCHORS = ['derive', 'derive-edit', 'sequence-sync'] as const;
+/**
+ * 由来源记录向后传播写下的覆盖（向后更新与连带派生）。来源最终不在目标之前（迟到调动改期到目标之后）时，
+ * 这些行作废，不再是有效来源（F-036 §6.5.2），判定见 API 层 `liveOriginSql`。
+ */
+export const SOURCE_PROPAGATED_KINDS = ['forward-update', 'derive-edit'] as const;
 export type FieldOriginPolicy = (typeof FIELD_ORIGIN_POLICIES)[number];
 export type FieldOriginKind =
   FieldOriginPolicy | (typeof FIELD_ORIGIN_OVERRIDES)[number] | 'resolved' | 'fallback' | 'restore';
@@ -73,43 +78,56 @@ type FoldingState<Row extends OriginRow> = {
   -readonly [Key in keyof FieldOriginState<Row>]: FieldOriginState<Row>[Key];
 } & { suspended: Set<bigint> };
 
+function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>, row: Row) {
+  let state = states.get(row.fieldCode);
+  if (!state) {
+    state = {
+      policy: null,
+      policyRow: null,
+      resolved: null,
+      override: null,
+      suspended: new Set(),
+      retained: false,
+      lastWriter: null,
+    };
+    states.set(row.fieldCode, state);
+  }
+  const kind = row.originKind;
+  if (isPolicy(kind)) {
+    state.policy = kind;
+    state.policyRow = row;
+  } else if (kind === 'resolved') {
+    state.resolved = row;
+  } else if (kind === 'fallback' || kind === 'restore') {
+    if (row.refSeq == null) return;
+    if (kind === 'fallback' && row.reason === FORM_DEPENDENCY_RESET) {
+      if (state.override?.seq === row.refSeq) {
+        state.override = null;
+        state.retained = false;
+      }
+    } else if (kind === 'fallback') state.suspended.add(row.refSeq);
+    else state.suspended.delete(row.refSeq);
+  } else {
+    state.override = row;
+    state.retained = kind === 'retain';
+  }
+}
+
+/**
+ * 增量折叠：行必须按 `seq` 升序加入，随时可读某字段此刻的有效来源。同一批行一次折叠、在中途读取，
+ * 等价于对每个前缀各折叠一遍（读 N 个时点不必重折叠 N 次）。
+ */
+export function createOriginFold<Row extends OriginRow>() {
+  const states = new Map<string, FoldingState<Row>>();
+  return {
+    add: (row: Row) => applyRow(states, row),
+    lastWriter: (fieldCode: string): Row | null => effectiveOrigin(states.get(fieldCode)).lastWriter,
+  };
+}
+
 export function foldFieldOrigins<Row extends OriginRow>(rows: readonly Row[]): Map<string, FieldOriginState<Row>> {
   const states = new Map<string, FoldingState<Row>>();
-  const ordered = [...rows].sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
-  for (const row of ordered) {
-    let state = states.get(row.fieldCode);
-    if (!state) {
-      state = {
-        policy: null,
-        policyRow: null,
-        resolved: null,
-        override: null,
-        suspended: new Set(),
-        retained: false,
-        lastWriter: null,
-      };
-      states.set(row.fieldCode, state);
-    }
-    const kind = row.originKind;
-    if (isPolicy(kind)) {
-      state.policy = kind;
-      state.policyRow = row;
-    } else if (kind === 'resolved') {
-      state.resolved = row;
-    } else if (kind === 'fallback' || kind === 'restore') {
-      if (row.refSeq == null) continue;
-      if (kind === 'fallback' && row.reason === FORM_DEPENDENCY_RESET) {
-        if (state.override?.seq === row.refSeq) {
-          state.override = null;
-          state.retained = false;
-        }
-      } else if (kind === 'fallback') state.suspended.add(row.refSeq);
-      else state.suspended.delete(row.refSeq);
-    } else {
-      state.override = row;
-      state.retained = kind === 'retain';
-    }
-  }
+  for (const row of [...rows].sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0))) applyRow(states, row);
   for (const state of states.values()) state.lastWriter = effectiveOrigin(state).lastWriter;
   return states;
 }

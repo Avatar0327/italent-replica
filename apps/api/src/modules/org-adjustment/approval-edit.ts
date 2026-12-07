@@ -22,6 +22,15 @@ import { patchItemSchema, type ItemPatch } from './item-validation.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  persistPosition,
+  positionPatch,
+  positionPatchOf,
+  validatePosition,
+  type PositionRow,
+} from './position-items.js';
 import { assertHeadPatch, loadAdjustment, persistHead, type AdjustmentView } from './service.js';
 import { rowOrgIds } from './submission.js';
 import { rejudgeApproverEdits, transferGate, type ApproverEditRecord } from './transfer-access.js';
@@ -41,6 +50,8 @@ import { assertWhole } from './whole-check.js';
 type Row = Readonly<Record<string, unknown>>;
 
 const ITEM_PREFIX = 'orgItems.';
+const POSITION_PREFIX = 'positionItems.';
+type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow };
 const TRANSFER_PREFIX = 'transferItems.';
 /** 审批中可改的调动明细列；员工 / 联动区块（合同、职责转交、调薪、试岗）不在审批中改，要改请驳回后由申请人改。 */
 const TRANSFER_COLUMNS = new Set([
@@ -65,7 +76,10 @@ const reference = (value: unknown) => {
 
 function parseHead(fields: Row): HeadPatch | undefined {
   const head = Object.fromEntries(
-    Object.entries(fields).filter(([code]) => !code.startsWith(ITEM_PREFIX) && !code.startsWith(TRANSFER_PREFIX)),
+    Object.entries(fields).filter(
+      ([code]) =>
+        !code.startsWith(ITEM_PREFIX) && !code.startsWith(TRANSFER_PREFIX) && !code.startsWith(POSITION_PREFIX),
+    ),
   );
   if (!Object.keys(head).length) return undefined;
   const parsed = patchSchema.safeParse(head);
@@ -99,6 +113,10 @@ function parseItems(fields: Row): Map<string, ItemPatch> {
 
 /** 调动明细一列的值 → 改行载荷（与申请人 PATCH 同形）：目标部门是组织 ID 或 `{ itemRef }`，直线经理可带虚线经理。 */
 function transferPatchOf(column: string, value: unknown, code: string): Record<string, unknown> {
+  if (column === 'positionId') {
+    const ref = (value as { itemRef?: unknown } | null)?.itemRef;
+    return ref === undefined ? { positionId: value } : { positionItemId: ref };
+  }
   if (column === 'departmentId') {
     if (typeof value === 'string') return { department: { orgId: value } };
     const ref = (value as { itemRef?: unknown } | null)?.itemRef;
@@ -197,25 +215,35 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   if (head) await authorizeApprover(tx, ctx, next, fields);
   await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
-  const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-  const gate = transferGate(approverDeps(ctx), base, 'current_approver');
-  const transferEdits = await authorizeTransferEdits(tx, ctx, next, world, transferPatches, hidden, gate);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  const positionEdits = planPositionEdits(world, fields);
   const candidate = {
     ...world,
     items: planned.items,
-    transfers: world.transfers.map((row) => edited.get(row.id) ?? row),
+    positions: revisedPositions(world.positions, positionEdits, 'after'),
   };
-  const affected = headRowsToReplace(world, candidate);
+  for (const edit of positionEdits) {
+    await asRowMissing(async () => {
+      await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);
+      await validatePosition(tx, candidate, edit.after);
+    });
+    ctx.editRecords?.push(edit);
+  }
+  const beforeWorld = { ...world, view };
+  const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
+  const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });
+  const transferEdits = await authorizeTransferEdits(tx, ctx, world, candidate, transferPatches, hidden, gate);
+  const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
+  const afterEdits = { ...candidate, transfers: world.transfers.map((row) => edited.get(row.id) ?? row) };
+  const affected = headRowsToReplace(world, afterEdits);
   if ([...affected.keys()].some((itemId) => hidden.has(itemId))) throw invalid('orgItems', ROW_MISSING);
-  const generated = await replaceApprovalHeadRows(tx, ctx, { ...world, view }, candidate, gate, affected);
+  const generated = await replaceApprovalHeadRows(tx, ctx, beforeWorld, afterEdits, gate, affected);
   const removed = new Set(generated.removed.map((row) => row.id));
   const revised = {
-    ...candidate,
-    transfers: [...candidate.transfers.filter((row) => !removed.has(row.id)), ...generated.created],
+    ...afterEdits,
+    transfers: [...afterEdits.transfers.filter((row) => !removed.has(row.id)), ...generated.created],
     transferSources: new Map([
-      ...candidate.transferSources,
+      ...afterEdits.transferSources,
       ...(await sourceDepartments(tx, ctx.tenantId, generated.created)),
     ]),
   };
@@ -225,8 +253,38 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   else await bumpRevision(tx, ctx, id);
   await persistRevisions(tx, ctx, next, planned.changes);
   await persistTransferEdits(tx, ctx, next, transferEdits);
+  for (const edit of positionEdits) await persistPosition(tx, ctx, next, edit);
   for (const before of generated.removed) ctx.editRecords?.push({ before, after: null } satisfies ApproverEditRecord);
   for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
+}
+
+function planPositionEdits(world: ItemWorld, fields: Row) {
+  const raw = new Map<string, Record<string, unknown>>();
+  for (const [code, entries] of Object.entries(fields)) {
+    if (!code.startsWith(POSITION_PREFIX)) continue;
+    if (!Array.isArray(entries) || !entries.length) throw invalid(code, '明细字段须按行给值');
+    const key = code.slice(POSITION_PREFIX.length);
+    for (const entry of entries as { itemId?: unknown; value?: unknown }[]) {
+      if (typeof entry?.itemId !== 'string' || !('value' in entry)) throw invalid(code, '明细字段须按行给值');
+      const id = entry.itemId.toLowerCase();
+      const ref = key === 'orgId' && (entry.value as { itemRef?: unknown } | null)?.itemRef;
+      raw.set(id, { ...raw.get(id), ...(ref ? { orgItemId: ref } : { [key]: entry.value }) });
+    }
+  }
+  const edits: PositionEdit[] = [];
+  for (const [id, input] of raw) {
+    const patch = positionPatch.safeParse(input);
+    if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
+    const before = world.positions.find((row) => row.id === id);
+    if (!before || before.generatedByItemId) throw invalid('positionItems', ROW_MISSING);
+    edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
+  }
+  return edits;
+}
+
+function revisedPositions(rows: readonly PositionRow[], edits: readonly PositionEdit[], side: 'before' | 'after') {
+  const revised = new Map(edits.map((edit) => [edit[side].id, edit[side]]));
+  return rows.map((row) => revised.get(row.id) ?? row);
 }
 
 /**
@@ -237,15 +295,15 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
 async function authorizeTransferEdits(
   tx: Tx,
   ctx: ApprovalContext,
-  view: AdjustmentView,
   world: ItemWorld,
+  candidate: ItemWorld,
   patches: ReadonlyMap<string, TransferPatch>,
   hiddenOrg: ReadonlySet<string>,
   gate: TransferGate,
 ): Promise<[TransferItem, TransferItem][]> {
   if (!patches.size) return [];
   const rows = [...patches.keys()].map((rowId) => world.transfers.find((row) => row.id === rowId));
-  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, view.id, hiddenOrg);
+  const hiddenRows = await hiddenTransferIds(tx, approverDeps(ctx), ctx, world.view.id, hiddenOrg);
   if (rows.some((row) => !row || row.generatedByItemId || hiddenRows.has(row.id))) {
     throw invalid('transferItems', ROW_MISSING);
   }
@@ -253,8 +311,8 @@ async function authorizeTransferEdits(
   for (const row of rows as TransferItem[]) {
     const draft = draftOf(row, patches.get(row.id)!);
     const prepared = await asRowMissing(async () => {
-      assertOrgItemTarget(world, draft, hiddenOrg);
-      return gate.save(tx, view, row.employeeId, draft, row);
+      assertOrgItemTarget(candidate, draft, hiddenOrg);
+      return gate.save(tx, candidate.view, row.employeeId, draft, row);
     });
     const after = { ...row, ...draft, ...resolved(prepared) };
     edits.push([row, after]);
@@ -326,7 +384,7 @@ export async function replayApproverEdit(
   ctx: ApprovalContext,
   id: string,
   fields: Row,
-  records: readonly ApproverEditRecord[],
+  records: readonly (ApproverEditRecord | PositionEdit)[],
 ): Promise<void> {
   await trimmedForViewer(
     tx,
@@ -338,7 +396,16 @@ export async function replayApproverEdit(
       const patches = parseItems(fields);
       if (patches.size) await authorizeOrgEdits(tx, ctx, patches, await loadItems(tx, ctx.tenantId, id));
       const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
-      await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, records);
+      const transfers = records.filter((record): record is ApproverEditRecord => !('section' in record));
+      const positions = records.filter((record): record is PositionEdit => 'section' in record);
+      const current = transfers.length && positions.length ? await loadPositions(tx, ctx.tenantId, id) : undefined;
+      // 重放使用首次编辑记录的新旧职位，且仍以当前权限判断两侧范围。
+      const sides = current && {
+        before: { positions: revisedPositions(current, positions, 'before') },
+        after: { positions: revisedPositions(current, positions, 'after') },
+      };
+      await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
+      for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
     },
     id,
   );

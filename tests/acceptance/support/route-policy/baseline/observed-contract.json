@@ -1808,6 +1808,53 @@
         ]
       }
     },
+    "DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "postcheck": [
+          "org result"
+        ],
+        "scope": [
+          "creator scope"
+        ]
+      }
+    },
     "DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId": {
       "edge": {
         "anonymous": {
@@ -1858,6 +1905,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "scope.all",
           "scopeSql",
@@ -16701,6 +16749,7 @@
           "transferBusinessContext"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -18430,6 +18479,53 @@
         ],
         "scopePoint": [
           "employment point"
+        ]
+      }
+    },
+    "PATCH /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "postcheck": [
+          "org result"
+        ],
+        "scope": [
+          "creator scope"
         ]
       }
     },
@@ -22925,6 +23021,9 @@
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
         ],
+        "postcheck": [
+          "org result"
+        ],
         "scope": [
           "checkScope",
           "employment scope",
@@ -24862,6 +24961,9 @@
         "button": [
           "object.button"
         ],
+        "domain": [
+          "transfer.initiator"
+        ],
         "fieldsIn": [
           "requireEmploymentWrite"
         ],
@@ -24989,7 +25091,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "employment visibility",
+          "scope.all"
         ]
       }
     },
@@ -25673,6 +25777,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -25727,7 +25832,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -29487,6 +29594,53 @@
         ]
       }
     },
+    "POST /api/tenant/org-adjustment/adjustments/:id/position-items": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "postcheck": [
+          "org result"
+        ],
+        "scope": [
+          "creator scope"
+        ]
+      }
+    },
     "POST /api/tenant/org-adjustment/adjustments/:id/rebase": {
       "edge": {
         "anonymous": {
@@ -31245,6 +31399,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",

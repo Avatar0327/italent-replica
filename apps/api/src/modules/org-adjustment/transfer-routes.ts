@@ -30,6 +30,7 @@ import {
   deleteTransferItem,
   draftOf,
   EMPTY,
+  patchDraft,
   patchTransferItem,
   patchTransferSchema,
   type TransferGate,
@@ -37,6 +38,7 @@ import {
   type TransferWrite,
 } from './transfer-items.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
+import { loadPositions, type PositionChange } from './position-items.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
 const BASE = '/api/tenant/org-adjustment/adjustments';
@@ -47,6 +49,7 @@ const FIELD_CODE: Readonly<Record<string, string>> = {
   employeeId: 'employeeId',
   department: 'departmentId',
   positionId: 'positionId',
+  positionItemId: 'positionId',
   postId: 'postId',
   levelId: 'levelId',
   directManagerId: 'directManagerId',
@@ -94,7 +97,10 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
       gate,
       check: async (tx, view) => {
         const row = (await loadTransfers(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
-        if (row) await gate.save(tx, view, row.employeeId, draftOf(row, input), row);
+        if (!row) return;
+        // 生成行（分批改目标）的完整保存在写服务里做：复制明细要先落库才能被保存校验读到
+        const { draft } = await patchDraft(tx, view, row, input, gate);
+        if (!row.generatedByItemId) await gate.save(tx, view, row.employeeId, draft, row);
       },
       execute: async (tx, commandCtx) =>
         patchTransferItem(tx, commandCtx, id, itemId, input, gate, await hiddenItemIds(tx, deps, ctx, id)),
@@ -155,10 +161,9 @@ async function transferCommand(
       replayed: async (tx, stored) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        const { items: rows, previous } = stored.body as TransferResult;
-        await (command.kind === 'save'
-          ? command.gate.rejudge(tx, view, rows, previous)
-          : command.gate.rejudgeRemoved(tx, view, rows));
+        const { items: rows, previous, positions } = stored.body as TransferResult;
+        const gate = positions?.length ? await positionGate(tx, deps, ctx, view, positions) : command.gate;
+        await (command.kind === 'save' ? gate.rejudge(tx, view, rows, previous) : gate.rejudgeRemoved(tx, view, rows));
       },
     },
     execute: async (tx, commandId) => {
@@ -176,6 +181,26 @@ async function transferCommand(
   return c.json(await trimTransfers(deps, ctx, written), result.status as 200 | 201);
 }
 
+/**
+ * 本命令新增 / 删除过职位明细（分批改目标的复制行）时的重放（P2-12，同组织明细命令）：两侧职位明细按当前授权复核，
+ * 调动行的旧侧引用可能是本命令已删的复制行，按“当前 + 已删”判，新侧按当前判。
+ */
+async function positionGate(
+  tx: Tx,
+  deps: TenantRouteDeps,
+  ctx: ScopeBusinessContext,
+  view: AdjustmentView,
+  changes: readonly PositionChange[],
+) {
+  await transferGate(deps, ctx).authorizePositions(tx, view, changes);
+  const current = await loadPositions(tx, ctx.tenantId, view.id);
+  const removed = changes.flatMap((change) => (change.after ? [] : [change.before!]));
+  return transferGate(deps, ctx, 'applicant', {
+    before: { positions: [...current, ...removed] },
+    after: { positions: current },
+  });
+}
+
 /** 行的身份与基线列总是返回；内容列按 `transferItems.<字段>` 查看权，虚线经理随直线经理，联动随其区块。 */
 const IDENTITY = new Set(['id', 'seq', 'baseRecordId', 'baseEmployeeRevision', 'generatedByItemId', 'generatedReason']);
 const FOLLOWS: Readonly<Record<string, string>> = {
@@ -186,7 +211,7 @@ const FOLLOWS: Readonly<Record<string, string>> = {
 };
 
 async function trimTransfers(deps: TenantRouteDeps, ctx: ScopeBusinessContext, full: TransferResult) {
-  const { previous: _previous, ...result } = full; // 变更前的行只供重放重判，不属于响应
+  const { previous: _previous, positions: _positions, ...result } = full; // 两者只供重放重判，不属于响应
   const fields = await getModuleViewableFields(deps, ctx, OBJECT);
   if (!fields) return { ...result, items: result.items.map(publicRow) };
   const keep = (key: string) => IDENTITY.has(key) || fields.has(`transferItems.${FOLLOWS[key] ?? key}`);

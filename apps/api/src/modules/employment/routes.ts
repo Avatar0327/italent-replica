@@ -865,7 +865,7 @@ function registerActivation(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             )
           : sameOrderScopeGuard(deps, ctx, {
               ...transferReceiptNames(current.kind),
-              lock: { businessId: id }, // 员工行 → 业务头 → 封口 → 读授权（F-560）
+              lock: { businessId: id, allHeads: current.kind === 'transfer' }, // 重建可能写其他任职头（F-036 §6.3）
               writeScope: { businessId: id, employeeId: current.employeeId },
               authorize: (_tx, scoped) => requireEmploymentWrite(scoped, 'update', {}, 'Employment.RetryActivation'),
             }),
@@ -1237,8 +1237,11 @@ async function requireDraftEditWrite(
   input: EmploymentBusinessPatch,
   options: { readonly commandOnly?: boolean },
 ) {
-  const current = await inTx((tx) => requireEmployeeTransferBusiness(tx, ctx, id, input));
-  await requireDraftEditPermission(ctx, input, current, options);
+  await inTx((tx) =>
+    requireEmployeeTransferBusiness(tx, ctx, id, input, (current) =>
+      requireDraftEditPermission(ctx, input, current, options),
+    ),
+  );
 }
 
 /** 草稿编辑的字段写权校验（授权器自己的连接，不能放在事务里等）；`current` 是扣掉同值字段之后的本次输入。 */

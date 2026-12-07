@@ -248,7 +248,7 @@ export const SELF_SERVICE: RequiredTable = {
       perm: 'btn:self#Transfer.Self@detail',
       facts: ['button:requireTransferButton', 'button:buttonResource', 'button:object.button'],
       at: [
-        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input)'),
+        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input, deps)'),
         ...SUBMIT_BUTTONS_GUARD,
         BUTTONS_IMPL,
         {
@@ -263,7 +263,7 @@ export const SELF_SERVICE: RequiredTable = {
       perm: 'guard:transfer.source',
       facts: ['guard:transfer.source'],
       at: [
-        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input)'),
+        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input, deps)'),
         {
           role: 'impl',
           unit: `${SERVICE}#createTransfer`,
@@ -283,7 +283,7 @@ export const SELF_SERVICE: RequiredTable = {
       facts: ['guard:transfer.direct'],
       note: '只在 mode = direct 时 requireDirectTransfer；本人入口固定 application，恒不触发',
       at: [
-        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input)'),
+        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input, deps)'),
         {
           role: 'impl',
           unit: `${SERVICE}#createTransfer`,
@@ -297,7 +297,7 @@ export const SELF_SERVICE: RequiredTable = {
       facts: ['guard:employment.linkage'],
       note: 'DEC-178 联动改写后续记录前（createEmploymentBusiness 之后的向后更新等）调用',
       at: [
-        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input)'),
+        route('POST', '/transfer', 'createTransfer(tx, ctx, self.employee.id, input, deps)'),
         {
           role: 'impl',
           unit: 'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',

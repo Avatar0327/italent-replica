@@ -132,6 +132,7 @@ export const GRAPH: Graph = {
     '#requireEmployeeTransferFields',
     '#requireTrustedSavedFields',
     '#withoutSameValueFields',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
   ],
   'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields': [
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
@@ -153,6 +154,47 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/employee-policy.ts#withoutSameValueFields': [
     'packages/domain/src/employment/field-origins.ts#EMPLOYEE_SAME_VALUE_FIELDS',
     'packages/domain/src/employment/field-origins.ts#sameAsSavedValue',
+  ],
+  'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability': [
+    'apps/api/src/modules/job/read-model.ts#loadJobObject',
+  ],
+  'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeeDepartmentChoices': [
+    'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
+    'apps/api/src/modules/transfer/configuration.ts#readTransferSettings',
+    '#employmentScope',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeeJobChoices': [
+    'apps/api/src/modules/job/read-model.ts#listJobObjects',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    '#jobObjects',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employeePersonChoices': [
+    'apps/api/src/modules/employment/employees.ts#listEmployees',
+    '#employmentScope',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#employmentScope': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeDepartmentReference': [
+    'apps/api/src/modules/employment/department-disabled-error.ts#departmentDisabled',
+    'apps/api/src/modules/org/employment-validity.ts#employmentDepartmentDisable',
+    '#employeeDepartmentChoices',
+    '#point',
+  ],
+  'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences': [
+    'apps/api/src/modules/employment/references.ts#unavailableEmploymentManager',
+    'apps/api/src/modules/employment/transfer-linkage.ts#ineligibleTransferSubordinate',
+    'apps/api/src/modules/job/validation.ts#invalid',
+    'apps/api/src/modules/job/validation.ts#unavailableJobReference',
+    '#EMPLOYEE_JOB_FIELDS',
+    '#employeeJobChoices',
+    '#employeePersonChoices',
+    '#point',
+    '#requireEmployeeDepartmentReference',
   ],
   'apps/api/src/modules/transfer/form-configuration.ts#formInput': ['#modes'],
   'apps/api/src/modules/transfer/form-configuration.ts#listTransferForms': [
@@ -726,6 +768,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/transfer/preview.ts#previewTransfer': [
     'apps/api/src/modules/transfer/access.ts#transferDirectActions',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     '#accessOf',
     '#previewTransferChecked',
   ],
@@ -734,6 +777,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/configuration.ts#readEmploymentSettings',
     'apps/api/src/modules/employment/context.ts#requirePlaceRegionPreviewWrite',
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
+    'apps/api/src/modules/employment/field-origin-store.ts#settleFieldValues',
+    'apps/api/src/modules/employment/field-origin-write.ts#applySettledFields',
+    'apps/api/src/modules/employment/field-origin-write.ts#formFieldOrigins',
     'apps/api/src/modules/employment/inheritance.ts#inheritancePreview',
     'apps/api/src/modules/employment/inheritance.ts#prepareInheritance',
     'apps/api/src/modules/employment/inheritance.ts#resolveEffectiveInheritance',
@@ -742,6 +788,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/insurance/province-code.ts#validateProvinceCode',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
     'apps/api/src/modules/transfer/employee-policy.ts#requireEmployeeTransferFields',
+    'apps/api/src/modules/transfer/employee-position.ts#POSITION_FIELD',
+    'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort',
     '#accessOf',
@@ -836,6 +884,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     'apps/api/src/modules/transfer/linkage/input.ts#dutySubordinateIds',
     'apps/api/src/modules/transfer/linkage/routes.ts#preauthorizeLinkage',
     'apps/api/src/modules/transfer/linkage/routes.ts#recheckLinkage',
@@ -906,6 +955,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#requireSavedBusiness',
     'apps/api/src/modules/transfer/draft-slot.ts#occupiesDraftSlot',
     'apps/api/src/modules/transfer/draft-slot.ts#releaseTransferDraft',
+    'apps/api/src/modules/transfer/employee-references.ts#requireEmployeeTransferReferences',
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/input.ts#dutySubordinateIds',
     'apps/api/src/modules/transfer/linkage/service.ts#saveNewTransferLinkage',
