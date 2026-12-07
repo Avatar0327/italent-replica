@@ -2,6 +2,7 @@ import { and, employmentActivationAttempts as attempts, eq, sql, withTenant, typ
 import { MODULE_OBJECTS } from '@italent/domain';
 import { expect } from 'vitest';
 import { approvalWorld, type InstanceView } from './AC-APV-support.js';
+import { installProbationSeeds } from './AC-EMP-support.js';
 import { landingState } from './AC-ORG-38-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { deniesFieldWrite, orgScope, revocable } from './support/revocable-rights.js';
@@ -16,14 +17,27 @@ const DAY = '2026-10-10';
  * HR 在 10-02 把 H 改成“丙地点”再改回“原地点”，两条命令（乙→丙、丙→原）当时都没命中它们（它们是“原地点”）。
  * L 在 10-10 落地后 O2 改复制 L（乙），只有重放命令才能再回到“原地点”（设计 §6.5.2 第 2 步，P2-1 越权场景）。
  */
-export async function operatorScene(db: Db, label: string, late = true, chain = false, candidate = false) {
+export async function operatorScene(
+  db: Db,
+  label: string,
+  late = true,
+  chain = false,
+  /** true：同周期的调动申请草稿；'regularization'：转正草稿（不顺延，计划日 10-08 早于 L 的实际执行日 10-10）。 */
+  candidate: boolean | 'regularization' = false,
+) {
   const w = await approvalWorld(db, label);
+  const probation = candidate === 'regularization';
+  if (probation) await installProbationSeeds(w.db, w.tenant.id);
   const { tenant } = w;
   const from = await w.org('调出部门');
   const to = await w.org('调入部门');
   const assignee = await w.person('调出负责人', from);
   const employee = await w.employee('合成调动员工');
-  const hire = await w.hire(employee.id, { departmentId: from, place: chain ? '乙地点' : '原地点' });
+  const hire = await w.hire(
+    employee.id,
+    { departmentId: from, place: chain ? '乙地点' : '原地点', ...(probation ? { employType: 'internal' } : {}) },
+    probation ? { probation: true } : {},
+  );
   const org = await w.json<{ revision: number }>(
     await w.request(w.hr.id, 'PATCH', `/api/tenant/org/organizations/${from}`, {
       ifMatch: 1,
@@ -43,15 +57,18 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
   });
   const state = () => landingState(db, tenant.id, employee.id);
   /** S5′：区间内没有组织调整，只有一条同员工的在途申请草稿（计划日 10-08，部门仍是调出部门）作为向后更新候选。 */
-  const inflight: { id?: string } = {};
+  const inflight: { id?: string; place: string } = { place: probation ? '原地点' : '候选地点' };
   const prepare = async () => {
     if (!late) return;
     if (candidate) {
-      const draft = await w.application(
-        employee.id,
-        { departmentId: from, place: '候选地点' },
-        { effectiveDate: '2026-10-08' },
-      );
+      // 转正草稿沿用入职的部门与工作地（继承），不显式填字段；调动草稿显式写“候选地点”。
+      const draft = probation
+        ? await w.application(
+            employee.id,
+            {},
+            { kind: 'regularization', effectiveDate: '2026-10-08', extra: { probationResult: 'normal' } },
+          )
+        : await w.application(employee.id, { departmentId: from, place: '候选地点' }, { effectiveDate: '2026-10-08' });
       inflight.id = draft.id;
       return;
     }
@@ -147,6 +164,8 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
       idempotencyKey,
       body: {},
     });
+  /** 以 HR 身份、按当前 restrict 的任职范围发起的真实 GET（候选替换后，新旧部门角色各自能否读到）。 */
+  const read = (path: string) => api.request('GET', `${EMP}${path}`, { ...w.as(w.hr.id) });
   const business = () => w.business(application.id);
   const instance = () => w.detail(view.id);
   const failures = () =>
@@ -226,6 +245,7 @@ export async function operatorScene(db: Db, label: string, late = true, chain = 
     failures,
     audits,
     restrict,
+    read,
     approve,
     retry,
     expectApproved,
