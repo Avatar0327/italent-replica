@@ -5258,6 +5258,11 @@ export const GRAPH: Graph = {
     '#LATE_COMMAND_SEQ',
     '#LATE_VERSION_PLACEHOLDER',
   ],
+  'apps/api/src/modules/employment/late-forward.ts#lateInflightDepartments': [
+    'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
+    '#inflightFilter',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/late-forward.ts#manualFieldsOf': [
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
@@ -5365,6 +5370,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#authorizeCandidates': [
+    'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
+    'apps/api/src/modules/employment/late-forward.ts#lateInflightDepartments',
+    'apps/api/src/modules/employment/late-rebuild-guard.ts#requireRebuildScope',
+    'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
+  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#authorizeTargets': ['#requireRebuildTarget'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#capacityProbes': [
     'apps/api/src/modules/employment/late-forward.ts#wouldWarnCapacity',
@@ -5391,6 +5402,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#inflightWithinLimit': [
     'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
     'apps/api/src/modules/employment/late-forward.ts#countLateInflight',
+    '#authorizeCandidates',
     '#rebuildRequired',
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
   ],
@@ -5427,6 +5439,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildDerivationKey',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
   ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#predecessorOf': ['#values'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#propagatedOf': [
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
@@ -5462,6 +5475,7 @@ export const GRAPH: Graph = {
     '#originalPoint',
     '#overlayOf',
     '#pinnedOf',
+    '#predecessorOf',
     '#propagatedOf',
     '#readFinalOrder',
     '#rebuildFieldsOf',
