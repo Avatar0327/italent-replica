@@ -92,8 +92,8 @@ async function requireLaunchTarget(tx: Tx, scoped: EmploymentContext, employeeId
 }
 
 /** 员工越范围的 404 与不可读原单同为未获披露授权的拒绝：登记失败即关，与之共用同一拒绝边界（DEC-1123）。 */
-function holdIfHidden(error: unknown): never {
-  if (error instanceof AppError && error.code === 'NOT_FOUND') holdFailClosed(error);
+async function holdIfHidden(error: unknown): Promise<never> {
+  if (error instanceof AppError && error.code === 'NOT_FOUND') await holdFailClosed(error);
   throw error;
 }
 
@@ -121,7 +121,7 @@ async function requireConflictVisible(
   const id = await regularizationInReviewId(tx, scoped, { employeeId, action: 'apply' });
   if (!id) return;
   const hidden = new AppError('NOT_FOUND', '任职数据不存在');
-  const confirmed = holdFailClosed(hidden);
+  const confirmed = await holdFailClosed(hidden);
   try {
     await recheckWithinBoundary(tx, () => requireDetailReadableInTransaction(tx, deps, ctx, id));
   } catch {

@@ -80,6 +80,11 @@ interface FailClosed {
   alignedAt?: Date;
   /** 本命令的连接池：复核超出预算时从另一条连接取消本事务会话的当前语句。 */
   readonly db: Db;
+  /** 同键在途标记的归属（DEC-1131）。 */
+  readonly scope: TenantContext;
+  readonly commandId: string;
+  /** 已留下在途标记。 */
+  marked?: boolean;
 }
 const failClosedSlot = new AsyncLocalStorage<FailClosed>();
 
@@ -162,12 +167,18 @@ async function untilBoundary(slot: FailClosed): Promise<Date | undefined> {
  * 连接关闭、驱动拒绝外层事务还是存储不可写，一律按登记的错误归类、记失败审计并回应，与该错误原样抛出同形；
  * 登记不在时各路径保持原分类。调用方仍须自行抛出该错误。
  */
-export function holdFailClosed(error: AppError): () => void {
+export async function holdFailClosed(error: AppError): Promise<() => void> {
   const slot = failClosedSlot.getStore();
   if (slot) slot.error = error;
-  return () => {
+  const confirmed = () => {
     if (slot) slot.error = undefined;
   };
+  if (slot?.deadline !== undefined && !slot.marked) {
+    slot.marked = true;
+    // 登记当时就留下同键在途标记，早于复核、业务事务退出与任何连接故障；此后事务退出路径上不再等任何语句（DEC-1131）
+    await markRejectionInFlight(slot.db, slot.scope, slot.commandId, slot.deadline - SETTLE_MS - performance.now());
+  }
+  return confirmed;
 }
 
 /** F-537：按租户和发起人隔离，避免结果查询受他人同键写入影响。 */
@@ -209,7 +220,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const actorUserId = auditActor(ctx.userId);
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let [phase, startedLedgerWrite]: [CommandPhase, boolean] = ['execute', false];
-  const failClosed: FailClosed = { db };
+  const failClosed: FailClosed = { db, scope: ctx, commandId };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
       // 台账键保护同租户同键的写入与作废；发起人键保留 F-120 失败回查的隔离。
@@ -220,7 +231,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       );
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
-      const result = await executeFailClosed(db, tx, ctx, command, failClosed);
+      const result = await executeFailClosed(tx, ctx, command, failClosed);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
         tenantId: ctx.tenantId,
@@ -297,17 +308,13 @@ const settleInFlight = (slot: FailClosed, ctx: TenantContext, commandId: string)
   slot.deadline === undefined ? undefined : (tx: Tx) => clearRejectionInFlight(tx, ctx, commandId);
 
 /**
- * 执行命令；登记的拒绝（已开启拒绝边界）在业务事务退出前留下同键在途标记：事务退出放命令锁起到失败审计提交止，回查据此与锁被持有时同形
- * （DEC-1131）。等待上限到截止前一刻，写不进去不改变拒绝的回应。
+ * 执行命令。登记的拒绝已在登记时留下同键在途标记（holdFailClosed，DEC-1131）：事务退出放命令锁起到失败审计提交止，回查据此
+ * 与锁被持有时同形。复核确认可读后撤销了登记、命令又正常返回的，标记随业务事务一并清除；其余失败由失败审计的事务清除。
  */
-async function executeFailClosed(db: Db, tx: Tx, ctx: TenantContext, command: Command, slot: FailClosed) {
-  try {
-    return await failClosedSlot.run(slot, () => command.execute(tx, command.id!));
-  } finally {
-    if (slot.error && slot.deadline !== undefined) {
-      await markRejectionInFlight(db, tx, ctx, command.id!, slot.deadline - SETTLE_MS - performance.now());
-    }
-  }
+async function executeFailClosed(tx: Tx, ctx: TenantContext, command: Command, slot: FailClosed) {
+  const result = await failClosedSlot.run(slot, () => command.execute(tx, command.id!));
+  if (slot.marked && !slot.error) await clearRejectionInFlight(tx, ctx, command.id!);
+  return result;
 }
 
 async function voidCommand(tx: Tx, entry: typeof commandLedger.$inferInsert): Promise<boolean> {

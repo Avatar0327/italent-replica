@@ -18,8 +18,8 @@ interface Scope {
  * 内嵌库（PGlite）单连接，另开事务会等死当前事务，且没有跨节点读者，跳过。写不进去时不改变拒绝本身的回应
  * （存储不可写与连接池耗尽同属 DEC-1124 资源耗尽，F-635）。
  */
-export async function markRejectionInFlight(db: Db, tx: Tx, scope: Scope, commandId: string, waitMs: number) {
-  if (await isEmbedded(tx)) return;
+export async function markRejectionInFlight(db: Db, scope: Scope, commandId: string, waitMs: number) {
+  if (isEmbedded(db)) return;
   try {
     const write = withTenant(db, scope.tenantId, (own) =>
       own
@@ -37,15 +37,12 @@ export async function markRejectionInFlight(db: Db, tx: Tx, scope: Scope, comman
   }
 }
 
-/** 复核被取消时事务已处于中止状态、查不了版本：只有真 PG 会被取消，按真 PG 处理。 */
-async function isEmbedded(tx: Tx) {
-  try {
-    const result: unknown = await tx.execute(sql`SELECT strpos(version(), 'PGlite') > 0 AS embedded`);
-    const [row] = (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as { embedded: boolean }[];
-    return row!.embedded;
-  } catch {
-    return false;
-  }
+/**
+ * 内嵌库（PGlite）的客户端是对象，postgres.js 的客户端是函数。不查事务：复核途中连接被终止或语句被取消后，
+ * 事务上再发语句会在已关闭的套接字上写出未处理的异常。
+ */
+function isEmbedded(db: Db) {
+  return typeof (db as unknown as { $client?: unknown }).$client !== 'function';
 }
 
 /** 失败审计提交的同一事务里清除标记。 */
