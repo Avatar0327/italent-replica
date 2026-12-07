@@ -16,10 +16,22 @@ import { uniqueSuffix } from './support/unique.js';
 import { cmd } from './support/tenant-api.js';
 
 const database = useTestDb();
+interface OriginRow {
+  kind: string;
+  rule: string | null;
+  ref: string | null;
+  value: unknown;
+  recordId: string | null;
+  sourceBusinessId: string | null;
+  sourceVersionNo: number | null;
+  sourceRecordId: string | null;
+  matchBefore: unknown;
+  reason: string | null;
+}
 const FORM = 'TenantBase.TransferMultiFormView';
 const ACTUAL = '2026-10-10';
 
-async function managerScene(label: string) {
+async function managerScene(label: string, zhaoHiredOn?: string) {
   const db = database().db;
   const w = await orgPeopleWorld(db, label);
   const origin = await w.org('原部门');
@@ -29,7 +41,7 @@ async function managerScene(label: string) {
   const [zhou, li, zhao] = [
     await w.hire('老周', { departmentId: lounge.id }),
     await w.hire('老李', { departmentId: lounge.id }),
-    await w.hire('老赵', { departmentId: lounge.id }),
+    await w.hire('老赵', { departmentId: lounge.id }, zhaoHiredOn),
   ];
   const headA = await w.patchOrg(a, { personInChargeId: zhou.id, effectiveDate: '2026-10-01' });
   expect(headA.status, await headA.clone().text()).toBe(200);
@@ -76,10 +88,13 @@ async function managerScene(label: string) {
     await revision(),
   );
   const read = (id: string) => w.record(id, '2026-10-12');
+  /** 来源行的全部业务列（按写入先后）：锚点断言按精确增量对比，不只看最后一条。 */
   const originsOf = (id: string, field: string) =>
     withTenant(db, w.tenant.id, async (tx) =>
-      resultRows<{ kind: string; rule: string | null; ref: string | null; value: unknown }>(
-        await tx.execute(sql`SELECT origin_kind AS kind, derivation_rule AS rule, reference_id AS ref, value
+      resultRows<OriginRow>(
+        await tx.execute(sql`SELECT origin_kind AS kind, derivation_rule AS rule, reference_id AS ref, value,
+            record_id AS "recordId", source_business_id AS "sourceBusinessId", source_version_no AS "sourceVersionNo",
+            source_record_id AS "sourceRecordId", match_before AS "matchBefore", reason
           FROM employment_field_origins WHERE tenant_id=${w.tenant.id} AND business_id=${id} AND field_code=${field}
           ORDER BY seq`),
       ),
@@ -101,15 +116,50 @@ async function managerScene(label: string) {
   return { w, market, a, zhou, li, zhao, person, late, o, t0, b, read, originsOf, handOver, land };
 }
 
+type Scene = Awaited<ReturnType<typeof managerScene>>;
+
+/** O 上经理的来源行：只追加不改写——动作前的行逐行不变，返回动作新增的行（精确增量，不只看最后一条）。 */
+async function addedAnchors(s: Scene, action: () => Promise<unknown>) {
+  const before = await s.originsOf(s.o.id, 'preset:directManagerId');
+  await action();
+  const after = await s.originsOf(s.o.id, 'preset:directManagerId');
+  expect(after.slice(0, before.length)).toEqual(before);
+  return after.slice(before.length);
+}
+
+/** 重建新写的派生锚点：规则、引用（市场部）、值、记录归属齐全；不是任何业务的向后更新，也没有变动前匹配值。 */
+const derived = (s: Scene, value: string): OriginRow => ({
+  kind: 'derive',
+  rule: 'department-manager',
+  ref: s.market.id,
+  value,
+  recordId: s.o.id,
+  sourceBusinessId: null,
+  sourceVersionNo: null,
+  sourceRecordId: null,
+  matchBefore: null,
+  reason: null,
+});
+
 describe('AC-ORG-41 经理成对夹具（S5′，DEC-945 U8 甲）', () => {
   it('前提：O 上按部门带出的经理来自真实入口（T0 的向后更新登记 derive-edit），落地前 O 是部门 A / 老周', async () => {
     const s = await managerScene(`f036-s5p-mgr-pre-${uniqueSuffix()}`);
     expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.a.id, directManagerId: s.zhou.id });
-    expect((await s.originsOf(s.o.id, 'preset:directManagerId')).at(-1)).toEqual({
+    // 基线没有 #4 的 derive 写入口，以 T0 的 #6 derive-edit 作锚点（§6.5.3，DEC-1134）：T0 写的那条值是老周、引用部门 A。
+    const t0Anchor = (await s.originsOf(s.o.id, 'preset:directManagerId')).find(
+      (row) => row.sourceBusinessId === s.t0.id && row.kind === 'derive-edit',
+    );
+    expect(t0Anchor).toEqual({
       kind: 'derive-edit',
       rule: 'department-manager',
       ref: s.a.id,
       value: s.zhou.id,
+      recordId: s.o.id,
+      sourceBusinessId: s.t0.id,
+      sourceVersionNo: 1,
+      sourceRecordId: null,
+      matchBefore: null,
+      reason: null,
     });
     expect((await s.read(s.b.id)).fields).toMatchObject({ departmentId: s.a.id, directManagerId: s.zhou.id });
   });
@@ -117,7 +167,7 @@ describe('AC-ORG-41 经理成对夹具（S5′，DEC-945 U8 甲）', () => {
   it('夹具一：负责人改成老赵在 L 落地之前（生效日晚于 O、不晚于 a）：O 的经理是老赵，B 的经理是 L 的值老李', async () => {
     const s = await managerScene(`f036-s5p-mgr-one-${uniqueSuffix()}`);
     await s.handOver();
-    expect(await s.land()).toMatchObject({ failed: [], errors: [] });
+    const added = await addedAnchors(s, async () => expect(await s.land()).toMatchObject({ failed: [], errors: [] }));
     expect((await s.read(s.late.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
     // B：值匹配把部门、经理换成 L 的值；不重新按部门带出（带出会得到老赵）。
     expect((await s.read(s.b.id)).fields).toMatchObject({
@@ -131,26 +181,27 @@ describe('AC-ORG-41 经理成对夹具（S5′，DEC-945 U8 甲）', () => {
       ['directManagerId', s.zhao.id],
     ] as const)
       expect.soft((await s.read(s.o.id)).fields[field], field).toBe(value);
-    expect((await s.originsOf(s.o.id, 'preset:directManagerId')).at(-1)).toEqual({
-      kind: 'derive',
-      rule: 'department-manager',
-      ref: s.market.id,
-      value: s.zhao.id,
-    });
+    // 恰好新增一条派生锚点，落在 O 上。
+    expect(added).toEqual([derived(s, s.zhao.id)]);
   });
 
   it('夹具二：负责人改成老赵在 L 落地之后：O 的经理仍是落地时的老李，同样追加 derive 锚点', async () => {
     const s = await managerScene(`f036-s5p-mgr-two-${uniqueSuffix()}`);
-    expect(await s.land()).toMatchObject({ failed: [], errors: [] });
-    await s.handOver();
+    const added = await addedAnchors(s, async () => expect(await s.land()).toMatchObject({ failed: [], errors: [] }));
+    // 落地之后改负责人不再触发重建：不新增锚点，老赵不会补写。
+    expect(await addedAnchors(s, s.handOver)).toEqual([]);
     expect((await s.read(s.late.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
     expect((await s.read(s.b.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
     expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
-    expect((await s.originsOf(s.o.id, 'preset:directManagerId')).at(-1)).toEqual({
-      kind: 'derive',
-      rule: 'department-manager',
-      ref: s.market.id,
-      value: s.li.id,
-    });
+    expect(added).toEqual([derived(s, s.li.id)]);
+  });
+
+  it('老赵在 O 生效日未在职（10-09 入职）：O 保留原经理老周，零新增锚点；B 仍取 L 的值', async () => {
+    const s = await managerScene(`f036-s5p-mgr-absent-${uniqueSuffix()}`, '2026-10-09');
+    await s.handOver();
+    const added = await addedAnchors(s, async () => expect(await s.land()).toMatchObject({ failed: [], errors: [] }));
+    expect(added).toEqual([]);
+    expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.zhou.id });
+    expect((await s.read(s.b.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
   });
 });
