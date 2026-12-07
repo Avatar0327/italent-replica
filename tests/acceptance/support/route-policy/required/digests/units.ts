@@ -272,7 +272,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/command-result/service.ts': {
     commandResultRegistry: '25fa1e5a460f',
     latestFailureGroup: 'c0081166b9c5',
-    readOwnCommandResult: '75ad433f6b94',
+    readOwnCommandResult: '647401654662',
     readRegisteredCommandResult: '65202ba7fc9a',
     voidedVisible: 'd8495e54f4ac',
   },
@@ -2821,7 +2821,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/command-result/routes.ts#route:GET /api/tenant/commands/:commandId/result': 'eb3a928cf8b1',
   'apps/api/src/modules/command-result/service.ts#commandResultRegistry': '0d12169e7479',
   'apps/api/src/modules/command-result/service.ts#latestFailureGroup': 'f174a8f63f77',
-  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': 'd1f6048313d5',
+  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': 'fd43dd0ca616',
   'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': '19453c7ecdc7',
   'apps/api/src/modules/command-result/service.ts#voidedVisible': 'b1313c641c0f',
   'apps/api/src/modules/contracts/context.ts#checkFields': '670343aebdbc',
