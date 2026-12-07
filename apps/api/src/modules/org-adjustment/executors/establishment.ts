@@ -7,7 +7,7 @@ import { AppError } from '../../../errors.js';
 import { rowsOf } from '../../approval/context.js';
 import { createCapacity, updateCapacity } from '../../establishment/capacity-service.js';
 import { lockEstablishment } from '../../establishment/store.js';
-import { currentCapacity, establishmentOrganizations } from '../establishment-items.js';
+import { currentCapacity, establishmentOrganizations, movedCapacity } from '../establishment-items.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
 import { establishmentContext } from './establishment-end.js';
@@ -17,13 +17,13 @@ const DEFAULT_SCHEME_CODE = 'DEFAULT';
 type Row = typeof table.$inferSelect;
 
 async function defaultSchemeId(tx: Tx, tenantId: string, date: string) {
-  const [scheme] = rowsOf<{ id: string }>(
-    await tx.execute(sql`SELECT scheme_id AS id FROM establishment_scheme_versions
-      WHERE tenant_id=${tenantId} AND code=${DEFAULT_SCHEME_CODE}
-        AND start_date<=${date}::date AND stop_date>=${date}::date
-      ORDER BY version_no DESC LIMIT 1`),
+  const [scheme] = rowsOf<{ id: string; stopDate: string }>(
+    await tx.execute(sql`SELECT scheme_id AS id, stop_date::text AS "stopDate" FROM establishment_scheme_versions
+      WHERE tenant_id=${tenantId} AND code=${DEFAULT_SCHEME_CODE} AND start_date<=${date}::date
+      ORDER BY start_date DESC, version_no DESC LIMIT 1`),
   );
-  if (!scheme) throw new AppError('CONFLICT', '默认编制方案不可用', { reason: 'ESTABLISHMENT_SCHEME_UNAVAILABLE' });
+  if (!scheme || scheme.stopDate < date)
+    throw new AppError('CONFLICT', '默认编制方案不可用', { reason: 'ESTABLISHMENT_SCHEME_UNAVAILABLE' });
   return scheme.id;
 }
 
@@ -45,12 +45,13 @@ async function adjustRow(tx: Tx, input: GroupInput, row: Row) {
   const base = await currentCapacity(tx, input.tenantId, row.orgId!, effectiveDate);
   if (!base || base.versionId !== row.baseVersionId)
     throw new AppError('CONFLICT', '编制基线已变化', { reason: 'BASELINE_CHANGED' });
-  const moved = (value: number | null | undefined) => (value == null ? undefined : value + row.delta);
+  // DEC-1142①：只写增量落点的字段，本级维护的方案不写含下级
+  const moved = await movedCapacity(tx, input.tenantId, base, effectiveDate, row.delta);
   await updateCapacity(
     tx,
     establishmentContext(input, base.revision),
     base.id,
-    { effectiveDate, localCapacity: moved(base.localCapacity), inclusiveCapacity: moved(base.inclusiveCapacity) },
+    { effectiveDate, ...moved },
     { deferConstraints: true },
   );
 }

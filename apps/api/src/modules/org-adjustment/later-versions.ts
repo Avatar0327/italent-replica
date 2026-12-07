@@ -1,7 +1,7 @@
 /**
  * R2-T08 §5.7 / §5.8 E3：编制结束口不能覆盖更晚的版本。提交 / 重提、审批同意与执行三处同一判断：组织集合名下、
  * 期间覆盖或晚于生效日的编制对象，只要有起始日晚于“结束日”（生效日与对象期间起点取晚者）的版本就拒绝。
- * 同意处的 409 只列出当前操作人读得到的对象（DEC-129 / DEC-1016），其余只计数，不泄露存在性。
+ * 同意处的 409 只列出当前操作人读得到的对象（DEC-129 / DEC-1016），其余不计数、不提示，不泄露存在性。
  */
 import { sql, type Tx } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
@@ -11,7 +11,10 @@ import type { TenantContext } from '../../tenant-context.js';
 import { rowsOf, type ApprovalContext } from '../approval/context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 
-/** 当前操作人读得到编制的组织（编制对象数据范围；创建人规则按不可读处理，fail-closed）。 */
+/**
+ * 当前操作人读得到编制的组织：与编制详情同一套当前读授权（编制对象查看权 + 数据范围，P2-2）；
+ * 创建人规则按不可读处理，fail-closed。
+ */
 export type ReadableOrgs = (orgIds: readonly string[]) => Promise<ReadonlySet<string>>;
 
 export function establishmentReadable(
@@ -21,6 +24,13 @@ export function establishmentReadable(
 ): ReadableOrgs {
   return async (orgIds) => {
     const bound = { authorize: authorizeInTransaction(deps.authorize, tx), clock: deps.clock };
+    const viewable = await bound.authorize({
+      ...ctx,
+      action: 'object.view',
+      resource: MODULE_OBJECTS.establishment.code,
+      fields: [],
+    });
+    if (!viewable) return new Set();
     const scope = await resolveModuleScopeInTransaction(bound, ctx, tx, MODULE_OBJECTS.establishment.code);
     return new Set(orgIds.filter((orgId) => scopeAllows(scope, { orgId })));
   };
@@ -73,6 +83,5 @@ export async function assertNoLaterEstablishmentVersions(
   const visible = readable ? await readable([...new Set(later.map((item) => item.orgId))]) : new Set<string>();
   throw new AppError('EST_FUTURE_VERSION_EXISTS', '涉及的编制已有更晚的版本，不能在停用日结束', {
     objects: later.filter((item) => visible.has(item.orgId)),
-    hidden: later.filter((item) => !visible.has(item.orgId)).length,
   });
 }

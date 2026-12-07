@@ -230,6 +230,13 @@ const TRANSFER_CHECK: Evidence = {
   anchor: 'await command.check(tx, stored)',
 };
 const TA = 'apps/api/src/modules/org-adjustment/transfer-access.ts';
+const SUBMISSION = 'apps/api/src/modules/org-adjustment/submission.ts';
+/** 提交 / 重提 / 重放与整单校验共用的逐行重判（submission.ts）：调动、职位、编制三类明细行按新建口径逐行判。 */
+const DETAIL_ROWS: Evidence = {
+  role: 'impl',
+  unit: `${SUBMISSION}#authorizeDetailRows`,
+  anchor: 'await authorizeTransferRows(tx, deps, ctx, stored)',
+};
 const TRF = 'apps/api/src/modules/transfer';
 const rowAt = (fn: string, anchor: string): Evidence => ({ role: 'impl', unit: `${TA}#${fn}`, anchor });
 /** 增 / 改走 saveRow，删行走 removeRow；两条链都先 authorizeChange（新旧两侧共用的前置），提交重判走 saveRow。 */
@@ -408,7 +415,8 @@ const REBASE_ITEM_CHAIN: Evidence[] = [
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
 ];
 const REBASE_ALL_CHAIN: Evidence[] = [
-  call('POST', REBASE_ALL, 'await authorizeTransferRows(tx, deps, ctx, view)'),
+  call('POST', REBASE_ALL, 'await authorizeDetailRows(tx, deps, ctx, view)'),
+  DETAIL_ROWS,
   rowAt('authorizeTransferRows', 'await transferGate(deps, ctx).rejudge(tx, view, rows)'),
   rowAt('transferGate', 'await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null)'),
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
@@ -780,7 +788,15 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       perm: 'guard:orgAdjustment.item',
       facts: ['guard:orgAdjustment.item'],
       note: '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；调动行逐行再走保存链',
-      at: [call('POST', `${BASE}/:id/submit`, 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds('), ORG_ROWS],
+      at: [
+        call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionScope(tx, deps, ctx, stored)'),
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeSubmissionScope`,
+          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(',
+        },
+        ORG_ROWS,
+      ],
     },
     ...submitGuards,
   ],

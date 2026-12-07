@@ -8,12 +8,7 @@
  * 明细（4～6、8～9）的字段按 OrganizationApproval 的 `orgItems.*` 判；守卫经 `authorizeItem` 判按钮、主体组织与行涉及的
  * 组织（请求里的与库里现有行的），重放再按结果行复核组织范围；响应按 `orgItems.*` 查看权裁剪，校验信封随之隐去组织 ID。
  */
-import {
-  authorizeEstablishment,
-  currentCapacity,
-  loadEstablishments,
-  persistEstablishment,
-} from './establishment-items.js';
+import { currentCapacity, loadEstablishments, persistEstablishment } from './establishment-items.js';
 import { establishmentCommand, registerEstablishmentRoutes } from './establishment-routes.js';
 import { withTenant, type Tx } from '@italent/db';
 import {
@@ -40,7 +35,6 @@ import {
   authorizeHeadAction,
   authorizeHeadScopes,
   authorizeItem,
-  authorizeItemFieldWrites,
   authorizeOrgFields,
   authorizeOwnerAction,
   authorizeWithdraw,
@@ -50,17 +44,10 @@ import {
 } from './access.js';
 import { rebaseAll, rebaseItem } from './baseline.js';
 import { foldHiddenError, foldHiddenRowIssues, trimIssues, trimError } from './envelope.js';
-import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds, hiddenTransferRows } from './hidden-rows.js';
-import {
-  addItemSchema,
-  assertEntryType,
-  itemFieldCodes,
-  patchItemSchema,
-  writtenItemFieldCodes,
-  toContent,
-} from './item-validation.js';
+import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
+import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
 import { registerReadRoutes } from './read-routes.js';
-import { loadItems, loadItemTrail, type ItemsResult, type OrgItem } from './items-store.js';
+import { loadItems, type ItemsResult, type OrgItem } from './items-store.js';
 import { addOrgItem, deleteOrgItem, patchOrgItem, type ItemWrite } from './org-items.js';
 import {
   checkAdjustment,
@@ -71,12 +58,18 @@ import {
   type AdjustmentView,
 } from './service.js';
 import { establishmentReadable } from './later-versions.js';
-import { rowOrgIds, submitAdjustment, withdrawAdjustment } from './submission.js';
+import {
+  authorizeDetailRows,
+  authorizePositionAndEstablishmentRows,
+  authorizeSubmissionScope,
+  submitAdjustment,
+  withdrawAdjustment,
+} from './submission.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
-import { authorizePosition, loadPositions, persistPosition, positionBase } from './position-items.js';
+import { loadPositions, persistPosition, positionBase } from './position-items.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -202,18 +195,15 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
           authorizeOwnerAction(tx, deps, ctx, { subjectOrgId, rangeOrgIds, button: HEAD_BUTTONS.update }),
         );
-        // 先判全部明细的组织范围（隐藏行 → 与不存在的申请单同一 404），再判写过的字段，免得 403 / 404 带出隐藏行填过哪些字段
-        const items = await loadItems(tx, ctx.tenantId, id);
-        await asAdjustmentMissing(async () => {
-          await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(items));
-        });
-        // 明细行用户写过的 orgItems.* 字段写权，含写过又清空的（F-428，与审批中心重提的 authorizeSubmission 同口径）
-        const trail = await loadItemTrail(tx, ctx.tenantId, items);
-        await authorizeItemFieldWrites(tx, deps, ctx, writtenItemFieldCodes(items, trail));
-        // 调动行：全部行按新建口径复核来源员工、任职字段、目标部门与联动授权（§6.3 提交列）
+        await authorizeSubmissionScope(tx, deps, ctx, stored);
         await authorizeTransferRows(tx, deps, ctx, stored);
-        for (const after of await loadPositions(tx, ctx.tenantId, id))
-          await authorizePosition(tx, deps, ctx, stored, { before: null, after });
+        await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+      },
+      // 同键重放也按当前权限整单重判，撤权后不回放旧回执（P1-2）
+      replayed: async (tx, view) => {
+        await authorizeSubmissionScope(tx, deps, ctx, view);
+        await authorizeTransferRows(tx, deps, ctx, view);
+        await authorizePositionAndEstablishmentRows(tx, deps, ctx, view);
       },
       execute: async (tx, commandCtx) => {
         try {
@@ -335,10 +325,10 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         orgIds: (rows) => storedRowOrgs(rows, itemId),
         execute: async (tx, commandCtx) => {
           const hidden = await hiddenItemIds(tx, deps, ctx, id);
-          const hiddenTransfers = await hiddenTransferRows(tx, deps, ctx, id, hidden);
+          const hiddenRows = await hiddenEnvelopeIds(tx, deps, ctx, id);
           return {
             status: 200,
-            result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenTransfers, gate),
+            result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenRows, gate),
           };
         },
       },
@@ -385,11 +375,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if ((await hiddenTransferIds(tx, deps, ctx, id, rows.hidden)).size > 0) {
           throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         }
-        await authorizeTransferRows(tx, deps, ctx, view);
-        for (const after of await loadPositions(tx, ctx.tenantId, id))
-          await authorizePosition(tx, deps, ctx, view, { before: null, after });
-        for (const after of await loadEstablishments(tx, ctx.tenantId, id))
-          await authorizeEstablishment(tx, deps, ctx, view, { before: null, after });
+        await authorizeDetailRows(tx, deps, ctx, view);
       },
       execute: async (tx, commandCtx) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
@@ -440,6 +426,7 @@ async function authorizeStored(
 
 interface HeadCommand {
   before(tx: Tx): Promise<unknown>;
+  replayed?(tx: Tx, view: AdjustmentView): Promise<void>;
   execute(tx: Tx, ctx: ScopeBusinessContext): Promise<AdjustmentView>;
 }
 
@@ -466,6 +453,7 @@ async function headCommand(
         const view = stored.body as AdjustmentView;
         const head = { subjectOrgId: view.approvalSubjectOrgId, rangeOrgIds: view.adjustmentRange };
         await asAdjustmentMissing(() => authorizeHeadScopes(tx, deps, ctx, head));
+        await command.replayed?.(tx, view);
       },
     },
     execute: async (tx, commandId) => ({ status, body: await command.execute(tx, { ...ctx, commandId }) }),

@@ -16,6 +16,7 @@ import type { ApprovalContext } from '../approval/context.js';
 import { invalid } from '../org/validation.js';
 import { authorizeHead, authorizeOrgFields, HEAD_BUTTONS, orgScopeAuthorizer } from './access.js';
 import {
+  assertOneRowPerOrg,
   authorizeEstablishment,
   establishmentPatch,
   establishmentPatchOf,
@@ -249,8 +250,9 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   for (const edit of establishmentEdits) {
     await asRowMissing(async () => {
       await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]);
+      assertOneRowPerOrg(candidate.establishments, edit.after);
       await validateEstablishment(tx, candidate, edit.after);
-    });
+    }, 'establishmentItems');
     ctx.editRecords?.push(edit);
   }
   const beforeWorld = { ...world, view };
@@ -380,11 +382,12 @@ async function authorizeTransferEdits(
 }
 
 /** 范围类 404 与行不存在同一 400（ROW_MISSING）；其余错误（403、表单 400）原样抛。 */
-async function asRowMissing<T>(run: () => Promise<T>): Promise<T> {
+/** 行不可达（不存在或范围外）一律同一 400，字段名随分区：编制行与不存在的编制行同信封（P2-3）。 */
+async function asRowMissing<T>(run: () => Promise<T>, field = 'transferItems'): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof AppError && error.code === 'NOT_FOUND') throw invalid('transferItems', ROW_MISSING);
+    if (error instanceof AppError && error.code === 'NOT_FOUND') throw invalid(field, ROW_MISSING);
     throw error;
   }
 }

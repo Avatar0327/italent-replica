@@ -12,6 +12,7 @@ import { auditActor } from '../../system-actor.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { rowsOf } from '../approval/context.js';
 import { readCapacity } from '../establishment/capacity-read.js';
+import { loadScheme } from '../establishment/schemes.js';
 import { invalid } from '../org/validation.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
@@ -78,6 +79,35 @@ export async function currentCapacity(tx: Tx, tenantId: string, orgId: string, d
     if (error instanceof AppError && error.code === 'NOT_FOUND') return null;
     throw error;
   }
+}
+
+/**
+ * DEC-1142①：增量只落本级。`local` 方案只动本级（含下级是派生值，不写）；`both` 同一增量加到两级；
+ * 含职位细分的方案保存时 400（后续 F-642）。校验与执行共用，返回增量落点上的新值（不动的字段为 undefined）。
+ */
+export async function movedCapacity(
+  tx: Tx,
+  tenantId: string,
+  base: { schemeId: string; localCapacity: number | null; inclusiveCapacity: number | null },
+  date: string,
+  delta: number,
+) {
+  const scheme = await loadScheme(tx, tenantId, base.schemeId, date);
+  if (scheme.subdivision === 'position')
+    throw new AppError('VALIDATION_FAILED', '含职位细分的编制方案暂不支持在组织调整中增减编制', {
+      reason: 'ORG_ADJUSTMENT_ESTABLISHMENT_SUBDIVISION_UNSUPPORTED',
+    });
+  const move = (on: boolean, value: number | null) => (on && value != null ? value + delta : undefined);
+  return {
+    localCapacity: move(scheme.maintenanceMode !== 'inclusive', base.localCapacity),
+    inclusiveCapacity: move(scheme.maintenanceMode !== 'local', base.inclusiveCapacity),
+  };
+}
+
+/** DEC-1142③：同一调整里一个组织（已有组织或本单新增组织）只有一行编制明细；路由 25 / 26 与审批编辑共用。 */
+export function assertOneRowPerOrg(rows: readonly EstablishmentRow[], row: EstablishmentRow) {
+  if (rows.some((other) => other.id !== row.id && other.orgId === row.orgId && other.orgItemId === row.orgItemId))
+    throw new AppError('CONFLICT', '本单已有该组织的编制明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
 }
 
 const newOrgOnly = () =>
@@ -151,7 +181,8 @@ export async function validateEstablishment(tx: Tx, world: ItemWorld, row: Estab
   if (!world.orgs.get(row.orgId!)?.enabled) throw establishmentMissing();
   const base = await currentCapacity(tx, world.tenantId, row.orgId!, world.view.effectiveDate);
   if (!base) throw newOrgOnly();
-  if ([base.localCapacity, base.inclusiveCapacity].some((value) => value != null && value + row.delta < 0))
+  const moved = await movedCapacity(tx, world.tenantId, base, world.view.effectiveDate, row.delta);
+  if (Object.values(moved).some((value) => value !== undefined && value < 0))
     throw invalid('delta', '调整后的编制不能为负');
   return base;
 }
@@ -187,6 +218,10 @@ export async function establishmentOrganizations(tx: Tx, row: EstablishmentRow) 
   return [await anchorOrg(tx, row)];
 }
 
+/** `orgId` 字段按“组织引用”比（已有组织或本单新增组织），改绑到本单另一个新增组织也算改了该字段（P1-3）。 */
+const compared = (row: EstablishmentRow | null, name: string) =>
+  name === 'orgId' ? (row?.orgItemId ?? row?.orgId) : row?.[name as 'delta'];
+
 /** §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。 */
 export async function authorizeEstablishment(
   tx: Tx,
@@ -219,7 +254,7 @@ export async function authorizeEstablishment(
     operation: 'update',
     payload: Object.fromEntries(
       ['operation', 'orgId', 'delta', 'targetOrgId']
-        .filter((name) => change.before?.[name as 'delta'] !== change.after?.[name as 'delta'] || !change.before)
+        .filter((name) => compared(change.before, name) !== compared(change.after, name) || !change.before)
         .map((name) => [`establishmentItems.${name}`, true]),
     ),
   });

@@ -14,6 +14,7 @@ import { ADJUSTMENT_NOT_FOUND, authorizeItem } from './access.js';
 import {
   assertEstablishmentAvailable,
   authorizeEstablishment,
+  assertOneRowPerOrg,
   currentCapacity,
   establishmentAdd,
   establishmentMissing,
@@ -141,9 +142,7 @@ async function applyEstablishment(
   if (after) assertEstablishmentAvailable(after.operation === 3 ? { operation: 3 } : (input as EstablishmentAdd));
   await authorizeEstablishment(tx, deps, ctx, view, { before, after }, rowButton);
   if (after) {
-    const others = world.establishments.filter((row) => row.id !== after!.id);
-    if (others.some((row) => row.orgId === after!.orgId && row.orgItemId === after!.orgItemId))
-      throw new AppError('CONFLICT', '本单已有该组织的编制明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
+    assertOneRowPerOrg(world.establishments, after);
     await validateEstablishment(tx, world, after);
     // 基线只在新增 / 刷新基线 / 改了组织时取现行版本，普通改数额不动它（与职位明细同口径，过期由整单校验报）
     const keys = Object.keys(input as object);

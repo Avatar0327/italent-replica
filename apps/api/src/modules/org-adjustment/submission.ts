@@ -16,6 +16,7 @@ import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import type { ApprovalContext, FieldAccess } from '../approval/context.js';
 import {
+  asAdjustmentMissing,
   authorizeItemFieldWrites,
   authorizeOwnerAction,
   authorizeWithdraw,
@@ -157,17 +158,49 @@ interface OwnerDeps {
 export async function authorizeSubmission(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const head = { subjectOrgId: stored.approvalSubjectOrgId, rangeOrgIds: stored.adjustmentRange };
   await authorizeOwnerAction(tx, deps, ctx, { ...head, button: HEAD_BUTTONS.update });
+  await authorizeSubmissionRows(tx, deps, ctx, stored);
+}
+
+/**
+ * §6.3 提交 / 重提列的前半：先判全部明细的组织范围（隐藏行与不存在的申请单同一 404），再判写过的字段写权，
+ * 免得 403 / 404 带出隐藏行填过哪些字段。
+ */
+export async function authorizeSubmissionScope(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const items = await loadItems(tx, ctx.tenantId, stored.id);
+  await asAdjustmentMissing(async () => {
+    await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(items));
+  });
+  // 明细行用户写过的 orgItems.* 字段写权，含写过又清空的（F-428）
   const trail = await loadItemTrail(tx, ctx.tenantId, items);
   await authorizeItemFieldWrites(tx, deps, ctx, writtenItemFieldCodes(items, trail));
-  await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(items));
-  // 调动行同口径逐行重判（§6.3 提交 / 重提列）：与路由 10 共用一个事务内函数，审批中心重提不再只判头与组织行
-  await authorizeTransferRows(tx, deps, ctx, stored);
+}
+
+/**
+ * 提交 / 重提全套授权（审批中心重提用）。路由 10 的首次与同键重放把这两步直接写在路由里（F-039 探测器的扫描深度有限），
+ * 判的是同样的函数（调动行 authorizeTransferRows 与 authorizePositionAndEstablishmentRows，编制写权复核在后者，P1-2）。
+ */
+export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
+  await authorizeSubmissionScope(tx, deps, ctx, stored);
+  await authorizeDetailRows(tx, deps, ctx, stored);
+}
+
+/** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列）；调动行另有 authorizeTransferRows。 */
+export async function authorizePositionAndEstablishmentRows(
+  tx: Tx,
+  deps: OwnerDeps,
+  ctx: TenantContext,
+  stored: AdjustmentView,
+) {
   for (const after of await loadPositions(tx, ctx.tenantId, stored.id))
     await authorizePosition(tx, deps, ctx, stored, { before: null, after });
-  // 编制明细同口径按“新建”重判（§6.3 提交 / 重提列）
   for (const after of await loadEstablishments(tx, ctx.tenantId, stored.id))
     await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after });
+}
+
+/** 调动、职位、编制三类明细行一并重判；路由 9 整单校验与审批中心重提用。 */
+export async function authorizeDetailRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
+  await authorizeTransferRows(tx, deps, ctx, stored);
+  await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */
