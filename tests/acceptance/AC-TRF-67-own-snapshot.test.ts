@@ -41,3 +41,34 @@ it('AC-TRF-67 P2-2：已落地独立业务按自身快照匹配，前驱被历�
   expect(await s.fieldsOf(b.id)).toMatchObject({ place: '原地点' });
   expect(await trace()).toEqual(before);
 });
+
+// review r3 P2-2：B 的快照已被 HR 的传播命令（甲 → 乙）改成乙；只改备注的迟到调动 L 落地不得重放这条旧命令
+// （从乙起算命中不了，规划器会追加 fallback 撤掉 B 有效的 forward-update 来源）。
+it('AC-TRF-67 P2-2b：已落地独立业务被旧传播命令改过，L 只改备注落地后值、版本、有效来源与来源行数都不动', async () => {
+  const s = await lateScene(database().db, `f036-s5p-67-own-propagated-${uniqueSuffix()}`);
+  const b = await s.transfer('2026-10-08', {}, undefined, '2026-10-02');
+  s.w.setNow('2026-10-02T02:00:00Z');
+  const edited = await s.w.request('PATCH', `/records/${s.person.recordId}`, {
+    ifMatch: await businessRevision(s.w, s.person.recordId),
+    body: { fields: { place: '乙地点' } },
+  });
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  expect(await s.fieldsOf(b.id)).toMatchObject({ place: '乙地点' });
+  const late = await s.lateTransfer({ departmentId: s.sales.id, remarks: '迟到备注' });
+  const trace = async () => {
+    const state = await landingState(database().db, s.w.tenant.id, s.person.id);
+    return {
+      payloads: state.payloads.filter(({ id }) => id === b.id),
+      origins: state.origins.filter(({ id }) => id === b.id),
+    };
+  };
+  const before = await trace();
+  expect(before.origins.filter(({ field }) => field === 'preset:place').at(-1)).toMatchObject({
+    kind: 'forward-update',
+    value: '乙地点',
+  });
+  expect(await s.land()).toMatchObject({ failed: [], errors: [] });
+  expect(await s.fieldsOf(late.id)).toMatchObject({ remarks: '迟到备注' });
+  expect(await s.fieldsOf(b.id)).toMatchObject({ place: '乙地点' });
+  expect(await trace()).toEqual(before);
+});

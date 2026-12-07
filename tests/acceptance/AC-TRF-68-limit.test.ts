@@ -8,7 +8,7 @@ import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
-import { operatorScene } from './AC-TRF-73-support.js';
+import { operatorScene, ruleFailure } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
 
@@ -62,3 +62,33 @@ it('AC-TRF-68 已落地 1 + 在途 1000 超过上限 1000：审批完成，记 R
   expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.from });
   expect(await x.audits()).toEqual([]);
 });
+
+// review r3 P2-1（DEC-1016）：候选上限不得在目标授权之前改变公开回执——受限角色在上限两侧都得到同一权限回执。
+it.each([
+  ['未超上限', 0],
+  ['超上限（已落地 1 + 在途 1000）', 999],
+])(
+  'AC-TRF-68 受限角色看不到在途候选：%s，审批与 HR 重试回执一致（RULE_REJECTED），目标零写入',
+  async (_side, clones) => {
+    const db = database().db;
+    const x = await operatorScene(db, `f036-s5p-68-limit-restricted-${clones}`, true, false, true, true);
+    if (clones) await cloneDraft(db, x.w.tenant.id, x.inflight.id!, clones);
+    const before = await x.state();
+    x.restrict([x.to]);
+    x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+    x.restrict([x.to]);
+    expect((await x.retry()).status).toBe(200);
+    expect(await x.business()).toMatchObject({
+      status: 'approved',
+      record: null,
+      activation: { status: 'failed', failureCount: 2, failureReason: 'RULE_REJECTED' },
+    });
+    expect(await x.failures()).toEqual([
+      ruleFailure('LINKED_RECORD_OUT_OF_SCOPE'),
+      ruleFailure('LINKED_RECORD_OUT_OF_SCOPE', 'retry'),
+    ]);
+    expect(await x.state()).toEqual(before);
+    expect((await x.w.business(x.inflight.id!)).fields).toMatchObject({ departmentId: x.from });
+    expect(await x.audits()).toEqual([]);
+  },
+);
