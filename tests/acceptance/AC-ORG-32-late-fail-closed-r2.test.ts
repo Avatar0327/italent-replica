@@ -152,6 +152,21 @@ async function snapshot(w: ActivationWorld, employeeId: string) {
   };
 }
 
+/** 字段来源行与向后更新命令台账（整行，含 seq）：拒绝前后逐行相同才算零写入（r1 P2-6，DEC-1016）。 */
+async function writeTrace(w: ActivationWorld, employeeId: string) {
+  const tenantId = w.session.tenant.id;
+  return withTenant(w.db, tenantId, async (tx) => ({
+    origins: resultRows(
+      await tx.execute(sql`SELECT to_jsonb(o) AS row FROM employment_field_origins o
+        WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid ORDER BY seq`),
+    ),
+    commands: resultRows(
+      await tx.execute(sql`SELECT to_jsonb(c) AS row FROM employment_propagation_commands c
+        WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid ORDER BY seq`),
+    ),
+  }));
+}
+
 async function expectRebuildRequired(
   w: ActivationWorld,
   late: { id: string },
@@ -341,11 +356,20 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
   }
   if (kind !== 'leave') {
     // S5′：区间内已落地的直接调动 / 转正是独立业务，成为向后更新的候选；迟到执行自动重建并落地，不再记需重建。
+    const before = { snapshot: await snapshot(w, person.employee.id), trace: await writeTrace(w, person.employee.id) };
+    const otherBefore = await w.business(other.id);
     if (entry === 'approval') await w.approve(late, '2026-10-10T01:00:00Z');
     else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
     if (entry === 'approval') {
       // 区间内的直接调动 / 转正沿用调出部门（值与 L 的“变更前”相同），是向后更新的候选；审批人无范围 → 整单拒绝、零写入。
       await expectOutOfScopeRejected(w, late, 1);
+      // 零写入三处：目标快照（任职、载荷版本、时间轴、占编）、字段来源、向后更新命令台账，前后逐项相同。
+      expect(await snapshot(w, person.employee.id)).toEqual(before.snapshot);
+      const after = await writeTrace(w, person.employee.id);
+      expect(after.origins).toEqual(before.trace.origins);
+      expect(after.commands).toEqual(before.trace.commands);
+      // 员工修订号随 L 的审批通过而变，不是候选目标的写入；目标业务自己的视图其余部分不变。
+      expect(await w.business(other.id)).toEqual({ ...otherBefore, employeeRevision: expect.any(Number) });
       return;
     }
     expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });

@@ -218,6 +218,13 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
     s.origins.filter((row) => row.id === id && row.field === 'preset:place');
   expect(landed.payloads.filter((row) => row.id === t2.id)).toEqual(before.payloads.filter((row) => row.id === t2.id));
   expect(placeRows(landed, t2.id)).toEqual(placeRows(before, t2.id));
+  // 组织调整的工作地来源行：T1 首轮重建之前的行逐行保留（O 旧来源保留），其后只增 fallback + 入职更正值的 copy 两条。
+  const adjustmentBefore = placeRows(before, adjustment.id);
+  expect(placeRows(landed, adjustment.id).slice(0, adjustmentBefore.length)).toEqual(adjustmentBefore);
+  expect(placeRows(landed, adjustment.id).slice(adjustmentBefore.length)).toMatchObject([
+    { kind: 'fallback' },
+    { kind: 'copy', source: person.hire.id, value: '更正地点' },
+  ]);
 });
 
 /** 主管 M、接收人 R 入职；下属 S 入职并汇报给 M。 */
