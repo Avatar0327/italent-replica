@@ -11,6 +11,7 @@ import {
   projectOriginMarkers,
   settleValueRows,
   type FieldOriginKind,
+  type FieldOriginState,
   type OriginDerivationRule,
 } from '@italent/domain';
 import type { FinalPosition } from './timeline.js';
@@ -267,6 +268,8 @@ export interface SettleCandidate {
   readonly fields: PresetFields;
   readonly deferredFieldCodes: readonly string[];
 }
+export type PositionApplicability = (value: unknown, candidate: SettleCandidate) => Promise<boolean | undefined>;
+
 export type FieldApplicability = (row: { readonly value?: unknown }, candidate: SettleCandidate) => boolean | undefined;
 
 // F-036 §4.6：谓词由业务规则注册（DEC-232 的“职位属于任职部门”由 #99 重做提供）；S6 只交付机制，产品代码不注册。
@@ -286,6 +289,7 @@ export const applicabilityOf = (fieldCode: string) => applicability.get(fieldCod
 interface SettleOptions {
   /** 本次保存拟写的来源行：与台账现有行一起折叠，判定行可以直接指向其中尚未落库的行。 */
   readonly pending?: readonly FieldOriginDraft[];
+  readonly positionApplies?: PositionApplicability;
 }
 
 export interface SettledFields {
@@ -331,26 +335,24 @@ function repeatsPolicy(draft: FieldOriginDraft, saved: StoredOrigin | null | und
 export async function settleFieldValues(
   tx: Tx,
   ctx: Pick<EmploymentContext, 'tenantId'>,
-  businessId: string,
+  businessId: string | undefined,
   candidate: SettleCandidate,
   options: SettleOptions = {},
 ): Promise<SettledFields> {
   const values = new Map<string, unknown>();
   const deferred = new Set<string>();
   const explicit = new Set<string>();
-  const codes = [...applicability.keys()];
-  if (!codes.length) return { values, deferred, explicit, origins: [...(options.pending ?? [])] };
-  const stored = await loadFieldOriginRows(tx, ctx, businessId, codes);
+  const codes = new Set(applicability.keys());
+  if (options.positionApplies) codes.add('preset:positionId');
+  if (!codes.size) return { values, deferred, explicit, origins: [...(options.pending ?? [])] };
+  const stored = businessId ? await loadFieldOriginRows(tx, ctx, businessId, [...codes]) : [];
   const storedStates = foldFieldOrigins(stored);
   const head = stored.reduce((max, row) => (row.seq > max ? row.seq : max), 0n);
-  const governed = new Set(codes);
   const origins = (options.pending ?? [])
     .filter(
-      (draft) => !(governed.has(draft.fieldCode) && repeatsPolicy(draft, storedStates.get(draft.fieldCode)?.policyRow)),
+      (draft) => !(codes.has(draft.fieldCode) && repeatsPolicy(draft, storedStates.get(draft.fieldCode)?.policyRow)),
     )
-    .map((draft, index) =>
-      governed.has(draft.fieldCode) && !draft.key ? { ...draft, key: `pending-${index}` } : draft,
-    );
+    .map((draft, index) => (codes.has(draft.fieldCode) && !draft.key ? { ...draft, key: `pending-${index}` } : draft));
   const virtual = new Map<string, bigint>();
   origins.forEach((draft, index) => draft.key && virtual.set(draft.key, head + BigInt(index + 1)));
   const pendingRows = origins.flatMap((draft) =>
@@ -374,8 +376,12 @@ export async function settleFieldValues(
     const rows = [...stored, ...pendingRows].filter((row) => row.fieldCode === fieldCode);
     const state = foldFieldOrigins(rows).get(fieldCode);
     if (!state) continue;
-    const applies = applicability.get(fieldCode)!;
-    const settled = settleValueRows(state, (row) => (exempt.has(row.seq) ? undefined : applies(row, candidate)));
+    const positionApplies = fieldCode === 'preset:positionId' ? options.positionApplies : undefined;
+    const settled = positionApplies
+      ? await settlePositionRows(state, candidate, exempt, positionApplies)
+      : settleValueRows(state, (row) =>
+          exempt.has(row.seq) ? undefined : applicability.get(fieldCode)!(row, candidate),
+        );
     const suspended = new Set(state.suspended);
     for (const { originKind, refSeq } of settled) {
       if (originKind === 'fallback') suspended.add(refSeq);
@@ -395,4 +401,18 @@ export async function settleFieldValues(
     if (state.policy === 'deferred' && !next.lastWriter) deferred.add(fieldCode);
   }
   return { values, deferred, explicit, origins: [...origins, ...decisions] };
+}
+
+/** 最多三条候选值。先读当期引用，再由统一折叠函数生成回落或恢复。 */
+async function settlePositionRows(
+  state: FieldOriginState,
+  candidate: SettleCandidate,
+  exempt: ReadonlySet<bigint>,
+  applies: PositionApplicability,
+) {
+  const decisions = new Map<bigint, boolean | undefined>();
+  for (const row of [state.override, state.resolved, state.policyRow]) {
+    if (row && !exempt.has(row.seq)) decisions.set(row.seq, await applies(row.value, candidate));
+  }
+  return settleValueRows(state, (row) => decisions.get(row.seq));
 }

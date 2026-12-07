@@ -83,6 +83,8 @@ export interface InheritanceInput {
    * 候选里其余的键是沿用上一版的覆盖值，不受“当前表单是否允许编辑”约束，也不触发派生；缺省 = 候选里全是输入（创建）。
    */
   readonly requestFieldCodes?: ReadonlySet<string>;
+  /** 审批节点已有职位编辑授权，员工发起表单的模式仍用于继承。 */
+  readonly approvalPositionEdit?: true;
   /** 修改已保存申请时上一版的派生记录：改期时依据未变的派生按新日期重取。 */
   readonly previousDerivations?: readonly FieldDerivation[];
   /** F-363：仅待入职重建服务传入锁内旧引用；不由 HTTP 请求体解析。 */
@@ -154,6 +156,7 @@ async function applyExplicitPresetFields(
     if (
       input.kind === 'transfer' &&
       isRequestInput(input, `preset:${field}`) &&
+      !(field === 'positionId' && input.approvalPositionEdit) &&
       fieldMode(`preset:${field}`) !== 'editable'
     )
       throw new AppError('VALIDATION_FAILED', '当前表单不允许编辑此任职字段');
@@ -552,11 +555,16 @@ const RESOLUTION_FIRST = ['preset:departmentId', 'preset:positionId'];
 const byResolutionOrder = (a: string, b: string) =>
   (RESOLUTION_FIRST.indexOf(a) + 1 || 99) - (RESOLUTION_FIRST.indexOf(b) + 1 || 99);
 
+export interface EffectiveInheritancePoint {
+  readonly staffId: string;
+  readonly predecessor: Pick<EmploymentRecord, 'id' | 'staffId' | 'fields' | 'customFields'> | null;
+}
+
 export async function resolveEffectiveInheritance(
   _tx: Tx,
   _ctx: EmploymentContext,
   prepared: PreparedInheritance,
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ): Promise<{ fields: PresetFields; customFields: CustomFields; resolutions: FieldResolution[] }> {
   const fields = { ...prepared.fields };
   const customFields = { ...prepared.customFields };
@@ -581,7 +589,7 @@ export async function resolveEffectiveInheritance(
 
 function resolveFromPredecessor(
   deferredCodes: readonly string[],
-  previous: EmploymentRecord | null,
+  previous: EffectiveInheritancePoint['predecessor'],
   fields: PresetFields,
   customFields: Record<string, CustomValue>,
 ): FieldResolution[] {
@@ -612,7 +620,7 @@ export function resolveReopenedFields(
     customFields: CustomFields;
     formSnapshot: Pick<PreparedInheritance['formSnapshot'], 'startsNewCycle'>;
   },
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ) {
   const fields = { ...base.fields };
   const customFields = { ...base.customFields };

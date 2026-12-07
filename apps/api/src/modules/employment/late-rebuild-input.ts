@@ -23,6 +23,7 @@ import {
   type RebuildStep,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment, employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
@@ -55,7 +56,7 @@ import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED, type LateWindow } from './late-transfer.js';
 import { finalTimelineOrder, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
-import { loadEmploymentCycle, materializeEmploymentRecord } from './write-service.js';
+import { loadEmploymentCycle, materializeEmploymentRecord, projectRecordLanding } from './write-service.js';
 
 const BLOCKING_STATES = sql`('draft','in_review','approved','rejected')`;
 
@@ -561,35 +562,72 @@ async function plan(
   business: LockedEmploymentBusiness,
   input: RebuildInput,
   a: string,
+  record: EmploymentRecord | null,
 ) {
   const facts = new Map<string, RebuildFactResult>();
   const derivations = new Map<string, RebuildDerivationResult>();
   const available = new Map<string, boolean>();
   const configs = new Map<string, RebuildDerivationResult>();
-  for (;;) {
-    const result = planLateRebuild(
-      input.records,
-      input.predecessor,
-      business.id,
-      facts,
-      input.pendingCycleEmployType,
-      derivations,
-    );
-    if ('steps' in result) return result.steps;
-    for (const fact of result.missing) {
-      const key = rebuildFactKey(fact);
-      if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
-    }
-    for (const derive of result.derive) {
-      const key = rebuildDerivationKey(derive);
-      if (!derivations.has(key))
-        derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.final));
+  async function stepsFor(records: Plan[0], predecessor: Plan[1]) {
+    for (;;) {
+      const result = planLateRebuild(
+        records,
+        predecessor,
+        business.id,
+        facts,
+        input.pendingCycleEmployType,
+        derivations,
+      );
+      if ('steps' in result) return result.steps;
+      for (const fact of result.missing) {
+        const key = rebuildFactKey(fact);
+        if (!facts.has(key)) facts.set(key, await readFact(tx, ctx, business.employeeId, fact, available));
+      }
+      for (const derive of result.derive) {
+        const key = rebuildDerivationKey(derive);
+        if (!derivations.has(key))
+          derivations.set(key, await readDerivation(tx, ctx, business.employeeId, derive, a, configs, input.final));
+      }
     }
   }
+  if (record || !(await isEmployeeTransfer(tx, ctx, business.id)))
+    return { steps: await stepsFor(input.records, input.predecessor) };
+
+  const index = input.records.findIndex(({ id }) => id === business.id);
+  const own = input.records[index]!;
+  const prefix = await stepsFor(input.records.slice(0, index), input.predecessor);
+  const previous = prefix.at(-1) ?? input.predecessor;
+  const base = (await stepsFor([{ ...own, derived: undefined }], previous))[0]!;
+  const effective = {
+    staffId: input.cycle,
+    predecessor: { id: previous.id, staffId: input.cycle, ...snapshots(previous.values) },
+  };
+  // §6.3、§6.5.3：先折叠 L 的职位适用性，派生与后续复制都读取处置后的引用。
+  let projectedLanding = await projectRecordLanding(tx, ctx, business, effective, rebuiltLanding(base));
+  let landing = base;
+  if (own.derived?.length) {
+    const derived = (await stepsFor([{ ...own, values: values(projectedLanding), fields: [] }], previous))[0]!;
+    if (derived.origins.length) {
+      landing = { ...derived, origins: [...landing.origins, ...derived.origins] };
+      projectedLanding = await projectRecordLanding(tx, ctx, business, effective, rebuiltLanding(landing));
+    }
+  }
+  const following = await stepsFor(input.records.slice(index + 1), {
+    id: landing.id,
+    values: values(projectedLanding),
+  });
+  return { steps: [...prefix, landing, ...following], projectedLanding };
 }
 
 function originRows(step: RebuildStep): FieldOriginDraft[] {
   return step.origins.map((origin) => ({ ...origin, sourceBusinessId: origin.sourceRecordId }));
+}
+
+function rebuiltLanding(step: RebuildStep) {
+  return {
+    ...snapshots(step.values),
+    origins: originRows(step).filter(({ originKind }) => originKind !== 'resolved'),
+  };
 }
 
 /** F-036 §6.4：只转换重建目标的拒绝。审批及落地其他权限错误仍沿用各自的语义。 */
@@ -693,7 +731,7 @@ export async function applyRebuildPlan(
   a: string,
   actor: RebuildActor,
 ) {
-  const steps = await plan(tx, ctx, business, input, a);
+  const { steps, projectedLanding } = await plan(tx, ctx, business, input, a, record);
   const authorizedTargets = new Map<string, EmploymentRecord>();
   // 按写入前的当前任职校验全部目标，避免 L 先落地后扩大操作人可见范围。只恢复人工值（仅有 changes）的目标同样要写快照，
   // 也同样先过操作人范围与字段写权检查（DEC-1016）。
@@ -708,9 +746,9 @@ export async function applyRebuildPlan(
       if (authorizedTargets.has(step.id)) await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
       continue;
     }
-    const next = snapshots(step.values);
-    const origins = originRows(step);
     if (record) {
+      const next = snapshots(step.values);
+      const origins = originRows(step);
       const end = input.records.find(({ id }) => id === step.id)!.to;
       if (step.changes.length)
         await validateNewEmploymentReferences(
@@ -732,7 +770,7 @@ export async function applyRebuildPlan(
     } else {
       await materializeEmploymentRecord(tx, ctx, business, {
         forwardUpdate: false,
-        rebuilt: { ...next, origins: origins.filter(({ originKind }) => originKind !== 'resolved') },
+        ...(projectedLanding ? { projectedLanding } : { rebuilt: rebuiltLanding(step) }),
       });
     }
 
