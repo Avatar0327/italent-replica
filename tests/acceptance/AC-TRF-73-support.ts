@@ -24,6 +24,8 @@ export async function operatorScene(
   chain = false,
   /** true：同周期的调动申请草稿；'regularization'：转正草稿（不顺延，计划日 10-08 早于 L 的实际执行日 10-10）。 */
   candidate: boolean | 'regularization' = false,
+  /** true：L 提交之前先落一条区间内已生效的独立业务（10-07 直接调动，不填字段、全部继承），它是已落地的候选（P2-4）。 */
+  landed = false,
 ) {
   const w = await approvalWorld(db, label);
   const probation = candidate === 'regularization';
@@ -103,6 +105,23 @@ export async function operatorScene(
   };
   // chain：命令与改名都在申请之前完成，在途申请不会因改 H 刷新继承字段而使审批实例过期。
   if (chain) await prepare();
+  let landedId: string | undefined;
+  if (landed) {
+    w.setNow('2026-10-07T01:00:00Z');
+    const current = await w.json<{ revision: number }>(
+      await w.request(w.hr.id, 'GET', `${EMP}/employees/${employee.id}`),
+    );
+    landedId = (
+      await w.json<{ id: string }>(
+        await w.request(w.hr.id, 'POST', `${EMP}/employees/${employee.id}/businesses`, {
+          ifMatch: current.revision,
+          body: { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-07', fields: {} },
+        }),
+        201,
+      )
+    ).id;
+    w.setNow('2026-10-01T01:00:00Z');
+  }
   const planned = late ? '2026-10-05' : DAY;
   const application = await w.application(
     employee.id,
@@ -116,7 +135,7 @@ export async function operatorScene(
   if (!chain) await prepare();
   const before = await state();
   const targetIds = before.timeline.filter(({ id }) => id !== hire.id).map(({ id }) => id);
-  expect(targetIds).toHaveLength(late && !candidate ? (chain ? 3 : 2) : 0);
+  expect(targetIds).toHaveLength((late && !candidate ? (chain ? 3 : 2) : 0) + (landed ? 1 : 0));
   if (chain) {
     // 两条工作地命令发出时目标都是“原地点”，与各自的变动前值（甲 → 丙、丙 → 原地点）都不匹配：登记的命中数为 0，
     // 迟到重建里它们才命中，所以过滤“零命中命令”会让 O2 的来源断言失败。
@@ -128,7 +147,7 @@ export async function operatorScene(
     expect((await w.business(id)).fields).toMatchObject({ departmentId: from, place: '原地点' });
     const origins = before.origins.filter((origin) => origin.id === id);
     expect(origins.length).toBeGreaterThan(0);
-    if (!chain) expect([...new Set(origins.map(({ kind }) => kind))]).toEqual(['copy']);
+    if (!chain) expect([...new Set(origins.map(({ kind }) => kind))]).toEqual([id === landedId ? 'inherit' : 'copy']);
   }
 
   w.setNow(AT);
@@ -231,6 +250,8 @@ export async function operatorScene(
   };
   return {
     w,
+    employee,
+    landedId,
     from,
     to,
     planned,
