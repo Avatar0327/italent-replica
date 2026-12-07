@@ -306,7 +306,7 @@ const EXIT_KINDS: ReadonlySet<string> = new Set(['leave', 'retirement']);
 
 /**
  * 部门被替换造成超编，或离职 / 退休记录的部门被替换：只记警告，不拦截、不重算编制（DEC-269，设计 §6.6）。
- * 写入前判定（与传播写入同一口径），返回是否要记。
+ * 写入前判定（与传播写入同一口径），返回是否要记；全程只读，不写编制、不重算带编分配。
  */
 export async function wouldWarnCapacity(tx: Tx, ctx: EmploymentContext, probe: CapacityProbe): Promise<boolean> {
   const { before, after } = probe;
@@ -321,6 +321,10 @@ export async function wouldWarnCapacity(tx: Tx, ctx: EmploymentContext, probe: C
     fields: after,
     departmentId: after.departmentId,
     positionId: after.positionId,
+    // 警告路径只读（review r1 P1-1）：不重算带编分配，也不模拟传播到后续记录；否则任职写权限的操作人
+    // 会经可信上下文间接改写编制。
+    propagates: false,
+    reconcileCarried: false,
   });
   return assessment !== 'none';
 }
