@@ -3,9 +3,10 @@
  * `employment.forward-update.capacity_warning` 警告——不拦截落地、不重算编制；警告写入同事务的 outbox。
  */
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { lateEvents } from './AC-TRF-67-support.js';
 import { activationWorld } from './AC-TRF-activation-support.js';
+import { capacityScene } from './AC-TRF-69-support.js';
 
 const database = useTestDb();
 const WARNING = 'employment.forward-update.capacity_warning';
@@ -72,4 +73,30 @@ it('AC-ORG-44 capacity_warning 只在部门确实被替换时出现：部门对�
   expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
   expect((await w.business(leave.id)).fields.departmentId).toBe(other.id);
   expect(await lateEvents(w.db, w.session.tenant.id, WARNING)).toEqual([]);
+});
+
+describe('AC-TRF-69 超编警告只读（P1-1）：真超编出警告；带编 B 的分配与编制版本不被改写', () => {
+  it('真超编：区间内的独立业务被替换进不足编制的调入部门，落地不被拦截，记一条 capacity_warning', async () => {
+    const s = await capacityScene(database().db, 'f036-s5p-69-over', false);
+    expect(await s.land('scheduler')).toMatchObject({ failed: [], errors: [] });
+    expect((await s.w.business(s.late.id)).activation).toMatchObject({ status: 'effective' });
+    expect((await s.w.business(s.inRange.id)).fields).toMatchObject({
+      departmentId: s.destination.id,
+      positionId: s.destinationPosition,
+    });
+    const warnings = await lateEvents(s.w.db, s.w.session.tenant.id, WARNING);
+    expect(warnings.map(({ objectId }) => objectId)).toEqual([s.inRange.id]);
+    expect(warnings[0]!.payload.meta).toMatchObject({ recordKind: 'transfer', sourceBusinessId: s.late.id });
+  });
+
+  it('带编 B 被替换：警告只读，B 的带编分配、全部编制对象的修订与版本落地前后一致', async () => {
+    const s = await capacityScene(database().db, 'f036-s5p-69-carried', true);
+    const before = await s.trace();
+    expect(before.allocations.length).toBeGreaterThan(0);
+    expect(await s.land('scheduler')).toMatchObject({ failed: [], errors: [] });
+    expect((await s.w.business(s.late.id)).activation).toMatchObject({ status: 'effective' });
+    // B 的部门确实被替换成 L 的值（向后更新照常），但带编分配与编制不动。
+    expect((await s.w.business(s.inRange.id)).fields).toMatchObject({ departmentId: s.destination.id });
+    expect(await s.trace()).toEqual(before);
+  });
 });
