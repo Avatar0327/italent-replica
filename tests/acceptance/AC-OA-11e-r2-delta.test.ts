@@ -1,6 +1,9 @@
 /**
  * BE-11e 第 2 轮（DEC-1142）：增量只落本级、新建取 DEFAULT 方案与 E 年 1 月 1 日、同组织一行（路由 25 / 26 与审批编辑共用一个判断）。
  * 每条都是业务断言红：旧实现把增量加到派生的含下级上、编制明细没有“同组织一行”的审批编辑入口判断。
+ * 例外：4 条特征用例（`both` 同加两级、含职位细分保存时 400、DEFAULT 方案新建取 1 月 1 日、同组织第二行路由 409）在旧实现上
+ * 已绿，只固定行为不证明修复。第 3 轮（DEC-1144 ⑤）：DEFAULT 判定按“每个方案在生效日的现行版本”，停用与改码都记
+ * ESTABLISHMENT_SCHEME_UNAVAILABLE 且直接断言失败组没有写入编制对象与版本。
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from '@italent/db';
@@ -137,3 +140,36 @@ it('DEC-1142③ 审批中编辑：把一行改到本单已有编制行的组织 
   await expectError(res, 409, 'CONFLICT', DUPLICATE);
   expect(await w.estRows()).toEqual(before);
 });
+
+const totals = (w: EstWorld) =>
+  w.inTenant(async (tx) =>
+    resultRows<{ objects: number; versions: number }>(
+      await tx.execute(sql`SELECT (SELECT count(*)::int FROM establishment_objects) AS objects,
+        (SELECT count(*)::int FROM establishment_versions) AS versions`),
+    ),
+  );
+
+async function unavailable(
+  label: string,
+  ruin: (w: EstWorld, scheme: { id: string; revision: number }) => Promise<void>,
+) {
+  const w = await estWorld(testDb().db, label);
+  await ruin(w, await defaultScheme(w));
+  await newOrgRow(w);
+  await w.run();
+  expect(await w.estRows()).toMatchObject([
+    { execution_result: 2, execution_reason: 'ESTABLISHMENT_SCHEME_UNAVAILABLE' },
+  ]);
+  expect(await totals(w)).toEqual([{ objects: 0, versions: 0 }]);
+}
+
+const patchScheme = async (w: EstWorld, scheme: { id: string; revision: number }, body: object) => {
+  const res = await w.call('PATCH', `${EST}/schemes/${scheme.id}`, { ifMatch: scheme.revision, body });
+  expect(res.status, await res.clone().text()).toBe(200);
+};
+
+it('第 3 轮⑤ DEFAULT 被显式停用（enabled=false，失效日未到）：ESTABLISHMENT_SCHEME_UNAVAILABLE，不写对象与版本', () =>
+  unavailable('r3-default-disabled', (w, s) => patchScheme(w, s, { effectiveDate: '2026-01-01', enabled: false })));
+
+it('第 3 轮⑤ DEFAULT 在生效日前被改码：不再有 DEFAULT，ESTABLISHMENT_SCHEME_UNAVAILABLE，不写对象与版本', () =>
+  unavailable('r3-default-renamed', (w, s) => patchScheme(w, s, { effectiveDate: '2026-01-01', code: 'RENAMED' })));

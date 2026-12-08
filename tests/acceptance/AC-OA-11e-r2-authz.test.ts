@@ -1,8 +1,11 @@
 /**
  * BE-11e 第 2 轮授权类返工（DEC-1016 自检）：P1-2 提交 / 重提 / 重放走同一份提交授权（含编制写权）、P1-3 改绑本单新增组织
  * 判 orgId 字段写权、P2-2 E3 回执只列当前读授权下可读的对象且不带隐藏数量、P2-3 审批编辑两条拒绝同信封与删组织行的出口。
+ * 第 3 轮（DEC-1144）：先授权再判重 / 存在性——批量编辑判重（①）、E3 只看可读对象（②）、删组织行不因隐藏引用改变出口（④）、
+ * 路由 7 不公开无权编制对象的校验原因（⑦）。
  */
 import { randomUUID } from 'node:crypto';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { oaNodes } from './AC-OA-approval-support.js';
@@ -88,20 +91,33 @@ async function receipt(w: EstWorld, ids: Record<string, string>) {
   ) as { error: { details: { objects: unknown[]; hidden?: number } } };
 }
 
-it('P2-2 E3 回执：没有编制对象查看权 → 仍拒绝，对象清单为空且不带隐藏数量', async () => {
-  const { w, ids } = await laterVersions('r2-e3-noview', ['src', 'sub']);
-  w.access.establishmentViewDenied = true;
-  const body = await receipt(w, ids);
-  expect(body.error.details.objects).toEqual([]);
-  expect(body.error.details).not.toHaveProperty('hidden');
+/** 提交的结果：状态码与（把 ID、revision 换成占位后的）整段响应文本。 */
+async function outcome(res: Response) {
+  const text = (await res.clone().text()).replace(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+    '<id>',
+  );
+  return { status: res.status, text: text.replace(/"revision":\d+/g, '"revision":0') };
+}
+
+it('第 3 轮② E3：没有编制对象查看权时，只有隐藏后续版本与没有后续版本，提交结果相同（均不拦）', async () => {
+  const hidden = await laterVersions('r3-e3-noview-hidden', ['src', 'sub']);
+  const none = await laterVersions('r3-e3-noview-none', []);
+  hidden.w.access.establishmentViewDenied = true;
+  none.w.access.establishmentViewDenied = true;
+  const [shown, absent] = [await hidden.w.submit(hidden.w.view.id), await none.w.submit(none.w.view.id)];
+  expect(shown.status, await shown.clone().text()).toBe(200);
+  expect(await outcome(shown)).toEqual(await outcome(absent));
 });
 
-it('P2-2 E3 回执：对象在编制数据范围外与无查看权同一信封', async () => {
-  const noView = await laterVersions('r2-e3-cmp-noview', ['src', 'sub']);
-  noView.w.access.establishmentViewDenied = true;
-  const scoped = await laterVersions('r2-e3-cmp-scope', ['src', 'sub']);
-  scoped.w.access.establishment = only(scoped.w.b);
-  expect(await receipt(scoped.w, scoped.ids)).toEqual(await receipt(noView.w, noView.ids));
+it('第 3 轮② E3：对象在编制数据范围外时，只有隐藏后续版本与没有后续版本，提交结果相同', async () => {
+  const hidden = await laterVersions('r3-e3-scope-hidden', ['src', 'sub']);
+  const none = await laterVersions('r3-e3-scope-none', []);
+  hidden.w.access.establishment = only(hidden.w.b);
+  none.w.access.establishment = only(none.w.b);
+  const [shown, absent] = [await hidden.w.submit(hidden.w.view.id), await none.w.submit(none.w.view.id)];
+  expect(shown.status, await shown.clone().text()).toBe(200);
+  expect(await outcome(shown)).toEqual(await outcome(absent));
 });
 
 it('P2-2 E3 回执：只列可读对象；另一个对象范围外与它根本没有后续版本，信封相同', async () => {
@@ -154,11 +170,83 @@ it('P2-3 删组织行：引用的编制行看得见 → 409 带行 ID 与分区�
   expect((await bodyOf(res)).error?.details).toMatchObject({ itemId: shown.row, section: 'establishment' });
 });
 
-it('P2-3 删组织行：编制分区字段整段被遮蔽时只给原因，不带行 ID、分区与“编制”字样', async () => {
-  const { w, orgItemId, row } = await referenced('r2-delete-masked');
+/** 第 3 轮④：同单新增组织 + 编制分区被遮蔽（EST_FIELDS）+ 可选的引用行；返回删组织行的响应。 */
+async function deleteMasked(label: string, refs: { establishment: boolean; transfer: boolean }) {
+  const w = await estWorld(testDb().db, label);
+  const orgItemId = (await w.item(w.view.id, newOrg(w.a, { code: `EST-${randomUUID()}` }))).items[0]!.id;
+  if (refs.establishment) await w.estAdd({ operation: 1, orgItemId, delta: 3 });
+  if (refs.transfer) await w.seed(w.view.id, await w.staff(w.a), { departmentId: null, departmentItemId: orgItemId });
   for (const field of EST_FIELDS) w.access.hiddenFields.add(field);
-  const res = await w.deleteItem(w.view.id, orgItemId);
-  await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
-  const text = await res.clone().text();
-  for (const leaked of [row, '"section"', '"itemId"', '编制']) expect(text).not.toContain(leaked);
+  return { w, res: await w.deleteItem(w.view.id, orgItemId) };
+}
+
+it('第 3 轮④ 删组织行：隐藏编制引用存在与否出口相同（均 200），且不留悬空编制行', async () => {
+  const withRef = await deleteMasked('r3-delete-hidden-ref', { establishment: true, transfer: false });
+  const without = await deleteMasked('r3-delete-no-ref', { establishment: false, transfer: false });
+  expect(withRef.res.status, await withRef.res.clone().text()).toBe(200);
+  expect(await outcome(withRef.res)).toEqual(await outcome(without.res));
+  expect(await withRef.w.estRows()).toEqual([]);
+});
+
+it('第 3 轮④ 删组织行：另有可见调动引用时，隐藏编制引用不改变 409 回执（行 ID 与分区）', async () => {
+  const withRef = await deleteMasked('r3-delete-transfer-hidden', { establishment: true, transfer: true });
+  const without = await deleteMasked('r3-delete-transfer-only', { establishment: false, transfer: true });
+  await expectError(withRef.res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
+  expect(await withRef.res.clone().text()).toContain('"section":"transfer"');
+  expect(await outcome(withRef.res)).toEqual(await outcome(without.res));
+});
+
+it('第 3 轮① 审批批量编辑：范围外的行借“重复”不得被确认，与陌生 ID 的完整响应逐字节相同', async () => {
+  const nodes = oaNodes([{ editableFields: ['establishmentItems.orgId'] }]);
+  const w = await estWorld(testDb().db, 'r3-edit-duplicate', {}, { nodes });
+  await w.capacity(w.a, 5);
+  await w.capacity(w.b, 5);
+  const rows = [
+    await w.estAdd({ operation: 2, orgId: w.a, delta: 1 }),
+    await w.estAdd({ operation: 2, orgId: w.b, delta: 1 }),
+  ];
+  await w.submitted(w.view.id);
+  w.access.establishment = only(w.a);
+  const before = await w.estRows();
+  const edit = (second: string) =>
+    w.act(w.view.id, w.hrbp, 'edit', {
+      fields: {
+        'establishmentItems.orgId': [
+          { itemId: rows[0]!, value: w.a },
+          { itemId: second, value: w.a },
+        ],
+      },
+    });
+  const hidden = await edit(rows[1]!);
+  const missing = await edit(randomUUID());
+  await expectError(hidden, 400, 'VALIDATION_FAILED');
+  expect(await outcome(hidden)).toEqual(await outcome(missing));
+  expect(await w.estRows()).toEqual(before);
+});
+
+/** 路由 7：保存时是普通方案；之后编制范围收窄，且（可选）方案被改成职位细分（可信夹具直接改版本行）。 */
+async function checkOutOfScope(label: string, subdivided: boolean) {
+  const w = await estWorld(testDb().db, label);
+  await w.capacity(w.a, 5);
+  await w.estAdd({ operation: 2, orgId: w.a, delta: 1 });
+  // 可信夹具：版本链只增不改，追加一个同起始日、版本号更大的职位细分版本
+  if (subdivided)
+    await w.inTenant((tx) =>
+      tx.execute(sql`INSERT INTO establishment_scheme_versions (tenant_id, scheme_id, version_no, previous_version_id,
+          code, name, cycle, maintenance_mode, start_month, subdivision, unmatched_policy, enabled, start_date,
+          stop_date, created_at)
+        SELECT tenant_id, scheme_id, version_no + 1, id, code, name, cycle, maintenance_mode, start_month, 'position',
+          unmatched_policy, enabled, start_date, stop_date, created_at
+        FROM establishment_scheme_versions WHERE scheme_id = ${w.scheme.id} ORDER BY version_no DESC LIMIT 1`),
+    );
+  w.access.establishment = only(w.b);
+  return outcome(await w.call('POST', `${BASE}/${w.view.id}/check`, { body: {} }));
+}
+
+it('第 3 轮⑦ 路由 7：编制范围外目标，普通方案与职位细分方案的整单校验响应逐字节相同', async () => {
+  const plain = await checkOutOfScope('r3-check-plain', false);
+  const subdivided = await checkOutOfScope('r3-check-subdivided', true);
+  expect(plain.status).toBe(200);
+  expect(subdivided.text).not.toContain('SUBDIVISION_UNSUPPORTED');
+  expect(subdivided).toEqual(plain);
 });
