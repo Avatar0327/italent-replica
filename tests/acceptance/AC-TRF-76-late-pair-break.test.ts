@@ -7,7 +7,8 @@
  *
  * 场景：员工原任职在部门 A、职位 P。L：本人调动到部门 B、职位 Q（Q 属于 B），计划日 10-05；L 审批前 Q 改属部门 C
  * （10-07 生效），10-10 迟到落地时 Q 不再适用于 B，职位覆盖回落。后序业务 D（10-08，同周期）显式 A / P。
- * DEC-1016：目标授权在前——对 D 不可见的操作人只会得到既有的权限失败回执，不因 D 的组合是否成对而不同。
+ * DEC-1158 / DEC-1165：对 D 不可见的操作人把 D 当作不存在（不是目标、不参与成对检查），L 照常生效，D 不改写；
+ * 与“没有 D”同一回执，不因 D 的组合是否成对而不同。
  */
 import { and, employmentActivationAttempts as attempts, eq, withTenant, type Db } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
@@ -253,23 +254,15 @@ describe('AC-TRF-76 部门传播后后序业务部门 / 职位不成对：L 整�
   });
 
   it.each(['inflight', 'landed'] as const)(
-    'DEC-1016：只覆盖 B 的操作人看不到 D（%s）：仍是既有的权限失败回执，不带成对提示，零写入',
+    'DEC-1158 / DEC-1165：只覆盖 B 的操作人看不到 D（%s）：D 不是目标，不参与成对检查，L 照常生效，D 不动',
     async (later) => {
       const x = await scene(database().db, `f640-4-hidden-${later}`, later, 'target-only');
       await approveAndRetry(x);
       const failure = await x.failures();
-      expect(failure).toMatchObject({
-        status: 'approved',
-        activation: { status: 'failed', failureReason: 'RULE_REJECTED' },
-      });
-      expect(failure.attempts.map(({ reason, detail }) => ({ reason, detail }))).toEqual(
-        failure.attempts.map(() => ({
-          reason: 'RULE_REJECTED',
-          detail: { code: 'LINKED_RECORD_OUT_OF_SCOPE', affected: 1 },
-        })),
-      );
-      expect(failure.attempts.length).toBeGreaterThan(0);
-      expect(await x.snapshot()).toEqual(x.before);
+      expect(failure).toMatchObject({ status: 'effective', activation: null, attempts: [] });
+      const after = await x.snapshot();
+      expect(after.draft, 'D（在途）载荷、来源、审计行数不动').toEqual(x.before.draft);
+      expect(after.landed, 'D（已落地）字段不动').toEqual(x.before.landed);
     },
   );
 });

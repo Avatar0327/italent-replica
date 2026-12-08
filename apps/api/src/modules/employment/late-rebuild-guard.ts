@@ -15,9 +15,29 @@ export function rejectRebuildTarget(code: 'LINKED_RECORD_OUT_OF_SCOPE' | 'REBUIL
 }
 
 /**
- * 重建写入一个目标（已生效记录或在途申请）前的范围与字段写权校验（DEC-178、DEC-1016）：
+ * 改写前后的部门对操作人是否都可见（DEC-178、DEC-1016）。系统（定时任务）不受操作人范围约束。
+ * 在途草稿的“范围外”也按这一判定：受限操作人跳过它而不是整单拒绝（DEC-1158）。
+ */
+export async function rebuildTargetVisible(
+  tx: Tx,
+  ctx: EmploymentContext,
+  actor: RebuildActor,
+  target: { readonly employeeId: string; readonly businessId: string },
+  departments: { readonly before: string | null; readonly after: string | null },
+) {
+  if (actor.kind === 'system') return true;
+  const scoped = { ...ctx, scope: actor.scope };
+  const { before, after } = departments;
+  return (
+    (await employmentRecordVisibleTo(tx, scoped, target.employeeId, before, target.businessId)) &&
+    (after === before || (await employmentRecordVisibleTo(tx, scoped, target.employeeId, after, target.businessId)))
+  );
+}
+
+/**
+ * 重建写入一个目标（已生效记录）前的范围与字段写权校验（DEC-178、DEC-1016）：
  * 改写前后的部门都要对操作人可见，要写的字段都要有写权；任何一项不满足整单拒绝，口径与对外措辞对所有目标一致。
- * 系统（定时任务）不受操作人范围约束。
+ * 在途草稿不走“范围外整单拒绝”：受限操作人对范围外的命中草稿跳过（DEC-1158），只有缺字段写权才拒绝。
  */
 export async function requireRebuildScope(
   tx: Tx,
@@ -29,13 +49,8 @@ export async function requireRebuildScope(
 ) {
   if (actor.kind === 'system') return;
   const scoped = { ...ctx, scope: actor.scope };
-  const { before, after } = departments;
-  if (
-    !(await employmentRecordVisibleTo(tx, scoped, target.employeeId, before, target.businessId)) ||
-    (after !== before && !(await employmentRecordVisibleTo(tx, scoped, target.employeeId, after, target.businessId)))
-  ) {
+  if (!(await rebuildTargetVisible(tx, ctx, actor, target, departments)))
     rejectRebuildTarget('LINKED_RECORD_OUT_OF_SCOPE');
-  }
   const payload = Object.fromEntries(fields.map((field) => [field, null]));
   try {
     if (fields.length) await requireEmploymentWrite({ ...scoped, authorize: actor.authorize }, 'update', payload);

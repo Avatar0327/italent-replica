@@ -725,6 +725,14 @@ const RULES: readonly Rule[] = [
       return anchored(scope, row.employee, visible, owner);
     },
   },
+  {
+    // F-640 DEC-1158：迟到调动对范围外的命中目标未同步时留给有权者的“需补处理”提醒。只按目标记录所在部门（行的 org）判断，
+    // 不按员工当前任职：员工已因这次调动进入受限操作人的范围，按员工判断会让操作人看到自己无权的目标的存在。
+    types: ['employment-late-skip'],
+    objectCode: EMPLOYMENT,
+    fixedFields: ['lateSkipHint', 'lateSkipTarget', 'lateSkipFields'],
+    visible: (scope, row) => (scope.all ? sql`true` : scopeSql(scope, { org: row.org })),
+  },
   transferLinkageRule(),
   insuranceArchiveRule(),
   partTimeRule(PART_TIME_AUDIT_OBJECTS.record, partTimeRecordCreator),

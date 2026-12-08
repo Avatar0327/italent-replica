@@ -1,7 +1,9 @@
 import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand, type RebuildRecord } from '@italent/domain';
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
+import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
+import { auditActor } from '../../system-actor.js';
 import { establishmentAssessment } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo } from './context.js';
 import { loadFieldOrigins } from './field-origin-store.js';
@@ -29,7 +31,7 @@ import {
   loadForwardSource,
 } from './forward-store.js';
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
-import { requireRebuildScope } from './late-rebuild-guard.js';
+import { rebuildTargetVisible, requireRebuildScope } from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
 import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
@@ -271,8 +273,33 @@ async function acceptedInflightChanges(
 }
 
 /**
- * 有没有在途申请会被这次迟到命令值匹配处理（F-640 ②）。只读试算，不带操作人：不做授权、不收集提醒，
- * 所以操作人看不到的草稿既不改变结果，也不会让回执提前变化（DEC-1016）；授权仍由 `planLateInflight` 在规划之后做。
+ * 在途申请对操作人是否在范围内（改写前后的部门都可见）。同一组合只判一次：可见性只取决于（写前部门、写后部门），
+ * 范围里有“使用用户”维度时还取决于业务本身。系统（定时任务）恒为可见。
+ */
+function inflightVisibility(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  actor: RebuildActor,
+): (payload: EmploymentPayloadRow, next: ForwardValues) => Promise<boolean> {
+  const perBusiness = actor.kind !== 'system' && !!actor.scope?.terms?.some((term) => term.dimension === 'using_user');
+  const seen = new Map<string, boolean>();
+  return async (payload, next) => {
+    const departments = { before: payload.fields.departmentId, after: next.fields.departmentId };
+    const key = perBusiness ? payload.businessId : `${departments.before}|${departments.after}`;
+    if (!seen.has(key))
+      seen.set(
+        key,
+        await rebuildTargetVisible(tx, ctx, actor, { employeeId, businessId: payload.businessId }, departments),
+      );
+    return seen.get(key)!;
+  };
+}
+
+/**
+ * 有没有在途申请会被这次迟到命令值匹配处理，并且对操作人可见（F-640 ②，DEC-1158）。只读试算，不做字段写权校验、
+ * 不收集提醒：操作人范围外的命中草稿按“不是目标”跳过，所以它既不改变结果，也不会让回执提前变化（DEC-1016）；
+ * 授权仍由 `planLateInflight` 在规划之后做。
  */
 export async function hasLateInflightMatch(
   tx: Tx,
@@ -281,15 +308,28 @@ export async function hasLateInflightMatch(
   cycle: string,
   a: string,
   late: LateForward,
+  actor: RebuildActor,
 ) {
   if (!late.changes.length) return false;
   const cache = new Map<string, boolean>();
-  for (const { payload } of await inflightRows(tx, ctx, business, cycle, a))
-    if ((await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache)).length) return true;
+  const visible = inflightVisibility(tx, ctx, business.employeeId, actor);
+  for (const { payload } of await inflightRows(tx, ctx, business, cycle, a)) {
+    const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
+    if (accepted.length && (await visible(payload, applyForwardChanges(payload, accepted)))) return true;
+  }
   return false;
 }
 
-/** 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。 */
+/** 受限操作人无权、因此没有随迟到命令传播的命中草稿（DEC-1158）：只留给有权者的“需补处理”提醒。 */
+export interface LateInflightSkip {
+  readonly payload: EmploymentPayloadRow;
+  readonly accepted: readonly ForwardFieldChange[];
+}
+
+/**
+ * 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。
+ * 操作人范围外的命中草稿不是目标（DEC-1158）：不占名额、不进授权、不进成对判定，只记入 `outOfScope` 留作提醒。
+ */
 export async function planLateInflight(
   tx: Tx,
   ctx: EmploymentContext,
@@ -303,17 +343,23 @@ export async function planLateInflight(
 ) {
   const targets: LateInflight[] = [];
   const skips: LateSkip[] = [];
-  if (!late.changes.length) return { targets, skips, overflow: false };
+  const outOfScope: LateInflightSkip[] = [];
+  if (!late.changes.length) return { targets, skips, outOfScope, overflow: false };
   const cache = new Map<string, boolean>();
   const authorized = new Set<string>();
+  const visible = inflightVisibility(tx, ctx, business.employeeId, actor);
   const perBusiness = actor.kind !== 'system' && !!actor.scope?.terms?.some((term) => term.dimension === 'using_user');
   for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
     if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
     const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
     if (!accepted.length) continue;
     const next = applyForwardChanges(payload, accepted);
-    // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。
-    // 可见性只取决于（写前部门、写后部门、字段，范围里有“使用用户”维度时还有业务本身），同一组合只判一次。
+    if (!(await visible(payload, next))) {
+      outOfScope.push({ payload, accepted });
+      continue;
+    }
+    // 字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝（范围外的草稿已在上面跳过）。
+    // 同一组合只判一次（范围里有“使用用户”维度时还有业务本身）。
     const fields = accepted.map(({ field }) => field);
     const departments = { before: payload.fields.departmentId, after: next.fields.departmentId };
     const key = perBusiness ? payload.businessId : `${departments.before}|${departments.after}|${fields.join(',')}`;
@@ -340,7 +386,7 @@ export async function planLateInflight(
           );
     targets.push({ payload, status, accepted, next, overrodeManualIntent: manual });
   }
-  return { targets, skips, overflow: targets.length > capacity };
+  return { targets, skips, outOfScope, overflow: targets.length > capacity };
 }
 
 export interface LateAuditContext {
@@ -447,4 +493,42 @@ export async function auditCapacityWarning(
     probe.payloadVersionId,
     { recordKind: probe.kind, sourceBusinessId: probe.sourceBusinessId, trigger: 'late-execution' },
   );
+}
+
+export const SKIPPED_HINT = '该申请不在迟到调动操作人的数据范围内，未随迟到调动同步，请由有权限的 HR 人工补处理';
+
+/** 范围外未被传播的命中目标（在途草稿或已落地目标，DEC-1158 / DEC-1165）。 */
+export interface SkippedTarget {
+  readonly businessId: string;
+  readonly departmentId: string | null;
+  readonly fields: readonly string[];
+}
+
+/**
+ * 操作人范围外的命中目标没有被传播：给有权者留一条“需补处理”提醒（DEC-1158）。记在迟到调动 L 上、归属目标所在部门，
+ * 审计查询只按目标部门裁剪（不按员工当前任职），所以受限操作人在任何出口都看不到；目标本身一字不动，
+ * 不写目标的审计与 outbox。不进业务字段变更列表以外的出口（无 outbox，不触发消息）。
+ */
+export async function auditSkippedTarget(
+  tx: Tx,
+  ctx: EmploymentContext,
+  source: { readonly id: string },
+  skipped: SkippedTarget,
+) {
+  await recordAudit(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: auditActor(ctx.userId),
+    action: 'employment.forward-update.skipped_no_scope',
+    objectType: 'employment-late-skip',
+    objectId: source.id,
+    before: null,
+    after: {
+      lateSkipHint: SKIPPED_HINT,
+      lateSkipTarget: skipped.businessId,
+      lateSkipFields: [...skipped.fields],
+    },
+    commandId: ctx.commandId,
+    occurredAt: ctx.now,
+    scope: { orgId: skipped.departmentId },
+  });
 }

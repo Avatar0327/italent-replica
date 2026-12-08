@@ -28,7 +28,13 @@ import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment } from './context.js';
 import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
-import { rebuildRequired, requirePairsIntact, requireRebuildScope, type PairTarget } from './late-rebuild-guard.js';
+import {
+  rebuildRequired,
+  rebuildTargetVisible,
+  requirePairsIntact,
+  requireRebuildScope,
+  type PairTarget,
+} from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
   finalTimelineSql,
@@ -52,9 +58,13 @@ import {
   lateAuditMeta,
   lateForwardOf,
   LATE_VERSION_PLACEHOLDER,
+  auditSkippedTarget,
+  type SkippedTarget,
   hasLateInflightMatch,
   planLateInflight,
   remindWholeRecordSkip,
+  type LateForward,
+  type LateInflightSkip,
   withLateCommand,
   wouldWarnCapacity,
   writeLateInflight,
@@ -477,14 +487,61 @@ async function followingRecordIds(
   p: string,
   order: number,
 ) {
-  return rowsOf<{ id: string }>(
+  return rowsOf<{ id: string; kind: string }>(
     await tx.execute(sql`
-    SELECT t.record_id AS id FROM employment_timeline t
+    SELECT t.record_id AS id, r.kind FROM employment_timeline t JOIN employment_records r
+      ON r.tenant_id=t.tenant_id AND r.employee_id=t.employee_id AND r.id=t.record_id
     WHERE t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId} AND t.staff_id=${cycle}
       AND t.record_id<>${business.id} AND (t.start_date,t.sort_order)>=(${p}::date,${order})
     ORDER BY t.start_date,t.sort_order
   `),
-  ).map(({ id }) => id);
+  );
+}
+
+/**
+ * 保守口径下要授权的候选：已落地记录与在途草稿。操作人范围外的在途草稿与已落地独立业务不是目标（DEC-1158 / DEC-1165），
+ * 不进授权，它们的有无不改变回执；已落地的组织调整记录仍整单拒绝（随迟到重建整体重放，不是值匹配的目标）。
+ */
+async function authorizableCandidates(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  cycle: string,
+  [p, order, a]: readonly [string, number, string],
+  actor: RebuildActor,
+) {
+  const following = await followingRecordIds(tx, ctx, business, cycle, p, order);
+  const ids = following.map(({ id }) => id);
+  const landed = [];
+  for (let offset = 0; offset < ids.length; offset += TARGET_LIMIT)
+    landed.push(...(await listEmploymentRecordsByIds(tx, ctx.tenantId, ids.slice(offset, offset + TARGET_LIMIT), a)));
+  const kinds = new Map(following.map(({ id, kind }) => [id, kind]));
+  const rows = [
+    ...landed.map((record) => ({
+      id: record.id,
+      departmentId: record.fields.departmentId ?? null,
+      skippable: kinds.get(record.id) !== 'org_adjustment',
+    })),
+    ...(await lateInflightDepartments(tx, ctx, business, cycle, a)).map((draft) => ({ ...draft, skippable: true })),
+  ];
+  const perBusiness = actor.kind !== 'system' && actor.scope?.terms?.some((term) => term.dimension === 'using_user');
+  const visible = new Map<string, boolean>();
+  const candidates = [];
+  for (const { id, departmentId, skippable } of rows) {
+    if (skippable) {
+      const key = perBusiness ? id : String(departmentId);
+      if (!visible.has(key)) {
+        const departments = { before: departmentId, after: departmentId };
+        visible.set(
+          key,
+          await rebuildTargetVisible(tx, ctx, actor, { employeeId: business.employeeId, businessId: id }, departments),
+        );
+      }
+      if (!visible.get(key)) continue;
+    }
+    candidates.push({ id, departmentId });
+  }
+  return candidates;
 }
 
 /**
@@ -503,18 +560,11 @@ async function authorizeCandidates(
   actor: RebuildActor,
 ) {
   if (actor.kind === 'system') return;
-  const ids = await followingRecordIds(tx, ctx, business, cycle, p, order);
-  const landed = [];
-  for (let offset = 0; offset < ids.length; offset += TARGET_LIMIT)
-    landed.push(...(await listEmploymentRecordsByIds(tx, ctx.tenantId, ids.slice(offset, offset + TARGET_LIMIT), a)));
-  const candidates = [
-    ...landed.map((target) => ({ id: target.id, departmentId: target.fields.departmentId ?? null })),
-    ...(await lateInflightDepartments(tx, ctx, business, cycle, a)),
-  ];
+  const target = (id: string) => ({ employeeId: business.employeeId, businessId: id });
+  const candidates = await authorizableCandidates(tx, ctx, business, cycle, [p, order, a], actor);
   // 可见性只取决于（部门、创建人）；范围里没有“使用用户”维度时同一部门判一次即可。
   const perBusiness = actor.scope?.terms?.some((term) => term.dimension === 'using_user');
   const seen = new Set<string>();
-  const target = (id: string) => ({ employeeId: business.employeeId, businessId: id });
   for (const { id, departmentId } of candidates) {
     const key = perBusiness ? id : String(departmentId);
     if (seen.has(key)) continue;
@@ -1051,10 +1101,11 @@ interface StageDeps {
   readonly a: string;
   readonly run: (records: RebuildInput['records']) => ReturnType<typeof plan>;
   readonly custom: Awaited<ReturnType<typeof inheritedCustomIds>>;
+  readonly actor: RebuildActor;
 }
 
 /** 选出实际采用的规划阶段：重继承与否取决于实际被值匹配处理的在途目标（F-640 第 2 轮 P2-3）。 */
-async function chooseStage({ tx, ctx, business, input, a, run, custom }: StageDeps) {
+async function chooseStage({ tx, ctx, business, input, a, run, custom, actor }: StageDeps) {
   // 参与字段按落地折叠后的有效来源取（§6.6）：职位等覆盖因适用性回落后不再是有效来源，不能继续驱动传播；
   // 目标规划与传播台账共用这一份集合，避免回落的旧覆盖让范围外草稿的命中与否泄露出来（DEC-1016）。
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
@@ -1075,10 +1126,99 @@ async function chooseStage({ tx, ctx, business, input, a, run, custom }: StageDe
   // 这样范围外、不命中的草稿不会改写 L 的来源，被命中的草稿也不会漏判（F-640 第 2 轮 P2-3，DEC-1016）。
   const reinherited = input.reinheritRecords ? await stage(input.reinheritRecords) : undefined;
   const chosen =
-    reinherited && (await hasLateInflightMatch(tx, ctx, business, input.cycle, a, reinherited.late))
+    reinherited && (await hasLateInflightMatch(tx, ctx, business, input.cycle, a, reinherited.late, actor))
       ? reinherited
       : await stage(input.records);
   return chosen;
+}
+
+/**
+ * 迟到命令作用在已落地的独立业务上的规划（DEC-1165）：先按全部候选规划一遍，操作人范围外的独立业务不是目标——
+ * 把它们从命令的作用集合里去掉后重新规划，目标不改写，留给有权者“需补处理”提醒。
+ * 范围外的组织调整记录不在此列：它随迟到重建整体重放，仍按目标授权整单拒绝。系统（定时任务）不受操作人范围约束。
+ */
+async function planLandedTargets(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  input: RebuildInput,
+  actor: RebuildActor,
+  planWith: (forwardIds: ReadonlySet<string>) => ReturnType<typeof plan>,
+) {
+  const second = await planWith(input.forwardIds);
+  if (actor.kind === 'system') return { second, forwardIds: input.forwardIds, hidden: [] };
+  const hidden: SkippedTarget[] = [];
+  for (const step of second.steps) {
+    const replaced = step.origins.filter((origin) => isLateOrigin(origin, business.id));
+    if (step.id === business.id || !input.forwardIds.has(step.id) || !replaced.length) continue;
+    const target = input.targets.get(step.id)!;
+    const departments = { before: target.fields.departmentId, after: snapshots(step.values).fields.departmentId };
+    const subject = { employeeId: target.employeeId, businessId: target.id };
+    if (await rebuildTargetVisible(tx, ctx, actor, subject, departments)) continue;
+    hidden.push({
+      businessId: step.id,
+      departmentId: departments.before ?? null,
+      fields: replaced.map(({ fieldCode }) => fieldCode.replace(/^preset:/, '')),
+    });
+  }
+  if (!hidden.length) return { second, forwardIds: input.forwardIds, hidden };
+  const skipped = new Set(hidden.map(({ businessId }) => businessId));
+  const forwardIds = new Set([...input.forwardIds].filter((id) => !skipped.has(id)));
+  return { second: await planWith(forwardIds), forwardIds, hidden };
+}
+
+/** 已落地目标整条跳过（部门 / 职位组合不适用）的提醒：只对操作人可见的目标出（DEC-177）。 */
+async function wholeRecordSkips(
+  {
+    tx,
+    ctx,
+    business,
+    actor,
+  }: { tx: Tx; ctx: EmploymentContext; business: LockedEmploymentBusiness; actor: RebuildActor },
+  input: RebuildInput,
+  late: LateForward,
+  first: readonly RebuildStep[],
+  forwardIds: Iterable<string>,
+) {
+  const skips: LateSkip[] = [];
+  const cache = new Map<string, boolean>();
+  const pre = new Map(first.map((step) => [step.id, snapshots(step.values)]));
+  for (const id of forwardIds) {
+    const target = input.targets.get(id)!;
+    const row = { ...target, businessId: target.id };
+    await remindWholeRecordSkip(tx, ctx, business.employeeId, late, row, actor, cache, skips, pre.get(id));
+  }
+  return skips;
+}
+
+/** 范围外跳过的目标（已落地 + 在途），统一成“需补处理”提醒的入参（DEC-1158 / DEC-1165）。 */
+const skippedTargetsOf = (hidden: readonly SkippedTarget[], inflight: readonly LateInflightSkip[]): SkippedTarget[] => [
+  ...hidden,
+  ...inflight.map(({ payload, accepted }) => ({
+    businessId: payload.businessId,
+    departmentId: payload.fields.departmentId,
+    fields: accepted.map(({ field }) => field),
+  })),
+];
+
+/** 在途目标逐个写入（载荷新版本 + 来源），并记各自的容量提示。 */
+async function writeInflightTargets(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  args: {
+    readonly late: LateForward;
+    readonly audit: LateAuditContext;
+    readonly targets: readonly LateInflight[];
+    readonly warnings: ReadonlyMap<string, CapacityProbe>;
+  },
+) {
+  for (const target of args.targets) {
+    const written = await writeLateInflight(tx, ctx, business, args.late, target, args.audit);
+    const probe = args.warnings.get(target.payload.businessId);
+    if (probe)
+      await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId: business.id });
+  }
 }
 
 export async function applyRebuildPlan(
@@ -1093,20 +1233,25 @@ export async function applyRebuildPlan(
   const caches = planCaches();
   const run = (records: RebuildInput['records']) => plan(tx, ctx, business, input, records, a, caches, record);
   const custom = await inheritedCustomIds(tx, ctx);
-  const chosen = await chooseStage({ tx, ctx, business, input, a, run, custom });
+  const chosen = await chooseStage({ tx, ctx, business, input, a, run, custom, actor });
   const { first, firstLanding, participating, late } = chosen;
-  const second = late.command ? await run(withLateCommand(chosen.records, late.command, input.forwardIds)) : undefined;
+  const command = late.command;
+  const landedPlan = command
+    ? await planLandedTargets(tx, ctx, business, input, actor, (ids) =>
+        run(withLateCommand(chosen.records, command, ids)),
+      )
+    : undefined;
+  const second = landedPlan?.second;
+  const forwardIds = landedPlan?.forwardIds ?? input.forwardIds;
   const planned = second?.steps ?? first;
   const projectedLanding = second ? second.projectedLanding : firstLanding;
-  const skips: LateSkip[] = [];
-  const skipCache = new Map<string, boolean>();
-  const preValues = new Map(first.map((step) => [step.id, snapshots(step.values)]));
-  for (const id of late.command ? input.forwardIds : []) {
-    const target = input.targets.get(id)!;
-    const row = { ...target, businessId: target.id };
-    await remindWholeRecordSkip(tx, ctx, business.employeeId, late, row, actor, skipCache, skips, preValues.get(id));
-  }
-  const planned0 = business.payload.plannedEffectiveDate ?? business.payload.effectiveDate;
+  const skips = await wholeRecordSkips(
+    { tx, ctx, business, actor },
+    input,
+    late,
+    first,
+    late.command ? forwardIds : [],
+  );
   const inflight = await planLateInflight(
     tx,
     ctx,
@@ -1115,7 +1260,7 @@ export async function applyRebuildPlan(
     a,
     late,
     actor,
-    TARGET_LIMIT - input.forwardIds.size,
+    TARGET_LIMIT - forwardIds.size,
   );
   skips.push(...inflight.skips);
   const audit: LateAuditContext = {
@@ -1131,7 +1276,7 @@ export async function applyRebuildPlan(
   // 上限按实际被值匹配的目标计，且在全部授权之后判（DEC-1016）：不命中的候选既不占名额也不进授权。
   if (inflight.overflow)
     throw rebuildRequired('迟到重建目标超过上限', {
-      plannedEffectiveDate: planned0,
+      plannedEffectiveDate: business.payload.plannedEffectiveDate ?? business.payload.effectiveDate,
       executionDate: a,
       truncated: true,
     });
@@ -1150,12 +1295,9 @@ export async function applyRebuildPlan(
     if (step.id !== business.id && authorizedTargets.has(step.id))
       await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
   }
-  for (const target of inflight.targets) {
-    const written = await writeLateInflight(tx, ctx, business, late, target, audit);
-    const probe = inflightWarnings.get(target.payload.businessId);
-    if (probe)
-      await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId: business.id });
-  }
+  await writeInflightTargets(tx, ctx, business, { late, audit, targets: inflight.targets, warnings: inflightWarnings });
+  for (const skipped of skippedTargetsOf(landedPlan?.hidden ?? [], inflight.outOfScope))
+    await auditSkippedTarget(tx, ctx, business, skipped);
   const effective = steps.filter((step) => step.origins.some((origin) => isLateOrigin(origin, business.id)));
   await commit(effective.length + inflight.targets.length);
 }

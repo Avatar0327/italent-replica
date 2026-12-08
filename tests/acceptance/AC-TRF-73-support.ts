@@ -22,8 +22,11 @@ export async function operatorScene(
   label: string,
   late = true,
   chain = false,
-  /** true：同周期的调动申请草稿；'regularization'：转正草稿（不顺延，计划日 10-08 早于 L 的实际执行日 10-10）。 */
-  candidate: boolean | 'regularization' = false,
+  /**
+   * true：同周期的调动申请草稿；'regularization'：转正草稿（不顺延，计划日 10-08 早于 L 的实际执行日 10-10）；
+   * 'none'：迟到但区间内既没有已落地目标也没有草稿（DEC-1158 成对对照的“没有 D”一侧）。
+   */
+  candidate: boolean | 'regularization' | 'none' = false,
   /** true：L 提交之前先落一条区间内已生效的独立业务（10-07 直接调动，不填字段、全部继承），它是已落地的候选（P2-4）。 */
   landed = false,
 ) {
@@ -61,7 +64,7 @@ export async function operatorScene(
   /** S5′：区间内没有组织调整，只有一条同员工的在途申请草稿（计划日 10-08，部门仍是调出部门）作为向后更新候选。 */
   const inflight: { id?: string; place: string } = { place: probation ? '原地点' : '候选地点' };
   const prepare = async () => {
-    if (!late) return;
+    if (!late || candidate === 'none') return;
     if (candidate) {
       // 转正草稿沿用入职的部门与工作地（继承），不显式填字段；调动草稿显式写“候选地点”。
       const draft = probation
@@ -187,6 +190,9 @@ export async function operatorScene(
     });
   /** 以 HR 身份、按当前 restrict 的任职范围发起的真实 GET（候选替换后，新旧部门角色各自能否读到）。 */
   const read = (path: string) => api.request('GET', `${EMP}${path}`, { ...w.as(w.hr.id) });
+  /** 以 HR 身份、按当前 restrict 的范围读数据变更日志（受限读者看不看得到“需补处理”提醒）。 */
+  const auditRead = (path = '/data-changes?limit=100') =>
+    api.request('GET', `/api/tenant/audit${path}`, { ...w.as(w.hr.id) });
   const business = () => w.business(application.id);
   const instance = () => w.detail(view.id);
   const failures = () =>
@@ -269,6 +275,7 @@ export async function operatorScene(
     audits,
     restrict,
     read,
+    auditRead,
     approve,
     retry,
     expectApproved,

@@ -9,6 +9,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
+import { publicReceipt, traceOf } from './AC-TRF-68-receipt-support.js';
 import { operatorScene, ruleFailure } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
@@ -85,7 +86,6 @@ it('AC-TRF-68 已落地 1 + 在途 1000 超过上限 1000：审批完成，记 R
 
 type Scene = Awaited<ReturnType<typeof operatorScene>>;
 const FIELD = 'REBUILD_FIELD_WRITE_DENIED';
-const SCOPE = 'LINKED_RECORD_OUT_OF_SCOPE';
 const scene = (label: string) => operatorScene(database().db, label, true, false, true, true);
 
 /**
@@ -126,17 +126,29 @@ const rejected = (code: string) => ({
   audits: [],
 });
 
-// review r3 P2-1（DEC-1016）、r4 P3：候选上限不得在目标授权之前改变公开回执——受限角色在上限两侧都得到同一权限回执。
+// DEC-1158（review r3 P2-1 的第二版）：受限角色范围外且值命中的在途草稿不是目标，不论合计是否超过上限，
+// 公开回执都与“没有这些草稿”逐字一致（L 照常生效），也不会因为范围外草稿的数量变成 REBUILD_REQUIRED。
 // 临界值取真实边界：已落地 1 + 在途 (1 + 998) = 1000（未超），再多一条 = 1001（超）。
 it.each([
   ['1000（未超上限）', 998],
   ['1001（超上限）', 999],
-])('AC-TRF-68 受限角色看不到在途候选：合计 %s，审批与 HR 重试回执、受限详情一致，目标零写入', async (_side, clones) => {
-  const db = database().db;
-  const x = await scene(`f036-s5p-68-limit-restricted-${clones}`);
-  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, clones);
-  expect(await receiptOf(x, (s) => s.restrict([s.to]), [x.to])).toEqual(rejected(SCOPE));
-});
+])(
+  'AC-TRF-68 受限角色范围外命中草稿：合计 %s，全部回执与没有这些草稿逐字一致，目标零写入',
+  async (_side, clones) => {
+    const db = database().db;
+    const bare = await operatorScene(db, `f640-r3-limit-bare-${clones}`, true, false, 'none', true);
+    const bareReceipt = await publicReceipt(bare, `f640-r3-limit-bare-${clones}`);
+    const x = await scene(`f640-r3-limit-pair-${clones}`);
+    await cloneDraft(db, x.w.tenant.id, x.inflight.id!, clones);
+    const trace = await traceOf(db, x, x.inflight.id!);
+    expect(await publicReceipt(x, `f640-r3-limit-pair-${clones}`)).toEqual(bareReceipt);
+    expect(await x.business()).toMatchObject({ status: 'effective', activation: null });
+    expect(await x.failures()).toEqual([]);
+    expect((await x.w.business(x.inflight.id!)).fields.departmentId).toBe(x.from);
+    expect(await traceOf(db, x, x.inflight.id!)).toEqual(trace);
+  },
+  240_000,
+);
 
 // F-640 ①：授权样本补字段写权。范围都可见、只缺部门字段写权：上限两侧回执相同，不能因超限变成 REBUILD_REQUIRED。
 it.each([
@@ -243,22 +255,22 @@ it('AC-TRF-68 超限且仅缺备注写权：备注不传播，仍是超限回执
   expect(await x.state()).toEqual(before);
 }, 120_000);
 
-// ② 写后部门不可见：只看得到候选当前所在部门（调出部门），看不到改后的部门（调入部门）。上限两侧同一权限失败回执。
-// 该范围连申请本身的详情也读不到，所以只比审批回执：失败记录、状态零变化、在途草稿没被移走。
+// ② 写后部门不可见：只看得到候选当前所在部门（调出部门），看不到改后的部门（调入部门）。写前或写后任一部门不可见，
+// 候选都不是目标（DEC-1158）：上限两侧回执相同，L 照常生效，在途草稿没被移走。
 it.each([
   ['1000（未超上限）', 998],
   ['1001（超上限）', 999],
 ])(
-  'AC-TRF-68 写后部门不在范围内：合计 %s，同一权限失败回执，目标零写入（F-640 第 2 轮 P2-2）',
+  'AC-TRF-68 写后部门不在范围内：合计 %s，候选不是目标，L 照常生效，目标零写入（F-640 第 2 轮 P2-2、DEC-1158）',
   async (_side, clones) => {
     const db = database().db;
     const x = await scene(`f640-r2-2-after-${clones}`);
     await cloneDraft(db, x.w.tenant.id, x.inflight.id!, clones);
-    const before = await x.state();
     x.restrict([x.from], { currentEmployment: false });
     x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
-    expect(await x.failures()).toEqual([ruleFailure(SCOPE)]);
-    expect(await x.state()).toEqual(before);
+    expect(await x.failures()).toEqual([]);
+    expect(await x.business()).toMatchObject({ status: 'effective', activation: null });
     expect((await x.w.business(x.inflight.id!)).fields.departmentId).toBe(x.from);
   },
+  240_000,
 );
