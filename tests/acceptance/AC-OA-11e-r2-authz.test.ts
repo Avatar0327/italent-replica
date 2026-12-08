@@ -5,11 +5,13 @@
  * （⑦ 路由 7 不公开无权编制对象的校验原因，DEC-1149 移入 BE-11e-2。）
  */
 import { randomUUID } from 'node:crypto';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { estWorld, EST, type EstWorld } from './AC-OA-11e-support.js';
 import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 
 const testDb = useTestDb();
@@ -90,16 +92,24 @@ async function receipt(w: EstWorld, ids: Record<string, string>) {
   ) as { error: { details: { objects: unknown[]; hidden?: number } } };
 }
 
-/** 响应的状态码与（把 ID、revision、夹具随机主题换成占位后的）整段文本。 */
-async function outcome(res: Response) {
-  const text = (await res.clone().text()).replace(
-    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
-    '<id>',
+/**
+ * 响应的状态码与整段文本。点名的 ID（各夹具各自随机、却是被比较对象的那几个）换成名字；
+ * 其余各夹具独有的随机 UUID 按出现顺序编号，保留“哪几处是同一个 ID”的结构，不再全部换成同一占位。
+ */
+async function outcome(res: Response, ids: Record<string, string> = {}) {
+  const seen = new Map<string, string>();
+  const named = Object.entries(ids).reduce(
+    (text, [name, id]) => text.replaceAll(id, `<${name}>`),
+    await res.clone().text(),
   );
-  return {
-    status: res.status,
-    text: text.replace(/"revision":\d+/g, '"revision":0').replace(/组织调整[0-9a-f]{12}/g, '<subject>'),
-  };
+  const text = named
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, (id) => {
+      if (!seen.has(id)) seen.set(id, `<id${seen.size + 1}>`);
+      return seen.get(id)!;
+    })
+    .replace(/"revision":\d+/g, '"revision":0')
+    .replace(/组织调整[0-9a-f]{12}/g, '<subject>');
+  return { status: res.status, text };
 }
 
 it('第 3 轮② E3：没有编制对象查看权时，只有隐藏后续版本与没有后续版本，提交结果相同（均不拦）', async () => {
@@ -109,7 +119,7 @@ it('第 3 轮② E3：没有编制对象查看权时，只有隐藏后续版本�
   none.w.access.establishmentViewDenied = true;
   const [shown, absent] = [await hidden.w.submit(hidden.w.view.id), await none.w.submit(none.w.view.id)];
   expect(shown.status, await shown.clone().text()).toBe(200);
-  expect(await outcome(shown)).toEqual(await outcome(absent));
+  expect(await outcome(shown, { view: hidden.w.view.id })).toEqual(await outcome(absent, { view: none.w.view.id }));
 });
 
 it('第 3 轮② E3：对象在编制数据范围外时，只有隐藏后续版本与没有后续版本，提交结果相同', async () => {
@@ -119,7 +129,7 @@ it('第 3 轮② E3：对象在编制数据范围外时，只有隐藏后续版�
   none.w.access.establishment = only(none.w.b);
   const [shown, absent] = [await hidden.w.submit(hidden.w.view.id), await none.w.submit(none.w.view.id)];
   expect(shown.status, await shown.clone().text()).toBe(200);
-  expect(await outcome(shown)).toEqual(await outcome(absent));
+  expect(await outcome(shown, { view: hidden.w.view.id })).toEqual(await outcome(absent, { view: none.w.view.id }));
 });
 
 it('P2-2 E3 回执：只列可读对象；另一个对象范围外与它根本没有后续版本，信封相同', async () => {
@@ -165,37 +175,69 @@ async function referenced(label: string) {
   return { w, orgItemId, row };
 }
 
-it('P2-3 删组织行：引用的编制行看得见 → 409 带行 ID 与分区；看不见则只给原因', async () => {
+it('P2-3 删组织行：引用的编制行看得见 → 409 带行 ID 与分区', async () => {
   const shown = await referenced('r2-delete-shown');
   const res = await shown.w.deleteItem(shown.w.view.id, shown.orgItemId);
   await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
   expect((await bodyOf(res)).error?.details).toMatchObject({ itemId: shown.row, section: 'establishment' });
 });
 
-/** 第 3 轮④：同单新增组织 + 编制分区被遮蔽（EST_FIELDS）+ 可选的引用行；返回删组织行的响应。 */
+/** 第 3 轮④：同单新增组织 + 编制分区被遮蔽（EST_FIELDS）+ 可选的引用行；调动行 ID 随夹具生成，对照时只点名换成 <transfer>。 */
 async function deleteMasked(label: string, refs: { establishment: boolean; transfer: boolean }) {
+  const transferRow = randomUUID();
   const w = await estWorld(testDb().db, label);
   const orgItemId = (await w.item(w.view.id, newOrg(w.a, { code: `EST-${randomUUID()}` }))).items[0]!.id;
-  if (refs.establishment) await w.estAdd({ operation: 1, orgItemId, delta: 3 });
-  if (refs.transfer) await w.seed(w.view.id, await w.staff(w.a), { departmentId: null, departmentItemId: orgItemId });
+  const estRow = refs.establishment ? await w.estAdd({ operation: 1, orgItemId, delta: 3 }) : null;
+  if (refs.transfer)
+    await w.seed(w.view.id, await w.staff(w.a), { id: transferRow, departmentId: null, departmentItemId: orgItemId });
   for (const field of EST_FIELDS) w.access.hiddenFields.add(field);
-  return { w, res: await w.deleteItem(w.view.id, orgItemId) };
+  return { w, orgItemId, estRow, transferRow, res: await w.deleteItem(w.view.id, orgItemId) };
+}
+
+/** 级联删除编制行写下的审计：对象 ID、动作与 before / after 的关键字段。 */
+async function deleteAudits(w: EstWorld, rowId: string) {
+  return w.inTenant(async (tx) =>
+    resultRows<{ action: string; before: { id?: string; orgItemId?: string } | null; after: unknown }>(
+      await tx.execute(sql`SELECT action, "before", "after" FROM audit_events
+        WHERE object_type = 'org-adjustment-item' AND object_id = ${rowId} AND action LIKE '%.delete'`),
+    ),
+  );
 }
 
 it('第 3 轮④ 删组织行：隐藏编制引用存在与否出口相同（均 200），且不留悬空编制行', async () => {
   const withRef = await deleteMasked('r3-delete-hidden-ref', { establishment: true, transfer: false });
   const without = await deleteMasked('r3-delete-no-ref', { establishment: false, transfer: false });
   expect(withRef.res.status, await withRef.res.clone().text()).toBe(200);
-  expect(await outcome(withRef.res)).toEqual(await outcome(without.res));
+  expect(
+    await outcome(withRef.res, { view: withRef.w.view.id, org: withRef.orgItemId, transfer: withRef.transferRow }),
+  ).toEqual(
+    await outcome(without.res, { view: without.w.view.id, org: without.orgItemId, transfer: without.transferRow }),
+  );
   expect(await withRef.w.estRows()).toEqual([]);
+  const [audit, ...rest] = await deleteAudits(withRef.w, withRef.estRow!);
+  expect(rest).toEqual([]);
+  expect(audit).toMatchObject({
+    action: 'org-adjustment.item.delete',
+    before: { id: withRef.estRow, orgItemId: withRef.orgItemId },
+    after: null,
+  });
 });
 
 it('第 3 轮④ 删组织行：另有可见调动引用时，隐藏编制引用不改变 409 回执（行 ID 与分区）', async () => {
   const withRef = await deleteMasked('r3-delete-transfer-hidden', { establishment: true, transfer: true });
   const without = await deleteMasked('r3-delete-transfer-only', { establishment: false, transfer: true });
   await expectError(withRef.res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
-  expect(await withRef.res.clone().text()).toContain('"section":"transfer"');
-  expect(await outcome(withRef.res)).toEqual(await outcome(without.res));
+  expect((await bodyOf(withRef.res)).error?.details).toMatchObject({
+    itemId: withRef.transferRow,
+    section: 'transfer',
+  });
+  expect(
+    await outcome(withRef.res, { view: withRef.w.view.id, org: withRef.orgItemId, transfer: withRef.transferRow }),
+  ).toEqual(
+    await outcome(without.res, { view: without.w.view.id, org: without.orgItemId, transfer: without.transferRow }),
+  );
+  expect(await withRef.w.estRows()).toHaveLength(1);
+  expect(await deleteAudits(withRef.w, withRef.estRow!)).toEqual([]);
 });
 
 it('第 3 轮① 审批批量编辑：范围外的行借“重复”不得被确认，与陌生 ID 的完整响应逐字节相同', async () => {
@@ -223,5 +265,60 @@ it('第 3 轮① 审批批量编辑：范围外的行借“重复”不得被确
   const missing = await edit(randomUUID());
   await expectError(hidden, 400, 'VALIDATION_FAILED');
   expect(await outcome(hidden)).toEqual(await outcome(missing));
+  expect(await w.estRows()).toEqual(before);
+});
+
+/** 审批人（只看得见 A 的编制）对两行编制明细各给一次 delta 编辑；第二行可以是范围外真实行或陌生 ID。 */
+function editTwo(w: EstWorld, first: string, second: string) {
+  return w.act(w.view.id, w.hrbp, 'edit', {
+    fields: {
+      'establishmentItems.delta': [
+        { itemId: first, value: 2 },
+        { itemId: second, value: 2 },
+      ],
+    },
+  });
+}
+
+it('第 4 轮① 审批批量编辑：首行范围内但缺 localCapacity 写权，第二行为范围外真实行与陌生 ID，响应原文相同', async () => {
+  const { w, rows } = await approvalEditWorld('r4-edit-mixed-denied');
+  w.access.establishment = only(w.a);
+  w.access.deniedFields.add('localCapacity');
+  const before = await w.estRows();
+  const hidden = await editTwo(w, rows[0]!, rows[1]!);
+  const missing = await editTwo(w, rows[0]!, randomUUID());
+  await expectError(hidden, 400, 'VALIDATION_FAILED');
+  expect({ status: hidden.status, text: await hidden.text() }).toEqual({
+    status: missing.status,
+    text: await missing.text(),
+  });
+  expect(await w.estRows()).toEqual(before);
+});
+
+it('第 4 轮① 审批批量编辑：同一行同时给两种组织引用，范围外真实行与陌生行响应原文相同', async () => {
+  const nodes = oaNodes([{ editableFields: ['establishmentItems.orgId'] }]);
+  const w = await estWorld(testDb().db, 'r4-edit-both-refs', {}, { nodes });
+  await w.capacity(w.a, 5);
+  await w.capacity(w.b, 5);
+  const hiddenRow = await w.estAdd({ operation: 2, orgId: w.b, delta: 1 });
+  await w.submitted(w.view.id);
+  w.access.establishment = only(w.a);
+  const before = await w.estRows();
+  const both = (itemId: string) =>
+    w.act(w.view.id, w.hrbp, 'edit', {
+      fields: {
+        'establishmentItems.orgId': [
+          { itemId, value: w.a },
+          { itemId, value: { itemRef: randomUUID() } },
+        ],
+      },
+    });
+  const hidden = await both(hiddenRow);
+  const missing = await both(randomUUID());
+  await expectError(hidden, 400, 'VALIDATION_FAILED');
+  expect({ status: hidden.status, text: await hidden.text() }).toEqual({
+    status: missing.status,
+    text: await missing.text(),
+  });
   expect(await w.estRows()).toEqual(before);
 });
