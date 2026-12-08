@@ -567,7 +567,9 @@ function planRecords(input: PlanRecordsInput): Plan[0][number][] {
 }
 
 /** 已按台账行折叠的字段来源状态；行里的枚举列在库里是文本，这里收窄成领域类型。 */
-const foldedOf = (rows: readonly (OriginRow & { originKind: string; derivationRule: string | null })[]) =>
+const foldedOf = <Row extends Omit<OriginRow, 'originKind'> & { originKind: string; derivationRule: string | null }>(
+  rows: readonly Row[],
+) =>
   foldFieldOrigins(
     rows.map((row) => ({
       ...row,
