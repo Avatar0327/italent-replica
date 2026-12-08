@@ -1589,12 +1589,12 @@ export const DIGESTS: Digests = {
     orgAdjustmentDisclosure: 'ffe652332670',
   },
   'apps/api/src/modules/org-adjustment/establishment-items.ts': {
-    authorizeEstablishment: '970f6d79cf9c',
+    authorizeEstablishment: 'df938905ed78',
   },
   'apps/api/src/modules/org-adjustment/establishment-routes.ts': {
     OBJECT: 'b007f3f6067a',
     applyEstablishment: '92481b4f5f1a',
-    establishmentCommand: '8c51bac43881',
+    establishmentCommand: '720ac8cffa83',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId': 'b54038e3973d',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId': 'c5adb059b085',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/establishment-items': '9fbf443c8add',
@@ -3774,7 +3774,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/disclosure.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/disclosure.ts#hrDisclosure': '54f6273797d7',
   'apps/api/src/modules/org-adjustment/disclosure.ts#orgAdjustmentDisclosure': '3488b7184735',
-  'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': '6900401ff45d',
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': '79e4bbe08462',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#applyEstablishment': '2aaf1ca2c745',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#establishmentCommand': 'd8b241e273b3',

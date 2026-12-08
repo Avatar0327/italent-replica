@@ -146,8 +146,7 @@ export const GRAPH: Graph = {
     '#parseTransfers',
     '#planEstablishmentEdits',
     '#planPositionEdits',
-    '#revisedEstablishments',
-    '#revisedPositions',
+    '#revisedRows',
     '#toRefs',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#assertOneRowPerOrg',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#persistEstablishment',
@@ -203,6 +202,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#planEstablishmentEdits': [
     '#ESTABLISHMENT_PREFIX',
+    '#rawRowEdits',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#assertSingleOrg',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatch',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatchOf',
@@ -211,8 +211,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#planPositionEdits': [
     '#POSITION_PREFIX',
     '#ROW_MISSING',
+    '#rawRowEdits',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionPatch',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionPatchOf',
+    'apps/api/src/modules/org/validation.ts#invalid',
+  ],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#rawRowEdits': [
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#replayApproverEdit': [
@@ -221,7 +225,7 @@ export const GRAPH: Graph = {
     '#authorizeApprover',
     '#authorizeOrgEdits',
     '#parseItems',
-    '#revisedPositions',
+    '#revisedRows',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimmedForViewer',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
