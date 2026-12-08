@@ -23,11 +23,19 @@ const OWN = '/api/tenant/self-service/transfer';
 const PLANNED = '2026-10-05';
 const MOVED = '2026-10-07';
 const DRAFT_DAY = '2026-10-08';
+const DISABLED_FROM = '2026-10-06';
 const LAND_AT = '2026-10-10T02:00:00Z';
 
 type Later = 'inflight' | 'landed' | 'none';
 
-async function scene(db: Db, label: string, later: Later, scopeOf: 'full' | 'target-only' = 'full') {
+async function scene(
+  db: Db,
+  label: string,
+  later: Later,
+  scopeOf: 'full' | 'target-only' = 'full',
+  /** true：D 保存之后，职位 P 自 D 之前（10-06）起停用，D 的生效日读不到 P，F-640 第 2 轮 P2-5）。 */
+  disableP = false,
+) {
   const s = await selfWorld(db, label);
   const { w } = s;
   const target = await w.org('合成调入部门 B');
@@ -35,7 +43,8 @@ async function scene(db: Db, label: string, later: Later, scopeOf: 'full' | 'tar
   const post = await s.jobs.post();
   const position = await s.jobs.position(post); // P：属于 A（s.source）
   const incoming = await s.jobs.position(post, target); // Q：属于 B
-  const person = await s.employee('合成员工', { positionId: position, postId: post });
+  // disableP：原任职不占 P，P 才允许自 D 之前的日期起停用（有在岗人员的职位禁止停用，DEC-016）；D 是唯一显式写 P 的记录。
+  const person = await s.employee('合成员工', disableP ? {} : { positionId: position, postId: post });
   await person.positionEdit(true);
   await person.orgScope(s.source, target); // 员工选得到调入部门 B 与其中的职位 Q
 
@@ -96,6 +105,16 @@ async function scene(db: Db, label: string, later: Later, scopeOf: 'full' | 'tar
           { effectiveDate: DRAFT_DAY },
         )
       : undefined;
+  if (disableP) {
+    const positionPath = `/api/tenant/job/positions/${position}`;
+    const current = await w.json<{ revision: number }>(await w.request(w.hr.id, 'GET', positionPath));
+    await ok(
+      await w.request(w.hr.id, 'PATCH', positionPath, {
+        ifMatch: current.revision,
+        body: { enabled: false, effectiveDate: DISABLED_FROM },
+      }),
+    );
+  }
   const snapshot = async () => ({
     landing: await landingState(db, w.tenant.id, person.employeeId),
     draft: draft ? await snapshotOf(s, draft.id) : undefined,
@@ -106,13 +125,17 @@ async function scene(db: Db, label: string, later: Later, scopeOf: 'full' | 'tar
   // 操作人：入口放行，命令内按收窄后的任职范围复核。full = 覆盖 A 与 B；target-only = 只覆盖 B（看不到 D 所在的 A）。
   const { rights, authorize } = revocable();
   const api = tenantApi(db, { authorize, clock: w.clock });
-  const orgIds = scopeOf === 'full' ? [s.source, target] : [target];
-  rights.objectScopes = {
-    [MODULE_OBJECTS.employmentRecord.code]: {
-      ...orgScope(w.tenant.id, '2026-10-10', ...orgIds),
-      terms: [{ dimension: 'organization', orgIds, personIds: [] }],
-    },
+  const restrict = (orgIds: readonly string[]) => {
+    rights.objectScopes = {
+      [MODULE_OBJECTS.employmentRecord.code]: {
+        ...orgScope(w.tenant.id, '2026-10-10', ...orgIds),
+        terms: [{ dimension: 'organization', orgIds, personIds: [] }],
+      },
+    };
+    // 读取入口（事务外）也按同一范围解析，详情与待办的公开投影才按收窄后的范围裁剪。
+    rights.entryScope = rights.objectScopes[MODULE_OBJECTS.employmentRecord.code];
   };
+  restrict(scopeOf === 'full' ? [s.source, target] : [target]);
   w.setNow(LAND_AT);
   const approve = () =>
     api.request('POST', `/api/tenant/approval/tasks/${w.pending(instance)[0]!.id}/approve`, {
@@ -138,7 +161,13 @@ async function scene(db: Db, label: string, later: Later, scopeOf: 'full' | 'tar
     );
     return { status: business.status, activation: (business as { activation?: unknown }).activation, attempts: rows };
   };
-  return { s, own, draft, landedId, target, before, snapshot, approve, retry, failures };
+  /** 以 HR 身份、按当前 restrict 的范围发起的真实 GET（详情、生效待办）。 */
+  const read = async (path: string) => {
+    const response = await api.request('GET', `${BASE}${path}`, { ...w.as(w.hr.id) });
+    expect(response.status, await response.clone().text()).toBe(200);
+    return response.json() as Promise<Record<string, any>>;
+  };
+  return { s, own, draft, landedId, target, before, snapshot, approve, retry, failures, restrict, read };
 }
 
 async function approveAndRetry(x: Awaited<ReturnType<typeof scene>>) {
@@ -163,6 +192,54 @@ describe('AC-TRF-76 部门传播后后序业务部门 / 职位不成对：L 整�
         detail: { pairBroken: true, hint: expect.any(String) },
       });
       expect(await x.snapshot(), '载荷、时间轴、来源、命令台账、D 的字段都不动').toEqual(x.before);
+    },
+  );
+
+  it.each(['inflight', 'landed'] as const)(
+    '成对检查与落地校验同口径：后序业务（%s）的保留职位 P 在 D 生效日已停用，L 整单 REBUILD_REQUIRED，零写入',
+    async (later) => {
+      const x = await scene(database().db, `f640-r2-5-${later}`, later, 'full', true);
+      await approveAndRetry(x);
+      const failure = await x.failures();
+      expect(failure).toMatchObject({
+        status: 'approved',
+        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+      });
+      expect(failure.attempts.at(-1)).toMatchObject({ reason: 'REBUILD_REQUIRED', detail: { pairBroken: true } });
+      expect(await x.snapshot(), '目标零写入').toEqual(x.before);
+    },
+  );
+
+  it.each(['inflight', 'landed'] as const)(
+    'P2-6：有权 HR 经公开入口（重试回执、详情、待办）收到成对原因与提示；失去目标权限后只剩通用 REBUILD_REQUIRED（%s）',
+    async (later) => {
+      const x = await scene(database().db, `f640-r2-6-${later}`, later);
+      const approved = await x.approve();
+      expect(approved.status, await approved.clone().text()).toBe(200);
+      const retried = await x.retry();
+      expect(retried.status, await retried.clone().text()).toBe(200);
+      const hinted = {
+        status: 'failed',
+        failureReason: 'REBUILD_REQUIRED',
+        details: { pairBroken: true, hint: expect.any(String) },
+      };
+      expect((await retried.json()).activation, '重试回执').toMatchObject(hinted);
+      expect((await x.read(`/businesses/${x.own.id}`)).activation, '详情').toMatchObject(hinted);
+      const todo = async () =>
+        ((await x.read('/activation-todos')).items as { id: string; activation: object }[]).find(
+          ({ id }) => id === x.own.id,
+        );
+      expect((await todo())?.activation, '待办').toMatchObject(hinted);
+
+      // 同一份失败记录，目标范围收窄到看不到 D 之后：公开入口只剩通用原因，不带成对提示（DEC-1147）。
+      x.restrict([x.target]);
+      const generic = { status: 'failed', failureReason: 'REBUILD_REQUIRED' };
+      const detail = (await x.read(`/businesses/${x.own.id}`)).activation;
+      const listed = (await todo())?.activation;
+      for (const activation of [detail, listed]) {
+        expect(activation).toMatchObject(generic);
+        expect(activation).not.toHaveProperty('details');
+      }
     },
   );
 

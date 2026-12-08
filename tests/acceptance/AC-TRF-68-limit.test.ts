@@ -8,6 +8,7 @@ import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
 import { operatorScene, ruleFailure } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
@@ -149,19 +150,39 @@ it.each([
   expect(await receiptOf(x, restrictBy, [x.from, x.to])).toEqual(rejected(FIELD));
 });
 
-// F-640 ①：样本覆盖整个候选集。隐藏候选（部门在受限范围之外）排在前 1001 条之内或之外，回执不能不同。
+// F-640 ①→第 2 轮 P2-1：隐藏候选不是目标，排在哪里都不改变回执。1000 个可见目标 + 已落地 1 + 在途 1 已超上限，
+// 这时隐藏的不命中草稿无论排在候选最前还是最后，回执都是同一个超限回执（REBUILD_REQUIRED，truncated），而不是权限失败。
 it.each([
   ['排在最前（样本内）', FIRST_ID],
   ['排在最后（超出前 1001 条的样本）', LAST_ID],
-])('AC-TRF-68 超限且有隐藏候选%s：同一权限失败回执，目标零写入（F-640 ①）', async (_position, hiddenId) => {
-  const db = database().db;
-  const x = await scene(`f036-f640-1-hidden-${hiddenId.slice(0, 2)}`);
-  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 1000);
-  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 1, { ids: [hiddenId], departmentId: await x.w.org('隐藏部门') });
-  // 只按部门收窄（不含“员工当前所在组织”那一项），隐藏部门里的候选才真的不可见。
-  const restrictBy = (s: Scene) => s.restrict([s.from, s.to], { currentEmployment: false });
-  expect(await receiptOf(x, restrictBy, [x.from, x.to])).toEqual(rejected(SCOPE));
-});
+])(
+  'AC-TRF-68 超限且有隐藏候选%s：超限回执不受隐藏草稿影响，目标零写入（F-640 第 2 轮 P2-1）',
+  async (_position, hiddenId) => {
+    const db = database().db;
+    const x = await scene(`f036-f640-1-hidden-${hiddenId.slice(0, 2)}`);
+    await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 1000);
+    await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 1, {
+      ids: [hiddenId],
+      departmentId: await x.w.org('隐藏部门'),
+    });
+    // 只按部门收窄（不含“员工当前所在组织”那一项），隐藏部门里的候选才真的不可见。
+    const restrictBy = (s: Scene) => s.restrict([s.from, s.to], { currentEmployment: false });
+    const receipt = await receiptOf(x, restrictBy, [x.from, x.to]);
+    const truncated = (trigger: 'approval' | 'retry') => ({
+      trigger,
+      reason: 'REBUILD_REQUIRED',
+      detail: expect.objectContaining({ truncated: true }),
+    });
+    expect(receipt).toMatchObject({
+      retryStatus: 200,
+      failures: [truncated('approval'), truncated('retry')],
+      unchanged: true,
+      inflight: true,
+      audits: [],
+    });
+  },
+  120_000,
+);
 
 // 已确认有权的操作人（范围、字段写权都具备）：超限仍记 REBUILD_REQUIRED（truncated），HR 重试同口径，零写入。
 it('AC-TRF-68 有权操作人超限：HR 重试同样记 REBUILD_REQUIRED（truncated: true），零写入', async () => {
@@ -179,3 +200,65 @@ it('AC-TRF-68 有权操作人超限：HR 重试同样记 REBUILD_REQUIRED（trun
   ]);
   expect(await x.state()).toEqual(before);
 });
+
+// F-640 第 2 轮 P2-1：上限按“实际被值匹配并通过授权的目标”计。不命中的隐藏草稿不是目标：HR 对 1000 个可见、可写目标
+// 本来就能正常落地；只多一张部门在范围外且不命中的草稿（候选总数 1001），公开结果必须仍是正常生效，
+// 不能因为这张草稿记 RULE_REJECTED 或 REBUILD_REQUIRED，隐藏草稿零写入。
+it('AC-TRF-68 1000 个可见目标 + 一张范围外且不命中的草稿：仍正常生效，不因隐藏草稿改变回执（F-640 第 2 轮 P2-1）', async () => {
+  const db = database().db;
+  const x = await scene('f640-r2-1-hidden');
+  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 998); // 已落地 1 + 在途 1 + 998 = 1000，全部可见、可写
+  const hiddenId = '00000000-0000-4000-8000-000000000001';
+  // 部门是隐藏部门，不等于 L 的变动前值：值匹配不命中，不是目标；候选总数变成 1001。
+  const hiddenDepartment = await x.w.org('隐藏部门');
+  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 1, { ids: [hiddenId], departmentId: hiddenDepartment });
+  x.restrict([x.from, x.to], { currentEmployment: false });
+  x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+  expect(await x.failures()).toEqual([]);
+  expect(await x.business()).toMatchObject({ status: 'effective', activation: null });
+  expect((await x.w.business(hiddenId)).fields.departmentId, '隐藏草稿零写入').toBe(hiddenDepartment);
+  const versions = await withTenant(db, x.w.tenant.id, async (tx) =>
+    resultRows<{ n: number }>(
+      await tx.execute(
+        sql`SELECT count(*)::int AS n FROM employment_payload_versions WHERE business_id=${hiddenId}::uuid`,
+      ),
+    ),
+  );
+  expect(versions[0]!.n).toBe(1);
+}, 240_000);
+
+// F-640 第 2 轮 P2-2：超限分支与正常规划共用“实际目标的写前部门、写后部门、实际写字段”。
+// ① 只缺备注写权：备注不在传播清单里，不会写到目标上，不能因此误记 REBUILD_FIELD_WRITE_DENIED。
+it('AC-TRF-68 超限且仅缺备注写权：备注不传播，仍是超限回执 REBUILD_REQUIRED（truncated），不误拒有权 HR', async () => {
+  const db = database().db;
+  const x = await scene('f640-r2-2-remarks');
+  await cloneDraft(db, x.w.tenant.id, x.inflight.id!, 999);
+  const before = await x.state();
+  const restrictBy = (s: Scene) => s.restrict([s.from, s.to], { writePlace: false, deniedField: 'remarks' });
+  restrictBy(x);
+  x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+  expect(await x.failures()).toEqual([
+    { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
+  ]);
+  expect(await x.state()).toEqual(before);
+}, 120_000);
+
+// ② 写后部门不可见：只看得到候选当前所在部门（调出部门），看不到改后的部门（调入部门）。上限两侧同一权限失败回执。
+// 该范围连申请本身的详情也读不到，所以只比审批回执：失败记录、状态零变化、在途草稿没被移走。
+it.each([
+  ['1000（未超上限）', 998],
+  ['1001（超上限）', 999],
+])(
+  'AC-TRF-68 写后部门不在范围内：合计 %s，同一权限失败回执，目标零写入（F-640 第 2 轮 P2-2）',
+  async (_side, clones) => {
+    const db = database().db;
+    const x = await scene(`f640-r2-2-after-${clones}`);
+    await cloneDraft(db, x.w.tenant.id, x.inflight.id!, clones);
+    const before = await x.state();
+    x.restrict([x.from], { currentEmployment: false });
+    x.expectApproved(await x.w.json<InstanceView>(await x.approve()));
+    expect(await x.failures()).toEqual([ruleFailure(SCOPE)]);
+    expect(await x.state()).toEqual(before);
+    expect((await x.w.business(x.inflight.id!)).fields.departmentId).toBe(x.from);
+  },
+);

@@ -9,6 +9,7 @@
 import { MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { callAt, worker } from './AC-JOB-sequence-support.js';
 import { landingState } from './AC-ORG-38-support.js';
 import { businessRevision, lateScene, MULTI_FORM } from './AC-TRF-67-support.js';
 import { orgScope, revocable } from './support/revocable-rights.js';
@@ -18,20 +19,42 @@ import { uniqueSuffix } from './support/unique.js';
 const database = useTestDb();
 const EMP = '/api/tenant/employment';
 
-async function scene(name: string, hiddenDraft: boolean) {
+/**
+ * anchor：职务 X 的序列经真实同步入口落到 L 上（L 保存着旧序列 C）；随后批编前驱改成职务 Y（序列 B）。
+ * 实际规划里 L 先继承 Y、序列按 Y 重算成 B，与前驱一致，没有迟到命令；读取阶段拿 L 保存的旧序列 C 去试算会误判有变化。
+ */
+async function scene(name: string, hiddenDraft: boolean, anchor = false) {
   const db = database().db;
-  const s = await lateScene(db, `f640-2-${name}-${uniqueSuffix()}`);
+  const s = await lateScene(db, `f640-2-${name}-${uniqueSuffix()}`, anchor ? { jobs: 'post-only' } : {});
+  const jobs = s.jobs!;
   const late = await s.lateTransfer({ departmentId: s.market.id });
   const confirmed = await s.w.request('PATCH', `/records/${late.id}`, {
     ifMatch: await businessRevision(s.w, late.id),
     body: { fields: { place: '原地点' } },
   });
   expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+  if (anchor) {
+    const call = callAt(db, s.w);
+    const post = (await (await call('GET', `posts/${jobs.post}`)).json()) as { revision: number };
+    const moved = await call(
+      'PATCH',
+      `posts/${jobs.post}`,
+      { sequenceId: jobs.seqC, effectiveDate: '2026-10-05' },
+      post.revision,
+    );
+    expect(moved.status, await moved.clone().text()).toBe(200);
+    const next = ((await moved.json()) as { revision: number }).revision;
+    const queued = await call('POST', 'posts/sync-sequence', { items: [{ id: jobs.post, revision: next }] });
+    expect(queued.status, await queued.clone().text()).toBe(202);
+    expect(await worker(db, s.w.tenant.id)).toMatchObject({ failed: 0 });
+  }
   const hire = await s.w.record(s.person.recordId, '2026-10-15');
   const edited = await s.w.request('POST', '/records/batch-edit', {
     body: {
       items: [{ id: hire.id, revision: await businessRevision(s.w, hire.id) }],
-      patch: { fields: { place: '前驱新地点' } },
+      patch: {
+        fields: { place: '前驱新地点', ...(anchor ? { postId: jobs.postY, sequenceId: jobs.seqB } : {}) },
+      },
     },
   });
   expect(edited.status, await edited.clone().text()).toBe(200);
@@ -46,7 +69,7 @@ async function scene(name: string, hiddenDraft: boolean) {
           kind: 'transfer',
           mode: 'application',
           effectiveDate: '2026-10-09',
-          fields: { departmentId: s.rd.id },
+          fields: { departmentId: s.rd.id, ...(anchor ? { sequenceId: jobs.seqB } : {}) },
           formId: MULTI_FORM,
         },
         await s.revision(),
@@ -89,5 +112,14 @@ describe('AC-TRF-67 DEC-975 不命中的隐藏草稿不改变 L 的来源（F-64
     expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
     expect(await placeOf(withDraft)).toEqual(expected);
     expect((await withDraft.s.fieldsOf(withDraft.late.id)).place).toBe('原地点');
+  });
+
+  it('序列锚点：L 保存的旧序列与前驱不同，但实际规划里序列重算后一致，不命中的隐藏草稿仍不改 L 的来源（P2-3）', async () => {
+    const without = await scene('anchor-without', false, true);
+    const withDraft = await scene('anchor-with', true, true);
+    const expected = { value: '原地点', kind: 'hr-record', lastLedger: 'hr-record' };
+    expect(await placeOf(without)).toEqual(expected);
+    expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
+    expect(await placeOf(withDraft)).toEqual(expected);
   });
 });
