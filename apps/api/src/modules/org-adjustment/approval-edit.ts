@@ -237,7 +237,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const candidate = {
     ...world,
     items: planned.items,
-    positions: revisedPositions(world.positions, positionEdits, 'after'),
+    positions: revisedRows(world.positions, positionEdits, 'after'),
   };
   for (const edit of positionEdits) {
     await asRowMissing(async () => {
@@ -247,15 +247,14 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     ctx.editRecords?.push(edit);
   }
   const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
-  candidate.establishments = revisedEstablishments(world.establishments, establishmentEdits);
-  await authorizeEstablishmentEdits(tx, ctx, next, establishmentEdits, missing);
-  for (const edit of establishmentEdits) {
+  candidate.establishments = revisedRows(world.establishments, establishmentEdits);
+  await authorizeEstablishmentEdits(tx, ctx, next, establishmentEdits, missing, candidate.items);
+  for (const edit of establishmentEdits)
     await asRowMissing(async () => {
       assertOneRowPerOrg(candidate.establishments, edit.after);
       await validateEstablishment(tx, candidate, edit.after);
     }, 'establishmentItems');
-    ctx.editRecords?.push(edit);
-  }
+  ctx.editRecords?.push(...establishmentEdits);
   const beforeWorld = { ...world, view };
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
   const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });
@@ -286,12 +285,13 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
 }
 
-function planPositionEdits(world: ItemWorld, fields: Row) {
+/** 职位 / 编制明细的按行载荷：`<前缀>.<列>` 的每个 `{ itemId, value }` 归并到该行；`orgId` 给 `{ itemRef }` 时改写成 `orgItemId`。 */
+function rawRowEdits(fields: Row, prefix: string) {
   const raw = new Map<string, Record<string, unknown>>();
   for (const [code, entries] of Object.entries(fields)) {
-    if (!code.startsWith(POSITION_PREFIX)) continue;
+    if (!code.startsWith(prefix)) continue;
     if (!Array.isArray(entries) || !entries.length) throw invalid(code, '明细字段须按行给值');
-    const key = code.slice(POSITION_PREFIX.length);
+    const key = code.slice(prefix.length);
     for (const entry of entries as { itemId?: unknown; value?: unknown }[]) {
       if (typeof entry?.itemId !== 'string' || !('value' in entry)) throw invalid(code, '明细字段须按行给值');
       const id = entry.itemId.toLowerCase();
@@ -299,6 +299,11 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
       raw.set(id, { ...raw.get(id), ...(ref ? { orgItemId: ref } : { [key]: entry.value }) });
     }
   }
+  return raw;
+}
+
+function planPositionEdits(world: ItemWorld, fields: Row) {
+  const raw = rawRowEdits(fields, POSITION_PREFIX);
   const edits: PositionEdit[] = [];
   for (const [id, input] of raw) {
     const patch = positionPatch.safeParse(input);
@@ -320,37 +325,28 @@ async function authorizeEstablishmentEdits(
   next: AdjustmentView,
   edits: readonly EstablishmentEdit[],
   missing: boolean,
+  items: ItemWorld['items'],
 ) {
+  const button = [OBJECT, ...HEAD_BUTTONS.approve] as const;
   const unreachable = () => invalid('establishmentItems', ROW_MISSING);
   let failure: unknown = missing ? unreachable() : null;
   for (const edit of edits)
-    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]).catch(
-      (error) => {
-        failure = error instanceof AppError && error.code === 'NOT_FOUND' ? unreachable() : (failure ?? error);
-      },
-    );
+    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, button, items).catch((error) => {
+      failure = error instanceof AppError && error.code === 'NOT_FOUND' ? unreachable() : (failure ?? error);
+    });
   if (failure) throw failure;
 }
 
 function planEstablishmentEdits(world: ItemWorld, fields: Row) {
-  const raw = new Map<string, Record<string, unknown>>();
-  for (const [code, entries] of Object.entries(fields)) {
-    if (!code.startsWith(ESTABLISHMENT_PREFIX)) continue;
-    if (!Array.isArray(entries) || !entries.length) throw invalid(code, '明细字段须按行给值');
-    const key = code.slice(ESTABLISHMENT_PREFIX.length);
-    for (const entry of entries as { itemId?: unknown; value?: unknown }[]) {
-      if (typeof entry?.itemId !== 'string' || !('value' in entry)) throw invalid(code, '明细字段须按行给值');
-      const id = entry.itemId.toLowerCase();
-      const ref = key === 'orgId' && (entry.value as { itemRef?: unknown } | null)?.itemRef;
-      raw.set(id, { ...raw.get(id), ...(ref ? { orgItemId: ref } : { [key]: entry.value }) });
-    }
-  }
-  const parsed = [...raw].map(([id, input]) => {
+  const raw = rawRowEdits(fields, ESTABLISHMENT_PREFIX);
+  // 整批先做纯载荷校验，再按 ID 查行：首行的查找不得早于次行的校验（DEC-1016）
+  const patches = [...raw].map(([id, input]) => {
     const patch = establishmentPatch.safeParse(input);
     if (!patch.success) throw invalid('establishmentItems', '编制明细字段格式不正确');
     assertSingleOrg(patch.data);
-    return { before: world.establishments.find((row) => row.id === id), patch: patch.data };
+    return { id, patch: patch.data };
   });
+  const parsed = patches.map(({ id, patch }) => ({ before: world.establishments.find((row) => row.id === id), patch }));
   const edits = parsed.flatMap(({ before, patch }): EstablishmentEdit[] =>
     before && !before.generatedByItemId
       ? [{ section: 'establishment', before, after: establishmentPatchOf(before, patch) }]
@@ -359,16 +355,12 @@ function planEstablishmentEdits(world: ItemWorld, fields: Row) {
   return { edits, missing: parsed.some(({ before }) => !before || before.generatedByItemId) };
 }
 
-function revisedEstablishments(
-  rows: readonly EstablishmentRow[],
-  edits: readonly EstablishmentEdit[],
+/** 把编辑里的改前 / 改后整行换进现有行（职位与编制明细共用）。 */
+function revisedRows<T extends { id: string }>(
+  rows: readonly T[],
+  edits: readonly Record<'before' | 'after', T>[],
   side: 'before' | 'after' = 'after',
 ) {
-  const revised = new Map(edits.map((edit) => [edit[side].id, edit[side]]));
-  return rows.map((row) => revised.get(row.id) ?? row);
-}
-
-function revisedPositions(rows: readonly PositionRow[], edits: readonly PositionEdit[], side: 'before' | 'after') {
   const revised = new Map(edits.map((edit) => [edit[side].id, edit[side]]));
   return rows.map((row) => revised.get(row.id) ?? row);
 }
@@ -493,8 +485,8 @@ export async function replayApproverEdit(
       const current = transfers.length && positions.length ? await loadPositions(tx, ctx.tenantId, id) : undefined;
       // 重放使用首次编辑记录的新旧职位，且仍以当前权限判断两侧范围。
       const sides = current && {
-        before: { positions: revisedPositions(current, positions, 'before') },
-        after: { positions: revisedPositions(current, positions, 'after') },
+        before: { positions: revisedRows(current, positions, 'before') },
+        after: { positions: revisedRows(current, positions, 'after') },
       };
       await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
       for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);

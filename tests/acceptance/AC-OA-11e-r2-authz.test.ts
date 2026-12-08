@@ -304,18 +304,20 @@ it('第 4 轮① 审批批量编辑：同一行同时给两种组织引用，范
   await w.submitted(w.view.id);
   w.access.establishment = only(w.a);
   const before = await w.estRows();
+  const ref = randomUUID();
   const both = (itemId: string) =>
     w.act(w.view.id, w.hrbp, 'edit', {
       fields: {
         'establishmentItems.orgId': [
           { itemId, value: w.a },
-          { itemId, value: { itemRef: randomUUID() } },
+          { itemId, value: { itemRef: ref } },
         ],
       },
     });
   const hidden = await both(hiddenRow);
   const missing = await both(randomUUID());
   await expectError(hidden, 400, 'VALIDATION_FAILED');
+  expect((await bodyOf(hidden)).error?.details).toMatchObject({ fields: { orgId: '只能选择一个组织' } });
   expect({ status: hidden.status, text: await hidden.text() }).toEqual({
     status: missing.status,
     text: await missing.text(),

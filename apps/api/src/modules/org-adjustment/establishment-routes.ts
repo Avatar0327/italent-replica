@@ -89,14 +89,8 @@ export async function establishmentCommand(c: Context<TenantEnv>, deps: TenantRo
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        await authorizeEstablishment(
-          tx,
-          deps,
-          ctx,
-          view,
-          (receipt.body as { change: EstablishmentChange }).change,
-          rowButton,
-        );
+        const { change } = receipt.body as { change: EstablishmentChange };
+        await authorizeEstablishment(tx, deps, ctx, view, change, rowButton);
       },
     },
     execute: (tx, commandId) =>

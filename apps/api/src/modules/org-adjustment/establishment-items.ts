@@ -218,9 +218,9 @@ export async function establishmentIssues(tx: Tx, world: ItemWorld) {
 }
 
 /** 行涉及的组织（授权与执行范围用）：已有组织本身，或本单新增组织落点的既有祖先。 */
-export async function establishmentOrganizations(tx: Tx, row: EstablishmentRow) {
+export async function establishmentOrganizations(tx: Tx, row: EstablishmentRow, items?: ItemWorld['items']) {
   if (row.orgId) return [row.orgId];
-  return [await anchorOrg(tx, row)];
+  return [await anchorOrg(tx, row, items)];
 }
 
 /** `orgId` 字段按“组织引用”比（已有组织或本单新增组织），改绑到本单另一个新增组织也算改了该字段（P1-3）。 */
@@ -235,6 +235,7 @@ export async function authorizeEstablishment(
   view: AdjustmentView,
   change: EstablishmentChange,
   button?: ItemButton,
+  candidate?: ItemWorld['items'],
 ) {
   const row = change.after ?? change.before!;
   const authorize = authorizeInTransaction(deps.authorize, tx);
@@ -244,8 +245,12 @@ export async function authorizeEstablishment(
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw establishmentMissing();
-  const sides = [change.before, change.after].filter((side): side is EstablishmentRow => side !== null);
-  const orgIds = (await Promise.all(sides.map((side) => establishmentOrganizations(tx, side)))).flat();
+  // 旧侧取库里编辑前的组织明细，新侧取本次候选（审批批量编辑同批改了上级时，不得仍按旧上级判范围）
+  const sides = await Promise.all([
+    change.before ? establishmentOrganizations(tx, change.before) : [],
+    change.after ? establishmentOrganizations(tx, change.after, candidate) : [],
+  ]);
+  const orgIds = sides.flat();
   try {
     await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds });
   } catch (error) {
