@@ -247,9 +247,14 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   }
   const establishmentEdits = planEstablishmentEdits(world, fields);
   candidate.establishments = revisedEstablishments(world.establishments, establishmentEdits);
+  // 先授权本次涉及的全部编制行及其新旧目标，再按最终候选集判重 / 校验：判重不得确认范围外的行（DEC-1016）
+  for (const edit of establishmentEdits)
+    await asRowMissing(
+      () => authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]),
+      'establishmentItems',
+    );
   for (const edit of establishmentEdits) {
     await asRowMissing(async () => {
-      await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]);
       assertOneRowPerOrg(candidate.establishments, edit.after);
       await validateEstablishment(tx, candidate, edit.after);
     }, 'establishmentItems');

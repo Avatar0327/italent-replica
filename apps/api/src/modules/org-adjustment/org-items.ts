@@ -21,6 +21,7 @@ import {
   validateSavedContent,
 } from './item-rules.js';
 import { deactivationChanged, syncDeactivationRows } from './deactivation-transfer.js';
+import { persistEstablishment } from './establishment-items.js';
 import { syncHeadRows } from './head-change.js';
 import { assertPlan, loadWorld, type ItemWorld } from './item-tree.js';
 import { type AddItemInput, assertItemFields, type ItemPatch, toContent } from './item-validation.js';
@@ -172,15 +173,16 @@ export async function deleteOrgItem(
   }
   if (world.positions.some((row) => row.orgItemId && ids.has(row.orgItemId)))
     throw new AppError('CONFLICT', '组织明细已被职位引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
-  // 引用的编制行本人看不到时只给原因，文案与出口都不随分区、行是否存在变化（DEC-1016，P2-3）
+  // 引用的编制行本人看得见才拦（回执给行 ID 与分区）；看不见的随组织行一并删除，隐藏引用的有无不改变出口，也不抢在可见的
+  // 调动引用之前（DEC-1016，DEC-1144 ④）。
   const establishmentRefs = world.establishments.filter((row) => row.orgItemId && ids.has(row.orgItemId));
-  if (establishmentRefs.length) {
-    const shown = establishmentRefs.find((row) => !hiddenRows.has(row.id));
+  const shown = establishmentRefs.find((row) => !hiddenRows.has(row.id));
+  if (shown)
     throw new AppError('CONFLICT', '该明细被本单其它明细引用，请先修改引用行', {
       reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED',
-      ...(shown ? { itemId: shown.id, section: 'establishment' } : {}),
+      itemId: shown.id,
+      section: 'establishment',
     });
-  }
   // 调动行把目标部门指向同单新增组织（departmentItemId）：先改调动行，免得执行时引用悬空（§2.3）
   const transferRefs = world.transfers.filter((row) => row.departmentItemId !== null && ids.has(row.departmentItemId));
   if (transferRefs.length) {
@@ -201,6 +203,7 @@ export async function deleteOrgItem(
   const rest = items.filter((item) => !ids.has(item.id));
   const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
   const withStop = await syncDeactivationRows(tx, ctx, { ...world, items: rest }, gate, lead, null, generated);
+  for (const row of establishmentRefs) await persistEstablishment(tx, ctx, view, { before: row, after: null });
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,

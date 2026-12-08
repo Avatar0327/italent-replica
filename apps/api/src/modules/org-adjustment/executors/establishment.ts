@@ -16,14 +16,15 @@ import { createdOrgId } from './position.js';
 const DEFAULT_SCHEME_CODE = 'DEFAULT';
 type Row = typeof table.$inferSelect;
 
+/** 先取每个方案在生效日的现行版本，再判编码、启用与失效日（被改码、停用、失效的 DEFAULT 都不可用）。 */
 async function defaultSchemeId(tx: Tx, tenantId: string, date: string) {
-  const [scheme] = rowsOf<{ id: string; stopDate: string }>(
-    await tx.execute(sql`SELECT scheme_id AS id, stop_date::text AS "stopDate" FROM establishment_scheme_versions
-      WHERE tenant_id=${tenantId} AND code=${DEFAULT_SCHEME_CODE} AND start_date<=${date}::date
-      ORDER BY start_date DESC, version_no DESC LIMIT 1`),
+  const [scheme] = rowsOf<{ id: string }>(
+    await tx.execute(sql`SELECT id FROM (
+        SELECT DISTINCT ON (scheme_id) scheme_id AS id, code, enabled, stop_date FROM establishment_scheme_versions
+        WHERE tenant_id=${tenantId} AND start_date<=${date}::date ORDER BY scheme_id, start_date DESC, version_no DESC
+      ) current WHERE code=${DEFAULT_SCHEME_CODE} AND enabled AND stop_date>=${date}::date LIMIT 1`),
   );
-  if (!scheme || scheme.stopDate < date)
-    throw new AppError('CONFLICT', '默认编制方案不可用', { reason: 'ESTABLISHMENT_SCHEME_UNAVAILABLE' });
+  if (!scheme) throw new AppError('CONFLICT', '默认编制方案不可用', { reason: 'ESTABLISHMENT_SCHEME_UNAVAILABLE' });
   return scheme.id;
 }
 

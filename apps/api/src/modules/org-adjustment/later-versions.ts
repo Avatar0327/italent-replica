@@ -68,8 +68,9 @@ export async function laterEstablishmentVersions(
 }
 
 /**
- * 有更晚版本时 409 `EST_FUTURE_VERSION_EXISTS`。`readable` 给出当前操作人能读到的组织；不传表示不披露明细
- * （执行器按业务失败处理，不带对象清单）。
+ * 有更晚版本时 409 `EST_FUTURE_VERSION_EXISTS`。`readable` 给出当前操作人能读到的组织：先按读授权定出要查的组织，
+ * 再查版本、列明细，读不到的对象既不拦也不计数，提交结果与“没有后续版本”相同（DEC-1016，DEC-1144 ②；这类对象由执行器
+ * 兜底）。不传 `readable`（执行器）查全部组织，409 不带对象清单。
  */
 export async function assertNoLaterEstablishmentVersions(
   tx: Tx,
@@ -78,10 +79,10 @@ export async function assertNoLaterEstablishmentVersions(
   date: string,
   readable?: ReadableOrgs,
 ): Promise<void> {
-  const later = await laterEstablishmentVersions(tx, tenantId, orgIds, date);
+  const scope = readable ? [...(await readable([...new Set(orgIds)]))] : orgIds;
+  const later = await laterEstablishmentVersions(tx, tenantId, scope, date);
   if (!later.length) return;
-  const visible = readable ? await readable([...new Set(later.map((item) => item.orgId))]) : new Set<string>();
   throw new AppError('EST_FUTURE_VERSION_EXISTS', '涉及的编制已有更晚的版本，不能在停用日结束', {
-    objects: later.filter((item) => visible.has(item.orgId)),
+    objects: readable ? later : [],
   });
 }

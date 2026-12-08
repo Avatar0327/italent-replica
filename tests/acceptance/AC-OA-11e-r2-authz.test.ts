@@ -90,13 +90,16 @@ async function receipt(w: EstWorld, ids: Record<string, string>) {
   ) as { error: { details: { objects: unknown[]; hidden?: number } } };
 }
 
-/** 提交的结果：状态码与（把 ID、revision 换成占位后的）整段响应文本。 */
+/** 响应的状态码与（把 ID、revision、夹具随机主题换成占位后的）整段文本。 */
 async function outcome(res: Response) {
   const text = (await res.clone().text()).replace(
     /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
     '<id>',
   );
-  return { status: res.status, text: text.replace(/"revision":\d+/g, '"revision":0') };
+  return {
+    status: res.status,
+    text: text.replace(/"revision":\d+/g, '"revision":0').replace(/组织调整[0-9a-f]{12}/g, '<subject>'),
+  };
 }
 
 it('第 3 轮② E3：没有编制对象查看权时，只有隐藏后续版本与没有后续版本，提交结果相同（均不拦）', async () => {
