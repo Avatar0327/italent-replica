@@ -4014,6 +4014,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadDetailParts': [
     'apps/api/src/modules/employment/exit-list-order.ts#exitListOrder',
+    '#SCOPED_EFFECT_TARGETS',
+    'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadExitDetail': [
@@ -5602,9 +5604,9 @@ export const GRAPH: Graph = {
     '#bindLanding',
     '#canRebuild',
     '#postponeLateExit',
+    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers',
     'apps/api/src/modules/employment/late-transfer.ts#postponeLateTransfer',
-    'apps/api/src/modules/employment/late-window-visible.ts#operatorVisibleWindow',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/employment/timeline.ts#loadPlannedEffectiveDate',
     'apps/api/src/modules/establishment/store.ts#lockEstablishment',
@@ -5633,6 +5635,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers': [
     '#LATE_WINDOW_LIMIT',
     '#lateWindowPoint',
+    'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#operationKey',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
@@ -5654,11 +5657,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#insertEmploymentTimeline',
     'apps/api/src/modules/employment/write-service.ts#validateTransferReposition',
   ],
-  'apps/api/src/modules/employment/late-window-visible.ts#operatorVisibleWindow': [
+  'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql': [
     'apps/api/src/modules/employment/context.ts#employmentCreator',
-    '#hasGrant',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/linkage-dependency.ts#assertPredecessorsSettled': [
     'apps/api/src/modules/employment/activation-store.ts#activationPredecessors',
