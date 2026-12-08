@@ -55,7 +55,7 @@ describe('AC-ORG-39 A 类判定只看会重放命令的目标（F-640 ③）', (
       failed: [],
       errors: [],
     });
-    expect((await s.w.business(s.late.id)).activation).toMatchObject({ status: 'succeeded' });
+    expect((await s.w.business(s.late.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     expect((await s.w.session.record(s.laterId)).fields.place, 'B 不重放旧命令，工作地保持落地前的值').toBe(
       placeBefore,
     );

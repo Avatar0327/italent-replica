@@ -156,18 +156,20 @@ export async function countLateInflight(
   return row?.total ?? 0;
 }
 
-/** 在途候选的（业务、部门），最多 `limit + 1` 条：候选超限回执前的授权校验用（review r3 P2-1）。 */
+/**
+ * 在途候选的（业务、部门），全部返回：候选超限回执前的授权校验要覆盖整个候选集，
+ * 不能只抽样前 N 条，否则排在样本之外的范围外候选会改变公开回执（DEC-1016、F-640 ①）。
+ */
 export async function lateInflightDepartments(
   tx: Tx,
   ctx: EmploymentContext,
   business: { readonly id: string; readonly employeeId: string },
   cycle: string,
   a: string,
-  limit = TARGET_LIMIT,
 ) {
   return rowsOf<{ id: string; departmentId: string | null }>(
     await tx.execute(sql`SELECT b.id, p.department_id AS "departmentId" ${inflightFilter(ctx, business, cycle, a)}
-      ORDER BY b.id LIMIT ${limit + 1}`),
+      ORDER BY b.id`),
   );
 }
 
@@ -242,6 +244,45 @@ export async function remindWholeRecordSkip(
   return true;
 }
 
+/** 一条在途申请上，迟到命令值匹配后可接受的替换（含引用可用性）；整条跳过或没有命中返回空。 */
+async function acceptedInflightChanges(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  late: LateForward,
+  payload: EmploymentPayloadRow,
+  cache: Map<string, boolean>,
+) {
+  if (skipsWholeRecord(late.before, late.after, payload)) return [];
+  const changes = matchingForwardChanges(late.before, late.after, payload, late.custom);
+  const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
+    employeeId,
+    businessId: payload.businessId,
+    effectiveDate: payload.effectiveDate,
+    effective: false,
+  });
+  return accepted;
+}
+
+/**
+ * 有没有在途申请会被这次迟到命令值匹配处理（F-640 ②）。只读试算，不带操作人：不做授权、不收集提醒，
+ * 所以操作人看不到的草稿既不改变结果，也不会让回执提前变化（DEC-1016）；授权仍由 `planLateInflight` 在规划之后做。
+ */
+export async function hasLateInflightMatch(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  late: LateForward,
+) {
+  if (!late.changes.length) return false;
+  const cache = new Map<string, boolean>();
+  for (const { payload } of await inflightRows(tx, ctx, business, cycle, a))
+    if ((await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache)).length) return true;
+  return false;
+}
+
 /** 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。 */
 export async function planLateInflight(
   tx: Tx,
@@ -258,13 +299,7 @@ export async function planLateInflight(
   const cache = new Map<string, boolean>();
   for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
     if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
-    const changes = matchingForwardChanges(late.before, late.after, payload, late.custom);
-    const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
-      employeeId: business.employeeId,
-      businessId: payload.businessId,
-      effectiveDate: payload.effectiveDate,
-      effective: false,
-    });
+    const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
     if (!accepted.length) continue;
     const next = applyForwardChanges(payload, accepted);
     // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。

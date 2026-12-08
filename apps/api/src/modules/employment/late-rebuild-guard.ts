@@ -1,7 +1,10 @@
 import type { Tx } from '@italent/db';
+import { pairBreaksAt, type PairCandidate } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { loadJobObject } from '../job/read-model.js';
 import { employmentRecordVisibleTo, requireEmploymentWrite } from './context.js';
 import type { RebuildActor } from './late-rebuild.js';
+import { REBUILD_REQUIRED } from './late-transfer.js';
 import type { EmploymentContext } from './types.js';
 
 /** F-036 §6.4：只转换重建目标的拒绝。审批及落地其他权限错误仍沿用各自的语义。 */
@@ -39,5 +42,37 @@ export async function requireRebuildScope(
   } catch (error) {
     if (error instanceof AppError && error.code === 'FORBIDDEN') rejectRebuildTarget('REBUILD_FIELD_WRITE_DENIED');
     throw error;
+  }
+}
+
+/** 需重建的回执：`activationFailure.reason = REBUILD_REQUIRED`，与迟到落地门禁的口径一致。 */
+export const rebuildRequired = (message: string, detail: Record<string, unknown>) =>
+  new AppError('CONFLICT', message, {
+    reason: REBUILD_REQUIRED,
+    activationFailure: { reason: REBUILD_REQUIRED, detail },
+  });
+
+export const PAIR_BROKEN_HINT = '迟到调动会让后序记录的部门与职位在生效日不成对，请由 HR 人工重建这笔调动';
+
+export interface PairTarget extends PairCandidate {
+  readonly effectiveDate: string;
+}
+
+/**
+ * 部门 / 职位成对判定（DEC-1146）：在目标授权之后调用，范围外与没有字段写权的候选已经先被拒绝，不进入判定，
+ * 受限角色看到的回执与“没有这条候选”相同（DEC-1016、DEC-1147）。任一候选不成对整个 L 记 `REBUILD_REQUIRED`，零写入。
+ */
+export async function requirePairsIntact(
+  tx: Tx,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
+  targets: readonly PairTarget[],
+  detail: { readonly plannedEffectiveDate: string; readonly executionDate: string },
+) {
+  for (const target of targets) {
+    if (!target.positionId || !target.replaced.has('preset:departmentId')) continue;
+    const position = await loadJobObject(tx, ctx.tenantId, 'positions', target.positionId, target.effectiveDate);
+    const orgId = typeof position?.orgId === 'string' ? position.orgId : undefined;
+    if (pairBreaksAt(target, orgId))
+      throw rebuildRequired('迟到执行需重建，待 HR 处理', { ...detail, pairBroken: true, hint: PAIR_BROKEN_HINT });
   }
 }
