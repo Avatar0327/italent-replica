@@ -424,11 +424,11 @@ async function projectActivationFailures(
   }
   if (activation?.failureReason === 'LATE_AFTER_TERMINATION' && typeof row.id === 'string') {
     // DEC-1164：对该离职无权的读者只见通用结果（原因码 / 文案只给有权者）。
-    const late = await import('./late-termination-disclosure.js');
+    const { lateTerminationDisclosed, GENERIC_ACTIVATION_REASON } = await import('./late-termination-disclosure.js');
     const disclosed = await withTenant(deps.db, view.ctx.tenantId, (tx) =>
-      late.lateTerminationDisclosed(tx, view.ctx, row.id as string),
+      lateTerminationDisclosed(tx, view.ctx, row.id as string),
     );
-    if (!disclosed) row.activation = { ...activation, failureReason: late.GENERIC_ACTIVATION_REASON };
+    if (!disclosed) row.activation = { ...activation, failureReason: GENERIC_ACTIVATION_REASON };
   }
   return row;
 }
