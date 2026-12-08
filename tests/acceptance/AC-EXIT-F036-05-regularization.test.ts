@@ -24,7 +24,7 @@ const scene = async (withRegularization: boolean) => {
   return { x, reg: withRegularization ? await inFlightRegularization(x, 'hidden') : undefined };
 };
 
-/** 受限审批人批准后能看到的全部公开出口。 */
+/** 受限审批人批准后能看到的全部公开出口（审批回执、通用详情、离职详情、两类待办）；两份夹具共用 scene() 一处配置。 */
 const outputs = async (x: Scene) => {
   const approval = await x.approve();
   return {
@@ -32,6 +32,8 @@ const outputs = async (x: Scene) => {
     business: await x.business(),
     reads: await x.reads(),
     todos: await x.w.todos(x.ids.outHead),
+    // 生效待办：同一受限身份、同一授权器读到的失败列表
+    activationTodos: await x.activationTodos(),
   };
 };
 
@@ -49,12 +51,48 @@ const flatten = (value: unknown, path = ''): [string, unknown][] =>
     ? Object.entries(value).flatMap(([key, child]) => flatten(child, `${path}.${key}`))
     : [[path, value]];
 
-/** 已接受的差异：离职停在 approved 还是落地为 effective 本身，以及落地才会产生的后果（任职记录、生效事件与生效阶段效果）。 */
-const ACCEPTED = [
-  /^\.business\.(status|effectiveDate|activation|record|fields\.employType)/,
-  /^\.reads\.generic\.body\.(status|activation|record)/,
-  /^\.reads\.exit\.body\.(status|activation|events\.3|effects\.1)/,
-];
+// 对拍的响应体是任意形状的 JSON，逐路径改写
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>;
+
+/**
+ * 已接受的差异，逐字段写明取值：离职停在 approved（生效日仍是顺延前的计划日），而不是落地为 effective——
+ * 落地才有的任职记录、生效事件、生效阶段效果随之缺席；失败状态按 EXIT_REGULARIZATION_IN_FLIGHT 一种码，三处出口一致。
+ * 由“无隐藏转正”的出口按这张表改写出期望，再与“有隐藏转正”的出口整体比较——表外任何字段（含名称、备注）不同都会红。
+ */
+function expectedWhenBlocked(clean: Json): Json {
+  const expected = structuredClone(clean);
+  const failure = { status: 'failed', failureCount: 1, failureReason: 'EXIT_REGULARIZATION_IN_FLIGHT' };
+  const live = { blockedByBusinessId: null, lastAttemptAt: '<time>' };
+  Object.assign(expected.business, { status: 'approved', effectiveDate: '2026-10-06', record: null });
+  expected.business.fields.employType = null;
+  expected.business.activation = { ...failure, ...live };
+  Object.assign(expected.reads.generic.body, { status: 'approved' });
+  expected.reads.generic.body.activation = { ...failure, ...live };
+  Object.assign(expected.reads.exit.body, { status: 'approved' });
+  expected.reads.exit.body.activation = { status: 'failed', reason: failure.failureReason, blockedByBusinessId: null };
+  expected.reads.exit.body.events.splice(3, 1);
+  expected.reads.exit.body.effects.splice(1, 1);
+  expected.activationTodos.body.items = [
+    {
+      id: '<leave>',
+      employeeId: '<employee>',
+      kind: 'leave',
+      effectiveDate: '2026-10-06',
+      activation: { ...failure, ...live },
+    },
+  ];
+  return expected;
+}
+
+/** 与期望不同的路径（含期望里没有而实际多出来的字段）。 */
+const mismatches = (expected: unknown, actual: unknown) => {
+  const want = new Map(flatten(expected));
+  const got = new Map(flatten(actual));
+  return [...new Set([...want.keys(), ...got.keys()])].filter(
+    (path) => JSON.stringify(want.get(path)) !== JSON.stringify(got.get(path)),
+  );
+};
 
 const rowsOfTenant = <T>(x: Scene, statement: ReturnType<typeof sql>) =>
   withTenant(x.w.db, x.w.tenant.id, async (tx) => rowsOf<T>(await tx.execute(statement)));
@@ -108,20 +146,37 @@ describe('AC-EXIT-F036-05 已接受的披露例外（DEC-1157 Z）：隐藏在�
     expect(await x.failures()).toEqual([]);
   });
 
-  it('成对对拍：除“状态与落地后果”外，审批回执、通用详情、离职详情（含 effects 与冻结视图）、待办逐字一致', async () => {
+  it('成对对拍：同一受限身份读全部公开出口（含生效待办），按表改写后整体逐字一致', async () => {
     const clean = await scene(false);
     const hidden = await scene(true);
-    const expected = normalized(clean.x, await outputs(clean.x));
+    const expected = expectedWhenBlocked(normalized(clean.x, await outputs(clean.x)));
     const actual = normalized(hidden.x, await outputs(hidden.x));
-    const actualPaths = new Map(flatten(actual));
-    const unaccepted = [...new Set([...flatten(expected).map(([path]) => path), ...actualPaths.keys()])]
-      .filter((path) => !ACCEPTED.some((accepted) => accepted.test(path)))
-      .filter((path) => JSON.stringify(new Map(flatten(expected)).get(path)) !== JSON.stringify(actualPaths.get(path)));
-    expect(unaccepted, '除已接受的状态与落地后果外，不应有任何出口不同').toEqual([]);
-    // 对拍确有覆盖：被允许的差异正是 effective ↔ approved，而不是整段被放过
-    expect(flatten(expected)).toContainEqual(['.reads.exit.body.status', 'effective']);
-    expect(flatten(actual)).toContainEqual(['.reads.exit.body.status', 'approved']);
-    expect(flatten(actual)).toContainEqual(['.reads.exit.body.effects.0.kind', 'establishment_pre_released']);
+    expect(mismatches(expected, actual), '表外字段不应有任何差异').toEqual([]);
+    expect(actual).toEqual(expected);
+    // 对拍确有覆盖：待办、effects、事件都在被比较的内容里
+    expect(flatten(actual).map(([path]) => path)).toEqual(
+      expect.arrayContaining([
+        '.activationTodos.body.items.0.activation.failureReason',
+        '.reads.exit.body.effects.0.kind',
+      ]),
+    );
+  });
+
+  it('反向自证：有隐藏转正那份只多漏一个名称或备注，对拍也会红', async () => {
+    const clean = await scene(false);
+    const hidden = await scene(true);
+    const expected = expectedWhenBlocked(normalized(clean.x, await outputs(clean.x)));
+    const actual = normalized(hidden.x, await outputs(hidden.x));
+    const leaks: [string, (body: Json) => void][] = [
+      ['名称', (body) => (body.activationTodos.body.items[0].blockerName = '合成转正员工')],
+      ['备注', (body) => (body.reads.exit.body.activation.remark = '转正备注')],
+      ['通用详情备注', (body) => (body.reads.generic.body.activation.remark = '转正备注')],
+    ];
+    for (const [label, leak] of leaks) {
+      const leaked = structuredClone(actual);
+      leak(leaked);
+      expect(mismatches(expected, leaked), `只漏${label}也应被发现`).not.toEqual([]);
+    }
   });
 
   it('有隐藏转正那份的任何出口都不出现转正的编号、部门、计划日与种类（只有失败码这一处可区分）', async () => {

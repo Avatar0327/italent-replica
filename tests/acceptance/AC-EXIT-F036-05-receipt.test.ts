@@ -63,6 +63,15 @@ describe('AC-EXIT-F036-05 迟到离职：受限审批人的回执口径（DEC-11
     await x.approve();
     const retried = await x.retry();
     expect(retried.status).toBe(200);
+    // 授权读者（全范围 HR）实际收到的重试回执与业务详情：失败原因照给、失败次数 2；与内部尝试记录一致
+    expect(await retried.json()).toMatchObject({
+      status: 'approved',
+      activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED', failureCount: 2 },
+    });
+    expect(await x.activationTodos(x.ids.hr)).toMatchObject({
+      status: 200,
+      body: { items: [{ activation: { failureReason: 'REBUILD_REQUIRED', failureCount: 2 } }] },
+    });
     expect(await x.failures()).toMatchObject([
       { trigger: 'approval', reason: 'REBUILD_REQUIRED' },
       { trigger: 'retry', reason: 'REBUILD_REQUIRED', detail: { blockers: [{ id: x.draft!.id }] } },
