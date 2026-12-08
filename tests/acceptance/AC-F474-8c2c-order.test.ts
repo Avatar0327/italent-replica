@@ -89,9 +89,8 @@ describe('AC-INS-15 前序挂起 / 迟到重试，三条调动的追加顺序与
       adjustedInsuranceCompanyId: c2,
     });
     await w.approve(a, '2026-10-02T02:00:00Z');
-    await w.approve(b, '2026-10-02T03:00:00Z');
     fullDepartments.add(w.to.id);
-    expect(await w.runScheduler('2026-10-04T17:15:00Z')).toMatchObject({ failed: [a.id], suspended: [b.id] });
+    expect(await w.runScheduler('2026-10-04T17:15:00Z')).toMatchObject({ failed: [a.id], suspended: [] });
     expect(await w.archive(person.employee.id)).toEqual([]);
 
     // A 失败后再发起、审批通过时生效日已到的 C：排在 A 之后，计划日 10-06，审批日 10-07 顺延生效
@@ -105,16 +104,16 @@ describe('AC-INS-15 前序挂起 / 迟到重试，三条调动的追加顺序与
     await w.approve(c, '2026-10-07T02:00:00Z');
     fullDepartments.delete(w.to.id);
     expect((await w.retry(a, '2026-10-07T04:00:00Z')).status).toBe(200);
-    // 原期望 A 重试仍 REBUILD_REQUIRED（旧条件 b：区间内有 C）；S5′ 去掉条件 b（DEC-1128），A 重试直接落地，
-    // 并释放排在它后面的 C：A 落地后先轮到 B，B 在条件 g 下遇到原窗口内的 C，记 REBUILD_REQUIRED（不再是挂起）；
-    // C 经无联动冲突的窄例外先落地：A 先写档案、C 随后（F-036 S5′，DEC-1137，review r3 P3）
+    // 原期望 A 重试仍 REBUILD_REQUIRED（旧条件 b：区间内有 C）；S5′ 去掉条件 b（DEC-1128），A 重试直接落地，C 随后落地：
+    // A 先写档案、C 随后（F-036 S5′，DEC-1137，review r3 P3）。S6′ 去掉条件 g（设计 §6.8）：B 排在 A、C 之后才批准，
+    // 是同周期的第二、三次迟到落地，直接插在 A 与 C 之间，不再记 REBUILD_REQUIRED、也不用 HR 重试；追加顺序 A、C、B。
     expect((await w.business(a.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
-    expect((await w.business(b.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
     expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([a.id, c.id]);
     const first = await w.archive(person.employee.id);
 
-    expect((await w.retry(b, '2026-10-07T05:00:00Z')).status).toBe(200);
+    await w.approve(b, '2026-10-07T05:00:00Z');
+    expect((await w.business(b.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // A 已生效，不能再重试
     const chain = await w.archive(person.employee.id);
     expect(chain.map((v) => v.businessId)).toEqual([a.id, c.id, b.id]);

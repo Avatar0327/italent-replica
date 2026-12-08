@@ -1,0 +1,267 @@
+/**
+ * F-036 S6′（AC-TRF-70 / 71 / 75，设计 §6.8）共用夹具：同一周期内多笔迟到调动，经真实审批入口批准。
+ * 员工 2020 年入职，工作地 甲（'原地点'）；L1 计划日 10-05 填 乙、L2 计划日 10-07 填 丙、L3 计划日 10-08 填 戊，
+ * 都在 10-01 经真实入口提交申请；区间内的独立业务（调动申请）在自己的生效日当天批准、按期生效；
+ * 迟到批准时钟 10-12，因此每笔迟到的生效日是 10-12。批准人是调出部门负责人，任职范围由 `restrict` 收窄（默认不限）。
+ * 审批通过的调动落地时按批准人的任职范围与字段写权重建目标（S2b′），所以多笔迟到必须走这条真实入口。
+ * 前序挂起只看“已批准未落地”的前序，在审的前序不挡后序，所以落地顺序可以任意排列。
+ */
+import { runEmploymentActivations } from '@italent/api';
+import { and, employmentActivationAttempts as attempts, eq, sql, withTenant } from '@italent/db';
+import { effectiveOrigin, foldFieldOrigins, MODULE_OBJECTS, type FieldOriginKind } from '@italent/domain';
+import { approvalWorld, type InstanceView } from './AC-APV-support.js';
+import { landingState } from './AC-ORG-38-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
+import { deniesFieldWrite, orgScope, revocable } from './support/revocable-rights.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
+import type { Db } from '@italent/db';
+import { expect } from 'vitest';
+
+export const 甲 = '原地点';
+export const 乙 = '乙地';
+export const 丙 = '丙地';
+export const 丁 = '丁地';
+export const 戊 = '戊地';
+export const LANDING_AT = '2026-10-12';
+const EMP = '/api/tenant/employment';
+
+export interface Place {
+  readonly value: unknown;
+  /** 字段折叠后最后写入者的来源类别、来源业务与值（不含行数，行数两种顺序可以不同）。 */
+  readonly writer: { readonly kind: string | null; readonly source: string | null; readonly value: unknown };
+}
+
+/** 一笔已提交的调动申请：业务单、审批实例与待办。 */
+export interface Application {
+  readonly id: string;
+  readonly view: InstanceView;
+  readonly taskId: string;
+}
+
+export async function multiLateScene(db: Db, label: string) {
+  const w = await approvalWorld(db, label);
+  const tenant = w.tenant;
+  const from = await w.org('调出部门');
+  const to = await w.org('调入部门');
+  const head = await w.person('调出负责人', from);
+  const employee = await w.employee('合成多笔迟到员工');
+  await w.hire(employee.id, { departmentId: from, place: 甲 });
+  let orgRevision = (
+    await w.json<{ revision: number }>(
+      await w.request(w.hr.id, 'PATCH', `/api/tenant/org/organizations/${from}`, {
+        ifMatch: 1,
+        body: { personInChargeId: head.employeeId, effectiveDate: '2026-10-01' },
+      }),
+    )
+  ).revision;
+  await w.publishedProcess({
+    nodes: [
+      {
+        key: 'out_head',
+        approver: { type: 'department', value: 'latest_record_department_head' },
+        formFields: ['departmentId', 'place', 'remarks', 'effectiveDate'],
+        editableFields: ['remarks'],
+        editMode: 'with_approve',
+      },
+    ],
+  });
+  const { rights, authorize } = revocable();
+  const api = tenantApi(db, { authorize, clock: w.clock });
+  /** 批准人的任职范围收窄到给定组织（默认不收窄）；`denyPlace` 收回工作地的字段写权。 */
+  const restrict = (orgIds: readonly string[], { writePlace = true } = {}) => {
+    rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: orgScope(tenant.id, '2026-10-12', ...orgIds) };
+    rights.deny = writePlace ? undefined : deniesFieldWrite('place');
+  };
+  const unrestrict = () => {
+    rights.objectScopes = undefined;
+    rights.deny = undefined;
+  };
+
+  /** F-007：调出部门改名并选择调整在职员工 → 该部门在职员工在生效日各追加一条组织调整。 */
+  const rename = async (date: string) => {
+    const result = await w.json<{ revision: number }>(
+      await w.request(w.hr.id, 'PATCH', `/api/tenant/org/organizations/${from}`, {
+        ifMatch: orgRevision,
+        body: { name: `调出部门-${date}`, effectiveDate: date, addEmployment: true },
+      }),
+    );
+    orgRevision = result.revision;
+    return (await state()).timeline.find((row) => row.date === date)!;
+  };
+  const state = () => landingState(db, tenant.id, employee.id);
+
+  /** 提交一笔调动申请（未批准）：在途，不算已生效。 */
+  const submit = async (date: string, fields: Record<string, unknown>): Promise<Application> => {
+    w.setNow('2026-10-01T01:00:00Z');
+    const draft = await w.application(employee.id, fields, { effectiveDate: date });
+    const view = await w.submit(draft);
+    const [task] = w.pending(view);
+    expect(task).toBeDefined();
+    return { id: draft.id, view, taskId: task!.id };
+  };
+  const approveRaw = (target: Application, at: string) => {
+    w.setNow(at);
+    return api.request('POST', `/api/tenant/approval/tasks/${target.taskId}/approve`, {
+      ...w.as(head.userId),
+      ifMatch: target.view.revision,
+      body: {},
+    });
+  };
+  const approveAt = async (target: Application, minute: number) => {
+    const response = await approveRaw(target, `${LANDING_AT}T02:${String(minute).padStart(2, '0')}:00Z`);
+    expect(response.status, await response.clone().text()).toBe(200);
+    return w.business(target.id);
+  };
+  /**
+   * 区间内的独立业务：与 L 同样是调动申请，在自己的生效日当天批准、按期生效。
+   * 有在审的调动时不能建直接调动（TRANSFER_IN_REVIEW），所以都走申请入口。
+   */
+  const direct = async (date: string, fields: Record<string, unknown>) => {
+    const target = await submit(date, fields);
+    const response = await approveRaw(target, `${date}T02:00:00Z`);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await w.business(target.id)).toMatchObject({ status: 'effective' });
+    return target;
+  };
+  const late = (date: string, place: string) => submit(date, { place });
+
+  const placeOf = async (id: string): Promise<Place> => {
+    const business = await w.business(id);
+    const fields = (business.record as { fields: Record<string, unknown> } | null)?.fields ?? business.fields;
+    // 直接读来源行再折叠：不套“相对最终次序是否作废”的过滤——迟到调动落在 10-12，位置在 X、Y、V 之后，
+    // 按默认次序它给前面记录的向后更新行会被判作废，而重建自己读的是带最终次序的版本。
+    const rows = await withTenant(db, tenant.id, async (tx) =>
+      resultRows<{
+        seq: string;
+        fieldCode: string;
+        originKind: FieldOriginKind;
+        value: unknown;
+        refSeq: string | null;
+        reason: string | null;
+        sourceBusinessId: string | null;
+      }>(
+        await tx.execute(sql`SELECT seq::text AS seq, field_code AS "fieldCode", origin_kind AS "originKind", value,
+          ref_seq::text AS "refSeq", reason, source_business_id AS "sourceBusinessId" FROM employment_field_origins
+          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code='preset:place'`),
+      ),
+    );
+    const state = foldFieldOrigins(
+      rows.map((row) => ({ ...row, seq: BigInt(row.seq), refSeq: row.refSeq === null ? null : BigInt(row.refSeq) })),
+    ).get('preset:place');
+    const { lastWriter } = effectiveOrigin(state);
+    return {
+      value: fields.place ?? null,
+      writer: {
+        kind: lastWriter?.originKind ?? null,
+        source: lastWriter?.sourceBusinessId ?? null,
+        value: lastWriter?.value ?? null,
+      },
+    };
+  };
+  /** 版本数、来源行数、传播命令数：零写入断言用。`late` 只数迟到执行登记的命令。 */
+  const counts = () =>
+    withTenant(db, tenant.id, async (tx) => {
+      const [row] = resultRows<{ versions: number; origins: number; commands: number; late: number }>(
+        await tx.execute(sql`SELECT
+          (SELECT count(*)::int FROM employment_payload_versions WHERE tenant_id=${tenant.id}
+            AND employee_id=${employee.id}) AS versions,
+          (SELECT count(*)::int FROM employment_field_origins WHERE tenant_id=${tenant.id}
+            AND employee_id=${employee.id}) AS origins,
+          (SELECT count(*)::int FROM employment_propagation_commands WHERE tenant_id=${tenant.id}
+            AND employee_id=${employee.id}) AS commands,
+          (SELECT count(*)::int FROM employment_propagation_commands WHERE tenant_id=${tenant.id}
+            AND employee_id=${employee.id} AND trigger='late-execution') AS late`),
+      );
+      return row!;
+    });
+  const audits = (businessId: string) =>
+    withTenant(db, tenant.id, async (tx) =>
+      resultRows<{ after: { sourceBusinessId?: string; overrodeManualIntent?: string[] } | null }>(
+        await tx.execute(sql`SELECT after FROM audit_events WHERE tenant_id=${tenant.id}
+          AND object_id=${businessId} AND action='employment.forward-update' ORDER BY occurred_at, id`),
+      ),
+    );
+  /** 在途草稿（未提交）：工作地不填，按前驱继承 甲（建单当刻的前驱值）。 */
+  const draft = async (date: string) => {
+    w.setNow('2026-10-01T01:00:00Z');
+    return w.application(employee.id, {}, { effectiveDate: date });
+  };
+  /** HR 人工改在途草稿的工作地（PATCH /businesses/:id）。 */
+  const editDraft = async (id: string, place: string) => {
+    const { revision } = await w.business(id);
+    const response = await w.request(w.hr.id, 'PATCH', `${EMP}/businesses/${id}`, {
+      ifMatch: revision,
+      body: { fields: { place } },
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+  const forwardRows = (businessId: string) =>
+    withTenant(
+      db,
+      tenant.id,
+      async (tx) =>
+        resultRows<{ n: number }>(
+          await tx.execute(sql`SELECT count(*)::int AS n FROM employment_field_origins WHERE tenant_id=${tenant.id}
+          AND business_id=${businessId} AND origin_kind='forward-update'`),
+        )[0]!.n,
+    );
+  /** 定时任务：平台入口，系统身份，按注入的时钟运行（DEC-056）。 */
+  const runScheduler = async (at: string) => {
+    const result = await runEmploymentActivations(db, cmd(), { tenantId: tenant.id }, { clock: () => new Date(at) });
+    expect(result.runs).toHaveLength(1);
+    return result.runs[0]!;
+  };
+  /** HR 重试生效（POST …/activation/retry）：任职范围取 HR 的，已生效的业务返回 409。 */
+  const retry = async (target: { id: string }, at: string) => {
+    w.setNow(at);
+    return api.request('POST', `${EMP}/businesses/${target.id}/activation/retry`, {
+      ...w.as(w.hr.id),
+      ifMatch: (await w.business(target.id)).revision,
+      body: {},
+    });
+  };
+  const todos = async () => {
+    const response = await w.request(w.hr.id, 'GET', `${EMP}/activation-todos`);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { items: { id: string; activation: { failureReason: string | null } }[] }).items;
+  };
+  const failures = (businessId: string) =>
+    withTenant(db, tenant.id, (tx) =>
+      tx
+        .select({ trigger: attempts.trigger, reason: attempts.reason, detail: attempts.detail })
+        .from(attempts)
+        .where(
+          and(eq(attempts.tenantId, tenant.id), eq(attempts.businessId, businessId), eq(attempts.outcome, 'failed')),
+        )
+        .orderBy(attempts.attemptNo),
+    );
+  return {
+    w,
+    api,
+    employee,
+    from,
+    to,
+    head,
+    restrict,
+    unrestrict,
+    rename,
+    state,
+    submit,
+    direct,
+    late,
+    approveAt,
+    approveRaw,
+    placeOf,
+    counts,
+    audits,
+    draft,
+    editDraft,
+    forwardRows,
+    failures,
+    runScheduler,
+    retry,
+    todos,
+  };
+}
+
+export type MultiLateScene = Awaited<ReturnType<typeof multiLateScene>>;

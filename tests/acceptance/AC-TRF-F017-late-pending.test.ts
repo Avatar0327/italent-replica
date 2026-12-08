@@ -45,27 +45,31 @@ it.each(['2026-10-01', '2026-10-08'])('DEC-195 三笔迟到申请按原计划传
     await w.apply(person.employee.id, '2026-10-05', { place: 'A' }),
     `${approvalDate}T04:00:00Z`,
   );
-  // F-036 S5′（去掉条件 b）：C 的区间含在途的 A、B，C 自动重建后直接落地；B 随后落地。A 排在 C 的落地之后，
-  // 属于同周期内第二次重建（设计 §10.2 条件 g），仍记需重建——这一半留给 S6′，A 落地后的三笔传播见文末 todo。
-  expect(await w.runScheduler('2026-10-09T01:00:00Z')).toMatchObject({
-    failed: [a.id],
-    activated: [c.id, b.id],
-    errors: [],
-  });
-  expect(await w.business(a.id)).toMatchObject({
-    status: 'approved',
-    activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
-  });
-  for (const target of [c, b]) {
-    expect(await w.business(target.id)).toMatchObject({ status: 'effective', effectiveDate: '2026-10-09' });
-  }
+  // F-036 S6′（去掉条件 g，设计 §6.8）：C 的区间含在途的 A、B，C 自动重建后落地；B 随后落地；A 排在 C 的落地之后，
+  // 是同周期内第二次重建，现在同样自动落地。三笔都在同一次调度里生效，没有失败待办，也不需要 HR 重试。
+  const scheduled = await w.runScheduler('2026-10-09T01:00:00Z');
+  expect(scheduled).toMatchObject({ failed: [], errors: [] });
+  expect([...scheduled.activated].sort()).toEqual([a.id, b.id, c.id].sort());
   expect((await w.session.records(person.employee.id, '2026-10-09')).map((r) => r.id)).toEqual([
     person.hire.id,
     c.id,
+    a.id,
     b.id,
   ]);
+  // 向后更新按原计划传播：B 的工作地与 A 的“变动前”（C 的 原地点）一致，随 A 变成 A；C 不变。
+  for (const [target, place] of [
+    [c, '原地点'],
+    [a, 'A'],
+    [b, 'A'],
+  ] as const) {
+    expect(await w.business(target.id)).toMatchObject({
+      status: 'effective',
+      effectiveDate: '2026-10-09',
+      fields: { place },
+      activation: { status: 'succeeded' },
+    });
+  }
+  expect((await w.auditEvents(b.id)).filter((e) => e.action === 'employment.forward-update')).toEqual([
+    expect.objectContaining({ after: { place: 'A' } }),
+  ]);
 });
-
-// 原断言（S5′ 之前）：HR 依次重试 A、C 后三者 [hire, C, A, B] 按原计划日排序、B 的工作地随 A 向后传播为 'A'、
-// B 只有一条 forward-update 审计。A 在 C 之后的第二次重建属于 S6′（条件 g），S6′ 落地后恢复这条断言。
-it.todo('DEC-195 三笔迟到申请按原计划传播字段：C 落地后 A 经第二次重建落地（F-036 S6′）');

@@ -3,7 +3,8 @@
  * - 设计 §10.2 条件 b 取消：区间 [计划日, 实际执行日) 内的其他申请（草稿 / 审批中 / 已驳回 / 已批准未落地）、
  *   已落地的直接调动 / 转正，都不再记需重建，迟到执行自动重建并落地——在途申请是向后更新的候选，值对不上就原样保留；
  * - 两笔带联动的迟到调动（含同一下属上的联动）按计划日先后都落地，不再挂起 / 失败，跨对象结果与按期执行一致；
- * - 仍记 REBUILD_REQUIRED 的只有离职 / 退休等仍由 HR 处理的区间记录（条件 g、h 与离职属 S6′ 范围）；
+ * - S6′：条件 g 取消（多笔迟到自动重建）；L 之前已有生效的离职 / 退休时，L 不落地并记 LATE_AFTER_TERMINATION（设计 §6.9），
+ *   离职 / 退休本身迟到（条件 h）仍由 HR 处理，不在本文件；
  * - 区间内记录超过上限时 lateWindowBlockers 仍截断并标记 truncated（该函数仍用于其余阻断判断）。
  */
 import { randomUUID } from 'node:crypto';
@@ -18,7 +19,6 @@ import { activationWorld, type ActivationWorld } from './AC-TRF-activation-suppo
 import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
-const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
 const STATES = ['draft', 'in_review', 'rejected', 'approved'] as const;
 type State = (typeof STATES)[number];
 const UNMATERIALIZED = ['draft', 'in_review', 'rejected'] as const;
@@ -165,36 +165,6 @@ async function writeTrace(w: ActivationWorld, employeeId: string) {
         WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid ORDER BY seq`),
     ),
   }));
-}
-
-async function expectRebuildRequired(
-  w: ActivationWorld,
-  late: { id: string },
-  blockerIds: readonly string[],
-  window: { planned: string; execution: string },
-  failures = 1,
-) {
-  expect((await w.business(late.id)).activation).toMatchObject({
-    status: 'failed',
-    failureReason: REBUILD_REQUIRED,
-    failureCount: failures,
-  });
-  expect((await w.todos()).find((item) => item.id === late.id)?.activation).toMatchObject({
-    status: 'failed',
-    failureReason: REBUILD_REQUIRED,
-  });
-  const events = await w.auditEvents(late.id);
-  const failed = events.filter((event) => event.action === 'employment.activation.failed');
-  expect(failed).toHaveLength(failures);
-  const last = failed.at(-1)!;
-  expect(last.after).toMatchObject({
-    reason: REBUILD_REQUIRED,
-    detail: { plannedEffectiveDate: window.planned, executionDate: window.execution, truncated: false },
-  });
-  const blockers = (last.after!.detail as { blockers: { id: string }[] }).blockers.map((item) => item.id);
-  expect(blockers.sort()).toEqual([...blockerIds].sort());
-  // 被拒绝的迟到执行不改期、不追加载荷版本。
-  expect(events.some((event) => event.action === 'employment.transfer.rescheduled')).toBe(false);
 }
 
 /** S5′ 整单拒绝（DEC-178、DEC-1016）：审批人没有任职范围，值匹配会改写的候选对其不可见 → 零写入，记 RULE_REJECTED。 */
@@ -379,11 +349,25 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
     expect(events.some((event) => event.action === 'employment.activation.failed')).toBe(false);
     return;
   }
-  // 离职 / 退休在 L 之前仍由 HR 处理（S5′ 不改，设计 §10.2 与 S6′ 范围）。
+  // 离职 / 退休在 L 之前（S6′，设计 §6.9）：L 按实际执行日排在已生效的离职之后，不落地并记 LATE_AFTER_TERMINATION；
+  // 原断言是 REBUILD_REQUIRED + blockers=[离职]，两条入口都不改任何数据，离职保持不变。
   const before = await snapshot(w, person.employee.id);
   if (entry === 'approval') expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
   else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
-  await expectRebuildRequired(w, late, [other.id], { planned: '2026-10-05', execution: '2026-10-10' });
+  expect((await w.business(late.id)).activation).toMatchObject({
+    status: 'failed',
+    failureReason: 'LATE_AFTER_TERMINATION',
+    failureCount: 1,
+  });
+  const failed = (await w.auditEvents(late.id)).filter((event) => event.action === 'employment.activation.failed');
+  expect(failed).toHaveLength(1);
+  expect(failed[0]!.after).toMatchObject({
+    reason: 'LATE_AFTER_TERMINATION',
+    detail: { plannedEffectiveDate: '2026-10-05', executionDate: '2026-10-10' },
+  });
+  expect((await w.auditEvents(late.id)).some((event) => event.action === 'employment.transfer.rescheduled')).toBe(
+    false,
+  );
   expect(await snapshot(w, person.employee.id)).toEqual(before);
   expect(await w.session.record(other.id, '2026-10-10')).toMatchObject({ id: other.id, isCurrent: true });
 });

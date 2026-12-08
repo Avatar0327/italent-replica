@@ -123,8 +123,8 @@ it('AC-ORG-32 迟到改期保留人工更正及实际执行日之后的组织调
   expect(later.fields).toEqual({ ...future.fields, place: '调动地点' });
 });
 
-it('AC-ORG-32 后补调动曾传播到组织调整：前一笔迟到已重建过组织调整，后一笔迟到属第二次重建，仍记 REBUILD_REQUIRED', async () => {
-  // 第二次重建（设计 §10.2 条件 g）归 S6′；这里钉住 S5′ 不改变它。
+it('AC-ORG-32 后补调动曾传播到组织调整：前一笔迟到已重建过组织调整，后一笔迟到的第二次重建同样自动落地（S6′）', async () => {
+  // 第二次重建（设计 §10.2 条件 g）由 S6′ 放开：不再记 REBUILD_REQUIRED，组织调整保留重建结果。
   const w = await activationWorld(database().db, 'org32propagated');
   const person = await w.hired();
   const finalOrg = await w.session.org('最终部门', { establishedOn: '2026-01-01' });
@@ -134,10 +134,14 @@ it('AC-ORG-32 后补调动曾传播到组织调整：前一笔迟到已重建过
       { kind: 'transfer', mode: 'direct', effectiveDate: date, fields: { departmentId } },
       (await w.session.getEmployee(person.employee.id)).revision,
     );
-  await transfer('2026-10-05', w.to.id);
+  const first = await transfer('2026-10-05', w.to.id);
   await rename(w, w.to);
   const last = await transfer('2026-10-06', finalOrg.id);
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
-  expect(run).toMatchObject({ failed: [last.id], errors: [] });
-  expect((await w.business(last.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
+  expect(run).toMatchObject({ failed: [], errors: [] });
+  expect(run.activated).toEqual(expect.arrayContaining([last.id]));
+  for (const target of [first, last])
+    expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.business(last.id)).fields).toMatchObject({ departmentId: finalOrg.id });
+  expect((await w.todos()).map((item) => item.id)).toEqual([]);
 });
