@@ -452,6 +452,7 @@ export async function activateIfDue(
   tx: Tx,
   ctx: EmploymentContext,
   businessId: string,
+  actor?: RebuildActor,
 ): Promise<ExitActivationResult | null> {
   const [head] = rowsOf<{ revision: number; effectiveDate: string }>(
     await tx.execute(sql`SELECT b.revision, p.effective_date::text AS "effectiveDate"
@@ -463,7 +464,8 @@ export async function activateIfDue(
   if (!head) throw new AppError('NOT_FOUND', '任职业务不存在');
   const planned = await loadPlannedEffectiveDate(tx, ctx.tenantId, businessId, head.effectiveDate);
   if (tenantLocalDate(ctx.now, ctx.timezone) < planned) return null;
-  return activateExit(tx, { ...ctx, expectedRevision: Number(head.revision) }, businessId, { trigger: 'approval' });
+  const scoped = { ...ctx, expectedRevision: Number(head.revision) };
+  return activateExit(tx, scoped, businessId, { trigger: 'approval', actor });
 }
 
 /**

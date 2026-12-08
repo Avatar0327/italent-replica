@@ -34,8 +34,8 @@ describe('AC-EXIT-F036-05 迟到离职：受限审批人的回执口径（DEC-11
     const actual = await receipt(withHidden);
     expect(actual).toEqual(expected);
     expect(actual).toMatchObject({ approval: { status: 200 }, business: { status: 'effective', activation: null } });
-    // 草稿仍在原处，没有被这次落地改写；离职已落到时间轴上
-    expect((await withHidden.w.business(withHidden.draft!.id)).status).toBe('draft');
+    // 离职落地后按既有离职效果（DEC-626）作废该员工最后工作日之后的在途申请；离职已落到时间轴上
+    expect((await withHidden.w.business(withHidden.draft!.id)).status).toBe('voided');
     expect((await withHidden.state()).timeline.map(({ id }) => id)).toContain(withHidden.leave.id);
   });
 

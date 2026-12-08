@@ -10,6 +10,7 @@ import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
 import { lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
+import { operatorVisibleWindow } from './late-window-visible.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -115,7 +116,12 @@ export async function beginLanding(
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
-  const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a);
+  const fullWindow = await lateWindowBlockers(tx, ctx, business, p, a);
+  // 条件 h（离职 / 退休）：对真实注入的受限操作人只计其可见的拦路项（DEC-1147）；系统与未注入身份仍计全部。
+  const baselineWindow =
+    rebuild || actor === EMPTY_ACTOR
+      ? fullWindow
+      : await operatorVisibleWindow(tx, ctx, business.employeeId, actor, fullWindow);
   const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow, actor) : undefined;
   const late = { p, a, baselineWindow, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
