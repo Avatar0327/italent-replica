@@ -3417,7 +3417,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#confirmedOnly': ['f5b48944a301', '214f3a441968'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#derivedFieldsOf': ['93251f5bf5f3', '857e00fde4b1'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#derivedMapsOf': ['7802ead62640', '58ee03f34988'],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#foldedOf': ['673075864cc4', 'bc990ea7ac3b'],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#foldedOf': ['2e54597da926', 'bc990ea7ac3b'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#followingRecords': ['06ef43b68d2d', 'd55af84b5d6b'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#inflightWithinLimit': ['7c8d4b24b89f', 'c1b1be301ce1'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#isLateOrigin': ['fa62970e9005', 'a02fb1b50125'],
