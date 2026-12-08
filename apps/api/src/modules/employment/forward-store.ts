@@ -130,6 +130,8 @@ export async function auditForwardTarget(
   next: EmploymentPayloadRow,
   changes: readonly ForwardFieldChange[],
   sourceVersionNo?: number,
+  /** 迟到执行触发的向后更新另记触发来源、计划日 / 实际执行日等（F-036 §8，DEC-269）。 */
+  extraMeta: Readonly<Record<string, unknown>> = {},
 ): Promise<void> {
   sourceVersionNo ??= (await latestForwardSourceVersion(tx, ctx, next.triggerBusinessId ?? null))?.versionNo;
   await tx.execute(sql`
@@ -145,6 +147,6 @@ export async function auditForwardTarget(
     Object.fromEntries(changes.map((change) => [change.field, change.before])),
     Object.fromEntries(changes.map((change) => [change.field, change.after])),
     next.id,
-    { sourceVersionNo: sourceVersionNo ?? null },
+    { sourceVersionNo: sourceVersionNo ?? null, ...extraMeta },
   );
 }

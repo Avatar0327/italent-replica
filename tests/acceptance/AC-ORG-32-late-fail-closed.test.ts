@@ -2,6 +2,8 @@
  * DEC-278③：F-036 完成迟到重建前，迟到执行按窄口径 fail-closed——[计划日, 实际执行日) 内同一员工另有其他任职版本或
  * 业务（组织调整、其他调动、离职、未落地申请）时拒绝执行，记“生效失败：需重建，待 HR 处理”（REBUILD_REQUIRED）、
  * 写审计并进入 HR 待办；区间内没有其他记录的简单迟到照常顺延到实际执行日（DEC-186）。
+ * F-036 S5′（DEC-1128）：独立业务与未落地申请不再挡落地，改为值匹配向后更新；这里只保留仍需重建的离职区间，
+ * 其余各例改为断言直接落地、区间内记录的值按匹配结果保留或替换。
  */
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -88,7 +90,7 @@ it('AC-ORG-38 区间内只有纯复制组织调整：直接未来调动定时顺
 });
 
 it.each(['draft', 'in_review'] as const)(
-  'AC-ORG-32 区间内有未落地的调动申请（%s）：拒绝执行并记需重建',
+  'AC-ORG-32 区间内有未落地的调动申请（%s）：S5′ 起直接落地，申请值对不上就原样保留',
   async (state) => {
     const w = await activationWorld(database().db, `org32fc${state}`);
     const person = await w.hired();
@@ -101,9 +103,10 @@ it.each(['draft', 'in_review'] as const)(
             (await w.session.getEmployee(person.employee.id)).revision,
           )
         : await w.apply(person.employee.id, '2026-10-08', { place: '申请地点' });
-    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
-    await expectRebuildRequired(w, late, [application.id]);
-    expect((await w.business(application.id)).status).toBe(state);
+    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
+    expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
+    // 申请的工作地“申请地点”不是前驱值，按值匹配不命中：状态与载荷都不变。
+    expect(await w.business(application.id)).toMatchObject({ status: state, fields: { place: '申请地点' } });
   },
 );
 
@@ -126,23 +129,17 @@ it('AC-ORG-32 区间内有离职：不再按 DEC-252① 兜底失败，而是记
   });
 });
 
-it('AC-ORG-32 多笔迟到：前一笔区间内含后一笔 → 需重建；后一笔区间为空照常顺延；HR 重试前一笔后按原计划日排序', async () => {
+it('AC-ORG-32 多笔迟到：前一笔区间内含后一笔 → S5′ 起两笔都直接落地并按原计划日排序', async () => {
   const w = await activationWorld(database().db, 'org32fcmulti');
   const finalOrg = await w.session.org('最终部门', { establishedOn: '2026-01-01' });
   const person = await w.hired();
   const first = await lateTransfer(w, person.employee.id, w.to.id, '2026-10-05');
   const second = await lateTransfer(w, person.employee.id, finalOrg.id, '2026-10-07');
-  // 已落地的直接调动按 DEC-173 只提醒：成功的不进入 activated，失败的仍记 failed。
-  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [first.id], errors: [] });
-  expect((await w.business(second.id)).activation).toMatchObject({ status: 'effective' });
-  await expectRebuildRequired(w, first, [second.id]);
-  expect((await w.session.records(person.employee.id, '2026-10-10')).find((r) => r.isCurrent)).toMatchObject({
-    id: second.id,
-    effectiveDate: '2026-10-10',
+  // 前一笔的区间里有后一笔（独立业务）：按值匹配向后更新，不再记需重建；已落地的直接调动不进入 activated（DEC-173）。
+  expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({
+    failed: [],
+    errors: [],
   });
-  // 后一笔离开区间后，前一笔成为简单迟到：HR 重试成功，同日按原计划日排在后一笔之前（DEC-195①）。
-  const retried = await w.retry(first, '2026-10-10T02:00:00Z');
-  expect(retried.status, await retried.clone().text()).toBe(200);
   const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
     (r) => r.effectiveDate === '2026-10-10',
   );
@@ -150,6 +147,7 @@ it('AC-ORG-32 多笔迟到：前一笔区间内含后一笔 → 需重建；后�
   expect(sameDay.find((r) => r.isCurrent)).toMatchObject({ id: second.id, fields: { departmentId: finalOrg.id } });
   expect(departmentBefore(await w.session.record(second.id, '2026-10-10'))).toBe(w.to.id);
   expect((await w.business(first.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.business(second.id)).activation).toMatchObject({ status: 'effective' });
 });
 
 it('AC-ORG-32 区间内没有其他记录：简单迟到照常顺延到实际执行日', async () => {

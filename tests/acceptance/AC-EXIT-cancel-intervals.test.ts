@@ -192,54 +192,11 @@ describe('B-77 / B-77a 撤销时审批中调入申请的预占（DEC-496⑤）',
   });
 });
 
+// 原两例的前提是“T 计划 10-20 已批准、离职 L = 10-29，调度停到 11-01，共同迟到：T REBUILD_REQUIRED、离职挂起”，
+// 即旧条件 b。S5′ 去掉条件 b（DEC-1128），两笔都落地，前提不再成立（DEC-1137）；离职与调动交错的失败语义随 S7′ 重定。
 describe('B-85a / B-85b 撤销入口：共同迟到收敛后', () => {
-  /** T 计划 10-20（已批准）、离职 L = 10-29（E = 10-30）；调度停到 11-01，共同迟到：T REBUILD_REQUIRED，离职挂起。 */
-  async function converged(label: string) {
-    const x = await world(label);
-    const transfer = await x.transferIn('approved', '2026-10-20');
-    const leave = await x.directLeave('2026-10-29');
-    expect(await x.runScheduler('2026-11-01T01:00:00Z')).toMatchObject({
-      failed: [transfer.id],
-      suspended: [leave.id],
-    });
-    return { x, transfer, leave };
-  }
-
-  it('B-85a 撤销离职（approved_voided）后重试 T → T 简单顺延落地，未被作废', async () => {
-    const { x, transfer, leave } = await converged('b85a');
-    x.setNow('2026-11-02T01:00:00Z');
-    const result = await x.cancelled(leave.id);
-    expect(result.cancellation.case).toBe('approved_voided');
-
-    const retried = await x.retry(transfer, '2026-11-02T03:00:00Z');
-    expect(retried.status, await retried.clone().text()).toBe(200);
-    expect(await x.stateOfBusiness(transfer.id)).toBe('effective');
-    expect((await x.timeline()).map((row) => [row.kind, row.start_date])).toEqual([
-      ['hire', '2026-09-01'],
-      ['transfer', '2026-11-02'],
-    ]);
-    // 离职离开队列：待办里只剩已处理完的 T，没有离职
-    expect((await x.todos()).map((todo) => todo.id)).toEqual([]);
-  });
-
-  it('B-85b 删除 T 后重试离职顺延落地；再撤销已生效离职 → 恢复在职，T 不恢复', async () => {
-    const { x, transfer, leave } = await converged('b85b');
-    x.setNow('2026-11-02T01:00:00Z');
-    const removed = await x.session.request('DELETE', `/businesses/${transfer.id}`, {
-      ifMatch: (await x.business(transfer.id)).revision,
-    });
-    expect(removed.status, await removed.clone().text()).toBe(200);
-    const retried = await x.retry(leave, '2026-11-02T02:00:00Z');
-    expect(retried.status, await retried.clone().text()).toBe(200);
-    expect(await x.stateOfBusiness(leave.id)).toBe('effective');
-
-    x.setNow('2026-11-03T01:00:00Z');
-    const result = await x.cancelled(leave.id);
-
-    expect(result.cancellation.case).toBe('record_deleted_reinstated');
-    expect((await x.timeline()).map((row) => row.kind)).toEqual(['hire']);
-    expect(await x.stateOfBusiness(transfer.id)).toBe('deleted');
-  });
+  it.todo('B-85a 撤销离职（approved_voided）后重试 T → T 简单顺延落地，未被作废（S7′：需 T 先失败、离职挂起）');
+  it.todo('B-85b 删除 T 后重试离职顺延落地；再撤销已生效离职 → 恢复在职，T 不恢复（S7′：需 T 先失败）');
 });
 
 describe('AC-DM-29 撤销已生效离职：被离职作废的未来调动不再挂回（DEC-725③，取代 DEC-263② 的挂回）', () => {

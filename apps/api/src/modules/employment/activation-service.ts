@@ -149,12 +149,7 @@ export async function activateDueBusinesses(
       if (outcome.outcome === 'failed') {
         result.failed.push(item.id);
         if (item.id !== retryBusinessId || outcome.reason !== REBUILD_REQUIRED) attempted.add(item.id);
-        unresolved.push({
-          ...item,
-          lastOutcome: 'failed',
-          lastReason: outcome.reason,
-          lastBlockerIds: failureBlockerIds(outcome.detail),
-        });
+        unresolved.push(failedItem(item, outcome.reason, outcome.detail));
       } else if (outcome.outcome === 'suspended') {
         result.suspended.push(item.id);
         unresolved.push({ ...item, lastOutcome: 'suspended', lastBlockedBy: outcome.blockedByBusinessId });
@@ -167,18 +162,15 @@ export async function activateDueBusinesses(
       result.failed.push(item.id);
       if (item.id !== retryBusinessId || failure.reason !== REBUILD_REQUIRED) attempted.add(item.id);
       // 队列项是失败前读出的：带上本次失败原因与 blockers，后序才能按设计 §2.5 判断是否豁免。
-      if (!item.reminderOnly)
-        unresolved.push({
-          ...item,
-          lastOutcome: 'failed',
-          lastReason: failure.reason,
-          lastBlockerIds: failureBlockerIds(failure.detail),
-        });
+      if (!item.reminderOnly) unresolved.push(failedItem(item, failure.reason, failure.detail));
       continue;
     }
     await recordActivationAttempt(tx, ctx, item, { outcome: 'effective', trigger });
-    // 无联动直接业务早已落地；复查不改其他业务载荷，无需重读或再次报告为新生效。
-    if (item.reminderOnly) continue;
+    // 无联动直接业务不再报告为新生效；迟到落地的向后更新可能改写其后申请，只刷新后序队列项（不重置遍历）。
+    if (item.reminderOnly) {
+      queue = await refreshQueueAfter(tx, ctx, employeeId, queue, index);
+      continue;
+    }
     result.activated.push(item.id);
     // 已生效的这条离开队列；其后申请的 revision / 载荷可能被向后更新改写，从头重读。
     queue = await dueQueue(tx, ctx, employeeId);
@@ -186,6 +178,21 @@ export async function activateDueBusinesses(
     index = -1;
   }
   return result;
+}
+
+function failedItem(item: PendingActivation, reason: string, detail: Parameters<typeof failureBlockerIds>[0]) {
+  return { ...item, lastOutcome: 'failed' as const, lastReason: reason, lastBlockerIds: failureBlockerIds(detail) };
+}
+
+async function refreshQueueAfter(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  queue: readonly PendingActivation[],
+  index: number,
+) {
+  const fresh = new Map((await dueQueue(tx, ctx, employeeId)).map((entry) => [entry.id, entry]));
+  return queue.map((entry, position) => (position <= index ? entry : (fresh.get(entry.id) ?? entry)));
 }
 
 /**

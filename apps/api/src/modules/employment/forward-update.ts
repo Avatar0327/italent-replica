@@ -65,7 +65,7 @@ export interface ForwardPlan {
   readonly skipped: { readonly businessId?: string; readonly reason: string; readonly fields?: string[] }[];
   readonly wholeRecordSkips: WholeRecordSkip[];
 }
-const TARGET_LIMIT = 1000;
+export const TARGET_LIMIT = 1000;
 
 /** 已落地的源记录（生效、编辑）按其时间轴位置比较；尚未落地（预览新增）视为生效日当天最后一条。 */
 async function sourceOrder(tx: Tx, ctx: EmploymentContext, source: ForwardSource): Promise<number | null> {

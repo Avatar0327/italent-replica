@@ -303,8 +303,8 @@ export async function approvalWorld(db: Db, label: string, fixed: FixedIds = {})
     );
   }
 
-  async function hire(employeeId: string, fields: Record<string, unknown>) {
-    const body = { kind: 'hire', mode: 'direct', effectiveDate: '2020-01-01', fields };
+  async function hire(employeeId: string, fields: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+    const body = { kind: 'hire', mode: 'direct', effectiveDate: '2020-01-01', fields, ...extra };
     return json<{ id: string; employeeRevision: number }>(
       await request(hr.id, 'POST', `/api/tenant/employment/employees/${employeeId}/businesses`, {
         ifMatch: 1,
@@ -344,7 +344,7 @@ export async function approvalWorld(db: Db, label: string, fixed: FixedIds = {})
   async function application(
     employeeId: string,
     fields: Record<string, unknown>,
-    options: { kind?: string; effectiveDate?: string; actor?: string } = {},
+    options: { kind?: string; effectiveDate?: string; actor?: string; extra?: Record<string, unknown> } = {},
   ) {
     return json<{ id: string; revision: number; status: string }>(
       await request(options.actor ?? hr.id, 'POST', `/api/tenant/employment/employees/${employeeId}/businesses`, {
@@ -354,6 +354,7 @@ export async function approvalWorld(db: Db, label: string, fixed: FixedIds = {})
           mode: 'application',
           effectiveDate: options.effectiveDate ?? APV_TODAY,
           fields,
+          ...options.extra,
         },
       }),
       201,
