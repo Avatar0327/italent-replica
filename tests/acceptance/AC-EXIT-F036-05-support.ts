@@ -5,6 +5,7 @@
 import { and, employmentActivationAttempts as attempts, eq, sql, withTenant } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
 import { approvalWorld, transferScene, type InstanceView } from './AC-APV-support.js';
+import { insertPartTimeRequest } from './AC-PT-support.js';
 import { installExitSeeds } from './AC-EXIT-support.js';
 import { landingState } from './AC-ORG-38-support.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
@@ -34,13 +35,23 @@ export const stripIds = (value: unknown): unknown =>
  * hidden：区间内再有一条同员工的调动草稿（计划日 10-08，晚于 L 创建）；`hidden` 部门在调入部门（受限范围外），
  * `visible` 部门在调出部门（受限范围内）。
  */
-export async function lateLeaveScene(db: Db, label: string, hidden: Hidden, draftDate = '2026-10-08') {
+export async function lateLeaveScene(
+  db: Db,
+  label: string,
+  hidden: Hidden,
+  draftDate = '2026-10-08',
+  kind: 'leave' | 'retirement' = 'leave',
+) {
   const w = await approvalWorld(db, label);
   const s = await transferScene(w);
   await installExitSeeds(w.db, w.tenant.id);
   await w.publishedProcess({
-    approvalType: 'leave',
-    conditions: { items: [{ no: 1, field: 'processCode', operator: 'eq', value: 'DimissionProcessNew' }] },
+    approvalType: kind,
+    conditions:
+      kind === 'leave'
+        ? { items: [{ no: 1, field: 'processCode', operator: 'eq', value: 'DimissionProcessNew' }] }
+        : { items: [] },
+    ...(kind === 'retirement' ? { isFallback: true } : {}),
     nodes: [
       {
         key: 'out_head',
@@ -53,19 +64,23 @@ export async function lateLeaveScene(db: Db, label: string, hidden: Hidden, draf
   });
   const employeeId = s.subject.employeeId;
   const current = await w.json<{ revision: number }>(await w.request(w.hr.id, 'GET', `${EMP}/employees/${employeeId}`));
-  const leave = await w.json<{ id: string; revision: number }>(
-    await w.request(w.hr.id, 'POST', `${EMP}/employees/${employeeId}/businesses`, {
-      ifMatch: current.revision,
-      body: {
-        kind: 'leave',
-        mode: 'application',
-        lastWorkDate: '2026-10-05',
-        fields: {},
-        exit: { exitTypeCode: 'voluntary' },
-      },
-    }),
-    201,
-  );
+  const created =
+    kind === 'leave'
+      ? await w.request(w.hr.id, 'POST', `${EMP}/employees/${employeeId}/businesses`, {
+          ifMatch: current.revision,
+          body: {
+            kind: 'leave',
+            mode: 'application',
+            lastWorkDate: '2026-10-05',
+            fields: {},
+            exit: { exitTypeCode: 'voluntary' },
+          },
+        })
+      : await w.request(w.hr.id, 'POST', `${EMP}/retirements/employees/${employeeId}`, {
+          ifMatch: current.revision,
+          body: { mode: 'application', lastWorkDate: '2026-10-05' },
+        });
+  const leave = await w.json<{ id: string; revision: number }>(created, 201);
   const instance = await w.submit(leave);
   const task = w.pending(instance)[0]!;
   const draft =
@@ -127,9 +142,14 @@ export async function lateLeaveScene(db: Db, label: string, hidden: Hidden, draf
     const response = await api.request('GET', path, w.as(s.outHead.userId));
     return { status: response.status, body: (await response.json()) as unknown };
   };
+  /** 生效待办列表（受限审批人按当前数据范围读，全范围 HR 另传 actor）。 */
+  const activationTodos = async (actor = s.outHead.userId) => {
+    const response = await api.request('GET', `${EMP}/activation-todos`, w.as(actor));
+    return { status: response.status, body: (await response.json()) as { items: Record<string, unknown>[] } };
+  };
   const reads = async () => ({
     generic: await read(`${EMP}/businesses/${leave.id}`),
-    exit: await read(`${EMP}/exits/${leave.id}`),
+    exit: await read(`${EMP}/${kind === 'leave' ? 'exits' : 'retirements'}/${leave.id}`),
   });
   /** 关闭“离职生效时终止在途调动”：区间内的草稿不被作废，窗口判定与作废台账互不干扰（DEC-725）。 */
   const keepApplications = () =>
@@ -189,10 +209,33 @@ export async function lateLeaveScene(db: Db, label: string, hidden: Hidden, draf
     w.setNow(`${DAY}T01:00:00Z`);
     return transfer;
   };
+  /** 区间内一张同员工的未办结兼职申请（新增，开始日晚于 L′ 所以离职生效必作废）；部门决定受限读者看不看得见。 */
+  const partTimeRequest = (departmentId: string) =>
+    withTenant(db, w.tenant.id, (tx) =>
+      insertPartTimeRequest(tx, {
+        tenantId: w.tenant.id,
+        employeeId,
+        initiatorUserId: w.hr.id,
+        departmentId,
+        requestType: 'add',
+        state: 'draft',
+        startDate: '2026-10-20',
+      }),
+    );
+  /** 离职单上的作废台账行（实际作废的证据，与读者可见性无关）。 */
+  const voidedLedger = () =>
+    withTenant(db, w.tenant.id, async (tx) =>
+      rowsOf<{ kind: string; target_id: string }>(
+        await tx.execute(sql`SELECT kind, target_id::text FROM exit_effects WHERE tenant_id=${w.tenant.id}
+          AND business_id=${leave.id}::uuid AND kind='part_time_request_voided' ORDER BY target_id`),
+      ),
+    );
   return {
     w,
     s,
     leave,
+    partTimeRequest,
+    voidedLedger,
     ids: {
       leave: leave.id,
       employee: employeeId,
@@ -205,6 +248,7 @@ export async function lateLeaveScene(db: Db, label: string, hidden: Hidden, draf
     },
     read,
     reads,
+    activationTodos,
     keepApplications,
     seed,
     land,
