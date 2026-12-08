@@ -245,10 +245,11 @@ export async function authorizeEstablishment(
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw establishmentMissing();
-  // 旧侧取库里编辑前的组织明细，新侧取本次候选（审批批量编辑同批改了上级时，不得仍按旧上级判范围）
+  // 旧侧取库里编辑前的组织明细；新侧取本次候选（同批改了上级时不得仍按旧上级），改绑目标另须编辑前可达（不凭判重确认范围外的行）
   const sides = await Promise.all([
     change.before ? establishmentOrganizations(tx, change.before) : [],
     change.after ? establishmentOrganizations(tx, change.after, candidate) : [],
+    change.after && candidate ? establishmentOrganizations(tx, change.after) : [],
   ]);
   const orgIds = sides.flat();
   try {
