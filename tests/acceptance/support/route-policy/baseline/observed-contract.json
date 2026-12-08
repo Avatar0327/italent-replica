@@ -5607,6 +5607,7 @@
           "readPageContext"
         ],
         "scope": [
+          "employment scope",
           "readPageContext"
         ]
       }
@@ -6454,6 +6455,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -6488,6 +6490,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -6517,6 +6520,7 @@
           "readPageContext"
         ],
         "scope": [
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -7255,6 +7259,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -7292,6 +7297,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "scope.all",
@@ -7355,6 +7361,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "resolveModuleScope",
@@ -13365,6 +13372,7 @@
           "ownRecords / ownApplications"
         ],
         "scope": [
+          "employment scope",
           "employment visibility",
           "scope.all",
           "scopeSql"
@@ -13457,6 +13465,7 @@
           "ownRecords / ownApplications"
         ],
         "scope": [
+          "employment scope",
           "employment visibility",
           "scope.all",
           "scopeSql"
@@ -35306,6 +35315,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "scope.all",
