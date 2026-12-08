@@ -1607,7 +1607,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
     addOrgItem: '95e0329e0b0d',
-    deleteOrgItem: '2f6fcb638432',
+    deleteOrgItem: 'a52cc7cd3f24',
     patchOrgItem: 'df5a15d65205',
     rewrite: '1c1fef172fd2',
   },
@@ -3789,7 +3789,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/head-change.ts#generate': '51a622d38bee',
   'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': '1a4bec8a03d2',
   'apps/api/src/modules/org-adjustment/org-items.ts#addOrgItem': '7531955a0992',
-  'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': '08c3e4201a1f',
+  'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': '569aca4a24e1',
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': '851076370473',
   'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': '890bf4972e68',

@@ -1125,6 +1125,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': [
     'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#syncDeactivationRows',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#persistEstablishment',
     'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows',
     'apps/api/src/modules/org-adjustment/item-tree.ts#assertPlan',
     'apps/api/src/modules/org-adjustment/item-tree.ts#loadWorld',
