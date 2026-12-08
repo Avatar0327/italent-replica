@@ -6,6 +6,12 @@ import { establishmentAssessment } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo } from './context.js';
 import { loadFieldOrigins } from './field-origin-store.js';
 import { TARGET_LIMIT } from './forward-update.js';
+
+/**
+ * 在途候选的扫描上限。向后更新的目标上限按“实际被值匹配并通过授权的目标”计（F-640 第 2 轮 P2-1）：不命中的候选
+ * 不是目标，不占名额也不进授权，所以扫描要覆盖整个候选集；候选多到超过这个扫描上限时判不了，才按保守口径需重建。
+ */
+export const INFLIGHT_SCAN_LIMIT = 10_000;
 import {
   applyForwardChanges,
   matchingForwardChanges,
@@ -147,7 +153,7 @@ export async function countLateInflight(
   business: { readonly id: string; readonly employeeId: string },
   cycle: string,
   a: string,
-  limit = TARGET_LIMIT,
+  limit = INFLIGHT_SCAN_LIMIT,
 ) {
   const [row] = rowsOf<{ total: number }>(
     await tx.execute(sql`SELECT count(*)::int AS total FROM
@@ -173,7 +179,7 @@ export async function lateInflightDepartments(
   );
 }
 
-/** 在途申请候选。数量已由 `countLateInflight` 在规划入口把关；这里的上限只是兜底，不静默截断。 */
+/** 在途申请候选。候选数已由 `countLateInflight` 对 `INFLIGHT_SCAN_LIMIT` 把关；这里的上限只是兜底，不静默截断。 */
 async function inflightRows(
   tx: Tx,
   ctx: EmploymentContext,
@@ -184,10 +190,10 @@ async function inflightRows(
   const rows = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
     SELECT p.*,s.state ${inflightFilter(ctx, business, cycle, a)}
-    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${TARGET_LIMIT + 1}
+    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${INFLIGHT_SCAN_LIMIT + 1}
   `),
   );
-  if (rows.length > TARGET_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
+  if (rows.length > INFLIGHT_SCAN_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
   return rows.map((raw) => {
     const { state, ...row } = camelRow(raw);
     return {
@@ -292,34 +298,49 @@ export async function planLateInflight(
   a: string,
   late: LateForward,
   actor: RebuildActor,
+  /** 在途目标还能占的名额（上限 − 已落地值匹配候选）；超出时 `overflow` 为真，由调用方在全部授权之后以需重建回执处理。 */
+  capacity = TARGET_LIMIT,
 ) {
   const targets: LateInflight[] = [];
   const skips: LateSkip[] = [];
-  if (!late.changes.length) return { targets, skips };
+  if (!late.changes.length) return { targets, skips, overflow: false };
   const cache = new Map<string, boolean>();
+  const authorized = new Set<string>();
+  const perBusiness = actor.kind !== 'system' && !!actor.scope?.terms?.some((term) => term.dimension === 'using_user');
   for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
     if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
     const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
     if (!accepted.length) continue;
     const next = applyForwardChanges(payload, accepted);
     // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。
-    await requireRebuildScope(
-      tx,
-      ctx,
-      actor,
-      { employeeId: business.employeeId, businessId: payload.businessId },
-      { before: payload.fields.departmentId, after: next.fields.departmentId },
-      accepted.map(({ field }) => field),
-    );
-    const manual = await manualFieldsOf(
-      tx,
-      ctx,
-      payload.businessId,
-      accepted.map(({ field }) => forwardFieldCode(field)),
-    );
+    // 可见性只取决于（写前部门、写后部门、字段，范围里有“使用用户”维度时还有业务本身），同一组合只判一次。
+    const fields = accepted.map(({ field }) => field);
+    const departments = { before: payload.fields.departmentId, after: next.fields.departmentId };
+    const key = perBusiness ? payload.businessId : `${departments.before}|${departments.after}|${fields.join(',')}`;
+    if (!authorized.has(key)) {
+      await requireRebuildScope(
+        tx,
+        ctx,
+        actor,
+        { employeeId: business.employeeId, businessId: payload.businessId },
+        departments,
+        fields,
+      );
+      authorized.add(key);
+    }
+    // 超出名额的目标不会写入，不必再查人工意图（只服务审计）。
+    const manual =
+      targets.length >= capacity
+        ? []
+        : await manualFieldsOf(
+            tx,
+            ctx,
+            payload.businessId,
+            accepted.map(({ field }) => forwardFieldCode(field)),
+          );
     targets.push({ payload, status, accepted, next, overrodeManualIntent: manual });
   }
-  return { targets, skips };
+  return { targets, skips, overflow: targets.length > capacity };
 }
 
 export interface LateAuditContext {

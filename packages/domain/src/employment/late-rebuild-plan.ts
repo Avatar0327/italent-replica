@@ -536,13 +536,14 @@ export interface PairCandidate {
 
 /**
  * F-036 §6.6 部门 / 职位成对（DEC-1146，F-640 ④）：候选的部门被替换、而职位不在传播替换的字段里时，候选自己的职位
- * 在候选生效日所属的部门（`positionOrgId`，查不到职位记 undefined）必须就是替换后的部门，否则这对组合不合法，
- * 调用方整单记需重建、交 HR 人工处理。在途申请与已生效独立业务两条路径共用这一个判定；职位也被替换的，
+ * 在候选生效日所属的部门（`positionOrgId`；职位在该日不存在 / 未生效 / 已停用记 undefined）必须就是替换后的部门，
+ * 目标日不可用的职位同样不合法，与落地校验 `validateEmploymentReferences`（`requiredJob` + 职位属于任职部门）同口径；
+ * 不成对时调用方整单记需重建、交 HR 人工处理。在途申请与已生效独立业务两条路径共用这一个判定；职位也被替换的，
  * 成对性由 L 自己的落地校验保证，不在这里判。
  */
 export function pairBreaksAt(candidate: PairCandidate, positionOrgId: string | undefined): boolean {
   const { beforeDepartmentId, afterDepartmentId, positionId, replaced } = candidate;
   if (!replaced.has('preset:departmentId') || beforeDepartmentId === afterDepartmentId) return false;
   if (replaced.has('preset:positionId') || !positionId) return false;
-  return positionOrgId !== undefined && positionOrgId !== afterDepartmentId;
+  return positionOrgId !== afterDepartmentId;
 }

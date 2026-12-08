@@ -1376,7 +1376,15 @@ function payloadAudit(payload: EmploymentPayloadRow): Record<string, unknown> {
 }
 
 export async function requireSavedBusiness(tx: Tx, ctx: EmploymentContext, id: string): Promise<EmploymentBusiness> {
-  const saved = await loadEmploymentBusiness(tx, ctx.tenantId, id, tenantLocalDate(ctx.now, ctx.timezone));
+  const saved = await loadEmploymentBusiness(
+    tx,
+    ctx.tenantId,
+    id,
+    tenantLocalDate(ctx.now, ctx.timezone),
+    undefined,
+    'read',
+    ctx,
+  );
   if (!saved) throw new AppError('SERVICE_UNAVAILABLE', '任职业务保存结果不可用');
   return saved;
 }

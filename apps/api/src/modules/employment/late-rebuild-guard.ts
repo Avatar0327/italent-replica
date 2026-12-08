@@ -55,7 +55,15 @@ export const rebuildRequired = (message: string, detail: Record<string, unknown>
 export const PAIR_BROKEN_HINT = '迟到调动会让后序记录的部门与职位在生效日不成对，请由 HR 人工重建这笔调动';
 
 export interface PairTarget extends PairCandidate {
+  readonly businessId: string;
   readonly effectiveDate: string;
+}
+
+/** 失败明细里记下的不成对目标：公开入口按读者当前的目标权限决定是否展示成对原因（F-640 第 2 轮 P2-6，DEC-1147）。 */
+export interface PairBrokenTarget {
+  readonly employeeId: string;
+  readonly businessId: string;
+  readonly departmentIds: readonly (string | null | undefined)[];
 }
 
 /**
@@ -65,6 +73,7 @@ export interface PairTarget extends PairCandidate {
 export async function requirePairsIntact(
   tx: Tx,
   ctx: Pick<EmploymentContext, 'tenantId'>,
+  employeeId: string,
   targets: readonly PairTarget[],
   detail: { readonly plannedEffectiveDate: string; readonly executionDate: string },
 ) {
@@ -72,7 +81,17 @@ export async function requirePairsIntact(
     if (!target.positionId || !target.replaced.has('preset:departmentId')) continue;
     const position = await loadJobObject(tx, ctx.tenantId, 'positions', target.positionId, target.effectiveDate);
     const orgId = typeof position?.orgId === 'string' ? position.orgId : undefined;
-    if (pairBreaksAt(target, orgId))
-      throw rebuildRequired('迟到执行需重建，待 HR 处理', { ...detail, pairBroken: true, hint: PAIR_BROKEN_HINT });
+    if (!pairBreaksAt(target, orgId)) continue;
+    const broken: PairBrokenTarget = {
+      employeeId,
+      businessId: target.businessId,
+      departmentIds: [target.beforeDepartmentId, target.afterDepartmentId],
+    };
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', {
+      ...detail,
+      pairBroken: true,
+      hint: PAIR_BROKEN_HINT,
+      pairTarget: broken,
+    });
   }
 }

@@ -47,6 +47,7 @@ import { appendForwardPayload, forwardFieldCode, loadForwardSource } from './for
 import {
   auditCapacityWarning,
   countLateInflight,
+  INFLIGHT_SCAN_LIMIT,
   lateInflightDepartments,
   lateAuditMeta,
   lateForwardOf,
@@ -89,6 +90,11 @@ interface TimelineRow {
 type Plan = Parameters<typeof planLateRebuild>;
 export interface RebuildInput {
   readonly records: Plan[0];
+  /**
+   * 没有已落地的前序记录、但有在途申请时的另一种规划起点：L 的同值确认按 DEC-975 重继承。是否采用由
+   * `applyRebuildPlan` 按实际规划出的迟到命令与实际被接受的在途目标决定（F-640 第 2 轮 P2-3），不在读取阶段近似试算。
+   */
+  readonly reinheritRecords?: Plan[0];
   readonly predecessor: Plan[1];
   readonly originalPredecessor: EmploymentRecord;
   readonly targets: ReadonlyMap<string, EmploymentRecord>;
@@ -446,9 +452,16 @@ const manualFieldsByRecord = (ids: readonly string[], fieldsOf: (id: string) => 
     ]),
   );
 
-/** 重建要写的字段（写权校验用）：L 自己有效的人工覆盖字段；人员状态与任职周期派生的 employType 属于系统字段。 */
+/**
+ * 重建要写的字段（写权校验用）：L 自己有效的人工覆盖字段里真正参与向后传播的那些。备注等排除在传播清单之外的字段、
+ * 人员状态与任职周期派生的 employType 都不会写到目标上，不能拿来判字段写权（F-640 第 2 轮 P2-2）。
+ */
 async function rebuildWriteFields(tx: Tx, ctx: EmploymentContext, business: LockedEmploymentBusiness) {
-  const codes = [...overlayOf(await loadFieldOrigins(tx, ctx, business.id))];
+  const propagated = new Set([
+    ...FORWARD_PRESET_FIELDS.map(forwardFieldCode),
+    ...(await inheritedCustomIds(tx, ctx)).map((id) => `custom:${id}`),
+  ]);
+  const codes = [...overlayOf(await loadFieldOrigins(tx, ctx, business.id))].filter((code) => propagated.has(code));
   return codes.flatMap((code) => {
     if (code.startsWith('custom:')) return [code];
     return code.startsWith('preset:') && code !== 'preset:employType' ? [code.slice('preset:'.length)] : [];
@@ -535,30 +548,15 @@ async function inflightWithinLimit(
     return rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
   };
   if (candidates.length > LATE_WINDOW_LIMIT) throw await tooMany();
-  const count = await countLateInflight(tx, ctx, business, cycle, a);
-  if (candidates.filter(({ kind }) => kind !== 'org_adjustment').length + count > TARGET_LIMIT) throw await tooMany();
+  // 在途候选只在多到扫不完时才按保守口径处理；其余按“实际被值匹配并通过授权的目标”计数，在规划之后判上限
+  // （applyRebuildPlan）。不命中的草稿不是目标：不占名额，也不进授权，所以它的有无不改变公开回执（F-640 第 2 轮 P2-1）。
+  if ((await countLateInflight(tx, ctx, business, cycle, a, INFLIGHT_SCAN_LIMIT)) > INFLIGHT_SCAN_LIMIT)
+    throw await tooMany();
 }
 
 /** 参与向后传播的自定义字段。 */
 const inheritedCustomIds = async (tx: Tx, ctx: EmploymentContext) =>
   (await getCustomFieldsForInheritance(tx, ctx.tenantId)).filter(({ inherit }) => inherit).map(({ id }) => id);
-
-/**
- * 是否有在途申请会被这次迟到命令值匹配处理（F-640 ②）。按 L 保存的值与最终前驱先估一遍命令，系统身份只读试算：
- * 不做操作人授权，授权仍在规划之后（DEC-1016），所以范围外草稿既不会改变这里的结果，也不会提前改变回执。
- */
-async function hasProcessedInflight(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  record: EmploymentRecord | null,
-  { cycle, a, predecessor }: { readonly cycle: string; readonly a: string; readonly predecessor: ForwardValues },
-  overlay: ReadonlySet<string>,
-) {
-  const custom = await inheritedCustomIds(tx, ctx);
-  const late = lateForwardOf(predecessor, record ?? business.payload, overlay, custom, business.id);
-  return hasLateInflightMatch(tx, ctx, business, cycle, a, late);
-}
 
 export async function readRebuildInput(
   tx: Tx,
@@ -602,43 +600,47 @@ export async function readRebuildInput(
   const overlay = overlayOf(ownFields);
   // DEC-975 重继承只看阶段② 是否真要重建：新位置之前有记录（含组织调整），或有真正被值匹配处理的在途申请；
   // 纯顺延与只有排在新位置之后的记录，沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
-  // 在途申请只数被处理的：不命中的草稿（含操作人看不到的）不能改写 L 的来源（F-640 ②，DEC-1016）。
-  const reinherit =
-    landed > 0 ||
-    (await hasProcessedInflight(tx, ctx, business, record, { cycle, a, predecessor: originalPredecessor }, overlay));
+  // 前者读取阶段就能定；后者取决于规划出的迟到命令与实际被接受的在途目标，由 applyRebuildPlan 在规划后决定
+  // （不再近似试算：试算用的 L 值、联动规则与实际落地投影会分歧，F-640 第 2 轮 P2-3）。
+  const reinherit = landed > 0;
+  const hasInflight = !reinherit && (await countLateInflight(tx, ctx, business, cycle, a)) > 0;
   const derivedMaps = derivedMapsOf(ids, ownFields, fieldsOf);
   if (!derivedMaps) return undefined;
   const { ownDerived, derivedOf } = derivedMaps;
-  const records = sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
-    const own = id === business.id;
-    const states = own ? ownFields : fieldsOf(id);
-    // 独立业务从保存的快照出发，只接收本次迟到值匹配（§6.3）：重放旧传播命令会撤掉它有效的来源（review r3 P2-2）。
-    const independent = !own && kind !== 'org_adjustment';
-    const commands = replay.get(id);
-    const propagated =
-      own || independent
-        ? new Map<string, RebuildPropagated>()
-        : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
-    // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
-    const base = new Map([...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])));
-    return {
-      id,
-      date,
-      to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
-      values: values(own ? (record ?? business.payload) : targets.get(id)!),
-      commands: independent ? undefined : commands?.forward,
-      pinned: own ? undefined : pinnedOf(states, propagated),
-      kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
-      propagated: own ? undefined : propagated,
-      // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
-      derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
-      // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
-      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && reinherit) : [],
-      ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
-    };
-  });
+  const recordsOf = (reinherit: boolean) =>
+    sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
+      const own = id === business.id;
+      const states = own ? ownFields : fieldsOf(id);
+      // 独立业务从保存的快照出发，只接收本次迟到值匹配（§6.3）：重放旧传播命令会撤掉它有效的来源（review r3 P2-2）。
+      const independent = !own && kind !== 'org_adjustment';
+      const commands = replay.get(id);
+      const propagated =
+        own || independent
+          ? new Map<string, RebuildPropagated>()
+          : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
+      // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
+      const base = new Map(
+        [...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])),
+      );
+      return {
+        id,
+        date,
+        to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
+        values: values(own ? (record ?? business.payload) : targets.get(id)!),
+        commands: independent ? undefined : commands?.forward,
+        pinned: own ? undefined : pinnedOf(states, propagated),
+        kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
+        propagated: own ? undefined : propagated,
+        // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
+        derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
+        // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
+        fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && reinherit) : [],
+        ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
+      };
+    });
   return {
-    records,
+    records: recordsOf(reinherit),
+    ...(hasInflight ? { reinheritRecords: recordsOf(true) } : {}),
     targets,
     cycle,
     pendingCycleEmployType: record
@@ -949,6 +951,7 @@ function landedPairTargets(businessId: string, input: RebuildInput, steps: reado
     const after = snapshots(step.values).fields;
     return [
       {
+        businessId: step.id,
         effectiveDate: target.effectiveDate,
         beforeDepartmentId: target.fields.departmentId,
         afterDepartmentId: after.departmentId,
@@ -963,20 +966,24 @@ function landedPairTargets(businessId: string, input: RebuildInput, steps: reado
 const requireLatePairs = (
   tx: Tx,
   ctx: EmploymentContext,
-  businessId: string,
+  business: LockedEmploymentBusiness,
   input: RebuildInput,
   steps: readonly AppliedStep[],
   inflight: readonly LateInflight[],
   audit: LateAuditContext,
 ) =>
-  requirePairsIntact(tx, ctx, [...landedPairTargets(businessId, input, steps), ...inflightPairTargets(inflight)], {
-    plannedEffectiveDate: audit.plannedEffectiveDate,
-    executionDate: audit.actualEffectiveDate,
-  });
+  requirePairsIntact(
+    tx,
+    ctx,
+    business.employeeId,
+    [...landedPairTargets(business.id, input, steps), ...inflightPairTargets(inflight)],
+    { plannedEffectiveDate: audit.plannedEffectiveDate, executionDate: audit.actualEffectiveDate },
+  );
 
 /** 在途申请里被迟到命令替换了字段的目标：同一判定的输入（DEC-1146）。 */
 const inflightPairTargets = (targets: readonly LateInflight[]): PairTarget[] =>
   targets.map(({ payload, next, accepted }) => ({
+    businessId: payload.businessId,
     effectiveDate: payload.effectiveDate,
     beforeDepartmentId: payload.fields.departmentId,
     afterDepartmentId: next.fields.departmentId,
@@ -1033,20 +1040,32 @@ export async function applyRebuildPlan(
 ) {
   const caches = planCaches();
   const run = (records: RebuildInput['records']) => plan(tx, ctx, business, input, records, a, caches, record);
-  const { steps: first, projectedLanding: firstLanding } = await run(input.records);
   const custom = await inheritedCustomIds(tx, ctx);
   // 参与字段按落地折叠后的有效来源取（§6.6）：职位等覆盖因适用性回落后不再是有效来源，不能继续驱动传播；
   // 目标规划与传播台账共用这一份集合，避免回落的旧覆盖让范围外草稿的命中与否泄露出来（DEC-1016）。
-  const participating = new Set([...input.overlay].filter((code) => !firstLanding?.inactive?.has(code)));
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
-  const late = lateForwardOf(
-    input.originalPredecessor,
-    firstLanding ?? snapshots(first.find(({ id }) => id === business.id)!.values),
-    participating,
-    custom,
-    business.id,
-  );
-  const second = late.command ? await run(withLateCommand(input.records, late.command, input.forwardIds)) : undefined;
+  const stage = async (records: RebuildInput['records']) => {
+    const { steps, projectedLanding } = await run(records);
+    const participating = new Set([...input.overlay].filter((code) => !projectedLanding?.inactive?.has(code)));
+    const late = lateForwardOf(
+      input.originalPredecessor,
+      projectedLanding ?? snapshots(steps.find(({ id }) => id === business.id)!.values),
+      participating,
+      custom,
+      business.id,
+    );
+    return { records, first: steps, firstLanding: projectedLanding, participating, late };
+  };
+  // DEC-975 重继承：只有真正被值匹配处理的在途申请才触发。先按“重继承”规划一遍，用它实际的落地投影得出迟到命令，
+  // 再对在途申请做与实际处理同一口径的接受判定（含联动整条跳过、引用可用性）；有被接受的目标才采用，否则按不重继承规划。
+  // 这样范围外、不命中的草稿不会改写 L 的来源，被命中的草稿也不会漏判（F-640 第 2 轮 P2-3，DEC-1016）。
+  const reinherited = input.reinheritRecords ? await stage(input.reinheritRecords) : undefined;
+  const chosen =
+    reinherited && (await hasLateInflightMatch(tx, ctx, business, input.cycle, a, reinherited.late))
+      ? reinherited
+      : await stage(input.records);
+  const { first, firstLanding, participating, late } = chosen;
+  const second = late.command ? await run(withLateCommand(chosen.records, late.command, input.forwardIds)) : undefined;
   const planned = second?.steps ?? first;
   const projectedLanding = second ? second.projectedLanding : firstLanding;
   const skips: LateSkip[] = [];
@@ -1057,7 +1076,17 @@ export async function applyRebuildPlan(
     const row = { ...target, businessId: target.id };
     await remindWholeRecordSkip(tx, ctx, business.employeeId, late, row, actor, skipCache, skips, preValues.get(id));
   }
-  const inflight = await planLateInflight(tx, ctx, business, input.cycle, a, late, actor);
+  const planned0 = business.payload.plannedEffectiveDate ?? business.payload.effectiveDate;
+  const inflight = await planLateInflight(
+    tx,
+    ctx,
+    business,
+    input.cycle,
+    a,
+    late,
+    actor,
+    TARGET_LIMIT - input.forwardIds.size,
+  );
   skips.push(...inflight.skips);
   const audit: LateAuditContext = {
     sourceBusinessId: business.id,
@@ -1069,7 +1098,14 @@ export async function applyRebuildPlan(
   const lateWrite: LateWrite = { audit, warnings };
   const steps: AppliedStep[] = planned.map((step) => ({ ...step, late: lateWrite, manual: input.manual.get(step.id) }));
   const authorizedTargets = await authorizeTargets(tx, ctx, actor, business.id, input, steps);
-  await requireLatePairs(tx, ctx, business.id, input, steps, inflight.targets, audit);
+  // 上限按实际被值匹配的目标计，且在全部授权之后判（DEC-1016）：不命中的候选既不占名额也不进授权。
+  if (inflight.overflow)
+    throw rebuildRequired('迟到重建目标超过上限', {
+      plannedEffectiveDate: planned0,
+      executionDate: a,
+      truncated: true,
+    });
+  await requireLatePairs(tx, ctx, business, input, steps, inflight.targets, audit);
   const inflightWarnings = await capacityProbes(tx, ctx, business.id, input, steps, inflight.targets, warnings);
   // L 先写：迟到命令登记在 L 的最新载荷版本上，其余目标的来源行都指向它。
   const own = steps.find(({ id }) => id === business.id)!;

@@ -17,6 +17,7 @@ import {
   type ChangeType,
   type FormId,
   type EmploymentScope,
+  type EmploymentContext,
 } from './types.js';
 
 export function rowsOf<T>(value: unknown): T[] {
@@ -289,6 +290,8 @@ export async function loadEmploymentBusiness(
   asOf: string,
   scope?: EmploymentScope,
   access: 'read' | 'write' = 'read',
+  /** 读者的完整上下文：迟到重建的成对原因只对仍有目标范围权限的读者展示（F-640 第 2 轮 P2-6）。 */
+  reader?: EmploymentContext,
 ): Promise<EmploymentBusiness | null> {
   const department = sql`CASE WHEN p.is_record_snapshot OR r.id IS NULL THEN p.department_id ELSE r.department_id END`;
   const creator = employmentCreator(tenantId, sql`b.id`, true);
@@ -322,7 +325,7 @@ export async function loadEmploymentBusiness(
   // F-306：本单试用期与业务 revision 取同一 SQL 快照，不读员工当前锚点，也不推算未保存的结束日。
   const probation = row.has_probation === true;
   const effectiveRecord = await loadEmploymentRecord(tx, tenantId, id, asOf, scope);
-  const activation = await activationSummary(tx, tenantId, id, String(row.state));
+  const activation = await activationSummary(tx, tenantId, id, String(row.state), reader);
   return {
     id,
     employeeId: String(row.employee_id),

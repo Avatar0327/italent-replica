@@ -10,7 +10,8 @@ import { tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
-import { auditEmployment, employmentCreator, employmentScopePredicate } from './context.js';
+import { auditEmployment, employmentCreator, employmentRecordVisibleTo, employmentScopePredicate } from './context.js';
+import type { PairBrokenTarget } from './late-rebuild-guard.js';
 import { rowsOf } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { BusinessKind, EmploymentContext, EmploymentScope } from './types.js';
@@ -314,12 +315,32 @@ export interface ActivationSummary {
   readonly lastAttemptAt: string | null;
 }
 
+/**
+ * 失败明细的公开投影。离职后续记录的明细照旧；迟到重建的部门 / 职位不成对（DEC-1146）只给对该不成对目标
+ * 当前仍有范围权限的读者（原因与人工重建提示），其余读者得到通用的 REBUILD_REQUIRED（DEC-1016、DEC-1147）。
+ */
+async function publicDetails(
+  tx: Tx,
+  reader: EmploymentContext | undefined,
+  reason: string | null,
+  detail: Record<string, unknown> | null,
+): Promise<Record<string, unknown> | undefined> {
+  if (reason === 'EXIT_LATER_RECORD_EXISTS') return detail ?? undefined;
+  const target = detail?.pairTarget as PairBrokenTarget | undefined;
+  if (reason !== REBUILD_REQUIRED || detail?.pairBroken !== true || !target || !reader) return undefined;
+  for (const departmentId of new Set(target.departmentIds.map((id) => id ?? null)))
+    if (!(await employmentRecordVisibleTo(tx, reader, target.employeeId, departmentId, target.businessId)))
+      return undefined;
+  return { pairBroken: true, hint: detail.hint };
+}
+
 /** 业务详情中的生效结果：审批通过的申请与有过尝试的业务才有；挂起原因与失败原因同字段。 */
 export async function activationSummary(
   tx: Tx,
   tenantId: string,
   businessId: string,
   state: string,
+  reader?: EmploymentContext,
 ): Promise<ActivationSummary | null> {
   const [row] = rowsOf<{
     outcome: ActivationOutcome | null;
@@ -346,9 +367,10 @@ export async function activationSummary(
     row?.outcome !== 'replanned' && row?.lastAttemptAt ? new Date(row.lastAttemptAt).toISOString() : null;
   if (state === 'approved') {
     const open = row?.outcome === 'failed' || row?.outcome === 'suspended' ? row.outcome : null;
+    const details = open === 'failed' ? await publicDetails(tx, reader, row!.reason, row!.detail) : undefined;
     return {
       status: open ?? 'pending',
-      ...(open === 'failed' && row?.reason === 'EXIT_LATER_RECORD_EXISTS' ? { details: row.detail } : {}),
+      ...(details ? { details } : {}),
       failureCount,
       failureReason: open ? row!.reason : null,
       blockedByBusinessId: open === 'suspended' ? row!.blockedBy : null,
@@ -385,6 +407,7 @@ export async function listActivationTodos(
   scope: EmploymentScope | undefined,
   timezone: string,
   userId?: string,
+  reader?: EmploymentContext,
 ): Promise<ActivationTodo[]> {
   const department = sql`COALESCE(p.department_id, current_record.department_id)`;
   const scopeFilter = employmentScopePredicate(
@@ -429,18 +452,23 @@ export async function listActivationTodos(
     ORDER BY p.effective_date, ${operationKey(tenantId, sql`b.id`)} LIMIT ${page.limit} OFFSET ${page.offset}
   `),
   );
-  return rows.map((row) => ({
-    id: row.id,
-    employeeId: row.employeeId,
-    kind: row.kind,
-    effectiveDate: row.effectiveDate,
-    activation: {
-      status: row.outcome,
-      ...(row.reason === 'EXIT_LATER_RECORD_EXISTS' ? { details: row.detail } : {}),
-      failureCount: Number(row.failures),
-      failureReason: row.reason,
-      blockedByBusinessId: row.outcome === 'suspended' ? row.blockedBy : null,
-      lastAttemptAt: new Date(row.failedAt).toISOString(),
-    },
-  }));
+  const todos: ActivationTodo[] = [];
+  for (const row of rows) {
+    const details = row.outcome === 'failed' ? await publicDetails(tx, reader, row.reason, row.detail) : undefined;
+    todos.push({
+      id: row.id,
+      employeeId: row.employeeId,
+      kind: row.kind,
+      effectiveDate: row.effectiveDate,
+      activation: {
+        status: row.outcome,
+        ...(details ? { details } : {}),
+        failureCount: Number(row.failures),
+        failureReason: row.reason,
+        blockedByBusinessId: row.outcome === 'suspended' ? row.blockedBy : null,
+        lastAttemptAt: new Date(row.failedAt).toISOString(),
+      },
+    });
+  }
+  return todos;
 }
