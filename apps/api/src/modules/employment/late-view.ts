@@ -8,6 +8,7 @@ import {
   type RebuildRecord,
 } from '@italent/domain';
 import { LATE_COMMAND_SEQ, type LateAuditContext, type LateReplay } from './late-forward.js';
+import { sameValue } from './field-origin-store.js';
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import type { ForwardFieldChange, ForwardValues } from './forward-rules.js';
 import { rowsOf, type LockedEmploymentBusiness } from './record-store.js';
@@ -21,21 +22,48 @@ import type { CustomFields, EmploymentContext, PresetFields } from './types.js';
 export interface ViewLate {
   readonly id: string;
   readonly planned: string;
+  /** 操作序号（没有审批事件的记录按 0 排，与时间轴的同日排序一致）。 */
+  readonly opKey: bigint;
   /** 时间轴上的实际生效日。 */
   readonly actual: string;
+  /** 位置排在 L 的原前驱之后：只有这样的迟到才没被原前驱的值带上（review r1 P2-1）。 */
+  readonly afterPredecessor: boolean;
   readonly command: RebuildCommand;
 }
+
+/** 如期视图里的完整位置：（计划日，操作序号）。 */
+export interface ViewPosition {
+  readonly date: string;
+  readonly opKey: bigint;
+}
+
+export function comparePosition(left: ViewPosition, right: ViewPosition) {
+  if (left.date !== right.date) return left.date < right.date ? -1 : 1;
+  return left.opKey === right.opKey ? 0 : left.opKey < right.opKey ? -1 : 1;
+}
+
+/** 如期视图里的普通记录（不是已落地的迟到）：位置就是（生效日，操作序号），值取重建后各自的最终值。 */
+export interface ViewOrdinary extends ViewPosition {
+  readonly id: string;
+}
+
 export interface LateView {
   readonly earlier: readonly ViewLate[];
   readonly later: readonly ViewLate[];
+  /** 正在落地的 L 在视图里的位置（没有已落地的迟到时用不上）。 */
+  readonly at?: ViewPosition;
 }
 
 interface LateRow {
   readonly id: string;
   readonly kind: string;
   readonly planned: string;
+  readonly opKey: string;
   readonly actual: string;
   readonly earlier: boolean;
+  readonly afterPredecessor: boolean;
+  readonly landingDate: string;
+  readonly landingOpKey: string;
   readonly seq: string | null;
   readonly version: number | null;
   readonly changes: RebuildCommand['changes'] | null;
@@ -53,15 +81,26 @@ export async function loadLateView(
   cycle: string,
   p: string,
   candidateIds: readonly string[],
+  predecessor: { readonly id: string; readonly effectiveDate: string },
 ): Promise<LateView | 'unsupported' | 'unrecorded'> {
   if (!candidateIds.length) return { earlier: [], later: [] };
   const planned = plannedEffectiveDate(ctx.tenantId, sql`t.record_id`, sql`t.start_date`);
   const own = sql`${business.id}::uuid`;
+  const front = sql`${predecessor.id}::uuid`;
+  // 没有审批事件的记录操作序号按 0 排；正在落地的 L 视为最新一次操作（与 `operationKey` 的说明一致）。
+  const opKey = sql`COALESCE(${operationKey(ctx.tenantId, sql`t.record_id`)}, 0)`;
   const rows = rowsOf<LateRow>(
     await tx.execute(sql`
     SELECT t.record_id AS id, r.kind, (${planned})::text AS planned, t.start_date::text AS actual,
-      ((${planned}), ${operationKey(ctx.tenantId, sql`t.record_id`)})
-        < (${plannedEffectiveDate(ctx.tenantId, own, sql`${p}::date`)}, ${operationKey(ctx.tenantId, own)}) AS earlier,
+      (${opKey})::text AS "opKey",
+      ((${planned}), ${opKey})
+        < (${plannedEffectiveDate(ctx.tenantId, own, sql`${p}::date`)},
+           COALESCE(${operationKey(ctx.tenantId, own)}, 9223372036854775807)) AS earlier,
+      ((${planned}), ${opKey})
+        > (${plannedEffectiveDate(ctx.tenantId, front, sql`${predecessor.effectiveDate}::date`)},
+           COALESCE(${operationKey(ctx.tenantId, front)}, 0)) AS "afterPredecessor",
+      (${plannedEffectiveDate(ctx.tenantId, own, sql`${p}::date`)})::text AS "landingDate",
+      COALESCE(${operationKey(ctx.tenantId, own)}, 9223372036854775807)::text AS "landingOpKey",
       c.seq::text AS seq, c.version, c.changes, c.config
     FROM employment_timeline t
     JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.employee_id=t.employee_id AND r.id=t.record_id
@@ -71,7 +110,7 @@ export async function loadLateView(
         AND q.trigger='late-execution' ORDER BY q.seq DESC LIMIT 1) c ON true
     WHERE t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId} AND t.staff_id=${cycle}
       AND t.record_id=ANY(${`{${candidateIds.join(',')}}`}::uuid[]) AND t.start_date > ${planned}
-    ORDER BY (${planned}), ${operationKey(ctx.tenantId, sql`t.record_id`)}
+    ORDER BY (${planned}), ${opKey}
   `),
   );
   if (rows.some(({ kind }) => kind !== 'transfer')) return 'unsupported';
@@ -79,8 +118,10 @@ export async function loadLateView(
   const lates = rows.map<ViewLate & { readonly earlier: boolean }>((row) => ({
     id: row.id,
     planned: row.planned,
+    opKey: BigInt(row.opKey),
     actual: row.actual,
     earlier: row.earlier,
+    afterPredecessor: row.afterPredecessor,
     command: {
       seq: BigInt(row.seq!),
       sourceId: row.id,
@@ -89,10 +130,9 @@ export async function loadLateView(
       config: row.config ?? [],
     },
   }));
-  return { earlier: lates.filter(({ earlier }) => earlier), later: lates.filter(({ earlier }) => !earlier) };
+  const at = rows[0] && { date: rows[0].landingDate, opKey: BigInt(rows[0].landingOpKey) };
+  return { earlier: lates.filter(({ earlier }) => earlier), later: lates.filter(({ earlier }) => !earlier), at };
 }
-
-const same = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 
 const codeValues = ({ fields, customFields }: ForwardValues) =>
   new Map<string, unknown>([
@@ -100,11 +140,14 @@ const codeValues = ({ fields, customFields }: ForwardValues) =>
     ...Object.entries(customFields).map(([key, value]) => [`custom:${key}`, value] as const),
   ]);
 
-/** L 在如期视图里的“变动前”：原前驱的值，叠上视图里排在 L 之前的迟到命令的结果（§6.8）。 */
+/**
+ * L 在如期视图里的“变动前”：原前驱的值，叠上视图里排在原前驱之后、L 之前的迟到命令结果（§6.8）。
+ * 排在原前驱之前的迟到，原前驱的值已经带着它的结果，不能再叠一遍（review r1 P2-1）。
+ */
 export function viewBeforeOf(predecessor: ForwardValues, earlier: readonly ViewLate[]): ForwardValues {
   const fields: Record<string, unknown> = { ...predecessor.fields };
   const customFields: Record<string, unknown> = { ...predecessor.customFields };
-  for (const { command } of earlier)
+  for (const { command } of earlier.filter(({ afterPredecessor }) => afterPredecessor))
     for (const { field, after } of command.changes) {
       if (field.startsWith('preset:')) fields[field.slice('preset:'.length)] = after;
       else if (field.startsWith('custom:')) customFields[field.slice('custom:'.length)] = after;
@@ -114,27 +157,65 @@ export function viewBeforeOf(predecessor: ForwardValues, earlier: readonly ViewL
 
 export interface ReplayedCommand {
   readonly command: RebuildCommand;
-  /** 命令的候选：视图里排在来源之后的独立业务（§6.8）；L 与排在它之前的迟到不是候选。 */
+  /** 命令的候选：视图里排在来源之后的独立业务（§6.8），按完整位置比；L 与排在它之前的迟到不是候选。 */
   readonly eligible: (id: string, date: string) => boolean;
 }
 
 /**
- * 视图里排在 L 之后的迟到命令（Q）：把“变动前”换成加进 L 之后的视图前驱值，`prior` 留着落地时记下的旧值，
+ * Q 在如期视图里某字段的“变动前”：沿视图从 Q 往前找第一个写过该字段的位置。
+ * 普通记录（含组织调整）有完整的值，取它重建后的最终值（`viewFrom`，规划里按步骤解析）；
+ * 迟到命令只在改过该字段时才有值；都没有就取 L 的结果，再取 L 的变动前。
+ */
+function viewPredecessorOf(
+  places: readonly ViewPlace[],
+  at: ViewPosition,
+  field: string,
+  fallback: ReadonlyMap<string, unknown>,
+): { readonly viewFrom?: string; readonly value?: unknown } {
+  for (const place of places.filter((item) => comparePosition(item.at, at) < 0).reverse()) {
+    if (place.recordId) return { viewFrom: place.recordId };
+    const hit = place.late?.command.changes.find((change) => change.field === field);
+    if (hit) return { value: hit.after };
+  }
+  return fallback.has(field) ? { value: fallback.get(field) } : {};
+}
+
+interface ViewPlace {
+  readonly at: ViewPosition;
+  readonly recordId?: string;
+  readonly late?: ViewLate;
+}
+
+/**
+ * 视图里排在 L 之后的迟到命令（Q）：把“变动前”换成它在如期视图里的直接前驱值，`prior` 留着落地时记下的旧值，
  * 规划按它判断是否要重新匹配。`after` 不变（来源自己的值）。变动前与变动后相同的字段不再产生变化，直接去掉。
  */
 export function replayedCommandsOf(
   view: LateView,
   viewBefore: ForwardValues,
   landing: RebuildCommand | undefined,
+  ordinary: readonly ViewOrdinary[],
 ): ReplayedCommand[] {
-  const state = codeValues(viewBefore);
-  for (const { field, after } of landing?.changes ?? []) state.set(field, after);
+  if (!view.later.length) return [];
+  const base = codeValues(viewBefore);
+  for (const { field, after } of landing?.changes ?? []) base.set(field, after);
+  // 普通记录里只有排在 L 之后的才是 Q 的候选前驱；已落地的迟到按各自的计划位置另算。
+  const landed = new Set([...view.earlier, ...view.later].map(({ id }) => id));
+  const after = ordinary.filter((record) => !landed.has(record.id) && comparePosition(record, view.at!) > 0);
+  const places: ViewPlace[] = [
+    ...after.map((record) => ({ at: record, recordId: record.id })),
+    ...view.later.map((late) => ({ at: { date: late.planned, opKey: late.opKey }, late })),
+  ].sort((left, right) => comparePosition(left.at, right.at));
+  const opKeyOf = new Map(after.map(({ id, opKey }) => [id, opKey]));
+  const lateAt = new Map(view.later.map((late) => [late.id, { date: late.planned, opKey: late.opKey }]));
   const excluded = new Set(view.earlier.map(({ id }) => id));
   return view.later.flatMap((late, index) => {
+    const at = { date: late.planned, opKey: late.opKey };
     const changes = late.command.changes.flatMap((change) => {
-      const before = state.has(change.field) ? state.get(change.field) : change.before;
-      state.set(change.field, change.after);
-      return same(before, change.after) ? [] : [{ ...change, before, prior: change.before }];
+      const found = viewPredecessorOf(places, at, change.field, base);
+      if (found.viewFrom) return [{ ...change, viewFrom: found.viewFrom, prior: change.before }];
+      const before = 'value' in found ? found.value : change.before;
+      return sameValue(before, change.after) ? [] : [{ ...change, before, prior: change.before }];
     });
     excluded.add(late.id);
     const skipped = new Set(excluded);
@@ -142,7 +223,8 @@ export function replayedCommandsOf(
     return [
       {
         command: { ...late.command, seq: LATE_COMMAND_SEQ + 1n + BigInt(index), changes, guarded: true },
-        eligible: (id: string, date: string) => !skipped.has(id) && date >= late.planned,
+        eligible: (id: string, date: string) =>
+          !skipped.has(id) && comparePosition(lateAt.get(id) ?? { date, opKey: opKeyOf.get(id) ?? 0n }, at) > 0,
       },
     ];
   });
@@ -226,7 +308,7 @@ export async function loadWithdrawals(
     let current = own.find((row) => row.seq === writer.seq)!;
     for (;;) {
       const previous = own.filter((row) => row.seq < current.seq && isOverrideKind(row.originKind)).at(-1);
-      if (!previous || !written(previous) || !same(previous.value, current.matchBefore)) break;
+      if (!previous || !written(previous) || !sameValue(previous.value, current.matchBefore)) break;
       current = previous;
     }
     const live = own.find((row) => row.seq === writer.seq)!;
@@ -247,20 +329,31 @@ export async function loadWithdrawals(
   return result;
 }
 
-/** 在途申请的重放链：与已落地目标同一份视图命令，字段码去掉 `preset:` 前缀（在途传播用字段名）。 */
-export function inflightReplaysOf(view: LateView, replayed: readonly ReplayedCommand[]): LateReplay[] {
+/**
+ * 在途申请的重放链：与已落地目标同一份视图命令，字段码去掉 `preset:` 前缀（在途传播用字段名）。
+ * 在途申请的位置排在所有已有记录之后（批准时才有操作序号），所以只按计划日判候选：同日也排在迟到之后。
+ * 以普通记录为前驱的字段，“变动前”取该记录重建后的最终值（规划步骤）。
+ */
+export function inflightReplaysOf(
+  view: LateView,
+  replayed: readonly ReplayedCommand[],
+  steps: readonly { readonly id: string; readonly values: ReadonlyMap<string, unknown> }[],
+): LateReplay[] {
   const lateById = new Map(view.later.map((late) => [late.id, late]));
+  const finals = new Map(steps.map(({ id, values }) => [id, values]));
   return replayed.map(({ command }) => {
     const { planned, actual } = lateById.get(command.sourceId)!;
     return {
       id: command.sourceId,
       planned,
       actual,
+      versionNo: command.sourceVersionNo,
       eligible: (date) => date >= planned,
-      changes: command.changes.map(({ field, before, after }) => ({
+      changes: command.changes.map(({ field, before, after, prior, viewFrom }) => ({
         field: field.replace(/^preset:/, ''),
-        before: before as ForwardFieldChange['before'],
+        before: (viewFrom ? (finals.get(viewFrom)?.get(field) ?? null) : before) as ForwardFieldChange['before'],
         after: after as ForwardFieldChange['after'],
+        prior,
       })),
     };
   });

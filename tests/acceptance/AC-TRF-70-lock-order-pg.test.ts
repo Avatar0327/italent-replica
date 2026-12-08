@@ -3,8 +3,8 @@
  *
  * 取回自提交 3b2bb4b 的 tests/acceptance/AC-ORG-34-concurrency-pg.test.ts：
  * 「等待组织锁时已持有需联动的旧业务头（迟到=true）」。原用例只有一笔迟到调动；
- * 改写为同周期两笔迟到（T1、T2）在同一次调度里落地：第二次重建同样要在等组织锁之前，
- * 先锁住它要改写的旧业务头（派生的组织调整），且两笔都落地、不死锁。
+ * 改写为同周期两笔迟到（T1、T2）：T1 先经一轮调度落地，再对第二轮（T2 的第二次重建）设组织锁卡点，
+ * 独立观测第二次重建同样在等组织锁之前，已锁住它要改写的旧业务头（派生的组织调整），且两笔都落地、不死锁。
  */
 import { sql, withTenant, pgErrorCode } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
@@ -15,7 +15,7 @@ import { tenantApi } from './support/tenant-api.js';
 const database = useTestDb();
 
 it.runIf(Boolean(process.env.TEST_DATABASE_URL))(
-  'AC-TRF-70 两笔迟到同次调度：等待组织锁时已持有派生组织调整的旧业务头，放锁后两笔都落地',
+  'AC-TRF-70 第二次重建（T1 已落地之后）：等待组织锁时已持有派生组织调整的旧业务头，放锁后两笔都落地',
   async () => {
     const w = await activationWorld(database().db, 'trf70lock');
     const person = await w.hired();
@@ -38,10 +38,14 @@ it.runIf(Boolean(process.env.TEST_DATABASE_URL))(
     const adjustment = (await w.session.records(person.employee.id, '2026-10-09')).find(
       (r) => r.kind === 'org_adjustment',
     )!;
+    // 第一轮（10-06）：只有 T1 到期，先落地；此时没有任何锁卡点，T2（计划 10-07）尚未到期。
+    expect(await w.runScheduler('2026-10-06T01:00:00Z')).toMatchObject({ activated: [t1.id], failed: [], errors: [] });
+    expect((await w.business(t2.id)).status).not.toBe('effective');
     let pending: Promise<unknown> | undefined;
     let adjustmentLocked = false;
     await withTenant(w.db, w.session.tenant.id, async (barrier) => {
       await barrier.execute(sql`SELECT tenant_id FROM org_settings WHERE tenant_id=${w.session.tenant.id} FOR UPDATE`);
+      // 第二轮才设卡点：被卡住的只可能是 T2 的第二次重建。
       pending = w.runScheduler('2026-10-10T01:00:00Z');
       let waiting = false;
       for (let i = 0; i < 200 && !waiting; i++) {
@@ -61,7 +65,7 @@ it.runIf(Boolean(process.env.TEST_DATABASE_URL))(
         adjustmentLocked = pgErrorCode(error) === '55P03';
       }
     });
-    await pending;
+    expect(await pending).toMatchObject({ activated: [t2.id], failed: [], errors: [] });
     expect(adjustmentLocked).toBe(true);
     for (const target of [t1, t2])
       expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });

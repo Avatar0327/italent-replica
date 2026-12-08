@@ -36,6 +36,8 @@ export interface RebuildCommand {
     readonly fromStart?: boolean;
     /** 重放保护（§6.8）：台账里记下的“变动前”；与现在的 `before` 不同说明前驱因迟到插入变了，要重新匹配。 */
     readonly prior?: unknown;
+    /** 如期视图里直接前驱是某条普通记录（§6.8）：“变动前”取它重建后的最终值，按步骤解析。 */
+    readonly viewFrom?: string;
   }[];
   readonly config: readonly string[];
   /** §6.8 之后落地的迟到命令：只在“前驱变了、字段已撤回或已被本轮改写”时才重新匹配，其余字段保持库中结果。 */
@@ -364,16 +366,17 @@ function planStatus(record: RebuildRecord, previous: number) {
 }
 
 /** 来源在重建集合里的命令：把“变动前”换成来源重建后的前驱值（§6.5.2 镜像）。 */
-function mirrorOf(startsOf: ReadonlyMap<string, ReadonlyMap<string, unknown>>) {
+function mirrorOf(
+  startsOf: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+  finalsOf: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+) {
   return (command: RebuildCommand): RebuildCommand => {
     const start = startsOf.get(command.sourceId);
-    if (!start) return command;
-    return {
-      ...command,
-      changes: command.changes.map((change) =>
-        change.fromStart ? { ...change, before: start.get(change.field) ?? null } : change,
-      ),
+    const resolve = (change: RebuildCommand['changes'][number]) => {
+      if (change.viewFrom) return { ...change, before: finalsOf.get(change.viewFrom)?.get(change.field) ?? null };
+      return change.fromStart && start ? { ...change, before: start.get(change.field) ?? null } : change;
     };
+    return { ...command, changes: command.changes.map(resolve) };
   };
 }
 
@@ -484,7 +487,9 @@ export function planLateRebuild(
   const steps: RebuildStep[] = [];
   // 来源在重建集合里的命令：来源重建后的前驱值（§6.5.2 镜像），只给排在来源之后的目标用。
   const startsOf = new Map<string, ReadonlyMap<string, unknown>>();
-  const mirror = mirrorOf(startsOf);
+  // 记录重建后的最终值：如期视图里以普通记录为前驱的迟到命令，“变动前”取它（§6.8）。
+  const finalsOf = new Map<string, ReadonlyMap<string, unknown>>();
+  const mirror = mirrorOf(startsOf, finalsOf);
   for (const record of records) {
     const values = new Map(record.values);
     const origins: RebuildStep['origins'][number][] = [];
@@ -519,6 +524,7 @@ export function planLateRebuild(
       values.set('preset:employType', resolveCycleEmployType(predecessorType, pendingCycleEmployType));
     }
     startsOf.set(record.id, previous.values);
+    finalsOf.set(record.id, values);
     const outcome = record.id === landingId ? undefined : planStatus(record, previousStatus);
     if (outcome) previousStatus = outcome.status;
     const employeeStatus = statusWrite(record, outcome, origins);

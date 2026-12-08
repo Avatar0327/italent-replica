@@ -4,7 +4,7 @@ import { affectsEstablishmentOccupancy } from '../establishment/employment-check
 import { AppError } from '../../errors.js';
 import { establishmentAssessment } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo } from './context.js';
-import { loadFieldOrigins } from './field-origin-store.js';
+import { loadFieldOrigins, sameValue } from './field-origin-store.js';
 import { TARGET_LIMIT } from './forward-update.js';
 import {
   applyForwardChanges,
@@ -25,6 +25,7 @@ import {
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import { requireRebuildScope } from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
+import type { Withdrawal } from './late-view.js';
 import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentState } from './types.js';
@@ -84,6 +85,8 @@ export interface LateInflightWrite {
   readonly after: ForwardValues;
   /** 重放的来源（排在 L 之后、已落地的迟到）自带审计上下文；缺省用 L 的。 */
   readonly audit?: LateAuditContext;
+  /** 重放的命令发出时的来源版本：来源之后改过备注也不改归属（§6.8）；缺省取来源的最新版本。 */
+  readonly versionNo?: number;
   readonly accepted: readonly ForwardFieldChange[];
   readonly next: ForwardValues;
   readonly overrodeManualIntent: readonly string[];
@@ -103,9 +106,17 @@ export interface LateReplay {
   readonly id: string;
   readonly planned: string;
   readonly actual: string;
+  readonly versionNo: number;
   readonly eligible: (date: string) => boolean;
-  readonly changes: readonly ForwardFieldChange[];
+  /** `prior`：落地时记下的“变动前”；与现在的 `before` 不同、字段被撤回或被本链改写，才重新匹配（§6.8 重放保护）。 */
+  readonly changes: readonly (ForwardFieldChange & { readonly prior?: unknown })[];
 }
+
+/** 在途申请上被撤回的字段（最后写手是排在 L 之后的迟到命令）：按字段码，值是那几次写入之前的值。 */
+export type InflightWithdrawals = ReadonlyMap<string, Withdrawal>;
+
+/** 载入候选在途申请的撤回：参数是候选的业务 ID，返回按业务、字段码分组。 */
+export type WithdrawalLoader = (ids: readonly string[]) => Promise<ReadonlyMap<string, InflightWithdrawals>>;
 
 export interface LateSkip {
   readonly businessId: string;
@@ -253,8 +264,6 @@ export async function remindWholeRecordSkip(
   return true;
 }
 
-const sameValue = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
-
 const valueOf = (values: ForwardValues, field: string) =>
   field.startsWith('custom:') ? values.customFields[field.slice('custom:'.length)] : values.fields[field as never];
 
@@ -274,13 +283,25 @@ function replayValues(current: ForwardValues, changes: readonly ForwardFieldChan
 
 interface ChainLink {
   readonly sourceId: string;
+  readonly versionNo?: number;
   readonly audit?: LateAuditContext;
   readonly before: ForwardValues;
   readonly after: ForwardValues;
   readonly changes: readonly ForwardFieldChange[];
 }
 
-/** 先按 L 的命令匹配，再按视图顺序重放排在 L 之后的迟到命令；每一步的输入是上一步命中后的值。 */
+function withValue(values: ForwardValues, field: string, value: unknown): ForwardValues {
+  const [group, key] = field.startsWith('custom:')
+    ? (['customFields', field.slice(7)] as const)
+    : (['fields', field] as const);
+  return { ...values, [group]: { ...values[group], [key]: value } } as ForwardValues;
+}
+
+/**
+ * 先撤回、再按 L 的命令匹配，最后按视图顺序重放排在 L 之后的迟到命令（§6.8，与已落地目标同一口径）：
+ * 撤回把最后写手是后落地迟到命令的字段退回写入之前的值；重放带 `prior` 保护，只在前驱变了、字段被撤回或被本链改写时重新匹配；
+ * 每一步的输入是上一步命中后的值。
+ */
 async function matchInflightChain(
   tx: Tx,
   ctx: EmploymentContext,
@@ -288,11 +309,14 @@ async function matchInflightChain(
   payload: EmploymentPayloadRow,
   late: LateForward,
   replays: readonly LateReplay[],
+  withdrawn: InflightWithdrawals,
   cache: Map<string, boolean>,
   includeLanding: boolean,
 ) {
   const chain: ChainLink[] = [];
   let current: ForwardValues = payload;
+  for (const [code, { value }] of withdrawn) current = withValue(current, code.replace(/^preset:/, ''), value);
+  const touched = new Set([...withdrawn.keys()].map((code) => code.replace(/^preset:/, '')));
   const step = async (link: Omit<ChainLink, 'changes'>, custom: readonly string[]) => {
     const changes = matchingForwardChanges(link.before, link.after, current, custom);
     const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
@@ -303,25 +327,33 @@ async function matchInflightChain(
     });
     if (!accepted.length) return;
     current = applyForwardChanges(current, accepted);
+    for (const { field } of accepted) touched.add(field);
     chain.push({ ...link, changes: accepted });
   };
   if (includeLanding) await step({ sourceId: business.id, before: late.before, after: late.after }, late.custom);
   for (const replay of replays) {
     if (!replay.eligible(payload.effectiveDate)) continue;
-    const { before, after } = replayValues(current, replay.changes);
+    const live = replay.changes.filter(
+      ({ field, before, prior }) => prior === undefined || !sameValue(prior, before) || touched.has(field),
+    );
+    if (!live.length) continue;
+    const { before, after } = replayValues(current, live);
     const audit = {
       sourceBusinessId: replay.id,
       plannedEffectiveDate: replay.planned,
       actualEffectiveDate: replay.actual,
       skips: [],
     };
-    await step({ sourceId: replay.id, audit, before, after }, late.custom);
+    await step({ sourceId: replay.id, versionNo: replay.versionNo, audit, before, after }, late.custom);
   }
   return chain;
 }
 
-/** 每个字段只保留最后命中的来源登记一次；起点到终值没有净变化的字段不写。 */
-function collapseChain(payload: ForwardValues, chain: readonly ChainLink[]) {
+/**
+ * 每个字段只保留最后命中的来源登记一次；起点到终值没有净变化的字段不写。
+ * 例外：字段被撤回过、而重放后的来源 / 版本 / 变动前与库中那条传播行不同时，值相同也要重写（§6.8，账本与依次落地一致）。
+ */
+function collapseChain(payload: ForwardValues, chain: readonly ChainLink[], withdrawn: InflightWithdrawals) {
   const last = new Map<string, number>();
   chain.forEach(({ changes }, index) => changes.forEach(({ field }) => last.set(field, index)));
   const writes: LateInflightWrite[] = [];
@@ -329,7 +361,18 @@ function collapseChain(payload: ForwardValues, chain: readonly ChainLink[]) {
   for (const [index, link] of chain.entries()) {
     const accepted = link.changes
       .filter(({ field }) => last.get(field) === index)
-      .filter(({ field, after }) => !sameValue(valueOf(payload, field), after));
+      .filter(({ field, before, after }) => {
+        if (!sameValue(valueOf(payload, field), after)) return true;
+        const live = withdrawn.get(forwardFieldCode(field))?.live;
+        return (
+          !!live &&
+          !(
+            live.sourceId === link.sourceId &&
+            live.sourceVersionNo === (link.versionNo ?? live.sourceVersionNo) &&
+            sameValue(live.matchBefore, before)
+          )
+        );
+      });
     if (!accepted.length) continue;
     const next = applyForwardChanges(running, accepted);
     writes.push({ ...link, accepted, next, overrodeManualIntent: [] });
@@ -351,18 +394,22 @@ export async function planLateInflight(
   late: LateForward,
   actor: RebuildActor,
   replays: readonly LateReplay[] = [],
+  loadWithdrawn?: WithdrawalLoader,
 ) {
   const targets: LateInflight[] = [];
   const skips: LateSkip[] = [];
   if (!late.changes.length && !replays.length) return { targets, skips };
   const cache = new Map<string, boolean>();
-  for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
+  const rows = await inflightRows(tx, ctx, business, cycle, a);
+  const withdrawals = (await loadWithdrawn?.(rows.map(({ payload }) => payload.businessId))) ?? new Map();
+  for (const { payload, status } of rows) {
+    const withdrawn = withdrawals.get(payload.businessId) ?? new Map();
     const wholeSkip =
       late.changes.length > 0 &&
       (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips));
     const includeLanding = late.changes.length > 0 && !wholeSkip;
-    const chain = await matchInflightChain(tx, ctx, business, payload, late, replays, cache, includeLanding);
-    const { writes, final } = collapseChain(payload, chain);
+    const chain = await matchInflightChain(tx, ctx, business, payload, late, replays, withdrawn, cache, includeLanding);
+    const { writes, final } = collapseChain(payload, chain, withdrawn);
     if (!writes.length) continue;
     const accepted = writes.flatMap((write) => write.accepted);
     // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。
@@ -419,7 +466,14 @@ export async function writeLateInflight(tx: Tx, ctx: EmploymentContext, target: 
   let written = target.payload;
   for (const write of target.writes) {
     const sourceId = write.sourceId;
-    const sourceVersion = await loadForwardSource(tx, ctx, sourceId, write.before.fields, write.after.fields);
+    const sourceVersion = await loadForwardSource(
+      tx,
+      ctx,
+      sourceId,
+      write.before.fields,
+      write.after.fields,
+      write.versionNo,
+    );
     written = await appendForwardPayload(
       tx,
       ctx,

@@ -11,6 +11,7 @@ import { useTestDb } from '@italent/testkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { controlledApi, D, everyField, type ControlledGrants } from './AC-LNK-support.js';
+import { trustedRebuildActor } from './AC-TRF-activation-support.js';
 import type { DataChangeDetail, DataChangeLog } from './AC-AUD-support.js';
 import { insuranceScene, insuranceWriteWorld, type InsuranceWriteWorld } from './support/insurance-write.js';
 
@@ -212,7 +213,10 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
     expect((await w.business(a.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     // 审批入口落地的业务不产生生效台账视图（activation 为 null），以业务状态为准。
-    expect(await w.approve(b, '2026-10-07T05:00:00Z')).toMatchObject({ status: 'effective', activation: null });
+    expect(await w.approve(b, '2026-10-07T05:00:00Z', trustedRebuildActor)).toMatchObject({
+      status: 'effective',
+      activation: null,
+    });
     expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // a 已生效，不能再重试
     expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([base.id, a.id, c.id, b.id]);
 
@@ -271,7 +275,7 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
       [b, '2026-10-08T02:00:00Z'],
       [a, '2026-10-08T03:00:00Z'],
     ] as const)
-      expect(await w.approve(target, at)).toMatchObject({ status: 'effective' });
+      expect(await w.approve(target, at, trustedRebuildActor)).toMatchObject({ status: 'effective' });
     expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([base.id, c.id, b.id, a.id]);
 
     const before = async (id: string) => (await w.auditRows(id, 'insurance-archive'))[0]!.before;

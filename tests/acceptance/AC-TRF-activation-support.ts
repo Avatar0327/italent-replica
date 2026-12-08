@@ -135,12 +135,8 @@ function helpers(db: Db, session: EmploymentSession, hireDate: string, departmen
     return (await response.json()) as ActivationBusiness;
   }
 
-  /** 审批中心最后节点通过时调用的可信端口（transitions.approve）。 */
-  async function approve(
-    target: { id: string },
-    at: string,
-    rebuildActor: RebuildActor = trustedRebuildActor,
-  ): Promise<ActivationBusiness> {
+  /** 审批中心最后节点通过时调用的可信端口（transitions.approve）；缺省不带重建操作人（与基线一致），需要全权的调用点显式传 trustedRebuildActor。 */
+  async function approve(target: { id: string }, at: string, rebuildActor?: RebuildActor): Promise<ActivationBusiness> {
     const service = await import('../../apps/api/src/modules/employment/transitions.js');
     const current = await business(target.id);
     const result = await service.runEmploymentTransition(
@@ -153,7 +149,7 @@ function helpers(db: Db, session: EmploymentSession, hireDate: string, departmen
         commandId: randomUUID(),
         expectedRevision: current.revision,
       },
-      { id: target.id, action: 'approve', approvalRebuildActor: async () => rebuildActor },
+      { id: target.id, action: 'approve', ...(rebuildActor && { approvalRebuildActor: async () => rebuildActor }) },
     );
     expect(result.status).toBe(200);
     return result.body as ActivationBusiness;

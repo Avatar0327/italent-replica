@@ -8,10 +8,13 @@
  * 向后更新把已存在的 O 的部门、经理一并换成 T0 的值，并按 §4.4.2 #6 登记 `derive-edit (department-manager, 部门 A)`。
  */
 import { runEmploymentActivations } from '@italent/api';
+import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { installApprovalFallbacks } from './AC-APV-support.js';
 import { orgPeopleWorld, resultRows } from './AC-ORG-people-support.js';
+import { trustedRebuildActor } from './AC-TRF-activation-support.js';
 import { uniqueSuffix } from './support/unique.js';
 import { cmd } from './support/tenant-api.js';
 
@@ -203,5 +206,56 @@ describe('AC-ORG-41 经理成对夹具（S5′，DEC-945 U8 甲）', () => {
     expect(added).toEqual([]);
     expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.zhou.id });
     expect((await s.read(s.b.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
+  });
+});
+
+describe('AC-ORG-41 经理成对夹具：第二笔迟到在两轮之间改配置之后落地（S6′）', () => {
+  it('夹具二的两轮之间负责人改成老赵：第二轮不重读配置，O 的经理、载荷版本数、来源行数与第一轮之后一致', async () => {
+    const s = await managerScene(`f036-s6p-mgr-rounds-${uniqueSuffix()}`);
+    // 第二笔迟到 L2（计划日 10-04）：与部门、经理无关的申请单，批准前不是前驱（§6.3），批准入口落地。
+    await installApprovalFallbacks(database().db, s.w.tenant.id, s.w.user.id);
+    s.w.setNow('2026-10-06T01:00:00Z');
+    const draft = await s.w.business(
+      s.person.id,
+      { kind: 'transfer', mode: 'application', effectiveDate: '2026-10-04', fields: { place: '第二笔地点' } },
+      (await s.w.getEmployee(s.person.id)).revision,
+    );
+    const submitted = await s.w.request('POST', `/businesses/${draft.id}/submit`, {
+      ifMatch: draft.revision,
+      body: {},
+    });
+    expect(submitted.status, await submitted.clone().text()).toBe(200);
+    const footprint = async () =>
+      withTenant(database().db, s.w.tenant.id, async (tx) =>
+        resultRows<{ versions: string }>(
+          await tx.execute(sql`SELECT count(*) AS versions FROM employment_payload_versions
+            WHERE tenant_id=${s.w.tenant.id} AND business_id=${s.o.id}`),
+        ).map(({ versions }) => Number(versions)),
+      );
+    // 第一轮：定时任务落地 L，O 的经理按此刻配置取老李。
+    expect(await s.land()).toMatchObject({ failed: [], errors: [] });
+    const first = { rows: await s.originsOf(s.o.id, 'preset:directManagerId'), versions: await footprint() };
+    expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
+    // 两轮之间：市场部负责人改成老赵（10-09 生效，早于第二轮执行时刻）。
+    await s.handOver();
+    const service = await import('../../apps/api/src/modules/employment/transitions.js');
+    const current = (await (await s.w.request('GET', `/businesses/${draft.id}`)).json()) as { revision: number };
+    const approved = await service.runEmploymentTransition(
+      database().db,
+      {
+        tenantId: s.w.tenant.id,
+        userId: s.w.user.id,
+        timezone: s.w.tenant.timezone,
+        now: new Date(`${ACTUAL}T02:00:00Z`),
+        commandId: randomUUID(),
+        expectedRevision: current.revision,
+      },
+      { id: draft.id, action: 'approve', approvalRebuildActor: async () => trustedRebuildActor },
+    );
+    expect(approved.status).toBe(200);
+    // 第二轮：O 的部门没变，经理保持第一轮的老李，不取老赵；不新增来源行与载荷版本。
+    expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
+    expect(await s.originsOf(s.o.id, 'preset:directManagerId')).toEqual(first.rows);
+    expect(await footprint()).toEqual(first.versions);
   });
 });

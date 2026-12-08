@@ -68,11 +68,14 @@ export async function multiLateScene(db: Db, label: string) {
   const { rights, authorize } = revocable();
   const api = tenantApi(db, { authorize, clock: w.clock });
   /** 批准人的任职范围收窄到给定组织（默认不收窄）；`denyPlace` 收回工作地的字段写权。 */
+  let restrictedOrgs: readonly string[] | undefined;
   const restrict = (orgIds: readonly string[], { writePlace = true } = {}) => {
+    restrictedOrgs = orgIds;
     rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: orgScope(tenant.id, '2026-10-12', ...orgIds) };
     rights.deny = writePlace ? undefined : deniesFieldWrite('place');
   };
   const unrestrict = () => {
+    restrictedOrgs = undefined;
     rights.objectScopes = undefined;
     rights.deny = undefined;
   };
@@ -158,6 +161,30 @@ export async function multiLateScene(db: Db, label: string) {
       },
     };
   };
+  /** 工作地的来源行账本（按序号）：种类、值、来源业务、来源版本、命中时的变动前值。 */
+  const ledgerOf = (id: string) =>
+    withTenant(db, tenant.id, async (tx) =>
+      resultRows<{
+        originKind: string;
+        value: unknown;
+        sourceBusinessId: string | null;
+        sourceVersionNo: number | null;
+        matchBefore: unknown;
+      }>(
+        await tx.execute(sql`SELECT origin_kind AS "originKind", value, source_business_id AS "sourceBusinessId",
+          source_version_no AS "sourceVersionNo", match_before AS "matchBefore" FROM employment_field_origins
+          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code='preset:place' ORDER BY seq`),
+      ),
+    );
+  /** HR 更正已生效记录的备注（PATCH /records/:id）：追加一个新的载荷版本，不碰工作地。 */
+  const editRemarks = async (id: string, remarks: string) => {
+    const { revision } = await w.business(id);
+    const response = await w.request(w.hr.id, 'PATCH', `${EMP}/records/${id}`, {
+      ifMatch: revision,
+      body: { fields: { remarks } },
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
   /** 版本数、来源行数、传播命令数：零写入断言用。`late` 只数迟到执行登记的命令。 */
   const counts = () =>
     withTenant(db, tenant.id, async (tx) => {
@@ -224,6 +251,22 @@ export async function multiLateScene(db: Db, label: string) {
       body: {},
     });
   };
+  /** 以当前（可能已收窄的）授权读取：同一身份的申请详情与待办原文，用来比对披露口径。 */
+  const readAs = async (path: string) => {
+    // 读取入口（事务外）的数据范围另按收窄后的组织解析，与带事务的写入口同一份范围。
+    if (restrictedOrgs) {
+      // 组织范围外另加“使用用户”维度：读者能看到自己创建的申请（L），看不到别人创建的离职记录。
+      const scope = orgScope(tenant.id, '2026-10-12', ...restrictedOrgs);
+      const own = { dimension: 'using_user', orgIds: [], personIds: [], creatorId: w.hr.id } as const;
+      rights.entryScope = { ...scope, terms: [...(scope.terms ?? []), own] };
+    }
+    try {
+      const response = await api.request('GET', `${EMP}${path}`, w.as(w.hr.id));
+      return { status: response.status, text: await response.text() };
+    } finally {
+      rights.entryScope = undefined;
+    }
+  };
   const todos = async () => {
     const response = await w.request(w.hr.id, 'GET', `${EMP}/activation-todos`);
     expect(response.status).toBe(200);
@@ -256,6 +299,8 @@ export async function multiLateScene(db: Db, label: string) {
     approveAt,
     approveRaw,
     placeOf,
+    ledgerOf,
+    editRemarks,
     counts,
     audits,
     draft,
@@ -264,6 +309,7 @@ export async function multiLateScene(db: Db, label: string) {
     failures,
     runScheduler,
     retry,
+    readAs,
     todos,
   };
 }

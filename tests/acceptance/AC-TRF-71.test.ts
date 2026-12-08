@@ -46,20 +46,66 @@ async function cloneDraft(tenantId: string, draftId: string, count: number) {
 }
 
 describe('AC-TRF-71 超过 1000 条仍 REBUILD_REQUIRED（DEC-943 U3）', () => {
-  it('同一周期第一笔迟到已落地后，第二笔迟到遇到 1000 条在途候选：记 REBUILD_REQUIRED（truncated），零写入', async () => {
-    const s = await multiLateScene(database().db, `f036-s6p-71-limit-${uniqueSuffix()}`);
+  /** L1 经审批落地（成为 L2 的已落地候选，1 条）；在途草稿 `clones + 1` 条。合计 clones + 2。 */
+  async function approvalScene(clones: number) {
+    const s = await multiLateScene(database().db, `f036-s6p-71-limit-${clones}-${uniqueSuffix()}`);
     const l1 = await s.late('2026-10-05', 乙);
     const l2 = await s.late('2026-10-07', 丙);
     const draft = await s.draft('2026-10-09');
     expect(await s.approveAt(l1, 0)).toMatchObject({ status: 'effective' });
-    await cloneDraft(s.w.tenant.id, draft.id, 999);
-    const before = await s.counts();
+    await cloneDraft(s.w.tenant.id, draft.id, clones);
+    return { s, l2, before: await s.counts() };
+  }
+
+  it('恰好 1000 条（已落地 L1 + 999 条在途）：第二笔迟到正常落地（> 1000 的通过对照）', async () => {
+    const { s, l2 } = await approvalScene(998);
+    expect(await s.approveAt(l2, 1)).toMatchObject({ status: 'effective' });
+    expect(await s.failures(l2.id)).toEqual([]);
+  });
+
+  it('1001 条（已落地 L1 + 1000 条在途）：第二笔迟到记 REBUILD_REQUIRED（truncated），零写入', async () => {
+    const { s, l2, before } = await approvalScene(999);
     expect(await s.approveAt(l2, 1)).toMatchObject({
       status: 'approved',
       activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
     });
     expect(await s.failures(l2.id)).toEqual([
       { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
+    ]);
+    expect(await s.counts()).toEqual(before);
+  });
+});
+
+describe('AC-TRF-71 1000 条上限的边界对照：经定时任务入口（设计 §7.1、§10.2）', () => {
+  /**
+   * 一笔迟到 L（计划 10-05，10-01 批准，10-10 由定时任务落地）与 `clones + 1` 条在途草稿（计划日排在 L 之后）。
+   * 区间里没有已落地候选，合计在途数恰好 1000（clones = 999）通过，1001（clones = 1000）才记需重建。
+   */
+  async function scheduled(clones: number) {
+    const s = await multiLateScene(database().db, `f036-s6p-71-sched-${clones}-${uniqueSuffix()}`);
+    const l = await s.late('2026-10-05', 乙);
+    const draft = await s.draft('2026-10-09');
+    expect((await s.approveRaw(l, '2026-10-01T02:00:00Z')).status).toBe(200);
+    await cloneDraft(s.w.tenant.id, draft.id, clones);
+    return { s, l, before: await s.counts() };
+  }
+
+  it('恰好 1000 条在途草稿：经定时任务正常落地', async () => {
+    const { s, l } = await scheduled(999);
+    expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [l.id], failed: [], errors: [] });
+    expect(await s.w.business(l.id)).toMatchObject({ status: 'effective' });
+    expect(await s.failures(l.id)).toEqual([]);
+  });
+
+  it('1001 条在途草稿：经定时任务记 REBUILD_REQUIRED（truncated），零写入', async () => {
+    const { s, l, before } = await scheduled(1000);
+    expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [l.id], errors: [] });
+    expect(await s.w.business(l.id)).toMatchObject({
+      status: 'approved',
+      activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+    });
+    expect(await s.failures(l.id)).toEqual([
+      { trigger: 'scheduler', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
     ]);
     expect(await s.counts()).toEqual(before);
   });
@@ -152,5 +198,7 @@ describe('AC-TRF-71 已顺延未落地的申请同日再执行仍按原计划日
     expect((await s.placeOf(adjustment.id)).value).toBe('原地点');
     // 若 T2 按顺延后的 10-10 复核（计划日 = 执行日），它不算迟到、不登记迟到执行命令：这里 T1、T2 各登记一条。
     expect((await s.counts()).late).toBe(2);
+    const lates = (await s.state()).commands.filter(({ trigger }) => trigger === 'late-execution');
+    expect(lates.map(({ source }) => source).sort()).toEqual([t1.id, t2.id].sort());
   });
 });
