@@ -38,12 +38,12 @@ const outputs = async (x: Scene) => {
 };
 
 /** 两套夹具各自的随机标识、编号换成占位后再比较。 */
-const normalized = (x: Scene, value: unknown) => {
+const normalized = (x: Scene, value: unknown): Json => {
   const text = Object.entries(x.ids).reduce(
     (json, [name, id]) => json.split(id).join(`<${name}>`),
     JSON.stringify(value),
   );
-  return stripIds(JSON.parse(text.replace(/APV_[0-9a-f]{32}/g, '<code>')));
+  return stripIds(JSON.parse(text.replace(/APV_[0-9a-f]{32}/g, '<code>'))) as Json;
 };
 
 const flatten = (value: unknown, path = ''): [string, unknown][] =>
