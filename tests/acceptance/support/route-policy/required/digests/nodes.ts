@@ -6967,7 +6967,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   ],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#assertOneRowPerOrg': ['692253964e06', '583ee92c250c'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#assertSingleOrg': ['4c8e06d48852', 'c87687a65961'],
-  'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': ['df938905ed78', '79e4bbe08462'],
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': ['11b78d4f81d9', 'eac704dbed38'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#compared': ['9339ab08a82e', 'e3b0c44298fc'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#currentCapacity': ['192eef636931', 'be11b33617dc'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentAdd': ['d8f9ac7f19b8', '383489ea95ff'],
