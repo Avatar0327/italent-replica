@@ -358,7 +358,9 @@ it('第 5 轮 审批批量编辑：把新增组织的上级改到编制范围外
   const before = await snapshot();
   const res = await editBoth();
   await expectError(res, 400, 'VALIDATION_FAILED');
-  expect((await bodyOf(res)).error?.details).toMatchObject({ fields: { establishmentItems: expect.any(String) } });
+  expect((await bodyOf(res)).error?.details).toMatchObject({
+    fields: { establishmentItems: '组织调整明细不存在或不能单独修改' },
+  });
   expect(await snapshot()).toEqual(before);
 });
 
@@ -369,4 +371,60 @@ it('第 5 轮 审批批量编辑：B 也在编制范围内 → 同批成功，�
   expect(res.status, await res.clone().text()).toBe(200);
   expect((await w.rows(w.view.id)).find((item) => item.id === orgItem)).toMatchObject({ parent_org_id: w.b });
   expect((await w.estRows()).find((item) => item.id === row)).toMatchObject({ delta: 4 });
+});
+
+/** A 下新增 Y（带新建编制行）、B 下新增 X（可带编制行）；编制范围只含 A，同次把 X 移到 A 并把 Y 的编制行改绑到 X。 */
+async function rebindWorld(label: string, targetHasRow: boolean) {
+  const nodes = oaNodes([{ editableFields: ['orgItems.parentOrgId', 'establishmentItems.orgId'] }]);
+  const w = await estWorld(testDb().db, label, {}, { nodes });
+  const orgOf = async (parent: string) =>
+    (await w.item(w.view.id, newOrg(parent, { code: `EST-${randomUUID()}` }))).items[0]!.id;
+  const [y, x] = [await orgOf(w.a), await orgOf(w.b)];
+  const row = await w.estAdd({ operation: 1, orgItemId: y, delta: 3 });
+  if (targetHasRow) await w.estAdd({ operation: 1, orgItemId: x, delta: 2 });
+  await w.submitted(w.view.id);
+  w.access.establishment = only(w.a);
+  const before = {
+    org: await w.rows(w.view.id),
+    est: await w.estRows(),
+    stored: await w.stored(w.view.id),
+    audits: await w.inTenant(async (tx) =>
+      resultRows(
+        await tx.execute(sql`SELECT count(*)::int AS n FROM audit_events WHERE object_type LIKE 'org-adjustment%'`),
+      ),
+    ),
+  };
+  const edit = () =>
+    w.act(w.view.id, w.hrbp, 'edit', {
+      fields: {
+        'orgItems.parentOrgId': [{ itemId: x, value: w.a }],
+        'establishmentItems.orgId': [{ itemId: row, value: { itemRef: x } }],
+      },
+    });
+  return { w, x, y, edit, before };
+}
+
+it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移到 A 并改绑，X 有无编制行 → 同一 400，不落库', async () => {
+  const [withRow, without] = [
+    await rebindWorld('r6-rebind-target-row', true),
+    await rebindWorld('r6-rebind-target-none', false),
+  ];
+  const [shown, absent] = [await withRow.edit(), await without.edit()];
+  await expectError(shown, 400, 'VALIDATION_FAILED');
+  expect((await bodyOf(shown.clone())).error?.details).toMatchObject({
+    fields: { establishmentItems: '组织调整明细不存在或不能单独修改' },
+  });
+  const ids = (c: typeof withRow) => ({ view: c.w.view.id, x: c.x, y: c.y });
+  expect(await outcome(shown, ids(withRow))).toEqual(await outcome(absent, ids(without)));
+  for (const c of [withRow, without])
+    expect({
+      org: await c.w.rows(c.w.view.id),
+      est: await c.w.estRows(),
+      stored: await c.w.stored(c.w.view.id),
+      audits: await c.w.inTenant(async (tx) =>
+        resultRows(
+          await tx.execute(sql`SELECT count(*)::int AS n FROM audit_events WHERE object_type LIKE 'org-adjustment%'`),
+        ),
+      ),
+    }).toEqual(c.before);
 });
