@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { runEmploymentActivations, type EmploymentActivationRun } from '@italent/api';
 import { and, desc, eq, orgHierarchyLinks, orgObjects, orgVersions, sql, withTenant, type Db } from '@italent/db';
 import { expect } from 'vitest';
+import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import { operatorRebuildActor, type RebuildActor } from '../../apps/api/src/modules/employment/late-rebuild.js';
 import { installApprovalFallbacks } from './AC-APV-support.js';
 import { employmentSession, type EmploymentBusiness, type EmploymentSession } from './AC-EMP-support.js';
 import { cmd } from './support/tenant-api.js';
@@ -45,6 +47,12 @@ export async function activationWorld(
   const to = await session.org('调入部门', { establishedOn: '2026-01-01' });
   return { db, session, from, to, ...helpers(db, session, options.hireDate ?? '2026-09-01', from.id) };
 }
+
+/** 审批中心最后节点带的重建操作人：看全部、字段写权全开（S6′：批准入口的迟到重建走 requireRebuildTarget，DEC-1016）。 */
+export const trustedRebuildActor: RebuildActor = operatorRebuildActor({
+  scope: { ...EMPTY_SCOPE, all: true, hasDataPermission: true },
+  authorize: () => true,
+});
 
 export type ActivationWorld = Awaited<ReturnType<typeof activationWorld>>;
 
@@ -128,7 +136,11 @@ function helpers(db: Db, session: EmploymentSession, hireDate: string, departmen
   }
 
   /** 审批中心最后节点通过时调用的可信端口（transitions.approve）。 */
-  async function approve(target: { id: string }, at: string): Promise<ActivationBusiness> {
+  async function approve(
+    target: { id: string },
+    at: string,
+    rebuildActor: RebuildActor = trustedRebuildActor,
+  ): Promise<ActivationBusiness> {
     const service = await import('../../apps/api/src/modules/employment/transitions.js');
     const current = await business(target.id);
     const result = await service.runEmploymentTransition(
@@ -141,7 +153,7 @@ function helpers(db: Db, session: EmploymentSession, hireDate: string, departmen
         commandId: randomUUID(),
         expectedRevision: current.revision,
       },
-      { id: target.id, action: 'approve' },
+      { id: target.id, action: 'approve', approvalRebuildActor: async () => rebuildActor },
     );
     expect(result.status).toBe(200);
     return result.body as ActivationBusiness;

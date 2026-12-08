@@ -117,14 +117,23 @@ describe('AC-TRF-71 最终排在已生效离职之后的迟到调动（DEC-252�
       expect(after.state.payloads.filter(({ id }) => id !== l.id)).toEqual(
         before.state.payloads.filter(({ id }) => id !== l.id),
       );
-      expect(after.exit).toEqual(before.exit);
-      expect((after.employee as { status: number }).status).toBe((before.employee as { status: number }).status);
+      // 离职记录本身不变；员工修订号随批准 L 递增、isCurrent 随业务日期前进（10-12 才批准），不属于离职记录的写入。
+      type ExitView = { employeeRevision?: number; record: { isCurrent?: boolean } | null };
+      const stable = (view: ExitView) => ({
+        ...view,
+        employeeRevision: undefined,
+        record: view.record && { ...view.record, isCurrent: undefined },
+      });
+      expect(stable(after.exit as ExitView)).toEqual(stable(before.exit as ExitView));
+      // 人员状态由离职生效日与业务日期推出，不是 L 写的：调度入口时钟不动、状态与前一致；批准入口时钟走到 10-12，离职（10-08）已生效。
+      const status = (view: unknown) => (view as { status: string }).status;
+      expect(status(after.employee)).toBe(entry === 'scheduler' ? status(before.employee) : 'left');
     },
   );
 });
 
 describe('AC-TRF-71 已顺延未落地的申请同日再执行仍按原计划日复核（F-007 §2.3）', () => {
-  it('T2 计划 10-07、10-10 批准被顺延；同日调度：T1、T2 都落地，原区间 [10-07, 10-10) 内的组织调整按如期视图继承 T2', async () => {
+  it('T2 计划 10-07、10-10 批准被顺延；同日调度：T1、T2 都落地，两笔都按原计划日判为迟到、各登记一条迟到执行命令', async () => {
     const s = await multiLateScene(database().db, `f036-s6p-71-planned-${uniqueSuffix()}`);
     const t1 = await s.submit('2026-10-05', { place: 'T1' });
     expect((await s.approveRaw(t1, '2026-10-01T02:00:00Z')).status).toBe(200);
@@ -139,7 +148,9 @@ describe('AC-TRF-71 已顺延未落地的申请同日再执行仍按原计划日
     });
     expect((await s.placeOf(t1.id)).value).toBe('T1');
     expect((await s.placeOf(t2.id)).value).toBe('T2');
-    // 若按顺延后的 10-10 复核，区间为空、组织调整不会被重建，工作地仍是入职的“原地点”。
-    expect((await s.placeOf(adjustment.id)).value).toBe('T2');
+    // 迟到落地的调动排在实际执行日 10-10，10-09 的组织调整在它们之前，重建后复制入职记录的“原地点”。
+    expect((await s.placeOf(adjustment.id)).value).toBe('原地点');
+    // 若 T2 按顺延后的 10-10 复核（计划日 = 执行日），它不算迟到、不登记迟到执行命令：这里 T1、T2 各登记一条。
+    expect((await s.counts()).late).toBe(2);
   });
 });

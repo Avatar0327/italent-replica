@@ -174,13 +174,17 @@ export async function multiLateScene(db: Db, label: string) {
       );
       return row!;
     });
+  /** 向后更新审计事件（meta 随 outbox 事件保存，字段 overrodeManualIntent 在 meta 里）；`after` 即 meta。 */
   const audits = (businessId: string) =>
-    withTenant(db, tenant.id, async (tx) =>
-      resultRows<{ after: { sourceBusinessId?: string; overrodeManualIntent?: string[] } | null }>(
-        await tx.execute(sql`SELECT after FROM audit_events WHERE tenant_id=${tenant.id}
-          AND object_id=${businessId} AND action='employment.forward-update' ORDER BY occurred_at, id`),
-      ),
-    );
+    withTenant(db, tenant.id, async (tx) => {
+      const rows = resultRows<{
+        payload: { meta?: { sourceBusinessId?: string; overrodeManualIntent?: string[] } };
+      }>(
+        await tx.execute(sql`SELECT payload FROM employment_outbox WHERE tenant_id=${tenant.id}
+          AND object_id=${businessId} AND event_type='employment.forward-update' ORDER BY created_at, id`),
+      );
+      return rows.map(({ payload }) => ({ after: payload.meta ?? null }));
+    });
   /** 在途草稿（未提交）：工作地不填，按前驱继承 甲（建单当刻的前驱值）。 */
   const draft = async (date: string) => {
     w.setNow('2026-10-01T01:00:00Z');

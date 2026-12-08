@@ -211,10 +211,8 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
     expect((await w.retry(a, '2026-10-07T04:00:00Z')).status).toBe(200);
     expect((await w.business(a.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
     expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
-    expect(await w.approve(b, '2026-10-07T05:00:00Z')).toMatchObject({
-      status: 'effective',
-      activation: { status: 'effective', failureReason: null },
-    });
+    // 审批入口落地的业务不产生生效台账视图（activation 为 null），以业务状态为准。
+    expect(await w.approve(b, '2026-10-07T05:00:00Z')).toMatchObject({ status: 'effective', activation: null });
     expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // a 已生效，不能再重试
     expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([base.id, a.id, c.id, b.id]);
 

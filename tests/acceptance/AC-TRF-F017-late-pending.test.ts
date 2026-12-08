@@ -66,7 +66,7 @@ it.each(['2026-10-01', '2026-10-08'])('DEC-195 三笔迟到申请按原计划传
       status: 'effective',
       effectiveDate: '2026-10-09',
       fields: { place },
-      activation: { status: 'succeeded' },
+      activation: { status: 'effective' },
     });
   }
   expect((await w.auditEvents(b.id)).filter((e) => e.action === 'employment.forward-update')).toEqual([

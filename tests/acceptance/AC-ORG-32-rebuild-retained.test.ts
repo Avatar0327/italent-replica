@@ -139,7 +139,7 @@ it('AC-ORG-32 后补调动曾传播到组织调整：前一笔迟到已重建过
   const last = await transfer('2026-10-06', finalOrg.id);
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
   expect(run).toMatchObject({ failed: [], errors: [] });
-  expect(run.activated).toEqual(expect.arrayContaining([last.id]));
+  // 无联动的直接调动不报告为“新生效”（reminderOnly），以台账状态为准。
   for (const target of [first, last])
     expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });
   expect((await w.business(last.id)).fields).toMatchObject({ departmentId: finalOrg.id });

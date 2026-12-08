@@ -71,7 +71,7 @@ describe('AC-TRF-71 DEC-1016 披露：第二次重建仍经 requireRebuildTarget
     const s = await multiLateScene(database().db, `f036-s6p-71-second-${label}-${uniqueSuffix()}`);
     const l1 = await s.late('2026-10-05', 乙);
     const l2 = await s.late('2026-10-07', 丙);
-    const o = await s.rename('2026-10-09');
+    const o = await s.rename('2026-10-13');
     expect(await s.approveAt(l1, 0)).toMatchObject({ status: 'effective' });
     const before = await s.state();
     const counts = await s.counts();

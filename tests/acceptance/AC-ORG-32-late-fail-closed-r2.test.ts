@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { EMPTY_ACTOR } from '../../apps/api/src/modules/employment/late-rebuild.js';
 import { lateWindowBlockers } from '../../apps/api/src/modules/employment/late-transfer.js';
 import { transitionEmployment } from '../../apps/api/src/modules/employment/transitions.js';
 import { versions } from './AC-JOB-sequence-support.js';
@@ -190,7 +191,7 @@ it.each(STATES)(
     const late = await lateApplication(w, person.employee.id);
     const other = await application(w, person.employee.id, '2026-10-08', state);
     const before = await snapshot(w, person.employee.id);
-    expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
+    expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('approved');
     await expectOutOfScopeRejected(w, late, 1);
     expect(await snapshot(w, person.employee.id)).toEqual(before);
     expect(await w.business(other.id)).toMatchObject({ status: state, fields: { place: '申请地点' } });
@@ -277,7 +278,7 @@ it('反例：区间为空的简单迟到审批落地：改到批准当天生效�
   const w = await activationWorld(database().db, 'org32r2simple');
   const person = await w.hired();
   const late = await lateApplication(w, person.employee.id);
-  expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('effective');
+  expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('effective');
   expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({
     effectiveDate: '2026-10-10',
     isCurrent: true,
@@ -305,7 +306,7 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
   if (kind === 'org_adjustment') {
     if (entry === 'approval') {
       const unchanged = await w.business(other.id);
-      expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('effective');
+      expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('effective');
       expect(await w.business(other.id)).toMatchObject({ revision: unchanged.revision, fields: unchanged.fields });
       expect((await w.auditEvents(other.id)).some(({ action }) => action === 'employment.org-adjustment.rebased')).toBe(
         false,
@@ -328,7 +329,7 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
     // S5′：区间内已落地的直接调动 / 转正是独立业务，成为向后更新的候选；迟到执行自动重建并落地，不再记需重建。
     const before = { snapshot: await snapshot(w, person.employee.id), trace: await writeTrace(w, person.employee.id) };
     const otherBefore = await w.business(other.id);
-    if (entry === 'approval') await w.approve(late, '2026-10-10T01:00:00Z');
+    if (entry === 'approval') await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR);
     else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
     if (entry === 'approval') {
       // 区间内的直接调动 / 转正沿用调出部门（值与 L 的“变更前”相同），是向后更新的候选；审批人无范围 → 整单拒绝、零写入。
@@ -352,7 +353,8 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
   // 离职 / 退休在 L 之前（S6′，设计 §6.9）：L 按实际执行日排在已生效的离职之后，不落地并记 LATE_AFTER_TERMINATION；
   // 原断言是 REBUILD_REQUIRED + blockers=[离职]，两条入口都不改任何数据，离职保持不变。
   const before = await snapshot(w, person.employee.id);
-  if (entry === 'approval') expect((await w.approve(late, '2026-10-10T01:00:00Z')).status).toBe('approved');
+  if (entry === 'approval')
+    expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('approved');
   else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
   expect((await w.business(late.id)).activation).toMatchObject({
     status: 'failed',

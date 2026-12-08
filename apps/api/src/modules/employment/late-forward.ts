@@ -1,4 +1,4 @@
-import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand, type RebuildRecord } from '@italent/domain';
+import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand } from '@italent/domain';
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { AppError } from '../../errors.js';
@@ -77,23 +77,34 @@ export function lateForwardOf(
   return { before, after, changes, command, custom };
 }
 
-/** 把迟到命令挂到独立业务记录上（组织调整不是候选，DEC-943 U2）。 */
-export function withLateCommand(
-  records: readonly RebuildRecord[],
-  command: RebuildCommand | undefined,
-  candidates: ReadonlySet<string>,
-): RebuildRecord[] {
-  return records.map((record) =>
-    command && candidates.has(record.id) ? { ...record, commands: [...(record.commands ?? []), command] } : record,
-  );
+/** 在途申请上同一来源的一次传播结果：整条命令链收敛后，按最后命中的来源各写一次（§6.5.2 第 2 步同口径）。 */
+export interface LateInflightWrite {
+  readonly sourceId: string;
+  readonly before: ForwardValues;
+  readonly after: ForwardValues;
+  /** 重放的来源（排在 L 之后、已落地的迟到）自带审计上下文；缺省用 L 的。 */
+  readonly audit?: LateAuditContext;
+  readonly accepted: readonly ForwardFieldChange[];
+  readonly next: ForwardValues;
+  readonly overrodeManualIntent: readonly string[];
 }
 
 export interface LateInflight {
   readonly payload: EmploymentPayloadRow;
   readonly status: EmploymentState;
   readonly accepted: readonly ForwardFieldChange[];
+  /** 全部命令链走完之后的值。 */
   readonly next: ForwardValues;
-  readonly overrodeManualIntent: readonly string[];
+  readonly writes: readonly LateInflightWrite[];
+}
+
+/** 视图里排在 L 之后、已落地的迟到命令：在途申请要按如期视图重新匹配（§6.8）。 */
+export interface LateReplay {
+  readonly id: string;
+  readonly planned: string;
+  readonly actual: string;
+  readonly eligible: (date: string) => boolean;
+  readonly changes: readonly ForwardFieldChange[];
 }
 
 export interface LateSkip {
@@ -242,7 +253,95 @@ export async function remindWholeRecordSkip(
   return true;
 }
 
-/** 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。 */
+const sameValue = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+
+const valueOf = (values: ForwardValues, field: string) =>
+  field.startsWith('custom:') ? values.customFields[field.slice('custom:'.length)] : values.fields[field as never];
+
+/** 重放命令按目标当前值还原“前 / 后”两份值，复用与 L 同一套匹配与整条跳过规则。 */
+function replayValues(current: ForwardValues, changes: readonly ForwardFieldChange[]) {
+  const before = { fields: { ...current.fields }, customFields: { ...current.customFields } };
+  const after = { fields: { ...current.fields }, customFields: { ...current.customFields } };
+  for (const { field, before: from, after: to } of changes) {
+    const [group, key] = field.startsWith('custom:')
+      ? (['customFields', field.slice(7)] as const)
+      : (['fields', field] as const);
+    Object.assign(before[group], { [key]: from });
+    Object.assign(after[group], { [key]: to });
+  }
+  return { before: before as ForwardValues, after: after as ForwardValues };
+}
+
+interface ChainLink {
+  readonly sourceId: string;
+  readonly audit?: LateAuditContext;
+  readonly before: ForwardValues;
+  readonly after: ForwardValues;
+  readonly changes: readonly ForwardFieldChange[];
+}
+
+/** 先按 L 的命令匹配，再按视图顺序重放排在 L 之后的迟到命令；每一步的输入是上一步命中后的值。 */
+async function matchInflightChain(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  payload: EmploymentPayloadRow,
+  late: LateForward,
+  replays: readonly LateReplay[],
+  cache: Map<string, boolean>,
+  includeLanding: boolean,
+) {
+  const chain: ChainLink[] = [];
+  let current: ForwardValues = payload;
+  const step = async (link: Omit<ChainLink, 'changes'>, custom: readonly string[]) => {
+    const changes = matchingForwardChanges(link.before, link.after, current, custom);
+    const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
+      employeeId: business.employeeId,
+      businessId: payload.businessId,
+      effectiveDate: payload.effectiveDate,
+      effective: false,
+    });
+    if (!accepted.length) return;
+    current = applyForwardChanges(current, accepted);
+    chain.push({ ...link, changes: accepted });
+  };
+  if (includeLanding) await step({ sourceId: business.id, before: late.before, after: late.after }, late.custom);
+  for (const replay of replays) {
+    if (!replay.eligible(payload.effectiveDate)) continue;
+    const { before, after } = replayValues(current, replay.changes);
+    const audit = {
+      sourceBusinessId: replay.id,
+      plannedEffectiveDate: replay.planned,
+      actualEffectiveDate: replay.actual,
+      skips: [],
+    };
+    await step({ sourceId: replay.id, audit, before, after }, late.custom);
+  }
+  return chain;
+}
+
+/** 每个字段只保留最后命中的来源登记一次；起点到终值没有净变化的字段不写。 */
+function collapseChain(payload: ForwardValues, chain: readonly ChainLink[]) {
+  const last = new Map<string, number>();
+  chain.forEach(({ changes }, index) => changes.forEach(({ field }) => last.set(field, index)));
+  const writes: LateInflightWrite[] = [];
+  let running: ForwardValues = payload;
+  for (const [index, link] of chain.entries()) {
+    const accepted = link.changes
+      .filter(({ field }) => last.get(field) === index)
+      .filter(({ field, after }) => !sameValue(valueOf(payload, field), after));
+    if (!accepted.length) continue;
+    const next = applyForwardChanges(running, accepted);
+    writes.push({ ...link, accepted, next, overrodeManualIntent: [] });
+    running = next;
+  }
+  return { writes, final: running };
+}
+
+/**
+ * 只读：算出每条在途申请要被替换的字段与替换后的值，同时收集整条跳过的提醒（只含对操作人可见的记录，DEC-177）。
+ * 链上同一字段只按最后命中的来源登记一次（AC-TRF-75）。
+ */
 export async function planLateInflight(
   tx: Tx,
   ctx: EmploymentContext,
@@ -251,29 +350,28 @@ export async function planLateInflight(
   a: string,
   late: LateForward,
   actor: RebuildActor,
+  replays: readonly LateReplay[] = [],
 ) {
   const targets: LateInflight[] = [];
   const skips: LateSkip[] = [];
-  if (!late.changes.length) return { targets, skips };
+  if (!late.changes.length && !replays.length) return { targets, skips };
   const cache = new Map<string, boolean>();
   for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
-    if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
-    const changes = matchingForwardChanges(late.before, late.after, payload, late.custom);
-    const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
-      employeeId: business.employeeId,
-      businessId: payload.businessId,
-      effectiveDate: payload.effectiveDate,
-      effective: false,
-    });
-    if (!accepted.length) continue;
-    const next = applyForwardChanges(payload, accepted);
+    const wholeSkip =
+      late.changes.length > 0 &&
+      (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips));
+    const includeLanding = late.changes.length > 0 && !wholeSkip;
+    const chain = await matchInflightChain(tx, ctx, business, payload, late, replays, cache, includeLanding);
+    const { writes, final } = collapseChain(payload, chain);
+    if (!writes.length) continue;
+    const accepted = writes.flatMap((write) => write.accepted);
     // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。
     await requireRebuildScope(
       tx,
       ctx,
       actor,
       { employeeId: business.employeeId, businessId: payload.businessId },
-      { before: payload.fields.departmentId, after: next.fields.departmentId },
+      { before: payload.fields.departmentId, after: final.fields.departmentId },
       accepted.map(({ field }) => field),
     );
     const manual = await manualFieldsOf(
@@ -282,7 +380,15 @@ export async function planLateInflight(
       payload.businessId,
       accepted.map(({ field }) => forwardFieldCode(field)),
     );
-    targets.push({ payload, status, accepted, next, overrodeManualIntent: manual });
+    const flagged = (write: LateInflightWrite) =>
+      fieldNamesOf(write.accepted).filter((field) => manual.includes(forwardFieldCode(field)));
+    targets.push({
+      payload,
+      status,
+      accepted,
+      next: final,
+      writes: writes.map((write) => ({ ...write, overrodeManualIntent: flagged(write) })),
+    });
   }
   return { targets, skips };
 }
@@ -309,34 +415,31 @@ export const lateAuditMeta = (
   wholeRecordSkips: late.skips,
 });
 
-export async function writeLateInflight(
-  tx: Tx,
-  ctx: EmploymentContext,
-  source: { readonly id: string },
-  late: LateForward,
-  target: LateInflight,
-  audit: LateAuditContext,
-) {
-  const sourceVersion = await loadForwardSource(tx, ctx, source.id, late.before.fields, late.after.fields);
-  const next = await appendForwardPayload(
-    tx,
-    ctx,
-    target.payload,
-    target.next,
-    source.id,
-    false,
-    target.accepted,
-    forwardTargetOrigins(sourceVersion, target.accepted),
-  );
-  await auditForwardTarget(
-    tx,
-    ctx,
-    next,
-    target.accepted,
-    sourceVersion.versionNo,
-    lateAuditMeta(audit, fieldNamesOf(target.accepted), target.overrodeManualIntent),
-  );
-  return next;
+export async function writeLateInflight(tx: Tx, ctx: EmploymentContext, target: LateInflight, audit: LateAuditContext) {
+  let written = target.payload;
+  for (const write of target.writes) {
+    const sourceId = write.sourceId;
+    const sourceVersion = await loadForwardSource(tx, ctx, sourceId, write.before.fields, write.after.fields);
+    written = await appendForwardPayload(
+      tx,
+      ctx,
+      written,
+      write.next,
+      sourceId,
+      false,
+      write.accepted,
+      forwardTargetOrigins(sourceVersion, write.accepted),
+    );
+    await auditForwardTarget(
+      tx,
+      ctx,
+      written,
+      write.accepted,
+      sourceVersion.versionNo,
+      lateAuditMeta(write.audit ?? audit, fieldNamesOf(write.accepted), write.overrodeManualIntent),
+    );
+  }
+  return written;
 }
 
 export interface CapacityProbe {

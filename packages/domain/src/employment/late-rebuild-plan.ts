@@ -34,8 +34,12 @@ export interface RebuildCommand {
     readonly after: unknown;
     /** 来源在重建集合里、且这是它对该字段的第一次编辑：`before` 是来源重建前的起点，要换成重建后的起点（§6.5.2 镜像）。 */
     readonly fromStart?: boolean;
+    /** 重放保护（§6.8）：台账里记下的“变动前”；与现在的 `before` 不同说明前驱因迟到插入变了，要重新匹配。 */
+    readonly prior?: unknown;
   }[];
   readonly config: readonly string[];
+  /** §6.8 之后落地的迟到命令：只在“前驱变了、字段已撤回或已被本轮改写”时才重新匹配，其余字段保持库中结果。 */
+  readonly guarded?: boolean;
 }
 
 /** 状态传播命令：按它记下的起点和区间上界独立入选（§6.5.2 第 2 步），`sourceId` 是写入来源行时指向的来源业务。 */
@@ -55,6 +59,9 @@ export interface RebuildPropagated {
   readonly sourceId: string | null;
   readonly sourceVersionNo: number | null;
   readonly value: unknown;
+  /** 它登记时匹配到的变动前值（§6.8）：`exact` 时重放结果与它也要一致才算同一条传播结果。 */
+  readonly matchBefore?: unknown;
+  readonly exact?: boolean;
   /** 它之下仍有效的人工覆盖行：重建起点取它的值，不再被传播结果遮住时要把它重新登记为有效来源。 */
   readonly base?: { readonly kind: FieldOriginKind; readonly value: unknown; readonly seq: bigint };
 }
@@ -216,7 +223,9 @@ function sameAsLive(live: RebuildPropagated | undefined, value: unknown, last: C
     live !== undefined &&
     same(live.value, value) &&
     (last === undefined ||
-      (live.sourceId === last.command.sourceId && live.sourceVersionNo === last.command.sourceVersionNo))
+      (live.sourceId === last.command.sourceId &&
+        live.sourceVersionNo === last.command.sourceVersionNo &&
+        (!live.exact || same(live.matchBefore, last.before))))
   );
 }
 
@@ -264,10 +273,13 @@ function replayCommands({
   for (const original of record.commands ?? []) {
     const command = mirror(original);
     if (skipsWholeRecord(command, values)) continue;
-    for (const { field, before, after } of command.changes) {
+    for (const { field, before, after, prior } of command.changes) {
       const chain = chains.get(field);
       const pin = record.pinned?.get(field);
+      // 迟到后落地命令的重新匹配条件（§6.8）：前驱值变了、字段被撤回过、或本轮已被别的命令改写。
+      const stale = command.guarded && !(!same(prior, before) || record.propagated?.has(field) || chain);
       const matches =
+        !stale &&
         !frozen.has(field) &&
         !chain?.rejected &&
         command.config.includes(field) &&

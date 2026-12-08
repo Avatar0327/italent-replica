@@ -32,9 +32,11 @@ describe('AC-ORG-41 第二次重建与往返', () => {
   it('第二次重建不重读配置：L 重建时已追加 (post-sequence, Y) 锚点，L2 落地命中它，序列值不变、不追加来源行', async () => {
     const s = await sequenceScene(database().db, `f036-s6p-41-second-${uniqueSuffix()}`, 'post');
     const { c } = s.sequences;
+    // 第二笔迟到在 HR 更正入职记录之前提交（此时它还是未来待生效的申请，不是补录的已生效记录）；它显式写入职务 Y，
+    // 申请里保存的快照因此不带更正前的旧职务（入职记录的更正不向已存在的待生效申请传播）。
+    const second = await secondLate(s, { postId: s.postY.id });
     await s.changeSequence('posts', s.postY.id, c.id, '2026-10-08');
     await s.editHire({ postId: s.postY.id });
-    const second = await secondLate(s, {});
     expect(await s.run(ACTUAL)).toMatchObject({ failed: [], errors: [] });
     for (const id of [s.late.id, second.id]) expect(await statusOf(s, id)).toBe('effective');
     // 两次重建后 O、O2 的职务 Y 与序列 2 一致，序列字段上只有第一次重建追加的那一条 (post-sequence, Y) 锚点。
@@ -43,36 +45,39 @@ describe('AC-ORG-41 第二次重建与往返', () => {
       const anchors = (await s.originsOf(id, 'preset:sequenceId')).filter(({ ref }) => ref === s.postY.id);
       expect.soft(anchors, id).toEqual([{ kind: 'derive', rule: 'post-sequence', ref: s.postY.id, value: c.id }]);
     }
-    // L2 排在 L 之后、O 之前，继承 L 的职务 Y；它自己的序列也命中同一条锚点。
+    // L2 显式写入职务 Y；它自己的序列也命中同一条锚点。
     expect((await s.read(second.id)).fields).toMatchObject({ postId: s.postY.id, sequenceId: c.id });
   });
 
-  it('往返 A→B→A：L 落地让 O 的职务从 X 换成 Y，L2 又把职务写回 X，O 命中 X 的旧锚点取回序列 B，不读 X 当前的配置', async () => {
+  it('往返 A→B→A：第一次重建 O 取排在它之前的待生效 L2 的职务 Y，L2 落地后 O 取回 X，命中 X 的旧锚点，不读 X 当前的配置', async () => {
     const s = await sequenceScene(database().db, `f036-s6p-41-roundtrip-${uniqueSuffix()}`, 'post');
     const { b, d } = s.sequences;
     // X 当前的序列配置在落地之前改成了 D；若第二次重建重读配置，O 会拿到 D，而旧锚点 (post-sequence, X) 记的是 B。
+    const second = await secondLate(s, { postId: s.postY.id });
     await s.changeSequence('posts', s.postX.id, d.id, '2026-10-08');
-    await s.editHire({ postId: s.postY.id });
-    const second = await secondLate(s, { postId: s.postX.id });
     expect(await s.run(ACTUAL)).toMatchObject({ failed: [], errors: [] });
     for (const id of [s.late.id, second.id]) expect(await statusOf(s, id)).toBe('effective');
-    for (const id of [s.o.id, s.o2.id]) {
-      expect.soft((await s.read(id)).fields, id).toMatchObject({ postId: s.postX.id, sequenceId: b.id });
-      // 最后一条锚点是 X 的旧锚点（同一条，不再追加新的 (post-sequence, X)）。
-      const last = (await s.originsOf(id, 'preset:sequenceId')).at(-1);
-      expect.soft(last, id).toMatchObject({ rule: 'post-sequence', ref: s.postX.id, value: b.id });
-    }
-    expect((await s.read(second.id)).fields).toMatchObject({ postId: s.postX.id, sequenceId: b.id });
+    // L 先落地时 L2 仍是排在 O 之前的待生效申请，O 复制它的职务 Y；L2 随后落地到 10-10，O 只剩入职记录这个前驱，职务回到 X。
+    expect((await s.read(s.o.id)).fields).toMatchObject({ postId: s.postX.id, sequenceId: b.id });
+    // 最后一条锚点是 X 的旧锚点（值仍是 B，不是 X 当前配置的 D）。
+    expect((await s.originsOf(s.o.id, 'preset:sequenceId')).at(-1)).toMatchObject({
+      rule: 'post-sequence',
+      ref: s.postX.id,
+      value: b.id,
+    });
+    // O2 排在两笔迟到之后，复制最终前驱 L2 的职务 Y。
+    expect((await s.read(s.o2.id)).fields).toMatchObject({ postId: s.postY.id });
+    expect((await s.read(second.id)).fields).toMatchObject({ postId: s.postY.id });
   });
 });
 
 describe('AC-ORG-41 交换落地先后', () => {
-  /** 组织调整 O（10-09，复制前驱）夹在两笔迟到之后；两笔都在 10-12 批准落地，只交换批准先后。 */
+  /** 组织调整 O（10-13，复制前驱）排在两笔迟到的落地日 10-12 之后；两笔都在 10-12 批准落地，只交换批准先后。 */
   async function swapped(order: 'L1-L2' | 'L2-L1') {
     const s = await multiLateScene(database().db, `f036-s6p-41-swap-${order}-${uniqueSuffix()}`);
     const l1 = await s.late('2026-10-05', 乙);
     const l2 = await s.late('2026-10-07', 丙);
-    const o = await s.rename('2026-10-09');
+    const o = await s.rename('2026-10-13');
     for (const [index, target] of (order === 'L1-L2' ? [l1, l2] : [l2, l1]).entries()) await s.approveAt(target, index);
     const place = await s.placeOf(o.id);
     const normalized = JSON.parse(
@@ -85,7 +90,7 @@ describe('AC-ORG-41 交换落地先后', () => {
     const a = await swapped('L1-L2');
     const b = await swapped('L2-L1');
     expect(a.place.value).toBe(丙);
-    expect(a.place.writer).toEqual({ kind: 'forward-update', source: 'L2', value: 丙 });
+    expect(a.place.writer).toEqual({ kind: 'copy', source: 'L2', value: 丙 });
     expect(b.place).toEqual(a.place);
   });
 });

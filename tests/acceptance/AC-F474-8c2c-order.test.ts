@@ -113,7 +113,8 @@ describe('AC-INS-15 前序挂起 / 迟到重试，三条调动的追加顺序与
     const first = await w.archive(person.employee.id);
 
     await w.approve(b, '2026-10-07T05:00:00Z');
-    expect((await w.business(b.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
+    // 审批入口落地的业务不产生生效台账视图（activation 为 null），以业务状态为准。
+    expect(await w.business(b.id)).toMatchObject({ status: 'effective', activation: null });
     expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // A 已生效，不能再重试
     const chain = await w.archive(person.employee.id);
     expect(chain.map((v) => v.businessId)).toEqual([a.id, c.id, b.id]);
