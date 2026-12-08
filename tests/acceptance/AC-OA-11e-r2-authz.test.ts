@@ -322,3 +322,49 @@ it('第 4 轮① 审批批量编辑：同一行同时给两种组织引用，范
   });
   expect(await w.estRows()).toEqual(before);
 });
+
+/** 本单新增组织 X 挂在 A 下并带新建编制行；审批人组织都可改、编制范围由用例给，节点允许改上级与编制增量。 */
+async function reparentWorld(label: string) {
+  const nodes = oaNodes([{ editableFields: ['orgItems.parentOrgId', 'establishmentItems.delta'] }]);
+  const w = await estWorld(testDb().db, label, {}, { nodes });
+  const orgItem = (await w.item(w.view.id, newOrg(w.a, { code: `EST-${randomUUID()}` }))).items[0]!.id;
+  const row = await w.estAdd({ operation: 1, orgItemId: orgItem, delta: 3 });
+  await w.submitted(w.view.id);
+  const editBoth = () =>
+    w.act(w.view.id, w.hrbp, 'edit', {
+      fields: {
+        'orgItems.parentOrgId': [{ itemId: orgItem, value: w.b }],
+        'establishmentItems.delta': [{ itemId: row, value: 4 }],
+      },
+    });
+  const snapshot = async () => ({
+    org: await w.rows(w.view.id),
+    est: await w.estRows(),
+    stored: await w.stored(w.view.id),
+    audits: await w.inTenant(async (tx) =>
+      resultRows(
+        await tx.execute(sql`SELECT count(*)::int AS n FROM audit_events WHERE object_type LIKE 'org-adjustment%'`),
+      ),
+    ),
+  });
+  return { w, orgItem, row, editBoth, snapshot };
+}
+
+it('第 5 轮 审批批量编辑：把新增组织的上级改到编制范围外的 B，同批改编制增量 → 同一 400，两项都不落库', async () => {
+  const { w, editBoth, snapshot } = await reparentWorld('r5-reparent-denied');
+  w.access.establishment = only(w.a);
+  const before = await snapshot();
+  const res = await editBoth();
+  await expectError(res, 400, 'VALIDATION_FAILED');
+  expect((await bodyOf(res)).error?.details).toMatchObject({ fields: { establishmentItems: expect.any(String) } });
+  expect(await snapshot()).toEqual(before);
+});
+
+it('第 5 轮 审批批量编辑：B 也在编制范围内 → 同批成功，上级与编制增量都落库', async () => {
+  const { w, orgItem, row, editBoth } = await reparentWorld('r5-reparent-allowed');
+  w.access.establishment = only(w.a, w.b);
+  const res = await editBoth();
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect((await w.rows(w.view.id)).find((item) => item.id === orgItem)).toMatchObject({ parent_org_id: w.b });
+  expect((await w.estRows()).find((item) => item.id === row)).toMatchObject({ delta: 4 });
+});
