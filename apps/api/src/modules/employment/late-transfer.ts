@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
+import type { SQL } from 'drizzle-orm';
 import { resolveLateExecution } from '@italent/domain';
 import { validateTransferReposition } from './write-service.js';
 import { personnelHooks } from './personnel-hooks.js';
 import { rederiveRepositionedStatus } from './employee-status.js';
 import { REBUILD_REQUIRED } from './activation-store.js';
+import type { ModuleScope } from '../permission/scope-types.js';
 import { auditEmployment } from './context.js';
+import { businessVisibleSql } from './late-window-visible.js';
 import { insertEmploymentRow, rowsOf, type LockedEmploymentBusiness } from './record-store.js';
 import { insertEmploymentTimeline, operationKey, plannedEffectiveDate, timelinePosition } from './timeline.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
@@ -52,7 +55,8 @@ async function lateWindowPoint(
  * [计划日, 实际执行日) 内、排在迟到调动 L 之后的其他任职版本（组织调整、其他调动、离职等，不分 kind），以及尚未落地、
  * 原计划日落在区间内且排在 L 之后的其他申请单（草稿 / 审批中 / 已批准 / 已驳回都算，DEC-278 补登）。“之后”用 C-3 的
  * 同日规则：原计划日更晚，或同日而操作序号更晚（与 timelinePosition 同一口径）；排在 L 之前的记录不随它移动，不算区间内。
- * limit 只供测试缩小上限。
+ * limit 只供测试缩小上限。visibleTo：真实注入的受限操作人——可见性谓词在 LIMIT 之前过滤（DEC-1147，F-036 §6.4 条件 h），
+ * 看不见的项既不进明细，也不占上限、不触发 truncated；不传则是内部全量窗口（系统、HR 重试、重建）。
  */
 export async function lateWindowBlockers(
   tx: Tx,
@@ -61,10 +65,12 @@ export async function lateWindowBlockers(
   planned: string,
   executionDate: string,
   limit = LATE_WINDOW_LIMIT,
+  visibleTo?: ModuleScope,
 ): Promise<LateWindow> {
   const point = await lateWindowPoint(tx, ctx, business, planned);
   const after = point.inclusive ? sql`>=` : sql`>`;
   const plannedOf = plannedEffectiveDate(ctx.tenantId, sql`b.id`, sql`p.effective_date`);
+  const visible = (id: SQL) => businessVisibleSql(ctx.tenantId, visibleTo, sql`${business.employeeId}::uuid`, id);
   const rows = rowsOf<LateWindowBlocker>(
     await tx.execute(sql`
     SELECT t.record_id AS id, r.kind, t.start_date::text AS "effectiveDate", true AS materialized
@@ -72,7 +78,7 @@ export async function lateWindowBlockers(
     JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
     WHERE t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId}::uuid
       AND (t.start_date,t.sort_order) ${after} (${point.date}::date,${point.order})
-      AND t.start_date<${executionDate}::date
+      AND t.start_date<${executionDate}::date AND ${visible(sql`t.record_id`)}
     UNION ALL
     SELECT b.id, p.kind, p.effective_date::text AS "effectiveDate", false AS materialized
     FROM employment_business_objects b
@@ -81,7 +87,7 @@ export async function lateWindowBlockers(
     JOIN LATERAL (SELECT state FROM employment_state_events s
       WHERE s.tenant_id=b.tenant_id AND s.business_id=b.id ORDER BY s.event_no DESC LIMIT 1) s ON true
     WHERE b.tenant_id=${ctx.tenantId} AND b.employee_id=${business.employeeId}::uuid AND b.id<>${business.id}::uuid
-      AND s.state IN ('draft','in_review','approved','rejected')
+      AND s.state IN ('draft','in_review','approved','rejected') AND ${visible(sql`b.id`)}
       AND NOT EXISTS (SELECT 1 FROM employment_records r WHERE r.tenant_id=b.tenant_id AND r.id=b.id)
       -- DEC-677：依赖本退休的返聘会顺延到退休后，不能反过来阻塞退休的迟到落地。
       AND NOT EXISTS (SELECT 1 FROM retire_rehire_dependencies d WHERE d.tenant_id=b.tenant_id

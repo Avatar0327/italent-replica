@@ -9,8 +9,7 @@ import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import { lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
-import { operatorVisibleWindow } from './late-window-visible.js';
+import { LATE_WINDOW_LIMIT, lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -18,16 +17,24 @@ import { loadPlannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
 import { materializeEmploymentRecord } from './write-service.js';
 
-/** §6.4：只有调度队列构造系统身份，操作人缺少注入时按空范围。 */
+/**
+ * §6.4：只有调度队列构造系统身份，操作人缺少注入时按空范围。injected = 范围是调用方真实解析出来的（哪怕解析结果为空）；
+ * 未注入的（EMPTY_ACTOR、没有范围的内部入口）是内部全量窗口，不能与“真实审批人范围为空”混为一谈（DEC-1147）。
+ */
 export type RebuildActor =
   | { readonly kind: 'system' }
-  | { readonly kind: 'operator'; readonly scope: ModuleScope; readonly authorize: Authorizer };
+  | {
+      readonly kind: 'operator';
+      readonly scope: ModuleScope;
+      readonly authorize: Authorizer;
+      readonly injected?: boolean;
+    };
 
 export function operatorRebuildActor({
-  scope = EMPTY_SCOPE,
+  scope,
   authorize = defaultAuthorizer,
 }: Pick<EmploymentContext, 'scope' | 'authorize'> = {}): RebuildActor {
-  return { kind: 'operator', scope, authorize };
+  return { kind: 'operator', scope: scope ?? EMPTY_SCOPE, authorize, injected: scope !== undefined };
 }
 
 export const EMPTY_ACTOR = operatorRebuildActor();
@@ -116,12 +123,11 @@ export async function beginLanding(
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
-  const fullWindow = await lateWindowBlockers(tx, ctx, business, p, a);
-  // 条件 h（离职 / 退休）：对真实注入的受限操作人只计其可见的拦路项（DEC-1147）；系统与未注入身份仍计全部。
-  const baselineWindow =
-    rebuild || actor === EMPTY_ACTOR
-      ? fullWindow
-      : await operatorVisibleWindow(tx, ctx, business.employeeId, actor, fullWindow);
+  // 条件 h（离职 / 退休）：真实注入的受限操作人在 SQL 里先按可见性过滤、再截断（DEC-1147）；系统、未注入身份、
+  // 看全部的操作人与重建（g）用全量窗口。
+  const visibleTo =
+    !rebuild && actor.kind === 'operator' && actor.injected && !actor.scope.all ? actor.scope : undefined;
+  const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a, LATE_WINDOW_LIMIT, visibleTo);
   const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow, actor) : undefined;
   const late = { p, a, baselineWindow, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
