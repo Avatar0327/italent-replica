@@ -94,15 +94,16 @@ describe('AC-EXIT-F036-05 历史 REBUILD_REQUIRED：按读取人当前范围投�
 
   it('撤去拦路项所在部门的范围（仍看得见这笔离职）：三处都不再给出原因；内部尝试与全范围 HR 不变', async () => {
     const x = await failed('revoked');
+    // 授权读者：范围仍含拦路项所在部门（failed() 的办理范围），原因照给；撤权只影响之后的读取
+    const authorized = await x.activationTodos(x.ids.hr);
+    expect(authorized.body.items.map((item) => (item.activation as { failureReason: string }).failureReason)).toEqual([
+      'REBUILD_REQUIRED',
+    ]);
     x.restrict(x.s.from);
     expect((await x.reads()).exit.status).toBe(200);
     expect(await reasons(x)).toEqual({ generic: null, exit: null, todos: [null] });
     expect(await x.failures()).toMatchObject([
       { reason: 'REBUILD_REQUIRED', detail: { blockers: [{ id: x.draft!.id }] } },
-    ]);
-    const hr = await x.activationTodos(x.ids.hr);
-    expect(hr.body.items.map((item) => (item.activation as { failureReason: string }).failureReason)).toEqual([
-      'REBUILD_REQUIRED',
     ]);
   });
 

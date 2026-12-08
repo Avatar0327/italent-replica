@@ -18,7 +18,7 @@ import { personnelHooks } from './personnel-hooks.js';
 import { checkPage, rowsOf } from './read-model.js';
 import { plannedEffectiveDate } from './timeline.js';
 import type { EmploymentScope, EmploymentState, PageQuery } from './types.js';
-import { businessVisibleSql } from './late-window-visible.js';
+import { effectVisibleSql, rebuildFailureVisible } from './late-window-visible.js';
 import { employmentVisibilitySql } from './visibility.js';
 
 export const EXIT_VIEWS = ['in_progress', 'completed', 'all', 'cancellations'] as const;
@@ -424,13 +424,9 @@ export interface ExitDetail extends ExitItem, ExitExtension {
 const amount = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 
 /**
- * 效果台账里指向部门口径对象的目标类型（与 exit-downstream 的 DEPARTMENT_SCOPED_TYPES 同集）：汇总件数只计读者当前
- * 可见的目标，看不见的隐藏申请被离职作废不让读者从 effects 反推它存在（F-036 §6.4 条件 h，DEC-1147）；
- * 实际作废、台账与审计不变，授权身份仍看到全部。
+ * 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。
+ * 效果汇总只计读者当前可见的目标：隐藏申请被离职作废不让读者反推它存在（F-036 §6.4 条件 h，DEC-1147，见 effectVisibleSql）。
  */
-const SCOPED_EFFECT_TARGETS = ['employment-business', 'employment-record', 'part-time-request'] as const;
-
-/** 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。 */
 async function loadDetailParts(tx: Tx, tenantId: string, id: string, reader: EmploymentScope | undefined) {
   const [extension] = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
@@ -472,8 +468,11 @@ async function loadDetailParts(tx: Tx, tenantId: string, id: string, reader: Emp
     await tx.execute(sql`
     SELECT phase, kind, count(*)::int AS count FROM exit_effects x
     WHERE x.tenant_id=${tenantId} AND x.business_id=${id}::uuid
-      AND (x.target_type NOT IN ${sql.raw(`(${SCOPED_EFFECT_TARGETS.map((type) => `'${type}'`).join(',')})`)}
-        OR ${businessVisibleSql(tenantId, reader, sql`x.employee_id`, sql`x.target_id`)})
+      AND ${effectVisibleSql(tenantId, reader, {
+        type: sql`x.target_type`,
+        employee: sql`x.employee_id`,
+        target: sql`x.target_id`,
+      })}
     GROUP BY phase, kind
     ORDER BY ${exitListOrder('effectSummary').order}
   `),
@@ -497,7 +496,11 @@ export async function loadExitDetail(
   const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id, reader);
   const counted = (kind: string) =>
     effects.filter((effect) => effect.kind === kind).reduce((sum, effect) => sum + Number(effect.count), 0);
-  const item = toItem(row);
+  const base = toItem(row);
+  // 历史 REBUILD_REQUIRED 是按办理人当时的权限写的：读者当前范围看不到任何拦路项时不给原因码（条件 h，DEC-1147）
+  const hideReason =
+    base.activation?.reason === 'REBUILD_REQUIRED' && !(await rebuildFailureVisible(tx, tenantId, reader, id));
+  const item = hideReason && base.activation ? { ...base, activation: { ...base.activation, reason: null } } : base;
   const failure =
     item.activation?.reason === 'EXIT_LATER_RECORD_EXISTS'
       ? await activationSummary(tx, tenantId, id, row.status)

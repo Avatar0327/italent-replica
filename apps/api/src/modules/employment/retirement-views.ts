@@ -194,10 +194,12 @@ export async function loadRetirementDetail(
   tenantId: string,
   id: string,
   scope: EmploymentScope | undefined,
+  /** 已办冻结视图的 scope 为 undefined（不套当前范围读内容）；effects 汇总仍按读者当前范围裁剪，同离职详情。 */
+  reader: EmploymentScope | undefined = scope,
 ): Promise<
   (ExitDetail & { retireType: string | null; reEmployed: boolean; expectedRetirementDate: string | null }) | null
 > {
-  const detail = await loadExitDetail(tx, tenantId, id, scope, RETIREMENT_SOURCE);
+  const detail = await loadExitDetail(tx, tenantId, id, scope, RETIREMENT_SOURCE, reader);
   if (!detail) return null;
   const { retireType, reEmployed, expectedRetirementDate } = detail as unknown as RetirementRow;
   return { ...detail, retireType, reEmployed: reEmployed ?? false, expectedRetirementDate };
