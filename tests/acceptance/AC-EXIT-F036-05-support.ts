@@ -10,8 +10,9 @@ import { landingState } from './AC-ORG-38-support.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { orgScope, revocable } from './support/revocable-rights.js';
-import { setExitTermination } from './support/exit-termination.js';
+import { setExitTermination, UNTICKED_REGULARIZATIONS } from './support/exit-termination.js';
 import { tenantApi } from './support/tenant-api.js';
+import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { Db } from '@italent/db';
 
@@ -242,4 +243,35 @@ export function corresponding(x: Awaited<ReturnType<typeof lateLeaveScene>>, ...
     expect(text.match(UUID)?.[0], '仍有未映射的随机标识').toBeUndefined();
     return JSON.parse(text) as unknown;
   };
+}
+
+/**
+ * 区间内一条审批中的实习转正（同员工，计划日 10-07：晚于最后工作日 10-05、早于顺延后的 10-09，创建时不被拦）。
+ * 直接造库，部门决定受限审批人是否看得见：hidden = 调入部门（范围外），visible = 调出部门。
+ */
+export async function inFlightRegularization(
+  x: Awaited<ReturnType<typeof lateLeaveScene>>,
+  where: Exclude<Hidden, 'none'>,
+) {
+  const id = randomUUID();
+  const versionId = randomUUID();
+  const tenant = x.w.tenant.id;
+  const department = where === 'hidden' ? x.s.to : x.s.from;
+  await withTenant(x.w.db, tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO employment_business_objects(id,tenant_id,employee_id)
+      VALUES (${id}::uuid,${tenant},${x.ids.employee}::uuid)`);
+    await tx.execute(sql`INSERT INTO employment_payload_versions
+        (id,tenant_id,employee_id,business_id,version_no,command_id,kind,mode,effective_date,form_id,employ_type,
+         department_id,created_at)
+      SELECT ${versionId}::uuid,tenant_id,employee_id,${id}::uuid,1,NULL,'intern_regularization','application',
+        '2026-10-07'::date,form_id,employ_type,${department}::uuid,'2026-10-01T01:00:00Z'::timestamptz
+      FROM employment_payload_versions WHERE tenant_id=${tenant} AND employee_id=${x.ids.employee}::uuid
+        AND business_id<>${id}::uuid ORDER BY created_at, version_no LIMIT 1`);
+    await tx.execute(sql`INSERT INTO employment_state_events
+        (tenant_id,employee_id,business_id,payload_version_id,state,event_no,command_id,event_seq)
+      VALUES (${tenant},${x.ids.employee}::uuid,${id}::uuid,${versionId}::uuid,'in_review',1,'synthetic-reg',1000)`);
+  });
+  // DEC-725：未勾选“终止在途实习转正”时，计划日 ≤ 最后工作日的在途转正才拦离职
+  await setExitTermination(x.w.db, tenant, x.w.hr.id, UNTICKED_REGULARIZATIONS);
+  return { id, department };
 }
