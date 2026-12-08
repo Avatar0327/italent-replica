@@ -392,7 +392,9 @@ describe('AC-EMP-32 pending：未落地的业务一律仍待解析（第 4 轮�
     for (const id of [earlier.id, later.id]) {
       expect(await x.business(id), id).toMatchObject({ status: 'effective', effectiveDate: '2026-10-09' });
       for (const day of ['2026-10-09', '2026-10-12']) {
-        expect(pendingCodes(await originsAt(x, id, day)), `${id} ${day}`).not.toContain('preset:place');
+        // 行必须存在且 pending 为 false：只断言“不在 pending 列表里”，行缺失时也会通过（F-640 m2 P3）。
+        const place = (await originsAt(x, id, day)).find(({ fieldCode }) => fieldCode === 'preset:place');
+        expect(place, `${id} ${day}`).toMatchObject({ fieldCode: 'preset:place', pending: false });
       }
     }
   });

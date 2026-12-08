@@ -1,0 +1,93 @@
+/**
+ * AC-TRF-67 DEC-975 / DEC-1016（F-640 ②，设计 §6.5.2）：重继承只看“实际进入处理的目标”。
+ * 一张不命中的在途草稿（部门不是 L 的变动前值，值匹配替换不会碰它）不是处理目标，不能让 L 已确认的工作地
+ * 来源从 hr-record 变成 inherit——否则受限读者通过来源接口就能推出一个自己看不到的草稿存在。
+ *
+ * 对拍：同一段历史（L 的工作地先被同值确认，前驱的工作地再被批量编辑改成新值），有 / 无一张部门不在读者范围内的草稿，
+ * 落地之后读者经来源接口看到的 L 工作地值与来源（含 origin.kind）必须逐字相同；草稿对该读者直读 404。
+ */
+import { MODULE_OBJECTS } from '@italent/domain';
+import { useTestDb } from '@italent/testkit';
+import { describe, expect, it } from 'vitest';
+import { landingState } from './AC-ORG-38-support.js';
+import { businessRevision, lateScene, MULTI_FORM } from './AC-TRF-67-support.js';
+import { orgScope, revocable } from './support/revocable-rights.js';
+import { tenantApi } from './support/tenant-api.js';
+import { uniqueSuffix } from './support/unique.js';
+
+const database = useTestDb();
+const EMP = '/api/tenant/employment';
+
+async function scene(name: string, hiddenDraft: boolean) {
+  const db = database().db;
+  const s = await lateScene(db, `f640-2-${name}-${uniqueSuffix()}`);
+  const late = await s.lateTransfer({ departmentId: s.market.id });
+  const confirmed = await s.w.request('PATCH', `/records/${late.id}`, {
+    ifMatch: await businessRevision(s.w, late.id),
+    body: { fields: { place: '原地点' } },
+  });
+  expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+  const hire = await s.w.record(s.person.recordId, '2026-10-15');
+  const edited = await s.w.request('POST', '/records/batch-edit', {
+    body: {
+      items: [{ id: hire.id, revision: await businessRevision(s.w, hire.id) }],
+      patch: { fields: { place: '前驱新地点' } },
+    },
+  });
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  let draftId: string | undefined;
+  if (hiddenDraft) {
+    // 排在 L 之后的在途草稿，部门是研发部：不等于 L 的变动前值（销售部），值匹配替换不会命中它。
+    s.w.setNow('2026-10-02T01:00:00Z');
+    draftId = (
+      await s.w.business(
+        s.person.id,
+        {
+          kind: 'transfer',
+          mode: 'application',
+          effectiveDate: '2026-10-09',
+          fields: { departmentId: s.rd.id },
+          formId: MULTI_FORM,
+        },
+        await s.revision(),
+      )
+    ).id;
+  }
+  expect(await s.land()).toMatchObject({ failed: [], errors: [] });
+  // 读者：只看得到销售部与市场部（研发部的草稿不可见）。
+  const { rights, authorize } = revocable();
+  const api = tenantApi(db, { authorize, clock: () => new Date('2026-10-15T01:00:00Z') });
+  const scope = { ...orgScope(s.w.tenant.id, '2026-10-15', s.sales.id, s.market.id) };
+  const terms = [{ dimension: 'organization' as const, orgIds: [s.sales.id, s.market.id], personIds: [] }];
+  rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: { ...scope, terms } };
+  rights.entryScope = rights.objectScopes[MODULE_OBJECTS.employmentRecord.code];
+  const read = (path: string) => api.request('GET', `${EMP}${path}`, { user: s.w.user.id, tenant: s.w.tenant.id });
+  return { s, late, draftId, read };
+}
+
+/** 读者看到的 L 工作地：来源接口给出的有效值与写入者，加上台账里最后一条来源行的种类。 */
+async function placeOf({ s, late, read }: Awaited<ReturnType<typeof scene>>) {
+  const response = await read(`/businesses/${late.id}/field-origins`);
+  expect(response.status, await response.clone().text()).toBe(200);
+  const rows = (
+    (await response.json()) as { fields: { fieldCode: string; value: unknown; origin: { kind: string } | null }[] }
+  ).fields;
+  const row = rows.find(({ fieldCode }) => fieldCode === 'preset:place')!;
+  const ledger = (await landingState(database().db, s.w.tenant.id, s.person.id)).origins
+    .filter(({ id, field }) => id === late.id && field === 'preset:place')
+    .map(({ kind }) => kind);
+  // 台账首行是 L 建单时的继承；之后的行按序，最后一行决定当前来源。
+  return { value: row.value, kind: row.origin?.kind, lastLedger: ledger.at(-1) };
+}
+
+describe('AC-TRF-67 DEC-975 不命中的隐藏草稿不改变 L 的来源（F-640 ②）', () => {
+  it('有 / 无隐藏草稿：L 的工作地值与来源（含 origin.kind）逐字相同，草稿直读 404', async () => {
+    const without = await scene('without', false);
+    const withDraft = await scene('with', true);
+    const expected = { value: '原地点', kind: 'hr-record', lastLedger: 'hr-record' };
+    expect(await placeOf(without)).toEqual(expected);
+    expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
+    expect(await placeOf(withDraft)).toEqual(expected);
+    expect((await withDraft.s.fieldsOf(withDraft.late.id)).place).toBe('原地点');
+  });
+});
