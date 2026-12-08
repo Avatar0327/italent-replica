@@ -7,22 +7,11 @@
 import './support/exit-gate-enforced.js';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
-import { lateLeaveScene, stripIds } from './AC-EXIT-F036-05-support.js';
+import { lateLeaveScene, receipt } from './AC-EXIT-F036-05-support.js';
 
 const database = useTestDb();
 const scene = (label: string, hidden: Parameters<typeof lateLeaveScene>[2]) =>
   lateLeaveScene(database().db, `f641-${label}`, hidden);
-
-/** 操作人能看到的全部对外结果：审批响应、业务状态与激活明细、生效尝试记录。 */
-async function receipt(x: Awaited<ReturnType<typeof scene>>) {
-  const approval = await x.approve();
-  const business = await x.business();
-  return stripIds({
-    approval,
-    business: { status: business.status, kind: business.kind, activation: business.activation },
-    attempts: (await x.failures()).map(({ trigger, outcome, reason }) => ({ trigger, outcome, reason })),
-  }) as Record<string, unknown>;
-}
 
 describe('AC-EXIT-F036-05 迟到离职：受限审批人的回执口径（DEC-1147）', () => {
   it('受限审批人：区间内有看不见的草稿 ≡ 没有该草稿（状态码、响应体、failureReason、业务状态逐字一致）', async () => {
