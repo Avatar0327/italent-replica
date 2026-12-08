@@ -1298,6 +1298,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/context.ts#projectActivationFailures': [
     '#projectActivationFailures',
     'apps/api/src/modules/employment/exit-later-records.ts#projectExitFailureDetails',
+    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
   ],
   'apps/api/src/modules/employment/context.ts#queryDate': [
     'apps/api/src/modules/employment/fields.ts#businessDate',
@@ -4014,8 +4015,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadDetailParts': [
     'apps/api/src/modules/employment/exit-list-order.ts#exitListOrder',
-    '#SCOPED_EFFECT_TARGETS',
-    'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql',
+    'apps/api/src/modules/employment/late-window-visible.ts#effectVisibleSql',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadExitDetail': [
@@ -4028,6 +4028,7 @@ export const GRAPH: Graph = {
     '#iso',
     '#loadDetailParts',
     '#toItem',
+    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#pageOfCandidates': [
@@ -5660,6 +5661,21 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql': [
     'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
+  ],
+  'apps/api/src/modules/employment/late-window-visible.ts#effectVisibleSql': [
+    '#businessVisibleSql',
+    '#partTimeRequestVisibleSql',
+  ],
+  'apps/api/src/modules/employment/late-window-visible.ts#partTimeRequestVisibleSql': [
+    'apps/api/src/modules/employment/part-time/creator-sql.ts#partTimeRequestCreator',
+    'apps/api/src/modules/employment/part-time/store.ts#currentDepartment',
+    'apps/api/src/modules/employment/part-time/store.ts#latestSnapshot',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
+  ],
+  'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible': [
+    'apps/api/src/modules/employment/activation-store.ts#STALE_DEPARTED_FAILURE',
+    '#businessVisibleSql',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/linkage-dependency.ts#assertPredecessorsSettled': [
     'apps/api/src/modules/employment/activation-store.ts#activationPredecessors',
