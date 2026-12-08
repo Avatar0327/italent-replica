@@ -115,8 +115,13 @@ const newOrgOnly = () =>
     reason: 'ORG_ADJUSTMENT_ESTABLISHMENT_NEW_ORG_ONLY',
   });
 
-export function establishmentPatchOf(row: EstablishmentRow, patch: EstablishmentPatch): EstablishmentRow {
+/** 纯载荷校验（与行是否存在、可见无关）：审批批量编辑须在按行查找之前先过这一关（DEC-1016）。 */
+export function assertSingleOrg(patch: EstablishmentPatch) {
   if (patch.orgId && patch.orgItemId) throw invalid('orgId', '只能选择一个组织');
+}
+
+export function establishmentPatchOf(row: EstablishmentRow, patch: EstablishmentPatch): EstablishmentRow {
+  assertSingleOrg(patch);
   return {
     ...row,
     ...(patch.orgId ? { orgId: patch.orgId, orgItemId: null } : {}),

@@ -17,6 +17,7 @@ import { invalid } from '../org/validation.js';
 import { authorizeHead, authorizeOrgFields, HEAD_BUTTONS, orgScopeAuthorizer } from './access.js';
 import {
   assertOneRowPerOrg,
+  assertSingleOrg,
   authorizeEstablishment,
   establishmentPatch,
   establishmentPatchOf,
@@ -245,14 +246,9 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     });
     ctx.editRecords?.push(edit);
   }
-  const establishmentEdits = planEstablishmentEdits(world, fields);
+  const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
   candidate.establishments = revisedEstablishments(world.establishments, establishmentEdits);
-  // 先授权本次涉及的全部编制行及其新旧目标，再按最终候选集判重 / 校验：判重不得确认范围外的行（DEC-1016）
-  for (const edit of establishmentEdits)
-    await asRowMissing(
-      () => authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]),
-      'establishmentItems',
-    );
+  await authorizeEstablishmentEdits(tx, ctx, next, establishmentEdits, missing);
   for (const edit of establishmentEdits) {
     await asRowMissing(async () => {
       assertOneRowPerOrg(candidate.establishments, edit.after);
@@ -314,6 +310,28 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
   return edits;
 }
 
+/**
+ * 先授权本次涉及的全部编制行及其新旧目标，再按最终候选集判重 / 校验：判重不得确认范围外的行（DEC-1016）。
+ * 顺序：载荷纯校验（计划阶段）→ 不存在 / 范围外同一 400（整批，先于任何 403）→ 写权 403。
+ */
+async function authorizeEstablishmentEdits(
+  tx: Tx,
+  ctx: ApprovalContext,
+  next: AdjustmentView,
+  edits: readonly EstablishmentEdit[],
+  missing: boolean,
+) {
+  const unreachable = () => invalid('establishmentItems', ROW_MISSING);
+  let failure: unknown = missing ? unreachable() : null;
+  for (const edit of edits)
+    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, [OBJECT, ...HEAD_BUTTONS.approve]).catch(
+      (error) => {
+        failure = error instanceof AppError && error.code === 'NOT_FOUND' ? unreachable() : (failure ?? error);
+      },
+    );
+  if (failure) throw failure;
+}
+
 function planEstablishmentEdits(world: ItemWorld, fields: Row) {
   const raw = new Map<string, Record<string, unknown>>();
   for (const [code, entries] of Object.entries(fields)) {
@@ -327,15 +345,18 @@ function planEstablishmentEdits(world: ItemWorld, fields: Row) {
       raw.set(id, { ...raw.get(id), ...(ref ? { orgItemId: ref } : { [key]: entry.value }) });
     }
   }
-  const edits: EstablishmentEdit[] = [];
-  for (const [id, input] of raw) {
+  const parsed = [...raw].map(([id, input]) => {
     const patch = establishmentPatch.safeParse(input);
     if (!patch.success) throw invalid('establishmentItems', '编制明细字段格式不正确');
-    const before = world.establishments.find((row) => row.id === id);
-    if (!before || before.generatedByItemId) throw invalid('establishmentItems', ROW_MISSING);
-    edits.push({ section: 'establishment', before, after: establishmentPatchOf(before, patch.data) });
-  }
-  return edits;
+    assertSingleOrg(patch.data);
+    return { before: world.establishments.find((row) => row.id === id), patch: patch.data };
+  });
+  const edits = parsed.flatMap(({ before, patch }): EstablishmentEdit[] =>
+    before && !before.generatedByItemId
+      ? [{ section: 'establishment', before, after: establishmentPatchOf(before, patch) }]
+      : [],
+  );
+  return { edits, missing: parsed.some(({ before }) => !before || before.generatedByItemId) };
 }
 
 function revisedEstablishments(
