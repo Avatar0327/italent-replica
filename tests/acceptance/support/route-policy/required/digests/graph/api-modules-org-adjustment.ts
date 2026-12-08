@@ -108,6 +108,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/access.ts#authorizeHead',
     '#approverDeps',
   ],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeEstablishmentEdits': [
+    'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
+    '#ROW_MISSING',
+    '#approverDeps',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
+    'apps/api/src/modules/org/validation.ts#invalid',
+    'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
+  ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeOrgEdits': [
     'apps/api/src/modules/org-adjustment/access.ts#authorizeOrgFields',
     '#ROW_MISSING',
@@ -125,12 +133,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#edit': [
-    'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
     '#ROW_MISSING',
     '#approverDeps',
     '#asRowMissing',
     '#assertRowsInScope',
     '#authorizeApprover',
+    '#authorizeEstablishmentEdits',
     '#authorizeOrgEdits',
     '#authorizeTransferEdits',
     '#parseHead',
@@ -142,7 +150,6 @@ export const GRAPH: Graph = {
     '#revisedPositions',
     '#toRefs',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#assertOneRowPerOrg',
-    'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#persistEstablishment',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#validateEstablishment',
     'apps/api/src/modules/org-adjustment/head-change.ts#headRowsToReplace',
@@ -164,7 +171,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items.ts#persistTransferEdits',
     'apps/api/src/modules/org-adjustment/whole-check.ts#assertWhole',
     'apps/api/src/modules/org/validation.ts#invalid',
-    'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
     'packages/domain/src/org-adjustment/status.ts#ORG_ADJUSTMENT_APPROVAL_STATUS',
   ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#editFromApproval': [
@@ -197,7 +203,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#planEstablishmentEdits': [
     '#ESTABLISHMENT_PREFIX',
-    '#ROW_MISSING',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#assertSingleOrg',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatch',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatchOf',
     'apps/api/src/modules/org/validation.ts#invalid',
@@ -545,6 +551,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/establishment-items.ts#OBJECT': [
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
   ],
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#assertSingleOrg': [
+    'apps/api/src/modules/org/validation.ts#invalid',
+  ],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': [
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     '#ESTABLISHMENT',
@@ -580,9 +589,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-items.ts#anchorOrg',
   ],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatch': ['#fields'],
-  'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatchOf': [
-    'apps/api/src/modules/org/validation.ts#invalid',
-  ],
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatchOf': ['#assertSingleOrg'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#fields': ['#uuid'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments': ['#key'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#movedCapacity': [
