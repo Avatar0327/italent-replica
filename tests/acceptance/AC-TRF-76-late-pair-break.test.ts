@@ -165,7 +165,7 @@ async function scene(
   const read = async (path: string) => {
     const response = await api.request('GET', `${BASE}${path}`, { ...w.as(w.hr.id) });
     expect(response.status, await response.clone().text()).toBe(200);
-    return response.json() as Promise<Record<string, any>>;
+    return response.json() as Promise<Record<string, Record<string, unknown> | undefined>>;
   };
   return { s, own, draft, landedId, target, before, snapshot, approve, retry, failures, restrict, read };
 }
@@ -226,7 +226,7 @@ describe('AC-TRF-76 部门传播后后序业务部门 / 职位不成对：L 整�
       expect((await retried.json()).activation, '重试回执').toMatchObject(hinted);
       expect((await x.read(`/businesses/${x.own.id}`)).activation, '详情').toMatchObject(hinted);
       const todo = async () =>
-        ((await x.read('/activation-todos')).items as { id: string; activation: object }[]).find(
+        ((await x.read('/activation-todos')).items as unknown as { id: string; activation: object }[]).find(
           ({ id }) => id === x.own.id,
         );
       expect((await todo())?.activation, '待办').toMatchObject(hinted);

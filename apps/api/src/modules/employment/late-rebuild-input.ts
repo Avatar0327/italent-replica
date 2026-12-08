@@ -558,6 +558,28 @@ async function inflightWithinLimit(
 const inheritedCustomIds = async (tx: Tx, ctx: EmploymentContext) =>
   (await getCustomFieldsForInheritance(tx, ctx.tenantId)).filter(({ inherit }) => inherit).map(({ id }) => id);
 
+/**
+ * 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
+ * 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
+ */
+async function requireReplay(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  cycle: string,
+  inCycle: Parameters<typeof loadReplayCommands>[5],
+  [p, a, baseline]: readonly [string, string, LateWindow],
+) {
+  const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
+  if (!replay)
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
+  return replay;
+}
+
+/** 离职 / 退休排在 L 之前：人已经离开，调动不能落在它之后，仍须人工处理。 */
+const leftBefore = (sorted: readonly { readonly kind: string }[], landed: number) =>
+  sorted.slice(0, landed).some(({ kind }) => kind === 'leave' || kind === 'retirement');
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -572,27 +594,20 @@ export async function readRebuildInput(
   const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
   const cycle = record?.staffId ?? business.payload.selectedStaffId ?? originalPredecessor?.staffId;
   if (!originalPredecessor || !cycle || originalPredecessor.staffId !== cycle) return undefined;
-
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
   await inflightWithinLimit(tx, ctx, business, cycle, candidates, p, start.order, a, actor);
   if (await hasRescheduledLanding(tx, ctx, business, cycle)) return undefined;
-
   const ids = candidates.map(({ id }) => id);
   const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
   if (!timeline) return undefined;
   const { sorted, final, nextCycle } = timeline;
-  // 离职 / 退休排在 L 之前：人已经离开，调动不能落在它之后，仍须人工处理。
   const landed = sorted.findIndex(({ id }) => id === business.id);
-  if (sorted.slice(0, landed).some(({ kind }) => kind === 'leave' || kind === 'retirement')) return undefined;
+  if (leftBefore(sorted, landed)) return undefined;
   const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, final);
   if (!loaded) return undefined;
   const { grouped, voided } = loaded;
   const inCycle = sorted.filter(({ id }) => id !== business.id);
-  const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
-  // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
-  // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
-  if (!replay)
-    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
+  const replay = await requireReplay(tx, ctx, business, cycle, inCycle, [p, a, baseline]);
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) =>
     foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
@@ -602,8 +617,7 @@ export async function readRebuildInput(
   // 纯顺延与只有排在新位置之后的记录，沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
   // 前者读取阶段就能定；后者取决于规划出的迟到命令与实际被接受的在途目标，由 applyRebuildPlan 在规划后决定
   // （不再近似试算：试算用的 L 值、联动规则与实际落地投影会分歧，F-640 第 2 轮 P2-3）。
-  const reinherit = landed > 0;
-  const hasInflight = !reinherit && (await countLateInflight(tx, ctx, business, cycle, a)) > 0;
+  const hasInflight = landed <= 0 && (await countLateInflight(tx, ctx, business, cycle, a)) > 0;
   const derivedMaps = derivedMapsOf(ids, ownFields, fieldsOf);
   if (!derivedMaps) return undefined;
   const { ownDerived, derivedOf } = derivedMaps;
@@ -639,7 +653,7 @@ export async function readRebuildInput(
       };
     });
   return {
-    records: recordsOf(reinherit),
+    records: recordsOf(landed > 0),
     ...(hasInflight ? { reinheritRecords: recordsOf(true) } : {}),
     targets,
     cycle,
@@ -1029,18 +1043,18 @@ async function capacityProbes(
   return inflightWarnings;
 }
 
-export async function applyRebuildPlan(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  record: EmploymentRecord | null,
-  input: RebuildInput,
-  a: string,
-  actor: RebuildActor,
-) {
-  const caches = planCaches();
-  const run = (records: RebuildInput['records']) => plan(tx, ctx, business, input, records, a, caches, record);
-  const custom = await inheritedCustomIds(tx, ctx);
+interface StageDeps {
+  readonly tx: Tx;
+  readonly ctx: EmploymentContext;
+  readonly business: LockedEmploymentBusiness;
+  readonly input: RebuildInput;
+  readonly a: string;
+  readonly run: (records: RebuildInput['records']) => ReturnType<typeof plan>;
+  readonly custom: Awaited<ReturnType<typeof inheritedCustomIds>>;
+}
+
+/** 选出实际采用的规划阶段：重继承与否取决于实际被值匹配处理的在途目标（F-640 第 2 轮 P2-3）。 */
+async function chooseStage({ tx, ctx, business, input, a, run, custom }: StageDeps) {
   // 参与字段按落地折叠后的有效来源取（§6.6）：职位等覆盖因适用性回落后不再是有效来源，不能继续驱动传播；
   // 目标规划与传播台账共用这一份集合，避免回落的旧覆盖让范围外草稿的命中与否泄露出来（DEC-1016）。
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
@@ -1064,6 +1078,22 @@ export async function applyRebuildPlan(
     reinherited && (await hasLateInflightMatch(tx, ctx, business, input.cycle, a, reinherited.late))
       ? reinherited
       : await stage(input.records);
+  return chosen;
+}
+
+export async function applyRebuildPlan(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  record: EmploymentRecord | null,
+  input: RebuildInput,
+  a: string,
+  actor: RebuildActor,
+) {
+  const caches = planCaches();
+  const run = (records: RebuildInput['records']) => plan(tx, ctx, business, input, records, a, caches, record);
+  const custom = await inheritedCustomIds(tx, ctx);
+  const chosen = await chooseStage({ tx, ctx, business, input, a, run, custom });
   const { first, firstLanding, participating, late } = chosen;
   const second = late.command ? await run(withLateCommand(chosen.records, late.command, input.forwardIds)) : undefined;
   const planned = second?.steps ?? first;
@@ -1112,8 +1142,41 @@ export async function applyRebuildPlan(
   await applyLanding(tx, ctx, business, record, input, a, own, projectedLanding);
   const after = (await loadEmploymentRecord(tx, ctx.tenantId, business.id, a))!;
   if (after.staffId !== input.cycle) throw new AppError('CONFLICT', '重建的任职周期已变化');
+  const commit = await registerLateCommand(tx, ctx, business, input, { after, a, participating, custom });
+  lateWrite.version = (
+    await loadForwardSource(tx, ctx, business.id, input.originalPredecessor.fields, after.fields)
+  ).versionNo;
+  for (const step of steps) {
+    if (step.id !== business.id && authorizedTargets.has(step.id))
+      await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
+  }
+  for (const target of inflight.targets) {
+    const written = await writeLateInflight(tx, ctx, business, late, target, audit);
+    const probe = inflightWarnings.get(target.payload.businessId);
+    if (probe)
+      await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId: business.id });
+  }
+  const effective = steps.filter((step) => step.origins.some((origin) => isLateOrigin(origin, business.id)));
+  await commit(effective.length + inflight.targets.length);
+}
+
+interface LateCommandArgs {
+  readonly after: EmploymentRecord;
+  readonly a: string;
+  readonly participating: ReadonlySet<string>;
+  readonly custom: StageDeps['custom'];
+}
+
+/** 迟到命令登记在 L 的最新载荷版本上：只记参与传播的字段变化（§6.6）。 */
+async function registerLateCommand(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  input: RebuildInput,
+  { after, a, participating, custom }: LateCommandArgs,
+) {
   const before = input.originalPredecessor;
-  const commit = await beginPropagationCommand(
+  return await beginPropagationCommand(
     tx,
     ctx,
     { ...business, businessId: business.id, effectiveDate: a },
@@ -1127,19 +1190,6 @@ export async function applyRebuildPlan(
       config: [...FORWARD_PRESET_FIELDS.map(forwardFieldCode), ...custom.map((id) => `custom:${id}`)],
     },
   );
-  lateWrite.version = (await loadForwardSource(tx, ctx, business.id, before.fields, after.fields)).versionNo;
-  for (const step of steps) {
-    if (step.id !== business.id && authorizedTargets.has(step.id))
-      await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
-  }
-  for (const target of inflight.targets) {
-    const written = await writeLateInflight(tx, ctx, business, late, target, audit);
-    const probe = inflightWarnings.get(target.payload.businessId);
-    if (probe)
-      await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId: business.id });
-  }
-  const effective = steps.filter((step) => step.origins.some((origin) => isLateOrigin(origin, business.id)));
-  await commit(effective.length + inflight.targets.length);
 }
 
 /** L 自己的重建：已落地的记录追加新版本，未落地的申请先落成任职记录（设计 §6.3 段 ④）。 */
