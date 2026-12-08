@@ -2,10 +2,9 @@
  * BE-11e 第 2 轮授权类返工（DEC-1016 自检）：P1-2 提交 / 重提 / 重放走同一份提交授权（含编制写权）、P1-3 改绑本单新增组织
  * 判 orgId 字段写权、P2-2 E3 回执只列当前读授权下可读的对象且不带隐藏数量、P2-3 审批编辑两条拒绝同信封与删组织行的出口。
  * 第 3 轮（DEC-1144）：先授权再判重 / 存在性——批量编辑判重（①）、E3 只看可读对象（②）、删组织行不因隐藏引用改变出口（④）、
- * 路由 7 不公开无权编制对象的校验原因（⑦）。
+ * （⑦ 路由 7 不公开无权编制对象的校验原因，DEC-1149 移入 BE-11e-2。）
  */
 import { randomUUID } from 'node:crypto';
-import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { oaNodes } from './AC-OA-approval-support.js';
@@ -222,31 +221,4 @@ it('第 3 轮① 审批批量编辑：范围外的行借“重复”不得被确
   await expectError(hidden, 400, 'VALIDATION_FAILED');
   expect(await outcome(hidden)).toEqual(await outcome(missing));
   expect(await w.estRows()).toEqual(before);
-});
-
-/** 路由 7：保存时是普通方案；之后编制范围收窄，且（可选）方案被改成职位细分（可信夹具直接改版本行）。 */
-async function checkOutOfScope(label: string, subdivided: boolean) {
-  const w = await estWorld(testDb().db, label);
-  await w.capacity(w.a, 5);
-  await w.estAdd({ operation: 2, orgId: w.a, delta: 1 });
-  // 可信夹具：版本链只增不改，追加一个同起始日、版本号更大的职位细分版本
-  if (subdivided)
-    await w.inTenant((tx) =>
-      tx.execute(sql`INSERT INTO establishment_scheme_versions (tenant_id, scheme_id, version_no, previous_version_id,
-          code, name, cycle, maintenance_mode, start_month, subdivision, unmatched_policy, enabled, start_date,
-          stop_date, created_at)
-        SELECT tenant_id, scheme_id, version_no + 1, id, code, name, cycle, maintenance_mode, start_month, 'position',
-          unmatched_policy, enabled, start_date, stop_date, created_at
-        FROM establishment_scheme_versions WHERE scheme_id = ${w.scheme.id} ORDER BY version_no DESC LIMIT 1`),
-    );
-  w.access.establishment = only(w.b);
-  return outcome(await w.call('POST', `${BASE}/${w.view.id}/check`, { body: {} }));
-}
-
-it('第 3 轮⑦ 路由 7：编制范围外目标，普通方案与职位细分方案的整单校验响应逐字节相同', async () => {
-  const plain = await checkOutOfScope('r3-check-plain', false);
-  const subdivided = await checkOutOfScope('r3-check-subdivided', true);
-  expect(plain.status).toBe(200);
-  expect(subdivided.text).not.toContain('SUBDIVISION_UNSUPPORTED');
-  expect(subdivided).toEqual(plain);
 });
