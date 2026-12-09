@@ -161,14 +161,17 @@ describe('AC-OA-42 调动部分：来源与目标部门受调整范围约束', (
 });
 
 describe('关闭项保持关闭', () => {
-  it('职位写路由校验载荷，编制与兼职明细路由仍未注册', async () => {
+  it('职位与编制写路由校验载荷，兼职明细路由仍未注册', async () => {
     const w = await transferWorld(testDb().db, 'oa11cb-closed-routes');
     const view = await w.created();
     const position = await w.call('POST', `${BASE}/${view.id}/position-items`, { ifMatch: view.revision, body: {} });
     await expectError(position, 400, 'VALIDATION_FAILED');
-    for (const path of ['establishment-items', 'part-time-items']) {
-      const res = await w.call('POST', `${BASE}/${view.id}/${path}`, { ifMatch: view.revision, body: {} });
-      expect(res.status, path).toBe(404);
-    }
+    const establishment = await w.call('POST', `${BASE}/${view.id}/establishment-items`, {
+      ifMatch: view.revision,
+      body: {},
+    });
+    await expectError(establishment, 400, 'VALIDATION_FAILED');
+    const partTime = await w.call('POST', `${BASE}/${view.id}/part-time-items`, { ifMatch: view.revision, body: {} });
+    expect(partTime.status).toBe(404);
   });
 });

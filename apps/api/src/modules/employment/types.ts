@@ -1,3 +1,4 @@
+import type { EstablishmentGroupCollector } from '../establishment/group-collector.js';
 import type { CapacityScopeChecks } from '../establishment/store.js';
 import type { Authorizer } from '../../authorization.js';
 import type { resolveModuleScope } from '../permission/module-access.js';
@@ -155,6 +156,8 @@ export interface EmploymentContext {
   readonly orgAdjustmentId?: string;
   /** 组织调整执行组只在调出侧需要查上级编制时解析申请人的范围。 */
   readonly carriedAncestorScope?: () => Promise<CapacityScopeChecks>;
+  /** 组织调整执行组的编制收集器（§5.8）：带它时携带编制不逐条校验层级约束，写过的对象登记到组里，提交前统一校验。 */
+  readonly orgAdjustmentGroup?: EstablishmentGroupCollector;
   /**
    * 交互保存入口的超编确认（F-026，AC-EST-02）：只由 HTTP 保存路由设置。带它时非严格控编超编先 409
    * CONFIRMATION_REQUIRED（整单回滚），客户端带 confirmed 重提放行；严格控编照旧拒绝。

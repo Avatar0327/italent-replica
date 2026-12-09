@@ -5,6 +5,7 @@
  */
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
+import { establishmentIssues } from './establishment-items.js';
 import { positionIssues } from './position-items.js';
 import { assertNoMovedReference } from './position-moves.js';
 import { BASELINE_CHANGED } from './item-check.js';
@@ -12,14 +13,17 @@ import { assertWorldBaselines } from './baseline.js';
 import type { ItemWorld } from './item-tree.js';
 import { checkWorld } from './service.js';
 import { assertTransferBaselines } from './transfer-check.js';
+import { assertNoLaterEstablishmentVersions, type ReadableOrgs } from './later-versions.js';
 
-export async function assertWhole(tx: Tx, world: ItemWorld, now: Date): Promise<void> {
+export async function assertWhole(tx: Tx, world: ItemWorld, now: Date, readable?: ReadableOrgs): Promise<void> {
   assertWorldBaselines(world);
   await assertTransferBaselines(tx, world);
   // 先改后停、先停后改、经新增组织搬：整单只有这一处把“被调动引用的职位”与“搬走它的职位明细”放在一起判（P2-3）
   const referenced = new Set(world.transfers.flatMap((row) => (row.positionId ? [row.positionId] : [])));
   await assertNoMovedReference(tx, world.tenantId, world.view, referenced, world.positions);
-  const stale = (await positionIssues(tx, world)).filter((issue) => issue.reason === BASELINE_CHANGED);
+  const stale = [...(await positionIssues(tx, world)), ...(await establishmentIssues(tx, world))].filter(
+    (issue) => issue.reason === BASELINE_CHANGED,
+  );
   if (stale.length) throw new AppError('CONFLICT', '职位基线已变化', { reason: BASELINE_CHANGED, items: stale });
   const { errors } = await checkWorld(tx, world, now);
   const first = errors[0] as { reason: string; message?: string } | undefined;
@@ -29,4 +33,14 @@ export async function assertWhole(tx: Tx, world: ItemWorld, now: Date): Promise<
       items: errors,
     });
   }
+  // §5.7 E3：停用整支的编制不能被结束口盖住更晚的版本（提交 / 重提 / 编辑 / 同意同一口径，409 只列操作人读得到的对象）
+  const stops = world.items.filter((item) => !item.isStaged && item.adjustType === 3 && item.targetOrgId);
+  const date = world.view.effectiveDate;
+  await assertNoLaterEstablishmentVersions(
+    tx,
+    world.tenantId,
+    stops.map((item) => item.targetOrgId!),
+    date,
+    readable,
+  );
 }

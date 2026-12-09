@@ -135,6 +135,8 @@ export interface OrgUpdateOptions {
    * 本事务不取员工锁、不追加任职（不受 1000 人上限）。直接改组织不传，仍同事务联动。
    */
   readonly employmentLinkage?: 'deferred';
+  /** 组织调整单停用（R2-T08 §5.7）：编制在同组同事务由 endCapacity 结束，不走直接停用的编制关口（F-296）。 */
+  readonly establishmentEnds?: true;
 }
 
 /** 业务字段全部追加版本；对象头只保存稳定标识、可修改的业务编码及全局 revision。 */
@@ -193,8 +195,9 @@ export async function updateOrganization(
   const parents = [current.parents.admin?.parentId, normalized.parents.admin?.parentId];
   const departmentIds = [orgId, ...parents, ...descendants.map((node) => node.id)];
   await assertNotPausedByOrgAdjustment(tx, ctx, { departmentIds, date: effectiveDate });
-  // F-296：11e 合入后改为调用 endCapacity 并拆除本关口。须在 planDeactivation 的数据范围授权之后（先授权后判断）。
-  if (from) await assertNoEstablishmentToEnd(tx, ctx, [root.id, ...authorizedSubtree], from);
+  // F-296：直接停用不结束编制，仍保留本关口；组织调整单停用由执行器在同事务结束编制。须在 planDeactivation 授权之后。
+  if (from && !options.establishmentEnds)
+    await assertNoEstablishmentToEnd(tx, ctx, [root.id, ...authorizedSubtree], from);
   const revision = object.revision + 1;
   await tx.update(orgObjects).set({ revision }).where(objectKey(ctx.tenantId, orgId));
   const path = parentPath(ctx, normalized, nodes);

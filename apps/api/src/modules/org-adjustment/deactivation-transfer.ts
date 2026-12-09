@@ -5,14 +5,13 @@
  *  - 职位引用（DEC-1082①，02_已确认决策 L1172）：目标部门恰有 1 个同名同职务的启用职位 → 匹配；目标部门没有任何同名
  *    职位 → 复制：生成职位明细（新增 / 复制类型）走 11d1 职位明细链，人员调动引用这条明细；只有同名异职务、或有多个
  *    同名同职务 → 整单 409，响应体不带任何候选明细。复制行同样计入 500 条上限、与同一职位的手写明细互斥；
- *  - 整支含编制或兼职记录仍 409（ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE），留给 11e / 11e2。
+ *  - 整支含兼职记录仍 409（ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE），留给 11e2；编制自 11e 起随停用结束，不再拦截。
  * 候选人员先逐个过授权链（范围外 404），再判上限、重复与职位匹配，次序同 head-change.ts，错误才不会泄露范围外信息。
  * 分批改目标（批量转移开）时，该人的职位引用只按他新部门重算（DEC-1082②）。
  */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
-import { hasCapacityFrom } from '../establishment/capacity-exists.js';
 import { activeEmployees } from '../employment/org-people.js';
 import { countDepartmentPartTimes } from '../employment/part-time/store.js';
 import { hasPositionIncumbents } from '../employment/personnel-reader.js';
@@ -214,11 +213,7 @@ async function population(
   const { tenantId, view } = world;
   const date = view.effectiveDate;
   const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
-  if (
-    (await hasCapacityFrom(tx, tenantId, ids, date)) ||
-    [...(await countDepartmentPartTimes(tx, tenantId, ids, date)).values()].some((n) => n > 0)
-  )
-    throw notAvailable();
+  if ([...(await countDepartmentPartTimes(tx, tenantId, ids, date)).values()].some((n) => n > 0)) throw notAvailable();
   const found = rowsOf<{ id: string }>(
     await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
       WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
