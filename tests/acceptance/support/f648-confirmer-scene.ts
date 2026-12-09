@@ -49,15 +49,32 @@ export async function externalConfirmerScene(w: World360) {
   await setSuperior(personOf(E.id));
   const q = await w.enableQuestionnaire(await w.keyBehavior());
   const activity = await w.activity();
-  const invite = async (employeeId: string) => {
+  const inviteToken = async (employeeId: string) => {
     const object = await w.object(activity.id, personOf(employeeId), [q.id]);
+    await w.ok(
+      w.request('POST', `/activities/${activity.id}/objects/${object.id}/confirmation`, { ifMatch: 0, body: {} }),
+      201,
+    );
+    return w.token(activity.id, ext.id, 'survey360.confirm_invitation');
+  };
+  const invite = async (employeeId: string) => w.link(await inviteToken(employeeId));
+  /** 再招一名员工、同步成人员、上级指向 Ext，并给 Ext 签发一条新的确认链接（挂接 / 改挂之后重新签发用）。 */
+  const inviteNew = async (name: string) => {
+    const employee = await hire(w, name, alpha.id, M.id);
+    const created = await w.ok<{ created: { personId: string; employeeId: string }[] }>(
+      w.request('POST', '/people/sync', { body: {} }),
+    );
+    const personId = created.created.find((c) => c.employeeId === employee.id)!.personId;
+    await setSuperior(personId);
+    const object = await w.object(activity.id, personId, [q.id]);
     await w.ok(
       w.request('POST', `/activities/${activity.id}/objects/${object.id}/confirmation`, { ifMatch: 0, body: {} }),
       201,
     );
     return w.link(await w.token(activity.id, ext.id, 'survey360.confirm_invitation'));
   };
-  const oldLink = await invite(E.id);
+  const oldToken = await inviteToken(E.id);
+  const oldLink = w.link(oldToken);
   const attach = async () => {
     const [conflict] = (
       await w.ok<{ items: { id: string; revision: number }[] }>(w.request('GET', '/people/sync-conflicts'))
@@ -69,5 +86,5 @@ export async function externalConfirmerScene(w: World360) {
       }),
     );
   };
-  return { M, P1, ext, personOf, setSuperior, invite, oldLink, attach };
+  return { alpha, M, P1, ext, personOf, setSuperior, invite, inviteToken, inviteNew, oldLink, oldToken, attach };
 }
