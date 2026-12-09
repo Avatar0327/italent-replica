@@ -9,7 +9,7 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { oaNodes } from './AC-OA-approval-support.js';
-import { estWorld, EST, type EstWorld } from './AC-OA-11e-support.js';
+import { countingDb, estWorld, EST, type EstWorld } from './AC-OA-11e-support.js';
 import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { newOrg } from './AC-OA-items-support.js';
@@ -376,7 +376,8 @@ it('第 5 轮 审批批量编辑：B 也在编制范围内 → 同批成功，�
 /** A 下新增 Y（带新建编制行）、B 下新增 X（可带编制行）；编制范围只含 A，同次把 X 移到 A 并把 Y 的编制行改绑到 X。 */
 async function rebindWorld(label: string, targetHasRow: boolean) {
   const nodes = oaNodes([{ editableFields: ['orgItems.parentOrgId', 'establishmentItems.orgId'] }]);
-  const w = await estWorld(testDb().db, label, {}, { nodes });
+  const counter = countingDb(testDb().db);
+  const w = await estWorld(counter.db, label, {}, { nodes });
   const orgOf = async (parent: string) =>
     (await w.item(w.view.id, newOrg(parent, { code: `EST-${randomUUID()}` }))).items[0]!.id;
   const [y, x] = [await orgOf(w.a), await orgOf(w.b)];
@@ -384,9 +385,18 @@ async function rebindWorld(label: string, targetHasRow: boolean) {
   if (targetHasRow) await w.estAdd({ operation: 1, orgItemId: x, delta: 2 });
   await w.submitted(w.view.id);
   w.access.establishment = only(w.a);
+  /** 改绑列直接读库：不吞查询错误，查不到就让用例失败。 */
+  const bound = () =>
+    w.inTenant(async (tx) =>
+      resultRows<{ id: string; org_item_id: string | null }>(
+        await tx.execute(sql`SELECT id, org_item_id FROM org_adjustment_establishment_items
+          WHERE adjustment_id = ${w.view.id} ORDER BY seq`),
+      ),
+    );
   const before = {
     org: await w.rows(w.view.id),
     est: await w.estRows(),
+    bound: await bound(),
     stored: await w.stored(w.view.id),
     audits: await w.inTenant(async (tx) =>
       resultRows(
@@ -394,14 +404,17 @@ async function rebindWorld(label: string, targetHasRow: boolean) {
       ),
     ),
   };
-  const edit = () =>
-    w.act(w.view.id, w.hrbp, 'edit', {
+  const edit = async () => {
+    counter.reset();
+    const res = await w.act(w.view.id, w.hrbp, 'edit', {
       fields: {
         'orgItems.parentOrgId': [{ itemId: x, value: w.a }],
         'establishmentItems.orgId': [{ itemId: row, value: { itemRef: x } }],
       },
     });
-  return { w, x, y, edit, before };
+    return { status: res.status, text: await res.text(), statements: counter.count() };
+  };
+  return { w, x, y, row, edit, bound, before };
 }
 
 it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移到 A 并改绑，X 有无编制行 → 同一 400，不落库', async () => {
@@ -409,17 +422,19 @@ it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移
     await rebindWorld('r6-rebind-target-row', true),
     await rebindWorld('r6-rebind-target-none', false),
   ];
+  // 第 7 轮：状态码与响应原文逐字比较（不经替换），拒绝路径的查询语句条数也不随 X 有无编制行而变（DEC-1143②）
   const [shown, absent] = [await withRow.edit(), await without.edit()];
-  await expectError(shown, 400, 'VALIDATION_FAILED');
-  expect((await bodyOf(shown.clone())).error?.details).toMatchObject({
+  expect(shown.status, shown.text).toBe(400);
+  expect(JSON.parse(shown.text).error?.details).toMatchObject({
     fields: { establishmentItems: '组织调整明细不存在或不能单独修改' },
   });
-  const ids = (c: typeof withRow) => ({ view: c.w.view.id, x: c.x, y: c.y });
-  expect(await outcome(shown, ids(withRow))).toEqual(await outcome(absent, ids(without)));
-  for (const c of [withRow, without])
+  expect(shown).toEqual(absent);
+  for (const c of [withRow, without]) {
+    expect((await c.bound()).find((item) => item.id === c.row)?.org_item_id).toBe(c.y);
     expect({
       org: await c.w.rows(c.w.view.id),
       est: await c.w.estRows(),
+      bound: await c.bound(),
       stored: await c.w.stored(c.w.view.id),
       audits: await c.w.inTenant(async (tx) =>
         resultRows(
@@ -427,4 +442,28 @@ it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移
         ),
       ),
     }).toEqual(c.before);
+  }
+});
+
+it('第 7 轮 审批批量编辑：范围外的真实编制行与不存在的行 → 同一 400、响应原文相同、查询语句条数相同', async () => {
+  const counter = countingDb(testDb().db);
+  const nodes = oaNodes([{ editableFields: ['establishmentItems.delta'] }]);
+  const w = await estWorld(counter.db, 'r7-reject-statements', {}, { nodes });
+  const x = (await w.item(w.view.id, newOrg(w.b, { code: `EST-${randomUUID()}` }))).items[0]!.id;
+  const hiddenRow = await w.estAdd({ operation: 1, orgItemId: x, delta: 2 });
+  await w.submitted(w.view.id);
+  w.access.establishment = only(w.a);
+  const before = await w.estRows();
+  const measured = async (itemId: string) => {
+    counter.reset();
+    const res = await w.act(w.view.id, w.hrbp, 'edit', {
+      fields: { 'establishmentItems.delta': [{ itemId, value: 4 }] },
+    });
+    return { status: res.status, text: await res.text(), statements: counter.count() };
+  };
+  await measured(randomUUID()); // 预热：两次度量都在同一缓存状态下
+  const [shown, absent] = [await measured(hiddenRow), await measured(randomUUID())];
+  expect(shown.status, shown.text).toBe(400);
+  expect(shown).toEqual(absent);
+  expect(await w.estRows()).toEqual(before);
 });

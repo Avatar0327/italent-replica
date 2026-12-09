@@ -12,6 +12,36 @@ import { resultRows } from './AC-ORG-people-support.js';
 
 export const EST = '/api/tenant/establishment';
 
+/** 包一层库连接：数事务（含保存点）里 `tx.execute` 的语句条数，比较两条拒绝路径的查询序列是否相同（DEC-1143②）。 */
+export function countingDb<T extends object>(db: T) {
+  let statements = 0;
+  const wrapTx = <U extends object>(tx: U): U =>
+    new Proxy(tx, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        if (key === 'transaction')
+          return (run: (inner: object) => unknown, ...rest: unknown[]) =>
+            value.call(target, (inner: object) => run(wrapTx(inner)), ...rest);
+        if (key !== 'execute') return value.bind(target);
+        return (...args: unknown[]) => {
+          statements += 1;
+          return value.apply(target, args);
+        };
+      },
+    });
+  const counted = new Proxy(db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      if (key !== 'transaction') return value.bind(target);
+      return (run: (tx: object) => unknown, ...rest: unknown[]) =>
+        value.call(target, (tx: object) => run(wrapTx(tx)), ...rest);
+    },
+  });
+  return { db: counted as T, count: () => statements, reset: () => void (statements = 0) };
+}
+
 export interface VersionRow {
   org_id: string;
   object_id: string;
