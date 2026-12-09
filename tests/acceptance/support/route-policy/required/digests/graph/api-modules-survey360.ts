@@ -473,6 +473,7 @@ export const GRAPH: Graph = {
     '#loadConfirmation',
     '#openConfirmation',
     '#tokenEntry',
+    'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter',
     'apps/api/src/modules/survey360/context.ts#fail',
     'apps/api/src/modules/survey360/context.ts#rows',
     'apps/api/src/modules/survey360/context.ts#uuid',
@@ -548,6 +549,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/answering.ts#route:GET /confirmation/candidates': [
     '#linkRead',
+    'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter',
     'apps/api/src/modules/survey360/context.ts#rows',
   ],
   'apps/api/src/modules/survey360/answering.ts#route:GET /my/todos/:todoId/answer': [
@@ -641,6 +643,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/client-ip.ts#parseAddress': ['#ipv6Groups'],
   'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['#clientBucket'],
   'apps/api/src/modules/survey360/client-ip.ts#trustedList': ['#lists'],
+  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': [
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+    'apps/api/src/modules/survey360/context.ts#rows',
+    'apps/api/src/modules/survey360/sync.ts#employeeScope',
+    'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+  ],
   'apps/api/src/modules/survey360/context.ts#BUTTONS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_BUTTONS'],
   'apps/api/src/modules/survey360/context.ts#OBJECTS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_OBJECTS'],
   'apps/api/src/modules/survey360/context.ts#actor': ['apps/api/src/system-actor.ts#auditActor'],
@@ -1124,9 +1132,12 @@ export const GRAPH: Graph = {
     'apps/api/src/route-policy/presets.ts#pointScope',
   ],
   'apps/api/src/modules/survey360/policy.ts#SURVEY360_LINK_POLICIES': [
+    '#EMPLOYEE_VIEW',
     '#byId',
     '#linkRead',
     '#linkWrite',
+    'apps/api/src/route-policy/presets.ts#all',
+    'apps/api/src/route-policy/presets.ts#noFields',
     'apps/api/src/route-policy/table.ts#defineTable',
   ],
   'apps/api/src/modules/survey360/policy.ts#SURVEY360_POLICIES': [

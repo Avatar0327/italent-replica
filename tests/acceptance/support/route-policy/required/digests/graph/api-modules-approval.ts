@@ -2656,9 +2656,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/approval/routes.ts#snapshotOfTask': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
+    'apps/api/src/modules/approval/context.ts#approvalError',
     '#readCtx',
-    'apps/api/src/modules/approval/store.ts#instanceOfTask',
     'apps/api/src/modules/approval/store.ts#loadInstance',
+    'apps/api/src/modules/approval/store.ts#taskAssigneeOf',
   ],
   'apps/api/src/modules/approval/routes.ts#tenantCtx': [
     'apps/api/src/modules/approval/context.ts#canonicalId',
@@ -3089,6 +3090,7 @@ export const GRAPH: Graph = {
     '#assertPendingRoom',
     '#auditTask',
   ],
+  'apps/api/src/modules/approval/store.ts#taskAssigneeOf': ['apps/api/src/modules/approval/context.ts#rowsOf'],
   'apps/api/src/modules/approval/store.ts#taskOf': ['#iso'],
   'apps/api/src/modules/approval/store.ts#withActorNames': ['apps/api/src/audit/query.ts#operatorNames'],
   'apps/api/src/modules/approval/subjects.ts#freezeSubjects': [
