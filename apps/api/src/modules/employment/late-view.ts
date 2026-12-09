@@ -258,6 +258,20 @@ export interface Withdrawal {
 // 函数而非模块常量：与 late-rebuild-commands 有循环依赖，模块求值时 MANUAL_KINDS 可能还没初始化。
 const isOverrideKind = (kind: string) => kind === 'forward-update' || MANUAL_KINDS.has(kind);
 
+/** 来源行 → 写入草稿：撤回后要把撤回前的值与来源原样恢复（review r3 P2-3）。 */
+const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDraft => ({
+  fieldCode: row.fieldCode,
+  originKind: row.originKind as FieldOriginKind,
+  value: row.value,
+  sourceBusinessId: row.sourceBusinessId,
+  sourceVersionNo: row.sourceVersionNo,
+  sourceRecordId: row.sourceRecordId,
+  matchBefore: row.matchBefore,
+  derivationRule: row.derivationRule,
+  referenceId: row.referenceId,
+  reason: row.reason,
+});
+
 /**
  * 撤回（§6.8）：目标某字段当前最后写手是视图里排在 L 之后的迟到命令写的 forward-update，沿 `match_before`
  * 回到那几次连续写入之前的值；最后写手是人工或别的来源的字段不撤回。按原始来源行折叠（不做位置作废判定）：
@@ -317,21 +331,7 @@ export async function loadWithdrawals(
     const before = own.filter((row) => row.seq < current.seq && isOverrideKind(row.originKind)).at(-1);
     const mine = result.get(id) ?? new Map<string, Withdrawal>();
     mine.set(fieldCode, {
-      previous:
-        before && sameValue(before.value, current.matchBefore)
-          ? {
-              fieldCode,
-              originKind: before.originKind as FieldOriginKind,
-              value: before.value,
-              sourceBusinessId: before.sourceBusinessId,
-              sourceVersionNo: before.sourceVersionNo,
-              sourceRecordId: before.sourceRecordId,
-              matchBefore: before.matchBefore,
-              derivationRule: before.derivationRule,
-              referenceId: before.referenceId,
-              reason: before.reason,
-            }
-          : null,
+      previous: before && sameValue(before.value, current.matchBefore) ? draftOf(before) : null,
       value: current.matchBefore ?? null,
       live: {
         seq: live.seq,
