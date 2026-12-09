@@ -122,10 +122,34 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
     expect(after.total).toBe(7);
   });
 
-  it('回归对照：未变更合同的台账行与变更前逐字段一致', () => {
-    for (const person of [w.p.oct1, w.p.orgAdj]) {
-      expect(rowsOf(before, person)).toHaveLength(1);
-      expect(rowsOf(after, person)).toEqual(rowsOf(before, person));
+  it('回归对照：未变更合同的台账行与手写的旧口径整行一致（变更前后各核一次，字段任一回退都会失败）', () => {
+    // 期望值按夹具入参手写（旧口径对未变更合同的输出），不取自新查询
+    const expected = (person: { id: string; code: string }, name: string, dates: Record<string, string>) => ({
+      employeeId: person.id,
+      employeeName: name,
+      code: person.code,
+      number: expect.stringMatching(/^CT-/),
+      typeName: '劳动合同',
+      companyName: '合成法人公司',
+      operation: 'create',
+      termType: 'fixed',
+      termMonths: 12,
+      actualTerminationDate: null,
+      ...dates,
+    });
+    const oct1 = expected(w.p.oct1, '十月一日入职', {
+      signingDate: '2026-10-01',
+      effectiveDate: '2026-10-01',
+      endDate: '2027-09-30',
+    });
+    const orgAdj = expected(w.p.orgAdj, '组织调整', {
+      signingDate: '2025-06-01',
+      effectiveDate: '2025-06-01',
+      endDate: '2027-05-31',
+    });
+    for (const page of [before, after]) {
+      expect(rowsOf(page, w.p.oct1)).toEqual([oct1]);
+      expect(rowsOf(page, w.p.orgAdj)).toEqual([orgAdj]);
     }
   });
 
@@ -163,7 +187,7 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
     }
   });
 
-  it('租户隔离：另一租户同形夹具的变更不进本租户台账，两边各自 7 行', async () => {
+  it('租户隔离：另一租户同形夹具的变更不进本租户台账，本租户仍是 7 行，另一租户的终止日只落在它自己的台账里', async () => {
     const { p } = other;
     const response = await other.call('POST', '/api/tenant/contracts/commands', {
       ifMatch: other.contracts.old.revision,
