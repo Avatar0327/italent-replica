@@ -23,7 +23,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createPgDb, type Db, type DbHandle, exportTenantBackup, sql, openBackup, sealBackup } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
-import { connectionUrl, secretEnv } from '../secret-env.js';
+import { openConnection, secretEnv } from '../secret-env.js';
 import { bootstrapOperator } from './bootstrap-operator.js';
 import { openRestoredTenant, restoreTenant } from '../modules/platform/restore.js';
 import { rebindCalcFormulas } from '../modules/talent-review/calc-rebind-command.js';
@@ -50,9 +50,7 @@ async function assertRestrictedRole(handle: DbHandle) {
   if (row?.privileged !== false) throw new Error('连接角色是超级用户或带 BYPASSRLS，拒绝执行；请改用迁移角色');
 }
 
-async function withDb<T>(url: string, fn: (handle: DbHandle) => Promise<T>): Promise<T> {
-  // 带 italent-api: 前缀：F-082 的部署检查脚本把它也算作应用连接（运维命令没跑完就不能首次启用）
-  const handle = createPgDb(url, { max: 2, applicationName: applicationNameFromEnv() });
+async function withDb<T>(handle: DbHandle, fn: (handle: DbHandle) => Promise<T>): Promise<T> {
   try {
     await assertRestrictedRole(handle);
     return await fn(handle);
@@ -61,9 +59,12 @@ async function withDb<T>(url: string, fn: (handle: DbHandle) => Promise<T>): Pro
   }
 }
 
-/** 连接串只从环境变量读；格式错误只报变量名（共用函数 secret-env.ts）。 */
-function connectionUrlFromEnv(name: 'DATABASE_URL' | 'TARGET_DATABASE_URL'): string {
-  return required(name, connectionUrl(name));
+/** 连接只经共用入口建立：格式错误、驱动拒绝都只报变量名（secret-env.ts）。 */
+function open(name: 'DATABASE_URL' | 'TARGET_DATABASE_URL'): DbHandle {
+  // 带 italent-api: 前缀：F-082 的部署检查脚本把它也算作应用连接（运维命令没跑完就不能首次启用）
+  const handle = openConnection(name, (url) => createPgDb(url, { max: 2, applicationName: applicationNameFromEnv() }));
+  if (!handle) throw new Error(`缺少 ${name}`);
+  return handle;
 }
 
 /** 命令行里任何 --target-url 写法（含 --target-url=…）一律拒绝：目标库只认环境变量 TARGET_DATABASE_URL。 */
@@ -114,7 +115,7 @@ async function main(argv: string[]) {
   } catch {
     throw new Error(USAGE); // 解析异常会带出参数原文，参数里若有机密就泄露了：只给固定用法提示
   }
-  const live = () => connectionUrlFromEnv('DATABASE_URL');
+  const live = () => open('DATABASE_URL');
   const sealed = () => openBackup(readFileSync(required('--in', values.in)), backupKey());
   switch (command) {
     case 'bootstrap-operator':
@@ -132,7 +133,7 @@ async function main(argv: string[]) {
         return { tenantId, takenAt: backup.manifest.takenAt, checksum: backup.manifest.checksum };
       });
     case 'restore': {
-      const target = connectionUrlFromEnv('TARGET_DATABASE_URL');
+      const target = open('TARGET_DATABASE_URL');
       const backup = sealed();
       return withDb(live(), (source) =>
         withDb(target, ({ db }) =>
@@ -145,7 +146,7 @@ async function main(argv: string[]) {
       );
     }
     case 'open': {
-      const target = connectionUrlFromEnv('TARGET_DATABASE_URL');
+      const target = open('TARGET_DATABASE_URL');
       const backup = sealed();
       return withDb(live(), (source) =>
         withDb(target, ({ db }) =>

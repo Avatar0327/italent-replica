@@ -22,3 +22,17 @@ export function connectionUrl(name: string, env: Env = process.env): string | un
   }
   return value;
 }
+
+/**
+ * 共用连接入口：驱动（postgres.js）对 URL 预检能通过的串（如首主机为空）仍会在初始化时同步抛错，
+ * 异常的 message / input 带完整连接串。这里丢弃原异常（不传 cause），只报变量名。
+ */
+export function openConnection<T>(name: string, open: (url: string) => T, env: Env = process.env): T | undefined {
+  const url = connectionUrl(name, env);
+  if (url === undefined) return undefined;
+  try {
+    return open(url);
+  } catch {
+    throw new Error(`环境变量 ${name} 无法建立数据库连接配置（出于安全不显示其内容与驱动原始报错）`);
+  }
+}

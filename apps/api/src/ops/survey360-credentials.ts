@@ -11,7 +11,7 @@
 import { parseArgs } from 'node:util';
 import { createPgDb, sql } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
-import { connectionUrl } from '../secret-env.js';
+import { openConnection } from '../secret-env.js';
 import { credentialConfig } from '../modules/survey360/credential-config.js';
 import { credentialStats, retireKeys, rotateKeys } from '../modules/survey360/credential-ops.js';
 
@@ -33,11 +33,11 @@ async function main(argv: string[]) {
       tenant: { type: 'string' },
     },
   });
-  const url = connectionUrl('DATABASE_URL');
-  if (!url) throw new Error('缺少 DATABASE_URL');
-  const config = credentialConfig();
   // 带 italent-api: 前缀：F-082 的部署检查脚本按它数应用连接（运维命令没跑完就不能首次启用）
-  const handle = createPgDb(url, { max: 2, applicationName: applicationNameFromEnv() });
+  const applicationName = applicationNameFromEnv();
+  const handle = openConnection('DATABASE_URL', (url) => createPgDb(url, { max: 2, applicationName }));
+  if (!handle) throw new Error('缺少 DATABASE_URL');
+  const config = credentialConfig();
   try {
     // 超级用户或 BYPASSRLS 会绕过租户隔离的数据库兜底，一律拒绝（同 platform-cli）
     const result = await handle.db.execute(

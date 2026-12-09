@@ -30,6 +30,16 @@ export function connectionUrl(name) {
   return process.env[name];
 }
 
+/** 共用连接入口：驱动初始化同步抛错时原异常带完整连接串，丢弃原异常，只报变量名（与 API 侧同口径）。 */
+export function openConnection(name, open) {
+  const url = connectionUrl(name);
+  try {
+    return open(url);
+  } catch {
+    throw new Error(`环境变量 ${name} 无法建立数据库连接配置（出于安全不显示其内容与驱动原始报错）`);
+  }
+}
+
 /** 读机密类变量原值（签名密钥等）；调用方不得打印。 */
 export function secretEnv(name) {
   return process.env[name];

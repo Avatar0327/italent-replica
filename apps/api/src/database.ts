@@ -11,7 +11,7 @@ import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPgDb, type DbHandle, openPgliteDir } from '@italent/db';
-import { connectionUrl, secretEnv } from './secret-env.js';
+import { openConnection, secretEnv } from './secret-env.js';
 
 /** 本地演示数据的根目录（源码与 dist 运行时都解析到仓库根的 `.demo/`）。 */
 export const LOCAL_DEMO_DIR = fileURLToPath(new URL('../../../.demo/', import.meta.url));
@@ -67,8 +67,9 @@ export async function databaseFromEnv(
   env: Env = process.env,
   options: LocalDatabaseOptions = {},
 ): Promise<DbHandle | undefined> {
-  const url = connectionUrl('DATABASE_URL', env);
-  if (url) return createPgDb(url, { applicationName: applicationNameFromEnv(env) });
+  const applicationName = applicationNameFromEnv(env);
+  const pg = openConnection('DATABASE_URL', (url) => createPgDb(url, { applicationName }), env);
+  if (pg) return pg;
   if (!isDevelopment(env)) return undefined;
   const dir = localPgliteDir(env, options);
   realDemoRoot(options);

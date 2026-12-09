@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createPgDb, isUuid, sql } from '@italent/db';
-import { connectionUrl, missingEnv } from './lib/secret-env.mjs';
+import { missingEnv, openConnection } from './lib/secret-env.mjs';
 
 const MONTH = /^(\d{4})-(\d{2})-01$/;
 const FAR = '9999-12-01';
@@ -125,7 +125,9 @@ async function main(argv) {
     process.exitCode = 2;
     return;
   }
-  const handle = createPgDb(connectionUrl('DATABASE_URL'), { max: 1, applicationName: 'seed-insurance-plans' });
+  const handle = openConnection('DATABASE_URL', (url) =>
+    createPgDb(url, { max: 1, applicationName: 'seed-insurance-plans' }),
+  );
   try {
     const receipt = await seedInsurancePlans(handle.db, tenantId, JSON.parse(readFileSync(file, 'utf8')));
     console.log(JSON.stringify(receipt));

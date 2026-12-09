@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 以开发签名身份向已启动的 API 发一次请求，只打印状态、revision（取自 ETag）与响应体的结构摘要（甲-3，DEC-1177；手册 §3）。
+// 以开发签名身份向已启动的 API 发一次请求，只打印状态、revision（取自 ETag）与响应体的白名单摘要（甲-3，DEC-1177；手册 §3）。
 // 签名是 userId 的固定 HMAC，拿到就能冒充该账号：不打印（会进滚动缓冲与录屏）、不进命令行（会进进程列表），
-// 所以在本进程内签名并直接发请求；也不跟随重定向，响应体与 ETag 只给摘要。
+// 所以在本进程内签名并直接发请求；也不跟随重定向，响应体与 ETag 只给白名单摘要。
 // 机密与地址只从环境变量读：
 //   API_BASE_URL         已启动的 API 地址
 //   IDENTITY_USER_ID     要冒充的账号 ID（平台运营或租户成员）
@@ -9,6 +9,7 @@
 // 用法：node scripts/dev-identity-request.mjs <METHOD> <PATH> [-H "名称: 值"]...；请求体（PUT/POST/PATCH）从标准输入读。
 // -H 只用来传 If-Match、x-tenant-id、Idempotency-Key 这类非机密头；身份头由本脚本负责，不能覆盖。
 // 退出码：响应为 2xx 时 0，否则 1（调用方不会把 4xx / 5xx 当成功）。
+import { readFileSync } from 'node:fs';
 import { fail, httpBase, missingEnv, requestNoRedirect, secretEnv, signIdentity } from './lib/secret-env.mjs';
 
 const missing = missingEnv(['API_BASE_URL', 'IDENTITY_USER_ID', 'DEV_IDENTITY_SECRET']);
@@ -49,7 +50,23 @@ if (hasBody) {
   headers['content-type'] ??= 'application/json';
 }
 
-/** 响应体只给结构摘要（字段名、数组长度、错误码）；具体取值可能含机密或个人数据，不打印。 */
+// 已知错误码以 API 的 ERROR_STATUS 为准；读不到时一律不显示错误码
+const KNOWN_CODES = (() => {
+  try {
+    const text = readFileSync(new URL('../apps/api/src/errors.ts', import.meta.url), 'utf8');
+    return new Set(
+      text
+        .split('ERROR_STATUS = {')[1]
+        .split('}')[0]
+        .match(/(?<=^\s+)[A-Z][A-Z0-9_]+(?=:)/gm),
+    );
+  } catch {
+    return new Set();
+  }
+})();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 响应体只给固定白名单：响应自带的键名与取值可能含签名或个人数据，一律不原样转述，其余只计数。 */
 function summarize(text) {
   let data;
   try {
@@ -57,11 +74,15 @@ function summarize(text) {
   } catch {
     return `(非 JSON，${text.length} 字符)`;
   }
-  const shape = (value) => (Array.isArray(value) ? `[${value.length}]` : `:${value === null ? 'null' : typeof value}`);
-  const isObject = data !== null && typeof data === 'object' && !Array.isArray(data);
-  const fields = isObject ? Object.entries(data).map(([key, value]) => key + shape(value)) : [shape(data)];
-  const code = data?.code ?? data?.error?.code;
-  return `body: ${fields.join(' ')}${/^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? ` code=${code}` : ''}`;
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return `body: ${typeof data}`;
+  const parts = [`字段 ${Object.keys(data).length} 个`];
+  if (Array.isArray(data.items)) parts.push(`items[${data.items.length}]`);
+  if (UUID.test(data.id)) parts.push(`id=${data.id}`);
+  if (UUID.test(data.tenant?.id)) parts.push(`tenant.id=${data.tenant.id}`);
+  if (['active', 'suspended'].includes(data.status)) parts.push(`status=${data.status}`);
+  const code = data.code ?? data.error?.code;
+  if (KNOWN_CODES.has(code)) parts.push(`code=${code}`);
+  return `body: ${parts.join(' ')}`;
 }
 
 try {
