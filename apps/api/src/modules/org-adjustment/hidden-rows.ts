@@ -26,6 +26,7 @@ import {
   type Disclosure,
 } from './disclosure.js';
 import { loadItems, type OrgItem } from './items-store.js';
+import { establishmentReadable } from './later-versions.js';
 import { transferSectionDisclosed, visibleTransfers } from './transfer-read.js';
 import { loadTransfers } from './transfer-items-store.js';
 
@@ -156,8 +157,10 @@ async function hiddenPositions(
   return positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
 }
 
+/** 编制行除组织范围外还要过编制读授权：编制问题（基线变化、负数等）源自编制对象现状，读不到的不能借整单校验探测（DEC-1149 ⑦）。 */
 async function hiddenEstablishments(
   tx: Tx,
+  deps: Deps,
   ctx: TenantContext,
   view: { id: string },
   disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'>,
@@ -167,9 +170,12 @@ async function hiddenEstablishments(
   const establishmentOrgs = Object.fromEntries(
     await Promise.all(establishments.map(async (e) => [e.id, await establishmentOrganizations(tx, e, items)] as const)),
   );
+  const readable = await establishmentReadable(tx, deps, ctx)(Object.values(establishmentOrgs).flat());
   const visible = new Set(
     establishmentSectionShown(disclosure.fields)
-      ? visibleEstablishments({ establishments, items, establishmentOrgs }, disclosure).map((row) => row.id)
+      ? visibleEstablishments({ establishments, items, establishmentOrgs }, disclosure)
+          .filter((row) => establishmentOrgs[row.id]!.every((orgId) => readable.has(orgId)))
+          .map((row) => row.id)
       : [],
   );
   return establishments.filter((row) => !visible.has(row.id)).map((row) => row.id);
@@ -190,7 +196,7 @@ export async function hiddenEnvelopeIds(
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
   const positions = view ? await hiddenPositions(tx, ctx, view, { fields, orgScope, orgCreators }) : [];
-  const establishments = view ? await hiddenEstablishments(tx, ctx, view, { fields, orgScope, orgCreators }) : [];
+  const establishments = view ? await hiddenEstablishments(tx, deps, ctx, view, { fields, orgScope, orgCreators }) : [];
   return new Set([
     ...orgRows,
     ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org)),
@@ -254,7 +260,7 @@ export async function envelopeViewForViewer(
     ...transfers.filter((row) => !shownTransfer.has(row.id)),
   ];
   const positions = await hiddenPositions(tx, ctx, disclosure.view, disclosure);
-  const establishments = await hiddenEstablishments(tx, ctx, disclosure.view, disclosure);
+  const establishments = await hiddenEstablishments(tx, deps, ctx, disclosure.view, disclosure);
   return {
     hidden: new Set([...hidden.map((row) => row.id), ...positions, ...establishments]),
     fields: disclosure.fields,
