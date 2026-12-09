@@ -235,11 +235,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
   const positionEdits = planPositionEdits(world, fields);
-  const candidate = {
-    ...world,
-    items: planned.items,
-    positions: revisedRows(world.positions, positionEdits, 'after'),
-  };
+  const candidate = { ...world, items: planned.items, positions: revisedRows(world.positions, positionEdits, 'after') };
   for (const edit of positionEdits) {
     await asRowMissing(async () => {
       await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);

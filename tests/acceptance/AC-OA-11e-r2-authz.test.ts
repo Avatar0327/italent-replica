@@ -459,7 +459,7 @@ async function rejectionPair(label: string, withCreatorScope: boolean) {
   // 组织对象范围含“本人创建”规则：每个被检查的组织要查一次创建人元数据（审查第 7 轮 P2-1）
   if (withCreatorScope) {
     const base = only(w.a, w.b, w.view.approvalSubjectOrgId);
-    const creator = { dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId: w.hrbp.id };
+    const creator = { dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId: w.hrbp.userId };
     w.access.org = { ...base, terms: [...base.terms!, creator] };
   }
   const before = await w.estRows();
