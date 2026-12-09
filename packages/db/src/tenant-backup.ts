@@ -175,19 +175,16 @@ function jsonNullMarks(columns: readonly JsonColumn[]) {
 }
 
 /**
- * 解析 JSON，只让“Number 必定精确”的数值走 Number：有效数字 ≤15 位且落在正规数范围（≥2.2250738585072014e-308）。
- * 其余一律用 JSON.rawJSON 保住数据库给出的原文：超过 15 位（9007199254740993 → …992）、
- * 次正规数与下溢（4e-324 与 5e-324 同为一个 Number）、上溢成 Infinity；stringify 与规范化序列化都按原文输出。
+ * 解析 JSON 并保住每个数值的原文：重新序列化与原文逐字相同的数值才用 Number（整数计数、revision 等要运算的字段
+ * 都属此类）；否则（尾随零 1.2300、超 15 位、次正规数、指数写法、越界）一律用 JSON.rawJSON 包住原文，
+ * stringify 与规范化序列化都按原文输出。判据是文本恒等，不推理二进制是否精确。
  * 导出、读回、读取备份文件共用这一个解析入口。
  */
 export function parseLossless<T>(text: string): T {
   const rawJSON = (JSON as unknown as { rawJSON(source: string): object }).rawJSON;
   return JSON.parse(text, (_key, value, context?: { source?: string }) => {
     if (typeof value !== 'number' || !context?.source) return value;
-    const digits = context.source.split(/e/i)[0]!.replace(/\D/g, '').replace(/^0+/, '').length;
-    const exact =
-      digits <= 15 && Number.isFinite(value) && (digits === 0 || Math.abs(value) >= 2.2250738585072014e-308);
-    return exact ? value : rawJSON(context.source);
+    return JSON.stringify(value) === context.source ? value : rawJSON(context.source);
   }) as T;
 }
 
