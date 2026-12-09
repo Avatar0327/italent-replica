@@ -45,6 +45,9 @@ async function cloneDraft(tenantId: string, draftId: string, count: number) {
   });
 }
 
+// 1000 行的场景在负载高的机器上会接近默认 30 秒；这几例的耗时来自造数据，不是被测代码，放宽超时只为稳定。
+const HEAVY_SCENE_MS = 180_000;
+
 describe('AC-TRF-71 超过 1000 条仍 REBUILD_REQUIRED（DEC-943 U3）', () => {
   /** L1 经审批落地（成为 L2 的已落地候选，1 条）；在途草稿 `clones + 1` 条。合计 clones + 2。 */
   async function approvalScene(clones: number) {
@@ -57,23 +60,31 @@ describe('AC-TRF-71 超过 1000 条仍 REBUILD_REQUIRED（DEC-943 U3）', () => 
     return { s, l2, before: await s.counts() };
   }
 
-  it('恰好 1000 条（已落地 L1 + 999 条在途）：第二笔迟到正常落地（> 1000 的通过对照）', async () => {
-    const { s, l2 } = await approvalScene(998);
-    expect(await s.approveAt(l2, 1)).toMatchObject({ status: 'effective' });
-    expect(await s.failures(l2.id)).toEqual([]);
-  });
+  it(
+    '恰好 1000 条（已落地 L1 + 999 条在途）：第二笔迟到正常落地（> 1000 的通过对照）',
+    async () => {
+      const { s, l2 } = await approvalScene(998);
+      expect(await s.approveAt(l2, 1)).toMatchObject({ status: 'effective' });
+      expect(await s.failures(l2.id)).toEqual([]);
+    },
+    HEAVY_SCENE_MS,
+  );
 
-  it('1001 条（已落地 L1 + 1000 条在途）：第二笔迟到记 REBUILD_REQUIRED（truncated），零写入', async () => {
-    const { s, l2, before } = await approvalScene(999);
-    expect(await s.approveAt(l2, 1)).toMatchObject({
-      status: 'approved',
-      activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
-    });
-    expect(await s.failures(l2.id)).toEqual([
-      { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
-    ]);
-    expect(await s.counts()).toEqual(before);
-  });
+  it(
+    '1001 条（已落地 L1 + 1000 条在途）：第二笔迟到记 REBUILD_REQUIRED（truncated），零写入',
+    async () => {
+      const { s, l2, before } = await approvalScene(999);
+      expect(await s.approveAt(l2, 1)).toMatchObject({
+        status: 'approved',
+        activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
+      });
+      expect(await s.failures(l2.id)).toEqual([
+        { trigger: 'approval', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
+      ]);
+      expect(await s.counts()).toEqual(before);
+    },
+    HEAVY_SCENE_MS,
+  );
 });
 
 describe('AC-TRF-71 1000 条上限的边界对照：经定时任务入口（设计 §7.1、§10.2）', () => {
@@ -90,25 +101,33 @@ describe('AC-TRF-71 1000 条上限的边界对照：经定时任务入口（设�
     return { s, l, before: await s.counts() };
   }
 
-  it('恰好 1000 条在途草稿：经定时任务正常落地', async () => {
-    const { s, l } = await scheduled(999);
-    expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [l.id], failed: [], errors: [] });
-    expect(await s.w.business(l.id)).toMatchObject({ status: 'effective' });
-    expect(await s.failures(l.id)).toEqual([]);
-  });
+  it(
+    '恰好 1000 条在途草稿：经定时任务正常落地',
+    async () => {
+      const { s, l } = await scheduled(999);
+      expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ activated: [l.id], failed: [], errors: [] });
+      expect(await s.w.business(l.id)).toMatchObject({ status: 'effective' });
+      expect(await s.failures(l.id)).toEqual([]);
+    },
+    HEAVY_SCENE_MS,
+  );
 
-  it('1001 条在途草稿：经定时任务记 REBUILD_REQUIRED（truncated），零写入', async () => {
-    const { s, l, before } = await scheduled(1000);
-    expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [l.id], errors: [] });
-    expect(await s.w.business(l.id)).toMatchObject({
-      status: 'approved',
-      activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
-    });
-    expect(await s.failures(l.id)).toEqual([
-      { trigger: 'scheduler', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
-    ]);
-    expect(await s.counts()).toEqual(before);
-  });
+  it(
+    '1001 条在途草稿：经定时任务记 REBUILD_REQUIRED（truncated），零写入',
+    async () => {
+      const { s, l, before } = await scheduled(1000);
+      expect(await s.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [l.id], errors: [] });
+      expect(await s.w.business(l.id)).toMatchObject({
+        status: 'approved',
+        activation: { status: 'failed', failureReason: 'REBUILD_REQUIRED' },
+      });
+      expect(await s.failures(l.id)).toEqual([
+        { trigger: 'scheduler', reason: 'REBUILD_REQUIRED', detail: expect.objectContaining({ truncated: true }) },
+      ]);
+      expect(await s.counts()).toEqual(before);
+    },
+    HEAVY_SCENE_MS,
+  );
 });
 
 describe('AC-TRF-71 最终排在已生效离职之后的迟到调动（DEC-252①）', () => {
