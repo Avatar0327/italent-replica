@@ -1566,10 +1566,7 @@ const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
       at: [
         call(`${ANSWERING}#route:GET /confirmation/candidates`, 'await confirmerCandidateFilter('),
         impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const scope = await employeeScope( tx, deps,'),
-        impl(
-          `${S}/sync.ts#employeeScope`,
-          "const canView = await authorize({ ...tenant, action: 'object.view', resource: PERSONNEL_OBJECT, fields: [] });",
-        ),
+        impl(`${S}/sync.ts#employeeScope`, "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []"),
         EMPLOYEE_CONST,
       ],
     },

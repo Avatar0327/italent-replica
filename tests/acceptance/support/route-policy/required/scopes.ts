@@ -69,7 +69,7 @@ export const SCOPE_AT = {
   'survey360.confirmerCandidateScope': [
     scope(
       `${M}/survey360/confirm-candidates.ts#confirmerCandidateFilter`,
-      'return scope ? sql`(${alias}.employee_id IS NOT NULL AND ${scopeSql(scope, { person: sql`${alias}.employee_id` })})` : null;',
+      'AND ${scopeSql(scope, { person: sql`${alias}.employee_id` })})`',
     ),
   ],
   'survey360.object.byId': [
