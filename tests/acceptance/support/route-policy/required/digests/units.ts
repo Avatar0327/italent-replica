@@ -2235,7 +2235,6 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/survey360/sync.ts': {
     SYNC: 'e9bf1ce4b2ba',
     changesOf: 'de8b4a0e8168',
-    employeeScope: '0b41db755968',
     linkTargetRefs: 'beefa84746b0',
     'route:GET /people/sync-conflicts': '4d251458da92',
     'route:POST /people/sync': '69e7ba5ac313',
@@ -4293,7 +4292,6 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/survey360/sheets.ts#visibleSheet': 'c3ee342f0533',
   'apps/api/src/modules/survey360/sync.ts#SYNC': 'f315f92cc610',
   'apps/api/src/modules/survey360/sync.ts#changesOf': 'ecd743cad498',
-  'apps/api/src/modules/survey360/sync.ts#employeeScope': 'aa52c13a3bea',
   'apps/api/src/modules/survey360/sync.ts#linkTargetRefs': '1f91e8986b3e',
   'apps/api/src/modules/survey360/sync.ts#route:GET /people/sync-conflicts': '9fa052c63dcb',
   'apps/api/src/modules/survey360/sync.ts#route:POST /people/sync': '71fd0399e1a5',
