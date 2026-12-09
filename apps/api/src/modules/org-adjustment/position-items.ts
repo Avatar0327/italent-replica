@@ -155,6 +155,37 @@ function positionFieldWrites({ before, after }: PositionChange) {
   return Object.fromEntries(fields.map((field) => [field, null]));
 }
 
+type CandidateItems = Record<'before' | 'after', readonly OrgItem[]>;
+
+/**
+ * 职位整批判可达（DEC-1152 / DEC-1159）：旧侧取编辑前的组织行、新侧取本次候选（同批把锚点组织改到无职位权限的组织，不得仍按旧上级通过）；
+ * 范围外与不存在折叠成同一个“不可达”，先于任何写权判断，免得 403 / 400 的先后泄露对象是否存在。
+ */
+export async function positionReachable(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  changes: readonly PositionChange[],
+  items?: CandidateItems,
+) {
+  let reachable = true;
+  const unreachable = (error: unknown) => {
+    if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+    reachable = false;
+    return [];
+  };
+  const sides = changes.flatMap(({ before, after }) => [
+    before && positionOrganizations(tx, before, view.effectiveDate, items?.before),
+    after && positionOrganizations(tx, after, view.effectiveDate, items?.after),
+  ]);
+  const orgIds = (await Promise.all(sides.map(async (side) => (side ? await side.catch(unreachable) : [])))).flat();
+  await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds }).catch(unreachable);
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, POSITION);
+  return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
+}
+
+/** `reached` = 调用方已整批判过可达（审批编辑）；`items` 给出候选组织行时新侧按它走父链。 */
 export async function authorizePosition(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -162,6 +193,8 @@ export async function authorizePosition(
   view: AdjustmentView,
   change: PositionChange,
   approval = false,
+  reached = false,
+  items?: CandidateItems,
 ) {
   const sides = [change.before, change.after].filter((row): row is PositionRow => row !== null);
   const row = change.after ?? change.before!;
@@ -174,15 +207,7 @@ export async function authorizePosition(
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw positionMissing();
-  const orgIds = (await Promise.all(sides.map((side) => positionOrganizations(tx, side, view.effectiveDate)))).flat();
-  try {
-    await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds });
-  } catch (error) {
-    if (error instanceof AppError && error.code === 'NOT_FOUND') throw positionMissing();
-    throw error;
-  }
-  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, POSITION);
-  if (orgIds.some((orgId) => !scopeAllows(scope, { orgId }))) throw positionMissing();
+  if (!reached && !(await positionReachable(tx, deps, ctx, view, [change], items))) throw positionMissing();
   const base = row.adjustType === 4 ? await positionBase(tx, row, view.effectiveDate) : undefined;
   // 复制补齐的名称和职务也会落入申请单，须在写前按补齐后的值授权。
   const after =

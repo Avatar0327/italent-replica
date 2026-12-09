@@ -35,6 +35,7 @@ import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
 import {
   authorizePosition,
+  positionReachable,
   loadPositions,
   persistPosition,
   positionPatch,
@@ -234,13 +235,20 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const positionEdits = planPositionEdits(world, fields);
+  const { edits: positionEdits, missing: positionMissing } = planPositionEdits(world, fields);
   const candidate = { ...world, items: planned.items, positions: revisedRows(world.positions, positionEdits, 'after') };
+  // 整批先判可达（旧侧取编辑前、新侧取候选组织行），不存在 / 范围外同一 400，先于任何写权（DEC-1152、DEC-1159）
+  const candidateItems = { before: world.items, after: planned.items };
+  if (
+    positionMissing ||
+    (positionEdits.length > 0 &&
+      !(await positionReachable(tx, approverDeps(ctx), ctx, next, positionEdits, candidateItems)))
+  )
+    throw invalid('positionItems', ROW_MISSING);
+  for (const edit of positionEdits)
+    await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true, true, candidateItems);
   for (const edit of positionEdits) {
-    await asRowMissing(async () => {
-      await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);
-      await validatePosition(tx, candidate, edit.after);
-    });
+    await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
     ctx.editRecords?.push(edit);
   }
   const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
@@ -307,16 +315,19 @@ function rawRowEdits(fields: Row, prefix: string) {
 }
 
 function planPositionEdits(world: ItemWorld, fields: Row) {
-  const raw = rawRowEdits(fields, POSITION_PREFIX);
-  const edits: PositionEdit[] = [];
-  for (const [id, input] of raw) {
+  // 整批先做纯载荷校验，再按 ID 查行：首行的查找不得早于次行的校验（DEC-1152）
+  const patches = [...rawRowEdits(fields, POSITION_PREFIX)].map(([id, input]) => {
     const patch = positionPatch.safeParse(input);
     if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
-    const before = world.positions.find((row) => row.id === id);
-    if (!before || before.generatedByItemId) throw invalid('positionItems', ROW_MISSING);
-    edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
-  }
-  return edits;
+    return { id, patch: patch.data };
+  });
+  const parsed = patches.map(({ id, patch }) => ({ before: world.positions.find((row) => row.id === id), patch }));
+  const edits = parsed.flatMap(({ before, patch }): PositionEdit[] =>
+    before && !before.generatedByItemId
+      ? [{ section: 'position', before, after: positionPatchOf(before, patch) }]
+      : [],
+  );
+  return { edits, missing: parsed.some(({ before }) => !before || before.generatedByItemId) };
 }
 
 function planEstablishmentEdits(world: ItemWorld, fields: Row) {
