@@ -5084,7 +5084,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/hr-analysis/report-queries.ts#countLedger': ['626b0c1f84aa', 'f86fb9ab9c4f'],
   'apps/api/src/modules/hr-analysis/report-queries.ts#countMovements': ['422ff202ad63', 'ea877fb40808'],
   'apps/api/src/modules/hr-analysis/report-queries.ts#historyFrom': ['a04da7825f16', '61ccb09026f0'],
-  'apps/api/src/modules/hr-analysis/report-queries.ts#ledgerFrom': ['6afe7278833f', 'c572df2a4a58'],
+  'apps/api/src/modules/hr-analysis/report-queries.ts#ledgerFrom': ['3d6d2aabbde2', 'c572df2a4a58'],
   'apps/api/src/modules/hr-analysis/report-queries.ts#like': ['42d6ec1a4e9f', 'e3b0c44298fc'],
   'apps/api/src/modules/hr-analysis/report-queries.ts#list': ['9a7afda3ca12', '11f326016f03'],
   'apps/api/src/modules/hr-analysis/report-queries.ts#listHistory': ['3d7c3dfb3a28', '13e698948a44'],
