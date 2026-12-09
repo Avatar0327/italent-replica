@@ -3,11 +3,13 @@
  * 范围外的员工、没有挂接账号的确认人一律空列表（fail-closed，AGENTS §2 数据范围默认值为空）。
  * 比较对象：范围内 / 范围外员工的姓名、部门、职务是否出现在响应原文里；状态码与响应形状保持不变（不新增存在性差异）。
  */
-import { sql, withTenant } from '@italent/db';
+import { revokeMembership, setUserStatus, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
-import { fullAccess, world360, type World360 } from './AC-360-support.js';
+import { loginEmailOf } from './AC-EMP-support.js';
+import { fullAccess, type PersonView, world360, type World360 } from './AC-360-support.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 
@@ -122,5 +124,209 @@ describe('F-648 ① 确认链接候选人搜索按确认人数据范围收窄', 
     const bogus = w.link('not-a-real-token');
     expect((await bogus('GET', '/confirmation/candidates')).status).toBe(404);
     expect(s.confirm).toBeTypeOf('function');
+  });
+});
+
+const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
+
+/** 确认人 M 绑定的用户及其当前 revision（成员关系 / 账号状态的撤销命令要带）。 */
+async function accountOf(w: World360, employeeId: string) {
+  const [bound] = await boundUsers(w, employeeId);
+  const userId = bound!.user_id;
+  const [membership] = rowsOf<{ revision: number }>(
+    await withTenant(w.db, w.tenantId, (tx) =>
+      tx.execute(
+        sql`SELECT revision FROM tenant_memberships WHERE tenant_id = ${w.tenantId} AND user_id = ${userId}::uuid`,
+      ),
+    ),
+  );
+  const [user] = rowsOf<{ revision: number }>(
+    await w.db.execute(sql`SELECT revision FROM users WHERE id = ${userId}::uuid`),
+  );
+  return { userId, membershipRevision: Number(membership!.revision), userRevision: Number(user!.revision) };
+}
+
+const EMPTY_BODY = { items: [] };
+
+describe('F-648 P2-1 确认人账号停用 / 移出租户后，同一旧链接不再给候选', () => {
+  it('移出租户（成员关系撤销）：撤销前同一链接有候选，撤销后同一链接是同形空列表', async () => {
+    const w = await world360(testDb().db, 'f648e', { access: fullAccess() });
+    const s = await scene(w);
+    const before = await s.confirm('GET', '/confirmation/candidates');
+    expect((await before.json()) as Candidates).toMatchObject({ items: expect.arrayContaining([expect.anything()]) });
+
+    const account = await accountOf(w, s.M.id);
+    await revokeMembership(
+      w.db,
+      { tenantId: w.tenantId, userId: account.userId, expectedRevision: account.membershipRevision },
+      cmd(),
+    );
+
+    const res = await s.confirm('GET', '/confirmation/candidates');
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect(JSON.parse(text)).toEqual(EMPTY_BODY);
+    expect(text).not.toContain('同部门P1');
+    expect(text).not.toContain('范围外X');
+  });
+
+  it('账号被停用：同一链接同样是同形空列表', async () => {
+    const w = await world360(testDb().db, 'f648f', { access: fullAccess() });
+    const s = await scene(w);
+    expect((await (await s.confirm('GET', '/confirmation/candidates')).json()) as Candidates).not.toEqual(EMPTY_BODY);
+
+    const account = await accountOf(w, s.M.id);
+    await setUserStatus(
+      w.db,
+      { userId: account.userId, status: 'disabled', expectedRevision: account.userRevision },
+      cmd(),
+    );
+
+    const res = await s.confirm('GET', '/confirmation/candidates');
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect(JSON.parse(text)).toEqual(EMPTY_BODY);
+    expect(text).not.toContain('同部门P1');
+  });
+});
+
+describe('F-648 P2-2 旧链接不继承“链接发出之后才挂接”的账号范围', () => {
+  /** 确认人 Ext 先是外部人员（邮箱与尚未同步的员工 M 相同）；对象 E 的上级指向 Ext，确认链接发给 Ext。 */
+  async function externalConfirmerScene(w: World360) {
+    const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
+    const M = await hire(w, '确认人M', alpha.id);
+    const E = await hire(w, '对象E', alpha.id, M.id);
+    const P1 = await hire(w, '同部门P1', alpha.id, M.id);
+    const ext = await w.ok<PersonView>(
+      w.request('POST', '/people', { ifMatch: 0, body: { name: '外部确认人', email: loginEmailOf(M.id) } }),
+      201,
+    );
+    const sync = await w.ok<{ created: { personId: string; employeeId: string }[] }>(
+      w.request('POST', '/people/sync', { body: {} }),
+    );
+    const pending = await w.ok<{ items: { employeeId: string }[] }>(w.request('GET', '/people/sync-conflicts'));
+    expect(
+      pending.items.map((c) => c.employeeId),
+      '前提：M 与外部人员同邮箱，等待管理员确认挂接',
+    ).toEqual([M.id]);
+    const personOf = (id: string) => sync.created.find((c) => c.employeeId === id)!.personId;
+    const setSuperior = async (personId: string) => {
+      const target = await w.ok<PersonView>(w.request('GET', `/people/${personId}`));
+      await w.ok(
+        w.request('PUT', `/people/${personId}`, { ifMatch: target.revision, body: { superiorPersonId: ext.id } }),
+      );
+    };
+    await setSuperior(personOf(E.id));
+    const q = await w.enableQuestionnaire(await w.keyBehavior());
+    const activity = await w.activity();
+    const invite = async (employeeId: string) => {
+      const object = await w.object(activity.id, personOf(employeeId), [q.id]);
+      await w.ok(
+        w.request('POST', `/activities/${activity.id}/objects/${object.id}/confirmation`, { ifMatch: 0, body: {} }),
+        201,
+      );
+      return w.link(await w.token(activity.id, ext.id, 'survey360.confirm_invitation'));
+    };
+    const oldLink = await invite(E.id);
+    const attach = async () => {
+      const [conflict] = (
+        await w.ok<{ items: { id: string; revision: number }[] }>(w.request('GET', '/people/sync-conflicts'))
+      ).items;
+      await w.ok(
+        w.request('POST', `/people/sync-conflicts/${conflict!.id}/resolve`, {
+          ifMatch: conflict!.revision,
+          body: { action: 'link', personId: ext.id },
+        }),
+      );
+    };
+    return { M, P1, ext, personOf, setSuperior, invite, oldLink, attach };
+  }
+
+  it('挂接前发出的旧链接：挂接后仍是同形空列表；挂接后新发的链接才给候选', async () => {
+    const w = await world360(testDb().db, 'f648g', { access: fullAccess() });
+    const s = await externalConfirmerScene(w);
+    const beforeAttach = await s.oldLink('GET', '/confirmation/candidates');
+    expect(await beforeAttach.json(), '挂接前：外部人员没有账号，空列表').toEqual(EMPTY_BODY);
+
+    await s.attach();
+
+    const stale = await s.oldLink('GET', '/confirmation/candidates');
+    const text = await stale.text();
+    expect(stale.status, text).toBe(200);
+    expect(JSON.parse(text), '旧链接不能继承后来挂接的账号范围').toEqual(EMPTY_BODY);
+    expect(text).not.toContain('同部门P1');
+
+    // 合法路径：挂接之后新对象的确认链接，按挂接后的账号范围给候选
+    await s.setSuperior(s.personOf(s.P1.id));
+    const fresh = await s.invite(s.P1.id);
+    const res = await fresh('GET', '/confirmation/candidates');
+    const body = (await res.json()) as Candidates;
+    expect(res.status).toBe(200);
+    expect(body.items.map((item) => item.name)).toContain('同部门P1');
+  });
+});
+
+describe('F-648 P2-3 “创建人=本人”范围与员工列表同口径', () => {
+  it('范围只含“我创建的员工”：本人创建的候选保留，他人创建的排除', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f648h', { access });
+    const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
+    const M = await hire(w, '确认人M', alpha.id);
+    const E = await hire(w, '对象E', alpha.id, M.id);
+    await hire(w, '他人创建P1', alpha.id, M.id);
+    // 确认人 M 的账号亲自建档的员工（创建人 = M 的用户）
+    const [{ user_id: mUser }] = await boundUsers(w, M.id);
+    const own = await tenantApi(w.db, { clock: () => new Date('2026-10-01T01:00:00Z') }).request(
+      'POST',
+      '/api/tenant/employment/employees',
+      { ifMatch: 0, body: { name: '本人创建Q', code: `EMP_${Date.now()}` }, user: mUser, tenant: w.tenantId },
+    );
+    expect(own.status, await own.clone().text()).toBe(201);
+    const Q = (await own.json()) as { id: string; revision: number };
+    await w.session.business(
+      Q.id,
+      { kind: 'hire', mode: 'direct', effectiveDate: '2025-01-01', fields: { departmentId: alpha.id } },
+      Q.revision,
+    );
+    const sync = await w.ok<{ created: { personId: string; employeeId: string }[] }>(
+      w.request('POST', '/people/sync', { body: {} }),
+    );
+    const personOf = (id: string) => sync.created.find((c) => c.employeeId === id)!.personId;
+    const q = await w.enableQuestionnaire(await w.keyBehavior());
+    const activity = await w.activity();
+    const object = await w.object(activity.id, personOf(E.id), [q.id]);
+    await w.ok(
+      w.request('POST', `/activities/${activity.id}/objects/${object.id}/confirmation`, { ifMatch: 0, body: {} }),
+      201,
+    );
+    const confirm = w.link(await w.token(activity.id, personOf(M.id), 'survey360.confirm_invitation'));
+    access.scope = {
+      ...EMPTY_SCOPE,
+      hasDataPermission: true,
+      terms: [{ dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId: mUser }],
+    };
+
+    const res = await confirm('GET', '/confirmation/candidates');
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect((JSON.parse(text) as Candidates).items.map((item) => item.name)).toEqual(['本人创建Q']);
+    expect(text).not.toContain('他人创建P1');
+  });
+});
+
+describe('F-648 P2-4 非空范围下“范围外员工存在”与“员工不存在”逐字相同', () => {
+  it('范围外姓名、范围内无此人的关键词：状态与响应原文相同', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f648i', { access });
+    const s = await scene(w);
+    access.scope = scopeOf([s.M.id, s.E.id, s.P1.id]);
+
+    const outOfScope = await s.confirm('GET', `/confirmation/candidates?q=${encodeURIComponent('范围外X')}`);
+    const missing = await s.confirm('GET', `/confirmation/candidates?q=${encodeURIComponent('根本没有此人')}`);
+    const [a, b] = [await outOfScope.text(), await missing.text()];
+    expect(outOfScope.status).toBe(200);
+    expect(missing.status).toBe(200);
+    expect(a).toBe(b);
+    expect(JSON.parse(a)).toEqual(EMPTY_BODY);
   });
 });

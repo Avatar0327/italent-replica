@@ -52,22 +52,35 @@ describe('F-648 ② 非办理人不能让服务端读出审批任务的业务快
     expect(snapshot, '非办理人的请求不应读业务快照').not.toHaveBeenCalled();
   });
 
-  it('带 fields 的越权请求：响应与调用人有无对象写权限无关（不泄露权限差异），也不读快照', async () => {
+  it('带 fields 的越权请求：有写权 / 无写权两个账号的响应原文逐字相同（不泄露权限差异），也不读快照', async () => {
     const { w, view, task } = await pendingTaskScene('f648-fields');
-    const snapshot = vi.spyOn(ADAPTERS.org_adjustment, 'snapshot');
-    const seen = new Set<string>();
-    for (const stranger of [w.head.userId, w.hr.id]) {
-      const res = await w.call(
+    // 显式并排两个账号：负责人 head 有“主题”字段写权；HR 申请人被单独撤掉该字段写权（对象写权按用户区分）
+    w.access.deniedFieldsByUser.set(w.hr.id, new Set(['subject']));
+    const send = (user: string) =>
+      w.call(
         'POST',
         `${APPROVAL}/tasks/${task.id}/approve`,
         { ifMatch: view.revision, body: { comment: '合成意见', fields: { subject: '别人改' } } },
-        stranger,
+        user,
       );
-      const body = await bodyOf(res);
-      seen.add(`${res.status} ${body.error?.code} ${body.error?.details?.reason}`);
-    }
-    expect([...seen]).toEqual(['403 FORBIDDEN APPROVAL_NOT_ASSIGNEE']);
-    expect(snapshot).not.toHaveBeenCalled();
+    // 夹具前提：差异确实存在——对任务办理人本人，无写权的账号会被字段权限拒绝，有写权的账号不会
+    const assignee = task.assigneeUserId;
+    w.access.deniedFieldsByUser.set(assignee, new Set(['subject']));
+    const deniedAssignee = await send(assignee);
+    expect(deniedAssignee.status, '前提：无写权的办理人带该字段会被拒').toBe(403);
+    expect((await bodyOf(deniedAssignee)).error?.details?.reason).not.toBe('APPROVAL_NOT_ASSIGNEE');
+    w.access.deniedFieldsByUser.delete(assignee);
+
+    const snapshot = vi.spyOn(ADAPTERS.org_adjustment, 'snapshot');
+    const writable = await send(w.head.userId);
+    const readonly = await send(w.hr.id);
+    const [writableText, readonlyText] = [await writable.text(), await readonly.text()];
+    expect(writable.status).toBe(403);
+    expect(readonly.status).toBe(403);
+    expect(JSON.parse(writableText).error?.details?.reason).toBe('APPROVAL_NOT_ASSIGNEE');
+    // 越权判据：响应原文（状态、错误码、details、文案）与调用人有无对象写权无关
+    expect(writableText).toBe(readonlyText);
+    expect(snapshot, '非办理人的请求不应读业务快照').not.toHaveBeenCalled();
   });
 
   it('对照：任务不存在仍是 404（与存在但非办理人的 403 原有区分不变，不新增存在性差异）', async () => {

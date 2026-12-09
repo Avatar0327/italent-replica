@@ -66,6 +66,8 @@ export interface HeadAccess {
   establishment?: ModuleScope;
   deniedButtons: Set<string>;
   deniedFields: Set<string>;
+  /** 只对某个用户没有写权限的字段编码（F-648：同一单上并排比较“有写权 / 无写权”两个账号）。 */
+  deniedFieldsByUser: Map<string, Set<string>>;
   /** 看不到的字段编码（查看权）。 */
   hiddenFields: Set<string>;
   /** 只对某个用户看不到的字段编码（审批人盲审用例按人区分）。 */
@@ -93,13 +95,16 @@ export async function headWorld(db: Db, label: string) {
     employment: ALL,
     deniedButtons: new Set(),
     deniedFields: new Set(),
+    deniedFieldsByUser: new Map(),
     hiddenFields: new Set(),
     hiddenByUser: new Map(),
   };
   const decide = (req: AuthorizationRequest) => {
     if (req.action === 'object.button') return !access.deniedButtons.has(req.resource!.split('#')[1]!.split('@')[0]!);
     if (req.action === 'object.create' || req.action === 'object.update')
-      return !(req.fields ?? []).some((f) => access.deniedFields.has(f));
+      return !(req.fields ?? []).some(
+        (f) => access.deniedFields.has(f) || access.deniedFieldsByUser.get(req.userId)?.has(f),
+      );
     if (req.action === 'object.view' && req.resource === MAIN) return !access.viewDenied;
     return true;
   };
