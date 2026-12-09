@@ -8,7 +8,7 @@ import {
   type RebuildRecord,
 } from '@italent/domain';
 import { LATE_COMMAND_SEQ, type LateAuditContext, type LateReplay } from './late-forward.js';
-import { sameValue } from './field-origin-store.js';
+import { sameValue, type FieldOriginDraft } from './field-origin-store.js';
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import type { ForwardFieldChange, ForwardValues } from './forward-rules.js';
 import { rowsOf, type LockedEmploymentBusiness } from './record-store.js';
@@ -250,6 +250,8 @@ export function attachLateCommands(
 export interface Withdrawal {
   readonly value: unknown;
   readonly live: RebuildPropagated;
+  /** 那几次写入之前仍有效的覆盖行（人工或更早的传播）：只撤回、没有命令再命中时，在途申请按它恢复来源；没有就挂起 `live`。 */
+  readonly previous: FieldOriginDraft | null;
 }
 
 /** 值匹配提前停：这些来源行类型写下的值才是“变动前”的依据（复制 / 继承不是）。 */
@@ -312,8 +314,24 @@ export async function loadWithdrawals(
       current = previous;
     }
     const live = own.find((row) => row.seq === writer.seq)!;
+    const before = own.filter((row) => row.seq < current.seq && isOverrideKind(row.originKind)).at(-1);
     const mine = result.get(id) ?? new Map<string, Withdrawal>();
     mine.set(fieldCode, {
+      previous:
+        before && sameValue(before.value, current.matchBefore)
+          ? {
+              fieldCode,
+              originKind: before.originKind as FieldOriginKind,
+              value: before.value,
+              sourceBusinessId: before.sourceBusinessId,
+              sourceVersionNo: before.sourceVersionNo,
+              sourceRecordId: before.sourceRecordId,
+              matchBefore: before.matchBefore,
+              derivationRule: before.derivationRule,
+              referenceId: before.referenceId,
+              reason: before.reason,
+            }
+          : null,
       value: current.matchBefore ?? null,
       live: {
         seq: live.seq,
@@ -331,7 +349,8 @@ export async function loadWithdrawals(
 
 /**
  * 在途申请的重放链：与已落地目标同一份视图命令，字段码去掉 `preset:` 前缀（在途传播用字段名）。
- * 在途申请的位置排在所有已有记录之后（批准时才有操作序号），所以只按计划日判候选：同日也排在迟到之后。
+ * 候选与首次匹配同一比较：在途申请的（计划日，操作序号）排在这条迟到之后才重放；同日先提交的在途申请排在后落地的迟到之前，
+ * 不能重放它（review r3 P2-1）。
  * 以普通记录为前驱的字段，“变动前”取该记录重建后的最终值（规划步骤）。
  */
 export function inflightReplaysOf(
@@ -342,13 +361,13 @@ export function inflightReplaysOf(
   const lateById = new Map(view.later.map((late) => [late.id, late]));
   const finals = new Map(steps.map(({ id, values }) => [id, values]));
   return replayed.map(({ command }) => {
-    const { planned, actual } = lateById.get(command.sourceId)!;
+    const { planned, actual, opKey } = lateById.get(command.sourceId)!;
     return {
       id: command.sourceId,
       planned,
       actual,
       versionNo: command.sourceVersionNo,
-      eligible: (date) => date >= planned,
+      eligible: (at) => comparePosition(at, { date: planned, opKey }) > 0,
       changes: command.changes.map(({ field, before, after, prior, viewFrom }) => ({
         field: field.replace(/^preset:/, ''),
         before: (viewFrom ? (finals.get(viewFrom)?.get(field) ?? null) : before) as ForwardFieldChange['before'],
