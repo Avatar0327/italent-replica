@@ -1,5 +1,5 @@
 {
-  "id": "09921c40-8923-4796-b2e2-ba4ca554e1f8",
+  "id": "bd7a6ddd-d8bd-4255-8fc9-61bcdf5dca58",
   "prevId": "bb54982c-0e68-427f-9eab-d99c3198115a",
   "version": "7",
   "dialect": "postgresql",
@@ -33767,6 +33767,12 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false
+        },
+        "issued_person_binding": {
+          "name": "issued_person_binding",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -34505,6 +34511,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "binding_revision": {
+          "name": "binding_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "email_locked": {
           "name": "email_locked",

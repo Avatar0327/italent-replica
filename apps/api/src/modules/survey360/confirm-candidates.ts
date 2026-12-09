@@ -3,15 +3,15 @@ import { PERSONNEL_OBJECT } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
-import { scopeSql } from '../permission/module-access.js';
+import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeSql } from '../permission/module-access.js';
 import { firstCreatorSql } from '../permission/scope-audit.js';
 import { rows } from './context.js';
-import { employeeScope } from './sync.js';
+import { withStatementFloor } from './statement-floor.js';
 
 /**
  * 确认人当前可用的挂接账号（F-648，DEC-1176）：令牌持有人没有会话，只能经确认人本人的员工挂接找到账号。
- * 成员关系已撤销、或当前挂接与链接签发时的快照（账号 ID + 挂接版本）对不上——含签发时未挂接、迁移前已发出——
- * （旧链接不继承后来账号的范围，DEC-1188）一律返回 null。
+ * 成员关系已撤销、或当前挂接与链接签发时的快照（账号 ID、账号侧挂接版本、360 人员挂接版本）对不上——
+ * 含签发时未挂接、迁移前已发出（旧链接不继承后来账号的范围，DEC-1188）——一律返回 null。
  * 账号未停用与成员关系一起在同一条语句里核（tenant_account_active，SECURITY DEFINER，租户事务内可用），
  * 各种“没有账号”的情形因此走同一条查询路径，调用方不必再分两段读（F-648 第 3 轮 P2-4）。
  */
@@ -27,10 +27,16 @@ export async function confirmerAccount(
       JOIN tenant_memberships m ON m.tenant_id = l.tenant_id AND m.user_id = l.user_id AND m.status = 'active'
       WHERE k.id = ${link.id}::uuid AND k.tenant_id = ${tenant.tenantId}
         AND tenant_account_active(l.user_id)
-        AND l.user_id = k.issued_account_id AND l.revision = k.issued_binding_revision`),
+        AND l.user_id = k.issued_account_id AND l.revision = k.issued_binding_revision
+        AND c.binding_revision = k.issued_person_binding`),
   );
   return bound?.user_id ?? null;
 }
+
+const LIST_PAGE = `${PERSONNEL_OBJECT}.list`;
+
+/** 候选入口语句数的下限（见 statement-floor.ts）：高于常见空范围账号的条数。 */
+const STATEMENT_FLOOR = 48;
 
 /**
  * 没有可用账号时代入范围解析的占位账号：只为让语句条数与有账号时一致；解析结果一律丢弃（不依赖授权器对
@@ -50,13 +56,23 @@ export async function confirmerCandidateFilter(
   userId: string | null,
   alias: SQL = sql`p`,
 ): Promise<SQL | null> {
-  const scope = await employeeScope(
-    tx,
-    deps,
-    { tenantId: tenant.tenantId, userId: userId ?? NO_ACCOUNT, timezone: tenant.timezone },
-    `${PERSONNEL_OBJECT}.list`,
-  );
-  if (!scope || userId === null) return null;
+  const subject = { tenantId: tenant.tenantId, userId: userId ?? NO_ACCOUNT, timezone: tenant.timezone };
+  // 验权与范围解析先后固定、都做；再补齐语句数：没有账号 / 没有查看权时授权器很快返回，空范围的真实账号会多查一轮范围授权与
+  // 规则，不补齐的话库里的语句条数能区分这两类“没有候选”。
+  const scope = await withStatementFloor(tx, STATEMENT_FLOOR, async () => {
+    const canView = await authorizeInTransaction(
+      deps.authorize,
+      tx,
+    )({
+      ...subject,
+      action: 'object.view',
+      resource: PERSONNEL_OBJECT,
+      fields: [],
+    });
+    const resolved = await resolveModuleScopeInTransaction(deps, subject, tx, PERSONNEL_OBJECT, LIST_PAGE);
+    return canView && userId !== null ? resolved : null;
+  });
+  if (!scope) return null;
   const columns = {
     person: sql`${alias}.employee_id`,
     creator: firstCreatorSql(tenant.tenantId, sql`${alias}.employee_id`, 'employment.employee.create'),
