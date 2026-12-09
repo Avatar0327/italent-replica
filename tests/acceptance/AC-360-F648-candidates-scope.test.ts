@@ -3,13 +3,14 @@
  * 范围外的员工、没有挂接账号的确认人一律空列表（fail-closed，AGENTS §2 数据范围默认值为空）。
  * 比较对象：范围内 / 范围外员工的姓名、部门、职务是否出现在响应原文里；状态码与响应形状保持不变（不新增存在性差异）。
  */
-import { revokeMembership, setUserStatus, sql, withTenant } from '@italent/db';
+import { revokeMembership, setUserStatus, sql, withTenant, type Db } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { loginEmailOf } from './AC-EMP-support.js';
 import { fullAccess, type PersonView, world360, type World360 } from './AC-360-support.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import type { SQL } from 'drizzle-orm';
 
 const testDb = useTestDb();
 
@@ -263,6 +264,152 @@ describe('F-648 P2-2 旧链接不继承“链接发出之后才挂接”的账�
     const body = (await res.json()) as Candidates;
     expect(res.status).toBe(200);
     expect(body.items.map((item) => item.name)).toContain('同部门P1');
+  });
+
+  // 第 3 轮（审查第 2 轮 P2-2）：链接发出与挂接的先后不能靠“日志时间晚于链接时间”一种证据判断；
+  // 下面三种库状态里，旧链接都拿不到“发出之后才挂接”的账号范围（SQL 摆状态，等价于对应的并发 / 缺日志现场）。
+  const staleAfter =
+    (
+      label: string,
+      arrange: (w: World360, s: Awaited<ReturnType<typeof externalConfirmerScene>>) => Promise<unknown>,
+      viaApi = true,
+    ) =>
+    async () => {
+      const w = await world360(testDb().db, label, { access: fullAccess() });
+      const s = await externalConfirmerScene(w);
+      if (viaApi) await s.attach();
+      await arrange(w, s);
+      const res = await s.oldLink('GET', '/confirmation/candidates');
+      const text = await res.text();
+      expect(res.status, text).toBe(200);
+      expect(JSON.parse(text), '证据不全或晚于链接：旧链接不继承后来挂接的账号范围').toEqual(EMPTY_BODY);
+      expect(text).not.toContain('同部门P1');
+    };
+  const setLinkCreatedAt = (w: World360, personId: string, at: SQL) =>
+    withTenant(w.db, w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE survey360_links SET created_at = ${at} WHERE person_id = ${personId}::uuid`),
+    );
+  const lastLogAt = (personId: string) =>
+    sql`(SELECT max(created_at) FROM survey360_person_link_logs WHERE person_id = ${personId}::uuid)`;
+
+  it(
+    '并发：挂接事务先开始、后提交（日志时间早于链接时间）',
+    staleAfter('f648j', (w, s) => setLinkCreatedAt(w, s.ext.id, sql`${lastLogAt(s.ext.id)} + interval '1 second'`)),
+  );
+
+  it(
+    '同一时刻：日志时间与链接时间相等',
+    staleAfter('f648k', (w, s) => setLinkCreatedAt(w, s.ext.id, lastLogAt(s.ext.id))),
+  );
+
+  it(
+    '日志缺失：员工已挂在人员上，却没有任何对应的挂接日志',
+    staleAfter(
+      'f648l',
+      (w, s) =>
+        withTenant(w.db, w.tenantId, (tx) =>
+          tx.execute(sql`UPDATE survey360_people SET employee_id = ${s.M.id}::uuid WHERE id = ${s.ext.id}::uuid`),
+        ),
+      false,
+    ),
+  );
+
+  describe('第 3 轮 P2-4 各种“没有候选”的情形：状态、响应原文、查询次数逐项相同', () => {
+    /** 数 db 上经 execute 发出的语句条数（含事务内、保存点内）；只在 GET 前后取差，夹具造数不计。 */
+    function counted(db: Db) {
+      let count = 0;
+      const wrap = <T extends object>(target: T): T =>
+        new Proxy(target, {
+          get(obj, key) {
+            const value = Reflect.get(obj, key, obj);
+            if (typeof value !== 'function') return value;
+            if (key === 'transaction')
+              return (run: (inner: object) => unknown, ...rest: unknown[]) =>
+                value.call(obj, (inner: object) => run(wrap(inner)), ...rest);
+            if (key !== 'execute') return value.bind(obj);
+            return (...args: unknown[]) => {
+              count += 1;
+              return value.apply(obj, args);
+            };
+          },
+        });
+      return { db: wrap(db), count: () => count };
+    }
+
+    type Probe = { name: string; status: number; text: string; queries: number };
+
+    async function probe(
+      name: string,
+      label: string,
+      arrange: (
+        w: World360,
+        s: Awaited<ReturnType<typeof scene>>,
+        access: ReturnType<typeof fullAccess>,
+      ) => Promise<unknown>,
+    ): Promise<Probe> {
+      const counter = counted(testDb().db);
+      const access = fullAccess();
+      const w = await world360(counter.db, label, { access });
+      const s = await scene(w);
+      await arrange(w, s, access);
+      const before = counter.count();
+      const res = await s.confirm('GET', '/confirmation/candidates');
+      return { name, status: res.status, text: await res.text(), queries: counter.count() - before };
+    }
+
+    const emptyScope = async (_w: World360, _s: unknown, access: ReturnType<typeof fullAccess>) => {
+      access.scope = EMPTY_SCOPE;
+    };
+
+    it('无账号 / 移出租户 / 账号停用 / 范围为空：同状态、同原文、同查询次数', async () => {
+      const probes = [
+        await probe('无账号', 'f648p4a', (w, s) =>
+          withTenant(w.db, w.tenantId, (tx) =>
+            tx.execute(sql`DELETE FROM permission_user_person_links WHERE employee_id = ${s.M.id}::uuid`),
+          ),
+        ),
+        await probe('移出租户', 'f648p4b', async (w, s) => {
+          const account = await accountOf(w, s.M.id);
+          await revokeMembership(
+            w.db,
+            { tenantId: w.tenantId, userId: account.userId, expectedRevision: account.membershipRevision },
+            cmd(),
+          );
+        }),
+        await probe('账号停用', 'f648p4c', async (w, s) => {
+          const account = await accountOf(w, s.M.id);
+          await setUserStatus(
+            w.db,
+            { userId: account.userId, status: 'disabled', expectedRevision: account.userRevision },
+            cmd(),
+          );
+        }),
+        await probe('范围为空', 'f648p4d', emptyScope),
+      ];
+      for (const p of probes) {
+        expect(p.status, p.name).toBe(200);
+        expect(p.text, p.name).toBe(probes[0]!.text);
+      }
+      expect(JSON.parse(probes[0]!.text)).toEqual(EMPTY_BODY);
+      expect(
+        probes.map((p) => `${p.name}:${p.queries}`),
+        '各情形走同一条查询路径：语句条数必须相同',
+      ).toEqual(probes.map((p) => `${p.name}:${probes[0]!.queries}`));
+    });
+
+    it('链接发出后才挂接的旧链接与范围为空的情形：同状态、同原文、同查询次数', async () => {
+      const reference = await probe('范围为空', 'f648p4e', emptyScope);
+      const counter = counted(testDb().db);
+      const w = await world360(counter.db, 'f648p4f', { access: fullAccess() });
+      const s = await externalConfirmerScene(w);
+      await s.attach();
+      const before = counter.count();
+      const res = await s.oldLink('GET', '/confirmation/candidates');
+      const text = await res.text();
+      expect(res.status).toBe(reference.status);
+      expect(text).toBe(reference.text);
+      expect(counter.count() - before, '晚挂接与范围为空走同一条查询路径').toBe(reference.queries);
+    });
   });
 });
 
