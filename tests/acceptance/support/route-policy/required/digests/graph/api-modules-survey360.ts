@@ -936,10 +936,12 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/export-runtime.ts#clientAborted': ['#unavailable'],
   'apps/api/src/modules/survey360/export-runtime.ts#config': ['#DEFAULTS'],
   'apps/api/src/modules/survey360/export-runtime.ts#exportConfig': ['#config'],
+  'apps/api/src/modules/survey360/links.ts#bindingSnapshot': ['apps/api/src/modules/survey360/context.ts#rows'],
   'apps/api/src/modules/survey360/links.ts#ensureAnswerLink': ['#issue', '#lockAnswerLink'],
   'apps/api/src/modules/survey360/links.ts#findLink': ['#hashToken'],
   'apps/api/src/modules/survey360/links.ts#issue': [
     'apps/api/src/modules/survey360/credential-config.ts#credentialConfig',
+    '#bindingSnapshot',
     '#hashToken',
     'apps/api/src/modules/survey360/secret-box.ts#sealJson',
   ],
