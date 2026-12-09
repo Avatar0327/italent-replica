@@ -7297,7 +7297,6 @@
         ],
         "scope": [
           "checkScope",
-          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "scope.all",
@@ -7361,7 +7360,6 @@
         ],
         "scope": [
           "checkScope",
-          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "resolveModuleScope",
@@ -13465,7 +13463,6 @@
           "ownRecords / ownApplications"
         ],
         "scope": [
-          "employment scope",
           "employment visibility",
           "scope.all",
           "scopeSql"
