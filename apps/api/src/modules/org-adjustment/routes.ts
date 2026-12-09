@@ -62,6 +62,8 @@ import {
   authorizeDetailRows,
   authorizePositionAndEstablishmentRows,
   authorizeSubmissionScope,
+  loadAuthorizedBasis,
+  type AuthorizedBasis,
   submitAdjustment,
   withdrawAdjustment,
 } from './submission.js';
@@ -200,20 +202,23 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
       // 同键重放也按当前权限整单重判，撤权后不回放旧回执（P1-2）
-      replayed: async (tx, view) => {
+      replayed: async (tx, view, basis) => {
         await authorizeSubmissionScope(tx, deps, ctx, view);
         await authorizeTransferRows(tx, deps, ctx, view);
-        await authorizePositionAndEstablishmentRows(tx, deps, ctx, view);
+        await authorizePositionAndEstablishmentRows(tx, deps, ctx, view, basis);
       },
       execute: async (tx, commandCtx) => {
+        // 授权依据随回执存下：之后行被级联删除也能按当时授权过的行复核重放（DEC-1150 ⑥）
+        const authorized = await loadAuthorizedBasis(tx, ctx.tenantId, id);
         try {
-          return await submitAdjustment(
+          const submitted = await submitAdjustment(
             tx,
             commandCtx,
             id,
             approvalFields(deps, ctx),
             establishmentReadable(tx, deps, ctx),
           );
+          return { ...submitted, authorized };
         } catch (error) {
           const folded = foldHiddenError(error, await hiddenEnvelopeIds(tx, deps, ctx, id));
           // 发起人提交出口：停用的新上级与审批中心重提同口径（F-427）；其余出口按命中的字段判
@@ -426,8 +431,8 @@ async function authorizeStored(
 
 interface HeadCommand {
   before(tx: Tx): Promise<unknown>;
-  replayed?(tx: Tx, view: AdjustmentView): Promise<void>;
-  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<AdjustmentView>;
+  replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis): Promise<void>;
+  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<AdjustmentView & { authorized?: AuthorizedBasis }>;
 }
 
 /**
@@ -450,15 +455,15 @@ async function headCommand(
         await command.before(tx);
       },
       replayed: async (tx, stored) => {
-        const view = stored.body as AdjustmentView;
+        const { authorized, ...view } = stored.body as AdjustmentView & { authorized?: AuthorizedBasis };
         const head = { subjectOrgId: view.approvalSubjectOrgId, rangeOrgIds: view.adjustmentRange };
         await asAdjustmentMissing(() => authorizeHeadScopes(tx, deps, ctx, head));
-        await command.replayed?.(tx, view);
+        await command.replayed?.(tx, view, authorized);
       },
     },
     execute: async (tx, commandId) => ({ status, body: await command.execute(tx, { ...ctx, commandId }) }),
   });
-  const view = result.body as AdjustmentView;
+  const { authorized: _authorized, ...view } = result.body as AdjustmentView & { authorized?: AuthorizedBasis };
   c.header('ETag', `"${view.revision}"`);
   return c.json(await trimModuleResponse(deps, ctx, OBJECT, view), result.status as 200 | 201);
 }
