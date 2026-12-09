@@ -30,8 +30,9 @@ export async function operatorScene(
   /**
    * true：L 提交之前先落一条区间内已生效的独立业务（10-07 直接调动，不填字段、全部继承），它是已落地的候选（P2-4）。
    * { place }：同上，但显式写工作地（第 3 轮 P2-3：隐藏的已落地 D 显式写的值，不得改变 L 的公开结果）。
+   * { elsewhere }：同上，D 另落在第三个部门（读者范围含调出、调入部门而不含它时，H 与 L 可见、D 不可见，第 4 轮 P2-3）。
    */
-  landed: boolean | { readonly place: string } = false,
+  landed: boolean | { readonly place?: string; readonly elsewhere?: true } = false,
 ) {
   const w = await approvalWorld(db, label);
   const probation = candidate === 'regularization';
@@ -112,6 +113,7 @@ export async function operatorScene(
   // chain：命令与改名都在申请之前完成，在途申请不会因改 H 刷新继承字段而使审批实例过期。
   if (chain) await prepare();
   let landedId: string | undefined;
+  const elsewhere = typeof landed === 'object' && landed.elsewhere ? await w.org('第三部门') : undefined;
   if (landed) {
     w.setNow('2026-10-07T01:00:00Z');
     const current = await w.json<{ revision: number }>(
@@ -125,7 +127,13 @@ export async function operatorScene(
             kind: 'transfer',
             mode: 'direct',
             effectiveDate: '2026-10-07',
-            fields: typeof landed === 'object' ? { place: landed.place } : {},
+            fields:
+              typeof landed === 'object'
+                ? {
+                    ...(landed.place ? { place: landed.place } : {}),
+                    ...(elsewhere ? { departmentId: elsewhere } : {}),
+                  }
+                : {},
           },
         }),
         201,
@@ -157,10 +165,13 @@ export async function operatorScene(
   const explicitPlace = typeof landed === 'object' ? landed.place : undefined;
   for (const id of targetIds) {
     const own = id === landedId && explicitPlace;
-    expect((await w.business(id)).fields).toMatchObject({ departmentId: from, place: own || '原地点' });
+    expect((await w.business(id)).fields).toMatchObject({
+      departmentId: id === landedId && elsewhere ? elsewhere : from,
+      place: own || '原地点',
+    });
     const origins = before.origins.filter((origin) => origin.id === id);
     expect(origins.length).toBeGreaterThan(0);
-    if (!chain && !own)
+    if (!chain && !own && !(id === landedId && elsewhere))
       expect([...new Set(origins.map(({ kind }) => kind))]).toEqual([id === landedId ? 'inherit' : 'copy']);
   }
 
@@ -271,6 +282,7 @@ export async function operatorScene(
     w,
     employee,
     landedId,
+    elsewhere,
     from,
     to,
     planned,

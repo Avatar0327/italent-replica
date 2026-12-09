@@ -12,16 +12,16 @@ type Scene = Awaited<ReturnType<typeof operatorScene>>;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
 /**
- * 两个世界的编号、工号与文案不同：按形状归一，其余逐字比较。员工修订号随“多建了一张目标”而不同，
- * 那是夹具自己造成的差异（建目标本身递增），不是迟到调动写出来的，所以不比。
+ * 两个世界的编号、工号与文案不同：按形状归一，其余逐字比较。员工修订号随“多建了一张目标”而不同，那是夹具自己造成的
+ * 差异：只扣掉各自审批前的基线，剩下的增量（迟到调动自己写出来的修订）仍逐字比较，不再整体抹平（第 4 轮）。
  */
-export const normalized = (value: unknown, label: string) =>
+export const normalized = (value: unknown, label: string, revisionBase = 0) =>
   JSON.parse(
     JSON.stringify(value)
       .replaceAll(UUID, '<id>')
       .replaceAll(label, '<label>')
       .replace(/APV_[0-9a-f]{32}/g, '<jobNumber>')
-      .replace(/"employeeRevision":\d+/g, '"employeeRevision":0'),
+      .replace(/"employeeRevision":(\d+)/g, (_, n: string) => `"employeeRevision":${Number(n) - revisionBase}`),
   ) as unknown;
 
 /** 目标自己的落库痕迹：业务头修订号、载荷版本数、来源行数、以目标为对象的审计行数。 */
@@ -43,14 +43,19 @@ export async function publicReceipt(
   x: Scene,
   label: string,
   /** approver：审批同意时的附加限制（如某个字段无写权，让审批先失败、再由 HR 重试真正进入重建，第 3 轮 P2-3）。 */
-  options: { readonly approver?: Parameters<Scene['restrict']>[1] } = {},
+  options: {
+    readonly approver?: Parameters<Scene['restrict']>[1];
+    /** 读详情的受限读者的范围部门（默认只含调入部门；含调出部门时 H 可见，第 4 轮 P2-3）。 */
+    readonly readerOrgs?: readonly string[];
+  } = {},
 ) {
+  const revisionBase = await employeeRevision(x);
   x.restrict([x.to], options.approver);
   const approved = await x.w.json<InstanceView>(await x.approve());
   x.restrict([x.to]);
   const retried = await x.retry();
   const retryBody = await retried.json();
-  x.restrict([x.to], { currentEmployment: false, entry: true });
+  x.restrict(options.readerOrgs ?? [x.to], { currentEmployment: false, entry: true });
   const detail = await x.read(`/businesses/${x.application.id}`);
   const todos = await x.read('/activation-todos');
   const origins = await x.read(`/businesses/${x.application.id}/field-origins`);
@@ -65,5 +70,14 @@ export async function publicReceipt(
       business: await x.business(),
     },
     label,
+    revisionBase,
   );
+}
+
+/** 员工当前修订号（HR 全范围读）：两个世界各自的审批前基线。 */
+export async function employeeRevision(x: Scene) {
+  const body = await x.w.json<{ revision: number }>(
+    await x.w.request(x.w.hr.id, 'GET', `/api/tenant/employment/employees/${x.employee.id}`),
+  );
+  return body.revision;
 }
