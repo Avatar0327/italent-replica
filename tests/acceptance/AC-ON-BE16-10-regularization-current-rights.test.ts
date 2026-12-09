@@ -2,7 +2,7 @@
  * F-617c AC-ON-BE16-10（第 2 轮 P2-1/2/3）：首发、批准回执、F-120 回查与重放都按当前授权复核（DEC-1016）。
  * 全程走 HTTP 与生产回执调度器；零写入按业务头、审批实例、绑定、台账与两侧 outbox 逐表核对。
  */
-import { createPgDb, sql, withTenant } from '@italent/db';
+import { createPgDb, sql, withTenant, type Db } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { lockKey } from '../../apps/api/src/advisory-lock.js';
@@ -28,8 +28,8 @@ const database = useTestDb();
 const mapSubjects = useSubjectMapping();
 const world = (label: string) => regularizationWorld(database().db, label);
 const resultOf = (commandId: string) => `/api/tenant/commands/${commandId}/result`;
-const apiWith = (w: RegularizationWorld, authorize: Authorizer) =>
-  tenantApi(database().db, { clock: w.clock, authorize });
+const apiWith = (w: RegularizationWorld, authorize: Authorizer, db: Db = database().db) =>
+  tenantApi(db, { clock: w.clock, authorize });
 /** 只撤任职数据范围：融入计划范围与其余授权齐全。 */
 const outOfScope = (employment: string[] = []) => restrictedAuthorizer({ employment, plan: 'all' });
 /** 断连夹具每次 pg_terminate_backend 的返回：终止失败时随后的人工抛错同样得 404，须在请求后断言为 true。 */
@@ -186,6 +186,112 @@ const summary = (commandId: string, taskId: string, revision: number) => ({
   completedAt: expect.any(String),
 });
 
+const at = (start: number, offset: number) =>
+  new Promise((resolve) => setTimeout(resolve, Math.max(start + offset - performance.now(), 0)));
+/**
+ * 轮询到条件成立，否则失败：整个等待共用一个绝对截止（起点 + within 毫秒，默认 5 秒），发出查询前与收到结果后都对着它，
+ * 截止之后才返回的命中同样按超时失败，不再多补一次判断（F-639④）；用它确认锁等待、标记登记等阶段已真实出现再继续。
+ */
+const until = async (what: string, ok: () => Promise<boolean>, within = 5000) => {
+  const deadline = performance.now() + within;
+  let hit = false;
+  while (!hit && performance.now() <= deadline) {
+    hit = await ok();
+    if (!hit) await at(performance.now(), 10);
+  }
+  expect(hit && performance.now() <= deadline, `${what}（${within}ms 内未成立${hit ? '，命中晚于截止' : ''}）`).toBe(
+    true,
+  );
+};
+/** 另一连接对 table 持 ACCESS EXCLUSIVE 锁到 during 结束；during 得到 drop（提前放锁并等持锁事务结束，可重复调用）。 */
+const holding = async <T>(w: RegularizationWorld, table: string, during: (drop: () => Promise<void>) => Promise<T>) => {
+  let release!: () => void;
+  let locked!: () => void;
+  const ready = new Promise<void>((resolve) => (locked = resolve));
+  const holder = withTenant(database().db, w.tenant.id, async (tx) => {
+    await tx.execute(sql.raw(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`));
+    await new Promise<void>((resolve) => ((release = resolve), locked()));
+  });
+  await Promise.race([ready, holder]);
+  const drop = async () => (release(), await holder);
+  return during(drop).finally(drop);
+};
+/** 取消语句：发出即登记（pid 是目标会话号）；ok 为返回的 true，failed 为驱动异常（取消可能已送达），都在结果出来后补记。 */
+type Cancel = { pid: number; ok: boolean; failed: boolean };
+const textOf = (query: Parameters<Db['execute']>[0]) =>
+  ((query as unknown as { queryChunks?: unknown[] }).queryChunks ?? [])
+    .map((chunk) => {
+      const value = (chunk as { value?: unknown } | null)?.value; // 参数块的 value 可为 null / 任意值，只认文本块（字符串数组）
+      return Array.isArray(value) ? value.join('') : '';
+    })
+    .join('');
+/**
+ * 被测池的包装：记下每条 pg_cancel_backend 的目标会话号与返回值（复核超出预算时产品取消办理会话语句的唯一出口），其余语句原样转发。
+ * 每个样本各用一份，记录只属于这一次请求；取消按会话号认，不看连接池里的最近语句，也不会数到别的会话、别的租户或被复用的连接
+ * （F-638）。取消在发出时就登记、失败也登记，驱动抛错但取消已送达的情形不会漏记。
+ */
+const watched = (db: Db) => {
+  const calls: Cancel[] = [];
+  const wrapped = Object.create(db) as Db;
+  wrapped.execute = (async (query: Parameters<Db['execute']>[0]) => {
+    const chunks = (query as unknown as { queryChunks?: unknown[] }).queryChunks ?? [];
+    const pid = chunks.find((chunk): chunk is number => typeof chunk === 'number');
+    if (!textOf(query).includes('pg_cancel_backend') || pid === undefined) return db.execute(query);
+    const call: Cancel = { pid, ok: false, failed: false };
+    calls.push(call);
+    try {
+      const result = await db.execute(query);
+      call.ok = rowsOf<{ pg_cancel_backend: boolean }>(result)[0]?.pg_cancel_backend === true;
+      return result;
+    } catch (error) {
+      call.failed = true;
+      throw error;
+    }
+  }) as Db['execute'];
+  return { db: wrapped, calls };
+};
+/** ms：数据库自己的语句起点时刻（epoch 毫秒）；时间先后只认它，不认客户端收到结果的时刻。 */
+type Stage = { held: number; waits: number; waiters: number[]; ms: number };
+/** 阶段证据（F-638、F-639）：持命令锁、卡审批实例表锁的办理会话按会话号和命令键认；读 pg_locks 另用一条连接（被测池 5 条会被占满）。 */
+const stageKit = async (w: RegularizationWorld) => {
+  const monitor = await anotherPool(1);
+  onTestFinished(() => monitor.close());
+  const peek = async <T>(query: ReturnType<typeof sql>) => rowsOf<T>(await monitor.db.execute(query))[0]!;
+  /** 持有这个命令键的命令锁的会话数（held），其中同时在等审批实例表锁的会话号（waiters）及个数（waits）。 */
+  const phase = async (key: string): Promise<Stage> => {
+    const seen = await peek<Omit<Stage, 'waits'>>(
+      sql`WITH k AS (SELECT ${lockKey(...commandExecutionKey(w.tenant.id, w.hr.id, key))} AS v),
+      held AS (SELECT DISTINCT pid FROM pg_locks, k WHERE locktype='advisory' AND granted
+        AND classid::bigint = (k.v >> 32) & 4294967295 AND objid::bigint = k.v & 4294967295)
+      SELECT (SELECT count(*)::int FROM held) AS held, coalesce((SELECT array_agg(pid) FROM held WHERE pid IN
+        (SELECT pid FROM pg_locks WHERE NOT granted AND relation = 'approval_instances'::regclass)), '{}') AS waiters,
+      (extract(epoch FROM statement_timestamp()) * 1000)::float8 AS ms`,
+    );
+    return { ...seen, waits: seen.waiters.length };
+  };
+  /**
+   * 自 since 起等办理会话（持着命令锁）卡在审批实例表锁上，返回这个会话号和确认是否晚于 within 毫秒（确认时刻也算）。
+   * 一直等到回应返回（over）仍没卡过，返回空：产品根本没去等这把锁，不是宿主偏晚，调用方须直接失败（F-638）。
+   */
+  const waiting = async (key: string, since: number, within: number, over: () => boolean) => {
+    for (;;) {
+      const { waiters } = await phase(key);
+      const late = performance.now() - since > within;
+      if (waiters.length === 1) return { pid: waiters[0]!, late };
+      if (over()) return undefined;
+      await at(performance.now(), 10);
+    }
+  };
+  /** 正在等标记表读锁（AccessShareLock）、且被本窗口排他锁持有者阻塞的会话号（回查的标记查询；办理的写入不在其内）。 */
+  const blockedPids = async () =>
+    (
+      await peek<{ pids: number[] }>(sql`SELECT coalesce(array_agg(DISTINCT w.pid), '{}') AS pids FROM pg_locks w
+      WHERE NOT w.granted AND w.mode = 'AccessShareLock' AND w.relation = 'command_rejections_in_flight'::regclass
+      AND EXISTS (SELECT 1 FROM pg_locks h WHERE h.granted AND h.mode = 'AccessExclusiveLock'
+        AND h.relation = w.relation AND h.pid = ANY(pg_blocking_pids(w.pid)))`)
+    ).pids;
+  return { phase, waiting, blockedPids };
+};
 type Request = { action: string; resource: string; fields: string[] };
 const OBJECT_CREATE = (r: Request) => r.action === 'object.create' && r.resource === 'TenantBase.EmploymentRecord';
 const CREATE_BUTTON = (r: Request) => r.resource.includes('Employment.Create');
@@ -490,10 +596,10 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
   it.skipIf(testDbMode() !== 'pg')('实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入', async () => {
     const w = await world('locked');
     const { deny, apply, sameShape } = await mutexCase(w);
+    const { waiting, phase } = await stageKit(w);
     const t0 = performance.now();
     /** 随真实时间推进的业务时钟（起点为本世界业务时刻）：失败审计时间与响应时刻在同一时钟下比较（第 11 轮审查 P2-3）。 */
     const live = () => new Date(w.clock().getTime() + performance.now() - t0);
-    const liveApi = (authorize: Authorizer) => tenantApi(database().db, { clock: live, authorize });
     const answered: [string, number][] = []; // 按采样顺序的（命令键，响应时刻）：基准 held、slow、free，命中同序
     const auditor = detailPage(usingUser(w.hr.id)); // 办理人：有 admin.audit_log，无原单详情权
     /** 审计读节点：时钟比办理节点快 / 慢 skew 毫秒，按命令键读失败审计列表（第 12 轮审查 P2-3、P2）。 */
@@ -507,13 +613,22 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       };
     };
     const [ahead, behind] = [reader(400), reader(-400)];
+    /** 夹具可控地推迟等锁确认（命中一侧慢复核）：放锁计时器须从确认后才起算，不能自请求开始（F-638）。 */
+    const GATE_DELAY = 80;
     /**
      * 另一连接持 approval_instances 的 ACCESS EXCLUSIVE 锁期间办理一次并计时：给 holdMs 到点放锁，0 为办理前即放锁
-     * （无阻塞），不给则请求返回后放。办理途中快 400ms 的读节点在起点后 430、700ms 读，须读不到（两侧都还没回应）；
+     * （无阻塞），不给则请求返回后放。命中一侧（blocked）先确认办理会话（持命令锁）已卡在表锁上、记下会话号，再起放锁计时（F-638）；
+     * 确认一直等到回应返回仍没卡过则直接失败。办理途中快 400ms 的读节点在起点后 430、700ms 读，须读不到（两侧都还没回应）；
      * 回应后慢 400ms 的读节点立即读，须读到（以提交为可见边界，不按读写节点的时钟比较）。早读偏晚（晚发起，或完成离回应不足
-     * 60ms）可能在提交后才执行、证明不了“回应前不可读”：整次作废重采，不放过也不误判；回应早于 790ms 则直接判失败。
+     * 60ms）、卡锁确认晚于 350ms、放锁点越出复核预算都可能让这次样本证明不了目标阶段：整次作废重采，不放过也不误判；
+     * 回应早于 790ms、回应后慢读读不到、按时的快读读到审计、放锁计时器的启动顺序，取到即硬断言，不因样本作废而丢弃。
+     * 取消按办理会话号认（F-638）：按时放锁 / 办理前放锁 / 无原单的样本复核没超预算，对该会话的取消一条都不该有；
+     * 卡到回应才放锁的命中样本，取消须全部指向这个会话、且至少有一条返回 true。测试进程的事件循环停顿只记诊断，不作作废条件
      */
-    const timedOnce = async (api: ReturnType<typeof apiWith>, holdMs?: number) => {
+    const stalls: number[] = [];
+    const timedOnce = async (authorize: Authorizer, blocked: boolean, holdMs?: number) => {
+      const rec = watched(database().db);
+      const api = tenantApi(rec.db, { clock: live, authorize });
       let release!: () => void;
       let locked!: () => void;
       const ready = new Promise<void>((resolve) => (locked = resolve));
@@ -526,41 +641,110 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
         release();
         await holder;
       }
-      const timer = holdMs ? setTimeout(() => release(), holdMs) : undefined;
       const start = performance.now();
+      const commandId = `f617c-at-${answered.length}`;
+      const early = [430, 700].map(async (offset) => {
+        await at(start, offset);
+        return [
+          performance.now() - start - offset,
+          (await ahead(commandId)).length,
+          performance.now() - start,
+        ] as const;
+      });
+      let over = false;
+      const denied = deny(api, commandId).finally(() => (over = true));
+      void denied.catch(() => undefined);
+      // 本进程内的事件循环停顿（5ms 心跳的最大迟到）：办理与测试同进程，只作诊断输出
+      const ticks = { last: performance.now(), stall: 0 };
+      const beat = setInterval(() => {
+        const now = performance.now();
+        ticks.stall = Math.max(ticks.stall, now - ticks.last - 5);
+        ticks.last = now;
+      }, 5);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const commandId = `f617c-at-${answered.length}`;
-        const early = [430, 700].map(async (at) => {
-          await new Promise((resolve) => setTimeout(resolve, start + at - performance.now()));
-          return [performance.now() - start - at, (await ahead(commandId)).length, performance.now() - start] as const;
-        });
-        await deny(api, commandId);
+        const gated = blocked && Boolean(holdMs);
+        if (gated) await at(start, GATE_DELAY);
+        const waited = blocked && holdMs !== 0 ? await waiting(commandId, start, 350, () => over) : undefined;
+        if (blocked && holdMs !== 0 && !waited) {
+          await denied;
+          expect.fail(`${commandId} 办理事务一直没有卡到审批实例表锁：复核没有去读审批实例`);
+        }
+        const confirmedAt = performance.now();
+        const stuck = !waited?.late;
+        const fired = { armedAt: 0, releasedAt: 0, dropped: 0, waiters: [] as number[] };
+        if (holdMs && stuck) {
+          fired.armedAt = performance.now();
+          timer = setTimeout(
+            () =>
+              void (async () => {
+                await at(fired.armedAt, holdMs); // 计时器不会早于绝对截止放锁
+                fired.releasedAt = performance.now();
+                fired.waiters = (await phase(commandId)).waiters;
+                release();
+                await holder;
+                fired.dropped = performance.now() - start;
+              })(),
+            holdMs,
+          );
+        }
+        await denied;
         answered.push([commandId, live().getTime()]);
         const elapsed = performance.now() - start;
         const reads = await Promise.all(early);
         expect(elapsed, `${commandId} 回应不早于固定截止（800ms）`).toBeGreaterThanOrEqual(790);
         expect(await behind(commandId), `${commandId} 回应后慢读节点即可读`).toHaveLength(1);
-        if (reads.some(([issued, , readAt]) => issued > 60 || elapsed - readAt < 60)) return undefined;
-        for (const [, seen] of reads) expect(seen, `${commandId} 回应前快读节点读不到`).toBe(0);
+        const onTime = reads.filter(([issued, , readAt]) => issued <= 60 && elapsed - readAt >= 60);
+        for (const [, seen] of onTime) expect(seen, `${commandId} 回应前快读节点读不到`).toBe(0);
+        stalls.push(Math.round(ticks.stall));
+        // 放锁计时器的启动顺序独立核对（不随样本作废而丢弃）：等锁确认之后才起算，放锁点距确认不早于 holdMs
+        if (gated && timer) {
+          expect(fired.armedAt, `${commandId} 放锁计时器须在等锁确认之后才启动`).toBeGreaterThanOrEqual(confirmedAt);
+          if (fired.releasedAt > 0)
+            expect(
+              fired.releasedAt - confirmedAt,
+              `${commandId} 放锁点距等锁确认不早于 ${holdMs}ms`,
+            ).toBeGreaterThanOrEqual(holdMs!);
+        }
+        if (onTime.length < reads.length) return undefined;
+        if (!stuck) return undefined;
+        if (gated && !(fired.dropped > 0 && fired.dropped < 350)) return undefined;
+        const targets = rec.calls.map(({ pid }) => pid);
+        if (blocked && holdMs === undefined) {
+          expect(targets, `${commandId} 取消只能指向办理会话 ${waited!.pid}`).toEqual(targets.map(() => waited!.pid));
+          expect(
+            rec.calls.some(({ ok }) => ok),
+            `${commandId} 复核超预算后取消语句没有送达`,
+          ).toBe(true);
+        } else {
+          expect(rec.calls, `${commandId} 复核没超预算，不该有取消`).toEqual([]);
+          if (gated) expect(fired.waiters, `${commandId} 放锁时仍是同一个会话在等锁`).toEqual([waited!.pid]);
+        }
         return Math.round(elapsed);
       } finally {
         clearTimeout(timer);
+        clearInterval(beat);
         release();
         await holder;
       }
     };
-    const timed = async (api: ReturnType<typeof apiWith>, holdMs?: number, tries = 4): Promise<number> =>
-      (await timedOnce(api, holdMs)) ?? (tries > 1 ? timed(api, holdMs, tries - 1) : expect.fail('快读样本连续偏晚'));
-    const sampled = async (api: ReturnType<typeof apiWith>) => {
-      const three = async (hold?: number) => [await timed(api, hold), await timed(api, hold), await timed(api, hold)];
+    const timed = async (authorize: Authorizer, blocked: boolean, holdMs?: number, tries = 4): Promise<number> =>
+      (await timedOnce(authorize, blocked, holdMs)) ??
+      (tries > 1 ? timed(authorize, blocked, holdMs, tries - 1) : expect.fail('快读样本连续偏晚'));
+    const sampled = async (authorize: Authorizer, blocked: boolean) => {
+      const three = async (hold?: number) => [
+        await timed(authorize, blocked, hold),
+        await timed(authorize, blocked, hold),
+        await timed(authorize, blocked, hold),
+      ];
       return { held: await three(), slow: await three(150), free: await three(0) };
     };
     const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
-    const baseline = await sampled(liveApi(outOfScope())); // 无原单 + 员工越范围
+    const baseline = await sampled(outOfScope(), false); // 无原单 + 员工越范围
     await apply();
     const before = await w.counts();
-    const hidden = await sampled(liveApi(auditor)); // 命中不可读原单
-    const report = JSON.stringify({ baseline, hidden });
+    const hidden = await sampled(auditor, true); // 命中不可读原单
+    const report = JSON.stringify({ baseline, hidden, stalls });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
     for (const key of ['held', 'slow', 'free'] as const)
       expect(Math.abs(median(hidden[key]) - median(baseline[key])), report).toBeLessThan(50);
@@ -724,10 +908,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
   /** 留下旧失败的节点比读节点快 skew 毫秒（时间更晚的旧失败不会被后写的新审计盖住）。 */
   const setup = async (label: string, keys: string[], skew = 0) => {
     const w = await world(label);
-    // 读 pg_locks 另用一条连接：被测连接池只有 5 条，锁等待期间会被占满
-    const monitor = await anotherPool(1);
-    onTestFinished(() => monitor.close());
-    const peek = async <T>(query: ReturnType<typeof sql>) => rowsOf<T>(await monitor.db.execute(query))[0]!;
+    const stage = await stageKit(w);
     const { deny, apply, task } = await mutexCase(w);
     const type = await w.created(`${EMPLOYMENT_API}/employment-types`, {
       name: '合成待删类别',
@@ -762,9 +943,25 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         return { status: response.status, body: await response.json(), ms: performance.now() - start };
       };
       const removedPath = `${EMPLOYMENT_API}/employment-types/${type.id}/delete-result/${key}?revision=0`;
-      const first = timed(resultOf(key));
-      await (parallel ? between?.() : first);
-      const [result, removed] = await Promise.all([first, timed(removedPath)]);
+      // 每个请求发出就接管它的拒绝（between 或后一个请求期间先到的拒绝不会无人接收），放锁后统一收齐
+      const settle = <V>(call: Promise<V>) =>
+        call.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+      const first = settle(timed(resultOf(key)));
+      try {
+        await (parallel ? between?.() : first);
+      } catch (error) {
+        await first; // between 自身失败也先收齐已发出的请求再抛
+        throw error;
+      }
+      const second = settle(timed(removedPath));
+      // 发出的请求全部收齐后再抛最早的失败：先失败的那个不会让后一个无人等待、拒绝落空
+      const [one, two] = [await first, await second];
+      if ('error' in one) throw one.error;
+      if ('error' in two) throw two.error;
+      const [result, removed] = [one.value, two.value];
       return {
         shape: { result: [result.status, result.body], removed: [removed.status, removed.body] },
         ms: [result.ms, removed.ms],
@@ -774,23 +971,6 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       result: [404, { error: { code: 'NOT_FOUND', message: '没有找到本人发起的该命令结果' } }],
       removed: [200, { commandId: key, id: type.id, revision: 0, status: 'unknown' }],
     });
-    /** 另一连接对 table 持 ACCESS EXCLUSIVE 锁到 during 结束。 */
-    const holding = async <T>(table: string, during: () => Promise<T>) => {
-      let release!: () => void;
-      let locked!: () => void;
-      const ready = new Promise<void>((resolve) => (locked = resolve));
-      const holder = withTenant(database().db, w.tenant.id, async (tx) => {
-        await tx.execute(sql.raw(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`));
-        await new Promise<void>((resolve) => ((release = resolve), locked()));
-      });
-      await Promise.race([ready, holder]);
-      try {
-        return await during();
-      } finally {
-        release();
-        await holder;
-      }
-    };
     const count = async (query: ReturnType<typeof sql>) => (await w.rows<{ n: number }>(query))[0]!.n;
     const audits = (key: string) =>
       count(sql`SELECT count(*)::int AS n FROM audit_command_failures WHERE tenant_id=${w.tenant.id}
@@ -806,25 +986,6 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       (await w.rows<{ path: string }>(sql`SELECT path FROM audit_command_failures WHERE command_id=${key}`)).map(
         (row) => row.path,
       );
-    /** 持有这个命令键的命令锁的会话数（held），及其中同时在等审批实例表锁的会话数（waits）：按办理会话和命令键认阶段。 */
-    const phase = (key: string) =>
-      peek<{
-        held: number;
-        waits: number;
-      }>(sql`WITH k AS (SELECT ${lockKey(...commandExecutionKey(w.tenant.id, w.hr.id, key))} AS v),
-        held AS (SELECT DISTINCT pid FROM pg_locks, k WHERE locktype='advisory' AND granted
-          AND classid::bigint = (k.v >> 32) & 4294967295 AND objid::bigint = k.v & 4294967295)
-        SELECT (SELECT count(*)::int FROM held) AS held, (SELECT count(*)::int FROM held WHERE pid IN
-          (SELECT pid FROM pg_locks WHERE NOT granted AND relation = 'approval_instances'::regclass)) AS waits`);
-    /** 正在等标记表读锁（AccessShareLock）、且被本窗口排他锁持有者阻塞的会话号（回查的标记查询；办理的写入不在其内）。 */
-    const blockedPids = async () =>
-      (
-        await peek<{ pids: number[] }>(sql`SELECT coalesce(array_agg(DISTINCT w.pid), '{}') AS pids FROM pg_locks w
-        WHERE NOT w.granted AND w.mode = 'AccessShareLock' AND w.relation = 'command_rejections_in_flight'::regclass
-        AND EXISTS (SELECT 1 FROM pg_locks h WHERE h.granted AND h.mode = 'AccessExclusiveLock'
-          AND h.relation = w.relation AND h.pid = ANY(pg_blocking_pids(w.pid)))`)
-      ).pids;
-    /** 两笔都截止后：新审计（写节点慢 skew 毫秒）不盖住旧 409，F-120 回到旧 409，删除回查因历史混入办理记录仍为 unknown。 */
     const settled = (key: string) => ({
       result: [200, expect.objectContaining({ commandId: key, status: 'failed', httpStatus: 409 })],
       removed: [200, { commandId: key, id: type.id, revision: 0, status: 'unknown' }],
@@ -836,29 +997,19 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       lookups,
       expected,
       settled,
-      holding,
       audits,
       markers,
       attempts,
       auditPaths,
-      phase,
-      blockedPids,
+      ...stage,
     };
   };
-  const at = (start: number, offset: number) =>
-    new Promise((resolve) => setTimeout(resolve, Math.max(start + offset - performance.now(), 0)));
-  /** 轮询到条件成立（最多约 5 秒），否则抛错：用它确认锁等待、标记登记等状态已真实出现再继续。 */
-  const until = async (what: string, ok: () => Promise<boolean>) => {
-    for (let i = 0; i < 500 && !(await ok()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(await ok(), what).toBe(true);
-  };
-
   it('F-120 与任职类型删除回查：两侧在途期间同形，审计提交后各新增一条 404 审计', async () => {
     const keys = { range: 'f617c-fly-range', hit: 'f617c-fly-hit' };
-    const { w, deny, lookups, expected, holding, audits, markers } = await setup('inflight', Object.values(keys));
+    const { w, deny, lookups, expected, audits, markers } = await setup('inflight', Object.values(keys));
     /** 另一连接对 approval_instances 持锁到请求返回；在途期间（起点后 400、700ms）各回查一次。 */
     const inFlight = (api: ReturnType<typeof apiWith>, key: string) =>
-      holding('approval_instances', async () => {
+      holding(w, 'approval_instances', async () => {
         const start = performance.now();
         const probes = [400, 700].map(async (offset) => (await at(start, offset), (await lookups(key)).shape));
         await deny(api, key);
@@ -876,10 +1027,11 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
   });
 
   // 只验证两侧回查都真正执行了标记查询：本次标记提交后才锁表，逐个发出回查，各自的会话都卡在持锁会话的标记表读锁上，放锁后同形。
-  // 不比较耗时（删除回查先取字典排他锁，错过解锁间隔会排到下一窗，第 16 轮审查 P2-3），耗时可区分性由下面的慢读用例承担
+  // 命中一侧同时核验办理会话仍持命令锁、卡在审批实例表锁上（复核没被取消）：否则回查拿得到命令锁，“只在拿不到命令锁时跳查”的
+  // 回归也会满足两个等待（第 18 轮审查 P2-2）。不比较耗时（删除回查先取字典排他锁，错过解锁间隔会排到下一窗，第 16 轮审查 P2-3）
   it('回查在途标记时两侧都执行了标记查询：标记表被锁住时两个出口都在等这把锁，放锁后与手写期望同形', async () => {
     const keys = { range: 'f617c-time-range', hit: 'f617c-time-hit' };
-    const { w, deny, lookups, expected, holding, attempts, blockedPids } = await setup('timing', Object.values(keys));
+    const { w, deny, lookups, expected, attempts, phase, blockedPids } = await setup('timing', Object.values(keys));
     // 命中一侧：approval_instances 被锁，复核卡住（命令锁仍持有）；越范围一侧：不锁，业务事务早已退出、命令锁已放
     const sides = {
       hit: { api: () => apiWith(w, detailPage(usingUser(w.hr.id))), table: 'approval_instances' },
@@ -890,20 +1042,35 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       const run = async () => {
         const pending = deny(api(), keys[side]);
         await until('本次办理的在途标记已提交', async () => (await attempts(keys[side])).length === 1);
-        const sent = await holding('command_rejections_in_flight', async () => {
+        // 越范围一侧：确认办理事务已退出、命令锁已放才发回查（命中一侧在表锁里持着命令锁，下面核验）
+        if (!table) await until('办理事务已退出，命令锁已放', async () => (await phase(keys[side])).held === 0);
+        const [sent, failure] = await holding(w, 'command_rejections_in_flight', async () => {
           let first = 0;
-          const probes = lookups(keys[side], true, async () => {
-            await until('F-120 出口在等标记表读锁', async () => (await blockedPids()).length === 1);
-            first = (await blockedPids())[0]!;
-          });
-          await until('删除回查另一个会话也在等', async () => (await blockedPids()).length === 2);
-          expect(await blockedPids(), 'F-120 的会话仍在其中').toContain(first);
-          return { probes };
+          // 发出时就接管拒绝（allSettled），断言失败也先放锁收齐已发出的回查，保留首个断言失败
+          const probes = Promise.allSettled([
+            lookups(keys[side], true, async () => {
+              await until('F-120 出口在等标记表读锁', async () => (await blockedPids()).length === 1);
+              first = (await blockedPids())[0]!;
+            }),
+          ]);
+          const failure = await (async () => {
+            await until('删除回查另一个会话也在等', async () => (await blockedPids()).length === 2);
+            expect(await blockedPids(), 'F-120 的会话仍在其中').toContain(first);
+            if (table)
+              expect(await phase(keys[side]), '办理会话仍持命令锁并卡在审批实例表锁').toMatchObject({
+                held: 1,
+                waits: 1,
+              });
+          })().catch((error: unknown) => error);
+          return [probes, failure] as const;
         });
-        expect((await sent.probes).shape, `${side} 一侧`).toEqual(expected(keys[side]));
+        const [probes] = await sent;
         await pending;
+        if (failure) throw failure;
+        if (probes.status === 'rejected') throw probes.reason;
+        expect(probes.value.shape, `${side} 一侧`).toEqual(expected(keys[side]));
       };
-      await (table ? holding(table, run) : run());
+      await (table ? holding(w, table, run) : run());
     }
   });
 
@@ -912,13 +1079,16 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
   // 仅靠往返次数差（约 1ms）无法过 50ms 的判据，所以用读取变慢放大“少查一次”
   it('回查耗时不靠标记表锁拉齐：持锁复核、慢复核在预算内结束两种阶段与越范围一侧耗时中位数差 < 50ms', async () => {
     const keys = { range: 'f617c-slow-range', held: 'f617c-slow-held', slow: 'f617c-slow-slow' };
-    const { w, deny, lookups, expected, holding, phase, attempts } = await setup('slowread', Object.values(keys));
-    const hit = () => apiWith(w, detailPage(usingUser(w.hr.id)));
+    const { w, deny, lookups, expected, phase, waiting, attempts } = await setup('slowread', Object.values(keys));
+    const rec = watched(database().db);
+    const hit = () => apiWith(w, detailPage(usingUser(w.hr.id)), rec.db);
     /** 三次回查，前后各取阶段（held：持该命令键命令锁的会话数，waits：其中卡在审批实例表锁上的数），每轮后核对这次办理（id）的标记仍是唯一一行。 */
-    const rounds = async (key: string, id: string) => {
+    const rounds = async (key: string, id: string, want: Partial<Stage>) => {
       const out = [];
       for (let i = 0; i < 3; i++) {
         const before = await phase(key);
+        // 回查发起前的阶段取到即核对（F-638）：阶段不对时这一轮采到的耗时证明不了目标阶段，不等到最后统一比
+        expect(before, `${key} 第 ${i + 1} 轮回查发起前的阶段`).toMatchObject(want);
         // 标记读取本身有 80ms 慢读策略：与回查同时读，不多占持锁复核的预算
         const [probe, ids] = await Promise.all([lookups(key, true), attempts(key)]);
         expect(ids, '每轮回查期间这次办理的在途标记仍在').toEqual([id]);
@@ -931,14 +1101,17 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
     const sample = async (key: string, api: ReturnType<typeof apiWith>, mode: 'range' | 'held' | 'slow') => {
       let pending!: Promise<void>;
       let t0 = 0;
+      let pid = 0;
       const begin = () => ((t0 = performance.now()), (pending = deny(api, key)));
       const waitsOnLock = async () => {
         begin();
-        await until('办理事务在等审批实例表锁，且持着命令锁', async () => (await phase(key)).waits === 1);
+        const waited = await waiting(key, t0, 350, () => false);
+        pid = waited!.pid;
         const id = (await attempts(key))[0]!;
-        if (mode === 'held') return { id, probes: await rounds(key, id) };
+        if (mode === 'held') return { id, probes: await rounds(key, id, { held: 1, waits: 1 }) };
         await at(t0, 150);
-        expect((await phase(key)).waits, '放锁前办理事务仍在等表锁（复核没被取消）').toBe(1);
+        // 放锁前仍是同一个会话在等表锁（复核没被取消）
+        expect((await phase(key)).waiters, '放锁前办理事务仍在等表锁（复核没被取消）').toEqual([waited!.pid]);
         expect(performance.now() - t0, '放锁点在复核预算内').toBeLessThan(350);
         return { id, probes: [] };
       };
@@ -948,15 +1121,21 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         begin();
         await at(t0, 150);
         id = (await attempts(key))[0]!;
-        probes = await rounds(key, id);
+        probes = await rounds(key, id, { held: 0 });
       } else {
-        ({ id, probes } = await holding('approval_instances', waitsOnLock));
+        ({ id, probes } = await holding(w, 'approval_instances', waitsOnLock));
       }
       if (mode === 'slow') {
         await until('放锁后办理事务退出，命令锁已放', async () => (await phase(key)).held === 0);
-        probes = await rounds(key, id);
+        probes = await rounds(key, id, { held: 0 });
       }
       await pending;
+      // 慢复核一侧在预算内放锁：对它办理会话的取消一条都不该有（F-638，按会话号认）
+      if (mode === 'slow')
+        expect(
+          rec.calls.filter((call) => call.pid === pid),
+          `${key} 复核没超预算，不该有取消`,
+        ).toEqual([]);
       return { probes };
     };
     // 租户事务会切到 app_user，建 / 删策略须用表属主的直连
@@ -1010,7 +1189,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
     '同键重叠两条不同任务（%s）：两行标记并存，先结束的提交审计后只剩后一笔的，回查两侧仍同形，不回退旧失败',
     async (_name, first, second) => {
       const key = 'f617c-overlap';
-      const { w, task, deny, lookups, expected, settled, holding, audits, markers, attempts, auditPaths } = await setup(
+      const { w, task, deny, lookups, expected, settled, audits, markers, attempts, auditPaths } = await setup(
         'overlap',
         [key],
         60_000,
@@ -1018,7 +1197,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       const other = await otherTask(w);
       await other.apply();
       let firstId: string | undefined;
-      const seen = await holding('approval_instances', async () => {
+      const seen = await holding(w, 'approval_instances', async () => {
         const start = performance.now();
         const launchSecond = async () => {
           await until('第一笔已登记标记', async () => (await markers()) >= 1);
