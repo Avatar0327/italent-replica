@@ -3481,7 +3481,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/late-view.ts#attachLateCommands': ['502ec9330873', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/late-view.ts#codeValues': ['27574875faa3', '8bbc18be2b27'],
   'apps/api/src/modules/employment/late-view.ts#comparePosition': ['c07f9fa9cff2', 'e3b0c44298fc'],
-  'apps/api/src/modules/employment/late-view.ts#draftOf': ['ac87e385223d', 'e3b0c44298fc'],
+  'apps/api/src/modules/employment/late-view.ts#draftOf': ['2f2e8fc6e2ad', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/late-view.ts#inflightReplaysOf': ['d49c3cfd3617', '856762365a44'],
   'apps/api/src/modules/employment/late-view.ts#isOverrideKind': ['543504d3b9f9', 'b5726b95f9a7'],
   'apps/api/src/modules/employment/late-view.ts#loadLateView': ['693188e9924b', '1d033d09fbab'],
