@@ -34,6 +34,8 @@ function rowsOf<T>(result: unknown): T[] {
 
 const RESTORE_TIMEOUT = { timeout: 90_000 };
 
+const TEXT_VALUE = '{"a":[1.2300,0.1,1e+3,-0,4e-324,9007199254740993],"b":{"c":0.50,"d":[10.0,1.5]}}';
+
 describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTORE_TIMEOUT, () => {
   let operator: Awaited<ReturnType<typeof seedOperator>>;
   let a: ProvisionResult;
@@ -76,6 +78,9 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       ).map((r) => r.v),
     );
   }
+
+  /** text-1 这一行 after 的库内文本（jsonb 保留数值的小数位数，`1.2300` 与 `1.23` 的 scale 不同）。 */
+  const textValue = (db: Db, tenantId: string) => tinyValue(db, tenantId, 'text-1');
 
   async function tinyValue(db: Db, tenantId: string, objectId = 'tiny-1') {
     return withTenant(db, tenantId, async (tx) =>
@@ -150,6 +155,10 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       await tx.execute(sql`
         INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
         VALUES (${a.tenant.id}, 'jn.test', 'jn', 'tiny-2', '[4e-324]'::jsonb)`);
+      // 嵌套数组 / 对象里的各种数值写法：尾随零、0.1、-0、指数、次正规数、大整数（第 5 轮 P2-1）
+      await tx.execute(sql`
+        INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
+        VALUES (${a.tenant.id}, 'jn.test', 'jn', 'text-1', ${TEXT_VALUE}::jsonb)`);
     });
     backup = await exportTenantBackup(db, { tenantId: a.tenant.id, codeVersion: 'json-null' }, cmd(operator.id));
   });
@@ -339,6 +348,31 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     await isolated.execute(sql`
       CREATE RULE jn_tiny AS ON INSERT TO audit_events WHERE NEW.object_id = 'tiny-2'
         DO ALSO UPDATE audit_events SET "after" = '[5e-324]'::jsonb WHERE audit_events.id = NEW.id`);
+    const failure = await importTenantBackup(isolated, backup, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BackupIntegrityError);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain('audit_events');
+    expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
+  });
+
+  it('嵌套数值恢复后库内原文逐字相同：1.2300 不变成 1.23，0.1、-0、1e+3、4e-324、大整数一并保真（第 5 轮 P2-1）', async () => {
+    const original = await textValue(testDb().db, a.tenant.id);
+    expect(original).toEqual([expect.stringContaining('1.2300')]);
+    const key = randomBytes(32);
+    const direct = await target();
+    await importTenantBackup(direct, backup, cmd(operator.id));
+    expect(await textValue(direct, a.tenant.id)).toEqual(original);
+    const viaFile = await target();
+    await importTenantBackup(viaFile, openBackup(sealBackup(backup, key), key), cmd(operator.id));
+    expect(await textValue(viaFile, a.tenant.id)).toEqual(original);
+  });
+
+  it('导入过程中目标库把 1.2300 改成 1.23（jsonb 下等价、备份原样）：写后回读失败、指出 audit_events 并整笔回滚（第 5 轮 P2-1）', async () => {
+    const isolated = await target();
+    await isolated.execute(sql`
+      CREATE RULE jn_scale AS ON INSERT TO audit_events WHERE NEW.object_id = 'text-1'
+        DO ALSO UPDATE audit_events SET "after" = replace("after"::text, '1.2300', '1.23')::jsonb
+          WHERE audit_events.id = NEW.id`);
     const failure = await importTenantBackup(isolated, backup, cmd(operator.id)).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(BackupIntegrityError);
     expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
