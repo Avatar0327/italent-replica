@@ -2,6 +2,7 @@ import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand } from '@italent/d
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { AppError } from '../../errors.js';
+import { schedulerAwareContext } from '../approval/context.js';
 import { establishmentAssessment } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo } from './context.js';
 import { loadFieldOrigins, sameValue } from './field-origin-store.js';
@@ -492,6 +493,12 @@ export async function writeLateInflight(tx: Tx, ctx: EmploymentContext, target: 
       sourceVersion.versionNo,
       lateAuditMeta(write.audit ?? audit, fieldNamesOf(write.accepted), write.overrodeManualIntent),
     );
+  }
+  // DEC-1183：审批中的在途申请被按值替换后载荷版本已前进；同事务让在途实例记下新业务版本，否则审批人再批会
+  // APPROVAL_BUSINESS_CHANGED。定时任务落地时操作人是系统调度，按系统接管口径跳过账号检查。只动这张在途单自己的实例，不进触发迟到那张单的任何出口（DEC-1147）。
+  if (target.status === 'in_review' && target.writes.length > 0) {
+    const { refreshBusinessVersion } = await import('../approval/engine.js');
+    await refreshBusinessVersion(tx, schedulerAwareContext(ctx), 'employment', written.businessId);
   }
   return written;
 }
