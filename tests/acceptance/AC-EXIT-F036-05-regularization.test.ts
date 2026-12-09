@@ -24,18 +24,24 @@ const scene = async (withRegularization: boolean) => {
   return { x, reg: withRegularization ? await inFlightRegularization(x, 'hidden') : undefined };
 };
 
-/** 受限审批人批准后能看到的全部公开出口（审批回执、通用详情、离职详情、两类待办）；两份夹具共用 scene() 一处配置。 */
+/**
+ * 受限审批人批准后能看到的全部公开出口：审批回执、通用详情（业务读取）、离职详情、审批待办、生效待办。
+ * 全部走同一个受限身份、同一个授权器（x.read 与 x.activationTodos 共用 scene() 里的 restrict）；
+ * 审批待办也经同一入口读，不再用默认放行的 w.todos。全范围 HR 的读取另列在 hrView() 里，不混进对拍。
+ */
 const outputs = async (x: Scene) => {
   const approval = await x.approve();
+  const reads = await x.reads();
   return {
     approval,
-    business: await x.business(),
-    reads: await x.reads(),
-    todos: await x.w.todos(x.ids.outHead),
-    // 生效待办：同一受限身份、同一授权器读到的失败列表
+    reads,
+    todos: await x.read('/api/tenant/approval/todos'),
     activationTodos: await x.activationTodos(),
   };
 };
+
+/** 全范围 HR（默认放行的授权器）看到的业务详情：只用来确认失败 / 落地的真实结果，不参与受限读者的对拍。 */
+const hrView = async (x: Scene) => ({ business: await x.business() });
 
 /** 两套夹具各自的随机标识、编号换成占位后再比较。 */
 const normalized = (x: Scene, value: unknown): Json => {
@@ -64,9 +70,6 @@ function expectedWhenBlocked(clean: Json): Json {
   const expected = structuredClone(clean);
   const failure = { status: 'failed', failureCount: 1, failureReason: 'EXIT_REGULARIZATION_IN_FLIGHT' };
   const live = { blockedByBusinessId: null, lastAttemptAt: '<time>' };
-  Object.assign(expected.business, { status: 'approved', effectiveDate: '2026-10-06', record: null });
-  expected.business.fields.employType = null;
-  expected.business.activation = { ...failure, ...live };
   Object.assign(expected.reads.generic.body, { status: 'approved' });
   expected.reads.generic.body.activation = { ...failure, ...live };
   Object.assign(expected.reads.exit.body, { status: 'approved' });
@@ -126,12 +129,16 @@ describe('AC-EXIT-F036-05 已接受的披露例外（DEC-1157 Z）：隐藏在�
     const { x, reg } = await scene(true);
     expect((await x.read(`/api/tenant/employment/businesses/${reg!.id}`)).status).toBe(404);
     const before = await writes(x, reg!.id);
-    const { approval, business } = await outputs(x);
+    const { approval, reads } = await outputs(x);
+    const business = reads.generic.body;
     expect(approval.status).toBe(200);
-    expect(business).toMatchObject({
+    // 受限读者读到的业务详情与全范围 HR 读到的，在失败状态上一致
+    const failed = {
       status: 'approved',
       activation: { status: 'failed', failureCount: 1, failureReason: 'EXIT_REGULARIZATION_IN_FLIGHT' },
-    });
+    };
+    expect(business).toMatchObject(failed);
+    expect((await hrView(x)).business).toMatchObject(failed);
     expect((await x.failures()).map(({ trigger, outcome, reason }) => ({ trigger, outcome, reason }))).toEqual([
       { trigger: 'approval', outcome: 'failed', reason: 'EXIT_REGULARIZATION_IN_FLIGHT' },
     ]);
@@ -141,8 +148,9 @@ describe('AC-EXIT-F036-05 已接受的披露例外（DEC-1157 Z）：隐藏在�
 
   it('无隐藏转正：同一审批人批准同一迟到离职，立即 effective', async () => {
     const { x } = await scene(false);
-    const { business } = await outputs(x);
+    const business = (await outputs(x)).reads.generic.body;
     expect(business).toMatchObject({ status: 'effective', activation: null });
+    expect((await hrView(x)).business).toMatchObject({ status: 'effective', activation: null });
     expect(await x.failures()).toEqual([]);
   });
 
@@ -153,13 +161,16 @@ describe('AC-EXIT-F036-05 已接受的披露例外（DEC-1157 Z）：隐藏在�
     const actual = normalized(hidden.x, await outputs(hidden.x));
     expect(mismatches(expected, actual), '表外字段不应有任何差异').toEqual([]);
     expect(actual).toEqual(expected);
-    // 对拍确有覆盖：待办、effects、事件都在被比较的内容里
+    // 对拍确有覆盖：审批待办、生效待办、effects、事件都在被比较的内容里；
+    // 阻断那份离职详情的第一项效果仍是“编制预释放”（审批阶段已发生，与落地与否无关）
     expect(flatten(actual).map(([path]) => path)).toEqual(
       expect.arrayContaining([
         '.activationTodos.body.items.0.activation.failureReason',
         '.reads.exit.body.effects.0.kind',
+        '.todos.status',
       ]),
     );
+    expect(flatten(actual)).toContainEqual(['.reads.exit.body.effects.0.kind', 'establishment_pre_released']);
   });
 
   it('反向自证：有隐藏转正那份只多漏一个名称或备注，对拍也会红', async () => {

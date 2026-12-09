@@ -30,6 +30,27 @@ export const stripIds = (value: unknown): unknown =>
       .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>'),
   );
 
+/** 把响应拍平成 路径 → 叶子值，供“两份响应只有登记的这些路径不同”的整体比较。 */
+export const flatten = (value: unknown, path = '', into: Record<string, unknown> = {}) => {
+  if (Array.isArray(value)) value.forEach((item, i) => flatten(item, `${path}[${i}]`, into));
+  else if (value && typeof value === 'object')
+    for (const [key, item] of Object.entries(value)) flatten(item, path ? `${path}.${key}` : key, into);
+  else into[path] = value;
+  return into;
+};
+
+/** a、b 两份响应里取值不同的路径：{ 路径: [a 的值, b 的值] }；任何一侧缺失记 undefined。 */
+export function differences(a: unknown, b: unknown) {
+  const left = flatten(a);
+  const right = flatten(b);
+  const keys = [...new Set([...Object.keys(left), ...Object.keys(right)])].sort();
+  return Object.fromEntries(
+    keys
+      .filter((key) => JSON.stringify(left[key]) !== JSON.stringify(right[key]))
+      .map((key) => [key, [left[key], right[key]]]),
+  );
+}
+
 /**
  * 离职 L：最后工作日 10-05（计划生效日 10-06），10-10 才批准，所以是迟到离职，区间 [10-06, 10-10)。
  * hidden：区间内再有一条同员工的调动草稿（计划日 10-08，晚于 L 创建）；`hidden` 部门在调入部门（受限范围外），
