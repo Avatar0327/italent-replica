@@ -1554,12 +1554,36 @@ const SESSION_ROUTES: readonly (readonly [string, string, readonly Evidence[]])[
   ),
 ];
 
+/**
+ * 确认链接候选（F-648，DEC-1176）：令牌持有人没有会话，员工信息查看权与数据范围取自确认人挂接的账号
+ * （confirmerCandidateFilter → employeeScope），范围为空 / 无账号 / 无查看权 → 空列表。
+ */
+const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
+  [
+    {
+      perm: `obj:${EMPLOYEE}:view`,
+      facts: ['object:object.* 动作'],
+      at: [
+        call(`${ANSWERING}#route:GET /confirmation/candidates`, 'await confirmerCandidateFilter('),
+        impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const scope = await employeeScope( tx, deps,'),
+        impl(
+          `${S}/sync.ts#employeeScope`,
+          "const canView = await authorize({ ...tenant, action: 'object.view', resource: PERSONNEL_OBJECT, fields: [] });",
+        ),
+        EMPLOYEE_CONST,
+      ],
+    },
+  ],
+  { [`obj:${EMPLOYEE}:view`]: bound(list('survey360.employeeScope'), SCOPE_AT['survey360.confirmerCandidateScope']) },
+);
+
 export const SURVEY360: RequiredTable = {
   ...Object.fromEntries([...ROUTES, ...PR_B_ROUTES].map((r) => [`${r.method} ${BASE}${r.path}`, obligations(r)])),
   ...Object.fromEntries(
     LINKS.map(([method, path, anchor, impls]) => [
       `${method} /api/survey360/link${path === '/' ? '' : path}`,
       [
+        ...(method === 'GET' && path === '/confirmation/candidates' ? CANDIDATE_EMPLOYEE : []),
         {
           perm: 'guard:survey360.linkToken',
           note: '外部评价者凭链接令牌访问，不经成员中间件（DEC-280 / DEC-291 Q2）',

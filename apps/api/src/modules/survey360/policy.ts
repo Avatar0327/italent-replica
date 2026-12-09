@@ -580,7 +580,11 @@ export const SURVEY360_LINK_POLICIES = defineTable('survey360-link', {
     'body',
     byId,
   ),
-  'GET /confirmation/candidates': linkRead('确认链接：候选评价者'),
+  // F-648（DEC-1176）：候选只列确认人自己账号的员工信息数据范围内的人（令牌持有人无会话，范围取自确认人挂接的账号）
+  'GET /confirmation/candidates': all(
+    [linkRead('确认链接：候选评价者'), EMPLOYEE_VIEW],
+    noFields('候选只含姓名 / 部门 / 职务'),
+  ),
   // F-058：本单人员集合（avatarPersonIds：作答任务 / 确认页的评价对象与评价者）里的当前有效头像；集合外、
   // 非 UUID、不存在一律 404（linkRead 内 notFound）
   'GET /avatars/:attachmentId/content': linkRead('作答 / 确认页人员头像：只给本单人员集合的当前头像字节'),
