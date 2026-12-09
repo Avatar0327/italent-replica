@@ -6,7 +6,8 @@
  * - 迁移角色门禁只在超级用户分片跑（需要一个特权连接）；普通角色分片由链路用例证明常规迁移照常成功。
  */
 import { readFileSync } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createPgDb, sql, withPlatform, withTenant } from '@italent/db';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
 import { useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,6 +19,7 @@ import {
   migrateEmptyDatabaseFully,
   queryWithUrl,
   repoRoot,
+  rowsOf,
   runMigrate,
   runNode,
   runNodeAsync,
@@ -35,6 +37,9 @@ const journal = JSON.parse(readFileSync(`${migrationsDir}meta/_journal.json`, 'u
   entries: { tag: string; when: number }[];
 };
 const journalEntries = journal.entries.length;
+const quarantineIndex = journal.entries.findIndex((entry) => entry.tag.endsWith('_contract_inflight_quarantine'));
+const quarantineAt = journal.entries[quarantineIndex]!.when;
+const QUARANTINED = 'CONTRACT_IN_FLIGHT_QUARANTINED';
 const CHECK_SCRIPT = 'scripts/check-first-deploy.mjs';
 
 let restricted = false;
@@ -73,15 +78,76 @@ async function newStructureOldLedger(db: EmptyDatabase): Promise<void> {
   await db.query(`DELETE FROM drizzle.__drizzle_migrations WHERE created_at >= ${cut}`);
 }
 
-/** 拒绝迁移的统一断言：非零退出、不报成功、台账与结构都不变。 */
-async function expectRefusedUnchanged(db: EmptyDatabase, env: Record<string, string>): Promise<void> {
+/** 拒绝迁移的统一断言：非零退出、不报成功、台账与结构都不变。返回本次运行结果，供调用方再核对诊断内容。 */
+async function expectRefusedUnchanged(db: EmptyDatabase, env: Record<string, string>) {
   const before = await ledgerAndStructure(db);
   const result = runMigrate({ DATABASE_URL: db.url, ...env });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('拒绝迁移');
   expect(result.stdout).not.toContain('迁移完成');
   expect(await ledgerAndStructure(db)).toEqual(before);
+  return result;
 }
+
+/**
+ * 结构与台账都停在 0054（0055 待执行，如从分步升级的快照恢复），库里有同一员工、同一合同类型的两份在途合同
+ * （DEC-190 的重复在途组；合成数据）。租户数据经 withTenant 写入：普通角色分片下表属主也受 FORCE RLS 约束。
+ */
+async function stoppedAt0054WithInflight(db: EmptyDatabase): Promise<{ tenantId: string; ids: string[] }> {
+  await migrateEmptyDatabaseBefore(db, '_contract_inflight_quarantine');
+  const tenantId = randomUUID();
+  const [employeeId, typeId, companyId] = [randomUUID(), randomUUID(), randomUUID()];
+  const ids = [randomUUID(), randomUUID()].sort();
+  const own = createPgDb(db.url, { max: 1 });
+  try {
+    await withPlatform(own.db, (tx) =>
+      tx.execute(sql`INSERT INTO tenants (id, code, name) VALUES (${tenantId}, 'jia3-upgrade', '合成租户')`),
+    );
+    await withTenant(own.db, tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO employment_employees (id, tenant_id, code, name)
+        VALUES (${employeeId}, ${tenantId}, 'E-0001', '合成员工')`);
+      await tx.execute(sql`INSERT INTO contract_types (id, tenant_id, code, name)
+        VALUES (${typeId}, ${tenantId}, 'labor', '劳动合同')`);
+      await tx.execute(sql`INSERT INTO contract_companies (id, tenant_id, code, name)
+        VALUES (${companyId}, ${tenantId}, 'company', '合成法人公司')`);
+      for (const [i, id] of ids.entries()) {
+        await tx.execute(sql`INSERT INTO contract_requests
+          (id, tenant_id, employee_id, number, type_id, company_id, term_type, effective_date, end_date,
+            signing_count, operation, mode, status, created_by)
+          VALUES (${id}, ${tenantId}, ${employeeId}, ${`INFLIGHT-${i}`}, ${typeId}, ${companyId}, 'fixed',
+            ${i ? '2027-02-01' : '2027-01-01'}::date, '2027-12-31', 1, 'create', 'application',
+            ${i ? 'in_review' : 'approved'}, ${randomUUID()})`);
+      }
+    });
+  } finally {
+    await own.close();
+  }
+  return { tenantId, ids };
+}
+
+/** 0055 对该租户写下的隔离结果：失败待办（逐条）、隔离审计与 outbox 条数。 */
+async function quarantineOf(db: EmptyDatabase, tenantId: string) {
+  const own = createPgDb(db.url, { max: 1 });
+  try {
+    return await withTenant(own.db, tenantId, async (tx) => ({
+      attempts: rowsOf<{ id: string; kind: string; state: string; error: string }>(
+        await tx.execute(sql`SELECT object_id::text AS id, kind, state, error
+          FROM contract_job_attempts ORDER BY object_id`),
+      ),
+      audits: rowsOf<{ n: number }>(
+        await tx.execute(sql`SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'contract.request.quarantine'`),
+      )[0]!.n,
+      events: rowsOf<{ n: number }>(
+        await tx.execute(sql`SELECT count(*)::int AS n FROM contract_outbox
+          WHERE event_type = 'contract.request.quarantine'`),
+      )[0]!.n,
+    }));
+  } finally {
+    await own.close();
+  }
+}
+const NOTHING_QUARANTINED = { attempts: [], audits: 0, events: 0 };
 
 describe('AC-DEP-jia3 / P2-3：常规迁移拒绝特权角色（超级用户分片）', () => {
   const databases: EmptyDatabase[] = [];
@@ -191,6 +257,36 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
   );
 
   it.skipIf(!adminUrl)(
+    '停在 0054（0055 待执行）且有两条重复在途合同：无开关拒绝、零写入；按手册用特权连接 + 开关执行后两条都进入隔离、0055 入账',
+    async (ctx) => {
+      if (restricted) return ctx.skip();
+      const db = await createEmptyDatabase(adminUrl!);
+      databases.push(db);
+      const { tenantId, ids } = await stoppedAt0054WithInflight(db);
+      expect(await ledgerAndStructure(db)).toEqual([{ n: quarantineIndex, calibrated: true }]);
+      await expectRefusedUnchanged(db, {});
+      expect(await quarantineOf(db, tenantId)).toEqual(NOTHING_QUARANTINED);
+
+      const upgraded = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      expect(upgraded.stderr).toContain('警告');
+      expect(upgraded.status).toBe(0);
+      expect(upgraded.stdout).toContain('迁移完成');
+      expect(await ledgerAndStructure(db)).toEqual([{ n: journalEntries, calibrated: true }]);
+      const [entered] = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations WHERE created_at = ${quarantineAt}`,
+      );
+      expect(entered).toEqual({ n: 1 });
+      // 整组隔离、不选获胜者：两条都有失败待办，各一条审计与 outbox
+      expect(await quarantineOf(db, tenantId)).toEqual({
+        attempts: ids.map((id) => ({ id, kind: 'quarantine', state: 'failed', error: QUARANTINED })),
+        audits: 2,
+        events: 2,
+      });
+    },
+    300_000,
+  );
+
+  it.skipIf(!adminUrl)(
     '升级已经完成（台账完整）后再次打开开关：仍然拒绝',
     async (ctx) => {
       if (restricted) return ctx.skip();
@@ -233,6 +329,33 @@ describe('AC-DEP-jia3 / P2：结构与台账不一致、或停在 0054 之前的
       240_000,
     );
   }
+});
+
+describe('AC-DEP-jia3 / P2-1：库停在 0054、0055 待执行时，表属主连接拒绝（普通角色分片）', () => {
+  let target: EmptyDatabase | undefined;
+  afterAll(async () => {
+    await target?.drop();
+  });
+
+  it.skipIf(!adminUrl)(
+    '两条重复在途合同：app_owner 迁移非零退出、给出 DEC-190 恢复指引，零写入，台账与结构不变（0055 不入账）',
+    async (ctx) => {
+      if (!restricted) return ctx.skip();
+      target = await createEmptyDatabase(adminUrl!);
+      const { tenantId } = await stoppedAt0054WithInflight(target);
+      expect(await ledgerAndStructure(target)).toEqual([{ n: quarantineIndex, calibrated: true }]);
+      expect(await quarantineOf(target, tenantId)).toEqual(NOTHING_QUARANTINED);
+      const envs: Record<string, string>[] = [{}, { MIGRATE_ALLOW_PRIVILEGED_UPGRADE: '1' }];
+      for (const env of envs) {
+        const refused = await expectRefusedUnchanged(target, env);
+        // 受控恢复指引：用专用升级角色并显式打开开关，指向手册的迁移角色小节
+        expect(refused.stderr).toContain('MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1');
+        expect(refused.stderr).toContain('docs/06_部署/01_部署运行手册.md §2.1');
+        expect(await quarantineOf(target, tenantId)).toEqual(NOTHING_QUARANTINED);
+      }
+    },
+    240_000,
+  );
 });
 
 describe('AC-DEP-jia3 / DEC-1177：从空库到第一次带身份调用（普通角色分片）', () => {
