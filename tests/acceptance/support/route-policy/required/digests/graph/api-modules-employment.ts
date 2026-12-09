@@ -5395,6 +5395,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/employment-check.ts#affectsEstablishmentOccupancy',
   ],
   'apps/api/src/modules/employment/late-forward.ts#writeLateInflight': [
+    'apps/api/src/modules/approval/context.ts#schedulerAwareContext',
+    'apps/api/src/modules/approval/engine.ts#refreshBusinessVersion',
     'apps/api/src/modules/employment/forward-store.ts#appendForwardPayload',
     'apps/api/src/modules/employment/forward-store.ts#auditForwardTarget',
     'apps/api/src/modules/employment/forward-store.ts#forwardTargetOrigins',
