@@ -37,7 +37,7 @@ export interface LateWindow {
  */
 async function lateWindowPoint(
   tx: Tx,
-  ctx: EmploymentContext,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
   business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
   plannedEffectiveDate: string,
 ) {
@@ -60,7 +60,7 @@ async function lateWindowPoint(
  */
 export async function lateWindowBlockers(
   tx: Tx,
-  ctx: EmploymentContext,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
   business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
   planned: string,
   executionDate: string,
