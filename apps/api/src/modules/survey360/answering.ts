@@ -11,7 +11,6 @@ import {
   and,
   eq,
   getTenant,
-  getUser,
   isUuid,
   sql,
   survey360Answers,
@@ -768,22 +767,18 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
   const entryOf = tokenEntry(deps);
   module.get('/confirmation/candidates', async (c) => {
     const entry = await entryOf(c);
-    // 账号状态在平台表里，租户事务读不到：先在事务内找到确认人账号，事务外核账号未停用（同租户上下文中间件口径）
-    const bound = await withTenant(deps.db, entry.tenant.tenantId, async (tx) =>
-      confirmerAccount(tx, entry.tenant, (await resolve(tx, entry.locate, 'confirm')).link),
-    );
-    const userId = bound && (await getUser(deps.db, bound))?.status === 'active' ? bound : null;
     return linkRead(
       deps,
       async () => entry,
       'confirm',
       async (tx, link) => {
         // 上级、同事、下级、其他只能从内部员工中选（E3-R19）：只列已挂接组织员工的人员，且限于确认人自己的员工信息
-        // 数据范围（F-648，DEC-1176）；没有可用账号 / 范围时返回空列表，不退回全租户。事务内再核一次账号没换人
+        // 数据范围（F-648，DEC-1176）；没有可用账号 / 范围时返回空列表，不退回全租户。
+        // 各种“没有候选”的情形（没有账号、移出租户、停用、晚挂接、范围为空）走同一条路径：账号核对、范围解析、
+        // 候选查询的次数与顺序都一样，只是谓词为 FALSE，响应与耗时都不泄露是哪一种。
         const q = c.req.query('q')?.trim() ?? '';
-        const same = userId !== null && (await confirmerAccount(tx, entry.tenant, link)) === userId;
-        const scope = same ? await confirmerCandidateFilter(tx, deps, entry.tenant, userId, sql`p`) : null;
-        if (!scope) return { items: [] };
+        const userId = await confirmerAccount(tx, entry.tenant, link);
+        const scope = (await confirmerCandidateFilter(tx, deps, entry.tenant, userId, sql`p`)) ?? sql`FALSE`;
         const items = rows<{ id: string; name: string; department: string | null; position: string | null }>(
           await tx.execute(sql`SELECT p.id, p.name, p.department, p.position FROM survey360_people p
           WHERE ${scope} AND p.name ILIKE ${`%${q}%`} ORDER BY p.name, p.id LIMIT 50`),
