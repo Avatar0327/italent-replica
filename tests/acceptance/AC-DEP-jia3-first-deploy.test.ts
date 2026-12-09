@@ -6,7 +6,7 @@
  * - 迁移角色门禁只在超级用户分片跑（需要一个特权连接）；普通角色分片由链路用例证明常规迁移照常成功。
  */
 import { readFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
 import { useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -30,9 +30,11 @@ import { seedTenantWithMember, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const adminUrl = process.env.TEST_DATABASE_URL;
-const journalEntries = (
-  JSON.parse(readFileSync(`${repoRoot}packages/db/migrations/meta/_journal.json`, 'utf8')) as { entries: unknown[] }
-).entries.length;
+const migrationsDir = `${repoRoot}packages/db/migrations/`;
+const journal = JSON.parse(readFileSync(`${migrationsDir}meta/_journal.json`, 'utf8')) as {
+  entries: { tag: string; when: number }[];
+};
+const journalEntries = journal.entries.length;
 const CHECK_SCRIPT = 'scripts/check-first-deploy.mjs';
 
 let restricted = false;
@@ -42,6 +44,44 @@ beforeAll(async () => {
 
 const objectsIn = (db: EmptyDatabase) =>
   db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_tables WHERE schemaname IN ('public', 'drizzle')`);
+
+/** 台账条数与 0054 建的列是否在：拒绝时两者都不得变化（没有执行任何 DDL，也没有补录台账）。 */
+const ledgerAndStructure = (db: EmptyDatabase) =>
+  db.query<{ n: number; calibrated: boolean }>(
+    `SELECT (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS n,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+        AND table_name = 'permission_admins' AND column_name = 'contract_configuration') AS calibrated`,
+  );
+
+/** 库结构停在 0054 之前，台账却补录了 0054 及之后的记录（如只从旧备份恢复了业务表、保留了新台账）。 */
+async function oldStructureNewLedger(db: EmptyDatabase): Promise<void> {
+  await migrateEmptyDatabaseBefore(db, '_contract_calibration');
+  const cut = journal.entries.findIndex((entry) => entry.tag.endsWith('_contract_calibration'));
+  const rows = journal.entries.slice(cut).map(({ tag, when }) => {
+    const hash = createHash('sha256')
+      .update(readFileSync(`${migrationsDir}${tag}.sql`, 'utf8'))
+      .digest('hex');
+    return `('${hash}', ${when})`;
+  });
+  await db.query(`INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ${rows.join(', ')}`);
+}
+
+/** 库结构已过 0054，台账却只剩 0054 之前的记录（如从旧备份恢复了台账表）。 */
+async function newStructureOldLedger(db: EmptyDatabase): Promise<void> {
+  await migrateEmptyDatabaseFully(db);
+  const cut = journal.entries.find((entry) => entry.tag.endsWith('_contract_calibration'))!.when;
+  await db.query(`DELETE FROM drizzle.__drizzle_migrations WHERE created_at >= ${cut}`);
+}
+
+/** 拒绝迁移的统一断言：非零退出、不报成功、台账与结构都不变。 */
+async function expectRefusedUnchanged(db: EmptyDatabase, env: Record<string, string>): Promise<void> {
+  const before = await ledgerAndStructure(db);
+  const result = runMigrate({ DATABASE_URL: db.url, ...env });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('拒绝迁移');
+  expect(result.stdout).not.toContain('迁移完成');
+  expect(await ledgerAndStructure(db)).toEqual(before);
+}
 
 describe('AC-DEP-jia3 / P2-3：常规迁移拒绝特权角色（超级用户分片）', () => {
   const databases: EmptyDatabase[] = [];
@@ -137,6 +177,20 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
   );
 
   it.skipIf(!adminUrl)(
+    '反向：0054 建的列不在、但台账已有 0054 及之后的记录：开关打开也拒绝，台账与结构不变，0055 不会被跳过还报成功',
+    async (ctx) => {
+      if (restricted) return ctx.skip();
+      const db = await createEmptyDatabase(adminUrl!);
+      databases.push(db);
+      await oldStructureNewLedger(db);
+      expect(await ledgerAndStructure(db)).toEqual([{ n: journalEntries, calibrated: false }]);
+      await expectRefusedUnchanged(db, privileged);
+      await expectRefusedUnchanged(db, {});
+    },
+    240_000,
+  );
+
+  it.skipIf(!adminUrl)(
     '升级已经完成（台账完整）后再次打开开关：仍然拒绝',
     async (ctx) => {
       if (restricted) return ctx.skip();
@@ -151,6 +205,34 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
     },
     300_000,
   );
+});
+
+describe('AC-DEP-jia3 / P2：结构与台账不一致、或停在 0054 之前的库，表属主连接也拒绝（普通角色分片）', () => {
+  const databases: EmptyDatabase[] = [];
+  afterAll(async () => {
+    for (const db of databases) await db.drop();
+  });
+  const cases: Record<string, (db: EmptyDatabase) => Promise<void>> = {
+    '旧结构 + 新台账（迁移器会跳过 0054 / 0055 并报成功）': oldStructureNewLedger,
+    '新结构 + 旧台账（迁移器会重放 0054）': newStructureOldLedger,
+    // 0055 在 FORCE RLS 下扫不到任何租户的行：表属主跑完也是假成功，这次升级须走 DEC-190 的专用升级角色
+    '旧结构 + 旧台账（0054 之前的旧库）': (db) => migrateEmptyDatabaseBefore(db, '_contract_calibration'),
+  };
+
+  for (const [name, prepare] of Object.entries(cases)) {
+    it.skipIf(!adminUrl)(
+      `${name}：app_owner 迁移非零退出、不报成功、台账与结构不变`,
+      async (ctx) => {
+        if (!restricted) return ctx.skip();
+        const db = await createEmptyDatabase(adminUrl!);
+        databases.push(db);
+        await prepare(db);
+        await expectRefusedUnchanged(db, {});
+        await expectRefusedUnchanged(db, { MIGRATE_ALLOW_PRIVILEGED_UPGRADE: '1' });
+      },
+      240_000,
+    );
+  }
 });
 
 describe('AC-DEP-jia3 / DEC-1177：从空库到第一次带身份调用（普通角色分片）', () => {
