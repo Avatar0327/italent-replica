@@ -11,20 +11,27 @@
  *   同键异内容 409；结果未知时按原命令 ID 重试即可查回（P2-9）。
  */
 import { createHash } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, type SQL, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { IdempotencyConflictError, type PlatformCommandMeta, reviveEntityTimestamps } from './platform-command.js';
 import { platformCommandLedger } from './schema/index.js';
 import {
+  assertSupportedFormat,
   BackupIntegrityError,
   type BackupRow,
   backupChecksum,
   foreignKeys,
   ident,
+  type JsonNulls,
+  allJsonColumns,
+  jsonColumns,
   migrationVersion,
+  pinUtc,
   platformAuditIn,
+  readTableWithNulls,
   rowsOf,
   setTenant,
+  tableHash,
   type TenantBackup,
   tenantTables,
   textArray,
@@ -89,12 +96,63 @@ function withoutPendingMessages(table: string, rows: BackupRow[]): { rows: Backu
   return { rows: out, changed };
 }
 
-export async function insertRows(tx: Tx, table: string, rows: readonly BackupRow[]) {
+/**
+ * 分批导入。jsonb_populate_recordset 会把 json / jsonb 列里的 JSON null 变成 SQL NULL（NOT NULL 列还会整体失败，
+ * DEC-1174②），所以这一批里有 JSON null 记录时，改为逐列取值、对记录在案的单元格写回 JSON null；没有记录的批保持原语句。
+ * suffix 接在语句末尾（ON CONFLICT 等）。
+ */
+export async function insertRows(
+  tx: Tx,
+  table: string,
+  rows: readonly BackupRow[],
+  nulls: JsonNulls = {},
+  suffix: SQL = sql``,
+) {
   for (let i = 0; i < rows.length; i += INSERT_BATCH) {
-    const batch = JSON.stringify(rows.slice(i, i + INSERT_BATCH));
-    await tx.execute(sql`
-      INSERT INTO ${ident(table)} SELECT * FROM jsonb_populate_recordset(NULL::${ident(table)}, ${batch}::jsonb)`);
+    const slice = rows.slice(i, i + INSERT_BATCH);
+    const marked = slice.map((_, k) => nulls[String(i + k)] ?? []);
+    if (marked.every((m) => m.length === 0)) {
+      const batch = JSON.stringify(slice);
+      await tx.execute(sql`
+        INSERT INTO ${ident(table)}
+        SELECT * FROM jsonb_populate_recordset(NULL::${ident(table)}, ${batch}::jsonb) ${suffix}`);
+    } else {
+      await insertWithJsonNulls(tx, table, slice, marked, suffix);
+    }
   }
+}
+
+async function insertWithJsonNulls(
+  tx: Tx,
+  table: string,
+  rows: readonly BackupRow[],
+  marked: readonly string[][],
+  suffix: SQL,
+) {
+  const columns = rowsOf<{ name: string }>(
+    await tx.execute(sql`
+      SELECT a.attname::text AS name FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = ${table} AND a.attnum > 0 AND NOT a.attisdropped
+       ORDER BY a.attnum`),
+  ).map((c) => c.name);
+  const jsonTypes = new Map((await jsonColumns(tx, table)).map((c) => [c.name, c.type]));
+  const value = (name: string) => {
+    const type = jsonTypes.get(name);
+    return type
+      ? sql`CASE WHEN jsonb_exists(e.v->'n', ${name}::text) THEN 'null'::${sql.raw(type)} ELSE rec.${ident(name)} END`
+      : sql`rec.${ident(name)}`;
+  };
+  const items = JSON.stringify(rows.map((r, k) => ({ r, n: marked[k] })));
+  await tx.execute(sql`
+    INSERT INTO ${ident(table)} (${sql.join(
+      columns.map((c) => ident(c)),
+      sql`, `,
+    )})
+    SELECT ${sql.join(columns.map(value), sql`, `)}
+      FROM jsonb_array_elements(${items}::jsonb) WITH ORDINALITY AS e(v, ord),
+           LATERAL jsonb_populate_record(NULL::${ident(table)}, e.v->'r') AS rec
+     ORDER BY e.ord ${suffix}`);
 }
 
 /**
@@ -103,9 +161,7 @@ export async function insertRows(tx: Tx, table: string, rows: readonly BackupRow
  */
 async function assertImportable(tx: Tx, backup: TenantBackup, names: readonly string[]) {
   const { manifest } = backup;
-  if (manifest.format !== 'italent-tenant-backup' || manifest.formatVersion !== 1) {
-    throw new BackupIntegrityError('FORMAT_UNSUPPORTED', '不支持的备份格式');
-  }
+  assertSupportedFormat(backup);
   const target = await migrationVersion(tx);
   if (target.count !== manifest.migration.count || target.lastHash !== manifest.migration.lastHash) {
     throw new BackupIntegrityError(
@@ -131,6 +187,14 @@ async function assertImportable(tx: Tx, backup: TenantBackup, names: readonly st
     if (rows.some((row) => row.tenant_id !== tenantId)) {
       throw new BackupIntegrityError('FOREIGN_ROW', `${table} 含有其他租户的行`);
     }
+  }
+  // 按表内容哈希：行数与租户都对得上时，再逐表核内容（备份文件里有人改了行并重算整体校验和，也逃不过）
+  const claimed = Object.keys(manifest.tableHashes ?? {});
+  const drifted = [...new Set([...Object.keys(backup.tables), ...claimed])].filter(
+    (table) => manifest.tableHashes?.[table] !== tableHash(backup.tables[table] ?? [], backup.jsonNulls?.[table]),
+  );
+  if (drifted.length > 0) {
+    throw new BackupIntegrityError('TABLE_HASH_MISMATCH', `备份内容与清单里的表哈希不一致：${drifted.join('、')}`);
   }
 }
 
@@ -188,7 +252,8 @@ export async function importTenantBackup(
     const names = await tenantTables(tx);
     await assertImportable(tx, backup, names);
     await setTenant(tx, tenantId);
-    const { rowCounts, unknownEvents } = await writeRows(tx, backup, names);
+    const { rowCounts, unknownEvents, written } = await writeRows(tx, backup, names);
+    await verifyWrittenTables(tx, tenantId, written);
     await advanceSequences(tx);
     const isolation = await isolationIn(tx, tenantId, backup, true);
     if (!isolation.ok)
@@ -214,34 +279,38 @@ export async function importTenantBackup(
 }
 
 async function writeRows(tx: Tx, backup: TenantBackup, names: readonly string[]) {
+  const nulls = backup.jsonNulls ?? {};
   const fks = await foreignKeys(tx, names);
   for (const fk of fks) await tx.execute(sql`ALTER TABLE ${ident(fk.table)} DROP CONSTRAINT ${ident(fk.name)}`);
   for (const table of names) await tx.execute(sql`ALTER TABLE ${ident(table)} DISABLE TRIGGER USER`);
 
-  const accounts = JSON.stringify(backup.platform.users);
-  await tx.execute(sql`
-    INSERT INTO users SELECT * FROM jsonb_populate_recordset(NULL::users, ${accounts}::jsonb)
-    ON CONFLICT (id) DO NOTHING`);
+  await insertRows(tx, 'users', backup.platform.users, nulls['platform.users'], sql`ON CONFLICT (id) DO NOTHING`);
   // P2-5：隔离库的系统预置一律按备份时点的值写回（含目标库迁移带来的默认值）
-  await tx.execute(sql`
-    INSERT INTO system_settings SELECT * FROM jsonb_populate_recordset(NULL::system_settings,
-      ${JSON.stringify(backup.platform.systemSettings)}::jsonb)
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, description = EXCLUDED.description,
-      overridable = EXCLUDED.overridable, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at`);
+  await insertRows(
+    tx,
+    'system_settings',
+    backup.platform.systemSettings,
+    nulls['platform.system_settings'],
+    sql`ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, description = EXCLUDED.description,
+      overridable = EXCLUDED.overridable, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at`,
+  );
   const restoring = backup.platform.tenants.map((t) => ({
     ...t,
     status: 'restoring',
     revision: Number(t.revision) + 1,
   }));
-  await insertRows(tx, 'tenants', restoring);
+  await insertRows(tx, 'tenants', restoring, nulls['platform.tenants']);
 
   let unknownEvents = 0;
   const rowCounts: Record<string, number> = {};
+  const written: Record<string, string> = {};
   for (const table of names) {
     const { rows, changed } = withoutPendingMessages(table, backup.tables[table] ?? []);
     unknownEvents += changed;
-    await insertRows(tx, table, rows);
+    await insertRows(tx, table, rows, nulls[table]);
     rowCounts[table] = rows.length;
+    // 期望哈希按“实际写入的行”算：pending 改记 unknown 的表与清单哈希本就不同，其余表与清单一致（写入前已核）
+    written[table] = tableHash(rows, nulls[table]);
   }
 
   for (const table of names) await tx.execute(sql`ALTER TABLE ${ident(table)} ENABLE TRIGGER USER`);
@@ -249,7 +318,24 @@ async function writeRows(tx: Tx, backup: TenantBackup, names: readonly string[])
   for (const fk of fks) {
     await tx.execute(sql`ALTER TABLE ${ident(fk.table)} ADD CONSTRAINT ${ident(fk.name)} ${sql.raw(fk.definition)}`);
   }
-  return { rowCounts, unknownEvents };
+  return { rowCounts, unknownEvents, written };
+}
+
+/**
+ * 写入后从库里读回每张表，按同一规范化序列化算内容哈希，与实际写入的内容比对（只比行数发现不了值被改写，
+ * 如 JSON null 变 SQL NULL）。不一致的表名全部列出；调用方事务内执行，抛错即整笔回滚、隔离环境保持为空。
+ */
+async function verifyWrittenTables(tx: Tx, tenantId: string, expected: Record<string, string>) {
+  await pinUtc(tx);
+  const drifted: string[] = [];
+  const jsonByTable = await allJsonColumns(tx);
+  for (const [table, hash] of Object.entries(expected)) {
+    const read = await readTableWithNulls(tx, table, tenantId, jsonByTable.get(table) ?? []);
+    if (tableHash(read.rows, read.nulls) !== hash) drifted.push(table);
+  }
+  if (drifted.length > 0) {
+    throw new BackupIntegrityError('TABLE_HASH_MISMATCH', `导入后表内容与备份不一致：${drifted.join('、')}`);
+  }
 }
 
 export interface IsolationReport {
