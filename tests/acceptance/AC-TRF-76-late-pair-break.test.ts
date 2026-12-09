@@ -144,10 +144,12 @@ async function scene(
       ifMatch: instance.revision,
       body: {},
     });
-  const retry = async () =>
+  /** replay：同键同 If-Match 的原样重放（第 3 轮 P2-4）；缺省每次新键、取当前 revision。 */
+  const retry = async (replay?: { readonly key: string; readonly revision: number }) =>
     api.request('POST', `${BASE}/businesses/${own.id}/activation/retry`, {
       ...w.as(w.hr.id),
-      ifMatch: (await w.business(own.id)).revision,
+      ifMatch: replay?.revision ?? (await w.business(own.id)).revision,
+      ...(replay ? { idempotencyKey: replay.key } : {}),
       body: {},
     });
   /** L 的状态与激活失败记录（触发、原因、明细，按尝试顺序）。 */
@@ -240,6 +242,40 @@ describe('AC-TRF-76 部门传播后后序业务部门 / 职位不成对：L 整�
       for (const activation of [detail, listed]) {
         expect(activation).toMatchObject(generic);
         expect(activation).not.toHaveProperty('details');
+      }
+    },
+  );
+
+  it.each(['inflight', 'landed'] as const)(
+    '第 3 轮 P2-4：重试回执的成对提示经同一投影出口；撤销 D 的范围后同键重放，与同一读者的详情、待办一致，不再带提示（%s）',
+    async (later) => {
+      const x = await scene(database().db, `f640-r3-4-${later}`, later);
+      const approved = await x.approve();
+      expect(approved.status, await approved.clone().text()).toBe(200);
+      const replay = { key: `f640-r3-4-key-${later}`, revision: (await x.s.w.business(x.own.id)).revision };
+      const first = await x.retry(replay);
+      expect(first.status, await first.clone().text()).toBe(200);
+      const hinted = { status: 'failed', failureReason: 'REBUILD_REQUIRED' };
+      const firstActivation = (await first.json()).activation as Record<string, unknown>;
+      expect(firstActivation).toMatchObject({ ...hinted, details: { pairBroken: true, hint: expect.any(String) } });
+      expect(JSON.stringify(firstActivation), '回执不外露目标标识').not.toContain('pairTarget');
+
+      // 只收回 D 的范围，L 自身的读写权限不动：同键同请求重放。
+      x.restrict([x.target]);
+      const replayed = await x.retry(replay);
+      expect(replayed.status, await replayed.clone().text()).toBe(200);
+      const replayActivation = (await replayed.json()).activation as Record<string, unknown>;
+      const detail = (await x.read(`/businesses/${x.own.id}`)).activation;
+      const listed = (
+        (await x.read('/activation-todos')).items as unknown as { id: string; activation: object }[]
+      ).find(({ id }) => id === x.own.id)?.activation;
+      for (const [name, activation] of [
+        ['重放回执', replayActivation],
+        ['详情', detail],
+        ['待办', listed],
+      ] as const) {
+        expect(activation, name).toMatchObject(hinted);
+        expect(activation, name).not.toHaveProperty('details');
       }
     },
   );

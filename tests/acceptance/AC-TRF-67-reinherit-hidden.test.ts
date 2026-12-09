@@ -88,38 +88,43 @@ async function scene(name: string, hiddenDraft: boolean, anchor = false) {
   return { s, late, draftId, read };
 }
 
-/** 读者看到的 L 工作地：来源接口给出的有效值与写入者，加上台账里最后一条来源行的种类。 */
-async function placeOf({ s, late, read }: Awaited<ReturnType<typeof scene>>) {
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+/**
+ * 读者看到的 L 的全部来源：来源接口的每一行（有效值、写入者、origin 全部字段，只把两个世界里不同的编号归一）
+ * 加上台账里 L 的每一条来源行（字段、种类）。第 3 轮起不再只比工作地一个字段的值与种类（review r2）。
+ */
+async function originsOf({ s, late, read }: Awaited<ReturnType<typeof scene>>) {
   const response = await read(`/businesses/${late.id}/field-origins`);
   expect(response.status, await response.clone().text()).toBe(200);
-  const rows = (
-    (await response.json()) as { fields: { fieldCode: string; value: unknown; origin: { kind: string } | null }[] }
-  ).fields;
-  const row = rows.find(({ fieldCode }) => fieldCode === 'preset:place')!;
+  const body = (await response.json()) as { fields: { fieldCode: string; value: unknown }[] };
   const ledger = (await landingState(database().db, s.w.tenant.id, s.person.id)).origins
-    .filter(({ id, field }) => id === late.id && field === 'preset:place')
-    .map(({ kind }) => kind);
-  // 台账首行是 L 建单时的继承；之后的行按序，最后一行决定当前来源。
-  return { value: row.value, kind: row.origin?.kind, lastLedger: ledger.at(-1) };
+    .filter(({ id }) => id === late.id)
+    .map(({ field, kind }) => ({ field, kind }));
+  const normalized = JSON.parse(JSON.stringify({ body, ledger }).replaceAll(UUID, '<id>')) as typeof body & {
+    ledger: typeof ledger;
+  };
+  const place = normalized.fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;
+  return { all: normalized, place };
 }
 
 describe('AC-TRF-67 DEC-975 不命中的隐藏草稿不改变 L 的来源（F-640 ②）', () => {
   it('有 / 无隐藏草稿：L 的工作地值与来源（含 origin.kind）逐字相同，草稿直读 404', async () => {
     const without = await scene('without', false);
     const withDraft = await scene('with', true);
-    const expected = { value: '原地点', kind: 'hr-record', lastLedger: 'hr-record' };
-    expect(await placeOf(without)).toEqual(expected);
+    const bare = await originsOf(without);
+    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'hr-record' } });
     expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
-    expect(await placeOf(withDraft)).toEqual(expected);
+    expect(await originsOf(withDraft)).toEqual(bare);
     expect((await withDraft.s.fieldsOf(withDraft.late.id)).place).toBe('原地点');
   });
 
   it('序列锚点：L 保存的旧序列与前驱不同，但实际规划里序列重算后一致，不命中的隐藏草稿仍不改 L 的来源（P2-3）', async () => {
     const without = await scene('anchor-without', false, true);
     const withDraft = await scene('anchor-with', true, true);
-    const expected = { value: '原地点', kind: 'hr-record', lastLedger: 'hr-record' };
-    expect(await placeOf(without)).toEqual(expected);
+    const bare = await originsOf(without);
+    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'hr-record' } });
     expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
-    expect(await placeOf(withDraft)).toEqual(expected);
+    expect(await originsOf(withDraft)).toEqual(bare);
   });
 });

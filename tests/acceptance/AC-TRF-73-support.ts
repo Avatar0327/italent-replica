@@ -27,8 +27,11 @@ export async function operatorScene(
    * 'none'：迟到但区间内既没有已落地目标也没有草稿（DEC-1158 成对对照的“没有 D”一侧）。
    */
   candidate: boolean | 'regularization' | 'none' = false,
-  /** true：L 提交之前先落一条区间内已生效的独立业务（10-07 直接调动，不填字段、全部继承），它是已落地的候选（P2-4）。 */
-  landed = false,
+  /**
+   * true：L 提交之前先落一条区间内已生效的独立业务（10-07 直接调动，不填字段、全部继承），它是已落地的候选（P2-4）。
+   * { place }：同上，但显式写工作地（第 3 轮 P2-3：隐藏的已落地 D 显式写的值，不得改变 L 的公开结果）。
+   */
+  landed: boolean | { readonly place: string } = false,
 ) {
   const w = await approvalWorld(db, label);
   const probation = candidate === 'regularization';
@@ -118,7 +121,12 @@ export async function operatorScene(
       await w.json<{ id: string }>(
         await w.request(w.hr.id, 'POST', `${EMP}/employees/${employee.id}/businesses`, {
           ifMatch: current.revision,
-          body: { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-07', fields: {} },
+          body: {
+            kind: 'transfer',
+            mode: 'direct',
+            effectiveDate: '2026-10-07',
+            fields: typeof landed === 'object' ? { place: landed.place } : {},
+          },
         }),
         201,
       )
@@ -146,11 +154,14 @@ export async function operatorScene(
     expect(fromHire.length).toBeGreaterThanOrEqual(2);
     expect(fromHire.every(({ targets }) => targets === 0)).toBe(true);
   }
+  const explicitPlace = typeof landed === 'object' ? landed.place : undefined;
   for (const id of targetIds) {
-    expect((await w.business(id)).fields).toMatchObject({ departmentId: from, place: '原地点' });
+    const own = id === landedId && explicitPlace;
+    expect((await w.business(id)).fields).toMatchObject({ departmentId: from, place: own || '原地点' });
     const origins = before.origins.filter((origin) => origin.id === id);
     expect(origins.length).toBeGreaterThan(0);
-    if (!chain) expect([...new Set(origins.map(({ kind }) => kind))]).toEqual([id === landedId ? 'inherit' : 'copy']);
+    if (!chain && !own)
+      expect([...new Set(origins.map(({ kind }) => kind))]).toEqual([id === landedId ? 'inherit' : 'copy']);
   }
 
   w.setNow(AT);

@@ -38,9 +38,14 @@ export async function traceOf(db: Db, x: Scene, id: string) {
   });
 }
 
-/** 受限审批人同意 → 受限 HR 重试 → 受限读者看申请详情与待办：全部公开出口的回执。 */
-export async function publicReceipt(x: Scene, label: string) {
-  x.restrict([x.to]);
+/** 受限审批人同意 → 受限 HR 重试 → 受限读者看申请详情、待办与字段来源：全部公开出口的回执。 */
+export async function publicReceipt(
+  x: Scene,
+  label: string,
+  /** approver：审批同意时的附加限制（如某个字段无写权，让审批先失败、再由 HR 重试真正进入重建，第 3 轮 P2-3）。 */
+  options: { readonly approver?: Parameters<Scene['restrict']>[1] } = {},
+) {
+  x.restrict([x.to], options.approver);
   const approved = await x.w.json<InstanceView>(await x.approve());
   x.restrict([x.to]);
   const retried = await x.retry();
@@ -48,12 +53,14 @@ export async function publicReceipt(x: Scene, label: string) {
   x.restrict([x.to], { currentEmployment: false, entry: true });
   const detail = await x.read(`/businesses/${x.application.id}`);
   const todos = await x.read('/activation-todos');
+  const origins = await x.read(`/businesses/${x.application.id}/field-origins`);
   return normalized(
     {
       approved,
       retry: { status: retried.status, body: retryBody },
       detail: { status: detail.status, body: await detail.json() },
       todos: { status: todos.status, body: await todos.json() },
+      origins: { status: origins.status, body: await origins.json() },
       failures: await x.failures(),
       business: await x.business(),
     },

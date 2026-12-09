@@ -3,67 +3,16 @@
  * 超限与区间内记录超限同一口径：记 REBUILD_REQUIRED（truncated: true），审批照常完成，零写入——不是裸的 PAYLOAD_TOO_LARGE
  * 让审批整体失败。在途候选由真实草稿批量复制出 999 条（保留约束，同员工同周期）。
  */
-import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
+import { cloneDraft, FIRST_ID, LAST_ID } from './AC-TRF-68-clone-support.js';
 import { publicReceipt, traceOf } from './AC-TRF-68-receipt-support.js';
 import { operatorScene, ruleFailure } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
-
-/** 业务 ID 排序的两端（uuid 按字节比较）：隐藏候选放在最前 / 最后，固定它与“前 1001 条”截断边界的相对位置。 */
-const FIRST_ID = '00000000-0000-4000-8000-000000000000';
-const LAST_ID = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
-
-/**
- * 复制真实草稿的最新载荷版本与最新状态事件 `count` 份（独立业务 ID，其余列原样保留）。
- * `ids` 指定各份的业务 ID（排序位置）；`departmentId` 把副本的部门改成另一个部门（受限角色看不到的候选）。
- */
-async function cloneDraft(
-  db: ReturnType<typeof database>['db'],
-  tenantId: string,
-  draftId: string,
-  count: number,
-  options: { ids?: readonly string[]; departmentId?: string } = {},
-) {
-  const copies = JSON.stringify(
-    Array.from({ length: count }, (_, n) => ({
-      b: options.ids?.[n] ?? randomUUID(),
-      p: randomUUID(),
-      e: randomUUID(),
-      n: n + (options.ids ? 500000 : 0),
-    })),
-  );
-  const department = options.departmentId ? sql`, 'department_id', ${options.departmentId}::uuid` : sql``;
-  const rows = sql`jsonb_to_recordset(${copies}::jsonb) AS c(b uuid, p uuid, e uuid, n int)`;
-  await withTenant(db, tenantId, async (tx) => {
-    const insert = (table: string, source: ReturnType<typeof sql>, replacements: ReturnType<typeof sql>) =>
-      tx.execute(sql`INSERT INTO ${sql.identifier(table)}
-        SELECT (jsonb_populate_record(NULL::${sql.identifier(table)}, to_jsonb(s) || ${replacements})).*
-        FROM (${source}) s CROSS JOIN ${rows}`);
-    await insert(
-      'employment_business_objects',
-      sql`SELECT * FROM employment_business_objects WHERE tenant_id=${tenantId} AND id=${draftId}::uuid`,
-      sql`jsonb_build_object('id', c.b)`,
-    );
-    await insert(
-      'employment_payload_versions',
-      sql`SELECT * FROM employment_payload_versions WHERE tenant_id=${tenantId} AND business_id=${draftId}::uuid
-        ORDER BY version_no DESC LIMIT 1`,
-      sql`jsonb_build_object('id', c.p, 'business_id', c.b${department})`,
-    );
-    await insert(
-      'employment_state_events',
-      sql`SELECT * FROM employment_state_events WHERE tenant_id=${tenantId} AND business_id=${draftId}::uuid
-        ORDER BY event_no DESC LIMIT 1`,
-      sql`jsonb_build_object('id', c.e, 'business_id', c.b, 'payload_version_id', c.p,
-        'event_seq', 1000000 + c.n)`,
-    );
-  });
-}
 
 it('AC-TRF-68 已落地 1 + 在途 1000 超过上限 1000：审批完成，记 REBUILD_REQUIRED（truncated），零写入', async () => {
   const db = database().db;
