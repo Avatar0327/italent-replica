@@ -54,9 +54,10 @@ export interface LedgerFilter {
 
 /**
  * 在职（试用 / 正式，内部员工与实习生）员工名下签订、续签产生的合同：一行一次签订（F-647，DEC-1174②）。
- * 变更 / 编辑导入会作废或终止原版本、另插一条新版本（previous_contract_id 指向原版本，签订次数不变），
- * 所以一次签订取链上没有同次签订后继的现行版本；续签是下一次签订（签订次数不同），各占一行不被吞掉。
- * 操作类型取这次签订的 create / renew 申请；没有申请单的存量合同（导入）按签订计。
+ * 变更 / 编辑导入作废或终止原版本、另插新版本并记一条 contract_changes，所以一次签订取链上没有变更后继的现行版本；
+ * 连续变更时中间版本已作废，仍以变更记录判定被替代，不看后继的状态。
+ * 续签是新的签订、不进 contract_changes，各占一行。不用签订次数分辨签订：变更合同类型后续签，两者次数可以相同。
+ * 操作类型取现行版本所属签订的 create / renew 申请（同根、版本号不大于现行版本的最近一条）；没有申请单的存量合同按 create。
  */
 function ledgerFrom(ctx: AccessContext, asOf: string, filter: LedgerFilter): SQL {
   const number = filter.number ? sql` AND k.number ILIKE ${like(filter.number)}` : sql``;
@@ -64,16 +65,16 @@ function ledgerFrom(ctx: AccessContext, asOf: string, filter: LedgerFilter): SQL
   return sql`FROM employment_employees e ${employeeJoins(ctx, asOf)}
     JOIN contract_records k ON k.tenant_id=e.tenant_id AND k.employee_id=e.id
       AND NOT k.deleted AND k.status<>'void' AND k.approval_status='effective'
-      AND NOT EXISTS (SELECT 1 FROM contract_records nx
-        WHERE nx.tenant_id=k.tenant_id AND nx.employee_id=k.employee_id
-        AND nx.previous_contract_id=k.id AND nx.signing_count=k.signing_count
-        AND NOT nx.deleted AND nx.status<>'void' AND nx.approval_status='effective')
+      AND NOT EXISTS (SELECT 1 FROM contract_changes ch
+        JOIN contract_records nx ON nx.tenant_id=ch.tenant_id AND nx.id=ch.after_contract_id
+        WHERE ch.tenant_id=k.tenant_id AND ch.before_contract_id=k.id
+        AND NOT nx.deleted AND nx.approval_status='effective')
     LEFT JOIN LATERAL (SELECT q.operation FROM contract_requests q
       JOIN contract_records g ON g.tenant_id=q.tenant_id AND g.id=q.result_id
       WHERE q.tenant_id=k.tenant_id AND q.employee_id=k.employee_id AND q.status='effective'
         AND q.operation IN ('create','renew') AND g.root_contract_id=k.root_contract_id
-        AND g.signing_count=k.signing_count
-      ORDER BY g.version_no, g.id LIMIT 1) q ON true
+        AND g.version_no<=k.version_no
+      ORDER BY g.version_no DESC, g.id LIMIT 1) q ON true
     LEFT JOIN contract_types kt ON kt.tenant_id=k.tenant_id AND kt.id=k.type_id
     LEFT JOIN contract_companies kc ON kc.tenant_id=k.tenant_id AND kc.id=k.company_id
     WHERE e.tenant_id=${ctx.tenantId} AND ${personScope(ctx)}
