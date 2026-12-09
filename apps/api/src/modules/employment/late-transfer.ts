@@ -74,23 +74,8 @@ export async function lateWindowBlockers(
   return { blockers: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-/**
- * 同一窗口、同一可见过滤的完整成员（不截断）：只在 SQL 里聚合成 jsonb 标识数组，供失败尝试保存“这次实际纳入的拦路项”
- * （F-036 §6.4，DEC-1147）；读侧按读者当前范围对这份集合投影，与失败之后窗口里的增删改无关。
- */
-export async function lateWindowMembers(
-  tx: Tx,
-  ctx: Pick<EmploymentContext, 'tenantId'>,
-  business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
-  planned: string,
-  executionDate: string,
-  visibleTo?: ModuleScope,
-): Promise<SQL> {
-  const window = await lateWindowRows(tx, ctx, business, planned, executionDate, visibleTo);
-  return sql`(SELECT COALESCE(jsonb_agg(w.id ORDER BY w."effectiveDate", w.id), '[]'::jsonb) FROM (${window}) w)`;
-}
-
-async function lateWindowRows(
+/** 窗口查询本体（不排序、不截断）：截断取样与条件 h 失败时的完整成员聚合（late-rebuild.ts）共用。 */
+export async function lateWindowRows(
   tx: Tx,
   ctx: Pick<EmploymentContext, 'tenantId'>,
   business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,

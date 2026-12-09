@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQL } from 'drizzle-orm';
-import type { Tx } from '@italent/db';
+import { sql, type Tx } from '@italent/db';
 import { addDays, resolveLateExecution, resolveLateLeave, tenantLocalDate } from '@italent/domain';
 import { defaultAuthorizer, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
@@ -13,7 +13,7 @@ import { auditEmployment } from './context.js';
 import {
   LATE_WINDOW_LIMIT,
   lateWindowBlockers,
-  lateWindowMembers,
+  lateWindowRows,
   postponeLateTransfer,
   type LateWindow,
 } from './late-transfer.js';
@@ -115,7 +115,8 @@ export async function exitRebuildMembers(
 ): Promise<SQL | undefined> {
   const { plannedEffectiveDate: p, executionDate: a } = failure.detail ?? {};
   if (failure.reason !== REBUILD_REQUIRED || typeof p !== 'string' || typeof a !== 'string') return undefined;
-  return lateWindowMembers(tx, ctx, business, p, a, exitWindowScope(landingActor(ctx, options)));
+  const window = await lateWindowRows(tx, ctx, business, p, a, exitWindowScope(landingActor(ctx, options)));
+  return sql`(SELECT COALESCE(jsonb_agg(w.id ORDER BY w."effectiveDate", w.id), '[]'::jsonb) FROM (${window}) w)`;
 }
 
 /** F-036 §10.2：条件 h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
