@@ -77,8 +77,10 @@ function summarize(text) {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return `body: ${typeof data}`;
   const parts = [`字段 ${Object.keys(data).length} 个`];
   if (Array.isArray(data.items)) parts.push(`items[${data.items.length}]`);
-  if (UUID.test(data.id)) parts.push(`id=${data.id}`);
-  if (UUID.test(data.tenant?.id)) parts.push(`tenant.id=${data.tenant.id}`);
+  // 先判类型：UUID.test 会把非字符串隐式转换，对象的 toString 可能抛错或被构造成任意文本
+  const uuid = (value) => typeof value === 'string' && UUID.test(value);
+  if (uuid(data.id)) parts.push(`id=${data.id}`);
+  if (uuid(data.tenant?.id)) parts.push(`tenant.id=${data.tenant.id}`);
   if (['active', 'suspended'].includes(data.status)) parts.push(`status=${data.status}`);
   const code = data.code ?? data.error?.code;
   if (KNOWN_CODES.has(code)) parts.push(`code=${code}`);

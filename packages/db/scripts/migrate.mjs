@@ -1,4 +1,5 @@
 // 对 DATABASE_URL 指向的库执行全部迁移：pnpm db:migrate
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
@@ -19,40 +20,67 @@ try {
   fail(error.message);
 }
 
-// DEC-190 例外的前置：库里已有迁移记录，且 0054（_contract_calibration）建的对象实际不在。
-// 按库里的真实对象判定（0054 第一条语句加的列），不看台账时间戳：台账会被截断、补录或重建。
-async function isPre0054Upgrade() {
+// Drizzle 只拿台账最新的 created_at 与 journal 的 when 比较，决定执行还是跳过 0054 / 0055
+const { entries } = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'));
+const calibrationAt = entries.find((entry) => entry.tag.endsWith('_contract_calibration'))?.when;
+if (typeof calibrationAt !== 'number') fail('迁移目录的 journal 里没有 0054_contract_calibration，无法做 DEC-190 判定');
+const at0054 = (passed) => (passed ? '已过 0054' : '停在 0054 之前');
+
+// DEC-190 的两份证据分别读：台账（迁移器据此跳过或重放）与库结构（0054 第一条语句加的列）。
+// 台账会被截断、补录或单独恢复，业务表也会单独从旧备份恢复，所以两边各自判定，不拿一边代替另一边。
+async function readMigrationState() {
   const [{ present }] = await client`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
-  if (!present) return false;
-  const [{ recorded, applied }] = await client`SELECT
-    EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations) AS recorded,
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
-      AND table_name = 'permission_admins' AND column_name = 'contract_configuration') AS applied`;
-  return recorded && !applied;
+  const [ledger] = present
+    ? await client`SELECT count(*)::int AS rows, max(created_at)::text AS latest FROM drizzle.__drizzle_migrations`
+    : [{ rows: 0, latest: null }];
+  const [{ structure }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'permission_admins'
+      AND column_name = 'contract_configuration') AS structure`;
+  const recorded = ledger.rows > 0;
+  return { recorded, ledger: recorded && Number(ledger.latest) >= calibrationAt, structure };
 }
 
-// 迁移角色口径（手册 §2.1）：常规迁移必须用表属主 app_owner（非超级用户、无 BYPASSRLS），特权连接在任何 DDL 之前拒绝；
-// 唯一例外是 DEC-190 的 0054 之前旧库升级：须显式设 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1，且库里确有 0054 之前的迁移记录。
-async function assertMigrationRole() {
+const MANUAL = 'docs/06_部署/01_部署运行手册.md §2.1';
+
+// 迁移角色口径（手册 §2.1），全部判定都在任何 DDL 之前：
+// 1) 台账与结构任一方向不一致，任何角色都拒绝：迁移器会跳过 0054 / 0055 报成功，或重放 0054 半途失败；
+// 2) 0054 之前的旧库只能按 DEC-190 用特权角色并显式设 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1：
+//    表属主受 FORCE RLS 约束，0055 扫不到任何租户的行，跑完也是假成功；
+// 3) 其余情况必须用表属主 app_owner（非超级用户、无 BYPASSRLS），特权连接拒绝。
+async function assertMigrationAllowed() {
+  const state = await readMigrationState();
+  if (state.ledger !== state.structure) {
+    throw new Error(
+      `迁移台账${at0054(state.ledger)}、库结构${at0054(state.structure)}，两者不一致，拒绝迁移（未执行任何 DDL）：` +
+        `请先查明台账或业务表是否从不同时点的备份恢复（${MANUAL}）。`,
+    );
+  }
+  const pre0054Upgrade = state.recorded && !state.ledger;
   const [role] = await client`SELECT current_user AS name, (rolsuper OR rolbypassrls) AS privileged
     FROM pg_roles WHERE rolname = current_user`;
-  if (!role?.privileged) return;
-  if (process.env.MIGRATE_ALLOW_PRIVILEGED_UPGRADE === '1' && (await isPre0054Upgrade())) {
+  if (!role?.privileged) {
+    if (!pre0054Upgrade) return;
+    throw new Error(
+      `库停在 0054 之前，迁移连接角色 ${role?.name} 受 FORCE RLS 约束，拒绝迁移（未执行任何 DDL）：` +
+        `这次升级须按 DEC-190 用专用升级角色并设置 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1（${MANUAL}）。`,
+    );
+  }
+  if (process.env.MIGRATE_ALLOW_PRIVILEGED_UPGRADE === '1' && pre0054Upgrade) {
     console.warn(
       `警告：迁移连接角色 ${role.name} 是超级用户或带 BYPASSRLS；本次按 DEC-190 例外升级 0054 之前的旧库，` +
-        '升级后请改回表属主 app_owner（见 docs/06_部署/01_部署运行手册.md §2.1）。',
+        `升级后请改回表属主 app_owner（见 ${MANUAL}）。`,
     );
     return;
   }
   throw new Error(
     `迁移连接角色 ${role.name} 是超级用户或带 BYPASSRLS，拒绝迁移（未执行任何 DDL）：请改用表属主 app_owner` +
-      '（docs/06_部署/01_部署运行手册.md §2.1）。仅 0054 之前的旧库升级（DEC-190）可在设置 ' +
+      `（${MANUAL}）。仅 0054 之前的旧库升级（DEC-190）可在设置 ` +
       'MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1 后用特权角色执行。',
   );
 }
 
 try {
-  await assertMigrationRole();
+  await assertMigrationAllowed();
   await migrate(drizzle(client), { migrationsFolder });
   console.log('迁移完成');
 } catch (error) {
