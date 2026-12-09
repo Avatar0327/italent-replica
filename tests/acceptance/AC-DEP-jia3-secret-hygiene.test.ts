@@ -4,13 +4,23 @@
  * - 格式错误的连接串 / 地址：迁移脚本、平台命令行、首次检查脚本、签名请求脚本的输出都不得带出其中的内容；
  * - 目标库连接串只认环境变量 TARGET_DATABASE_URL：--target-url 的各种写法（带口令、编码后的口令键、重复、等号形式）一律拒绝；
  * - 签名头不再打印：由 scripts/dev-identity-request.mjs 在进程内签名并发请求，输出里没有签名；
- * - 手册不让操作者把机密敲进终端（here-doc 写环境文件）或把生成的密钥打到终端。
+ * - 手册不让操作者把机密敲进终端（here-doc 写环境文件）或把生成的密钥打到终端；
+ * - 第 4 轮：读机密类环境变量只走共用函数（静态守卫）；API 启动、部署检查同样不回显；
+ *   两个带签名的脚本不跟随重定向、不打印响应体与 ETag 原文（只打状态、revision 与结构摘要）。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
 import { describe, expect, it } from 'vitest';
-import { runMigrate, runNode, runNodeAsync, runPlatformCli, startFakeApi } from './support/jia3-deploy.js';
+import {
+  repoRoot,
+  runMigrate,
+  runNode,
+  runNodeAsync,
+  runPlatformCli,
+  startApi,
+  startFakeApi,
+} from './support/jia3-deploy.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const MARK = `mark${uniqueSuffix().replaceAll('-', '')}`;
@@ -51,6 +61,47 @@ describe('AC-DEP-jia3 / P0：格式错误的连接串不回显', () => {
     expect(result.status).toBe(1);
     expect(output(result)).toContain('API_BASE_URL');
     expect(output(result)).not.toContain(MARK);
+  });
+
+  it('部署检查脚本：DATABASE_URL 格式错误 → 非零退出，输出里没有原值', async () => {
+    const result = await runNodeAsync(['scripts/check-deploy-target.mjs', '--phase=pre-enable', '--app-role=app'], {
+      DATABASE_URL: malformed('postgres'),
+    });
+    expect(result.status).not.toBe(0);
+    expect(output(result)).toContain('DATABASE_URL');
+    expect(output(result)).not.toContain(MARK);
+  });
+
+  it('API 进程（手册 §2.5 的 server 入口）：DATABASE_URL 格式错误 → 启动失败，日志里没有原值', async () => {
+    const started = startApi({ DATABASE_URL: malformed('postgres'), DEV_IDENTITY_SECRET: 'x'.repeat(40) });
+    const message = await started.then(
+      async (api) => (await api.stop(), '启动成功'),
+      (error: Error) => error.message,
+    );
+    expect(message).toContain('DATABASE_URL');
+    expect(message).not.toContain(MARK);
+  });
+});
+
+describe('AC-DEP-jia3 / P0：读机密类环境变量只走共用函数（静态守卫）', () => {
+  const SHARED = ['apps/api/src/secret-env.ts', 'scripts/lib/secret-env.mjs'];
+  const SECRET_READ =
+    /(process\.env|\benv)(\.|\[\s*['"])(DATABASE_URL|TARGET_DATABASE_URL|APP_DATABASE_URL|API_BASE_URL|DEV_IDENTITY_SECRET|BACKUP_ENCRYPTION_KEY)\b|process\.env\[\s*[a-z]/;
+
+  it('apps/api/src、packages/db、scripts 里除共用函数外，没有直接读连接串 / 签名密钥 / 备份密钥的地方', () => {
+    const offenders: string[] = [];
+    for (const dir of ['apps/api/src', 'packages/db/src', 'packages/db/scripts', 'scripts']) {
+      for (const file of readdirSync(`${repoRoot}${dir}`, { recursive: true, encoding: 'utf8' })) {
+        const path = `${dir}/${file}`;
+        if (!/\.(ts|mjs|js)$/.test(file) || file.includes('node_modules') || SHARED.includes(path)) continue;
+        readFileSync(`${repoRoot}${path}`, 'utf8')
+          .split('\n')
+          .forEach((line, index) => {
+            if (!/^\s*(\/\/|\*|\/\*)/.test(line) && SECRET_READ.test(line)) offenders.push(`${path}:${index + 1}`);
+          });
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });
 
@@ -101,8 +152,13 @@ describe('AC-DEP-jia3 / P0：签名由脚本在进程内完成，终端与进程
     expect(existsSync(new URL('../../scripts/dev-identity-headers.mjs', import.meta.url))).toBe(false);
   });
 
-  it('脚本带身份发请求并只打印状态、ETag 与响应体；方法、路径、头、体都原样转发', async () => {
-    const api = await startFakeApi(() => ({ status: 200, body: { value: 'ok' }, headers: { etag: '"3"' } }));
+  it('脚本带身份发请求；方法、路径、头、体原样转发；只打印状态、revision 与结构摘要，不打印响应体与 ETag 原文', async () => {
+    const signature = devIdentityHeaders(secret, userId)['x-dev-identity-signature']!;
+    const api = await startFakeApi(() => ({
+      status: 200,
+      body: { items: [1, 2], echo: signature, value: 'body-text' },
+      headers: { etag: '"3"', 'x-echo': signature },
+    }));
     try {
       const result = await runNodeAsync(
         [script, 'PUT', '/api/tenant/settings/x', '-H', 'If-Match: 3', '-H', 'x-tenant-id: t-1'],
@@ -111,9 +167,10 @@ describe('AC-DEP-jia3 / P0：签名由脚本在进程内完成，终端与进程
       );
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('HTTP 200');
-      expect(result.stdout).toContain('"3"');
-      expect(result.stdout).toContain('"value":"ok"');
-      const signature = devIdentityHeaders(secret, userId)['x-dev-identity-signature']!;
+      expect(result.stdout).toContain('revision: 3');
+      expect(result.stdout).toContain('items[2]');
+      expect(output(result)).not.toContain('body-text');
+      expect(output(result)).not.toContain('"3"');
       expect(output(result)).not.toContain(signature);
       expect(output(result)).not.toContain(secret);
       expect(api.requests).toHaveLength(1);
@@ -129,6 +186,29 @@ describe('AC-DEP-jia3 / P0：签名由脚本在进程内完成，终端与进程
       await api.close();
     }
   });
+
+  it.each([['scripts/dev-identity-request.mjs', 'GET', '/x'], ['scripts/check-first-deploy.mjs']])(
+    '%s：API 返回跨源重定向 → 非零退出，不向第二个源发请求，输出里没有签名',
+    async (...args) => {
+      const sink = await startFakeApi(() => ({ status: 200, body: {} }));
+      const api = await startFakeApi(() => ({ status: 302, body: {}, headers: { location: `${sink.baseUrl}/steal` } }));
+      try {
+        const result = await runNodeAsync(args, {
+          API_BASE_URL: api.baseUrl,
+          IDENTITY_USER_ID: userId,
+          FIRST_OPERATOR_USER_ID: userId,
+          DEV_IDENTITY_SECRET: secret,
+        });
+        expect(result.status).toBe(1);
+        expect(output(result)).toContain('重定向');
+        expect(sink.requests).toHaveLength(0);
+        expect(output(result)).not.toContain(devIdentityHeaders(secret, userId)['x-dev-identity-signature']!);
+        expect(output(result)).not.toContain(secret);
+      } finally {
+        await Promise.all([api.close(), sink.close()]);
+      }
+    },
+  );
 
   it('响应不是 2xx 时退出码非零（调用方不会把 4xx / 5xx 当成功）；缺变量与格式错误都不回显', async () => {
     const api = await startFakeApi(() => ({ status: 403, body: { code: 'FORBIDDEN' } }));
@@ -173,6 +253,10 @@ describe('AC-DEP-jia3 / P0：手册不让机密经过终端', () => {
       expect(/<<-?\s*'?\w+'?/.test(block) && /(DATABASE_URL|SECRET|KEY)=/.test(block)).toBe(false);
     }
     expect(manual).toContain('install -m 600 /dev/null');
+  });
+
+  it('手册不给“把连接串填进交互命令”的模板：目标库连接串只从环境文件载入', () => {
+    expect(manual).not.toMatch(/export\s+\w*DATABASE_URL=/);
   });
 
   it('生成随机密钥的 openssl rand 必须直接写入受限文件，不能输出到终端', () => {
