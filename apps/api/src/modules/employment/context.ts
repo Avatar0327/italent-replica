@@ -29,7 +29,7 @@ import { authorizeEmploymentResult } from '../permission/employment-replay.js';
 import { trimEmploymentManagerReferences } from '../transfer/response-disclosure.js';
 import { recordAudit } from '../../audit/record.js';
 import { discloseAssessmentConflictReceipt } from './assessment-conflict-disclosure.js';
-import { isEmploymentRecordVisible, visibleEmploymentRecords } from './visibility.js';
+import { isEmploymentRecordVisible } from './visibility.js';
 import { takeReceiptNames, withReceiptNames, type ReceiptNames } from './receipt-names.js';
 export type { EmploymentContext } from './types.js';
 export { pageQuery, revision, uuidParam } from '../job/context.js';
@@ -473,14 +473,13 @@ export async function trimEmploymentResponse(
   const objectCode = ctx.objectCode ?? EMPLOYMENT_OBJECT;
   const viewable = await getModuleViewableFields(deps, ctx, objectCode);
   value = await projectActivationFailures(deps, value, failureProjection(ctx, viewable, frozen));
+  if (ctx.scope && !ctx.scope.all) value = hidePredecessors(value);
   if (viewable === undefined) return withEmploymentFormNames(deps, ctx, value, names);
-  const visibleBefore = await visiblePreviousRecords(deps, ctx, value);
   const trim = (record: unknown): unknown => {
     if (Array.isArray(record)) return record.map(trim);
     if (!record || typeof record !== 'object') return record;
     const source = record as Record<string, unknown>;
     const result: Record<string, unknown> = {};
-    let hidePrevious = false;
     for (const [key, field] of Object.entries(source)) {
       if (key === 'items') result.items = trim(field);
       else if (key === 'fields' && !Array.isArray(field))
@@ -492,11 +491,8 @@ export async function trimEmploymentResponse(
           Object.entries((field ?? {}) as Record<string, unknown>).filter(([id]) => viewable.has(`custom:${id}`)),
         );
       else if (key === 'record') result.record = trim(field);
-      else if (key === 'before') {
-        const allowed = visibleBefore(source);
-        result.before = allowed ? trim(field) : null;
-        hidePrevious = !allowed;
-      } else if ((key === 'changes' || key === 'wholeRecordSkips') && Array.isArray(field))
+      else if (key === 'before') result.before = trim(field);
+      else if ((key === 'changes' || key === 'wholeRecordSkips') && Array.isArray(field))
         // DEC-120 的整条跳过提醒与 changes 同形，字段值同样按可见字段裁剪；reason 是协议元数据。
         result[key] = field.map((change) => {
           const current = change as Record<string, unknown> & { fields?: { field: string }[] };
@@ -525,9 +521,6 @@ export async function trimEmploymentResponse(
         });
       else if (PROTOCOL_KEYS.has(key) || viewable.has(key)) result[key] = field;
     }
-    // 前驱不可见时前驱标识一并置空。放在循环之后才与键序无关：回执按键排序（重放的 jsonb 也是）时 before 在
-    // previousRecordId 之前，在循环里置空会被后面的通用分支用原值写回（DEC-996）。
-    if (hidePrevious && Object.hasOwn(source, 'previousRecordId')) result.previousRecordId = null;
     return result;
   };
   // Flat employee/configuration DTOs use the shared helper; nested employment DTOs require field-level traversal.
@@ -539,64 +532,18 @@ export async function trimEmploymentResponse(
 }
 
 /**
- * 链上一条与本条同属一名员工，按 DEC-177 判断（员工当前在范围内即可见）；“使用用户”维度按前驱记录自己的创建者
- * 判断（PR #76 P3-1）。整份响应批量查询一次，不逐条回表。
+ * 受限读者（范围不是“看全部”）一律看不到前驱标识与变更前快照（DEC-1190，设计 §11.13）。判定只按读者范围：
+ * 不能按“链上有没有读者看不见的记录”来定，否则同权限、同值的两条链（有 / 没有隐藏的 D）会返回不同结果，
+ * 也不能把可见的 H 冒充成 L 的真实前驱。结构与 trim 一致：只穿过数组、items、record。
  */
-async function visiblePreviousRecords(deps: TenantRouteDeps, ctx: EmploymentContext, value: unknown) {
-  type Before = { fields?: { departmentId?: string | null } } | null | undefined;
-  const scope = ctx.scope;
-  const key = (record: Record<string, unknown>) =>
-    `${String(record.employeeId)}|${String(record.previousRecordId ?? '')}|${
-      (record.before as Before)?.fields?.departmentId ?? ''
-    }`;
-  if (!scope || scope.all) return () => true;
-  const targets = new Map<string, { employeeId: string; departmentId: string | null; previousId: string | null }>();
-  const collect = (node: unknown): void => {
-    if (Array.isArray(node)) return node.forEach(collect);
-    if (!node || typeof node !== 'object') return;
-    const record = node as Record<string, unknown>;
-    const before = record.before as Before;
-    if (before && typeof record.employeeId === 'string')
-      targets.set(key(record), {
-        employeeId: record.employeeId,
-        departmentId: before.fields?.departmentId ?? null,
-        previousId: typeof record.previousRecordId === 'string' ? record.previousRecordId : null,
-      });
-    collect(record.items);
-    collect(record.record);
-  };
-  collect(value);
-  const list = [...targets.entries()];
-  if (!list.length) return () => false;
-  const visible = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-    const creators = await previousCreators(
-      tx,
-      ctx,
-      list.map(([, target]) => target.previousId),
-    );
-    const subjects = list.map(([, target]) => ({
-      ...target,
-      creatorId: target.previousId ? (creators.get(target.previousId) ?? null) : null,
-    }));
-    return visibleEmploymentRecords(tx, ctx.tenantId, scope, subjects);
-  });
-  const allowed = new Set(list.filter((_, index) => visible[index]).map(([id]) => id));
-  return (record: Record<string, unknown>) => allowed.has(key(record));
-}
-
-/** 只有范围含“使用用户”维度时才需要前驱创建者。 */
-async function previousCreators(tx: Tx, ctx: EmploymentContext, ids: (string | null)[]) {
-  const unique = [...new Set(ids.filter((id): id is string => !!id))];
-  if (!unique.length || !ctx.scope?.terms?.some((term) => term.dimension === 'using_user')) return new Map();
-  const result = await tx.execute(sql`
-    SELECT p.id::text AS id, ${employmentCreator(ctx.tenantId, sql`p.id`, true)} AS creator
-    FROM unnest(${`{${unique.join(',')}}`}::uuid[]) AS p(id)
-  `);
-  const rows = (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as {
-    id: string;
-    creator: string | null;
-  }[];
-  return new Map(rows.map((row) => [row.id, row.creator]));
+function hidePredecessors(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(hidePredecessors);
+  if (!node || typeof node !== 'object') return node;
+  const result = { ...(node as Record<string, unknown>) };
+  for (const key of ['items', 'record'] as const) if (key in result) result[key] = hidePredecessors(result[key]);
+  if ('before' in result) result.before = null;
+  if ('previousRecordId' in result) result.previousRecordId = null;
+  return result;
 }
 
 export function queryDate(c: Context, ctx: EmploymentContext): string {
