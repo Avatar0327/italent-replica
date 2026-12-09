@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createPgDb, isUuid, sql } from '@italent/db';
+import { connectionUrl, missingEnv } from './lib/secret-env.mjs';
 
 const MONTH = /^(\d{4})-(\d{2})-01$/;
 const FAR = '9999-12-01';
@@ -119,13 +120,12 @@ export async function seedInsurancePlans(db, tenantId, plans) {
 
 async function main(argv) {
   const [tenantId, file] = argv;
-  const url = process.env.DATABASE_URL;
-  if (!tenantId || !file || !url) {
+  if (!tenantId || !file || missingEnv(['DATABASE_URL']).length > 0) {
     console.error('用法：DATABASE_URL=… node … scripts/seed-insurance-plans.mjs <租户ID> <方案.json>');
     process.exitCode = 2;
     return;
   }
-  const handle = createPgDb(url, { max: 1, applicationName: 'seed-insurance-plans' });
+  const handle = createPgDb(connectionUrl('DATABASE_URL'), { max: 1, applicationName: 'seed-insurance-plans' });
   try {
     const receipt = await seedInsurancePlans(handle.db, tenantId, JSON.parse(readFileSync(file, 'utf8')));
     console.log(JSON.stringify(receipt));

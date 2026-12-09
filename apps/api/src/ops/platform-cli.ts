@@ -23,6 +23,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createPgDb, type Db, type DbHandle, exportTenantBackup, sql, openBackup, sealBackup } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
+import { connectionUrl, secretEnv } from '../secret-env.js';
 import { bootstrapOperator } from './bootstrap-operator.js';
 import { openRestoredTenant, restoreTenant } from '../modules/platform/restore.js';
 import { rebindCalcFormulas } from '../modules/talent-review/calc-rebind-command.js';
@@ -35,7 +36,7 @@ function required(name: string, value: string | undefined): string {
 }
 
 function backupKey(): Buffer {
-  const key = Buffer.from(required('BACKUP_ENCRYPTION_KEY', process.env.BACKUP_ENCRYPTION_KEY), 'base64');
+  const key = Buffer.from(required('BACKUP_ENCRYPTION_KEY', secretEnv('BACKUP_ENCRYPTION_KEY')), 'base64');
   if (key.length !== 32) throw new Error('BACKUP_ENCRYPTION_KEY 须为 base64 编码的 32 字节');
   return key;
 }
@@ -60,19 +61,9 @@ async function withDb<T>(url: string, fn: (handle: DbHandle) => Promise<T>): Pro
   }
 }
 
-/** 连接串只从环境变量读；格式错误只报变量名，不回显原值（URL 解析异常会把整串连同口令带出来）。 */
+/** 连接串只从环境变量读；格式错误只报变量名（共用函数 secret-env.ts）。 */
 function connectionUrlFromEnv(name: 'DATABASE_URL' | 'TARGET_DATABASE_URL'): string {
-  const value = required(name, process.env[name]);
-  let protocol = '';
-  try {
-    protocol = new URL(value).protocol;
-  } catch {
-    // 落到下面统一报错
-  }
-  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
-    throw new Error(`环境变量 ${name} 格式不正确（应为 postgres:// 开头的完整连接串；出于安全不显示其内容）`);
-  }
-  return value;
+  return required(name, connectionUrl(name));
 }
 
 /** 命令行里任何 --target-url 写法（含 --target-url=…）一律拒绝：目标库只认环境变量 TARGET_DATABASE_URL。 */

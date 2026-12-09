@@ -220,10 +220,10 @@ describe('AC-DEP-jia3 / DEC-1174①-A：手册、命令与示例配置不漂移'
     expect(manual).toContain('另开一个终端');
   });
 
-  it('P2-4：F-27 继任主体的请求体是 { "value": <用户 UUID> }，并先读 ETag 填 If-Match', () => {
+  it('P2-4：F-27 继任主体的请求体是 { "value": <用户 UUID> }，并先读脚本输出的 revision 填 If-Match', () => {
     const f27 = section('### 3.1', '### 3.2');
     expect(f27).toContain('{"value":"<用户 UUID>"}');
-    expect(f27).toContain('ETag');
+    expect(f27).toContain('revision:');
     expect(f27).toContain('If-Match');
     expect(f27).not.toContain('体为该用户 ID');
   });

@@ -1,12 +1,10 @@
 /**
- * 甲-3 第 3 轮 P0：机密不进终端、不进进程参数，且所有读取机密的入口行为一致。
- * 同一类问题第三轮仍在换出口出现（第 1 轮进参数、第 2 轮进终端回显），所以这里按“出口”逐个给反例：
- * - 格式错误的连接串 / 地址：迁移脚本、平台命令行、首次检查脚本、签名请求脚本的输出都不得带出其中的内容；
- * - 目标库连接串只认环境变量 TARGET_DATABASE_URL：--target-url 的各种写法（带口令、编码后的口令键、重复、等号形式）一律拒绝；
- * - 签名头不再打印：由 scripts/dev-identity-request.mjs 在进程内签名并发请求，输出里没有签名；
- * - 手册不让操作者把机密敲进终端（here-doc 写环境文件）或把生成的密钥打到终端；
- * - 第 4 轮：读机密类环境变量只走共用函数（静态守卫）；API 启动、部署检查同样不回显；
- *   两个带签名的脚本不跟随重定向、不打印响应体与 ETag 原文（只打状态、revision 与结构摘要）。
+ * 甲-3 P0：机密不进终端、不进进程参数，所有读取机密的入口行为一致。同一类问题换出口反复出现（进参数、进终端回显、
+ * 驱动异常带出原值、重定向带走签名），所以按“出口”逐个给反例，并用静态守卫禁止别处直接读机密类环境变量：
+ * - 格式错误的连接串 / 地址：迁移、平台命令行、API 启动、部署检查、首次检查、签名请求脚本都不回显原值；
+ * - 目标库连接串只认环境变量 TARGET_DATABASE_URL，--target-url 的各种写法一律拒绝；
+ * - 签名在脚本进程内完成，不打印；带签名的脚本不跟随重定向，只打状态、revision 与结构摘要；
+ * - 手册不让操作者把机密敲进终端（here-doc 写环境文件、export 连接串）或把生成的密钥打到终端。
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -73,8 +71,8 @@ describe('AC-DEP-jia3 / P0：格式错误的连接串不回显', () => {
   });
 
   it('API 进程（手册 §2.5 的 server 入口）：DATABASE_URL 格式错误 → 启动失败，日志里没有原值', async () => {
-    const started = startApi({ DATABASE_URL: malformed('postgres'), DEV_IDENTITY_SECRET: 'x'.repeat(40) });
-    const message = await started.then(
+    const env = { DATABASE_URL: malformed('postgres'), DEV_IDENTITY_SECRET: 'x'.repeat(40) };
+    const message = await startApi(env).then(
       async (api) => (await api.stop(), '启动成功'),
       (error: Error) => error.message,
     );
@@ -89,18 +87,20 @@ describe('AC-DEP-jia3 / P0：读机密类环境变量只走共用函数（静态
     /(process\.env|\benv)(\.|\[\s*['"])(DATABASE_URL|TARGET_DATABASE_URL|APP_DATABASE_URL|API_BASE_URL|DEV_IDENTITY_SECRET|BACKUP_ENCRYPTION_KEY)\b|process\.env\[\s*[a-z]/;
 
   it('apps/api/src、packages/db、scripts 里除共用函数外，没有直接读连接串 / 签名密钥 / 备份密钥的地方', () => {
-    const offenders: string[] = [];
-    for (const dir of ['apps/api/src', 'packages/db/src', 'packages/db/scripts', 'scripts']) {
-      for (const file of readdirSync(`${repoRoot}${dir}`, { recursive: true, encoding: 'utf8' })) {
-        const path = `${dir}/${file}`;
-        if (!/\.(ts|mjs|js)$/.test(file) || file.includes('node_modules') || SHARED.includes(path)) continue;
+    const dirs = ['apps/api/src', 'packages/db/src', 'packages/db/scripts', 'scripts'];
+    const files = dirs.flatMap((dir) =>
+      readdirSync(`${repoRoot}${dir}`, { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f}`),
+    );
+    const offenders = files
+      .filter((path) => /\.(ts|mjs|js)$/.test(path) && !path.includes('node_modules') && !SHARED.includes(path))
+      .flatMap((path) =>
         readFileSync(`${repoRoot}${path}`, 'utf8')
           .split('\n')
-          .forEach((line, index) => {
-            if (!/^\s*(\/\/|\*|\/\*)/.test(line) && SECRET_READ.test(line)) offenders.push(`${path}:${index + 1}`);
-          });
-      }
-    }
+          .map((line, index) =>
+            !/^\s*(\/\/|\*|\/\*)/.test(line) && SECRET_READ.test(line) ? `${path}:${index + 1}` : '',
+          )
+          .filter(Boolean),
+      );
     expect(offenders).toEqual([]);
   });
 });

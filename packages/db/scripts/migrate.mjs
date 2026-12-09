@@ -19,11 +19,8 @@ const migrationsFolder = fileURLToPath(new URL('../migrations', import.meta.url)
 const applicationName = `italent-api:${process.env.APP_VERSION?.trim() || 'dev'}`;
 const client = postgres(url, { max: 1, onnotice: () => undefined, connection: { application_name: applicationName } });
 
-/**
- * DEC-190 例外的前置：库里已有迁移记录，且实际还没执行到 0054（journal 里 _contract_calibration 那一条）。
- * 按台账里最新一条的 created_at（= 迁移执行器写入的 journal when）与 0054 的 when 比，而不是数台账行数：
- * 行数会被截断、补录或重建台账扭曲，版本时间戳才对应“实际迁移到哪一版”。
- */
+// DEC-190 例外的前置：库里已有迁移记录且实际还没执行到 0054（_contract_calibration）。
+// 按台账最新一条的 created_at 与 0054 的 when 比，而不是数行数（行数会被截断、补录或重建台账扭曲）。
 async function isPre0054Upgrade() {
   const { entries } = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'));
   const cut = entries.find((entry) => entry.tag.endsWith('_contract_calibration'));
@@ -33,11 +30,8 @@ async function isPre0054Upgrade() {
   return latest !== null && Number(latest) < cut.when;
 }
 
-/**
- * 迁移角色口径（手册 §2.1）：常规迁移必须用表属主 app_owner（非超级用户、无 BYPASSRLS），建出的表才归它，
- * 之后 platform-cli（拒绝特权角色）与升级才能继续用同一个角色。特权连接在执行任何 DDL 之前就拒绝；
- * 唯一例外是 DEC-190 的 0054 之前旧库升级，须显式设 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1，且库里确有 0054 之前的迁移记录。
- */
+// 迁移角色口径（手册 §2.1）：常规迁移必须用表属主 app_owner（非超级用户、无 BYPASSRLS），特权连接在任何 DDL 之前拒绝；
+// 唯一例外是 DEC-190 的 0054 之前旧库升级：须显式设 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1，且库里确有 0054 之前的迁移记录。
 async function assertMigrationRole() {
   const [role] = await client`SELECT current_user AS name, (rolsuper OR rolbypassrls) AS privileged
     FROM pg_roles WHERE rolname = current_user`;

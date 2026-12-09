@@ -2,14 +2,14 @@
 // 首次部署的鉴权检查（甲-3，DEC-1177；docs/06_部署/01_部署运行手册.md §2.5）。
 // 对已启动的 API 做两次真实 HTTP 调用，按状态码与响应体判定，而不是 curl 式的“连得上就算成功”：
 //   1) 不带身份调平台接口 → 必须 401；
-//   2) 带第一位平台运营的身份调同一接口 → 必须 200，且响应体恰为 { "items": [] }（刚部署的空库没有任何命令失败记录，
-//      也不应有别的形状；非空或多出字段都说明连的不是预期的新库或接口形状变了）。
+//   2) 带第一位平台运营的身份调同一接口 → 必须 200，且响应体恰为 { "items": [] }（空库没有命令失败记录；
+//      非空或多出字段说明连的不是预期的新库或接口形状变了）。不跟随重定向（3xx 即未通过）。
 // 机密只从环境变量读（命令行参数会出现在进程列表里）：
 //   API_BASE_URL            已启动的 API 地址，如 http://127.0.0.1:3000
 //   FIRST_OPERATOR_USER_ID  platform:bootstrap-operator 输出里的 userId
 //   DEV_IDENTITY_SECRET     与 API 进程相同的开发身份签名密钥（签名在本进程内完成，不外传、不打印）
 // 只输出结论与状态码；通过退出码 0，任何一项不符或连不上都输出“首次部署检查未通过”并退出码 1。
-import { fail, httpBase, missingEnv, signIdentity } from './lib/secret-env.mjs';
+import { fail, httpBase, missingEnv, requestNoRedirect, secretEnv, signIdentity } from './lib/secret-env.mjs';
 
 const PATH = '/api/platform/command-failures';
 const REQUIRED = ['API_BASE_URL', 'FIRST_OPERATOR_USER_ID', 'DEV_IDENTITY_SECRET'];
@@ -26,12 +26,12 @@ try {
   fail(error.message);
 }
 const userId = process.env.FIRST_OPERATOR_USER_ID;
-const signature = signIdentity(process.env.DEV_IDENTITY_SECRET, userId);
+const signature = signIdentity(secretEnv('DEV_IDENTITY_SECRET'), userId);
 const failures = [];
 
 async function call(headers) {
   try {
-    const response = await fetch(`${base}${PATH}`, { headers, signal: AbortSignal.timeout(10_000) });
+    const response = await requestNoRedirect(`${base}${PATH}`, { headers, signal: AbortSignal.timeout(10_000) });
     const text = await response.text();
     return { status: response.status, text };
   } catch {

@@ -22,6 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { connectionUrl, missingEnv } from './lib/secret-env.mjs';
 
 export const PHASES = ['pre-enable', 'deploy', 'post-restore'];
 export const APP_NAME_PREFIX = 'italent-api:';
@@ -238,7 +239,6 @@ async function connect(url) {
 
 async function main() {
   const phase = argument('phase');
-  const url = process.env.DATABASE_URL;
   if (!phase || !PHASES.includes(phase)) {
     console.error(
       `用法：node scripts/check-deploy-target.mjs --phase=${PHASES.join('|')} --app-role=<应用数据库角色> [--code-root=<目录>]`,
@@ -246,12 +246,12 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  if (!url) {
+  if (missingEnv(['DATABASE_URL']).length > 0) {
     console.error('缺少环境变量 DATABASE_URL');
     process.exitCode = 2;
     return;
   }
-  const db = await connect(url);
+  const db = await connect(connectionUrl('DATABASE_URL'));
   try {
     const { ok, results } = await checkDeployTarget({
       phase,

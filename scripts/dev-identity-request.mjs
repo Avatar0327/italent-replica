@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 以开发签名身份向已启动的 API 发一次请求，只打印状态、ETag 与响应体（甲-3，DEC-1177；手册 §3）。
-// 为什么不再打印签名头：签名是 userId 的固定 HMAC，拿到就能冒充该账号；打到终端会进滚动缓冲与会话录屏，
-// 经 curl 的命令行则会进进程列表。所以签名在本进程内算好、直接发请求，签名不出本进程。
+// 以开发签名身份向已启动的 API 发一次请求，只打印状态、revision（取自 ETag）与响应体的结构摘要（甲-3，DEC-1177；手册 §3）。
+// 签名是 userId 的固定 HMAC，拿到就能冒充该账号：不打印（会进滚动缓冲与录屏）、不进命令行（会进进程列表），
+// 所以在本进程内签名并直接发请求；也不跟随重定向，响应体与 ETag 只给摘要。
 // 机密与地址只从环境变量读：
 //   API_BASE_URL         已启动的 API 地址
 //   IDENTITY_USER_ID     要冒充的账号 ID（平台运营或租户成员）
@@ -9,7 +9,7 @@
 // 用法：node scripts/dev-identity-request.mjs <METHOD> <PATH> [-H "名称: 值"]...；请求体（PUT/POST/PATCH）从标准输入读。
 // -H 只用来传 If-Match、x-tenant-id、Idempotency-Key 这类非机密头；身份头由本脚本负责，不能覆盖。
 // 退出码：响应为 2xx 时 0，否则 1（调用方不会把 4xx / 5xx 当成功）。
-import { fail, httpBase, missingEnv, signIdentity } from './lib/secret-env.mjs';
+import { fail, httpBase, missingEnv, requestNoRedirect, secretEnv, signIdentity } from './lib/secret-env.mjs';
 
 const missing = missingEnv(['API_BASE_URL', 'IDENTITY_USER_ID', 'DEV_IDENTITY_SECRET']);
 if (missing.length > 0) fail(`缺少环境变量：${missing.join('、')}`);
@@ -49,21 +49,36 @@ if (hasBody) {
   headers['content-type'] ??= 'application/json';
 }
 
+/** 响应体只给结构摘要（字段名、数组长度、错误码）；具体取值可能含机密或个人数据，不打印。 */
+function summarize(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return `(非 JSON，${text.length} 字符)`;
+  }
+  const shape = (value) => (Array.isArray(value) ? `[${value.length}]` : `:${value === null ? 'null' : typeof value}`);
+  const isObject = data !== null && typeof data === 'object' && !Array.isArray(data);
+  const fields = isObject ? Object.entries(data).map(([key, value]) => key + shape(value)) : [shape(data)];
+  const code = data?.code ?? data?.error?.code;
+  return `body: ${fields.join(' ')}${/^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? ` code=${code}` : ''}`;
+}
+
 try {
-  const response = await fetch(`${base}${path}`, {
+  const response = await requestNoRedirect(`${base}${path}`, {
     method: method.toUpperCase(),
     headers: {
       ...headers,
       'x-dev-user-id': userId,
-      'x-dev-identity-signature': signIdentity(process.env.DEV_IDENTITY_SECRET, userId),
+      'x-dev-identity-signature': signIdentity(secretEnv('DEV_IDENTITY_SECRET'), userId),
     },
     body,
     signal: AbortSignal.timeout(15_000),
   });
   console.log(`HTTP ${response.status}`);
-  const etag = response.headers.get('etag');
-  if (etag) console.log(`ETag: ${etag}`);
-  console.log(await response.text());
+  const revision = /^(?:W\/)?"(\d+)"$/.exec(response.headers.get('etag') ?? '')?.[1];
+  if (revision) console.log(`revision: ${revision}`);
+  console.log(summarize(await response.text()));
   process.exitCode = response.ok ? 0 : 1;
 } catch {
   // 底层异常文本可能带地址与凭据，只报“连不上”

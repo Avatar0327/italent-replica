@@ -11,6 +11,7 @@
 import { parseArgs } from 'node:util';
 import { createPgDb, sql } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
+import { connectionUrl } from '../secret-env.js';
 import { credentialConfig } from '../modules/survey360/credential-config.js';
 import { credentialStats, retireKeys, rotateKeys } from '../modules/survey360/credential-ops.js';
 
@@ -32,7 +33,7 @@ async function main(argv: string[]) {
       tenant: { type: 'string' },
     },
   });
-  const url = process.env.DATABASE_URL;
+  const url = connectionUrl('DATABASE_URL');
   if (!url) throw new Error('缺少 DATABASE_URL');
   const config = credentialConfig();
   // 带 italent-api: 前缀：F-082 的部署检查脚本按它数应用连接（运维命令没跑完就不能首次启用）

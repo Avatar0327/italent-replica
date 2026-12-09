@@ -78,14 +78,7 @@ export async function createEmptyDatabase(adminUrl: string): Promise<EmptyDataba
   return {
     url: url.toString(),
     name,
-    async query<T>(statement: string) {
-      const own = createPgDb(url.toString(), { max: 1 });
-      try {
-        return rowsOf<T>(await own.db.execute(sql.raw(statement)));
-      } finally {
-        await own.close();
-      }
-    },
+    query: <T>(statement: string) => queryWithUrl<T>(url.toString(), statement),
     async drop() {
       await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
       await admin.close();

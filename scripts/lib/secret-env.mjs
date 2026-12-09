@@ -30,6 +30,11 @@ export function connectionUrl(name) {
   return process.env[name];
 }
 
+/** 读机密类变量原值（签名密钥等）；调用方不得打印。 */
+export function secretEnv(name) {
+  return process.env[name];
+}
+
 /** HTTP(S) 基础地址，去掉末尾斜杠。 */
 export function httpBase(name) {
   return readUrl(name, ['http:', 'https:']).href.replace(/\/+$/, '');
@@ -44,4 +49,13 @@ export function signIdentity(secret, userId) {
 export function fail(message) {
   console.error(message);
   process.exit(1);
+}
+
+/** 带签名的请求不跟随重定向（跨源会把签名头带给第三方）：3xx 直接退出，不发第二次请求。 */
+export async function requestNoRedirect(url, init) {
+  const response = await fetch(url, { ...init, redirect: 'manual' });
+  if (response.status >= 300 && response.status < 400) {
+    fail(`收到重定向（HTTP ${response.status}），出于安全不跟随；请把 API_BASE_URL 改为 API 的真实地址`);
+  }
+  return response;
 }

@@ -1,0 +1,24 @@
+// API 侧读机密类环境变量的唯一入口（甲-3 第 4 轮，DEC-1177），与 scripts/lib/secret-env.mjs 同口径（API 镜像不带 scripts/）。
+// 格式错误的连接串会被 URL 解析器 / 驱动原样放进异常，所以只报变量名，不带原值与底层异常；别处直接读由静态守卫拦截。
+type Env = Record<string, string | undefined>;
+
+/** 机密类变量原值（签名密钥、备份密钥）；调用方不得打印。 */
+export function secretEnv(name: string, env: Env = process.env): string | undefined {
+  return env[name];
+}
+
+/** 数据库连接串：未设返回 undefined；不是 postgres(ql):// 完整地址则只报变量名。 */
+export function connectionUrl(name: string, env: Env = process.env): string | undefined {
+  const value = env[name];
+  if (!value) return undefined;
+  let protocol = '';
+  try {
+    protocol = new URL(value).protocol;
+  } catch {
+    // 统一走下面的固定报错
+  }
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    throw new Error(`环境变量 ${name} 格式不正确（应为 postgres:// 开头的完整连接串；出于安全不显示其内容）`);
+  }
+  return value;
+}
