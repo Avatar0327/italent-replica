@@ -68,6 +68,33 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     }));
   }
 
+  /** 库里 big-1 这一行 after 的原始文本（jsonb 数值保留全部有效数字）。 */
+  async function bigValue(db: Db, tenantId: string) {
+    return withTenant(db, tenantId, async (tx) =>
+      rowsOf<{ v: string }>(
+        await tx.execute(sql`SELECT "after"::text AS v FROM audit_events WHERE object_id = 'big-1'`),
+      ).map((r) => r.v),
+    );
+  }
+
+  /** 导入被拒后目标库不得有任何写入：没有租户，系统预置也保持迁移后的原样。 */
+  async function snapshotTarget(db: Db) {
+    return withPlatform(db, async (tx) => ({
+      tenants: await tx.select().from(tenants),
+      settings: rowsOf(await tx.execute(sql`SELECT * FROM system_settings ORDER BY key`)),
+    }));
+  }
+
+  async function rejects(forged: TenantBackup, table: string) {
+    const isolated = await target();
+    const before = await snapshotTarget(isolated);
+    const failure = await importTenantBackup(isolated, forged, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BackupIntegrityError);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain(table);
+    expect(await snapshotTarget(isolated)).toEqual(before);
+  }
+
   beforeAll(async () => {
     const { db } = testDb();
     const api = tenantApi(db, { authorize: undefined });
@@ -90,6 +117,10 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       await tx.execute(sql`
         INSERT INTO tenant_setting_overrides (tenant_id, key, value, updated_by)
         VALUES (${a.tenant.id}, ${overrideKey}, 'null'::jsonb, ${admin.id})`);
+      // 超出 JS 安全整数的数值：9007199254740993 经 Number 会变成 …992（P2-1）
+      await tx.execute(sql`
+        INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
+        VALUES (${a.tenant.id}, 'jn.test', 'jn', 'big-1', '9007199254740993'::jsonb)`);
     });
     backup = await exportTenantBackup(db, { tenantId: a.tenant.id, codeVersion: 'json-null' }, cmd(operator.id));
   });
@@ -144,5 +175,48 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     expect(() => openBackup(sealBackup(legacy, key), key)).toThrow(
       expect.objectContaining({ reason: 'FORMAT_UNSUPPORTED' }),
     );
+  });
+
+  it('超出安全整数的数值恢复后保持原值（P2-1）：直接导入与加密封装往返都不被 Number 改写', async () => {
+    expect(await bigValue(testDb().db, a.tenant.id)).toEqual(['9007199254740993']);
+    const direct = await target();
+    await importTenantBackup(direct, backup, cmd(operator.id));
+    expect(await bigValue(direct, a.tenant.id)).toEqual(['9007199254740993']);
+    const key = randomBytes(32);
+    const viaFile = await target();
+    await importTenantBackup(viaFile, openBackup(sealBackup(backup, key), key), cmd(operator.id));
+    expect(await bigValue(viaFile, a.tenant.id)).toEqual(['9007199254740993']);
+  });
+
+  it('改动已恢复的平台表内容（system_settings，重算整体校验和）：写入前拒绝并指出表名（P2-2）', async () => {
+    const forged = structuredClone(plain);
+    expect(forged.platform.systemSettings.length).toBeGreaterThan(0);
+    forged.platform.systemSettings[0]!.description = '篡改';
+    forged.manifest.checksum = backupChecksum(forged);
+    await rejects(forged, 'system_settings');
+  });
+
+  it('把整张非空表从数据、行数、表哈希里一起删掉（重算整体校验和）：按同版本应有的表集拒绝并指出表名（P2-2）', async () => {
+    const forged = structuredClone(plain);
+    expect(forged.tables.audit_events!.length).toBeGreaterThan(0);
+    const manifest = forged.manifest as unknown as Record<string, Record<string, unknown>>;
+    delete forged.tables.audit_events;
+    delete manifest.rowCounts!.audit_events;
+    delete manifest.tableHashes!.audit_events;
+    forged.manifest.checksum = backupChecksum(forged);
+    await rejects(forged, 'audit_events');
+  });
+
+  it('数据库导入过程中内容被改写（写入前校验全通过）：写入后读回比对失败并整笔回滚（P2-3）', async () => {
+    const isolated = await target();
+    // 目标库的重写规则在导入期间改动刚写入的审计行；触发器在导入期间已卸下，规则不受影响
+    await isolated.execute(sql`
+      CREATE RULE jn_mutate AS ON INSERT TO audit_events
+        DO ALSO UPDATE audit_events SET action = 'mutated' WHERE audit_events.id = NEW.id`);
+    const failure = await importTenantBackup(isolated, plain, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BackupIntegrityError);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain('audit_events');
+    expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
   });
 });
