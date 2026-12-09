@@ -20,10 +20,15 @@ try {
   fail(error.message);
 }
 
-// Drizzle 只拿台账最新的 created_at 与 journal 的 when 比较，决定执行还是跳过 0054 / 0055
+// Drizzle 只拿台账最新的 created_at 与 journal 的 when 比较（Number(最新) < when 就执行），决定执行还是跳过 0054 / 0055
 const { entries } = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'));
-const calibrationAt = entries.find((entry) => entry.tag.endsWith('_contract_calibration'))?.when;
-if (typeof calibrationAt !== 'number') fail('迁移目录的 journal 里没有 0054_contract_calibration，无法做 DEC-190 判定');
+function whenOf(tag) {
+  const when = entries.find((entry) => entry.tag.endsWith(`_${tag}`))?.when;
+  if (typeof when !== 'number') fail(`迁移目录的 journal 里没有 ${tag}，无法做 DEC-190 判定`);
+  return when;
+}
+const calibrationAt = whenOf('contract_calibration');
+const quarantineAt = whenOf('contract_inflight_quarantine');
 const at0054 = (passed) => (passed ? '已过 0054' : '停在 0054 之前');
 
 // DEC-190 的两份证据分别读：台账（迁移器据此跳过或重放）与库结构（0054 第一条语句加的列）。
@@ -37,15 +42,18 @@ async function readMigrationState() {
     WHERE table_schema = 'public' AND table_name = 'permission_admins'
       AND column_name = 'contract_configuration') AS structure`;
   const recorded = ledger.rows > 0;
-  return { recorded, ledger: recorded && Number(ledger.latest) >= calibrationAt, structure };
+  // 迁移器判定式取反：有记录且最新不早于该迁移的 when，迁移器就会跳过它，即“已应用”。0054 与 0055 共用这一口径
+  const applied = (when) => recorded && Number(ledger.latest) >= when;
+  return { recorded, ledger: applied(calibrationAt), quarantined: applied(quarantineAt), structure };
 }
 
 const MANUAL = 'docs/06_部署/01_部署运行手册.md §2.1';
 
 // 迁移角色口径（手册 §2.1），全部判定都在任何 DDL 之前：
 // 1) 台账与结构任一方向不一致，任何角色都拒绝：迁移器会跳过 0054 / 0055 报成功，或重放 0054 半途失败；
-// 2) 0054 之前的旧库只能按 DEC-190 用特权角色并显式设 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1：
-//    表属主受 FORCE RLS 约束，0055 扫不到任何租户的行，跑完也是假成功；
+// 2) 已有台账记录而 0055 尚未执行（停在 0054 之前，或停在 0054）只能按 DEC-190 用特权角色并显式设
+//    MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1：表属主受 FORCE RLS 约束，0055 扫不到任何租户的行，跑完也是假成功。
+//    0055 是纯数据迁移、没有结构标记，是否已执行只能看台账；
 // 3) 其余情况必须用表属主 app_owner（非超级用户、无 BYPASSRLS），特权连接拒绝。
 async function assertMigrationAllowed() {
   const state = await readMigrationState();
@@ -55,26 +63,27 @@ async function assertMigrationAllowed() {
         `请先查明台账或业务表是否从不同时点的备份恢复（${MANUAL}）。`,
     );
   }
-  const pre0054Upgrade = state.recorded && !state.ledger;
+  const upgrade = state.recorded && !state.quarantined;
   const [role] = await client`SELECT current_user AS name, (rolsuper OR rolbypassrls) AS privileged
     FROM pg_roles WHERE rolname = current_user`;
   if (!role?.privileged) {
-    if (!pre0054Upgrade) return;
+    if (!upgrade) return;
     throw new Error(
-      `库停在 0054 之前，迁移连接角色 ${role?.name} 受 FORCE RLS 约束，拒绝迁移（未执行任何 DDL）：` +
+      `迁移台账${state.ledger ? '已过 0054、0055 待执行' : '停在 0054 之前'}，迁移连接角色 ${role?.name} ` +
+        '受 FORCE RLS 约束，0055 扫不到任何租户的行，拒绝迁移（未执行任何 DDL）：' +
         `这次升级须按 DEC-190 用专用升级角色并设置 MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1（${MANUAL}）。`,
     );
   }
-  if (process.env.MIGRATE_ALLOW_PRIVILEGED_UPGRADE === '1' && pre0054Upgrade) {
+  if (process.env.MIGRATE_ALLOW_PRIVILEGED_UPGRADE === '1' && upgrade) {
     console.warn(
-      `警告：迁移连接角色 ${role.name} 是超级用户或带 BYPASSRLS；本次按 DEC-190 例外升级 0054 之前的旧库，` +
+      `警告：迁移连接角色 ${role.name} 是超级用户或带 BYPASSRLS；本次按 DEC-190 例外升级 0055 尚未执行的旧库，` +
         `升级后请改回表属主 app_owner（见 ${MANUAL}）。`,
     );
     return;
   }
   throw new Error(
     `迁移连接角色 ${role.name} 是超级用户或带 BYPASSRLS，拒绝迁移（未执行任何 DDL）：请改用表属主 app_owner` +
-      `（${MANUAL}）。仅 0054 之前的旧库升级（DEC-190）可在设置 ` +
+      `（${MANUAL}）。仅 0055 尚未执行的旧库升级（DEC-190）可在设置 ` +
       'MIGRATE_ALLOW_PRIVILEGED_UPGRADE=1 后用特权角色执行。',
   );
 }
