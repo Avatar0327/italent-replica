@@ -90,7 +90,7 @@ import {
   updateEmploymentBusiness,
 } from './write-service.js';
 import { retryActivation } from './activation-service.js';
-import { listActivationTodos } from './activation-store.js';
+import { listActivationTodos, withRawPairHint } from './activation-store.js';
 import { transitionEmployment } from './transitions.js';
 import { requireEmploymentTransitionWrite } from './transition-access.js';
 import { employmentWithdrawalFailure } from './withdraw-eligibility.js';
@@ -852,7 +852,8 @@ function registerActivation(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             business: await lockEmploymentBusiness(tx, context, id),
           });
         await retryActivation(tx, context, id, current.employeeId);
-        return { status: 200, body: await requireSavedBusiness(tx, context, id) };
+        const saved = await requireSavedBusiness(tx, context, id);
+        return { status: 200, body: await withRawPairHint(tx, context.tenantId, id, saved) };
       },
       {
         guard: exit

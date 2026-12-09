@@ -14,6 +14,11 @@ import { TARGET_LIMIT } from './forward-update.js';
  * 不是目标，不占名额也不进授权，所以扫描要覆盖整个候选集；候选多到超过这个扫描上限时判不了，才按保守口径需重建。
  */
 export const INFLIGHT_SCAN_LIMIT = 10_000;
+/**
+ * 候选读取的物理保险（内存保护，不是公开口径）：落地窗口与在途候选都先读全再按操作人范围筛，范围外的候选既不计数也不进规划，
+ * 公开的“超限”只看操作人范围内的候选（F-640 第 3 轮 P2-1，DEC-1158 / DEC-1165）。
+ */
+export const LATE_SCAN_FUSE = 100_000;
 import {
   applyForwardChanges,
   matchingForwardChanges,
@@ -181,7 +186,7 @@ export async function lateInflightDepartments(
   );
 }
 
-/** 在途申请候选。候选数已由 `countLateInflight` 对 `INFLIGHT_SCAN_LIMIT` 把关；这里的上限只是兜底，不静默截断。 */
+/** 在途申请候选。范围内的候选数已由调用方对 `INFLIGHT_SCAN_LIMIT` 把关；这里只设物理保险，不静默截断。 */
 async function inflightRows(
   tx: Tx,
   ctx: EmploymentContext,
@@ -192,10 +197,10 @@ async function inflightRows(
   const rows = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
     SELECT p.*,s.state ${inflightFilter(ctx, business, cycle, a)}
-    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${INFLIGHT_SCAN_LIMIT + 1}
+    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${LATE_SCAN_FUSE + 1}
   `),
   );
-  if (rows.length > INFLIGHT_SCAN_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
+  if (rows.length > LATE_SCAN_FUSE) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
   return rows.map((raw) => {
     const { state, ...row } = camelRow(raw);
     return {
@@ -252,13 +257,13 @@ export async function remindWholeRecordSkip(
   return true;
 }
 
-/** 一条在途申请上，迟到命令值匹配后可接受的替换（含引用可用性）；整条跳过或没有命中返回空。 */
+/** 一条目标（在途申请或已落地的独立业务）上，迟到命令值匹配后可接受的替换（含引用可用性）；整条跳过或没有命中返回空。 */
 async function acceptedInflightChanges(
   tx: Tx,
   ctx: EmploymentContext,
   employeeId: string,
   late: LateForward,
-  payload: EmploymentPayloadRow,
+  payload: { readonly businessId: string; readonly effectiveDate: string } & ForwardValues,
   cache: Map<string, boolean>,
 ) {
   if (skipsWholeRecord(late.before, late.after, payload)) return [];
@@ -318,6 +323,32 @@ export async function hasLateInflightMatch(
     if (accepted.length && (await visible(payload, applyForwardChanges(payload, accepted)))) return true;
   }
   return false;
+}
+
+/**
+ * 操作人范围外、已落地的独立业务（DEC-1165）里会被这次迟到命令值匹配的字段。它们不进规划（时间轴上当它不存在，
+ * 否则 L 会继承它的值，公开结果随之改变，F-640 第 3 轮 P2-3），只在这里按它自己保存的快照做值匹配，留给有权者“需补处理”提醒。
+ */
+export async function hiddenLandedSkips(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  late: LateForward,
+  records: readonly (ForwardValues & { readonly id: string; readonly effectiveDate: string })[],
+) {
+  const skipped: SkippedTarget[] = [];
+  if (!late.changes.length) return skipped;
+  const cache = new Map<string, boolean>();
+  for (const record of records) {
+    const accepted = await acceptedInflightChanges(tx, ctx, employeeId, late, { ...record, businessId: record.id }, cache);
+    if (accepted.length)
+      skipped.push({
+        businessId: record.id,
+        departmentId: record.fields.departmentId ?? null,
+        fields: fieldNamesOf(accepted),
+      });
+  }
+  return skipped;
 }
 
 /** 受限操作人无权、因此没有随迟到命令传播的命中草稿（DEC-1158）：只留给有权者的“需补处理”提醒。 */

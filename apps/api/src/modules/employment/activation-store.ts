@@ -316,9 +316,47 @@ export interface ActivationSummary {
 }
 
 /**
- * 失败明细的公开投影。离职后续记录的明细照旧；迟到重建的部门 / 职位不成对（DEC-1146）只给对该不成对目标
- * 当前仍有范围权限的读者（原因与人工重建提示），其余读者得到通用的 REBUILD_REQUIRED（DEC-1016、DEC-1147）。
+ * 迟到重建的部门 / 职位不成对提示（DEC-1146）的公开投影：只给对该不成对目标当前仍有范围权限的读者
+ * （原因与人工重建提示），其余读者得不到任何明细，只看到通用的 REBUILD_REQUIRED（DEC-1016、DEC-1147）。
+ * 首次响应、同键重放、失败回查与详情 / 待办共用这一处，范围永远按读者“当下”的权限判（F-640 第 3 轮 P2-4）。
  */
+export async function projectPairHint(
+  tx: Tx,
+  reader: EmploymentContext | undefined,
+  detail: Record<string, unknown> | null | undefined,
+): Promise<Record<string, unknown> | undefined> {
+  const target = detail?.pairTarget as PairBrokenTarget | undefined;
+  if (detail?.pairBroken !== true || !target || !reader) return undefined;
+  for (const departmentId of new Set(target.departmentIds.map((id) => id ?? null)))
+    if (!(await employmentRecordVisibleTo(tx, reader, target.employeeId, departmentId, target.businessId)))
+      return undefined;
+  return { pairBroken: true, hint: detail.hint };
+}
+
+/**
+ * 命令回执（会进命令台账、被同键重放）里的生效明细保持原样、带不成对目标，由统一的响应出口按读取时的权限裁剪；
+ * 不能在写入回执时就按当时的读者裁好，否则收回权限后同键重放仍会还原旧提示。只给最近一次失败是不成对的业务。
+ */
+export async function withRawPairHint<T extends { readonly activation?: ActivationSummary | null }>(
+  tx: Tx,
+  tenantId: string,
+  businessId: string,
+  business: T,
+): Promise<T> {
+  const [row] = rowsOf<{ reason: string | null; detail: Record<string, unknown> | null }>(
+    await tx.execute(sql`
+    SELECT a.reason, a.detail FROM employment_activation_attempts a
+    WHERE a.tenant_id=${tenantId} AND a.business_id=${businessId}::uuid AND NOT ${STALE_DEPARTED_FAILURE}
+    ORDER BY a.attempt_no DESC LIMIT 1
+  `),
+  );
+  const { detail } = row ?? {};
+  if (business.activation?.status !== 'failed' || row?.reason !== REBUILD_REQUIRED || detail?.pairBroken !== true) return business;
+  const details = { pairBroken: true, hint: detail.hint, pairTarget: detail.pairTarget };
+  return { ...business, activation: { ...business.activation, details } };
+}
+
+/** 失败明细的公开投影：离职后续记录的明细照旧；迟到重建的不成对提示按读者当前范围裁剪。 */
 async function publicDetails(
   tx: Tx,
   reader: EmploymentContext | undefined,
@@ -326,12 +364,7 @@ async function publicDetails(
   detail: Record<string, unknown> | null,
 ): Promise<Record<string, unknown> | undefined> {
   if (reason === 'EXIT_LATER_RECORD_EXISTS') return detail ?? undefined;
-  const target = detail?.pairTarget as PairBrokenTarget | undefined;
-  if (reason !== REBUILD_REQUIRED || detail?.pairBroken !== true || !target || !reader) return undefined;
-  for (const departmentId of new Set(target.departmentIds.map((id) => id ?? null)))
-    if (!(await employmentRecordVisibleTo(tx, reader, target.employeeId, departmentId, target.businessId)))
-      return undefined;
-  return { pairBroken: true, hint: detail.hint };
+  return reason === REBUILD_REQUIRED ? projectPairHint(tx, reader, detail) : undefined;
 }
 
 /** 业务详情中的生效结果：审批通过的申请与有过尝试的业务才有；挂起原因与失败原因同字段。 */

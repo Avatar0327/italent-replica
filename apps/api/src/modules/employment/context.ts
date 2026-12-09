@@ -422,6 +422,12 @@ async function projectActivationFailures(
       ),
     };
   }
+  if (activation?.details && Object.hasOwn(activation.details, 'pairTarget')) {
+    const { projectPairHint } = await import('./activation-store.js');
+    const { details, ...rest } = activation;
+    const shown = await withTenant(deps.db, view.ctx.tenantId, (tx) => projectPairHint(tx, view.ctx, details));
+    row.activation = shown ? { ...rest, details: shown } : rest;
+  }
   return row;
 }
 
