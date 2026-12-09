@@ -472,7 +472,6 @@ export const GRAPH: Graph = {
     '#linkWrite',
     '#loadConfirmation',
     '#openConfirmation',
-    '#resolve',
     '#tokenEntry',
     'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerAccount',
     'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter',
@@ -551,7 +550,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/answering.ts#route:GET /confirmation/candidates': [
     '#linkRead',
-    '#resolve',
     'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerAccount',
     'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter',
     'apps/api/src/modules/survey360/context.ts#rows',
@@ -653,6 +651,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': [
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
     'apps/api/src/modules/permission/scope-audit.ts#firstCreatorSql',
+    '#NO_ACCOUNT',
     'apps/api/src/modules/survey360/sync.ts#employeeScope',
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
   ],
