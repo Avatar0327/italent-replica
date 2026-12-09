@@ -10,9 +10,9 @@ import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.j
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
 import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
-import type { SQL } from 'drizzle-orm';
 
 const testDb = useTestDb();
+type SQL = ReturnType<typeof sql>;
 
 interface Candidates {
   items: { id: string; name: string; department: string | null; position: string | null; avatar: null }[];
