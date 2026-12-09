@@ -1,9 +1,10 @@
 import { sql, type Tx } from '@italent/db';
-import { PERSONNEL_OBJECT } from '@italent/domain';
+import { PERSONNEL_OBJECT, tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeSql } from '../permission/module-access.js';
+import { readManagerIdentityAsPlaceholder } from '../permission/manager-identity.js';
 import { firstCreatorSql } from '../permission/scope-audit.js';
 import { rows } from './context.js';
 import { withStatementFloor } from './statement-floor.js';
@@ -72,6 +73,13 @@ export async function confirmerCandidateFilter(
     });
     const allowed = canView && userId !== null;
     const resolveFor = allowed ? subject : { ...subject, userId: NO_ACCOUNT };
+    // 没有可用账号时授权器在占位账号上提前返回，少做了“有账号无查看权”路径上的负责人身份读取；补齐（第 6 轮 P2-4）
+    if (userId === null)
+      await readManagerIdentityAsPlaceholder(
+        tx,
+        { tenantId: tenant.tenantId, userId: NO_ACCOUNT, asOf: tenantLocalDate(deps.clock(), tenant.timezone) },
+        NO_ACCOUNT,
+      );
     const resolved = await resolveModuleScopeInTransaction(deps, resolveFor, tx, PERSONNEL_OBJECT, LIST_PAGE);
     return allowed ? resolved : null;
   });

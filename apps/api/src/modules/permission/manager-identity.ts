@@ -24,26 +24,51 @@ export async function managerIdentity(tx: Tx, q: ManagerQuery) {
   `),
   );
   if (!binding) return { active: false, employeeId: null, rootIds: [] as string[] };
+  return managerIdentityOf(tx, q, binding.employeeId);
+}
+
+/** 按员工判定负责人身份的两次只读查询（负责组织、直属下级）；占位身份补读时也走这里，读到的表与真实账号一致。 */
+async function managerIdentityOf(tx: Tx, q: ManagerQuery, employeeId: string) {
   const roots = scopeRows<{ id: string }>(
     await tx.execute(sql`
     SELECT org_id AS id FROM (SELECT DISTINCT ON (org_id) org_id,person_in_charge_id
       FROM org_versions WHERE tenant_id=${q.tenantId} AND start_date<=${q.asOf}::date AND enabled
       ORDER BY org_id,start_date DESC,version_no DESC) v
-    WHERE person_in_charge_id=${binding.employeeId}::uuid LIMIT 201
+    WHERE person_in_charge_id=${employeeId}::uuid LIMIT 201
   `),
   );
   const reports = scopeRows(
     await tx.execute(sql`
     SELECT 1 FROM (${currentPersons(q.tenantId, q.asOf)}) p
-    WHERE p.direct_manager_id=${binding.employeeId}::uuid AND p.employee_id<>${binding.employeeId}::uuid
+    WHERE p.direct_manager_id=${employeeId}::uuid AND p.employee_id<>${employeeId}::uuid
       AND p.kind NOT IN ('leave','retirement') LIMIT 1
   `),
   );
   return {
     active: roots.length > 0 || reports.length > 0,
-    employeeId: binding.employeeId,
+    employeeId,
     rootIds: roots.map((r) => r.id),
   };
+}
+
+/** 负责人自助身份在租户里登记的同编码身份（没有则用默认权限）。 */
+export async function managerProfileId(tx: Tx, tenantId: string): Promise<string | undefined> {
+  const [profile] = scopeRows<{ id: string }>(
+    await tx.execute(sql`
+    SELECT id FROM permission_profiles WHERE tenant_id=${tenantId} AND code=${MANAGER_PROFILE_CODE}
+  `),
+  );
+  return profile?.id;
+}
+
+/**
+ * 确认链接候选入口（F-648 第 6 轮 P2-4）：确认人没有可用账号时，用占位员工把授权器在“有账号但无查看权”路径上做的
+ * 同一组读取补做一遍——负责组织（组织版本）、直属下级（当前任职）、负责人自助身份档案。只读、不加锁、不写日志；
+ * 占位员工查不到任何行，结果丢弃，不改变任何判定。这样两条路径读的表一致，工作量随租户数据增长的部分也在同一量级。
+ */
+export async function readManagerIdentityAsPlaceholder(tx: Tx, q: ManagerQuery, placeholderEmployeeId: string) {
+  await managerIdentityOf(tx, q, placeholderEmployeeId);
+  await managerProfileId(tx, q.tenantId);
 }
 
 /**

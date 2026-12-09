@@ -1,12 +1,5 @@
 import { objectPermissionSets, permissionSet } from './sets.js';
-import { sql } from '@italent/db';
-import { scopeRows } from './scope-hierarchy.js';
-import {
-  managerIdentity,
-  defaultManagerPermissions,
-  MANAGER_PROFILE_CODE,
-  type ManagerQuery,
-} from './manager-identity.js';
+import { managerIdentity, managerProfileId, defaultManagerPermissions, type ManagerQuery } from './manager-identity.js';
 /**
  * 读取一个用户在当前租户的权限主体：有效的管理员身份（L2）+ 有效授权所对应身份的对象权限（L3）。
  * 每次请求都从库里重新读取（AGENTS.md §10「权限」：每次请求重验，撤权即生效，无缓存）。
@@ -103,12 +96,8 @@ export async function loadGrantedObjectPermissions(
   const profileIds = await loadActiveProfileIds(tx, userId);
   let defaults: GrantedObjectPermission[] = [];
   if (managerQuery && (await managerIdentity(tx, managerQuery)).active) {
-    const [profile] = scopeRows<{ id: string }>(
-      await tx.execute(sql`
-      SELECT id FROM permission_profiles WHERE tenant_id=${managerQuery.tenantId} AND code=${MANAGER_PROFILE_CODE}
-    `),
-    );
-    if (profile) profileIds.push(profile.id);
+    const profileId = await managerProfileId(tx, managerQuery.tenantId);
+    if (profileId) profileIds.push(profileId);
     else defaults = defaultManagerPermissions().filter((p) => !objectCode || p.objectCode === objectCode);
   }
   if (profileIds.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
