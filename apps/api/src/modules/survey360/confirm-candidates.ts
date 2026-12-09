@@ -10,7 +10,8 @@ import { employeeScope } from './sync.js';
 
 /**
  * 确认人当前可用的挂接账号（F-648，DEC-1176）：令牌持有人没有会话，只能经确认人本人的员工挂接找到账号。
- * 成员关系已撤销、或“链接发出之后确认人才（重新）挂接员工”（旧链接不继承后来账号的范围）一律返回 null。
+ * 成员关系已撤销、或当前挂接与链接签发时的快照（账号 ID + 挂接版本）对不上——含签发时未挂接、迁移前已发出——
+ * （旧链接不继承后来账号的范围，DEC-1188）一律返回 null。
  * 账号未停用与成员关系一起在同一条语句里核（tenant_account_active，SECURITY DEFINER，租户事务内可用），
  * 各种“没有账号”的情形因此走同一条查询路径，调用方不必再分两段读（F-648 第 3 轮 P2-4）。
  */
@@ -26,23 +27,22 @@ export async function confirmerAccount(
       JOIN tenant_memberships m ON m.tenant_id = l.tenant_id AND m.user_id = l.user_id AND m.status = 'active'
       WHERE k.id = ${link.id}::uuid AND k.tenant_id = ${tenant.tenantId}
         AND tenant_account_active(l.user_id)
-        AND NOT EXISTS (SELECT 1 FROM survey360_person_link_logs g
-          WHERE g.tenant_id = k.tenant_id AND g.person_id = c.id AND g.created_at > k.created_at)`),
+        AND l.user_id = k.issued_account_id AND l.revision = k.issued_binding_revision`),
   );
   return bound?.user_id ?? null;
 }
 
-/**
- * 确认链接候选人范围：只按确认人账号的员工信息数据范围给，与管理端 .list 同一口径（AGENTS §2：数据范围默认为空；
- * 创建人维度与员工列表同用 employment.employee.create）。账号没有员工信息查看权、范围为空返回 null
- * （候选为空，响应形状与状态码不变，不暴露范围外人员或其存在性）。
- */
 /**
  * 没有可用账号时代入范围解析的占位账号：只为让语句条数与有账号时一致；解析结果一律丢弃（不依赖授权器对
  * 陌生账号的返回），没有账号恒为“无范围”。
  */
 export const NO_ACCOUNT = '00000000-0000-0000-0000-000000000000';
 
+/**
+ * 确认链接候选人范围：只按确认人账号的员工信息数据范围给，与管理端 .list 同一口径（AGENTS §2：数据范围默认为空；
+ * 创建人维度与员工列表同用 employment.employee.create）。账号没有员工信息查看权、范围为空返回 null
+ * （候选为空，响应形状与状态码不变，不暴露范围外人员或其存在性）。
+ */
 export async function confirmerCandidateFilter(
   tx: Tx,
   deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,

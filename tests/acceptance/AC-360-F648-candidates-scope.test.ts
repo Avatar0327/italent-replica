@@ -7,8 +7,8 @@ import { revokeMembership, setUserStatus, sql, withTenant, type Db } from '@ital
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
-import { loginEmailOf } from './AC-EMP-support.js';
-import { fullAccess, type PersonView, world360, type World360 } from './AC-360-support.js';
+import { fullAccess, world360, type World360 } from './AC-360-support.js';
+import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 import type { SQL } from 'drizzle-orm';
 
@@ -16,21 +16,6 @@ const testDb = useTestDb();
 
 interface Candidates {
   items: { id: string; name: string; department: string | null; position: string | null; avatar: null }[];
-}
-
-async function hire(w: World360, name: string, orgId: string, managerId?: string) {
-  const employee = await w.session.employee(name);
-  await w.session.business(
-    employee.id,
-    {
-      kind: 'hire',
-      mode: 'direct',
-      effectiveDate: '2025-01-01',
-      fields: { departmentId: orgId, ...(managerId ? { directManagerId: managerId } : {}) },
-    },
-    employee.revision,
-  );
-  return employee;
 }
 
 /** 甲部门：确认人 M（评价对象 E 的上级）、同事 P1；乙部门：与本单无关的 X（姓名带标记便于在原文里找）。 */
@@ -192,57 +177,6 @@ describe('F-648 P2-1 确认人账号停用 / 移出租户后，同一旧链接�
 });
 
 describe('F-648 P2-2 旧链接不继承“链接发出之后才挂接”的账号范围', () => {
-  /** 确认人 Ext 先是外部人员（邮箱与尚未同步的员工 M 相同）；对象 E 的上级指向 Ext，确认链接发给 Ext。 */
-  async function externalConfirmerScene(w: World360) {
-    const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
-    const M = await hire(w, '确认人M', alpha.id);
-    const E = await hire(w, '对象E', alpha.id, M.id);
-    const P1 = await hire(w, '同部门P1', alpha.id, M.id);
-    const ext = await w.ok<PersonView>(
-      w.request('POST', '/people', { ifMatch: 0, body: { name: '外部确认人', email: loginEmailOf(M.id) } }),
-      201,
-    );
-    const sync = await w.ok<{ created: { personId: string; employeeId: string }[] }>(
-      w.request('POST', '/people/sync', { body: {} }),
-    );
-    const pending = await w.ok<{ items: { employeeId: string }[] }>(w.request('GET', '/people/sync-conflicts'));
-    expect(
-      pending.items.map((c) => c.employeeId),
-      '前提：M 与外部人员同邮箱，等待管理员确认挂接',
-    ).toEqual([M.id]);
-    const personOf = (id: string) => sync.created.find((c) => c.employeeId === id)!.personId;
-    const setSuperior = async (personId: string) => {
-      const target = await w.ok<PersonView>(w.request('GET', `/people/${personId}`));
-      await w.ok(
-        w.request('PUT', `/people/${personId}`, { ifMatch: target.revision, body: { superiorPersonId: ext.id } }),
-      );
-    };
-    await setSuperior(personOf(E.id));
-    const q = await w.enableQuestionnaire(await w.keyBehavior());
-    const activity = await w.activity();
-    const invite = async (employeeId: string) => {
-      const object = await w.object(activity.id, personOf(employeeId), [q.id]);
-      await w.ok(
-        w.request('POST', `/activities/${activity.id}/objects/${object.id}/confirmation`, { ifMatch: 0, body: {} }),
-        201,
-      );
-      return w.link(await w.token(activity.id, ext.id, 'survey360.confirm_invitation'));
-    };
-    const oldLink = await invite(E.id);
-    const attach = async () => {
-      const [conflict] = (
-        await w.ok<{ items: { id: string; revision: number }[] }>(w.request('GET', '/people/sync-conflicts'))
-      ).items;
-      await w.ok(
-        w.request('POST', `/people/sync-conflicts/${conflict!.id}/resolve`, {
-          ifMatch: conflict!.revision,
-          body: { action: 'link', personId: ext.id },
-        }),
-      );
-    };
-    return { M, P1, ext, personOf, setSuperior, invite, oldLink, attach };
-  }
-
   it('挂接前发出的旧链接：挂接后仍是同形空列表；挂接后新发的链接才给候选', async () => {
     const w = await world360(testDb().db, 'f648g', { access: fullAccess() });
     const s = await externalConfirmerScene(w);

@@ -1821,6 +1821,13 @@
       "when": 1796630224625,
       "tag": "0259_f617c_rejection_attempt",
       "breakpoints": true
+    },
+    {
+      "idx": 260,
+      "version": "7",
+      "when": 1796819990678,
+      "tag": "0260_f648_link_snapshot",
+      "breakpoints": true
     }
   ]
 }

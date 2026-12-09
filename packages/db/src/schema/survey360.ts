@@ -581,6 +581,12 @@ export const survey360Links = pgTable(
     credentialClaimedAt: at('credential_claimed_at'),
     credentialAttempts: integer('credential_attempts').notNull().default(0),
     credentialError: text('credential_error'),
+    /**
+     * 确认链接签发时确认人挂接账号的快照（F-648，DEC-1188）：账号 ID 与挂接版本；读取时与当前挂接比对，
+     * 为空（签发时未挂接、迁移前已发出）或对不上一律按“无账号”处理，不再靠两张表的时间先后推断。
+     */
+    issuedAccountId: uuid('issued_account_id'),
+    issuedBindingRevision: integer('issued_binding_revision'),
   },
   (t) => [
     unique('survey360_links_tenant_id').on(t.tenantId, t.id),
