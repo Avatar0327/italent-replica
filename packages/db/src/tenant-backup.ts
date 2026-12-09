@@ -73,6 +73,7 @@ export type BackupIntegrityReason =
   | 'TARGET_NOT_EMPTY'
   | 'COUNT_MISMATCH'
   | 'TABLE_HASH_MISMATCH'
+  | 'NATIVE_JSON_UNSUPPORTED'
   | 'FORMAT_UNSUPPORTED'
   | 'CHECKSUM_MISMATCH'
   | 'MIGRATION_VERSION_MISMATCH'
@@ -165,6 +166,15 @@ export async function allJsonColumns(tx: Tx): Promise<Map<string, JsonColumn[]>>
 export const jsonColumns = async (tx: Tx, table: string): Promise<JsonColumn[]> =>
   (await allJsonColumns(tx)).get(table) ?? [];
 
+/** 原生 json 列的数值原文经 jsonb 会被改写、回读也看不出：备份范围内遇到即失败关闭（迁移库的 JSON 列全是 jsonb）。 */
+export function assertNoNativeJson(byTable: Map<string, JsonColumn[]>, tables: readonly string[]) {
+  const found = [...tables, 'tenants', 'users', 'system_settings'].flatMap((t) =>
+    (byTable.get(t) ?? []).filter((c) => c.type === 'json').map((c) => `${t}.${c.name}`),
+  );
+  if (found.length)
+    throw new BackupIntegrityError('NATIVE_JSON_UNSUPPORTED', `不支持原生 json 列：${found.join('、')}`);
+}
+
 /** 一行里值为 JSON null 的 json / jsonb 列名数组（别名 x 为该表）；没有这类列时恒为空数组。 */
 function jsonNullMarks(columns: readonly JsonColumn[]) {
   if (columns.length === 0) return sql`ARRAY[]::text[]`;
@@ -176,7 +186,7 @@ function jsonNullMarks(columns: readonly JsonColumn[]) {
 
 /**
  * 解析 JSON 并保住每个数值的原文：重新序列化与原文逐字相同的数值才用 Number（整数计数、revision 等要运算的字段
- * 都属此类）；否则（尾随零 1.2300、超 15 位、次正规数、指数写法、越界）一律用 JSON.rawJSON 包住原文，
+ * 都属此类）；否则（如 1.2300、1e+3、9007199254740993、4e-324）一律用 JSON.rawJSON 包住原文，
  * stringify 与规范化序列化都按原文输出。判据是文本恒等，不推理二进制是否精确。
  * 导出、读回、读取备份文件共用这一个解析入口。
  */
@@ -364,6 +374,7 @@ export async function exportTenantBackup(db: Db, options: BackupOptions, meta: P
       if (tenant.rows.length === 0) throw new BackupIntegrityError('TENANT_NOT_FOUND', '租户不存在');
       const names = await tenantTables(tx);
       const jsonByTable = await allJsonColumns(tx);
+      assertNoNativeJson(jsonByTable, names);
       const tables: Record<string, BackupRow[]> = {};
       const jsonNulls: Record<string, JsonNulls> = {};
       const keep = (key: string, nulls: JsonNulls) => {

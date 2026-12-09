@@ -25,6 +25,7 @@ import {
   ident,
   type JsonNulls,
   allJsonColumns,
+  assertNoNativeJson,
   jsonColumns,
   migrationVersion,
   PLATFORM_HASH_KEYS,
@@ -165,6 +166,7 @@ async function insertWithJsonNulls(
 async function assertImportable(tx: Tx, backup: TenantBackup, names: readonly string[]) {
   const { manifest } = backup;
   assertSupportedFormat(backup);
+  assertNoNativeJson(await allJsonColumns(tx), names);
   const target = await migrationVersion(tx);
   if (target.count !== manifest.migration.count || target.lastHash !== manifest.migration.lastHash) {
     throw new BackupIntegrityError(
