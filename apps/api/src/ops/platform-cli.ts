@@ -1,18 +1,21 @@
 /**
  * 平台运维命令行（R1-T17；docs/06_部署/01_部署运行手册.md）。只做参数解析与文件读写，业务全部委托给已测试的函数：
- *   bootstrap-operator --email <登录邮箱> [--name <显示名>]               首位平台运营：账号不存在则建，再登记运营身份；
- *                   可重复执行，已登记时输出“已登记”并以 0 退出（pnpm platform:bootstrap-operator，手册 §2.4）
+ *   bootstrap-operator --email <登录邮箱> [--name <显示名>]               首位平台运营：只在全库还没有有效平台运营时成功
+ *                   （建账号 + 登记运营，同一事务）；已有运营时拒绝并以非零退出，不改任何数据，
+ *                   新增运营改用 grant-operator（pnpm platform:bootstrap-operator，手册 §2.4）
  *   grant-operator  --email <登录邮箱>                                   给已存在的账号登记 / 新增平台运营身份（以“系统”记账）
  *   export          --tenant <租户ID> --out <文件>                       按租户导出加密备份（DATABASE_URL = 迁移角色）
- *   restore         --in <文件> --target-url <隔离库> [--hashes <json>] [--command-id <ID>]
- *                   导入隔离环境、隔离校验、授权对账（不开放）
- *   open            --in <文件> --target-url <隔离库> [--command-id <ID>]  开放前再次对账现网，通过后开放访问
+ *   restore         --in <文件> [--hashes <json>] [--command-id <ID>]
+ *                   导入隔离环境（目标库取环境变量 TARGET_DATABASE_URL）、隔离校验、授权对账（不开放）
+ *   open            --in <文件> [--command-id <ID>]                       开放前再次对账现网，通过后开放访问
  *   rebind-calc-formulas --tenant <租户ID> [--retry-unresolved] [--command-id <ID>]
  *                   F-082：把该租户的存量计算公式改绑为按字段 ID（契约 §6.1；开关打开后对每个租户执行一次，报告里
  *                   unresolved 的租户通知其管理员修公式）。报告只有 ID 与原因码
  * 恢复与开放可带 --command-id：结果未知时用同一 ID 重试，已完成的阶段直接返回首次结果（不重复执行）。
  * 连接角色必须是迁移角色（表属主），非超级用户、不带 BYPASSRLS（受 FORCE RLS 约束），否则拒绝执行。
- * 环境变量：DATABASE_URL（现网，迁移角色）、BACKUP_ENCRYPTION_KEY（base64 的 32 字节密钥）、APP_VERSION（代码版本）。
+ * 机密不进进程参数（进程列表里别的用户可见）：目标库连接串只从环境变量 TARGET_DATABASE_URL 读；
+ * 仍给 --target-url 时，只接受不含口令的连接串，带口令一律拒绝（且不回显）。
+ * 环境变量：DATABASE_URL（现网，迁移角色）、TARGET_DATABASE_URL（隔离库）、BACKUP_ENCRYPTION_KEY（base64 的 32 字节密钥）、APP_VERSION（代码版本）。
  * 构建后运行：node apps/api/dist/ops/platform-cli.js <命令> ...
  */
 import { randomUUID } from 'node:crypto';
@@ -55,6 +58,26 @@ async function withDb<T>(url: string, fn: (handle: DbHandle) => Promise<T>): Pro
   } finally {
     await handle.close();
   }
+}
+
+/** 目标库连接串：优先环境变量；命令行里的只收不带口令的，避免口令出现在进程参数里。 */
+function targetUrl(fromArgs: string | undefined): string {
+  if (fromArgs) {
+    let carriesSecret: boolean;
+    try {
+      const parsed = new URL(fromArgs);
+      carriesSecret = parsed.password !== '' || /(^|[?&])password=/i.test(parsed.search);
+    } catch {
+      carriesSecret = true; // 解析不了就无法确认没带口令，按带口令处理
+    }
+    if (carriesSecret) {
+      throw new Error(
+        '--target-url 不接受带口令的连接串（口令会出现在进程参数里）：请改用环境变量 TARGET_DATABASE_URL',
+      );
+    }
+    return fromArgs;
+  }
+  return required('TARGET_DATABASE_URL（或不带口令的 --target-url）', process.env.TARGET_DATABASE_URL);
 }
 
 /** 附件哈希表（运维从对象存储按清单算出的 { 附件ID: sha256 }）；部署接入对象存储后改为直接读取。 */
@@ -107,9 +130,10 @@ async function main(argv: string[]) {
         return { tenantId, takenAt: backup.manifest.takenAt, checksum: backup.manifest.checksum };
       });
     case 'restore': {
+      const target = targetUrl(values['target-url']);
       const backup = sealed();
       return withDb(live(), (source) =>
-        withDb(required('--target-url', values['target-url']), ({ db }) =>
+        withDb(target, ({ db }) =>
           restoreTenant(
             db,
             { backup, live: source.db, attachments: hashStore(values.hashes) },
@@ -119,9 +143,10 @@ async function main(argv: string[]) {
       );
     }
     case 'open': {
+      const target = targetUrl(values['target-url']);
       const backup = sealed();
       return withDb(live(), (source) =>
-        withDb(required('--target-url', values['target-url']), ({ db }) =>
+        withDb(target, ({ db }) =>
           openRestoredTenant(
             db,
             { tenantId: backup.manifest.tenantId, live: source.db, backup },

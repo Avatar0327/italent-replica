@@ -20,9 +20,16 @@ export function rowsOf<T>(result: unknown): T[] {
 }
 
 /** 平台层关键表的行数：拒绝路径必须“零写入”，前后各取一次比较。 */
-export async function platformCounts(db: Db) {
+export interface PlatformCounts {
+  readonly users: number;
+  readonly operators: number;
+  readonly audits: number;
+  readonly ledger: number;
+}
+
+export async function platformCounts(db: Db): Promise<PlatformCounts> {
   return withPlatform(db, async (tx) => {
-    const [row] = rowsOf<Record<string, number>>(
+    const [row] = rowsOf<PlatformCounts>(
       await tx.execute(sql`SELECT
         (SELECT count(*) FROM users)::int AS users,
         (SELECT count(*) FROM platform_operators)::int AS operators,

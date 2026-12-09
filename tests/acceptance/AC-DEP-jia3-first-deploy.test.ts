@@ -161,6 +161,21 @@ describe('AC-DEP-jia3 / P2-2：检查脚本本身（不需要数据库）', () =
   });
 });
 
+describe('AC-DEP-jia3 / P0：签名头由脚本在进程内算出，经标准输入交给 curl（不进进程参数）', () => {
+  it('dev-identity-headers 输出的两行头与 API 校验用的签名一致，缺变量时报错', () => {
+    const secret = randomBytes(32).toString('hex');
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const ok = runNode(['scripts/dev-identity-headers.mjs'], { DEV_IDENTITY_SECRET: secret, IDENTITY_USER_ID: userId });
+    expect(ok.status).toBe(0);
+    const expected = devIdentityHeaders(secret, userId);
+    expect(ok.stdout.trim().split('\n')).toEqual(Object.entries(expected).map(([name, value]) => `${name}: ${value}`));
+    expect(ok.stdout).not.toContain(secret);
+    const bad = runNode(['scripts/dev-identity-headers.mjs'], { IDENTITY_USER_ID: userId });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('DEV_IDENTITY_SECRET');
+  });
+});
+
 describe('AC-DEP-jia3 / P2-4：F-27 继任系统主体的配置请求（按手册 §3.1 的步骤）', () => {
   const KEY = 'succession.system_principal_user_id';
   const PATH = `/api/tenant/settings/${KEY}`;
