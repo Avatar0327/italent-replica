@@ -57,7 +57,8 @@ export interface LedgerFilter {
  * 变更 / 编辑导入作废或终止原版本、另插新版本并记一条 contract_changes，所以一次签订取链上没有变更后继的现行版本；
  * 连续变更时中间版本已作废，仍以变更记录判定被替代，不看后继的状态。
  * 续签是新的签订、不进 contract_changes，各占一行。不用签订次数分辨签订：变更合同类型后续签，两者次数可以相同。
- * 操作类型取现行版本所属签订的 create / renew 申请（同根、版本号不大于现行版本的最近一条）；没有申请单的存量合同按 create。
+ * 操作类型：从现行版本沿 contract_changes 逆向回溯到它实际经过的变更 / 编辑前身，取最近一个由 create / renew 申请
+ * 产生的版本；分叉续签时续签与变更结果版本号相同，所以不比版本号。没有申请单的存量合同按 create。
  */
 function ledgerFrom(ctx: AccessContext, asOf: string, filter: LedgerFilter): SQL {
   const number = filter.number ? sql` AND k.number ILIKE ${like(filter.number)}` : sql``;
@@ -69,12 +70,15 @@ function ledgerFrom(ctx: AccessContext, asOf: string, filter: LedgerFilter): SQL
         JOIN contract_records nx ON nx.tenant_id=ch.tenant_id AND nx.id=ch.after_contract_id
         WHERE ch.tenant_id=k.tenant_id AND ch.before_contract_id=k.id
         AND NOT nx.deleted AND nx.approval_status='effective')
-    LEFT JOIN LATERAL (SELECT q.operation FROM contract_requests q
-      JOIN contract_records g ON g.tenant_id=q.tenant_id AND g.id=q.result_id
-      WHERE q.tenant_id=k.tenant_id AND q.employee_id=k.employee_id AND q.status='effective'
-        AND q.operation IN ('create','renew') AND g.root_contract_id=k.root_contract_id
-        AND g.version_no<=k.version_no
-      ORDER BY g.version_no DESC, g.id LIMIT 1) q ON true
+    LEFT JOIN LATERAL (WITH RECURSIVE chain(id, depth) AS (
+        SELECT k.id, 0
+        UNION ALL
+        SELECT ch.before_contract_id, chain.depth + 1 FROM chain
+          JOIN contract_changes ch ON ch.tenant_id=k.tenant_id AND ch.after_contract_id=chain.id)
+      SELECT q.operation FROM chain
+        JOIN contract_requests q ON q.tenant_id=k.tenant_id AND q.result_id=chain.id AND q.status='effective'
+          AND q.operation IN ('create','renew')
+      ORDER BY chain.depth LIMIT 1) q ON true
     LEFT JOIN contract_types kt ON kt.tenant_id=k.tenant_id AND kt.id=k.type_id
     LEFT JOIN contract_companies kc ON kc.tenant_id=k.tenant_id AND kc.id=k.company_id
     WHERE e.tenant_id=${ctx.tenantId} AND ${personScope(ctx)}
