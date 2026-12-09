@@ -290,7 +290,8 @@ function priorOverride(
 ): FieldOriginDraft | null {
   const earlier = own.filter((row) => row.seq < first.seq);
   const state = foldFieldOrigins(earlier.map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
-  const prior = state.get(fieldCode) ? effectiveOrigin(state.get(fieldCode)!).lastWriter : null;
+  const field = state.get(fieldCode);
+  const prior = field ? effectiveOrigin(field).lastWriter : null;
   if (!prior || !overrideKinds.has(prior.originKind) || !sameValue(prior.value, first.matchBefore)) return null;
   return draftOf(prior);
 }
