@@ -326,12 +326,13 @@ async function buildEnv(): Promise<Env> {
   // 链接：不显示姓名与角色；两名评价者；确认链接（有效 / 对象已移除）；另一个对象 Y 的评价关系
   const l = await w.activity({ name: '链接活动', showAppraiserName: false, roleDisplay: 'hidden' });
   const boss = await w.person('上级B');
-  const underBoss = async (name: string) => {
+  const underBoss = async (name: string, superior = boss) => {
     const p = await w.person(name);
-    await w.ok(w.request('PUT', `/people/${p.id}`, { ifMatch: p.revision, body: { superiorPersonId: boss.id } }));
+    await w.ok(w.request('PUT', `/people/${p.id}`, { ifMatch: p.revision, body: { superiorPersonId: superior.id } }));
     return p;
   };
-  const oL = await w.object(l.id, (await underBoss('链接对象')).id, [q.id]);
+  // 确认人须是挂接账号的组织员工：候选人按确认人自己的数据范围给，没有账号即空列表（F-648，DEC-1176）
+  const oL = await w.object(l.id, (await underBoss('链接对象', personOf(M.id))).id, [q.id]);
   const r1p = await w.person('作答甲');
   const r2p = await w.person('作答乙');
   const r1 = await w.appraiser(l.id, oL.id, r1p.id, 'peer');

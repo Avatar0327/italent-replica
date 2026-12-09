@@ -116,6 +116,7 @@ import { simulateByObject, simulateProcess } from './simulation.js';
 import {
   activeInstanceOf,
   instanceOfTask,
+  taskAssigneeOf,
   loadInstance,
   pageLogs,
   pageTasks,
@@ -674,11 +675,18 @@ function registerReadRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   });
 }
 
-/** 任务所属业务的快照（人员子集各有对象）：盲审与编辑都按查看人对该对象的字段权限判断。 */
+/**
+ * 任务所属业务的快照（人员子集各有对象）：盲审与编辑都按查看人对该对象的字段权限判断。
+ * 先核对请求人是任务办理人（DEC-063，与命令内 openTask 同一错误），再读快照：非办理人读不到快照、也不会因快照 /
+ * 对象写权限的差异得到不同的错误（F-648）。任务不存在仍是原来的 404。
+ */
 async function snapshotOfTask(c: C, deps: TenantRouteDeps, taskId: string) {
   const ctx = readCtx(c, deps);
   return withTenant(deps.db, ctx.tenantId, async (tx) => {
-    const instance = await loadInstance(tx, ctx.tenantId, await instanceOfTask(tx, ctx.tenantId, taskId));
+    const task = await taskAssigneeOf(tx, ctx.tenantId, taskId);
+    if (task.assigneeUserId !== ctx.userId)
+      throw approvalError('FORBIDDEN', 'APPROVAL_NOT_ASSIGNEE', '只有当前审批人可以处理该任务');
+    const instance = await loadInstance(tx, ctx.tenantId, task.instanceId);
     return ADAPTERS[instance.businessType].snapshot(tx, ctx, instance.businessId);
   });
 }

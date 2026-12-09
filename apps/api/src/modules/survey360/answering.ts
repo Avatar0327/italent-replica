@@ -46,6 +46,7 @@ import {
   uuid,
   type Writer,
 } from './context.js';
+import { confirmerCandidateFilter } from './confirm-candidates.js';
 import { findLink, type LinkRow, lockActivityForRelations } from './links.js';
 import { hasTask, type TaskRow, taskQuery } from './tasks.js';
 import { advancePage, ensureTiming, findTiming } from './timings.js';
@@ -765,12 +766,15 @@ async function bumpConfirmation(
 function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
   const entryOf = tokenEntry(deps);
   module.get('/confirmation/candidates', (c) =>
-    linkRead(deps, entryOf, 'confirm', async (tx) => {
-      // 上级、同事、下级、其他只能从内部员工中选（E3-R19）：只列已挂接组织员工的人员
+    linkRead(deps, entryOf, 'confirm', async (tx, link, _activity, entry) => {
+      // 上级、同事、下级、其他只能从内部员工中选（E3-R19）：只列已挂接组织员工的人员，且限于确认人自己的员工信息
+      // 数据范围（F-648，DEC-1176）；没有可用范围时返回空列表，不退回全租户
       const q = c.req.query('q')?.trim() ?? '';
+      const scope = await confirmerCandidateFilter(tx, deps, entry.tenant, link.personId, sql`p`);
+      if (!scope) return { items: [] };
       const items = rows<{ id: string; name: string; department: string | null; position: string | null }>(
-        await tx.execute(sql`SELECT id, name, department, position FROM survey360_people
-          WHERE employee_id IS NOT NULL AND name ILIKE ${`%${q}%`} ORDER BY name, id LIMIT 50`),
+        await tx.execute(sql`SELECT p.id, p.name, p.department, p.position FROM survey360_people p
+          WHERE ${scope} AND p.name ILIKE ${`%${q}%`} ORDER BY p.name, p.id LIMIT 50`),
       );
       // 候选搜索跨本单人员，选择前只用默认头像，不能扩大确认令牌的实际图片下载名单。
       return { items: items.map((person) => ({ ...person, avatar: null })) };
