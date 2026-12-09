@@ -251,7 +251,9 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   candidate.establishments = revisedRows(world.establishments, establishmentEdits);
   // 先整批授权全部编制行及其新旧目标，再按最终候选集判重（DEC-1016）；不存在 / 范围外同一 400 先于任何 403，且走同一查询序列
   const items = { before: world.items, after: candidate.items };
-  const reachable = await establishmentReachable(tx, approverDeps(ctx), ctx, next, establishmentEdits, items);
+  const asked = missing || establishmentEdits.length > 0; // 只改组织字段不碰编制范围（审查第 7 轮 P2-2）
+  const reachable =
+    !asked || (await establishmentReachable(tx, approverDeps(ctx), ctx, next, establishmentEdits, items));
   if (missing || !reachable) throw invalid('establishmentItems', ROW_MISSING);
   for (const row of establishmentEdits)
     await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, row, [OBJECT, ...HEAD_BUTTONS.approve], true);
