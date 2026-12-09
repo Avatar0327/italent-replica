@@ -175,17 +175,17 @@ function jsonNullMarks(columns: readonly JsonColumn[]) {
 }
 
 /**
- * 解析 JSON 并保住超过 15 位有效数字的数值原文：Number 会改写它们（9007199254740993 → …992），
- * 用 JSON.rawJSON 包住，stringify 与规范化序列化都按原文输出。导出、读回、读取备份文件共用这一个解析入口。
+ * 解析 JSON 并保住 Number 表达不了的数值原文：有效数字超过 15 位（9007199254740993 → …992）、
+ * 非零却下溢成 0（10⁻³³¹）、上溢成 Infinity；用 JSON.rawJSON 包住，stringify 与规范化序列化都按原文输出。
+ * 导出、读回、读取备份文件共用这一个解析入口。
  */
 export function parseLossless<T>(text: string): T {
   const rawJSON = (JSON as unknown as { rawJSON(source: string): object }).rawJSON;
-  const significantDigits = (source: string) => source.replace(/\D/g, '').replace(/^0+/, '').length;
-  return JSON.parse(text, (_key, value, context?: { source?: string }) =>
-    typeof value === 'number' && context?.source && significantDigits(context.source) > 15
-      ? rawJSON(context.source)
-      : value,
-  ) as T;
+  return JSON.parse(text, (_key, value, context?: { source?: string }) => {
+    if (typeof value !== 'number' || !context?.source) return value;
+    const digits = context.source.split(/e/i)[0]!.replace(/\D/g, '').replace(/^0+/, '').length;
+    return digits > 15 || (digits > 0 && value === 0) || !Number.isFinite(value) ? rawJSON(context.source) : value;
+  }) as T;
 }
 
 /** 行以 to_jsonb(...)::text 取回（驱动按 Number 解析 jsonb 会丢精度），这里无损解析。 */
@@ -307,7 +307,7 @@ async function platformSelect(tx: Tx, table: 'tenants' | 'users' | 'system_setti
 
 export async function platformRowsWithNulls(
   tx: Tx,
-  table: 'users' | 'system_settings',
+  table: 'tenants' | 'users' | 'system_settings',
   column: string,
   values: string[],
 ): Promise<TableRows> {
@@ -322,6 +322,10 @@ export async function platformRows(tx: Tx, table: 'users' | 'system_settings', c
 
 /** 键排序后的 JSON：校验和不受对象键顺序影响。 */
 export function canonical(value: unknown): string {
+  // rawJSON 数值按原文输出：不能当普通对象遍历，否则与 {"rawJSON":"…"} 这个对象无法区分
+  if ((JSON as unknown as { isRawJSON(v: unknown): boolean }).isRawJSON(value)) {
+    return (value as { rawJSON: string }).rawJSON;
+  }
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));

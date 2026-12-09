@@ -30,6 +30,7 @@ import {
   PLATFORM_HASH_KEYS,
   pinUtc,
   platformAuditIn,
+  platformRowsWithNulls,
   readTableWithNulls,
   rowsOf,
   setTenant,
@@ -257,8 +258,8 @@ export async function importTenantBackup(
     const names = await tenantTables(tx);
     await assertImportable(tx, backup, names);
     await setTenant(tx, tenantId);
-    const { rowCounts, unknownEvents, written } = await writeRows(tx, backup, names);
-    await verifyWrittenTables(tx, tenantId, written);
+    const { rowCounts, unknownEvents, written, platform } = await writeRows(tx, backup, names);
+    await verifyWrittenTables(tx, tenantId, written, platform);
     await advanceSequences(tx);
     const isolation = await isolationIn(tx, tenantId, backup, true);
     if (!isolation.ok)
@@ -289,26 +290,34 @@ async function writeRows(tx: Tx, backup: TenantBackup, names: readonly string[])
   for (const fk of fks) await tx.execute(sql`ALTER TABLE ${ident(fk.table)} DROP CONSTRAINT ${ident(fk.name)}`);
   for (const table of names) await tx.execute(sql`ALTER TABLE ${ident(table)} DISABLE TRIGGER USER`);
 
-  await insertRows(tx, 'users', backup.platform.users, nulls['platform.users'], sql`ON CONFLICT (id) DO NOTHING`);
-  // P2-5：隔离库的系统预置一律按备份时点的值写回（含目标库迁移带来的默认值）
-  await insertRows(
-    tx,
-    'system_settings',
-    backup.platform.systemSettings,
-    nulls['platform.system_settings'],
-    sql`ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, description = EXCLUDED.description,
-      overridable = EXCLUDED.overridable, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at`,
-  );
   const restoring = backup.platform.tenants.map((t) => ({
     ...t,
     status: 'restoring',
     revision: Number(t.revision) + 1,
   }));
-  await insertRows(tx, 'tenants', restoring, nulls['platform.tenants']);
+  const platform = {
+    users: backup.platform.users,
+    system_settings: backup.platform.systemSettings,
+    tenants: restoring,
+  };
+  await insertRows(tx, 'users', platform.users, nulls['platform.users'], sql`ON CONFLICT (id) DO NOTHING`);
+  // P2-5：隔离库的系统预置一律按备份时点的值写回（含目标库迁移带来的默认值）
+  await insertRows(
+    tx,
+    'system_settings',
+    platform.system_settings,
+    nulls['platform.system_settings'],
+    sql`ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, description = EXCLUDED.description,
+      overridable = EXCLUDED.overridable, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at`,
+  );
+  await insertRows(tx, 'tenants', platform.tenants, nulls['platform.tenants']);
 
   let unknownEvents = 0;
   const rowCounts: Record<string, number> = {};
+  // 平台表与租户表走同一套：按“实际写入的行”算期望哈希，写后回读用同一个比较
   const written: Record<string, string> = {};
+  for (const [table, rows] of Object.entries(platform))
+    written[`platform.${table}`] = tableHash(rows, nulls[`platform.${table}`]);
   for (const table of names) {
     const { rows, changed } = withoutPendingMessages(table, backup.tables[table] ?? []);
     unknownEvents += changed;
@@ -323,19 +332,34 @@ async function writeRows(tx: Tx, backup: TenantBackup, names: readonly string[])
   for (const fk of fks) {
     await tx.execute(sql`ALTER TABLE ${ident(fk.table)} ADD CONSTRAINT ${ident(fk.name)} ${sql.raw(fk.definition)}`);
   }
-  return { rowCounts, unknownEvents, written };
+  return { rowCounts, unknownEvents, written, platform };
 }
 
 /**
- * 写入后从库里读回每张表，按同一规范化序列化算内容哈希，与实际写入的内容比对（只比行数发现不了值被改写，
- * 如 JSON null 变 SQL NULL）。不一致的表名全部列出；调用方事务内执行，抛错即整笔回滚、隔离环境保持为空。
+ * 写入后从库里读回每张表（租户表，加上平台级的 users / system_settings / tenants 里本次备份涉及的行），
+ * 按同一规范化序列化算内容哈希，与实际写入的内容比对（只比行数发现不了值被改写，如 JSON null 变 SQL NULL；
+ * ON CONFLICT 跳过的同 ID 账号也在此暴露）。不一致的表名全部列出；调用方事务内执行，抛错即整笔回滚。
  */
-async function verifyWrittenTables(tx: Tx, tenantId: string, expected: Record<string, string>) {
+async function verifyWrittenTables(
+  tx: Tx,
+  tenantId: string,
+  expected: Record<string, string>,
+  platform: Record<string, BackupRow[]>,
+) {
   await pinUtc(tx);
   const drifted: string[] = [];
   const jsonByTable = await allJsonColumns(tx);
-  for (const [table, hash] of Object.entries(expected)) {
-    const read = await readTableWithNulls(tx, table, tenantId, jsonByTable.get(table) ?? []);
+  for (const [key, hash] of Object.entries(expected)) {
+    const table = key.replace('platform.', '');
+    const column = table === 'system_settings' ? 'key' : 'id';
+    const read = key.startsWith('platform.')
+      ? await platformRowsWithNulls(
+          tx,
+          table as 'users',
+          column,
+          platform[table]!.map((r) => String(r[column])),
+        )
+      : await readTableWithNulls(tx, table, tenantId, jsonByTable.get(table) ?? []);
     if (tableHash(read.rows, read.nulls) !== hash) drifted.push(table);
   }
   if (drifted.length > 0) {
