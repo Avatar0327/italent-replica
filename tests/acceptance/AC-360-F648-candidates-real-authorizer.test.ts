@@ -1,13 +1,16 @@
 /**
  * F-648 第 4 轮 P2-4（DEC-1176）：确认链接候选入口的各种“空响应”在真实授权器下也走同一条语句路径。
  * 此前的绿测把员工侧验权与范围解析换成了不查库的替身，测不出差异；本文件的读取请求走真实授权器（不替身），
- * 五组情形（无账号 / 移出租户 / 账号停用 / 晚挂接 / 账号有员工查看权但范围为空）同时断言状态码、响应原文、SQL 条数。
+ * 六组情形（无账号 / 移出租户 / 账号停用 / 晚挂接 / 无查看权 / 账号有员工查看权但范围为空）同时断言状态码、响应原文、SQL 条数。
+ * 第 5 轮 P2-4：验权拒绝后不再用真实账号解析范围——账号有效、撤销员工查看权、保留挂接与超上限范围（> 20,000 个组织）时，
+ * 响应与无账号对照完全一致（不因范围解析抛上限错误而变成 413）。
  * 语句条数用会话级计数（execute 与查询构造器都数），读取前后取差。
  */
 import { revokeMembership, setUserStatus, sql, withTenant } from '@italent/db';
 import { PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { withStatementFloor } from '../../apps/api/src/modules/survey360/statement-floor.js';
 import { fullAccess, world360, type ObjectPermissionBody, type World360 } from './AC-360-support.js';
 import { HR } from './support/f061.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
@@ -16,6 +19,8 @@ import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const LINK = '/api/survey360/link';
+/** 拒绝路径整次请求的语句数（实测）：请求自身开销 + 候选入口补齐到 48 条下限的那一段。 */
+const DENIED_REQUEST_STATEMENTS = 107;
 
 const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
 
@@ -47,7 +52,23 @@ async function accountOf(w: World360, employeeId: string) {
 async function grantEmployeeView(w: World360, userId: string) {
   const object = HR.objects.find((o) => o.objectCode === PERSONNEL_OBJECT)!;
   const profileId = await w.defineProfile('员工查看', [object as unknown as ObjectPermissionBody], ['TenantBase']);
-  await w.grantProfile(userId, profileId);
+  return w.grantProfile(userId, profileId);
+}
+
+/**
+ * 让该账号的范围解析超过有界上限而抛 413（PAYLOAD_TOO_LARGE）：给其管理单元再挂 200 个范围根（合成组织，共 201 > 200 个根，
+ * 与“包含下级后超过 20,000 个组织”走同一类有界解析错误，造数便宜）。须在 withScope 之后调用。
+ */
+async function exceedScopeLimit(w: World360, userId: string) {
+  await withTenant(w.db, w.tenantId, async (tx) => {
+    const tid = w.tenantId;
+    await tx.execute(sql`INSERT INTO org_objects(id,tenant_id)
+      SELECT md5(${tid}||'bulk'||g)::uuid,${tid} FROM generate_series(1,200) g`);
+    await tx.execute(sql`INSERT INTO permission_mou_org_refs(tenant_id,mou_id,org_id,dimension,include_descendants)
+      SELECT ${tid},s.mou_id,md5(${tid}||'bulk'||g)::uuid,'admin',true
+      FROM permission_user_app_scopes s CROSS JOIN generate_series(1,200) g
+      WHERE s.tenant_id=${tid} AND s.user_id=${userId}::uuid AND s.app_code='TenantBase'`);
+  });
 }
 
 async function withScope(w: World360, userId: string, orgId: string) {
@@ -59,13 +80,21 @@ async function withScope(w: World360, userId: string, orgId: string) {
   );
 }
 
+type Scene = Awaited<ReturnType<typeof externalConfirmerScene>>;
+type Grant = { id: string; revision: number };
+
 type Probe = { name: string; status: number; text: string; queries: number };
 
 /** 造一个确认人账号有效且已授予员工查看权的现场，再按 arrange 改成某种“没有候选”的情形，最后走真实授权器读候选。 */
 async function probe(
   name: string,
   label: string,
-  arrange: (w: World360, s: Awaited<ReturnType<typeof externalConfirmerScene>>, userId: string) => Promise<unknown>,
+  arrange: (
+    w: World360,
+    s: Awaited<ReturnType<typeof externalConfirmerScene>>,
+    userId: string,
+    grant: { id: string; revision: number },
+  ) => Promise<unknown>,
   fresh = true,
 ): Promise<Probe> {
   const w = await world360(testDb().db, label, { access: fullAccess() });
@@ -74,8 +103,8 @@ async function probe(
   await s.setSuperior(s.personOf(s.P1.id));
   const token = fresh ? await s.inviteToken(s.P1.id) : s.oldToken;
   const account = await accountOf(w, s.M.id);
-  await grantEmployeeView(w, account.userId);
-  await arrange(w, s, account.userId);
+  const grant = await grantEmployeeView(w, account.userId);
+  await arrange(w, s, account.userId, grant);
   // 读取走真实授权器（不替身）：同库、另起一个计数的应用实例
   const counter = countStatements(testDb().db);
   const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
@@ -94,7 +123,14 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
     expect(result.text).toContain('同部门P1');
   });
 
-  it('五组：无账号 / 移出租户 / 账号停用 / 晚挂接 / 范围为空', async () => {
+  /** 撤销员工查看权，保留账号挂接与数据范围（可选：范围超过解析上限）。 */
+  const revokeView = (overLimit: boolean) => async (w: World360, s: Scene, userId: string, grant: Grant) => {
+    await withScope(w, userId, s.alpha.id);
+    if (overLimit) await exceedScopeLimit(w, userId);
+    await w.revokeGrant(grant);
+  };
+
+  it('六组：无账号 / 移出租户 / 账号停用 / 晚挂接 / 无查看权 / 范围为空', async () => {
     const probes = [
       await probe('无账号', 'f648rb', (w, s) =>
         withTenant(w.db, w.tenantId, (tx) =>
@@ -119,6 +155,7 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
       }),
       // 晚挂接：旧链接在挂接之前签发，挂接之后账号有效、有查看权、给了范围——旧链接也不能读到
       await probe('晚挂接', 'f648re', async (w, s, userId) => withScope(w, userId, s.alpha.id), false),
+      await probe('无查看权', 'f648rg', revokeView(false)),
       await probe('范围为空', 'f648rf', async () => undefined),
     ];
     for (const p of probes) {
@@ -128,7 +165,45 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
     expect(JSON.parse(probes[0]!.text)).toEqual({ items: [] });
     expect(
       probes.map((p) => `${p.name}:${p.queries}`),
-      '五组走同一条语句路径：SQL 条数逐组相同',
+      '六组走同一条语句路径：SQL 条数逐组相同',
     ).toEqual(probes.map((p) => `${p.name}:${probes[0]!.queries}`));
+  }, 120_000);
+
+  it('无查看权 + 保留超上限范围（解析会抛 413）：与无账号对照同为 200、同原文、同 SQL 条数，不是 413', async () => {
+    const control = await probe('无账号', 'f648rh', (w, s) =>
+      withTenant(w.db, w.tenantId, (tx) =>
+        tx.execute(sql`DELETE FROM permission_user_person_links WHERE employee_id = ${s.M.id}::uuid`),
+      ),
+    );
+    const overLimit = await probe('无查看权+超限范围', 'f648ri', revokeView(true));
+    expect(overLimit.status, overLimit.text).toBe(200);
+    expect(overLimit.text).toBe(control.text);
+    expect(overLimit.queries, '语句条数与无账号对照相同').toBe(control.queries);
+  }, 120_000);
+
+  it('绝对预算：拒绝路径整次请求的语句数是固定值（含补齐到下限 48 的那一段），不只是“彼此相等”', async () => {
+    const denied = await probe('无查看权', 'f648rj', revokeView(false));
+    expect(denied.status, denied.text).toBe(200);
+    expect(denied.queries, '授权器空范围路径若超过下限 48，这里会变，须同步调大下限（statement-floor 的调用处）').toBe(
+      DENIED_REQUEST_STATEMENTS,
+    );
+  }, 120_000);
+
+  it('补齐边界：一段读取发 47 / 48 / 49 条时，总数恰为 max(n, 48)（下限以下补齐，以上不补）', async () => {
+    const counts: Record<number, number> = {};
+    for (const n of [0, 47, 48, 49]) {
+      const counter = countStatements(testDb().db);
+      await counter.db.transaction((tx) =>
+        withStatementFloor(tx, 48, async () => {
+          for (let i = 0; i < n; i += 1) await tx.execute(sql`SELECT 1`);
+        }),
+      );
+      counts[n] = counter.count();
+    }
+    // 计数器对每条语句记的次数是固定倍数（补齐的 SELECT 1 与读取内的语句同口径），先从 48 条的总数折出单条的计数
+    const base = counts[48]!;
+    const unit = base / 48;
+    expect(Number.isInteger(unit), `48 条总数 ${base} 应为单条计数的整数倍`).toBe(true);
+    expect(counts, '以 48 条为基准').toEqual({ 0: base, 47: base, 48: base, 49: base + unit });
   });
 });
