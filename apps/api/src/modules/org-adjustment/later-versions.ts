@@ -48,7 +48,10 @@ export interface LaterVersionObject {
   readonly orgId: string;
 }
 
-/** 组织集合名下已有更晚版本的编制对象（按结束日口径）。 */
+/**
+ * 组织集合名下已有更晚版本的编制对象（按结束日口径）。不按“全局最后一版是否 ended”排除：E 当日仍有效、E 之后才结束的
+ * 对象最后一版也是 ended，却正是 E3 要拦的；已在 E 或期间起点结束的对象没有更晚的版本，自然不命中（重跑幂等）。
+ */
 export async function laterEstablishmentVersions(
   tx: Tx,
   tenantId: string,
@@ -60,8 +63,6 @@ export async function laterEstablishmentVersions(
     await tx.execute(sql`SELECT o.id AS "objectId", o.org_id AS "orgId" FROM establishment_objects o
       WHERE o.tenant_id=${tenantId} AND o.org_id=ANY(${`{${orgIds.join(',')}}`}::uuid[])
         AND o.period_end >= ${date}::date
-        AND (SELECT NOT v.ended FROM establishment_versions v WHERE v.tenant_id=o.tenant_id AND v.object_id=o.id
-             ORDER BY v.start_date DESC, v.version_no DESC LIMIT 1)
         AND EXISTS (SELECT 1 FROM establishment_versions v WHERE v.tenant_id=o.tenant_id AND v.object_id=o.id
           AND v.start_date > greatest(${date}::date, o.period_start))
       ORDER BY o.org_id, o.period_start`),

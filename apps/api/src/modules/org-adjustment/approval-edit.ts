@@ -286,7 +286,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     ]),
   };
   if (head) await assertHeadPatch(tx, revised, head);
-  await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx));
+  await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx), { e3: false });
   if (head) await persistHead(tx, ctx, view, head);
   else await bumpRevision(tx, ctx, id);
   await persistRevisions(tx, ctx, next, planned.changes);

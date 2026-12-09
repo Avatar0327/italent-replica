@@ -15,7 +15,14 @@ import { checkWorld } from './service.js';
 import { assertTransferBaselines } from './transfer-check.js';
 import { assertNoLaterEstablishmentVersions, type ReadableOrgs } from './later-versions.js';
 
-export async function assertWhole(tx: Tx, world: ItemWorld, now: Date, readable?: ReadableOrgs): Promise<void> {
+/** `e3: false`：不判 E3（审批中的普通编辑不提前触发整单 E3，提交 / 重提 / 同意仍判，P2-1）。 */
+export async function assertWhole(
+  tx: Tx,
+  world: ItemWorld,
+  now: Date,
+  readable?: ReadableOrgs,
+  options: { readonly e3?: boolean } = {},
+): Promise<void> {
   assertWorldBaselines(world);
   await assertTransferBaselines(tx, world);
   // 先改后停、先停后改、经新增组织搬：整单只有这一处把“被调动引用的职位”与“搬走它的职位明细”放在一起判（P2-3）
@@ -33,6 +40,7 @@ export async function assertWhole(tx: Tx, world: ItemWorld, now: Date, readable?
       items: errors,
     });
   }
+  if (options.e3 === false) return;
   // §5.7 E3：停用整支的编制不能被结束口盖住更晚的版本（提交 / 重提 / 编辑 / 同意同一口径，409 只列操作人读得到的对象）
   const stops = world.items.filter((item) => !item.isStaged && item.adjustType === 3 && item.targetOrgId);
   const date = world.view.effectiveDate;
