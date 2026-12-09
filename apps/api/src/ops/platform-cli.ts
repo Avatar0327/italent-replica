@@ -1,6 +1,8 @@
 /**
  * 平台运维命令行（R1-T17；docs/06_部署/01_部署运行手册.md）。只做参数解析与文件读写，业务全部委托给已测试的函数：
- *   grant-operator  --email <登录邮箱>                                   登记首位 / 新增平台运营身份（以“系统”记账）
+ *   bootstrap-operator --email <登录邮箱> [--name <显示名>]               首位平台运营：账号不存在则建，再登记运营身份；
+ *                   可重复执行，已登记时输出“已登记”并以 0 退出（pnpm platform:bootstrap-operator，手册 §2.4）
+ *   grant-operator  --email <登录邮箱>                                   给已存在的账号登记 / 新增平台运营身份（以“系统”记账）
  *   export          --tenant <租户ID> --out <文件>                       按租户导出加密备份（DATABASE_URL = 迁移角色）
  *   restore         --in <文件> --target-url <隔离库> [--hashes <json>] [--command-id <ID>]
  *                   导入隔离环境、隔离校验、授权对账（不开放）
@@ -16,19 +18,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import {
-  createPgDb,
-  type DbHandle,
-  eq,
-  exportTenantBackup,
-  sql,
-  grantPlatformOperator,
-  openBackup,
-  sealBackup,
-  users,
-  withPlatform,
-} from '@italent/db';
+import { createPgDb, type Db, type DbHandle, exportTenantBackup, sql, openBackup, sealBackup } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
+import { bootstrapOperator } from './bootstrap-operator.js';
 import { openRestoredTenant, restoreTenant } from '../modules/platform/restore.js';
 import { rebindCalcFormulas } from '../modules/talent-review/calc-rebind-command.js';
 
@@ -71,12 +63,23 @@ function hashStore(path: string | undefined) {
   return { sha256: async (id: string) => hashes[id] ?? null };
 }
 
+const USAGE =
+  '用法：platform-cli <bootstrap-operator|grant-operator|export|restore|open|rebind-calc-formulas> [参数]，' +
+  '见 docs/06_部署/01_部署运行手册.md';
+
+/** 登记平台运营（bootstrap 可顺带建账号）；已登记时返回“已登记”提示而不是 revision 冲突。 */
+function registerOperator(db: Db, createAccount: boolean, values: { email?: string; name?: string }) {
+  const email = required('--email', values.email);
+  return bootstrapOperator(db, { email, displayName: values.name, createAccount }, () => meta());
+}
+
 async function main(argv: string[]) {
   const [command, ...rest] = argv;
   const { values } = parseArgs({
     args: rest,
     options: {
       email: { type: 'string' },
+      name: { type: 'string' },
       tenant: { type: 'string' },
       out: { type: 'string' },
       in: { type: 'string' },
@@ -89,13 +92,9 @@ async function main(argv: string[]) {
   const live = () => required('DATABASE_URL', process.env.DATABASE_URL);
   const sealed = () => openBackup(readFileSync(required('--in', values.in)), backupKey());
   switch (command) {
+    case 'bootstrap-operator':
     case 'grant-operator':
-      return withDb(live(), async ({ db }) => {
-        const email = required('--email', values.email).toLowerCase();
-        const [user] = await withPlatform(db, (tx) => tx.select().from(users).where(eq(users.email, email)));
-        if (!user) throw new Error('账号不存在，请先建全局账号');
-        return grantPlatformOperator(db, { userId: user.id, expectedRevision: 0 }, meta());
-      });
+      return withDb(live(), ({ db }) => registerOperator(db, command === 'bootstrap-operator', values));
     case 'export':
       return withDb(live(), async ({ db }) => {
         const tenantId = required('--tenant', values.tenant);
@@ -141,9 +140,7 @@ async function main(argv: string[]) {
         ),
       );
     default:
-      throw new Error(
-        '用法：platform-cli <grant-operator|export|restore|open|rebind-calc-formulas> [参数]，见 docs/06_部署/01_部署运行手册.md',
-      );
+      throw new Error(USAGE);
   }
 }
 
