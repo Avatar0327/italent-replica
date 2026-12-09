@@ -275,7 +275,7 @@ describe('F-648 P2-3 “创建人=本人”范围与员工列表同口径', () =
     const E = await hire(w, '对象E', alpha.id, M.id);
     await hire(w, '他人创建P1', alpha.id, M.id);
     // 确认人 M 的账号亲自建档的员工（创建人 = M 的用户）
-    const [{ user_id: mUser }] = await boundUsers(w, M.id);
+    const mUser = (await boundUsers(w, M.id))[0]!.user_id;
     const own = await tenantApi(w.db, { clock: () => new Date('2026-10-01T01:00:00Z') }).request(
       'POST',
       '/api/tenant/employment/employees',

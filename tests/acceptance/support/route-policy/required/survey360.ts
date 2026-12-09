@@ -1397,7 +1397,7 @@ const LINKS: readonly [string, string, string, readonly Evidence[]][] = [
   ['PUT', TASK, 'answerSave(deps, entryOf)', [LINK_ANSWERS, ANSWER_SAVE]],
   ['POST', `${TASK}/submit`, 'answerSubmit(deps, entryOf)', [LINK_ANSWERS, ANSWER_SUBMIT]],
   ['POST', `${TASK}/page-check`, 'answerPageCheck(deps, entryOf)', [LINK_ANSWERS, ANSWER_PAGE_CHECK]],
-  ['GET', '/confirmation/candidates', "linkRead(deps, entryOf, 'confirm'", [CONFIRM_ENTRY]],
+  ['GET', '/confirmation/candidates', "linkRead(deps, async () => entry, 'confirm'", [CONFIRM_ENTRY]],
   ['POST', '/confirmation/appraisers', "linkWrite( deps, entryOf, 'confirm'", [CONFIRM_ENTRY]],
   ['DELETE', '/confirmation/appraisers/:relationId', "return linkWrite( deps, entryOf, 'confirm'", [CONFIRM_ENTRY]],
   ['POST', '/confirmation/submit', "linkWrite(deps, entryOf, 'confirm'", [CONFIRM_ENTRY]],
