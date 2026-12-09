@@ -6859,7 +6859,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeApprover': ['68a92cbf5ddd', '899dab755112'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeOrgEdits': ['de0166665a2a', 'b1e2d6895e21'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeTransferEdits': ['482b0bfd397b', 'f6f7c84bc3d8'],
-  'apps/api/src/modules/org-adjustment/approval-edit.ts#edit': ['dabeaf98af2f', '2a10bd321ff6'],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#edit': ['ee39621af540', '2a10bd321ff6'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#editFromApproval': ['7959935899bf', 'dad072f43a94'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#parseHead': ['afdffc7fa1b9', '75df916be2ab'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#parseItems': ['6295840d9a21', '94ff45dd3f53'],
