@@ -85,22 +85,24 @@ describe('AC-DEP-jia3 / P0：读机密类环境变量只走共用函数（静态
   const SHARED = ['apps/api/src/secret-env.ts', 'scripts/lib/secret-env.mjs'];
   const SECRET_READ =
     /(process\.env|\benv)(\.|\[\s*['"])(DATABASE_URL|TARGET_DATABASE_URL|APP_DATABASE_URL|API_BASE_URL|DEV_IDENTITY_SECRET|BACKUP_ENCRYPTION_KEY)\b|process\.env\[\s*[a-z]/;
+  // 第 5 轮：范围补上 apps/web（vite.config.ts 读签名主密钥）
+  const scanned = () =>
+    ['apps/api/src', 'apps/web', 'packages/db/src', 'packages/db/scripts', 'scripts']
+      .flatMap((dir) =>
+        readdirSync(`${repoRoot}${dir}`, { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f}`),
+      )
+      .filter((path) => /\.(ts|tsx|mjs|js)$/.test(path) && !/node_modules|\/dist\//.test(path))
+      .filter((path) => !SHARED.includes(path));
 
-  it('apps/api/src、packages/db、scripts 里除共用函数外，没有直接读连接串 / 签名密钥 / 备份密钥的地方', () => {
-    const dirs = ['apps/api/src', 'packages/db/src', 'packages/db/scripts', 'scripts'];
-    const files = dirs.flatMap((dir) =>
-      readdirSync(`${repoRoot}${dir}`, { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f}`),
+  it('apps/api/src、apps/web、packages/db、scripts 里除共用函数外，没有直接读连接串 / 签名密钥 / 备份密钥的地方', () => {
+    const offenders = scanned().flatMap((path) =>
+      readFileSync(`${repoRoot}${path}`, 'utf8')
+        .split('\n')
+        .map((line, index) =>
+          !/^\s*(\/\/|\*|\/\*)/.test(line) && SECRET_READ.test(line) ? `${path}:${index + 1}` : '',
+        )
+        .filter(Boolean),
     );
-    const offenders = files
-      .filter((path) => /\.(ts|mjs|js)$/.test(path) && !path.includes('node_modules') && !SHARED.includes(path))
-      .flatMap((path) =>
-        readFileSync(`${repoRoot}${path}`, 'utf8')
-          .split('\n')
-          .map((line, index) =>
-            !/^\s*(\/\/|\*|\/\*)/.test(line) && SECRET_READ.test(line) ? `${path}:${index + 1}` : '',
-          )
-          .filter(Boolean),
-      );
     expect(offenders).toEqual([]);
   });
 });
@@ -187,7 +189,56 @@ describe('AC-DEP-jia3 / P0：签名由脚本在进程内完成，终端与进程
     }
   });
 
-  it.each([['scripts/dev-identity-request.mjs', 'GET', '/x'], ['scripts/check-first-deploy.mjs']])(
+  it('check-first-deploy：匿名请求照常返回 401，只有带签名的请求收到 302 → 签名只到原地址，第二个源零请求，输出里没有签名与目标地址', async () => {
+    const signature = devIdentityHeaders(secret, userId)['x-dev-identity-signature']!;
+    const sink = await startFakeApi(() => ({ status: 200, body: { items: [] } }));
+    const api = await startFakeApi((request) =>
+      request.headers['x-dev-identity-signature']
+        ? { status: 302, body: {}, headers: { location: `${sink.baseUrl}/steal` } }
+        : { status: 401, body: { error: { code: 'UNAUTHENTICATED', message: '未登录' } } },
+    );
+    try {
+      const result = await runNodeAsync(['scripts/check-first-deploy.mjs'], {
+        API_BASE_URL: api.baseUrl,
+        FIRST_OPERATOR_USER_ID: userId,
+        DEV_IDENTITY_SECRET: secret,
+      });
+      expect(result.status).toBe(1);
+      expect(output(result)).toContain('重定向');
+      expect(api.requests.map((r) => r.headers['x-dev-identity-signature'] ?? null)).toEqual([null, signature]);
+      expect(sink.requests).toHaveLength(0);
+      for (const leaked of [signature, secret, sink.baseUrl, '/steal']) expect(output(result)).not.toContain(leaked);
+    } finally {
+      await Promise.all([api.close(), sink.close()]);
+    }
+  });
+
+  it('摘要只给白名单：items 长度、id / tenant.id（UUID）、status（固定枚举）、已知错误码；其余字段只计数', async () => {
+    const tenantId = '33333333-3333-4333-8333-333333333333';
+    const replies = [
+      { status: 201, body: { tenant: { id: tenantId, code: 'acme', status: 'active', revision: 1 }, admin: {} } },
+      { status: 200, body: { id: tenantId, status: 'suspended', revision: 2, name: '合成租户' } },
+      { status: 403, body: { error: { code: 'FORBIDDEN', message: '无权限' } } },
+      { status: 400, body: { error: { code: 'NOT_A_KNOWN_CODE', message: 'x' } } },
+    ];
+    const api = await startFakeApi(() => replies.shift()!);
+    try {
+      const env = { API_BASE_URL: api.baseUrl, IDENTITY_USER_ID: userId, DEV_IDENTITY_SECRET: secret };
+      const runs = [];
+      for (let i = 0; i < 4; i++) runs.push((await runNodeAsync([script, 'GET', '/x'], env)).stdout);
+      expect(runs[0]).toContain(`tenant.id=${tenantId}`);
+      expect(runs[1]).toContain(`id=${tenantId}`);
+      expect(runs[1]).toContain('status=suspended');
+      expect(runs[1]).not.toContain('合成租户');
+      expect(runs[2]).toContain('code=FORBIDDEN');
+      expect(runs[3]).not.toContain('NOT_A_KNOWN_CODE');
+      for (const text of runs) expect(text).not.toContain('acme');
+    } finally {
+      await api.close();
+    }
+  });
+
+  it.each([['scripts/dev-identity-request.mjs', 'GET', '/x']])(
     '%s：API 返回跨源重定向 → 非零退出，不向第二个源发请求，输出里没有签名',
     async (...args) => {
       const sink = await startFakeApi(() => ({ status: 200, body: {} }));
@@ -257,6 +308,21 @@ describe('AC-DEP-jia3 / P0：手册不让机密经过终端', () => {
 
   it('手册不给“把连接串填进交互命令”的模板：目标库连接串只从环境文件载入', () => {
     expect(manual).not.toMatch(/export\s+\w*DATABASE_URL=/);
+  });
+
+  it('命令行上不写连接串（含占位符与 ...），只能引用已载入的变量；载入的环境文件都是具名、先建成 0600 的文件', () => {
+    const outsideEnvFiles = manual.replace(/```text\n[\s\S]*?```/g, '');
+    expect(outsideEnvFiles.split('\n').filter((line) => /\b\w*DATABASE_URL=(?!"\$)/.test(line))).toEqual([]);
+    const sourced = [...manual.matchAll(/set -a; \. (\S+); set \+a/g)].map((m) => m[1]!);
+    expect(sourced.length).toBeGreaterThan(3);
+    for (const file of new Set(sourced)) {
+      expect(file).toMatch(/^~\/italent-[\w-]+\.env$/);
+      expect(manual).toContain(`install -m 600 /dev/null ${file}`);
+    }
+  });
+
+  it('开租户的摘要带 tenant.id，手册后续步骤据此取租户 ID', () => {
+    expect(manual).toContain('tenant.id=');
   });
 
   it('生成随机密钥的 openssl rand 必须直接写入受限文件，不能输出到终端', () => {

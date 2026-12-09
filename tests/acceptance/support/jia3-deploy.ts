@@ -159,9 +159,14 @@ export function runNode(args: string[], env: Record<string, string>, cwd = repoR
 }
 
 /** 异步版 runNode：被测脚本要访问本进程里的假 API 时用（同步子进程会卡住本进程的事件循环）。 */
-export function runNodeAsync(args: string[], env: Record<string, string>, stdin = ''): Promise<RunResult> {
+export function runNodeAsync(
+  args: string[],
+  env: Record<string, string>,
+  stdin = '',
+  cwd = repoRoot,
+): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd: repoRoot, env: childEnv(env) });
+    const child = spawn(process.execPath, args, { cwd, env: childEnv(env) });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));

@@ -114,6 +114,29 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
   );
 
   it.skipIf(!adminUrl)(
+    '台账只剩 0054 之前的记录、但 0054 建的列已在：按实际对象判定，开关打开也拒绝，台账不变',
+    async (ctx) => {
+      if (restricted) return ctx.skip();
+      const db = await createEmptyDatabase(adminUrl!);
+      databases.push(db);
+      await migrateEmptyDatabaseFully(db);
+      // 台账最新的若干条丢失（如从旧备份恢复了台账表）：max(created_at) 落在 0054 之前，但库结构已是 0054 之后
+      await db.query(
+        'DELETE FROM drizzle.__drizzle_migrations WHERE id >= ' +
+          '(SELECT id FROM drizzle.__drizzle_migrations ORDER BY id LIMIT 1 OFFSET 40)',
+      );
+      const count = 'SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations';
+      const [before] = await db.query<{ n: number }>(count);
+      const result = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('拒绝迁移');
+      expect(result.stdout).not.toContain('迁移完成');
+      expect(await db.query<{ n: number }>(count)).toEqual([before]);
+    },
+    240_000,
+  );
+
+  it.skipIf(!adminUrl)(
     '升级已经完成（台账完整）后再次打开开关：仍然拒绝',
     async (ctx) => {
       if (restricted) return ctx.skip();
