@@ -5679,6 +5679,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible': [
     'apps/api/src/modules/employment/activation-store.ts#STALE_DEPARTED_FAILURE',
+    'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers',
     '#businessVisibleSql',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
