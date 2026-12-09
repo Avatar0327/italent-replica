@@ -6,7 +6,6 @@ import { employmentCreator } from './context.js';
 import { partTimeRequestCreator } from './part-time/creator-sql.js';
 import { currentDepartment, latestSnapshot } from './part-time/store.js';
 import { rowsOf } from './read-model.js';
-import { lateWindowBlockers } from './late-transfer.js';
 import { employmentVisibilitySql } from './visibility.js';
 
 /**
@@ -66,9 +65,11 @@ export function effectVisibleSql(
  * 离职 / 退休单最近一次迟到回退失败（REBUILD_REQUIRED，条件 h）的原因，对读者当前范围是否仍可给出：
  * 尝试记录里的拦路项是按办理人当时的可见集合写的，读者之后可能撤了权或本来就不同；他当前一条拦路项都看不到时，
  * 原因码本身就在告诉他“那里有他看不见的在途申请”，读侧不再给出（内部尝试与授权 HR 的读取不变）。
- * 明细被截断（truncated，只存前 LATE_WINDOW_LIMIT 条）时，样本里没有可见项不等于读者看不到：被截掉的部分里可能正好有
- * 他看得见的项，这时按读者当前范围对窗口重查一次（同一 lateWindowBlockers，可见性仍只经 businessVisibleSql；只问“有没有”，
- * 不取条数）。范围不设限（undefined / all）与非离职 / 退休单（条件 g 的失败，归 S6′）原样给出。
+ * 判定只对“失败当时纳入的拦路成员”投影（F-036 §6.4，DEC-1147）：detail.members 是门禁同一窗口、同一操作人过滤的完整
+ * 标识集合（不截断）；明细样本 blockers 是它的前 LATE_WINDOW_LIMIT 条。不按最新状态或计划日对窗口重查——失败之后新增
+ * 的申请不是这次的成员，成员改期后仍是成员，读者能否看到原因只随这份集合与他当前的范围变化。没有 members 的历史尝试
+ * （本字段之前写入，不回填，DEC-402）只按样本判定。范围不设限（undefined / all）与非离职 / 退休单（条件 g 的失败，
+ * 归 S6′）原样给出。
  */
 export async function rebuildFailureVisible(
   tx: Tx,
@@ -77,42 +78,24 @@ export async function rebuildFailureVisible(
   businessId: string,
 ): Promise<boolean> {
   if (!scope || scope.all) return true;
-  const [row] = rowsOf<{
-    exit: boolean | null;
-    visible: boolean;
-    truncated: boolean | null;
-    planned: string | null;
-    executed: string | null;
-    employeeId: string | null;
-  }>(
+  const [row] = rowsOf<{ exit: boolean | null; visible: boolean }>(
     await tx.execute(sql`
     WITH last AS (SELECT a.detail FROM employment_activation_attempts a
         WHERE a.tenant_id=${tenantId} AND a.business_id=${businessId}::uuid AND NOT ${STALE_DEPARTED_FAILURE}
-        ORDER BY a.attempt_no DESC LIMIT 1)
+        ORDER BY a.attempt_no DESC LIMIT 1),
+      members AS (
+        SELECT member.id FROM last
+          CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(last.detail->'members', '[]'::jsonb)) member(id)
+        UNION
+        SELECT blocker.item->>'id' FROM last
+          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(last.detail->'blockers', '[]'::jsonb)) blocker(item))
     SELECT (SELECT p.kind IN ('leave','retirement') FROM employment_payload_versions p
         WHERE p.tenant_id=${tenantId} AND p.business_id=${businessId}::uuid ORDER BY p.version_no DESC LIMIT 1) AS exit,
       EXISTS (
-        SELECT 1 FROM last
-          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(last.detail->'blockers', '[]'::jsonb)) blocker(item)
-          JOIN employment_business_objects b ON b.tenant_id=${tenantId} AND b.id=(blocker.item->>'id')::uuid
-        WHERE ${businessVisibleSql(tenantId, scope, sql`b.employee_id`, sql`b.id`)}) AS visible,
-      (SELECT (detail->>'truncated')::boolean FROM last) AS truncated,
-      (SELECT detail->>'plannedEffectiveDate' FROM last) AS planned,
-      (SELECT detail->>'executionDate' FROM last) AS executed,
-      (SELECT o.employee_id FROM employment_business_objects o
-        WHERE o.tenant_id=${tenantId} AND o.id=${businessId}::uuid) AS "employeeId"
+        SELECT 1 FROM members
+          JOIN employment_business_objects b ON b.tenant_id=${tenantId} AND b.id=members.id::uuid
+        WHERE ${businessVisibleSql(tenantId, scope, sql`b.employee_id`, sql`b.id`)}) AS visible
   `),
   );
-  if (row?.exit !== true || row.visible) return true;
-  if (!row.truncated || !row.planned || !row.executed || !row.employeeId) return false;
-  const window = await lateWindowBlockers(
-    tx,
-    { tenantId },
-    { id: businessId, employeeId: row.employeeId },
-    row.planned,
-    row.executed,
-    0,
-    scope,
-  );
-  return window.truncated;
+  return row?.exit !== true || row.visible;
 }

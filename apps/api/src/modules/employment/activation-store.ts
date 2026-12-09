@@ -261,7 +261,7 @@ export async function recordActivationAttempt(
   ctx: EmploymentContext,
   item: PendingActivation,
   attempt: AttemptRecord,
-  options: { readonly bumpRevision?: boolean } = {},
+  options: { readonly bumpRevision?: boolean; readonly members?: SQL } = {},
 ): Promise<void> {
   const attemptNo = item.lastAttemptNo + 1;
   const businessDate = tenantLocalDate(ctx.now, ctx.timezone);
@@ -281,7 +281,10 @@ export async function recordActivationAttempt(
     attemptNo,
     outcome: attempt.outcome,
     reason: after.reason,
-    detail: after.detail,
+    // 尝试表不可改：条件 h 的完整拦路成员（SQL 聚合，不经内存、不进审计）与 detail 同一条 INSERT 写入（F-036 §6.4）
+    detail: options.members
+      ? sql`${JSON.stringify(after.detail)}::jsonb || jsonb_build_object('members', ${options.members})`
+      : after.detail,
     blockedByBusinessId: after.blockedByBusinessId,
     businessDate,
     trigger: attempt.trigger,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SQL } from 'drizzle-orm';
 import type { Tx } from '@italent/db';
 import { addDays, resolveLateExecution, resolveLateLeave, tenantLocalDate } from '@italent/domain';
 import { defaultAuthorizer, type Authorizer } from '../../authorization.js';
@@ -9,7 +10,13 @@ import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import { LATE_WINDOW_LIMIT, lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
+import {
+  LATE_WINDOW_LIMIT,
+  lateWindowBlockers,
+  lateWindowMembers,
+  postponeLateTransfer,
+  type LateWindow,
+} from './late-transfer.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -81,6 +88,36 @@ function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
   });
 }
 
+function landingActor(ctx: EmploymentContext, options: LandingOptions): RebuildActor {
+  const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
+  return scheduler || options.actor.kind === 'operator' ? options.actor : EMPTY_ACTOR;
+}
+
+/**
+ * 条件 h（离职 / 退休）的窗口可见过滤（DEC-1147）：真实注入的受限操作人在 SQL 里先按可见性过滤、再截断；
+ * 系统、未注入身份、看全部的操作人用全量窗口（重建 g 不经这里）。
+ */
+function exitWindowScope(actor: RebuildActor) {
+  return actor.kind === 'operator' && actor.injected && !actor.scope.all ? actor.scope : undefined;
+}
+
+/**
+ * 离职 / 退休条件 h 失败时这次尝试实际纳入的完整拦路成员（F-036 §6.4，DEC-1147）：与门禁同一窗口、同一操作人可见过滤，
+ * 不截断，只在 SQL 里聚合，随失败尝试一起写入 detail.members。门禁在保存点内任何写入之前抛出，保存点回滚后本事务看到的
+ * 窗口与门禁读取时相同；读侧只按读者当前范围投影这份集合，失败之后窗口里新增、改期的申请都不改变历史原因。
+ */
+export async function exitRebuildMembers(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
+  options: LandingOptions,
+  failure: { readonly reason: string; readonly detail?: Record<string, unknown> },
+): Promise<SQL | undefined> {
+  const { plannedEffectiveDate: p, executionDate: a } = failure.detail ?? {};
+  if (failure.reason !== REBUILD_REQUIRED || typeof p !== 'string' || typeof a !== 'string') return undefined;
+  return lateWindowMembers(tx, ctx, business, p, a, exitWindowScope(landingActor(ctx, options)));
+}
+
 /** F-036 §10.2：条件 h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
 const canRebuild = (landing: LateLanding) => landing.input !== undefined;
 
@@ -117,16 +154,12 @@ export async function beginLanding(
   if (!(resolved?.late ?? resolveLateExecution({ plannedEffectiveDate: p, executionDate: a }).late))
     return bindLanding(tx, { ...base, record, exit, late: false });
 
-  const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
-  const actor = scheduler || options.actor.kind === 'operator' ? options.actor : EMPTY_ACTOR;
+  const actor = landingActor(ctx, options);
   const rebuild = kind === 'transfer';
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
-  // 条件 h（离职 / 退休）：真实注入的受限操作人在 SQL 里先按可见性过滤、再截断（DEC-1147）；系统、未注入身份、
-  // 看全部的操作人与重建（g）用全量窗口。
-  const visibleTo =
-    !rebuild && actor.kind === 'operator' && actor.injected && !actor.scope.all ? actor.scope : undefined;
+  const visibleTo = rebuild ? undefined : exitWindowScope(actor);
   const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a, LATE_WINDOW_LIMIT, visibleTo);
   const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow, actor) : undefined;
   const late = { p, a, baselineWindow, input, actor };

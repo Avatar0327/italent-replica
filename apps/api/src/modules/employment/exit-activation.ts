@@ -55,7 +55,7 @@ import {
   type VoidedApplication,
 } from './exit-void-applications.js';
 import { assertInternEndable } from './intern-eligibility.js';
-import { EMPTY_ACTOR, beginLanding, finishLanding, type RebuildActor } from './late-rebuild.js';
+import { EMPTY_ACTOR, beginLanding, exitRebuildMembers, finishLanding, type RebuildActor } from './late-rebuild.js';
 import { loadRetirementRequest, rederiveRetireType } from './retirement-application.js';
 import { createRetirementRehire } from './retirement-rehire.js';
 import { blockingPredecessors } from './linkage-dependency.js';
@@ -539,12 +539,14 @@ export async function activateExit(
     const failure = activationFailureOf(error) ?? ruleRejection(error);
     if (!failure) throw error;
     Object.assign(business, saved);
+    const landing = { ...options, actor: options.actor ?? EMPTY_ACTOR };
+    const members = await exitRebuildMembers(tx, ctx, business, landing, failure);
     await recordActivationAttempt(
       tx,
       ctx,
       item,
       { outcome: 'failed', trigger: options.trigger, ...failure },
-      { bumpRevision },
+      { bumpRevision, members },
     );
     return { outcome: 'failed', reason: failure.reason, detail: failure.detail };
   }

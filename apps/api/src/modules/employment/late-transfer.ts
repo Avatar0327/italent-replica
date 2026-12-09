@@ -67,12 +67,42 @@ export async function lateWindowBlockers(
   limit = LATE_WINDOW_LIMIT,
   visibleTo?: ModuleScope,
 ): Promise<LateWindow> {
+  const window = await lateWindowRows(tx, ctx, business, planned, executionDate, visibleTo);
+  const rows = rowsOf<LateWindowBlocker>(
+    await tx.execute(sql`SELECT * FROM (${window}) w ORDER BY 3, 1 LIMIT ${limit + 1}`),
+  );
+  return { blockers: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
+/**
+ * 同一窗口、同一可见过滤的完整成员（不截断）：只在 SQL 里聚合成 jsonb 标识数组，供失败尝试保存“这次实际纳入的拦路项”
+ * （F-036 §6.4，DEC-1147）；读侧按读者当前范围对这份集合投影，与失败之后窗口里的增删改无关。
+ */
+export async function lateWindowMembers(
+  tx: Tx,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
+  business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
+  planned: string,
+  executionDate: string,
+  visibleTo?: ModuleScope,
+): Promise<SQL> {
+  const window = await lateWindowRows(tx, ctx, business, planned, executionDate, visibleTo);
+  return sql`(SELECT COALESCE(jsonb_agg(w.id ORDER BY w."effectiveDate", w.id), '[]'::jsonb) FROM (${window}) w)`;
+}
+
+async function lateWindowRows(
+  tx: Tx,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
+  business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
+  planned: string,
+  executionDate: string,
+  visibleTo: ModuleScope | undefined,
+): Promise<SQL> {
   const point = await lateWindowPoint(tx, ctx, business, planned);
   const after = point.inclusive ? sql`>=` : sql`>`;
   const plannedOf = plannedEffectiveDate(ctx.tenantId, sql`b.id`, sql`p.effective_date`);
   const visible = (id: SQL) => businessVisibleSql(ctx.tenantId, visibleTo, sql`${business.employeeId}::uuid`, id);
-  const rows = rowsOf<LateWindowBlocker>(
-    await tx.execute(sql`
+  return sql`
     SELECT t.record_id AS id, r.kind, t.start_date::text AS "effectiveDate", true AS materialized
     FROM employment_timeline t
     JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
@@ -94,10 +124,7 @@ export async function lateWindowBlockers(
         AND d.business_id=b.id AND d.retirement_id=${business.id}::uuid AND d.invalidated_at IS NULL)
       AND ${plannedOf}>=${planned}::date AND ${plannedOf}<${executionDate}::date
       AND (${plannedOf}>${planned}::date
-        OR ${operationKey(ctx.tenantId, sql`b.id`)}>${operationKey(ctx.tenantId, sql`${business.id}::uuid`)})
-    ORDER BY 3, 1 LIMIT ${limit + 1}`),
-  );
-  return { blockers: rows.slice(0, limit), truncated: rows.length > limit };
+        OR ${operationKey(ctx.tenantId, sql`b.id`)}>${operationKey(ctx.tenantId, sql`${business.id}::uuid`)})`;
 }
 
 export async function postponeLateTransfer(
