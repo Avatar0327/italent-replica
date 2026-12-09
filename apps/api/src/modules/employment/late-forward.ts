@@ -2,7 +2,6 @@ import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand, type RebuildRecor
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { recordAudit } from '../../audit/record.js';
-import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
 import { establishmentAssessment } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo } from './context.js';
@@ -14,11 +13,6 @@ import { TARGET_LIMIT } from './forward-update.js';
  * 不是目标，不占名额也不进授权，所以扫描要覆盖整个候选集；候选多到超过这个扫描上限时判不了，才按保守口径需重建。
  */
 export const INFLIGHT_SCAN_LIMIT = 10_000;
-/**
- * 候选读取的物理保险（内存保护，不是公开口径）：落地窗口与在途候选都先读全再按操作人范围筛，范围外的候选既不计数也不进规划，
- * 公开的“超限”只看操作人范围内的候选（F-640 第 3 轮 P2-1，DEC-1158 / DEC-1165）。
- */
-export const LATE_SCAN_FUSE = 100_000;
 import {
   applyForwardChanges,
   matchingForwardChanges,
@@ -170,44 +164,66 @@ export async function countLateInflight(
 }
 
 /**
- * 在途候选的（业务、部门），全部返回：候选超限回执前的授权校验要覆盖整个候选集，
- * 不能只抽样前 N 条，否则排在样本之外的范围外候选会改变公开回执（DEC-1016、F-640 ①）。
+ * 在途候选的（业务、部门）按业务 ID 分页读取（`after` 为上一页最后一个 ID）。调用方逐页按操作人范围筛选，
+ * 只数范围内的候选：范围外候选的多少不设上限、也不改变回执（DEC-1016、F-640 第 4 轮 P2-1）。
  */
-export async function lateInflightDepartments(
+export async function lateInflightPage(
   tx: Tx,
   ctx: EmploymentContext,
   business: { readonly id: string; readonly employeeId: string },
   cycle: string,
   a: string,
+  after: string | null,
+  limit: number,
 ) {
   return rowsOf<{ id: string; departmentId: string | null }>(
     await tx.execute(sql`SELECT b.id, p.department_id AS "departmentId" ${inflightFilter(ctx, business, cycle, a)}
-      ORDER BY b.id`),
+      ${after ? sql`AND b.id>${after}::uuid` : sql``} ORDER BY b.id LIMIT ${limit}`),
   );
 }
 
-/** 在途申请候选。范围内的候选数已由调用方对 `INFLIGHT_SCAN_LIMIT` 把关；这里只设物理保险，不静默截断。 */
+/**
+ * 按业务 ID 分批读取在途申请（候选集由调用方按范围确定，这里不再扫全表，也没有物理熔断）。分批读完才排序：
+ * 与原来一次读取的顺序一致（计划日、创建时间、ID）。
+ */
+async function* inflightBatches(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  ids: readonly string[],
+) {
+  for (let offset = 0; offset < ids.length; offset += TARGET_LIMIT) {
+    const batch = `{${ids.slice(offset, offset + TARGET_LIMIT).join(',')}}`;
+    const rows = rowsOf<Record<string, unknown>>(
+      await tx.execute(sql`
+      SELECT p.*,s.state,b.created_at::text AS "orderKey" ${inflightFilter(ctx, business, cycle, a)}
+        AND b.id=ANY(${batch}::uuid[])
+    `),
+    );
+    yield rows.map((raw) => {
+      const { state, orderKey, ...row } = camelRow(raw);
+      return {
+        payload: { ...row, fields: snapshotFields(row) } as unknown as EmploymentPayloadRow,
+        status: state as EmploymentState,
+        orderKey: `${row.effectiveDate}|${orderKey}|${row.businessId}`,
+      };
+    });
+  }
+}
+
 async function inflightRows(
   tx: Tx,
   ctx: EmploymentContext,
   business: { readonly id: string; readonly employeeId: string },
   cycle: string,
   a: string,
+  ids: readonly string[],
 ) {
-  const rows = rowsOf<Record<string, unknown>>(
-    await tx.execute(sql`
-    SELECT p.*,s.state ${inflightFilter(ctx, business, cycle, a)}
-    ORDER BY p.effective_date,b.created_at,b.id LIMIT ${LATE_SCAN_FUSE + 1}
-  `),
-  );
-  if (rows.length > LATE_SCAN_FUSE) throw new AppError('PAYLOAD_TOO_LARGE', '向后更新目标超过单次处理上限');
-  return rows.map((raw) => {
-    const { state, ...row } = camelRow(raw);
-    return {
-      payload: { ...row, fields: snapshotFields(row) } as unknown as EmploymentPayloadRow,
-      status: state as EmploymentState,
-    };
-  });
+  const rows = [];
+  for await (const batch of inflightBatches(tx, ctx, business, cycle, a, ids)) rows.push(...batch);
+  return rows.sort((x, y) => (x.orderKey < y.orderKey ? -1 : x.orderKey > y.orderKey ? 1 : 0));
 }
 
 /** 人工填过的字段被迟到命令按值替换：审计里列出，保留“有意设回旧值也被替换”这一已知局限的可追溯性（§6.6）。 */
@@ -314,11 +330,12 @@ export async function hasLateInflightMatch(
   a: string,
   late: LateForward,
   actor: RebuildActor,
+  ids: readonly string[],
 ) {
   if (!late.changes.length) return false;
   const cache = new Map<string, boolean>();
   const visible = inflightVisibility(tx, ctx, business.employeeId, actor);
-  for (const { payload } of await inflightRows(tx, ctx, business, cycle, a)) {
+  for (const { payload } of await inflightRows(tx, ctx, business, cycle, a, ids)) {
     const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
     if (accepted.length && (await visible(payload, applyForwardChanges(payload, accepted)))) return true;
   }
@@ -358,6 +375,30 @@ export async function hiddenLandedSkips(
   return skipped;
 }
 
+/**
+ * 操作人范围外的在途草稿里会被这次迟到命令值匹配的：与 `hiddenLandedSkips` 同口径，只留给有权者“需补处理”提醒，
+ * 不参与匹配、规划与计数（F-640 第 4 轮 P2-1）。逐批读取、不整表载入。
+ */
+export async function hiddenInflightSkips(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: { readonly id: string; readonly employeeId: string },
+  cycle: string,
+  a: string,
+  late: LateForward,
+  ids: readonly string[],
+) {
+  const skipped: LateInflightSkip[] = [];
+  if (!late.changes.length) return skipped;
+  const cache = new Map<string, boolean>();
+  for await (const batch of inflightBatches(tx, ctx, business, cycle, a, ids))
+    for (const { payload } of batch) {
+      const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
+      if (accepted.length) skipped.push({ payload, accepted });
+    }
+  return skipped;
+}
+
 /** 受限操作人无权、因此没有随迟到命令传播的命中草稿（DEC-1158）：只留给有权者的“需补处理”提醒。 */
 export interface LateInflightSkip {
   readonly payload: EmploymentPayloadRow;
@@ -376,6 +417,8 @@ export async function planLateInflight(
   a: string,
   late: LateForward,
   actor: RebuildActor,
+  /** 操作人范围内的在途候选（候选集的唯一出口 `readScopedWindow`）：这里不读范围外的草稿。 */
+  ids: readonly string[],
   /** 在途目标还能占的名额（上限 − 已落地值匹配候选）；超出时 `overflow` 为真，由调用方在全部授权之后以需重建回执处理。 */
   capacity = TARGET_LIMIT,
 ) {
@@ -387,7 +430,7 @@ export async function planLateInflight(
   const authorized = new Set<string>();
   const visible = inflightVisibility(tx, ctx, business.employeeId, actor);
   const perBusiness = actor.kind !== 'system' && !!actor.scope?.terms?.some((term) => term.dimension === 'using_user');
-  for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a)) {
+  for (const { payload, status } of await inflightRows(tx, ctx, business, cycle, a, ids)) {
     if (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips)) continue;
     const accepted = await acceptedInflightChanges(tx, ctx, business.employeeId, late, payload, cache);
     if (!accepted.length) continue;
