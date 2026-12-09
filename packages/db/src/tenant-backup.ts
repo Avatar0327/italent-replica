@@ -174,10 +174,25 @@ function jsonNullMarks(columns: readonly JsonColumn[]) {
   return sql`array_remove(ARRAY[${sql.join(cells, sql`, `)}]::text[], NULL)`;
 }
 
-function collect(page: readonly { r: BackupRow; n: string[] }[], into: TableRows) {
+/**
+ * 解析 JSON 并保住超过 15 位有效数字的数值原文：Number 会改写它们（9007199254740993 → …992），
+ * 用 JSON.rawJSON 包住，stringify 与规范化序列化都按原文输出。导出、读回、读取备份文件共用这一个解析入口。
+ */
+export function parseLossless<T>(text: string): T {
+  const rawJSON = (JSON as unknown as { rawJSON(source: string): object }).rawJSON;
+  const significantDigits = (source: string) => source.replace(/\D/g, '').replace(/^0+/, '').length;
+  return JSON.parse(text, (_key, value, context?: { source?: string }) =>
+    typeof value === 'number' && context?.source && significantDigits(context.source) > 15
+      ? rawJSON(context.source)
+      : value,
+  ) as T;
+}
+
+/** 行以 to_jsonb(...)::text 取回（驱动按 Number 解析 jsonb 会丢精度），这里无损解析。 */
+function collect(page: readonly { r: string; n: string[] }[], into: TableRows) {
   for (const { r, n } of page) {
     if (n.length > 0) into.nulls[String(into.rows.length)] = n;
-    into.rows.push(r);
+    into.rows.push(parseLossless<BackupRow>(r));
   }
 }
 
@@ -192,16 +207,16 @@ export async function readTableWithNulls(
   const out: TableRows = { rows: [], nulls: {} };
   let after: string | null = null;
   for (;;) {
-    const page: { r: BackupRow; n: string[]; t: string }[] = rowsOf<{ r: BackupRow; n: string[]; t: string }>(
+    const page: { r: string; n: string[]; t: string }[] = rowsOf<{ r: string; n: string[]; t: string }>(
       await tx.execute(sql`
-        SELECT to_jsonb(x) AS r, ${jsonNullMarks(json)} AS n, x.ctid::text AS t FROM ${ident(table)} x
+        SELECT to_jsonb(x)::text AS r, ${jsonNullMarks(json)} AS n, x.ctid::text AS t FROM ${ident(table)} x
          WHERE x.tenant_id = ${tenantId}::uuid ${after ? sql`AND x.ctid > ${after}::tid` : sql``}
          ORDER BY x.ctid LIMIT ${PAGE}`),
     );
-    for (const { r } of page) {
-      if (r.tenant_id !== tenantId) throw new BackupIntegrityError('FOREIGN_ROW', `${table} 读到了其他租户的行`);
-    }
     collect(page, out);
+    if (out.rows.some((row) => row.tenant_id !== tenantId)) {
+      throw new BackupIntegrityError('FOREIGN_ROW', `${table} 读到了其他租户的行`);
+    }
     if (page.length < PAGE) return out;
     after = page.at(-1)!.t;
   }
@@ -223,6 +238,23 @@ export async function pinUtc(tx: Tx) {
 export function tableHash(rows: readonly BackupRow[], nulls: JsonNulls = {}): string {
   const lines = rows.map((row, i) => canonical({ row, jsonNull: [...(nulls[String(i)] ?? [])].sort() }));
   return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
+}
+
+/** 平台级表在表哈希里的键（与租户表同名的风险不存在：租户表名不含点）。 */
+export const PLATFORM_HASH_KEYS = ['platform.tenants', 'platform.users', 'platform.system_settings'] as const;
+
+/** 备份内容的逐表哈希：全部租户表加三张平台级表，导出写进清单、恢复写入前按备份内容重算比对。 */
+export function backupTableHashes(content: Pick<TenantBackup, 'tables' | 'platform' | 'jsonNulls'>) {
+  const { tenants, users, systemSettings } = content.platform;
+  const sets: Record<string, BackupRow[]> = {
+    ...content.tables,
+    'platform.tenants': tenants,
+    'platform.users': users,
+    'platform.system_settings': systemSettings,
+  };
+  return Object.fromEntries(
+    Object.entries(sets).map(([key, rows]) => [key, tableHash(rows, content.jsonNulls?.[key])]),
+  );
 }
 
 export interface ForeignKey {
@@ -263,9 +295,10 @@ export function referencedValues(tables: Record<string, BackupRow[]>, fks: reado
 }
 
 async function platformSelect(tx: Tx, table: 'tenants' | 'users' | 'system_settings', tail: SQL): Promise<TableRows> {
-  const page = rowsOf<{ r: BackupRow; n: string[] }>(
+  const page = rowsOf<{ r: string; n: string[] }>(
     await tx.execute(sql`
-      SELECT to_jsonb(x) AS r, ${jsonNullMarks(await jsonColumns(tx, table))} AS n FROM ${ident(table)} x ${tail}`),
+      SELECT to_jsonb(x)::text AS r, ${jsonNullMarks(await jsonColumns(tx, table))} AS n
+        FROM ${ident(table)} x ${tail}`),
   );
   const out: TableRows = { rows: [], nulls: {} };
   collect(page, out);
@@ -329,14 +362,12 @@ export async function exportTenantBackup(db: Db, options: BackupOptions, meta: P
       const jsonByTable = await allJsonColumns(tx);
       const tables: Record<string, BackupRow[]> = {};
       const jsonNulls: Record<string, JsonNulls> = {};
-      const tableHashes: Record<string, string> = {};
       const keep = (key: string, nulls: JsonNulls) => {
         if (Object.keys(nulls).length > 0) jsonNulls[key] = nulls;
       };
       for (const name of names) {
         const read = await readTableWithNulls(tx, name, tenantId, jsonByTable.get(name) ?? []);
         tables[name] = read.rows;
-        tableHashes[name] = tableHash(read.rows, read.nulls);
         keep(name, read.nulls);
       }
       const fks = await foreignKeys(tx, names);
@@ -347,6 +378,7 @@ export async function exportTenantBackup(db: Db, options: BackupOptions, meta: P
       keep('platform.users', users.nulls);
       keep('platform.system_settings', settings.nulls);
       const platform = { tenants: tenant.rows, users: users.rows, systemSettings: settings.rows };
+      const tableHashes = backupTableHashes({ tables, platform, jsonNulls });
       const manifest: BackupManifest = {
         format: 'italent-tenant-backup',
         formatVersion: BACKUP_FORMAT_VERSION,
@@ -470,7 +502,7 @@ export function openBackup(sealed: Buffer, key: Buffer): TenantBackup {
     const decipher = createDecipheriv(CIPHER, key, sealed.subarray(4, 16));
     decipher.setAuthTag(sealed.subarray(16, 32));
     const body = Buffer.concat([decipher.update(sealed.subarray(32)), decipher.final()]);
-    backup = JSON.parse(body.toString('utf8')) as TenantBackup;
+    backup = parseLossless<TenantBackup>(body.toString('utf8'));
   } catch {
     throw new BackupIntegrityError('DECRYPT_FAILED', '备份无法解密：密钥不对或内容被篡改');
   }

@@ -18,6 +18,7 @@ import { platformCommandLedger } from './schema/index.js';
 import {
   assertSupportedFormat,
   BackupIntegrityError,
+  backupTableHashes,
   type BackupRow,
   backupChecksum,
   foreignKeys,
@@ -26,6 +27,7 @@ import {
   allJsonColumns,
   jsonColumns,
   migrationVersion,
+  PLATFORM_HASH_KEYS,
   pinUtc,
   platformAuditIn,
   readTableWithNulls,
@@ -188,10 +190,13 @@ async function assertImportable(tx: Tx, backup: TenantBackup, names: readonly st
       throw new BackupIntegrityError('FOREIGN_ROW', `${table} 含有其他租户的行`);
     }
   }
-  // 按表内容哈希：行数与租户都对得上时，再逐表核内容（备份文件里有人改了行并重算整体校验和，也逃不过）
-  const claimed = Object.keys(manifest.tableHashes ?? {});
-  const drifted = [...new Set([...Object.keys(backup.tables), ...claimed])].filter(
-    (table) => manifest.tableHashes?.[table] !== tableHash(backup.tables[table] ?? [], backup.jsonNulls?.[table]),
+  // 按表内容哈希：行数与租户都对得上时，再逐表核内容（备份文件里有人改了行并重算整体校验和，也逃不过）。
+  // 应有的表集 = 目标库（迁移版本与备份一致）的全部租户表 + 三张平台级表；缺表、多表一并算不一致
+  const wanted: string[] = [...names, ...PLATFORM_HASH_KEYS];
+  const claimed = manifest.tableHashes ?? {};
+  const actual = backupTableHashes(backup);
+  const drifted = [...new Set([...wanted, ...Object.keys(claimed), ...Object.keys(actual)])].filter(
+    (table) => !wanted.includes(table) || claimed[table] === undefined || claimed[table] !== actual[table],
   );
   if (drifted.length > 0) {
     throw new BackupIntegrityError('TABLE_HASH_MISMATCH', `备份内容与清单里的表哈希不一致：${drifted.join('、')}`);
