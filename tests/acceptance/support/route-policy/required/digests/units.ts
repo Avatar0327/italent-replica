@@ -1581,7 +1581,7 @@ export const DIGESTS: Digests = {
     authorizeWithdraw: '700023580fd9',
     orgScopeAuthorizer: 'd76693380788',
     requireButtons: 'f06bfc3c4e63',
-    requireScopes: 'ec285517eea1',
+    requireScopes: '0b2695cdea04',
   },
   'apps/api/src/modules/org-adjustment/disclosure.ts': {
     OBJECT: 'b007f3f6067a',
@@ -3771,7 +3771,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/access.ts#authorizeWithdraw': '7c693d2c2b2a',
   'apps/api/src/modules/org-adjustment/access.ts#orgScopeAuthorizer': '52d75b1182d5',
   'apps/api/src/modules/org-adjustment/access.ts#requireButtons': 'f3f82540978f',
-  'apps/api/src/modules/org-adjustment/access.ts#requireScopes': 'b32893294b0a',
+  'apps/api/src/modules/org-adjustment/access.ts#requireScopes': '946dd5542bd3',
   'apps/api/src/modules/org-adjustment/disclosure.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/disclosure.ts#hrDisclosure': '54f6273797d7',
   'apps/api/src/modules/org-adjustment/disclosure.ts#orgAdjustmentDisclosure': '3488b7184735',

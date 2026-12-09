@@ -72,7 +72,8 @@ export const GRAPH: Graph = {
     '#OBJECT',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
-    'apps/api/src/modules/permission/org-result-scope.ts#authorizeOrgResult',
+    'apps/api/src/modules/permission/module-route-access.ts#visible',
+    'apps/api/src/modules/permission/scope-audit.ts#creatorsOf',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
   'apps/api/src/modules/org-adjustment/approval-adapter.ts#orgAdjustmentAdapter': [
