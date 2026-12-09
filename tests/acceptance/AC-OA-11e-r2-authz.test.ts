@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { AppError } from '../../apps/api/src/errors.js';
 import { oaNodes } from './AC-OA-approval-support.js';
 import { countingDb, estWorld, EST, type EstWorld } from './AC-OA-11e-support.js';
 import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
@@ -425,6 +426,7 @@ it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移
   // 第 7 轮：状态码与响应原文逐字比较（不经替换），拒绝路径的查询语句条数也不随 X 有无编制行而变（DEC-1143②）
   const [shown, absent] = [await withRow.edit(), await without.edit()];
   expect(shown.status, shown.text).toBe(400);
+  expect(JSON.parse(shown.text).error?.code).toBe('VALIDATION_FAILED');
   expect(JSON.parse(shown.text).error?.details).toMatchObject({
     fields: { establishmentItems: '组织调整明细不存在或不能单独修改' },
   });
@@ -445,14 +447,21 @@ it('第 6 轮 审批批量编辑：同批把改绑目标 X 从范围外的 B 移
   }
 });
 
-it('第 7 轮 审批批量编辑：范围外的真实编制行与不存在的行 → 同一 400、响应原文相同、查询语句条数相同', async () => {
+/** 范围外的真实编制行与不存在的行：同一请求各发一次，返回状态码、响应原文与语句条数（含 Drizzle 构造器查询）。 */
+async function rejectionPair(label: string, withCreatorScope: boolean) {
   const counter = countingDb(testDb().db);
   const nodes = oaNodes([{ editableFields: ['establishmentItems.delta'] }]);
-  const w = await estWorld(counter.db, 'r7-reject-statements', {}, { nodes });
+  const w = await estWorld(counter.db, label, {}, { nodes });
   const x = (await w.item(w.view.id, newOrg(w.b, { code: `EST-${randomUUID()}` }))).items[0]!.id;
   const hiddenRow = await w.estAdd({ operation: 1, orgItemId: x, delta: 2 });
   await w.submitted(w.view.id);
   w.access.establishment = only(w.a);
+  // 组织对象范围含“本人创建”规则：每个被检查的组织要查一次创建人元数据（审查第 7 轮 P2-1）
+  if (withCreatorScope) {
+    const base = only(w.a, w.b, w.view.approvalSubjectOrgId);
+    const creator = { dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId: w.hrbp.id };
+    w.access.org = { ...base, terms: [...base.terms!, creator] };
+  }
   const before = await w.estRows();
   const measured = async (itemId: string) => {
     counter.reset();
@@ -464,6 +473,33 @@ it('第 7 轮 审批批量编辑：范围外的真实编制行与不存在的行
   await measured(randomUUID()); // 预热：两次度量都在同一缓存状态下
   const [shown, absent] = [await measured(hiddenRow), await measured(randomUUID())];
   expect(shown.status, shown.text).toBe(400);
-  expect(shown).toEqual(absent);
+  expect(JSON.parse(shown.text).error?.code).toBe('VALIDATION_FAILED');
   expect(await w.estRows()).toEqual(before);
+  return { shown, absent };
+}
+
+it('第 7 轮 审批批量编辑：范围外的真实编制行与不存在的行 → 同一 400、响应原文相同、查询语句条数相同', async () => {
+  const { shown, absent } = await rejectionPair('r7-reject-statements', false);
+  expect(shown).toEqual(absent);
+});
+
+it('第 8 轮 组织对象范围含“本人创建”：范围外的真实编制行与不存在的行 → 查询语句条数（含创建人元数据查询）相同', async () => {
+  const { shown, absent } = await rejectionPair('r8-reject-creator-scope', true);
+  expect(shown).toEqual(absent);
+});
+
+it('第 8 轮 只改组织字段（无编制行改动）：不解析编制对象范围，编制范围解析失败也能保存', async () => {
+  const nodes = oaNodes([{ editableFields: ['orgItems.name'] }]);
+  const w = await estWorld(testDb().db, 'r8-org-only', {}, { nodes });
+  const itemId = (await w.item(w.view.id, newOrg(w.a, { code: `EST-${randomUUID()}` }))).items[0]!.id;
+  await w.submitted(w.view.id);
+  // 编制对象无查看权，且其范围解析会 413（如 HRBP 关联组织超过 200 个）：只改组织名称不该碰它
+  w.access.establishmentViewDenied = true;
+  Object.defineProperty(w.access, 'establishment', {
+    get() {
+      throw new AppError('PAYLOAD_TOO_LARGE', '范围根节点最多 200 条');
+    },
+  });
+  const res = await w.act(w.view.id, w.hrbp, 'edit', { fields: { 'orgItems.name': [{ itemId, value: 'R8-改名' }] } });
+  expect(res.status, await res.clone().text()).toBe(200);
 });

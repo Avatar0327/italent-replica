@@ -12,7 +12,9 @@ import { resultRows } from './AC-ORG-people-support.js';
 
 export const EST = '/api/tenant/establishment';
 
-/** 包一层库连接：数事务（含保存点）里 `tx.execute` 的语句条数，比较两条拒绝路径的查询序列是否相同（DEC-1143②）。 */
+const COUNTED = new Set(['execute', 'select', 'selectDistinct', 'insert', 'update', 'delete']);
+
+/** 包一层库连接：数事务（含保存点）里 execute 与构造器查询（select / insert 等）的语句条数（DEC-1143②）。 */
 export function countingDb<T extends object>(db: T) {
   let statements = 0;
   const wrapTx = <U extends object>(tx: U): U =>
@@ -23,7 +25,7 @@ export function countingDb<T extends object>(db: T) {
         if (key === 'transaction')
           return (run: (inner: object) => unknown, ...rest: unknown[]) =>
             value.call(target, (inner: object) => run(wrapTx(inner)), ...rest);
-        if (key !== 'execute') return value.bind(target);
+        if (!COUNTED.has(String(key))) return value.bind(target);
         return (...args: unknown[]) => {
           statements += 1;
           return value.apply(target, args);
