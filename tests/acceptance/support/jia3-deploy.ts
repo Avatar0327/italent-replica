@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer as createHttpServer, type IncomingMessage } from 'node:http';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createPgDb, type Db, migrationsFolder, sql, withPlatform } from '@italent/db';
@@ -92,6 +93,24 @@ export async function createEmptyDatabase(adminUrl: string): Promise<EmptyDataba
   };
 }
 
+/** 同一个库换成运行时角色 app 的连接串（开发库约定 app/app；与迁移角色 app_owner 是两个独立连接）。 */
+export function runtimeRoleUrl(db: EmptyDatabase): string {
+  const url = new URL(db.url);
+  url.username = 'app';
+  url.password = 'app';
+  return url.toString();
+}
+
+/** 用给定连接串跑一条查询（独立连接，用完即关）。 */
+export async function queryWithUrl<T>(url: string, statement: string): Promise<T[]> {
+  const own = createPgDb(url, { max: 1 });
+  try {
+    return rowsOf<T>(await own.db.execute(sql.raw(statement)));
+  } finally {
+    await own.close();
+  }
+}
+
 /** 把空库迁移到“标签以 tagSuffix 结尾的那条迁移之前”，造出一个旧版本的库（升级例外的前置状态）。 */
 export async function migrateEmptyDatabaseBefore(db: EmptyDatabase, tagSuffix: string): Promise<void> {
   const journal = JSON.parse(readFileSync(join(migrationsFolder, 'meta', '_journal.json'), 'utf8')) as {
@@ -110,6 +129,16 @@ export async function migrateEmptyDatabaseBefore(db: EmptyDatabase, tagSuffix: s
   } finally {
     await own.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/** 把空库一次迁移到最新（造“已升级完成”的库；不走 migrate.mjs，因为它拒绝超级用户连接）。 */
+export async function migrateEmptyDatabaseFully(db: EmptyDatabase): Promise<void> {
+  const own = createPgDb(db.url, { max: 1 });
+  try {
+    await own.migrate(migrationsFolder);
+  } finally {
+    await own.close();
   }
 }
 
@@ -134,6 +163,51 @@ export function runNode(args: string[], env: Record<string, string>, cwd = repoR
     timeout: 170_000,
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** 异步版 runNode：被测脚本要访问本进程里的假 API 时用（同步子进程会卡住本进程的事件循环）。 */
+export function runNodeAsync(args: string[], env: Record<string, string>, stdin = ''): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd: repoRoot, env: childEnv(env) });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.stdin.end(stdin);
+  });
+}
+
+export interface FakeRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: IncomingMessage['headers'];
+  readonly body: string;
+}
+
+/** 假 API：按请求返回预设状态与 JSON，记下收到的请求；用来验证脚本按真实状态码与响应体判定。 */
+export async function startFakeApi(
+  respond: (request: FakeRequest) => { status: number; body: unknown; headers?: Record<string, string> },
+): Promise<{ baseUrl: string; requests: FakeRequest[]; close(): Promise<void> }> {
+  const requests: FakeRequest[] = [];
+  const server = createHttpServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk: Buffer) => (body += chunk.toString()));
+    req.on('end', () => {
+      const request: FakeRequest = { method: req.method ?? '', url: req.url ?? '', headers: req.headers, body };
+      requests.push(request);
+      const reply = respond(request);
+      res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers });
+      res.end(JSON.stringify(reply.body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
 }
 
 /** 平台命令行（走源码入口，与手册里的 node dist 同一份代码）。 */

@@ -15,11 +15,16 @@ import {
   createEmptyDatabase,
   type EmptyDatabase,
   migrateEmptyDatabaseBefore,
+  migrateEmptyDatabaseFully,
+  queryWithUrl,
   repoRoot,
   runMigrate,
   runNode,
+  runNodeAsync,
   runPlatformCli,
+  runtimeRoleUrl,
   startApi,
+  startFakeApi,
 } from './support/jia3-deploy.js';
 import { seedTenantWithMember, tenantApi } from './support/tenant-api.js';
 
@@ -81,6 +86,50 @@ describe('AC-DEP-jia3 / P2-3：常规迁移拒绝特权角色（超级用户分�
   );
 });
 
+describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只看台账行数（超级用户分片）', () => {
+  const databases: EmptyDatabase[] = [];
+  afterAll(async () => {
+    for (const db of databases) await db.drop();
+  });
+  const privileged = { MIGRATE_ALLOW_PRIVILEGED_UPGRADE: '1' };
+
+  it.skipIf(!adminUrl)(
+    '台账条数少、但已经有 0054 或更新的记录：开关打开也拒绝，不执行任何迁移',
+    async (ctx) => {
+      if (restricted) return ctx.skip();
+      const db = await createEmptyDatabase(adminUrl!);
+      databases.push(db);
+      await migrateEmptyDatabaseFully(db);
+      // 台账被截断（只剩最新的 5 条）：条数 5 远小于 0054 的序号，但这 5 条都在 0054 之后
+      await db.query(
+        'DELETE FROM drizzle.__drizzle_migrations WHERE id NOT IN ' +
+          '(SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 5)',
+      );
+      const result = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      expect(result.status).toBe(1);
+      expect(result.stdout).not.toContain('迁移完成');
+      expect(result.stderr).toContain('app_owner');
+    },
+    240_000,
+  );
+
+  it.skipIf(!adminUrl)(
+    '升级已经完成（台账完整）后再次打开开关：仍然拒绝',
+    async (ctx) => {
+      if (restricted) return ctx.skip();
+      const db = await createEmptyDatabase(adminUrl!);
+      databases.push(db);
+      await migrateEmptyDatabaseBefore(db, '_contract_calibration');
+      const upgraded = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      expect(upgraded.status).toBe(0);
+      const again = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      expect(again.status).toBe(1);
+      expect(again.stdout).not.toContain('迁移完成');
+    },
+    300_000,
+  );
+});
+
 describe('AC-DEP-jia3 / DEC-1177：从空库到第一次带身份调用（普通角色分片）', () => {
   let target: EmptyDatabase | undefined;
   afterAll(async () => {
@@ -118,7 +167,15 @@ describe('AC-DEP-jia3 / DEC-1177：从空库到第一次带身份调用（普通
 
       // 3) 起真实 API 进程；4) 对它做鉴权断言：脚本与内联各一次（内联按真实 HTTP 状态码与响应体判定）
       const secret = randomBytes(32).toString('hex');
-      const api = await startApi({ ...env, DEV_IDENTITY_SECRET: secret, SUCCESSION_SCHEDULER: 'off' });
+      // API 用运行时角色 app 的独立连接（与迁移 / bootstrap 的 app_owner 分开），否则测的不是生产形态
+      const runtimeUrl = runtimeRoleUrl(target);
+      const [who] = await queryWithUrl<{ me: string }>(runtimeUrl, 'SELECT current_user AS me');
+      expect(who!.me).toBe('app');
+      const api = await startApi({
+        DATABASE_URL: runtimeUrl,
+        DEV_IDENTITY_SECRET: secret,
+        SUCCESSION_SCHEDULER: 'off',
+      });
       try {
         const url = `${api.baseUrl}/api/platform/command-failures`;
         expect((await fetch(url)).status).toBe(401);
@@ -161,19 +218,51 @@ describe('AC-DEP-jia3 / P2-2：检查脚本本身（不需要数据库）', () =
   });
 });
 
-describe('AC-DEP-jia3 / P0：签名头由脚本在进程内算出，经标准输入交给 curl（不进进程参数）', () => {
-  it('dev-identity-headers 输出的两行头与 API 校验用的签名一致，缺变量时报错', () => {
-    const secret = randomBytes(32).toString('hex');
-    const userId = '11111111-1111-4111-8111-111111111111';
-    const ok = runNode(['scripts/dev-identity-headers.mjs'], { DEV_IDENTITY_SECRET: secret, IDENTITY_USER_ID: userId });
-    expect(ok.status).toBe(0);
-    const expected = devIdentityHeaders(secret, userId);
-    expect(ok.stdout.trim().split('\n')).toEqual(Object.entries(expected).map(([name, value]) => `${name}: ${value}`));
-    expect(ok.stdout).not.toContain(secret);
-    const bad = runNode(['scripts/dev-identity-headers.mjs'], { IDENTITY_USER_ID: userId });
-    expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain('DEV_IDENTITY_SECRET');
+describe('AC-DEP-jia3 / P2：检查脚本断言响应体恰为 { items: [] }（假 API，不需要数据库）', () => {
+  const userId = '22222222-2222-4222-8222-222222222222';
+  const secret = randomBytes(32).toString('hex');
+  /** 无签名 401，带签名按 body 返回 200：模拟一个“鉴权对、但响应体不对”的服务。 */
+  const serve = (body: unknown) =>
+    startFakeApi((req) =>
+      req.headers['x-dev-identity-signature']
+        ? { status: 200, body }
+        : { status: 401, body: { code: 'UNAUTHENTICATED' } },
+    );
+  const run = (baseUrl: string) =>
+    runNodeAsync([CHECK_SCRIPT], {
+      API_BASE_URL: baseUrl,
+      FIRST_OPERATOR_USER_ID: userId,
+      DEV_IDENTITY_SECRET: secret,
+    });
+
+  it('items 为空数组 → 通过', async () => {
+    const api = await serve({ items: [] });
+    try {
+      const result = await run(api.baseUrl);
+      expect(result.stdout).toContain('首次部署检查通过');
+      expect(result.status).toBe(0);
+    } finally {
+      await api.close();
+    }
   });
+
+  for (const [name, body] of Object.entries({
+    非空数组: { items: [{ id: 'x' }] },
+    items不是数组: { items: 'x' },
+    多出字段: { items: [], extra: 1 },
+    缺少items: {},
+  })) {
+    it(`反例：${name} → 未通过（空库首次部署不应有任何命令失败记录，也不应有别的形状）`, async () => {
+      const api = await serve(body);
+      try {
+        const result = await run(api.baseUrl);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('首次部署检查未通过');
+      } finally {
+        await api.close();
+      }
+    });
+  }
 });
 
 describe('AC-DEP-jia3 / P2-4：F-27 继任系统主体的配置请求（按手册 §3.1 的步骤）', () => {

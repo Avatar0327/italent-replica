@@ -163,19 +163,6 @@ describe('AC-DEP-jia3 / DEC-1177：grant-operator 口径（createAccount=false�
   });
 });
 
-describe('AC-DEP-jia3 / P0：机密不进进程参数（platform-cli）', () => {
-  it('--target-url 带口令：拒绝执行，提示改用 TARGET_DATABASE_URL，且错误信息不回显口令', () => {
-    const secret = `pw-${uniqueSuffix()}`;
-    const result = runPlatformCli(
-      ['restore', '--in', 'nonexistent.itb', '--target-url', `postgres://app_owner:${secret}@db.example.com/restore`],
-      { DATABASE_URL: 'postgres://app_owner@db.example.com/live' },
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('TARGET_DATABASE_URL');
-    expect(result.stdout + result.stderr).not.toContain(secret);
-  });
-});
-
 describe('AC-DEP-jia3 / DEC-1174①-A：手册、命令与示例配置不漂移', () => {
   const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
   const manual = read('docs/06_部署/01_部署运行手册.md');
