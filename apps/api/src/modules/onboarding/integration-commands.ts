@@ -22,6 +22,7 @@ import {
 } from './integration-commands-access.js';
 import { restartIntegrationPlan, startIntegrationPlan, terminateIntegrationPlan } from './integration-plans.js';
 import { AmbiguousIntegrationScheme } from './integration-schemes-read.js';
+import type { IntegrationProcessRegistrations } from './integration-process-adapter.js';
 import type { MyIntegrationAccess } from './integration-task-access.js';
 import { integrationMissing, lockIntegrationPlan, lockIntegrationTask } from './integration-task-lock.js';
 import { INTEGRATION_PLAN_AUDIT } from './integration-task-start.js';
@@ -71,6 +72,7 @@ export async function createIntegrationPlan(
   id: string,
   cycle: Access,
   checkRevision: boolean,
+  registrations: IntegrationProcessRegistrations = {},
 ) {
   requireActiveIntegrationCycle(cycle.active);
   if (checkRevision) assertRevision(ctx.expectedRevision, cycle.employee!.revision);
@@ -86,22 +88,27 @@ export async function createIntegrationPlan(
       AND o.event_type = 'employment.entry.contract_release' AND o.payload->'meta'->>'reason' = 'complete'
     ORDER BY o.created_at DESC, o.id DESC LIMIT 1`),
   );
-  return startIntegrationPlan(tx, ctx, {
-    staffId: id,
-    origin: 'manual',
-    sourceBusinessId: current.id,
-    facts: {
-      orgId: fields.departmentId,
-      employType: fields.employType,
-      employmentForm: fields.employmentForm,
-      employmentType: fields.employmentType,
-      postId: fields.postId,
-      sequenceId: fields.sequenceId,
-      place: fields.place,
-      changeType: current.changeType,
-      contractCompanyId: contract?.company ?? null,
+  return startIntegrationPlan(
+    tx,
+    ctx,
+    {
+      staffId: id,
+      origin: 'manual',
+      sourceBusinessId: current.id,
+      facts: {
+        orgId: fields.departmentId,
+        employType: fields.employType,
+        employmentForm: fields.employmentForm,
+        employmentType: fields.employmentType,
+        postId: fields.postId,
+        sequenceId: fields.sequenceId,
+        place: fields.place,
+        changeType: current.changeType,
+        contractCompanyId: contract?.company ?? null,
+      },
     },
-  });
+    registrations,
+  );
 }
 
 export async function notifyIntegrationStartFailure(tx: Tx, ctx: BusinessContext, id: string, error: unknown) {
@@ -263,17 +270,18 @@ export async function executeIntegrationCommand(
   id: string,
   target: Awaited<ReturnType<typeof integrationCommandTarget>>,
   tasksToSync: readonly IntegrationTarget[],
+  registrations: IntegrationProcessRegistrations = {},
 ) {
   const { cycle } = target;
   requireActiveIntegrationCycle(cycle.active);
-  if (action === 'start') return createIntegrationPlan(tx, ctx, id, cycle, false);
+  if (action === 'start') return createIntegrationPlan(tx, ctx, id, cycle, false, registrations);
   if (action === 'remind') return remind(tx, ctx, id, cycle.today);
   const plan = await lockIntegrationPlan(tx, ctx.tenantId, id);
   if (action === 'syncTaskText') return syncText(tx, ctx, plan, tasksToSync);
   if (action === 'terminate') return terminateIntegrationPlan(tx, ctx, id);
   if (await hasUnclosedIntegrationAssessment(tx, ctx.tenantId, id))
     throw integrationConflict('INTEGRATION_ASSESSMENT_IN_FLIGHT', '原融入考核尚未收口');
-  return restartIntegrationPlan(tx, ctx, id);
+  return restartIntegrationPlan(tx, ctx, id, registrations);
 }
 
 export async function visibleIntegrationTarget(

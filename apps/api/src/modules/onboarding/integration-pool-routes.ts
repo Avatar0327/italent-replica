@@ -14,7 +14,13 @@ import {
   requirePoolView,
   requirePoolWrite,
 } from './integration-pool-access.js';
-import { integrationPoolOptions, poolCategory, poolCreateBody, poolPatchBody } from './integration-pool-input.js';
+import {
+  integrationPoolOptions,
+  integrationProcessChoices,
+  poolCategory,
+  poolCreateBody,
+  poolPatchBody,
+} from './integration-pool-input.js';
 import { INTEGRATION_POOL_POLICIES } from './integration-pool-policy.js';
 import {
   createIntegrationPoolTask,
@@ -77,7 +83,7 @@ export const registerIntegrationPoolRoutes: TenantRouteModule = (router, deps) =
   module.get('/categories', (c) =>
     withTenant(deps.db, tenantOf(c).tenantId, async (tx) => {
       await requirePoolView(authorizeInTransaction(deps.authorize, tx), tenantOf(c));
-      return c.json(integrationPoolOptions());
+      return c.json(integrationPoolOptions(await integrationProcessChoices(tx, tenantOf(c).tenantId)));
     }),
   );
   module.get('/', (c) =>

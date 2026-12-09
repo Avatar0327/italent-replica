@@ -105,16 +105,20 @@ describe('AC-INS-15 前序挂起 / 迟到重试，三条调动的追加顺序与
     await w.approve(c, '2026-10-07T02:00:00Z');
     fullDepartments.delete(w.to.id);
     expect((await w.retry(a, '2026-10-07T04:00:00Z')).status).toBe(200);
-    expect((await w.business(a.id)).activation).toMatchObject({ failureReason: 'REBUILD_REQUIRED' });
-    // 未落任职的 A、B 不写档案；先落地的 C 先写（追加顺序与业务先后相反）
-    expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([c.id]);
+    // 原期望 A 重试仍 REBUILD_REQUIRED（旧条件 b：区间内有 C）；S5′ 去掉条件 b（DEC-1128），A 重试直接落地，
+    // 并释放排在它后面的 C：A 落地后先轮到 B，B 在条件 g 下遇到原窗口内的 C，记 REBUILD_REQUIRED（不再是挂起）；
+    // C 经无联动冲突的窄例外先落地：A 先写档案、C 随后（F-036 S5′，DEC-1137，review r3 P3）
+    expect((await w.business(a.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
+    expect((await w.business(b.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
+    expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
+    expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([a.id, c.id]);
     const first = await w.archive(person.employee.id);
 
     expect((await w.retry(b, '2026-10-07T05:00:00Z')).status).toBe(200);
-    expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(200);
+    expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // A 已生效，不能再重试
     const chain = await w.archive(person.employee.id);
-    expect(chain.map((v) => v.businessId)).toEqual([c.id, b.id, a.id]);
-    expect(chain[0]).toEqual(first[0]); // 旧事件一字不改
+    expect(chain.map((v) => v.businessId)).toEqual([a.id, c.id, b.id]);
+    expect(chain.slice(0, 2)).toEqual(first); // 旧事件一字不改
     const byPosition = [...chain].sort(
       (x, y) =>
         x.effectiveDate.localeCompare(y.effectiveDate) ||
@@ -124,9 +128,9 @@ describe('AC-INS-15 前序挂起 / 迟到重试，三条调动的追加顺序与
     expect(byPosition.map((v) => v.businessId)).toEqual([a.id, b.id, c.id]);
     // 实际生效日是顺延日（迟到执行日），计划日保持原计划
     expect(chain.map((v) => [v.businessId, v.effectiveDate, v.plannedDate])).toEqual([
+      [a.id, '2026-10-07', '2026-10-05'],
       [c.id, '2026-10-07', '2026-10-06'],
       [b.id, '2026-10-07', '2026-10-05'],
-      [a.id, '2026-10-07', '2026-10-05'],
     ]);
 
     const origin = (id: string) => originAt(w, person.employee.id, '2026-10-07', id);

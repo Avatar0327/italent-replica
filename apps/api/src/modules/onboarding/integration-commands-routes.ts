@@ -20,6 +20,8 @@ import { requireIntegrationAction, type IntegrationCommandAction } from './integ
 import { startIntegrationBatch } from './integration-commands-batch.js';
 import { INTEGRATION_COMMAND_POLICIES } from './integration-commands-policy.js';
 import { PLAN_ROOT } from './integration-views-access.js';
+import { closeIntegrationProcesses } from './integration-process-close.js';
+import { closeProcessRegistrations, readProcessRegistrations } from './integration-process-registry.js';
 
 export const integrationCommandPaths = {
   start: '/plans',
@@ -45,6 +47,13 @@ const writeContext = (c: Context<TenantEnv>, deps: TenantRouteDeps) => ({
   commandId: '',
   expectedRevision: revision(c),
 });
+
+/** 终止后收口：先撤回在途考核，再按原业务入口收口融入办理任务（F-617 §5）。 */
+async function terminatedIntegration(...args: Parameters<typeof withdrawIntegrationAssessments>) {
+  const [tx, deps, ctx, planId] = args;
+  await withdrawIntegrationAssessments(...args);
+  await closeIntegrationProcesses(tx, ctx, planId, closeProcessRegistrations(deps), 'terminate');
+}
 
 export const integrationCommandType = (action: IntegrationCommandAction) =>
   `POST ${PLAN_ROOT}${integrationCommandPaths[action]}`;
@@ -90,6 +99,7 @@ async function writeIntegration(
           id,
           target,
           'targets' in input ? input.targets : [],
+          readProcessRegistrations(deps),
         );
         await after?.(tx, deps, context, id);
         const { id: resultId, revision, status } = result;
@@ -142,7 +152,7 @@ export const registerIntegrationCommands: TenantRouteModule = (router, deps) => 
       ),
     );
   });
-  module.post('/plans/:id/terminate', (c) => writeIntegration(c, deps, 'terminate', withdrawIntegrationAssessments));
+  module.post('/plans/:id/terminate', (c) => writeIntegration(c, deps, 'terminate', terminatedIntegration));
   module.post('/plans/:id/restart', (c) => writeIntegration(c, deps, 'restart'));
   module.post('/plans/:id/sync-task-text', (c) => writeIntegration(c, deps, 'syncTaskText'));
   module.post('/tasks/:id/remind', (c) => writeIntegration(c, deps, 'remind'));

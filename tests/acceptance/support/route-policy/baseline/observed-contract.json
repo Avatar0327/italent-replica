@@ -1783,11 +1783,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -1894,11 +1892,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -18456,11 +18452,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -18503,11 +18497,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -18615,11 +18607,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29514,11 +29504,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:create"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29553,11 +29541,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29600,11 +29586,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29774,11 +29758,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -30012,11 +29994,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -30054,11 +30034,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },

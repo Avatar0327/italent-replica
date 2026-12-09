@@ -11,6 +11,8 @@ import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { BusinessContext } from '../job/context.js';
 import { integrationDenied, requireIntegrationAction } from './integration-commands-access.js';
+import type { IntegrationProcessRegistrations } from './integration-process-adapter.js';
+import { readProcessRegistrations } from './integration-process-registry.js';
 import {
   createIntegrationPlan,
   integrationCommandTarget,
@@ -106,7 +108,8 @@ async function runIntegrationBatch(
               target = await integrationCommandTarget(tx, deps, targetCtx, 'startBatch', id, true);
             },
           },
-          execute: (tx, commandId) => startBatchTarget(tx, { ...targetCtx, commandId }, id, target.cycle),
+          execute: (tx, commandId) =>
+            startBatchTarget(tx, { ...targetCtx, commandId }, id, target.cycle, readProcessRegistrations(deps)),
         });
         items.push(result.body as Item);
       } catch (error) {
@@ -133,9 +136,12 @@ async function startBatchTarget(
   ctx: BusinessContext,
   id: string,
   cycle: Awaited<ReturnType<typeof integrationCommandTarget>>['cycle'],
+  registrations: IntegrationProcessRegistrations,
 ) {
   try {
-    const plan = await tx.transaction((savepoint) => createIntegrationPlan(savepoint, ctx, id, cycle, true));
+    const plan = await tx.transaction((savepoint) =>
+      createIntegrationPlan(savepoint, ctx, id, cycle, true, registrations),
+    );
     return {
       status: 200 as const,
       body: {

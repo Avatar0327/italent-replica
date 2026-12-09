@@ -25,6 +25,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': [
     'apps/api/src/advisory-lock.ts#tryAdvisoryLock',
+    'apps/api/src/command-rejection.ts#rejectionInFlight',
     'apps/api/src/command-type.ts#commandTypeOf',
     '#commandResultRegistry',
     '#latestFailureGroup',
