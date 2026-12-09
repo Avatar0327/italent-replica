@@ -1590,6 +1590,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/establishment-items.ts': {
     authorizeEstablishment: '5bb42943e2f6',
+    establishmentReachable: 'eecf41df1453',
   },
   'apps/api/src/modules/org-adjustment/establishment-routes.ts': {
     OBJECT: 'b007f3f6067a',
@@ -3775,6 +3776,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/disclosure.ts#hrDisclosure': '54f6273797d7',
   'apps/api/src/modules/org-adjustment/disclosure.ts#orgAdjustmentDisclosure': '3488b7184735',
   'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': 'd669b41e088d',
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentReachable': '88553601cee0',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#applyEstablishment': '2aaf1ca2c745',
   'apps/api/src/modules/org-adjustment/establishment-routes.ts#establishmentCommand': 'd8b241e273b3',
