@@ -77,6 +77,27 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     );
   }
 
+  async function tinyValue(db: Db, tenantId: string) {
+    return withTenant(db, tenantId, async (tx) =>
+      rowsOf<{ v: string }>(
+        await tx.execute(sql`SELECT "after"::text AS v FROM audit_events WHERE object_id = 'tiny-1'`),
+      ).map((r) => r.v),
+    );
+  }
+
+  /** 把 big-1 的 after 换成长得像 JSON.rawJSON 包装的普通对象（备份文件里无法与大整数数值区分的那个写法）。 */
+  function withBigAsObject(source: TenantBackup): TenantBackup {
+    const swap = (r: Record<string, unknown>) =>
+      r.object_id === 'big-1' ? { ...r, after: { rawJSON: '9007199254740993' } } : r;
+    const forged = {
+      ...source,
+      tables: { ...source.tables, audit_events: source.tables.audit_events!.map(swap) },
+      manifest: { ...source.manifest },
+    } as TenantBackup;
+    forged.manifest.checksum = backupChecksum(forged);
+    return forged;
+  }
+
   /** 导入被拒后目标库不得有任何写入：没有租户，系统预置也保持迁移后的原样。 */
   async function snapshotTarget(db: Db) {
     return withPlatform(db, async (tx) => ({
@@ -121,6 +142,10 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       await tx.execute(sql`
         INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
         VALUES (${a.tenant.id}, 'jn.test', 'jn', 'big-1', '9007199254740993'::jsonb)`);
+      // 非零但小到 Number 下溢成 0 的数值（10⁻³³¹，第 3 轮 P2-1）
+      await tx.execute(sql`
+        INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
+        VALUES (${a.tenant.id}, 'jn.test', 'jn', 'tiny-1', '1e-331'::jsonb)`);
     });
     backup = await exportTenantBackup(db, { tenantId: a.tenant.id, codeVersion: 'json-null' }, cmd(operator.id));
   });
@@ -219,4 +244,77 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     expect((failure as Error).message).toContain('audit_events');
     expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
   });
+
+  it('数值 9007199254740993 被换成普通对象 {"rawJSON":…}（重算整体校验和）：写入前按表哈希拒绝（第 3 轮 P2-1）', async () => {
+    await rejects(withBigAsObject(backup), 'audit_events');
+  });
+
+  it('导入过程中目标库把大整数数值改成对象（备份原样）：写入后读回比对失败并整笔回滚（第 3 轮 P2-1）', async () => {
+    const isolated = await target();
+    await isolated.execute(sql`
+      CREATE RULE jn_big AS ON INSERT TO audit_events WHERE NEW.object_id = 'big-1'
+        DO ALSO UPDATE audit_events SET "after" = '{"rawJSON":"9007199254740993"}'::jsonb
+         WHERE audit_events.id = NEW.id`);
+    const failure = await importTenantBackup(isolated, backup, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain('audit_events');
+    expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
+  });
+
+  it('非零极小数 10⁻³³¹ 备份→恢复后保持原值，不下溢成 0（第 3 轮 P2-1）', async () => {
+    const original = await tinyValue(testDb().db, a.tenant.id);
+    expect(original).toHaveLength(1);
+    expect(Number(original[0])).toBe(0); // 夹具自检：Number 下溢，只有按原文处理才不丢
+    expect(original[0]).not.toMatch(/^0(\.0+)?$/);
+    const key = randomBytes(32);
+    const direct = await target();
+    await importTenantBackup(direct, backup, cmd(operator.id));
+    expect(await tinyValue(direct, a.tenant.id)).toEqual(original);
+    const viaFile = await target();
+    await importTenantBackup(viaFile, openBackup(sealBackup(backup, key), key), cmd(operator.id));
+    expect(await tinyValue(viaFile, a.tenant.id)).toEqual(original);
+  });
+
+  it('隔离库已有同 ID 但内容不同的全局账号（ON CONFLICT 跳过）：写后回读发现 users 不一致并整笔回滚（第 3 轮 P2-2）', async () => {
+    const [seed] = plain.platform.users;
+    const isolated = await target();
+    await withPlatform(isolated, (tx) =>
+      tx.execute(sql`
+        INSERT INTO users (id, display_name, status) VALUES (${String(seed!.id)}::uuid, '目标库原有', 'disabled')`),
+    );
+    const failure = await importTenantBackup(isolated, plain, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BackupIntegrityError);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain('users');
+    expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
+    const [kept] = await withPlatform(isolated, async (tx) =>
+      rowsOf<{ status: string }>(await tx.execute(sql`SELECT status FROM users WHERE id = ${String(seed!.id)}::uuid`)),
+    );
+    expect(kept).toEqual({ status: 'disabled' });
+  });
+
+  it.each([
+    ['system_settings', 'description'],
+    ['tenants', 'name'],
+  ])(
+    '导入过程中目标库改写了 %s 的 %s（备份原样）：写后回读发现不一致并整笔回滚（第 3 轮 P2-2）',
+    async (table, column) => {
+      const isolated = await target();
+      await isolated.execute(
+        sql.raw(`
+      CREATE FUNCTION jn_mutate_${table}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.${column} := 'mutated'; RETURN NEW; END $$`),
+      );
+      await isolated.execute(
+        sql.raw(`
+      CREATE TRIGGER jn_mutate BEFORE INSERT OR UPDATE ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION jn_mutate_${table}()`),
+      );
+      const failure = await importTenantBackup(isolated, plain, cmd(operator.id)).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(BackupIntegrityError);
+      expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+      expect((failure as Error).message).toContain(table);
+      expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
+    },
+  );
 });
