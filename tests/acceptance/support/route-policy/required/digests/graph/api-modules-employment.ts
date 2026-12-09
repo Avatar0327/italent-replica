@@ -5327,6 +5327,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
     'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
+    '#restoreWithdrawn',
     '#valueOf',
   ],
   'apps/api/src/modules/employment/late-forward.ts#countLateInflight': [
@@ -5345,6 +5346,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/record-store.ts#snapshotFields',
+    'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
   'apps/api/src/modules/employment/late-forward.ts#lateForwardOf': [
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
@@ -5388,6 +5391,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/forward-rules.ts#skipsWholeRecord',
     'apps/api/src/modules/employment/forward-rules.ts#wholeRecordSkipReminder',
     '#fieldNamesOf',
+  ],
+  'apps/api/src/modules/employment/late-forward.ts#restoreWithdrawn': [
+    'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
+    '#valueOf',
   ],
   'apps/api/src/modules/employment/late-forward.ts#wouldWarnCapacity': [
     'apps/api/src/modules/employment/activation-checks.ts#establishmentAssessment',
@@ -5712,6 +5719,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#insertEmploymentTimeline',
     'apps/api/src/modules/employment/write-service.ts#validateTransferReposition',
   ],
+  'apps/api/src/modules/employment/late-view.ts#inflightReplaysOf': ['#comparePosition'],
   'apps/api/src/modules/employment/late-view.ts#isOverrideKind': [
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
   ],
