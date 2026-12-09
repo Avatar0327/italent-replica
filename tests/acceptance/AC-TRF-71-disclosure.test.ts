@@ -1,7 +1,8 @@
 /**
  * AC-TRF-71（F-036 S6′，DEC-1016 / DEC-1147）：多笔迟到的披露口径。
  * ① LATE_AFTER_TERMINATION：原因码与文案只给对该离职有权的读者，受限读者见通用结果；同一受限身份有 / 无隐藏离职，
- *    除状态外各出口逐字一致（DEC-1164：状态差异是已接受的披露例外）；
+ *    审批回执、详情、待办除 L 的状态外逐字一致（DEC-1164：状态差异是已接受的披露例外），重试回执的状态码与原文逐字一致
+ *    （review r3 P2-1，DEC-1194）；有权者重试仍见具体原因（DEC-1143②）；
  * ②（第 1 轮的“三种视角回执逐字相同”已被 ① 取代）
  * ③ 第二次重建（同一周期的第二笔迟到）与第一次一样经 requireRebuildTarget：范围外或没有字段写权时整单拒绝、零写入。
  */
@@ -13,19 +14,16 @@ import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
 
-type Control = 'hidden-termination' | 'no-termination' | 'rebuild-denied';
+type Control = 'hidden-termination' | 'no-termination';
 
 /**
- * 同一受限身份（调入部门范围 + 本人创建的 L，无工作地写权）批准并重试 L：
+ * 同一受限身份（调入部门范围 + 本人创建的 L，无工作地写权）批准并重试 L，两组只差一条看不到的离职：
  * `hidden-termination`：10-07 有看不到的离职，L 位置在离职之后，内部失败 LATE_AFTER_TERMINATION；
- * `no-termination`：没有离职，L 正常生效（DEC-1164 接受的状态差异对照）；
- * `rebuild-denied`：没有离职，但 L 的在途目标 Z 需要无写权的字段，内部失败 REBUILD_FIELD_WRITE_DENIED，
- *   L 同样停在 approved、失败并重试进入同一段逻辑——与隐藏离职对拍时一切回执都应逐字相同。
+ * `no-termination`：没有离职，L 正常生效（DEC-1164 接受的状态差异对照）。
  */
 async function receiptsOf(label: string, control: Control) {
   const s = await multiLateScene(database().db, label);
   const l = await s.late('2026-10-05', 乙);
-  if (control === 'rebuild-denied') await s.draft('2026-10-09');
   if (control === 'hidden-termination') {
     // 离职由调出负责人办理：受限读者（HR 身份）不是创建人，按数据范围看不到这条离职记录。
     const current = await s.w.json<{ revision: number }>(
@@ -40,7 +38,7 @@ async function receiptsOf(label: string, control: Control) {
     );
   }
   // 受限读者：看不到离职所在部门，也没有工作地写权；重试权限与对本人创建的 L 的范围保留。
-  s.restrict(control === 'rebuild-denied' ? [s.from, s.to] : [s.to], { writePlace: false, own: true });
+  s.restrict([s.to], { writePlace: false, own: true });
   const approve = await s.approveRaw(l, '2026-10-12T02:00:00Z');
   /** 状态码 + 响应原文（只把随机标识、租户标签、时间戳归一，其余字节原样保留）。 */
   const raw = async (response: { status: number; text: string | (() => Promise<string>) }) => ({
@@ -61,6 +59,8 @@ async function receiptsOf(label: string, control: Control) {
   const entitled = {
     detail: await s.readAs(`/businesses/${l.id}`),
     todos: await s.readAs('/activation-todos'),
+    // 有权者自己重试：重试确实进入重试逻辑并再次失败，原因码照常给出。
+    retry: await raw(await s.retry(l, '2026-10-12T04:00:00Z')),
     failures: await s.failures(l.id),
     business: await s.w.business(l.id),
   };
@@ -70,7 +70,7 @@ async function receiptsOf(label: string, control: Control) {
 describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATION', () => {
   // 同一文件里每个场景单独成 it（同一 it 内连建两个场景会让第二个场景的离职建单撞时钟），结果留在 Map 里比对。
   const results = new Map<Control, Awaited<ReturnType<typeof receiptsOf>>>();
-  const controls: Control[] = ['hidden-termination', 'no-termination', 'rebuild-denied'];
+  const controls: Control[] = ['hidden-termination', 'no-termination'];
 
   it.each(controls)('受限读者，对照 %s：建场景并读取四个出口', async (control) => {
     results.set(control, await receiptsOf(`f036-s6p-71-dis-${control}-${uniqueSuffix()}`, control));
@@ -83,10 +83,12 @@ describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATI
       record: null,
       activation: { status: 'failed', failureReason: 'LATE_AFTER_TERMINATION' },
     });
-    // 失败记录：到期失败一条，受限者的重试再失败一条，原因都是同一个。
+    // 失败记录：到期失败、有权者重试失败，原因都是同一个。
     expect(new Set(entitled.failures.map(({ reason }) => reason))).toEqual(new Set(['LATE_AFTER_TERMINATION']));
     expect(entitled.detail.text).toContain('LATE_AFTER_TERMINATION');
     expect(entitled.todos.text).toContain('LATE_AFTER_TERMINATION');
+    expect(entitled.retry.status).toBe(200);
+    expect(entitled.retry.text).toContain('LATE_AFTER_TERMINATION');
   });
 
   it('受限读者在审批回执、详情、重试、待办里见不到原因码、离职引用与日期', () => {
@@ -98,26 +100,24 @@ describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATI
   });
 
   /**
-   * 受限重试确实进入重试逻辑：L 已到期、失败、停在 approved。与“另一个同样被通用拒绝”的失败对拍，
-   * 四个出口的状态码与响应原文一字不差（只归一随机标识与时间戳）：受限者分不出被拦的是离职还是别的。
+   * review r3 P2-1：同一受限身份重试 L，有隐藏离职（L 停在 approved、重试再失败）与无离职（L 已生效）的重试回执
+   * 状态码与原文一字不差（只归一随机标识与时间戳）：受限者从重试分不出有没有一条自己看不到的离职。
    */
-  it('隐藏离职与另一种被隐藏的失败对拍：审批回执、详情、重试、待办的状态码与响应原文逐字一致', () => {
-    const [hidden, other] = (['hidden-termination', 'rebuild-denied'] as const).map((c) => results.get(c)!.restricted);
-    expect(hidden!.retry.status, '重试确实进入重试逻辑（不是 404 / 409 NOT_PENDING）').toBe(200);
-    for (const exit of ['approval', 'detail', 'retry', 'todos'] as const)
-      expect(hidden![exit], `${exit} 状态码与响应原文`).toEqual(other![exit]);
+  it('有 / 无隐藏离职：受限重试回执的状态码与响应原文逐字一致', () => {
+    const [hidden, without] = (['hidden-termination', 'no-termination'] as const).map(
+      (c) => results.get(c)!.restricted,
+    );
+    expect(hidden!.retry).toEqual(without!.retry);
   });
 
   /**
    * DEC-1164：L 在有隐藏离职时停 approved、无离职时 effective，这一状态差异是已接受的披露例外（同 DEC-1157）——
-   * 受限者只能推出“L 被某条自己看不到的记录挡住”。审批回执、详情、待办只允许 L 的状态相关键不同；
-   * 重试出口在 L 已生效时是 409 NOT_PENDING（业务状态本身），不属于这一对拍。
+   * 受限者只能推出“L 被某条自己看不到的记录挡住”。审批回执、详情、待办只允许 L 的状态相关键不同。
    */
   it('有 / 无隐藏离职：除 L 的状态相关键外，审批回执、详情、待办逐字一致', () => {
     const [hidden, without] = (['hidden-termination', 'no-termination'] as const).map(
       (c) => results.get(c)!.restricted,
     );
-    expect(without!.retry.status).toBe(409);
     const STATUS_DERIVED = [
       'status',
       'activation',

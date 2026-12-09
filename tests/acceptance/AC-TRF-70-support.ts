@@ -39,14 +39,36 @@ export interface Application {
   readonly taskId: string;
 }
 
-export async function multiLateScene(db: Db, label: string) {
+type JobKind = 'sequences' | 'posts' | 'positions';
+type JobFactory = (kind: JobKind, extra?: Record<string, unknown>) => Promise<{ id: string }>;
+
+/** `hire`：入职时另填的字段（可先用职位体系工厂建对象），缺省只填部门与工作地 甲。 */
+export async function multiLateScene(
+  db: Db,
+  label: string,
+  options: { hire?: (job: JobFactory) => Promise<Record<string, unknown>> } = {},
+) {
   const w = await approvalWorld(db, label);
   const tenant = w.tenant;
+  /** 职位体系对象（序列 / 职务 / 职位），2020 年起有效。 */
+  const job: JobFactory = async (kind, extra = {}) =>
+    w.json<{ id: string }>(
+      await w.request(w.hr.id, 'POST', `/api/tenant/job/${kind}`, {
+        ifMatch: 0,
+        body: {
+          name: `${kind}-${randomUUID()}`,
+          code: `J${randomUUID().replaceAll('-', '')}`,
+          startDate: '2020-01-01',
+          ...extra,
+        },
+      }),
+      201,
+    );
   const from = await w.org('调出部门');
   const to = await w.org('调入部门');
   const head = await w.person('调出负责人', from);
   const employee = await w.employee('合成多笔迟到员工');
-  await w.hire(employee.id, { departmentId: from, place: 甲 });
+  await w.hire(employee.id, { departmentId: from, place: 甲, ...(await options.hire?.(job)) });
   let orgRevision = (
     await w.json<{ revision: number }>(
       await w.request(w.hr.id, 'PATCH', `/api/tenant/org/organizations/${from}`, {
@@ -139,24 +161,12 @@ export async function multiLateScene(db: Db, label: string) {
   const late = (date: string, place: string) => submit(date, { place });
   /** 一个属于给定部门的职位（职务另建）：构造“部门、职位同时变化”的整条跳过场景用（DEC-120）。 */
   const position = async (orgId: string) => {
-    const create = async (kind: 'posts' | 'positions', extra: Record<string, unknown>) =>
-      w.json<{ id: string }>(
-        await w.request(w.hr.id, 'POST', `/api/tenant/job/${kind}`, {
-          ifMatch: 0,
-          body: {
-            name: `${kind}-${randomUUID()}`,
-            code: `J${randomUUID().replaceAll('-', '')}`,
-            startDate: '2020-01-01',
-            ...extra,
-          },
-        }),
-        201,
-      );
-    const post = await create('posts', {});
-    return (await create('positions', { orgId, postId: post.id })).id;
+    const post = await job('posts');
+    return (await job('positions', { orgId, postId: post.id })).id;
   };
 
-  const placeOf = async (id: string): Promise<Place> => {
+  /** 某字段的有效来源（折叠后的最后写入者），带派生规则与引用。 */
+  const originOf = async (id: string, field: string) => {
     const business = await w.business(id);
     const fields = (business.record as { fields: Record<string, unknown> } | null)?.fields ?? business.fields;
     // 直接读来源行再折叠：不套“相对最终次序是否作废”的过滤——迟到调动落在 10-12，位置在 X、Y、V 之后，
@@ -170,27 +180,34 @@ export async function multiLateScene(db: Db, label: string) {
         refSeq: string | null;
         reason: string | null;
         sourceBusinessId: string | null;
+        rule: string | null;
+        ref: string | null;
       }>(
         await tx.execute(sql`SELECT seq::text AS seq, field_code AS "fieldCode", origin_kind AS "originKind", value,
-          ref_seq::text AS "refSeq", reason, source_business_id AS "sourceBusinessId" FROM employment_field_origins
-          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code='preset:place'`),
+          ref_seq::text AS "refSeq", reason, source_business_id AS "sourceBusinessId", derivation_rule AS rule,
+          reference_id AS ref FROM employment_field_origins
+          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code=${`preset:${field}`}`),
       ),
     );
     const state = foldFieldOrigins(
       rows.map((row) => ({ ...row, seq: BigInt(row.seq), refSeq: row.refSeq === null ? null : BigInt(row.refSeq) })),
-    ).get('preset:place');
+    ).get(`preset:${field}`);
     const { lastWriter } = effectiveOrigin(state);
     return {
-      value: fields.place ?? null,
-      writer: {
-        kind: lastWriter?.originKind ?? null,
-        source: lastWriter?.sourceBusinessId ?? null,
-        value: lastWriter?.value ?? null,
-      },
+      value: fields[field] ?? null,
+      kind: lastWriter?.originKind ?? null,
+      source: lastWriter?.sourceBusinessId ?? null,
+      rule: lastWriter?.rule ?? null,
+      ref: lastWriter?.ref ?? null,
+      writerValue: lastWriter?.value ?? null,
     };
   };
-  /** 工作地的来源行账本（按序号）：种类、值、来源业务、来源版本、命中时的变动前值。 */
-  const ledgerOf = (id: string) =>
+  const placeOf = async (id: string): Promise<Place> => {
+    const { value, kind, source, writerValue } = await originOf(id, 'place');
+    return { value, writer: { kind, source, value: writerValue } };
+  };
+  /** 某字段的来源行账本（按序号，缺省工作地）：种类、值、来源业务、来源版本、命中时的变动前值。 */
+  const ledgerOf = (id: string, field = 'preset:place') =>
     withTenant(db, tenant.id, async (tx) =>
       resultRows<{
         originKind: string;
@@ -201,7 +218,7 @@ export async function multiLateScene(db: Db, label: string) {
       }>(
         await tx.execute(sql`SELECT origin_kind AS "originKind", value, source_business_id AS "sourceBusinessId",
           source_version_no AS "sourceVersionNo", match_before AS "matchBefore" FROM employment_field_origins
-          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code='preset:place' ORDER BY seq`),
+          WHERE tenant_id=${tenant.id} AND business_id=${id} AND field_code=${field} ORDER BY seq`),
       ),
     );
   /** HR 更正已生效记录的备注（PATCH /records/:id）：追加一个新的载荷版本，不碰工作地。 */
@@ -329,10 +346,12 @@ export async function multiLateScene(db: Db, label: string) {
     submit,
     direct,
     late,
+    job,
     position,
     approveAt,
     approveRaw,
     placeOf,
+    originOf,
     ledgerOf,
     editRemarks,
     counts,
