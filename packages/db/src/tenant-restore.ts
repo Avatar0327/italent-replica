@@ -25,7 +25,7 @@ import {
   ident,
   type JsonNulls,
   allJsonColumns,
-  assertNoNativeJson,
+  bindBackupScope,
   jsonColumns,
   migrationVersion,
   PLATFORM_HASH_KEYS,
@@ -67,6 +67,8 @@ const hashOf = (value: unknown) => createHash('sha256').update(JSON.stringify(va
  * 结果按台账原样返回（JSON），不重新执行。
  */
 export async function ledgerReplay<T>(tx: Tx, key: string, request: unknown): Promise<T | undefined> {
+  // 恢复各阶段（导入、校验、开放及事务外查台账）都以查台账开头：门禁放在这里，重放回执之前先过（第 7 轮 P2-3）
+  await bindBackupScope(tx);
   const [entry] = await tx.select().from(platformCommandLedger).where(eq(platformCommandLedger.commandId, key));
   if (!entry) return undefined;
   if (entry.requestHash !== hashOf(request)) throw new IdempotencyConflictError(key);
@@ -166,7 +168,6 @@ async function insertWithJsonNulls(
 async function assertImportable(tx: Tx, backup: TenantBackup, names: readonly string[]) {
   const { manifest } = backup;
   assertSupportedFormat(backup);
-  assertNoNativeJson(await allJsonColumns(tx), names);
   const target = await migrationVersion(tx);
   if (target.count !== manifest.migration.count || target.lastHash !== manifest.migration.lastHash) {
     throw new BackupIntegrityError(

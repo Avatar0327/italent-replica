@@ -143,19 +143,18 @@ export interface TableRows {
 
 interface JsonColumn {
   readonly name: string;
-  /** pg_type.typname：只可能是 json 或 jsonb。 */
-  readonly type: 'json' | 'jsonb';
+  /** 只有纯 pg_catalog.jsonb：其余 JSON 族列已被 bindBackupScope 拒绝。 */
+  readonly type: 'jsonb';
 }
 
-/** public 里全部表的 json / jsonb 列（按列名排序，使 JSON null 记录的列序稳定）；一次查完，逐表读取时复用。 */
+/** public 里全部表的 jsonb 列（按类型 OID 认，按列名排序，使 JSON null 记录的列序稳定）；一次查完，逐表复用。 */
 export async function allJsonColumns(tx: Tx): Promise<Map<string, JsonColumn[]>> {
   const found = rowsOf<JsonColumn & { table: string }>(
     await tx.execute(sql`
-      SELECT c.relname::text AS "table", a.attname::text AS name, t.typname::text AS type
+      SELECT c.relname::text AS "table", a.attname::text AS name, 'jsonb' AS type
         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-        JOIN pg_type t ON t.oid = a.atttypid
        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
-         AND t.typname IN ('json', 'jsonb')
+         AND a.atttypid = 'pg_catalog.jsonb'::regtype
        ORDER BY c.relname, a.attname`),
   );
   const byTable = new Map<string, JsonColumn[]>();
@@ -166,16 +165,53 @@ export async function allJsonColumns(tx: Tx): Promise<Map<string, JsonColumn[]>>
 export const jsonColumns = async (tx: Tx, table: string): Promise<JsonColumn[]> =>
   (await allJsonColumns(tx)).get(table) ?? [];
 
-/** 原生 json 列的数值原文经 jsonb 会被改写、回读也看不出：备份范围内遇到即失败关闭（迁移库的 JSON 列全是 jsonb）。 */
-export function assertNoNativeJson(byTable: Map<string, JsonColumn[]>, tables: readonly string[]) {
-  const found = [...tables, 'tenants', 'users', 'system_settings'].flatMap((t) =>
-    (byTable.get(t) ?? []).filter((c) => c.type === 'json').map((c) => `${t}.${c.name}`),
+/** pg_catalog.json / jsonb 及其派生类型（域、数组、复合 / 行类型、区间）的类型 OID 闭包 fam。 */
+const JSON_FAMILY = sql`WITH RECURSIVE inner_of(oid, inner_oid) AS MATERIALIZED (
+    SELECT oid, typbasetype FROM pg_type WHERE typtype = 'd'
+    UNION ALL SELECT oid, typelem FROM pg_type WHERE typcategory = 'A' AND typelem <> 0
+    UNION ALL SELECT c.reltype, a.atttypid FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+     WHERE c.reltype <> 0 AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL SELECT rngtypid, rngsubtype FROM pg_range UNION ALL SELECT rngmultitypid, rngsubtype FROM pg_range),
+  fam(oid) AS (SELECT 'pg_catalog.json'::regtype::oid UNION SELECT 'pg_catalog.jsonb'::regtype::oid
+    UNION SELECT i.oid FROM fam JOIN inner_of i ON i.inner_oid = fam.oid)`;
+
+/**
+ * 原生 json 门禁的唯一卡点（DEC-1174②）：备份、恢复各事务的第一步。先固定名字解析、锁住范围内全部 public 表
+ * （两步都不建快照），锁后核对表集与名字解析，再按类型 OID 查 JSON 族列：只允许纯 jsonb（原生 json 的数值原文、
+ * 派生类型里的 JSON null 经 to_jsonb 都会被改写）。此后本事务只能命中这批已锁、已核对的关系。
+ * names 缺省时现场枚举，只用于 READ COMMITTED 事务。
+ */
+export async function bindBackupScope(tx: Tx, names?: readonly string[]): Promise<string[]> {
+  await tx.execute(sql`SET LOCAL search_path = pg_catalog, public, pg_temp`);
+  const scope = names ?? (await tenantTables(tx));
+  const all = [...new Set([...scope, 'tenants', 'users', 'system_settings'])];
+  const locked = sql.join(
+    all.map((n) => sql`public.${ident(n)}`),
+    sql`, `,
   );
+  await tx.execute(sql`LOCK TABLE ${locked} IN ACCESS SHARE MODE`);
+  const now = await tenantTables(tx);
+  const moved = rowsOf(
+    await tx.execute(sql`SELECT n FROM unnest(${textArray(all)}) n
+      WHERE to_regclass(quote_ident(n)) IS DISTINCT FROM to_regclass('public.' || quote_ident(n))`),
+  );
+  if (now.join() !== scope.join() || moved.length > 0) {
+    throw new BackupIntegrityError('MIGRATION_VERSION_MISMATCH', '备份范围的表在执行期间变化或被同名对象遮蔽，请重试');
+  }
+  const found = rowsOf<{ col: string }>(
+    await tx.execute(sql`${JSON_FAMILY} SELECT c.relname || '.' || a.attname AS col
+        FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+       WHERE c.oid IN (SELECT to_regclass('public.' || quote_ident(n)) FROM unnest(${textArray(all)}) n)
+         AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid IN (SELECT oid FROM fam)
+         AND a.atttypid <> 'pg_catalog.jsonb'::regtype
+       ORDER BY 1`),
+  ).map((r) => r.col);
   if (found.length)
     throw new BackupIntegrityError('NATIVE_JSON_UNSUPPORTED', `不支持原生 json 列：${found.join('、')}`);
+  return now;
 }
 
-/** 一行里值为 JSON null 的 json / jsonb 列名数组（别名 x 为该表）；没有这类列时恒为空数组。 */
+/** 一行里值为 JSON null 的 jsonb 列名数组（别名 x 为该表）；没有这类列时恒为空数组。 */
 function jsonNullMarks(columns: readonly JsonColumn[]) {
   if (columns.length === 0) return sql`ARRAY[]::text[]`;
   const cells = columns.map(
@@ -363,8 +399,11 @@ export interface BackupOptions {
 export async function exportTenantBackup(db: Db, options: BackupOptions, meta: PlatformCommandMeta) {
   const { tenantId } = options;
   if (!isUuid(tenantId)) throw new BackupIntegrityError('TENANT_NOT_FOUND', '租户 ID 不合法');
+  const scope = await db.transaction((tx) => tenantTables(tx));
   const backup = await db.transaction(
     async (tx) => {
+      // 门禁先于一切读（第 7 轮 P2-1）：锁在快照之前，快照建在锁后的第一条 SELECT
+      const names = await bindBackupScope(tx, scope);
       await setTenant(tx, tenantId);
       await pinUtc(tx);
       const [taken] = rowsOf<{ at: string }>(
@@ -372,9 +411,7 @@ export async function exportTenantBackup(db: Db, options: BackupOptions, meta: P
       );
       const tenant = await platformSelect(tx, 'tenants', sql`WHERE x.id = ${tenantId}::uuid`);
       if (tenant.rows.length === 0) throw new BackupIntegrityError('TENANT_NOT_FOUND', '租户不存在');
-      const names = await tenantTables(tx);
       const jsonByTable = await allJsonColumns(tx);
-      assertNoNativeJson(jsonByTable, names);
       const tables: Record<string, BackupRow[]> = {};
       const jsonNulls: Record<string, JsonNulls> = {};
       const keep = (key: string, nulls: JsonNulls) => {
