@@ -6,6 +6,7 @@
 import './support/exit-gate-enforced.js';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { composeBusiness } from '../../apps/api/src/modules/employment/approval-content.js';
 import { corresponding, lateLeaveScene, receipt } from './AC-EXIT-F036-05-support.js';
 
 const database = useTestDb();
@@ -30,6 +31,10 @@ describe('AC-EXIT-F036-05 退休已办详情：受限审批人读到的 effects 
     const mapClean = corresponding(clean, [codeOf(expected), '<code>']);
     const mapHidden = corresponding(hidden, [codeOf(actual), '<code>'], [hidden.draft!.id, '<draft>']);
     expect(mapHidden(actual.body)).toEqual(mapClean(expected.body));
+    // DEC-1182 B1：退休已办的通用详情也不公开 employeeRevision（隐藏草稿的创建会让它加 1），整份逐字一致
+    const [genericClean, genericHidden] = [(await clean.reads()).generic, (await hidden.reads()).generic];
+    expect(genericHidden.body).not.toHaveProperty('employeeRevision');
+    expect(mapHidden(genericHidden.body)).toEqual(mapClean(genericClean.body));
     const hr = await hidden.w.request(hidden.ids.hr, 'GET', `/api/tenant/employment/retirements/${hidden.leave.id}`);
     const effects = ((await hr.json()) as { effects: { kind: string }[] }).effects;
     expect(effects.map(({ kind }) => kind)).toContain('application_voided');
@@ -112,5 +117,49 @@ describe('AC-EXIT-F036-05 历史 REBUILD_REQUIRED：按读取人当前范围投�
     x.emptyScope();
     expect((await x.reads()).exit.status).toBe(200);
     expect(await reasons(x)).toEqual({ generic: null, exit: null, todos: [] });
+  });
+});
+
+describe('AC-EXIT-F036-05 离职 / 退休列表行：历史 REBUILD_REQUIRED 与详情同口径（DEC-1182）', () => {
+  const failedList = async (kind: 'leave' | 'retirement', label: string) => {
+    const x = await lateLeaveScene(database().db, `f641l-${label}`, 'hidden', '2026-10-08', kind);
+    x.restrict(x.s.from, x.s.to);
+    await x.approve();
+    const path = kind === 'leave' ? '/api/tenant/employment/exits' : '/api/tenant/employment/retirements';
+    const row = async () => {
+      const response = await x.read(`${path}?view=all`);
+      expect(response.status).toBe(200);
+      const items = (response.body as { items: { id: string; activation: { reason: string | null } | null }[] }).items;
+      return items.find((item) => item.id === x.ids.leave)?.activation?.reason ?? null;
+    };
+    return { x, row };
+  };
+
+  it.each(['leave', 'retirement'] as const)(
+    '%s：撤权前给出原因码，撤去拦路项所在部门后列表行不再给出',
+    async (kind) => {
+      const { x, row } = await failedList(kind, kind);
+      expect(await row()).toBe('REBUILD_REQUIRED');
+      x.restrict(x.s.from);
+      expect(await row()).toBeNull();
+      expect(await x.failures()).toMatchObject([
+        { reason: 'REBUILD_REQUIRED', detail: { blockers: [{ id: x.draft!.id }] } },
+      ]);
+    },
+  );
+});
+
+describe('AC-EXIT-F036-05 employeeRevision 只在离职 / 退休已办详情省略（DEC-1182 B1），其余业务类型不动', () => {
+  const frozen = { business: { fields: {}, customFields: {}, record: null } } as never;
+  const live = (kind: string) => ({ id: 'b', kind, revision: 2, employeeRevision: 7, status: 'effective' });
+
+  it.each(['leave', 'retirement'])('%s 已办详情不含 employeeRevision，其余流程事实照旧', (kind) => {
+    const shown = composeBusiness(live(kind), frozen, new Set());
+    expect(shown).not.toHaveProperty('employeeRevision');
+    expect(shown).toMatchObject({ id: 'b', kind, revision: 2, status: 'effective' });
+  });
+
+  it.each(['transfer', 'regularization', 'hire'])('%s 已办详情仍带 employeeRevision', (kind) => {
+    expect(composeBusiness(live(kind), frozen, new Set())).toMatchObject({ employeeRevision: 7 });
   });
 });

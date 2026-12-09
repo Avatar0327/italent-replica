@@ -38,9 +38,11 @@ describe('AC-EXIT-F036-05 同一入口：受限审批人可见集合', () => {
     const mapHidden = corresponding(hidden, [codeOf(actual), '<code>'], [hidden.draft!.id, '<draft>']);
     expect(actual.generic.status).toBe(expected.generic.status);
     expect(actual.exit.status).toBe(expected.exit.status);
-    // employeeRevision 是员工整体版本号：夹具里“创建一条草稿”本身就让它加 1，与离职回执口径无关，对拍时剔除
-    const sameRevision = (value: unknown) => ({ ...(value as object), employeeRevision: 0 });
-    expect(sameRevision(mapHidden(actual.generic.body))).toEqual(sameRevision(mapClean(expected.generic.body)));
+    // DEC-1182 B1：employeeRevision 是员工整体版本号，隐藏草稿的创建会让它加 1（受限读者借此感知隐藏对象）。
+    // 离职 / 退休已办详情不再公开这个字段；对拍整份逐字比较，不再抹平它
+    expect(actual.generic.body).not.toHaveProperty('employeeRevision');
+    expect(expected.generic.body).not.toHaveProperty('employeeRevision');
+    expect(mapHidden(actual.generic.body)).toEqual(mapClean(expected.generic.body));
     expect(mapHidden(actual.exit.body)).toEqual(mapClean(expected.exit.body));
 
     // 全范围 HR 仍看到作废这条申请的汇总（只是受限读者不再看到）
