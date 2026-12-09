@@ -166,16 +166,16 @@ describe('AC-OA-19 详情与明细分区（路由 13 / 14）', () => {
     expect(byId.get(stagedId!)).toMatchObject({ isStaged: true, stagedLabel: '暂存（未执行）' });
   });
 
-  it('调动和职位可返回空分区；编制、兼职、未知分区与不存在的申请单返回 404', async () => {
+  it('调动、职位和编制可返回空分区；兼职、未知分区与不存在的申请单返回 404', async () => {
     const w = await itemsWorld(testDb().db, 'oa19');
     const r = reader(w);
     const view = await w.created(w.head());
-    for (const section of ['transfer', 'position']) {
+    for (const section of ['transfer', 'position', 'establishment']) {
       const open = await r.itemsRes(view.id, section);
       expect(open.status, await open.clone().text()).toBe(200);
       expect(await open.json()).toMatchObject({ adjustmentId: view.id, section, items: [] });
     }
-    for (const section of ['establishment', 'partTime', 'nope']) {
+    for (const section of ['partTime', 'nope']) {
       await expectError(await r.itemsRes(view.id, section), 404, 'NOT_FOUND');
     }
     await expectError(await r.detailRes(randomUUID()), 404, 'NOT_FOUND');

@@ -60,16 +60,23 @@ describe('F-339 ① 命令重放回执按当前组织范围复核', () => {
 });
 
 describe('F-339 ② 整单校验信封 errors[] 的裁剪', () => {
-  /** 范围甲下有下级甲一；停用甲连带甲一，两者在生效日都有编制 → 发起行与连带行各报一条编制关口问题。 */
+  /** 范围甲下有下级甲一；停用甲连带甲一，两者在生效日之后都已有版本 → 发起行与连带行各报一条未来版本问题。 */
   async function stopWorld(label: string, parentCapacity = true, childCount = 1) {
     const w = await itemsWorld(testDb().db, label);
+    const future = async (orgId: string) => {
+      const res = await w.call('PATCH', `/api/tenant/org/organizations/${orgId}`, {
+        ifMatch: 1,
+        body: { effectiveDate: '2026-12-01', name: `未来名${randomUUID()}`, addEmployment: false },
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+    };
     const children: string[] = [];
     for (let i = 0; i < childCount; i += 1) {
       const child = await w.org(`下级${randomUUID()}`, w.a);
-      await w.capacity(child);
+      await future(child);
       children.push(child);
     }
-    if (parentCapacity) await w.capacity(w.a);
+    if (parentCapacity) await future(w.a);
     const view = await w.created(w.head({ adjustmentRange: [w.a] }));
     const written = await w.item(view.id, stop(w.a));
     const rows = await w.rows(view.id);
