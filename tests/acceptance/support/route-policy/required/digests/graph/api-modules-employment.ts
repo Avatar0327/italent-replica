@@ -166,6 +166,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/approval-content.ts#composeBusiness': [
     '#BUSINESS_FACTS',
+    '#EXIT_KINDS',
     '#pickCodes',
     '#pickCustom',
     '#pickFacts',
@@ -4009,6 +4010,7 @@ export const GRAPH: Graph = {
     '#candidates',
     '#filterPredicates',
     '#pageOfCandidates',
+    '#projectedItem',
     '#toItem',
     '#viewOrder',
     '#viewPredicate',
@@ -4027,14 +4029,17 @@ export const GRAPH: Graph = {
     '#candidates',
     '#iso',
     '#loadDetailParts',
+    '#projectedItem',
     '#toItem',
-    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#pageOfCandidates': [
     'apps/api/src/modules/employment/exit-list-order.ts#exitListOrder',
     'apps/api/src/modules/employment/read-model.ts#checkPage',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/exit-queries.ts#projectedItem': [
+    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#resolveDepartmentIds': [
     'apps/api/src/modules/org/hierarchy-reader.ts#listOrgDescendantsInTransaction',
@@ -8897,6 +8902,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
   ],
   'apps/api/src/modules/employment/retirement-views.ts#toRetirementItem': [
+    'apps/api/src/modules/employment/exit-queries.ts#projectedItem',
     'apps/api/src/modules/employment/exit-queries.ts#toItem',
     'apps/api/src/modules/employment/retirement-actions.ts#retirementRestoreActions',
     '#withoutLeaveOnly',
