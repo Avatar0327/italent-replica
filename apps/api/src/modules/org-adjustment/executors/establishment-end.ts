@@ -1,6 +1,6 @@
 /**
  * R2-T08 §5.7 / §8.4 停用组织时结束整支的编制：停用的组织加级联下级，期间覆盖或晚于生效日的编制对象各追加一条
- * ended 版本（覆盖 E 的在 E 结束，更晚期间的在自己的期间起点结束，最多 120 个期间）。无论是否勾选“同步编制”
+ * ended 版本（覆盖 E 的在 E 结束，更晚期间的在自己的期间起点结束，整组最多 120 个期间）。无论是否勾选“同步编制”
  * 都执行，与组织停用同组同事务；重跑时已结束的对象幂等跳过。
  */
 import { sql, type Tx } from '@italent/db';
@@ -39,12 +39,8 @@ export async function endSubtreeEstablishments(tx: Tx, input: GroupInput, orgIds
         AND period_end >= ${date}::date
       ORDER BY org_id, period_start`),
   );
-  const perOrg = new Map<string, number>();
-  for (const object of objects) {
-    const count = (perOrg.get(object.orgId) ?? 0) + 1;
-    perOrg.set(object.orgId, count);
-    if (count > PERIOD_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', `单个部门最多结束 ${PERIOD_LIMIT} 个编制期间`);
-  }
+  // §5.7 / §8.4：整组最多结束 120 个期间（不是每个部门各 120 个）
+  if (objects.length > PERIOD_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', `整组最多结束 ${PERIOD_LIMIT} 个编制期间`);
   for (const object of objects) {
     const endDate = object.periodStart > date ? object.periodStart : date;
     await endCapacity(tx, establishmentContext(input, object.revision), object.id, endDate, {
