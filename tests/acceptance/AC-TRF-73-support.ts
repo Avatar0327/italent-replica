@@ -32,7 +32,15 @@ export async function operatorScene(
    * { place }：同上，但显式写工作地（第 3 轮 P2-3：隐藏的已落地 D 显式写的值，不得改变 L 的公开结果）。
    * { elsewhere }：同上，D 另落在第三个部门（读者范围含调出、调入部门而不含它时，H 与 L 可见、D 不可见，第 4 轮 P2-3）。
    */
-  landed: boolean | { readonly place?: string; readonly elsewhere?: true } = false,
+  landed:
+    | boolean
+    | {
+        readonly place?: string;
+        readonly elsewhere?: true;
+        /** 第 4 轮 P2-2：D 把备注改成这个值（H 的备注是“甲”）、由调出负责人而非 HR 创建、生效日取 date；L 不写备注。 */
+        readonly remarks?: string;
+        readonly date?: string;
+      } = false,
 ) {
   const w = await approvalWorld(db, label);
   const probation = candidate === 'regularization';
@@ -44,7 +52,12 @@ export async function operatorScene(
   const employee = await w.employee('合成调动员工');
   const hire = await w.hire(
     employee.id,
-    { departmentId: from, place: chain ? '乙地点' : '原地点', ...(probation ? { employType: 'internal' } : {}) },
+    {
+      departmentId: from,
+      place: chain ? '乙地点' : '原地点',
+      ...(typeof landed === 'object' && landed.remarks ? { remarks: '甲' } : {}),
+      ...(probation ? { employType: 'internal' } : {}),
+    },
     probation ? { probation: true } : {},
   );
   const org = await w.json<{ revision: number }>(
@@ -115,27 +128,34 @@ export async function operatorScene(
   let landedId: string | undefined;
   const elsewhere = typeof landed === 'object' && landed.elsewhere ? await w.org('第三部门') : undefined;
   if (landed) {
-    w.setNow('2026-10-07T01:00:00Z');
+    const landedDate = typeof landed === 'object' ? (landed.date ?? '2026-10-07') : '2026-10-07';
+    w.setNow(`${landedDate}T01:00:00Z`);
     const current = await w.json<{ revision: number }>(
       await w.request(w.hr.id, 'GET', `${EMP}/employees/${employee.id}`),
     );
     landedId = (
       await w.json<{ id: string }>(
-        await w.request(w.hr.id, 'POST', `${EMP}/employees/${employee.id}/businesses`, {
-          ifMatch: current.revision,
-          body: {
-            kind: 'transfer',
-            mode: 'direct',
-            effectiveDate: '2026-10-07',
-            fields:
-              typeof landed === 'object'
-                ? {
-                    ...(landed.place ? { place: landed.place } : {}),
-                    ...(elsewhere ? { departmentId: elsewhere } : {}),
-                  }
-                : {},
+        await w.request(
+          typeof landed === 'object' && landed.remarks ? assignee.userId : w.hr.id,
+          'POST',
+          `${EMP}/employees/${employee.id}/businesses`,
+          {
+            ifMatch: current.revision,
+            body: {
+              kind: 'transfer',
+              mode: 'direct',
+              effectiveDate: landedDate,
+              fields:
+                typeof landed === 'object'
+                  ? {
+                      ...(landed.place ? { place: landed.place } : {}),
+                      ...(landed.remarks ? { remarks: landed.remarks } : {}),
+                      ...(elsewhere ? { departmentId: elsewhere } : {}),
+                    }
+                  : {},
+            },
           },
-        }),
+        ),
         201,
       )
     ).id;
@@ -144,7 +164,11 @@ export async function operatorScene(
   const planned = late ? '2026-10-05' : DAY;
   const application = await w.application(
     employee.id,
-    { departmentId: to, remarks: '原备注', ...(chain ? { place: '乙地点' } : {}) },
+    {
+      departmentId: to,
+      ...(typeof landed === 'object' && landed.remarks ? {} : { remarks: '原备注' }),
+      ...(chain ? { place: '乙地点' } : {}),
+    },
     { effectiveDate: planned },
   );
   const view = await w.submit(application);
@@ -171,7 +195,7 @@ export async function operatorScene(
     });
     const origins = before.origins.filter((origin) => origin.id === id);
     expect(origins.length).toBeGreaterThan(0);
-    if (!chain && !own && !(id === landedId && elsewhere))
+    if (!chain && !own && !(id === landedId && typeof landed === 'object'))
       expect([...new Set(origins.map(({ kind }) => kind))]).toEqual([id === landedId ? 'inherit' : 'copy']);
   }
 
@@ -180,7 +204,22 @@ export async function operatorScene(
   const api = tenantApi(db, { authorize, clock: w.clock });
   const restrict = (
     orgIds: readonly string[],
-    { writePlace = true, currentEmployment = true, includeEmployee = false, deniedField = 'place', entry = false } = {},
+    {
+      writePlace = true,
+      currentEmployment = true,
+      includeEmployee = false,
+      deniedField = 'place',
+      entry = false,
+      creator,
+    }: {
+      writePlace?: boolean;
+      currentEmployment?: boolean;
+      includeEmployee?: boolean;
+      deniedField?: string;
+      entry?: boolean;
+      /** 范围只含“使用用户”维度（创建人）：看得到该用户创建的记录，D 由别人创建而不可见（第 4 轮 P2-2）。 */
+      creator?: string;
+    } = {},
   ) => {
     // 仅在命令事务内返回收窄后的任职权限，验证入口权限不能替代重建权限。
     const scope = orgScope(tenant.id, DAY, ...orgIds);
@@ -188,7 +227,12 @@ export async function operatorScene(
       [MODULE_OBJECTS.employmentRecord.code]: {
         ...scope,
         terms: [
-          ...(currentEmployment ? scope.terms! : [{ dimension: 'organization' as const, orgIds, personIds: [] }]),
+          ...(creator ? [{ dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId: creator }] : []),
+          ...(creator
+            ? []
+            : currentEmployment
+              ? scope.terms!
+              : [{ dimension: 'organization' as const, orgIds, personIds: [] }]),
           ...(includeEmployee ? [{ dimension: 'management' as const, orgIds: [], personIds: [employee.id] }] : []),
         ],
       },
