@@ -2102,7 +2102,7 @@ export const DIGESTS: Digests = {
     tokenEntry: 'f4856133eba2',
   },
   'apps/api/src/modules/survey360/confirm-candidates.ts': {
-    confirmerCandidateFilter: 'e124e4d2be61',
+    confirmerCandidateFilter: 'f4a228f61393',
   },
   'apps/api/src/modules/survey360/context.ts': {
     allActivitiesOf: '0444a03fe454',
@@ -4177,7 +4177,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/survey360/answering.ts#route:PUT /tasks/:relationId/questionnaires/:questionnaireId':
     'a3a137b723f4',
   'apps/api/src/modules/survey360/answering.ts#tokenEntry': '4a96cd306294',
-  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': '1cf1df67f4a1',
+  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': '0e2fead7b7b9',
   'apps/api/src/modules/survey360/context.ts#allActivitiesOf': 'b0b910cd10df',
   'apps/api/src/modules/survey360/context.ts#buttonOf': 'be9585bef866',
   'apps/api/src/modules/survey360/context.ts#can': '4f9a7571a0e1',

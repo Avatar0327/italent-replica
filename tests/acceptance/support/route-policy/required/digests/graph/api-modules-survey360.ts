@@ -652,6 +652,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/survey360/context.ts#rows',
   ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': [
+    'apps/api/src/modules/permission/manager-identity.ts#readManagerIdentityAsPlaceholder',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
@@ -661,6 +662,7 @@ export const GRAPH: Graph = {
     '#STATEMENT_FLOOR',
     'apps/api/src/modules/survey360/statement-floor.ts#withStatementFloor',
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/survey360/context.ts#BUTTONS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_BUTTONS'],
   'apps/api/src/modules/survey360/context.ts#OBJECTS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_OBJECTS'],
