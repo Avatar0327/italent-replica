@@ -46,7 +46,7 @@ export const NO_ACCOUNT = '00000000-0000-0000-0000-000000000000';
 
 /**
  * 确认链接候选人范围：只按确认人账号的员工信息数据范围给，与管理端 .list 同一口径（AGENTS §2：数据范围默认为空；
- * 创建人维度与员工列表同用 employment.employee.create）。账号没有员工信息查看权、范围为空返回 null
+ * 创建人维度与员工列表同用 employment.employee.create）。账号没有员工信息查看权、范围为空返回 null（无查看权时不用真实账号解析范围）
  * （候选为空，响应形状与状态码不变，不暴露范围外人员或其存在性）。
  */
 export async function confirmerCandidateFilter(
@@ -57,8 +57,9 @@ export async function confirmerCandidateFilter(
   alias: SQL = sql`p`,
 ): Promise<SQL | null> {
   const subject = { tenantId: tenant.tenantId, userId: userId ?? NO_ACCOUNT, timezone: tenant.timezone };
-  // 验权与范围解析先后固定、都做；再补齐语句数：没有账号 / 没有查看权时授权器很快返回，空范围的真实账号会多查一轮范围授权与
-  // 规则，不补齐的话库里的语句条数能区分这两类“没有候选”。
+  // 验权先做；范围只在“有账号且有查看权”时才用真实账号解析。其余一切“必为空”的情形（无账号、无查看权）都用固定的占位账号
+  // 走同一段解析：真实账号的范围配置（含超上限）因此不能影响响应、状态码或异常（F-648 第 5 轮 P2-4）。
+  // 再补齐语句数：占位账号解析与真实账号空范围的语句条数不同，不补齐的话库里的语句条数能区分。
   const scope = await withStatementFloor(tx, STATEMENT_FLOOR, async () => {
     const canView = await authorizeInTransaction(
       deps.authorize,
@@ -69,8 +70,10 @@ export async function confirmerCandidateFilter(
       resource: PERSONNEL_OBJECT,
       fields: [],
     });
-    const resolved = await resolveModuleScopeInTransaction(deps, subject, tx, PERSONNEL_OBJECT, LIST_PAGE);
-    return canView && userId !== null ? resolved : null;
+    const allowed = canView && userId !== null;
+    const resolveFor = allowed ? subject : { ...subject, userId: NO_ACCOUNT };
+    const resolved = await resolveModuleScopeInTransaction(deps, resolveFor, tx, PERSONNEL_OBJECT, LIST_PAGE);
+    return allowed ? resolved : null;
   });
   if (!scope) return null;
   const columns = {
