@@ -1,6 +1,7 @@
 import { and, employmentFieldOrigins, eq, inArray, sql, type Tx } from '@italent/db';
 import {
   effectiveOrigin,
+  FIELD_ORIGIN_OVERRIDES,
   foldFieldOrigins,
   type FieldOriginKind,
   type OriginDerivationRule,
@@ -251,13 +252,18 @@ export function attachLateCommands(
 export interface Withdrawal {
   readonly value: unknown;
   readonly live: RebuildPropagated;
-  /** 那几次写入之前仍有效的覆盖行（人工或更早的传播）：只撤回、没有命令再命中时，在途申请按它恢复来源；没有就挂起 `live`。 */
+  /**
+   * 最早被撤回的写入之前、账本折叠出的有效来源是覆盖行（人工、派生、更早的传播等）时它的草稿：只撤回、没有命令再命中时，
+   * 在途申请按它原样恢复来源（含派生规则与引用）；有效来源是策略行时为空，挂起 `live` 回到策略行。
+   */
   readonly previous: FieldOriginDraft | null;
 }
 
 /** 值匹配提前停：这些来源行类型写下的值才是“变动前”的依据（复制 / 继承不是）。 */
 // 函数而非模块常量：与 late-rebuild-commands 有循环依赖，模块求值时 MANUAL_KINDS 可能还没初始化。
 const isOverrideKind = (kind: string) => kind === 'forward-update' || MANUAL_KINDS.has(kind);
+
+const overrideKinds: ReadonlySet<string> = new Set(FIELD_ORIGIN_OVERRIDES);
 
 /** 来源行 → 写入草稿：撤回后要把撤回前的值与来源原样恢复（review r3 P2-3）。 */
 const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDraft => ({
@@ -272,6 +278,22 @@ const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDr
   referenceId: row.referenceId,
   reason: row.reason,
 });
+
+/**
+ * 最早被撤回的写入（`first`）之前的账本折叠出的有效来源（review r3 P2-3）：值等于撤回值、且是覆盖行时原样返回它的草稿，
+ * 派生来源连同规则与引用；是策略行或值对不上时为空。
+ */
+function priorOverride(
+  own: readonly (typeof employmentFieldOrigins.$inferSelect)[],
+  fieldCode: string,
+  first: typeof employmentFieldOrigins.$inferSelect,
+): FieldOriginDraft | null {
+  const earlier = own.filter((row) => row.seq < first.seq);
+  const state = foldFieldOrigins(earlier.map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
+  const prior = state.get(fieldCode) ? effectiveOrigin(state.get(fieldCode)!).lastWriter : null;
+  if (!prior || !overrideKinds.has(prior.originKind) || !sameValue(prior.value, first.matchBefore)) return null;
+  return draftOf(prior);
+}
 
 /**
  * 撤回（§6.8）：目标某字段当前最后写手是视图里排在 L 之后的迟到命令写的 forward-update，沿 `match_before`
@@ -329,10 +351,9 @@ export async function loadWithdrawals(
       current = previous;
     }
     const live = own.find((row) => row.seq === writer.seq)!;
-    const before = own.filter((row) => row.seq < current.seq && isOverrideKind(row.originKind)).at(-1);
     const mine = result.get(id) ?? new Map<string, Withdrawal>();
     mine.set(fieldCode, {
-      previous: before && sameValue(before.value, current.matchBefore) ? draftOf(before) : null,
+      previous: priorOverride(own, fieldCode, current),
       value: current.matchBefore ?? null,
       live: {
         seq: live.seq,

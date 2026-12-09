@@ -30,3 +30,16 @@ export async function lateTerminationDisclosed(tx: Tx, ctx: EmploymentContext, b
   if (!attempt || !terminationId) return false;
   return employmentRecordVisibleTo(tx, ctx, attempt.employeeId, terminationDepartmentId ?? null, terminationId);
 }
+
+/**
+ * review r3 P2-1 / DEC-1194：本次重试仍被离职挡住、而发起人对该离职无权时，重试回执须与“已生效、无可重试项”
+ * 逐字相同，否则受限者能从 200 / 409 分出有没有一条自己看不到的离职。调用方据此抛同一 NOT_PENDING，整笔回滚。
+ */
+export async function lateTerminationConcealed(tx: Tx, ctx: EmploymentContext, businessId: string): Promise<boolean> {
+  const [latest] = rowsOf<{ outcome: string; reason: string | null }>(
+    await tx.execute(sql`SELECT outcome, reason FROM employment_activation_attempts
+      WHERE tenant_id=${ctx.tenantId} AND business_id=${businessId}::uuid ORDER BY attempt_no DESC LIMIT 1`),
+  );
+  if (latest?.outcome !== 'failed' || latest.reason !== LATE_AFTER_TERMINATION_REASON) return false;
+  return !(await lateTerminationDisclosed(tx, ctx, businessId));
+}

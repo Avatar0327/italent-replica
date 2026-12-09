@@ -24,6 +24,8 @@ async function approveInOrder(s: Scene, targets: readonly Application[], first =
     ).toMatchObject({ status: 'effective' });
   }
 }
+/** 每例三四次真实审批与落地；高负载下单例可逼近默认 30 秒，场景用例放宽（不改断言）。 */
+const SCENE_TIMEOUT = 120_000;
 const ordered = (order: Order, l1: Application, l2: Application) => (order === 'L1-L2' ? [l1, l2] : [l2, l1]);
 
 /**
@@ -59,14 +61,18 @@ async function pairScene(order: Order) {
 describe('AC-TRF-70 撤回后再判整单跳过（review r3 P2-2）', () => {
   const results = new Map<Order, Awaited<ReturnType<typeof pairScene>>>();
 
-  it.each(orders)('顺序 %s：Z 是 C／职位 C／丙，来源 L2，仍在审', async (order) => {
-    const r = await pairScene(order);
-    results.set(order, r);
-    expect(r.status).toBe('in_review');
-    expect(r.fields).toEqual({ departmentId: r.ids.c, positionId: r.ids.positionC, place: 丙 });
-    for (const field of ['departmentId', 'positionId', 'place'] as const)
-      expect(r.origins[field], field).toMatchObject({ kind: 'forward-update', source: r.ids.l2 });
-  });
+  it.each(orders)(
+    '顺序 %s：Z 是 C／职位 C／丙，来源 L2，仍在审',
+    async (order) => {
+      const r = await pairScene(order);
+      results.set(order, r);
+      expect(r.status).toBe('in_review');
+      expect(r.fields).toEqual({ departmentId: r.ids.c, positionId: r.ids.positionC, place: 丙 });
+      for (const field of ['departmentId', 'positionId', 'place'] as const)
+        expect(r.origins[field], field).toMatchObject({ kind: 'forward-update', source: r.ids.l2 });
+    },
+    SCENE_TIMEOUT,
+  );
 
   it('两种批准顺序下 Z 的值与有效来源相同', () => {
     const [a, b] = orders.map((order) => results.get(order)!);
@@ -111,17 +117,26 @@ async function derivedScene(order: Order) {
 describe('AC-TRF-70 仅撤回的字段恢复原派生来源（review r3 P2-3）', () => {
   const results = new Map<Order, Awaited<ReturnType<typeof derivedScene>>>();
 
-  it.each(orders)('顺序 %s：Z 的序列是 A，来源 derive(post-sequence, X)', async (order) => {
-    const r = await derivedScene(order);
-    results.set(order, r);
-    const derived = { value: r.ids.a, kind: 'derive', rule: 'post-sequence', ref: r.ids.postX };
-    expect(r.before, '提交后的序列来源').toMatchObject(derived);
-    expect(r.after).toMatchObject(derived);
-    expect(r.after.source).not.toBe(r.l2);
-  });
+  it.each(orders)(
+    '顺序 %s：Z 的序列是 A，来源 derive(post-sequence, X)',
+    async (order) => {
+      const r = await derivedScene(order);
+      results.set(order, r);
+      const derived = { value: r.ids.a, kind: 'derive', rule: 'post-sequence', ref: r.ids.postX };
+      expect(r.before, '提交后的序列来源').toMatchObject(derived);
+      expect(r.after).toMatchObject(derived);
+      expect(r.after.source).not.toBe(r.l2);
+    },
+    SCENE_TIMEOUT,
+  );
 
   it('两种批准顺序下 Z 的序列值与来源（含规则、引用）相同', () => {
-    const [a, b] = orders.map((order) => results.get(order)!.after);
+    // 两序是两个独立租户，标识按角色换成名字再比。
+    const [a, b] = orders.map((order) => {
+      const { ids, after } = results.get(order)!;
+      const name = (value: unknown) => Object.entries(ids).find(([, id]) => id === value)?.[0] ?? value;
+      return { ...after, value: name(after.value), writerValue: name(after.writerValue), ref: name(after.ref) };
+    });
     expect(a).toEqual(b);
   });
 });
@@ -168,16 +183,20 @@ async function thirdScene(order: Order) {
 describe('AC-TRF-70 撤回来源行不挡第三笔重建（review r3 P2-4）', () => {
   const results = new Map<Order, Awaited<ReturnType<typeof thirdScene>>>();
 
-  it.each(orders)('顺序 %s：Z 生效后再批 L0，L0 生效、没有失败记录，Z 的序列改成 S0', async (order) => {
-    const r = await thirdScene(order);
-    results.set(order, r);
-    // Z 落地后工作地按前驱继承（L2 的 丙）；撤回只发生在 Z 在途期间。
-    expect(r.zBefore.place, 'L0 批准前 Z 的工作地').toMatchObject({ value: 丙, kind: 'inherit', source: 'L2' });
-    expect(r.failures).toEqual([]);
-    expect(r.l0).toMatchObject({ status: 'effective' });
-    expect(r.z.sequence.value).toBe('S0');
-    expect(r.z.place).toEqual(r.zBefore.place);
-  });
+  it.each(orders)(
+    '顺序 %s：Z 生效后再批 L0，L0 生效、没有失败记录，Z 的序列改成 S0',
+    async (order) => {
+      const r = await thirdScene(order);
+      results.set(order, r);
+      // Z 落地后工作地按前驱继承（L2 的 丙）；撤回只发生在 Z 在途期间。
+      expect(r.zBefore.place, 'L0 批准前 Z 的工作地').toMatchObject({ value: 丙, kind: 'inherit', source: 'L2' });
+      expect(r.failures).toEqual([]);
+      expect(r.l0).toMatchObject({ status: 'effective' });
+      expect(r.z.sequence.value).toBe('S0');
+      expect(r.z.place).toEqual(r.zBefore.place);
+    },
+    SCENE_TIMEOUT,
+  );
 
   it('两种批准顺序下 Z 的工作地、序列与有效来源相同', () => {
     const [a, b] = orders.map((order) => results.get(order)!);

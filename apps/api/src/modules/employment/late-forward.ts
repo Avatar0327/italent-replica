@@ -1,4 +1,4 @@
-import { effectiveOrigin, PART_TIME_KIND, type RebuildCommand } from '@italent/domain';
+import { effectiveOrigin, INFLIGHT_WITHDRAWAL, PART_TIME_KIND, type RebuildCommand } from '@italent/domain';
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { AppError } from '../../errors.js';
@@ -118,6 +118,15 @@ export interface LateReplay {
 
 /** 在途申请上被撤回的字段（最后写手是排在 L 之后的迟到命令）：按字段码，值是那几次写入之前的值。 */
 export type InflightWithdrawals = ReadonlyMap<string, Withdrawal>;
+
+/**
+ * §6.8 撤回后的在途目标快照（review r3 P2-2 / P2-3）：后落地迟到写过的字段先退回写入之前的值，各字段带撤回前的有效来源。
+ * 整单跳过判断与提醒、链头匹配、链尾来源恢复只读这一份，不再各自取库中值。
+ */
+export interface WithdrawnTarget {
+  readonly fields: InflightWithdrawals;
+  readonly values: ForwardValues;
+}
 
 /** 载入候选在途申请的撤回：参数是候选的业务 ID，返回按业务、字段码分组。 */
 export type WithdrawalLoader = (ids: readonly string[]) => Promise<ReadonlyMap<string, InflightWithdrawals>>;
@@ -305,6 +314,12 @@ function withValue(values: ForwardValues, field: string, value: unknown): Forwar
   return { ...values, [group]: { ...values[group], [key]: value } } as ForwardValues;
 }
 
+function withdrawnTarget(payload: ForwardValues, fields: InflightWithdrawals): WithdrawnTarget {
+  let values = payload;
+  for (const [code, { value }] of fields) values = withValue(values, code.replace(/^preset:/, ''), value);
+  return { fields, values };
+}
+
 /**
  * 先撤回、再按 L 的命令匹配，最后按视图顺序重放排在 L 之后的迟到命令（§6.8，与已落地目标同一口径）：
  * 撤回把最后写手是后落地迟到命令的字段退回写入之前的值；重放带 `prior` 保护，只在前驱变了、字段被撤回或被本链改写时重新匹配；
@@ -318,14 +333,13 @@ async function matchInflightChain(
   at: ViewPosition,
   late: LateForward,
   replays: readonly LateReplay[],
-  withdrawn: InflightWithdrawals,
+  withdrawn: WithdrawnTarget,
   cache: Map<string, boolean>,
   includeLanding: boolean,
 ) {
   const chain: ChainLink[] = [];
-  let current: ForwardValues = payload;
-  for (const [code, { value }] of withdrawn) current = withValue(current, code.replace(/^preset:/, ''), value);
-  const touched = new Set([...withdrawn.keys()].map((code) => code.replace(/^preset:/, '')));
+  let current: ForwardValues = withdrawn.values;
+  const touched = new Set([...withdrawn.fields.keys()].map((code) => code.replace(/^preset:/, '')));
   const step = async (link: Omit<ChainLink, 'changes'>, custom: readonly string[]) => {
     const changes = matchingForwardChanges(link.before, link.after, current, custom);
     const { accepted } = await availableForwardChanges(tx, ctx, changes, referenceCheckDate(payload), cache, {
@@ -422,7 +436,7 @@ function restoreWithdrawn(
         fieldCode: code,
         originKind: 'fallback',
         refSeq: live.seq,
-        reason: 'inflight-withdrawal',
+        reason: INFLIGHT_WITHDRAWAL,
       },
   );
   const next = applyForwardChanges(running, accepted);
@@ -451,10 +465,11 @@ export async function planLateInflight(
   const rows = await inflightRows(tx, ctx, business, cycle, a);
   const withdrawals = (await loadWithdrawn?.(rows.map(({ payload }) => payload.businessId))) ?? new Map();
   for (const { payload, status, at } of rows) {
-    const withdrawn = withdrawals.get(payload.businessId) ?? new Map();
+    const withdrawn = withdrawnTarget(payload, withdrawals.get(payload.businessId) ?? new Map());
+    // DEC-120 整单跳过与提醒按撤回后的部门、职位判（review r3 P2-2）：与链头匹配同一份快照。
     const wholeSkip =
       late.changes.length > 0 &&
-      (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips));
+      (await remindWholeRecordSkip(tx, ctx, business.employeeId, late, payload, actor, cache, skips, withdrawn.values));
     const includeLanding = late.changes.length > 0 && !wholeSkip;
     const chain = await matchInflightChain(
       tx,
@@ -468,7 +483,7 @@ export async function planLateInflight(
       cache,
       includeLanding,
     );
-    const { writes, final } = collapseChain(payload, chain, withdrawn, business.id);
+    const { writes, final } = collapseChain(payload, chain, withdrawn.fields, business.id);
     if (!writes.length) continue;
     const accepted = writes.flatMap((write) => write.accepted);
     // 可见性与字段写权：与已生效目标同一口径与措辞（DEC-178、DEC-1016），不满足整单拒绝。

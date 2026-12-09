@@ -35,6 +35,11 @@ export interface OriginRow {
 
 export const SAME_VALUE_CONFIRMATION = 'same-value-confirmation';
 export const FORM_DEPENDENCY_RESET = 'form-dependency-reset';
+/**
+ * F-036 §6.8：在途申请上被撤回、之后没有命令再命中、撤回前的有效来源是策略行（继承 / 复制等）时写下的挂起行，
+ * 挂起被撤回的那条传播行，字段回到策略行。是永久判定，折叠照常，后续重建可读（review r3 P2-4）。
+ */
+export const INFLIGHT_WITHDRAWAL = 'inflight-withdrawal';
 
 export interface FieldOriginState<Row extends OriginRow = OriginRow> {
   readonly policy: FieldOriginPolicy | null;

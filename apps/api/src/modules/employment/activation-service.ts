@@ -30,6 +30,7 @@ import {
 } from './activation-store.js';
 import { blockingPredecessors } from './linkage-dependency.js';
 import { lockEmploymentEmployee } from './record-store.js';
+import { lateTerminationConcealed } from './late-termination-disclosure.js';
 import { retireRehireActivationDecision } from './retire-rehire-eligibility.js';
 import type { EmploymentContext } from './types.js';
 
@@ -199,11 +200,14 @@ async function refreshQueueAfter(
  * HR 重试（DEC-052 / DEC-112）：只适用于已到期、生效失败或被挂起的申请，且前面没有失败未修正的业务；
  * 调动按 DEC-186 改为实际执行日，并让其后到期的业务依次生效。expectedRevision 由 lockEmploymentBusiness 在状态迁移时校验。
  */
+const notPending = () =>
+  new AppError('CONFLICT', '只有审批通过、尚未生效的申请可以重试生效', { reason: 'NOT_PENDING' });
+
 export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId: string, employeeId: string) {
   await lockTransferParticipants(tx, ctx, employeeId);
   await lockEmploymentEmployee(tx, ctx, employeeId);
   const { item, before } = await activationPredecessors(tx, ctx, employeeId, businessId);
-  if (!item) throw new AppError('CONFLICT', '只有审批通过、尚未生效的申请可以重试生效', { reason: 'NOT_PENDING' });
+  if (!item) throw notPending();
   if (item.revision !== ctx.expectedRevision)
     throw new AppError('REVISION_CONFLICT', '任职数据已变更，请刷新后显式重提', {
       expected: ctx.expectedRevision,
@@ -223,5 +227,8 @@ export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId
       reason: PREDECESSOR_FAILED,
       blockedByBusinessId: blocker.failedId,
     });
-  return activateDueBusinesses(tx, ctx, employeeId, 'retry', businessId);
+  const result = await activateDueBusinesses(tx, ctx, employeeId, 'retry', businessId);
+  // 对离职无权的发起人：仍被挡住时回执与无可重试项相同（DEC-1194）；有权者照常见具体原因（DEC-1143②）。
+  if (await lateTerminationConcealed(tx, ctx, businessId)) throw notPending();
+  return result;
 }

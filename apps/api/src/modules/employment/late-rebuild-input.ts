@@ -2,6 +2,7 @@ import { and, employmentFieldOrigins, eq, inArray, sql, type Tx } from '@italent
 import {
   FIELD_ORIGIN_ANCHORS,
   FORM_DEPENDENCY_RESET,
+  INFLIGHT_WITHDRAWAL,
   SAME_VALUE_CONFIRMATION,
   effectiveOrigin,
   foldFieldOrigins,
@@ -182,6 +183,8 @@ async function followingRecords(
   );
 }
 
+const REBUILDABLE_FALLBACKS: ReadonlySet<string> = new Set([FORM_DEPENDENCY_RESET, INFLIGHT_WITHDRAWAL]);
+
 /** 人工覆盖、派生类来源、固定值（retain）与状态传播行都能重建；延迟 / 判定行仍须人工重建。 */
 const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
   'copy',
@@ -227,9 +230,10 @@ async function loadRebuildTargetOrigins(
         .where(and(scoped, live))
         .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
     : [];
-  // 重置行（清掉一条覆盖，F-036 §6.5.2 第 2 步重放失效的传播结果时也用它）折叠后只是少了一条覆盖，可重建。
+  // 重置行（清掉一条覆盖，F-036 §6.5.2 第 2 步重放失效的传播结果时也用它）折叠后只是少了一条覆盖，可重建；
+  // 在途撤回的挂起行（§6.8）是永久判定，折叠后字段回到策略行，同样可重建（review r3 P2-4）。
   const rebuildable = ({ originKind, reason }: (typeof origins)[number]) =>
-    REBUILDABLE_KINDS.has(originKind) || (originKind === 'fallback' && reason === FORM_DEPENDENCY_RESET);
+    REBUILDABLE_KINDS.has(originKind) || (originKind === 'fallback' && REBUILDABLE_FALLBACKS.has(reason ?? ''));
   if (!origins.every(rebuildable)) return undefined;
   const grouped = new Map<string, typeof origins>();
   for (const row of origins) {
