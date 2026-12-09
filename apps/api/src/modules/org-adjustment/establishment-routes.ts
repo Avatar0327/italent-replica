@@ -68,8 +68,9 @@ export async function establishmentCommand(c: Context<TenantEnv>, deps: TenantRo
       before: async (tx) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+        // 行已不在时不在这里 404：成功删除后的同键重放也经过这里，须放行到回执的当前授权复核（replayed）；
+        // 首次执行时行不存在由 applyEstablishment 先于其它判断 404，与范围外的真实行同形（P2-6）。
         const row = itemId && (await loadEstablishments(tx, ctx.tenantId, id)).find((found) => found.id === itemId);
-        if (itemId && !row) throw establishmentMissing();
         if (row)
           await authorizeEstablishment(
             tx,
@@ -124,10 +125,11 @@ async function applyEstablishment(
   applied: Applied,
 ): Promise<CommandResult> {
   const { id, itemId, operation, input, rowButton } = applied;
+  if (itemId && !(await loadEstablishments(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
+    throw establishmentMissing();
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
   const before = itemId ? (world.establishments.find((row) => row.id === itemId) ?? null) : null;
-  if (itemId && !before) throw establishmentMissing();
   let after = before
     ? operation === 'delete'
       ? null
