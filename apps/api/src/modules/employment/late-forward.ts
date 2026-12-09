@@ -340,7 +340,14 @@ export async function hiddenLandedSkips(
   if (!late.changes.length) return skipped;
   const cache = new Map<string, boolean>();
   for (const record of records) {
-    const accepted = await acceptedInflightChanges(tx, ctx, employeeId, late, { ...record, businessId: record.id }, cache);
+    const accepted = await acceptedInflightChanges(
+      tx,
+      ctx,
+      employeeId,
+      late,
+      { ...record, businessId: record.id },
+      cache,
+    );
     if (accepted.length)
       skipped.push({
         businessId: record.id,

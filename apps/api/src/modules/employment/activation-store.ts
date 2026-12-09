@@ -351,7 +351,8 @@ export async function withRawPairHint<T extends { readonly activation?: Activati
   `),
   );
   const { detail } = row ?? {};
-  if (business.activation?.status !== 'failed' || row?.reason !== REBUILD_REQUIRED || detail?.pairBroken !== true) return business;
+  if (business.activation?.status !== 'failed' || row?.reason !== REBUILD_REQUIRED || detail?.pairBroken !== true)
+    return business;
   const details = { pairBroken: true, hint: detail.hint, pairTarget: detail.pairTarget };
   return { ...business, activation: { ...business.activation, details } };
 }

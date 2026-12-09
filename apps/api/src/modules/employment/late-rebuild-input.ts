@@ -511,7 +511,12 @@ async function scopeCandidates(
   const ids = all.map(({ id }) => id);
   const records = new Map<string, EmploymentRecord>();
   for (let offset = 0; offset < ids.length; offset += TARGET_LIMIT)
-    for (const record of await listEmploymentRecordsByIds(tx, ctx.tenantId, ids.slice(offset, offset + TARGET_LIMIT), a))
+    for (const record of await listEmploymentRecordsByIds(
+      tx,
+      ctx.tenantId,
+      ids.slice(offset, offset + TARGET_LIMIT),
+      a,
+    ))
       records.set(record.id, record);
   const drafts = await lateInflightDepartments(tx, ctx, business, cycle, a);
   if (actor.kind === 'system') return { landed: all, hidden: [], records, inflight: drafts };
@@ -602,6 +607,29 @@ async function requireReplay(
 const leftBefore = (sorted: readonly { readonly kind: string }[], landed: number) =>
   sorted.slice(0, landed).some(({ kind }) => kind === 'leave' || kind === 'retirement');
 
+/** 周期、原前驱与范围内候选；范围内候选读不下（扫描上限）时先授权再抛超限回执。 */
+async function readScopedWindow(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  record: EmploymentRecord | null,
+  [p, a]: readonly [string, string],
+  actor: RebuildActor,
+) {
+  const start = await originalPoint(tx, ctx, business, p);
+  const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
+  const cycle = record?.staffId ?? business.payload.selectedStaffId ?? originalPredecessor?.staffId;
+  if (!originalPredecessor || !cycle || originalPredecessor.staffId !== cycle) return undefined;
+  const all = await followingRecords(tx, ctx, business, cycle, p, start.order);
+  const scoped = await scopeCandidates(tx, ctx, business, cycle, all, a, actor);
+  // 范围外的候选不计数、不进规划（DEC-1158 / DEC-1165）；范围内超 1000 的回执留到规划与授权之后（F-640 第 3 轮 P2-1/2）。
+  if (overScanLimit(all, scoped)) {
+    await authorizeScoped(tx, ctx, business, scoped, actor);
+    throw rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
+  }
+  return { cycle, originalPredecessor, scoped };
+}
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -612,18 +640,9 @@ export async function readRebuildInput(
   baseline: LateWindow,
   actor: RebuildActor,
 ): Promise<RebuildInput | undefined> {
-  const start = await originalPoint(tx, ctx, business, p);
-  const originalPredecessor = await findPredecessor(tx, ctx.tenantId, business.employeeId, p, start.order);
-  const cycle = record?.staffId ?? business.payload.selectedStaffId ?? originalPredecessor?.staffId;
-  if (!originalPredecessor || !cycle || originalPredecessor.staffId !== cycle) return undefined;
-  const all = await followingRecords(tx, ctx, business, cycle, p, start.order);
-  const scoped = await scopeCandidates(tx, ctx, business, cycle, all, a, actor);
-  // 保守口径只在扫描上限放不下时用：范围外的候选不计数、不进规划（DEC-1158 / DEC-1165），超过 1000 个范围内候选的
-  // 回执留到规划与授权之后（applyRebuildPlan），与未超限时用同一份授权结果（F-640 第 3 轮 P2-1 / P2-2）。
-  if (overScanLimit(all, scoped)) {
-    await authorizeScoped(tx, ctx, business, scoped, actor);
-    throw rebuildRequired('迟到重建目标超过上限', { plannedEffectiveDate: p, executionDate: a, truncated: true });
-  }
+  const window = await readScopedWindow(tx, ctx, business, record, [p, a], actor);
+  if (!window) return undefined;
+  const { cycle, originalPredecessor, scoped } = window;
   const candidates = scoped.landed;
   if (await hasRescheduledLanding(tx, ctx, business, cycle)) return undefined;
   const ids = candidates.map(({ id }) => id);
@@ -642,10 +661,8 @@ export async function readRebuildInput(
     foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
   const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
   const overlay = overlayOf(ownFields);
-  // DEC-975 重继承只看阶段② 是否真要重建：新位置之前有记录（含组织调整），或有真正被值匹配处理的在途申请；
-  // 纯顺延与只有排在新位置之后的记录，沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
-  // 前者读取阶段就能定；后者取决于规划出的迟到命令与实际被接受的在途目标，由 applyRebuildPlan 在规划后决定
-  // （不再近似试算：试算用的 L 值、联动规则与实际落地投影会分歧，F-640 第 2 轮 P2-3）。
+  // DEC-975 重继承只看阶段② 是否真要重建：新位置之前有记录，或有真正被值匹配处理的在途申请；后者由 applyRebuildPlan
+  // 在规划后决定，不近似试算（试算与实际落地投影会分歧，F-640 第 2 轮 P2-3）。
   const hasInflight = landed <= 0 && scoped.inflight.length > 0;
   const derivedMaps = derivedMapsOf(ids, ownFields, fieldsOf);
   if (!derivedMaps) return undefined;

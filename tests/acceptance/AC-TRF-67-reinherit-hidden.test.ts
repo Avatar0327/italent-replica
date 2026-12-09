@@ -88,7 +88,8 @@ async function scene(name: string, hiddenDraft: boolean, anchor = false) {
   return { s, late, draftId, read };
 }
 
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+/** 两个世界里不同的编号：UUID 与随机生成的员工编号。 */
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|EMP_[0-9a-f]{32}/g;
 
 /**
  * 读者看到的 L 的全部来源：来源接口的每一行（有效值、写入者、origin 全部字段，只把两个世界里不同的编号归一）
@@ -104,7 +105,7 @@ async function originsOf({ s, late, read }: Awaited<ReturnType<typeof scene>>) {
   const normalized = JSON.parse(JSON.stringify({ body, ledger }).replaceAll(UUID, '<id>')) as typeof body & {
     ledger: typeof ledger;
   };
-  const place = normalized.fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;
+  const place = normalized.body.fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;
   return { all: normalized, place };
 }
 
