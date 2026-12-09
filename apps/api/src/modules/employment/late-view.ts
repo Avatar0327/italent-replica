@@ -3,6 +3,7 @@ import {
   effectiveOrigin,
   foldFieldOrigins,
   type FieldOriginKind,
+  type OriginDerivationRule,
   type RebuildCommand,
   type RebuildPropagated,
   type RebuildRecord,
@@ -267,7 +268,7 @@ const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDr
   sourceVersionNo: row.sourceVersionNo,
   sourceRecordId: row.sourceRecordId,
   matchBefore: row.matchBefore,
-  derivationRule: row.derivationRule,
+  derivationRule: row.derivationRule as OriginDerivationRule | null,
   referenceId: row.referenceId,
   reason: row.reason,
 });
