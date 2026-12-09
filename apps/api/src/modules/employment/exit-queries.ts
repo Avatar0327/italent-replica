@@ -354,6 +354,21 @@ export async function pageOfCandidates<T extends { id?: unknown }>(
   return { total: Number(rows[0]?.total ?? 0), rows };
 }
 
+/**
+ * 离职 / 退休单（详情与列表行）的出口投影——条件 h 的单一入口（DEC-1147、DEC-1182）：历史 REBUILD_REQUIRED 是按办理人
+ * 当时的权限写的，读者当前范围看不到任何拦路项时不给原因码。
+ */
+export async function projectedItem<T extends ExitItem>(
+  tx: Tx,
+  tenantId: string,
+  reader: EmploymentScope | undefined,
+  item: T,
+): Promise<T> {
+  if (item.activation?.reason !== 'REBUILD_REQUIRED' || (await rebuildFailureVisible(tx, tenantId, reader, item.id)))
+    return item;
+  return { ...item, activation: { ...item.activation, reason: null } };
+}
+
 /** 一个视图的一页（离职）。 */
 export async function listExitView(
   tx: Tx,
@@ -372,7 +387,10 @@ export async function listExitView(
     candidates(tenantId, scope, where, viewOrder(input.view, input.show)),
     input.page,
   );
-  return { total, items: rows.filter((row) => row.id).map(toItem) };
+  const items: ExitItem[] = [];
+  for (const row of rows.filter((candidate) => candidate.id))
+    items.push(await projectedItem(tx, tenantId, scope, toItem(row)));
+  return { total, items };
 }
 
 /** 扩展行的业务字段（详情用）；金额按数字返回，缺省为 null。 */
@@ -496,11 +514,7 @@ export async function loadExitDetail(
   const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id, reader);
   const counted = (kind: string) =>
     effects.filter((effect) => effect.kind === kind).reduce((sum, effect) => sum + Number(effect.count), 0);
-  const base = toItem(row);
-  // 历史 REBUILD_REQUIRED 是按办理人当时的权限写的：读者当前范围看不到任何拦路项时不给原因码（条件 h，DEC-1147）
-  const hideReason =
-    base.activation?.reason === 'REBUILD_REQUIRED' && !(await rebuildFailureVisible(tx, tenantId, reader, id));
-  const item = hideReason && base.activation ? { ...base, activation: { ...base.activation, reason: null } } : base;
+  const item = await projectedItem(tx, tenantId, reader, toItem(row));
   const failure =
     item.activation?.reason === 'EXIT_LATER_RECORD_EXISTS'
       ? await activationSummary(tx, tenantId, id, row.status)
