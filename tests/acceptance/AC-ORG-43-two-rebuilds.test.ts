@@ -68,6 +68,9 @@ describe('AC-ORG-43 删除来源前后各一次迟到重建', () => {
       // L1 自己没写工作地：第一次重建让它继承前驱 I（值来自 S 的向后更新），最后写入者是继承前驱 I。
       expect(lastPlace(rebuilt, l1.id)).toMatchObject({ kind: 'inherit', source: inside.id, value: '保留地点' });
     }
+    // I 是被删除来源 S 的直接依赖：删除前它的工作地最后写入者是 S（不是 L1，也还没有 retain 行）。
+    expect(lastPlace(rebuilt, inside.id)).toMatchObject({ source: source.id, value: '保留地点' });
+    expect(retainedOf(rebuilt, inside.id)).toEqual([]);
     w.session.setNow('2026-10-08T02:00:00Z');
     const deleted = await w.session.request('DELETE', `/businesses/${source.id}`, {
       ifMatch: (await w.business(source.id)).revision,
@@ -77,6 +80,8 @@ describe('AC-ORG-43 删除来源前后各一次迟到重建', () => {
     // 删除后：I 依赖 S，留下 retain 行“保留地点”。
     const retainedPlace = (id: string) => retainedOf(before, id).map(({ field, value }) => [field, value]);
     expect(retainedPlace(inside.id)).toEqual(expect.arrayContaining([['preset:place', '保留地点']]));
+    // 删除后 I 的工作地最后写入者变成 retain（留值），不再指向已删除的 S。
+    expect(lastPlace(before, inside.id)).toMatchObject({ kind: 'retain', value: '保留地点' });
     // L1 的值经 I 继承而来，依赖的是 I（I 自己已留 retain），不直接依赖 S，所以 L1 没有 retain 行。
     expect(retainedPlace(l1.id)).toEqual([]);
     // 第二次重建：L2 在删除之后才申请并批准（计划日 10-09，批准时未到期），10-10 经定时任务迟到一天落地。
@@ -98,6 +103,8 @@ describe('AC-ORG-43 删除来源前后各一次迟到重建', () => {
         id,
       ).toHaveLength(before.origins.filter((row) => row.id === id).length);
     }
+    // 第二次定时落地之后 I 的最后写入者仍是 retain（值与行数不变）。
+    expect(lastPlace(after, inside.id)).toEqual(lastPlace(before, inside.id));
     // L1 的值不因第二次重建改变；T 复制最终前驱 L2。
     expect((await w.session.record(l1.id, '2026-10-13')).fields.place).toBe(l1Place);
     expect((await w.session.record(target.id, '2026-10-13')).fields.place).toBe('落地二');

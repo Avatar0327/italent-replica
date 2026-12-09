@@ -13,11 +13,20 @@ import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
 
-/** 10-07 的离职先生效（可选），再让 10-05 计划的迟到调动在 10-12 批准：位置排在离职之后。 */
-async function afterTermination(label: string, hidden: boolean) {
+type Control = 'hidden-termination' | 'no-termination' | 'rebuild-denied';
+
+/**
+ * 同一受限身份（调入部门范围 + 本人创建的 L，无工作地写权）批准并重试 L：
+ * `hidden-termination`：10-07 有看不到的离职，L 位置在离职之后，内部失败 LATE_AFTER_TERMINATION；
+ * `no-termination`：没有离职，L 正常生效（DEC-1164 接受的状态差异对照）；
+ * `rebuild-denied`：没有离职，但 L 的在途目标 Z 需要无写权的字段，内部失败 REBUILD_FIELD_WRITE_DENIED，
+ *   L 同样停在 approved、失败并重试进入同一段逻辑——与隐藏离职对拍时一切回执都应逐字相同。
+ */
+async function receiptsOf(label: string, control: Control) {
   const s = await multiLateScene(database().db, label);
   const l = await s.late('2026-10-05', 乙);
-  if (hidden) {
+  if (control === 'rebuild-denied') await s.draft('2026-10-09');
+  if (control === 'hidden-termination') {
     // 离职由调出负责人办理：受限读者（HR 身份）不是创建人，按数据范围看不到这条离职记录。
     const current = await s.w.json<{ revision: number }>(
       await s.w.request(s.head.userId, 'GET', `/api/tenant/employment/employees/${s.employee.id}`),
@@ -30,22 +39,23 @@ async function afterTermination(label: string, hidden: boolean) {
       201,
     );
   }
-  // 受限读者：看不到离职所在部门，也没有工作地写权。
-  s.restrict([s.to], { writePlace: false });
+  // 受限读者：看不到离职所在部门，也没有工作地写权；重试权限与对本人创建的 L 的范围保留。
+  s.restrict(control === 'rebuild-denied' ? [s.from, s.to] : [s.to], { writePlace: false, own: true });
   const approve = await s.approveRaw(l, '2026-10-12T02:00:00Z');
-  const read = async (response: { status: number; text: string | (() => Promise<string>) }) => ({
+  /** 状态码 + 响应原文（只把随机标识、租户标签、时间戳归一，其余字节原样保留）。 */
+  const raw = async (response: { status: number; text: string | (() => Promise<string>) }) => ({
     status: response.status,
-    body: JSON.parse(
-      (typeof response.text === 'string' ? response.text : await response.text())
-        .replaceAll(label, 'LABEL')
-        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'ID'),
-    ) as Record<string, unknown>,
+    text: (typeof response.text === 'string' ? response.text : await response.text())
+      .replaceAll(label, 'LABEL')
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'ID')
+      .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, 'TIME')
+      .replace(/APV_[0-9a-f]{32}/g, 'JOB'),
   });
   const restricted = {
-    approval: await read(approve),
-    detail: await read(await s.readAs(`/businesses/${l.id}`)),
-    retry: await read(await s.retry(l, '2026-10-12T03:00:00Z')),
-    todos: await read(await s.readAs('/activation-todos')),
+    approval: await raw(approve),
+    detail: await raw(await s.readAs(`/businesses/${l.id}`)),
+    retry: await raw(await s.retry(l, '2026-10-12T03:00:00Z')),
+    todos: await raw(await s.readAs('/activation-todos')),
   };
   s.unrestrict();
   const entitled = {
@@ -59,40 +69,55 @@ async function afterTermination(label: string, hidden: boolean) {
 
 describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATION', () => {
   // 同一文件里每个场景单独成 it（同一 it 内连建两个场景会让第二个场景的离职建单撞时钟），结果留在 Map 里比对。
-  const results = new Map<boolean, Awaited<ReturnType<typeof afterTermination>>>();
+  const results = new Map<Control, Awaited<ReturnType<typeof receiptsOf>>>();
+  const controls: Control[] = ['hidden-termination', 'no-termination', 'rebuild-denied'];
 
-  it.each([true, false])('受限读者，有隐藏离职 = %s：建场景并读取四个出口', async (hidden) => {
-    results.set(hidden, await afterTermination(`f036-s6p-71-dis-${hidden}-${uniqueSuffix()}`, hidden));
+  it.each(controls)('受限读者，对照 %s：建场景并读取四个出口', async (control) => {
+    results.set(control, await receiptsOf(`f036-s6p-71-dis-${control}-${uniqueSuffix()}`, control));
   });
 
   it('内部仍失败：零任职写入，有权读者见具体原因（失败记录、详情、待办）', async () => {
-    const { entitled } = results.get(true)!;
+    const { entitled } = results.get('hidden-termination')!;
     expect(entitled.business).toMatchObject({
       status: 'approved',
       record: null,
       activation: { status: 'failed', failureReason: 'LATE_AFTER_TERMINATION' },
     });
-    expect(entitled.failures.map(({ reason }) => reason)).toEqual(['LATE_AFTER_TERMINATION']);
+    // 失败记录：到期失败一条，受限者的重试再失败一条，原因都是同一个。
+    expect(new Set(entitled.failures.map(({ reason }) => reason))).toEqual(new Set(['LATE_AFTER_TERMINATION']));
     expect(entitled.detail.text).toContain('LATE_AFTER_TERMINATION');
     expect(entitled.todos.text).toContain('LATE_AFTER_TERMINATION');
   });
 
   it('受限读者在审批回执、详情、重试、待办里见不到原因码、离职引用与日期', () => {
-    const { restricted, l } = results.get(true)!;
+    const { restricted } = results.get('hidden-termination')!;
     const text = JSON.stringify(restricted);
     for (const leaked of ['LATE_AFTER_TERMINATION', 'terminationId', 'terminationDepartmentId', '离职', '2026-10-07'])
       expect(text, leaked).not.toContain(leaked);
-    expect(restricted.detail.body.activation).toMatchObject({ status: 'failed', failureReason: 'RULE_REJECTED' });
-    expect(l.id).toBeTruthy();
+    expect(restricted.detail.text).toContain('RULE_REJECTED');
+  });
+
+  /**
+   * 受限重试确实进入重试逻辑：L 已到期、失败、停在 approved。与“另一个同样被通用拒绝”的失败对拍，
+   * 四个出口的状态码与响应原文一字不差（只归一随机标识与时间戳）：受限者分不出被拦的是离职还是别的。
+   */
+  it('隐藏离职与另一种被隐藏的失败对拍：审批回执、详情、重试、待办的状态码与响应原文逐字一致', () => {
+    const [hidden, other] = (['hidden-termination', 'rebuild-denied'] as const).map((c) => results.get(c)!.restricted);
+    expect(hidden!.retry.status, '重试确实进入重试逻辑（不是 404 / 409 NOT_PENDING）').toBe(200);
+    for (const exit of ['approval', 'detail', 'retry', 'todos'] as const)
+      expect(hidden![exit], `${exit} 状态码与响应原文`).toEqual(other![exit]);
   });
 
   /**
    * DEC-1164：L 在有隐藏离职时停 approved、无离职时 effective，这一状态差异是已接受的披露例外（同 DEC-1157）——
-   * 受限者只能推出“L 被某条自己看不到的记录挡住”。除状态外（状态码与响应原文）两组逐字一致。
+   * 受限者只能推出“L 被某条自己看不到的记录挡住”。审批回执、详情、待办只允许 L 的状态相关键不同；
+   * 重试出口在 L 已生效时是 409 NOT_PENDING（业务状态本身），不属于这一对拍。
    */
-  it('同一受限身份有 / 无隐藏离职：除状态外，审批回执、详情、重试、待办的状态码与响应原文逐字一致', () => {
-    const [withHidden, without] = [true, false].map((hidden) => results.get(hidden)!.restricted);
-    // 随状态变的键：L 生效与否带出业务状态、生效结果、任职记录、生效日（生效 = 执行日）、各级版本号与待办条目。
+  it('有 / 无隐藏离职：除 L 的状态相关键外，审批回执、详情、待办逐字一致', () => {
+    const [hidden, without] = (['hidden-termination', 'no-termination'] as const).map(
+      (c) => results.get(c)!.restricted,
+    );
+    expect(without!.retry.status).toBe(409);
     const STATUS_DERIVED = [
       'status',
       'activation',
@@ -103,11 +128,13 @@ describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATI
       'fields',
       'items',
     ];
-    const strip = (body: Record<string, unknown>) =>
-      Object.fromEntries(Object.entries(body).filter(([key]) => !STATUS_DERIVED.includes(key)));
-    for (const exit of ['approval', 'detail', 'retry', 'todos'] as const) {
-      expect(withHidden![exit].status, `${exit} 状态码`).toBe(without![exit].status);
-      expect(strip(withHidden![exit].body), `${exit} 响应原文（除状态外）`).toEqual(strip(without![exit].body));
+    const strip = (text: string) =>
+      Object.fromEntries(
+        Object.entries(JSON.parse(text) as Record<string, unknown>).filter(([key]) => !STATUS_DERIVED.includes(key)),
+      );
+    for (const exit of ['approval', 'detail', 'todos'] as const) {
+      expect(hidden![exit].status, `${exit} 状态码`).toBe(without![exit].status);
+      expect(strip(hidden![exit].text), `${exit} 响应原文（除 L 状态外）`).toEqual(strip(without![exit].text));
     }
   });
 });

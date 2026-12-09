@@ -84,8 +84,9 @@ describe('AC-ORG-41 第二笔迟到在两轮之间改配置之后落地', () => 
       return { post: fields.postId, sequence: fields.sequenceId };
     };
     const hire = (await s.read(s.hire)).fields;
-    // B：L 在落地前已按计划日向后更新，O 带着 L 的职务 Y。
-    expect((await at()).post).toBe(s.postY.id);
+    // 逐步观察 O 的（职务、序列）：B（L 落地前，按计划日向后更新，职务 Y、落地前 Y 的序列 B；之后改成 C 不追溯）→ A（第一轮，回到入职记录的 X 与序列 A）
+    // → 第二轮之后仍是 A；每一步都写明具体值，不只比“与上一步相同”。
+    expect(await at()).toEqual({ post: s.postY.id, sequence: s.sequences.b.id });
     // 第一轮：定时任务落地 L（实际执行日 10-10）；O 在 L 之前生效，回到入职记录的职务 X 与序列（A）。
     // L2 只是审批中的申请，不是前驱（§6.3）。
     expect(await s.run(ACTUAL)).toMatchObject({ failed: [], errors: [] });
@@ -95,11 +96,20 @@ describe('AC-ORG-41 第二笔迟到在两轮之间改配置之后落地', () => 
       rows: await s.originsOf(s.o.id, 'preset:sequenceId'),
     };
     expect(first).toMatchObject({ post: s.postX.id, sequence: hire.sequenceId });
+    expect(first.sequence).toBe(s.sequences.a.id);
     // 两轮之间：职务 X 的序列配置改成 D（10-08 起，早于第二轮执行时刻）。重读配置的实现会让 O 取 D。
     await s.changeSequence('posts', s.postX.id, d.id, '2026-10-08');
     await approve(s, second.id, `${ACTUAL}T02:00:00Z`);
-    // 第二轮之后 O 仍是 X 与第一轮的序列，没有新载荷版本、没有新来源行，也没取到 D。
-    expect(await at()).toEqual({ post: first.post, sequence: first.sequence });
+    // 第二轮确实发生：L2 真的批准并落地（不是内存里跳过）；它的职务继承前驱 L 的 Y，序列取第二轮此刻 Y 的配置 C，
+    // 与 O 的 X / A 分开固定（两轮的快照各自可见）。
+    const landed = (await (await s.w.request('GET', `/businesses/${second.id}`)).json()) as {
+      status: string;
+      fields: Record<string, unknown>;
+    };
+    expect(landed.status).toBe('effective');
+    expect(landed.fields).toMatchObject({ place: '第二笔地点', postId: s.postY.id, sequenceId: s.sequences.c.id });
+    // 第二轮之后 O 仍是 X 与第一轮的序列 A，没有新载荷版本、没有新来源行，也没取到 D。
+    expect(await at()).toEqual({ post: s.postX.id, sequence: s.sequences.a.id });
     expect(first.sequence).not.toBe(d.id);
     expect(await s.originsOf(s.o.id, 'preset:sequenceId')).toEqual(first.rows);
     expect(await footprint(s, s.o.id)).toEqual({ versions: first.versions, origins: first.origins });

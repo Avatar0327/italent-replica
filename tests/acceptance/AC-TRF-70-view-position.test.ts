@@ -87,3 +87,41 @@ describe('AC-TRF-70 同日操作序号更小的记录排在迟到之前：不被
     expect(normalize(a!.places, a!.ids)).toEqual(normalize(b!.places, b!.ids));
   });
 });
+
+describe('AC-TRF-70 同日在审申请排在迟到之前：按完整位置重放，不被后落地的 L2 替换（review r2 P2-1）', () => {
+  async function run(order: (typeof orders)[number]) {
+    const s = await multiLateScene(database().db, label(`inflight-${order}`));
+    // X 先提交并一直在审（操作序号小）、计划日与 L2 同为 10-07：位置在 L2 之前，是 L1 之后、L2 之前的普通在途申请。
+    const x = await s.submit('2026-10-07', {});
+    const l1 = await s.late('2026-10-05', 乙);
+    const l2 = await s.late('2026-10-07', 丙);
+    expect((await s.placeOf(x.id)).value).toBe(甲);
+    for (const [index, target] of (order === 'L1-L2' ? [l1, l2] : [l2, l1]).entries())
+      expect(await s.approveAt(target, index)).toMatchObject({ status: 'effective' });
+    const ids = { L1: l1.id, L2: l2.id, X: x.id };
+    return { ids, x, s, places: { l2: await s.placeOf(l2.id), x: await s.placeOf(x.id) } };
+  }
+  const results = new Map<string, Awaited<ReturnType<typeof run>>>();
+
+  it.each(orders)('顺序 %s：X 仍在审，值随 L1 变成 乙、来源 L1；L2 的 乙→丙 不替换排在它之前的 X', async (order) => {
+    const r = await run(order);
+    results.set(order, r);
+    expect(r.places.x.value).toBe(乙);
+    expect(r.places.x.writer).toEqual({ kind: 'forward-update', source: r.ids.L1, value: 乙 });
+    expect(r.places.l2.value).toBe(丙);
+  });
+
+  it('两种批准顺序下 X 的值与来源折叠状态完全相同，且 X 仍在审批中、可在刷新后的实例上批准', async () => {
+    const [a, b] = orders.map((order) => results.get(order)!);
+    expect(normalize(a!.places, a!.ids)).toEqual(normalize(b!.places, b!.ids));
+    for (const r of [a!, b!]) {
+      expect(await r.s.w.business(r.x.id)).toMatchObject({ status: 'in_review' });
+      const view = await r.s.w.instanceOf(r.x.id);
+      const approved = await r.s.approveRaw(
+        { id: r.x.id, view, taskId: r.s.w.pending(view)[0]!.id },
+        '2026-10-13T02:00:00Z',
+      );
+      expect(approved.status, await approved.clone().text()).toBe(200);
+    }
+  });
+});

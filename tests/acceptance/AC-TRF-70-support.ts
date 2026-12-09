@@ -6,6 +6,7 @@
  * 审批通过的调动落地时按批准人的任职范围与字段写权重建目标（S2b′），所以多笔迟到必须走这条真实入口。
  * 前序挂起只看“已批准未落地”的前序，在审的前序不挡后序，所以落地顺序可以任意排列。
  */
+import { randomUUID } from 'node:crypto';
 import { runEmploymentActivations } from '@italent/api';
 import { and, employmentActivationAttempts as attempts, eq, sql, withTenant } from '@italent/db';
 import { effectiveOrigin, foldFieldOrigins, MODULE_OBJECTS, type FieldOriginKind } from '@italent/domain';
@@ -67,11 +68,20 @@ export async function multiLateScene(db: Db, label: string) {
   });
   const { rights, authorize } = revocable();
   const api = tenantApi(db, { authorize, clock: w.clock });
-  /** 批准人的任职范围收窄到给定组织（默认不收窄）；`denyPlace` 收回工作地的字段写权。 */
   let restrictedOrgs: readonly string[] | undefined;
-  const restrict = (orgIds: readonly string[], { writePlace = true } = {}) => {
+  /** 该身份对本人创建的申请（L）的范围：组织范围之外加“使用用户”维度，看不到别人创建的离职记录。 */
+  const ownTerm = { dimension: 'using_user', orgIds: [], personIds: [], creatorId: w.hr.id } as const;
+  const scopeOf = (orgIds: readonly string[], withOwn: boolean) => {
+    const scope = orgScope(tenant.id, '2026-10-12', ...orgIds);
+    return withOwn ? { ...scope, terms: [...(scope.terms ?? []), ownTerm] } : scope;
+  };
+  /**
+   * 批准人的任职范围收窄到给定组织（默认不收窄）；`writePlace: false` 收回工作地的字段写权；
+   * `own: true` 另让带事务的命令也按“本人创建的申请”放行（受限重试需要，读取入口始终带这一维度）。
+   */
+  const restrict = (orgIds: readonly string[], { writePlace = true, own = false } = {}) => {
     restrictedOrgs = orgIds;
-    rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: orgScope(tenant.id, '2026-10-12', ...orgIds) };
+    rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: scopeOf(orgIds, own) };
     rights.deny = writePlace ? undefined : deniesFieldWrite('place');
   };
   const unrestrict = () => {
@@ -127,6 +137,24 @@ export async function multiLateScene(db: Db, label: string) {
     return target;
   };
   const late = (date: string, place: string) => submit(date, { place });
+  /** 一个属于给定部门的职位（职务另建）：构造“部门、职位同时变化”的整条跳过场景用（DEC-120）。 */
+  const position = async (orgId: string) => {
+    const create = async (kind: 'posts' | 'positions', extra: Record<string, unknown>) =>
+      w.json<{ id: string }>(
+        await w.request(w.hr.id, 'POST', `/api/tenant/job/${kind}`, {
+          ifMatch: 0,
+          body: {
+            name: `${kind}-${randomUUID()}`,
+            code: `J${randomUUID().replaceAll('-', '')}`,
+            startDate: '2020-01-01',
+            ...extra,
+          },
+        }),
+        201,
+      );
+    const post = await create('posts', {});
+    return (await create('positions', { orgId, postId: post.id })).id;
+  };
 
   const placeOf = async (id: string): Promise<Place> => {
     const business = await w.business(id);
@@ -242,31 +270,36 @@ export async function multiLateScene(db: Db, label: string) {
     expect(result.runs).toHaveLength(1);
     return result.runs[0]!;
   };
-  /** HR 重试生效（POST …/activation/retry）：任职范围取 HR 的，已生效的业务返回 409。 */
-  const retry = async (target: { id: string }, at: string) => {
-    w.setNow(at);
-    return api.request('POST', `${EMP}/businesses/${target.id}/activation/retry`, {
-      ...w.as(w.hr.id),
-      ifMatch: (await w.business(target.id)).revision,
-      body: {},
-    });
-  };
-  /** 以当前（可能已收窄的）授权读取：同一身份的申请详情与待办原文，用来比对披露口径。 */
-  const readAs = async (path: string) => {
-    // 读取入口（事务外）的数据范围另按收窄后的组织解析，与带事务的写入口同一份范围。
-    if (restrictedOrgs) {
-      // 组织范围外另加“使用用户”维度：读者能看到自己创建的申请（L），看不到别人创建的离职记录。
-      const scope = orgScope(tenant.id, '2026-10-12', ...restrictedOrgs);
-      const own = { dimension: 'using_user', orgIds: [], personIds: [], creatorId: w.hr.id } as const;
-      rights.entryScope = { ...scope, terms: [...(scope.terms ?? []), own] };
-    }
+  /**
+   * 读取 / 重试入口（事务外）的数据范围另按收窄后的组织解析，与带事务的写入口同一份范围。
+   * 组织范围外另加“使用用户”维度：该身份能看到自己创建的申请（L），看不到别人创建的离职记录。
+   */
+  const withOwnScope = async <T>(run: () => Promise<T>) => {
+    if (restrictedOrgs) rights.entryScope = scopeOf(restrictedOrgs, true);
     try {
-      const response = await api.request('GET', `${EMP}${path}`, w.as(w.hr.id));
-      return { status: response.status, text: await response.text() };
+      return await run();
     } finally {
       rights.entryScope = undefined;
     }
   };
+  /** HR 重试生效（POST …/activation/retry）：已生效的业务返回 409；收窄后按同一份范围放行本人创建的申请。 */
+  const retry = async (target: { id: string }, at: string) => {
+    w.setNow(at);
+    const revision = (await w.business(target.id)).revision;
+    return withOwnScope(() =>
+      api.request('POST', `${EMP}/businesses/${target.id}/activation/retry`, {
+        ...w.as(w.hr.id),
+        ifMatch: revision,
+        body: {},
+      }),
+    );
+  };
+  /** 以当前（可能已收窄的）授权读取：同一身份的申请详情与待办原文，用来比对披露口径。 */
+  const readAs = (path: string) =>
+    withOwnScope(async () => {
+      const response = await api.request('GET', `${EMP}${path}`, w.as(w.hr.id));
+      return { status: response.status, text: await response.text() };
+    });
   const todos = async () => {
     const response = await w.request(w.hr.id, 'GET', `${EMP}/activation-todos`);
     expect(response.status).toBe(200);
@@ -296,6 +329,7 @@ export async function multiLateScene(db: Db, label: string) {
     submit,
     direct,
     late,
+    position,
     approveAt,
     approveRaw,
     placeOf,

@@ -253,6 +253,13 @@ describe('AC-ORG-41 经理成对夹具：第二笔迟到在两轮之间改配置
       { id: draft.id, action: 'approve', approvalRebuildActor: async () => trustedRebuildActor },
     );
     expect(approved.status).toBe(200);
+    // 第二轮确实发生：L2 真的批准并落地（跳过这一步的实现会停在 in_review / approved），工作地是它自己的值。
+    const landed = (await (await s.w.request('GET', `/businesses/${draft.id}`)).json()) as {
+      status: string;
+      fields: Record<string, unknown>;
+    };
+    expect(landed.status).toBe('effective');
+    expect(landed.fields).toMatchObject({ place: '第二笔地点', departmentId: s.market.id, directManagerId: s.li.id });
     // 第二轮：O 的部门没变，经理保持第一轮的老李，不取老赵；不新增来源行与载荷版本。
     expect((await s.read(s.o.id)).fields).toMatchObject({ departmentId: s.market.id, directManagerId: s.li.id });
     expect(await s.originsOf(s.o.id, 'preset:directManagerId')).toEqual(first.rows);
