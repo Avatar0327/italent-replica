@@ -77,10 +77,10 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
     );
   }
 
-  async function tinyValue(db: Db, tenantId: string) {
+  async function tinyValue(db: Db, tenantId: string, objectId = 'tiny-1') {
     return withTenant(db, tenantId, async (tx) =>
       rowsOf<{ v: string }>(
-        await tx.execute(sql`SELECT "after"::text AS v FROM audit_events WHERE object_id = 'tiny-1'`),
+        await tx.execute(sql`SELECT "after"::text AS v FROM audit_events WHERE object_id = ${objectId}`),
       ).map((r) => r.v),
     );
   }
@@ -146,6 +146,10 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       await tx.execute(sql`
         INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
         VALUES (${a.tenant.id}, 'jn.test', 'jn', 'tiny-1', '1e-331'::jsonb)`);
+      // 嵌套在数组里的 4e-324：Number 把它与相邻的 5e-324 都解析成同一个值（第 4 轮 P2-1）
+      await tx.execute(sql`
+        INSERT INTO audit_events (tenant_id, action, object_type, object_id, "after")
+        VALUES (${a.tenant.id}, 'jn.test', 'jn', 'tiny-2', '[4e-324]'::jsonb)`);
     });
     backup = await exportTenantBackup(db, { tenantId: a.tenant.id, codeVersion: 'json-null' }, cmd(operator.id));
   });
@@ -317,4 +321,28 @@ describe('AC-TEN-06 备份恢复：JSON null 保真与按表内容哈希', RESTO
       expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
     },
   );
+
+  it('数组里的 4e-324 备份→恢复后仍是 4e-324，不变成相邻的 5e-324（第 4 轮 P2-1）', async () => {
+    const original = await tinyValue(testDb().db, a.tenant.id, 'tiny-2');
+    expect(original).toEqual([expect.stringMatching(/^\[0\.0+4\]$/)]);
+    const key = randomBytes(32);
+    const direct = await target();
+    await importTenantBackup(direct, backup, cmd(operator.id));
+    expect(await tinyValue(direct, a.tenant.id, 'tiny-2')).toEqual(original);
+    const viaFile = await target();
+    await importTenantBackup(viaFile, openBackup(sealBackup(backup, key), key), cmd(operator.id));
+    expect(await tinyValue(viaFile, a.tenant.id, 'tiny-2')).toEqual(original);
+  });
+
+  it('导入过程中目标库把 4e-324 改成 5e-324（备份原样）：写后回读失败、指出 audit_events 并整笔回滚（第 4 轮 P2-1）', async () => {
+    const isolated = await target();
+    await isolated.execute(sql`
+      CREATE RULE jn_tiny AS ON INSERT TO audit_events WHERE NEW.object_id = 'tiny-2'
+        DO ALSO UPDATE audit_events SET "after" = '[5e-324]'::jsonb WHERE audit_events.id = NEW.id`);
+    const failure = await importTenantBackup(isolated, backup, cmd(operator.id)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BackupIntegrityError);
+    expect(failure).toMatchObject({ reason: 'TABLE_HASH_MISMATCH' });
+    expect((failure as Error).message).toContain('audit_events');
+    expect(await withPlatform(isolated, (tx) => tx.select().from(tenants))).toEqual([]);
+  });
 });
