@@ -14,7 +14,7 @@ import { withStatementFloor } from '../../apps/api/src/modules/survey360/stateme
 import { fullAccess, world360, type ObjectPermissionBody, type World360 } from './AC-360-support.js';
 import { HR } from './support/f061.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
-import { countStatements } from './support/statement-counter.js';
+import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
@@ -83,7 +83,7 @@ async function withScope(w: World360, userId: string, orgId: string) {
 type Scene = Awaited<ReturnType<typeof externalConfirmerScene>>;
 type Grant = { id: string; revision: number };
 
-type Probe = { name: string; status: number; text: string; queries: number };
+type Probe = { name: string; status: number; text: string; queries: number; tables: string[] };
 
 /** 造一个确认人账号有效且已授予员工查看权的现场，再按 arrange 改成某种“没有候选”的情形，最后走真实授权器读候选。 */
 async function probe(
@@ -109,11 +109,19 @@ async function probe(
   const counter = countStatements(testDb().db);
   const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
   const before = counter.count();
+  const from = counter.statements().length;
   const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
     tenant: w.tenantId,
     headers: { 'x-survey360-token': token },
   });
-  return { name, status: res.status, text: await res.text(), queries: counter.count() - before };
+  const text = await res.text();
+  return {
+    name,
+    status: res.status,
+    text,
+    queries: counter.count() - before,
+    tables: tablesOf(counter.statements().slice(from)),
+  };
 }
 
 describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、同原文、同 SQL 条数', () => {
@@ -180,6 +188,37 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
     expect(overLimit.text).toBe(control.text);
     expect(overLimit.queries, '语句条数与无账号对照相同').toBe(control.queries);
   }, 120_000);
+
+  it('读表清单：没有可用账号的各种情形与“有账号无查看权”读到同一组表（负责人身份、组织版本、当前任职都读），不比耗时', async () => {
+    const reference = await probe('无查看权', 'f648rk', revokeView(false));
+    const noAccount = await probe('无账号', 'f648rl', (w, s) =>
+      withTenant(w.db, w.tenantId, (tx) =>
+        tx.execute(sql`DELETE FROM permission_user_person_links WHERE employee_id = ${s.M.id}::uuid`),
+      ),
+    );
+    const left = await probe('移出租户', 'f648rm', async (w, s) => {
+      const account = await accountOf(w, s.M.id);
+      await revokeMembership(
+        w.db,
+        { tenantId: w.tenantId, userId: account.userId, expectedRevision: account.membershipRevision },
+        cmd(),
+      );
+    });
+    const disabled = await probe('账号停用', 'f648rn', async (w, s) => {
+      const account = await accountOf(w, s.M.id);
+      await setUserStatus(
+        w.db,
+        { userId: account.userId, status: 'disabled', expectedRevision: account.userRevision },
+        cmd(),
+      );
+    });
+    const late = await probe('晚挂接', 'f648ro', async (w, s, userId) => withScope(w, userId, s.alpha.id), false);
+    // 参照组自己要真的读了这三类表，否则“相等”可能是两边都没读（对照有效性）
+    for (const table of ['org_versions', 'employment_timeline', 'permission_user_person_links'])
+      expect(reference.tables, `有账号无查看权应读 ${table}`).toContain(table);
+    for (const p of [noAccount, left, disabled, late])
+      expect(p.tables, `${p.name}与有账号无查看权读到的表集合应一致`).toEqual(reference.tables);
+  }, 180_000);
 
   it('绝对预算：拒绝路径整次请求的语句数是固定值（含补齐到下限 48 的那一段），不只是“彼此相等”', async () => {
     const denied = await probe('无查看权', 'f648rj', revokeView(false));

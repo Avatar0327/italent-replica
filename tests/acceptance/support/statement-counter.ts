@@ -1,6 +1,7 @@
 /**
  * 语句计数器：数一个库句柄（含事务、保存点内）经 drizzle 会话发出的全部语句——execute、查询构造器、写入构造器都算。
  * 只在读取前后取差，造数不计。F-648 第 4 轮 P2-4：此前的计数只数 execute，真实授权器里大量走查询构造器，数不到。
+ * 第 6 轮 P2-4：同时记下每条语句的文本，用来比对两条路径“读了哪些表”（tablesOf），不比耗时。
  */
 import type { Db } from '@italent/db';
 
@@ -8,6 +9,7 @@ type Wrapped = object;
 
 export function countStatements(db: Db) {
   let count = 0;
+  const texts: string[] = [];
   const wrapSession = (session: Wrapped): Wrapped =>
     new Proxy(session, {
       get(target, key, receiver) {
@@ -15,6 +17,7 @@ export function countStatements(db: Db) {
         if (key === 'prepareQuery' && typeof value === 'function')
           return (...args: unknown[]) => {
             count += 1;
+            texts.push((args[0] as { sql?: string } | undefined)?.sql ?? '');
             return value.apply(target, args);
           };
         if (key === 'transaction' && typeof value === 'function')
@@ -34,5 +37,14 @@ export function countStatements(db: Db) {
         return typeof value === 'function' ? value.bind(receiver) : value;
       },
     });
-  return { db: wrap(db as unknown as Wrapped) as unknown as Db, count: () => count };
+  return { db: wrap(db as unknown as Wrapped) as unknown as Db, count: () => count, statements: () => [...texts] };
+}
+
+/** 一组语句读到（FROM / JOIN）的表名，去重排序。只认带标识符的 FROM / JOIN，子查询、函数与 JOIN LATERAL 不算。 */
+export function tablesOf(statements: readonly string[]): string[] {
+  const names = new Set<string>();
+  for (const text of statements)
+    for (const m of text.matchAll(/\b(?:from|join)\s+(?!lateral\b)"?([a-z_][a-z0-9_]*)"?/gi))
+      names.add(m[1]!.toLowerCase());
+  return [...names].sort();
 }
