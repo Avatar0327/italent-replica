@@ -12,8 +12,8 @@ import { rowsOf, type ApprovalContext } from '../approval/context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 
 /**
- * 当前操作人读得到编制的组织：与编制详情同一套当前读授权（编制对象查看权 + 数据范围，P2-2）；
- * 创建人规则按不可读处理，fail-closed。
+ * 当前操作人读得到编制的组织：与编制详情同一套当前读授权（编制对象查看权 + 详情页数据范围 `<对象>.detail`，
+ * P2-2、DEC-1144 ③：实体级范围可能宽于详情页，用实体级会把详情页看不到的对象列进回执）；创建人规则按不可读处理，fail-closed。
  */
 export type ReadableOrgs = (orgIds: readonly string[]) => Promise<ReadonlySet<string>>;
 
@@ -31,7 +31,8 @@ export function establishmentReadable(
       fields: [],
     });
     if (!viewable) return new Set();
-    const scope = await resolveModuleScopeInTransaction(bound, ctx, tx, MODULE_OBJECTS.establishment.code);
+    const { code } = MODULE_OBJECTS.establishment;
+    const scope = await resolveModuleScopeInTransaction(bound, ctx, tx, code, `${code}.detail`);
     return new Set(orgIds.filter((orgId) => scopeAllows(scope, { orgId })));
   };
 }
