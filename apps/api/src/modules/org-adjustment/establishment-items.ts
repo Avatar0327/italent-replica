@@ -227,7 +227,36 @@ export async function establishmentOrganizations(tx: Tx, row: EstablishmentRow, 
 const compared = (row: EstablishmentRow | null, name: string) =>
   name === 'orgId' ? (row?.orgItemId ?? row?.orgId) : row?.[name as 'delta'];
 
-/** §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。 */
+/**
+ * 编制行涉及的组织整批判可达：旧侧取编辑前，新侧取本次候选（同批改了上级时不得仍按旧上级），改绑目标另须编辑前可达；
+ * 给了 `items`（编辑前 / 候选）就在内存里走父链，查询条数与命中行数、行是否存在无关（DEC-1143②）。
+ */
+export async function establishmentReachable(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  changes: readonly EstablishmentChange[],
+  items?: Record<'before' | 'after', ItemWorld['items']>,
+) {
+  let reachable = true;
+  const unreachable = (error: unknown) => {
+    if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+    reachable = false;
+    return [];
+  };
+  const sides = changes.flatMap(({ before, after }) => [
+    before && establishmentOrganizations(tx, before, items?.before),
+    after && establishmentOrganizations(tx, after, items?.after),
+    after && items && establishmentOrganizations(tx, after, items.before),
+  ]);
+  const orgIds = (await Promise.all(sides.map(async (side) => (side ? await side.catch(unreachable) : [])))).flat();
+  await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds }).catch(unreachable);
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, ESTABLISHMENT);
+  return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
+}
+
+/** §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。`reached` = 已整批判过可达。 */
 export async function authorizeEstablishment(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -235,7 +264,7 @@ export async function authorizeEstablishment(
   view: AdjustmentView,
   change: EstablishmentChange,
   button?: ItemButton,
-  candidate?: ItemWorld['items'],
+  reached = false,
 ) {
   const row = change.after ?? change.before!;
   const authorize = authorizeInTransaction(deps.authorize, tx);
@@ -245,21 +274,7 @@ export async function authorizeEstablishment(
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw establishmentMissing();
-  // 旧侧取库里编辑前的组织明细；新侧取本次候选（同批改了上级时不得仍按旧上级），改绑目标另须编辑前可达（不凭判重确认范围外的行）
-  const sides = await Promise.all([
-    change.before ? establishmentOrganizations(tx, change.before) : [],
-    change.after ? establishmentOrganizations(tx, change.after, candidate) : [],
-    change.after && candidate ? establishmentOrganizations(tx, change.after) : [],
-  ]);
-  const orgIds = sides.flat();
-  try {
-    await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds });
-  } catch (error) {
-    if (error instanceof AppError && error.code === 'NOT_FOUND') throw establishmentMissing();
-    throw error;
-  }
-  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, ESTABLISHMENT);
-  if (orgIds.some((orgId) => !scopeAllows(scope, { orgId }))) throw establishmentMissing();
+  if (!reached && !(await establishmentReachable(tx, deps, ctx, view, [change]))) throw establishmentMissing();
   await requireObjectWrite(authorize, ctx, {
     objectCode: OBJECT,
     operation: 'update',

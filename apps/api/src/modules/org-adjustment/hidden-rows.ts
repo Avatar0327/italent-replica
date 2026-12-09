@@ -145,7 +145,7 @@ async function hiddenPositions(
   const items = await loadItems(tx, ctx.tenantId, view.id);
   const positionOrgs = Object.fromEntries(
     await Promise.all(
-      positions.map(async (row) => [row.id, await positionOrganizations(tx, row, view.effectiveDate)] as const),
+      positions.map(async (row) => [row.id, await positionOrganizations(tx, row, view.effectiveDate, items)] as const),
     ),
   );
   const visible = new Set(
@@ -165,7 +165,7 @@ async function hiddenEstablishments(
   const establishments = await loadEstablishments(tx, ctx.tenantId, view.id);
   const items = await loadItems(tx, ctx.tenantId, view.id);
   const establishmentOrgs = Object.fromEntries(
-    await Promise.all(establishments.map(async (row) => [row.id, await establishmentOrganizations(tx, row)] as const)),
+    await Promise.all(establishments.map(async (e) => [e.id, await establishmentOrganizations(tx, e, items)] as const)),
   );
   const visible = new Set(
     establishmentSectionShown(disclosure.fields)

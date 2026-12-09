@@ -19,6 +19,7 @@ import {
   assertOneRowPerOrg,
   assertSingleOrg,
   authorizeEstablishment,
+  establishmentReachable,
   establishmentPatch,
   establishmentPatchOf,
   persistEstablishment,
@@ -248,7 +249,12 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   }
   const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
   candidate.establishments = revisedRows(world.establishments, establishmentEdits);
-  await authorizeEstablishmentEdits(tx, ctx, next, establishmentEdits, missing, candidate.items);
+  // 先整批授权全部编制行及其新旧目标，再按最终候选集判重（DEC-1016）；不存在 / 范围外同一 400 先于任何 403，且走同一查询序列
+  const items = { before: world.items, after: candidate.items };
+  const reachable = await establishmentReachable(tx, approverDeps(ctx), ctx, next, establishmentEdits, items);
+  if (missing || !reachable) throw invalid('establishmentItems', ROW_MISSING);
+  for (const row of establishmentEdits)
+    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, row, [OBJECT, ...HEAD_BUTTONS.approve], true);
   for (const edit of establishmentEdits)
     await asRowMissing(async () => {
       assertOneRowPerOrg(candidate.establishments, edit.after);
@@ -313,28 +319,6 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
     edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
   }
   return edits;
-}
-
-/**
- * 先授权本次涉及的全部编制行及其新旧目标，再按最终候选集判重 / 校验：判重不得确认范围外的行（DEC-1016）。
- * 顺序：载荷纯校验（计划阶段）→ 不存在 / 范围外同一 400（整批，先于任何 403）→ 写权 403。
- */
-async function authorizeEstablishmentEdits(
-  tx: Tx,
-  ctx: ApprovalContext,
-  next: AdjustmentView,
-  edits: readonly EstablishmentEdit[],
-  missing: boolean,
-  items: ItemWorld['items'],
-) {
-  const button = [OBJECT, ...HEAD_BUTTONS.approve] as const;
-  const unreachable = () => invalid('establishmentItems', ROW_MISSING);
-  let failure: unknown = missing ? unreachable() : null;
-  for (const edit of edits)
-    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, edit, button, items).catch((error) => {
-      failure = error instanceof AppError && error.code === 'NOT_FOUND' ? unreachable() : (failure ?? error);
-    });
-  if (failure) throw failure;
 }
 
 function planEstablishmentEdits(world: ItemWorld, fields: Row) {
