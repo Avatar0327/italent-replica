@@ -5629,7 +5629,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
     '#exitWindowScope',
     '#landingActor',
-    'apps/api/src/modules/employment/late-transfer.ts#lateWindowMembers',
+    'apps/api/src/modules/employment/late-transfer.ts#lateWindowRows',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#finishLanding': [
     'apps/api/src/modules/employment/late-rebuild-input.ts#applyRebuildPlan',
@@ -5655,7 +5655,6 @@ export const GRAPH: Graph = {
     '#lateWindowRows',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
-  'apps/api/src/modules/employment/late-transfer.ts#lateWindowMembers': ['#lateWindowRows'],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#timelinePosition',
