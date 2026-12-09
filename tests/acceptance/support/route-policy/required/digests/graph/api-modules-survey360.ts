@@ -645,14 +645,21 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/client-ip.ts#parseAddress': ['#ipv6Groups'],
   'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['#clientBucket'],
   'apps/api/src/modules/survey360/client-ip.ts#trustedList': ['#lists'],
+  'apps/api/src/modules/survey360/confirm-candidates.ts#LIST_PAGE': [
+    'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
+  ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerAccount': [
     'apps/api/src/modules/survey360/context.ts#rows',
   ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': [
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
     'apps/api/src/modules/permission/scope-audit.ts#firstCreatorSql',
+    '#LIST_PAGE',
     '#NO_ACCOUNT',
-    'apps/api/src/modules/survey360/sync.ts#employeeScope',
+    '#STATEMENT_FLOOR',
+    'apps/api/src/modules/survey360/statement-floor.ts#withStatementFloor',
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
   ],
   'apps/api/src/modules/survey360/context.ts#BUTTONS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_BUTTONS'],
@@ -2671,6 +2678,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/survey360/context.ts#fail',
     '#submittedSheets',
   ],
+  'apps/api/src/modules/survey360/statement-floor.ts#count': ['#count'],
+  'apps/api/src/modules/survey360/statement-floor.ts#withStatementFloor': ['#count'],
   'apps/api/src/modules/survey360/superior.ts#superiorNames': [
     'apps/api/src/modules/avatar/references.ts#personAvatars',
   ],
