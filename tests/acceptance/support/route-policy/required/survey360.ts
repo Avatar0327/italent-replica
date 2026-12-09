@@ -1556,7 +1556,7 @@ const SESSION_ROUTES: readonly (readonly [string, string, readonly Evidence[]])[
 
 /**
  * 确认链接候选（F-648，DEC-1176）：令牌持有人没有会话，员工信息查看权与数据范围取自确认人挂接的账号
- * （confirmerCandidateFilter → employeeScope），范围为空 / 无账号 / 无查看权 → 空列表。
+ * （confirmerCandidateFilter：验权与范围解析固定都做），范围为空 / 无账号 / 无查看权 → 空列表。
  */
 const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
   [
@@ -1565,8 +1565,15 @@ const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
       facts: ['object:object.* 动作'],
       at: [
         call(`${ANSWERING}#route:GET /confirmation/candidates`, 'await confirmerCandidateFilter('),
-        impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const scope = await employeeScope( tx, deps,'),
-        impl(`${S}/sync.ts#employeeScope`, "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []"),
+        impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const canView = await authorizeInTransaction('),
+        impl(
+          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+          "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []",
+        ),
+        impl(
+          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+          'const resolved = await resolveModuleScopeInTransaction(',
+        ),
         EMPLOYEE_CONST,
       ],
     },
