@@ -4,25 +4,33 @@ import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
+import { connectionUrl, fail, missingEnv } from '../../../scripts/lib/secret-env.mjs';
 
-const url = process.env.DATABASE_URL;
-if (!url) {
-  console.error('缺少环境变量 DATABASE_URL（见 .env.example）');
-  process.exit(1);
+// 缺变量与格式错误都只报变量名：URL 解析异常会把整串连同口令原样打到终端
+if (missingEnv(['DATABASE_URL']).length > 0) fail('缺少环境变量 DATABASE_URL（见 .env.example）');
+let url;
+try {
+  url = connectionUrl('DATABASE_URL');
+} catch (error) {
+  fail(error.message);
 }
 const migrationsFolder = fileURLToPath(new URL('../migrations', import.meta.url));
 // 与应用进程同一前缀（italent-api:<APP_VERSION>）：F-082 的部署检查脚本按它数目标库上的应用连接
 const applicationName = `italent-api:${process.env.APP_VERSION?.trim() || 'dev'}`;
 const client = postgres(url, { max: 1, onnotice: () => undefined, connection: { application_name: applicationName } });
 
-/** DEC-190 例外的前置：库里已有迁移记录，且还没执行到 0054（journal 里 _contract_calibration 那一条）。 */
+/**
+ * DEC-190 例外的前置：库里已有迁移记录，且实际还没执行到 0054（journal 里 _contract_calibration 那一条）。
+ * 按台账里最新一条的 created_at（= 迁移执行器写入的 journal when）与 0054 的 when 比，而不是数台账行数：
+ * 行数会被截断、补录或重建台账扭曲，版本时间戳才对应“实际迁移到哪一版”。
+ */
 async function isPre0054Upgrade() {
   const { entries } = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'));
-  const cut = entries.findIndex((entry) => entry.tag.endsWith('_contract_calibration'));
+  const cut = entries.find((entry) => entry.tag.endsWith('_contract_calibration'));
   const [{ present }] = await client`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
-  if (cut < 0 || !present) return false;
-  const [{ n }] = await client`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`;
-  return n > 0 && n <= cut;
+  if (!cut || !present) return false;
+  const [{ latest }] = await client`SELECT max(created_at)::text AS latest FROM drizzle.__drizzle_migrations`;
+  return latest !== null && Number(latest) < cut.when;
 }
 
 /**

@@ -2,23 +2,26 @@
  * 首个全局账号与平台运营身份的登记（甲-3，DEC-1174①-A；docs/06_部署/01_部署运行手册.md §2.4）。
  * 空库部署后没有任何账号，平台接口又只认平台运营身份，所以必须有一条仓库内的命令来起步。
  * 业务全部委托给已测试的平台命令（createUser / grantPlatformOperator，各自带审计与命令台账），这里只做编排：
+ * - 两条路径共用同一个事务与同一把全局咨询锁（第 3 轮越权 P2）：授予运营的任何入口都先取锁再写，
+ *   所以 bootstrap 的“全库无有效运营”检查与 grant-operator 的授予不会交错（否则 grant 先提交后，bootstrap 仍按旧结果放行）。
  * - bootstrap-operator（createAccount 为真）：只在全库还没有任何有效平台运营时成功（DEC-1143②，第 2 轮 P2-1）。
- *   建号、授予、审计与“有无运营”的检查放在同一个事务里，并先取一把全局咨询锁串行化，两个邮箱并发时只有一个能成，
- *   被拒的一方零写入；已有运营时一律拒绝，同邮箱重复执行保留“已登记”提示（退出码非零）；
+ *   “有效运营”与平台接口准入同一口径（运营身份与账号都有效，listActivePlatformOperators）：唯一运营的账号被停用后，
+ *   换邮箱可以恢复，停用账号自身仍被拒（已停用）。被拒的一方零写入；已有运营时一律拒绝，同邮箱重复保留“已登记”提示；
  * - grant-operator（createAccount 为假）：新增运营，账号必须已存在，对已登记账号幂等返回 already-registered；
  * - 运营身份曾被撤销：按当前 revision 重新登记；账号已停用：拒绝，不静默登记一个进不来的身份。
  */
 import {
   eq,
   grantPlatformOperator,
+  listActivePlatformOperators,
   RevisionConflictError,
   createUser,
   platformOperators,
-  sql,
   users,
   withPlatform,
 } from '@italent/db';
 import type { Db, PlatformCommandMeta, User } from '@italent/db';
+import { advisoryLock } from '../advisory-lock.js';
 
 export interface BootstrapOperatorInput {
   readonly email: string;
@@ -51,18 +54,14 @@ async function operatorOf(db: Db, userId: string) {
   return row;
 }
 
-/** 串行化所有 bootstrap：事务级咨询锁，事务结束自动释放（PG 与 PGlite 都支持）。 */
-const BOOTSTRAP_LOCK = sql`SELECT pg_advisory_xact_lock(hashtext('italent.platform_operator.bootstrap'))`;
+/** 串行化所有授予运营的入口（bootstrap 与 grant-operator）的锁键：常量，键里没有 UUID；经公共函数取锁（F-491）。 */
+const GRANT_LOCK_KEY = 'italent.platform_operator.grant';
 
 const GRANT_HINT = 'bootstrap-operator 只用于首位运营；新增运营请对已存在的账号使用 grant-operator';
 
 /** 已有有效运营就拒绝；在写入之前检查，所以拒绝路径零写入。同邮箱重复保留“已登记”提示。 */
 async function assertNoActiveOperator(db: Db, email: string): Promise<void> {
-  const active = await db
-    .select({ email: users.email })
-    .from(platformOperators)
-    .innerJoin(users, eq(users.id, platformOperators.userId))
-    .where(eq(platformOperators.status, 'active'));
+  const active = await listActivePlatformOperators(db);
   if (active.length === 0) return;
   if (active.some((row) => row.email === email)) {
     throw new Error(`已登记：${email} 已是有效的平台运营身份，无需重复执行（${GRANT_HINT}）`);
@@ -111,12 +110,11 @@ export async function bootstrapOperator(
   newMeta: () => PlatformCommandMeta,
 ): Promise<BootstrapOperatorResult> {
   const email = input.email.trim().toLowerCase();
-  if (!input.createAccount) return registerOperator(db, input, email, newMeta);
   return withPlatform(db, async (tx) => {
-    await tx.execute(BOOTSTRAP_LOCK);
+    await advisoryLock(tx, GRANT_LOCK_KEY); // 事务级咨询锁，事务结束自动释放（PG 与 PGlite 都支持）
     // tx 当作 Db 传下去：命令内部的 withPlatform 变成保存点，建号、授予、审计与下面的检查同事务提交 / 回滚
     const inTx = tx as unknown as Db;
-    await assertNoActiveOperator(inTx, email);
+    if (input.createAccount) await assertNoActiveOperator(inTx, email);
     return registerOperator(inTx, input, email, newMeta);
   });
 }

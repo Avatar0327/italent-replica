@@ -13,8 +13,8 @@
  *                   unresolved 的租户通知其管理员修公式）。报告只有 ID 与原因码
  * 恢复与开放可带 --command-id：结果未知时用同一 ID 重试，已完成的阶段直接返回首次结果（不重复执行）。
  * 连接角色必须是迁移角色（表属主），非超级用户、不带 BYPASSRLS（受 FORCE RLS 约束），否则拒绝执行。
- * 机密不进进程参数（进程列表里别的用户可见）：目标库连接串只从环境变量 TARGET_DATABASE_URL 读；
- * 仍给 --target-url 时，只接受不含口令的连接串，带口令一律拒绝（且不回显）。
+ * 机密不进进程参数（进程列表里别的用户可见）：连接串只从环境变量读，命令行不再有 --target-url
+ * （第 3 轮：按“有没有口令”过滤挡不住编码后的口令键、重复参数等写法，直接取消这个入口，出现即拒绝且不回显）。
  * 环境变量：DATABASE_URL（现网，迁移角色）、TARGET_DATABASE_URL（隔离库）、BACKUP_ENCRYPTION_KEY（base64 的 32 字节密钥）、APP_VERSION（代码版本）。
  * 构建后运行：node apps/api/dist/ops/platform-cli.js <命令> ...
  */
@@ -60,24 +60,26 @@ async function withDb<T>(url: string, fn: (handle: DbHandle) => Promise<T>): Pro
   }
 }
 
-/** 目标库连接串：优先环境变量；命令行里的只收不带口令的，避免口令出现在进程参数里。 */
-function targetUrl(fromArgs: string | undefined): string {
-  if (fromArgs) {
-    let carriesSecret: boolean;
-    try {
-      const parsed = new URL(fromArgs);
-      carriesSecret = parsed.password !== '' || /(^|[?&])password=/i.test(parsed.search);
-    } catch {
-      carriesSecret = true; // 解析不了就无法确认没带口令，按带口令处理
-    }
-    if (carriesSecret) {
-      throw new Error(
-        '--target-url 不接受带口令的连接串（口令会出现在进程参数里）：请改用环境变量 TARGET_DATABASE_URL',
-      );
-    }
-    return fromArgs;
+/** 连接串只从环境变量读；格式错误只报变量名，不回显原值（URL 解析异常会把整串连同口令带出来）。 */
+function connectionUrlFromEnv(name: 'DATABASE_URL' | 'TARGET_DATABASE_URL'): string {
+  const value = required(name, process.env[name]);
+  let protocol = '';
+  try {
+    protocol = new URL(value).protocol;
+  } catch {
+    // 落到下面统一报错
   }
-  return required('TARGET_DATABASE_URL（或不带口令的 --target-url）', process.env.TARGET_DATABASE_URL);
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    throw new Error(`环境变量 ${name} 格式不正确（应为 postgres:// 开头的完整连接串；出于安全不显示其内容）`);
+  }
+  return value;
+}
+
+/** 命令行里任何 --target-url 写法（含 --target-url=…）一律拒绝：目标库只认环境变量 TARGET_DATABASE_URL。 */
+function rejectTargetUrlFlag(args: string[]) {
+  if (args.some((arg) => arg === '--target-url' || arg.startsWith('--target-url='))) {
+    throw new Error('不再支持 --target-url（口令会出现在进程参数里）：请改用环境变量 TARGET_DATABASE_URL');
+  }
 }
 
 /** 附件哈希表（运维从对象存储按清单算出的 { 附件ID: sha256 }）；部署接入对象存储后改为直接读取。 */
@@ -96,23 +98,32 @@ function registerOperator(db: Db, createAccount: boolean, values: { email?: stri
   return bootstrapOperator(db, { email, displayName: values.name, createAccount }, () => meta());
 }
 
-async function main(argv: string[]) {
-  const [command, ...rest] = argv;
-  const { values } = parseArgs({
-    args: rest,
+function parseCliArgs(args: string[]) {
+  return parseArgs({
+    args,
     options: {
       email: { type: 'string' },
       name: { type: 'string' },
       tenant: { type: 'string' },
       out: { type: 'string' },
       in: { type: 'string' },
-      'target-url': { type: 'string' },
       hashes: { type: 'string' },
       'command-id': { type: 'string' },
       'retry-unresolved': { type: 'boolean' },
     },
-  });
-  const live = () => required('DATABASE_URL', process.env.DATABASE_URL);
+  }).values;
+}
+
+async function main(argv: string[]) {
+  const [command, ...rest] = argv;
+  rejectTargetUrlFlag(rest);
+  let values: ReturnType<typeof parseCliArgs>;
+  try {
+    values = parseCliArgs(rest);
+  } catch {
+    throw new Error(USAGE); // 解析异常会带出参数原文，参数里若有机密就泄露了：只给固定用法提示
+  }
+  const live = () => connectionUrlFromEnv('DATABASE_URL');
   const sealed = () => openBackup(readFileSync(required('--in', values.in)), backupKey());
   switch (command) {
     case 'bootstrap-operator':
@@ -130,7 +141,7 @@ async function main(argv: string[]) {
         return { tenantId, takenAt: backup.manifest.takenAt, checksum: backup.manifest.checksum };
       });
     case 'restore': {
-      const target = targetUrl(values['target-url']);
+      const target = connectionUrlFromEnv('TARGET_DATABASE_URL');
       const backup = sealed();
       return withDb(live(), (source) =>
         withDb(target, ({ db }) =>
@@ -143,7 +154,7 @@ async function main(argv: string[]) {
       );
     }
     case 'open': {
-      const target = targetUrl(values['target-url']);
+      const target = connectionUrlFromEnv('TARGET_DATABASE_URL');
       const backup = sealed();
       return withDb(live(), (source) =>
         withDb(target, ({ db }) =>
