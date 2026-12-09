@@ -76,9 +76,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/activation-service.ts#refreshQueueAfter': ['#dueQueue'],
   'apps/api/src/modules/employment/activation-service.ts#retryActivation': [
     '#activateDueBusinesses',
+    '#notPending',
     'apps/api/src/modules/employment/activation-store.ts#PREDECESSOR_FAILED',
     'apps/api/src/modules/employment/activation-store.ts#activationPredecessors',
     'apps/api/src/modules/employment/activation-store.ts#unresolvedPredecessor',
+    'apps/api/src/modules/employment/late-termination-disclosure.ts#lateTerminationConcealed',
     'apps/api/src/modules/employment/linkage-dependency.ts#blockingPredecessors',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/retire-rehire-eligibility.ts#retireRehireActivationDecision',
@@ -5372,7 +5374,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
     '#replayValues',
-    '#withValue',
   ],
   'apps/api/src/modules/employment/late-forward.ts#planLateInflight': [
     'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
@@ -5382,6 +5383,7 @@ export const GRAPH: Graph = {
     '#manualFieldsOf',
     '#matchInflightChain',
     '#remindWholeRecordSkip',
+    '#withdrawnTarget',
     'apps/api/src/modules/employment/late-rebuild-guard.ts#requireRebuildScope',
   ],
   'apps/api/src/modules/employment/late-forward.ts#remindWholeRecordSkip': [
@@ -5395,7 +5397,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-forward.ts#restoreWithdrawn': [
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
     '#valueOf',
+    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
   ],
+  'apps/api/src/modules/employment/late-forward.ts#withdrawnTarget': ['#withValue'],
   'apps/api/src/modules/employment/late-forward.ts#wouldWarnCapacity': [
     'apps/api/src/modules/employment/activation-checks.ts#establishmentAssessment',
     '#EXIT_KINDS',
@@ -5431,6 +5435,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     '#rejectRebuildTarget',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_FALLBACKS': [
+    'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
+    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
@@ -5540,8 +5548,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
     'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql',
+    '#REBUILDABLE_FALLBACKS',
     '#REBUILDABLE_KINDS',
-    'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#manualFieldsByRecord': [
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
@@ -5690,6 +5698,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
   ],
+  'apps/api/src/modules/employment/late-termination-disclosure.ts#lateTerminationConcealed': [
+    '#LATE_AFTER_TERMINATION_REASON',
+    '#lateTerminationDisclosed',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/late-termination-disclosure.ts#lateTerminationDisclosed': [
     'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
     '#LATE_AFTER_TERMINATION_REASON',
@@ -5730,8 +5743,18 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-view.ts#loadWithdrawals': [
     'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
-    '#draftOf',
     '#isOverrideKind',
+    '#priorOverride',
+    'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
+    'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
+  ],
+  'apps/api/src/modules/employment/late-view.ts#overrideKinds': [
+    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_OVERRIDES',
+  ],
+  'apps/api/src/modules/employment/late-view.ts#priorOverride': [
+    'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
+    '#draftOf',
+    '#overrideKinds',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
     'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
