@@ -26,7 +26,8 @@ async function afterOf(x: Scene) {
       remarks: fields.remarks,
       place: fields.place,
       origins: state.origins
-        .filter((origin) => origin.id === id)
+        // 部门不比：D 看不到所以不被迟到前移改写，O1 的部门随 D 保持原值（设计 §11.13），与全可见世界按设计不同。
+        .filter((origin) => origin.id === id && origin.field !== 'preset:departmentId')
         .map(({ field, kind, value, source }) => ({ field, kind, value, source: position(source) })),
     });
   }

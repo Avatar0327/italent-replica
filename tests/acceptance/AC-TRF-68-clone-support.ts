@@ -79,13 +79,16 @@ export async function cloneDraft(
  * 复制已落地独立业务 `count` 份：业务头、最新载荷与状态、任职记录、时间轴行与字段来源行。
  * 副本的生效日固定在 `COPY_DATE`（晚于迟到调动的计划日、早于原业务与实际执行日），区间为空：不触碰区间排他约束，
  * 也不会成为 L 落地时“紧邻的前一条”被重设区间（应用角色对时间轴只能改区间）。`departmentId` 把副本的部门改成另一个部门。
+ * `origins: false` 不复制字段来源行：隐藏副本只用来撑大候选数，来源行是最慢的一张表，而受限操作人从不读它们。
+ * 副本都挂在同一个员工下，“时间轴完整”的延迟约束触发器对每一行都聚合该员工的全部记录（平方级），所以已落地副本
+ * 不宜到十万级（应用角色也无权暂停触发器）；十万级的物理熔断只用草稿副本验证。
  */
 export async function cloneLanded(
   db: Db,
   tenantId: string,
   landedId: string,
   count: number,
-  options: { ids?: readonly string[]; departmentId?: string } = {},
+  options: { ids?: readonly string[]; departmentId?: string; origins?: boolean } = {},
 ) {
   const rows = copiesOf(count, options.ids);
   const department = options.departmentId ? sql`, 'department_id', ${options.departmentId}::uuid` : sql``;
@@ -128,6 +131,7 @@ export async function cloneLanded(
       sql`jsonb_build_object('record_id', c.b, 'start_date', ${COPY_DATE}::date, 'sort_order', 1000 + c.n,
         'valid_during', 'empty')`,
     );
+    if (options.origins === false) return;
     await insertCopies(
       tx,
       'employment_field_origins',

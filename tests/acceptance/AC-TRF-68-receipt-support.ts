@@ -24,6 +24,14 @@ export const normalized = (value: unknown, label: string, revisionBase = 0) =>
       .replace(/"employeeRevision":(\d+)/g, (_, n: string) => `"employeeRevision":${Number(n) - revisionBase}`),
   ) as unknown;
 
+/**
+ * 比较两个世界的回执时抹掉来源行的时间戳（`at`）：第 4 轮起 L 回到计划日时前驱按真实时间轴取（范围外的 D 在 L 之后），
+ * L 落地时继承 D、重建后改继承 H，来源行必须重写，时间戳因此与没有 D 的世界不同，这是数据本来就该有的差异
+ * （设计 §11.13），其余逐字一致。
+ */
+export const sansOriginTime = (receipt: unknown) =>
+  JSON.parse(JSON.stringify(receipt).replace(/"at":"[^"]*"/g, '"at":"<time>"')) as unknown;
+
 /** 目标自己的落库痕迹：业务头修订号、载荷版本数、来源行数、以目标为对象的审计行数。 */
 export async function traceOf(db: Db, x: Scene, id: string) {
   return withTenant(db, x.w.tenant.id, async (tx) => {
