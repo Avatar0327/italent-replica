@@ -2,7 +2,7 @@
  * F-647 / DEC-1174②：1.06 合同台账按合同链取现行版本。
  * 变更 / 编辑导入会作废或终止原版本、另插一条新版本；旧口径把新版本排除，原版本又已作废或已终止，
  * 台账于是丢行（生效日不变 → 整行消失；生效日更晚 → 只剩已终止的旧版本）。
- * 现口径：每一次签订（根合同 × 签订次数）一行，取链上未被同次签订后继取代的版本，操作类型取该次签订的 create / renew。
+ * 现口径：每次实际签订一行，取链上没有变更后继的现行版本，操作类型取该次签订的 create / renew（沿变更关系回溯到签订申请）。
  * 期望值一律手写；租户今天 = 2026-10-06。
  */
 import { useTestDb } from '@italent/testkit';
@@ -25,6 +25,8 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
   let before: ReportPage;
   let after: ReportPage;
   let other: ReportsWorld;
+  let oct1Contract: Contract & { number: string };
+  let orgAdjContract: Contract & { number: string };
   const rowsOf = (page: ReportPage, person: { code: string }) => page.items.filter((item) => item.code === person.code);
 
   async function post(path: string, ifMatch: number, body: unknown) {
@@ -67,8 +69,11 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
     const { p } = w;
     // 未变更的两份合同：变更前后台账行必须逐字段一致
     const fresh = { effectiveDate: '2026-10-01', endDate: '2027-09-30' };
-    await w.contract(p.oct1.id, fresh);
-    await w.contract(p.orgAdj.id, { effectiveDate: '2025-06-01', endDate: '2027-05-31' });
+    oct1Contract = (await w.contract(p.oct1.id, fresh)) as Contract & { number: string };
+    orgAdjContract = (await w.contract(p.orgAdj.id, {
+      effectiveDate: '2025-06-01',
+      endDate: '2027-05-31',
+    })) as Contract & { number: string };
     // 实习生：签订 → 生效日更晚的变更 → 终止
     const internFirst = await w.contract(p.intern.id, { effectiveDate: '2026-02-01', endDate: '2027-01-31' });
     before = await w.report('1.06', [`asOf=${AS_OF}`, 'pageSize=200']);
@@ -124,11 +129,16 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
 
   it('回归对照：未变更合同的台账行与手写的旧口径整行一致（变更前后各核一次，字段任一回退都会失败）', () => {
     // 期望值按夹具入参手写（旧口径对未变更合同的输出），不取自新查询
-    const expected = (person: { id: string; code: string }, name: string, dates: Record<string, string>) => ({
+    const expected = (
+      person: { id: string; code: string },
+      number: string,
+      name: string,
+      dates: Record<string, string>,
+    ) => ({
       employeeId: person.id,
       employeeName: name,
       code: person.code,
-      number: expect.stringMatching(/^CT-/),
+      number,
       typeName: '劳动合同',
       companyName: '合成法人公司',
       operation: 'create',
@@ -137,12 +147,12 @@ describe('AC-HA-F647 1.06 合同台账：变更 / 编辑导入后按合同链取
       actualTerminationDate: null,
       ...dates,
     });
-    const oct1 = expected(w.p.oct1, '十月一日入职', {
+    const oct1 = expected(w.p.oct1, oct1Contract.number, '十月一日入职', {
       signingDate: '2026-10-01',
       effectiveDate: '2026-10-01',
       endDate: '2027-09-30',
     });
-    const orgAdj = expected(w.p.orgAdj, '组织调整', {
+    const orgAdj = expected(w.p.orgAdj, orgAdjContract.number, '组织调整', {
       signingDate: '2025-06-01',
       effectiveDate: '2025-06-01',
       endDate: '2027-05-31',
