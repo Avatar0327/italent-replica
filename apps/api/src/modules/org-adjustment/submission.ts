@@ -192,7 +192,10 @@ export interface AuthorizedBasis {
 }
 
 export async function loadAuthorizedBasis(tx: Tx, tenantId: string, id: string): Promise<AuthorizedBasis> {
-  return { positions: await loadPositions(tx, tenantId, id), establishments: await loadEstablishments(tx, tenantId, id) };
+  return {
+    positions: await loadPositions(tx, tenantId, id),
+    establishments: await loadEstablishments(tx, tenantId, id),
+  };
 }
 
 /**

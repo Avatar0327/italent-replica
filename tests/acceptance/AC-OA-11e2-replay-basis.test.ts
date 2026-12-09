@@ -18,7 +18,8 @@ async function cascaded(label: string) {
   const orgItemId = (await w.item(w.view.id, newOrg(w.a, { code: `RB-${randomUUID()}` }))).items[0]!.id;
   await w.estAdd({ operation: 1, orgItemId, delta: 3 });
   const ifMatch = (await w.stored(w.view.id))!.revision;
-  const send = () => w.call('POST', `${BASE}/${w.view.id}/submit`, { ifMatch, body: {}, idempotencyKey: `${label}-key` });
+  const send = () =>
+    w.call('POST', `${BASE}/${w.view.id}/submit`, { ifMatch, body: {}, idempotencyKey: `${label}-key` });
   const first = await send();
   expect(first.status, await first.clone().text()).toBe(200);
   expect((await w.act(w.view.id, w.hrbp, 'reject')).status).toBe(200);

@@ -206,6 +206,25 @@ async function authorizeOrgEdits(
   await authorizeOrgFields(tx, deps, ctx, 'update', [...writes.update]);
 }
 
+/** 职位批量编辑：整批先判可达（旧侧取编辑前、新侧取候选组织行），不存在 / 范围外同一 400，先于任何写权（DEC-1152、DEC-1159）。 */
+async function checkPositionBatch(
+  tx: Tx,
+  ctx: ApprovalContext,
+  view: AdjustmentView,
+  candidate: ItemWorld,
+  edits: ReturnType<typeof planPositionEdits>['edits'],
+  missing: boolean,
+  items: { before: ItemWorld['items']; after: ItemWorld['items'] },
+) {
+  if (missing || (edits.length > 0 && !(await positionReachable(tx, approverDeps(ctx), ctx, view, edits, items))))
+    throw invalid('positionItems', ROW_MISSING);
+  for (const edit of edits) await authorizePosition(tx, approverDeps(ctx), ctx, view, edit, true, true, items);
+  for (const edit of edits) {
+    await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
+    ctx.editRecords?.push(edit);
+  }
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -237,20 +256,10 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
   const { edits: positionEdits, missing: positionMissing } = planPositionEdits(world, fields);
   const candidate = { ...world, items: planned.items, positions: revisedRows(world.positions, positionEdits, 'after') };
-  // 整批先判可达（旧侧取编辑前、新侧取候选组织行），不存在 / 范围外同一 400，先于任何写权（DEC-1152、DEC-1159）
-  const candidateItems = { before: world.items, after: planned.items };
-  if (
-    positionMissing ||
-    (positionEdits.length > 0 &&
-      !(await positionReachable(tx, approverDeps(ctx), ctx, next, positionEdits, candidateItems)))
-  )
-    throw invalid('positionItems', ROW_MISSING);
-  for (const edit of positionEdits)
-    await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true, true, candidateItems);
-  for (const edit of positionEdits) {
-    await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
-    ctx.editRecords?.push(edit);
-  }
+  await checkPositionBatch(tx, ctx, next, candidate, positionEdits, positionMissing, {
+    before: world.items,
+    after: planned.items,
+  });
   const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
   candidate.establishments = revisedRows(world.establishments, establishmentEdits);
   // 先整批授权全部编制行及其新旧目标，再按最终候选集判重（DEC-1016）；不存在 / 范围外同一 400 先于任何 403，且走同一查询序列
@@ -323,9 +332,7 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
   });
   const parsed = patches.map(({ id, patch }) => ({ before: world.positions.find((row) => row.id === id), patch }));
   const edits = parsed.flatMap(({ before, patch }): PositionEdit[] =>
-    before && !before.generatedByItemId
-      ? [{ section: 'position', before, after: positionPatchOf(before, patch) }]
-      : [],
+    before && !before.generatedByItemId ? [{ section: 'position', before, after: positionPatchOf(before, patch) }] : [],
   );
   return { edits, missing: parsed.some(({ before }) => !before || before.generatedByItemId) };
 }

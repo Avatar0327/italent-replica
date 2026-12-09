@@ -85,7 +85,10 @@ it('④ 另有可见调动引用时，隐藏职位引用不改变 409 回执（�
   const withRef = await world('e2-del-pos-transfer', { position: true, transfer: true, hidePosition: true });
   const without = await world('e2-del-transfer-only', { position: false, transfer: true, hidePosition: true });
   await expectError(withRef.res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
-  expect((await bodyOf(withRef.res)).error?.details).toMatchObject({ itemId: withRef.transferRow, section: 'transfer' });
+  expect((await bodyOf(withRef.res)).error?.details).toMatchObject({
+    itemId: withRef.transferRow,
+    section: 'transfer',
+  });
   expect(await outcome(withRef)).toEqual(await outcome(without));
   expect(await positionIds(withRef)).toHaveLength(1);
 });
