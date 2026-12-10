@@ -90,3 +90,32 @@ export async function subtreeIds(tx: Tx, tenantId: string, orgId: string, asOf: 
   );
   return [orgId, ...ids];
 }
+
+/**
+ * 一批组织在 asOf 的行政树深度（根为 0）：自下而上沿父链数层数，供“整支自底向上结束”排序（R2-T08 §8.4 步骤④）。
+ * 按 E 当天的树取，不依赖 UUID 顺序；成环或超过 64 层时停止。
+ */
+export async function adminDepths(
+  tx: Tx,
+  tenantId: string,
+  orgIds: readonly string[],
+  asOf: string,
+): Promise<Map<string, number>> {
+  if (!orgIds.length) return new Map();
+  const result = await tx.execute(sql`
+    WITH RECURSIVE versions AS (
+      SELECT DISTINCT ON (org_id) id, org_id FROM org_versions
+      WHERE tenant_id = ${tenantId} AND start_date <= ${asOf}::date
+      ORDER BY org_id, start_date DESC, version_no DESC
+    ), up AS (
+      SELECT org_id AS origin, org_id AS cur, 0 AS depth FROM unnest(${`{${orgIds.join(',')}}`}::uuid[]) AS org_id
+      UNION ALL
+      SELECT up.origin, link.parent_org_id, up.depth + 1 FROM up
+      JOIN versions v ON v.org_id = up.cur
+      JOIN org_hierarchy_links link ON link.tenant_id = ${tenantId} AND link.version_id = v.id
+        AND link.dimension = 'admin' AND link.parent_org_id IS NOT NULL
+      WHERE up.depth < 64
+    ) SELECT origin, max(depth) AS depth FROM up GROUP BY origin
+  `);
+  return new Map(rowsOf<{ origin: string; depth: number }>(result).map((row) => [row.origin, Number(row.depth)]));
+}

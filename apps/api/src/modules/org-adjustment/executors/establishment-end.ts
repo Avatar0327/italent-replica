@@ -7,6 +7,7 @@ import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../../errors.js';
 import { rowsOf } from '../../approval/context.js';
 import { endCapacity } from '../../establishment/capacity-service.js';
+import { adminDepths } from '../../establishment/org-reader.js';
 import { lockEstablishment, type EstablishmentContext } from '../../establishment/store.js';
 import { createGroupCollector, validateGroupCapacities } from '../../establishment/group-collector.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
@@ -41,6 +42,14 @@ export async function endSubtreeEstablishments(tx: Tx, input: GroupInput, orgIds
   );
   // §5.7 / §8.4：整组最多结束 120 个期间（不是每个部门各 120 个）
   if (objects.length > PERIOD_LIMIT) throw new AppError('PAYLOAD_TOO_LARGE', `整组最多结束 ${PERIOD_LIMIT} 个编制期间`);
+  // 自底向上：按 E 当天行政树深度深的先结束（同深度按组织、期间），不依赖 UUID 顺序；父级汇总校验推迟到组末
+  const depth = await adminDepths(tx, input.tenantId, orgIds, date);
+  objects.sort(
+    (a, b) =>
+      (depth.get(b.orgId) ?? 0) - (depth.get(a.orgId) ?? 0) ||
+      a.orgId.localeCompare(b.orgId) ||
+      a.periodStart.localeCompare(b.periodStart),
+  );
   for (const object of objects) {
     const endDate = object.periodStart > date ? object.periodStart : date;
     await endCapacity(tx, establishmentContext(input, object.revision), object.id, endDate, {
