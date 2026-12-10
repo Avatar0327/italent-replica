@@ -2,6 +2,7 @@
  * BE-11e-2 ③（DEC-1144）：E3 回执的可读判定与编制详情同口径（对象级页面数据范围 `<对象>.detail`），
  * 实体级范围更宽、详情页范围更窄时，详情页看不到的后续版本对象既不拦也不计数。
  */
+import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { estWorld, EST } from './AC-OA-11e-support.js';
@@ -43,4 +44,23 @@ it('③ 对照：详情页范围含源与子组织 → 409 并列出这两个对
   await expectError(res, 409, 'EST_FUTURE_VERSION_EXISTS');
   const { objects } = (await bodyOf(res)).error!.details as { objects: { orgId: string }[] };
   expect(objects.map((row) => row.orgId).sort()).toEqual([w.src, w.sub].sort());
+});
+
+/** 详情页范围只含“本人创建”（using_user，不含任何组织）。 */
+const createdBy = (creatorId: string) => ({
+  ...only(),
+  terms: [{ dimension: 'using_user' as const, orgIds: [], personIds: [], creatorId }],
+});
+
+it('第2轮 P2-8 本人创建的编制对象：详情可读，E3 照拦并列出；他人创建的对象不拦、不计数', async () => {
+  const mine = await laterVersions('e2r2-e3-creator-mine', true);
+  mine.access.establishmentDetail = createdBy(mine.hr.id);
+  const res = await mine.submit(mine.view.id);
+  await expectError(res, 409, 'EST_FUTURE_VERSION_EXISTS');
+  const { objects } = (await bodyOf(res)).error!.details as { objects: { orgId: string }[] };
+  expect(objects.map((row) => row.orgId).sort()).toEqual([mine.src, mine.sub].sort());
+  const others = await laterVersions('e2r2-e3-creator-other', true);
+  others.access.establishmentDetail = createdBy(randomUUID());
+  const passed = await others.submit(others.view.id);
+  expect(passed.status, await passed.clone().text()).toBe(200);
 });
