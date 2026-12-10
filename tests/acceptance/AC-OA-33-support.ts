@@ -15,8 +15,8 @@ import { resultRows } from './AC-ORG-people-support.js';
 
 export type Json = Record<string, unknown>;
 
-export async function deactivationWorld(db: Db, label: string) {
-  const w = await transferWorld(db, label);
+export async function deactivationWorld(db: Db, label: string, options: Parameters<typeof transferWorld>[2] = {}) {
+  const w = await transferWorld(db, label, options);
   const ctx = () => ({
     tenantId: w.tenant.id,
     timezone: w.tenant.timezone,

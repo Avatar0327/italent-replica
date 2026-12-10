@@ -104,7 +104,11 @@ export function positionPatchOf(row: PositionRow, patch: PositionPatch): Positio
   };
 }
 
-async function anchorOrg(tx: Tx, row: PositionRow, items?: readonly OrgItem[]) {
+export async function anchorOrg(
+  tx: Tx,
+  row: Pick<PositionRow, 'tenantId' | 'adjustmentId' | 'orgItemId'>,
+  items?: readonly OrgItem[],
+) {
   const { loadItems } = await import('./items-store.js');
   const rows = new Map((items ?? (await loadItems(tx, row.tenantId, row.adjustmentId))).map((item) => [item.id, item]));
   const seen = new Set<string>();

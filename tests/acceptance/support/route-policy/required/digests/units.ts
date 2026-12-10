@@ -790,8 +790,8 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/retirement-view-routes.ts': {
     projectRetirementDetail: '86ce9ce348ee',
     'route:GET /retirements': 'e30a273c900a',
-    'route:GET /retirements/:id': '9a2c924e8137',
-    'route:GET /retirements/employees/:id/in-flight': '038f286aec09',
+    'route:GET /retirements/:id': 'bb486e59281a',
+    'route:GET /retirements/employees/:id/in-flight': '76b26b46b30c',
   },
   'apps/api/src/modules/employment/retirement-views.ts': {
     retirementRehireDetail: '85cdfef3f0c6',
@@ -1597,12 +1597,24 @@ export const DIGESTS: Digests = {
     authorizeWithdraw: '700023580fd9',
     orgScopeAuthorizer: 'd76693380788',
     requireButtons: 'f06bfc3c4e63',
-    requireScopes: 'ec285517eea1',
+    requireScopes: '0b2695cdea04',
   },
   'apps/api/src/modules/org-adjustment/disclosure.ts': {
     OBJECT: 'b007f3f6067a',
     hrDisclosure: 'e95fadfbd629',
     orgAdjustmentDisclosure: 'ffe652332670',
+  },
+  'apps/api/src/modules/org-adjustment/establishment-items.ts': {
+    authorizeEstablishment: '5bb42943e2f6',
+    establishmentReachable: 'eecf41df1453',
+  },
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts': {
+    OBJECT: 'b007f3f6067a',
+    applyEstablishment: '92481b4f5f1a',
+    establishmentCommand: '720ac8cffa83',
+    'route:DELETE /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId': 'b54038e3973d',
+    'route:PATCH /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId': 'c5adb059b085',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/establishment-items': '9fbf443c8add',
   },
   'apps/api/src/modules/org-adjustment/head-change.ts': {
     dropGenerated: 'f8da168b067e',
@@ -1612,7 +1624,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
     addOrgItem: '95e0329e0b0d',
-    deleteOrgItem: 'ca704ea5e308',
+    deleteOrgItem: 'a52cc7cd3f24',
     patchOrgItem: 'df5a15d65205',
     rewrite: '1c1fef172fd2',
   },
@@ -1641,17 +1653,21 @@ export const DIGESTS: Digests = {
     OBJECT: 'b007f3f6067a',
     authorizeStored: '2b7d029c4b38',
     itemCommand: '551f12d5f833',
-    'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '751942748465',
+    'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '0c639d03485b',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '02036440aa3b',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '60376b5457e8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': '62a2de46de2c',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': '3ba1c8ea02cf',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '43cdfca44ba6',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'c91764435b0d',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '5b58e73278da',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
+  },
+  'apps/api/src/modules/org-adjustment/submission.ts': {
+    authorizeDetailRows: '9ac41167530b',
+    authorizeSubmissionScope: '7d46a37ebdfb',
   },
   'apps/api/src/modules/org-adjustment/transfer-access.ts': {
     authorizeChange: '083e459332b9',
@@ -3781,16 +3797,27 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/access.ts#authorizeWithdraw': '7c693d2c2b2a',
   'apps/api/src/modules/org-adjustment/access.ts#orgScopeAuthorizer': '52d75b1182d5',
   'apps/api/src/modules/org-adjustment/access.ts#requireButtons': 'f3f82540978f',
-  'apps/api/src/modules/org-adjustment/access.ts#requireScopes': 'b32893294b0a',
+  'apps/api/src/modules/org-adjustment/access.ts#requireScopes': '946dd5542bd3',
   'apps/api/src/modules/org-adjustment/disclosure.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/disclosure.ts#hrDisclosure': '54f6273797d7',
   'apps/api/src/modules/org-adjustment/disclosure.ts#orgAdjustmentDisclosure': '3488b7184735',
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment': 'd669b41e088d',
+  'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentReachable': '88553601cee0',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#OBJECT': 'cf8fc6ec6494',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#applyEstablishment': '2aaf1ca2c745',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#establishmentCommand': 'd8b241e273b3',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId':
+    '79383d35ede3',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId':
+    '79383d35ede3',
+  'apps/api/src/modules/org-adjustment/establishment-routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/establishment-items':
+    '79383d35ede3',
   'apps/api/src/modules/org-adjustment/head-change.ts#dropGenerated': 'd5cd10415706',
   'apps/api/src/modules/org-adjustment/head-change.ts#dropRows': '6b745b78008a',
   'apps/api/src/modules/org-adjustment/head-change.ts#generate': '51a622d38bee',
   'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': '1a4bec8a03d2',
   'apps/api/src/modules/org-adjustment/org-items.ts#addOrgItem': '7531955a0992',
-  'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': '7411411207e4',
+  'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': '569aca4a24e1',
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': '851076370473',
   'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': '890bf4972e68',
@@ -3817,7 +3844,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
   'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'cd20a383719a',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
-    'c1ca92c6d02b',
+    '29e5683b6e08',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':
     '0cfe25f96e2f',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
@@ -3826,17 +3853,19 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/check':
     '54e89ef7c260',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase':
-    'f08528349b64',
+    'f2bd13fd5827',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/org-items':
     'a5403cd166fb',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
-    'f6551d555d1f',
+    '550c8e15b5ef',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    '1dc3248f9f0d',
+    'f57b0ed1ff41',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
     '6ff7710d5889',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': 'fd2eac06592f',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': '4adbde72fe59',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeChange': '720409aec9bd',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': '50401f327f79',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows': '8b649ccdd853',

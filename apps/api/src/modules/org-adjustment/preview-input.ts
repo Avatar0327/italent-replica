@@ -157,9 +157,9 @@ export async function establishmentByOrg(tx: Tx, tenantId: string, date: string,
     await tx.execute(sql`SELECT o.id::text AS "objectId", o.org_id::text AS "orgId", o.scheme_id::text AS "schemeId",
         o.period_start::text AS "periodStart", v.inclusive_capacity AS inclusive
       FROM establishment_objects o
-      JOIN LATERAL (SELECT inclusive_capacity FROM establishment_versions v
+      JOIN LATERAL (SELECT inclusive_capacity, ended FROM establishment_versions v
         WHERE v.tenant_id = o.tenant_id AND v.object_id = o.id AND v.start_date <= ${date}::date
-        ORDER BY v.start_date DESC, v.version_no DESC LIMIT 1) v ON true
+        ORDER BY v.start_date DESC, v.version_no DESC LIMIT 1) v ON NOT v.ended
       WHERE o.tenant_id = ${tenantId} AND o.org_id = ANY(${`{${orgIds.join(',')}}`}::uuid[])
         AND o.period_start <= ${date}::date AND o.period_end >= ${date}::date`),
   );

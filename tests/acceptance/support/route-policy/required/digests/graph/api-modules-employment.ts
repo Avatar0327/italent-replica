@@ -79,7 +79,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/activation-store.ts#PREDECESSOR_FAILED',
     'apps/api/src/modules/employment/activation-store.ts#activationPredecessors',
     'apps/api/src/modules/employment/activation-store.ts#unresolvedPredecessor',
-    'apps/api/src/modules/employment/late-termination-disclosure.ts#retryNotPending',
     'apps/api/src/modules/employment/linkage-dependency.ts#blockingPredecessors',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/retire-rehire-eligibility.ts#retireRehireActivationDecision',
@@ -105,6 +104,7 @@ export const GRAPH: Graph = {
     '#pendingActivations',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/employment/activation-store.ts#insertAttempt': ['#ActivationAttemptWriteError'],
   'apps/api/src/modules/employment/activation-store.ts#isRebuildBlocker': ['#REBUILD_REQUIRED'],
   'apps/api/src/modules/employment/activation-store.ts#listActivationTodos': [
     '#STALE_DEPARTED_FAILURE',
@@ -131,6 +131,7 @@ export const GRAPH: Graph = {
     '#ORG_ADJUSTMENT_LINKAGE_PENDING',
   ],
   'apps/api/src/modules/employment/activation-store.ts#recordActivationAttempt': [
+    '#insertAttempt',
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/system-actor.ts#auditActor',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
@@ -167,6 +168,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/approval-content.ts#composeBusiness': [
     '#BUSINESS_FACTS',
+    '#EXIT_KINDS',
     '#pickCodes',
     '#pickCustom',
     '#pickFacts',
@@ -1299,8 +1301,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/context.ts#projectActivationFailures': [
     '#projectActivationFailures',
     'apps/api/src/modules/employment/exit-later-records.ts#projectExitFailureDetails',
-    'apps/api/src/modules/employment/late-termination-disclosure.ts#GENERIC_ACTIVATION_REASON',
-    'apps/api/src/modules/employment/late-termination-disclosure.ts#lateTerminationDisclosed',
+    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
   ],
   'apps/api/src/modules/employment/context.ts#queryDate': [
     'apps/api/src/modules/employment/fields.ts#businessDate',
@@ -1359,12 +1360,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/response-disclosure.ts#trimEmploymentManagerReferences',
   ],
   'apps/api/src/modules/employment/context.ts#tryWriteContext': ['#readContext'],
-  'apps/api/src/modules/employment/context.ts#updateContextInTransaction': [
-    '#EMPLOYMENT_OBJECT',
-    '#entryContext',
-    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
-  ],
   'apps/api/src/modules/employment/context.ts#visiblePreviousRecords': [
     '#previousCreators',
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
@@ -2313,6 +2308,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-gate.ts#loadExitRequest',
     'apps/api/src/modules/employment/exit-void-applications.ts#lockExitOrganizationResources',
     'apps/api/src/modules/employment/exit-void-applications.ts#lockOtherBusinessHeads',
+    'apps/api/src/modules/employment/late-rebuild.ts#rebuildMembersOf',
     'apps/api/src/modules/employment/linkage-dependency.ts#blockingPredecessors',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -4017,12 +4013,14 @@ export const GRAPH: Graph = {
     '#candidates',
     '#filterPredicates',
     '#pageOfCandidates',
+    '#projectedItem',
     '#toItem',
     '#viewOrder',
     '#viewPredicate',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadDetailParts': [
     'apps/api/src/modules/employment/exit-list-order.ts#exitListOrder',
+    'apps/api/src/modules/employment/late-window-visible.ts#effectVisibleSql',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#loadExitDetail': [
@@ -4034,6 +4032,7 @@ export const GRAPH: Graph = {
     '#candidates',
     '#iso',
     '#loadDetailParts',
+    '#projectedItem',
     '#toItem',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
@@ -4041,6 +4040,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-list-order.ts#exitListOrder',
     'apps/api/src/modules/employment/read-model.ts#checkPage',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/exit-queries.ts#projectedItem': [
+    'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#resolveDepartmentIds': [
     'apps/api/src/modules/org/hierarchy-reader.ts#listOrgDescendantsInTransaction',
@@ -4577,7 +4579,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_OVERRIDES',
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_POLICIES',
     'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
-    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
   ],
   'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins': [
     '#loadFieldOriginRows',
@@ -5331,15 +5332,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-forward.ts#auditCapacityWarning': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
   ],
-  'apps/api/src/modules/employment/late-forward.ts#collapseChain': [
-    'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
-    'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
-    'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
-    '#LATE_VERSION_PLACEHOLDER',
-    '#restoreWithdrawn',
-    '#valueOf',
-    'packages/domain/src/employment/late-rebuild-plan.ts#samePropagationHits',
-  ],
   'apps/api/src/modules/employment/late-forward.ts#countLateInflight': [
     'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
     '#inflightFilter',
@@ -5356,8 +5348,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#camelRow',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/record-store.ts#snapshotFields',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
-    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
   'apps/api/src/modules/employment/late-forward.ts#lateForwardOf': [
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
@@ -5375,23 +5365,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
-  'apps/api/src/modules/employment/late-forward.ts#matchInflightChain': [
-    'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
+  'apps/api/src/modules/employment/late-forward.ts#planLateInflight': [
     'apps/api/src/modules/employment/forward-references.ts#availableForwardChanges',
     'apps/api/src/modules/employment/forward-references.ts#referenceCheckDate',
     'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
     'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
-    '#replayValues',
-  ],
-  'apps/api/src/modules/employment/late-forward.ts#planLateInflight': [
     'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
-    '#collapseChain',
-    '#fieldNamesOf',
     '#inflightRows',
     '#manualFieldsOf',
-    '#matchInflightChain',
     '#remindWholeRecordSkip',
-    '#withdrawnTarget',
     'apps/api/src/modules/employment/late-rebuild-guard.ts#requireRebuildScope',
   ],
   'apps/api/src/modules/employment/late-forward.ts#remindWholeRecordSkip': [
@@ -5402,28 +5384,18 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/forward-rules.ts#wholeRecordSkipReminder',
     '#fieldNamesOf',
   ],
-  'apps/api/src/modules/employment/late-forward.ts#restoreWithdrawn': [
-    'apps/api/src/modules/employment/forward-rules.ts#applyForwardChanges',
-    '#valueOf',
-    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
-  ],
-  'apps/api/src/modules/employment/late-forward.ts#withdrawnTarget': ['#withValue'],
   'apps/api/src/modules/employment/late-forward.ts#wouldWarnCapacity': [
     'apps/api/src/modules/employment/activation-checks.ts#establishmentAssessment',
     '#EXIT_KINDS',
     'apps/api/src/modules/establishment/employment-check.ts#affectsEstablishmentOccupancy',
   ],
   'apps/api/src/modules/employment/late-forward.ts#writeLateInflight': [
-    'apps/api/src/modules/approval/context.ts#schedulerAwareContext',
-    'apps/api/src/modules/approval/engine.ts#refreshBusinessVersion',
     'apps/api/src/modules/employment/forward-store.ts#appendForwardPayload',
     'apps/api/src/modules/employment/forward-store.ts#auditForwardTarget',
-    'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
     'apps/api/src/modules/employment/forward-store.ts#forwardTargetOrigins',
     'apps/api/src/modules/employment/forward-store.ts#loadForwardSource',
     '#fieldNamesOf',
     '#lateAuditMeta',
-    'apps/api/src/modules/employment/late-view.ts#linkedPropagationOrigins',
   ],
   'apps/api/src/modules/employment/late-rebuild-commands.ts#ANCHOR_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
@@ -5446,10 +5418,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     '#rejectRebuildTarget',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_FALLBACKS': [
-    'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
-    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
-  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#REBUILDABLE_KINDS': [
     'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_ANCHORS',
   ],
@@ -5466,10 +5434,15 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#applyRebuildPlan': [
     'apps/api/src/modules/employment/configuration.ts#getCustomFieldsForInheritance',
     'apps/api/src/modules/employment/forward-rules.ts#FORWARD_PRESET_FIELDS',
+    'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
     'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
     'apps/api/src/modules/employment/forward-store.ts#loadForwardSource',
+    'apps/api/src/modules/employment/late-forward.ts#auditCapacityWarning',
     'apps/api/src/modules/employment/late-forward.ts#lateForwardOf',
     'apps/api/src/modules/employment/late-forward.ts#planLateInflight',
+    'apps/api/src/modules/employment/late-forward.ts#remindWholeRecordSkip',
+    'apps/api/src/modules/employment/late-forward.ts#withLateCommand',
+    'apps/api/src/modules/employment/late-forward.ts#writeLateInflight',
     '#applyLanding',
     '#applyTarget',
     '#authorizeTargets',
@@ -5477,15 +5450,7 @@ export const GRAPH: Graph = {
     '#isLateOrigin',
     '#plan',
     '#planCaches',
-    '#propagationChanges',
-    '#remindLandedSkips',
     '#snapshots',
-    '#writeInflightTargets',
-    'apps/api/src/modules/employment/late-view.ts#attachLateCommands',
-    'apps/api/src/modules/employment/late-view.ts#inflightReplaysOf',
-    'apps/api/src/modules/employment/late-view.ts#loadWithdrawals',
-    'apps/api/src/modules/employment/late-view.ts#replayAuditsOf',
-    'apps/api/src/modules/employment/late-view.ts#replayedCommandsOf',
     'apps/api/src/modules/employment/propagation-command-store.ts#beginPropagationCommand',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
   ],
@@ -5494,21 +5459,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/field-origin-write.ts#appendPayloadFieldOrigins',
     'apps/api/src/modules/employment/forward-store.ts#appendForwardPayload',
     'apps/api/src/modules/employment/late-forward.ts#auditCapacityWarning',
-    '#auditLateGroups',
+    'apps/api/src/modules/employment/late-forward.ts#lateAuditMeta',
     '#isLateOrigin',
     '#originRows',
-    '#rebuildDiff',
-    '#replayedOrigin',
     '#snapshots',
     '#values',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
-  ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#auditLateGroups': [
-    'apps/api/src/modules/employment/context.ts#auditEmployment',
-    'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
-    'apps/api/src/modules/employment/late-forward.ts#lateAuditMeta',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#authorizeCandidates': [
     'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
@@ -5520,7 +5478,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#capacityProbes': [
     'apps/api/src/modules/employment/late-forward.ts#wouldWarnCapacity',
     '#isLateOrigin',
-    '#replayedOrigin',
     '#snapshots',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#confirmedOnly': [
@@ -5532,13 +5489,13 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#derivedMapsOf': ['#derivedFieldsOf'],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#foldedOf': [
-    'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
-  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#followingRecords': [
     'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
+  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#hasRescheduledLanding': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#inflightWithinLimit': [
     'apps/api/src/modules/employment/forward-update.ts#TARGET_LIMIT',
@@ -5553,13 +5510,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild-input.ts#keptValuesOf': [
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#lateAfterTermination': [
-    'apps/api/src/modules/employment/activation-store.ts#LATE_AFTER_TERMINATION',
-  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#loadRebuildTargetOrigins': [
     'apps/api/src/modules/employment/field-origin-store.ts#liveOriginSql',
-    '#REBUILDABLE_FALLBACKS',
     '#REBUILDABLE_KINDS',
+    'packages/domain/src/employment/field-origins.ts#FORM_DEPENDENCY_RESET',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#manualFieldsByRecord': [
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
@@ -5567,8 +5521,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originRows': [
     'apps/api/src/modules/employment/late-forward.ts#LATE_VERSION_PLACEHOLDER',
-    'apps/api/src/modules/employment/late-view.ts#linkedPropagationOrigins',
-    'packages/domain/src/employment/field-origins.ts#INFLIGHT_WITHDRAWAL',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#originalPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -5590,21 +5542,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildDerivationKey',
     'packages/domain/src/employment/late-rebuild-plan.ts#rebuildFactKey',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#planRecords': [
-    '#keptValuesOf',
-    '#pinnedOf',
-    '#propagatedOf',
-    '#rebuildFieldsOf',
-    '#values',
-  ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#predecessorOf': ['#values'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#propagatedOf': [
     'apps/api/src/modules/employment/late-rebuild-commands.ts#MANUAL_KINDS',
     'packages/domain/src/employment/field-origins.ts#effectiveOrigin',
-  ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#propagationChanges': [
-    'apps/api/src/modules/employment/forward-rules.ts#matchingForwardChanges',
-    'apps/api/src/modules/employment/forward-store.ts#forwardFieldCode',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#readConfig': [
     'apps/api/src/modules/employment/field-derivations.ts#resolveDerivation',
@@ -5628,24 +5569,25 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/field-origin-store.ts#loadFieldOrigins',
     'apps/api/src/modules/employment/late-rebuild-commands.ts#loadReplayCommands',
     '#derivedMapsOf',
-    '#foldedOf',
     '#followingRecords',
+    '#hasRescheduledLanding',
     '#inflightWithinLimit',
+    '#keptValuesOf',
     '#loadRebuildTargetOrigins',
     '#manualFieldsByRecord',
     '#originalPoint',
     '#overlayOf',
-    '#planRecords',
+    '#pinnedOf',
     '#predecessorOf',
+    '#propagatedOf',
     '#readFinalOrder',
-    '#rebuildRequired',
-    '#rejectAfterTermination',
-    'apps/api/src/modules/employment/late-view.ts#loadLateView',
-    'apps/api/src/modules/employment/late-view.ts#loadWithdrawals',
-    'apps/api/src/modules/employment/late-view.ts#viewBeforeOf',
+    '#rebuildFieldsOf',
+    '#replayRejected',
+    '#values',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
     'apps/api/src/modules/employment/write-service.ts#loadEmploymentCycle',
+    'packages/domain/src/employment/field-origins.ts#foldFieldOrigins',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuildFieldsOf': [
     '#confirmedOnly',
@@ -5655,40 +5597,31 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuiltLanding': ['#originRows', '#snapshots'],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#rejectAfterTermination': [
-    '#lateAfterTermination',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-  ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#remindLandedSkips': [
-    'apps/api/src/modules/employment/late-forward.ts#remindWholeRecordSkip',
-    '#snapshots',
-  ],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#replayRejected': ['#rebuildRequired'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
     'apps/api/src/modules/employment/late-rebuild-guard.ts#requireRebuildScope',
     '#snapshots',
   ],
-  'apps/api/src/modules/employment/late-rebuild-input.ts#writeInflightTargets': [
-    'apps/api/src/modules/employment/late-forward.ts#auditCapacityWarning',
-    'apps/api/src/modules/employment/late-forward.ts#writeLateInflight',
-  ],
   'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR': ['#operatorRebuildActor'],
   'apps/api/src/modules/employment/late-rebuild.ts#assertNoRebuildRequired': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
+    '#rebuildMembers',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#beginLanding': [
     'apps/api/src/modules/employment/activation-checks.ts#ruleRejection',
     'apps/api/src/modules/employment/late-rebuild-input.ts#readRebuildInput',
-    '#EMPTY_ACTOR',
     '#assertNoRebuildRequired',
     '#bindLanding',
     '#canRebuild',
+    '#exitWindowScope',
+    '#landingActor',
     '#postponeLateExit',
+    'apps/api/src/modules/employment/late-transfer.ts#exitWindowGate',
     'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers',
     'apps/api/src/modules/employment/late-transfer.ts#postponeLateTransfer',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/employment/timeline.ts#loadPlannedEffectiveDate',
     'apps/api/src/modules/establishment/store.ts#lockEstablishment',
-    'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
     'packages/domain/src/contracts/rules.ts#addDays',
     'packages/domain/src/employment/late-execution.ts#resolveLateExecution',
     'packages/domain/src/employment/late-execution.ts#resolveLateLeave',
@@ -5702,6 +5635,10 @@ export const GRAPH: Graph = {
     '#landingTransactions',
     'apps/api/src/modules/employment/write-service.ts#materializeEmploymentRecord',
   ],
+  'apps/api/src/modules/employment/late-rebuild.ts#landingActor': [
+    '#EMPTY_ACTOR',
+    'apps/api/src/system-actor.ts#SYSTEM_USER_ID',
+  ],
   'apps/api/src/modules/employment/late-rebuild.ts#operatorRebuildActor': [
     'apps/api/src/authorization.ts#defaultAuthorizer',
     'apps/api/src/modules/permission/scope-types.ts#EMPTY_SCOPE',
@@ -5710,26 +5647,29 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
   ],
-  'apps/api/src/modules/employment/late-termination-disclosure.ts#assertRetryReceiptVisible': [
-    '#LATE_AFTER_TERMINATION_REASON',
-    '#lateTerminationDisclosed',
-    '#retryNotPending',
-  ],
-  'apps/api/src/modules/employment/late-termination-disclosure.ts#lateTerminationDisclosed': [
-    'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo',
-    '#LATE_AFTER_TERMINATION_REASON',
+  'apps/api/src/modules/employment/late-rebuild.ts#rebuildMembersOf': ['#rebuildMembers'],
+  'apps/api/src/modules/employment/late-transfer.ts#exitWindowGate': [
+    '#ExitWindowMembers',
+    '#LATE_WINDOW_LIMIT',
+    '#lateWindowRows',
+    '#sampleOf',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers': [
     '#LATE_WINDOW_LIMIT',
-    '#lateWindowPoint',
+    '#lateWindowRows',
+    '#sampleOf',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
-    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowPoint': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#timelinePosition',
+  ],
+  'apps/api/src/modules/employment/late-transfer.ts#lateWindowRows': [
+    '#lateWindowPoint',
+    'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql',
+    'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
   ],
   'apps/api/src/modules/employment/late-transfer.ts#postponeLateTransfer': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
@@ -5744,32 +5684,24 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/timeline.ts#insertEmploymentTimeline',
     'apps/api/src/modules/employment/write-service.ts#validateTransferReposition',
   ],
-  'apps/api/src/modules/employment/late-view.ts#inflightReplaysOf': ['#comparePosition'],
-  'apps/api/src/modules/employment/late-view.ts#loadLateView': [
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
-    'apps/api/src/modules/employment/timeline.ts#operationKey',
-    'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+  'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql': [
+    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
-  'apps/api/src/modules/employment/late-view.ts#loadWithdrawals': ['#propagatedKinds', '#withdrawalOf'],
-  'apps/api/src/modules/employment/late-view.ts#overrideKinds': [
-    'packages/domain/src/employment/field-origins.ts#FIELD_ORIGIN_OVERRIDES',
+  'apps/api/src/modules/employment/late-window-visible.ts#effectVisibleSql': [
+    '#businessVisibleSql',
+    '#partTimeRequestVisibleSql',
   ],
-  'apps/api/src/modules/employment/late-view.ts#propagatedKinds': [
-    'packages/domain/src/employment/field-origins.ts#SOURCE_PROPAGATED_KINDS',
+  'apps/api/src/modules/employment/late-window-visible.ts#partTimeRequestVisibleSql': [
+    'apps/api/src/modules/employment/part-time/creator-sql.ts#partTimeRequestCreator',
+    'apps/api/src/modules/employment/part-time/store.ts#currentDepartment',
+    'apps/api/src/modules/employment/part-time/store.ts#latestSnapshot',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
-  'apps/api/src/modules/employment/late-view.ts#replayedCommandsOf': [
-    'apps/api/src/modules/employment/field-origin-store.ts#sameValue',
-    'apps/api/src/modules/employment/late-forward.ts#LATE_COMMAND_SEQ',
-    '#codeValues',
-    '#comparePosition',
-    '#viewPredecessorOf',
-  ],
-  'apps/api/src/modules/employment/late-view.ts#viewPredecessorOf': ['#comparePosition'],
-  'apps/api/src/modules/employment/late-view.ts#withdrawalOf': [
-    '#draftOf',
-    '#overrideKinds',
-    '#propagatedKinds',
-    'packages/domain/src/employment/field-origins.ts#createOriginFold',
+  'apps/api/src/modules/employment/late-window-visible.ts#rebuildFailureVisible': [
+    'apps/api/src/modules/employment/activation-store.ts#STALE_DEPARTED_FAILURE',
+    '#businessVisibleSql',
+    'apps/api/src/modules/employment/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/linkage-dependency.ts#assertPredecessorsSettled': [
     'apps/api/src/modules/employment/activation-store.ts#activationPredecessors',
@@ -8991,6 +8923,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
   ],
   'apps/api/src/modules/employment/retirement-views.ts#toRetirementItem': [
+    'apps/api/src/modules/employment/exit-queries.ts#projectedItem',
     'apps/api/src/modules/employment/exit-queries.ts#toItem',
     'apps/api/src/modules/employment/retirement-actions.ts#retirementRestoreActions',
     '#withoutLeaveOnly',
@@ -9278,14 +9211,12 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/routes.ts#route:POST /businesses/:id/activation/retry': [
     'apps/api/src/modules/employment/activation-service.ts#retryActivation',
-    'apps/api/src/modules/employment/context.ts#commandContext',
     'apps/api/src/modules/employment/context.ts#readContext',
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     'apps/api/src/modules/employment/context.ts#runWrite',
     'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
     'apps/api/src/modules/employment/exit-gate.ts#requireExitGate',
     'apps/api/src/modules/employment/exit-guards.ts#exitCommandGuard',
-    'apps/api/src/modules/employment/late-termination-disclosure.ts#assertRetryReceiptVisible',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     '#authorizeBusinessWrite',
     '#emptySubmitBody',

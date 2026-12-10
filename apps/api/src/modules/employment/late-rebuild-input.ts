@@ -478,6 +478,15 @@ const manualFieldsByRecord = (ids: readonly string[], fieldsOf: (id: string) => 
  * 在途候选数。向后更新的目标上限按“已落地的独立业务 + 在途候选”合计；超限与区间内记录超限同一口径记需重建，
  * 改期之前抛出、零写入（review r2 P2-4）。不能留给写入阶段抛裸的 PAYLOAD_TOO_LARGE，那样审批整体失败。
  */
+/** 迟到调动重建的失败明细只传样本与截断标记，不展开窗口对象：字段集合不随窗口结构扩展而变（F-641 第 7 轮 P2-10）。 */
+const replayRejected = (p: string, a: string, baseline: LateWindow) =>
+  rebuildRequired('迟到执行需重建，待 HR 处理', {
+    plannedEffectiveDate: p,
+    executionDate: a,
+    blockers: baseline.blockers,
+    truncated: baseline.truncated,
+  });
+
 /** 超限前的目标授权：已落地候选与在途候选的部门都要对操作人可见，否则整单拒绝（与未超限时同一回执）。 */
 async function authorizeCandidates(
   tx: Tx,
@@ -659,8 +668,7 @@ export async function readRebuildInput(
   const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
   // 来源在重建集合里、无法由最终前驱还原的命令（DEC-1125 A / B 类）：不自动重建。这里直接抛错而不是返回 undefined：
   // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
-  if (!replay)
-    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
+  if (!replay) throw replayRejected(p, a, baseline);
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
   const fieldsOf = (id: string) => foldedOf(grouped.get(id) ?? []);
   const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
