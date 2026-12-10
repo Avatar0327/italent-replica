@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -135,6 +136,14 @@ const blockedEnvironment = [
 
 async function captureHookEnvironments(seed: Record<string, string>) {
   const log = join(folder, `hooks-${uniqueSuffix()}.jsonl`);
+  // macOS 为进程设置本地化标记。用空环境对照，只排除系统生成的同一值。
+  const macEncoding =
+    process.platform === 'darwin'
+      ? spawnSync(process.execPath, ['-p', 'process.env.__CF_USER_TEXT_ENCODING ?? ""'], {
+          env: {},
+          encoding: 'utf8',
+        }).stdout?.trim()
+      : undefined;
   const hooks = Object.keys(hookEnvironment) as (keyof typeof hookEnvironment)[];
   const commands = Object.fromEntries(
     hooks.map((hook) => [
@@ -143,7 +152,9 @@ async function captureHookEnvironments(seed: Record<string, string>) {
         hook + uniqueSuffix(),
         `
         const { appendFileSync } = require('node:fs');
-        const keys = Object.keys(process.env).sort();
+        const keys = Object.keys(process.env).filter(
+          k => !(k === '__CF_USER_TEXT_ENCODING' && process.env[k] === ${JSON.stringify(macEncoding)})
+        ).sort();
         const values = Object.fromEntries(
           ${JSON.stringify(Object.keys(hookEnvironment[hook]))}.map(k => [k, process.env[k]])
         );
