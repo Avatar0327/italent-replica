@@ -172,7 +172,11 @@ const ITEM_OP = (method: string, path: string) => op(method, path, 'update');
 /** 新增 / 编辑明细在命令事务内经 authorizeFields → authorizeOrgFields 判组织对象写操作权（B1b，首次与重放都经过）。 */
 const ITEM_ORG_WRITE = (method: string, path: string, anchor: string): Evidence[] => [
   call(method, path, anchor),
-  { role: 'impl', unit: `${AUTH}#authorizeOrgFields`, anchor: 'await requireObjectWrite(bound.authorize, ctx, {' },
+  {
+    role: 'impl',
+    unit: `${AUTH}#authorizeOrgFields`,
+    anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
+  },
   HEAD_WRITE[1]!,
 ];
 function itemBtn(
@@ -646,7 +650,7 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
         { role: 'const', unit: `${POSITION_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
         ...OBJECT_CONST.slice(1),
         judge,
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'objectCode: POSITION'),
+        unitAt(POSITION_ITEMS, 'authorizePositionWrites', 'objectCode: POSITION'),
         HEAD_WRITE[1]!,
       ],
     },
@@ -667,8 +671,13 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
       at: [
         route,
         judge,
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'await authorizeItem(tx, deps, ctx,'),
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'scopeAllows(scope, { orgId })'),
+        unitAt(POSITION_ITEMS, 'positionButton', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(
+          POSITION_ITEMS,
+          'positionAnchors',
+          'await anchorsReachable(tx, deps, ctx, view, POSITION, lists.flat())',
+        ),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
         SCOPES,
       ],
     },
@@ -727,9 +736,9 @@ const establishmentWrite = (method: string, path: string, operation: string, cod
         route,
         apply,
         judge,
-        unitAt(EST_ITEMS, 'authorizeEstablishment', 'establishmentReachable(tx, deps, ctx, view, [change])'),
-        unitAt(EST_ITEMS, 'establishmentReachable', 'await authorizeItem(tx, deps, ctx,'),
-        unitAt(EST_ITEMS, 'establishmentReachable', 'scopeAllows(scope, { orgId })'),
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'establishmentAnchors(tx, deps, ctx, view, [change])'),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
         SCOPES,
       ],
     },
@@ -769,7 +778,11 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     head('POST', `${BASE}/:id/void`, 'authorizeHeadAction(tx, deps, ctx, {', 'authorizeHeadAction'),
   ],
   [`POST ${BASE}/:id/check`]: [
-    op('POST', `${BASE}/:id/check`, 'update', "const ctx = await objectContext(c, deps, OBJECT, 'update')"),
+    withFacts(
+      op('POST', `${BASE}/:id/check`, 'update', "const ctx = await objectContext(c, deps, OBJECT, 'update')"),
+      ['object:object.* 动作'],
+      [],
+    ),
     btn('POST', `${BASE}/:id/check`, 'EditAdjustOrgDetailBtn', 'detail', 'authorizeHeadAction'),
     head('POST', `${BASE}/:id/check`, 'authorizeHeadAction(tx, deps, ctx, {', 'authorizeHeadAction'),
   ],
@@ -788,15 +801,45 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     {
       perm: 'guard:orgAdjustment.item',
       facts: ['guard:orgAdjustment.item'],
-      note: '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；调动行逐行再走保存链',
+      note:
+        '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；' +
+        '组织对象字段写权（含停用的 enabled）与锚点随首提回执保存，重放用现权先判原范围再判原字段（DEC-1206）；' +
+        '调动行逐行再走保存链',
       at: [
         call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionScope(tx, deps, ctx, stored)'),
         {
           role: 'impl',
           unit: `${SUBMISSION}#authorizeSubmissionScope`,
-          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(',
+          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, orgIds);',
         },
         ORG_ROWS,
+        call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionFields(tx, deps, ctx, orgScope)'),
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeSubmissionFields`,
+          anchor: 'await authorizeStoredOrgFields(tx, deps, ctx, items);',
+        },
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeStoredOrgFields`,
+          anchor: "if (rows.some((row) => row.adjustType === 3)) keys.add('enabled');",
+        },
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeStoredOrgFields`,
+          anchor: 'await authorizeOrgFields(tx, deps, ctx, operation, [...keys]);',
+        },
+        {
+          role: 'impl',
+          unit: `${AUTH}#authorizeOrgFields`,
+          anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
+        },
+        call('POST', `${BASE}/:id/submit`, 'await rejudgeBasis(tx, deps, ctx, view, orgBasis);'),
+        unitAt(
+          'apps/api/src/modules/org-adjustment/judged-basis.ts',
+          'rejudgeBasis',
+          'await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));',
+        ),
       ],
     },
     ...submitGuards,
@@ -827,7 +870,7 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       ITEM_ORG_WRITE(
         'POST',
         ITEMS,
-        "authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input)),",
+        "await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));",
       ),
     ),
     ...ENTRIES.map(([entry, object, code, level]) =>

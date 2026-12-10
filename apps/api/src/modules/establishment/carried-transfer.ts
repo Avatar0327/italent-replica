@@ -65,7 +65,8 @@ export async function carryEstablishment(
   const base = await employmentCapacityContext(tx, ctx);
   const sourceId = source.departmentId;
   if (!sourceId || !target.departmentId) throw new AppError('VALIDATION_FAILED', '带编调动必须有调出和调入部门');
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
+  // 组织调整执行组按设计生效日 E 写入，晚跑也不顺延到执行日（§5.7，P2-4）；手工调动仍按当天即时校验
+  const today = ctx.orgAdjustmentGroup ? effectiveDate : tenantLocalDate(ctx.now, ctx.timezone);
   const orgIds = [sourceId, target.departmentId];
   const records = await findCarriedCandidates(tx, ctx.tenantId, orgIds, effectiveDate, today);
   const sourcesAtLevel = records.filter(({ orgId }) => orgId === sourceId);

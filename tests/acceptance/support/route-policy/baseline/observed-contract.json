@@ -1948,7 +1948,6 @@
         ],
         "scope": [
           "checkScope",
-          "creator scope",
           "employment scope",
           "scope.all",
           "scopeSql",
@@ -5255,7 +5254,14 @@
       "module": "command-result",
       "primitives": {
         "guard": [
-          "command.result.registered"
+          "command.result.registered",
+          "command.result.retryActivation"
+        ],
+        "scope": [
+          "employment scope",
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
         ]
       }
     },
@@ -8110,6 +8116,38 @@
       }
     },
     "GET /api/tenant/establishment/capacities/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "establishment",
+      "primitives": {
+        "fieldsOut": [
+          "trimWithFields / trimSubset"
+        ],
+        "object": [
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationEstablishment:view"
+        ],
+        "scope": [
+          "establishment visible*/check*",
+          "requestScope"
+        ]
+      }
+    },
+    "GET /api/tenant/establishment/capacities/:id/versions": {
       "edge": {
         "anonymous": {
           "code": "UNAUTHENTICATED",
@@ -29536,6 +29574,7 @@
           "orgAdjustment.head"
         ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [

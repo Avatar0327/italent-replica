@@ -105,15 +105,18 @@ it('P2-1 生成：停用行的转移目标无任职写入范围，有无唯一�
   expect(outcomes[1]).toEqual(outcomes[0]);
 });
 
-it('P2-2 终审后撤掉停用行自身目标 B、并改名 C 的匹配职位：先报范围外，不报基线变化', async () => {
+it('P2-2 终审后撤掉停用行自身目标、并改名 C 的匹配职位：先报范围外，不报基线变化', async () => {
   const { w, e1, e2 } = await populated('r3-p22');
+  const target = await w.orgOn('停用行目标', w.b, '2020-01-01');
   const c = await w.orgOn('目标丙', w.b, '2020-01-01');
+  await w.position(target, '职位甲');
+  await w.position(target, '职位乙');
   const cSrc = await w.position(c, '职位甲');
   await w.position(c, '职位乙');
-  await ok(await w.addStop(), 201);
+  await ok(await w.addStop({ transferTo: { orgId: target } }), 201);
   for (const id of [e1, e2]) await ok(await retarget(w, (await mineOf(w, id)).id, { department: { orgId: c } }));
   await w.approve();
-  w.access.org = only(w.a, w.src, w.sub, c);
+  w.access.org = only(w.a, w.b, w.src, w.sub, c);
   await w.editPosition(cSrc.id, { name: '改名后的职位' });
   await w.run();
   expect((await w.transfers()).map((r) => r.execution_reason)).toEqual([

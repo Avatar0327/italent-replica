@@ -38,7 +38,13 @@ import {
 } from '../permission/module-route-access.js';
 import { getModuleViewableFields, scopeSql } from '../permission/module-access.js';
 import { validIsoDate } from '../org/read-model.js';
-import { listCapacities, readCapacity, type CapacityRecord } from './capacity-read.js';
+import {
+  findCapacityAt,
+  listCapacities,
+  readCapacity,
+  readCapacityVersions,
+  type CapacityRecord,
+} from './capacity-read.js';
 import { capacityContext } from '../permission/module-capacity-authorization.js';
 import { createCapacity, updateCapacity } from './capacity-service.js';
 import {
@@ -256,6 +262,16 @@ function registerCapacities(router: Hono<TenantEnv>, deps: TenantRouteDeps): voi
     const result = await withTenant(deps.db, ctx.tenantId, (tx) => visibleCapacity(tx, ctx, scope, id, asOf));
     return c.json((await trimCapacities(deps, ctx, [result]))[0]);
   });
+  router.get(`${BASE}/capacities/:id/versions`, async (c) => {
+    const ctx = await objectContext(c, deps, OBJECT);
+    const id = uuidParam(c);
+    const scope = await requestScope(c, deps, ctx, OBJECT);
+    const items = await withTenant(deps.db, ctx.tenantId, async (tx) => {
+      const object = await checkCapacity(tx, ctx, scope, id);
+      return readCapacityVersions(tx, object);
+    });
+    return c.json({ items: await trimCapacities(deps, ctx, items, { includeEnded: true }) });
+  });
   router.post(`${BASE}/capacities`, async (c) => {
     const ctx = await objectContext(c, deps, OBJECT, 'create', revision(c));
     const input = await parseBody(c, capacity);
@@ -452,15 +468,26 @@ async function visibleCapacity(tx: Tx, ctx: { tenantId: string }, scope: ModuleS
 async function visibleCopyJob(tx: Tx, ctx: { tenantId: string }, scope: ModuleScope, id: string, asOf: string) {
   const record = await readCopyJob(tx, ctx.tenantId, id);
   for (const capacityId of record.capacityIds) {
-    const capacity = await readCapacity(tx, ctx.tenantId, capacityId, asOf);
-    visible(scope, capacity.orgId, '复制任务不存在', record.createdBy);
+    const source = await findCapacityAt(tx, ctx.tenantId, capacityId, asOf);
+    if (!source) throw new AppError('NOT_FOUND', '复制任务不存在');
+    visible(scope, source.object.orgId, '复制任务不存在', record.createdBy);
+    if (hasCreatorScope(scope)) {
+      const creator = await creatorOf(
+        tx,
+        ctx.tenantId,
+        capacityId,
+        'establishment.capacity.create',
+        'establishment-capacity',
+      );
+      visible(scope, source.object.orgId, '复制任务不存在', creator);
+    }
   }
   return record;
 }
 
 async function checkCapacity(tx: Tx, ctx: { tenantId: string }, scope: ModuleScope, id: string) {
   const [record] = await tx
-    .select({ orgId: establishmentObjects.orgId })
+    .select()
     .from(establishmentObjects)
     .where(and(eq(establishmentObjects.tenantId, ctx.tenantId), eq(establishmentObjects.id, id)))
     .limit(1);
@@ -473,13 +500,22 @@ async function checkCapacity(tx: Tx, ctx: { tenantId: string }, scope: ModuleSco
       ? await creatorOf(tx, ctx.tenantId, id, 'establishment.capacity.create', 'establishment-capacity')
       : undefined,
   );
+  return record;
 }
 
-async function trimCapacities(deps: TenantRouteDeps, ctx: TenantContext, items: readonly CapacityRecord[]) {
+async function trimCapacities(
+  deps: TenantRouteDeps,
+  ctx: TenantContext,
+  items: readonly CapacityRecord[],
+  { includeEnded = false } = {},
+) {
   const fields = await getModuleViewableFields(deps, ctx, OBJECT);
   if (!fields) return items;
   const pick = (row: object) => Object.fromEntries(Object.entries(row).filter(([key]) => fields.has(key)));
-  return items.map((item) => pick({ ...item, subdivisions: item.subdivisions.map(pick) }));
+  return items.map((item) => ({
+    ...pick({ ...item, subdivisions: item.subdivisions.map(pick) }),
+    ...(includeEnded ? { ended: item.ended } : {}),
+  }));
 }
 
 async function visibleScheme(tx: Tx, ctx: { tenantId: string }, scope: ModuleScope, id: string, asOf: string) {
