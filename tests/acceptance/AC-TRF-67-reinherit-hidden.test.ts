@@ -102,7 +102,8 @@ async function originsOf({ s, late, read }: Awaited<ReturnType<typeof scene>>) {
   const ledger = (await landingState(database().db, s.w.tenant.id, s.person.id)).origins
     .filter(({ id }) => id === late.id)
     .map(({ field, kind }) => ({ field, kind }));
-  const normalized = JSON.parse(JSON.stringify({ body, ledger }).replaceAll(UUID, '<id>')) as typeof body & {
+  const normalized = JSON.parse(JSON.stringify({ body, ledger }).replaceAll(UUID, '<id>')) as {
+    body: typeof body;
     ledger: typeof ledger;
   };
   const place = normalized.body.fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;

@@ -31,15 +31,22 @@ describe('AC-TRF-68 第 5 轮 P2-1：受限读者的字段来源元数据不随�
   it.each([
     ['H 可见、D 不可见', { elsewhere: true } as const, (x: Scene) => [x.from, x.to]],
     ['H、D 都不可见（D 与 L 前驱同值）', { place: '原地点' } as const, (x: Scene) => [x.to]],
-  ])('%s：有 D / 无 D 的字段来源整个 HTTP 返回逐字相同（含 at）', async (name, landed, readerOrgs) => {
-    const label = `f640-r5-1-${name.length}`;
-    const bareScene = await operatorScene(db(), `${label}-bare`, true, false, 'none', false);
-    const bare = await originsView(bareScene, `${label}-bare`, readerOrgs(bareScene));
-    const dScene = await operatorScene(db(), `${label}-d`, true, false, 'none', landed);
-    const withD = await originsView(dScene, `${label}-d`, readerOrgs(dScene));
-    expect(withD.body.fields.some(({ origin }) => origin !== null), '前提：来源行存在').toBe(true);
-    expect(withD.whole).toEqual(bare.whole);
-  }, 240_000);
+  ])(
+    '%s：有 D / 无 D 的字段来源整个 HTTP 返回逐字相同（含 at）',
+    async (name, landed, readerOrgs) => {
+      const label = `f640-r5-1-${name.length}`;
+      const bareScene = await operatorScene(db(), `${label}-bare`, true, false, 'none', false);
+      const bare = await originsView(bareScene, `${label}-bare`, readerOrgs(bareScene));
+      const dScene = await operatorScene(db(), `${label}-d`, true, false, 'none', landed);
+      const withD = await originsView(dScene, `${label}-d`, readerOrgs(dScene));
+      expect(
+        withD.body.fields.some(({ origin }) => origin !== null),
+        '前提：来源行存在',
+      ).toBe(true);
+      expect(withD.whole).toEqual(bare.whole);
+    },
+    240_000,
+  );
 
   it('有权者（看全部）：来源时间照旧返回真实值', async () => {
     const x = await operatorScene(db(), 'f640-r5-1-auth', true, false, 'none', { elsewhere: true });

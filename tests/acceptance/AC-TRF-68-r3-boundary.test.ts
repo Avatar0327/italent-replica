@@ -125,7 +125,10 @@ describe('AC-TRF-68 第 3 轮 P2-3：隐藏的已落地目标不改变 L 的公�
     expect(withD).toEqual(bare);
     expect(await x.failures()).toEqual([]);
     expect(await bareScene.failures()).toEqual([]);
-    expect((await x.business()).record?.fields).toMatchObject({ departmentId: x.to, place: '原地点' });
+    expect(((await x.business()).record as { fields: unknown } | null)?.fields).toMatchObject({
+      departmentId: x.to,
+      place: '原地点',
+    });
     expect((await x.w.business(x.landedId!)).fields).toMatchObject({ departmentId: x.from, place: '原地点' });
   }, 240_000);
 
