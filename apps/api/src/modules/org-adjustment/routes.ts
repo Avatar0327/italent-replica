@@ -43,7 +43,7 @@ import {
   type ItemAuthorization,
 } from './access.js';
 import { rebaseAll, rebaseItem } from './baseline.js';
-import { foldHiddenError, foldHiddenRowIssues, trimIssues, trimError } from './envelope.js';
+import { capIssues, foldHiddenError, foldHiddenRowIssues, trimIssues, trimError } from './envelope.js';
 import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
 import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
 import { registerReadRoutes } from './read-routes.js';
@@ -621,7 +621,9 @@ async function trimCheck<T extends { readonly errors: readonly object[] }>(
   ctx: ScopeBusinessContext,
   result: T,
   hidden: ReadonlySet<string>,
-): Promise<T> {
+): Promise<T & { truncated?: true }> {
   const folded = foldHiddenRowIssues(result.errors, hidden);
-  return { ...result, errors: trimIssues(folded, await getModuleViewableFields(deps, ctx, OBJECT)) };
+  const trimmed = trimIssues(folded, await getModuleViewableFields(deps, ctx, OBJECT));
+  // 截断在折叠之后算：隐藏问题的条数不经 truncated 外露
+  return { ...result, ...capIssues(trimmed) };
 }

@@ -84,13 +84,39 @@ export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hidd
   return [...issues.filter((issue) => !isHidden(issue)), summary];
 }
 
-/** 错误 details 里的 `items` 同样折叠隐藏行（缩小调整范围的 400 等，F-343 ⑤）；没有 `items` 或没有隐藏行问题原样返回。 */
+/** 信封最多 CHECK_LIMIT 条；超出标 truncated。必须在折叠隐藏行与裁剪之后调用，隐藏问题的条数不经截断外露（DEC-1016）。 */
+export const CHECK_LIMIT = 200;
+
+export function capIssues<T>(issues: readonly T[]) {
+  return { errors: issues.slice(0, CHECK_LIMIT), ...(issues.length > CHECK_LIMIT && { truncated: true }) };
+}
+
+const BASELINE_STALE = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
+
+/**
+ * 错误 details 里的 `items` 同样折叠隐藏行（缩小调整范围的 400 等，F-343 ⑤）；没有 `items` 或没有隐藏行问题原样返回。
+ * 顶层状态 / 原因 / 文案取自第一条问题时随折叠重算（DEC-1149⑦）：首条是隐藏行问题就改取折叠后的首条；
+ * 基线变化（409）折叠后一条公开的都不剩，改成与其它隐藏问题同形的 400 汇总，不让状态码区分隐藏问题的种类。
+ */
 export function foldHiddenError(error: unknown, hiddenItemIds: ReadonlySet<string>): unknown {
   if (!(error instanceof AppError) || !error.details || typeof error.details !== 'object') return error;
   const details = error.details as Issue;
   if (!Array.isArray(details.items)) return error;
-  const items = foldHiddenRowIssues(details.items as Issue[], hiddenItemIds);
-  return new AppError(error.code, error.message, { ...details, items });
+  const original = details.items as Issue[];
+  const items = foldHiddenRowIssues(original, hiddenItemIds);
+  const folded = items.length !== original.length || items.some((item, i) => item !== original[i]);
+  const first = items[0] as { reason?: string; message?: string } | undefined;
+  const topFromFirst = details.reason === (original[0] as Issue | undefined)?.reason;
+  const publicLeft = items.some((item) => (item as Issue).reason !== HIDDEN_ROW_INVALID);
+  if (!folded || !first || !topFromFirst) return new AppError(error.code, error.message, { ...details, items });
+  if (error.code === 'CONFLICT' && details.reason === BASELINE_STALE && !publicLeft)
+    return new AppError('VALIDATION_FAILED', first.message ?? error.message, {
+      ...details,
+      reason: first.reason,
+      items,
+    });
+  if (error.code !== 'VALIDATION_FAILED') return new AppError(error.code, error.message, { ...details, items });
+  return new AppError(error.code, first.message ?? error.message, { ...details, reason: first.reason, items });
 }
 
 /** 校验类错误的 details：`items` 逐条裁剪；顶层 `orgIds` / `orgId` 与头 / 明细问题同口径。其它错误原样返回。 */
@@ -99,8 +125,10 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
   const hidden = hideUsedCode({ message: error.message, details: error.details }, viewable);
   const message = hidden.message as string;
   let details = hidden.details as Issue;
-  if (Array.isArray(details.items))
-    details = { ...details, items: trimIssues(details.items as Issue[], viewable, initiator) };
+  if (Array.isArray(details.items)) {
+    const { errors, truncated } = capIssues(trimIssues(details.items as Issue[], viewable, initiator));
+    details = { ...details, items: errors, ...(truncated && { truncated }) };
+  }
   // 顶层组织 ID 随命中的字段（缺省目标组织）；带 field 的 `orgIds` 同样按该字段判，不带 field 的是头问题。
   const fields = sourceFields(details, initiator);
   if (!sees(viewable, ...fields)) details = without(details, 'orgId');
