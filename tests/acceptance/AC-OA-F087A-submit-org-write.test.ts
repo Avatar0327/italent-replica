@@ -45,6 +45,32 @@ const UPDATE_CASES = [
   { label: '停用', item: stop, field: 'enabled', itemField: 'adjustType' },
 ] as const;
 
+async function submittedThenEdited(field: 'name' | 'enabled') {
+  const w = await flowWorld(testDb().db, `f087a-original-${field}`);
+  const target = await w.org(`下级${randomUUID()}`, w.a);
+  const view = await w.created();
+  const original = field === 'name' ? rename(target, { shortName: '保留简称' }) : stop(target);
+  const item = (await w.item(view.id, original)).items[0]!;
+  await w.item(view.id, rename(w.a, { name: undefined, addEmployment: undefined, shortName: '对照简称' }));
+  const request = { ifMatch: await w.revisionOf(view.id), body: {}, idempotencyKey: randomUUID() };
+  const send = () => w.call('POST', `${BASE}/${view.id}/submit`, request);
+  const first = await send();
+  expect(first.status, await first.clone().text()).toBe(200);
+  const receipt: unknown = await first.json();
+  expect(receipt).not.toHaveProperty('authorized');
+
+  const withdrawn = await w.withdraw(view.id);
+  expect(withdrawn.status, await withdrawn.clone().text()).toBe(200);
+  const edited =
+    field === 'name'
+      ? await w.patchItem(view.id, item.id, { name: null, addEmployment: null })
+      : await w.deleteItem(view.id, item.id);
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  const rows = await w.rows(view.id);
+  expect(rows.every((row) => row.name === null && row.adjust_type !== 3)).toBe(true);
+  return { w, view, request, send, receipt };
+}
+
 describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
   it.each(UPDATE_CASES)(
     '$label 明细保存后撤 $field 权：提交 403，恢复后同请求成功',
@@ -81,6 +107,32 @@ describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
       await expectFieldDenied(w, send, field, itemField);
     },
   );
+
+  it.each(['name', 'enabled'] as const)(
+    'AC-OA-F087A P2-2：首提交判过 %s，明细移除后撤权仍拒绝同键重放',
+    async (field) => {
+      const { w, view, send, receipt } = await submittedThenEdited(field);
+      const before = await w.state(view.id);
+      const allowed = await send();
+      expect(allowed.status, await allowed.clone().text()).toBe(200);
+      expect(await allowed.json()).toEqual(receipt);
+      await expectFieldDenied(w, send, field, 'shortName');
+      expect(await w.state(view.id)).toEqual(before);
+    },
+  );
+
+  it('AC-OA-F087A P2-2：原停用行已删除，原锚点失权优先于字段失权且与不存在的申请单同回执', async () => {
+    const { w, send, request } = await submittedThenEdited('enabled');
+    w.access.org = only(w.a);
+    const withoutFieldDenial = await send();
+    w.access.deniedFields = new Set(['enabled', 'orgItems.shortName']);
+    const missing = await w.call('POST', `${BASE}/${randomUUID()}/submit`, {
+      ...request,
+      idempotencyKey: randomUUID(),
+    });
+    await expectSameDeniedResponse(withoutFieldDenial, missing.clone(), 404, 'NOT_FOUND');
+    await expectSameDeniedResponse(await send(), missing, 404, 'NOT_FOUND');
+  });
 
   it('隐藏行（涉及的组织在组织范围外）：收回 name 写权与未收回时同为不存在的 404，与随机单据 ID 逐字节相同', async () => {
     const w = await flowWorld(testDb().db, 'f087a-submit-hidden');
