@@ -116,20 +116,21 @@ describe('AC-OA-35 人员部分', () => {
   it('A 执行失败：人员行 DEPENDENCY_FAILED，不写任职', async () => {
     const w = await transferWorld(testDb().db, 'oa35-dependency');
     const mover = await w.staff(w.a);
+    const parent = await w.org('ZZ_待撤权上级', w.a);
     const view = await w.created(w.headBody({ adjustmentRange: [w.a] }));
-    const created = await w.item(view.id, newOrg(w.a, { name: 'ZZ_同单必败组织' }));
+    const created = await w.item(view.id, newOrg(parent, { name: 'ZZ_同单必败组织' }));
     await w.transfer(view.id, w.transferBody(mover, { itemId: created.items[0]!.id }));
     await w.submitted(view.id);
     await w.acted(view.id, w.hrbp, 'approve');
     await w.acted(view.id, w.head, 'approve');
-    // 申请人组织层范围收窄到只剩另一个组织：新建 A 的上级不再在范围内 → A 失败
-    w.access.org = only(w.b);
+    // 保留单头所选组织，只撤回新建 A 的上级组织范围，令 A 在逐组执行时失败。
+    w.access.org = only(w.a);
 
     await w.run();
 
     const [org] = [...(await w.outcomes(view.id)).values()];
     const [row] = await w.transferRows(view.id);
-    expect(org).toMatchObject({ execution_result: 2 });
+    expect(org).toMatchObject({ execution_result: 2, execution_reason: 'APPLICANT_OUT_OF_SCOPE' });
     expect(row).toMatchObject({
       execution_result: 2,
       execution_reason: 'DEPENDENCY_FAILED',
