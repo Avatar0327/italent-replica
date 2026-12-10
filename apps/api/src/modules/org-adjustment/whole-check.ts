@@ -8,9 +8,10 @@ import { WholeCheckError } from './envelope.js';
 import { assertNoMovedReference } from './position-moves.js';
 import { assertWorldBaselines } from './baseline.js';
 import { liveTransfers, type ItemWorld } from './item-tree.js';
-import type { WritePlan } from './write-plan.js';
+import { documentTree, type WritePlan } from './write-plan.js';
 import { checkWorld } from './service.js';
 import { assertTransferBaselines } from './transfer-check.js';
+import { sameDayEntryIds } from './transfer-items-store.js';
 import { assertNoLaterEstablishmentVersions, type ReadableObjects } from './later-versions.js';
 
 /** `e3: false`：不判 E3（审批中的普通编辑不提前触发整单 E3，提交 / 重提 / 同意仍判，P2-1）。 */
@@ -39,19 +40,32 @@ export async function assertWhole(
     stops.map((item) => item.targetOrgId!),
     date,
     readable,
-    writePlan(world),
+    await writePlan(tx, world),
   );
 }
 
-/** 整单里会在生效日写编制的行：普通增减编与带编调动（来源取行基线任职的部门，目标为既有组织）。 */
-function writePlan(world: ItemWorld): WritePlan {
+/**
+ * 整单里会在生效日写编制的行：普通增减编与带编调动（来源取行基线任职的部门，目标为既有组织）。与执行同一口径：
+ * 祖先回退按叠上本单换上级的生效树找，同日入职就地改的行不写编制、不计（第 3 轮 P2-8）。
+ */
+async function writePlan(tx: Tx, world: ItemWorld): Promise<WritePlan> {
   const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  const carried = liveTransfers(world).filter(
+    (row) => row.withEstablishment && !(row.departmentItemId && staged.has(row.departmentItemId)),
+  );
+  const sameDay = await sameDayEntryIds(
+    tx,
+    world.tenantId,
+    carried.map((row) => row.id),
+    world.view.effectiveDate,
+  );
   return {
     adjustOrgIds: world.establishments.flatMap((row) =>
       row.operation === 2 && row.orgId && !row.orgItemId ? [row.orgId] : [],
     ),
-    carried: liveTransfers(world)
-      .filter((row) => row.withEstablishment && !(row.departmentItemId && staged.has(row.departmentItemId)))
+    carried: carried
+      .filter((row) => !sameDay.has(row.id))
       .map((row) => ({ sourceId: world.transferSources.get(row.id) ?? null, targetId: row.departmentId })),
+    tree: documentTree(world.items, world.establishments),
   };
 }
