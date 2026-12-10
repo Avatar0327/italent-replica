@@ -40,6 +40,7 @@ import {
   revision,
   queryDate,
   runWrite,
+  commandContext,
   uuidParam,
   requireEmployeeInScope,
   requireEmploymentScope,
@@ -90,6 +91,7 @@ import {
   updateEmploymentBusiness,
 } from './write-service.js';
 import { retryActivation } from './activation-service.js';
+import { assertRetryReceiptVisible } from './late-termination-disclosure.js';
 import { listActivationTodos } from './activation-store.js';
 import { transitionEmployment } from './transitions.js';
 import { requireEmploymentTransitionWrite } from './transition-access.js';
@@ -838,6 +840,14 @@ function registerActivation(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     await requireEmploymentWrite(ctx, 'update', {}, 'Employment.RetryActivation');
     const current = await authorizeBusinessWrite(deps, ctx, id);
     const exit = isExitKind(current.kind);
+    const guard = exit
+      ? exitCommandGuard(deps, ctx, 'retry', { employeeId: current.employeeId, kind: current.kind }, { businessId: id })
+      : sameOrderScopeGuard(deps, ctx, {
+          ...transferReceiptNames(current.kind),
+          lock: { businessId: id, allHeads: current.kind === 'transfer' }, // 重建可能写其他任职头（F-036 §6.3）
+          writeScope: { businessId: id, employeeId: current.employeeId },
+          authorize: (_tx, scoped) => requireEmploymentWrite(scoped, 'update', {}, 'Employment.RetryActivation'),
+        });
     return runWrite(
       c,
       deps,
@@ -852,23 +862,16 @@ function registerActivation(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             business: await lockEmploymentBusiness(tx, context, id),
           });
         await retryActivation(tx, context, id, current.employeeId);
-        return { status: 200, body: await requireSavedBusiness(tx, context, id) };
+        const body = await requireSavedBusiness(tx, context, id);
+        await assertRetryReceiptVisible(tx, context, body);
+        return { status: 200, body };
       },
       {
-        guard: exit
-          ? exitCommandGuard(
-              deps,
-              ctx,
-              'retry',
-              { employeeId: current.employeeId, kind: current.kind },
-              { businessId: id },
-            )
-          : sameOrderScopeGuard(deps, ctx, {
-              ...transferReceiptNames(current.kind),
-              lock: { businessId: id, allHeads: current.kind === 'transfer' }, // 重建可能写其他任职头（F-036 §6.3）
-              writeScope: { businessId: id, employeeId: current.employeeId },
-              authorize: (_tx, scoped) => requireEmploymentWrite(scoped, 'update', {}, 'Employment.RetryActivation'),
-            }),
+        guard: {
+          ...guard,
+          replayed: async (tx, replay) =>
+            assertRetryReceiptVisible(tx, await commandContext(tx, deps, ctx), replay.body),
+        },
       },
     );
   });

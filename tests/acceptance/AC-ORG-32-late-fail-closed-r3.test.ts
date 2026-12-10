@@ -14,7 +14,6 @@ import { activationWorld, type ActivationWorld } from './AC-TRF-activation-suppo
 import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
-const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
 const revisionOf = async (w: ActivationWorld, employeeId: string) => (await w.session.getEmployee(employeeId)).revision;
 const managerOf = async (w: ActivationWorld, hireId: string) => (await w.business(hireId)).fields.directManagerId;
 
@@ -38,34 +37,7 @@ async function snapshot(w: ActivationWorld, employeeId: string) {
   };
 }
 
-async function expectRebuildRequired(
-  w: ActivationWorld,
-  late: { id: string },
-  blockerIds: readonly string[],
-  window: { planned: string; execution: string },
-  failures = 1,
-) {
-  expect((await w.business(late.id)).activation).toMatchObject({
-    status: 'failed',
-    failureReason: REBUILD_REQUIRED,
-    failureCount: failures,
-  });
-  expect((await w.todos()).find((item) => item.id === late.id)?.activation).toMatchObject({
-    status: 'failed',
-    failureReason: REBUILD_REQUIRED,
-  });
-  const failed = (await w.auditEvents(late.id)).filter((event) => event.action === 'employment.activation.failed');
-  expect(failed).toHaveLength(failures);
-  const last = failed.at(-1)!;
-  expect(last.after).toMatchObject({
-    reason: REBUILD_REQUIRED,
-    detail: { plannedEffectiveDate: window.planned, executionDate: window.execution },
-  });
-  const blockers = (last.after!.detail as { blockers: { id: string }[] }).blockers.map((item) => item.id);
-  expect(blockers.sort()).toEqual([...blockerIds].sort());
-}
-
-it('S2-P2-01 已顺延未落地的申请同日再执行：S5′ 起 T1 带着未落地的 T2 直接落地，T2 因组织调整已被重建过一次而需重建', async () => {
+it('S2-P2-01 已顺延未落地的申请同日再执行：T1 带着未落地的 T2 直接落地，T2 随后第二次重建同样落地（S6′）', async () => {
   const w = await activationWorld(database().db, 'org32r3deferred');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -85,21 +57,26 @@ it('S2-P2-01 已顺延未落地的申请同日再执行：S5′ 起 T1 带着未
   const before = await snapshot(w, person.employee.id);
   expect(before.records.map((r) => r.kind)).toEqual(['hire', 'org_adjustment']);
   // F-036 S3′（DEC-278②）：原先带人工覆盖的组织调整让两笔都记 REBUILD_REQUIRED；现在它可重建。
-  // 同日调度（S5′）：T1 的区间含未落地的 T2 与可重建的组织调整，不再需重建——T1 先落地并重建组织调整，T2 作为在途申请
-  // 按值匹配（工作地 T2 与前驱值不同，不命中）。T2 随后按自己的原计划区间 [10-07, 10-10) 复核，区间里的组织调整已被 T1
-  // 重建过一次，第二次重建属于 S6′，此前维持 fail-closed。
+  // 同日调度（S5′）：T1 的区间含未落地的 T2 与可重建的组织调整，T1 先落地并重建组织调整。S6′（去掉条件 g，设计 §6.8）：
+  // T2 随后按自己的原计划区间 [10-07, 10-10) 复核，区间里的组织调整已被 T1 重建过一次，第二次重建同样自动完成，
+  // T2 也落地——原先记 REBUILD_REQUIRED、HR 重试仍失败。
   expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
-    activated: [t1.id],
-    failed: [t2.id],
+    activated: [t1.id, t2.id],
+    failed: [],
     errors: [],
   });
-  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
-  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
-  // HR 重试 T2：区间里的组织调整仍是被 T1 重建过的版本，继续需重建；T1 不受影响。
-  const retriedT2 = await w.retry(t2, '2026-10-10T04:00:00Z');
-  expect(retriedT2.status, await retriedT2.clone().text()).toBe(200);
-  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' }, 2);
-  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
+  for (const target of [t1, t2])
+    expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.todos()).map((item) => item.id)).toEqual([]);
+  // 两笔都排在窗口内的组织调整之后（按实际执行日 10-10），组织调整保持落地前的值。
+  const landed = await w.session.records(person.employee.id, '2026-10-10');
+  expect(landed.map((r) => r.id)).toEqual([person.hire.id, adjustment.id, t1.id, t2.id]);
+  expect(landed.find((r) => r.id === t2.id)).toMatchObject({ effectiveDate: '2026-10-10', fields: { place: 'T2' } });
+  expect(landed.find((r) => r.id === adjustment.id)?.fields.place).toBe(adjustment.fields.place);
+  // 已生效的 T2 不能再重试，也不再产生任何写入。
+  const settled = await snapshot(w, person.employee.id);
+  expect((await w.retry(t2, '2026-10-10T04:00:00Z')).status).toBe(409);
+  expect(await snapshot(w, person.employee.id)).toEqual(settled);
 });
 
 // 设计 §10.2 条件 e（S4′ 起不再挡）：窗口内的组织调整生成后，HR 更正了当时仍是当前记录的入职，留下一条来源在前、
@@ -174,9 +151,9 @@ it('S2-P2-01 条件 e（S4′）：已顺延未落地的申请，区间内有要
 
 // 第 3 轮（第 2 轮审查 P2-6）：已顺延但未落地的 T2，最新载荷日已是执行当天；它的原计划区间 [10-07, 10-10) 里留有
 // 要重放的传播命令。S4′ 起传播命令不再挡；S5′ 起 T1 窗口里的独立业务 T2 也不再挡，T1 先落地并重建组织调整，
-// 更正值由 T1 的重建重放保住；T2 随后因组织调整已被重建过一次而需重建（S6′ 才开放第二次重建）。
+// 更正值由 T1 的重建重放保住；S6′ 起 T2 随后的第二次重建也自动完成，不再改动已重建好的组织调整。
 // 若段 ① 误取最新载荷日，T1 的区间为空，组织调整不会被重建，更正值就丢了：所以断言落地后组织调整仍是更正值。
-it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有要重放的传播命令 → T1 自动重建落地并保住更正值，T2 待第二次重建', async () => {
+it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有要重放的传播命令 → T1 自动重建落地并保住更正值，T2 第二次重建也落地且不改组织调整（S6′）', async () => {
   const w = await activationWorld(database().db, 'org32r3deferredreplay');
   const person = await w.hired();
   const t1 = await w.approve(await w.apply(person.employee.id, '2026-10-05', { place: 'T1' }), '2026-10-01T02:00:00Z');
@@ -200,12 +177,13 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
   expect(before.commands.filter(({ trigger }) => trigger !== 'materialize')).toHaveLength(1);
 
   expect(await w.runScheduler('2026-10-10T02:00:00Z')).toMatchObject({
-    activated: [t1.id],
-    failed: [t2.id],
+    activated: [t1.id, t2.id],
+    failed: [],
     errors: [],
   });
-  await expectRebuildRequired(w, t2, [adjustment.id], { planned: '2026-10-07', execution: '2026-10-10' });
-  expect((await w.business(t1.id)).activation).toMatchObject({ status: 'effective' });
+  for (const target of [t1, t2])
+    expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });
+  expect((await w.session.record(t2.id)).fields.place).toBe('T2');
   expect((await w.session.record(adjustment.id)).fields).toMatchObject({ place: '更正地点', remarks: '更正备注' });
   const landed = await landingState(w.db, w.session.tenant.id, person.employee.id);
   expect(
@@ -213,12 +191,10 @@ it('S2-P2-01 已顺延未落地的申请同日再执行，原计划区间内有�
     '备注：T1 按原区间重建，改接入职的更正值',
   ).toMatchObject({ kind: 'copy', source: person.hire.id, value: '更正备注' });
   expect((await w.session.record(t1.id)).fields.place).toBe('T1');
-  // 失败的 T2 不写任何东西：T2 的载荷与来源行仍只有申请时的那些。
   const placeRows = (s: typeof landed, id: string) =>
     s.origins.filter((row) => row.id === id && row.field === 'preset:place');
-  expect(landed.payloads.filter((row) => row.id === t2.id)).toEqual(before.payloads.filter((row) => row.id === t2.id));
-  expect(placeRows(landed, t2.id)).toEqual(placeRows(before, t2.id));
-  // 组织调整的工作地来源行：T1 首轮重建之前的行逐行保留（O 旧来源保留），其后只增 fallback + 入职更正值的 copy 两条。
+  // 组织调整的工作地来源行：T1 首轮重建之前的行逐行保留（O 旧来源保留），其后只增 fallback + 入职更正值的 copy 两条；
+  // T2 的第二次重建不再追加任何来源行（设计 §6.5.3 派生锚点：第二次重建不改值、不加版本、不加来源行）。
   const adjustmentBefore = placeRows(before, adjustment.id);
   expect(placeRows(landed, adjustment.id).slice(0, adjustmentBefore.length)).toEqual(adjustmentBefore);
   expect(placeRows(landed, adjustment.id).slice(adjustmentBefore.length)).toMatchObject([
