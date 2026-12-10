@@ -28,16 +28,13 @@ type Row = { fieldCode: string; value: unknown; origin: Record<string, unknown> 
 type OriginsBody = { fields: Row[] };
 
 /** 只把已知的对应夹具 ID 映射成角色名；映射表之外的 UUID 原样保留，两个世界里不一致就会被比出来。 */
-const mapKnown = (value: unknown, known: Record<string, string>) =>
-  JSON.parse(
-    Object.entries(known).reduce((text, [id, role]) => text.replaceAll(id, `<${role}>`), JSON.stringify(value)),
-  ) as unknown;
+const mapKnown = (body: string, known: Record<string, string>) =>
+  Object.entries(known).reduce((text, [id, role]) => text.replaceAll(id, `<${role}>`), body);
 
-/** 员工编号是每个世界各自生成的对应值：整个值映射成同一角色名，其余值原样保留。 */
-const withEmployeeNo = (body: OriginsBody, known: Record<string, string>) => {
-  const row = body.fields.find(({ value }) => typeof value === 'string' && /^EMP_[0-9a-f]{32}$/.test(value));
-  return row ? { ...known, [row.value as string]: 'employeeNo' } : known;
-};
+async function readOrigins(response: Response) {
+  const text = await response.text();
+  return { status: response.status, text, body: JSON.parse(text) as OriginsBody };
+}
 
 const placeRow = (body: OriginsBody) => body.fields.find(({ fieldCode }) => fieldCode === 'preset:place')!;
 
@@ -84,14 +81,12 @@ describe('AC-TRF-68 第 6 轮 P2-1 ① 延迟继承：来源业务 ID 不随隐�
       { scopes: { [EMP]: creatorScope(w.session.user.id) } },
       '2026-11-02T01:00:00Z',
     );
-    const read = async (path: string) => {
-      const response = await reader('GET', `${EMPLOYMENT}${path}`);
-      return { status: response.status, body: (await response.json()) as OriginsBody };
-    };
+    const read = async (path: string) => readOrigins(await reader('GET', `${EMPLOYMENT}${path}`));
     const known = {
       [w.hire.id]: 'H',
       [l.id]: 'L',
       [w.employee.id]: 'E',
+      [w.employee.code]: 'employeeNo',
       [w.from.id]: 'from',
       [w.to.id]: 'to',
       [w.position.id]: 'position',
@@ -109,15 +104,14 @@ describe('AC-TRF-68 第 6 轮 P2-1 ① 延迟继承：来源业务 ID 不随隐�
     const a = await bare.read(`/businesses/${bare.l.id}/field-origins`);
     const b = await withD.read(`/businesses/${withD.l.id}/field-origins`);
     expect(a.status).toBe(200);
+    expect(b.status).toBe(a.status);
     // 前提：台账里 L 的工作地来源是落地解析出来的 resolved，来源单是 H（受限读者的投影不改台账）
     expect(
       (await ledger(bare.w, bare.l.id)).find((row) => row.field === 'preset:place' && row.kind === 'resolved'),
     ).toMatchObject({
       source: bare.w.hire.id,
     });
-    expect(mapKnown(b.body, withEmployeeNo(b.body, withD.known))).toEqual(
-      mapKnown(a.body, withEmployeeNo(a.body, bare.known)),
-    );
+    expect(mapKnown(b.text, withD.known)).toBe(mapKnown(a.text, bare.known));
     // 原始 ID 的来源关系：受限读者的公开来源业务 ID 恒为 null（H 可读、D 不可读，但它随前驱变化，一律不给）
     for (const body of [a.body, b.body])
       expect(body.fields.flatMap(({ origin }) => (origin ? [origin.sourceBusinessId] : [])).filter(Boolean)).toEqual(
@@ -128,20 +122,21 @@ describe('AC-TRF-68 第 6 轮 P2-1 ① 延迟继承：来源业务 ID 不随隐�
   it('有权者（看全部）：来源业务 ID 仍是真实前驱，D 在链上时指向 D、没有时指向 H；台账原样', async () => {
     const bare = await world('auth-bare', false);
     const withD = await world('auth-d', true);
-    const source = async (x: Awaited<ReturnType<typeof world>>) => {
+    for (const [x, source] of [
+      [bare, bare.w.hire.id],
+      [withD, withD.d],
+    ] as const) {
       x.w.session.setNow('2026-11-02T01:00:00Z');
       const response = await x.w.session.request('GET', `/businesses/${x.l.id}/field-origins`);
       expect(response.status).toBe(200);
-      return placeRow((await response.json()) as OriginsBody).origin?.sourceBusinessId;
-    };
-    expect(await source(bare)).toBe(bare.w.hire.id);
-    expect(await source(withD)).toBe(withD.d);
-    expect(
-      (await ledger(withD.w, withD.l.id)).find((row) => row.field === 'preset:place' && row.kind === 'resolved'),
-    ).toMatchObject({
-      kind: 'resolved',
-      source: withD.d,
-    });
+      expect(placeRow((await response.json()) as OriginsBody)).toMatchObject({
+        value: '原地点',
+        origin: { kind: 'resolved', sourceBusinessId: source, reason: null, at: '2026-10-01T03:00:00.000Z' },
+      });
+      expect((await ledger(x.w, x.l.id, ['preset:place'])).filter(({ kind }) => kind === 'resolved')).toMatchObject([
+        { kind: 'resolved', source, value: '原地点', reason: null },
+      ]);
+    }
   }, 360_000);
 });
 
@@ -187,14 +182,13 @@ describe('AC-TRF-68 第 6 轮 P2-1 ② 同值确认：来源种类与原因不�
     const terms = [{ dimension: 'organization' as const, orgIds: [s.sales.id, s.market.id], personIds: [] }];
     rights.objectScopes = { [EMP]: { ...scope, terms } };
     rights.entryScope = rights.objectScopes[EMP];
-    const read = async (path: string) => {
-      const response = await api.request('GET', `${EMPLOYMENT}${path}`, { user: s.w.user.id, tenant: s.w.tenant.id });
-      return { status: response.status, body: (await response.json()) as OriginsBody };
-    };
+    const read = (path: string) =>
+      api.request('GET', `${EMPLOYMENT}${path}`, { user: s.w.user.id, tenant: s.w.tenant.id });
     const known = {
       [hire.id]: 'H',
       [late.id]: 'L',
       [s.person.id]: 'E',
+      [s.person.code]: 'employeeNo',
       [s.sales.id]: 'sales',
       [s.market.id]: 'market',
       [s.rd.id]: 'rd',
@@ -204,23 +198,22 @@ describe('AC-TRF-68 第 6 轮 P2-1 ② 同值确认：来源种类与原因不�
       ...(d ? { [d]: 'D' } : {}),
     };
     const ledgerOf = async () =>
-      (await landingState(db(), s.w.tenant.id, s.person.id)).origins
-        .filter(({ id }) => id === late.id)
-        .map(({ field, kind }) => ({ field, kind }));
+      (await landingState(db(), s.w.tenant.id, s.person.id)).origins.filter(
+        ({ id, field }) => id === late.id && field === 'preset:place',
+      );
     return { s, late, d, read, known, ledgerOf };
   }
 
   it('受限读者：有 / 无隐藏直办调动 D，来源接口整个 HTTP 返回逐字相同（含 kind、reason）', async () => {
     const bare = await world('bare', false);
     const withD = await world('d', true);
-    const a = await bare.read(`/businesses/${bare.late.id}/field-origins`);
-    const b = await withD.read(`/businesses/${withD.late.id}/field-origins`);
+    const a = await readOrigins(await bare.read(`/businesses/${bare.late.id}/field-origins`));
+    const b = await readOrigins(await withD.read(`/businesses/${withD.late.id}/field-origins`));
     expect(a.status).toBe(200);
+    expect(b.status).toBe(a.status);
     expect((await withD.read(`/businesses/${withD.d}`)).status, 'D 对读者不可见').toBe(404);
     expect(placeRow(a.body).value).toBe('原地点');
-    expect(mapKnown(b.body, withEmployeeNo(b.body, withD.known))).toEqual(
-      mapKnown(a.body, withEmployeeNo(a.body, bare.known)),
-    );
+    expect(mapKnown(b.text, withD.known)).toBe(mapKnown(a.text, bare.known));
   }, 360_000);
 
   it('有权者（看全部）：台账与来源接口保留真实的来源种类与原因', async () => {
@@ -228,10 +221,34 @@ describe('AC-TRF-68 第 6 轮 P2-1 ② 同值确认：来源种类与原因不�
     const bare = await world('auth-bare', false);
     const origin = async (x: Awaited<ReturnType<typeof world>>) => {
       const response = await x.s.w.request('GET', `/businesses/${x.late.id}/field-origins`);
+      expect(response.status).toBe(200);
       return placeRow((await response.json()) as OriginsBody).origin;
     };
-    expect(await origin(bare)).toMatchObject({ kind: 'hr-record', reason: 'same-value-confirmation' });
-    expect((await withD.ledgerOf()).length).toBeGreaterThan(0);
-    expect((await origin(withD))?.kind).toBeDefined();
+    expect(await origin(bare)).toMatchObject({
+      kind: 'hr-record',
+      reason: 'same-value-confirmation',
+      sourceBusinessId: null,
+      at: '2026-10-01T01:00:00.000Z',
+    });
+    expect(await origin(withD)).toMatchObject({
+      kind: 'inherit',
+      reason: null,
+      sourceBusinessId: withD.d,
+      at: '2026-10-12T01:00:00.000Z',
+    });
+    expect(await bare.ledgerOf()).toContainEqual({
+      id: bare.late.id,
+      field: 'preset:place',
+      kind: 'hr-record',
+      source: null,
+      value: '原地点',
+    });
+    expect(await withD.ledgerOf()).toContainEqual({
+      id: withD.late.id,
+      field: 'preset:place',
+      kind: 'inherit',
+      source: withD.d,
+      value: '原地点',
+    });
   }, 360_000);
 });

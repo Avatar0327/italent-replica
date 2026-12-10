@@ -28,26 +28,28 @@ export interface FieldOriginRowView {
   readonly suspended: boolean;
 }
 
-/** 展示名：取设计 §4.2 “来源种类”列；策略行 none / retain 与判定行 fallback / restore 不单独展示。 */
-const ORIGIN_LABELS: Readonly<Record<FieldOriginKind, string | null>> = {
-  inherit: '继承',
-  deferred: '延迟继承',
-  resolved: '延迟继承（落地）',
-  copy: 'HR / 系统保存',
-  'hr-input': 'HR / 系统保存',
-  'system-input': 'HR / 系统保存',
-  'employee-input': '员工本次输入',
-  'approval-edit': '审批节点编辑',
-  'hr-record': 'HR 补录',
-  'forward-update': '向后更新',
-  derive: '向后更新（引用派生）',
-  'derive-edit': '向后更新（引用派生）',
-  'sequence-sync': '序列同步',
-  'status-propagate': '状态传播',
-  none: null,
-  retain: null,
-  fallback: null,
-  restore: null,
+/** 新增来源种类时必须同时决定展示名（设计 §4.2）和元数据是否依赖真实前驱（§11.16）。 */
+const ORIGIN_PRESENTATION: Readonly<
+  Record<FieldOriginKind, { label: string | null; predecessor: boolean | typeof SAME_VALUE_CONFIRMATION }>
+> = {
+  inherit: { label: '继承', predecessor: true },
+  deferred: { label: '延迟继承', predecessor: false },
+  resolved: { label: '延迟继承（落地）', predecessor: true },
+  copy: { label: 'HR / 系统保存', predecessor: true },
+  'hr-input': { label: 'HR / 系统保存', predecessor: false },
+  'system-input': { label: 'HR / 系统保存', predecessor: false },
+  'employee-input': { label: '员工本次输入', predecessor: false },
+  'approval-edit': { label: '审批节点编辑', predecessor: false },
+  'hr-record': { label: 'HR 补录', predecessor: SAME_VALUE_CONFIRMATION },
+  'forward-update': { label: '向后更新', predecessor: false },
+  derive: { label: '向后更新（引用派生）', predecessor: false },
+  'derive-edit': { label: '向后更新（引用派生）', predecessor: false },
+  'sequence-sync': { label: '序列同步', predecessor: false },
+  'status-propagate': { label: '状态传播', predecessor: false },
+  none: { label: null, predecessor: false },
+  retain: { label: null, predecessor: false },
+  fallback: { label: null, predecessor: false },
+  restore: { label: null, predecessor: false },
 };
 
 type Shown = {
@@ -148,18 +150,12 @@ function shownWriter(state: ReturnType<OriginStates['get']>, landed: boolean) {
 }
 
 /**
- * 受限读者看到的“随前驱变化”的来源：继承（含延迟继承落地）与同值确认。
- * 它们的真实来源取决于时间轴上前一条记录——链上多一条读者看不见的 D，来源业务 ID 会从 H 变成 D（公开 ID 置空）、
- * 同值确认会因 D 触发重继承而变回继承。所以对受限读者统一投影成“继承、无来源单、无原因”，不论链上有没有 D
- * （DEC-746 / DEC-1190 同口径，第 6 轮 P2-1，设计 §11.15）；台账与有权者（看全部）读到的仍是真实值。
- * 范围很窄：HR / 员工 / 审批的输入、向后更新等由人直接写入的来源不随前驱变化，保持原样（含可读的来源单 ID）。
+ * 真实前驱的身份能改变来源单或覆盖行，即使读者看到的字段值相同。
+ * 这类来源的投影不能以来源单是否可读作条件（设计 §11.16）。
  */
 function followsPredecessor(writer: { originKind: FieldOriginKind; reason: string | null }) {
-  return (
-    writer.originKind === 'inherit' ||
-    writer.originKind === 'resolved' ||
-    (writer.originKind === 'hr-record' && writer.reason === SAME_VALUE_CONFIRMATION)
-  );
+  const { predecessor } = ORIGIN_PRESENTATION[writer.originKind];
+  return predecessor === true || predecessor === writer.reason;
 }
 
 /** 现值分支：`entry` 是入口授权上下文（不是过了调动门禁的那份）；用快照里折叠好的台账状态给 `shown` 的每个字段附来源。只读，不写任何表。 */
@@ -190,7 +186,7 @@ export async function liveOriginRows(
     if (writer && projected(writer)) {
       const origin = {
         kind: 'inherit' as const,
-        label: ORIGIN_LABELS.inherit,
+        label: ORIGIN_PRESENTATION.inherit.label,
         at: null,
         sourceBusinessId: null,
         reason: null,
@@ -207,7 +203,7 @@ export async function liveOriginRows(
       ...entry,
       origin: writer && {
         kind: writer.originKind,
-        label: ORIGIN_LABELS[writer.originKind],
+        label: ORIGIN_PRESENTATION[writer.originKind].label,
         at: restricted ? null : writer.createdAt.toISOString(),
         sourceBusinessId:
           writer.sourceBusinessId && readable.has(writer.sourceBusinessId) ? writer.sourceBusinessId : null,
