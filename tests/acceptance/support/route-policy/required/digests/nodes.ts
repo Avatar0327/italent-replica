@@ -7857,7 +7857,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/permission/manager-identity.ts#MANAGER_PROFILE_CODE': ['c3de3dcf8c75', 'e3b0c44298fc'],
   'apps/api/src/modules/permission/manager-identity.ts#defaultManagerPermissions': ['87917db7bb66', '9043ba625042'],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentity': ['55d5b914ef36', '3b04fec65dce'],
-  'apps/api/src/modules/permission/manager-identity.ts#managerIdentityOf': ['e5e35448864d', '0c710f181697'],
+  'apps/api/src/modules/permission/manager-identity.ts#managerIdentityOf': ['48b2f00bc62c', '82dae95fac98'],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentityWithOrgs': ['283b8c73b6ab', 'aadacf9e7e07'],
   'apps/api/src/modules/permission/manager-identity.ts#managerProfileId': ['73543e4bebd6', 'd040849928fe'],
   'apps/api/src/modules/permission/manager-identity.ts#readManagerIdentityAsPlaceholder': [

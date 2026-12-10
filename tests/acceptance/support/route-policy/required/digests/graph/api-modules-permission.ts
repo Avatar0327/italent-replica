@@ -362,7 +362,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentityOf': [
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
-    'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
   ],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentityWithOrgs': [
     '#managerIdentity',
