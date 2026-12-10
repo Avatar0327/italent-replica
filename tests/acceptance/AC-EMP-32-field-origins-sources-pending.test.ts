@@ -1,6 +1,7 @@
 /**
  * AC-EMP-32（F-036-S5 第 3 轮，设计 §4.9）：
- *  - 来源业务 ID 必须与“直接读那张来源单”走同一个可见性决定，不借目标单的同单例外、不丢来源自己的已办内容；
+ *  - 可披露的来源业务 ID 沿用直接读来源单的可见性决定。受限读者的前驱来源按设计 §11.16 投影，
+ *    已办来源单照常走自身的读取决定；
  *  - `pending` 取“来源业务是否已落地、字段是否已物化进任职记录”的事实，不看载荷版本是不是记录快照。
  * 全部走真实业务入口造数；期望值手写。
  */
@@ -32,7 +33,7 @@ interface OriginsBody {
   fields: (OriginField & { policy: string | null; pending: boolean })[];
 }
 
-describe('AC-EMP-32 来源 ID 与“直接读来源单”同一个可见性决定', () => {
+describe('AC-EMP-32 来源 ID 的授权与前驱投影', () => {
   it('① 仅有「使用用户」范围的 HR：入职单详情与来源均 404，借 Switch 31 读调动申请的来源得 200，但入职单 ID 为空', async () => {
     const g = await gateWorld(database().db, `emp32-hr-${uniqueSuffix()}`, { today: '2026-10-06' });
     const settings = await g.session.request('PUT', '/transfers/settings', {
@@ -94,7 +95,7 @@ describe('AC-EMP-32 来源 ID 与“直接读来源单”同一个可见性决�
     expect(text, '响应体里不得出现入职单 ID').not.toContain(hire.id);
   });
 
-  it('② 经理已办过的非团队成员调动（详情 200 / 已办内容）：组织调整记录的 copy 来源保留该调动的 ID', async () => {
+  it('② 经理仍可读已办的非团队成员调动；组织调整的复制来源只对全范围读者披露 ID', async () => {
     const x = await managerWorld(database().db);
     const { w } = x;
     await w.publishedProcess({
@@ -140,10 +141,26 @@ describe('AC-EMP-32 来源 ID 与“直接读来源单”同一个可见性决�
     const own = await x.read(`${BASE}/businesses/${draft.id}/field-origins`);
     expect(own.status, '前提：经理读自己已办的调动来源').toBe(200);
 
-    const response = await x.read(`${BASE}/businesses/${adjustment.id}/field-origins`);
+    const path = `${BASE}/businesses/${adjustment.id}/field-origins`;
+    const response = await x.read(path);
     expect(response.status, await response.clone().text()).toBe(200);
-    const place = ((await response.json()) as OriginsBody).fields.find((row) => row.fieldCode === 'preset:place');
-    expect(place).toMatchObject({ value: 'ZZ_已办调动地', origin: { kind: 'copy', sourceBusinessId: draft.id } });
+    const place = (text: string) =>
+      (JSON.parse(text) as OriginsBody).fields.find(({ fieldCode }) => fieldCode === 'preset:place');
+    const text = await response.text();
+    expect(place(text)).toMatchObject({
+      value: 'ZZ_已办调动地',
+      policy: 'copy',
+      origin: { kind: 'inherit', label: '继承', at: null, sourceBusinessId: null, reason: null },
+    });
+    expect(text).not.toContain(draft.id);
+
+    const full = await w.request(w.hr.id, 'GET', path);
+    expect(full.status, await full.clone().text()).toBe(200);
+    expect(place(await full.text())).toMatchObject({
+      value: 'ZZ_已办调动地',
+      policy: 'copy',
+      origin: { kind: 'copy', sourceBusinessId: draft.id },
+    });
   });
 });
 
@@ -392,7 +409,9 @@ describe('AC-EMP-32 pending：未落地的业务一律仍待解析（第 4 轮�
     for (const id of [earlier.id, later.id]) {
       expect(await x.business(id), id).toMatchObject({ status: 'effective', effectiveDate: '2026-10-09' });
       for (const day of ['2026-10-09', '2026-10-12']) {
-        expect(pendingCodes(await originsAt(x, id, day)), `${id} ${day}`).not.toContain('preset:place');
+        // 行必须存在且 pending 为 false：只断言“不在 pending 列表里”，行缺失时也会通过（F-640 m2 P3）。
+        const place = (await originsAt(x, id, day)).find(({ fieldCode }) => fieldCode === 'preset:place');
+        expect(place, `${id} ${day}`).toMatchObject({ fieldCode: 'preset:place', pending: false });
       }
     }
   });

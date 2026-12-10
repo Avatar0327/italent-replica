@@ -30,7 +30,7 @@ export async function businessRevision(w: LateWorld, id: string): Promise<number
   return ((await loaded.json()) as { revision: number }).revision;
 }
 
-export async function lateScene(db: Db, label: string) {
+export async function lateScene(db: Db, label: string, options: { jobs?: boolean | 'post-only' } = {}) {
   const w = await orgPeopleWorld(db, label);
   const [sales, market, rd, lounge] = [
     await w.org('销售部'),
@@ -51,7 +51,33 @@ export async function lateScene(db: Db, label: string) {
     const changed = await w.patchOrg(org, { personInChargeId: head.id, effectiveDate: '2026-10-01' });
     expect(changed.status, await changed.clone().text()).toBe(200);
   }
-  const person = await w.hire('员工', { departmentId: sales.id, directManagerId: wang.id, place: '原地点' });
+  // jobs：职务 + 两个职位（P 属销售部、Q 属市场部），员工原任职挂在 P 上（本人调动 A/P → B/Q 场景）。
+  const jobs = options.jobs
+    ? await (async () => {
+        const [seqA, seqB, seqC] = [
+          await w.job('sequences', '序列 A'),
+          await w.job('sequences', '序列 B'),
+          await w.job('sequences', '序列 C'),
+        ];
+        const post = await w.job('posts', '职务', { sequenceId: seqA.id });
+        const postY = await w.job('posts', '职务 Y', { sequenceId: seqB.id });
+        return {
+          post: post.id,
+          postY: postY.id,
+          seqA: seqA.id,
+          seqB: seqB.id,
+          seqC: seqC.id,
+          p: (await w.job('positions', '职位 P', { orgId: sales.id, postId: post.id })).id,
+          q: (await w.job('positions', '职位 Q', { orgId: market.id, postId: post.id })).id,
+        };
+      })()
+    : undefined;
+  const person = await w.hire('员工', {
+    departmentId: sales.id,
+    directManagerId: wang.id,
+    place: '原地点',
+    ...(jobs ? { postId: jobs.post, ...(options.jobs === 'post-only' ? {} : { positionId: jobs.p }) } : {}),
+  });
   const revision = async () => (await w.getEmployee(person.id)).revision;
   /** 在 `at` 当天（租户时钟）提交一笔直接调动；默认带出部门负责人（多表单）。 */
   const transfer = async (
@@ -81,7 +107,23 @@ export async function lateScene(db: Db, label: string) {
       .runs[0]!;
   const fieldsOf = async (id: string) => (await w.record(id, '2026-10-15')).fields;
   const events = (like: string) => lateEvents(db, w.tenant.id, like);
-  return { w, sales, market, rd, wang, li, zhao, person, revision, transfer, lateTransfer, land, fieldsOf, events };
+  return {
+    w,
+    jobs,
+    sales,
+    market,
+    rd,
+    wang,
+    li,
+    zhao,
+    person,
+    revision,
+    transfer,
+    lateTransfer,
+    land,
+    fieldsOf,
+    events,
+  };
 }
 
 export type LateScene = Awaited<ReturnType<typeof lateScene>>;

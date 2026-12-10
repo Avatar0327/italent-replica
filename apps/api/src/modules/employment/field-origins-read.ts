@@ -3,7 +3,7 @@
  * 字段集合与值只取自 `shown`（不另开读数据的通道）；来源只是附在其上的说明。
  */
 import { sql, type Tx } from '@italent/db';
-import { effectiveOrigin, tenantLocalDate, type FieldOriginKind } from '@italent/domain';
+import { effectiveOrigin, SAME_VALUE_CONFIRMATION, tenantLocalDate, type FieldOriginKind } from '@italent/domain';
 import type { TenantRouteDeps } from '../../routes.js';
 import { loadFieldOrigins } from './field-origin-store.js';
 import { sourceReadable } from './read-decision.js';
@@ -13,7 +13,8 @@ import type { EmploymentBusiness, EmploymentContext } from './types.js';
 export interface FieldOriginView {
   readonly kind: FieldOriginKind;
   readonly label: string | null;
-  readonly at: string;
+  /** 来源行创建时间；受限读者恒为 null（见 liveOriginRows 的投影说明）。 */
+  readonly at: string | null;
   readonly sourceBusinessId: string | null;
   readonly reason: string | null;
 }
@@ -27,26 +28,28 @@ export interface FieldOriginRowView {
   readonly suspended: boolean;
 }
 
-/** 展示名：取设计 §4.2 “来源种类”列；策略行 none / retain 与判定行 fallback / restore 不单独展示。 */
-const ORIGIN_LABELS: Readonly<Record<FieldOriginKind, string | null>> = {
-  inherit: '继承',
-  deferred: '延迟继承',
-  resolved: '延迟继承（落地）',
-  copy: 'HR / 系统保存',
-  'hr-input': 'HR / 系统保存',
-  'system-input': 'HR / 系统保存',
-  'employee-input': '员工本次输入',
-  'approval-edit': '审批节点编辑',
-  'hr-record': 'HR 补录',
-  'forward-update': '向后更新',
-  derive: '向后更新（引用派生）',
-  'derive-edit': '向后更新（引用派生）',
-  'sequence-sync': '序列同步',
-  'status-propagate': '状态传播',
-  none: null,
-  retain: null,
-  fallback: null,
-  restore: null,
+/** 新增来源种类时必须同时决定展示名（设计 §4.2）和元数据是否依赖真实前驱（§11.16）。 */
+const ORIGIN_PRESENTATION: Readonly<
+  Record<FieldOriginKind, { label: string | null; predecessor: boolean | typeof SAME_VALUE_CONFIRMATION }>
+> = {
+  inherit: { label: '继承', predecessor: true },
+  deferred: { label: '延迟继承', predecessor: false },
+  resolved: { label: '延迟继承（落地）', predecessor: true },
+  copy: { label: 'HR / 系统保存', predecessor: true },
+  'hr-input': { label: 'HR / 系统保存', predecessor: false },
+  'system-input': { label: 'HR / 系统保存', predecessor: false },
+  'employee-input': { label: '员工本次输入', predecessor: false },
+  'approval-edit': { label: '审批节点编辑', predecessor: false },
+  'hr-record': { label: 'HR 补录', predecessor: SAME_VALUE_CONFIRMATION },
+  'forward-update': { label: '向后更新', predecessor: false },
+  derive: { label: '向后更新（引用派生）', predecessor: false },
+  'derive-edit': { label: '向后更新（引用派生）', predecessor: false },
+  'sequence-sync': { label: '序列同步', predecessor: false },
+  'status-propagate': { label: '状态传播', predecessor: false },
+  none: { label: null, predecessor: false },
+  retain: { label: null, predecessor: false },
+  fallback: { label: null, predecessor: false },
+  restore: { label: null, predecessor: false },
 };
 
 type Shown = {
@@ -146,6 +149,15 @@ function shownWriter(state: ReturnType<OriginStates['get']>, landed: boolean) {
   return effectiveOrigin(state && !landed ? { ...state, resolved: null } : state).lastWriter;
 }
 
+/**
+ * 真实前驱的身份能改变来源单或覆盖行，即使读者看到的字段值相同。
+ * 这类来源的投影不能以来源单是否可读作条件（设计 §11.16）。
+ */
+function followsPredecessor(writer: { originKind: FieldOriginKind; reason: string | null }) {
+  const { predecessor } = ORIGIN_PRESENTATION[writer.originKind];
+  return predecessor === true || predecessor === writer.reason;
+}
+
 /** 现值分支：`entry` 是入口授权上下文（不是过了调动门禁的那份）；用快照里折叠好的台账状态给 `shown` 的每个字段附来源。只读，不写任何表。 */
 export async function liveOriginRows(
   deps: TenantRouteDeps,
@@ -155,22 +167,44 @@ export async function liveOriginRows(
   shown: Shown,
 ): Promise<FieldOriginRowView[]> {
   const entries = shownEntries(shown);
+  // 受限读者（范围不是“看全部”）：来源行的时间会随“链上有没有读者看不见的记录”而变（落地的 D 会让 L 的来源行重写），
+  // 所以不论链上有没有隐藏记录，一律不返回（DEC-1190 同口径，第 5 轮 P2-1，设计 §11.13）；有权者照旧给真实时间。
+  const restricted = !!entry.scope && !entry.scope.all;
   const writers = new Map(
     entries.map((entry) => [entry.fieldCode, shownWriter(facts.states.get(entry.fieldCode), facts.landed)]),
   );
+  const projected = (row: ReturnType<typeof shownWriter>) => restricted && !!row && followsPredecessor(row);
   const sourceIds = [
-    ...new Set([...writers.values()].flatMap((row) => (row?.sourceBusinessId ? [row.sourceBusinessId] : []))),
+    ...new Set(
+      [...writers.values()].flatMap((row) => (row?.sourceBusinessId && !projected(row) ? [row.sourceBusinessId] : [])),
+    ),
   ];
   const readable = sourceIds.length ? await readableSources(deps, entry, sourceIds, asOf) : new Set<string>();
   return entries.map((entry) => {
     const state = facts.states.get(entry.fieldCode);
     const writer = writers.get(entry.fieldCode) ?? null;
+    if (writer && projected(writer)) {
+      const origin = {
+        kind: 'inherit' as const,
+        label: ORIGIN_PRESENTATION.inherit.label,
+        at: null,
+        sourceBusinessId: null,
+        reason: null,
+      };
+      return {
+        ...entry,
+        origin,
+        policy: state?.policy ?? null,
+        pending: false,
+        suspended: (state?.suspended.size ?? 0) > 0,
+      };
+    }
     return {
       ...entry,
       origin: writer && {
         kind: writer.originKind,
-        label: ORIGIN_LABELS[writer.originKind],
-        at: writer.createdAt.toISOString(),
+        label: ORIGIN_PRESENTATION[writer.originKind].label,
+        at: restricted ? null : writer.createdAt.toISOString(),
         sourceBusinessId:
           writer.sourceBusinessId && readable.has(writer.sourceBusinessId) ? writer.sourceBusinessId : null,
         reason: writer.reason,

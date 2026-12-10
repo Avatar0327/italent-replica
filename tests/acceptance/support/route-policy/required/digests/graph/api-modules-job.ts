@@ -44,9 +44,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/job/employment-port.ts#withinEmploymentScope': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/permission/module-access.ts#scopeAllowsInTransaction',
   ],
   'apps/api/src/modules/job/fields.ts#associations': ['#reference'],
@@ -442,7 +442,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/settings.ts#writeJobSettings',
   ],
   'apps/api/src/modules/job/sequence-receipts.ts#visibleSequenceReceipts': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/job/store.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',

@@ -79,7 +79,8 @@ export function linkagePayload(draft: LinkageDraft | undefined, sourceDepartment
 }
 
 export function sourceDepartment(model: TransferFormModel): string | null {
-  const value = model.preview?.before?.fields.departmentId;
+  // 服务端按读者范围给出的原部门；受限读者的 `before` 恒为 null，不能从它取（F-640 第 6 轮 P2-2）。
+  const value = model.preview?.sourceDepartmentId;
   return typeof value === 'string' ? value : null;
 }
 
