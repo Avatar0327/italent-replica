@@ -184,7 +184,9 @@ async function pageOfRecords(
   // 必须在业务筛选和分页前找下一条可见记录，否则被筛掉的边界会改变“当前”的含义。
   const interval =
     ctx.scope && !ctx.scope.all
-      ? sql`daterange(start_date, lead(start_date) OVER (PARTITION BY employee_id ORDER BY start_date, sort_order), '[)')`
+      ? sql`daterange(
+          start_date, lead(start_date) OVER (PARTITION BY employee_id ORDER BY start_date, sort_order), '[)'
+        )`
       : sql`valid_during`;
   const result = rowsOf<({ total: number } & PageRow) | { total: number; id: null }>(
     await tx.execute(sql`
