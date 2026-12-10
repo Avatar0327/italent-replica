@@ -12,7 +12,9 @@ import {
   sealTransferLocks,
 } from '../../employment/transfer-locks.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
+import { lockEstablishment } from '../../establishment/store.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
 import { resolveTransferForm } from '../../transfer/configuration.js';
 import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/input.js';
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
@@ -143,6 +145,7 @@ export function transferExecutor(
       if (isSameDayEntry(baseline, adjustment.effectiveDate) !== isSameDayEntry(source, adjustment.effectiveDate))
         throw baselineChanged();
     }
+    await assertCarriedWritable(tx, ctx, input, targets);
     await writes?.copies();
     const plans = await resolvePositions(tx, input, targets);
     // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
@@ -159,6 +162,22 @@ export function transferExecutor(
     }
     return writes ? writes.finish() : outcome;
   };
+}
+
+/**
+ * §5.7 E3 / §5.8：带编行在首个写入之前，按提交时同一份计划（调出侧含祖先回退、调入侧，写入日 E）在编制锁内复核，
+ * 对象在 E 之后另有版本就整组失败，不留半套（P2-7）。
+ */
+async function assertCarriedWritable(tx: Tx, ctx: EmploymentContext, input: GroupInput, targets: readonly RowPlan[]) {
+  const carried = targets
+    .filter(({ row }) => row.withEstablishment)
+    .map(({ source, departmentId }) => ({ sourceId: source?.fields.departmentId ?? null, targetId: departmentId }));
+  if (!carried.length) return;
+  await lockEstablishment(tx, ctx, { initializeDefault: false });
+  await assertNoLaterEstablishmentVersions(tx, input.tenantId, [], input.adjustment.effectiveDate, undefined, {
+    adjustOrgIds: [],
+    carried,
+  });
 }
 
 export interface RowPlan {

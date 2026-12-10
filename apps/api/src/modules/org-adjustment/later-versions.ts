@@ -10,6 +10,7 @@ import type { Authorizer } from '../../authorization.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { rowsOf, type ApprovalContext } from '../approval/context.js';
 import { hasCreatorScope } from '../permission/scope-audit.js';
+import { laterAmong, NO_WRITES, plannedWriteObjects, type WritePlan } from './write-plan.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 
 /**
@@ -123,14 +124,18 @@ export async function assertNoLaterEstablishmentVersions(
   orgIds: readonly string[],
   date: string,
   readable?: ReadableObjects,
+  writes: WritePlan = NO_WRITES,
 ): Promise<void> {
-  const later = await laterEstablishmentVersions(tx, tenantId, [...new Set(orgIds)], date);
+  const stopped = await laterEstablishmentVersions(tx, tenantId, [...new Set(orgIds)], date);
+  // 普通增减编与带编两侧：同一写入日 E 的实际对象，E 之后有版本即拒（P2-7）
+  const written = await laterAmong(tx, tenantId, await plannedWriteObjects(tx, tenantId, date, writes), date);
+  const later = [...new Map([...stopped, ...written].map((object) => [object.objectId, object])).values()];
   if (!later.length) return;
   // 先查全部再按读授权过滤：读不到的对象既不拦也不计数（DEC-1016），自建对象靠创建人判，必须拿到对象 ID 才能判
   const shown = readable ? await readable(later) : undefined;
   const objects = shown ? later.filter((object) => shown.has(object.objectId)) : later;
   if (!objects.length) return;
-  throw new AppError('EST_FUTURE_VERSION_EXISTS', '涉及的编制已有更晚的版本，不能在停用日结束', {
+  throw new AppError('EST_FUTURE_VERSION_EXISTS', '涉及的编制已有更晚的版本，不能在生效日写入或结束', {
     objects: readable ? objects : [],
   });
 }

@@ -10,7 +10,8 @@ import { positionIssues } from './position-items.js';
 import { assertNoMovedReference } from './position-moves.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { assertWorldBaselines } from './baseline.js';
-import type { ItemWorld } from './item-tree.js';
+import { liveTransfers, type ItemWorld } from './item-tree.js';
+import type { WritePlan } from './write-plan.js';
 import { checkWorld } from './service.js';
 import { assertTransferBaselines } from './transfer-check.js';
 import { assertNoLaterEstablishmentVersions, type ReadableObjects } from './later-versions.js';
@@ -50,5 +51,19 @@ export async function assertWhole(
     stops.map((item) => item.targetOrgId!),
     date,
     readable,
+    writePlan(world),
   );
+}
+
+/** 整单里会在生效日写编制的行：普通增减编与带编调动（来源取行基线任职的部门，目标为既有组织）。 */
+function writePlan(world: ItemWorld): WritePlan {
+  const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  return {
+    adjustOrgIds: world.establishments.flatMap((row) =>
+      row.operation === 2 && row.orgId && !row.orgItemId ? [row.orgId] : [],
+    ),
+    carried: liveTransfers(world)
+      .filter((row) => row.withEstablishment && !(row.departmentItemId && staged.has(row.departmentItemId)))
+      .map((row) => ({ sourceId: world.transferSources.get(row.id) ?? null, targetId: row.departmentId })),
+  };
 }
