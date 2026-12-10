@@ -7,11 +7,16 @@
 import type { Db } from '@italent/db';
 
 type Wrapped = object;
+type SqlCall = { sql: string; params: unknown[] };
 
-export function countStatements(db: Db) {
+export function countStatements(
+  db: Db,
+  observe?: { matches: (call: SqlCall) => boolean; plan: (raw: unknown) => void },
+) {
   let count = 0;
   const texts: string[] = [];
-  const calls: { sql: string; params: unknown[] }[] = [];
+  const calls: SqlCall[] = [];
+  const observed = Symbol();
   const wrapSession = (session: Wrapped): Wrapped =>
     new Proxy(session, {
       get(target, key, receiver) {
@@ -21,8 +26,31 @@ export function countStatements(db: Db) {
             count += 1;
             const query = args[0] as { sql?: string; params?: unknown[] } | undefined;
             texts.push(query?.sql ?? '');
-            calls.push({ sql: query?.sql ?? '', params: query?.params ?? [] });
-            return value.apply(target, args);
+            const call = { sql: query?.sql ?? '', params: query?.params ?? [] };
+            calls.push(call);
+            const prepared = value.apply(target, args);
+            if (!observe?.matches(call) || Reflect.get(prepared, observed)) return prepared;
+            return new Proxy(prepared, {
+              get(statement, name) {
+                if (name === observed) return true;
+                const member = Reflect.get(statement, name, statement);
+                if (name !== 'execute' || typeof member !== 'function') return member;
+                return async (...parameters: unknown[]) => {
+                  const explain = value.call(
+                    target,
+                    {
+                      ...call,
+                      sql: `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${call.sql}`,
+                    },
+                    undefined,
+                    undefined,
+                    false,
+                  );
+                  observe.plan(await explain.execute(...parameters));
+                  return member.apply(statement, parameters);
+                };
+              },
+            });
           };
         if (key === 'transaction' && typeof value === 'function')
           return (run: (inner: Wrapped) => unknown, ...rest: unknown[]) =>

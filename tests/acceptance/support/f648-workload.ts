@@ -81,21 +81,28 @@ export async function workload(
   tenantId: string,
   calls: readonly Call[],
   planMode: 'default' | 'index-diagnostic' = 'index-diagnostic',
+  firstPlans: readonly unknown[] = [],
 ): Promise<Workload> {
   const out: Workload = { rows: {}, pages: {} };
   const indexes = await withTenant(db, tenantId, async (tx) =>
     rowsOf(await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`)),
   );
   const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
-  for (const call of calls.filter((c) => replayable(c.sql))) {
-    const row = await explainAsCaller(db, tenantId, inlineParams(call), planMode);
+  const addPlan = (row: Record<string, unknown> | undefined) => {
     const raw = row?.['QUERY PLAN'];
     const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
     addWork(plan[0]!.Plan, indexTable, out);
-  }
+  };
+  for (const first of firstPlans) addPlan(rowsOf(first)[0]);
+  for (const call of calls.filter((c) => replayable(c.sql)))
+    addPlan(await explainAsCaller(db, tenantId, inlineParams(call), planMode));
   for (const metric of [out.rows, out.pages]) for (const t of Object.keys(metric)) metric[t] = Math.round(metric[t]!);
   return out;
 }
+
+/** 捕获真实事务中的首次候选扫描。请求先读再回放可能跳过先前已经识别为死亡的条目。 */
+export const isManagerCandidate = (call: Call) =>
+  /^\s*(?:select|with)\b[\s\S]*?\bfrom\s+(org_charge_spans|employment_manager_spans)\b/i.test(call.sql);
 
 const deniedRead = (error: unknown) =>
   [(error as { code?: string }).code, (error as { cause?: { code?: string } }).cause?.code].includes('42501');

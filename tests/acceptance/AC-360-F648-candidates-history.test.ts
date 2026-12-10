@@ -14,6 +14,7 @@ import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
 import {
   analyzeSynthetic,
+  isManagerCandidate,
   rowDiff,
   seedFutureCharge,
   seedSyntheticTenant,
@@ -40,7 +41,16 @@ const PAGE_DIFF_BOUND = 60;
 type Read = { status: number; text: string; work: Workload };
 
 async function readCandidates(w: World360, token: string, withFreshStats: boolean): Promise<Read> {
-  const counter = countStatements(testDb().db);
+  const firstPlans: unknown[] = [];
+  const counter = countStatements(
+    testDb().db,
+    withFreshStats
+      ? undefined
+      : {
+          matches: isManagerCandidate,
+          plan: (raw) => firstPlans.push(raw),
+        },
+  );
   const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
   const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
     tenant: w.tenantId,
@@ -48,7 +58,9 @@ async function readCandidates(w: World360, token: string, withFreshStats: boolea
   });
   const text = await res.text();
   const mode = withFreshStats ? 'index-diagnostic' : 'default';
-  return { status: res.status, text, work: await workload(testDb().db, w.tenantId, counter.calls(), mode) };
+  if (!withFreshStats) expect(firstPlans.length, '已在原事务首次执行候选查询时计量').toBeGreaterThanOrEqual(2);
+  const calls = withFreshStats ? counter.calls() : counter.calls().filter((call) => !isManagerCandidate(call));
+  return { status: res.status, text, work: await workload(testDb().db, w.tenantId, calls, mode, firstPlans) };
 }
 
 async function setStatus(w: World360, employeeId: string, status: 'active' | 'disabled') {
@@ -198,6 +210,12 @@ describe('F-648 第 9 轮：默认计划下的非当前关系', () => {
           candidateRows(small[path]),
         );
       }
+      const candidatePages = (read: Read) => candidateTables.reduce((n, table) => n + (read.work.pages[table] ?? 0), 0);
+      const pageGap = (set: { enabled: Read; disabled: Read }) =>
+        Math.abs(candidatePages(set.enabled) - candidatePages(set.disabled));
+      expect(pageGap(large) - pageGap(small), '非当前关系增长时，候选读页差只允许少量索引下探差异').toBeLessThanOrEqual(
+        8,
+      );
       for (const [scale, set] of Object.entries({ small, large })) {
         const diff = rowDiff(set.enabled.work, set.disabled.work);
         expect(absSum(diff), `${scale}：启用与停用的逐表行计分差 ${JSON.stringify(diff)}`).toBeLessThanOrEqual(100);
