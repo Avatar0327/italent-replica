@@ -172,7 +172,8 @@ describe('AC-EMP-30 只读来源接口：行内容与字段裁剪', () => {
       origin: {
         kind: 'forward-update',
         label: '向后更新',
-        at: SEEDED_AT,
+        // 受限读者（范围不是“看全部”）不返回来源时间（第 5 轮 P2-1，设计 §11.14）；有权者的真实时间见下方并发用例
+        at: null,
         sourceBusinessId: x.visibleSource.id,
         reason: null,
       },
@@ -184,7 +185,7 @@ describe('AC-EMP-30 只读来源接口：行内容与字段裁剪', () => {
     expect(row('preset:remarks')).toEqual({
       fieldCode: 'preset:remarks',
       value: 'ZZ_备注',
-      origin: { kind: 'forward-update', label: '向后更新', at: SEEDED_AT, sourceBusinessId: null, reason: null },
+      origin: { kind: 'forward-update', label: '向后更新', at: null, sourceBusinessId: null, reason: null },
       // 草稿保存时台账已写下该字段的“继承”策略行；来源行（向后更新）是覆盖行，二者并存
       policy: 'inherit',
       pending: false,

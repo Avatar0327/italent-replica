@@ -68,7 +68,10 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
     const viewable = await getModuleViewableFields(deps, ctx, 'TenantBase.EmploymentRecord');
     const visibleForm = await visibleTransferForm(form, viewable, ctx, deps);
     return c.json({
-      ...((await trimEmploymentResponse(deps, ctx, preview.value)) as object),
+      // 预览是业务写入上下文：before 给联动取原部门（第 5 轮 P2-2），不按读者前驱投影抹掉。
+      ...((await trimEmploymentResponse(deps, ctx, preview.value, undefined, undefined, {
+        writeContext: true,
+      })) as object),
       form: visibleForm,
       ...(preview.value.positionCleared !== undefined
         ? { positionCleared: (viewable === undefined || viewable.has('departmentId')) && preview.value.positionCleared }

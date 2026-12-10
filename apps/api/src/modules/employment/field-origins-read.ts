@@ -13,7 +13,8 @@ import type { EmploymentBusiness, EmploymentContext } from './types.js';
 export interface FieldOriginView {
   readonly kind: FieldOriginKind;
   readonly label: string | null;
-  readonly at: string;
+  /** 来源行创建时间；受限读者恒为 null（见 liveOriginRows 的投影说明）。 */
+  readonly at: string | null;
   readonly sourceBusinessId: string | null;
   readonly reason: string | null;
 }
@@ -155,6 +156,9 @@ export async function liveOriginRows(
   shown: Shown,
 ): Promise<FieldOriginRowView[]> {
   const entries = shownEntries(shown);
+  // 受限读者（范围不是“看全部”）：来源行的时间会随“链上有没有读者看不见的记录”而变（落地的 D 会让 L 的来源行重写），
+  // 所以不论链上有没有隐藏记录，一律不返回（DEC-1190 同口径，第 5 轮 P2-1，设计 §11.13）；有权者照旧给真实时间。
+  const restricted = !!entry.scope && !entry.scope.all;
   const writers = new Map(
     entries.map((entry) => [entry.fieldCode, shownWriter(facts.states.get(entry.fieldCode), facts.landed)]),
   );
@@ -170,7 +174,7 @@ export async function liveOriginRows(
       origin: writer && {
         kind: writer.originKind,
         label: ORIGIN_LABELS[writer.originKind],
-        at: writer.createdAt.toISOString(),
+        at: restricted ? null : writer.createdAt.toISOString(),
         sourceBusinessId:
           writer.sourceBusinessId && readable.has(writer.sourceBusinessId) ? writer.sourceBusinessId : null,
         reason: writer.reason,

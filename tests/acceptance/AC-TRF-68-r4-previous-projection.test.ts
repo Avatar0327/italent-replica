@@ -44,7 +44,7 @@ async function readerView(x: Scene, label: string) {
 }
 
 describe('AC-TRF-68 第 4 轮 P2-3：受限读者的前驱投影不随隐藏的 D 变化', () => {
-  it('受限读者：有 D / 无 D 的详情与列表逐字相同，且都不返回前驱标识与变更前快照', async () => {
+  it('受限读者：详情做对拍，历史列表只核对前驱字段为空（H 的止日随 D 而变）；两处都不返回前驱标识与变更前快照', async () => {
     const bare = await readerView(
       await operatorScene(db(), 'f640-r4-3-bare', true, false, 'none', false),
       'f640-r4-3-bare',
