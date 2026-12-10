@@ -5,12 +5,10 @@
  */
 import type { Tx } from '@italent/db';
 import { WholeCheckError } from './envelope.js';
-import { assertNoMovedReference } from './position-moves.js';
-import { assertWorldBaselines } from './baseline.js';
+import { movedReferenceIssues } from './position-moves.js';
 import { liveTransfers, type ItemWorld } from './item-tree.js';
 import { documentTree, type WritePlan } from './write-plan.js';
 import { checkWorld } from './service.js';
-import { assertTransferBaselines } from './transfer-check.js';
 import { sameDayEntryIds } from './transfer-items-store.js';
 import { assertNoLaterEstablishmentVersions, type ReadableObjects } from './later-versions.js';
 
@@ -22,14 +20,10 @@ export async function assertWhole(
   readable?: ReadableObjects,
   options: { readonly e3?: boolean } = {},
 ): Promise<void> {
-  assertWorldBaselines(world);
-  await assertTransferBaselines(tx, world);
-  // 先改后停、先停后改、经新增组织搬：整单只有这一处把“被调动引用的职位”与“搬走它的职位明细”放在一起判（P2-3）
-  const referenced = new Set(world.transfers.flatMap((row) => (row.positionId ? [row.positionId] : [])));
-  await assertNoMovedReference(tx, world.tenantId, world.view, referenced, world.positions);
-  // 先收齐全部问题（含职位 / 编制基线变化）再出口：状态与原因由折叠后的公开问题决定，不在折叠前按基线提前退出（P2-4）
+  // checkWorld 已收集四个分区的基线问题；同单调动引用冲突也随整单折叠后再判状态（DEC-1204 ⓑ）。
   const { errors } = await checkWorld(tx, world, now);
-  if (errors.length) throw new WholeCheckError(errors);
+  const issues = [...errors, ...(await movedReferenceIssues(tx, world))];
+  if (issues.length) throw new WholeCheckError(issues);
   if (options.e3 === false) return;
   // §5.7 E3：停用整支的编制不能被结束口盖住更晚的版本（提交 / 重提 / 编辑 / 同意同一口径，409 只列操作人读得到的对象）
   const stops = world.items.filter((item) => !item.isStaged && item.adjustType === 3 && item.targetOrgId);

@@ -11,6 +11,7 @@ import type { Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
+import { POSITION_STILL_REFERENCED } from './position-moves.js';
 import { ORG_INACTIVE } from './range.js';
 
 type Viewable = ReadonlySet<string> | undefined;
@@ -73,15 +74,20 @@ export const HIDDEN_ROW_INVALID = 'ORG_ADJUSTMENT_HIDDEN_ROW_INVALID';
  * 也不带条数，调用方无法由汇总反推无权明细的数量（F-339 ②）。汇总放在末尾；没有隐藏行问题时原样返回。
  */
 export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hiddenItemIds: ReadonlySet<string>) {
-  const isHidden = (issue: T) => hiddenItemIds.has((issue as Issue).itemId as string);
-  const hidden = issues.filter(isHidden);
-  if (hidden.length === 0) return [...issues];
-  const summary = {
-    section: 'org',
-    reason: HIDDEN_ROW_INVALID,
-    message: '有无权查看的明细行未通过校验',
-  };
-  return [...issues.filter((issue) => !isHidden(issue)), summary];
+  const visible: T[] = [];
+  let hasHidden = false;
+  for (const issue of issues) {
+    const row = issue as Issue;
+    const related = row.relatedTransferIds;
+    const relatedHidden = Array.isArray(related) && related.every((id) => hiddenItemIds.has(id));
+    if (hiddenItemIds.has(row.itemId as string) || relatedHidden) {
+      hasHidden = true;
+    } else {
+      visible.push(Array.isArray(related) ? (without(row, 'relatedTransferIds') as T) : issue);
+    }
+  }
+  if (!hasHidden) return visible;
+  return [...visible, { section: 'org', reason: HIDDEN_ROW_INVALID, message: '有无权查看的明细行未通过校验' }];
 }
 
 /** 信封最多 CHECK_LIMIT 条；超出标 truncated。必须在折叠隐藏行与裁剪之后调用，隐藏问题的条数不经截断外露（DEC-1016）。 */
@@ -93,35 +99,43 @@ export function capIssues<T>(issues: readonly T[]): { errors: T[]; truncated?: t
 
 const BASELINE_STALE = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
 
+type WholeIssue = {
+  readonly reason: string;
+  readonly message?: string;
+  readonly section?: string;
+  readonly itemId?: string;
+  readonly relatedTransferIds?: readonly string[];
+};
+
 /**
- * 整单校验的出口（提交 / 重提、审批中编辑、同意前，P2-4）：先折叠隐藏行，再只从公开结果选状态 / 原因 / 文案。
- * 公开问题里有基线变化 → 409（列出公开的基线问题 + 隐藏汇总，业务阻断照旧）；否则 400，原因与文案取折叠后的首条。
- * 隐藏问题是哪一种、有几条，都不改变信封里的状态码与汇总有无。
+ * 提交 / 重提、审批编辑与同意共用。公开的基线变化或职位搬动冲突为 409，其余为 400。
+ * 状态、文案、错误清单按折叠后的结果确定，裁剪和截断统一交给 trimError。
  */
-function wholeVerdict(issues: readonly Issue[], hidden: ReadonlySet<string>) {
+function wholeVerdict(issues: readonly WholeIssue[], hidden: ReadonlySet<string>) {
   const items = foldHiddenRowIssues(issues, hidden);
-  const stale = items.filter((item) => item.reason === BASELINE_STALE);
-  if (stale.length) {
-    const summary = items.filter((item) => item.reason === HIDDEN_ROW_INVALID);
-    return {
-      code: 'CONFLICT',
-      message: '职位基线已变化',
-      details: { reason: BASELINE_STALE, items: [...stale, ...summary] },
-    };
-  }
-  const first = items[0] as { reason?: string; message?: string };
+  const conflicts = items.filter((item) => item.reason === BASELINE_STALE || item.reason === POSITION_STILL_REFERENCED);
+  const first = conflicts[0] ?? items[0]!;
   const message = first.message ?? '申请单校验未通过';
+  if (conflicts.length) {
+    const summary = items.filter((item) => item.reason === HIDDEN_ROW_INVALID);
+    const rows = conflicts.map((item) =>
+      'itemId' in item && (item.section === 'org' || item.section === 'transfer')
+        ? { section: item.section, itemId: item.itemId, reason: item.reason }
+        : item,
+    );
+    return { code: 'CONFLICT', message, details: { reason: first.reason, items: [...rows, ...summary] } } as const;
+  }
   return { code: 'VALIDATION_FAILED', message, details: { reason: first.reason, items } } as const;
 }
 
 /** 整单校验错误：保留全部原始问题，供按操作人的隐藏集合重新折叠、重选状态（foldHiddenError）。 */
 export class WholeCheckError extends AppError {
   constructor(
-    readonly issues: readonly object[],
+    readonly issues: readonly WholeIssue[],
     hidden: ReadonlySet<string> = new Set(),
   ) {
-    const verdict = wholeVerdict(issues as readonly Issue[], hidden);
-    super(verdict.code as 'CONFLICT' | 'VALIDATION_FAILED', verdict.message, verdict.details);
+    const verdict = wholeVerdict(issues, hidden);
+    super(verdict.code, verdict.message, verdict.details);
   }
 }
 
