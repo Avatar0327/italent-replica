@@ -57,7 +57,7 @@ import {
   voidAdjustment,
   type AdjustmentView,
 } from './service.js';
-import { establishmentReadable } from './later-versions.js';
+import { establishmentObjectsReadable } from './later-versions.js';
 import {
   authorizeDetailRows,
   authorizePositionAndEstablishmentRows,
@@ -216,7 +216,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             commandCtx,
             id,
             approvalFields(deps, ctx),
-            establishmentReadable(tx, deps, ctx),
+            establishmentObjectsReadable(tx, deps, ctx),
           );
           return { ...submitted, authorized };
         } catch (error) {

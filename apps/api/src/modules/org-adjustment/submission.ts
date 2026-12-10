@@ -28,7 +28,7 @@ import { trimmedForViewer } from './envelope.js';
 import { loadWorld } from './item-tree.js';
 import { loadItems, loadItemTrail, type OrgItem } from './items-store.js';
 import { audit, editable, loadAdjustment, type AdjustmentView, type WriteContext } from './service.js';
-import { approverReadable, type ReadableOrgs } from './later-versions.js';
+import { approverReadable, type ReadableObjects } from './later-versions.js';
 import { assertWhole } from './whole-check.js';
 import { authorizeTransferRows } from './transfer-access.js';
 
@@ -36,7 +36,7 @@ const NOT_FOUND = '组织调整申请不存在';
 const BUSINESS = { businessType: 'org_adjustment' } as const;
 
 /** 提交关口（提交 / 重提共用）：整单关口按库里的头与明细（whole-check）。暂存行不判基线、除被引用外不报问题。 */
-async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableOrgs) {
+async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableObjects) {
   await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now, readable);
 }
 
@@ -60,7 +60,7 @@ export async function submitAdjustment(
   ctx: WriteContext,
   id: string,
   fields: FieldAccess,
-  readable?: ReadableOrgs,
+  readable?: ReadableObjects,
 ) {
   const before = await editable(tx, ctx, id);
   await assertSubmittable(tx, ctx, before, readable);

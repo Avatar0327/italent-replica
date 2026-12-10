@@ -13,14 +13,14 @@ import { assertWorldBaselines } from './baseline.js';
 import type { ItemWorld } from './item-tree.js';
 import { checkWorld } from './service.js';
 import { assertTransferBaselines } from './transfer-check.js';
-import { assertNoLaterEstablishmentVersions, type ReadableOrgs } from './later-versions.js';
+import { assertNoLaterEstablishmentVersions, type ReadableObjects } from './later-versions.js';
 
 /** `e3: false`：不判 E3（审批中的普通编辑不提前触发整单 E3，提交 / 重提 / 同意仍判，P2-1）。 */
 export async function assertWhole(
   tx: Tx,
   world: ItemWorld,
   now: Date,
-  readable?: ReadableOrgs,
+  readable?: ReadableObjects,
   options: { readonly e3?: boolean } = {},
 ): Promise<void> {
   assertWorldBaselines(world);
