@@ -22,6 +22,8 @@ export type ActivationTrigger = 'scheduler' | 'retry' | 'approval' | 'retirement
 export const PREDECESSOR_FAILED = 'PREDECESSOR_FAILED';
 /** DEC-278③：迟到执行区间内另有记录，需重建、待 HR 处理（late-transfer.ts 判定）。 */
 export const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
+/** F-036 §6.9（S6′，名称待定）：迟到调动的最终位置排在已生效的离职 / 退休之后，不落地、离职保持不变。 */
+export const LATE_AFTER_TERMINATION = 'LATE_AFTER_TERMINATION';
 export const ORG_ADJUSTMENT_LINKAGE_PENDING = 'employment.org-adjustment.linkage.pending';
 
 /** R2-T08 §8.3：只把组织调整挂在原入职上的未执行计划纳入到期和员工锁闭包。 */

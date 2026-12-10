@@ -19,6 +19,11 @@ const SCHEME_RESULT_SCOPE: Evidence = {
   anchor: 'await requireSchemeResultScope(tx, ctx.tenantId, scope, body, httpStatus === 204)',
 };
 const EMPLOYMENT = 'apps/api/src/modules/employment';
+const RETRY_RESULT: Evidence = {
+  role: 'call',
+  unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
+  anchor: 'await authorizeActivationRetryResult(tx, deps, ctx, body)',
+};
 const DISPATCH: Evidence = {
   role: 'call',
   unit: `${SERVICE}#readOwnCommandResult`,
@@ -45,13 +50,66 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'call',
           unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
-          anchor: 'withTenant(deps.db, ctx.tenantId, (tx) => readOwnCommandResult(tx, ctx, commandId, deps))',
+          anchor: 'readOwnCommandResult(tx, ctx, commandId, deps, async (commandType, body)',
         },
         { role: 'impl', unit: `${SERVICE}#readOwnCommandResult`, anchor: 'entry.actorUserId !== ctx.userId' },
         {
           role: 'impl',
           unit: `${SERVICE}#latestFailureGroup`,
           anchor: 'eq(f.actorUserId, ctx.userId)',
+        },
+      ],
+    },
+    {
+      perm: 'guard:command.result.retryActivation',
+      facts: ['guard:command.result.retryActivation'],
+      note: '对迟到调动的敏感重试回执，按原失败尝试和当前离职可见性复核',
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'impl',
+          unit: `${SERVICE}#readOwnCommandResult`,
+          anchor: 'await authorizeLedger?.(entry.commandType, entry.responseBody)',
+        },
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await assertRetryReceiptVisible(tx, ctx, body)',
+        },
+        {
+          role: 'scope',
+          unit: `${EMPLOYMENT}/late-termination-disclosure.ts#lateTerminationDisclosed`,
+          anchor: 'employmentRecordVisibleTo(tx, ctx, attempt.employeeId, attempt.departmentId, attempt.id)',
+        },
+      ],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentRecord:update',
+      purpose: 'when:command.result.retryActivation',
+      need: { scope: 'guard', guard: 'command.result.retryActivation' },
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await updateContextInTransaction(tx, deps, tenant)',
+        },
+        {
+          role: 'scope',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await requireBusinessWriteScope(tx, ctx.authorize!, ctx, receipt.id)',
+        },
+      ],
+    },
+    {
+      perm: 'btn:TenantBase.EmploymentRecord#Employment.RetryActivation@detail',
+      purpose: 'when:command.result.retryActivation',
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: "await requireEmploymentWrite(ctx, 'update', {}, 'Employment.RetryActivation')",
         },
       ],
     },
