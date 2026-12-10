@@ -207,10 +207,10 @@ describe('AC-TRF-68 F-640 第 8 轮：同一可见时间轴服务任职读口与
   });
 
   it.each([
-    ['全租户任职列表', (_w: World) => '/records'],
-    ['单员工任职列表', (w: World) => `/employees/${w.employee.id}/records`],
-    ['任职记录详情', (w: World) => `/records/${w.hire.id}`],
-    ['任职业务嵌套记录', (w: World) => `/businesses/${w.hire.id}`],
+    ['全租户任职列表', (_w: World): string => '/records'],
+    ['单员工任职列表', (w: World): string => `/employees/${w.employee.id}/records`],
+    ['任职记录详情', (w: World): string => `/records/${w.hire.id}`],
+    ['任职业务嵌套记录', (w: World): string => `/businesses/${w.hire.id}`],
   ] as const)('%s 的响应保持字节一致', async (_name, path) => {
     const { bare, withD } = pair;
     const a = await responseText(await bare.read(`${path(bare)}?asOf=${asOf}`));
