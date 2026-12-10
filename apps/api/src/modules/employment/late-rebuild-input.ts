@@ -2,6 +2,7 @@ import { and, employmentFieldOrigins, eq, inArray, sql, type Tx } from '@italent
 import {
   FIELD_ORIGIN_ANCHORS,
   FORM_DEPENDENCY_RESET,
+  INFLIGHT_WITHDRAWAL,
   SAME_VALUE_CONFIRMATION,
   effectiveOrigin,
   foldFieldOrigins,
@@ -28,6 +29,18 @@ import { isEmployeeTransfer } from '../transfer/employee-position.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
 import { auditEmployment } from './context.js';
 import { loadReplayCommands, MANUAL_KINDS } from './late-rebuild-commands.js';
+import {
+  attachLateCommands,
+  loadLateView,
+  inflightReplaysOf,
+  linkedPropagationOrigins,
+  loadWithdrawals,
+  replayAuditsOf,
+  replayedCommandsOf,
+  viewBeforeOf,
+  type ViewOrdinary,
+  type LateView,
+} from './late-view.js';
 import { requireRebuildScope } from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
 import {
@@ -35,6 +48,7 @@ import {
   liveOriginSql,
   loadDerivationAnchors,
   loadFieldOrigins,
+  sameValue,
   type FieldOriginDraft,
   type FinalOrder,
 } from './field-origin-store.js';
@@ -53,13 +67,13 @@ import {
   LATE_VERSION_PLACEHOLDER,
   planLateInflight,
   remindWholeRecordSkip,
-  withLateCommand,
   wouldWarnCapacity,
   writeLateInflight,
   type CapacityProbe,
   type LateAuditContext,
   type LateInflight,
   type LateSkip,
+  type WithdrawalLoader,
 } from './late-forward.js';
 import { TARGET_LIMIT } from './forward-update.js';
 import { personnelHooks } from './personnel-hooks.js';
@@ -74,7 +88,9 @@ import {
 import { validateNewEmploymentReferences } from './references.js';
 import { findReportingCycle } from './reporting-cycle.js';
 import { LATE_WINDOW_LIMIT, REBUILD_REQUIRED, type LateWindow } from './late-transfer.js';
-import { finalTimelineOrder, plannedEffectiveDate, timelinePosition } from './timeline.js';
+import { LATE_AFTER_TERMINATION } from './activation-store.js';
+import type { TerminationRef } from './late-termination-disclosure.js';
+import { finalTimelineOrder, operationKey, timelinePosition } from './timeline.js';
 import type { CustomFields, EmploymentContext, EmploymentRecord, PresetFields } from './types.js';
 import { loadEmploymentCycle, materializeEmploymentRecord, projectRecordLanding } from './write-service.js';
 
@@ -83,6 +99,8 @@ interface TimelineRow {
   readonly date: string;
   readonly order: number;
   readonly kind: string;
+  /** 操作序号（没有审批事件的记录按 0 排）：如期视图里同日记录的先后。 */
+  readonly opKey: string;
 }
 
 type Plan = Parameters<typeof planLateRebuild>;
@@ -91,6 +109,7 @@ export interface RebuildInput {
   readonly predecessor: Plan[1];
   readonly originalPredecessor: EmploymentRecord;
   readonly targets: ReadonlyMap<string, EmploymentRecord>;
+  readonly withdrawals: Awaited<ReturnType<typeof loadWithdrawals>>;
   readonly cycle: string;
   readonly pendingCycleEmployType?: EmployType;
   readonly overlay: ReadonlySet<string>;
@@ -98,6 +117,12 @@ export interface RebuildInput {
   readonly final: FinalOrder;
   /** 值匹配候选：L 以外、不是组织调整的已生效记录（DEC-943 U2）；迟到命令只挂在它们上。 */
   readonly forwardIds: ReadonlySet<string>;
+  /** 如期视图（§6.8）：已落地的迟到调动回到计划位置后，排在 L 之前 / 之后的各几笔。 */
+  readonly view: LateView;
+  /** 视图里的普通候选（含位置）：迟到命令的直接前驱可以是其中一条（§6.8）。 */
+  readonly ordinary: readonly ViewOrdinary[];
+  /** L 在如期视图里的“变动前”：原前驱叠上视图里排在原前驱之后、L 之前的迟到命令结果。 */
+  readonly viewBefore: ForwardValues;
   /** 目标上当前仍由人工值占着的字段：被值匹配替换时审计列入 `overrodeManualIntent`。 */
   readonly manual: ReadonlyMap<string, ReadonlySet<string>>;
 }
@@ -149,7 +174,8 @@ async function followingRecords(
 ) {
   return rowsOf<TimelineRow>(
     await tx.execute(sql`
-    SELECT t.record_id AS id, t.start_date::text AS date, t.sort_order AS "order", r.kind
+    SELECT t.record_id AS id, t.start_date::text AS date, t.sort_order AS "order", r.kind,
+      COALESCE(${operationKey(ctx.tenantId, sql`t.record_id`)}, 0)::text AS "opKey"
     FROM employment_timeline t JOIN employment_records r
       ON r.tenant_id=t.tenant_id AND r.employee_id=t.employee_id AND r.id=t.record_id
     WHERE t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId} AND t.staff_id=${cycle}
@@ -159,25 +185,7 @@ async function followingRecords(
   );
 }
 
-/** 条件 g：时间轴上已有“已被改期过”的后续落地（实际日期晚于其计划日）；条件 b（在途申请）已由 S5′ 的值匹配更新取代。 */
-async function hasRescheduledLanding(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  cycle: string,
-) {
-  const [row] = rowsOf<{ blocked: boolean }>(
-    await tx.execute(sql`
-    SELECT EXISTS (
-      SELECT 1 FROM employment_timeline t
-      WHERE t.tenant_id=${ctx.tenantId} AND t.employee_id=${business.employeeId} AND t.staff_id=${cycle}
-        AND t.record_id<>${business.id}
-        AND t.start_date>${plannedEffectiveDate(ctx.tenantId, sql`t.record_id`, sql`t.start_date`)}
-    ) AS blocked
-  `),
-  );
-  return row?.blocked ?? true;
-}
+const REBUILDABLE_FALLBACKS: ReadonlySet<string> = new Set([FORM_DEPENDENCY_RESET, INFLIGHT_WITHDRAWAL]);
 
 /** 人工覆盖、派生类来源、固定值（retain）与状态传播行都能重建；延迟 / 判定行仍须人工重建。 */
 const REBUILDABLE_KINDS: ReadonlySet<string> = new Set([
@@ -224,9 +232,10 @@ async function loadRebuildTargetOrigins(
         .where(and(scoped, live))
         .orderBy(table.businessId, table.fieldCode, table.originKind, sql`${table.seq} DESC`)
     : [];
-  // 重置行（清掉一条覆盖，F-036 §6.5.2 第 2 步重放失效的传播结果时也用它）折叠后只是少了一条覆盖，可重建。
+  // 重置行（清掉一条覆盖，F-036 §6.5.2 第 2 步重放失效的传播结果时也用它）折叠后只是少了一条覆盖，可重建；
+  // 在途撤回的挂起行（§6.8）是永久判定，折叠后字段回到策略行，同样可重建（review r3 P2-4）。
   const rebuildable = ({ originKind, reason }: (typeof origins)[number]) =>
-    REBUILDABLE_KINDS.has(originKind) || (originKind === 'fallback' && reason === FORM_DEPENDENCY_RESET);
+    REBUILDABLE_KINDS.has(originKind) || (originKind === 'fallback' && REBUILDABLE_FALLBACKS.has(reason ?? ''));
   if (!origins.every(rebuildable)) return undefined;
   const grouped = new Map<string, typeof origins>();
   for (const row of origins) {
@@ -396,7 +405,7 @@ function rebuildFieldsOf<Row extends OriginRow & { sourceRecordId: string | null
   });
 }
 
-type FoldedFields = Parameters<typeof derivedFieldsOf>[0];
+type FoldedFields = Awaited<ReturnType<typeof loadFieldOrigins>>;
 
 /** 当前覆盖只是 HR 的同值确认（DEC-974）：值没改，不构成要保留的人工意图。 */
 const confirmedOnly = (state: { readonly override?: { readonly reason?: string | null } | null }) =>
@@ -431,6 +440,19 @@ const rebuildRequired = (message: string, detail: Record<string, unknown>) =>
   new AppError('CONFLICT', message, {
     reason: REBUILD_REQUIRED,
     activationFailure: { reason: REBUILD_REQUIRED, detail },
+  });
+
+/**
+ * §6.9：L 的最终位置在已生效的离职 / 退休之后。失败记录带着离职业务与所在部门（只供读者裁剪，DEC-1164），
+ * 回执本身只含计划日与执行日；对外原因码按读者对该离职是否有权裁剪（late-termination-disclosure.ts）。
+ */
+const lateAfterTermination = (p: string, a: string, termination: TerminationRef) =>
+  new AppError('CONFLICT', '迟到调动排在已生效的离职之后，待 HR 处理', {
+    reason: LATE_AFTER_TERMINATION,
+    activationFailure: {
+      reason: LATE_AFTER_TERMINATION,
+      detail: { plannedEffectiveDate: p, executionDate: a, ...termination },
+    },
   });
 
 type FieldStates = ReturnType<typeof foldFieldOrigins>;
@@ -513,6 +535,100 @@ async function inflightWithinLimit(
   return count;
 }
 
+type FoldedByRecord = (id: string) => FoldedFields;
+
+interface PlanRecordsInput {
+  readonly business: LockedEmploymentBusiness;
+  readonly record: EmploymentRecord | null;
+  readonly timeline: NonNullable<Awaited<ReturnType<typeof readFinalOrder>>>;
+  readonly loaded: NonNullable<Awaited<ReturnType<typeof loadRebuildTargetOrigins>>>;
+  readonly replay: NonNullable<Awaited<ReturnType<typeof loadReplayCommands>>>;
+  readonly targets: ReadonlyMap<string, EmploymentRecord>;
+  readonly withdrawals: Awaited<ReturnType<typeof loadWithdrawals>>;
+  readonly derivedMaps: NonNullable<ReturnType<typeof derivedMapsOf>>;
+  readonly ownFields: FoldedFields;
+  readonly fieldsOf: FoldedByRecord;
+  readonly reinherit: boolean;
+}
+
+/** 按最终时间轴逐条生成规划输入（L、组织调整、独立业务三种口径不同，见各字段注释）。 */
+function planRecords(input: PlanRecordsInput): Plan[0][number][] {
+  const { business, record, timeline, loaded, replay, targets, withdrawals, derivedMaps, ownFields, fieldsOf } = input;
+  const { sorted, nextCycle } = timeline;
+  const { grouped, voided } = loaded;
+  const { ownDerived, derivedOf } = derivedMaps;
+  const { reinherit } = input;
+  return sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
+    const own = id === business.id;
+    const states = own ? ownFields : fieldsOf(id);
+    // 独立业务从保存的快照出发，只接收本次迟到值匹配（§6.3）：重放旧传播命令会撤掉它有效的来源（review r3 P2-2）。
+    const independent = !own && kind !== 'org_adjustment';
+    const commands = replay.get(id);
+    const propagated =
+      own || independent
+        ? new Map<string, RebuildPropagated>()
+        : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
+    // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
+    const base = new Map([...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])));
+    const withdrawn = withdrawals.get(id);
+    for (const [code, { live }] of withdrawn ?? []) propagated.set(code, live);
+    return {
+      id,
+      date,
+      to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
+      values: values(own ? (record ?? business.payload) : targets.get(id)!),
+      commands: independent ? undefined : commands?.forward,
+      pinned: own ? undefined : pinnedOf(states, propagated),
+      kept: own
+        ? undefined
+        : new Map([
+            ...keptValuesOf(id, states, voided),
+            ...base,
+            ...[...(withdrawn ?? [])].map(([code, { value }]) => [code, value] as const),
+          ]),
+      propagated: own ? undefined : propagated,
+      // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
+      derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
+      // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
+      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && reinherit) : [],
+      ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
+    };
+  });
+}
+
+/** 已按台账行折叠的字段来源状态；行里的枚举列在库里是文本，这里收窄成领域类型。 */
+const foldedOf = <Row extends Omit<OriginRow, 'originKind'> & { originKind: string; derivationRule: string | null }>(
+  rows: readonly Row[],
+) =>
+  foldFieldOrigins(
+    rows.map((row) => ({
+      ...row,
+      originKind: row.originKind as FieldOriginKind,
+      derivationRule: row.derivationRule as OriginDerivationRule | null,
+    })),
+  );
+
+/** 离职 / 退休排在 L 之前：人已经离开，调动不能落在它之后，仍须人工处理。 */
+async function rejectAfterTermination(
+  tx: Tx,
+  ctx: EmploymentContext,
+  sorted: readonly { id: string; kind: string }[],
+  landed: number,
+  p: string,
+  a: string,
+) {
+  const terminated = sorted.slice(0, landed).find(({ kind }) => kind === 'leave' || kind === 'retirement');
+  if (!terminated) return;
+  const [record] = rowsOf<{ departmentId: string | null }>(
+    await tx.execute(sql`SELECT department_id AS "departmentId" FROM employment_records
+      WHERE tenant_id=${ctx.tenantId} AND id=${terminated.id}`),
+  );
+  throw lateAfterTermination(p, a, {
+    terminationId: terminated.id,
+    terminationDepartmentId: record?.departmentId ?? null,
+  });
+}
+
 export async function readRebuildInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -530,18 +646,21 @@ export async function readRebuildInput(
 
   const candidates = await followingRecords(tx, ctx, business, cycle, p, start.order);
   const inflightCount = await inflightWithinLimit(tx, ctx, business, cycle, candidates, p, a, actor);
-  if (await hasRescheduledLanding(tx, ctx, business, cycle)) return undefined;
 
   const ids = candidates.map(({ id }) => id);
+  const view = await loadLateView(tx, ctx, business, cycle, p, ids, originalPredecessor);
+  // 非调动的改期落地（离职 / 退休的迟到）仍由 HR 处理；调动缺少迟到台账无法还原视图，同样不自动重建（§6.9）。
+  if (view === 'unsupported') return undefined;
+  if (view === 'unrecorded')
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
   const timeline = await readFinalOrder(tx, ctx, business, cycle, candidates, a);
   if (!timeline) return undefined;
-  const { sorted, final, nextCycle } = timeline;
-  // 离职 / 退休排在 L 之前：人已经离开，调动不能落在它之后，仍须人工处理。
+  const { sorted, final } = timeline;
   const landed = sorted.findIndex(({ id }) => id === business.id);
-  if (sorted.slice(0, landed).some(({ kind }) => kind === 'leave' || kind === 'retirement')) return undefined;
+  await rejectAfterTermination(tx, ctx, sorted, landed, p, a);
   const loaded = await loadRebuildTargetOrigins(tx, ctx, business.employeeId, ids, final);
   if (!loaded) return undefined;
-  const { grouped, voided } = loaded;
+  const { grouped } = loaded;
   const inCycle = sorted.filter(({ id }) => id !== business.id);
   // DEC-975 重继承只看阶段② 是否真要重建：新位置之前有记录（含组织调整）或有在途候选；
   // 纯顺延与只有排在新位置之后的记录，沿用 S3 carry-only 保持已物化的值（review r2 P2-3）。
@@ -551,44 +670,34 @@ export async function readRebuildInput(
   // 返回 undefined 会交给旧窗口门禁，旧窗口为空时门禁放行，L 会照常落地（审查第 5 轮 P2-1）。改期之前抛出，零写入。
   if (!replay) throw replayRejected(p, a, baseline);
   const targets = new Map((await listEmploymentRecordsByIds(tx, ctx.tenantId, ids, a)).map((t) => [t.id, t]));
-  const fieldsOf = (id: string) =>
-    foldFieldOrigins((grouped.get(id) ?? []).map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
+  const fieldsOf = (id: string) => foldedOf(grouped.get(id) ?? []);
   const ownFields = await loadFieldOrigins(tx, ctx, business.id, undefined, final);
   const overlay = overlayOf(ownFields);
   const derivedMaps = derivedMapsOf(ids, ownFields, fieldsOf);
   if (!derivedMaps) return undefined;
-  const { ownDerived, derivedOf } = derivedMaps;
-  const records = sorted.map<Plan[0][number]>(({ id, date, kind }, index) => {
-    const own = id === business.id;
-    const states = own ? ownFields : fieldsOf(id);
-    // 独立业务从保存的快照出发，只接收本次迟到值匹配（§6.3）：重放旧传播命令会撤掉它有效的来源（review r3 P2-2）。
-    const independent = !own && kind !== 'org_adjustment';
-    const commands = replay.get(id);
-    const propagated =
-      own || independent
-        ? new Map<string, RebuildPropagated>()
-        : propagatedOf(states, grouped.get(id) ?? [], commands?.forward ?? []);
-    // 传播结果之下有人工底值的字段，起点取底值（§6.5.2 第 2 步），与作废行重取的起点同一路径。
-    const base = new Map([...propagated].flatMap(([code, { base: row }]) => (row ? [[code, row.value] as const] : [])));
-    return {
-      id,
-      date,
-      to: sorted[index + 1]?.date ?? nextCycle?.date ?? null,
-      values: values(own ? (record ?? business.payload) : targets.get(id)!),
-      commands: independent ? undefined : commands?.forward,
-      pinned: own ? undefined : pinnedOf(states, propagated),
-      kept: own ? undefined : new Map([...keptValuesOf(id, states, voided), ...base]),
-      propagated: own ? undefined : propagated,
-      // 独立业务只按值匹配、不做派生解析（§6.5.3 口径表第 2 行）；派生解析只作用于 L 与组织调整。
-      derived: own ? ownDerived : kind === 'org_adjustment' ? derivedOf.get(id) : undefined,
-      // 独立业务不重新折叠（§6.3、§6.6）：只拿自己保存的快照做值匹配，字段不进起点复制（review r2 P2-2）。
-      fields: own || kind === 'org_adjustment' ? rebuildFieldsOf(states, propagated, own && reinherit) : [],
-      ...(own ? {} : { employeeStatus: targets.get(id)!.employeeStatus, statusCommands: commands?.status }),
-    };
+  const earlier = new Set(view.earlier.map(({ id }) => id));
+  const forward = candidates
+    .filter(({ id, kind }) => kind !== 'org_adjustment' && !earlier.has(id))
+    .map(({ id }) => id);
+  // §6.8 撤回：排在 L 之后的迟到命令写过的字段先退回它们写入之前的值，再按视图顺序重放。
+  const withdrawals = await loadWithdrawals(tx, ctx, business.employeeId, forward, view.later);
+  const records = planRecords({
+    business,
+    record,
+    timeline,
+    loaded,
+    replay,
+    targets,
+    withdrawals,
+    derivedMaps,
+    ownFields,
+    fieldsOf,
+    reinherit,
   });
   return {
     records,
     targets,
+    withdrawals,
     cycle,
     pendingCycleEmployType: record
       ? undefined
@@ -596,7 +705,10 @@ export async function readRebuildInput(
     originalPredecessor,
     overlay,
     final,
-    forwardIds: new Set(candidates.filter(({ kind }) => kind !== 'org_adjustment').map(({ id }) => id)),
+    forwardIds: new Set(forward),
+    view,
+    ordinary: candidates.map(({ id, date, opKey }) => ({ id, date, opKey: BigInt(opKey) })),
+    viewBefore: viewBeforeOf(originalPredecessor, view.earlier),
     manual: manualFieldsByRecord(ids, fieldsOf),
     predecessor: predecessorOf(originalPredecessor),
   };
@@ -734,7 +846,10 @@ async function plan(
 interface LateWrite {
   version?: number;
   readonly audit: LateAuditContext;
+  /** §6.8：重放的后落地迟到命令（Q）按来源业务 ID 分的审计口径；它们写下的来源行沿用原来源与真实版本。 */
+  readonly replayed: ReadonlyMap<string, LateAuditContext>;
   readonly warnings: ReadonlyMap<string, CapacityProbe>;
+  readonly withdrawals: RebuildInput['withdrawals'];
 }
 type AppliedStep = RebuildStep & { readonly late?: LateWrite; readonly manual?: ReadonlySet<string> };
 
@@ -743,12 +858,36 @@ const isLateOrigin = (origin: RebuildStep['origins'][number], sourceId: string) 
   origin.sourceRecordId === sourceId &&
   origin.sourceVersionNo === LATE_VERSION_PLACEHOLDER;
 
+/** §6.8：重放的后落地迟到命令写下的 forward-update（来源是视图里排在 L 之后的迟到调动）。 */
+const replayedOrigin = (origin: RebuildStep['origins'][number], step: AppliedStep) =>
+  origin.originKind === 'forward-update' && !!origin.sourceRecordId && !!step.late?.replayed.has(origin.sourceRecordId);
+
 function originRows(step: AppliedStep): FieldOriginDraft[] {
-  return step.origins.map((origin) => ({
+  const convert = (origin: RebuildStep['origins'][number]): FieldOriginDraft => ({
     ...origin,
     sourceBusinessId: origin.sourceRecordId,
     ...(origin.sourceVersionNo === LATE_VERSION_PLACEHOLDER ? { sourceVersionNo: step.late?.version } : {}),
-  }));
+  });
+  return step.origins.flatMap((origin) => {
+    const { fieldCode, originKind, refSeq } = origin;
+    const withdrawn = step.late?.withdrawals.get(step.id)?.get(fieldCode);
+    if (originKind === 'fallback' && withdrawn && refSeq === withdrawn.live.seq)
+      return [withdrawn.previous ?? { ...convert(origin), reason: INFLIGHT_WITHDRAWAL }];
+    const hits = originKind === 'forward-update' ? step.propagation?.get(fieldCode) : undefined;
+    if (!hits) return [convert(origin)];
+    return linkedPropagationOrigins(
+      fieldCode,
+      hits.map(({ sourceVersionNo, ...hit }) => [
+        convert({
+          ...hit,
+          fieldCode,
+          originKind,
+          sourceVersionNo: sourceVersionNo ?? undefined,
+        }),
+      ]),
+      withdrawn?.boundarySeq,
+    );
+  });
 }
 
 function rebuiltLanding(step: RebuildStep) {
@@ -786,6 +925,70 @@ async function requireRebuildTarget(
   );
 }
 
+/** 重建审计的前后值：部门恒记，其余只列有变化的预置 / 自定义字段。 */
+const rebuildDiff = (fields: ReadonlyMap<string, unknown>, codes: readonly string[], extra: object) => ({
+  departmentId: fields.get('preset:departmentId'),
+  ...extra,
+  ...Object.fromEntries(
+    codes.filter((code) => code.startsWith('preset:')).map((code) => [code.slice('preset:'.length), fields.get(code)]),
+  ),
+  customFields: Object.fromEntries(
+    codes.filter((code) => code.startsWith('custom:')).map((code) => [code.slice('custom:'.length), fields.get(code)]),
+  ),
+});
+
+/** 每个来源一条 forward-update 审计：L 的字段全记；重放的后落地迟到命令只记值有变化的字段（§6.8）。 */
+async function auditLateGroups(
+  tx: Tx,
+  ctx: EmploymentContext,
+  source: LockedEmploymentBusiness,
+  record: EmploymentRecord,
+  payloadVersionId: string,
+  step: AppliedStep,
+  before: ReadonlyMap<string, unknown>,
+  lateFields: RebuildStep['origins'],
+  replayedFields: RebuildStep['origins'],
+) {
+  const late = step.late!;
+  const groups = new Map<string, { audit: LateAuditContext; version: number | undefined; codes: string[] }>();
+  for (const { fieldCode } of lateFields)
+    groups.set(source.id, {
+      audit: late.audit,
+      version: late.version,
+      codes: [...(groups.get(source.id)?.codes ?? []), fieldCode],
+    });
+  for (const { fieldCode, sourceRecordId, sourceVersionNo } of replayedFields) {
+    if (sameValue(before.get(fieldCode), step.values.get(fieldCode))) continue;
+    const group = groups.get(sourceRecordId!);
+    groups.set(sourceRecordId!, {
+      audit: late.replayed.get(sourceRecordId!)!,
+      version: sourceVersionNo ?? undefined,
+      codes: [...(group?.codes ?? []), fieldCode],
+    });
+  }
+  for (const { audit, version, codes } of groups.values()) {
+    const fields = codes.map((code) => code.replace(/^preset:/, ''));
+    await auditEmployment(
+      tx,
+      ctx,
+      'employment.forward-update',
+      'employment-record',
+      record.id,
+      Object.fromEntries(fields.map((field, index) => [field, before.get(codes[index]!)])),
+      Object.fromEntries(fields.map((field, index) => [field, step.values.get(codes[index]!)])),
+      payloadVersionId,
+      {
+        sourceVersionNo: version,
+        ...lateAuditMeta(
+          audit,
+          fields,
+          fields.filter((_, index) => step.manual?.has(codes[index]!)),
+        ),
+      },
+    );
+  }
+}
+
 async function applyTarget(
   tx: Tx,
   ctx: EmploymentContext,
@@ -812,23 +1015,14 @@ async function applyTarget(
   }
   // 迟到命令值匹配替换的字段单记一条 forward-update（DEC-269）；其余（复制、重放旧命令）仍是重算。
   const lateFields = step.origins.filter((origin) => isLateOrigin(origin, source.id));
-  const lateCodes = new Set(lateFields.map(({ fieldCode }) => fieldCode));
+  const replayedFields = step.origins.filter((origin) => replayedOrigin(origin, step));
+  const lateCodes = new Set([...lateFields, ...replayedFields].map(({ fieldCode }) => fieldCode));
   const rebased = step.changes.filter((code) => !lateCodes.has(code));
-  const diff = (fields: ReadonlyMap<string, unknown>, codes: readonly string[], employeeStatus?: number) => ({
-    departmentId: fields.get('preset:departmentId'),
-    ...(status ? { employeeStatus } : {}),
-    ...Object.fromEntries(
-      codes
-        .filter((code) => code.startsWith('preset:'))
-        .map((code) => [code.slice('preset:'.length), fields.get(code)]),
-    ),
-    customFields: Object.fromEntries(
-      codes
-        .filter((code) => code.startsWith('custom:'))
-        .map((code) => [code.slice('custom:'.length), fields.get(code)]),
-    ),
-  });
-  if (!lateFields.length || rebased.length || record.kind === 'org_adjustment')
+  const diff = (fields: ReadonlyMap<string, unknown>, codes: readonly string[], employeeStatus?: number) =>
+    rebuildDiff(fields, codes, status ? { employeeStatus } : {});
+  // 组织调整只在这一轮真改了值（或状态 / 被拒字段）时记重建审计：第二次重建把同样的值再算一遍，不重复记（AC-ORG-38）。
+  const changed = rebased.length > 0 || status !== undefined || step.skipped.length > 0;
+  if (changed)
     await auditEmployment(
       tx,
       ctx,
@@ -841,27 +1035,8 @@ async function applyTarget(
       { sourceBusinessId: source.id },
     );
   const { late } = step;
-  if (!lateFields.length || !late) return;
-  const codes: string[] = lateFields.map(({ fieldCode }) => fieldCode);
-  const fields = codes.map((code) => code.replace(/^preset:/, ''));
-  await auditEmployment(
-    tx,
-    ctx,
-    'employment.forward-update',
-    'employment-record',
-    record.id,
-    Object.fromEntries(fields.map((field, index) => [field, before.get(codes[index]!)])),
-    Object.fromEntries(fields.map((field, index) => [field, step.values.get(codes[index]!)])),
-    target.payload.id,
-    {
-      sourceVersionNo: late.version,
-      ...lateAuditMeta(
-        late.audit,
-        fields,
-        fields.filter((_, index) => step.manual?.has(codes[index]!)),
-      ),
-    },
-  );
+  if (!(lateFields.length + replayedFields.length) || !late) return;
+  await auditLateGroups(tx, ctx, source, record, target.payload.id, step, before, lateFields, replayedFields);
   const probe = late.warnings.get(record.id);
   if (probe)
     await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: target.payload.id, sourceBusinessId: source.id });
@@ -900,7 +1075,7 @@ async function capacityProbes(
   warnings: Map<string, CapacityProbe>,
 ) {
   for (const step of steps) {
-    if (!step.origins.some((origin) => isLateOrigin(origin, businessId))) continue;
+    if (!step.origins.some((origin) => isLateOrigin(origin, businessId) || replayedOrigin(origin, step))) continue;
     const target = input.targets.get(step.id)!;
     const probe = {
       businessId: target.id,
@@ -927,6 +1102,54 @@ async function capacityProbes(
   return inflightWarnings;
 }
 
+/** 整条跳过的提醒：只提醒对操作人可见的已落地记录（DEC-177）；起点取不带迟到命令的那一遍规划值。 */
+async function remindLandedSkips(
+  tx: Tx,
+  ctx: EmploymentContext,
+  business: LockedEmploymentBusiness,
+  input: RebuildInput,
+  late: ReturnType<typeof lateForwardOf>,
+  first: readonly RebuildStep[],
+  actor: RebuildActor,
+  skips: LateSkip[],
+) {
+  const cache = new Map<string, boolean>();
+  const preValues = new Map(first.map((step) => [step.id, snapshots(step.values)]));
+  for (const id of late.command ? input.forwardIds : []) {
+    const target = input.targets.get(id)!;
+    const row = { ...target, businessId: target.id };
+    await remindWholeRecordSkip(tx, ctx, business.employeeId, late, row, actor, cache, skips, preValues.get(id));
+  }
+}
+
+/** 传播台账记 L 的变更集：只含参与传播的字段（§6.6）。 */
+const propagationChanges = (
+  before: ForwardValues,
+  after: ForwardValues,
+  custom: readonly string[],
+  participating: ReadonlySet<string>,
+) =>
+  matchingForwardChanges(before, after, before, custom).flatMap(({ field, ...change }) => {
+    const code = forwardFieldCode(field);
+    return participating.has(code) ? [{ field: code, ...change }] : [];
+  });
+
+/** 在途申请的写入与容量警告审计。 */
+async function writeInflightTargets(
+  tx: Tx,
+  ctx: EmploymentContext,
+  sourceBusinessId: string,
+  targets: Awaited<ReturnType<typeof planLateInflight>>['targets'],
+  audit: LateAuditContext,
+  warnings: ReadonlyMap<string, CapacityProbe>,
+) {
+  for (const target of targets) {
+    const written = await writeLateInflight(tx, ctx, target, audit);
+    const probe = warnings.get(target.payload.businessId);
+    if (probe) await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId });
+  }
+}
+
 export async function applyRebuildPlan(
   tx: Tx,
   ctx: EmploymentContext,
@@ -947,24 +1170,27 @@ export async function applyRebuildPlan(
   const participating = new Set([...input.overlay].filter((code) => !firstLanding?.inactive?.has(code)));
   // 值匹配向后更新（§6.6）：L 的最终值先由不带迟到命令的一遍规划得出，命令再挂到独立业务记录上重新规划。
   const late = lateForwardOf(
-    input.originalPredecessor,
+    input.viewBefore,
     firstLanding ?? snapshots(first.find(({ id }) => id === business.id)!.values),
     participating,
     custom,
     business.id,
   );
-  const second = late.command ? await run(withLateCommand(input.records, late.command, input.forwardIds)) : undefined;
+  const replayed = replayedCommandsOf(input.view, input.viewBefore, late.command, input.ordinary);
+  const second =
+    late.command || replayed.length
+      ? await run(attachLateCommands(input.records, late.command, replayed, input.forwardIds))
+      : undefined;
   const planned = second?.steps ?? first;
   const projectedLanding = second ? second.projectedLanding : firstLanding;
   const skips: LateSkip[] = [];
-  const skipCache = new Map<string, boolean>();
-  const preValues = new Map(first.map((step) => [step.id, snapshots(step.values)]));
-  for (const id of late.command ? input.forwardIds : []) {
-    const target = input.targets.get(id)!;
-    const row = { ...target, businessId: target.id };
-    await remindWholeRecordSkip(tx, ctx, business.employeeId, late, row, actor, skipCache, skips, preValues.get(id));
-  }
-  const inflight = await planLateInflight(tx, ctx, business, input.cycle, a, late, actor);
+  await remindLandedSkips(tx, ctx, business, input, late, first, actor, skips);
+  // 在途申请也按如期视图重放排在 L 之后的迟到（AC-TRF-75）：变动前换成加进 L 之后的视图值。
+  const inflightReplays = inflightReplaysOf(input.view, replayed, planned);
+  const withdrawn: WithdrawalLoader | undefined = input.view.later.length
+    ? (ids) => loadWithdrawals(tx, ctx, business.employeeId, ids, input.view.later)
+    : undefined;
+  const inflight = await planLateInflight(tx, ctx, business, input.cycle, a, late, actor, inflightReplays, withdrawn);
   skips.push(...inflight.skips);
   const audit: LateAuditContext = {
     sourceBusinessId: business.id,
@@ -973,7 +1199,12 @@ export async function applyRebuildPlan(
     skips,
   };
   const warnings = new Map<string, CapacityProbe>();
-  const lateWrite: LateWrite = { audit, warnings };
+  const lateWrite: LateWrite = {
+    audit,
+    warnings,
+    withdrawals: input.withdrawals,
+    replayed: replayAuditsOf(input.view),
+  };
   const steps: AppliedStep[] = planned.map((step) => ({ ...step, late: lateWrite, manual: input.manual.get(step.id) }));
   const authorizedTargets = await authorizeTargets(tx, ctx, actor, business.id, input, steps);
   const inflightWarnings = await capacityProbes(tx, ctx, business.id, input, steps, inflight.targets, warnings);
@@ -982,7 +1213,7 @@ export async function applyRebuildPlan(
   await applyLanding(tx, ctx, business, record, input, a, own, projectedLanding);
   const after = (await loadEmploymentRecord(tx, ctx.tenantId, business.id, a))!;
   if (after.staffId !== input.cycle) throw new AppError('CONFLICT', '重建的任职周期已变化');
-  const before = input.originalPredecessor;
+  const before = input.viewBefore;
   const commit = await beginPropagationCommand(
     tx,
     ctx,
@@ -990,10 +1221,7 @@ export async function applyRebuildPlan(
     {
       kind: 'forward-update',
       trigger: 'late-execution',
-      changes: matchingForwardChanges(before, after, before, custom).flatMap(({ field, ...change }) => {
-        const code = forwardFieldCode(field);
-        return participating.has(code) ? [{ field: code, ...change }] : [];
-      }),
+      changes: propagationChanges(before, after, custom, participating),
       config: [...FORWARD_PRESET_FIELDS.map(forwardFieldCode), ...custom.map((id) => `custom:${id}`)],
     },
   );
@@ -1002,12 +1230,7 @@ export async function applyRebuildPlan(
     if (step.id !== business.id && authorizedTargets.has(step.id))
       await applyTarget(tx, ctx, business, authorizedTargets.get(step.id)!, step);
   }
-  for (const target of inflight.targets) {
-    const written = await writeLateInflight(tx, ctx, business, late, target, audit);
-    const probe = inflightWarnings.get(target.payload.businessId);
-    if (probe)
-      await auditCapacityWarning(tx, ctx, { ...probe, payloadVersionId: written.id, sourceBusinessId: business.id });
-  }
+  await writeInflightTargets(tx, ctx, business.id, inflight.targets, audit, inflightWarnings);
   const effective = steps.filter((step) => step.origins.some((origin) => isLateOrigin(origin, business.id)));
   await commit(effective.length + inflight.targets.length);
 }

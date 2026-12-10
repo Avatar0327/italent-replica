@@ -40,6 +40,8 @@ export interface ActivationFailure {
     | 'RULE_REJECTED'
     /** DEC-278③：迟到执行区间内另有记录，需重建、待 HR 处理（late-transfer.ts）。 */
     | 'REBUILD_REQUIRED'
+    /** F-036 §6.9：迟到调动的最终位置在已生效的离职 / 退休之后。 */
+    | 'LATE_AFTER_TERMINATION'
     /** 离职生效主链（exit-activation.ts）：顺延后在职段跨过部门停用日、顺延后重验转正在途；已落地未来调动被离职摘下（§5.8）。 */
     | 'EMPLOYMENT_DEPARTMENT_DISABLED'
     | 'EXIT_REGULARIZATION_IN_FLIGHT'
