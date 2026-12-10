@@ -46,7 +46,10 @@ type JobFactory = (kind: JobKind, extra?: Record<string, unknown>) => Promise<{ 
 export async function multiLateScene(
   db: Db,
   label: string,
-  options: { hire?: (job: JobFactory) => Promise<Record<string, unknown>> } = {},
+  options: {
+    hire?: (job: JobFactory, departmentId: string) => Promise<Record<string, unknown>>;
+    bindEmployee?: boolean;
+  } = {},
 ) {
   const w = await approvalWorld(db, label);
   const tenant = w.tenant;
@@ -67,8 +70,10 @@ export async function multiLateScene(
   const from = await w.org('调出部门');
   const to = await w.org('调入部门');
   const head = await w.person('调出负责人', from);
-  const employee = await w.employee('合成多笔迟到员工');
-  await w.hire(employee.id, { departmentId: from, place: 甲, ...(await options.hire?.(job)) });
+  const hireFields = { place: 甲, ...(await options.hire?.(job, from)) };
+  const person = options.bindEmployee ? await w.person('合成多笔迟到员工', from, hireFields) : undefined;
+  const employee = person ? { id: person.employeeId } : await w.employee('合成多笔迟到员工');
+  if (!person) await w.hire(employee.id, { departmentId: from, ...hireFields });
   let orgRevision = (
     await w.json<{ revision: number }>(
       await w.request(w.hr.id, 'PATCH', `/api/tenant/org/organizations/${from}`, {
@@ -336,6 +341,7 @@ export async function multiLateScene(
     w,
     api,
     employee,
+    employeeUserId: person?.userId,
     from,
     to,
     head,

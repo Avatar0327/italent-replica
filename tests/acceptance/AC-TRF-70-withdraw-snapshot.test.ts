@@ -204,3 +204,99 @@ describe('AC-TRF-70 撤回来源行不挡第三笔重建（review r3 P2-4）', (
     expect(a!.z).toEqual(b!.z);
   });
 });
+
+describe('AC-TRF-70 第 5 轮撤回边界', () => {
+  it.each(['正序', '反序'] as const)(
+    '三笔迟到%s：序列在载荷与来源账本均回到原派生值',
+    async (order) => {
+      const ids: Record<string, string> = {};
+      const s = await multiLateScene(database().db, `f036-s6p-70-r5-chain-${uniqueSuffix()}`, {
+        hire: async (job) => {
+          for (const name of ['a', 'b', 'c']) ids[name] = (await job('sequences')).id;
+          ids.postX = (await job('posts', { sequenceId: ids.a })).id;
+          return { sequenceId: ids.a };
+        },
+      });
+      const positionFrom = (await s.job('positions', { orgId: s.from, postId: ids.postX })).id;
+      const l1 = await s.submit('2026-10-05', {
+        departmentId: s.to,
+        positionId: await s.position(s.to),
+        sequenceId: ids.c,
+      });
+      const l2 = await s.submit('2026-10-06', { sequenceId: ids.c });
+      const l3 = await s.submit('2026-10-07', { sequenceId: ids.b });
+      const z = await s.submit('2026-10-09', { departmentId: s.from, positionId: positionFrom, postId: ids.postX });
+      const derived = { value: ids.a, writerValue: ids.a, kind: 'derive', rule: 'post-sequence', ref: ids.postX };
+      const before = await s.originOf(z.id, 'sequenceId');
+      expect(before).toMatchObject(derived);
+      const approvals = [l1, l2, l3];
+      await approveInOrder(s, order === '正序' ? approvals : approvals.reverse());
+      const saved = await s.w.business(z.id);
+      expect(saved.status).toBe('in_review');
+      expect(Object.keys(ids).find((name) => ids[name] === saved.fields.sequenceId), '载荷中的序列').toBe('a');
+      expect(await s.originOf(z.id, 'sequenceId'), '折叠后的有效来源账本').toEqual(before);
+    },
+    SCENE_TIMEOUT,
+  );
+
+  it.each(orders)(
+    '两笔迟到顺序 %s：永久撤回的职位保持继承，员工本人可以提交',
+    async (order) => {
+      let original = '';
+      let postId = '';
+      const s = await multiLateScene(database().db, `f036-s6p-70-r5-self-${uniqueSuffix()}`, {
+        bindEmployee: true,
+        hire: async (job, from) => {
+          postId = (await job('posts')).id;
+          original = (await job('positions', { orgId: from, postId })).id;
+          return { positionId: original, postId };
+        },
+      });
+      const { id: disabled } = await s.job('positions', { orgId: s.from, postId });
+      const { id: enabled } = await s.job('positions', { orgId: s.from, postId });
+      const l1 = await s.submit('2026-10-05', { positionId: disabled });
+      const l2 = await s.submit('2026-10-07', { positionId: enabled });
+      const formId = 'TenantBase.TransferMultiFormView';
+      await s.w.json(
+        await s.w.request(s.w.hr.id, 'PUT', `/api/tenant/employment/transfers/forms/${formId}`, {
+          ifMatch: 0,
+          body: { name: '合成调动表单', group: 'transfer', fieldModes: { 'preset:positionId': 'readonly' } },
+        }),
+      );
+      const self = s.employeeUserId!;
+      const profile = await s.w.json<{ employee: { revision: number } }>(
+        await s.w.request(self, 'GET', '/api/tenant/self-service/profile'),
+      );
+      const draft = await s.w.json<{ id: string }>(
+        await s.w.request(self, 'POST', `/api/tenant/employment/transfers/employees/${s.employee.id}`, {
+          ifMatch: profile.employee.revision,
+          body: {
+            initiator: 'employee',
+            transferTypeCode: 'in_department',
+            formId,
+            mode: 'application',
+            effectiveDate: '2026-10-18',
+            submit: false,
+            fields: { departmentId: s.from },
+          },
+        }),
+        201,
+      );
+      expect(await s.originOf(draft.id, 'positionId')).toMatchObject({ kind: 'inherit', writerValue: original });
+      await s.w.json(
+        await s.w.request(s.w.hr.id, 'PATCH', `/api/tenant/job/positions/${disabled}`, {
+          ifMatch: 1,
+          body: { enabled: false, effectiveDate: '2026-10-15' },
+        }),
+      );
+      await approveInOrder(s, ordered(order, l1, l2));
+      const saved = await s.w.business(draft.id);
+      expect(saved).toMatchObject({ status: 'draft', fields: { positionId: original } });
+      expect(await s.originOf(draft.id, 'positionId')).toMatchObject({ kind: 'inherit', writerValue: original });
+      const submitted = await s.w.submitRaw(saved, self);
+      expect(submitted.status, await submitted.clone().text()).toBe(200);
+      expect(await submitted.json()).toMatchObject({ status: 'in_review', fields: { positionId: original } });
+    },
+    SCENE_TIMEOUT,
+  );
+});
