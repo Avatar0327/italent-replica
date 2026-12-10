@@ -6,6 +6,7 @@
  * 这里只包装驱动的 `begin` / `savepoint`，不改上游代码：连接已失效就不再让驱动补发 rollback / commit
  * （请求由驱动自己的连接关闭信号以 CONNECTION_CLOSED 返回）；rollback 超过期限以回调的原始错误返回。
  */
+import { setImmediate } from 'node:timers/promises';
 
 /**
  * 回调失败后等 rollback 的期限。正常 rollback 是毫秒级；5 秒覆盖网络抖动，又远短于常见的反向代理 / 客户端 30 秒超时。
@@ -24,43 +25,37 @@ type TxSql = { savepoint?: (...args: unknown[]) => Promise<unknown> };
 /** 一个顶层事务共享一份：驱动已确认连接失效后置位。 */
 type TxState = { lost: boolean };
 
-const LOST_CODES = new Set(['ECONNRESET', 'EPIPE', '57P01', '57P02', '57P03', '08003', '08006']);
-
-/** 沿 cause 链判断是否连接失效（drizzle 会把驱动错误包进 DrizzleQueryError）。 */
-export function isConnectionLost(error: unknown): boolean {
-  for (let e = error as { code?: unknown; cause?: unknown } | undefined, depth = 0; e && depth < 5; depth++) {
-    const code = typeof e.code === 'string' ? e.code : '';
-    if (code.startsWith('CONNECTION_') || LOST_CODES.has(code)) return true;
-    e = e.cause as typeof e;
-  }
-  return false;
-}
-
 const never = () => new Promise<never>(() => undefined);
 
 /** 执行 run（驱动的 begin / savepoint），回调包一层：失效时不让驱动补发 rollback，失败后的 rollback 限时。 */
-function guarded(run: Runner, fn: ScopeFn, state: TxState): Promise<unknown> {
+function guarded(run: Runner, fn: ScopeFn, state: TxState, scope: 'begin' | 'savepoint'): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const armDeadline = (error: unknown) => {
-      timer ??= setTimeout(() => reject(error), ROLLBACK_SETTLE_TIMEOUT_MS);
-    };
+    let awaitingCallback = false;
     const wrapped: ScopeFn = async (sql) => {
       patchSavepoint(sql as TxSql, state);
+      awaitingCallback = true;
       try {
         const result = await fn(sql);
         // 已失效：驱动会对死连接发 commit，永远不返回；请求早已由连接关闭信号返回
         return state.lost ? never() : result;
       } catch (error) {
-        if (state.lost || isConnectionLost(error)) state.lost = true;
-        // 失效或 rollback 将要发出：限时，到点以原始错误返回
-        armDeadline(error);
-        return state.lost ? never() : Promise.reject(error);
+        // 同一次断开会先拒绝在途查询，再触发 onclose；让驱动先结束 begin 的 race。
+        await setImmediate();
+        if (!state.lost || scope === 'savepoint') {
+          timer = setTimeout(() => reject(error), ROLLBACK_SETTLE_TIMEOUT_MS);
+          timer.unref?.();
+        }
+        if (state.lost) return never();
+        throw error;
+      } finally {
+        awaitingCallback = false;
       }
     };
     run(wrapped)
       .then(resolve, (error: unknown) => {
-        if (isConnectionLost(error)) state.lost = true;
+        // 回调仍在运行时，begin 的事务分支还在等待，只有该连接的 onclose 能先拒绝 begin。
+        if (scope === 'begin' && awaitingCallback) state.lost = true;
         reject(error);
       })
       .finally(() => clearTimeout(timer));
@@ -74,7 +69,12 @@ function patchSavepoint(sql: TxSql, state: TxState) {
   sql.savepoint = (...args) => {
     const fn = args.at(-1);
     if (typeof fn !== 'function') return original.apply(sql, args);
-    return guarded((wrapped) => original.apply(sql, [...args.slice(0, -1), wrapped]), fn as ScopeFn, state);
+    return guarded(
+      (wrapped) => original.apply(sql, [...args.slice(0, -1), wrapped]),
+      fn as ScopeFn,
+      state,
+      'savepoint',
+    );
   };
 }
 
@@ -98,13 +98,15 @@ export function guardTransactions<T extends PgClient>(client: T): T {
     const fn = args.at(-1);
     if (typeof fn !== 'function') return original.apply(client, args);
     const state: TxState = { lost: false };
-    return guarded((wrapped) => original.apply(client, [...args.slice(0, -1), wrapped]), fn as ScopeFn, state).catch(
-      (error: unknown) => {
-        // 此刻驱动已确认连接关闭，该连接在 closed 队列里
-        if (isConnectionLost(error)) flushClosedConnections(client);
-        throw error;
-      },
-    );
+    return guarded(
+      (wrapped) => original.apply(client, [...args.slice(0, -1), wrapped]),
+      fn as ScopeFn,
+      state,
+      'begin',
+    ).catch((error: unknown) => {
+      if (state.lost) flushClosedConnections(client);
+      throw error;
+    });
   };
   return client;
 }

@@ -143,7 +143,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-PLAT-F632 事务内连接被服务端
         ) as locked
         from pg_stat_activity where pid = ${pid}
       `);
-        expect.soft([...activity]).toEqual([{ state: 'idle', locked: false }]);
+        expect.soft(activity).toEqual([{ state: 'idle', locked: false }]);
         expect(await settle(backendPid(db), 3_000)).toEqual({ state: 'ok', value: pid });
       } finally {
         if (pid !== undefined) await observer.execute(sql`select pg_terminate_backend(${pid})`);
@@ -172,7 +172,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-PLAT-F632 事务内连接被服务端
               select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
             ) as locked
           `);
-          expect([...locks]).toEqual([{ locked: false }]);
+          expect(locks).toEqual([{ locked: false }]);
           return '已提交';
         }),
         7_000,
