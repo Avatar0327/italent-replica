@@ -12,7 +12,8 @@ import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { loadJobObject, type JobRecord } from '../job/read-model.js';
-import { jobRecordInput } from '../job/write-service.js';
+import { jobCreationSchema } from '../job/fields.js';
+import type { JobInput } from '../job/types.js';
 import { invalid } from '../org/validation.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
@@ -81,15 +82,17 @@ export function positionPayload(row: PositionRow) {
   };
 }
 
-export function copyPositionInput(base: JobRecord) {
-  const {
-    code: _code,
-    startDate: _start,
-    qualificationId: _qualification,
-    syncSequenceToAssignments: _sync,
-    ...fields
-  } = jobRecordInput('positions', base);
-  return fields;
+const copyFields = Object.keys(
+  jobCreationSchema('positions').omit({
+    code: true,
+    startDate: true,
+    qualificationId: true,
+    syncSequenceToAssignments: true,
+  }).shape,
+);
+
+export function copyPositionInput(base: JobRecord): JobInput {
+  return Object.fromEntries(copyFields.map((field) => [field, base[field]])) as JobInput;
 }
 
 /** 互斥组织引用的纯载荷校验：审批编辑在查行之前对整批先判，存在与否不影响报错（DEC-1152）。 */
@@ -361,12 +364,13 @@ async function authorizePositionWrites(
 }
 
 /**
- * 删除新增组织行时的职位写权探针：任何锚在新增组织行上的职位行（类型 1 / 4）删除时必判的字段之交集（§6.3：
- * 调整类型、所属组织恒变；职位新建恒写所属组织与生效日）。不论有没有引用都判，无职位写权时回执与引用有无无关。
+ * 新增组织可能被新增、复制或变更职位引用；停用职位只能选原职位。探针覆盖这三种级联可能写的字段，
+ * 不按实际存在的引用、复制来源内容或明细查看权决定是否判写权。
  */
 const CASCADE_PROBE: readonly JudgedWrite[] = [
-  judgedWrite(OBJECT, 'update', { 'positionItems.adjustType': null, 'positionItems.orgId': null }),
-  judgedWrite(POSITION, 'create', { orgId: null, startDate: true }),
+  { objectCode: OBJECT, operation: 'update', fields: ORG_ADJUSTMENT_SECTION_FIELDS.positionItems },
+  { objectCode: POSITION, operation: 'create', fields: [...copyFields, 'startDate'] },
+  { objectCode: POSITION, operation: 'update', fields: ['orgId', 'name', 'postId', 'parents', 'effectiveDate'] },
 ];
 
 /**
