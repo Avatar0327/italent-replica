@@ -727,7 +727,7 @@ const establishmentWrite = (method: string, path: string, operation: string, cod
         route,
         apply,
         judge,
-        unitAt(EST_ITEMS, 'authorizeEstablishment', 'establishmentReachable(tx, deps, ctx, view, [change])'),
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'establishmentAnchors(tx, deps, ctx, view, [change])'),
         unitAt(POSITION_ITEMS, 'anchorsReachable', 'await authorizeItem(tx, deps, ctx,'),
         unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
         SCOPES,
