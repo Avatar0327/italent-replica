@@ -10,7 +10,7 @@ import { parseBody, revision, uuidParam } from '../job/context.js';
 import { getModuleViewableFields } from '../permission/module-access.js';
 import { button, objectContext } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
-import { bumpRevision } from './items-store.js';
+import { bumpRevision, loadItems } from './items-store.js';
 import { loadWorld } from './item-tree.js';
 import { assertNoMovedReference } from './position-moves.js';
 import {
@@ -19,6 +19,7 @@ import {
   newPosition,
   persistPosition,
   positionAdd,
+  positionAnchors,
   positionMissing,
   positionPatch,
   positionPatchOf,
@@ -42,6 +43,32 @@ export function registerPositionRoutes(router: Hono<TenantEnv>, deps: TenantRout
   router.delete(`${BASE}/:itemId`, (c) => positionCommand(c, deps, 'delete'));
 }
 
+/**
+ * 写前授权：先判单头，再对目标行按现值授权。返回“真实行在范围外”，交给占键 / 执行出口与陌生 ID 同一处 404。
+ * 缺行也照样发整批范围查询（组织行一次读入，锚点在内存里解析），语句序列与范围外的真实行相同（DEC-1152）。
+ */
+async function judgeBefore(
+  tx: Tx,
+  deps: TenantRouteDeps,
+  ctx: TenantContext,
+  target: { id: string; itemId: string | null; operation: Operation },
+) {
+  const view = await loadAdjustment(tx, ctx.tenantId, target.id, true);
+  if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+  await authorizeItem(tx, deps, ctx, {
+    subjectOrgId: view.approvalSubjectOrgId,
+    orgIds: [],
+    button: [OBJECT, ...HEAD_BUTTONS.update],
+  });
+  if (!target.itemId) return false;
+  const items = await loadItems(tx, ctx.tenantId, target.id);
+  const row = (await loadPositions(tx, ctx.tenantId, target.id)).find((position) => position.id === target.itemId);
+  const change = row && { before: row, after: target.operation === 'delete' ? null : row };
+  const anchors = await positionAnchors(tx, deps, ctx, view, change ? [change] : [], { before: items, after: items });
+  if (change && anchors) await authorizePosition(tx, deps, ctx, view, change, false, anchors);
+  return !!row && !anchors;
+}
+
 export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, operation: Operation) {
   const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
   const id = uuidParam(c);
@@ -55,26 +82,22 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         : operation === 'rebase'
           ? await parseBody(c, z.strictObject({}))
           : {};
-  const rowExists = (tx: Tx) => positionExists(tx, ctx.tenantId, id, itemId);
+  // 范围外的真实行不在 before 退出：与陌生 ID 一样先过台账与行存在判断，再在同一处 404，两者查询步骤相同（第 3 轮 P2-7）
+  let hidden = false;
+  const rowMissing = async (tx: Tx) => {
+    const exists = await positionExists(tx, ctx.tenantId, id, itemId);
+    return hidden || !exists;
+  };
   const result = await runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body: input },
     guard: {
       before: async (tx) => {
-        const view = await loadAdjustment(tx, ctx.tenantId, id, true);
-        if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        await authorizeItem(tx, deps, ctx, {
-          subjectOrgId: view.approvalSubjectOrgId,
-          orgIds: [],
-          button: [OBJECT, ...HEAD_BUTTONS.update],
-        });
-        const row = itemId && (await loadPositions(tx, ctx.tenantId, id)).find((position) => position.id === itemId);
-        if (row)
-          await authorizePosition(tx, deps, ctx, view, { before: row, after: operation === 'delete' ? null : row });
+        hidden = await judgeBefore(tx, deps, ctx, { id, itemId, operation });
       },
-      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404（后者在 before 已拒），不能一个 409 一个 404（P2-6）
+      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404，不能一个 409 一个 404（P2-6）
       conflicted: async (tx) => {
-        if (!(await rowExists(tx))) throw positionMissing();
+        if (await rowMissing(tx)) throw positionMissing();
       },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
@@ -84,8 +107,8 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
     },
     execute: async (tx, commandId) => {
       const write = { ...ctx, commandId };
-      // 行不存在先于版本冲突判 404，与范围外真实行（before 已 404）同形，陌生 ID 不得先走到 409（P2-6）
-      if (!(await rowExists(tx))) throw positionMissing();
+      // 行不存在 / 范围外先于版本冲突判 404，与占键出口同一条判断，陌生 ID 不得先走到 409（P2-6）
+      if (await rowMissing(tx)) throw positionMissing();
       const view = await editable(tx, write, id);
       const world = await loadWorld(tx, ctx.tenantId, view);
       const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;

@@ -17,6 +17,7 @@ import {
   assertOneRowPerOrg,
   currentCapacity,
   establishmentAdd,
+  establishmentAnchors,
   establishmentMissing,
   establishmentPatch,
   establishmentPatchOf,
@@ -29,7 +30,7 @@ import {
   type EstablishmentPatch,
 } from './establishment-items.js';
 import { projectEstablishment } from './establishment-read.js';
-import { bumpRevision } from './items-store.js';
+import { bumpRevision, loadItems } from './items-store.js';
 import { loadWorld } from './item-tree.js';
 import { editable, loadAdjustment } from './service.js';
 
@@ -61,36 +62,35 @@ export async function establishmentCommand(c: Context<TenantEnv>, deps: TenantRo
       : operation === 'patch'
         ? await parseBody(c, establishmentPatch)
         : {};
+  // 范围外的真实行不在 before 退出：与陌生 ID 一样先过台账与行存在判断，再在同一处 404，两者查询步骤相同（第 3 轮 P2-7）
+  let hidden = false;
+  const rowMissing = async (tx: Tx) => {
+    const exists = !!itemId && (await loadEstablishments(tx, ctx.tenantId, id)).some((row) => row.id === itemId);
+    return !!itemId && (hidden || !exists);
+  };
   const result = await runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body: input },
     guard: {
       before: async (tx) => {
+        hidden = false;
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        // 行已不在时不在这里 404：成功删除后的同键重放也经过这里，须放行到回执的当前授权复核（replayed）；
-        // 首次执行时行不存在由 applyEstablishment 先于其它判断 404，与范围外的真实行同形（P2-6）。
-        const row = itemId && (await loadEstablishments(tx, ctx.tenantId, id)).find((found) => found.id === itemId);
-        if (row)
-          await authorizeEstablishment(
-            tx,
-            deps,
-            ctx,
-            view,
-            { before: row, after: operation === 'delete' ? null : row },
-            rowButton,
-          );
-        else
-          await authorizeItem(tx, deps, ctx, {
-            button: rowButton,
-            subjectOrgId: view.approvalSubjectOrgId,
-            orgIds: [],
-          });
+        await authorizeItem(tx, deps, ctx, { button: rowButton, subjectOrgId: view.approvalSubjectOrgId, orgIds: [] });
+        if (!itemId) return;
+        // 缺行也照样发整批范围查询（组织行一次读入，锚点在内存里解析），语句序列与范围外的真实行相同（DEC-1152）。
+        // 行已不在不在这里 404：成功删除后的同键重放也经过这里，须放行到回执的当前授权复核（replayed）
+        const items = await loadItems(tx, ctx.tenantId, id);
+        const row = (await loadEstablishments(tx, ctx.tenantId, id)).find((found) => found.id === itemId);
+        const change = row && { before: row, after: operation === 'delete' ? null : row };
+        const changes = change ? [change] : [];
+        const anchors = await establishmentAnchors(tx, deps, ctx, view, changes, { before: items, after: items });
+        hidden = !!row && !anchors;
+        if (change && anchors) await authorizeEstablishment(tx, deps, ctx, view, change, rowButton, anchors);
       },
-      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404（后者在 before 已拒），不能一个 409 一个 404（P2-6）
+      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404，不能一个 409 一个 404（P2-6）
       conflicted: async (tx) => {
-        if (itemId && !(await loadEstablishments(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
-          throw establishmentMissing();
+        if (await rowMissing(tx)) throw establishmentMissing();
       },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
@@ -99,8 +99,11 @@ export async function establishmentCommand(c: Context<TenantEnv>, deps: TenantRo
         await authorizeEstablishment(tx, deps, ctx, view, change, rowButton);
       },
     },
-    execute: (tx, commandId) =>
-      applyEstablishment(tx, deps, { ...ctx, commandId }, { id, itemId, operation, input, rowButton }),
+    execute: async (tx, commandId) => {
+      // 行不存在 / 范围外先于其它判断 404，与占键出口同一条判断
+      if (await rowMissing(tx)) throw establishmentMissing();
+      return applyEstablishment(tx, deps, { ...ctx, commandId }, { id, itemId, operation, input, rowButton });
+    },
   });
   const body = result.body as { adjustmentId: string; revision: number; change: EstablishmentChange };
   const fields = await getModuleViewableFields(deps, ctx, OBJECT);
@@ -130,8 +133,6 @@ async function applyEstablishment(
   applied: Applied,
 ): Promise<CommandResult> {
   const { id, itemId, operation, input, rowButton } = applied;
-  if (itemId && !(await loadEstablishments(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
-    throw establishmentMissing();
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
   const before = itemId ? (world.establishments.find((row) => row.id === itemId) ?? null) : null;

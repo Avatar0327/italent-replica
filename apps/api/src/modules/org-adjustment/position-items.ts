@@ -24,6 +24,7 @@ import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './ite
 import type { OrgItem } from './items-store.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
+import { judgedWrite, rejudgeBasis, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const fields = {
@@ -138,15 +139,19 @@ interface JobOrg {
 /**
  * 一批职位对象在 date 的现行版本（含停用，与 loadJobObject 的 includeInactive 同口径）；ids 为空也照发一条，
  * 整批的语句数只取决于步骤数，不随行数或行是否存在而变（DEC-1152：范围外真实行与陌生 ID 同形）。
+ * 与职位详情同一口径（job/read-model.ts loadJobObject）：先取 date 时点最新版本，再判断是否失效；
+ * 最新版已失效即视为不存在，不回退到更早仍覆盖 date 的旧版本（旧组织）（第 3 轮 P2-3）。
  */
 async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[], date: string) {
   const found = rowsOf<{ id: string; org_id: string | null; direct: string | null; dotted: string | null }>(
-    await tx.execute(sql`SELECT DISTINCT ON (v.object_id) v.object_id AS id, v.org_id, v.direct_parent_id AS direct,
-        v.dotted_parent_id AS dotted
-      FROM job_position_versions v
-      WHERE v.tenant_id = ${tenantId} AND v.object_id = ANY(${`{${ids.join(',')}}`}::uuid[])
-        AND v.start_date <= ${date}::date AND v.stop_date >= ${date}::date
-      ORDER BY v.object_id, v.start_date DESC, v.version_no DESC`),
+    await tx.execute(sql`SELECT v.id, v.org_id, v.direct, v.dotted FROM (
+        SELECT DISTINCT ON (object_id) object_id AS id, org_id, direct_parent_id AS direct,
+          dotted_parent_id AS dotted, stop_date
+        FROM job_position_versions
+        WHERE tenant_id = ${tenantId} AND object_id = ANY(${`{${ids.join(',')}}`}::uuid[])
+          AND start_date <= ${date}::date
+        ORDER BY object_id, start_date DESC, version_no DESC
+      ) v WHERE v.stop_date >= ${date}::date`),
   );
   return new Map<string, JobOrg>(
     found.map((row) => [row.id, { orgId: row.org_id, directParentId: row.direct, dottedParentId: row.dotted }]),
@@ -223,6 +228,18 @@ export async function positionReachable(
   changes: readonly PositionChange[],
   items?: CandidateItems,
 ) {
+  return (await positionAnchors(tx, deps, ctx, view, changes, items)) !== undefined;
+}
+
+/** 同 positionReachable，可达时返回实际判过的锚点组织（随依据保存），不可达为空。 */
+export async function positionAnchors(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  changes: readonly PositionChange[],
+  items?: CandidateItems,
+): Promise<readonly string[] | undefined> {
   let reachable = true;
   const unreachable = (error: unknown) => {
     if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
@@ -238,7 +255,8 @@ export async function positionReachable(
     (lists) => lists.flat(),
     unreachable,
   );
-  return (await anchorsReachable(tx, deps, ctx, view, POSITION, orgIds)) && reachable;
+  const allowed = await anchorsReachable(tx, deps, ctx, view, POSITION, orgIds);
+  return allowed && reachable ? [...new Set(orgIds)] : undefined;
 }
 
 /**
@@ -264,7 +282,10 @@ export async function anchorsReachable(
   return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
 }
 
-/** `reached` = 调用方已整批判过可达（审批编辑）；`items` 给出候选组织行时新侧按它走父链。 */
+/**
+ * `anchors` = 调用方已整批判过可达时给出本行实际判过的锚点（审批编辑）；`items` 给出候选组织行时新侧按它走父链。
+ * 返回实际判过的依据（锚点 + 每次写权的字段，含复制补齐的字段），随回执保存供重放复核（DEC-1204 ⓐ）。
+ */
 export async function authorizePosition(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -272,41 +293,87 @@ export async function authorizePosition(
   view: AdjustmentView,
   change: PositionChange,
   approval = false,
-  reached = false,
+  anchors?: readonly string[],
   items?: CandidateItems,
-) {
+): Promise<JudgedBasis> {
   const sides = [change.before, change.after].filter((row): row is PositionRow => row !== null);
   const row = change.after ?? change.before!;
   const operation = isNewPosition(row) ? 'create' : 'update';
   const authorize = authorizeInTransaction(deps.authorize, tx);
-  const button = approval ? HEAD_BUTTONS.approve : HEAD_BUTTONS.update;
+  const button = [OBJECT, ...(approval ? HEAD_BUTTONS.approve : HEAD_BUTTONS.update)] as const;
   await authorizeItem(tx, deps, ctx, {
-    button: [OBJECT, ...button],
+    button,
     subjectOrgId: view.approvalSubjectOrgId,
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw positionMissing();
-  if (!reached && !(await positionReachable(tx, deps, ctx, view, [change], items))) throw positionMissing();
+  const judged = anchors ?? (await positionAnchors(tx, deps, ctx, view, [change], items));
+  if (!judged) throw positionMissing();
   const base = row.adjustType === 4 ? await positionBase(tx, row, view.effectiveDate) : undefined;
   // 复制补齐的名称和职务也会落入申请单，须在写前按补齐后的值授权。
   const after =
     base && change.after && !change.before
       ? { ...row, name: row.name ?? base.name, postId: row.postId ?? base.postId ?? null }
       : change.after;
+  const fieldWrites = positionFieldWrites({ before: change.before, after });
   await requireObjectWrite(authorize, ctx, {
     objectCode: OBJECT,
     operation: 'update',
-    payload: positionFieldWrites({ before: change.before, after }),
+    payload: fieldWrites,
   });
+  const copied = base ? Object.entries(copyPositionInput(base)).filter(([, value]) => value != null) : [];
+  const positionWrites = {
+    ...Object.fromEntries(copied),
+    ...Object.assign({}, ...sides.map(positionPayload)),
+    ...(isNewPosition(row) ? { startDate: true } : { effectiveDate: true }),
+  };
   await requireObjectWrite(authorize, ctx, {
     objectCode: POSITION,
     operation,
-    payload: {
-      ...(base ? Object.fromEntries(Object.entries(copyPositionInput(base)).filter(([, value]) => value != null)) : {}),
-      ...Object.assign({}, ...sides.map(positionPayload)),
-      ...(isNewPosition(row) ? { startDate: true } : { effectiveDate: true }),
-    },
+    payload: positionWrites,
   });
+  const writes = [judgedWrite(OBJECT, 'update', fieldWrites), judgedWrite(POSITION, operation, positionWrites)];
+  return { objectCode: POSITION, button, anchors: judged, writes };
+}
+
+/**
+ * 删除新增组织行时的职位写权探针：任何锚在新增组织行上的职位行（类型 1 / 4）删除时必判的字段之交集（§6.3：
+ * 调整类型、所属组织恒变；职位新建恒写所属组织与生效日）。不论有没有引用都判，无职位写权时回执与引用有无无关。
+ */
+const CASCADE_PROBE: readonly JudgedWrite[] = [
+  judgedWrite(OBJECT, 'update', { 'positionItems.adjustType': null, 'positionItems.orgId': null }),
+  judgedWrite(POSITION, 'create', { orgId: null, startDate: true }),
+];
+
+/**
+ * 删本单新增组织行时级联删除锚在它上面的职位行（P2-5，DEC-1204 ⓐ）：
+ * 先按固定探针判职位写权（不论有无引用、引用看不看得见，无写权都同一个 403）；再逐行按删除口径做完整授权（范围 + 写字段），
+ * 范围不可达的引用不能删，与看不见的调动引用同口径只报“被引用”、不带行 ID 与分区。返回实际判过的依据，随回执供重放复核。
+ */
+export async function authorizePositionCascade(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  probe: boolean,
+  refs: readonly PositionRow[],
+): Promise<JudgedBasis[]> {
+  const bases: JudgedBasis[] = [];
+  if (probe) {
+    const basis = { objectCode: POSITION, anchors: [], writes: CASCADE_PROBE };
+    await rejudgeBasis(tx, deps, ctx, view, basis);
+    bases.push(basis);
+  }
+  for (const row of refs) {
+    const basis = await authorizePosition(tx, deps, ctx, view, { before: row, after: null }).catch((error: unknown) => {
+      if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+      throw new AppError('CONFLICT', '该明细被本单其它明细引用，请先修改引用行', {
+        reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED',
+      });
+    });
+    bases.push(basis);
+  }
+  return bases;
 }
 
 export async function positionMisses(tx: Tx, world: ItemWorld, rows = world.positions) {

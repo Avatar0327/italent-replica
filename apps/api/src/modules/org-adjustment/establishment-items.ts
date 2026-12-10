@@ -23,6 +23,7 @@ import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './ite
 import { anchorOrg, anchorsReachable } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
+import { judgedWrite, type JudgedBasis } from './judged-basis.js';
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const fields = {
@@ -239,6 +240,18 @@ export async function establishmentReachable(
   changes: readonly EstablishmentChange[],
   items?: Record<'before' | 'after', ItemWorld['items']>,
 ) {
+  return (await establishmentAnchors(tx, deps, ctx, view, changes, items)) !== undefined;
+}
+
+/** 同 establishmentReachable，可达时返回实际判过的锚点组织（随依据保存），不可达为空。 */
+export async function establishmentAnchors(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  changes: readonly EstablishmentChange[],
+  items?: Record<'before' | 'after', ItemWorld['items']>,
+): Promise<readonly string[] | undefined> {
   let reachable = true;
   const unreachable = (error: unknown) => {
     if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
@@ -251,10 +264,14 @@ export async function establishmentReachable(
     after && items && establishmentOrganizations(tx, after, items.before),
   ]);
   const orgIds = (await Promise.all(sides.map(async (side) => (side ? await side.catch(unreachable) : [])))).flat();
-  return (await anchorsReachable(tx, deps, ctx, view, ESTABLISHMENT, orgIds)) && reachable;
+  const allowed = await anchorsReachable(tx, deps, ctx, view, ESTABLISHMENT, orgIds);
+  return allowed && reachable ? [...new Set(orgIds)] : undefined;
 }
 
-/** §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。`reached` = 已整批判过可达。 */
+/**
+ * §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。
+ * `anchors` = 调用方已整批判过可达时本行实际判过的锚点。返回实际判过的依据，随回执保存供重放复核（DEC-1204 ⓐ）。
+ */
 export async function authorizeEstablishment(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -262,8 +279,8 @@ export async function authorizeEstablishment(
   view: AdjustmentView,
   change: EstablishmentChange,
   button?: ItemButton,
-  reached = false,
-) {
+  anchors?: readonly string[],
+): Promise<JudgedBasis> {
   const row = change.after ?? change.before!;
   const authorize = authorizeInTransaction(deps.authorize, tx);
   await authorizeItem(tx, deps, ctx, {
@@ -272,25 +289,31 @@ export async function authorizeEstablishment(
     orgIds: [],
   });
   if (row.adjustmentId !== view.id) throw establishmentMissing();
-  if (!reached && !(await establishmentReachable(tx, deps, ctx, view, [change]))) throw establishmentMissing();
+  const judged = anchors ?? (await establishmentAnchors(tx, deps, ctx, view, [change]));
+  if (!judged) throw establishmentMissing();
+  const fieldWrites = Object.fromEntries(
+    ['operation', 'orgId', 'delta', 'targetOrgId']
+      .filter((name) => compared(change.before, name) !== compared(change.after, name) || !change.before)
+      .map((name) => [`establishmentItems.${name}`, true]),
+  );
   await requireObjectWrite(authorize, ctx, {
     objectCode: OBJECT,
     operation: 'update',
-    payload: Object.fromEntries(
-      ['operation', 'orgId', 'delta', 'targetOrgId']
-        .filter((name) => compared(change.before, name) !== compared(change.after, name) || !change.before)
-        .map((name) => [`establishmentItems.${name}`, true]),
-    ),
+    payload: fieldWrites,
   });
   // 新建按“新增”、调整按“编辑”判编制对象字段写权（维护的容量字段与生效日）
+  const operation = row.operation === 1 ? 'create' : 'update';
+  const capacityWrites =
+    row.operation === 1
+      ? { orgId: true, schemeId: true, periodStart: true, effectiveDate: true, localCapacity: true }
+      : { effectiveDate: true, localCapacity: true, inclusiveCapacity: true };
   await requireObjectWrite(authorize, ctx, {
     objectCode: ESTABLISHMENT,
-    operation: row.operation === 1 ? 'create' : 'update',
-    payload:
-      row.operation === 1
-        ? { orgId: true, schemeId: true, periodStart: true, effectiveDate: true, localCapacity: true }
-        : { effectiveDate: true, localCapacity: true, inclusiveCapacity: true },
+    operation,
+    payload: capacityWrites,
   });
+  const writes = [judgedWrite(OBJECT, 'update', fieldWrites), judgedWrite(ESTABLISHMENT, operation, capacityWrites)];
+  return { objectCode: ESTABLISHMENT, button, anchors: judged, writes };
 }
 
 export async function persistEstablishment(

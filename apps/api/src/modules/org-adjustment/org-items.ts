@@ -36,6 +36,7 @@ import {
   type OrgItemContent,
   updateItem,
 } from './items-store.js';
+import type { JudgedBasis } from './judged-basis.js';
 import { persistPosition, type PositionRow } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import type { TransferGate } from './transfer-items.js';
@@ -155,7 +156,7 @@ export async function deleteOrgItem(
   hidden: ReadonlySet<string>,
   hiddenRows: ReadonlySet<string>,
   gate: TransferGate,
-  authorizePositions: (view: AdjustmentView, rows: readonly PositionRow[]) => Promise<void>,
+  authorizePositions: (view: AdjustmentView, probe: boolean, rows: readonly PositionRow[]) => Promise<JudgedBasis[]>,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
@@ -189,6 +190,10 @@ export async function deleteOrgItem(
         section,
       });
   }
+  // 职位级联：删的是新增组织行（职位行只能锚在它上面）就按固定探针判职位写权，有无隐藏引用同一出口；再逐条引用复核范围与写字段
+  // （P2-5）。免写权级联只给申请详情里看不见的编制引用（DEC-1149③）。
+  const probe = removed.some((item) => item.adjustType === 1);
+  const cascade = await authorizePositions(view, probe, positionRefs);
   // 调动行把目标部门指向同单新增组织（departmentItemId）或指向将被级联删除的职位行：先改调动行，免得执行时引用悬空（§2.3）
   const positionRefIds = new Set(positionRefs.map((row) => row.id));
   const transferRefs = world.transfers.filter(
@@ -204,8 +209,6 @@ export async function deleteOrgItem(
       ...(shown ? { itemId: shown.id, section: 'transfer' } : {}),
     });
   }
-  // 免写权级联只给看不见的编制引用（DEC-1149③）；职位引用无论申请单里看不看得见，删前都按职位写授权判（P2-5）
-  await authorizePositions(view, positionRefs);
   // 删行会让别的行回到原树位置（如改上级行被删后，本单新增行随子树回到更深处），与增改行同样只拦本次新造成的问题。
   assertPlan(
     world,
@@ -226,7 +229,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed, generated: withStop };
+  return { adjustmentId: id, revision, items: removed, generated: withStop, ...(cascade.length ? { cascade } : {}) };
 }
 
 async function dragOnto(

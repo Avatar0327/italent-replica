@@ -7,23 +7,9 @@
  * - 审批结果：通过 → 2（执行状态保持 1 未执行，BE-10c 不写执行队列）、驳回 → 6、不同意 → 3、审批侧撤回 → 0。
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
-import {
-  authorizeEstablishment,
-  establishmentMissing,
-  establishmentOrganizations,
-  ESTABLISHMENT,
-  loadEstablishments,
-  type EstablishmentRow,
-} from './establishment-items.js';
-import {
-  anchorsReachable,
-  authorizePosition,
-  loadPositions,
-  POSITION,
-  positionMissing,
-  positionOrganizations,
-  type PositionRow,
-} from './position-items.js';
+import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
+import type { JudgedBasis } from './judged-basis.js';
+import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
@@ -199,53 +185,26 @@ export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: Tena
   await authorizeDetailRows(tx, deps, ctx, stored);
 }
 
-/** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列）；调动行另有 authorizeTransferRows。 */
 /**
- * 首次提交时授权过的职位 / 编制行，连同当时解析出的锚点组织（按行 ID）；随回执存下，重放时按它复核（DEC-1150 ⑥）。
- * 锚点必须存下：行改绑、行删除、本单新增组织被删后，从当前行或组织树都解析不回首次判过的那一侧。
+ * 首次提交时职位 / 编制行实际判过的依据（锚点 + 写字段，含复制补齐的字段）；随回执存下，重放按它用现权复核（DEC-1150 ⑥、
+ * DEC-1204 ⓐ）。行改绑、行删除、本单新增组织被删、来源职位清空字段之后，从当前行、组织树或来源版本都推不回首次判过的依据。
  */
-export interface AuthorizedBasis {
-  readonly positions: readonly PositionRow[];
-  readonly establishments: readonly EstablishmentRow[];
-  readonly anchors?: Readonly<Record<string, readonly string[]>>;
-}
+export type AuthorizedBasis = readonly JudgedBasis[];
 
-export async function loadAuthorizedBasis(tx: Tx, tenantId: string, id: string): Promise<AuthorizedBasis> {
-  const view = await loadAdjustment(tx, tenantId, id);
-  if (!view) throw new AppError('NOT_FOUND', NOT_FOUND);
-  const positions = await loadPositions(tx, tenantId, id);
-  const establishments = await loadEstablishments(tx, tenantId, id);
-  const anchors: Record<string, readonly string[]> = {};
-  for (const row of positions) anchors[row.id] = await positionOrganizations(tx, row, view.effectiveDate);
-  for (const row of establishments) anchors[row.id] = await establishmentOrganizations(tx, row);
-  return { positions, establishments, anchors };
-}
-
-/**
- * 现存的职位 / 编制行按新建口径全量复核；重放时再把回执里首次授权过的每一行（不论现在还在不在、有没有改绑）
- * 按首次的锚点与写字段补判：锚点组织按现权复核范围，字段按首次那一行补判写权，免得删行 / 改绑后撤权的重放回放旧回执。
- */
+/** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列），返回实际判过的依据；调动行另有 authorizeTransferRows。 */
 export async function authorizePositionAndEstablishmentRows(
   tx: Tx,
   deps: OwnerDeps,
   ctx: TenantContext,
   stored: AdjustmentView,
-  basis?: AuthorizedBasis,
-) {
+): Promise<JudgedBasis[]> {
   const positions = await loadPositions(tx, ctx.tenantId, stored.id);
   const establishments = await loadEstablishments(tx, ctx.tenantId, stored.id);
-  for (const after of positions) await authorizePosition(tx, deps, ctx, stored, { before: null, after });
-  for (const after of establishments) await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after });
-  for (const after of basis?.positions ?? []) {
-    const orgs = basis?.anchors?.[after.id];
-    if (orgs && !(await anchorsReachable(tx, deps, ctx, stored, POSITION, orgs))) throw positionMissing();
-    await authorizePosition(tx, deps, ctx, stored, { before: null, after }, false, true);
-  }
-  for (const after of basis?.establishments ?? []) {
-    const orgs = basis?.anchors?.[after.id];
-    if (orgs && !(await anchorsReachable(tx, deps, ctx, stored, ESTABLISHMENT, orgs))) throw establishmentMissing();
-    await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after }, undefined, true);
-  }
+  const bases: JudgedBasis[] = [];
+  for (const after of positions) bases.push(await authorizePosition(tx, deps, ctx, stored, { before: null, after }));
+  for (const after of establishments)
+    bases.push(await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after }));
+  return bases;
 }
 
 /** 调动、职位、编制三类明细行一并重判；路由 9 整单校验与审批中心重提用。 */

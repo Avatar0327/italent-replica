@@ -94,11 +94,44 @@ export function capIssues<T>(issues: readonly T[]): { errors: T[]; truncated?: t
 const BASELINE_STALE = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
 
 /**
+ * 整单校验的出口（提交 / 重提、审批中编辑、同意前，P2-4）：先折叠隐藏行，再只从公开结果选状态 / 原因 / 文案。
+ * 公开问题里有基线变化 → 409（列出公开的基线问题 + 隐藏汇总，业务阻断照旧）；否则 400，原因与文案取折叠后的首条。
+ * 隐藏问题是哪一种、有几条，都不改变信封里的状态码与汇总有无。
+ */
+function wholeVerdict(issues: readonly Issue[], hidden: ReadonlySet<string>) {
+  const items = foldHiddenRowIssues(issues, hidden);
+  const stale = items.filter((item) => item.reason === BASELINE_STALE);
+  if (stale.length) {
+    const summary = items.filter((item) => item.reason === HIDDEN_ROW_INVALID);
+    return {
+      code: 'CONFLICT',
+      message: '职位基线已变化',
+      details: { reason: BASELINE_STALE, items: [...stale, ...summary] },
+    };
+  }
+  const first = items[0] as { reason?: string; message?: string };
+  const message = first.message ?? '申请单校验未通过';
+  return { code: 'VALIDATION_FAILED', message, details: { reason: first.reason, items } } as const;
+}
+
+/** 整单校验错误：保留全部原始问题，供按操作人的隐藏集合重新折叠、重选状态（foldHiddenError）。 */
+export class WholeCheckError extends AppError {
+  constructor(
+    readonly issues: readonly object[],
+    hidden: ReadonlySet<string> = new Set(),
+  ) {
+    const verdict = wholeVerdict(issues as readonly Issue[], hidden);
+    super(verdict.code as 'CONFLICT' | 'VALIDATION_FAILED', verdict.message, verdict.details);
+  }
+}
+
+/**
  * 错误 details 里的 `items` 同样折叠隐藏行（缩小调整范围的 400 等，F-343 ⑤）；没有 `items` 或没有隐藏行问题原样返回。
  * 顶层状态 / 原因 / 文案取自第一条问题时随折叠重算（DEC-1149⑦）：首条是隐藏行问题就改取折叠后的首条；
  * 基线变化（409）折叠后一条公开的都不剩，改成与其它隐藏问题同形的 400 汇总，不让状态码区分隐藏问题的种类。
  */
 export function foldHiddenError(error: unknown, hiddenItemIds: ReadonlySet<string>): unknown {
+  if (error instanceof WholeCheckError) return new WholeCheckError(error.issues, hiddenItemIds);
   if (!(error instanceof AppError) || !error.details || typeof error.details !== 'object') return error;
   const details = error.details as Issue;
   if (!Array.isArray(details.items)) return error;
