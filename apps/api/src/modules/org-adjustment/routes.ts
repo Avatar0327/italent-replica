@@ -71,7 +71,7 @@ import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
-import { loadPositions, persistPosition, positionBase } from './position-items.js';
+import { authorizePosition, loadPositions, persistPosition, positionBase } from './position-items.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -333,7 +333,10 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
           const hiddenRows = await hiddenEnvelopeIds(tx, deps, ctx, id);
           return {
             status: 200,
-            result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenRows, gate),
+            result: await deleteOrgItem(tx, commandCtx, id, itemId, hidden, hiddenRows, gate, async (view, rows) => {
+              for (const row of rows)
+                await authorizePosition(tx, deps, ctx, view, { before: row, after: null }, false, true);
+            }),
           };
         },
       },

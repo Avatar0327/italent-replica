@@ -36,7 +36,7 @@ import {
   type OrgItemContent,
   updateItem,
 } from './items-store.js';
-import { persistPosition } from './position-items.js';
+import { persistPosition, type PositionRow } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import type { TransferGate } from './transfer-items.js';
 
@@ -155,6 +155,7 @@ export async function deleteOrgItem(
   hidden: ReadonlySet<string>,
   hiddenRows: ReadonlySet<string>,
   gate: TransferGate,
+  authorizePositions: (view: AdjustmentView, rows: readonly PositionRow[]) => Promise<void>,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
@@ -203,6 +204,8 @@ export async function deleteOrgItem(
       ...(shown ? { itemId: shown.id, section: 'transfer' } : {}),
     });
   }
+  // 免写权级联只给看不见的编制引用（DEC-1149③）；职位引用无论申请单里看不看得见，删前都按职位写授权判（P2-5）
+  await authorizePositions(view, positionRefs);
   // 删行会让别的行回到原树位置（如改上级行被删后，本单新增行随子树回到更深处），与增改行同样只拦本次新造成的问题。
   assertPlan(
     world,
