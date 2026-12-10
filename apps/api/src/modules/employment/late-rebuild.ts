@@ -9,7 +9,13 @@ import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import { LATE_WINDOW_LIMIT, lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
+import {
+  exitWindowGate,
+  lateWindowBlockers,
+  postponeLateTransfer,
+  type ExitWindowMembers,
+  type LateWindow,
+} from './late-transfer.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -56,6 +62,8 @@ interface LateLanding {
   readonly p: string;
   readonly a: string;
   readonly baselineWindow: LateWindow;
+  /** 只有条件 h（离职 / 退休）有：门禁那条 SQL 纳入的完整拦路成员；迟到调动重建不取（F-641 第 7 轮 P2-10）。 */
+  readonly exitMembers?: ExitWindowMembers;
   readonly actor: RebuildActor;
   readonly input?: RebuildInput;
   readonly prechecked?: boolean;
@@ -73,13 +81,13 @@ function bindLanding<T extends Landing>(tx: Tx, landing: T): T {
  * 条件 h 失败时门禁那条 SQL 纳入的完整拦路成员（F-036 §6.4，DEC-1147）：挂在抛出的异常上带出保存点，
  * 由离职 / 退休生效原样写入失败尝试；不进 details，因此不进响应、审计与尝试的公开明细。
  */
-const rebuildMembers = new WeakMap<AppError, readonly string[]>();
+const rebuildMembers = new WeakMap<AppError, ExitWindowMembers>();
 
-export const rebuildMembersOf = (error: unknown): readonly string[] | undefined =>
+export const rebuildMembersOf = (error: unknown): ExitWindowMembers | undefined =>
   error instanceof AppError ? rebuildMembers.get(error) : undefined;
 
-function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
-  const { blockers, truncated, members } = baselineWindow;
+function assertNoRebuildRequired({ p, a, baselineWindow, exitMembers }: LateLanding) {
+  const { blockers, truncated } = baselineWindow;
   if (!blockers.length && !truncated) return;
   const error = new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
     reason: REBUILD_REQUIRED,
@@ -88,7 +96,7 @@ function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
       detail: { plannedEffectiveDate: p, executionDate: a, blockers, truncated },
     },
   });
-  rebuildMembers.set(error, members);
+  if (exitMembers) rebuildMembers.set(error, exitMembers);
   throw error;
 }
 
@@ -146,10 +154,13 @@ export async function beginLanding(
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
-  const visibleTo = rebuild ? undefined : exitWindowScope(actor);
-  const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a, LATE_WINDOW_LIMIT, visibleTo);
+  // 完整成员只在条件 h 取得（exitWindowGate）；迟到调动重建用不带成员的共享窗口（F-641 第 7 轮 P2-10）。
+  const gate = rebuild
+    ? { window: await lateWindowBlockers(tx, ctx, business, p, a), members: undefined }
+    : await exitWindowGate(tx, ctx, business, p, a, exitWindowScope(actor));
+  const baselineWindow = gate.window;
   const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow, actor) : undefined;
-  const late = { p, a, baselineWindow, input, actor };
+  const late = { p, a, baselineWindow, exitMembers: gate.members, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
   const prechecked = precheck ? canRebuild(late) : undefined;
   if (prechecked === false) assertNoRebuildRequired(late);
