@@ -71,8 +71,10 @@ async function carriedWorld(label: string, own: { source: boolean }) {
   const source = own.source ? await make(w.a, 1, 2) : undefined;
   const parent = await make(parentId, 2, 12);
   const target = await make(targetId, 0, 10);
-  const mover = await w.staff(w.a);
-  const view = await w.created(w.headBody({ adjustmentRange: [w.a, targetId] }));
+  // 无自有编制的来源部门挂在有编制的上级之下，调出侧要回退到这个祖先（DEC-295②）
+  const sourceId = own.source ? w.a : await w.org('ZZ_无编制来源', parentId);
+  const mover = await w.staff(sourceId);
+  const view = await w.created(w.headBody({ adjustmentRange: [sourceId, targetId] }));
   await w.transfer(view.id, w.transferBody(mover, { orgId: targetId }, { withEstablishment: true }));
   return { w, view, source, parent, target };
 }
