@@ -668,7 +668,7 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
         route,
         judge,
         unitAt(POSITION_ITEMS, 'authorizePosition', 'await authorizeItem(tx, deps, ctx,'),
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'scopeAllows(scope, { orgId })'),
+        unitAt(POSITION_ITEMS, 'positionReachable', 'scopeAllows(scope, { orgId })'),
         SCOPES,
       ],
     },
