@@ -118,7 +118,8 @@ async function measure(label: string, leaf: boolean, kind: 'diagnostic' | 'histo
             AND direct_manager_id = ${s.confirmer.id}
             AND start_date <= '2026-10-01' AND until_date > '2026-10-01') AS reports`),
       );
-      expect(Array.from('rows' in current ? current.rows : current)).toEqual([{ orgs: 0, reports: leaf ? 0 : 2 }]);
+      const currentRows = Array.isArray(current) ? current : (current as { rows: unknown[] }).rows;
+      expect([...currentRows]).toEqual([{ orgs: 0, reports: leaf ? 0 : 2 }]);
     }
     // 在测量后核对，避免夹具校验先访问非当前关系的索引条目。
     expect(await spanDrift(testDb().db, w.tenantId), '负责关系派生表与重算一致').toEqual(NO_DRIFT);
@@ -180,7 +181,7 @@ describe('F-648 P2-4 历史改挂反例：账号启用 / 停用两条拒绝路�
     }, 900_000);
 });
 
-describe('F-648 第 9 轮：默认计划下的非当前关系', () => {
+describe('AC-360-F648 第 9 轮：默认计划下的非当前关系', () => {
   it.each([
     ['history', 0],
     ['history', 2],
