@@ -48,6 +48,7 @@ export type PositionAdd = z.infer<typeof positionAdd>;
 export type PositionChange = { before: PositionRow | null; after: PositionRow | null };
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
+const POSITION_EDIT_BUTTON = [OBJECT, ...HEAD_BUTTONS.update] as const;
 export const POSITION = MODULE_OBJECTS.jobPosition.code;
 const key = (tenantId: string, id: string) => and(eq(table.tenantId, tenantId), eq(table.adjustmentId, id));
 
@@ -276,7 +277,7 @@ async function positionButton(
   view: AdjustmentView,
   approval: boolean,
 ) {
-  const button = [OBJECT, ...(approval ? HEAD_BUTTONS.approve : HEAD_BUTTONS.update)] as const;
+  const button = approval ? ([OBJECT, ...HEAD_BUTTONS.approve] as const) : POSITION_EDIT_BUTTON;
   await authorizeItem(tx, deps, ctx, { button, subjectOrgId: view.approvalSubjectOrgId, orgIds: [] });
   return button;
 }
@@ -382,7 +383,7 @@ export async function authorizePositionCascade(
 ): Promise<JudgedBasis[]> {
   const bases: JudgedBasis[] = [];
   if (probe) {
-    const basis = { objectCode: POSITION, anchors: [], writes: CASCADE_PROBE };
+    const basis = { objectCode: POSITION, button: POSITION_EDIT_BUTTON, anchors: [], writes: CASCADE_PROBE };
     await rejudgeBasis(tx, deps, ctx, view, basis);
     bases.push(basis);
   }
