@@ -26,6 +26,7 @@ import { canSee, orgInScope, visibleItems, type Disclosure } from './disclosure.
 import type { OrgItem } from './items-store.js';
 import { exceedsPreviewLimit, type PreviewOrg, previewTooLarge, type PreviewTree } from './preview-input.js';
 
+import { visibleEstablishments } from './establishment-read.js';
 import { visiblePositions } from './position-read.js';
 
 export { establishmentByOrg, headNames, pickScheme } from './preview-input.js';
@@ -42,6 +43,8 @@ export interface PreviewNode {
   /** 编制原值（含下级）；没有编制、本单新增或看不到时为 null。 */
   establishment: number | null;
   positionDelta?: number;
+  /** 本单编制明细对该节点的净增减（新增 / 调整的 delta 累计；预览“编制增减”标记，同步生成行由 11f 补）。 */
+  establishmentDelta?: number;
   mark: Mark | null;
   masked: string[];
   children: PreviewNode[];
@@ -135,6 +138,12 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
       if (row.adjustType === 1 || row.adjustType === 4) add(next, 1);
       if (row.adjustType === 3 || (row.adjustType === 2 && next && old !== next)) add(old, -1);
       if (row.adjustType === 2 && next && old !== next) add(next, 1);
+    }
+  }
+  if (['orgId', 'operation', 'delta'].every((key) => canSee(disclosure.fields, `establishmentItems.${key}`))) {
+    for (const row of visibleEstablishments(content, disclosure)) {
+      const node = drafts.get(row.orgId ?? row.orgItemId ?? '')?.node;
+      if (node && row.operation !== 3) node.establishmentDelta = (node.establishmentDelta ?? 0) + row.delta;
     }
   }
   const roots = assemble(drafts, range, parentOf);

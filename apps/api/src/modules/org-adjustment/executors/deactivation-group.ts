@@ -12,6 +12,7 @@ import { planDeactivationSubtree } from '../../org/deactivation.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
 import { copyHolds, idleHolds, placementHolds, sourceOf } from '../deactivation-transfer.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
 import { positionBase, positionOrganizations } from '../position-items.js';
 import { DEACTIVATION_TRANSFER } from '../transfer-items.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
@@ -136,6 +137,13 @@ export function deactivationGroupExecutor(scopeOf: ApplicantScopeOf): GroupExecu
   const deactivate = orgDeactivateExecutor(scopeOf);
   const plan = async (tx: Tx, input: GroupInput, plans: readonly RowPlan[]) => {
     const items = await groupItems(tx, input);
+    // §5.7 E3：写任何编制（含携带）之前先判，整组失败不留半套
+    await assertNoLaterEstablishmentVersions(
+      tx,
+      input.tenantId,
+      items.flatMap((item) => (item.targetOrgId ? [item.targetOrgId] : [])),
+      input.adjustment.effectiveDate,
+    );
     const rows = await groupedPositions(tx, input);
     const target = await scopeStage(tx, input, scopeOf, items[0]!, rows);
     return writeStage(tx, input, await placementStage(tx, input, items, target, rows, plans), deactivate);

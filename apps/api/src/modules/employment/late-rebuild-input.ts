@@ -653,7 +653,13 @@ async function requireReplay(
 ) {
   const replay = await loadReplayCommands(tx, ctx, business.employeeId, business.id, cycle, inCycle);
   if (!replay)
-    throw rebuildRequired('迟到执行需重建，待 HR 处理', { plannedEffectiveDate: p, executionDate: a, ...baseline });
+    // F-641 第 7 轮 P2-10：失败明细只传样本与截断标记，不能把完整窗口结构带入异常。
+    throw rebuildRequired('迟到执行需重建，待 HR 处理', {
+      plannedEffectiveDate: p,
+      executionDate: a,
+      blockers: baseline.blockers,
+      truncated: baseline.truncated,
+    });
   return replay;
 }
 

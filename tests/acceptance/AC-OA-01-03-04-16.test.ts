@@ -194,14 +194,16 @@ describe('AC-OA-03 停用有人员的组织且未填转移组织：不允许提�
     expect(result.errors).toContainEqual(expect.objectContaining({ section: 'org', reason: 'ORG_SUBTREE_NOT_EMPTY' }));
   });
 
-  it('空组织停用校验通过；整支在生效日有编制 → 校验报 ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE', async () => {
+  it('空组织停用校验通过；整支在生效日有编制 → 11e 起仍通过（编制随停用结束，§5.7）', async () => {
     const w = await itemsWorld(testDb().db, 'oa03');
     const child = await w.org(`下级${randomUUID()}`, w.a);
     const view = await w.created();
     await w.item(view.id, stop(w.a));
     expect((await w.checked(view.id)).valid).toBe(true);
     await w.capacity(child);
-    expect(reasons(await w.checked(view.id))).toContain('ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
+    const result = await w.checked(view.id);
+    expect(result.valid).toBe(true);
+    expect(reasons(result)).not.toContain('ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
   });
 });
 

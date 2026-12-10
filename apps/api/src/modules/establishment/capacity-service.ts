@@ -14,7 +14,7 @@ import { gt } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
 import { assertNoCapacityOverlap, findCapacityOverlap } from './capacity-overlap.js';
 import { capacityFor, readCapacity, type CapacityRecord } from './capacity-read.js';
-import { validateCapacity } from './constraints.js';
+import { validateCapacity, validateParentShare } from './constraints.js';
 import { assertOrg, parentOrg, subtreeIds } from './org-reader.js';
 import { loadScheme, nextPeriod, periodEnd, type SchemeRecord } from './schemes.js';
 import {
@@ -158,7 +158,7 @@ export async function createCapacity(
   tx: Tx,
   ctx: EstablishmentContext,
   input: CapacityInput,
-  options: { autoFill?: boolean } = {},
+  options: { autoFill?: boolean; deferConstraints?: boolean } = {},
 ): Promise<CapacityRecord> {
   await ctx.authorizeCapacity?.(tx, { operation: 'create', orgId: input.orgId, payload: { ...input } });
   assertRevision(ctx.expectedRevision, 0);
@@ -188,7 +188,8 @@ export async function createCapacity(
   const saved = await append(tx, ctx, id, 1, input);
   if (input.syncParents)
     await syncAncestors(tx, ctx, { ...saved, inclusiveCapacity: 0, reservedInclusive: 0, subdivisions: [] }, saved);
-  await validateCapacity(tx, ctx, saved);
+  if (options.deferConstraints) registerGroupWrite(ctx, saved);
+  else await validateCapacity(tx, ctx, saved);
   await audit(tx, ctx, 'establishment.capacity.create', 'establishment-capacity', id, null, saved);
   if (scheme.periodType === 'monthly' && options.autoFill !== false) {
     for (
@@ -282,10 +283,89 @@ export async function updateCapacity(
     .where(and(eq(establishmentObjects.tenantId, ctx.tenantId), eq(establishmentObjects.id, id)));
   const saved = await append(tx, ctx, id, previous.revision + 1, normalizedInput, previous);
   if (patch.syncParents) await syncAncestors(tx, ctx, previous, saved);
-  if (!options.deferConstraints) await validateCapacity(tx, ctx, saved);
+  if (options.deferConstraints) registerGroupWrite(ctx, saved);
+  else await validateCapacity(tx, ctx, saved);
   await audit(tx, ctx, 'establishment.capacity.update', 'establishment-capacity', id, previous, saved);
   if (patch.adjustmentThrough) await propagate(tx, ctx, previous, saved, scheme, patch);
 
+  return saved;
+}
+
+/** 组织调整执行组（§5.8）：延后校验的写入登记到组收集器，提交前统一按末级状态校验。 */
+function registerGroupWrite(ctx: EstablishmentContext, record: CapacityRecord): void {
+  ctx.orgAdjustmentGroup?.register({
+    objectId: record.id,
+    orgId: record.orgId,
+    schemeId: record.schemeId,
+    periodStart: record.periodStart,
+    date: record.startDate,
+  });
+}
+
+/**
+ * R2-T08 §5.7 编制结束：在 effectiveDate 追加一条 `ended = true` 的版本（不改历史），容量 / 预留 / 细分抄上一版。
+ * 已结束的对象幂等返回 null（重跑、接管）。对象已有更晚的版本时不能盖住它（E3）：本组自己写的更晚版本（携带编制按
+ * 执行当日落账，迟到执行时晚于生效日）顺延到它之后结束，否则 EST_FUTURE_VERSION_EXISTS。调用方已持组织锁；
+ * 这里按 org → establishment 顺序取编制锁并核对 revision。
+ */
+export async function endCapacity(
+  tx: Tx,
+  ctx: EstablishmentContext,
+  objectId: string,
+  effectiveDate: string,
+  options: { deferConstraints?: boolean } = {},
+): Promise<CapacityRecord | null> {
+  await lockEstablishment(tx, ctx);
+  const date = businessDate(effectiveDate);
+  const [object] = await tx
+    .select()
+    .from(establishmentObjects)
+    .where(and(eq(establishmentObjects.tenantId, ctx.tenantId), eq(establishmentObjects.id, objectId)))
+    .limit(1);
+  if (!object) throw new AppError('NOT_FOUND', '组织编制不存在');
+  const [latest] = await tx
+    .select()
+    .from(establishmentVersions)
+    .where(and(eq(establishmentVersions.tenantId, ctx.tenantId), eq(establishmentVersions.objectId, objectId)))
+    .orderBy(desc(establishmentVersions.startDate), desc(establishmentVersions.versionNo))
+    .limit(1);
+  if (!latest) throw new AppError('NOT_FOUND', '组织编制不存在');
+  if (latest.ended) return null;
+  assertRevision(ctx.expectedRevision, object.revision);
+  const own = ctx.orgAdjustmentGroup?.has(objectId) ? ctx.orgAdjustmentGroup.latest(objectId) : undefined;
+  const endDate = latest.startDate > date ? own : date;
+  if (!endDate || latest.startDate > endDate) throw new AppError('EST_FUTURE_VERSION_EXISTS', '编制已有后续版本');
+  const previous = await readCapacity(tx, ctx.tenantId, objectId, endDate, { includeEnded: true });
+  const [version] = await tx
+    .insert(establishmentVersions)
+    .values({
+      tenantId: ctx.tenantId,
+      objectId,
+      versionNo: previous.revision + 1,
+      previousVersionId: previous.versionId,
+      startDate: endDate,
+      localCapacity: previous.localCapacity,
+      inclusiveCapacity: previous.inclusiveCapacity,
+      reservedLocal: previous.reservedLocal,
+      reservedInclusive: previous.reservedInclusive,
+      strictControl: previous.strictControl,
+      ended: true,
+      createdAt: ctx.now,
+    })
+    .returning();
+  if (!version) throw new AppError('SERVICE_UNAVAILABLE', '无法保存编制版本');
+  if (previous.subdivisions.length)
+    await tx
+      .insert(establishmentSubdivisions)
+      .values(previous.subdivisions.map((part) => ({ ...part, tenantId: ctx.tenantId, versionId: version.id })));
+  await tx
+    .update(establishmentObjects)
+    .set({ revision: previous.revision + 1 })
+    .where(and(eq(establishmentObjects.tenantId, ctx.tenantId), eq(establishmentObjects.id, objectId)));
+  const saved = await readCapacity(tx, ctx.tenantId, objectId, endDate, { includeEnded: true });
+  if (options.deferConstraints) registerGroupWrite(ctx, saved);
+  else await validateParentShare(tx, ctx, saved);
+  await audit(tx, ctx, 'establishment.capacity.end', 'establishment-capacity', objectId, previous, saved);
   return saved;
 }
 
