@@ -1,4 +1,4 @@
-import { and, auditObjectCreators, eq, sql, type Tx } from '@italent/db';
+import { and, auditObjectCreators, eq, inArray, sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { ModuleScope } from './module-access.js';
@@ -47,4 +47,22 @@ export async function creatorOf(tx: Tx, tenantId: string, id: string, action: st
     .orderBy(auditObjectCreators.createdAt)
     .limit(1);
   return row?.userId;
+}
+
+/** 批量取创建人（每个对象取首个新增事件）；范围含“本人创建”时无论 ids 是否为空、对象是否存在都只发一条查询（DEC-1143②）。 */
+export async function creatorsOf(tx: Tx, tenantId: string, scope: ModuleScope, ids: readonly string[]) {
+  if (scope.all || !hasCreatorScope(scope)) return new Map<string, string | null>();
+  const rows = await tx
+    .select({ id: auditObjectCreators.objectId, userId: auditObjectCreators.creatorUserId })
+    .from(auditObjectCreators)
+    .where(
+      and(
+        eq(auditObjectCreators.tenantId, tenantId),
+        inArray(auditObjectCreators.objectId, [...ids]),
+        eq(auditObjectCreators.action, 'org.create'),
+        eq(auditObjectCreators.objectType, 'organization'),
+      ),
+    )
+    .orderBy(auditObjectCreators.createdAt);
+  return new Map(rows.reverse().map(({ id, userId }) => [id, userId] as const)); // 反转后先到者留下
 }

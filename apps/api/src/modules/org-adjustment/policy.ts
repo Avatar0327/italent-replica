@@ -118,6 +118,30 @@ const positionRoute = (fields: FieldsFrom) =>
     }),
     ...byId,
   });
+const ESTABLISHMENTS = `${BASE}/:id/establishment-items`;
+const establishmentShape = shape('orgAdjustment.establishmentItems');
+/** 编制明细写路由（BE-11e，路由 25～27）：主对象 update + 明细行按钮（detail 对象 list_row）；编制对象写权与组织范围由守卫判。 */
+const establishmentRoute = (rowButton: string, fields: FieldsFrom) =>
+  all(
+    [
+      object({
+        object: OBJECT,
+        operation: 'update',
+        button: noButton('按钮由行操作决定，在 buttonOnly 分支'),
+        scope: guardScope('orgAdjustment.item', NOT_FOUND),
+        fields: establishmentShape,
+      }),
+      buttonOnly(DETAIL, button(rowButton, 'list_row'), FORBIDDEN),
+    ],
+    establishmentShape,
+    {
+      write: write(fields, 'orgAdjustment.establishmentItem', 'orgAdjustment.establishmentItemReplay', {
+        ledger: 'single',
+        preconditions: EDIT,
+      }),
+      ...byId,
+    },
+  );
 const TRANSFERS = `${BASE}/:id/transfer-items`;
 const transferRoute = (fields: FieldsFrom) =>
   object({
@@ -271,6 +295,11 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
   [`POST ${POSITIONS}`]: positionRoute('body'),
   [`PATCH ${POSITIONS}/:itemId`]: positionRoute('body'),
   [`DELETE ${POSITIONS}/:itemId`]: positionRoute({ guard: 'orgAdjustment.item' }),
+  [`POST ${ESTABLISHMENTS}`]: establishmentRoute('AddOrgEstApprovalOfOrgApprovalDetail', 'body'),
+  [`PATCH ${ESTABLISHMENTS}/:itemId`]: establishmentRoute('EditOrgEstApprovalOfOrgApprovalDetail', 'body'),
+  [`DELETE ${ESTABLISHMENTS}/:itemId`]: establishmentRoute('DelOrgEstApprovalOfOrgApprovalDetail', {
+    guard: 'orgAdjustment.item',
+  }),
   // 路由 8：单行刷新基线；section = org 按组织行，= transfer 按调动行（隐藏 / 不存在同一 404，再按当前权限重判）
   // 无请求体；调动行重判经保存链复核任职 / 联动写权，字段写权由守卫 orgAdjustment.item 判
   // 按钮按 section 分两条链（第 3 轮 P2-4，与路由 4 的入口九选一同形，用 any 逐支登记证据）：
