@@ -230,6 +230,9 @@ function pickRecord(record: unknown, allowed: ReadonlySet<string>): Row | null {
 export function composeBusiness(live: object, content: EmploymentContent, allowed: ReadonlySet<string>): Row {
   const frozen = content.business;
   const result = pickFacts(live, BUSINESS_FACTS);
+  // DEC-1182 B1：员工整体版本号会随同员工的任何草稿创建而加 1，已办的离职 / 退休读者借它能感知隐藏申请；这两类不公开
+  // （并发校验仍在服务端内部比对，不依赖响应里的这个字段）。其余业务类型不变（F-692 另议）。
+  if (EXIT_KINDS.has(String((live as Row).kind))) delete result.employeeRevision;
   result.fields = pickCodes(frozen.fields, allowed);
   result.customFields = pickCustom(frozen.customFields, allowed);
   result.record = pickRecord(frozen.record, allowed);

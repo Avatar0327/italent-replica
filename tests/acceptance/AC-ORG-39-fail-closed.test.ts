@@ -7,9 +7,13 @@
  * 与台账 `source_point` 是否不同。两者都只在命令确实会被某个目标重放时才拒绝，普通场景（发令前是复制 / 人工 / 锚点，
  * 来源位置不变，或命令的来源不是被让位的记录）照常自动重建。
  * 第 6 轮：命中时旧窗口 [计划日, 执行日) 可能为空（旧门禁因此放行），所以拒绝必须在改期之前直接抛出，两类各补一个旧窗口为空的入口用例。
+ * F-641 第 7 轮（P2-10）：四个命中用例另核失败尝试、审计 after.detail、outbox 三处的明细字段集合与修前相同，
+ * 不出现只属于条件 h 的完整拦路成员 members。
  */
+import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { edit, landingState, rename } from './AC-ORG-38-support.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
 
@@ -44,6 +48,36 @@ async function expectRejected(w: ActivationWorld, late: { id: string }, blockerI
     '失败审计的阻塞明细是旧窗口 [计划日, 执行日) 内的记录',
   ).toEqual(blockerIds);
   expect(detail.truncated).toBe(false);
+  expect(
+    await failureDetailKeys(w, late.id),
+    '尝试、审计、outbox 的失败明细字段与修前相同（F-641 第 7 轮 P2-10）',
+  ).toEqual({
+    attempts: [DETAIL_KEYS],
+    audit: [DETAIL_KEYS],
+    outbox: [DETAIL_KEYS],
+  });
+}
+
+/** 迟到调动重建失败的明细字段：只有窗口样本与截断标记，完整拦路成员只属于条件 h（离职 / 退休）。 */
+const DETAIL_KEYS = ['blockers', 'executionDate', 'plannedEffectiveDate', 'truncated'];
+
+/** 失败尝试、失败审计 after.detail、outbox payload.after.detail 三处各自的字段集合（按字母序）。 */
+async function failureDetailKeys(w: ActivationWorld, businessId: string) {
+  const tenant = w.session.tenant.id;
+  return withTenant(w.db, tenant, async (tx) => {
+    const keys = async (statement: ReturnType<typeof sql>) =>
+      rowsOf<{ keys: string[] }>(await tx.execute(statement)).map((row) => row.keys);
+    const sorted = (detail: ReturnType<typeof sql>) =>
+      sql`ARRAY(SELECT k FROM jsonb_object_keys(${detail}) k ORDER BY k)`;
+    return {
+      attempts: await keys(sql`SELECT ${sorted(sql`detail`)} AS keys FROM employment_activation_attempts
+        WHERE tenant_id=${tenant} AND business_id=${businessId}::uuid AND outcome='failed' ORDER BY attempt_no`),
+      audit: await keys(sql`SELECT ${sorted(sql`after->'detail'`)} AS keys FROM audit_events
+        WHERE tenant_id=${tenant} AND object_id=${businessId} AND action='employment.activation.failed'`),
+      outbox: await keys(sql`SELECT ${sorted(sql`payload->'after'->'detail'`)} AS keys FROM employment_outbox
+        WHERE tenant_id=${tenant} AND object_id::text=${businessId} AND event_type='employment.activation.failed'`),
+    };
+  });
 }
 
 describe('AC-ORG-39 A 类：发令前的有效来源是另一条传播', () => {

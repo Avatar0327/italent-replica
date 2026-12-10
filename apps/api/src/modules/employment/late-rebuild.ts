@@ -9,7 +9,13 @@ import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import { lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
+import {
+  exitWindowGate,
+  lateWindowBlockers,
+  postponeLateTransfer,
+  type ExitWindowMembers,
+  type LateWindow,
+} from './late-transfer.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -17,16 +23,24 @@ import { loadPlannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentRecord } from './types.js';
 import { materializeEmploymentRecord } from './write-service.js';
 
-/** §6.4：只有调度队列构造系统身份，操作人缺少注入时按空范围。 */
+/**
+ * §6.4：只有调度队列构造系统身份，操作人缺少注入时按空范围。injected = 范围是调用方真实解析出来的（哪怕解析结果为空）；
+ * 未注入的（EMPTY_ACTOR、没有范围的内部入口）是内部全量窗口，不能与“真实审批人范围为空”混为一谈（DEC-1147）。
+ */
 export type RebuildActor =
   | { readonly kind: 'system' }
-  | { readonly kind: 'operator'; readonly scope: ModuleScope; readonly authorize: Authorizer };
+  | {
+      readonly kind: 'operator';
+      readonly scope: ModuleScope;
+      readonly authorize: Authorizer;
+      readonly injected?: boolean;
+    };
 
 export function operatorRebuildActor({
-  scope = EMPTY_SCOPE,
+  scope,
   authorize = defaultAuthorizer,
 }: Pick<EmploymentContext, 'scope' | 'authorize'> = {}): RebuildActor {
-  return { kind: 'operator', scope, authorize };
+  return { kind: 'operator', scope: scope ?? EMPTY_SCOPE, authorize, injected: scope !== undefined };
 }
 
 export const EMPTY_ACTOR = operatorRebuildActor();
@@ -48,6 +62,8 @@ interface LateLanding {
   readonly p: string;
   readonly a: string;
   readonly baselineWindow: LateWindow;
+  /** 只有条件 h（离职 / 退休）有：门禁那条 SQL 纳入的完整拦路成员；迟到调动重建不取（F-641 第 7 轮 P2-10）。 */
+  readonly exitMembers?: ExitWindowMembers;
   readonly actor: RebuildActor;
   readonly input?: RebuildInput;
   readonly prechecked?: boolean;
@@ -61,16 +77,40 @@ function bindLanding<T extends Landing>(tx: Tx, landing: T): T {
   return landing;
 }
 
-function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
+/**
+ * 条件 h 失败时门禁那条 SQL 纳入的完整拦路成员（F-036 §6.4，DEC-1147）：挂在抛出的异常上带出保存点，
+ * 由离职 / 退休生效原样写入失败尝试；不进 details，因此不进响应、审计与尝试的公开明细。
+ */
+const rebuildMembers = new WeakMap<AppError, ExitWindowMembers>();
+
+export const rebuildMembersOf = (error: unknown): ExitWindowMembers | undefined =>
+  error instanceof AppError ? rebuildMembers.get(error) : undefined;
+
+function assertNoRebuildRequired({ p, a, baselineWindow, exitMembers }: LateLanding) {
   const { blockers, truncated } = baselineWindow;
   if (!blockers.length && !truncated) return;
-  throw new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
+  const error = new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
     reason: REBUILD_REQUIRED,
     activationFailure: {
       reason: REBUILD_REQUIRED,
       detail: { plannedEffectiveDate: p, executionDate: a, blockers, truncated },
     },
   });
+  if (exitMembers) rebuildMembers.set(error, exitMembers);
+  throw error;
+}
+
+function landingActor(ctx: EmploymentContext, options: LandingOptions): RebuildActor {
+  const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
+  return scheduler || options.actor.kind === 'operator' ? options.actor : EMPTY_ACTOR;
+}
+
+/**
+ * 条件 h（离职 / 退休）的窗口可见过滤（DEC-1147）：真实注入的受限操作人在 SQL 里先按可见性过滤、再截断；
+ * 系统、未注入身份、看全部的操作人用全量窗口（重建 g 不经这里）。
+ */
+function exitWindowScope(actor: RebuildActor) {
+  return actor.kind === 'operator' && actor.injected && !actor.scope.all ? actor.scope : undefined;
 }
 
 /** F-036 §10.2：条件 h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
@@ -109,15 +149,18 @@ export async function beginLanding(
   if (!(resolved?.late ?? resolveLateExecution({ plannedEffectiveDate: p, executionDate: a }).late))
     return bindLanding(tx, { ...base, record, exit, late: false });
 
-  const scheduler = options.trigger === 'scheduler' && options.actor.kind === 'system' && ctx.userId === SYSTEM_USER_ID;
-  const actor = scheduler || options.actor.kind === 'operator' ? options.actor : EMPTY_ACTOR;
+  const actor = landingActor(ctx, options);
   const rebuild = kind === 'transfer';
   // 员工闭包和业务头由各入口先取齐，重建规划只取组织、编制锁。
   if (rebuild) await lockEstablishment(tx, { ...ctx, userId: null }, { initializeDefault: false });
   // 段 ①：保留 L 改期之前的窗口和候选。C/C′ 的 L 重定位后，旧区间无法再从它的时间轴位置还原。
-  const baselineWindow = await lateWindowBlockers(tx, ctx, business, p, a);
+  // 完整成员只在条件 h 取得（exitWindowGate）；迟到调动重建用不带成员的共享窗口（F-641 第 7 轮 P2-10）。
+  const gate = rebuild
+    ? { window: await lateWindowBlockers(tx, ctx, business, p, a), members: undefined }
+    : await exitWindowGate(tx, ctx, business, p, a, exitWindowScope(actor));
+  const baselineWindow = gate.window;
   const input = rebuild ? await readRebuildInput(tx, ctx, business, record, p, a, baselineWindow, actor) : undefined;
-  const late = { p, a, baselineWindow, input, actor };
+  const late = { p, a, baselineWindow, exitMembers: gate.members, input, actor };
   const precheck = options.trigger === 'approval' || !!exit;
   const prechecked = precheck ? canRebuild(late) : undefined;
   if (prechecked === false) assertNoRebuildRequired(late);
