@@ -5,6 +5,7 @@
 import { sql, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { rowsOf } from '../org/read-model.js';
+import type { JudgedBasis } from './judged-basis.js';
 import type { PositionChange } from './position-items.js';
 import type { WriteContext } from './service.js';
 import type { TransferItem } from './transfer-items-store.js';
@@ -201,4 +202,6 @@ export interface ItemsResult {
   readonly revision: number;
   readonly items: readonly OrgItem[];
   readonly generated?: GeneratedBasis;
+  /** 删组织行时级联删除的职位行实际判过的依据（锚点 + 写字段），只供原键重放复核（DEC-1204 ⓐ），不属于响应。 */
+  readonly cascade?: readonly JudgedBasis[];
 }

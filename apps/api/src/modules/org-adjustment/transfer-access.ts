@@ -227,13 +227,15 @@ async function authorizeEstablishment(
   );
   if (!orgIds.length) return;
   const capacity = await employmentCapacityContext(tx, ctx);
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const candidates = await carriedCandidates(tx, capacity, orgIds, view.effectiveDate, today);
+  // 执行组按生效日 E 选对象、写字段（carryEstablishment：orgAdjustmentGroup 时 today = E），写权要按同一批对象与字段计划判；
+  // 权限本身仍按请求时的当前授权（P2-1）。
+  const day = view.effectiveDate;
+  const candidates = await carriedCandidates(tx, capacity, orgIds, day, day);
   const sourceId = source?.fields.departmentId;
   if (sourceId && !candidates.some(({ orgId }) => orgId === sourceId)) {
-    candidates.push(...(await carriedAncestorCandidates(tx, capacity, sourceId, view.effectiveDate, today)));
+    candidates.push(...(await carriedAncestorCandidates(tx, capacity, sourceId, day, day)));
   }
-  await authorizeCarriedWrites(tx, capacity, candidates, today);
+  await authorizeCarriedWrites(tx, capacity, candidates, day);
 }
 
 /** 新旧两侧共用的前置：写按钮 + 主体组织在主对象范围 + 新旧目标部门在组织对象范围 + 字段写权 + 旧值一侧联动与带编。 */

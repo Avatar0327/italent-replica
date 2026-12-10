@@ -8,26 +8,9 @@ import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { loadOrgSnapshot } from '../org/read-model.js';
 import { assertRowReachable, ROW_NOT_FOUND } from './hidden-rows.js';
-import { BASELINE_CHANGED, baselineIssues } from './item-check.js';
-import type { ItemWorld } from './item-tree.js';
 import { auditItem, bumpRevision, loadItems, updateItem, type ItemsResult, type OrgItem } from './items-store.js';
 import { ORG_INACTIVE } from './range.js';
 import { audit, editable, type WriteContext } from './service.js';
-
-/**
- * 整单关口的第一步（whole-check.ts，提交 / 重提、审批中编辑、同意前同一口径）：任一非暂存行（含连带行）基线过期
- * → 409，列出行。
- */
-export function assertWorldBaselines(world: ItemWorld) {
-  const live = world.items.filter((item) => !item.isStaged);
-  const stale = baselineIssues(world, live);
-  if (stale.length) {
-    throw new AppError('CONFLICT', '组织在添加明细后已被修改，请刷新基线', {
-      reason: BASELINE_CHANGED,
-      items: stale.map(({ section, itemId }) => ({ section, itemId })),
-    });
-  }
-}
 
 export async function rebaseItem(
   tx: Tx,
