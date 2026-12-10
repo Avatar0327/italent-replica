@@ -14,8 +14,9 @@ const applicationName = `italent-api:${process.env.APP_VERSION?.trim() || 'dev'}
 let client;
 try {
   // 驱动初始化在共用入口里：URL 预检能过、驱动拒绝的串（如首主机为空）也只报变量名
-  const options = { max: 1, onnotice: () => undefined, connection: { application_name: applicationName } };
-  client = openConnection('DATABASE_URL', (url) => postgres(url, options));
+  client = openConnection('DATABASE_URL', (url) =>
+    postgres(url, { max: 1, onnotice: () => undefined, connection: { application_name: applicationName } }),
+  );
 } catch (error) {
   fail(error.message);
 }

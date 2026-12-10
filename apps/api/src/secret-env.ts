@@ -7,7 +7,7 @@ export function secretEnv(name: string, env: Env = process.env): string | undefi
   return env[name];
 }
 
-/** 数据库连接串：未设返回 undefined；不是 postgres(ql):// 完整地址则只报变量名。 */
+/** 数据库连接串：未设返回 undefined；不是 postgres:// 或 postgresql:// 完整地址则只报变量名。 */
 export function connectionUrl(name: string, env: Env = process.env): string | undefined {
   const value = env[name];
   if (!value) return undefined;
