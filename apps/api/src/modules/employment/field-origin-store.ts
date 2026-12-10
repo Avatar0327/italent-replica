@@ -188,8 +188,9 @@ async function loadFieldOriginRows(
       SELECT o.id FROM employment_field_origins o
       WHERE ${target} AND o.field_code = c.field_code AND o.ref_seq = c.seq
         AND o.origin_kind IN ('fallback', 'restore')
-      ORDER BY (o.origin_kind = 'fallback' AND COALESCE(
-        o.reason IN (${FORM_DEPENDENCY_RESET}, ${INFLIGHT_WITHDRAWAL}), false)) DESC,
+      ORDER BY (o.origin_kind = 'fallback' AND (
+        o.reason IS NOT DISTINCT FROM ${FORM_DEPENDENCY_RESET}
+        OR o.reason IS NOT DISTINCT FROM ${INFLIGHT_WITHDRAWAL})) DESC,
         o.seq DESC NULLS LAST LIMIT 1
     ) AS decision`;
   return selectOrigins(tx, ctx.tenantId, businessId, ids);
