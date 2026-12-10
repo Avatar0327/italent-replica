@@ -539,7 +539,14 @@ export async function replayApproverEdit(
       for (const record of [...positions, ...establishments]) {
         // 首次编辑一定存了依据；缺了按不可达处理（失败即关），不跳过
         if (!record.basis) throw record.section === 'position' ? positionMissing() : establishmentMissing();
-        await rejudgeBasis(tx, approverDeps(ctx), base, view, record.basis);
+        try {
+          await rejudgeBasis(tx, approverDeps(ctx), base, view, record.basis);
+        } catch (error) {
+          // 原键已确认编辑过的职位行，旧锚点撤权与字段撤权同为 403。
+          if (record.section === 'position' && error instanceof AppError && error.code === 'NOT_FOUND')
+            throw new AppError('FORBIDDEN', '无权执行该操作');
+          throw error;
+        }
       }
     },
     id,
