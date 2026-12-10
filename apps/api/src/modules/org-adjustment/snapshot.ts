@@ -23,6 +23,8 @@ import type { BusinessSnapshot } from '../approval/adapters.js';
 import { rowsOf } from '../org/read-model.js';
 import { loadItems, type OrgItem } from './items-store.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
+import { establishmentSnapshot } from './establishment-read.js';
+import { loadEstablishments } from './establishment-items.js';
 import { loadPositions } from './position-items.js';
 import { positionSnapshot } from './position-read.js';
 import { transferSection } from './transfer-snapshot.js';
@@ -99,13 +101,15 @@ export function buildSnapshot(
   contractValues: ReadonlyMap<string, ContractValues> = new Map(),
   positions = { values: {} as Values, originals: {} as Values },
   positionCount = 0,
+  establishments = { values: {} as Values, originals: {} as Values },
+  establishmentCount = 0,
 ): BusinessSnapshot {
   const head = headValues(view);
   const org = orgSection(items, baselines);
   const transfer = transferSection(transfers, sources, owners, contractValues);
   const section = {
-    values: { ...org.values, ...transfer.values, ...positions.values },
-    originals: { ...org.originals, ...transfer.originals, ...positions.originals },
+    values: { ...org.values, ...transfer.values, ...positions.values, ...establishments.values },
+    originals: { ...org.originals, ...transfer.originals, ...positions.originals, ...establishments.originals },
   };
   return {
     approvalType: 'org_adjustment',
@@ -121,6 +125,7 @@ export function buildSnapshot(
       ...section.values,
       'orgItems.count': items.length,
       ...(positionCount ? { 'positionItems.count': positionCount } : {}),
+      ...(establishmentCount ? { 'establishmentItems.count': establishmentCount } : {}),
       ...(transfers.length ? { 'transferItems.count': transfers.length } : {}),
     },
     originals: Object.keys(section.originals).length ? section.originals : null,
@@ -183,6 +188,7 @@ export async function orgAdjustmentSnapshot(tx: Tx, tenantId: string, id: string
   const items = await loadItems(tx, tenantId, id);
   const transfers = await loadTransfers(tx, tenantId, id);
   const positions = await loadPositions(tx, tenantId, id);
+  const establishments = await loadEstablishments(tx, tenantId, id);
   return buildSnapshot(
     view,
     items,
@@ -193,6 +199,8 @@ export async function orgAdjustmentSnapshot(tx: Tx, tenantId: string, id: string
     await contractCurrentValues(tx, tenantId, transfers),
     await positionSnapshot(tx, positions),
     positions.length,
+    establishmentSnapshot(establishments),
+    establishments.length,
   );
 }
 

@@ -34,7 +34,17 @@ export interface CapacityRecord extends Omit<typeof establishmentVersions.$infer
   }[];
 }
 
-export async function readCapacity(tx: Tx, tenantId: string, id: string, asOf: string): Promise<CapacityRecord> {
+/**
+ * 读某时点的编制。已结束（as-of 版本 ended，R2-T08 §5.7）的对象视同不存在，只有结束口自己（includeEnded）能读到；
+ * 历史接口另读版本链，不经这里。
+ */
+export async function readCapacity(
+  tx: Tx,
+  tenantId: string,
+  id: string,
+  asOf: string,
+  options: { includeEnded?: boolean } = {},
+): Promise<CapacityRecord> {
   const [row] = await tx
     .select({ object: establishmentObjects, version: establishmentVersions })
     .from(establishmentVersions)
@@ -54,7 +64,7 @@ export async function readCapacity(tx: Tx, tenantId: string, id: string, asOf: s
     )
     .orderBy(desc(establishmentVersions.startDate), desc(establishmentVersions.versionNo))
     .limit(1);
-  if (!row) throw new AppError('NOT_FOUND', '编制在该时点不存在');
+  if (!row || (row.version.ended && !options.includeEnded)) throw new AppError('NOT_FOUND', '编制在该时点不存在');
   const subdivisions = await tx
     .select()
     .from(establishmentSubdivisions)
@@ -87,13 +97,13 @@ async function sumLocal(tx: Tx, tenantId: string, object: typeof establishmentOb
   const ids = await subtreeIds(tx, tenantId, object.orgId, asOf);
   const result = await tx.execute(sql`
     WITH current_versions AS (
-      SELECT DISTINCT ON (v.object_id) v.local_capacity FROM establishment_versions v
+      SELECT DISTINCT ON (v.object_id) v.local_capacity, v.ended FROM establishment_versions v
       JOIN establishment_objects o ON o.tenant_id = v.tenant_id AND o.id = v.object_id
       WHERE v.tenant_id = ${tenantId} AND v.start_date <= ${asOf}::date
         AND o.scheme_id = ${object.schemeId} AND o.period_start = ${object.periodStart}::date
         AND o.org_id = ANY(${`{${ids.join(',')}}`}::uuid[])
       ORDER BY v.object_id, v.start_date DESC, v.version_no DESC
-    ) SELECT COALESCE(SUM(local_capacity), 0)::text AS total FROM current_versions
+    ) SELECT COALESCE(SUM(local_capacity), 0)::text AS total FROM current_versions WHERE NOT ended
   `);
   return Number(rowsOf<{ total: string }>(result)[0]?.total ?? 0);
 }
@@ -165,9 +175,11 @@ function capacityCandidates(tenantId: string, asOf: string, filters: CapacityFil
       SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(filters.orgIds)}::jsonb)
     )`);
   }
-  conditions.push(sql`EXISTS (
-    SELECT 1 FROM establishment_versions v WHERE v.tenant_id = o.tenant_id
+  // 该时点存在且未结束：as-of 最新版本若是 ended 版本，对象不再出现（R2-T08 §5.7）
+  conditions.push(sql`(
+    SELECT NOT v.ended FROM establishment_versions v WHERE v.tenant_id = o.tenant_id
       AND v.object_id = o.id AND v.start_date <= ${asOf}::date
+    ORDER BY v.start_date DESC, v.version_no DESC LIMIT 1
   )`);
   return sql.join(conditions, sql` AND `);
 }
@@ -218,7 +230,7 @@ async function readCapacityBatch(
   asOf: string,
 ): Promise<CapacityRecord[]> {
   if (!ids.length) return [];
-  const rows = await tx
+  const latest = await tx
     .selectDistinctOn([establishmentVersions.objectId], {
       object: establishmentObjects,
       version: establishmentVersions,
@@ -243,6 +255,7 @@ async function readCapacityBatch(
       desc(establishmentVersions.startDate),
       desc(establishmentVersions.versionNo),
     );
+  const rows = latest.filter((row) => !row.version.ended);
   const subdivisions = await batchSubdivisions(
     tx,
     tenantId,
@@ -364,7 +377,7 @@ export async function batchLocalSums(
       LEFT JOIN establishment_objects o ON o.tenant_id=${tenant} AND o.org_id=tree.org_id
         AND o.scheme_id=r.scheme_id AND o.period_start=r.period_start
       LEFT JOIN LATERAL (
-        SELECT local_capacity FROM establishment_versions ev
+        SELECT CASE WHEN ev.ended THEN NULL ELSE ev.local_capacity END AS local_capacity FROM establishment_versions ev
         WHERE ev.tenant_id=${tenant} AND ev.object_id=o.id AND ev.start_date<=${asOf}::date
         ORDER BY ev.start_date DESC,ev.version_no DESC LIMIT 1
       ) v ON true

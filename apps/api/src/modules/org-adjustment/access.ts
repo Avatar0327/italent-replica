@@ -18,6 +18,8 @@ import type { TenantContext } from '../../tenant-context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeOrgResult } from '../permission/org-result-scope.js';
+import { visible } from '../permission/module-route-access.js';
+import { creatorsOf } from '../permission/scope-audit.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
 export type HeadButton = readonly [code: string, level: ButtonLevel];
@@ -151,8 +153,8 @@ async function requireScopes(tx: Tx, bound: Deps, ctx: TenantContext, input: Act
   const main = await resolveModuleScopeInTransaction(bound, ctx, tx, OBJECT);
   if (!scopeAllows(main, { orgId: input.subjectOrgId })) throw new AppError('NOT_FOUND', '组织调整申请不存在');
   const orgScope = await resolveModuleScopeInTransaction(bound, ctx, tx, MODULE_OBJECTS.organization.code);
-  const scoped = { ...ctx, expectedRevision: 0, commandId: '', now: bound.clock() };
-  for (const orgId of input.rangeOrgIds) await authorizeOrgResult(tx, scoped, orgScope, orgId, false);
+  const creators = await creatorsOf(tx, ctx.tenantId, orgScope, input.rangeOrgIds);
+  for (const orgId of input.rangeOrgIds) visible(orgScope, orgId, '组织不存在', creators.get(orgId));
 }
 
 export interface ItemAuthorization {

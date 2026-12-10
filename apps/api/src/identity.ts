@@ -7,6 +7,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isUuid } from '@italent/db';
+import { secretEnv } from './secret-env.js';
 
 export interface IdentityResolver {
   /** 从请求得出已认证的用户 ID；无法认证时返回 null（由调用方统一回 401）。 */
@@ -62,7 +63,7 @@ export function createDevIdentityResolver(options: DevIdentityOptions): Identity
 /** 进程入口按环境选择身份实现；生产未接入真实登录时直接抛错，阻止启动。 */
 export function identityResolverFromEnv(env: NodeJS.ProcessEnv = process.env): IdentityResolver {
   if (env.NODE_ENV && DEV_ENVS.has(env.NODE_ENV)) {
-    const secret = env.DEV_IDENTITY_SECRET;
+    const secret = secretEnv('DEV_IDENTITY_SECRET', env);
     if (!secret) throw new Error('开发环境缺少 DEV_IDENTITY_SECRET（见 .env.example）');
     return createDevIdentityResolver({ secret, nodeEnv: env.NODE_ENV });
   }

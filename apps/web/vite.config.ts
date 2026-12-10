@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defaultClientConditions, defineConfig, loadEnv } from 'vite';
 import { demoIdentityPlugin } from './dev/demo-identity.ts';
+import { secretEnv } from '../api/src/secret-env.ts';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -12,7 +13,10 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       // F-025：开发身份切换，插件自身只在 serve + development 挂载
-      demoIdentityPlugin({ secret: env.DEV_IDENTITY_SECRET, manifestPath: `${repoRoot}.demo/personas.json` }),
+      demoIdentityPlugin({
+        secret: secretEnv('DEV_IDENTITY_SECRET', env),
+        manifestPath: `${repoRoot}.demo/personas.json`,
+      }),
     ],
     resolve: { conditions: ['@italent/source', ...defaultClientConditions] },
     server: {

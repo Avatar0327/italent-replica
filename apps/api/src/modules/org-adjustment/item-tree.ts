@@ -2,6 +2,7 @@
  * 组织明细与生效日行政树的叠加（R2-T08 §5.2 / §5.6）：写入、整单校验、改头收窄范围共用同一份快照与口径。
  * 范围判定按生效日原树 + 本单新增行（不以明细拟变更上级扩大已有组织范围）；循环 / 层级 / 停用整支 / 引用交 `planOrgTree`。
  */
+import { loadEstablishments, type EstablishmentRow } from './establishment-items.js';
 import type { Tx } from '@italent/db';
 import {
   isInAdjustmentRange,
@@ -39,6 +40,7 @@ export interface ItemWorld {
   /** 调动明细（BE-11c-b）与各行基线任职里的来源部门（“变更前”不单独建列）。 */
   readonly transfers: TransferItem[];
   readonly positions: PositionRow[];
+  readonly establishments: EstablishmentRow[];
   readonly transferSources: ReadonlyMap<string, string | null>;
 }
 
@@ -62,11 +64,13 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
   const transfers = await loadTransfers(tx, tenantId, view.id);
   const transferSources = await sourceDepartments(tx, tenantId, transfers);
   const positions = await loadPositions(tx, tenantId, view.id);
+  const establishments = await loadEstablishments(tx, tenantId, view.id);
   return {
     tenantId,
     view,
     items,
     positions,
+    establishments,
     orgs: new Map(snapshot.map((org) => [org.id, org])),
     transfers,
     transferSources,

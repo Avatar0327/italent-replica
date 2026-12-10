@@ -100,5 +100,10 @@ export async function employmentCapacityContext(tx: Tx, ctx: EmploymentContext):
     tx,
     MODULE_OBJECTS.establishment.code,
   );
-  return { ...capacityContext({ authorize: ctx.authorize }, ctx, scope), userId: actor.userId };
+  return {
+    ...capacityContext({ authorize: ctx.authorize }, ctx, scope),
+    userId: actor.userId,
+    orgAdjustmentId: ctx.orgAdjustmentId,
+    orgAdjustmentGroup: ctx.orgAdjustmentGroup,
+  };
 }
