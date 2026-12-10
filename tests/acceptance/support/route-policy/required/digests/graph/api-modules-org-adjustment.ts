@@ -130,6 +130,7 @@ export const GRAPH: Graph = {
     '#approverDeps',
     '#asRowMissing',
     'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition',
+    'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizationsOf',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionReachable',
     'apps/api/src/modules/org-adjustment/position-items.ts#validatePosition',
     'apps/api/src/modules/org/validation.ts#invalid',
@@ -144,6 +145,7 @@ export const GRAPH: Graph = {
     '#authorizeOrgEdits',
     '#authorizeTransferEdits',
     '#checkPositionBatch',
+    '#judgedAnchors',
     '#parseHead',
     '#parseItems',
     '#parseTransfers',
@@ -180,6 +182,9 @@ export const GRAPH: Graph = {
     '#edit',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimmedForViewer',
   ],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#judgedAnchors': [
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentOrganizations',
+  ],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#parseHead': [
     '#ESTABLISHMENT_PREFIX',
     '#ITEM_PREFIX',
@@ -215,6 +220,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#planPositionEdits': [
     '#POSITION_PREFIX',
     '#rawRowEdits',
+    'apps/api/src/modules/org-adjustment/position-items.ts#assertSinglePositionOrg',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionPatch',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionPatchOf',
     'apps/api/src/modules/org/validation.ts#invalid',
@@ -230,10 +236,15 @@ export const GRAPH: Graph = {
     '#parseItems',
     '#revisedRows',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimmedForViewer',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#ESTABLISHMENT',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentMissing',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
+    'apps/api/src/modules/org-adjustment/position-items.ts#POSITION',
+    'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable',
     'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
+    'apps/api/src/modules/org-adjustment/position-items.ts#positionMissing',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeApproverEdits',
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
@@ -516,7 +527,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems': ['#orgInScope'],
-  'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': ['#foldHiddenRowIssues'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#capIssues': ['#CHECK_LIMIT'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': [
+    '#BASELINE_STALE',
+    '#HIDDEN_ROW_INVALID',
+    '#foldHiddenRowIssues',
+  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenRowIssues': ['#HIDDEN_ROW_INVALID'],
   'apps/api/src/modules/org-adjustment/envelope.ts#hideUsedCode': [
     '#ORG_CODE_DUPLICATE',
@@ -533,6 +549,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/envelope.ts#trimError': [
     '#EMPLOYEE_FIELD',
     '#FIELD_KEY',
+    '#capIssues',
     '#hideUsedCode',
     '#sees',
     '#sourceFields',
@@ -596,11 +613,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatch': ['#fields'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatchOf': ['#assertSingleOrg'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentReachable': [
-    'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     '#ESTABLISHMENT',
     '#establishmentOrganizations',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
-    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+    'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable',
   ],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#fields': ['#uuid'],
   'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments': ['#key'],
@@ -670,6 +685,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentAdd',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentMissing',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentPatch',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments',
     'apps/api/src/modules/org-adjustment/establishment-read.ts#projectEstablishment',
@@ -1102,15 +1118,27 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/read-model.ts#rowsOf',
   ],
   'apps/api/src/modules/org-adjustment/items-store.ts#updateItem': ['#COLUMNS', '#CONTENT_KEYS'],
-  'apps/api/src/modules/org-adjustment/later-versions.ts#approverReadable': ['#establishmentReadable'],
+  'apps/api/src/modules/org-adjustment/later-versions.ts#approverReadable': ['#establishmentObjectsReadable'],
   'apps/api/src/modules/org-adjustment/later-versions.ts#assertNoLaterEstablishmentVersions': [
     '#laterEstablishmentVersions',
+    'apps/api/src/modules/org-adjustment/write-plan.ts#NO_WRITES',
+    'apps/api/src/modules/org-adjustment/write-plan.ts#laterAmong',
+    'apps/api/src/modules/org-adjustment/write-plan.ts#plannedWriteObjects',
   ],
-  'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentReadable': [
+  'apps/api/src/modules/org-adjustment/later-versions.ts#detailScope': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
-    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentObjectsReadable': [
+    '#capacityCreators',
+    '#detailScope',
+    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+    'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
+  ],
+  'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentReadable': [
+    '#detailScope',
+    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/later-versions.ts#laterEstablishmentVersions': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
@@ -1222,6 +1250,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     '#positionMissing',
   ],
+  'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable': [
+    'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+  ],
+  'apps/api/src/modules/org-adjustment/position-items.ts#assertSinglePositionOrg': [
+    'apps/api/src/modules/org/validation.ts#invalid',
+  ],
   'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
@@ -1241,6 +1277,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/write-service.ts#jobRecordInput',
   ],
   'apps/api/src/modules/org-adjustment/position-items.ts#fields': ['#uuid'],
+  'apps/api/src/modules/org-adjustment/position-items.ts#jobOrgsAt': [
+    'apps/api/src/modules/approval/context.ts#rowsOf',
+  ],
   'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions': ['#key'],
   'apps/api/src/modules/org-adjustment/position-items.ts#newPosition': [
     '#positionPatchOf',
@@ -1275,22 +1314,18 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/position-items.ts#positionMissing': [
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#ROW_NOT_FOUND',
   ],
-  'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizations': [
-    'apps/api/src/modules/job/read-model.ts#loadJobObject',
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizations': ['#positionOrganizationsOf'],
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizationsOf': [
     '#anchorOrg',
-    '#positionBase',
-    '#positionOriginal',
+    '#jobOrgsAt',
+    '#versionOrgs',
   ],
   'apps/api/src/modules/org-adjustment/position-items.ts#positionPatch': ['#fields'],
-  'apps/api/src/modules/org-adjustment/position-items.ts#positionPatchOf': [
-    'apps/api/src/modules/org/validation.ts#invalid',
-  ],
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionPatchOf': ['#assertSinglePositionOrg'],
   'apps/api/src/modules/org-adjustment/position-items.ts#positionReachable': [
-    'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     '#POSITION',
-    '#positionOrganizations',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
-    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+    '#anchorsReachable',
+    '#positionOrganizationsOf',
   ],
   'apps/api/src/modules/org-adjustment/position-items.ts#positionReference': [
     '#isNewPosition',
@@ -1306,6 +1341,9 @@ export const GRAPH: Graph = {
     '#positionMissing',
     '#positionPayload',
     'apps/api/src/modules/org/validation.ts#invalid',
+  ],
+  'apps/api/src/modules/org-adjustment/position-items.ts#versionOrgs': [
+    'apps/api/src/modules/approval/context.ts#rowsOf',
   ],
   'apps/api/src/modules/org-adjustment/position-moves.ts#assertNoMovedReference': [
     'apps/api/src/modules/org-adjustment/position-items.ts#positionBase',
@@ -1359,12 +1397,17 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-items.ts#validatePosition',
     'apps/api/src/modules/org-adjustment/position-moves.ts#assertNoMovedReference',
     '#OBJECT',
+    '#assertNotDuplicate',
+    '#positionExists',
     '#positionReply',
     '#transferTargets',
     'apps/api/src/modules/org-adjustment/service.ts#editable',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/permission/module-route-access.ts#button',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+  ],
+  'apps/api/src/modules/org-adjustment/position-routes.ts#positionExists': [
+    'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
   ],
   'apps/api/src/modules/org-adjustment/position-routes.ts#positionReply': [
     'apps/api/src/modules/org-adjustment/position-read.ts#projectPosition',
@@ -1562,6 +1605,7 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenEnvelopeIds',
       'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenItemIds',
       'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem',
+      'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition',
       '#DETAIL',
       '#ITEMS',
       '#OBJECT',
@@ -1709,7 +1753,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimError',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenEnvelopeIds',
-    'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentReadable',
+    'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentObjectsReadable',
     '#BASE',
     '#OBJECT',
     '#approvalFields',
@@ -1753,6 +1797,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#storedRowOrgs': ['#rowOrgs'],
   'apps/api/src/modules/org-adjustment/routes.ts#trimCheck': [
+    'apps/api/src/modules/org-adjustment/envelope.ts#capIssues',
     'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenRowIssues',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimIssues',
     '#OBJECT',
@@ -1810,7 +1855,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-items.ts#positionIssues',
     'apps/api/src/modules/org-adjustment/range.ts#ORG_INACTIVE',
     'apps/api/src/modules/org-adjustment/range.ts#inactiveOrgs',
-    '#CHECK_LIMIT',
     'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems',
   ],
   'apps/api/src/modules/org-adjustment/service.ts#createAdjustment': [
@@ -1894,10 +1938,15 @@ export const GRAPH: Graph = {
     '#authorizeWithdrawal',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizePositionAndEstablishmentRows': [
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#ESTABLISHMENT',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#authorizeEstablishment',
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentMissing',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments',
+    'apps/api/src/modules/org-adjustment/position-items.ts#POSITION',
+    'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable',
     'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
+    'apps/api/src/modules/org-adjustment/position-items.ts#positionMissing',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmission': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
@@ -1926,8 +1975,12 @@ export const GRAPH: Graph = {
     '#BUSINESS',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#loadAuthorizedBasis': [
+    'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentOrganizations',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
+    'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizations',
+    'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
+    '#NOT_FOUND',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#lockStored': [
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
@@ -2006,7 +2059,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/carried-candidates.ts#carriedCandidates',
     'apps/api/src/modules/establishment/carried-transfer.ts#authorizeCarriedWrites',
     'apps/api/src/modules/permission/module-capacity-authorization.ts#employmentCapacityContext',
-    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeOldDuty': [
     'apps/api/src/modules/transfer/linkage/access.ts#authorizeOrgRole',
@@ -2430,5 +2482,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-moves.ts#assertNoMovedReference',
     'apps/api/src/modules/org-adjustment/service.ts#checkWorld',
     'apps/api/src/modules/org-adjustment/transfer-check.ts#assertTransferBaselines',
+    '#writePlan',
+  ],
+  'apps/api/src/modules/org-adjustment/whole-check.ts#writePlan': [
+    'apps/api/src/modules/org-adjustment/item-tree.ts#liveTransfers',
+  ],
+  'apps/api/src/modules/org-adjustment/write-plan.ts#adjustObjects': [
+    'apps/api/src/modules/approval/context.ts#rowsOf',
+  ],
+  'apps/api/src/modules/org-adjustment/write-plan.ts#laterAmong': ['apps/api/src/modules/approval/context.ts#rowsOf'],
+  'apps/api/src/modules/org-adjustment/write-plan.ts#plannedWriteObjects': [
+    'apps/api/src/modules/establishment/carried-candidates.ts#findCarriedCandidates',
+    '#adjustObjects',
+    '#sourceObjects',
+  ],
+  'apps/api/src/modules/org-adjustment/write-plan.ts#sourceObjects': [
+    'apps/api/src/modules/establishment/carried-candidates.ts#findCarriedCandidates',
+    'apps/api/src/modules/establishment/org-reader.ts#parentOrg',
   ],
 };
