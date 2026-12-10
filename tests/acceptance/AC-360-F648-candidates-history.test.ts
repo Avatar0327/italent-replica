@@ -6,7 +6,7 @@
  * 任职已结束），断言：①每条路径各表读取行数不随历史增长；②启用 − 停用的差值不随历史增长、有固定上界；
  * ③读取页数（含索引内部扫过的条目）有固定上界。所有表都计分。不比耗时。合成数据，不含真实人员。
  */
-import { setUserStatus } from '@italent/db';
+import { setUserStatus, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
@@ -15,7 +15,9 @@ import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
 import {
   analyzeSynthetic,
   rowDiff,
+  seedFutureCharge,
   seedSyntheticTenant,
+  type SyntheticSeed,
   spanDrift,
   totalPages,
   workload,
@@ -37,7 +39,7 @@ const PAGE_DIFF_BOUND = 60;
 
 type Read = { status: number; text: string; work: Workload };
 
-async function readCandidates(w: World360, token: string): Promise<Read> {
+async function readCandidates(w: World360, token: string, withFreshStats: boolean): Promise<Read> {
   const counter = countStatements(testDb().db);
   const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
   const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
@@ -45,7 +47,8 @@ async function readCandidates(w: World360, token: string): Promise<Read> {
     headers: { 'x-survey360-token': token },
   });
   const text = await res.text();
-  return { status: res.status, text, work: await workload(testDb().db, w.tenantId, counter.calls()) };
+  const mode = withFreshStats ? 'index-diagnostic' : 'default';
+  return { status: res.status, text, work: await workload(testDb().db, w.tenantId, counter.calls(), mode) };
 }
 
 async function setStatus(w: World360, employeeId: string, status: 'active' | 'disabled') {
@@ -61,7 +64,7 @@ const absSum = (diff: Record<string, number>) => Object.values(diff).reduce((n, 
  * 造现场：确认人账号有效但撤销了员工查看权（拒绝路径一），对 P1 签发确认链接；历史批次全部先由确认人负责、再改挂给 P1。
  * 依次量：小规模启用 → 停用 → 增长历史 → 大规模停用 → 重新启用。
  */
-async function measure(label: string, leaf: boolean) {
+async function measure(label: string, leaf: boolean, kind: 'diagnostic' | 'history' | 'future') {
   const w = await world360(testDb().db, label, { access: fullAccess() });
   const s = await externalConfirmerScene(w, { leaf });
   await s.attach();
@@ -69,27 +72,57 @@ async function measure(label: string, leaf: boolean) {
   const token = await s.inviteToken(s.P1.id);
   const account = await accountOf(w, s.confirmer.id);
   await w.revokeGrant(await grantEmployeeView(w, account.userId));
+  const diagnostic = kind === 'diagnostic';
+  // 固定刚改挂提交、维护尚未运行的窗口，不改规划器参数。
+  if (!diagnostic) {
+    await testDb().db.execute(sql`ALTER TABLE org_charge_spans SET (autovacuum_enabled = false)`);
+    await testDb().db.execute(sql`ALTER TABLE employment_manager_spans SET (autovacuum_enabled = false)`);
+  }
   const grow = async (offset: number, count: number) => {
-    await seedSyntheticTenant(testDb().db, {
+    const seed: SyntheticSeed = {
       tenantId: w.tenantId,
       sampleEmployeeId: s.P1.id,
       sampleOrgId: s.alpha.id,
       offset,
       count,
-      history: { managerId: s.confirmer.id, reassignedTo: s.P1.id },
-    });
-    await analyzeSynthetic(testDb().db);
-    // 负责关系派生表与整租户重算逐行一致：触发器对改挂、任职结束、追加快照的增量维护没有漏项
+    };
+    if (kind === 'future') await seedFutureCharge(testDb().db, { ...seed, managerId: s.confirmer.id });
+    else
+      await seedSyntheticTenant(testDb().db, {
+        ...seed,
+        history: { managerId: s.confirmer.id, reassignedTo: s.P1.id },
+      });
+    if (diagnostic) await analyzeSynthetic(testDb().db);
+  };
+  const checkFixture = async () => {
+    if (!diagnostic) {
+      const current = await withTenant(testDb().db, w.tenantId, (tx) =>
+        tx.execute(sql`
+        SELECT
+          (SELECT count(*)::int FROM org_charge_spans WHERE tenant_id = ${w.tenantId}
+            AND person_in_charge_id = ${s.confirmer.id}
+            AND start_date <= '2026-10-01' AND until_date > '2026-10-01') AS orgs,
+          (SELECT count(*)::int FROM employment_manager_spans WHERE tenant_id = ${w.tenantId}
+            AND direct_manager_id = ${s.confirmer.id}
+            AND start_date <= '2026-10-01' AND until_date > '2026-10-01') AS reports`),
+      );
+      expect(Array.from('rows' in current ? current.rows : current)).toEqual([{ orgs: 0, reports: leaf ? 0 : 2 }]);
+    }
+    // 在测量后核对，避免夹具校验先访问非当前关系的索引条目。
     expect(await spanDrift(testDb().db, w.tenantId), '负责关系派生表与重算一致').toEqual(NO_DRIFT);
   };
-  await grow(0, SMALL);
-  const smallEnabled = await readCandidates(w, token);
+  const smallCount = kind === 'future' ? SMALL + 1 : SMALL;
+  const largeCount = kind === 'future' ? LARGE + 1 : LARGE;
+  await grow(0, smallCount);
+  const smallEnabled = await readCandidates(w, token, diagnostic);
   await setStatus(w, s.confirmer.id, 'disabled');
-  const smallDisabled = await readCandidates(w, token);
-  await grow(SMALL, LARGE - SMALL);
-  const largeDisabled = await readCandidates(w, token);
+  const smallDisabled = await readCandidates(w, token, diagnostic);
+  await checkFixture();
+  await grow(smallCount, largeCount - smallCount);
+  const largeDisabled = await readCandidates(w, token, diagnostic);
   await setStatus(w, s.confirmer.id, 'active');
-  const largeEnabled = await readCandidates(w, token);
+  const largeEnabled = await readCandidates(w, token, diagnostic);
+  await checkFixture();
   return {
     small: { enabled: smallEnabled, disabled: smallDisabled },
     large: { enabled: largeEnabled, disabled: largeDisabled },
@@ -102,7 +135,7 @@ describe('F-648 P2-4 历史改挂反例：账号启用 / 停用两条拒绝路�
     ['当前直属 0 个', true, 'f648hb'],
   ] as const)
     it(`${group}：已改挂历史从 ${SMALL} 增到 ${LARGE}，启用 / 停用各表读取行数不变、差值有固定上界`, async () => {
-      const { small, large } = await measure(label, leaf);
+      const { small, large } = await measure(label, leaf, 'diagnostic');
       const reads = { small, large };
       for (const [scale, set] of Object.entries(reads))
         for (const [path, read] of Object.entries(set)) {
@@ -133,4 +166,52 @@ describe('F-648 P2-4 历史改挂反例：账号启用 / 停用两条拒绝路�
         ).toBeLessThanOrEqual(PAGE_DIFF_BOUND);
       }
     }, 900_000);
+});
+
+describe('F-648 第 9 轮：默认计划下的非当前关系', () => {
+  it.each([
+    ['history', 0],
+    ['history', 2],
+    ['future', 0],
+    ['future', 2],
+  ] as const)(
+    '%s、当前直属 %s：非当前关系增长不会放大两条拒绝路径的读取',
+    async (kind, reports) => {
+      const { small, large } = await measure(`f648r9${kind}${reports}`, reports === 0, kind);
+      for (const set of [small, large]) {
+        for (const path of ['enabled', 'disabled'] as const) {
+          expect(set[path].status).toBe(200);
+          expect(set[path].text).toBe('{"items":[]}');
+        }
+      }
+      const candidateTables = [
+        'org_charge_spans',
+        'employment_manager_spans',
+        'org_versions',
+        'employment_timeline',
+        'employment_records',
+        'employment_payload_versions',
+      ];
+      for (const path of ['enabled', 'disabled'] as const) {
+        const candidateRows = (read: Read) => candidateTables.map((table) => read.work.rows[table] ?? 0);
+        expect(candidateRows(large[path]), `${kind}/${reports}/${path}：候选扫描量随非当前关系增长`).toEqual(
+          candidateRows(small[path]),
+        );
+      }
+      for (const [scale, set] of Object.entries({ small, large })) {
+        const diff = rowDiff(set.enabled.work, set.disabled.work);
+        expect(absSum(diff), `${scale}：启用与停用的逐表行计分差 ${JSON.stringify(diff)}`).toBeLessThanOrEqual(100);
+        for (const path of ['enabled', 'disabled'] as const)
+          expect(
+            totalPages(set[path].work),
+            `${scale}/${path}：各表读页 ${JSON.stringify(set[path].work.pages)}`,
+          ).toBeLessThanOrEqual(PAGE_BOUND);
+        expect(
+          Math.abs(totalPages(set.enabled.work) - totalPages(set.disabled.work)),
+          `${scale}：读页差`,
+        ).toBeLessThanOrEqual(PAGE_DIFF_BOUND);
+      }
+    },
+    900_000,
+  );
 });

@@ -76,14 +76,19 @@ const replayable = (text: string) =>
  * 第 8 轮（DEC-385③）：重跑 calls 里全部可安全重放的只读 SELECT，按表汇总读取行数与读取页数——所有表都计分
  * （任职记录、时间轴、权限表、派生表都在内），不再只看两张表。写语句与加锁语句不重跑（EXPLAIN ANALYZE 会真执行）。
  */
-export async function workload(db: Db, tenantId: string, calls: readonly Call[]): Promise<Workload> {
+export async function workload(
+  db: Db,
+  tenantId: string,
+  calls: readonly Call[],
+  planMode: 'default' | 'index-diagnostic' = 'index-diagnostic',
+): Promise<Workload> {
   const out: Workload = { rows: {}, pages: {} };
   const indexes = await withTenant(db, tenantId, async (tx) =>
     rowsOf(await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`)),
   );
   const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
   for (const call of calls.filter((c) => replayable(c.sql))) {
-    const row = await explainAsCaller(db, tenantId, inlineParams(call));
+    const row = await explainAsCaller(db, tenantId, inlineParams(call), planMode);
     const raw = row?.['QUERY PLAN'];
     const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
     addWork(plan[0]!.Plan, indexTable, out);
@@ -99,14 +104,14 @@ const deniedRead = (error: unknown) =>
  * 按原调用方的角色回放：先按租户路径（租户角色 + 租户上下文）；租户角色读不了的平台表（租户、用户等，请求里走平台路径
  * withPlatform 读）报 42501 时改按平台路径回放一次。每次回放各用一个事务：postgres.js 事务里任何一条语句失败都会在事务
  * 结束时重新抛出（即使被捕获、即使用了保存点），只能用独立事务隔离。
- * 回放关掉顺序扫描（只是抬高代价，没有可用索引时仍走顺序扫描并照样计分）：测试库里权限、成员等小表只有几十行，
+ * 索引诊断模式关掉顺序扫描（只是抬高代价，没有可用索引时仍走顺序扫描并照样计分）：测试库里权限、成员等小表只有几十行，
  * 规划器会改走顺序扫描、把同库其他租户的行也读进来（PG16 实测启用 / 停用之差因此多出 60 余行），与历史规模无关；
  * 真实租户里这些表很大，走的是索引。按索引计划量，读到的行只反映请求本身的检索范围。
  */
-async function explainAsCaller(db: Db, tenantId: string, text: string) {
+async function explainAsCaller(db: Db, tenantId: string, text: string, planMode: 'default' | 'index-diagnostic') {
   const explain = async (tx: Tx) => {
-    await tx.execute(sql.raw('SET LOCAL enable_seqscan = off'));
-    return rowsOf(await tx.execute(sql.raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`)))[0];
+    if (planMode === 'index-diagnostic') await tx.execute(sql.raw('SET LOCAL enable_seqscan = off'));
+    return rowsOf(await tx.execute(sql.raw(`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${text}`)))[0];
   };
   try {
     return await withTenant(db, tenantId, explain);
@@ -206,6 +211,26 @@ export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<voi
         CROSS JOIN ${range}`);
     }
     if (s.history) await reassignHistory(tx, s, s.history.reassignedTo);
+  });
+}
+
+/** 只增加未来组织关系，当前组织和任职不动。 */
+export async function seedFutureCharge(
+  db: Db,
+  s: Pick<SyntheticSeed, 'tenantId' | 'sampleOrgId' | 'offset' | 'count'> & { managerId: string },
+) {
+  await withTenant(db, s.tenantId, async (tx) => {
+    const tid = s.tenantId;
+    const range = sql`generate_series(${s.offset + 1}::int, ${s.offset + s.count}::int) g`;
+    const id = sql`md5(${tid}::text || 'future-org' || g)::uuid`;
+    const version = sql`md5(${tid}::text || 'future-version' || g)::uuid`;
+    await tx.execute(sql`INSERT INTO org_objects(id, tenant_id) SELECT ${id}, ${tid} FROM ${range}`);
+    await tx.execute(sql`INSERT INTO org_versions(id, tenant_id, org_id, version_no, start_date, code, name,
+        full_name, person_in_charge_id)
+      SELECT ${version}, ${tid}, ${id}, 1, '2027-01-01', 'FW'||g, '未来部门'||g, '未来部门'||g,
+        ${s.managerId}::uuid FROM ${range}`);
+    await tx.execute(sql`INSERT INTO org_hierarchy_links(tenant_id, version_id, dimension, parent_org_id)
+      SELECT ${tid}, ${version}, 'admin', ${s.sampleOrgId}::uuid FROM ${range}`);
   });
 }
 
