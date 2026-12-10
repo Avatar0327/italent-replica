@@ -233,7 +233,10 @@ describe('AC-TRF-70 第 5 轮撤回边界', () => {
       await approveInOrder(s, order === '正序' ? approvals : approvals.reverse());
       const saved = await s.w.business(z.id);
       expect(saved.status).toBe('in_review');
-      expect(Object.keys(ids).find((name) => ids[name] === saved.fields.sequenceId), '载荷中的序列').toBe('a');
+      expect(
+        Object.keys(ids).find((name) => ids[name] === saved.fields.sequenceId),
+        '载荷中的序列',
+      ).toBe('a');
       expect(await s.originOf(z.id, 'sequenceId'), '折叠后的有效来源账本').toEqual(before);
     },
     SCENE_TIMEOUT,
