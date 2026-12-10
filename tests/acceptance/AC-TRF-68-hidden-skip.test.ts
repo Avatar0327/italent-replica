@@ -7,7 +7,7 @@
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
-import { publicReceipt, sansOriginTime, traceOf } from './AC-TRF-68-receipt-support.js';
+import { publicReceipt, traceOf } from './AC-TRF-68-receipt-support.js';
 import { operatorScene } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
@@ -50,7 +50,7 @@ describe.each(VARIANTS)('AC-TRF-68 范围外命中目标按“没有目标”处
     const receipt = await publicReceipt(x, `f640-r3-pair-${variant.name}`);
     expect(await x.business()).toMatchObject({ status: 'effective', record: { fields: { departmentId: x.to } } });
     expect(await x.failures()).toEqual([]);
-    expect(sansOriginTime(receipt)).toEqual(sansOriginTime(bareReceipt));
+    expect(receipt).toEqual(bareReceipt);
     expect((await x.w.business(id)).fields).toMatchObject({ departmentId: x.from });
     expect(await traceOf(db(), x, id)).toEqual(before);
   });

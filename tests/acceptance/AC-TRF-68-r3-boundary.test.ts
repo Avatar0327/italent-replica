@@ -8,7 +8,7 @@ import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
 import { cloneDraft, cloneLanded } from './AC-TRF-68-clone-support.js';
-import { publicReceipt, sansOriginTime } from './AC-TRF-68-receipt-support.js';
+import { publicReceipt } from './AC-TRF-68-receipt-support.js';
 import { operatorScene, ruleFailure } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
@@ -122,7 +122,7 @@ describe('AC-TRF-68 第 3 轮 P2-3：隐藏的已落地目标不改变 L 的公�
     const { receipt: bare, x: bareScene } = await bareOf('f640-r3-3a')();
     const x = await operatorScene(db(), 'f640-r3-3a-d', true, false, 'none', { place: '原地点' });
     const withD = await publicReceipt(x, 'f640-r3-3a-d');
-    expect(sansOriginTime(withD)).toEqual(sansOriginTime(bare));
+    expect(withD).toEqual(bare);
     expect(await x.failures()).toEqual([]);
     expect(await bareScene.failures()).toEqual([]);
     expect((await x.business()).record?.fields).toMatchObject({ departmentId: x.to, place: '原地点' });
@@ -134,7 +134,7 @@ describe('AC-TRF-68 第 3 轮 P2-3：隐藏的已落地目标不改变 L 的公�
     const { receipt: bare } = await bareOf('f640-r3-3c', approver)();
     const x = await operatorScene(db(), 'f640-r3-3c-d', true, false, 'none', { place: '原地点' });
     const withD = await publicReceipt(x, 'f640-r3-3c-d', { approver });
-    expect(sansOriginTime(withD)).toEqual(sansOriginTime(bare));
+    expect(withD).toEqual(bare);
     expect(await x.business()).toMatchObject({ status: 'effective' });
   }, 240_000);
 });
