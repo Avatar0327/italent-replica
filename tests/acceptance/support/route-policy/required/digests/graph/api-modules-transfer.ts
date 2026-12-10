@@ -793,9 +793,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort',
     '#accessOf',
+    '#sourceDepartmentId',
     'apps/api/src/modules/transfer/service.ts#requireTransferEditedWrite',
     'apps/api/src/modules/transfer/service.ts#transferTargetContext',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/transfer/preview.ts#sourceDepartmentId': [
+    'apps/api/src/modules/employment/read-model.ts#findReadablePredecessor',
   ],
   'apps/api/src/modules/transfer/preview.ts#visiblePartTimes': ['#PART_TIME_FIELD_CODES'],
   'apps/api/src/modules/transfer/required-fields.ts#assertRequiredTransferFields': [

@@ -4633,6 +4633,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/employee-position.ts#employeePositionApplicability',
     'apps/api/src/modules/transfer/employee-position.ts#isEmployeeTransfer',
   ],
+  'apps/api/src/modules/employment/field-origins-read.ts#followsPredecessor': [
+    'packages/domain/src/employment/field-origins.ts#SAME_VALUE_CONFIRMATION',
+  ],
   'apps/api/src/modules/employment/field-origins-read.ts#frozenOriginRows': ['#shownEntries'],
   'apps/api/src/modules/employment/field-origins-read.ts#isBusinessLanded': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
@@ -4640,6 +4643,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/field-origins-read.ts#liveOriginRows': [
     '#ORIGIN_LABELS',
+    '#followsPredecessor',
     '#readableSources',
     '#shownEntries',
     '#shownWriter',
@@ -7428,6 +7432,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/read-model.ts#findCurrentRecord': ['#record', '#recordsQuery', '#rowsOf'],
   'apps/api/src/modules/employment/read-model.ts#findPredecessor': ['#loadEmploymentRecord', '#rowsOf'],
+  'apps/api/src/modules/employment/read-model.ts#findReadablePredecessor': ['#record', '#recordsQuery', '#rowsOf'],
   'apps/api/src/modules/employment/read-model.ts#listEmploymentRecords': [
     '#checkPage',
     '#record',
