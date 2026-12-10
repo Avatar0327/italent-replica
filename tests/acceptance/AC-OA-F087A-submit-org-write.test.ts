@@ -8,8 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { flowWorld } from './AC-OA-approval-support.js';
-import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
-import { newOrg, rename } from './AC-OA-items-support.js';
+import { BASE, expectError, only } from './AC-OA-head-support.js';
+import { newOrg, rename, stop } from './AC-OA-items-support.js';
 
 const testDb = useTestDb();
 
@@ -25,37 +25,62 @@ async function drafted(label: string, item: (w: FlowWorld) => Record<string, unk
   return { w, view, submit };
 }
 
-describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
-  it('改名行保存后组织对象 name 写权被收回：提交 403、单据仍为草稿；只收回 code 不影响（正向对照）', async () => {
-    const { w, view, submit } = await drafted('f087a-submit-name', (x) => rename(x.a));
-    w.access.deniedFields = new Set(['code']);
-    // 此刻单据未提交，先用无关字段被拒验证正向：提交成功会改状态，所以正向放在新单上
-    const control = await drafted('f087a-submit-name-ok', (x) => rename(x.a));
-    control.w.access.deniedFields = new Set(['code']);
-    const ok = await control.submit(control.view.id);
-    expect(ok.status, await ok.clone().text()).toBe(200);
+async function expectSameDeniedResponse(actual: Response, control: Response, status: number, code: string) {
+  await expectError(control, status, code);
+  await expectError(actual, status, code);
+  expect(actual.status).toBe(control.status);
+  expect(new Uint8Array(await actual.arrayBuffer())).toEqual(new Uint8Array(await control.arrayBuffer()));
+}
 
-    w.access.deniedFields = new Set(['name']);
-    await expectError(await submit(view.id), 403, 'FORBIDDEN');
-    expect((await w.state(view.id)).approval).toBe(0);
-  });
+async function expectFieldDenied(w: FlowWorld, send: () => Promise<Response>, field: string, itemField: string) {
+  // 同一单、用户、版本、请求载荷及命令键；用已知会拒绝的单据明细字段作为无权对照。
+  w.access.deniedFields = new Set([`orgItems.${itemField}`]);
+  const control = await send();
+  w.access.deniedFields = new Set([field]);
+  await expectSameDeniedResponse(await send(), control, 403, 'FORBIDDEN');
+}
+
+const UPDATE_CASES = [
+  { label: '改名', item: rename, field: 'name', itemField: 'name' },
+  { label: '停用', item: stop, field: 'enabled', itemField: 'adjustType' },
+] as const;
+
+describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
+  it.each(UPDATE_CASES)(
+    '$label 明细保存后撤 $field 权：提交 403，恢复后同请求成功',
+    async ({ item, field, itemField }) => {
+      const { w, view, submit } = await drafted('f087a-submit-update', (x) => item(x.a));
+      const key = randomUUID();
+      const send = () => submit(view.id, key);
+      await expectFieldDenied(w, send, field, itemField);
+      expect((await w.state(view.id)).approval).toBe(0);
+      w.access.deniedFields = new Set(['code']);
+      const ok = await send();
+      expect(ok.status, await ok.clone().text()).toBe(200);
+    },
+  );
 
   it('新增行的上级（组织对象 parents）写权被收回：提交 403；改为只收回 shortName 则照常 200', async () => {
     const { w, view, submit } = await drafted('f087a-submit-parents', (x) => newOrg(x.a));
-    w.access.deniedFields = new Set(['parents']);
-    await expectError(await submit(view.id), 403, 'FORBIDDEN');
+    const key = randomUUID();
+    const send = () => submit(view.id, key);
+    await expectFieldDenied(w, send, 'parents', 'parentOrgId');
     expect((await w.state(view.id)).approval).toBe(0);
     w.access.deniedFields = new Set(['shortName']);
-    expect((await submit(view.id)).status).toBe(200);
+    expect((await send()).status).toBe(200);
   });
 
-  it('同键重放：首次提交成功后收回 name 写权，重放同一命令 403，不回放旧回执', async () => {
-    const { w, view, submit } = await drafted('f087a-submit-replay', (x) => rename(x.a));
-    const key = randomUUID();
-    expect((await submit(view.id, key)).status).toBe(200);
-    w.access.deniedFields = new Set(['name']);
-    await expectError(await submit(view.id, key), 403, 'FORBIDDEN');
-  });
+  it.each(UPDATE_CASES)(
+    '$label 明细同键重放：有权时重放成功，撤 $field 权后 403',
+    async ({ item, field, itemField }) => {
+      const { w, view, submit } = await drafted('f087a-submit-replay', (x) => item(x.a));
+      const key = randomUUID();
+      const send = () => submit(view.id, key);
+      expect((await send()).status).toBe(200);
+      expect((await send()).status).toBe(200);
+      await expectFieldDenied(w, send, field, itemField);
+    },
+  );
 
   it('隐藏行（涉及的组织在组织范围外）：收回 name 写权与未收回时同为不存在的 404，与随机单据 ID 逐字节相同', async () => {
     const w = await flowWorld(testDb().db, 'f087a-submit-hidden');
@@ -64,34 +89,39 @@ describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
     await w.item(view.id, rename(w.a));
     await w.item(view.id, rename(child));
     const revision = (await w.stored(view.id))!.revision;
-    const submit = (id: string) => w.call('POST', `${BASE}/${id}/submit`, { ifMatch: revision, body: {} });
+    const key = randomUUID();
+    const submit = (id: string) =>
+      w.call('POST', `${BASE}/${id}/submit`, { ifMatch: revision, body: {}, idempotencyKey: key });
     w.access.org = only(w.a);
     const missing = await submit(randomUUID());
     const unrevoked = await submit(view.id);
     w.access.deniedFields = new Set(['name']);
     const revoked = await submit(view.id);
-    for (const res of [missing, unrevoked, revoked]) await expectError(res, 404, 'NOT_FOUND');
-    expect((await bodyOf(revoked)).error).toEqual((await bodyOf(missing)).error);
-    expect((await bodyOf(unrevoked)).error).toEqual((await bodyOf(missing)).error);
+    await expectSameDeniedResponse(revoked, missing.clone(), 404, 'NOT_FOUND');
+    await expectSameDeniedResponse(unrevoked, missing, 404, 'NOT_FOUND');
     expect((await w.stored(view.id))!.revision).toBe(revision);
   });
 
-  it('审批中心重提：驳回后收回 name 写权，重提 403、单据仍为已驳回；未收回时重提成功', async () => {
-    const denied = await flowWorld(testDb().db, 'f087a-resubmit-denied');
-    const rejectedOf = async (w: typeof denied) => {
-      const { id } = await w.draft();
+  it.each(UPDATE_CASES)(
+    '$label 明细审批中心重提：驳回后撤 $field 权返回 403，恢复后同请求成功',
+    async ({ item, field, itemField }) => {
+      const w = await flowWorld(testDb().db, 'f087a-resubmit');
+      const { id } = await w.draft(item(w.a));
       await w.submitted(id);
       await w.acted(id, w.hrbp, 'reject');
-      return id;
-    };
-    const id = await rejectedOf(denied);
-    denied.access.deniedFields = new Set(['name']);
-    await expectError(await denied.instanceAction(id, 'resubmit'), 403, 'FORBIDDEN');
-    expect((await denied.state(id)).approval).toBe(6);
-
-    const allowed = await flowWorld(testDb().db, 'f087a-resubmit-allowed');
-    const okId = await rejectedOf(allowed);
-    const res = await allowed.instanceAction(okId, 'resubmit');
-    expect(res.status, await res.clone().text()).toBe(200);
-  });
+      const instance = await w.instance(id);
+      const key = randomUUID();
+      const send = () =>
+        w.call('POST', `/api/tenant/approval/instances/${instance.id}/resubmit`, {
+          ifMatch: instance.revision,
+          idempotencyKey: key,
+          body: {},
+        });
+      await expectFieldDenied(w, send, field, itemField);
+      expect((await w.state(id)).approval).toBe(6);
+      w.access.deniedFields.clear();
+      const ok = await send();
+      expect(ok.status, await ok.clone().text()).toBe(200);
+    },
+  );
 });

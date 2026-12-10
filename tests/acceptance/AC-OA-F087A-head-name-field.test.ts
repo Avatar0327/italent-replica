@@ -8,7 +8,7 @@ import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { itemsWorld, rename } from './AC-OA-items-support.js';
-import { approvalFixture, flatten, reader } from './AC-OA-read-support.js';
+import { approvalFixture, flatten, orgName, reader } from './AC-OA-read-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
@@ -25,6 +25,12 @@ async function headedWorld(label: string) {
 
 const nodeOf = (nodes: ReturnType<typeof flatten>, orgId: string) => nodes.find((node) => node.orgId === orgId)!;
 
+async function expectSamePreview(actual: Response, control: Response) {
+  expect(control.status).toBe(200);
+  expect(actual.status).toBe(control.status);
+  expect(new Uint8Array(await actual.arrayBuffer())).toEqual(new Uint8Array(await control.arrayBuffer()));
+}
+
 describe('F-087-A 〔11〕 HR 预览：既有负责人姓名按 orgItems.personInChargeId 披露', () => {
   it('字段可见：甲给出负责人姓名（正向对照）', async () => {
     const { w, r, view, headName } = await headedWorld('f087a-head-hr-pos');
@@ -32,19 +38,17 @@ describe('F-087-A 〔11〕 HR 预览：既有负责人姓名按 orgItems.personI
     expect(nodeOf(nodes, w.a)).toMatchObject({ personInChargeName: headName });
   });
 
-  it('字段不可见（调整范围仍可见）：甲的负责人姓名为 null，响应里找不到姓名；有 / 无负责人的节点形状相同', async () => {
+  it('字段不可见（调整范围仍可见）：甲的负责人姓名为 null，有无负责人时完整响应逐字节相同', async () => {
     const { w, r, view, headName } = await headedWorld('f087a-head-hr-neg');
     w.access.hiddenFields = new Set(['orgItems.personInChargeId']);
-    const preview = await r.preview(view.id);
+    const response = await r.previewRes(view.id);
+    const preview = (await response.clone().json()) as Awaited<ReturnType<typeof r.preview>>;
     const nodes = flatten(preview.roots);
     expect(nodeOf(nodes, w.a)).toMatchObject({ personInChargeName: null });
     expect(JSON.stringify(preview)).not.toContain(headName);
-    // 无权对照：看不到该字段时，有负责人的甲与没有负责人的乙，负责人相关输出逐字节相同
-    const shape = (orgId: string) => {
-      const { personInChargeName, masked } = nodeOf(nodes, orgId);
-      return JSON.stringify({ personInChargeName, headMasked: masked.includes('personInChargeName') });
-    };
-    expect(shape(w.a)).toBe(shape(w.b));
+    // 同一个组织、单据和查看人，保持字段不可见，只清除组织的负责人。
+    await w.setOrgRoles(w.a, { head: null });
+    await expectSamePreview(response, await r.previewRes(view.id));
   });
 });
 
@@ -61,8 +65,10 @@ describe('F-087-A 〔11〕〔9〕 审批人预览：按节点 formFields ∩ 可
     w.access.viewDenied = true;
     w.access.main = EMPTY_SCOPE;
     w.access.org = EMPTY_SCOPE;
-    const preview = await ctx.r.preview(view.id, approver);
-    return { ...ctx, preview, nodes: flatten(preview.roots) };
+    const response = await ctx.r.previewRes(view.id, approver);
+    expect(response.status).toBe(200);
+    const preview = (await response.clone().json()) as Awaited<ReturnType<typeof ctx.r.preview>>;
+    return { ...ctx, approver, response, preview, nodes: flatten(preview.roots) };
   }
 
   it('节点勾了负责人字段：甲给出负责人姓名，节点不带人数（正向对照）', async () => {
@@ -78,25 +84,24 @@ describe('F-087-A 〔11〕〔9〕 审批人预览：按节点 formFields ∩ 可
     }
   });
 
-  it('节点没勾负责人字段（调整范围勾了）：负责人姓名为 null、响应不含姓名；有 / 无负责人的节点形状相同', async () => {
-    const { w, preview, nodes, headName } = await approverPreview('f087a-head-ap-neg', rangeFields);
+  it('节点没勾负责人字段（调整范围勾了）：负责人姓名为 null，有无负责人时完整响应逐字节相同', async () => {
+    const { w, r, view, approver, response, preview, nodes, headName } = await approverPreview(
+      'f087a-head-ap-neg',
+      rangeFields,
+    );
     expect(nodeOf(nodes, w.a)).toMatchObject({ personInChargeName: null });
     expect(JSON.stringify(preview)).not.toContain(headName);
-    const shape = (orgId: string) => {
-      const { personInChargeName, masked } = nodeOf(nodes, orgId);
-      return JSON.stringify({ personInChargeName, headMasked: masked.includes('personInChargeName') });
-    };
-    expect(shape(w.a)).toBe(shape(w.b));
+    await w.setOrgRoles(w.a, { head: null });
+    await expectSamePreview(response, await r.previewRes(view.id, approver));
   });
 
   it('〔9〕被明细指向的节点（调整范围没勾）：名称与编制按披露集给，仍不带人数，负责人姓名不给', async () => {
     const { w, nodes, headName, preview } = await approverPreview('f087a-9-targeted', [
       'orgItems.adjustType',
       'orgItems.targetOrgId',
-      'orgItems.name',
     ]);
     const a = nodeOf(nodes, w.a);
-    expect(a.name).not.toBeNull();
+    expect(a.name).toBe(await orgName(w, w.a));
     expect(a).toMatchObject({ personInChargeName: null });
     expect(a).not.toHaveProperty('onDutyCount');
     expect(a).not.toHaveProperty('partTimeCount');
