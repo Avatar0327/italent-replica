@@ -207,9 +207,13 @@ const grant = (definition: ObjectDefinition) => {
       buttons: definition.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
     };
   if (BE16_SEE_ALL.some(({ targetCode }) => targetCode === definition.code)) {
+    // R2-T01 §9.2：准备事项和材料随流程生成，HR 发起、办理与催办只需对象更新权。
+    const updateOnly =
+      definition.code === MODULE_OBJECTS.onboardingPreparation.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code;
     return partial(
       definition,
-      ['create', 'update'],
+      updateOnly ? ['update'] : ['create', 'update'],
       definition.buttons.map(({ code }) => code),
     );
   }

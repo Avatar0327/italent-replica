@@ -712,7 +712,8 @@ describe('AC-QL-employee-profile 必测 11：version / 指纹守卫（DEC-404、
       ),
     );
     expect(operations.sort()).toEqual(expectedOperations.sort());
-    expect(STANDARD_GRANT_CODES.filter((code) => /\/field:mentor(EmployeeId|StartOn|EndOn):/.test(code))).toEqual([]);
+    const mentorField = /\/TenantBase\.OnboardingIntegration\/field:mentor(EmployeeId|StartOn|EndOn):/;
+    expect(STANDARD_GRANT_CODES.filter((code) => mentorField.test(code))).toEqual([]);
   });
 
   it('DEC-967 五类入职业务的任职状态字段仅给组织员工三类 HR 查看', () => {

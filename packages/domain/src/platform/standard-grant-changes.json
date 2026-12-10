@@ -1,8 +1,12 @@
 {
-  "reason": "F-548 S0（DEC-415 / DEC-1032）：仅为组织员工的系统管理员和人事管理员预置报表定义的看全部。",
-  "add": [
-    "standard_hr_admin/seeAll:TenantBase:entity:TenantBase.HrReportDesign",
-    "standard_org_system_admin/seeAll:TenantBase:entity:TenantBase.HrReportDesign"
-  ],
-  "remove": []
+  "reason": "A86（DEC-967 / DEC-1163）：移除三类 HR 对入职准备事项和入职材料对象多余的新增权。",
+  "add": [],
+  "remove": [
+    "standard_hr_admin/TenantBase.OnboardingMaterial/op:create",
+    "standard_hr_admin/TenantBase.OnboardingPreparation/op:create",
+    "standard_hr_specialist/TenantBase.OnboardingMaterial/op:create",
+    "standard_hr_specialist/TenantBase.OnboardingPreparation/op:create",
+    "standard_org_system_admin/TenantBase.OnboardingMaterial/op:create",
+    "standard_org_system_admin/TenantBase.OnboardingPreparation/op:create"
+  ]
 }
