@@ -111,12 +111,16 @@ describe('AC-EXIT-F036-05 落地检查截断：历史失败原因按读者当前
           .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>'),
       );
     }
-    expect(JSON.parse(groups[1]!)).toEqual(JSON.parse(groups[0]!));
+    // 只替换了对应的夹具值，直接比较序列化字符串：键顺序不同也算不同
+    expect(groups[1]).toBe(groups[0]);
   }, 600_000);
 
   it('P2-4：样本外唯一可见的成员失败后改到原窗口之外、读者仍有权读：四处仍给 REBUILD_REQUIRED', async () => {
     const { x, outside } = await truncatedScene('moved', true);
     const attempts = await x.failures();
+    const detail = attempts[0]!.detail as { truncated: boolean; blockers: { id: string }[] };
+    expect(detail.truncated).toBe(true);
+    expect(detail.blockers.map((blocker) => blocker.id)).not.toContain(outside!.id);
     const draft = await x.w.business(outside!.id);
     const moved = await x.w.request(x.ids.hr, 'PATCH', `/api/tenant/employment/businesses/${outside!.id}`, {
       ifMatch: draft.revision,
@@ -126,7 +130,9 @@ describe('AC-EXIT-F036-05 落地检查截断：历史失败原因按读者当前
     expect(await x.w.business(outside!.id)).toMatchObject({ effectiveDate: '2026-10-20' });
     expect(await x.failures()).toEqual(attempts);
     expect((await x.read(`/api/tenant/employment/businesses/${outside!.id}`)).status).toBe(200);
-    expect(await reasons(x)).toEqual({
+    const shown = await outputs(x);
+    expect(shown.todos.body.items.map((item) => item.id)).toEqual([x.ids.leave]);
+    expect(await reasons(x, shown)).toEqual({
       generic: 'REBUILD_REQUIRED',
       exit: 'REBUILD_REQUIRED',
       todos: ['REBUILD_REQUIRED'],

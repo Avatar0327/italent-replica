@@ -55,7 +55,7 @@ import {
   type VoidedApplication,
 } from './exit-void-applications.js';
 import { assertInternEndable } from './intern-eligibility.js';
-import { EMPTY_ACTOR, beginLanding, exitRebuildMembers, finishLanding, type RebuildActor } from './late-rebuild.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, rebuildMembersOf, type RebuildActor } from './late-rebuild.js';
 import { loadRetirementRequest, rederiveRetireType } from './retirement-application.js';
 import { createRetirementRehire } from './retirement-rehire.js';
 import { blockingPredecessors } from './linkage-dependency.js';
@@ -539,8 +539,8 @@ export async function activateExit(
     const failure = activationFailureOf(error) ?? ruleRejection(error);
     if (!failure) throw error;
     Object.assign(business, saved);
-    const landing = { ...options, actor: options.actor ?? EMPTY_ACTOR };
-    const members = await exitRebuildMembers(tx, ctx, business, landing, failure);
+    // 完整拦路成员取门禁那条 SQL 的结果（随异常带出保存点），回滚后不重查：两条语句各有快照（F-036 §6.4，P2-8）
+    const members = rebuildMembersOf(error);
     await recordActivationAttempt(
       tx,
       ctx,

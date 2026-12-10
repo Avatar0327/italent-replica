@@ -29,6 +29,11 @@ export interface LateWindowBlocker {
 export interface LateWindow {
   readonly blockers: LateWindowBlocker[];
   readonly truncated: boolean;
+  /**
+   * 完整窗口（不截断）的成员标识，按 (计划日, id)；与 blockers 出自同一条语句、同一个快照（F-036 §6.4，DEC-1147）。
+   * 条件 h 失败时原样写入尝试，回滚后不再重查。
+   */
+  readonly members: readonly string[];
 }
 
 /**
@@ -68,14 +73,25 @@ export async function lateWindowBlockers(
   visibleTo?: ModuleScope,
 ): Promise<LateWindow> {
   const window = await lateWindowRows(tx, ctx, business, planned, executionDate, visibleTo);
-  const rows = rowsOf<LateWindowBlocker>(
-    await tx.execute(sql`SELECT * FROM (${window}) w ORDER BY 3, 1 LIMIT ${limit + 1}`),
+  // 样本与完整成员同出一条语句：READ COMMITTED 下两条语句各取快照，锁外的汇报线 / 部门归属可能在两条之间变化（P2-8）。
+  // 完整成员只挂在第一行，不随每条样本重复；窗口为空时仍有一行（样本列为空）带回空数组。
+  const rows = rowsOf<Partial<LateWindowBlocker> & { members: string[] | null }>(
+    await tx.execute(sql`WITH w AS (${window}),
+      m AS (SELECT COALESCE(jsonb_agg(w.id ORDER BY w."effectiveDate", w.id), '[]'::jsonb) AS members FROM w),
+      s AS (SELECT w.*, row_number() OVER (ORDER BY w."effectiveDate", w.id) AS n FROM w
+        ORDER BY w."effectiveDate", w.id LIMIT ${limit + 1})
+      SELECT s.id, s.kind, s."effectiveDate", s.materialized,
+        CASE WHEN s.n IS NULL OR s.n = 1 THEN m.members END AS members
+      FROM m LEFT JOIN s ON true ORDER BY s.n`),
   );
-  return { blockers: rows.slice(0, limit), truncated: rows.length > limit };
+  const blockers = rows.flatMap(({ id, kind, effectiveDate, materialized }) =>
+    id == null ? [] : [{ id, kind, effectiveDate, materialized } as LateWindowBlocker],
+  );
+  return { blockers: blockers.slice(0, limit), truncated: blockers.length > limit, members: rows[0]?.members ?? [] };
 }
 
-/** 窗口查询本体（不排序、不截断）：截断取样与条件 h 失败时的完整成员聚合（late-rebuild.ts）共用。 */
-export async function lateWindowRows(
+/** 窗口查询本体（不排序、不截断）：只供 lateWindowBlockers 在同一条语句里取样并聚合完整成员。 */
+async function lateWindowRows(
   tx: Tx,
   ctx: Pick<EmploymentContext, 'tenantId'>,
   business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,

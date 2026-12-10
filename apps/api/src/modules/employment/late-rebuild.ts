@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SQL } from 'drizzle-orm';
-import { sql, type Tx } from '@italent/db';
+import type { Tx } from '@italent/db';
 import { addDays, resolveLateExecution, resolveLateLeave, tenantLocalDate } from '@italent/domain';
 import { defaultAuthorizer, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
@@ -10,13 +9,7 @@ import { EMPTY_SCOPE, type ModuleScope } from '../permission/scope-types.js';
 import { ruleRejection } from './activation-checks.js';
 import { REBUILD_REQUIRED, type ActivationTrigger } from './activation-store.js';
 import { auditEmployment } from './context.js';
-import {
-  LATE_WINDOW_LIMIT,
-  lateWindowBlockers,
-  lateWindowRows,
-  postponeLateTransfer,
-  type LateWindow,
-} from './late-transfer.js';
+import { LATE_WINDOW_LIMIT, lateWindowBlockers, postponeLateTransfer, type LateWindow } from './late-transfer.js';
 import { applyRebuildPlan, readRebuildInput, type RebuildInput } from './late-rebuild-input.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { insertEmploymentRow, type LockedEmploymentBusiness } from './record-store.js';
@@ -76,16 +69,27 @@ function bindLanding<T extends Landing>(tx: Tx, landing: T): T {
   return landing;
 }
 
+/**
+ * 条件 h 失败时门禁那条 SQL 纳入的完整拦路成员（F-036 §6.4，DEC-1147）：挂在抛出的异常上带出保存点，
+ * 由离职 / 退休生效原样写入失败尝试；不进 details，因此不进响应、审计与尝试的公开明细。
+ */
+const rebuildMembers = new WeakMap<AppError, readonly string[]>();
+
+export const rebuildMembersOf = (error: unknown): readonly string[] | undefined =>
+  error instanceof AppError ? rebuildMembers.get(error) : undefined;
+
 function assertNoRebuildRequired({ p, a, baselineWindow }: LateLanding) {
-  const { blockers, truncated } = baselineWindow;
+  const { blockers, truncated, members } = baselineWindow;
   if (!blockers.length && !truncated) return;
-  throw new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
+  const error = new AppError('CONFLICT', '迟到执行需重建，待 HR 处理', {
     reason: REBUILD_REQUIRED,
     activationFailure: {
       reason: REBUILD_REQUIRED,
       detail: { plannedEffectiveDate: p, executionDate: a, blockers, truncated },
     },
   });
+  rebuildMembers.set(error, members);
+  throw error;
 }
 
 function landingActor(ctx: EmploymentContext, options: LandingOptions): RebuildActor {
@@ -99,24 +103,6 @@ function landingActor(ctx: EmploymentContext, options: LandingOptions): RebuildA
  */
 function exitWindowScope(actor: RebuildActor) {
   return actor.kind === 'operator' && actor.injected && !actor.scope.all ? actor.scope : undefined;
-}
-
-/**
- * 离职 / 退休条件 h 失败时这次尝试实际纳入的完整拦路成员（F-036 §6.4，DEC-1147）：与门禁同一窗口、同一操作人可见过滤，
- * 不截断，只在 SQL 里聚合，随失败尝试一起写入 detail.members。门禁在保存点内任何写入之前抛出，保存点回滚后本事务看到的
- * 窗口与门禁读取时相同；读侧只按读者当前范围投影这份集合，失败之后窗口里新增、改期的申请都不改变历史原因。
- */
-export async function exitRebuildMembers(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: Pick<LockedEmploymentBusiness, 'id' | 'employeeId'>,
-  options: LandingOptions,
-  failure: { readonly reason: string; readonly detail?: Record<string, unknown> },
-): Promise<SQL | undefined> {
-  const { plannedEffectiveDate: p, executionDate: a } = failure.detail ?? {};
-  if (failure.reason !== REBUILD_REQUIRED || typeof p !== 'string' || typeof a !== 'string') return undefined;
-  const window = await lateWindowRows(tx, ctx, business, p, a, exitWindowScope(landingActor(ctx, options)));
-  return sql`(SELECT COALESCE(jsonb_agg(w.id ORDER BY w."effectiveDate", w.id), '[]'::jsonb) FROM (${window}) w)`;
 }
 
 /** F-036 §10.2：条件 h 决定是否读取重建候选，其余条件由同事务的周期、时间轴和台账快照决定。 */
