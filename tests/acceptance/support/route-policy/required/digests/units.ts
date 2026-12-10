@@ -1625,7 +1625,9 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/position-items.ts': {
     anchorsReachable: '04e792f98503',
-    authorizePosition: '9b88158c6ad1',
+    authorizePositionWrites: 'eb4697165d3a',
+    positionAnchors: 'ac6dad1bbc4c',
+    positionButton: 'a70d64fe1e54',
   },
   'apps/api/src/modules/org-adjustment/position-routes.ts': {
     OBJECT: 'b007f3f6067a',
@@ -3814,7 +3816,9 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': '851076370473',
   'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable': '84e84db65e70',
-  'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition': '76d5b44343d4',
+  'apps/api/src/modules/org-adjustment/position-items.ts#authorizePositionWrites': 'f5950493ff7d',
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionAnchors': '1fc940396f1d',
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionButton': '831b1bd73acc',
   'apps/api/src/modules/org-adjustment/position-routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/position-routes.ts#positionCommand': '80c7cb4318d4',
   'apps/api/src/modules/org-adjustment/position-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId':

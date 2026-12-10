@@ -646,7 +646,7 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
         { role: 'const', unit: `${POSITION_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
         ...OBJECT_CONST.slice(1),
         judge,
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'objectCode: POSITION'),
+        unitAt(POSITION_ITEMS, 'authorizePositionWrites', 'objectCode: POSITION'),
         HEAD_WRITE[1]!,
       ],
     },
@@ -667,7 +667,12 @@ const positionWrite = (method: string, path: string, operation: string): Obligat
       at: [
         route,
         judge,
-        unitAt(POSITION_ITEMS, 'authorizePosition', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(POSITION_ITEMS, 'positionButton', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(
+          POSITION_ITEMS,
+          'positionAnchors',
+          'await anchorsReachable(tx, deps, ctx, view, POSITION, lists.flat())',
+        ),
         unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
         SCOPES,
       ],
