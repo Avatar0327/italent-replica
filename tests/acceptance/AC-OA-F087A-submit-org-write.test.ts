@@ -134,6 +134,17 @@ describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
     await expectSameDeniedResponse(await send(), missing, 404, 'NOT_FOUND');
   });
 
+  it('AC-OA-F087A P2-2：同键异内容仍先复核当前字段写权', async () => {
+    const { w, view, submit } = await drafted('f087a-submit-conflict', (x) => rename(x.a));
+    const idempotencyKey = randomUUID();
+    expect((await submit(view.id, idempotencyKey)).status).toBe(200);
+    const request = { ifMatch: await w.revisionOf(view.id), body: {}, idempotencyKey };
+    const conflict = () => w.call('POST', `${BASE}/${view.id}/submit`, request);
+    await expectFieldDenied(w, conflict, 'name', 'name');
+    w.access.deniedFields.clear();
+    await expectError(await conflict(), 409, 'IDEMPOTENCY_CONFLICT');
+  });
+
   it('隐藏行（涉及的组织在组织范围外）：收回 name 写权与未收回时同为不存在的 404，与随机单据 ID 逐字节相同', async () => {
     const w = await flowWorld(testDb().db, 'f087a-submit-hidden');
     const child = await w.org(`下级${randomUUID()}`, w.a);

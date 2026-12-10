@@ -208,15 +208,17 @@ export async function authorizeOrgFields(
   ctx: TenantContext,
   operation: 'create' | 'update',
   keys: readonly string[],
-): Promise<void> {
+) {
   const fields = [...new Set(keys.flatMap((key) => ORG_WRITE_FIELD[key] ?? []))];
   if (fields.length === 0) return;
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
-  await requireObjectWrite(bound.authorize, ctx, {
+  const write = {
     objectCode: MODULE_OBJECTS.organization.code,
     operation,
     payload: Object.fromEntries(fields.map((field) => [field, true])),
-  });
+  };
+  await requireObjectWrite(bound.authorize, ctx, write);
+  return write;
 }
 
 /** 停用整支展开时判连带下级（与 `authorizeItem` 的组织层同口径）。 */

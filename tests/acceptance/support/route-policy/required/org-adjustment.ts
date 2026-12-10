@@ -172,7 +172,11 @@ const ITEM_OP = (method: string, path: string) => op(method, path, 'update');
 /** 新增 / 编辑明细在命令事务内经 authorizeFields → authorizeOrgFields 判组织对象写操作权（B1b，首次与重放都经过）。 */
 const ITEM_ORG_WRITE = (method: string, path: string, anchor: string): Evidence[] => [
   call(method, path, anchor),
-  { role: 'impl', unit: `${AUTH}#authorizeOrgFields`, anchor: 'await requireObjectWrite(bound.authorize, ctx, {' },
+  {
+    role: 'impl',
+    unit: `${AUTH}#authorizeOrgFields`,
+    anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
+  },
   HEAD_WRITE[1]!,
 ];
 function itemBtn(
@@ -799,18 +803,20 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       facts: ['guard:orgAdjustment.item'],
       note:
         '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；' +
-        '组织对象字段写权按存档内容重判（含停用的 enabled，F-087-A〔10〕）；调动行逐行再走保存链',
+        '组织对象字段写权（含停用的 enabled）与锚点随首提回执保存，重放用现权先判原范围再判原字段（DEC-1206）；' +
+        '调动行逐行再走保存链',
       at: [
         call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionScope(tx, deps, ctx, stored)'),
         {
           role: 'impl',
           unit: `${SUBMISSION}#authorizeSubmissionScope`,
-          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(',
+          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, orgIds);',
         },
         ORG_ROWS,
+        call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionFields(tx, deps, ctx, orgScope)'),
         {
           role: 'impl',
-          unit: `${SUBMISSION}#authorizeSubmissionScope`,
+          unit: `${SUBMISSION}#authorizeSubmissionFields`,
           anchor: 'await authorizeStoredOrgFields(tx, deps, ctx, items);',
         },
         {
@@ -826,8 +832,14 @@ export const ORG_ADJUSTMENT: RequiredTable = {
         {
           role: 'impl',
           unit: `${AUTH}#authorizeOrgFields`,
-          anchor: 'await requireObjectWrite(bound.authorize, ctx, {',
+          anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
         },
+        call('POST', `${BASE}/:id/submit`, 'await rejudgeBasis(tx, deps, ctx, view, orgBasis);'),
+        unitAt(
+          'apps/api/src/modules/org-adjustment/judged-basis.ts',
+          'rejudgeBasis',
+          'await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));',
+        ),
       ],
     },
     ...submitGuards,
@@ -858,7 +870,7 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       ITEM_ORG_WRITE(
         'POST',
         ITEMS,
-        "authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input)),",
+        "await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));",
       ),
     ),
     ...ENTRIES.map(([entry, object, code, level]) =>
