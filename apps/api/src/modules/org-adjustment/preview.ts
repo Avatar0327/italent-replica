@@ -111,7 +111,7 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
 
   const drafts = new Map<string, Draft>();
   for (const org of input.orgs) {
-    if (orgVisible(org.id)) drafts.set(org.id, existingDraft(org, attrsVisible(org.id)));
+    if (orgVisible(org.id)) drafts.set(org.id, existingDraft(org, attrsVisible(org.id), see('personInChargeId')));
   }
   for (const item of items) overlay(item, drafts, see);
   throughStaged(drafts, stagedParents(visible, see));
@@ -180,13 +180,14 @@ function throughStaged(drafts: Map<string, Draft>, staged: ReadonlyMap<string, s
   }
 }
 
-function existingDraft(org: PreviewOrg, visible: boolean): Draft {
+/** 既有组织的负责人姓名除属性可见外，还要 `orgItems.personInChargeId` 可披露（F-087-A 〔11〕）；不可见只给 null、不记 masked。 */
+function existingDraft(org: PreviewOrg, visible: boolean, headVisible: boolean): Draft {
   const masked = visible ? [] : ['name', ...ATTR_FIELDS];
   return {
     node: node(org.id, org.id, null, visible ? org.name : null, masked),
     parentKey: org.parentId,
     sort: { sequence: org.sequence, code: org.code, added: 0, tie: org.id },
-    head: visible ? org.personInChargeId : null,
+    head: visible && headVisible ? org.personInChargeId : null,
   };
 }
 
