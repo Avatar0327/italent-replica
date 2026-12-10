@@ -463,28 +463,17 @@ const PROTOCOL_KEYS = new Set([
   'probationResultName',
 ]);
 
-export interface TrimOptions {
-  /**
-   * 业务写入上下文（只有调动预览用，F-640 第 5 轮 P2-2）：预览的 `before` 是同一请求里为了“能写对”算出的真实前驱，
-   * 前端用它取联动的原部门、做冲突与省份对照，不是给读者看的前驱详情，所以不按 DEC-1190 抹掉；
-   * 前驱标识（previousRecordId）仍然置空，保存时的写授权照旧由命令事务重算（设计 §11.13）。
-   * 缺省 = 读者投影（详情 / 列表 / 回执 / 待办 / 字段来源），fail-closed。
-   */
-  readonly writeContext?: boolean;
-}
-
 export async function trimEmploymentResponse(
   deps: TenantRouteDeps,
   ctx: EmploymentContext,
   value: unknown,
   frozen?: FrozenFailureView,
   names?: ReceiptNames,
-  options: TrimOptions = {},
 ): Promise<unknown> {
   const objectCode = ctx.objectCode ?? EMPLOYMENT_OBJECT;
   const viewable = await getModuleViewableFields(deps, ctx, objectCode);
   value = await projectActivationFailures(deps, value, failureProjection(ctx, viewable, frozen));
-  if (ctx.scope && !ctx.scope.all) value = hidePredecessors(value, options.writeContext === true);
+  if (ctx.scope && !ctx.scope.all) value = hidePredecessors(value);
   if (viewable === undefined) return withEmploymentFormNames(deps, ctx, value, names);
   const trim = (record: unknown): unknown => {
     if (Array.isArray(record)) return record.map(trim);
@@ -547,13 +536,12 @@ export async function trimEmploymentResponse(
  * 不能按“链上有没有读者看不见的记录”来定，否则同权限、同值的两条链（有 / 没有隐藏的 D）会返回不同结果，
  * 也不能把可见的 H 冒充成 L 的真实前驱。结构与 trim 一致：只穿过数组、items、record。
  */
-function hidePredecessors(node: unknown, keepBefore: boolean): unknown {
-  if (Array.isArray(node)) return node.map((item) => hidePredecessors(item, keepBefore));
+function hidePredecessors(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(hidePredecessors);
   if (!node || typeof node !== 'object') return node;
   const result = { ...(node as Record<string, unknown>) };
-  for (const key of ['items', 'record'] as const)
-    if (key in result) result[key] = hidePredecessors(result[key], keepBefore);
-  if ('before' in result && !keepBefore) result.before = null;
+  for (const key of ['items', 'record'] as const) if (key in result) result[key] = hidePredecessors(result[key]);
+  if ('before' in result) result.before = null;
   if ('previousRecordId' in result) result.previousRecordId = null;
   return result;
 }

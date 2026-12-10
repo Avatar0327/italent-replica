@@ -73,7 +73,14 @@ function record(row: Record<string, unknown>): EmploymentRecord {
   };
 }
 
-function recordsQuery(tenantId: string, asOf: string, predicates: SQL, page: PageQuery, scope?: EmploymentScope): SQL {
+function recordsQuery(
+  tenantId: string,
+  asOf: string,
+  predicates: SQL,
+  page: PageQuery,
+  scope?: EmploymentScope,
+  newestFirst = false,
+): SQL {
   const department = sql`(CASE WHEN current_payload.body IS NULL THEN r.department_id::text
     ELSE current_payload.body->>'department_id' END)::uuid`;
   const scopeFilter = employmentVisibilitySql(scope, {
@@ -117,7 +124,8 @@ function recordsQuery(tenantId: string, asOf: string, predicates: SQL, page: Pag
     ) previous ON true
     WHERE r.tenant_id=${tenantId} AND ${predicates}
       AND ${scopeFilter}
-    ORDER BY t.start_date ASC,t.sort_order ASC,r.id LIMIT ${page.limit} OFFSET ${page.offset}
+    ORDER BY ${newestFirst ? sql`t.start_date DESC,t.sort_order DESC` : sql`t.start_date ASC,t.sort_order ASC`},r.id
+    LIMIT ${page.limit} OFFSET ${page.offset}
   `;
 }
 
@@ -205,6 +213,33 @@ export async function findPredecessor(
   `),
   );
   return previous ? loadEmploymentRecord(tx, tenantId, previous.record_id, effectiveDate) : null;
+}
+
+/**
+ * 读者读得到的最近前驱：生效日当天及以前、按历史记录可见判定（DEC-177，与历史记录列表同一条谓词）过滤后的最后一条。
+ * 受限读者拿不到真实前驱 D 时（D 是别人创建、部门也不在范围里），退到更早的、读得到的那条，而不是带出 D 的内容；
+ * 有 D / 没有 D 两条链上，同一读者得到同一结果（设计 §11.13，F-640 第 6 轮 P2-2）。
+ */
+export async function findReadablePredecessor(
+  tx: Tx,
+  tenantId: string,
+  employeeId: string,
+  effectiveDate: string,
+  scope: EmploymentScope,
+): Promise<EmploymentRecord | null> {
+  const [row] = rowsOf<Record<string, unknown>>(
+    await tx.execute(
+      recordsQuery(
+        tenantId,
+        effectiveDate,
+        sql`r.employee_id=${employeeId} AND t.start_date<=${effectiveDate}::date`,
+        { limit: 1, offset: 0 },
+        scope,
+        true,
+      ),
+    ),
+  );
+  return row ? record(row) : null;
 }
 
 export async function findCurrentRecord(tx: Tx, tenantId: string, employeeId: string, asOf: string) {
