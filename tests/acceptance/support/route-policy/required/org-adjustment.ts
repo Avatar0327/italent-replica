@@ -788,7 +788,9 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     {
       perm: 'guard:orgAdjustment.item',
       facts: ['guard:orgAdjustment.item'],
-      note: '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；调动行逐行再走保存链',
+      note:
+        '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；' +
+        '组织对象字段写权按存档内容重判（F-087-A〔10〕）；调动行逐行再走保存链',
       at: [
         call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionScope(tx, deps, ctx, stored)'),
         {
@@ -797,6 +799,21 @@ export const ORG_ADJUSTMENT: RequiredTable = {
           anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(',
         },
         ORG_ROWS,
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeSubmissionScope`,
+          anchor: 'await authorizeStoredOrgFields(tx, deps, ctx, items);',
+        },
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeStoredOrgFields`,
+          anchor: 'await authorizeOrgFields(tx, deps, ctx, operation, [...keys]);',
+        },
+        {
+          role: 'impl',
+          unit: `${AUTH}#authorizeOrgFields`,
+          anchor: 'await requireObjectWrite(bound.authorize, ctx, {',
+        },
       ],
     },
     ...submitGuards,
