@@ -20,7 +20,7 @@ import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { EMPTY_SCOPE, type ModuleScope, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
 import { installMissingSeeds } from '../../apps/api/src/seeds/index.js';
 import { lateLeaveScene } from './AC-EXIT-F036-05-support.js';
-import { settledOrBlocked } from './support/pg-interleave.js';
+import { settledOrBlocked, withRelease } from './support/pg-interleave.js';
 
 const database = useTestDb();
 const EMP = '/api/tenant/employment';
@@ -124,18 +124,25 @@ function pauseBeforeFailedAttempt() {
   return { enteredOnce, resume };
 }
 
-/** 门禁执行后、写失败尝试前，另一连接提交推迟转正；断言它没有等任何锁。 */
+/**
+ * 门禁执行后、写失败尝试前，另一连接提交推迟转正；断言它没有等任何锁。
+ * withRelease 收束两条请求：断言失败、等待超时或审批没停在门前就返回时，也会放开门并等两条请求结束，不留持锁事务。
+ */
 async function approveWhilePostponed(x: Scene, postpone: () => Promise<Response>) {
   const gate = pauseBeforeFailedAttempt();
-  const approving = x.approve();
-  await gate.enteredOnce;
-  const postponing = postpone();
-  expect(await settledOrBlocked(x.w.db, postponing, 1), '推迟转正不应等离职事务的锁').toBe('settled');
-  const postponed = await postponing;
-  expect(postponed.status, await postponed.clone().text()).toBe(200);
-  gate.resume();
-  const approved = await approving;
-  expect(approved.status).toBe(200);
+  await withRelease(gate.resume, async ({ track }) => {
+    const approving = track(x.approve());
+    const early = approving.then(({ status }) => {
+      throw new Error(`审批没有停在失败尝试之前就已返回（${status}）`);
+    });
+    await Promise.race([gate.enteredOnce, early]);
+    const postponing = track(postpone());
+    expect(await settledOrBlocked(x.w.db, postponing, 1), '推迟转正不应等离职事务的锁').toBe('settled');
+    const postponed = await postponing;
+    expect(postponed.status, await postponed.clone().text()).toBe(200);
+    gate.resume();
+    expect((await approving).status).toBe(200);
+  });
 }
 
 type Activation = { activation?: { failureReason?: string | null; reason?: string | null } | null };
