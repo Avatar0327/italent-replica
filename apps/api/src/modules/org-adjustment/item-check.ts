@@ -54,7 +54,6 @@ export async function checkOrgItems(tx: Tx, world: ItemWorld, now: Date): Promis
   issues.push(...(await ruleIssues(tx, world, live, now)));
   issues.push(...(await headIssues(tx, world, live)));
   issues.push(...(await stopIssues(tx, world, live)));
-  issues.push(...(await establishmentIssues(tx, world, live)));
   issues.push(...(await futureVersionIssues(tx, world, live)));
   issues.push(...baselineIssues(world, live));
   return issues;
@@ -174,30 +173,6 @@ function fromError(item: OrgItem, error: unknown): ItemIssue {
     details.field,
   );
   return details.reason === ORG_CODE_DUPLICATE && details.code ? { ...found, code: details.code } : found;
-}
-
-/** 11e 前不能结束编制：停用整支（含连带行）在生效日有编制对象 → 每个组织报一次。 */
-async function establishmentIssues(tx: Tx, world: ItemWorld, live: readonly OrgItem[]) {
-  const stops = live.filter((item) => item.adjustType === 3 && item.targetOrgId);
-  if (!stops.length) return [];
-  const date = world.view.effectiveDate;
-  const covered = new Set(
-    rowsOf<{ org_id: string }>(
-      await tx.execute(sql`SELECT DISTINCT org_id FROM establishment_objects
-        WHERE tenant_id = ${world.tenantId} AND org_id = ANY(${idsSql(stops.map((item) => item.targetOrgId!))})
-          AND period_start <= ${date}::date AND period_end >= ${date}::date`),
-    ).map((row) => row.org_id),
-  );
-  return stops
-    .filter((item) => covered.has(item.targetOrgId!))
-    .map((item) =>
-      issue(
-        item,
-        'ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE',
-        '停用组织在生效日仍有编制，编制结束随编制模块上线后开放',
-        item.targetOrgId!,
-      ),
-    );
 }
 
 /** 改组织 / 停用的目标在生效日之后已有版本：执行会被未来版本覆盖，先处理未来版本（与组织直改同口径）。 */

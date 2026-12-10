@@ -69,6 +69,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/capacity-overlap.ts#findCapacityOverlap',
     '#append',
     '#createCapacity',
+    '#registerGroupWrite',
     '#syncAncestors',
     'apps/api/src/modules/establishment/constraints.ts#validateCapacity',
     'apps/api/src/modules/establishment/schemes.ts#loadScheme',
@@ -107,6 +108,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/capacity-read.ts#readCapacity',
     '#append',
     '#propagate',
+    '#registerGroupWrite',
     '#syncAncestors',
     'apps/api/src/modules/establishment/constraints.ts#validateCapacity',
     'apps/api/src/modules/establishment/schemes.ts#loadScheme',
@@ -223,6 +225,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/store.ts#rowsOf',
   ],
   'apps/api/src/modules/establishment/constraints.ts#validateCapacity': [
+    '#sumChildren',
+    '#validateParentShare',
+    'apps/api/src/modules/establishment/store.ts#invalid',
+  ],
+  'apps/api/src/modules/establishment/constraints.ts#validateParentShare': [
     'apps/api/src/modules/establishment/capacity-read.ts#capacityFor',
     '#sumChildren',
     'apps/api/src/modules/establishment/org-reader.ts#parentOrg',

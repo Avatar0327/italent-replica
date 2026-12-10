@@ -790,6 +790,7 @@ export const GRAPH: Graph = {
     '#APP_CODE',
   ],
   'apps/api/src/modules/permission/scope-audit.ts#creatorSql': ['#firstCreatorSql'],
+  'apps/api/src/modules/permission/scope-audit.ts#creatorsOf': ['#hasCreatorScope'],
   'apps/api/src/modules/permission/scope-hierarchy.ts#expandScopeOrgSet': ['#MAX_SCOPE_IDS', '#scopeRows'],
   'apps/api/src/modules/permission/scope-hierarchy.ts#expandScopeRoots': ['#scopeHierarchyReader'],
   'apps/api/src/modules/permission/scope-hierarchy.ts#scopeHierarchyReader': ['#MAX_SCOPE_IDS', '#scopeRows'],
