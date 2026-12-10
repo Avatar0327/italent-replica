@@ -9,7 +9,7 @@ import { insertPartTimeRequest } from './AC-PT-support.js';
 import { installExitSeeds } from './AC-EXIT-support.js';
 import { landingState } from './AC-ORG-38-support.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
-import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import { EMPTY_SCOPE, type ModuleScope } from '../../apps/api/src/modules/permission/scope-types.js';
 import { orgScope, revocable } from './support/revocable-rights.js';
 import { setExitTermination, UNTICKED_REGULARIZATIONS } from './support/exit-termination.js';
 import { tenantApi } from './support/tenant-api.js';
@@ -118,10 +118,13 @@ export async function lateLeaveScene(
   /** 审批人的任职范围：只含给定组织（默认调出部门）；不含员工当前任职这一条，否则员工名下的草稿都可见。 */
   const restrict = (...orgs: string[]) => {
     const org = orgs.length ? orgs : [s.from];
-    const scope = {
+    scopeAs({
       ...orgScope(w.tenant.id, DAY, ...org),
       terms: [{ dimension: 'organization' as const, orgIds: org, personIds: [] }],
-    };
+    });
+  };
+  /** 审批人（同时是受限读者）的任职范围原样替换为给定范围。 */
+  const scopeAs = (scope: ModuleScope) => {
     rights.objectScopes = { [MODULE_OBJECTS.employmentRecord.code]: scope };
     rights.entryScope = scope;
   };
@@ -276,6 +279,7 @@ export async function lateLeaveScene(
     emptyScope,
     draft,
     restrict,
+    scopeAs,
     approve,
     retry,
     failures,
