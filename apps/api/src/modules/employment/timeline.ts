@@ -66,7 +66,7 @@ export interface TimelinePosition {
  */
 export async function timelinePosition(
   tx: Tx,
-  ctx: EmploymentContext,
+  ctx: Pick<EmploymentContext, 'tenantId'>,
   employeeId: string,
   date: string,
   recordId?: string,

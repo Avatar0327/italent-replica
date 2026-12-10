@@ -662,7 +662,7 @@ function registerExitViews(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const today = tenantLocalDate(ctx.now, ctx.timezone);
     const detail = await withTenant(deps.db, ctx.tenantId, async (tx) =>
       (await loadEmploymentBusiness(tx, ctx.tenantId, id, today, scope))
-        ? loadExitDetail(tx, ctx.tenantId, id, scope)
+        ? loadExitDetail(tx, ctx.tenantId, id, scope, undefined, ctx.scope)
         : null,
     );
     if (!detail) throw new AppError('NOT_FOUND', '任职业务不存在');
