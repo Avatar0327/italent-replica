@@ -78,6 +78,8 @@ export function orgDeactivateExecutor(scopeOf: ApplicantScopeOf): GroupExecutor 
     // §5.7 E3：本组还没写过编制时（携带编制已写过的组在 plan 段先判）停用日之后已有版本的对象不能被结束口盖住
     if (!input.establishment?.entries().length)
       await assertNoLaterEstablishmentVersions(tx, input.tenantId, orgIds, input.adjustment.effectiveDate);
+    // §8.4 步骤④：整支编制先结束，再写组织停用（⑥）；无论是否勾选“同步编制”都结束，与组织停用同组同事务
+    await endSubtreeEstablishments(tx, input, orgIds);
     const ctx = await orgWriteContext(tx, input, lead.targetOrgId!);
     const patch = { effectiveDate: input.adjustment.effectiveDate, enabled: false };
     const saved = await updateOrganization(tx, ctx, lead.targetOrgId!, patch, {
@@ -89,8 +91,6 @@ export function orgDeactivateExecutor(scopeOf: ApplicantScopeOf): GroupExecutor 
       const version = row.targetOrgId && (await liveOrg(tx, input, row.targetOrgId))?.versionId;
       if (version) await markItem(tx, input, row.id, { executedVersionId: version });
     }
-    // §5.7：无论是否勾选“同步编制”，停用组织时整支的编制同组同事务结束
-    await endSubtreeEstablishments(tx, input, orgIds);
     return 'done';
   };
 }

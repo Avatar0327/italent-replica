@@ -1948,7 +1948,6 @@
         ],
         "scope": [
           "checkScope",
-          "creator scope",
           "employment scope",
           "scope.all",
           "scopeSql",
@@ -29543,6 +29542,7 @@
           "orgAdjustment.head"
         ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
