@@ -8,6 +8,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/postgres-js';
 import { migrate as migratePg } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { trackTransactionCommits } from './after-commit.js';
+import { guardTransactions } from './pg-transaction-guard.js';
 import * as schema from './schema/index.js';
 
 /** 迁移目录（包内 `migrations/`，源码与 dist 运行时都从包根解析）。 */
@@ -30,11 +31,13 @@ export interface DbHandle {
  * F-082 的部署检查脚本据此确认目标库上已没有应用连接（契约 §6.5，DEC-386）。
  */
 export function createPgDb(url: string, options: { max?: number; applicationName?: string } = {}): DbHandle {
-  const client = postgres(url, {
-    max: options.max ?? 10,
-    onnotice: () => undefined,
-    ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
-  });
+  const client = guardTransactions(
+    postgres(url, {
+      max: options.max ?? 10,
+      onnotice: () => undefined,
+      ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
+    }),
+  );
   const db = drizzlePg(client, { schema });
   return {
     db: trackTransactionCommits(db as unknown as Db),
