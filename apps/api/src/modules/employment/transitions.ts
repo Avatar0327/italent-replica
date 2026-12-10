@@ -145,7 +145,7 @@ async function approveBusiness(
     mode,
     kind: business.payload.kind === 'retirement' ? 'retirement' : 'leave',
   });
-  await activateIfDue(tx, ctx, business.id);
+  await activateIfDue(tx, ctx, business.id, actor);
 }
 
 /** 29 PB-R9 / AC-PB-03：转正申请在提交时判互斥（草稿照常保存），自己不拦自己。 */
@@ -252,7 +252,9 @@ export async function transitionEmployment<T>(
       positionId: fields.positionId,
       fields,
     });
-    if (late?.late && input.approvalRebuildActor) approvalActor = await input.approvalRebuildActor();
+    // 迟到调动要重建；离职 / 退休按操作人可见的区间拦路项判定（§6.4 回执口径，DEC-1147），审批人带自己的范围。
+    const needsActor = late?.late || (input.action === 'approve' && isExitKind(payload.kind));
+    if (needsActor && input.approvalRebuildActor) approvalActor = await input.approvalRebuildActor();
   }
   await sealOnSubmit(tx, ctx, input.action, business.id, gatedExit?.row);
   const released = ['delete', 'withdraw', 'revoke', 'reject', 'disapprove'].includes(input.action)

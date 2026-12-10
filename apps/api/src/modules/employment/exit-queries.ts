@@ -18,6 +18,7 @@ import { personnelHooks } from './personnel-hooks.js';
 import { checkPage, rowsOf } from './read-model.js';
 import { plannedEffectiveDate } from './timeline.js';
 import type { EmploymentScope, EmploymentState, PageQuery } from './types.js';
+import { effectVisibleSql, rebuildFailureVisible } from './late-window-visible.js';
 import { employmentVisibilitySql } from './visibility.js';
 
 export const EXIT_VIEWS = ['in_progress', 'completed', 'all', 'cancellations'] as const;
@@ -353,6 +354,21 @@ export async function pageOfCandidates<T extends { id?: unknown }>(
   return { total: Number(rows[0]?.total ?? 0), rows };
 }
 
+/**
+ * 离职 / 退休单（详情与列表行）的出口投影——条件 h 的单一入口（DEC-1147、DEC-1182）：历史 REBUILD_REQUIRED 是按办理人
+ * 当时的权限写的，读者当前范围看不到任何拦路项时不给原因码。
+ */
+export async function projectedItem<T extends ExitItem>(
+  tx: Tx,
+  tenantId: string,
+  reader: EmploymentScope | undefined,
+  item: T,
+): Promise<T> {
+  if (item.activation?.reason !== 'REBUILD_REQUIRED' || (await rebuildFailureVisible(tx, tenantId, reader, item.id)))
+    return item;
+  return { ...item, activation: { ...item.activation, reason: null } };
+}
+
 /** 一个视图的一页（离职）。 */
 export async function listExitView(
   tx: Tx,
@@ -371,7 +387,10 @@ export async function listExitView(
     candidates(tenantId, scope, where, viewOrder(input.view, input.show)),
     input.page,
   );
-  return { total, items: rows.filter((row) => row.id).map(toItem) };
+  const items: ExitItem[] = [];
+  for (const row of rows.filter((candidate) => candidate.id))
+    items.push(await projectedItem(tx, tenantId, scope, toItem(row)));
+  return { total, items };
 }
 
 /** 扩展行的业务字段（详情用）；金额按数字返回，缺省为 null。 */
@@ -422,8 +441,11 @@ export interface ExitDetail extends ExitItem, ExitExtension {
 
 const amount = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 
-/** 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。 */
-async function loadDetailParts(tx: Tx, tenantId: string, id: string) {
+/**
+ * 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。
+ * 效果汇总只计读者当前可见的目标：隐藏申请被离职作废不让读者反推它存在（F-036 §6.4 条件 h，DEC-1147，见 effectVisibleSql）。
+ */
+async function loadDetailParts(tx: Tx, tenantId: string, id: string, reader: EmploymentScope | undefined) {
   const [extension] = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
     SELECT attachment_refs AS "attachmentRefs", handover_employee_id AS "handoverEmployeeId",
@@ -462,8 +484,14 @@ async function loadDetailParts(tx: Tx, tenantId: string, id: string) {
   );
   const effects = rowsOf<ExitDetail['effects'][number]>(
     await tx.execute(sql`
-    SELECT phase, kind, count(*)::int AS count FROM exit_effects
-    WHERE tenant_id=${tenantId} AND business_id=${id}::uuid GROUP BY phase, kind
+    SELECT phase, kind, count(*)::int AS count FROM exit_effects x
+    WHERE x.tenant_id=${tenantId} AND x.business_id=${id}::uuid
+      AND ${effectVisibleSql(tenantId, reader, {
+        type: sql`x.target_type`,
+        employee: sql`x.employee_id`,
+        target: sql`x.target_id`,
+      })}
+    GROUP BY phase, kind
     ORDER BY ${exitListOrder('effectSummary').order}
   `),
   );
@@ -477,14 +505,16 @@ export async function loadExitDetail(
   id: string,
   scope: EmploymentScope | undefined,
   source: CandidateSource = LEAVE_SOURCE,
+  /** 汇总件数按谁的可见性裁剪：已办冻结视图的 `scope` 为 undefined（不套当前范围读内容），但读者当前范围仍要裁剪。 */
+  reader: EmploymentScope | undefined = scope,
 ): Promise<ExitDetail | null> {
   const candidateSql = candidates(tenantId, scope, [sql`b.id=${id}::uuid`], exitListOrder('businessId').order, source);
   const [row] = rowsOf<ExitRow>(await tx.execute(sql`SELECT * FROM (${candidateSql}) base`));
   if (!row) return null;
-  const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id);
+  const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id, reader);
   const counted = (kind: string) =>
     effects.filter((effect) => effect.kind === kind).reduce((sum, effect) => sum + Number(effect.count), 0);
-  const item = toItem(row);
+  const item = await projectedItem(tx, tenantId, reader, toItem(row));
   const failure =
     item.activation?.reason === 'EXIT_LATER_RECORD_EXISTS'
       ? await activationSummary(tx, tenantId, id, row.status)
