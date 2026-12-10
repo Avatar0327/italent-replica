@@ -21,7 +21,9 @@ describe('AC-OA-26 基线冲突：提交侧', () => {
     const before = await w.state(id);
     const res = await w.submit(id);
     await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
-    expect((await bodyOf(res)).error?.details?.items).toEqual([{ section: 'org', itemId }]);
+    expect((await bodyOf(res)).error?.details?.items).toEqual([
+      { section: 'org', itemId, reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' },
+    ]);
     expect(await w.state(id)).toEqual(before);
     expect(await w.instances(id)).toEqual([]);
     const rebased = await w.rebaseAll(id);
@@ -52,7 +54,9 @@ describe('AC-OA-26 基线冲突：同意侧（beforeApprove）', () => {
     const before = await w.state(id);
     const res = await w.act(id, w.hrbp, 'approve');
     await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
-    expect((await bodyOf(res)).error?.details?.items).toEqual([{ section: 'org', itemId }]);
+    expect((await bodyOf(res)).error?.details?.items).toEqual([
+      { section: 'org', itemId, reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' },
+    ]);
     expect(await w.state(id)).toEqual(before);
     const pending = (await w.instance(id)).tasks.filter((t) => t.status === 'pending');
     expect(pending).toEqual([expect.objectContaining({ assigneeUserId: w.hrbp.userId })]);
