@@ -9,6 +9,7 @@ import { sql } from '@italent/db';
 import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { createJobObject } from '../../apps/api/src/modules/job/write-service.js';
 import { estWorld } from './AC-OA-11e-support.js';
 import { BASE, expectError, only } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
@@ -111,4 +112,77 @@ it('P2-6 对照：职位写权保留 → 原键重放回放首次回执（200，
   const { first, replay } = await replayed('e2r3-cas-replay-kept', false);
   expect(replay.status, await replay.clone().text()).toBe(200);
   expect(await replay.json()).toEqual(await first.json());
+});
+
+it.each([
+  ['name', 'new'],
+  ['postId', 'new'],
+  ['positionItems.name', 'new'],
+  ['positionItems.postId', 'new'],
+  ['positionItems.parentPositionId', 'new'],
+  ['parents', 'new'],
+  ['positionItems.sourcePositionId', 'copy'],
+  ['workLocation', 'copy'],
+  ['positionItems.targetPositionId', 'update'],
+  ['effectiveDate', 'update'],
+] as const)('第 4 轮 P2-3 仅撤 %s：有无隐藏职位引用的删除 403 正文逐字节相同', async (field, kind) => {
+  async function run(withRef: boolean) {
+    const x = await world(`r4-cascade-${field}-${withRef}`, { position: false, establishment: false });
+    const { w, orgItemId } = x;
+    if (withRef) await addCascadePosition(x, kind);
+    hide(w, 'positionItems');
+    w.access.deniedFields.add(field);
+    const res = await w.deleteItem(w.view.id, orgItemId);
+    return { status: res.status, text: await res.text() };
+  }
+  const absent = await run(false);
+  const hidden = await run(true);
+  expect(hidden.status, hidden.text).toBe(403);
+  expect(absent).toEqual(hidden);
+});
+
+async function addCascadePosition({ w, orgItemId }: World, kind: 'new' | 'copy' | 'update') {
+  const makeBody = async () => {
+    if (kind === 'new') {
+      const parent = await w.position(w.a, '合成上级职位');
+      return { adjustType: 1, name: '合成新职位', postId: w.post.id, parentPositionId: parent.id };
+    }
+    const source = await w.inTenant((tx) =>
+      createJobObject(tx, w.jobContext(), 'positions', {
+        name: '合成来源职位',
+        orgId: w.a,
+        postId: w.post.id,
+        workLocation: '合成地点',
+        startDate: '2020-01-01',
+      }),
+    );
+    return kind === 'copy'
+      ? { adjustType: 4, sourcePositionId: source.id }
+      : { adjustType: 2, targetPositionId: source.id };
+  };
+  const res = await w.call('POST', `${BASE}/${w.view.id}/position-items`, {
+    ifMatch: (await w.stored(w.view.id))!.revision,
+    body: { ...(await makeBody()), orgItemId },
+  });
+  expect(res.status, await res.clone().text()).toBe(201);
+}
+
+it('第 4 轮 P2-3 有权对照：隐藏复制职位可级联；无引用、有引用的原键重放均复核固定字段写权', async () => {
+  async function run(withRef: boolean) {
+    const x = await world(`r4-cascade-replay-${withRef}`, { position: false, establishment: false });
+    if (withRef) await addCascadePosition(x, 'copy');
+    hide(x.w, 'positionItems');
+    const send = await keyedDelete(x, randomUUID());
+    const first = await send();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(await count(x, 'org_adjustment_position_items')).toBe(0);
+    expect(await (await send()).json()).toEqual(await first.json());
+    x.w.access.deniedFields.add('workLocation');
+    const replay = await send();
+    return { status: replay.status, text: await replay.text() };
+  }
+  const absent = await run(false);
+  const hidden = await run(true);
+  expect(hidden.status, hidden.text).toBe(403);
+  expect(absent).toEqual(hidden);
 });
