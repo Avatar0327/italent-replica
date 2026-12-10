@@ -5,7 +5,7 @@
  * 第 8 轮（DEC-385③）：所有表都计分（含索引节点、任职记录与时间轴），另加“读取页数”抓索引内部扫过的条目；
  * 合成数据加“历史改挂”批次（已改挂给别人的组织版本、任职快照与已结束的任职）。
  */
-import { APP_ROLE, sql, withTenant, type Db } from '@italent/db';
+import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 
 export interface Call {
   sql: string;
@@ -78,47 +78,42 @@ const replayable = (text: string) =>
  */
 export async function workload(db: Db, tenantId: string, calls: readonly Call[]): Promise<Workload> {
   const out: Workload = { rows: {}, pages: {} };
-  await withTenant(db, tenantId, async (tx) => {
-    const indexes = rowsOf(
-      await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`),
-    );
-    const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
-    for (const call of calls.filter((c) => replayable(c.sql))) {
-      const row = await explainAsCaller(tx, tenantId, inlineParams(call));
-      const raw = row?.['QUERY PLAN'];
-      const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
-      addWork(plan[0]!.Plan, indexTable, out);
-    }
-  });
+  const indexes = await withTenant(db, tenantId, async (tx) =>
+    rowsOf(await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`)),
+  );
+  const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
+  for (const call of calls.filter((c) => replayable(c.sql))) {
+    const row = await explainAsCaller(db, tenantId, inlineParams(call));
+    const raw = row?.['QUERY PLAN'];
+    const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
+    addWork(plan[0]!.Plan, indexTable, out);
+  }
   for (const metric of [out.rows, out.pages]) for (const t of Object.keys(metric)) metric[t] = Math.round(metric[t]!);
   return out;
 }
 
+const deniedRead = (error: unknown) =>
+  [(error as { code?: string }).code, (error as { cause?: { code?: string } }).cause?.code].includes('42501');
+
 /**
- * 按原调用方的角色回放：租户角色读不了的平台表（租户、用户等，请求里走平台路径读）改用平台角色回放一次，
- * 回放完恢复租户角色与租户上下文。保存点隔离权限错误，不污染外层事务。
+ * 按原调用方的角色回放：先按租户路径（租户角色 + 租户上下文）；租户角色读不了的平台表（租户、用户等，请求里走平台路径
+ * withPlatform 读）报 42501 时改按平台路径回放一次。每次回放各用一个事务：postgres.js 事务里任何一条语句失败都会在事务
+ * 结束时重新抛出（即使被捕获、即使用了保存点），只能用独立事务隔离。
+ * 回放关掉顺序扫描（只是抬高代价，没有可用索引时仍走顺序扫描并照样计分）：测试库里权限、成员等小表只有几十行，
+ * 规划器会改走顺序扫描、把同库其他租户的行也读进来（PG16 实测启用 / 停用之差因此多出 60 余行），与历史规模无关；
+ * 真实租户里这些表很大，走的是索引。按索引计划量，读到的行只反映请求本身的检索范围。
  */
-async function explainAsCaller(tx: Tx, tenantId: string, text: string) {
-  const explain = sql.raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`);
-  await tx.execute(sql.raw('SAVEPOINT f648_replay'));
+async function explainAsCaller(db: Db, tenantId: string, text: string) {
+  const explain = async (tx: Tx) => {
+    await tx.execute(sql.raw('SET LOCAL enable_seqscan = off'));
+    return rowsOf(await tx.execute(sql.raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`)))[0];
+  };
   try {
-    const [row] = rowsOf(await tx.execute(explain));
-    await tx.execute(sql.raw('RELEASE SAVEPOINT f648_replay'));
-    return row;
+    return await withTenant(db, tenantId, explain);
   } catch (error) {
-    if (
-      (error as { cause?: { code?: string }; code?: string }).cause?.code !== '42501' &&
-      (error as { code?: string }).code !== '42501'
-    )
-      throw error;
-    await tx.execute(sql.raw('ROLLBACK TO SAVEPOINT f648_replay'));
+    if (!deniedRead(error)) throw error;
   }
-  await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
-  await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
-  const [row] = rowsOf(await tx.execute(explain));
-  await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`);
-  await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.tenant}`));
-  return row;
+  return withPlatform(db, explain);
 }
 
 /** 两次读取逐表的行数差（a − b），只列不为 0 的表。 */
@@ -266,24 +261,15 @@ async function reassignHistory(tx: Tx, s: SyntheticSeed, reassignedTo: string) {
     ${odd} JOIN employment_timeline t ON t.tenant_id=${tid} AND t.record_id=md5(${tid}::text||'wbusiness'||g)::uuid`);
 }
 
-const ANALYZED = [
-  'employment_records',
-  'employment_payload_versions',
-  'employment_timeline',
-  'org_versions',
-  'org_charge_spans',
-  'employment_manager_spans',
-];
-
 /**
- * 给任职与组织相关的表（含负责人关系派生表，存在时）做 VACUUM + 统计：规划器按真实行数选计划；批量造数时派生表触发器
- * 改写区间留下的死元组先清掉（线上由 autovacuum 清理），读取页数只反映存活数据。普通角色是这些表的属主。
+ * 给全部业务表做 VACUUM + 统计：规划器按真实行数选计划；批量造数时派生表触发器改写区间留下的死元组先清掉（线上由
+ * autovacuum 清理），读取页数只反映存活数据。第 8 轮：不只统计任职 / 组织表——权限包等小表的统计若留给 autovacuum
+ * 随时刷新，两次测量之间计划会翻转（PG16 上实测 permission_profiles 一次读 2 行、一次读 18 行），与历史规模无关。
+ * 普通角色是这些表的属主。
  */
 export async function analyzeSynthetic(db: Db): Promise<void> {
   const tables = rowsOf(await db.execute(sql`SELECT tablename FROM pg_tables WHERE schemaname='public'`));
-  const present = new Set(tables.map((r) => String(r.tablename)));
-  const targets = ANALYZED.filter((t) => present.has(t));
-  await db.execute(sql.raw(`VACUUM (ANALYZE) ${targets.join(', ')}`));
+  await db.execute(sql.raw(`VACUUM (ANALYZE) ${tables.map((r) => `"${String(r.tablename)}"`).join(', ')}`));
 }
 
 /**

@@ -14,7 +14,7 @@ import { withStatementFloor } from '../../apps/api/src/modules/survey360/stateme
 import { fullAccess, world360, type ObjectPermissionBody, type World360 } from './AC-360-support.js';
 import { HR } from './support/f061.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
-import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
+import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
 import { analyzeSynthetic, seedSyntheticTenant, workload } from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
@@ -104,13 +104,16 @@ async function probe(
   const grant = await grantEmployeeView(w, account.userId);
   await arrange(w, s, account.userId, grant);
   // 第 7 轮：bulk > 0 时先造 bulk 个合成员工与组织（任职 / 组织版本都有），再量这一次请求读了多少行
+  // 第 8 轮：合成任职 / 组织由另一名负责人负责，负责关系派生表随规模增长（同 AC-360-F648-candidates-workload）
   if (bulk > 0) {
+    const other = await hire(w, '其他负责人O', s.alpha.id);
     await seedSyntheticTenant(testDb().db, {
       tenantId: w.tenantId,
       sampleEmployeeId: s.P1.id,
       sampleOrgId: s.alpha.id,
       offset: 0,
       count: bulk,
+      otherManagerId: other.id,
     });
     await analyzeSynthetic(testDb().db);
   }
