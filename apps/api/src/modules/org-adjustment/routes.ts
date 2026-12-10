@@ -12,6 +12,7 @@ import { currentCapacity, loadEstablishments, persistEstablishment } from './est
 import { establishmentCommand, registerEstablishmentRoutes } from './establishment-routes.js';
 import { withTenant, type Tx } from '@italent/db';
 import {
+  MODULE_OBJECTS,
   ORG_ADJUSTMENT_DETAIL_OBJECT_CODE,
   ORG_ADJUSTMENT_OBJECT_CODE,
   ORG_ITEM_ENTRY_BUTTONS,
@@ -61,12 +62,14 @@ import { establishmentObjectsReadable } from './later-versions.js';
 import {
   authorizeDetailRows,
   authorizePositionAndEstablishmentRows,
+  authorizeSubmissionFields,
+  authorizeSubmissionItemFields,
   authorizeSubmissionScope,
   type AuthorizedBasis,
   submitAdjustment,
   withdrawAdjustment,
 } from './submission.js';
-import { rejudgeBases } from './judged-basis.js';
+import { rejudgeBasis, rejudgeBases } from './judged-basis.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
@@ -192,24 +195,37 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const id = uuidParam(c);
     const input = await parseBody(c, z.strictObject({}));
     await button(deps, ctx, OBJECT, 'EditAdjustOrgDetailBtn', 'detail');
-    let authorized: AuthorizedBasis = [];
+    let orgScope: Awaited<ReturnType<typeof authorizeSubmissionScope>>;
+    let detailBasis: AuthorizedBasis = [];
     return headCommand(c, deps, ctx, input, 200, {
       before: async (tx) => {
         const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
           authorizeOwnerAction(tx, deps, ctx, { subjectOrgId, rangeOrgIds, button: HEAD_BUTTONS.update }),
         );
-        await authorizeSubmissionScope(tx, deps, ctx, stored);
+        orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
         await authorizeTransferRows(tx, deps, ctx, stored);
-        authorized = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+        detailBasis = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
-      // 同键重放也按当前权限整单重判，再按首次实际判过的依据复核，撤权后不回放旧回执（P1-2、DEC-1204 ⓐ）
+      // 当前行范围在查台账前判；命中后先复核首次组织锚点，再复核字段（DEC-1206）。
       replayed: async (tx, view, basis) => {
-        await authorizeSubmissionScope(tx, deps, ctx, view);
+        const isOrgBasis = (entry: AuthorizedBasis[number]) => entry.objectCode === MODULE_OBJECTS.organization.code;
+        const orgBasis = basis?.find(isOrgBasis);
+        if (!orgBasis) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+        await rejudgeBasis(tx, deps, ctx, view, orgBasis);
+        await authorizeSubmissionItemFields(tx, deps, ctx, orgScope.items);
         await authorizeTransferRows(tx, deps, ctx, view);
-        await rejudgeBases(tx, deps, ctx, view, basis);
+        await rejudgeBases(
+          tx,
+          deps,
+          ctx,
+          view,
+          basis?.filter((entry) => !isOrgBasis(entry)),
+        );
       },
+      conflicted: (tx) => authorizeSubmissionFields(tx, deps, ctx, orgScope),
       execute: async (tx, commandCtx) => {
         // 首次实际判过的依据随回执存下：之后行被删 / 改绑、来源清空字段也按当时判过的复核重放（DEC-1150 ⑥）
+        const orgBasis = await authorizeSubmissionFields(tx, deps, ctx, orgScope);
         try {
           const submitted = await submitAdjustment(
             tx,
@@ -218,7 +234,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             approvalFields(deps, ctx),
             establishmentObjectsReadable(tx, deps, ctx),
           );
-          return { ...submitted, authorized };
+          return { ...submitted, authorized: [orgBasis, ...detailBasis] };
         } catch (error) {
           const folded = foldHiddenError(error, await hiddenEnvelopeIds(tx, deps, ctx, id));
           // 发起人提交出口：停用的新上级与审批中心重提同口径（F-427）；其余出口按命中的字段判
@@ -262,8 +278,9 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         input.siblingOf && 'orgId' in input.siblingOf ? input.siblingOf.orgId : undefined,
         ...inputOrgs(input),
       ],
-      authorizeFields: (tx) =>
-        authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input)),
+      authorizeFields: async (tx) => {
+        await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));
+      },
       execute: async (tx, commandCtx) =>
         addOrgItem(
           tx,
@@ -434,6 +451,7 @@ async function authorizeStored(
 
 interface HeadCommand {
   before(tx: Tx): Promise<unknown>;
+  conflicted?(tx: Tx): Promise<unknown>;
   replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis): Promise<void>;
   execute(tx: Tx, ctx: ScopeBusinessContext): Promise<AdjustmentView & { authorized?: AuthorizedBasis }>;
 }
@@ -456,6 +474,9 @@ async function headCommand(
     guard: {
       before: async (tx) => {
         await command.before(tx);
+      },
+      conflicted: async (tx) => {
+        await command.conflicted?.(tx);
       },
       replayed: async (tx, stored) => {
         const { authorized, ...view } = stored.body as AdjustmentView & { authorized?: AuthorizedBasis };

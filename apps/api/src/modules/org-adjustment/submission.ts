@@ -8,10 +8,10 @@
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
 import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
-import type { JudgedBasis } from './judged-basis.js';
+import { judgedWrite, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
 import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
-import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
+import { MODULE_OBJECTS, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
@@ -19,6 +19,7 @@ import type { ApprovalContext, FieldAccess } from '../approval/context.js';
 import {
   asAdjustmentMissing,
   authorizeItemFieldWrites,
+  authorizeOrgFields,
   authorizeOwnerAction,
   authorizeWithdraw,
   HEAD_BUTTONS,
@@ -168,12 +169,48 @@ export async function authorizeSubmission(tx: Tx, deps: OwnerDeps, ctx: TenantCo
  */
 export async function authorizeSubmissionScope(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const items = await loadItems(tx, ctx.tenantId, stored.id);
+  const orgIds = rowOrgIds(items);
   await asAdjustmentMissing(async () => {
-    await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds(items));
+    await orgScopeAuthorizer(deps, ctx)(tx, orgIds);
   });
-  // 明细行用户写过的 orgItems.* 字段写权，含写过又清空的（F-428）
+  return { items, anchors: [...new Set([...stored.adjustmentRange, ...orgIds])] };
+}
+
+/** 明细行用户写过的 orgItems.* 字段写权，含写过又清空的（F-428）。 */
+export async function authorizeSubmissionItemFields(tx: Tx, deps: OwnerDeps, ctx: TenantContext, items: OrgItem[]) {
   const trail = await loadItemTrail(tx, ctx.tenantId, items);
   await authorizeItemFieldWrites(tx, deps, ctx, writtenItemFieldCodes(items, trail));
+}
+
+/** 首提 / 重提用现值复核，首提把本次实际通过的组织授权交给回执（DEC-1206）。 */
+export async function authorizeSubmissionFields(
+  tx: Tx,
+  deps: OwnerDeps,
+  ctx: TenantContext,
+  { items, anchors }: Awaited<ReturnType<typeof authorizeSubmissionScope>>,
+): Promise<JudgedBasis> {
+  await authorizeSubmissionItemFields(tx, deps, ctx, items);
+  const writes = await authorizeStoredOrgFields(tx, deps, ctx, items);
+  return { objectCode: MODULE_OBJECTS.organization.code, anchors, writes };
+}
+
+const ORG_ROW_KEYS = ['name', 'code', 'shortName', 'displayOrder', 'personInChargeId', 'hrbpId'] as const;
+
+/**
+ * §6.3 “组织明细”行的提交 / 重提列：明细行写过的**组织对象**字段按新增 / 改组织重判 create / update 写权
+ * （F-087-A 〔10〕）。键取终态非空的字段；停用由执行器写 enabled=false。连带行不是用户写的，不计。
+ */
+async function authorizeStoredOrgFields(tx: Tx, deps: OwnerDeps, ctx: TenantContext, items: readonly OrgItem[]) {
+  const writes: JudgedWrite[] = [];
+  for (const operation of ['create', 'update'] as const) {
+    const rows = items.filter((row) => !row.cascadedFromItemId && (row.adjustType === 1) === (operation === 'create'));
+    const keys = new Set<string>(rows.flatMap((row) => ORG_ROW_KEYS.filter((key) => row[key] !== null)));
+    if (rows.some((row) => row.parentOrgId ?? row.parentItemId)) keys.add('parent');
+    if (rows.some((row) => row.adjustType === 3)) keys.add('enabled');
+    const write = await authorizeOrgFields(tx, deps, ctx, operation, [...keys]);
+    if (write) writes.push(judgedWrite(write.objectCode, write.operation, write.payload));
+  }
+  return writes;
 }
 
 /**
@@ -181,13 +218,13 @@ export async function authorizeSubmissionScope(tx: Tx, deps: OwnerDeps, ctx: Ten
  * 判的是同样的函数（调动行 authorizeTransferRows 与 authorizePositionAndEstablishmentRows，编制写权复核在后者，P1-2）。
  */
 export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
-  await authorizeSubmissionScope(tx, deps, ctx, stored);
+  const orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
+  await authorizeSubmissionFields(tx, deps, ctx, orgScope);
   await authorizeDetailRows(tx, deps, ctx, stored);
 }
 
 /**
- * 首次提交时职位 / 编制行实际判过的依据（锚点 + 写字段，含复制补齐的字段）；随回执存下，重放按它用现权复核（DEC-1150 ⑥、
- * DEC-1204 ⓐ）。行改绑、行删除、本单新增组织被删、来源职位清空字段之后，从当前行、组织树或来源版本都推不回首次判过的依据。
+ * 首次提交时组织、职位、编制实际判过的依据随回执存下（DEC-1150 ⑥、DEC-1204 ⓐ、DEC-1206）。
  */
 export type AuthorizedBasis = readonly JudgedBasis[];
 
