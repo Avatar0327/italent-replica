@@ -186,3 +186,40 @@ it('第 4 轮 P2-3 有权对照：隐藏复制职位可级联；无引用、有�
   expect(hidden.status, hidden.text).toBe(403);
   expect(absent).toEqual(hidden);
 });
+
+it('第 4 轮 P2-3 复制的其余可写字段：有无隐藏引用一律复核，包括来源值为空的字段', async () => {
+  const absent = await world('r4-cascade-fields-none', { position: false, establishment: false });
+  const hidden = await world('r4-cascade-fields-copy', { position: false, establishment: false });
+  await addCascadePosition(hidden, 'copy');
+  hide(absent.w, 'positionItems');
+  hide(hidden.w, 'positionItems');
+  const fields = [
+    'stopDate',
+    'enabled',
+    'establishedOn',
+    'displayOrder',
+    'levelTypeId',
+    'minLevelId',
+    'maxLevelId',
+    'minGradeId',
+    'maxGradeId',
+    'sequenceId',
+    'professionalLineId',
+    'isKey',
+    'isConfidential',
+    'responsibilities',
+    'requirements',
+    'standardPositionId',
+  ];
+  for (const field of fields) {
+    for (const x of [absent, hidden]) x.w.access.deniedFields.add(field);
+    const [left, right] = await Promise.all([absent, hidden].map((x) => x.w.deleteItem(x.w.view.id, x.orgItemId)));
+    expect(left.status, field).toBe(403);
+    expect(right.status, field).toBe(403);
+    expect(await left.text(), field).toBe(await right.text());
+    for (const x of [absent, hidden]) x.w.access.deniedFields.delete(field);
+  }
+  const permitted = await hidden.w.deleteItem(hidden.w.view.id, hidden.orgItemId);
+  expect(permitted.status, await permitted.clone().text()).toBe(200);
+  expect(await count(hidden, 'org_adjustment_position_items')).toBe(0);
+}, 60_000);

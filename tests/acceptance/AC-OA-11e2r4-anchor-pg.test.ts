@@ -42,9 +42,12 @@ function afterParentRead(db: Db, parentId: () => string, barrier: () => Promise<
   return { db: wrapped, hits: () => hits };
 }
 
-it.skipIf(!process.env.TEST_DATABASE_URL)(
-  '审批批量改名：上级职位首判 A、第二事务改到 B，台账保存 A；保留 A 可重放，撤 A 后原键 403',
-  async () => {
+it.skipIf(!process.env.TEST_DATABASE_URL).each([
+  ['edit', 'separate'],
+  ['approve', 'with_approve'],
+] as const)(
+  '%s 审批批量改名：上级职位首判 A、第二事务改到 B，台账保存 A；保留 A 可重放，撤 A 后原键 403',
+  async (action, editMode) => {
     const { db } = testDb();
     let parentId = '';
     let move: (() => Promise<unknown>) | undefined;
@@ -57,8 +60,8 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         await commit?.();
       },
     );
-    const nodes = oaNodes([{ editableFields: ['positionItems.name'] }]);
-    const w = await estWorld(traced.db, 'r4-position-anchor', {}, { nodes });
+    const nodes = oaNodes([{ editMode, editableFields: ['positionItems.name'] }]);
+    const w = await estWorld(traced.db, `r4-position-anchor-${action}`, {}, { nodes });
     const target = await w.orgOn('目标组织', w.a, '2020-01-01');
     const parent = await w.position(w.a, '合成上级职位');
     const made = await w.call('POST', `${BASE}/${w.view.id}/position-items`, {
@@ -72,15 +75,13 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
     const task = view.tasks.find((row) => row.assigneeUserId === w.hrbp.userId && row.status === 'pending')!;
     const idempotencyKey = randomUUID();
     const name = '审批后名称';
+    const fields = { 'positionItems.name': [{ itemId, value: name }] };
+    const body = action === 'approve' ? { comment: '合成意见', fields } : { fields };
     const send = () =>
       w.call(
         'POST',
-        `/api/tenant/approval/tasks/${task.id}/edit`,
-        {
-          ifMatch: view.revision,
-          idempotencyKey,
-          body: { fields: { 'positionItems.name': [{ itemId, value: name }] } },
-        },
+        `/api/tenant/approval/tasks/${task.id}/${action}`,
+        { ifMatch: view.revision, idempotencyKey, body },
         w.hrbp.userId,
       );
 
