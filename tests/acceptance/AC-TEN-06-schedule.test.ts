@@ -35,6 +35,8 @@ const appVersion = 'ac-ten-06-drill';
 const businessValue = 'AC-TEN-06 合成组织';
 const key = randomBytes(32);
 const backupEnv = { BACKUP_ENCRYPTION_KEY: key.toString('base64'), APP_VERSION: appVersion };
+const hookCanary = `fixture-${uniqueSuffix()}`;
+const hookCliEnv = { ...backupEnv, JIA4B_UNREGISTERED_ENV: hookCanary };
 const pg = process.env.TEST_DATABASE_URL;
 const checkUrl = process.env.JIA4B_TEST_CHECK_URL;
 const dayMs = 86_400_000;
@@ -111,6 +113,18 @@ function parse(raw: string): unknown {
   } catch {
     return raw;
   }
+}
+
+// 真实 CLI 继承合成值；上传、探针和检查程序的任一环境值带到它们就报错。
+const rejectHookSecrets = `
+const hookSecrets = ${JSON.stringify([hookCanary, backupEnv.BACKUP_ENCRYPTION_KEY])};
+const containsHookSecret = text => hookSecrets.some(secret => text.includes(secret));
+if (Object.values(process.env).some(containsHookSecret)) process.exit(2);
+`;
+
+function expectNoHookSecrets(text: string) {
+  expect(text.includes(hookCanary)).toBe(false);
+  expect(text.includes(backupEnv.BACKUP_ENCRYPTION_KEY)).toBe(false);
 }
 
 const commonEnvironment = ['HOME', 'LANG', 'PATH', 'TZ'];
@@ -296,6 +310,7 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
     const upload = executable(
       'upload',
       `
+      ${rejectHookSecrets}
       const { appendFileSync, readFileSync } = require('node:fs');
       const [file, object] = process.argv.slice(2);
       const hidden = ['BACKUP_ENCRYPTION_KEY', 'DATABASE_URL', 'APP_DATABASE_URL'];
@@ -306,14 +321,17 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
     `,
     );
     const result = runPlatformCli(['backup-all'], {
-      ...backupEnv,
+      ...hookCliEnv,
       DATABASE_URL: liveUrl,
       APP_DATABASE_URL: 'should-not-inherit',
       TENANT_BACKUP_UPLOAD_COMMAND: upload,
     });
+    expectNoHookSecrets(result.stdout + result.stderr);
     expect(parse(result.stdout), result.stderr).toMatchObject({ total: 2, succeeded: 1, failed: 1 });
     expect(result.status).toBe(1);
-    const objects = readFileSync(log, 'utf8').trim().split('\n');
+    const uploadLog = readFileSync(log, 'utf8');
+    expectNoHookSecrets(uploadLog);
+    const objects = uploadLog.trim().split('\n');
     expect(objects.map((object) => object.split('/')[0])).toEqual([tenantA, tenantB].sort());
     expect(objects.every((object) => /\/\d{4}-\d{2}-\d{2}T\d{6}\.\d{3}Z\.itb$/.test(object))).toBe(true);
   });
@@ -432,6 +450,7 @@ async function drill(check?: string) {
     const probe = executable(
       'probe-b',
       `
+      ${rejectHookSecrets}
       if (process.argv[2] !== ${JSON.stringify(tenantB)}) process.exit(2);
       ${useHttp('process.argv[3]')}
     `,
@@ -447,15 +466,17 @@ async function drill(check?: string) {
       'verify-drill-target',
       check
         ? `
+      ${rejectHookSecrets}
       const { spawnSync } = require('node:child_process');
       const { readFileSync } = require('node:fs');
       const { databaseUrl } = JSON.parse(readFileSync(process.env.DRILL_CHECK_CONNECTION_FILE, 'utf8'));
       const args = ['scripts/check-deploy-target.mjs', '--phase=post-restore', '--app-role=app'];
       const result = spawnSync(process.execPath, args,
         { cwd: ${JSON.stringify(repoRoot)}, env: { ...process.env, DATABASE_URL: databaseUrl } });
+      if (containsHookSecret(String(result.stdout) + String(result.stderr))) process.exit(2);
       process.exitCode = result.status ?? 1;
     `
-        : useHttp("'verify'"),
+        : rejectHookSecrets + useHttp("'verify'"),
     );
     const result = await runNodeAsync(
       [
@@ -474,7 +495,7 @@ async function drill(check?: string) {
         probe,
       ],
       {
-        ...backupEnv,
+        ...hookCliEnv,
         DATABASE_URL: liveUrl,
         TARGET_DATABASE_URL: targetUrl,
         DRILL_CHECK_CONNECTION_FILE: connectionFile,
@@ -482,6 +503,7 @@ async function drill(check?: string) {
       '',
       apiDir,
     );
+    expectNoHookSecrets(result.stdout + result.stderr);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(recordedPhases).toEqual(['before', 'isolated', 'opened']);
     expect(result.stdout).not.toContain(businessValue);

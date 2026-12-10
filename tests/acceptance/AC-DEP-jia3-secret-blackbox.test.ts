@@ -5,11 +5,15 @@
  * - 连接串：合成口令放进 URL 预检通过但驱动拒绝、URL 不合法、主机不可达（userinfo 与 ?password= 两处）三类输入，
  *   每个读连接串的入口都跑一遍，标准输出、标准错误里都不得出现口令，前两类还必须指出是哪个变量；
  * - 签名：签名放进响应的字段名、嵌套字段、字段值、错误码与消息、响应头与 ETag，两个带签名的脚本都跑一遍；
+ * - 备份：核对固定 JSON 失败回执、离线解密诊断及演练拉起的探针环境。成功链路见 AC-TEN-06-schedule。
  * - 异常对象：API 共用连接入口抛出的异常，message / input / cause / stack 里都不得有口令。
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { inspect } from 'node:util';
+import { backupChecksum, sealBackup, type TenantBackup } from '@italent/db';
 import { describe, expect, it } from 'vitest';
 import { databaseFromEnv } from '../../apps/api/src/database.js';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
@@ -24,6 +28,9 @@ interface Entry {
 
 const MARK = `mark${uniqueSuffix().replaceAll('-', '')}`;
 const TENANT = '22222222-2222-4222-8222-222222222222';
+const WITNESS = '33333333-3333-4333-8333-333333333333';
+const backupKey = randomBytes(32).toString('base64');
+const backupEnv = { BACKUP_ENCRYPTION_KEY: backupKey, APP_VERSION: 'blackbox-fixture', JIA4B_UNREGISTERED_ENV: MARK };
 const LIVE = 'postgres://app_owner@127.0.0.1:1/live';
 const TSX = ['--conditions=@italent/source', '--import', 'tsx'];
 const output = (r: RunResult) => r.stdout + r.stderr;
@@ -56,6 +63,7 @@ const DB_ENTRIES: Record<string, Entry> = {
   'pnpm platform:bootstrap-operator': live(cli('bootstrap-operator', '--email', 'ops@example.com')),
   'platform-cli grant-operator': live(cli('grant-operator', '--email', 'ops@example.com')),
   'platform-cli export': live(cli('export', '--tenant', TENANT, '--out', 'unused.itb')),
+  'platform-cli backup-all': live((env) => cli('backup-all')({ ...backupEnv, ...env })),
   'platform-cli rebind-calc-formulas': live(cli('rebind-calc-formulas', '--tenant', TENANT)),
   'platform-cli restore': target('restore'),
   'platform-cli open': target('open'),
@@ -64,6 +72,109 @@ const DB_ENTRIES: Record<string, Entry> = {
   ),
   'node apps/api/dist/server.js': live(server),
   'pnpm demo:seed': live((env) => tsx('src/demo/cli.ts')({ ...env, NODE_ENV: 'development' })),
+};
+
+const inputs: Record<string, { url: string; named: boolean }> = {
+  'URL 预检通过、驱动拒绝（主机列表首项为空）': { url: `postgres://user:${MARK}@,h2/db`, named: true },
+  'URL 不合法': { url: `postgres://user:${MARK}@@@:bad host/db`, named: true },
+  '主机不可达（口令在 userinfo 与 ?password= 两处）': {
+    url: `postgres://user:${MARK}@127.0.0.1:1/db?password=${MARK}x`,
+    named: false,
+  },
+};
+
+function expectNoBackupSecrets(log: string, label: string) {
+  expect(log.includes(MARK), label).toBe(false);
+  expect(log.includes(backupKey), label).toBe(false);
+}
+
+/** 甲-4b：核对 CLI 已有的固定回执及离线诊断。每项都启动手册中的命令。 */
+const BACKUP_ENTRIES: Record<string, (folder: string) => Promise<void>> = {
+  'platform-cli check-wal': async () => {
+    for (const [label, { url }] of Object.entries(inputs)) {
+      const result = await cli('check-wal')({ ...backupEnv, DATABASE_URL: url });
+      expectNoBackupSecrets(output(result), label);
+      expect(result.status, label).toBe(1);
+      expect(JSON.parse(result.stdout), label).toEqual({
+        ok: false,
+        status: '不满足',
+        reason: 'ARCHIVE_STATS_UNAVAILABLE',
+      });
+    }
+  },
+  'platform-cli drill': async (folder) => {
+    const probe = join(folder, 'probe.cjs');
+    const log = join(folder, 'probe.log');
+    writeFileSync(
+      probe,
+      `#!/usr/bin/env node
+const sentinels = ${JSON.stringify([MARK, backupKey])};
+const leaked = Object.values(process.env).some(value => sentinels.some(secret => value.includes(secret)));
+require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify({ phase: process.argv[3], leaked }));
+`,
+      { mode: 0o700 },
+    );
+    const run = cli(
+      'drill',
+      '--tenant',
+      TENANT,
+      '--witness-tenant',
+      WITNESS,
+      '--probe-command',
+      probe,
+      '--verify-command',
+      probe,
+    );
+    for (const [label, { url }] of Object.entries(inputs)) {
+      rmSync(log, { force: true });
+      const result = await run({ ...backupEnv, DATABASE_URL: url });
+      expectNoBackupSecrets(output(result), label);
+      expect(result.status, label).toBe(1);
+      expect(JSON.parse(result.stdout), label).toMatchObject({
+        ok: false,
+        failure: 'EXPORT_FAILED',
+        deploymentCheck: null,
+        openedAt: null,
+        witness: { samples: [{ phase: 'before', ok: true }] },
+      });
+      const probeLog = readFileSync(log, 'utf8');
+      expectNoBackupSecrets(probeLog, label);
+      expect(JSON.parse(probeLog), label).toEqual({ phase: 'before', leaked: false });
+    }
+  },
+  'platform-cli inspect': async (folder) => {
+    const backup: TenantBackup = {
+      manifest: {
+        format: 'italent-tenant-backup',
+        formatVersion: 2,
+        tenantId: TENANT,
+        takenAt: '2026-01-01T00:00:00.000Z',
+        codeVersion: backupEnv.APP_VERSION,
+        migration: { count: 0, lastHash: '' },
+        rowCounts: {},
+        tableHashes: {},
+        attachments: [],
+        checksum: '',
+      },
+      platform: { tenants: [], users: [], systemSettings: [] },
+      tables: {},
+      jsonNulls: {},
+    };
+    backup.manifest.checksum = backupChecksum(backup);
+    const file = join(folder, 'backup.itb');
+    writeFileSync(file, sealBackup(backup, randomBytes(32)), { mode: 0o600 });
+    const run = cli('inspect', '--in', file);
+    for (const [key, reason] of [
+      [backupKey, '备份无法解密'],
+      [MARK, 'BACKUP_ENCRYPTION_KEY 须为 base64'],
+    ] as const) {
+      const result = await run({ ...backupEnv, BACKUP_ENCRYPTION_KEY: key });
+      expectNoBackupSecrets(output(result), reason);
+      expect(result.status, reason).toBe(1);
+      expect(result.stderr).toContain(reason);
+      expect(result.stdout).toBe('');
+    }
+  },
 };
 /** 手册里带签名发请求的命令。 */
 const SIGNED: Record<string, string[]> = {
@@ -93,7 +204,12 @@ function manualCommands(): string[] {
 
 describe('AC-DEP-jia3 / DEC-385③：手册里的每条命令都在黑盒矩阵里', () => {
   it('解析手册得到的命令集合 ⊆ 矩阵；pnpm demo 拉起的子进程也都在矩阵里', () => {
-    const covered = new Set([...Object.keys(DB_ENTRIES), ...Object.keys(SIGNED), ...Object.keys(OTHERS)]);
+    const covered = new Set([
+      ...Object.keys(DB_ENTRIES),
+      ...Object.keys(BACKUP_ENTRIES),
+      ...Object.keys(SIGNED),
+      ...Object.keys(OTHERS),
+    ]);
     const commands = manualCommands();
     expect(commands.length).toBeGreaterThan(10);
     expect(commands.filter((command) => !covered.has(command))).toEqual([]);
@@ -103,15 +219,6 @@ describe('AC-DEP-jia3 / DEC-385③：手册里的每条命令都在黑盒矩阵�
 });
 
 describe('AC-DEP-jia3 / P0-1：合成口令放进连接串，手册里每条读连接串的命令都不回显', () => {
-  const inputs: Record<string, { url: string; named: boolean }> = {
-    'URL 预检通过、驱动拒绝（主机列表首项为空）': { url: `postgres://user:${MARK}@,h2/db`, named: true },
-    'URL 不合法': { url: `postgres://user:${MARK}@@@:bad host/db`, named: true },
-    '主机不可达（口令在 userinfo 与 ?password= 两处）': {
-      url: `postgres://user:${MARK}@127.0.0.1:1/db?password=${MARK}x`,
-      named: false,
-    },
-  };
-
   for (const [label, { url, named }] of Object.entries(inputs)) {
     it(`${label}：非零退出，标准输出与标准错误都没有口令${named ? '，并指出变量名' : ''}`, async () => {
       const results = await Promise.all(
@@ -124,6 +231,7 @@ describe('AC-DEP-jia3 / P0-1：合成口令放进连接串，手册里每条读�
       const problems = results.flatMap(({ name, entry, result }) => [
         ...(result.status === 0 ? [`${name}：退出码 0`] : []),
         ...(output(result).includes(MARK) ? [`${name}：回显口令 ${output(result).slice(0, 300)}`] : []),
+        ...(output(result).includes(backupKey) ? [`${name}：回显备份密钥`] : []),
         ...(named && !output(result).includes(entry.variable) ? [`${name}：未指出 ${entry.variable}`] : []),
       ]);
       expect(problems).toEqual([]);
@@ -139,6 +247,21 @@ describe('AC-DEP-jia3 / P0-1：合成口令放进连接串，手册里每条读�
     expect((error as Error).message).toContain('DATABASE_URL');
     expect(inspect(error, { depth: 10, showHidden: true })).not.toContain(MARK);
   });
+});
+
+describe('AC-DEP-jia3 / 甲-4b：备份命令的输出和探针日志不含合成密钥', () => {
+  it.each(Object.entries(BACKUP_ENTRIES))(
+    '%s：执行命令并核对失败回执',
+    async (_name, run) => {
+      const folder = mkdtempSync(join(tmpdir(), 'ac-dep-backup-blackbox-'));
+      try {
+        await run(folder);
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });
 
 describe('AC-DEP-jia3 / P0-2：签名出现在响应的任何位置，带签名的脚本都不回显', () => {
