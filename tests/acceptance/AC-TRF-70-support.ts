@@ -305,17 +305,19 @@ export async function multiLateScene(
     }
   };
   /** HR 重试生效（POST …/activation/retry）：已生效的业务返回 409；收窄后按同一份范围放行本人创建的申请。 */
-  const retry = async (target: { id: string }, at: string) => {
+  const retry = async (target: { id: string }, at: string, options: { key?: string; revision?: number } = {}) => {
     w.setNow(at);
-    const revision = (await w.business(target.id)).revision;
+    const revision = options.revision ?? (await w.business(target.id)).revision;
     return withOwnScope(() =>
       api.request('POST', `${EMP}/businesses/${target.id}/activation/retry`, {
         ...w.as(w.hr.id),
         ifMatch: revision,
+        idempotencyKey: options.key,
         body: {},
       }),
     );
   };
+  const retryCommandResult = (key: string) => api.request('GET', `/api/tenant/commands/${key}/result`, w.as(w.hr.id));
   /** 以当前（可能已收窄的）授权读取：同一身份的申请详情与待办原文，用来比对披露口径。 */
   const readAs = (path: string) =>
     withOwnScope(async () => {
@@ -368,6 +370,7 @@ export async function multiLateScene(
     failures,
     runScheduler,
     retry,
+    retryCommandResult,
     readAs,
     todos,
   };

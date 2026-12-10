@@ -1,4 +1,11 @@
-import { effectiveOrigin, INFLIGHT_WITHDRAWAL, PART_TIME_KIND, type RebuildCommand } from '@italent/domain';
+import {
+  effectiveOrigin,
+  INFLIGHT_WITHDRAWAL,
+  PART_TIME_KIND,
+  samePropagationHits,
+  type RebuildCommand,
+  type RebuildPropagationHit,
+} from '@italent/domain';
 import { sql, type Tx } from '@italent/db';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { AppError } from '../../errors.js';
@@ -26,7 +33,7 @@ import {
 import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import { requireRebuildScope } from './late-rebuild-guard.js';
 import type { RebuildActor } from './late-rebuild.js';
-import type { ViewPosition, Withdrawal } from './late-view.js';
+import { linkedPropagationOrigins, type ViewPosition, type Withdrawal } from './late-view.js';
 import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { EmploymentContext, EmploymentState } from './types.js';
@@ -82,12 +89,8 @@ export function lateForwardOf(
 /** 在途申请上同一来源的一次传播结果：整条命令链收敛后，按最后命中的来源各写一次（§6.5.2 第 2 步同口径）。 */
 export interface LateInflightWrite {
   readonly sourceId: string;
-  readonly before: ForwardValues;
-  readonly after: ForwardValues;
   /** 重放的来源（排在 L 之后、已落地的迟到）自带审计上下文；缺省用 L 的。 */
   readonly audit?: LateAuditContext;
-  /** 重放的命令发出时的来源版本：来源之后改过备注也不改归属（§6.8）；缺省取来源的最新版本。 */
-  readonly versionNo?: number;
   readonly accepted: readonly ForwardFieldChange[];
   readonly next: ForwardValues;
   readonly overrodeManualIntent: readonly string[];
@@ -102,6 +105,8 @@ export interface LateInflight {
   /** 全部命令链走完之后的值。 */
   readonly next: ForwardValues;
   readonly writes: readonly LateInflightWrite[];
+  readonly chain: readonly ChainLink[];
+  readonly withdrawn: InflightWithdrawals;
 }
 
 /** 视图里排在 L 之后、已落地的迟到命令：在途申请要按如期视图重新匹配（§6.8）。 */
@@ -383,27 +388,35 @@ function collapseChain(
   lateId: string,
 ) {
   const last = new Map<string, number>();
-  chain.forEach(({ changes }, index) => changes.forEach(({ field }) => last.set(field, index)));
+  const propagation = new Map<string, RebuildPropagationHit[]>();
+  chain.forEach(({ sourceId, versionNo, changes }, index) => {
+    for (const { field, before, after } of changes) {
+      last.set(field, index);
+      const code = forwardFieldCode(field);
+      const hits = propagation.get(code) ?? [];
+      hits.push({
+        sourceRecordId: sourceId,
+        sourceVersionNo: versionNo ?? LATE_VERSION_PLACEHOLDER,
+        matchBefore: before,
+        value: after,
+      });
+      propagation.set(code, hits);
+    }
+  });
   const writes: LateInflightWrite[] = [];
   let running: ForwardValues = payload;
   for (const [index, link] of chain.entries()) {
     const accepted = link.changes
       .filter(({ field }) => last.get(field) === index)
-      .filter(({ field, before, after }) => {
+      .filter(({ field, after }) => {
         if (!sameValue(valueOf(payload, field), after)) return true;
-        const live = withdrawn.get(forwardFieldCode(field))?.live;
-        return (
-          !!live &&
-          !(
-            live.sourceId === link.sourceId &&
-            live.sourceVersionNo === (link.versionNo ?? live.sourceVersionNo) &&
-            sameValue(live.matchBefore, before)
-          )
-        );
+        const code = forwardFieldCode(field);
+        const hits = withdrawn.get(code)?.live.hits;
+        return !!hits && !samePropagationHits(hits, propagation.get(code)!);
       });
     if (!accepted.length) continue;
     const next = applyForwardChanges(running, accepted);
-    writes.push({ ...link, accepted, next, overrodeManualIntent: [] });
+    writes.push({ sourceId: link.sourceId, audit: link.audit, accepted, next, overrodeManualIntent: [] });
     running = next;
   }
   const restore = restoreWithdrawn(running, withdrawn, last, lateId);
@@ -440,7 +453,7 @@ function restoreWithdrawn(
       },
   );
   const next = applyForwardChanges(running, accepted);
-  return { sourceId: lateId, before: running, after: next, accepted, next, overrodeManualIntent: [], restore };
+  return { sourceId: lateId, accepted, next, overrodeManualIntent: [], restore };
 }
 
 /**
@@ -460,7 +473,7 @@ export async function planLateInflight(
 ) {
   const targets: LateInflight[] = [];
   const skips: LateSkip[] = [];
-  if (!late.changes.length && !replays.length) return { targets, skips };
+  if (!late.changes.length && !replays.length && !loadWithdrawn) return { targets, skips };
   const cache = new Map<string, boolean>();
   const rows = await inflightRows(tx, ctx, business, cycle, a);
   const withdrawals = (await loadWithdrawn?.(rows.map(({ payload }) => payload.businessId))) ?? new Map();
@@ -508,6 +521,8 @@ export async function planLateInflight(
       status,
       accepted,
       next: final,
+      chain,
+      withdrawn: withdrawn.fields,
       writes: writes.map((write) => ({ ...write, overrodeManualIntent: flagged(write) })),
     });
   }
@@ -538,6 +553,26 @@ export const lateAuditMeta = (
 
 export async function writeLateInflight(tx: Tx, ctx: EmploymentContext, target: LateInflight, audit: LateAuditContext) {
   let written = target.payload;
+  const sources = new Map<string, Awaited<ReturnType<typeof loadForwardSource>>>();
+  const trace = new Map<string, FieldOriginDraft[][]>();
+  const writtenCodes = new Set(
+    target.writes
+      .filter(({ restore }) => !restore)
+      .flatMap(({ accepted }) => accepted.map(({ field }) => forwardFieldCode(field))),
+  );
+  for (const { sourceId, versionNo, before, after, changes } of target.chain) {
+    if (!changes.some(({ field }) => writtenCodes.has(forwardFieldCode(field)))) continue;
+    const source = await loadForwardSource(tx, ctx, sourceId, before.fields, after.fields, versionNo);
+    sources.set(sourceId, source);
+    const drafts = forwardTargetOrigins(source, changes);
+    for (const { field } of changes) {
+      const code = forwardFieldCode(field);
+      if (!writtenCodes.has(code)) continue;
+      const entries = trace.get(code) ?? [];
+      entries.push(drafts.filter(({ fieldCode }) => fieldCode === code));
+      trace.set(code, entries);
+    }
+  }
   for (const write of target.writes) {
     const sourceId = write.sourceId;
     if (write.restore) {
@@ -561,30 +596,21 @@ export async function writeLateInflight(tx: Tx, ctx: EmploymentContext, target: 
       );
       continue;
     }
-    const sourceVersion = await loadForwardSource(
-      tx,
-      ctx,
-      sourceId,
-      write.before.fields,
-      write.after.fields,
-      write.versionNo,
-    );
-    written = await appendForwardPayload(
-      tx,
-      ctx,
-      written,
-      write.next,
-      sourceId,
-      false,
-      write.accepted,
-      forwardTargetOrigins(sourceVersion, write.accepted),
-    );
+    const source = sources.get(sourceId)!;
+    const drafts = forwardTargetOrigins(source, write.accepted);
+    const origins = write.accepted.flatMap(({ field }) => {
+      const code = forwardFieldCode(field);
+      const history = trace.get(code)!.slice(0, -1);
+      const winning = drafts.filter(({ fieldCode }) => fieldCode === code);
+      return linkedPropagationOrigins(code, [...history, winning], target.withdrawn.get(code)?.boundarySeq);
+    });
+    written = await appendForwardPayload(tx, ctx, written, write.next, sourceId, false, write.accepted, origins);
     await auditForwardTarget(
       tx,
       ctx,
       written,
       write.accepted,
-      sourceVersion.versionNo,
+      source.versionNo,
       lateAuditMeta(write.audit ?? audit, fieldNamesOf(write.accepted), write.overrodeManualIntent),
     );
   }

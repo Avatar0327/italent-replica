@@ -64,8 +64,17 @@ export interface RebuildPropagated {
   /** 它登记时匹配到的变动前值（§6.8）：`exact` 时重放结果与它也要一致才算同一条传播结果。 */
   readonly matchBefore?: unknown;
   readonly exact?: boolean;
+  /** §6.8：当前有效结果由这些命中依次产生，按如期视图顺序。 */
+  readonly hits?: readonly RebuildPropagationHit[];
   /** 它之下仍有效的人工覆盖行：重建起点取它的值，不再被传播结果遮住时要把它重新登记为有效来源。 */
   readonly base?: { readonly kind: FieldOriginKind; readonly value: unknown; readonly seq: bigint };
+}
+
+export interface RebuildPropagationHit {
+  readonly sourceRecordId: string | null;
+  readonly sourceVersionNo: number | null;
+  readonly matchBefore: unknown;
+  readonly value: unknown;
 }
 
 export interface RebuildRecord {
@@ -76,6 +85,8 @@ export interface RebuildRecord {
   readonly values: ReadonlyMap<string, unknown>;
   /** 按 `seq` 升序。 */
   readonly commands?: readonly RebuildCommand[];
+  /** S6′ 的独立业务须保留折叠前的命中关系，供下一次迟到撤回。 */
+  readonly tracePropagation?: boolean;
   /** 当前有效的人工覆盖行（含 `retain`）的 `seq`：它比命令新时，命令不得盖掉这个值（§6.5.2 第 2 步、§6.7）。 */
   readonly pinned?: ReadonlyMap<string, bigint>;
   /** §6.5.2 第 1 步：有作废传播行的字段，从作废判定后仍有效的覆盖行取起点值。 */
@@ -141,6 +152,7 @@ export interface RebuildStep {
     readonly matchBefore?: unknown;
   })[];
   readonly changes: readonly string[];
+  readonly propagation?: ReadonlyMap<string, readonly RebuildPropagationHit[]>;
   readonly skipped: readonly { readonly field: string; readonly reason: RejectReason }[];
   /** 重放状态传播后与库中不同的人员状态；没变就缺省。 */
   readonly employeeStatus?: number;
@@ -211,23 +223,41 @@ interface ReplayContext {
   readonly mirror: (command: RebuildCommand) => RebuildCommand;
   /** 起点复制被目标级拒绝的字段：保持库中值与旧来源，不重放命令、不撤回传播、不记来源行（§6.5.2）。 */
   readonly frozen: ReadonlySet<string>;
+  readonly propagation?: Map<string, readonly RebuildPropagationHit[]>;
 }
 
 interface Chain {
   readonly start: unknown;
   readonly rejected: boolean;
-  readonly last?: { readonly command: RebuildCommand; readonly before: unknown };
+  readonly hits: RebuildPropagationHit[];
+}
+
+export function samePropagationHits(left: readonly RebuildPropagationHit[], right: readonly RebuildPropagationHit[]) {
+  return (
+    left.length === right.length &&
+    left.every((hit, index) => {
+      const other = right[index]!;
+      return (
+        hit.sourceRecordId === other.sourceRecordId &&
+        hit.sourceVersionNo === other.sourceVersionNo &&
+        same(hit.matchBefore, other.matchBefore) &&
+        same(hit.value, other.value)
+      );
+    })
+  );
 }
 
 /** 重放链收敛后，覆盖行与库中仍有效的传播结果行比：来源、版本、值都相同就不重复登记。 */
-function sameAsLive(live: RebuildPropagated | undefined, value: unknown, last: Chain['last']) {
+function sameAsLive(live: RebuildPropagated | undefined, value: unknown, hits: readonly RebuildPropagationHit[]) {
+  const last = hits.at(-1);
   return (
     live !== undefined &&
     same(live.value, value) &&
     (last === undefined ||
-      (live.sourceId === last.command.sourceId &&
-        live.sourceVersionNo === last.command.sourceVersionNo &&
-        (!live.exact || same(live.matchBefore, last.before))))
+      (live.sourceId === last.sourceRecordId &&
+        live.sourceVersionNo === last.sourceVersionNo &&
+        (!live.exact || same(live.matchBefore, last.matchBefore)) &&
+        (!live.hits || samePropagationHits(live.hits, hits))))
   );
 }
 
@@ -268,6 +298,7 @@ function replayCommands({
   accepted,
   mirror,
   frozen,
+  propagation,
 }: ReplayContext): readonly string[] {
   const reset: string[] = [];
   const derived = new Set((record.derived ?? []).map(({ fieldCode }) => fieldCode));
@@ -291,14 +322,21 @@ function replayCommands({
       if (!matches) continue;
       const start = chain ? chain.start : values.get(field);
       if (!accepted(field, after, !same(record.values.get(field), after))) {
-        chains.set(field, { start, rejected: true });
+        chains.set(field, { start, rejected: true, hits: [] });
         continue;
       }
-      chains.set(field, { start, rejected: false, last: { command, before } });
+      const hits = chain?.hits ?? [];
+      hits.push({
+        sourceRecordId: command.sourceId,
+        sourceVersionNo: command.sourceVersionNo,
+        matchBefore: before,
+        value: after,
+      });
+      chains.set(field, { start, rejected: false, hits });
       write(field, after);
     }
   }
-  for (const [field, chain] of chains) settleChain(field, chain, record, values, write, origins, reset);
+  for (const [field, chain] of chains) settleChain(field, chain, record, values, write, origins, reset, propagation);
   // 库中有仍有效的传播结果、重放没有命中的字段：依据已不成立。值相同也要撤回（只写必要的来源行），
   // 否则优先级更高的旧传播仍是有效来源，后续删除判定会继续按它的依赖处理（§6.5.2 第 2 步）。
   for (const [field, live] of record.propagated ?? [])
@@ -320,6 +358,7 @@ function settleChain(
   write: ReplayContext['write'],
   origins: RebuildStep['origins'][number][],
   reset: string[],
+  propagation: ReplayContext['propagation'],
 ) {
   if (chain.rejected) {
     // 恢复库中当前值，并撤回这个字段在本次重建里已排的来源行（起点复制行等）。
@@ -331,19 +370,18 @@ function settleChain(
   const live = record.propagated?.get(field);
   // 末条命令仍是库中同一条传播结果（来源、版本、值都没变）：不论链有没有回到起点，都零写入。
   // 起点复制暂记的复制行（前驱换了、值没变也会记）一并丢掉：库中的传播结果优先级更高，有效来源不变。
-  if (sameAsLive(live, final, chain.last)) {
+  if (sameAsLive(live, final, chain.hits)) {
     dropFieldOrigins(field, origins);
     return;
   }
   if (!same(final, chain.start)) {
-    const { command, before } = chain.last!;
+    const hit = chain.hits.at(-1)!;
+    propagation?.set(field, chain.hits);
     origins.push({
       fieldCode: field,
       originKind: 'forward-update',
-      sourceRecordId: command.sourceId,
-      sourceVersionNo: command.sourceVersionNo,
-      matchBefore: before,
-      value: final,
+      ...hit,
+      sourceVersionNo: hit.sourceVersionNo ?? undefined,
     });
   } else if (live) dropStalePropagation(field, live, origins, reset);
 }
@@ -507,7 +545,8 @@ export function planLateRebuild(
     };
     const accepted = acceptedOf(record, landingId, facts, missing, skipped);
     const frozen = copyStart(record, previous, write, origins, accepted);
-    for (const fieldCode of replayCommands({ record, values, write, origins, accepted, mirror, frozen })) {
+    const propagation = record.tracePropagation ? new Map<string, readonly RebuildPropagationHit[]>() : undefined;
+    for (const fieldCode of replayCommands({ record, values, write, origins, accepted, mirror, frozen, propagation })) {
       const field = record.fields.find((item) => item.fieldCode === fieldCode);
       // 起点复制行本轮已经写过（值与来源都是新的）就不重复。
       const written = origins.some((row) => row.fieldCode === fieldCode && row.originKind === field?.originKind);
@@ -534,6 +573,7 @@ export function planLateRebuild(
       origins,
       changes,
       skipped,
+      ...(propagation?.size ? { propagation } : {}),
       ...(employeeStatus === undefined ? {} : { employeeStatus }),
     };
     steps.push(step);

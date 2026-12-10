@@ -16,6 +16,10 @@ const database = useTestDb();
 
 type Control = 'hidden-termination' | 'no-termination';
 
+async function responseText(response: Response) {
+  return { status: response.status, text: await response.text() };
+}
+
 /**
  * 同一受限身份（调入部门范围 + 本人创建的 L，无工作地写权）批准并重试 L，两组只差一条看不到的离职：
  * `hidden-termination`：10-07 有看不到的离职，L 位置在离职之后，内部失败 LATE_AFTER_TERMINATION；
@@ -52,19 +56,20 @@ async function receiptsOf(label: string, control: Control) {
   const restricted = {
     approval: await raw(approve),
     detail: await raw(await s.readAs(`/businesses/${l.id}`)),
-    retry: await raw(await s.retry(l, '2026-10-12T03:00:00Z')),
+    retry: await responseText(await s.retry(l, '2026-10-12T03:00:00Z')),
     todos: await raw(await s.readAs('/activation-todos')),
   };
   s.unrestrict();
+  const command = { key: uniqueSuffix(), revision: (await s.w.business(l.id)).revision };
   const entitled = {
     detail: await s.readAs(`/businesses/${l.id}`),
     todos: await s.readAs('/activation-todos'),
     // 有权者自己重试：重试确实进入重试逻辑并再次失败，原因码照常给出。
-    retry: await raw(await s.retry(l, '2026-10-12T04:00:00Z')),
+    retry: await responseText(await s.retry(l, '2026-10-12T04:00:00Z', command)),
     failures: await s.failures(l.id),
     business: await s.w.business(l.id),
   };
-  return { restricted, entitled, l };
+  return { restricted, entitled, l, s, command };
 }
 
 describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATION', () => {
@@ -101,13 +106,43 @@ describe('AC-TRF-71 DEC-1016 / DEC-1147 / DEC-1164 披露：LATE_AFTER_TERMINATI
 
   /**
    * review r3 P2-1：同一受限身份重试 L，有隐藏离职（L 停在 approved、重试再失败）与无离职（L 已生效）的重试回执
-   * 状态码与原文一字不差（只归一随机标识与时间戳）：受限者从重试分不出有没有一条自己看不到的离职。
+   * 状态码与未归一化的原文一字不差。
    */
   it('有 / 无隐藏离职：受限重试回执的状态码与响应原文逐字一致', () => {
-    const [hidden, without] = (['hidden-termination', 'no-termination'] as const).map(
-      (c) => results.get(c)!.restricted,
-    );
-    expect(hidden!.retry).toEqual(without!.retry);
+    const hidden = results.get('hidden-termination')!;
+    const without = results.get('no-termination')!;
+    expect(hidden.entitled.business.status).toBe('approved');
+    expect(without.entitled.business.status).toBe('effective');
+    for (const {
+      restricted: { retry },
+    } of [hidden, without]) {
+      expect(retry.status).toBe(409);
+      expect(JSON.parse(retry.text)).toMatchObject({ error: { code: 'CONFLICT', details: { reason: 'NOT_PENDING' } } });
+    }
+    expect(hidden.restricted.retry.text).toBe(without.restricted.retry.text);
+  });
+
+  it('重试回执和本人命令结果在离职可见范围收窄后均返回统一拒绝', async () => {
+    const { s, l, command, entitled } = results.get('hidden-termination')!;
+    expect(entitled.retry.status).toBe(200);
+    expect(await s.w.json(await s.retryCommandResult(command.key))).toMatchObject({
+      status: 'succeeded',
+      businessId: l.id,
+    });
+
+    s.restrict([s.to], { writePlace: false, own: true });
+    try {
+      const fresh = await responseText(await s.retry(l, '2026-10-12T05:00:00Z'));
+      const replay = await responseText(await s.retry(l, '2026-10-12T05:00:00Z', command));
+      const query = await responseText(await s.retryCommandResult(command.key));
+      expect(fresh.status).toBe(409);
+      expect(JSON.parse(fresh.text)).toMatchObject({ error: { details: { reason: 'NOT_PENDING' } } });
+      expect(replay).toEqual(fresh);
+      expect(query).toEqual(fresh);
+      expect(await s.failures(l.id)).toEqual(entitled.failures);
+    } finally {
+      s.unrestrict();
+    }
   });
 
   /**

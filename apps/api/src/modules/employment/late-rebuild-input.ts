@@ -33,6 +33,7 @@ import {
   attachLateCommands,
   loadLateView,
   inflightReplaysOf,
+  linkedPropagationOrigins,
   loadWithdrawals,
   replayAuditsOf,
   replayedCommandsOf,
@@ -108,6 +109,7 @@ export interface RebuildInput {
   readonly predecessor: Plan[1];
   readonly originalPredecessor: EmploymentRecord;
   readonly targets: ReadonlyMap<string, EmploymentRecord>;
+  readonly withdrawals: Awaited<ReturnType<typeof loadWithdrawals>>;
   readonly cycle: string;
   readonly pendingCycleEmployType?: EmployType;
   readonly overlay: ReadonlySet<string>;
@@ -687,6 +689,7 @@ export async function readRebuildInput(
   return {
     records,
     targets,
+    withdrawals,
     cycle,
     pendingCycleEmployType: record
       ? undefined
@@ -838,6 +841,7 @@ interface LateWrite {
   /** §6.8：重放的后落地迟到命令（Q）按来源业务 ID 分的审计口径；它们写下的来源行沿用原来源与真实版本。 */
   readonly replayed: ReadonlyMap<string, LateAuditContext>;
   readonly warnings: ReadonlyMap<string, CapacityProbe>;
+  readonly withdrawals: RebuildInput['withdrawals'];
 }
 type AppliedStep = RebuildStep & { readonly late?: LateWrite; readonly manual?: ReadonlySet<string> };
 
@@ -851,11 +855,31 @@ const replayedOrigin = (origin: RebuildStep['origins'][number], step: AppliedSte
   origin.originKind === 'forward-update' && !!origin.sourceRecordId && !!step.late?.replayed.has(origin.sourceRecordId);
 
 function originRows(step: AppliedStep): FieldOriginDraft[] {
-  return step.origins.map((origin) => ({
+  const convert = (origin: RebuildStep['origins'][number]): FieldOriginDraft => ({
     ...origin,
     sourceBusinessId: origin.sourceRecordId,
     ...(origin.sourceVersionNo === LATE_VERSION_PLACEHOLDER ? { sourceVersionNo: step.late?.version } : {}),
-  }));
+  });
+  return step.origins.flatMap((origin) => {
+    const { fieldCode, originKind, refSeq } = origin;
+    const withdrawn = step.late?.withdrawals.get(step.id)?.get(fieldCode);
+    if (originKind === 'fallback' && withdrawn && refSeq === withdrawn.live.seq)
+      return [withdrawn.previous ?? { ...convert(origin), reason: INFLIGHT_WITHDRAWAL }];
+    const hits = originKind === 'forward-update' ? step.propagation?.get(fieldCode) : undefined;
+    if (!hits) return [convert(origin)];
+    return linkedPropagationOrigins(
+      fieldCode,
+      hits.map(({ sourceVersionNo, ...hit }) => [
+        convert({
+          ...hit,
+          fieldCode,
+          originKind,
+          sourceVersionNo: sourceVersionNo ?? undefined,
+        }),
+      ]),
+      withdrawn?.boundarySeq,
+    );
+  });
 }
 
 function rebuiltLanding(step: RebuildStep) {
@@ -1155,7 +1179,9 @@ export async function applyRebuildPlan(
   await remindLandedSkips(tx, ctx, business, input, late, first, actor, skips);
   // 在途申请也按如期视图重放排在 L 之后的迟到（AC-TRF-75）：变动前换成加进 L 之后的视图值。
   const inflightReplays = inflightReplaysOf(input.view, replayed, planned);
-  const withdrawn: WithdrawalLoader = (ids) => loadWithdrawals(tx, ctx, business.employeeId, ids, input.view.later);
+  const withdrawn: WithdrawalLoader | undefined = input.view.later.length
+    ? (ids) => loadWithdrawals(tx, ctx, business.employeeId, ids, input.view.later)
+    : undefined;
   const inflight = await planLateInflight(tx, ctx, business, input.cycle, a, late, actor, inflightReplays, withdrawn);
   skips.push(...inflight.skips);
   const audit: LateAuditContext = {
@@ -1168,6 +1194,7 @@ export async function applyRebuildPlan(
   const lateWrite: LateWrite = {
     audit,
     warnings,
+    withdrawals: input.withdrawals,
     replayed: replayAuditsOf(input.view),
   };
   const steps: AppliedStep[] = planned.map((step) => ({ ...step, late: lateWrite, manual: input.manual.get(step.id) }));

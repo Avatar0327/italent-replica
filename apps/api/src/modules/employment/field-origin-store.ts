@@ -5,6 +5,7 @@ import {
   FIELD_ORIGIN_OVERRIDES,
   FIELD_ORIGIN_POLICIES,
   FORM_DEPENDENCY_RESET,
+  INFLIGHT_WITHDRAWAL,
   SOURCE_PROPAGATED_KINDS,
   effectiveOrigin,
   foldFieldOrigins,
@@ -187,7 +188,8 @@ async function loadFieldOriginRows(
       SELECT o.id FROM employment_field_origins o
       WHERE ${target} AND o.field_code = c.field_code AND o.ref_seq = c.seq
         AND o.origin_kind IN ('fallback', 'restore')
-      ORDER BY (o.origin_kind = 'fallback' AND o.reason IS NOT DISTINCT FROM ${FORM_DEPENDENCY_RESET}) DESC,
+      ORDER BY (o.origin_kind = 'fallback' AND COALESCE(
+        o.reason IN (${FORM_DEPENDENCY_RESET}, ${INFLIGHT_WITHDRAWAL}), false)) DESC,
         o.seq DESC NULLS LAST LIMIT 1
     ) AS decision`;
   return selectOrigins(tx, ctx.tenantId, businessId, ids);
@@ -416,7 +418,8 @@ async function settlePositionRows(
 ) {
   const decisions = new Map<bigint, boolean | undefined>();
   for (const row of [state.override, state.resolved, state.policyRow]) {
-    if (row && !exempt.has(row.seq)) decisions.set(row.seq, await applies(row.value, candidate));
+    if (row && !exempt.has(row.seq) && !state.withdrawn.has(row.seq))
+      decisions.set(row.seq, await applies(row.value, candidate));
   }
   return settleValueRows(state, (row) => decisions.get(row.seq));
 }

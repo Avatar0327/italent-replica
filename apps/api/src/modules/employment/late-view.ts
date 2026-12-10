@@ -1,17 +1,17 @@
 import { and, employmentFieldOrigins, eq, inArray, sql, type Tx } from '@italent/db';
 import {
-  effectiveOrigin,
+  createOriginFold,
   FIELD_ORIGIN_OVERRIDES,
-  foldFieldOrigins,
+  SOURCE_PROPAGATED_KINDS,
   type FieldOriginKind,
   type OriginDerivationRule,
   type RebuildCommand,
   type RebuildPropagated,
+  type RebuildPropagationHit,
   type RebuildRecord,
 } from '@italent/domain';
 import { LATE_COMMAND_SEQ, type LateAuditContext, type LateReplay } from './late-forward.js';
 import { sameValue, type FieldOriginDraft } from './field-origin-store.js';
-import { MANUAL_KINDS } from './late-rebuild-commands.js';
 import type { ForwardFieldChange, ForwardValues } from './forward-rules.js';
 import { rowsOf, type LockedEmploymentBusiness } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
@@ -245,13 +245,17 @@ export function attachLateCommands(
       ...(landing ? [landing] : []),
       ...replayed.filter(({ eligible }) => eligible(record.id, record.date)).map(({ command }) => command),
     ];
-    return commands.length ? { ...record, commands: [...(record.commands ?? []), ...commands] } : record;
+    return commands.length
+      ? { ...record, commands: [...(record.commands ?? []), ...commands], tracePropagation: true }
+      : record;
   });
 }
 
 export interface Withdrawal {
   readonly value: unknown;
   readonly live: RebuildPropagated;
+  /** 0 代表账本没有值来源，seq 从 1 开始。 */
+  readonly boundarySeq: bigint;
   /**
    * 最早被撤回的写入之前、账本折叠出的有效来源是覆盖行（人工、派生、更早的传播等）时它的草稿：只撤回、没有命令再命中时，
    * 在途申请按它原样恢复来源（含派生规则与引用）；有效来源是策略行时为空，挂起 `live` 回到策略行。
@@ -259,11 +263,9 @@ export interface Withdrawal {
   readonly previous: FieldOriginDraft | null;
 }
 
-/** 值匹配提前停：这些来源行类型写下的值才是“变动前”的依据（复制 / 继承不是）。 */
-// 函数而非模块常量：与 late-rebuild-commands 有循环依赖，模块求值时 MANUAL_KINDS 可能还没初始化。
-const isOverrideKind = (kind: string) => kind === 'forward-update' || MANUAL_KINDS.has(kind);
-
-const overrideKinds: ReadonlySet<string> = new Set(FIELD_ORIGIN_OVERRIDES);
+const overrideKinds: ReadonlySet<string> = new Set([...FIELD_ORIGIN_OVERRIDES, 'resolved']);
+const propagatedKinds: ReadonlySet<string> = new Set(SOURCE_PROPAGATED_KINDS);
+type Origin = typeof employmentFieldOrigins.$inferSelect & { originKind: FieldOriginKind };
 
 /** 来源行 → 写入草稿：撤回后要把撤回前的值与来源原样恢复（review r3 P2-3）。 */
 const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDraft => ({
@@ -276,29 +278,97 @@ const draftOf = (row: typeof employmentFieldOrigins.$inferSelect): FieldOriginDr
   matchBefore: row.matchBefore,
   derivationRule: row.derivationRule as OriginDerivationRule | null,
   referenceId: row.referenceId,
+  refSeq: row.refSeq,
   reason: row.reason,
 });
 
 /**
- * 最早被撤回的写入（`first`）之前的账本折叠出的有效来源（review r3 P2-3）：值等于撤回值、且是覆盖行时原样返回它的草稿，
- * 派生来源连同规则与引用；是策略行或值对不上时为空。
+ * 保留折叠前的逐笔命中关系。中间来源挂在同一载荷版本上，最后命中仍是该字段的有效写手。
+ * refSeq/refKey 指向当时真正取值的来源。matchBefore 保留该笔命令在如期视图中的匹配条件。
  */
-function priorOverride(
-  own: readonly (typeof employmentFieldOrigins.$inferSelect)[],
+export function linkedPropagationOrigins(
   fieldCode: string,
-  first: typeof employmentFieldOrigins.$inferSelect,
-): FieldOriginDraft | null {
-  const earlier = own.filter((row) => row.seq < first.seq);
-  const state = foldFieldOrigins(earlier.map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
-  const field = state.get(fieldCode);
-  const prior = field ? effectiveOrigin(field).lastWriter : null;
-  if (!prior || !overrideKinds.has(prior.originKind) || !sameValue(prior.value, first.matchBefore)) return null;
-  return draftOf(prior);
+  writes: readonly (readonly FieldOriginDraft[])[],
+  boundarySeq?: bigint,
+): FieldOriginDraft[] {
+  return writes.flatMap((group, index) =>
+    group.map((write, offset) => ({
+      ...write,
+      matchBefore: group[0]!.matchBefore,
+      ...(index < writes.length - 1 && offset === group.length - 1 ? { key: `late:${fieldCode}:${index}` } : {}),
+      ...(index > 0 ? { refKey: `late:${fieldCode}:${index - 1}` } : { refSeq: boundarySeq }),
+    })),
+  );
+}
+
+function withdrawalOf(
+  rows: readonly Origin[],
+  fieldCode: string,
+  written: (row: Origin) => boolean,
+): Withdrawal | undefined {
+  const fold = createOriginFold<Origin>();
+  const bySeq = new Map<bigint, Origin>();
+  const before = new Map<bigint, Origin | null>();
+  for (const row of rows) {
+    if (propagatedKinds.has(row.originKind)) {
+      let prior = row.refSeq === null ? fold.lastWriter(fieldCode) : (bySeq.get(row.refSeq) ?? null);
+      // 连带派生与同一版本的匹配行是一笔写入，共用传播起点。
+      if (
+        row.refSeq === null &&
+        row.originKind === 'derive-edit' &&
+        prior?.originKind === 'forward-update' &&
+        prior.payloadVersionId === row.payloadVersionId &&
+        prior.sourceBusinessId === row.sourceBusinessId
+      )
+        prior = before.get(prior.seq) ?? null;
+      before.set(row.seq, prior);
+    }
+    fold.add(row);
+    bySeq.set(row.seq, row);
+  }
+  const live = fold.lastWriter(fieldCode);
+  if (!live || !written(live)) return undefined;
+  const hits: RebuildPropagationHit[] = [];
+  let first = live;
+  let prior = before.get(first.seq) ?? null;
+  for (;;) {
+    hits.push({
+      sourceRecordId: first.sourceBusinessId,
+      sourceVersionNo: first.sourceVersionNo,
+      value: first.value,
+      matchBefore: first.matchBefore,
+    });
+    if (!prior || !written(prior)) break;
+    first = prior;
+    prior = before.get(first.seq) ?? null;
+  }
+  const previous =
+    prior && overrideKinds.has(prior.originKind)
+      ? {
+          ...draftOf(prior),
+          ...(propagatedKinds.has(prior.originKind) ? { refSeq: before.get(prior.seq)?.seq ?? 0n } : {}),
+        }
+      : null;
+  return {
+    // 没有来源行的旧载荷只能从第一笔真实匹配取值；显式空值自身也是有效来源。
+    value: prior ? prior.value : first.matchBefore,
+    boundarySeq: prior?.seq ?? 0n,
+    previous,
+    live: {
+      seq: live.seq,
+      sourceId: live.sourceBusinessId,
+      sourceVersionNo: live.sourceVersionNo,
+      value: live.value,
+      matchBefore: live.matchBefore,
+      exact: true,
+      hits: hits.reverse(),
+    },
+  };
 }
 
 /**
- * 撤回（§6.8）：目标某字段当前最后写手是视图里排在 L 之后的迟到命令写的 forward-update，沿 `match_before`
- * 回到那几次连续写入之前的值；最后写手是人工或别的来源的字段不撤回。按原始来源行折叠（不做位置作废判定）：
+ * 撤回（§6.8）：从当前写手沿实际来源关系撤回 Q 的连续后缀，遇到更早的命令、人工值或其他来源即停。
+ * 按原始来源行折叠（不做位置作废判定）：
  * 迟到来源的最终位置在目标之后，它的传播行在作废判定下已不算有效，但值仍在载荷里，必须能撤。
  */
 export async function loadWithdrawals(
@@ -311,7 +381,7 @@ export async function loadWithdrawals(
   const result = new Map<string, Map<string, Withdrawal>>();
   if (!targetIds.length || !later.length) return result;
   const table = employmentFieldOrigins;
-  const sources = new Set(later.map(({ id }) => id));
+  const sources = new Map(later.map(({ id, command }) => [id, command.sourceVersionNo]));
   const scoped = and(eq(table.tenantId, ctx.tenantId), eq(table.employeeId, employeeId));
   const touched = await tx
     .selectDistinct({ id: table.businessId, fieldCode: table.fieldCode })
@@ -320,8 +390,8 @@ export async function loadWithdrawals(
       and(
         scoped,
         inArray(table.businessId, [...targetIds]),
-        eq(table.originKind, 'forward-update'),
-        inArray(table.sourceBusinessId, [...sources]),
+        inArray(table.originKind, [...propagatedKinds]),
+        inArray(table.sourceBusinessId, [...sources.keys()]),
       ),
     );
   if (!touched.length) return result;
@@ -336,35 +406,26 @@ export async function loadWithdrawals(
       ),
     )
     .orderBy(table.seq);
-  const byBusiness = new Map<string, typeof rows>();
-  for (const row of rows) byBusiness.set(row.businessId, [...(byBusiness.get(row.businessId) ?? []), row]);
+  const byField = new Map<string, Origin[]>();
+  for (const row of rows) {
+    const key = `${row.businessId}/${row.fieldCode}`;
+    let own = byField.get(key);
+    if (!own) byField.set(key, (own = []));
+    own.push(row as Origin);
+  }
   for (const { id, fieldCode } of touched) {
-    const own = (byBusiness.get(id) ?? []).filter((row) => row.fieldCode === fieldCode);
-    const state = foldFieldOrigins(own.map((row) => ({ ...row, originKind: row.originKind as FieldOriginKind })));
-    const writer = effectiveOrigin(state.get(fieldCode)!).lastWriter;
-    const written = (row: { originKind: string; sourceBusinessId: string | null }) =>
-      row.originKind === 'forward-update' && row.sourceBusinessId !== null && sources.has(row.sourceBusinessId);
-    if (!writer || !written(writer)) continue;
-    let current = own.find((row) => row.seq === writer.seq)!;
-    for (;;) {
-      const previous = own.filter((row) => row.seq < current.seq && isOverrideKind(row.originKind)).at(-1);
-      if (!previous || !written(previous) || !sameValue(previous.value, current.matchBefore)) break;
-      current = previous;
-    }
-    const live = own.find((row) => row.seq === writer.seq)!;
+    const own = byField.get(`${id}/${fieldCode}`) ?? [];
+    const withdrawal = withdrawalOf(
+      own,
+      fieldCode,
+      ({ originKind, sourceBusinessId, sourceVersionNo }) =>
+        propagatedKinds.has(originKind) &&
+        sourceBusinessId !== null &&
+        sources.get(sourceBusinessId) === sourceVersionNo,
+    );
+    if (!withdrawal) continue;
     const mine = result.get(id) ?? new Map<string, Withdrawal>();
-    mine.set(fieldCode, {
-      previous: priorOverride(own, fieldCode, current),
-      value: current.matchBefore ?? null,
-      live: {
-        seq: live.seq,
-        sourceId: live.sourceBusinessId,
-        sourceVersionNo: live.sourceVersionNo,
-        value: live.value,
-        matchBefore: live.matchBefore ?? null,
-        exact: true,
-      },
-    });
+    mine.set(fieldCode, withdrawal);
     result.set(id, mine);
   }
   return result;

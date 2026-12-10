@@ -47,6 +47,7 @@ export interface FieldOriginState<Row extends OriginRow = OriginRow> {
   readonly resolved: Row | null;
   readonly override: Row | null;
   readonly suspended: ReadonlySet<bigint>;
+  readonly withdrawn: ReadonlySet<bigint>;
   readonly retained: boolean;
   readonly lastWriter: Row | null;
 }
@@ -81,7 +82,7 @@ export function effectiveOrigin<Row extends OriginRow>(state: FieldOriginState<R
 
 type FoldingState<Row extends OriginRow> = {
   -readonly [Key in keyof FieldOriginState<Row>]: FieldOriginState<Row>[Key];
-} & { suspended: Set<bigint> };
+} & { suspended: Set<bigint>; withdrawn: Set<bigint> };
 
 function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>, row: Row) {
   let state = states.get(row.fieldCode);
@@ -92,6 +93,7 @@ function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>,
       resolved: null,
       override: null,
       suspended: new Set(),
+      withdrawn: new Set(),
       retained: false,
       lastWriter: null,
     };
@@ -110,8 +112,10 @@ function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>,
         state.override = null;
         state.retained = false;
       }
-    } else if (kind === 'fallback') state.suspended.add(row.refSeq);
-    else state.suspended.delete(row.refSeq);
+    } else if (kind === 'fallback') {
+      state.suspended.add(row.refSeq);
+      if (row.reason === INFLIGHT_WITHDRAWAL) state.withdrawn.add(row.refSeq);
+    } else if (!state.withdrawn.has(row.refSeq)) state.suspended.delete(row.refSeq);
   } else {
     state.override = row;
     state.retained = kind === 'retain';
@@ -299,7 +303,7 @@ export function settleValueRows<Row extends OriginRow>(
 ) {
   const decisions: { fieldCode: string; originKind: 'restore' | 'fallback'; refSeq: bigint }[] = [];
   for (const row of valueRows(state)) {
-    if (!row) continue;
+    if (!row || state.withdrawn.has(row.seq)) continue;
     const applicable = applies(row);
     const suspended = state.suspended.has(row.seq);
     if (applicable === true && suspended)
