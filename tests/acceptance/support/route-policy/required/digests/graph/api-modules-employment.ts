@@ -104,6 +104,7 @@ export const GRAPH: Graph = {
     '#pendingActivations',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/employment/activation-store.ts#insertAttempt': ['#ActivationAttemptWriteError'],
   'apps/api/src/modules/employment/activation-store.ts#isRebuildBlocker': ['#REBUILD_REQUIRED'],
   'apps/api/src/modules/employment/activation-store.ts#listActivationTodos': [
     '#STALE_DEPARTED_FAILURE',
@@ -130,6 +131,7 @@ export const GRAPH: Graph = {
     '#ORG_ADJUSTMENT_LINKAGE_PENDING',
   ],
   'apps/api/src/modules/employment/activation-store.ts#recordActivationAttempt': [
+    '#insertAttempt',
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/system-actor.ts#auditActor',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
@@ -5580,7 +5582,7 @@ export const GRAPH: Graph = {
     '#propagatedOf',
     '#readFinalOrder',
     '#rebuildFieldsOf',
-    '#rebuildRequired',
+    '#replayRejected',
     '#values',
     'apps/api/src/modules/employment/read-model.ts#findPredecessor',
     'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds',
@@ -5595,6 +5597,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
   ],
   'apps/api/src/modules/employment/late-rebuild-input.ts#rebuiltLanding': ['#originRows', '#snapshots'],
+  'apps/api/src/modules/employment/late-rebuild-input.ts#replayRejected': ['#rebuildRequired'],
   'apps/api/src/modules/employment/late-rebuild-input.ts#requireRebuildTarget': [
     'apps/api/src/modules/employment/late-rebuild-guard.ts#requireRebuildScope',
     '#snapshots',
@@ -5613,7 +5616,7 @@ export const GRAPH: Graph = {
     '#exitWindowScope',
     '#landingActor',
     '#postponeLateExit',
-    'apps/api/src/modules/employment/late-transfer.ts#LATE_WINDOW_LIMIT',
+    'apps/api/src/modules/employment/late-transfer.ts#exitWindowGate',
     'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers',
     'apps/api/src/modules/employment/late-transfer.ts#postponeLateTransfer',
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentRecord',
@@ -5645,9 +5648,17 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#rebuildMembersOf': ['#rebuildMembers'],
+  'apps/api/src/modules/employment/late-transfer.ts#exitWindowGate': [
+    '#ExitWindowMembers',
+    '#LATE_WINDOW_LIMIT',
+    '#lateWindowRows',
+    '#sampleOf',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers': [
     '#LATE_WINDOW_LIMIT',
     '#lateWindowRows',
+    '#sampleOf',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowPoint': [
