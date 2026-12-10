@@ -40,27 +40,31 @@ describe.skipIf(testDbMode() !== 'pg')('AC-PLAT-F632 事务内连接被服务端
     await open(1).db.execute(sql`select pg_terminate_backend(${pid})`);
   };
 
-  it('事务进行中连接被终止：请求在限定时间内以连接错误返回，随后同一连接池（max=1）的查询与事务正常', async () => {
-    const { db } = open(1);
-    const outcome = await settle(
-      db.transaction(async (tx) => {
-        const pid = await backendPid(tx);
-        setTimeout(() => void terminate(pid), 200);
-        await tx.execute(sql`select pg_sleep(30)`);
-      }),
-      5_000,
-    );
-    expect(outcome.state).toBe('error');
-    expect(codeOf((outcome as { error: unknown }).error)).toMatch(/^CONNECTION_/);
+  it.each([1, 3])(
+    '事务进行中连接被终止：请求限时以连接错误返回，随后连接池（max=%i）的查询与事务正常',
+    async (max) => {
+      const { db } = open(max);
+      const outcome = await settle(
+        db.transaction(async (tx) => {
+          const pid = await backendPid(tx);
+          setTimeout(() => void terminate(pid), 200);
+          await tx.execute(sql`select pg_sleep(30)`);
+        }),
+        5_000,
+      );
+      expect(outcome.state).toBe('error');
+      expect(codeOf((outcome as { error: unknown }).error)).toMatch(/^CONNECTION_/);
 
-    const next = await settle(db.execute(sql`select 1 as x`), 3_000);
-    expect(next).toEqual({ state: 'ok', value: [{ x: 1 }] });
-    const nextTx = await settle(
-      db.transaction((tx) => tx.execute(sql`select 2 as x`)),
-      3_000,
-    );
-    expect(nextTx).toEqual({ state: 'ok', value: [{ x: 2 }] });
-  }, 30_000);
+      const next = await settle(db.execute(sql`select 1 as x`), 3_000);
+      expect(next).toEqual({ state: 'ok', value: [{ x: 1 }] });
+      const nextTx = await settle(
+        db.transaction((tx) => tx.execute(sql`select 2 as x`)),
+        3_000,
+      );
+      expect(nextTx).toEqual({ state: 'ok', value: [{ x: 2 }] });
+    },
+    30_000,
+  );
 
   it('保存点内连接被终止：同样限时返回，连接池可继续使用', async () => {
     const { db } = open(1);
@@ -94,6 +98,22 @@ describe.skipIf(testDbMode() !== 'pg')('AC-PLAT-F632 事务内连接被服务端
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(await settle(db.execute(sql`select 1 as x`), 3_000)).toEqual({ state: 'ok', value: [{ x: 1 }] });
   }, 30_000);
+
+  it('连接正常时业务错误照常回滚并原样抛出，不受限时兜底影响', async () => {
+    const { db } = open(1);
+    const business = new Error('business failure');
+    const started = Date.now();
+    const outcome = await settle(
+      db.transaction(async (tx) => {
+        await tx.execute(sql`select 1`);
+        throw business;
+      }),
+      3_000,
+    );
+    expect(outcome).toEqual({ state: 'error', error: business });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(await settle(db.execute(sql`select 1 as x`), 3_000)).toEqual({ state: 'ok', value: [{ x: 1 }] });
+  });
 
   it('rollback 发出后服务端不再应答（网络冻结）：请求在限定时间内以回调的原始错误返回', async () => {
     const target = new URL(url);
