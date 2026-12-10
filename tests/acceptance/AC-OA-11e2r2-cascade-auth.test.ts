@@ -9,7 +9,7 @@ import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { estWorld } from './AC-OA-11e-support.js';
-import { BASE, expectError, only } from './AC-OA-head-support.js';
+import { BASE, expectError } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
@@ -52,12 +52,19 @@ it('P2-5 隐藏的职位引用 + 无职位写权：删组织行被拒（403）�
   expect(await count(x, 'org_adjustment_position_items')).toBe(1);
 });
 
-it('P2-5 对照：没有职位引用时，同样无职位写权也能删组织行（200）', async () => {
-  const x = await world('e2r2-cas-pos-none', { position: false, establishment: false });
-  hidePositions(x.w);
-  x.w.access.deniedFields.add('startDate');
-  const res = await x.w.deleteItem(x.w.view.id, x.orgItemId);
-  expect(res.status, await res.clone().text()).toBe(200);
+it('P2-5（第 3 轮）无职位写权时有无隐藏职位引用回执同形：都是 403，原始正文逐字节相同（不借删组织行探测隐藏引用）', async () => {
+  const withRef = await world('e2r2-cas-pos-same-ref', { position: true, establishment: false });
+  const without = await world('e2r2-cas-pos-same-none', { position: false, establishment: false });
+  const texts = [];
+  for (const x of [withRef, without]) {
+    hidePositions(x.w);
+    x.w.access.deniedFields.add('startDate');
+    const res = await x.w.deleteItem(x.w.view.id, x.orgItemId);
+    expect(res.status, await res.clone().text()).toBe(403);
+    texts.push(await res.text());
+  }
+  expect(texts[1]).toBe(texts[0]);
+  expect(await count(withRef, 'org_adjustment_position_items')).toBe(1);
 });
 
 it('P2-5 隐藏的职位引用 + 有职位写权：级联删除成功（200），职位行随之删除', async () => {
@@ -70,7 +77,8 @@ it('P2-5 隐藏的职位引用 + 有职位写权：级联删除成功（200）�
 
 it('P2-5 对照（DEC-1149③）：隐藏的编制引用即使无编制写权也免写权级联删除（200）', async () => {
   const x = await world('e2r2-cas-est', { position: false, establishment: true });
-  x.w.access.establishment = only(x.w.b);
+  // 第 3 轮：“隐藏”按申请单明细可见性判（编制分区字段全遮蔽），不再用撤底层编制读权模拟
+  for (const field of ORG_ADJUSTMENT_SECTION_FIELDS.establishmentItems) x.w.access.hiddenFields.add(field);
   x.w.access.deniedFields.add('localCapacity');
   const res = await x.w.deleteItem(x.w.view.id, x.orgItemId);
   expect(res.status, await res.clone().text()).toBe(200);
