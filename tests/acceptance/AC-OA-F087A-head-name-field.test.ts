@@ -42,7 +42,7 @@ describe('F-087-A 〔11〕 HR 预览：既有负责人姓名按 orgItems.personI
     // 无权对照：看不到该字段时，有负责人的甲与没有负责人的乙，负责人相关输出逐字节相同
     const shape = (orgId: string) => {
       const { personInChargeName, masked } = nodeOf(nodes, orgId);
-      return JSON.stringify({ personInChargeName, masked });
+      return JSON.stringify({ personInChargeName, headMasked: masked.includes('personInChargeName') });
     };
     expect(shape(w.a)).toBe(shape(w.b));
   });
@@ -84,7 +84,7 @@ describe('F-087-A 〔11〕〔9〕 审批人预览：按节点 formFields ∩ 可
     expect(JSON.stringify(preview)).not.toContain(headName);
     const shape = (orgId: string) => {
       const { personInChargeName, masked } = nodeOf(nodes, orgId);
-      return JSON.stringify({ personInChargeName, masked });
+      return JSON.stringify({ personInChargeName, headMasked: masked.includes('personInChargeName') });
     };
     expect(shape(w.a)).toBe(shape(w.b));
   });

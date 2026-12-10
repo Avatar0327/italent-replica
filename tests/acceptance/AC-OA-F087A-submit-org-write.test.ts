@@ -37,14 +37,14 @@ describe('F-087-A 〔10〕 提交重判组织对象字段写权', () => {
 
     w.access.deniedFields = new Set(['name']);
     await expectError(await submit(view.id), 403, 'FORBIDDEN');
-    expect((await w.stored(view.id))!.approvalStatus).toBe(0);
+    expect((await w.state(view.id)).approval).toBe(0);
   });
 
   it('新增行的上级（组织对象 parents）写权被收回：提交 403；改为只收回 shortName 则照常 200', async () => {
     const { w, view, submit } = await drafted('f087a-submit-parents', (x) => newOrg(x.a));
     w.access.deniedFields = new Set(['parents']);
     await expectError(await submit(view.id), 403, 'FORBIDDEN');
-    expect((await w.stored(view.id))!.approvalStatus).toBe(0);
+    expect((await w.state(view.id)).approval).toBe(0);
     w.access.deniedFields = new Set(['shortName']);
     expect((await submit(view.id)).status).toBe(200);
   });
