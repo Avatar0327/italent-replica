@@ -12,7 +12,10 @@ import {
   sealTransferLocks,
 } from '../../employment/transfer-locks.js';
 import type { EmploymentContext, EmploymentRecord } from '../../employment/types.js';
+import { lockEstablishment } from '../../establishment/store.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
+import { groupTree } from '../write-plan.js';
 import { resolveTransferForm } from '../../transfer/configuration.js';
 import { dutySubordinateIds, type LinkageOptions } from '../../transfer/linkage/input.js';
 import { saveNewTransferLinkage } from '../../transfer/linkage/service.js';
@@ -143,6 +146,7 @@ export function transferExecutor(
       if (isSameDayEntry(baseline, adjustment.effectiveDate) !== isSameDayEntry(source, adjustment.effectiveDate))
         throw baselineChanged();
     }
+    await assertCarriedWritable(tx, ctx, input, targets);
     await writes?.copies();
     const plans = await resolvePositions(tx, input, targets);
     // §7.4 / §7.5：先按原任职基线检查，T1 写组织和生成调动，后续分页从已含新经理的快照追加任职。
@@ -159,6 +163,27 @@ export function transferExecutor(
     }
     return writes ? writes.finish() : outcome;
   };
+}
+
+/**
+ * §5.7 E3 / §5.8：带编行在首个写入之前，按提交时同一份计划（调出侧含祖先回退、调入侧，写入日 E）在编制锁内复核，
+ * 对象在 E 之后另有版本就整组失败，不留半套（P2-7）。与提交同一口径（第 3 轮 P2-8）：同日入职走原地改、不写编制，
+ * 不计；祖先回退叠上本组自己的换上级（组织行先于调动行落库）。
+ */
+async function assertCarriedWritable(tx: Tx, ctx: EmploymentContext, input: GroupInput, targets: readonly RowPlan[]) {
+  const date = input.adjustment.effectiveDate;
+  const carried = targets
+    .filter(({ row, source }) => row.withEstablishment && !isSameDayEntry(source, date))
+    .map(({ source, departmentId }) => ({ sourceId: source?.fields.departmentId ?? null, targetId: departmentId }));
+  if (!carried.length) return;
+  await lockEstablishment(tx, ctx, { initializeDefault: false });
+  const orgItemIds = input.group.items.filter((item) => item.adjustType === 2).map((item) => item.id);
+  const tree = await groupTree(tx, input.tenantId, input.adjustment.id, orgItemIds);
+  await assertNoLaterEstablishmentVersions(tx, input.tenantId, [], date, undefined, {
+    adjustOrgIds: [],
+    carried,
+    tree,
+  });
 }
 
 export interface RowPlan {
