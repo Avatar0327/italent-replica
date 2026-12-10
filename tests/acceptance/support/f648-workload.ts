@@ -2,8 +2,10 @@
  * F-648 第 7 轮 P2-4：工作量守卫的公共件。第 4～6 轮只对齐“可见指标”（状态码、条数、读哪些表），同一条语句在两条路径上
  * 扫多少行没人比；这里造一份大规模合成数据，把路径实际发出的 SELECT 原样用 EXPLAIN (ANALYZE) 重跑，汇总指定表的实际读取行数
  * （扫描启动次数 + 读到的行 + 被过滤的行）。只比读取行数，不比耗时，不受机器负载影响。合成数据，不含真实人员。
+ * 第 8 轮（DEC-385③）：所有表都计分（含索引节点、任职记录与时间轴），另加“读取页数”抓索引内部扫过的条目；
+ * 合成数据加“历史改挂”批次（已改挂给别人的组织版本、任职快照与已结束的任职）。
  */
-import { sql, withTenant, type Db } from '@italent/db';
+import { APP_ROLE, sql, withTenant, type Db } from '@italent/db';
 
 export interface Call {
   sql: string;
@@ -24,57 +26,111 @@ export const inlineParams = (call: Call): string =>
 
 interface PlanNode {
   'Relation Name'?: string;
+  'Index Name'?: string;
   'Actual Loops'?: number;
   'Actual Rows'?: number;
   'Rows Removed by Filter'?: number;
   'Rows Removed by Index Recheck'?: number;
+  'Shared Hit Blocks'?: number;
+  'Shared Read Blocks'?: number;
   Plans?: PlanNode[];
 }
 
-function addExamined(node: PlanNode, out: Record<string, number>) {
-  const table = node['Relation Name'];
-  if (table && table in out)
-    // 每启动一次扫描算 1（点查没命中也是一次读取），再加上读到的行与被过滤掉的行
-    out[table]! +=
+export interface Workload {
+  /** 表 → 实际读取行数：每启动一次扫描算 1，再加读到的行与被过滤 / 复核剔除的行（含 Bitmap Index Scan 这类索引节点）。 */
+  rows: Record<string, number>;
+  /** 表 → 读取页数：该表（含其索引）扫描节点自身触及的共享缓冲区块数（命中 + 读入，减去子节点），索引内部跳过的条目也算在内。 */
+  pages: Record<string, number>;
+}
+
+const blocks = (node: PlanNode) => (node['Shared Hit Blocks'] ?? 0) + (node['Shared Read Blocks'] ?? 0);
+
+function addWork(node: PlanNode, indexTable: Map<string, string>, out: Workload) {
+  // 第 8 轮：索引节点（Bitmap Index Scan）没有 Relation Name，按索引名归到所属表
+  const table = node['Relation Name'] ?? indexTable.get(node['Index Name'] ?? '');
+  const children = node.Plans ?? [];
+  if (table) {
+    out.rows[table] =
+      (out.rows[table] ?? 0) +
       (node['Actual Loops'] ?? 0) *
-      (1 +
-        (node['Actual Rows'] ?? 0) +
-        (node['Rows Removed by Filter'] ?? 0) +
-        (node['Rows Removed by Index Recheck'] ?? 0));
-  for (const child of node.Plans ?? []) addExamined(child, out);
+        (1 +
+          (node['Actual Rows'] ?? 0) +
+          (node['Rows Removed by Filter'] ?? 0) +
+          (node['Rows Removed by Index Recheck'] ?? 0));
+    out.pages[table] = (out.pages[table] ?? 0) + blocks(node) - children.reduce((n, c) => n + blocks(c), 0);
+  }
+  for (const child of children) addWork(child, indexTable, out);
 }
 
 const rowsOf = (result: unknown) =>
   (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as Record<string, unknown>[];
 
+/** 能安全重放的只读语句：SELECT / WITH 开头，不加锁、不写数据、不改会话设置、不取咨询锁。 */
+const replayable = (text: string) =>
+  /^\s*(select|with)\b/i.test(text) &&
+  !/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b/i.test(text) &&
+  !/\b(insert\s+into|update\s+"?\w+"?\s+set|delete\s+from)\b/i.test(text) &&
+  !/\b(set_config|pg_advisory\w*|nextval|pg_notify)\s*\(/i.test(text);
+
 /**
- * 重跑 calls 里引用了 tables 的只读 SELECT，返回每张表的实际读取行数合计。
- * 带 FOR UPDATE / FOR SHARE 的语句与非 SELECT 语句不重跑（EXPLAIN ANALYZE 会真执行，不能重放写入）。
+ * 第 8 轮（DEC-385③）：重跑 calls 里全部可安全重放的只读 SELECT，按表汇总读取行数与读取页数——所有表都计分
+ * （任职记录、时间轴、权限表、派生表都在内），不再只看两张表。写语句与加锁语句不重跑（EXPLAIN ANALYZE 会真执行）。
  */
-export async function examinedRows(
-  db: Db,
-  tenantId: string,
-  calls: readonly Call[],
-  tables: readonly string[],
-): Promise<Record<string, number>> {
-  const out = Object.fromEntries(tables.map((t) => [t, 0])) as Record<string, number>;
-  const readOnly = calls.filter(
-    (c) =>
-      /^\s*(select|with)\b/i.test(c.sql) &&
-      !/\bfor\s+(update|share|no\s+key\s+update)\b/i.test(c.sql) &&
-      tables.some((t) => new RegExp(`\\b${t}\\b`).test(c.sql)),
-  );
+export async function workload(db: Db, tenantId: string, calls: readonly Call[]): Promise<Workload> {
+  const out: Workload = { rows: {}, pages: {} };
   await withTenant(db, tenantId, async (tx) => {
-    for (const call of readOnly) {
-      const [row] = rowsOf(await tx.execute(sql.raw(`EXPLAIN (ANALYZE, FORMAT JSON) ${inlineParams(call)}`)));
+    const indexes = rowsOf(
+      await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`),
+    );
+    const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
+    for (const call of calls.filter((c) => replayable(c.sql))) {
+      const row = await explainAsCaller(tx, tenantId, inlineParams(call));
       const raw = row?.['QUERY PLAN'];
       const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
-      addExamined(plan[0]!.Plan, out);
+      addWork(plan[0]!.Plan, indexTable, out);
     }
   });
-  for (const t of tables) out[t] = Math.round(out[t]!);
+  for (const metric of [out.rows, out.pages]) for (const t of Object.keys(metric)) metric[t] = Math.round(metric[t]!);
   return out;
 }
+
+/**
+ * 按原调用方的角色回放：租户角色读不了的平台表（租户、用户等，请求里走平台路径读）改用平台角色回放一次，
+ * 回放完恢复租户角色与租户上下文。保存点隔离权限错误，不污染外层事务。
+ */
+async function explainAsCaller(tx: Tx, tenantId: string, text: string) {
+  const explain = sql.raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`);
+  await tx.execute(sql.raw('SAVEPOINT f648_replay'));
+  try {
+    const [row] = rowsOf(await tx.execute(explain));
+    await tx.execute(sql.raw('RELEASE SAVEPOINT f648_replay'));
+    return row;
+  } catch (error) {
+    if (
+      (error as { cause?: { code?: string }; code?: string }).cause?.code !== '42501' &&
+      (error as { code?: string }).code !== '42501'
+    )
+      throw error;
+    await tx.execute(sql.raw('ROLLBACK TO SAVEPOINT f648_replay'));
+  }
+  await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+  await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
+  const [row] = rowsOf(await tx.execute(explain));
+  await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`);
+  await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.tenant}`));
+  return row;
+}
+
+/** 两次读取逐表的行数差（a − b），只列不为 0 的表。 */
+export const rowDiff = (a: Workload, b: Workload): Record<string, number> =>
+  Object.fromEntries(
+    [...new Set([...Object.keys(a.rows), ...Object.keys(b.rows)])]
+      .sort()
+      .map((t) => [t, (a.rows[t] ?? 0) - (b.rows[t] ?? 0)] as const)
+      .filter(([, d]) => d !== 0),
+  );
+
+export const totalPages = (w: Workload) => Object.values(w.pages).reduce((n, v) => n + v, 0);
 
 export interface SyntheticSeed {
   tenantId: string;
@@ -89,6 +145,19 @@ export interface SyntheticSeed {
   managerAt?: Record<number, string>;
   /** 序号 → 组织负责人员工 ID；不在表里的组织没有负责人。 */
   chargeAt?: Record<number, string>;
+  /**
+   * 第 8 轮历史改挂反例：本批全部合成组织与任职先由 managerId 负责，再改挂给 reassignedTo，到 asOf 已不是 managerId 的。
+   * 组织：第 1 版负责人 = managerId，追加 2025-06-01 生效的第 2 版改挂给 reassignedTo。
+   * 任职：记录与原快照直线经理 = managerId；偶数序号先追加一版直线经理 = managerId 的记录快照，再追加一版改挂给
+   * reassignedTo 的记录快照；奇数序号追加一条 2025-06-01 起
+   * 直线经理为 reassignedTo 的后续任职（原任职已结束）。与 managerAt / chargeAt 不同时用。
+   */
+  history?: { managerId: string; reassignedTo: string };
+  /**
+   * 不在 managerAt / chargeAt 里的序号由这名员工负责（组织负责人、直线经理都是他），模拟“租户里还有别的负责人”：
+   * 负责关系派生表随规模同步增长，被测员工只占其中极少数。不设则这些序号没有负责人。与 history 不同时用。
+   */
+  otherManagerId?: string;
 }
 
 /**
@@ -98,6 +167,8 @@ export interface SyntheticSeed {
 export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<void> {
   const managerAt = JSON.stringify(s.managerAt ?? {});
   const chargeAt = JSON.stringify(s.chargeAt ?? {});
+  // 历史批次：没在表里的序号一律取 managerId（第 1 版 / 原快照由他负责）
+  const fallback = s.history?.managerId ?? s.otherManagerId ?? null;
   await withTenant(db, s.tenantId, async (tx) => {
     const tid = s.tenantId;
     const g = sql`g`;
@@ -107,7 +178,8 @@ export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<voi
     await tx.execute(sql`INSERT INTO org_versions(id,tenant_id,org_id,version_no,start_date,code,name,full_name,
         person_in_charge_id)
       SELECT md5(${tid}::text||'worgv'||${g})::uuid,${tid},md5(${tid}::text||'worg'||${g})::uuid,1,'2025-01-01',
-        'WL'||${g},'合成部门'||${g},'合成部门'||${g},(${chargeAt}::jsonb ->> ${g}::text)::uuid FROM ${range}`);
+        'WL'||${g},'合成部门'||${g},'合成部门'||${g},
+        COALESCE((${chargeAt}::jsonb ->> ${g}::text)::uuid,${fallback}::uuid) FROM ${range}`);
     await tx.execute(sql`INSERT INTO org_hierarchy_links(tenant_id,version_id,dimension,parent_org_id)
       SELECT ${tid},md5(${tid}::text||'worgv'||${g})::uuid,'admin',${s.sampleOrgId}::uuid FROM ${range}`);
     for (const table of [
@@ -132,16 +204,121 @@ export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<voi
         'employee_id',md5(${tid}::text||'wperson'||g)::uuid,'business_id',md5(${tid}::text||'wbusiness'||g)::uuid,
         'payload_version_id',md5(${tid}::text||'wpayload'||g)::uuid,'staff_id',md5(${tid}::text||'wstaff'||g)::uuid,
         'record_id',md5(${tid}::text||'wbusiness'||g)::uuid,'code','WL'||g,
-        'direct_manager_id',(${managerAt}::jsonb ->> g::text))`;
+        'direct_manager_id',COALESCE(${managerAt}::jsonb ->> g::text,${fallback}::text))`;
       await tx.execute(sql`INSERT INTO ${tableSql}
         SELECT (jsonb_populate_record(NULL::${tableSql},to_jsonb(sample)||${patch})).*
         FROM (SELECT * FROM ${tableSql} WHERE tenant_id=${tid} AND ${ownKey}=${s.sampleEmployeeId} LIMIT 1) sample
         CROSS JOIN ${range}`);
     }
+    if (s.history) await reassignHistory(tx, s, s.history.reassignedTo);
   });
 }
 
-/** 给任职与组织相关的表做统计，保证规划器按真实行数选计划（普通角色是这些表的属主，可执行）。 */
+type Tx = Parameters<Parameters<typeof withTenant>[2]>[0];
+
+/** 把本批合成组织与任职改挂给 reassignedTo（见 SyntheticSeed.history）：只追加版本 / 快照、收窄时间轴，不改原行。 */
+async function reassignHistory(tx: Tx, s: SyntheticSeed, reassignedTo: string) {
+  const tid = s.tenantId;
+  const g = sql`g`;
+  const range = sql`generate_series(${s.offset + 1}::int, ${s.offset + s.count}::int) g`;
+  await tx.execute(sql`INSERT INTO org_versions(id,tenant_id,org_id,version_no,start_date,code,name,full_name,
+      person_in_charge_id)
+    SELECT md5(${tid}::text||'worgv-history:'||${g})::uuid,${tid},md5(${tid}::text||'worg'||${g})::uuid,2,'2025-06-01',
+      'WL'||${g},'合成部门'||${g},'合成部门'||${g},${reassignedTo}::uuid FROM ${range}`);
+  await tx.execute(sql`INSERT INTO org_hierarchy_links(tenant_id,version_id,dimension,parent_org_id)
+    SELECT ${tid},md5(${tid}::text||'worgv-history:'||${g})::uuid,'admin',${s.sampleOrgId}::uuid FROM ${range}`);
+  // 偶数序号：先追加一版直线经理仍为 managerId 的记录快照（历史快照值），再追加一版改挂给 reassignedTo 的记录快照
+  for (const [step, manager] of [
+    [1, s.history!.managerId],
+    [2, reassignedTo],
+  ] as const)
+    await tx.execute(sql`INSERT INTO employment_payload_versions
+    SELECT (jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
+      'id',md5(${tid}::text||${`wpayload-history${step}:`}::text||g)::uuid,'version_no',p.version_no+${step}::int,
+      'previous_version_id',p.id,'is_record_snapshot',true,'command_id',${`wl-history${step}:`}::text||g,
+      'trigger_business_id',p.business_id,'direct_manager_id',${manager}::uuid))).*
+    FROM ${range} JOIN employment_payload_versions p
+      ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid
+    WHERE g % 2 = 0`);
+  // 奇数序号：追加一条 2025-06-01 起、直线经理为 reassignedTo 的后续任职（业务对象、快照、记录、时间轴），原任职在时间轴上
+  // 截止于 2025-06-01（时间轴须连续覆盖到无穷，不能只截断不接续）
+  const next = (prefix: string) => sql`md5(${tid}::text||${prefix}::text||g)::uuid`;
+  const odd = sql`FROM (SELECT g FROM ${range} WHERE g % 2 = 1) o`;
+  await tx.execute(sql`INSERT INTO employment_business_objects
+    SELECT (jsonb_populate_record(NULL::employment_business_objects,to_jsonb(b)||jsonb_build_object(
+      'id',${next('wbusiness-next:')}))).*
+    ${odd} JOIN employment_business_objects b ON b.tenant_id=${tid} AND b.id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+  await tx.execute(sql`INSERT INTO employment_payload_versions
+    SELECT (jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
+      'id',${next('wpayload-next:')},'business_id',${next('wbusiness-next:')},'previous_version_id',NULL,
+      'effective_date','2025-06-01','planned_effective_date','2025-06-01','direct_manager_id',${reassignedTo}::uuid))).*
+    ${odd} JOIN employment_payload_versions p ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid`);
+  await tx.execute(sql`INSERT INTO employment_records
+    SELECT (jsonb_populate_record(NULL::employment_records,to_jsonb(r)||jsonb_build_object(
+      'id',${next('wbusiness-next:')},'payload_version_id',${next('wpayload-next:')},'start_date','2025-06-01',
+      'direct_manager_id',${reassignedTo}::uuid))).*
+    ${odd} JOIN employment_records r ON r.tenant_id=${tid} AND r.id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+  await tx.execute(sql`UPDATE employment_timeline SET valid_during=daterange(start_date,'2025-06-01')
+    WHERE tenant_id=${tid} AND record_id IN (SELECT md5(${tid}::text||'wbusiness'||g)::uuid ${odd})`);
+  await tx.execute(sql`INSERT INTO employment_timeline
+    SELECT (jsonb_populate_record(NULL::employment_timeline,to_jsonb(t)||jsonb_build_object(
+      'record_id',${next('wbusiness-next:')},'start_date','2025-06-01','valid_during','[2025-06-01,)'))).*
+    ${odd} JOIN employment_timeline t ON t.tenant_id=${tid} AND t.record_id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+}
+
+const ANALYZED = [
+  'employment_records',
+  'employment_payload_versions',
+  'employment_timeline',
+  'org_versions',
+  'org_charge_spans',
+  'employment_manager_spans',
+];
+
+/**
+ * 给任职与组织相关的表（含负责人关系派生表，存在时）做 VACUUM + 统计：规划器按真实行数选计划；批量造数时派生表触发器
+ * 改写区间留下的死元组先清掉（线上由 autovacuum 清理），读取页数只反映存活数据。普通角色是这些表的属主。
+ */
 export async function analyzeSynthetic(db: Db): Promise<void> {
-  await db.execute(sql`ANALYZE employment_records, employment_payload_versions, employment_timeline, org_versions`);
+  const tables = rowsOf(await db.execute(sql`SELECT tablename FROM pg_tables WHERE schemaname='public'`));
+  const present = new Set(tables.map((r) => String(r.tablename)));
+  const targets = ANALYZED.filter((t) => present.has(t));
+  await db.execute(sql.raw(`VACUUM (ANALYZE) ${targets.join(', ')}`));
+}
+
+/**
+ * 负责关系派生表与“按原表整租户重算”逐行比较，返回两边各自多出的行（都为空才一致）。口径同迁移 0261 的回填语句，
+ * 用来核对触发器增量维护（含改挂、任职结束、追加快照）与存量回填的结果。
+ */
+export async function spanDrift(db: Db, tenantId: string): Promise<{ extra: string[]; missing: string[] }> {
+  return withTenant(db, tenantId, async (tx) => {
+    const lines = async (query: ReturnType<typeof sql>) =>
+      new Set(rowsOf(await tx.execute(query)).map((r) => String(r.line)));
+    const stored = await lines(sql`
+      SELECT concat_ws('|','org',version_id,person_in_charge_id,start_date,until_date) AS line FROM org_charge_spans
+      UNION ALL
+      SELECT concat_ws('|','emp',record_id,direct_manager_id,start_date,until_date) FROM employment_manager_spans`);
+    const wanted = await lines(sql`
+      SELECT concat_ws('|','org',s.id,s.person_in_charge_id,s.start_date,s.until_date) AS line FROM (
+        SELECT v.id, v.person_in_charge_id, v.start_date,
+          COALESCE(lead(v.start_date) OVER (PARTITION BY v.org_id ORDER BY v.start_date, v.version_no),
+            'infinity'::date) AS until_date
+        FROM org_versions v WHERE v.enabled) s
+      WHERE s.person_in_charge_id IS NOT NULL AND s.until_date > s.start_date
+      UNION ALL
+      SELECT concat_ws('|','emp',t.record_id,m.manager_id,lower(t.valid_during),
+          COALESCE(upper(t.valid_during),'infinity'::date))
+      FROM employment_timeline t
+      JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
+      LEFT JOIN LATERAL (SELECT p.id, p.direct_manager_id FROM employment_payload_versions p
+        WHERE p.tenant_id=r.tenant_id AND p.business_id=r.id AND p.employee_id=r.employee_id AND p.is_record_snapshot
+        ORDER BY p.version_no DESC LIMIT 1) p ON true
+      CROSS JOIN LATERAL (SELECT CASE WHEN p.id IS NULL THEN r.direct_manager_id ELSE p.direct_manager_id END
+        AS manager_id) m
+      WHERE NOT isempty(t.valid_during) AND m.manager_id IS NOT NULL`);
+    return {
+      extra: [...stored].filter((l) => !wanted.has(l)).sort(),
+      missing: [...wanted].filter((l) => !stored.has(l)).sort(),
+    };
+  });
 }

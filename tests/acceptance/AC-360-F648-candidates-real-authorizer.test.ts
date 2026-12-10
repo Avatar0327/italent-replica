@@ -13,8 +13,9 @@ import { describe, expect, it } from 'vitest';
 import { withStatementFloor } from '../../apps/api/src/modules/survey360/statement-floor.js';
 import { fullAccess, world360, type ObjectPermissionBody, type World360 } from './AC-360-support.js';
 import { HR } from './support/f061.js';
+import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
-import { analyzeSynthetic, examinedRows, seedSyntheticTenant } from './support/f648-workload.js';
+import { analyzeSynthetic, seedSyntheticTenant, workload } from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
@@ -22,8 +23,18 @@ const testDb = useTestDb();
 const LINK = '/api/survey360/link';
 /** 拒绝路径整次请求的语句数（实测）：请求自身开销 + 候选入口补齐到 48 条下限的那一段。 */
 const DENIED_REQUEST_STATEMENTS = 107;
-/** 工作量守卫量的两张随租户规模增长的表，与 AC-360-F648-candidates-workload 同口径。 */
-const WORK_TABLES = ['employment_payload_versions', 'org_versions'] as const;
+/**
+ * 工作量守卫量的随租户规模增长的表，与 AC-360-F648-candidates-workload 同口径（第 8 轮补任职记录、时间轴与
+ * 负责关系派生表；派生表不存在时读取行数按 0 计）。
+ */
+const WORK_TABLES = [
+  'org_charge_spans',
+  'employment_manager_spans',
+  'employment_payload_versions',
+  'org_versions',
+  'employment_records',
+  'employment_timeline',
+] as const;
 const WORK_BOUND = 12;
 const BULK = 1500;
 /** 权限包配置小表：按租户 + 编码 / 按权限包 ID 点查，行数是租户自己配置的权限包数，与租户人数、账号数无关。 */
@@ -33,39 +44,6 @@ const PROFILE_CONFIG_TABLES = [
   'permission_profile_fields',
   'permission_profile_buttons',
 ];
-
-const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
-
-/** 确认人 M 当前绑定的账号及撤销命令要带的版本。 */
-async function accountOf(w: World360, employeeId: string) {
-  const [bound] = rowsOf<{ user_id: string }>(
-    await withTenant(w.db, w.tenantId, (tx) =>
-      tx.execute(sql`SELECT user_id FROM permission_user_person_links WHERE employee_id = ${employeeId}::uuid`),
-    ),
-  );
-  const userId = bound!.user_id;
-  const [membership] = rowsOf<{ revision: number }>(
-    await withTenant(w.db, w.tenantId, (tx) =>
-      tx.execute(
-        sql`SELECT revision FROM tenant_memberships WHERE tenant_id = ${w.tenantId} AND user_id = ${userId}::uuid`,
-      ),
-    ),
-  );
-  const [user] = rowsOf<{ revision: number }>(
-    await w.db.execute(sql`SELECT revision FROM users WHERE id = ${userId}::uuid`),
-  );
-  return { userId, membershipRevision: Number(membership!.revision), userRevision: Number(user!.revision) };
-}
-
-/**
- * 给确认人账号授予“员工信息查看”的真实身份（走真实权限接口）；不配数据范围时范围为空（AGENTS §2）。
- * 这样“账号有效、有员工查看权、范围为空”是真实授权器里的真实状态，不是替身。
- */
-async function grantEmployeeView(w: World360, userId: string) {
-  const object = HR.objects.find((o) => o.objectCode === PERSONNEL_OBJECT)!;
-  const profileId = await w.defineProfile('员工查看', [object as unknown as ObjectPermissionBody], ['TenantBase']);
-  return w.grantProfile(userId, profileId);
-}
 
 /**
  * 让该账号的范围解析超过有界上限而抛 413（PAYLOAD_TOO_LARGE）：给其管理单元再挂 200 个范围根（合成组织，共 201 > 200 个根，
@@ -101,7 +79,7 @@ type Probe = {
   text: string;
   queries: number;
   tables: string[];
-  /** 任职快照与组织版本在这次请求里的实际读取行数（仅 bulk > 0 时量）。 */
+  /** 各表在这次请求里的实际读取行数（仅 bulk > 0 时量）。 */
   work: Record<string, number>;
 };
 
@@ -152,7 +130,7 @@ async function probe(
     text,
     queries: counter.count() - before,
     tables: tablesOf(counter.statements().slice(from)),
-    work: bulk > 0 ? await examinedRows(testDb().db, w.tenantId, counter.calls().slice(from), WORK_TABLES) : {},
+    work: bulk > 0 ? (await workload(testDb().db, w.tenantId, counter.calls().slice(from))).rows : {},
   };
 }
 
@@ -288,7 +266,7 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
       expect(p.text, p.name).toBe(probes.noAccount.text);
       for (const table of WORK_TABLES)
         expect(
-          p.work[table],
+          p.work[table] ?? 0,
           `${p.name}：${table} 实际读取行数应是与规模无关的小常数（合成数据 ${BULK} 个员工与组织）`,
         ).toBeLessThanOrEqual(WORK_BOUND);
     }
