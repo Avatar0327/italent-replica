@@ -410,21 +410,22 @@ function registerEmployeeRecords(router: Hono<TenantEnv>, deps: TenantRouteDeps)
     const ctx = await readPageContext(c, deps, 'list');
     await requirePermission(deps.authorize, { ...ctx, action: 'tenant.employment.read', resource: id });
     const page = pageQuery(c);
+    const asOf = queryDate(c, ctx);
     const items = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-      if (!(await getEmployee(tx, ctx.tenantId, id, queryDate(c, ctx)))) throw new AppError('NOT_FOUND', '员工不存在');
-      const rows = await listEmploymentRecords(tx, ctx.tenantId, id, queryDate(c, ctx), page, ctx.scope);
+      if (!(await getEmployee(tx, ctx.tenantId, id, asOf))) throw new AppError('NOT_FOUND', '员工不存在');
+      const rows = await listEmploymentRecords(tx, ctx.tenantId, id, asOf, page, ctx.scope);
       // DEC-177：没有任何一条对操作人可见的记录时按员工不存在处理，不暴露范围外员工是否存在。
       if (!rows.length && ctx.scope && !ctx.scope.all) {
         const visible =
           page.offset === 0
             ? rows
-            : await listEmploymentRecords(tx, ctx.tenantId, id, queryDate(c, ctx), { limit: 1, offset: 0 }, ctx.scope);
+            : await listEmploymentRecords(tx, ctx.tenantId, id, asOf, { limit: 1, offset: 0 }, ctx.scope);
         if (!visible.length) throw new AppError('NOT_FOUND', '员工不存在');
       }
       return rows;
     });
     return c.json({
-      items: await trimEmploymentResponse(deps, ctx, items),
+      items: await trimEmploymentResponse(deps, { ...ctx, recordAsOf: asOf }, items),
       page: page.page,
       pageSize: page.pageSize,
       hasDataPermission: ctx.scope?.hasDataPermission ?? true,
@@ -497,11 +498,13 @@ async function shownBusiness(
   ctx: EmploymentContext,
   read: EmploymentRead,
   value: EmploymentBusiness,
+  asOf: string,
 ) {
   const frozen = read.frozen;
   const shown = frozen ? composeBusiness(value, frozen.content, frozen.allowed) : value;
   const failures = frozen ? { discloses: disclosedBy(frozen.allowed), scope: ctx.scope } : undefined;
-  const body = await trimEmploymentResponse(deps, frozen ? { ...ctx, scope: undefined } : ctx, shown, failures);
+  const view = frozen ? { ...ctx, scope: undefined } : { ...ctx, recordAsOf: asOf };
+  const body = await trimEmploymentResponse(deps, view, shown, failures);
   return { ...(body as object), contentView: read.contentView };
 }
 
@@ -535,7 +538,7 @@ function registerFieldOrigins(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         (tx, gated, value) => loadOriginFacts(tx, gated, value, !!read.frozen),
       ),
     );
-    const { contentView, ...shown } = (await shownBusiness(deps, decision.ctx, read, decision.value)) as {
+    const { contentView, ...shown } = (await shownBusiness(deps, decision.ctx, read, decision.value, asOf)) as {
       contentView: unknown;
     };
     const fields = read.frozen ? frozenOriginRows(shown) : await liveOriginRows(deps, ctx, decision.extra, asOf, shown);
@@ -550,18 +553,20 @@ function registerBusinesses(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const id = uuidParam(c);
     const entry = await readPageContext(c, deps, 'detail');
     const read = await selectEmploymentRead(deps, entry, id);
-    const { ctx, value } = await decideEmploymentRead(deps, entry, id, () => queryDate(c, entry), read);
-    return c.json(await shownBusiness(deps, ctx, read, value));
+    const asOf = () => queryDate(c, entry);
+    const { ctx, value } = await decideEmploymentRead(deps, entry, id, asOf, read);
+    return c.json(await shownBusiness(deps, ctx, read, value, asOf()));
   });
   router.get('/records/:id', async (c) => {
     const id = uuidParam(c);
     const ctx = await readPageContext(c, deps, 'detail');
+    const asOf = queryDate(c, ctx);
     const value = await withTenant(deps.db, ctx.tenantId, (tx) =>
-      loadEmploymentRecord(tx, ctx.tenantId, id, queryDate(c, ctx), ctx.scope),
+      loadEmploymentRecord(tx, ctx.tenantId, id, asOf, ctx.scope),
     );
     if (!value) throw new AppError('NOT_FOUND', '任职记录不存在');
     await requirePermission(deps.authorize, { ...ctx, action: 'tenant.employment.read', resource: value.employeeId });
-    return c.json(await trimEmploymentResponse(deps, ctx, value));
+    return c.json(await trimEmploymentResponse(deps, { ...ctx, recordAsOf: asOf }, value));
   });
   router.patch('/businesses/:id', async (c) => {
     const id = uuidParam(c);

@@ -207,7 +207,7 @@ describe('AC-TRF-68 F-640 第 8 轮：同一可见时间轴服务任职读口与
   });
 
   it.each([
-    ['全租户任职列表', (w: World) => '/records'],
+    ['全租户任职列表', (_w: World) => '/records'],
     ['单员工任职列表', (w: World) => `/employees/${w.employee.id}/records`],
     ['任职记录详情', (w: World) => `/records/${w.hire.id}`],
     ['任职业务嵌套记录', (w: World) => `/businesses/${w.hire.id}`],

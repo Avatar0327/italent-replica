@@ -24,15 +24,16 @@ import {
 } from '../permission/module-access.js';
 import { objectCatalog } from '../permission/catalog.js';
 import { requireObjectWrite } from '../permission/object-write.js';
-import { firstCreatorSql } from '../permission/scope-audit.js';
 import { authorizeEmploymentResult } from '../permission/employment-replay.js';
 import { trimEmploymentManagerReferences } from '../transfer/response-disclosure.js';
 import { recordAudit } from '../../audit/record.js';
 import { discloseAssessmentConflictReceipt } from './assessment-conflict-disclosure.js';
-import { isEmploymentRecordVisible } from './visibility.js';
+import { employmentCreator, isEmploymentRecordVisible } from './visibility.js';
+import { projectRestrictedEmploymentResponse } from './record-intervals.js';
 import { takeReceiptNames, withReceiptNames, type ReceiptNames } from './receipt-names.js';
 export type { EmploymentContext } from './types.js';
 export { pageQuery, revision, uuidParam } from '../job/context.js';
+export { employmentCreator } from './visibility.js';
 
 export const EMPLOYEE_OBJECT = 'TenantBase.Employee';
 export const EMPLOYMENT_OBJECT = 'TenantBase.EmploymentRecord';
@@ -246,11 +247,6 @@ export function requireEmploymentScope(
     })
   )
     throw new AppError('NOT_FOUND', '任职数据不存在');
-}
-
-export function employmentCreator(tenantId: string, objectId: SQL, business = false): SQL {
-  // DEC-198：创建人取最小元数据表（不随审计保留期清理）
-  return firstCreatorSql(tenantId, objectId, business ? 'employment.business.create' : 'employment.employee.create');
 }
 
 async function employmentCreatorId(tx: Tx, ctx: EmploymentContext, id: string, business = false) {
@@ -479,7 +475,7 @@ const PROTOCOL_KEYS = new Set([
 
 export async function trimEmploymentResponse(
   deps: TenantRouteDeps,
-  ctx: EmploymentContext,
+  ctx: EmploymentContext & { readonly recordAsOf?: string },
   value: unknown,
   frozen?: FrozenFailureView,
   names?: ReceiptNames,
@@ -487,7 +483,7 @@ export async function trimEmploymentResponse(
   const objectCode = ctx.objectCode ?? EMPLOYMENT_OBJECT;
   const viewable = await getModuleViewableFields(deps, ctx, objectCode);
   value = await projectActivationFailures(deps, value, failureProjection(ctx, viewable, frozen));
-  if (ctx.scope && !ctx.scope.all) value = hidePredecessors(value);
+  value = await projectRestrictedEmploymentResponse(deps.db, ctx, value, ctx.recordAsOf);
   if (viewable === undefined) return withEmploymentFormNames(deps, ctx, value, names);
   const trim = (record: unknown): unknown => {
     if (Array.isArray(record)) return record.map(trim);
@@ -543,21 +539,6 @@ export async function trimEmploymentResponse(
       ? await trimEmploymentManagerReferences(deps, ctx, trim(value))
       : await trimModuleResponse(deps, ctx, objectCode, value as Record<string, unknown>);
   return withEmploymentFormNames(deps, ctx, trimmed, names);
-}
-
-/**
- * 受限读者（范围不是“看全部”）一律看不到前驱标识与变更前快照（DEC-1190，设计 §11.13）。判定只按读者范围：
- * 不能按“链上有没有读者看不见的记录”来定，否则同权限、同值的两条链（有 / 没有隐藏的 D）会返回不同结果，
- * 也不能把可见的 H 冒充成 L 的真实前驱。结构与 trim 一致：只穿过数组、items、record。
- */
-function hidePredecessors(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(hidePredecessors);
-  if (!node || typeof node !== 'object') return node;
-  const result = { ...(node as Record<string, unknown>) };
-  for (const key of ['items', 'record'] as const) if (key in result) result[key] = hidePredecessors(result[key]);
-  if ('before' in result) result.before = null;
-  if ('previousRecordId' in result) result.previousRecordId = null;
-  return result;
 }
 
 export function queryDate(c: Context, ctx: EmploymentContext): string {

@@ -21,7 +21,6 @@ import { getModuleViewableFields } from '../permission/module-access.js';
 import {
   EMPLOYEE_OBJECT,
   EMPLOYMENT_OBJECT,
-  employmentCreator,
   pageQuery,
   queryDate,
   readPageContext,
@@ -32,8 +31,8 @@ import { projectEmployeeDisplay } from './employees.js';
 import { resolveDepartmentIds } from './exit-queries.js';
 import { normalizedUuid } from './fields.js';
 import { listEmploymentRecordsByIds, rowsOf } from './read-model.js';
+import { projectTimelineSql, visibleTimelineRows } from './record-intervals.js';
 import { personnelHooks } from './personnel-hooks.js';
-import { employmentVisibilitySql } from './visibility.js';
 import type { EmploymentRecord, PageQuery } from './types.js';
 
 /** “任职中”= 试用 / 正式 / 非正式；其余人员状态（待入职、离职、退休等）不算（规格：任职状态默认任职中）。 */
@@ -134,10 +133,6 @@ function requireViewableFilters(filter: RecordListFilter, show: Viewable): void 
   if (!allowed) throw new AppError('FORBIDDEN', '筛选字段不可查看');
 }
 
-// 记录的最终部门 / 人员状态：优先取完整生效快照，没有快照的旧行回落到记录本身（同 read-model recordsQuery）
-const DEPARTMENT = sql`(CASE WHEN snap.present THEN snap.department_id ELSE r.department_id END)`;
-const STATUS = sql`(CASE WHEN snap.present THEN snap.employee_status ELSE r.employee_status END)`;
-
 function likePattern(keyword: string): string {
   return `%${keyword.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
 }
@@ -175,46 +170,24 @@ async function pageOfRecords(
   departmentIds: string[] | undefined,
   page: PageQuery,
 ): Promise<{ rows: PageRow[]; total: number }> {
-  const visible = employmentVisibilitySql(ctx.scope, {
-    employee: sql`r.employee_id`,
-    department: DEPARTMENT,
-    creator: employmentCreator(ctx.tenantId, sql`r.id`, true),
-  });
   const name = personnelHooks.currentName(ctx.tenantId, sql`e.id`, sql`e.name`);
-  // 必须在业务筛选和分页前找下一条可见记录，否则被筛掉的边界会改变“当前”的含义。
-  const interval =
-    ctx.scope && !ctx.scope.all
-      ? sql`daterange(
-          start_date, lead(start_date) OVER (PARTITION BY employee_id ORDER BY start_date, sort_order), '[)'
-        )`
-      : sql`valid_during`;
+  const timeline = projectTimelineSql(
+    visibleTimelineRows(ctx.tenantId, ctx.scope),
+    asOf,
+    !!ctx.scope && !ctx.scope.all,
+  );
   const result = rowsOf<({ total: number } & PageRow) | { total: number; id: null }>(
     await tx.execute(sql`
-      WITH visible AS (
-        SELECT r.id, r.employee_id, e.code, ${name} AS name, v.email, t.start_date, t.sort_order, t.valid_during,
-          ${DEPARTMENT} AS department_id, ${STATUS} AS employee_status
-        FROM employment_records r
-        JOIN employment_timeline t ON t.tenant_id=r.tenant_id AND t.record_id=r.id
-        JOIN employment_employees e ON e.tenant_id=r.tenant_id AND e.id=r.employee_id
-        LEFT JOIN LATERAL (SELECT p.department_id, p.employee_status, true AS present
-          FROM employment_payload_versions p
-          WHERE p.tenant_id=r.tenant_id AND p.employee_id=r.employee_id AND p.business_id=r.id
-            AND p.is_record_snapshot
-          ORDER BY p.version_no DESC LIMIT 1) snap ON true
+      WITH dated AS (
+        SELECT t.id,t.start_date,t.sort_order,t.stop_date,t.is_current,t.department_id,t.employee_status,
+          e.code,${name} AS name,v.email
+        FROM (${timeline}) t
+        JOIN employment_employees e ON e.tenant_id=${ctx.tenantId} AND e.id=t.employee_id
         LEFT JOIN LATERAL (SELECT pv.email FROM personnel_employee_versions pv
           WHERE pv.tenant_id=e.tenant_id AND pv.employee_id=e.id ORDER BY pv.revision DESC LIMIT 1) v ON true
-        WHERE r.tenant_id=${ctx.tenantId} AND r.service_type='primary' AND ${visible}
-      ), intervals AS (
-        SELECT visible.*, ${interval} AS reader_interval FROM visible
       ), base AS MATERIALIZED (
-        SELECT id, code, name, start_date, sort_order, is_current,
-          CASE WHEN isempty(reader_interval) THEN (start_date-1)::text
-            WHEN upper_inf(reader_interval) THEN '9999-12-31'
-            ELSE (upper(reader_interval)-1)::text END AS stop_date
-        FROM (
-          SELECT intervals.*, reader_interval @> ${asOf}::date AS is_current FROM intervals
-        ) dated
-        WHERE ${filterPredicates(filter, departmentIds)}
+        SELECT id,code,name,start_date,sort_order,stop_date,is_current
+        FROM dated WHERE ${filterPredicates(filter, departmentIds)}
       ), counted AS (SELECT count(*)::int AS total FROM base)
       SELECT counted.total, page.id, page.code, page.name, page.stop_date, page.is_current FROM counted
       LEFT JOIN LATERAL (SELECT * FROM base ORDER BY start_date DESC, sort_order DESC, id
