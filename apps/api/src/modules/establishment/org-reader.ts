@@ -92,30 +92,24 @@ export async function subtreeIds(tx: Tx, tenantId: string, orgId: string, asOf: 
 }
 
 /**
- * 一批组织在 asOf 的行政树深度（根为 0）：自下而上沿父链数层数，供“整支自底向上结束”排序（R2-T08 §8.4 步骤④）。
- * 按 E 当天的树取，不依赖 UUID 顺序；成环或超过 64 层时停止。
+ * 一批组织在 asOf 的直接行政上级（取 as-of 最新版本的 admin 链接，根或无版本的不出现）：供“整支自底向上结束”
+ * 按组内真实父子关系拓扑排序（R2-T08 §8.4 步骤④）。不数深度：深度封顶后深层父子会被算成同一层。
  */
-export async function adminDepths(
+export async function adminParents(
   tx: Tx,
   tenantId: string,
   orgIds: readonly string[],
   asOf: string,
-): Promise<Map<string, number>> {
+): Promise<Map<string, string>> {
   if (!orgIds.length) return new Map();
   const result = await tx.execute(sql`
-    WITH RECURSIVE versions AS (
+    SELECT v.org_id AS "orgId", link.parent_org_id AS "parentId" FROM (
       SELECT DISTINCT ON (org_id) id, org_id FROM org_versions
-      WHERE tenant_id = ${tenantId} AND start_date <= ${asOf}::date
+      WHERE tenant_id = ${tenantId} AND org_id = ANY(${`{${orgIds.join(',')}}`}::uuid[]) AND start_date <= ${asOf}::date
       ORDER BY org_id, start_date DESC, version_no DESC
-    ), up AS (
-      SELECT org_id AS origin, org_id AS cur, 0 AS depth FROM unnest(${`{${orgIds.join(',')}}`}::uuid[]) AS org_id
-      UNION ALL
-      SELECT up.origin, link.parent_org_id, up.depth + 1 FROM up
-      JOIN versions v ON v.org_id = up.cur
-      JOIN org_hierarchy_links link ON link.tenant_id = ${tenantId} AND link.version_id = v.id
-        AND link.dimension = 'admin' AND link.parent_org_id IS NOT NULL
-      WHERE up.depth < 64
-    ) SELECT origin, max(depth) AS depth FROM up GROUP BY origin
+    ) v
+    JOIN org_hierarchy_links link ON link.tenant_id = ${tenantId} AND link.version_id = v.id
+      AND link.dimension = 'admin' AND link.parent_org_id IS NOT NULL
   `);
-  return new Map(rowsOf<{ origin: string; depth: number }>(result).map((row) => [row.origin, Number(row.depth)]));
+  return new Map(rowsOf<{ orgId: string; parentId: string }>(result).map((row) => [row.orgId, row.parentId]));
 }
