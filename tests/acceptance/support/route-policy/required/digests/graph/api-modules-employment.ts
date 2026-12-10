@@ -2306,8 +2306,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-gate.ts#loadExitRequest',
     'apps/api/src/modules/employment/exit-void-applications.ts#lockExitOrganizationResources',
     'apps/api/src/modules/employment/exit-void-applications.ts#lockOtherBusinessHeads',
-    'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR',
-    'apps/api/src/modules/employment/late-rebuild.ts#exitRebuildMembers',
+    'apps/api/src/modules/employment/late-rebuild.ts#rebuildMembersOf',
     'apps/api/src/modules/employment/linkage-dependency.ts#blockingPredecessors',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -5603,6 +5602,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/late-rebuild.ts#EMPTY_ACTOR': ['#operatorRebuildActor'],
   'apps/api/src/modules/employment/late-rebuild.ts#assertNoRebuildRequired': [
     'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
+    '#rebuildMembers',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#beginLanding': [
     'apps/api/src/modules/employment/activation-checks.ts#ruleRejection',
@@ -5625,12 +5625,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/late-rebuild.ts#bindLanding': ['#landingTransactions'],
-  'apps/api/src/modules/employment/late-rebuild.ts#exitRebuildMembers': [
-    'apps/api/src/modules/employment/activation-store.ts#REBUILD_REQUIRED',
-    '#exitWindowScope',
-    '#landingActor',
-    'apps/api/src/modules/employment/late-transfer.ts#lateWindowRows',
-  ],
   'apps/api/src/modules/employment/late-rebuild.ts#finishLanding': [
     'apps/api/src/modules/employment/late-rebuild-input.ts#applyRebuildPlan',
     '#assertNoRebuildRequired',
@@ -5650,6 +5644,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     'apps/api/src/modules/employment/record-store.ts#insertEmploymentRow',
   ],
+  'apps/api/src/modules/employment/late-rebuild.ts#rebuildMembersOf': ['#rebuildMembers'],
   'apps/api/src/modules/employment/late-transfer.ts#lateWindowBlockers': [
     '#LATE_WINDOW_LIMIT',
     '#lateWindowRows',
