@@ -148,6 +148,19 @@ export function detailPageContextInTransaction(
   });
 }
 
+/** 无页面范围的任职更新入口在结果回查事务内复核。 */
+export function updateContextInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: TenantContext,
+): Promise<EmploymentContext> {
+  return entryContext(tenant, 'object.update', 0, EMPLOYMENT_OBJECT, {
+    authorize: authorizeInTransaction(deps.authorize, tx),
+    clock: deps.clock,
+    scope: (context) => resolveModuleScopeInTransaction(deps, context, tx, EMPLOYMENT_OBJECT),
+  });
+}
+
 /**
  * 把读 / 写上下文绑定到某名员工：受信的范围旁路也要有该员工的读 / 写权，其余按数据范围确认员工可见（范围外同 404）。
  * 从 readContext 拆出，供“要先看单据才能决定是否套用范围”的入口分两步调用（F-476 P4：已办审批人读本人冻结内容免范围）。
@@ -413,7 +426,13 @@ async function projectActivationFailures(
   const row = { ...(input as Record<string, unknown>) };
   if (row.items) row.items = await projectActivationFailures(deps, row.items, view);
   const activation = row.activation as
-    { failureReason?: string | null; reason?: string | null; details?: Record<string, unknown> } | undefined;
+    | {
+        failureReason?: string | null;
+        reason?: string | null;
+        failureCount?: number;
+        details?: Record<string, unknown>;
+      }
+    | undefined;
   if (
     activation &&
     typeof row.id === 'string' &&
@@ -435,6 +454,14 @@ async function projectActivationFailures(
         projectExitFailureDetails(tx, view.ctx, activation.details!, view.viewable, view.frozenRead),
       ),
     };
+  }
+  if (activation?.failureReason === 'LATE_AFTER_TERMINATION' && typeof row.id === 'string') {
+    // DEC-1164：对该离职无权的读者只见通用结果（原因码 / 文案只给有权者）。
+    const { lateTerminationDisclosed, GENERIC_ACTIVATION_REASON } = await import('./late-termination-disclosure.js');
+    const disclosed = await withTenant(deps.db, view.ctx.tenantId, (tx) =>
+      lateTerminationDisclosed(tx, view.ctx, row.id as string, activation.failureCount),
+    );
+    if (!disclosed) row.activation = { ...activation, failureReason: GENERIC_ACTIVATION_REASON };
   }
   return row;
 }

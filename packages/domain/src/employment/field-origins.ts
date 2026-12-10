@@ -35,6 +35,11 @@ export interface OriginRow {
 
 export const SAME_VALUE_CONFIRMATION = 'same-value-confirmation';
 export const FORM_DEPENDENCY_RESET = 'form-dependency-reset';
+/**
+ * F-036 §6.8：在途申请上被撤回、之后没有命令再命中、撤回前的有效来源是策略行（继承 / 复制等）时写下的挂起行，
+ * 挂起被撤回的那条传播行，字段回到策略行。是永久判定，折叠照常，后续重建可读（review r3 P2-4）。
+ */
+export const INFLIGHT_WITHDRAWAL = 'inflight-withdrawal';
 
 export interface FieldOriginState<Row extends OriginRow = OriginRow> {
   readonly policy: FieldOriginPolicy | null;
@@ -42,6 +47,7 @@ export interface FieldOriginState<Row extends OriginRow = OriginRow> {
   readonly resolved: Row | null;
   readonly override: Row | null;
   readonly suspended: ReadonlySet<bigint>;
+  readonly withdrawn: ReadonlySet<bigint>;
   readonly retained: boolean;
   readonly lastWriter: Row | null;
 }
@@ -76,7 +82,7 @@ export function effectiveOrigin<Row extends OriginRow>(state: FieldOriginState<R
 
 type FoldingState<Row extends OriginRow> = {
   -readonly [Key in keyof FieldOriginState<Row>]: FieldOriginState<Row>[Key];
-} & { suspended: Set<bigint> };
+} & { suspended: Set<bigint>; withdrawn: Set<bigint> };
 
 function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>, row: Row) {
   let state = states.get(row.fieldCode);
@@ -87,6 +93,7 @@ function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>,
       resolved: null,
       override: null,
       suspended: new Set(),
+      withdrawn: new Set(),
       retained: false,
       lastWriter: null,
     };
@@ -105,8 +112,10 @@ function applyRow<Row extends OriginRow>(states: Map<string, FoldingState<Row>>,
         state.override = null;
         state.retained = false;
       }
-    } else if (kind === 'fallback') state.suspended.add(row.refSeq);
-    else state.suspended.delete(row.refSeq);
+    } else if (kind === 'fallback') {
+      state.suspended.add(row.refSeq);
+      if (row.reason === INFLIGHT_WITHDRAWAL) state.withdrawn.add(row.refSeq);
+    } else if (!state.withdrawn.has(row.refSeq)) state.suspended.delete(row.refSeq);
   } else {
     state.override = row;
     state.retained = kind === 'retain';
@@ -294,7 +303,7 @@ export function settleValueRows<Row extends OriginRow>(
 ) {
   const decisions: { fieldCode: string; originKind: 'restore' | 'fallback'; refSeq: bigint }[] = [];
   for (const row of valueRows(state)) {
-    if (!row) continue;
+    if (!row || state.withdrawn.has(row.seq)) continue;
     const applicable = applies(row);
     const suspended = state.suspended.has(row.seq);
     if (applicable === true && suspended)

@@ -11,6 +11,7 @@ import { useTestDb } from '@italent/testkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { controlledApi, D, everyField, type ControlledGrants } from './AC-LNK-support.js';
+import { trustedRebuildActor } from './AC-TRF-activation-support.js';
 import type { DataChangeDetail, DataChangeLog } from './AC-AUD-support.js';
 import { insuranceScene, insuranceWriteWorld, type InsuranceWriteWorld } from './support/insurance-write.js';
 
@@ -186,8 +187,8 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
     await w.runScheduler('2026-10-03T01:00:00Z');
 
     // 业务先后 a < b < c（与 AC-INS-15 同一套前序挂起 / 迟到重试机制）。F-036 S5′ 去掉条件 b（DEC-1128、DEC-1137）：
-    // a 重试直接自动重建落地，区间内的 c 不再被挂起、随后落地；b 排在 a 之后属同周期第二次迟到落地（条件 g），
-    // 先记 REBUILD_REQUIRED，HR 重试后落地。落地顺序 a、c、b；原“落地顺序 c、b、a”要 a 重试再失败，S5′ 起不会发生。
+    // a 重试直接自动重建落地，区间内的 c 不再被挂起、随后落地。S6′ 去掉条件 g：b 排在 a、c 之后才批准，
+    // 是同周期第二、三次迟到落地，直接插在 a 与 c 之间，不再记 REBUILD_REQUIRED、也不用 HR 重试。落地顺序 a、c、b。
     const a = await w.submitTransfer(person, '2026-10-05', {
       adjustedInsuranceRegionCode: '440100',
       adjustedInsurancePlanId: p1,
@@ -198,9 +199,8 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
       adjustedInsuranceCompanyId: c2,
     });
     await w.approve(a, '2026-10-04T02:00:00Z');
-    await w.approve(b, '2026-10-04T03:00:00Z');
     fullDepartments.add(w.to.id);
-    expect(await w.runScheduler('2026-10-04T17:15:00Z')).toMatchObject({ failed: [a.id], suspended: [b.id] });
+    expect(await w.runScheduler('2026-10-04T17:15:00Z')).toMatchObject({ failed: [a.id], suspended: [] });
     const c = await w.submitTransfer(
       person,
       '2026-10-06',
@@ -211,9 +211,12 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
     fullDepartments.delete(w.to.id);
     expect((await w.retry(a, '2026-10-07T04:00:00Z')).status).toBe(200);
     expect((await w.business(a.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
-    expect((await w.business(b.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
     expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective', failureReason: null });
-    expect((await w.retry(b, '2026-10-07T05:00:00Z')).status).toBe(200);
+    // 审批入口落地的业务不产生生效台账视图（activation 为 null），以业务状态为准。
+    expect(await w.approve(b, '2026-10-07T05:00:00Z', trustedRebuildActor)).toMatchObject({
+      status: 'effective',
+      activation: null,
+    });
     expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(409); // a 已生效，不能再重试
     expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([base.id, a.id, c.id, b.id]);
 
@@ -227,7 +230,60 @@ describe('P2-3 追加审计记业务位置上的真实前后变化（AC-INS-13�
     expect(await before(b.id)).toEqual({ [PLAN]: p1, [COMPANY]: c1 });
   });
 
-  // 原场景（S5′ 之前）：落地顺序 c、b、a，a 位置最靠前却最后落地，原值 = P，不含任何后写入的 b / c。
-  // 这要 a 先于 b、c 之后才落地（交换落地先后，设计 §10.2 条件 g 的推论），S6′ 放开条件 g 后恢复。
-  it.todo('迟到插入：位置最靠前的 a 最后落地，before 取 P，不含后写入的 b / c（F-036 S6′）');
+  // F-036 S6′（去掉条件 g，设计 §6.8）：同一周期三笔迟到都在批准时落地——落地顺序 c、b、a，a 位置最靠前却最后落地。
+  // 原场景靠 a 重试再失败来凑出这个顺序，条件 g 去掉后不会再失败，改用“三笔都迟到批准、a 最后批准”。
+  it('迟到插入：位置最靠前的 a 最后落地，before 取 P，不含后写入的 b / c（三笔迟到，F-036 S6′）', async () => {
+    const w = await insuranceWriteWorld(testDb().db, 'ins-audit-late-3');
+    const person = await w.hire('三笔迟到员工');
+    const [p0, p1, p2] = [
+      await w.plan('P0', '440100', w.MONTH),
+      await w.plan('P1', '440100', w.MONTH),
+      await w.plan('P2', '440100', w.MONTH),
+    ];
+    const [c0, c1, c2, c3] = [
+      await w.company('C0'),
+      await w.company('C1'),
+      await w.company('C2'),
+      await w.company('C3'),
+    ];
+    const base = await w.submitTransfer(person, '2026-10-03', {
+      adjustedInsuranceRegionCode: '440100',
+      adjustedInsurancePlanId: p0,
+      adjustedInsuranceCompanyId: c0,
+    });
+    await w.approve(base, '2026-10-02T01:00:00Z');
+    await w.runScheduler('2026-10-03T01:00:00Z');
+
+    // 业务先后（操作序号）a < b < c，计划日 a = b = 10-05 < c = 10-06；都在 10-08 之后才批准，落地顺序 c、b、a。
+    const a = await w.submitTransfer(person, '2026-10-05', {
+      adjustedInsuranceRegionCode: '440100',
+      adjustedInsurancePlanId: p1,
+      adjustedInsuranceCompanyId: c1,
+    });
+    const b = await w.submitTransfer(person, '2026-10-05', {
+      adjustedInsurancePlanId: p2,
+      adjustedInsuranceCompanyId: c2,
+    });
+    const c = await w.submitTransfer(
+      person,
+      '2026-10-06',
+      { adjustedInsuranceRegionCode: '110105', adjustedInsuranceCompanyId: c3 },
+      { departmentId: w.from.id },
+    );
+    for (const [target, at] of [
+      [c, '2026-10-08T01:00:00Z'],
+      [b, '2026-10-08T02:00:00Z'],
+      [a, '2026-10-08T03:00:00Z'],
+    ] as const)
+      expect(await w.approve(target, at, trustedRebuildActor)).toMatchObject({ status: 'effective' });
+    expect((await w.archive(person.employee.id)).map((v) => v.businessId)).toEqual([base.id, c.id, b.id, a.id]);
+
+    const before = async (id: string) => (await w.auditRows(id, 'insurance-archive'))[0]!.before;
+    // c 最先落地：业务位置之前只有 P
+    expect(await before(c.id)).toEqual({ [REGION]: '440100', [COMPANY]: c0 });
+    // b 落地时 a 还没写、c 已写：原值 = P（方案 p0、公司 c0），不是 c 的公司 c3
+    expect(await before(b.id)).toEqual({ [PLAN]: p0, [COMPANY]: c0 });
+    // a 最后落地，业务位置最靠前：原值 = P，不含任何后写入的 b / c
+    expect(await before(a.id)).toEqual({ [REGION]: '440100', [PLAN]: p0, [COMPANY]: c0 });
+  });
 });
