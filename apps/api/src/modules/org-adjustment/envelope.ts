@@ -87,8 +87,8 @@ export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hidd
 /** 信封最多 CHECK_LIMIT 条；超出标 truncated。必须在折叠隐藏行与裁剪之后调用，隐藏问题的条数不经截断外露（DEC-1016）。 */
 export const CHECK_LIMIT = 200;
 
-export function capIssues<T>(issues: readonly T[]) {
-  return { errors: issues.slice(0, CHECK_LIMIT), ...(issues.length > CHECK_LIMIT && { truncated: true }) };
+export function capIssues<T>(issues: readonly T[]): { errors: T[]; truncated?: true } {
+  return { errors: issues.slice(0, CHECK_LIMIT), ...(issues.length > CHECK_LIMIT ? { truncated: true as const } : {}) };
 }
 
 const BASELINE_STALE = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
