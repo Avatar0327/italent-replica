@@ -8140,6 +8140,38 @@
         ]
       }
     },
+    "GET /api/tenant/establishment/capacities/:id/versions": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "establishment",
+      "primitives": {
+        "fieldsOut": [
+          "trimWithFields / trimSubset"
+        ],
+        "object": [
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationEstablishment:view"
+        ],
+        "scope": [
+          "establishment visible*/check*",
+          "requestScope"
+        ]
+      }
+    },
     "GET /api/tenant/establishment/copy-jobs/:id": {
       "edge": {
         "anonymous": {

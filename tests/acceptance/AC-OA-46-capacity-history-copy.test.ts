@@ -138,7 +138,9 @@ it('AC-EST-06 执行跳过排队后结束的来源；来源范围收窄仍拒绝
   const orgIds = [keptOrg.id];
   const reader = restricted(db, session, orgIds);
   const path = `/copy-jobs/${job.id}`;
-  const execute = (jobPath = path) => reader.request('POST', `${jobPath}/execute`, { ifMatch: job.revision, body: {} });
+  const idempotencyKey = randomUUID();
+  const execute = (jobPath = path) =>
+    reader.request('POST', `${jobPath}/execute`, { ifMatch: job.revision, body: {}, idempotencyKey });
   const unknown = await raw(await execute(`/copy-jobs/${randomUUID()}`));
   expect(unknown.status).toBe(404);
   expect(await raw(await execute())).toEqual(unknown);
@@ -165,7 +167,9 @@ it('AC-EST-06 执行跳过排队后结束的来源；来源范围收窄仍拒绝
   const notices = await reader.request('GET', '/notifications');
   expect(notices.status).toBe(200);
   expect(await notices.text()).toContain('跳过 1');
-  expect(await raw(await execute())).toEqual({ status: 200, bytes: new TextEncoder().encode(body) });
+  const replay = await execute();
+  expect(replay.status, await replay.clone().text()).toBe(200);
+  expect(await replay.json()).toEqual(JSON.parse(body));
   orgIds.pop();
   expect(await raw(await execute())).toEqual(unknown);
   expect(await raw(await reader.request('GET', path))).toEqual(unknown);

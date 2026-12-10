@@ -905,6 +905,7 @@ export const DIGESTS: Digests = {
     'route:DELETE /api/tenant/establishment/schemes/:id': '90d76eee9b37',
     'route:GET /api/tenant/establishment/capacities': '1f3ddbcb5fa7',
     'route:GET /api/tenant/establishment/capacities/:id': '5e89a747e7eb',
+    'route:GET /api/tenant/establishment/capacities/:id/versions': '4f5f9ca3b7b6',
     'route:GET /api/tenant/establishment/copy-jobs/:id': '989c90fac699',
     'route:GET /api/tenant/establishment/copy-jobs/:id/report': '9419b4626b3a',
     'route:GET /api/tenant/establishment/notifications': '271241086b26',
@@ -919,7 +920,7 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/establishment/schemes': 'c143c93e7fc2',
     'route:PUT /api/tenant/establishment/settings': '7de74073c39f',
     visibleCapacity: '83b0e7615025',
-    visibleCopyJob: '556b59f8ffbd',
+    visibleCopyJob: '79c5971a8b30',
   },
   'apps/api/src/modules/evaluation/access.ts': {
     BUTTON_LEVEL: '66011e711e8a',
@@ -3301,6 +3302,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/establishment/routes.ts#route:DELETE /api/tenant/establishment/schemes/:id': 'ad749dd90f8a',
   'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/capacities': 'a9f44c9abaa9',
   'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/capacities/:id': '8cc29313bdcb',
+  'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/capacities/:id/versions':
+    '04b7a7aeac2c',
   'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/copy-jobs/:id': 'a8cbf210cf1b',
   'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/copy-jobs/:id/report':
     'e9972666fa8b',
@@ -3317,7 +3320,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/establishment/routes.ts#route:POST /api/tenant/establishment/schemes': '70ab2c4abbc3',
   'apps/api/src/modules/establishment/routes.ts#route:PUT /api/tenant/establishment/settings': '54a226b874c8',
   'apps/api/src/modules/establishment/routes.ts#visibleCapacity': '41a7915759e3',
-  'apps/api/src/modules/establishment/routes.ts#visibleCopyJob': '6e7ae1affe16',
+  'apps/api/src/modules/establishment/routes.ts#visibleCopyJob': '9cf7134a61e0',
   'apps/api/src/modules/evaluation/access.ts#BUTTON_LEVEL': 'e3b0c44298fc',
   'apps/api/src/modules/evaluation/access.ts#evaluationContext': 'b5cc01649da7',
   'apps/api/src/modules/evaluation/access.ts#evaluationWriteContext': '0cc528c12276',
