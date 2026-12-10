@@ -115,7 +115,9 @@ describe('AC-TRF-67 DEC-975 不命中的隐藏草稿不改变 L 的来源（F-64
     const without = await scene('without', false);
     const withDraft = await scene('with', true);
     const bare = await originsOf(without);
-    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'hr-record' } });
+    // 第 6 轮 P2-1：同值确认的来源对受限读者统一投影成“继承”（见 AC-TRF-68-r6-origins）；台账里的真实种类不变
+    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'inherit', reason: null } });
+    expect(bare.all.ledger).toContainEqual({ field: 'preset:place', kind: 'hr-record' });
     expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
     expect(await originsOf(withDraft)).toEqual(bare);
     expect((await withDraft.s.fieldsOf(withDraft.late.id)).place).toBe('原地点');
@@ -125,7 +127,9 @@ describe('AC-TRF-67 DEC-975 不命中的隐藏草稿不改变 L 的来源（F-64
     const without = await scene('anchor-without', false, true);
     const withDraft = await scene('anchor-with', true, true);
     const bare = await originsOf(without);
-    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'hr-record' } });
+    // 第 6 轮 P2-1：同值确认的来源对受限读者统一投影成“继承”（见 AC-TRF-68-r6-origins）；台账里的真实种类不变
+    expect(bare.place).toMatchObject({ value: '原地点', origin: { kind: 'inherit', reason: null } });
+    expect(bare.all.ledger).toContainEqual({ field: 'preset:place', kind: 'hr-record' });
     expect((await withDraft.read(`/businesses/${withDraft.draftId}`)).status, '草稿对读者不可见').toBe(404);
     expect(await originsOf(withDraft)).toEqual(bare);
   });

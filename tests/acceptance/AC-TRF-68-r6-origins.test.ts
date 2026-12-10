@@ -109,8 +109,11 @@ describe('AC-TRF-68 第 6 轮 P2-1 ① 延迟继承：来源业务 ID 不随隐�
     const a = await bare.read(`/businesses/${bare.l.id}/field-origins`);
     const b = await withD.read(`/businesses/${withD.l.id}/field-origins`);
     expect(a.status).toBe(200);
-    expect(placeRow(a.body).origin, '前提：L 的工作地来源是落地解析出来的 resolved').toMatchObject({
-      kind: 'resolved',
+    // 前提：台账里 L 的工作地来源是落地解析出来的 resolved，来源单是 H（受限读者的投影不改台账）
+    expect(
+      (await ledger(bare.w, bare.l.id)).find((row) => row.field === 'preset:place' && row.kind === 'resolved'),
+    ).toMatchObject({
+      source: bare.w.hire.id,
     });
     expect(mapKnown(b.body, withEmployeeNo(b.body, withD.known))).toEqual(
       mapKnown(a.body, withEmployeeNo(a.body, bare.known)),

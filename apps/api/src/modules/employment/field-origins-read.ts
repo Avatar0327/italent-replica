@@ -3,7 +3,7 @@
  * 字段集合与值只取自 `shown`（不另开读数据的通道）；来源只是附在其上的说明。
  */
 import { sql, type Tx } from '@italent/db';
-import { effectiveOrigin, tenantLocalDate, type FieldOriginKind } from '@italent/domain';
+import { effectiveOrigin, SAME_VALUE_CONFIRMATION, tenantLocalDate, type FieldOriginKind } from '@italent/domain';
 import type { TenantRouteDeps } from '../../routes.js';
 import { loadFieldOrigins } from './field-origin-store.js';
 import { sourceReadable } from './read-decision.js';
@@ -147,6 +147,21 @@ function shownWriter(state: ReturnType<OriginStates['get']>, landed: boolean) {
   return effectiveOrigin(state && !landed ? { ...state, resolved: null } : state).lastWriter;
 }
 
+/**
+ * 受限读者看到的“随前驱变化”的来源：继承（含延迟继承落地）与同值确认。
+ * 它们的真实来源取决于时间轴上前一条记录——链上多一条读者看不见的 D，来源业务 ID 会从 H 变成 D（公开 ID 置空）、
+ * 同值确认会因 D 触发重继承而变回继承。所以对受限读者统一投影成“继承、无来源单、无原因”，不论链上有没有 D
+ * （DEC-746 / DEC-1190 同口径，第 6 轮 P2-1，设计 §11.15）；台账与有权者（看全部）读到的仍是真实值。
+ * 范围很窄：HR / 员工 / 审批的输入、向后更新等由人直接写入的来源不随前驱变化，保持原样（含可读的来源单 ID）。
+ */
+function followsPredecessor(writer: { originKind: FieldOriginKind; reason: string | null }) {
+  return (
+    writer.originKind === 'inherit' ||
+    writer.originKind === 'resolved' ||
+    (writer.originKind === 'hr-record' && writer.reason === SAME_VALUE_CONFIRMATION)
+  );
+}
+
 /** 现值分支：`entry` 是入口授权上下文（不是过了调动门禁的那份）；用快照里折叠好的台账状态给 `shown` 的每个字段附来源。只读，不写任何表。 */
 export async function liveOriginRows(
   deps: TenantRouteDeps,
@@ -162,13 +177,32 @@ export async function liveOriginRows(
   const writers = new Map(
     entries.map((entry) => [entry.fieldCode, shownWriter(facts.states.get(entry.fieldCode), facts.landed)]),
   );
+  const projected = (row: ReturnType<typeof shownWriter>) => restricted && !!row && followsPredecessor(row);
   const sourceIds = [
-    ...new Set([...writers.values()].flatMap((row) => (row?.sourceBusinessId ? [row.sourceBusinessId] : []))),
+    ...new Set(
+      [...writers.values()].flatMap((row) => (row?.sourceBusinessId && !projected(row) ? [row.sourceBusinessId] : [])),
+    ),
   ];
   const readable = sourceIds.length ? await readableSources(deps, entry, sourceIds, asOf) : new Set<string>();
   return entries.map((entry) => {
     const state = facts.states.get(entry.fieldCode);
     const writer = writers.get(entry.fieldCode) ?? null;
+    if (writer && projected(writer)) {
+      const origin = {
+        kind: 'inherit' as const,
+        label: ORIGIN_LABELS.inherit,
+        at: null,
+        sourceBusinessId: null,
+        reason: null,
+      };
+      return {
+        ...entry,
+        origin,
+        policy: state?.policy ?? null,
+        pending: false,
+        suspended: (state?.suspended.size ?? 0) > 0,
+      };
+    }
     return {
       ...entry,
       origin: writer && {

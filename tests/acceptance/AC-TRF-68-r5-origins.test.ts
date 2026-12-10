@@ -7,7 +7,7 @@
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
-import { employeeRevision, normalized } from './AC-TRF-68-receipt-support.js';
+import { employeeRevision, knownIds, normalizedKnown } from './AC-TRF-68-receipt-support.js';
 import { operatorScene } from './AC-TRF-73-support.js';
 
 const database = useTestDb();
@@ -24,7 +24,7 @@ async function originsView(x: Scene, label: string, readerOrgs: readonly string[
   x.restrict(readerOrgs, { currentEmployment: false, entry: true });
   const response = await x.read(`/businesses/${x.application.id}/field-origins`);
   const body = (await response.json()) as Origins;
-  return { body, whole: normalized({ status: response.status, body }, label, base) };
+  return { body, whole: normalizedKnown({ status: response.status, body }, label, await knownIds(x), base) };
 }
 
 describe('AC-TRF-68 第 5 轮 P2-1：受限读者的字段来源元数据不随隐藏的 D 变化', () => {

@@ -24,6 +24,38 @@ export const normalized = (value: unknown, label: string, revisionBase = 0) =>
       .replace(/"employeeRevision":(\d+)/g, (_, n: string) => `"employeeRevision":${Number(n) - revisionBase}`),
   ) as unknown;
 
+/**
+ * 字段来源接口的归一化（第 6 轮 P2-1）：不用整体 UUID 通配——通配会把“一边是某个 ID、另一边是别的 ID”也抹平，
+ * 来源业务 ID 随隐藏记录变化时测试看不见。这里只把两个世界里已知的对应夹具 ID 映射成同一角色名，
+ * 映射表之外的 UUID 原样保留，两个世界不一致就会被逐字比出来。
+ */
+export const sceneIds = (x: Scene, extra: Readonly<Record<string, string>> = {}): Readonly<Record<string, string>> => ({
+  [x.application.id]: 'L',
+  [x.employee.id]: 'E',
+  [x.from]: 'from',
+  [x.to]: 'to',
+  ...(x.landedId ? { [x.landedId]: 'D' } : {}),
+  ...(x.elsewhere ? { [x.elsewhere]: 'elsewhere' } : {}),
+  ...extra,
+});
+
+/** 已知夹具 ID 映射 + 审批实例 ID（每个世界各自一张审批单，是夹具造成的对应关系）。 */
+export const knownIds = async (x: Scene) => sceneIds(x, { [(await x.instance()).id]: 'instance' });
+
+export const normalizedKnown = (
+  value: unknown,
+  label: string,
+  ids: Readonly<Record<string, string>>,
+  revisionBase = 0,
+) =>
+  JSON.parse(
+    Object.entries(ids)
+      .reduce((text, [id, role]) => text.replaceAll(id, `<${role}>`), JSON.stringify(value))
+      .replaceAll(label, '<label>')
+      .replace(/APV_[0-9a-f]{32}/g, '<jobNumber>')
+      .replace(/"employeeRevision":(\d+)/g, (_, n: string) => `"employeeRevision":${Number(n) - revisionBase}`),
+  ) as unknown;
+
 /** 目标自己的落库痕迹：业务头修订号、载荷版本数、来源行数、以目标为对象的审计行数。 */
 export async function traceOf(db: Db, x: Scene, id: string) {
   return withTenant(db, x.w.tenant.id, async (tx) => {
@@ -59,19 +91,23 @@ export async function publicReceipt(
   const detail = await x.read(`/businesses/${x.application.id}`);
   const todos = await x.read('/activation-todos');
   const origins = await x.read(`/businesses/${x.application.id}/field-origins`);
-  return normalized(
-    {
-      approved,
-      retry: { status: retried.status, body: retryBody },
-      detail: { status: detail.status, body: await detail.json() },
-      todos: { status: todos.status, body: await todos.json() },
-      origins: { status: origins.status, body: await origins.json() },
-      failures: await x.failures(),
-      business: await x.business(),
-    },
-    label,
-    revisionBase,
-  );
+  // 字段来源单独走“只映射已知 ID”的归一化（第 6 轮）：其余出口含审批实例、节点、待办等编号，仍按形状归一
+  const originsView = { status: origins.status, body: await origins.json() };
+  return {
+    rest: normalized(
+      {
+        approved,
+        retry: { status: retried.status, body: retryBody },
+        detail: { status: detail.status, body: await detail.json() },
+        todos: { status: todos.status, body: await todos.json() },
+        failures: await x.failures(),
+        business: await x.business(),
+      },
+      label,
+      revisionBase,
+    ),
+    origins: normalizedKnown(originsView, label, await knownIds(x), revisionBase),
+  };
 }
 
 /** 员工当前修订号（HR 全范围读）：两个世界各自的审批前基线。 */
