@@ -654,7 +654,7 @@ describe('AC-QL-employee-profile 必测 11：version / 指纹守卫（DEC-404、
 
   it('AC-EN-BE16-01 / A86 锁定五类入职业务按钮及对象操作的标准预置', () => {
     const hr = ['standard_hr_admin', 'standard_hr_specialist', 'standard_org_system_admin'];
-    // R2-T01 §9.2 / U10：固定角色、对象、按钮编码与层级。受托按钮和通用详情沿用 16a-0 的出厂清单。
+    // R2-T01 §9.2 / U10、DEC-1218：保留受托按钮，通用详情只依赖对象查看及范围。
     const buttonsByObject = {
       [RECORD]: [
         'BE16.CollectionStart@list_row',
@@ -673,10 +673,8 @@ describe('AC-QL-employee-profile 必测 11：version / 指纹守卫（DEC-404、
         'BE16.MaterialRemind@list_row',
         'BE16.MaterialRemind@detail',
       ],
-      'TenantBase.OnboardingCollection': ['detail@list_row'],
       'TenantBase.OnboardingQrCode': ['BE16.QrManage@list', 'BE16.QrShare@detail'],
       'TenantBase.OnboardingPreparation': ['BE16.PreparationComplete@detail', 'BE16.PreparationCompleteBatch@list'],
-      'TenantBase.OnboardingMaterial': ['detail@list_row'],
       'TenantBase.OnboardingIntegration': [
         'BE16.IntegrationStart@list_row',
         'BE16.IntegrationStartBatch@list',
