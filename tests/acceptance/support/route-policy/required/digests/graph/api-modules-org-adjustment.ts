@@ -1884,6 +1884,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-items.ts#authorizePosition',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
   ],
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeStoredOrgFields': [
+    'apps/api/src/modules/org-adjustment/access.ts#authorizeOrgFields',
+    '#ORG_ROW_KEYS',
+  ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmission': [
     'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeOwnerAction',
@@ -1900,6 +1904,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/item-validation.ts#writtenItemFieldCodes',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItemTrail',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
+    '#authorizeStoredOrgFields',
     '#rowOrgIds',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeWithdrawal': [

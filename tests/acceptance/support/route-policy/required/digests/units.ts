@@ -1663,7 +1663,8 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/submission.ts': {
     authorizeDetailRows: '9ac41167530b',
-    authorizeSubmissionScope: '7d46a37ebdfb',
+    authorizeStoredOrgFields: '31f6a18cd8d5',
+    authorizeSubmissionScope: 'd533867f039b',
   },
   'apps/api/src/modules/org-adjustment/transfer-access.ts': {
     authorizeChange: '083e459332b9',
@@ -3859,7 +3860,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
     '6ff7710d5889',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': 'fd2eac06592f',
-  'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': '4adbde72fe59',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeStoredOrgFields': 'ae371d2da40b',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': '808ce02dbc8d',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeChange': '720409aec9bd',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': '50401f327f79',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows': '8b649ccdd853',
