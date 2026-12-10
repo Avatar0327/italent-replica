@@ -217,8 +217,8 @@ describe('AC-EMP-30 只读来源接口：行内容与字段裁剪', () => {
   });
 });
 
-describe('AC-EMP-30 只读来源接口：来源业务 ID 按来源自身的读取门禁裁剪', () => {
-  it('HR 直接调动 → 组织改名联动生成任职记录 → 纯经理读组织调整来源：调动不可读则 ID 为 null，可读则保留', async () => {
+describe('AC-EMP-30 只读来源接口：受限读者的前驱来源投影', () => {
+  it('组织改名复制调动记录：纯经理的复制来源与其能否直读前驱调动无关', async () => {
     const x = await fixture();
     const own = await directTransfer(x.w, x.member.employeeId, x.a, 'ZZ_团队内调动地点');
     const foreign = await directTransfer(x.w, x.stranger.employeeId, x.outside, 'ZZ_非团队调动地点');
@@ -238,14 +238,17 @@ describe('AC-EMP-30 只读来源接口：来源业务 ID 按来源自身的读�
     };
     const hidden = await originsOf(x.stranger.employeeId);
     const place = hidden.fields.find((f) => f.fieldCode === 'preset:place');
-    expect(place).toMatchObject({ value: 'ZZ_非团队调动地点', origin: { kind: 'copy', sourceBusinessId: null } });
+    const projected = { kind: 'inherit', label: '继承', at: null, sourceBusinessId: null, reason: null };
+    expect(place).toMatchObject({ value: 'ZZ_非团队调动地点', policy: 'copy', origin: projected });
     expect(JSON.stringify(hidden)).not.toContain(foreign.id);
 
     const visible = await originsOf(x.member.employeeId);
     expect(visible.fields.find((f) => f.fieldCode === 'preset:place')).toMatchObject({
       value: 'ZZ_团队内调动地点',
-      origin: { kind: 'copy', sourceBusinessId: own.id },
+      policy: 'copy',
+      origin: projected,
     });
+    expect(JSON.stringify(visible)).not.toContain(own.id);
   });
 });
 
