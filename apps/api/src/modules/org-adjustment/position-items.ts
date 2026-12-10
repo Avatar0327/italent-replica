@@ -82,14 +82,8 @@ export function positionPayload(row: PositionRow) {
   };
 }
 
-const copyFields = Object.keys(
-  jobCreationSchema('positions').omit({
-    code: true,
-    startDate: true,
-    qualificationId: true,
-    syncSequenceToAssignments: true,
-  }).shape,
-);
+const nonCopyFields = new Set(['code', 'startDate', 'qualificationId', 'syncSequenceToAssignments']);
+const copyFields = Object.keys(jobCreationSchema('positions').shape).filter((field) => !nonCopyFields.has(field));
 
 export function copyPositionInput(base: JobRecord): JobInput {
   return Object.fromEntries(copyFields.map((field) => [field, base[field]])) as JobInput;
