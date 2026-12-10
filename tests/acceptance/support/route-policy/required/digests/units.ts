@@ -1663,7 +1663,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/submission.ts': {
     authorizeDetailRows: '9ac41167530b',
-    authorizeStoredOrgFields: '31f6a18cd8d5',
+    authorizeStoredOrgFields: 'cb6398e65a0f',
     authorizeSubmissionScope: 'd533867f039b',
   },
   'apps/api/src/modules/org-adjustment/transfer-access.ts': {
