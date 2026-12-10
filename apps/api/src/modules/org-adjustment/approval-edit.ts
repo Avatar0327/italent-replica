@@ -36,10 +36,8 @@ import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
 import {
-  authorizePosition,
+  authorizePositionBatch,
   positionMissing,
-  positionOrganizationsOf,
-  positionReachable,
   loadPositions,
   persistPosition,
   positionPatch,
@@ -228,23 +226,16 @@ async function checkPositionBatch(
   missing: boolean,
   items: { before: ItemWorld['items']; after: ItemWorld['items'] },
 ) {
-  // 缺行时也照样发整批范围查询，语句序列与存在的范围外行相同，再统一判缺失 / 越界（DEC-1152）
-  const reachable =
-    !(missing || edits.length > 0) || (await positionReachable(tx, approverDeps(ctx), ctx, view, edits, items));
-  if (missing || !reachable) throw invalid('positionItems', ROW_MISSING);
-  const judged: PositionEdit[] = [];
-  for (const edit of edits) {
-    const sides = [
-      { row: edit.before, items: items.before },
-      { row: edit.after, items: items.after },
-    ];
-    const anchors = [...new Set((await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate)).flat())];
-    const basis = await authorizePosition(tx, approverDeps(ctx), ctx, view, edit, true, anchors, items);
-    judged.push({ ...edit, basis });
-  }
-  for (const edit of judged) {
+  if (!missing && edits.length === 0) return;
+  const bases = await authorizePositionBatch(tx, approverDeps(ctx), ctx, view, edits, {
+    approval: true,
+    items,
+    missing,
+  });
+  if (!bases) throw invalid('positionItems', ROW_MISSING);
+  for (const [index, edit] of edits.entries()) {
     await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
-    ctx.editRecords?.push(edit);
+    ctx.editRecords?.push({ ...edit, basis: bases[index]! } satisfies PositionEdit);
   }
 }
 

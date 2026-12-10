@@ -15,11 +15,11 @@ import { loadWorld } from './item-tree.js';
 import { assertNoMovedReference } from './position-moves.js';
 import {
   authorizePosition,
+  authorizePositionBatch,
   loadPositions,
   newPosition,
   persistPosition,
   positionAdd,
-  positionAnchors,
   positionMissing,
   positionPatch,
   positionPatchOf,
@@ -64,9 +64,10 @@ async function judgeBefore(
   const items = await loadItems(tx, ctx.tenantId, target.id);
   const row = (await loadPositions(tx, ctx.tenantId, target.id)).find((position) => position.id === target.itemId);
   const change = row && { before: row, after: target.operation === 'delete' ? null : row };
-  const anchors = await positionAnchors(tx, deps, ctx, view, change ? [change] : [], { before: items, after: items });
-  if (change && anchors) await authorizePosition(tx, deps, ctx, view, change, false, anchors);
-  return !!row && !anchors;
+  const bases = await authorizePositionBatch(tx, deps, ctx, view, change ? [change] : [], {
+    items: { before: items, after: items },
+  });
+  return !!row && !bases;
 }
 
 export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, operation: Operation) {

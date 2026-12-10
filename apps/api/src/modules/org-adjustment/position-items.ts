@@ -167,7 +167,7 @@ async function versionOrgs(tx: Tx, tenantId: string, versionIds: readonly string
 }
 
 /** 源、实际新组织、上级职位及基线组织均按当前范围复核；同单新组织先以其既有祖先验权。整批固定三条查询（基线、原版本、上级）。 */
-export async function positionOrganizationsOf(
+async function positionOrganizationsOf(
   tx: Tx,
   tenantId: string,
   sides: readonly { row: PositionRow; items?: readonly OrgItem[] }[],
@@ -217,46 +217,36 @@ function positionFieldWrites({ before, after }: PositionChange) {
 type CandidateItems = Record<'before' | 'after', readonly OrgItem[]>;
 
 /**
- * 职位整批判可达（DEC-1152 / DEC-1159）：旧侧取编辑前的组织行、新侧取本次候选（同批把锚点组织改到无职位权限的组织，不得仍按旧上级通过）；
- * 范围外与不存在折叠成同一个“不可达”，先于任何写权判断，免得 403 / 400 的先后泄露对象是否存在。
+ * DEC-1152 / DEC-1159：整批解析后统一判范围；旧侧取编辑前的组织行，新侧取候选。
+ * 成功时保留每行参与同一次范围判定的锚点，按输入顺序返回。
  */
-export async function positionReachable(
+async function positionAnchors(
   tx: Tx,
   deps: TransferAuthorityDeps,
   ctx: TenantContext,
   view: AdjustmentView,
   changes: readonly PositionChange[],
   items?: CandidateItems,
-) {
-  return (await positionAnchors(tx, deps, ctx, view, changes, items)) !== undefined;
-}
-
-/** 同 positionReachable，可达时返回实际判过的锚点组织（随依据保存），不可达为空。 */
-export async function positionAnchors(
-  tx: Tx,
-  deps: TransferAuthorityDeps,
-  ctx: TenantContext,
-  view: AdjustmentView,
-  changes: readonly PositionChange[],
-  items?: CandidateItems,
-): Promise<readonly string[] | undefined> {
+): Promise<readonly (readonly string[])[] | undefined> {
   let reachable = true;
   const unreachable = (error: unknown) => {
     if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
     reachable = false;
     return [];
   };
-  const sides = changes.flatMap(({ before, after }) => [
-    ...(before ? [{ row: before, items: items?.before }] : []),
-    ...(after ? [{ row: after, items: items?.after }] : []),
+  const sides = changes.flatMap(({ before, after }, index) => [
+    ...(before ? [{ row: before, items: items?.before, index }] : []),
+    ...(after ? [{ row: after, items: items?.after, index }] : []),
   ]);
-  // 整批一次查询：缺失 / 范围外的行与存在的行走同一条语句序列，不按行逐个短路（DEC-1152）
-  const orgIds = await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate).then(
-    (lists) => lists.flat(),
-    unreachable,
-  );
-  const allowed = await anchorsReachable(tx, deps, ctx, view, POSITION, orgIds);
-  return allowed && reachable ? [...new Set(orgIds)] : undefined;
+  const lists = await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate).catch(unreachable);
+  const allowed = await anchorsReachable(tx, deps, ctx, view, POSITION, lists.flat());
+  if (!allowed || !reachable) return undefined;
+  const perRow = changes.map(() => new Set<string>());
+  lists.forEach((anchors, index) => {
+    const row = perRow[sides[index]!.index]!;
+    for (const orgId of anchors) row.add(orgId);
+  });
+  return perRow.map((anchors) => [...anchors]);
 }
 
 /**
@@ -282,10 +272,19 @@ export async function anchorsReachable(
   return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
 }
 
-/**
- * `anchors` = 调用方已整批判过可达时给出本行实际判过的锚点（审批编辑）；`items` 给出候选组织行时新侧按它走父链。
- * 返回实际判过的依据（锚点 + 每次写权的字段，含复制补齐的字段），随回执保存供重放复核（DEC-1204 ⓐ）。
- */
+async function positionButton(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  approval: boolean,
+) {
+  const button = [OBJECT, ...(approval ? HEAD_BUTTONS.approve : HEAD_BUTTONS.update)] as const;
+  await authorizeItem(tx, deps, ctx, { button, subjectOrgId: view.approvalSubjectOrgId, orgIds: [] });
+  return button;
+}
+
+/** 单行授权先判单头，再判范围和字段，返回内部回执使用的实际依据（DEC-1204 ⓐ）。 */
 export async function authorizePosition(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -293,22 +292,47 @@ export async function authorizePosition(
   view: AdjustmentView,
   change: PositionChange,
   approval = false,
-  anchors?: readonly string[],
-  items?: CandidateItems,
+): Promise<JudgedBasis> {
+  const button = await positionButton(tx, deps, ctx, view, approval);
+  const anchors = await positionAnchors(tx, deps, ctx, view, [change]);
+  if (!anchors) throw positionMissing();
+  return authorizePositionWrites(tx, deps, ctx, view, change, button, anchors[0]!);
+}
+
+/** 批量入口先统一归并缺行和越界，再判写权。写权检查及回执只消费这一批已判过的锚点。 */
+export async function authorizePositionBatch(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  changes: readonly PositionChange[],
+  options: { items: CandidateItems; approval?: boolean; missing?: boolean },
+): Promise<JudgedBasis[] | undefined> {
+  const anchors = await positionAnchors(tx, deps, ctx, view, changes, options.items);
+  if (!anchors || options.missing) return undefined;
+  if (changes.length === 0) return [];
+  const button = await positionButton(tx, deps, ctx, view, options.approval ?? false);
+  const bases: JudgedBasis[] = [];
+  for (const [index, change] of changes.entries()) {
+    bases.push(await authorizePositionWrites(tx, deps, ctx, view, change, button, anchors[index]!));
+  }
+  return bases;
+}
+
+async function authorizePositionWrites(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  change: PositionChange,
+  button: NonNullable<JudgedBasis['button']>,
+  anchors: readonly string[],
 ): Promise<JudgedBasis> {
   const sides = [change.before, change.after].filter((row): row is PositionRow => row !== null);
   const row = change.after ?? change.before!;
+  if (row.adjustmentId !== view.id) throw positionMissing();
   const operation = isNewPosition(row) ? 'create' : 'update';
   const authorize = authorizeInTransaction(deps.authorize, tx);
-  const button = [OBJECT, ...(approval ? HEAD_BUTTONS.approve : HEAD_BUTTONS.update)] as const;
-  await authorizeItem(tx, deps, ctx, {
-    button,
-    subjectOrgId: view.approvalSubjectOrgId,
-    orgIds: [],
-  });
-  if (row.adjustmentId !== view.id) throw positionMissing();
-  const judged = anchors ?? (await positionAnchors(tx, deps, ctx, view, [change], items));
-  if (!judged) throw positionMissing();
   const base = row.adjustType === 4 ? await positionBase(tx, row, view.effectiveDate) : undefined;
   // 复制补齐的名称和职务也会落入申请单，须在写前按补齐后的值授权。
   const after =
@@ -333,7 +357,7 @@ export async function authorizePosition(
     payload: positionWrites,
   });
   const writes = [judgedWrite(OBJECT, 'update', fieldWrites), judgedWrite(POSITION, operation, positionWrites)];
-  return { objectCode: POSITION, button, anchors: judged, writes };
+  return { objectCode: POSITION, button, anchors, writes };
 }
 
 /**
