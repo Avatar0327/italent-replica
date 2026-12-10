@@ -246,6 +246,16 @@ async function checkPositionBatch(
   }
 }
 
+/** 编制行首次编辑实际判过的锚点：旧侧取编辑前，新侧取候选，改绑目标另须编辑前可达（与 establishmentReachable 同口径）。 */
+async function judgedAnchors(tx: Tx, edit: EstablishmentEdit, items: Record<'before' | 'after', ItemWorld['items']>) {
+  const sides = [
+    establishmentOrganizations(tx, edit.before, items.before),
+    establishmentOrganizations(tx, edit.after, items.after),
+    establishmentOrganizations(tx, edit.after, items.before),
+  ];
+  return (await Promise.all(sides)).flat();
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -296,16 +306,8 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
       assertOneRowPerOrg(candidate.establishments, edit.after);
       await validateEstablishment(tx, candidate, edit.after);
     }, 'establishmentItems');
-  for (const edit of establishmentEdits) {
-    const anchors = (
-      await Promise.all([
-        establishmentOrganizations(tx, edit.before, items.before),
-        establishmentOrganizations(tx, edit.after, items.after),
-        establishmentOrganizations(tx, edit.after, items.before),
-      ])
-    ).flat();
-    ctx.editRecords?.push({ ...edit, anchors });
-  }
+  for (const edit of establishmentEdits)
+    ctx.editRecords?.push({ ...edit, anchors: await judgedAnchors(tx, edit, items) });
   const beforeWorld = { ...world, view };
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
   const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });

@@ -1,3 +1,4 @@
+import type { Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
@@ -26,6 +27,7 @@ import {
   type PositionAdd,
   type PositionChange,
   type PositionPatch,
+  type PositionRow,
 } from './position-items.js';
 import { projectPosition } from './position-read.js';
 import { editable, loadAdjustment } from './service.js';
@@ -53,6 +55,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         : operation === 'rebase'
           ? await parseBody(c, z.strictObject({}))
           : {};
+  const rowExists = (tx: Tx) => positionExists(tx, ctx.tenantId, id, itemId);
   const result = await runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body: input },
@@ -71,8 +74,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
       },
       // 键已被别的请求占用：目标行不存在与范围外真实行同为 404（后者在 before 已拒），不能一个 409 一个 404（P2-6）
       conflicted: async (tx) => {
-        if (itemId && !(await loadPositions(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
-          throw positionMissing();
+        if (!(await rowExists(tx))) throw positionMissing();
       },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
@@ -83,8 +85,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
     execute: async (tx, commandId) => {
       const write = { ...ctx, commandId };
       // 行不存在先于版本冲突判 404，与范围外真实行（before 已 404）同形，陌生 ID 不得先走到 409（P2-6）
-      if (itemId && !(await loadPositions(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
-        throw positionMissing();
+      if (!(await rowExists(tx))) throw positionMissing();
       const view = await editable(tx, write, id);
       const world = await loadWorld(tx, ctx.tenantId, view);
       const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;
@@ -101,12 +102,7 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         : newPosition(write, world, input as PositionAdd);
       await authorizePosition(tx, deps, ctx, view, { before, after });
       if (after) {
-        if (
-          !before &&
-          after.targetPositionId &&
-          world.positions.some((row) => row.targetPositionId === after!.targetPositionId)
-        )
-          throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
+        if (!before) assertNotDuplicate(world.positions, after);
         const base = await validatePosition(tx, world, after);
         await assertNoMovedReference(tx, ctx.tenantId, view, transferTargets(world), [after]);
         if (operation === 'add' || operation === 'rebase') after = { ...after, baseVersionId: base?.versionId ?? null };
@@ -126,6 +122,16 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
     },
   });
   return positionReply(c, deps, ctx, result);
+}
+
+/** 没有 itemId（新增）视为存在；否则该行须在本单里。 */
+async function positionExists(tx: Tx, tenantId: string, id: string, itemId: string | null) {
+  return !itemId || (await loadPositions(tx, tenantId, id)).some((row) => row.id === itemId);
+}
+
+function assertNotDuplicate(rows: readonly PositionRow[], after: PositionRow) {
+  if (after.targetPositionId && rows.some((row) => row.targetPositionId === after.targetPositionId))
+    throw new AppError('CONFLICT', '本单已有该职位的调整明细', { reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE' });
 }
 
 /** 本单调动行直接引用的职位：这些职位不得被搬离原部门（共用职位引用检查的统一入口，P2-3）。 */
