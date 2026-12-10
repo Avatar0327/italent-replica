@@ -64,11 +64,18 @@ export async function appendForwardPayload(
   return { ...next, ...markers };
 }
 
-async function latestForwardSourceVersion(tx: Tx, ctx: EmploymentContext, businessId: string | null) {
+async function latestForwardSourceVersion(
+  tx: Tx,
+  ctx: EmploymentContext,
+  businessId: string | null,
+  versionNo?: number,
+) {
   // 锁内固定本次传播的来源版本；来源后来的人工编辑或同步不应倒灌这次传播。
+  // 重放迟到命令时指定命令发出时的版本（§6.8）：来源之后改了备注，不能把新版本记成这条传播的来源。
   const [source] = rowsOf<{ id: string; versionNo: number }>(
     await tx.execute(sql`SELECT id, version_no AS "versionNo" FROM employment_payload_versions
       WHERE tenant_id=${ctx.tenantId} AND business_id=${businessId}::uuid
+        AND (${versionNo ?? null}::int IS NULL OR version_no=${versionNo ?? null}::int)
       ORDER BY version_no DESC LIMIT 1`),
   );
   return source;
@@ -80,8 +87,9 @@ export async function loadForwardSource(
   businessId: string,
   before: PresetFields,
   after: PresetFields,
+  versionNo?: number,
 ) {
-  const version = await latestForwardSourceVersion(tx, ctx, businessId);
+  const version = await latestForwardSourceVersion(tx, ctx, businessId, versionNo);
   if (!version) throw new TypeError('向后更新的来源载荷不存在');
   const keys = changedDerivationKeys(before, after);
   const anchors = await loadDerivationAnchors(tx, ctx, businessId, keys);
