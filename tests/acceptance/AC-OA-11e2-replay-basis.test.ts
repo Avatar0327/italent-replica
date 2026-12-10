@@ -12,8 +12,11 @@ import { newOrg } from './AC-OA-items-support.js';
 const testDb = useTestDb();
 const EST_FIELDS = ['delta', 'orgId', 'operation', 'targetOrgId'].map((name) => `establishmentItems.${name}`);
 
-/** 同单新增组织带一行新建编制 → 原键提交成功 → 审批人驳回 → 删掉该组织行（编制分区被遮蔽，编制行随之级联删除）。 */
-async function cascaded(label: string) {
+/**
+ * 同单新增组织带一行新建编制 → 原键提交成功 → 审批人驳回 → 先撤权（DEC-1150 的顺序：撤权在删除之前）→ 删掉该组织行
+ * （编制分区被遮蔽，编制行随之级联删除）。
+ */
+async function cascaded(label: string, revoke?: (w: Awaited<ReturnType<typeof estWorld>>) => void) {
   const w = await estWorld(testDb().db, label);
   const orgItemId = (await w.item(w.view.id, newOrg(w.a, { code: `RB-${randomUUID()}` }))).items[0]!.id;
   await w.estAdd({ operation: 1, orgItemId, delta: 3 });
@@ -23,6 +26,7 @@ async function cascaded(label: string) {
   const first = await send();
   expect(first.status, await first.clone().text()).toBe(200);
   expect((await w.act(w.view.id, w.hrbp, 'reject')).status).toBe(200);
+  revoke?.(w);
   for (const field of EST_FIELDS) w.access.hiddenFields.add(field);
   const deleted = await w.deleteItem(w.view.id, orgItemId);
   expect(deleted.status, await deleted.clone().text()).toBe(200);
@@ -30,9 +34,8 @@ async function cascaded(label: string) {
   return { w, send, first };
 }
 
-it('⑥ 级联删除了编制行、编制写权已撤销：原键重放 → 403，不回放旧回执', async () => {
-  const { w, send } = await cascaded('e2-replay-revoked');
-  w.access.deniedFields.add('localCapacity');
+it('⑥ 先撤编制写权、再级联删除编制行：原键重放 → 403，不回放旧回执', async () => {
+  const { send } = await cascaded('e2-replay-revoked', (x) => x.access.deniedFields.add('localCapacity'));
   await expectError(await send(), 403, 'FORBIDDEN');
 });
 
