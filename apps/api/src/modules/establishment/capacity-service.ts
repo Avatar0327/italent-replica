@@ -302,6 +302,23 @@ function registerGroupWrite(ctx: EstablishmentContext, record: CapacityRecord): 
   });
 }
 
+/** 对象在 day 当天生效的原始版本行（含 ended；不做汇总投影）。 */
+async function versionAsOf(tx: Tx, tenantId: string, objectId: string, day: string) {
+  const [row] = await tx
+    .select()
+    .from(establishmentVersions)
+    .where(
+      and(
+        eq(establishmentVersions.tenantId, tenantId),
+        eq(establishmentVersions.objectId, objectId),
+        lte(establishmentVersions.startDate, day),
+      ),
+    )
+    .orderBy(desc(establishmentVersions.startDate), desc(establishmentVersions.versionNo))
+    .limit(1);
+  return row;
+}
+
 /**
  * R2-T08 §5.7 编制结束：在 effectiveDate 追加一条 `ended = true` 的版本（不改历史），容量 / 预留 / 细分抄上一版。
  * 已结束的对象幂等返回 null（重跑、接管）。对象已有更晚的版本时不能盖住它（E3）：本组自己写的更晚版本（携带编制按
@@ -330,12 +347,16 @@ export async function endCapacity(
     .orderBy(desc(establishmentVersions.startDate), desc(establishmentVersions.versionNo))
     .limit(1);
   if (!latest) throw new AppError('NOT_FOUND', '组织编制不存在');
-  if (latest.ended) return null;
+  // 幂等按结束日的 as-of 版本判：生效日当天已是 ended 才算已结束；之后另有 ended 版本不是“已结束”，落到 E3 判断
+  if ((await versionAsOf(tx, ctx.tenantId, objectId, date))?.ended) return null;
   assertRevision(ctx.expectedRevision, object.revision);
   const own = ctx.orgAdjustmentGroup?.has(objectId) ? ctx.orgAdjustmentGroup.latest(objectId) : undefined;
   const endDate = latest.startDate > date ? own : date;
   if (!endDate || latest.startDate > endDate) throw new AppError('EST_FUTURE_VERSION_EXISTS', '编制已有后续版本');
   const previous = await readCapacity(tx, ctx.tenantId, objectId, endDate, { includeEnded: true });
+  // 结束版本从原始版本复制额度：读取投影里 local 方案的含下级额度是实时汇总值，不能写进结束版本（会把 NULL 变成汇总、
+  // 也可能溢出 integer 列）
+  const base = (await versionAsOf(tx, ctx.tenantId, objectId, endDate)) ?? latest;
   const [version] = await tx
     .insert(establishmentVersions)
     .values({
@@ -344,11 +365,11 @@ export async function endCapacity(
       versionNo: previous.revision + 1,
       previousVersionId: previous.versionId,
       startDate: endDate,
-      localCapacity: previous.localCapacity,
-      inclusiveCapacity: previous.inclusiveCapacity,
-      reservedLocal: previous.reservedLocal,
-      reservedInclusive: previous.reservedInclusive,
-      strictControl: previous.strictControl,
+      localCapacity: base.localCapacity,
+      inclusiveCapacity: base.inclusiveCapacity,
+      reservedLocal: base.reservedLocal,
+      reservedInclusive: base.reservedInclusive,
+      strictControl: base.strictControl,
       ended: true,
       createdAt: ctx.now,
     })

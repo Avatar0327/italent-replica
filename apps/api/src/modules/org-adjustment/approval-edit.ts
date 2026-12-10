@@ -19,6 +19,8 @@ import {
   assertOneRowPerOrg,
   assertSingleOrg,
   authorizeEstablishment,
+  establishmentMissing,
+  establishmentOrganizations,
   establishmentReachable,
   establishmentPatch,
   establishmentPatchOf,
@@ -34,10 +36,12 @@ import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
 import {
-  authorizePosition,
+  authorizePositionBatch,
+  positionMissing,
   loadPositions,
   persistPosition,
   positionPatch,
+  assertSinglePositionOrg,
   positionPatchOf,
   validatePosition,
   type PositionRow,
@@ -57,6 +61,7 @@ import {
 import { sourceDepartments, type TransferItem } from './transfer-items-store.js';
 import { normalizeHead, patchSchema, type HeadPatch } from './validation.js';
 import { approverReadable } from './later-versions.js';
+import { rejudgeBasis, type JudgedBasis } from './judged-basis.js';
 import { assertWhole } from './whole-check.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -64,8 +69,14 @@ type Row = Readonly<Record<string, unknown>>;
 const ITEM_PREFIX = 'orgItems.';
 const POSITION_PREFIX = 'positionItems.';
 const ESTABLISHMENT_PREFIX = 'establishmentItems.';
-type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow };
-type EstablishmentEdit = { section: 'establishment'; before: EstablishmentRow; after: EstablishmentRow };
+/** `basis` = 首次编辑实际判过的依据（锚点 + 写字段）；重放按它用现权复核，不从当前组织树或来源版本重算（DEC-1204 ⓐ）。 */
+type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow; basis?: JudgedBasis };
+type EstablishmentEdit = {
+  section: 'establishment';
+  before: EstablishmentRow;
+  after: EstablishmentRow;
+  basis?: JudgedBasis;
+};
 type EditRecord = ApproverEditRecord | PositionEdit | EstablishmentEdit;
 const TRANSFER_PREFIX = 'transferItems.';
 /** 审批中可改的调动明细列；员工 / 联动区块（合同、职责转交、调薪、试岗）不在审批中改，要改请驳回后由申请人改。 */
@@ -205,6 +216,75 @@ async function authorizeOrgEdits(
   await authorizeOrgFields(tx, deps, ctx, 'update', [...writes.update]);
 }
 
+/** 职位批量编辑：整批先判可达（旧侧取编辑前、新侧取候选组织行），不存在 / 范围外同一 400，先于任何写权（DEC-1152、DEC-1159）。 */
+async function checkPositionBatch(
+  tx: Tx,
+  ctx: ApprovalContext,
+  view: AdjustmentView,
+  candidate: ItemWorld,
+  edits: ReturnType<typeof planPositionEdits>['edits'],
+  missing: boolean,
+  items: { before: ItemWorld['items']; after: ItemWorld['items'] },
+) {
+  if (!missing && edits.length === 0) return;
+  const bases = await authorizePositionBatch(tx, approverDeps(ctx), ctx, view, edits, {
+    approval: true,
+    items,
+    missing,
+  });
+  if (!bases) throw invalid('positionItems', ROW_MISSING);
+  for (const [index, edit] of edits.entries()) {
+    await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
+    ctx.editRecords?.push({ ...edit, basis: bases[index]! } satisfies PositionEdit);
+  }
+}
+
+/** 编制行首次编辑实际判过的锚点：旧侧取编辑前，新侧取候选，改绑目标另须编辑前可达（与 establishmentReachable 同口径）。 */
+async function judgedAnchors(tx: Tx, edit: EstablishmentEdit, items: Record<'before' | 'after', ItemWorld['items']>) {
+  const sides = [
+    establishmentOrganizations(tx, edit.before, items.before),
+    establishmentOrganizations(tx, edit.after, items.after),
+    establishmentOrganizations(tx, edit.after, items.before),
+  ];
+  return (await Promise.all(sides)).flat();
+}
+
+/**
+ * 编制行的审批编辑：先整批授权全部编制行及其新旧目标，再按最终候选集判重（DEC-1016）；不存在 / 范围外同一 400 先于
+ * 任何 403，且走同一查询序列。每行实际判过的依据随编辑记录保存，供重放复核（DEC-1204 ⓐ）。候选集就地换上改后行。
+ */
+async function judgeEstablishmentEdits(
+  tx: Tx,
+  ctx: ApprovalContext,
+  next: AdjustmentView,
+  world: ItemWorld,
+  candidate: Omit<ItemWorld, 'establishments'> & { establishments: EstablishmentRow[] },
+  fields: Row,
+) {
+  const { edits, missing } = planEstablishmentEdits(world, fields);
+  candidate.establishments = revisedRows(world.establishments, edits);
+  const items = { before: world.items, after: candidate.items };
+  const asked = missing || edits.length > 0; // 只改组织字段不碰编制范围（审查第 7 轮 P2-2）
+  const reachable = !asked || (await establishmentReachable(tx, approverDeps(ctx), ctx, next, edits, items));
+  if (missing || !reachable) throw invalid('establishmentItems', ROW_MISSING);
+  const judged: EstablishmentEdit[] = [];
+  for (const row of edits) {
+    const button = [OBJECT, ...HEAD_BUTTONS.approve] as const;
+    const anchors = await judgedAnchors(tx, row, items);
+    judged.push({
+      ...row,
+      basis: await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, row, button, anchors),
+    });
+  }
+  for (const edit of edits)
+    await asRowMissing(async () => {
+      assertOneRowPerOrg(candidate.establishments, edit.after);
+      await validateEstablishment(tx, candidate, edit.after);
+    }, 'establishmentItems');
+  for (const edit of judged) ctx.editRecords?.push(edit);
+  return edits;
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -234,31 +314,13 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const positionEdits = planPositionEdits(world, fields);
+  const { edits: positionEdits, missing: positionRowsMissing } = planPositionEdits(world, fields);
   const candidate = { ...world, items: planned.items, positions: revisedRows(world.positions, positionEdits, 'after') };
-  for (const edit of positionEdits) {
-    await asRowMissing(async () => {
-      await authorizePosition(tx, approverDeps(ctx), ctx, next, edit, true);
-      await validatePosition(tx, candidate, edit.after);
-    });
-    ctx.editRecords?.push(edit);
-  }
-  const { edits: establishmentEdits, missing } = planEstablishmentEdits(world, fields);
-  candidate.establishments = revisedRows(world.establishments, establishmentEdits);
-  // 先整批授权全部编制行及其新旧目标，再按最终候选集判重（DEC-1016）；不存在 / 范围外同一 400 先于任何 403，且走同一查询序列
-  const items = { before: world.items, after: candidate.items };
-  const asked = missing || establishmentEdits.length > 0; // 只改组织字段不碰编制范围（审查第 7 轮 P2-2）
-  const reachable =
-    !asked || (await establishmentReachable(tx, approverDeps(ctx), ctx, next, establishmentEdits, items));
-  if (missing || !reachable) throw invalid('establishmentItems', ROW_MISSING);
-  for (const row of establishmentEdits)
-    await authorizeEstablishment(tx, approverDeps(ctx), ctx, next, row, [OBJECT, ...HEAD_BUTTONS.approve], true);
-  for (const edit of establishmentEdits)
-    await asRowMissing(async () => {
-      assertOneRowPerOrg(candidate.establishments, edit.after);
-      await validateEstablishment(tx, candidate, edit.after);
-    }, 'establishmentItems');
-  ctx.editRecords?.push(...establishmentEdits);
+  await checkPositionBatch(tx, ctx, next, candidate, positionEdits, positionRowsMissing, {
+    before: world.items,
+    after: planned.items,
+  });
+  const establishmentEdits = await judgeEstablishmentEdits(tx, ctx, next, world, candidate, fields);
   const beforeWorld = { ...world, view };
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
   const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });
@@ -278,7 +340,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     ]),
   };
   if (head) await assertHeadPatch(tx, revised, head);
-  await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx));
+  await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx), { e3: false });
   if (head) await persistHead(tx, ctx, view, head);
   else await bumpRevision(tx, ctx, id);
   await persistRevisions(tx, ctx, next, planned.changes);
@@ -307,16 +369,18 @@ function rawRowEdits(fields: Row, prefix: string) {
 }
 
 function planPositionEdits(world: ItemWorld, fields: Row) {
-  const raw = rawRowEdits(fields, POSITION_PREFIX);
-  const edits: PositionEdit[] = [];
-  for (const [id, input] of raw) {
+  // 整批先做纯载荷校验，再按 ID 查行：首行的查找不得早于次行的校验（DEC-1152）
+  const patches = [...rawRowEdits(fields, POSITION_PREFIX)].map(([id, input]) => {
     const patch = positionPatch.safeParse(input);
     if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
-    const before = world.positions.find((row) => row.id === id);
-    if (!before || before.generatedByItemId) throw invalid('positionItems', ROW_MISSING);
-    edits.push({ section: 'position', before, after: positionPatchOf(before, patch.data) });
-  }
-  return edits;
+    assertSinglePositionOrg(patch.data);
+    return { id, patch: patch.data };
+  });
+  const parsed = patches.map(({ id, patch }) => ({ before: world.positions.find((row) => row.id === id), patch }));
+  const edits = parsed.flatMap(({ before, patch }): PositionEdit[] =>
+    before && !before.generatedByItemId ? [{ section: 'position', before, after: positionPatchOf(before, patch) }] : [],
+  );
+  return { edits, missing: parsed.some(({ before }) => !before || before.generatedByItemId) };
 }
 
 function planEstablishmentEdits(world: ItemWorld, fields: Row) {
@@ -471,9 +535,19 @@ export async function replayApproverEdit(
         after: { positions: revisedRows(current, positions, 'after') },
       };
       await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
-      for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
-      for (const record of establishments)
-        await authorizeEstablishment(tx, approverDeps(ctx), base, view, record, [OBJECT, ...HEAD_BUTTONS.approve]);
+      // 职位 / 编制行按首次实际判过的依据（锚点 + 写字段）用现权复核（DEC-1204 ⓐ）
+      for (const record of [...positions, ...establishments]) {
+        // 首次编辑一定存了依据；缺了按不可达处理（失败即关），不跳过
+        if (!record.basis) throw record.section === 'position' ? positionMissing() : establishmentMissing();
+        try {
+          await rejudgeBasis(tx, approverDeps(ctx), base, view, record.basis);
+        } catch (error) {
+          // 原键已确认编辑过的职位行，旧锚点撤权与字段撤权同为 403。
+          if (record.section === 'position' && error instanceof AppError && error.code === 'NOT_FOUND')
+            throw new AppError('FORBIDDEN', '无权执行该操作');
+          throw error;
+        }
+      }
     },
     id,
   );
