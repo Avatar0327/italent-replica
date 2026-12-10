@@ -8,6 +8,7 @@ import { rowsOf } from '../../approval/context.js';
 import { createCapacity, updateCapacity } from '../../establishment/capacity-service.js';
 import { lockEstablishment } from '../../establishment/store.js';
 import { currentCapacity, establishmentOrganizations, movedCapacity } from '../establishment-items.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
 import { establishmentContext } from './establishment-end.js';
@@ -67,6 +68,12 @@ export function establishmentExecutor(scopeOf: ApplicantScopeOf): GroupExecutor 
     const scope = applicantScopes(tx, scopeOf, input, adjustment);
     await scope.orgs(await establishmentOrganizations(tx, row));
     await lockEstablishment(tx, establishmentContext(input));
+    // §5.7 E3：组首写前与提交 / 同意同一份写入计划复核（第 3 轮 P2-8），不靠写口各自的拒绝
+    if (row.operation === 2 && row.orgId)
+      await assertNoLaterEstablishmentVersions(tx, tenantId, [], adjustment.effectiveDate, undefined, {
+        adjustOrgIds: [row.orgId],
+        carried: [],
+      });
     if (row.operation === 1) await createRow(tx, input, row, scope);
     else await adjustRow(tx, input, row);
     return 'done';

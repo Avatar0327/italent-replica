@@ -8,6 +8,7 @@
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
 import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
+import type { JudgedBasis } from './judged-basis.js';
 import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
@@ -29,7 +30,7 @@ import { trimmedForViewer } from './envelope.js';
 import { loadWorld } from './item-tree.js';
 import { loadItems, loadItemTrail, type OrgItem } from './items-store.js';
 import { audit, editable, loadAdjustment, type AdjustmentView, type WriteContext } from './service.js';
-import { approverReadable, type ReadableOrgs } from './later-versions.js';
+import { approverReadable, type ReadableObjects } from './later-versions.js';
 import { assertWhole } from './whole-check.js';
 import { authorizeTransferRows } from './transfer-access.js';
 
@@ -37,7 +38,7 @@ const NOT_FOUND = '组织调整申请不存在';
 const BUSINESS = { businessType: 'org_adjustment' } as const;
 
 /** 提交关口（提交 / 重提共用）：整单关口按库里的头与明细（whole-check）。暂存行不判基线、除被引用外不报问题。 */
-async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableOrgs) {
+async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableObjects) {
   await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now, readable);
 }
 
@@ -61,7 +62,7 @@ export async function submitAdjustment(
   ctx: WriteContext,
   id: string,
   fields: FieldAccess,
-  readable?: ReadableOrgs,
+  readable?: ReadableObjects,
 ) {
   const before = await editable(tx, ctx, id);
   await assertSubmittable(tx, ctx, before, readable);
@@ -202,17 +203,26 @@ export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: Tena
   await authorizeDetailRows(tx, deps, ctx, stored);
 }
 
-/** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列）；调动行另有 authorizeTransferRows。 */
+/**
+ * 首次提交时职位 / 编制行实际判过的依据（锚点 + 写字段，含复制补齐的字段）；随回执存下，重放按它用现权复核（DEC-1150 ⑥、
+ * DEC-1204 ⓐ）。行改绑、行删除、本单新增组织被删、来源职位清空字段之后，从当前行、组织树或来源版本都推不回首次判过的依据。
+ */
+export type AuthorizedBasis = readonly JudgedBasis[];
+
+/** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列），返回实际判过的依据；调动行另有 authorizeTransferRows。 */
 export async function authorizePositionAndEstablishmentRows(
   tx: Tx,
   deps: OwnerDeps,
   ctx: TenantContext,
   stored: AdjustmentView,
-) {
-  for (const after of await loadPositions(tx, ctx.tenantId, stored.id))
-    await authorizePosition(tx, deps, ctx, stored, { before: null, after });
-  for (const after of await loadEstablishments(tx, ctx.tenantId, stored.id))
-    await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after });
+): Promise<JudgedBasis[]> {
+  const positions = await loadPositions(tx, ctx.tenantId, stored.id);
+  const establishments = await loadEstablishments(tx, ctx.tenantId, stored.id);
+  const bases: JudgedBasis[] = [];
+  for (const after of positions) bases.push(await authorizePosition(tx, deps, ctx, stored, { before: null, after }));
+  for (const after of establishments)
+    bases.push(await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after }));
+  return bases;
 }
 
 /** 调动、职位、编制三类明细行一并重判；路由 9 整单校验与审批中心重提用。 */

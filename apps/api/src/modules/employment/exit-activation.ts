@@ -55,7 +55,7 @@ import {
   type VoidedApplication,
 } from './exit-void-applications.js';
 import { assertInternEndable } from './intern-eligibility.js';
-import { EMPTY_ACTOR, beginLanding, finishLanding, type RebuildActor } from './late-rebuild.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, rebuildMembersOf, type RebuildActor } from './late-rebuild.js';
 import { loadRetirementRequest, rederiveRetireType } from './retirement-application.js';
 import { createRetirementRehire } from './retirement-rehire.js';
 import { blockingPredecessors } from './linkage-dependency.js';
@@ -452,6 +452,7 @@ export async function activateIfDue(
   tx: Tx,
   ctx: EmploymentContext,
   businessId: string,
+  actor?: RebuildActor,
 ): Promise<ExitActivationResult | null> {
   const [head] = rowsOf<{ revision: number; effectiveDate: string }>(
     await tx.execute(sql`SELECT b.revision, p.effective_date::text AS "effectiveDate"
@@ -463,7 +464,8 @@ export async function activateIfDue(
   if (!head) throw new AppError('NOT_FOUND', '任职业务不存在');
   const planned = await loadPlannedEffectiveDate(tx, ctx.tenantId, businessId, head.effectiveDate);
   if (tenantLocalDate(ctx.now, ctx.timezone) < planned) return null;
-  return activateExit(tx, { ...ctx, expectedRevision: Number(head.revision) }, businessId, { trigger: 'approval' });
+  const scoped = { ...ctx, expectedRevision: Number(head.revision) };
+  return activateExit(tx, scoped, businessId, { trigger: 'approval', actor });
 }
 
 /**
@@ -537,12 +539,14 @@ export async function activateExit(
     const failure = activationFailureOf(error) ?? ruleRejection(error);
     if (!failure) throw error;
     Object.assign(business, saved);
+    // 完整拦路成员取门禁那条 SQL 的结果（随异常带出保存点），回滚后不重查：两条语句各有快照（F-036 §6.4，P2-8）
+    const members = rebuildMembersOf(error);
     await recordActivationAttempt(
       tx,
       ctx,
       item,
       { outcome: 'failed', trigger: options.trigger, ...failure },
-      { bumpRevision },
+      { bumpRevision, members },
     );
     return { outcome: 'failed', reason: failure.reason, detail: failure.detail };
   }
