@@ -213,7 +213,10 @@ it('第 4 轮 P2-3 复制的其余可写字段：有无隐藏引用一律复核�
   ];
   for (const field of fields) {
     for (const x of [absent, hidden]) x.w.access.deniedFields.add(field);
-    const [left, right] = await Promise.all([absent, hidden].map((x) => x.w.deleteItem(x.w.view.id, x.orgItemId)));
+    const [left, right] = await Promise.all([
+      absent.w.deleteItem(absent.w.view.id, absent.orgItemId),
+      hidden.w.deleteItem(hidden.w.view.id, hidden.orgItemId),
+    ]);
     expect(left.status, field).toBe(403);
     expect(right.status, field).toBe(403);
     expect(await left.text(), field).toBe(await right.text());
