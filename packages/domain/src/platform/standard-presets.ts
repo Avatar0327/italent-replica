@@ -211,11 +211,22 @@ const grant = (definition: ObjectDefinition) => {
     const updateOnly =
       definition.code === MODULE_OBJECTS.onboardingPreparation.code ||
       definition.code === MODULE_OBJECTS.onboardingMaterial.code;
-    return partial(
+    const preset = partial(
       definition,
       updateOnly ? ['update'] : ['create', 'update'],
       definition.buttons.map(({ code }) => code),
     );
+    // DEC-1218②：采集与材料的详情读取走对象查看，出厂身份无需通用详情按钮。
+    if (
+      definition.code === MODULE_OBJECTS.onboardingCollection.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code
+    ) {
+      return {
+        ...preset,
+        buttons: preset.buttons.filter((button) => button.buttonCode !== 'detail' || button.level !== 'list_row'),
+      };
+    }
+    return preset;
   }
   return READ_ONLY_OBJECTS.has(definition.code) ? readOnly(definition) : full(definition);
 };

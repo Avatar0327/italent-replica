@@ -1,11 +1,17 @@
 {
-  "reason": "A86（DEC-967 / DEC-1163）：移除三类 HR 对入职准备事项和入职材料对象多余的新增权。",
+  "reason": "A86（DEC-967 / DEC-1163 / DEC-1218）：移除三类 HR 的准备事项和材料新增权，以及采集和材料的通用详情按钮。",
   "add": [],
   "remove": [
+    "standard_hr_admin/TenantBase.OnboardingCollection/button:detail@list_row",
+    "standard_hr_admin/TenantBase.OnboardingMaterial/button:detail@list_row",
     "standard_hr_admin/TenantBase.OnboardingMaterial/op:create",
     "standard_hr_admin/TenantBase.OnboardingPreparation/op:create",
+    "standard_hr_specialist/TenantBase.OnboardingCollection/button:detail@list_row",
+    "standard_hr_specialist/TenantBase.OnboardingMaterial/button:detail@list_row",
     "standard_hr_specialist/TenantBase.OnboardingMaterial/op:create",
     "standard_hr_specialist/TenantBase.OnboardingPreparation/op:create",
+    "standard_org_system_admin/TenantBase.OnboardingCollection/button:detail@list_row",
+    "standard_org_system_admin/TenantBase.OnboardingMaterial/button:detail@list_row",
     "standard_org_system_admin/TenantBase.OnboardingMaterial/op:create",
     "standard_org_system_admin/TenantBase.OnboardingPreparation/op:create"
   ]
