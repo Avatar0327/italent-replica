@@ -181,13 +181,14 @@ const ORG_ROW_KEYS = ['name', 'code', 'shortName', 'displayOrder', 'personInChar
 
 /**
  * §6.3 “组织明细”行的提交 / 重提列：明细行写过的**组织对象**字段按新增 / 改组织重判 create / update 写权
- * （保存时判过，之后被收回的同样拒绝，F-087-A 〔10〕）。键取终态非空的字段，与保存载荷同一映射；连带行不是用户写的，不计。
+ * （F-087-A 〔10〕）。键取终态非空的字段；停用由执行器写 enabled=false。连带行不是用户写的，不计。
  */
 async function authorizeStoredOrgFields(tx: Tx, deps: OwnerDeps, ctx: TenantContext, items: readonly OrgItem[]) {
   for (const operation of ['create', 'update'] as const) {
     const rows = items.filter((row) => !row.cascadedFromItemId && (row.adjustType === 1) === (operation === 'create'));
     const keys = new Set<string>(rows.flatMap((row) => ORG_ROW_KEYS.filter((key) => row[key] !== null)));
     if (rows.some((row) => row.parentOrgId ?? row.parentItemId)) keys.add('parent');
+    if (rows.some((row) => row.adjustType === 3)) keys.add('enabled');
     await authorizeOrgFields(tx, deps, ctx, operation, [...keys]);
   }
 }

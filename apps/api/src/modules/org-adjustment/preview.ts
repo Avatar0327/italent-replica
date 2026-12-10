@@ -147,7 +147,11 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
     }
   }
   const roots = assemble(drafts, range, parentOf);
-  return { adjustmentId: head.id, effectiveDate: head.effectiveDate, roots };
+  return {
+    adjustmentId: head.id,
+    ...(canSee(disclosure.fields, 'effectiveDate') ? { effectiveDate: head.effectiveDate } : {}),
+    roots,
+  };
 }
 
 /**
