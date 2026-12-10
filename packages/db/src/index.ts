@@ -51,6 +51,7 @@ export {
   grantPlatformOperator,
   insertTenant,
   isActivePlatformOperator,
+  listActivePlatformOperators,
   type MembershipChange,
   type MembershipRegistration,
   type MembershipRevocation,
