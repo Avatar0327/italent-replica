@@ -11,8 +11,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
   ],
   'apps/api/src/modules/transfer/access.ts#requireHrTransferSources': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
     'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
@@ -34,8 +34,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/decide.ts#buttonResource',
   ],
   'apps/api/src/modules/transfer/access.ts#requireTransferSource': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeAllowsInTransaction',
     'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
@@ -52,9 +52,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/transfer/completion.ts#listCompletionTodos': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     '#openTodos',
   ],
   'apps/api/src/modules/transfer/completion.ts#openCompletion': [

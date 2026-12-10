@@ -131,7 +131,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/establishment/carried-scope.ts#deferredCarriedScope': [
     'apps/api/src/modules/approval/resolver.ts#isActiveAccount',
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/establishment/store.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#scopeAppOf',
     'apps/api/src/modules/permission/module-capacity-authorization.ts#capacityScopeChecks',
@@ -450,7 +450,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/exit-occupancy.ts#newlyOccupied',
   ],
   'apps/api/src/modules/establishment/projection-read.ts#visibleSources': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/establishment/store.ts#rowsOf',
   ],

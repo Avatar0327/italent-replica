@@ -111,10 +111,10 @@ export const GRAPH: Graph = {
     '#STALE_DEPARTED_FAILURE',
     '#pendingActivationState',
     '#publicDetails',
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/timeline.ts#operationKey',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/activation-store.ts#pendingActivationState': ['#pendingOrgAdjustmentLinkage'],
   'apps/api/src/modules/employment/activation-store.ts#pendingActivations': [
@@ -411,8 +411,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#assertRevision',
   ],
   'apps/api/src/modules/employment/assessment-store.ts#assessmentScopeSql': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/assessment-store.ts#auditAssessment': [
     '#ASSESSMENT_AUDIT_TYPE',
@@ -1288,10 +1288,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
-  'apps/api/src/modules/employment/context.ts#employmentCreator': [
-    'apps/api/src/modules/permission/scope-audit.ts#firstCreatorSql',
+  'apps/api/src/modules/employment/context.ts#employmentCreatorId': [
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
-  'apps/api/src/modules/employment/context.ts#employmentCreatorId': ['#employmentCreator'],
   'apps/api/src/modules/employment/context.ts#employmentRecordVisibleTo': [
     '#employmentCreatorId',
     'apps/api/src/modules/employment/visibility.ts#isEmploymentRecordVisible',
@@ -1308,7 +1307,6 @@ export const GRAPH: Graph = {
     '#EMPLOYMENT_OBJECT',
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
-  'apps/api/src/modules/employment/context.ts#hidePredecessors': ['#hidePredecessors'],
   'apps/api/src/modules/employment/context.ts#projectActivationFailures': [
     'apps/api/src/modules/employment/activation-store.ts#projectPairHint',
     '#projectActivationFailures',
@@ -1364,9 +1362,9 @@ export const GRAPH: Graph = {
     '#EMPLOYMENT_OBJECT',
     '#PROTOCOL_KEYS',
     '#failureProjection',
-    '#hidePredecessors',
     '#projectActivationFailures',
     '#withEmploymentFormNames',
+    'apps/api/src/modules/employment/record-intervals.ts#projectRestrictedEmploymentResponse',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
     'apps/api/src/modules/permission/module-access.ts#trimModuleResponse',
     'apps/api/src/modules/transfer/response-disclosure.ts#trimEmploymentManagerReferences',
@@ -1570,10 +1568,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/employees.ts#employeeQuery': [
     'apps/api/src/modules/avatar/references.ts#employeeAvatarSql',
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/fields.ts#businessDate',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/employees.ts#getEmployee': [
     '#employeeQuery',
@@ -2155,7 +2153,6 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
   ],
   'apps/api/src/modules/employment/entry-views.ts#listEntryView': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/employee-status.ts#ENTRY_KINDS',
     '#collectionJoin',
@@ -2165,6 +2162,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/read-model.ts#checkPage',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/onboarding/material-list.ts#materialStatusJoin',
     'apps/api/src/modules/onboarding/preparation-launch-read.ts#preparationStatusSql',
   ],
@@ -2213,11 +2211,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-account-store.ts#readAccountSettings',
   ],
   'apps/api/src/modules/employment/exit-account-routes.ts#route:GET /exit-account/tasks': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/context.ts#readContext',
     '#TASK_STATUSES',
     '#receipt',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/exit-account-routes.ts#route:GET /exit-account/tasks/:id': [
     'apps/api/src/modules/employment/context.ts#readContext',
@@ -2802,8 +2800,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/linkage/access.ts#authorizeLinkageWrite',
   ],
   'apps/api/src/modules/employment/exit-duty-transfer.ts#canReadPlanReferences': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'apps/api/src/modules/permission/module-access.ts#linkedObjectScope',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
@@ -2858,8 +2856,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/exit-gate.ts#assertHandoverEmployee': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
   ],
   'apps/api/src/modules/employment/exit-gate.ts#assertLastWorkDateNotBeforeEntry': [
@@ -2916,9 +2914,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-gate.ts#createPayload': ['#EXIT_CONTROL_KEYS'],
   'apps/api/src/modules/employment/exit-gate.ts#disclose': [
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     '#DISCLOSE_LIMIT',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
@@ -4005,11 +4003,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#candidates': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     '#LEAVE_SOURCE',
     '#SHOWN_DEPARTMENT',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/timeline.ts#plannedEffectiveDate',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/exit-queries.ts#filterFieldsOf': ['#EXIT_FILTER_DEPENDENCIES'],
@@ -4467,8 +4465,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/types.ts#BUSINESS_KINDS',
   ],
   'apps/api/src/modules/employment/exit-void-applications.ts#businessCreator': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/exit-void-applications.ts#hasCarriedAllocation': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -5302,10 +5300,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
   ],
   'apps/api/src/modules/employment/intern-views.ts#convertingQuery': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     '#filters',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/intern-views.ts#filters': [
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
@@ -5328,12 +5326,12 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
   'apps/api/src/modules/employment/intern-views.ts#recordQuery': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     '#filters',
     '#interningExtras',
     '#recordPredicate',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/employment/intern-views.ts#regularizedProbation': [
     'apps/api/src/modules/employment/probation.ts#resolveProbationInfo',
@@ -5805,7 +5803,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/write-service.ts#validateTransferReposition',
   ],
   'apps/api/src/modules/employment/late-window-visible.ts#businessVisibleSql': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/late-window-visible.ts#effectVisibleSql': [
@@ -6147,8 +6145,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/part-time.ts#partTimeServiceStatus',
   ],
   'apps/api/src/modules/employment/part-time/queries.ts#employeeColumns': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/part-time/queries.ts#filterPredicates': [
@@ -7405,13 +7403,13 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
   'apps/api/src/modules/employment/probation-views.ts#probationViewRows': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     'apps/api/src/modules/employment/employee-status.ts#ENTRY_LIKE_KINDS',
     '#filterPredicate',
     '#probationInfo',
     '#viewPredicate',
     'apps/api/src/modules/employment/probation.ts#cycleRegularization',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
   'apps/api/src/modules/employment/probation-views.ts#viewPredicate': [
@@ -7446,9 +7444,9 @@ export const GRAPH: Graph = {
     '#resolveProbationInfo',
   ],
   'apps/api/src/modules/employment/probation.ts#probationDetail': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     '#loadProbationCycle',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'packages/domain/src/employment/probation.ts#actualProbationEndDate',
   ],
@@ -7492,13 +7490,13 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/read-model.ts#listEmploymentRecordsByIds': ['#record', '#recordsQuery', '#rowsOf'],
   'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness': [
     'apps/api/src/modules/employment/activation-store.ts#activationSummary',
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
     '#loadEmploymentRecord',
     '#regularizationResultFields',
     '#rowsOf',
     '#snapshotFields',
     '#statusCode',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'packages/domain/src/employment/part-time-constants.ts#PART_TIME_KIND',
   ],
@@ -7506,7 +7504,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/read-model.ts#loadRegularizationResult': ['#rowsOf'],
   'apps/api/src/modules/employment/read-model.ts#record': ['#snapshotFields', '#statusCode'],
   'apps/api/src/modules/employment/read-model.ts#recordsQuery': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/read-model.ts#regularizationResultFields': ['#loadRegularizationResult'],
@@ -7680,18 +7678,32 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/record-events.ts#eventColumns': ['#TIMELINE_ALIAS'],
   'apps/api/src/modules/employment/record-events.ts#recordEventDueSql': ['#RECORD_CREATE_EVENT', '#eventColumns'],
+  'apps/api/src/modules/employment/record-intervals.ts#copyRestrictedResponse': [
+    '#copyRestrictedResponse',
+    '#isRecordNode',
+  ],
+  'apps/api/src/modules/employment/record-intervals.ts#isRecordNode': ['#intervalFields'],
+  'apps/api/src/modules/employment/record-intervals.ts#projectRestrictedEmploymentResponse': [
+    '#copyRestrictedResponse',
+    '#intervalFields',
+    '#projectTimelineSql',
+    '#visibleTimelineRows',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
+  'apps/api/src/modules/employment/record-intervals.ts#visibleTimelineRows': [
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
+  ],
   'apps/api/src/modules/employment/record-list.ts#WORKING_STATUSES': [
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
   'apps/api/src/modules/employment/record-list.ts#filterPredicates': ['#WORKING_STATUSES', '#likePattern'],
   'apps/api/src/modules/employment/record-list.ts#pageOfRecords': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
-    '#DEPARTMENT',
-    '#STATUS',
+    'apps/api/src/modules/employment/record-intervals.ts#projectTimelineSql',
+    'apps/api/src/modules/employment/record-intervals.ts#visibleTimelineRows',
     '#filterPredicates',
-    'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/record-list.ts#parseRecordListQuery': [
     '#SERVICE_TYPES',
@@ -8009,8 +8021,8 @@ export const GRAPH: Graph = {
     '#lockTask',
   ],
   'apps/api/src/modules/employment/rehire-match.ts#endedPeople': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/employment/rehire-match.ts#findRehireCandidates': ['#endedPeople'],
@@ -9019,11 +9031,11 @@ export const GRAPH: Graph = {
     '#RETIREMENT_SOURCE',
   ],
   'apps/api/src/modules/employment/retirement-views.ts#personCandidates': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     '#blockedByBill',
     '#dayEnd',
     '#personFilter',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
     'packages/domain/src/employment/employee-status.ts#EMPLOYEE_STATUS',
   ],
@@ -9804,6 +9816,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-gate.ts#isExitKind',
   ],
   'apps/api/src/modules/employment/types.ts#emptyPresetFields': ['#PRESET_FIELD_NAMES'],
+  'apps/api/src/modules/employment/visibility.ts#employmentCreator': [
+    'apps/api/src/modules/permission/scope-audit.ts#firstCreatorSql',
+  ],
   'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql': [
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],

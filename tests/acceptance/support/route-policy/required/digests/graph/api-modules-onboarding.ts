@@ -2054,8 +2054,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
   'apps/api/src/modules/onboarding/material-list.ts#materialEntryScope': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/context.ts#employmentScopePredicate',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
   ],
   'apps/api/src/modules/onboarding/material-list.ts#materialReadScope': [
     '#MATERIAL',
