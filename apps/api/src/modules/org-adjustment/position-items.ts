@@ -238,8 +238,29 @@ export async function positionReachable(
     (lists) => lists.flat(),
     unreachable,
   );
-  await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds }).catch(unreachable);
-  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, POSITION);
+  return (await anchorsReachable(tx, deps, ctx, view, POSITION, orgIds)) && reachable;
+}
+
+/**
+ * 按已确定的锚点组织判范围（组织对象范围 + 本对象数据范围）；范围外 404 折成 false。
+ * 重放用首次执行时存下的锚点调它，不从当前行或当前组织树重新解析（DEC-1150 ⑥：行改绑、行删除、上级改动后仍复核首次那一侧）。
+ */
+export async function anchorsReachable(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  objectCode: string,
+  orgIds: readonly string[],
+) {
+  let reachable = true;
+  await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds: [...orgIds] }).catch(
+    (error) => {
+      if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+      reachable = false;
+    },
+  );
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, objectCode);
   return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
 }
 

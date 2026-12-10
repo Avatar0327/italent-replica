@@ -7,8 +7,23 @@
  * - 审批结果：通过 → 2（执行状态保持 1 未执行，BE-10c 不写执行队列）、驳回 → 6、不同意 → 3、审批侧撤回 → 0。
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
-import { authorizeEstablishment, loadEstablishments, type EstablishmentRow } from './establishment-items.js';
-import { authorizePosition, loadPositions, type PositionRow } from './position-items.js';
+import {
+  authorizeEstablishment,
+  establishmentMissing,
+  establishmentOrganizations,
+  ESTABLISHMENT,
+  loadEstablishments,
+  type EstablishmentRow,
+} from './establishment-items.js';
+import {
+  anchorsReachable,
+  authorizePosition,
+  loadPositions,
+  POSITION,
+  positionMissing,
+  positionOrganizations,
+  type PositionRow,
+} from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
@@ -185,22 +200,30 @@ export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: Tena
 }
 
 /** 职位、编制两类明细行按“新建”口径逐行重判（§6.3 提交列）；调动行另有 authorizeTransferRows。 */
-/** 首次提交时授权过的职位 / 编制行；随回执存下，重放时按它复核（DEC-1150 ⑥）。 */
+/**
+ * 首次提交时授权过的职位 / 编制行，连同当时解析出的锚点组织（按行 ID）；随回执存下，重放时按它复核（DEC-1150 ⑥）。
+ * 锚点必须存下：行改绑、行删除、本单新增组织被删后，从当前行或组织树都解析不回首次判过的那一侧。
+ */
 export interface AuthorizedBasis {
   readonly positions: readonly PositionRow[];
   readonly establishments: readonly EstablishmentRow[];
+  readonly anchors?: Readonly<Record<string, readonly string[]>>;
 }
 
 export async function loadAuthorizedBasis(tx: Tx, tenantId: string, id: string): Promise<AuthorizedBasis> {
-  return {
-    positions: await loadPositions(tx, tenantId, id),
-    establishments: await loadEstablishments(tx, tenantId, id),
-  };
+  const view = await loadAdjustment(tx, tenantId, id);
+  if (!view) throw new AppError('NOT_FOUND', NOT_FOUND);
+  const positions = await loadPositions(tx, tenantId, id);
+  const establishments = await loadEstablishments(tx, tenantId, id);
+  const anchors: Record<string, readonly string[]> = {};
+  for (const row of positions) anchors[row.id] = await positionOrganizations(tx, row, view.effectiveDate);
+  for (const row of establishments) anchors[row.id] = await establishmentOrganizations(tx, row);
+  return { positions, establishments, anchors };
 }
 
 /**
- * 现存的职位 / 编制行按新建口径全量复核；重放时再把回执里首次授权过、现已不在的行（被撤回后级联删除等）补判写权：
- * 它们没有可读的锚点，只判按钮与对象字段写权（reached），免得删行后撤权的重放回放旧回执。
+ * 现存的职位 / 编制行按新建口径全量复核；重放时再把回执里首次授权过的每一行（不论现在还在不在、有没有改绑）
+ * 按首次的锚点与写字段补判：锚点组织按现权复核范围，字段按首次那一行补判写权，免得删行 / 改绑后撤权的重放回放旧回执。
  */
 export async function authorizePositionAndEstablishmentRows(
   tx: Tx,
@@ -213,12 +236,16 @@ export async function authorizePositionAndEstablishmentRows(
   const establishments = await loadEstablishments(tx, ctx.tenantId, stored.id);
   for (const after of positions) await authorizePosition(tx, deps, ctx, stored, { before: null, after });
   for (const after of establishments) await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after });
-  const gone = <T extends { id: string }>(rows: readonly T[] | undefined, now: readonly T[]) =>
-    (rows ?? []).filter((row) => !now.some((found) => found.id === row.id));
-  for (const after of gone(basis?.positions, positions))
+  for (const after of basis?.positions ?? []) {
+    const orgs = basis?.anchors?.[after.id];
+    if (orgs && !(await anchorsReachable(tx, deps, ctx, stored, POSITION, orgs))) throw positionMissing();
     await authorizePosition(tx, deps, ctx, stored, { before: null, after }, false, true);
-  for (const after of gone(basis?.establishments, establishments))
+  }
+  for (const after of basis?.establishments ?? []) {
+    const orgs = basis?.anchors?.[after.id];
+    if (orgs && !(await anchorsReachable(tx, deps, ctx, stored, ESTABLISHMENT, orgs))) throw establishmentMissing();
     await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after }, undefined, true);
+  }
 }
 
 /** 调动、职位、编制三类明细行一并重判；路由 9 整单校验与审批中心重提用。 */

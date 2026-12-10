@@ -14,13 +14,13 @@ import { rowsOf } from '../approval/context.js';
 import { readCapacity } from '../establishment/capacity-read.js';
 import { loadScheme } from '../establishment/schemes.js';
 import { invalid } from '../org/validation.js';
-import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
+import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeItem, type ItemAuthorization } from './access.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
-import { anchorOrg } from './position-items.js';
+import { anchorOrg, anchorsReachable } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -251,9 +251,7 @@ export async function establishmentReachable(
     after && items && establishmentOrganizations(tx, after, items.before),
   ]);
   const orgIds = (await Promise.all(sides.map(async (side) => (side ? await side.catch(unreachable) : [])))).flat();
-  await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds }).catch(unreachable);
-  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, ESTABLISHMENT);
-  return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
+  return (await anchorsReachable(tx, deps, ctx, view, ESTABLISHMENT, orgIds)) && reachable;
 }
 
 /** §6.3：保存时按“新建 / 调整”判编制对象写权与组织范围，叠加主对象字段写权与按钮；范围外 404 `ROW_NOT_FOUND`。`reached` = 已整批判过可达。 */

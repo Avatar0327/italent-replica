@@ -19,7 +19,10 @@ import {
   assertOneRowPerOrg,
   assertSingleOrg,
   authorizeEstablishment,
+  establishmentMissing,
+  establishmentOrganizations,
   establishmentReachable,
+  ESTABLISHMENT,
   establishmentPatch,
   establishmentPatchOf,
   persistEstablishment,
@@ -34,7 +37,11 @@ import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
 import {
+  anchorsReachable,
   authorizePosition,
+  positionMissing,
+  positionOrganizationsOf,
+  POSITION,
   positionReachable,
   loadPositions,
   persistPosition,
@@ -66,8 +73,14 @@ type Row = Readonly<Record<string, unknown>>;
 const ITEM_PREFIX = 'orgItems.';
 const POSITION_PREFIX = 'positionItems.';
 const ESTABLISHMENT_PREFIX = 'establishmentItems.';
-type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow };
-type EstablishmentEdit = { section: 'establishment'; before: EstablishmentRow; after: EstablishmentRow };
+/** `anchors` = 首次编辑实际判过的锚点组织；重放按它复核，不从当前组织树重新解析（DEC-1150 ⑥）。 */
+type PositionEdit = { section: 'position'; before: PositionRow; after: PositionRow; anchors?: readonly string[] };
+type EstablishmentEdit = {
+  section: 'establishment';
+  before: EstablishmentRow;
+  after: EstablishmentRow;
+  anchors?: readonly string[];
+};
 type EditRecord = ApproverEditRecord | PositionEdit | EstablishmentEdit;
 const TRANSFER_PREFIX = 'transferItems.';
 /** 审批中可改的调动明细列；员工 / 联动区块（合同、职责转交、调薪、试岗）不在审批中改，要改请驳回后由申请人改。 */
@@ -224,7 +237,12 @@ async function checkPositionBatch(
   for (const edit of edits) await authorizePosition(tx, approverDeps(ctx), ctx, view, edit, true, true, items);
   for (const edit of edits) {
     await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
-    ctx.editRecords?.push(edit);
+    const sides = [
+      { row: edit.before, items: items.before },
+      { row: edit.after, items: items.after },
+    ];
+    const anchors = (await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate)).flat();
+    ctx.editRecords?.push({ ...edit, anchors });
   }
 }
 
@@ -257,9 +275,9 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
-  const { edits: positionEdits, missing: positionMissing } = planPositionEdits(world, fields);
+  const { edits: positionEdits, missing: positionRowsMissing } = planPositionEdits(world, fields);
   const candidate = { ...world, items: planned.items, positions: revisedRows(world.positions, positionEdits, 'after') };
-  await checkPositionBatch(tx, ctx, next, candidate, positionEdits, positionMissing, {
+  await checkPositionBatch(tx, ctx, next, candidate, positionEdits, positionRowsMissing, {
     before: world.items,
     after: planned.items,
   });
@@ -278,7 +296,16 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
       assertOneRowPerOrg(candidate.establishments, edit.after);
       await validateEstablishment(tx, candidate, edit.after);
     }, 'establishmentItems');
-  ctx.editRecords?.push(...establishmentEdits);
+  for (const edit of establishmentEdits) {
+    const anchors = (
+      await Promise.all([
+        establishmentOrganizations(tx, edit.before, items.before),
+        establishmentOrganizations(tx, edit.after, items.after),
+        establishmentOrganizations(tx, edit.after, items.before),
+      ])
+    ).flat();
+    ctx.editRecords?.push({ ...edit, anchors });
+  }
   const beforeWorld = { ...world, view };
   const base = { tenantId: ctx.tenantId, userId: ctx.userId, timezone: ctx.timezone };
   const gate = transferGate(approverDeps(ctx), base, 'current_approver', { before: beforeWorld, after: candidate });
@@ -493,9 +520,17 @@ export async function replayApproverEdit(
         after: { positions: revisedRows(current, positions, 'after') },
       };
       await rejudgeApproverEdits(tx, approverDeps(ctx), base, view, transfers, sides);
-      for (const record of positions) await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
-      for (const record of establishments)
+      for (const record of positions) {
+        if (record.anchors && !(await anchorsReachable(tx, approverDeps(ctx), base, view, POSITION, record.anchors)))
+          throw positionMissing();
+        await authorizePosition(tx, approverDeps(ctx), base, view, record, true);
+      }
+      for (const record of establishments) {
+        const orgs = record.anchors;
+        if (orgs && !(await anchorsReachable(tx, approverDeps(ctx), base, view, ESTABLISHMENT, orgs)))
+          throw establishmentMissing();
         await authorizeEstablishment(tx, approverDeps(ctx), base, view, record, [OBJECT, ...HEAD_BUTTONS.approve]);
+      }
     },
     id,
   );
