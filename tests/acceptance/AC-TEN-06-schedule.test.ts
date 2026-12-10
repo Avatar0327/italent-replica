@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -16,7 +15,14 @@ import { join } from 'node:path';
 import { exportTenantBackup, getTenant, sealBackup, sql, tenants, users, withPlatform } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { apiDir, connectedRoleIsRestricted, repoRoot, rowsOf, runPlatformCli } from './support/jia3-deploy.js';
+import {
+  apiDir,
+  connectedRoleIsRestricted,
+  repoRoot,
+  rowsOf,
+  runNodeAsync,
+  runPlatformCli,
+} from './support/jia3-deploy.js';
 import { provisioned, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
@@ -150,7 +156,8 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
       `
       const { appendFileSync, readFileSync } = require('node:fs');
       const [file, object] = process.argv.slice(2);
-      if (process.env.BACKUP_ENCRYPTION_KEY || process.env.DATABASE_URL) process.exit(2);
+      const hidden = ['BACKUP_ENCRYPTION_KEY', 'DATABASE_URL', 'APP_DATABASE_URL'];
+      if (hidden.some(name => process.env[name])) process.exit(2);
       if (readFileSync(file).subarray(0, 4).toString() !== 'ITB1') process.exit(3);
       appendFileSync(process.env.DRILL_TEST_UPLOAD_LOG, object + '\\n');
       if (object.startsWith(process.env.DRILL_TEST_FAIL_TENANT)) process.exit(4);
@@ -160,6 +167,7 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
     const result = runPlatformCli(['backup-all'], {
       ...backupEnv,
       DATABASE_URL: liveUrl,
+      APP_DATABASE_URL: 'should-not-inherit',
       TENANT_BACKUP_UPLOAD_COMMAND: upload,
       DRILL_TEST_UPLOAD_LOG: log,
       DRILL_TEST_FAIL_TENANT: first,
@@ -230,7 +238,8 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
         const { spawnSync } = require('node:child_process');
         const db = process.env.DRILL_TEST_CHECK_URL;
         if (db) {
-          const r = spawnSync(process.execPath, ['scripts/check-deploy-target.mjs', '--phase=post-restore', '--app-role=app'],
+          const args = ['scripts/check-deploy-target.mjs', '--phase=post-restore', '--app-role=app'];
+          const r = spawnSync(process.execPath, args,
             { cwd: process.env.DRILL_TEST_REPO, env: { ...process.env, DATABASE_URL: db } });
           process.exitCode = r.status ?? 1;
         }
@@ -238,40 +247,34 @@ describe('AC-TEN-06-schedule 备份运维命令', { timeout: 120_000 }, () => {
       );
       const targetUrl = await urlFor(target.db, pg!);
       const check = process.env.JIA4B_TEST_CHECK_URL;
-      const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(
-          process.execPath,
-          [
-            '--conditions=@italent/source',
-            '--import',
-            'tsx',
-            'src/ops/platform-cli.ts',
-            'drill',
-            '--tenant',
-            tenantA,
-            '--witness-tenant',
-            tenantB,
-            '--verify-command',
-            verify,
-            '--probe-command',
-            probe,
-          ],
-          {
-            cwd: apiDir,
-            env: {
-              ...process.env,
-              ...backupEnv,
-              DATABASE_URL: liveUrl,
-              TARGET_DATABASE_URL: targetUrl,
-              DRILL_TEST_TENANT_B: tenantB,
-              DRILL_TEST_B_ORIGIN: `http://127.0.0.1:${addr.port}`,
-              DRILL_TEST_CHECK_URL: check ? checkUrlForTarget(check, targetUrl) : '',
-              DRILL_TEST_REPO: repoRoot,
-            },
-          },
-          (err, stdout, stderr) => resolve({ status: err ? Number(err.code) : 0, stdout, stderr }),
-        );
-      });
+      const result = await runNodeAsync(
+        [
+          '--conditions=@italent/source',
+          '--import',
+          'tsx',
+          'src/ops/platform-cli.ts',
+          'drill',
+          '--tenant',
+          tenantA,
+          '--witness-tenant',
+          tenantB,
+          '--verify-command',
+          verify,
+          '--probe-command',
+          probe,
+        ],
+        {
+          ...backupEnv,
+          DATABASE_URL: liveUrl,
+          TARGET_DATABASE_URL: targetUrl,
+          DRILL_TEST_TENANT_B: tenantB,
+          DRILL_TEST_B_ORIGIN: `http://127.0.0.1:${addr.port}`,
+          DRILL_TEST_CHECK_URL: check ? checkUrlForTarget(check, targetUrl) : '',
+          DRILL_TEST_REPO: repoRoot,
+        },
+        '',
+        apiDir,
+      );
       expect(result.status, result.stderr || result.stdout).toBe(0);
       expect(parse(result.stdout)).toMatchObject({
         ok: true,
