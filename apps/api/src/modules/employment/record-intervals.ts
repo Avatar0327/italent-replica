@@ -92,16 +92,16 @@ export async function projectRestrictedEmploymentResponse(
   const employees = [...new Set(records.map(({ employeeId }) => employeeId))];
   const ids = `{${records.map(({ id }) => id).join(',')}}`;
   const timeline = projectTimelineSql(visibleTimelineRows(ctx.tenantId, ctx.scope, employees), asOf, true);
-  const result = await withTenant(db, ctx.tenantId, (tx) =>
-    tx.execute<ProjectedRow>(sql`
+  const rows = (await withTenant(db, ctx.tenantId, (tx) =>
+    tx.execute(sql`
       SELECT id,start_date::text AS "startDate",stop_date AS "stopDate",
         is_current AS "isCurrent",is_latest AS "isLatest",is_inserted AS "isInserted"
       FROM (${timeline}) projected WHERE id=ANY(${ids}::uuid[])
     `),
-  );
-  const rows = new Map((Array.isArray(result) ? result : result.rows).map((row) => [row.id, row]));
+  )) as ProjectedRow[] | { rows: ProjectedRow[] };
+  const byId = new Map((Array.isArray(rows) ? rows : rows.rows).map((row) => [row.id, row]));
   for (const record of records) {
-    const stored = rows.get(record.id);
+    const stored = byId.get(record.id);
     // 同单例外或缓存回执可以持有单条快照。缺少同日起点的可见轨迹时，只从获准返回的起点投影。
     const metadata =
       stored?.startDate === record.effectiveDate
