@@ -87,6 +87,11 @@ export async function establishmentCommand(c: Context<TenantEnv>, deps: TenantRo
             orgIds: [],
           });
       },
+      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404（后者在 before 已拒），不能一个 409 一个 404（P2-6）
+      conflicted: async (tx) => {
+        if (itemId && !(await loadEstablishments(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
+          throw establishmentMissing();
+      },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);

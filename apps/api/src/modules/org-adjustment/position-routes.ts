@@ -69,6 +69,11 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
         if (row)
           await authorizePosition(tx, deps, ctx, view, { before: row, after: operation === 'delete' ? null : row });
       },
+      // 键已被别的请求占用：目标行不存在与范围外真实行同为 404（后者在 before 已拒），不能一个 409 一个 404（P2-6）
+      conflicted: async (tx) => {
+        if (itemId && !(await loadPositions(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
+          throw positionMissing();
+      },
       replayed: async (tx, receipt) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
@@ -77,6 +82,9 @@ export async function positionCommand(c: Context<TenantEnv>, deps: TenantRouteDe
     },
     execute: async (tx, commandId) => {
       const write = { ...ctx, commandId };
+      // 行不存在先于版本冲突判 404，与范围外真实行（before 已 404）同形，陌生 ID 不得先走到 409（P2-6）
+      if (itemId && !(await loadPositions(tx, ctx.tenantId, id)).some((row) => row.id === itemId))
+        throw positionMissing();
       const view = await editable(tx, write, id);
       const world = await loadWorld(tx, ctx.tenantId, view);
       const before = itemId ? (world.positions.find((row) => row.id === itemId) ?? null) : null;
