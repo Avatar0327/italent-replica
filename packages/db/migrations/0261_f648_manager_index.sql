@@ -1,0 +1,3 @@
+CREATE INDEX "org_versions_person_in_charge" ON "org_versions" USING btree ("tenant_id","person_in_charge_id","org_id") WHERE "org_versions"."person_in_charge_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "employment_payload_versions_snapshot_direct_manager" ON "employment_payload_versions" USING btree ("tenant_id","direct_manager_id","business_id") WHERE "employment_payload_versions"."is_record_snapshot" AND "employment_payload_versions"."direct_manager_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "employment_records_direct_manager" ON "employment_records" USING btree ("tenant_id","direct_manager_id") WHERE "employment_records"."direct_manager_id" IS NOT NULL;

@@ -475,6 +475,10 @@ export const employmentPayloadVersions = pgTable(
     index('employment_payload_versions_latest_snapshot')
       .on(t.tenantId, t.businessId, t.versionNo.desc())
       .where(sql`${t.isRecordSnapshot}`),
+    // F-648 第 7 轮：负责人身份判定先按“直线经理 = X”取候选记录，再核对候选的当前快照，工作量只随 X 自己的下属数增长
+    index('employment_payload_versions_snapshot_direct_manager')
+      .on(t.tenantId, t.directManagerId, t.businessId)
+      .where(sql`${t.isRecordSnapshot} AND ${t.directManagerId} IS NOT NULL`),
     foreignKey({
       name: 'employment_payload_versions_business_fk',
       columns: [t.tenantId, t.employeeId, t.businessId],
@@ -606,6 +610,10 @@ export const employmentRecords = pgTable(
     unique('employment_records_employee_staff').on(t.tenantId, t.employeeId, t.id, t.staffId),
     unique('employment_records_employee_start_id').on(t.tenantId, t.employeeId, t.id, t.startDate),
     index('employment_records_position_start').on(t.tenantId, t.positionId, t.startDate, t.employeeId),
+    // F-648 第 7 轮：同上，任职记录自身的直线经理（无快照时的有效值）
+    index('employment_records_direct_manager')
+      .on(t.tenantId, t.directManagerId)
+      .where(sql`${t.directManagerId} IS NOT NULL`),
     foreignKey({
       name: 'employment_records_payload_fk',
       columns: [t.tenantId, t.employeeId, t.id, t.payloadVersionId],

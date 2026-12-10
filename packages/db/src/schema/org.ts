@@ -96,6 +96,10 @@ export const orgVersions = pgTable(
       foreignColumns: [orgVersions.tenantId, orgVersions.orgId, orgVersions.id],
     }),
     index('org_versions_tenant_as_of').on(t.tenantId, t.orgId, t.startDate, t.versionNo),
+    // F-648 第 7 轮：负责人身份判定先按“负责人 = X”取候选组织，再核对各候选组织的最新版本
+    index('org_versions_person_in_charge')
+      .on(t.tenantId, t.personInChargeId, t.orgId)
+      .where(sql`${t.personInChargeId} IS NOT NULL`),
     check('org_versions_name_nonempty', sql`btrim(${t.name}) <> ''`),
     check('org_versions_code_nonempty', sql`btrim(${t.code}) <> ''`),
     check('org_versions_version_positive', sql`${t.versionNo} > 0`),

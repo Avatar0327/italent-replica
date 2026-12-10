@@ -1828,6 +1828,13 @@
       "when": 1796826964304,
       "tag": "0260_f648_link_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 261,
+      "version": "7",
+      "when": 1796868503545,
+      "tag": "0261_f648_manager_index",
+      "breakpoints": true
     }
   ]
 }
