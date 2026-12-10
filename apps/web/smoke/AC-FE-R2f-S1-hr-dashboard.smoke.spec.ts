@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { HR_DASHBOARD_INDICATORS } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, tenant, test } from './fixtures.js';
+import { boardExportPath, expectBoardDownload, exportAction } from './board-detail-export.js';
 
 const overviewPath = /\/api\/tenant\/analytics\/hr-dashboard(?:\?|$)/;
 const detailPath = /\/api\/tenant\/analytics\/hr-dashboard\/indicators\//;
@@ -77,7 +78,7 @@ test('AC-FE-R2f-01 单授 B48 从数据分析进入，根页只打开已交付�
   await expect(page.getByText('页面或记录不存在')).toBeVisible();
 });
 
-test('AC-FE-R2f-02 23 码按序展示，应用时点分页与 Offer 详情保持已应用条件', async ({ page }) => {
+test('AC-FE-R2f-02 / AC-HA-F547-09 23 码按序展示，应用时点分页与 Offer 详情保持已应用条件', async ({ page }) => {
   const paths: string[] = [];
   await page.route(detailPath, (route) => {
     const url = new URL(route.request().url());
@@ -107,6 +108,71 @@ test('AC-FE-R2f-02 23 码按序展示，应用时点分页与 Offer 详情保持
     `offerPending?asOf=${appliedDay}&page=1&pageSize=20`,
     `offerPending?asOf=${appliedDay}&page=2&pageSize=20`,
   ]);
+  await expectBoardDownload(page, drawer, `hr-dashboard-offerPending-${appliedDay}.csv`, { asOf: appliedDay });
+});
+
+test('AC-HA-F547-09 仅成功详情可导出，超限无文件，关闭后迟到 CSV 不保存', async ({ page }) => {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) Reflect.set(window, 'savedBoardFile', this.download);
+    };
+    window.fetch = async (input, options) => {
+      const response = await fetch(input, options);
+      if (String(input).includes('/export?') && response.ok) {
+        const blob = response.blob.bind(response);
+        response.blob = async () => {
+          const file = await blob();
+          await new Promise<void>((resolve) => Reflect.set(window, 'releaseBoardFile', resolve));
+          return file;
+        };
+      }
+      return response;
+    };
+  });
+  let allowDetail!: () => void;
+  const heldDetail = new Promise<void>((resolve) => {
+    allowDetail = resolve;
+  });
+  await page.route(detailPath, async (route) => {
+    await heldDetail;
+    return route.fulfill({ json: detail(route, '合成明细') });
+  });
+  let exports = 0;
+  await page.route(boardExportPath, (route) => {
+    expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+    return ++exports === 1
+      ? route.fulfill({
+          status: 422,
+          json: {
+            error: { code: 'VALIDATION_FAILED', details: { reason: 'EXPORT_ROW_LIMIT', limit: 10000, total: 10001 } },
+          },
+        })
+      : route.fulfill({ contentType: 'text/csv', body: '\ufeff明细行 ID\r\n合成明细\r\n' });
+  });
+  await page.goto('/hr-dashboard/management');
+  await detailButton(page).click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer).toBeVisible();
+  await expect(exportAction(drawer)).toHaveCount(0);
+  allowDetail();
+  await expect(exportAction(drawer)).toBeVisible({ timeout: 5000 });
+  await exportAction(drawer).click();
+  await expect(drawer.getByText('导出最多 10000 行，请缩小筛选范围')).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, 'savedBoardFile'))).toBeUndefined();
+
+  await exportAction(drawer).click();
+  await expect(exportAction(drawer)).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'releaseBoardFile'))).toBe('function');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(drawer).toHaveCount(0);
+  const saved = await page.evaluate(async () => {
+    Reflect.get(window, 'releaseBoardFile')();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    return Reflect.get(window, 'savedBoardFile');
+  });
+  expect(saved).toBeUndefined();
+  expect(exports).toBe(2);
 });
 
 test('AC-FE-R2f-11 空范围禁用详情，有范围的真实零值可查空明细', async ({ page }) => {

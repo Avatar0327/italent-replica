@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { HR_MOVEMENT_COMPONENTS, HR_MOVEMENT_OBJECT, HR_STRUCTURE_OBJECT, movementMonths } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, test } from './fixtures.js';
+import { expectBoardDownload } from './board-detail-export.js';
 
 const overview = /\/analytics\/hr-movement(?:\?|$)/;
 const details = /\/analytics\/hr-movement\/components\//;
@@ -49,7 +50,7 @@ function board(asOf = today, hasDataPermission = true, count = 24) {
     '6.29': parts,
     '6.30': parts,
     '6.31': [{ key: 'under6m', label: prefix + '司龄', count }],
-    '6.32': [{ key: child, label: prefix + '仅有未转正短司龄离职实习生的部门', count: 1, ratio: 1 }],
+    '6.32': [{ key: child, label: prefix + '短司龄离职正式员工的部门', count: 1, ratio: 1 }],
     '3.1.36': Array.from({ length: 21 }, (_, index) => ({
       key: index === 20 ? capacity : `10000000-0000-4000-8010-${String(index).padStart(12, '0')}`,
       orgId: index === 20 ? child : root,
@@ -216,7 +217,7 @@ test('AC-FE-R2f-01 B50 单授权入口、无权和未知后缀', async ({ page }
   expect(forbidden).toEqual([]);
 });
 
-test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', async ({ page }) => {
+test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和独立编制', async ({ page }) => {
   const queries: URL[] = [];
   const calls: URL[] = [];
   await page.route(overview, (route) => {
@@ -226,7 +227,7 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await page.route(details, (route) => {
     const url = new URL(route.request().url());
     calls.push(url);
-    if (url.pathname.endsWith('/6.32') || !url.searchParams.has('group')) return route.fulfill({ status: 400 });
+    if (!url.searchParams.has('group')) return route.fulfill({ status: 400 });
     return route.fulfill({ json: detail(route) });
   });
   await page.goto('/hr-dashboard/movement');
@@ -243,10 +244,10 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await expect(page.getByText(/部门 ZZ_FER2F_S3_部门（包含下级）/)).toBeVisible();
   expect(Object.fromEntries(queries[1]!.searchParams)).toEqual({ asOf: today, departmentId: root });
 
-  const suppressed = card(page, '6.32');
-  await expect(suppressed.getByText('统计口径暂不可用', { exact: true })).toBeVisible();
-  await expect(suppressed.getByText(/^(1|100%|共 1 人)$/)).toHaveCount(0);
-  await expect(suppressed.getByRole('button')).toHaveCount(0);
+  const shortTenure = card(page, '6.32');
+  await expect(shortTenure.getByText('共 1 人', { exact: true })).toBeVisible();
+  const shortTenurePoint = shortTenure.getByRole('button', { name: /查看详情.*短司龄离职正式员工.*100%/ });
+  await expect(shortTenurePoint).toBeVisible({ timeout: 5000 });
   await expect(card(page, '6.28').getByText('13.08%', { exact: true })).toBeVisible();
 
   const drawer = page.getByRole('dialog');
@@ -266,6 +267,15 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await expect(drawer.getByText(prefix + 'row_2')).toBeVisible();
   await close();
 
+  await shortTenurePoint.click();
+  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
+  await expectBoardDownload(page, drawer, 'hr-movement-6.32-2026-10-27.csv', {
+    asOf: '2026-10-27',
+    departmentId: root,
+    group: child,
+  });
+  await close();
+
   await card(page, '6.28')
     .getByRole('button', { name: /查看详情.*2026-02.*13\.08%/ })
     .click();
@@ -276,6 +286,11 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
     .getByRole('button', { name: /查看详情.*ZZ_FER2F_S3_原因/ })
     .click();
   await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
+  await expectBoardDownload(page, drawer, 'hr-movement-6.29-2026-10-27.csv', {
+    asOf: '2026-10-27',
+    departmentId: root,
+    group: reason,
+  });
   await close();
 
   const table = card(page, '3.1.36');
@@ -291,6 +306,7 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
     [
       ['6.26', 'exit:2026-02', '1'],
       ['6.26', 'exit:2026-02', '2'],
+      ['6.32', child, '1'],
       ['6.28', '2026-02', '1'],
       ['6.29', reason, '1'],
       ['3.1.36', capacity, '1'],
