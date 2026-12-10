@@ -115,6 +115,75 @@ describe.skipIf(testDbMode() !== 'pg')('AC-PLAT-F632 事务内连接被服务端
     expect(await settle(db.execute(sql`select 1 as x`), 3_000)).toEqual({ state: 'ok', value: [{ x: 1 }] });
   });
 
+  it.each(['顶层', '保存点'])(
+    '连接正常时%s抛 ECONNRESET：原样返回、实际回滚且连接池可复用',
+    async (scope) => {
+      const { db } = open(1);
+      const observer = open(1).db;
+      const business = Object.assign(new Error('external service failure'), { code: 'ECONNRESET' });
+      let pid: number | undefined;
+      const fail = async (tx: DbHandle['db']) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(pg_backend_pid(), 632)`);
+        throw business;
+      };
+
+      try {
+        const outcome = await settle(
+          db.transaction(async (tx) => {
+            pid = await backendPid(tx);
+            return scope === '顶层' ? fail(tx) : tx.transaction(fail);
+          }),
+          3_000,
+        );
+        expect.soft(outcome.state).toBe('error');
+        if (outcome.state === 'error') expect.soft(outcome.error).toBe(business);
+        const activity = await observer.execute(sql`
+        select state, exists (
+          select 1 from pg_locks where pid = ${pid} and locktype = 'advisory' and granted
+        ) as locked
+        from pg_stat_activity where pid = ${pid}
+      `);
+        expect.soft([...activity]).toEqual([{ state: 'idle', locked: false }]);
+        expect(await settle(backendPid(db), 3_000)).toEqual({ state: 'ok', value: pid });
+      } finally {
+        if (pid !== undefined) await observer.execute(sql`select pg_terminate_backend(${pid})`);
+      }
+    },
+    15_000,
+  );
+
+  it('外层捕获保存点的 ECONNRESET 后能继续查询并提交', async () => {
+    const { db } = open(1);
+    const business = Object.assign(new Error('external service failure'), { code: 'ECONNRESET' });
+    let pid: number | undefined;
+
+    try {
+      const outcome = await settle(
+        db.transaction(async (tx) => {
+          pid = await backendPid(tx);
+          await expect(
+            tx.transaction(async (inner) => {
+              await inner.execute(sql`select pg_advisory_xact_lock(pg_backend_pid(), 632)`);
+              throw business;
+            }),
+          ).rejects.toBe(business);
+          const locks = await tx.execute(sql`
+            select exists (
+              select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
+            ) as locked
+          `);
+          expect([...locks]).toEqual([{ locked: false }]);
+          return '已提交';
+        }),
+        7_000,
+      );
+      expect(outcome).toEqual({ state: 'ok', value: '已提交' });
+      expect(await settle(backendPid(db), 3_000)).toEqual({ state: 'ok', value: pid });
+    } finally {
+      if (pid !== undefined) await terminate(pid);
+    }
+  }, 15_000);
+
   it('rollback 发出后服务端不再应答（网络冻结）：请求在限定时间内以回调的原始错误返回', async () => {
     const target = new URL(url);
     const sockets: Socket[] = [];
