@@ -12430,7 +12430,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'packages/domain/src/platform/standard-presets.ts#SUCCESSION_PROFILES': ['a5613770c6af', 'b354f94e23e2'],
   'packages/domain/src/platform/standard-presets.ts#fieldSubset': ['4af34db96afd', '8536735fe5bb'],
   'packages/domain/src/platform/standard-presets.ts#full': ['02a3cdb435db', '96ddea982d31'],
-  'packages/domain/src/platform/standard-presets.ts#grant': ['1b2e8db1ef7e', 'ad94ec805207'],
+  'packages/domain/src/platform/standard-presets.ts#grant': ['705af92a4b13', '024bbd93d411'],
   'packages/domain/src/platform/standard-presets.ts#partial': ['430d400107a1', '7f3d20111a68'],
   'packages/domain/src/platform/standard-presets.ts#readOnly': ['f2bd11679112', 'e3b0c44298fc'],
   'packages/domain/src/platform/standard-presets.ts#succession': ['c1c0431522dc', '2124c3303cc6'],
