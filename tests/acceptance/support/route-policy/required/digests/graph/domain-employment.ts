@@ -156,7 +156,11 @@ export const GRAPH: Graph = {
   'packages/domain/src/employment/exit.ts#EXIT_FORM_FIELDS': ['#EXIT_BLACKLIST_DETAIL_FIELDS', '#EXIT_REQUEST_FIELDS'],
   'packages/domain/src/employment/exit.ts#buttonsOf': ['#EXIT_BUTTONS', '#RETIREMENT_BUTTONS'],
   'packages/domain/src/employment/field-origins.ts#TRUSTED_ORIGIN_KINDS': ['#KINDS_TRUSTED_ON_JOB_FIELDS'],
-  'packages/domain/src/employment/field-origins.ts#applyRow': ['#FORM_DEPENDENCY_RESET', '#isPolicy'],
+  'packages/domain/src/employment/field-origins.ts#applyRow': [
+    '#FORM_DEPENDENCY_RESET',
+    '#INFLIGHT_WITHDRAWAL',
+    '#isPolicy',
+  ],
   'packages/domain/src/employment/field-origins.ts#changedInputFields': ['#equalInputValue', '#inputEntries'],
   'packages/domain/src/employment/field-origins.ts#createOriginFold': ['#applyRow', '#effectiveOrigin'],
   'packages/domain/src/employment/field-origins.ts#effectiveOrigin': ['#valueRows'],
@@ -205,7 +209,8 @@ export const GRAPH: Graph = {
     '#settleChain',
     '#skipsWholeRecord',
   ],
-  'packages/domain/src/employment/late-rebuild-plan.ts#sameAsLive': ['#same'],
+  'packages/domain/src/employment/late-rebuild-plan.ts#sameAsLive': ['#same', '#samePropagationHits'],
+  'packages/domain/src/employment/late-rebuild-plan.ts#samePropagationHits': ['#same'],
   'packages/domain/src/employment/late-rebuild-plan.ts#settleChain': [
     '#dropFieldOrigins',
     '#dropStalePropagation',

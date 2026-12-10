@@ -5254,7 +5254,14 @@
       "module": "command-result",
       "primitives": {
         "guard": [
-          "command.result.registered"
+          "command.result.registered",
+          "command.result.retryActivation"
+        ],
+        "scope": [
+          "employment scope",
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
         ]
       }
     },

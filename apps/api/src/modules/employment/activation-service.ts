@@ -30,6 +30,7 @@ import {
 } from './activation-store.js';
 import { blockingPredecessors } from './linkage-dependency.js';
 import { lockEmploymentEmployee } from './record-store.js';
+import { retryNotPending } from './late-termination-disclosure.js';
 import { retireRehireActivationDecision } from './retire-rehire-eligibility.js';
 import type { EmploymentContext } from './types.js';
 
@@ -203,7 +204,7 @@ export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId
   await lockTransferParticipants(tx, ctx, employeeId);
   await lockEmploymentEmployee(tx, ctx, employeeId);
   const { item, before } = await activationPredecessors(tx, ctx, employeeId, businessId);
-  if (!item) throw new AppError('CONFLICT', '只有审批通过、尚未生效的申请可以重试生效', { reason: 'NOT_PENDING' });
+  if (!item) throw retryNotPending();
   if (item.revision !== ctx.expectedRevision)
     throw new AppError('REVISION_CONFLICT', '任职数据已变更，请刷新后显式重提', {
       expected: ctx.expectedRevision,

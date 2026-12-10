@@ -19,7 +19,12 @@ export async function sequenceScene(
     /** 入职时的工作地。 */
     hirePlace?: string;
     /** L 显式写入的其它字段（覆盖默认值）。 */
-    lateFields?: (ids: { orgId: string; positionP1: string; positionP2: string }) => Record<string, unknown>;
+    lateFields?: (ids: {
+      orgId: string;
+      positionP1: string;
+      positionP2: string;
+      postY: string;
+    }) => Record<string, unknown>;
   } = {},
 ) {
   const w = await orgPeopleWorld(db, label);
@@ -56,7 +61,12 @@ export async function sequenceScene(
         ...(options.lateKeepsPosition ? { positionId: positionP1.id } : {}),
         // lateKeepsPost：L 显式写入原职务，落地时不继承 HR 换上的新职务，O2 只能靠重放传播命令才换成新职务。
         ...(options.lateKeepsPost ? { postId: postX.id } : {}),
-        ...options.lateFields?.({ orgId: org.id, positionP1: positionP1.id, positionP2: positionP2.id }),
+        ...options.lateFields?.({
+          orgId: org.id,
+          positionP1: positionP1.id,
+          positionP2: positionP2.id,
+          postY: postY.id,
+        }),
       },
     },
     await revision(),

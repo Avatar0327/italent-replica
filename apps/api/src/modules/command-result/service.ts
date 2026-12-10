@@ -60,6 +60,7 @@ export async function readOwnCommandResult(
   ctx: TenantContext,
   commandId: string,
   deps?: CommandResultDeps,
+  authorizeLedger?: (commandType: string | null, body: unknown) => Promise<void>,
 ): Promise<OwnCommandResult | RegisteredResult | undefined> {
   // 先取锁再读台账，避免并发提交刚落库、回查却选中旧的回滚证据。拿不到锁仍可返回已有的权威台账。
   const idle = await tryAdvisoryLock(tx, ...commandExecutionKey(ctx.tenantId, ctx.userId, commandId));
@@ -69,6 +70,7 @@ export async function readOwnCommandResult(
     .where(and(eq(commandLedger.tenantId, ctx.tenantId), eq(commandLedger.commandId, commandId)));
   if (entry) {
     if (entry.actorUserId !== ctx.userId) return undefined;
+    await authorizeLedger?.(entry.commandType, entry.responseBody);
     const rollbackHttpStatus = voidedCommandHttpStatus(entry);
     // 已作废的台账行没有成功回执可供登记类型核对来源，只给未执行摘要；其余登记类型按 F-553 授权投影。
     const registration = entry.commandType ? commandResultRegistry.get(entry.commandType) : undefined;

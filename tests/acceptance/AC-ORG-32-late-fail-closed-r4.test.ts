@@ -132,17 +132,16 @@ it('对照组：三笔按期执行 → T1 把 S 的经理写为 M，T2 把 U 的
   expect(await managerOf(w, u.hire.id)).toBe(m.employee.id);
 });
 
-it('S3-P2-01 三笔队列：S5′ 起 T1、T3 照常迟到落地；T2 仍因 T1 已重排的后续落地（条件 g，S6′ 范围）记需重建', async () => {
-  const { w, r, s, u, t1, t2, t3 } = await chainScene('org32r4chain');
+it('S3-P2-01 三笔队列：S6′ 起 T1、T2、T3 同次调度都迟到落地，T2 的第二次重建不再记需重建', async () => {
+  const { w, m, r, s, u, t1, t2, t3 } = await chainScene('org32r4chain');
   const run = await w.runScheduler('2026-10-10T01:00:00Z');
-  expect(run).toMatchObject({ failed: [t2.id], suspended: [], errors: [] });
-  expect(run.activated.sort()).toEqual([t1.id, t3.id].sort());
-  for (const t of [t1, t3]) expect((await w.business(t.id)).activation).toMatchObject({ status: 'effective' });
-  // T1 把 S 的经理写为 M，T3 再把 S 转交给 R；T2 没落地，U 的经理仍空。
+  expect(run).toMatchObject({ failed: [], suspended: [], errors: [] });
+  expect(run.activated.sort()).toEqual([t1.id, t2.id, t3.id].sort());
+  for (const t of [t1, t2, t3]) expect((await w.business(t.id)).activation).toMatchObject({ status: 'effective' });
+  // 与按期执行的对照组结果一致：T1 把 S 的经理写为 M，T2 把 U 的经理写为 M，T3 再把 S 转交给 R。
   expect(await managerOf(w, s.hire.id)).toBe(r.employee.id);
-  expect(await managerOf(w, u.hire.id)).toBeNull();
-  expect((await w.business(t2.id)).activation).toMatchObject({ status: 'failed', failureReason: REBUILD_REQUIRED });
-  expect((await w.todos()).map((item) => item.id)).toEqual([t2.id]);
+  expect(await managerOf(w, u.hire.id)).toBe(m.employee.id);
+  expect((await w.todos()).map((item) => item.id)).toEqual([]);
 });
 
 it('S3-P2-01 已落地直接调动的生效入口与申请 activate 端口同一套前序复核：前序失败未修正时拒绝执行、不动角色持有人', async () => {

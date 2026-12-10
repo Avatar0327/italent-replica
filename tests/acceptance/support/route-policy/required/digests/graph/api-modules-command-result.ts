@@ -7,8 +7,18 @@ import type { Graph } from '../../../evidence-graph.js';
 export const GRAPH: Graph = {
   'apps/api/src/modules/command-result/registry.ts#voidedLowerRef': ['#voidedRef'],
   'apps/api/src/modules/command-result/registry.ts#voidedSchema': ['#voidedRollbackStatus'],
+  'apps/api/src/modules/command-result/routes.ts#authorizeActivationRetryResult': [
+    'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
+    'apps/api/src/modules/employment/context.ts#updateContextInTransaction',
+    'apps/api/src/modules/employment/late-termination-disclosure.ts#LATE_AFTER_TERMINATION_REASON',
+    'apps/api/src/modules/employment/late-termination-disclosure.ts#assertRetryReceiptVisible',
+    'apps/api/src/modules/employment/late-termination-disclosure.ts#retryNotPending',
+    'apps/api/src/modules/employment/replay-guard.ts#requireBusinessWriteScope',
+  ],
   'apps/api/src/modules/command-result/routes.ts#route:GET /api/tenant/commands/:commandId/result': [
+    '#ACTIVATION_RETRY_COMMAND',
     '#COMMAND_ID',
+    '#authorizeActivationRetryResult',
     'apps/api/src/modules/command-result/service.ts#readOwnCommandResult',
     'apps/api/src/tenant-context.ts#tenantOf',
   ],

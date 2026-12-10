@@ -322,34 +322,24 @@ it('AC-JOB-08 审批中追加版本、作废不改；已批未来、同日多条
     { clock: () => new Date('2026-10-09T01:00:00Z') },
   );
   // S5'（设计 §10.2，DEC-1137）：条件 b 放开，前序区间含后序不再一律记需重建，迟到的前序直接按实际执行日落地；
-  // 同日末条先落地后，操作序号更靠前的后序申请仍记 REBUILD_REQUIRED（多笔迟到归条件 g，S6'）。
-  expect(run.runs[0]).toMatchObject({ failed: [second.id], activated: [first.id, sameDay.id], errors: [] });
+  // S6'（去掉条件 g，设计 §6.8）：同日末条先落地后，操作序号更靠前的后序申请是同周期第二次迟到落地，同样自动重建落地，
+  // 同一次调度三笔都生效，不再记 REBUILD_REQUIRED、也不用 HR 重试。
+  expect(run.runs[0]).toMatchObject({ failed: [], errors: [] });
+  expect([...run.runs[0]!.activated].sort()).toEqual([first.id, second.id, sameDay.id].sort());
   const status = async (id: string) =>
     (await (await s.world.request('GET', `/businesses/${id}`)).json()) as never as {
       status: string;
       effectiveDate: string;
       activation: { status: string; failureReason: string | null; failureCount: number };
     };
-  for (const id of [first.id, sameDay.id]) {
+  for (const id of [first.id, second.id, sameDay.id]) {
     expect(await status(id)).toMatchObject({
       status: 'effective',
       effectiveDate: '2026-10-09',
       activation: { status: 'effective', failureCount: 0, failureReason: null },
     });
   }
-  expect(await status(second.id)).toMatchObject({
-    status: 'approved',
-    effectiveDate: '2026-10-07',
-    activation: { status: 'failed', failureCount: 1, failureReason: 'REBUILD_REQUIRED' },
-  });
-  // 第二笔由 HR 重试：此时前序已在时间轴上，按原计划日与操作序号排在前序之后、同日末条之前
-  s.world.setNow('2026-10-09T02:00:00Z');
-  const secondNow = (await (await s.world.request('GET', `/businesses/${second.id}`)).json()) as { revision: number };
-  const retried = await s.world.request('POST', `/businesses/${second.id}/activation/retry`, {
-    ifMatch: secondNow.revision,
-    body: {},
-  });
-  expect(retried.status, await retried.clone().text()).toBe(200);
+  // 三笔按原计划日与操作序号排序：前序、第二笔、同日末条
   const records = await s.world.records(s.employee.id, '2026-10-09');
   expect(records.map((r) => r.id)).toEqual([
     s.employee.recordId,

@@ -12,7 +12,6 @@ import { activationWorld, type ActivationWorld } from './AC-TRF-activation-suppo
 import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
-const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
 const departmentBefore = (record: { readonly before?: unknown }) =>
   (record.before as { fields: { departmentId: string | null } } | null)?.fields.departmentId;
 
@@ -49,21 +48,22 @@ async function snapshot(w: ActivationWorld, employeeId: string) {
   };
 }
 
-async function expectRebuildRequired(w: ActivationWorld, late: { id: string }, blockerIds: string[]) {
-  expect((await w.business(late.id)).activation).toMatchObject({ status: 'failed', failureReason: REBUILD_REQUIRED });
+/** §6.9：最终位置排在已生效离职之后 → 新原因码；回执只含计划日与执行日，不带离职的任何信息（DEC-1016）。 */
+async function expectLateAfterTermination(w: ActivationWorld, late: { id: string }) {
+  const reason = 'LATE_AFTER_TERMINATION';
+  expect((await w.business(late.id)).activation).toMatchObject({ status: 'failed', failureReason: reason });
   expect((await w.todos()).find((item) => item.id === late.id)?.activation).toMatchObject({
     status: 'failed',
-    failureReason: REBUILD_REQUIRED,
+    failureReason: reason,
   });
   const events = await w.auditEvents(late.id);
   const failed = events.filter((event) => event.action === 'employment.activation.failed');
   expect(failed).toHaveLength(1);
   expect(failed[0]!.after).toMatchObject({
-    reason: REBUILD_REQUIRED,
+    reason,
     detail: { plannedEffectiveDate: '2026-10-05', executionDate: '2026-10-10' },
   });
-  const blockers = (failed[0]!.after!.detail as { blockers: { id: string }[] }).blockers.map((item) => item.id);
-  expect(blockers.sort()).toEqual([...blockerIds].sort());
+  expect((failed[0]!.after!.detail as { blockers?: unknown }).blockers).toBeUndefined();
   expect(events.some((event) => event.action === 'employment.transfer.rescheduled')).toBe(false);
 }
 
@@ -110,7 +110,7 @@ it.each(['draft', 'in_review'] as const)(
   },
 );
 
-it('AC-ORG-32 区间内有离职：不再按 DEC-252① 兜底失败，而是记需重建待 HR，离职不变', async () => {
+it('AC-ORG-32 区间内有离职：最终位置排在已生效离职之后，记 LATE_AFTER_TERMINATION 待 HR（§6.9），离职不变', async () => {
   const w = await activationWorld(database().db, 'org32fcleave');
   const person = await w.hired();
   const late = await lateTransfer(w, person.employee.id, w.to.id);
@@ -121,7 +121,7 @@ it('AC-ORG-32 区间内有离职：不再按 DEC-252① 兜底失败，而是记
   );
   const before = await snapshot(w, person.employee.id);
   expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [late.id], errors: [] });
-  await expectRebuildRequired(w, late, [leave.id]);
+  await expectLateAfterTermination(w, late);
   expect(await snapshot(w, person.employee.id)).toEqual(before);
   expect((await w.session.records(person.employee.id, '2026-10-10')).find((r) => r.isCurrent)).toMatchObject({
     id: leave.id,
