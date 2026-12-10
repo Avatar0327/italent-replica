@@ -53,7 +53,7 @@ export async function runTenantDrill(options: DrillOptions, steps: DrillSteps) {
     failure: null as string | null,
   };
   const sample = async (phase: Phase) => {
-    const ok = await runHook(probe, [witnessTenantId, phase], 30_000);
+    const ok = await runHook('probe', probe, [witnessTenantId, phase], 30_000);
     samples.push({ phase, checkedAt: new Date().toISOString(), ok });
     if (!ok) throw new Error('B 租户访问检查失败');
   };
@@ -82,7 +82,7 @@ export async function runTenantDrill(options: DrillOptions, steps: DrillSteps) {
     if (!restored.ok) throw new Error(failure);
 
     failure = 'DEPLOYMENT_CHECK_FAILED';
-    record.deploymentCheck = await runHook(verify, [tenantId], 5 * 60_000, true);
+    record.deploymentCheck = await runHook('check', verify, [tenantId], 5 * 60_000);
     if (!record.deploymentCheck) throw new Error(failure);
     failure = 'WITNESS_ISOLATED_FAILED';
     await sample('isolated');

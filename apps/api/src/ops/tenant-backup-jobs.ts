@@ -25,17 +25,26 @@ export function executable(command: string): string {
   return command;
 }
 
-export function runHook(command: string, args: string[], timeout: number, forwardCheckUrl = false): Promise<boolean> {
-  const env = { ...process.env };
-  for (const secret of [
-    'DATABASE_URL',
-    'APP_DATABASE_URL',
-    'TARGET_DATABASE_URL',
-    'BACKUP_ENCRYPTION_KEY',
-    'DEV_IDENTITY_SECRET',
-  ])
-    delete env[secret];
-  if (!forwardCheckUrl) delete env['DRILL_CHECK_DATABASE_URL'];
+const commonHookEnvironment = ['PATH', 'HOME', 'LANG', 'TZ'];
+const hookFileVariable = {
+  upload: 'TENANT_BACKUP_UPLOAD_CREDENTIALS_FILE',
+  probe: 'DRILL_PROBE_CONFIG_FILE',
+  check: 'DRILL_CHECK_CONNECTION_FILE',
+} as const;
+
+/** 手册 §4.1 / §5.4：每种程序只拿到本用途的文件路径，文件由它自己读取。 */
+export function runHook(
+  purpose: keyof typeof hookFileVariable,
+  command: string,
+  args: string[],
+  timeout: number,
+): Promise<boolean> {
+  const parent = process.env;
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of [...commonHookEnvironment, hookFileVariable[purpose]]) {
+    const value = parent[name];
+    if (value !== undefined) env[name] = value;
+  }
   return new Promise((resolve) => {
     const child = spawn(command, args, { env, stdio: 'ignore', timeout, killSignal: 'SIGKILL' });
     child.once('error', () => resolve(false));
@@ -130,7 +139,7 @@ export async function backupActiveTenants(
         const objectKey = `${id}/${name}`;
         if (upload) {
           reason = 'UPLOAD_FAILED';
-          if (!(await runHook(upload, [stagedFile, objectKey], HOUR_MS))) throw new Error(reason);
+          if (!(await runHook('upload', upload, [stagedFile, objectKey], HOUR_MS))) throw new Error(reason);
         } else {
           reason = 'LOCAL_PUBLISH_FAILED';
           const directory = join(root, id);
