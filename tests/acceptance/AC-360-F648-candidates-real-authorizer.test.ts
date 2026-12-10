@@ -14,6 +14,7 @@ import { withStatementFloor } from '../../apps/api/src/modules/survey360/stateme
 import { fullAccess, world360, type ObjectPermissionBody, type World360 } from './AC-360-support.js';
 import { HR } from './support/f061.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
+import { analyzeSynthetic, examinedRows, seedSyntheticTenant } from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
@@ -21,6 +22,17 @@ const testDb = useTestDb();
 const LINK = '/api/survey360/link';
 /** 拒绝路径整次请求的语句数（实测）：请求自身开销 + 候选入口补齐到 48 条下限的那一段。 */
 const DENIED_REQUEST_STATEMENTS = 107;
+/** 工作量守卫量的两张随租户规模增长的表，与 AC-360-F648-candidates-workload 同口径。 */
+const WORK_TABLES = ['employment_payload_versions', 'org_versions'] as const;
+const WORK_BOUND = 12;
+const BULK = 1500;
+/** 权限包配置小表：按租户 + 编码 / 按权限包 ID 点查，行数是租户自己配置的权限包数，与租户人数、账号数无关。 */
+const PROFILE_CONFIG_TABLES = [
+  'permission_profiles',
+  'permission_profile_objects',
+  'permission_profile_fields',
+  'permission_profile_buttons',
+];
 
 const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
 
@@ -83,7 +95,15 @@ async function withScope(w: World360, userId: string, orgId: string) {
 type Scene = Awaited<ReturnType<typeof externalConfirmerScene>>;
 type Grant = { id: string; revision: number };
 
-type Probe = { name: string; status: number; text: string; queries: number; tables: string[] };
+type Probe = {
+  name: string;
+  status: number;
+  text: string;
+  queries: number;
+  tables: string[];
+  /** 任职快照与组织版本在这次请求里的实际读取行数（仅 bulk > 0 时量）。 */
+  work: Record<string, number>;
+};
 
 /** 造一个确认人账号有效且已授予员工查看权的现场，再按 arrange 改成某种“没有候选”的情形，最后走真实授权器读候选。 */
 async function probe(
@@ -95,16 +115,27 @@ async function probe(
     userId: string,
     grant: { id: string; revision: number },
   ) => Promise<unknown>,
-  fresh = true,
+  { fresh = true, leaf = false, bulk = 0 }: { fresh?: boolean; leaf?: boolean; bulk?: number } = {},
 ): Promise<Probe> {
   const w = await world360(testDb().db, label, { access: fullAccess() });
-  const s = await externalConfirmerScene(w);
+  const s = await externalConfirmerScene(w, { leaf });
   await s.attach();
   await s.setSuperior(s.personOf(s.P1.id));
   const token = fresh ? await s.inviteToken(s.P1.id) : s.oldToken;
-  const account = await accountOf(w, s.M.id);
+  const account = await accountOf(w, s.confirmer.id);
   const grant = await grantEmployeeView(w, account.userId);
   await arrange(w, s, account.userId, grant);
+  // 第 7 轮：bulk > 0 时先造 bulk 个合成员工与组织（任职 / 组织版本都有），再量这一次请求读了多少行
+  if (bulk > 0) {
+    await seedSyntheticTenant(testDb().db, {
+      tenantId: w.tenantId,
+      sampleEmployeeId: s.P1.id,
+      sampleOrgId: s.alpha.id,
+      offset: 0,
+      count: bulk,
+    });
+    await analyzeSynthetic(testDb().db);
+  }
   // 读取走真实授权器（不替身）：同库、另起一个计数的应用实例
   const counter = countStatements(testDb().db);
   const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
@@ -121,6 +152,7 @@ async function probe(
     text,
     queries: counter.count() - before,
     tables: tablesOf(counter.statements().slice(from)),
+    work: bulk > 0 ? await examinedRows(testDb().db, w.tenantId, counter.calls().slice(from), WORK_TABLES) : {},
   };
 }
 
@@ -162,7 +194,7 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
         );
       }),
       // 晚挂接：旧链接在挂接之前签发，挂接之后账号有效、有查看权、给了范围——旧链接也不能读到
-      await probe('晚挂接', 'f648re', async (w, s, userId) => withScope(w, userId, s.alpha.id), false),
+      await probe('晚挂接', 'f648re', async (w, s, userId) => withScope(w, userId, s.alpha.id), { fresh: false }),
       await probe('无查看权', 'f648rg', revokeView(false)),
       await probe('范围为空', 'f648rf', async () => undefined),
     ];
@@ -212,13 +244,86 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
         cmd(),
       );
     });
-    const late = await probe('晚挂接', 'f648ro', async (w, s, userId) => withScope(w, userId, s.alpha.id), false);
+    const late = await probe('晚挂接', 'f648ro', async (w, s, userId) => withScope(w, userId, s.alpha.id), {
+      fresh: false,
+    });
     // 参照组自己要真的读了这三类表，否则“相等”可能是两边都没读（对照有效性）
     for (const table of ['org_versions', 'employment_timeline', 'permission_user_person_links'])
       expect(reference.tables, `有账号无查看权应读 ${table}`).toContain(table);
     for (const p of [noAccount, left, disabled, late])
       expect(p.tables, `${p.name}与有账号无查看权读到的表集合应一致`).toEqual(reference.tables);
   }, 180_000);
+
+  const unlink = (w: World360, s: Scene) =>
+    withTenant(w.db, w.tenantId, (tx) =>
+      tx.execute(sql`DELETE FROM permission_user_person_links WHERE employee_id = ${s.confirmer.id}::uuid`),
+    );
+
+  it('大规模数据下：无账号 / 负责人无查看权 / 非负责人（无授权、持其他对象授权）读到的任职快照与组织版本行数相同且是小常数', async () => {
+    const other = HR.objects.find((o) => o.objectCode !== PERSONNEL_OBJECT && o.buttons.length >= 2)!;
+    const probes = {
+      noAccount: await probe('无账号', 'f648wa', unlink, { bulk: BULK }),
+      manager: await probe('负责人无查看权', 'f648wb', revokeView(false), { bulk: BULK }),
+      noGrant: await probe('非负责人无授权', 'f648wc', async (w, _s, _u, grant) => w.revokeGrant(grant), {
+        leaf: true,
+        bulk: BULK,
+      }),
+      otherGrant: await probe(
+        '非负责人持其他对象授权',
+        'f648wd',
+        async (w, _s, userId, grant) => {
+          await w.revokeGrant(grant);
+          const profileId = await w.defineProfile(
+            '其他对象',
+            [other as unknown as ObjectPermissionBody],
+            ['TenantBase'],
+          );
+          await w.grantProfile(userId, profileId);
+        },
+        { leaf: true, bulk: BULK },
+      ),
+    };
+    for (const p of Object.values(probes)) {
+      expect(p.status, `${p.name}：${p.text}`).toBe(200);
+      expect(p.text, p.name).toBe(probes.noAccount.text);
+      for (const table of WORK_TABLES)
+        expect(
+          p.work[table],
+          `${p.name}：${table} 实际读取行数应是与规模无关的小常数（合成数据 ${BULK} 个员工与组织）`,
+        ).toBeLessThanOrEqual(WORK_BOUND);
+    }
+  }, 600_000);
+
+  it('非负责人（无授权 / 持其他对象授权）与无账号：整次请求语句数相同；读表差异只落在权限包配置小表内', async () => {
+    const other = HR.objects.find((o) => o.objectCode !== PERSONNEL_OBJECT && o.buttons.length >= 2)!;
+    const control = await probe('无账号', 'f648xa', unlink, { leaf: true });
+    const noGrant = await probe('非负责人无授权', 'f648xb', async (w, _s, _u, grant) => w.revokeGrant(grant), {
+      leaf: true,
+    });
+    const otherGrant = await probe(
+      '非负责人持其他对象授权',
+      'f648xc',
+      async (w, _s, userId, grant) => {
+        await w.revokeGrant(grant);
+        const profileId = await w.defineProfile('其他对象', [other as unknown as ObjectPermissionBody], ['TenantBase']);
+        await w.grantProfile(userId, profileId);
+      },
+      { leaf: true },
+    );
+    for (const p of [noGrant, otherGrant]) {
+      expect(p.status, `${p.name}：${p.text}`).toBe(200);
+      expect(p.text, p.name).toBe(control.text);
+      expect(p.queries, `${p.name}：整次请求语句数与无账号相同`).toBe(control.queries);
+      const differing = [
+        ...p.tables.filter((t) => !control.tables.includes(t)),
+        ...control.tables.filter((t) => !p.tables.includes(t)),
+      ];
+      expect(
+        differing.filter((t) => !PROFILE_CONFIG_TABLES.includes(t)),
+        `${p.name}：与无账号的读表差异只允许是权限包配置小表（${PROFILE_CONFIG_TABLES.join(' / ')}）`,
+      ).toEqual([]);
+    }
+  }, 600_000);
 
   it('绝对预算：拒绝路径整次请求的语句数是固定值（含补齐到下限 48 的那一段），不只是“彼此相等”', async () => {
     const denied = await probe('无查看权', 'f648rj', revokeView(false));

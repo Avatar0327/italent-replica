@@ -22,13 +22,15 @@ export async function hire(w: World360, name: string, orgId: string, managerId?:
 }
 
 /** 确认人 Ext 先是外部人员（邮箱与尚未同步的员工 M 相同）；对象 E 的上级指向 Ext，确认链接发给 Ext。 */
-export async function externalConfirmerScene(w: World360) {
+export async function externalConfirmerScene(w: World360, opts: { leaf?: boolean } = {}) {
   const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
   const M = await hire(w, '确认人M', alpha.id);
   const E = await hire(w, '对象E', alpha.id, M.id);
   const P1 = await hire(w, '同部门P1', alpha.id, M.id);
+  // 第 7 轮：leaf 场景的确认人是没有下属、不负责任何组织的普通员工（非负责人账号），默认仍是负责人 M
+  const confirmer = opts.leaf ? await hire(w, '确认人L', alpha.id) : M;
   const ext = await w.ok<PersonView>(
-    w.request('POST', '/people', { ifMatch: 0, body: { name: '外部确认人', email: loginEmailOf(M.id) } }),
+    w.request('POST', '/people', { ifMatch: 0, body: { name: '外部确认人', email: loginEmailOf(confirmer.id) } }),
     201,
   );
   const sync = await w.ok<{ created: { personId: string; employeeId: string }[] }>(
@@ -37,8 +39,8 @@ export async function externalConfirmerScene(w: World360) {
   const pending = await w.ok<{ items: { employeeId: string }[] }>(w.request('GET', '/people/sync-conflicts'));
   expect(
     pending.items.map((c) => c.employeeId),
-    '前提：M 与外部人员同邮箱，等待管理员确认挂接',
-  ).toEqual([M.id]);
+    '前提：确认人与外部人员同邮箱，等待管理员确认挂接',
+  ).toEqual([confirmer.id]);
   const personOf = (id: string) => sync.created.find((c) => c.employeeId === id)!.personId;
   const setSuperior = async (personId: string) => {
     const target = await w.ok<PersonView>(w.request('GET', `/people/${personId}`));
@@ -86,5 +88,19 @@ export async function externalConfirmerScene(w: World360) {
       }),
     );
   };
-  return { alpha, M, P1, ext, personOf, setSuperior, invite, inviteToken, inviteNew, oldLink, oldToken, attach };
+  return {
+    alpha,
+    M,
+    P1,
+    confirmer,
+    ext,
+    personOf,
+    setSuperior,
+    invite,
+    inviteToken,
+    inviteNew,
+    oldLink,
+    oldToken,
+    attach,
+  };
 }
