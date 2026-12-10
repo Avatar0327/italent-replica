@@ -223,3 +223,17 @@ it('第 4 轮 P2-3 复制的其余可写字段：有无隐藏引用一律复核�
   expect(permitted.status, await permitted.clone().text()).toBe(200);
   expect(await count(hidden, 'org_adjustment_position_items')).toBe(0);
 }, 60_000);
+
+it('第 4 轮 P2-3 仅撤申请单编辑按钮：有无隐藏职位引用的删除 403 正文逐字节相同', async () => {
+  const absent = await world('r4-cascade-button-none', { position: false, establishment: false });
+  const hidden = await world('r4-cascade-button-ref', { position: true, establishment: false });
+  const results = [];
+  for (const x of [absent, hidden]) {
+    hide(x.w, 'positionItems');
+    x.w.access.deniedButtons.add('EditAdjustOrgDetailBtn');
+    const res = await x.w.deleteItem(x.w.view.id, x.orgItemId);
+    results.push({ status: res.status, text: await res.text() });
+  }
+  expect(results[1]!.status).toBe(403);
+  expect(results[0]).toEqual(results[1]);
+});
