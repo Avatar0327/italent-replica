@@ -96,16 +96,40 @@ export const orgVersions = pgTable(
       foreignColumns: [orgVersions.tenantId, orgVersions.orgId, orgVersions.id],
     }),
     index('org_versions_tenant_as_of').on(t.tenantId, t.orgId, t.startDate, t.versionNo),
-    // F-648 第 7 轮：负责人身份判定先按“负责人 = X”取候选组织，再核对各候选组织的最新版本
-    index('org_versions_person_in_charge')
-      .on(t.tenantId, t.personInChargeId, t.orgId)
-      .where(sql`${t.personInChargeId} IS NOT NULL`),
     check('org_versions_name_nonempty', sql`btrim(${t.name}) <> ''`),
     check('org_versions_code_nonempty', sql`btrim(${t.code}) <> ''`),
     check('org_versions_version_positive', sql`${t.versionNo} > 0`),
     check('org_versions_dates_valid', sql`${t.stopDate} >= ${t.startDate}`),
     check('org_versions_level_nonnegative', sql`${t.level} >= 0`),
     check('org_versions_custom_fields_object', sql`jsonb_typeof(${t.customFields}) = 'object'`),
+  ],
+);
+
+/**
+ * F-648 第 8 轮（DEC-1143②）：组织负责关系的生效区间（派生表，迁移 0261 的触发器维护，业务代码只读）。
+ * 每个有负责人的启用版本一行，[start_date, until_date) 是它作为“当天最新启用版本”的日期区间：until_date = 同组织下一个
+ * 启用版本的生效日（按生效日、版本号排序），没有则为 infinity；同日被后续版本覆盖的版本区间为空，不建行。
+ * 负责人身份判定按 until_date > asOf 取候选，已改挂给别人的历史版本不进候选；候选仍回 org_versions 核对。
+ */
+export const orgChargeSpans = pgTable(
+  'org_charge_spans',
+  {
+    tenantId: tenantId(),
+    versionId: uuid('version_id').notNull(),
+    orgId: uuid('org_id').notNull(),
+    personInChargeId: uuid('person_in_charge_id').notNull(),
+    startDate: date('start_date', { mode: 'string' }).notNull(),
+    untilDate: date('until_date', { mode: 'string' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.versionId] }),
+    foreignKey({
+      name: 'org_charge_spans_version_fk',
+      columns: [t.tenantId, t.orgId, t.versionId],
+      foreignColumns: [orgVersions.tenantId, orgVersions.orgId, orgVersions.id],
+    }),
+    index('org_charge_spans_person').on(t.tenantId, t.personInChargeId, t.untilDate),
+    check('org_charge_spans_dates', sql`${t.untilDate} > ${t.startDate}`),
   ],
 );
 

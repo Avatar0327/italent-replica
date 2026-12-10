@@ -1,5 +1,5 @@
 {
-  "id": "833e31fe-5fd0-4031-b97d-b4897a6d640f",
+  "id": "5de63082-e4de-404c-b757-2c307a2dbeee",
   "prevId": "bd7a6ddd-d8bd-4255-8fc9-61bcdf5dca58",
   "version": "7",
   "dialect": "postgresql",
@@ -2404,6 +2404,127 @@
       },
       "isRLSEnabled": false
     },
+    "public.org_charge_spans": {
+      "name": "org_charge_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version_id": {
+          "name": "version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "person_in_charge_id": {
+          "name": "person_in_charge_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "org_charge_spans_person": {
+          "name": "org_charge_spans_person",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "person_in_charge_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "org_charge_spans_tenant_id_tenants_id_fk": {
+          "name": "org_charge_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_charge_spans_version_fk": {
+          "name": "org_charge_spans_version_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "org_versions",
+          "columnsFrom": [
+            "tenant_id",
+            "org_id",
+            "version_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "org_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "org_charge_spans_tenant_id_version_id_pk": {
+          "name": "org_charge_spans_tenant_id_version_id_pk",
+          "columns": [
+            "tenant_id",
+            "version_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "org_charge_spans_dates": {
+          "name": "org_charge_spans_dates",
+          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.org_code_reservations": {
       "name": "org_code_reservations",
       "schema": "",
@@ -3221,34 +3342,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "org_versions_person_in_charge": {
-          "name": "org_versions_person_in_charge",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "person_in_charge_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "org_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"org_versions\".\"person_in_charge_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -11310,6 +11403,119 @@
       },
       "isRLSEnabled": false
     },
+    "public.employment_manager_spans": {
+      "name": "employment_manager_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "record_id": {
+          "name": "record_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direct_manager_id": {
+          "name": "direct_manager_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "employment_manager_spans_manager": {
+          "name": "employment_manager_spans_manager",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "direct_manager_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "employment_manager_spans_tenant_id_tenants_id_fk": {
+          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "employment_manager_spans_timeline_fk": {
+          "name": "employment_manager_spans_timeline_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "employment_timeline",
+          "columnsFrom": [
+            "tenant_id",
+            "record_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "record_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "employment_manager_spans_tenant_id_record_id_pk": {
+          "name": "employment_manager_spans_tenant_id_record_id_pk",
+          "columns": [
+            "tenant_id",
+            "record_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "employment_manager_spans_dates": {
+          "name": "employment_manager_spans_dates",
+          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.employment_outbox": {
       "name": "employment_outbox",
       "schema": "",
@@ -12203,34 +12409,6 @@
           ],
           "isUnique": false,
           "where": "\"employment_payload_versions\".\"is_record_snapshot\"",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "employment_payload_versions_snapshot_direct_manager": {
-          "name": "employment_payload_versions_snapshot_direct_manager",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direct_manager_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "business_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"employment_payload_versions\".\"is_record_snapshot\" AND \"employment_payload_versions\".\"direct_manager_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -13314,28 +13492,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "employment_records_direct_manager": {
-          "name": "employment_records_direct_manager",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direct_manager_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"employment_records\".\"direct_manager_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}

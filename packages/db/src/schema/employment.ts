@@ -475,10 +475,6 @@ export const employmentPayloadVersions = pgTable(
     index('employment_payload_versions_latest_snapshot')
       .on(t.tenantId, t.businessId, t.versionNo.desc())
       .where(sql`${t.isRecordSnapshot}`),
-    // F-648 第 7 轮：负责人身份判定先按“直线经理 = X”取候选记录，再核对候选的当前快照，工作量只随 X 自己的下属数增长
-    index('employment_payload_versions_snapshot_direct_manager')
-      .on(t.tenantId, t.directManagerId, t.businessId)
-      .where(sql`${t.isRecordSnapshot} AND ${t.directManagerId} IS NOT NULL`),
     foreignKey({
       name: 'employment_payload_versions_business_fk',
       columns: [t.tenantId, t.employeeId, t.businessId],
@@ -610,10 +606,6 @@ export const employmentRecords = pgTable(
     unique('employment_records_employee_staff').on(t.tenantId, t.employeeId, t.id, t.staffId),
     unique('employment_records_employee_start_id').on(t.tenantId, t.employeeId, t.id, t.startDate),
     index('employment_records_position_start').on(t.tenantId, t.positionId, t.startDate, t.employeeId),
-    // F-648 第 7 轮：同上，任职记录自身的直线经理（无快照时的有效值）
-    index('employment_records_direct_manager')
-      .on(t.tenantId, t.directManagerId)
-      .where(sql`${t.directManagerId} IS NOT NULL`),
     foreignKey({
       name: 'employment_records_payload_fk',
       columns: [t.tenantId, t.employeeId, t.id, t.payloadVersionId],
@@ -721,6 +713,33 @@ export const employmentTimeline = pgTable(
         AND lower(${t.validDuring}) = ${t.startDate})`,
     ),
     check('employment_timeline_sort_order', sql`${t.sortOrder} >= 0`),
+  ],
+);
+
+/**
+ * F-648 第 8 轮（DEC-1143②）：直线经理关系的生效区间（派生表，迁移 0261 的触发器维护，业务代码只读）。
+ * 每条时间轴上非空的任职一行：direct_manager_id 是该任职当前生效的直线经理（最新一版记录快照，没有快照取任职记录本身），
+ * [start_date, until_date) 是该任职在时间轴上的有效区间（无上界为 infinity）；没有直线经理的任职不建行。
+ * 负责人身份判定按 until_date > asOf 取候选，已改挂给别人或已结束的任职不进候选；候选仍回时间轴、任职与快照核对。
+ */
+export const employmentManagerSpans = pgTable(
+  'employment_manager_spans',
+  {
+    tenantId: tenantId(),
+    recordId: uuid('record_id').notNull(),
+    directManagerId: uuid('direct_manager_id').notNull(),
+    startDate: day('start_date').notNull(),
+    untilDate: day('until_date').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.recordId] }),
+    foreignKey({
+      name: 'employment_manager_spans_timeline_fk',
+      columns: [t.tenantId, t.recordId],
+      foreignColumns: [employmentTimeline.tenantId, employmentTimeline.recordId],
+    }).onDelete('cascade'),
+    index('employment_manager_spans_manager').on(t.tenantId, t.directManagerId, t.untilDate),
+    check('employment_manager_spans_dates', sql`${t.untilDate} > ${t.startDate}`),
   ],
 );
 

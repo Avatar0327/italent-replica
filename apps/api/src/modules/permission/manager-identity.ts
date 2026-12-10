@@ -28,40 +28,38 @@ export async function managerIdentity(tx: Tx, q: ManagerQuery) {
 
 /**
  * 按员工判定负责人身份的两次只读查询（负责组织、直属下级）；占位身份补读时也走这里，读到的表与真实账号一致。
- * F-648 第 7 轮：两次查询都先按“负责人 / 直线经理 = 该员工”取候选，再对候选核对 asOf 当天的有效值，
- * 读取量只随该员工自己的组织数、下属数增长，与租户总人数、组织数、命中位置无关（占位员工候选为空，几乎不读）。
- * 语义与此前整表派生后再过滤一致：取 asOf 当天最新启用的组织版本；取当前任职的最新快照（无快照用任职记录自身）。
+ * F-648 第 8 轮（DEC-1143②）：候选从负责关系的生效区间派生表取（迁移 0261），只取 asOf 当天仍生效的关系
+ * （until_date > asOf，索引范围扫描），已改挂给别人的组织版本、已改挂或已结束的任职不进候选；读取量只随该员工在 asOf
+ * 生效的负责关系数增长，与租户历史版本数、总人数、命中位置无关（占位员工候选为空，只有一次索引下探）。
+ * 候选仍回原表核对 asOf 当天的有效值，派生表只决定从哪些行开始查，不决定真值：取 asOf 当天最新启用的组织版本；
+ * 取当前任职的最新快照（无快照用任职记录自身）。
  */
 async function managerIdentityOf(tx: Tx, q: ManagerQuery, employeeId: string) {
   const roots = scopeRows<{ id: string }>(
     await tx.execute(sql`
     SELECT c.org_id AS id
-    FROM (SELECT DISTINCT org_id FROM org_versions
-      WHERE tenant_id=${q.tenantId} AND person_in_charge_id=${employeeId}::uuid
-        AND enabled AND start_date<=${q.asOf}::date) c
+    FROM org_charge_spans c
     JOIN LATERAL (SELECT v.person_in_charge_id FROM org_versions v
-      WHERE v.tenant_id=${q.tenantId} AND v.org_id=c.org_id AND v.enabled AND v.start_date<=${q.asOf}::date
+      WHERE v.tenant_id=c.tenant_id AND v.org_id=c.org_id AND v.enabled AND v.start_date<=${q.asOf}::date
       ORDER BY v.start_date DESC, v.version_no DESC LIMIT 1) l ON true
-    WHERE l.person_in_charge_id=${employeeId}::uuid
+    WHERE c.tenant_id=${q.tenantId} AND c.person_in_charge_id=${employeeId}::uuid
+      AND c.until_date>${q.asOf}::date AND c.start_date<=${q.asOf}::date
+      AND l.person_in_charge_id=${employeeId}::uuid
     ORDER BY c.org_id LIMIT 201
   `),
   );
   const reports = scopeRows(
     await tx.execute(sql`
-    WITH cand(record_id) AS (
-      SELECT id FROM employment_records WHERE tenant_id=${q.tenantId} AND direct_manager_id=${employeeId}::uuid
-      UNION
-      SELECT business_id FROM employment_payload_versions
-      WHERE tenant_id=${q.tenantId} AND is_record_snapshot AND direct_manager_id=${employeeId}::uuid
-    )
-    SELECT 1 FROM cand c
-    JOIN employment_timeline t ON t.tenant_id=${q.tenantId} AND t.record_id=c.record_id
+    SELECT 1 FROM employment_manager_spans c
+    JOIN employment_timeline t ON t.tenant_id=c.tenant_id AND t.record_id=c.record_id
       AND t.valid_during @> ${q.asOf}::date
     JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
     LEFT JOIN LATERAL (SELECT p.id,p.direct_manager_id
       FROM employment_payload_versions p WHERE p.tenant_id=r.tenant_id AND p.business_id=r.id
         AND p.employee_id=r.employee_id AND p.is_record_snapshot ORDER BY p.version_no DESC LIMIT 1) p ON true
-    WHERE (CASE WHEN p.id IS NULL THEN r.direct_manager_id ELSE p.direct_manager_id END)=${employeeId}::uuid
+    WHERE c.tenant_id=${q.tenantId} AND c.direct_manager_id=${employeeId}::uuid
+      AND c.until_date>${q.asOf}::date AND c.start_date<=${q.asOf}::date
+      AND (CASE WHEN p.id IS NULL THEN r.direct_manager_id ELSE p.direct_manager_id END)=${employeeId}::uuid
       AND r.employee_id<>${employeeId}::uuid AND r.kind NOT IN ('leave','retirement') LIMIT 1
   `),
   );

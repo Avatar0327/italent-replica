@@ -16,6 +16,7 @@ import {
   analyzeSynthetic,
   rowDiff,
   seedSyntheticTenant,
+  spanDrift,
   totalPages,
   workload,
   type Workload,
@@ -52,6 +53,8 @@ async function setStatus(w: World360, employeeId: string, status: 'active' | 'di
   await setUserStatus(w.db, { userId: account.userId, status, expectedRevision: account.userRevision }, cmd());
 }
 
+const NO_DRIFT = { extra: [], missing: [] };
+
 const absSum = (diff: Record<string, number>) => Object.values(diff).reduce((n, d) => n + Math.abs(d), 0);
 
 /**
@@ -76,6 +79,8 @@ async function measure(label: string, leaf: boolean) {
       history: { managerId: s.confirmer.id, reassignedTo: s.P1.id },
     });
     await analyzeSynthetic(testDb().db);
+    // 负责关系派生表与整租户重算逐行一致：触发器对改挂、任职结束、追加快照的增量维护没有漏项
+    expect(await spanDrift(testDb().db, w.tenantId), '负责关系派生表与重算一致').toEqual(NO_DRIFT);
   };
   await grow(0, SMALL);
   const smallEnabled = await readCandidates(w, token);
