@@ -88,6 +88,20 @@ export async function transferBaselines(tx: Tx, tenantId: string, rows: readonly
   );
 }
 
+/**
+ * 走“同日入职就地改”分支的行（基线任职是生效日 `date` 当天的入职类业务）：执行器原地改入职业务、不写编制，
+ * 带编 E3 的写入计划不计这些行（第 3 轮 P2-8，与执行器 `isSameDayEntry` 同一判断）。
+ */
+export async function sameDayEntryIds(tx: Tx, tenantId: string, rowIds: readonly string[], date: string) {
+  if (!rowIds.length) return new Set<string>();
+  const rows = rowsOf<{ id: string }>(
+    await tx.execute(sql`SELECT t.id ${transferBaselineFrom}
+      WHERE t.tenant_id=${tenantId} AND t.id=ANY(${`{${rowIds.join(',')}}`}::uuid[])
+        AND r.kind IN ('hire','rehire','retire_rehire') AND r.start_date=${date}::date`),
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
 /** 基线任职部门（“变更前”）：行 ID → 部门 ID。 */
 export async function sourceDepartments(tx: Tx, tenantId: string, rows: readonly TransferItem[]) {
   return new Map((await transferBaselines(tx, tenantId, rows)).map((row) => [row.id, row.departmentId]));

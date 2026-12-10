@@ -36,6 +36,8 @@ import {
   type OrgItemContent,
   updateItem,
 } from './items-store.js';
+import type { JudgedBasis } from './judged-basis.js';
+import { persistPosition, type PositionRow } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import type { TransferGate } from './transfer-items.js';
 
@@ -154,6 +156,7 @@ export async function deleteOrgItem(
   hidden: ReadonlySet<string>,
   hiddenRows: ReadonlySet<string>,
   gate: TransferGate,
+  authorizePositions: (view: AdjustmentView, probe: boolean, rows: readonly PositionRow[]) => Promise<JudgedBasis[]>,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
@@ -171,20 +174,33 @@ export async function deleteOrgItem(
       itemId: referencing.id,
     });
   }
-  if (world.positions.some((row) => row.orgItemId && ids.has(row.orgItemId)))
-    throw new AppError('CONFLICT', '组织明细已被职位引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
-  // 引用的编制行本人看得见才拦（回执给行 ID 与分区）；看不见的随组织行一并删除，隐藏引用的有无不改变出口，也不抢在可见的
-  // 调动引用之前（DEC-1016，DEC-1144 ④）。
+  // 引用的编制 / 职位行本人看得见才拦（回执给行 ID 与分区）；看不见的随组织行一并删除，隐藏引用的有无不改变出口，也不抢在
+  // 可见的调动引用之前（DEC-1016，DEC-1144 ④、DEC-1149 ④）。
   const establishmentRefs = world.establishments.filter((row) => row.orgItemId && ids.has(row.orgItemId));
-  const shown = establishmentRefs.find((row) => !hiddenRows.has(row.id));
-  if (shown)
-    throw new AppError('CONFLICT', '该明细被本单其它明细引用，请先修改引用行', {
-      reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED',
-      itemId: shown.id,
-      section: 'establishment',
-    });
-  // 调动行把目标部门指向同单新增组织（departmentItemId）：先改调动行，免得执行时引用悬空（§2.3）
-  const transferRefs = world.transfers.filter((row) => row.departmentItemId !== null && ids.has(row.departmentItemId));
+  const positionRefs = world.positions.filter((row) => row.orgItemId && ids.has(row.orgItemId));
+  for (const [section, refs] of [
+    ['establishment', establishmentRefs],
+    ['position', positionRefs],
+  ] as const) {
+    const shown = refs.find((row) => !hiddenRows.has(row.id));
+    if (shown)
+      throw new AppError('CONFLICT', '该明细被本单其它明细引用，请先修改引用行', {
+        reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED',
+        itemId: shown.id,
+        section,
+      });
+  }
+  // 职位级联：删的是新增组织行（职位行只能锚在它上面）就按固定探针判职位写权，有无隐藏引用同一出口；再逐条引用复核范围与写字段
+  // （P2-5）。免写权级联只给申请详情里看不见的编制引用（DEC-1149③）。
+  const probe = removed.some((item) => item.adjustType === 1);
+  const cascade = await authorizePositions(view, probe, positionRefs);
+  // 调动行把目标部门指向同单新增组织（departmentItemId）或指向将被级联删除的职位行：先改调动行，免得执行时引用悬空（§2.3）
+  const positionRefIds = new Set(positionRefs.map((row) => row.id));
+  const transferRefs = world.transfers.filter(
+    (row) =>
+      (row.departmentItemId !== null && ids.has(row.departmentItemId)) ||
+      (row.positionItemId !== null && positionRefIds.has(row.positionItemId)),
+  );
   if (transferRefs.length) {
     // 引用行是本人看不到的调动行（员工在任职范围外）时只给原因，不带行 ID 与分区（P2-1）
     const shown = transferRefs.find((row) => !hiddenRows.has(row.id));
@@ -204,6 +220,7 @@ export async function deleteOrgItem(
   const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
   const withStop = await syncDeactivationRows(tx, ctx, { ...world, items: rest }, gate, lead, null, generated);
   for (const row of establishmentRefs) await persistEstablishment(tx, ctx, view, { before: row, after: null });
+  for (const row of positionRefs) await persistPosition(tx, ctx, view, { before: row, after: null });
   await deleteItems(tx, ctx.tenantId, id, removed);
   const revision = await finish(
     tx,
@@ -212,7 +229,7 @@ export async function deleteOrgItem(
     'org-adjustment.item.delete',
     removed.map((row) => [row, null]),
   );
-  return { adjustmentId: id, revision, items: removed, generated: withStop };
+  return { adjustmentId: id, revision, items: removed, generated: withStop, ...(cascade.length ? { cascade } : {}) };
 }
 
 async function dragOnto(
