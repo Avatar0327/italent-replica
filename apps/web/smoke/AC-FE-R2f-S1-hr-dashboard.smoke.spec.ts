@@ -114,8 +114,10 @@ test('AC-FE-R2f-02 / AC-HA-F547-09 23 码按序展示，应用时点分页与 Of
 test('AC-HA-F547-09 仅成功详情可导出，超限无文件，关闭后迟到 CSV 不保存', async ({ page }) => {
   await page.addInitScript(() => {
     const fetch = window.fetch;
-    HTMLAnchorElement.prototype.click = function () {
-      if (this.download) Reflect.set(window, 'savedBoardFile', this.download);
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (object) => {
+      if (object instanceof Blob && object.type.startsWith('text/csv')) Reflect.set(window, 'savedBoardFile', true);
+      return createObjectURL(object);
     };
     window.fetch = async (input, options) => {
       const response = await fetch(input, options);
@@ -162,7 +164,7 @@ test('AC-HA-F547-09 仅成功详情可导出，超限无文件，关闭后迟到
   expect(await page.evaluate(() => Reflect.get(window, 'savedBoardFile'))).toBeUndefined();
 
   await exportAction(drawer).click();
-  await expect(exportAction(drawer)).toBeDisabled();
+  await expect(drawer.locator('.hr-board-export').getByRole('button')).toBeDisabled();
   await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'releaseBoardFile'))).toBe('function');
   await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(drawer).toHaveCount(0);

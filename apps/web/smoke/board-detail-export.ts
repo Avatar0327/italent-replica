@@ -20,7 +20,8 @@ export async function expectBoardDownload(
   const sent = await request;
   expect(sent.method()).toBe('GET');
   const url = new URL(sent.url());
-  expect(url.pathname).toMatch(/\/export$/);
+  const [board, , code] = url.pathname.split('/').slice(-4);
+  expect(`${board}-${code}-${filters.asOf}.csv`).toBe(fileName);
   expect(Object.fromEntries(url.searchParams)).toEqual(filters);
   expect((await file).suggestedFilename()).toBe(fileName);
 }

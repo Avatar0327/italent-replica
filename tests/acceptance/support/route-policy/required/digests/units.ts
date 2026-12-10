@@ -66,8 +66,8 @@ export const DIGESTS: Digests = {
     reportContext: '8ca27169ea99',
     reportTables: '5577980c0ac1',
     'route:GET /api/tenant/analytics/hr-movement': '89e6df653d04',
-    'route:GET /api/tenant/analytics/hr-movement/components/:code': '43e6cc4ba6c0',
-    'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '5c591bf13199',
+    'route:GET /api/tenant/analytics/hr-movement/components/:code': '70615cccf914',
+    'route:GET /api/tenant/analytics/hr-movement/components/:code/export': '70f81887c8d3',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report': '33f9fffdb00d',
     'route:GET /api/tenant/analytics/hr-movement/reports/:report/export': 'b1e1f0d871a0',
   },
@@ -88,7 +88,7 @@ export const DIGESTS: Digests = {
     readProcessBoard: 'fab36502b35f',
     'route:GET /api/tenant/analytics/hr-process-dashboard': 'f5c6d567a099',
     'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '798c807d0130',
-    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export': '50e6282ab5a9',
+    'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export': '8268da37a780',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard.ts': {
     businesses: 'ca49bd49a9f4',
@@ -2714,7 +2714,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code':
     'cf151c65bd83',
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts#route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export':
-    '5317b14c8c83',
+    '6a9d9b165d6b',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#businesses': '13dbb6fe3a00',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#facts': 'e43f6a79b169',
   'apps/api/src/modules/analytics/hr-process-dashboard.ts#hrProcessPage': '6b57c5c0d168',

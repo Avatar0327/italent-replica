@@ -123,12 +123,9 @@ function loadBoard<T>(
   );
 }
 
-function componentQuery(c: Context, outlet: 'detail' | 'export') {
+function componentQuery(c: Context) {
   const component = HR_MOVEMENT_COMPONENTS.find((item) => item.code === c.req.param('code'));
-  // DEC-970：F-544 修正正式人群后，由后合入片开放 6.32 下载并补与 D 的正向对照。
-  if (!component || (outlet === 'export' && component.code === '6.32')) {
-    throw new AppError('NOT_FOUND', '组件不存在');
-  }
+  if (!component) throw new AppError('NOT_FOUND', '组件不存在');
   const group = groupQuery(c);
   if (group === undefined && (component.kind === 'series' || component.kind === 'table')) {
     throw new AppError('VALIDATION_FAILED', '按月或按编制对象统计的组件须指定 group（月份或编制对象）');
@@ -270,7 +267,7 @@ function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRoute
   router.get(`${HR_MOVEMENT_BASE}/components/:code/export`, async (c) => {
     const ctx = await boardContext(c, deps);
     const read = await boardReadContext(c, deps, ctx, 'export');
-    const { component, group } = componentQuery(c, 'export');
+    const { component, group } = componentQuery(c);
     const members = await loadBoard(deps, read, component.code === '3.1.36', (_tx, lookup) =>
       movementMembers(component.code, lookup(component.code), group)!,
     );
@@ -310,7 +307,7 @@ export function registerHrMovementRoutes(router: Hono<TenantEnv>, deps: TenantRo
   router.get(`${HR_MOVEMENT_BASE}/components/:code`, async (c) => {
     const ctx = await boardContext(c, deps);
     const read = await boardReadContext(c, deps, ctx, 'detail');
-    const { component, group } = componentQuery(c, 'detail');
+    const { component, group } = componentQuery(c);
     const page = pageQuery(c);
     const result = await loadBoard(deps, read, component.code === '3.1.36', async (tx, lookup) => {
       const members = movementMembers(component.code, lookup(component.code), group)!;

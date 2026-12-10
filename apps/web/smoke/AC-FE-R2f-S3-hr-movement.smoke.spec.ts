@@ -101,7 +101,7 @@ function detail(route: Route) {
     asOf: url.searchParams.get('asOf'),
     hasDataPermission: true,
     group: url.searchParams.get('group'),
-    total: 24,
+    total: code === '6.32' ? 1 : 24,
     page,
     pageSize: 20,
     items: [{ id, employeeId: id, organizationId: child }],
@@ -217,7 +217,7 @@ test('AC-FE-R2f-01 B50 单授权入口、无权和未知后缀', async ({ page }
   expect(forbidden).toEqual([]);
 });
 
-test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和独立编制', async ({ page }) => {
+test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环导出和独立编制', async ({ page }) => {
   const queries: URL[] = [];
   const calls: URL[] = [];
   await page.route(overview, (route) => {
@@ -244,10 +244,6 @@ test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和
   await expect(page.getByText(/部门 ZZ_FER2F_S3_部门（包含下级）/)).toBeVisible();
   expect(Object.fromEntries(queries[1]!.searchParams)).toEqual({ asOf: today, departmentId: root });
 
-  const shortTenure = card(page, '6.32');
-  await expect(shortTenure.getByText('共 1 人', { exact: true })).toBeVisible();
-  const shortTenurePoint = shortTenure.getByRole('button', { name: /查看详情.*短司龄离职正式员工.*100%/ });
-  await expect(shortTenurePoint).toBeVisible({ timeout: 5000 });
   await expect(card(page, '6.28').getByText('13.08%', { exact: true })).toBeVisible();
 
   const drawer = page.getByRole('dialog');
@@ -267,15 +263,6 @@ test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和
   await expect(drawer.getByText(prefix + 'row_2')).toBeVisible();
   await close();
 
-  await shortTenurePoint.click();
-  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
-  await expectBoardDownload(page, drawer, 'hr-movement-6.32-2026-10-27.csv', {
-    asOf: '2026-10-27',
-    departmentId: root,
-    group: child,
-  });
-  await close();
-
   await card(page, '6.28')
     .getByRole('button', { name: /查看详情.*2026-02.*13\.08%/ })
     .click();
@@ -285,7 +272,6 @@ test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和
   await card(page, '6.29')
     .getByRole('button', { name: /查看详情.*ZZ_FER2F_S3_原因/ })
     .click();
-  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
   await expectBoardDownload(page, drawer, 'hr-movement-6.29-2026-10-27.csv', {
     asOf: '2026-10-27',
     departmentId: root,
@@ -306,7 +292,6 @@ test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和
     [
       ['6.26', 'exit:2026-02', '1'],
       ['6.26', 'exit:2026-02', '2'],
-      ['6.32', child, '1'],
       ['6.28', '2026-02', '1'],
       ['6.29', reason, '1'],
       ['3.1.36', capacity, '1'],
@@ -316,6 +301,21 @@ test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环、短司龄离职和
   await expect(drawer).toHaveCount(0);
   await expect(table.getByText(prefix + '编制0', { exact: true })).toBeVisible();
   expect(queries[2]?.searchParams.get('departmentId')).toBe(child);
+});
+
+test('AC-HA-F547-09 B50 6.32 展示服务端占比并按部门钻取、导出', async ({ page }) => {
+  await page.route(details, (route) => route.fulfill({ json: detail(route) }));
+  await page.goto('/hr-dashboard/movement');
+  const shortTenure = card(page, '6.32');
+  await expect(shortTenure.getByText('共 1 人', { exact: true })).toBeVisible();
+  const point = shortTenure.getByRole('button', { name: /查看详情.*短司龄离职正式员工.*100%/ });
+  const request = page.waitForRequest(details);
+  await point.click();
+  const params = new URL((await request).url()).searchParams;
+  expect(Object.fromEntries(params)).toEqual({ asOf: today, group: child, page: '1', pageSize: '20' });
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
+  await expectBoardDownload(page, drawer, `hr-movement-6.32-${today}.csv`, { asOf: today, group: child });
 });
 
 test('AC-FE-R2f-11 候选拒绝及无数据权限区别于真实零值，详情拒绝清退旧看板', async ({ page }) => {

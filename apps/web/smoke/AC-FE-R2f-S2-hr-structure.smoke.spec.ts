@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { HR_STRUCTURE_COMPONENTS, HR_STRUCTURE_OBJECT } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, tenant, test } from './fixtures.js';
+import { expectBoardDownload } from './board-detail-export.js';
 
 const base = '/api/tenant/analytics/hr-structure';
 const boardPath = /\/analytics\/hr-structure(?:\?|$)/;
@@ -165,7 +166,7 @@ test('AC-FE-R2f-01 只授 B49 的身份直接进 B49，B48 无页签且直链无
   expect(management).toEqual([]);
 });
 
-test('AC-FE-R2f-03 全部组件、组织开关、编码和名称、按组分页且换筛选关闭详情', async ({ page }) => {
+test('AC-FE-R2f-03 / AC-HA-F547-09 全部组件、组织开关、按组分页和导出', async ({ page }) => {
   const calls: URL[] = [];
   await page.route(boardPath, (route) => {
     calls.push(new URL(route.request().url()));
@@ -224,6 +225,7 @@ test('AC-FE-R2f-03 全部组件、组织开关、编码和名称、按组分页�
   expect(calls.slice(3).map((url) => [url.pathname, Object.fromEntries(url.searchParams)])).toEqual(
     ['1', '2'].map((page) => [`${base}/components/6.14`, { ...expected, group, page, pageSize: '20' }]),
   );
+  await expectBoardDownload(page, drawer, `hr-structure-6.14-${today}.csv`, { ...expected, group });
 
   await lookup(page, '分组').press('ArrowDown');
   await page
