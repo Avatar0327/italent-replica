@@ -39,6 +39,7 @@ import {
   loadPositions,
   persistPosition,
   positionPatch,
+  assertSinglePositionOrg,
   positionPatchOf,
   validatePosition,
   type PositionRow,
@@ -216,8 +217,10 @@ async function checkPositionBatch(
   missing: boolean,
   items: { before: ItemWorld['items']; after: ItemWorld['items'] },
 ) {
-  if (missing || (edits.length > 0 && !(await positionReachable(tx, approverDeps(ctx), ctx, view, edits, items))))
-    throw invalid('positionItems', ROW_MISSING);
+  // 缺行时也照样发整批范围查询，语句序列与存在的范围外行相同，再统一判缺失 / 越界（DEC-1152）
+  const reachable =
+    !(missing || edits.length > 0) || (await positionReachable(tx, approverDeps(ctx), ctx, view, edits, items));
+  if (missing || !reachable) throw invalid('positionItems', ROW_MISSING);
   for (const edit of edits) await authorizePosition(tx, approverDeps(ctx), ctx, view, edit, true, true, items);
   for (const edit of edits) {
     await asRowMissing(() => validatePosition(tx, candidate, edit.after), 'positionItems');
@@ -328,6 +331,7 @@ function planPositionEdits(world: ItemWorld, fields: Row) {
   const patches = [...rawRowEdits(fields, POSITION_PREFIX)].map(([id, input]) => {
     const patch = positionPatch.safeParse(input);
     if (!patch.success) throw invalid('positionItems', '职位明细字段格式不正确');
+    assertSinglePositionOrg(patch.data);
     return { id, patch: patch.data };
   });
   const parsed = patches.map(({ id, patch }) => ({ before: world.positions.find((row) => row.id === id), patch }));

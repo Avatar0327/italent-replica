@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, jobPositionVersions, orgAdjustmentPositionItems as table, type Tx } from '@italent/db';
+import { and, eq, jobPositionVersions, orgAdjustmentPositionItems as table, sql, type Tx } from '@italent/db';
 import {
   isInAdjustmentRange,
   MODULE_OBJECTS,
@@ -17,6 +17,7 @@ import { invalid } from '../org/validation.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import { rowsOf } from '../approval/context.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
@@ -90,8 +91,13 @@ export function copyPositionInput(base: JobRecord) {
   return fields;
 }
 
-export function positionPatchOf(row: PositionRow, patch: PositionPatch): PositionRow {
+/** 互斥组织引用的纯载荷校验：审批编辑在查行之前对整批先判，存在与否不影响报错（DEC-1152）。 */
+export function assertSinglePositionOrg(patch: PositionPatch) {
   if (patch.orgId && patch.orgItemId) throw invalid('orgId', '只能选择一个所属组织');
+}
+
+export function positionPatchOf(row: PositionRow, patch: PositionPatch): PositionRow {
+  assertSinglePositionOrg(patch);
   return {
     ...row,
     ...(patch.orgId ? { orgId: patch.orgId, orgItemId: null } : {}),
@@ -123,22 +129,70 @@ export async function anchorOrg(
   throw positionMissing();
 }
 
-/** 源、实际新组织、上级职位及基线组织均按当前范围复核；同单新组织先以其既有祖先验权。 */
-export async function positionOrganizations(tx: Tx, row: PositionRow, date: string, items?: readonly OrgItem[]) {
-  const current = await positionBase(tx, row, date);
-  const original = await positionOriginal(tx, row);
-  const parents = [
-    row.parentSpecified ? row.parentPositionId : row.adjustType === 4 ? current?.directParentId : null,
-    row.adjustType === 4 ? current?.dottedParentId : null,
-  ];
-  const parentOrgs: string[] = [];
-  for (const parent of parents) {
-    if (typeof parent !== 'string') continue;
-    const record = await loadJobObject(tx, row.tenantId, 'positions', parent, date, true);
-    if (record?.orgId) parentOrgs.push(record.orgId);
+interface JobOrg {
+  readonly orgId: string | null;
+  readonly directParentId: string | null;
+  readonly dottedParentId: string | null;
+}
+
+/**
+ * 一批职位对象在 date 的现行版本（含停用，与 loadJobObject 的 includeInactive 同口径）；ids 为空也照发一条，
+ * 整批的语句数只取决于步骤数，不随行数或行是否存在而变（DEC-1152：范围外真实行与陌生 ID 同形）。
+ */
+async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[], date: string) {
+  const found = rowsOf<{ id: string; org_id: string | null; direct: string | null; dotted: string | null }>(
+    await tx.execute(sql`SELECT DISTINCT ON (v.object_id) v.object_id AS id, v.org_id, v.direct_parent_id AS direct,
+        v.dotted_parent_id AS dotted
+      FROM job_position_versions v
+      WHERE v.tenant_id = ${tenantId} AND v.object_id = ANY(${`{${ids.join(',')}}`}::uuid[])
+        AND v.start_date <= ${date}::date AND v.stop_date >= ${date}::date
+      ORDER BY v.object_id, v.start_date DESC, v.version_no DESC`),
+  );
+  return new Map<string, JobOrg>(
+    found.map((row) => [row.id, { orgId: row.org_id, directParentId: row.direct, dottedParentId: row.dotted }]),
+  );
+}
+
+async function versionOrgs(tx: Tx, tenantId: string, versionIds: readonly string[]) {
+  const found = rowsOf<{ id: string; org_id: string | null }>(
+    await tx.execute(sql`SELECT v.id, v.org_id FROM job_position_versions v
+      WHERE v.tenant_id = ${tenantId} AND v.id = ANY(${`{${versionIds.join(',')}}`}::uuid[])`),
+  );
+  return new Map(found.map((row) => [row.id, row.org_id]));
+}
+
+/** 源、实际新组织、上级职位及基线组织均按当前范围复核；同单新组织先以其既有祖先验权。整批固定三条查询（基线、原版本、上级）。 */
+export async function positionOrganizationsOf(
+  tx: Tx,
+  tenantId: string,
+  sides: readonly { row: PositionRow; items?: readonly OrgItem[] }[],
+  date: string,
+) {
+  const baseOf = ({ row }: { row: PositionRow }) => row.targetPositionId ?? row.sourcePositionId;
+  const currents = await jobOrgsAt(tx, tenantId, [...new Set(sides.flatMap((side) => baseOf(side) ?? []))], date);
+  const originals = await versionOrgs(tx, tenantId, [...new Set(sides.flatMap(({ row }) => row.baseVersionId ?? []))]);
+  const parentsOf = ({ row }: { row: PositionRow }) => {
+    const current = currents.get(baseOf({ row }) ?? '');
+    return [
+      row.parentSpecified ? row.parentPositionId : row.adjustType === 4 ? current?.directParentId : null,
+      row.adjustType === 4 ? current?.dottedParentId : null,
+    ].filter((parent): parent is string => typeof parent === 'string');
+  };
+  const parents = await jobOrgsAt(tx, tenantId, [...new Set(sides.flatMap(parentsOf))], date);
+  const result: string[][] = [];
+  for (const side of sides) {
+    const { row } = side;
+    const parentOrgs = parentsOf(side).flatMap((parent) => parents.get(parent)?.orgId ?? []);
+    const target = row.orgItemId ? await anchorOrg(tx, row, side.items) : row.orgId;
+    const original = row.baseVersionId ? originals.get(row.baseVersionId) : undefined;
+    const current = currents.get(baseOf(side) ?? '');
+    result.push([current?.orgId, original, target, ...parentOrgs].filter((id): id is string => !!id));
   }
-  const target = row.orgItemId ? await anchorOrg(tx, row, items) : row.orgId;
-  return [current?.orgId, original?.orgId, target, ...parentOrgs].filter((id): id is string => !!id);
+  return result;
+}
+
+export async function positionOrganizations(tx: Tx, row: PositionRow, date: string, items?: readonly OrgItem[]) {
+  return (await positionOrganizationsOf(tx, row.tenantId, [{ row, items }], date))[0]!;
 }
 
 /** §6.3：新增的旧侧与删除的新侧为空，显式清空上级仍算一次字段写入。 */
@@ -176,10 +230,14 @@ export async function positionReachable(
     return [];
   };
   const sides = changes.flatMap(({ before, after }) => [
-    before && positionOrganizations(tx, before, view.effectiveDate, items?.before),
-    after && positionOrganizations(tx, after, view.effectiveDate, items?.after),
+    ...(before ? [{ row: before, items: items?.before }] : []),
+    ...(after ? [{ row: after, items: items?.after }] : []),
   ]);
-  const orgIds = (await Promise.all(sides.map(async (side) => (side ? await side.catch(unreachable) : [])))).flat();
+  // 整批一次查询：缺失 / 范围外的行与存在的行走同一条语句序列，不按行逐个短路（DEC-1152）
+  const orgIds = await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate).then(
+    (lists) => lists.flat(),
+    unreachable,
+  );
   await authorizeItem(tx, deps, ctx, { subjectOrgId: view.approvalSubjectOrgId, orgIds }).catch(unreachable);
   const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, POSITION);
   return reachable && orgIds.every((orgId) => scopeAllows(scope, { orgId }));
