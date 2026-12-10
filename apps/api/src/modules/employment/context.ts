@@ -412,7 +412,21 @@ async function projectActivationFailures(
   if (!input || typeof input !== 'object') return input;
   const row = { ...(input as Record<string, unknown>) };
   if (row.items) row.items = await projectActivationFailures(deps, row.items, view);
-  const activation = row.activation as { failureReason?: string; details?: Record<string, unknown> } | undefined;
+  const activation = row.activation as
+    { failureReason?: string | null; reason?: string | null; details?: Record<string, unknown> } | undefined;
+  if (
+    activation &&
+    typeof row.id === 'string' &&
+    [activation.failureReason, activation.reason].includes('REBUILD_REQUIRED')
+  ) {
+    const { rebuildFailureVisible } = await import('./late-window-visible.js');
+    const id = row.id;
+    const shown = await withTenant(deps.db, view.ctx.tenantId, (tx) =>
+      rebuildFailureVisible(tx, view.ctx.tenantId, view.ctx.scope, id),
+    );
+    // 通用详情 / 待办用 failureReason，离职详情与列表用 reason；两处同一判定
+    if (!shown) row.activation = { ...activation, ...(activation.reason ? { reason: null } : { failureReason: null }) };
+  }
   if (activation?.failureReason === 'EXIT_LATER_RECORD_EXISTS' && activation.details) {
     const { projectExitFailureDetails } = await import('./exit-later-records.js');
     row.activation = {
