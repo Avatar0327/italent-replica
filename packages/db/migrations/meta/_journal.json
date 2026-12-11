@@ -1828,6 +1828,13 @@
       "when": 1796648765980,
       "tag": "0260_be11e_establishment_items",
       "breakpoints": true
+    },
+    {
+      "idx": 261,
+      "version": "7",
+      "when": 1797011841947,
+      "tag": "0261_b01_s1a1_auth_tables",
+      "breakpoints": true
     }
   ]
 }

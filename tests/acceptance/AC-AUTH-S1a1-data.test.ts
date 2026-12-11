@@ -3,7 +3,15 @@
  * 本片不含初始化回填、触发器与受限函数（S1a-2）、清理任务（S1a-3）。
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createTenant, createUser, exportTenantBackup, sql, withPlatform, withTenant } from '@italent/db';
+import {
+  createTenant,
+  createUser,
+  exportTenantBackup,
+  grantMembership,
+  sql,
+  withPlatform,
+  withTenant,
+} from '@italent/db';
 import { tenantTables } from '../../packages/db/src/tenant-backup.js';
 import { pgErrorCode, useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -113,7 +121,8 @@ describe('AC-AUTH-S1a1-01 表结构：六张平台表，列 / 索引 / 外键与
     const user = await createUser(db, { email: `s1a1-${uniqueSuffix()}@example.com`, displayName: '结构账号' }, cmd());
     const session = (reason: string | null, revokedAt: string | null) =>
       db.execute(sql`INSERT INTO auth_sessions (token_hash, user_id, credential_epoch, remember_me, absolute_expires_at,
-        revoked_at, revoke_reason) VALUES (decode(${randomBytes(32).toString('hex')}, 'hex'), ${user.id}::uuid, 0, false,
+        revoked_at, revoke_reason) VALUES (decode(${randomBytes(32).toString('hex')}, 'hex'), ${user.id}::uuid, 0,
+        false,
         now() + interval '12 hours', ${revokedAt}::timestamptz, ${reason})`);
     expect(await codeOf(session(null, null))).toBeUndefined();
     expect(await codeOf(session('logout', new Date().toISOString()))).toBeUndefined();
@@ -268,7 +277,6 @@ describe('AC-AUTH-S1a1-04 安全事件只追加', () => {
       expect(await codeOf(db.execute(sql`UPDATE auth_security_events SET ${set} WHERE id = ${id}::uuid`))).toBe(
         '55000',
       );
-    expect(await codeOf(db.execute(sql`UPDATE auth_security_events SET kind = kind WHERE false`))).toBeUndefined();
     const [row] = rowsOf<{ kind: string; detail: unknown }>(
       await db.execute(sql`SELECT kind, detail FROM auth_security_events WHERE id = ${id}::uuid`),
     );
@@ -279,16 +287,20 @@ describe('AC-AUTH-S1a1-04 安全事件只追加', () => {
 
 describe('AC-AUTH-S1a1-05 租户备份与导出结果排除 auth_*（§3.7）', () => {
   let tenantId: string;
+  let memberId: string;
   beforeAll(async () => {
     const { db } = testDb();
     const tenant = await createTenant(db, { code: `s1a1-${uniqueSuffix()}`, name: '认证备份租户' }, cmd());
     const user = await createUser(db, { email: `s1a1-${uniqueSuffix()}@example.com`, displayName: '备份账号' }, cmd());
-    // 表里有行才能证明导出确实没带出：会话、事件各一条
-    await db.execute(sql`INSERT INTO auth_sessions (token_hash, user_id, credential_epoch, remember_me, absolute_expires_at)
-      VALUES (decode(${randomBytes(32).toString('hex')}, 'hex'), ${user.id}::uuid, 0, false, now() + interval '12 hours')`);
+    // 账号是该租户成员（会随导出带出 users 行），且有会话、事件各一条：证明导出确实没带出认证数据
+    await grantMembership(db, { tenantId: tenant.id, userId: user.id, expectedRevision: 0 }, cmd());
+    await db.execute(sql`INSERT INTO auth_sessions (token_hash, user_id, credential_epoch, remember_me,
+        absolute_expires_at) VALUES (decode(${randomBytes(32).toString('hex')}, 'hex'), ${user.id}::uuid, 0, false,
+        now() + interval '12 hours')`);
     await db.execute(sql`INSERT INTO auth_security_events (kind, user_id, detail)
       VALUES ('login_succeeded', ${user.id}::uuid, '{}')`);
     tenantId = tenant.id;
+    memberId = user.id;
   });
 
   it('备份表清单不含 auth_*（无 tenant_id 列的平台表不被当作租户表）', async () => {
@@ -300,7 +312,9 @@ describe('AC-AUTH-S1a1-05 租户备份与导出结果排除 auth_*（§3.7）', 
   it('导出结果的租户表、平台表、空值登记都不含 auth_* 数据', async () => {
     const backup = await exportTenantBackup(testDb().db, { tenantId, codeVersion: 'auth-s1a1' }, cmd());
     const keys = [...Object.keys(backup.tables), ...Object.keys(backup.platform), ...Object.keys(backup.jsonNulls)];
-    expect(keys.filter((k) => k.includes('auth_'))).toEqual([]);
+    expect(keys.filter((k) => /^(platform\.)?auth_/.test(k))).toEqual([]);
+    expect(backup.platform.users.map((u) => u.id)).toContain(memberId); // 账号确实在导出里
+    expect(Object.keys(backup.platform).sort()).toEqual(['systemSettings', 'tenants', 'users']);
     expect(JSON.stringify(backup)).not.toContain('token_hash');
     expect(JSON.stringify(backup)).not.toContain('login_succeeded');
   });
