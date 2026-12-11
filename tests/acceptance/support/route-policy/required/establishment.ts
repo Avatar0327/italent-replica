@@ -60,7 +60,12 @@ function copyJob(method: string, path: string, anchor: string): Obligation {
       {
         role: 'impl',
         unit: `${ROUTES}#visibleCopyJob`,
-        anchor: "visible(scope, capacity.orgId, '复制任务不存在', record.createdBy)",
+        anchor: "visible(scope, source.object.orgId, '复制任务不存在', record.createdBy)",
+      },
+      {
+        role: 'impl',
+        unit: `${ROUTES}#visibleCopyJob`,
+        anchor: "visible(scope, source.object.orgId, '复制任务不存在', creator)",
       },
     ],
   };
@@ -89,6 +94,7 @@ export const ESTABLISHMENT: RequiredTable = {
   ],
   'GET /api/tenant/establishment/capacities': [op('GET', '/capacities', 'view')],
   'GET /api/tenant/establishment/capacities/:id': [op('GET', '/capacities/:id', 'view')],
+  'GET /api/tenant/establishment/capacities/:id/versions': [op('GET', '/capacities/:id/versions', 'view')],
   'POST /api/tenant/establishment/capacities': [op('POST', '/capacities', 'create')],
   'PATCH /api/tenant/establishment/capacities/:id': [
     op('PATCH', '/capacities/:id', 'update'),

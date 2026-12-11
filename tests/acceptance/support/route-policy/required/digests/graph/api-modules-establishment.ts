@@ -38,15 +38,17 @@ export const GRAPH: Graph = {
     '#readCapacityBatch',
     'apps/api/src/modules/establishment/store.ts#rowsOf',
   ],
-  'apps/api/src/modules/establishment/capacity-read.ts#readCapacity': [
+  'apps/api/src/modules/establishment/capacity-read.ts#projectCapacity': [
     '#sumLocal',
     'apps/api/src/modules/establishment/schemes.ts#loadScheme',
   ],
+  'apps/api/src/modules/establishment/capacity-read.ts#readCapacity': ['#findCapacityAt', '#projectCapacity'],
   'apps/api/src/modules/establishment/capacity-read.ts#readCapacityBatch': [
     '#batchLocalSums',
     '#batchSubdivisions',
     'apps/api/src/modules/establishment/schemes.ts#loadSchemeBatch',
   ],
+  'apps/api/src/modules/establishment/capacity-read.ts#readCopySource': ['#findCapacityAt', '#projectCapacity'],
   'apps/api/src/modules/establishment/capacity-read.ts#sumLocal': [
     'apps/api/src/modules/establishment/org-reader.ts#subtreeIds',
     'apps/api/src/modules/establishment/store.ts#rowsOf',
@@ -255,7 +257,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/store.ts#today',
   ],
   'apps/api/src/modules/establishment/copy-service.ts#executeCopyJob': [
-    'apps/api/src/modules/establishment/capacity-read.ts#readCapacity',
+    'apps/api/src/modules/establishment/capacity-read.ts#readCopySource',
     '#appendJobVersion',
     '#classifyBusinessFailure',
     '#copyCapacity',
@@ -509,6 +511,16 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'apps/api/src/modules/permission/module-route-access.ts#requestScope',
   ],
+  'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/capacities/:id/versions': [
+    'apps/api/src/modules/establishment/capacity-read.ts#readCapacityVersions',
+    '#BASE',
+    '#OBJECT',
+    '#checkCapacity',
+    '#trimCapacities',
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'apps/api/src/modules/permission/module-route-access.ts#requestScope',
+  ],
   'apps/api/src/modules/establishment/routes.ts#route:GET /api/tenant/establishment/copy-jobs/:id': [
     'apps/api/src/modules/establishment/copy-service.ts#renderCopyJob',
     '#BASE',
@@ -689,9 +701,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
   ],
   'apps/api/src/modules/establishment/routes.ts#visibleCopyJob': [
-    'apps/api/src/modules/establishment/capacity-read.ts#readCapacity',
+    'apps/api/src/modules/establishment/capacity-read.ts#findCapacityAt',
     'apps/api/src/modules/establishment/copy-service.ts#readCopyJob',
     'apps/api/src/modules/permission/module-route-access.ts#visible',
+    'apps/api/src/modules/permission/scope-audit.ts#creatorOf',
+    'apps/api/src/modules/permission/scope-audit.ts#hasCreatorScope',
   ],
   'apps/api/src/modules/establishment/routes.ts#visibleScheme': [
     'apps/api/src/modules/establishment/schemes.ts#loadScheme',

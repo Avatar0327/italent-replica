@@ -236,7 +236,7 @@ describe('AC-OA-02 生成行的执行：与来源组织行同组', () => {
 
   it('组织行执行失败：生成行随同组失败，不改任何人的直线经理', async () => {
     const { w, oldHead, newHead, sub1, view } = await approvedHeadChange('oa02-dependency');
-    w.access.org = only(w.b); // 单据所属组织不在申请人组织层范围内 → 负责人变更行失败
+    w.access.org = only(w.a, w.b); // 保留单头范围，只撤明细来源组织，验证生成行随组失败。
 
     await w.run();
 

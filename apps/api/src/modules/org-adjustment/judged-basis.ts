@@ -4,10 +4,11 @@
  * 不从当前行、当前组织树或当前来源版本重新推算（行改绑 / 删除、来源清空字段之后仍复核首次那一侧）。
  */
 import type { Tx } from '@italent/db';
+import { MODULE_OBJECTS } from '@italent/domain';
 import type { TenantContext } from '../../tenant-context.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
-import { authorizeItem, type ItemAuthorization } from './access.js';
+import { asAdjustmentMissing, authorizeItem, orgScopeAuthorizer, type ItemAuthorization } from './access.js';
 import { establishmentMissing, ESTABLISHMENT } from './establishment-items.js';
 import { anchorsReachable, positionMissing } from './position-items.js';
 import type { AdjustmentView } from './service.js';
@@ -20,7 +21,7 @@ export interface JudgedWrite {
 }
 
 export interface JudgedBasis {
-  /** 明细所属对象（职位 / 编制），决定锚点的本对象数据范围与“不可达”时的错误。 */
+  /** 明细所属对象，决定锚点的数据范围与“不可达”时的错误。 */
   readonly objectCode: string;
   readonly button?: ItemAuthorization['button'];
   readonly anchors: readonly string[];
@@ -41,8 +42,11 @@ export async function rejudgeBasis(
   basis: JudgedBasis,
 ) {
   await authorizeItem(tx, deps, ctx, { button: basis.button, subjectOrgId: view.approvalSubjectOrgId, orgIds: [] });
-  if (!(await anchorsReachable(tx, deps, ctx, view, basis.objectCode, basis.anchors)))
+  if (basis.objectCode === MODULE_OBJECTS.organization.code) {
+    await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));
+  } else if (!(await anchorsReachable(tx, deps, ctx, view, basis.objectCode, basis.anchors))) {
     throw basis.objectCode === ESTABLISHMENT ? establishmentMissing() : positionMissing();
+  }
   const authorize = authorizeInTransaction(deps.authorize, tx);
   for (const write of basis.writes) {
     const payload = Object.fromEntries(write.fields.map((field) => [field, null]));

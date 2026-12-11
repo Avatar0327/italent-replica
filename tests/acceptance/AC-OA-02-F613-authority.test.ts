@@ -221,7 +221,7 @@ it('AC-OA-02 来源组织撤权且外部门生成行 revision 变了，整组只
   const auth = await permission(c);
   await auth.approve(c.headChange({ adjustNewHeadManager: false }));
   expect((await w.transferRows(view.id)).map((row) => row.department_id)).toEqual([w.b, w.b]);
-  await auth.scope(w.hr.id, [[w.subject, false], w.b], 1);
+  await auth.scope(w.hr.id, [[w.subject, false], [w.a, false], w.b], 1);
   await w.inTenant((tx) =>
     tx.execute(sql`UPDATE employment_employees SET revision=revision+1
     WHERE tenant_id=${w.tenant.id} AND id=${sub1}::uuid`),

@@ -282,6 +282,8 @@ describe('AC-PLAT-F061 T-16 授权项编码与指纹守卫', () => {
       62: '2878016cca5355ab',
       // F-548 S0（DEC-415 / DEC-1032）：两个模块管理员各新增一项报表定义看全部（占位 main + 1）。
       63: '4cc24fa8bbf9cc38',
+      // A86（DEC-967 / DEC-1218）：收窄三类 HR 的对象新增权和通用详情按钮（占位 main + 1）。
+      64: 'c5a1432001080fc2',
     };
     expect(HISTORY[STANDARD_GRANT_VERSION], `version ${STANDARD_GRANT_VERSION} 没有登记指纹：追加一行`).toBe(
       STANDARD_GRANT_DIGEST,

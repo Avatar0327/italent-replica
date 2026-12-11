@@ -34,17 +34,7 @@ export interface CapacityRecord extends Omit<typeof establishmentVersions.$infer
   }[];
 }
 
-/**
- * 读某时点的编制。已结束（as-of 版本 ended，R2-T08 §5.7）的对象视同不存在，只有结束口自己（includeEnded）能读到；
- * 历史接口另读版本链，不经这里。
- */
-export async function readCapacity(
-  tx: Tx,
-  tenantId: string,
-  id: string,
-  asOf: string,
-  options: { includeEnded?: boolean } = {},
-): Promise<CapacityRecord> {
+export async function findCapacityAt(tx: Tx, tenantId: string, id: string, asOf: string) {
   const [row] = await tx
     .select({ object: establishmentObjects, version: establishmentVersions })
     .from(establishmentVersions)
@@ -64,7 +54,34 @@ export async function readCapacity(
     )
     .orderBy(desc(establishmentVersions.startDate), desc(establishmentVersions.versionNo))
     .limit(1);
+  return row;
+}
+
+/** 已结束的对象在当前明细中视同不存在（R2-T08 §5.7）。 */
+export async function readCapacity(
+  tx: Tx,
+  tenantId: string,
+  id: string,
+  asOf: string,
+  options: { includeEnded?: boolean } = {},
+): Promise<CapacityRecord> {
+  const row = await findCapacityAt(tx, tenantId, id, asOf);
   if (!row || (row.version.ended && !options.includeEnded)) throw new AppError('NOT_FOUND', '编制在该时点不存在');
+  return projectCapacity(tx, tenantId, row, asOf);
+}
+
+export async function readCopySource(tx: Tx, tenantId: string, id: string, asOf: string) {
+  const row = await findCapacityAt(tx, tenantId, id, asOf);
+  if (!row) throw new AppError('NOT_FOUND', '编制在该时点不存在');
+  return row.version.ended ? null : projectCapacity(tx, tenantId, row, asOf);
+}
+
+async function projectCapacity(
+  tx: Tx,
+  tenantId: string,
+  row: NonNullable<Awaited<ReturnType<typeof findCapacityAt>>>,
+  asOf: string,
+): Promise<CapacityRecord> {
   const subdivisions = await tx
     .select()
     .from(establishmentSubdivisions)
@@ -91,6 +108,51 @@ export async function readCapacity(
       inclusiveCapacity,
     })),
   };
+}
+
+/** 历史读取使用各版落库的额度与细分，避免按当前方案和组织层级重新计算历史值（R2-T08 §5.7）。 */
+export async function readCapacityVersions(tx: Tx, object: typeof establishmentObjects.$inferSelect) {
+  const rows = await tx
+    .select({
+      version: establishmentVersions,
+      part: {
+        positionId: establishmentSubdivisions.positionId,
+        localCapacity: establishmentSubdivisions.localCapacity,
+        inclusiveCapacity: establishmentSubdivisions.inclusiveCapacity,
+      },
+    })
+    .from(establishmentVersions)
+    .leftJoin(
+      establishmentSubdivisions,
+      and(
+        eq(establishmentSubdivisions.tenantId, establishmentVersions.tenantId),
+        eq(establishmentSubdivisions.versionId, establishmentVersions.id),
+      ),
+    )
+    .where(and(eq(establishmentVersions.tenantId, object.tenantId), eq(establishmentVersions.objectId, object.id)))
+    .orderBy(
+      desc(establishmentVersions.startDate),
+      desc(establishmentVersions.versionNo),
+      establishmentSubdivisions.positionId,
+    );
+  const items = new Map<string, CapacityRecord & { subdivisions: CapacityRecord['subdivisions'][number][] }>();
+  for (const { version, part } of rows) {
+    let item = items.get(version.id);
+    if (!item) {
+      item = {
+        ...object,
+        ...version,
+        id: object.id,
+        versionId: version.id,
+        revision: version.versionNo,
+        effectiveDate: version.startDate,
+        subdivisions: [],
+      };
+      items.set(version.id, item);
+    }
+    if (part) item.subdivisions.push(part);
+  }
+  return [...items.values()];
 }
 
 async function sumLocal(tx: Tx, tenantId: string, object: typeof establishmentObjects.$inferSelect, asOf: string) {

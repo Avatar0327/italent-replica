@@ -52,6 +52,25 @@
       "obj:TenantBase.OrganizationEstablishment:view"
     ]
   },
+  "GET /api/tenant/establishment/capacities/:id/versions": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "fb4d02c47250",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.OrganizationEstablishment/TenantBase.OrganizationEstablishment.detail"
+    ],
+    "trace": [
+      "obj:TenantBase.OrganizationEstablishment:view"
+    ]
+  },
   "GET /api/tenant/establishment/copy-jobs/:id": {
     "all": {
       "code": "NOT_FOUND",

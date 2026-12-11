@@ -5,6 +5,11 @@
  *                   新增运营改用 grant-operator（pnpm platform:bootstrap-operator，手册 §2.4）
  *   grant-operator  --email <登录邮箱>                                   给已存在的账号登记 / 新增平台运营身份（以“系统”记账）
  *   export          --tenant <租户ID> --out <文件>                       按租户导出加密备份（DATABASE_URL = 迁移角色）
+ *   backup-all                                                           每小时调度入口，逐个导出活跃租户
+ *   inspect         --in <文件>                                          离线查看备份清单
+ *   check-wal                                                            核查连续归档
+ *   drill           --tenant <租户ID> --witness-tenant <B> --verify-command <程序> --probe-command <程序>
+ *                   执行隔离库恢复演练并输出 JSON 记录
  *   restore         --in <文件> [--hashes <json>] [--command-id <ID>]
  *                   导入隔离环境（目标库取环境变量 TARGET_DATABASE_URL）、隔离校验、授权对账（不开放）
  *   open            --in <文件> [--command-id <ID>]                       开放前再次对账现网，通过后开放访问
@@ -19,14 +24,16 @@
  * 构建后运行：node apps/api/dist/ops/platform-cli.js <命令> ...
  */
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { createPgDb, type Db, type DbHandle, exportTenantBackup, sql, openBackup, sealBackup } from '@italent/db';
+import { createPgDb, type Db, type DbHandle, sql, openBackup, type TenantBackup } from '@italent/db';
 import { applicationNameFromEnv } from '../database.js';
 import { openConnection, secretEnv } from '../secret-env.js';
 import { bootstrapOperator } from './bootstrap-operator.js';
 import { openRestoredTenant, restoreTenant } from '../modules/platform/restore.js';
 import { rebindCalcFormulas } from '../modules/talent-review/calc-rebind-command.js';
+import { backupActiveTenants, checkWalArchive, fileExporter, inspectManifest } from './tenant-backup-jobs.js';
+import { runTenantDrill } from './tenant-restore-drill.js';
 
 const meta = (commandId?: string) => ({ actorUserId: null, commandId: commandId ?? `cli-${randomUUID()}` });
 
@@ -59,6 +66,22 @@ async function withDb<T>(handle: DbHandle, fn: (handle: DbHandle) => Promise<T>)
   }
 }
 
+async function withRestoreDbs<T>(
+  read: () => TenantBackup,
+  fn: (live: Db, target: Db, backup: TenantBackup) => Promise<T>,
+): Promise<T> {
+  const target = open('TARGET_DATABASE_URL');
+  try {
+    const backup = read();
+    return await withDb(open('DATABASE_URL'), async ({ db: live }) => {
+      await assertRestrictedRole(target);
+      return fn(live, target.db, backup);
+    });
+  } finally {
+    await target.close();
+  }
+}
+
 /** 连接只经共用入口建立：格式错误、驱动拒绝都只报变量名（secret-env.ts）。 */
 function open(name: 'DATABASE_URL' | 'TARGET_DATABASE_URL'): DbHandle {
   // 带 italent-api: 前缀：F-082 的部署检查脚本把它也算作应用连接（运维命令没跑完就不能首次启用）
@@ -81,7 +104,8 @@ function hashStore(path: string | undefined) {
 }
 
 const USAGE =
-  '用法：platform-cli <bootstrap-operator|grant-operator|export|restore|open|rebind-calc-formulas> [参数]，' +
+  '用法：platform-cli <bootstrap-operator|grant-operator|export|backup-all|inspect|restore|open|' +
+  'check-wal|drill|rebind-calc-formulas> [参数]，' +
   '见 docs/06_部署/01_部署运行手册.md';
 
 /** 登记平台运营（bootstrap 可顺带建账号）；已登记时返回“已登记”提示而不是 revision 冲突。 */
@@ -102,8 +126,41 @@ function parseCliArgs(args: string[]) {
       hashes: { type: 'string' },
       'command-id': { type: 'string' },
       'retry-unresolved': { type: 'boolean' },
+      'witness-tenant': { type: 'string' },
+      'verify-command': { type: 'string' },
+      'probe-command': { type: 'string' },
     },
   }).values;
+}
+
+function restore(read: () => TenantBackup, hashes?: string, commandId?: string) {
+  return withRestoreDbs(read, (live, target, backup) =>
+    restoreTenant(target, { backup, live, attachments: hashStore(hashes) }, meta(commandId)),
+  );
+}
+
+function openRestored(read: () => TenantBackup, commandId?: string) {
+  return withRestoreDbs(read, (live, target, backup) =>
+    openRestoredTenant(target, { tenantId: backup.manifest.tenantId, live, backup }, meta(commandId)),
+  );
+}
+
+function report<T extends { ok: boolean }>(result: T): T {
+  if (!result.ok) process.exitCode = 1;
+  return result;
+}
+
+async function walStatus() {
+  try {
+    const handle = open('DATABASE_URL');
+    try {
+      return await checkWalArchive(handle.db);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return { ok: false, status: '不满足', reason: 'ARCHIVE_STATS_UNAVAILABLE' };
+  }
 }
 
 async function main(argv: string[]) {
@@ -116,7 +173,8 @@ async function main(argv: string[]) {
     throw new Error(USAGE); // 解析异常会带出参数原文，参数里若有机密就泄露了：只给固定用法提示
   }
   const live = () => open('DATABASE_URL');
-  const sealed = () => openBackup(readFileSync(required('--in', values.in)), backupKey());
+  const readBackup = (file = required('--in', values.in), key?: Buffer) =>
+    openBackup(readFileSync(file), key ?? backupKey());
   switch (command) {
     case 'bootstrap-operator':
     case 'grant-operator':
@@ -124,37 +182,48 @@ async function main(argv: string[]) {
     case 'export':
       return withDb(live(), async ({ db }) => {
         const tenantId = required('--tenant', values.tenant);
-        const backup = await exportTenantBackup(
+        const exported = await fileExporter(
           db,
-          { tenantId, codeVersion: process.env.APP_VERSION ?? 'unknown' },
-          meta(),
-        );
-        writeFileSync(required('--out', values.out), sealBackup(backup, backupKey()), { mode: 0o600 });
-        return { tenantId, takenAt: backup.manifest.takenAt, checksum: backup.manifest.checksum };
+          backupKey(),
+          process.env.APP_VERSION ?? 'unknown',
+          meta,
+        )(tenantId, required('--out', values.out));
+        return { tenantId, ...exported };
       });
-    case 'restore': {
-      const target = open('TARGET_DATABASE_URL');
-      const backup = sealed();
-      return withDb(live(), (source) =>
-        withDb(target, ({ db }) =>
-          restoreTenant(
-            db,
-            { backup, live: source.db, attachments: hashStore(values.hashes) },
-            meta(values['command-id']),
-          ),
+    case 'backup-all':
+      return withDb(live(), async ({ db }) =>
+        report(
+          await backupActiveTenants(db, fileExporter(db, backupKey(), deployedVersion(), meta), {
+            directory: process.env.TENANT_BACKUP_DIR || 'tenant-backups',
+            upload: process.env.TENANT_BACKUP_UPLOAD_COMMAND,
+          }),
         ),
       );
-    }
-    case 'open': {
-      const target = open('TARGET_DATABASE_URL');
-      const backup = sealed();
-      return withDb(live(), (source) =>
-        withDb(target, ({ db }) =>
-          openRestoredTenant(
-            db,
-            { tenantId: backup.manifest.tenantId, live: source.db, backup },
-            meta(values['command-id']),
-          ),
+    case 'inspect':
+      return inspectManifest(readBackup().manifest);
+    case 'check-wal':
+      return report(await walStatus());
+    case 'restore':
+      return restore(readBackup, values.hashes, values['command-id']);
+    case 'open':
+      return openRestored(readBackup, values['command-id']);
+    case 'drill': {
+      const key = backupKey();
+      const version = deployedVersion();
+      return report(
+        await runTenantDrill(
+          {
+            tenantId: required('--tenant', values.tenant),
+            witnessTenantId: required('--witness-tenant', values['witness-tenant']),
+            verifyCommand: required('--verify-command', values['verify-command']),
+            probeCommand: required('--probe-command', values['probe-command']),
+          },
+          {
+            exportFile: (tenantId, file) =>
+              withDb(live(), ({ db }) => fileExporter(db, key, version, meta)(tenantId, file)),
+            restore: (file) => restore(() => readBackup(file, key), values.hashes),
+            open: (file) => openRestored(() => readBackup(file, key)),
+          },
         ),
       );
     }
@@ -170,6 +239,10 @@ async function main(argv: string[]) {
     default:
       throw new Error(USAGE);
   }
+}
+
+function deployedVersion() {
+  return required('APP_VERSION', process.env.APP_VERSION?.trim());
 }
 
 main(process.argv.slice(2)).then(
