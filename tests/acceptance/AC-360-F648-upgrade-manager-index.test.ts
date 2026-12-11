@@ -51,6 +51,12 @@ it('AC-360-F648-upgrade：迁移建派生表与索引并回填；升级前绑定
 
   expect(await present(), '升级后两张派生表与两个索引都已建').toBe(TABLES.length + INDEXES.length);
   expect(await spanDrift(handle.db, w.tenantId), '存量回填与整租户重算逐行一致').toEqual({ extra: [], missing: [] });
+  const result = await withTenant(handle.db, w.tenantId, (tx) =>
+    tx.execute(sql`SELECT public.f648_relation_counts(${w.tenantId}, ${s.M.id}, ${AS_OF}) AS counts`),
+  );
+  expect(rowsOf(result), '升级回填后可直接按负责人和业务日点查两名直属').toEqual([
+    { counts: { organizations: 0, reports: 2 } },
+  ]);
   const identityOf = async (employeeId: string) => {
     const { userId } = await accountOf(w, employeeId);
     return withTenant(handle.db, w.tenantId, (tx) =>

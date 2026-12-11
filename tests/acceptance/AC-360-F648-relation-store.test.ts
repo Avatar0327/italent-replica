@@ -1,0 +1,145 @@
+/** F-648 片①（DEC-1219 / DEC-1220）：双槽存储、精确日期点查、租户隔离及恢复发布。 */
+import { randomUUID } from 'node:crypto';
+import { sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
+import { expect, it } from 'vitest';
+import { world360 } from './AC-360-support.js';
+import { hire } from './support/f648-confirmer-scene.js';
+
+const database = useTestDb();
+const DAY = '2026-10-01';
+const EMPTY = { organizations: 0, reports: 0 };
+type Counts = typeof EMPTY;
+type Point = { operation: string; key: unknown };
+
+function rows<T>(result: unknown): T[] {
+  return Array.isArray(result) ? (result as T[]) : (result as { rows: T[] }).rows;
+}
+
+async function createTenant(db: Db, status = 'active') {
+  const tenant = randomUUID();
+  await withPlatform(db, (tx) =>
+    tx.execute(sql`INSERT INTO tenants(id, code, name, status) VALUES (${tenant}, ${tenant}, '合成租户', ${status})`),
+  );
+  return tenant;
+}
+
+async function owner<T>(db: Db, tenant: string, run: (tx: Tx) => Promise<T>) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenant}, true)`);
+    return run(tx);
+  });
+}
+
+async function counts(db: Db, tenant: string, employee: string, day = DAY, requestedTenant = tenant) {
+  const result = await withTenant(db, tenant, (tx) =>
+    tx.execute(sql`SELECT public.f648_relation_counts(${requestedTenant}, ${employee}, ${day}) AS counts`),
+  );
+  return rows<{ counts: Counts }>(result)[0]!.counts;
+}
+
+async function scene(db: Db) {
+  const w = await world360(db, 'f648store');
+  const home = await w.session.org('任职组织', { establishedOn: '2025-01-01' });
+  const manager = await hire(w, '负责人', home.id);
+  await hire(w, '直属员工', home.id, manager.id);
+  await w.session.org('未来负责组织', { establishedOn: DAY, personInChargeId: manager.id });
+  return { tenant: w.tenantId, manager: manager.id, home: home.id, world: w };
+}
+
+const rebuild = (tx: Tx, tenant: string) => tx.execute(sql`SELECT f648_relation.rebuild(${tenant})`);
+
+it('AC-360-F648-store：同一根按任意日期定位；真实、缺边逐阶段次数一致', async () => {
+  const { db } = database();
+  const { tenant, manager } = await scene(db);
+  await owner(db, tenant, (tx) => rebuild(tx, tenant));
+
+  expect(await counts(db, tenant, manager, '2024-12-31')).toEqual(EMPTY);
+  expect(await counts(db, tenant, manager, '2026-09-30')).toEqual({ organizations: 0, reports: 1 });
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+  expect(await counts(db, tenant, manager, '2099-01-01')).toEqual({ organizations: 1, reports: 1 });
+
+  const absent = randomUUID();
+  const expected = [
+    ...Array(5).fill('handle'),
+    'selector',
+    ...Array(4).fill('slot'),
+    ...Array(2).fill('status'),
+    ...Array(2).fill('head'),
+    ...Array(32).fill('directory'),
+    ...Array(32).fill('date'),
+  ];
+  for (const employee of [manager, absent]) {
+    const [row] = rows<{ trace: Point[] }>(
+      await owner(db, tenant, (tx) =>
+        tx.execute(sql`
+        SELECT f648_relation.read_counts(${tenant}, ${employee}, ${DAY}, true)->'trace' AS trace
+      `),
+      ),
+    );
+    expect(row!.trace.map((point) => point.operation)).toEqual(expected);
+    const pages = row!.trace.slice(-66);
+    expect(pages.every(({ key }) => Array.isArray(key) && key.length === 2 && key.every(Number.isInteger))).toBe(true);
+  }
+  expect(await counts(db, tenant, absent)).toEqual(EMPTY);
+});
+
+it('AC-360-F648-store：写后回滚仍读上次提交，后续发布可替换回滚槽', async () => {
+  const { db } = database();
+  const { tenant, manager, world, home } = await scene(db);
+  await owner(db, tenant, (tx) => rebuild(tx, tenant));
+  await hire(world, '另一直属员工', home, manager);
+  const rollback = new Error('测试主动回滚');
+  await expect(
+    owner(db, tenant, async (tx) => {
+      await rebuild(tx, tenant);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+
+  await owner(db, tenant, (tx) => rebuild(tx, tenant));
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 2 });
+});
+
+it('AC-360-F648-store：恢复仍隔离时不能读，开放前从源事实重建并验封', async () => {
+  const { db } = database();
+  const { tenant, manager } = await scene(db);
+  await withPlatform(db, (tx) => tx.execute(sql`UPDATE tenants SET status = 'restoring' WHERE id = ${tenant}`));
+  expect(await counts(db, tenant, manager)).toBeNull();
+  await owner(db, tenant, async (tx) => {
+    // 模拟逻辑导入不含物理头、槽状态及大对象。
+    await tx.execute(sql`SELECT f648_relation.discard(${tenant})`);
+    await tx.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
+  });
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+});
+
+it('AC-360-F648-store：应用直读私有槽、原生大对象及内部帮助函数都被拒', async () => {
+  const { db } = database();
+  const tenant = await createTenant(db);
+  const member = randomUUID();
+  expect(await counts(db, tenant, member)).toEqual(EMPTY);
+  const [object] = rows<{ object_id: number }>(
+    await owner(db, tenant, (tx) => tx.execute(sql`SELECT object_id FROM f648_relation.objects`)),
+  );
+  const sequence = sql.identifier(`s_${tenant.replaceAll('-', '')}_selector`);
+  for (const query of [
+    sql`SELECT last_value FROM f648_relation.${sequence}`,
+    sql`SELECT pg_catalog.lo_get(${object!.object_id}::oid, 0, 2048)`,
+    sql`SELECT f648_relation.read_counts(${tenant}, ${member}, ${DAY}, true)`,
+  ]) {
+    await expect(withTenant(db, tenant, (tx) => tx.execute(query))).rejects.toMatchObject({
+      cause: { code: '42501' },
+    });
+  }
+});
+
+it('AC-360-F648-store：收口函数拒绝在当前租户解析另一租户的稳定句柄', async () => {
+  const { db } = database();
+  const tenant = await createTenant(db);
+  const foreign = await createTenant(db);
+  const member = randomUUID();
+  expect(await counts(db, foreign, member)).toEqual(EMPTY);
+  await expect(counts(db, tenant, member, DAY, foreign)).rejects.toMatchObject({ cause: { code: '42501' } });
+});
