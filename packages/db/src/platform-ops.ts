@@ -553,6 +553,9 @@ async function changePlatformOperator(
   });
 }
 
+/** “有效运营”的唯一口径：运营身份有效且全局账号有效。平台接口准入与首位运营的全库检查都用它，不得各写各的。 */
+const activeOperatorCondition = and(eq(platformOperators.status, 'active'), eq(users.status, 'active'));
+
 /** 平台接口的准入判断：全局账号有效且平台运营身份有效（每次请求调用，不缓存）。 */
 export async function isActivePlatformOperator(db: Db, userId: string): Promise<boolean> {
   const [row] = await withPlatform(db, (tx) =>
@@ -560,11 +563,20 @@ export async function isActivePlatformOperator(db: Db, userId: string): Promise<
       .select({ userId: platformOperators.userId })
       .from(platformOperators)
       .innerJoin(users, eq(users.id, platformOperators.userId))
-      .where(
-        and(eq(platformOperators.userId, userId), eq(platformOperators.status, 'active'), eq(users.status, 'active')),
-      ),
+      .where(and(eq(platformOperators.userId, userId), activeOperatorCondition)),
   );
   return row !== undefined;
+}
+
+/** 全库当前所有有效运营（与 isActivePlatformOperator 同一口径）；首位运营登记前用它判断“是否已有人能进平台”。 */
+export async function listActivePlatformOperators(db: Db): Promise<{ userId: string; email: string | null }[]> {
+  return withPlatform(db, (tx) =>
+    tx
+      .select({ userId: platformOperators.userId, email: users.email })
+      .from(platformOperators)
+      .innerJoin(users, eq(users.id, platformOperators.userId))
+      .where(activeOperatorCondition),
+  );
 }
 
 function audit(action: string, objectType: string, objectId: string, before: unknown, after: unknown) {

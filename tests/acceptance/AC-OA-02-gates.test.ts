@@ -75,13 +75,13 @@ describe('11d / 11e 之前的关口（§8.4、§5.8）', () => {
     expect((await w.addItem(view.id, stop(w.a, { syncEstablishment: false }))).status).toBe(201);
   });
 
-  it('停用整支有编制 → 校验报 END_NOT_AVAILABLE（只报一次、带组织）', async () => {
+  it('停用整支有编制 → 11e 起校验通过，不再报 END_NOT_AVAILABLE（§5.7）', async () => {
     const w = await itemsWorld(testDb().db, 'oagate');
     const view = await w.created();
     await w.capacity(w.a);
     await w.item(view.id, stop(w.a));
     const result = await w.checked(view.id);
-    expect(reasons(result).filter((r) => r === 'ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE')).toHaveLength(1);
-    expect(result.errors).toContainEqual(expect.objectContaining({ orgId: w.a }));
+    expect(reasons(result)).not.toContain('ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
+    expect(result.valid).toBe(true);
   });
 });

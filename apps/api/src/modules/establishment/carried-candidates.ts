@@ -36,8 +36,9 @@ export async function findCarriedCandidates(
       ) s ON s.enabled AND s.stop_date>=${today}::date
       WHERE o.tenant_id=${tenantId} AND o.org_id=ANY(${`{${orgIds.join(',')}}`}::uuid[])
         AND o.period_start<=${effectiveDate}::date AND o.period_end>=${effectiveDate}::date
-        AND EXISTS (SELECT 1 FROM establishment_versions v WHERE v.tenant_id=o.tenant_id
-          AND v.object_id=o.id AND v.start_date<=${today}::date)
+        AND (SELECT NOT v.ended FROM establishment_versions v WHERE v.tenant_id=o.tenant_id
+          AND v.object_id=o.id AND v.start_date<=${today}::date
+          ORDER BY v.start_date DESC,v.version_no DESC LIMIT 1)
         AND NOT EXISTS (SELECT 1 FROM establishment_scheme_exclusions e WHERE e.tenant_id=o.tenant_id
           AND e.version_id=s.id AND e.org_id=o.org_id)
       ORDER BY o.id LIMIT 1001`),

@@ -11,7 +11,7 @@ import { findCurrentRecord } from '../employment/read-model.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { ItemIssue } from './item-check.js';
 import { BASELINE_CHANGED } from './item-check.js';
-import { BASIS_STALE, generationBasisIssues } from './head-change.js';
+import { generationBasisIssues } from './head-change.js';
 import { liveTransfers, OUT_OF_RANGE, type ItemWorld } from './item-tree.js';
 import { positionReference } from './position-items.js';
 import { transferMiss } from './transfer-items.js';
@@ -49,7 +49,10 @@ export async function transferBaselineIssues(tx: Tx, world: ItemWorld): Promise<
     }
   }
   const listed = new Set(issues.map((entry) => entry.itemId));
-  return [...issues, ...(await generationBasisIssues(tx, world)).filter((entry) => !listed.has(entry.itemId))];
+  const generated = issues.filter((entry) => entry.message === GENERATED_STALE);
+  const basis = (await generationBasisIssues(tx, world)).filter((entry) => !listed.has(entry.itemId));
+  // 可见的生成行基线优先提示重新生成（DEC-1040）。
+  return [...generated, ...basis, ...issues.filter((entry) => entry.message !== GENERATED_STALE)];
 }
 
 export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
@@ -71,18 +74,4 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
     }
   }
   return [...issues, ...(await transferBaselineIssues(tx, world))];
-}
-
-/** 整单关口的基线步（与组织明细的 assertWorldBaselines 同一 409 信封）。 */
-export async function assertTransferBaselines(tx: Tx, world: ItemWorld): Promise<void> {
-  const stale = await transferBaselineIssues(tx, world);
-  if (stale.length) {
-    // 涉及生成行（任职基线或生成依据失效）的一律提示在来源组织行重新生成；任职基线的文案优先
-    const has = (text: string) => (stale.some((entry) => entry.message === text) ? text : undefined);
-    const message = has(GENERATED_STALE) ?? has(BASIS_STALE) ?? stale[0]!.message;
-    throw new AppError('CONFLICT', message, {
-      reason: BASELINE_CHANGED,
-      items: stale.map(({ section, itemId }) => ({ section, itemId })),
-    });
-  }
 }

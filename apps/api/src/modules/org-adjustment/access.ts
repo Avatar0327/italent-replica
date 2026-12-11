@@ -18,6 +18,8 @@ import type { TenantContext } from '../../tenant-context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeAllows } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeOrgResult } from '../permission/org-result-scope.js';
+import { visible } from '../permission/module-route-access.js';
+import { creatorsOf } from '../permission/scope-audit.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
 export type HeadButton = readonly [code: string, level: ButtonLevel];
@@ -151,8 +153,8 @@ async function requireScopes(tx: Tx, bound: Deps, ctx: TenantContext, input: Act
   const main = await resolveModuleScopeInTransaction(bound, ctx, tx, OBJECT);
   if (!scopeAllows(main, { orgId: input.subjectOrgId })) throw new AppError('NOT_FOUND', '组织调整申请不存在');
   const orgScope = await resolveModuleScopeInTransaction(bound, ctx, tx, MODULE_OBJECTS.organization.code);
-  const scoped = { ...ctx, expectedRevision: 0, commandId: '', now: bound.clock() };
-  for (const orgId of input.rangeOrgIds) await authorizeOrgResult(tx, scoped, orgScope, orgId, false);
+  const creators = await creatorsOf(tx, ctx.tenantId, orgScope, input.rangeOrgIds);
+  for (const orgId of input.rangeOrgIds) visible(orgScope, orgId, '组织不存在', creators.get(orgId));
 }
 
 export interface ItemAuthorization {
@@ -191,13 +193,14 @@ const ORG_WRITE_FIELD: Readonly<Record<string, string>> = {
   displayOrder: 'displayOrder',
   personInChargeId: 'personInChargeId',
   hrbpId: 'hrbpId',
+  enabled: 'enabled',
   parent: 'parents',
   siblingOf: 'parents',
 };
 
 /**
  * 组织明细写入的组织对象字段编辑权（§6.3 “组织明细”行，F-343 ③）：新增组织按 create、改组织按 update；
- * 载荷里没有对应组织字段（如停用）不判。与行按钮、主体组织、行组织同在守卫里，首次与重放都经过。
+ * 经调用方从调整动作映射出的组织字段（如停用的 enabled）同样复核。
  */
 export async function authorizeOrgFields(
   tx: Tx,
@@ -205,15 +208,17 @@ export async function authorizeOrgFields(
   ctx: TenantContext,
   operation: 'create' | 'update',
   keys: readonly string[],
-): Promise<void> {
+) {
   const fields = [...new Set(keys.flatMap((key) => ORG_WRITE_FIELD[key] ?? []))];
   if (fields.length === 0) return;
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
-  await requireObjectWrite(bound.authorize, ctx, {
+  const write = {
     objectCode: MODULE_OBJECTS.organization.code,
     operation,
     payload: Object.fromEntries(fields.map((field) => [field, true])),
-  });
+  };
+  await requireObjectWrite(bound.authorize, ctx, write);
+  return write;
 }
 
 /** 停用整支展开时判连带下级（与 `authorizeItem` 的组织层同口径）。 */

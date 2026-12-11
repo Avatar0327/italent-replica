@@ -149,7 +149,7 @@ export function assertEntryType(input: AddItemInput) {
   if (peer && input.parent !== undefined) throw invalid('parent', '新建同级组织的上级取同级组织的上级，不能另选');
 }
 
-/** 只许本类型（入口）的字段；11e 前未开放的编制同步按关口拒绝（停用转移自 11d2 起开放，含编制 / 兼职的整支在生成时拒绝）。 */
+/** 只许本类型（入口）的字段；编制同步（11f）未开放，按关口拒绝（停用转移自 11d2 起开放，含编制 / 兼职的整支在生成时拒绝）。 */
 export function assertItemFields(kind: 1 | 2 | 3 | 'drag', input: Partial<Record<ItemFieldKey, unknown>>) {
   const allowed = new Set(ALLOWED[kind]);
   const extra = (Object.keys(fields) as ItemFieldKey[]).find((key) => input[key] !== undefined && !allowed.has(key));

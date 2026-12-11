@@ -27,6 +27,7 @@ import {
   visibleTransfers,
 } from './transfer-read.js';
 
+import { establishmentSectionShown, projectEstablishment, visibleEstablishments } from './establishment-read.js';
 import { positionSectionShown, projectPosition, visiblePositions } from './position-read.js';
 
 export const ORG_SECTION = 'org';
@@ -76,6 +77,14 @@ export async function readDetail(tx: Tx, tenantId: string, disclosure: Disclosur
         hiddenRowCount: (source.positions?.length ?? 0) - positions.length,
       };
   }
+  if (establishmentSectionShown(disclosure.fields)) {
+    const rows = visibleEstablishments(source, disclosure);
+    if (rows.length)
+      sections.establishment = {
+        count: rows.length,
+        hiddenRowCount: (source.establishments?.length ?? 0) - rows.length,
+      };
+  }
   // 内容取 source（冻结时是办理时的头），并发元数据 revision 取当前业务现值：写请求带它做 If-Match（设计 §0.2）
   const { revision } = disclosure.view;
   return {
@@ -98,6 +107,21 @@ export async function readItems(tx: Tx, tenantId: string, disclosure: Disclosure
       hiddenRowCount: (source.positions?.length ?? 0) - rows.length,
       items: rows.map((row) => ({
         ...projectPosition(row, disclosure.fields),
+        executionResult: row.executionResult,
+        executionReason: row.executionReason,
+        executionMessage: row.executionMessage,
+      })),
+    };
+  }
+  if (section === 'establishment' && establishmentSectionShown(disclosure.fields)) {
+    const source = await sourceOf(tx, tenantId, disclosure);
+    const rows = visibleEstablishments(source, disclosure);
+    return {
+      adjustmentId: source.head.id,
+      section,
+      hiddenRowCount: (source.establishments?.length ?? 0) - rows.length,
+      items: rows.map((row) => ({
+        ...projectEstablishment(row, disclosure.fields),
         executionResult: row.executionResult,
         executionReason: row.executionReason,
         executionMessage: row.executionMessage,

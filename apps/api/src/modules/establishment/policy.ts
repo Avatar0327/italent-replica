@@ -1,5 +1,5 @@
 /**
- * 编制路由的现状声明（F-039 PR-A；附录 A「/api/tenant/establishment」16 条）。对象统一为 OrganizationEstablishment：
+ * 编制路由的现状声明（F-039 PR-A，BE-11e-3 新增编制版本历史）。对象统一为 OrganizationEstablishment：
  * 组织编制（capacities）按所属组织范围 ∪ 创建人；编制方案没有组织字段，只认看全部 / 创建人，且看全部另按数据集
  * ESTABLISHMENT_SCHEME_DATASOURCE 授予（DEC-121，scope.view）；复制任务按其每个源编制的组织范围（或任务创建人）判定。
  * 写入口共用 job/context.runWrite：命令事务内有 capacityContext.authorizeCapacity（含联动上级 / 补期 / 复制新对象的
@@ -127,6 +127,14 @@ export const ESTABLISHMENT_POLICIES = defineTable('establishment', {
     ...byId,
   }),
   [`GET ${BASE}/capacities/:id`]: object({
+    object: OBJECT,
+    operation: 'view',
+    button: viewOnly,
+    scope: capacityById,
+    fields: capacityProjector,
+    ...byId,
+  }),
+  [`GET ${BASE}/capacities/:id/versions`]: object({
     object: OBJECT,
     operation: 'view',
     button: viewOnly,

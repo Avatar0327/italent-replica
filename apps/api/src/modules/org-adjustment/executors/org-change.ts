@@ -22,6 +22,8 @@ import {
   type ExecItem,
   type OrgSourceExecutor,
 } from './context.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
+import { endSubtreeEstablishments } from './establishment-end.js';
 import { linkEmploymentPage } from './org-employment.js';
 
 export function orgChangeExecutor(scopeOf: ApplicantScopeOf): OrgSourceExecutor {
@@ -72,9 +74,18 @@ export function orgDeactivateExecutor(scopeOf: ApplicantScopeOf): GroupExecutor 
     const scopes = applicantScopes(tx, scopeOf, input, input.adjustment);
     await scopes.orgs([lead.targetOrgId]);
     await assertBaseline(tx, input, items);
+    const orgIds = items.flatMap((item) => (item.targetOrgId ? [item.targetOrgId] : []));
+    // §5.7 E3：本组还没写过编制时（携带编制已写过的组在 plan 段先判）停用日之后已有版本的对象不能被结束口盖住
+    if (!input.establishment?.entries().length)
+      await assertNoLaterEstablishmentVersions(tx, input.tenantId, orgIds, input.adjustment.effectiveDate);
+    // §8.4 步骤④：整支编制先结束，再写组织停用（⑥）；无论是否勾选“同步编制”都结束，与组织停用同组同事务
+    await endSubtreeEstablishments(tx, input, orgIds);
     const ctx = await orgWriteContext(tx, input, lead.targetOrgId!);
     const patch = { effectiveDate: input.adjustment.effectiveDate, enabled: false };
-    const saved = await updateOrganization(tx, ctx, lead.targetOrgId!, patch, { authorizeCascade: scopes.cascade });
+    const saved = await updateOrganization(tx, ctx, lead.targetOrgId!, patch, {
+      authorizeCascade: scopes.cascade,
+      establishmentEnds: true,
+    });
     await markItem(tx, input, lead.id, { executedVersionId: saved.versionId });
     for (const row of items.slice(1)) {
       const version = row.targetOrgId && (await liveOrg(tx, input, row.targetOrgId))?.versionId;

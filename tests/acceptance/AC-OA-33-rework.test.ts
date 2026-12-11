@@ -56,17 +56,20 @@ it('P2-1 分批改目标先判范围：范围外部门有无同名职位，拒�
 
 it('P2-2 终审后停用行自己的转移目标失去范围：即使人员已全部改到别处也整组失败', async () => {
   const { w, e1, e2 } = await populated('r2-p22');
+  const target = await w.orgOn('停用行目标', w.b, '2020-01-01');
   const c = await w.orgOn('目标丙', w.b, '2020-01-01');
+  await w.position(target, '职位甲');
+  await w.position(target, '职位乙');
   await w.position(c, '职位甲');
   await w.position(c, '职位乙');
-  await created(w);
+  await created(w, { transferTo: { orgId: target } });
   for (const id of [e1, e2]) {
     const res = await retarget(w, (await mineOf(w, id)).id, { department: { orgId: c } });
     expect(res.status, await res.clone().text()).toBe(200);
   }
   await w.approve();
-  // 范围按组织 ID 逐个列出（不含子树）：保留源部门及其子部门，只撤掉停用行自己的转移目标 B
-  w.access.org = only(w.a, w.src, w.sub, c);
+  // 保留单头范围、源部门及子部门，只撤掉停用行自己的转移目标。
+  w.access.org = only(w.a, w.b, w.src, w.sub, c);
   await w.run();
   expect((await w.transfers()).map((r) => [r.execution_result, r.execution_reason])).toEqual([
     [2, 'APPLICANT_OUT_OF_SCOPE'],
@@ -78,12 +81,13 @@ it('P2-2 终审后停用行自己的转移目标失去范围：即使人员已�
 
 it('P2-2 只有职位行、没有调动行时同样复核停用行自己的转移目标', async () => {
   const w = await world('r2-p22-idle');
+  const target = await w.orgOn('停用行目标', w.b, '2020-01-01');
   const pSrc = await w.position(w.src, '职位甲');
-  await w.position(w.b, '职位甲');
-  await created(w);
+  await w.position(target, '职位甲');
+  await created(w, { transferTo: { orgId: target } });
   expect(await w.transfers()).toEqual([]);
   await w.approve();
-  w.access.org = only(w.a, w.src, w.sub);
+  w.access.org = only(w.a, w.b, w.src, w.sub);
   await w.run();
   expect((await w.positionRows()).map((r) => [r.execution_result, r.execution_reason])).toEqual([
     [2, 'APPLICANT_OUT_OF_SCOPE'],
@@ -206,7 +210,7 @@ it('P2-7 生成的停用行与复制行一并计入 500 条上限，超限整条
   expect(await w.positionRows()).toHaveLength(499);
 });
 
-it('P2-8 保存后新增兼职 / 编制再提交：仍是 409 ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE', async () => {
+it('P2-8 保存后新增兼职再提交：仍是 409 ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE（编制不再拦，11e §5.7）', async () => {
   const part = await populated('r2-p28-part');
   await created(part.w);
   const employee = await part.w.call('GET', `/api/tenant/employment/employees/${part.e1}`);
@@ -226,12 +230,8 @@ it('P2-8 保存后新增兼职 / 编制再提交：仍是 409 ORG_ADJUSTMENT_TRA
     await tx.execute(sql`INSERT INTO establishment_objects (tenant_id, org_id, scheme_id, period_start, period_end)
       VALUES (${capacity.w.tenant.id}, ${capacity.w.sub}, ${schemeId}, '2026-01-01', '2026-12-31')`);
   });
-  await expectError(
-    await capacity.w.submit(capacity.w.view.id),
-    409,
-    'CONFLICT',
-    'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE',
-  );
+  const submitted = await capacity.w.submit(capacity.w.view.id);
+  expect(submitted.status, await submitted.clone().text()).toBeLessThan(300);
 });
 
 /** 轮询 pg_stat_activity，直到本库有后端处于锁等待（最多 30 秒）。 */

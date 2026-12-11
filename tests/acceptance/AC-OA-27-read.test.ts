@@ -20,7 +20,13 @@ describe('AC-OA-27 HR 读接口按字段查看权裁剪（§4.5 第一行）', (
     const renamed = await w.item(view.id, rename(w.a));
     const [addedId, renamedId] = [added.items.at(-1)!.id, renamed.items.at(-1)!.id];
     const secrets = [view.subject, added.items.at(-1)!.name!, renamed.items.at(-1)!.name!];
-    w.access.hiddenFields = new Set(['subject', 'approvalSubjectOrgId', 'orgItems.name', 'orgItems.parentOrgId']);
+    w.access.hiddenFields = new Set([
+      'subject',
+      'approvalSubjectOrgId',
+      'effectiveDate',
+      'orgItems.name',
+      'orgItems.parentOrgId',
+    ]);
 
     const [row] = (await r.list()).items;
     expect(row).not.toHaveProperty('subject');
@@ -41,7 +47,9 @@ describe('AC-OA-27 HR 读接口按字段查看权裁剪（§4.5 第一行）', (
     }
     expect(items.items.find((item) => item.id === renamedId)).toMatchObject({ targetOrgId: w.a });
 
-    const nodes = flatten((await r.preview(view.id)).roots);
+    const preview = await r.preview(view.id);
+    expect(preview).not.toHaveProperty('effectiveDate');
+    const nodes = flatten(preview.roots);
     const addedNode = nodes.find((node) => node.itemId === addedId);
     expect(addedNode).toMatchObject({ mark: 'added', name: null });
     expect(addedNode!.masked).toEqual(expect.arrayContaining(['name', 'parentOrgId']));
@@ -51,6 +59,8 @@ describe('AC-OA-27 HR 读接口按字段查看权裁剪（§4.5 第一行）', (
 
     const text = JSON.stringify([row, detail, items, nodes]);
     for (const secret of secrets) expect(text).not.toContain(secret);
+    w.access.hiddenFields.delete('effectiveDate');
+    expect(await r.preview(view.id)).toEqual({ ...preview, effectiveDate: view.effectiveDate });
   });
 });
 
@@ -88,7 +98,9 @@ describe('AC-OA-27 审批人读接口按披露集（§4.5 第二行）', () => {
     expect(items.items[0]).not.toHaveProperty('shortName');
     expect(JSON.stringify(items)).not.toContain('隐藏简称');
 
-    const approverNodes = flatten((await r.preview(view.id, approver)).roots);
+    const preview = await r.preview(view.id, approver);
+    expect(preview).not.toHaveProperty('effectiveDate');
+    const approverNodes = flatten(preview.roots);
     const addedNode = approverNodes.find((node) => node.itemId === addedId);
     expect(addedNode).toMatchObject({ mark: 'added', name: added.items.at(-1)!.name, masked: [] });
     // formFields 不含 adjustmentRange：范围展开出的既有节点名称、负责人、编制都不披露；预览不带人数（DEC-745）
@@ -102,6 +114,9 @@ describe('AC-OA-27 审批人读接口按披露集（§4.5 第二行）', () => {
       expect(node.masked).not.toContain('partTimeCount');
     }
     expect(JSON.stringify(approverNodes)).not.toContain(await orgName(w, w.a));
+
+    w.access.hiddenFields.delete('effectiveDate');
+    expect(await r.preview(view.id, approver)).toEqual({ ...preview, effectiveDate: view.effectiveDate });
 
     await expectError(await r.listRes('', approver), 403, 'FORBIDDEN');
     for (const res of [
