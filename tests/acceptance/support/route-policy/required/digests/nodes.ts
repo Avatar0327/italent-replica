@@ -424,7 +424,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/analytics/hr-movement-routes.ts#MOVEMENT_ROW_HEADERS': ['90aafb445f36', 'e3b0c44298fc'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardContext': ['2780cdbd0237', '8c88fc787a2c'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#boardReadContext': ['04514a9af855', 'a80b1fda45f1'],
-  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentQuery': ['6b091f9e259d', '9b67f3663cb1'],
+  'apps/api/src/modules/analytics/hr-movement-routes.ts#componentQuery': ['563514b1df47', '9b67f3663cb1'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#currentReportScope': ['2b735e62fb39', '1a1379a9b9ed'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#exportEstablishmentCsv': ['4f49dc37fe1d', 'a436297cde63'],
   'apps/api/src/modules/analytics/hr-movement-routes.ts#exportMovementCsv': ['7c58aa932766', '51378446914f'],

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { HR_MOVEMENT_OBJECT, HR_PROCESS_COMPONENTS, HR_PROCESS_DASHBOARD_OBJECT } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, test } from './fixtures.js';
+import { expectBoardDownload } from './board-detail-export.js';
 
 const base = '/api/tenant/analytics/hr-process-dashboard';
 const overview = /\/analytics\/hr-process-dashboard(?:\?|$)/;
@@ -166,7 +167,9 @@ test('AC-FE-R2f-05 审批人和发起周图表使用各自的维度表头', asyn
   await expect(card(page, 'durationByWeek').getByRole('columnheader')).toHaveText(['统计期间', '2026-11-16']);
 });
 
-test('AC-FE-R2f-05 B51 单授权根入口，四分区 24 项（S4b 补全质量与应用），筛选、图表与分页明细', async ({ page }) => {
+test('AC-FE-R2f-05 / AC-HA-F547-09 B51 单授权根入口，四分区 24 项（S4b 补全质量与应用），筛选、图表与分页明细', async ({
+  page,
+}) => {
   const reads: URL[] = [];
   page.on('request', (r) => {
     const url = new URL(r.url());
@@ -219,12 +222,19 @@ test('AC-FE-R2f-05 B51 单授权根入口，四分区 24 项（S4b 补全质量�
 
   // 草稿变化后，图表仍钻取上一次成功查询的语境。
   await choose(page, '审批类别', '合同');
+  await expectBoardDownload(page, table, `hr-process-dashboard-inFlightList-${today}.csv`, applied);
   const open = async (code: Code, name: RegExp, filter: Record<string, string>) => {
     const response = page.waitForResponse((r) => r.url().includes('/components/' + code + '?'));
     await card(page, code).getByRole('button', { name }).click();
     expect(params(new URL((await response).url()))).toEqual({ ...applied, ...filter, page: '1', pageSize: '20' });
     await expect(drawer(page).getByText(prefix + '部门', { exact: false })).toBeVisible();
     await expect(drawer(page).getByRole('link')).toHaveCount(0);
+    if (filter.hit === 'false' || filter.series) {
+      await expectBoardDownload(page, drawer(page), `hr-process-dashboard-${code}-${today}.csv`, {
+        ...applied,
+        ...filter,
+      });
+    }
     await drawer(page).getByRole('button', { name: '关闭', exact: true }).click();
     await expect(drawer(page)).toHaveCount(0);
   };

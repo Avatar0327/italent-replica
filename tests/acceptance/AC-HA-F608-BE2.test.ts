@@ -394,6 +394,5 @@ it('AC-HA-F608-N 三出口拒绝非法运算符、冲突形状、重复参数、
     await reject(get, path, suffix({ conditions: '中'.repeat(700) }), 413, 'PAYLOAD_TOO_LARGE');
   }
   await reject(get, outlets[2]!, `${suffix({})}&page=1`, 400, 'VALIDATION_FAILED');
-  await reject(get, `${detail('6.32')}/export`, suffix({}), 404, 'NOT_FOUND');
   expect(await exportLogs()).toBe(before);
 });
