@@ -2,8 +2,8 @@
  * 甲-3b 部署样例的静态分析器（Dockerfile / .dockerignore / systemd / compose / nginx）。
  * 都按“生效指令”判断，不是按文本里出现过什么：续行、JSON 形式的 COPY、多键赋值、后写覆盖前写、
  * 子 location 覆盖父级的 proxy_set_header / add_header 都在这里展开。每个函数返回问题列表，空数组表示通过。
- * fail-closed（第 3 轮）：nginx 与 .dockerignore 只接受样例实际用到的有限写法子集，认不出的写法一律判红
- * （“不支持的写法：…”），不再逐个枚举等价写法。
+ * fail-closed：.dockerignore 只接受样例实际用到的有限写法子集；nginx 改为“规范化结构逐项等值”（第 4 轮）：
+ * 样例解析成每个上下文的指令名 + 参数，与写死的期望结构逐项相等，增、删、改、换位置都判红，不再维护白名单。
  * 只读文本，不起容器、不连真实云。
  */
 import { realpathSync } from 'node:fs';
@@ -88,8 +88,9 @@ export function dockerignored(patterns: readonly string[], path: string): boolea
   let ignored = false;
   for (const raw of patterns) {
     const negated = raw.startsWith('!');
-    // 与 docker 一致：先清理路径（去 ./、合并 //、去首尾 /）再匹配
-    const glob = posix.normalize((negated ? raw.slice(1) : raw).replace(/^\/+/, '') || '.').replace(/\/+$/, '');
+    // 与 docker 一致：先 clean（去 ./、合并 //、/.. 回到根），再去前导 /，所以 /../.env 就是 .env
+    const cleaned = posix.normalize((negated ? raw.slice(1) : raw) || '.');
+    const glob = (cleaned.length > 1 ? cleaned.replace(/^\//, '') : cleaned).replace(/\/+$/, '');
     const body = glob
       .split('**/')
       .map((segment) =>
@@ -385,55 +386,41 @@ export function composeProblems(text: string, ctx: ComposeContext): string[] {
 export interface NgxNode {
   readonly name: string;
   readonly args: string[];
+  readonly block: boolean;
   readonly children: NgxNode[];
 }
 
+const NGX_TOKEN = /#[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[{};]|[^\s{};#]+/g;
+// ngx_conf_file.c 的转义解码：\" \' \\ 取字符本身，\t \r \n 取控制字符，其余反斜线原样保留
+const NGX_ESCAPES: Readonly<Record<string, string>> = { t: '\t', r: '\r', n: '\n', '"': '"', "'": "'", '\\': '\\' };
+const ngxWord = (token: string): string =>
+  token.replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\([\s\S])/g, (m, c: string) => NGX_ESCAPES[c] ?? m);
+
+/** 按 nginx 词法切成指令树；缺分号、括号不配对都留成占位节点，让结构等值判红。 */
 export function parseNginx(text: string): NgxNode[] {
-  const tokens: string[] = [];
-  for (const m of text.matchAll(/#[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[{};]|[^\s{};#]+/g)) {
-    if (!m[0].startsWith('#')) tokens.push(m[0]);
-  }
   const root: NgxNode[] = [];
-  const stack: NgxNode[][] = [root];
+  const stack = [root];
   let current: string[] = [];
-  let pending: NgxNode | undefined;
-  for (const token of tokens) {
+  const leaf = (name: string, args: string[]): NgxNode => ({ name, args, block: false, children: [] });
+  for (const [token] of text.matchAll(NGX_TOKEN)) {
+    if (token.startsWith('#')) continue;
     if (token === ';' || token === '{') {
-      const [rawName = '', ...args] = current;
-      const name = rawName.replace(/^(["'])([\s\S]*)\1$/, '$2');
-      pending = { name, args: args.map((a) => a.replace(/^(["'])([\s\S]*)\1$/, '$2')), children: [] };
-      stack.at(-1)!.push(pending);
+      const [name = '', ...args] = current;
+      const node: NgxNode = { ...leaf(name, args), block: token === '{' };
+      stack.at(-1)!.push(node);
+      if (node.block) stack.push(node.children);
       current = [];
-      if (token === '{') stack.push(pending.children);
     } else if (token === '}') {
-      stack.pop();
-    } else current.push(token);
+      if (current.length) stack.at(-1)!.push(leaf('<缺分号>', current));
+      current = [];
+      if (stack.length > 1) stack.pop();
+      else root.push(leaf('<多余的 }>', []));
+    } else current.push(ngxWord(token));
   }
+  if (current.length) stack.at(-1)!.push(leaf('<缺分号>', current));
+  if (stack.length > 1) root.push(leaf('<未闭合的 {>', []));
   return root;
 }
-
-const find = (nodes: NgxNode[], name: string): NgxNode[] => nodes.filter((n) => n.name === name);
-
-/** nginx 继承：数组型指令（proxy_set_header / add_header / error_page）只要本层写了任何一条，上层的就全部不生效。 */
-function inherited(chain: NgxNode[][], name: string): NgxNode[] {
-  for (let i = chain.length - 1; i >= 0; i -= 1) {
-    const own = find(chain[i]!, name);
-    if (own.length) return own;
-  }
-  return [];
-}
-
-const lastDirective = (chain: NgxNode[][], name: string): NgxNode | undefined => inherited(chain, name).at(-1);
-
-function* locations(chain: NgxNode[][]): Generator<{ node: NgxNode; chain: NgxNode[][] }> {
-  for (const node of find(chain.at(-1)!, 'location')) {
-    const next = [...chain, node.children];
-    yield { node, chain: next };
-    yield* locations(next);
-  }
-}
-
-const hasProxy = (chain: NgxNode[][]): boolean => find(chain.at(-1)!, 'proxy_pass').length > 0;
 
 /** map 块 → 有序的 [正则, 值]；默认项 default。 */
 export function mapRules(conf: NgxNode[], variable: string): { regex: RegExp; value: string }[] {
@@ -455,166 +442,119 @@ export function evalMap(rules: { regex: RegExp; value: string }[], key: string):
   return '';
 }
 
-/** 允许的指令白名单（按上下文）：样例用到什么就列什么，其余一律“不支持的写法”（含 if、嵌套 location、rewrite、include）。 */
-const NGX_ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  http: ['upstream', 'map', 'limit_req_zone', 'server'],
-  upstream: ['server'],
-  server: [
-    ...['listen', 'server_name', 'return', 'ssl_certificate', 'ssl_certificate_key', 'ssl_protocols', 'location'],
-    ...['add_header', 'client_max_body_size', 'limit_req_status', 'proxy_set_header', 'proxy_http_version', 'root'],
-    'proxy_intercept_errors',
-  ],
-  location: [
-    ...['limit_req', 'error_page', 'proxy_pass', 'try_files', 'default_type', 'add_header', 'proxy_set_header'],
-    ...['return', 'proxy_intercept_errors'],
-  ],
-};
-const NGX_BLOCKS = new Set(['upstream', 'map', 'server', 'location']);
+/**
+ * 规范化结构：每个上下文的指令名 + 参数，按出现顺序，缩进表示层级；含空白或特殊字符的参数用 «» 括起。
+ * 守卫不再维护白名单、也不逐类建模：样例必须与下面写死的期望逐项相等，增、删、改、换位置、换顺序都判红。
+ */
+const ngxShow = (arg: string): string => (/^[\w$.:/@=*+,-]+$/.test(arg) ? arg : `«${arg}»`);
+export const canonicalNginx = (nodes: NgxNode[], depth = 0): string[] =>
+  nodes.flatMap((n) => [
+    `${'  '.repeat(depth)}${[n.name, ...n.args].map(ngxShow).join(' ')}${n.block ? ' {' : ''}`,
+    ...canonicalNginx(n.children, depth + 1),
+  ]);
 
-/** map 里只有一个 default "" 和 `~正则 值` 项：字符串项、别的 default、hostnames 之类都会改变匹配优先级，不接受。 */
-const mapItemOk = (n: NgxNode): boolean =>
-  n.children.length === 0 &&
-  n.args.length === 1 &&
-  (/^~\*?./.test(n.name) || (n.name === 'default' && n.args[0] === ''));
-
-function unsupported(nodes: NgxNode[], ctx: string): string[] {
-  const out: string[] = [];
-  for (const n of nodes) {
-    const nameOk =
-      ctx === 'map'
-        ? mapItemOk(n)
-        : (NGX_ALLOWED[ctx] ?? []).includes(n.name) &&
-          (n.name !== 'location' || n.args.length === 1 || (n.args.length === 2 && n.args[0] === '=')) &&
-          (n.children.length === 0 || NGX_BLOCKS.has(n.name)) &&
-          !(ctx === 'upstream' && n.children.length > 0);
-    if (!nameOk) out.push(`不支持的写法：${ctx} 里的 ${[n.name, ...n.args].join(' ')}`);
-    else out.push(...unsupported(n.children, n.name));
-  }
-  return out;
+/** 每行带上祖先链（“server … > location … > 指令”），报错时能看出放错了哪一层。 */
+function withAncestors(lines: readonly string[]): string[] {
+  const chain: string[] = [];
+  return lines.map((line) => {
+    chain.length = (line.length - line.trimStart().length) / 2;
+    const text = line.trim();
+    const out = [...chain, text].join(' > ');
+    if (text.endsWith(' {')) chain.push(text.slice(0, -2));
+    return out;
+  });
 }
+
+function structureProblems(actual: readonly string[], expected: readonly string[]): string[] {
+  const [a, e] = [withAncestors(actual), withAncestors(expected)];
+  const surplus = (xs: string[], ys: string[]): string[] => {
+    const rest = [...ys];
+    return xs.filter((x) => rest.splice(rest.indexOf(x), rest.includes(x) ? 1 : 0).length === 0);
+  };
+  const prefix = '不支持的写法（与期望的规范化结构不一致）';
+  const diffs = [
+    ...surplus(a, e).map((line) => `${prefix}：多出 ${line}`),
+    ...surplus(e, a).map((line) => `${prefix}：缺少 ${line}`),
+  ];
+  return diffs.length === 0 && a.join('\n') !== e.join('\n') ? [`${prefix}：指令顺序不同`] : diffs;
+}
+
+const returns = (nodes: NgxNode[]): NgxNode[] =>
+  nodes.flatMap((n) => [...(n.name === 'return' ? [n] : []), ...returns(n.children)]);
 
 export function nginxProblems(text: string): string[] {
   const conf = parseNginx(text);
-  const problems = unsupported(conf, 'http');
-  const maps = find(conf, 'map');
-  if (maps.length !== 1 || maps[0]!.children.filter((n) => n.name === 'default').length !== 1)
-    problems.push('不支持的写法：须恰有 1 个 map，且恰有 1 个 default ""');
-  if (find(conf, 'limit_req_zone').length !== 1) problems.push('不支持的写法：须恰有 1 个 limit_req_zone');
-  const servers = find(conf, 'server');
-  const tls = servers.filter((s) =>
-    find(s.children, 'listen').some((l) => /^443\b/.test(l.args[0] ?? '') && l.args.includes('ssl')),
-  );
-  const plain = servers.filter((s) => find(s.children, 'listen').some((l) => /^80\b/.test(l.args[0] ?? '')));
-  if (tls.length !== 1) problems.push(`监听 443 ssl 的 server 应恰有 1 个，实际 ${tls.length}`);
-  if (plain.length !== 1) problems.push('监听 80 的 server 应恰有 1 个');
-
-  for (const server of plain) {
-    const ret = find(server.children, 'return')[0]?.args.join(' ');
-    if (ret !== '301 https://$host$request_uri') problems.push(`80 端口没有 301 跳转到 https：${ret ?? '无 return'}`);
-    if (
-      find(server.children, 'location').length ||
-      find(server.children, 'root').length ||
-      hasProxy([conf, server.children])
-    )
-      problems.push('80 端口 server 里除了 301 还有别的处理');
-  }
-
-  for (const server of tls) {
-    const base = [conf, server.children];
-    const targets = [{ node: server, chain: base }, ...locations(base)];
-    const names = new Set([...locations(base)].map((l) => l.node.args.join(' ')));
-    if (find(server.children, 'return').length)
-      problems.push('不支持的写法：443 server 里的 return（会盖过所有 location）');
-    for (const need of ['/api/', '/']) if (!names.has(need)) problems.push(`443 server 没有 location ${need}`);
-    if (find(server.children, 'server_name')[0]?.args[0] === undefined) problems.push('443 server 没有 server_name');
-    for (const { node, chain } of targets) {
-      const where = node === server ? 'server' : `location ${node.args.join(' ')}`;
-      const hsts = inherited(chain, 'add_header').some(
-        (h) =>
-          h.args[0]?.toLowerCase() === 'strict-transport-security' &&
-          /max-age=\d+/.test(h.args[1] ?? '') &&
-          h.args[2] === 'always',
-      );
-      if (!hsts) problems.push(`${where}：HSTS 没有生效（本层的 add_header 会覆盖上层）`);
-      if (!find(chain.at(-1)!, 'proxy_pass').length) continue;
-      const headers = new Map<string, string[]>();
-      for (const h of inherited(chain, 'proxy_set_header')) {
-        const key = (h.args[0] ?? '').toLowerCase();
-        headers.set(key, [...(headers.get(key) ?? []), h.args[1] ?? '']);
-      }
-      const need: [string, string][] = [
-        ['x-forwarded-for', '$remote_addr'],
-        ['host', '$host'],
-        ['x-forwarded-proto', '$scheme'],
-      ];
-      for (const [header, value] of need) {
-        const values = headers.get(header) ?? [];
-        if (values.length === 0 || values.some((v) => v !== value))
-          problems.push(
-            `${where}：proxy_set_header ${header} 未按 ${value} 生效（本层写了 proxy_set_header 会让上层全部失效）`,
-          );
-      }
+  const problems = [...text.matchAll(NGX_TOKEN)]
+    .map(([token]) => token)
+    .filter((token) => !token.startsWith('#') && /\\(?![d.])/.test(token))
+    .map((token) => `不支持的写法：转义 ${token}（样例只用到 \\d 与 \\.，其余转义一律不接受，不去猜 nginx 怎么解码）`);
+  problems.push(...structureProblems(canonicalNginx(conf), NGINX_EXPECTED.split('\n')));
+  // 429 响应体按 nginx 规则解码之后，必须是带 error.code 的 JSON（前端读的就是这个字段）
+  for (const ret of returns(conf).filter((n) => n.args[0] === '429')) {
+    let code: unknown;
+    try {
+      code = (JSON.parse(ret.args[1] ?? '') as { error?: { code?: unknown } } | null)?.error?.code;
+    } catch {
+      code = undefined;
     }
-    const dump = JSON.stringify(conf);
-    if (/access-control-/i.test(dump)) problems.push('出现了 Access-Control-*（同域部署不开 CORS）');
-    if (!find(server.children, 'ssl_certificate').length || !find(server.children, 'ssl_certificate_key').length)
-      problems.push('没有证书路径');
-    const spa = [...locations(base)].find((l) => l.node.args.join(' ') === '/');
-    if (!spa || !find(spa.node.children, 'try_files').some((t) => t.args.join(' ') === '$uri /index.html'))
-      problems.push('单页回退 try_files $uri /index.html 缺失');
-    const api = [...locations(base)].find((l) => l.node.args.join(' ') === '/api/');
-    if (!api || !find(api.node.children, 'proxy_pass').length) problems.push('/api/ 没有 proxy_pass');
-  }
-  return problems.concat(loginLimitProblems(conf, tls[0]));
-}
-
-/** 429 响应体按 JSON 解析后取 error.code；解析不了返回 undefined。 */
-function bodyErrorCode(body: string | undefined): unknown {
-  try {
-    return (JSON.parse(body ?? '') as { error?: { code?: unknown } } | null)?.error?.code;
-  } catch {
-    return undefined;
-  }
-}
-
-/** §6.3：登录接口代理限频——键按地址聚合口径，429 带 Retry-After 与 REQUEST_RATE_LIMITED，上游 429 原样透传。 */
-function loginLimitProblems(conf: NgxNode[], server: NgxNode | undefined): string[] {
-  const problems: string[] = [];
-  if (!server) return problems;
-  const zone = find(conf, 'limit_req_zone')[0];
-  const base = [conf, server.children];
-  const login = [...locations(base)].find((l) => l.node.args.join(' ') === '= /api/survey360/portal/login');
-  if (!zone || !login) return ['缺 limit_req_zone 或登录接口 location'];
-  const key = zone.args[0] ?? '';
-  const rate = /rate=(\d+)r\/m/.exec(zone.args.join(' '))?.[1];
-  if (rate !== '300') problems.push('限频速率不是每分钟 300 次');
-  if (key === '$remote_addr' || !key.startsWith('$'))
-    problems.push(`限频键 ${key} 不是地址聚合后的变量（须 map 出 IPv6 /64）`);
-  else if (!conf.some((n) => n.name === 'map' && n.args[0] === '$remote_addr' && n.args[1] === key))
-    problems.push(`限频键 ${key} 没有对应的 map $remote_addr`);
-  const zoneName = /zone=(\w+):/.exec(zone.args[1] ?? '')?.[1];
-  const limit = inherited(login.chain, 'limit_req')[0];
-  if (!limit || !limit.args.includes(`zone=${zoneName}`) || !limit.args.includes('burst=600'))
-    problems.push('登录接口没有 limit_req burst=600');
-  if (lastDirective(login.chain, 'limit_req_status')?.args[0] !== '429') problems.push('limit_req_status 不是 429');
-  if (lastDirective(login.chain, 'proxy_intercept_errors')?.args[0] === 'on')
-    problems.push('proxy_intercept_errors on 会改写上游的 429（须原样透传）');
-  const page = inherited(login.chain, 'error_page').find((e) => e.args.includes('429'));
-  const target = page?.args.at(-1) ?? '';
-  const named = find(server.children, 'location').find((l) => l.args.join(' ') === target);
-  if (!page || !target.startsWith('@') || !named)
-    problems.push('429 没有接到命名 location（自带 Retry-After 与错误码）');
-  else {
-    const headers = find(named.children, 'add_header');
-    const retries = headers.filter((h) => h.args[0]?.toLowerCase() === 'retry-after');
-    const retry = retries[0];
-    if (retries.length !== 1 || !/^\d+$/.test(retry!.args[1] ?? '') || retry!.args[2] !== 'always')
-      problems.push('429 响应没有整数秒的 Retry-After（always）');
-    const ret = find(named.children, 'return')[0];
-    if (ret?.args[0] !== '429' || bodyErrorCode(ret.args[1]) !== 'REQUEST_RATE_LIMITED')
-      problems.push('429 响应体不是 JSON，或 error.code 不是 REQUEST_RATE_LIMITED（前端读的就是这个字段）');
-    if (!find(named.children, 'default_type').some((d) => d.args[0] === 'application/json'))
-      problems.push('429 响应不是 application/json');
+    if (code !== 'REQUEST_RATE_LIMITED')
+      problems.push('429 响应体（按 nginx 解码后）不是 JSON，或 error.code 不是 REQUEST_RATE_LIMITED');
   }
   return problems;
 }
+
+/* eslint-disable max-len -- 期望结构里的 map 正则不能拆行，拆开就不是逐项等值了 */
+export const NGINX_EXPECTED = String.raw`
+upstream italent_api {
+  server 127.0.0.1:3000
+map $remote_addr $italent_client_bucket {
+  default «»
+  «~^(?<v4>\d+\.\d+\.\d+\.\d+)$» $v4
+  «~^::ffff:(?<v4>\d+\.\d+\.\d+\.\d+)$» $v4
+  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4}):(?<d>[0-9a-f]{1,4}):» $a:$b:$c:$d::/64
+  «~^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$» «»
+  «~^::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» 0:0:0:0::/64
+  «~^(?<a>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:0:0:0::/64
+  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:$b:0:0::/64
+  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:$b:$c:0::/64
+  «~^::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:0:0:$t1::/64
+  «~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:0:$t1:$t2::/64
+  «~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?<t3>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:$t1:$t2:$t3::/64
+  «~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:0:0:$t1::/64
+  «~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:0:$t1:$t2::/64
+  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:$b:0:$t1::/64
+limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m
+server {
+  listen 80
+  server_name italent.example.com
+  return 301 https://$host$request_uri
+server {
+  listen 443 ssl
+  server_name italent.example.com
+  ssl_certificate /etc/ssl/italent/fullchain.pem
+  ssl_certificate_key /etc/ssl/italent/privkey.pem
+  ssl_protocols TLSv1.2 TLSv1.3
+  add_header Strict-Transport-Security «max-age=31536000; includeSubDomains» always
+  client_max_body_size 20m
+  limit_req_status 429
+  proxy_set_header Host $host
+  proxy_set_header X-Forwarded-For $remote_addr
+  proxy_set_header X-Real-IP $remote_addr
+  proxy_set_header X-Forwarded-Proto $scheme
+  proxy_http_version 1.1
+  root /usr/share/nginx/html
+  location = /api/survey360/portal/login {
+    limit_req zone=italent_login burst=600 nodelay
+    error_page 429 = @italent_rate_limited
+    proxy_pass http://italent_api
+  location /api/ {
+    proxy_pass http://italent_api
+  location @italent_rate_limited {
+    default_type application/json
+    add_header Strict-Transport-Security «max-age=31536000; includeSubDomains» always
+    add_header Retry-After 1 always
+    return 429 «{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}»
+  location / {
+    try_files $uri /index.html
+`.trim();
+/* eslint-enable max-len */

@@ -219,32 +219,39 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
     const apiLocation = 'location /api/ {';
     it('子 location 写了 proxy_set_header 后，父级的 X-Forwarded-For 覆盖整体失效', () => {
       const bad = mutate(nginx, apiLocation, `${apiLocation}\n        proxy_set_header X-Request-Source web;`);
-      expect(flagged(nginxProblems(bad), 'x-forwarded-for')).toBe(true);
+      expect(flagged(nginxProblems(bad), '多出 server > location /api/ > proxy_set_header X-Request-Source')).toBe(
+        true,
+      );
     });
 
     it('追加而不是覆盖 X-Forwarded-For，或不保留 Host', () => {
       expect(
         flagged(
           nginxProblems(mutate(nginx, 'X-Forwarded-For $remote_addr', 'X-Forwarded-For $proxy_add_x_forwarded_for')),
-          'x-forwarded-for',
+          '多出 server > proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for',
         ),
       ).toBe(true);
       expect(
         flagged(
           nginxProblems(mutate(nginx, 'proxy_set_header Host $host;', 'proxy_set_header Host $proxy_host;')),
-          'host',
+          '缺少 server > proxy_set_header Host $host',
         ),
       ).toBe(true);
     });
 
     it('子 location 写了 add_header 后，父级的 HSTS 失效', () => {
       const bad = mutate(nginx, 'location / {', 'location / {\n        add_header Cache-Control no-store;');
-      expect(flagged(nginxProblems(bad), 'HSTS')).toBe(true);
+      expect(flagged(nginxProblems(bad), '多出 server > location / > add_header Cache-Control')).toBe(true);
     });
 
     it('80 端口不是 301，或 HSTS 缺 always，或出现 CORS 头', () => {
       expect(flagged(nginxProblems(mutate(nginx, 'return 301', 'return 302')), '301')).toBe(true);
-      expect(flagged(nginxProblems(mutate(nginx, /(max-age=\d+[^"]*)" always/, '$1"')), 'HSTS')).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(mutate(nginx, /(max-age=\d+[^"]*)" always/, '$1"')),
+          '缺少 server > add_header Strict-Transport-Security',
+        ),
+      ).toBe(true);
       expect(
         flagged(
           nginxProblems(
@@ -257,9 +264,17 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
 
     it('登录限频：用原始 $remote_addr 作键、没有 429 契约、改写上游 429', () => {
       expect(
-        flagged(nginxProblems(mutate(nginx, /limit_req_zone \$\w+/, 'limit_req_zone $remote_addr')), '限频键'),
+        flagged(
+          nginxProblems(mutate(nginx, /limit_req_zone \$\w+/, 'limit_req_zone $remote_addr')),
+          '多出 limit_req_zone $remote_addr',
+        ),
       ).toBe(true);
-      expect(flagged(nginxProblems(mutate(nginx, /\n\s*error_page 429 = @\w+;/, '')), '命名 location')).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(mutate(nginx, /\n\s*error_page 429 = @\w+;/, '')),
+          '缺少 server > location = /api/survey360/portal/login > error_page 429',
+        ),
+      ).toBe(true);
       expect(flagged(nginxProblems(mutate(nginx, /add_header Retry-After \d+ always;/, '')), 'Retry-After')).toBe(true);
       expect(
         flagged(
@@ -272,7 +287,12 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
         /(limit_req zone=\w+ burst=600 nodelay;)/,
         '$1\n        proxy_intercept_errors on;',
       );
-      expect(flagged(nginxProblems(intercept), '透传')).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(intercept),
+          '多出 server > location = /api/survey360/portal/login > proxy_intercept_errors on',
+        ),
+      ).toBe(true);
     });
   });
 
