@@ -390,23 +390,69 @@ export interface NgxNode {
   readonly children: NgxNode[];
 }
 
-const NGX_TOKEN = /#[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[{};]|[^\s{};#]+/g;
 // ngx_conf_file.c 的转义解码：\" \' \\ 取字符本身，\t \r \n 取控制字符，其余反斜线原样保留
 const NGX_ESCAPES: Readonly<Record<string, string>> = { t: '\t', r: '\r', n: '\n', '"': '"', "'": "'", '\\': '\\' };
 const ngxWord = (token: string): string =>
   token.replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\([\s\S])/g, (m, c: string) => NGX_ESCAPES[c] ?? m);
 
-/** 按 nginx 词法切成指令树；缺分号、括号不配对都留成占位节点，让结构等值判红。 */
-export function parseNginx(text: string): NgxNode[] {
+const NGX_QUOTED = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/y;
+// 裸词只收可见 ASCII，且不含引号、# 与 { } ;（nginx 里它们在词中另有含义，样例用不到，宁可判红）
+const NGX_BARE = /[!$%&()*+,\-./0-9:<=>?@A-Z[\\\]^_`a-z|~]+/y;
+const NGX_SPACE = ' \t\r\n';
+
+/**
+ * 严格按 nginx 的词法（ngx_conf_read_token）切词：分隔符只认 ASCII 空格、制表、回车、换行（U+00A0 等一律不是）；
+ * 引号词结束后、裸词结束后，下一个字符必须是分隔符、; 或 {，否则 nginx 会报 unexpected。
+ * 任何不合规的写法记一条词法错误，并继续往后切，让后面的结构比较也能给出提示。
+ */
+export function lexNginx(text: string): { tokens: string[]; errors: string[] } {
+  const tokens: string[] = [];
+  const errors: string[] = [];
+  const show = (ch: string): string => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  const fail = (at: number, why: string): number => {
+    const lines = text.slice(0, at).split('\n');
+    return errors.push(`不支持的写法：词法（第 ${lines.length} 行第 ${lines.at(-1)!.length + 1} 列）${why}`);
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (NGX_SPACE.includes(ch)) i += 1;
+    else if (ch === '#') i = text.indexOf('\n', i) < 0 ? text.length : text.indexOf('\n', i);
+    else if ('{};'.includes(ch)) {
+      tokens.push(ch);
+      i += 1;
+    } else {
+      const quoted = ch === '"' || ch === "'";
+      const re = quoted ? NGX_QUOTED : NGX_BARE;
+      re.lastIndex = i;
+      const [word] = re.exec(text) ?? [];
+      if (word === undefined) {
+        fail(i, quoted ? '引号没有闭合' : `不认识的字符 ${show(ch)}`);
+        i += 1;
+        continue;
+      }
+      tokens.push(word);
+      i += word.length;
+      if (i < text.length && !(NGX_SPACE + ';{').includes(text[i]!))
+        fail(
+          i,
+          `${quoted ? '引号词' : '裸词'}后面紧跟 ${text[i] === '}' ? '}' : show(text[i]!)}（nginx 只接受空白、; 或 {）`,
+        );
+    }
+  }
+  return { tokens, errors };
+}
+
+/** 词法单元切成指令树；缺分号、括号不配对都留成占位节点，让结构等值判红。 */
+function buildTree(tokens: readonly string[]): NgxNode[] {
   const root: NgxNode[] = [];
   const stack = [root];
   let current: string[] = [];
   const leaf = (name: string, args: string[]): NgxNode => ({ name, args, block: false, children: [] });
-  for (const [token] of text.matchAll(NGX_TOKEN)) {
-    if (token.startsWith('#')) continue;
+  for (const token of tokens) {
     if (token === ';' || token === '{') {
-      const [name = '', ...args] = current;
-      const node: NgxNode = { ...leaf(name, args), block: token === '{' };
+      const [name, ...args] = current;
+      const node: NgxNode = { ...leaf(name ?? (token === ';' ? '<空指令>' : '<空块>'), args), block: token === '{' };
       stack.at(-1)!.push(node);
       if (node.block) stack.push(node.children);
       current = [];
@@ -421,6 +467,8 @@ export function parseNginx(text: string): NgxNode[] {
   if (stack.length > 1) root.push(leaf('<未闭合的 {>', []));
   return root;
 }
+
+export const parseNginx = (text: string): NgxNode[] => buildTree(lexNginx(text).tokens);
 
 /** map 块 → 有序的 [正则, 值]；默认项 default。 */
 export function mapRules(conf: NgxNode[], variable: string): { regex: RegExp; value: string }[] {
@@ -443,11 +491,11 @@ export function evalMap(rules: { regex: RegExp; value: string }[], key: string):
 }
 
 /**
- * 规范化结构：每个上下文的指令名 + 参数，按出现顺序，缩进表示层级；含空白或特殊字符的参数用 «» 括起。
- * 守卫不再维护白名单、也不逐类建模：样例必须与下面写死的期望逐项相等，增、删、改、换位置、换顺序都判红。
+ * 守卫不维护白名单、也不逐类建模：样例按上面的严格词法解出的指令树，必须与下面写死的期望树逐节点相等
+ * （指令名、参数数组逐元素、是否块、子节点的顺序）；展示字符串只用来报错，不参与判定。
  */
 const ngxShow = (arg: string): string => (/^[\w$.:/@=*+,-]+$/.test(arg) ? arg : `«${arg}»`);
-export const canonicalNginx = (nodes: NgxNode[], depth = 0): string[] =>
+const canonicalNginx = (nodes: NgxNode[], depth = 0): string[] =>
   nodes.flatMap((n) => [
     `${'  '.repeat(depth)}${[n.name, ...n.args].map(ngxShow).join(' ')}${n.block ? ' {' : ''}`,
     ...canonicalNginx(n.children, depth + 1),
@@ -465,8 +513,23 @@ function withAncestors(lines: readonly string[]): string[] {
   });
 }
 
-function structureProblems(actual: readonly string[], expected: readonly string[]): string[] {
-  const [a, e] = [withAncestors(actual), withAncestors(expected)];
+/** 第一处不相等的节点（名字、参数数组、是否块，或多一条 / 少一条），用来报“参数或顺序不同”。 */
+function firstDiff(actual: readonly NgxNode[], expected: readonly NgxNode[], path = ''): string | undefined {
+  const key = (n: NgxNode): string => JSON.stringify([n.name, n.args, n.block]);
+  for (let i = 0; i < Math.max(actual.length, expected.length); i += 1) {
+    const [x, y] = [actual[i], expected[i]];
+    const here = `${path}第 ${i + 1} 条`;
+    if (!x || !y) return `${here}${x ? '多出' : '缺少'} ${key((x ?? y)!)}`;
+    if (key(x) !== key(y)) return `${here}实际 ${key(x)}，期望 ${key(y)}`;
+    const deeper = firstDiff(x.children, y.children, `${here}（${x.name}）内`);
+    if (deeper) return deeper;
+  }
+  return undefined;
+}
+
+function structureProblems(actual: readonly NgxNode[], expected: readonly NgxNode[]): string[] {
+  if (JSON.stringify(actual) === JSON.stringify(expected)) return [];
+  const [a, e] = [withAncestors(canonicalNginx([...actual])), withAncestors(canonicalNginx([...expected]))];
   const surplus = (xs: string[], ys: string[]): string[] => {
     const rest = [...ys];
     return xs.filter((x) => rest.splice(rest.indexOf(x), rest.includes(x) ? 1 : 0).length === 0);
@@ -476,19 +539,21 @@ function structureProblems(actual: readonly string[], expected: readonly string[
     ...surplus(a, e).map((line) => `${prefix}：多出 ${line}`),
     ...surplus(e, a).map((line) => `${prefix}：缺少 ${line}`),
   ];
-  return diffs.length === 0 && a.join('\n') !== e.join('\n') ? [`${prefix}：指令顺序不同`] : diffs;
+  return diffs.length > 0 ? diffs : [`${prefix}：指令顺序不同或参数边界不同，首处 ${firstDiff(actual, expected)}`];
 }
 
 const returns = (nodes: NgxNode[]): NgxNode[] =>
   nodes.flatMap((n) => [...(n.name === 'return' ? [n] : []), ...returns(n.children)]);
 
 export function nginxProblems(text: string): string[] {
-  const conf = parseNginx(text);
-  const problems = [...text.matchAll(NGX_TOKEN)]
-    .map(([token]) => token)
-    .filter((token) => !token.startsWith('#') && /\\(?![d.])/.test(token))
-    .map((token) => `不支持的写法：转义 ${token}（样例只用到 \\d 与 \\.，其余转义一律不接受，不去猜 nginx 怎么解码）`);
-  problems.push(...structureProblems(canonicalNginx(conf), NGINX_EXPECTED.split('\n')));
+  const { tokens, errors } = lexNginx(text);
+  const conf = buildTree(tokens);
+  const problems = [...errors];
+  for (const token of tokens.filter((t) => /\\(?![d.])/.test(t)))
+    problems.push(`不支持的写法：转义 ${token}（样例只用到 \\d 与 \\.，其余转义一律不接受，不去猜 nginx 怎么解码）`);
+  const expected = lexNginx(NGINX_EXPECTED);
+  if (expected.errors.length) throw new Error(`期望结构自己有词法错误：${expected.errors.join('；')}`);
+  problems.push(...structureProblems(conf, buildTree(expected.tokens)));
   // 429 响应体按 nginx 规则解码之后，必须是带 error.code 的 JSON（前端读的就是这个字段）
   for (const ret of returns(conf).filter((n) => n.args[0] === '429')) {
     let code: unknown;
@@ -504,57 +569,58 @@ export function nginxProblems(text: string): string[] {
 }
 
 /* eslint-disable max-len -- 期望结构里的 map 正则不能拆行，拆开就不是逐项等值了 */
+/** 期望的指令树：写成 nginx 自己的语法（去掉注释与空行，右花括号接在上一行末），由同一个严格词法解析。 */
 export const NGINX_EXPECTED = String.raw`
 upstream italent_api {
-  server 127.0.0.1:3000
+  server 127.0.0.1:3000; }
 map $remote_addr $italent_client_bucket {
-  default «»
-  «~^(?<v4>\d+\.\d+\.\d+\.\d+)$» $v4
-  «~^::ffff:(?<v4>\d+\.\d+\.\d+\.\d+)$» $v4
-  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4}):(?<d>[0-9a-f]{1,4}):» $a:$b:$c:$d::/64
-  «~^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$» «»
-  «~^::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» 0:0:0:0::/64
-  «~^(?<a>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:0:0:0::/64
-  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:$b:0:0::/64
-  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$» $a:$b:$c:0::/64
-  «~^::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:0:0:$t1::/64
-  «~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:0:$t1:$t2::/64
-  «~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?<t3>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» 0:$t1:$t2:$t3::/64
-  «~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:0:0:$t1::/64
-  «~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:0:$t1:$t2::/64
-  «~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$» $a:$b:0:$t1::/64
-limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m
+  default "";
+  "~^(?<v4>\d+\.\d+\.\d+\.\d+)$" $v4;
+  "~^::ffff:(?<v4>\d+\.\d+\.\d+\.\d+)$" $v4;
+  "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4}):(?<d>[0-9a-f]{1,4}):" $a:$b:$c:$d::/64;
+  "~^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$" "";
+  "~^::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" 0:0:0:0::/64;
+  "~^(?<a>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:0:0:0::/64;
+  "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:0:0::/64;
+  "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:$c:0::/64;
+  "~^::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:0:0:$t1::/64;
+  "~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:0:$t1:$t2::/64;
+  "~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?<t3>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:$t1:$t2:$t3::/64;
+  "~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:0:0:$t1::/64;
+  "~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:0:$t1:$t2::/64;
+  "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:$b:0:$t1::/64; }
+limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m;
 server {
-  listen 80
-  server_name italent.example.com
-  return 301 https://$host$request_uri
+  listen 80;
+  server_name italent.example.com;
+  return 301 https://$host$request_uri; }
 server {
-  listen 443 ssl
-  server_name italent.example.com
-  ssl_certificate /etc/ssl/italent/fullchain.pem
-  ssl_certificate_key /etc/ssl/italent/privkey.pem
-  ssl_protocols TLSv1.2 TLSv1.3
-  add_header Strict-Transport-Security «max-age=31536000; includeSubDomains» always
-  client_max_body_size 20m
-  limit_req_status 429
-  proxy_set_header Host $host
-  proxy_set_header X-Forwarded-For $remote_addr
-  proxy_set_header X-Real-IP $remote_addr
-  proxy_set_header X-Forwarded-Proto $scheme
-  proxy_http_version 1.1
-  root /usr/share/nginx/html
+  listen 443 ssl;
+  server_name italent.example.com;
+  ssl_certificate     /etc/ssl/italent/fullchain.pem;
+  ssl_certificate_key /etc/ssl/italent/privkey.pem;
+  ssl_protocols       TLSv1.2 TLSv1.3;
+  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+  client_max_body_size 20m;
+  limit_req_status 429;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_http_version 1.1;
+  root /usr/share/nginx/html;
   location = /api/survey360/portal/login {
-    limit_req zone=italent_login burst=600 nodelay
-    error_page 429 = @italent_rate_limited
-    proxy_pass http://italent_api
+    limit_req zone=italent_login burst=600 nodelay;
+    error_page 429 = @italent_rate_limited;
+    proxy_pass http://italent_api; }
   location /api/ {
-    proxy_pass http://italent_api
+    proxy_pass http://italent_api; }
   location @italent_rate_limited {
-    default_type application/json
-    add_header Strict-Transport-Security «max-age=31536000; includeSubDomains» always
-    add_header Retry-After 1 always
-    return 429 «{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}»
+    default_type application/json;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Retry-After 1 always;
+    return 429 '{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}'; }
   location / {
-    try_files $uri /index.html
-`.trim();
+    try_files $uri /index.html; } }
+`;
 /* eslint-enable max-len */
