@@ -38,6 +38,30 @@ const ALLOWED: Readonly<Record<string, { reason: string; lines: readonly string[
     reason: '键里的租户是 plpgsql 的 uuid 类型变量，target::text 即数据库规范小写文本',
     lines: ["PERFORM pg_advisory_xact_lock(hashtextextended('personnel_sort_ranks:' || target::text, 0));"],
   },
+  'packages/db/migrations/0262_f648_manager_index.sql': {
+    reason:
+      'F-648 租户闸门键：gate_key(p_tenant uuid) 是库内唯一构造处，p_tenant::text 即规范小写文本；其余调用都把 gate_key 的结果交给 pg_*',
+    lines: [
+      "SELECT hashtextextended('F-648/relation/' || p_tenant::text, 0)",
+      'PERFORM pg_advisory_xact_lock_shared(f648_relation.gate_key(p_tenant));',
+      'PERFORM pg_advisory_xact_lock(f648_relation.gate_key(p_tenant));',
+      'PERFORM pg_advisory_xact_lock(f648_relation.gate_key(p_tenant));',
+    ],
+  },
+  'packages/db/migrations/0263_f648_relation_publish.sql': {
+    reason: '键由 0262 的 gate_key(p_tenant uuid) 产出，入参是 uuid 类型',
+    lines: [
+      'PERFORM pg_advisory_xact_lock(f648_relation.gate_key(p_tenant));',
+      'PERFORM pg_advisory_xact_lock(f648_relation.gate_key(p_tenant));',
+    ],
+  },
+  'packages/db/migrations/0264_f648_tenant_read_pages.sql': {
+    reason: '键由 0262 的 gate_key 产出，p_tenant / 循环变量 tenant 均为 uuid 类型',
+    lines: [
+      'PERFORM pg_advisory_xact_lock_shared(f648_relation.gate_key(p_tenant));',
+      'PERFORM pg_advisory_xact_lock(f648_relation.gate_key(tenant));',
+    ],
+  },
 };
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.turbo', '.vite']);
