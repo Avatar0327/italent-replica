@@ -1,7 +1,7 @@
 /**
  * F-716（DEC-1230③）：scripts/ci/shard-plan.mjs 的回归测试。
  * 重点：各片清单并集 = 全集、两两不相交（不漏跑、不重跑）；耗时 JSON 没登记的新文件兜底；PG 组剔除 F-043 race；
- * 工作流接线的核对随 workflow 一起在第 2 片。
+ * 工作流里的片数、作业名与 --of 三处一致，且作业名保留合并队列认的 shard / race 格式。
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -22,7 +22,15 @@ import {
   selectShard,
 } from '../scripts/ci/shard-plan.mjs';
 
+const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/ci.yml', import.meta.url)), 'utf8');
 const files = listTestFiles();
+
+function jobBlock(name: string): string {
+  const start = workflow.indexOf(`\n  ${name}:\n`);
+  expect(start, `ci.yml 缺少作业 ${name}`).toBeGreaterThan(-1);
+  const next = workflow.slice(start + 1).search(/\n {2}[a-z][a-z0-9-]*:\n/);
+  return workflow.slice(start, next < 0 ? undefined : start + 1 + next);
+}
 
 describe('分片：全集 / 不相交 / 确定性', () => {
   const recorded = { 'tests/a.test.ts': 500, 'tests/b.test.ts': 300, 'tests/c.test.ts': 300, 'tests/d.test.ts': 100 };
@@ -300,5 +308,39 @@ describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）
     expect(findSubstringCollisions(['tests/A.test.ts', 'tests/a.test.ts']).length).toBeGreaterThan(0);
     expect(findSubstringCollisions(['tests/AC-Probe.test.ts', 'tests/nested/tests/ac-probe.test.ts'])).toHaveLength(1);
     expect(findSubstringCollisions(['tests/a.test.ts', 'tests/b.test.ts'])).toEqual([]);
+  });
+});
+
+describe('工作流接线（合并队列兼容）', () => {
+  const groups = [
+    { job: 'check-shards', title: 'test (PGlite, Node {1}, shard {2}/8)', kind: 'pglite', count: 8 },
+    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/6)', kind: 'pg', count: 6 },
+    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/6)', kind: 'pg', count: 6 },
+  ];
+
+  it.each(groups)('$job：作业名格式、matrix 片数与 --of 一致', ({ job, title, kind, count }) => {
+    const block = jobBlock(job);
+    expect(block).toContain(title);
+    const matrix = /shard: \[([^\]]+)\]/
+      .exec(block)?.[1]
+      ?.split(',')
+      .map((n) => Number(n.trim()));
+    expect(matrix).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+    expect(block).toContain(`--kind ${kind} --shard \${{ matrix.shard }} --of ${count}`);
+    expect(block).not.toMatch(/--shard=/);
+  });
+
+  it('PGlite 片数不少于 8（fullci.sh 认完整运行的下限）', () => {
+    const n = Number(/--kind pglite --shard \$\{\{ matrix\.shard \}\} --of (\d+)/.exec(workflow)?.[1]);
+    expect(n).toBeGreaterThanOrEqual(8);
+  });
+
+  it('race 作业名保留 F-043 race；两个汇总作业的判定仍要求分片与 race 全部 success', () => {
+    expect(jobBlock('test-pg-race')).toContain('test (PostgreSQL 16, F-043 race)');
+    const pg = jobBlock('test-pg');
+    expect(pg).toContain('test "$SHARDS_RESULT" = success');
+    expect(pg).toContain('test "$APP_ROLE_SHARDS_RESULT" = success');
+    expect(pg).toContain('test "$RACE_RESULT" = success');
+    expect(jobBlock('check')).toContain('test "$SHARDS_RESULT" = success');
   });
 });
