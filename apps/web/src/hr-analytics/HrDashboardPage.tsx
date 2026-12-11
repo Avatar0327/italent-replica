@@ -135,6 +135,7 @@ function ManagementBoard({ title, today, refresh }: BoardProps) {
           title={selected.target.name}
           asOf={selected.asOf}
           read={detail}
+          download={board.detailExport}
           table={detail.data?.hasDataPermission ? detailTable(detail.data) : undefined}
           waiting={waiting}
           drawer={board.detailDrawer}

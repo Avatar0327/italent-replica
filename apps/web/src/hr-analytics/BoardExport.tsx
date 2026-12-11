@@ -7,17 +7,16 @@ import { readReportFile, useReportFileDownload } from '../hr-reports/report-file
 import { m as report } from '../hr-reports/messages.js';
 import { readStatus } from './model.js';
 
-export function BoardExport({
-  url,
-  fileName,
-  reject,
-  disabled,
-}: {
-  url: string;
-  fileName: string;
-  reject(error: unknown, retryAt?: number): void;
-  disabled: boolean;
-}) {
+export interface BoardExportRequest {
+  key: string;
+  file: {
+    url: string;
+    fileName: string;
+    reject(error: unknown, retryAt?: number): void;
+  };
+}
+
+export function BoardExport({ url, fileName, reject, disabled }: BoardExportRequest['file'] & { disabled: boolean }) {
   const { tenantId } = useSession();
   const [failure, setFailure] = useState<ReportFailure>();
   const waiting = useReportRetryWait(failure?.retryAt ?? 0);
@@ -28,7 +27,7 @@ export function BoardExport({
     setFailure(result);
   });
   return (
-    <div className="hr-board-export">
+    <div className="hr-board-export" data-board-png="exclude">
       <Button
         loading={busy}
         disabled={waiting || disabled || busy}

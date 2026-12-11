@@ -158,8 +158,6 @@ function registerComponentExportRoute(router: Hono<TenantEnv>, deps: TenantRoute
   router.get(`${HR_PROCESS_DASHBOARD_BASE}/components/:code/export`, async (c) => {
     const p = await processContext(c, deps, 'export');
     const component = componentOf(c);
-    // DEC-970：F-543 修正 7.2.15 后，由后合入片开放下载并补与 D 的正向对照。
-    if (component.code === 'lateApprovalByApprover') throw new AppError('NOT_FOUND', '组件不存在');
     const filter = detailFilter(c);
     const result = await readProcessBoard(deps, p, (tx) =>
       hrProcessPage(tx, component.code, p, filter, COMPONENT_EXPORT_PAGE),

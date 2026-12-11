@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { CONTRACT_BOARD_COMPONENTS, CONTRACT_BOARD_OBJECT, HR_STRUCTURE_OBJECT, SEGMENT_NONE } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, test } from './fixtures.js';
+import { expectBoardDownload } from './board-detail-export.js';
 
 const base = '/api/tenant/analytics/contract-board';
 const path = '/hr-contract-board';
@@ -109,7 +110,9 @@ test.beforeEach(async ({ page }) => {
   await page.route(detailPath, detailResponse);
 });
 
-test('AC-FE-R2f-01/09 合同独立菜单、全年默认、已应用条件、申请单及空期限组下钻分页', async ({ page }) => {
+test('AC-FE-R2f-01/09 / AC-HA-F547-09 合同独立菜单、全年默认、已应用条件、申请单及空期限组下钻分页', async ({
+  page,
+}) => {
   const overview = queries(page, boardPath);
   const details = queries(page, detailPath);
   await page.goto('/staff');
@@ -165,6 +168,7 @@ test('AC-FE-R2f-01/09 合同独立菜单、全年默认、已应用条件、申�
   await expect(drawer.getByText(`${prefix}signByTermType_1`)).toBeVisible();
   expect(params(details.at(-1))).toEqual({ ...applied, group: 'fixed', page: '1', pageSize: '20' });
   await expect(drawer.getByText(/当前结果条件.*2026-07-01/)).toBeVisible();
+  await expectBoardDownload(page, drawer, `contract-board-signByTermType-${today}.csv`, { ...applied, group: 'fixed' });
   await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(drawer).toHaveCount(0);
   await expect(groupTrigger).toBeFocused();
