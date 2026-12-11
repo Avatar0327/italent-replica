@@ -7,7 +7,7 @@ import { assertPageBudget, observeWorkload, totalPages, workload } from './suppo
 
 const database = useTestDb();
 
-it.each([787, 1_000_000])('模型 Result 根的实际 %i 页不可漏计', async (pages) => {
+it.each([787, 1_000_000])('AC-360-F648：模型 Result 根的实际 %i 页不可漏计', async (pages) => {
   // 第一档来自原执行计划。第二档保留节点形状，只放大内部缓冲区读取。
   const plan = { 'Node Type': 'Result', 'Actual Rows': 1, 'Actual Loops': 1, 'Shared Hit Blocks': pages };
   const captured = [{ 'QUERY PLAN': [{ Plan: plan }] }];
