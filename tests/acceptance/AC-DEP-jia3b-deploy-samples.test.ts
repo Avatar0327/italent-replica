@@ -9,7 +9,7 @@
  * - AC-DEP-jia3b-04 环境文件模板能过真实的 360 密钥解析、键名都在 .env.example、仓库未跟踪 .env；
  * - AC-DEP-jia3b-05 手册 §2.6：拓扑、域名、容器空库初始化、机密清单、已知限制。
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -82,13 +82,53 @@ interface StepRun {
   readonly code: number | null;
   readonly log: string[];
   readonly envLeft: boolean;
+  /** 手册步骤自己退出用了多久；被测试框架到点强杀的（说明脚本自己没能退出）记 harnessKilled。 */
+  readonly elapsedMs: number;
+  readonly harnessKilled: boolean;
 }
 
+interface RunOpts {
+  flags: string[];
+  probe: 'ok' | 'hang';
+  runFails?: boolean;
+  checkExit?: number;
+  stopAfterProbes?: number;
+  /** 宿主机上的 docker exec 自己挂起（连容器里的 node 都没启动） */
+  execHang?: boolean;
+  /** docker rm -f 挂起 */
+  rmHang?: boolean;
+  /** 模拟时钟：就绪探针成功时，date 已经走过了总截止 */
+  clockJump?: boolean;
+  limitMs?: number;
+}
+
+/** GNU coreutils timeout 的最小垫片（macOS 没有）：timeout [-k 秒] 秒数 命令…，到时给整组发 TERM，再过 -k 秒发 KILL，超时退出 124。 */
+const TIMEOUT_SHIM = `#!${process.execPath}
+const { spawn } = require('node:child_process');
+let args = process.argv.slice(2);
+let grace = 0;
+if (args[0] === '-k') { grace = Number(args[1]); args = args.slice(2); }
+const secs = Number(args[0]);
+const cmd = args.slice(1);
+const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', detached: true });
+let timedOut = false;
+const send = (sig) => { try { process.kill(-child.pid, sig); } catch {} };
+const timer = setTimeout(() => {
+  timedOut = true;
+  send('SIGTERM');
+  if (grace > 0) setTimeout(() => send('SIGKILL'), grace * 1000);
+}, secs * 1000);
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => send(sig));
+child.on('error', () => process.exit(127));
+child.on('close', (code, sig) => {
+  clearTimeout(timer);
+  process.exit(timedOut ? 124 : (code ?? 128 + (sig === 'SIGKILL' ? 9 : 15)));
+});
+`;
+const hasRealTimeout = (): boolean => spawnSync('sh', ['-c', 'command -v timeout']).status === 0;
+
 /** 在 sh 里真跑手册步骤：docker 换成桩（记调用；容器探针转成本机 node 去探测假的 /healthz 服务）。 */
-async function runFirstCheck(
-  step: string,
-  opts: { flags: string[]; probe: 'ok' | 'hang'; runFails?: boolean; checkExit?: number; stopAfterProbes?: number },
-): Promise<StepRun> {
+async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
   const dir = mkdtempSync(join(tmpdir(), `jia3b-r5-${uniqueSuffix()}-`));
   try {
     const bin = join(dir, 'bin');
@@ -98,8 +138,8 @@ async function runFirstCheck(
       '#!/bin/sh',
       'echo "$*" >> "$STUB_LOG"',
       'case "$1" in',
-      '  rm) [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
-      '  exec) shift 2; exec "$@" ;;',
+      '  rm) [ -z "$STUB_RM_HANG" ] || exec sleep 600; [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
+      '  exec) [ -z "$STUB_EXEC_HANG" ] || exec sleep 600; shift 2; exec "$@" ;;',
       '  compose)',
       '    case "$*" in',
       '      *" run -d "*) [ -z "$STUB_RUN_FAIL" ] || exit 1; exit 0 ;;',
@@ -118,6 +158,16 @@ async function runFirstCheck(
       ].join('\n'),
       { mode: 0o755 },
     );
+    if (!hasRealTimeout()) writeFileSync(join(bin, 'timeout'), TIMEOUT_SHIM, { mode: 0o755 });
+    if (opts.clockJump) {
+      // 第一次取时间（算总截止）得 1000，之后每次都得 1056：就绪成功时已过截止 1055
+      const clock = [
+        '#!/bin/sh',
+        'f="$STUB_DIR/date.count"; n=$(cat "$f" 2>/dev/null || echo 0); echo $((n + 1)) > "$f"',
+      ];
+      clock.push('if [ "$n" -eq 0 ]; then echo 1000; else echo 1056; fi');
+      writeFileSync(join(bin, 'date'), clock.join('\n'), { mode: 0o755 });
+    }
     const editor = join(dir, 'editor');
     writeFileSync(editor, '#!/bin/sh\necho "DEV_IDENTITY_SECRET=placeholder-value" > "$1"\n', { mode: 0o755 });
     const server = createServer((_req, res) => {
@@ -129,26 +179,39 @@ async function runFirstCheck(
       HOME: dir,
       EDITOR: editor,
       STUB_LOG: log,
+      STUB_DIR: dir,
+      ...(opts.execHang ? { STUB_EXEC_HANG: '1' } : {}),
+      ...(opts.rmHang ? { STUB_RM_HANG: '1' } : {}),
       STUB_PORT: String((server.address() as AddressInfo).port),
       ...(opts.runFails ? { STUB_RUN_FAIL: '1' } : {}),
       ...(opts.checkExit ? { STUB_CHECK_EXIT: String(opts.checkExit) } : {}),
     };
     const child = spawn('sh', [...opts.flags, '-c', firstCheckScript(step)], { cwd: dir, env, detached: true });
     const lines = (): string[] => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+    const started = Date.now();
+    let harnessKilled = false;
     const code = await new Promise<number | null>((done) => {
       child.on('close', done);
-      const limit = Date.now() + 15_000;
+      const limit = started + (opts.limitMs ?? 15_000);
       const timer = setInterval(() => {
         const probes = lines().filter((line) => line.startsWith('exec ')).length;
-        if ((opts.stopAfterProbes && probes >= opts.stopAfterProbes) || Date.now() > limit) {
+        const enough = Boolean(opts.stopAfterProbes) && probes >= opts.stopAfterProbes!;
+        if (enough || Date.now() > limit) {
           clearInterval(timer);
+          harnessKilled = !enough;
           process.kill(-child.pid!, 'SIGTERM');
         }
       }, 100);
       child.on('close', () => clearInterval(timer));
     });
+    const elapsedMs = Date.now() - started;
+    try {
+      process.kill(-child.pid!, 'SIGKILL'); // 收尾：别让桩留下的 sleep 滞留
+    } catch {
+      /* 整组已退出 */
+    }
     await new Promise((done) => server.close(done));
-    return { code, log: lines(), envLeft: existsSync(join(dir, 'italent-dev-check.env')) };
+    return { code, log: lines(), envLeft: existsSync(join(dir, 'italent-dev-check.env')), elapsedMs, harnessKilled };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -850,6 +913,64 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(run.log.some((line) => line.includes('check-first-deploy'))).toBe(false);
       expect(cleaned(run)).toBe(true);
     }, 30_000);
+  });
+
+  describe('首次部署检查的进程级时限（第 6 轮）：任何一条宿主机命令挂起，整段也在 60 秒内自行退出并清理', () => {
+    const step = (): string => section.slice(section.indexOf('甲-1 之前的首次部署检查'), section.indexOf('6. 再起'));
+    const cleaned = (run: StepRun): boolean =>
+      !run.envLeft && run.log.some((line) => line.startsWith('rm -f italent-dev-check'));
+    const skippedCheck = (run: StepRun): boolean => !run.log.some((line) => line.includes('check-first-deploy'));
+
+    it('就绪等待整体由外部 timeout 包住（不在循环里自查时间），手册写明依赖 coreutils timeout 与 55 秒', () => {
+      expect(step()).toMatch(/timeout -k \d+ (\d+) sh -c '/);
+      expect(Number(/timeout -k \d+ (\d+) sh -c '/.exec(step())?.[1])).toBeLessThan(60);
+      // 旧写法：在循环里 break 前自己比时间，只覆盖循环走得到的检查点
+      expect(step()).not.toMatch(/-lt "\$deadline"\s*\]\s*\|\|\s*break/);
+      expect(section).toMatch(/coreutils/);
+      expect(section).toMatch(/`timeout`/);
+    });
+
+    it('清理先删密钥文件，再做有时限的容器清理（timeout … docker rm），两项都带 || true', () => {
+      const trap = /trap '([^\n]*)' EXIT/.exec(step())?.[1] ?? '';
+      expect(trap.indexOf('rm -f ~/italent-dev-check.env')).toBeGreaterThan(-1);
+      expect(trap.indexOf('rm -f ~/italent-dev-check.env')).toBeLessThan(
+        trap.indexOf('docker rm -f italent-dev-check'),
+      );
+      expect(trap).toMatch(/timeout (-k \d+ )?\d+ docker rm -f italent-dev-check[^;]*\|\| true/);
+      expect(trap).toMatch(/rm -f ~\/italent-dev-check\.env \|\| true/);
+    });
+
+    it('宿主机 docker exec 自己挂起（连容器里的 node 都没启动）：sh 与 sh -e 都在 60 秒内自行退出 1，不进首检', async () => {
+      const runs = await Promise.all(
+        [[], ['-e']].map((flags) => runFirstCheck(step(), { flags, probe: 'ok', execHang: true, limitMs: 70_000 })),
+      );
+      for (const run of runs) {
+        expect(run.harnessKilled).toBe(false);
+        expect(run.elapsedMs).toBeLessThanOrEqual(60_000);
+        expect(run.code).toBe(1);
+        expect(cleaned(run)).toBe(true);
+        expect(skippedCheck(run)).toBe(true);
+      }
+    }, 120_000);
+
+    it('就绪探针在总截止之后才返回成功：不进首检，退出 1，两项清理都做', async () => {
+      for (const flags of [[], ['-e']]) {
+        const run = await runFirstCheck(step(), { flags, probe: 'ok', clockJump: true });
+        expect(run.code, flags.join()).toBe(1);
+        expect(skippedCheck(run), flags.join()).toBe(true);
+        expect(cleaned(run), flags.join()).toBe(true);
+      }
+    });
+
+    it('docker rm -f 挂起：密钥文件仍被删，整段在 60 秒内自行退出，退出码保持首检的 17', async () => {
+      for (const flags of [[], ['-e']]) {
+        const run = await runFirstCheck(step(), { flags, probe: 'ok', checkExit: 17, rmHang: true, limitMs: 50_000 });
+        expect(run.harnessKilled, flags.join()).toBe(false);
+        expect(run.elapsedMs, flags.join()).toBeLessThanOrEqual(60_000);
+        expect(run.code, flags.join()).toBe(17);
+        expect(run.envLeft, flags.join()).toBe(false);
+      }
+    }, 120_000);
   });
 
   describe('机密键清单', () => {
