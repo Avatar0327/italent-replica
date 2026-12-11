@@ -184,7 +184,7 @@ async function seedInBatches<T extends Pick<SyntheticSeed, 'offset' | 'count'>>(
 ) {
   // 0263 组装日期树的事务内 tuplestore 会耗尽 PGlite 的内存。分批提交夹具仍保留原规模、
   // 当前关系数及所有行页断言。真 PG 保留同一批刚提交的压力窗口。
-  const batchSize = testDbMode() === 'pglite' ? 128 : seed.count;
+  const batchSize = testDbMode() === 'pglite' ? 384 : seed.count;
   for (let start = 0; start < seed.count; start += batchSize)
     await insert({ ...seed, offset: seed.offset + start, count: Math.min(batchSize, seed.count - start) });
 }
