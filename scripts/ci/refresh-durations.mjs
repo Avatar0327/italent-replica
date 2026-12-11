@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 // 去掉 ANSI 颜色后的行形如：“<时间戳>  ✓ tests/acceptance/AC-X.test.ts (16 tests) 17101ms”；失败文件以 ❯ / × 起头
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-const LINE = /^\S+Z\s+(?:✓|❯|×)\s+(\S+\.test\.ts)\s+\([^)]*\)\s+(\d+)ms\b/;
+// 毫秒值必须完整匹配到行尾：只允许 vitest --logHeapUsage 的“N MB heap used”后缀，其余尾随内容（375ms/s 等）都不认
+const LINE = /^\S+Z\s+(?:✓|❯|×)\s+(\S+\.test\.ts)\s+\([^)]*\)\s+(\d+)ms(?:\s+\d+ MB heap used)?$/;
 // 整个文件被跳过（如只在真 PG 上跑的 *-pg 文件在 PGlite 组）不打印耗时，只剩导入成本；记一个很小的名义值，
 // 免得它们落到“未登记文件按中位数估计”里被高估
 const SKIPPED = /^\S+Z\s+↓\s+(\S+\.test\.ts)\s+\(/;
@@ -16,13 +17,19 @@ const SUMMARY = /^\S+Z\s+Test Files\s+.*\((\d+)\)\s*$/;
 // 与 shard-plan 的路径口径一致：只认仓库内的测试目录，且无 .. / 空白 / 通配符
 const REPO_TEST_PATH = /^(?:tests|(?:packages|apps)\/[A-Za-z0-9_.-]+\/src)\/[A-Za-z0-9_./@+-]+\.test\.ts$/;
 
+// 耗时（单行值、累加值、多份求和值、平均值）一律必须是非负安全整数；超界、舍入、Infinity、NaN 都抛错，不写表
+function assertSafeMs(value, what) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${what} 不是非负安全整数：${value}`);
+  return value;
+}
+
 /** 从一份 vitest 日志文本取 {文件: 毫秒}；同一文件在同一份日志里出现多次时累加。 */
 export function parseVitestLog(text) {
   const out = {};
   for (const raw of text.split('\n')) {
     const line = raw.replace(ANSI, '').trimEnd();
     const m = LINE.exec(line);
-    if (m) out[m[1]] = (out[m[1]] ?? 0) + Number(m[2]);
+    if (m) out[m[1]] = assertSafeMs((out[m[1]] ?? 0) + assertSafeMs(Number(m[2]), `${m[1]} 耗时`), `${m[1]} 累加耗时`);
     const skipped = m ? null : SKIPPED.exec(line);
     if (skipped) out[skipped[1]] = (out[skipped[1]] ?? 0) + SKIPPED_MS;
   }
@@ -53,13 +60,16 @@ export function mergeSamples(samples) {
   for (const sample of samples) {
     for (const [file, ms] of Object.entries(sample)) {
       const cur = sums.get(file) ?? { total: 0, n: 0 };
-      sums.set(file, { total: cur.total + ms, n: cur.n + 1 });
+      sums.set(file, {
+        total: assertSafeMs(cur.total + assertSafeMs(ms, `${file} 耗时`), `${file} 求和耗时`),
+        n: cur.n + 1,
+      });
     }
   }
   const files = {};
   for (const file of [...sums.keys()].sort()) {
     const { total, n } = sums.get(file);
-    files[file] = Math.round(total / n);
+    files[file] = assertSafeMs(Math.round(total / n), `${file} 平均耗时`);
   }
   return files;
 }

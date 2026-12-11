@@ -20,20 +20,38 @@ export const RACE_FILE = 'tests/acceptance/AC-360-F043-race-pg.test.ts';
  */
 export function listTestFiles(root = ROOT, kind = 'pglite') {
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
-  const r = spawnSync(process.execPath, [bin, 'list', '--filesOnly'], {
+  // --json 给出 [{ file: 绝对路径 }]：文件名边界由 JSON 保留，名字里的换行等不会被按行拆成两条（Sol r2 P2）
+  const r = spawnSync(process.execPath, [bin, 'list', '--filesOnly', '--json'], {
     cwd: root,
     encoding: 'utf8',
     maxBuffer: 1 << 26,
   });
   if (r.status !== 0) throw new Error(`vitest list 失败（退出码 ${r.status}）：${r.stderr}`);
-  const files = r.stdout
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (files.length === 0 || files.some((f) => !f.endsWith('.test.ts'))) {
-    throw new Error(`vitest list 输出格式不符（${files.length} 行）：${r.stdout.slice(0, 200)}`);
+  let entries;
+  try {
+    entries = JSON.parse(r.stdout);
+  } catch {
+    throw new Error(`vitest list --json 输出不是 JSON：${r.stdout.slice(0, 200)}`);
   }
+  if (!Array.isArray(entries) || entries.length === 0 || entries.some((e) => typeof e?.file !== 'string')) {
+    throw new Error(`vitest list --json 输出格式不符：${r.stdout.slice(0, 200)}`);
+  }
+  const files = entries.map((e) => toRepoRelative(root, e.file));
   return files.filter((f) => kind !== 'pg' || f !== RACE_FILE).sort();
+}
+
+// 对完整的仓库相对路径校验：含任何控制字符（换行、回车、制表符、NUL、DEL）一律失败，不拆分、不丢弃、不转义
+function hasControlChar(text) {
+  return [...text].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+}
+
+function toRepoRelative(root, file) {
+  const rel = path.relative(root, file).split(path.sep).join('/');
+  if (hasControlChar(rel))
+    throw new Error(`测试文件路径含控制字符（换行 / 回车 / 制表符等），无法安全分片：${JSON.stringify(rel)}`);
+  if (rel.startsWith('../') || path.isAbsolute(rel) || !rel.endsWith('.test.ts'))
+    throw new Error(`vitest list 给出的路径不在仓库内或不是 .test.ts：${JSON.stringify(file)}`);
+  return rel;
 }
 
 export function median(values) {
@@ -113,10 +131,11 @@ function summarize(kind, shard, count, sel) {
 }
 
 function main(args) {
+  const root = arg('--root', args) ?? ROOT;
   const kind = arg('--kind', args) ?? '';
   const shard = Number(arg('--shard', args));
   const count = Number(arg('--of', args));
-  const files = listTestFiles(ROOT, kind);
+  const files = listTestFiles(root, kind);
   assertSafePaths(files);
   const collisions = findSubstringCollisions(files);
   if (collisions.length > 0) throw new Error(`测试文件路径互为子串：${JSON.stringify(collisions.slice(0, 3))}`);
