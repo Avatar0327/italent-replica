@@ -98,6 +98,12 @@ describe('AC-DEP-jia3b-01 / API 的 Dockerfile', () => {
       expect(flagged(check(docker, `${ignore}\n!.env\n`), '构建上下文会带入 .env')).toBe(true);
     });
 
+    it('.dockerignore 里任何 ! 重新包含都判红（含 ./ 前缀与 secrets 深层例外），样例本来就不需要', () => {
+      for (const rule of ['!./.env', '!deploy/secrets/keep.txt', '!**/secrets/ok', '! .env']) {
+        expect(flagged(check(docker, `${ignore}\n${rule}\n`), '重新包含'), rule).toBe(true);
+      }
+    });
+
     it('.dockerignore 只写根目录的 secrets，挡不住 deploy/secrets', () => {
       expect(flagged(check(docker, mutate(ignore, '**/secrets', 'secrets')), 'deploy/secrets')).toBe(true);
     });
@@ -266,6 +272,32 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
     });
   });
 
+  describe('反例：不认识的写法一律判红（fail-closed，不逐个枚举等价写法）', () => {
+    const mapHead = 'default "";';
+    it('map 里的字符串项、改过的 default：优先级高于正则，会悄悄改掉限频键', () => {
+      expect(flagged(nginxProblems(mutate(nginx, mapHead, `${mapHead}\n        ::1 "x";`)), '不支持的写法')).toBe(true);
+      expect(flagged(nginxProblems(mutate(nginx, mapHead, 'default $remote_addr;')), '不支持的写法')).toBe(true);
+    });
+
+    it('location 里的 if（含 if 里的 add_header）与其他没建模的指令', () => {
+      const apiLocation = 'location /api/ {';
+      const withIf = mutate(nginx, apiLocation, `${apiLocation}\n        if ($request_method = POST) { return 200; }`);
+      expect(flagged(nginxProblems(withIf), '不支持的写法')).toBe(true);
+      const other = mutate(nginx, apiLocation, `${apiLocation}\n        rewrite ^/api/(.*)$ /$1 break;`);
+      expect(flagged(nginxProblems(other), '不支持的写法')).toBe(true);
+    });
+
+    it('429 响应体按 JSON 解析：error.code 必须是 REQUEST_RATE_LIMITED，顶层 code 不算；Retry-After 须是整数秒', () => {
+      const body = '{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}';
+      const top = mutate(nginx, body, '{"code":"REQUEST_RATE_LIMITED","error":{"code":"OTHER","message":"x"}}');
+      expect(flagged(nginxProblems(top), 'REQUEST_RATE_LIMITED')).toBe(true);
+      const notJson = mutate(nginx, body, '{error: REQUEST_RATE_LIMITED}');
+      expect(flagged(nginxProblems(notJson), 'REQUEST_RATE_LIMITED')).toBe(true);
+      const soon = mutate(nginx, /add_header Retry-After \d+ always;/, 'add_header Retry-After soon always;');
+      expect(flagged(nginxProblems(soon), 'Retry-After')).toBe(true);
+    });
+  });
+
   describe('限频键沿用 §6.3 的地址聚合口径（与应用的 clientBucket 同结果）', () => {
     const rules = mapRules(parseNginx(nginx), '$italent_client_bucket');
     const peers = [
@@ -284,6 +316,18 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
       '::',
       '1:2:3::4',
       '1:2:3:4::',
+      'fd12::2:3:4:5:6',
+      'fd12:0:0:2::1',
+      '1::2:3:4:5:6',
+      '::2:3:4:5:6',
+      '::2:3:4:5:6:7',
+      '::1:2:3:4:5:6:7',
+      '1::4:5:6:7:8',
+      '1::3:4:5:6:7',
+      '1:2::5:6:7:8',
+      '1:2::6:7:8',
+      '1:2:3::5:6:7',
+      '::ffff:1.2.3.4',
     ];
 
     it('IPv4 按地址本身、IPv4-mapped 按 IPv4、IPv6 按 /64，与应用一致', () => {
@@ -299,8 +343,16 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
       expect(evalMap(rules, '2001:db8:1:2::9')).not.toBe(evalMap(rules, '2001:db8:1:3::9'));
     });
 
+    it('压缩写法的 /64 按实际补零长度还原：fd12::2:3:4:5:6 与 fd12:0:0:2::1 同网络、同桶', () => {
+      expect(evalMap(rules, 'fd12::2:3:4:5:6')).toBe(evalMap(rules, 'fd12:0:0:2::1'));
+      expect(evalMap(rules, 'fd12::2:3:4:5:6')).not.toBe('');
+      expect(evalMap(rules, '1::2:3:4:5:6')).toBe(
+        clientBucket({ peer: '1::2:3:4:5:6', forwardedFor: undefined, trusted: [] }),
+      );
+    });
+
     it('认不出的写法键为空（nginx 不对空键限频，由应用内限频兜底），不会把所有人并进一个桶', () => {
-      for (const odd of ['::ffff:c000:207', '1::2:3:4:5:6', 'garbage']) expect(evalMap(rules, odd), odd).toBe('');
+      for (const odd of ['::ffff:c000:207', 'garbage']) expect(evalMap(rules, odd), odd).toBe('');
     });
   });
 });
@@ -364,6 +416,30 @@ describe('AC-DEP-jia3b-03 / 单机守护单元与 compose 的机密注入', () =
     it('compose：Secret 源文件放在构建上下文内（./secrets/…）', () => {
       const bad = mutate(compose, /file: \S+pg_superuser_password/, 'file: ./secrets/pg_superuser_password');
       expect(flagged(check(bad), '在仓库')).toBe(true);
+    });
+
+    it('compose：../..secrets 这类以 .. 开头的目录名在仓库内（按路径段判断，不是字符串前缀）', () => {
+      const secret = mutate(compose, /file: \S+pg_superuser_password/, 'file: ../..secrets/pg_superuser_password');
+      expect(flagged(check(secret), '在仓库'), 'Secret').toBe(true);
+      const envFile = mutate(compose, /- \/etc\/italent\/api\.env/, '- ../..secrets/api.env');
+      expect(flagged(check(envFile), 'env_file'), 'env_file').toBe(true);
+    });
+
+    it('compose：字面在仓库外、实际经符号链接指进仓库的路径按真实路径判红', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'jia3b-real-'));
+      try {
+        const repo = join(dir, 'repo');
+        mkdirSync(join(repo, 'secrets'), { recursive: true });
+        mkdirSync(join(repo, 'deploy'));
+        writeFileSync(join(repo, 'secrets', 'pg'), 'x');
+        mkdirSync(join(dir, 'out'));
+        symlinkSync(join(repo, 'secrets'), join(dir, 'out', 'lnk'));
+        const real = { ...ctx, repoRoot: repo, composeDir: join(repo, 'deploy') };
+        const bad = mutate(compose, /file: \S+pg_superuser_password/, `file: ${join(dir, 'out', 'lnk', 'pg')}`);
+        expect(flagged(composeProblems(bad, real), '在仓库')).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it('compose：env_file 放在仓库内', () => {
@@ -501,6 +577,30 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(section).toMatch(/api\.env[^\n]*(不|别)[^\n]*app_owner|app_owner[^\n]*(不|别)[^\n]*api\.env/);
       expect(section).toContain('§2.3');
       expect(section).toContain('§2.4');
+    });
+  });
+
+  describe('容器形态的初始化：谁来跑 Compose、首次部署检查怎么在内网开发模式下单独做', () => {
+    const init = section.slice(section.indexOf('空库初始化路径'), section.indexOf('#### 2.6.4'));
+    it('Compose 由对环境文件有读权限的账号运行：环境文件与目录的属主写明，不是 root 独占', () => {
+      expect(init).toMatch(/运行 Compose 的(账号|身份)[^\n]*(可读|读权限)/);
+      for (const file of ['migrate.env', 'api.env']) {
+        const line = init.split('\n').find((l) => l.includes('install') && l.includes(file));
+        expect(line, file).toMatch(/install[^\n]* -o /);
+      }
+      expect(init.split('\n').find((l) => l.includes('install -d'))).toMatch(/install -d[^\n]* -o /);
+    });
+
+    it('甲-1 之前的首次部署检查是单独的内网 development 步骤，签名密钥只注入检查进程，migrate.env 里没有它', () => {
+      expect(init).toMatch(/check-first-deploy/);
+      expect(init).toMatch(/甲-1 之前[^\n]*(单独|独立)[^\n]*development|development[^\n]*内网[^\n]*(单独|独立)/);
+      expect(init).toMatch(/签名密钥[^\n]*只[^\n]*检查进程/);
+      expect(init).toMatch(/migrate\.env[^\n]*(只|仅)[^\n]*迁移/);
+      expect(init).not.toMatch(/run --rm ops[^\n]*check-first-deploy/);
+      expect(init).not.toMatch(/(须|要)[^\n]*DEV_IDENTITY_SECRET[^\n]*写进[^\n]*migrate\.env/);
+      for (const line of init.split('\n')) {
+        if (line.includes('migrate.env') && line.includes('DEV_IDENTITY_SECRET')) expect(line, line).toMatch(/不/);
+      }
     });
   });
 
