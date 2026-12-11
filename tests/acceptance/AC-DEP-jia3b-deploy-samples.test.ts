@@ -9,9 +9,11 @@
  * - AC-DEP-jia3b-04 环境文件模板能过真实的 360 密钥解析、键名都在 .env.example、仓库未跟踪 .env；
  * - AC-DEP-jia3b-05 手册 §2.6：拓扑、域名、容器空库初始化、机密清单、已知限制。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -31,6 +33,7 @@ import {
   pruneRun,
   unitProblems,
 } from './support/deploy-samples.js';
+import { uniqueSuffix } from './support/unique.js';
 
 const root = new URL('../../', import.meta.url);
 const repoRoot = resolve(root.pathname);
@@ -63,6 +66,93 @@ function mutate(text: string, from: string | RegExp, to: string): string {
   return out;
 }
 const flagged = (problems: string[], word: string): boolean => problems.some((p) => p.includes(word));
+
+/** 把手册首检步骤里的 bash 代码块取出来，去掉列表缩进，<userId> 换成占位值，原样交给 sh 去跑。 */
+function firstCheckScript(step: string): string {
+  const body = /```bash\n([\s\S]*?)```/.exec(step)?.[1] ?? '';
+  const indent = /^ */.exec(body)?.[0].length ?? 0;
+  return body
+    .split('\n')
+    .map((line) => line.slice(indent))
+    .join('\n')
+    .replace('<userId>', 'u1');
+}
+
+interface StepRun {
+  readonly code: number | null;
+  readonly log: string[];
+  readonly envLeft: boolean;
+}
+
+/** 在 sh 里真跑手册步骤：docker 换成桩（记调用；容器探针转成本机 node 去探测假的 /healthz 服务）。 */
+async function runFirstCheck(
+  step: string,
+  opts: { flags: string[]; probe: 'ok' | 'hang'; runFails?: boolean; checkExit?: number; stopAfterProbes?: number },
+): Promise<StepRun> {
+  const dir = mkdtempSync(join(tmpdir(), `jia3b-r5-${uniqueSuffix()}-`));
+  try {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const log = join(dir, 'docker.log');
+    const stub = [
+      '#!/bin/sh',
+      'echo "$*" >> "$STUB_LOG"',
+      'case "$1" in',
+      '  rm) [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
+      '  exec) shift 2; exec "$@" ;;',
+      '  compose)',
+      '    case "$*" in',
+      '      *" run -d "*) [ -z "$STUB_RUN_FAIL" ] || exit 1; exit 0 ;;',
+      '      *check-first-deploy*) exit "${STUB_CHECK_EXIT:-0}" ;;',
+      '    esac ;;',
+      'esac',
+    ].join('\n');
+    writeFileSync(join(bin, 'docker'), stub, { mode: 0o755 });
+    // 探针里写死的 127.0.0.1:3000 换成假服务的端口，其余（超时写法）原样执行
+    writeFileSync(
+      join(bin, 'node'),
+      [
+        '#!/bin/sh',
+        'code=$(printf %s "$2" | sed "s/127.0.0.1:3000/127.0.0.1:$STUB_PORT/")',
+        `exec ${process.execPath} -e "$code"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const editor = join(dir, 'editor');
+    writeFileSync(editor, '#!/bin/sh\necho "DEV_IDENTITY_SECRET=placeholder-value" > "$1"\n', { mode: 0o755 });
+    const server = createServer((_req, res) => {
+      if (opts.probe === 'ok') res.end('ok');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const env = {
+      PATH: `${bin}:${process.env['PATH'] ?? ''}`,
+      HOME: dir,
+      EDITOR: editor,
+      STUB_LOG: log,
+      STUB_PORT: String((server.address() as AddressInfo).port),
+      ...(opts.runFails ? { STUB_RUN_FAIL: '1' } : {}),
+      ...(opts.checkExit ? { STUB_CHECK_EXIT: String(opts.checkExit) } : {}),
+    };
+    const child = spawn('sh', [...opts.flags, '-c', firstCheckScript(step)], { cwd: dir, env, detached: true });
+    const lines = (): string[] => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+    const code = await new Promise<number | null>((done) => {
+      child.on('close', done);
+      const limit = Date.now() + 15_000;
+      const timer = setInterval(() => {
+        const probes = lines().filter((line) => line.startsWith('exec ')).length;
+        if ((opts.stopAfterProbes && probes >= opts.stopAfterProbes) || Date.now() > limit) {
+          clearInterval(timer);
+          process.kill(-child.pid!, 'SIGTERM');
+        }
+      }, 100);
+      child.on('close', () => clearInterval(timer));
+    });
+    await new Promise((done) => server.close(done));
+    return { code, log: lines(), envLeft: existsSync(join(dir, 'italent-dev-check.env')) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('AC-DEP-jia3b-01 / API 的 Dockerfile', () => {
   const docker = read(DOCKERFILE);
@@ -351,6 +441,42 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
         expect(flagged(nginxProblems(mutate(nginx, message, `请求过于频繁${escape}请稍后再试`)), '转义'), escape).toBe(
           true,
         );
+    });
+  });
+
+  describe('第 5 轮：nginx 会拒绝的词法、拼成一个参数的写法，守卫也必须判红', () => {
+    const hsts = 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;';
+
+    it('429 location 里 HSTS 的结束引号与 always 之间没有空格：nginx 报 unexpected "a"，不接受', () => {
+      const bad = mutate(
+        nginx,
+        `${hsts}\n        add_header Retry-After`,
+        `${hsts.replace('" always', '"always')}\n        add_header Retry-After`,
+      );
+      expect(flagged(nginxProblems(bad), '词法')).toBe(true);
+    });
+
+    it('listen 80 的空格换成不换行空格（U+00A0）：nginx 只认 ASCII 空白，这是另一个指令名，不接受', () => {
+      const bad = mutate(nginx, 'listen 80;', 'listen\u00a080;');
+      expect(flagged(nginxProblems(bad), '词法')).toBe(true);
+      expect(flagged(nginxProblems(bad), 'U+00A0')).toBe(true);
+    });
+
+    it('mapped 排除规则的正则与空值拼成一个参数：展示串相同，但参数数组不同，判红', () => {
+      const bad = mutate(nginx, '{1,4}$" "";', '{1,4}$» «";');
+      const problems = nginxProblems(bad);
+      expect(problems.length).toBeGreaterThan(0);
+      expect(flagged(problems, '参数')).toBe(true);
+    });
+
+    it('引号后面紧跟引号、裸词里夹引号或 #、裸词后紧跟 }：都按词法错误判红', () => {
+      for (const [from, to] of [
+        ['return 301 https://$host$request_uri;', 'return 301 "https://$host""$request_uri";'],
+        ['server_name italent.example.com;', 'server_name italent.exa"mple.com;'],
+        ['client_max_body_size 20m;', 'client_max_body_size 20#m;'],
+        ['limit_req_status 429;', 'limit_req_status 429}'],
+      ] as const)
+        expect(flagged(nginxProblems(mutate(nginx, from, to)), '词法'), to).toBe(true);
     });
   });
 
@@ -689,6 +815,41 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(step).not.toMatch(/&&\s*rm [^\n]*italent-dev-check\.env/);
       expect(step).toMatch(/退出状态/);
     });
+  });
+
+  describe('首次部署检查的真跑回归（第 5 轮）：探针限时、sh -e 下清理互相独立、退出码保留', () => {
+    const step = (): string => section.slice(section.indexOf('甲-1 之前的首次部署检查'), section.indexOf('6. 再起'));
+    const cleaned = (run: StepRun): boolean =>
+      !run.envLeft && run.log.some((line) => line.startsWith('rm -f italent-dev-check'));
+
+    it('每次探针自带超时（AbortSignal.timeout）、整体有 date 算的总截止时间，且总截止小于 60 秒', () => {
+      expect(step()).toMatch(/AbortSignal\.timeout\(\d+\)/);
+      expect(step()).toMatch(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/);
+      expect(Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(step())?.[1])).toBeLessThan(60);
+      expect(step()).toMatch(/-lt "\$deadline"/);
+    });
+
+    it('sh -e 下容器创建失败：密钥文件仍被删，退出码保持创建失败的 1（不被清理里的 43 顶掉）', async () => {
+      const run = await runFirstCheck(step(), { flags: ['-e'], probe: 'ok', runFails: true });
+      expect(run.code).toBe(1);
+      expect(cleaned(run)).toBe(true);
+      expect(run.log.some((line) => line.startsWith('exec '))).toBe(false);
+    });
+
+    it('首检失败（退出码 17）：sh 与 sh -e 下都原样保留 17，容器与密钥文件都清理', async () => {
+      for (const flags of [[], ['-e']]) {
+        const run = await runFirstCheck(step(), { flags, probe: 'ok', checkExit: 17 });
+        expect(run.code, flags.join()).toBe(17);
+        expect(cleaned(run), flags.join()).toBe(true);
+      }
+    });
+
+    it('探针挂起（端口通但 /healthz 不回包）：单次探针按超时放弃，继续重试，而不是永远卡在第一次', async () => {
+      const run = await runFirstCheck(step(), { flags: ['-e'], probe: 'hang', stopAfterProbes: 3 });
+      expect(run.log.filter((line) => line.startsWith('exec ')).length).toBeGreaterThanOrEqual(3);
+      expect(run.log.some((line) => line.includes('check-first-deploy'))).toBe(false);
+      expect(cleaned(run)).toBe(true);
+    }, 30_000);
   });
 
   describe('机密键清单', () => {
