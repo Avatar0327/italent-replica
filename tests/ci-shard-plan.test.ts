@@ -213,13 +213,13 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
 
   /**
    * 造含控制字符文件名的夹具。临时目录、父目录与其余夹具文件的创建错误直接抛出；
-   * 只有“目标文件名本身”创建失败且错误码是 EILSEQ / EINVAL 时返回 null，由用例调用 skip(reason)（不得 return 空绿）。
+   * 只有“写目标文件”这一步失败且错误码是 EILSEQ / EINVAL 时返回 null，由用例调用 skip(reason)（不得 return 空绿）。
    */
   function controlNameFixture(name: string, ops = realOps): string | null {
     const root = makeFixture();
     const target = path.join(root, name);
+    ops.mkdir(path.dirname(target));
     try {
-      ops.mkdir(path.dirname(target));
       ops.write(target);
     } catch (e) {
       if (isUnsupportedName(e)) return null;

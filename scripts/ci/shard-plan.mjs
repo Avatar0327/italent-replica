@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 按耗时均衡的测试分片（F-716，DEC-1230③）：把 vitest include 范围内的全部测试文件按 test-durations.<kind>.json
 // 用 LPT（最长耗时优先，装进当前最空的一片）装成 N 片，只输出第 K 片的文件清单，由 ci.yml 交给 vitest 只跑这些文件。
-// 取代 vitest 自带的 --shard=K/N（按路径哈希切，各片耗时悬殊）。用法与刷新方法见 scripts/ci/README.md。
+// 取代 vitest 自带的 --shard=K/N（按路径哈希切，各片耗时悬殊）。用法见 scripts/ci/README.md。
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
