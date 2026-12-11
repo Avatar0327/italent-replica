@@ -217,6 +217,41 @@ describe('枚举必须与 Vitest 实际清单一致（P1）', () => {
   });
 });
 
+describe('文件名含换行 / 控制字符：失败即关，不得拆成两条（Sol r2 P2）', () => {
+  const SHARD = fileURLToPath(new URL('../scripts/ci/shard-plan.mjs', import.meta.url));
+  const body = "import { it } from 'vitest';\nit('x', () => {});\n";
+
+  /** 造含控制字符文件名的夹具；文件系统不支持这种文件名时返回 null，由用例明确跳过（不得空绿）。 */
+  function controlNameFixture(name: string): string | null {
+    try {
+      return makeFixture({ [name]: body });
+    } catch {
+      return null;
+    }
+  }
+
+  it.each([
+    ['换行', 'tests/ci-nl-probe.test.ts\nci-nl-suffix.test.ts'],
+    ['回车', 'tests/ci-cr-probe.test.ts\rci-cr-suffix.test.ts'],
+    ['制表符', 'tests/ci-tab-probe\t.test.ts'],
+  ])('夹具里放一个文件名含%s的测试：Vitest 发现它，枚举与 CLI 都必须报错', async (label, name) => {
+    const root = controlNameFixture(name);
+    if (root === null) {
+      console.warn(`跳过：文件系统不支持含${label}的文件名`);
+      return;
+    }
+    const actual = await vitestSelects(root);
+    expect(actual).toContain(name); // 前提：Vitest 确实把它当作一个文件
+    expect(() => listTestFiles(root, 'pglite')).toThrow(/控制字符/);
+    const r = spawnSync(process.execPath, [SHARD, '--kind', 'pglite', '--shard', '1', '--of', '2', '--root', root], {
+      encoding: 'utf8',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/控制字符/);
+  });
+});
+
 describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）', () => {
   it('Vitest 用一个路径过滤时，大小写折叠后会连带选中另一个文件；脚本必须检出', async () => {
     const body = "import { it } from 'vitest';\nit('x', () => {});\n";
@@ -293,5 +328,41 @@ describe('刷新脚本遇到日志格式漂移必须失败且保留旧 JSON（P2
     const r = refresh([bad]);
     expect(r.status).not.toBe(0);
     expect(r.after).toBe(OLD);
+  });
+  describe('汇总数吻合时，非法耗时也不得写表（Sol r2 P2）', () => {
+    const withBad = (dur: string) =>
+      [row('tests/a.test.ts', dur), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
+
+    it.each([
+      ['尾随垃圾 375ms/s', '375ms/s'],
+      ['超出安全整数 9007199254740993ms', '9007199254740993ms'],
+      ['309 位数字加 ms（会变成 Infinity）', `${'9'.repeat(309)}ms`],
+    ])('%s：退出非 0，旧 JSON 逐字节保留', (_label, dur) => {
+      const r = refresh([withBad(dur)]);
+      expect(r.status).not.toBe(0);
+      expect(r.after).toBe(OLD);
+    });
+
+    it('同一文件多行累加后超出安全整数：退出非 0，旧 JSON 不变', () => {
+      const big = '9007199254740991ms';
+      const log = [row('tests/a.test.ts', big), row('tests/a.test.ts', big), summary(1)].join('\n');
+      const r = refresh([log]);
+      expect(r.status).not.toBe(0);
+      expect(r.after).toBe(OLD);
+    });
+
+    it('多份日志求和超出安全整数：退出非 0，旧 JSON 不变', () => {
+      const one = [row('tests/a.test.ts', '9007199254740991ms'), summary(1)].join('\n');
+      const r = refresh([one, one, one]);
+      expect(r.status).not.toBe(0);
+      expect(r.after).toBe(OLD);
+    });
+
+    it('对照：Vitest 带 --logHeapUsage 的合法后缀仍可解析', () => {
+      const heap = `${row('tests/a.test.ts', '375ms')} 85 MB heap used`;
+      const r = refresh([[heap, row('tests/b.test.ts', '20ms'), summary(2)].join('\n')]);
+      expect(r.status).toBe(0);
+      expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 375, 'tests/b.test.ts': 20 });
+    });
   });
 });
