@@ -1,7 +1,7 @@
 /** F-648 片①（DEC-1219 / DEC-1220）：双槽存储、精确日期点查、租户隔离及恢复发布。 */
 import { randomUUID } from 'node:crypto';
 import { sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
-import { useTestDb } from '@italent/testkit';
+import { testDbMode, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { world360 } from './AC-360-support.js';
 import { hire } from './support/f648-confirmer-scene.js';
@@ -97,6 +97,13 @@ it('AC-360-F648-store：写后回滚仍读上次提交，后续发布可替换�
     }),
   ).rejects.toBe(rollback);
   expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+  await owner(db, tenant, async (tx) => {
+    // 保存点回滚后外层可以提交，发布必须在写任何序列前阻止这一交错。
+    await expect(tx.transaction((savepoint) => rebuild(savepoint, tenant))).rejects.toMatchObject({
+      cause: { code: '25000' },
+    });
+  });
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
 
   await owner(db, tenant, (tx) => rebuild(tx, tenant));
   expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 2 });
@@ -142,4 +149,49 @@ it('AC-360-F648-store：收口函数拒绝在当前租户解析另一租户的�
   const member = randomUUID();
   expect(await counts(db, foreign, member)).toEqual(EMPTY);
   await expect(counts(db, tenant, member, DAY, foreign)).rejects.toMatchObject({ cause: { code: '42501' } });
+});
+
+it('AC-360-F648-store：登记表强制 RLS 且槽位只按租户独立分配', async () => {
+  const { db } = database();
+  const a = await createTenant(db);
+  const b = await createTenant(db);
+  const [flags] = rows<{ enabled: boolean; forced: boolean; policy: boolean }>(
+    await db.execute(sql`
+    SELECT relrowsecurity AS enabled, relforcerowsecurity AS forced,
+      EXISTS (SELECT FROM pg_policy WHERE polrelid = pg_class.oid) AS policy
+    FROM pg_class WHERE oid = 'f648_relation.objects'::regclass
+  `),
+  );
+  expect(flags).toEqual({ enabled: true, forced: true, policy: true });
+  const [role] = rows<{ rolsuper: boolean }>(
+    await db.execute(sql`SELECT rolsuper FROM pg_roles WHERE rolname = current_user`),
+  );
+  if (!role!.rolsuper) {
+    for (const tenant of [a, b]) {
+      const result = await owner(db, tenant, (tx) => tx.execute(sql`SELECT tenant_id FROM f648_relation.objects`));
+      expect(rows(result)).toEqual([{ tenant_id: tenant }]);
+    }
+  }
+});
+
+it.skipIf(testDbMode() !== 'pg')('AC-360-F648-store：真实与空键点查都不访问关系历史和源事实', async () => {
+  const { db } = database();
+  const { tenant, manager } = await scene(db);
+  await owner(db, tenant, (tx) => rebuild(tx, tenant));
+  await owner(db, tenant, async (tx) => {
+    await tx.execute(sql`
+      LOCK TABLE org_versions, employment_records, employment_timeline, employment_payload_versions,
+        org_charge_spans, employment_manager_spans IN ACCESS EXCLUSIVE MODE
+    `);
+    for (const [key, expected] of [
+      [manager, { organizations: 1, reports: 1 }],
+      [randomUUID(), EMPTY],
+    ] as const) {
+      const result = await withTenant(db, tenant, async (reader) => {
+        await reader.execute(sql`SET LOCAL lock_timeout = '1s'`);
+        return reader.execute(sql`SELECT public.f648_relation_counts(${tenant}, ${key}, ${DAY}) AS counts`);
+      });
+      expect(rows(result)).toEqual([{ counts: expected }]);
+    }
+  });
 });
