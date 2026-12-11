@@ -329,9 +329,9 @@ BEGIN
     FOREACH suffix IN ARRAY ARRAY['selector', 'oid0', 'xid0', 'oid1', 'xid1'] LOOP
       slot_name := f648_relation.slot_name(p_tenant, suffix);
       EXECUTE format('CREATE SEQUENCE f648_relation.%I MINVALUE 0 START 0', slot_name);
-      EXECUTE format('REVOKE ALL ON SEQUENCE f648_relation.%I FROM PUBLIC, app_user, app_platform', slot_name);
       handles := array_append(handles, to_regclass(format('f648_relation.%I', slot_name)));
     END LOOP;
+    EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, app_user, app_platform', array_to_string(handles, ', '));
   ELSE
     RAISE EXCEPTION '负责人关系槽尚未初始化' USING ERRCODE = 'XX001';
   END IF;
@@ -341,7 +341,7 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-CREATE OR REPLACE FUNCTION f648_relation.rebuild(p_tenant uuid) RETURNS void
+CREATE FUNCTION f648_relation.build_generation(p_tenant uuid, p_empty boolean) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   draft record;
@@ -360,17 +360,50 @@ BEGIN
   new_object := lo_create(0);
   SELECT * INTO draft FROM f648_relation.start_publish(p_tenant, new_object, true);
 
-  DELETE FROM f648_relation.source_rows WHERE tenant_id = p_tenant;
-  INSERT INTO f648_relation.source_rows SELECT p_tenant, r.* FROM f648_relation.source_for(p_tenant, NULL, NULL) r;
-  FOR item IN SELECT * FROM f648_relation.build_pages(p_tenant, new_object) ORDER BY page LOOP
-    PERFORM f648_relation.put_block(new_object, item.page, item.payload);
-    INSERT INTO f648_relation.blocks (tenant_id, object_id, page) VALUES (p_tenant, new_object, item.page);
-  END LOOP;
-  PERFORM f648_relation.retain_page(p_tenant, link)
-  FROM f648_relation.blocks b
-  CROSS JOIN LATERAL f648_relation.page_links(new_object, f648_relation.get_block(new_object, b.page)) link
-  WHERE b.tenant_id = p_tenant AND b.object_id = new_object;
+  IF p_empty THEN
+    -- 开通时没有可继承的源镜像。与本次开通同事务的写入仍由延迟发布合入。
+    PERFORM f648_relation.write_page(p_tenant, new_object, 1, '{"kind":"empty"}');
+    PERFORM f648_relation.write_page(p_tenant, new_object, 0,
+      jsonb_build_object('kind', 'head', 'tenant', p_tenant, 'xid', pg_current_xact_id()::text));
+  ELSE
+    DELETE FROM f648_relation.source_rows WHERE tenant_id = p_tenant;
+    INSERT INTO f648_relation.source_rows SELECT p_tenant, r.* FROM f648_relation.source_for(p_tenant, NULL, NULL) r;
+    FOR item IN SELECT * FROM f648_relation.build_pages(p_tenant, new_object) ORDER BY page LOOP
+      PERFORM f648_relation.put_block(new_object, item.page, item.payload);
+      INSERT INTO f648_relation.blocks (tenant_id, object_id, page) VALUES (p_tenant, new_object, item.page);
+    END LOOP;
+    PERFORM f648_relation.retain_page(p_tenant, link)
+    FROM f648_relation.blocks b
+    CROSS JOIN LATERAL f648_relation.page_links(new_object, f648_relation.get_block(new_object, b.page)) link
+    WHERE b.tenant_id = p_tenant AND b.object_id = new_object;
+  END IF;
   PERFORM f648_relation.finish_publish(p_tenant, new_object, draft.handles, draft.active);
+END
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION f648_relation.rebuild(p_tenant uuid) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  SELECT f648_relation.build_generation(p_tenant, false)
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION f648_relation.tenant_lifecycle() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  prior_setting text := current_setting('app.tenant_id', true);
+  tenant uuid := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+BEGIN
+  PERFORM set_config('app.tenant_id', tenant::text, true);
+  IF TG_OP IN ('DELETE', 'UPDATE') THEN
+    PERFORM f648_relation.discard(tenant);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    PERFORM f648_relation.build_generation(tenant, TG_OP = 'INSERT');
+  END IF;
+  PERFORM set_config('app.tenant_id', COALESCE(prior_setting, ''), true);
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
 END
 $$;
 --> statement-breakpoint
@@ -380,6 +413,8 @@ DECLARE
   tx_now bigint := pg_current_xact_id()::text::bigint;
   orgs uuid[];
   records uuid[];
+  removed f648_relation.source_rows[];
+  added f648_relation.source_rows[];
   changes jsonb;
   draft record;
   new_object oid;
@@ -408,7 +443,7 @@ BEGIN
       WHERE tenant_id = p_tenant AND ((is_org AND source_id = ANY(orgs)) OR (NOT is_org AND source_id = ANY(records)))
     ), desired AS MATERIALIZED (
       SELECT * FROM f648_relation.source_for(p_tenant, orgs, records)
-    ), changes_by_source AS (
+    ), changes_by_source AS MATERIALIZED (
       SELECT -1 AS direction, d.* FROM (SELECT * FROM prior EXCEPT SELECT * FROM desired) d
       UNION ALL
       SELECT 1, d.* FROM (SELECT * FROM desired EXCEPT SELECT * FROM prior) d
@@ -418,11 +453,23 @@ BEGIN
       FROM changes_by_source d CROSS JOIN LATERAL f648_relation.segments(d.start_date, d.until_date) x(segment)
       GROUP BY 1, 2, 3 HAVING sum(d.direction) <> 0
     )
-    SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(d))) INTO changes FROM changes_by_prefix d;
+    SELECT
+      array_agg(ROW(p_tenant, s.is_org, s.source_id, s.manager, s.start_date, s.until_date)::f648_relation.source_rows)
+        FILTER (WHERE s.direction = -1),
+      array_agg(ROW(p_tenant, s.is_org, s.source_id, s.manager, s.start_date, s.until_date)::f648_relation.source_rows)
+        FILTER (WHERE s.direction = 1),
+      (SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(d))) FROM changes_by_prefix d)
+    INTO removed, added, changes FROM changes_by_source s;
 
-    DELETE FROM f648_relation.source_rows WHERE tenant_id = p_tenant
-      AND ((is_org AND source_id = ANY(orgs)) OR (NOT is_org AND source_id = ANY(records)));
-    INSERT INTO f648_relation.source_rows SELECT p_tenant, r.* FROM f648_relation.source_for(p_tenant, orgs, records) r;
+    -- 即使负责人聚合正负抵消，也要持久化源对象的差量供下一代对账。
+    IF removed IS NOT NULL THEN
+      DELETE FROM f648_relation.source_rows r USING unnest(removed) s
+      WHERE r.tenant_id = p_tenant AND r.is_org = s.is_org AND r.source_id = s.source_id
+        AND r.start_date = s.start_date;
+    END IF;
+    IF added IS NOT NULL THEN
+      INSERT INTO f648_relation.source_rows SELECT * FROM unnest(added);
+    END IF;
 
     IF changes IS NOT NULL THEN
       new_object := lo_create(0);
@@ -444,6 +491,7 @@ DECLARE
   tenant uuid;
   source uuid;
   source_kind text := 'record';
+  tx_now bigint := pg_current_xact_id()::text::bigint;
 BEGIN
   IF TG_TABLE_NAME = 'org_versions' THEN
     tenant := NEW.tenant_id;
@@ -462,13 +510,13 @@ BEGIN
   IF tenant IS DISTINCT FROM public.current_tenant_id() THEN
     RAISE EXCEPTION '负责人关系来源租户不匹配' USING ERRCODE = '42501';
   END IF;
-  INSERT INTO f648_relation.pending VALUES (tenant, pg_current_xact_id()::text::bigint, source_kind, source)
+  INSERT INTO f648_relation.pending VALUES (tenant, tx_now, source_kind, source), (tenant, tx_now, 'schedule', tenant)
     ON CONFLICT DO NOTHING;
   RETURN NULL;
 END
 $$;
 --> statement-breakpoint
--- 第一批延迟事件只排一个下一批事件。0013 与 0027 在这一批取完原有业务锁，下一批才取发布门。
+-- 每租户每事务只排一个第一批事件。0013 与 0027 在这一批取完业务锁，下一批才取发布门。
 CREATE FUNCTION f648_relation.schedule_publish() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -507,7 +555,7 @@ $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER schedule_publish AFTER INSERT ON f648_relation.pending DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW WHEN (NEW.kind <> 'flush') EXECUTE FUNCTION f648_relation.schedule_publish();
+  FOR EACH ROW WHEN (NEW.kind = 'schedule') EXECUTE FUNCTION f648_relation.schedule_publish();
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER flush_transaction AFTER INSERT ON f648_relation.pending DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (NEW.kind = 'flush') EXECUTE FUNCTION f648_relation.flush_transaction();
