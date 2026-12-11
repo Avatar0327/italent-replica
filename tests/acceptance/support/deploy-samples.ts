@@ -2,9 +2,12 @@
  * 甲-3b 部署样例的静态分析器（Dockerfile / .dockerignore / systemd / compose / nginx）。
  * 都按“生效指令”判断，不是按文本里出现过什么：续行、JSON 形式的 COPY、多键赋值、后写覆盖前写、
  * 子 location 覆盖父级的 proxy_set_header / add_header 都在这里展开。每个函数返回问题列表，空数组表示通过。
+ * fail-closed（第 3 轮）：nginx 与 .dockerignore 只接受样例实际用到的有限写法子集，认不出的写法一律判红
+ * （“不支持的写法：…”），不再逐个枚举等价写法。
  * 只读文本，不起容器、不连真实云。
  */
-import { isAbsolute, relative, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { parsers } from 'prettier/plugins/yaml';
 
 export const SECRET_NAME = /(SECRET|PASSWORD|TOKEN|KEY|DATABASE_URL)/;
@@ -85,7 +88,8 @@ export function dockerignored(patterns: readonly string[], path: string): boolea
   let ignored = false;
   for (const raw of patterns) {
     const negated = raw.startsWith('!');
-    const glob = (negated ? raw.slice(1) : raw).replace(/^\/+/, '').replace(/\/+$/, '');
+    // 与 docker 一致：先清理路径（去 ./、合并 //、去首尾 /）再匹配
+    const glob = posix.normalize((negated ? raw.slice(1) : raw).replace(/^\/+/, '') || '.').replace(/\/+$/, '');
     const body = glob
       .split('**/')
       .map((segment) =>
@@ -138,6 +142,8 @@ export function dockerfileProblems(text: string, ignoreText: string, allowedKeys
 
   const copies = all.filter((inst) => inst.cmd === 'COPY' || inst.cmd === 'ADD');
   const patterns = dockerignorePatterns(ignoreText);
+  for (const rule of patterns.filter((p) => p.startsWith('!')))
+    problems.push(`.dockerignore 里有 ! 重新包含：${rule}（样例不需要，一律不接受）`);
   for (const inst of copies) {
     const spec = copySpec(inst.args);
     for (const source of spec.sources) {
@@ -305,9 +311,20 @@ export interface ComposeContext {
   readonly ignorePatterns: readonly string[];
 }
 
+/** 取真实路径；文件还不存在时取最近的已存在祖先的真实路径再接上余下部分（经符号链接指进仓库的也认得出）。 */
+function realish(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const up = dirname(path);
+    return up === path ? path : join(realish(up), basename(path));
+  }
+}
+
+/** 按完整路径段判断是否在仓库内：`..` 或 `../` 开头才算仓库外，`..secrets` 这种目录名在仓库内。 */
 const insideRepo = (ctx: ComposeContext, path: string): boolean => {
-  const rel = relative(ctx.repoRoot, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  const rel = relative(realish(ctx.repoRoot), realish(path));
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
 
 export function composeProblems(text: string, ctx: ComposeContext): string[] {
@@ -438,9 +455,51 @@ export function evalMap(rules: { regex: RegExp; value: string }[], key: string):
   return '';
 }
 
+/** 允许的指令白名单（按上下文）：样例用到什么就列什么，其余一律“不支持的写法”（含 if、嵌套 location、rewrite、include）。 */
+const NGX_ALLOWED: Readonly<Record<string, readonly string[]>> = {
+  http: ['upstream', 'map', 'limit_req_zone', 'server'],
+  upstream: ['server'],
+  server: [
+    ...['listen', 'server_name', 'return', 'ssl_certificate', 'ssl_certificate_key', 'ssl_protocols', 'location'],
+    ...['add_header', 'client_max_body_size', 'limit_req_status', 'proxy_set_header', 'proxy_http_version', 'root'],
+    'proxy_intercept_errors',
+  ],
+  location: [
+    ...['limit_req', 'error_page', 'proxy_pass', 'try_files', 'default_type', 'add_header', 'proxy_set_header'],
+    ...['return', 'proxy_intercept_errors'],
+  ],
+};
+const NGX_BLOCKS = new Set(['upstream', 'map', 'server', 'location']);
+
+/** map 里只有一个 default "" 和 `~正则 值` 项：字符串项、别的 default、hostnames 之类都会改变匹配优先级，不接受。 */
+const mapItemOk = (n: NgxNode): boolean =>
+  n.children.length === 0 &&
+  n.args.length === 1 &&
+  (/^~\*?./.test(n.name) || (n.name === 'default' && n.args[0] === ''));
+
+function unsupported(nodes: NgxNode[], ctx: string): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    const nameOk =
+      ctx === 'map'
+        ? mapItemOk(n)
+        : (NGX_ALLOWED[ctx] ?? []).includes(n.name) &&
+          (n.name !== 'location' || n.args.length === 1 || (n.args.length === 2 && n.args[0] === '=')) &&
+          (n.children.length === 0 || NGX_BLOCKS.has(n.name)) &&
+          !(ctx === 'upstream' && n.children.length > 0);
+    if (!nameOk) out.push(`不支持的写法：${ctx} 里的 ${[n.name, ...n.args].join(' ')}`);
+    else out.push(...unsupported(n.children, n.name));
+  }
+  return out;
+}
+
 export function nginxProblems(text: string): string[] {
-  const problems: string[] = [];
   const conf = parseNginx(text);
+  const problems = unsupported(conf, 'http');
+  const maps = find(conf, 'map');
+  if (maps.length !== 1 || maps[0]!.children.filter((n) => n.name === 'default').length !== 1)
+    problems.push('不支持的写法：须恰有 1 个 map，且恰有 1 个 default ""');
+  if (find(conf, 'limit_req_zone').length !== 1) problems.push('不支持的写法：须恰有 1 个 limit_req_zone');
   const servers = find(conf, 'server');
   const tls = servers.filter((s) =>
     find(s.children, 'listen').some((l) => /^443\b/.test(l.args[0] ?? '') && l.args.includes('ssl')),
@@ -464,6 +523,8 @@ export function nginxProblems(text: string): string[] {
     const base = [conf, server.children];
     const targets = [{ node: server, chain: base }, ...locations(base)];
     const names = new Set([...locations(base)].map((l) => l.node.args.join(' ')));
+    if (find(server.children, 'return').length)
+      problems.push('不支持的写法：443 server 里的 return（会盖过所有 location）');
     for (const need of ['/api/', '/']) if (!names.has(need)) problems.push(`443 server 没有 location ${need}`);
     if (find(server.children, 'server_name')[0]?.args[0] === undefined) problems.push('443 server 没有 server_name');
     for (const { node, chain } of targets) {
@@ -507,6 +568,15 @@ export function nginxProblems(text: string): string[] {
   return problems.concat(loginLimitProblems(conf, tls[0]));
 }
 
+/** 429 响应体按 JSON 解析后取 error.code；解析不了返回 undefined。 */
+function bodyErrorCode(body: string | undefined): unknown {
+  try {
+    return (JSON.parse(body ?? '') as { error?: { code?: unknown } } | null)?.error?.code;
+  } catch {
+    return undefined;
+  }
+}
+
 /** §6.3：登录接口代理限频——键按地址聚合口径，429 带 Retry-After 与 REQUEST_RATE_LIMITED，上游 429 原样透传。 */
 function loginLimitProblems(conf: NgxNode[], server: NgxNode | undefined): string[] {
   const problems: string[] = [];
@@ -536,12 +606,13 @@ function loginLimitProblems(conf: NgxNode[], server: NgxNode | undefined): strin
     problems.push('429 没有接到命名 location（自带 Retry-After 与错误码）');
   else {
     const headers = find(named.children, 'add_header');
-    const retry = headers.find((h) => h.args[0]?.toLowerCase() === 'retry-after');
-    if (!retry || !/^\d+$/.test(retry.args[1] ?? '') || retry.args[2] !== 'always')
+    const retries = headers.filter((h) => h.args[0]?.toLowerCase() === 'retry-after');
+    const retry = retries[0];
+    if (retries.length !== 1 || !/^\d+$/.test(retry!.args[1] ?? '') || retry!.args[2] !== 'always')
       problems.push('429 响应没有整数秒的 Retry-After（always）');
     const ret = find(named.children, 'return')[0];
-    if (ret?.args[0] !== '429' || !/"code"\s*:\s*"REQUEST_RATE_LIMITED"/.test(ret.args[1] ?? ''))
-      problems.push('429 响应体没有 REQUEST_RATE_LIMITED 错误码');
+    if (ret?.args[0] !== '429' || bodyErrorCode(ret.args[1]) !== 'REQUEST_RATE_LIMITED')
+      problems.push('429 响应体不是 JSON，或 error.code 不是 REQUEST_RATE_LIMITED（前端读的就是这个字段）');
     if (!find(named.children, 'default_type').some((d) => d.args[0] === 'application/json'))
       problems.push('429 响应不是 application/json');
   }
