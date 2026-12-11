@@ -153,47 +153,45 @@ async function snapshot(w: ActivationWorld, employeeId: string) {
   };
 }
 
-/** 字段来源行与向后更新命令台账（整行，含 seq）：拒绝前后逐行相同才算零写入（r1 P2-6，DEC-1016）。 */
-async function writeTrace(w: ActivationWorld, employeeId: string) {
+/** DEC-1221：L 可以落地，零写入只核对被跳过的目标本身。 */
+async function skippedTargetState(w: ActivationWorld, id: string) {
   const tenantId = w.session.tenant.id;
-  return withTenant(w.db, tenantId, async (tx) => ({
-    origins: resultRows(
-      await tx.execute(sql`SELECT to_jsonb(o) AS row FROM employment_field_origins o
-        WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid ORDER BY seq`),
+  // L 落地会维护相邻记录的 valid_during；目标的起点、顺序和业务快照应保持不变。
+  const [stored] = await withTenant(w.db, tenantId, async (tx) =>
+    resultRows(
+      await tx.execute(sql`SELECT
+        (SELECT to_jsonb(b) FROM employment_business_objects b WHERE b.tenant_id=${tenantId} AND b.id=${id}) AS head,
+        ARRAY(SELECT to_jsonb(p) FROM employment_payload_versions p
+          WHERE p.tenant_id=${tenantId} AND p.business_id=${id} ORDER BY p.version_no) AS payloads,
+        ARRAY(SELECT to_jsonb(s) FROM employment_state_events s
+          WHERE s.tenant_id=${tenantId} AND s.business_id=${id} ORDER BY s.event_no) AS states,
+        (SELECT to_jsonb(r) FROM employment_records r WHERE r.tenant_id=${tenantId} AND r.id=${id}) AS record,
+        (SELECT to_jsonb(t)-'valid_during' FROM employment_timeline t
+          WHERE t.tenant_id=${tenantId} AND t.record_id=${id}) AS position,
+        ARRAY(SELECT to_jsonb(o) FROM employment_field_origins o
+          WHERE o.tenant_id=${tenantId} AND o.business_id=${id} ORDER BY o.seq) AS origins,
+        ARRAY(SELECT to_jsonb(c) FROM employment_propagation_commands c
+          WHERE c.tenant_id=${tenantId} AND c.source_business_id=${id} ORDER BY c.seq) AS commands,
+        ARRAY(SELECT to_jsonb(a) FROM transfer_establishment_allocations a
+          WHERE a.tenant_id=${tenantId} AND a.business_id=${id} ORDER BY a.id) AS allocations,
+        ARRAY(SELECT to_jsonb(e) FROM employment_outbox e
+          WHERE e.tenant_id=${tenantId} AND e.object_id=${id} ORDER BY e.id) AS outbox`),
     ),
-    commands: resultRows(
-      await tx.execute(sql`SELECT to_jsonb(c) AS row FROM employment_propagation_commands c
-        WHERE tenant_id=${tenantId} AND employee_id=${employeeId}::uuid ORDER BY seq`),
-    ),
-  }));
-}
-
-/** S5′ 整单拒绝（DEC-178、DEC-1016）：审批人没有任职范围，值匹配会改写的候选对其不可见 → 零写入，记 RULE_REJECTED。 */
-async function expectOutOfScopeRejected(w: ActivationWorld, late: { id: string }, affected: number) {
-  expect((await w.business(late.id)).activation).toMatchObject({
-    status: 'failed',
-    failureReason: 'RULE_REJECTED',
-    failureCount: 1,
-  });
-  const failed = (await w.auditEvents(late.id)).filter((event) => event.action === 'employment.activation.failed');
-  expect(failed).toHaveLength(1);
-  expect(failed[0]!.after).toMatchObject({
-    reason: 'RULE_REJECTED',
-    detail: { code: 'LINKED_RECORD_OUT_OF_SCOPE', affected },
-  });
+  );
+  return { stored, audits: await w.auditEvents(id) };
 }
 
 it.each(STATES)(
-  'S1-P2-01 审批落地：区间内有未落地申请（%s）→ S5′ 起不再记需重建；审批人无范围时候选不可见，整单拒绝、零写入',
+  'S1-P2-01 审批落地（DEC-1221）：跳过范围外未落地申请（%s），L 生效，目标原值不变且零写入',
   async (state) => {
     const w = await activationWorld(database().db, `org32r2apv-${state}`);
     const person = await w.hired();
     const late = await lateApplication(w, person.employee.id);
     const other = await application(w, person.employee.id, '2026-10-08', state);
-    const before = await snapshot(w, person.employee.id);
-    expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('approved');
-    await expectOutOfScopeRejected(w, late, 1);
-    expect(await snapshot(w, person.employee.id)).toEqual(before);
+    const before = await skippedTargetState(w, other.id);
+    expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('effective');
+    expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({ fields: { departmentId: w.to.id } });
+    expect(await skippedTargetState(w, other.id)).toEqual(before);
     expect(await w.business(other.id)).toMatchObject({ status: state, fields: { place: '申请地点' } });
   },
 );
@@ -326,23 +324,17 @@ it.each(KIND_ENTRIES)('AC-ORG-32 未落地申请迟到执行，区间内有已�
     return;
   }
   if (kind !== 'leave') {
-    // S5′：区间内已落地的直接调动 / 转正是独立业务，成为向后更新的候选；迟到执行自动重建并落地，不再记需重建。
-    const before = { snapshot: await snapshot(w, person.employee.id), trace: await writeTrace(w, person.employee.id) };
-    const otherBefore = await w.business(other.id);
-    if (entry === 'approval') await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR);
-    else expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
     if (entry === 'approval') {
-      // 区间内的直接调动 / 转正沿用调出部门（值与 L 的“变更前”相同），是向后更新的候选；审批人无范围 → 整单拒绝、零写入。
-      await expectOutOfScopeRejected(w, late, 1);
-      // 零写入三处：目标快照（任职、载荷版本、时间轴、占编）、字段来源、向后更新命令台账，前后逐项相同。
-      expect(await snapshot(w, person.employee.id)).toEqual(before.snapshot);
-      const after = await writeTrace(w, person.employee.id);
-      expect(after.origins).toEqual(before.trace.origins);
-      expect(after.commands).toEqual(before.trace.commands);
-      // 员工修订号随 L 的审批通过而变，不是候选目标的写入；目标业务自己的视图其余部分不变。
-      expect(await w.business(other.id)).toEqual({ ...otherBefore, employeeRevision: expect.any(Number) });
+      // DEC-1221 / DEC-1165：已落地的范围外独立业务跳过；共享时间轴仍由 L 落地维护。
+      const before = await skippedTargetState(w, other.id);
+      const { fields, revision } = await w.business(other.id);
+      expect((await w.approve(late, '2026-10-10T01:00:00Z', EMPTY_ACTOR)).status).toBe('effective');
+      expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({ fields: { departmentId: w.to.id } });
+      expect(await skippedTargetState(w, other.id)).toEqual(before);
+      expect(await w.business(other.id)).toMatchObject({ fields, revision });
       return;
     }
+    expect(await w.runScheduler('2026-10-10T01:00:00Z')).toMatchObject({ failed: [], errors: [] });
     expect((await w.business(late.id)).activation).toMatchObject({ status: 'effective' });
     expect((await w.business(late.id)).activation).not.toMatchObject({ status: 'failed' });
     expect(await w.session.record(late.id, '2026-10-10')).toMatchObject({ fields: { departmentId: w.to.id } });
