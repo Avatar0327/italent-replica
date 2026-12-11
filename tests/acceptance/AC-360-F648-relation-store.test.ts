@@ -186,6 +186,26 @@ it('AC-360-F648-store：登记表强制 RLS 且槽位只按租户独立分配', 
   }
 });
 
+it('AC-360-F648-store：租户私有读页禁止应用直读，属主同样受 RLS 限制', async () => {
+  const { db } = database();
+  const a = await createTenant(db);
+  const b = await createTenant(db);
+  const name = `p_${a.replaceAll('-', '')}`;
+  const projection = sql.identifier(name);
+  const query = sql`SELECT page FROM f648_relation.${projection} ORDER BY page`;
+  await expect(withTenant(db, a, (tx) => tx.execute(query))).rejects.toMatchObject({ cause: { code: '42501' } });
+  const [info] = rows<{ enabled: boolean; forced: boolean; superuser: boolean }>(
+    await db.execute(sql`SELECT relrowsecurity AS enabled, relforcerowsecurity AS forced,
+      (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser
+      FROM pg_class WHERE oid = ${`f648_relation.${name}`}::regclass`),
+  );
+  expect(info).toMatchObject({ enabled: true, forced: true });
+  if (!info!.superuser) {
+    expect(rows(await owner(db, a, (tx) => tx.execute(query)))).toEqual([{ page: 0 }, { page: 1 }]);
+    expect(rows(await owner(db, b, (tx) => tx.execute(query)))).toEqual([]);
+  }
+});
+
 it.skipIf(testDbMode() !== 'pg')('AC-360-F648-store：真实与空键点查都不访问关系历史和源事实', async () => {
   const { db } = database();
   const { tenant, manager } = await scene(db);

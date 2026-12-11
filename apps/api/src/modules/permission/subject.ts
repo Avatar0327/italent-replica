@@ -1,5 +1,12 @@
 import { objectPermissionSets, permissionSet } from './sets.js';
-import { managerIdentity, managerProfileId, defaultManagerPermissions, type ManagerQuery } from './manager-identity.js';
+import {
+  managerIdentity,
+  managerProfileId,
+  defaultManagerPermissions,
+  MANAGER_PROFILE_CODE,
+  type ManagerQuery,
+} from './manager-identity.js';
+import { scopeRows } from './scope-hierarchy.js';
 /**
  * 读取一个用户在当前租户的权限主体：有效的管理员身份（L2）+ 有效授权所对应身份的对象权限（L3）。
  * 每次请求都从库里重新读取（AGENTS.md §10「权限」：每次请求重验，撤权即生效，无缓存）。
@@ -14,6 +21,7 @@ import {
   permissionProfileButtons,
   permissionProfileFields,
   permissionProfileObjects,
+  sql,
   type Tx,
 } from '@italent/db';
 import { inArray } from 'drizzle-orm';
@@ -71,6 +79,7 @@ async function loadObjectPermissionRows(
     .from(permissionProfileObjects)
     .where(byObject(permissionProfileObjects))
     .orderBy(permissionProfileObjects.profileId, permissionProfileObjects.objectCode);
+  if (objects.length === 0) return [];
   const fields = await tx.select().from(permissionProfileFields).where(byObject(permissionProfileFields));
   const buttons = await tx.select().from(permissionProfileButtons).where(byObject(permissionProfileButtons));
   const same = (o: (typeof objects)[number]) => (r: { profileId: string; objectCode: string }) =>
@@ -94,19 +103,34 @@ export async function loadGrantedObjectPermissions(
   managerQuery?: ManagerQuery,
   managerActive?: boolean,
 ): Promise<GrantedObjectPermission[]> {
-  const profileIds = await loadActiveProfileIds(tx, userId);
+  const confirmationProfiles =
+    managerQuery && managerActive !== undefined
+      ? scopeRows<{ profileId: string; manager: boolean }>(
+          await tx.execute(sql`
+            SELECT profile_id AS "profileId", false AS manager FROM permission_grants
+              WHERE tenant_id = ${managerQuery.tenantId} AND user_id = ${userId} AND status = 'active'
+            UNION ALL SELECT id, true FROM permission_profiles
+              WHERE tenant_id = ${managerQuery.tenantId} AND code = ${MANAGER_PROFILE_CODE} AND ${managerActive}
+          `),
+        )
+      : undefined;
+  const profileIds = confirmationProfiles
+    ? permissionSet(confirmationProfiles.map((profile) => profile.profileId))
+    : await loadActiveProfileIds(tx, userId);
   let defaults: GrantedObjectPermission[] = [];
   if (managerQuery) {
     const active = managerActive ?? (await managerIdentity(tx, managerQuery)).active;
-    // 确认链接的真实和占位授权都点读同一租户的负责人身份配置。
-    const profileId = active || managerActive !== undefined ? await managerProfileId(tx, managerQuery.tenantId) : null;
     if (active) {
-      if (profileId) profileIds.push(profileId);
-      else defaults = defaultManagerPermissions().filter((p) => !objectCode || p.objectCode === objectCode);
+      const profileId = confirmationProfiles
+        ? confirmationProfiles.find((profile) => profile.manager)?.profileId
+        : await managerProfileId(tx, managerQuery.tenantId);
+      if (profileId && !confirmationProfiles) profileIds.push(profileId);
+      if (!profileId) defaults = defaultManagerPermissions().filter((p) => !objectCode || p.objectCode === objectCode);
     }
   }
   if (profileIds.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
   const permissions = await loadObjectPermissionRows(tx, profileIds, objectCode);
+  if (permissions.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
   const apps = await tx
     .select({ profileId: permissionProfileApps.profileId, appCode: permissionProfileApps.appCode })
     .from(permissionProfileApps)

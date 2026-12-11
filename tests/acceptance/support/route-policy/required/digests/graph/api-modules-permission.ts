@@ -371,9 +371,8 @@ export const GRAPH: Graph = {
     '#MANAGER_PROFILE_CODE',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
-  'apps/api/src/modules/permission/manager-identity.ts#readManagerIdentityAsPlaceholder': [
-    '#managerIdentityOf',
-    '#managerProfileId',
+  'apps/api/src/modules/permission/manager-identity.ts#managerRelationCounts': [
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction': ['#providers'],
   'apps/api/src/modules/permission/module-access.ts#editableModuleFields': [
@@ -941,9 +940,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/admin-roles.ts#isAdminRole',
   ],
   'apps/api/src/modules/permission/subject.ts#loadGrantedObjectPermissions': [
+    'apps/api/src/modules/permission/manager-identity.ts#MANAGER_PROFILE_CODE',
     'apps/api/src/modules/permission/manager-identity.ts#defaultManagerPermissions',
     'apps/api/src/modules/permission/manager-identity.ts#managerIdentity',
     'apps/api/src/modules/permission/manager-identity.ts#managerProfileId',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/modules/permission/sets.ts#objectPermissionSets',
     'apps/api/src/modules/permission/sets.ts#permissionSet',
     '#loadActiveProfileIds',

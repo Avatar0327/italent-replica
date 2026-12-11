@@ -2108,13 +2108,13 @@ export const DIGESTS: Digests = {
     linkRead: '06be40d2840c',
     linkTenant: 'f98ee9824fc6',
     linkWrite: 'f56322b28ff8',
-    registerConfirmRoutes: '6bb698bb80e6',
+    registerConfirmRoutes: 'e7f1a090a357',
     registerLinkRoutes: '9b3327be17e2',
     resolve: '5ede11662a1f',
     'route:DELETE /confirmation/appraisers/:relationId': '92ed34804663',
     'route:GET /': 'f55efd8cd5d1',
     'route:GET /avatars/:attachmentId/content': '2ccafac24a7e',
-    'route:GET /confirmation/candidates': '6ac3032e297d',
+    'route:GET /confirmation/candidates': '28cde743b847',
     'route:GET /my/todos/:todoId/answer': '9e8c138dc149',
     'route:GET /my/todos/:todoId/avatars/:attachmentId/content': 'ae2489acdeed',
     'route:GET /my/todos/:todoId/tasks/:relationId/questionnaires/:questionnaireId': '2250eda02a87',
@@ -2130,7 +2130,7 @@ export const DIGESTS: Digests = {
     tokenEntry: 'f4856133eba2',
   },
   'apps/api/src/modules/survey360/confirm-candidates.ts': {
-    confirmerCandidateFilter: 'f4a228f61393',
+    confirmerCandidateFilter: 'b0cc7717cb11',
   },
   'apps/api/src/modules/survey360/context.ts': {
     allActivitiesOf: '0444a03fe454',
@@ -4227,7 +4227,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/survey360/answering.ts#route:PUT /tasks/:relationId/questionnaires/:questionnaireId':
     'a3a137b723f4',
   'apps/api/src/modules/survey360/answering.ts#tokenEntry': '4a96cd306294',
-  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': '0e2fead7b7b9',
+  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': 'e2f8e08ae212',
   'apps/api/src/modules/survey360/context.ts#allActivitiesOf': 'b0b910cd10df',
   'apps/api/src/modules/survey360/context.ts#buttonOf': 'be9585bef866',
   'apps/api/src/modules/survey360/context.ts#can': '4f9a7571a0e1',

@@ -652,7 +652,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/survey360/context.ts#rows',
   ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': [
-    'apps/api/src/modules/permission/manager-identity.ts#readManagerIdentityAsPlaceholder',
+    'apps/api/src/modules/permission/manager-identity.ts#managerRelationCounts',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',

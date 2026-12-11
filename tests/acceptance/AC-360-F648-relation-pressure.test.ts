@@ -1,10 +1,19 @@
 /** F-648 片③（DEC-1219、DEC-1220）：真实确认链接两条拒绝路径的逻辑与物理读量。 */
-import { setUserStatus, sql } from '@italent/db';
-import { useTestDb } from '@italent/testkit';
+import { setUserStatus, sql, withTenant, type Db } from '@italent/db';
+import { PERSONNEL_OBJECT } from '@italent/domain';
+import { createTestDb, testDbMode, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
 import { fullAccess, world360 } from './AC-360-support.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
+import {
+  growUnrelatedObjects,
+  measureExecution,
+  rollbackPublications,
+  withOldSnapshot,
+} from './support/f648-pressure.js';
+import { seedFutureCharge, seedSyntheticTenant } from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
@@ -24,8 +33,8 @@ const FORBIDDEN_TABLES = [
   'pending',
 ];
 
-async function scene(reports: number) {
-  const w = await world360(database().db, `f648pressure${reports}`, { access: fullAccess() });
+async function scene(reports: number, db = database().db) {
+  const w = await world360(db, `f648pressure${reports}`, { access: fullAccess() });
   const s = await externalConfirmerScene(w, { leaf: reports === 0 });
   await s.attach();
   await s.setSuperior(s.personOf(s.P1.id));
@@ -43,20 +52,25 @@ type Traversal = {
   counts: { organizations: number; reports: number; trace: Point[] };
 };
 
-async function enableTrace() {
-  // 仅隔离验收库。打开实际读原语已有的记录开关，请求仍经原收口函数且保留租户校验。
-  await database().db.execute(sql`
-    DO $probe$
-    DECLARE definition text := pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure);
-    BEGIN
-      EXECUTE replace(definition, 'false) - ''trace''', 'true)');
-    END
-    $probe$`);
+async function withTrace<T>(db: Db, run: () => Promise<T>) {
+  const raw = await db.execute(sql`
+    SELECT pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) AS definition`);
+  const [original] = (Array.isArray(raw) ? raw : (raw as { rows: unknown[] }).rows) as { definition: string }[];
+  const definition = original!.definition;
+  // 只改隔离库的收口函数，保留真实钥匙和租户核对。物理监测先执行生产函数。
+  const traced = definition.replace("false) - 'trace'", 'true)');
+  expect(traced).not.toBe(definition);
+  await db.execute(sql.raw(traced));
+  try {
+    return await run();
+  } finally {
+    await db.execute(sql.raw(definition));
+  }
 }
 
 async function read({ w, token }: Scene) {
   const traversals: Traversal[] = [];
-  const counter = countStatements(database().db, {
+  const counter = countStatements(w.db, {
     matches: (call) => /\bpublic\.f648_relation_counts\(/.test(call.sql),
     result: ({ params }, raw) => {
       const { counts } = (Array.isArray(raw) ? raw : (raw as { rows: Traversal[] }).rows)[0];
@@ -78,13 +92,25 @@ async function setStatus({ w, s }: Scene, status: 'active' | 'disabled') {
   await setUserStatus(w.db, { userId: account.userId, status, expectedRevision: account.userRevision }, cmd());
 }
 
-function assertRelationKeys(read: Awaited<ReturnType<typeof read>>, tenant: string, employee: string, reports: number) {
+function assertRelationKeys(
+  received: Awaited<ReturnType<typeof read>>,
+  tenant: string,
+  employee: string,
+  reports: number,
+) {
   expect(
-    read.traversals.map((point) => point.params),
+    received.traversals.map((point) => point.params),
     '拒绝入口按租户、负责人、业务日读取同一读模型',
   ).toEqual([[tenant, employee, '2026-10-01']]);
-  expect(tablesOf(read.statements).filter((name) => FORBIDDEN_TABLES.includes(name))).toEqual([]);
-  const counts = read.traversals[0]!.counts;
+  expect(tablesOf(received.statements).filter((name) => FORBIDDEN_TABLES.includes(name))).toEqual([]);
+  for (const table of FORBIDDEN_TABLES) {
+    const occurrence = new RegExp(`\\b(?:from|join)\\s+(?:"?[a-z_]+\\"?\\.)?"?${table}\\b`, 'i');
+    expect(
+      received.statements.filter((statement) => occurrence.test(statement)),
+      table,
+    ).toEqual([]);
+  }
+  const counts = received.traversals[0]!.counts;
   expect(counts).toMatchObject({ organizations: 0, reports });
   const trace = counts.trace;
   const suffixes = ['selector', 'oid0', 'xid0', 'oid1', 'xid1'];
@@ -92,7 +118,7 @@ function assertRelationKeys(read: Awaited<ReturnType<typeof read>>, tenant: stri
     suffixes.map((suffix) => ({ operation: 'handle', key: `s_${tenant.replaceAll('-', '')}_${suffix}` })),
   );
   expect(trace.slice(5, 10).map((point) => point.operation)).toEqual(['selector', ...Array(4).fill('slot')]);
-  expect(trace.slice(5, 10).every(({ key }) => Number.isInteger(key) && Number(key) > 0)).toBe(true);
+  expect(trace.slice(5, 10).every(({ key }) => typeof key === 'string' && /^[1-9]\d*$/.test(key))).toBe(true);
   expect(trace.slice(10, 12).map(({ operation }) => operation)).toEqual(['status', 'status']);
   expect(trace.slice(10, 12).every(({ key }) => typeof key === 'string' && /^\d+$/.test(key))).toBe(true);
   const pages = trace.slice(12);
@@ -107,15 +133,250 @@ function assertRelationKeys(read: Awaited<ReturnType<typeof read>>, tenant: stri
 }
 
 it.each([0, 2])('拒绝路径使用同一稳定键读模型（当前直属 %i）', async (reports) => {
-  await enableTrace();
-  const fixture = await scene(reports);
-  const enabled = await read(fixture);
+  const fixture = await deniedScene(reports, database().db);
   await setStatus(fixture, 'disabled');
-  const disabled = await read(fixture);
-  assertRelationKeys(enabled, fixture.w.tenantId, fixture.s.confirmer.id, reports);
-  assertRelationKeys(disabled, fixture.w.tenantId, EMPTY_KEY, 0);
+  await checkLogicalPair(fixture, reports);
 });
 
 it('物理压力监测阈值与 DEC-1220 批准值一致', () => {
   expect([APPROVED_PATH_GAP, APPROVED_SINGLE_PATH_HEADROOM]).toEqual([8, 256]);
 });
+
+async function deniedScene(reports: number, db: Db) {
+  const fixture = await scene(reports, db);
+  const { w, s } = fixture;
+  await withTenant(db, w.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO permission_profiles(tenant_id, code, name)
+      VALUES (${w.tenantId}, 'department_manager_self_service', '无员工对象权限')
+      ON CONFLICT (tenant_id, code) DO NOTHING`),
+  );
+  const account = await accountOf(w, s.confirmer.id);
+  const authorize = createPermissionAuthorizer(db, undefined, () => NOW);
+  expect(
+    await authorize({
+      tenantId: w.tenantId,
+      userId: account.userId,
+      action: 'object.view',
+      resource: PERSONNEL_OBJECT,
+    }),
+    '启用账号确实没有对象查看权',
+  ).toBe(false);
+  return fixture;
+}
+
+async function checkLogicalPair(fixture: Scene, reports: number) {
+  const { w, s } = fixture;
+  await withTrace(w.db, async () => {
+    const disabled = await read(fixture);
+    assertRelationKeys(disabled, w.tenantId, EMPTY_KEY, 0);
+    await setStatus(fixture, 'active');
+    const enabled = await read(fixture);
+    assertRelationKeys(enabled, w.tenantId, s.confirmer.id, reports);
+    await setStatus(fixture, 'disabled');
+  });
+}
+
+async function physical(fixture: Scene) {
+  const { w, token } = fixture;
+  const result = await measureExecution(w.db, async (db) => {
+    const api = tenantApi(db, { clock: () => NOW, authorize: undefined });
+    const response = await api.request('GET', '/api/survey360/link/confirmation/candidates', {
+      tenant: w.tenantId,
+      headers: { 'x-survey360-token': token },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"items":[]}');
+  });
+  expect(
+    result.executions.filter(({ 'Query Text': text }) => text.includes('public.f648_relation_counts(')),
+  ).toHaveLength(1);
+  return result;
+}
+
+type Pair = { enabled: Awaited<ReturnType<typeof physical>>; disabled: Awaited<ReturnType<typeof physical>> };
+
+function checkConfiguration(pair: Pair, reports: number) {
+  for (const state of ['enabled', 'disabled'] as const) {
+    const patterns = [
+      /tenant_account_active\(user_id\)/,
+      /FROM "permission_admins"/i,
+      /\bFROM permission_grants\b/,
+      ...(state === 'enabled' && reports > 0 ? [/\bFROM "permission_profile_objects"/i] : []),
+      /\bFROM permission_identity_scopes\b/,
+      /\bFROM permission_scope_policies\b/,
+      /\bFROM permission_user_app_scopes\b/,
+      /\bFROM permission_dynamic_org_grants\b/,
+      /\bFROM permission_user_person_links\b/,
+      /WHERE FALSE AND p\.name ILIKE/,
+    ];
+    const queries = pair[state].executions.map((execution) => execution['Query Text']);
+    expect(
+      queries
+        .filter((query) => /permission_|ILIKE/.test(query))
+        .map((query) => patterns.findIndex((pattern) => pattern.test(query))),
+    ).toEqual(patterns.map((_, index) => index));
+  }
+}
+
+async function measurePair(fixture: Scene, enabledFirst = false): Promise<Pair> {
+  if (enabledFirst) {
+    const enabled = await physical(fixture);
+    await setStatus(fixture, 'disabled');
+    return { enabled, disabled: await physical(fixture) };
+  }
+  const disabled = await physical(fixture);
+  await setStatus(fixture, 'active');
+  const enabled = await physical(fixture);
+  await setStatus(fixture, 'disabled');
+  return { enabled, disabled };
+}
+
+async function probeSingleLo(fixture: Scene, oid: string) {
+  return measureExecution(fixture.w.db, async (db) => {
+    const [row] = (await db.execute(sql`SELECT octet_length(lo_get(${oid}::oid, 0, 2048)) AS bytes`)) as unknown as {
+      bytes: number;
+    }[];
+    expect(row?.bytes).toBe(2048);
+  });
+}
+
+function checkBudget(label: string, pair: Pair, baseline: number) {
+  const { enabled, disabled } = pair;
+  const measured = {
+    enabled: enabled.total,
+    disabled: disabled.total,
+    delta: Math.abs(enabled.total - disabled.total),
+  };
+  process.stdout.write(
+    `${label} ${JSON.stringify({ baseline, ...measured, paths: [enabled.stages, disabled.stages] })}\n`,
+  );
+  const plan = () => JSON.stringify([enabled.executions, disabled.executions]);
+  if (measured.delta > APPROVED_PATH_GAP)
+    expect(measured.delta, `${label} 两路之差。原执行计划 ${plan()}`).toBeLessThanOrEqual(APPROVED_PATH_GAP);
+  const total = Math.max(enabled.total, disabled.total);
+  if (total > baseline + APPROVED_SINGLE_PATH_HEADROOM)
+    expect(total, `${label} 单路总页数。原执行计划 ${plan()}`).toBeLessThanOrEqual(
+      baseline + APPROVED_SINGLE_PATH_HEADROOM,
+    );
+}
+
+for (const [kind, reports] of [
+  ['history', 0],
+  ['history', 2],
+  ['future', 0],
+  ['future', 2],
+  ['rollback', 0],
+  ['rollback', 2],
+  ['lo', 0],
+  ['lo', 2],
+] as const)
+  it.skipIf(testDbMode() !== 'pg')(
+    `PG16 原执行压力 ${kind} / 当前直属 ${reports}`,
+    async ({ skip }) => {
+      const handle = await createTestDb();
+      const { db } = handle;
+      try {
+        const [role] = (await db.execute(sql`SELECT current_user = 'app_owner' AS allowed`)) as unknown as {
+          allowed: boolean;
+        }[];
+        if (!role!.allowed) return skip('只用普通角色 app_owner 走实际租户事务');
+        const [settings] = (await db.execute(sql`SELECT current_setting('server_version_num')::int / 10000 AS major,
+      current_setting('enable_seqscan') AS seqscan, current_setting('autovacuum') AS maintenance`)) as unknown as object[];
+        expect(settings).toEqual({ major: 16, seqscan: 'on', maintenance: 'off' });
+        const fixture = await deniedScene(reports, db);
+        const zero = await measurePair(fixture, true);
+        const baseline = Math.max(zero.enabled.total, zero.disabled.total);
+        process.stdout.write(`${kind}/${reports}/零压力 ${zero.enabled.total}/${zero.disabled.total}\n`);
+        checkConfiguration(zero, reports);
+        await withOldSnapshot(db, async () => {
+          const checkStage = async (scale: number) => {
+            const pair = await measurePair(fixture);
+            checkBudget(`${kind}/${reports}/${scale}`, pair, baseline);
+            checkConfiguration(pair, reports);
+            await checkLogicalPair(fixture, reports);
+          };
+          if (kind === 'lo') {
+            const [row] = (await db.execute(
+              sql`SELECT lo_from_bytea(0, decode(repeat('a7', 2048), 'hex')) AS oid`,
+            )) as unknown as { oid: string }[];
+            const before = await probeSingleLo(fixture, row!.oid);
+            await growUnrelatedObjects(db);
+            const after = await probeSingleLo(fixture, row!.oid);
+            expect(after.total).toBeGreaterThan(before.total);
+            process.stdout.write(`lo/${reports}/同原生单块 ${before.total}→${after.total}\n`);
+            await checkStage(160_000);
+            return;
+          }
+          const { w, s } = fixture;
+          let offset = 0;
+          for (const scale of kind === 'future' ? [1501, 4501] : [1500, 4500]) {
+            const seed = {
+              tenantId: w.tenantId,
+              sampleEmployeeId: s.P1.id,
+              sampleOrgId: s.alpha.id,
+              offset,
+              count: scale - offset,
+            };
+            if (kind === 'future') await seedFutureCharge(db, { ...seed, managerId: s.confirmer.id });
+            if (kind === 'history')
+              await seedSyntheticTenant(db, { ...seed, history: { managerId: s.confirmer.id, reassignedTo: s.P1.id } });
+            if (kind === 'rollback') await rollbackPublications(db, w.tenantId, scale - offset);
+            await checkStage(scale);
+            offset = scale;
+          }
+          if (kind === 'rollback') {
+            await db.transaction(async (tx) => {
+              await tx.execute(sql`SELECT set_config('app.tenant_id', ${w.tenantId}, true)`);
+              await tx.execute(sql`SELECT f648_relation.rebuild(${w.tenantId})`);
+            });
+            await checkLogicalPair(fixture, reports);
+          }
+        });
+      } finally {
+        await handle.close();
+      }
+    },
+    900_000,
+  );
+
+it.skipIf(testDbMode() !== 'pg')(
+  'PG16 历史全扫的两路同步增长仍触发单路门槛',
+  async ({ skip }) => {
+    const handle = await createTestDb();
+    const { db } = handle;
+    try {
+      const [role] = (await db.execute(sql`SELECT current_user = 'app_owner' AS allowed`)) as unknown as {
+        allowed: boolean;
+      }[];
+      if (!role!.allowed) return skip('只用普通角色 app_owner 走实际租户事务');
+      const fixture = await deniedScene(0, db);
+      const zero = await measurePair(fixture, true);
+      const baseline = Math.max(zero.enabled.total, zero.disabled.total);
+      await db.execute(sql`CREATE TABLE f648_relation.test_pressure_history(tenant_id uuid, payload text)`);
+      await db.execute(sql`ALTER TABLE f648_relation.test_pressure_history ALTER COLUMN payload SET STORAGE PLAIN`);
+      await db.execute(sql`INSERT INTO f648_relation.test_pressure_history
+      SELECT ${fixture.w.tenantId}, repeat('x', 3000) FROM generate_series(1, 1040)`);
+      const [size] = (await db.execute(sql`SELECT pg_relation_size('f648_relation.test_pressure_history') /
+      current_setting('block_size')::bigint AS pages`)) as unknown as { pages: string }[];
+      expect(Number(size?.pages)).toBeGreaterThanOrEqual(512);
+      await db.execute(sql`
+      DO $probe$
+      DECLARE definition text := pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure);
+      BEGIN
+        EXECUTE replace(definition, 'RETURN f648_relation.read_counts',
+          'PERFORM sum(octet_length(payload)) FROM f648_relation.test_pressure_history WHERE tenant_id = p_tenant;
+          RETURN f648_relation.read_counts');
+      END
+      $probe$`);
+      const both = await measurePair(fixture);
+      expect(Math.abs(both.enabled.total - both.disabled.total)).toBeLessThanOrEqual(APPROVED_PATH_GAP);
+      for (const path of ['enabled', 'disabled'] as const) {
+        expect(both[path].stages.model! - zero[path].stages.model!).toBeGreaterThanOrEqual(512);
+      }
+      expect(() => checkBudget('历史同步扫描负对照', both, baseline)).toThrow('单路总页数');
+    } finally {
+      await handle.close();
+    }
+  },
+  180_000,
+);

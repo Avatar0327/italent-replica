@@ -9,7 +9,7 @@
 import { withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
-import { readManagerIdentityAsPlaceholder } from '../../apps/api/src/modules/permission/manager-identity.js';
+import { managerRelationCounts } from '../../apps/api/src/modules/permission/manager-identity.js';
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
 import { hire } from './support/f648-confirmer-scene.js';
 import { analyzeSynthetic, seedSyntheticTenant, totalPages, workload } from './support/f648-workload.js';
@@ -26,11 +26,12 @@ const PAGE_BOUND = 40;
 const SMALL = 1500;
 const LARGE = 4500;
 
-async function workOf(w: World360, employeeId: string) {
+async function workOf(w: World360, employeeId: string, relations: number) {
   const counter = countStatements(testDb().db);
-  await withTenant(counter.db, w.tenantId, (tx) =>
-    readManagerIdentityAsPlaceholder(tx, { tenantId: w.tenantId, userId: employeeId, asOf: AS_OF }, employeeId),
+  const counts = await withTenant(counter.db, w.tenantId, (tx) =>
+    managerRelationCounts(tx, w.tenantId, employeeId, AS_OF),
   );
+  expect(counts).toEqual({ organizations: relations, reports: relations });
   const out = await workload(testDb().db, w.tenantId, counter.calls());
   return out;
 }
@@ -59,16 +60,16 @@ describe('F-648 P2-4 工作量守卫：负责人身份读取的读取行数与�
     });
     await analyzeSynthetic(testDb().db);
     const small = {
-      head: await workOf(w, head.id),
-      tail: await workOf(w, tail.id),
-      none: await workOf(w, none.id),
+      head: await workOf(w, head.id, 1),
+      tail: await workOf(w, tail.id, 1),
+      none: await workOf(w, none.id, 0),
     };
     await seedSyntheticTenant(testDb().db, { ...seed, offset: SMALL, count: LARGE - SMALL });
     await analyzeSynthetic(testDb().db);
     const large = {
-      head: await workOf(w, head.id),
-      tail: await workOf(w, tail.id),
-      none: await workOf(w, none.id),
+      head: await workOf(w, head.id, 1),
+      tail: await workOf(w, tail.id, 1),
+      none: await workOf(w, none.id, 0),
     };
     for (const [scale, set] of [
       ['1500', small],

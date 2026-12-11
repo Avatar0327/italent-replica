@@ -6,6 +6,7 @@
  * 合成数据加“历史改挂”批次（已改挂给别人的组织版本、任职快照与已结束的任职）。
  */
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
+import { testDbMode } from '@italent/testkit';
 
 export interface Call {
   sql: string;
@@ -174,6 +175,21 @@ export interface SyntheticSeed {
  * 全部走原表约束与触发器（不绕过外键、不关触发器），普通角色下可执行。
  */
 export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<void> {
+  await seedInBatches(s, (batch) => seedSyntheticBatch(db, batch));
+}
+
+async function seedInBatches<T extends Pick<SyntheticSeed, 'offset' | 'count'>>(
+  seed: T,
+  insert: (batch: T) => Promise<void>,
+) {
+  // 0263 组装日期树的事务内 tuplestore 会耗尽 PGlite 的内存。分批提交夹具仍保留原规模、
+  // 当前关系数及所有行页断言。真 PG 保留同一批刚提交的压力窗口。
+  const batchSize = testDbMode() === 'pglite' ? 128 : seed.count;
+  for (let start = 0; start < seed.count; start += batchSize)
+    await insert({ ...seed, offset: seed.offset + start, count: Math.min(batchSize, seed.count - start) });
+}
+
+async function seedSyntheticBatch(db: Db, s: SyntheticSeed) {
   const managerAt = JSON.stringify(s.managerAt ?? {});
   const chargeAt = JSON.stringify(s.chargeAt ?? {});
   // 历史批次：没在表里的序号一律取 managerId（第 1 版 / 原快照由他负责）
@@ -225,6 +241,13 @@ export async function seedSyntheticTenant(db: Db, s: SyntheticSeed): Promise<voi
 
 /** 只增加未来组织关系，当前组织和任职不动。 */
 export async function seedFutureCharge(
+  db: Db,
+  s: Pick<SyntheticSeed, 'tenantId' | 'sampleOrgId' | 'offset' | 'count'> & { managerId: string },
+) {
+  await seedInBatches(s, (batch) => seedFutureBatch(db, batch));
+}
+
+async function seedFutureBatch(
   db: Db,
   s: Pick<SyntheticSeed, 'tenantId' | 'sampleOrgId' | 'offset' | 'count'> & { managerId: string },
 ) {

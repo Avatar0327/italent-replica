@@ -10,6 +10,20 @@ export interface ManagerQuery {
   asOf: string;
 }
 
+/** F-648：确认链接只读取当日计数，组织成员页留给通过授权的范围解析。 */
+export async function managerRelationCounts(
+  tx: Tx,
+  tenantId: string,
+  employeeId: string,
+  day: string,
+): Promise<{ organizations: number; reports: number } | null> {
+  const [row] = scopeRows<{ counts: { organizations: number; reports: number } | null }>(
+    await tx.execute(sql`SELECT public.f648_relation_counts(${tenantId}::uuid, ${employeeId}::uuid, ${day}::date)
+      AS counts`),
+  );
+  return row?.counts ?? null;
+}
+
 /**
  * 负责人自助身份判定：负责组织（按 asOf 当天组织版本）或有直属下级即为活跃，**不展开组织**。
  * 每次鉴权都会走（对象权限、本人快照），展开下级与身份判定拆开，负责链深的员工不因展开上限在范围解析前被拒（F-161 / DEC-516）。
