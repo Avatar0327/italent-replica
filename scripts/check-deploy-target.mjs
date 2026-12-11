@@ -22,6 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { missingEnv, openConnection } from './lib/secret-env.mjs';
 
 export const PHASES = ['pre-enable', 'deploy', 'post-restore'];
 export const APP_NAME_PREFIX = 'italent-api:';
@@ -225,20 +226,16 @@ function argument(name) {
 }
 
 /** postgres.js 在 packages/db 下（根目录没有这个依赖），从那里解析。 */
-async function connect(url) {
+async function connect(name) {
   const require = createRequire(new URL('../packages/db/package.json', import.meta.url));
   const postgres = (await import(pathToFileURL(require.resolve('postgres')).href)).default;
-  const sql = postgres(url, {
-    max: 1,
-    onnotice: () => undefined,
-    connection: { application_name: 'italent-deploy-check' },
-  });
+  const options = { max: 1, onnotice: () => undefined, connection: { application_name: 'italent-deploy-check' } };
+  const sql = openConnection(name, (url) => postgres(url, options));
   return { query: async (text) => [...(await sql.unsafe(text))], close: () => sql.end() };
 }
 
 async function main() {
   const phase = argument('phase');
-  const url = process.env.DATABASE_URL;
   if (!phase || !PHASES.includes(phase)) {
     console.error(
       `用法：node scripts/check-deploy-target.mjs --phase=${PHASES.join('|')} --app-role=<应用数据库角色> [--code-root=<目录>]`,
@@ -246,12 +243,12 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  if (!url) {
+  if (missingEnv(['DATABASE_URL']).length > 0) {
     console.error('缺少环境变量 DATABASE_URL');
     process.exitCode = 2;
     return;
   }
-  const db = await connect(url);
+  const db = await connect('DATABASE_URL');
   try {
     const { ok, results } = await checkDeployTarget({
       phase,

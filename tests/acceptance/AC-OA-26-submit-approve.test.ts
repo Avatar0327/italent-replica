@@ -21,7 +21,9 @@ describe('AC-OA-26 基线冲突：提交侧', () => {
     const before = await w.state(id);
     const res = await w.submit(id);
     await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
-    expect((await bodyOf(res)).error?.details?.items).toEqual([{ section: 'org', itemId }]);
+    expect((await bodyOf(res)).error?.details?.items).toEqual([
+      { section: 'org', itemId, reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' },
+    ]);
     expect(await w.state(id)).toEqual(before);
     expect(await w.instances(id)).toEqual([]);
     const rebased = await w.rebaseAll(id);
@@ -52,7 +54,9 @@ describe('AC-OA-26 基线冲突：同意侧（beforeApprove）', () => {
     const before = await w.state(id);
     const res = await w.act(id, w.hrbp, 'approve');
     await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
-    expect((await bodyOf(res)).error?.details?.items).toEqual([{ section: 'org', itemId }]);
+    expect((await bodyOf(res)).error?.details?.items).toEqual([
+      { section: 'org', itemId, reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' },
+    ]);
     expect(await w.state(id)).toEqual(before);
     const pending = (await w.instance(id)).tasks.filter((t) => t.status === 'pending');
     expect(pending).toEqual([expect.objectContaining({ assigneeUserId: w.hrbp.userId })]);
@@ -71,19 +75,15 @@ describe('AC-OA-26 基线冲突：同意侧（beforeApprove）', () => {
 });
 
 describe('AC-OA-26 提交关口复用整单校验（§5）', () => {
-  it('停用整支有编制 → 提交 400 ESTABLISHMENT_END_NOT_AVAILABLE，单据不变', async () => {
+  it('停用整支有编制 → 11e 起提交通过（编制随停用结束，§5.7），不再报 ESTABLISHMENT_END_NOT_AVAILABLE', async () => {
     const w = await flowWorld(testDb().db, 'oa26-est');
     const child = await w.org(`下级${randomUUID()}`, w.a);
     const view = await w.created();
     await w.item(view.id, stop(w.a));
     await w.capacity(child);
-    const before = await w.state(view.id);
     const res = await w.submit(view.id);
-    await expectError(res, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
-    const items = (await bodyOf(res)).error?.details?.items as { reason: string }[];
-    expect(items.map((i) => i.reason)).toContain('ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
-    expect(await w.state(view.id)).toEqual(before);
-    expect(await w.instances(view.id)).toEqual([]);
+    expect(res.status).toBeLessThan(300);
+    expect(await w.instances(view.id)).toHaveLength(1);
   });
 
   it('新负责人不在本组织 → 提交 400 HEAD_NOT_IN_ORG 原文', async () => {

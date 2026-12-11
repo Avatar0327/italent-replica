@@ -90,3 +90,26 @@ export async function subtreeIds(tx: Tx, tenantId: string, orgId: string, asOf: 
   );
   return [orgId, ...ids];
 }
+
+/**
+ * 一批组织在 asOf 的直接行政上级（取 as-of 最新版本的 admin 链接，根或无版本的不出现）：供“整支自底向上结束”
+ * 按组内真实父子关系拓扑排序（R2-T08 §8.4 步骤④）。不数深度：深度封顶后深层父子会被算成同一层。
+ */
+export async function adminParents(
+  tx: Tx,
+  tenantId: string,
+  orgIds: readonly string[],
+  asOf: string,
+): Promise<Map<string, string>> {
+  if (!orgIds.length) return new Map();
+  const result = await tx.execute(sql`
+    SELECT v.org_id AS "orgId", link.parent_org_id AS "parentId" FROM (
+      SELECT DISTINCT ON (org_id) id, org_id FROM org_versions
+      WHERE tenant_id = ${tenantId} AND org_id = ANY(${`{${orgIds.join(',')}}`}::uuid[]) AND start_date <= ${asOf}::date
+      ORDER BY org_id, start_date DESC, version_no DESC
+    ) v
+    JOIN org_hierarchy_links link ON link.tenant_id = ${tenantId} AND link.version_id = v.id
+      AND link.dimension = 'admin' AND link.parent_org_id IS NOT NULL
+  `);
+  return new Map(rowsOf<{ orgId: string; parentId: string }>(result).map((row) => [row.orgId, row.parentId]));
+}

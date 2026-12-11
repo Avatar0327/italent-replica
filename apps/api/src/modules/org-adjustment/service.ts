@@ -11,6 +11,7 @@ import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
 import { rowsOf } from '../org/read-model.js';
+import { establishmentIssues, establishmentMisses } from './establishment-items.js';
 import { positionIssues, positionMisses } from './position-items.js';
 import { checkOrgItems } from './item-check.js';
 import { type ItemWorld, loadWorld, OUT_OF_RANGE, outOfRange } from './item-tree.js';
@@ -118,6 +119,7 @@ export async function assertHeadPatch(tx: Tx, world: ItemWorld, patch: HeadPatch
     ...outOfRange(world, world.items, next.adjustmentRange).map((miss) => ({ section: 'org', ...miss })),
     ...transferMisses(world),
     ...(await positionMisses(tx, world)),
+    ...establishmentMisses(world),
   ];
   if (misses.length) {
     throw new AppError('VALIDATION_FAILED', '已有明细不在新的调整范围内', { reason: OUT_OF_RANGE, items: misses });
@@ -164,8 +166,6 @@ export async function voidAdjustment(tx: Tx, ctx: WriteContext, id: string): Pro
   return view;
 }
 
-const CHECK_LIMIT = 200;
-
 /** 整单只读校验（路由 7）：按库里的头与明细。 */
 export async function checkAdjustment(tx: Tx, tenantId: string, view: AdjustmentView, now: Date) {
   return checkWorld(tx, await loadWorld(tx, tenantId, view), now);
@@ -173,7 +173,8 @@ export async function checkAdjustment(tx: Tx, tenantId: string, view: Adjustment
 
 /**
  * 整单校验的唯一实现（路由 7、提交 / 重提、审批中编辑的候选状态、同意前兜底共用，§4.4）：主体组织与调整范围在
- * 生效日可用 + 组织明细（item-check）；信封最多 200 条，超出标 truncated。
+ * 生效日可用 + 组织明细（item-check）。返回全部问题：信封最多 200 条、超出标 truncated 由调用方在折叠隐藏行
+ * 之后再做（envelope.ts `capIssues`），不让隐藏问题的条数经截断标志外露（DEC-1016）。
  */
 export async function checkWorld(tx: Tx, world: ItemWorld, now: Date) {
   const view = world.view;
@@ -187,10 +188,10 @@ export async function checkWorld(tx: Tx, world: ItemWorld, now: Date) {
     ...(await checkOrgItems(tx, world, now)),
     ...(await checkTransferItems(tx, world)),
     ...(await positionIssues(tx, world)),
+    ...(await establishmentIssues(tx, world)),
   ];
-  const all = [...(orgIds.length > 0 ? [{ reason: ORG_INACTIVE, orgIds }] : []), ...items];
-  const errors = all.slice(0, CHECK_LIMIT);
-  return { valid: all.length === 0, errors, warnings: [], ...(all.length > CHECK_LIMIT && { truncated: true }) };
+  const errors = [...(orgIds.length > 0 ? [{ reason: ORG_INACTIVE, orgIds }] : []), ...items];
+  return { valid: errors.length === 0, errors, warnings: [] };
 }
 
 /** 锁行 → revision → 申请人 → 状态；返回改前视图。 */

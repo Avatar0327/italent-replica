@@ -5,6 +5,7 @@
 import { sql, withTenant, type Db, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
+import { GROUP_CONSTRAINT_FAILED } from '../establishment/group-collector.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { rowsOf, schedulerAwareContext } from '../approval/context.js';
 import { notifyMessage } from '../approval/notifications.js';
@@ -24,13 +25,8 @@ import {
   type GroupExecutor,
   type GroupExecutors,
 } from './execution-groups.js';
-import {
-  applicantSubjectCheck,
-  transferExecutors,
-  resolveApplicantScope,
-  type ApplicantScopeOf,
-} from './executors/index.js';
-import type { ScopeAt } from './executors/applicant-scope.js';
+import { transferExecutors, resolveApplicantScope, type ApplicantScopeOf } from './executors/index.js';
+import { applicantStartCheck, type ScopeAt } from './executors/applicant-scope.js';
 import {
   claimOrgAdjustmentRunner,
   fenced,
@@ -48,13 +44,13 @@ export interface RunnerOptions {
   readonly holderToken?: string;
   readonly leaseMs?: number;
   /**
-   * 各明细执行器；不传时用产品的组织明细执行器（BE-11b）并做申请人主体层复核。
+   * 各明细执行器；不传时用产品的执行器并做申请人单头范围复核。
    * 显式传入时只用所给的（测试替身），没有执行器的组按业务失败 EXECUTOR_NOT_AVAILABLE 记结果。
    */
   readonly executors?: GroupExecutors;
   /** 申请人数据范围来源（§6.3“执行”列）；默认权限引擎。 */
   readonly scopeOf?: ApplicantScopeOf;
-  /** §7.6A 申请人主体组织层复核；默认执行器下取 applicantSubjectCheck，显式执行器且未注入时放行。 */
+  /** §7.6A 单头范围复核的测试替身；生产默认复核审批主体及全部所选组织。 */
   readonly subjectCheck?: (tx: Tx, adjustment: AdjustmentHead, at: ScopeAt) => Promise<boolean>;
   /** 测试钩子：抛错即模拟在该点崩溃。 */
   readonly hooks?: {
@@ -129,7 +125,7 @@ export async function runOrgAdjustmentTenant(
   }
 }
 
-/** 不传执行器 = 产品路径：组织明细 + 调动明细执行器与申请人主体层复核（activation-scheduler 即如此调用，BE-11c-b 开闸）。 */
+/** 不传执行器是产品路径：执行开始复核申请人单头范围，随后按组执行（BE-11c-b）。 */
 function runnerDefaults(options: RunnerOptions) {
   if (options.executors && !options.executors.transfer) {
     return { executors: options.executors, subjectCheck: options.subjectCheck };
@@ -137,7 +133,7 @@ function runnerDefaults(options: RunnerOptions) {
   const scopeOf = options.scopeOf ?? resolveApplicantScope;
   return {
     executors: options.executors ?? transferExecutors(scopeOf),
-    subjectCheck: options.subjectCheck ?? applicantSubjectCheck(scopeOf),
+    subjectCheck: options.subjectCheck ?? applicantStartCheck(scopeOf),
   };
 }
 
@@ -272,6 +268,8 @@ const SHARED_FAILURE_REASONS = new Set([
 
 function businessFailure(group: ExecutionGroup, error: AppError): Failure {
   const reason = (error.details as { reason?: string } | undefined)?.reason ?? error.code;
+  // §5.8：组末最终层级约束失败的文案是固定常量（不含行内数据），组织行与调动行共享回执时也照实公布
+  if (reason === GROUP_CONSTRAINT_FAILED) return failed(reason, error.message);
   if (group.lead.adjustType === 'transfer' || !group.items.some((item) => item.adjustType === 'transfer'))
     return failed(reason, error.message);
 
@@ -378,6 +376,7 @@ function loadRunItems(tx: Tx, run: Run) {
   return loadExecutionItems(tx, run.lease.tenantId, run.adjustment.id, {
     includeTransfers: !!run.executors.transfer,
     includePositions: !!run.executors.position,
+    includeEstablishments: !!run.executors.establishment,
   });
 }
 

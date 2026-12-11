@@ -225,6 +225,7 @@ async function employmentTransition(
           kind: 'operator',
           scope: await resolveModuleScopeInTransaction({ authorize, clock: () => ctx.now }, ctx, tx, EMPLOYMENT_OBJECT),
           authorize: authorizeInTransaction(authorize, tx),
+          injected: true,
         })),
     },
   );

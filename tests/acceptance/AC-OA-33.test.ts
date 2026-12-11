@@ -228,7 +228,7 @@ it('AC-OA-33 同日入职员工走就地改部门，不新增任职记录', asyn
   expect(E).toBe('2026-11-01');
 });
 
-it('AC-OA-33 整支含编制或兼职的停用转移仍 409 ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE，不留行', async () => {
+it('AC-OA-33 整支含兼职的停用转移仍 409 ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE（含编制不再拦，11e §5.7）', async () => {
   const withCapacity = await world('oa33-capacity');
   await withCapacity.hireIn(withCapacity.src);
   const schemeId = randomUUID();
@@ -238,9 +238,8 @@ it('AC-OA-33 整支含编制或兼职的停用转移仍 409 ORG_ADJUSTMENT_TRANS
     await tx.execute(sql`INSERT INTO establishment_objects (tenant_id, org_id, scheme_id, period_start, period_end)
       VALUES (${withCapacity.tenant.id}, ${withCapacity.sub}, ${schemeId}, '2026-01-01', '2026-12-31')`);
   });
-  const capacityMark = await withCapacity.mark();
-  await expectError(await withCapacity.addStop(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE');
-  await withCapacity.untouched(capacityMark);
+  const added = await withCapacity.addStop();
+  expect(added.status, await added.clone().text()).toBe(201);
 
   const withPartTime = await world('oa33-parttime');
   const person = await withPartTime.hireIn(withPartTime.b);

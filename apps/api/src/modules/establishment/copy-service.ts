@@ -19,7 +19,7 @@ import {
 } from '@italent/db';
 import { scopeSql } from '../permission/module-access.js';
 import { AppError } from '../../errors.js';
-import { readCapacity, type CapacityRecord } from './capacity-read.js';
+import { readCapacity, readCopySource, type CapacityRecord } from './capacity-read.js';
 import { CapacityOverlapError, genericOverlapMessage, overlapMessage } from './capacity-overlap.js';
 import { createCapacity } from './capacity-service.js';
 import { loadScheme, nextPeriod, type SchemeRecord } from './schemes.js';
@@ -134,18 +134,23 @@ function validateCapacityIds(ids: readonly string[]): void {
   if (new Set(ids).size !== ids.length) throw invalid('capacityIds', '同一编制不能重复选择');
 }
 
-export async function executeCopyJob(tx: Tx, ctx: EstablishmentContext, jobId: string): Promise<JobRecord> {
+export async function executeCopyJob(tx: Tx, ctx: EstablishmentContext, jobId: string) {
   await lockEstablishment(tx, ctx);
   const before = await readCopyJob(tx, ctx.tenantId, jobId);
   assertRevision(ctx.expectedRevision, before.revision);
   if (before.status === 'succeeded') return before;
 
   let failure: BusinessFailure | null = null;
+  let skipped = 0;
   try {
     // 所有目标容量、细分、审计及 outbox 同属一个 savepoint；一行失败不能留下先前成功行。
     await tx.transaction(async (savepoint) => {
       for (const id of before.capacityIds) {
-        const source = await readCapacity(savepoint, ctx.tenantId, id, today(ctx));
+        const source = await readCopySource(savepoint, ctx.tenantId, id, today(ctx));
+        if (!source) {
+          skipped += 1;
+          continue;
+        }
         const scheme = await loadScheme(savepoint, ctx.tenantId, source.schemeId, today(ctx));
         await copyCapacity(savepoint, ctx, source, scheme);
       }
@@ -165,13 +170,14 @@ export async function executeCopyJob(tx: Tx, ctx: EstablishmentContext, jobId: s
   await appendJobVersion(tx, ctx, jobId, revision, status, before.attempts + 1, failure, before.versionId);
   const saved = await readCopyJob(tx, ctx.tenantId, jobId);
   await audit(tx, ctx, 'establishment.copy.executed', 'establishment-copy-job', jobId, before, saved);
-  await notify(tx, ctx, failure?.text ?? '下期编制复制成功', {
+  const message = failure === null && skipped > 0 ? `下期编制复制成功，已跳过 ${skipped} 条已结束来源` : undefined;
+  await notify(tx, ctx, failure?.text ?? message ?? '下期编制复制成功', {
     jobId,
     attempt: saved.attempts,
     recipientUserId: before.createdBy,
     reasonDetail: failure?.detail ?? null,
   });
-  return saved;
+  return message ? { ...saved, message } : saved;
 }
 
 async function copyCapacity(tx: Tx, ctx: EstablishmentContext, source: CapacityRecord, scheme: SchemeRecord) {

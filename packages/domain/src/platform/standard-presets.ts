@@ -207,11 +207,26 @@ const grant = (definition: ObjectDefinition) => {
       buttons: definition.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
     };
   if (BE16_SEE_ALL.some(({ targetCode }) => targetCode === definition.code)) {
-    return partial(
+    // R2-T01 §9.2：准备事项和材料随流程生成，HR 发起、办理与催办只需对象更新权。
+    const updateOnly =
+      definition.code === MODULE_OBJECTS.onboardingPreparation.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code;
+    const preset = partial(
       definition,
-      ['create', 'update'],
+      updateOnly ? ['update'] : ['create', 'update'],
       definition.buttons.map(({ code }) => code),
     );
+    // DEC-1218②：采集与材料的详情读取走对象查看，出厂身份无需通用详情按钮。
+    if (
+      definition.code === MODULE_OBJECTS.onboardingCollection.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code
+    ) {
+      return {
+        ...preset,
+        buttons: preset.buttons.filter((button) => button.buttonCode !== 'detail' || button.level !== 'list_row'),
+      };
+    }
+    return preset;
   }
   return READ_ONLY_OBJECTS.has(definition.code) ? readOnly(definition) : full(definition);
 };

@@ -5,12 +5,13 @@
  * 在 domain execution-order.ts（设计 §5.0），下面的 SQL 是它的镜像，验收测试断言两者等价。
  * 调用方须先持员工行锁：同员工的全部任职写入都先锁员工（record-store.ts）。
  */
-import { employmentActivationAttempts, sql, type Tx } from '@italent/db';
+import { connectionCode, employmentActivationAttempts, pgErrorCode, sql, type Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
 import { auditEmployment, employmentCreator, employmentScopePredicate } from './context.js';
+import type { ExitWindowMembers } from './late-transfer.js';
 import { rowsOf } from './record-store.js';
 import { operationKey, plannedEffectiveDate } from './timeline.js';
 import type { BusinessKind, EmploymentContext, EmploymentScope } from './types.js';
@@ -21,6 +22,8 @@ export type ActivationTrigger = 'scheduler' | 'retry' | 'approval' | 'retirement
 export const PREDECESSOR_FAILED = 'PREDECESSOR_FAILED';
 /** DEC-278③：迟到执行区间内另有记录，需重建、待 HR 处理（late-transfer.ts 判定）。 */
 export const REBUILD_REQUIRED = 'REBUILD_REQUIRED';
+/** F-036 §6.9（S6′，名称待定）：迟到调动的最终位置排在已生效的离职 / 退休之后，不落地、离职保持不变。 */
+export const LATE_AFTER_TERMINATION = 'LATE_AFTER_TERMINATION';
 export const ORG_ADJUSTMENT_LINKAGE_PENDING = 'employment.org-adjustment.linkage.pending';
 
 /** R2-T08 §8.3：只把组织调整挂在原入职上的未执行计划纳入到期和员工锁闭包。 */
@@ -252,6 +255,34 @@ export interface AttemptRecord {
 }
 
 /**
+ * 尝试写不进去时（权限、约束、存储故障）的替代异常（F-641 第 7 轮 P2-9）：驱动异常的消息、绑定参数和 cause 链里
+ * 有整条 INSERT 与 detail（窗口样本、条件 h 的完整拦路成员），经 HTTP 错误边界会原样进进程日志。这里只保留 SQLSTATE
+ * （无 SQLSTATE 时保留连接错误码），pgErrorCode / connectionCode / classifyCommandFailure 的判定与原异常相同。
+ */
+export class ActivationAttemptWriteError extends Error {
+  readonly code: string | undefined;
+
+  constructor(error: unknown) {
+    const sqlState = pgErrorCode(error);
+    const connection = sqlState ? undefined : connectionCode(error);
+    // CONNECTION_LOST 由 connectionCode 按消息识别，消息里保留这一句；其余连接错误码与 SQLSTATE 放在 code 上
+    super(
+      connection === 'CONNECTION_LOST' ? '生效尝试写入失败：connection terminated' : '生效尝试写入失败（明细已移除）',
+    );
+    this.name = 'ActivationAttemptWriteError';
+    this.code = sqlState ?? (connection === 'CONNECTION_LOST' ? undefined : connection);
+  }
+}
+
+async function insertAttempt(tx: Tx, row: typeof employmentActivationAttempts.$inferInsert) {
+  try {
+    await tx.insert(employmentActivationAttempts).values(row);
+  } catch (error) {
+    throw new ActivationAttemptWriteError(error);
+  }
+}
+
+/**
  * 记一次生效尝试，与业务写入、审计、outbox 同事务（AGENTS.md §10）。失败 / 挂起时递增业务 revision，
  * 使 HR 重试必须基于看到的最新结果提交（409 而不是盲重试）；生效时 revision 已由状态迁移递增。
  * DEC-173 按期复查只追加尝试与通知；迟到改期另按 DEC-186 推进任职投影及头版本。
@@ -261,7 +292,7 @@ export async function recordActivationAttempt(
   ctx: EmploymentContext,
   item: PendingActivation,
   attempt: AttemptRecord,
-  options: { readonly bumpRevision?: boolean } = {},
+  options: { readonly bumpRevision?: boolean; readonly members?: ExitWindowMembers } = {},
 ): Promise<void> {
   const attemptNo = item.lastAttemptNo + 1;
   const businessDate = tenantLocalDate(ctx.now, ctx.timezone);
@@ -274,14 +305,15 @@ export async function recordActivationAttempt(
     blockedByBusinessId: attempt.blockedBy ?? null,
     businessDate,
   };
-  await tx.insert(employmentActivationAttempts).values({
+  await insertAttempt(tx, {
     tenantId: ctx.tenantId,
     employeeId: item.employeeId,
     businessId: item.id,
     attemptNo,
     outcome: attempt.outcome,
     reason: after.reason,
-    detail: after.detail,
+    // 尝试表不可改：条件 h 的完整拦路成员（门禁同一条 SQL 的结果，不进审计）与 detail 同一条 INSERT 写入（F-036 §6.4）
+    detail: options.members ? { ...after.detail, members: options.members.ids() } : after.detail,
     blockedByBusinessId: after.blockedByBusinessId,
     businessDate,
     trigger: attempt.trigger,

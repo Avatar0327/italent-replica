@@ -11,6 +11,7 @@ import type { Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
+import { POSITION_STILL_REFERENCED } from './position-moves.js';
 import { ORG_INACTIVE } from './range.js';
 
 type Viewable = ReadonlySet<string> | undefined;
@@ -73,24 +74,96 @@ export const HIDDEN_ROW_INVALID = 'ORG_ADJUSTMENT_HIDDEN_ROW_INVALID';
  * 也不带条数，调用方无法由汇总反推无权明细的数量（F-339 ②）。汇总放在末尾；没有隐藏行问题时原样返回。
  */
 export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hiddenItemIds: ReadonlySet<string>) {
-  const isHidden = (issue: T) => hiddenItemIds.has((issue as Issue).itemId as string);
-  const hidden = issues.filter(isHidden);
-  if (hidden.length === 0) return [...issues];
-  const summary = {
-    section: 'org',
-    reason: HIDDEN_ROW_INVALID,
-    message: '有无权查看的明细行未通过校验',
-  };
-  return [...issues.filter((issue) => !isHidden(issue)), summary];
+  const visible: T[] = [];
+  let hasHidden = false;
+  for (const issue of issues) {
+    const row = issue as Issue;
+    const related = row.relatedTransferIds;
+    const relatedHidden = Array.isArray(related) && related.every((id) => hiddenItemIds.has(id));
+    if (hiddenItemIds.has(row.itemId as string) || relatedHidden) {
+      hasHidden = true;
+    } else {
+      visible.push(Array.isArray(related) ? (without(row, 'relatedTransferIds') as T) : issue);
+    }
+  }
+  if (!hasHidden) return visible;
+  return [...visible, { section: 'org', reason: HIDDEN_ROW_INVALID, message: '有无权查看的明细行未通过校验' }];
 }
 
-/** 错误 details 里的 `items` 同样折叠隐藏行（缩小调整范围的 400 等，F-343 ⑤）；没有 `items` 或没有隐藏行问题原样返回。 */
+/** 信封最多 CHECK_LIMIT 条；超出标 truncated。必须在折叠隐藏行与裁剪之后调用，隐藏问题的条数不经截断外露（DEC-1016）。 */
+export const CHECK_LIMIT = 200;
+
+export function capIssues<T>(issues: readonly T[]): { errors: T[]; truncated?: true } {
+  return { errors: issues.slice(0, CHECK_LIMIT), ...(issues.length > CHECK_LIMIT ? { truncated: true as const } : {}) };
+}
+
+const BASELINE_STALE = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
+
+type WholeIssue = {
+  readonly reason: string;
+  readonly message?: string;
+  readonly section?: string;
+  readonly itemId?: string;
+  readonly relatedTransferIds?: readonly string[];
+};
+
+/**
+ * 提交 / 重提、审批编辑与同意共用。公开的基线变化或职位搬动冲突为 409，其余为 400。
+ * 状态、文案、错误清单按折叠后的结果确定，裁剪和截断统一交给 trimError。
+ */
+function wholeVerdict(issues: readonly WholeIssue[], hidden: ReadonlySet<string>) {
+  const items = foldHiddenRowIssues(issues, hidden);
+  const conflicts = items.filter((item) => item.reason === BASELINE_STALE || item.reason === POSITION_STILL_REFERENCED);
+  const first = conflicts[0] ?? items[0]!;
+  const message = first.message ?? '申请单校验未通过';
+  if (conflicts.length) {
+    const summary = items.filter((item) => item.reason === HIDDEN_ROW_INVALID);
+    const rows = conflicts.map((item) =>
+      'itemId' in item && (item.section === 'org' || item.section === 'transfer')
+        ? { section: item.section, itemId: item.itemId, reason: item.reason }
+        : item,
+    );
+    return { code: 'CONFLICT', message, details: { reason: first.reason, items: [...rows, ...summary] } } as const;
+  }
+  return { code: 'VALIDATION_FAILED', message, details: { reason: first.reason, items } } as const;
+}
+
+/** 整单校验错误：保留全部原始问题，供按操作人的隐藏集合重新折叠、重选状态（foldHiddenError）。 */
+export class WholeCheckError extends AppError {
+  constructor(
+    readonly issues: readonly WholeIssue[],
+    hidden: ReadonlySet<string> = new Set(),
+  ) {
+    const verdict = wholeVerdict(issues, hidden);
+    super(verdict.code, verdict.message, verdict.details);
+  }
+}
+
+/**
+ * 错误 details 里的 `items` 同样折叠隐藏行（缩小调整范围的 400 等，F-343 ⑤）；没有 `items` 或没有隐藏行问题原样返回。
+ * 顶层状态 / 原因 / 文案取自第一条问题时随折叠重算（DEC-1149⑦）：首条是隐藏行问题就改取折叠后的首条；
+ * 基线变化（409）折叠后一条公开的都不剩，改成与其它隐藏问题同形的 400 汇总，不让状态码区分隐藏问题的种类。
+ */
 export function foldHiddenError(error: unknown, hiddenItemIds: ReadonlySet<string>): unknown {
+  if (error instanceof WholeCheckError) return new WholeCheckError(error.issues, hiddenItemIds);
   if (!(error instanceof AppError) || !error.details || typeof error.details !== 'object') return error;
   const details = error.details as Issue;
   if (!Array.isArray(details.items)) return error;
-  const items = foldHiddenRowIssues(details.items as Issue[], hiddenItemIds);
-  return new AppError(error.code, error.message, { ...details, items });
+  const original = details.items as Issue[];
+  const items = foldHiddenRowIssues(original, hiddenItemIds);
+  const folded = items.length !== original.length || items.some((item, i) => item !== original[i]);
+  const first = items[0] as { reason?: string; message?: string } | undefined;
+  const topFromFirst = details.reason === (original[0] as Issue | undefined)?.reason;
+  const publicLeft = items.some((item) => (item as Issue).reason !== HIDDEN_ROW_INVALID);
+  if (!folded || !first || !topFromFirst) return new AppError(error.code, error.message, { ...details, items });
+  if (error.code === 'CONFLICT' && details.reason === BASELINE_STALE && !publicLeft)
+    return new AppError('VALIDATION_FAILED', first.message ?? error.message, {
+      ...details,
+      reason: first.reason,
+      items,
+    });
+  if (error.code !== 'VALIDATION_FAILED') return new AppError(error.code, error.message, { ...details, items });
+  return new AppError(error.code, first.message ?? error.message, { ...details, reason: first.reason, items });
 }
 
 /** 校验类错误的 details：`items` 逐条裁剪；顶层 `orgIds` / `orgId` 与头 / 明细问题同口径。其它错误原样返回。 */
@@ -99,8 +172,10 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
   const hidden = hideUsedCode({ message: error.message, details: error.details }, viewable);
   const message = hidden.message as string;
   let details = hidden.details as Issue;
-  if (Array.isArray(details.items))
-    details = { ...details, items: trimIssues(details.items as Issue[], viewable, initiator) };
+  if (Array.isArray(details.items)) {
+    const { errors, truncated } = capIssues(trimIssues(details.items as Issue[], viewable, initiator));
+    details = { ...details, items: errors, ...(truncated && { truncated }) };
+  }
   // 顶层组织 ID 随命中的字段（缺省目标组织）；带 field 的 `orgIds` 同样按该字段判，不带 field 的是头问题。
   const fields = sourceFields(details, initiator);
   if (!sees(viewable, ...fields)) details = without(details, 'orgId');

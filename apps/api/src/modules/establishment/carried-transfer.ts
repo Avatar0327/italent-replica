@@ -65,7 +65,8 @@ export async function carryEstablishment(
   const base = await employmentCapacityContext(tx, ctx);
   const sourceId = source.departmentId;
   if (!sourceId || !target.departmentId) throw new AppError('VALIDATION_FAILED', '带编调动必须有调出和调入部门');
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
+  // 组织调整执行组按设计生效日 E 写入，晚跑也不顺延到执行日（§5.7，P2-4）；手工调动仍按当天即时校验
+  const today = ctx.orgAdjustmentGroup ? effectiveDate : tenantLocalDate(ctx.now, ctx.timezone);
   const orgIds = [sourceId, target.departmentId];
   const records = await findCarriedCandidates(tx, ctx.tenantId, orgIds, effectiveDate, today);
   const sourcesAtLevel = records.filter(({ orgId }) => orgId === sourceId);
@@ -125,8 +126,11 @@ export async function carryEstablishment(
     await tx
       .insert(transferEstablishmentAllocations)
       .values({ ...change, tenantId: ctx.tenantId, businessId, createdAt: ctx.now });
-  for (const id of new Set([...existing, ...deltas].map((change) => change.capacityId)))
-    await validateCapacity(tx, context, await readCapacity(tx, ctx.tenantId, id, today));
+  // 组织调整执行组（§5.8）：写过的对象已由 updateCapacity 登记进组收集器，层级约束留到组内全部写完、提交前按末级
+  // 状态统一校验；手工调动没有收集器，照旧即时校验。
+  if (!ctx.orgAdjustmentGroup)
+    for (const id of new Set([...existing, ...deltas].map((change) => change.capacityId)))
+      await validateCapacity(tx, context, await readCapacity(tx, ctx.tenantId, id, today));
   if (existing.length) {
     const [business] = rowsOf<{ employeeId: string }>(
       await tx.execute(sql`

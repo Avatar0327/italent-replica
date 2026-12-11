@@ -652,16 +652,70 @@ describe('AC-QL-employee-profile 必测 11：version / 指纹守卫（DEC-404、
     }
   });
 
-  it('DEC-967 五类 BE16 按钮仅预置给组织员工三类 HR，任职状态字段对员工自助不扩权', () => {
+  it('AC-EN-BE16-01 / A86 锁定五类入职业务按钮及对象操作的标准预置', () => {
     const hr = ['standard_hr_admin', 'standard_hr_specialist', 'standard_org_system_admin'];
-    const buttons = STANDARD_GRANT_CODES.filter((code) => code.includes('/button:BE16.'));
-    expect(buttons.length).toBeGreaterThan(0);
-    const suffixes = new Set(buttons.map((code) => code.slice(code.indexOf('/'))));
-    for (const suffix of suffixes) {
-      expect(STANDARD_GRANT_CODES.filter((code) => code.endsWith(suffix)).sort()).toEqual(
-        hr.map((profile) => `${profile}${suffix}`),
-      );
-    }
+    // R2-T01 §9.2 / U10、DEC-1218：保留受托按钮，通用详情只依赖对象查看及范围。
+    const buttonsByObject = {
+      [RECORD]: [
+        'BE16.CollectionStart@list_row',
+        'BE16.CollectionStart@detail',
+        'BE16.CollectionRemind@list_row',
+        'BE16.CollectionRemind@detail',
+        'BE16.CollectionComment@detail',
+        'BE16.CollectionStartBatch@list',
+        'BE16.CollectionConfirmRehire@detail',
+        'BE16.PreparationStart@list_row',
+        'BE16.PreparationStart@detail',
+        'BE16.PreparationRemind@list_row',
+        'BE16.PreparationRemind@detail',
+        'BE16.MaterialSubmit@detail',
+        'BE16.MaterialReceive@detail',
+        'BE16.MaterialRemind@list_row',
+        'BE16.MaterialRemind@detail',
+      ],
+      'TenantBase.OnboardingQrCode': ['BE16.QrManage@list', 'BE16.QrShare@detail'],
+      'TenantBase.OnboardingPreparation': ['BE16.PreparationComplete@detail', 'BE16.PreparationCompleteBatch@list'],
+      'TenantBase.OnboardingIntegration': [
+        'BE16.IntegrationStart@list_row',
+        'BE16.IntegrationStartBatch@list',
+        'BE16.IntegrationTerminate@detail',
+        'BE16.IntegrationRestart@detail',
+        'BE16.IntegrationSyncTaskText@detail',
+        'BE16.IntegrationRemind@detail',
+        'BE16.IntegrationComplete@detail',
+      ],
+    };
+    const operationsByObject = {
+      'TenantBase.OnboardingCollection': ['view', 'create', 'update'],
+      'TenantBase.OnboardingQrCode': ['view', 'create', 'update'],
+      'TenantBase.OnboardingPreparation': ['view', 'update'],
+      'TenantBase.OnboardingMaterial': ['view', 'update'],
+      'TenantBase.OnboardingIntegration': ['view', 'create', 'update'],
+    };
+    const isDomainObject = (code: string) => Object.hasOwn(operationsByObject, code.split('/')[1]!);
+    const buttons = STANDARD_GRANT_CODES.filter(
+      (code) => code.includes('/button:BE16.') || (isDomainObject(code) && code.includes('/button:')),
+    );
+    const expectedButtons = hr.flatMap((profile) =>
+      Object.entries(buttonsByObject).flatMap(([object, buttons]) =>
+        buttons.map((button) => `${profile}/${object}/button:${button}`),
+      ),
+    );
+    expect(buttons.sort()).toEqual(expectedButtons.sort());
+
+    const operations = STANDARD_GRANT_CODES.filter((code) => isDomainObject(code) && code.includes('/op:'));
+    const expectedOperations = hr.flatMap((profile) =>
+      Object.entries(operationsByObject).flatMap(([object, operations]) =>
+        operations.map((op) => `${profile}/${object}/op:${op}`),
+      ),
+    );
+    expect(operations.sort()).toEqual(expectedOperations.sort());
+    const mentorField = /\/TenantBase\.OnboardingIntegration\/field:mentor(EmployeeId|StartOn|EndOn):/;
+    expect(STANDARD_GRANT_CODES.filter((code) => mentorField.test(code))).toEqual([]);
+  });
+
+  it('DEC-967 五类入职业务的任职状态字段仅给组织员工三类 HR 查看', () => {
+    const hr = ['standard_hr_admin', 'standard_hr_specialist', 'standard_org_system_admin'];
     for (const field of ['collectionStatus', 'preparationStatus', 'materialStatus']) {
       expect(STANDARD_GRANT_CODES.filter((code) => code.includes(`/${RECORD}/field:${field}:`)).sort()).toEqual(
         hr.map((profile) => `${profile}/${RECORD}/field:${field}:view`),
