@@ -104,6 +104,10 @@ describe('AC-DEP-jia3b-01 / API 的 Dockerfile', () => {
       }
     });
 
+    it('.dockerignore 的清理顺序与 docker 一致：先 clean 再去前导斜杠，/../.env 与 /./.env 都就是 .env', () => {
+      for (const rule of ['/../.env', '/./.env', '//.env']) expect(dockerignored([rule], '.env'), rule).toBe(true);
+    });
+
     it('.dockerignore 只写根目录的 secrets，挡不住 deploy/secrets', () => {
       expect(flagged(check(docker, mutate(ignore, '**/secrets', 'secrets')), 'deploy/secrets')).toBe(true);
     });
@@ -298,6 +302,38 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
     });
   });
 
+  describe('第 4 轮：合法指令放错位置、合法词法的不同解码，也必须判红', () => {
+    const login = 'location = /api/survey360/portal/login {';
+    const message = '请求过于频繁，请稍后再试';
+
+    it('登录 location 里加 return 204：nginx 在重写阶段就返回，登录与限频都到不了', () => {
+      const bad = mutate(nginx, login, `${login}\n        return 204;`);
+      expect(flagged(nginxProblems(bad), 'return 204')).toBe(true);
+    });
+
+    it('同一条合法指令换位置（把 limit_req 挪到 /api/）、换顺序，也判红', () => {
+      const limit = 'limit_req zone=italent_login burst=600 nodelay;';
+      const moved = mutate(
+        mutate(nginx, `        ${limit}\n`, ''),
+        'location /api/ {',
+        `location /api/ {\n        ${limit}`,
+      );
+      expect(nginxProblems(moved).length).toBeGreaterThan(0);
+    });
+
+    it('429 消息里的单反斜线 \\n：静态 JSON.parse 能过，nginx 解码后是 JSON 字符串里的裸换行，判红', () => {
+      const bad = mutate(nginx, message, '请求过于频繁\\n请稍后再试');
+      expect(flagged(nginxProblems(bad), '转义')).toBe(true);
+    });
+
+    it('样例没用到的转义（\\\\n、\\t、\\"）一律不接受，不去猜 nginx 怎么解码', () => {
+      for (const escape of ['\\\\n', '\\t', '\\"'])
+        expect(flagged(nginxProblems(mutate(nginx, message, `请求过于频繁${escape}请稍后再试`)), '转义'), escape).toBe(
+          true,
+        );
+    });
+  });
+
   describe('限频键沿用 §6.3 的地址聚合口径（与应用的 clientBucket 同结果）', () => {
     const rules = mapRules(parseNginx(nginx), '$italent_client_bucket');
     const peers = [
@@ -328,6 +364,10 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
       '1:2::6:7:8',
       '1:2:3::5:6:7',
       '::ffff:1.2.3.4',
+      '::ffff:1:2:3:4:5',
+      '0:0:ffff:1::7',
+      '::ffff:1:2:3:4',
+      '::ffff:1:2:3',
     ];
 
     it('IPv4 按地址本身、IPv4-mapped 按 IPv4、IPv6 按 /64，与应用一致', () => {
@@ -351,8 +391,13 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
       );
     });
 
+    it('::ffff:1:2:3:4:5 与 0:0:ffff:1::7 同属 /64 0:0:ffff:1::，必须同桶，不被 mapped 排除规则截断', () => {
+      expect(evalMap(rules, '::ffff:1:2:3:4:5')).toBe('0:0:ffff:1::/64');
+      expect(evalMap(rules, '0:0:ffff:1::7')).toBe('0:0:ffff:1::/64');
+    });
+
     it('认不出的写法键为空（nginx 不对空键限频，由应用内限频兜底），不会把所有人并进一个桶', () => {
-      for (const odd of ['::ffff:c000:207', 'garbage']) expect(evalMap(rules, odd), odd).toBe('');
+      for (const odd of ['::ffff:c000:207', '::ffff:1:2', 'garbage']) expect(evalMap(rules, odd), odd).toBe('');
     });
   });
 });
@@ -604,6 +649,28 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
     });
   });
 
+  describe('首次部署检查的时序与清理（第 4 轮）', () => {
+    const init = section.slice(section.indexOf('空库初始化路径'), section.indexOf('#### 2.6.4'));
+    const step = init.slice(init.indexOf('甲-1 之前的首次部署检查'), init.indexOf('6. 再起'));
+
+    it('先限时轮询 /healthz 就绪，再跑首检；API 监听前有异步启动检查，立刻首检会把冷启动判成失败', () => {
+      const probe = step.indexOf('/healthz');
+      expect(probe).toBeGreaterThan(-1);
+      expect(probe).toBeLessThan(step.indexOf('scripts/check-first-deploy.mjs'));
+      expect(step).toMatch(/for [^\n]*(seq|\{1\.\.)[^\n]*\d+/);
+      expect(step).toMatch(/sleep \d/);
+    });
+
+    it('临时容器与密钥文件由退出处理（trap）独立清理，不用 && 串联；首检退出状态保留', () => {
+      expect(step).toMatch(
+        /trap '[^\n]*docker rm -f italent-dev-check[^\n]*rm -f ~\/italent-dev-check\.env[^\n]*' EXIT/,
+      );
+      expect(step).not.toMatch(/docker rm -f italent-dev-check\s*&&/);
+      expect(step).not.toMatch(/&&\s*rm [^\n]*italent-dev-check\.env/);
+      expect(step).toMatch(/退出状态/);
+    });
+  });
+
   describe('机密键清单', () => {
     const secretKeys = [...exampleKeys].filter((key) => /(SECRET|KEYS?|DATABASE_URL)$/.test(key));
     const rows = new Map<string, string[]>();
@@ -645,10 +712,11 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
   describe('已知限制', () => {
     const limits = section.slice(Math.max(0, section.indexOf('#### 2.6.6')));
 
-    it('同源校验：限定为携带 HTTPS Origin 的浏览器写请求，并注明实测覆盖范围，仍标待决定', () => {
+    it('同源校验：限定为携带 HTTPS Origin 的浏览器写请求，注明实测覆盖范围与 DEC-1229 已定方案 A（甲-1 合入后由 F-715 实施）', () => {
       expect(limits).toMatch(/携带 HTTPS `?Origin`?/);
-      for (const word of ['头像', '附件', '人才模型图片', '适配器', '判定逻辑', '待'])
+      for (const word of ['头像', '附件', '人才模型图片', '适配器', '判定逻辑', 'DEC-1229', '方案 A', 'F-715', '甲-1'])
         expect(limits, word).toContain(word);
+      expect(limits).not.toContain('待决定');
       expect(limits).not.toMatch(/写请求会被拒（实测/);
     });
 
