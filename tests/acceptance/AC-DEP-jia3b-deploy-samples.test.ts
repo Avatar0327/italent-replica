@@ -507,10 +507,10 @@ describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
     });
   });
 
-  describe('第 5 轮：nginx 会拒绝的词法、拼成一个参数的写法，守卫也必须判红', () => {
+  describe('第 5 轮：部署样例接受的语法（比 nginx 更严）之外的词法、拼成一个参数的写法，守卫也必须判红', () => {
     const hsts = 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;';
 
-    it('429 location 里 HSTS 的结束引号与 always 之间没有空格：nginx 报 unexpected "a"，不接受', () => {
+    it('429 location 里 HSTS 的结束引号与 always 之间没有空格：nginx 报 unexpected "a"，样例语法也不接受', () => {
       const bad = mutate(
         nginx,
         `${hsts}\n        add_header Retry-After`,
@@ -866,13 +866,15 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       const probe = step.indexOf('/healthz');
       expect(probe).toBeGreaterThan(-1);
       expect(probe).toBeLessThan(step.indexOf('scripts/check-first-deploy.mjs'));
-      expect(step).toMatch(/for [^\n]*(seq|\{1\.\.)[^\n]*\d+/);
+      // 第 6 轮：重试写成 until … do sleep；时限由外部 timeout 兜底（见“进程级时限”一组）
+      expect(step).toMatch(/until docker exec [^\n]*; do sleep \d+; done/);
       expect(step).toMatch(/sleep \d/);
     });
 
     it('临时容器与密钥文件由退出处理（trap）独立清理，不用 && 串联；首检退出状态保留', () => {
+      // 第 6 轮：先删密钥文件，再做有时限的容器清理
       expect(step).toMatch(
-        /trap '[^\n]*docker rm -f italent-dev-check[^\n]*rm -f ~\/italent-dev-check\.env[^\n]*' EXIT/,
+        /trap '[^\n]*rm -f ~\/italent-dev-check\.env[^\n]*docker rm -f italent-dev-check[^\n]*' EXIT/,
       );
       expect(step).not.toMatch(/docker rm -f italent-dev-check\s*&&/);
       expect(step).not.toMatch(/&&\s*rm [^\n]*italent-dev-check\.env/);

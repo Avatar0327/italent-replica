@@ -396,13 +396,14 @@ const ngxWord = (token: string): string =>
   token.replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\([\s\S])/g, (m, c: string) => NGX_ESCAPES[c] ?? m);
 
 const NGX_QUOTED = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/y;
-// 裸词只收可见 ASCII，且不含引号、# 与 { } ;（nginx 里它们在词中另有含义，样例用不到，宁可判红）
+// 裸词只收可见 ASCII，且不含引号、# 与 { } ;（部署样例的语法比 nginx 更严：nginx 对其中一部分按普通字节收，样例用不到，宁可判红）
 const NGX_BARE = /[!$%&()*+,\-./0-9:<=>?@A-Z[\\\]^_`a-z|~]+/y;
 const NGX_SPACE = ' \t\r\n';
 
 /**
- * 严格按 nginx 的词法（ngx_conf_read_token）切词：分隔符只认 ASCII 空格、制表、回车、换行（U+00A0 等一律不是）；
- * 引号词结束后、裸词结束后，下一个字符必须是分隔符、; 或 {，否则 nginx 会报 unexpected。
+ * 切词只接受“部署样例接受的语法”，比 nginx 本身更严：nginx 在闭引号后还接受 )，裸词里的 # 等字符也按普通字节读，
+ * 样例用不到这些，宁可判红。参照 ngx_conf_read_token：分隔符只认 ASCII 空格、制表、回车、换行（U+00A0 等一律不是）；
+ * 引号词结束后、裸词结束后，下一个字符必须是分隔符、; 或 {，否则按词法错误处理。
  * 任何不合规的写法记一条词法错误，并继续往后切，让后面的结构比较也能给出提示。
  */
 export function lexNginx(text: string): { tokens: string[]; errors: string[] } {
