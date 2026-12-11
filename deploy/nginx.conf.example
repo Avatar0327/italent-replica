@@ -1,0 +1,55 @@
+# 反向代理样例（手册 §2.6 HTTPS 与域名）。放到 nginx 的 http 上下文（如 /etc/nginx/conf.d/italent.conf）。
+# 前端静态文件与 /api 在同一个域名下，浏览器看不到跨源：不开 CORS，不跨域带 Cookie。
+# 占位：server_name、证书路径、静态目录按实际替换；证书与私钥不入库。
+upstream italent_api {
+    # 单机形态用本机地址；容器形态改为 api:3000
+    server 127.0.0.1:3000;
+}
+
+# 360 登录接口代理限速（手册 §6.3）：每分钟 300 次，突发 600，超限回 429
+limit_req_zone $remote_addr zone=italent_login:10m rate=300r/m;
+
+server {
+    listen 80;
+    server_name italent.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name italent.example.com;
+
+    ssl_certificate     /etc/ssl/italent/fullchain.pem;
+    ssl_certificate_key /etc/ssl/italent/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 请求体上限：API 最大的接口是 16 MiB，代理放宽到 20m，更细的限制由 API 自己执行
+    client_max_body_size 20m;
+    limit_req_status 429;
+
+    # 覆盖而不是追加转发头：审计取 X-Forwarded-For 第一跳，客户端自带的值必须丢掉（手册 §6）
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+
+    root /usr/share/nginx/html;
+
+    # 登录接口单独限速；不要把请求体和 x-survey360-* 请求头写进代理日志（手册 §6.3）
+    location = /api/survey360/portal/login {
+        limit_req zone=italent_login burst=600 nodelay;
+        proxy_pass http://italent_api;
+    }
+
+    location /api/ {
+        proxy_pass http://italent_api;
+    }
+
+    # 单页应用：未知路径回退 index.html
+    location / {
+        try_files $uri /index.html;
+    }
+}
