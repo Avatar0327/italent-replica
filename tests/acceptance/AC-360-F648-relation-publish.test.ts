@@ -1,6 +1,6 @@
 /** DEC-1219：权威源提交才发布，保存点回滚不泄漏，负责人投影保持时态。 */
 import { randomUUID } from 'node:crypto';
-import { sql, withTenant, type Db, type Tx } from '@italent/db';
+import { runPlatformCommand, sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { employmentSession } from './AC-EMP-support.js';
@@ -75,7 +75,7 @@ async function orgScene(db: Db) {
     expect(res.status, await res.clone().text()).toBe(200);
     return (await res.json()) as { id: string; revision: number };
   };
-  return { tenant, user: s.user.id, first, second, hire, org: s.org, patch };
+  return { tenant, session: s, first, second, hire, org: s.org, patch };
 }
 
 it('AC-360-F648-publish：新增、未来改挂和日期更正后，任意业务日点查与源事实一致', async () => {
@@ -91,34 +91,53 @@ it('AC-360-F648-publish：新增、未来改挂和日期更正后，任意业务
     }
   };
   await verify();
-  await s.patch(a, { personInChargeId: s.second, effectiveDate: FUTURE });
+  const moved = await s.patch(a, { personInChargeId: s.second, effectiveDate: FUTURE });
+  await verify();
+  await s.patch(moved, { enabled: false, effectiveDate: '2026-11-02' });
   await verify();
   const rectified = await s.org('日期更正组织', { establishedOn: DAY, personInChargeId: s.first });
   await s.patch(rectified, { establishedOn: '2026-09-30' }, '/correction');
   await verify();
 });
 
-it('AC-360-F648-publish：任职新增和删除时间轴覆盖半开区间及级联', async () => {
+it('AC-360-F648-publish：任职区间重排、快照追加和删除级联与源事实一致', async () => {
   const { db } = database();
   const s = await orgScene(db);
   const employee = await s.hire('直属', s.first);
-  expect(await counts(db, s.tenant, s.first, DAY)).toEqual({ organizations: 0, reports: 1 });
-  const api = tenantApi(db, { clock: () => new Date(`${DAY}T01:00:00Z`) });
-  const { record_id: recordId } = rows<{ record_id: string }>(
-    await withTenant(db, s.tenant, (tx) =>
-      tx.execute(sql`
-    SELECT record_id FROM employment_timeline WHERE tenant_id = ${s.tenant} AND employee_id = ${employee}
-  `),
-    ),
-  )[0]!;
-  const res = await api.request('DELETE', `/api/tenant/employment/records/${recordId}`, {
-    tenant: s.tenant,
-    user: s.user,
-    ifMatch: 1,
-  });
-  expect(res.status, await res.clone().text()).toBeLessThan(300);
-  expect(await counts(db, s.tenant, s.first, DAY)).toEqual(await sourceCounts(db, s.tenant, s.first, DAY));
+  const dept = await s.org('调入组织', { establishedOn: FIRST });
+  const transfer = await s.session.business(
+    employee,
+    {
+      kind: 'transfer',
+      mode: 'direct',
+      effectiveDate: '2026-09-15',
+      fields: { departmentId: dept.id, directManagerId: s.second },
+    },
+    (await s.session.getEmployee(employee)).revision,
+  );
+  expect(await counts(db, s.tenant, s.first, '2026-09-14')).toEqual({ organizations: 0, reports: 1 });
   expect(await counts(db, s.tenant, s.first, DAY)).toEqual({ organizations: 0, reports: 0 });
+  expect(await counts(db, s.tenant, s.second, DAY)).toEqual({ organizations: 0, reports: 1 });
+  const edited = await s.session.request('PATCH', `/records/${transfer.id}`, {
+    ifMatch: transfer.revision,
+    body: { fields: { directManagerId: s.first } },
+  });
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  expect(await counts(db, s.tenant, s.first, DAY)).toEqual({ organizations: 0, reports: 1 });
+  expect(await counts(db, s.tenant, s.second, DAY)).toEqual({ organizations: 0, reports: 0 });
+  const res = await s.session.request('DELETE', `/records/${transfer.id}`, {
+    ifMatch: ((await edited.json()) as { revision: number }).revision,
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  for (const employeeId of [s.first, s.second]) {
+    expect(await counts(db, s.tenant, employeeId, DAY)).toEqual(await sourceCounts(db, s.tenant, employeeId, DAY));
+  }
+  const surviving = await withTenant(db, s.tenant, (tx) =>
+    tx.execute(sql`
+    SELECT record_id FROM employment_manager_spans WHERE tenant_id = ${s.tenant} AND record_id = ${transfer.id}
+  `),
+  );
+  expect(rows(surviving), '删除时间轴级联清除旧区间').toEqual([]);
 });
 
 async function slots(db: Db, tenant: string) {
@@ -158,35 +177,187 @@ async function correct(tx: Tx, tenant: string, org: string, day: string) {
     WHERE tenant_id = ${tenant} AND org_id = ${org} AND version_no = 1`);
 }
 
-it.skipIf(testDbMode() !== 'pg')('AC-360-F648-publish：并发写者共用上一代，等待中的新读看到两笔提交', async () => {
-  const { db } = database();
-  const s = await orgScene(db);
-  const a = await s.org('并发甲', { establishedOn: DAY, personInChargeId: s.first });
-  const b = await s.org('并发乙', { establishedOn: DAY, personInChargeId: s.first });
-  await Promise.all([a, b].map((o) => asOwner(db, s.tenant, (tx) => correct(tx, s.tenant, o.id, '2026-09-30'))));
-  expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 2, reports: 0 });
-});
+function latch<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
-it('AC-360-F648-publish：内部发布拒绝跨租户，应用不能直接写槽或大对象', async () => {
+it.skipIf(testDbMode() !== 'pg')('AC-360-F648-publish：组织等待排序锁时，任职快照仍可先发布', async () => {
   const { db } = database();
   const s = await orgScene(db);
-  const other = await orgScene(db);
-  await expect(
-    asOwner(db, s.tenant, (tx) => tx.execute(sql`SELECT f648_relation.publish_pending(${other.tenant})`)),
-  ).rejects.toMatchObject({ cause: { code: '42501' } });
-  const head = await slots(db, s.tenant);
-  const oid = head.heads[head.selected - 1]!;
-  const name = `f648_relation.s_${s.tenant.replaceAll('-', '')}_selector`;
-  for (const query of [sql`SELECT setval(${name}::regclass, 0)`, sql`SELECT lo_put(${oid}::oid, 0, '\\x00'::bytea)`]) {
-    await expect(withTenant(db, s.tenant, (tx) => tx.execute(query))).rejects.toMatchObject({
-      cause: { code: '42501' },
+  const org = await s.org('等待排序的组织', { establishedOn: DAY, personInChargeId: s.first });
+  const employee = await s.hire('并发改直线经理的员工', s.second);
+  const { promise: locked, resolve: lockReady } = latch<void>();
+  const { promise: released, resolve: unlock } = latch<void>();
+  const held = asOwner(db, s.tenant, async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('personnel_sort_ranks:' || ${s.tenant}, 0))`);
+    lockReady();
+    await released;
+  });
+  await Promise.race([
+    locked,
+    held.then(() => {
+      throw new Error('排序锁未就绪');
+    }),
+  ]);
+  const { promise: writerPid, resolve: announce } = latch<number>();
+  const writer = asOwner(db, s.tenant, async (tx) => {
+    const [row] = rows<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`));
+    await correct(tx, s.tenant, org.id, '2026-09-30');
+    announce(row!.pid);
+  });
+  try {
+    const pid = await Promise.race([
+      writerPid,
+      writer.then(() => {
+        throw new Error('并发写者未登记');
+      }),
+    ]);
+    await expect
+      .poll(async () => {
+        const [row] = rows<{ waiting: boolean }>(
+          await db.execute(sql`
+        SELECT cardinality(pg_blocking_pids(${pid})) > 0 AS waiting
+      `),
+        );
+        return row!.waiting;
+      })
+      .toBe(true);
+    await asOwner(db, s.tenant, async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+      await tx.execute(sql`
+        INSERT INTO employment_payload_versions
+        SELECT (jsonb_populate_record(NULL::employment_payload_versions, to_jsonb(p) || jsonb_build_object(
+          'id', gen_random_uuid(), 'version_no', p.version_no + 1, 'previous_version_id', p.id,
+          'is_record_snapshot', true, 'command_id', ${randomUUID()}::text, 'trigger_business_id', p.business_id,
+          'direct_manager_id', ${s.first}::uuid
+        ))).*
+        FROM employment_payload_versions p WHERE p.tenant_id = ${s.tenant} AND p.employee_id = ${employee}
+        ORDER BY p.version_no DESC LIMIT 1
+      `);
     });
+    expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 0, reports: 1 });
+  } finally {
+    unlock();
+    await Promise.all([held, writer]);
   }
-  expect(await slots(db, s.tenant)).toEqual(head);
+  expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 1, reports: 1 });
 });
 
-it('AC-360-F648-publish：不存在的负责人返回空计数', async () => {
+it('AC-360-F648-publish：平台切换租户后仍只在根事务结束时发布', async () => {
   const { db } = database();
   const s = await orgScene(db);
-  expect(await counts(db, s.tenant, randomUUID(), DAY)).toEqual({ organizations: 0, reports: 0 });
+  const o = await s.org('平台事务源对象', { establishedOn: DAY, personInChargeId: s.first });
+  const before = await slots(db, s.tenant);
+  await runPlatformCommand(db, { actorUserId: null, commandId: randomUUID() }, 'test.f648.publish', {}, async (ctx) => {
+    await ctx.inTenant(s.tenant, (tx) => correct(tx, s.tenant, o.id, '2026-09-29'));
+    await ctx.inTenant(s.tenant, (tx) => correct(tx, s.tenant, o.id, '2026-09-30'));
+    return { ok: true };
+  });
+  expect((await slots(db, s.tenant)).selected).toBe(3 - before.selected);
+  expect(await counts(db, s.tenant, s.first, '2026-09-29')).toEqual({ organizations: 0, reports: 0 });
+  expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 1, reports: 0 });
+});
+
+it('AC-360-F648-publish：已写槽后回滚，密封根、源前镜像与后续提交保持一致', async () => {
+  const { db } = database();
+  const s = await orgScene(db);
+  const org = await s.org('回滚改挂', { establishedOn: DAY, personInChargeId: s.first });
+  const before = await slots(db, s.tenant);
+  const rollback = new Error('回滚已发布的候选');
+  await expect(
+    asOwner(db, s.tenant, async (tx) => {
+      await correct(tx, s.tenant, org.id, '2026-09-30');
+      // 先冲刷原约束，手工进入真实发布原语，在写完选择位后强制回滚。
+      await tx.execute(sql`SET CONSTRAINTS public.personnel_org_ranks_flush IMMEDIATE`);
+      await tx.execute(sql`SELECT f648_relation.publish_pending(${s.tenant})`);
+      const [stage] = rows<{ selected: number }>(
+        await tx.execute(sql`
+      SELECT selected FROM f648_relation.read_slots(${s.tenant}, false)
+    `),
+      );
+      expect(stage!.selected).toBe(3 - before.selected);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+  const aborted = await slots(db, s.tenant);
+  expect(aborted.states[aborted.selected - 1]).toBe('aborted');
+  expect(aborted.heads[before.selected - 1]).toEqual(before.heads[before.selected - 1]);
+  expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 0, reports: 0 });
+  await asOwner(db, s.tenant, (tx) => correct(tx, s.tenant, org.id, '2026-09-30'));
+  expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 1, reports: 0 });
+  expect((await slots(db, s.tenant)).states).toEqual(['committed', 'committed']);
+});
+
+it('AC-360-F648-publish：未变分支保留原块，两槽均不可达以后才回收', async () => {
+  const { db } = database();
+  const s = await orgScene(db);
+  await s.org('未变分支', { establishedOn: FIRST, personInChargeId: s.second });
+  const a = await s.org('变化分支', { establishedOn: DAY, personInChargeId: s.first });
+  const leaf = async () => {
+    const [row] = rows<{ trace: { operation: string; key: [number, number] }[] }>(
+      await asOwner(db, s.tenant, (tx) =>
+        tx.execute(sql`
+        SELECT f648_relation.read_counts(${s.tenant}, ${s.second}, ${DAY}, true)->'trace' AS trace
+      `),
+      ),
+    );
+    return row!.trace.filter((p) => p.operation === 'directory').at(-1)!.key;
+  };
+  const original = await leaf();
+  await asOwner(db, s.tenant, (tx) => correct(tx, s.tenant, a.id, '2026-09-30'));
+  expect(await leaf(), '不复制未变负责人叶块').toEqual(original);
+  const exists = async () => {
+    const [row] = rows<{ present: boolean }>(
+      await db.execute(sql`
+      SELECT EXISTS(SELECT FROM pg_largeobject_metadata WHERE oid = ${original[0]}::oid) AS present
+    `),
+    );
+    return row!.present;
+  };
+  for (const present of [true, false]) {
+    await asOwner(db, s.tenant, (tx) => tx.execute(sql`SELECT f648_relation.rebuild(${s.tenant})`));
+    expect(await exists()).toBe(present);
+  }
+  expect(await counts(db, s.tenant, s.second, DAY)).toEqual({ organizations: 1, reports: 0 });
+});
+
+async function bareTenant(db: Db) {
+  const tenant = randomUUID();
+  await withPlatform(db, (tx) =>
+    tx.execute(sql`
+    INSERT INTO tenants(id, code, name) VALUES (${tenant}, ${tenant}, '合成租户')
+  `),
+  );
+  return tenant;
+}
+
+it('AC-360-F648-publish：内部发布拒绝跨租户', async () => {
+  const { db } = database();
+  const tenant = await bareTenant(db);
+  const other = await bareTenant(db);
+  await expect(
+    asOwner(db, tenant, (tx) => tx.execute(sql`SELECT f648_relation.publish_pending(${other})`)),
+  ).rejects.toMatchObject({ cause: { code: '42501' } });
+});
+
+it.each(['读槽', '写槽', '读大对象', '写大对象'] as const)('AC-360-F648-publish：应用禁止直%s', async (op) => {
+  const { db } = database();
+  const tenant = await bareTenant(db);
+  const head = await slots(db, tenant);
+  const oid = head.heads[head.selected - 1]!;
+  const name = `f648_relation.s_${tenant.replaceAll('-', '')}_selector`;
+  const sequence = sql.identifier(`s_${tenant.replaceAll('-', '')}_selector`);
+  const queries = {
+    读槽: sql`SELECT last_value FROM f648_relation.${sequence}`,
+    写槽: sql`SELECT setval(${name}::regclass, 0)`,
+    读大对象: sql`SELECT lo_get(${oid}::oid, 0, 2048)`,
+    写大对象: sql`SELECT lo_put(${oid}::oid, 0, decode('00', 'hex'))`,
+  };
+  await expect(withTenant(db, tenant, (tx) => tx.execute(queries[op]))).rejects.toMatchObject({
+    cause: { code: '42501' },
+  });
 });

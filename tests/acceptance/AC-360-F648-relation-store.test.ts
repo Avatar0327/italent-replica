@@ -89,6 +89,7 @@ it('AC-360-F648-store：写后回滚仍读上次提交，后续发布可替换�
   const { tenant, manager, world, home } = await scene(db);
   await owner(db, tenant, (tx) => rebuild(tx, tenant));
   await hire(world, '另一直属员工', home, manager);
+  // 片②后任职随源事务自动发布，手工重建回滚仍必须保住已提交的双直属根。
   const rollback = new Error('测试主动回滚');
   await expect(
     owner(db, tenant, async (tx) => {
@@ -96,14 +97,14 @@ it('AC-360-F648-store：写后回滚仍读上次提交，后续发布可替换�
       throw rollback;
     }),
   ).rejects.toBe(rollback);
-  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 2 });
   await owner(db, tenant, async (tx) => {
     // 保存点回滚后外层可以提交，发布必须在写任何序列前阻止这一交错。
     await expect(tx.transaction((savepoint) => rebuild(savepoint, tenant))).rejects.toMatchObject({
       cause: { code: '25000' },
     });
   });
-  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
+  expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 2 });
 
   await owner(db, tenant, (tx) => rebuild(tx, tenant));
   expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 2 });
