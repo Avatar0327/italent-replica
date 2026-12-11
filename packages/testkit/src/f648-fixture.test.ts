@@ -2,32 +2,45 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql, withPlatform, withTenant } from '@italent/db';
 import { describe, expect, it } from 'vitest';
-import { deferConfirmationRelations, needsConfirmationRelations } from './f648-fixture.js';
+import { needsConfirmationRelations, prepareConfirmationRelations } from './f648-fixture.js';
 import { testDbMode } from './test-db.js';
 import { useTestDb } from './vitest.js';
 
 const acceptanceFile = (name: string) =>
   fileURLToPath(new URL(`../../../tests/acceptance/${name}.test.ts`, import.meta.url));
 const unknownConfirmationFile = acceptanceFile('AC-NEW-confirmation');
+const registeredFile = 'AC-TRF-F181a-draft-guard';
 
 it('DEC-1239：只有登记的验收文件才可推迟建模', () => {
   expect(needsConfirmationRelations(undefined)).toBe(true);
   for (const file of ['AC-360-F648-relation-store', 'AC-360-R2-access', 'AC-EMP-F058-avatar-token', 'AC-TEN-06']) {
     expect(needsConfirmationRelations(acceptanceFile(file))).toBe(true);
   }
-  expect(needsConfirmationRelations(acceptanceFile('AC-TRF-F181a-draft-guard'))).toBe(false);
+  expect(needsConfirmationRelations(acceptanceFile(registeredFile))).toBe(false);
 });
 
 it('未登记的新确认验收文件默认真维护', () => {
   expect(needsConfirmationRelations(unknownConfirmationFile)).toBe(true);
 });
 
+it('相同文件名但完整路径不匹配时保持真维护', () => {
+  expect(needsConfirmationRelations(`tests/acceptance/${registeredFile}.test.ts`)).toBe(true);
+  expect(needsConfirmationRelations(acceptanceFile(`nested/${registeredFile}`))).toBe(true);
+  expect(needsConfirmationRelations(acceptanceFile(registeredFile) + '/')).toBe(true);
+});
+
 describe.skipIf(testDbMode() !== 'pg')('DEC-1239：PG 新文件默认真维护', () => {
   const database = useTestDb({ confirmationRelations: true });
-  it('保持四个维护触发器为 O', async () => {
+  const unreadableTestPath = () => {
+    throw new Error('测试路径元数据不可读');
+  };
+  it.each([
+    { scenario: '未登记文件', readPath: () => unknownConfirmationFile },
+    { scenario: '判定出错', readPath: unreadableTestPath },
+  ])('$scenario 保持四个维护触发器为 O', async ({ readPath }) => {
     const handle = database();
-    if (!needsConfirmationRelations(unknownConfirmationFile)) await deferConfirmationRelations(handle);
-    const triggers = await handle.db.execute(sql`
+    await prepareConfirmationRelations(handle, readPath);
+    const triggers = (await handle.db.execute(sql`
       SELECT tgname, tgenabled FROM pg_trigger
       WHERE (tgrelid, tgname) IN (
         ('public.tenants'::regclass, 'f648_relation_tenant_insert'),
@@ -35,7 +48,7 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1239：PG 新文件默认真维护',
         ('public.employment_timeline'::regclass, 'f648_source_timeline'),
         ('public.employment_payload_versions'::regclass, 'f648_source_snapshot')
       ) ORDER BY tgname
-    `);
+    `)) as readonly unknown[];
     expect([...triggers]).toEqual([
       { tgname: 'f648_relation_tenant_insert', tgenabled: 'O' },
       { tgname: 'f648_source_org', tgenabled: 'O' },
@@ -51,7 +64,8 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1236：PG 确认关系夹具', () =>
     const handle = database();
     const { db } = handle;
     const tenant = randomUUID();
-    const check = await deferConfirmationRelations(handle);
+    const check = await prepareConfirmationRelations(handle, () => acceptanceFile(registeredFile));
+    if (!check) throw new Error('已登记文件未使用推迟建模夹具');
     await withPlatform(db, (tx) =>
       tx.execute(sql`INSERT INTO tenants(id, code, name) VALUES (${tenant}, ${tenant}, '合成租户')`),
     );

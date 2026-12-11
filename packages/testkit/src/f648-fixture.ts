@@ -1,17 +1,34 @@
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sql, type DbHandle } from '@italent/db';
+import { deferredConfirmationRelationFiles } from './f648-deferred-files.generated.js';
 
-/** 这些验收覆盖确认入口、签发令牌或逻辑恢复，始终安装真实的关系维护。 */
+const acceptanceDir = fileURLToPath(new URL('../../../tests/acceptance/', import.meta.url));
+const deferredPaths = new Set(deferredConfirmationRelationFiles.map((name) => join(acceptanceDir, name)));
+
+/** 只有登记的完整路径可推迟维护。Vitest 的文件元数据缺失时保留真维护。 */
 export function needsConfirmationRelations(testPath: string | undefined): boolean {
-  if (!testPath) return true;
-  const name = testPath.match(/(?:^|[/\\])tests[/\\]acceptance[/\\]([^/\\]+)$/)?.[1];
-  return !name || /F648|^AC-360-|^AC-EMP-F058-avatar-token\.|^AC-TEN-06/.test(name);
+  return testPath === undefined || !deferredPaths.has(testPath);
+}
+
+export async function prepareConfirmationRelations(
+  handle: DbHandle,
+  readTestPath: () => string | undefined,
+): Promise<(() => Promise<void>) | undefined> {
+  try {
+    if (needsConfirmationRelations(readTestPath())) return;
+  } catch {
+    // 元数据判定失败时没有登记依据，继续使用真实维护夹具。
+    return;
+  }
+  return deferConfirmationRelations(handle);
 }
 
 /**
  * 只在已经建好的独立 PG 验收库使用。其他模块无需为每个合成租户建确认关系页，
  * 仍经原触发器维护组织和任职范围。调用确认读入口时必须补上真实维护夹具。
  */
-export async function deferConfirmationRelations(handle: DbHandle): Promise<() => Promise<void>> {
+async function deferConfirmationRelations(handle: DbHandle): Promise<() => Promise<void>> {
   await handle.db.transaction(async (tx) => {
     await tx.execute(sql`ALTER TABLE public.tenants DISABLE TRIGGER f648_relation_tenant_insert`);
     await tx.execute(sql`ALTER TABLE public.org_versions DISABLE TRIGGER f648_source_org`);

@@ -1,6 +1,6 @@
 import type { DbHandle } from '@italent/db';
 import { afterAll, beforeAll, expect } from 'vitest';
-import { deferConfirmationRelations, needsConfirmationRelations } from './f648-fixture.js';
+import { prepareConfirmationRelations } from './f648-fixture.js';
 import { createTestDb, type TestDbOptions } from './test-db.js';
 
 /**
@@ -14,13 +14,8 @@ export function useTestDb(options: TestDbOptions & { confirmationRelations?: tru
   // 与文件内 `vi.setConfig({ hookTimeout })` 覆盖（F-592；默认值与优先级见根 vitest.config.ts）。
   beforeAll(async () => {
     handle = await createTestDb(options);
-    if (
-      handle.driver === 'pg' &&
-      options.migrateBefore === undefined &&
-      !options.confirmationRelations &&
-      !needsConfirmationRelations(expect.getState().testPath)
-    ) {
-      checkConfirmationRelations = await deferConfirmationRelations(handle);
+    if (handle.driver === 'pg' && options.migrateBefore === undefined && !options.confirmationRelations) {
+      checkConfirmationRelations = await prepareConfirmationRelations(handle, () => expect.getState().testPath);
     }
   });
   afterAll(async () => {
