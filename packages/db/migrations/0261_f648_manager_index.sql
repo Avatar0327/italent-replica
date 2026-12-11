@@ -610,13 +610,13 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(f648_relation.gate_key(p_tenant));
 
-  -- setval 不随保存点撤销，只有顶层发布才能用顶层事务号判定结果。
   new_object := lo_create(0);
-  IF (SELECT xmin FROM pg_largeobject_metadata WHERE oid = new_object) IS DISTINCT FROM xid::xid THEN
-    RAISE EXCEPTION '负责人关系只能在顶层事务发布' USING ERRCODE = '25000';
-  END IF;
   SELECT * INTO slots FROM f648_relation.read_slots(p_tenant, false);
   IF FOUND THEN
+    -- 已存在的槽值不会随保存点还原，更新这种槽只能在顶层发布。
+    IF (SELECT xmin FROM pg_largeobject_metadata WHERE oid = new_object) IS DISTINCT FROM xid::xid THEN
+      RAISE EXCEPTION '负责人关系只能在顶层事务更新既有槽' USING ERRCODE = '25000';
+    END IF;
     active := slots.selected;
     IF slots.states[active] = 'aborted' THEN
       active := 3 - active;
@@ -628,7 +628,7 @@ BEGIN
     retained := slots.ids[active];
     PERFORM setval(slots.handles[1], active - 1);
   ELSE
-    -- 在同一事务内创建初始槽和首个密封根，事务失败时序列对象也一同撤销。
+    -- 初始化与恢复只写本次新建的槽，事务或保存点失败会一并撤销序列对象和密封根。
     FOREACH suffix IN ARRAY ARRAY['selector', 'oid0', 'xid0', 'oid1', 'xid1'] LOOP
       slot_name := f648_relation.slot_name(p_tenant, suffix);
       EXECUTE format('CREATE SEQUENCE f648_relation.%I MINVALUE 0 START 0', slot_name);

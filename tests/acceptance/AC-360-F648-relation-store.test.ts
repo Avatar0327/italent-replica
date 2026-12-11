@@ -117,7 +117,18 @@ it('AC-360-F648-store：恢复仍隔离时不能读，开放前从源事实重�
   await owner(db, tenant, async (tx) => {
     // 模拟逻辑导入不含物理头、槽状态及大对象。
     await tx.execute(sql`SELECT f648_relation.discard(${tenant})`);
-    await tx.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
+    // 全部新建的槽随保存点回滚；真实恢复可以在保存点内完成开放。
+    const rollback = new Error('撤销首次恢复开放');
+    const open = (sp: Tx) => sp.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
+    await expect(
+      tx.transaction(async (sp) => {
+        await open(sp);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    const result = await tx.execute(sql`SELECT status FROM tenants WHERE id = ${tenant}`);
+    expect(rows(result)).toEqual([{ status: 'restoring' }]);
+    await tx.transaction(open);
   });
   expect(await counts(db, tenant, manager)).toEqual({ organizations: 1, reports: 1 });
 });
