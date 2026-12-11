@@ -3,9 +3,13 @@
  * 重点：各片清单并集 = 全集、两两不相交（不漏跑、不重跑）；耗时 JSON 没登记的新文件兜底；PG 组剔除 F-043 race；
  * 工作流接线的核对随 workflow 一起在第 2 片。
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createVitest } from 'vitest/node';
 import {
   INCLUDE_ROOTS,
   RACE_FILE,
@@ -155,5 +159,149 @@ describe('耗时 JSON', () => {
     const merged = mergeSamples([{ 'tests/a.test.ts': 1000 }, { 'tests/a.test.ts': 2000, 'tests/z.test.ts': 5 }]);
     expect(merged).toEqual({ 'tests/a.test.ts': 1500, 'tests/z.test.ts': 5 });
     expect(JSON.parse(formatDurations('pg', '测试', merged)).files).toEqual(merged);
+  });
+});
+
+// ---- 第 2 轮（Sol r1 P1 / P2）：以 Vitest 自己的发现结果为准，不复用生产枚举 ----
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const scratch: string[] = [];
+afterAll(() => scratch.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+/** 直接用 Vitest Node API 取“真正会被跑”的文件（可选再套一个文件过滤，与命令行过滤同一套匹配）。 */
+async function vitestSelects(root: string, filters: string[] = []): Promise<string[]> {
+  const ctx = await createVitest('test', { root, watch: false, run: true });
+  try {
+    const specs = await ctx.globTestSpecifications(filters);
+    return [...new Set(specs.map((s) => path.relative(root, s.moduleId).split(path.sep).join('/')))].sort();
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** 造一个最小仓库：include 与根配置同形，另放 Vitest 能发现、但“手写目录遍历”会漏的两类文件。 */
+function makeFixture(extra: Record<string, string> = {}): string {
+  // realpath：macOS 的临时目录是符号链接，Vitest 返回真实路径，不统一会让相对路径变成 ../..
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'shard-fixture-')));
+  scratch.push(root);
+  const config =
+    "export default { test: { include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'tests/**/*.test.ts'] } };\n";
+  const body = "import { it } from 'vitest';\nit('x', () => {});\n";
+  writeFileSync(path.join(root, 'vitest.config.mjs'), config);
+  const files = {
+    'tests/a.test.ts': body,
+    'packages/p/src/x.test.ts': body,
+    'apps/q/src/y.test.ts': body,
+    'tests/dist/new.test.ts': body,
+    'tests/acceptance/AC-360-F043-race-pg.test.ts': body,
+    ...extra,
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  }
+  symlinkSync(path.join(root, 'tests/a.test.ts'), path.join(root, 'tests/linked-probe.test.ts'));
+  return root;
+}
+
+describe('枚举必须与 Vitest 实际清单一致（P1）', () => {
+  it('Vitest 能发现 dist 目录与符号链接形式的测试，枚举不得漏掉', async () => {
+    const root = makeFixture();
+    const actual = await vitestSelects(root);
+    expect(actual).toContain('tests/dist/new.test.ts');
+    expect(actual).toContain('tests/linked-probe.test.ts');
+    expect(listTestFiles(root)).toEqual(actual);
+  });
+
+  it('pg 组：同一份清单只多剔除 F-043 race 文件', async () => {
+    const root = makeFixture();
+    const actual = (await vitestSelects(root)).filter((f) => f !== RACE_FILE);
+    expect(listTestFiles(root, 'pg')).toEqual(actual);
+    expect(listTestFiles(root, 'pglite')).toContain(RACE_FILE);
+  });
+
+  it('真实仓库：两组枚举都等于 Vitest 自己发现的清单', async () => {
+    const actual = await vitestSelects(REPO_ROOT);
+    expect(listTestFiles(REPO_ROOT, 'pglite')).toEqual(actual);
+    expect(listTestFiles(REPO_ROOT, 'pg')).toEqual(actual.filter((f) => f !== RACE_FILE));
+  });
+});
+
+describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）', () => {
+  it('Vitest 用一个路径过滤时，大小写折叠后会连带选中另一个文件；脚本必须检出', async () => {
+    const body = "import { it } from 'vitest';\nit('x', () => {});\n";
+    const root = makeFixture({ 'tests/AC-Probe.test.ts': body, 'tests/nested/tests/ac-probe.test.ts': body });
+    expect(await vitestSelects(root, ['tests/AC-Probe.test.ts'])).toHaveLength(2);
+    expect(findSubstringCollisions(listTestFiles(root)).length).toBeGreaterThan(0);
+  });
+
+  it('归一化后同名（仅大小写不同）与互为子串两种情况都检出，互不相干的不误报', () => {
+    expect(findSubstringCollisions(['tests/A.test.ts', 'tests/a.test.ts']).length).toBeGreaterThan(0);
+    expect(findSubstringCollisions(['tests/AC-Probe.test.ts', 'tests/nested/tests/ac-probe.test.ts'])).toHaveLength(1);
+    expect(findSubstringCollisions(['tests/a.test.ts', 'tests/b.test.ts'])).toEqual([]);
+  });
+});
+
+describe('刷新脚本遇到日志格式漂移必须失败且保留旧 JSON（P2）', () => {
+  const SCRIPT = fileURLToPath(new URL('../scripts/ci/refresh-durations.mjs', import.meta.url));
+  const TS = '2026-12-11T09:08:14.3100673Z';
+  const OLD = '{"version":1,"kind":"pglite","files":{"tests/old.test.ts":1}}\n';
+  const row = (file: string, dur: string) => `${TS}  \u001b[32m✓\u001b[39m ${file} (3 tests) ${dur}`;
+  const summary = (n: number) => `${TS}  Test Files  ${n} passed (${n})`;
+
+  function refresh(logs: string[]) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'refresh-'));
+    scratch.push(dir);
+    const out = path.join(dir, 'out.json');
+    writeFileSync(out, OLD);
+    const paths = logs.map((text, i) => {
+      const p = path.join(dir, `log${i}.log`);
+      writeFileSync(p, text);
+      return p;
+    });
+    const r = spawnSync(process.execPath, [SCRIPT, '--kind', 'pglite', '--out', out, ...paths], { encoding: 'utf8' });
+    return { status: r.status, stderr: r.stderr, after: readFileSync(out, 'utf8') };
+  }
+
+  const good = [row('tests/a.test.ts', '375ms'), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
+
+  it('对照组：格式正常的日志照常写表', () => {
+    const r = refresh([good]);
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 375, 'tests/b.test.ts': 20 });
+  });
+
+  it('单行漂移（375ms 变成 1.25s）：汇总数与解析数对不上，退出非 0，旧 JSON 不变', () => {
+    const drift = [row('tests/a.test.ts', '1.25s'), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
+    const r = refresh([drift]);
+    expect(r.status).not.toBe(0);
+    expect(r.after).toBe(OLD);
+  });
+
+  it('整份漂移：一行都解析不出时退出非 0，不写空表', () => {
+    const drift = [row('tests/a.test.ts', '1.25s'), row('tests/b.test.ts', '2s'), summary(2)].join('\n');
+    const r = refresh([drift]);
+    expect(r.status).not.toBe(0);
+    expect(r.after).toBe(OLD);
+  });
+
+  it('缺少 Test Files 汇总行：退出非 0', () => {
+    const r = refresh([good.split('\n').slice(0, 2).join('\n')]);
+    expect(r.status).not.toBe(0);
+    expect(r.after).toBe(OLD);
+  });
+
+  it('多份日志里只要有一份漂移就整体失败', () => {
+    const drift = [row('tests/c.test.ts', '1.25s'), summary(1)].join('\n');
+    const r = refresh([good, drift]);
+    expect(r.status).not.toBe(0);
+    expect(r.after).toBe(OLD);
+  });
+
+  it('路径不在仓库测试目录内或含 ..：退出非 0', () => {
+    const bad = [row('../outside/x.test.ts', '5ms'), summary(1)].join('\n');
+    const r = refresh([bad]);
+    expect(r.status).not.toBe(0);
+    expect(r.after).toBe(OLD);
   });
 });
