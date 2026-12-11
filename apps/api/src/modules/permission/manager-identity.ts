@@ -81,16 +81,6 @@ export async function managerProfileId(tx: Tx, tenantId: string): Promise<string
 }
 
 /**
- * 确认链接候选入口（F-648 第 6 轮 P2-4）：确认人没有可用账号时，用占位员工把授权器在“有账号但无查看权”路径上做的
- * 同一组读取补做一遍——负责组织（组织版本）、直属下级（当前任职）、负责人自助身份档案。只读、不加锁、不写日志；
- * 占位员工查不到任何行，结果丢弃，不改变任何判定。这样两条路径读的表一致，工作量随租户数据增长的部分也在同一量级。
- */
-export async function readManagerIdentityAsPlaceholder(tx: Tx, q: ManagerQuery, placeholderEmployeeId: string) {
-  await managerIdentityOf(tx, q, placeholderEmployeeId);
-  await managerProfileId(tx, q.tenantId);
-}
-
-/**
  * 身份判定 + 负责组织及全部下级（行政维度）。只给需要负责组织集合的经理自助查询用。
  * 链上多层都由同一人负责时子树互相重叠，按去重后的组织数计上限（比照 F-107）；超过 20,000 个组织或 200 个负责组织仍 413。
  */

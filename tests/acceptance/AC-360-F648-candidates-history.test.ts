@@ -58,7 +58,7 @@ async function readCandidates(w: World360, token: string, withFreshStats: boolea
   });
   const text = await res.text();
   const mode = withFreshStats ? 'index-diagnostic' : 'default';
-  if (!withFreshStats) expect(firstPlans.length, '已在原事务首次执行候选查询时计量').toBeGreaterThanOrEqual(2);
+  if (!withFreshStats) expect(firstPlans.length, '已在原事务首次执行唯一的读模型调用时计量').toBe(1);
   const calls = withFreshStats ? counter.calls() : counter.calls().filter((call) => !isManagerCandidate(call));
   return { status: res.status, text, work: await workload(testDb().db, w.tenantId, calls, mode, firstPlans) };
 }

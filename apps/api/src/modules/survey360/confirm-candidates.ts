@@ -4,7 +4,6 @@ import type { SQL } from 'drizzle-orm';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeSql } from '../permission/module-access.js';
-import { readManagerIdentityAsPlaceholder } from '../permission/manager-identity.js';
 import { firstCreatorSql } from '../permission/scope-audit.js';
 import { rows } from './context.js';
 import { withStatementFloor } from './statement-floor.js';
@@ -20,9 +19,9 @@ export async function confirmerAccount(
   tx: Tx,
   tenant: Pick<TenantContext, 'tenantId'>,
   link: { readonly id: string },
-): Promise<string | null> {
-  const [bound] = rows<{ user_id: string }>(
-    await tx.execute(sql`SELECT l.user_id FROM survey360_links k
+): Promise<{ userId: string; employeeId: string } | null> {
+  const [bound] = rows<{ userId: string; employeeId: string }>(
+    await tx.execute(sql`SELECT l.user_id AS "userId", l.employee_id AS "employeeId" FROM survey360_links k
       JOIN survey360_people c ON c.tenant_id = k.tenant_id AND c.id = k.person_id
       JOIN permission_user_person_links l ON l.tenant_id = c.tenant_id AND l.employee_id = c.employee_id
       JOIN tenant_memberships m ON m.tenant_id = l.tenant_id AND m.user_id = l.user_id AND m.status = 'active'
@@ -31,7 +30,7 @@ export async function confirmerAccount(
         AND l.user_id = k.issued_account_id AND l.revision = k.issued_binding_revision
         AND c.binding_revision = k.issued_person_binding`),
   );
-  return bound?.user_id ?? null;
+  return bound ?? null;
 }
 
 const LIST_PAGE = `${PERSONNEL_OBJECT}.list`;
@@ -54,32 +53,31 @@ export async function confirmerCandidateFilter(
   tx: Tx,
   deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
   tenant: Pick<TenantContext, 'tenantId' | 'timezone'>,
-  userId: string | null,
+  account: Awaited<ReturnType<typeof confirmerAccount>>,
   alias: SQL = sql`p`,
 ): Promise<SQL | null> {
-  const subject = { tenantId: tenant.tenantId, userId: userId ?? NO_ACCOUNT, timezone: tenant.timezone };
+  const subject = { tenantId: tenant.tenantId, userId: account?.userId ?? NO_ACCOUNT, timezone: tenant.timezone };
   // 验权先做；范围只在“有账号且有查看权”时才用真实账号解析。其余一切“必为空”的情形（无账号、无查看权）都用固定的占位账号
   // 走同一段解析：真实账号的范围配置（含超上限）因此不能影响响应、状态码或异常（F-648 第 5 轮 P2-4）。
   // 再补齐语句数：占位账号解析与真实账号空范围的语句条数不同，不补齐的话库里的语句条数能区分。
   const scope = await withStatementFloor(tx, STATEMENT_FLOOR, async () => {
-    const canView = await authorizeInTransaction(
-      deps.authorize,
-      tx,
-    )({
+    const day = tenantLocalDate(deps.clock(), tenant.timezone);
+    const employee = account?.employeeId ?? NO_ACCOUNT;
+    const [row] = rows<{ counts: { organizations: number; reports: number } | null }>(
+      await tx.execute(sql`SELECT public.f648_relation_counts(${tenant.tenantId}::uuid, ${employee}::uuid, ${day}::date)
+        AS counts`),
+    );
+    const counts = row?.counts;
+    // DEC-1219：真实负责人和保留空键均走相同深度。拒绝时只用计数，永不读取组织成员页。
+    const managerActive = !!account && !!counts && (counts.organizations > 0 || counts.reports > 0);
+    const canView = await authorizeInTransaction(deps.authorize, tx, { managerActive })({
       ...subject,
       action: 'object.view',
       resource: PERSONNEL_OBJECT,
       fields: [],
     });
-    const allowed = canView && userId !== null;
+    const allowed = canView && account !== null;
     const resolveFor = allowed ? subject : { ...subject, userId: NO_ACCOUNT };
-    // 没有可用账号时授权器在占位账号上提前返回，少做了“有账号无查看权”路径上的负责人身份读取；补齐（第 6 轮 P2-4）
-    if (userId === null)
-      await readManagerIdentityAsPlaceholder(
-        tx,
-        { tenantId: tenant.tenantId, userId: NO_ACCOUNT, asOf: tenantLocalDate(deps.clock(), tenant.timezone) },
-        NO_ACCOUNT,
-      );
     const resolved = await resolveModuleScopeInTransaction(deps, resolveFor, tx, PERSONNEL_OBJECT, LIST_PAGE);
     return allowed ? resolved : null;
   });

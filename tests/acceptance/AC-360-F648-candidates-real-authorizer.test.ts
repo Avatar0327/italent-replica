@@ -79,6 +79,7 @@ type Probe = {
   text: string;
   queries: number;
   tables: string[];
+  modelReads: number;
   /** 各表在这次请求里的实际读取行数（仅 bulk > 0 时量）。 */
   work: Record<string, number>;
 };
@@ -133,6 +134,10 @@ async function probe(
     text,
     queries: counter.count() - before,
     tables: tablesOf(counter.statements().slice(from)),
+    modelReads: counter
+      .statements()
+      .slice(from)
+      .filter((statement) => /\bpublic\.f648_relation_counts\(/.test(statement)).length,
     work: bulk > 0 ? (await workload(testDb().db, w.tenantId, counter.calls().slice(from))).rows : {},
   };
 }
@@ -202,7 +207,7 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
     expect(overLimit.queries, '语句条数与无账号对照相同').toBe(control.queries);
   }, 120_000);
 
-  it('读表清单：没有可用账号的各种情形与“有账号无查看权”读到同一组表（负责人身份、组织版本、当前任职都读），不比耗时', async () => {
+  it('读表清单：没有可用账号的各种情形与“有账号无查看权”同读当日模型、同一组配置表', async () => {
     const reference = await probe('无查看权', 'f648rk', revokeView(false));
     const noAccount = await probe('无账号', 'f648rl', (w, s) =>
       withTenant(w.db, w.tenantId, (tx) =>
@@ -228,11 +233,13 @@ describe('F-648 P2-4 真实授权器：没有候选的各种情形同状态、�
     const late = await probe('晚挂接', 'f648ro', async (w, s, userId) => withScope(w, userId, s.alpha.id), {
       fresh: false,
     });
-    // 参照组自己要真的读了这三类表，否则“相等”可能是两边都没读（对照有效性）
-    for (const table of ['org_versions', 'employment_timeline', 'permission_user_person_links'])
-      expect(reference.tables, `有账号无查看权应读 ${table}`).toContain(table);
-    for (const p of [noAccount, left, disabled, late])
+    // DEC-1219：保留非空对照与逐表相等，改为验证两路确实使用新模型且没有关系历史读取。
+    expect(reference.tables).toContain('permission_user_person_links');
+    for (const p of [reference, noAccount, left, disabled, late]) {
+      expect(p.modelReads, `${p.name}：同一读模型调用（语句计数器双重记录）`).toBe(2);
+      expect(p.tables.filter((table) => WORK_TABLES.some((name) => table === name))).toEqual([]);
       expect(p.tables, `${p.name}与有账号无查看权读到的表集合应一致`).toEqual(reference.tables);
+    }
   }, 180_000);
 
   const unlink = (w: World360, s: Scene) =>

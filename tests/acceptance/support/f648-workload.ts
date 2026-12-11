@@ -102,7 +102,9 @@ export async function workload(
 
 /** 捕获真实事务中的首次候选扫描。请求先读再回放可能跳过先前已经识别为死亡的条目。 */
 export const isManagerCandidate = (call: Call) =>
-  /^\s*(?:select|with)\b[\s\S]*?\bfrom\s+(org_charge_spans|employment_manager_spans)\b/i.test(call.sql);
+  /^\s*(?:select|with)\b[\s\S]*?(?:\bfrom\s+(?:org_charge_spans|employment_manager_spans)\b|\bpublic\.f648_relation_counts\()/i.test(
+    call.sql,
+  );
 
 const deniedRead = (error: unknown) =>
   [(error as { code?: string }).code, (error as { cause?: { code?: string } }).cause?.code].includes('42501');

@@ -8,11 +8,13 @@ import type { Db } from '@italent/db';
 
 type Wrapped = object;
 type SqlCall = { sql: string; params: unknown[] };
+type Observer = {
+  matches: (call: SqlCall) => boolean;
+  plan?: (raw: unknown) => void;
+  result?: (call: SqlCall, raw: unknown) => void;
+};
 
-export function countStatements(
-  db: Db,
-  observe?: { matches: (call: SqlCall) => boolean; plan: (raw: unknown) => void },
-) {
+export function countStatements(db: Db, observe?: Observer) {
   let count = 0;
   const texts: string[] = [];
   const calls: SqlCall[] = [];
@@ -36,18 +38,22 @@ export function countStatements(
                 const member = Reflect.get(statement, name, statement);
                 if (name !== 'execute' || typeof member !== 'function') return member;
                 return async (...parameters: unknown[]) => {
-                  const explain = value.call(
-                    target,
-                    {
-                      ...call,
-                      sql: `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${call.sql}`,
-                    },
-                    undefined,
-                    undefined,
-                    false,
-                  );
-                  observe.plan(await explain.execute(...parameters));
-                  return member.apply(statement, parameters);
+                  if (observe.plan) {
+                    const explain = value.call(
+                      target,
+                      {
+                        ...call,
+                        sql: `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${call.sql}`,
+                      },
+                      undefined,
+                      undefined,
+                      false,
+                    );
+                    observe.plan(await explain.execute(...parameters));
+                  }
+                  const result = await member.apply(statement, parameters);
+                  observe.result?.(call, result);
+                  return result;
                 };
               },
             });

@@ -777,8 +777,8 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         // 各种“没有候选”的情形（没有账号、移出租户、停用、晚挂接、范围为空）走同一条路径：账号核对、范围解析、
         // 候选查询的次数与顺序都一样，只是谓词为 FALSE，响应与耗时都不泄露是哪一种。
         const q = c.req.query('q')?.trim() ?? '';
-        const userId = await confirmerAccount(tx, entry.tenant, link);
-        const scope = (await confirmerCandidateFilter(tx, deps, entry.tenant, userId, sql`p`)) ?? sql`FALSE`;
+        const account = await confirmerAccount(tx, entry.tenant, link);
+        const scope = (await confirmerCandidateFilter(tx, deps, entry.tenant, account, sql`p`)) ?? sql`FALSE`;
         const items = rows<{ id: string; name: string; department: string | null; position: string | null }>(
           await tx.execute(sql`SELECT p.id, p.name, p.department, p.position FROM survey360_people p
           WHERE ${scope} AND p.name ILIKE ${`%${q}%`} ORDER BY p.name, p.id LIMIT 50`),

@@ -92,13 +92,18 @@ export async function loadGrantedObjectPermissions(
   userId: string,
   objectCode?: string,
   managerQuery?: ManagerQuery,
+  managerActive?: boolean,
 ): Promise<GrantedObjectPermission[]> {
   const profileIds = await loadActiveProfileIds(tx, userId);
   let defaults: GrantedObjectPermission[] = [];
-  if (managerQuery && (await managerIdentity(tx, managerQuery)).active) {
-    const profileId = await managerProfileId(tx, managerQuery.tenantId);
-    if (profileId) profileIds.push(profileId);
-    else defaults = defaultManagerPermissions().filter((p) => !objectCode || p.objectCode === objectCode);
+  if (managerQuery) {
+    const active = managerActive ?? (await managerIdentity(tx, managerQuery)).active;
+    // 确认链接的真实和占位授权都点读同一租户的负责人身份配置。
+    const profileId = active || managerActive !== undefined ? await managerProfileId(tx, managerQuery.tenantId) : null;
+    if (active) {
+      if (profileId) profileIds.push(profileId);
+      else defaults = defaultManagerPermissions().filter((p) => !objectCode || p.objectCode === objectCode);
+    }
   }
   if (profileIds.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
   const permissions = await loadObjectPermissionRows(tx, profileIds, objectCode);
@@ -120,9 +125,10 @@ export async function loadSubject(
   userId: string,
   objectCode?: string,
   managerQuery?: ManagerQuery,
+  managerActive?: boolean,
 ): Promise<PermissionSubject> {
   const adminRoles = await loadAdminRoles(tx, userId);
-  const objectPermissions = await loadGrantedObjectPermissions(tx, userId, objectCode, managerQuery);
+  const objectPermissions = await loadGrantedObjectPermissions(tx, userId, objectCode, managerQuery, managerActive);
   // DEC-503：企业设置层的系统管理员在评定三个字典上有完整功能权限（“看全部”由 scope-resolver 同一份清单给出）；
   // 只限这三个对象，不是对业务对象的隐式管理员旁路。
   if (adminRoles.includes('system_admin'))
