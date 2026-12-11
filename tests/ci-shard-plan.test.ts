@@ -205,16 +205,22 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
   const UNSUPPORTED_NAME_CODES = new Set(['EILSEQ', 'EINVAL']);
   const isUnsupportedName = (e: unknown) => UNSUPPORTED_NAME_CODES.has((e as NodeJS.ErrnoException | null)?.code ?? '');
 
+  /** 建夹具用到的两步文件系统操作；默认走真实 fs，对照测试注入故障（同一错误码、不同发生位置）。 */
+  const realOps = {
+    mkdir: (dir: string) => void mkdirSync(dir, { recursive: true }),
+    write: (file: string) => writeFileSync(file, body),
+  };
+
   /**
-   * 造含控制字符文件名的夹具。临时目录与其余夹具文件的创建错误直接抛出；
+   * 造含控制字符文件名的夹具。临时目录、父目录与其余夹具文件的创建错误直接抛出；
    * 只有“目标文件名本身”创建失败且错误码是 EILSEQ / EINVAL 时返回 null，由用例调用 skip(reason)（不得 return 空绿）。
    */
-  function controlNameFixture(name: string): string | null {
+  function controlNameFixture(name: string, ops = realOps): string | null {
     const root = makeFixture();
     const target = path.join(root, name);
     try {
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, body);
+      ops.mkdir(path.dirname(target));
+      ops.write(target);
     } catch (e) {
       if (isUnsupportedName(e)) return null;
       throw e;
@@ -241,6 +247,21 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
         if (saved === undefined) delete process.env.TMPDIR;
         else process.env.TMPDIR = saved;
       }
+    });
+
+    describe('同一错误码，发生在父目录创建 vs 目标文件写入，结果不同（Sol r4 P2）', () => {
+      const fail = (code: string) => () => {
+        throw Object.assign(new Error('注入故障'), { code });
+      };
+      const name = 'tests/ci-nl-probe.test.ts\nci-nl-suffix.test.ts';
+
+      it.each(['EINVAL', 'EILSEQ'])('父目录创建注入 %s：属于夹具故障，抛错而不是返回 null', (code) => {
+        expect(() => controlNameFixture(name, { ...realOps, mkdir: fail(code) })).toThrow(/注入故障/);
+      });
+
+      it.each(['EINVAL', 'EILSEQ'])('目标文件写入注入 %s：才是“不支持该文件名”，返回 null', (code) => {
+        expect(controlNameFixture(name, { ...realOps, write: fail(code) })).toBeNull();
+      });
     });
 
     it('目标文件创建失败但原因不是“不支持该文件名”（父路径是普通文件，ENOTDIR / EEXIST）：抛错', () => {
