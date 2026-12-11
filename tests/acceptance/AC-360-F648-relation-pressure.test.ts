@@ -280,8 +280,10 @@ for (const [kind, reports] of [
           allowed: boolean;
         }[];
         if (!role!.allowed) return skip('只用普通角色 app_owner 走实际租户事务');
-        const [settings] = (await db.execute(sql`SELECT current_setting('server_version_num')::int / 10000 AS major,
-      current_setting('enable_seqscan') AS seqscan, current_setting('autovacuum') AS maintenance`)) as unknown as object[];
+        const settingsQuery = sql`
+          SELECT current_setting('server_version_num')::int / 10000 AS major,
+            current_setting('enable_seqscan') AS seqscan, current_setting('autovacuum') AS maintenance`;
+        const [settings] = (await db.execute(settingsQuery)) as unknown as object[];
         expect(settings).toEqual({ major: 16, seqscan: 'on', maintenance: 'off' });
         const fixture = await deniedScene(reports, db);
         const zero = await measurePair(fixture, true);
