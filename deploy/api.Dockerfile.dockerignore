@@ -6,4 +6,4 @@
 **/dist
 .dev_inputs
 .dev_result.md
-secrets
+**/secrets

@@ -6,8 +6,23 @@ upstream italent_api {
     server 127.0.0.1:3000;
 }
 
-# 360 登录接口代理限速（手册 §6.3）：每分钟 300 次，突发 600，超限回 429
-limit_req_zone $remote_addr zone=italent_login:10m rate=300r/m;
+# 360 登录接口代理限速（手册 §6.3）：每分钟 300 次，突发 600，超限回 429。
+# 限频键沿用应用里的地址聚合口径（apps/api/src/modules/survey360/client-ip.ts）：IPv4 按地址本身，
+# IPv4-mapped（::ffff:a.b.c.d）按其 IPv4，IPv6 按 /64（取前 4 组，压缩写法补 0）。
+# 认不出的写法键为空（含十六进制写法的 IPv4-mapped，如 ::ffff:c000:207；Linux 的 $remote_addr 对它输出点分写法）：nginx 不对空键计数，由应用内的 §6.3 限频兜底，不会把所有人并进一个桶。
+map $remote_addr $italent_client_bucket {
+    default "";
+    "~^(?<v4>\d+\.\d+\.\d+\.\d+)$"                                                   $v4;
+    "~^::ffff:(?<v4>\d+\.\d+\.\d+\.\d+)$"                                            $v4;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4}):(?<d>[0-9a-f]{1,4}):"  $a:$b:$c:$d::/64;
+    "~^::ffff:"                                                                            "";
+    "~^::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$"                                       0:0:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$"                    $a:0:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:$c:0::/64;
+}
+
+limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m;
 
 server {
     listen 80;
@@ -38,14 +53,26 @@ server {
 
     root /usr/share/nginx/html;
 
-    # 登录接口单独限速；不要把请求体和 x-survey360-* 请求头写进代理日志（手册 §6.3）
+    # 登录接口单独限速；不要把请求体和 x-survey360-* 请求头写进代理日志（手册 §6.3）。
+    # 代理自己限出的 429 接到下面的命名 location，带 Retry-After 与 REQUEST_RATE_LIMITED；
+    # 上游 API 返回的 429 不经 error_page（不开 proxy_intercept_errors），原样透传。
     location = /api/survey360/portal/login {
         limit_req zone=italent_login burst=600 nodelay;
+        error_page 429 = @italent_rate_limited;
         proxy_pass http://italent_api;
     }
 
     location /api/ {
         proxy_pass http://italent_api;
+    }
+
+    # 与 API 的 REQUEST_RATE_LIMITED 同形（apps/api 的 portal.ts）：整数秒 Retry-After，机器可读错误码。
+    # 本层写了 add_header，上层的 HSTS 不再继承，所以这里重复写一次。
+    location @italent_rate_limited {
+        default_type application/json;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Retry-After 1 always;
+        return 429 '{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}';
     }
 
     # 单页应用：未知路径回退 index.html

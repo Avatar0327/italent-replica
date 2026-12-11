@@ -1,16 +1,39 @@
 /**
  * 甲-3b（v1.0 必须·部署形态余项）：生产部署形态的样例文件与手册 §2.6 的静态核对。
- * 作用对象：复刻系统。不起容器、不连真实云：只核对 deploy/ 下样例与手册文字是否满足卡片要求——
- * - AC-DEP-jia3b-01 Dockerfile 非 root、不 COPY .env、终态只带 apps/api 的 dist 与 assets；
- * - AC-DEP-jia3b-02 代理样例含 301、HSTS、覆盖 X-Forwarded-For、/api 转发、单页回退、前端与 API 同域；
- * - AC-DEP-jia3b-03 单机守护单元与 compose 的机密注入方式（环境文件 / Secret），样例里不写值；
- * - AC-DEP-jia3b-04 样例与手册里出现的环境变量键名都在 .env.example 里；
- * - AC-DEP-jia3b-05 手册 §2.6：拓扑、域名要求、全部机密键的用途 / 丢失后果 / 轮换做法、引用的文件都存在。
+ * 作用对象：复刻系统。不起容器、不连真实云：只核对 deploy/ 下样例与手册文字是否满足卡片要求。
+ * 断言一律按“生效指令”判（续行、JSON 形式 COPY、多键赋值、后写覆盖前写、子 location 覆盖父级头），
+ * 分析器在 support/deploy-samples.ts；每个审查给出的反例都以“改一处样例文本”的方式加进回归，必须被判红：
+ * - AC-DEP-jia3b-01 Dockerfile：非 root、不带 .env、构建上下文挡住机密、终态不含工作区源码与测试；
+ * - AC-DEP-jia3b-02 nginx：301、HSTS、覆盖 X-Forwarded-For、同域、登录限频的 429 契约与地址聚合口径；
+ * - AC-DEP-jia3b-03 systemd 与 compose：机密只走环境文件 / Secret、Secret 源文件在仓库外、所有服务的键；
+ * - AC-DEP-jia3b-04 环境文件模板能过真实的 360 密钥解析、键名都在 .env.example、仓库未跟踪 .env；
+ * - AC-DEP-jia3b-05 手册 §2.6：拓扑、域名、容器空库初始化、机密清单、已知限制。
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { clientBucket } from '../../apps/api/src/modules/survey360/client-ip.js';
+import { parseCredentialConfig } from '../../apps/api/src/modules/survey360/credential-config.js';
+import {
+  SECRET_PATHS,
+  composeProblems,
+  dockerfileProblems,
+  dockerignorePatterns,
+  dockerignored,
+  evalMap,
+  mapRules,
+  nginxProblems,
+  parseCompose,
+  parseNginx,
+  pruneRun,
+  unitProblems,
+} from './support/deploy-samples.js';
 
 const root = new URL('../../', import.meta.url);
+const repoRoot = resolve(root.pathname);
 const read = (path: string): string => readFileSync(new URL(path, root), 'utf8');
 const exists = (path: string): boolean => existsSync(new URL(path, root));
 
@@ -21,23 +44,8 @@ const UNIT = 'deploy/italent-api.service';
 const NGINX = 'deploy/nginx.conf.example';
 const SAMPLES = [DOCKERFILE, DOCKERIGNORE, COMPOSE, UNIT, NGINX];
 
-/** 去掉整行注释与空行，核对只看真正生效的指令（注释里写“不要 COPY .env”不应误判）。 */
-const effective = (text: string): string[] =>
-  text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('#'));
-
-/** compose 里某个服务的原始文本块（按缩进切，trim 后的行丢了层级，不能用来判断归属）。 */
-function serviceBlock(text: string, name: string): string[] {
-  const rows = text.split('\n');
-  const start = rows.findIndex((row) => row === `  ${name}:`);
-  if (start < 0) return [];
-  const end = rows.findIndex((row, index) => index > start && /^( {0,2})\S/.test(row) && !row.startsWith('   '));
-  return rows.slice(start + 1, end < 0 ? undefined : end);
-}
-
 const exampleKeys = new Set([...read('.env.example').matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]!));
+const appKeys = new Set([...exampleKeys, 'NODE_ENV', 'PORT']);
 
 const manualText = read('docs/06_部署/01_部署运行手册.md');
 const sectionStart = manualText.search(/^### 2\.6 生产部署形态/m);
@@ -48,170 +56,407 @@ const section = (() => {
   return manualText.slice(sectionStart, next < 0 ? undefined : sectionStart + 3 + next);
 })();
 
+/** 把样例文本里的一处改掉；找不到要改的原文就报错，防止反例用例因为原文变了而空转通过。 */
+function mutate(text: string, from: string | RegExp, to: string): string {
+  const out = text.replace(from, to);
+  if (out === text) throw new Error(`反例没有命中样例原文：${String(from)}`);
+  return out;
+}
+const flagged = (problems: string[], word: string): boolean => problems.some((p) => p.includes(word));
+
 describe('AC-DEP-jia3b-01 / API 的 Dockerfile', () => {
+  const docker = read(DOCKERFILE);
+  const ignore = read(DOCKERIGNORE);
+  const check = (d = docker, i = ignore): string[] => dockerfileProblems(d, i, appKeys);
+
   it('样例文件都在 deploy/ 下', () => {
     expect(SAMPLES.filter((path) => !exists(path))).toEqual([]);
   });
 
-  const lines = (): string[] => effective(read(DOCKERFILE));
-  const finalStage = (): string[] => {
-    const all = lines();
-    const last = all.map((line, index) => (/^FROM\s/i.test(line) ? index : -1)).filter((i) => i >= 0);
-    return all.slice(last.at(-1) ?? 0);
-  };
-
-  it('终态镜像以非 root 用户运行（最后一条 USER 不是 root / 0）', () => {
-    const users = finalStage().filter((line) => /^USER\s/i.test(line));
-    expect(users.length).toBeGreaterThan(0);
-    expect(users.at(-1)).not.toMatch(/^USER\s+(root|0)(:|\s|$)/i);
+  it('生效指令全部合规：非 root、不带 .env、终态只从构建阶段拷、键都在 .env.example、入口与探针在', () => {
+    expect(check()).toEqual([]);
   });
 
-  it('任何阶段都不 COPY / ADD .env*；构建上下文的忽略文件把 .env* 排除在外', () => {
-    const copies = lines().filter((line) => /^(COPY|ADD)\s/i.test(line));
-    expect(copies.length).toBeGreaterThan(0);
-    expect(copies.filter((line) => /(^|[\s/])\.env/.test(line))).toEqual([]);
-    expect(effective(read(DOCKERIGNORE))).toEqual(expect.arrayContaining(['.env*']));
+  it('构建上下文：.env 与机密目录在任何位置都被 .dockerignore 挡住，忽略文件按 <Dockerfile>.dockerignore 命名', () => {
+    const patterns = dockerignorePatterns(ignore);
+    expect(SECRET_PATHS.filter((path) => !dockerignored(patterns, path))).toEqual([]);
+    expect(DOCKERIGNORE).toBe(`${DOCKERFILE}.dockerignore`);
   });
 
-  it('终态只从构建阶段拷 apps/api 的 dist、assets 与运行依赖，不拷源码与整个仓库', () => {
-    const copies = finalStage().filter((line) => /^COPY\s/i.test(line));
-    expect(copies.length).toBeGreaterThan(0);
-    for (const line of copies) expect(line, line).toMatch(/^COPY\s+--from=\S+\s/i);
-    const targets = copies.map((line) => line.split(/\s+/).at(-1)!);
-    expect(targets).toEqual(expect.arrayContaining(['/app/apps/api/dist', '/app/apps/api/assets']));
-    expect(copies.filter((line) => /\bsrc\b|\s\.\s|\s\/app\/?$/.test(line))).toEqual([]);
+  describe('反例（审查给出的写法，必须判红）', () => {
+    it('续行写的 USER root', () => {
+      expect(flagged(check(mutate(docker, 'USER node', 'USER node\nUSER \\\n    root')), 'USER')).toBe(true);
+    });
+
+    it('JSON 形式的 COPY 拷 .env', () => {
+      expect(flagged(check(mutate(docker, 'COPY . .', 'COPY . .\nCOPY [".env", "/app/.env"]')), '拷环境文件')).toBe(
+        true,
+      );
+    });
+
+    it('.dockerignore 重新包含 .env 之后，COPY . . 会把它带进上下文', () => {
+      expect(flagged(check(docker, `${ignore}\n!.env\n`), '构建上下文会带入 .env')).toBe(true);
+    });
+
+    it('.dockerignore 只写根目录的 secrets，挡不住 deploy/secrets', () => {
+      expect(flagged(check(docker, mutate(ignore, '**/secrets', 'secrets')), 'deploy/secrets')).toBe(true);
+    });
+
+    it('多键 ENV：夹带不在 .env.example 的键，或给机密键赋值', () => {
+      const unknown = mutate(docker, 'ENV PORT=3000', 'ENV PORT=3000 FOO_BAR=1');
+      expect(flagged(check(unknown), 'FOO_BAR')).toBe(true);
+      const secret = mutate(
+        docker,
+        'ENV NODE_ENV=production',
+        'ENV NODE_ENV=production \\\n    SURVEY360_THROTTLE_KEY=x',
+      );
+      expect(flagged(check(secret), '机密键')).toBe(true);
+      expect(
+        flagged(check(mutate(docker, 'ENV PORT=3000', 'ENV PORT 3000\nENV DB_PASSWORD hunter2')), 'DB_PASSWORD'),
+      ).toBe(true);
+      expect(flagged(check(mutate(docker, 'ENV PORT=3000', 'ENV PORT=3000\nARG API_TOKEN')), 'API_TOKEN')).toBe(true);
+    });
+
+    it('终态直接从构建上下文拷，或用 ADD 取远程文件', () => {
+      const final = mutate(docker, 'USER node', 'COPY . /app\nUSER node');
+      expect(flagged(check(final), '终态阶段从构建上下文直接拷')).toBe(true);
+      expect(
+        flagged(check(mutate(docker, 'USER node', 'ADD https://example.com/x.tgz /app\nUSER node')), '远程文件'),
+      ).toBe(true);
+    });
+
+    it('终态丢了存活探针或入口', () => {
+      expect(flagged(check(mutate(docker, '/healthz', '/health')), '探针')).toBe(true);
+      expect(flagged(check(mutate(docker, 'dist/server.js', 'dist/other.js')), '入口')).toBe(true);
+    });
   });
 
-  it('镜像里不写机密：没有 ENV / ARG 给机密键赋值，不用 ADD 取远程文件', () => {
-    const lineSet = lines();
-    expect(
-      lineSet.filter((line) => /^(ENV|ARG)\s+\S*(SECRET|PASSWORD|KEY|DATABASE_URL)\S*\s*=?\s*\S+/i.test(line)),
-    ).toEqual([]);
-    expect(lineSet.filter((line) => /^ADD\s+https?:/i.test(line))).toEqual([]);
-  });
+  describe('工作区依赖收窄（终态不带 @italent/* 的源码与测试）', () => {
+    const dirs: string[] = [];
+    afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-  it('入口是生产进程 node apps/api/dist/server.js，且带存活探针 /healthz', () => {
-    const text = finalStage().join('\n');
-    expect(text).toMatch(/^(CMD|ENTRYPOINT)\s.*dist\/server\.js/m);
-    expect(text).toContain('/healthz');
+    /** 按 pnpm deploy --legacy 的真实布局造夹具：.pnpm 里是注入的包副本，node_modules/@italent 下是软链。 */
+    function fixture(extra: (pkgDir: string) => void = () => {}): string {
+      const out = mkdtempSync(join(tmpdir(), 'jia3b-prune-'));
+      dirs.push(out);
+      const pkg = join(out, 'node_modules/.pnpm/@italent+domain@file+packages+domain/node_modules/@italent/domain');
+      for (const sub of ['src/a', 'dist']) mkdirSync(join(pkg, sub), { recursive: true });
+      writeFileSync(join(pkg, 'src/index.ts'), 'export {};\n');
+      writeFileSync(join(pkg, 'src/a/x.test.ts'), 'export {};\n');
+      writeFileSync(join(pkg, 'dist/index.js'), 'export {};\n');
+      writeFileSync(join(pkg, 'package.json'), '{}');
+      writeFileSync(join(pkg, 'tsconfig.json'), '{}');
+      mkdirSync(join(out, 'node_modules/@italent'), { recursive: true });
+      symlinkSync(pkg, join(out, 'node_modules/@italent/domain'));
+      // 第三方依赖自带的 src 与测试（真实输出里有上千个）不是工作区源码，收窄命令不能因此失败。
+      const vendor = join(out, 'node_modules/.pnpm/left-pad@1.0.0/node_modules/left-pad');
+      mkdirSync(join(vendor, 'src'), { recursive: true });
+      writeFileSync(join(vendor, 'src/index.js'), 'export {};\n');
+      writeFileSync(join(vendor, 'src/index.test.js'), 'export {};\n');
+      mkdirSync(join(out, 'dist'), { recursive: true });
+      mkdirSync(join(out, 'assets'), { recursive: true });
+      extra(pkg);
+      return out;
+    }
+    const run = (out: string): number => {
+      const script = pruneRun(docker);
+      expect(script, '构建阶段要有收窄工作区依赖的 RUN').toBeDefined();
+      try {
+        execFileSync('sh', ['-c', script!.replaceAll('/out', out)], { stdio: 'pipe' });
+        return 0;
+      } catch (error) {
+        return (error as { status: number }).status;
+      }
+    };
+
+    it('执行 Dockerfile 里的收窄命令后：src、tsconfig 没了，dist 与 package.json 在，且没有任何 *.test.* 与 src 文件', () => {
+      const out = fixture();
+      expect(run(out)).toBe(0);
+      const pkg = join(out, 'node_modules/@italent/domain');
+      expect(existsSync(join(pkg, 'src'))).toBe(false);
+      expect(existsSync(join(pkg, 'tsconfig.json'))).toBe(false);
+      expect(existsSync(join(pkg, 'dist/index.js'))).toBe(true);
+      expect(existsSync(join(pkg, 'package.json'))).toBe(true);
+    });
+
+    it('API 自己的 dist 里混进测试文件时同样失败', () => {
+      const out = fixture();
+      writeFileSync(join(out, 'dist/leak.test.js'), 'export {};\n');
+      expect(run(out)).not.toBe(0);
+    });
+
+    it('收窄之后仍有测试文件（例如混进 dist）时，构建阶段失败而不是悄悄带进终态', () => {
+      const out = fixture((pkg) => writeFileSync(join(pkg, 'dist/leak.test.js'), 'export {};\n'));
+      expect(run(out)).not.toBe(0);
+    });
   });
 });
 
 describe('AC-DEP-jia3b-02 / 反向代理样例（nginx）', () => {
-  const conf = (): string => effective(read(NGINX)).join('\n');
+  const nginx = read(NGINX);
 
-  it('http 只做 301 跳转到 https，并配 HSTS', () => {
-    expect(conf()).toMatch(/listen\s+80\b/);
-    expect(conf()).toMatch(/return\s+301\s+https:\/\/\$host\$request_uri/);
-    expect(conf()).toMatch(/add_header\s+Strict-Transport-Security\s+"max-age=\d+[^"]*"\s+always/);
+  it('生效配置合规：301、HSTS、覆盖 X-Forwarded-For、/api 转发、单页回退、同域、无 CORS、登录限频契约', () => {
+    expect(nginxProblems(nginx)).toEqual([]);
   });
 
-  it('TLS 在代理终止，证书路径是占位，不含真实证书', () => {
-    expect(conf()).toMatch(/listen\s+443\s+ssl/);
-    expect(conf()).toMatch(/ssl_certificate\s+\/etc\/ssl\/italent\/fullchain\.pem/);
-    expect(conf()).toMatch(/ssl_certificate_key\s+\/etc\/ssl\/italent\/privkey\.pem/);
-    expect(read(NGINX)).not.toMatch(/BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE)/);
+  it('证书路径是占位，不含真实证书', () => {
+    expect(nginx).toMatch(/ssl_certificate\s+\/etc\/ssl\/italent\/fullchain\.pem/);
+    expect(nginx).toMatch(/ssl_certificate_key\s+\/etc\/ssl\/italent\/privkey\.pem/);
+    expect(nginx).not.toMatch(/BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE)/);
   });
 
-  it('覆盖（不是追加）X-Forwarded-For；保留 Host，使同源校验按浏览器地址比较', () => {
-    expect(conf()).toMatch(/proxy_set_header\s+X-Forwarded-For\s+\$remote_addr;/);
-    expect(conf()).not.toContain('$proxy_add_x_forwarded_for');
-    expect(conf()).toMatch(/proxy_set_header\s+Host\s+\$host;/);
+  describe('反例（必须判红）', () => {
+    const apiLocation = 'location /api/ {';
+    it('子 location 写了 proxy_set_header 后，父级的 X-Forwarded-For 覆盖整体失效', () => {
+      const bad = mutate(nginx, apiLocation, `${apiLocation}\n        proxy_set_header X-Request-Source web;`);
+      expect(flagged(nginxProblems(bad), 'x-forwarded-for')).toBe(true);
+    });
+
+    it('追加而不是覆盖 X-Forwarded-For，或不保留 Host', () => {
+      expect(
+        flagged(
+          nginxProblems(mutate(nginx, 'X-Forwarded-For $remote_addr', 'X-Forwarded-For $proxy_add_x_forwarded_for')),
+          'x-forwarded-for',
+        ),
+      ).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(mutate(nginx, 'proxy_set_header Host $host;', 'proxy_set_header Host $proxy_host;')),
+          'host',
+        ),
+      ).toBe(true);
+    });
+
+    it('子 location 写了 add_header 后，父级的 HSTS 失效', () => {
+      const bad = mutate(nginx, 'location / {', 'location / {\n        add_header Cache-Control no-store;');
+      expect(flagged(nginxProblems(bad), 'HSTS')).toBe(true);
+    });
+
+    it('80 端口不是 301，或 HSTS 缺 always，或出现 CORS 头', () => {
+      expect(flagged(nginxProblems(mutate(nginx, 'return 301', 'return 302')), '301')).toBe(true);
+      expect(flagged(nginxProblems(mutate(nginx, /(max-age=\d+[^"]*)" always/, '$1"')), 'HSTS')).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(
+            mutate(nginx, apiLocation, `${apiLocation}\n        add_header Access-Control-Allow-Origin *;`),
+          ),
+          'Access-Control',
+        ),
+      ).toBe(true);
+    });
+
+    it('登录限频：用原始 $remote_addr 作键、没有 429 契约、改写上游 429', () => {
+      expect(
+        flagged(nginxProblems(mutate(nginx, /limit_req_zone \$\w+/, 'limit_req_zone $remote_addr')), '限频键'),
+      ).toBe(true);
+      expect(flagged(nginxProblems(mutate(nginx, /\n\s*error_page 429 = @\w+;/, '')), '命名 location')).toBe(true);
+      expect(flagged(nginxProblems(mutate(nginx, /add_header Retry-After \d+ always;/, '')), 'Retry-After')).toBe(true);
+      expect(
+        flagged(
+          nginxProblems(mutate(nginx, '"code":"REQUEST_RATE_LIMITED"', '"code":"TOO_MANY"')),
+          'REQUEST_RATE_LIMITED',
+        ),
+      ).toBe(true);
+      const intercept = mutate(
+        nginx,
+        /(limit_req zone=\w+ burst=600 nodelay;)/,
+        '$1\n        proxy_intercept_errors on;',
+      );
+      expect(flagged(nginxProblems(intercept), '透传')).toBe(true);
+    });
   });
 
-  it('/api 转发后端，单页应用的未知路径回退 index.html，前端与 API 在同一个 server 块里（同域）', () => {
-    const text = conf();
-    expect(text).toMatch(/location\s+\/api\/\s*\{[^}]*proxy_pass\s+http:\/\/\S+;/);
-    expect(text).toMatch(/location\s+\/\s*\{[^}]*try_files\s+\$uri\s+\/index\.html;/);
-    const tlsBlocks = text.split(/server\s*\{/).filter((block) => /listen\s+443/.test(block));
-    expect(tlsBlocks).toHaveLength(1);
-    expect(tlsBlocks[0]).toMatch(/location\s+\/api\//);
-    expect(tlsBlocks[0]).toMatch(/location\s+\/\s*\{/);
-  });
+  describe('限频键沿用 §6.3 的地址聚合口径（与应用的 clientBucket 同结果）', () => {
+    const rules = mapRules(parseNginx(nginx), '$italent_client_bucket');
+    const peers = [
+      '192.0.2.7',
+      '198.51.100.200',
+      '::ffff:192.0.2.7',
+      '2001:db8:1:2:3:4:5:6',
+      '2001:db8:1:2::9',
+      '2001:db8:1:2::',
+      '2001:db8:1::9',
+      '2001:db8::1',
+      '2001:db8::',
+      '2001::5',
+      'fe80::1',
+      '::1',
+      '::',
+      '1:2:3::4',
+      '1:2:3:4::',
+    ];
 
-  it('不开 CORS：没有 Access-Control-* 头；§6.3 的登录接口代理限速（300 次 / 分，突发 600，429）在', () => {
-    expect(conf()).not.toMatch(/Access-Control-/i);
-    expect(conf()).toMatch(/limit_req_zone\s+\$remote_addr\s+zone=\w+:\d+m\s+rate=300r\/m;/);
-    expect(conf()).toMatch(/limit_req_status\s+429;/);
-    expect(conf()).toMatch(/location\s+=?\s*\/api\/survey360\/portal\/login\s*\{[^}]*limit_req\s+zone=\w+\s+burst=600/);
+    it('IPv4 按地址本身、IPv4-mapped 按 IPv4、IPv6 按 /64，与应用一致', () => {
+      expect(rules.length).toBeGreaterThanOrEqual(4);
+      for (const peer of peers) {
+        const expected = clientBucket({ peer, forwardedFor: undefined, trusted: [] });
+        expect(evalMap(rules, peer), peer).toBe(expected);
+      }
+    });
+
+    it('同一 /64 内的不同地址共用一个桶，不同 /64 不共用', () => {
+      expect(evalMap(rules, '2001:db8:1:2::9')).toBe(evalMap(rules, '2001:db8:1:2:aaaa:bbbb:cccc:dddd'));
+      expect(evalMap(rules, '2001:db8:1:2::9')).not.toBe(evalMap(rules, '2001:db8:1:3::9'));
+    });
+
+    it('认不出的写法键为空（nginx 不对空键限频，由应用内限频兜底），不会把所有人并进一个桶', () => {
+      for (const odd of ['::ffff:c000:207', '1::2:3:4:5:6', 'garbage']) expect(evalMap(rules, odd), odd).toBe('');
+    });
   });
 });
 
 describe('AC-DEP-jia3b-03 / 单机守护单元与 compose 的机密注入', () => {
-  it('systemd 单元：非 root 用户、机密只经 EnvironmentFile、不用 Environment= 写机密键', () => {
-    const unit = effective(read(UNIT));
-    expect(unit.some((line) => /^User=(?!root$)\S+/.test(line))).toBe(true);
-    expect(unit.some((line) => /^EnvironmentFile=\/etc\/italent\/\S+\.env$/.test(line))).toBe(true);
-    expect(unit.some((line) => /^NoNewPrivileges=true$/.test(line))).toBe(true);
-    expect(unit.some((line) => /^ExecStart=.*apps\/api\/dist\/server\.js/.test(line))).toBe(true);
-    const inline = unit.filter((line) => /^Environment=/.test(line));
-    expect(inline.filter((line) => /(SECRET|PASSWORD|KEY|DATABASE_URL)/.test(line))).toEqual([]);
+  const unit = read(UNIT);
+  const compose = read(COMPOSE);
+  const ignoreRules = dockerignorePatterns(read(DOCKERIGNORE));
+  const ctx = { repoRoot, composeDir: resolve(repoRoot, 'deploy'), allowedKeys: appKeys, ignorePatterns: ignoreRules };
+  const check = (text = compose): string[] => composeProblems(text, ctx);
+
+  it('systemd 单元：生效的 User 非 root、NoNewPrivileges、环境文件在 /etc/italent、键合规、ExecStart、IP 访问控制', () => {
+    expect(unitProblems(unit, appKeys)).toEqual([]);
   });
 
-  it('systemd 单元：API 默认监听所有网卡，用 IP 访问控制只放行本机与数据库主机（占位）', () => {
-    const unit = effective(read(UNIT));
-    expect(unit).toContain('IPAddressDeny=any');
-    expect(unit.some((line) => /^IPAddressAllow=.*localhost/.test(line))).toBe(true);
+  it('compose：所有服务的键合规、Secret 与 env_file 在仓库外、无内联机密、只有 proxy 发布端口', () => {
+    expect(check()).toEqual([]);
   });
 
-  it('compose：API 经 env_file 载入环境文件，数据库口令走 secrets 文件；没有内联的机密值', () => {
-    const compose = effective(read(COMPOSE)).join('\n');
-    expect(compose).toMatch(/env_file:/);
-    expect(compose).toMatch(/^secrets:/m);
-    expect(compose).toMatch(/POSTGRES_PASSWORD_FILE:\s*\/run\/secrets\//);
+  it('compose：PostgreSQL 带 max_locks_per_transaction=256（手册 §2.2），样例里没有口令与连接串', () => {
+    expect(compose).toContain('max_locks_per_transaction=256');
     expect(compose).not.toMatch(/^\s*POSTGRES_PASSWORD:/m);
-    expect(compose).not.toMatch(/(DATABASE_URL|SECRET|_KEY|_KEYS)\s*[:=]\s*\S*[A-Za-z0-9+/]{16,}/);
     expect(compose).not.toMatch(/postgres(ql)?:\/\/\S+:\S+@/);
   });
 
-  it('compose：PostgreSQL 带 max_locks_per_transaction=256（手册 §2.2），API 端口只在内部网络，不发布到宿主机', () => {
-    const compose = effective(read(COMPOSE)).join('\n');
-    expect(compose).toContain('max_locks_per_transaction=256');
-    const api = serviceBlock(read(COMPOSE), 'api');
-    expect(api.length).toBeGreaterThan(0);
-    expect(api.filter((row) => /^ {4}ports:/.test(row))).toEqual([]);
-    expect(compose).toMatch(/\bproxy:/);
+  it('compose：ops 一次性运维服务与 api 用各自的环境文件（迁移与运行凭据分离），不发布端口', () => {
+    const services = parseCompose(compose)['services'] as Record<string, Record<string, unknown>>;
+    expect(Object.keys(services)).toEqual(expect.arrayContaining(['db', 'api', 'proxy', 'ops']));
+    expect(services['ops']!['profiles']).toEqual(['ops']);
+    expect(services['ops']!['env_file']).toEqual(['/etc/italent/migrate.env']);
+    expect(services['api']!['env_file']).toEqual(['/etc/italent/api.env']);
+    expect(services['ops']!['networks']).toEqual(services['db']!['networks']);
+    expect(services['ops']!['ports']).toBeUndefined();
+  });
+
+  describe('反例（必须判红）', () => {
+    it('systemd：后写的 User=root / NoNewPrivileges=false 覆盖前面的合规值', () => {
+      expect(flagged(unitProblems(`${unit}\nUser=root\n`, appKeys), 'User')).toBe(false);
+      const bad = mutate(unit, 'NoNewPrivileges=true', 'NoNewPrivileges=true\nUser=root\nNoNewPrivileges=no');
+      const problems = unitProblems(bad, appKeys);
+      expect(flagged(problems, 'User')).toBe(true);
+      expect(flagged(problems, 'NoNewPrivileges')).toBe(true);
+    });
+
+    it('systemd：多键与续行的 Environment= 夹带未登记键或机密键', () => {
+      const multi = mutate(unit, 'Environment=PORT=3000', 'Environment=PORT=3000 "FOO_BAR=1"');
+      expect(flagged(unitProblems(multi, appKeys), 'FOO_BAR')).toBe(true);
+      const cont = mutate(unit, 'Environment=PORT=3000', 'Environment=PORT=3000 \\\n  SURVEY360_THROTTLE_KEY=x');
+      expect(flagged(unitProblems(cont, appKeys), '机密键')).toBe(true);
+    });
+
+    it('systemd：环境文件放进仓库目录，或被空赋值清空；IPAddressDeny 被清空', () => {
+      expect(
+        flagged(unitProblems(mutate(unit, '/etc/italent/api.env', '/opt/italent/.env'), appKeys), '环境文件'),
+      ).toBe(true);
+      expect(flagged(unitProblems(`${unit}\nEnvironmentFile=\n`, appKeys), 'EnvironmentFile')).toBe(false);
+      const reset = mutate(unit, 'IPAddressAllow=localhost', 'IPAddressAllow=localhost\nIPAddressDeny=');
+      expect(flagged(unitProblems(reset, appKeys), 'IPAddressDeny')).toBe(true);
+    });
+
+    it('compose：Secret 源文件放在构建上下文内（./secrets/…）', () => {
+      const bad = mutate(compose, /file: \S+pg_superuser_password/, 'file: ./secrets/pg_superuser_password');
+      expect(flagged(check(bad), '在仓库')).toBe(true);
+    });
+
+    it('compose：env_file 放在仓库内', () => {
+      expect(flagged(check(mutate(compose, /- \/etc\/italent\/api\.env/, '- ./api.env')), 'env_file')).toBe(true);
+    });
+
+    it('compose：db 用了 .env.example 没有、也不是镜像自带的键，或明文口令', () => {
+      const unknown = mutate(
+        compose,
+        'POSTGRES_PASSWORD_FILE:',
+        'POSTGRES_PASSWORD: hunter2\n      POSTGRES_PASSWORD_FILE:',
+      );
+      const problems = check(unknown);
+      expect(flagged(problems, '内联机密键 POSTGRES_PASSWORD')).toBe(true);
+      expect(flagged(problems, 'POSTGRES_PASSWORD 不在')).toBe(true);
+    });
+
+    it('compose：镜像自带键只对对应镜像放行（proxy 用 POSTGRES_PASSWORD_FILE 判红）', () => {
+      const bad = mutate(
+        compose,
+        /( proxy:\n {4}image: [^\n]+\n)/,
+        '$1    environment:\n      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password\n',
+      );
+      expect(flagged(check(bad), 'proxy：环境键 POSTGRES_PASSWORD_FILE')).toBe(true);
+    });
+
+    it('compose：api 的 environment 写成流式映射或 K=V 列表，夹带未登记键', () => {
+      const flow = mutate(
+        compose,
+        / {4}environment:\n {6}PORT: '3000'\n/,
+        "    environment: { PORT: '3000', FOO_BAR: x }\n",
+      );
+      expect(flagged(check(flow), 'FOO_BAR')).toBe(true);
+      const list = mutate(
+        compose,
+        / {4}environment:\n {6}PORT: '3000'\n/,
+        '    environment:\n      - PORT=3000\n      - FOO_BAR=1\n',
+      );
+      expect(flagged(check(list), 'FOO_BAR')).toBe(true);
+    });
+
+    it('compose：api / db 发布端口，或 api 的构建上下文不是仓库根', () => {
+      expect(
+        flagged(check(mutate(compose, /( api:\n)/, "$1    ports:\n      - '3000:3000'\n")), 'api：不应发布端口'),
+      ).toBe(true);
+      expect(flagged(check(mutate(compose, 'context: ..', 'context: .')), '构建上下文')).toBe(true);
+    });
+
+    it('compose：用 YAML 锚点绕开逐服务检查时，分析器直接报错而不是放过', () => {
+      expect(() => check(mutate(compose, 'services:', 'x-env: &env\n  FOO_BAR: x\nservices:'))).toThrow(/锚点/);
+    });
   });
 });
 
-describe('AC-DEP-jia3b-04 / 样例里的环境变量键名都在 .env.example 里', () => {
-  /** 样例里“给应用进程设置的变量”：Dockerfile ENV、systemd Environment=、compose api 的 environment、手册 §2.6 的 text 环境文件块。 */
-  function appKeys(): { source: string; key: string }[] {
-    const found: { source: string; key: string }[] = [];
-    for (const line of effective(read(DOCKERFILE))) {
-      const m = /^(?:ENV|ARG)\s+([A-Z][A-Z0-9_]*)[=\s]/.exec(line);
-      if (m) found.push({ source: DOCKERFILE, key: m[1]! });
-    }
-    for (const line of effective(read(UNIT))) {
-      const m = /^Environment="?([A-Z][A-Z0-9_]*)=/.exec(line);
-      if (m) found.push({ source: UNIT, key: m[1]! });
-    }
-    let inEnvironment = false;
-    for (const row of serviceBlock(read(COMPOSE), 'api')) {
-      if (/^ {4}\S/.test(row)) inEnvironment = /^ {4}environment:\s*$/.test(row);
-      const m = inEnvironment ? /^ {6}"?([A-Z][A-Z0-9_]*)"?\s*:/.exec(row) : null;
-      if (m) found.push({ source: COMPOSE, key: m[1]! });
-    }
-    for (const block of section.matchAll(/```text\n([\s\S]*?)```/g)) {
-      for (const m of block[1]!.matchAll(/^[ \t]*([A-Z][A-Z0-9_]*)=/gm))
-        found.push({ source: '手册 §2.6', key: m[1]! });
-    }
-    return found;
-  }
+describe('AC-DEP-jia3b-04 / 环境文件模板与键名', () => {
+  const texts = [...section.matchAll(/```text\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  const templateKeys = texts.flatMap((block) => [...block.matchAll(/^[ \t]*([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]!));
 
-  it('至少有若干键被核对到（防止解析退化成空集合而假通过）', () => {
-    const keys = appKeys().map((entry) => entry.key);
-    expect(keys.length).toBeGreaterThanOrEqual(6);
-    expect(keys).toEqual(expect.arrayContaining(['NODE_ENV', 'PORT']));
+  it('手册 §2.6 环境文件模板里的键都在 .env.example', () => {
+    expect(templateKeys.length).toBeGreaterThanOrEqual(8);
+    expect(templateKeys.filter((key) => !exampleKeys.has(key))).toEqual([]);
   });
 
-  it('每个键都在 .env.example', () => {
-    expect(appKeys().filter(({ key }) => !exampleKeys.has(key))).toEqual([]);
+  it('按模板的键填上匹配的占位值（版本 / kid 对得上），真实的 360 密钥解析在生产与开发模式都通过', () => {
+    const b64 = (): string => randomBytes(32).toString('base64');
+    const values: Record<string, string> = {
+      SURVEY360_CREDENTIAL_KEYS: `1:${b64()}`,
+      SURVEY360_CREDENTIAL_KEY_CURRENT: '1',
+      SURVEY360_THROTTLE_KEY: b64(),
+      SURVEY360_OUTBOX_KEYS: `k1:${b64()}`,
+      SURVEY360_OUTBOX_KEY_CURRENT: 'k1',
+    };
+    const env = Object.fromEntries(templateKeys.filter((key) => key in values).map((key) => [key, values[key]!]));
+    for (const lenient of [false, true])
+      expect(() => parseCredentialConfig(env, { lenient }), `lenient=${lenient}`).not.toThrow();
   });
 
-  it('env_file / EnvironmentFile 指向的是只存键值的环境文件，仓库里没有提交的 .env', () => {
-    expect(exists('.env')).toBe(false);
-    expect(exists('deploy/.env')).toBe(false);
+  it('模板缺 CURRENT 时真实解析器会拒绝（反例：证明上一条不是空转）', () => {
+    const env = { SURVEY360_CREDENTIAL_KEYS: `1:${randomBytes(32).toString('base64')}` };
+    expect(() => parseCredentialConfig(env, { lenient: true })).toThrow(/SURVEY360_CREDENTIAL_KEY_CURRENT/);
+  });
+
+  it('模板里 CURRENT 的占位写明与 KEYS 里的版本 / kid 对应', () => {
+    expect(texts.join('\n')).toMatch(/SURVEY360_CREDENTIAL_KEY_CURRENT=<[^>]*版本[^>]*>/);
+    expect(texts.join('\n')).toMatch(/SURVEY360_OUTBOX_KEY_CURRENT=<[^>]*kid[^>]*>/);
+  });
+
+  it('.env 是否被提交按 Git 跟踪状态判断（本地被忽略的 .env 不算）', () => {
+    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 })
+      .toString()
+      .split('\0')
+      .filter((path) => /(^|\/)\.env(\.(?!example$)[\w.-]+)?$/.test(path));
+    expect(tracked).toEqual([]);
   });
 });
 
@@ -242,6 +487,23 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
     expect(section).toContain('X-Forwarded-For');
   });
 
+  it('代理登录限频：写明 429 自带 Retry-After 与 REQUEST_RATE_LIMITED、/64 聚合、上游 429 原样透传', () => {
+    for (const word of ['REQUEST_RATE_LIMITED', 'Retry-After', '/64', '原样']) expect(section).toContain(word);
+  });
+
+  describe('容器形态的空库初始化路径', () => {
+    it('先起 db，再用接入同一网络的一次性运维进程执行 §2.3–§2.4，迁移与运行凭据用两份环境文件', () => {
+      expect(section).toContain('up -d db');
+      expect(section).toContain('--profile ops run --rm ops');
+      expect(section).toMatch(/一次性运维/);
+      expect(section).toMatch(/同一个 compose 网络/);
+      expect(section).toContain('migrate.env');
+      expect(section).toMatch(/api\.env[^\n]*(不|别)[^\n]*app_owner|app_owner[^\n]*(不|别)[^\n]*api\.env/);
+      expect(section).toContain('§2.3');
+      expect(section).toContain('§2.4');
+    });
+  });
+
   describe('机密键清单', () => {
     const secretKeys = [...exampleKeys].filter((key) => /(SECRET|KEYS?|DATABASE_URL)$/.test(key));
     const rows = new Map<string, string[]>();
@@ -268,9 +530,43 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
         expect(rows.get(key)![3], key).toContain('暂不支持在线轮换，更换须停机重签');
     });
 
+    it('outbox 旧 kid 的退役条件按 F-076 设计 §2.6：所有非终态行（含报告转发）处理完、终态密文清理后才可退役', () => {
+      const rotation = rows.get('SURVEY360_OUTBOX_KEYS')![3]!;
+      for (const word of ['非终态', 'awaiting_credential', 'pending', 'unknown', '报告转发', '终态', '清空', '泄露'])
+        expect(rotation, word).toContain(word);
+    });
+
     it('清单里不出现任何看起来像真实值的内容（base64 长串、连接串口令）', () => {
       expect(section).not.toMatch(/[A-Za-z0-9+/]{40,}={0,2}/);
       expect(section).not.toMatch(/postgres(ql)?:\/\/[^\s<:]+:(?!<)[^\s@<]+@/);
+    });
+  });
+
+  describe('已知限制', () => {
+    const limits = section.slice(Math.max(0, section.indexOf('#### 2.6.6')));
+
+    it('同源校验：限定为携带 HTTPS Origin 的浏览器写请求，并注明实测覆盖范围，仍标待决定', () => {
+      expect(limits).toMatch(/携带 HTTPS `?Origin`?/);
+      for (const word of ['头像', '附件', '人才模型图片', '适配器', '判定逻辑', '待'])
+        expect(limits, word).toContain(word);
+      expect(limits).not.toMatch(/写请求会被拒（实测/);
+    });
+
+    it('调度器说明按代码细分：只有开关 / 另有间隔键 / 电子签署随 API 启动；APP_DB_ROLE 属部署检查脚本', () => {
+      const groups: Record<string, string[]> = {
+        开关: ['CONTRACT_SCHEDULER', 'JOB_SEQUENCE_SYNC_SCHEDULER', 'REVIEW_GROUP_EXIT_SCHEDULER'],
+        间隔: [
+          'ATTACHMENT_CLEANUP_SCHEDULER',
+          'ATTACHMENT_CLEANUP_INTERVAL_MS',
+          'OFFER_SYNC_INTERVAL_MS',
+          'AUDIT_RETENTION_INTERVAL_MS',
+        ],
+      };
+      for (const keys of Object.values(groups)) for (const key of keys) expect(limits, key).toContain(key);
+      expect(limits).toMatch(/只有开关[^\n]*CONTRACT_SCHEDULER/);
+      expect(limits).toMatch(/另有间隔键[^\n]*ATTACHMENT_CLEANUP_INTERVAL_MS/);
+      expect(limits).toMatch(/电子签署[^\n]*随[^\n]*(API|进程)[^\n]*启动/);
+      expect(limits).toMatch(/APP_DB_ROLE[^\n]*(部署检查|check-deploy-target)/);
     });
   });
 
