@@ -280,7 +280,8 @@ describe('AC-AUTH-S1a1-03 安全事件 detail：按 kind 白名单键与受控�
 describe('AC-AUTH-S1a1-03b detail 校验与 standard_conforming_strings 无关（IMMUTABLE，R2 P2-2）', () => {
   // PG 专属：新开会话，首次执行校验时的 scs 取值不同，同一合法输入的结果必须相同。
   it.skipIf(testDbMode() !== 'pg')('两个新会话在 scs=on / off 下写入同一合法 passwordChangedAt 都成功', async () => {
-    const [{ name }] = rowsOf<{ name: string }>(await testDb().db.execute(sql`SELECT current_database() AS name`));
+    const rows = rowsOf<{ name: string }>(await testDb().db.execute(sql`SELECT current_database() AS name`));
+    const name = rows[0]!.name;
     for (const scs of ['on', 'off']) {
       const url = new URL(process.env.TEST_DATABASE_URL!);
       url.pathname = `/${name}`;
