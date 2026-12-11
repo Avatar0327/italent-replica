@@ -61,19 +61,25 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
 }
 
 export async function withOldSnapshot<T>(db: Db, run: () => Promise<T>) {
-  const opened = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  let announce!: () => void;
+  let release!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const holding = db.transaction(async (tx) => {
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     await tx.execute(sql`SELECT pg_current_snapshot()`);
-    opened.resolve();
-    await release.promise;
+    announce();
+    await released;
   });
-  await Promise.race([opened.promise, holding]);
+  await Promise.race([opened, holding]);
   try {
     return await run();
   } finally {
-    release.resolve();
+    release();
     await holding;
   }
 }
