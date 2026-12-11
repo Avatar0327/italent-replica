@@ -6,8 +6,11 @@ import { pathToFileURL } from 'node:url';
 
 // 去掉 ANSI 颜色后的行形如：“<时间戳>  ✓ tests/acceptance/AC-X.test.ts (16 tests) 17101ms”；失败文件以 ❯ / × 起头
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-// 毫秒值必须完整匹配到行尾：只允许 vitest --logHeapUsage 的“N MB heap used”后缀，其余尾随内容（375ms/s 等）都不认
-const LINE = /^\S+Z\s+(?:✓|❯|×)\s+(\S+\.test\.ts)\s+\([^)]*\)\s+(\d+)ms(?:\s+\d+ MB heap used)?$/;
+// 先认“形状”：时间戳 + 标记 + 测试文件路径 + (括号)，凡长这样的都是逐文件结果行，括号之后整段交给 DURATION 判；
+// 不能让“耗时不合法”的行因为没匹配上而被当成普通行丢掉（同一文件另有合法行时汇总数仍吻合，会静默写表）
+const RESULT_ROW = /^\S+Z\s+(?:✓|❯|×)\s+(\S+\.test\.ts)\s+\([^)]*\)(.*)$/;
+// 耗时段必须完整匹配：只允许 vitest --logHeapUsage 的“N MB heap used”后缀，其余尾随内容（375ms/s 等）都不认
+const DURATION = /^\s+(\d+)ms(?:\s+\d+ MB heap used)?$/;
 // 整个文件被跳过（如只在真 PG 上跑的 *-pg 文件在 PGlite 组）不打印耗时，只剩导入成本；记一个很小的名义值，
 // 免得它们落到“未登记文件按中位数估计”里被高估
 const SKIPPED = /^\S+Z\s+↓\s+(\S+\.test\.ts)\s+\(/;
@@ -28,8 +31,12 @@ export function parseVitestLog(text) {
   const out = {};
   for (const raw of text.split('\n')) {
     const line = raw.replace(ANSI, '').trimEnd();
-    const m = LINE.exec(line);
-    if (m) out[m[1]] = assertSafeMs((out[m[1]] ?? 0) + assertSafeMs(Number(m[2]), `${m[1]} 耗时`), `${m[1]} 累加耗时`);
+    const m = RESULT_ROW.exec(line);
+    if (m) {
+      const d = DURATION.exec(m[2]);
+      if (!d) throw new Error(`${m[1]} 结果行的耗时写法不认：${JSON.stringify(m[2].trim().slice(0, 40))}`);
+      out[m[1]] = assertSafeMs((out[m[1]] ?? 0) + assertSafeMs(Number(d[1]), `${m[1]} 耗时`), `${m[1]} 累加耗时`);
+    }
     const skipped = m ? null : SKIPPED.exec(line);
     if (skipped) out[skipped[1]] = (out[skipped[1]] ?? 0) + SKIPPED_MS;
   }
