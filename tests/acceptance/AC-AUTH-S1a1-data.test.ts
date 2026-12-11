@@ -4,6 +4,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  createPgDb,
   createTenant,
   createUser,
   exportTenantBackup,
@@ -13,17 +14,22 @@ import {
   withTenant,
 } from '@italent/db';
 import { tenantTables } from '../../packages/db/src/tenant-backup.js';
-import { pgErrorCode, useTestDb } from '@italent/testkit';
+import { pgErrorCode, testDbMode, useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { cmd } from './support/tenant-api.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 const rowsOf = <T>(v: unknown): T[] => (Array.isArray(v) ? v : (v as { rows: T[] }).rows) as T[];
+/** 负例用：取被拒语句的 SQLSTATE。语句成功返回 undefined；取不到 SQLSTATE 的异常原样抛出，不当作成功（P3）。正例直接 await 写入。 */
 const codeOf = (p: Promise<unknown>) =>
   p.then(
     () => undefined,
-    (e: unknown) => pgErrorCode(e),
+    (e: unknown) => {
+      const code = pgErrorCode(e);
+      if (code === undefined) throw e;
+      return code;
+    },
   );
 
 /** 设计 §3.1～§3.5 逐表的列、索引、外键（与 Drizzle schema、迁移三处一致）。 */
@@ -124,14 +130,14 @@ describe('AC-AUTH-S1a1-01 表结构：六张平台表，列 / 索引 / 外键与
         revoked_at, revoke_reason) VALUES (decode(${randomBytes(32).toString('hex')}, 'hex'), ${user.id}::uuid, 0,
         false,
         now() + interval '12 hours', ${revokedAt}::timestamptz, ${reason})`);
-    expect(await codeOf(session(null, null))).toBeUndefined();
-    expect(await codeOf(session('logout', new Date().toISOString()))).toBeUndefined();
+    await session(null, null);
+    await session('logout', new Date().toISOString());
     expect(await codeOf(session('bogus', new Date().toISOString()))).toBe('23514');
     expect(await codeOf(session('logout', null))).toBe('23514'); // 撤销时间与原因必须成对
     const throttle = (scope: string) =>
       db.execute(sql`INSERT INTO auth_login_throttles (scope, key, window_started_at)
         VALUES (${scope}, decode(${randomBytes(32).toString('hex')}, 'hex'), now())`);
-    expect(await codeOf(throttle('account_ip'))).toBeUndefined();
+    await throttle('account_ip');
     expect(await codeOf(throttle('login_name'))).toBe('23514');
     expect(
       await codeOf(
@@ -189,9 +195,15 @@ const POSITIVE: Record<string, Record<string, unknown>[]> = {
   credential_set: [{}, { purpose: 'reset', via: 'cli', passwordChangedAt: '2026-12-11T12:00:00Z' }],
   password_changed: [{}, { passwordChangedAt: '2026-12-11T12:00:00.123456+08:00' }],
   credential_revoked: [{}, { reason: 'credential_reset' }],
-  sessions_revoked: [{}, { reason: 'password_changed', revokedCount: 3 }],
-  pepper_rotated: [{}, { pepperVersion: 'v2' }, { pepperVersion: 'v2', previousPepperVersion: 'v1' }],
-  restore_sealed: [{}, { revokedCount: 12 }],
+  sessions_revoked: [{}, { reason: 'password_changed', revokedCount: 3 }, { revokedCount: 1_000_000 }],
+  // 版本标签与计数的格式设计未约定，只要求“非秘密、宽松”：日期式标签、封存整库的实际撤销数都不能被误拒（R2 P2-1）
+  pepper_rotated: [
+    {},
+    { pepperVersion: 'v2' },
+    { pepperVersion: 'v2', previousPepperVersion: 'v1' },
+    { pepperVersion: '2026-12', previousPepperVersion: '2026.06-a' },
+  ],
+  restore_sealed: [{}, { revokedCount: 12 }, { revokedCount: 1_000_000 }, { revokedCount: 123_456_789_012 }],
 };
 const KINDS = Object.keys(POSITIVE);
 
@@ -202,17 +214,11 @@ describe('AC-AUTH-S1a1-03 安全事件 detail：按 kind 白名单键与受控�
 
   it('kind 恰为设计列出的 11 种；登录失败不是 kind', async () => {
     expect(await codeOf(insertEvent('login_failed', {}))).toBe('23514');
-    for (const kind of KINDS) expect(await codeOf(insertEvent(kind, {})), kind).toBeUndefined();
+    for (const kind of KINDS) await insertEvent(kind, {});
   });
 
   it.each(KINDS)('%s：合法元数据（只有受控值）能写入', async (kind) => {
-    for (const detail of POSITIVE[kind]!) {
-      expect({ kind, detail, code: await codeOf(insertEvent(kind, detail)) }).toEqual({
-        kind,
-        detail,
-        code: undefined,
-      });
-    }
+    for (const detail of POSITIVE[kind]!) await insertEvent(kind, detail);
   });
 
   it.each(['password', 'token', 'cookie', 'pepper', 'loginName', 'login_name', 'email', 'secret', 'note'])(
@@ -258,13 +264,39 @@ describe('AC-AUTH-S1a1-03 安全事件 detail：按 kind 白名单键与受控�
       ['sessions_revoked', { revokedCount: '3' }],
       ['sessions_revoked', { revokedCount: -1 }],
       ['sessions_revoked', { revokedCount: 1.5 }],
-      ['restore_sealed', { revokedCount: 10_000_000 }],
+      ['restore_sealed', { revokedCount: 1e19 }], // 超出 bigint 范围
+      ['pepper_rotated', { pepperVersion: 'x'.repeat(33) }],
+      ['pepper_rotated', { pepperVersion: 'v 2' }],
+      ['pepper_rotated', { pepperVersion: 2 }],
       ['locked', { scope: { a: 1 } }],
       ['locked', { scope: ['account'] }],
       ['locked', { scope: null }],
     ];
     for (const [kind, detail] of wrong)
       expect(await codeOf(insertEvent(kind, detail)), JSON.stringify(detail)).toBe('23514');
+  });
+});
+
+describe('AC-AUTH-S1a1-03b detail 校验与 standard_conforming_strings 无关（IMMUTABLE，R2 P2-2）', () => {
+  // PG 专属：新开会话，首次执行校验时的 scs 取值不同，同一合法输入的结果必须相同。
+  it.skipIf(testDbMode() !== 'pg')('两个新会话在 scs=on / off 下写入同一合法 passwordChangedAt 都成功', async () => {
+    const [{ name }] = rowsOf<{ name: string }>(await testDb().db.execute(sql`SELECT current_database() AS name`));
+    for (const scs of ['on', 'off']) {
+      const url = new URL(process.env.TEST_DATABASE_URL!);
+      url.pathname = `/${name}`;
+      url.searchParams.set('standard_conforming_strings', scs);
+      const session = createPgDb(url.toString(), { max: 1 });
+      try {
+        const [row] = rowsOf<{ v: string }>(await session.db.execute(sql`SHOW standard_conforming_strings`));
+        expect(Object.values(row!)[0]).toBe(scs);
+        await session.db.execute(sql`INSERT INTO auth_security_events (kind, detail) VALUES ('password_changed',
+          ${JSON.stringify({ passwordChangedAt: '2026-12-11T12:00:00.123456+08:00' })}::jsonb)`);
+        await session.db.execute(sql`INSERT INTO auth_security_events (kind, detail) VALUES ('locked',
+          ${JSON.stringify({ scope: 'account', lockedUntil: '2026-12-11T12:00:00Z' })}::jsonb)`);
+      } finally {
+        await session.close();
+      }
+    }
   });
 });
 
