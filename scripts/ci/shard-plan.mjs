@@ -2,7 +2,8 @@
 // 按耗时均衡的测试分片（F-716，DEC-1230③）：把 vitest include 范围内的全部测试文件按 test-durations.<kind>.json
 // 用 LPT（最长耗时优先，装进当前最空的一片）装成 N 片，只输出第 K 片的文件清单，由 ci.yml 交给 vitest 只跑这些文件。
 // 取代 vitest 自带的 --shard=K/N（按路径哈希切，各片耗时悬殊）。用法与刷新方法见 scripts/ci/README.md。
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -12,44 +13,27 @@ const DURATION_FILES = { pglite: 'test-durations.pglite.json', pg: 'test-duratio
 // F-043 真 PG 并发用例由 test-pg-race 作业单独跑（带重试），PG 两组分片都不跑它；PGlite 组照旧包含
 export const RACE_FILE = 'tests/acceptance/AC-360-F043-race-pg.test.ts';
 
-// 与 vitest.config.ts 的 test.include 保持一致（tests/ci-shard-plan.test.ts 逐项对照，改一边另一边必红）
-export const INCLUDE_ROOTS = [
-  { pattern: 'packages/*/src', base: 'packages', sub: 'src' },
-  { pattern: 'apps/*/src', base: 'apps', sub: 'src' },
-  { pattern: 'tests', base: '', sub: 'tests' },
-];
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git']);
-
-function walk(dir, rel, out) {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(e.name)) continue;
-    const abs = path.join(dir, e.name);
-    const r = `${rel}/${e.name}`;
-    if (e.isDirectory()) walk(abs, r, out);
-    else if (e.isFile() && e.name.endsWith('.test.ts')) out.push(r);
+/**
+ * 全集 = Vitest 自己的文件发现结果（`vitest list --filesOnly`，同一份 vitest.config.ts：include / exclude / 符号链接 /
+ * dist 目录等规则都以它为准），不再自写目录遍历，免得遍历与 Vitest 不一致时测试被静默漏跑（Sol r1 P1）。
+ * 返回相对 root、正斜杠、已排序的路径；kind=pg 再剔除 F-043 race 文件（与 CI 的 --exclude 等效）。
+ */
+export function listTestFiles(root = ROOT, kind = 'pglite') {
+  const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
+  const r = spawnSync(process.execPath, [bin, 'list', '--filesOnly'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 1 << 26,
+  });
+  if (r.status !== 0) throw new Error(`vitest list 失败（退出码 ${r.status}）：${r.stderr}`);
+  const files = r.stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (files.length === 0 || files.some((f) => !f.endsWith('.test.ts'))) {
+    throw new Error(`vitest list 输出格式不符（${files.length} 行）：${r.stdout.slice(0, 200)}`);
   }
-}
-
-// 把 “packages/*/src” 这类带一层通配的 include 展开成具体目录
-function startDirs(root, base, sub) {
-  if (!base) return [sub];
-  const children = readdirSync(path.join(root, base), { withFileTypes: true }).filter((e) => e.isDirectory());
-  return children.map((c) => `${base}/${c.name}/${sub}`);
-}
-
-/** 全部测试文件（相对仓库根、正斜杠、已排序）。 */
-export function listTestFiles(root = ROOT) {
-  const out = [];
-  for (const { base, sub } of INCLUDE_ROOTS) {
-    for (const rel of startDirs(root, base, sub)) {
-      try {
-        walk(path.join(root, rel), rel, out);
-      } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
-      }
-    }
-  }
-  return out.sort();
+  return files.filter((f) => kind !== 'pg' || f !== RACE_FILE).sort();
 }
 
 export function median(values) {
@@ -102,12 +86,16 @@ export function assertSafePaths(files) {
 }
 
 /**
- * vitest 的文件过滤是“路径包含该子串”：若某测试文件的路径是另一个测试文件路径的子串，
- * 跑前者的过滤会连带跑到后者，造成重跑。出现这种情况宁可让 CI 报错，也不静默重跑。
+ * vitest 的文件过滤是“相对路径转小写后包含该过滤串（也转小写）”（vitest 的 filterFiles）：某测试路径只要在大小写折叠后
+ * 是另一个测试路径的子串（含折叠后同名），跑前者的过滤就会连带跑到后者，造成重跑。宁可让 CI 报错，也不静默重跑。
  */
 export function findSubstringCollisions(files) {
+  const folded = files.map((f) => f.toLocaleLowerCase());
   const hits = [];
-  for (const a of files) for (const b of files) if (a !== b && b.includes(a)) hits.push([a, b]);
+  for (let i = 0; i < files.length; i++) {
+    for (let j = 0; j < files.length; j++)
+      if (i !== j && folded[j].includes(folded[i])) hits.push([files[i], files[j]]);
+  }
   return hits;
 }
 
@@ -128,7 +116,7 @@ function main(args) {
   const kind = arg('--kind', args) ?? '';
   const shard = Number(arg('--shard', args));
   const count = Number(arg('--of', args));
-  const files = listTestFiles();
+  const files = listTestFiles(ROOT, kind);
   assertSafePaths(files);
   const collisions = findSubstringCollisions(files);
   if (collisions.length > 0) throw new Error(`测试文件路径互为子串：${JSON.stringify(collisions.slice(0, 3))}`);

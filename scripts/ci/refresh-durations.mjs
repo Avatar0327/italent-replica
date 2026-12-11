@@ -11,6 +11,10 @@ const LINE = /^\S+Z\s+(?:✓|❯|×)\s+(\S+\.test\.ts)\s+\([^)]*\)\s+(\d+)ms\b/;
 // 免得它们落到“未登记文件按中位数估计”里被高估
 const SKIPPED = /^\S+Z\s+↓\s+(\S+\.test\.ts)\s+\(/;
 export const SKIPPED_MS = 100;
+// 汇总行形如“Test Files  274 passed | 21 skipped (295)”，括号里是该片文件总数；用它核对解析出的文件数，防日志格式漂移
+const SUMMARY = /^\S+Z\s+Test Files\s+.*\((\d+)\)\s*$/;
+// 与 shard-plan 的路径口径一致：只认仓库内的测试目录，且无 .. / 空白 / 通配符
+const REPO_TEST_PATH = /^(?:tests|(?:packages|apps)\/[A-Za-z0-9_.-]+\/src)\/[A-Za-z0-9_./@+-]+\.test\.ts$/;
 
 /** 从一份 vitest 日志文本取 {文件: 毫秒}；同一文件在同一份日志里出现多次时累加。 */
 export function parseVitestLog(text) {
@@ -23,6 +27,24 @@ export function parseVitestLog(text) {
     if (skipped) out[skipped[1]] = (out[skipped[1]] ?? 0) + SKIPPED_MS;
   }
   return out;
+}
+
+/**
+ * 解析并核对一份日志：路径必须是仓库内测试路径；解析出的文件数必须等于“Test Files”汇总行括号里的总数。
+ * 任何一行耗时写法变了（如 375ms → 1.25s）都会让两个数对不上，直接抛错，由调用方整体失败、不写表（Sol r1 P2）。
+ */
+export function parseVitestLogChecked(text, label = '日志') {
+  const clean = text.split('\n').map((l) => l.replace(ANSI, '').trimEnd());
+  const totals = clean.map((l) => SUMMARY.exec(l)).filter(Boolean);
+  if (totals.length !== 1)
+    throw new Error(`${label}：找到 ${totals.length} 行 Test Files 汇总，应为 1 行，日志不完整或格式已变`);
+  const parsed = parseVitestLog(text);
+  const bad = Object.keys(parsed).filter((f) => !REPO_TEST_PATH.test(f) || f.includes('..'));
+  if (bad.length > 0) throw new Error(`${label}：路径不在仓库测试目录内：${bad.slice(0, 3).join(', ')}`);
+  const expected = Number(totals[0][1]);
+  const got = Object.keys(parsed).length;
+  if (got !== expected) throw new Error(`${label}：汇总 ${expected} 个文件，只解析出 ${got} 个，日志行格式可能已变`);
+  return parsed;
 }
 
 /** 多份日志合并：每个文件取各份日志耗时的平均值（四舍五入到毫秒）。 */
@@ -70,9 +92,17 @@ function main(argv) {
     console.error('用法：refresh-durations.mjs --kind pglite|pg --out <json> [--source <说明>] <日志文件...>');
     process.exit(2);
   }
-  const files = mergeSamples(logs.map((p) => parseVitestLog(readFileSync(p, 'utf8'))));
+  const files = mergeSamples(logs.map((p) => parseVitestLogChecked(readFileSync(p, 'utf8'), p)));
   writeFileSync(out, formatDurations(kind, source, files));
   console.error(`${kind}：${Object.keys(files).length} 个文件，来自 ${logs.length} 份日志 → ${out}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    main(process.argv);
+  } catch (err) {
+    // 先解析、核对完所有日志才写表：这里抛错时旧 JSON 原样保留
+    console.error(`::error::${err.message}`);
+    process.exit(1);
+  }
+}

@@ -3,8 +3,7 @@ export interface ShardBin {
   files: string[];
 }
 export declare const RACE_FILE: string;
-export declare const INCLUDE_ROOTS: readonly { pattern: string; base: string; sub: string }[];
-export declare function listTestFiles(root?: string): string[];
+export declare function listTestFiles(root?: string, kind?: string): string[];
 export declare function median(values: readonly number[]): number;
 export declare function estimate(
   files: readonly string[],

@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createVitest } from 'vitest/node';
 import {
-  INCLUDE_ROOTS,
   RACE_FILE,
   assertSafePaths,
   estimate,
@@ -104,15 +103,6 @@ describe('新文件兜底与 race 排除', () => {
 });
 
 describe('文件枚举与安全检查', () => {
-  it('include 范围与 vitest.config.ts 一致', () => {
-    // tests 的 tsconfig 不含根目录配置文件，按文本读取 include 数组
-    const text = readFileSync(fileURLToPath(new URL('../vitest.config.ts', import.meta.url)), 'utf8');
-    const body = /include:\s*\[([^\]]+)\]/.exec(text)?.[1] ?? '';
-    const include = [...body.matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    expect(include.length).toBe(3);
-    expect(INCLUDE_ROOTS.map((r) => `${r.pattern}/**/*.test.ts`).sort()).toEqual([...include].sort());
-  });
-
   it('枚举结果都落在 include 范围内，且已跟踪的测试文件一个不少', () => {
     const inScope = (f: string) =>
       /^(packages|apps)\/[^/]+\/src\/.+\.test\.ts$/.test(f) || /^tests\/.+\.test\.ts$/.test(f);
@@ -184,8 +174,8 @@ function makeFixture(extra: Record<string, string> = {}): string {
   // realpath：macOS 的临时目录是符号链接，Vitest 返回真实路径，不统一会让相对路径变成 ../..
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'shard-fixture-')));
   scratch.push(root);
-  const config =
-    "export default { test: { include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'tests/**/*.test.ts'] } };\n";
+  const include = ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'tests/**/*.test.ts'];
+  const config = `export default { test: { include: ${JSON.stringify(include)} } };\n`;
   const body = "import { it } from 'vitest';\nit('x', () => {});\n";
   writeFileSync(path.join(root, 'vitest.config.mjs'), config);
   const files = {
