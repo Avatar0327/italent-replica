@@ -6,61 +6,65 @@
  * 任职已结束），断言：①每条路径各表读取行数不随历史增长；②启用 − 停用的差值不随历史增长、有固定上界；
  * ③读取页数（含索引内部扫过的条目）有固定上界。所有表都计分。不比耗时。合成数据，不含真实人员。
  */
-import { setUserStatus, sql, withTenant } from '@italent/db';
+import { setUserStatus, sql, withTenant, type Db } from '@italent/db';
+import { PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
+import { withOldSnapshot } from './support/f648-pressure.js';
 import {
   analyzeSynthetic,
-  isManagerCandidate,
+  assertPageBudget,
+  observeWorkload,
   rowDiff,
   seedFutureCharge,
   seedSyntheticTenant,
   type SyntheticSeed,
   spanDrift,
-  totalPages,
+  tablePages,
   workload,
-  type Workload,
 } from './support/f648-workload.js';
-import { countStatements } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const LINK = '/api/survey360/link';
+const NOW = new Date('2026-10-01T01:00:00Z');
 const SMALL = 1500;
 const LARGE = 4500;
 /** 启用 − 停用两条路径逐表读取行数差的绝对值合计上界：只随“当前直属 / 负责组织数”变（这里 ≤ 2 个下属、0 个组织）。 */
 const DIFF_BOUND = 40;
-/** 单次请求读取页数上界：与历史规模无关的常数（索引下探 + 少量核对）。 */
+/** 非模型 SQL 仍沿用旧逐表页数及差值诊断。模型的实际页数另按 DEC-1220 守卫。 */
 const PAGE_BOUND = 150;
 /** 两条路径读取页数之差的上界。 */
 const PAGE_DIFF_BOUND = 60;
 
-type Read = { status: number; text: string; work: Workload };
-
-async function readCandidates(w: World360, token: string, withFreshStats: boolean): Promise<Read> {
-  const firstPlans: unknown[] = [];
-  const counter = countStatements(
-    testDb().db,
-    withFreshStats
-      ? undefined
-      : {
-          matches: isManagerCandidate,
-          plan: (raw) => firstPlans.push(raw),
-        },
-  );
-  const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
-  const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
-    tenant: w.tenantId,
-    headers: { 'x-survey360-token': token },
+function readCandidates(w: World360, token: string) {
+  return observeWorkload(w.db, async (db: Db) => {
+    const api = tenantApi(db, { clock: () => NOW, authorize: undefined });
+    const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
+      tenant: w.tenantId,
+      headers: { 'x-survey360-token': token },
+    });
+    return { status: res.status, text: await res.text() };
   });
-  const text = await res.text();
-  const mode = withFreshStats ? 'index-diagnostic' : 'default';
-  if (!withFreshStats) expect(firstPlans.length, '已在原事务首次执行唯一的读模型调用时计量').toBe(1);
-  const calls = withFreshStats ? counter.calls() : counter.calls().filter((call) => !isManagerCandidate(call));
-  return { status: res.status, text, work: await workload(testDb().db, w.tenantId, calls, mode, firstPlans) };
+}
+
+type Capture = Awaited<ReturnType<typeof readCandidates>>;
+type Pair<T> = { enabled: T; disabled: T };
+
+function checkPhysical(label: string, zero: Pair<Capture>, values: Pair<Capture>) {
+  const { enabled, disabled } = values;
+  const model = { enabled: enabled.modelPages, disabled: disabled.modelPages };
+  if (zero.enabled.totalPages === undefined) return;
+  const baseline = Math.max(zero.enabled.totalPages, zero.disabled.totalPages!);
+  const modelBaseline = Math.max(zero.enabled.modelPages, zero.disabled.modelPages);
+  const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
+  process.stdout.write(`${label}/原执行 ${JSON.stringify({ model, total, baseline, modelBaseline })}\n`);
+  assertPageBudget(label, total, baseline);
+  assertPageBudget(`${label}/读模型`, model, modelBaseline);
 }
 
 async function setStatus(w: World360, employeeId: string, status: 'active' | 'disabled') {
@@ -84,6 +88,21 @@ async function measure(label: string, leaf: boolean, kind: 'diagnostic' | 'histo
   const token = await s.inviteToken(s.P1.id);
   const account = await accountOf(w, s.confirmer.id);
   await w.revokeGrant(await grantEmployeeView(w, account.userId));
+  // 固定与压力监测相同的拒绝权限配置，避免负责人预置身份实际上有查看权。
+  await withTenant(w.db, w.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO permission_profiles(tenant_id, code, name)
+      VALUES (${w.tenantId}, 'department_manager_self_service', '无员工对象权限')
+      ON CONFLICT (tenant_id, code) DO NOTHING`),
+  );
+  const authorize = createPermissionAuthorizer(w.db, undefined, () => NOW);
+  expect(
+    await authorize({
+      tenantId: w.tenantId,
+      userId: account.userId,
+      action: 'object.view',
+      resource: PERSONNEL_OBJECT,
+    }),
+  ).toBe(false);
   const diagnostic = kind === 'diagnostic';
   // 固定刚改挂提交、维护尚未运行的窗口，不改规划器参数。
   if (!diagnostic) {
@@ -104,7 +123,6 @@ async function measure(label: string, leaf: boolean, kind: 'diagnostic' | 'histo
         ...seed,
         history: { managerId: s.confirmer.id, reassignedTo: s.P1.id },
       });
-    if (diagnostic) await analyzeSynthetic(testDb().db);
   };
   const checkFixture = async () => {
     if (!diagnostic) {
@@ -126,21 +144,42 @@ async function measure(label: string, leaf: boolean, kind: 'diagnostic' | 'histo
   };
   const smallCount = kind === 'future' ? SMALL + 1 : SMALL;
   const largeCount = kind === 'future' ? LARGE + 1 : LARGE;
-  await grow(0, smallCount);
-  const smallEnabled = await readCandidates(w, token, diagnostic);
-  await setStatus(w, s.confirmer.id, 'disabled');
-  const smallDisabled = await readCandidates(w, token, diagnostic);
-  await checkFixture();
-  await grow(smallCount, largeCount - smallCount);
-  const largeDisabled = await readCandidates(w, token, diagnostic);
-  await setStatus(w, s.confirmer.id, 'active');
-  const largeEnabled = await readCandidates(w, token, diagnostic);
-  await checkFixture();
-  return {
-    small: { enabled: smallEnabled, disabled: smallDisabled },
-    large: { enabled: largeEnabled, disabled: largeDisabled },
+  const readPair = async (enabledFirst = false) => {
+    if (enabledFirst) {
+      const enabled = await readCandidates(w, token);
+      await setStatus(w, s.confirmer.id, 'disabled');
+      return { enabled, disabled: await readCandidates(w, token) };
+    }
+    const disabled = await readCandidates(w, token);
+    await setStatus(w, s.confirmer.id, 'active');
+    const enabled = await readCandidates(w, token);
+    await setStatus(w, s.confirmer.id, 'disabled');
+    return { enabled, disabled };
   };
+  const collect = async (count: number, result: Pair<Capture>, zero: Pair<Capture>) => {
+    checkPhysical(`${label}/${count}`, zero, result);
+    // 原诊断仍可新鲜统计/强制走索引。只在首次实际请求量完后维护和重放。
+    if (diagnostic) await analyzeSynthetic(w.db);
+    const score = async (read: Capture) => ({
+      ...read.result,
+      work: await workload(w.db, w.tenantId, read.calls, diagnostic ? 'index-diagnostic' : 'default'),
+    });
+    return { enabled: await score(result.enabled), disabled: await score(result.disabled) };
+  };
+  const zero = await readPair(true);
+  const run = async () => {
+    await grow(0, smallCount);
+    const small = await collect(smallCount, await readPair(), zero);
+    await checkFixture();
+    await grow(smallCount, largeCount - smallCount);
+    const large = await collect(largeCount, await readPair(), zero);
+    await checkFixture();
+    return { small, large };
+  };
+  return !diagnostic && zero.enabled.totalPages !== undefined ? withOldSnapshot(w.db, run) : run();
 }
+
+type Read = Awaited<ReturnType<typeof measure>>['small']['enabled'];
 
 describe('F-648 P2-4 历史改挂反例：账号启用 / 停用两条拒绝路径的工作量不随租户历史增长', () => {
   for (const [group, leaf, label] of [
@@ -170,11 +209,11 @@ describe('F-648 P2-4 历史改挂反例：账号启用 / 停用两条拒绝路�
       for (const [scale, set] of Object.entries(reads)) {
         for (const [path, read] of Object.entries(set))
           expect(
-            totalPages(read.work),
+            tablePages(read.work),
             `${group}/${scale}/${path}：读取页数 ${JSON.stringify(read.work.pages)}`,
           ).toBeLessThanOrEqual(PAGE_BOUND);
         expect(
-          Math.abs(totalPages(set.enabled.work) - totalPages(set.disabled.work)),
+          Math.abs(tablePages(set.enabled.work) - tablePages(set.disabled.work)),
           `${group}/${scale}：启用与停用的读取页数差`,
         ).toBeLessThanOrEqual(PAGE_DIFF_BOUND);
       }
@@ -222,11 +261,11 @@ describe('AC-360-F648 第 9 轮：默认计划下的非当前关系', () => {
         expect(absSum(diff), `${scale}：启用与停用的逐表行计分差 ${JSON.stringify(diff)}`).toBeLessThanOrEqual(100);
         for (const path of ['enabled', 'disabled'] as const)
           expect(
-            totalPages(set[path].work),
+            tablePages(set[path].work),
             `${scale}/${path}：各表读页 ${JSON.stringify(set[path].work.pages)}`,
           ).toBeLessThanOrEqual(PAGE_BOUND);
         expect(
-          Math.abs(totalPages(set.enabled.work) - totalPages(set.disabled.work)),
+          Math.abs(tablePages(set.enabled.work) - tablePages(set.disabled.work)),
           `${scale}：读页差`,
         ).toBeLessThanOrEqual(PAGE_DIFF_BOUND);
       }

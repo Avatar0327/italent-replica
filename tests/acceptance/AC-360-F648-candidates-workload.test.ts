@@ -1,95 +1,174 @@
-/**
- * F-648 第 7 轮 P2-4（DEC-1202）：无可用账号时补做的“负责人身份”读取，工作量与命中位置、租户规模无关。
- * 第 6 轮让占位身份读了和真实账号同一组表，但同一条“直属下级”语句在两条路径上扫描量不同：真负责人早命中、早停；占位身份永远命不中，
- * 把全部当前任职逐条走一遍（审查实测 2 万条：1 次对 2 万次）。本文件造一份大规模合成数据，对“下属在最前 / 最后 / 不存在”三种负责人，
- * 把读取发出的 SELECT 原样用 EXPLAIN (ANALYZE) 重跑，断言任职快照与组织版本的实际读取行数：
- * （a）不超过与规模无关的小常数；（b）租户规模放大 3 倍后不变；（c）三种位置相同。不比耗时。
- * 第 8 轮（DEC-385③）：所有表都计分（含索引节点、任职记录与时间轴），另比读取页数；同规模下头部与尾部直接比较。
- */
-import { withTenant } from '@italent/db';
-import { useTestDb } from '@italent/testkit';
-import { describe, expect, it } from 'vitest';
-import { managerRelationCounts } from '../../apps/api/src/modules/permission/manager-identity.js';
+/** F-648 第 7／8 轮及片③ P2-1：同一确认链接的两路读量，保持头、尾与无匹配三个位置。 */
+import { setUserStatus, sql, withTenant } from '@italent/db';
+import { PERSONNEL_OBJECT } from '@italent/domain';
+import { testDbMode, useTestDb } from '@italent/testkit';
+import { expect, it } from 'vitest';
+import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
-import { hire } from './support/f648-confirmer-scene.js';
-import { analyzeSynthetic, seedSyntheticTenant, totalPages, workload } from './support/f648-workload.js';
-import { countStatements } from './support/statement-counter.js';
+import { accountOf } from './support/f648-accounts.js';
+import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
+import { assertModelPoints, withOldSnapshot, withTrace, type Point } from './support/f648-pressure.js';
+import { assertPageBudget, observeWorkload, seedSyntheticTenant } from './support/f648-workload.js';
+import { tablesOf } from './support/statement-counter.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
-const AS_OF = '2026-10-01';
-/** 逐表上限只对随租户规模增长的表断言；其余表（含派生表）在“规模放大不变”“头尾相同”两条里一并比较。 */
-const TABLES = ['employment_payload_versions', 'org_versions', 'employment_records', 'employment_timeline'] as const;
-/** 与规模无关的读取行数上限：候选 + 核对只随“该负责人自己的下属 / 组织数”增长，这里每人最多 1 个下属、1 个组织。 */
-const BOUND = 12;
-/** 单次读取的读取页数上限（索引下探 + 少量核对），与规模无关。 */
-const PAGE_BOUND = 40;
+const DAY = '2026-10-01';
+const NOW = new Date(`${DAY}T01:00:00Z`);
+const EMPTY = '00000000-0000-0000-0000-000000000000';
+const SOURCES = [
+  'org_charge_spans',
+  'employment_manager_spans',
+  'employment_payload_versions',
+  'org_versions',
+  'employment_records',
+  'employment_timeline',
+];
 const SMALL = 1500;
 const LARGE = 4500;
+const POSITIONS = ['head', 'tail', 'none'] as const;
 
-async function workOf(w: World360, employeeId: string, relations: number) {
-  const counter = countStatements(testDb().db);
-  const counts = await withTenant(counter.db, w.tenantId, (tx) =>
-    managerRelationCounts(tx, w.tenantId, employeeId, AS_OF),
-  );
-  expect(counts).toEqual({ organizations: relations, reports: relations });
-  const out = await workload(testDb().db, w.tenantId, counter.calls());
-  return out;
+async function fixture(w: World360, label: string) {
+  const s = await externalConfirmerScene(w, { leaf: true, label });
+  await s.attach();
+  await s.setSuperior(s.personOf(s.P1.id));
+  return { employee: s.confirmer.id, token: await s.inviteToken(s.P1.id), sample: s.P1.id, org: s.alpha.id };
 }
 
-describe('F-648 P2-4 工作量守卫：负责人身份读取的读取行数与命中位置、租户规模无关', () => {
-  it('下属 / 组织在最前、最后、不存在三种位置，规模放大 3 倍：读取行数都不超过常数，且彼此相同', async () => {
-    const w = await world360(testDb().db, 'f648wl', { access: fullAccess() });
-    const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
-    const sample = await hire(w, '样本A', alpha.id);
-    const head = await hire(w, '负责人H', alpha.id);
-    const tail = await hire(w, '负责人T', alpha.id);
-    const none = await hire(w, '无下属Z', alpha.id);
-    // 其余合成组织与任职都由样本 A 负责：负责关系派生表随规模增长，被测员工只占极少数（贴近真实租户）
-    const seed = {
-      tenantId: w.tenantId,
-      sampleEmployeeId: sample.id,
-      sampleOrgId: alpha.id,
-      otherManagerId: sample.id,
-    };
-    await seedSyntheticTenant(testDb().db, {
-      ...seed,
-      offset: 0,
-      count: SMALL,
-      managerAt: { 1: head.id, [SMALL]: tail.id },
-      chargeAt: { 1: head.id, [SMALL]: tail.id },
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function read(w: World360, subject: Fixture, employee: string, relations: number, trace: boolean) {
+  const measured = await observeWorkload(w.db, async (origin) => {
+    const api = tenantApi(origin, { clock: () => NOW, authorize: undefined });
+    const response = await api.request('GET', '/api/survey360/link/confirmation/candidates', {
+      tenant: w.tenantId,
+      headers: { 'x-survey360-token': subject.token },
     });
-    await analyzeSynthetic(testDb().db);
-    const small = {
-      head: await workOf(w, head.id, 1),
-      tail: await workOf(w, tail.id, 1),
-      none: await workOf(w, none.id, 0),
-    };
-    await seedSyntheticTenant(testDb().db, { ...seed, offset: SMALL, count: LARGE - SMALL });
-    await analyzeSynthetic(testDb().db);
-    const large = {
-      head: await workOf(w, head.id, 1),
-      tail: await workOf(w, tail.id, 1),
-      none: await workOf(w, none.id, 0),
-    };
-    for (const [scale, set] of [
-      ['1500', small],
-      ['4500', large],
-    ] as const) {
-      // 同规模下头部与尾部直接比较（行数逐表相同、页数相同），不只各自低于上限
-      expect(set.tail.rows, `规模 ${scale}：下属在最后与在最前的各表读取行数相同`).toEqual(set.head.rows);
-      expect(totalPages(set.tail), `规模 ${scale}：下属在最后与在最前的读取页数相同`).toBe(totalPages(set.head));
-      for (const [who, work] of Object.entries(set)) {
-        for (const table of TABLES)
-          expect(
-            work.rows[table] ?? 0,
-            `${table}：规模 ${scale}、负责人位置 ${who} 的读取行数应是与规模无关的小常数`,
-          ).toBeLessThanOrEqual(BOUND);
-        expect(totalPages(work), `规模 ${scale}、${who}：读取页数 ${JSON.stringify(work.pages)}`).toBeLessThanOrEqual(
-          PAGE_BOUND,
-        );
-      }
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"items":[]}');
+  });
+  expect(measured.parameters).toEqual([[w.tenantId, employee, DAY]]);
+  expect(measured.values).toMatchObject([{ organizations: relations, reports: relations }]);
+  expect(tablesOf(measured.calls.map((call) => call.sql)).filter((table) => SOURCES.includes(table))).toEqual([]);
+  if (trace) assertModelPoints((measured.values[0] as { trace: Point[] }).trace, w.tenantId);
+  return measured;
+}
+
+async function pair(w: World360, subject: Fixture, relations: number, trace: boolean) {
+  const enabled = await read(w, subject, subject.employee, relations, trace);
+  const change = async (status: 'active' | 'disabled') => {
+    const account = await accountOf(w, subject.employee);
+    await setUserStatus(w.db, { userId: account.userId, status, expectedRevision: account.userRevision }, cmd());
+  };
+  await change('disabled');
+  try {
+    return { enabled, disabled: await read(w, subject, EMPTY, 0, trace) };
+  } finally {
+    await change('active');
+  }
+}
+
+type Pair = Awaited<ReturnType<typeof pair>>;
+const model = ({ enabled, disabled }: Pair) => ({ enabled: enabled.modelPages, disabled: disabled.modelPages });
+const total = ({ enabled, disabled }: Pair) =>
+  enabled.totalPages === undefined ? undefined : { enabled: enabled.totalPages, disabled: disabled.totalPages! };
+
+async function stage(w: World360, cases: Record<(typeof POSITIONS)[number], Fixture>, trace = false) {
+  const head = await pair(w, cases.head, 1, trace);
+  const tail = await pair(w, cases.tail, 1, trace);
+  const none = await pair(w, cases.none, 0, trace);
+  return { head, tail, none };
+}
+
+type Stage = Awaited<ReturnType<typeof stage>>;
+
+function checkStage(scale: number, baseline: Stage, grown: Stage) {
+  for (const p of POSITIONS) {
+    const zero = total(baseline[p]);
+    const reads = total(grown[p]);
+    if (!zero || !reads) continue;
+    assertPageBudget(`${scale}/${p} 整条拒绝路径`, reads, Math.max(zero.enabled, zero.disabled));
+    const raw = model(baseline[p]);
+    const modelPages = model(grown[p]);
+    assertPageBudget(`${scale}/${p} 模型原执行`, modelPages, Math.max(raw.enabled, raw.disabled));
+    process.stdout.write(
+      `位置/${p}/${scale} B₀=${JSON.stringify(zero)} 页=${JSON.stringify(reads)} 模型=${JSON.stringify(modelPages)}\n`,
+    );
+  }
+  if (total(grown.head))
+    for (const state of ['enabled', 'disabled'] as const) {
+      const head = grown.head[state].modelPages;
+      const tail = grown.tail[state].modelPages;
+      expect(Math.abs(head - tail), `${scale}/${state} 头尾同态模型页差`).toBeLessThanOrEqual(8);
     }
-    for (const who of ['head', 'tail', 'none'] as const)
-      expect(large[who].rows, `${who}：规模放大 3 倍后各表读取行数不变`).toEqual(small[who].rows);
-  }, 600_000);
-});
+}
+
+function checkGrowth(small: Stage, large: Stage) {
+  for (const p of POSITIONS) {
+    const previous = total(small[p]);
+    const next = total(large[p]);
+    if (!previous || !next) continue;
+    const drift = (a: { enabled: number; disabled: number }, b: typeof a) =>
+      Math.abs(b.enabled - a.enabled - (b.disabled - a.disabled));
+    expect(drift(previous, next), `${p} 整条路径的两态增长差`).toBeLessThanOrEqual(8);
+    expect(drift(model(small[p]), model(large[p])), `${p} 模型的两态增长差`).toBeLessThanOrEqual(8);
+  }
+}
+
+it('AC-360-F648：组织和直属各一的头尾与不存在位置，1,500→4,500 各档两路工作量受限', async () => {
+  const w = await world360(testDb().db, 'f648wl', { access: fullAccess() });
+  const head = await fixture(w, '头');
+  const tail = await fixture(w, '尾');
+  const none = await fixture(w, '无匹配');
+  const cases = { head, tail, none };
+  await withTenant(w.db, w.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO permission_profiles(tenant_id, code, name)
+      VALUES (${w.tenantId}, 'department_manager_self_service', '无员工对象权限')
+      ON CONFLICT (tenant_id, code) DO NOTHING`),
+  );
+  const seed = {
+    tenantId: w.tenantId,
+    sampleEmployeeId: head.sample,
+    sampleOrgId: head.org,
+    otherManagerId: none.sample,
+  };
+  for (const [ordinal, employee] of [
+    [1, head.employee],
+    [SMALL, tail.employee],
+  ] as const) {
+    await seedSyntheticTenant(w.db, {
+      ...seed,
+      offset: ordinal - 1,
+      count: 1,
+      managerAt: { [ordinal]: employee },
+      chargeAt: { [ordinal]: employee },
+    });
+  }
+  const authorize = createPermissionAuthorizer(w.db, undefined, () => NOW);
+  for (const subject of Object.values(cases)) {
+    const account = await accountOf(w, subject.employee);
+    expect(
+      await authorize({
+        tenantId: w.tenantId,
+        userId: account.userId,
+        action: 'object.view',
+        resource: PERSONNEL_OBJECT,
+      }),
+    ).toBe(false);
+  }
+  // 预置首尾两个命中点，再增长无关记录。零压力与压力档的当前关系数一致。
+  const baseline = await stage(w, cases);
+  const grow = async () => {
+    await seedSyntheticTenant(w.db, { ...seed, offset: 1, count: SMALL - 2 });
+    const small = await stage(w, cases);
+    checkStage(SMALL, baseline, small);
+    await withTrace(w.db, () => stage(w, cases, true));
+    await seedSyntheticTenant(w.db, { ...seed, offset: SMALL, count: LARGE - SMALL });
+    const large = await stage(w, cases);
+    checkStage(LARGE, baseline, large);
+    checkGrowth(small, large);
+    await withTrace(w.db, () => stage(w, cases, true));
+  };
+  if (testDbMode() === 'pg') await withOldSnapshot(w.db, grow);
+  else await grow();
+}, 900_000);

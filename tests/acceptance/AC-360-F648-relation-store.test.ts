@@ -186,21 +186,35 @@ it('AC-360-F648-store：登记表强制 RLS 且槽位只按租户独立分配', 
   }
 });
 
-it('AC-360-F648-store：租户私有读页禁止应用直读，属主同样受 RLS 限制', async () => {
+it('AC-360-F648-store：租户私有读页禁止应用直读直写，属主同样受 RLS 限制', async () => {
   const { db } = database();
   const a = await createTenant(db);
   const b = await createTenant(db);
   const name = `p_${a.replaceAll('-', '')}`;
   const projection = sql.identifier(name);
   const query = sql`SELECT page FROM f648_relation.${projection} ORDER BY page`;
-  await expect(withTenant(db, a, (tx) => tx.execute(query))).rejects.toMatchObject({ cause: { code: '42501' } });
-  const [info] = rows<{ enabled: boolean; forced: boolean; superuser: boolean }>(
+  const attempts = {
+    直读: query,
+    直接插入: sql`INSERT INTO f648_relation.${projection} VALUES (${a}, 0, 2, '{}'::jsonb)`,
+    直接更新: sql`UPDATE f648_relation.${projection} SET payload = '{}'::jsonb`,
+    直接删除: sql`DELETE FROM f648_relation.${projection}`,
+  };
+  for (const [operation, statement] of Object.entries(attempts)) {
+    await expect(
+      withTenant(db, a, (tx) => tx.execute(statement)),
+      operation,
+    ).rejects.toMatchObject({
+      cause: { code: '42501' },
+    });
+  }
+  const [info] = rows<{ enabled: boolean; forced: boolean; app_privilege: boolean; bypass_rls: boolean }>(
     await db.execute(sql`SELECT relrowsecurity AS enabled, relforcerowsecurity AS forced,
-      (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser
+      has_table_privilege('app_user', oid, 'SELECT, INSERT, UPDATE, DELETE') AS app_privilege,
+      (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) AS bypass_rls
       FROM pg_class WHERE oid = ${`f648_relation.${name}`}::regclass`),
   );
-  expect(info).toMatchObject({ enabled: true, forced: true });
-  if (!info!.superuser) {
+  expect(info).toMatchObject({ enabled: true, forced: true, app_privilege: false });
+  if (!info!.bypass_rls) {
     expect(rows(await owner(db, a, (tx) => tx.execute(query)))).toEqual([{ page: 0 }, { page: 1 }]);
     expect(rows(await owner(db, b, (tx) => tx.execute(query)))).toEqual([]);
   }

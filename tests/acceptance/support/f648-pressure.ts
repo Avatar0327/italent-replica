@@ -10,7 +10,8 @@ type Plan = {
 };
 export type Execution = { 'Query Text': string; Plan: Plan };
 
-const readPages = (plan: Plan) => (plan['Shared Hit Blocks'] ?? 0) + (plan['Shared Read Blocks'] ?? 0);
+export const readPages = (plan: Pick<Plan, 'Shared Hit Blocks' | 'Shared Read Blocks'>) =>
+  (plan['Shared Hit Blocks'] ?? 0) + (plan['Shared Read Blocks'] ?? 0);
 
 export function phaseOf(query: string) {
   if (query.includes('public.f648_relation_counts(')) return 'model';
@@ -36,6 +37,12 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
     },
   });
   try {
+    const [server] = (await connection.db.execute(sql`
+      SELECT current_setting('auto_explain.log_min_duration', true) IS NULL AS missing,
+        (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser
+    `)) as unknown as { missing: boolean; superuser: boolean }[];
+    // CI 普通角色由测试启动脚本预加载，另一个 PG 分片以超级用户运行。
+    if (server!.missing && server!.superuser) await connection.db.execute(sql`LOAD 'auto_explain'`);
     await connection.db.execute(sql`SET auto_explain.log_format = 'json'`);
     await connection.db.execute(sql`SET auto_explain.log_analyze = on`);
     await connection.db.execute(sql`SET auto_explain.log_buffers = on`);
@@ -58,6 +65,44 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
   } finally {
     await connection.close();
   }
+}
+
+export async function withTrace<T>(db: Db, run: () => Promise<T>) {
+  const raw = await db.execute(sql`
+    SELECT pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) AS definition`);
+  const [original] = (Array.isArray(raw) ? raw : (raw as { rows: unknown[] }).rows) as { definition: string }[];
+  const definition = original!.definition;
+  // 只改隔离库的收口函数，保留真实钥匙和租户核对。物理监测先执行生产函数。
+  const traced = definition.replace("false) - 'trace'", 'true)');
+  expect(traced).not.toBe(definition);
+  await db.execute(sql.raw(traced));
+  try {
+    return await run();
+  } finally {
+    await db.execute(sql.raw(definition));
+  }
+}
+
+export type Point = { operation: string; key: unknown };
+
+export function assertModelPoints(trace: Point[], tenant: string) {
+  const suffixes = ['selector', 'oid0', 'xid0', 'oid1', 'xid1'];
+  expect(trace.slice(0, 5)).toEqual(
+    suffixes.map((suffix) => ({ operation: 'handle', key: `s_${tenant.replaceAll('-', '')}_${suffix}` })),
+  );
+  expect(trace.slice(5, 10).map((point) => point.operation)).toEqual(['selector', ...Array(4).fill('slot')]);
+  expect(trace.slice(5, 10).every(({ key }) => typeof key === 'string' && /^[1-9]\d*$/.test(key))).toBe(true);
+  expect(trace.slice(10, 12).map(({ operation }) => operation)).toEqual(['status', 'status']);
+  expect(trace.slice(10, 12).every(({ key }) => typeof key === 'string' && /^\d+$/.test(key))).toBe(true);
+  const pages = trace.slice(12);
+  expect(pages.map(({ operation }) => operation)).toEqual([
+    'head',
+    'head',
+    ...Array(32).fill('directory'),
+    ...Array(32).fill('date'),
+  ]);
+  expect(pages.every(({ key }) => Array.isArray(key) && key.length === 2 && key.every(Number.isInteger))).toBe(true);
+  for (const { key } of pages.slice(0, 2)) expect((key as number[])[1]).toBe(0);
 }
 
 export async function withOldSnapshot<T>(db: Db, run: () => Promise<T>) {

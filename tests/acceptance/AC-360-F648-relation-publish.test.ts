@@ -262,11 +262,50 @@ it('AC-360-F648-publish：平台切换租户后仍只在根事务结束时发布
   expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 1, reports: 0 });
 });
 
+async function projectedPages(tx: Tx, tenant: string) {
+  const heap = sql.identifier(`p_${tenant.replaceAll('-', '')}`);
+  const projected = rows<{ objectId: string; page: number; payload: unknown; valid: boolean }>(
+    await tx.execute(sql`
+      SELECT p.object_id::text AS "objectId", p.page, p.payload,
+        CASE WHEN o.object_id IS NULL THEN false
+          ELSE p.payload = f648_relation.get_block(p.object_id, p.page) END AS valid
+      FROM f648_relation.${heap} p
+      LEFT JOIN f648_relation.objects o ON o.tenant_id = p.tenant_id AND o.object_id = p.object_id
+      ORDER BY p.object_id, p.page
+    `),
+  );
+  expect(projected.length, '私有堆应包含实际投影').toBeGreaterThan(0);
+  expect(
+    projected.filter((p) => !p.valid),
+    '投影不能有孤块，内容必须与同地址 LO 一致',
+  ).toEqual([]);
+  const missing = rows(
+    await tx.execute(sql`
+      SELECT b.object_id, b.page FROM f648_relation.blocks b
+      LEFT JOIN f648_relation.${heap} p
+        ON p.tenant_id = b.tenant_id AND p.object_id = b.object_id AND p.page = b.page
+      WHERE b.tenant_id = ${tenant} AND p.object_id IS NULL
+    `),
+  );
+  expect(missing, '每个活块都应有私有堆投影').toEqual([]);
+  return projected;
+}
+
+async function hasLargeObject(db: Db, objectId: string | number) {
+  const [row] = rows<{ present: boolean }>(
+    await db.execute(sql`
+      SELECT EXISTS(SELECT FROM pg_largeobject_metadata WHERE oid = ${objectId}::oid) AS present
+    `),
+  );
+  return row!.present;
+}
+
 it('AC-360-F648-publish：已写槽后回滚，密封根、源前镜像与后续提交保持一致', async () => {
   const { db } = database();
   const s = await orgScene(db);
   const org = await s.org('回滚改挂', { establishedOn: DAY, personInChargeId: s.first });
   const before = await slots(db, s.tenant);
+  const beforePages = await asOwner(db, s.tenant, (tx) => projectedPages(tx, s.tenant));
   const rollback = new Error('回滚已发布的候选');
   await expect(
     asOwner(db, s.tenant, async (tx) => {
@@ -274,22 +313,32 @@ it('AC-360-F648-publish：已写槽后回滚，密封根、源前镜像与后续
       // 先冲刷原约束，手工进入真实发布原语，在写完选择位后强制回滚。
       await tx.execute(sql`SET CONSTRAINTS public.personnel_org_ranks_flush IMMEDIATE`);
       await tx.execute(sql`SELECT f648_relation.publish_pending(${s.tenant})`);
-      const [stage] = rows<{ selected: number }>(
+      const [stage] = rows<{ selected: number; objectId: string }>(
         await tx.execute(sql`
-      SELECT selected FROM f648_relation.read_slots(${s.tenant}, false)
+      SELECT selected, ids[selected]::text AS "objectId" FROM f648_relation.read_slots(${s.tenant}, false)
     `),
       );
       expect(stage!.selected).toBe(3 - before.selected);
+      expect(beforePages.some((page) => page.objectId === stage!.objectId)).toBe(false);
+      expect(await projectedPages(tx, s.tenant)).toContainEqual(
+        expect.objectContaining({ objectId: stage!.objectId, page: 0 }),
+      );
       throw rollback;
     }),
   ).rejects.toBe(rollback);
   const aborted = await slots(db, s.tenant);
   expect(aborted.states[aborted.selected - 1]).toBe('aborted');
   expect(aborted.heads[before.selected - 1]).toEqual(before.heads[before.selected - 1]);
+  expect(await asOwner(db, s.tenant, (tx) => projectedPages(tx, s.tenant))).toEqual(beforePages);
+  expect(await hasLargeObject(db, aborted.heads[aborted.selected - 1]!)).toBe(false);
   expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 0, reports: 0 });
   await asOwner(db, s.tenant, (tx) => correct(tx, s.tenant, org.id, '2026-09-30'));
   expect(await counts(db, s.tenant, s.first, '2026-09-30')).toEqual({ organizations: 1, reports: 0 });
-  expect((await slots(db, s.tenant)).states).toEqual(['committed', 'committed']);
+  const after = await slots(db, s.tenant);
+  expect(after.states).toEqual(['committed', 'committed']);
+  expect(await asOwner(db, s.tenant, (tx) => projectedPages(tx, s.tenant))).toContainEqual(
+    expect.objectContaining({ objectId: String(after.heads[after.selected - 1]), page: 0 }),
+  );
 });
 
 it('AC-360-F648-publish：未变分支保留原块，两槽均不可达以后才回收', async () => {
@@ -310,17 +359,11 @@ it('AC-360-F648-publish：未变分支保留原块，两槽均不可达以后才
   const original = await leaf();
   await asOwner(db, s.tenant, (tx) => correct(tx, s.tenant, a.id, '2026-09-30'));
   expect(await leaf(), '不复制未变负责人叶块').toEqual(original);
-  const exists = async () => {
-    const [row] = rows<{ present: boolean }>(
-      await db.execute(sql`
-      SELECT EXISTS(SELECT FROM pg_largeobject_metadata WHERE oid = ${original[0]}::oid) AS present
-    `),
-    );
-    return row!.present;
-  };
   for (const present of [true, false]) {
     await asOwner(db, s.tenant, (tx) => tx.execute(sql`SELECT f648_relation.rebuild(${s.tenant})`));
-    expect(await exists()).toBe(present);
+    expect(await hasLargeObject(db, original[0])).toBe(present);
+    const pages = await asOwner(db, s.tenant, (tx) => projectedPages(tx, s.tenant));
+    expect(pages.some((page) => page.objectId === String(original[0]))).toBe(present);
   }
   expect(await counts(db, s.tenant, s.second, DAY)).toEqual({ organizations: 1, reports: 0 });
 });

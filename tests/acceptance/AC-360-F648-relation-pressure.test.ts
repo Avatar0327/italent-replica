@@ -8,10 +8,13 @@ import { fullAccess, world360 } from './AC-360-support.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
 import {
+  assertModelPoints,
   growUnrelatedObjects,
   measureExecution,
   rollbackPublications,
   withOldSnapshot,
+  withTrace,
+  type Point,
 } from './support/f648-pressure.js';
 import { seedFutureCharge, seedSyntheticTenant } from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
@@ -46,27 +49,10 @@ async function scene(reports: number, db = database().db) {
 
 type Scene = Awaited<ReturnType<typeof scene>>;
 
-type Point = { operation: string; key: unknown };
 type Traversal = {
   params: unknown[];
   counts: { organizations: number; reports: number; trace: Point[] };
 };
-
-async function withTrace<T>(db: Db, run: () => Promise<T>) {
-  const raw = await db.execute(sql`
-    SELECT pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) AS definition`);
-  const [original] = (Array.isArray(raw) ? raw : (raw as { rows: unknown[] }).rows) as { definition: string }[];
-  const definition = original!.definition;
-  // 只改隔离库的收口函数，保留真实钥匙和租户核对。物理监测先执行生产函数。
-  const traced = definition.replace("false) - 'trace'", 'true)');
-  expect(traced).not.toBe(definition);
-  await db.execute(sql.raw(traced));
-  try {
-    return await run();
-  } finally {
-    await db.execute(sql.raw(definition));
-  }
-}
 
 async function read({ w, token }: Scene) {
   const traversals: Traversal[] = [];
@@ -112,24 +98,7 @@ function assertRelationKeys(
   }
   const counts = received.traversals[0]!.counts;
   expect(counts).toMatchObject({ organizations: 0, reports });
-  const trace = counts.trace;
-  const suffixes = ['selector', 'oid0', 'xid0', 'oid1', 'xid1'];
-  expect(trace.slice(0, 5)).toEqual(
-    suffixes.map((suffix) => ({ operation: 'handle', key: `s_${tenant.replaceAll('-', '')}_${suffix}` })),
-  );
-  expect(trace.slice(5, 10).map((point) => point.operation)).toEqual(['selector', ...Array(4).fill('slot')]);
-  expect(trace.slice(5, 10).every(({ key }) => typeof key === 'string' && /^[1-9]\d*$/.test(key))).toBe(true);
-  expect(trace.slice(10, 12).map(({ operation }) => operation)).toEqual(['status', 'status']);
-  expect(trace.slice(10, 12).every(({ key }) => typeof key === 'string' && /^\d+$/.test(key))).toBe(true);
-  const pages = trace.slice(12);
-  expect(pages.map(({ operation }) => operation)).toEqual([
-    'head',
-    'head',
-    ...Array(32).fill('directory'),
-    ...Array(32).fill('date'),
-  ]);
-  expect(pages.every(({ key }) => Array.isArray(key) && key.length === 2 && key.every(Number.isInteger))).toBe(true);
-  for (const { key } of pages.slice(0, 2)) expect((key as number[])[1]).toBe(0);
+  assertModelPoints(counts.trace, tenant);
 }
 
 it.each([0, 2])('拒绝路径使用同一稳定键读模型（当前直属 %i）', async (reports) => {

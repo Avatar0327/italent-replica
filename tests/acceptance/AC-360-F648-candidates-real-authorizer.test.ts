@@ -6,7 +6,7 @@
  * 响应与无账号对照完全一致（不因范围解析抛上限错误而变成 413）。
  * 语句条数用会话级计数（execute 与查询构造器都数），读取前后取差。
  */
-import { revokeMembership, setUserStatus, sql, withTenant } from '@italent/db';
+import { revokeMembership, setUserStatus, sql, withTenant, type Db } from '@italent/db';
 import { PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
@@ -15,12 +15,20 @@ import { fullAccess, world360, type ObjectPermissionBody, type World360 } from '
 import { HR } from './support/f061.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
-import { analyzeSynthetic, seedSyntheticTenant, workload } from './support/f648-workload.js';
+import { withOldSnapshot } from './support/f648-pressure.js';
+import {
+  analyzeSynthetic,
+  assertPageBudget,
+  observeWorkload,
+  seedSyntheticTenant,
+  workload,
+} from './support/f648-workload.js';
 import { countStatements, tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
 const testDb = useTestDb();
 const LINK = '/api/survey360/link';
+const NOW = new Date('2026-10-01T01:00:00Z');
 /** 拒绝路径整次请求的语句数（实测）：请求自身开销 + 候选入口补齐到 48 条下限的那一段。 */
 const DENIED_REQUEST_STATEMENTS = 107;
 /**
@@ -84,6 +92,66 @@ type Probe = {
   work: Record<string, number>;
 };
 
+async function candidateResponse(db: Db, tenant: string, token: string) {
+  const api = tenantApi(db, { clock: () => NOW, authorize: undefined });
+  const response = await api.request('GET', `${LINK}/confirmation/candidates`, {
+    tenant,
+    headers: { 'x-survey360-token': token },
+  });
+  return { status: response.status, text: await response.text() };
+}
+
+async function changeState(w: World360, userId: string, status: 'active' | 'disabled') {
+  // 无账号对照已解除挂接。仍切换签发时记录的合成账号，只复用其账号 ID。
+  const raw = await w.db.execute(sql`SELECT revision FROM users WHERE id = ${userId}::uuid`);
+  const [user] = (Array.isArray(raw) ? raw : (raw as { rows: unknown[] }).rows) as { revision: number }[];
+  await setUserStatus(w.db, { userId, status, expectedRevision: Number(user!.revision) }, cmd());
+}
+
+async function bulkProbe(w: World360, name: string, s: Scene, userId: string, token: string, bulk: number) {
+  const other = await hire(w, '其他负责人O', s.alpha.id);
+  // 固定零数据压力量测与增长后的权限配置，确保负责人场景走真实拒绝分支。
+  await withTenant(w.db, w.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO permission_profiles(tenant_id, code, name)
+      VALUES (${w.tenantId}, 'department_manager_self_service', '无员工对象权限')
+      ON CONFLICT (tenant_id, code) DO NOTHING`),
+  );
+  const read = () => observeWorkload(w.db, (db) => candidateResponse(db, w.tenantId, token));
+  const zeroEnabled = await read();
+  await changeState(w, userId, 'disabled');
+  const zeroDisabled = await read();
+  const growAndRead = async () => {
+    await seedSyntheticTenant(w.db, {
+      tenantId: w.tenantId,
+      sampleEmployeeId: s.P1.id,
+      sampleOrgId: s.alpha.id,
+      offset: 0,
+      count: bulk,
+      otherManagerId: other.id,
+    });
+    const disabled = await read();
+    await changeState(w, userId, 'active');
+    const enabled = await read();
+    return { enabled, disabled };
+  };
+  const { enabled, disabled } =
+    zeroEnabled.totalPages === undefined ? await growAndRead() : await withOldSnapshot(w.db, growAndRead);
+  for (const sample of [zeroEnabled, zeroDisabled, enabled, disabled])
+    expect(sample.result, `${name}：真实授权器两态和两档的拒绝响应`).toEqual({ status: 200, text: '{"items":[]}' });
+  if (zeroEnabled.totalPages !== undefined) {
+    const baseline = Math.max(zeroEnabled.totalPages, zeroDisabled.totalPages!);
+    const modelBaseline = Math.max(zeroEnabled.modelPages, zeroDisabled.modelPages);
+    const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
+    const model = { enabled: enabled.modelPages, disabled: disabled.modelPages };
+    process.stdout.write(`真实授权器/${name}/${bulk} ${JSON.stringify({ baseline, total, modelBaseline, model })}\n`);
+    assertPageBudget(name, total, baseline);
+    assertPageBudget(`${name}/读模型`, model, modelBaseline);
+  }
+  // 保留基于索引回放的逐表行预算。它在真实请求完成后，才为诊断更新统计。
+  await analyzeSynthetic(w.db);
+  return { ...enabled, work: (await workload(w.db, w.tenantId, enabled.calls)).rows };
+}
+
 /** 造一个确认人账号有效且已授予员工查看权的现场，再按 arrange 改成某种“没有候选”的情形，最后走真实授权器读候选。 */
 async function probe(
   name: string,
@@ -104,33 +172,28 @@ async function probe(
   const account = await accountOf(w, s.confirmer.id);
   const grant = await grantEmployeeView(w, account.userId);
   await arrange(w, s, account.userId, grant);
-  // 第 7 轮：bulk > 0 时先造 bulk 个合成员工与组织（任职 / 组织版本都有），再量这一次请求读了多少行
+  // 第 7 轮：bulk > 0 时造 bulk 个合成员工与组织（任职 / 组织版本都有），再量这一次请求读了多少行
   // 第 8 轮：合成任职 / 组织由另一名负责人负责，负责关系派生表随规模增长（同 AC-360-F648-candidates-workload）
   if (bulk > 0) {
-    const other = await hire(w, '其他负责人O', s.alpha.id);
-    await seedSyntheticTenant(testDb().db, {
-      tenantId: w.tenantId,
-      sampleEmployeeId: s.P1.id,
-      sampleOrgId: s.alpha.id,
-      offset: 0,
-      count: bulk,
-      otherManagerId: other.id,
-    });
-    await analyzeSynthetic(testDb().db);
+    const { result, calls, work } = await bulkProbe(w, name, s, account.userId, token, bulk);
+    const statements = calls.map(({ sql: statement }) => statement);
+    return {
+      name,
+      ...result,
+      queries: calls.length,
+      tables: tablesOf(statements),
+      modelReads: statements.filter((statement) => /\bpublic\.f648_relation_counts\(/.test(statement)).length,
+      work,
+    };
   }
   // 读取走真实授权器（不替身）：同库、另起一个计数的应用实例
   const counter = countStatements(testDb().db);
-  const api = tenantApi(counter.db, { clock: () => new Date('2026-10-01T01:00:00Z'), authorize: undefined });
   const before = counter.count();
   const from = counter.statements().length;
-  const res = await api.request('GET', `${LINK}/confirmation/candidates`, {
-    tenant: w.tenantId,
-    headers: { 'x-survey360-token': token },
-  });
-  const text = await res.text();
+  const { status, text } = await candidateResponse(counter.db, w.tenantId, token);
   return {
     name,
-    status: res.status,
+    status,
     text,
     queries: counter.count() - before,
     tables: tablesOf(counter.statements().slice(from)),
@@ -138,7 +201,7 @@ async function probe(
       .statements()
       .slice(from)
       .filter((statement) => /\bpublic\.f648_relation_counts\(/.test(statement)).length,
-    work: bulk > 0 ? (await workload(testDb().db, w.tenantId, counter.calls().slice(from))).rows : {},
+    work: {},
   };
 }
 

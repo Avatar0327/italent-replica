@@ -7,6 +7,9 @@
  */
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { testDbMode } from '@italent/testkit';
+import { expect } from 'vitest';
+import { measureExecution, readPages } from './f648-pressure.js';
+import { countStatements } from './statement-counter.js';
 
 export interface Call {
   sql: string;
@@ -42,9 +45,9 @@ export interface Workload {
   rows: Record<string, number>;
   /** 表 → 读取页数：该表（含其索引）扫描节点自身触及的共享缓冲区块数（命中 + 读入，减去子节点），索引内部跳过的条目也算在内。 */
   pages: Record<string, number>;
+  /** 每个执行计划只取一次顶层缓冲区计数，包含无表名的函数调用。 */
+  executionPages: number;
 }
-
-const blocks = (node: PlanNode) => (node['Shared Hit Blocks'] ?? 0) + (node['Shared Read Blocks'] ?? 0);
 
 function addWork(node: PlanNode, indexTable: Map<string, string>, out: Workload) {
   // 第 8 轮：索引节点（Bitmap Index Scan）没有 Relation Name，按索引名归到所属表
@@ -58,13 +61,54 @@ function addWork(node: PlanNode, indexTable: Map<string, string>, out: Workload)
           (node['Actual Rows'] ?? 0) +
           (node['Rows Removed by Filter'] ?? 0) +
           (node['Rows Removed by Index Recheck'] ?? 0));
-    out.pages[table] = (out.pages[table] ?? 0) + blocks(node) - children.reduce((n, c) => n + blocks(c), 0);
+    out.pages[table] = (out.pages[table] ?? 0) + readPages(node) - children.reduce((n, c) => n + readPages(c), 0);
   }
   for (const child of children) addWork(child, indexTable, out);
 }
 
 const rowsOf = (result: unknown) =>
   (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as Record<string, unknown>[];
+
+function planOf(row: Record<string, unknown> | undefined): PlanNode {
+  const raw = row?.['QUERY PLAN'];
+  return ((typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[])[0]!.Plan;
+}
+
+const isModelCall = (call: Pick<Call, 'sql'>) => /\bpublic\.f648_relation_counts\(/i.test(call.sql);
+
+export async function observeWorkload<T>(db: Db, run: (origin: Db) => Promise<T>) {
+  const parameters: unknown[][] = [];
+  const values: unknown[] = [];
+  let diagnosticPages: number | undefined;
+  const perform = async (origin: Db) => {
+    const counter = countStatements(origin, {
+      matches: isModelCall,
+      ...(testDbMode() === 'pglite' && {
+        plan: (raw: unknown) => (diagnosticPages = readPages(planOf(rowsOf(raw)[0]))),
+      }),
+      result: (call, raw) => {
+        parameters.push(call.params);
+        values.push(rowsOf(raw)[0]?.counts);
+      },
+    });
+    return { result: await run(counter.db), calls: counter.calls() };
+  };
+  const measured = testDbMode() === 'pg' ? await measureExecution(db, perform) : undefined;
+  const actual = measured?.result ?? (await perform(db));
+  const modelPlans = measured?.executions.filter((p) => isModelCall({ sql: p['Query Text'] }));
+  if (modelPlans) expect(modelPlans, '原执行计划中必须出现且只出现一次读模型调用').toHaveLength(1);
+  expect(parameters, '实际请求必须执行一次读模型调用').toHaveLength(1);
+  const modelPages = modelPlans ? readPages(modelPlans[0]!.Plan) : diagnosticPages;
+  expect(modelPages, '模型根共享执行读页必须有非零证据').toBeGreaterThan(0);
+  return { ...actual, modelPages: modelPages!, totalPages: measured?.total, parameters, values };
+}
+
+/** DEC-1220：只比较真 PG 顶层原执行页数。PGlite 的 EXPLAIN 用于诊断。 */
+export function assertPageBudget(label: string, pair: { enabled: number; disabled: number }, baseline: number) {
+  expect(Math.abs(pair.enabled - pair.disabled), `${label} 两路之差`).toBeLessThanOrEqual(8);
+  for (const [path, pages] of Object.entries(pair))
+    expect(pages, `${label} ${path} 单路总页数`).toBeLessThanOrEqual(baseline + 256);
+}
 
 /** 能安全重放的只读语句：SELECT / WITH 开头，不加锁、不写数据、不改会话设置、不取咨询锁。 */
 const replayable = (text: string) =>
@@ -84,28 +128,23 @@ export async function workload(
   planMode: 'default' | 'index-diagnostic' = 'index-diagnostic',
   firstPlans: readonly unknown[] = [],
 ): Promise<Workload> {
-  const out: Workload = { rows: {}, pages: {} };
+  const out: Workload = { rows: {}, pages: {}, executionPages: 0 };
   const indexes = await withTenant(db, tenantId, async (tx) =>
     rowsOf(await tx.execute(sql`SELECT indexname, tablename FROM pg_indexes WHERE schemaname='public'`)),
   );
   const indexTable = new Map(indexes.map((r) => [String(r.indexname), String(r.tablename)]));
   const addPlan = (row: Record<string, unknown> | undefined) => {
-    const raw = row?.['QUERY PLAN'];
-    const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { Plan: PlanNode }[];
-    addWork(plan[0]!.Plan, indexTable, out);
+    const plan = planOf(row);
+    out.executionPages += readPages(plan);
+    addWork(plan, indexTable, out);
   };
   for (const first of firstPlans) addPlan(rowsOf(first)[0]);
-  for (const call of calls.filter((c) => replayable(c.sql)))
+  // 模型由 observeWorkload 捕获原执行，避免回放重复计分或掩盖首发计划。
+  for (const call of calls.filter((c) => !isModelCall(c) && replayable(c.sql)))
     addPlan(await explainAsCaller(db, tenantId, inlineParams(call), planMode));
   for (const metric of [out.rows, out.pages]) for (const t of Object.keys(metric)) metric[t] = Math.round(metric[t]!);
   return out;
 }
-
-/** 捕获真实事务中的首次候选扫描。请求先读再回放可能跳过先前已经识别为死亡的条目。 */
-export const isManagerCandidate = (call: Call) =>
-  /^\s*(?:select|with)\b[\s\S]*?(?:\bfrom\s+(?:org_charge_spans|employment_manager_spans)\b|\bpublic\.f648_relation_counts\()/i.test(
-    call.sql,
-  );
 
 const deniedRead = (error: unknown) =>
   [(error as { code?: string }).code, (error as { cause?: { code?: string } }).cause?.code].includes('42501');
@@ -140,7 +179,8 @@ export const rowDiff = (a: Workload, b: Workload): Record<string, number> =>
       .filter(([, d]) => d !== 0),
   );
 
-export const totalPages = (w: Workload) => Object.values(w.pages).reduce((n, v) => n + v, 0);
+export const tablePages = (w: Workload) => Object.values(w.pages).reduce((n, v) => n + v, 0);
+export const totalPages = (w: Workload) => w.executionPages;
 
 export interface SyntheticSeed {
   tenantId: string;

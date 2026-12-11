@@ -22,8 +22,8 @@ export async function hire(w: World360, name: string, orgId: string, managerId?:
 }
 
 /** 确认人 Ext 先是外部人员（邮箱与尚未同步的员工 M 相同）；对象 E 的上级指向 Ext，确认链接发给 Ext。 */
-export async function externalConfirmerScene(w: World360, opts: { leaf?: boolean } = {}) {
-  const alpha = await w.session.org('甲部门', { establishedOn: '2025-01-01' });
+export async function externalConfirmerScene(w: World360, opts: { leaf?: boolean; label?: string } = {}) {
+  const alpha = await w.session.org(`甲部门${opts.label ?? ''}`, { establishedOn: '2025-01-01' });
   const M = await hire(w, '确认人M', alpha.id);
   const E = await hire(w, '对象E', alpha.id, M.id);
   const P1 = await hire(w, '同部门P1', alpha.id, M.id);
