@@ -1,10 +1,10 @@
 /**
- * F-716（DEC-1230③）：scripts/ci/shard-plan.mjs 与 scripts/ci/refresh-durations.mjs 的回归测试。
+ * F-716（DEC-1230③）：scripts/ci/shard-plan.mjs 的回归测试。
  * 重点：各片清单并集 = 全集、两两不相交（不漏跑、不重跑）；耗时 JSON 没登记的新文件兜底；PG 组剔除 F-043 race；
  * 工作流接线的核对随 workflow 一起在第 2 片。
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,6 @@ import {
   planShards,
   selectShard,
 } from '../scripts/ci/shard-plan.mjs';
-import { SKIPPED_MS, formatDurations, mergeSamples, parseVitestLog } from '../scripts/ci/refresh-durations.mjs';
 
 const files = listTestFiles();
 
@@ -131,25 +130,6 @@ describe('耗时 JSON', () => {
     // 新文件不在登记表里是正常的（按中位数兜底）；这里只防登记表整体失效（如被清空）
     expect(missing.length).toBeLessThan(files.length * 0.5);
   });
-
-  it('从 vitest 日志解析耗时：通过 / 失败 / 整文件跳过，多份日志取平均', () => {
-    const ts = '2026-12-11T09:08:14.3100673Z';
-    const log = [
-      `${ts}  \u001b[32m✓\u001b[39m tests/a.test.ts (3 tests) 1200ms`,
-      `${ts}  ❯ tests/b.test.ts (2 tests | 1 failed) 300ms`,
-      `${ts}  ↓ tests/c-pg.test.ts (13 tests | 13 skipped)`,
-      `${ts}      ✓ 子用例不是文件行 933ms`,
-      'Test Files  3 passed',
-    ].join('\n');
-    expect(parseVitestLog(log)).toEqual({
-      'tests/a.test.ts': 1200,
-      'tests/b.test.ts': 300,
-      'tests/c-pg.test.ts': SKIPPED_MS,
-    });
-    const merged = mergeSamples([{ 'tests/a.test.ts': 1000 }, { 'tests/a.test.ts': 2000, 'tests/z.test.ts': 5 }]);
-    expect(merged).toEqual({ 'tests/a.test.ts': 1500, 'tests/z.test.ts': 5 });
-    expect(JSON.parse(formatDurations('pg', '测试', merged)).files).toEqual(merged);
-  });
 });
 
 // ---- 第 2 轮（Sol r1 P1 / P2）：以 Vitest 自己的发现结果为准，不复用生产枚举 ----
@@ -221,14 +201,35 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
   const SHARD = fileURLToPath(new URL('../scripts/ci/shard-plan.mjs', import.meta.url));
   const body = "import { it } from 'vitest';\nit('x', () => {});\n";
 
-  /** 造含控制字符文件名的夹具；文件系统不支持这种文件名时返回 null，由用例明确跳过（不得空绿）。 */
+  /** 这两个错误码才表示“文件系统不接受这个文件名”；其余任何建夹具错误都是真故障，必须抛出。 */
+  const UNSUPPORTED_NAME_CODES = new Set(['EILSEQ', 'EINVAL']);
+  const isUnsupportedName = (e: unknown) => UNSUPPORTED_NAME_CODES.has((e as NodeJS.ErrnoException | null)?.code ?? '');
+
+  /**
+   * 造含控制字符文件名的夹具。临时目录与其余夹具文件的创建错误直接抛出；
+   * 只有“目标文件名本身”创建失败且错误码是 EILSEQ / EINVAL 时返回 null，由用例调用 skip(reason)（不得 return 空绿）。
+   */
   function controlNameFixture(name: string): string | null {
+    const root = makeFixture();
+    const target = path.join(root, name);
     try {
-      return makeFixture({ [name]: body });
-    } catch {
-      return null;
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    } catch (e) {
+      if (isUnsupportedName(e)) return null;
+      throw e;
     }
+    return root;
   }
+
+  it('只把 EILSEQ / EINVAL 判为“不支持该文件名”，其余错误码都不是', () => {
+    for (const code of ['EILSEQ', 'EINVAL'])
+      expect(isUnsupportedName(Object.assign(new Error('x'), { code }))).toBe(true);
+    for (const code of ['ENOENT', 'ENOTDIR', 'EEXIST', 'EACCES', 'ENOSPC', 'ENAMETOOLONG'])
+      expect(isUnsupportedName(Object.assign(new Error('x'), { code }))).toBe(false);
+    expect(isUnsupportedName(new Error('无错误码'))).toBe(false);
+    expect(isUnsupportedName(null)).toBe(false);
+  });
 
   describe('夹具自身创建失败必须让用例失败，不得当作“文件系统不支持”而空绿（Sol r3 P2）', () => {
     it('临时目录创建失败（TMPDIR 指向不存在的目录）：controlNameFixture 抛错，不返回 null', () => {
@@ -247,16 +248,13 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
     });
   });
 
-  it.each([
+  it.for<[string, string]>([
     ['换行', 'tests/ci-nl-probe.test.ts\nci-nl-suffix.test.ts'],
     ['回车', 'tests/ci-cr-probe.test.ts\rci-cr-suffix.test.ts'],
     ['制表符', 'tests/ci-tab-probe\t.test.ts'],
-  ])('夹具里放一个文件名含%s的测试：Vitest 发现它，枚举与 CLI 都必须报错', async (label, name) => {
+  ])('夹具里放一个文件名含%s的测试：Vitest 发现它，枚举与 CLI 都必须报错', async ([label, name], { skip }) => {
     const root = controlNameFixture(name);
-    if (root === null) {
-      console.warn(`跳过：文件系统不支持含${label}的文件名`);
-      return;
-    }
+    if (root === null) return skip(`文件系统不支持含${label}的文件名`);
     const actual = await vitestSelects(root);
     expect(actual).toContain(name); // 前提：Vitest 确实把它当作一个文件
     expect(() => listTestFiles(root, 'pglite')).toThrow(/控制字符/);
@@ -281,105 +279,5 @@ describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）
     expect(findSubstringCollisions(['tests/A.test.ts', 'tests/a.test.ts']).length).toBeGreaterThan(0);
     expect(findSubstringCollisions(['tests/AC-Probe.test.ts', 'tests/nested/tests/ac-probe.test.ts'])).toHaveLength(1);
     expect(findSubstringCollisions(['tests/a.test.ts', 'tests/b.test.ts'])).toEqual([]);
-  });
-});
-
-describe('刷新脚本遇到日志格式漂移必须失败且保留旧 JSON（P2）', () => {
-  const SCRIPT = fileURLToPath(new URL('../scripts/ci/refresh-durations.mjs', import.meta.url));
-  const TS = '2026-12-11T09:08:14.3100673Z';
-  const OLD = '{"version":1,"kind":"pglite","files":{"tests/old.test.ts":1}}\n';
-  const row = (file: string, dur: string) => `${TS}  \u001b[32m✓\u001b[39m ${file} (3 tests) ${dur}`;
-  const summary = (n: number) => `${TS}  Test Files  ${n} passed (${n})`;
-
-  function refresh(logs: string[]) {
-    const dir = mkdtempSync(path.join(tmpdir(), 'refresh-'));
-    scratch.push(dir);
-    const out = path.join(dir, 'out.json');
-    writeFileSync(out, OLD);
-    const paths = logs.map((text, i) => {
-      const p = path.join(dir, `log${i}.log`);
-      writeFileSync(p, text);
-      return p;
-    });
-    const r = spawnSync(process.execPath, [SCRIPT, '--kind', 'pglite', '--out', out, ...paths], { encoding: 'utf8' });
-    return { status: r.status, stderr: r.stderr, after: readFileSync(out, 'utf8') };
-  }
-
-  const good = [row('tests/a.test.ts', '375ms'), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
-
-  it('对照组：格式正常的日志照常写表', () => {
-    const r = refresh([good]);
-    expect(r.status).toBe(0);
-    expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 375, 'tests/b.test.ts': 20 });
-  });
-
-  it('单行漂移（375ms 变成 1.25s）：汇总数与解析数对不上，退出非 0，旧 JSON 不变', () => {
-    const drift = [row('tests/a.test.ts', '1.25s'), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
-    const r = refresh([drift]);
-    expect(r.status).not.toBe(0);
-    expect(r.after).toBe(OLD);
-  });
-
-  it('整份漂移：一行都解析不出时退出非 0，不写空表', () => {
-    const drift = [row('tests/a.test.ts', '1.25s'), row('tests/b.test.ts', '2s'), summary(2)].join('\n');
-    const r = refresh([drift]);
-    expect(r.status).not.toBe(0);
-    expect(r.after).toBe(OLD);
-  });
-
-  it('缺少 Test Files 汇总行：退出非 0', () => {
-    const r = refresh([good.split('\n').slice(0, 2).join('\n')]);
-    expect(r.status).not.toBe(0);
-    expect(r.after).toBe(OLD);
-  });
-
-  it('多份日志里只要有一份漂移就整体失败', () => {
-    const drift = [row('tests/c.test.ts', '1.25s'), summary(1)].join('\n');
-    const r = refresh([good, drift]);
-    expect(r.status).not.toBe(0);
-    expect(r.after).toBe(OLD);
-  });
-
-  it('路径不在仓库测试目录内或含 ..：退出非 0', () => {
-    const bad = [row('../outside/x.test.ts', '5ms'), summary(1)].join('\n');
-    const r = refresh([bad]);
-    expect(r.status).not.toBe(0);
-    expect(r.after).toBe(OLD);
-  });
-  describe('汇总数吻合时，非法耗时也不得写表（Sol r2 P2）', () => {
-    const withBad = (dur: string) =>
-      [row('tests/a.test.ts', dur), row('tests/b.test.ts', '20ms'), summary(2)].join('\n');
-
-    it.each([
-      ['尾随垃圾 375ms/s', '375ms/s'],
-      ['超出安全整数 9007199254740993ms', '9007199254740993ms'],
-      ['309 位数字加 ms（会变成 Infinity）', `${'9'.repeat(309)}ms`],
-    ])('%s：退出非 0，旧 JSON 逐字节保留', (_label, dur) => {
-      const r = refresh([withBad(dur)]);
-      expect(r.status).not.toBe(0);
-      expect(r.after).toBe(OLD);
-    });
-
-    it('同一文件多行累加后超出安全整数：退出非 0，旧 JSON 不变', () => {
-      const big = '9007199254740991ms';
-      const log = [row('tests/a.test.ts', big), row('tests/a.test.ts', big), summary(1)].join('\n');
-      const r = refresh([log]);
-      expect(r.status).not.toBe(0);
-      expect(r.after).toBe(OLD);
-    });
-
-    it('多份日志求和超出安全整数：退出非 0，旧 JSON 不变', () => {
-      const one = [row('tests/a.test.ts', '9007199254740991ms'), summary(1)].join('\n');
-      const r = refresh([one, one, one]);
-      expect(r.status).not.toBe(0);
-      expect(r.after).toBe(OLD);
-    });
-
-    it('对照：Vitest 带 --logHeapUsage 的合法后缀仍可解析', () => {
-      const heap = `${row('tests/a.test.ts', '375ms')} 85 MB heap used`;
-      const r = refresh([[heap, row('tests/b.test.ts', '20ms'), summary(2)].join('\n')]);
-      expect(r.status).toBe(0);
-      expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 375, 'tests/b.test.ts': 20 });
-    });
   });
 });

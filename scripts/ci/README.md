@@ -20,25 +20,12 @@
   测试路径的子串或折叠后同名，脚本直接报错（宁可红灯，也不静默多跑），现状为 0 处。
 - 本地试跑：`node scripts/ci/shard-plan.mjs --kind pglite --shard 1 --of 8`（清单在 stdout，各片估计耗时在 stderr）。
 
-## 2. 刷新耗时 JSON
+## 2. 耗时 JSON
 
-耗时取自 CI 分片日志里 vitest 打印的逐文件行（`✓ <文件> (N tests) 1234ms`；整文件被跳过的记 100ms）。
-单片内多个文件并行，所以该耗时是“并发下的挂钟时间”，数值约为实际单片运行时长的 2.6 倍
-（2026-12-11 实测 `Duration` / 耗时之和 = 0.38～0.40，十八片一致），只用作相对权重。
-
-```bash
-# 取一次完整 CI 运行（队首 PR 或 main）各分片作业的日志；<job-id> 用 gh run view <run> --json jobs 查
-gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs > pglite-1.log     # PGlite 8 片各取一份
-gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs > pg-1.log         # PG 超级用户与 app_owner 两组，各取所选运行的全部分片
-node scripts/ci/refresh-durations.mjs --kind pglite --out scripts/ci/test-durations.pglite.json \
-  --source "CI 运行 <id> PGlite 1–8 片" pglite-*.log
-node scripts/ci/refresh-durations.mjs --kind pg --out scripts/ci/test-durations.pg.json \
-  --source "CI 运行 <id> PG 与 app_owner 各 <M> 片的平均" pg-*.log app-*.log   # <M> 以所选运行的实际作业数为准
-```
-
-同一文件出现在多份日志里取平均。写表前逐份核对日志末尾 `Test Files … (N)` 汇总数与解析出的文件数、路径是否是仓库内测试路径；
-对不上（日志格式变了）就以非 0 退出，旧 JSON 保持不动，需要先修解析再刷新。耗时 JSON 不必精确：新增 / 变慢的文件按中位数或旧值估计，只会让某一片略忙，
-不影响正确性；建议在测试量增长约 10% 或某片明显变慢时刷新一次。
+`test-durations.pglite.json` / `test-durations.pg.json` 是仓库里现有的两份耗时表，来源写在各自的 `source` 字段：
+均取自 CI 运行 48751129743（PR claude/F-547-FE，Node 24）各分片日志里 vitest 逐文件打印的耗时——PGlite 表为 1–8 片，
+PG 表为 PG 超级用户 1–5 片与 app_owner 1–5 片的平均。该耗时是“并发下的挂钟时间”，只用作相对权重，不必精确
+（新增 / 变慢的文件按中位数估计，只会让某一片略忙，不影响正确性）。**耗时表目前为静态数据，刷新工具在后续片提供。**
 
 ## 3. 片数取舍（2026-12-11 实测 / 估计）
 
