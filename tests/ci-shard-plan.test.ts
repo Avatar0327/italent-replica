@@ -230,6 +230,23 @@ describe('文件名含换行 / 控制字符：失败即关，不得拆成两条�
     }
   }
 
+  describe('夹具自身创建失败必须让用例失败，不得当作“文件系统不支持”而空绿（Sol r3 P2）', () => {
+    it('临时目录创建失败（TMPDIR 指向不存在的目录）：controlNameFixture 抛错，不返回 null', () => {
+      const saved = process.env.TMPDIR;
+      process.env.TMPDIR = path.join(realpathSync(tmpdir()), `no-such-dir-${process.pid}`);
+      try {
+        expect(() => controlNameFixture('tests/ci-nl-probe.test.ts\nci-nl-suffix.test.ts')).toThrow();
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = saved;
+      }
+    });
+
+    it('目标文件创建失败但原因不是“不支持该文件名”（父路径是普通文件，ENOTDIR / EEXIST）：抛错', () => {
+      expect(() => controlNameFixture('tests/a.test.ts/probe\n.test.ts')).toThrow();
+    });
+  });
+
   it.each([
     ['换行', 'tests/ci-nl-probe.test.ts\nci-nl-suffix.test.ts'],
     ['回车', 'tests/ci-cr-probe.test.ts\rci-cr-suffix.test.ts'],
