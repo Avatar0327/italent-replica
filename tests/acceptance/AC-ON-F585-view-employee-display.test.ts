@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { permissionIdentityScopes } from '@italent/db';
+import { eq, permissionGrants as grants, permissionIdentityScopes } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { replaceObjectRows } from '../../apps/api/src/modules/permission/profiles.js';
+import { setScopePolicy } from '../../apps/api/src/modules/permission/scope-policy-service.js';
 import { loadObjectPermissions } from '../../apps/api/src/modules/permission/subject.js';
 import { installSpecialist, specialistClient } from './support/integration-plans-identity.js';
 import { EMPLOYMENT, PLAN, world, type World } from './support/integration-plans-world.js';
@@ -154,6 +155,22 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     }
     const after = await detail();
     for (const item of [after, ...after.tasks]) expect(item).toHaveProperty('availableActions', []);
+  });
+
+  it('AC-ON-BE16-02 使用用户只命中专员创建的当前任职，不按档案或入职创建人判断', async () => {
+    const other = await w.start(candidate.cycleId, w.orgA);
+    const [hr] = await w.run((tx) => tx.select().from(grants).where(eq(grants.profileId, profileId)));
+    const path = `/api/tenant/employment/employees/${started.employeeId}/businesses`;
+    const ifMatch = (await w.s.getEmployee(started.employeeId)).revision;
+    const body = { kind: 'transfer', mode: 'direct', effectiveDate: '2026-11-20', fields: { departmentId: w.orgA } };
+    expect((await w.api.request('POST', path, { ...w.as, user: hr!.userId, ifMatch, body })).status).toBe(201);
+    const objectCode = EMPLOYMENT;
+    const key = { appCode: 'TenantBase', objectCode, targetKind: 'entity', targetCode: objectCode } as const;
+    await w.run((tx) => setScopePolicy(tx, w.ctx(), key, { rules: [{ dimension: 'using_user' }] }, 0));
+    expect.soft((await w.json(await read('/views'))).counts.initiated).toBe(1);
+    expect.soft(await w.json(await read('/views/initiated'))).toMatchObject({ total: 1, items: [{ id: planId }] });
+    expect.soft((await read(`/plans/${planId}`)).status).toBe(200);
+    expect((await read(`/plans/${other.id}`)).status).toBe(404);
   });
 });
 

@@ -78,7 +78,7 @@ async function configure(
           tasks: assignees.map(({ rule, visible, start = 1 }) => ({
             poolTaskId,
             start: start === 8 ? { unit: 'week', ordinal: 2 } : day(start),
-            due: day(21),
+            due: day(rule.type === 'identity' ? 1 : 21),
             assignee: rule,
             employeeVisible: visible,
             reminder: { mode: 'inherit' },
@@ -280,6 +280,7 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
   ]);
   // F-087-20：分派行仍 active，但身份已撤销，不能再凭旧指派读取任务。
   const revoked = tasks.find((task) => task.assignee.type === 'identity')!;
+  expect(list.todos[0].id).toBe(revoked.id);
   await fixture.run((tx) =>
     tx.execute(sql`UPDATE permission_grants SET status='revoked'
       WHERE tenant_id=${fixture.tenantId} AND profile_id=${profile} AND user_id=${user}`),
@@ -289,6 +290,20 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
   const remaining = list.todos.filter(({ id }: { id: string }) => id !== revoked.id);
   expect((await fixture.json(await get('/plans?pageSize=5'))).todos).toEqual(remaining);
   expect((await fixture.json(await get('/plans?page=2&pageSize=5'))).todos).toEqual([]);
+  const api = restricted(fixture, { employment: [], plan: [], fields: ['id'] });
+  const ids = remaining.map(({ id }: { id: string }) => id).sort();
+  for (const sign of [1, -1]) {
+    await fixture.run((tx) =>
+      tx.execute(sql`UPDATE onboarding_integration_tasks t SET due_on=t.start_on+10+r.pos*${sign}::int
+        FROM (SELECT id, row_number() OVER (ORDER BY id)::int AS pos FROM onboarding_integration_tasks
+          WHERE plan_id=${plan.id}) r WHERE t.id=r.id`),
+    );
+    for (const page of [1, 2]) {
+      const path = `${mine}/plans?pageSize=3&page=${page}`;
+      const { todos } = await fixture.json(await api.request('GET', path, { ...fixture.as, user }));
+      expect.soft(todos).toEqual(ids.slice((page - 1) * 3, page * 3).map((id: string) => ({ id })));
+    }
+  }
 });
 
 it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', async () => {
