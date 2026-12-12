@@ -15,19 +15,14 @@ import type { AdminRow } from './model.js';
 import { ListFilters } from './ListFilters.js';
 import { useSettingsList, useListInstant, useRowSelection, columnGear, mouText, textValue } from './list-support.js';
 import { m } from './messages.js';
-export function AdminsPage({ title, editable }: SettingsProps) {
-  const list = useSettingsList<AdminRow>('admins');
-  const organizations = useResource<ServerOrgTree>('/api/tenant/org/organizations/tree?dimension=admin');
-  const items = list.data?.items ?? [];
-  const selection = useRowSelection(items, (row) => row.id);
-  const instant = useListInstant();
+
+function useAdminRevoke(editable: boolean, refresh: () => void) {
   const { message } = App.useApp();
   const api = settingsApi(useApiClient());
   const { userId } = useSession();
   const permissions = usePermissions();
   const [busy, setBusy] = useState(false);
   const [denied, setDenied] = useState(false);
-  if (denied) return <PageState kind="forbidden" refresh={permissions.refresh} />;
   async function revoke(row: AdminRow) {
     setBusy(true);
     try {
@@ -42,9 +37,35 @@ export function AdminsPage({ title, editable }: SettingsProps) {
     } finally {
       setBusy(false);
     }
-    list.refresh();
+    refresh();
     if (row.userId === userId) permissions.refresh();
   }
+  function render(_: unknown, row: AdminRow) {
+    if (!editable || !row.canRevoke) return m.empty;
+    return (
+      <Popconfirm
+        title={m.revokeAdmin(row.displayName, ADMIN_ROLE_NAMES[row.role])}
+        okText={m.revoke}
+        cancelText={m.cancel}
+        onConfirm={() => revoke(row)}
+      >
+        <Button type="link" danger disabled={busy}>
+          {m.revoke}
+        </Button>
+      </Popconfirm>
+    );
+  }
+  return { denied, render, refreshPermissions: permissions.refresh };
+}
+
+export function AdminsPage({ title, editable }: SettingsProps) {
+  const list = useSettingsList<AdminRow>('admins');
+  const organizations = useResource<ServerOrgTree>('/api/tenant/org/organizations/tree?dimension=admin');
+  const items = list.data?.items ?? [];
+  const selection = useRowSelection(items, (row) => row.id);
+  const instant = useListInstant();
+  const revoke = useAdminRevoke(editable, list.refresh);
+  if (revoke.denied) return <PageState kind="forbidden" refresh={revoke.refreshPermissions} />;
   return (
     <ListPage
       title={title}
@@ -106,25 +127,7 @@ export function AdminsPage({ title, editable }: SettingsProps) {
           width: 124,
           render: (_: unknown, row: AdminRow) => textValue(row.createdBy?.displayName),
         },
-        {
-          title: m.operation,
-          width: 160,
-          render: (_: unknown, row: AdminRow) =>
-            editable && row.canRevoke ? (
-              <Popconfirm
-                title={m.revokeAdmin(row.displayName, ADMIN_ROLE_NAMES[row.role])}
-                okText={m.revoke}
-                cancelText={m.cancel}
-                onConfirm={() => revoke(row)}
-              >
-                <Button type="link" danger disabled={busy}>
-                  {m.revoke}
-                </Button>
-              </Popconfirm>
-            ) : (
-              m.empty
-            ),
-        },
+        { title: m.operation, width: 160, render: revoke.render },
         columnGear,
       ]}
     />
