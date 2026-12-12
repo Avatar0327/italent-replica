@@ -96,6 +96,27 @@ describe('AC-ON-BE16-02 第 3 轮 P2-3 计划详情按现有字段权裁剪业�
       expect(keys.has(key), key).toBe(false);
   });
 
+  it('F-087〔21〕只授 id 时单阶段快照不返回阶段键，只授 name 时两处阶段键一致', async () => {
+    const get = await specialistClient(w, profile);
+    const rows = await w.taskRows(reissuedId);
+    const stageKey = rows[0]!.stageKey;
+    expect(new Set(rows.map((row) => row.stageKey))).toEqual(new Set([stageKey]));
+    await limitPlanFields(w, profile, ['id']);
+    const hidden = await detail(get);
+    expect(hidden.snapshot.stages).toHaveLength(1);
+    expect(hidden.snapshot.stages[0].tasks).toHaveLength(3);
+    for (const task of hidden.snapshot.stages[0].tasks) expect(task).toEqual({ id: expect.any(String) });
+    expect(keysDeep(hidden).has('stageKey')).toBe(false);
+    expect(hidden.snapshot.stages[0]).not.toHaveProperty('id');
+    expect(JSON.stringify(hidden)).not.toContain(stageKey);
+
+    await limitPlanFields(w, profile, ['name']);
+    const visible = await detail(get);
+    expect(visible.snapshot.stages[0]).toMatchObject({ id: stageKey, name: STAGE_NAME });
+    for (const task of visible.tasks) expect(task.stageKey).toBe(stageKey);
+    for (const task of visible.snapshot.stages[0].tasks) expect(task).not.toHaveProperty('id');
+  });
+
   it('F-087〔21〕无融入字段权时每项为空，逐项授予日期、说明、版本及办理人后按层级披露', async () => {
     await limitPlanFields(w, profile, []);
     const get = await specialistClient(w, profile);
@@ -134,6 +155,43 @@ describe('AC-ON-BE16-02 第 3 轮 P2-3 计划详情按现有字段权裁剪业�
     expect(scheme.tasks[0].reminderDays).toBe(3);
     expect(keysDeep(scheme).has('category')).toBe(false);
   });
+});
+
+it('AC-ON-BE16-02 F-087〔21〕方案归档后同一管理员仍可读计划冻结配置，方案点查仍不可见', async () => {
+  const w = await buildWorld(database, 'ZZ_BE16_F087_21_ARCHIVE');
+  const profile = await installSpecialist(w);
+  const get = await specialistClient(w, profile);
+  await bootstrapTenantAdmin(w.db, { tenantId: w.tenantId, userId: get.userId }, cmd());
+  const plan = await w.start(await w.staff('ZZ_BE16_冻结配置', w.orgA), w.orgA);
+  const path = `/schemes/${w.schemeA.id}`;
+  const read = async () => w.json(await get(`/plans/${plan.id}`));
+  const api = tenantApi(w.db, { authorize: undefined, clock: () => now });
+  const actor = { tenant: w.tenantId, user: get.userId };
+  const edit = await api.request('PATCH', base + path, {
+    ...actor,
+    ifMatch: w.schemeA.revision,
+    body: { reminder: { mode: 'on', days: 7 } },
+  });
+  expect(edit.status).toBe(200);
+  const current = await w.json(await get(path));
+  expect(current.reminder.days).toBe(7);
+  const before = await read();
+  expect(before.snapshot.reminder).toEqual({ mode: 'on', days: 3 });
+  expect(before.tasks).toHaveLength(3);
+  for (const task of before.tasks) expect(task.reminderDays).toBe(3);
+  for (const task of before.snapshot.stages[0].tasks)
+    expect(task).toMatchObject({
+      poolTaskId: expect.any(String),
+      employeeVisible: true,
+      reminder: { mode: 'inherit' },
+    });
+
+  const archive = await api.request('DELETE', base + path, { ...actor, ifMatch: current.revision });
+  expect(archive.status).toBe(204);
+  expect((await get(path)).status).toBe(404);
+  const after = await read();
+  expect(after.snapshot).toEqual(before.snapshot);
+  expect(after.tasks).toEqual(before.tasks);
 });
 
 it('AC-ON-BE16-02 F-087〔21〕真实身份：提醒读改须有设置权，冻结任务配置还须满足方案范围', async () => {
