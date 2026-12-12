@@ -150,7 +150,7 @@ describe.skipIf(testDbMode() !== 'pg')(
 describe.skipIf(testDbMode() !== 'pg')(
   'AC-AUTH-S1a2-10 P2-1（第 2 轮）：直接重聘恢复成员 × 移出租户（对已撤销成员再次撤销），修复后重聘等撤销持有的账号锁',
   () => {
-    it('两条真实入口都在成员行上排队；放开后两笔都成功，无 40P01', async () => {
+    it('撤销在成员行上排队、重聘等撤销持有的账号锁；放开后两笔都成功，无 40P01', async () => {
       const { db } = testDb();
       const x = await downstreamWorld(db, `s1a2-rehire-${uniqueSuffix()}`);
       const tenantId = x.session.tenant.id;
@@ -179,7 +179,7 @@ describe.skipIf(testDbMode() !== 'pg')(
       await revokeMembership(db, { tenantId, userId, expectedRevision: await membershipRevision() }, cmd());
       const revoked = await membershipRevision();
 
-      // 第三方事务先占住成员行，让两条命令按“移出租户先排队、重聘后排队”的顺序等它
+      // 第三方事务先占住成员行：移出租户先排到成员行上，重聘后发起，等撤销持有的账号锁
       const held = deferred();
       const release = deferred();
       const gate = withTenant(db, tenantId, async (tx) => {
@@ -359,6 +359,58 @@ describe.skipIf(testDbMode() !== 'pg')(
       expect(queued).toBe(true);
       expect(probe).toBe('free');
       expect(response.status, await response.clone().text()).toBe(201);
+    });
+  },
+);
+
+describe.skipIf(testDbMode() !== 'pg')(
+  'AC-AUTH-S1a2-14 P2（第 4 轮）：无联系邮箱的当天重聘（已自动停用、成员已撤销），同步启用前先取租户行再取账号锁',
+  () => {
+    it('租户行被占住时重聘在租户行上排队，此时它还没有持有账号行锁；放锁后 201 且账号启用', async () => {
+      const { db } = testDb();
+      const x = await downstreamWorld(db, `s1a2-noemail-${uniqueSuffix()}`);
+      const tenantId = x.session.tenant.id;
+      const userId = await x.applicantAccount(x.employee.id);
+      // 不写联系邮箱：重聘不走“改登录名”分支，直接进同步启用（设计 §5.5.3 的第三条入口）
+      await x.directLeave('2026-10-04', { exitTypeCode: 'voluntary' });
+      await x.runScheduler('2026-10-05T01:00:00Z');
+      x.setNow('2026-10-06T01:00:00.000Z');
+      expect((await getUser(db, userId))?.status).toBe('disabled');
+      const [membership] = await withTenant(db, tenantId, async (tx) =>
+        rowsOf<{ revision: number }>(
+          await tx.execute(sql`SELECT revision FROM tenant_memberships WHERE user_id = ${userId}::uuid`),
+        ),
+      );
+      await revokeMembership(db, { tenantId, userId, expectedRevision: membership!.revision }, cmd());
+
+      const held = deferred();
+      const release = deferred();
+      const gate = db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM tenants WHERE id = ${tenantId}::uuid FOR NO KEY UPDATE`);
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+      const employee = await x.session.getEmployee(x.employee.id);
+      const rehire = x.session.request('POST', `/employees/${x.employee.id}/businesses`, {
+        ifMatch: employee.revision,
+        body: { kind: 'rehire', mode: 'direct', effectiveDate: '2026-10-06', fields: { departmentId: x.from.id } },
+      });
+      const queued = await waitUntilBlocked(db, 1, 20_000);
+      // 排队时的账号行：别的事务能立刻以 NOWAIT 取到排他锁，说明重聘在等租户行时没有拿着账号行锁
+      const probe = await db
+        .transaction(async (tx) => {
+          await tx.execute(sql`SELECT 1 FROM users WHERE id = ${userId}::uuid FOR UPDATE NOWAIT`);
+          return 'free';
+        })
+        .catch((error) => pgErrorCode(error) ?? String(error));
+      release.resolve();
+      await gate;
+      const response = await rehire;
+      expect(queued).toBe(true);
+      expect(probe).toBe('free');
+      expect(response.status, await response.clone().text()).toBe(201);
+      expect((await getUser(db, userId))?.status).toBe('active');
     });
   },
 );
