@@ -68,6 +68,10 @@ on:
 permissions:
   contents: read
 
+# P4（DEC-1163）：完整 CI 的各组分片统一对 F-039 证据差异判红，沿用已有的必需检查汇总。
+env:
+  ROUTE_POLICY_EVIDENCE_STRICT: '1'
+
 concurrency:
   # 无关标签独占运行组：即使 job 全跳过，也不能取消同 PR 正在运行的完整 CI（DEC-694②）。
   group: >-
