@@ -166,9 +166,22 @@ type AdminContext = Pick<WriteContext, 'tenantId' | 'userId'>;
 type AdminActor = Awaited<ReturnType<typeof grantableSetsOf>>;
 
 /**
- * F-657 A/B：任命、撤销、停用、移出共用锁序。先锁租户行 SHARE，失效路径按既有顺序预取接管业务锁，
- * 再取租户管理员事务锁 → users → tenant_memberships → 管理员记录。B 的停用/移出也须在账号锁前取同一把锁；
- * 跨租户停用各阶段按租户 ID 升序取齐再进入下一阶段，不能持账号锁补取租户管理员锁。
+ * F-657 / DEC-1267：接管业务锁全部先于租户管理员事务锁（下表“管理锁”）。跨租户每阶段按租户 ID 升序取齐。
+ * | 路径 | 取锁顺序 | 核对 |
+ * | --- | --- | --- |
+ * | 任命 | 租户 SHARE → 管理锁 → 操作者账号、成员 SHARE → 插入管理员 | 符合 |
+ * | 撤销 | 租户 SHARE → 管理锁 → 操作者账号、成员 SHARE → 目标管理员 UPDATE | 符合 |
+ * | PUT /admins/:id | 应同撤销，再替换可授权集合 | 片 C，当前直接锁目标 |
+ * | 租户停用 | 租户 SHARE → 自动接管 → 管理锁 → 账号 SHARE → 成员 NO KEY UPDATE → 管理员行 SHARE | 符合 |
+ * | 移出租户 | 与租户停用同走 revokeMembership | 符合 |
+ * | 全局停用 | 租户 SHARE → 接管预锁 → 管理锁 → 账号 NO KEY UPDATE → 成员、管理员行 SHARE → 重入接管 | 符合 |
+ * | 离职即时、调度及重试 | 来源租户并入全局停用；账号锁内复核配置，接管后写回任务 | 接管同上 |
+ * | 预锁、自动接管 | 关派单闸 → 员工闭包 → 业务行及组织资源 → 实例；预锁漏项回滚 | 自身不取管理锁 |
+ * | 单份、批量 Offer | 批量单头按 ID → 子项与单份 Offer 合并按 ID → 实例 | 无主体也预锁 |
+ * | 手动异常交接 | 员工闭包 → 批量业务及所需组织资源 → 登记替代人、重发流程 → 逐单业务及实例 | 无管理锁 |
+ * | 隔离恢复对账 | 可选登记替代人 → 自动接管（不结算） | 无管理锁 |
+ * | 审批流转、盲审、加签及会签恢复 | 业务及实例 → 只读候选管理员、试取共享派单闸 | 无管理锁 |
+ * | 开通、补装标准身份 | 开通插入管理员；补装锁 → 安装身份 → 管理员行 UPDATE | 均不进接管 |
  */
 async function lockAdminActor(tx: Tx, ctx: AdminContext) {
   await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
