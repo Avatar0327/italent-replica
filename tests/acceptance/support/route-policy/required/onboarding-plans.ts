@@ -115,6 +115,7 @@ function planSettings(key: 'scheme' | 'pool'): Obligation[] {
   );
   const check = (anchor: string) => unit('impl', 'views-access.ts', 'planSettings', anchor);
   const scheme = key === 'scheme';
+  const need: Need = scheme ? { scope: 'guard', guard: 'onboarding.requireSchemeOrgs' } : { scope: 'none' };
   const scope = scheme
     ? [
         unit('scope', 'views-access.ts', 'planSettings', 'requireSchemeOrgs(scope, orgs.data)'),
@@ -123,16 +124,17 @@ function planSettings(key: 'scheme' | 'pool'): Obligation[] {
     : [];
   return [
     {
-      perm: 'admin:other_settings',
+      perm: 'guard:onboarding.planSettings',
       purpose,
-      need: { scope: 'none' },
+      need,
       facts: ['admin:admin.*'],
-      at: [call, check("action: 'admin.other_settings'")],
+      at: [call, check("action: 'admin.other_settings'"), ...scope],
     },
+    ...(scheme ? [{ perm: 'guard:onboarding.requireSchemeOrgs', purpose, need, at: [call, ...scope] }] : []),
     {
       perm: 'obj:TenantBase.EmploymentSettings:view',
       purpose,
-      need: scheme ? { scope: 'guard', guard: 'onboarding.requireSchemeOrgs' } : { scope: 'none' },
+      need,
       facts: ['object:object.* 动作'],
       at: [
         call,

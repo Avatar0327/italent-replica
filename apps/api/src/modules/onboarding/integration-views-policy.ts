@@ -1,6 +1,5 @@
 import { defineTable } from '../../route-policy/index.js';
 import {
-  admin,
   all,
   button,
   BAD_REQUEST,
@@ -66,14 +65,14 @@ function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 
 function settingDisclosure(keys: readonly string[], scope: ScopePolicy) {
-  const fields = fixed(keys, DEC, SCHEME_SETTINGS);
-  return all(
-    [
-      admin('other_settings', { fields }),
-      object({ object: SCHEME_SETTINGS, operation: 'view', button: viewButton, scope, fields }),
-    ],
-    fields,
-  );
+  return object({
+    object: SCHEME_SETTINGS,
+    operation: 'view',
+    button: viewButton,
+    scope,
+    fields: fixed(keys, DEC, SCHEME_SETTINGS),
+    guards: ['onboarding.planSettings'], // other_settings 只控制配置披露，不是计划详情的准入条件。
+  });
 }
 
 const employeeDisplay = object({
