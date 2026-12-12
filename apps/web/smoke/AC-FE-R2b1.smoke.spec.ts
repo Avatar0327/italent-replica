@@ -105,14 +105,34 @@ test('AC-FE-R2b1-05 查看行操作打开真实详情，关闭后列表仍在', 
   await expect(page.getByRole('button', named(offerRow.name))).toBeVisible();
 });
 test('AC-FE-R2b1-06 设置21项没有可编辑控件或写入口', async ({ page }) => {
+  const fields = ['preparationItems', 'addSchemes', 'entryEmailRules', 'integrationSchemes', 'materialRules'];
+  await page.route('**/objects/TenantBase.EmploymentSettings', (route) =>
+    route.fulfill({
+      json: { ...offerPermission, objectCode: 'TenantBase.EmploymentSettings', viewableFields: fields },
+    }),
+  );
+  const paths = ['preparation-items', 'add-schemes', 'entry-email-rules', 'integration/schemes', 'material-rules'];
+  const titles = ['入职准备事项', '扫码添加待入职方案', '生成邮箱规则', '新员工融入设置', '材料设置'];
+  for (const path of ['offers/dictionaries/refusal-reasons', ...paths]) {
+    const key = path === 'entry-email-rules' ? 'entryEmailRules' : 'items';
+    await page.route(`**/${path}`, (r) => r.fulfill({ json: { [key]: [{ id: 'r1', name: `测试-${path}` }] } }));
+  }
   await open(page);
   await page.getByRole('link', named('入职设置')).click();
   const nav = page.getByRole('navigation', named('设置目录'));
   await expect(nav.getByRole('button')).toHaveCount(21);
+  const summary = page.getByRole('region', named('设置摘要'));
+  await expect(summary).toContainText('测试-offers/dictionaries/refusal-reasons');
+  await expect(page.locator('.offers-page')).not.toContainText('演示数据');
   await page.screenshot({ animations: 'disabled', path: '../../.demo/fer2b1-settings.png' });
   for (const button of await nav.getByRole('button').all()) {
     await button.click();
     const content = page.getByRole('region', named('设置摘要'));
+    const index = titles.indexOf((await button.textContent())!);
+    if (index >= 0) await expect(content).toContainText(`测试-${paths[index]}`);
+    await expect(content).not.toContainText(/合成|原站|HSoffer|自动催办入职准备事项开/);
+    if ((await button.textContent()) === '入职信息采集规则')
+      await expect(content.getByRole('button', { name: /采集链接.*v1\.1 提供/ })).toBeDisabled();
     await expect(
       content.locator('input:not([disabled]), textarea:not([disabled]), select:not([disabled])'),
     ).toHaveCount(0);
@@ -120,6 +140,52 @@ test('AC-FE-R2b1-06 设置21项没有可编辑控件或写入口', async ({ page
   }
   await nav.getByRole('button', named('Offer管理授权模式')).click();
   await expect(page.getByRole('region', named('设置摘要'))).toContainText('仅按管理单元授权');
+});
+
+test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
+  const url = '**/offers/dictionaries/refusal-reasons';
+  await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
+  await page.goto('/offers/settings');
+  await expect(page.getByText('旧原因')).toBeVisible();
+  await expect(page.getByRole('button', named('材料设置'))).toBeDisabled();
+  await page.getByRole('button', named('Offer模板')).click();
+  await page.route(url, (r) => r.fulfill({ status: 403, json: { error: { message: '私有原因' } } }));
+  await page.getByRole('button', named('Offer拒绝/取消入职原因')).click();
+  const summary = page.getByRole('region', named('设置摘要'));
+  await expect(summary).toContainText('暂无访问权限');
+  await expect(summary).not.toContainText(/旧原因|私有原因|薪酬福利不满意/);
+});
+
+test('AC-FE-F650d 无编辑权隐藏工具栏发送，无Offer查看权隐藏设置入口', async ({ page }) => {
+  await open(page);
+  await view(page, '审批通过');
+  await expect(page.locator('.page-heading')).not.toContainText('发送Offer');
+  await page.route('**/objects/TenantBase.Offer', (r) =>
+    r.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }),
+  );
+  await page.goto('/offers/settings');
+  await expect(page.locator('.offers-page')).toContainText('暂无访问权限');
+  await expect(page.getByRole('link', named('入职设置'))).toHaveCount(0);
+  await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+});
+
+test('AC-FE-F650d 发送、重发显示版本且禁用，历史邮件仍可查看', async ({ page }) => {
+  await page.route('**/objects/TenantBase.Offer', (r) =>
+    r.fulfill({ json: { ...offerPermission, dataOperations: { update: true } } }),
+  );
+  await open(page);
+  await page.route('**/offers?view=*', (r) => {
+    const sent = new URL(r.request().url()).searchParams.get('view') === 'sent';
+    const rowActions = sent ? { primary: ['resend'], menu: ['view'] } : { primary: [], menu: ['send', 'view'] };
+    const row = { ...offerRow, status: sent ? 'sent' : 'pending', rowActions };
+    return r.fulfill({ json: listFixture([row]) });
+  });
+  await view(page, '审批通过');
+  await expect(page.getByRole('button', { name: /发送Offer.*v1\.1 提供/ })).toBeDisabled();
+  await expect((await menu(page)).getByRole('menuitem', { name: /发送Offer.*v1\.1 提供/ })).toBeDisabled();
+  await view(page, '已发Offer');
+  await expect(page.getByRole('button', { name: /重发Offer.*v1\.1 提供/ }).first()).toBeDisabled();
+  await expect((await menu(page)).getByRole('menuitem', named('查看Offer邮件'))).toBeEnabled();
 });
 
 test('AC-FE-R2b1-07 入口遵守服务端快照，不能直达绕过', async ({ page }) => {
