@@ -1,11 +1,32 @@
-import { Descriptions, Table } from 'antd';
+import { Button, Descriptions, Table } from 'antd';
 import { useState } from 'react';
+import { PageState } from '../foundation/PageState.js';
+import { usePermissions } from '../foundation/Permissions.js';
+import { useRead } from '../part-time/useRead.js';
 import { m } from './messages.js';
-import { settings } from './settings-messages.js';
+import { errorKind } from './model.js';
+import { settings, type SettingSummary } from './settings-messages.js';
+
+type Row = Record<string, string | number | boolean | null>;
+function SettingTable({ setting }: { setting: SettingSummary }) {
+  const result = useRead<{ items?: Row[]; entryEmailRules?: Row[] }>(`/api/tenant/${setting.path}`);
+  if (result.loading) return <PageState kind="loading" />;
+  if (result.error) return <PageState kind={errorKind(result.error)} retry={result.refresh} />;
+  const rows = setting.id === 'email' ? result.data?.entryEmailRules : result.data?.items;
+  if (!rows) return <PageState kind="forbidden" />;
+  const columns = Object.entries(setting.columns ?? {}).map(([key, title]) => ({
+    title,
+    dataIndex: key,
+    render: (v: Row[string]) => (typeof v === 'boolean' ? m.enabled(v) : (v ?? m.empty)),
+  }));
+  return <Table size="small" rowKey="id" columns={columns} dataSource={rows} pagination={false} />;
+}
 
 export function OfferSettings() {
   const [id, setId] = useState(settings[0]!.id);
   const setting = settings.find((s) => s.id === id)!;
+  const access = usePermissions('TenantBase.EmploymentSettings');
+  const denied = ({ field }: SettingSummary) => !!field && (!access.field(field).visible || !!access.error);
   return (
     <>
       <h1>{m.settings}</h1>
@@ -18,7 +39,12 @@ export function OfferSettings() {
               {settings
                 .filter((s) => s.group === group)
                 .map((s) => (
-                  <button key={s.id} onClick={() => setId(s.id)} aria-current={id === s.id ? 'page' : undefined}>
+                  <button
+                    key={s.id}
+                    disabled={denied(s)}
+                    onClick={() => setId(s.id)}
+                    aria-current={id === s.id ? 'page' : undefined}
+                  >
                     {s.title}
                   </button>
                 ))}
@@ -30,28 +56,15 @@ export function OfferSettings() {
             {m.settingsRoot} &gt; {setting.title}
           </p>
           <h2>{setting.title}</h2>
-          {setting.values && (
+          {setting.labels && (
             <Descriptions
               column={1}
-              items={setting.values.map(([label, value]) => ({ key: label, label, children: value }))}
+              items={setting.labels.map((label) => ({ key: label, label, children: m.empty }))}
             />
           )}
           {setting.note && <p>{setting.note}</p>}
-          {setting.columns && (
-            <Table
-              size="small"
-              pagination={false}
-              rowKey="key"
-              scroll={{ x: 'max-content' }}
-              columns={setting.columns.map((label, index) => ({
-                title: label,
-                key: label,
-                width: 170,
-                render: (_, row) => row.values[index] ?? m.empty,
-              }))}
-              dataSource={setting.rows?.map((values, index) => ({ key: index, values })) ?? []}
-            />
-          )}
+          {setting.path && !denied(setting) && <SettingTable key={id} setting={setting} />}
+          {id === 'collection' && <Button disabled>{m.later(m.collectionLink)}</Button>}
         </section>
       </div>
     </>

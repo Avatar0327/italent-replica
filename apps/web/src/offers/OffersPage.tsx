@@ -1,4 +1,5 @@
-import { Alert, Tag } from 'antd';
+import { usePermissions } from '../foundation/Permissions.js';
+import { errorKind, object } from './model.js';
 import { Link, Route, Routes } from 'react-router';
 import { DecisionNote } from '../foundation/DecisionNote.js';
 import { PageState } from '../foundation/PageState.js';
@@ -17,11 +18,15 @@ export function OffersPage() {
   );
 }
 function OfferReadPage() {
+  const permission = usePermissions(object);
+  const offer = permission.snapshot.objects[object];
+  const allowed = !permission.error && offer && !offer.summary;
+  const denied = <PageState kind={permission.error ? errorKind(permission.error) : 'forbidden'} />;
   return (
     <div className="offers-page">
       <nav className="offer-links">
         <Link to="/offers">{m.back}</Link>
-        <Link to="/offers/settings">{m.settings}</Link>
+        {allowed && <Link to="/offers/settings">{m.settings}</Link>}
       </nav>
       <Routes>
         <Route index element={<OfferList />} />
@@ -29,9 +34,8 @@ function OfferReadPage() {
           path="settings"
           element={
             <>
-              <Alert showIcon type="info" message={<Tag color="gold">{m.demo}</Tag>} />
               <DecisionNote id="offers" />
-              <OfferSettings />
+              {allowed ? <OfferSettings /> : denied}
             </>
           }
         />
