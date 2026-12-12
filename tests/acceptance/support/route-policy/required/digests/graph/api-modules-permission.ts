@@ -13,7 +13,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/permission/admin-http.ts#platformCommandId': ['#COMMAND_ID'],
   'apps/api/src/modules/permission/admins.ts#assertCanDelegate': [
     '#assertProfilesExist',
-    '#grantableSetsOf',
     'apps/api/src/modules/permission/auto-held.ts#assertNotAutoHeld',
   ],
   'apps/api/src/modules/permission/admins.ts#assertContractConfigurationGrant': ['#grantableSetsOf'],
@@ -21,12 +20,17 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/admin-roles.ts#hasAdminCapability',
   ],
   'apps/api/src/modules/permission/admins.ts#createAdmin': [
-    '#assertCanDelegate',
-    '#assertContractConfigurationGrant',
     '#viewOf',
     '#writeGrantableSets',
     'apps/api/src/modules/permission/audit.ts#audit',
     'apps/api/src/modules/permission/members.ts#assertActiveMember',
+  ],
+  'apps/api/src/modules/permission/admins.ts#createAdminGuard': [
+    '#assertCanDelegate',
+    '#assertContractConfigurationGrant',
+    '#grantableSetsOf',
+    '#lockAdminActor',
+    'packages/domain/src/permission/admin-roles.ts#hasAdminCapability',
   ],
   'apps/api/src/modules/permission/admins.ts#getAdmin': ['#loadAdmin', '#viewOf'],
   'apps/api/src/modules/permission/admins.ts#grantableSetsOf': [
@@ -44,6 +48,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/person-list-projection.ts#listPersons',
     'apps/api/src/modules/permission/tenant-users.ts#userLabels',
   ],
+  'apps/api/src/modules/permission/admins.ts#lockAdminActor': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
+  ],
   'apps/api/src/modules/permission/admins.ts#revokeAdmin': [
     '#loadAdmin',
     '#viewOf',
@@ -52,15 +61,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/permission/admins.ts#revokeGuard': [
-    'apps/api/src/advisory-lock.ts#advisoryLock',
-    'apps/api/src/advisory-lock.ts#asUuid',
     '#canRevoke',
     '#grantableSetsOf',
     '#loadAdmin',
+    '#lockAdminActor',
   ],
   'apps/api/src/modules/permission/admins.ts#updateAdmin': [
     '#assertCanDelegate',
     '#assertContractConfigurationGrant',
+    '#grantableSetsOf',
     '#loadAdmin',
     '#viewOf',
     '#writeGrantableSets',
@@ -696,6 +705,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/admin-http.ts#adminCommand',
     'apps/api/src/modules/permission/admin-http.ts#adminGuard',
     'apps/api/src/modules/permission/admins.ts#createAdmin',
+    'apps/api/src/modules/permission/admins.ts#createAdminGuard',
     'apps/api/src/modules/permission/http.ts#parseBody',
     '#BASE',
     'apps/api/src/modules/permission/schemas.ts#adminBody',
