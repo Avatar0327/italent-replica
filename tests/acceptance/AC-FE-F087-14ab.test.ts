@@ -12,17 +12,18 @@ const load = (path: string) => import(resolve('apps/web/src', path + '.tsx'));
 const { SessionProvider } = await load('foundation/Session');
 const { FormCommands } = await load('foundation/forms/useCommandForm');
 const fields = ['lastWorkDate', 'kind', 'mode', 'dutyTransfer', 'dottedManagerId', 'hrbpId'];
+const buttonsFor = ['Employment.Dimission', 'Employment.DimissionApproval'];
 const permission = {
   dataOperations: { create: true, update: true },
   viewableFields: fields,
   editableFields: fields,
-  buttons: ['Employment.Dimission', 'Employment.DimissionApproval'].map((buttonCode) => ({
-    buttonCode,
-    level: 'detail',
-  })),
+  buttons: buttonsFor.map((buttonCode) => ({ buttonCode, level: 'detail' })),
 };
 vi.mock('../../apps/web/src/foundation/Permissions.js', () => ({
-  usePermissions: () => ({ snapshot: { objects: new Proxy({}, { get: () => permission }) } }),
+  usePermissions: () => {
+    const objects = { 'TenantBase.EmploymentRecord': permission, 'TenantBase.Organization': permission };
+    return { snapshot: { objects } };
+  },
 }));
 function DateInput({ onChange }: { onChange(v: string): void }) {
   return h('button', { type: 'button', onClick: () => onChange('2026-12-15') }, '填日期');
@@ -40,7 +41,7 @@ const items = [
   { key: 'o', dutyType: 1, description: '合成组织', orgId: 'o', orgRole: 'hrbp' },
   { key: 'c', dutyType: 1, description: '已清空', cleared: { revision: 9 } },
 ];
-const denied = () => Response.json({ error: { code: 'FORBIDDEN', message: '受限内容' } }, { status: 403 });
+const denied = (status = 403) => Response.json({ error: { message: '受限内容' } }, { status });
 let root: ReturnType<typeof createRoot>;
 let sent: unknown;
 const render = async (id: string, child = h(ExitForm, { mode: 'direct', employee: { value: id, label: id } })) => {
@@ -49,7 +50,7 @@ const render = async (id: string, child = h(ExitForm, { mode: 'direct', employee
   const session = { tenantId: 't', identityKey: 'u' };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/duties'))
-      return url.endsWith('/a/duties') ? Response.json({ employeeId: 'a', items }) : denied();
+      return url.endsWith('/a/duties') ? Response.json({ employeeId: 'a', items }) : denied(id === 'c' ? 404 : 403);
     if (url.endsWith('/preview'))
       return Response.json({ ...JSON.parse(String(init.body)), blockers: [], warnings: [], ack: null });
     if (init.method === 'POST') {
@@ -90,9 +91,12 @@ it('AC-DT-01 直接离职逐条分配，再预览提交。严格投影离职计�
     },
   });
   expect(document.body.textContent).not.toMatch(/受限内容|合成下属|合成组织/);
+  await render('c');
+  expect(document.body.textContent).toContain('页面或记录不存在');
+  expect(buttons('提交')[0]?.disabled).toBe(false);
 });
 
-it('申请只交已分配项，未填的职责不阻断', async () => {
+it('AC-DT-01 申请只交已分配项，未填的职责不阻断', async () => {
   await render('a', h(ExitForm, { mode: 'application', employee: { value: 'a', label: 'a' } }));
   await click('填日期');
   await click('选人', 1);
@@ -101,7 +105,7 @@ it('申请只交已分配项，未填的职责不阻断', async () => {
   expect(sent).toMatchObject({ exit: { dutyTransfer: { subordinates: [], orgRoles: [{ receiverId: 'r' }] } } });
 });
 
-it('无目标字段权禁用对应行，撤销新增权隐藏转交并禁止提交', async () => {
+it('AC-FE-F087-14ab 无目标字段权禁用对应行，撤销新增权隐藏转交并禁止提交', async () => {
   permission.editableFields = fields.filter((f) => f !== 'hrbpId');
   await render('a');
   expect(buttons('选人').map((b) => b.disabled)).toEqual([false, true]);
@@ -111,9 +115,9 @@ it('无目标字段权禁用对应行，撤销新增权隐藏转交并禁止提�
   expect(buttons('提交')[0]?.disabled).toBe(true);
 });
 
-it('共用清单保留两类 revision，换人后读取 403 不返回旧行', async () => {
+it('AC-FE-F087-14ab 共用清单保留两类 revision，换人后读取 403 不返回旧行', async () => {
   const { useDuties } = await load('exit/Duties');
-  let rows;
+  let rows: unknown;
   function Probe({ id }: { id: string }) {
     rows = useDuties(id).rows;
     return null;
