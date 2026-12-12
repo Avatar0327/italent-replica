@@ -28,9 +28,11 @@ function run(allow: unknown[], advisories: unknown[], code = Number(advisories.l
 const entry = { id: 'GHSA-2345-6789-cfgh', reason: '上游尚无修复版本', expires: '2099-12-31' };
 const high = { github_advisory_id: entry.id, severity: 'high', patched_versions: '<0.0.0' };
 
-it('CI 独立执行生产依赖审计，扫描异常不能放行', () => {
+it('AC-CI-JIA6A2 独立执行生产依赖审计，扫描异常不能放行', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-  expect(ci.split('\n  audit-prod:\n')[1]?.split(/\n {2}\S/)[0] ?? '').toContain(`run: node ${script}`);
+  const job = ci.split('\n  audit-prod:\n')[1]?.split(/\n {2}\S/)[0] ?? '';
+  expect(job).toContain(`run: node ${script}`);
+  expect(job).toMatch(/pnpm\/action-setup@[a-f0-9]{40}\b/);
   expect(run([], []).status).toBe(0);
   expect(run([], [], 1).status).toBe(1);
   expect(run([entry], [high], 2).status).toBe(1);
@@ -40,7 +42,7 @@ function blocked(message: string) {
   return { status: 1, stderr: expect.stringContaining(message) };
 }
 
-it('只有精确匹配且无修复版的公告可豁免，不能连带放过其他高危或严重公告', () => {
+it('AC-CI-JIA6A2 只有精确匹配且无修复版的公告可豁免，不能连带放过其他高危或严重公告', () => {
   expect(run([entry], [high]).status).toBe(0);
   expect(run([], [high])).toMatchObject(blocked(entry.id));
   expect(run([entry], [{ ...high, patched_versions: '>=2' }])).toMatchObject(blocked(entry.id));
@@ -49,7 +51,7 @@ it('只有精确匹配且无修复版的公告可豁免，不能连带放过其�
 });
 
 it.each([{ reason: ' ' }, { expires: '2000-01-01' }, { expires: '2099-02-29' }, { id: '*' }])(
-  '无命中也校验白名单 %j',
+  'AC-CI-JIA6A2 无命中也校验白名单 %j',
   (invalid) => expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
 );
 
@@ -68,7 +70,7 @@ it.each([
   ['development', '0.0.0.0', '进入字体检查'],
   ['production', '127.0.0.1', '进入字体检查'],
   ['production', undefined, '进入字体检查'],
-] as const)('启动时按实际调试监听检查 %s / %s', async (env, host, expected) => {
+] as const)('AC-CI-JIA6A2 启动时按实际调试监听检查 %s / %s', async (env, host, expected) => {
   vi.resetModules();
   vi.stubEnv('NODE_ENV', env);
   inspector.mockReturnValue(host && `ws://${host}:9229/test`);
