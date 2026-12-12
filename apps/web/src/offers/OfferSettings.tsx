@@ -1,7 +1,8 @@
-import { Button, Descriptions, Table } from 'antd';
+import { Alert, Button, Descriptions, Table } from 'antd';
 import { useState } from 'react';
 import { PageState } from '../foundation/PageState.js';
-import { usePermissions } from '../foundation/Permissions.js';
+import { ui } from '../foundation/messages.js';
+import { fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { useRead } from '../part-time/useRead.js';
 import { m } from './messages.js';
 import { errorKind } from './model.js';
@@ -25,8 +26,11 @@ function SettingTable({ setting }: { setting: SettingSummary }) {
 export function OfferSettings() {
   const [id, setId] = useState(settings[0]!.id);
   const setting = settings.find((s) => s.id === id)!;
-  const access = usePermissions('TenantBase.EmploymentSettings');
-  const denied = ({ field }: SettingSummary) => !!field && (!access.field(field).visible || !!access.error);
+  // 仅五项摘要依赖任职设置权限。这里的失败和重试不能替换整个 Shell。
+  const code = 'TenantBase.EmploymentSettings';
+  const access = useRead<ObjectPermission>(`/api/tenant/permission/me/objects/${code}`);
+  const detail = access.data?.objectCode === code && !access.data.summary ? access.data : undefined;
+  const denied = ({ field }: SettingSummary) => !!field && !fieldAccess(detail, field).visible;
   return (
     <>
       <h1>{m.settings}</h1>
@@ -36,6 +40,13 @@ export function OfferSettings() {
           {(['Offer管理', '入职'] as const).map((group) => (
             <section key={group}>
               <h2>{group}</h2>
+              {group === '入职' && !!access.error && errorKind(access.error) === 'error' && (
+                <Alert
+                  type="warning"
+                  message={m.settingsAccessFailed}
+                  action={<Button onClick={access.refresh}>{ui.retry}</Button>}
+                />
+              )}
               {settings
                 .filter((s) => s.group === group)
                 .map((s) => (

@@ -36,10 +36,29 @@ export const settings: SettingSummary[] = [
     note: '此处仅列出 Offer 拒绝原因。',
   }),
   offer('sync', 'Offer同步规则', {
-    labels: ['应聘者自动生成Offer', 'Offer自动同步待入职', '同步时机', '取消入职联动已拒绝Offer'],
+    labels: [
+      '应聘者自动生成Offer',
+      '招聘简历信息同步到待入职',
+      'Offer自动同步待入职',
+      '同步时机',
+      '其他同步时机',
+      '在职实习生正式Offer同步待入职',
+      '接受Offer同步试工管理',
+      '取消入职联动已拒绝Offer',
+    ],
   }),
   offer('edit-send', 'Offer编辑和发送', {
-    labels: ['发送前须审批', '必审字段', '审批通过后允许编辑', '审批通过后允许再次发起审批', 'Offer附件加密'],
+    labels: [
+      '发送前须审批：校招',
+      '发送前须审批：社招',
+      '发送前须审批：实习',
+      '必审字段',
+      '审批通过后允许编辑',
+      '审批通过后允许再次发起审批',
+      '发送时显示前次抄送/密送',
+      'Offer附件加密',
+      '候选人电子签完成才视为接受',
+    ],
   }),
   offer('headcount', 'Offer受招聘需求人数管控', {
     labels: ['使用招聘需求对Offer管控'],
@@ -55,7 +74,14 @@ export const settings: SettingSummary[] = [
   }),
   offer('matching', 'Offer表单匹配规则', { labels: ['按Offer类型匹配表单'] }),
   entry('collection', '入职信息采集规则', {
-    labels: ['信息采集填写模板', '信息采集通知模板', '信息采集自动发送', '信息采集催办', '信息采集登录'],
+    labels: [
+      '信息采集填写模板',
+      '信息采集通知模板',
+      '信息采集自动发送',
+      '信息采集催办',
+      '信息采集启用审批流',
+      '信息采集登录',
+    ],
   }),
   entry('entry-auth', '入职管理授权模式', {
     labels: ['当前授权模式'],
@@ -83,6 +109,7 @@ export const settings: SettingSummary[] = [
     labels: ['入职手册', '扫码报到页面'],
   }),
   entry('email', '生成邮箱规则', {
+    labels: ['自动生成邮箱', '生成邮箱阶段', '待入职阶段生成时机'],
     path: 'employment/entry-email-rules',
     field: 'entryEmailRules',
     columns: { priority: '优先级', name: '规则名称', enabled: '状态' },
@@ -101,6 +128,13 @@ export const settings: SettingSummary[] = [
     labels: ['重聘/返聘判定信息', '重聘入职方式', '不允许离职人员证件类型+证件号码重复'],
   }),
   entry('other', '其他设置', {
-    labels: ['新员工融入自动发起', '新员工自我介绍', '适用部门范围', '入职材料提交催办'],
+    labels: [
+      '新员工融入自动发起',
+      '新员工自我介绍',
+      '适用部门范围',
+      '入职流程电子签发起时机',
+      '入职准备事项启用免登录',
+      '入职材料提交催办',
+    ],
   }),
 ];

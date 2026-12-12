@@ -201,6 +201,7 @@ export const m = {
   title: 'Offer管理',
   settings: '入职设置',
   settingsNav: '设置目录',
+  settingsAccessFailed: '任职设置权限加载失败，部分设置暂不可用。',
   summary: '设置摘要',
   back: '返回列表',
   readonly: '设置仅供查看。未接入的值显示为 --，分页列表仅展示首页。',
