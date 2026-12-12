@@ -142,6 +142,16 @@ test('AC-FE-R2b1-06 设置21项没有可编辑控件或写入口', async ({ page
   await expect(page.getByRole('region', named('设置摘要'))).toContainText('仅按管理单元授权');
 });
 
+test('AC-FE-F650d-R2-1 OF-R8 保留同步规则字段，未读取的值逐行显示占位', async ({ page }) => {
+  await page.goto('/offers/settings');
+  await page.getByRole('button', named('Offer同步规则')).click();
+  const summary = page.getByRole('region', named('设置摘要'));
+  for (const label of ['在职实习生正式Offer同步待入职', '同步时机', '其他同步时机', 'Offer自动同步待入职']) {
+    const row = summary.getByRole('row').filter({ has: page.getByText(label, { exact: true }) });
+    await expect(row.locator('.ant-descriptions-item-content')).toHaveText('--');
+  }
+});
+
 test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
   const url = '**/offers/dictionaries/refusal-reasons';
   await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
