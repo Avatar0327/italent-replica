@@ -169,6 +169,35 @@ it('本人 HTTP 只见本人可见任务，受托人只见所托任务并可经 
   expect(await completed.json()).toEqual({ id: delegated.id, revision: delegated.revision + 1, status: 'completed' });
 });
 
+it.each(['本人', '办理人', '无关员工'])('F-087-20 管理范围为空时，%s 按本人和有效指派独立读取', async (role) => {
+  const w = await world(database, 'ZZ_F087_20_' + role);
+  const unrelated = await account(w, (await w.hire('ZZ_无关', w.orgA)).employeeId);
+  const target = await configure(w, [
+    { rule: { type: 'member', id: w.as.user }, visible: false },
+    { rule: { type: 'employee' }, visible: true, start: 8 },
+  ]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const tasks = await w.taskRows(plan.id);
+  const assigned = tasks.find((task) => !task.employeeVisible)!;
+  const visible = tasks.find((task) => task.employeeVisible)!;
+  const actor = role === '本人' ? target.self : role === '办理人' ? w.as : { ...w.as, user: unrelated };
+  const api = restricted(w, { employment: [], plan: [], fields: ['id', 'status'] });
+  const get = (path: string) => api.request('GET', mine + path, actor);
+  const todo = { id: assigned.id, status: 'open' };
+  expect(await w.json(await get('/plans'))).toEqual({
+    items: role === '本人' ? [{ id: plan.id }] : [],
+    todos: role === '办理人' ? [todo] : [],
+  });
+  const detail = await get(`/plans/${plan.id}`);
+  if (role === '本人')
+    expect(await w.json(detail)).toEqual({ id: plan.id, tasks: [{ id: visible.id, status: 'scheduled' }] });
+  else expect(detail.status).toBe(404);
+  const task = await get(`/tasks/${assigned.id}`);
+  if (role === '办理人') expect(await w.json(task)).toEqual(todo);
+  else expect(task.status).toBe(404);
+  expect((await get(`/tasks/${visible.id}`)).status).toBe(role === '本人' ? 200 : 404);
+});
+
 it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
   const fixture = await world(database, 'be16-3a-mentor');
   const manager = await fixture.hire('ZZ_BE16_有效上级', fixture.orgA);
@@ -278,6 +307,17 @@ it('按有效组织角色、职位、职务和身份逐任务分派，并过滤�
   expect(own.todos).toEqual([
     expect.objectContaining({ id: tasks.find(({ employeeVisible }) => employeeVisible)!.id }),
   ]);
+  // F-087-20：分派行仍 active，但身份已撤销，不能再凭旧指派读取任务。
+  const revoked = tasks.find((task) => task.assignee.type === 'identity')!;
+  await fixture.run((tx) =>
+    tx.execute(sql`UPDATE permission_grants SET status='revoked'
+      WHERE tenant_id=${fixture.tenantId} AND profile_id=${profile} AND user_id=${user}`),
+  );
+  const get = (path: string) => fixture.api.request('GET', mine + path, { tenant: fixture.tenantId, user });
+  expect.soft((await get(`/tasks/${revoked.id}`)).status).toBe(404);
+  const remaining = list.todos.filter(({ id }: { id: string }) => id !== revoked.id);
+  expect((await fixture.json(await get('/plans?pageSize=5'))).todos).toEqual(remaining);
+  expect((await fixture.json(await get('/plans?page=2&pageSize=5'))).todos).toEqual([]);
 });
 
 it('办理纯表单且按当前受托权拒绝旧命令重放和新办理', async () => {

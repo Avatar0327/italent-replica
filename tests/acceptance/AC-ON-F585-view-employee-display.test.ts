@@ -1,10 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { permissionIdentityScopes } from '@italent/db';
 import { MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { replaceObjectRows } from '../../apps/api/src/modules/permission/profiles.js';
 import { loadObjectPermissions } from '../../apps/api/src/modules/permission/subject.js';
 import { installSpecialist, specialistClient } from './support/integration-plans-identity.js';
-import { world, type World } from './support/integration-plans-world.js';
+import { EMPLOYMENT, PLAN, world, type World } from './support/integration-plans-world.js';
 
 const database = useTestDb();
 const views = ['initiated', 'due-soon', 'overdue', 'tasks', 'not-started'] as const;
@@ -24,6 +26,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
   let w: World;
   let read: Awaited<ReturnType<typeof specialistClient>>;
   let profileId: string;
+  let planId: string;
   let started: Awaited<ReturnType<typeof hire>>;
   let candidate: Awaited<ReturnType<typeof hire>>;
   let outside: Awaited<ReturnType<typeof hire>>[];
@@ -35,7 +38,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     read = await specialistClient(w, profile);
     started = await hire(w, 'ZZ_F585_已发起', w.orgA);
     candidate = await hire(w, 'ZZ_F585_未发起', w.orgA);
-    await w.start(started.cycleId, w.orgA);
+    planId = (await w.start(started.cycleId, w.orgA)).id;
 
     // 部门乙的方案只有一个任务，分别准备当日截止、已逾期、未发起的记录，使五视图都有范围外对照。
     const due = await hire(w, 'ZZ_F585_范围外临期', w.orgB, '2026-11-17');
@@ -120,6 +123,9 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     await grantFields(granted);
     const shown = keys[granted];
     const hidden = keys[granted === 'name' ? 'code' : 'name'];
+    const detail = await w.json(await read(`/plans/${planId}`));
+    expect(detail).toHaveProperty(shown, started[shown]);
+    expect(detail).not.toHaveProperty(hidden);
     for (const view of views) {
       const { rows, employee } = await scopedPage(view);
       for (const row of rows) {
@@ -128,4 +134,52 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
       }
     }
   });
+
+  it('F-087-20 范围内 HR 撤销写权后，五视图和详情的计划、任务均无动作', async () => {
+    await grantFields('name', 'code');
+    const detail = () => read(`/plans/${planId}`).then(w.json);
+    const before = await detail();
+    expect(before).toMatchObject({ employeeName: started.employeeName, employeeCode: started.employeeCode });
+    expect(before.availableActions).toContain('terminate');
+    expect(before.tasks).toContainEqual(expect.objectContaining({ availableActions: ['remind'] }));
+    await w.run(async (tx) => {
+      const [plan] = await loadObjectPermissions(tx, [profileId], PLAN);
+      await replaceObjectRows(tx, w.tenantId, profileId, {
+        ...plan!,
+        dataOperations: { create: false, update: false, delete: false },
+      });
+    });
+    for (const view of views) {
+      for (const row of (await scopedPage(view)).rows) expect(row).toHaveProperty('availableActions', []);
+    }
+    const after = await detail();
+    for (const item of [after, ...after.tasks]) expect(item).toHaveProperty('availableActions', []);
+  });
+});
+
+it('F-087-20 范围外 HR 即使任职和融入看全部，员工范围仍先于五视图计数、分页和详情', async () => {
+  const w = await world(database, 'ZZ_F087_20');
+  const profile = await installSpecialist(w);
+  const read = await specialistClient(w, profile);
+  await w.run((tx) =>
+    tx.insert(permissionIdentityScopes).values(
+      [EMPLOYMENT, PLAN].map((targetCode) => ({
+        tenantId: w.tenantId,
+        profileId: profile.id,
+        appCode: 'TenantBase',
+        targetKind: 'entity' as const,
+        targetCode,
+        seeAll: true,
+      })),
+    ),
+  );
+  const other = await w.start((await w.hire('ZZ_外部甲', w.orgB, '2026-11-17')).cycleId, w.orgB);
+  await w.start((await w.hire('ZZ_外部丙', w.orgB, '2026-11-16')).cycleId, w.orgB);
+  await w.staff('ZZ_外部乙', w.orgB);
+  const expected = { initiated: 0, 'due-soon': 0, overdue: 0, tasks: 0, 'not-started': 0 };
+  expect.soft(await w.json(await read('/views'))).toEqual({ counts: expected });
+  for (const view of views) expect.soft(await w.json(await read(`/views/${view}`))).toEqual({ total: 0, items: [] });
+  const hidden = await read(`/plans/${other.id}`);
+  expect(hidden.status).toBe(404);
+  expect(await hidden.json()).toEqual(await (await read(`/plans/${randomUUID()}`)).json());
 });
