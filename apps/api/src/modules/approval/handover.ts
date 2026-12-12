@@ -350,7 +350,7 @@ async function reassignAll(
   await persistRun(tx, run, action);
 }
 
-// 全局停用在同一事务内跨租户切换。按租户记录已锁实例，跟随事务或保存点回滚。
+// 全局停用在同一事务内跨租户切换。按租户记录业务锁已覆盖的实例，跟随事务或保存点回滚。
 const prelockKey = (tenantId: string) => `italent.handover_${tenantId.replaceAll('-', '')}`;
 const missedLock = () => new AppError('REVISION_CONFLICT', '接管范围已变化，请刷新后重提');
 
@@ -377,7 +377,7 @@ export async function takeOverOnDeactivation(
   // F-017：会签合席可能推进业务。跨页先收齐参与闭包，不能在持实例锁后追加较小员工锁。
   const instances = await allPendingInLockOrder(tx, tenantId, userId);
   if (revocation.reason === 'user_disabled' && options.settle !== false) {
-    // DEC-1267：此时已持管理员锁，只能重入。恢复对账（不结算）与成员撤销均无此前缀。
+    // DEC-1267：此时已持管理员锁，业务锁只能重入。恢复对账（不结算）与成员撤销均无此前缀。
     const [row] = rowsOf<{ ids: string | null }>(
       await tx.execute(sql`SELECT current_setting(${prelockKey(tenantId)},true) AS ids`),
     );
@@ -410,13 +410,8 @@ export async function prelockOnDeactivation(tx: Tx, deps: TenantRouteDeps, revoc
     organization: true,
     global: { userId, employees: people.map((p) => p.employee_id) },
   });
-  if (!instances.length) return;
+  // 实例与业务单的关联在发起时固定。实例行仍由 openRun 在账号锁后取，保留跨租户重新激活屏障（R5-2）。
   const ids = instances.map(({ id }) => id).join(',');
-  const locked = rowsOf(
-    await tx.execute(sql`SELECT i.id FROM approval_instances i
-    WHERE i.tenant_id=${tenantId} AND i.id=ANY(${`{${ids}}`}::uuid[]) ORDER BY ${LOCK_ORDER} FOR UPDATE`),
-  );
-  if (locked.length !== instances.length) throw missedLock();
   await tx.execute(sql`SELECT set_config(${prelockKey(tenantId)},${ids},true)`);
 }
 
