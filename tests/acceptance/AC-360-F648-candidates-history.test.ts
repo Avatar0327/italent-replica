@@ -14,7 +14,7 @@ import { createPermissionAuthorizer } from '../../apps/api/src/modules/permissio
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
-import { withOldSnapshot } from './support/f648-pressure.js';
+import { recordPressure, withOldSnapshot } from './support/f648-pressure.js';
 import {
   analyzeSynthetic,
   assertPageBudget,
@@ -62,7 +62,7 @@ function checkPhysical(label: string, zero: Pair<Capture>, values: Pair<Capture>
   const modelBaseline = Math.max(zero.enabled.modelPages, zero.disabled.modelPages);
   const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
   const stages = { enabled: enabled.stages, disabled: disabled.stages };
-  process.stdout.write(`${label}/原执行 ${JSON.stringify({ model, total, baseline, modelBaseline, stages })}\n`);
+  recordPressure(`${label}/原执行`, { model, total, baseline, modelBaseline, stages });
   assertPageBudget(label, total, baseline);
   assertPageBudget(`${label}/读模型`, model, modelBaseline);
 }

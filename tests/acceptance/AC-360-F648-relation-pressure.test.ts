@@ -11,6 +11,7 @@ import {
   assertModelPoints,
   growUnrelatedObjects,
   measureExecution,
+  recordPressure,
   rollbackPublications,
   withOldSnapshot,
   withTrace,
@@ -216,9 +217,11 @@ function checkBudget(label: string, pair: Pair, baseline: number) {
     disabled: disabled.total,
     delta: Math.abs(enabled.total - disabled.total),
   };
-  process.stdout.write(
-    `${label} ${JSON.stringify({ baseline, ...measured, paths: [enabled.stages, disabled.stages] })}\n`,
-  );
+  recordPressure(`${label}/原执行`, {
+    baseline,
+    ...measured,
+    stages: { enabled: enabled.stages, disabled: disabled.stages },
+  });
   const plan = () => JSON.stringify([enabled.executions, disabled.executions]);
   if (measured.delta > APPROVED_PATH_GAP)
     expect(measured.delta, `${label} 两路之差。原执行计划 ${plan()}`).toBeLessThanOrEqual(APPROVED_PATH_GAP);
@@ -257,7 +260,12 @@ for (const [kind, reports] of [
         const fixture = await deniedScene(reports, db);
         const zero = await measurePair(fixture, true);
         const baseline = Math.max(zero.enabled.total, zero.disabled.total);
-        process.stdout.write(`${kind}/${reports}/零压力 ${zero.enabled.total}/${zero.disabled.total}\n`);
+        recordPressure(`${kind}/${reports}/零压力`, {
+          baseline,
+          enabled: zero.enabled.total,
+          disabled: zero.disabled.total,
+          stages: { enabled: zero.enabled.stages, disabled: zero.disabled.stages },
+        });
         checkConfiguration(zero, reports);
         await withOldSnapshot(db, async () => {
           const checkStage = async (scale: number) => {
@@ -274,7 +282,7 @@ for (const [kind, reports] of [
             await growUnrelatedObjects(db);
             const after = await probeSingleLo(fixture, row!.oid);
             expect(after.total).toBeGreaterThan(before.total);
-            process.stdout.write(`lo/${reports}/同原生单块 ${before.total}→${after.total}\n`);
+            recordPressure(`lo/${reports}/同原生单块`, { before: before.total, after: after.total });
             await checkStage(160_000);
             return;
           }

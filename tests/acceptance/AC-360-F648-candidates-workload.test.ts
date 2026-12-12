@@ -7,7 +7,7 @@ import { createPermissionAuthorizer } from '../../apps/api/src/modules/permissio
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
 import { accountOf } from './support/f648-accounts.js';
 import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
-import { assertModelPoints, withOldSnapshot, withTrace, type Point } from './support/f648-pressure.js';
+import { assertModelPoints, recordPressure, withOldSnapshot, withTrace, type Point } from './support/f648-pressure.js';
 import { assertPageBudget, observeWorkload, seedSyntheticTenant } from './support/f648-workload.js';
 import { tablesOf } from './support/statement-counter.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
@@ -90,10 +90,7 @@ function checkStage(scale: number, baseline: Stage, grown: Stage) {
     const raw = model(baseline[p]);
     const modelPages = model(grown[p]);
     const stages = { enabled: grown[p].enabled.stages, disabled: grown[p].disabled.stages };
-    process.stdout.write(
-      `位置/${p}/${scale} B₀=${JSON.stringify(zero)} 页=${JSON.stringify(reads)} ` +
-        `模型=${JSON.stringify(modelPages)} 分阶段=${JSON.stringify(stages)}\n`,
-    );
+    recordPressure(`位置/${p}/${scale}/原执行`, { baseline: zero, total: reads, model: modelPages, stages });
     assertPageBudget(`${scale}/${p} 整条拒绝路径`, reads, Math.max(zero.enabled, zero.disabled));
     assertPageBudget(`${scale}/${p} 模型原执行`, modelPages, Math.max(raw.enabled, raw.disabled));
   }

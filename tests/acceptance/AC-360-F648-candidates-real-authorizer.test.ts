@@ -15,7 +15,7 @@ import { fullAccess, world360, type ObjectPermissionBody, type World360 } from '
 import { HR } from './support/f061.js';
 import { accountOf, grantEmployeeView } from './support/f648-accounts.js';
 import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
-import { withOldSnapshot } from './support/f648-pressure.js';
+import { recordPressure, withOldSnapshot } from './support/f648-pressure.js';
 import {
   analyzeSynthetic,
   assertPageBudget,
@@ -143,7 +143,13 @@ async function bulkProbe(w: World360, name: string, s: Scene, userId: string, to
     const modelBaseline = Math.max(zeroEnabled.modelPages, zeroDisabled.modelPages);
     const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
     const model = { enabled: enabled.modelPages, disabled: disabled.modelPages };
-    process.stdout.write(`真实授权器/${name}/${bulk} ${JSON.stringify({ baseline, total, modelBaseline, model })}\n`);
+    recordPressure(`真实授权器/${name}/${bulk}/原执行`, {
+      baseline,
+      total,
+      modelBaseline,
+      model,
+      stages: { enabled: enabled.stages, disabled: disabled.stages },
+    });
     assertPageBudget(name, total, baseline);
     assertPageBudget(`${name}/读模型`, model, modelBaseline);
   }

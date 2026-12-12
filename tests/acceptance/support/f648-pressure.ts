@@ -1,6 +1,16 @@
 /** DEC-1220：每态新连接首发请求，只取 auto_explain 顶层原执行计划。 */
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { createPgDb, sql, type Db } from '@italent/db';
 import { expect } from 'vitest';
+
+/** DEC-1256：Vitest 可隐藏通过用例的控制台输出，保留同一份合成场景的页数。 */
+export function recordPressure(label: string, metrics: object): void {
+  const directory = 'coverage/f648-pressure';
+  mkdirSync(directory, { recursive: true });
+  const json = JSON.stringify(metrics);
+  appendFileSync(`${directory}/diagnostics.jsonl`, JSON.stringify({ label, ...metrics }) + '\n');
+  process.stdout.write(`${label} ${json}\n`);
+}
 
 type Plan = {
   'Shared Hit Blocks'?: number;
