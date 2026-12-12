@@ -19,7 +19,7 @@ const session: Session = {
 const host = document.createElement('div');
 let root: Root;
 const path = '/api/tenant/onboarding/integration/views/initiated';
-async function openList(entryObjects: string[], items: object[]) {
+async function openList(entryObjects: string[], items: object[], total = 31, ...next: Promise<Response>[]) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   const requests: string[] = [];
@@ -29,7 +29,8 @@ async function openList(entryObjects: string[], items: object[]) {
       return Response.json({ session: { ...session, userId: 'reader' }, apps, scope: [], adminMenus: [] });
     }
     requests.push(String(url));
-    if (requests.length === 1) return Response.json({ items, total: 31 });
+    if (requests.length === 1) return Response.json({ items, total });
+    if (next.length) return next.shift()!;
     return Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 });
   });
   document.body.append(host);
@@ -67,6 +68,14 @@ it('按服务端分页显示已发起计划，翻页遇 403 清除旧行、总�
     },
   ]);
   expect(requests).toEqual([path + '?page=1&pageSize=15']);
+  expect([...host.querySelectorAll('thead th')].map((node) => node.textContent)).toEqual([
+    '姓名',
+    '工号',
+    '融入方案',
+    '融入状态',
+    '入职日期',
+    '完成日期',
+  ]);
   for (const text of [
     '已发起员工',
     '合成员工',
@@ -90,4 +99,60 @@ it('字段裁剪后无 id 仍显示行，不补出被裁剪的姓名、方案和
   expect(host.textContent).toContain('ZZ02');
   expect(host.textContent).toContain('ZZ03');
   expect([...host.querySelectorAll('thead th')].map((node) => node.textContent)).toEqual(['工号']);
+});
+
+async function chooseSize(size: number) {
+  const selector = host.querySelector('.ant-select-selector')!;
+  await act(async () => {
+    selector.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  });
+  const options = document.querySelectorAll<HTMLElement>('.ant-select-item-option');
+  const option = [...options].reverse().find((node) => node.textContent === `${size}${ui.perPage}`);
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+}
+
+it('AC-FE-F651A1 15 → 20 → 15 挂起时不回显旧行、总数或空态，忽略迟到的 20 条响应', async () => {
+  let late!: (response: Response) => void;
+  let finish!: (response: Response) => void;
+  const requests = await openList(
+    grants,
+    [{ employeeName: '合成旧行' }],
+    31,
+    new Promise((resolve) => {
+      late = resolve;
+    }),
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  expect(host.textContent).toContain('合成旧行');
+  await chooseSize(20);
+  const pending = host.textContent;
+  await chooseSize(15);
+  expect(requests).toEqual([15, 20, 15].map((size) => `${path}?page=1&pageSize=${size}`));
+  await act(async () => late(Response.json({ items: [{ employeeName: '合成迟到行' }], total: 20 })));
+  for (const text of [host.textContent, pending]) {
+    expect(text).not.toContain('合成');
+    expect(text).not.toContain(ui.totalRows(31));
+    expect(text).not.toContain(ui.empty);
+    expect(text).toContain(ui.loading);
+  }
+  await act(async () => finish(Response.json({ items: [], total: 0 })));
+  expect(host.textContent).toContain(ui.empty);
+});
+
+it('AC-FE-F651A1 第 2 页可见总数从 16 缩至 15 时自动回读第 1 页', async () => {
+  const requests = await openList(
+    grants,
+    [{ employeeName: '合成旧行' }],
+    16,
+    Promise.resolve(Response.json({ items: [], total: 15 })),
+    Promise.resolve(Response.json({ items: [{ employeeName: '合成新行' }], total: 15 })),
+  );
+  await act(async () => host.querySelector<HTMLElement>('.ant-pagination-item-2')!.click());
+  expect(requests).toEqual([1, 2, 1].map((page) => `${path}?page=${page}&pageSize=15`));
+  expect(host.textContent).toContain('合成新行');
+  expect(host.textContent).toContain(ui.totalRows(15));
+  expect(host.textContent).not.toContain(ui.empty);
 });
