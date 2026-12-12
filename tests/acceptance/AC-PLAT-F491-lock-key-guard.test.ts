@@ -35,7 +35,7 @@ const ALLOWED: Readonly<Record<string, { reason: string; lines: readonly string[
     ],
   },
   'packages/db/src/platform-ops.ts': {
-    reason: 'F-657：current_tenant_id() 返回数据库 uuid，::text 与任命和撤销的 asUuid 完全同键',
+    reason: 'F-657：current_tenant_id() 返回数据库 uuid，::text 与任命、撤销、PUT 及回补的 asUuid 同键',
     lines: [
       "SELECT pg_advisory_xact_lock(hashtextextended('permission.admin.revoke:' || current_tenant_id()::text, 0))",
     ],

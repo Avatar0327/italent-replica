@@ -51,23 +51,16 @@ export async function grantableSetsOf(
   tx: Tx,
   userId: string,
 ): Promise<{ roles: Set<AdminRole>; profiles: Set<string>; heldRoles: Set<AdminRole> }> {
-  const records = await tx
-    .select({ id: permissionAdmins.id, role: permissionAdmins.role })
-    .from(permissionAdmins)
-    .where(and(eq(permissionAdmins.userId, userId), eq(permissionAdmins.status, 'active')));
-  const ids = records.map((r) => r.id);
-  if (ids.length === 0) return { roles: new Set(), profiles: new Set(), heldRoles: new Set() };
-  const roles = await tx
-    .select()
-    .from(permissionAdminGrantableRoles)
-    .where(inArray(permissionAdminGrantableRoles.adminId, ids));
-  const profiles = await tx
-    .select()
-    .from(permissionAdminGrantableProfiles)
-    .where(inArray(permissionAdminGrantableProfiles.adminId, ids));
+  // DEC-1266：每条管理员记录与两类授权共用一个语句快照，分别聚合以免角色和业务身份相乘。
+  const records = scopeRows<{ role: string; roles: string[]; profiles: string[] }>(
+    await tx.execute(sql`SELECT a.role,
+      ARRAY(SELECT r.role FROM permission_admin_grantable_roles r WHERE r.admin_id = a.id) AS roles,
+      ARRAY(SELECT p.profile_id::text FROM permission_admin_grantable_profiles p WHERE p.admin_id = a.id) AS profiles
+      FROM permission_admins a WHERE a.user_id = ${userId} AND a.status = 'active'`),
+  );
   return {
-    roles: new Set(roles.map((r) => r.role).filter(isAdminRole)),
-    profiles: new Set(profiles.map((p) => p.profileId)),
+    roles: new Set(records.flatMap((r) => r.roles).filter(isAdminRole)),
+    profiles: new Set(records.flatMap((r) => r.profiles)),
     heldRoles: new Set(records.map((r) => r.role).filter(isAdminRole)),
   };
 }
@@ -165,14 +158,26 @@ export interface NewAdmin extends GrantableSets {
 type AdminContext = Pick<WriteContext, 'tenantId' | 'userId'>;
 type AdminActor = Awaited<ReturnType<typeof grantableSetsOf>>;
 
+export const lockAdminRecords = (tx: Tx, tenantId: string) =>
+  advisoryLock(tx, 'permission.admin.revoke:', asUuid(tenantId));
+
 /**
  * F-657 A/B：任命、撤销、停用、移出共用锁序。先锁租户行 SHARE，失效路径按既有顺序预取接管业务锁，
  * 再取租户管理员事务锁 → users → tenant_memberships → 管理员记录。B 的停用/移出也须在账号锁前取同一把锁；
  * 跨租户停用各阶段按租户 ID 升序取齐再进入下一阶段，不能持账号锁补取租户管理员锁。
+ * PUT 同任命：租户行 → 引用的业务身份按 ID 取齐 KEY SHARE（外键）→ 管理员锁 → 账号 → 成员 → 管理员记录。
  */
-async function lockAdminActor(tx: Tx, ctx: AdminContext) {
+async function lockAdminActor(tx: Tx, ctx: AdminContext, profileIds: readonly string[] = []) {
   await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
-  await advisoryLock(tx, 'permission.admin.revoke:', asUuid(ctx.tenantId));
+  if (profileIds.length) {
+    await tx
+      .select({ id: permissionProfiles.id })
+      .from(permissionProfiles)
+      .where(inArray(permissionProfiles.id, [...profileIds]))
+      .orderBy(asc(permissionProfiles.id))
+      .for('key share');
+  }
+  await lockAdminRecords(tx, ctx.tenantId);
   await tx.execute(sql`SELECT tenant_lock_account(${ctx.userId}::uuid)`);
   // 等锁后用新语句复核。管理员记录在移出/停用后仍可能保留，不能单凭该记录放行台账重放。
   const member = await tx.execute(sql`SELECT 1 FROM tenant_memberships m
@@ -185,7 +190,7 @@ async function lockAdminActor(tx: Tx, ctx: AdminContext) {
 export function createAdminGuard(ctx: AdminContext, input: NewAdmin): CommandGuard {
   return {
     async before(tx) {
-      await lockAdminActor(tx, ctx);
+      await lockAdminActor(tx, ctx, input.grantableProfileIds);
       const actor = await grantableSetsOf(tx, ctx.userId);
       if (!hasAdminCapability(actor.heldRoles, 'admin_manage')) throw new AppError('FORBIDDEN', '无权任命管理员');
       await assertCanDelegate(tx, actor, input.role, input);
@@ -282,6 +287,7 @@ export async function revokeAdmin(
 
 /** 整体替换可授权集合，revision + 1。 */
 export async function updateAdmin(tx: Tx, write: WriteContext, change: AdminUpdate): Promise<PermissionAdminView> {
+  await lockAdminActor(tx, write, change.grantableProfileIds);
   const current = await loadAdmin(tx, change.adminId, true);
   if (current.status !== 'active') throw new AppError('NOT_FOUND', '管理员记录不存在');
   if (current.revision !== change.expectedRevision) throw revisionConflict(change.expectedRevision, current.revision);

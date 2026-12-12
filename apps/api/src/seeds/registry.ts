@@ -47,6 +47,8 @@ export interface SeedSkip {
   readonly reason: string;
 }
 export interface SeedInstallResult {
+  /** DEC-1267：所有业务行锁取齐后，同事务内再锁管理员并写入可授权身份。 */
+  readonly grantAdminProfiles?: () => Promise<void>;
   readonly skipped?: readonly SeedSkip[];
   /**
    * 本次安装新增了盘点字段（字段目录的名称 → ID 映射变了，F-082 契约 §1.3）。登记项自己**不推进**版本，
@@ -89,6 +91,7 @@ export async function installMissingSeeds(
   // 租户级互斥：不同模块筛选、不同命令 ID 的回补与开通都在同一把锁上排队（锁键说明见 grant-ledger.ts）
   await lockTenantSeeds(tx, write.tenantId);
   const report: SeedReportItem[] = [];
+  const adminGrants: (() => Promise<void>)[] = [];
   let catalogChanged = false;
   for (const entry of entries) {
     if (filter.modules && !filter.modules.includes(entry.module)) continue;
@@ -97,6 +100,7 @@ export async function installMissingSeeds(
     const missing = entry.codes.filter((code) => !have.has(code));
     const result = missing.length > 0 ? await entry.install(tx, write, missing) : undefined;
     if (result?.catalogChanged) catalogChanged = true;
+    if (result?.grantAdminProfiles) adminGrants.push(result.grantAdminProfiles);
     const skipped = result?.skipped ?? [];
     const skippedCodes = new Set(skipped.map((item) => item.code));
     report.push({
@@ -111,5 +115,6 @@ export async function installMissingSeeds(
   }
   // 字段目录版本：所有登记项（含预置九宫格的位置字段锁与字段行 KEY SHARE）都已取完锁，最后统一推进一次
   if (catalogChanged) await bumpFieldCatalog(tx, write.tenantId);
+  for (const grant of adminGrants) await grant();
   return report;
 }
