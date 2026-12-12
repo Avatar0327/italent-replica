@@ -87,13 +87,15 @@ function checkStage(scale: number, baseline: Stage, grown: Stage) {
     const zero = total(baseline[p]);
     const reads = total(grown[p]);
     if (!zero || !reads) continue;
-    assertPageBudget(`${scale}/${p} 整条拒绝路径`, reads, Math.max(zero.enabled, zero.disabled));
     const raw = model(baseline[p]);
     const modelPages = model(grown[p]);
-    assertPageBudget(`${scale}/${p} 模型原执行`, modelPages, Math.max(raw.enabled, raw.disabled));
+    const stages = { enabled: grown[p].enabled.stages, disabled: grown[p].disabled.stages };
     process.stdout.write(
-      `位置/${p}/${scale} B₀=${JSON.stringify(zero)} 页=${JSON.stringify(reads)} 模型=${JSON.stringify(modelPages)}\n`,
+      `位置/${p}/${scale} B₀=${JSON.stringify(zero)} 页=${JSON.stringify(reads)} ` +
+        `模型=${JSON.stringify(modelPages)} 分阶段=${JSON.stringify(stages)}\n`,
     );
+    assertPageBudget(`${scale}/${p} 整条拒绝路径`, reads, Math.max(zero.enabled, zero.disabled));
+    assertPageBudget(`${scale}/${p} 模型原执行`, modelPages, Math.max(raw.enabled, raw.disabled));
   }
   if (total(grown.head))
     for (const state of ['enabled', 'disabled'] as const) {

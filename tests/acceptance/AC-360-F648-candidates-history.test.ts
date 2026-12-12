@@ -61,7 +61,8 @@ function checkPhysical(label: string, zero: Pair<Capture>, values: Pair<Capture>
   const baseline = Math.max(zero.enabled.totalPages, zero.disabled.totalPages!);
   const modelBaseline = Math.max(zero.enabled.modelPages, zero.disabled.modelPages);
   const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
-  process.stdout.write(`${label}/原执行 ${JSON.stringify({ model, total, baseline, modelBaseline })}\n`);
+  const stages = { enabled: enabled.stages, disabled: disabled.stages };
+  process.stdout.write(`${label}/原执行 ${JSON.stringify({ model, total, baseline, modelBaseline, stages })}\n`);
   assertPageBudget(label, total, baseline);
   assertPageBudget(`${label}/读模型`, model, modelBaseline);
 }

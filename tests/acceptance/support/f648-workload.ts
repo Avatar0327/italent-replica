@@ -100,7 +100,14 @@ export async function observeWorkload<T>(db: Db, run: (origin: Db) => Promise<T>
   expect(parameters, '实际请求必须执行一次读模型调用').toHaveLength(1);
   const modelPages = modelPlans ? readPages(modelPlans[0]!.Plan) : diagnosticPages;
   expect(modelPages, '模型根共享执行读页必须有非零证据').toBeGreaterThan(0);
-  return { ...actual, modelPages: modelPages!, totalPages: measured?.total, parameters, values };
+  return {
+    ...actual,
+    modelPages: modelPages!,
+    totalPages: measured?.total,
+    stages: measured?.stages,
+    parameters,
+    values,
+  };
 }
 
 /** DEC-1220：只比较真 PG 顶层原执行页数。PGlite 的 EXPLAIN 用于诊断。 */
