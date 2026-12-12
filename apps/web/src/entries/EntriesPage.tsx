@@ -1,5 +1,5 @@
 import { Alert, Button, Drawer, Dropdown, Select, Space, Tabs, type TableColumnsType } from 'antd';
-import { useCallback, useEffect, useRef, useState, type Key, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type Key, type ReactNode } from 'react';
 import dayjs from 'dayjs';
 import { EMPLOYEE_STATUS_LABELS, ENTRY_STATUS_LABELS, MODULE_OBJECTS } from '@italent/domain';
 import { ListPage } from '../foundation/templates.js';
@@ -8,7 +8,9 @@ import { createFormStore } from '../foundation/forms/store.js';
 import { FormCommands } from '../foundation/forms/useCommandForm.js';
 import { useApiClient, useSession } from '../foundation/Session.js';
 import { usePermissions } from '../foundation/Permissions.js';
-import type { PageResult } from '../foundation/client.js';
+import { ApiError, type PageResult } from '../foundation/client.js';
+import { fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
+import { ui } from '../foundation/messages.js';
 import { NameOf, refPaths, useToday } from '../contracts/references.js';
 import { SourceSignDialog } from '../esign/SourceSignDialog.js';
 import { SourceSignHistory } from '../esign/SourceSignHistory.js';
@@ -17,7 +19,7 @@ import { DeleteBubble } from './DeleteBubble.js';
 import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
-import { cancelAvailable, collection, type Row, type View } from './model.js';
+import { cancelAvailable, collection, object, type Row, type View } from './model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
 import { m } from './messages.js';
 import './entries.css';
@@ -40,27 +42,36 @@ function EntryCommands() {
     </EntryStore.Provider>
   );
 }
-function useEntries(view: View, page: { page: number; pageSize: number }, filters: string) {
+function useEntries(view: View, page: { page: number; pageSize: number }, filters: string | undefined) {
   const api = useApiClient();
-  const path = `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}${filters}`;
-  const epoch = useRef(0);
+  const path =
+    filters === undefined
+      ? undefined
+      : `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}${filters}`;
+  const active = useRef<{ path: string; epoch: number } | null>(null);
   const [state, setState] = useState<{ path: string; data?: PageResult<Row>; error?: unknown }>();
   const read = useCallback(async () => {
-    const current = ++epoch.current;
+    // 删除回执可能晚于筛选切换。调用时取已提交的查询，同一路径也只接收最新一次响应。
+    const query = active.current;
+    if (!query) throw new Error(ui.failed);
+    const epoch = ++query.epoch;
+    const current = () => active.current === query && query.epoch === epoch;
     try {
-      const data = await api.request<PageResult<Row>>(path);
-      if (current === epoch.current) setState({ path, data });
+      const data = await api.request<PageResult<Row>>(query.path);
+      if (current()) setState({ path: query.path, data });
     } catch (error) {
-      if (current === epoch.current) setState({ path, error });
+      if (current()) setState({ path: query.path, error });
       throw error;
     }
-  }, [api, path]);
-  useEffect(() => {
+  }, [api]);
+  useLayoutEffect(() => {
+    if (!path) return;
+    active.current = { path, epoch: 0 };
     void read().catch(() => {});
     return () => {
-      epoch.current++;
+      active.current = null;
     };
-  }, [read]);
+  }, [path, read]);
   const current = state?.path === path ? state : undefined;
   return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read };
 }
@@ -76,6 +87,7 @@ function EntryList() {
   const close = () => setOpen(undefined);
   const filters = useStatusFilters(access, () => setKeys([]));
   const read = useEntries(view, filters.page, filters.query);
+  const denied = read.error instanceof ApiError && read.error.status === 403;
   const refresh = async () => {
     await read.read();
     setKeys([]);
@@ -121,7 +133,7 @@ function EntryList() {
         }}
         loading={read.loading}
         error={read.error}
-        retry={() => void read.read().catch(() => {})}
+        retry={denied ? filters.recover : () => void read.read().catch(() => {})}
         filters={<Filters view={view}>{filters.selectors}</Filters>}
         selection={{ keys, onChange: setKeys, actions: null }}
       />
@@ -166,30 +178,53 @@ function entryColumns(view: View, actionWidth: number, actions: (row: Row) => Re
   return columns;
 }
 const statusKeys = ['collectionStatus', 'materialStatus'] as const;
-type StatusFilters = Partial<Record<(typeof statusKeys)[number], string>>;
+type StatusKey = (typeof statusKeys)[number];
+type StatusFilters = Partial<Record<StatusKey, string>>;
+const sources = {
+  collectionStatus: MODULE_OBJECTS.onboardingCollection.code,
+  materialStatus: MODULE_OBJECTS.onboardingMaterial.code,
+};
+const sourceVisible = (key: StatusKey, grant?: ObjectPermission) =>
+  fieldAccess(grant, 'status').visible && (key !== 'materialStatus' || fieldAccess(grant, 'required').visible);
 
 function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelection: () => void) {
   const canSee = (key: keyof typeof m.statusLabels) => !access.loading && !access.error && access.field(key).visible;
-  const task = usePermissions(canSee('collectionStatus') ? MODULE_OBJECTS.onboardingCollection.code : undefined);
-  const material = usePermissions(canSee('materialStatus') ? MODULE_OBJECTS.onboardingMaterial.code : undefined);
+  usePermissions(canSee('collectionStatus') ? sources.collectionStatus : undefined);
+  usePermissions(canSee('materialStatus') ? sources.materialStatus : undefined);
   const [page, setPage] = useState({ page: 1, pageSize: 30 });
   const [values, setValues] = useState<StatusFilters>({});
+  const [recovering, setRecovering] = useState(false);
   const change = (next: StatusFilters) => {
     setValues(next);
     setPage({ ...page, page: 1 });
     clearSelection();
   };
-  // R2-T01 §4.3 能查看聚合字段及其来源字段时，才展示状态并发送筛选。
-  const allowed = {
-    collectionStatus: task.field('status').visible,
-    materialStatus: material.field('required').visible && material.field('status').visible,
+  // R2-T01 §4.3 拒权重试先复核任职和来源字段，避免部分权限更新时用旧页码或失权条件查询。
+  const recover = async () => {
+    setRecovering(true);
+    clearSelection();
+    setPage((previous) => ({ ...previous, page: 1 }));
+    const signal = new AbortController().signal;
+    const reload = (code: string) => access.ensure(code, signal, 'recovery');
+    const record = await reload(object);
+    const allowed = await Promise.all(
+      statusKeys.map(async (key) => fieldAccess(record, key).visible && sourceVisible(key, await reload(sources[key]))),
+    );
+    setValues((previous) => {
+      const next = { ...previous };
+      statusKeys.forEach((key, index) => {
+        if (!allowed[index]) delete next[key];
+      });
+      return next;
+    });
+    setRecovering(false);
   };
   const hidden = new Set<string>();
   if (!canSee('preparationStatus')) hidden.add(m.statusLabels.preparationStatus);
   const query = new URLSearchParams();
   const selectors = statusKeys.map((key) => {
     const label = m.statusLabels[key];
-    if (!canSee(key) || !allowed[key]) {
+    if (recovering || !canSee(key) || !sourceVisible(key, access.snapshot.objects[sources[key]])) {
       hidden.add(label);
       return null;
     }
@@ -208,7 +243,8 @@ function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelect
       />
     );
   });
-  return { page, setPage, selectors, hidden, query: query.size ? `&${query}` : '', clear: () => change({}) };
+  const params = query.size ? `&${query}` : '';
+  return { page, setPage, selectors, hidden, query: recovering ? undefined : params, recover, clear: () => change({}) };
 }
 
 function Filters({ view, children }: { view: View; children: ReactNode }) {
