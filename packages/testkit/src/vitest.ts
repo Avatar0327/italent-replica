@@ -14,7 +14,7 @@ export function useTestDb(options: TestDbOptions & { confirmationRelations?: tru
   // 与文件内 `vi.setConfig({ hookTimeout })` 覆盖（F-592；默认值与优先级见根 vitest.config.ts）。
   beforeAll(async () => {
     handle = await createTestDb(options);
-    if (handle.driver === 'pg' && options.migrateBefore === undefined && !options.confirmationRelations) {
+    if (options.migrateBefore === undefined && !options.confirmationRelations) {
       checkConfirmationRelations = await prepareConfirmationRelations(handle, () => expect.getState().testPath);
     }
   });

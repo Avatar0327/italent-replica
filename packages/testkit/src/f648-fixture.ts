@@ -25,7 +25,7 @@ export async function prepareConfirmationRelations(
 }
 
 /**
- * 只在已经建好的独立 PG 验收库使用。其他模块无需为每个合成租户建确认关系页，
+ * 只在已经建好的独立验收库使用。其他模块无需为每个合成租户建确认关系页，
  * 仍经原触发器维护组织和任职范围。调用确认读入口时必须补上真实维护夹具。
  */
 async function deferConfirmationRelations(handle: DbHandle): Promise<() => Promise<void>> {
@@ -46,8 +46,9 @@ async function deferConfirmationRelations(handle: DbHandle): Promise<() => Promi
       $$`);
   });
   return async () => {
-    const [row] = (await handle.db.execute(sql`
-      SELECT is_called FROM f648_relation.test_confirmation_read`)) as unknown as { is_called: boolean }[];
+    const result = await handle.db.execute<{ is_called: boolean }>(sql`
+      SELECT is_called FROM f648_relation.test_confirmation_read`);
+    const [row] = Array.isArray(result) ? result : result.rows;
     if (row?.is_called !== false)
       throw new Error('调用了确认关系读取，请使用 useTestDb({ confirmationRelations: true })');
   };
