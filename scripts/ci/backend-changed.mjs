@@ -13,7 +13,9 @@ import { pathToFileURL } from 'node:url';
 // 白名单只放前端与文档：apps/web 下的前端代码，docs 下的文档，以及仓库内各处的 *.md（.github 下除外）。
 // 其余一律视为后端，包括 apps/api、packages/**、tests/**、scripts/**、.github/**、根配置与 pnpm-lock.yaml。
 const FRONTEND_PREFIXES = ['apps/web/', 'docs/'];
-const MAX_LISTED = 200;
+// 清单要完整写进日志、摘要与作业输出（P2-2）。作业输出经环境变量传给 app_owner 作业，单个环境变量上限约 128KB，
+// 所以完整清单超过该上限就无法完整记录：改判 backend_changed=true 照跑，而不是截断后放行跳过。
+const MAX_LIST_BYTES = 100_000;
 const LIST_EOF = 'CHANGED_FILES_EOF';
 
 function hasControlChar(text) {
@@ -82,11 +84,19 @@ function readEntries() {
   }
 }
 
-/** 列出参与判定的文件：每行以 “- ” 起头（不会被误当成 ::命令 或输出分隔符），路径用 JSON 转义。 */
+/** 列出参与判定的文件（完整，不截断）：每行以 “- ” 起头（不会被误当成 ::命令 或输出分隔符），路径用 JSON 转义。 */
 export function renderFileList(files) {
-  const shown = files.slice(0, MAX_LISTED).map((f) => `- ${JSON.stringify(f)}`);
-  if (files.length > MAX_LISTED) shown.push(`- …另有 ${files.length - MAX_LISTED} 个文件未列出`);
-  return shown.join('\n');
+  return files.map((f) => `- ${JSON.stringify(f)}`).join('\n');
+}
+
+/** 清单完整记录不下时不得放行跳过：判 true 并只留原因，不列文件。 */
+export function enforceListLimit(result) {
+  if (result.backendChanged || Buffer.byteLength(renderFileList(result.files)) <= MAX_LIST_BYTES) return result;
+  return {
+    backendChanged: true,
+    reason: `参与判定的 ${result.files.length} 个改动文件清单超过 ${MAX_LIST_BYTES} 字节，无法完整记录：按后端处理`,
+    files: [],
+  };
 }
 
 export function render(result) {
@@ -104,7 +114,9 @@ function main() {
   const eventName = process.env.EVENT_NAME ?? '';
   let result;
   try {
-    result = classifyChanges({ eventName, entries: eventName === 'pull_request' ? readEntries() : [] });
+    result = enforceListLimit(
+      classifyChanges({ eventName, entries: eventName === 'pull_request' ? readEntries() : [] }),
+    );
   } catch (err) {
     result = { backendChanged: true, reason: `判定异常：${err.message}`, files: [] };
   }

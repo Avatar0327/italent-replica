@@ -171,7 +171,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = pull_request ]; then
-            node scripts/ci/backend-changed.mjs | tee -a "$GITHUB_OUTPUT"
+            # 先暂存输出：进程成功且输出完整才发布；进程非零退出（含已输出 false 的半截输出）一律照跑，
+            # 且本步骤不得失败，否则 changes 失败会让五个 app_owner 作业整组 skipped
+            out=$(mktemp)
+            if node scripts/ci/backend-changed.mjs > "$out" \
+              && [[ "$(head -n 1 "$out")" =~ ^backend_changed=(true|false)$ ]] \
+              && [ "$(tail -n 1 "$out")" = CHANGED_FILES_EOF ]; then
+              tee -a "$GITHUB_OUTPUT" < "$out"
+            else
+              echo "::warning title=app_owner 跳过判定::判定脚本异常或输出无效，按有后端改动照跑"
+              echo "backend_changed=true" | tee -a "$GITHUB_OUTPUT"
+            fi
           else
             echo "backend_changed=true" | tee -a "$GITHUB_OUTPUT"
           fi
