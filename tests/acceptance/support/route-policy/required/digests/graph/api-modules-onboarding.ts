@@ -1778,6 +1778,16 @@ export const GRAPH: Graph = {
     '#PLAN_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings': [
+    'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeOrgs',
+    'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
+    'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
   'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleForPlanSql': [
     '#currentRecordSql',
     '#planVisibleSql',
@@ -1791,7 +1801,8 @@ export const GRAPH: Graph = {
     '#PLAN_OBJECT',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_HEAD': ['#PLAN_ROW'],
-  'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD', '#TASK_FIELDS'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#TASK_ROW': ['#TASK_FIELDS'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#VIEW_ROWS': [
     '#NOT_STARTED_ROW',
     '#PLAN_ROW',
@@ -1838,6 +1849,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': [
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectPlanDetail',
     '#rowActions',
     '#viewContext',

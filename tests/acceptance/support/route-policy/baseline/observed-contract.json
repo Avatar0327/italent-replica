@@ -10578,6 +10578,9 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
         "button": [
           "buttonResource",
           "object.button"
@@ -10590,9 +10593,11 @@
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },

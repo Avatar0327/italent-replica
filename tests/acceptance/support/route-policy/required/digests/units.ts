@@ -1358,7 +1358,7 @@ export const DIGESTS: Digests = {
     allowedIntegrationAction: '454fa4f031c3',
   },
   'apps/api/src/modules/onboarding/integration-plans-read.ts': {
-    readIntegrationPlan: '54c8b9e921e0',
+    readIntegrationPlan: 'aa76bc21de53',
   },
   'apps/api/src/modules/onboarding/integration-pool-access.ts': {
     POOL_FIELDS: '28b48494002a',
@@ -1442,11 +1442,12 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
     planScopes: 'af91a4d8e770',
+    planSettings: '93911bae85f4',
     requirePlanView: 'b43407c1ecc1',
   },
   'apps/api/src/modules/onboarding/integration-views-routes.ts': {
     employeeDisplayFields: 'f8e3f9431211',
-    'route:GET /plans/:id': '2ce28e21b3da',
+    'route:GET /plans/:id': 'e5b235878080',
     'route:GET /views': '95cc71d37c5c',
     'route:GET /views/:view': 'e62ffe63bb16',
     rowActions: '6812329b7516',
@@ -3693,9 +3694,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '460e01b701b5',
   'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes': 'c71422ff0413',
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings': '7ac775ce83ce',
   'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': '143b1755e8ff',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#employeeDisplayFields': '1a42f815e0c2',
-  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': '54e53d6c5f09',
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': '6b272a99b7ec',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views': '5bec17675d2c',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views/:view': '85655b6d5e82',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#rowActions': 'd7f0632bcfe5',
