@@ -137,6 +137,23 @@ describe('F-541 人事分析组织候选 HTTP', () => {
     expect(body).toEqual(expected(enabled));
   }
 
+  it('AC-HA-F541-01：F-039 逐对象登记看板列表范围和报表完整树', () => {
+    const route = routeManifest(x.api.app).declared.find(({ method, path }) => `${method} ${path}` === ENDPOINT);
+    const board = { mode: 'list', predicate: 'hrAnalysis.organizationCandidates' };
+    const report = { mode: 'none' };
+    const byObject = {
+      'TenantBase.ContractBoard': board,
+      'TenantBase.HrDashboard': board,
+      'TenantBase.HrMovement': board,
+      'TenantBase.HrMovementReport': report,
+      'TenantBase.HrProcessDashboard': board,
+      'TenantBase.HrRoster': report,
+      'TenantBase.HrStructure': board,
+      'TenantBase.HrStructureReport': report,
+    };
+    expect(route?.policy).toMatchObject({ kind: 'object', scope: { byObject } });
+  });
+
   it.each(OBJECTS)('AC-HA-F541-01：%s 看板按对象范围裁剪，全部和报表保留四字段全树', async (object) => {
     const response = await get(object, object);
     if (['HrDashboard', 'HrMovement', 'HrProcessDashboard', 'ContractBoard'].includes(object)) {
