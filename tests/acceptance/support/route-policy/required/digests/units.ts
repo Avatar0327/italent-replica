@@ -1785,6 +1785,7 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/data-operations': '3223bd8fe9d8',
     'route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/fields': '27a71ad764e6',
     'route:POST /api/tenant/permission/admins': '5b37587b01a1',
+    'route:POST /api/tenant/permission/admins/:id/revoke': 'b723946594b2',
     'route:POST /api/tenant/permission/grants': '58df94ccb438',
     'route:POST /api/tenant/permission/grants/:id/revoke': 'ea42a2752d0b',
     'route:POST /api/tenant/permission/profiles': 'e677befa3a93',
@@ -3972,6 +3973,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/permission/routes.ts#route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/fields':
     'bab0c55f4acd',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins': '8ce0aba49cbc',
+  'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins/:id/revoke': '48d4bbc6c5e9',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/grants': '61bbac2c6248',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/grants/:id/revoke': '3a918c491b89',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/profiles': 'e83e3f5b0f1a',

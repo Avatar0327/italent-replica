@@ -17,6 +17,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/auto-held.ts#assertNotAutoHeld',
   ],
   'apps/api/src/modules/permission/admins.ts#assertContractConfigurationGrant': ['#grantableSetsOf'],
+  'apps/api/src/modules/permission/admins.ts#canRevoke': [
+    'packages/domain/src/permission/admin-roles.ts#hasAdminCapability',
+  ],
   'apps/api/src/modules/permission/admins.ts#createAdmin': [
     '#assertCanDelegate',
     '#assertContractConfigurationGrant',
@@ -30,6 +33,8 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/admin-roles.ts#isAdminRole',
   ],
   'apps/api/src/modules/permission/admins.ts#listAdmins': [
+    '#canRevoke',
+    '#grantableSetsOf',
     '#viewOf',
     'apps/api/src/modules/permission/enterprise-lists.ts#accountMatch',
     'apps/api/src/modules/permission/enterprise-lists.ts#hasMou',
@@ -38,6 +43,20 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/person-list-projection.ts#listPersonField',
     'apps/api/src/modules/permission/person-list-projection.ts#listPersons',
     'apps/api/src/modules/permission/tenant-users.ts#userLabels',
+  ],
+  'apps/api/src/modules/permission/admins.ts#revokeAdmin': [
+    '#loadAdmin',
+    '#viewOf',
+    'apps/api/src/modules/permission/audit.ts#audit',
+    'apps/api/src/modules/permission/http.ts#revisionConflict',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
+  ],
+  'apps/api/src/modules/permission/admins.ts#revokeGuard': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
+    '#canRevoke',
+    '#grantableSetsOf',
+    '#loadAdmin',
   ],
   'apps/api/src/modules/permission/admins.ts#updateAdmin': [
     '#assertCanDelegate',
@@ -680,6 +699,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/http.ts#parseBody',
     '#BASE',
     'apps/api/src/modules/permission/schemas.ts#adminBody',
+  ],
+  'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins/:id/revoke': [
+    'apps/api/src/modules/permission/admin-http.ts#adminCommand',
+    'apps/api/src/modules/permission/admin-http.ts#adminGuard',
+    'apps/api/src/modules/permission/admins.ts#revokeAdmin',
+    'apps/api/src/modules/permission/admins.ts#revokeGuard',
+    'apps/api/src/modules/permission/http.ts#idParam',
+    'apps/api/src/modules/permission/http.ts#ifMatch',
+    '#BASE',
   ],
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/grants': [
     'apps/api/src/authorization.ts#requirePermission',
