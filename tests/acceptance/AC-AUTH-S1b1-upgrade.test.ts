@@ -16,7 +16,9 @@ it('S1b-1 升级：平台仅能调用受限入口，租户与 PUBLIC 无执行�
       has_function_privilege('app_platform', p.oid, 'EXECUTE') AS platform,
       has_function_privilege('app_user', p.oid, 'EXECUTE') AS tenant,
       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS public
-      FROM pg_proc p WHERE p.proname IN ('auth_reserve_login', 'auth_settle_login', 'auth_release_login', 'auth_reclaim_login')
+      FROM pg_proc p WHERE p.proname IN (
+        'auth_reserve_login', 'auth_settle_login', 'auth_release_login', 'auth_reclaim_login'
+      )
       ORDER BY p.proname`),
     );
   expect(await routines()).toEqual([]);
