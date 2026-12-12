@@ -257,6 +257,23 @@ describe('AC-FE-F650a Offer 写表单', () => {
     await save('PUT', '8', body);
     expect(input('name')).toBeNull();
   });
+  it('冲突重读时姓名转为只读，重提只发仍可编辑的邮箱', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成旧草稿');
+    const mock = vi.mocked(fetch);
+    mock.mockResolvedValueOnce(Response.json({ error: { code: 'REVISION_CONFLICT' } }, { status: 409 }));
+    await save('PUT', '7', { name: '合成旧草稿' });
+    row.revision = 8;
+    Object.assign(permission, { editableFields: ['personalEmail'] });
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    expect(input('name')).toBeNull();
+    await fill('personalEmail', 'new@example.com');
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', { personalEmail: 'new@example.com' });
+  });
   it.each(['断网', '回执裁剪'])('%s 后锁定，按命令 ID 查询并回读同一 Offer，不重发写入', async (mode) => {
     writer();
     await render();
