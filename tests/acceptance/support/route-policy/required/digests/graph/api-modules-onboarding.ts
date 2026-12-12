@@ -1843,6 +1843,12 @@ export const GRAPH: Graph = {
     '#pick',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#viewAvailable': ['#VIEW_NEEDS', '#allowed'],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#canViewReminder': [
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#employeeDisplayFields': [
     'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
@@ -1863,6 +1869,7 @@ export const GRAPH: Graph = {
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views': [
+    '#canViewReminder',
     '#viewContext',
     'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews',
     'apps/api/src/tenant-context.ts#tenantOf',
@@ -1871,6 +1878,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#pageQuery',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#assertViewFields',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectViewRow',
+    '#canViewReminder',
     '#employeeDisplayFields',
     '#parseFilters',
     '#rowActions',
@@ -1917,6 +1925,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-views.ts#planFrom': [
     'apps/api/src/modules/onboarding/integration-views-access.ts#currentRecordSql',
   ],
+  'apps/api/src/modules/onboarding/integration-views.ts#reminderVisibleSql': [
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+  ],
   'apps/api/src/modules/onboarding/integration-views.ts#source': [
     'apps/api/src/modules/onboarding/integration-views-access.ts#currentRecordSql',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#canOrderBy',
@@ -1926,6 +1937,7 @@ export const GRAPH: Graph = {
     '#UNFINISHED',
     '#entryKinds',
     '#planFrom',
+    '#reminderVisibleSql',
     '#taskFilters',
     '#taskFrom',
     '#taskOrder',
