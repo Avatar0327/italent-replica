@@ -19,6 +19,7 @@ export interface TeamViewer {
 }
 /** 候选行（别名 m，带 employee_id / org_id）的可见谓词。 */
 export interface TeamVisibility {
+  readonly ledIds: string[];
   readonly visible: SQL;
 }
 
@@ -66,8 +67,10 @@ function chainSql(tenantId: string, asOf: string, self: string, person: SQL): SQ
 export async function teamVisibility(tx: Tx, viewer: TeamViewer): Promise<TeamVisibility | null> {
   const self = (await managerIdentity(tx, viewer)).employeeId;
   if (!self) return null;
-  const led = `{${(await ledOrgIds(tx, viewer.tenantId, viewer.asOf, self)).join(',')}}`;
+  const ledIds = await ledOrgIds(tx, viewer.tenantId, viewer.asOf, self);
+  const led = `{${ledIds.join(',')}}`;
   return {
+    ledIds,
     visible: sql`(m.employee_id=${self}::uuid OR m.org_id=ANY(${led}::uuid[])
       OR ${chainSql(viewer.tenantId, viewer.asOf, self, sql`m.employee_id`)})`,
   };
