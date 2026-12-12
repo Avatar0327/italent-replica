@@ -37,9 +37,11 @@ export function createPgDb(
   const client = guardTransactions(
     postgres(url, {
       max: options.max ?? 10,
-      onnotice: (notice) => {
-        if (notice.message !== undefined) options.onNotice?.(notice.message);
-      },
+      onnotice: options.onNotice
+        ? (notice) => {
+            if (notice.message !== undefined) options.onNotice?.(notice.message);
+          }
+        : () => undefined,
       ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
     }),
   );

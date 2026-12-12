@@ -254,6 +254,7 @@ async function seedSyntheticBatch(db: Db, s: SyntheticSeed) {
         COALESCE((${chargeAt}::jsonb ->> ${g}::text)::uuid,${fallback}::uuid) FROM ${range}`);
     await tx.execute(sql`INSERT INTO org_hierarchy_links(tenant_id,version_id,dimension,parent_org_id)
       SELECT ${tid},md5(${tid}::text||'worgv'||${g})::uuid,'admin',${s.sampleOrgId}::uuid FROM ${range}`);
+    // 复合值直接展开会按列重复解析整条快照。把函数放在 FROM 中，每个合成行只求值一次。
     for (const table of [
       'employment_employees',
       'employment_cycles',
@@ -278,9 +279,10 @@ async function seedSyntheticBatch(db: Db, s: SyntheticSeed) {
         'record_id',md5(${tid}::text||'wbusiness'||g)::uuid,'code','WL'||g,
         'direct_manager_id',COALESCE(${managerAt}::jsonb ->> g::text,${fallback}::text))`;
       await tx.execute(sql`INSERT INTO ${tableSql}
-        SELECT (jsonb_populate_record(NULL::${tableSql},to_jsonb(sample)||${patch})).*
+        SELECT cloned.*
         FROM (SELECT * FROM ${tableSql} WHERE tenant_id=${tid} AND ${ownKey}=${s.sampleEmployeeId} LIMIT 1) sample
-        CROSS JOIN ${range}`);
+        CROSS JOIN ${range}
+        CROSS JOIN LATERAL jsonb_populate_record(NULL::${tableSql},to_jsonb(sample)||${patch}) cloned`);
     }
     if (s.history) await reassignHistory(tx, s, s.history.reassignedTo);
   });
@@ -332,37 +334,42 @@ async function reassignHistory(tx: Tx, s: SyntheticSeed, reassignedTo: string) {
     [2, reassignedTo],
   ] as const)
     await tx.execute(sql`INSERT INTO employment_payload_versions
-    SELECT (jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
+    SELECT cloned.* FROM ${range} JOIN employment_payload_versions p
+      ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
       'id',md5(${tid}::text||${`wpayload-history${step}:`}::text||g)::uuid,'version_no',p.version_no+${step}::int,
       'previous_version_id',p.id,'is_record_snapshot',true,'command_id',${`wl-history${step}:`}::text||g,
-      'trigger_business_id',p.business_id,'direct_manager_id',${manager}::uuid))).*
-    FROM ${range} JOIN employment_payload_versions p
-      ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid
+      'trigger_business_id',p.business_id,'direct_manager_id',${manager}::uuid)) cloned
     WHERE g % 2 = 0`);
   // 奇数序号：追加一条 2025-06-01 起、直线经理为 reassignedTo 的后续任职（业务对象、快照、记录、时间轴），原任职在时间轴上
   // 截止于 2025-06-01（时间轴须连续覆盖到无穷，不能只截断不接续）
   const next = (prefix: string) => sql`md5(${tid}::text||${prefix}::text||g)::uuid`;
   const odd = sql`FROM (SELECT g FROM ${range} WHERE g % 2 = 1) o`;
   await tx.execute(sql`INSERT INTO employment_business_objects
-    SELECT (jsonb_populate_record(NULL::employment_business_objects,to_jsonb(b)||jsonb_build_object(
-      'id',${next('wbusiness-next:')}))).*
-    ${odd} JOIN employment_business_objects b ON b.tenant_id=${tid} AND b.id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+    SELECT cloned.*
+    ${odd} JOIN employment_business_objects b ON b.tenant_id=${tid} AND b.id=md5(${tid}::text||'wbusiness'||g)::uuid
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::employment_business_objects,to_jsonb(b)||jsonb_build_object(
+      'id',${next('wbusiness-next:')})) cloned`);
   await tx.execute(sql`INSERT INTO employment_payload_versions
-    SELECT (jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
+    SELECT cloned.*
+    ${odd} JOIN employment_payload_versions p ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::employment_payload_versions,to_jsonb(p)||jsonb_build_object(
       'id',${next('wpayload-next:')},'business_id',${next('wbusiness-next:')},'previous_version_id',NULL,
-      'effective_date','2025-06-01','planned_effective_date','2025-06-01','direct_manager_id',${reassignedTo}::uuid))).*
-    ${odd} JOIN employment_payload_versions p ON p.tenant_id=${tid} AND p.id=md5(${tid}::text||'wpayload'||g)::uuid`);
+      'effective_date','2025-06-01','planned_effective_date','2025-06-01',
+      'direct_manager_id',${reassignedTo}::uuid)) cloned`);
   await tx.execute(sql`INSERT INTO employment_records
-    SELECT (jsonb_populate_record(NULL::employment_records,to_jsonb(r)||jsonb_build_object(
+    SELECT cloned.*
+    ${odd} JOIN employment_records r ON r.tenant_id=${tid} AND r.id=md5(${tid}::text||'wbusiness'||g)::uuid
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::employment_records,to_jsonb(r)||jsonb_build_object(
       'id',${next('wbusiness-next:')},'payload_version_id',${next('wpayload-next:')},'start_date','2025-06-01',
-      'direct_manager_id',${reassignedTo}::uuid))).*
-    ${odd} JOIN employment_records r ON r.tenant_id=${tid} AND r.id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+      'direct_manager_id',${reassignedTo}::uuid)) cloned`);
   await tx.execute(sql`UPDATE employment_timeline SET valid_during=daterange(start_date,'2025-06-01')
     WHERE tenant_id=${tid} AND record_id IN (SELECT md5(${tid}::text||'wbusiness'||g)::uuid ${odd})`);
   await tx.execute(sql`INSERT INTO employment_timeline
-    SELECT (jsonb_populate_record(NULL::employment_timeline,to_jsonb(t)||jsonb_build_object(
-      'record_id',${next('wbusiness-next:')},'start_date','2025-06-01','valid_during','[2025-06-01,)'))).*
-    ${odd} JOIN employment_timeline t ON t.tenant_id=${tid} AND t.record_id=md5(${tid}::text||'wbusiness'||g)::uuid`);
+    SELECT cloned.*
+    ${odd} JOIN employment_timeline t ON t.tenant_id=${tid} AND t.record_id=md5(${tid}::text||'wbusiness'||g)::uuid
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::employment_timeline,to_jsonb(t)||jsonb_build_object(
+      'record_id',${next('wbusiness-next:')},'start_date','2025-06-01','valid_during','[2025-06-01,)')) cloned`);
 }
 
 /**

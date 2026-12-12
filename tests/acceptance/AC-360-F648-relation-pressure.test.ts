@@ -232,6 +232,14 @@ function checkBudget(label: string, pair: Pair, baseline: number) {
     );
 }
 
+// 同一测试连接角色。超级用户只需文件库的判断，无需为九个普通角色专用场景重复建库。
+async function isAppOwner() {
+  const [role] = (await database().db.execute(sql`SELECT current_user = 'app_owner' AS allowed`)) as unknown as {
+    allowed: boolean;
+  }[];
+  return role!.allowed;
+}
+
 for (const [kind, reports] of [
   ['history', 0],
   ['history', 2],
@@ -245,13 +253,10 @@ for (const [kind, reports] of [
   it.skipIf(testDbMode() !== 'pg')(
     `PG16 原执行压力 ${kind} / 当前直属 ${reports}`,
     async ({ skip }) => {
+      if (!(await isAppOwner())) return skip('只用普通角色 app_owner 走实际租户事务');
       const handle = await createTestDb();
       const { db } = handle;
       try {
-        const [role] = (await db.execute(sql`SELECT current_user = 'app_owner' AS allowed`)) as unknown as {
-          allowed: boolean;
-        }[];
-        if (!role!.allowed) return skip('只用普通角色 app_owner 走实际租户事务');
         const settingsQuery = sql`
           SELECT current_setting('server_version_num')::int / 10000 AS major,
             current_setting('enable_seqscan') AS seqscan, current_setting('autovacuum') AS maintenance`;
@@ -321,13 +326,10 @@ for (const [kind, reports] of [
 it.skipIf(testDbMode() !== 'pg')(
   'PG16 历史全扫的两路同步增长仍触发单路门槛',
   async ({ skip }) => {
+    if (!(await isAppOwner())) return skip('只用普通角色 app_owner 走实际租户事务');
     const handle = await createTestDb();
     const { db } = handle;
     try {
-      const [role] = (await db.execute(sql`SELECT current_user = 'app_owner' AS allowed`)) as unknown as {
-        allowed: boolean;
-      }[];
-      if (!role!.allowed) return skip('只用普通角色 app_owner 走实际租户事务');
       const fixture = await deniedScene(0, db);
       const zero = await measurePair(fixture, true);
       const baseline = Math.max(zero.enabled.total, zero.disabled.total);
