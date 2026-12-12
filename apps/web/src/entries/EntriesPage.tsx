@@ -73,7 +73,9 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
     };
   }, [path, read]);
   const current = state?.path === path ? state : undefined;
-  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read };
+  // 暂停期间确认的删除合并到恢复路径的首次读取，无需再发一次查询。
+  const afterDelete = () => (active.current ? read() : Promise.resolve());
+  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, afterDelete };
 }
 function EntryList() {
   const access = useEntryAccess();
@@ -88,8 +90,8 @@ function EntryList() {
   const filters = useStatusFilters(access, () => setKeys([]));
   const read = useEntries(view, filters.page, filters.query);
   const denied = read.error instanceof ApiError && read.error.status === 403;
-  const refresh = async () => {
-    await read.read();
+  const refresh = async (reload = read.read) => {
+    await reload();
     setKeys([]);
   };
   const columns = entryColumns(view, canViewHistory ? 232 : 164, (row) => (
@@ -98,7 +100,7 @@ function EntryList() {
       view={view}
       access={access}
       canViewHistory={canViewHistory}
-      refresh={refresh}
+      refresh={() => refresh(read.afterDelete)}
       open={(action) => setOpen({ row, action })}
     />
   )).filter((column) => !filters.hidden.has(String(column.key)));
@@ -132,8 +134,8 @@ function EntryList() {
           setOpen((current) => (isSignAction(current?.action) ? undefined : current));
         }}
         loading={read.loading}
-        error={read.error}
-        retry={denied ? filters.recover : () => void read.read().catch(() => {})}
+        error={filters.error ?? read.error}
+        retry={denied || filters.error ? filters.recover : () => void read.read().catch(() => {})}
         filters={<Filters view={view}>{filters.selectors}</Filters>}
         selection={{ keys, onChange: setKeys, actions: null }}
       />
@@ -193,38 +195,50 @@ function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelect
   usePermissions(canSee('materialStatus') ? sources.materialStatus : undefined);
   const [page, setPage] = useState({ page: 1, pageSize: 30 });
   const [values, setValues] = useState<StatusFilters>({});
-  const [recovering, setRecovering] = useState(false);
+  const [review, setReview] = useState<'checking' | 'failed'>();
   const change = (next: StatusFilters) => {
     setValues(next);
     setPage({ ...page, page: 1 });
     clearSelection();
   };
-  // R2-T01 §4.3 拒权重试先复核任职和来源字段，避免部分权限更新时用旧页码或失权条件查询。
+  // DEC-1268、R2-T01 §4.3。权限按条件判定，全部确认后才恢复列表。有效 DELETE 回执始终立即成功并提示。
+  // 事件                  | 权限复核         | 列表与条件                       | 此时收到删除成功回执
+  // 列表 403 后重试或再试 | 复核中           | 暂停，保留条件                   | 由恢复后的查询刷新
+  // 权限 5xx 或网络错误   | 复核失败可重试   | 暂停，保留条件，允许再次复核     | 由再次复核成功后的查询刷新
+  // 确认缺少对象或字段权  | 确认失权         | 正常，移除该条件并查首页         | 刷新当前查询
+  // 确认具备所需权限      | 确认有权         | 正常，保留该条件并查首页         | 刷新当前查询
   const recover = async () => {
-    setRecovering(true);
+    setReview('checking');
     clearSelection();
     setPage((previous) => ({ ...previous, page: 1 }));
     const signal = new AbortController().signal;
-    const reload = (code: string) => access.ensure(code, signal, 'recovery');
+    const reload = (code: string) => access.ensure(code, signal, 'recheck');
     const record = await reload(object);
-    const allowed = await Promise.all(
-      statusKeys.map(async (key) => fieldAccess(record, key).visible && sourceVisible(key, await reload(sources[key]))),
+    if (!record) return setReview('failed');
+    const checks = await Promise.all(
+      statusKeys.map(async (key) => {
+        if (!fieldAccess(record, key).visible) return 'denied';
+        const grant = await reload(sources[key]);
+        if (!grant) return 'failed';
+        return sourceVisible(key, grant) ? 'granted' : 'denied';
+      }),
     );
+    if (checks.includes('failed')) return setReview('failed');
     setValues((previous) => {
       const next = { ...previous };
       statusKeys.forEach((key, index) => {
-        if (!allowed[index]) delete next[key];
+        if (checks[index] === 'denied') delete next[key];
       });
       return next;
     });
-    setRecovering(false);
+    setReview(undefined);
   };
   const hidden = new Set<string>();
   if (!canSee('preparationStatus')) hidden.add(m.statusLabels.preparationStatus);
   const query = new URLSearchParams();
   const selectors = statusKeys.map((key) => {
     const label = m.statusLabels[key];
-    if (recovering || !canSee(key) || !sourceVisible(key, access.snapshot.objects[sources[key]])) {
+    if (review === 'checking' || !canSee(key) || !sourceVisible(key, access.snapshot.objects[sources[key]])) {
       hidden.add(label);
       return null;
     }
@@ -233,6 +247,7 @@ function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelect
     return (
       <Select
         key={key}
+        disabled={review === 'failed'}
         allowClear
         aria-label={label}
         placeholder={label}
@@ -244,7 +259,18 @@ function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelect
     );
   });
   const params = query.size ? `&${query}` : '';
-  return { page, setPage, selectors, hidden, query: recovering ? undefined : params, recover, clear: () => change({}) };
+  const error =
+    review === 'failed' ? new ApiError(0, 'PERMISSION_RECHECK_FAILED', 'unknown', m.recheckFailed) : undefined;
+  return {
+    page,
+    setPage,
+    selectors,
+    hidden,
+    query: review ? undefined : params,
+    error,
+    recover,
+    clear: () => change({}),
+  };
 }
 
 function Filters({ view, children }: { view: View; children: ReactNode }) {
