@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:settings-columns.ts
 import { m } from '../settings/messages.js';
 /** 原站列结构；现有用户接口不提供这些字段。只保留空占位，不把合成值拼到真实用户上。 */
 export const internalUserGaps = [

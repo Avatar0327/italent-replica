@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import type typescript from 'typescript';
 import { normalizePath, type Plugin, type Rolldown } from 'vite';
 
@@ -21,27 +22,124 @@ const existing = new Map<string, string>([
   ['transfer/page-model.ts', 'type:demo-stubs/transfer.ts'],
 ]);
 
-// DEC-1264：Vite 把源码作为 URL 资源时可能只留下字节或 data URI，标记从本次构建的文件生成。
-function stubSources(src: string) {
-  const dir = resolve(src, 'demo-stubs');
-  if (!existsSync(dir)) return [];
+function files(dir: string) {
+  const rejectLink = (path: string) => {
+    throw new Error(`禁止符号链接：${path} → ${readlinkSync(path)}`);
+  };
+  const root = lstatSync(dir, { throwIfNoEntry: false });
+  if (!root) return [];
+  if (root.isSymbolicLink()) rejectLink(dir);
   return readdirSync(dir, { recursive: true, withFileTypes: true }).flatMap((entry) => {
-    if (!entry.isFile()) return [];
     const id = resolve(entry.parentPath, entry.name);
-    const bytes = readFileSync(id);
-    if (!bytes.length) return [];
-    return [{ id, source: bytes.toString(), inline: `;base64,${bytes.toString('base64')}` }];
+    if (entry.isSymbolicLink()) rejectLink(id);
+    return entry.isFile() ? [id] : [];
   });
+}
+
+// DEC-1265：public 由 Vite 直接复制，不经过模块图。复制前拒绝链接及改名后的源码副本。
+function checkPublic(src: string, dir: string) {
+  if (!dir) return;
+  const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const copies = new Map(files(dir).map((file) => [digest(file), file]));
+  if (!copies.size) return;
+  for (const entry of readdirSync(src, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const source = resolve(entry.parentPath, entry.name);
+    const copy = copies.get(digest(source));
+    if (copy) throw new Error(`public 禁止复制源码：${copy} → ${source}`);
+  }
+}
+
+function stubSources(src: string) {
+  return files(resolve(src, 'demo-stubs')).map((id) => {
+    if (!id.endsWith('.ts')) throw new Error(`替身目录只允许 .ts 文件：${id}`);
+    return { id: normalizePath(relative(src, id)), source: readFileSync(id, 'utf8') };
+  });
+}
+
+// SVG 可含空格、引号和未转义的百分号。按连续的编码字节解码，避免一处非法转义丢掉整个 URI。
+function decoded(text: string) {
+  while (/data:/i.test(text)) {
+    const plain = text
+      .replace(/data:[^,\s]*,[^"\x60<>\r\n]*/gi, (uri) =>
+        uri.replace(/(?:%[\da-f]{2})+/gi, (hex) => Buffer.from(hex.replaceAll('%', ''), 'hex').toString()),
+      )
+      .replace(/data:[^,\s]*;base64,([\w+/=-]+)/gi, (_, data: string) => Buffer.from(data, 'base64').toString());
+    if (plain === text) break;
+    text = plain;
+  }
+  return text;
+}
+
+function scan(file: string, text: string, sources: ReturnType<typeof stubSources>) {
+  const content = decoded(text);
+  const named = /(?:ITALENT#DEMO_STUB:|demo-stubs\/)([\w./-]+)/.exec(content);
+  const id = named ? `demo-stubs/${named[1]}` : sources.find(({ source }) => source && content.includes(source))?.id;
+  if (id) throw new Error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
+}
+
+function outputDir({ dir, file }: Rolldown.NormalizedOutputOptions) {
+  return resolve(dir ?? (file ? dirname(file) : '.'));
+}
+
+const stub = (id: string) => /(^|\/)demo-stubs\//.test(normalizePath(id));
+
+function outputAudit(src: string, permitted: (ctx: Rolldown.PluginContext, id: string) => boolean) {
+  const sources = stubSources(src);
+  const outputs = new Set<string>();
+  const stamps = new Map<string, string>();
+  // 压缩可把常量折叠到引用方，模块本身从 moduleIds 消失。依赖仍保留在引用方的模块信息中。
+  function stamp(ctx: Rolldown.PluginContext, ids: string[], file?: string) {
+    const modules = new Set(ids.filter(stub));
+    for (const from of ids) {
+      for (const id of ctx.getModuleInfo(from)?.importedIds ?? []) if (stub(id)) modules.add(id);
+    }
+    let suffix = '';
+    for (const id of modules) {
+      if (file && !permitted(ctx, id)) ctx.error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
+      suffix += `\n// ITALENT#DEMO_STUB:${normalizePath(relative(resolve(src, 'demo-stubs'), id))}\n`;
+    }
+    return suffix;
+  }
+
+  return {
+    outputs,
+    stamp,
+    generate(ctx: Rolldown.PluginContext, dir: string, bundle: Rolldown.OutputBundle) {
+      for (const file of Object.values(bundle)) {
+        const asset = file.type === 'asset' && file.originalFileNames.find(stub);
+        if (asset) ctx.error(`禁止新增 demo-stubs 引用：${file.fileName} → ${asset}`);
+        const content = file.type === 'chunk' ? file.code : file.source;
+        scan(file.fileName, typeof content === 'string' ? content : Buffer.from(content).toString(), sources);
+        if (file.type !== 'chunk') continue;
+        const suffix = stamp(ctx, file.moduleIds, file.fileName);
+        if (!suffix) continue;
+        file.code += suffix;
+        stamps.set(resolve(dir, file.fileName), suffix);
+      }
+    },
+    finish() {
+      for (const dir of outputs) {
+        for (const file of files(dir)) {
+          const text = readFileSync(file, 'utf8');
+          // 仅扣除本次构建在这个文件末尾写入的一份标记，同名副本和额外命中仍拒绝。
+          const suffix = stamps.get(file);
+          if (suffix && !text.endsWith(suffix)) throw new Error(`替身标记不符：${file} → ${suffix}`);
+          scan(file, suffix ? text.slice(0, -suffix.length) : text, sources);
+        }
+      }
+    },
+  };
 }
 
 export function demoStubGuard(): Plugin {
   let src: string;
+  let publicDir: string;
+  let audit: ReturnType<typeof outputAudit>;
   let worker: boolean;
   let ts: typeof typescript;
   const declared = new Set<string>();
   const local = (id: string) => normalizePath(relative(src, id));
-  const stub = (id: string) => /(^|\/)demo-stubs\//.test(normalizePath(id));
-
   // 仅主包里经过逐处检查的静态边可进入白名单。子构建有自己的模块图，不继承主包许可。
   function permitted(ctx: Rolldown.PluginContext, id: string) {
     const info = ctx.getModuleInfo(id);
@@ -70,10 +168,13 @@ export function demoStubGuard(): Plugin {
     applyToEnvironment: (env) => env.config.isProduction,
     configResolved(config) {
       src = resolve(config.root, 'src');
+      publicDir = config.publicDir;
       worker = config.isWorker;
     },
     async buildStart() {
+      audit = outputAudit(src, permitted);
       if (worker) return;
+      checkPublic(src, publicDir);
       ts = (await import('typescript')).default;
       declared.clear();
       // 含尚未挂载的文件和会被擦除的类型别名。
@@ -90,21 +191,22 @@ export function demoStubGuard(): Plugin {
       if (importedIds.some(stub) && (!declared.has(id) || !code || !(await check(this, id, code))))
         this.error(`禁止新增 demo-stubs 引用：${local(id)}`);
     },
-    // 在 Worker 被封装为普通资源或内联字符串之前，以及主包收齐资源之后，核对同一套产物。
+    augmentChunkHash(chunk) {
+      return audit.stamp(this, chunk.moduleIds) || undefined;
+    },
     generateBundle: {
       order: 'post',
-      handler(_, bundle) {
-        const sources = stubSources(src);
-        for (const file of Object.values(bundle)) {
-          const ids = file.type === 'chunk' ? file.moduleIds : file.originalFileNames;
-          const unexpected = ids.find((id) => stub(id) && (file.type === 'asset' || !permitted(this, id)));
-          if (unexpected) this.error(`禁止新增 demo-stubs 引用：${file.fileName} → ${unexpected}`);
-
-          const content = file.type === 'chunk' ? file.code : file.source;
-          const text = typeof content === 'string' ? content : Buffer.from(content).toString();
-          const match = sources.find(({ source, inline }) => text.includes(source) || text.includes(inline));
-          if (match) this.error(`禁止新增 demo-stubs 引用：${file.fileName} → ${local(match.id)}`);
-        }
+      handler(options, bundle) {
+        audit.generate(this, outputDir(options), bundle);
+      },
+    },
+    writeBundle(options) {
+      audit.outputs.add(outputDir(options));
+    },
+    closeBundle: {
+      order: 'post',
+      handler(error) {
+        if (!error) audit?.finish();
       },
     },
   };

@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:approval.ts
 import type { ApprovalDetail, ApprovalRow } from '../approval/types.js';
 
 // DEC-456：participated 包含待办和抄送，不得用它伪装已办。待后端提供已办查询后替换此适配。
