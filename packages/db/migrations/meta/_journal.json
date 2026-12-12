@@ -1835,6 +1835,13 @@
       "when": 1797011841947,
       "tag": "0261_b01_s1a1_auth_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 262,
+      "version": "7",
+      "when": 1797033644375,
+      "tag": "0262_b01_s1a2_eligibility",
+      "breakpoints": true
     }
   ]
 }

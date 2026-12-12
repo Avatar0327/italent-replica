@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
+  type Db,
   getUser,
   permissionUserPersonLinks,
   revokePlatformOperator,
@@ -43,6 +44,12 @@ const codeOf = (p: Promise<unknown>) =>
       return code;
     },
   );
+/** 租户表 app_user 无 DELETE：以表属主身份、带该租户上下文删（FORCE RLS 仍生效）。 */
+const deleteMembers = (db: Db, tenantId: string) =>
+  db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`);
+    await tx.execute(sql`DELETE FROM tenant_memberships WHERE tenant_id = ${tenantId}::uuid`);
+  });
 const suspend = async (tenantId: string, status: 'active' | 'suspended' | 'restoring') => {
   const { db } = testDb();
   const [row] = rowsOf<{ revision: number }>(
@@ -91,7 +98,8 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
     const [row] = rowsOf<{ granted: boolean }>(
       await testDb().db
         .execute(sql`SELECT bool_or(has_table_privilege('app_user', c.oid, 'SELECT,INSERT,UPDATE,DELETE')) AS granted
-        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'auth\\_%'`),
+        FROM pg_class c
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'auth\\_%'`),
     );
     expect(row?.granted).toBe(false);
   });
@@ -134,9 +142,7 @@ describe('AC-AUTH-S1a2-02 资格四个序列：计数只在对应路径增减一
     await member(db, tenant.id, user.id);
     expect(await codeOf(db.execute(sql`DELETE FROM tenants WHERE id = ${tenant.id}::uuid`))).toBe('23503');
     expect(await usableOf(user.id)).toBe(1);
-    await withTenant(db, tenant.id, (tx) =>
-      tx.execute(sql`DELETE FROM tenant_memberships WHERE tenant_id = ${tenant.id}::uuid`),
-    );
+    await deleteMembers(db, tenant.id);
     expect(await usableOf(user.id)).toBe(0);
     await codeOf(db.execute(sql`DELETE FROM tenants WHERE id = ${tenant.id}::uuid`)); // 审计行可能仍引用租户（23503）
     expect(await usableOf(user.id)).toBe(0);
@@ -145,9 +151,7 @@ describe('AC-AUTH-S1a2-02 资格四个序列：计数只在对应路径增减一
     const [other, again] = [await newTenant(db), await newUser(db)];
     await member(db, other.id, again.id);
     await suspend(other.id, 'suspended'); // 已扣为 0；之后删成员不得再扣成 -1
-    await withTenant(db, other.id, (tx) =>
-      tx.execute(sql`DELETE FROM tenant_memberships WHERE tenant_id = ${other.id}::uuid`),
-    );
+    await deleteMembers(db, other.id);
     expect(await usableOf(again.id)).toBe(0);
   });
 
@@ -270,7 +274,8 @@ describe('AC-AUTH-S1a2-04 账号创建与停用触发器：状态行随账号出
 describe('AC-AUTH-S1a2-05 保留账号标识：全 0 UUID 不得作为真实账号 ID（写入层拒绝）', () => {
   const insertWithId = (id: string) =>
     testDb().db.execute(
-      sql`INSERT INTO users (id, email, display_name) VALUES (${id}::uuid, ${`s1a2-${uniqueSuffix()}@example.com`}, '保留标识')`,
+      sql`INSERT INTO users (id, email, display_name)
+          VALUES (${id}::uuid, ${`s1a2-${uniqueSuffix()}@example.com`}, '保留标识')`,
     );
 
   it('显式指定全 0 UUID 建账号被拒绝（CHECK，23514）；普通 UUID 照常可建', async () => {
