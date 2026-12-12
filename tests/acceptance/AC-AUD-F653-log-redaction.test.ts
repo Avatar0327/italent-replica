@@ -69,9 +69,9 @@ it('AC-AUD-F653：失败导入的审计不可写时仅记错误码，保留原�
 
 it('AC-AUD-F653：未识别的 code 和 message 不得回显，保留受控连接错误码', async () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  for (const code of [sample, 'ECONNRESET'])
+  for (const code of [sample, 'X1234', 'ECONNRESET'])
     await startContractScheduler(broken(Object.assign(new Error(sample), { code }))).stop();
-  expect(log.mock.calls).toEqual([['INTERNAL_ERROR'], ['ECONNRESET']]);
+  expect(log.mock.calls).toEqual([['INTERNAL_ERROR'], ['INTERNAL_ERROR'], ['ECONNRESET']]);
 });
 
 it('AC-AUD-F704：租户与平台失败审计也不可写时，默认通道保留分类和错误码，不展开命令和原因', async () => {
@@ -83,8 +83,15 @@ it('AC-AUD-F704：租户与平台失败审计也不可写时，默认通道保�
   const meta = { actorUserId: ctx.userId, commandId: sample };
   await recordPlatformEntryFailure(db, meta, 'synthetic', ctx.tenantId, { failure: cause });
   const codes = { outcome: cause.outcome, errorCode: cause.errorCode, storageError: '42501' };
+  const unknown = broken({ cause: { code: 'X1234' } });
+  const unregistered = { ...cause, errorCode: 'Y5678' };
+  await recordCommandFailure(unknown, ctx, sample, unregistered);
+  await recordPlatformEntryFailure(unknown, meta, 'synthetic', ctx.tenantId, { failure: unregistered });
+  const fallback = { outcome: cause.outcome, errorCode: 'INTERNAL_ERROR', storageError: 'UNKNOWN' };
   expect(log.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
     { type: 'audit.command_failure.fallback', ...codes },
     { type: 'audit.platform_command_failure.fallback', ...codes },
+    { type: 'audit.command_failure.fallback', ...fallback },
+    { type: 'audit.platform_command_failure.fallback', ...fallback },
   ]);
 });

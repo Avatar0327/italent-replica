@@ -36,6 +36,7 @@ describe('AC-EXIT-F036-05 失败尝试写入被拒：进程日志不含拦路名
   it.each(['audit_events', 'employment_outbox'])('F-704：%s 写入拦路样本失败，只记录错误码', async (table) => {
     const { db } = database();
     const x = await lateLeaveScene(db, `f704-${table}`, 'hidden');
+    const before = { state: await x.state(), business: await x.business() };
     const id = x.draft!.id;
     const target = sql.identifier(table);
     // 只在失败事件实际带有拦路样本时抛错，避免误测同次审批更早的写入。
@@ -55,6 +56,7 @@ describe('AC-EXIT-F036-05 失败尝试写入被拒：进程日志不含拦路名
     try {
       expect((await x.approve()).status).toBe(500);
       expect(await x.failures()).toEqual([]);
+      expect({ state: await x.state(), business: await x.business() }).toEqual(before);
       expect(logs().includes(id.slice(0, 8)), '样本 ID 及其前缀不得进日志').toBe(false);
       expect(logs()).toBe('P0704');
     } finally {
