@@ -238,7 +238,7 @@ describe('ci.yml：app_owner 步骤级跳过（合并队列兼容）', () => {
   });
 
   it('作业名保留 app_owner 与 shard 格式', () => {
-    expect(head).toContain('test (PostgreSQL 16 app_owner, shard {1}/6)');
+    expect(head).toContain('test (PostgreSQL 16 app_owner, shard {1}/5)');
   });
 
   it('第一步是跳过说明，只在 backend_changed == false 时运行，并写明约定的文案与改动文件', () => {

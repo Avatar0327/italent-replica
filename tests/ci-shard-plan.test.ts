@@ -45,7 +45,7 @@ describe('分片：全集 / 不相交 / 确定性', () => {
 
   it.each([
     ['pglite', 8],
-    ['pg', 6],
+    ['pg', 5],
   ] as const)('真实仓库 %s 组 %i 片：并集 = 全集、不相交、无空片', (kind, count) => {
     const recorded = loadDurations(kind);
     const pool = kind === 'pg' ? files.filter((f) => f !== RACE_FILE) : files;
@@ -98,8 +98,8 @@ describe('新文件兜底与 race 排除', () => {
 
   it('pg 组剔除 F-043 race 文件，pglite 组保留', () => {
     expect(files).toContain(RACE_FILE);
-    const pg = Array.from({ length: 6 }, (_, i) =>
-      selectShard({ kind: 'pg', shard: i + 1, count: 6, files, recorded: loadDurations('pg') }),
+    const pg = Array.from({ length: 5 }, (_, i) =>
+      selectShard({ kind: 'pg', shard: i + 1, count: 5, files, recorded: loadDurations('pg') }),
     ).flatMap((p) => p.files);
     expect(pg).not.toContain(RACE_FILE);
     const pglite = Array.from({ length: 8 }, (_, i) =>
@@ -314,8 +314,8 @@ describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）
 describe('工作流接线（合并队列兼容）', () => {
   const groups = [
     { job: 'check-shards', title: 'test (PGlite, Node {1}, shard {2}/8)', kind: 'pglite', count: 8 },
-    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/6)', kind: 'pg', count: 6 },
-    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/6)', kind: 'pg', count: 6 },
+    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/5)', kind: 'pg', count: 5 },
+    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/5)', kind: 'pg', count: 5 },
   ];
 
   it.each(groups)('$job：作业名格式、matrix 片数与 --of 一致', ({ job, title, kind, count }) => {

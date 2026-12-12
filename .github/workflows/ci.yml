@@ -15,7 +15,7 @@ name: CI
 # - 同一分支/PR 连续推送时取消旧运行，只验证最新提交
 # - Draft PR 不跑，转 Ready 后再跑
 # - Node 22（engines 下限）只在每周定时与手动触发时补跑，日常只跑 Node 24
-# - 分片（DEC-454①、F-716）：PGlite 8 片、PostgreSQL 与 app_owner 各 6 片；每片的文件清单由 scripts/ci/shard-plan.mjs
+# - 分片（DEC-454①、F-716）：PGlite 8 片、PostgreSQL 与 app_owner 各 5 片；每片的文件清单由 scripts/ci/shard-plan.mjs
 #   按 scripts/ci/test-durations.*.json 的耗时用 LPT 装箱得出（不再用 vitest 的路径哈希 --shard），
 #   lint/typecheck/build 在轻量检查 job 里跑，与分片并行；刷新耗时与片数取舍见 scripts/ci/README.md
 # - app_owner 片（DEC-1231）：PR 的改动全部落在前端 / 文档白名单内（changes job 输出 backend_changed=false）时，
@@ -322,7 +322,7 @@ jobs:
 
   test-pg-shards:
     name: >-
-      ${{ format('{0}test (PostgreSQL 16, shard {1}/6)',
+      ${{ format('{0}test (PostgreSQL 16, shard {1}/5)',
       github.event_name == 'pull_request' && github.event.action == 'labeled'
       && github.event.label.name != 'queue-head' && '忽略无关标签 / ' || '', matrix.shard) }}
     needs: changes
@@ -341,7 +341,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5]
     env:
       # CI 一次性容器内的测试口令，非机密
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/italent_test
@@ -369,7 +369,7 @@ jobs:
       # F-043 真 PG 并发用例偶发 30 秒超时，单独在 test-pg-race 跑并允许重试一次（DEC-431④）：
       # 分片清单已剔除该文件（F-716），--exclude 留作双保险
       - name: Plan shard (balanced by recorded durations)
-        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 6 > "$RUNNER_TEMP/shard-files.txt"
+        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
       - run: >-
           pnpm test:pg --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
           $(cat "$RUNNER_TEMP/shard-files.txt")
@@ -385,7 +385,7 @@ jobs:
   # 不跑 F-043 race（已由 test-pg-race 覆盖，且并发用例与角色无关）；超时与分片数同 test-pg-shards。
   test-pg-app-role-shards:
     name: >-
-      ${{ format('{0}test (PostgreSQL 16 app_owner, shard {1}/6)',
+      ${{ format('{0}test (PostgreSQL 16 app_owner, shard {1}/5)',
       github.event_name == 'pull_request' && github.event.action == 'labeled'
       && github.event.label.name != 'queue-head' && '忽略无关标签 / ' || '', matrix.shard) }}
     needs: changes
@@ -398,7 +398,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5]
     env:
       # CI 一次性容器内的测试口令，非机密；app_owner 由 scripts/ci-postgres.sh（PG_APP_ROLE=1）建出
       TEST_DATABASE_URL: postgres://app_owner:app_owner@localhost:5432/italent_test
@@ -449,7 +449,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Plan shard (balanced by recorded durations)
         if: needs.changes.outputs.backend_changed != 'false'
-        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 6 > "$RUNNER_TEMP/shard-files.txt"
+        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
       - name: Run PostgreSQL tests as app_owner
         if: needs.changes.outputs.backend_changed != 'false'
         run: >-

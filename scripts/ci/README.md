@@ -32,11 +32,13 @@ PG 表为 PG 超级用户 1–5 片与 app_owner 1–5 片的平均。该耗时�
 | 组 | 旧（哈希切） | 新 |
 |---|---|---|
 | PGlite | 8 片，25～42 分钟 | 8 片，约 33 分钟 |
-| PostgreSQL / app_owner | 5 片，33～49 分钟 | 6 片，约 33 分钟（若仍用 5 片约 39 分钟） |
+| PostgreSQL / app_owner | 5 片，33～58 分钟（PG 2/5 近 5 次 36～58 分钟） | 5 片，约 39 分钟 |
 
-PG 两组各多 1 片即多 2 个并发 runner（同时最多约 21 个作业，另有 light checks）；每多一片多付一次容器启动与依赖安装
-（约 1.5～2 分钟计费），完整运行总计费约多 4 分钟。要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名
-`shard N/M` 与 `shard-plan.mjs --of M` 三处；这三处一致性的自动核对随第 2 片（ci.yml 接线）一起交付，本片尚无。
+DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 片（约 33 分钟），但单个完整运行的峰值作业数会从 20 升到 22
+（PGlite 8 + PG 6 + app_owner 6 + race 1 + light 1），实测仓库可用并发约 20～22，与别的运行重叠时 6+6 已见作业排队
+（light checks 排约 3.5 分钟，分片排 22～80 秒），所以不采用；5 片峰值 20，实测不排队。
+要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M` 与 `shard-plan.mjs --of M` 三处；
+这三处一致性由 `tests/ci-shard-plan.test.ts` 的“工作流接线”核对。
 
 合并队列脚本把名称含 `shard` 的作业 ≥ 8 个且无一为 `skipped` 认作完整运行，PGlite 组始终保持 ≥ 8 片，作业名格式不变。
 
