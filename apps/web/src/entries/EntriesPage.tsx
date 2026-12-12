@@ -1,7 +1,7 @@
-import { Alert, Button, Drawer, Dropdown, Space, Tabs, type TableColumnsType } from 'antd';
+import { Alert, Button, Drawer, Dropdown, Select, Space, Tabs, type TableColumnsType } from 'antd';
 import { useCallback, useEffect, useRef, useState, type Key, type ReactNode } from 'react';
 import dayjs from 'dayjs';
-import { EMPLOYEE_STATUS_LABELS, ENTRY_STATUS_LABELS } from '@italent/domain';
+import { EMPLOYEE_STATUS_LABELS, ENTRY_STATUS_LABELS, MODULE_OBJECTS } from '@italent/domain';
 import { ListPage } from '../foundation/templates.js';
 import { validObject } from '../foundation/forms/ConflictCommands.js';
 import { createFormStore } from '../foundation/forms/store.js';
@@ -17,7 +17,7 @@ import { DeleteBubble } from './DeleteBubble.js';
 import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
-import { cancelAvailable, collection, request, type Row, type View } from './model.js';
+import { cancelAvailable, collection, type Row, type View } from './model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
 import { m } from './messages.js';
 import './entries.css';
@@ -40,15 +40,15 @@ function EntryCommands() {
     </EntryStore.Provider>
   );
 }
-function useEntries(view: View, page: { page: number; pageSize: number }) {
+function useEntries(view: View, page: { page: number; pageSize: number }, filters: string) {
   const api = useApiClient();
-  const path = `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}`;
+  const path = `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}${filters}`;
   const epoch = useRef(0);
   const [state, setState] = useState<{ path: string; data?: PageResult<Row>; error?: unknown }>();
   const read = useCallback(async () => {
     const current = ++epoch.current;
     try {
-      const data = await request<PageResult<Row>>(api, path);
+      const data = await api.request<PageResult<Row>>(path);
       if (current === epoch.current) setState({ path, data });
     } catch (error) {
       if (current === epoch.current) setState({ path, error });
@@ -71,11 +71,11 @@ function EntryList() {
   const canViewHistory =
     recordGrant?.objectCode === RECORD_OBJECT && !recordGrant.summary && !records.loading && !records.error;
   const [view, setView] = useState<View>('all');
-  const [page, setPage] = useState({ page: 1, pageSize: 30 });
   const [keys, setKeys] = useState<Key[]>([]);
   const [open, setOpen] = useState<{ row: Row; action: EntryAction }>();
   const close = () => setOpen(undefined);
-  const read = useEntries(view, page);
+  const filters = useStatusFilters(access, () => setKeys([]));
+  const read = useEntries(view, filters.page, filters.query);
   const refresh = async () => {
     await read.read();
     setKeys([]);
@@ -89,7 +89,7 @@ function EntryList() {
       refresh={refresh}
       open={(action) => setOpen({ row, action })}
     />
-  ));
+  )).filter((column) => !filters.hidden.has(String(column.key)));
   return (
     <div className="entries-page">
       <Tabs
@@ -97,8 +97,7 @@ function EntryList() {
         items={Object.entries(m.views).map(([key, label]) => ({ key, label }))}
         onChange={(key) => {
           setView(key as View);
-          setPage({ ...page, page: 1 });
-          setKeys([]);
+          filters.clear();
           setOpen(undefined);
         }}
         tabBarExtraContent={
@@ -115,15 +114,15 @@ function EntryList() {
         data={read.data}
         columns={columns}
         rowKey="id"
-        page={page}
+        page={filters.page}
         onPageChange={(nextPage) => {
-          setPage(nextPage);
+          filters.setPage(nextPage);
           setOpen((current) => (isSignAction(current?.action) ? undefined : current));
         }}
         loading={read.loading}
         error={read.error}
         retry={() => void read.read().catch(() => {})}
-        filters={<Filters view={view} />}
+        filters={<Filters view={view}>{filters.selectors}</Filters>}
         selection={{ keys, onChange: setKeys, actions: null }}
       />
       {open?.action === 'postpone' && <PostponeForm row={open.row} onClose={close} refresh={refresh} />}
@@ -166,10 +165,56 @@ function entryColumns(view: View, actionWidth: number, actions: (row: Row) => Re
   });
   return columns;
 }
-function Filters({ view }: { view: View }) {
+const statusKeys = ['collectionStatus', 'materialStatus'] as const;
+type StatusFilters = Partial<Record<(typeof statusKeys)[number], string>>;
+
+function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelection: () => void) {
+  const task = usePermissions(MODULE_OBJECTS.onboardingCollection.code);
+  const material = usePermissions(MODULE_OBJECTS.onboardingMaterial.code);
+  const [page, setPage] = useState({ page: 1, pageSize: 30 });
+  const [values, setValues] = useState<StatusFilters>({});
+  const change = (next: StatusFilters) => {
+    setValues(next);
+    setPage({ ...page, page: 1 });
+    clearSelection();
+  };
+  // R2-T01 §4.3 能查看聚合字段及其来源字段时，才展示状态并发送筛选。
+  const allowed = {
+    collectionStatus: task.field('status').visible,
+    materialStatus: material.field('required').visible && material.field('status').visible,
+  };
+  const hidden = new Set<string>();
+  if (access.error || !access.field('preparationStatus').visible) hidden.add(m.statusLabels.preparationStatus);
+  const query = new URLSearchParams();
+  const selectors = statusKeys.map((key) => {
+    const label = m.statusLabels[key];
+    if (access.error || !access.field(key).visible || !allowed[key]) {
+      hidden.add(label);
+      return null;
+    }
+    const value = values[key];
+    if (value) query.set(key, value);
+    return (
+      <Select
+        key={key}
+        allowClear
+        aria-label={label}
+        placeholder={label}
+        className="entry-status-filter"
+        options={Object.entries(m[key]).map(([value, label]) => ({ value, label }))}
+        value={value}
+        onChange={(next) => change({ ...values, [key]: next })}
+      />
+    );
+  });
+  return { page, setPage, selectors, hidden, query: query.size ? `&${query}` : '', clear: () => change({}) };
+}
+
+function Filters({ view, children }: { view: View; children: ReactNode }) {
   const today = useToday();
   return (
     <Space wrap>
+      {children}
       {m.filters[view].map((label) => (
         <Button key={label} type="text" disabled>
           {label}
@@ -182,6 +227,11 @@ function Filters({ view }: { view: View }) {
   );
 }
 function cell(title: string, row: Row) {
+  if (title === m.statusLabels.preparationStatus)
+    return row.preparationStatus ? m.preparationStatus[row.preparationStatus] : '--';
+  if (title === m.statusLabels.collectionStatus)
+    return row.collectionStatus ? m.collectionStatus[row.collectionStatus] : '--';
+  if (title === m.statusLabels.materialStatus) return row.materialStatus ? m.materialStatus[row.materialStatus] : '--';
   if (title === '取消说明') return row.cancelRemark ?? '--';
   if (['人员', '姓名'].includes(title)) return <span className="entry-link">{row.name ?? '--'}</span>;
   if (['计划入职日期', '入职日期', '原定入职日期'].includes(title))
