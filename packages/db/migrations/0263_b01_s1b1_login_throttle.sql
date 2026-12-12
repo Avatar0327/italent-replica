@@ -37,14 +37,18 @@ BEGIN
     bucket := counters[idx];
     confirmed := CASE WHEN bucket.window_started_at <> started THEN 0
       WHEN idx = 1 THEN bucket.request_count ELSE bucket.confirmed_failures END;
-    IF confirmed >= limits[idx] THEN wait_until := ends; EXIT; END IF;
-    IF idx > 1 THEN
-      SELECT count(*)::int, min(expires_at) INTO pending, earliest FROM auth_attempt_leases
-      WHERE window_started_at = started AND expires_at > moment AND
-        ((idx = 2 AND ip_key = keys[idx]) OR (idx = 3 AND account_key = keys[idx]) OR
-          (idx = 4 AND account_ip_key = keys[idx]));
-      IF confirmed + pending >= limits[idx] THEN wait_until := greatest(wait_until, earliest); END IF;
+    IF confirmed >= limits[idx] THEN
+      RETURN jsonb_build_object('kind', 'rate', 'retryAfter', ceil(extract(epoch FROM ends - moment))::int);
     END IF;
+  END LOOP;
+  FOR idx IN 2..4 LOOP
+    bucket := counters[idx];
+    confirmed := CASE WHEN bucket.window_started_at = started THEN bucket.confirmed_failures ELSE 0 END;
+    SELECT count(*)::int, min(expires_at) INTO pending, earliest FROM auth_attempt_leases
+    WHERE window_started_at = started AND expires_at > moment AND
+      ((idx = 2 AND ip_key = keys[idx]) OR (idx = 3 AND account_key = keys[idx]) OR
+        (idx = 4 AND account_ip_key = keys[idx]));
+    IF confirmed + pending >= limits[idx] THEN wait_until := greatest(wait_until, earliest); END IF;
   END LOOP;
   IF wait_until IS NOT NULL THEN
     RETURN jsonb_build_object('kind', 'rate', 'retryAfter', ceil(extract(epoch FROM wait_until - moment))::int);
@@ -62,9 +66,10 @@ BEGIN
     'activeOperator', e.active_operator) INTO STRICT snapshot
   FROM (SELECT NULLIF(login_name, '') AS email) probe
   LEFT JOIN users u ON u.email = probe.email
-  LEFT JOIN auth_account_state s ON s.user_id = u.id
-  LEFT JOIN auth_password_credentials c ON c.user_id = u.id
-  CROSS JOIN LATERAL auth_login_eligibility(u.id) e;
+  CROSS JOIN LATERAL (SELECT COALESCE(u.id, '00000000-0000-0000-0000-000000000000'::uuid) AS id) lookup
+  LEFT JOIN auth_account_state s ON s.user_id = lookup.id
+  LEFT JOIN auth_password_credentials c ON c.user_id = lookup.id
+  CROSS JOIN LATERAL auth_login_eligibility(lookup.id) e;
   RETURN jsonb_build_object('id', attempt_id, 'window', started, 'expires', expires, 'snapshot', snapshot);
 END;
 $$;
