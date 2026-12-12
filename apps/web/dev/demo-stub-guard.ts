@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
-import { normalizePath, type Plugin } from 'vite';
+import { relative, resolve } from 'node:path';
+import type typescript from 'typescript';
+import { normalizePath, type Plugin, type Rolldown } from 'vite';
 
 // 甲-9a：每个文件只放行一处既有引用。替换后同步删行，清空即全禁。
 const existing = new Map<string, string>([
@@ -22,43 +23,47 @@ const existing = new Map<string, string>([
 
 export function demoStubGuard(): Plugin {
   let src: string;
+  let ts: typeof typescript;
+  const declared = new Set<string>();
   const local = (id: string) => normalizePath(relative(src, id));
+  const stub = (id: string) => id.includes('/demo-stubs/');
+  // 按语法位置逐次解析。同一目标的多次导入在打包图里会合并。
+  async function check(ctx: Rolldown.PluginContext, id: string, code: string) {
+    let seen = false;
+    for (const { fileName, pos } of ts.preProcessFile(code, true, true).importedFiles) {
+      const target = (await ctx.resolve(fileName, id))?.id ?? fileName;
+      if (!stub(target)) continue;
+      const tree = ts.createSourceFile(id, code, ts.ScriptTarget.Latest);
+      const site = tree.statements.filter(ts.isImportDeclaration).find((s) => s.moduleSpecifier.getStart(tree) === pos);
+      const key = site?.importClause?.isTypeOnly ? `type:${local(target)}` : local(target);
+      if (!site || seen || existing.get(local(id)) !== key)
+        ctx.error(`禁止新增 demo-stubs 引用：${local(id)}@${pos} → ${fileName}`);
+      seen = true;
+    }
+    return seen;
+  }
   return {
     name: 'demo-stub-guard',
     apply: 'build',
+    applyToEnvironment: (env) => env.config.isProduction,
     configResolved(config) {
       src = resolve(config.root, 'src');
     },
     async buildStart() {
-      // 仅类型引用和未挂载模块不会进入打包图，在擦除前核对。
-      const { default: ts } = await import('typescript');
+      ts = (await import('typescript')).default;
+      declared.clear();
+      // 含尚未挂载的文件和会被擦除的类型别名。
       for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
         if (!/\.[cm]?[jt]sx?$/.test(file) || /\.test\.[jt]sx?$/.test(file)) continue;
-        const code = readFileSync(resolve(src, file), 'utf8');
-        if (!code.includes('demo-stubs')) continue;
-        const refs = ts
-          .preProcessFile(code, true, true)
-          .importedFiles.filter(({ fileName }) => /(^|\/)demo-stubs(\/|$)/.test(fileName));
-        const [ref] = refs;
-        if (!ref) continue;
-        const from = normalizePath(file);
-        const path = local(resolve(src, dirname(file), ref.fileName)).replace(/\.js$/, '.ts');
-        const tree = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
-        const typeOnly = tree.statements.some(
-          (s) =>
-            ts.isImportDeclaration(s) && s.importClause?.isTypeOnly && s.moduleSpecifier.getStart(tree) === ref.pos,
-        );
-        if (refs.length !== 1 || existing.get(from) !== (typeOnly ? `type:${path}` : path))
-          this.error(`禁止新增 demo-stubs 引用：${from} → ${refs.map((item) => item.fileName).join(', ')}`);
+        const id = resolve(src, file);
+        if (await check(this, id, readFileSync(id, 'utf8'))) declared.add(id);
       }
     },
-    // 按解析结果再查别名、glob 和动态导入；仅类型白名单不能用于运行时。
-    moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
-      for (const dep of [...importedIds, ...dynamicallyImportedIds]) {
-        if (!dep.includes('/demo-stubs/')) continue;
-        const from = local(id);
-        if (local(dep) !== existing.get(from)) this.error(`禁止新增 demo-stubs 引用：${from} → ${local(dep)}`);
-      }
+    // glob 展开后核对动态加载与 eager 生成的每处静态导入。
+    async moduleParsed({ id, code, importedIds, dynamicallyImportedIds }) {
+      if (dynamicallyImportedIds.some(stub)) this.error(`禁止新增 demo-stubs 引用：${local(id)} 动态加载`);
+      if (importedIds.some(stub) && (!declared.has(id) || !code || !(await check(this, id, code))))
+        this.error(`禁止新增 demo-stubs 引用：${local(id)}`);
     },
   };
 }
