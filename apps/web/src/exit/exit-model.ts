@@ -311,6 +311,7 @@ export function createBody(values: Values, mode: 'application' | 'direct', confi
     fields: {},
     exit: {
       ...exitOptions(values, values.addToBlacklist === true),
+      ...(values.dutyTransfer ? { dutyTransfer: values.dutyTransfer } : {}),
       ...(typeof ack === 'string' ? { pendingTransferAck: ack } : {}),
     },
   };
