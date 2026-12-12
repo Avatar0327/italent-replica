@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { EVIDENCE_STRICT_ENV, evidenceStrict, gateEvidence } from './support/route-policy/evidence-gate.js';
 
 const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const jobs = workflow.slice(workflow.indexOf('\njobs:\n'));
@@ -61,6 +62,43 @@ function aggregate(id: string, env: Record<string, string>): number | null {
     encoding: 'utf8',
   }).status;
 }
+
+describe('AC-CI-P4 完整 CI 的 F-039 证据门禁', () => {
+  it.each([
+    ['check-shards', 'check', 'SHARDS_RESULT'],
+    ['test-pg-shards', 'test-pg', 'SHARDS_RESULT'],
+    ['test-pg-app-role-shards', 'test-pg', 'APP_ROLE_SHARDS_RESULT'],
+  ] as const)('%s 证据过期时必需检查失败', (shard, summary, resultKey) => {
+    // 只取工作流顶层 env，避免本机开关或 light 快检的步骤变量掩盖 full 漏配。
+    const env = /^env:\n((?: {2}.*\n)+)/m.exec(workflow)?.[1] ?? '';
+    const value = /^  ROUTE_POLICY_EVIDENCE_STRICT: '([01])'$/m.exec(env)?.[1];
+    const strict = evidenceStrict({ [EVIDENCE_STRICT_ENV]: value });
+    const body = job(shard);
+    expect(enabled(shard)).toBe(true);
+    expect(body).not.toContain(EVIDENCE_STRICT_ENV);
+    expect(body).not.toMatch(/^    continue-on-error:/m);
+    const step = body.split(/^      - /m).find((s) => s.includes('pnpm test'));
+    expect(step).toContain('shard-files.txt');
+    expect(step).not.toContain('continue-on-error:');
+    expect(step?.split('\n        env:')[0]).not.toContain('||');
+    expect(job(summary)).toContain(resultKey + ': ${{ needs.' + shard + '.result }}');
+
+    const stale = { route: 'GET /fixture', code: 'EVIDENCE_STALE', detail: '依赖已变更' };
+    const fatal = gateEvidence([stale], 'P4', { strict });
+    const result = fatal.length ? 'failure' : 'success';
+    expect(result).toBe('failure');
+    const green = {
+      MODE: 'full',
+      CHANGES_RESULT: 'success',
+      LIGHT_RESULT: 'success',
+      SHARDS_RESULT: 'success',
+      APP_ROLE_SHARDS_RESULT: 'success',
+      RACE_RESULT: 'success',
+    };
+    expect(aggregate(summary, green)).toBe(0);
+    expect(aggregate(summary, { ...green, [resultKey]: result })).toBe(1);
+  });
+});
 
 describe('AC-CI-F330 labeled 触发与隔离', () => {
   it('DEC-694②：queue-head labeled 进入原 PR 并发组，正常推送仍可取消旧运行', () => {
