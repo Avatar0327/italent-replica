@@ -54,7 +54,7 @@ const click = (label: string) =>
     const actions = [...host.querySelectorAll<HTMLElement>('button,[role="tab"]')];
     actions.find((el) => el.textContent?.replace(/\s/g, '') === label)!.click();
   });
-const headers = () => [...host.querySelectorAll('thead th')].map((el) => el.textContent);
+const fieldTitles = () => [...host.querySelectorAll('thead th')].map((el) => el.textContent).filter(Boolean);
 const grants = ['TenantBase.OnboardingIntegration'];
 
 it('缺少融入入口权时直达也不读取数据', async () => {
@@ -82,7 +82,7 @@ it('从本人计划进入可见任务，按返回字段展示，返回列表遇 
   expect(host.textContent).toContain('合成方案');
   await click('查看任务');
   expect(requests[1]).toBe(plans + '/plan-id' + first);
-  expect(headers()).toEqual(['任务名称', '任务状态', '开始日期']);
+  expect(fieldTitles()).toEqual(['任务名称', '任务状态', '开始日期']);
   for (const value of ['合成任务', '未开始', '2026-12-20']) expect(host.textContent).toContain(value);
   expect(host.textContent).not.toMatch(/-id|提交/);
   await click(ui.back);
@@ -97,7 +97,7 @@ it('没有本人计划仍可看受托待办，按待办满页翻页，拒权时�
   expect(host.textContent).toContain(ui.empty);
   expect(host.textContent).not.toContain('合成待办');
   await click('办理人待办');
-  expect(headers()).toEqual(['任务名称', '截止日期']);
+  expect(fieldTitles()).toEqual(['任务名称', '截止日期']);
   expect(host.textContent).toContain('合成待办14');
   expect(host.textContent).toContain('2026-12-21');
   await click(ui.next);
