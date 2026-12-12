@@ -15,7 +15,9 @@ name: CI
 # - 同一分支/PR 连续推送时取消旧运行，只验证最新提交
 # - Draft PR 不跑，转 Ready 后再跑
 # - Node 22（engines 下限）只在每周定时与手动触发时补跑，日常只跑 Node 24
-# - 两种数据库各拆 5 片（DEC-454①）；lint/typecheck/build 在轻量检查 job 里跑，与分片并行
+# - 分片（DEC-454①、F-716）：PGlite 8 片、PostgreSQL 与 app_owner 各 5 片；每片的文件清单由 scripts/ci/shard-plan.mjs
+#   按 scripts/ci/test-durations.*.json 的耗时用 LPT 装箱得出（不再用 vitest 的路径哈希 --shard），
+#   lint/typecheck/build 在轻量检查 job 里跑，与分片并行；刷新耗时与片数取舍见 scripts/ci/README.md
 # - 必需检查名称由汇总 job 保留：纯文档时要求分片被跳过，完整模式要求分片全部成功；
 #   分片失败/取消、或分类 job 失败（导致分片被连带跳过）都不放行；轻量模式不以必需检查名报告（见 check job 注释）
 on:
@@ -186,7 +188,7 @@ jobs:
       # 完整模式下这些单测已在分片里，不重复跑
       - run: >-
           pnpm test packages/domain/ tests/merge-main.test.ts tests/ci-classify.test.ts
-          tests/acceptance/AC-CI-F330-labeled.test.ts
+          tests/ci-shard-plan.test.ts tests/acceptance/AC-CI-F330-labeled.test.ts
         if: needs.changes.outputs.mode == 'light'
       # F-573：F090b 证据快检。F090b-entries 锚点（DEC-431①）要求逐字命中强制调用点，登记差异此前要到队首完整 CI
       # 才暴露（#783 / #790 / #794 / #796）。light 模式下改了 apps/api/src 或 tests/acceptance/support/route-policy
@@ -215,6 +217,7 @@ jobs:
     # 11-03 PGlite 各片已到 32～35 分钟，第 1 片约 41～42 分钟，#557 / #556 三次跑满 40 分钟被取消（F-477，DEC-785），三组统一放宽到 60 分钟
     # 11-28 #812 五片 38～53 分钟、#813 第 1 片跑满 60 分钟被取消（F-588）：用例增长后 5 片逼近上限，
     # PGlite 改 8 片（vitest 按文件路径哈希排序后连续切片，片越多单片越短；上限不调高，仍 60 分钟）
+    # 12-11 F-716（DEC-1230③）：路径哈希各片耗时悬殊（实测 25～42 分钟），改按耗时均衡分片（见 scripts/ci/README.md）
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -234,7 +237,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test --shard=${{ matrix.shard }}/8
+      # F-716：本片清单按耗时 JSON 用 LPT 装箱得出（脚本与全集 / 不相交的自测见 tests/ci-shard-plan.test.ts）
+      - name: Plan shard (balanced by recorded durations)
+        run: node scripts/ci/shard-plan.mjs --kind pglite --shard ${{ matrix.shard }} --of 8 > "$RUNNER_TEMP/shard-files.txt"
+      - run: pnpm test $(cat "$RUNNER_TEMP/shard-files.txt")
         env:
           GENERATED_STRICT: ${{ needs.changes.outputs.generated_strict }}
           # F-097：PR 上以 base 分支当前提交为授权项编码基线；其余事件为空，测试改用 merge-base origin/main HEAD
@@ -341,8 +347,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # F-043 真 PG 并发用例偶发 30 秒超时，单独在 test-pg-race 跑并允许重试一次（DEC-431④）
-      - run: pnpm test:pg --shard=${{ matrix.shard }}/5 --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
+      # F-043 真 PG 并发用例偶发 30 秒超时，单独在 test-pg-race 跑并允许重试一次（DEC-431④）：
+      # 分片清单已剔除该文件（F-716），--exclude 留作双保险
+      - name: Plan shard (balanced by recorded durations)
+        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
+      - run: >-
+          pnpm test:pg --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
+          $(cat "$RUNNER_TEMP/shard-files.txt")
         env:
           GENERATED_STRICT: ${{ needs.changes.outputs.generated_strict }}
           GRANT_BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
@@ -393,8 +404,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test:pg --shard=${{ matrix.shard }}/5 --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Plan shard (balanced by recorded durations)
+        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
+      - name: Run PostgreSQL tests as app_owner
+        run: >-
+          pnpm test:pg --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
+          $(cat "$RUNNER_TEMP/shard-files.txt")
         env:
           GENERATED_STRICT: ${{ needs.changes.outputs.generated_strict }}
           GRANT_BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}

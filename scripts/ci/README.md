@@ -1,6 +1,6 @@
-# CI 按耗时分片（F-716，DEC-1230③）
+# CI 按耗时均衡分片（F-716，DEC-1230③）
 
-> 本片含分片脚本、耗时 JSON 与刷新工具，ci.yml 接线与 app_owner 跳过（DEC-1231）在第 2 片。
+> app_owner 跳过功能已由 DEC-1254 移至 F-719，本文件不含该功能。
 
 ## 1. 按耗时均衡分片
 
@@ -10,7 +10,7 @@
    `tests/ci-shard-plan.test.ts` 用 Vitest Node API 另取一份清单逐项比对，含 dist 目录、符号链接等易漏情形；
 2. 读 `test-durations.<kind>.json`（`pglite` 给 PGlite 组，`pg` 给 PostgreSQL 与 app_owner 两组共用）；
 3. LPT 装箱：按耗时从大到小，每个文件放进当前总耗时最小的一片，同耗时按路径排序，结果完全确定；
-4. 只输出第 K 片的清单（每行一个文件），第 2 片的 ci.yml 把清单交给 vitest 作文件过滤参数。
+4. 只输出第 K 片的清单（每行一个文件），ci.yml 把清单交给 vitest 作文件过滤参数。
 
 要点：
 
@@ -50,13 +50,18 @@ node scripts/ci/refresh-durations.mjs --kind pg --out scripts/ci/test-durations.
 
 日志取自运行 48751129743（Node 24）。按“估计耗时之和 × 0.38 + 约 1.5 分钟启动 / 安装开销”折算最慢一片：
 
-| 组 | 旧（哈希切） | 新 |
+| 组 | 旧（哈希切） | 新（估计） |
 |---|---|---|
 | PGlite | 8 片，25～42 分钟 | 8 片，约 33 分钟 |
-| PostgreSQL / app_owner | 5 片，33～49 分钟 | 6 片，约 33 分钟（若仍用 5 片约 39 分钟） |
+| PostgreSQL / app_owner | 5 片，33～58 分钟（PG 2/5 近 5 次 36～58 分钟） | 5 片，约 39 分钟 |
 
-PG 两组各多 1 片即多 2 个并发 runner（同时最多约 21 个作业，另有 light checks）；每多一片多付一次容器启动与依赖安装
-（约 1.5～2 分钟计费），完整运行总计费约多 4 分钟。要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名
-`shard N/M` 与 `shard-plan.mjs --of M` 三处；这三处一致性的自动核对随第 2 片（ci.yml 接线）一起交付，本片尚无。
+DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 片（约 33 分钟），但峰值并发作业数会增加（估计）：
+
+- 单个 Node 24 完整运行：PGlite 8 + PG 5 + app_owner 5 + race 1 + light 1 = 20 个同时就绪（估计）；若 PG / app_owner 改 6 片则为 22。
+  实测仓库可用并发约 20～22，与别的运行重叠时 6+6 已见作业排队（light checks 排约 3.5 分钟，分片排 22～80 秒），所以不采用；5 片峰值 20，实测不排队。
+- 每周定时和默认手动触发同时跑 Node 22 与 24（估计）：PGlite 16 + PG 5 + app_owner 5 + race 1 + light 2 = 29 个同时就绪，上述 20 对 22 的比较不适用于这两类运行。
+
+要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M` 与 `shard-plan.mjs --of M` 三处；
+这三处一致性由 `tests/ci-shard-plan.test.ts` 的“工作流接线”核对。
 
 合并队列脚本把名称含 `shard` 的作业 ≥ 8 个且无一为 `skipped` 认作完整运行，PGlite 组始终保持 ≥ 8 片，作业名格式不变。
