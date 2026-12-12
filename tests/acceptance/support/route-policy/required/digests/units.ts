@@ -1425,7 +1425,7 @@ export const DIGESTS: Digests = {
     requireIntegrationProcessLaunch: '3d6ba513d88d',
   },
   'apps/api/src/modules/onboarding/integration-task-read.ts': {
-    listMyIntegration: 'cfb70778d209',
+    listMyIntegration: 'faf672531fab',
     readMyIntegrationPlan: '5242828529b0',
     readMyIntegrationTask: 'e13997fcb1e4',
   },
@@ -1441,7 +1441,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
-    planScopes: 'af91a4d8e770',
+    planScopes: '62ced8178d21',
     requirePlanView: 'b43407c1ecc1',
   },
   'apps/api/src/modules/onboarding/integration-views-routes.ts': {
@@ -3681,7 +3681,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormDelegation': 'c33f5ab1c0bc',
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireFormFields': '7d427f7f7cd1',
   'apps/api/src/modules/onboarding/integration-task-complete.ts#requireIntegrationProcessLaunch': 'b89ea77887f1',
-  'apps/api/src/modules/onboarding/integration-task-read.ts#listMyIntegration': '11134b3605b1',
+  'apps/api/src/modules/onboarding/integration-task-read.ts#listMyIntegration': '344138e0102b',
   'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationPlan': 'da73daa18346',
   'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationTask': '860240665b96',
   'apps/api/src/modules/onboarding/integration-task-result.ts#requireVisible': '6c4a885fe63a',

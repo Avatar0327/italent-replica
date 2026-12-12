@@ -1687,6 +1687,7 @@ export const GRAPH: Graph = {
     '#taskColumns',
     '#taskFrom',
     '#visible',
+    'apps/api/src/modules/onboarding/integration-views-fields.ts#canOrderBy',
   ],
   'apps/api/src/modules/onboarding/integration-task-read.ts#projectTask': ['#project'],
   'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationPlan': [
