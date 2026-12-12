@@ -31,7 +31,7 @@ async function production(file: string, source: string, entry = file) {
   }
 }
 
-it('甲-9a 允许现存文件与目标的配对，忽略测试夹具和注释', async () => {
+it('AC-FE-JIA9a 允许现存文件与目标的配对，忽略测试夹具和注释', async () => {
   await production('approval/api.ts', "import '../demo-stubs/approval.js'; // import '../demo-stubs/transfer.js'");
 });
 
@@ -43,11 +43,11 @@ it.each([
   ['approval/api.ts', "import '../demo-stubs/transfer.js'"],
   ['transfer/page-model.ts', "import '../demo-stubs/transfer.js'"],
   ['approval/api.ts', "import '../demo-stubs/approval.js'; void import('../demo-stubs/approval.js')"],
-])('甲-9a 生产构建拒绝新增引用 %s %s', async (file, source) => {
+])('AC-FE-JIA9a 生产构建拒绝新增引用 %s %s', async (file, source) => {
   await expect(production(file, source)).rejects.toThrow(/禁止新增 demo-stubs 引用/);
 });
 
-it('甲-9a 未挂载的文件也不能把类型白名单用作运行时导入', async () => {
+it('AC-FE-JIA9a 未挂载的文件也不能把类型白名单用作运行时导入', async () => {
   const result = production('transfer/page-model.ts', "import '../demo-stubs/transfer.js'", 'main.ts');
   await expect(result).rejects.toThrow(/禁止新增 demo-stubs 引用/);
 });

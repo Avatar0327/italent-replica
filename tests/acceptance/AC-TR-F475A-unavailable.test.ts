@@ -31,7 +31,7 @@ it('AC-TR F-475A 人才池缺契约有明确的模块内入口，不冒充已建
   const html = render(h(TalentReviewPage));
   expect(html).toContain('人才池');
 });
-it('甲-9a 无盘点项目权限时不展示校准会、人才池入口或样例', () => {
+it('AC-TR-F475A 甲-9a 无盘点项目权限时不展示校准会、人才池入口或样例', () => {
   access.project = false;
   try {
     const html = render(h(TalentReviewPage));
