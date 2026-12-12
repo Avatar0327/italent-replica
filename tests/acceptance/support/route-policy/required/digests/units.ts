@@ -1399,6 +1399,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/onboarding/integration-schemes-read.ts': {
     listSchemes: '7856b3c2e37b',
     readScheme: 'f8b28e706eed',
+    requirePlanSchemeScope: '64a06445dd71',
   },
   'apps/api/src/modules/onboarding/integration-schemes-result.ts': {
     INTEGRATION_SCHEME_COMMAND_RESULTS: 'bb8553d30cfb',
@@ -1442,7 +1443,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/onboarding/integration-views-access.ts': {
     PLAN_OBJECT: '8c3ae1ad1f74',
     planScopes: 'af91a4d8e770',
-    planSettings: '93911bae85f4',
+    planSettings: '06f3c42e64f0',
     requirePlanView: 'b43407c1ecc1',
   },
   'apps/api/src/modules/onboarding/integration-views-routes.ts': {
@@ -3666,6 +3667,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeScope': 'ca14c06dc9ba',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#listSchemes': '8211a5027d53',
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme': '8e222edf6120',
+  'apps/api/src/modules/onboarding/integration-schemes-read.ts#requirePlanSchemeScope': 'bffac05eabaa',
   'apps/api/src/modules/onboarding/integration-schemes-result.ts#INTEGRATION_SCHEME_COMMAND_RESULTS': '1b1e1d4fa95e',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:DELETE /schemes/:id': '7ea152dd3130',
   'apps/api/src/modules/onboarding/integration-schemes-routes.ts#route:GET /schemes': 'b805979fd3e4',
@@ -3694,7 +3696,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '460e01b701b5',
   'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT': '962a8dd9a03e',
   'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes': 'c71422ff0413',
-  'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings': '7ac775ce83ce',
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings': '3eaf77cd5712',
   'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': '143b1755e8ff',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#employeeDisplayFields': '1a42f815e0c2',
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': '6b272a99b7ec',

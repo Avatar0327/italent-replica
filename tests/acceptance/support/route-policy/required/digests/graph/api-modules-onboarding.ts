@@ -1465,6 +1465,12 @@ export const GRAPH: Graph = {
     '#stages',
     '#visible',
   ],
+  'apps/api/src/modules/onboarding/integration-schemes-read.ts#requirePlanSchemeScope': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeMissing',
+    '#schemeOrgs',
+    '#visible',
+  ],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#stages': ['#array', '#tasks', '#timing'],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#tasks': ['#array', '#timing'],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#visible': [
@@ -1784,7 +1790,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeOrgs',
     'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
-    'apps/api/src/modules/onboarding/integration-schemes-read.ts#readScheme',
+    'apps/api/src/modules/onboarding/integration-schemes-read.ts#requirePlanSchemeScope',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
@@ -1802,6 +1808,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_HEAD': ['#PLAN_ROW'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD', '#TASK_FIELDS'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#SNAPSHOT_STAGE': ['#STAGE_FIELD'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#TASK_ROW': ['#TASK_FIELDS'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#VIEW_ROWS': [
     '#NOT_STARTED_ROW',
