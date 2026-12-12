@@ -6,7 +6,7 @@ import { runEmploymentActivations } from '../../apps/api/src/modules/employment/
 import { cmd } from '../../tests/acceptance/support/tenant-api.ts';
 import { cloneStaff, execWorld } from '../../tests/acceptance/AC-OA-exec-support.ts';
 import { rename } from '../../tests/acceptance/AC-OA-items-support.ts';
-import { insertApprovedApplication, manual } from '../../tests/acceptance/AC-EXIT-queue-support.ts';
+import { TRANSFER_NODES } from '../../tests/acceptance/AC-APV-support.ts';
 import { summarize } from './stats.mjs';
 
 async function seed(db, size) {
@@ -81,14 +81,16 @@ async function reads(w, measure) {
 
 async function writes({ w, orgs, staff, ids }, measure) {
   const tenantId = w.tenant.id;
+  await w.publishedProcess({ nodes: [TRANSFER_NODES[2]] });
   await measure('定时生效', 5, async (time, i) => {
     const expected = [];
-    await withTenant(w.db, tenantId, async (tx) => {
-      for (let j = 5 + i * 20; j < 25 + i * 20; j++) {
-        const app = { kind: 'transfer', versions: [manual(1, '2026-10-02')], submitSeq: 50000 + j };
-        expected.push(await insertApprovedApplication(tx, tenantId, staff[j], app));
-      }
-    });
+    for (const id of staff.slice(5 + i * 20, 25 + i * 20)) {
+      const target = await w.application(id, { departmentId: w.subject }, { effectiveDate: '2026-10-02' });
+      await w.json(await w.submitRaw(target));
+      const view = await w.instanceOf(target.id);
+      await w.json(await w.taskAction(w.head.userId, w.pending(view)[0].id, 'approve', view.revision));
+      expected.push(target.id);
+    }
     const clock = () => new Date('2026-10-02T01:00:00Z');
     const { runs } = await time(() => runEmploymentActivations(w.db, cmd(), { tenantId }, { clock }));
     assert.deepEqual(runs[0].activated.sort(), expected.sort());
