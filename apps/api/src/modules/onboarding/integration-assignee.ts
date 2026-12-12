@@ -65,9 +65,10 @@ async function candidateUsers(tx: Tx, current: EmploymentRecord, day: string, ru
 
 export async function resolveIntegrationAssignees(
   tx: Tx,
-  plan: IntegrationPlanRow,
-  task: IntegrationTaskRow,
+  plan: Pick<IntegrationPlanRow, 'tenantId' | 'employeeId' | 'staffId'>,
+  task: Pick<IntegrationTaskRow, 'employeeVisible' | 'assignee'>,
   day: string,
+  onlyUserId?: string,
 ) {
   if (isMentorAssignee(task.assignee)) return { code: MENTOR_UNAVAILABLE } as const;
   const current = await findCurrentRecord(tx, plan.tenantId, plan.employeeId, day);
@@ -87,6 +88,7 @@ export async function resolveIntegrationAssignees(
     SELECT DISTINCT member.user_id FROM (${source}) choice
     JOIN tenant_memberships member ON member.tenant_id = ${plan.tenantId} AND member.user_id = choice.user_id
     WHERE member.status = 'active' AND tenant_account_active(member.user_id)
+      AND ${onlyUserId ? sql`member.user_id = ${onlyUserId}::uuid` : sql`true`}
       AND member.user_id IS DISTINCT FROM ${owner}::uuid
       AND NOT EXISTS (
         SELECT 1 FROM permission_user_person_links link

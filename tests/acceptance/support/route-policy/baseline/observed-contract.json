@@ -4875,6 +4875,9 @@
         ],
         "own": [
           "listTodos / listNotifications / listInstances"
+        ],
+        "scope": [
+          "employment visibility"
         ]
       }
     },
