@@ -168,6 +168,10 @@ for (const when of ['复核中', '材料权限 503', '材料权限断网', '复�
     await page.getByRole('button', { name: '是', exact: true }).click();
     await expect.poll(() => deletion?.request().method()).toBe('DELETE');
     revoke('OnboardingCollection.status');
+    if (when === '复核完成')
+      await page.route('**/permission/me/objects/TenantBase.OnboardingCollection', (route) =>
+        route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }),
+      );
     await page.route(
       '**/permission/me/objects/TenantBase.OnboardingMaterial',
       (route) => {
@@ -192,6 +196,7 @@ for (const when of ['复核中', '材料权限 503', '材料权限断网', '复�
       if (when === '材料权限断网') await permission!.abort();
       else await permission!.fulfill({ status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE' } } });
       await expect(page.getByText('权限复核失败，请重新加载')).toBeVisible();
+      await expect(page.locator('.page-filters').getByText('未交齐', { exact: true })).toBeVisible();
       await expect(retry).toBeEnabled();
     } else if (when === '复核完成') {
       await permission!.fallback();
