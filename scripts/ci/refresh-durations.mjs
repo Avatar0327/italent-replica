@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 刷新 scripts/ci/test-durations.<kind>.json（F-716，DEC-1230③）：从 CI 分片日志里读 vitest 的逐文件耗时。
 // 用法与口径见 scripts/ci/README.md。多份日志里同一文件取平均（PG 组把超级用户片与 app_owner 片一起喂进来）。
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 // 去掉 ANSI 颜色后的行形如：“<时间戳>  ✓ tests/acceptance/AC-X.test.ts (16 tests) 17101ms”；失败文件以 ❯ / × 起头
@@ -26,6 +27,11 @@ function assertSafeMs(value, what) {
   return value;
 }
 
+// 普通结果行与跳过行共用的累加点：累加后必须仍是非负安全整数
+function addMs(out, file, ms) {
+  out[file] = assertSafeMs((out[file] ?? 0) + ms, `${file} 累加耗时`);
+}
+
 /** 从一份 vitest 日志文本取 {文件: 毫秒}；同一文件在同一份日志里出现多次时累加。 */
 export function parseVitestLog(text) {
   const out = {};
@@ -35,10 +41,10 @@ export function parseVitestLog(text) {
     if (m) {
       const d = DURATION.exec(m[2]);
       if (!d) throw new Error(`${m[1]} 结果行的耗时写法不认：${JSON.stringify(m[2].trim().slice(0, 40))}`);
-      out[m[1]] = assertSafeMs((out[m[1]] ?? 0) + assertSafeMs(Number(d[1]), `${m[1]} 耗时`), `${m[1]} 累加耗时`);
+      addMs(out, m[1], assertSafeMs(Number(d[1]), `${m[1]} 耗时`));
     }
     const skipped = m ? null : SKIPPED.exec(line);
-    if (skipped) out[skipped[1]] = (out[skipped[1]] ?? 0) + SKIPPED_MS;
+    if (skipped) addMs(out, skipped[1], SKIPPED_MS);
   }
   return out;
 }
@@ -61,6 +67,15 @@ export function parseVitestLogChecked(text, label = '日志') {
   return parsed;
 }
 
+// 总和与份数都是安全整数：用整数商和余数做一次精确的“四舍五入（恰好一半向上）”，
+// 不经浮点除法（3002399751580330 量级的 ⅓ 会被浮点舍成 .5 再多进 1ms）
+function roundedMean(total, n) {
+  const t = BigInt(total);
+  const d = BigInt(n);
+  const q = t / d;
+  return Number(2n * (t % d) >= d ? q + 1n : q);
+}
+
 /** 多份日志合并：每个文件取各份日志耗时的平均值（四舍五入到毫秒）。 */
 export function mergeSamples(samples) {
   const sums = new Map();
@@ -76,7 +91,7 @@ export function mergeSamples(samples) {
   const files = {};
   for (const file of [...sums.keys()].sort()) {
     const { total, n } = sums.get(file);
-    files[file] = assertSafeMs(Math.round(total / n), `${file} 平均耗时`);
+    files[file] = assertSafeMs(roundedMean(total, n), `${file} 平均耗时`);
   }
   return files;
 }
@@ -95,6 +110,18 @@ export function formatDurations(kind, sources, files) {
   return `${head.join('\n')}\n${rows.join(',\n')}\n  }\n}\n`;
 }
 
+/** 原子写：先完整写同目录唯一临时文件再 rename 覆盖；任何一步失败都清掉临时文件，旧文件字节不变。 */
+export function writeFileAtomic(target, text) {
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 function main(argv) {
   const [, , ...args] = argv;
   const kindIdx = args.indexOf('--kind');
@@ -110,7 +137,7 @@ function main(argv) {
     process.exit(2);
   }
   const files = mergeSamples(logs.map((p) => parseVitestLogChecked(readFileSync(p, 'utf8'), p)));
-  writeFileSync(out, formatDurations(kind, source, files));
+  writeFileAtomic(out, formatDurations(kind, source, files));
   console.error(`${kind}：${Object.keys(files).length} 个文件，来自 ${logs.length} 份日志 → ${out}`);
 }
 
@@ -118,7 +145,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     main(process.argv);
   } catch (err) {
-    // 先解析、核对完所有日志才写表：这里抛错时旧 JSON 原样保留
+    // 先解析、核对完所有日志才写表，写表又是临时文件 + rename：这里抛错时旧 JSON 原样保留
     console.error(`::error::${err.message}`);
     process.exit(1);
   }
