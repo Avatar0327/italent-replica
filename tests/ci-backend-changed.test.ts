@@ -350,9 +350,8 @@ describe('ci.yml：判定步骤脚本异常时照跑（P2-1）', () => {
   });
 
   it('进程成功且输出有效 → 原样发布', () => {
-    const r = runStep(
-      'printf "backend_changed=false\\nbackend_reason=\\"r\\"\\nchanged_files<<CHANGED_FILES_EOF\\n- \\"docs/a.md\\"\\nCHANGED_FILES_EOF\\n"',
-    );
+    const lines = ['backend_changed=false', 'backend_reason="r"', 'changed_files<<CHANGED_FILES_EOF', '- "docs/a.md"'];
+    const r = runStep(`printf '%s\\n' ${lines.map((l) => `'${l}'`).join(' ')} CHANGED_FILES_EOF`);
     expect(r.status).toBe(0);
     expect(flags(r.output)).toEqual(['backend_changed=false']);
     expect(r.output).toContain('- "docs/a.md"');
