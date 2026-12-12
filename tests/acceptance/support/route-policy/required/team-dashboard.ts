@@ -23,6 +23,7 @@ const scoped = (path: string): Obligation[] => [
       { role: 'impl', unit: `${ROUTES}#teamRead`, anchor: 'team.visible' },
       { role: 'impl', unit: `${ROUTES}#teamRead`, anchor: "if (!team) throw new AppError('NOT_FOUND'" },
       { role: 'scope', unit: `${ROUTES}#teamRead`, anchor: 'new Set(team.ledIds)' },
+      { role: 'scope', unit: `${ROUTES}#teamRead`, anchor: 'await tx.execute(team.memberDepartments)' },
       {
         role: 'scope',
         unit: `${ROUTES}#teamRead`,
@@ -32,6 +33,10 @@ const scoped = (path: string): Obligation[] => [
       { role: 'scope', unit: `${ROUTES}#teamRead`, anchor: 'unavailableBoardSelection()' },
       { role: 'impl', unit: `${TEAM}#teamVisibility`, anchor: 'await managerIdentity(tx, viewer)' },
       { role: 'impl', unit: `${TEAM}#teamVisibility`, anchor: 'if (!self) return null' },
+      { role: 'scope', unit: `${TEAM}#teamVisibility`, anchor: 'const members = inServiceFrom(' },
+      { role: 'scope', unit: `${TEAM}#teamVisibility`, anchor: 'm.employee_id IN (SELECT r.employee_id' },
+      { role: 'scope', unit: `${TEAM}#validOrgVersions`, anchor: 'SELECT DISTINCT ON (org_id)' },
+      { role: 'scope', unit: `${TEAM}#validOrgVersions`, anchor: 'latest WHERE stop_date>=' },
     ],
   },
 ];
