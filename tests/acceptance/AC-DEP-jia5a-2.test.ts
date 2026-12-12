@@ -1,9 +1,22 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { createTenant, sql, withTenant } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
 import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
 
-const a = '11111111-1111-4111-8111-111111111111';
-const b = '22222222-2222-4222-8222-222222222222';
+const testDb = useTestDb();
+let a: string;
+let b: string;
+beforeEach(async () => {
+  const seed = () => {
+    const meta = { actorUserId: null, commandId: randomUUID() };
+    return createTenant(testDb().db, { code: randomUUID(), name: '告警测试租户' }, meta);
+  };
+  a = (await seed()).id;
+  b = (await seed()).id;
+});
+
 const job = 'employment.activation';
 
 function capture(threshold?: string) {
@@ -14,7 +27,7 @@ function capture(threshold?: string) {
       expect(args).toEqual([expect.any(String)]);
       return JSON.parse(args[0]);
     });
-  return { ...createJobFailureMonitor(), records };
+  return { ...createJobFailureMonitor(testDb().db), records };
 }
 
 afterEach(() => {
@@ -23,12 +36,12 @@ afterEach(() => {
 });
 
 describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
-  it('每次失败记 error，第三次加一条 alert，持续失败不重报，成功后重新计数', () => {
+  it('每次失败记 error，第三次加一条 alert，持续失败不重报，成功后重新计数', async () => {
     const { failure, success, records } = capture();
     const error = new AppError('SERVICE_UNAVAILABLE', '合成业务值', { employeeId: '不得输出' });
-    for (let i = 0; i < 4; i++) failure(job, a, error);
-    success(job, a);
-    for (let i = 0; i < 3; i++) failure(job, a, error);
+    for (let i = 0; i < 4; i++) await failure(job, a, error);
+    await success(job, a);
+    for (let i = 0; i < 3; i++) await failure(job, a, error);
     const entry = (count: number, level = 'error') => ({
       event: 'job.failure',
       level,
@@ -41,15 +54,15 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     expect(records()).toEqual([...streak, entry(4), ...streak]);
   });
 
-  it('按任务和租户独立累计，成功只复位本组，错误码变化不打断连续失败', () => {
+  it('按任务和租户独立累计，成功只复位本组，错误码变化不打断连续失败', async () => {
     const { failure, success, records } = capture('2');
-    failure(job, a, new Error('员工明细'));
-    failure(job, b, { code: 'EMPLOYEE_123', details: '合成明细' });
-    failure('offer.sync', a, null);
-    success(job, a);
-    failure(job, a, null);
-    failure(job, b, new AppError('CONFLICT', '合成内容'));
-    failure('offer.sync', a, null);
+    await failure(job, a, new Error('员工明细'));
+    await failure(job, b, { code: 'EMPLOYEE_123', details: '合成明细' });
+    await failure('offer.sync', a, null);
+    await success(job, a);
+    await failure(job, a, null);
+    await failure(job, b, new AppError('CONFLICT', '合成内容'));
+    await failure('offer.sync', a, null);
     const logs = records();
     expect(logs.map((r) => r.count)).toEqual([1, 1, 1, 1, 2, 2, 2, 2]);
     expect(logs[1]).toEqual({
@@ -66,22 +79,75 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     ]);
   });
 
-  it('阈值为 1 时首次即告警，平台扫描和租户任务互不复位', () => {
+  it('阈值为 1 时首次即告警，平台扫描和租户任务互不复位', async () => {
     const { failure, success, records } = capture('1');
-    failure(job, null, new Error('合成业务值'));
-    success(job, a);
-    failure(job, null, { code: 'constructor' });
+    await failure(job, null, new Error('合成业务值'));
+    await success(job, a);
+    const other = createJobFailureMonitor(testDb().db);
+    await other.failure(job, null, { code: 'constructor' });
+    await other.success(job, null);
+    await failure(job, null, null);
     const row = { event: 'job.failure', job, tenantId: null, code: 'INTERNAL_ERROR' };
     expect(records()).toEqual([
       { ...row, level: 'error', count: 1 },
       { ...row, level: 'alert', count: 1 },
       { ...row, level: 'error', count: 2 },
+      { ...row, level: 'error', count: 1 },
+      { ...row, level: 'alert', count: 1 },
     ]);
   });
 
-  it.each(['', '0', '-1', '2.5', '2x', '9007199254740992'])('无效阈值 %j 回退到 3', (raw) => {
+  it('P2-1 两个实例接力，成功跨实例复位，重建实例仍延续计数', async () => {
+    const first = capture();
+    const second = createJobFailureMonitor(testDb().db);
+    await first.failure(job, a, null);
+    await first.failure(job, a, null);
+    await second.failure(job, a, null);
+    await first.failure(job, a, null);
+    await second.success(job, a);
+    await first.failure(job, a, null);
+    await second.failure(job, a, null);
+    await createJobFailureMonitor(testDb().db).failure(job, a, null);
+    const logs = first.records();
+    expect(logs.filter((r) => r.level === 'error').map((r) => r.count)).toEqual([1, 2, 3, 4, 1, 2, 3]);
+    expect(logs.filter((r) => r.level === 'alert').map((r) => r.count)).toEqual([3, 3]);
+  });
+
+  it('P2-1 并发失败原子递增，仅命中一次阈值，其他租户读不到计数', async () => {
+    const { records } = capture();
+    await Promise.all(Array.from({ length: 6 }, () => createJobFailureMonitor(testDb().db).failure(job, a, null)));
+    const logs = records();
+    expect(
+      logs
+        .filter((r) => r.level === 'error')
+        .map((r) => r.count)
+        .sort(),
+    ).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(logs.filter((r) => r.level === 'alert').map((r) => r.count)).toEqual([3]);
+    await withTenant(testDb().db, b, async (tx) => {
+      const result = await tx
+        .select({ job: sql`job` })
+        .from(sql`job_failure_counts`)
+        .where(sql`tenant_id=${a}`);
+      expect(result).toEqual([]);
+    });
+  });
+
+  it('P2-1 共享库故障不抛出，不伪造次数或泄露参数，复位失败可识别', async () => {
+    const { failure, success, records } = capture('1');
+    vi.spyOn(testDb().db, 'transaction').mockRejectedValue(new Error('SQL 参数和合成业务值'));
+    await failure(job, a, new AppError('CONFLICT', '合成数据'));
+    await success(job, a);
+    const base = { level: 'error', job, tenantId: a, count: null };
+    expect(records()).toEqual([
+      { ...base, event: 'job.failure', code: 'CONFLICT' },
+      { ...base, event: 'job.failure.reset_failed', code: 'SERVICE_UNAVAILABLE' },
+    ]);
+  });
+
+  it.each(['', '0', '-1', '2.5', '2x', '9007199254740992'])('无效阈值 %j 回退到 3', async (raw) => {
     const { failure, records } = capture(raw);
-    for (let i = 0; i < 3; i++) failure(job, a, null);
+    for (let i = 0; i < 3; i++) await failure(job, a, null);
     expect(records().map((r) => r.level)).toEqual(['error', 'error', 'error', 'alert']);
   });
 });
