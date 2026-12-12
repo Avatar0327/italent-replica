@@ -25,6 +25,14 @@ export async function lockPersonLink(tx: Tx, tenantId: string, userId: string): 
   await advisoryLock(tx, asUuid(tenantId), ':person-link:', asUuid(userId));
 }
 
+/**
+ * 重聘改账号前先取锁：租户行 → users（NO KEY UPDATE），与移出租户 / 停租同序（设计 §5.5.3）。
+ * 调用方须已取完员工、组织锁等业务锁：账号锁不得早于组织锁，否则与首次入职（先组织锁后账号 FOR SHARE）成环。
+ */
+export async function lockBoundAccount(tx: Tx, userId: string): Promise<void> {
+  await tx.execute(sql`SELECT tenant_lock_account(${userId}::uuid, true)`);
+}
+
 export interface EmployeeUserRequest {
   readonly employeeId: string;
   /** 登录邮箱；建立人员档案时可暂无，办理入职前必须补齐（DEC-140）。 */

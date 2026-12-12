@@ -258,11 +258,12 @@ describe.skipIf(testDbMode() !== 'pg')(
       await x.directLeave('2026-10-04', { exitTypeCode: 'voluntary' });
       await x.runScheduler('2026-10-05T01:00:00Z');
       x.setNow('2026-10-06T01:00:00.000Z');
-      const [{ email: accountEmail }] = await withTenant(db, tenantId, async (tx) =>
+      const [account] = await withTenant(db, tenantId, async (tx) =>
         rowsOf<{ email: string }>(
           await tx.execute(sql`SELECT email FROM tenant_member_accounts(ARRAY[${userId}]::uuid[])`),
         ),
       );
+      const accountEmail = account!.email;
       const other = await x.session.employee('误填邮箱的新员工');
       const rehiree = await x.session.getEmployee(x.employee.id);
 
