@@ -1,0 +1,280 @@
+import {
+  authAttemptLeases,
+  authLoginThrottles,
+  authPasswordCredentials,
+  sql,
+  withPlatform,
+  type Db,
+} from '@italent/db';
+import { testDbMode, useTestDb } from '@italent/testkit';
+import { describe, expect, it, vi } from 'vitest';
+import { createLoginThrottle } from '../../apps/api/src/modules/auth/login-throttle.js';
+import { acquireLoginSlot } from '../../apps/api/src/modules/survey360/login-gate.js';
+import { member, newTenant, newUser, rowsOf } from './support/auth-s1a.js';
+import { uniqueSuffix } from './support/unique.js';
+
+const testDb = useTestDb();
+const windowMs = 900_000;
+const base = Date.UTC(2026, 0, 1);
+const busy = { status: 503, code: 'SERVICE_UNAVAILABLE', details: { reason: 'LOGIN_BUSY' }, retryAfter: 1 };
+const rate = (retryAfter: number) => ({ status: 429, code: 'REQUEST_RATE_LIMITED', retryAfter });
+const locked = (until: number, retryAfter: number) => ({
+  status: 429,
+  code: 'AUTH_LOCKED',
+  retryAfter,
+  details: { unlockAt: new Date(until).toISOString() },
+});
+
+function fixture(db: Db, limits = {}, requestTimeoutMs = 30_000) {
+  let now = base + 2000;
+  const throttle = createLoginThrottle(db, { key: Buffer.alloc(32, 123), limits, now: () => now, requestTimeoutMs });
+  const input = { loginName: `auth-${uniqueSuffix()}@example.com`, ipBucket: `bucket-${uniqueSuffix()}` };
+  const kdf = vi.fn();
+  const attempt = (outcome: 'success' | 'failure', target = input) =>
+    throttle.run(target, async ({ settle }) => {
+      kdf();
+      return withPlatform(db, (tx) => settle(tx, outcome));
+    });
+  return { throttle, input, attempt, kdf, setTime: (next: number) => (now = next) };
+}
+
+function signal() {
+  let open!: () => void;
+  const ready = new Promise<void>((resolve) => (open = resolve));
+  return { open, ready };
+}
+
+function counts(db: Db) {
+  return withPlatform(db, (tx) => tx.select().from(authLoginThrottles));
+}
+
+function events(db: Db, from = base) {
+  return withPlatform(db, async (tx) =>
+    rowsOf<{ kind: string }>(
+      await tx.execute(
+        sql`SELECT kind FROM auth_security_events WHERE occurred_at >= ${new Date(from).toISOString()}::timestamptz`,
+      ),
+    ).map(({ kind }) => kind),
+  );
+}
+
+describe('AC-AUTH-S1b1 服务层', () => {
+  it('S1-04：真实与未知账号第六次同形锁定、KDF 零次、到期只解锁一次', async () => {
+    const { db } = testDb();
+    const user = await newUser(db);
+    await member(db, (await newTenant(db)).id, user.id);
+    await withPlatform(db, (tx) =>
+      tx.insert(authPasswordCredentials).values({ userId: user.id, digest: 'synthetic-digest', pepperVersion: 'test' }),
+    );
+    const known = fixture(db);
+    const unknown = fixture(db);
+    const target = { ...known.input, loginName: ` ${user.email!.toUpperCase()} ` };
+    const probe = (world: ReturnType<typeof fixture>, input: typeof target) =>
+      world.throttle.run(input, ({ snapshot }) => Promise.resolve(snapshot));
+    expect(await probe(known, target)).toMatchObject({
+      userId: user.id,
+      credentialEpoch: '0',
+      digest: 'synthetic-digest',
+      pepperVersion: 'test',
+      hasUsableTenant: true,
+      activeOperator: false,
+    });
+    expect(await probe(unknown, unknown.input)).toMatchObject({
+      userId: null,
+      credentialEpoch: null,
+      digest: null,
+      hasUsableTenant: false,
+      activeOperator: false,
+    });
+    for (let index = 0; index < 5; index += 1) {
+      expect(await known.attempt('failure', target)).toBe(true);
+      expect(await unknown.attempt('failure')).toBe(true);
+    }
+    expect(await known.attempt('success', { ...target, loginName: user.email! })).toEqual(locked(base + 902_000, 900));
+    expect(await unknown.attempt('success')).toEqual(locked(base + 902_000, 900));
+    expect(known.kdf).toHaveBeenCalledTimes(5);
+    expect(unknown.kdf).toHaveBeenCalledTimes(5);
+    known.setTime(base + 902_000);
+    expect(await known.attempt('success', target)).toBe(true);
+    expect(await known.attempt('success', target)).toBe(true);
+    expect(await events(db, base + 902_000)).toEqual(['unlocked']);
+  });
+
+  it('S1-04：成功清本人两类桶，但共享 IP 失败保留', async () => {
+    const { db } = testDb();
+    const world = fixture(db, { ip_failure: 2, account: 2, account_ip: 2 });
+    expect(await world.attempt('failure')).toBe(true);
+    expect(await world.attempt('success')).toBe(true);
+    expect(await world.attempt('failure')).toBe(true);
+    expect(await world.attempt('success')).toEqual(rate(898));
+    expect(await world.attempt('success', { ...world.input, ipBucket: `${world.input.ipBucket}-other` })).toBe(true);
+  });
+
+  it('S1-05：账号全局跨 IP；共享 IP 失败和请求桶只限频、固定窗恢复', async () => {
+    const { db } = testDb();
+    const account = fixture(db, { account: 2 });
+    expect(await account.attempt('failure')).toBe(true);
+    expect(await account.attempt('failure', { ...account.input, ipBucket: `${account.input.ipBucket}-second` })).toBe(
+      true,
+    );
+    expect(await account.attempt('success', { ...account.input, ipBucket: `${account.input.ipBucket}-third` })).toEqual(
+      locked(base + 902_000, 900),
+    );
+    const failure = fixture(db, { ip_failure: 1 });
+    expect(await failure.attempt('failure')).toBe(true);
+    expect(await failure.attempt('success', { ...failure.input, loginName: 'different@example.com' })).toEqual(
+      rate(898),
+    );
+    failure.setTime(base + windowMs);
+    expect(await failure.attempt('success')).toBe(true);
+    const request = fixture(db, { ip_request: 1 });
+    expect(await request.attempt('success')).toBe(true);
+    expect(await request.attempt('success')).toEqual(rate(898));
+    request.setTime(base + windowMs);
+    expect(await request.attempt('success')).toBe(true);
+  });
+});
+
+describe.skipIf(testDbMode() !== 'pg')('AC-AUTH-S1b1 真 PostgreSQL 交错', () => {
+  it('S1-06：10 路错密码同时发起，跨并发闸放行批次累计至多 5 次 KDF', async () => {
+    const { db } = testDb();
+    const world = fixture(db);
+    const first = await Promise.all(Array.from({ length: 10 }, () => world.attempt('failure')));
+    expect(first.filter((result) => result === true)).toHaveLength(4);
+    const second = await Promise.all(first.filter((result) => result !== true).map(() => world.attempt('failure')));
+    expect(second.filter((result) => result === true)).toHaveLength(1);
+    expect(world.kdf).toHaveBeenCalledTimes(5);
+    expect(await world.attempt('success')).toEqual(locked(base + 902_000, 900));
+  });
+
+  it('S1-06：三次失败后正误同时占位；暂满不锁，错误先落定到四，正确释放后重新准入', async () => {
+    const { db } = testDb();
+    const world = fixture(db);
+    const before = await events(db);
+    for (let index = 0; index < 3; index += 1) expect(await world.attempt('failure')).toBe(true);
+    const correct = signal();
+    const wrong = signal();
+    const releaseCorrect = signal();
+    const releaseWrong = signal();
+    const hold = (
+      outcome: 'success' | 'failure',
+      started: ReturnType<typeof signal>,
+      release: ReturnType<typeof signal>,
+    ) =>
+      world.throttle.run(world.input, async ({ settle }) => {
+        started.open();
+        await release.ready;
+        return withPlatform(db, (tx) => settle(tx, outcome));
+      });
+    const pending = [hold('success', correct, releaseCorrect), hold('failure', wrong, releaseWrong)];
+    try {
+      await Promise.all([correct.ready, wrong.ready]);
+      expect(await world.attempt('failure')).toEqual(rate(30));
+      releaseWrong.open();
+      expect(await pending[1]).toBe(true);
+      expect(
+        (await counts(db)).filter((row) => row.scope === 'account_ip' && row.confirmedFailures === 4),
+      ).toHaveLength(1);
+      expect(await events(db)).toEqual(before);
+      expect(await world.attempt('failure')).toEqual(rate(30));
+      releaseCorrect.open();
+      expect(await pending[0]).toBe(true);
+      expect(await world.attempt('failure')).toBe(true);
+      expect(await events(db)).toEqual(before);
+    } finally {
+      releaseWrong.open();
+      releaseCorrect.open();
+      await Promise.allSettled(pending);
+    }
+  });
+
+  it('S1-06：中断立即归还，异常与重复落定均不补计或提交业务写', async () => {
+    const { db } = testDb();
+    const world = fixture(db, { account_ip: 1 });
+    await expect(
+      world.throttle.run(world.input, async () => {
+        throw new Error('interrupted');
+      }),
+    ).rejects.toThrow('interrupted');
+    expect(
+      await world.throttle.run(world.input, ({ settle }) =>
+        withPlatform(db, async (tx) => {
+          expect(await settle(tx, 'success')).toBe(true);
+          return settle(tx, 'failure');
+        }),
+      ),
+    ).toEqual(busy);
+    expect(await world.attempt('success')).toBe(true);
+  });
+
+  it('S1-06：到期与跨窗旧租约不占名额；迟到及回收后 T2 不补计、不提交业务写', async () => {
+    const { db } = testDb();
+    const businessWrites = vi.fn();
+    for (const scenario of ['expired', 'reclaimed', 'rollover', 'deleted'] as const) {
+      const world = fixture(db, { account_ip: 1 }, 2000);
+      if (scenario === 'rollover') world.setTime(base + windowMs - 1000);
+      const started = signal();
+      const resume = signal();
+      const pending = world.throttle.run(world.input, async ({ settle }) => {
+        started.open();
+        await resume.ready;
+        return withPlatform(db, async (tx) => {
+          const result = await settle(tx, 'failure');
+          if (result === true) businessWrites(scenario);
+          return result;
+        });
+      });
+      try {
+        await started.ready;
+        if (scenario !== 'deleted') world.setTime(scenario === 'rollover' ? base + windowMs : base + 4000);
+        if (scenario === 'reclaimed' || scenario === 'deleted') {
+          await withPlatform(db, (tx) => tx.delete(authAttemptLeases));
+        }
+        expect(await world.attempt('success')).toBe(true);
+      } finally {
+        resume.open();
+        expect(await pending).toEqual(busy);
+      }
+      expect(await world.attempt('success')).toBe(true);
+    }
+    expect(businessWrites).not.toHaveBeenCalled();
+  });
+
+  it('S1-06：B-01 并发闸满返回 503、计数不动、与 360 独立', async () => {
+    const { db } = testDb();
+    const world = fixture(db);
+    const surveySlots = [
+      acquireLoginSlot('one'),
+      acquireLoginSlot('one'),
+      acquireLoginSlot('two'),
+      acquireLoginSlot('two'),
+    ];
+    expect(surveySlots.every(Boolean)).toBe(true);
+    const started = Array.from({ length: 4 }, signal);
+    const resume = signal();
+    const pending = started.map((gate) =>
+      world.throttle.run(world.input, async () => {
+        gate.open();
+        await resume.ready;
+        return 'interrupted';
+      }),
+    );
+    try {
+      await Promise.all(started.map((gate) => gate.ready));
+      const before = await counts(db);
+      const another = fixture(db);
+      expect(await another.attempt('success')).toEqual(busy);
+      expect(another.kdf).not.toHaveBeenCalled();
+      expect(await counts(db)).toEqual(before);
+      surveySlots.forEach((release) => release?.());
+      const survey = acquireLoginSlot('three');
+      expect(survey).toBeTypeOf('function');
+      survey?.();
+    } finally {
+      surveySlots.forEach((release) => release?.());
+      resume.open();
+      await Promise.allSettled(pending);
+    }
+    expect(await world.attempt('success')).toBe(true);
+  });
+});
