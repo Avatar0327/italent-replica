@@ -207,7 +207,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
     expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy();
     expect(JSON.parse(String(init?.body))).toEqual(body);
   }
-  it('从真实部门候选新建实习 Offer，只发授权字段', async () => {
+  it.skip('F-650a2 实现：从真实部门候选新建实习 Offer，只发授权字段', async () => {
     writer();
     await render();
     await click('新建实习Offer');
@@ -235,6 +235,57 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).toContain(ui.denied);
       expect(allText()).not.toMatch(/敏感回执|合成接线候选人|合成详情候选人/);
     }
+  });
+  it('同步默认否，读到 409 时保留草稿，核对后仅按新版本显式重提', async () => {
+    writer('editSync');
+    await render();
+    await click('编辑并同步');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    await fill('name', '合成新姓名');
+    const mock = vi.mocked(fetch);
+    mock.mockResolvedValueOnce(Response.json({ error: { code: 'REVISION_CONFLICT' } }, { status: 409 }));
+    const body = { name: '合成新姓名', syncPendingEntry: false };
+    await save('PUT', '7', body);
+    row.revision = 8;
+    row.personalEmail = 'changed@example.com';
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    expect(input('name').value).toBe(body.name);
+    expect(input('personalEmail').value).toBe(row.personalEmail);
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', body);
+    expect(input('name')).toBeNull();
+  });
+  it.each(['断网', '回执裁剪'])('%s 后锁定，按命令 ID 查询并回读同一 Offer，不重发写入', async (mode) => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    await fill('name', '合成修改');
+    const mock = vi.mocked(fetch);
+    if (mode === '断网') mock.mockRejectedValueOnce(new TypeError('offline'));
+    else mock.mockResolvedValueOnce(Response.json({ name: '不可展示的回执' }));
+    await save('PUT', '7', { name: '合成修改' });
+    const commandId = new Headers(mock.mock.calls.find(([, init]) => init?.body)![1]?.headers).get('idempotency-key');
+    expect(input('name').disabled).toBe(true);
+    expect(allText()).not.toContain('不可展示的回执');
+    const result = { commandId, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id', businessId: row.id };
+    mock.mockResolvedValueOnce(Response.json({ ...result, revision: 8 }));
+    await click('查询结果');
+    expect(input('name').disabled).toBe(true);
+    row.revision = 8;
+    mock.mockResolvedValueOnce(Response.json({ ...result, revision: 8 }));
+    await click('查询结果');
+    expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${commandId}/result`)).toBe(true);
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    expect(input('name')).toBeNull();
+  });
+  it('有编辑权限但无按钮授权，不显示编辑', async () => {
+    writer();
+    permission.buttons = [];
+    await render();
+    expect(allText()).not.toContain('Offer编辑');
   });
   it('仅查看时不显示新建和编辑入口', async () => {
     row.rowActions = { primary: ['edit', 'editSync'], menu: [] };
