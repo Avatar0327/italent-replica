@@ -169,35 +169,6 @@ it('本人 HTTP 只见本人可见任务，受托人只见所托任务并可经 
   expect(await completed.json()).toEqual({ id: delegated.id, revision: delegated.revision + 1, status: 'completed' });
 });
 
-it.each(['本人', '办理人', '无关员工'] as const)('AC-ON-BE16-03 空范围下 %s 按本人和有效指派读取', async (role) => {
-  const w = await world(database, 'ZZ_F087_20_' + role);
-  const unrelated = await account(w, (await w.hire('ZZ_无关', w.orgA)).employeeId);
-  const target = await configure(w, [
-    { rule: { type: 'member', id: w.as.user }, visible: false },
-    { rule: { type: 'employee' }, visible: true, start: 8 },
-  ]);
-  const plan = await w.start(target.staffId, target.orgId);
-  const tasks = await w.taskRows(plan.id);
-  const assigned = tasks.find((task) => !task.employeeVisible)!;
-  const visible = tasks.find((task) => task.employeeVisible)!;
-  const actor = { 本人: target.self, 办理人: w.as, 无关员工: { ...w.as, user: unrelated } }[role];
-  const api = restricted(w, { employment: [], plan: [], fields: ['id', 'status'] });
-  const get = (path: string) => api.request('GET', mine + path, actor);
-  const todo = { id: assigned.id, status: 'open' };
-  expect(await w.json(await get('/plans'))).toEqual({
-    items: role === '本人' ? [{ id: plan.id }] : [],
-    todos: role === '办理人' ? [todo] : [],
-  });
-  const detail = await get(`/plans/${plan.id}`);
-  if (role === '本人')
-    expect(await w.json(detail)).toEqual({ id: plan.id, tasks: [{ id: visible.id, status: 'scheduled' }] });
-  else expect(detail.status).toBe(404);
-  const task = await get(`/tasks/${assigned.id}`);
-  if (role === '办理人') expect(await w.json(task)).toEqual(todo);
-  else expect(task.status).toBe(404);
-  expect((await get(`/tasks/${visible.id}`)).status).toBe(role === '本人' ? 200 : 404);
-});
-
 it('DEC-1048：导师型方案可保存，但开始时不生成导师任务或待办，失败通知有专用原因', async () => {
   const fixture = await world(database, 'be16-3a-mentor');
   const manager = await fixture.hire('ZZ_BE16_有效上级', fixture.orgA);
@@ -604,3 +575,33 @@ it('AC-ON-BE16-03 生产轮询逐任务提交，失败后继续跨页，离职�
     ]),
   );
 }, 60_000);
+
+// 生产轮询扫描库内全部活动租户，额外视角的租户在轮询用例之后创建。
+it.each(['本人', '办理人', '无关员工'] as const)('AC-ON-BE16-03 空范围下 %s 按本人和有效指派读取', async (role) => {
+  const w = await world(database, 'ZZ_F087_20_' + role);
+  const unrelated = await account(w, (await w.hire('ZZ_无关', w.orgA)).employeeId);
+  const target = await configure(w, [
+    { rule: { type: 'member', id: w.as.user }, visible: false },
+    { rule: { type: 'employee' }, visible: true, start: 8 },
+  ]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const tasks = await w.taskRows(plan.id);
+  const assigned = tasks.find((task) => !task.employeeVisible)!;
+  const visible = tasks.find((task) => task.employeeVisible)!;
+  const actor = { 本人: target.self, 办理人: w.as, 无关员工: { ...w.as, user: unrelated } }[role];
+  const api = restricted(w, { employment: [], plan: [], fields: ['id', 'status'] });
+  const get = (path: string) => api.request('GET', mine + path, actor);
+  const todo = { id: assigned.id, status: 'open' };
+  expect(await w.json(await get('/plans'))).toEqual({
+    items: role === '本人' ? [{ id: plan.id }] : [],
+    todos: role === '办理人' ? [todo] : [],
+  });
+  const detail = await get(`/plans/${plan.id}`);
+  if (role === '本人')
+    expect(await w.json(detail)).toEqual({ id: plan.id, tasks: [{ id: visible.id, status: 'scheduled' }] });
+  else expect(detail.status).toBe(404);
+  const task = await get(`/tasks/${assigned.id}`);
+  if (role === '办理人') expect(await w.json(task)).toEqual(todo);
+  else expect(task.status).toBe(404);
+  expect((await get(`/tasks/${visible.id}`)).status).toBe(role === '本人' ? 200 : 404);
+});
