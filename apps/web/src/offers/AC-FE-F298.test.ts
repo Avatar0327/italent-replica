@@ -236,6 +236,17 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).not.toMatch(/敏感回执|合成接线候选人|合成详情候选人/);
     }
   });
+  it('再次编辑同一条时，新详情返回前不显示上次详情', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    expect(input('name').value).toBe('合成详情候选人');
+    const cancel = document.querySelector<HTMLButtonElement>('.form-overlay .ant-drawer-footer button')!;
+    await act(async () => cancel.click());
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}));
+    await click('Offer编辑');
+    expect(input('name')).toBeNull();
+  });
   it('同步默认否，读到 409 时保留草稿，核对后仅按新版本显式重提', async () => {
     writer('editSync');
     await render();
