@@ -112,6 +112,12 @@ describe('守卫：带 tenant_id 的表必须启用并强制 RLS', () => {
       platform_command_ledger: '平台写命令幂等台账',
       platform_command_failures: '平台命令失败审计（R1-T16，DEC-199），平台层受限通道，只追加',
       platform_operators: '平台运营身份（R1-T17），与租户内权限隔离，不属于任何租户',
+      auth_account_state: '全局账号凭据 / 会话，与 users 同级：账号认证状态（代次与登录资格），B-01 S1a',
+      auth_password_credentials: '全局账号凭据 / 会话，与 users 同级：密码摘要，B-01 S1a',
+      auth_sessions: '全局账号凭据 / 会话，与 users 同级：登录会话（只存令牌哈希），B-01 S1a',
+      auth_login_throttles: '全局账号凭据 / 会话，与 users 同级：登录限频与锁定桶（只存 HMAC 键），B-01 S1a',
+      auth_attempt_leases: '全局账号凭据 / 会话，与 users 同级：登录尝试预留租约（只存 HMAC 键），B-01 S1a',
+      auth_security_events: '全局账号凭据 / 会话，与 users 同级：认证安全事件，只追加，B-01 S1a',
       survey360_credential_key_versions:
         '360 凭据密钥版本的全局登记（F-076 §2.4）：部署级配置，只有版本号与时间，租户角色只读以便发放写回复核',
     };

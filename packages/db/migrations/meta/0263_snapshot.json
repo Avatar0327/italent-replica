@@ -1,6 +1,6 @@
 {
-  "id": "4f996f59-95b9-4007-8828-77d979ee3328",
-  "prevId": "5de63082-e4de-404c-b757-2c307a2dbeee",
+  "id": "bd7a6ddd-d8bd-4255-8fc9-61bcdf5dca58",
+  "prevId": "77fdcdd9-02da-408a-aaff-ee3b7f4a4a1e",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2400,127 +2400,6 @@
         "permission_profiles_source_valid": {
           "name": "permission_profiles_source_valid",
           "value": "\"permission_profiles\".\"source\" IN ('standard', 'custom')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.org_charge_spans": {
-      "name": "org_charge_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version_id": {
-          "name": "version_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "org_id": {
-          "name": "org_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "person_in_charge_id": {
-          "name": "person_in_charge_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "org_charge_spans_person": {
-          "name": "org_charge_spans_person",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "person_in_charge_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "org_charge_spans_tenant_id_tenants_id_fk": {
-          "name": "org_charge_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_charge_spans_version_fk": {
-          "name": "org_charge_spans_version_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "org_versions",
-          "columnsFrom": [
-            "tenant_id",
-            "org_id",
-            "version_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "org_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "org_charge_spans_tenant_id_version_id_pk": {
-          "name": "org_charge_spans_tenant_id_version_id_pk",
-          "columns": [
-            "tenant_id",
-            "version_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "org_charge_spans_dates": {
-          "name": "org_charge_spans_dates",
-          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -11406,119 +11285,6 @@
         "employment_field_origins_kind_check": {
           "name": "employment_field_origins_kind_check",
           "value": "\"employment_field_origins\".\"origin_kind\" IN ('inherit','deferred','resolved','none','copy','employee-input','hr-input',\n        'system-input','approval-edit','hr-record','forward-update','derive','derive-edit','sequence-sync',\n        'status-propagate','retain','fallback','restore')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.employment_manager_spans": {
-      "name": "employment_manager_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "record_id": {
-          "name": "record_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "direct_manager_id": {
-          "name": "direct_manager_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "employment_manager_spans_manager": {
-          "name": "employment_manager_spans_manager",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direct_manager_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "employment_manager_spans_tenant_id_tenants_id_fk": {
-          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "employment_manager_spans_timeline_fk": {
-          "name": "employment_manager_spans_timeline_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "employment_timeline",
-          "columnsFrom": [
-            "tenant_id",
-            "record_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "record_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "employment_manager_spans_tenant_id_record_id_pk": {
-          "name": "employment_manager_spans_tenant_id_record_id_pk",
-          "columns": [
-            "tenant_id",
-            "record_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "employment_manager_spans_dates": {
-          "name": "employment_manager_spans_dates",
-          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -80905,107 +80671,53 @@
       },
       "isRLSEnabled": false
     },
-    "f648_relation.blocks": {
-      "name": "blocks",
-      "schema": "f648_relation",
+    "public.auth_account_state": {
+      "name": "auth_account_state",
+      "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
+        "user_id": {
+          "name": "user_id",
           "type": "uuid",
-          "primaryKey": false,
+          "primaryKey": true,
           "notNull": true
         },
-        "object_id": {
-          "name": "object_id",
-          "type": "oid",
+        "credential_epoch": {
+          "name": "credential_epoch",
+          "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": 0
         },
-        "page": {
-          "name": "page",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "incoming": {
-          "name": "incoming",
+        "usable_tenant_count": {
+          "name": "usable_tenant_count",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "blocks_object_fk": {
-          "name": "blocks_object_fk",
-          "tableFrom": "blocks",
-          "tableTo": "objects",
-          "schemaTo": "f648_relation",
-          "columnsFrom": [
-            "tenant_id",
-            "object_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "object_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "blocks_tenant_id_object_id_page_pk": {
-          "name": "blocks_tenant_id_object_id_page_pk",
-          "columns": [
-            "tenant_id",
-            "object_id",
-            "page"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "blocks_incoming_nonnegative": {
-          "name": "blocks_incoming_nonnegative",
-          "value": "\"f648_relation\".\"blocks\".\"incoming\" >= 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "f648_relation.objects": {
-      "name": "objects",
-      "schema": "f648_relation",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
         },
-        "object_id": {
-          "name": "object_id",
-          "type": "oid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "slot_mask": {
-          "name": "slot_mask",
-          "type": "integer",
+        "active_operator": {
+          "name": "active_operator",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": true,
-          "default": 0
+          "default": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},
       "foreignKeys": {
-        "objects_tenant_id_tenants_id_fk": {
-          "name": "objects_tenant_id_tenants_id_fk",
-          "tableFrom": "objects",
-          "tableTo": "tenants",
+        "auth_account_state_user_id_users_id_fk": {
+          "name": "auth_account_state_user_id_users_id_fk",
+          "tableFrom": "auth_account_state",
+          "tableTo": "users",
           "columnsFrom": [
-            "tenant_id"
+            "user_id"
           ],
           "columnsTo": [
             "id"
@@ -81014,35 +80726,356 @@
           "onUpdate": "no action"
         }
       },
-      "compositePrimaryKeys": {
-        "objects_tenant_id_object_id_pk": {
-          "name": "objects_tenant_id_object_id_pk",
-          "columns": [
-            "tenant_id",
-            "object_id"
-          ]
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "auth_account_state_usable_nonneg": {
+          "name": "auth_account_state_usable_nonneg",
+          "value": "\"auth_account_state\".\"usable_tenant_count\" >= 0"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.auth_attempt_leases": {
+      "name": "auth_attempt_leases",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "ip_key": {
+          "name": "ip_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_key": {
+          "name": "account_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_ip_key": {
+          "name": "account_ip_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_started_at": {
+          "name": "window_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "auth_attempt_leases_ip": {
+          "name": "auth_attempt_leases_ip",
+          "columns": [
+            {
+              "expression": "ip_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "window_started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_attempt_leases_account": {
+          "name": "auth_attempt_leases_account",
+          "columns": [
+            {
+              "expression": "account_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "window_started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_attempt_leases_account_ip": {
+          "name": "auth_attempt_leases_account_ip",
+          "columns": [
+            {
+              "expression": "account_ip_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "window_started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_attempt_leases_expires": {
+          "name": "auth_attempt_leases_expires",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "f648_relation.pending": {
-      "name": "pending",
-      "schema": "f648_relation",
+    "public.auth_login_throttles": {
+      "name": "auth_login_throttles",
+      "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
+        "scope": {
+          "name": "scope",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "tx_id": {
-          "name": "tx_id",
-          "type": "bigint",
+        "key": {
+          "name": "key",
+          "type": "bytea",
           "primaryKey": false,
           "notNull": true
+        },
+        "window_started_at": {
+          "name": "window_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_count": {
+          "name": "request_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "confirmed_failures": {
+          "name": "confirmed_failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "locked_until": {
+          "name": "locked_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "auth_login_throttles_window": {
+          "name": "auth_login_throttles_window",
+          "columns": [
+            {
+              "expression": "window_started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"auth_login_throttles\".\"locked_until\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_login_throttles_locked": {
+          "name": "auth_login_throttles_locked",
+          "columns": [
+            {
+              "expression": "locked_until",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"auth_login_throttles\".\"locked_until\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "auth_login_throttles_scope_key_pk": {
+          "name": "auth_login_throttles_scope_key_pk",
+          "columns": [
+            "scope",
+            "key"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "auth_login_throttles_scope_valid": {
+          "name": "auth_login_throttles_scope_valid",
+          "value": "\"auth_login_throttles\".\"scope\" IN ('ip_request', 'ip_failure', 'account', 'account_ip')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.auth_password_credentials": {
+      "name": "auth_password_credentials",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pepper_version": {
+          "name": "pepper_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tenant_scope": {
+          "name": "tenant_scope",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "password_changed_at": {
+          "name": "password_changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "auth_password_credentials_user_id_users_id_fk": {
+          "name": "auth_password_credentials_user_id_users_id_fk",
+          "tableFrom": "auth_password_credentials",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.auth_security_events": {
+      "name": "auth_security_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "kind": {
           "name": "kind",
@@ -81050,109 +81083,282 @@
           "primaryKey": false,
           "notNull": true
         },
-        "source_id": {
-          "name": "source_id",
+        "user_id": {
+          "name": "user_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "account_key": {
+          "name": "account_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "client_bucket": {
+          "name": "client_bucket",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_tenant_id": {
+          "name": "actor_tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "detail": {
+          "name": "detail",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         }
       },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "pending_tx_id_tenant_id_kind_source_id_pk": {
-          "name": "pending_tx_id_tenant_id_kind_source_id_pk",
+      "indexes": {
+        "auth_security_events_occurred": {
+          "name": "auth_security_events_occurred",
           "columns": [
-            "tx_id",
-            "tenant_id",
-            "kind",
-            "source_id"
-          ]
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_security_events_user": {
+          "name": "auth_security_events_user",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "f648_relation.source_rows": {
-      "name": "source_rows",
-      "schema": "f648_relation",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "is_org": {
-          "name": "is_org",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_id": {
-          "name": "source_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "manager": {
-          "name": "manager",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
       "foreignKeys": {
-        "source_rows_tenant_id_tenants_id_fk": {
-          "name": "source_rows_tenant_id_tenants_id_fk",
-          "tableFrom": "source_rows",
-          "tableTo": "tenants",
+        "auth_security_events_user_id_users_id_fk": {
+          "name": "auth_security_events_user_id_users_id_fk",
+          "tableFrom": "auth_security_events",
+          "tableTo": "users",
           "columnsFrom": [
-            "tenant_id"
+            "user_id"
           ],
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
-      "compositePrimaryKeys": {
-        "source_rows_tenant_id_is_org_source_id_start_date_pk": {
-          "name": "source_rows_tenant_id_is_org_source_id_start_date_pk",
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "auth_security_events_kind_valid": {
+          "name": "auth_security_events_kind_valid",
+          "value": "\"auth_security_events\".\"kind\" IN ('login_succeeded', 'logout', 'locked', 'unlocked', 'credential_issued', 'credential_set', 'password_changed', 'credential_revoked', 'sessions_revoked', 'pepper_rotated', 'restore_sealed')"
+        },
+        "auth_security_events_detail_valid": {
+          "name": "auth_security_events_detail_valid",
+          "value": "chk_auth_event_detail(\"auth_security_events\".\"kind\", \"auth_security_events\".\"detail\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.auth_sessions": {
+      "name": "auth_sessions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "credential_epoch": {
+          "name": "credential_epoch",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "remember_me": {
+          "name": "remember_me",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "absolute_expires_at": {
+          "name": "absolute_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoke_reason": {
+          "name": "revoke_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "client_bucket": {
+          "name": "client_bucket",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "auth_sessions_live_user": {
+          "name": "auth_sessions_live_user",
           "columns": [
-            "tenant_id",
-            "is_org",
-            "source_id",
-            "start_date"
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"auth_sessions\".\"revoked_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_sessions_absolute_expires": {
+          "name": "auth_sessions_absolute_expires",
+          "columns": [
+            {
+              "expression": "absolute_expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "auth_sessions_revoked_at": {
+          "name": "auth_sessions_revoked_at",
+          "columns": [
+            {
+              "expression": "revoked_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"auth_sessions\".\"revoked_at\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "auth_sessions_user_id_users_id_fk": {
+          "name": "auth_sessions_user_id_users_id_fk",
+          "tableFrom": "auth_sessions",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "auth_sessions_token_hash_unique": {
+          "name": "auth_sessions_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
           ]
         }
       },
-      "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "auth_sessions_revoke_reason_valid": {
+          "name": "auth_sessions_revoke_reason_valid",
+          "value": "\"auth_sessions\".\"revoke_reason\" IS NULL OR \"auth_sessions\".\"revoke_reason\" IN ('logout', 'password_changed', 'credential_reset', 'user_disabled', 'privilege_expanded', 'evicted', 'restore_sealed')"
+        },
+        "auth_sessions_revoke_pair": {
+          "name": "auth_sessions_revoke_pair",
+          "value": "(\"auth_sessions\".\"revoked_at\" IS NULL) = (\"auth_sessions\".\"revoke_reason\" IS NULL)"
+        }
+      },
       "isRLSEnabled": false
     }
   },
   "enums": {},
-  "schemas": {
-    "f648_relation": "f648_relation"
-  },
+  "schemas": {},
   "sequences": {
     "public.employment_origin_seq": {
       "name": "employment_origin_seq",
