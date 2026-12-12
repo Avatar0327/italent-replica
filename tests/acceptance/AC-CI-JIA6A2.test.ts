@@ -30,7 +30,7 @@ const high = { github_advisory_id: entry.id, severity: 'high', patched_versions:
 
 it('CI 独立执行生产依赖审计，扫描异常不能放行', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-  expect(ci.split('\n  audit-prod:\n')[1]?.split(/\n  \S/)[0] ?? '').toContain(`run: node ${script}`);
+  expect(ci.split('\n  audit-prod:\n')[1]?.split(/\n {2}\S/)[0] ?? '').toContain(`run: node ${script}`);
   expect(run([], []).status).toBe(0);
   expect(run([], [], 1).status).toBe(1);
   expect(run([entry], [high], 2).status).toBe(1);
