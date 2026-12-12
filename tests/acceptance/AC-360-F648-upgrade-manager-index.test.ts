@@ -5,13 +5,14 @@
  * 非负责人仍不是；升级前造的数据在新查询下仍给出候选。
  */
 import { sql, withTenant } from '@italent/db';
-import { useTestDb, withCurrentWriteColumns } from '@italent/testkit';
+import { testDbMode, useTestDb, withCurrentWriteColumns } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { managerIdentity } from '../../apps/api/src/modules/permission/manager-identity.js';
 import { fullAccess, world360 } from './AC-360-support.js';
 import { accountOf } from './support/f648-accounts.js';
 import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
-import { spanDrift } from './support/f648-workload.js';
+import { recordPressure, withOldSnapshot } from './support/f648-pressure.js';
+import { assertPageBudget, observeWorkload, spanDrift } from './support/f648-workload.js';
 
 const rowsOf = (r: unknown): unknown[] => (Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? []));
 const database = useTestDb({ migrateBefore: '_f648_manager_index' });
@@ -47,7 +48,29 @@ it('AC-360-F648-upgrade：迁移建派生表与索引并回填；升级前绑定
   };
   expect(await present(), '升级前派生表与索引都不存在').toBe(0);
 
-  await handle.migrate();
+  // 同一租户、同一员工、每次新会话。释放早于迁移的快照，让旧函数目录项在两次冷读间可清理。
+  if (testDbMode() === 'pg') {
+    const read = () =>
+      observeWorkload(handle.db, (origin) =>
+        withTenant(origin, w.tenantId, (tx) =>
+          tx.execute(sql`SELECT public.f648_relation_counts(${w.tenantId}, ${s.M.id}, ${AS_OF}) AS counts`),
+        ),
+      );
+    const baseline = await withOldSnapshot(handle.db, async () => {
+      await handle.migrate();
+      return read();
+    });
+    const first = await read();
+    const second = await read();
+    for (const result of [baseline, first, second]) expect(result.values).toEqual([{ organizations: 0, reports: 2 }]);
+    const pair = { enabled: first.modelPages, disabled: second.modelPages };
+    recordPressure('迁移前快照释放/同键', {
+      baseline: baseline.modelPages,
+      first: pair.enabled,
+      second: pair.disabled,
+    });
+    assertPageBudget('释放后同键首读与次读', pair, baseline.modelPages);
+  } else await handle.migrate();
 
   expect(await present(), '升级后两张派生表与两个索引都已建').toBe(TABLES.length + INDEXES.length);
   expect(await spanDrift(handle.db, w.tenantId), '存量回填与整租户重算逐行一致').toEqual({ extra: [], missing: [] });
