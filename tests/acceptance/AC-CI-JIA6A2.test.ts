@@ -1,0 +1,76 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
+
+const script = 'scripts/ci/audit-prod.mjs';
+const cwd = mkdtempSync(join(tmpdir(), 'audit-prod-'));
+afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+mkdirSync(join(cwd, 'scripts/ci'), { recursive: true });
+writeFileSync(
+  join(cwd, 'pnpm'),
+  `#!/bin/sh
+[ "$*" = "audit --prod --audit-level=high --json" ] || exit 2
+echo "$REPORT"
+exit "$CODE"
+`,
+  { mode: 0o755 },
+);
+
+function run(allow: unknown[], advisories: unknown[], code = Number(advisories.length > 0)) {
+  writeFileSync(join(cwd, 'scripts/ci/audit-allowlist.json'), JSON.stringify(allow));
+  const REPORT = JSON.stringify({ advisories: { ...advisories }, metadata: { vulnerabilities: {} } });
+  const env = { PATH: cwd, REPORT, CODE: String(code) };
+  return spawnSync(process.execPath, [resolve(script)], { cwd, env, encoding: 'utf8' });
+}
+
+const entry = { id: 'GHSA-2345-6789-cfgh', reason: '上游尚无修复版本', expires: '2099-12-31' };
+const high = { github_advisory_id: entry.id, severity: 'high', patched_versions: '<0.0.0' };
+
+it('CI 独立执行生产依赖审计，扫描异常不能放行', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  expect(ci.split('\n  audit-prod:\n')[1]?.split(/\n  \S/)[0] ?? '').toContain(`run: node ${script}`);
+  expect(run([], []).status).toBe(0);
+  expect(run([], [], 1).status).toBe(1);
+  expect(run([entry], [high], 2).status).toBe(1);
+});
+
+function blocked(message: string) {
+  return { status: 1, stderr: expect.stringContaining(message) };
+}
+
+it('只有精确匹配且无修复版的公告可豁免，不能连带放过其他高危或严重公告', () => {
+  expect(run([entry], [high]).status).toBe(0);
+  expect(run([], [high])).toMatchObject(blocked(entry.id));
+  expect(run([entry], [{ ...high, patched_versions: '>=2' }])).toMatchObject(blocked(entry.id));
+  const other = { github_advisory_id: 'GHSA-2345-6789-cfgj', severity: 'critical' };
+  expect(run([entry], [high, other])).toMatchObject(blocked(other.github_advisory_id));
+});
+
+it.each([{ reason: ' ' }, { expires: '2000-01-01' }, { expires: '2099-02-29' }, { id: '*' }])(
+  '无命中也校验白名单 %j',
+  (invalid) => expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
+);
+
+const inspector = vi.hoisted(() => vi.fn());
+vi.mock('node:inspector', () => ({ url: inspector }));
+vi.mock('../../apps/api/src/app.js', () => ({ createApp: vi.fn() }));
+vi.mock('../../apps/api/src/modules/survey360/export-runtime.js', () => ({
+  exportStartupCheck: () => Promise.reject(new Error('进入字体检查')),
+}));
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+it.each([
+  ['production', '0.0.0.0', '调试监听'],
+  [undefined, '[::]', '调试监听'],
+  ['development', '0.0.0.0', '进入字体检查'],
+  ['production', '127.0.0.1', '进入字体检查'],
+  ['production', undefined, '进入字体检查'],
+] as const)('启动时按实际调试监听检查 %s / %s', async (env, host, expected) => {
+  vi.resetModules();
+  vi.stubEnv('NODE_ENV', env);
+  inspector.mockReturnValue(host && `ws://${host}:9229/test`);
+  await expect(import('../../apps/api/src/server.js')).rejects.toThrow(expected);
+});
