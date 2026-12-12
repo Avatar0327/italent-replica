@@ -90,8 +90,8 @@ it('AC-OA-08：拒绝非法枚举、缺失或混用的基线、目标引用冲�
   const { w, insert, add, refs, otherId } = await fixture('oa-pt-check');
   const record = await w.seedPartTime();
   const end = { operation: 2, part_time_record_id: record, base_record_revision: 1 };
+  expect(await insert({ ...end, ...add, operation: 4 })).toMatch(/^23514 org_adjustment_part_time_operation\b/);
   for (const row of [
-    { ...add, operation: 4 },
     { operation: 1 },
     { ...end, operation: 3 },
     { ...add, seq: 0 },
