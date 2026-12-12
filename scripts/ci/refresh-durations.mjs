@@ -117,7 +117,10 @@ export function formatDurations(kind, sources, files) {
  * 清理自己也可能失败（如 EROFS）：只追加一行报告，仍原样抛出首次错误，不让清理异常掩盖原因。
  */
 export function writeFileAtomic(target, text) {
-  const tmp = path.join(path.dirname(target), `.refresh-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
+  // 父路径取 target 去掉最后一段文件名后的原样前缀，不用 path.join / dirname：它们会在文件系统解析符号链接前折叠 ..，
+  // 临时文件就会落到别的目录；原样前缀与 renameSync 看到的是同一条路径，保证同目录原子替换
+  const prefix = target.slice(0, target.length - path.basename(target).length);
+  const tmp = `${prefix}.refresh-${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, text);
     renameSync(tmp, target);
