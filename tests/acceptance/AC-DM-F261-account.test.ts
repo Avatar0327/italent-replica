@@ -56,7 +56,8 @@ describe('F-261 默认生效与账号关联', () => {
     await x.db.execute(sql`CREATE TRIGGER f704_settle BEFORE INSERT ON audit_events FOR EACH ROW
       WHEN (NEW.action = 'employment.exit_account.task' AND NEW.after->>'status' = 'disabled')
       EXECUTE FUNCTION f704_settle()`);
-    const task = (id: string) => x.sqlRows(sql`SELECT status FROM exit_account_tasks
+    const task = (id: string) =>
+      x.sqlRows(sql`SELECT status FROM exit_account_tasks
       WHERE tenant_id=${x.session.tenant.id} AND business_id=${id}::uuid`);
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let leave;
