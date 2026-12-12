@@ -15,6 +15,7 @@ import {
   type Db,
   insertCommandFailure,
   pgErrorCode,
+  storageLogCode,
   type Tx,
   withTenant,
 } from '@italent/db';
@@ -83,7 +84,11 @@ export type AuditFallbackRecord = CommandFailureInput & {
 };
 
 let fallbackSink: (record: AuditFallbackRecord) => void = (record) => {
-  const { outcome, storageError } = record;
+  const { outcome } = record;
+  const storageError =
+    record.storageError === 'CONNECTION_LOST'
+      ? record.storageError
+      : (storageLogCode({ code: record.storageError }) ?? 'UNKNOWN');
   const errorCode = errorLogCode({ code: record.errorCode });
   console.error(JSON.stringify({ type: 'audit.command_failure.fallback', outcome, errorCode, storageError }));
 };

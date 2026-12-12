@@ -14,8 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import { withTransactionTenantScope } from './after-commit.js';
 import type { Db } from './client.js';
 import { insertAuditEvent } from './audit.js';
-import { classifyCommandFailure, type CommandFailure, type CommandPhase, connectionCode } from './command-failure.js';
-import { pgErrorCode } from './pg-error.js';
+import { classifyCommandFailure, type CommandFailure, type CommandPhase, storageLogCode } from './command-failure.js';
 import { platformAuditEvents, platformCommandFailures, platformCommandLedger } from './schema/index.js';
 import { APP_ROLE, isUuid, type Tx, withPlatform } from './tenant-context.js';
 
@@ -168,8 +167,8 @@ async function recordPlatformFailure(
       JSON.stringify({
         type: 'audit.platform_command_failure.fallback',
         outcome: failure.outcome,
-        errorCode: pgErrorCode(original) ?? connectionCode(original) ?? 'INTERNAL_ERROR',
-        storageError: pgErrorCode(storageError) ?? connectionCode(storageError) ?? 'UNKNOWN',
+        errorCode: storageLogCode(original) ?? 'INTERNAL_ERROR',
+        storageError: storageLogCode(storageError) ?? 'UNKNOWN',
       }),
     );
   }

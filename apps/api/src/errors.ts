@@ -1,4 +1,4 @@
-import { connectionCode, IdempotencyConflictError, pgErrorCode, RevisionConflictError } from '@italent/db';
+import { IdempotencyConflictError, RevisionConflictError, storageLogCode } from '@italent/db';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
@@ -97,7 +97,7 @@ export function errorResponse(c: Context, code: ErrorCode, message: string, deta
 export function errorLogCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && Object.hasOwn(ERROR_STATUS, code)) return code;
-  return pgErrorCode(error) ?? connectionCode(error) ?? 'INTERNAL_ERROR';
+  return storageLogCode(error) ?? 'INTERNAL_ERROR';
 }
 
 export function logErrorCode(error: unknown): void {
