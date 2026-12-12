@@ -34,6 +34,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/permission/admins.ts#getAdmin': ['#loadAdmin', '#viewOf'],
   'apps/api/src/modules/permission/admins.ts#grantableSetsOf': [
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'packages/domain/src/permission/admin-roles.ts#isAdminRole',
   ],
   'apps/api/src/modules/permission/admins.ts#listAdmins': [
@@ -49,9 +50,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/tenant-users.ts#userLabels',
   ],
   'apps/api/src/modules/permission/admins.ts#lockAdminActor': [
+    '#lockAdminRecords',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
+  ],
+  'apps/api/src/modules/permission/admins.ts#lockAdminRecords': [
     'apps/api/src/advisory-lock.ts#advisoryLock',
     'apps/api/src/advisory-lock.ts#asUuid',
-    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/permission/admins.ts#revokeAdmin': [
     '#loadAdmin',
@@ -71,6 +75,7 @@ export const GRAPH: Graph = {
     '#assertContractConfigurationGrant',
     '#grantableSetsOf',
     '#loadAdmin',
+    '#lockAdminActor',
     '#viewOf',
     '#writeGrantableSets',
     'apps/api/src/modules/permission/audit.ts#audit',
