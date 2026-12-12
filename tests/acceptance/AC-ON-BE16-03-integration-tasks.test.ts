@@ -219,7 +219,7 @@ it('普通无办理人时保留未完成任务，不授予他人办理权并记�
   expect((await fixture.api.request('GET', `${mine}/tasks/${task!.id}`, fixture.as)).status).toBe(404);
 });
 
-it('按有效组织角色、职位、职务和身份逐任务分派，并过滤本人不可见任务', async () => {
+it('AC-ON-BE16-03 按有效组织角色、职位、职务和身份分派，过滤本人不可见任务，撤权后按可见字段分页', async () => {
   const fixture = await world(database, 'be16-3a-selectors');
   const job = async (kind: string, body: object) => {
     const response = await fixture.api.request('POST', `/api/tenant/job/${kind}`, {
