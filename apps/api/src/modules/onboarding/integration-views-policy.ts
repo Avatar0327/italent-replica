@@ -64,17 +64,22 @@ function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[
 }
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 
-function settingDisclosure(keys: readonly string[], scope: ScopePolicy) {
+function settingDisclosure(keys: readonly string[], scope: ScopePolicy, guard = 'onboarding.planSettings') {
   return object({
     object: SCHEME_SETTINGS,
     operation: 'view',
     button: viewButton,
     scope,
     fields: fixed(keys, DEC, SCHEME_SETTINGS),
-    guards: ['onboarding.planSettings'], // other_settings 只控制配置披露，不是计划详情的准入条件。
+    guards: [guard], // other_settings 只控制配置披露。
   });
 }
 
+const reminder = settingDisclosure(
+  SCHEME_FIELDS,
+  listScope('onboarding.reminderVisibleSql'),
+  'onboarding.canViewReminder',
+);
 const employeeDisplay = object({
   object: EMPLOYEE_OBJECT,
   operation: 'view',
@@ -84,13 +89,13 @@ const employeeDisplay = object({
 });
 
 export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
-  'GET /views': all(carriers(counts, listed), counts),
+  'GET /views': all(carriers(counts, listed), counts, { optional: { reminder } }),
   'GET /views/:view': all(
     carriers(page, listed),
     projector('onboarding.projectViewRow', 'onboarding.integrationViews'),
     {
       invalidId: BAD_REQUEST,
-      optional: { ...rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']), employeeDisplay },
+      optional: { ...rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']), employeeDisplay, reminder },
     },
   ),
   'GET /plans/:id': all(carriers(detail, point), detail, {

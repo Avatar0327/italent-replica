@@ -7,6 +7,7 @@ import type { SQL } from 'drizzle-orm';
 import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
 import { personnelHooks } from '../employment/personnel-hooks.js';
 import { rowsOf } from '../employment/record-store.js';
+import { scopeSql, type ModuleScope } from '../permission/module-access.js';
 import { currentRecordSql, planVisibleSql, type PlanScopes } from './integration-views-access.js';
 import { canOrderBy, viewAvailable, type Viewable, type ViewRow } from './integration-views-fields.js';
 
@@ -17,6 +18,7 @@ export const TASK_STATUSES = ['scheduled', 'open', 'completed', 'terminated'] as
 export interface ViewQuery {
   /** 租户业务日 YYYY-MM-DD；到期判断不使用数据库当前日期。 */
   readonly today: string;
+  readonly reminderScope?: ModuleScope | undefined;
   readonly stageKey?: string | undefined;
   readonly status?: (typeof TASK_STATUSES)[number] | undefined;
   readonly dueFrom?: string | undefined;
@@ -66,6 +68,24 @@ function taskFilters(query: ViewQuery): SQL[] {
   ];
 }
 
+/** 与计划详情一致：归档方案仍核当前和发起时的完整范围，空范围不披露。 */
+function reminderVisibleSql(scope?: ModuleScope) {
+  if (!scope) return sql`false`;
+  const frozen = sql`CASE WHEN jsonb_typeof(p.snapshot->'orgIds') = 'array'
+    THEN p.snapshot->'orgIds' ELSE '[]'::jsonb END`;
+  const current = sql`SELECT o.org_id FROM onboarding_integration_scope_orgs o
+    WHERE o.tenant_id = p.tenant_id AND o.scheme_id = p.scheme_id`;
+  const visible = scopeSql(scope, { org: sql`targets.org_id` });
+  return sql`EXISTS (SELECT 1 FROM onboarding_integration_schemes s
+    WHERE s.tenant_id = p.tenant_id AND s.id = p.scheme_id AND EXISTS (${current})
+      AND jsonb_array_length(${frozen}) BETWEEN 1 AND 50
+      AND NOT EXISTS (
+        SELECT 1 FROM (${current} UNION ALL
+          SELECT CASE WHEN audit_is_uuid(value) THEN value::uuid END FROM jsonb_array_elements_text(${frozen})
+        ) targets WHERE targets.org_id IS NULL OR NOT ${visible}
+      ))`;
+}
+
 function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Viewable): Source {
   const tenant = sql`c.tenant_id = ${tenantId}`;
   const today = sql`${query.today}::date`;
@@ -82,12 +102,13 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
         order: sql`p.started_at DESC, p.id`,
       };
     case 'due-soon':
-      // 窗口为截止前 N 天至当日（N = 冻结的有效提醒天数）；提醒关闭（0）只显示当日到期。
+      // F-087〔21〕：配置不可见时固定看租户今日和明日（F-585），列表与两处计数共用此窗口。
       return {
         select: TASK_SELECT,
         from: taskFrom(query.today),
         where: sql`${tenant} AND ${RUNNING} AND t.due_on >= ${today}
-          AND t.due_on <= ${today} + COALESCE(t.reminder_days, 0)`,
+          AND t.due_on <= ${today} + CASE WHEN ${reminderVisibleSql(query.reminderScope)}
+            THEN COALESCE(t.reminder_days, 0) ELSE 1 END`,
         order: taskOrder(viewable),
       };
     case 'overdue':
@@ -165,7 +186,7 @@ export async function countIntegrationViews(
   const counts: Partial<Record<ViewName, number>> = {};
   for (const view of VIEW_NAMES) {
     if (!viewAvailable(view, viewable)) continue;
-    counts[view] = await countView(tx, tenantId, scopes, view, { today: query.today }, viewable);
+    counts[view] = await countView(tx, tenantId, scopes, view, query, viewable);
   }
   return counts;
 }
