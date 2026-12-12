@@ -31,13 +31,19 @@ fs.writeFileSync = (p, data) => {
   real(process.env.FAULT_MARKER, 'fired');
   throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
 };
+// 双故障：FAULT_RM=1 时清理（rmSync）也失败（EROFS）且不真删，临时文件会留在目录里
+if (process.env.FAULT_RM) {
+  fs.rmSync = () => {
+    throw Object.assign(new Error('EROFS: read-only file system, unlink'), { code: 'EROFS' });
+  };
+}
 syncBuiltinESMExports();
 `;
 
-function refresh(logs: string[], opts: { fault?: boolean } = {}) {
+function refresh(logs: string[], opts: { fault?: boolean; rmFault?: boolean; outName?: string } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'refresh-'));
   scratch.push(dir);
-  const out = path.join(dir, 'out.json');
+  const out = path.join(dir, opts.outName ?? 'out.json');
   writeFileSync(out, OLD);
   const paths = logs.map((text, i) => {
     const p = path.join(dir, `log${i}.log`);
@@ -51,7 +57,7 @@ function refresh(logs: string[], opts: { fault?: boolean } = {}) {
   const nodeArgs = opts.fault ? ['--import', pathToFileURL(preload).href] : [];
   const r = spawnSync(process.execPath, [...nodeArgs, SCRIPT, '--kind', 'pglite', '--out', out, ...paths], {
     encoding: 'utf8',
-    env: { ...process.env, FAULT_MARKER: marker },
+    env: { ...process.env, FAULT_MARKER: marker, ...(opts.rmFault ? { FAULT_RM: '1' } : {}) },
   });
   // 预加载与标记文件是测试自己放的，对比目录时不算
   const leftovers = readdirSync(dir)
@@ -59,6 +65,7 @@ function refresh(logs: string[], opts: { fault?: boolean } = {}) {
     .sort();
   return {
     status: r.status,
+    stderr: r.stderr,
     after: readFileSync(out, 'utf8'),
     faultFired: existsSync(marker),
     strayFiles: leftovers.filter((f) => !before.includes(f)),
@@ -169,6 +176,25 @@ describe('Sol r1：平均值精确取整、写盘原子、跳过行同样校验'
     expect(r.faultFired).toBe(true);
     expect(r.status).toBe(1);
     expect(r.after).toBe(OLD);
+    expect(r.strayFiles).toEqual([]);
+  });
+
+  it('双故障：写入 ENOSPC 后清理又 EROFS，CLI 退出 1，报告仍含原始 ENOSPC 与残留临时文件路径，旧表不变', () => {
+    const r = refresh([log(row('tests/a.test.ts', '25ms'), summary(1))], { fault: true, rmFault: true });
+    expect(r.faultFired).toBe(true);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/ENOSPC/);
+    expect(r.strayFiles).toHaveLength(1);
+    expect(r.stderr).toContain(r.strayFiles[0]);
+    expect(r.after).toBe(OLD);
+  });
+
+  it('长目标名：220 字节合法 .json 文件名照常写表，目录无残留（临时名与目标名长度无关）', () => {
+    const outName = `${'x'.repeat(215)}.json`;
+    expect(Buffer.byteLength(outName)).toBe(220);
+    const r = refresh([log(row('tests/a.test.ts', '25ms'), summary(1))], { outName });
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 25 });
     expect(r.strayFiles).toEqual([]);
   });
 
