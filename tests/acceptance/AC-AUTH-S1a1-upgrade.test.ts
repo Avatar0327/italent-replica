@@ -1,6 +1,7 @@
 /**
- * B-01 S1a-1 升级（DEC-913）：在旧结构库上造数后升级。本片只建表，不回填、不建触发器：
- * 升级后六张表为空，升级后新增账号也不会自动出现状态行（初始化与资格触发器同迁移启用，属 S1a-2）。
+ * B-01 S1a-1 升级（DEC-913）：在旧结构库上造数后升级，六张表齐全。
+ * S1a-2 起，初始化回填与资格触发器在后续迁移里启用：账号状态行由回填 / 触发器产生，
+ * 其余五张表（凭据、会话、限流、预留、安全事件）仍然为空。
  */
 import { createUser, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
@@ -16,7 +17,7 @@ const tablesPresent = async () =>
       WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname LIKE 'auth\_%'`),
   )[0]?.n;
 
-it('AC-AUTH-S1a1-09：旧库已有账号，升级后只多出六张空表，不回填、不触发', async () => {
+it('AC-AUTH-S1a1-09：旧库已有账号，升级后多出六张表；除账号状态行（S1a-2 回填）外都是空的', async () => {
   const { db } = database();
   const before = await createUser(
     db,
@@ -29,8 +30,7 @@ it('AC-AUTH-S1a1-09：旧库已有账号，升级后只多出六张空表，不�
 
   expect(await tablesPresent()).toBe(6);
   const counts = rowsOf<{ t: string; n: number }>(
-    await db.execute(sql`SELECT 'state' AS t, count(*)::int AS n FROM auth_account_state
-      UNION ALL SELECT 'credentials', count(*)::int FROM auth_password_credentials
+    await db.execute(sql`SELECT 'credentials' AS t, count(*)::int AS n FROM auth_password_credentials
       UNION ALL SELECT 'sessions', count(*)::int FROM auth_sessions
       UNION ALL SELECT 'events', count(*)::int FROM auth_security_events`),
   );
@@ -40,5 +40,5 @@ it('AC-AUTH-S1a1-09：旧库已有账号，升级后只多出六张空表，不�
     await db.execute(sql`SELECT count(*)::int AS n FROM auth_account_state WHERE user_id IN
       (${before.id}::uuid, ${after.id}::uuid)`),
   );
-  expect(states[0]?.n).toBe(0);
+  expect(states[0]?.n).toBe(2); // 升级前账号由回填产生，升级后账号由触发器产生
 });

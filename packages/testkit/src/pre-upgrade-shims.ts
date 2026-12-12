@@ -182,6 +182,18 @@ export const PRE_UPGRADE_TABLE_SHIMS: readonly PreUpgradeTableShim[] = [
   },
 ];
 
+/**
+ * 函数垫片：当前代码在租户写入口先调用 0262 才创建的取锁函数（B-01 S1a-2，设计 §5.5.3）；旧库临时放一个空实现，
+ * 第一次 migrate 前撤掉，由正式迁移建回。只在库里没有同名函数时放，不覆盖正式函数。
+ */
+const LOCK_FUNCTION_SHIM = 'tenant_lock_account(uuid, boolean)';
+
+async function lockFunctionMissing(handle: DbHandle): Promise<boolean> {
+  const result = await handle.db.execute(sql`SELECT 1 AS present FROM pg_proc WHERE proname = 'tenant_lock_account'`);
+  const rows = Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? []);
+  return rows.length === 0;
+}
+
 const ident = (name: string) => sql.raw(`"${name.replaceAll('"', '""')}"`);
 
 async function existingColumns(handle: DbHandle): Promise<Set<string>> {
@@ -202,7 +214,8 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
   const tables = new Set([...present].map((key) => key.split('.')[0]));
   const added = PRE_UPGRADE_SHIMS.filter((s) => tables.has(s.table) && !present.has(`${s.table}.${s.column}`));
   const addedTables = PRE_UPGRADE_TABLE_SHIMS.filter((s) => !tables.has(s.table));
-  if (!added.length && !addedTables.length) return handle;
+  const lockShim = await lockFunctionMissing(handle);
+  if (!added.length && !addedTables.length && !lockShim) return handle;
   const temporaryOriginSeq = addedTables.some((shim) => shim.table === 'employment_field_origins');
   await handle.db.transaction(async (tx) => {
     if (temporaryOriginSeq) {
@@ -222,6 +235,9 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
     for (const s of added) {
       await tx.execute(sql`ALTER TABLE ${ident(s.table)} ADD COLUMN ${ident(s.column)} ${sql.raw(s.type)}`);
     }
+    if (lockShim)
+      await tx.execute(sql`CREATE FUNCTION tenant_lock_account(p_user uuid, p_exclusive boolean DEFAULT false)
+        RETURNS void LANGUAGE sql AS 'SELECT'`);
   });
   let pending = true;
   return {
@@ -236,6 +252,7 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
             await tx.execute(sql`DROP TABLE ${ident(s.table)}`);
           }
           if (temporaryOriginSeq) await tx.execute(sql`DROP SEQUENCE employment_origin_seq`);
+          if (lockShim) await tx.execute(sql.raw(`DROP FUNCTION ${LOCK_FUNCTION_SHIM}`));
         });
         pending = false;
       }

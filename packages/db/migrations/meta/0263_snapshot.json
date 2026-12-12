@@ -1,6 +1,6 @@
 {
   "id": "bd7a6ddd-d8bd-4255-8fc9-61bcdf5dca58",
-  "prevId": "77fdcdd9-02da-408a-aaff-ee3b7f4a4a1e",
+  "prevId": "9f541460-bbfa-4344-bbff-0078e7e0a72b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1110,6 +1110,10 @@
         "users_status_valid": {
           "name": "users_status_valid",
           "value": "\"users\".\"status\" IN ('active', 'disabled')"
+        },
+        "users_id_not_reserved": {
+          "name": "users_id_not_reserved",
+          "value": "\"users\".\"id\" <> '00000000-0000-0000-0000-000000000000'::uuid"
         }
       },
       "isRLSEnabled": false
