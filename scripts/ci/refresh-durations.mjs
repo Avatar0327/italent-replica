@@ -2,7 +2,8 @@
 // 刷新 scripts/ci/test-durations.<kind>.json（F-716，DEC-1230③）：从 CI 分片日志里读 vitest 的逐文件耗时。
 // 用法与口径见 scripts/ci/README.md。多份日志里同一文件取平均（PG 组把超级用户片与 app_owner 片一起喂进来）。
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // 去掉 ANSI 颜色后的行形如：“<时间戳>  ✓ tests/acceptance/AC-X.test.ts (16 tests) 17101ms”；失败文件以 ❯ / × 起头
@@ -110,14 +111,22 @@ export function formatDurations(kind, sources, files) {
   return `${head.join('\n')}\n${rows.join(',\n')}\n  }\n}\n`;
 }
 
-/** 原子写：先完整写同目录唯一临时文件再 rename 覆盖；任何一步失败都清掉临时文件，旧文件字节不变。 */
+/**
+ * 原子写：先完整写同目录唯一临时文件再 rename 覆盖；任何一步失败都尽力清掉临时文件，旧文件字节不变。
+ * 临时名固定短（.refresh-<pid>-<12 位十六进制>.tmp），与目标名长度无关，避免长目标名拼接后超 255 字节。
+ * 清理自己也可能失败（如 EROFS）：只追加一行报告，仍原样抛出首次错误，不让清理异常掩盖原因。
+ */
 export function writeFileAtomic(target, text) {
-  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = path.join(path.dirname(target), `.refresh-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
   try {
     writeFileSync(tmp, text);
     renameSync(tmp, target);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    try {
+      rmSync(tmp, { force: true });
+    } catch (cleanupErr) {
+      console.error(`::warning::临时文件 ${tmp} 清理失败，需手工删除：${cleanupErr.message}`);
+    }
     throw err;
   }
 }
