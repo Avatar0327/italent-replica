@@ -157,6 +157,7 @@ test('AC-FE-F550 B49 保存的部门撤权后整份作废并提示，不查剩�
   await expect(page.locator('.ant-select-tree-treenode-disabled').getByText(prefix + '祖先')).toBeVisible();
   await page.route(candidatePath, (route) => route.fulfill({ status: 403 }));
   await page.reload();
+  await expect(page.getByText('筛选项暂不可用', { exact: true })).toHaveCount(2);
   await expect(lookup(page, '任职部门运算符')).toBeDisabled();
   await expect(page.getByText(prefix + '祖先')).toHaveCount(0);
   await expect.poll(() => filters.slice(2)).toEqual([null, null]);

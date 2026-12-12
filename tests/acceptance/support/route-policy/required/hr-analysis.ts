@@ -209,7 +209,7 @@ const availability = ([branch, object]: readonly [string, string]): Obligation =
   ],
 });
 
-// DEC-961：查询参数选中一个分析对象，只判该对象的查看权。
+// DEC-961：查询参数选择分析对象。DEC-1161 看板按同对象范围裁剪。
 const CANDIDATES = 'GET /api/tenant/analytics/organization-candidates';
 const CANDIDATE_SOURCE = `${M}/analytics/organization-candidates.ts`;
 const CANDIDATE_ROUTE = `${CANDIDATE_SOURCE}#route:${CANDIDATES}`;
@@ -225,9 +225,15 @@ const candidateObjects = [
 ];
 const candidateView: Obligation = {
   perm: `obj:{${candidateObjects.map((object) => `TenantBase.${object}`).join(',')}}:view`,
-  need: NONE,
-  facts: ['object:objectContext'],
+  need: list('hrAnalysis.organizationCandidates'),
+  facts: ['object:objectContext', 'scope:requestScope', 'scope:scopeSql'],
   at: [
+    {
+      role: 'scope',
+      unit: CANDIDATE_ROUTE,
+      anchor: 'await requestScope(c, deps, ctx, ANALYSIS_CANDIDATE_OBJECTS[object])',
+    },
+    { role: 'scope', unit: `${CANDIDATE_SOURCE}#readOrganizationCandidates`, anchor: 'const allowed = scopeSql(' },
     {
       role: 'call',
       unit: CANDIDATE_ROUTE,

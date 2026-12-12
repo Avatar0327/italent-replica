@@ -92,8 +92,8 @@ export const HR_ANALYSIS_POLICIES = defineTable('hr-analysis', {
     object: { from: 'query', path: 'object', map: ANALYSIS_CANDIDATE_OBJECTS },
     operation: 'view',
     button: noButton('DEC-961：按指定分析对象的查看权'),
-    scope: noScope('DEC-763④ / DEC-810②：候选为租户内完整行政树，统计范围由各分析接口判定'),
-    fields: fixed(['items'], 'DEC-961：items 每项仅有 id、name、parentId、enabled'),
+    scope: listScope('hrAnalysis.organizationCandidates'),
+    fields: fixed(['items', 'parents'], 'DEC-1161：看板按范围，祖先仅 ID、名称和禁选标记；报表沿用 DEC-810②'),
   }),
   // F-465a 报表目录：只返回报表元数据与按各自对象查看权算出的可用性，不含业务数据
   [`GET ${REPORTS}`]: member('报表目录只含元数据，可用性按调用方对象查看权标注', noFields('目录元数据，不是业务字段'), {
