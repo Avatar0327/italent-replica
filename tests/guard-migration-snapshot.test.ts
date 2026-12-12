@@ -1,6 +1,6 @@
 /**
  * CI 守卫（AGENTS.md §1 迁移规则）：手写迁移不能让 drizzle 元数据与真实库结构脱节。
- * 1. 用 drizzle-kit 按最新快照在临时 schema 里建一套表，与跑完全部迁移的 public 逐项比对
+ * 1. 用 drizzle-kit 按最新快照在临时 schema 里重建每个已登记的命名空间，与跑完全部迁移的结构逐项比对
  *    列（类型、可空、默认值）、主键 / 唯一 / 外键 / 检查约束定义、索引定义——两边都由 PostgreSQL
  *    规范化输出，名字相同但定义不同也能查出；否则下次 db:generate 会重复建、错改或删不存在的对象；
  * 2. journal 的 when 必须严格递增，否则 drizzle 迁移器会跳过时间戳倒挂的迁移。
@@ -60,9 +60,9 @@ function deferredUniqueStatements(statements: string[]): string[] {
 }
 
 /** 某个 schema 下全部表的结构，按 PostgreSQL 规范化文本输出；EXCLUDE 约束及其索引不在快照里，不计入。 */
-async function structureOf(tx: Tx, schema: string): Promise<string[]> {
-  // public 留在路径里，函数引用两边才都输出为不带 schema 的形式
-  await tx.execute(sql.raw(`SET LOCAL search_path = ${schema}, public`));
+async function structureOf(tx: Tx, schema: string, shared = 'public'): Promise<string[]> {
+  // 比对侧优先解析各自的 public 表，默认值引用的原始函数仍从 public 解析。
+  await tx.execute(sql`SET LOCAL search_path = ${sql.identifier(schema)}, ${sql.identifier(shared)}, public`);
   const rows = rowsOf<{ o: string }>(
     await tx.execute(sql`
       SELECT 'column ' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
@@ -92,10 +92,26 @@ async function structureOf(tx: Tx, schema: string): Promise<string[]> {
   return rows.map((r) => r.o).sort();
 }
 
+const layout = latestSnapshot();
+const shadowSchemas = Object.keys(layout.schemas).map((name, index) => ({
+  name,
+  shadow: `${SNAPSHOT_SCHEMA}_${index}`,
+}));
+
 let expected: Promise<string[]> | undefined;
 /** 最新快照对应的建表语句（F-501：快照文件在进程内不变，几条用例共用一份，不重复生成）。 */
 function expectedStatements(): Promise<string[]> {
-  return (expected ??= generateMigration(generateDrizzleJson({}), latestSnapshot()).then(deferredUniqueStatements));
+  return (expected ??= generateMigration(generateDrizzleJson({}), layout).then(deferredUniqueStatements));
+}
+
+function moveToShadow(statement: string) {
+  let result = statement.replaceAll('"public".', `"${SNAPSHOT_SCHEMA}".`);
+  for (const { name, shadow } of shadowSchemas) {
+    result = result
+      .replaceAll(`"${name}".`, `"${shadow}".`)
+      .replace(`CREATE SCHEMA "${name}"`, `CREATE SCHEMA "${shadow}"`);
+  }
+  return result;
 }
 
 /** 在一个事务里比对后整体回滚；mutate 用于证明守卫本身有效。 */
@@ -104,20 +120,20 @@ async function structureDiff(mutate?: (tx: Tx) => Promise<void>) {
   return testDb()
     .db.transaction(async (tx) => {
       await mutate?.(tx);
-      await tx.execute(sql.raw(`CREATE SCHEMA ${SNAPSHOT_SCHEMA}`));
-      // 快照建表引用的函数（如 is_valid_iana_timezone）仍在 public，按 search_path 解析
-      await tx.execute(sql.raw(`SET LOCAL search_path = ${SNAPSHOT_SCHEMA}, public`));
-      for (const statement of statements) {
-        await tx.execute(sql.raw(statement.replaceAll('"public".', `"${SNAPSHOT_SCHEMA}".`)));
+      await tx.execute(sql`CREATE SCHEMA ${sql.identifier(SNAPSHOT_SCHEMA)}`);
+      // 快照建表引用的函数（如 is_valid_iana_timezone）仍在 public，按 search_path 解析。
+      await tx.execute(sql`SET LOCAL search_path = ${sql.identifier(SNAPSHOT_SCHEMA)}, public`);
+      for (const statement of statements) await tx.execute(sql.raw(moveToShadow(statement)));
+
+      const onlyInDatabase: string[] = [];
+      const onlyInSnapshot: string[] = [];
+      for (const { name, shadow } of [{ name: 'public', shadow: SNAPSHOT_SCHEMA }, ...shadowSchemas]) {
+        const database = await structureOf(tx, name);
+        const snapshot = await structureOf(tx, shadow, SNAPSHOT_SCHEMA);
+        onlyInDatabase.push(...database.filter((row) => !snapshot.includes(row)));
+        onlyInSnapshot.push(...snapshot.filter((row) => !database.includes(row)));
       }
-      const database = await structureOf(tx, 'public');
-      const snapshot = await structureOf(tx, SNAPSHOT_SCHEMA);
-      throw Object.assign(new Error('rollback'), {
-        diff: {
-          onlyInDatabase: database.filter((o) => !snapshot.includes(o)),
-          onlyInSnapshot: snapshot.filter((o) => !database.includes(o)),
-        },
-      });
+      throw Object.assign(new Error('rollback'), { diff: { onlyInDatabase, onlyInSnapshot } });
     })
     .catch((e: { diff?: { onlyInDatabase: string[]; onlyInSnapshot: string[] } }) => {
       if (!e.diff) throw e;
@@ -140,6 +156,14 @@ describe('守卫：迁移后的库结构与 drizzle 最新快照一致', () => {
       'index tenants guard_canary CREATE USING btree (name)',
     ]);
     expect(diff.onlyInSnapshot).toEqual(['column tenants.name text NOT NULL']);
+  });
+
+  it('F-648 私有 schema 的差异参与比对，和 public 一起回滚', async () => {
+    const diff = await structureDiff(async (tx) => {
+      await tx.execute(sql`CREATE INDEX guard_private_canary ON f648_relation.objects (object_id)`);
+    });
+    expect(diff.onlyInDatabase).toEqual(['index objects guard_private_canary CREATE USING btree (object_id)']);
+    expect(diff.onlyInSnapshot).toEqual([]);
   });
 
   it('journal 的 when 严格递增（已知历史例外除外）', () => {

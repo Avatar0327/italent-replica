@@ -56,3 +56,5 @@ export * from './onboarding-integration-mentor-relations.js';
 export * from './onboarding-integration-schemes.js';
 export * from './onboarding-preparation.js';
 export * from './auth.js';
+
+export * from './manager-relation.js';

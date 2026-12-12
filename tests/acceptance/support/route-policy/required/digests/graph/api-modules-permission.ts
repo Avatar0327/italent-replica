@@ -357,12 +357,22 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentity': [
+    '#managerIdentityOf',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
-    'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
+  ],
+  'apps/api/src/modules/permission/manager-identity.ts#managerIdentityOf': [
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/permission/manager-identity.ts#managerIdentityWithOrgs': [
     '#managerIdentity',
     'apps/api/src/modules/permission/scope-hierarchy.ts#expandScopeOrgSet',
+  ],
+  'apps/api/src/modules/permission/manager-identity.ts#managerProfileId': [
+    '#MANAGER_PROFILE_CODE',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
+  ],
+  'apps/api/src/modules/permission/manager-identity.ts#managerRelationCounts': [
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction': ['#providers'],
   'apps/api/src/modules/permission/module-access.ts#editableModuleFields': [
@@ -933,6 +943,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/manager-identity.ts#MANAGER_PROFILE_CODE',
     'apps/api/src/modules/permission/manager-identity.ts#defaultManagerPermissions',
     'apps/api/src/modules/permission/manager-identity.ts#managerIdentity',
+    'apps/api/src/modules/permission/manager-identity.ts#managerProfileId',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/modules/permission/sets.ts#objectPermissionSets',
     'apps/api/src/modules/permission/sets.ts#permissionSet',

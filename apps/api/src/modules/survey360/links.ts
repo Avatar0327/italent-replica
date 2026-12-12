@@ -68,6 +68,23 @@ export interface IssuedLink {
   readonly credentialPending: boolean;
 }
 
+/**
+ * 确认链接签发时确认人挂接的快照（F-648，DEC-1188）：账号 ID、账号侧挂接版本，以及 360 人员自己的挂接版本
+ * （survey360_people.binding_revision，employee_id 每变一次加一）——管理员把同一人员改挂到别的员工再改回来，
+ * 账号侧挂接行没动，只有这个版本会变，旧链接因此对不上。人员已挂接员工且员工绑定了账号才有快照；
+ * 签发时没有挂接（含挂接事务尚未提交）则为空，读取时按“无账号”处理（fail-closed）。
+ */
+async function bindingSnapshot(tx: Tx, tenantId: string, personId: string) {
+  const [bound] = rows<{ user_id: string; revision: number; binding_revision: number }>(
+    await tx.execute(sql`SELECT l.user_id, l.revision, c.binding_revision FROM survey360_people c
+      JOIN permission_user_person_links l ON l.tenant_id = c.tenant_id AND l.employee_id = c.employee_id
+      WHERE c.tenant_id = ${tenantId}::uuid AND c.id = ${personId}::uuid`),
+  );
+  return bound
+    ? { userId: bound.user_id, revision: Number(bound.revision), personBinding: Number(bound.binding_revision) }
+    : undefined;
+}
+
 async function issue(
   tx: Tx,
   ctx: LinkContext,
@@ -85,6 +102,7 @@ async function issue(
   const token = randomBytes(32).toString('base64url');
   const linkId = randomUUID();
   const outboxId = randomUUID();
+  const snapshot = input.kind === 'confirm' ? await bindingSnapshot(tx, ctx.tenantId, input.person.id) : undefined;
   await tx.insert(survey360Links).values({
     id: linkId,
     tenantId: ctx.tenantId,
@@ -95,6 +113,9 @@ async function issue(
     tokenHash: hashToken(token),
     lastSentAt: ctx.now,
     credentialState: credentialPending ? 'pending' : 'none',
+    issuedAccountId: snapshot?.userId ?? null,
+    issuedBindingRevision: snapshot?.revision ?? null,
+    issuedPersonBinding: snapshot?.personBinding ?? null,
   });
   await tx.insert(survey360Outbox).values({
     id: outboxId,

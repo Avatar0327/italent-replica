@@ -30,11 +30,16 @@ export interface DbHandle {
  * applicationName：写进连接的 application_name（pg_stat_activity 可见）。API 与后台进程设为 `italent-api:<版本>`，
  * F-082 的部署检查脚本据此确认目标库上已没有应用连接（契约 §6.5，DEC-386）。
  */
-export function createPgDb(url: string, options: { max?: number; applicationName?: string } = {}): DbHandle {
+export function createPgDb(
+  url: string,
+  options: { max?: number; applicationName?: string; onNotice?: (message: string) => void } = {},
+): DbHandle {
   const client = guardTransactions(
     postgres(url, {
       max: options.max ?? 10,
-      onnotice: () => undefined,
+      onnotice: (notice) => {
+        if (notice.message !== undefined) options.onNotice?.(notice.message);
+      },
       ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
     }),
   );

@@ -3751,7 +3751,14 @@
         }
       },
       "module": "survey360-link",
-      "primitives": {}
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/survey360/link/tasks/:relationId/questionnaires/:questionnaireId": {
       "edge": {

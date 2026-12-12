@@ -70,6 +70,11 @@ export const survey360People = pgTable(
     employeeId: uuid('employee_id'),
     /** 换挂前的员工 ID（原站 OldUserId）；变化明细见关联日志。 */
     previousEmployeeId: uuid('previous_employee_id'),
+    /**
+     * 挂接版本（F-648 第 4 轮，DEC-1188）：employee_id 每变化一次加一，由触发器维护（任何写入路径都算，不靠业务代码记得）；
+     * 与 revision 分开——编辑姓名、职务等不动它。确认链接签发时记下它，读取时比对，改挂再改回也对不上。
+     */
+    bindingRevision: integer('binding_revision').notNull().default(0),
     /** 同步后邮箱锁定，360 端不可改（DEC-030 ③）。 */
     emailLocked: boolean('email_locked').notNull().default(false),
     source: text('source').notNull(),
@@ -581,6 +586,14 @@ export const survey360Links = pgTable(
     credentialClaimedAt: at('credential_claimed_at'),
     credentialAttempts: integer('credential_attempts').notNull().default(0),
     credentialError: text('credential_error'),
+    /**
+     * 确认链接签发时确认人挂接的快照（F-648，DEC-1188）：账号 ID、账号侧挂接版本、360 人员的挂接版本
+     * （survey360_people.binding_revision，第 4 轮）；读取时三项与当前挂接逐项比对，
+     * 为空（签发时未挂接、迁移前已发出）或对不上一律按“无账号”处理，不再靠两张表的时间先后推断。
+     */
+    issuedAccountId: uuid('issued_account_id'),
+    issuedBindingRevision: integer('issued_binding_revision'),
+    issuedPersonBinding: integer('issued_person_binding'),
   },
   (t) => [
     unique('survey360_links_tenant_id').on(t.tenantId, t.id),
