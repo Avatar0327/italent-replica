@@ -86,7 +86,7 @@ it('AC-OA-08：新增无基线，结束、转移存兼职记录及业务头版�
   expect(await insert(add)).toMatch(/^23505/);
 });
 
-it('拒绝非法枚举、缺失或混用的基线、目标引用冲突和错误的员工归属', async () => {
+it('AC-OA-08：拒绝非法枚举、缺失或混用的基线、目标引用冲突和错误的员工归属', async () => {
   const { w, insert, add, refs, otherId } = await fixture('oa-pt-check');
   const record = await w.seedPartTime();
   const end = { operation: 2, part_time_record_id: record, base_record_revision: 1 };
@@ -118,7 +118,7 @@ it('拒绝非法枚举、缺失或混用的基线、目标引用冲突和错误�
     expect(await insert({ ...row, adjustment_id: otherId })).toMatch(/^23503/);
 });
 
-it('强制 RLS，其他租户看不到也不能代写，不接受外租户员工或部门', async () => {
+it('AC-OA-08：强制 RLS，其他租户看不到也不能代写，不接受外租户员工或部门', async () => {
   const { w, insert, add, read } = await fixture('oa-pt-scope');
   const other = await partTimeWorld(w.db, 'oa-pt-other');
   expect(
