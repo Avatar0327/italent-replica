@@ -3,10 +3,10 @@
  * 全部走 CLI：断言退出码非 0 且旧 JSON 逐字节保留（写表必须在全部校验之后）。
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { SKIPPED_MS, mergeSamples, parseVitestLog } from '../scripts/ci/refresh-durations.mjs';
 
@@ -21,7 +21,20 @@ const row = (file: string, dur: string) => `${TS}  \u001b[32m✓\u001b[39m ${fil
 const summary = (n: number) => `${TS}  Test Files  ${n} passed (${n})`;
 const log = (...lines: string[]) => lines.join('\n');
 
-function refresh(...logs: string[]) {
+// 写盘故障注入：只在测试进程外的子进程里用 --import 预加载补丁，生产脚本与真实 CLI 路径不变。
+// 补丁让 fs.writeFileSync 先写下 12 字节再抛 ENOSPC（模拟写到一半磁盘满），并留标记文件证明故障确实触发。
+const FAULT_PRELOAD = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const real = fs.writeFileSync;
+fs.writeFileSync = (p, data) => {
+  real(p, String(data).slice(0, 12));
+  real(process.env.FAULT_MARKER, 'fired');
+  throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+};
+syncBuiltinESMExports();
+`;
+
+function refresh(logs: string[], opts: { fault?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'refresh-'));
   scratch.push(dir);
   const out = path.join(dir, 'out.json');
@@ -31,19 +44,36 @@ function refresh(...logs: string[]) {
     writeFileSync(p, text);
     return p;
   });
-  const r = spawnSync(process.execPath, [SCRIPT, '--kind', 'pglite', '--out', out, ...paths], { encoding: 'utf8' });
-  return { status: r.status, after: readFileSync(out, 'utf8') };
+  const before = readdirSync(dir).sort();
+  const marker = path.join(dir, 'fault.marker');
+  const preload = path.join(dir, 'fault-preload.mjs');
+  if (opts.fault) writeFileSync(preload, FAULT_PRELOAD);
+  const nodeArgs = opts.fault ? ['--import', pathToFileURL(preload).href] : [];
+  const r = spawnSync(process.execPath, [...nodeArgs, SCRIPT, '--kind', 'pglite', '--out', out, ...paths], {
+    encoding: 'utf8',
+    env: { ...process.env, FAULT_MARKER: marker },
+  });
+  // 预加载与标记文件是测试自己放的，对比目录时不算
+  const leftovers = readdirSync(dir)
+    .filter((f) => f !== 'fault.marker' && f !== 'fault-preload.mjs')
+    .sort();
+  return {
+    status: r.status,
+    after: readFileSync(out, 'utf8'),
+    faultFired: existsSync(marker),
+    strayFiles: leftovers.filter((f) => !before.includes(f)),
+  };
 }
 
 function expectRejected(r: ReturnType<typeof refresh>) {
-  expect(r.status).not.toBe(0);
+  expect(r.status).toBe(1);
   expect(r.after).toBe(OLD);
 }
 
 describe('对照：合法日志照常写表', () => {
   it('普通行与 --logHeapUsage 的 “N MB heap used” 后缀都能解析', () => {
     const heap = `${row('tests/a.test.ts', '375ms')} 85 MB heap used`;
-    const r = refresh(log(heap, row('tests/b.test.ts', '20ms'), summary(2)));
+    const r = refresh([log(heap, row('tests/b.test.ts', '20ms'), summary(2))]);
     expect(r.status).toBe(0);
     expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 375, 'tests/b.test.ts': 20 });
   });
@@ -73,11 +103,11 @@ describe('日志格式漂移：退出非 0，旧 JSON 逐字节保留', () => {
     ['缺 Test Files 汇总', log(row('tests/a.test.ts', '375ms'))],
     ['路径越界', log(row('../outside/x.test.ts', '5ms'), summary(1))],
     ['汇总数对不上', log(row('tests/a.test.ts', '375ms'), summary(2))],
-  ])('%s', (_label, text) => expectRejected(refresh(text)));
+  ])('%s', (_label, text) => expectRejected(refresh([text])));
 
   it('多份日志只要一份漂移就整体失败', () => {
     expectRejected(
-      refresh(log(row('tests/a.test.ts', '5ms'), summary(1)), log(row('tests/c.test.ts', '1.25s'), summary(1))),
+      refresh([log(row('tests/a.test.ts', '5ms'), summary(1)), log(row('tests/c.test.ts', '1.25s'), summary(1))]),
     );
   });
 });
@@ -88,19 +118,19 @@ describe('耗时必须是完整匹配的非负安全整数（汇总数仍吻合�
     ['超出安全整数 9007199254740993ms', '9007199254740993ms'],
     ['309 位数字加 ms（会变成 Infinity）', `${'9'.repeat(309)}ms`],
   ])('%s', (_label, dur) => {
-    expectRejected(refresh(log(row('tests/a.test.ts', dur), row('tests/b.test.ts', '20ms'), summary(2))));
+    expectRejected(refresh([log(row('tests/a.test.ts', dur), row('tests/b.test.ts', '20ms'), summary(2))]));
   });
 
   it('同一文件多行累加后超出安全整数', () => {
-    expectRejected(refresh(log(row('tests/a.test.ts', MAX), row('tests/a.test.ts', MAX), summary(1))));
+    expectRejected(refresh([log(row('tests/a.test.ts', MAX), row('tests/a.test.ts', MAX), summary(1))]));
   });
 
   it('多份日志求和超出安全整数', () => {
-    expectRejected(refresh(...[1, 2, 3].map(() => log(row('tests/a.test.ts', MAX), summary(1)))));
+    expectRejected(refresh([1, 2, 3].map(() => log(row('tests/a.test.ts', MAX), summary(1)))));
   });
 
   it('同一文件先合法 25ms 再非法 375ms/s，汇总数仍吻合（Sol r3 P2）', () => {
-    expectRejected(refresh(log(row('tests/a.test.ts', '25ms'), row('tests/a.test.ts', '375ms/s'), summary(1))));
+    expectRejected(refresh([log(row('tests/a.test.ts', '25ms'), row('tests/a.test.ts', '375ms/s'), summary(1))]));
   });
 
   it('同一文件先非法再合法、中间夹别的文件，同样失败', () => {
@@ -110,10 +140,40 @@ describe('耗时必须是完整匹配的非负安全整数（汇总数仍吻合�
       row('tests/a.test.ts', '25ms'),
       summary(2),
     );
-    expectRejected(refresh(text));
+    expectRejected(refresh([text]));
   });
 
   it('结果行没有耗时部分也算形状像结果行，直接报错', () => {
-    expectRejected(refresh(log(row('tests/a.test.ts', '25ms'), `${TS}  ❯ tests/a.test.ts (0 test)`, summary(1))));
+    expectRejected(refresh([log(row('tests/a.test.ts', '25ms'), `${TS}  ❯ tests/a.test.ts (0 test)`, summary(1))]));
+  });
+});
+
+describe('Sol r1：平均值精确取整、写盘原子、跳过行同样校验', () => {
+  it('三份日志 …330 / …330 / …331 的平均是 …330（浮点除法会多写 1ms）', () => {
+    const base = 3002399751580330;
+    const logs = [base, base, base + 1].map((ms) => log(row('tests/a.test.ts', `${ms}ms`), summary(1)));
+    const r = refresh(logs);
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': base });
+  });
+
+  it('恰好一半时仍向上取整（与旧口径一致）', () => {
+    expect(mergeSamples([{ 'tests/a.test.ts': 1 }, { 'tests/a.test.ts': 2 }])).toEqual({ 'tests/a.test.ts': 2 });
+    expect(mergeSamples([{ 'tests/a.test.ts': 4 }, { 'tests/a.test.ts': 4 }, { 'tests/a.test.ts': 5 }])).toEqual({
+      'tests/a.test.ts': 4,
+    });
+  });
+
+  it('写到一半磁盘满：退出 1，旧表逐字节不变，不留临时文件', () => {
+    const r = refresh([log(row('tests/a.test.ts', '25ms'), summary(1))], { fault: true });
+    expect(r.faultFired).toBe(true);
+    expect(r.status).toBe(1);
+    expect(r.after).toBe(OLD);
+    expect(r.strayFiles).toEqual([]);
+  });
+
+  it('跳过行也在累加点校验：同文件先 MAX 再跳过行（+100ms）直接报错', () => {
+    const text = log(row('tests/a.test.ts', MAX), `${TS}  ↓ tests/a.test.ts (13 tests | 13 skipped)`);
+    expect(() => parseVitestLog(text)).toThrow(/不是非负安全整数/);
   });
 });
