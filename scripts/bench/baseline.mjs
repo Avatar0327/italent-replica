@@ -98,7 +98,9 @@ async function writes({ w, orgs, staff, ids }, measure) {
   });
   await measure('组织调整', 5, async (time, i) => {
     const { id, itemIds } = await w.approved([w.a], [rename(orgs[i], { addEmployment: true })]);
-    const run = await time(() => w.run());
+    // 固定业务时钟下，同一进程应沿用执行权令牌（R2-T08 §7.2）。
+    const run = await time(() => w.run({ holderToken: 'bench' }));
+    assert(run.claimed && !run.stopped, run.stopped ?? '未领到执行权');
     assert.deepEqual(run.completed, [id]);
     const row = (await w.outcomes(id)).get(itemIds[0]);
     assert.deepEqual([row.execution_result, row.employment_done, row.employment_failed], [1, 100, 0]);
