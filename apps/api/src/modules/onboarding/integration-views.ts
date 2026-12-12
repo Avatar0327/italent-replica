@@ -1,5 +1,5 @@
 /**
- * R2-T01 §7.3 融入五视图。范围谓词（两个对象的数据范围）先于分页与计数；未发起以外的视图都从计划出发，
+ * R2-T01 §7.3 融入五视图。范围谓词（任职、融入和员工的数据范围）先于分页与计数；未发起以外的视图都从计划出发，
  * 员工只能经“周期 → 当前任职部门”判定可见，范围为空时一律无结果（fail-closed）。
  */
 import { sql, type Tx } from '@italent/db';
@@ -7,7 +7,7 @@ import type { SQL } from 'drizzle-orm';
 import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
 import { personnelHooks } from '../employment/personnel-hooks.js';
 import { rowsOf } from '../employment/record-store.js';
-import { currentRecordSql, planVisibleSql, type PlanScopes } from './integration-views-access.js';
+import { currentRecordSql, planVisibleSql, type PlanViewScopes } from './integration-views-access.js';
 import { canOrderBy, viewAvailable, type Viewable, type ViewRow } from './integration-views-fields.js';
 
 export const VIEW_NAMES = ['initiated', 'due-soon', 'overdue', 'tasks', 'not-started'] as const;
@@ -121,7 +121,7 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
 export async function listIntegrationView(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
+  scopes: PlanViewScopes,
   view: ViewName,
   query: ViewQuery,
   page: { limit: number; offset: number },
@@ -141,7 +141,7 @@ export async function listIntegrationView(
 async function countView(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
+  scopes: PlanViewScopes,
   view: ViewName,
   query: ViewQuery,
   viewable: Viewable,
@@ -158,7 +158,7 @@ async function countView(
 export async function countIntegrationViews(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
+  scopes: PlanViewScopes,
   query: ViewQuery,
   viewable: Viewable,
 ) {

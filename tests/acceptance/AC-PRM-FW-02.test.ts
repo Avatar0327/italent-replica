@@ -75,9 +75,9 @@ describe('AC-PRM-FW-02 现状必测基准（独立于声明）', () => {
     expect(generatedGate('端点计数（基准）', drift)).toEqual([]);
   });
 
-  it('边界探测：租户接口匿名 401、非成员 403；平台非运营 403；360 链接无令牌 404；/healthz 200', () => {
+  it('边界探测：租户接口匿名 401、非成员 403；平台非运营 403；360 链接无令牌 404；健康探针 200', () => {
     for (const [key, entry] of Object.entries(fresh.routes)) {
-      if (key.startsWith('GET /healthz')) {
+      if (key === 'GET /healthz' || key === 'GET /readyz') {
         expect(entry.edge.anonymous.status, key).toBe(200);
         expect(entry.edge.nonMember.status, key).toBe(200);
         expect(entry.edge.member.status, key).toBe(200);
