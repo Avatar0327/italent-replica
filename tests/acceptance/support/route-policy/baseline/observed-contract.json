@@ -16722,6 +16722,21 @@
       "module": "root",
       "primitives": {}
     },
+    "GET /readyz": {
+      "edge": {
+        "anonymous": {
+          "status": 200
+        },
+        "member": {
+          "status": 200
+        },
+        "nonMember": {
+          "status": 200
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "PATCH /api/tenant/approval/matrices/:id": {
       "edge": {
         "anonymous": {
