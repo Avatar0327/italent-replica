@@ -3,7 +3,16 @@
  * 全部走 CLI：断言退出码非 0 且旧 JSON 逐字节保留（写表必须在全部校验之后）。
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -196,6 +205,29 @@ describe('Sol r1：平均值精确取整、写盘原子、跳过行同样校验'
     expect(r.status).toBe(0);
     expect(JSON.parse(r.after).files).toEqual({ 'tests/a.test.ts': 25 });
     expect(r.strayFiles).toEqual([]);
+  });
+
+  it('--out 含符号链接后接 ..：临时文件与目标同目录，不按字面折叠 ..（Sol r3 P2）', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'refresh-'));
+    scratch.push(dir);
+    // nm/pkg -> ../real/pkg/sub，故 nm/pkg/../../scripts/t.json 实指 real/scripts/t.json；
+    // 字面折叠成 scripts/t.json 的话，cwd 下并没有 scripts 目录
+    mkdirSync(path.join(dir, 'real/pkg/sub'), { recursive: true });
+    mkdirSync(path.join(dir, 'real/scripts'));
+    mkdirSync(path.join(dir, 'nm'));
+    symlinkSync('../real/pkg/sub', path.join(dir, 'nm/pkg'));
+    const target = path.join(dir, 'real/scripts/t.json');
+    writeFileSync(target, OLD);
+    writeFileSync(path.join(dir, 'a.log'), log(row('tests/a.test.ts', '25ms'), summary(1)));
+    const r = spawnSync(
+      process.execPath,
+      [SCRIPT, '--kind', 'pglite', '--out', 'nm/pkg/../../scripts/t.json', 'a.log'],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    expect(r.status).toBe(0);
+    expect(JSON.parse(readFileSync(target, 'utf8')).files).toEqual({ 'tests/a.test.ts': 25 });
+    expect(readdirSync(path.join(dir, 'real/scripts'))).toEqual(['t.json']);
+    expect(existsSync(path.join(dir, 'scripts'))).toBe(false);
   });
 
   it('跳过行也在累加点校验：同文件先 MAX 再跳过行（+100ms）直接报错', () => {
