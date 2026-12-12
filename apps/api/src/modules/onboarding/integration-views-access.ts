@@ -16,7 +16,7 @@ import {
 import { POOL_FIELDS } from './integration-pool-access.js';
 import { requireSchemeOrgs, SCHEME_FIELDS, SCHEME_ROOT, SCHEME_SETTINGS } from './integration-schemes-access.js';
 import { schemeOrgIds } from './integration-schemes-input.js';
-import { readScheme } from './integration-schemes-read.js';
+import { requirePlanSchemeScope } from './integration-schemes-read.js';
 
 export const PLAN_ROOT = SCHEME_ROOT;
 export const PLAN_OBJECT = MODULE_OBJECTS.onboardingIntegration.code;
@@ -63,7 +63,7 @@ export async function planSettings(
   if (!orgs.success) return settings;
   try {
     requireSchemeOrgs(scope, orgs.data);
-    await readScheme(tx, ctx.tenantId, scope, detail.schemeId);
+    await requirePlanSchemeScope(tx, ctx.tenantId, scope, detail.schemeId);
     settings.add(SCHEME_FIELDS[0]);
   } catch (error) {
     if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;

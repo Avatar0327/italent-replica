@@ -119,7 +119,13 @@ function planSettings(key: 'scheme' | 'pool'): Obligation[] {
   const scope = scheme
     ? [
         unit('scope', 'views-access.ts', 'planSettings', 'requireSchemeOrgs(scope, orgs.data)'),
-        unit('scope', 'views-access.ts', 'planSettings', 'await readScheme(tx, ctx.tenantId, scope, detail.schemeId)'),
+        unit(
+          'scope',
+          'views-access.ts',
+          'planSettings',
+          'await requirePlanSchemeScope(tx, ctx.tenantId, scope, detail.schemeId)',
+        ),
+        unit('scope', 'schemes-read.ts', 'requirePlanSchemeScope', 'visible(scope)'),
       ]
     : [];
   return [

@@ -4,7 +4,7 @@
  * - 业务字段：映射到字段编码，无该编码则省略；
  * - 固定结构键（值为 null）：只表达形状与次序（尝试序号、阶段 / 任务的嵌套），不含业务取值，随计划可见性一并返回；
  * - 任务配置单独核任职设置权，不能用融入对象全字段代替。发起来源（false）仍只在融入字段不受限时返回；
- * - 阶段名称、阶段键走 name 字段权，原任务引用、快照内的阶段 / 任务标识走 id 字段权，历史的起止时间走 startOn / completedAt（第 3 轮 P2-3）；
+ * - 阶段名称和阶段键（含快照阶段 id）走 name，原任务引用和快照任务 id 走 id，历史起止时间走 startOn / completedAt；
  * - 白名单以外的键（方案范围、优先级、失败通知人、条件等管理字段）一律不输出。
  * 筛选、视图、汇总同样先看字段权：用到未授权字段判断的请求在查询前拒绝，不靠事后裁剪响应来掩盖统计。
  */
@@ -84,7 +84,7 @@ const PLAN_HISTORY: Spec = {
   endedAt: 'completedAt',
 };
 const SNAPSHOT: Spec = { name: 'name', description: 'description', reminder: scheme };
-const SNAPSHOT_STAGE: Spec = { id: 'id', name: 'name', start: 'startOn', due: 'dueOn' };
+const SNAPSHOT_STAGE: Spec = { id: STAGE_FIELD, name: STAGE_FIELD, start: 'startOn', due: 'dueOn' };
 const SNAPSHOT_TASK: Spec = {
   id: 'id',
   poolTaskId: scheme,
