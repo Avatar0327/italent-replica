@@ -152,6 +152,41 @@ test('AC-FE-F650d-R2-1 OF-R8 保留同步规则字段，未读取的值逐行显
   }
 });
 
+test('AC-FE-F650d-R2-2 直达设置等待 Offer 明细期间显示加载，200 前后从未显示拒权', async ({ page }) => {
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.body?.textContent?.includes('暂无访问权限')) document.documentElement.dataset.sawDenial = 'yes';
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  await page.route('**/permission/me/snapshot', (r) =>
+    r.fulfill({
+      json: {
+        ...snapshotFixture,
+        apps: snapshotFixture.apps.map((app) => ({
+          ...app,
+          entryObjects: app.app === 'transfer' ? [...app.entryObjects, offerPermission.objectCode] : app.entryObjects,
+        })),
+      },
+    }),
+  );
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  const url = '**/objects/TenantBase.Offer';
+  await page.route(url, async (r) => {
+    await wait;
+    await r.fulfill({ json: offerPermission });
+  });
+  try {
+    await Promise.all([page.waitForRequest(url), page.goto('/offers/settings')]);
+    await expect(page.locator('.offers-page')).toContainText('正在加载…');
+    await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('navigation', named('设置目录'))).toBeVisible();
+  expect(await page.locator('html').getAttribute('data-saw-denial')).toBeNull();
+});
+
 test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
   const url = '**/offers/dictionaries/refusal-reasons';
   await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
