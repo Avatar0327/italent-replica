@@ -5,7 +5,7 @@
  *   丁是丙的直线下属（隔级）；戊只是 L 的虚线下属、己与 L 无关、庚在负责部门但已离职——这三人都不在团队范围内。
  *   甲同时是 L 的直线下属（部门内 + 汇报链两条路径命中，只算一次）。
  */
-import { sql } from '@italent/db';
+import { revokeMembership, sql } from '@italent/db';
 import { HR_STRUCTURE_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -18,10 +18,18 @@ import {
   structureWorld,
   type StructureWorld,
 } from './AC-HA-13a-support.js';
+import { cmd } from './support/tenant-api.js';
 
 const TEAM_BASE = '/api/tenant/analytics/team-dashboard';
+const TREE = `${TEAM_BASE}/organization-candidates`;
+const READS = [TEAM_BASE, `${TEAM_BASE}/components/6.01`];
 const AS_OF = 'asOf=2026-10-01';
 const database = useTestDb();
+
+async function expectUnavailable(response: Response) {
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' } });
+}
 
 async function buildWorld() {
   const w = await structureWorld(database().db, 'ha06-team');
@@ -101,6 +109,54 @@ describe('AC-HA-06 团队人事看板', () => {
     await lead.expectCount(TEAM_BASE, '6.01', ids(x.p.c), `${AS_OF}&departmentId=${x.other.id}`);
   });
 
+  it('F-087-19 即使角色看全部，乙也只可选本人部门，双层祖先只给路径', async () => {
+    const who = { tenant: x.w.tenantId, user: await userOf(x.w, x.p.b.id) };
+    const mine = boardClient(x.w.db, who, restrictedAuthorizer({}));
+    const tree = await mine.get(`${TREE}?${AS_OF}`);
+    expect(tree.status).toBe(200);
+    expect(await tree.json()).toEqual({
+      items: [
+        { id: who.tenant, name: x.w.session.tenant.name, selectable: false },
+        { id: x.led.id, name: x.led.name, selectable: false },
+        { id: x.ledChild.id, name: x.ledChild.name, parentId: x.led.id, enabled: true },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+      parents: { [x.led.id]: who.tenant },
+    });
+    await mine.expectCount(TEAM_BASE, '6.01', ids(x.p.b), `${AS_OF}&departmentId=${x.ledChild.id}`);
+  });
+
+  it.each([...READS, TREE])('F-087-19 %s 拒绝祖先、旁支和未知部门，响应完全相同', async (path) => {
+    const mine = boardClient(x.w.db, { tenant: x.w.tenantId, user: await userOf(x.w, x.p.b.id) });
+    for (const id of [x.led.id, x.w.tenantId, x.other.id, '10000000-0000-4000-8000-000000000019']) {
+      await expectUnavailable(await mine.get(`${path}?${AS_OF}&departmentId=${id}`));
+    }
+  });
+
+  it('F-087-19 卸任后重放旧日期筛选被拒，撤销成员后原请求均被拒', async () => {
+    const w = await structureWorld(database().db, 'ha06-replay');
+    const home = await w.org('本人部门');
+    const former = await w.org('原负责部门');
+    const person = await w.hire('临时负责人', { date: '2020-01-01', department: home });
+    const member = await w.hire('部门成员', { date: '2021-01-01', department: former });
+    const userId = await userOf(w, person.id);
+    const client = boardClient(w.db, { tenant: w.tenantId, user: userId });
+    const orgs = { db: w.db, tenant: { id: w.tenantId } };
+    await orgVersion(orgs, former.id, { personInChargeId: person.id });
+    const date = 'asOf=2026-09-30';
+    const query = `${date}&departmentId=${former.id}`;
+    await client.expectCount(TEAM_BASE, '6.01', ids(member), query);
+    await orgVersion(orgs, former.id, { personInChargeId: null, startDate: '2026-10-01' });
+    for (const path of READS) await expectUnavailable(await client.get(`${path}?${query}`));
+    await client.expectCount(TEAM_BASE, '6.01', ids(person), date);
+    const tree = await client.get(`${TREE}?${date}`);
+    expect(tree.status).toBe(200);
+    expect(await tree.text()).not.toContain(former.id);
+    const own = `${date}&departmentId=${home.id}`;
+    await client.expectCount(TEAM_BASE, '6.01', ids(person), own);
+    await revokeMembership(w.db, { tenantId: w.tenantId, userId, expectedRevision: 1 }, cmd());
+    for (const path of [...READS, TREE]) expect((await client.get(`${path}?${own}`)).status).toBe(403);
+  });
+
   it('② 没有下属也不负责部门的员工直接调接口：200，只有本人', async () => {
     const lonely = boardClient(x.w.db, { tenant: x.w.tenantId, user: await userOf(x.w, x.p.f.id) });
     await lonely.expectCount(TEAM_BASE, '6.01', ids(x.p.f), AS_OF);
@@ -128,8 +184,8 @@ describe('AC-HA-06 团队人事看板', () => {
     const baseline = await unbound.get(`${TEAM_BASE}/components/9.99?${AS_OF}`);
     expect(baseline.status).toBe(404);
     const expected = { status: 404, body: await baseline.clone().json() };
-    for (const path of [`${TEAM_BASE}?${AS_OF}`, `${TEAM_BASE}/components/6.01?${AS_OF}`]) {
-      const response = await unbound.get(path);
+    for (const path of [...READS, TREE]) {
+      const response = await unbound.get(`${path}?${AS_OF}`);
       expect({ path, status: response.status, body: await response.json() }).toEqual({ path, ...expected });
     }
     // 已绑定的普通员工不受影响：200，只得本人（A1 直链口径，见上面的 ② ③）
@@ -140,6 +196,7 @@ describe('AC-HA-06 团队人事看板', () => {
   it('跨租户：不是该租户成员 → 403；别的租户的负责人在自己租户只看到自己的团队（本人 + 直属下属）', async () => {
     const stranger = boardClient(x.w.db, { tenant: x.w.tenantId, user: (await other(x)).leaderUser });
     expect((await stranger.get(`${TEAM_BASE}?${AS_OF}`)).status).toBe(403);
+    expect((await stranger.get(`${TREE}?${AS_OF}`)).status).toBe(403);
     const mine = boardClient(x.w.db, { tenant: (await other(x)).tenantId, user: (await other(x)).leaderUser });
     await mine.expectCount(TEAM_BASE, '6.01', (await other(x)).team, AS_OF);
   });
@@ -204,5 +261,10 @@ describe('AC-HA-06 负责 201 个部门的负责人', () => {
     const head = boardClient(w.db, { tenant: w.tenantId, user: await userOf(w, leader.id) });
     expect((await head.get(`${TEAM_BASE}?${AS_OF}`)).status).toBe(200);
     await head.expectCount(TEAM_BASE, '6.01', ids(leader, first, last), AS_OF);
+    const tree = await head.get(`${TREE}?${AS_OF}`);
+    expect(tree.status).toBe(200);
+    const { items } = (await tree.json()) as { items: { id: string; selectable?: boolean }[] };
+    expect(ids(...items.filter((item) => item.selectable !== false))).toEqual(ids(home, ...departments));
+    await head.expectCount(TEAM_BASE, '6.01', [], `${AS_OF}&departmentId=${departments[1]!.id}`);
   }, 600_000);
 });
