@@ -1842,6 +1842,13 @@
       "when": 1797033644375,
       "tag": "0262_b01_s1a2_eligibility",
       "breakpoints": true
+    },
+    {
+      "idx": 263,
+      "version": "7",
+      "when": 1797070993936,
+      "tag": "0263_b01_s1b1_login_throttle",
+      "breakpoints": true
     }
   ]
 }

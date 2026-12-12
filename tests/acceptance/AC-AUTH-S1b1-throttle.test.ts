@@ -45,17 +45,16 @@ function signal() {
 }
 
 function counts(db: Db) {
-  return withPlatform(db, (tx) => tx.select().from(authLoginThrottles));
+  return db.select().from(authLoginThrottles);
 }
 
-function events(db: Db, from = base) {
-  return withPlatform(db, async (tx) =>
-    rowsOf<{ kind: string }>(
-      await tx.execute(
-        sql`SELECT kind FROM auth_security_events WHERE occurred_at >= ${new Date(from).toISOString()}::timestamptz`,
-      ),
-    ).map(({ kind }) => kind),
-  );
+async function events(db: Db, from = base) {
+  return rowsOf<{ kind: string }>(
+    await db.execute(
+      sql`SELECT kind FROM auth_security_events WHERE occurred_at >= ${new Date(from).toISOString()}::timestamptz
+          ORDER BY occurred_at, kind`,
+    ),
+  ).map(({ kind }) => kind);
 }
 
 describe('AC-AUTH-S1b1 服务层', () => {
@@ -63,9 +62,9 @@ describe('AC-AUTH-S1b1 服务层', () => {
     const { db } = testDb();
     const user = await newUser(db);
     await member(db, (await newTenant(db)).id, user.id);
-    await withPlatform(db, (tx) =>
-      tx.insert(authPasswordCredentials).values({ userId: user.id, digest: 'synthetic-digest', pepperVersion: 'test' }),
-    );
+    await db
+      .insert(authPasswordCredentials)
+      .values({ userId: user.id, digest: 'synthetic-digest', pepperVersion: 'test' });
     const known = fixture(db);
     const unknown = fixture(db);
     const target = { ...known.input, loginName: ` ${user.email!.toUpperCase()} ` };
@@ -108,6 +107,20 @@ describe('AC-AUTH-S1b1 服务层', () => {
     expect(await world.attempt('failure')).toBe(true);
     expect(await world.attempt('success')).toEqual(rate(898));
     expect(await world.attempt('success', { ...world.input, ipBucket: `${world.input.ipBucket}-other` })).toBe(true);
+  });
+
+  it('S1-04：有界清理只为到期锁补记一次解锁', async () => {
+    const { db } = testDb();
+    const world = fixture(db, { account_ip: 1 });
+    world.setTime(base - windowMs + 2000);
+    expect(await world.attempt('failure')).toBe(true);
+    world.setTime(base + 2001);
+    const before = await events(db, base + 2001);
+    await world.throttle.reclaim(1);
+    await world.throttle.reclaim(1);
+    expect(await events(db, base + 2001)).toEqual(['unlocked', ...before]);
+    expect(await world.attempt('success')).toBe(true);
+    expect(await events(db, base + 2001)).toEqual(['unlocked', ...before]);
   });
 
   it('S1-05：账号全局跨 IP；共享 IP 失败和请求桶只限频、固定窗恢复', async () => {
@@ -209,7 +222,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-AUTH-S1b1 真 PostgreSQL 交错', () 
 
   it('S1-06：到期与跨窗旧租约不占名额；迟到及回收后 T2 不补计、不提交业务写', async () => {
     const { db } = testDb();
-    const businessWrites = vi.fn();
+    const sentinel = await newUser(db);
     for (const scenario of ['expired', 'reclaimed', 'rollover', 'deleted'] as const) {
       const world = fixture(db, { account_ip: 1 }, 2000);
       if (scenario === 'rollover') world.setTime(base + windowMs - 1000);
@@ -220,16 +233,20 @@ describe.skipIf(testDbMode() !== 'pg')('AC-AUTH-S1b1 真 PostgreSQL 交错', () 
         await resume.ready;
         return withPlatform(db, async (tx) => {
           const result = await settle(tx, 'failure');
-          if (result === true) businessWrites(scenario);
+          if (result === true) {
+            await tx.execute(sql`UPDATE users SET display_name = ${scenario} WHERE id = ${sentinel.id}::uuid`);
+          }
           return result;
         });
       });
       try {
         await started.ready;
         if (scenario !== 'deleted') world.setTime(scenario === 'rollover' ? base + windowMs : base + 4000);
-        if (scenario === 'reclaimed' || scenario === 'deleted') {
-          await withPlatform(db, (tx) => tx.delete(authAttemptLeases));
+        if (scenario === 'reclaimed') {
+          await world.throttle.reclaim(10);
+          expect(await db.select().from(authAttemptLeases)).toEqual([]);
         }
+        if (scenario === 'deleted') await db.delete(authAttemptLeases);
         expect(await world.attempt('success')).toBe(true);
       } finally {
         resume.open();
@@ -237,7 +254,10 @@ describe.skipIf(testDbMode() !== 'pg')('AC-AUTH-S1b1 真 PostgreSQL 交错', () 
       }
       expect(await world.attempt('success')).toBe(true);
     }
-    expect(businessWrites).not.toHaveBeenCalled();
+    const [persisted] = rowsOf<{ display_name: string }>(
+      await db.execute(sql`SELECT display_name FROM users WHERE id = ${sentinel.id}::uuid`),
+    );
+    expect(persisted?.display_name).toBe(sentinel.displayName);
   });
 
   it('S1-06：B-01 并发闸满返回 503、计数不动、与 360 独立', async () => {
