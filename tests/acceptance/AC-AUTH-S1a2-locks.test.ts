@@ -20,6 +20,8 @@ import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
 import { provisionTenant } from '../../apps/api/src/modules/platform/provisioning.js';
+import { lockOrganizationSettings } from '../../apps/api/src/modules/org/locks.js';
+import { createWorld } from './AC-IN-BE-R2d4c-support.js';
 import { expectConsistent, member, newTenant, newUser, rowsOf, stateOf } from './support/auth-s1a.js';
 import { newUser as platformUser, seedOperator } from './support/platform-api.js';
 import { cmd } from './support/tenant-api.js';
@@ -146,7 +148,7 @@ describe.skipIf(testDbMode() !== 'pg')(
 );
 
 describe.skipIf(testDbMode() !== 'pg')(
-  'AC-AUTH-S1a2-10 P2-1（第 2 轮）：直接重聘恢复成员 × 移出租户（对已撤销成员再次撤销），按同序取锁不成环',
+  'AC-AUTH-S1a2-10 P2-1（第 2 轮）：直接重聘恢复成员 × 移出租户（对已撤销成员再次撤销），修复后重聘等撤销持有的账号锁',
   () => {
     it('两条真实入口都在成员行上排队；放开后两笔都成功，无 40P01', async () => {
       const { db } = testDb();
@@ -218,3 +220,144 @@ describe('AC-AUTH-S1a2-11 租户侧取锁入口：只给 app_user 执行，不�
     ]);
   });
 });
+
+/** 联系邮箱：重聘落地时才会走“改登录名”（持 users NO KEY UPDATE），这是账号锁的起点。 */
+async function giveContactEmail(db: Db, tenantId: string, employeeId: string, by: string) {
+  await withTenant(db, tenantId, (tx) =>
+    tx.execute(sql`
+      INSERT INTO personnel_employee_versions(tenant_id, employee_id, revision, command_id, created_by, name, email)
+      SELECT e.tenant_id, e.id, COALESCE(max(v.revision), 0) + 1, 's1a2-fixture', ${by}::uuid, e.name,
+        ${`rehire.${uniqueSuffix()}@example.com`}
+      FROM employment_employees e
+      LEFT JOIN personnel_employee_versions v ON v.tenant_id = e.tenant_id AND v.employee_id = e.id
+      WHERE e.tenant_id = ${tenantId} AND e.id = ${employeeId}::uuid
+      GROUP BY e.tenant_id, e.id, e.name`),
+  );
+}
+
+/** 持有指定租户的组织设置锁（任职部门校验取的那把），直到 release。 */
+function holdOrgLock(db: Db, tenantId: string, release: Promise<void>) {
+  const held = deferred();
+  const done = withTenant(db, tenantId, async (tx) => {
+    await lockOrganizationSettings(tx, tenantId);
+    held.resolve();
+    await release;
+  });
+  return { held: held.promise, done };
+}
+
+describe.skipIf(testDbMode() !== 'pg')(
+  'AC-AUTH-S1a2-12 P2（第 3 轮）：通用重聘 × 另一名员工首次入职误填该账号的登录邮箱，先组织锁后账号锁，不成环',
+  () => {
+    it('首次入职先排到组织锁、重聘后排；放开后重聘 201，首次入职业务 409 ACCOUNT_BOUND_TO_OTHER_PERSON，无 40P01', async () => {
+      const { db } = testDb();
+      const x = await downstreamWorld(db, `s1a2-misfill-${uniqueSuffix()}`);
+      const tenantId = x.session.tenant.id;
+      const userId = await x.applicantAccount(x.employee.id);
+      await giveContactEmail(db, tenantId, x.employee.id, x.session.user.id);
+      await x.directLeave('2026-10-04', { exitTypeCode: 'voluntary' });
+      await x.runScheduler('2026-10-05T01:00:00Z');
+      x.setNow('2026-10-06T01:00:00.000Z');
+      const [{ email: accountEmail }] = await withTenant(db, tenantId, async (tx) =>
+        rowsOf<{ email: string }>(
+          await tx.execute(sql`SELECT email FROM tenant_member_accounts(ARRAY[${userId}]::uuid[])`),
+        ),
+      );
+      const other = await x.session.employee('误填邮箱的新员工');
+      const rehiree = await x.session.getEmployee(x.employee.id);
+
+      const release = deferred();
+      const gate = holdOrgLock(db, tenantId, release.promise);
+      await gate.held;
+      // 首次入职先排队等组织锁；其后重聘才发起（FIFO），放开时先拿到组织锁的是首次入职
+      const firstHire = x.session.request('POST', `/employees/${other.id}/businesses`, {
+        ifMatch: other.revision,
+        body: {
+          kind: 'hire',
+          mode: 'direct',
+          effectiveDate: '2026-10-06',
+          fields: { departmentId: x.from.id },
+          loginEmail: accountEmail,
+        },
+      });
+      const firstQueued = await waitUntilBlocked(db, 1, 8000);
+      const rehire = x.session.request('POST', `/employees/${x.employee.id}/businesses`, {
+        ifMatch: rehiree.revision,
+        body: { kind: 'rehire', mode: 'direct', effectiveDate: '2026-10-06', fields: { departmentId: x.from.id } },
+      });
+      const bothQueued = await waitUntilBlocked(db, 2, 20_000);
+      release.resolve();
+      await gate.done;
+      const [hired, rehired] = await Promise.allSettled([firstHire, rehire]);
+      expect([firstQueued, bothQueued]).toEqual([true, true]);
+      expect(rehired!.status === 'fulfilled' ? rehired.value.status : outcome(rehired!)).toBe(201);
+      const hireResponse = hired!.status === 'fulfilled' ? hired.value : undefined;
+      expect(hireResponse ? hireResponse.status : outcome(hired!)).toBe(409);
+      expect(await hireResponse!.json()).toMatchObject({
+        error: { details: { reason: 'ACCOUNT_BOUND_TO_OTHER_PERSON' } },
+      });
+      await expectConsistent(db, userId, check);
+    });
+  },
+);
+
+describe.skipIf(testDbMode() !== 'pg')(
+  'AC-AUTH-S1a2-13 P2（第 3 轮）：实习生重聘入口（联系邮箱改名 + 恢复已撤销成员），先取租户行再取账号锁',
+  () => {
+    it('租户行被占住（停租同级锁）时重聘在租户行上排队，此时它还没有持有账号行锁', async () => {
+      const { db } = testDb();
+      const c = await createWorld(db, `s1a2-intern-${uniqueSuffix()}`);
+      const tenantId = c.w.session.tenant.id;
+      const left = await c.leftIntern('锁序实习生');
+      const userId = (
+        await withTenant(db, tenantId, async (tx) =>
+          rowsOf<{ user_id: string }>(
+            await tx.execute(sql`SELECT user_id FROM permission_user_person_links
+              WHERE employee_id = ${left.employee.id}::uuid`),
+          ),
+        )
+      )[0]!.user_id;
+      await giveContactEmail(db, tenantId, left.employee.id, c.w.session.user.id);
+      const [membership] = await withTenant(db, tenantId, async (tx) =>
+        rowsOf<{ revision: number }>(
+          await tx.execute(sql`SELECT revision FROM tenant_memberships WHERE user_id = ${userId}::uuid`),
+        ),
+      );
+      await revokeMembership(db, { tenantId, userId, expectedRevision: membership!.revision }, cmd());
+
+      const held = deferred();
+      const release = deferred();
+      const gate = db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM tenants WHERE id = ${tenantId}::uuid FOR NO KEY UPDATE`);
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+      const { revision } = await c.w.session.getEmployee(left.employee.id);
+      const rehire = c.create(
+        {
+          kind: 'rehire',
+          employeeId: left.employee.id,
+          effectiveDate: '2026-10-01',
+          fields: { departmentId: c.w.org.id },
+          contract: { typeId: c.typeId, companyId: c.companyId, termType: 'fixed', endDate: '2027-09-30' },
+        },
+        { ifMatch: revision },
+      );
+      const queued = await waitUntilBlocked(db, 1, 20_000);
+      // 排队时的账号行：别的事务能立刻以 NOWAIT 取到排他锁，说明重聘在等租户行时没有拿着账号行锁
+      const probe = await db
+        .transaction(async (tx) => {
+          await tx.execute(sql`SELECT 1 FROM users WHERE id = ${userId}::uuid FOR UPDATE NOWAIT`);
+          return 'free';
+        })
+        .catch((error) => pgErrorCode(error) ?? String(error));
+      release.resolve();
+      await gate;
+      const response = await rehire;
+      expect(queued).toBe(true);
+      expect(probe).toBe('free');
+      expect(response.status, await response.clone().text()).toBe(201);
+    });
+  },
+);
