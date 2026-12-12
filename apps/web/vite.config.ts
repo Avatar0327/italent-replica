@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
         manifestPath: `${repoRoot}.demo/personas.json`,
       }),
     ],
+    worker: { plugins: () => [demoStubGuard()] },
     resolve: { conditions: ['@italent/source', ...defaultClientConditions] },
     server: {
       // 开发期把 /api 转发给本地后端（apps/api 默认 3000 端口）
