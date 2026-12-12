@@ -58,6 +58,8 @@ export function useOfferEditor(refresh: () => void) {
   const close = () => {
     open((current) => (current === target ? undefined : current));
     deny(false);
+    // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
+    detail.refresh();
     refresh();
   };
   const row = detail.data;
