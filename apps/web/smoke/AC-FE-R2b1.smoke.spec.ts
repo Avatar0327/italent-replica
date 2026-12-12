@@ -187,6 +187,46 @@ test('AC-FE-F650d-R2-2 直达设置等待 Offer 明细期间显示加载，200 �
   expect(await page.locator('html').getAttribute('data-saw-denial')).toBeNull();
 });
 
+test('AC-FE-F650d-R2-3 任职设置权限 500 只影响五项，局部重试不重载 Offer 字典', async ({ page }) => {
+  let attempts = 0;
+  let dictionaries = 0;
+  let unavailable = true;
+  const reads: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(preparation-items|add-schemes|entry-email-rules|integration\/schemes|material-rules)$/.test(path))
+      reads.push(path);
+  });
+  await page.route('**/offers/dictionaries/refusal-reasons', (r) => {
+    dictionaries++;
+    return r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } });
+  });
+  await page.route('**/objects/TenantBase.EmploymentSettings', (r) => {
+    attempts++;
+    if (unavailable) return r.fulfill({ status: 500, json: { error: { message: '内部错误细节' } } });
+    return r.fulfill({
+      json: { ...offerPermission, objectCode: 'TenantBase.EmploymentSettings', viewableFields: ['materialRules'] },
+    });
+  });
+  await page.goto('/offers/settings');
+  const retry = page.getByRole('button', named('重新加载'));
+  await expect(retry).toBeVisible();
+  const nav = page.getByRole('navigation', named('设置目录'));
+  await expect(nav).toBeVisible();
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('内部错误细节');
+  const titles = ['入职准备事项', '扫码添加待入职方案', '生成邮箱规则', '新员工融入设置', '材料设置'];
+  for (const title of titles) await expect(nav.getByRole('button', named(title))).toBeDisabled();
+  const expected = { attempts: attempts + 1, dictionaries, reads: [] };
+  unavailable = false;
+  await retry.click();
+  await expect(nav.getByRole('button', named('材料设置'))).toBeEnabled();
+  await expect(nav.getByRole('button', named('生成邮箱规则'))).toBeDisabled();
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  expect({ attempts, dictionaries, reads }).toEqual(expected);
+});
+
 test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
   const url = '**/offers/dictionaries/refusal-reasons';
   await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
