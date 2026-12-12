@@ -470,6 +470,7 @@
       "status": 400
     },
     "scopeQueries": [
+      "scope:TenantBase/TenantBase.Employee/-",
       "scope:TenantBase/TenantBase.EmploymentRecord/-",
       "scope:TenantBase/TenantBase.OnboardingIntegration/-"
     ],
@@ -561,6 +562,7 @@
       "fields:TenantBase.OnboardingIntegration"
     ],
     "scopeQueries": [
+      "scope:TenantBase/TenantBase.Employee/-",
       "scope:TenantBase/TenantBase.EmploymentRecord/-",
       "scope:TenantBase/TenantBase.OnboardingIntegration/-"
     ],
