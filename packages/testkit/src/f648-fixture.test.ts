@@ -10,6 +10,7 @@ const acceptanceFile = (name: string) =>
   fileURLToPath(new URL(`../../../tests/acceptance/${name}.test.ts`, import.meta.url));
 const unknownConfirmationFile = acceptanceFile('AC-NEW-confirmation');
 const registeredFile = 'AC-TRF-F181a-draft-guard';
+const rows = (result: unknown): unknown[] => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows);
 
 it('DEC-1239：只有登记的验收文件才可推迟建模', () => {
   expect(needsConfirmationRelations(undefined)).toBe(true);
@@ -58,7 +59,7 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1239：PG 新文件默认真维护',
   });
 });
 
-describe.skipIf(testDbMode() !== 'pg')('DEC-1236：PG 确认关系夹具', () => {
+describe('DEC-1236 / DEC-1256：PG 与 PGlite 确认关系夹具', () => {
   const database = useTestDb({ confirmationRelations: true });
   it('推迟建模后，意外读取必须令该文件失败', async () => {
     const handle = database();
@@ -69,10 +70,12 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1236：PG 确认关系夹具', () =>
     await withPlatform(db, (tx) =>
       tx.execute(sql`INSERT INTO tenants(id, code, name) VALUES (${tenant}, ${tenant}, '合成租户')`),
     );
-    const [storage] = (await db.execute(sql`
+    const [storage] = rows(
+      await db.execute(sql`
       SELECT f648_relation.tenant_read_table(${tenant}::uuid) IS NULL AS missing
-    `)) as unknown as { missing: boolean }[];
-    expect(storage?.missing).toBe(true);
+    `),
+    );
+    expect(storage).toEqual({ missing: true });
     await expect(check()).resolves.toBeUndefined();
     await expect(
       withTenant(db, tenant, (tx) =>
