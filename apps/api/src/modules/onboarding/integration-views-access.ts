@@ -5,7 +5,7 @@ import { requirePermission, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
-import { EMPLOYMENT_OBJECT } from '../employment/context.js';
+import { employmentCreator, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { employmentVisibilitySql } from '../employment/visibility.js';
 import { resolveModuleScopeInTransaction, type ModuleScope } from '../permission/module-access.js';
 import { SCHEME_ROOT } from './integration-schemes-access.js';
@@ -16,6 +16,10 @@ type AccessDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 export interface PlanScopes {
   readonly employment: ModuleScope;
   readonly integration: ModuleScope;
+}
+export interface PlanViewScopes extends PlanScopes {
+  readonly employee: ModuleScope;
+  readonly tenantId: string;
 }
 
 export const planMissing = () => new AppError('NOT_FOUND', '融入计划不存在');
@@ -58,11 +62,18 @@ export const currentRecordSql = (today: string) => sql`LEFT JOIN LATERAL (
   ORDER BY (t.valid_during @> ${today}::date) DESC, t.start_date, t.sort_order DESC LIMIT 1
 ) AS cur ON true`;
 
-/** 两个对象的数据范围同时满足（fail-closed）；谓词在分页与计数之前使用，须配合 currentRecordSql（别名 c / cur）。 */
-export function planVisibleSql(scopes: PlanScopes): SQL {
+/** F-087〔20〕五视图和详情在任职与融入范围内再按员工范围筛选，字段是否获授权不影响行范围。 */
+export function planVisibleSql(scopes: PlanScopes | PlanViewScopes): SQL {
   const columns = { employee: sql`c.employee_id`, department: sql`cur.department_id` };
+  const employee =
+    'employee' in scopes
+      ? employmentVisibilitySql(scopes.employee, {
+          ...columns,
+          creator: employmentCreator(scopes.tenantId, columns.employee),
+        })
+      : sql`true`;
   return sql`(${employmentVisibilitySql(scopes.employment, columns)}
-    AND ${employmentVisibilitySql(scopes.integration, columns)})`;
+    AND ${employmentVisibilitySql(scopes.integration, columns)} AND ${employee})`;
 }
 
 /** 对计划别名 p 的自足谓词（详情与审计用）：自带周期与当前记录连接，口径同 planVisibleSql。 */

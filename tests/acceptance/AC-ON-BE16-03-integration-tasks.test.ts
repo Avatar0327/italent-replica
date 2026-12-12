@@ -169,7 +169,7 @@ it('本人 HTTP 只见本人可见任务，受托人只见所托任务并可经 
   expect(await completed.json()).toEqual({ id: delegated.id, revision: delegated.revision + 1, status: 'completed' });
 });
 
-it.each(['本人', '办理人', '无关员工'])('F-087-20 管理范围为空时，%s 按本人和有效指派独立读取', async (role) => {
+it.each(['本人', '办理人', '无关员工'] as const)('AC-ON-BE16-03 空范围下 %s 按本人和有效指派读取', async (role) => {
   const w = await world(database, 'ZZ_F087_20_' + role);
   const unrelated = await account(w, (await w.hire('ZZ_无关', w.orgA)).employeeId);
   const target = await configure(w, [
@@ -180,7 +180,7 @@ it.each(['本人', '办理人', '无关员工'])('F-087-20 管理范围为空时
   const tasks = await w.taskRows(plan.id);
   const assigned = tasks.find((task) => !task.employeeVisible)!;
   const visible = tasks.find((task) => task.employeeVisible)!;
-  const actor = role === '本人' ? target.self : role === '办理人' ? w.as : { ...w.as, user: unrelated };
+  const actor = { 本人: target.self, 办理人: w.as, 无关员工: { ...w.as, user: unrelated } }[role];
   const api = restricted(w, { employment: [], plan: [], fields: ['id', 'status'] });
   const get = (path: string) => api.request('GET', mine + path, actor);
   const todo = { id: assigned.id, status: 'open' };

@@ -135,7 +135,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     }
   });
 
-  it('F-087-20 范围内 HR 撤销写权后，五视图和详情的计划、任务均无动作', async () => {
+  it('AC-ON-BE16-02 F-087-20 范围内 HR 撤销写权后，五视图和详情的计划、任务均无动作', async () => {
     await grantFields('name', 'code');
     const detail = () => read(`/plans/${planId}`).then(w.json);
     const before = await detail();
@@ -157,7 +157,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
   });
 });
 
-it('F-087-20 范围外 HR 即使任职和融入看全部，员工范围仍先于五视图计数、分页和详情', async () => {
+it('AC-ON-BE16-02 F-087-20 范围外 HR 即使任职和融入看全部，员工范围仍先于五视图计数、分页和详情', async () => {
   const w = await world(database, 'ZZ_F087_20');
   const profile = await installSpecialist(w);
   const read = await specialistClient(w, profile);
