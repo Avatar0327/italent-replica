@@ -28,6 +28,7 @@ import { adminCommand as command, adminGuard as guard } from './admin-http.js';
 import {
   ADMIN_LIST_UNRECORDED,
   createAdmin,
+  createAdminGuard,
   getAdmin,
   listAdmins,
   revokeAdmin,
@@ -331,7 +332,15 @@ function adminRoutes(router: Router, deps: TenantRouteDeps): void {
   router.post(`${BASE}/admins`, async (c) => {
     const ctx = await guard(c, deps, 'admin_manage');
     const body = await parseBody(c, adminBody);
-    const result = await command(c, deps, ctx, { op: 'admin.create', body }, (tx, w) => createAdmin(tx, w, body), 201);
+    const result = await command(
+      c,
+      deps,
+      ctx,
+      { op: 'admin.create', body },
+      (tx, w) => createAdmin(tx, w, body),
+      201,
+      createAdminGuard(ctx, body),
+    );
     return c.json(result.body, 201);
   });
   router.post(`${BASE}/admins/:id/revoke`, async (c) => {

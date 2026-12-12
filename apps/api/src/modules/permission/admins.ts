@@ -162,9 +162,39 @@ export interface NewAdmin extends GrantableSets {
   readonly role: AdminRole;
 }
 
+type AdminContext = Pick<WriteContext, 'tenantId' | 'userId'>;
+type AdminActor = Awaited<ReturnType<typeof grantableSetsOf>>;
+
+/**
+ * F-657 A/B：任命、撤销、停用、移出共用锁序。先锁租户行 SHARE，失效路径按既有顺序预取接管业务锁，
+ * 再取租户管理员事务锁 → users → tenant_memberships → 管理员记录。B 的停用/移出也须在账号锁前取同一把锁；
+ * 跨租户停用各阶段按租户 ID 升序取齐再进入下一阶段，不能持账号锁补取租户管理员锁。
+ */
+async function lockAdminActor(tx: Tx, ctx: AdminContext) {
+  await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+  await advisoryLock(tx, 'permission.admin.revoke:', asUuid(ctx.tenantId));
+  await tx.execute(sql`SELECT tenant_lock_account(${ctx.userId}::uuid)`);
+  // 等锁后用新语句复核。管理员记录在移出/停用后仍可能保留，不能单凭该记录放行台账重放。
+  const member = await tx.execute(sql`SELECT 1 FROM tenant_memberships m
+    WHERE m.user_id=${ctx.userId} AND m.status='active'
+    AND EXISTS (SELECT 1 FROM tenant_member_accounts(ARRAY[m.user_id]) u WHERE u.status='active')
+    FOR SHARE OF m`);
+  if (!scopeRows(member).length) throw new AppError('FORBIDDEN', '操作者不是有效租户成员');
+}
+
+export function createAdminGuard(ctx: AdminContext, input: NewAdmin): CommandGuard {
+  return {
+    async before(tx) {
+      await lockAdminActor(tx, ctx);
+      const actor = await grantableSetsOf(tx, ctx.userId);
+      if (!hasAdminCapability(actor.heldRoles, 'admin_manage')) throw new AppError('FORBIDDEN', '无权任命管理员');
+      await assertCanDelegate(tx, actor, input.role, input);
+      await assertContractConfigurationGrant(tx, ctx.userId, input.contractConfiguration ?? false);
+    },
+  };
+}
+
 export async function createAdmin(tx: Tx, write: WriteContext, input: NewAdmin): Promise<PermissionAdminView> {
-  await assertCanDelegate(tx, write.userId, input.role, input);
-  await assertContractConfigurationGrant(tx, write.userId, input.contractConfiguration ?? false);
   await assertActiveMember(tx, input.userId);
   let row: PermissionAdmin | undefined;
   try {
@@ -199,7 +229,7 @@ export interface AdminUpdate extends GrantableSets {
   readonly expectedRevision: number;
 }
 
-function canRevoke(actor: Awaited<ReturnType<typeof grantableSetsOf>>, row: PermissionAdmin) {
+function canRevoke(actor: AdminActor, row: PermissionAdmin) {
   return (
     hasAdminCapability(actor.heldRoles, 'admin_manage') &&
     actor.roles.has(row.role as AdminRole) &&
@@ -207,11 +237,10 @@ function canRevoke(actor: Awaited<ReturnType<typeof grantableSetsOf>>, row: Perm
   );
 }
 
-export function revokeGuard(ctx: { tenantId: string; userId: string }, id: string): CommandGuard {
+export function revokeGuard(ctx: AdminContext, id: string): CommandGuard {
   return {
     async before(tx) {
-      // DEC-1262：先串行本租户的撤销，再锁目标和复核现权，避免同时自撤或互撤。
-      await advisoryLock(tx, 'permission.admin.revoke:', asUuid(ctx.tenantId));
+      await lockAdminActor(tx, ctx);
       const row = await loadAdmin(tx, id, true);
       if (!canRevoke(await grantableSetsOf(tx, ctx.userId), row))
         throw new AppError('FORBIDDEN', '无权撤销该管理员身份');
@@ -256,7 +285,7 @@ export async function updateAdmin(tx: Tx, write: WriteContext, change: AdminUpda
   const current = await loadAdmin(tx, change.adminId, true);
   if (current.status !== 'active') throw new AppError('NOT_FOUND', '管理员记录不存在');
   if (current.revision !== change.expectedRevision) throw revisionConflict(change.expectedRevision, current.revision);
-  await assertCanDelegate(tx, write.userId, current.role as AdminRole, change);
+  await assertCanDelegate(tx, await grantableSetsOf(tx, write.userId), current.role as AdminRole, change);
 
   if (change.contractConfiguration !== undefined && change.contractConfiguration !== current.contractConfiguration)
     await assertContractConfigurationGrant(tx, write.userId, true);
@@ -291,8 +320,7 @@ export async function updateAdmin(tx: Tx, write: WriteContext, change: AdminUpda
  * “新建和复制的身份，为什么授权时选择不到”说明新身份须另行加入）。
  * TODO(需取证 #5)：新建身份进入管理员可授权集合的原站路径（谁能加、能否加给自己）。
  */
-async function assertCanDelegate(tx: Tx, actorUserId: string, role: AdminRole, sets: GrantableSets): Promise<void> {
-  const actor = await grantableSetsOf(tx, actorUserId);
+async function assertCanDelegate(tx: Tx, actor: AdminActor, role: AdminRole, sets: GrantableSets): Promise<void> {
   const outside = <T>(values: readonly T[], allowed: Set<T>) => values.filter((v) => !allowed.has(v));
   if (!actor.roles.has(role) || outside(sets.grantableAdminRoles, actor.roles).length > 0) {
     throw new AppError('FORBIDDEN', '只能授予可授权范围内的管理员身份', { reason: 'ADMIN_ROLE_NOT_GRANTABLE' });
