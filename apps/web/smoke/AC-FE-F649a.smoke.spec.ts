@@ -151,3 +151,69 @@ test('F-649a 选中筛选后撤权，重试只带仍可见条件回首页', asyn
   await expect(page.getByRole('combobox', { name: '信息采集状态' })).toHaveCount(0);
   await expect(page.getByRole('columnheader', { name: '信息采集状态' })).toHaveCount(0);
 });
+
+for (const when of ['复核中', '材料权限 503', '材料权限断网', '复核完成'] as const) {
+  test(`F-649a2 ${when}收到删除成功回执，复核确认后只按有权条件查询`, async ({ page, baseURL }) => {
+    const { choose, revoke, row, queries } = await entries(page, baseURL!);
+    await page.getByRole('tab', { name: '已取消入职' }).click();
+    await choose('信息采集状态', '未发送');
+    await choose('入职材料状态', '未交齐');
+    await expect.poll(() => queries.at(-1)?.get('materialStatus')).toBe('partial');
+    let deletion: Route | undefined;
+    let permission: Route | undefined;
+    await page.route(`**/pending-entries/${entryId}`, (route) => {
+      deletion = route;
+    });
+    await page.getByRole('button', { name: '删除人员', exact: true }).click();
+    await page.getByRole('button', { name: '是', exact: true }).click();
+    await expect.poll(() => deletion?.request().method()).toBe('DELETE');
+    revoke('OnboardingCollection.status');
+    await page.route(
+      '**/permission/me/objects/TenantBase.OnboardingMaterial',
+      (route) => {
+        permission = route;
+      },
+      { times: 1 },
+    );
+    const reads: URLSearchParams[] = [];
+    await page.route('**/pending-entries?*', (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get('page') === '2') return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } });
+      reads.push(query);
+      const items = [{ ...row, id: nextId, name: '复核结果' + reads.length }];
+      return route.fulfill({ json: { items } });
+    });
+    const retry = page.getByRole('button', { name: '重新加载' });
+    await page.getByRole('button', { name: '下一页' }).click();
+    await retry.click();
+    await expect.poll(() => !!permission).toBe(true);
+    const failed = when === '材料权限 503' || when === '材料权限断网';
+    if (failed) {
+      if (when === '材料权限断网') await permission!.abort();
+      else await permission!.fulfill({ status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE' } } });
+      await expect(page.getByText('权限复核失败，请重新加载')).toBeVisible();
+      await expect(retry).toBeEnabled();
+    } else if (when === '复核完成') {
+      await permission!.fallback();
+      await expect(page.getByText('复核结果1')).toBeVisible();
+    }
+    await deletion!.fallback();
+    await expect(page.getByText('操作成功', { exact: true })).toBeVisible();
+    if (when !== '复核完成') {
+      expect(reads).toHaveLength(0);
+      if (failed) await retry.click();
+      else await permission!.fallback();
+    }
+    const count = when === '复核完成' ? 2 : 1;
+    await expect(page.getByText('复核结果' + count)).toBeVisible();
+    expect(reads).toHaveLength(count);
+    for (const query of reads)
+      expect(Object.fromEntries(query)).toEqual({
+        view: 'cancelled',
+        page: '1',
+        pageSize: '30',
+        materialStatus: 'partial',
+      });
+    await expect(page.getByRole('combobox', { name: '信息采集状态' })).toHaveCount(0);
+  });
+}
