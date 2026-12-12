@@ -1175,7 +1175,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/approval/queries.ts#iso': ['3abc8d8afa64', '12c4f644104f'],
   'apps/api/src/modules/approval/queries.ts#listAdminLogs': ['71fcccc20edb', '8381651d5518'],
   'apps/api/src/modules/approval/queries.ts#listInstances': ['f8cab9cc4e67', '77ad84304ad0'],
-  'apps/api/src/modules/approval/queries.ts#listNotifications': ['7a140cf32df4', 'c4bdd3b43996'],
+  'apps/api/src/modules/approval/queries.ts#listNotifications': ['068c3fcb45c0', '5890efff5d8d'],
   'apps/api/src/modules/approval/queries.ts#listTodos': ['6b64f79dcefe', '80471183b41a'],
   'apps/api/src/modules/approval/recusal.ts#assertNotRecused': ['44dae4fd6304', 'b8bec8173727'],
   'apps/api/src/modules/approval/recusal.ts#canTake': ['6d31fc059f7f', 'a3263a60edf2'],
