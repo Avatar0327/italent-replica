@@ -1,3 +1,4 @@
+import { bootstrapTenantAdmin } from '@italent/api';
 import {
   and,
   auditEvents,
@@ -17,6 +18,7 @@ import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/e
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
 import { completeIntegrationForm } from '../../apps/api/src/modules/onboarding/integration-task-complete.js';
 import { auditApi } from './AC-AUD-support.js';
+import { addMember, createProfile, grant, makeGrantable } from './AC-PRM-support.js';
 import {
   base,
   day,
@@ -28,7 +30,7 @@ import {
   world,
   type World,
 } from './support/integration-plans-world.js';
-import { allowAll, cmd, seedTenantWithMember } from './support/tenant-api.js';
+import { allowAll, cmd, seedTenantWithMember, tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 const mine = '/api/tenant/onboarding/my/integration';
@@ -619,4 +621,82 @@ it.each(['本人', '办理人', '无关员工'] as const)('AC-ON-BE16-03 空范�
   if (role === '办理人') expect(await w.json(task)).toEqual(todo);
   else expect(task.status).toBe(404);
   expect((await get(`/tasks/${visible.id}`)).status).toBe(role === '本人' ? 200 : 404);
+});
+
+it('AC-ON-BE16-03 本人办理且不可见截止日时，反转截止日不影响两页待办', async () => {
+  const w = await world(database, 'ZZ_F087_20_SELF');
+  const target = await configure(
+    w,
+    Array.from({ length: 5 }, () => ({ rule: { type: 'employee' }, visible: true })),
+  );
+  const plan = await w.start(target.staffId, target.orgId);
+  const ids = (await w.taskRows(plan.id)).map(({ id }) => id).sort();
+  expect(ids).toHaveLength(5);
+  const api = restricted(w, { employment: [], plan: [], fields: ['id'] });
+  for (const sign of [1, -1]) {
+    await w.run((tx) =>
+      tx.execute(sql`UPDATE onboarding_integration_tasks t SET due_on=t.start_on+10+r.pos*${sign}::int
+        FROM (SELECT id, row_number() OVER (ORDER BY id)::int AS pos FROM onboarding_integration_tasks
+          WHERE tenant_id=${w.tenantId} AND plan_id=${plan.id}) r WHERE t.tenant_id=${w.tenantId} AND t.id=r.id`),
+    );
+    for (const page of [1, 2]) {
+      const path = `${mine}/plans?pageSize=3&page=${page}`;
+      const { todos } = await w.json(await api.request('GET', path, target.self));
+      expect.soft(todos).toEqual(ids.slice((page - 1) * 3, page * 3).map((id) => ({ id })));
+    }
+  }
+});
+
+it('AC-ON-BE16-05 撤销办理人身份后催办和任务标识消失，通知按有效项补满并翻页', async () => {
+  const w = await world(database, 'ZZ_F087_20_NOTICES');
+  const api = tenantApi(w.db, { authorize: undefined, clock: () => now });
+  const adminRecord = await bootstrapTenantAdmin(w.db, { tenantId: w.tenantId, userId: w.as.user }, cmd());
+  const permissions = { db: w.db, tenant: w.s.tenant, admin: w.s.user, adminRecord, asAdmin: w.as, api };
+  const user = await addMember(permissions, 'zz-handler');
+  const profile = await createProfile(permissions, 'ZZ_REMIND');
+  await makeGrantable(permissions, [profile.id]);
+  const granted = await grant(permissions, user.id, profile.id);
+  expect(granted.status, await granted.clone().text()).toBe(201);
+  const { id, revision } = (await granted.json()) as { id: string; revision: number };
+  const target = await configure(w, [
+    { rule: { type: 'identity', id: profile.id }, visible: false },
+    { rule: { type: 'member', id: user.id }, visible: false },
+  ]);
+  const plan = await w.start(target.staffId, target.orgId);
+  const tasks = await w.taskRows(plan.id);
+  const revoked = tasks.find((task) => task.assignee.type === 'identity')!;
+  const kept = tasks.find((task) => task.assignee.type === 'member')!;
+  for (const task of tasks) {
+    const path = `${base}/tasks/${task.id}/remind`;
+    await w.json(await w.api.request('POST', path, { ...w.as, ifMatch: task.revision, body: {} }));
+  }
+  // 两条催办必在首批，后续同一微秒的普通通知同时验证游标精度和同刻顺序。
+  const ordinary = rowsOf<{ id: string }>(
+    await w.run((tx) =>
+      tx.execute(sql`INSERT INTO approval_notifications
+          (tenant_id,recipient_user_id,business_type,business_id,kind,channel,command_id,created_at)
+        SELECT ${w.tenantId},${user.id},'employment',gen_random_uuid(),'message','inbox',gen_random_uuid()::text,
+          '2026-11-20T08:00:00.123456Z'::timestamptz FROM generate_series(1,3) RETURNING id`),
+    ),
+  )
+    .map((row) => row.id)
+    .sort();
+  const inbox = async (page = 1, pageSize = 2) => {
+    const path = `/api/tenant/approval/notifications?page=${page}&pageSize=${pageSize}`;
+    const response = await api.request('GET', path, { ...w.as, user: user.id });
+    return (await w.json<{ items: { id: string; businessId: string; template: string }[] }>(response)).items;
+  };
+  const before = await inbox();
+  expect(before.map((row) => row.businessId).sort()).toEqual([revoked.id, kept.id].sort());
+  expect(before.map((row) => row.template)).toEqual(Array(2).fill('onboarding_integration_remind'));
+  const retained = before.find((row) => row.businessId === kept.id)!;
+  const revoke = await api.request('POST', `/api/tenant/permission/grants/${id}/revoke`, {
+    ...w.as,
+    ifMatch: revision,
+  });
+  expect(await w.json(revoke)).toMatchObject({ status: 'revoked' });
+  expect.soft(JSON.stringify(await inbox(1, 10))).not.toContain(revoked.id);
+  expect.soft((await inbox()).map((row) => row.id)).toEqual([retained.id, ordinary[0]]);
+  expect.soft((await inbox(2)).map((row) => row.id)).toEqual(ordinary.slice(1));
+  expect.soft(await inbox(3)).toEqual([]);
 });
