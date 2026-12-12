@@ -133,13 +133,14 @@ export const DIGESTS: Digests = {
     exportReportCsv: '24303ff4d3ea',
   },
   'apps/api/src/modules/analytics/team-dashboard-routes.ts': {
-    'route:GET /api/tenant/analytics/team-dashboard': '5199e5906105',
-    'route:GET /api/tenant/analytics/team-dashboard/components/:code': 'cf4f6a94825a',
+    'route:GET /api/tenant/analytics/team-dashboard': '19a74d3906ee',
+    'route:GET /api/tenant/analytics/team-dashboard/components/:code': 'd661d60d9ca1',
     'route:GET /api/tenant/analytics/team-dashboard/organization-candidates': '8ea3f2782615',
-    teamRead: 'cc4a70638dc3',
+    teamRead: '838623b3715c',
   },
   'apps/api/src/modules/analytics/team-dashboard.ts': {
-    teamVisibility: 'd77c07a26cc1',
+    teamVisibility: 'e7e9634d4d3c',
+    validOrgVersions: 'c48ed58f3903',
   },
   'apps/api/src/modules/approval/access.ts': {
     PROCESS_ADMIN: 'ca58b0b364f1',
@@ -2762,13 +2763,14 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/organization-candidates.ts#usesFullReportTree': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': 'cff427258c95',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard':
-    'ce2e810ecba0',
+    'bbfe17a659c1',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/components/:code':
-    'a82a6393291e',
+    'bbfe17a659c1',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/organization-candidates':
     'bbfe17a659c1',
-  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamRead': 'ba50eb9afc8d',
-  'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility': '62032d24a750',
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamRead': '554cd848acbc',
+  'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility': '1bb60605ced3',
+  'apps/api/src/modules/analytics/team-dashboard.ts#validOrgVersions': '7a645dc8391f',
   'apps/api/src/modules/approval/access.ts#PROCESS_ADMIN': 'e3b0c44298fc',
   'apps/api/src/modules/approval/access.ts#adminScope': '51483aa71395',
   'apps/api/src/modules/approval/access.ts#adminTargetScope': '0c54c7073e80',
