@@ -57,25 +57,33 @@ function stubSources(src: string) {
   });
 }
 
-// SVG 可含空格、引号和未转义的百分号。按连续的编码字节解码，避免一处非法转义丢掉整个 URI。
-function decoded(text: string) {
-  while (/data:/i.test(text)) {
-    const plain = text
-      .replace(/data:[^,\s]*,[^"\x60<>\r\n]*/gi, (uri) =>
-        uri.replace(/(?:%[\da-f]{2})+/gi, (hex) => Buffer.from(hex.replaceAll('%', ''), 'hex').toString()),
-      )
-      .replace(/data:[^,\s]*;base64,([\w+/=-]+)/gi, (_, data: string) => Buffer.from(data, 'base64').toString());
-    if (plain === text) break;
-    text = plain;
+// DEC-1270：先截出完整 data URL 再解码，按 Fetch 标准处理。URL 解析会删掉制表符和换行，
+// 媒体类型里允许空格；正文的百分号字节先还原，Base64 再去掉 ASCII 空白后整体解码。
+// 边界按引号和尖括号截取，可能多截一段尾巴，Base64 只取开头连续的合法字符。
+const dataUrl = /d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:([^,"\x60<>]*),([^"\x60<>]*)/gi;
+const unwrap = (text: string) => text.replace(/[\t\n\r]/g, '');
+const percent = (text: string) =>
+  text.replace(/(?:%[\da-f]{2})+/gi, (hex) => Buffer.from(hex.replaceAll('%', ''), 'hex').toString());
+
+// 返回原文及每一层解码结果，逐份检查。解码结果比所在的 URL 短，递归必然结束。
+function decoded(text: string): string[] {
+  const layers = [text];
+  for (const [, head = '', body = ''] of text.matchAll(dataUrl)) {
+    const plain = percent(unwrap(body));
+    layers.push(...decoded(plain));
+    if (!/;\s*base64\s*$/i.test(unwrap(head))) continue;
+    const data = /^[\w+/=-]*/.exec(plain.replace(/[\t\n\f\r ]/g, ''))?.[0] ?? '';
+    layers.push(...decoded(Buffer.from(data, 'base64').toString()));
   }
-  return text;
+  return layers;
 }
 
 function scan(file: string, text: string, sources: ReturnType<typeof stubSources>) {
-  const content = decoded(text);
-  const named = /(?:ITALENT#DEMO_STUB:|demo-stubs\/)([\w./-]+)/.exec(content);
-  const id = named ? `demo-stubs/${named[1]}` : sources.find(({ source }) => source && content.includes(source))?.id;
-  if (id) throw new Error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
+  for (const content of decoded(text)) {
+    const named = /(?:ITALENT#DEMO_STUB:|demo-stubs\/)([\w./-]+)/.exec(content);
+    const id = named ? `demo-stubs/${named[1]}` : sources.find(({ source }) => source && content.includes(source))?.id;
+    if (id) throw new Error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
+  }
 }
 
 function outputDir({ dir, file }: Rolldown.NormalizedOutputOptions) {
