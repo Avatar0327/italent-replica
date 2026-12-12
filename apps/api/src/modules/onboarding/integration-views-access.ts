@@ -14,6 +14,7 @@ export const PLAN_ROOT = SCHEME_ROOT;
 export const PLAN_OBJECT = MODULE_OBJECTS.onboardingIntegration.code;
 type AccessDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 export interface PlanScopes {
+  readonly tenantId?: string;
   readonly employment: ModuleScope;
   readonly integration: ModuleScope;
 }
@@ -35,7 +36,7 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
     resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT),
     resolveModuleScopeInTransaction(deps, ctx, tx, PLAN_OBJECT),
   ]);
-  return { employment, integration };
+  return { employment, integration, tenantId: ctx.tenantId };
 }
 
 /**
@@ -47,7 +48,7 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
  * 视图、详情、审计共用本定位器（别名 c / cur），范围判断与未发起判断因此同口径。
  */
 export const currentRecordSql = (today: string) => sql`LEFT JOIN LATERAL (
-  SELECT CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS department_id,
+  SELECT r.id, CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS department_id,
     st.employee_status, st.entry_status, t.valid_during @> ${today}::date AND t.staff_id = c.id AS effective
   FROM employment_timeline t
   JOIN employment_records r ON r.tenant_id = t.tenant_id AND r.id = t.record_id
@@ -72,7 +73,8 @@ export function planVisibleSql(scopes: PlanScopes | PlanViewScopes): SQL {
           creator: employmentCreator(scopes.tenantId, columns.employee),
         })
       : sql`true`;
-  return sql`(${employmentVisibilitySql(scopes.employment, columns)}
+  const record = scopes.tenantId ? { creator: employmentCreator(scopes.tenantId, sql`cur.id`, true) } : {};
+  return sql`(${employmentVisibilitySql(scopes.employment, { ...columns, ...record })}
     AND ${employmentVisibilitySql(scopes.integration, columns)} AND ${employee})`;
 }
 

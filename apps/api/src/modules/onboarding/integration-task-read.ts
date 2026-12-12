@@ -4,6 +4,7 @@ import { rowsOf } from '../employment/read-model.js';
 import { resolveIntegrationAssignees } from './integration-assignee.js';
 import { myDelegationSql, myPlanOwnerSql } from './integration-task-access.js';
 import { integrationMissing } from './integration-task-lock.js';
+import { canOrderBy } from './integration-views-fields.js';
 
 type Fields = ReadonlySet<string> | undefined;
 type Page = { readonly limit: number; readonly offset: number };
@@ -51,7 +52,10 @@ export async function listMyIntegration(tx: Tx, ctx: Viewer, fields: Fields, pag
     ORDER BY p.started_at DESC, p.id LIMIT ${limit} OFFSET ${offset}
   `),
   );
-  // F-087〔20〕指派后身份、上级等可能改变。按截止日和 ID 分批复核，只有仍有权的待办才占分页名额。
+  // F-087〔20〕只有仍有权的待办才占分页名额。排序与游标同步排除不可见的截止日。
+  const byDate = canOrderBy(fields, 'dueOn');
+  const order = byDate ? sql`t.due_on, t.id` : sql`t.id`;
+  const batchSize = Math.min(50, limit);
   const todos: Record<string, unknown>[] = [];
   let skip = offset;
   let cursor = sql`true`;
@@ -62,7 +66,7 @@ export async function listMyIntegration(tx: Tx, ctx: Viewer, fields: Fields, pag
     JOIN onboarding_integration_assignees inbox ON inbox.tenant_id = t.tenant_id AND inbox.task_id = t.id
       AND inbox.user_id = ${ctx.userId}::uuid AND inbox.active
     WHERE t.tenant_id = ${ctx.tenantId} AND t.status = 'open' AND ${myDelegationSql(ctx)}
-      AND ${cursor} ORDER BY t.due_on, t.id LIMIT 50
+      AND ${cursor} ORDER BY ${order} LIMIT ${batchSize}
   `),
     );
     for (const { subject, rule, ...row } of batch) {
@@ -71,9 +75,9 @@ export async function listMyIntegration(tx: Tx, ctx: Viewer, fields: Fields, pag
       else todos.push(row);
       if (todos.length === limit) break;
     }
-    if (batch.length < 50) break;
+    if (batch.length < batchSize) break;
     const last = batch.at(-1)!;
-    cursor = sql`(t.due_on, t.id) > (${last.dueOn}::date, ${last.id}::uuid)`;
+    cursor = byDate ? sql`(t.due_on, t.id) > (${last.dueOn}::date, ${last.id}::uuid)` : sql`t.id > ${last.id}::uuid`;
   }
   return { items: items.map((row) => project(fields, row)), todos: todos.map((row) => project(fields, row)) };
 }
