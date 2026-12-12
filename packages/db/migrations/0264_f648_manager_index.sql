@@ -207,6 +207,17 @@ REVOKE ALL ON f648_relation.objects FROM PUBLIC, app_user, app_platform;
 --> statement-breakpoint
 SELECT enable_tenant_isolation('f648_relation.objects');
 --> statement-breakpoint
+-- 在迁移事务内直接创建私有函数，避免批量改写 pg_proc 后首个冷读会话独自清理旧索引项。
+DO $$
+DECLARE
+  standard boolean := NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl
+    WHERE defaclrole = current_user::regrole AND defaclobjtype = 'f'
+      AND defaclnamespace IN (0, 'f648_relation'::regnamespace));
+BEGIN
+  PERFORM set_config('f648.standard_function_acl', standard::text, true);
+  IF standard THEN ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC; END IF;
+END $$;
+--> statement-breakpoint
 CREATE FUNCTION f648_relation.slot_name(p_tenant uuid, p_suffix text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
   SELECT 's_' || replace(p_tenant::text, '-', '') || '_' || p_suffix
@@ -381,7 +392,7 @@ EXCEPTION WHEN undefined_object THEN
 END
 $$;
 --> statement-breakpoint
-CREATE FUNCTION f648_relation.read_counts(p_tenant uuid, p_employee uuid, p_day date, p_trace boolean)
+CREATE FUNCTION f648_relation.read_lo_counts(p_tenant uuid, p_employee uuid, p_day date, p_trace boolean)
 RETURNS jsonb LANGUAGE plpgsql STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   slots record;
@@ -472,7 +483,7 @@ BEGIN
   IF p_tenant IS NULL OR p_tenant IS DISTINCT FROM public.current_tenant_id() THEN
     RAISE EXCEPTION '负责人关系租户不匹配' USING ERRCODE = '42501';
   END IF;
-  RETURN f648_relation.read_counts(p_tenant, p_employee, p_day, false) - 'trace';
+  RETURN f648_relation.read_lo_counts(p_tenant, p_employee, p_day, false) - 'trace';
 END
 $$;
 --> statement-breakpoint
@@ -710,7 +721,15 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+DO $$
+BEGIN
+  IF current_setting('f648.standard_function_acl')::boolean THEN
+    ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+  ELSE
+    -- 自定义默认权限保持原值，仍逐迁移收回私有函数的应用访问权。
+    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+  END IF;
+END $$;
 --> statement-breakpoint
 CREATE TRIGGER f648_relation_tenant_insert AFTER INSERT ON public.tenants
   FOR EACH ROW WHEN (NEW.status <> 'restoring') EXECUTE FUNCTION f648_relation.tenant_lifecycle();

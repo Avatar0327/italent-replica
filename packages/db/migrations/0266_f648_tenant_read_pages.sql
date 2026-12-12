@@ -1,5 +1,16 @@
 -- DEC-1224：拒绝入口由本租户的私有堆与等值索引取块，写侧仍用 0263 的连续页与两槽发布。
 -- 只投影已经过写入回读验证的块。投影、引用增删与源业务共用事务和发布门。
+-- 在迁移事务内直接创建私有函数，避免批量改写 pg_proc 后首个冷读会话独自清理旧索引项。
+DO $$
+DECLARE
+  standard boolean := NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl
+    WHERE defaclrole = current_user::regrole AND defaclobjtype = 'f'
+      AND defaclnamespace IN (0, 'f648_relation'::regnamespace));
+BEGIN
+  PERFORM set_config('f648.standard_function_acl', standard::text, true);
+  IF standard THEN ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC; END IF;
+END $$;
+--> statement-breakpoint
 CREATE FUNCTION f648_relation.tenant_read_name(p_tenant uuid) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
   SELECT 'p_' || replace(p_tenant::text, '-', '')
@@ -115,7 +126,8 @@ EXCEPTION WHEN undefined_object THEN
 END
 $$;
 --> statement-breakpoint
-CREATE OR REPLACE FUNCTION f648_relation.read_counts(p_tenant uuid, p_employee uuid, p_day date, p_trace boolean)
+-- 新读法用独立函数名，避免覆盖旧实现给冷读留下同名目录版本。
+CREATE FUNCTION f648_relation.read_counts(p_tenant uuid, p_employee uuid, p_day date, p_trace boolean)
 RETURNS jsonb LANGUAGE plpgsql STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   slots record;
@@ -222,4 +234,24 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+CREATE OR REPLACE FUNCTION public.f648_relation_counts(p_tenant uuid, p_employee uuid, p_day date) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF p_tenant IS NULL OR p_tenant IS DISTINCT FROM public.current_tenant_id() THEN
+    RAISE EXCEPTION '负责人关系租户不匹配' USING ERRCODE = '42501';
+  END IF;
+  RETURN f648_relation.read_counts(p_tenant, p_employee, p_day, false) - 'trace';
+END
+$$;
+--> statement-breakpoint
+DROP FUNCTION f648_relation.read_lo_counts(uuid,uuid,date,boolean);
+--> statement-breakpoint
+DO $$
+BEGIN
+  IF current_setting('f648.standard_function_acl')::boolean THEN
+    ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+  ELSE
+    -- 自定义默认权限保持原值，仍逐迁移收回私有函数的应用访问权。
+    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+  END IF;
+END $$;

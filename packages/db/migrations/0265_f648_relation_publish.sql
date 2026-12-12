@@ -40,6 +40,17 @@ SELECT public.enable_tenant_isolation('f648_relation.blocks');
 CREATE POLICY pending_transaction_read ON f648_relation.pending FOR SELECT
   USING (tx_id = pg_current_xact_id_if_assigned()::text::bigint);
 --> statement-breakpoint
+-- 在迁移事务内直接创建私有函数，避免批量改写 pg_proc 后首个冷读会话独自清理旧索引项。
+DO $$
+DECLARE
+  standard boolean := NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl
+    WHERE defaclrole = current_user::regrole AND defaclobjtype = 'f'
+      AND defaclnamespace IN (0, 'f648_relation'::regnamespace));
+BEGIN
+  PERFORM set_config('f648.standard_function_acl', standard::text, true);
+  IF standard THEN ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC; END IF;
+END $$;
+--> statement-breakpoint
 CREATE FUNCTION f648_relation.source_for(p_tenant uuid, p_orgs uuid[], p_records uuid[])
 RETURNS TABLE (is_org boolean, source_id uuid, manager uuid, start_date date, until_date date)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -552,7 +563,15 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+DO $$
+BEGIN
+  IF current_setting('f648.standard_function_acl')::boolean THEN
+    ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+  ELSE
+    -- 自定义默认权限保持原值，仍逐迁移收回私有函数的应用访问权。
+    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA f648_relation FROM PUBLIC, app_user, app_platform;
+  END IF;
+END $$;
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER schedule_publish AFTER INSERT ON f648_relation.pending DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (NEW.kind = 'schedule') EXECUTE FUNCTION f648_relation.schedule_publish();
