@@ -1,5 +1,7 @@
-import { useState, type ComponentProps } from 'react';
-import { ApiError, pageQuery, type PageResult } from '../foundation/client.js';
+import { Select } from 'antd';
+import { useEffect, useState, type ComponentProps } from 'react';
+import { ApiError, pageQuery, type PageRequest, type PageResult } from '../foundation/client.js';
+import { ui } from '../foundation/messages.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { ListPage } from '../foundation/templates.js';
@@ -11,12 +13,41 @@ type ListProps<T extends object> = Pick<
   'title' | 'columns' | 'view' | 'actions' | 'selection' | 'filters'
 > & { source: string };
 
+const pageSizes = [15, 20, 50, 100, 200];
+
 export function IntegrationList<T extends object>({ source, columns, ...props }: ListProps<T>) {
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const { refresh } = usePermissions();
   const path = `/api/tenant/onboarding/integration/views/${source}?${pageQuery(page)}`;
-  const { data, error, loading, refresh: retry } = useRead<PageResult<T>>(path);
+  const { data, error, loading, refresh: refreshList } = useRead<PageResult<T>>(path);
+  const changePage = (next: PageRequest) => {
+    setPage(next);
+    // 快速切回相同 URL 时也开启新代次，不能沿用上次完成的结果。
+    refreshList();
+  };
+  const lastPage = data?.total === undefined ? page.page : Math.max(1, Math.ceil(data.total / page.pageSize));
+  const correcting = page.page > lastPage;
+  useEffect(() => {
+    if (correcting) changePage({ ...page, page: lastPage });
+  }, [correcting, lastPage, page, changePage]);
   if (error instanceof ApiError && error.status === 403) return <PageState kind="forbidden" refresh={refresh} />;
+  if (loading || correcting)
+    return (
+      <section className="list-page">
+        <div className="list-card">
+          <PageState kind="loading" />
+          <div className="page-toolbar">
+            <Select
+              size="small"
+              aria-label={ui.pageSize}
+              value={page.pageSize}
+              options={pageSizes.map((value) => ({ value, label: `${value}${ui.perPage}` }))}
+              onChange={(pageSize) => changePage({ page: 1, pageSize })}
+            />
+          </div>
+        </div>
+      </section>
+    );
 
   const items = data?.items ?? [];
   // 字段只取本页投影，动作列不绑定 dataIndex。裁剪掉 id 时行键也只在本页内使用。
@@ -31,10 +62,10 @@ export function IntegrationList<T extends object>({ source, columns, ...props }:
       columns={items.length && !visible.length ? [{ title: m.noFields }] : visible}
       rowKey={(row) => ('id' in row && typeof row.id === 'string' ? row.id : `${page.page}-${items.indexOf(row)}`)}
       page={page}
-      onPageChange={setPage}
-      loading={loading}
+      pageSizes={pageSizes}
+      onPageChange={changePage}
       error={error}
-      retry={retry}
+      retry={refreshList}
       exportAction={null}
     />
   );
