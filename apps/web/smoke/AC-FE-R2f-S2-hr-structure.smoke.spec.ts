@@ -137,7 +137,14 @@ test('AC-FE-F550 B49 保存的部门撤权后整份作废并提示，不查剩�
     { field: 'sequenceId', op: 'eq', values: [sequence] },
   ]);
   await page.route(candidatePath, (route) =>
-    route.fulfill({ json: { items: [{ id: child, name: prefix + '其他部门', parentId: null, enabled: true }] } }),
+    route.fulfill({
+      json: {
+        items: [
+          { id: root, name: prefix + '祖先', selectable: false },
+          { id: child, name: prefix + '其他部门', parentId: root, enabled: true },
+        ],
+      },
+    }),
   );
   await page.reload();
   await expect(page.getByText('已保存的筛选已失效，已恢复默认'), '撤权后应提示整份记忆已作废').toBeVisible();
@@ -145,7 +152,13 @@ test('AC-FE-F550 B49 保存的部门撤权后整份作废并提示，不查剩�
     .poll(() => filters.slice(2), { message: '撤权后仅允许默认查询，不发送仍有权的残余条件' })
     .toEqual([null]);
   await expect(page.getByText(prefix + '机构', { exact: true })).toHaveCount(0);
+  await equalTo(page, '任职部门');
+  await lookup(page, '任职部门').click();
+  await expect(page.locator('.ant-select-tree-treenode-disabled').getByText(prefix + '祖先')).toBeVisible();
+  await page.route(candidatePath, (route) => route.fulfill({ status: 403 }));
   await page.reload();
+  await expect(lookup(page, '任职部门运算符')).toBeDisabled();
+  await expect(page.getByText(prefix + '祖先')).toHaveCount(0);
   await expect.poll(() => filters.slice(2)).toEqual([null, null]);
   await expect(page.getByText('已保存的筛选已失效，已恢复默认')).toHaveCount(0);
 });
@@ -242,7 +255,7 @@ test('AC-FE-R2f-03 / AC-HA-F547-09 全部组件、组织开关、按组分页和
   await expect(card(page)).toBeVisible();
 });
 
-test('AC-FE-R2f-11 候选分别降级，可选范围外组织，区分空范围与有范围的零值', async ({ page }) => {
+test('AC-FE-R2f-11 候选分别降级，可选无匹配组织，区分空范围与有范围的零值', async ({ page }) => {
   await page.route('**/job/sequences?*', (route) => route.fulfill({ status: 403 }));
   await page.route('**/employment/employment-types/options', (route) => route.fulfill({ status: 503 }));
   await page.route(boardPath, (route) => {
