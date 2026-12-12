@@ -1450,7 +1450,7 @@ export const DIGESTS: Digests = {
     canViewReminder: '2dbd3881b7cd',
     employeeDisplayFields: 'f8e3f9431211',
     'route:GET /plans/:id': 'e5b235878080',
-    'route:GET /views': 'd40a418344b6',
+    'route:GET /views': 'e601d7670d3e',
     'route:GET /views/:view': '3fd6c6d96506',
     rowActions: '6812329b7516',
     viewContext: '2f7e96bef309',

@@ -6734,7 +6734,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/onboarding/integration-views.ts#TASK_STATUSES': ['7ce4ce61da28', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-views.ts#UNFINISHED': ['6b13bec130e2', '7a645dc8391f'],
   'apps/api/src/modules/onboarding/integration-views.ts#VIEW_NAMES': ['b5b41fe9f51c', 'e3b0c44298fc'],
-  'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews': ['7ec8083c285a', '2d95611e93c1'],
+  'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews': ['3d17788c46e4', '2d95611e93c1'],
   'apps/api/src/modules/onboarding/integration-views.ts#countView': ['7dbee6d9aa3c', 'ccd3c6819183'],
   'apps/api/src/modules/onboarding/integration-views.ts#entryKinds': ['c5d38c883c7a', 'df7f10308671'],
   'apps/api/src/modules/onboarding/integration-views.ts#listIntegrationView': ['469cd4453d65', '4af8348f9da2'],
