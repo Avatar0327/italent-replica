@@ -50,6 +50,29 @@ const deleteMembers = (db: Db, tenantId: string) =>
     await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`);
     await tx.execute(sql`DELETE FROM tenant_memberships WHERE tenant_id = ${tenantId}::uuid`);
   });
+/** 直接插入成员关系（租户上下文下以表属主身份写，触发器照常触发；不经平台命令，不产生审计行）。 */
+const insertMember = (db: Db, tenantId: string, userId: string) =>
+  db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`);
+    await tx.execute(
+      sql`INSERT INTO tenant_memberships (tenant_id, user_id) VALUES (${tenantId}::uuid, ${userId}::uuid)`,
+    );
+  });
+const rejectionOf = (p: Promise<unknown>) =>
+  p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+/** 约束名：沿 cause 链找驱动给出的 constraint / constraint_name（驱动与 PGlite 的字段名不同）。 */
+function constraintOf(error: unknown): string | undefined {
+  let current = error as { constraint?: string; constraint_name?: string; cause?: unknown } | undefined;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    const name = current.constraint ?? current.constraint_name;
+    if (typeof name === 'string') return name;
+    current = current.cause as typeof current;
+  }
+  return undefined;
+}
 const suspend = async (tenantId: string, status: 'active' | 'suspended' | 'restoring') => {
   const { db } = testDb();
   const [row] = rowsOf<{ revision: number }>(
@@ -136,15 +159,30 @@ describe('AC-AUTH-S1a2-02 资格四个序列：计数只在对应路径增减一
     await expectConsistent(db, user.id, check);
   });
 
-  it('直接删有成员的租户被外键拒绝（23503）且计数不变；先删成员再删租户只扣一次，租户非 active 时不重复扣', async () => {
+  it('直接删有成员的租户被成员外键拒绝且计数不变；先删成员再删租户实际删到 1 行，计数保持 0（不重复扣）', async () => {
     const { db } = testDb();
-    const [tenant, user] = [await newTenant(db), await newUser(db)];
-    await member(db, tenant.id, user.id);
-    expect(await codeOf(db.execute(sql`DELETE FROM tenants WHERE id = ${tenant.id}::uuid`))).toBe('23503');
+    // 合成租户：不经建租户命令，没有任何审计 / 台账行引用它，第二次删除只可能被成员外键拦截或成功。
+    const [created] = rowsOf<{ id: string }>(
+      await db.execute(
+        sql`INSERT INTO tenants (code, name) VALUES (${`s1a2-del-${uniqueSuffix()}`}, '删除序列') RETURNING id`,
+      ),
+    );
+    const tenantId = created!.id;
+    const user = await newUser(db);
+    await insertMember(db, tenantId, user.id);
     expect(await usableOf(user.id)).toBe(1);
-    await deleteMembers(db, tenant.id);
+    const refused = await rejectionOf(db.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}::uuid`));
+    expect([pgErrorCode(refused), constraintOf(refused)]).toEqual([
+      '23503',
+      'tenant_memberships_tenant_id_tenants_id_fk',
+    ]);
+    expect(await usableOf(user.id)).toBe(1);
+    await deleteMembers(db, tenantId);
     expect(await usableOf(user.id)).toBe(0);
-    await codeOf(db.execute(sql`DELETE FROM tenants WHERE id = ${tenant.id}::uuid`)); // 审计行可能仍引用租户（23503）
+    const deleted = rowsOf<{ id: string }>(
+      await db.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}::uuid RETURNING id`),
+    );
+    expect(deleted).toHaveLength(1);
     expect(await usableOf(user.id)).toBe(0);
     await expectConsistent(db, user.id, check);
 

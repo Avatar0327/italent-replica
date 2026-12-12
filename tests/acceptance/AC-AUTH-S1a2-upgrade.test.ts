@@ -67,6 +67,7 @@ it('AC-AUTH-S1a2-06：升级回填 = 源表重算（active/停用/恢复隔离�
 
 it('AC-AUTH-S1a2-07：升级后触发器立即生效（账号、成员、租户状态、运营登记的第一笔变更就被维护）', async () => {
   const { db } = database();
+  await database().migrate(); // 幂等：单独运行本用例时共享库仍停在 0260，先升级再写第一笔数据
   const [tenant, user] = [await newTenant(db), await newUser(db)];
   expect(await stateOf(db, user.id)).toEqual({ epoch: '0', usable: 0, operator: false });
   const created = await member(db, tenant.id, user.id);

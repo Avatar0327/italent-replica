@@ -3,18 +3,22 @@
  * 交错靠“确认对方已在库里等锁”这一事实推进（pg_stat_activity 的 Lock 等待），不靠固定睡眠；
  * 没有观察到等待也算失败（说明两条路径根本没有相互排队，交错没有发生）。PGlite 单连接跳过。
  */
+import './support/exit-gate-enforced.js';
 import {
   type Db,
   getUser,
   pgErrorCode,
   registerMembershipPrelockHook,
   registerMembershipRevokeHook,
+  revokeMembership,
   setTenantStatus,
   setUserStatus,
   sql,
+  withTenant,
 } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { downstreamWorld } from './AC-EXIT-downstream-support.js';
 import { provisionTenant } from '../../apps/api/src/modules/platform/provisioning.js';
 import { expectConsistent, member, newTenant, newUser, rowsOf, stateOf } from './support/auth-s1a.js';
 import { newUser as platformUser, seedOperator } from './support/platform-api.js';
@@ -140,3 +144,77 @@ describe.skipIf(testDbMode() !== 'pg')(
     });
   },
 );
+
+describe.skipIf(testDbMode() !== 'pg')(
+  'AC-AUTH-S1a2-10 P2-1（第 2 轮）：直接重聘恢复成员 × 移出租户（对已撤销成员再次撤销），按同序取锁不成环',
+  () => {
+    it('两条真实入口都在成员行上排队；放开后两笔都成功，无 40P01', async () => {
+      const { db } = testDb();
+      const x = await downstreamWorld(db, `s1a2-rehire-${uniqueSuffix()}`);
+      const tenantId = x.session.tenant.id;
+      const userId = await x.applicantAccount(x.employee.id);
+      // 档案有联系邮箱，重聘落地时才会走“改登录名”（持 users NO KEY UPDATE），这是原锁环的起点
+      await x.sqlRows(sql`
+        INSERT INTO personnel_employee_versions(tenant_id, employee_id, revision, command_id, created_by, name, email)
+        SELECT e.tenant_id, e.id, COALESCE(max(v.revision), 0) + 1, 's1a2-fixture', ${x.session.user.id}::uuid, e.name,
+          ${`rehire.${uniqueSuffix()}@example.com`}
+        FROM employment_employees e
+        LEFT JOIN personnel_employee_versions v ON v.tenant_id = e.tenant_id AND v.employee_id = e.id
+        WHERE e.tenant_id = ${tenantId} AND e.id = ${x.employee.id}::uuid
+        GROUP BY e.tenant_id, e.id, e.name`);
+      await x.directLeave('2026-10-04', { exitTypeCode: 'voluntary' });
+      await x.runScheduler('2026-10-05T01:00:00Z');
+      x.setNow('2026-10-06T01:00:00.000Z');
+      const membershipRevision = () =>
+        withTenant(
+          db,
+          tenantId,
+          async (tx) =>
+            rowsOf<{ revision: number }>(
+              await tx.execute(sql`SELECT revision FROM tenant_memberships WHERE user_id = ${userId}::uuid`),
+            )[0]!.revision,
+        );
+      await revokeMembership(db, { tenantId, userId, expectedRevision: await membershipRevision() }, cmd());
+      const revoked = await membershipRevision();
+
+      // 第三方事务先占住成员行，让两条命令按“移出租户先排队、重聘后排队”的顺序等它
+      const held = deferred();
+      const release = deferred();
+      const gate = withTenant(db, tenantId, async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM tenant_memberships WHERE user_id = ${userId}::uuid FOR UPDATE`);
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+      const removal = revokeMembership(db, { tenantId, userId, expectedRevision: revoked }, cmd());
+      const removalQueued = await waitUntilBlocked(db, 1, 8000);
+      const employee = await x.session.getEmployee(x.employee.id);
+      const rehire = x.session.request('POST', `/employees/${x.employee.id}/businesses`, {
+        ifMatch: employee.revision,
+        body: { kind: 'rehire', mode: 'direct', effectiveDate: '2026-10-06', fields: { departmentId: x.from.id } },
+      });
+      const bothQueued = await waitUntilBlocked(db, 2, 20_000);
+      release.resolve();
+      await gate;
+      const [removed, rehired] = await Promise.allSettled([removal, rehire]);
+      expect([removalQueued, bothQueued]).toEqual([true, true]);
+      expect(outcome(removed!)).toBe('ok');
+      expect(rehired!.status === 'fulfilled' ? rehired.value.status : outcome(rehired!)).toBe(201);
+      await expectConsistent(db, userId, check);
+    });
+  },
+);
+
+describe('AC-AUTH-S1a2-11 租户侧取锁入口：只给 app_user 执行，不新增 auth_* 函数', () => {
+  it('tenant_lock_account(uuid) 固定 search_path、SECURITY DEFINER；PUBLIC 无执行权，app_user 可执行', async () => {
+    const rows = rowsOf<{ definer: boolean; config: string[] | null; pub: boolean; app_user: boolean }>(
+      await testDb().db.execute(sql`SELECT p.prosecdef AS definer, p.proconfig AS config,
+          has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
+          has_function_privilege('app_user', p.oid, 'EXECUTE') AS app_user
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'tenant_lock_account'`),
+    );
+    expect(rows.map((r) => ({ ...r, config: r.config?.includes('search_path=public, pg_temp') ?? false }))).toEqual([
+      { definer: true, config: true, pub: false, app_user: true },
+    ]);
+  });
+});
