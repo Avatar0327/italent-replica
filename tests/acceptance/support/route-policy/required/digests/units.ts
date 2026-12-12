@@ -126,7 +126,8 @@ export const DIGESTS: Digests = {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
     organizationCandidateObject: '7bc638215b5f',
     readOrganizationCandidates: '5d8391e6709b',
-    'route:GET /api/tenant/analytics/organization-candidates': '3e143a5d5552',
+    'route:GET /api/tenant/analytics/organization-candidates': 'cbd08187e2e1',
+    usesFullReportTree: 'e0e534204e51',
   },
   'apps/api/src/modules/analytics/stat-report-csv.ts': {
     exportReportCsv: '24303ff4d3ea',
@@ -2756,7 +2757,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
   'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates': '182c75fa7cf4',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
-    '02a4981e9965',
+    'c041469be43a',
+  'apps/api/src/modules/analytics/organization-candidates.ts#usesFullReportTree': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': 'cff427258c95',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard':
     '7326924f2124',

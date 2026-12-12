@@ -24,6 +24,11 @@ export const ANALYSIS_CANDIDATE_OBJECTS = {
 
 type AnalysisObject = keyof typeof ANALYSIS_CANDIDATE_OBJECTS;
 
+/** DEC-810②：只有这三个报表沿用完整候选树，统计数据仍按各自范围裁剪。 */
+export function usesFullReportTree(object: string) {
+  return ['HrRoster', 'HrStructureReport', 'HrMovementReport'].includes(object);
+}
+
 type OrgScope = Pick<ModuleScope, 'all' | 'orgIds'>;
 interface OrganizationCandidate {
   readonly selectable: boolean;
@@ -105,9 +110,7 @@ export function registerOrganizationCandidates(router: Hono<TenantEnv>, deps: Te
     const object = organizationCandidateObject(c);
     const ctx = await objectContext(c, deps, ANALYSIS_CANDIDATE_OBJECTS[object], 'view');
     const asOf = dateQuery(c, 'asOf') ?? tenantLocalDate(ctx.now, ctx.timezone);
-    // DEC-810②：报表仍用完整树，看板按所选对象的当前 list 范围裁剪。
-    const report = ['HrRoster', 'HrStructureReport', 'HrMovementReport'].includes(object);
-    const scope = report
+    const scope = usesFullReportTree(object)
       ? { all: true, orgIds: [] }
       : await requestScope(c, deps, ctx, ANALYSIS_CANDIDATE_OBJECTS[object]);
     return c.json(await withTenant(deps.db, ctx.tenantId, (tx) => candidateTree(tx, ctx.tenantId, asOf, scope)));

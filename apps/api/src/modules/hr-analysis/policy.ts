@@ -20,7 +20,11 @@ import {
   object,
   projector,
 } from '../../route-policy/presets.js';
-import { ANALYSIS_CANDIDATE_OBJECTS, ORGANIZATION_CANDIDATES_PATH } from '../analytics/organization-candidates.js';
+import {
+  ANALYSIS_CANDIDATE_OBJECTS,
+  ORGANIZATION_CANDIDATES_PATH,
+  usesFullReportTree,
+} from '../analytics/organization-candidates.js';
 import { ROSTER_OBJECT } from './roster-access.js';
 
 const BASE = '/api/tenant/hr-analysis/roster';
@@ -86,13 +90,21 @@ const availability = Object.fromEntries(
 );
 const REPORT_GUARD = 'hrAnalysis.reportObjects';
 const reportsProjection = projector('hrAnalysis.reports', 'hrAnalysis.reports');
+const candidateScopes = Object.fromEntries(
+  Object.entries(ANALYSIS_CANDIDATE_OBJECTS).map(([object, code]) => [
+    code,
+    usesFullReportTree(object)
+      ? noScope('DEC-810②：报表部门候选为租户完整行政树')
+      : listScope('hrAnalysis.organizationCandidates'),
+  ]),
+);
 
 export const HR_ANALYSIS_POLICIES = defineTable('hr-analysis', {
   [`GET ${ORGANIZATION_CANDIDATES_PATH}`]: object({
     object: { from: 'query', path: 'object', map: ANALYSIS_CANDIDATE_OBJECTS },
     operation: 'view',
     button: noButton('DEC-961：按指定分析对象的查看权'),
-    scope: listScope('hrAnalysis.organizationCandidates'),
+    scope: { byObject: candidateScopes },
     fields: fixed(['items', 'parents'], 'DEC-1161：看板按范围，祖先仅 ID、名称和禁选标记；报表沿用 DEC-810②'),
   }),
   // F-465a 报表目录：只返回报表元数据与按各自对象查看权算出的可用性，不含业务数据

@@ -1260,6 +1260,7 @@ export const GRAPH: Graph = {
     '#ORGANIZATION_CANDIDATES_PATH',
     '#candidateTree',
     '#organizationCandidateObject',
+    '#usesFullReportTree',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
     'apps/api/src/modules/permission/module-route-access.ts#requestScope',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',

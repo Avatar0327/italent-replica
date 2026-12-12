@@ -225,9 +225,20 @@ const candidateObjects = [
 ];
 const candidateView: Obligation = {
   perm: `obj:{${candidateObjects.map((object) => `TenantBase.${object}`).join(',')}}:view`,
-  need: list('hrAnalysis.organizationCandidates'),
+  // 单一动态对象的 need 要求所有分支同范围，异构范围由 AC-HA-F541-01 逐对象核对。
+  note: 'DEC-810② 三个报表候选为 none，DEC-1161 五个看板为 list(hrAnalysis.organizationCandidates)',
   facts: ['object:objectContext', 'scope:requestScope', 'scope:scopeSql'],
   at: [
+    {
+      role: 'scope',
+      unit: `${CANDIDATE_SOURCE}#usesFullReportTree`,
+      anchor: "return ['HrRoster', 'HrStructureReport', 'HrMovementReport'].includes(object)",
+    },
+    {
+      role: 'scope',
+      unit: CANDIDATE_ROUTE,
+      anchor: 'const scope = usesFullReportTree(object) ? { all: true, orgIds: [] }',
+    },
     {
       role: 'scope',
       unit: CANDIDATE_ROUTE,

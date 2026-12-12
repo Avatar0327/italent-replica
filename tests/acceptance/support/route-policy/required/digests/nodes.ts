@@ -637,6 +637,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '5d8391e6709b',
     '182c75fa7cf4',
   ],
+  'apps/api/src/modules/analytics/organization-candidates.ts#usesFullReportTree': ['e0e534204e51', 'e3b0c44298fc'],
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': ['24303ff4d3ea', 'cff427258c95'],
   'apps/api/src/modules/analytics/stat-report-csv.ts#reportCsvLimit': ['5898e61d0c5d', '982b4b52f743'],
   'apps/api/src/modules/analytics/stat-report-csv.ts#uniqueLabels': ['188b7f8e81b7', 'ec8b25c2a1a7'],
