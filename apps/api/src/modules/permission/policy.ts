@@ -127,6 +127,10 @@ export const PERMISSION_POLICIES = defineTable('permission', {
   [`GET ${BASE}/admins/:id`]: admin('admin_manage', byId),
   [`POST ${BASE}/admins`]: admin('admin_manage', { write: adminCommand }),
   [`PUT ${BASE}/admins/:id`]: admin('admin_manage', { ...byId, write: adminCommand }),
+  [`POST ${BASE}/admins/:id/revoke`]: admin('admin_manage', {
+    ...byId,
+    write: commandWrite('permission.adminCommand', none('配置对象无范围')),
+  }),
   [`GET ${BASE}/licenses`]: admin('license_balance', { fields: noFields('许可余额，无字段目录') }),
   [`GET ${BASE}/licenses/:licenseType/seats`]: admin('license_usage', { fields: noFields('使用明细，无字段目录') }),
   [`GET ${BASE}/admin-roles`]: admin('admin_manage', { fields: noFields('固定字典') }),

@@ -21,7 +21,7 @@ async function setup(role = 'system_admin') {
   return { ...w, second, id, appoint, revoke, rows };
 }
 
-it('F-657 撤销按版本执行，同键只记一次审计，失去管理员能力后可重新任命', async () => {
+it('AC-PRM-F657 撤销按版本执行，同键只记一次审计，失去管理员能力后可重新任命', async () => {
   const w = await setup();
   expect((await w.revoke(w.id, w.asAdmin, 9)).status).toBe(409);
   const run = () => w.revoke(w.id, w.asAdmin, 1, 'revoke-1');
@@ -38,9 +38,16 @@ it('F-657 撤销按版本执行，同键只记一次审计，失去管理员能�
   expect((await run()).status).toBe(200);
   const rows = (await w.rows()).filter((row) => row.userId === w.second.user);
   expect(rows.map((row) => row.status).sort()).toEqual(['active', 'revoked']);
+  const reduced = await w.api.request('PUT', `${path}/${w.adminRecord.id}`, {
+    ...w.asAdmin,
+    ifMatch: w.adminRecord.revision,
+    body: { grantableAdminRoles: [], grantableProfileIds: [] },
+  });
+  expect(reduced.status).toBe(200);
+  expect((await run()).status).toBe(403);
 });
 
-it('F-657 无菜单或超出可授权身份都拒绝，最后一名租户管理员不能撤销', async () => {
+it('AC-PRM-F657 无菜单或超出可授权身份都拒绝，最后一名租户管理员不能撤销', async () => {
   const w = await setup();
   const member = await addMember(w, 'ordinary');
   expect((await w.revoke(w.id, { ...w.asAdmin, user: member.id })).status).toBe(403);
@@ -52,14 +59,14 @@ it('F-657 无菜单或超出可授权身份都拒绝，最后一名租户管理�
   expect((await w.revoke(w.adminRecord.id)).status).toBe(409);
 });
 
-it('F-657 两名租户管理员同时自撤仍保留一名', async () => {
+it('AC-PRM-F657 两名租户管理员同时自撤仍保留一名', async () => {
   const w = await setup('tenant_admin');
   const results = await Promise.all([w.revoke(w.adminRecord.id), w.revoke(w.id, w.second)]);
   expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
   expect((await w.rows()).filter((r) => r.status === 'active')).toHaveLength(1);
 });
 
-it('F-657 并发撤销与两次任命至多生成一条有效记录', async () => {
+it('AC-PRM-F657 并发撤销与两次任命至多生成一条有效记录', async () => {
   const w = await setup();
   const [revoked, ...created] = await Promise.all([w.revoke(), w.appoint(), w.appoint()]);
   expect(revoked.status).toBe(200);

@@ -15,14 +15,17 @@ import {
   sql,
   type Tx,
 } from '@italent/db';
-import { type AdminRole, isAdminRole } from '@italent/domain';
+import { type AdminRole, hasAdminCapability, isAdminRole } from '@italent/domain';
 import { inArray } from 'drizzle-orm';
+import { advisoryLock, asUuid } from '../../advisory-lock.js';
+import type { CommandGuard } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import { audit, type WriteContext } from './audit.js';
 import { assertNotAutoHeld } from './auto-held.js';
 import { accountMatch, hasMou, mousOfUsers, type UserMou } from './enterprise-lists.js';
 import { revisionConflict } from './http.js';
 import { assertActiveMember } from './members.js';
+import { scopeRows } from './scope-hierarchy.js';
 import { listDepartmentFilter, listPersonField, listPersons, type ListPersonAccess } from './person-list-projection.js';
 import { userLabels } from './tenant-users.js';
 
@@ -71,6 +74,7 @@ export async function grantableSetsOf(
 
 /** 管理员列表行：管理员记录 + 用户 / 创建信息 / 管理单元投影（F-474-5 #23）。 */
 export interface AdminListRow extends PermissionAdminView {
+  readonly canRevoke: boolean;
   readonly department?: { readonly id: string; readonly name: string | null } | null;
   readonly displayName: string;
   readonly email: string;
@@ -131,8 +135,10 @@ export async function listAdmins(
   );
   // 同一事务连接上逐条查询，不并发；条数 = 本页行数，有界
   const items: AdminListRow[] = [];
+  const actor = await grantableSetsOf(tx, access.context.userId);
   for (const row of rows) {
     items.push({
+      canRevoke: canRevoke(actor, row),
       ...(await viewOf(tx, row)),
       ...(listPersonField(access, 'orgFullName') ? { department: people.get(row.userId)?.department ?? null } : {}),
       displayName: labels.get(row.userId)?.displayName ?? '',
@@ -191,6 +197,58 @@ export async function createAdmin(tx: Tx, write: WriteContext, input: NewAdmin):
 export interface AdminUpdate extends GrantableSets {
   readonly adminId: string;
   readonly expectedRevision: number;
+}
+
+function canRevoke(actor: Awaited<ReturnType<typeof grantableSetsOf>>, row: PermissionAdmin) {
+  return (
+    hasAdminCapability(actor.heldRoles, 'admin_manage') &&
+    actor.roles.has(row.role as AdminRole) &&
+    (!row.contractConfiguration || actor.heldRoles.has('tenant_admin'))
+  );
+}
+
+export function revokeGuard(ctx: { tenantId: string; userId: string }, id: string): CommandGuard {
+  return {
+    async before(tx) {
+      // DEC-1262：先串行本租户的撤销，再锁目标和复核现权，避免同时自撤或互撤。
+      await advisoryLock(tx, 'permission.admin.revoke:', asUuid(ctx.tenantId));
+      const row = await loadAdmin(tx, id, true);
+      if (!canRevoke(await grantableSetsOf(tx, ctx.userId), row))
+        throw new AppError('FORBIDDEN', '无权撤销该管理员身份');
+    },
+  };
+}
+
+export async function revokeAdmin(
+  tx: Tx,
+  write: WriteContext,
+  change: Pick<AdminUpdate, 'adminId' | 'expectedRevision'>,
+) {
+  const row = await loadAdmin(tx, change.adminId);
+  if (row.status !== 'active') throw new AppError('NOT_FOUND', '管理员记录不存在');
+  if (row.revision !== change.expectedRevision) throw revisionConflict(change.expectedRevision, row.revision);
+  if (row.role === 'tenant_admin') {
+    const others = await tx.execute(sql`SELECT 1 FROM permission_admins a
+      JOIN tenant_memberships m ON m.tenant_id=a.tenant_id AND m.user_id=a.user_id
+      WHERE a.role='tenant_admin' AND a.status='active' AND a.id<>${row.id} AND m.status='active'
+      AND EXISTS (SELECT 1 FROM tenant_member_accounts(ARRAY[a.user_id]) u WHERE u.status='active') LIMIT 1`);
+    if (!scopeRows(others).length)
+      throw new AppError('CONFLICT', '必须保留至少一名租户管理员', { reason: 'LAST_TENANT_ADMIN' });
+  }
+  const before = await viewOf(tx, row);
+  const after = { ...before, status: 'revoked' as const, revision: row.revision + 1 };
+  await tx
+    .update(permissionAdmins)
+    .set({ status: after.status, revision: after.revision, updatedAt: write.now })
+    .where(eq(permissionAdmins.id, row.id));
+  await audit(tx, write, {
+    action: 'permission_admin.revoke',
+    objectType: 'permission_admin',
+    objectId: row.id,
+    before,
+    after,
+  });
+  return { id: row.id, status: after.status, revision: after.revision };
 }
 
 /** 整体替换可授权集合，revision + 1。 */
