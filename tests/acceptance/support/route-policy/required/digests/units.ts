@@ -60,7 +60,7 @@ export const DIGESTS: Digests = {
     currentReportScope: '2b735e62fb39',
     exportEstablishmentCsv: '4f49dc37fe1d',
     exportMovementCsv: '7c58aa932766',
-    loadBoard: 'eb89bd5c2e53',
+    loadBoard: 'c3f9e1b4efa4',
     loadEstablishmentReport: 'eb875e60fe03',
     projectMember: '083cc831a2c8',
     reportContext: '8ca27169ea99',
@@ -78,14 +78,14 @@ export const DIGESTS: Digests = {
     loadMovement: 'cabe91a05473',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-query.ts': {
-    requireProcessCandidates: '643b871130c1',
+    requireProcessCandidates: 'f0afc803e792',
   },
   'apps/api/src/modules/analytics/hr-process-dashboard-routes.ts': {
     IN_FLIGHT_EXPORT_COLUMNS: 'ab4f764d17bf',
     approvalVisible: '2e0c654e1a67',
     processContext: '11ba257ec0f2',
     processExportColumns: '0e55cddb9c10',
-    readProcessBoard: 'fab36502b35f',
+    readProcessBoard: '3511990c7ddb',
     'route:GET /api/tenant/analytics/hr-process-dashboard': 'f5c6d567a099',
     'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code': '798c807d0130',
     'route:GET /api/tenant/analytics/hr-process-dashboard/components/:code/export': '8268da37a780',
@@ -97,7 +97,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/analytics/hr-structure-candidates.ts': {
     requireSequenceCandidates: '46cd58baaf63',
-    requireStructureCandidates: 'a283954c3272',
+    requireStructureCandidates: 'f47dbf3d9447',
   },
   'apps/api/src/modules/analytics/hr-structure-position.ts': {
     SOURCE_OBJECT: '7ef703fc06b6',
@@ -106,7 +106,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/hr-structure-routes.ts': {
     boardContext: '013df3956042',
     exportPositionCsv: 'dd4f032802db',
-    loadBoardPeople: 'd5fd0197bc2c',
+    loadBoardPeople: '55b4aa6cf0a0',
     loadReport: 'd9cce6c05dba',
     projectMember: 'd2b6ba49dc5d',
     reportContext: '33293fcda1ae',
@@ -125,7 +125,8 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/analytics/organization-candidates.ts': {
     ANALYSIS_CANDIDATE_OBJECTS: '5765a77c4c34',
     organizationCandidateObject: '7bc638215b5f',
-    'route:GET /api/tenant/analytics/organization-candidates': 'bbb7a80d499a',
+    readOrganizationCandidates: '5d8391e6709b',
+    'route:GET /api/tenant/analytics/organization-candidates': '3e143a5d5552',
   },
   'apps/api/src/modules/analytics/stat-report-csv.ts': {
     exportReportCsv: '24303ff4d3ea',
@@ -2753,8 +2754,9 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/name-disclosure.ts#resolveNameDisclosure': '0e998dea5cba',
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': '1f397b8d369b',
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': '20045976b1f6',
+  'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates': '182c75fa7cf4',
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates':
-    '7de20c99666d',
+    '02a4981e9965',
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': 'cff427258c95',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard':
     '7326924f2124',

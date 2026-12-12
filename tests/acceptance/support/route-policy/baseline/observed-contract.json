@@ -4566,6 +4566,10 @@
         ],
         "object": [
           "objectContext"
+        ],
+        "scope": [
+          "requestScope",
+          "scopeSql"
         ]
       }
     },

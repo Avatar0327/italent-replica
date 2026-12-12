@@ -1245,20 +1245,23 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
+  'apps/api/src/modules/analytics/organization-candidates.ts#candidateTree': ['#readOrganizationCandidates'],
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': [
     '#ANALYSIS_CANDIDATE_OBJECTS',
   ],
   'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'apps/api/src/modules/org/tree.ts#nearestVisibleParents',
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates': [
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
     '#ANALYSIS_CANDIDATE_OBJECTS',
     '#ORGANIZATION_CANDIDATES_PATH',
+    '#candidateTree',
     '#organizationCandidateObject',
-    '#readOrganizationCandidates',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'apps/api/src/modules/permission/module-route-access.ts#requestScope',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': [
