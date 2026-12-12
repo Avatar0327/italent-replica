@@ -39,6 +39,7 @@ function read(key: string, need: Need, scopeAt: readonly Evidence[]): Obligation
     viewImpl(resource),
     planObject,
     scopes,
+    gate('await resolveModuleScopeInTransaction(deps, tenant, tx, EMPLOYEE_OBJECT)'),
     ...scopeAt,
   ];
   return [
@@ -156,18 +157,16 @@ function planSettings(key: 'scheme' | 'pool'): Obligation[] {
   ];
 }
 
-export const ONBOARDING_PLANS: RequiredTable = {
-  [`GET ${BASE}/views`]: read('GET /views', list, [visibleScope('views.ts', 'countView')]),
-  [`GET ${BASE}/views/:view`]: [
-    ...read('GET /views/:view', list, [listScopeAt]),
+function employeeDisplay(key: string, need: Need, scopeAt: Evidence): Obligation[] {
+  return [
     {
       perm: 'obj:TenantBase.Employee:view',
       purpose: 'disclosure:employeeDisplay',
-      need: list,
+      need,
       facts: [],
       note: 'F-585：员工字段权只决定可见行的展示字段，由显式披露义务和事务内授权锚点核验。',
       at: [
-        unit('call', 'views-routes.ts', 'route:GET /views/:view', 'await employeeDisplayFields(tx, deps, tenant)'),
+        unit('call', 'views-routes.ts', `route:${key}`, 'await employeeDisplayFields(tx, deps, tenant)'),
         unit('impl', 'views-routes.ts', 'employeeDisplayFields', "action: 'object.view', resource: EMPLOYEE_OBJECT"),
         unit(
           'impl',
@@ -175,15 +174,24 @@ export const ONBOARDING_PLANS: RequiredTable = {
           'employeeDisplayFields',
           'getModuleViewableFieldsInTransaction(deps, tenant, EMPLOYEE_OBJECT, tx)',
         ),
-        listScopeAt,
+        scopeAt,
       ],
     },
+  ];
+}
+
+export const ONBOARDING_PLANS: RequiredTable = {
+  [`GET ${BASE}/views`]: read('GET /views', list, [visibleScope('views.ts', 'countView')]),
+  [`GET ${BASE}/views/:view`]: [
+    ...read('GET /views/:view', list, [listScopeAt]),
+    ...employeeDisplay('GET /views/:view', list, listScopeAt),
     ...availableActions('GET /views/:view', list, listScopeAt),
   ],
   [`GET ${BASE}/plans/:id`]: [
     ...read('GET /plans/:id', point, [planScopeAt]),
     ...planSettings('pool'),
     ...planSettings('scheme'),
+    ...employeeDisplay('GET /plans/:id', point, planScopeAt),
     ...availableActions('GET /plans/:id', point, planScopeAt),
   ],
 };

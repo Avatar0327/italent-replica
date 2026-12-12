@@ -28,6 +28,8 @@ const detail = fixed(
     'id',
     'revision',
     'name',
+    'employeeName',
+    'employeeCode',
     'status',
     'cycleId',
     'schemeId',
@@ -104,6 +106,7 @@ export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
       ...rowActions(point, [...planActions, 'remind']),
       scheme: settingDisclosure(SCHEME_FIELDS, guardScope('onboarding.requireSchemeOrgs', NOT_FOUND)),
       pool: settingDisclosure(POOL_FIELDS, noScope('任务池分类是租户级配置')),
+      employeeDisplay: { ...employeeDisplay, scope: point },
     },
   }),
 });
