@@ -46,8 +46,9 @@ async function deferConfirmationRelations(handle: DbHandle): Promise<() => Promi
       $$`);
   });
   return async () => {
-    const result = await handle.db.execute<{ is_called: boolean }>(sql`
-      SELECT is_called FROM f648_relation.test_confirmation_read`);
+    const result = (await handle.db.execute(sql`
+      SELECT is_called FROM f648_relation.test_confirmation_read
+    `)) as { rows: { is_called: boolean }[] } | { is_called: boolean }[];
     const [row] = Array.isArray(result) ? result : result.rows;
     if (row?.is_called !== false)
       throw new Error('调用了确认关系读取，请使用 useTestDb({ confirmationRelations: true })');
