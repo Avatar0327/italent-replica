@@ -18,7 +18,7 @@ import {
   structureWorld,
   type StructureWorld,
 } from './AC-HA-13a-support.js';
-import { cmd } from './support/tenant-api.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
 
 const TEAM_BASE = '/api/tenant/analytics/team-dashboard';
 const TREE = `${TEAM_BASE}/organization-candidates`;
@@ -107,6 +107,86 @@ describe('AC-HA-06 团队人事看板', () => {
   it('① 部门筛选只在团队范围内再收窄：负责部门含子组 → 甲乙；其他部门 → 只有丙（戊、己在该部门但不在范围）', async () => {
     await lead.expectCount(TEAM_BASE, '6.01', ids(x.p.a, x.p.b), `${AS_OF}&departmentId=${x.led.id}`);
     await lead.expectCount(TEAM_BASE, '6.01', ids(x.p.c), `${AS_OF}&departmentId=${x.other.id}`);
+  });
+
+  it('F-087-19 r2 P2-1 员工调出后，查调动前的原部门也不计入概览和明细', async () => {
+    const w = await structureWorld(database().db, 'ha06-move');
+    const home = await w.org('主管所在部门');
+    const from = await w.org('仍负责的部门');
+    const to = await w.org('调入部门');
+    const leader = await w.hire('主管', { date: '2020-01-01', department: home });
+    const member = await w.hire('调出员工', { date: '2021-01-01', department: from });
+    await orgVersion({ db: w.db, tenant: { id: w.tenantId } }, from.id, { personInChargeId: leader.id });
+    const client = boardClient(w.db, { tenant: w.tenantId, user: await userOf(w, leader.id) });
+    const prior = `asOf=2026-09-30&departmentId=${from.id}`;
+    await client.expectCount(TEAM_BASE, '6.01', ids(member), prior);
+    const moved = await w.session.business(
+      member.id,
+      { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-01', fields: { departmentId: to.id } },
+      (await w.session.getEmployee(member.id)).revision,
+    );
+    expect(moved.status).toBe('effective');
+    await client.expectCount(TEAM_BASE, '6.01', [], `${AS_OF}&departmentId=${from.id}`);
+    await client.expectCount(TEAM_BASE, '6.01', [], prior);
+    await client.expectCount(TEAM_BASE, '6.01', ids(leader), 'asOf=2026-09-30');
+  });
+
+  it('F-087-19 r2 P2-2 负责根和下级在到期日可选，次日三个入口均拒绝旧日期重放', async () => {
+    const { w, led, p } = x;
+    const orgs = { db: w.db, tenant: { id: w.tenantId } };
+    const root = await w.org('到期负责根');
+    const child = await w.org('到期下级', led);
+    await orgVersion(orgs, root.id, { personInChargeId: p.leader.id });
+    const who = { tenant: w.tenantId, user: await userOf(w, p.leader.id) };
+    const api = tenantApi(w.db, { clock: () => new Date('2026-09-30T01:00:00Z') });
+    const date = 'asOf=2026-09-30';
+    for (const { id } of [root, child]) {
+      await orgVersion(orgs, id, { startDate: '2026-09-01', stopDate: '2026-09-30' });
+      for (const path of [TREE, ...READS]) {
+        const url = `${path}?${date}&departmentId=${id}`;
+        const last = await api.request('GET', url, who);
+        expect(last.status, url).toBe(200);
+        if (path === TREE)
+          expect(await last.json()).toMatchObject({
+            items: expect.arrayContaining([expect.objectContaining({ id, enabled: true })]),
+          });
+        expect.soft((await lead.get(url)).status, url).toBe(403);
+      }
+    }
+    const replay = await lead.get(`${TREE}?${date}`);
+    expect(replay.status).toBe(200);
+    const body = await replay.text();
+    for (const { id } of [root, child]) expect.soft(body).not.toContain(id);
+  });
+
+  it('F-087-19 r2 P2-3 无下属的在职实习员工可筛本人部门，正式员工指标仍为零', async () => {
+    const w = await structureWorld(database().db, 'ha06-intern');
+    const department = await w.org('实习部门');
+    const intern = await w.hire('实习员工', { date: '2026-09-01', department, fields: { employType: 'intern' } });
+    const mine = boardClient(w.db, { tenant: w.tenantId, user: await userOf(w, intern.id) });
+    const tree = await mine.get(TREE);
+    expect(tree.status).toBe(200);
+    expect.soft(await tree.json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: department.id, enabled: true })]),
+    });
+    await mine.expectCount(TEAM_BASE, '6.01', [], `departmentId=${department.id}`);
+  });
+
+  it.each([
+    '/components/6.01?group=invalid',
+    '/components/6.01?page=0',
+    '/organization-candidates?asOf=invalid',
+    '?departmentId=invalid',
+  ])('F-087-19 r2 P2-4 未绑定员工优先返回同形 404，已绑定才校验 %s', async (query) => {
+    const unbound = boardClient(x.w.db, x.w.who);
+    const missing = await unbound.get(`${TEAM_BASE}/components/9.99?group=invalid`);
+    expect(missing.status).toBe(404);
+    const response = await unbound.get(`${TEAM_BASE}${query}`);
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 404,
+      body: await missing.json(),
+    });
+    expect((await lead.get(`${TEAM_BASE}${query}`)).status).toBe(400);
   });
 
   it('F-087-19 即使角色看全部，乙也只可选本人部门，双层祖先只给路径', async () => {
