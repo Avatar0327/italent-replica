@@ -135,6 +135,7 @@ jobs:
           echo "CI 模式（DEC-454①）：$mode，$note" >> "$GITHUB_STEP_SUMMARY"
       # DEC-430①：生成物（F-039 冻结基准 / 发现探测 / 证据登记、端点计数）的新鲜度只在 main、定时 / 手动运行
       # 和“PR 头已包含最新 main”时判红（GENERATED_STRICT=1），其余 PR 只警告。
+      # P4 例外：完整模式下即使 GENERATED_STRICT=0，F-039 证据登记差异仍因 ROUTE_POLICY_EVIDENCE_STRICT=1 判红。
       # PR 检出的是 GitHub 的测试合并提交：HEAD^1 = base、HEAD^2 = PR 头。合并结果与 PR 头树相同，
       # 说明 base 的改动 PR 头都已含有（合并队列用 pnpm merge:main 准备好的队首 PR 就是这样），测的正是 PR 提交的生成物；
       # 用树比较而不是 merge-base --is-ancestor，fetch-depth 2 就够，不用拉全历史
