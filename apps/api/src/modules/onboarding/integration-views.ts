@@ -180,12 +180,19 @@ export async function countIntegrationViews(
   tx: Tx,
   tenantId: string,
   scopes: PlanScopes,
-  query: ViewQuery,
+  today: string,
   viewable: Viewable,
+  resolveReminderScope: () => Promise<ModuleScope | undefined>,
 ) {
   const counts: Partial<Record<ViewName, number>> = {};
   for (const view of VIEW_NAMES) {
     if (!viewAvailable(view, viewable)) continue;
+    // 已发起覆盖范围内所有有计划的周期。没有可见计划时无需查询设置权。
+    if (view === 'due-soon' && counts.initiated === 0) {
+      counts[view] = 0;
+      continue;
+    }
+    const query = view === 'due-soon' ? { today, reminderScope: await resolveReminderScope() } : { today };
     counts[view] = await countView(tx, tenantId, scopes, view, query, viewable);
   }
   return counts;

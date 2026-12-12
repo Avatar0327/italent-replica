@@ -138,9 +138,9 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
   module.get('/views', (c) =>
     withTenant(deps.db, tenantOf(c).tenantId, async (tx) => {
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
-      const reminderScope = (await canViewReminder(tx, deps, tenant)) ? scopes.integration : undefined;
+      const reminderScope = async () => ((await canViewReminder(tx, deps, tenant)) ? scopes.integration : undefined);
       return c.json({
-        counts: await countIntegrationViews(tx, tenant.tenantId, scopes, { today, reminderScope }, fields),
+        counts: await countIntegrationViews(tx, tenant.tenantId, scopes, today, fields, reminderScope),
       });
     }),
   );
