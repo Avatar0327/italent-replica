@@ -105,6 +105,49 @@ const planScopeAt = visibleScope(
   'const visible = planVisibleForPlanSql(scopes, today);',
 );
 
+function planSettings(key: 'scheme' | 'pool'): Obligation[] {
+  const purpose = `disclosure:${key}` as const;
+  const call = unit(
+    'call',
+    'views-routes.ts',
+    'route:GET /plans/:id',
+    'await planSettings(tx, deps, tenant, scopes.integration, detail)',
+  );
+  const check = (anchor: string) => unit('impl', 'views-access.ts', 'planSettings', anchor);
+  const scheme = key === 'scheme';
+  const scope = scheme
+    ? [
+        unit('scope', 'views-access.ts', 'planSettings', 'requireSchemeOrgs(scope, orgs.data)'),
+        unit('scope', 'views-access.ts', 'planSettings', 'await readScheme(tx, ctx.tenantId, scope, detail.schemeId)'),
+      ]
+    : [];
+  return [
+    {
+      perm: 'admin:other_settings',
+      purpose,
+      need: { scope: 'none' },
+      facts: ['admin:admin.*'],
+      at: [call, check("action: 'admin.other_settings'")],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentSettings:view',
+      purpose,
+      need: scheme ? { scope: 'guard', guard: 'onboarding.requireSchemeOrgs' } : { scope: 'none' },
+      facts: ['object:object.* 动作'],
+      at: [
+        call,
+        check("action: 'object.view', resource: SCHEME_SETTINGS, fields"),
+        check(scheme ? 'await canView(SCHEME_FIELDS)' : 'await canView(POOL_FIELDS)'),
+        unit('const', 'schemes-access.ts', 'SCHEME_SETTINGS', 'MODULE_OBJECTS.employmentSettings.code'),
+        scheme
+          ? unit('const', 'schemes-access.ts', 'SCHEME_FIELDS', "['integrationSchemes']")
+          : unit('const', 'pool-access.ts', 'POOL_FIELDS', "['integrationTaskPool']"),
+        ...scope,
+      ],
+    },
+  ];
+}
+
 export const ONBOARDING_PLANS: RequiredTable = {
   [`GET ${BASE}/views`]: read('GET /views', list, [visibleScope('views.ts', 'countView')]),
   [`GET ${BASE}/views/:view`]: [
@@ -131,6 +174,8 @@ export const ONBOARDING_PLANS: RequiredTable = {
   ],
   [`GET ${BASE}/plans/:id`]: [
     ...read('GET /plans/:id', point, [planScopeAt]),
+    ...planSettings('pool'),
+    ...planSettings('scheme'),
     ...availableActions('GET /plans/:id', point, planScopeAt),
   ],
 };

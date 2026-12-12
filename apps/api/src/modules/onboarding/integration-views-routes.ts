@@ -19,7 +19,7 @@ import { and, eq, onboardingIntegrationPlans as plans, onboardingIntegrationTask
 import { registerIntegrationCommands } from './integration-commands-routes.js';
 import { readIntegrationPlan } from './integration-plans-read.js';
 import { assertViewFields, projectPlanDetail, projectViewRow } from './integration-views-fields.js';
-import { PLAN_OBJECT, PLAN_ROOT, planScopes, requirePlanView } from './integration-views-access.js';
+import { PLAN_OBJECT, PLAN_ROOT, planScopes, planSettings, requirePlanView } from './integration-views-access.js';
 import { INTEGRATION_VIEW_POLICIES } from './integration-views-policy.js';
 import {
   countIntegrationViews,
@@ -171,7 +171,8 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
         'tasks',
         detail.tasks.map((task) => ({ ...task, cycleId: detail.cycleId })),
       );
-      const projected = projectPlanDetail(detail, fields);
+      const settings = await planSettings(tx, deps, tenant, scopes.integration, detail);
+      const projected = projectPlanDetail(detail, fields, settings);
       return c.json({
         ...projected,
         ...actions,

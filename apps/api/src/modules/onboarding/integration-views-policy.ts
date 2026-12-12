@@ -1,11 +1,14 @@
 import { defineTable } from '../../route-policy/index.js';
 import {
+  admin,
   all,
   button,
   BAD_REQUEST,
   fixed,
+  guardScope,
   listScope,
   noButton,
+  noScope,
   NOT_FOUND,
   object,
   pointScope,
@@ -14,6 +17,8 @@ import {
 import type { FieldsPolicy, ScopePolicy } from '../../route-policy/types.js';
 import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
+import { POOL_FIELDS } from './integration-pool-access.js';
+import { SCHEME_FIELDS, SCHEME_SETTINGS } from './integration-schemes-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
 const DEC = 'R2-T01 §7.3 / DEC-967';
@@ -60,6 +65,17 @@ function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[
 }
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 
+function settingDisclosure(keys: readonly string[], scope: ScopePolicy) {
+  const fields = fixed(keys, DEC, SCHEME_SETTINGS);
+  return all(
+    [
+      admin('other_settings', { fields }),
+      object({ object: SCHEME_SETTINGS, operation: 'view', button: viewButton, scope, fields }),
+    ],
+    fields,
+  );
+}
+
 const employeeDisplay = object({
   object: EMPLOYEE_OBJECT,
   operation: 'view',
@@ -80,6 +96,10 @@ export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
   ),
   'GET /plans/:id': all(carriers(detail, point), detail, {
     invalidId: BAD_REQUEST,
-    optional: rowActions(point, [...planActions, 'remind']),
+    optional: {
+      ...rowActions(point, [...planActions, 'remind']),
+      scheme: settingDisclosure(SCHEME_FIELDS, guardScope('onboarding.requireSchemeOrgs', NOT_FOUND)),
+      pool: settingDisclosure(POOL_FIELDS, noScope('任务池分类是租户级配置')),
+    },
   }),
 });
