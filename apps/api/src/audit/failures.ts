@@ -6,7 +6,7 @@
  *   这两类以 CommandFailureError 抛出并携带分类，调用方（调度器、逐条回执）据此区分“确定失败”与“结果未知 /
  *   存储故障”，不能只看它是不是应用错误（PR #75 第二轮 P2-8）。
  * 业务写入已整体回滚，失败审计在独立事务里另写一条；审计库也写不进去时落到兜底通道（结构化进程日志），
- * 两边用同一个预生成的事件编号，仍按三类标注，不伪造、不丢弃。同一请求只记一次：执行器记过的，入口兜底不再记。
+ * 受控接收器沿用同一个事件编号；默认进程日志只记分类和错误码。同一请求只记一次：执行器记过的，入口兜底不再记。
  */
 import {
   type CommandFailure,
@@ -19,7 +19,7 @@ import {
   withTenant,
 } from '@italent/db';
 import { randomUUID } from 'node:crypto';
-import { AppError } from '../errors.js';
+import { AppError, errorLogCode } from '../errors.js';
 import { auditActor } from '../system-actor.js';
 import { currentAuditRequest } from './request-context.js';
 
@@ -83,7 +83,9 @@ export type AuditFallbackRecord = CommandFailureInput & {
 };
 
 let fallbackSink: (record: AuditFallbackRecord) => void = (record) => {
-  console.error(JSON.stringify({ type: 'audit.command_failure.fallback', ...record }));
+  const { outcome, storageError } = record;
+  const errorCode = errorLogCode({ code: record.errorCode });
+  console.error(JSON.stringify({ type: 'audit.command_failure.fallback', outcome, errorCode, storageError }));
 };
 
 /** 替换兜底通道（测试或接入外部日志系统）；返回恢复原通道的函数。 */

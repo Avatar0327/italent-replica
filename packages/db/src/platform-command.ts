@@ -162,11 +162,13 @@ async function recordPlatformFailure(
   try {
     await withPlatform(db, (tx) => tx.insert(platformCommandFailures).values(entry));
   } catch (storageError) {
-    // 平台审计库也写不进去：落到进程日志兜底（同一事件编号），不丢、不伪造
+    // F-704：只记录失败分类和错误码，不把整条命令或业务原因交给进程日志。
+    const original = { code: failure.errorCode };
     console.error(
       JSON.stringify({
         type: 'audit.platform_command_failure.fallback',
-        ...entry,
+        outcome: failure.outcome,
+        errorCode: pgErrorCode(original) ?? connectionCode(original) ?? 'INTERNAL_ERROR',
         storageError: pgErrorCode(storageError) ?? connectionCode(storageError) ?? 'UNKNOWN',
       }),
     );
