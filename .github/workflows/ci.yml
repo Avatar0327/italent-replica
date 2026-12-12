@@ -18,9 +18,6 @@ name: CI
 # - 分片（DEC-454①、F-716）：PGlite 8 片、PostgreSQL 与 app_owner 各 5 片；每片的文件清单由 scripts/ci/shard-plan.mjs
 #   按 scripts/ci/test-durations.*.json 的耗时用 LPT 装箱得出（不再用 vitest 的路径哈希 --shard），
 #   lint/typecheck/build 在轻量检查 job 里跑，与分片并行；刷新耗时与片数取舍见 scripts/ci/README.md
-# - app_owner 片（DEC-1231）：PR 的改动全部落在前端 / 文档白名单内（changes job 输出 backend_changed=false）时，
-#   作业照常启动、只在步骤级跳过测试，作业仍以 success 结束；合并队列按作业名里的 shard / race 与“无 skipped 作业”认完整运行，
-#   所以绝不能用作业级 if 跳过
 # - 必需检查名称由汇总 job 保留：纯文档时要求分片被跳过，完整模式要求分片全部成功；
 #   分片失败/取消、或分类 job 失败（导致分片被连带跳过）都不放行；轻量模式不以必需检查名报告（见 check job 注释）
 on:
@@ -95,10 +92,6 @@ jobs:
       mode: ${{ steps.classify.outputs.mode }}
       evidence_check: ${{ steps.classify.outputs.evidence_check }}
       generated_strict: ${{ steps.generated.outputs.strict }}
-      # DEC-1231：false 才允许 app_owner 片跳过测试；输出缺失（本步骤没跑成）按“有后端改动”处理
-      backend_changed: ${{ steps.backend.outputs.backend_changed }}
-      backend_reason: ${{ steps.backend.outputs.backend_reason }}
-      changed_files: ${{ steps.backend.outputs.changed_files }}
     steps:
       # 取 PR 合并提交及其两个父提交：HEAD^1 是 base，diff 即本 PR 相对 base 的完整改动
       - uses: actions/checkout@v4
@@ -163,28 +156,6 @@ jobs:
           echo "strict=$strict" | tee -a "$GITHUB_OUTPUT"
           echo "::notice title=生成物新鲜度::GENERATED_STRICT=$strict，$mode：$reason"
           echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "$GITHUB_STEP_SUMMARY"
-      # DEC-1231：app_owner 片只对“不改后端”的 PR 跳过。判定在脚本里（有回归测试，失败即关）；
-      # 非 pull_request 事件不检出代码，直接 true（schedule / workflow_dispatch / push 一律照跑）
-      - id: backend
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = pull_request ]; then
-            # 先暂存输出：进程成功且输出完整才发布；进程非零退出（含已输出 false 的半截输出）一律照跑，
-            # 且本步骤不得失败，否则 changes 失败会让五个 app_owner 作业整组 skipped
-            out=$(mktemp)
-            if node scripts/ci/backend-changed.mjs > "$out" \
-              && [[ "$(head -n 1 "$out")" =~ ^backend_changed=(true|false)$ ]] \
-              && [ "$(tail -n 1 "$out")" = CHANGED_FILES_EOF ]; then
-              tee -a "$GITHUB_OUTPUT" < "$out"
-            else
-              echo "::warning title=app_owner 跳过判定::判定脚本异常或输出无效，按有后端改动照跑"
-              echo "backend_changed=true" | tee -a "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "backend_changed=true" | tee -a "$GITHUB_OUTPUT"
-          fi
   # 轻量检查：在途 PR 的唯一测试 job，完整模式下也跑（承担原第 1 片的 lint / typecheck / build，与分片并行）。
   # 单测只挑不碰数据库、秒级的部分：packages/domain（lint 禁止 IO 的纯业务规则）与 merge:main 纯函数，本地约 15 秒
   light:
@@ -217,7 +188,7 @@ jobs:
       # 完整模式下这些单测已在分片里，不重复跑
       - run: >-
           pnpm test packages/domain/ tests/merge-main.test.ts tests/ci-classify.test.ts
-          tests/ci-shard-plan.test.ts tests/ci-backend-changed.test.ts tests/acceptance/AC-CI-F330-labeled.test.ts
+          tests/ci-shard-plan.test.ts tests/acceptance/AC-CI-F330-labeled.test.ts
         if: needs.changes.outputs.mode == 'light'
       # F-573：F090b 证据快检。F090b-entries 锚点（DEC-431①）要求逐字命中强制调用点，登记差异此前要到队首完整 CI
       # 才暴露（#783 / #790 / #794 / #796）。light 模式下改了 apps/api/src 或 tests/acceptance/support/route-policy
@@ -415,53 +386,29 @@ jobs:
       # 守卫测试 AC-CI-F212-app-role 据此要求当前连接必须是普通角色，而不是静默跳过
       REQUIRE_APP_ROLE: '1'
     steps:
-      - name: app_owner skip notice (DEC-1231)
-        if: needs.changes.outputs.backend_changed == 'false'
-        env:
-          CHANGED_FILES: ${{ needs.changes.outputs.changed_files }}
-          REASON: ${{ needs.changes.outputs.backend_reason }}
-        run: |
-          set -eu
-          msg="app_owner tests skipped: backend_changed=false (DEC-1231)"
-          echo "::notice title=app_owner 跳过::$msg"
-          echo "$msg"
-          printf '判定依据：%s\n参与判定的改动文件：\n%s\n' "$REASON" "$CHANGED_FILES"
-          {
-            echo "### $msg"
-            echo
-            printf '判定依据：%s\n\n参与判定的改动文件：\n\n%s\n' "$REASON" "$CHANGED_FILES"
-          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.backend_changed != 'false'
         with:
           fetch-depth: 2
       - name: Log in to ghcr.io (failure falls back to public registries)
-        if: needs.changes.outputs.backend_changed != 'false'
         continue-on-error: true
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
       - name: Start PostgreSQL 16 (max_locks_per_transaction = 256) and create app_owner
-        if: needs.changes.outputs.backend_changed != 'false'
         env:
           PG_APP_ROLE: '1'
         run: bash scripts/ci-postgres.sh
       - uses: pnpm/action-setup@v4
-        if: needs.changes.outputs.backend_changed != 'false'
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.backend_changed != 'false'
         with:
           node-version: 24
           cache: pnpm
       - name: Install dependencies
-        if: needs.changes.outputs.backend_changed != 'false'
         run: pnpm install --frozen-lockfile
       - name: Plan shard (balanced by recorded durations)
-        if: needs.changes.outputs.backend_changed != 'false'
         run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
       - name: Run PostgreSQL tests as app_owner
-        if: needs.changes.outputs.backend_changed != 'false'
         run: >-
           pnpm test:pg --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
           $(cat "$RUNNER_TEMP/shard-files.txt")

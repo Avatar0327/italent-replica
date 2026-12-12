@@ -1,4 +1,4 @@
-# CI 分片与 app_owner 跳过（F-716，DEC-1230③ / DEC-1231）
+# CI 按耗时均衡分片（F-716，DEC-1230③）
 
 ## 1. 按耗时均衡分片
 
@@ -34,25 +34,13 @@ PG 表为 PG 超级用户 1–5 片与 app_owner 1–5 片的平均。该耗时�
 | PGlite | 8 片，25～42 分钟 | 8 片，约 33 分钟 |
 | PostgreSQL / app_owner | 5 片，33～58 分钟（PG 2/5 近 5 次 36～58 分钟） | 5 片，约 39 分钟 |
 
-DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 片（约 33 分钟），但**单个 Node 24 完整运行**的峰值作业数会从 20 升到 22
-（PGlite 8 + PG 6 + app_owner 6 + race 1 + light 1），实测仓库可用并发约 20～22，与别的运行重叠时 6+6 已见作业排队
-（light checks 排约 3.5 分钟，分片排 22～80 秒），所以不采用；5 片峰值 20，实测不排队。
-每周定时和默认手动触发会同时跑 Node 22 与 24，同时就绪的作业可达 29 个（16 + 5 + 5 + 1 + 2），上述 20 对 22 的比较不适用于这两类运行。
+DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 片（约 33 分钟），但峰值并发作业数会增加（估计）：
+
+- 单个 Node 24 完整运行：PGlite 8 + PG 5 + app_owner 5 + race 1 + light 1 = 20 个同时就绪（估计）；若 PG / app_owner 改 6 片则为 22。
+  实测仓库可用并发约 20～22，与别的运行重叠时 6+6 已见作业排队（light checks 排约 3.5 分钟，分片排 22～80 秒），所以不采用；5 片峰值 20，实测不排队。
+- 每周定时和默认手动触发同时跑 Node 22 与 24（估计）：PGlite 16 + PG 5 + app_owner 5 + race 1 + light 2 = 29 个同时就绪，上述 20 对 22 的比较不适用于这两类运行。
+
 要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M` 与 `shard-plan.mjs --of M` 三处；
 这三处一致性由 `tests/ci-shard-plan.test.ts` 的“工作流接线”核对。
 
 合并队列脚本把名称含 `shard` 的作业 ≥ 8 个且无一为 `skipped` 认作完整运行，PGlite 组始终保持 ≥ 8 片，作业名格式不变。
-
-## 4. app_owner 跳过（DEC-1231）
-
-`scripts/ci/backend-changed.mjs` 在 changes 作业里判定，输出 `backend_changed`：
-
-- 只有 `pull_request` 事件且 PR 相对 base 的**全部**改动都是新增（A）或修改（M），且路径都在白名单内才为 `false`；
-- 白名单：`apps/web/**`、`docs/**`、仓库内各处的 `*.md`（`.github/` 下除外）。其余一律视为后端，
-  包括 `apps/api/**`、`packages/**`、`tests/**`、`scripts/**`、`.github/**`、根配置、`pnpm-lock.yaml`；
-- 失败即关：任何文件不在白名单内、出现重命名 / 复制 / 删除 / 类型变更、改动清单为空、`git diff` 出错或输出无法解析、
-  脚本异常、非 `pull_request` 事件（schedule / workflow_dispatch / push），一律 `true`，app_owner 照跑。
-
-`backend_changed=false` 时 app_owner 作业**照常启动**，只有第一步“skip notice”运行：日志与 `GITHUB_STEP_SUMMARY` 写
-“app_owner tests skipped: backend_changed=false (DEC-1231)”和参与判定的改动文件；其余步骤用步骤级 `if:` 跳过，
-作业以 success 结束。**不得改成作业级 `if:`**：作业会变 `skipped`，合并队列脚本不再认这次完整运行。
