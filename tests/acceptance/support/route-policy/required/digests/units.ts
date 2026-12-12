@@ -133,12 +133,13 @@ export const DIGESTS: Digests = {
     exportReportCsv: '24303ff4d3ea',
   },
   'apps/api/src/modules/analytics/team-dashboard-routes.ts': {
-    'route:GET /api/tenant/analytics/team-dashboard': 'c4225d98f12e',
-    'route:GET /api/tenant/analytics/team-dashboard/components/:code': '71af01c1b393',
-    teamPeople: '94f02948c3bc',
+    'route:GET /api/tenant/analytics/team-dashboard': '5199e5906105',
+    'route:GET /api/tenant/analytics/team-dashboard/components/:code': 'cf4f6a94825a',
+    'route:GET /api/tenant/analytics/team-dashboard/organization-candidates': '8ea3f2782615',
+    teamRead: 'cc4a70638dc3',
   },
   'apps/api/src/modules/analytics/team-dashboard.ts': {
-    teamVisibility: 'f7220f6eee49',
+    teamVisibility: 'd77c07a26cc1',
   },
   'apps/api/src/modules/approval/access.ts': {
     PROCESS_ADMIN: 'ca58b0b364f1',
@@ -2761,10 +2762,12 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/analytics/organization-candidates.ts#usesFullReportTree': 'e3b0c44298fc',
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': 'cff427258c95',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard':
-    '7326924f2124',
+    'ce2e810ecba0',
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/components/:code':
-    '82b0799ab039',
-  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamPeople': '9ac2892710df',
+    'a82a6393291e',
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/organization-candidates':
+    'bbfe17a659c1',
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamRead': 'ba50eb9afc8d',
   'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility': '62032d24a750',
   'apps/api/src/modules/approval/access.ts#PROCESS_ADMIN': 'e3b0c44298fc',
   'apps/api/src/modules/approval/access.ts#adminScope': '51483aa71395',

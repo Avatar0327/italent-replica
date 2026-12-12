@@ -1332,7 +1332,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/hr-structure-board.ts#structureComponents',
     '#SHOWN',
     '#TEAM_DASHBOARD_BASE',
-    '#teamPeople',
+    '#teamRead',
   ],
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/components/:code':
     [
@@ -1341,19 +1341,24 @@ export const GRAPH: Graph = {
       'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
       '#NOT_FOUND_TEXT',
       '#TEAM_DASHBOARD_BASE',
-      '#teamPeople',
+      '#teamRead',
       'apps/api/src/modules/job/context.ts#pageQuery',
       'packages/domain/src/analytics/team-dashboard.ts#TEAM_DASHBOARD_COMPONENTS',
     ],
-  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamPeople': [
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/organization-candidates':
+    ['#TEAM_DASHBOARD_BASE', '#teamRead'],
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamRead': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
     'apps/api/src/modules/analytics/hr-structure-board.ts#filterPeople',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#BOARD_EMPLOY_TYPES',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#departmentFilter',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#lookupOf',
     'apps/api/src/modules/analytics/hr-structure.ts#structurePeopleWhere',
+    'apps/api/src/modules/analytics/organization-candidates.ts#candidateTree',
     '#NOT_FOUND_TEXT',
     'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#MAX_SCOPE_IDS',
     'apps/api/src/tenant-context.ts#tenantOf',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
