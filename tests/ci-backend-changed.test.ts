@@ -3,7 +3,7 @@
  * 白名单失败即关：纯前端 / 纯文档才判 false；混入后端文件、重命名、删除、diff 失败、空 diff、非 pull_request 事件一律判 true。
  * 另核对 ci.yml：app_owner 作业不得有作业级跳过（合并队列要求作业 success 而不是 skipped），测试步骤各自带步骤级 if。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -112,12 +112,12 @@ describe('parseNameStatus', () => {
 });
 
 describe('输出格式', () => {
-  it('文件列表每行以 “- ” 起头并 JSON 转义，不会伪造 ::命令 或输出分隔符；超长截断', () => {
+  it('文件列表每行以 “- ” 起头并 JSON 转义，不会伪造 ::命令 或输出分隔符；不截断（P2-2）', () => {
     const evil = ['::set-output name=x::y', 'CHANGED_FILES_EOF', 'a\nb'];
     for (const line of renderFileList(evil).split('\n')) expect(line.startsWith('- ')).toBe(true);
     expect(renderFileList(evil).split('\n')).toHaveLength(3);
     const many = Array.from({ length: 250 }, (_, i) => `docs/${i}.md`);
-    expect(renderFileList(many).split('\n')).toHaveLength(201);
+    expect(renderFileList(many).split('\n')).toHaveLength(250);
     const out = render({ backendChanged: false, reason: '原因', files: ['docs/a.md'] });
     expect(out.split('\n')[0]).toBe('backend_changed=false');
     expect(out.trimEnd().endsWith('CHANGED_FILES_EOF')).toBe(true);
@@ -218,6 +218,35 @@ describe('脚本（临时 git 仓库，按 GitHub 测试合并提交的方式造
     }
   });
 
+  it('201 个 apps/web 路径 → false，第 201 个路径同时出现在 stdout、日志（stderr）与 GITHUB_STEP_SUMMARY（P2-2）', () => {
+    const files = Array.from({ length: 201 }, (_, i) => `apps/web/src/gen/f${String(i).padStart(3, '0')}.tsx`);
+    for (const f of files) write(f, 'y\n');
+    commitChange();
+    const summaryFile = path.join(dir, '..', `summary-${path.basename(dir)}.md`);
+    const res = spawnSync('node', [SCRIPT], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', EVENT_NAME: 'pull_request', GITHUB_STEP_SUMMARY: summaryFile },
+    });
+    const summary = readFileSync(summaryFile, 'utf8');
+    rmSync(summaryFile, { force: true });
+    const last = `- ${JSON.stringify(files[200])}`;
+    expect(backendChanged(res.stdout)).toBe('false');
+    for (const where of [res.stdout, res.stderr, summary]) {
+      expect(where).toContain(last);
+      expect(where).not.toContain('未列出');
+    }
+  });
+
+  it('清单长到无法完整记录 → 照跑（backend_changed=true），不以截断清单放行跳过', () => {
+    const long = 'x'.repeat(180);
+    for (let i = 0; i < 700; i++) write(`apps/web/src/${long}${i}.tsx`, 'y\n');
+    commitChange();
+    const out = run();
+    expect(backendChanged(out)).toBe('true');
+    expect(out).not.toContain('未列出');
+  });
+
   it.each(['schedule', 'workflow_dispatch', 'push'])('%s 事件即使纯文档改动也 → true', (EVENT_NAME) => {
     write('docs/new.md', 'n\n');
     commitChange();
@@ -259,5 +288,73 @@ describe('ci.yml：app_owner 步骤级跳过（合并队列兼容）', () => {
   it('changes 作业只有 pull_request 才调用判定脚本，其余事件直接 true', () => {
     expect(workflow).toContain('node scripts/ci/backend-changed.mjs');
     expect(workflow).toMatch(/else\n\s+echo "backend_changed=true"/);
+  });
+});
+
+describe('ci.yml：判定步骤脚本异常时照跑（P2-1）', () => {
+  const idx = workflow.indexOf('      - id: backend\n');
+  const after = workflow.slice(idx);
+  const runStart = after.indexOf('        run: |\n') + '        run: |\n'.length;
+  const rest = after.slice(runStart);
+  const nextStep = rest.search(/\n {2}\S|\n {6}- /);
+  const script = rest
+    .slice(0, nextStep < 0 ? undefined : nextStep)
+    .split('\n')
+    .map((l) => l.replace(/^ {10}/, ''))
+    .join('\n');
+  let tmp = '';
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(tmpdir(), 'backend-step-'));
+    mkdirSync(path.join(tmp, 'bin'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  /** 在 bash（与 GitHub 默认 shell 同为 `bash -e {0}` 加 pipefail）里执行 ci.yml 里的判定步骤，node 换成假的。 */
+  const runStep = (fakeNode: string) => {
+    writeFileSync(path.join(tmp, 'bin', 'node'), `#!/bin/sh\n${fakeNode}\n`, { mode: 0o755 });
+    const output = path.join(tmp, 'output');
+    writeFileSync(output, '');
+    const res = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: tmp,
+      encoding: 'utf8',
+      env: {
+        PATH: `${path.join(tmp, 'bin')}:${process.env.PATH ?? ''}`,
+        EVENT_NAME: 'pull_request',
+        GITHUB_OUTPUT: output,
+      },
+    });
+    return { status: res.status, output: readFileSync(output, 'utf8') };
+  };
+  const flags = (output: string) => output.split('\n').filter((l) => l.startsWith('backend_changed='));
+
+  it('找到判定步骤脚本', () => expect(script).toContain('backend-changed.mjs'));
+
+  it('进程直接非零退出 → 步骤成功，发布 backend_changed=true', () => {
+    const r = runStep('exit 73');
+    expect(r.status).toBe(0);
+    expect(flags(r.output)).toEqual(['backend_changed=true']);
+  });
+
+  it('先输出 backend_changed=false 再非零退出 → 步骤成功，只发布 backend_changed=true', () => {
+    const r = runStep('echo backend_changed=false; echo "- \\"apps/web/a.ts\\""; exit 73');
+    expect(r.status).toBe(0);
+    expect(flags(r.output)).toEqual(['backend_changed=true']);
+  });
+
+  it('进程成功但输出无效（空 / 缺判定行）→ 照跑，backend_changed=true', () => {
+    for (const fake of ['exit 0', 'echo hello']) {
+      const r = runStep(fake);
+      expect(r.status).toBe(0);
+      expect(flags(r.output)).toEqual(['backend_changed=true']);
+    }
+  });
+
+  it('进程成功且输出有效 → 原样发布', () => {
+    const r = runStep(
+      'printf "backend_changed=false\\nbackend_reason=\\"r\\"\\nchanged_files<<CHANGED_FILES_EOF\\n- \\"docs/a.md\\"\\nCHANGED_FILES_EOF\\n"',
+    );
+    expect(r.status).toBe(0);
+    expect(flags(r.output)).toEqual(['backend_changed=false']);
+    expect(r.output).toContain('- "docs/a.md"');
   });
 });
