@@ -166,3 +166,79 @@ describe('AC-FE-F298 真实列表与详情', () => {
     expect(detail.textContent).not.toContain(offerRow.departmentName);
   });
 });
+
+describe('AC-FE-F650a Offer 写表单', () => {
+  const fields = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
+  const writer = (action = 'edit', deny = false) => {
+    Object.assign(permission, {
+      dataOperations: { create: true, update: true },
+      buttons: [
+        { buttonCode: 'create', level: 'list' },
+        { buttonCode: 'update', level: 'detail' },
+      ],
+      viewableFields: [...fields, 'revision', 'positionId'],
+      editableFields: fields,
+    });
+    Object.assign(row, { revision: 7, rowActions: { primary: [action], menu: [] } });
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).includes('/org/organizations'))
+        return Response.json({ items: [{ id: offerRow.departmentId, name: '合成部门' }] });
+      if (!init?.body) return original(url, init);
+      if (deny) return Response.json({ error: { code: 'FORBIDDEN', message: '敏感回执' } }, { status: 403 });
+      return Response.json({ id: row.id, revision: 8, entrySync: 'pushed' });
+    });
+  };
+  const input = (name: string) => document.querySelector<HTMLInputElement>(`.form-overlay #${name}`)!;
+  async function fill(name: string, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(name), value);
+      input(name).dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  async function save(method: string, revision: string, body: object) {
+    await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+    const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body);
+    expect(writes).toHaveLength(1);
+    const [url, init] = writes[0]!;
+    expect(url).toBe('/api/tenant/offers' + (method === 'POST' ? '' : '/' + offerRow.id));
+    expect(init?.method).toBe(method);
+    expect(new Headers(init?.headers).get('if-match')).toBe(revision);
+    expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy();
+    expect(JSON.parse(String(init?.body))).toEqual(body);
+  }
+  it('从真实部门候选新建实习 Offer，只发授权字段', async () => {
+    writer();
+    await render();
+    await click('新建实习Offer');
+    expect(input('name')).not.toBeNull();
+    const { name, personalEmail, plannedEntryDate, departmentId } = offerRow;
+    for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
+    const select = document.querySelector('.form-overlay .ant-select-selector')!;
+    await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
+    await save('POST', '0', { entry: 'intern', name, personalEmail, plannedEntryDate, departmentId });
+  });
+  it.each(['edit', 'editSync', '403'])('详情基线、差异提交和拒权清屏 %s', async (mode) => {
+    const sync = mode === 'editSync';
+    writer(sync ? mode : 'edit', mode === '403');
+    await render();
+    await click(sync ? '编辑并同步' : 'Offer编辑');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    expect(input('positionId')).toBeNull();
+    await fill('name', '合成修改');
+    if (sync)
+      await act(async () => document.querySelector<HTMLInputElement>('#syncPendingEntry input:not(:checked)')!.click());
+    await save('PUT', '7', { name: '合成修改', ...(sync && { syncPendingEntry: true }) });
+    expect(input('name')).toBeNull();
+    if (mode === '403') {
+      expect(allText()).toContain(ui.denied);
+      expect(allText()).not.toMatch(/敏感回执|合成接线候选人|合成详情候选人/);
+    }
+  });
+  it('仅查看时不显示新建和编辑入口', async () => {
+    row.rowActions = { primary: ['edit', 'editSync'], menu: [] };
+    await render();
+    expect(allText()).not.toMatch(/新建.*Offer|Offer编辑|编辑并同步/);
+  });
+});
