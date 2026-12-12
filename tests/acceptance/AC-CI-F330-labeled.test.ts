@@ -71,13 +71,13 @@ describe('AC-CI-P4 完整 CI 的 F-039 证据门禁', () => {
   ] as const)('%s 证据过期时必需检查失败', (shard, summary, resultKey) => {
     // 只取工作流顶层 env，避免本机开关或 light 快检的步骤变量掩盖 full 漏配。
     const env = /^env:\n((?: {2}.*\n)+)/m.exec(workflow)?.[1] ?? '';
-    const value = /^  ROUTE_POLICY_EVIDENCE_STRICT: '([01])'$/m.exec(env)?.[1];
+    const value = /^ {2}ROUTE_POLICY_EVIDENCE_STRICT: '([01])'$/m.exec(env)?.[1];
     const strict = evidenceStrict({ [EVIDENCE_STRICT_ENV]: value });
     const body = job(shard);
     expect(enabled(shard)).toBe(true);
     expect(body).not.toContain(EVIDENCE_STRICT_ENV);
-    expect(body).not.toMatch(/^    continue-on-error:/m);
-    const step = body.split(/^      - /m).find((s) => s.includes('pnpm test'));
+    expect(body).not.toMatch(/^ {4}continue-on-error:/m);
+    const step = body.split(/^ {6}- /m).find((s) => s.includes('pnpm test'));
     expect(step).toContain('shard-files.txt');
     expect(step).not.toContain('continue-on-error:');
     expect(step?.split('\n        env:')[0]).not.toContain('||');
