@@ -45,11 +45,12 @@ async function cancel(x: World, id: string) {
 }
 
 describe('F-261 默认生效与账号关联', () => {
-  it('F-704：已停用账号到期结算写审计失败，提交后只报恢复码且调度可补办', async () => {
+  it('AC-DM-F261 / F-704：已停用账号到期结算写审计失败，提交后只报恢复码且调度可补办', async () => {
     const x = await world('audit-recovery');
     const user = await account(x);
     await setUserStatus(x.db, { userId: user.id, status: 'disabled', expectedRevision: user.revision }, cmd());
     const disabled = await account(x);
+    expect(disabled.status).toBe('disabled');
     // 放行原事务的 pending 审计，只拒绝提交后消费者的结算。
     await x.db.execute(sql`CREATE FUNCTION f704_settle() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'settlement failed' USING ERRCODE = 'P0704'; END $$`);
@@ -60,7 +61,7 @@ describe('F-261 默认生效与账号关联', () => {
       x.sqlRows(sql`SELECT status FROM exit_account_tasks
       WHERE tenant_id=${x.session.tenant.id} AND business_id=${id}::uuid`);
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    let leave;
+    let leave: Awaited<ReturnType<typeof create>>;
     try {
       leave = await create(x, '2026-10-04');
       expect((await x.business(leave.id)).status).toBe('effective');
@@ -70,7 +71,8 @@ describe('F-261 默认生效与账号关联', () => {
       ]);
     } finally {
       log.mockRestore();
-      await x.db.execute(sql`DROP FUNCTION f704_settle() CASCADE`);
+      await x.db.execute(sql`DROP TRIGGER f704_settle ON audit_events`);
+      await x.db.execute(sql`DROP FUNCTION f704_settle()`);
     }
     await x.runScheduler('2026-10-06T03:00:00Z');
     expect(await task(leave.id)).toEqual([{ status: 'disabled' }]);
