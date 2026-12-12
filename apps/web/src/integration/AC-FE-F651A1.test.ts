@@ -89,5 +89,5 @@ it('字段裁剪后无 id 仍显示行，不补出被裁剪的姓名、方案和
   await openList(grants, [{ employeeCode: 'ZZ02' }, { employeeCode: 'ZZ03' }]);
   expect(host.textContent).toContain('ZZ02');
   expect(host.textContent).toContain('ZZ03');
-  expect([...host.querySelectorAll('th')].map((node) => node.textContent)).toEqual(['工号']);
+  expect([...host.querySelectorAll('thead th')].map((node) => node.textContent)).toEqual(['工号']);
 });
