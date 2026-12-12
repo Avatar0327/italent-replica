@@ -1,0 +1,172 @@
+import { OFFER_FIELDS } from '@italent/domain';
+import { Input, InputNumber, Radio, message } from 'antd';
+import { useState } from 'react';
+import { RefSelect, refPaths as refs } from '../contracts/references.js';
+import { FormOverlay } from '../foundation/FormOverlay.js';
+import { PageState } from '../foundation/PageState.js';
+import { usePermissions } from '../foundation/Permissions.js';
+import { useApiClient } from '../foundation/Session.js';
+import { useConflictCommand, type Sending } from '../foundation/forms/ConflictCommands.js';
+import { queryCommandResult } from '../foundation/forms/command-result.js';
+import { messages } from '../foundation/forms/messages.js';
+import { ui } from '../foundation/messages.js';
+import { refPaths } from '../part-time/references.js';
+import { useRead } from '../part-time/useRead.js';
+import { actions, detailSections, editLabels, offerForm as t, readEnums } from './messages.js';
+import { apiRoot, errorKind, fieldOf, object, type OfferRow } from './model.js';
+
+type Target = { action: 'edit' | 'editSync'; id: string };
+const path = (id: string) => apiRoot + '/' + encodeURIComponent(id);
+const labels: Record<string, string> = {
+  ...Object.fromEntries(detailSections.flatMap((s) => s.fields.map((l) => [fieldOf(l), l]))),
+  ...editLabels,
+};
+const paths: Record<string, string> = { ...refPaths, hrbpId: refs.employeeId, contractCompanyId: refs.companyId };
+
+export function useOfferAccess() {
+  const p = usePermissions(object);
+  const editable = OFFER_FIELDS.filter((name) => p.field(name).editable);
+  const update = p.snapshot.objects[object]?.dataOperations.update && p.can('update') && editable.length > 0;
+  return { update, editable, ensure: p.ensure };
+}
+
+export function offerField(name: string) {
+  return { name, label: labels[name]!, control: control(name), access: { visible: true, editable: true } };
+}
+
+function control(name: string) {
+  if (name === 'hasProbation' || name === 'syncPendingEntry') {
+    const options = Object.entries(readEnums.hasProbation!).map(([key, label]) => ({ value: key === 'true', label }));
+    return <Radio.Group options={options} />;
+  }
+  if (paths[name]) return <RefSelect path={paths[name]} ariaLabel={labels[name]} />;
+  if (/Months$|^salary|Base$/.test(name)) return <InputNumber min={0} />;
+  return <Input type={name.endsWith('Date') ? 'date' : 'text'} />;
+}
+
+function matches(row: OfferRow, { id, action }: Target) {
+  const ops = row.rowActions;
+  return (
+    row.id === id && Number.isSafeInteger(row.revision) && (ops?.primary.includes(action) || ops?.menu.includes(action))
+  );
+}
+
+export function useOfferEditor(refresh: () => void) {
+  const [target, open] = useState<Target>();
+  const [denied, deny] = useState(false);
+  const detail = useRead<OfferRow>(target ? path(target.id) : null);
+  const close = () => {
+    open((current) => (current === target ? undefined : current));
+    deny(false);
+    refresh();
+  };
+  const row = detail.data;
+  const invalid = target && row && !matches(row, target);
+  const blocked = (denied || invalid || !!detail.error) && (
+    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={close} retry={close} />
+  );
+  const form =
+    target &&
+    (row ? (
+      <OfferEditor key={target.id} target={target} row={row} close={close} deny={() => deny(true)} />
+    ) : (
+      <PageState kind="loading" />
+    ));
+  return { open, blocked, form };
+}
+
+type Props = { target: Target; row: OfferRow; close(): void; deny(): void };
+function OfferEditor({ target, row, close, deny }: Props) {
+  const { action, id } = target;
+  const { editable, update, ensure } = useOfferAccess();
+  const api = useApiClient();
+  const guard = (e: unknown): never => {
+    if (errorKind(e) === 'forbidden') deny();
+    throw e;
+  };
+  const snapshot = (values: OfferRow) => ({ id, revision: values.revision as number, values });
+  const read = async () => {
+    const latest = await api.request<OfferRow>(path(id)).catch(guard);
+    // 409 后只读字段可能仍在详情里，重新取得编辑权才能决定哪些草稿可以重提。
+    const fresh = await ensure(object, new AbortController().signal, 'recovery');
+    if (!fresh) throw new Error(ui.failed);
+    if (!matches(latest, target)) {
+      deny();
+      throw new Error(ui.denied);
+    }
+    return snapshot(latest);
+  };
+  const cmd = useConflictCommand(apiRoot, snapshot(row), read, { action });
+  const sync = action === 'editSync';
+  const names: string[] = editable.filter((name) => Object.hasOwn(row, name) && Object.hasOwn(cmd.full, name));
+  if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={close} />;
+  if (sync) names.push('syncPendingEntry');
+  const fields = names.map(offerField);
+  const send = async ({ command }: Sending) => {
+    const result = await api.request<OfferRow>(path(id), { method: 'PUT', command }).catch(guard);
+    checkReceipt(result, id, command.revision!);
+    return { id };
+  };
+  async function queryResult() {
+    const result = await cmd.form.recoverResult((sent) =>
+      queryCommandResult(api, sent.id, async (r) => {
+        const key = r.businessId;
+        if (
+          !key ||
+          r.commandType !== 'PUT /api/tenant/offers/:id' ||
+          !r.revision ||
+          r.revision < 1 ||
+          (key === id && r.revision <= sent.revision!)
+        )
+          throw new Error(messages.invalidReceipt);
+        const saved = await api.request<OfferRow>(path(key));
+        if (
+          saved.id !== key ||
+          !Number.isSafeInteger(saved.revision) ||
+          Number(saved.revision) < r.revision ||
+          (key !== id && saved.copiedFromOfferId !== id)
+        )
+          throw new Error(messages.invalidReceipt);
+        return key;
+      }).catch(guard),
+    );
+    if (result?.status === 'done') {
+      cmd.form.clear();
+      close();
+    }
+  }
+  const title = sync ? actions.sync : actions.edit;
+  return (
+    <FormOverlay
+      open
+      recordKey={id}
+      title={title}
+      groups={[{ title, fields }]}
+      submission={{ ...cmd.form, queryResult }}
+      initialValues={{ ...row, syncPendingEntry: false }}
+      onClose={close}
+      onSubmit={(values) =>
+        cmd.run({ values, editableFields: names, send }).catch((error) => {
+          if (errorKind(error) === 'forbidden') cmd.form.clear();
+          throw error;
+        })
+      }
+    />
+  );
+}
+
+// 写回执的 id / revision 可能被裁剪。没有可核对的版本就保持未知，走本人命令查询。
+function checkReceipt(result: OfferRow, id: string, revision: number) {
+  const replaced = result.replacedOfferId === id;
+  if (
+    typeof result.id !== 'string' ||
+    !result.id ||
+    !Number.isSafeInteger(result.revision) ||
+    Number(result.revision) < 1 ||
+    (replaced ? result.id === id : result.id !== id || Number(result.revision) <= revision)
+  )
+    throw new Error(messages.invalidReceipt);
+  if (result.entrySync === 'failed') void message.warning(t.failed);
+  else if (result.entrySync === 'skipped') void message.warning(t.skipped);
+  else void message.success(replaced ? t.replaced : t.saved);
+}
