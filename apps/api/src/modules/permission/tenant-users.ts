@@ -82,6 +82,8 @@ export async function provisionAccount(
   email: string,
   displayName: string,
 ): Promise<{ userId: string; created: boolean }> {
+  // 锁序（B-01 §5.5.3）：租户行 → users。外部用户登记、建档入职绑定都经此，先取本租户行再碰账号
+  await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
   const [row] = scopeRows<{ account_id: string; created: boolean }>(
     await tx.execute(sql`SELECT account_id, created
       FROM tenant_provision_account(${email}, ${displayName}, ${auditActor(write.userId)}::uuid, ${write.commandId})`),

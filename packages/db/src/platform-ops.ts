@@ -283,6 +283,9 @@ export function grantMembershipIn(
   return applyMembershipChange(ctx, change, meta, 'active', registration);
 }
 
+const lockUserShare = (ctx: PlatformCommandContext, userId: string) =>
+  ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('share');
+
 async function applyMembershipChange(
   ctx: PlatformCommandContext,
   change: MembershipChange,
@@ -295,8 +298,7 @@ async function applyMembershipChange(
   // 锁序（B-01 §5.5.3）：租户行 FOR SHARE → users 行 → 状态行；成员触发器沿用同一顺序，入口先取齐，不在写入后才补锁。
   await ctx.tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, change.tenantId)).for('share');
   // 授予 / 重新激活与全局停用串行：先以 FOR SHARE 锁住 users 行（与停用的 NO KEY UPDATE 互斥，R1-T07 R5-2）。
-  if (status === 'active')
-    await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, change.userId)).for('share');
+  if (status === 'active') await lockUserShare(ctx, change.userId);
   return ctx.inTenant(change.tenantId, async () => {
     // 撤销先经挂接点接管（不持成员行锁），最后才锁成员行改状态：持成员行锁期间不再等任何业务锁（R1-T07 R5-1）。
     // 最后这一步也不能反过来等“已引用该成员、正在等业务锁”的事务（F-008 / R6-2，如首次交接插入替代人记录时
@@ -307,6 +309,8 @@ async function applyMembershipChange(
       const { tenantId, userId } = change;
       await membershipRevokeHook(ctx.tx, { tenantId, userId, reason: 'membership_revoked', timezone, ...meta });
     }
+    // 撤销也在锁成员行之前取 users 锁：对已撤销成员再次撤销时，触发器不再先锁成员行、后等被重聘持有的账号
+    if (status === 'revoked') await ctx.tx.execute(sql`SELECT tenant_lock_account(${change.userId}::uuid)`);
     const before = await findMembership(ctx, change, true);
     assertMembershipRevision(before, change, status);
     const after = before

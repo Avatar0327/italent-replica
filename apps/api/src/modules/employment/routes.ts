@@ -12,7 +12,7 @@ import { lockImportParticipants } from './forward-import.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 import { listCompletionTodos } from '../transfer/completion.js';
 import { requireTransferButton } from '../transfer/access.js';
-import { type Tx, withTenant } from '@italent/db';
+import { eq, permissionUserPersonLinks, sql, type Tx, withTenant } from '@italent/db';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { requirePermission } from '../../authorization.js';
@@ -353,6 +353,8 @@ function registerEmployeeBusinessCreate(router: Hono<TenantEnv>, deps: TenantRou
           if (input.mode === 'direct') await requireDirectTransfer(tx, context);
         }
         // F-026：非严格控编超编先提示确认（整单回滚），带 confirmed 重提放行；严格控编仍拒绝
+        // 重聘落地会改账号并恢复成员关系：先取租户行与账号锁，与移出租户（租户 → users → 成员行）同序（§5.5.3）
+        if (NEW_CYCLE_KINDS.includes(input.kind)) await lockHiredAccount(tx, id);
         const confirmable = withEstablishmentConfirmation(context, confirmed);
         const business = await createEmploymentBusiness(tx, confirmable, id, input, entry ? { entry } : {});
         if (NEW_CYCLE_KINDS.includes(input.kind)) await ensureHiredAccount(tx, context, id, email);
@@ -1094,6 +1096,15 @@ function registerCustomFieldOptions(router: Hono<TenantEnv>, deps: TenantRouteDe
 async function ensureHiredAccount(tx: Tx, context: EmploymentContext, employeeId: string, loginEmail?: string) {
   const displayName = await employeeName(tx, context.tenantId, employeeId);
   await provisionEmployeeUser(tx, context, { employeeId, loginEmail, displayName, accountRequired: true });
+}
+
+async function lockHiredAccount(tx: Tx, employeeId: string) {
+  const [bound] = await tx
+    .select({ userId: permissionUserPersonLinks.userId })
+    .from(permissionUserPersonLinks)
+    .where(eq(permissionUserPersonLinks.employeeId, employeeId));
+  // 尚未绑定账号（新入职）时没有既有账号可锁；其账号锁与租户锁由 provisionAccount 在建账号时按同序取
+  if (bound) await tx.execute(sql`SELECT tenant_lock_account(${bound.userId}::uuid, true)`);
 }
 
 /** 入职请求里的登录邮箱与任职业务字段分开：前者交给用户端口，后者照原样校验与鉴权。 */

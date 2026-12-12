@@ -2,7 +2,7 @@
  * B-01 S1a-2 升级（DEC-913、设计 §5.5.2）：旧结构库上造数后升级，回填结果必须等于按源表重算的结果，
  * 且回填与触发器在同一迁移内启用——升级完成后的第一笔变更就被维护，没有“回填后、触发器前”的空窗。
  */
-import { revokeMembership, setTenantStatus, sql } from '@italent/db';
+import { setTenantStatus, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import {
@@ -38,8 +38,15 @@ it('AC-AUTH-S1a2-06：升级回填 = 源表重算（active/停用/恢复隔离�
   ];
   await member(db, live.id, both.id);
   await member(db, other.id, both.id);
-  const revoked = await member(db, live.id, onlyRevoked.id);
-  await revokeMembership(db, { tenantId: live.id, userId: onlyRevoked.id, expectedRevision: revoked.revision }, cmd());
+  await member(db, live.id, onlyRevoked.id);
+  // 旧结构库上造“已撤销”成员：直接改状态，不走会调用新取锁函数的撤销入口（该函数随本迁移才存在）
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${live.id}, true)`);
+    await tx.execute(
+      sql`UPDATE tenant_memberships SET status = 'revoked', revision = revision + 1
+        WHERE tenant_id = ${live.id} AND user_id = ${onlyRevoked.id}`,
+    );
+  });
   await member(db, parked.id, inParked.id);
   await member(db, quarantined.id, inQuarantine.id);
   await member(db, live.id, operator.id);

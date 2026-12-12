@@ -157,3 +157,28 @@ REVOKE ALL ON FUNCTION auth_lock_accounts(uuid[]), auth_users_after_insert(), au
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION auth_lock_accounts(uuid[]), auth_login_eligibility(uuid), auth_user_contexts(uuid)
   TO app_platform;
+--> statement-breakpoint
+-- 租户侧写入口的前置取锁（§5.5.3 租户行 → users）：app_user 对 tenants / users 没有直接锁权限，经此函数在写成员关系
+-- 之前先取本租户行 FOR SHARE；p_user 是本租户成员或已绑定人员的账号时再取 users 行锁（p_exclusive：重聘落地会改账号，
+-- 取 NO KEY UPDATE；成员撤销只取 FOR SHARE）。提前到这里，才与各入口同走“租户 → users → 成员行”，不在成员行上反序互等。
+-- 只锁调用方自己的租户和其成员账号，不接受别的租户。
+CREATE FUNCTION tenant_lock_account(p_user uuid, p_exclusive boolean DEFAULT false) RETURNS void
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE caller uuid := current_tenant_id();
+BEGIN
+  IF caller IS NULL THEN
+    RAISE EXCEPTION 'tenant_lock_account 只能在租户上下文中调用' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  PERFORM 1 FROM tenants WHERE id = caller FOR SHARE;
+  IF p_user IS NULL OR NOT (
+    EXISTS (SELECT 1 FROM tenant_memberships m WHERE m.tenant_id = caller AND m.user_id = p_user)
+    OR EXISTS (SELECT 1 FROM permission_user_person_links l WHERE l.tenant_id = caller AND l.user_id = p_user)
+  ) THEN RETURN; END IF;
+  IF p_exclusive THEN PERFORM 1 FROM users WHERE id = p_user FOR NO KEY UPDATE;
+  ELSE PERFORM 1 FROM users WHERE id = p_user FOR SHARE;
+  END IF;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION tenant_lock_account(uuid, boolean) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION tenant_lock_account(uuid, boolean) TO app_user;
