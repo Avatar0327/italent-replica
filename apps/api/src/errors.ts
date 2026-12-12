@@ -1,4 +1,4 @@
-import { IdempotencyConflictError, RevisionConflictError } from '@italent/db';
+import { IdempotencyConflictError, LastTenantAdminError, RevisionConflictError } from '@italent/db';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
@@ -95,7 +95,8 @@ export function errorResponse(c: Context, code: ErrorCode, message: string, deta
 
 /** app.onError：AppError 按码返回；其他异常一律 500，不向客户端泄露内部信息。 */
 export function handleError(err: Error, c: Context): Response {
-  if (err instanceof AppError) return errorResponse(c, err.code, err.message, err.details);
+  if (err instanceof AppError || err instanceof LastTenantAdminError)
+    return errorResponse(c, err.code, err.message, err.details);
   if (err instanceof RevisionConflictError) {
     return errorResponse(c, 'REVISION_CONFLICT', err.message, { expected: err.expectedRevision });
   }
