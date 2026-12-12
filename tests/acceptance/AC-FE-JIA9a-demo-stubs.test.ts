@@ -56,6 +56,6 @@ it.each([
   ['transfer/page-model.ts', "import '../demo-stubs/transfer.js'"],
   ['approval/api.ts', `${legacy} void import('../demo-stubs/approval.js')`],
   ['transfer/page-model.ts', "import '../demo-stubs/transfer.js'", 'main.ts'],
-])('AC-FE-JIA9a 生产构建拒绝新增引用 %# %s %s', async (file, source, entry) => {
+])('AC-FE-JIA9a 生产构建拒绝新增引用 %# %s %s', async (file, source, entry = file) => {
   await expect(bundle(file, source, entry)).rejects.toThrow(/禁止新增 demo-stubs 引用/);
 });
