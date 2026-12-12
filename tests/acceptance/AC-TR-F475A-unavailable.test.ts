@@ -4,10 +4,11 @@ import { expect, it, vi } from 'vitest';
 const requireWeb = createRequire(resolve('apps/web/package.json'));
 const { createElement: h } = requireWeb('react');
 const { renderToStaticMarkup: render } = requireWeb('react-dom/server');
+const access = vi.hoisted(() => ({ project: true }));
 vi.mock('../../apps/web/src/foundation/DecisionNote.js', () => ({ DecisionNote: () => null }));
 vi.mock('../../apps/web/src/foundation/Permissions.js', () => ({
   usePermissions: () => ({
-    snapshot: { objects: { 'TalentReview.Project': {} } },
+    snapshot: { objects: access.project ? { 'TalentReview.Project': {} } : {} },
     field: () => ({ visible: true, editable: false }),
     can: () => false,
   }),
@@ -29,4 +30,14 @@ it('AC-TR F-475A 校准会缺契约明确提示，没有演示记录或假详情
 it('AC-TR F-475A 人才池缺契约有明确的模块内入口，不冒充已建业务页面', () => {
   const html = render(h(TalentReviewPage));
   expect(html).toContain('人才池');
+});
+it('甲-9a 无盘点项目权限时不展示校准会、人才池入口或样例', () => {
+  access.project = false;
+  try {
+    const html = render(h(TalentReviewPage));
+    expect(html).toContain('暂无访问权限');
+    expect(html).not.toMatch(/盘点校准会|人才池|演示数据|<tbody/);
+  } finally {
+    access.project = true;
+  }
 });

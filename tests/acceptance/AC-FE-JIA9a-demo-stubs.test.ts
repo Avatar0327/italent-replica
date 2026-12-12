@@ -5,7 +5,7 @@ import { build } from 'vite';
 import { expect, it } from 'vitest';
 
 // 使用正式 Vite 配置和可独立构建的最小应用，避免因文件缺失而误判拦截成功。
-async function production(file: string, source: string) {
+async function production(file: string, source: string, entry = file) {
   const root = mkdtempSync(join(tmpdir(), 'jia9a-'));
   const put = (path: string, text: string) => {
     const target = join(root, 'src', path);
@@ -16,6 +16,7 @@ async function production(file: string, source: string) {
     put('demo-stubs/approval.ts', 'export const sample = 1');
     put('demo-stubs/transfer.ts', 'export const sample = 2');
     put('fixture.test.ts', "import './demo-stubs/approval.js'");
+    put('main.ts', 'export const ready = true');
     put(file, source);
     return await build({
       root,
@@ -23,7 +24,7 @@ async function production(file: string, source: string) {
       resolve: { alias: { '@sample': join(root, 'src/demo-stubs/approval.ts') } },
       mode: 'production',
       logLevel: 'silent',
-      build: { write: false, rolldownOptions: { input: join(root, 'src', file) } },
+      build: { write: false, rolldownOptions: { input: join(root, 'src', entry) } },
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -43,5 +44,10 @@ it.each([
   ['transfer/page-model.ts', "import '../demo-stubs/transfer.js'"],
   ['approval/api.ts', "import '../demo-stubs/approval.js'; void import('../demo-stubs/approval.js')"],
 ])('甲-9a 生产构建拒绝新增引用 %s %s', async (file, source) => {
-  await expect(production(file, source)).rejects.toThrow(/demo-stubs/);
+  await expect(production(file, source)).rejects.toThrow(/禁止新增 demo-stubs 引用/);
+});
+
+it('甲-9a 未挂载的文件也不能把类型白名单用作运行时导入', async () => {
+  const result = production('transfer/page-model.ts', "import '../demo-stubs/transfer.js'", 'main.ts');
+  await expect(result).rejects.toThrow(/禁止新增 demo-stubs 引用/);
 });
