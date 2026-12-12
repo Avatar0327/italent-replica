@@ -1,9 +1,11 @@
 /** DEC-694②：直接读取 workflow 的条件、名称、并发键和汇总 shell，验证 labeled 隔离与既有门禁。 */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
-import { EVIDENCE_STRICT_ENV, evidenceStrict, gateEvidence } from './support/route-policy/evidence-gate.js';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { EVIDENCE_STRICT_ENV, gateEvidence } from './support/route-policy/evidence-gate.js';
+import { staleGroups } from './support/route-policy/evidence-report.js';
 
 const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const jobs = workflow.slice(workflow.indexOf('\njobs:\n'));
@@ -63,30 +65,65 @@ function aggregate(id: string, env: Record<string, string>): number | null {
   }).status;
 }
 
+// 正常运行时两份快照一致，子进程只改变 levelOf 的摘要，复用 F-039 的真实差异计算和门禁。
+const sample = 'AC-CI-P4 依赖摘要与登记一致';
+it(sample, () => {
+  const root = 'fixture.ts#gate';
+  const dep = 'fixture.ts#levelOf';
+  const snapshot = (hash: string) => ({
+    units: { 'fixture.ts': { gate: 'same' } },
+    unitBindings: { [root]: 'same' },
+    graph: { [root]: [dep] },
+    nodes: { [dep]: [hash, 'same'] as const },
+  });
+  const roots = new Map([[root, [{ route: 'GET /fixture', label: '校验' }]]]);
+  const cur = snapshot(process.env['P4_DEP_DIGEST'] ?? 'before');
+  const groups = staleGroups({ reg: snapshot('before'), cur, roots });
+  const drift = groups.map((group) => ({ route: 'GET /fixture', code: 'EVIDENCE_STALE', detail: group.node, group }));
+  expect(gateEvidence(drift, 'P4')).toEqual([]);
+});
+
 describe('AC-CI-P4 完整 CI 的 F-039 证据门禁', () => {
+  let result: 'success' | 'failure';
+  beforeAll(() => {
+    // 三组分片共用顶层开关，隔离本机、light 步骤和父 Vitest worker 的环境。
+    const env = /^env:\n((?: {2}.*\n)+)/m.exec(workflow)?.[1] ?? '';
+    const value = /^ {2}ROUTE_POLICY_EVIDENCE_STRICT: '([01])'$/m.exec(env)?.[1];
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, GENERATED_STRICT: '0', P4_DEP_DIGEST: 'after' };
+    childEnv[EVIDENCE_STRICT_ENV] = value;
+    for (const key of Object.keys(childEnv)) if (key.startsWith('VITEST')) delete childEnv[key];
+    const vitest = fileURLToPath(new URL('../../node_modules/vitest/vitest.mjs', import.meta.url));
+    const child = spawnSync(process.execPath, [vitest, 'run', fileURLToPath(import.meta.url), '-t', sample], {
+      env: childEnv,
+      encoding: 'utf8',
+    });
+    const output = child.stdout + child.stderr;
+    expect(child.error).toBeUndefined();
+    if (child.status !== 0) {
+      expect(child.status, output).toBe(1);
+      expect(output).toContain('EVIDENCE_STALE');
+      expect(output).toContain('fixture.ts#levelOf');
+    }
+    result = child.status === 0 ? 'success' : 'failure';
+  });
+
   it.each([
     ['check-shards', 'check', 'SHARDS_RESULT'],
     ['test-pg-shards', 'test-pg', 'SHARDS_RESULT'],
     ['test-pg-app-role-shards', 'test-pg', 'APP_ROLE_SHARDS_RESULT'],
   ] as const)('%s 证据过期时必需检查失败', (shard, summary, resultKey) => {
-    // 只取工作流顶层 env，避免本机开关或 light 快检的步骤变量掩盖 full 漏配。
-    const env = /^env:\n((?: {2}.*\n)+)/m.exec(workflow)?.[1] ?? '';
-    const value = /^ {2}ROUTE_POLICY_EVIDENCE_STRICT: '([01])'$/m.exec(env)?.[1];
-    const strict = evidenceStrict({ [EVIDENCE_STRICT_ENV]: value });
     const body = job(shard);
     expect(enabled(shard)).toBe(true);
     expect(body).not.toContain(EVIDENCE_STRICT_ENV);
     expect(body).not.toMatch(/^ {4}continue-on-error:/m);
     const step = body.split(/^ {6}- /m).find((s) => s.includes('pnpm test'));
     expect(step).toContain('shard-files.txt');
+    // full 条件在 job 上，测试步骤必须无条件执行。
+    expect(step).not.toMatch(/^\s*if\s*:/m);
     expect(step).not.toContain('continue-on-error:');
     expect(step?.split('\n        env:')[0]).not.toContain('||');
     expect(job(summary)).toContain(resultKey + ': ${{ needs.' + shard + '.result }}');
 
-    const stale = { route: 'GET /fixture', code: 'EVIDENCE_STALE', detail: '依赖已变更' };
-    const fatal = gateEvidence([stale], 'P4', { strict });
-    const result = fatal.length ? 'failure' : 'success';
-    expect(result).toBe('failure');
     const green = {
       MODE: 'full',
       CHANGES_RESULT: 'success',
