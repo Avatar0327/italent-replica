@@ -169,8 +169,9 @@ const statusKeys = ['collectionStatus', 'materialStatus'] as const;
 type StatusFilters = Partial<Record<(typeof statusKeys)[number], string>>;
 
 function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelection: () => void) {
-  const task = usePermissions(MODULE_OBJECTS.onboardingCollection.code);
-  const material = usePermissions(MODULE_OBJECTS.onboardingMaterial.code);
+  const canSee = (key: keyof typeof m.statusLabels) => !access.loading && !access.error && access.field(key).visible;
+  const task = usePermissions(canSee('collectionStatus') ? MODULE_OBJECTS.onboardingCollection.code : undefined);
+  const material = usePermissions(canSee('materialStatus') ? MODULE_OBJECTS.onboardingMaterial.code : undefined);
   const [page, setPage] = useState({ page: 1, pageSize: 30 });
   const [values, setValues] = useState<StatusFilters>({});
   const change = (next: StatusFilters) => {
@@ -184,11 +185,11 @@ function useStatusFilters(access: ReturnType<typeof useEntryAccess>, clearSelect
     materialStatus: material.field('required').visible && material.field('status').visible,
   };
   const hidden = new Set<string>();
-  if (access.error || !access.field('preparationStatus').visible) hidden.add(m.statusLabels.preparationStatus);
+  if (!canSee('preparationStatus')) hidden.add(m.statusLabels.preparationStatus);
   const query = new URLSearchParams();
   const selectors = statusKeys.map((key) => {
     const label = m.statusLabels[key];
-    if (access.error || !access.field(key).visible || !allowed[key]) {
+    if (!canSee(key) || !allowed[key]) {
       hidden.add(label);
       return null;
     }
