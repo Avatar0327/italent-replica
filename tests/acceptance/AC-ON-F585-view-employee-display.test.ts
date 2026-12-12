@@ -136,7 +136,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     }
   });
 
-  it('AC-ON-BE16-02 F-087-20 范围内 HR 撤销写权后，五视图和详情的计划、任务均无动作', async () => {
+  it('AC-ON-BE16-02 F-087-20 范围内 HR 撤销写权后，五视图和详情的计划、任务均无动作', async ({ onTestFinished }) => {
     await grantFields('name', 'code');
     const detail = () => read(`/plans/${planId}`).then(w.json);
     const before = await detail();
@@ -145,6 +145,7 @@ describe('AC-ON-F585 / AC-ON-BE16-02 融入五视图的员工展示字段', () =
     expect(before.tasks).toContainEqual(expect.objectContaining({ availableActions: ['remind'] }));
     await w.run(async (tx) => {
       const [plan] = await loadObjectPermissions(tx, [profileId], PLAN);
+      onTestFinished(() => w.run((db) => replaceObjectRows(db, w.tenantId, profileId, plan!)));
       await replaceObjectRows(tx, w.tenantId, profileId, {
         ...plan!,
         dataOperations: { create: false, update: false, delete: false },
