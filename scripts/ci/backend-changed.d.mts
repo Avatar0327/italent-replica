@@ -14,4 +14,5 @@ export declare function classifyChanges(input: {
   entries: readonly NameStatusEntry[] | null;
 }): BackendChangedResult;
 export declare function renderFileList(files: readonly string[]): string;
+export declare function enforceListLimit(result: BackendChangedResult): BackendChangedResult;
 export declare function render(result: BackendChangedResult): string;
