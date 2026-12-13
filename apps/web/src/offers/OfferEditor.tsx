@@ -44,6 +44,10 @@ function control(name: string) {
   return <Input type={name.endsWith('Date') ? 'date' : 'text'} />;
 }
 
+// 后端可空日期只收 null；清空日期控件得到的空串在提交边界转成 null。
+const blankDates = (values: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k.endsWith('Date') && v === '' ? null : v]));
+
 function matches(row: OfferRow, { id, action }: Target) {
   const ops = row.rowActions;
   return (
@@ -148,7 +152,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
       initialValues={{ ...row, syncPendingEntry: false }}
       onClose={close}
       onSubmit={(values) =>
-        cmd.run({ values, editableFields: names, send }).catch((error) => {
+        cmd.run({ values: blankDates(values), editableFields: names, send }).catch((error) => {
           if (errorKind(error) === 'forbidden') cmd.form.clear();
           throw error;
         })
