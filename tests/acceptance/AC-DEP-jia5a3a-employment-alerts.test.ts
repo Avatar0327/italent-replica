@@ -37,34 +37,48 @@ const records = (log: { mock: { calls: unknown[][] } }) =>
   log.mock.calls.map(([line]) => JSON.parse(line as string)).filter((r) => String(r.event).startsWith('job.failure'));
 
 describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
-  it('run.errors 与续页中途失败按租户逐个上报，成功租户清零，日志不含业务值', async () => {
-    const [a, b, c] = tenants as [string, string, string];
+  const scenario = async (fake: (cursor?: string) => EmploymentActivationRun[]) => {
+    const [, , c] = tenants as [string, string, string];
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const monitor = createJobFailureMonitor(testDb().db);
-    await monitor.failure('employment.activation', c, new Error('早先失败')); // c 之后应被清零
+    await monitor.failure('employment.activation', c, new Error('早先失败')); // 跑完应被清零
     log.mockClear();
     const onError = vi.fn();
-    const fake = vi.fn(async (_db, _meta, input: { cursor?: string } = {}) => {
-      if (input.cursor) throw Object.assign(new Error(SECRET), { code: 'SERVICE_UNAVAILABLE' });
-      const errors = [{ employeeId: SECRET, code: 'SERVICE_UNAVAILABLE' }];
-      return { runs: [run(a, { errors }), run(b, { nextCursor: randomUUID() }), run(c)] };
-    });
+    const runFake = vi.fn(async (_db, _meta, input: { cursor?: string } = {}) => ({ runs: fake(input.cursor) }));
     const scheduler = startEmploymentActivationScheduler(testDb().db, {
       intervalMs: 60_000,
       clock,
       onError,
       monitor,
-      run: fake,
+      run: runFake,
     });
     await scheduler.stop();
     const failures = records(log).filter((r) => r.job === 'employment.activation');
-    expect(failures.map((r) => [r.tenantId, r.code, r.count])).toEqual([
-      [a, 'SERVICE_UNAVAILABLE', 1],
-      [b, 'SERVICE_UNAVAILABLE', 1],
-    ]);
-    expect(JSON.stringify([log.mock.calls, onError.mock.calls.map(String)])).not.toContain(SECRET);
+    return { failures: failures.map((r) => [r.tenantId, r.code, r.count]), log, onError, monitor };
+  };
+  const unavailable = () => Object.assign(new Error(SECRET), { code: 'SERVICE_UNAVAILABLE' });
+
+  it('run.errors 逐租户上报且只带错误码，没出错的租户清零', async () => {
+    const [a, b, c] = tenants as [string, string, string];
+    const errors = [{ employeeId: SECRET, code: 'SERVICE_UNAVAILABLE' }];
+    const { failures, log, onError, monitor } = await scenario(() => [run(a, { errors }), run(b), run(c)]);
+    expect(failures).toEqual([[a, 'SERVICE_UNAVAILABLE', 1]]);
+    expect(JSON.stringify(log.mock.calls) + onError.mock.calls.map(String)).not.toContain(SECRET);
     await monitor.failure('employment.activation', c, new Error('再失败'));
     expect(records(log).at(-1)).toMatchObject({ tenantId: c, count: 1 });
+  });
+
+  it('续页中途失败归到该租户上报，且不当作成功清零', async () => {
+    const [a, b, c] = tenants as [string, string, string];
+    const pages = (cursor?: string) => {
+      if (cursor) throw unavailable();
+      return [run(a), run(b, { nextCursor: randomUUID() }), run(c)];
+    };
+    const { failures, log, monitor } = await scenario(pages);
+    expect(failures).toEqual([[b, 'SERVICE_UNAVAILABLE', 1]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(SECRET);
+    await monitor.failure('employment.activation', c, new Error('再失败'));
+    expect(records(log).at(-1)).toMatchObject({ tenantId: c, count: 2 });
   });
 
   it('租户路径故障：定时生效、离职账号、离职导入各为故障租户写 alert，正常租户无记录', async () => {
@@ -75,7 +89,7 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
     const broken = new Proxy(real, {
       get(target, prop) {
         if (prop !== 'transaction') return Reflect.get(target, prop, target);
-        return (fn: (tx: unknown) => unknown, config?: unknown) =>
+        return (fn: (tx: unknown) => Promise<unknown>, config?: unknown) =>
           target.transaction((tx) => {
             const guard = new Proxy(tx, {
               get(inner, key) {
