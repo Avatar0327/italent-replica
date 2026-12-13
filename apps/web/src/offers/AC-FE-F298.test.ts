@@ -395,4 +395,25 @@ describe('AC-FE-F650a Offer 写表单', () => {
     await save('PUT', '8', { name: '合成新姓名' });
     expect(input('name')).toBeNull();
   });
+  it.each(['审批中', '失效'])('关闭后原单%s，挂起命令仍可只读回查', async (mode) => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成修改');
+    const mock = vi.mocked(fetch);
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    await save('PUT', '7', { name: '合成修改' });
+    Object.assign(row, { revision: 8, rowActions: { primary: ['view'], menu: [] } });
+    await cancel();
+    expect(allText()).not.toContain('Offer编辑');
+    const copy = '40000000-0000-4000-8000-000000000650';
+    if (mode === '审批中') mock.mockResolvedValueOnce(summary(row.id, 8));
+    else
+      mock
+        .mockResolvedValueOnce(summary(copy, 1))
+        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1, copiedFromOfferId: row.id }));
+    await click('查询结果');
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    expect(allText()).not.toContain('查询结果');
+  });
 });
