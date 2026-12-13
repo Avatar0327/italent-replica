@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -62,8 +62,25 @@ it.each([
   { package: undefined },
   { package: '' },
   { package: 'Bad Name' },
+  ...[
+    'node_modules',
+    'favicon.ico',
+    'a'.repeat(215),
+    '_sample',
+    '.sample',
+    'Sample',
+    'a~b',
+    "a'b",
+    '@demo',
+    '@a/b/c',
+  ].map((name) => ({ package: name })),
 ])('AC-CI-JIA6A2 无命中也校验白名单 %j', (invalid) =>
   expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
+);
+
+// 包名规则对齐 npm 的 validate-npm-package-name（新包规则）。
+it.each(['@demo/sample', '@demo/_sample', 'a'.repeat(214), 'left-pad'])('AC-CI-JIA6A2 合法包名放行 %s', (name) =>
+  expect(run([{ ...entry, package: name }], []).status).toBe(0),
 );
 
 const inspector = vi.hoisted(() => vi.fn());
@@ -95,11 +112,47 @@ writeFileSync(join(cwd, 'node'), '#!/bin/sh\necho started "$@"\n', { mode: 0o755
 const start = (args: string[], env: Record<string, string>) =>
   spawnSync('/bin/sh', [launcher, ...args], { env: { PATH: cwd, ...env }, encoding: 'utf8', timeout: 20000 });
 
+// 生产最外层入口以手册写明的命令为准：不经 pnpm / npm（它们自身由 Node 运行），检查先于首次 Node 启动。
+const manual = readFileSync('docs/06_部署/01_部署运行手册.md', 'utf8');
+const entryCommand = /`(sh apps\/api\/start\.sh)`/.exec(manual)?.[1] ?? '';
+const mark = join(cwd, 'node-started');
+mkdirSync(join(cwd, 'bin'));
+writeFileSync(join(cwd, 'bin/node'), `#!/bin/sh\necho started >> "${mark}"\n`, { mode: 0o755 });
+function chain(NODE_OPTIONS: string) {
+  rmSync(mark, { force: true });
+  const [sh = '', ...args] = entryCommand.split(' ');
+  const env = { PATH: `${cwd}/bin:/bin:/usr/bin`, NODE_ENV: 'production', NODE_OPTIONS };
+  const result = spawnSync(sh, args, { env, encoding: 'utf8', timeout: 20000 });
+  return { result, started: existsSync(mark) };
+}
+
+it('AC-CI-JIA6A2 手册写明生产最外层入口，并禁止经 pnpm 或直接 node 启动', () => {
+  expect(entryCommand).toBe('sh apps/api/start.sh');
+  expect(manual).toContain('不要用 `pnpm start` 或 `node dist/server.js` 启动生产');
+});
+
+it.each(['--inspect-brk="0.0.0.0:9229"', '--max-old-space-size=512 "--inspect-wait=[::]"', '--inspect="[::]:0"'])(
+  'AC-CI-JIA6A2 完整启动链被拒时没有任何 Node 进程启动 %s',
+  (options) => {
+    const { result, started } = chain(options);
+    expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('调试监听') });
+    expect(started).toBe(false);
+  },
+);
+
+it('AC-CI-JIA6A2 完整启动链放行带双引号的回环配置', () => {
+  const { result, started } = chain('--inspect="127.0.0.1:9229"');
+  expect(result.status).toBe(0);
+  expect(started).toBe(true);
+});
+
 it.each([
   [['--inspect-brk=0.0.0.0:0'], {}],
   [['--inspect-wait=[::]:0'], {}],
   [['--inspect=example.com:0'], {}],
   [[], { NODE_OPTIONS: '--max-old-space-size=512 --inspect-brk=0.0.0.0' }],
+  [[], { NODE_OPTIONS: '--inspect-brk="0.0.0.0"' }],
+  [['--inspect="[::]:0"'], {}],
   [['--inspect-wait=0.0.0.0'], { NODE_ENV: 'test' }],
 ])('AC-CI-JIA6A2 生产启动入口在 Node 启动前拦截全接口调试参数 %j %j', (args, env) => {
   expect(start(args, { NODE_ENV: 'production', ...env })).toMatchObject({
@@ -111,6 +164,7 @@ it.each([
 it.each([
   [['--inspect-brk'], 'production'],
   [['--inspect=127.0.0.1:9229'], 'production'],
+  [['--inspect="127.0.0.1:9229"'], 'production'],
   [['--inspect-wait=localhost:0'], 'production'],
   [['--inspect=[::1]:0'], 'production'],
   [['--inspect=9230'], 'production'],
