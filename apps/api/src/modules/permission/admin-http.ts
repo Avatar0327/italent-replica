@@ -1,7 +1,7 @@
 /** 企业设置类接口的公共边界：按 8 类管理员能力鉴权（06 §7.1）；写命令同一租户事务内完成业务写 + 审计 + 命令台账。 */
 import { createHash } from 'node:crypto';
 import { requirePermission } from '../../authorization.js';
-import { runCommand } from '../../commands.js';
+import { type CommandGuard, runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { type TenantContext, tenantOf } from '../../tenant-context.js';
@@ -23,10 +23,12 @@ export function adminCommand(
   fingerprint: unknown,
   run: (tx: CommandTx, write: WriteContext) => Promise<unknown>,
   status: 200 | 201 = 200,
+  guard?: CommandGuard,
 ) {
   return runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint,
+    guard,
     execute: async (tx, commandId) => {
       const write: WriteContext = { tenantId: ctx.tenantId, userId: ctx.userId, now: deps.clock(), commandId };
       return { status, body: await run(tx, write) };
