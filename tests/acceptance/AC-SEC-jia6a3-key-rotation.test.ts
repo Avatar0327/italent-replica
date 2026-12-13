@@ -1,10 +1,14 @@
 // 甲-6a③-1：入职公共码与租户备份的密钥轮换「读旧写新」。密钥全部是测试内临时生成的假值。
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BackupIntegrityError, openBackup, sealBackup, type TenantBackup } from '@italent/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
+import { runPlatformCli } from './support/jia3-deploy.js';
 
 const fakeKey = () => randomBytes(32);
 const text = (key: Buffer) => key.toString('base64');
@@ -27,6 +31,8 @@ afterEach(() => {
   }
 });
 
+// 夹了标点的 base64：Node 宽松解码会忽略标点，仍解出同一把 32 字节密钥，旧实现因此放行
+const malformed = (key: Buffer) => `${text(key).slice(0, 20)}!${text(key).slice(20)}`;
 const unavailable = (run: () => unknown) => {
   try {
     run();
@@ -85,6 +91,7 @@ describe('AC-SEC-jia6a3-key-rotation 入职公共码（ONBOARDING_CODE_KEY / _PR
     const other = Buffer.from(randomUUID().replaceAll('-', ''), 'hex').toString('base64url');
     expect(parseToken([other, check, publicId, secret].join('.'))).toBeNull();
     expect(parseToken([tenantPart, check, publicId, secret].join('.'))).not.toBeNull();
+    unavailable(() => openToken(before.sealed, randomUUID(), rowId, 'add_pending'));
     unavailable(() => openToken(before.sealed, tenantId, randomUUID(), 'add_pending'));
     unavailable(() => openToken(before.sealed, tenantId, rowId, 'other'));
   });
@@ -96,6 +103,19 @@ describe('AC-SEC-jia6a3-key-rotation 入职公共码（ONBOARDING_CODE_KEY / _PR
     process.env.ONBOARDING_CODE_KEY_PREVIOUS = 'bad';
     unavailable(() => openToken(before.sealed, tenantId, rowId, 'add_pending'));
   });
+});
+
+it('旧密钥格式错误但解码仍是 32 字节：令牌校验与解封都不放行，按暂不可用，不带配置细节', () => {
+  const tenantId = randomUUID();
+  const rowId = randomUUID();
+  const oldKey = fakeKey();
+  setKeys(oldKey);
+  const minted = mintToken(tenantId);
+  const sealed = sealToken(minted.token, tenantId, rowId, 'add_pending');
+  setKeys(fakeKey());
+  process.env.ONBOARDING_CODE_KEY_PREVIOUS = malformed(oldKey);
+  expect(parseToken(minted.token)).toBeNull();
+  unavailable(() => openToken(sealed, tenantId, rowId, 'add_pending'));
 });
 
 describe('AC-SEC-jia6a3-key-rotation 租户备份（BACKUP_ENCRYPTION_KEY / _PREVIOUS）', () => {
@@ -131,5 +151,24 @@ describe('AC-SEC-jia6a3-key-rotation 租户备份（BACKUP_ENCRYPTION_KEY / _PRE
     const tampered = Buffer.from(sealBackup(backup, oldKey));
     tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
     expect(() => openBackup(tampered, [fakeKey(), oldKey])).toThrow(BackupIntegrityError);
+  });
+
+  it('CLI 读路径：旧密钥格式错误但解码仍是 32 字节，报配置错误，不泄露密钥原文', () => {
+    const oldKey = fakeKey();
+    const newKey = fakeKey();
+    const file = join(mkdtempSync(join(tmpdir(), 'rotation-')), 'legacy.itb');
+    writeFileSync(file, sealBackup(backup, newKey));
+    const run = (previous: string) =>
+      runPlatformCli(['inspect', '--in', file], {
+        BACKUP_ENCRYPTION_KEY: text(newKey),
+        BACKUP_ENCRYPTION_KEY_PREVIOUS: previous,
+        APP_VERSION: 'rotation-test',
+        DATABASE_URL: 'ignored',
+      });
+    const bad = run(malformed(oldKey));
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain('BACKUP_ENCRYPTION_KEY_PREVIOUS');
+    expect(bad.stderr + bad.stdout).not.toContain(text(oldKey).slice(0, 20));
+    expect(run(text(oldKey)).stderr).not.toContain('BACKUP_ENCRYPTION_KEY_PREVIOUS');
   });
 });
