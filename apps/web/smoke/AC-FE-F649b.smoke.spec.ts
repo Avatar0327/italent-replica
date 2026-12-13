@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { expect, test } from './fixtures.js';
 import { capture, choose, item, named, pickDate, save } from './contracts-fixtures.js';
 import { departmentId, entryId, objectGrant, personId, setupEntries } from './entry-fixtures.js';
@@ -118,6 +118,35 @@ test('F-649b 列表有数据时撤权：403 后清掉旧列表、选择与人员
   await expect(item(dialog, '登录邮箱').getByRole('textbox')).toHaveValue('entry@example.com');
 });
 
+const unavailable = { status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂不可用' } } };
+const brokenChecks = [
+  ['任职权限网络失败', 'TenantBase.EmploymentRecord', (r: Route) => r.abort('failed')],
+  ['人员权限 503', 'TenantBase.Employee', (r: Route) => r.fulfill(unavailable)],
+] as const;
+for (const [label, code, fail] of brokenChecks) {
+  test(`F-649b 403 后${label}：入口保持不可用，重新核验成功后按最新授权恢复`, async ({ page, baseURL }) => {
+    const { replies, dialog, submit, row, writes, button, refs } = await prepare(page, baseURL!, true);
+    replies.push(403);
+    let failing = true;
+    await page.route(`**/permission/me/objects/${code}`, (r) => (failing ? fail(r) : r.fallback()));
+    const rechecked = page.waitForRequest(`**/permission/me/objects/${code}`);
+    await submit.click();
+    await rechecked;
+    await expect(page.getByText(row.name)).toHaveCount(0);
+    await expect(submit).toBeDisabled();
+    await expect(button('添加待入职')).toBeDisabled();
+    expect(writes).toHaveLength(1);
+    const recheck = dialog.getByRole('button', named('重新核验权限'));
+    failing = false;
+    await recheck.click();
+    await expect(submit).toBeEnabled();
+    await refs();
+    await submit.click();
+    await expect(dialog).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+  });
+}
+
 test('F-649b 冲突核对后改选人员，按新人员自己的版本提交', async ({ page, baseURL }) => {
   const { replies, submit, button, writes, person } = await prepare(page, baseURL!);
   replies.push(409);
@@ -142,6 +171,27 @@ test('F-649b 提交前读不到人员版本：提示尚未发送命令，不发�
   expect(writes).toHaveLength(0);
 });
 
+const misses = [
+  ['人员详情 503', (r: Route) => r.fulfill(unavailable)],
+  ['回执缺 revision', (r: Route) => r.fulfill({ json: { id: personId, name: 'x' } })],
+] as const;
+for (const [label, miss] of misses) {
+  test(`F-649b 查询确认失败后同人重提，${label}：提示尚未发送命令`, async ({ page, baseURL }) => {
+    const { replies, submit, button, writes, dialog } = await prepare(page, baseURL!);
+    replies.push(503);
+    await submit.click();
+    await expect.poll(() => writes.length).toBe(1);
+    const commandId = writes[0]!.command!;
+    await page.route(`**/commands/${commandId}/result`, (r) => r.fulfill({ json: { commandId, status: 'failed' } }));
+    await button('查询结果').click();
+    await expect(submit).toBeEnabled();
+    await page.route('**/employment/employees/' + personId, miss);
+    await submit.click();
+    await expect(dialog.getByText(/尚未发送命令/)).toBeVisible();
+    expect(writes).toHaveLength(1);
+  });
+}
+
 test('F-649b 成功回执裁剪人员版本时回读确认，只创建一次并刷新', async ({ page, baseURL }) => {
   const { submit, dialog, writes, row, hidden } = await prepare(page, baseURL!);
   hidden.push('employeeRevision');
@@ -155,7 +205,8 @@ test('F-649b 查询确认成功后到刷新关闭前不能再次提交', async (
   const { replies, submit, button, writes, dialog, state } = await prepare(page, baseURL!);
   replies.push(503);
   await submit.click();
-  await expect(submit).toBeDisabled();
+  // 保存禁用不代表创建请求已捕获（busy 早于人员版本读取），先等到 POST 再取命令 ID。
+  await expect.poll(() => writes.length).toBe(1);
   const commandId = writes[0]!.command!;
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
