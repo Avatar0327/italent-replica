@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import type typescript from 'typescript';
 import { normalizePath, type Plugin, type Rolldown } from 'vite';
@@ -16,7 +16,6 @@ const existing = new Map<string, string>([
   ['self-service/pages/ManagerPage.tsx', 'demo-stubs/self-service.ts'],
   ['self-service/pages/SelfPage.tsx', 'demo-stubs/self-service.ts'],
   ['self-service/pages/parts.tsx', 'type:demo-stubs/self-service.ts'],
-  ['settings/user-columns.tsx', 'demo-stubs/settings-columns.ts'],
   ['succession/SettingsPage.tsx', 'demo-stubs/succession.ts'],
   ['transfer/TransferList.tsx', 'demo-stubs/transfer.ts'],
   ['transfer/page-model.ts', 'type:demo-stubs/transfer.ts'],
@@ -50,11 +49,25 @@ function checkPublic(src: string, dir: string) {
   }
 }
 
+// DEC-1285：按解析后的真实文件识别替身并统一大小写。大小写不敏感的文件系统上，Demo-Stubs/ 等拼写
+// 指向同一文件、模块 id 却不同；源码预检、空壳加载、模块图检查都走这一个判断。
+function identity(id: string) {
+  const path = normalizePath(id.replace(/[?#].*$/, ''));
+  try {
+    return normalizePath(realpathSync.native(path)).toLowerCase();
+  } catch {
+    return path.toLowerCase();
+  }
+}
+
+const stub = (id: string) => /(^|\/)demo-stubs\//.test(identity(id));
+
 // 替身原文都带唯一标记；Vite 内联资源时对整个文件做 Base64，按同样方式预先编码，产物里直接查找。
 function stubFiles(src: string) {
   return files(resolve(src, 'demo-stubs')).map((file) => {
     if (!file.endsWith('.ts')) throw new Error(`替身目录只允许 .ts 文件：${file}`);
-    return { file, id: normalizePath(relative(src, file)), inlined: readFileSync(file).toString('base64') };
+    const inlined = readFileSync(file).toString('base64');
+    return { file, key: identity(file), id: normalizePath(relative(src, file)), inlined };
   });
 }
 
@@ -109,8 +122,6 @@ function scan(file: string, text: string, stubs: ReturnType<typeof stubFiles>) {
 function outputDir({ dir, file }: Rolldown.NormalizedOutputOptions) {
   return resolve(dir ?? (file ? dirname(file) : '.'));
 }
-
-const stub = (id: string) => /(^|\/)demo-stubs\//.test(normalizePath(id));
 
 function outputAudit(
   stubs: ReturnType<typeof stubFiles>,
@@ -200,7 +211,7 @@ export function demoStubGuard(): Plugin {
     load: {
       order: 'pre',
       handler(id) {
-        const target = stubs.find(({ file }) => file === id.replace(/[?#].*$/, ''));
+        const target = stubs.find(({ key }) => key === identity(id));
         return target && hollow(ts, target.file);
       },
     },
