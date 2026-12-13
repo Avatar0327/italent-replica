@@ -84,7 +84,8 @@ async function updateCount(
   });
   try {
     const result = await Promise.race([run, deadline]);
-    if (abandoned) void run.then((late) => late !== null && onLate?.(late));
+    // 迟到回调没有调用方可接住异常（日志输出自身故障时），吞掉以免产生未处理 rejection；不重试、不写库。
+    if (abandoned) void run.then((late) => late !== null && onLate?.(late)).catch(() => undefined);
     return result;
   } finally {
     clearTimeout(timer);
