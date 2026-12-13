@@ -240,6 +240,14 @@ export const registerOfferRoutes: TenantRouteModule = (router, deps) => {
     const body = await withTenant(deps.db, ctx.tenantId, (tx) => offerDetail(tx, ctx, id, allowed));
     return c.json(await trimOffer(deps, ctx, body));
   });
+  // 编辑用现值（F-650a1 r2b P2-2）：按当前编辑权 + 当前数据范围放行，不走已办读者的冻结快照，带 revision / rowActions
+  module.get('/:id/editing', async (c) => {
+    const ctx = await offerReadContext(c, deps, OFFER_OBJECT, 'update');
+    const id = uuidParam(c);
+    const { allowed } = await offerActionAccess(deps, ctx);
+    const body = await withTenant(deps.db, ctx.tenantId, (tx) => offerDetail(tx, ctx, id, allowed));
+    return c.json(await trimOffer(deps, ctx, body));
+  });
   registerCommands(module, deps);
   registerOfferESign(module, deps);
   registerOfferTransitions(module, deps);

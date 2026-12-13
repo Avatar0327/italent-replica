@@ -58,7 +58,8 @@ beforeEach(() => {
     if (url.endsWith('/permission/me/snapshot')) return Response.json(snapshotFixture);
     if (url.includes('/permission/me/objects/')) return Response.json(permission);
     if (url.endsWith('/offers/views')) return Response.json({ items: OFFER_VIEWS });
-    if (url.endsWith(`/offers/${offerRow.id}`)) return Response.json({ ...row, name: '合成详情候选人' });
+    if ([`/offers/${offerRow.id}`, `/offers/${offerRow.id}/editing`].some((tail) => url.endsWith(tail)))
+      return Response.json({ ...row, name: '合成详情候选人' });
     return response();
   });
   host = document.createElement('div');
@@ -425,7 +426,9 @@ describe('AC-FE-F650a Offer 写表单', () => {
     const mock = vi.mocked(fetch);
     const original = mock.getMockImplementation()!;
     mock.mockImplementation(async (url, init) =>
-      String(url).endsWith(other.id) ? Response.json({ ...other, name: '合成乙详情' }) : original(url, init),
+      String(url).endsWith(`${other.id}/editing`)
+        ? Response.json({ ...other, name: '合成乙详情' })
+        : original(url, init),
     );
     const edit = (index: number) =>
       act(async () =>
@@ -460,6 +463,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
     await click('Offer编辑');
     expect(input('name').value).toBe('合成现值');
     await fill('name', '合成修改');
+    mock.mockResolvedValueOnce(Response.json({ id: row.id, revision: 8 }));
     await save('PUT', '7', { name: '合成修改' });
     expect(input('name')).toBeNull();
   });

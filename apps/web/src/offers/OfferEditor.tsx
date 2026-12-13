@@ -21,6 +21,8 @@ import { apiRoot, errorKind, fieldOf, object, type OfferRow } from './model.js';
 
 type Target = { action: 'edit' | 'editSync'; id: string };
 const path = (id: string) => apiRoot + '/' + encodeURIComponent(id);
+// 编辑读现值：已办审批人兼有编辑权时，普通详情是冻结快照（无 revision / rowActions），编辑必须读这条。
+const editPath = (id: string) => path(id) + '/editing';
 const labels: Record<string, string> = {
   ...Object.fromEntries(detailSections.flatMap((s) => s.fields.map((l) => [fieldOf(l), l]))),
   ...editLabels,
@@ -65,7 +67,7 @@ export function useOfferEditor(refresh: () => void) {
   const [pending, setPending] = useState<string[]>([]);
   const current = useRef(target);
   current.current = target;
-  const detail = useRead<OfferRow>(target ? path(target.id) : null);
+  const detail = useRead<OfferRow>(target ? editPath(target.id) : null);
   // 回调绑定到每次打开（target 对象）：迟到的查询结果只落到它自己的命令，不关闭、刷新或清掉后开的表单。
   const bind = (instance?: Target) => ({
     close(unknown?: boolean) {
@@ -134,7 +136,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
   };
   const snapshot = (values: OfferRow) => ({ id, revision: values.revision as number, values });
   const read = async () => {
-    const latest = await api.request<OfferRow>(path(id)).catch(guard);
+    const latest = await api.request<OfferRow>(editPath(id)).catch(guard);
     // 409 后只读字段可能仍在详情里，重新取得编辑权才能决定哪些草稿可以重提。
     const fresh = await ensure(object, new AbortController().signal, 'recovery');
     if (!fresh) throw new Error(ui.failed);
@@ -209,7 +211,7 @@ async function confirmSaved(api: ApiClient, id: string, revision: number, r: Com
     (key === id && r.revision <= revision)
   )
     throw new Error(messages.invalidReceipt);
-  const saved = await api.request<OfferRow>(path(key));
+  const saved = await api.request<OfferRow>(editPath(key));
   if (
     saved.id !== key ||
     !Number.isSafeInteger(saved.revision) ||
