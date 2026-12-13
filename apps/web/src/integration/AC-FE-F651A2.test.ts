@@ -151,7 +151,8 @@ it('AC-FE-F651A2 任务业务字段全部被裁剪时不挂载任务表、不显
   });
   await click('合成员工甲');
   expect(drawer()).toContain(m.noFields);
-  expect(document.querySelectorAll('.detail-drawer th, .detail-drawer td')).toHaveLength(0);
+  // 计划头 Descriptions 也用 th/td，只数任务表。
+  expect(document.querySelectorAll('.detail-drawer .ant-table th, .detail-drawer .ant-table td')).toHaveLength(0);
   expect(drawer()).not.toMatch(/task-x|task-y|task-w/);
 });
 

@@ -1,5 +1,5 @@
 import { Button, type TableColumnsType } from 'antd';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { tenantDate } from '../foundation/dates.js';
 import { useSession } from '../foundation/Session.js';
 import { IntegrationList } from './IntegrationList.js';
@@ -37,22 +37,26 @@ export function IntegrationPage() {
   const { timezone } = useSession();
   const [planId, setPlanId] = useState<string | null>(null);
   const columns = initiatedColumns(timezone);
-  // 姓名进入详情（原站详情未截到，按最保守做法）；裁剪掉 id 的行没有可读的详情，不给入口。
-  const listed = columns.map((column) =>
-    'dataIndex' in column && column.dataIndex === 'employeeName'
-      ? {
-          ...column,
-          render: (_: unknown, row: InitiatedPlan) =>
-            row.id ? (
-              <Button type="link" onClick={() => setPlanId(row.id!)}>
-                {row.employeeName}
-              </Button>
-            ) : (
-              row.employeeName
-            ),
-        }
-      : column,
-  );
+  // 详情入口放在本行首个有值的业务列：姓名在就是姓名，姓名被裁剪时落到工号等后续列（原站详情未截到，按最保守做法）。
+  // 只换单元格渲染，列定义、列序与表头不动；裁剪掉 id 的行没有可读的详情，不给入口。
+  const cell = (column: (typeof columns)[number], row: InitiatedPlan, index: number) => {
+    const value = 'dataIndex' in column ? row[column.dataIndex as keyof InitiatedPlan] : undefined;
+    return (column.render ? column.render(value, row, index) : value) as ReactNode;
+  };
+  const blank = (value: ReactNode) => value === undefined || value === null || value === '';
+  const listed = columns.map((column) => ({
+    ...column,
+    render: (_: unknown, row: InitiatedPlan, index: number) => {
+      const entry = columns.find((each) => !blank(cell(each, row, index)));
+      return row.id && entry === column ? (
+        <Button type="link" onClick={() => setPlanId(row.id!)}>
+          {cell(column, row, index)}
+        </Button>
+      ) : (
+        cell(column, row, index)
+      );
+    },
+  }));
   // 详情抽屉叠在列表上，列表保持挂载：关闭后页码、条数与已读结果原样保留，不重读。
   return (
     <>

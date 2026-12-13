@@ -1,4 +1,4 @@
-import { Descriptions, Table, type TableColumnsType } from 'antd';
+import { Descriptions, Empty, Table, type TableColumnsType } from 'antd';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { PageState } from '../foundation/PageState.js';
@@ -46,13 +46,14 @@ function taskColumns(timezone: string): TableColumnsType<PlanTask> {
 function PlanBody({ id, columns }: { id: string; columns: TableColumnsType<InitiatedPlan> }) {
   const { timezone } = useSession();
   const { data, error, refresh } = useRead<Plan>(`/api/tenant/onboarding/integration/plans/${encodeURIComponent(id)}`);
-  // 拒权与范围外（404）都不回显服务端明细，也不保留上一份详情。
+  // 拒权与范围外（404）都不回显服务端明细，也不保留上一份详情（DEC-1278：先清掉计划头与任务表再显示通用状态）。
   if (error instanceof ApiError && (error.status === 403 || error.status === 404))
     return <PageState kind={error.status === 403 ? 'forbidden' : 'not-found'} />;
   if (error) return <PageState kind="error" error={error} retry={refresh} />;
   if (!data) return <PageState kind="loading" />;
   const head = present(columns, [data]);
   const tasks = data.tasks ?? [];
+  const visible = present(taskColumns(timezone), tasks);
   return (
     <>
       <Descriptions
@@ -66,13 +67,18 @@ function PlanBody({ id, columns }: { id: string; columns: TableColumnsType<Initi
         })}
       />
       <h2>{m.tasks}</h2>
-      <Table<PlanTask>
-        size="small"
-        pagination={false}
-        columns={present(taskColumns(timezone), tasks)}
-        dataSource={tasks}
-        rowKey={(row) => row.id ?? String(tasks.indexOf(row))}
-      />
+      {/* 任务业务字段全被裁剪（或没有任务）时不挂表格，否则表格会自动补一个空列。 */}
+      {visible.length ? (
+        <Table<PlanTask>
+          size="small"
+          pagination={false}
+          columns={visible}
+          dataSource={tasks}
+          rowKey={(row) => row.id ?? String(tasks.indexOf(row))}
+        />
+      ) : (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tasks.length ? m.noFields : undefined} />
+      )}
     </>
   );
 }
