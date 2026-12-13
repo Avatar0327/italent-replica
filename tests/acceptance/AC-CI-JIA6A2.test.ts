@@ -60,9 +60,8 @@ it.each([
   { package: undefined },
   { package: '' },
   { package: 'Bad Name' },
-])(
-  'AC-CI-JIA6A2 无命中也校验白名单 %j',
-  (invalid) => expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
+])('AC-CI-JIA6A2 无命中也校验白名单 %j', (invalid) =>
+  expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
 );
 
 const inspector = vi.hoisted(() => vi.fn());
