@@ -24,6 +24,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface LocalDatabaseOptions {
   /** 演示根目录；缺省仓库根 `.demo/`。只有测试会换成临时目录（不经环境变量，避免放宽删除范围）。 */
   readonly demoRoot?: string;
+  /** 连接名追加进程专属后缀（甲-5c1 指标用）：只有长驻 API 入口（server.ts）显式开启，demo / 其他入口不开。 */
+  readonly perProcessName?: boolean;
 }
 
 function isDevelopment(env: Env): boolean {
@@ -68,7 +70,11 @@ export async function databaseFromEnv(
   options: LocalDatabaseOptions = {},
 ): Promise<DbHandle | undefined> {
   const applicationName = applicationNameFromEnv(env);
-  const pg = openConnection('DATABASE_URL', (url) => createPgDb(url, { applicationName, perProcessName: true }), env);
+  const pg = openConnection(
+    'DATABASE_URL',
+    (url) => createPgDb(url, { applicationName, perProcessName: options.perProcessName === true }),
+    env,
+  );
   if (pg) return pg;
   if (!isDevelopment(env)) return undefined;
   const dir = localPgliteDir(env, options);

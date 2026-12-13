@@ -33,7 +33,7 @@ const identity = identityResolverFromEnv();
 // F-076：作答凭据 / outbox 加密密钥配置有误（缺失、长度不足、版本关系不合法）时进程拒绝启动
 const credentialConfig = checkCredentialConfigAtStartup();
 // 设 DATABASE_URL 连真 PG；只有 NODE_ENV=development 且未设时才用本地 PGlite 并自动迁移（F-025，见 database.ts）
-const handle = await databaseFromEnv();
+const handle = await databaseFromEnv(process.env, { perProcessName: true });
 if (handle?.driver === 'pglite') {
   console.log(`开发环境未设 DATABASE_URL：使用本地 PGlite（${localPgliteDir()}），已执行迁移`);
   // PGlite 落盘：退出前关库，避免数据目录处于未刷写状态
