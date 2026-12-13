@@ -145,6 +145,59 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     ]);
   });
 
+  // 模拟连接池排队：事务入口被占住，放行后排队的写入才真正执行（PGlite 与真 PG 行为一致）。
+  function stallEntry() {
+    const db = testDb().db;
+    const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const late: Promise<unknown>[] = [];
+    const spy = vi.spyOn(db, 'transaction').mockImplementation(((...args: unknown[]) => {
+      const run = gate.then(() => real(...args));
+      late.push(run);
+      return run;
+    }) as never);
+    return {
+      settled: async () => (release(), await Promise.allSettled(late), spy.mockRestore()),
+    };
+  }
+  const within = (ms: number, work: Promise<unknown>) =>
+    Promise.race([work, new Promise((_, reject) => setTimeout(() => reject(new Error('上报未在期限内返回')), ms))]);
+
+  it('P2-2 事务入口被占住时，两种上报在期限内返回并留下 count=null 日志', async () => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    const { failure, success, records } = capture();
+    const stall = stallEntry();
+    try {
+      await within(2000, Promise.all([failure(job, a, new AppError('CONFLICT', '合成')), success(job, b)]));
+    } finally {
+      await stall.settled();
+    }
+    const base = { level: 'error', count: null };
+    expect(records()).toEqual([
+      { ...base, event: 'job.failure', job, tenantId: a, code: 'CONFLICT' },
+      { ...base, event: 'job.failure.reset_failed', job, tenantId: b, code: 'SERVICE_UNAVAILABLE' },
+    ]);
+  });
+
+  it('P2-2 超时后迟到执行的递增与复位作废，不打乱后续计数', async () => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    const { failure, success, records } = capture();
+    await failure(job, a, null);
+    const stall = stallEntry();
+    try {
+      await within(2000, Promise.all([failure(job, a, null), success(job, a)]));
+    } finally {
+      await stall.settled();
+    }
+    await failure(job, a, null);
+    expect(
+      records()
+        .filter((r) => r.level === 'error' && r.count !== null)
+        .map((r) => r.count),
+    ).toEqual([1, 2]);
+  });
+
   it.each(['', '0', '-1', '2.5', '2x', '9007199254740992'])('无效阈值 %j 回退到 3', async (raw) => {
     const { failure, records } = capture(raw);
     for (let i = 0; i < 3; i++) await failure(job, a, null);
