@@ -133,7 +133,11 @@ it.runIf(testDbMode() === 'pg')('AC-PRM-F657 全局停用 × Offer 失效交错�
     await waitForBlocked(w.db, 2);
     await release();
     expect((await invalidation).status).toBe(200);
-    await expect(deactivation).resolves.toMatchObject({ status: 'disabled' });
+    // 甲仍是现行异常管理员：按规则要求先交接，而不是 40P01。
+    await expect(deactivation).rejects.toMatchObject({
+      status: 409,
+      details: { reason: 'APPROVAL_EXCEPTION_ADMIN_HANDOVER_REQUIRED' },
+    });
   });
   expect(await deadlocks()).toBe(before);
 });
