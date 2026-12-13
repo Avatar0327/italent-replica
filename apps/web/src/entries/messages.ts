@@ -22,6 +22,8 @@ export const m = {
     partial: '未交齐',
     pending: '未提交',
   },
+  add: '添加待入职',
+  loginEmail: '登录邮箱',
   views: { all: '全部待入职', today: '今日待入职', cancelled: '已取消入职', hired: '已入职' },
   kind: { hire: '新增入职', rehire: '重聘入职', retire_rehire: '返聘入职' },
   complete: '入职',
@@ -51,7 +53,6 @@ export const m = {
     '1. 【新增入职】取消待入职后，若需恢复入职，可使用【改期入职】功能；\n' +
     '2. 非【新增入职】取消待入职后，待入职记录将被删除。若需恢复入职，可重新同步Offer，或重新添加待入职记录。',
   moreItems: [
-    '添加待入职',
     '新增员工',
     '批量发起融入计划',
     '生成二维码',
@@ -104,7 +105,7 @@ export const m = {
   },
   toolbar: {
     all: ['批量下载附件', '提醒必备事项'],
-    today: ['添加待入职', '生成二维码', '批量编辑'],
+    today: ['生成二维码', '批量编辑'],
     cancelled: ['导出数据'],
     hired: ['导出数据', '材料提交催办'],
   },

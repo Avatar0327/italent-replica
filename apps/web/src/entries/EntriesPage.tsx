@@ -17,6 +17,7 @@ import { DeleteBubble } from './DeleteBubble.js';
 import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
+import { AddEntry } from './AddEntry.js';
 import { cancelAvailable, collection, type Row, type View } from './model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
 import { m } from './messages.js';
@@ -103,6 +104,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
+            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} />}
             row={keys.length === 1 ? read.data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />
@@ -323,13 +325,15 @@ function RowActions({
   );
 }
 
-function Toolbar({ view, row, open }: { view: View; row?: Row; open(row: Row, action: 'postpone' | 'cancel'): void }) {
+type ToolbarProps = { view: View; row?: Row; add: ReactNode; open(row: Row, action: 'postpone' | 'cancel'): void };
+function Toolbar({ view, row, open, add }: ToolbarProps) {
   const p = useEntryAccess();
   const writable = !!row && validObject(row) && !!row.employeeId && p.edit;
   const postponeEnabled = writable && p.field('effectiveDate').editable;
   const cancelEnabled = writable && cancelAvailable(row);
   return (
     <Space>
+      {add}
       {m.toolbar[view].map((label) => (
         <Button key={label} disabled>
           {label}
