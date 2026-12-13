@@ -43,10 +43,11 @@ export function OfferSettings() {
   const failure = accessFailure(access.error);
   const { ensure } = usePermissions();
   // 会话或租户失效经权限底座重查，由 Shell 接管提示和恢复入口（同 r1）；接管前局部提示不撤。
+  // recovery 跳过底座缓存：离职退休设置等页面可能已缓存同一对象，命中缓存就不会写入全局错误（F-650d r4）。
   useEffect(() => {
     if (failure !== 'global') return;
     const controller = new AbortController();
-    void ensure(code, controller.signal);
+    void ensure(code, controller.signal, 'recovery');
     return () => controller.abort();
   }, [failure, ensure]);
   return (
