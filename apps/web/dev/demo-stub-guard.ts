@@ -50,40 +50,60 @@ function checkPublic(src: string, dir: string) {
   }
 }
 
-function stubSources(src: string) {
-  return files(resolve(src, 'demo-stubs')).map((id) => {
-    if (!id.endsWith('.ts')) throw new Error(`替身目录只允许 .ts 文件：${id}`);
-    return { id: normalizePath(relative(src, id)), source: readFileSync(id, 'utf8') };
+// 替身原文都带唯一标记；Vite 内联资源时对整个文件做 Base64，按同样方式预先编码，产物里直接查找。
+function stubFiles(src: string) {
+  return files(resolve(src, 'demo-stubs')).map((file) => {
+    if (!file.endsWith('.ts')) throw new Error(`替身目录只允许 .ts 文件：${file}`);
+    return { file, id: normalizePath(relative(src, file)), inlined: readFileSync(file).toString('base64') };
   });
 }
 
-// DEC-1270：先截出完整 data URL 再解码，按 Fetch 标准处理。URL 解析会删掉制表符和换行，
-// 媒体类型里允许空格；正文的百分号字节先还原，Base64 再去掉 ASCII 空白后整体解码。
-// 边界按引号和尖括号截取，可能多截一段尾巴，Base64 只取开头连续的合法字符。
-const dataUrl = /d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:([^,"\x60<>]*),([^"\x60<>]*)/gi;
-const unwrap = (text: string) => text.replace(/[\t\n\r]/g, '');
-const percent = (text: string) =>
-  text.replace(/(?:%[\da-f]{2})+/gi, (hex) => Buffer.from(hex.replaceAll('%', ''), 'hex').toString());
-
-// 返回原文及每一层解码结果，逐份检查。解码结果比所在的 URL 短，递归必然结束。
-function decoded(text: string): string[] {
-  const layers = [text];
-  for (const [, head = '', body = ''] of text.matchAll(dataUrl)) {
-    const plain = percent(unwrap(body));
-    layers.push(...decoded(plain));
-    if (!/;\s*base64\s*$/i.test(unwrap(head))) continue;
-    const data = /^[\w+/=-]*/.exec(plain.replace(/[\t\n\f\r ]/g, ''))?.[0] ?? '';
-    layers.push(...decoded(Buffer.from(data, 'base64').toString()));
-  }
-  return layers;
+// DEC-1274：生产构建把替身换成同名导出的空壳，原文一字不进产物。按字面量形态给空值，
+// 读取方照常取属性、遍历，拿到的是空列表；认不出的导出形式直接让构建失败。
+export function hollow(ts: typeof typescript, file: string) {
+  const tree = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
+  const fail = (node: typescript.Node): never => {
+    throw new Error(`替身导出无法生成空壳：${file}@${node.getStart(tree)}`);
+  };
+  const empty = (node?: typescript.Expression): string => {
+    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)))
+      node = node.expression;
+    if (!node) return 'null';
+    if (ts.isArrayLiteralExpression(node)) return '[]';
+    if (ts.isCallExpression(node) && /\.(map|filter|flatMap|slice)$/.test(node.expression.getText(tree))) return '[]';
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) return "''";
+    if (ts.isBinaryExpression(node) && ts.isStringLiteralLike(node.left)) return "''";
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+      return `() => ${ts.isBlock(node.body) ? returned(node.body) : empty(node.body)}`;
+    if (!ts.isObjectLiteralExpression(node)) return 'null';
+    const fields = node.properties.map((field) =>
+      ts.isPropertyAssignment(field) && !ts.isComputedPropertyName(field.name)
+        ? `${field.name.getText(tree)}: ${empty(field.initializer)}`
+        : fail(field),
+    );
+    return `Object.freeze({ ${fields.join(', ')} })`;
+  };
+  const returned = (body?: typescript.Block) => empty(body?.statements.filter(ts.isReturnStatement).at(-1)?.expression);
+  const exports = tree.statements.flatMap((node) => {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isImportDeclaration(node)) return [];
+    const kinds = (ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined)?.map((m) => m.kind) ?? [];
+    if (ts.isExportDeclaration(node) || ts.isExportAssignment(node)) fail(node);
+    if (!kinds.includes(ts.SyntaxKind.ExportKeyword)) return [];
+    if (kinds.length !== 1) fail(node);
+    if (ts.isFunctionDeclaration(node) && node.name)
+      return `export function ${node.name.text}() { return ${returned(node.body)}; }`;
+    if (!ts.isVariableStatement(node)) return fail(node);
+    return node.declarationList.declarations.map((item) =>
+      ts.isIdentifier(item.name) ? `export const ${item.name.text} = ${empty(item.initializer)};` : fail(item),
+    );
+  });
+  return exports.join('\n');
 }
 
-function scan(file: string, text: string, sources: ReturnType<typeof stubSources>) {
-  for (const content of decoded(text)) {
-    const named = /(?:ITALENT#DEMO_STUB:|demo-stubs\/)([\w./-]+)/.exec(content);
-    const id = named ? `demo-stubs/${named[1]}` : sources.find(({ source }) => source && content.includes(source))?.id;
-    if (id) throw new Error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
-  }
+function scan(file: string, text: string, stubs: ReturnType<typeof stubFiles>) {
+  const named = /(?:ITALENT#DEMO_STUB:|demo-stubs\/)([\w./-]+)/.exec(text);
+  const id = named ? `demo-stubs/${named[1]}` : stubs.find(({ inlined }) => inlined && text.includes(inlined))?.id;
+  if (id) throw new Error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
 }
 
 function outputDir({ dir, file }: Rolldown.NormalizedOutputOptions) {
@@ -92,50 +112,32 @@ function outputDir({ dir, file }: Rolldown.NormalizedOutputOptions) {
 
 const stub = (id: string) => /(^|\/)demo-stubs\//.test(normalizePath(id));
 
-function outputAudit(src: string, permitted: (ctx: Rolldown.PluginContext, id: string) => boolean) {
-  const sources = stubSources(src);
+function outputAudit(
+  stubs: ReturnType<typeof stubFiles>,
+  permitted: (ctx: Rolldown.PluginContext, id: string) => boolean,
+) {
   const outputs = new Set<string>();
-  const stamps = new Map<string, string>();
-  // 压缩可把常量折叠到引用方，模块本身从 moduleIds 消失。依赖仍保留在引用方的模块信息中。
-  function stamp(ctx: Rolldown.PluginContext, ids: string[], file?: string) {
-    const modules = new Set(ids.filter(stub));
-    for (const from of ids) {
-      for (const id of ctx.getModuleInfo(from)?.importedIds ?? []) if (stub(id)) modules.add(id);
-    }
-    let suffix = '';
-    for (const id of modules) {
-      if (file && !permitted(ctx, id)) ctx.error(`禁止新增 demo-stubs 引用：${file} → ${id}`);
-      suffix += `\n// ITALENT#DEMO_STUB:${normalizePath(relative(resolve(src, 'demo-stubs'), id))}\n`;
-    }
-    return suffix;
-  }
-
   return {
     outputs,
-    stamp,
-    generate(ctx: Rolldown.PluginContext, dir: string, bundle: Rolldown.OutputBundle) {
+    generate(ctx: Rolldown.PluginContext, bundle: Rolldown.OutputBundle) {
       for (const file of Object.values(bundle)) {
         const asset = file.type === 'asset' && file.originalFileNames.find(stub);
         if (asset) ctx.error(`禁止新增 demo-stubs 引用：${file.fileName} → ${asset}`);
         const content = file.type === 'chunk' ? file.code : file.source;
-        scan(file.fileName, typeof content === 'string' ? content : Buffer.from(content).toString(), sources);
+        scan(file.fileName, typeof content === 'string' ? content : Buffer.from(content).toString(), stubs);
         if (file.type !== 'chunk') continue;
-        const suffix = stamp(ctx, file.moduleIds, file.fileName);
-        if (!suffix) continue;
-        file.code += suffix;
-        stamps.set(resolve(dir, file.fileName), suffix);
+        // 压缩可把常量折叠到引用方，模块本身从 moduleIds 消失。依赖仍保留在引用方的模块信息中。
+        const modules = new Set(file.moduleIds.filter(stub));
+        for (const from of file.moduleIds) {
+          for (const id of ctx.getModuleInfo(from)?.importedIds ?? []) if (stub(id)) modules.add(id);
+        }
+        for (const id of modules) {
+          if (!permitted(ctx, id)) ctx.error(`禁止新增 demo-stubs 引用：${file.fileName} → ${id}`);
+        }
       }
     },
     finish() {
-      for (const dir of outputs) {
-        for (const file of files(dir)) {
-          const text = readFileSync(file, 'utf8');
-          // 仅扣除本次构建在这个文件末尾写入的一份标记，同名副本和额外命中仍拒绝。
-          const suffix = stamps.get(file);
-          if (suffix && !text.endsWith(suffix)) throw new Error(`替身标记不符：${file} → ${suffix}`);
-          scan(file, suffix ? text.slice(0, -suffix.length) : text, sources);
-        }
-      }
+      for (const dir of outputs) for (const file of files(dir)) scan(file, readFileSync(file, 'utf8'), stubs);
     },
   };
 }
@@ -146,6 +148,7 @@ export function demoStubGuard(): Plugin {
   let audit: ReturnType<typeof outputAudit>;
   let worker: boolean;
   let ts: typeof typescript;
+  let stubs: ReturnType<typeof stubFiles>;
   const declared = new Set<string>();
   const local = (id: string) => normalizePath(relative(src, id));
   // 仅主包里经过逐处检查的静态边可进入白名单。子构建有自己的模块图，不继承主包许可。
@@ -180,10 +183,11 @@ export function demoStubGuard(): Plugin {
       worker = config.isWorker;
     },
     async buildStart() {
-      audit = outputAudit(src, permitted);
+      ts = (await import('typescript')).default;
+      stubs = stubFiles(src);
+      audit = outputAudit(stubs, permitted);
       if (worker) return;
       checkPublic(src, publicDir);
-      ts = (await import('typescript')).default;
       declared.clear();
       // 含尚未挂载的文件和会被擦除的类型别名。
       for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
@@ -192,6 +196,14 @@ export function demoStubGuard(): Plugin {
         if (await check(this, id, readFileSync(id, 'utf8'))) declared.add(id);
       }
     },
+    // 先于 Vite 自带的 ?raw / ?url 等加载，带查询参数的替身同样换成空壳。
+    load: {
+      order: 'pre',
+      handler(id) {
+        const target = stubs.find(({ file }) => file === id.replace(/[?#].*$/, ''));
+        return target && hollow(ts, target.file);
+      },
+    },
     // glob 展开后核对动态加载与 eager 生成的每处静态导入。
     async moduleParsed({ id, code, importedIds, dynamicallyImportedIds }) {
       if (worker) return;
@@ -199,13 +211,10 @@ export function demoStubGuard(): Plugin {
       if (importedIds.some(stub) && (!declared.has(id) || !code || !(await check(this, id, code))))
         this.error(`禁止新增 demo-stubs 引用：${local(id)}`);
     },
-    augmentChunkHash(chunk) {
-      return audit.stamp(this, chunk.moduleIds) || undefined;
-    },
     generateBundle: {
       order: 'post',
-      handler(options, bundle) {
-        audit.generate(this, outputDir(options), bundle);
+      handler(_, bundle) {
+        audit.generate(this, bundle);
       },
     },
     writeBundle(options) {
