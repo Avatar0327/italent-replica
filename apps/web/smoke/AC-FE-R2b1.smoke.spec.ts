@@ -257,6 +257,47 @@ for (const [status, code, text] of [
     await expect(retry).toHaveCount(0);
   });
 
+for (const [status, code, text] of [
+  [401, 'UNAUTHENTICATED', '请选择演示身份或提供会话上下文'],
+  [403, 'TENANT_NOT_MEMBER', '加载失败，请稍后重试'],
+  [403, 'TENANT_UNAVAILABLE', '加载失败，请稍后重试'],
+  [400, 'TENANT_CONTEXT_REQUIRED', '加载失败，请稍后重试'],
+] as const)
+  test(`AC-FE-F650d-R4 先进离职退休设置缓存任职设置权限，站内进 Offer 设置 500 后重试遇 ${code} 交回全局`, async ({
+    page,
+  }) => {
+    let reply = 200;
+    await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
+      r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
+    );
+    const objectCode = 'TenantBase.EmploymentSettings';
+    const url = `**/objects/${objectCode}`;
+    await page.route(url, (r) => {
+      if (reply === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+      return r.fulfill({ status: reply, json: { error: { code: reply === 500 ? 'INTERNAL' : code } } });
+    });
+    // 离职退休设置经权限底座读取同一对象并缓存；随后站内 PUSH 进入 Offer 设置（History API + router popstate）。
+    await Promise.all([page.waitForResponse(url), page.goto('/exit-settings')]);
+    reply = 500;
+    await page.evaluate(() => {
+      history.pushState({ ...history.state, key: 'f650d-r4' }, '', '/offers/settings');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    });
+    const nav = page.getByRole('navigation', named('设置目录'));
+    const retry = page.getByRole('button', named('重新加载'));
+    await expect(retry).toBeVisible();
+    await expect(page.getByText('测试拒绝原因')).toBeVisible();
+    reply = status;
+    await retry.click();
+    await expect(page.locator('.shell-workspace')).toContainText(text);
+    await expect(nav).toHaveCount(0);
+    await expect(page.getByText('测试拒绝原因')).toHaveCount(0);
+    reply = 200;
+    await retry.click();
+    await expect(nav).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
 test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
   const url = '**/offers/dictionaries/refusal-reasons';
   await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
