@@ -1,6 +1,6 @@
 import { OFFER_FIELDS } from '@italent/domain';
 import { Input, InputNumber, Radio, message } from 'antd';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { RefSelect, refPaths as refs } from '../contracts/references.js';
 import { FormOverlay } from '../foundation/FormOverlay.js';
 import { ApiError, type ApiClient } from '../foundation/client.js';
@@ -60,14 +60,24 @@ function matches(row: OfferRow, { id, action }: Target) {
 export function useOfferEditor(refresh: () => void) {
   const [target, open] = useState<Target>();
   const [denied, deny] = useState(false);
+  const current = useRef(target);
+  current.current = target;
   const detail = useRead<OfferRow>(target ? path(target.id) : null);
-  const close = () => {
-    open((current) => (current === target ? undefined : current));
-    deny(false);
-    // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
-    detail.refresh();
-    refresh();
-  };
+  // 回调绑定到每次打开（target 对象）：迟到的查询结果只落到它自己的命令，不关闭、刷新或清掉后开的表单。
+  const bind = (instance?: Target) => ({
+    close() {
+      if (current.current !== instance) return;
+      open(undefined);
+      deny(false);
+      // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
+      detail.refresh();
+      refresh();
+    },
+    deny() {
+      if (current.current === instance) deny(true);
+    },
+  });
+  const { close, deny: denyOpen } = bind(target);
   const { update } = useOfferAccess();
   const row = detail.data;
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
@@ -78,7 +88,7 @@ export function useOfferEditor(refresh: () => void) {
   const form =
     target &&
     (row ? (
-      <OfferEditor key={target.id} target={target} row={row} close={close} deny={() => deny(true)} />
+      <OfferEditor key={target.id} target={target} row={row} close={close} deny={denyOpen} />
     ) : (
       <PageState kind="loading" />
     ));
