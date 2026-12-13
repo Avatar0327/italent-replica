@@ -182,6 +182,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/add-scheme.ts#addSchemeScope',
   ],
   'apps/api/src/modules/onboarding/codes-token.ts#decodeKey': ['#KEY_BYTES'],
+  'apps/api/src/modules/onboarding/codes-token.ts#decodePreviousKey': ['#KEY_BYTES'],
   'apps/api/src/modules/onboarding/codes-token.ts#mac': ['#b64url'],
   'apps/api/src/modules/onboarding/codes-token.ts#masterKey': ['#KEY_BYTES', '#decodeKey', '#ephemeral'],
   'apps/api/src/modules/onboarding/codes-token.ts#mintToken': [
@@ -201,7 +202,7 @@ export const GRAPH: Graph = {
     '#readKeys',
     '#uuidText',
   ],
-  'apps/api/src/modules/onboarding/codes-token.ts#readKeys': ['#decodeKey', '#derive', '#subkey'],
+  'apps/api/src/modules/onboarding/codes-token.ts#readKeys': ['#decodePreviousKey', '#derive', '#subkey'],
   'apps/api/src/modules/onboarding/codes-token.ts#requireKey': ['#subkey'],
   'apps/api/src/modules/onboarding/codes-token.ts#sealToken': ['#KID', '#aad', '#requireKey'],
   'apps/api/src/modules/onboarding/codes-token.ts#subkey': ['#derive', '#masterKey'],

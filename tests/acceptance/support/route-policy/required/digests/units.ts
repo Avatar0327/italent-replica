@@ -1284,7 +1284,7 @@ export const DIGESTS: Digests = {
     writeScheme: '35b7f612c2cb',
   },
   'apps/api/src/modules/onboarding/codes-token.ts': {
-    parseToken: '2537e37a4f71',
+    parseToken: '918bfbd85af3',
   },
   'apps/api/src/modules/onboarding/codes.ts': {
     codeTarget: '3bdd7db36aea',
