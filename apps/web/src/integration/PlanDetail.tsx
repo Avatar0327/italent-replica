@@ -45,7 +45,7 @@ function taskColumns(timezone: string): TableColumnsType<PlanTask> {
 
 function PlanBody({ id, columns }: { id: string; columns: TableColumnsType<InitiatedPlan> }) {
   const { timezone } = useSession();
-  const { data, error, refresh } = useRead<Plan>(`/api/tenant/onboarding/integration/plans/${id}`);
+  const { data, error, refresh } = useRead<Plan>(`/api/tenant/onboarding/integration/plans/${encodeURIComponent(id)}`);
   // 拒权与范围外（404）都不回显服务端明细，也不保留上一份详情。
   if (error instanceof ApiError && (error.status === 403 || error.status === 404))
     return <PageState kind={error.status === 403 ? 'forbidden' : 'not-found'} />;
