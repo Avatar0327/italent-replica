@@ -105,14 +105,16 @@ it('AC-FE-F651A2 第 2 页点姓名打开计划详情，关闭后仍停在第 2 
   expect(host.textContent).toContain('合成员工甲');
 });
 
-it('AC-FE-F651A2 任务字段被裁剪时只显示返回的列，任务无 id 仍显示', async () => {
+it('AC-FE-F651A2 任务字段被裁剪时只显示返回的列，任务无 id 仍显示；列表行无 id 不给详情入口', async () => {
   const tasks = [{ name: '合成任务一', startOn: '2026-03-01' }, { name: '合成任务二' }];
   await openPage({
-    [page(1)]: [Response.json({ items: [row('plan-a', '合成员工甲')], total: 1 })],
+    [page(1)]: [Response.json({ items: [row('plan-a', '合成员工甲'), { employeeName: '合成员工丁' }], total: 2 })],
     '/plans/plan-a': [
       Response.json({ attempt: 1, snapshot: { stages: [] }, history: [], tasks, employeeName: '合成员工甲' }),
     ],
   });
+  expect(host.textContent).toContain('合成员工丁');
+  expect([...host.querySelectorAll('button')].map((node) => node.textContent)).not.toContain('合成员工丁');
   await click('合成员工甲');
   expect(drawer()).toContain('合成任务一');
   expect(drawer()).toContain('合成任务二');
