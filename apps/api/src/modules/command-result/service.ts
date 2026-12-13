@@ -40,11 +40,16 @@ export interface OwnCommandResult {
   readonly businessType: string | null;
   readonly businessId: string | null;
   readonly revision: number | null;
+  /** 台账响应带的权威关联（F-650a1 r2b）：Offer 编辑失效重建时的原单 ID；没有就不出现。 */
+  readonly replacedOfferId?: string;
+  /** Offer 编辑并同步的待入职同步结果；没有就不出现。 */
+  readonly entrySync?: (typeof ENTRY_SYNCS)[number];
   /** 写接口实际返回的状态；失败审计没有记录且不是公共错误码时为 null，不猜。 */
   readonly httpStatus: number | null;
   readonly completedAt: string;
 }
 
+const ENTRY_SYNCS = ['pushed', 'unchanged', 'skipped', 'failed'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -199,13 +204,22 @@ async function latestFailureGroup(
 
 const ledgerStatus = (httpStatus: number) => (httpStatus < 400 ? 'succeeded' : 'failed');
 
-/** 台账响应的最小摘要：业务 ID（id，须为 UUID）、版本（revision）、业务类型（kind）；缺什么返回 null。 */
-function summaryOf(body: unknown): Pick<OwnCommandResult, 'businessType' | 'businessId' | 'revision'> {
+/**
+ * 台账响应的最小摘要：业务 ID（id，须为 UUID）、版本（revision）、业务类型（kind）；缺什么返回 null。
+ * Offer 编辑的两个权威关联（replacedOfferId 须为 UUID，entrySync 须在枚举内）仅在台账里有时才附上，其余命令不受影响。
+ */
+function summaryOf(
+  body: unknown,
+): Pick<OwnCommandResult, 'businessType' | 'businessId' | 'revision'> &
+  Pick<OwnCommandResult, 'replacedOfferId' | 'entrySync'> {
   const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-  const { id, revision, kind } = record;
+  const { id, revision, kind, replacedOfferId, entrySync } = record;
+  const sync = ENTRY_SYNCS.find((value) => value === entrySync);
   return {
     businessType: typeof kind === 'string' ? kind : null,
     businessId: typeof id === 'string' && UUID.test(id) ? id : null,
     revision: typeof revision === 'number' && Number.isInteger(revision) ? revision : null,
+    ...(typeof replacedOfferId === 'string' && UUID.test(replacedOfferId) && { replacedOfferId }),
+    ...(sync && { entrySync: sync }),
   };
 }

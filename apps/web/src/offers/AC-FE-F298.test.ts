@@ -413,8 +413,8 @@ describe('AC-FE-F650a Offer 写表单', () => {
     if (mode === '审批中') mock.mockResolvedValueOnce(summary(row.id, 8));
     else
       mock
-        .mockResolvedValueOnce(summary(copy, 1))
-        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1, copiedFromOfferId: row.id }));
+        .mockResolvedValueOnce(summary(copy, 1, { replacedOfferId: row.id }))
+        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1 }));
     await click('查询结果');
     expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
     expect(allText()).not.toContain('查询结果');

@@ -201,25 +201,29 @@ async function recover(form: CommandForm, api: ApiClient, id: string, deny: () =
   return result;
 }
 
-async function confirmSaved(api: ApiClient, id: string, revision: number, r: CommandResult) {
+// 命令摘要里的权威关联（P2-6）：新单靠 replacedOfferId 认定“原单 → 新单”，不依赖可能被字段权限裁掉的来源字段。
+type Summary = CommandResult & { replacedOfferId?: unknown; entrySync?: unknown };
+async function confirmSaved(api: ApiClient, id: string, revision: number, r: Summary) {
   const key = r.businessId;
   if (
     !key ||
     r.commandType !== 'PUT /api/tenant/offers/:id' ||
     !r.revision ||
     r.revision < 1 ||
-    (key === id && r.revision <= revision)
+    (key === id ? r.revision <= revision : r.replacedOfferId !== id)
   )
     throw new Error(messages.invalidReceipt);
   const saved = await api.request<OfferRow>(editPath(key));
-  if (
-    saved.id !== key ||
-    !Number.isSafeInteger(saved.revision) ||
-    Number(saved.revision) < r.revision ||
-    (key !== id && saved.copiedFromOfferId !== id)
-  )
+  if (saved.id !== key || !Number.isSafeInteger(saved.revision) || Number(saved.revision) < r.revision)
     throw new Error(messages.invalidReceipt);
+  notifySaved(key !== id, r.entrySync);
   return key;
+}
+
+function notifySaved(replaced: boolean, entrySync: unknown) {
+  if (entrySync === 'failed') void message.warning(t.failed);
+  else if (entrySync === 'skipped') void message.warning(t.skipped);
+  else void message.success(replaced ? t.replaced : t.saved);
 }
 
 // 编辑时并入在途批量审批的并发 409 同版本冲突：先重读详情和权限再人工重提，不能沿旧版本直接重提。
@@ -240,7 +244,5 @@ function checkReceipt(result: OfferRow, id: string, revision: number) {
     (replaced ? result.id === id : result.id !== id || Number(result.revision) <= revision)
   )
     throw new Error(messages.invalidReceipt);
-  if (result.entrySync === 'failed') void message.warning(t.failed);
-  else if (result.entrySync === 'skipped') void message.warning(t.skipped);
-  else void message.success(replaced ? t.replaced : t.saved);
+  notifySaved(replaced, result.entrySync);
 }
