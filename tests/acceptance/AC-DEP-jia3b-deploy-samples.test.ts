@@ -85,6 +85,8 @@ interface StepRun {
   /** 手册步骤自己退出用了多久；被测试框架到点强杀的（说明脚本自己没能退出）记 harnessKilled。 */
   readonly elapsedMs: number;
   readonly harnessKilled: boolean;
+  /** 每次 docker rm 被调用时，密钥文件当时还在不在（env-present=yes/no） */
+  readonly rmSawEnv: string[];
 }
 
 interface RunOpts {
@@ -92,11 +94,12 @@ interface RunOpts {
   probe: 'ok' | 'hang';
   runFails?: boolean;
   checkExit?: number;
-  stopAfterProbes?: number;
   /** 宿主机上的 docker exec 自己挂起（连容器里的 node 都没启动） */
   execHang?: boolean;
-  /** docker rm -f 挂起 */
+  /** docker rm -f 挂起，并且忽略 TERM（只能靠 timeout -k 的 KILL 收掉） */
   rmHang?: boolean;
+  /** 第 7 轮：宿主机 docker exec 探针在脚本启动后这么多秒才开始成功（模拟晚就绪） */
+  readyAfterS?: number;
   /** 模拟时钟：就绪探针成功时，date 已经走过了总截止 */
   clockJump?: boolean;
   limitMs?: number;
@@ -118,7 +121,7 @@ const timer = setTimeout(() => {
   send('SIGTERM');
   if (grace > 0) setTimeout(() => send('SIGKILL'), grace * 1000);
 }, secs * 1000);
-for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => send(sig));
+// 第 7 轮：与 GNU 一致，被管命令独立成组（setpgid），外层进程组收到的信号不转发进去；只靠到点 TERM / -k KILL 收口
 child.on('error', () => process.exit(127));
 child.on('close', (code, sig) => {
   clearTimeout(timer);
@@ -138,8 +141,10 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       '#!/bin/sh',
       'echo "$*" >> "$STUB_LOG"',
       'case "$1" in',
-      '  rm) [ -z "$STUB_RM_HANG" ] || exec sleep 600; [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
-      '  exec) [ -z "$STUB_EXEC_HANG" ] || exec sleep 600; shift 2; exec "$@" ;;',
+      '  rm) echo "env-present=$([ -e "$HOME/italent-dev-check.env" ] && echo yes || echo no)" >> "$STUB_DIR/rm.state"',
+      '      [ -z "$STUB_RM_HANG" ] || { trap "" TERM; exec sleep 600; }; [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
+      '  exec) [ -z "$STUB_EXEC_HANG" ] || exec sleep 600',
+      '      [ -z "$STUB_READY_AT" ] || [ "$(date +%s)" -ge "$STUB_READY_AT" ] || exit 1; shift 2; exec "$@" ;;',
       '  compose)',
       '    case "$*" in',
       '      *" run -d "*) [ -z "$STUB_RUN_FAIL" ] || exit 1; exit 0 ;;',
@@ -182,6 +187,7 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       STUB_DIR: dir,
       ...(opts.execHang ? { STUB_EXEC_HANG: '1' } : {}),
       ...(opts.rmHang ? { STUB_RM_HANG: '1' } : {}),
+      ...(opts.readyAfterS ? { STUB_READY_AT: String(Math.floor(Date.now() / 1000) + opts.readyAfterS) } : {}),
       STUB_PORT: String((server.address() as AddressInfo).port),
       ...(opts.runFails ? { STUB_RUN_FAIL: '1' } : {}),
       ...(opts.checkExit ? { STUB_CHECK_EXIT: String(opts.checkExit) } : {}),
@@ -194,11 +200,9 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       child.on('close', done);
       const limit = started + (opts.limitMs ?? 15_000);
       const timer = setInterval(() => {
-        const probes = lines().filter((line) => line.startsWith('exec ')).length;
-        const enough = Boolean(opts.stopAfterProbes) && probes >= opts.stopAfterProbes!;
-        if (enough || Date.now() > limit) {
+        if (Date.now() > limit) {
           clearInterval(timer);
-          harnessKilled = !enough;
+          harnessKilled = true;
           process.kill(-child.pid!, 'SIGTERM');
         }
       }, 100);
@@ -211,7 +215,16 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       /* 整组已退出 */
     }
     await new Promise((done) => server.close(done));
-    return { code, log: lines(), envLeft: existsSync(join(dir, 'italent-dev-check.env')), elapsedMs, harnessKilled };
+    const stateFile = join(dir, 'rm.state');
+    const rmSawEnv = existsSync(stateFile) ? readFileSync(stateFile, 'utf8').split('\n').filter(Boolean) : [];
+    return {
+      code,
+      log: lines(),
+      envLeft: existsSync(join(dir, 'italent-dev-check.env')),
+      elapsedMs,
+      harnessKilled,
+      rmSawEnv,
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -891,7 +904,7 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(step()).toMatch(/AbortSignal\.timeout\(\d+\)/);
       expect(step()).toMatch(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/);
       expect(Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(step())?.[1])).toBeLessThan(60);
-      expect(step()).toMatch(/-lt "\$deadline"/);
+      expect(step()).toMatch(/-lt [^\n]*\$deadline/);
     });
 
     it('sh -e 下容器创建失败：密钥文件仍被删，退出码保持创建失败的 1（不被清理里的 43 顶掉）', async () => {
@@ -909,12 +922,21 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       }
     });
 
-    it('探针挂起（端口通但 /healthz 不回包）：单次探针按超时放弃，继续重试，而不是永远卡在第一次', async () => {
-      const run = await runFirstCheck(step(), { flags: ['-e'], probe: 'hang', stopAfterProbes: 3 });
-      expect(run.log.filter((line) => line.startsWith('exec ')).length).toBeGreaterThanOrEqual(3);
-      expect(run.log.some((line) => line.includes('check-first-deploy'))).toBe(false);
-      expect(cleaned(run)).toBe(true);
-    }, 30_000);
+    // 第 7 轮：不再在第三次探测后由测试向外层进程组发 TERM（GNU timeout 把被管命令放进独立进程组，外层信号到不了），
+    // 改成自然跑到外部截止；断言仍是“至少重试三次、不进首检、两项清理”，另加自行退出与退出码
+    it('探针挂起（端口通但 /healthz 不回包）：单次探针按超时放弃并继续重试，跑到外部截止后自行退出 1', async () => {
+      const runs = await Promise.all(
+        [[], ['-e']].map((flags) => runFirstCheck(step(), { flags, probe: 'hang', limitMs: 70_000 })),
+      );
+      for (const run of runs) {
+        expect(run.harnessKilled).toBe(false);
+        expect(run.elapsedMs).toBeLessThanOrEqual(60_000);
+        expect(run.code).toBe(1);
+        expect(run.log.filter((line) => line.startsWith('exec ')).length).toBeGreaterThanOrEqual(3);
+        expect(run.log.some((line) => line.includes('check-first-deploy'))).toBe(false);
+        expect(cleaned(run)).toBe(true);
+      }
+    }, 120_000);
   });
 
   describe('首次部署检查的进程级时限（第 6 轮）：任何一条宿主机命令挂起，整段也在 60 秒内自行退出并清理', () => {
@@ -938,7 +960,7 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(trap.indexOf('rm -f ~/italent-dev-check.env')).toBeLessThan(
         trap.indexOf('docker rm -f italent-dev-check'),
       );
-      expect(trap).toMatch(/timeout (-k \d+ )?\d+ docker rm -f italent-dev-check[^;]*\|\| true/);
+      expect(trap).toMatch(/timeout (-k \d+ )?(\d+|\$\(\( [^)]*\)\)) docker rm -f italent-dev-check[^;]*\|\| true/);
       expect(trap).toMatch(/rm -f ~\/italent-dev-check\.env \|\| true/);
     });
 
@@ -973,6 +995,49 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
         expect(run.envLeft, flags.join()).toBe(false);
       }
     }, 120_000);
+  });
+
+  describe('首次部署检查的共用 60 秒预算（第 7 轮）：就绪与清理分摊同一个总预算', () => {
+    const step = (): string => section.slice(section.indexOf('甲-1 之前的首次部署检查'), section.indexOf('6. 再起'));
+
+    it('清理的时限取总预算剩下的时间（含强杀余量），不是另起一个固定的 10 秒', () => {
+      const trap = /trap '([^\n]*)' EXIT/.exec(step())?.[1] ?? '';
+      expect(trap).toMatch(/\$deadline|\$\{deadline/);
+      expect(trap).toMatch(/timeout -k \d+ \$\(\( [^)]*\)\) docker rm -f italent-dev-check/);
+      expect(trap).not.toMatch(/timeout -k \d+ \d+ docker rm/);
+    });
+
+    it.concurrent(
+      '第 52 秒才就绪、首检返回 17、仅 docker rm 挂起且忽略 TERM：sh 与 sh -e 都在 60 秒内自行退出，先删密钥再清容器，退出码仍是 17',
+      async () => {
+        const runs = await Promise.all(
+          [[], ['-e']].map((flags) =>
+            runFirstCheck(step(), {
+              flags,
+              probe: 'ok',
+              readyAfterS: 52,
+              checkExit: 17,
+              rmHang: true,
+              limitMs: 75_000,
+            }),
+          ),
+        );
+        for (const [i, run] of runs.entries()) {
+          const sh = i === 0 ? 'sh' : 'sh -e';
+          console.log(`[jia3b-r7] late-ready+cleanup-hang sh=${sh} elapsed=${(run.elapsedMs / 1000).toFixed(2)}s`);
+          expect(run.harnessKilled, sh).toBe(false);
+          expect(run.elapsedMs, sh).toBeLessThanOrEqual(60_000);
+          expect(run.code, sh).toBe(17);
+          expect(
+            run.log.some((line) => line.includes('check-first-deploy')),
+            sh,
+          ).toBe(true);
+          expect(run.envLeft, sh).toBe(false);
+          expect(run.rmSawEnv, sh).toEqual(['env-present=no']);
+        }
+      },
+      150_000,
+    );
   });
 
   describe('机密键清单', () => {
