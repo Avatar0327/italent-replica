@@ -52,7 +52,7 @@ function notice(gate: Gate, retry: () => void, denied: boolean) {
   if (gate !== 'failed') return denied ? ui.denied : undefined;
   return (
     <>
-      {m.recheckFailed} <Recheck retry={retry} />
+      {m.addRecheckFailed} <Recheck retry={retry} />
     </>
   );
 }

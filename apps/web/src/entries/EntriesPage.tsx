@@ -131,12 +131,14 @@ function useDeletedRows(data: PageResult<Row>, setKeys: (update: (keys: Key[]) =
     },
   };
 }
-function EntryList() {
-  const access = useEntryAccess();
+function useCanViewHistory() {
   const records = usePermissions(RECORD_OBJECT);
   const recordGrant = records.snapshot.objects[RECORD_OBJECT];
-  const canViewHistory =
-    recordGrant?.objectCode === RECORD_OBJECT && !recordGrant.summary && !records.loading && !records.error;
+  return recordGrant?.objectCode === RECORD_OBJECT && !recordGrant.summary && !records.loading && !records.error;
+}
+function EntryList() {
+  const access = useEntryAccess();
+  const canViewHistory = useCanViewHistory();
   const [view, setView] = useState<View>('all');
   const [keys, setKeys] = useState<Key[]>([]);
   const [open, setOpen] = useState<{ row: Row; action: EntryAction }>();
