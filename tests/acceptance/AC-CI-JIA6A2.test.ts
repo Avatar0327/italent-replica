@@ -32,7 +32,9 @@ it('AC-CI-JIA6A2 独立执行生产依赖审计，扫描异常不能放行', () 
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
   const job = ci.split('\n  audit-prod:\n')[1]?.split(/\n {2}\S/)[0] ?? '';
   expect(job).toContain(`run: node ${script}`);
-  expect(job).toMatch(/pnpm\/action-setup@[a-f0-9]{40}\b/);
+  const actions = [...job.matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+  expect(actions).toHaveLength(3);
+  for (const action of actions) expect(action).toMatch(/^[\w.-]+\/[\w.-]+@[a-f0-9]{40}$/);
   expect(run([], []).status).toBe(0);
   expect(run([], [], 1).status).toBe(1);
   expect(run([entry], [high], 2).status).toBe(1);
