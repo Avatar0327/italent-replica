@@ -532,7 +532,8 @@ async function takeoverTarget(
 
 /**
  * 业务单锁先于关联员工锁的类型：失效等 Offer 路径先持 Offer 行再锁待入职员工（offer/linkage.ts 全局顺序）。
- * 失效、删除持批量单头后先锁齐单内全部子项再锁员工（offer/approval.ts lockOfferBatches），与这里同序。
+ * 失效、删除共同顺序：批量单头按 ID → 全部子项与本 Offer 合并按 ID → 仅失效且存在关联待入职时锁员工及业务头
+ * → 作废审批（子项重入）→ 实例（offer/approval.ts lockOfferBatches），与这里同序。
  */
 const OFFER_FIRST: readonly BusinessType[] = ['offer_batch', 'offer'];
 

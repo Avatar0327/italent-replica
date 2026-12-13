@@ -176,7 +176,8 @@ export async function loadOffer(tx: Tx, ctx: OfferContext, id: string): Promise<
 /**
  * 删除 / 失效 / 编辑改写 Offer 的取锁单一入口（F-219，DEC-431①）：先按 ID 升序锁本 Offer 所在的在途批量单，再锁 Offer，
  * 取到 Offer 锁后复核关联未变（变了即 409）。随后要作废批量审批的入口（失效、删除）传 siblings，持批量单头时按 ID
- * 锁齐单内全部子项，再锁关联员工（F-657 r5）。与审批动作（批量单 → 子表 Offer 升序 → 实例）同序，
+ * 锁齐单内全部子项（F-657 r5）；仅失效且存在关联待入职时才再锁员工及业务头，删除不锁员工，随后作废审批（子项重入）
+ * → 实例。与审批动作（批量单 → 子表 Offer 升序 → 实例）同序，
  * 删除 B × 失效 A 都先排在批量单上，不会一个先锁 Offer、一个先锁批量单而成环（40P01）。
  */
 export async function lockOfferWithBatches(tx: Tx, ctx: OfferContext, id: string, siblings = false): Promise<OfferRow> {
