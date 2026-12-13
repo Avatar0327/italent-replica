@@ -1,5 +1,5 @@
 import { Alert, Button, Descriptions, Table } from 'antd';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ApiError } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
@@ -10,7 +10,7 @@ import { m } from './messages.js';
 import { errorKind } from './model.js';
 import { settings, type SettingSummary } from './settings-messages.js';
 
-/** 与 fetchObjectPermission 同口径：对象拒权只置灰五项；网络或 5xx 局部重试；会话、租户等错误交回全局。 */
+/** 与 fetchObjectPermission 同口径：对象拒权只置灰五项；网络或 5xx 局部重试；会话、租户等错误整页提示。 */
 function accessFailure(error: unknown) {
   if (!error) return undefined;
   if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) return 'retry';
@@ -41,15 +41,13 @@ export function OfferSettings() {
   const detail = access.data?.objectCode === code && !access.data.summary ? access.data : undefined;
   const denied = ({ field }: SettingSummary) => !!field && !fieldAccess(detail, field).visible;
   const failure = accessFailure(access.error);
-  const { ensure } = usePermissions();
-  // 会话或租户失效经权限底座重查，由 Shell 接管提示和恢复入口（同 r1）；接管前局部提示不撤。
-  // recovery 跳过底座缓存：离职退休设置等页面可能已缓存同一对象，命中缓存就不会写入全局错误（F-650d r4）。
-  useEffect(() => {
-    if (failure !== 'global') return;
-    const controller = new AbortController();
-    void ensure(code, controller.signal, 'recovery');
-    return () => controller.abort();
-  }, [failure, ensure]);
+  const { refresh } = usePermissions();
+  // 会话或租户失效：页面直接用这次拿到的错误显示与外壳同形的提示，不再经底座二次请求（DEC-1297 方案 B）。
+  // 重试走底座 refresh，外壳重读权限后整页重挂。
+  if (failure === 'global') {
+    const kind = access.error instanceof ApiError && access.error.kind === 'login' ? 'login' : 'error';
+    return <PageState kind={kind} error={access.error} retry={refresh} />;
+  }
   return (
     <>
       <h1>{m.settings}</h1>
