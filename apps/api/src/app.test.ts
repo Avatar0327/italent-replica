@@ -13,10 +13,19 @@ describe('GET /healthz', () => {
     expect(await res.json()).toEqual({ status: 'ok' });
   });
 
-  it('带数据库时探测成功返回 ok', async () => {
-    const res = await createApp({ db: testDb().db }).request('/healthz');
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'ok' });
+  it('进程存活不依赖数据库，不发探测查询', async () => {
+    const { db } = testDb();
+    const execute = vi.spyOn(db, 'execute').mockImplementation(() => {
+      throw new Error('数据库离线');
+    });
+    try {
+      const res = await createApp({ db }).request('/healthz');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ status: 'ok' });
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      execute.mockRestore();
+    }
   });
 });
 

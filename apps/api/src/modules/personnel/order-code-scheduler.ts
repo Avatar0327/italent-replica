@@ -1,7 +1,7 @@
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { runCommand } from '../../commands.js';
 import { isDefiniteFailure } from '../../audit/failures.js';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { recomputeOrderCodes } from './order-code.js';
 import { rows } from './store.js';
@@ -63,7 +63,7 @@ export async function runOrderCodeJobs(
           });
         } catch {
           // 回执也不可写时不伪造持久状态，不中断其余租户，交给进程告警。
-          (options.onError ?? console.error)(
+          (options.onError ?? logErrorCode)(
             new AppError('SERVICE_UNAVAILABLE', '人员排序失败回执无法保存', {
               tenantId: tenant.id,
               commandId,
@@ -83,7 +83,7 @@ export function startOrderCodeScheduler(
   options: { intervalMs?: number; clock?: () => Date; onError?: (error: unknown) => void } = {},
 ) {
   const period = interval(options.intervalMs);
-  const onError = options.onError ?? ((error: unknown) => console.error('人员排序重算失败', error));
+  const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;

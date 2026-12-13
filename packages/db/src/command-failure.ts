@@ -73,6 +73,36 @@ function businessCode(error: unknown): { errorCode: string; reason: string | nul
   return { errorCode: shaped.code, reason: typeof reason === 'string' ? reason : null, httpStatus: shaped.status };
 }
 
+// F-653：五位格式仅用于业务分类。进程日志只收登记的 SQLSTATE（含 F-704 写入故障码）。
+const LOG_SQLSTATES = new Set([
+  '08006',
+  '22023',
+  '23502',
+  '23503',
+  '23505',
+  '23514',
+  '25006',
+  '40001',
+  '40P01',
+  '42501',
+  '53100',
+  '53200',
+  '53300',
+  '57014',
+  '57P01',
+  '58030',
+  'P0704',
+]);
+export function storageLogCode(error: unknown): string | undefined {
+  try {
+    const code = pgErrorCode(error);
+    return code && LOG_SQLSTATES.has(code) ? code : connectionCode(error);
+  } catch {
+    // 消费者可抛出任意对象，读取异常属性失败也不能打断已提交任务的后续消费。
+    return undefined;
+  }
+}
+
 export function connectionCode(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current; depth += 1) {

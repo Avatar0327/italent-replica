@@ -2153,11 +2153,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/queries.ts#listNotifications': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
     '#iso',
+    'apps/api/src/modules/onboarding/integration-assignee.ts#resolveIntegrationAssignees',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
     'apps/api/src/modules/onboarding/material-work-notices.ts#MATERIAL_NOTICE_BUSINESS',
     'apps/api/src/modules/onboarding/material-work-notices.ts#renderMaterialNotice',
     'packages/domain/src/employment/exit-notice-templates.ts#renderExitNotice',
     'packages/domain/src/esign/notice-templates.ts#renderEsignNotice',
     'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/approval/queries.ts#listTodos': ['apps/api/src/modules/approval/context.ts#rowsOf', '#iso'],
   'apps/api/src/modules/approval/recusal.ts#assertNotRecused': [

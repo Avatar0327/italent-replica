@@ -1,6 +1,7 @@
 import type { Tx } from '@italent/db';
 import { MOVEMENT_RETIREMENT_TYPE, SEGMENT_NONE, TENURE_SEGMENTS } from '@italent/domain';
 import type { Context } from 'hono';
+import type { ModuleScope } from '../permission/module-access.js';
 import {
   boardUuid,
   readBoardQuery,
@@ -53,15 +54,16 @@ const spec: BoardQuerySpec<'departmentId', MovementSource> = {
 
 export const movementBoardQuery = (c: Context, outlet: BoardOutlet) => readBoardQuery(c, spec, outlet);
 
-/** F-541 的组织候选独立于统计数据范围；准入已使用同一 HrMovement 查看权。 */
+/** DEC-1161：只接受当前 HrMovement 范围内的有效组织。 */
 export async function requireMovementDepartment(
   tx: Tx,
   tenantId: string,
   asOf: string,
   condition: DepartmentCondition | undefined,
+  scope: ModuleScope,
 ) {
   if (!condition || !('values' in condition)) return;
-  const candidates = await readOrganizationCandidates(tx, tenantId, asOf);
+  const candidates = await readOrganizationCandidates(tx, tenantId, asOf, scope);
   const ids = new Set(candidates.map(({ id }) => id));
   if (condition.values.some((id) => !ids.has(id))) unavailableBoardSelection();
 }
