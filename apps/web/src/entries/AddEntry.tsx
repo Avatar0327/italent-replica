@@ -1,0 +1,167 @@
+import { Button, Input, Select } from 'antd';
+import { useState, type ReactNode } from 'react';
+import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
+import { ApiError } from '../foundation/client.js';
+import { ui } from '../foundation/messages.js';
+import { usePermissions } from '../foundation/Permissions.js';
+import { useApiClient } from '../foundation/Session.js';
+import { queryCommandResult } from '../foundation/forms/command-result.js';
+import { messages as kernel } from '../foundation/forms/messages.js';
+import { slotKey } from '../foundation/forms/slot.js';
+import { useCommandForm } from '../foundation/forms/useCommandForm.js';
+import type { Values } from '../foundation/forms/values.js';
+import { TenantDatePicker } from '../foundation/selectors.js';
+import { EMPLOYEE_OBJECT } from '../employment-records/model.js';
+import { EmployeeSelect } from '../idp/selects.js';
+import { FormOrgChoice } from '../org-adjustment/OrgChoice.js';
+import { required } from './CompleteFields.js';
+import { refreshAfter, useEntryAccess } from './commands.js';
+import { base, collection, object, pendingBody } from './model.js';
+import { m } from './messages.js';
+
+// pendingBody 写入的任职字段：缺任一编辑权不给入口（后端 requireEmploymentWrite 按同一请求体校验）。
+const written = ['kind', 'mode', 'effectiveDate', 'departmentId', 'employType'];
+function field(name: string, label: string, control: ReactNode, rules: FormField['rules'] = required): FormField {
+  return { name, label, control, rules, access: { visible: true, editable: true } };
+}
+const relations = Object.entries(m.relation).map(([value, label]) => ({ value, label }));
+const fields = [
+  field('employeeId', m.person, <EmployeeSelect />),
+  field('effectiveDate', m.plannedDate, <TenantDatePicker />),
+  field('departmentId', m.department, <FormOrgChoice label={m.department} />),
+  field('employType', m.employType, <Select options={relations} />),
+  field('loginEmail', m.loginEmail, <Input />, [{ type: 'email' }]),
+];
+// 用户自己填写的字段：403 后保留；人员、部门是服务端引用，失权后不再展示（F-649 权限负例：403 清屏）。
+const typed = ['effectiveDate', 'employType', 'loginEmail'];
+const isDenied = (error: unknown) => error instanceof ApiError && error.status === 403;
+// 提交前读人员版本失败：命令尚未生成，不能显示“结果尚未确认”（403 仍按拒权清屏处理）。
+const notSent = (error: unknown) =>
+  Promise.reject(isDenied(error) ? error : new ApiError(0, 'NOT_SENT', 'unknown', m.notSent));
+const unconfirmed = () => Promise.reject(new Error(kernel.unknown));
+// 403 后的创建入口：checking / failed 时暂停，两个对象的最新授权都取回才回到 open（F-649 403 清屏）。
+export type Gate = 'open' | 'checking' | 'failed';
+type Props = { refresh(): Promise<void>; denied(): Promise<void>; gate: Gate; retry(): void };
+const Recheck = ({ retry }: Pick<Props, 'retry'>) => (
+  <Button size="small" onClick={retry}>
+    {m.recheck}
+  </Button>
+);
+// 复核临时失败：提示并给重新核验入口；否则沿用拒权后的通用提示。
+function notice(gate: Gate, retry: () => void, denied: boolean) {
+  if (gate !== 'failed') return denied ? ui.denied : undefined;
+  return (
+    <>
+      {m.addRecheckFailed} <Recheck retry={retry} />
+    </>
+  );
+}
+
+export function AddEntry(props: Props) {
+  const p = useEntryAccess();
+  const create = !!p.snapshot.objects[object]?.dataOperations.create && p.can('Employment.Create');
+  // 任职侧都允许才查人员对象权限（选人要看姓名），无新增权不多发授权请求（同 F-649a）。
+  return create && p.field('employeeId').visible && written.every((key) => p.field(key).editable) ? (
+    <AddButton {...props} />
+  ) : null;
+}
+function AddButton(props: Props) {
+  const [open, setOpen] = useState(false);
+  const people = usePermissions(EMPLOYEE_OBJECT);
+  // 选人要看姓名；提交要读人员 id 与 revision 作 If-Match，拿不到版本就不给可提交入口。
+  if (!['id', 'name', 'revision'].every((key) => people.field(key).visible)) return null;
+  return (
+    <>
+      <Button type="primary" disabled={props.gate !== 'open'} onClick={() => setOpen(true)}>
+        {m.add}
+      </Button>
+      {props.gate === 'failed' && <Recheck retry={props.retry} />}
+      {open && <AddForm {...props} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+// 与延期、取消一致：弹窗打开才挂表单内核，命令状态留在页面根部的存储里。
+function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose(): void }) {
+  const api = useApiClient();
+  const form = useCommandForm(slotKey(collection));
+  // 拒权后换一份只含本人填写字段的表单；查询确认成功后保持不可提交，直到刷新并关闭。
+  const [kept, setKept] = useState<{ round: number; values?: Values }>({ round: 0 });
+  const [closing, setClosing] = useState(false);
+  const close = () => void (form.clear(), onClose());
+  // 创建的版本对象是所选人员（If-Match = 人员 revision）；重读只回填人员 ID，其余字段都是本人草稿。
+  const read = async (id: string) => {
+    const latest = await api.request<Values>(`${base}/employees/${id}`);
+    if (latest.id !== id || !Number.isSafeInteger(latest.revision)) throw new Error(kernel.invalidReceipt);
+    return { id, revision: Number(latest.revision), values: { employeeId: id } };
+  };
+  const queryResult = async () => {
+    const result = await form.recoverResult((cmd) => queryCommandResult(api, cmd.id, async () => undefined));
+    if (result?.status !== 'done') return;
+    setClosing(true);
+    await refresh().then(close, close);
+  };
+  const submit = async (values: Values) => {
+    const id = String(values.employeeId);
+    const prior = form.peek();
+    // 冲突核对后同一人员沿用已确认的版本；改选人员时清掉上一人的版本基线（结果未知的锁定命令清不掉，内核仍锁定）。
+    if (prior?.businessId !== id) form.clear();
+    // 本次读取失败时清掉上一条已确认失败的状态，让“尚未发送命令”不被旧拒绝遮住（未知锁定时 clear 不生效）。
+    const fresh = () => read(id).catch((error: unknown) => (form.clear(), notSent(error)));
+    const revision = prior?.latest?.id === id ? prior.revision : (await fresh()).revision;
+    const result = await form.submit({
+      values,
+      revision,
+      businessId: id,
+      baseline: {},
+      editableFields: fields.map((f) => f.name),
+      async send(command) {
+        const receipt = await api.request<Values>(`${base}/employees/${id}/businesses`, {
+          method: 'POST',
+          command: { ...command, body: pendingBody(command.body) },
+        });
+        if (!receipt.id || receipt.employeeId !== id || !Number.isSafeInteger(receipt.revision)) return unconfirmed();
+        // employeeRevision 无查看权时缺键（context.ts trimEmploymentResponse）：在场严格核验递增，缺键回读人员版本确认。
+        const after = Object.hasOwn(receipt, 'employeeRevision')
+          ? receipt.employeeRevision
+          : (await read(id).catch(unconfirmed)).revision;
+        if (!Number.isSafeInteger(after) || Number(after) <= Number(command.revision)) return unconfirmed();
+        await refreshAfter(refresh);
+        return { id };
+      },
+    });
+    if (result.status !== 'done') throw result.error ?? new Error(kernel.unknown);
+  };
+  return (
+    <FormOverlay
+      key={kept.round}
+      open
+      initialValues={kept.values}
+      notice={notice(gate, retry, kept.round > 0 && !form.state)}
+      mode="modal"
+      className="entry-form"
+      title={m.add}
+      recordKey={collection}
+      onClose={close}
+      groups={[{ title: m.entryInfo, fields }]}
+      submission={{
+        ...form,
+        locked: form.locked || closing || gate !== 'open',
+        reload: () => form.reread((id) => read(String(id))),
+        queryResult,
+      }}
+      onSubmit={(values) =>
+        submit(values).catch((error: unknown) => {
+          if (isDenied(error)) {
+            form.clear();
+            setKept(({ round }) => ({
+              round: round + 1,
+              values: Object.fromEntries(typed.map((k) => [k, values[k]])),
+            }));
+            void denied();
+          }
+          throw error;
+        })
+      }
+    />
+  );
+}
