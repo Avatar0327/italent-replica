@@ -3,10 +3,12 @@
  * 令牌与租户身份互不相通：不认租户成员、不读租户数据；没配令牌一律 401（fail-closed）。
  */
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createApp, type ErrorBody } from '@italent/api';
 import { createPgDb, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { applicationNameFromEnv, databaseFromEnv } from '../../apps/api/src/database.js';
 
 const testDb = useTestDb();
 const PATH = '/ops/metrics/db';
@@ -128,3 +130,85 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-DEP-jia5c1-r2 / 本�
     }
   });
 });
+
+// 甲-5c1 第 3 轮：连接名只从一处确定（URL 查询参数 / 选项 / 字节上限 / 入口开关）
+describe('AC-DEP-jia5c1-r3 / 连接名一致性与入口开关', () => {
+  const FAKE = 'postgres://u:p@localhost:1/none';
+
+  it('多字节版本名：生成的连接名不超过 63 字节，且不把汉字切半', async () => {
+    const base = applicationNameFromEnv({ APP_VERSION: '版本'.repeat(7) });
+    const handle = createPgDb(FAKE, { applicationName: base, perProcessName: true });
+    try {
+      const name = handle.applicationName!;
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(63);
+      expect(name.startsWith('italent-api:')).toBe(true);
+      expect(name).toMatch(/#[0-9a-f]{12}$/);
+      expect(name).not.toContain('\uFFFD');
+      expect(/^[\x20-\x7e]+$/.test(name)).toBe(true); // 纯可见 ASCII：服务端不会再改写
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('随机后缀只在长驻 API 入口显式开启：databaseFromEnv 缺省（demo/cli 等）不带后缀', async () => {
+    const env = { NODE_ENV: 'production', DATABASE_URL: FAKE };
+    const plain = (await databaseFromEnv(env))!;
+    const api = (await databaseFromEnv(env, { perProcessName: true }))!;
+    try {
+      expect(plain.applicationName).toBe('italent-api:dev');
+      expect(api.applicationName).toMatch(/^italent-api:dev#[0-9a-f]{12}$/);
+    } finally {
+      await Promise.all([plain.close(), api.close()]);
+    }
+    const read = (rel: string) => readFileSync(new URL(`../../apps/api/src/${rel}`, import.meta.url), 'utf8');
+    expect(read('server.ts')).toMatch(/databaseFromEnv\([^)]*perProcessName:\s*true/);
+    expect(read('demo/cli.ts')).not.toContain('perProcessName');
+  });
+});
+
+describe.runIf(Boolean(process.env.TEST_DATABASE_URL))(
+  'AC-DEP-jia5c1-r3 / 服务端实际连接名 = 句柄名 = 指标名（真 PG）',
+  () => {
+    async function dbUrl(query = ''): Promise<string> {
+      const [{ name }] = (await testDb().db.execute(sql`SELECT current_database() AS name`)) as unknown as [
+        { name: string },
+      ];
+      const url = new URL(process.env.TEST_DATABASE_URL!);
+      url.pathname = `/${name}`;
+      return `${url.toString()}${query}`;
+    }
+
+    async function expectConsistent(url: string, applicationName: string) {
+      const handle = createPgDb(url, { applicationName, perProcessName: true });
+      try {
+        const app = createApp({
+          db: handle.db,
+          opsMetrics: { token: TOKEN, poolMax: 10, poolApplicationName: handle.applicationName! },
+        });
+        const [{ n }] = (await handle.db.execute(sql`SELECT current_setting('application_name') AS n`)) as unknown as [
+          { n: string },
+        ];
+        expect(Buffer.byteLength(handle.applicationName!)).toBeLessThanOrEqual(63);
+        expect(n).toBe(handle.applicationName);
+        const res = await app.request(PATH, { headers: bearer(TOKEN) });
+        const { pool } = (await res.json()) as { pool: Record<string, number> };
+        expect(pool.sessions).toBeGreaterThanOrEqual(1);
+        return handle.applicationName!;
+      } finally {
+        await handle.close();
+      }
+    }
+
+    it('DATABASE_URL 带 application_name 查询参数：服务端实际名 = handle.applicationName，本进程占用 ≥1', async () => {
+      const used = await expectConsistent(
+        await dbUrl(`?application_name=${encodeURIComponent('ops-set-name')}`),
+        'italent-api:dev',
+      );
+      expect(used).toMatch(/^ops-set-name#[0-9a-f]{12}$/);
+    });
+
+    it('多字节版本名：服务端实际名 = handle.applicationName，本进程占用 ≥1', async () => {
+      await expectConsistent(await dbUrl(), applicationNameFromEnv({ APP_VERSION: '版本'.repeat(7) }));
+    });
+  },
+);
