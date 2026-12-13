@@ -588,5 +588,50 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
       expect(allText()).toContain(offerRow.name);
     });
+    // r4 P2-7：迟到拒权只隔离 A 已失权的内容；B 的草稿不动，同单重开时同步清屏。
+    it.each(['打开 B', '重开 A'])('列表回查成功后 A 详情迟到 404（%s）：隔离 A 的失权内容', async (mode) => {
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(mode === '打开 B' ? 1 : 0);
+      if (mode === '打开 B') await fill('name', '合成乙草稿');
+      row.revision = 8;
+      aGone = true;
+      await act(async () => deliver(summary(row.id, 8)));
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText()).not.toMatch(new RegExp(`${offerRow.name}|合成详情候选人|合成甲修改|查询结果`));
+      if (mode === '打开 B') {
+        expect(input('name').value).toBe('合成乙草稿');
+        expect(allText()).toContain(other.name);
+        expect(allText()).not.toContain(ui.denied);
+      } else {
+        expect(input('name')).toBeNull();
+        expect(allText()).toContain(ui.denied);
+      }
+    });
+    // r4 P2：回查期间重开再关闭原单，迟到的确认结果由 useOfferEditor 按原命令保存，列表照常显示。
+    it.each(['failed 409', 'not_executed', '成功'])('列表回查中重开再关闭 A，迟到结果 %s 仍可区分', async (mode) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(0);
+      expect(input('name').disabled).toBe(true);
+      await cancel();
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      row.revision = 8;
+      const late = {
+        'failed 409': () => summary(null, 0, { status: 'failed', httpStatus: 409, revision: null }),
+        not_executed: () => summary(null, 0, { status: 'not_executed', commandType: null, ...rollback }),
+        成功: () => summary(row.id, 8),
+      }[mode];
+      await act(async () => deliver(late()));
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText().includes(forms.resultFailed)).toBe(mode === 'failed 409');
+      expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
+    });
   });
 });

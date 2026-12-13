@@ -47,6 +47,28 @@ describe('P2-2a 无 revision 字段查看权时编辑读取仍带 revision', () 
     expect(saved.status, await saved.clone().text()).toBe(200);
     expect((await resultOf(w, 'r3b-no-rev')).status).toBe(200);
   });
+
+  // r4（r3b 审查 P2-2a 变体）：实习 Offer 改必审字段后同事务重新进入审批，审批中的实习待发没有已接线的行操作。
+  // 真实的“保存即重新发起审批”链路由 AC-OF-BE14b3-p2-4-reapproval 覆盖；这里只用可信造数落到保存后的状态。
+  it('实习 Offer 保存后进入审批、行操作为空：编辑读取仍带 revision，按原命令回查可核对', async () => {
+    const w = await offerRealWorld(testDb().db, 'r4-reapproval');
+    await w.permitObject(MODULE_OBJECTS.offer, ['revision']);
+    const offer = await w.intern();
+    const saved = await w.real('PUT', `/${offer.id}`, {
+      ifMatch: offer.revision,
+      idempotencyKey: 'r4-reapproval',
+      body: { salaryAfterRegular: 7000 },
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    await w.force(offer.id, 'approval_status', 'approving');
+    const result = (await (await resultOf(w, 'r4-reapproval')).json()) as { status: string; revision: number };
+    expect(result.status).toBe('succeeded');
+    const editing = await w.real('GET', `/${offer.id}/editing`);
+    expect(editing.status, await editing.clone().text()).toBe(200);
+    const read = (await editing.json()) as { revision?: number; rowActions?: { primary: string[]; menu: string[] } };
+    expect(read.rowActions).toEqual({ primary: [], menu: [] });
+    expect(read.revision).toBe(result.revision);
+  });
 });
 
 describe('P2-2b 编辑读取与 PUT 使用同一写范围', () => {
