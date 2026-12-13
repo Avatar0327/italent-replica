@@ -1,9 +1,9 @@
-import { Popconfirm } from 'antd';
+import { message, Popconfirm } from 'antd';
 import type { ReactNode } from 'react';
 import { useApiClient } from '../foundation/Session.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { collection, receipt, type Row } from './model.js';
-import { refreshAfter, request, requireWrite, useEntryAccess, useEntryCommand } from './commands.js';
+import { request, requireWrite, useEntryAccess, useEntryCommand } from './commands.js';
 import { m } from './messages.js';
 
 export function DeleteBubble({
@@ -44,9 +44,11 @@ export function DeleteBubble({
               command,
               'delete',
             );
-            await refreshAfter(refresh);
           });
+          // DEC-1268 有效回执已结束删除命令。refresh 先移出本行（DEC-1273），读失败只由列表显示并重试。
+          void message.success(m.saved);
           close();
+          void refresh().catch(() => {});
         } catch {
           /* 错误与原单恢复由持久命令槽显示，确认气泡保持打开。 */
         }
