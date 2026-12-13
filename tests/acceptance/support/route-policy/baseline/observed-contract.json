@@ -4566,6 +4566,10 @@
         ],
         "object": [
           "objectContext"
+        ],
+        "scope": [
+          "requestScope",
+          "scopeSql"
         ]
       }
     },
@@ -4585,7 +4589,11 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/analytics/team-dashboard/components/:code": {
       "edge": {
@@ -4603,7 +4611,33 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
+    },
+    "GET /api/tenant/analytics/team-dashboard/organization-candidates": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "team-dashboard",
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/approval/admin-logs": {
       "edge": {
@@ -16711,6 +16745,21 @@
       }
     },
     "GET /healthz": {
+      "edge": {
+        "anonymous": {
+          "status": 200
+        },
+        "member": {
+          "status": 200
+        },
+        "nonMember": {
+          "status": 200
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
+    "GET /readyz": {
       "edge": {
         "anonymous": {
           "status": 200
