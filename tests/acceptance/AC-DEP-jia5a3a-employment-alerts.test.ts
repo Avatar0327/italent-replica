@@ -132,7 +132,7 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
     it('一次首跑加两次重放：租户 b 只计 1 次，重放也不清零 b', async () => {
       const b = tenants[1]!;
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const at = clock();
+      const at = new Date('2026-12-02T00:00:00Z'); // 台账全库共用，换一天的槽，免得别的用例也读到重放
       const slot = Math.floor(at.getTime() / 60_000) * 60_000;
       await seedLedger(slot, failed(b)); // 台账里已是首跑结果，后两个实例读到的是重放
       const first = vi.fn(async () => ({ runs: failed(b) })); // 首跑实例：本次执行产生的结果

@@ -96,6 +96,10 @@ function normalize(input: EmploymentActivationRunInput) {
   return { tenantId: input.tenantId ?? null, cursor: input.cursor ?? null, limit };
 }
 
+// 台账重放（含并发败者）返回的是台账里读出的对象，不是本实例这次执行的结果：只有首次执行的实例上报失败，
+// 否则多实例同槽会把同一个失败累计多次。测试替身返回的结果不在集合里，按首次执行处理。
+const replayed = new WeakSet<object>();
+
 /** 运维 / 调度入口。clock 只由进程注入（测试替身），不接受调用方传入“现在”，避免提前落地未来业务。 */
 export async function runEmploymentActivations(
   db: Db,
@@ -105,7 +109,7 @@ export async function runEmploymentActivations(
 ): Promise<EmploymentActivationRunResult> {
   const normalized = normalize(input);
   const replay = await findPlatformCommandResult<EmploymentActivationRunResult>(db, meta, RUN_OPERATION, normalized);
-  if (replay) return replay.value;
+  if (replay) return (replayed.add(replay.value), replay.value);
   const now = (options.clock ?? (() => new Date()))();
   const runs: EmploymentActivationRun[] = [];
   for await (const tenant of activeTenants(db, normalized.tenantId)) {
@@ -119,7 +123,7 @@ export async function runEmploymentActivations(
     }
   }
   const result: EmploymentActivationRunResult = { runs };
-  return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
+  const stored = await runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
     await ctx.auditPlatform({
       action: RUN_OPERATION,
       objectType: 'employment-activation-run',
@@ -136,6 +140,8 @@ export async function runEmploymentActivations(
     });
     return result;
   });
+  if (stored !== result) replayed.add(stored); // 并发同键时败者拿到先登记者的结果
+  return stored;
 }
 
 /** 单租户这一步出错不中断整轮（第 2 轮 P3-1）：记在该租户结果上，下轮重试。 */
@@ -328,20 +334,21 @@ async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthoriz
   const activate = deps.run ?? runEmploymentActivations;
   // 失败上报按租户逐个来：只取 run.errors / 职责转交错误里的错误码，不把整份结果（含员工 ID）写进错误消息。
   await monitoredSlot(db, monitor, 'employment.activation', onError, async (fail) => {
-    const report = (run: EmploymentActivationRun | undefined) => {
+    const report = (result: EmploymentActivationRunResult, run: EmploymentActivationRun | undefined) => {
       const first = run?.errors[0] ?? run?.dutyTransfer?.errors[0];
-      if (run && first) fail(codedError(first.code), run.tenantId);
+      if (run && first) fail(codedError(first.code), run.tenantId, replayed.has(result));
     };
     const first = await activate(db, { actorUserId: null, commandId: `emp-act:${slot}` }, {}, { clock });
+    // 先把首次返回里全部租户的结果上报，再逐租户翻页：某租户续页抛错时，其他租户已产生的失败不能漏报
+    for (const run of first.runs) report(first, run);
     for (const run of first.runs) {
-      report(run);
       let cursor = run.nextCursor;
       while (cursor) {
         const meta = { actorUserId: null, commandId: `emp-act:${slot}:${cursor}` };
         const next = await activate(db, meta, { tenantId: run.tenantId, cursor }, { clock }).catch((error: unknown) => {
           throw tagTenant(error, run.tenantId); // 续页中途失败也归到这个租户
         });
-        report(next.runs[0]);
+        report(next, next.runs[0]);
         cursor = next.runs[0]?.nextCursor ?? null;
       }
     }

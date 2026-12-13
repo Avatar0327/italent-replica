@@ -3,8 +3,11 @@ import type { createJobFailureMonitor } from '../../job-failure-alert.js';
 import { activeTenants } from './active-tenants.js';
 
 export type JobMonitor = ReturnType<typeof createJobFailureMonitor>;
-/** 槽内上报失败：tenantId 缺省时取错误上的租户标记（tagTenant），都没有就算平台级。 */
-export type TenantErrorSink = (error: unknown, tenantId?: string) => void;
+/**
+ * 槽内上报失败：tenantId 缺省时取错误上的租户标记（tagTenant），都没有就算平台级。
+ * replayed：这份结果是台账重放的，首次执行的实例已经上报过，这里只占位、不再累计也不清零。
+ */
+export type TenantErrorSink = (error: unknown, tenantId?: string, replayed?: boolean) => void;
 /** 'partial'：槽提前退出（预算用完等），没处理到的租户不做成功清零。 */
 export type SlotOutcome = void | 'partial';
 
@@ -46,9 +49,14 @@ export async function monitoredSlot(
     else failed.add(id);
     enqueue(() => monitor.failure(job, id ?? null, error));
   };
+  const sink: TenantErrorSink = (error, tenantId, replayed) => {
+    if (replayed && tenantId !== undefined) return void failed.add(tenantId); // 占位：不计失败也不被清零
+    onError(error);
+    record(error, tenantId);
+  };
   let outcome: SlotOutcome;
   try {
-    outcome = await body((error, tenantId) => (onError(error), record(error, tenantId)));
+    outcome = await body(sink);
   } catch (error) {
     record(error);
     await queue;
@@ -58,6 +66,7 @@ export async function monitoredSlot(
     try {
       for await (const tenant of activeTenants(db, null))
         if (!failed.has(tenant.id)) enqueue(() => monitor.success(job, tenant.id));
+      enqueue(() => monitor.success(job, null)); // 平台扫描本槽正常，复位平台级计数
     } catch (error) {
       onError(error);
       record(error);
