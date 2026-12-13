@@ -25,7 +25,7 @@
     "onboarding-public": 1,
     "org": 19,
     "org-adjustment": 25,
-    "permission": 52,
+    "permission": 53,
     "personnel": 23,
     "platform": 9,
     "qualification": 55,
@@ -43,5 +43,5 @@
     "team-dashboard": 3,
     "tenant-settings": 3
   },
-  "total": 1062
+  "total": 1063
 }
