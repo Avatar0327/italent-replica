@@ -5,6 +5,7 @@ import { rejectionInFlight } from '../../command-rejection.js';
 import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js';
 import { AppError, ERROR_STATUS, type ErrorCode } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
+import { OFFER_EDIT_COMMAND } from '../offer/command-result.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
 import { INTEGRATION_COMMAND_RESULTS } from '../onboarding/integration-commands-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
@@ -66,6 +67,8 @@ export async function readOwnCommandResult(
   commandId: string,
   deps?: CommandResultDeps,
   authorizeLedger?: (commandType: string | null, body: unknown) => Promise<void>,
+  /** Offer 编辑成功摘要的新增字段按当前权限与范围复核（F-650a1 r3b P2-6）；不给就一律不投影。 */
+  offerEditVisible?: (body: unknown) => Promise<boolean>,
 ): Promise<OwnCommandResult | RegisteredResult | undefined> {
   // 先取锁再读台账，避免并发提交刚落库、回查却选中旧的回滚证据。拿不到锁仍可返回已有的权威台账。
   const idle = await tryAdvisoryLock(tx, ...commandExecutionKey(ctx.tenantId, ctx.userId, commandId));
@@ -87,11 +90,20 @@ export async function readOwnCommandResult(
     // 登记了作废授权的类型：授权不过就与不存在一样 404，不披露命令类型、回滚状态与时间（P2-2）
     if (registration?.authorizeVoided && !(await voidedVisible(tx, deps, ctx, registration, entry.responseBody)))
       return undefined;
+    const { replacedOfferId, entrySync, ...summary } = summaryOf(entry.responseBody);
+    // 新增两项只对 Offer 编辑成功的命令开放，且回查时当前仍有编辑权与范围；其他命令、失败与作废行保持八键摘要
+    const offerEdit =
+      entry.commandType === OFFER_EDIT_COMMAND &&
+      rollbackHttpStatus === undefined &&
+      entry.responseStatus >= 200 &&
+      entry.responseStatus < 300 &&
+      !!(await offerEditVisible?.(entry.responseBody));
     return {
       commandId,
       status: rollbackHttpStatus === undefined ? ledgerStatus(entry.responseStatus) : 'not_executed',
       commandType: entry.commandType,
-      ...summaryOf(entry.responseBody),
+      ...summary,
+      ...(offerEdit && { ...(replacedOfferId && { replacedOfferId }), ...(entrySync && { entrySync }) }),
       httpStatus: rollbackHttpStatus ?? entry.responseStatus,
       completedAt: entry.createdAt.toISOString(),
     };
@@ -206,7 +218,8 @@ const ledgerStatus = (httpStatus: number) => (httpStatus < 400 ? 'succeeded' : '
 
 /**
  * 台账响应的最小摘要：业务 ID（id，须为 UUID）、版本（revision）、业务类型（kind）；缺什么返回 null。
- * Offer 编辑的两个权威关联（replacedOfferId 须为 UUID，entrySync 须在枚举内）仅在台账里有时才附上，其余命令不受影响。
+ * Offer 编辑的两个权威关联（replacedOfferId 须为 UUID，entrySync 须在枚举内）在这里只做格式提取，是否对外投影由
+ * readOwnCommandResult 按命令类型与当前权限决定（F-650a1 r3b）。
  */
 function summaryOf(
   body: unknown,

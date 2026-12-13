@@ -5254,10 +5254,18 @@
       "module": "command-result",
       "primitives": {
         "guard": [
+          "command.result.offerEdit",
           "command.result.registered",
           "command.result.retryActivation"
         ],
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:update"
+        ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -9936,7 +9944,7 @@
         ],
         "scope": [
           "creator scope",
-          "requestScope"
+          "resolveModuleScope"
         ]
       }
     },

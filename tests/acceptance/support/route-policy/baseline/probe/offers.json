@@ -74,7 +74,7 @@
       "status": 400
     },
     "scopeQueries": [
-      "scope:TenantBase/TenantBase.Offer/TenantBase.Offer.detail"
+      "scope:TenantBase/TenantBase.Offer/-"
     ],
     "trace": [
       "btn:TenantBase.Offer#Offer.StatusTransfer@list",
