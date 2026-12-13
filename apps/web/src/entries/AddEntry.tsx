@@ -80,19 +80,17 @@ function AddButton(props: Props) {
     </>
   );
 }
-// 与延期、取消一致：弹窗打开才挂表单内核，命令状态留在页面根部的存储里。
-function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose(): void }) {
-  const api = useApiClient();
-  const form = useCommandForm(slotKey(collection));
-  // 拒权后换一份只含本人填写字段的表单；查询确认成功后保持不可提交，直到刷新并关闭。
-  const [kept, setKept] = useState<{ round: number; values?: Values }>({ round: 0 });
-  const [closing, setClosing] = useState(false);
-  const close = () => void (form.clear(), onClose());
+// 弹窗是否仍挂载：重发在途时弹窗可关，落定时据此判断要不要关掉重开的弹窗。
+function useMounted() {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => void (mounted.current = false);
   }, []);
+  return mounted;
+}
+function usePersonCommand(refresh: Props['refresh']) {
+  const api = useApiClient();
   // 创建的版本对象是所选人员（If-Match = 人员 revision）；重读只回填人员 ID，其余字段都是本人草稿。
   const read = async (id: string) => {
     const latest = await api.request<Values>(`${base}/employees/${id}`);
@@ -114,6 +112,17 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
     await refreshAfter(refresh);
     return { id };
   };
+  return { api, read, deliver };
+}
+// 与延期、取消一致：弹窗打开才挂表单内核，命令状态留在页面根部的存储里。
+function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose(): void }) {
+  const { api, read, deliver } = usePersonCommand(refresh);
+  const form = useCommandForm(slotKey(collection));
+  const mounted = useMounted();
+  // 拒权后换一份只含本人填写字段的表单；查询确认成功后保持不可提交，直到刷新并关闭。
+  const [kept, setKept] = useState<{ round: number; values?: Values }>({ round: 0 });
+  const [closing, setClosing] = useState(false);
+  const close = () => void (form.clear(), onClose());
   // 403：清掉命令、只保留本人填写的字段并复核权限（F-649 权限负例：403 清屏）；首次提交与重发同一处理。
   const deny = (values: Values) => {
     form.clear();

@@ -7,7 +7,7 @@
  */
 import { act, createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { SessionProvider } from '../foundation/Session.js';
 import { createFormStore } from '../foundation/forms/store.js';
 import { FormCommands } from '../foundation/forms/useCommandForm.js';
@@ -62,8 +62,8 @@ const fail = (status: number, code: string) => Response.json({ error: { code, me
 let writes: Write[];
 let replies: Reply[];
 let verdict: 'failed' | undefined;
-let refresh: ReturnType<typeof vi.fn>;
-let denied: ReturnType<typeof vi.fn>;
+let refresh: Mock<() => Promise<void>>;
+let denied: Mock<() => Promise<void>>;
 let root: ReturnType<typeof createRoot>;
 let revision: number;
 let hold: Promise<void> | undefined;
