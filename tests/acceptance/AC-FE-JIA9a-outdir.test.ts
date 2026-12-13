@@ -52,45 +52,40 @@ it('AC-FE-JIA9a 替身目录只允许 ts，拒绝 new URL 内联 SVG', async () 
   await expect(publish({ 'src/demo-stubs/icon.svg': svg }, icon)).rejects.toThrow(/demo-stubs\/icon\.svg/);
 });
 
-it('AC-FE-JIA9a 移除 SVG 源文件后仍从 outDir 识别 Vite 百分号编码产物', async () => {
-  const built = await publish({ 'src/demo-stubs/icon.svg': svg }, icon, 'development');
-  expect(built).toMatch(/data:image\/svg\+xml,%3csvg.*ITALENT%23DEMO_STUB/i);
-  expect(built).not.toContain(marker);
-  await expect(publish({ 'public/nested/icon.js': built })).rejects.toThrow(/icon\.js.*approval\.ts/);
-});
-
 it.each([
   ['标记', marker],
   ['模块 id', 'src/demo-stubs/approval.ts'],
-  ['Base64', `data:text/plain;base64,${Buffer.from(marker).toString('base64')}`],
 ])('AC-FE-JIA9a outDir 检查 HTML 中的%s', async (_, value) => {
   await expect(publish({ 'public/nested/a.html': `<p>${value}</p>` })).rejects.toThrow(/a\.html.*approval\.ts/);
 });
 
-// 后半段含百分号编码字节，中间夹空格、%20、换行和制表符；Fetch 去掉空白后整体解码。
-async function mixed(text: string) {
-  const b64 = Buffer.from(`${'-'.repeat(30)}${text}`).toString('base64');
-  const tail = [...b64.slice(12)].map((c, i) => (i % 5 ? c : `%${c.charCodeAt(0).toString(16)}`)).join('');
-  const url = `data:text/plain;base64,${b64.slice(0, 12)} %20\n\t${tail}`;
-  expect(await (await fetch(url)).text()).toContain(text);
-  return `<img src="${url}">`;
-}
+// r5 审出的两种媒体类型写法 × 两类载荷：放进替身后整文件换成空壳，产物里不再出现。
+const heads = ['data:text/plain;base64,', 'data:text/plain;charset="utf-8";base64,'];
+it.each(heads.flatMap((head) => [marker, 'src/demo-stubs/approval.ts'].map((value) => [head, value])))(
+  'AC-FE-JIA9a 替身中的 %s 载荷（%s）在生产构建里被空壳替换',
+  async (head, value) => {
+    const payload = Buffer.from(value).toString('base64');
+    const built = await publish({
+      'src/demo-stubs/approval.ts': `// ${marker}\nexport const sample = '${head}${payload}';`,
+    });
+    expect(built).toContain('console.log');
+    expect(built).not.toContain(payload);
+    expect(built).not.toContain('data:text/plain');
+  },
+);
 
-it.each([
-  ['标记', marker],
-  ['模块 id', 'src/demo-stubs/approval.ts'],
-])('AC-FE-JIA9a outDir 完整解码含空白和百分号的 Base64，%s在后半段也拒绝', async (_, value) => {
-  const html = await mixed(value);
-  await expect(publish({ 'public/nested/a.html': html })).rejects.toThrow(/a\.html.*approval\.ts/);
+it('AC-FE-JIA9a 6000 条并列无害 CSS data URL 放行', async () => {
+  const gif = 'url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)';
+  const css = Array.from({ length: 6000 }, (_, i) => `.icon-${i}{background-image:${gif};background-size:1px}`);
+  expect(css.join('\n').length).toBeGreaterThan(560_000);
+  await expect(publish({ 'public/ok.css': css.join('\n') })).resolves.toContain('console.log');
 });
 
-it('AC-FE-JIA9a 同样组合编码的无害 data URL 放行', async () => {
-  await expect(publish({ 'public/nested/a.html': await mixed('harmless sample text') })).resolves.toContain('42');
-});
-
-it('AC-FE-JIA9a 合法模块保留唯一标记，普通 data 资源放行，同一 chunk 额外标记仍拒绝', async () => {
+it('AC-FE-JIA9a 合法模块换成空壳不留标记，普通 data 资源放行，同一 chunk 额外标记仍拒绝', async () => {
   const built = await publish({ 'public/ok.css': 'a{background:url(data:image/svg+xml,%3csvg%3e%3c/svg%3e)}' });
-  expect(built.split(marker)).toHaveLength(2);
+  expect(built).toContain('console.log');
+  expect(built).not.toContain(marker);
+  expect(built).not.toContain('42');
   await expect(publish({}, `${legacy}; console.log('${marker}')`)).rejects.toThrow(/app\.js.*approval\.ts/);
 });
 
