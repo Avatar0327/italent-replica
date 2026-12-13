@@ -1829,9 +1829,12 @@ export const GRAPH: Graph = {
     'packages/domain/src/approval/routing.ts#adminRecused',
     'packages/domain/src/approval/routing.ts#avoidSelfExceptionAdmin',
   ],
+  'apps/api/src/modules/approval/handover.ts#linkedEmployees': ['apps/api/src/modules/approval/context.ts#rowsOf'],
   'apps/api/src/modules/approval/handover.ts#lockHandoverParticipants': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
     'apps/api/src/modules/approval/context.ts#rowsOf',
+    '#OFFER_FIRST',
+    '#linkedEmployees',
     '#missedLock',
     'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
