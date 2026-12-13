@@ -207,6 +207,20 @@ describe('AC-FE-F650a Offer 写表单', () => {
     expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy();
     expect(JSON.parse(String(init?.body))).toEqual(body);
   }
+  const cancel = () =>
+    act(async () => document.querySelector<HTMLButtonElement>('.form-overlay .ant-drawer-footer button')!.click());
+  const sentId = () =>
+    new Headers(vi.mocked(fetch).mock.calls.find(([, init]) => init?.body)![1]?.headers).get('idempotency-key');
+  const summary = (businessId: unknown, revision: number, extra = {}) =>
+    Response.json({
+      commandId: sentId(),
+      status: 'succeeded',
+      commandType: 'PUT /api/tenant/offers/:id',
+      businessId,
+      revision,
+      ...extra,
+    });
+  const problem = (status: number, code: string) => Response.json({ error: { code } }, { status });
   it.skip('F-650a2 实现：从真实部门候选新建实习 Offer，只发授权字段', async () => {
     writer();
     await render();
@@ -331,4 +345,36 @@ describe('AC-FE-F650a Offer 写表单', () => {
     await fill('birthDate', '');
     await save('PUT', '7', { birthDate: null });
   });
+  it.each(['回查确认 403', '读回详情 404', '重读时拒权', '摘要 404'])(
+    '%s：拒权与出范围清屏，摘要未出仍待确认',
+    async (mode) => {
+      writer();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      const mock = vi.mocked(fetch);
+      if (mode === '重读时拒权') mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      else mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+      if (mode === '重读时拒权') {
+        const original = mock.getMockImplementation()!;
+        mock.mockImplementation(async (url, init) =>
+          String(url).includes('/permission/me/objects/') ? problem(403, 'FORBIDDEN') : original(url, init),
+        );
+        await click('重读最新版本');
+      } else {
+        if (mode === '回查确认 403')
+          mock.mockResolvedValueOnce(summary(null, 0, { status: 'failed', httpStatus: 403, revision: null }));
+        if (mode === '读回详情 404')
+          mock.mockResolvedValueOnce(summary(row.id, 8)).mockResolvedValueOnce(problem(404, 'NOT_FOUND'));
+        if (mode === '摘要 404') mock.mockResolvedValueOnce(problem(404, 'NOT_FOUND'));
+        await click('查询结果');
+      }
+      const pending = mode === '摘要 404';
+      expect(!!document.querySelector('.list-card')).toBe(pending);
+      expect(allText().includes('合成接线候选人')).toBe(pending);
+      if (pending) expect(input('name').disabled).toBe(true);
+      else expect(allText()).toContain(ui.denied);
+    },
+  );
 });
