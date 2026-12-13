@@ -8,6 +8,7 @@ import { OFFER_APPROVAL_STATUSES, OFFER_VIEWS } from '@italent/domain';
 import { SessionProvider } from '../foundation/Session.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
+import { messages as forms } from '../foundation/forms/messages.js';
 import { offerForm } from './messages.js';
 const tenant = '10000000-0000-4000-8000-000000000001';
 const snapshotFixture = {
@@ -504,6 +505,88 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await click('查询结果');
       expect(input('name')).toBeNull();
       expect(warning).toHaveBeenCalledWith(offerForm[entrySync]);
+    });
+  });
+  describe('r3a 实例令牌、重读 404 与列表回查结果', () => {
+    const other = { ...offerRow, id: '40000000-0000-4000-8000-000000000651', name: '合成乙候选人' };
+    let aGone = false;
+    const edit = (index: number) =>
+      act(async () =>
+        [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Offer编辑')[index]!.click(),
+      );
+    async function lostThenClose() {
+      writer();
+      aGone = false;
+      Object.assign(other, { revision: 7, rowActions: row.rowActions });
+      response = async () => Response.json(listFixture([row, other]));
+      const mock = vi.mocked(fetch);
+      const original = mock.getMockImplementation()!;
+      mock.mockImplementation(async (url, init) => {
+        if (String(url).endsWith(`${other.id}/editing`)) return Response.json({ ...other, name: '合成乙详情' });
+        if (aGone && String(url).endsWith(`${row.id}/editing`)) return problem(404, 'NOT_FOUND');
+        return original(url, init);
+      });
+      await render();
+      await edit(0);
+      await fill('name', '合成甲修改');
+      mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成甲修改' });
+      await cancel();
+      return mock;
+    }
+    it.each(['重读最新版本', '回查原单'])('撤范围后点“%s”读到 404：清屏，不留旧列表和草稿', async (button) => {
+      writer();
+      const mock = vi.mocked(fetch);
+      const original = mock.getMockImplementation()!;
+      mock.mockImplementation(async (url, init) =>
+        aGone && String(url).endsWith(`${row.id}/editing`) ? problem(404, 'NOT_FOUND') : original(url, init),
+      );
+      aGone = false;
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      if (button === '重读最新版本') mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      else mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+      aGone = true;
+      await click(button);
+      expect(document.querySelector('.list-card')).toBeNull();
+      expect(input('name')).toBeNull();
+      expect(allText()).not.toContain(offerRow.name);
+      expect(allText()).toContain(ui.denied);
+    });
+    it.each(['确认 403', '成功后详情 404', '迟到成功'])('列表发起回查，A %s 迟到不清 B 的草稿', async (mode) => {
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(1);
+      await fill('name', '合成乙草稿');
+      row.revision = 8;
+      aGone = mode === '成功后详情 404';
+      const late = mode === '确认 403' ? summary(null, 0, { status: 'failed', httpStatus: 403, revision: null }) : null;
+      await act(async () => deliver(late ?? summary(row.id, 8)));
+      expect(input('name').value).toBe('合成乙草稿');
+      expect(document.querySelector('.list-card')).not.toBeNull();
+      expect(allText()).not.toContain(ui.denied);
+      expect(allText()).not.toContain('查询结果');
+    });
+    it.each(['failed 409', 'not_executed', '成功'])('列表回查结果 %s 在页面上可区分', async (mode) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose();
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      if (mode === 'failed 409')
+        mock.mockResolvedValueOnce(summary(null, 0, { status: 'failed', httpStatus: 409, revision: null }));
+      if (mode === 'not_executed')
+        mock.mockResolvedValueOnce(summary(null, 0, { status: 'not_executed', commandType: null, ...rollback }));
+      if (mode === '成功') row.revision = 8;
+      if (mode === '成功') mock.mockResolvedValueOnce(summary(row.id, 8));
+      await click('查询结果');
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText().includes(forms.resultFailed)).toBe(mode === 'failed 409');
+      expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
+      expect(allText()).toContain(offerRow.name);
     });
   });
 });
