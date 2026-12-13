@@ -145,6 +145,28 @@ for (const [label, code, fail] of brokenChecks) {
     await expect(dialog).toHaveCount(0);
     expect(writes).toHaveLength(2);
   });
+  test(`F-649b 403 后${label}，进个人设置再后退：未复核成功前入口仍禁用`, async ({ page, baseURL }) => {
+    const { replies, submit, writes, button } = await prepare(page, baseURL!, true);
+    replies.push(403);
+    let failing = true;
+    await page.route(`**/permission/me/objects/${code}`, (r) => (failing ? fail(r) : r.fallback()));
+    const rechecked = page.waitForRequest(`**/permission/me/objects/${code}`);
+    await submit.click();
+    await rechecked;
+    await expect(submit).toBeDisabled();
+    await button('取消').click();
+    await button('个人菜单').click();
+    await page.getByRole('menuitem', { name: '个人设置' }).click();
+    await expect(page).toHaveURL(/\/settings\/account/);
+    await page.goBack();
+    await expect(button('添加待入职')).toBeDisabled();
+    await expect(button('重新核验权限')).toBeVisible();
+    expect(writes).toHaveLength(1);
+    failing = false;
+    await button('重新核验权限').click();
+    await expect(button('添加待入职')).toBeEnabled();
+    await expect(button('重新核验权限')).toHaveCount(0);
+  });
 }
 
 test('F-649b 冲突核对后改选人员，按新人员自己的版本提交', async ({ page, baseURL }) => {
