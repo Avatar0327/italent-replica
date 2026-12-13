@@ -1832,6 +1832,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/handover.ts#lockHandoverParticipants': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
     'apps/api/src/modules/approval/context.ts#rowsOf',
+    '#missedLock',
+    'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
   ],
   'apps/api/src/modules/approval/handover.ts#ownRequestBlocker': [
