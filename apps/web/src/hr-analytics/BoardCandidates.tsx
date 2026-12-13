@@ -11,11 +11,12 @@ import { candidateUuid, canRetryRead, readStatus } from './model.js';
 export interface OrgCandidate {
   id: string;
   name: string;
-  parentId: string | null;
-  enabled: boolean;
+  parentId?: string | null;
+  enabled?: boolean;
+  selectable?: false;
 }
 
-type List<T> = { items: T[]; hasDataPermission?: boolean };
+type List<T> = { items: T[]; parents?: Record<string, string>; hasDataPermission?: boolean };
 
 export function useCandidates<T>(
   path: string | null,
@@ -29,6 +30,7 @@ export function useCandidates<T>(
   else if (read.failure && readStatus(read.error) !== 403) availability = 'unavailable';
   return {
     items: read.data?.items ?? [],
+    parents: read.data?.parents,
     available: Boolean(read.data && read.data.hasDataPermission !== false),
     loading: read.loading,
     error: read.error,
@@ -61,22 +63,27 @@ export function CandidateHint({ label, state }: { label: string; state: Candidat
 
 export { candidateUuid };
 
+export function organizationNodes(state: CandidateState<OrgCandidate>) {
+  return state.items.map(({ id, name, parentId, enabled, selectable }) => ({
+    id,
+    parentId: parentId ?? state.parents?.[id] ?? null,
+    value: id,
+    title: enabled === false ? m.inactive(name) : name,
+    disabled: selectable === false,
+  }));
+}
+
 export function organizationField(
   state: CandidateState<OrgCandidate>,
   key: string,
   label: string,
   includeChildren?: string | null,
 ): BoardQueryField {
-  const treeData = state.items.map(({ id, name, parentId, enabled }) => ({
-    id,
-    parentId,
-    value: id,
-    title: enabled ? name : m.inactive(name),
-  }));
+  const treeData = organizationNodes(state);
   return {
     key,
     label,
-    options: treeData.map(({ value, title }) => ({ value, label: title })),
+    options: treeData.filter((node) => !node.disabled).map(({ value, title }) => ({ value, label: title })),
     availability: state.availability,
     control: (value, busy, change) => (
       <>

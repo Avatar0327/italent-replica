@@ -9,6 +9,17 @@ export type View = 'all' | 'today' | 'cancelled' | 'hired';
 export const base = '/api/tenant/employment';
 export const collection = `${base}/pending-entries`;
 export const object = 'TenantBase.EmploymentRecord';
+export function pendingBody({ effectiveDate, loginEmail, probation, departmentId, employType }: Values) {
+  return {
+    kind: 'hire',
+    mode: 'direct',
+    pendingEntry: true,
+    effectiveDate,
+    ...(loginEmail ? { loginEmail } : {}),
+    ...(typeof probation === 'boolean' ? { probation } : {}),
+    fields: { departmentId, employType },
+  };
+}
 // DEC-548 / F-192b 仅接已验证的新增入职分支；状态被裁剪时不据此推断状态，最终仍由后端校验。
 export const cancelAvailable = (row: Values) =>
   row.kind === 'hire' &&

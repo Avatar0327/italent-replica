@@ -25,11 +25,11 @@
     "onboarding-public": 1,
     "org": 19,
     "org-adjustment": 25,
-    "permission": 52,
+    "permission": 53,
     "personnel": 23,
     "platform": 9,
     "qualification": 55,
-    "root": 1,
+    "root": 2,
     "self-service": 21,
     "succession": 52,
     "succession-platform": 2,
@@ -40,8 +40,8 @@
     "talent": 40,
     "talent-review": 74,
     "talent-review-platform": 1,
-    "team-dashboard": 2,
+    "team-dashboard": 3,
     "tenant-settings": 3
   },
-  "total": 1060
+  "total": 1063
 }

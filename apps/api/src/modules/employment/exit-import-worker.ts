@@ -204,9 +204,7 @@ async function terminalFailure(db: Db, tenant: TenantRow, batch: ClaimedBatch, s
 /** 终态 failed：剩余 pending 行各记一条 SYSTEM_ERROR，其余收尾与 completed 相同（计数、结束时间、15 天保留期、操作日志）。 */
 async function failTerminally(db: Db, tenant: TenantRow, batch: ClaimedBatch, now: Date, reason: string) {
   await finish(db, tenant, batch, now, { pending: { column: null, reason: 'SYSTEM_ERROR' }, failed: reason });
-  console.error(
-    JSON.stringify({ type: 'employment.exit-import.batch-failed', tenantId: tenant.id, batchId: batch.id, reason }),
-  );
+  console.error(JSON.stringify({ type: 'employment.exit-import.batch-failed', code: 'SYSTEM_ERROR' }));
 }
 
 async function hasPendingRows(db: Db, tenantId: string, batchId: string): Promise<boolean> {
