@@ -76,14 +76,16 @@ it('计划名被裁剪时仍可查询任务，计划不可见时提示找不到�
 
 it('从本人计划进入可见任务，按返回字段展示，返回列表遇 403 不保留任务或拒绝明细', async () => {
   const plan = { id: 'plan-id', name: { 'zh-CN': '合成方案' } };
-  const task = { id: 'task-id', name: '合成任务', status: 'scheduled', startOn: '2026-12-20' };
+  const completedAt = '2026-12-12T23:30:00Z';
+  const task = { id: 'task-id', name: '合成任务', status: 'scheduled', dueOn: '2026-12-12', completedAt };
   const requests = await visit(grants, { items: [plan], todos: [] }, { ...plan, tasks: [task] });
   expect(requests).toEqual([plans + first]);
   expect(host.textContent).toContain('合成方案');
   await click('查看任务');
   expect(requests[1]).toBe(plans + '/plan-id' + first);
-  expect(fieldTitles()).toEqual(['任务名称', '任务状态', '开始日期']);
-  for (const value of ['合成任务', '未开始', '2026-12-20']) expect(host.textContent).toContain(value);
+  expect(fieldTitles()).toEqual(['任务名称', '任务状态', '截止日期', '完成日期']);
+  const cells = [...host.querySelectorAll('tbody td')].map((el) => el.textContent);
+  expect(cells.slice(0, 4)).toEqual(['合成任务', '未开始', '2026-12-12', '2026-12-13']);
   expect(host.textContent).not.toMatch(/-id|提交/);
   await click(ui.back);
   expect(host.textContent).toContain(ui.denied);
@@ -93,7 +95,8 @@ it('从本人计划进入可见任务，按返回字段展示，返回列表遇 
 it('没有本人计划仍可看受托待办，按待办满页翻页，拒权时清除旧值', async () => {
   const todos = Array.from({ length: 15 }, (_, i) => ({ id: String(i), name: '合成待办' + i, dueOn: '2026-12-21' }));
   const result = { items: [], todos };
-  const requests = await visit(grants, result, result);
+  const second = Array.from({ length: 15 }, (_, i) => ({ id: 'n' + i, name: '新待办' + i, dueOn: '2026-12-22' }));
+  const requests = await visit(grants, result, result, { items: [], todos: second });
   expect(host.textContent).toContain(ui.empty);
   expect(host.textContent).not.toContain('合成待办');
   await click('办理人待办');
@@ -102,6 +105,10 @@ it('没有本人计划仍可看受托待办，按待办满页翻页，拒权时�
   expect(host.textContent).toContain('2026-12-21');
   await click(ui.next);
   expect(requests.at(-1)).toBe(plans + '?page=2&pageSize=15');
+  for (const value of ['新待办14', '2026-12-22']) expect(host.textContent).toContain(value);
+  expect(host.textContent).not.toMatch(/合成待办|2026-12-21/);
+  await click(ui.next);
+  expect(requests.at(-1)).toBe(plans + '?page=3&pageSize=15');
   expect(host.textContent).toContain(ui.denied);
-  expect(host.textContent).not.toMatch(/合成|2026/);
+  expect(host.textContent).not.toMatch(/合成|新待办|2026/);
 });
