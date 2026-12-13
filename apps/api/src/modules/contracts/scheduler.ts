@@ -11,7 +11,7 @@ import {
 } from '@italent/db';
 import { automaticRenewalPlans, isIndefiniteTerm, termEnd, tenantLocalDate, type OrgId } from '@italent/domain';
 import { commandHash } from '../../commands.js';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import type { Authorizer } from '../../authorization.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { createPermissionAuthorizer } from '../permission/index.js';
@@ -367,7 +367,7 @@ export function startContractScheduler(
         const failures = result.runs.flatMap((r) => r.outcomes.filter((o) => ['failed', 'unknown'].includes(o.state)));
         if (failures.length) options.onError?.(new Error(`合同任务失败 ${failures.length} 条，请查看失败列表`));
       })
-      .catch(options.onError ?? console.error)
+      .catch(options.onError ?? logErrorCode)
       .finally(() => {
         running = null;
       });

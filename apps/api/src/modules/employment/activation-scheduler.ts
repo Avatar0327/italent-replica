@@ -34,7 +34,7 @@ import {
   withTenant,
 } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activateDueBusinesses } from './activation-service.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
@@ -281,7 +281,7 @@ export function startEmploymentActivationScheduler(
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('定时生效间隔须为不小于 1000 的毫秒数');
   const clock = options.clock ?? (() => new Date());
-  const onError = options.onError ?? ((error: unknown) => console.error('定时生效运行失败', error));
+  const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
