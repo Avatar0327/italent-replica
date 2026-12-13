@@ -5,7 +5,7 @@ import { tenantLocalDate } from '@italent/domain';
  * Idempotency-Key，修改已有对象带 If-Match（revision）。企业设置类接口按 8 类管理员能力鉴权（06 §7.1）：
  *   身份      GET/POST /profiles、GET /profiles/:id、PUT /profiles/:id/objects/:objectCode   profile_manage
  *   用户授权  GET /grantable-profiles、GET（筛选 / 分页 / total）/POST /grants、POST /grants/:id/revoke             user_grant
- *   管理员    GET/POST /admins、GET/PUT /admins/:id                                         admin_manage
+ *   管理员    GET/POST /admins、GET/PUT /admins/:id、POST /admins/:id/revoke                 admin_manage
  *   用户管理  /users…（见 user-routes.ts）                                                  user_manage
  *   管理单元  GET /mous、GET /mous/tree、GET /mous/:id；增删改见 data-scope-routes.ts   mou_manage / other_settings
  *   许可      GET /licenses                                                                license_balance
@@ -25,7 +25,17 @@ import type { BodyLimitOverride } from '../../middleware.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { type TenantEnv, tenantOf } from '../../tenant-context.js';
 import { adminCommand as command, adminGuard as guard } from './admin-http.js';
-import { ADMIN_LIST_UNRECORDED, createAdmin, getAdmin, listAdmins, updateAdmin } from './admins.js';
+import {
+  ADMIN_LIST_UNRECORDED,
+  createAdmin,
+  createAdminGuard,
+  getAdmin,
+  listAdmins,
+  revokeAdmin,
+  revokeGuard,
+  updateAdmin,
+  updateGuard,
+} from './admins.js';
 import { registerDataScopeRoutes } from './data-scope-routes.js';
 import { objectCatalog } from './catalog.js';
 import { createGrant, GRANT_LIST_UNRECORDED, grantableProfiles, listGrants, revokeGrant } from './grants.js';
@@ -323,13 +333,43 @@ function adminRoutes(router: Router, deps: TenantRouteDeps): void {
   router.post(`${BASE}/admins`, async (c) => {
     const ctx = await guard(c, deps, 'admin_manage');
     const body = await parseBody(c, adminBody);
-    const result = await command(c, deps, ctx, { op: 'admin.create', body }, (tx, w) => createAdmin(tx, w, body), 201);
+    const result = await command(
+      c,
+      deps,
+      ctx,
+      { op: 'admin.create', body },
+      (tx, w) => createAdmin(tx, w, body),
+      201,
+      createAdminGuard(ctx, body),
+    );
     return c.json(result.body, 201);
+  });
+  router.post(`${BASE}/admins/:id/revoke`, async (c) => {
+    const ctx = await guard(c, deps, 'admin_manage');
+    const change = { adminId: idParam(c, 'id'), expectedRevision: ifMatch(c) };
+    const result = await command(
+      c,
+      deps,
+      ctx,
+      { op: 'admin.revoke', change },
+      (tx, w) => revokeAdmin(tx, w, change),
+      200,
+      revokeGuard(ctx, change.adminId),
+    );
+    return c.json(result.body);
   });
   router.put(`${BASE}/admins/:id`, async (c) => {
     const ctx = await guard(c, deps, 'admin_manage');
     const change = { adminId: idParam(c, 'id'), expectedRevision: ifMatch(c), ...(await parseBody(c, adminSetsBody)) };
-    const result = await command(c, deps, ctx, { op: 'admin.update', change }, (tx, w) => updateAdmin(tx, w, change));
+    const result = await command(
+      c,
+      deps,
+      ctx,
+      { op: 'admin.update', change },
+      (tx, w) => updateAdmin(tx, w, change),
+      200,
+      updateGuard(ctx, change),
+    );
     etag(c, (result.body as { revision: number }).revision);
     return c.json(result.body);
   });
