@@ -16,7 +16,7 @@ function uniqueLiterals(others: string) {
   });
 }
 
-it('AC-FE-JIA9a 正式生产构建把 10 个替身全部换成空壳，产物不含替身独有内容', async () => {
+it('AC-FE-JIA9a 正式生产构建把 9 个替身全部换成空壳，产物不含替身独有内容，内部员工占位列保留', async () => {
   const loaded = new Map<string, string>();
   const others: string[] = [];
   const probe: Plugin = {
@@ -47,6 +47,10 @@ it('AC-FE-JIA9a 正式生产构建把 10 个替身全部换成空壳，产物不
   for (const code of loaded.values()) expect(code).not.toMatch(/ITALENT#DEMO_STUB|import /);
   expect(loaded.get('evaluation.ts')).toMatch(/evaluationDemoStages = \[\]/);
   expect(loaded.get('self-service.ts')).toMatch(/sections: \[\],\s*widgets: \[\]/);
+  // DEC-1281：内部员工 7 个原站占位列只有列标题和宽度，不属于替身，生产构建照常保留（宽度同 F474 验收）。
+  const gaps = { loginPhone: 128, contactPhone: 128, department: 128, job: 128, employeeCode: 128, hireDate: 93 };
+  for (const [key, width] of Object.entries({ ...gaps, manager: 118 }))
+    expect(text).toMatch(new RegExp(`key:\\s*["'\`]${key}["'\`],\\s*title:[^,{}]+,\\s*width:\\s*${width}\\b`));
 });
 
 it('AC-FE-JIA9a 开发服务器仍加载替身原文', async () => {

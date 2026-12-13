@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { build } from 'vite';
@@ -80,6 +80,22 @@ it('AC-FE-JIA9a 生产构建保留普通 Worker 和非替身内联资源', async
     'production',
     'postMessage(1)',
   );
+});
+
+// DEC-1285：大小写不敏感的文件系统上，另一种目录拼写指向同一个替身文件，必须同样拒绝；
+// 大小写敏感时该路径不存在，构建失败或拿到空结果，产物同样不能出现替身原文。
+const folded = existsSync(tmpdir().toUpperCase());
+it.each([
+  ['静态导入', "import { sample } from './Demo-Stubs/approval.js'; console.log(sample)"],
+  ['eager glob', "console.log(import.meta.glob('./Demo-Stubs/approval.ts', { eager: true }))"],
+])('AC-FE-JIA9a 正式生产构建拒绝替身目录大小写变体（%s）', async (_, source) => {
+  const result = bundle('main.ts', source);
+  if (folded) return expect(result).rejects.toThrow(/禁止新增 demo-stubs 引用/);
+  const text = await result.then(
+    (out) => ('output' in out ? out.output.map((f) => (f.type === 'chunk' ? f.code : String(f.source))).join() : ''),
+    (error: Error) => error.message,
+  );
+  expect(text).not.toContain('demo-completed-transfer');
 });
 
 const legacy = "import '../demo-stubs/approval.js';";
