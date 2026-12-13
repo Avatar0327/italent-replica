@@ -1,7 +1,7 @@
 import { Button, Input, Select } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
-import { ApiError } from '../foundation/client.js';
+import { ApiError, type Command } from '../foundation/client.js';
 import { ui } from '../foundation/messages.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
@@ -94,6 +94,35 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
     if (latest.id !== id || !Number.isSafeInteger(latest.revision)) throw new Error(kernel.invalidReceipt);
     return { id, revision: Number(latest.revision), values: { employeeId: id } };
   };
+  // 首次提交与按原命令重发共用：请求体由内核保存的命令体按同一规则生成，键、版本取自同一命令（逐字节相同）。
+  const deliver = (id: string) => async (command: Command<Values>) => {
+    const receipt = await api.request<Values>(`${base}/employees/${id}/businesses`, {
+      method: 'POST',
+      command: { ...command, body: pendingBody(command.body) },
+    });
+    if (!receipt.id || receipt.employeeId !== id || !Number.isSafeInteger(receipt.revision)) return unconfirmed();
+    // employeeRevision 无查看权时缺键（context.ts trimEmploymentResponse）：在场严格核验递增，缺键回读人员版本确认。
+    const after = Object.hasOwn(receipt, 'employeeRevision')
+      ? receipt.employeeRevision
+      : (await read(id).catch(unconfirmed)).revision;
+    if (!Number.isSafeInteger(after) || Number(after) <= Number(command.revision)) return unconfirmed();
+    await refreshAfter(refresh);
+    return { id };
+  };
+  // 403：清掉命令、只保留本人填写的字段并复核权限（F-649 权限负例：403 清屏）；首次提交与重发同一处理。
+  const deny = (values: Values) => {
+    form.clear();
+    setKept(({ round }) => ({ round: round + 1, values: Object.fromEntries(typed.map((k) => [k, values[k]])) }));
+    void denied();
+  };
+  // 用户显式按原命令重发（内核只重发结果未知、本页发出过的命令，不换键、不重算请求体）；成功即关闭，再未知仍锁定。
+  const replay = async () => {
+    const state = form.peek();
+    if (!state?.businessId) return;
+    const result = await form.replay(deliver(state.businessId));
+    if (result?.status === 'done') close();
+    else if (isDenied(result?.error)) deny(result!.values);
+  };
   const queryResult = async () => {
     const result = await form.recoverResult((cmd) => queryCommandResult(api, cmd.id, async () => undefined));
     if (result?.status !== 'done') return;
@@ -114,23 +143,13 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
       businessId: id,
       baseline: {},
       editableFields: fields.map((f) => f.name),
-      async send(command) {
-        const receipt = await api.request<Values>(`${base}/employees/${id}/businesses`, {
-          method: 'POST',
-          command: { ...command, body: pendingBody(command.body) },
-        });
-        if (!receipt.id || receipt.employeeId !== id || !Number.isSafeInteger(receipt.revision)) return unconfirmed();
-        // employeeRevision 无查看权时缺键（context.ts trimEmploymentResponse）：在场严格核验递增，缺键回读人员版本确认。
-        const after = Object.hasOwn(receipt, 'employeeRevision')
-          ? receipt.employeeRevision
-          : (await read(id).catch(unconfirmed)).revision;
-        if (!Number.isSafeInteger(after) || Number(after) <= Number(command.revision)) return unconfirmed();
-        await refreshAfter(refresh);
-        return { id };
-      },
+      send: deliver(id),
     });
     if (result.status !== 'done') throw result.error ?? new Error(kernel.unknown);
   };
+  // 回查原单后才给重发（claude_fe_rules g）；刷新前 / 别页载入的命令没有请求体，只能查询结果。
+  const { state } = form;
+  const replayable = state?.status === 'unknown' && !!state.latest && !state.restored && !state.reading;
   return (
     <FormOverlay
       key={kept.round}
@@ -142,6 +161,13 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
       title={m.add}
       recordKey={collection}
       onClose={close}
+      footerExtra={
+        replayable && (
+          <Button disabled={gate !== 'open'} onClick={() => void replay()}>
+            {m.replay}
+          </Button>
+        )
+      }
       groups={[{ title: m.entryInfo, fields }]}
       submission={{
         ...form,
@@ -151,14 +177,7 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
       }}
       onSubmit={(values) =>
         submit(values).catch((error: unknown) => {
-          if (isDenied(error)) {
-            form.clear();
-            setKept(({ round }) => ({
-              round: round + 1,
-              values: Object.fromEntries(typed.map((k) => [k, values[k]])),
-            }));
-            void denied();
-          }
+          if (isDenied(error)) deny(values);
           throw error;
         })
       }
