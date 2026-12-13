@@ -3,29 +3,39 @@ import { expect, test } from './fixtures.js';
 import { capture, choose, item, named, pickDate, save } from './contracts-fixtures.js';
 import { departmentId, entryId, objectGrant, personId, setupEntries } from './entry-fixtures.js';
 
-async function prepare(page: Page, url: string) {
+const otherId = '71000000-0000-4000-8000-000000000009';
+async function prepare(page: Page, url: string, listed = false) {
   const state = await setupEntries(page, url);
-  state.removed = true;
+  state.removed = !listed;
+  const checked: string[] = [];
   await page.route('**/permission/me/objects/*', (route) => {
+    checked.push(route.request().url());
     const grant = objectGrant(new URL(route.request().url()).pathname.split('/').at(-1)!);
     grant.buttons.push({ buttonCode: 'Employment.Create', level: 'detail' });
     grant.editableFields = [...grant.editableFields, 'kind', 'mode'];
     grant.viewableFields.push('mode', 'collectionStatus', 'materialStatus', 'status', 'required');
     return route.fulfill({ json: grant });
   });
-  const employee = { id: personId, name: state.row.name, revision: 8 };
-  await page.route('**/employment/employees?*', (r) => r.fulfill({ json: { items: [employee] } }));
-  await page.route('**/employment/employees/' + personId, (r) => r.fulfill({ json: employee }));
+  const people = [
+    { id: personId, name: state.row.name, revision: 8 },
+    { id: otherId, name: '合成入职乙', revision: 2 },
+  ];
+  const find = (url: string) => people.find((p) => url.includes(p.id))!;
+  await page.route('**/employment/employees?*', (r) => r.fulfill({ json: { items: people } }));
+  await page.route('**/employment/employees/*', (r) => r.fulfill({ json: find(r.request().url()) }));
   const department = { id: departmentId, name: '合成部门', children: [] };
   await page.route('**/org/organizations/tree**', (r) => r.fulfill({ json: { roots: [department] } }));
   const replies: number[] = [];
   await page.route('**/employees/*/businesses', (route) => {
     capture(state.writes, route.request());
     const status = replies.shift() ?? 201;
-    if (status === 409) employee.revision++;
+    const who = find(route.request().url());
+    if (status === 409) who.revision++;
+    if (status === 403) state.removed = true;
     if (status === 201) {
       state.removed = false;
-      return route.fulfill({ status, json: { id: entryId, employeeId: personId, revision: 1, employeeRevision: 10 } });
+      const employeeRevision = state.hidden.includes('employeeRevision') ? undefined : ++who.revision;
+      return route.fulfill({ status, json: { id: entryId, employeeId: who.id, revision: 1, employeeRevision } });
     }
     const code = status === 409 ? 'REVISION_CONFLICT' : 'FORBIDDEN';
     const details = { fieldErrors: { loginEmail: ['不可披露字段'] } };
@@ -34,23 +44,29 @@ async function prepare(page: Page, url: string) {
   await page.reload();
   const button = (label: string) => page.getByRole('button', named(label));
   await expect(button('添加待入职')).toBeVisible();
+  if (listed) await page.getByRole('row').filter({ hasText: state.row.name }).getByRole('checkbox').check();
   await button('添加待入职').click();
   const dialog = page.getByRole('dialog');
-  await choose(dialog, '人员', employee.name);
+  const person = (name = state.row.name) => choose(dialog, '人员', name);
+  const refs = async () => {
+    await person();
+    await item(dialog, '待入职部门').locator('.ant-select-selector').click();
+    await page.getByText(department.name, { exact: true }).click();
+  };
+  await refs();
   await pickDate(dialog, '计划入职日期', '2026-10-15');
-  await item(dialog, '待入职部门').locator('.ant-select-selector').click();
-  await page.getByText(department.name, { exact: true }).click();
   await choose(dialog, '雇佣关系', '内部员工');
   await item(dialog, '登录邮箱').getByRole('textbox').fill('entry@example.com');
-  return { ...state, replies, dialog, button, submit: dialog.getByRole('button', save) };
+  return { ...state, state, checked, replies, dialog, button, person, refs, submit: dialog.getByRole('button', save) };
 }
 
 test('F-649b 拒权不回显详情，冲突核对后显式提交，刷新后按状态查到', async ({ page, baseURL }) => {
-  const { replies, dialog, submit, button, row, writes, reads } = await prepare(page, baseURL!);
+  const { replies, dialog, submit, button, row, writes, reads, refs } = await prepare(page, baseURL!);
   replies.push(403, 409);
   await submit.click();
   await expect(dialog.getByText('暂无访问权限')).toBeVisible();
   await expect(page.getByText(/不可披露/)).toHaveCount(0);
+  await refs();
   await submit.click();
   await button('重读最新版本').click();
   await button('已核对差异，继续编辑').click();
@@ -82,6 +98,76 @@ test('F-649b 结果未知时锁定，按原命令查询确认失败后由用户�
   await submit.click();
   await expect(page.getByRole('row').filter({ hasText: row.name })).toBeVisible();
   expect(writes.map((w) => w.command)).toEqual([commandId, expect.not.stringMatching(commandId)]);
+});
+
+test('F-649b 列表有数据时撤权：403 后清掉旧列表、选择与人员引用，重新核验权限后再读', async ({ page, baseURL }) => {
+  const { replies, dialog, submit, row, reads, checked } = await prepare(page, baseURL!, true);
+  replies.push(403);
+  const [readsBefore, checksBefore] = [reads.length, checked.length];
+  await submit.click();
+  await expect(dialog.getByText('暂无访问权限')).toBeVisible();
+  await expect.poll(() => checked.length).toBeGreaterThan(checksBefore);
+  await expect.poll(() => reads.filter((r) => r.includes('pending-entries')).length).toBeGreaterThan(0);
+  expect(reads.length).toBeGreaterThan(readsBefore);
+  await expect(page.getByText(row.name)).toHaveCount(0);
+  await expect(page.getByText(/不可披露/)).toHaveCount(0);
+  await expect(page.locator('.ant-checkbox-checked')).toHaveCount(0);
+  await expect(item(dialog, '登录邮箱').getByRole('textbox')).toHaveValue('entry@example.com');
+});
+
+test('F-649b 冲突核对后改选人员，按新人员自己的版本提交', async ({ page, baseURL }) => {
+  const { replies, submit, button, writes, person } = await prepare(page, baseURL!);
+  replies.push(409);
+  await submit.click();
+  await button('重读最新版本').click();
+  await button('已核对差异，继续编辑').click();
+  await person('合成入职乙');
+  await submit.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes.map((w) => [w.path.split('/').at(-2), w.revision])).toEqual([
+    [personId, '8'],
+    [otherId, '2'],
+  ]);
+});
+
+test('F-649b 提交前读不到人员版本：提示尚未发送命令，不发创建', async ({ page, baseURL }) => {
+  const { submit, dialog, writes } = await prepare(page, baseURL!);
+  await page.route('**/employment/employees/' + personId, (r) => r.fulfill({ json: { id: personId, name: 'x' } }));
+  await submit.click();
+  await expect(dialog.getByText(/尚未发送命令/)).toBeVisible();
+  await expect(dialog.getByText(/结果尚未确认/)).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
+test('F-649b 成功回执裁剪人员版本时回读确认，只创建一次并刷新', async ({ page, baseURL }) => {
+  const { submit, dialog, writes, row, hidden } = await prepare(page, baseURL!);
+  hidden.push('employeeRevision');
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('row').filter({ hasText: row.name })).toBeVisible();
+  expect(writes).toHaveLength(1);
+});
+
+test('F-649b 查询确认成功后到刷新关闭前不能再次提交', async ({ page, baseURL }) => {
+  const { replies, submit, button, writes, dialog, state } = await prepare(page, baseURL!);
+  replies.push(503);
+  await submit.click();
+  const commandId = writes[0]!.command!;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/pending-entries?*', async (r) => {
+    await gate;
+    await r.fallback();
+  });
+  await page.route(`**/commands/${commandId}/result`, (r) => r.fulfill({ json: { commandId, status: 'succeeded' } }));
+  state.removed = false;
+  const listing = page.waitForRequest(/pending-entries\?/);
+  await button('查询结果').click();
+  await listing;
+  await submit.click({ timeout: 1500 }).catch(() => {});
+  release();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toHaveLength(1);
 });
 
 test('F-649b 未知时重开仍锁定，回查后原命令重放，确认失败后换键重提', async ({ page, baseURL }) => {

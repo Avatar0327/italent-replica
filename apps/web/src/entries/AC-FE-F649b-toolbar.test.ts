@@ -16,6 +16,16 @@ vi.mock('../foundation/Permissions.js', () => ({
 it('F-649b 工具栏同时要求新增操作、按钮、选人及实际写入字段权限', () => {
   const render = () => renderToStaticMarkup(createElement(EntriesPage));
   expect(render()).toContain('添加待入职');
-  const fields = ['name', 'employeeId', 'kind', 'mode', 'departmentId', 'employType', 'effectiveDate'];
+  const fields = [
+    'id',
+    'revision',
+    'name',
+    'employeeId',
+    'kind',
+    'mode',
+    'departmentId',
+    'employType',
+    'effectiveDate',
+  ];
   for (omitted of ['create', 'Employment.Create', ...fields]) expect(render()).not.toContain('添加待入职');
 });
