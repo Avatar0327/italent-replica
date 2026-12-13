@@ -102,7 +102,8 @@ describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）'
     const [state] = rows(
       await handle.db.execute(sql`
       SELECT to_regclass('f648_relation.test_confirmation_read') IS NOT NULL AS probe_sequence,
-        pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) LIKE '%nextval%' AS probe_function,
+        pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) LIKE '%nextval%'
+          AS probe_function,
         (SELECT tgenabled FROM pg_trigger WHERE tgname = 'f648_source_org') AS source_trigger
     `),
     );
