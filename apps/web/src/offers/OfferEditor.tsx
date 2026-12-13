@@ -3,13 +3,14 @@ import { Input, InputNumber, Radio, message } from 'antd';
 import { useState } from 'react';
 import { RefSelect, refPaths as refs } from '../contracts/references.js';
 import { FormOverlay } from '../foundation/FormOverlay.js';
-import { ApiError } from '../foundation/client.js';
+import { ApiError, type ApiClient } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
 import { useConflictCommand, type Sending } from '../foundation/forms/ConflictCommands.js';
-import { queryCommandResult } from '../foundation/forms/command-result.js';
+import { queryCommandResult, type CommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
+import type { CommandForm } from '../foundation/forms/useCommandForm.js';
 import { ui } from '../foundation/messages.js';
 import { refPaths } from '../part-time/references.js';
 import { useRead } from '../part-time/useRead.js';
@@ -67,8 +68,10 @@ export function useOfferEditor(refresh: () => void) {
     detail.refresh();
     refresh();
   };
+  const { update } = useOfferAccess();
   const row = detail.data;
-  const invalid = target && row && !matches(row, target);
+  // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
+  const invalid = target && row && (!matches(row, target) || !update);
   const blocked = (denied || invalid || !!detail.error) && (
     <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={close} retry={close} />
   );
@@ -115,32 +118,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
     return { id };
   };
   async function queryResult() {
-    const result = await cmd.form.recoverResult((sent) =>
-      queryCommandResult(api, sent.id, async (r) => {
-        const key = r.businessId;
-        if (
-          !key ||
-          r.commandType !== 'PUT /api/tenant/offers/:id' ||
-          !r.revision ||
-          r.revision < 1 ||
-          (key === id && r.revision <= sent.revision!)
-        )
-          throw new Error(messages.invalidReceipt);
-        const saved = await api.request<OfferRow>(path(key));
-        if (
-          saved.id !== key ||
-          !Number.isSafeInteger(saved.revision) ||
-          Number(saved.revision) < r.revision ||
-          (key !== id && saved.copiedFromOfferId !== id)
-        )
-          throw new Error(messages.invalidReceipt);
-        return key;
-      }).catch(guard),
-    );
-    if (result?.status === 'done') {
-      cmd.form.clear();
-      close();
-    }
+    if ((await recover(cmd.form, api, id, deny))?.status === 'done') close();
   }
   const title = sync ? actions.sync : actions.edit;
   return (
@@ -160,6 +138,48 @@ function OfferEditor({ target, row, close, deny }: Props) {
       }
     />
   );
+}
+
+/**
+ * 按原命令查询结果。回查确认 403、读回时已无权或已出范围（403 / 404）都清屏；
+ * 命令摘要 404 由 queryCommandResult 判为待确认，不在此列。
+ */
+async function recover(form: CommandForm, api: ApiClient, id: string, deny: () => void) {
+  let lost = false;
+  const result = await form.recoverResult(async (sent) => {
+    const verdict = await queryCommandResult(api, sent.id, (r) => confirmSaved(api, id, sent.revision!, r)).catch(
+      (e: unknown) => {
+        lost = ['forbidden', 'not-found'].includes(errorKind(e));
+        throw e;
+      },
+    );
+    lost = verdict.status === 'failed' && verdict.httpStatus === 403;
+    return verdict;
+  });
+  if (result?.status === 'done' || lost) form.clear();
+  if (lost) deny();
+  return result;
+}
+
+async function confirmSaved(api: ApiClient, id: string, revision: number, r: CommandResult) {
+  const key = r.businessId;
+  if (
+    !key ||
+    r.commandType !== 'PUT /api/tenant/offers/:id' ||
+    !r.revision ||
+    r.revision < 1 ||
+    (key === id && r.revision <= revision)
+  )
+    throw new Error(messages.invalidReceipt);
+  const saved = await api.request<OfferRow>(path(key));
+  if (
+    saved.id !== key ||
+    !Number.isSafeInteger(saved.revision) ||
+    Number(saved.revision) < r.revision ||
+    (key !== id && saved.copiedFromOfferId !== id)
+  )
+    throw new Error(messages.invalidReceipt);
+  return key;
 }
 
 // 编辑时并入在途批量审批的并发 409 同版本冲突：先重读详情和权限再人工重提，不能沿旧版本直接重提。
