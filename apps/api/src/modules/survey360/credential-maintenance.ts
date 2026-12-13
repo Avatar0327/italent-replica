@@ -11,6 +11,7 @@
  * 进程在第 2、3 步之间崩溃：明文只在内存里，库里仍是 pending，认领过期后下一轮重领生成新值，不会出现两组凭据。
  * outbox 的 sealed 清理不在这里，归 F-077。
  */
+import { logErrorCode } from '../../errors.js';
 import { type Db, pgErrorCode, sql, survey360Links, survey360Outbox, type Tx, withTenant } from '@italent/db';
 import { and, eq } from '@italent/db';
 import { credentialConfig, type CredentialConfig } from './credential-config.js';
@@ -80,8 +81,11 @@ const affected = (result: unknown): number => {
   return r.count ?? r.rowCount ?? r.affectedRows ?? 0;
 };
 
-const defaultWarn = (message: string, data: Record<string, unknown>) =>
-  console.warn(JSON.stringify({ level: 'warn', message, ...data }));
+const defaultWarn = (message: string, data: Record<string, unknown>) => {
+  // F-704：发放失败可能发生在 outbox 写回阶段，链接标识只交给受控的维护钩子。
+  const fields = message === 'survey360.credential.pending_stale' ? { count: data['count'] } : { code: data['code'] };
+  console.warn(JSON.stringify({ level: 'warn', message, ...fields }));
+};
 
 async function claim(
   tenantId: string,
@@ -367,7 +371,7 @@ export function startCredentialMaintenanceScheduler(
   const intervalMs = options.intervalMs ?? 60_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('凭据维护间隔须为不小于 1000 的毫秒数');
-  const onError = options.onError ?? ((error: unknown) => console.error('凭据维护任务运行失败', error));
+  const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;

@@ -7,7 +7,7 @@
 import './support/exit-gate-enforced.js';
 import { createUser } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   drainExitImports,
   installExitImportTestHooks,
@@ -109,14 +109,22 @@ describe('AC-DM-30-F493-11 系统故障：重试与连续 5 次后的终态', ()
     }
 
     await expireLease(x);
-    await drainExitImports(db, x.tenantId).catch(() => undefined); // 第 5 次：终态
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await drainExitImports(db, x.tenantId); // 第 5 次：终态
+      expect(log.mock.calls).toEqual([
+        [JSON.stringify({ type: 'employment.exit-import.batch-failed', code: 'SYSTEM_ERROR' })],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
     expect(await x.batchOf(batchId)).toMatchObject({
       status: 'failed',
       attempts: 5,
       created_count: 1,
       error_row_count: 2,
       error_count: 2,
-      last_error: expect.any(String),
+      last_error: 'Error',
     });
     const done = await leaseOf(x, batchId);
     expect(done.finished_at).not.toBeNull();
