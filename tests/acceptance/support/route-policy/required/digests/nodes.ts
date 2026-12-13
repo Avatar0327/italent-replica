@@ -5864,7 +5864,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/offer/context.ts#runDictionaryWrite': ['7b25cec2c260', 'f8f96c185984'],
   'apps/api/src/modules/offer/context.ts#runOfferWrite': ['c5fa38f5258f', '05bc4bad0c7a'],
   'apps/api/src/modules/offer/context.ts#trimOffer': ['867537a932bc', '8ac595fe4742'],
-  'apps/api/src/modules/offer/context.ts#trimOfferForEditing': ['fc07686fe4eb', '5dad9b80dafa'],
+  'apps/api/src/modules/offer/context.ts#trimOfferForEditing': ['0acf788b5447', '5dad9b80dafa'],
   'apps/api/src/modules/offer/dictionaries.ts#OFFER_DICTIONARY_AUDIT': ['eb9bd34d60f4', 'e3b0c44298fc'],
   'apps/api/src/modules/offer/dictionaries.ts#OFFER_DICTIONARY_LIMIT': ['cb5d29b78317', 'e3b0c44298fc'],
   'apps/api/src/modules/offer/dictionaries.ts#atLimit': ['3cd19b048b64', '4b9c0f24a9df'],

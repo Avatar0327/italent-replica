@@ -626,7 +626,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
         'failed 409': () => summary(null, 0, { status: 'failed', httpStatus: 409, revision: null }),
         not_executed: () => summary(null, 0, { status: 'not_executed', commandType: null, ...rollback }),
         成功: () => summary(row.id, 8),
-      }[mode];
+      }[mode]!;
       await act(async () => deliver(late()));
       expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
       expect(allText().includes(forms.resultFailed)).toBe(mode === 'failed 409');

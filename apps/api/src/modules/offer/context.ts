@@ -181,15 +181,15 @@ export async function trimOffer(deps: TenantRouteDeps, ctx: OfferContext, body: 
 }
 
 /**
- * 编辑上下文的字段裁剪：同 trimOffer，另外在行上有可办理动作时保留 revision。revision 是编辑 / 保存必须带的版本号
+ * 编辑上下文的字段裁剪：同 trimOffer，另外保留 revision。revision 是编辑 / 保存与回查核对必须带的版本号
  * （DEC-980：操作所需的 revision 由上下文接口提供），调用方已在路由里过了对象编辑权与实体写范围；普通详情仍按字段权裁剪。
+ * 不看行操作是否为空（DEC-1289）：行操作随业务状态变化（如实习 Offer 保存后重新进入审批），不代表编辑授权。
  */
 export async function trimOfferForEditing(deps: TenantRouteDeps, ctx: OfferContext, body: unknown) {
   const trimmed = await trimOffer(deps, ctx, body);
-  const source = body as { revision?: number; rowActions?: OfferRowActions } | null;
-  const actions = source?.rowActions;
-  if (!actions || !(actions.primary.length || actions.menu.length) || source?.revision === undefined) return trimmed;
-  return { ...(trimmed as Record<string, unknown>), revision: source.revision };
+  const revision = (body as { revision?: number } | null)?.revision;
+  if (revision === undefined) return trimmed;
+  return { ...(trimmed as Record<string, unknown>), revision };
 }
 
 /** 名称只随裁剪后仍可见的 ID 返回，不能通过单独授予派生字段名绕过 ID 字段权。 */

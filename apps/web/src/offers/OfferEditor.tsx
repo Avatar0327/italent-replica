@@ -66,15 +66,25 @@ export function useOfferEditor(refresh: () => void) {
   const [target, setTarget] = useState<Target>();
   const [denied, deny] = useState(false);
   const [pending, setPending] = useState<string[]>([]);
+  // 迟到拒权后已失权的 Offer：只隔离它的列表行与详情，不刷新整个列表（刷新会卸掉 B 的表单）。重新读列表时清空。
+  const [lost, setLost] = useState<string[]>([]);
+  // 列表回查确认的失败 / 未执行结果，按原命令 ID 存在这里：发起查询的状态条可能已随同单重开卸载（r4）。
+  const [settled, setSettled] = useState<Record<string, { id: string; state: Settled }>>({});
   const current = useRef(target);
   current.current = target;
   // 实例令牌：每次打开抽屉、每次从列表发起查询各发一个。异步回调落地前核对令牌，
   // 不属于当前实例的结果只处理它自己的命令，不关闭、刷新或清掉后开的表单。
   const live = useRef<object>(undefined);
   const detail = useRead<OfferRow>(target ? editPath(target.id) : null);
+  const reload = () => {
+    setLost([]);
+    refresh();
+  };
   const open = (next: Target) => {
     const instance = { ...next };
     live.current = instance;
+    // 重开即在表单里看到该单当前命令的状态，旧的列表结果不再显示（之后的新命令有自己的结果）。
+    setSettled((all) => Object.fromEntries(Object.entries(all).filter(([, each]) => each.id !== next.id)));
     setTarget(instance);
   };
   const reset = () => {
@@ -83,7 +93,7 @@ export function useOfferEditor(refresh: () => void) {
     deny(false);
     // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
     detail.refresh();
-    refresh();
+    reload();
   };
   const bind = (instance?: Target) => ({
     close(unknown?: boolean) {
@@ -97,17 +107,23 @@ export function useOfferEditor(refresh: () => void) {
   });
   // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
   // 失权后移出 A 的列表待确认条：读回 404 时内核仍钉着该命令（不能 clear），但用户已无权回查这张单。
-  const claim = (id: string) => {
+  // 拒权分两种对象判断：当前实例（或同单重开的表单）整屏清掉；开着别的单时只隔离 A 的行，B 的草稿不动。
+  const claim = (id: string, commandId?: string) => {
     const token = {};
     if (!current.current) live.current = token;
     return {
       deny() {
         setPending((ids) => ids.filter((each) => each !== id));
-        if (live.current === token) deny(true);
-        else if (!current.current) refresh();
+        const opened = current.current;
+        if (live.current === token || opened?.id === id) deny(true);
+        else if (opened) setLost((ids) => [...ids, id]);
+        else reload();
       },
       done() {
-        if (!current.current) refresh();
+        if (!current.current) reload();
+      },
+      settle(state: Settled) {
+        if (commandId) setSettled((all) => ({ ...all, [commandId]: { id, state } }));
       },
     };
   };
@@ -129,26 +145,30 @@ export function useOfferEditor(refresh: () => void) {
   // 同一 Offer 重开时，表单里已经有这条命令的状态条，列表上不再重复显示。
   const results = pending
     .filter((id) => id !== target?.id)
-    .map((id) => <PendingResult key={id} id={id} claim={claim} />);
-  return { open, blocked, form, pending: results };
+    .map((id) => {
+      const result = Object.values(settled).find((each) => each.id === id)?.state;
+      return <PendingResult key={id} id={id} claim={claim} settled={result} />;
+    });
+  return { open, blocked, form, pending: results, lost };
 }
 
-type Outcome = { deny(): void; done(): void };
+type Outcome = { deny(): void; done(): void; settle(state: Settled): void };
 type Settled = NonNullable<Awaited<ReturnType<typeof recover>>>;
+type PendingProps = { id: string; claim(id: string, commandId?: string): Outcome; settled?: Settled };
 // 关闭后原单可能进入审批或失效，行上不再有编辑入口；挂起命令的只读回查不能跟着消失。
-function PendingResult({ id, claim }: { id: string; claim(id: string): Outcome }) {
+function PendingResult({ id, claim, settled }: PendingProps) {
   const api = useApiClient();
   const slot = slotKey(apiRoot, id);
   const form = usePinnedCommand([slot], slot);
-  const [failed, fail] = useState<Settled>();
-  // 回查确认失败或未执行：内核落定后放开恢复槽，这里留住结果显示在列表上，和成功（提示后消失）区分；不给重提入口。
-  if (failed) return <CommandStatus submission={{ ...form, state: failed }} />;
+  // 回查确认失败或未执行：内核落定后放开恢复槽，结果由 useOfferEditor 留住显示在列表上，和成功（提示后消失）区分；
+  // 不给重提入口。
+  if (settled) return <CommandStatus submission={{ ...form, state: settled }} />;
   if (form.status !== 'unknown') return null;
   const queryResult = async () => {
-    const outcome = claim(id);
+    const outcome = claim(id, form.peek()?.command?.id);
     const result = await recover(form, api, id, outcome.deny);
     if (result?.status === 'done') outcome.done();
-    if (result?.status === 'rejected') fail(result);
+    if (result?.status === 'rejected') outcome.settle(result);
   };
   return <CommandStatus submission={{ ...form, queryResult }} />;
 }

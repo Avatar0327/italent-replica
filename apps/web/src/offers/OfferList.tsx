@@ -62,7 +62,9 @@ function OfferListReader() {
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
   const editor = useOfferEditor(result.refresh);
   if (editor.blocked) return editor.blocked;
-  const rows = result.data?.items ?? [];
+  // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
+  const shown = (id?: string) => !!id && !editor.lost.includes(id);
+  const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
   const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
@@ -123,8 +125,8 @@ function OfferListReader() {
         )}
       </section>
       {ready && editor.form}
-      {sign && <SourceSignDialog source={{ kind: 'offer', id: sign }} onClose={() => setSign(undefined)} />}
-      {detail && <OfferDetail key={detail} id={detail} close={() => setDetail(undefined)} />}
+      {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
+      {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
   );
 }
