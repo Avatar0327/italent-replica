@@ -27,6 +27,36 @@ const failure = Object.assign(new Error(`Failed query: select $1, params: ${samp
 });
 const broken = (error: unknown) => ({ transaction: vi.fn().mockRejectedValue(error) }) as unknown as Db;
 
+// 定时生效调度器在 broken 库下的失败告警行：任务、租户为空（平台扫描未取得租户）、固定错误码、计数未知
+const expectedFailureLine = {
+  level: 'error',
+  event: 'job.failure',
+  job: 'employment.activation',
+  tenantId: null,
+  code: 'INTERNAL_ERROR',
+  count: null,
+};
+function isExpectedFailureLine(args: unknown[]): boolean {
+  if (args.length !== 1 || typeof args[0] !== 'string') return false;
+  try {
+    return JSON.stringify(JSON.parse(args[0])) === JSON.stringify(expectedFailureLine);
+  } catch {
+    return false;
+  }
+}
+
+it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全匹配', () => {
+  const line = JSON.stringify(expectedFailureLine);
+  expect(isExpectedFailureLine([line])).toBe(true);
+  expect(isExpectedFailureLine([JSON.stringify({ ...expectedFailureLine, sql: sample })])).toBe(false);
+  expect(isExpectedFailureLine([JSON.stringify({ ...expectedFailureLine, job: 'employment.exit-account' })])).toBe(
+    false,
+  );
+  expect(isExpectedFailureLine([line, new Error(sample)])).toBe(false);
+  expect(isExpectedFailureLine([line, sample])).toBe(false);
+  expect(isExpectedFailureLine([sample])).toBe(false);
+});
+
 const schedulers = [
   startAuditRetentionScheduler,
   startAttachmentCleanupScheduler,
@@ -48,10 +78,10 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await start(broken(failure)).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
-    // 失败告警（DEC-1259）另写一行结构化 job.failure，只含任务、租户、错误码、计数；这里核对它不带样本值
-    const alerts = log.mock.calls.filter(([line]) => String(line).includes('"event":"job.failure"'));
-    for (const args of alerts) expect(JSON.stringify(args)).not.toContain(sample.slice(0, 8));
-    for (const args of log.mock.calls.filter((call) => !alerts.includes(call))) expect(args).toEqual(['42501']);
+    // 只有定时生效调度器（DEC-1259 失败告警）允许额外一行结构化 job.failure：单参数、字段与取值完全匹配；
+    // 其余调度器和其余日志一律只许 ['42501']
+    const allowed = start === startEmploymentActivationScheduler ? isExpectedFailureLine : () => false;
+    for (const args of log.mock.calls.filter((call) => !allowed(call))) expect(args).toEqual(['42501']);
   },
 );
 

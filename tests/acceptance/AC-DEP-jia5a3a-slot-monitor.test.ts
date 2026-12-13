@@ -11,7 +11,6 @@ import {
 } from '../../apps/api/src/modules/employment/slot-monitor.js';
 
 const testDb = useTestDb();
-const job = 'employment.test-slot';
 let a: string;
 let b: string;
 beforeEach(async () => {
@@ -30,6 +29,7 @@ function setup() {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   const onError = vi.fn();
   const monitor = createJobFailureMonitor(testDb().db);
+  const job = `employment.test-slot-${randomUUID()}`; // 平台级计数按任务名存，每个用例独立一份
   const slot = (body: (fail: TenantErrorSink) => Promise<SlotOutcome>) =>
     monitoredSlot(testDb().db, monitor, job, onError, body);
   const seen = () => log.mock.calls.map(([line]) => JSON.parse(line as string));
@@ -95,5 +95,29 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       [a, 2],
     ]);
     expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('平台级失败：成功槽复位平台计数，失败 / 成功交替五轮计数为 1、1、1 且无 alert', async () => {
+    const { slot, counts } = setup();
+    const platformFail = (fail: TenantErrorSink) => fail(boom);
+    for (const ok of [false, true, false, true, false])
+      await slot(async (fail) => (ok ? undefined : platformFail(fail)));
+    expect(counts()).toEqual([
+      [null, 1],
+      [null, 1],
+      [null, 1],
+    ]);
+    expect(counts('alert')).toEqual([]);
+  });
+
+  it('partial 与平台失败的槽不复位平台计数', async () => {
+    const { slot, counts } = setup();
+    await slot(async (fail) => fail(boom));
+    await slot(async () => 'partial');
+    await slot(async (fail) => fail(boom));
+    expect(counts()).toEqual([
+      [null, 1],
+      [null, 2],
+    ]);
   });
 });
