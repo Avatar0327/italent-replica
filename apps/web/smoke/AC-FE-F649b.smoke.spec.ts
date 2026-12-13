@@ -293,7 +293,6 @@ test('F-649b 查询确认成功后到刷新关闭前不能再次提交', async (
 });
 
 test('F-649b 未知时重开仍锁定，回查后原命令重放，确认失败后换键重提', async ({ page, baseURL }) => {
-  test.skip(true, 'F-649b-b2 实现');
   const { replies, submit, button, writes, row } = await prepare(page, baseURL!);
   replies.push(503, 503);
   await submit.click();
