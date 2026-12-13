@@ -222,3 +222,33 @@ for (const when of ['复核中', '材料权限 503', '材料权限断网', '复�
     await expect(page.getByRole('combobox', { name: '信息采集状态' })).toHaveCount(0);
   });
 }
+
+for (const refresh of ['返回旧行', '失败'] as const) {
+  test(`F-649a2 删除成功后刷新${refresh}，同一行不能再发删除`, async ({ page, baseURL }) => {
+    const { row } = await entries(page, baseURL!);
+    await page.getByRole('tab', { name: '已取消入职' }).click();
+    const remove = page.getByRole('button', { name: '删除人员', exact: true });
+    await expect(remove).toBeEnabled();
+    const deletes: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'DELETE') deletes.push(request.url());
+    });
+    const held: Route[] = [];
+    await page.route('**/pending-entries?*', (route) => {
+      held.push(route);
+    });
+    await remove.click();
+    await page.getByRole('button', { name: '是', exact: true }).click();
+    await expect(page.getByText('操作成功', { exact: true })).toBeVisible();
+    await expect.poll(() => held.length).toBe(1);
+    await expect.poll(() => deletes.length).toBe(1);
+    await expect(remove).toHaveCount(0);
+    if (refresh === '失败') await held[0]!.fulfill({ status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE' } } });
+    else await held[0]!.fulfill({ json: { items: [{ ...row, name: '刷新旧行' }] } });
+    await (await held[0]!.request().response())!.finished();
+    if (refresh === '失败') await expect(page.getByRole('button', { name: '重新加载' })).toBeVisible();
+    await expect(page.getByText('刷新旧行')).toHaveCount(0);
+    await expect(remove).toHaveCount(0);
+    expect(deletes).toHaveLength(1);
+  });
+}
