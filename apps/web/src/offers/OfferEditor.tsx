@@ -3,6 +3,7 @@ import { Input, InputNumber, Radio, message } from 'antd';
 import { useState } from 'react';
 import { RefSelect, refPaths as refs } from '../contracts/references.js';
 import { FormOverlay } from '../foundation/FormOverlay.js';
+import { ApiError } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
@@ -109,7 +110,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
   if (sync) names.push('syncPendingEntry');
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
-    const result = await api.request<OfferRow>(path(id), { method: 'PUT', command }).catch(guard);
+    const result = await api.request<OfferRow>(path(id), { method: 'PUT', command }).catch(concurrent).catch(guard);
     checkReceipt(result, id, command.revision!);
     return { id };
   };
@@ -159,6 +160,13 @@ function OfferEditor({ target, row, close, deny }: Props) {
       }
     />
   );
+}
+
+// 编辑时并入在途批量审批的并发 409 同版本冲突：先重读详情和权限再人工重提，不能沿旧版本直接重提。
+function concurrent(e: unknown): never {
+  if (e instanceof ApiError && e.status === 409 && e.reason === 'OFFER_CONCURRENT_CONFLICT')
+    throw new ApiError(409, 'REVISION_CONFLICT', 'refresh', ui.refresh);
+  throw e;
 }
 
 // 写回执的 id / revision 可能被裁剪。没有可核对的版本就保持未知，走本人命令查询。
