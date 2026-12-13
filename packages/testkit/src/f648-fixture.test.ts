@@ -87,3 +87,35 @@ describe('DEC-1236 / DEC-1256：PG 与 PGlite 确认关系夹具', () => {
     await expect(check()).rejects.toThrow('请使用 useTestDb');
   });
 });
+
+// r11 / DEC-1295：F-648 专用探针默认关。无关用例的普通会话不装执行器钩子，也不建读探针。
+describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）', () => {
+  const database = useTestDb({ confirmationRelations: true });
+  const unrelatedRegisteredFile = 'AC-TRF-65-same-value';
+
+  it('登记的无关用例只推迟维护，不建读探针序列、不替换读函数、也没有收尾检查', async () => {
+    const handle = database();
+    const check = await prepareConfirmationRelations(handle, () => acceptanceFile(unrelatedRegisteredFile));
+    const [state] = rows(
+      await handle.db.execute(sql`
+      SELECT to_regclass('f648_relation.test_confirmation_read') IS NOT NULL AS probe_sequence,
+        pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) LIKE '%nextval%' AS probe_function,
+        (SELECT tgenabled FROM pg_trigger WHERE tgname = 'f648_source_org') AS source_trigger
+    `),
+    );
+    expect(state).toEqual({ probe_sequence: false, probe_function: false, source_trigger: 'D' });
+    expect(check).toBeUndefined();
+  });
+});
+
+describe.skipIf(testDbMode() !== 'pg')('F-648 探针默认关闭：普通会话不预载 auto_explain', () => {
+  const database = useTestDb({ confirmationRelations: true });
+  it('普通会话没有加载 auto_explain 执行器钩子', async () => {
+    const [session] = rows(
+      await database().db.execute(sql`
+      SELECT current_setting('auto_explain.log_min_duration', true) IS NULL AS not_loaded
+    `),
+    );
+    expect(session).toEqual({ not_loaded: true });
+  });
+});
