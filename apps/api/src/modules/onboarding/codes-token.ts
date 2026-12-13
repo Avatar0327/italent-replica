@@ -24,6 +24,16 @@ function decodeKey(name: string, text: string | undefined): Buffer | null {
   return key;
 }
 
+/** 只用于 _PREVIOUS：Node 的 base64 解码会忽略标点，故要求规范写法（重新编码须与原文一致）且恰为 32 字节。 */
+function decodePreviousKey(name: string, text: string | undefined): Buffer | null {
+  const trimmed = text?.trim();
+  if (!trimmed) return null;
+  const key = Buffer.from(trimmed, 'base64');
+  if (key.length !== KEY_BYTES || key.toString('base64') !== trimmed)
+    throw new Error(`${name} 须为 base64 编码的 32 字节`);
+  return key;
+}
+
 type Env = Readonly<Record<string, string | undefined>>;
 type Domain = 'locator' | 'seal' | 'add-auth';
 
@@ -45,7 +55,7 @@ const subkey = (domain: Domain): Buffer | null => {
 /** 读取候选：新密钥在前，旧密钥（轮换期）在后；只有已配置新密钥或开发 / 测试环境才有旧密钥可言。 */
 const readKeys = (domain: Domain): Buffer[] => {
   const current = subkey(domain);
-  const previous = decodeKey('ONBOARDING_CODE_KEY_PREVIOUS', process.env.ONBOARDING_CODE_KEY_PREVIOUS);
+  const previous = decodePreviousKey('ONBOARDING_CODE_KEY_PREVIOUS', process.env.ONBOARDING_CODE_KEY_PREVIOUS);
   return current ? [current, ...(previous ? [derive(previous, domain)] : [])] : [];
 };
 
@@ -101,7 +111,12 @@ const canonical = (part: string, length: number) =>
 /** 形状、校验位任一不符都返回 null；调用方对外一律按「不可用」应答。 */
 export function parseToken(token: string): ParsedToken | null {
   const parts = token.split('.');
-  const keys = readKeys('locator');
+  let keys: Buffer[] = [];
+  try {
+    keys = readKeys('locator');
+  } catch {
+    // 密钥配置格式错误：按不可用处理（null），不带配置细节
+  }
   if (keys.length === 0 || parts.length !== 4 || !parts.every((part, index) => canonical(part, PART_LENGTHS[index]!)))
     return null;
   const [tenantPart, check, publicId, secret] = parts as [string, string, string, string];

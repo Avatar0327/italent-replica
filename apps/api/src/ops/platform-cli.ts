@@ -43,9 +43,12 @@ function required(name: string, value: string | undefined): string {
   return value;
 }
 
-function decodeBackupKey(name: string, value: string | undefined): Buffer {
-  const key = Buffer.from(required(name, value), 'base64');
-  if (key.length !== 32) throw new Error(`${name} 须为 base64 编码的 32 字节`);
+function decodeBackupKey(name: string, value: string | undefined, strict = false): Buffer {
+  const text = required(name, value);
+  const key = Buffer.from(text, 'base64');
+  // strict 只给新增的 _PREVIOUS：Node 宽松解码会忽略标点，要求规范写法才放行
+  if (key.length !== 32 || (strict && key.toString('base64') !== text.trim()))
+    throw new Error(`${name} 须为 base64 编码的 32 字节`);
   return key;
 }
 
@@ -57,7 +60,7 @@ function backupKey(): Buffer {
 /** 读取（检查 / 恢复 / 演练）：新密钥在前，轮换期可选的旧密钥在后（读旧写新）。 */
 function backupReadKeys(): Buffer[] {
   const previous = secretEnv('BACKUP_ENCRYPTION_KEY_PREVIOUS');
-  return [backupKey(), ...(previous ? [decodeBackupKey('BACKUP_ENCRYPTION_KEY_PREVIOUS', previous)] : [])];
+  return [backupKey(), ...(previous ? [decodeBackupKey('BACKUP_ENCRYPTION_KEY_PREVIOUS', previous, true)] : [])];
 }
 
 /** 恢复 / 导出只用迁移角色：超级用户或 BYPASSRLS 会绕过租户隔离的数据库兜底，一律拒绝。 */
