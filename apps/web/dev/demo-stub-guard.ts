@@ -51,19 +51,26 @@ function checkPublic(src: string, dir: string) {
 
 // DEC-1285：按解析后的真实文件识别替身并统一大小写。大小写不敏感的文件系统上，Demo-Stubs/ 等拼写
 // 指向同一文件、模块 id 却不同；源码预检、空壳加载、模块图检查都走这一个判断。
+// 每个模块 id 都要判断，按构建缓存（buildStart 盘点替身时清空）；虚拟模块等解析不到真实文件的 id 按原拼写判断。
+const identities = new Map<string, string>();
 function identity(id: string) {
   const path = normalizePath(id.replace(/[?#].*$/, ''));
+  let real = identities.get(path);
+  if (real !== undefined) return real;
   try {
-    return normalizePath(realpathSync.native(path)).toLowerCase();
+    real = normalizePath(realpathSync.native(path)).toLowerCase();
   } catch {
-    return path.toLowerCase();
+    real = path.toLowerCase();
   }
+  identities.set(path, real);
+  return real;
 }
 
 const stub = (id: string) => /(^|\/)demo-stubs\//.test(identity(id));
 
 // 替身原文都带唯一标记；Vite 内联资源时对整个文件做 Base64，按同样方式预先编码，产物里直接查找。
 function stubFiles(src: string) {
+  identities.clear();
   return files(resolve(src, 'demo-stubs')).map((file) => {
     if (!file.endsWith('.ts')) throw new Error(`替身目录只允许 .ts 文件：${file}`);
     const inlined = readFileSync(file).toString('base64');
