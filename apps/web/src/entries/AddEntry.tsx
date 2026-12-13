@@ -1,5 +1,5 @@
 import { Button, Input, Select } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { ApiError, type Command } from '../foundation/client.js';
 import { ui } from '../foundation/messages.js';
@@ -88,6 +88,11 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
   const [kept, setKept] = useState<{ round: number; values?: Values }>({ round: 0 });
   const [closing, setClosing] = useState(false);
   const close = () => void (form.clear(), onClose());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
   // 创建的版本对象是所选人员（If-Match = 人员 revision）；重读只回填人员 ID，其余字段都是本人草稿。
   const read = async (id: string) => {
     const latest = await api.request<Values>(`${base}/employees/${id}`);
@@ -120,8 +125,11 @@ function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose():
     const state = form.peek();
     if (!state?.businessId) return;
     const result = await form.replay(deliver(state.businessId));
-    if (result?.status === 'done') close();
-    else if (isDenied(result?.error)) deny(result!.values);
+    if (result?.status === 'done') return close();
+    if (!isDenied(result?.error)) return;
+    // 重发在途时弹窗可关：重开的弹窗按原命令草稿回填过人员、部门，403 落定时一并关掉（403 清屏）。
+    if (!mounted.current) onClose();
+    deny(result!.values);
   };
   const queryResult = async () => {
     const result = await form.recoverResult((cmd) => queryCommandResult(api, cmd.id, async () => undefined));
