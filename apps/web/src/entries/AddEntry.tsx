@@ -48,14 +48,14 @@ const Recheck = ({ retry }: Pick<Props, 'retry'>) => (
   </Button>
 );
 // 复核临时失败：提示并给重新核验入口；否则沿用拒权后的通用提示。
-const notice = (gate: Gate, retry: () => void, denied: boolean) =>
-  gate === 'failed' ? (
+function notice(gate: Gate, retry: () => void, denied: boolean) {
+  if (gate !== 'failed') return denied ? ui.denied : undefined;
+  return (
     <>
       {m.recheckFailed} <Recheck retry={retry} />
     </>
-  ) : denied ? (
-    ui.denied
-  ) : undefined;
+  );
+}
 
 export function AddEntry(props: Props) {
   const p = useEntryAccess();
