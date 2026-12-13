@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { act, createElement as h } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { message } from 'antd';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OFFER_APPROVAL_STATUSES, OFFER_VIEWS } from '@italent/domain';
 import { SessionProvider } from '../foundation/Session.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
+import { offerForm } from './messages.js';
 const tenant = '10000000-0000-4000-8000-000000000001';
 const snapshotFixture = {
   session: { tenantId: tenant, timezone: 'Asia/Shanghai' },
@@ -443,5 +445,61 @@ describe('AC-FE-F650a Offer 写表单', () => {
     row.revision = 8;
     await act(async () => deliver(summary(row.id, 8)));
     expect(input('name').value).toBe('合成乙草稿');
+  });
+  it('已办审批人兼有编辑权：普通详情是冻结快照，编辑改读现值后可保存', async () => {
+    writer();
+    const mock = vi.mocked(fetch);
+    const original = mock.getMockImplementation()!;
+    const frozen = { id: row.id, name: '合成冻结姓名', contentView: { mode: 'frozen' } };
+    mock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith(`/offers/${offerRow.id}`)) return Response.json(frozen);
+      if (String(url).endsWith(`/offers/${offerRow.id}/editing`)) return Response.json({ ...row, name: '合成现值' });
+      return original(url, init);
+    });
+    await render();
+    await click('Offer编辑');
+    expect(input('name').value).toBe('合成现值');
+    await fill('name', '合成修改');
+    await save('PUT', '7', { name: '合成修改' });
+    expect(input('name')).toBeNull();
+  });
+  describe('P2-6 新单回查用命令摘要里的权威字段', () => {
+    const copy = '40000000-0000-4000-8000-000000000650';
+    async function lostReceipt() {
+      writer();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+    }
+    it.each([false, true])('新单无法读来源字段（有权 %s）：回查成功解锁并显示重审提示', async (visible) => {
+      const success = vi.spyOn(message, 'success');
+      await lostReceipt();
+      const detail = { id: copy, revision: 1, ...(visible && { copiedFromOfferId: row.id }) };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(summary(copy, 1, { replacedOfferId: row.id }))
+        .mockResolvedValueOnce(Response.json(detail));
+      await click('查询结果');
+      expect(input('name')).toBeNull();
+      expect(success).toHaveBeenCalledWith(offerForm.replaced);
+    });
+    it('摘要没有关联到本单的新单：不采信，保持锁定', async () => {
+      await lostReceipt();
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(summary(copy, 1))
+        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1, copiedFromOfferId: row.id }));
+      await click('查询结果');
+      expect(input('name').disabled).toBe(true);
+    });
+    it.each(['failed', 'skipped'] as const)('同步 %s 依据命令摘要提示', async (entrySync) => {
+      const warning = vi.spyOn(message, 'warning');
+      await lostReceipt();
+      vi.mocked(fetch).mockResolvedValueOnce(summary(row.id, 8, { entrySync }));
+      row.revision = 8;
+      await click('查询结果');
+      expect(input('name')).toBeNull();
+      expect(warning).toHaveBeenCalledWith(offerForm[entrySync]);
+    });
   });
 });
