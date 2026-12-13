@@ -2,7 +2,9 @@
  * AC-DEP-jia5c（甲-5c1，DEC-1259）：DB 指标只读端点 GET /ops/metrics/db——运维令牌鉴权 + 连接池指标。
  * 令牌与租户身份互不相通：不认租户成员、不读租户数据；没配令牌一律 401（fail-closed）。
  */
+import { randomUUID } from 'node:crypto';
 import { createApp, type ErrorBody } from '@italent/api';
+import { createPgDb, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 
@@ -12,7 +14,7 @@ const PATH = '/ops/metrics/db';
 const TOKEN = 'ops-metrics-token-for-tests-0123456789';
 const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
 
-function appWith(opsMetrics?: { token?: string; poolMax?: number }) {
+function appWith(opsMetrics?: { token?: string; poolMax?: number; poolApplicationName?: string }) {
   return createApp({ db: testDb().db, ...(opsMetrics ? { opsMetrics } : {}) });
 }
 
@@ -66,8 +68,45 @@ describe('AC-DEP-jia5c1 / 连接池指标', () => {
     }
   });
 
-  it('只读：非 GET 方法不是指标端点', async () => {
-    const res = await appWith({ token: TOKEN }).request(PATH, { method: 'POST', headers: bearer(TOKEN), body: '{}' });
-    expect(res.status).not.toBe(200);
+  it('只读：写方法没有注册（带合法 JSON 头的 POST → 404，不是被 415 挡掉）', async () => {
+    const headers = { ...bearer(TOKEN), 'content-type': 'application/json' };
+    const res = await appWith({ token: TOKEN }).request(PATH, { method: 'POST', headers, body: '{}' });
+    expect(res.status).toBe(404);
+  });
+});
+
+// PGlite 没有后端会话，只有真 PG 才能造出“两个同库同角色的独立连接池”
+describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-DEP-jia5c1-r2 / 本进程池与同库聚合分组（真 PG）', () => {
+  type Metrics = { pool: Record<string, number>; database?: Record<string, number> };
+  const metricsOf = async (app: ReturnType<typeof createApp>) => {
+    const res = await app.request(PATH, { headers: bearer(TOKEN) });
+    expect(res.status).toBe(200);
+    return (await res.json()) as Metrics;
+  };
+
+  it('同库同角色的另一个池增加连接，不改变本进程池占用；只出现在同库聚合分组', async () => {
+    const [{ name }] = (await testDb().db.execute(sql`SELECT current_database() AS name`)) as unknown as [
+      { name: string },
+    ];
+    const url = new URL(process.env.TEST_DATABASE_URL!);
+    url.pathname = `/${name}`;
+    const nameA = `italent-api:jia5c-a-${randomUUID()}`;
+    const poolA = createPgDb(url.toString(), { max: 10, applicationName: nameA });
+    const poolB = createPgDb(url.toString(), { max: 10, applicationName: `italent-api:jia5c-b-${randomUUID()}` });
+    try {
+      const appA = createApp({
+        db: poolA.db,
+        opsMetrics: { token: TOKEN, poolMax: 10, poolApplicationName: nameA },
+      });
+      const before = await metricsOf(appA);
+      // B 并发占满 5 条连接后保持空闲
+      await Promise.all(Array.from({ length: 5 }, () => poolB.db.execute(sql`SELECT pg_sleep(0.3)`)));
+      const after = await metricsOf(appA);
+      expect(before.pool.sessions).toBe(1);
+      expect(after.pool).toEqual(before.pool);
+      expect(after.database!.sessions).toBeGreaterThanOrEqual(before.database!.sessions! + 5);
+    } finally {
+      await Promise.all([poolA.close(), poolB.close()]);
+    }
   });
 });
