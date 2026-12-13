@@ -75,12 +75,19 @@ describe('AC-PRM-FW-02 现状必测基准（独立于声明）', () => {
     expect(generatedGate('端点计数（基准）', drift)).toEqual([]);
   });
 
-  it('边界探测：租户接口匿名 401、非成员 403；平台非运营 403；360 链接无令牌 404；/healthz 200', () => {
+  it('边界探测：租户接口匿名 401、非成员 403；平台非运营 403；360 链接无令牌 404；/healthz 200；运维指标无令牌 401', () => {
     for (const [key, entry] of Object.entries(fresh.routes)) {
       if (key.startsWith('GET /healthz')) {
         expect(entry.edge.anonymous.status, key).toBe(200);
         expect(entry.edge.nonMember.status, key).toBe(200);
         expect(entry.edge.member.status, key).toBe(200);
+        continue;
+      }
+      if (key === 'GET /ops/metrics/db') {
+        // 甲-5c：只认运维令牌，不经成员 / 运营中间件；探测不带令牌，三种身份都是 401
+        for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {
+          expect(edge, key).toEqual({ status: 401, code: 'UNAUTHENTICATED' });
+        }
         continue;
       }
       if (key.includes(' /api/survey360/link') || key.includes(' /api/survey360/report-link')) {

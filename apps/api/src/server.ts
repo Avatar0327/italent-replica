@@ -12,6 +12,7 @@ import { createApp } from './app.js';
 import { databaseFromEnv, localPgliteDir } from './database.js';
 import { HTTP_SERVER_OPTIONS } from './middleware.js';
 import { identityResolverFromEnv } from './identity.js';
+import { secretEnv } from './secret-env.js';
 import { startEmploymentActivationScheduler } from './modules/employment/activation-scheduler.js';
 import { startAuditRetentionScheduler } from './audit/retention.js';
 import { startSuccessionScheduler } from './modules/succession/scheduler.js';
@@ -44,10 +45,16 @@ if (handle?.driver === 'pglite') {
 if (handle) await assertNoKeyRollback(handle.db, credentialConfig);
 await dummyDigest(credentialConfig.kdf);
 const port = Number(process.env.PORT ?? 3000);
+// 甲-5c：数据库指标端点的运维令牌（只放 Secret 管理）；未设则端点一律 401
+const opsToken = secretEnv('OPS_METRICS_TOKEN');
+const opsMetrics = {
+  ...(opsToken ? { token: opsToken } : {}),
+  ...(handle?.poolMax === undefined ? {} : { poolMax: handle.poolMax }),
+};
 
 serve(
   {
-    fetch: createApp(handle ? { db: handle.db, identity } : { identity }).fetch,
+    fetch: createApp(handle ? { db: handle.db, identity, opsMetrics } : { identity, opsMetrics }).fetch,
     port,
     serverOptions: HTTP_SERVER_OPTIONS,
   },

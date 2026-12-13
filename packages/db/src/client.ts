@@ -20,6 +20,8 @@ export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
 export interface DbHandle {
   readonly db: Db;
   readonly driver: 'pg' | 'pglite';
+  /** 本进程连接池上限（仅真 PG；PGlite 单连接不报）。 */
+  readonly poolMax?: number;
   /** 执行迁移；folder 默认包内迁移目录（升级测试可传只含前一部分迁移的目录）。 */
   migrate(folder?: string): Promise<void>;
   close(): Promise<void>;
@@ -42,6 +44,7 @@ export function createPgDb(url: string, options: { max?: number; applicationName
   return {
     db: trackTransactionCommits(db as unknown as Db),
     driver: 'pg',
+    poolMax: options.max ?? 10,
     migrate: (folder = migrationsFolder) => migratePg(db, { migrationsFolder: folder }),
     close: () => client.end(),
   };
