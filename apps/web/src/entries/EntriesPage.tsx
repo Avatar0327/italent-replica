@@ -101,7 +101,8 @@ function setPaused(key: string, to: Gate) {
 function useAddGate(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void, reset: () => void) {
   const session = useSession();
   const key = `${session.tenantId}/${session.identityKey}`;
-  const gate = useSyncExternalStore(subscribe, () => paused.get(key) ?? 'open');
+  const snapshot = () => paused.get(key) ?? 'open';
+  const gate = useSyncExternalStore(subscribe, snapshot, snapshot);
   const check = () => recheck(access, hold, (to) => setPaused(key, to));
   return { gate, denied: () => (reset(), check()), retry: () => void check() };
 }
