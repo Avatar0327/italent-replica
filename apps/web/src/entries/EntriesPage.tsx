@@ -1,5 +1,5 @@
 import { Alert, Button, Drawer, Dropdown, Select, Space, Tabs, type TableColumnsType } from 'antd';
-import { useCallback, useEffect, useRef, useState, type Key, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Key, type ReactNode } from 'react';
 import dayjs from 'dayjs';
 import { EMPLOYEE_STATUS_LABELS, ENTRY_STATUS_LABELS, MODULE_OBJECTS } from '@italent/domain';
 import { ListPage } from '../foundation/templates.js';
@@ -88,10 +88,21 @@ async function recheck(
   hold(false);
   gate(grants.every(Boolean) ? 'open' : 'failed');
 }
+// 暂停放在页面外、按租户 + 身份分键：离开入职页再返回仍暂停，换租户或身份不继承（F-649b r4，DEC-1280）。
+const paused = new Map<string, Gate>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener));
+function setPaused(key: string, to: Gate) {
+  if (to === 'open') paused.delete(key);
+  else paused.set(key, to);
+  listeners.forEach((listener) => listener());
+}
 // 403 后的创建入口：denied 先清勾选与行表单再暂停复核，retry 只重新复核（F-649 403 清屏）。
 function useAddGate(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void, reset: () => void) {
-  const [gate, setGate] = useState<Gate>('open');
-  const check = () => recheck(access, hold, setGate);
+  const session = useSession();
+  const key = `${session.tenantId}/${session.identityKey}`;
+  const gate = useSyncExternalStore(subscribe, () => paused.get(key) ?? 'open');
+  const check = () => recheck(access, hold, (to) => setPaused(key, to));
   return { gate, denied: () => (reset(), check()), retry: () => void check() };
 }
 function EntryList() {
