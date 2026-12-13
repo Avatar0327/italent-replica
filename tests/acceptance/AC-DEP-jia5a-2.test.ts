@@ -198,6 +198,84 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     ).toEqual([1, 2]);
   });
 
+  // 透传真实事务，只记录调用与迟到结果；可选让提交确认延迟返回（提交已完成，确认晚于期限到达）。
+  function trackTx(confirmDelayMs = 0) {
+    const db = testDb().db;
+    const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    const calls: Promise<unknown>[] = [];
+    vi.spyOn(db, 'transaction').mockImplementation(((...args: unknown[]) => {
+      const run = real(...args).then(async (value) => {
+        if (confirmDelayMs) await new Promise((resolve) => setTimeout(resolve, confirmDelayMs));
+        return value;
+      });
+      calls.push(run);
+      return run;
+    }) as never);
+    return {
+      calls,
+      settled: async () => (await Promise.allSettled(calls), await new Promise((resolve) => setImmediate(resolve))),
+    };
+  }
+
+  it('P2-2a 提交确认迟到但已成功时，达到阈值只补告警一次，不再写库', async () => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    const { failure, records } = capture();
+    await failure(job, a, null);
+    await failure(job, a, null);
+    const tx = trackTx(300);
+    await within(2000, failure(job, a, null));
+    await tx.settled();
+    vi.mocked(testDb().db.transaction).mockRestore();
+    await failure(job, a, null);
+    expect(records().map((r) => [r.level, r.count])).toEqual([
+      ['error', 1],
+      ['error', 2],
+      ['error', null],
+      ['alert', 3],
+      ['error', 4],
+    ]);
+    expect(tx.calls).toHaveLength(1);
+  });
+
+  it('P2-2a 迟到确认为失败（写入被放弃）时不告警，下一次失败仍正常到阈值', async () => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    const { failure, records } = capture();
+    await failure(job, a, null);
+    await failure(job, a, null);
+    const stall = stallEntry();
+    try {
+      await within(2000, failure(job, a, null));
+    } finally {
+      await stall.settled();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    await failure(job, a, null);
+    expect(records().map((r) => [r.level, r.count])).toEqual([
+      ['error', 1],
+      ['error', 2],
+      ['error', null],
+      ['error', 3],
+      ['alert', 3],
+    ]);
+  });
+
+  // 期限只接受 1～2147483647 的整数（Node 定时器上限），否则回退 5000。
+  it.each([
+    ['0', 5000],
+    ['1', 1],
+    ['2147483647', 2147483647],
+    ['2147483648', 5000],
+    ['abc', 5000],
+  ])('P2-3 期限配置 %j 实际生效 %d 毫秒', async (raw, expected) => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', raw);
+    const { failure } = capture();
+    const tx = trackTx();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    await failure(job, a, null);
+    await tx.settled();
+    expect(timers.mock.calls.map((call) => call[1])).toContain(expected);
+  });
+
   it.each(['', '0', '-1', '2.5', '2x', '9007199254740992'])('无效阈值 %j 回退到 3', async (raw) => {
     const { failure, records } = capture(raw);
     for (let i = 0; i < 3; i++) await failure(job, a, null);
