@@ -20,6 +20,7 @@ import { actions, detailSections, editLabels, offerForm as t, readEnums } from '
 import { apiRoot, errorKind, fieldOf, object, type OfferRow } from './model.js';
 
 type Target = { action: 'edit' | 'editSync'; id: string };
+const lostKinds = ['forbidden', 'not-found'];
 const path = (id: string) => apiRoot + '/' + encodeURIComponent(id);
 // 编辑读现值：已办审批人兼有编辑权时，普通详情是冻结快照（无 revision / rowActions），编辑必须读这条。
 const editPath = (id: string) => path(id) + '/editing';
@@ -62,38 +63,61 @@ function matches(row: OfferRow, { id, action }: Target) {
 }
 
 export function useOfferEditor(refresh: () => void) {
-  const [target, open] = useState<Target>();
+  const [target, setTarget] = useState<Target>();
   const [denied, deny] = useState(false);
   const [pending, setPending] = useState<string[]>([]);
   const current = useRef(target);
   current.current = target;
+  // 实例令牌：每次打开抽屉、每次从列表发起查询各发一个。异步回调落地前核对令牌，
+  // 不属于当前实例的结果只处理它自己的命令，不关闭、刷新或清掉后开的表单。
+  const live = useRef<object>(undefined);
   const detail = useRead<OfferRow>(target ? editPath(target.id) : null);
-  // 回调绑定到每次打开（target 对象）：迟到的查询结果只落到它自己的命令，不关闭、刷新或清掉后开的表单。
+  const open = (next: Target) => {
+    const instance = { ...next };
+    live.current = instance;
+    setTarget(instance);
+  };
+  const reset = () => {
+    live.current = undefined;
+    setTarget(undefined);
+    deny(false);
+    // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
+    detail.refresh();
+    refresh();
+  };
   const bind = (instance?: Target) => ({
     close(unknown?: boolean) {
-      if (current.current !== instance) return;
+      if (live.current !== instance) return;
       if (unknown && instance) setPending((ids) => (ids.includes(instance.id) ? ids : [...ids, instance.id]));
-      open(undefined);
-      deny(false);
-      // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
-      detail.refresh();
-      refresh();
+      reset();
     },
     deny() {
-      if (current.current === instance) deny(true);
+      if (live.current === instance) deny(true);
     },
   });
+  // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
+  // 失权后移出 A 的列表待确认条：读回 404 时内核仍钉着该命令（不能 clear），但用户已无权回查这张单。
+  const claim = (id: string) => {
+    const token = {};
+    if (!current.current) live.current = token;
+    return {
+      deny() {
+        setPending((ids) => ids.filter((each) => each !== id));
+        if (live.current === token) deny(true);
+        else if (!current.current) refresh();
+      },
+      done() {
+        if (!current.current) refresh();
+      },
+    };
+  };
   const { close, deny: denyOpen } = bind(target);
   const { update } = useOfferAccess();
   const row = detail.data;
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
   const blocked = (denied || invalid || !!detail.error) && (
-    <PageState
-      kind={detail.error ? errorKind(detail.error) : 'forbidden'}
-      refresh={() => close()}
-      retry={() => close()}
-    />
+    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={reset} retry={reset} />
   );
   const form =
     target &&
@@ -102,25 +126,29 @@ export function useOfferEditor(refresh: () => void) {
     ) : (
       <PageState kind="loading" />
     ));
-  // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单。
-  const done = () => {
-    if (!current.current) refresh();
-  };
   // 同一 Offer 重开时，表单里已经有这条命令的状态条，列表上不再重复显示。
   const results = pending
     .filter((id) => id !== target?.id)
-    .map((id) => <PendingResult key={id} id={id} deny={() => deny(true)} done={done} />);
+    .map((id) => <PendingResult key={id} id={id} claim={claim} />);
   return { open, blocked, form, pending: results };
 }
 
+type Outcome = { deny(): void; done(): void };
+type Settled = NonNullable<Awaited<ReturnType<typeof recover>>>;
 // 关闭后原单可能进入审批或失效，行上不再有编辑入口；挂起命令的只读回查不能跟着消失。
-function PendingResult({ id, deny, done }: { id: string; deny(): void; done(): void }) {
+function PendingResult({ id, claim }: { id: string; claim(id: string): Outcome }) {
   const api = useApiClient();
   const slot = slotKey(apiRoot, id);
   const form = usePinnedCommand([slot], slot);
+  const [failed, fail] = useState<Settled>();
+  // 回查确认失败或未执行：内核落定后放开恢复槽，这里留住结果显示在列表上，和成功（提示后消失）区分；不给重提入口。
+  if (failed) return <CommandStatus submission={{ ...form, state: failed }} />;
   if (form.status !== 'unknown') return null;
   const queryResult = async () => {
-    if ((await recover(form, api, id, deny))?.status === 'done') done();
+    const outcome = claim(id);
+    const result = await recover(form, api, id, outcome.deny);
+    if (result?.status === 'done') outcome.done();
+    if (result?.status === 'rejected') fail(result);
   };
   return <CommandStatus submission={{ ...form, queryResult }} />;
 }
@@ -130,13 +158,16 @@ function OfferEditor({ target, row, close, deny }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
   const api = useApiClient();
-  const guard = (e: unknown): never => {
-    if (errorKind(e) === 'forbidden') deny();
-    throw e;
-  };
+  // 业务详情重读（重读最新版本 / 回查原单）的 403 与撤范围后的 404 走同一个清屏出口；写请求只认 403。
+  const guard =
+    (kinds: readonly string[]) =>
+    (e: unknown): never => {
+      if (kinds.includes(errorKind(e))) deny();
+      throw e;
+    };
   const snapshot = (values: OfferRow) => ({ id, revision: values.revision as number, values });
   const read = async () => {
-    const latest = await api.request<OfferRow>(editPath(id)).catch(guard);
+    const latest = await api.request<OfferRow>(editPath(id)).catch(guard(lostKinds));
     // 409 后只读字段可能仍在详情里，重新取得编辑权才能决定哪些草稿可以重提。
     const fresh = await ensure(object, new AbortController().signal, 'recovery');
     if (!fresh) throw new Error(ui.failed);
@@ -153,7 +184,10 @@ function OfferEditor({ target, row, close, deny }: Props) {
   if (sync) names.push('syncPendingEntry');
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
-    const result = await api.request<OfferRow>(path(id), { method: 'PUT', command }).catch(concurrent).catch(guard);
+    const result = await api
+      .request<OfferRow>(path(id), { method: 'PUT', command })
+      .catch(concurrent)
+      .catch(guard(['forbidden']));
     checkReceipt(result, id, command.revision!);
     return { id };
   };
@@ -189,7 +223,7 @@ async function recover(form: CommandForm, api: ApiClient, id: string, deny: () =
   const result = await form.recoverResult(async (sent) => {
     const verdict = await queryCommandResult(api, sent.id, (r) => confirmSaved(api, id, sent.revision!, r)).catch(
       (e: unknown) => {
-        lost = ['forbidden', 'not-found'].includes(errorKind(e));
+        lost = lostKinds.includes(errorKind(e));
         throw e;
       },
     );
