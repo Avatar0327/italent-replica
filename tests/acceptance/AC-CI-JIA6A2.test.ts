@@ -128,7 +128,7 @@ function chain(NODE_OPTIONS: string) {
 
 it('AC-CI-JIA6A2 手册写明生产最外层入口，并禁止经 pnpm 或直接 node 启动', () => {
   expect(entryCommand).toBe('sh apps/api/start.sh');
-  expect(manual).toContain('不要用 `pnpm start` 或 `node dist/server.js` 启动生产');
+  expect(manual).toContain('不要通过 pnpm 的 start 脚本，也不要直接用 node 运行 dist 下的 server.js 来启动生产');
 });
 
 it.each(['--inspect-brk="0.0.0.0:9229"', '--max-old-space-size=512 "--inspect-wait=[::]"', '--inspect="[::]:0"'])(
