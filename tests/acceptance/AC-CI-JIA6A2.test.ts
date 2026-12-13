@@ -61,27 +61,27 @@ it.each([
   { id: 'GHSA-2345-6789-cf_h' },
   { package: undefined },
   { package: '' },
-  { package: 'Bad Name' },
-  ...[
-    'node_modules',
-    'favicon.ico',
-    'a'.repeat(215),
-    '_sample',
-    '.sample',
-    'Sample',
-    'a~b',
-    "a'b",
-    '@demo',
-    '@a/b/c',
-  ].map((name) => ({ package: name })),
+  { package: 'a'.repeat(215) },
+  ...['Bad Name', ' left-pad', 'left-pad ', 'left\tpad', 'left\npad', 'left\u00a0pad'].map((name) => ({
+    package: name,
+  })),
 ])('AC-CI-JIA6A2 无命中也校验白名单 %j', (invalid) =>
   expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
 );
 
-// 包名规则对齐 npm 的 validate-npm-package-name（新包规则）。
-it.each(['@demo/sample', '@demo/_sample', 'a'.repeat(214), 'left-pad'])('AC-CI-JIA6A2 合法包名放行 %s', (name) =>
-  expect(run([{ ...entry, package: name }], []).status).toBe(0),
+// 包名格式只查非空、≤214 字符、无空白；是否真实存在以 pnpm 报告的 module_name 逐字匹配为准。
+it.each(['@demo/sample', '@demo/_sample', 'a'.repeat(214), 'left-pad', 'Sample', 'a~b', '_sample', 'node_modules'])(
+  'AC-CI-JIA6A2 合法包名放行 %s',
+  (name) => expect(run([{ ...entry, package: name }], []).status).toBe(0),
 );
+
+// 包名与 module_name 逐字相同才豁免，大小写不同不豁免。
+it('AC-CI-JIA6A2 白名单包名大小写与报告不同时不豁免', () => {
+  const upper = { ...entry, package: 'Lodash' };
+  const report = { ...high, module_name: 'lodash' };
+  expect(run([upper], [report])).toMatchObject(blocked(entry.id));
+  expect(run([upper], [{ ...report, module_name: 'Lodash' }]).status).toBe(0);
+});
 
 const inspector = vi.hoisted(() => vi.fn());
 vi.mock('node:inspector', () => ({ url: inspector }));
