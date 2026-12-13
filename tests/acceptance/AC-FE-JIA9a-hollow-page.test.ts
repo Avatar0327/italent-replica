@@ -4,13 +4,17 @@ import { h, uiHarness } from './support/f474-ui.js';
 import { TransferList } from '../../apps/web/src/transfer/TransferList.js';
 
 // 用生产构建同一个生成函数产出的空壳替换调动替身，按页面真实渲染核对表现。
+// 模块执行器只允许读工作区内的文件，临时文件放在仓库 node_modules 下，每次覆盖。
 vi.mock('../../apps/web/src/demo-stubs/transfer.js', async () => {
-  const { resolve } = await import('node:path');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join, resolve } = await import('node:path');
   const { hollow } = await import('../../apps/web/dev/demo-stub-guard.js');
   const ts = (await import('typescript')).default;
-  const code = hollow(ts, resolve('apps/web/src/demo-stubs/transfer.ts'));
-  const names = [...code.matchAll(/^export (?:const|function) (\w+)/gm)].map(([, name]) => name);
-  return new Function(`${code.replaceAll(/^export /gm, '')}\nreturn { ${names.join(', ')} };`)() as object;
+  const dir = resolve('node_modules/.jia9a-c');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'transfer.mjs');
+  writeFileSync(file, hollow(ts, resolve('apps/web/src/demo-stubs/transfer.ts')));
+  return import(/* @vite-ignore */ file);
 });
 
 let ui: ReturnType<typeof uiHarness>;
