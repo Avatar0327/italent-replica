@@ -48,7 +48,10 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await start(broken(failure)).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
-    for (const args of log.mock.calls) expect(args).toEqual(['42501']);
+    // 失败告警（DEC-1259）另写一行结构化 job.failure，只含任务、租户、错误码、计数；这里核对它不带样本值
+    const alerts = log.mock.calls.filter(([line]) => String(line).includes('"event":"job.failure"'));
+    for (const args of alerts) expect(JSON.stringify(args)).not.toContain(sample.slice(0, 8));
+    for (const args of log.mock.calls.filter((call) => !alerts.includes(call))) expect(args).toEqual(['42501']);
   },
 );
 
