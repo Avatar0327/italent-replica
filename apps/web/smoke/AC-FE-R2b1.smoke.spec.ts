@@ -237,11 +237,11 @@ for (const [status, code, text] of [
     await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
       r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
     );
-    await page.route('**/objects/TenantBase.EmploymentSettings', (r) =>
-      reply === 200
-        ? r.fulfill({ json: { ...offerPermission, objectCode: 'TenantBase.EmploymentSettings' } })
-        : r.fulfill({ status: reply, json: { error: { code: reply === 500 ? 'INTERNAL' : code } } }),
-    );
+    const objectCode = 'TenantBase.EmploymentSettings';
+    await page.route(`**/objects/${objectCode}`, (r) => {
+      if (reply === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+      return r.fulfill({ status: reply, json: { error: { code: reply === 500 ? 'INTERNAL' : code } } });
+    });
     await page.goto('/offers/settings');
     const nav = page.getByRole('navigation', named('设置目录'));
     const retry = page.getByRole('button', named('重新加载'));
