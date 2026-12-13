@@ -1,4 +1,5 @@
 import { withTenant, type Tx } from '@italent/db';
+import { tenantLocalDate } from '@italent/domain';
 import { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { policedSub } from '../../route-policy/index.js';
@@ -11,14 +12,18 @@ import { MY_INTEGRATION_POLICIES } from './integration-task-policy.js';
 import { launchProcessRegistrations } from './integration-process-registry.js';
 import { listMyIntegration, readMyIntegrationPlan, readMyIntegrationTask } from './integration-task-read.js';
 
-type Read = (tx: Tx, tenant: TenantContext, fields: ReadonlySet<string> | undefined) => Promise<unknown>;
+type Read = (
+  tx: Tx,
+  tenant: TenantContext & { today: string },
+  fields: ReadonlySet<string> | undefined,
+) => Promise<unknown>;
 
 async function readMine(context: Context<TenantEnv>, deps: TenantRouteDeps, read: Read) {
   const tenant = tenantOf(context);
   context.header('Cache-Control', 'private, no-store');
   const result = await withTenant(deps.db, tenant.tenantId, async (tx) => {
     const fields = await requireMyIntegrationView(tx, deps, tenant);
-    return read(tx, tenant, fields);
+    return read(tx, { ...tenant, today: tenantLocalDate(deps.clock(), tenant.timezone) }, fields);
   });
   return context.json(result);
 }

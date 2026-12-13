@@ -2,6 +2,7 @@
  * F-092 / DEC-416⑦：未来直接离职的到期处理，沿用 C1-4 的状态队列、员工锁与 F-055 生效日复核。
  * 退组、revision、审计与队列终态同一事务；失败记受控错误码与次数并退避，提交回执丢失先回查，避免重复写。
  */
+import { logErrorCode } from '../../errors.js';
 import { sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { lockReviewGroupState, isDueReviewGroupLeave } from './review-group-state.js';
 import { classifyCommandFailure, recordCommandFailure, type CommandPhase } from '../../audit/failures.js';
@@ -126,7 +127,7 @@ async function recover(
       // 存储仍不可写：原状态保留，下轮再试；不伪造终态，不把原始异常文案写进队列或日志。
     },
   );
-  console.error('评审组自动退组失败', ctx.commandId, failure.outcome, failure.errorCode);
+  logErrorCode(error);
   return 'failed';
 }
 
@@ -160,9 +161,7 @@ export function startReviewGroupExitScheduler(db: Db, intervalMs = 5000) {
   const tick = () => {
     if (running) return;
     running = sweep(db)
-      .catch((error: unknown) =>
-        console.error('评审组退组调度失败', classifyCommandFailure(error, 'execute').errorCode),
-      )
+      .catch(logErrorCode)
       .finally(() => {
         running = null;
       });

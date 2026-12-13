@@ -12,7 +12,7 @@ import { isUuid, sql, type Db, type Tx, withPlatform, withTenant } from '@italen
 import { advisoryLock, tryAdvisoryLock, asUuid } from '../../advisory-lock.js';
 import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { type Authorizer, requirePermission } from '../../authorization.js';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { isActiveAccount } from '../approval/resolver.js';
 import { auditEmployment } from '../employment/context.js';
 import { personnelHooks } from '../employment/personnel-hooks.js';
@@ -333,7 +333,7 @@ export function startSequenceSyncScheduler(db: Db, intervalMs = 5000) {
   const tick = () => {
     if (running) return;
     running = sweep(db)
-      .catch((error: unknown) => console.error('序列同步调度失败', error))
+      .catch(logErrorCode)
       .finally(() => {
         running = null;
       });
