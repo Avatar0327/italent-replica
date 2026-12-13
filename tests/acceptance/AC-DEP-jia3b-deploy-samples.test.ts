@@ -138,6 +138,15 @@ child.on('close', (code, sig) => {
 });
 `;
 const hasRealTimeout = (): boolean => spawnSync('sh', ['-c', 'command -v timeout']).status === 0;
+/** 第 8 轮：把本次用的是真 timeout 还是垫片写进 CI 日志（只在第一次决定时输出一次；直接写 fd 2，通过的用例 console 不显示） */
+let timeoutEvidenceLogged = false;
+function logTimeoutEvidence(): void {
+  if (timeoutEvidenceLogged) return;
+  timeoutEvidenceLogged = true;
+  const found = spawnSync('sh', ['-c', 'command -v timeout'], { encoding: 'utf8' });
+  const path = found.status === 0 ? found.stdout.trim() : '(无，改用测试垫片)';
+  writeSync(2, `[jia3b-r8] timeout=${path} shim=${found.status === 0 ? 'no' : 'yes'}\n`);
+}
 
 /** 在 sh 里真跑手册步骤：docker 换成桩（记调用；容器探针转成本机 node 去探测假的 /healthz 服务）。 */
 async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
@@ -173,6 +182,7 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       ].join('\n'),
       { mode: 0o755 },
     );
+    logTimeoutEvidence();
     if (!hasRealTimeout()) writeFileSync(join(bin, 'timeout'), TIMEOUT_SHIM, { mode: 0o755 });
     if (opts.clockJump) {
       // 第一次取时间（算总截止）得 1000，之后每次都得 1056：就绪成功时已过截止 1055
@@ -938,7 +948,11 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       const runs = await Promise.all(
         [[], ['-e']].map((flags) => runFirstCheck(step(), { flags, probe: 'hang', limitMs: 70_000 })),
       );
-      for (const run of runs) {
+      for (const [i, run] of runs.entries()) {
+        writeSync(
+          2,
+          `[jia3b-r8] probe-hang sh=${i === 0 ? 'sh' : 'sh -e'} elapsed=${(run.elapsedMs / 1000).toFixed(2)}s\n`,
+        );
         expect(run.harnessKilled).toBe(false);
         expect(run.elapsedMs).toBeLessThanOrEqual(60_000);
         expect(run.code).toBe(1);
