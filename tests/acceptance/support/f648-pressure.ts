@@ -36,6 +36,8 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
   const [catalog] = (await db.execute(sql`SELECT current_database() AS name`)) as unknown as { name: string }[];
   const url = new URL(process.env.TEST_DATABASE_URL!);
   url.pathname = `/${catalog!.name}`;
+  // 只有计量连接在启动参数里预载 auto_explain；角色级不预载，普通会话不装执行器钩子（DEC-1295）。
+  url.searchParams.set('session_preload_libraries', 'auto_explain');
   const executions: Execution[] = [];
   let collecting = false;
   const connection = createPgDb(url.toString(), {
@@ -48,11 +50,9 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
   });
   try {
     const [server] = (await connection.db.execute(sql`
-      SELECT current_setting('auto_explain.log_min_duration', true) IS NULL AS missing,
-        (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser
-    `)) as unknown as { missing: boolean; superuser: boolean }[];
-    // CI 普通角色由测试启动脚本预加载，另一个 PG 分片以超级用户运行。
-    if (server!.missing && server!.superuser) await connection.db.execute(sql`LOAD 'auto_explain'`);
+      SELECT current_setting('auto_explain.log_min_duration', true) IS NULL AS missing
+    `)) as unknown as { missing: boolean }[];
+    expect(server!.missing, '计量连接必须经启动参数预载 auto_explain').toBe(false);
     await connection.db.execute(sql`SET auto_explain.log_format = 'json'`);
     await connection.db.execute(sql`SET auto_explain.log_analyze = on`);
     await connection.db.execute(sql`SET auto_explain.log_buffers = on`);

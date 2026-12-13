@@ -65,7 +65,10 @@ describe('DEC-1236 / DEC-1256：PG 与 PGlite 确认关系夹具', () => {
     const handle = database();
     const { db } = handle;
     const tenant = randomUUID();
-    const check = await prepareConfirmationRelations(handle, () => acceptanceFile(registeredFile));
+    // 读探针默认关（DEC-1295）；这里显式打开，保留“意外读取令该文件失败”的能力。
+    const check = await prepareConfirmationRelations(handle, () => acceptanceFile(registeredFile), {
+      readProbe: true,
+    });
     if (!check) throw new Error('已登记文件未使用推迟建模夹具');
     await withPlatform(db, (tx) =>
       tx.execute(sql`INSERT INTO tenants(id, code, name) VALUES (${tenant}, ${tenant}, '合成租户')`),

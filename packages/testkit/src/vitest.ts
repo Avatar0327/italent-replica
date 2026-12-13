@@ -7,7 +7,9 @@ import { createTestDb, type TestDbOptions } from './test-db.js';
  * 在当前测试文件里注册一个全新测试库：beforeAll 建库并迁移，afterAll 关闭（真 PG 时删库）。
  * 返回取值函数，须在测试体内调用：`const testDb = useTestDb(); ... testDb().db`。
  */
-export function useTestDb(options: TestDbOptions & { confirmationRelations?: true } = {}): () => DbHandle {
+export function useTestDb(
+  options: TestDbOptions & { confirmationRelations?: true; readProbe?: true } = {},
+): () => DbHandle {
   let handle: DbHandle | undefined;
   let checkConfirmationRelations: (() => Promise<void>) | undefined;
   // 不写死超时：沿用 vitest 的 hookTimeout，才能被 `--hookTimeout`、环境变量 TEST_HOOK_TIMEOUT_MS
@@ -15,7 +17,9 @@ export function useTestDb(options: TestDbOptions & { confirmationRelations?: tru
   beforeAll(async () => {
     handle = await createTestDb(options);
     if (options.migrateBefore === undefined && !options.confirmationRelations) {
-      checkConfirmationRelations = await prepareConfirmationRelations(handle, () => expect.getState().testPath);
+      checkConfirmationRelations = await prepareConfirmationRelations(handle, () => expect.getState().testPath, {
+        readProbe: options.readProbe,
+      });
     }
   });
   afterAll(async () => {
