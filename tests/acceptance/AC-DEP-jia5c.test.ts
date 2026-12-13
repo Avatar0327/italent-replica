@@ -56,15 +56,16 @@ describe('AC-DEP-jia5c1 / 连接池指标', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
     const text = await res.text();
     expect(text).not.toContain(TOKEN);
-    const { pool } = JSON.parse(text) as { pool: Record<string, number | undefined> };
-    expect(pool.max).toBe(7);
+    const { pool, database } = JSON.parse(text) as Record<string, Record<string, number | undefined>>;
+    // 没有本进程 application_name 时不报本进程占用，只报上限（不拿同库聚合冒充本进程）
+    expect(pool).toEqual({ max: 7 });
     for (const key of ['sessions', 'active', 'idle', 'idleInTransaction', 'serverMaxConnections']) {
-      expect(typeof pool[key], key).toBe('number');
+      expect(typeof database![key], key).toBe('number');
     }
     // 真 PG 上本次请求自己占着一条连接；PGlite 没有后端会话，pg_stat_activity 恒为空，只校验形状
     if (process.env.TEST_DATABASE_URL) {
-      expect(pool.sessions!).toBeGreaterThanOrEqual(1);
-      expect(pool.active!).toBeGreaterThanOrEqual(1);
+      expect(database!.sessions!).toBeGreaterThanOrEqual(1);
+      expect(database!.active!).toBeGreaterThanOrEqual(1);
     }
   });
 
@@ -72,6 +73,23 @@ describe('AC-DEP-jia5c1 / 连接池指标', () => {
     const headers = { ...bearer(TOKEN), 'content-type': 'application/json' };
     const res = await appWith({ token: TOKEN }).request(PATH, { method: 'POST', headers, body: '{}' });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('AC-DEP-jia5c1-r2 / 进程专属连接名（本进程池的识别依据）', () => {
+  const URL = 'postgres://u:p@localhost:1/none';
+  it('perProcessName：前缀不变、每个池后缀不同、不超过 63 字节；不开启则原样', async () => {
+    const base = 'italent-api:v'.padEnd(80, 'x');
+    const [a, b] = [1, 2].map(() => createPgDb(URL, { applicationName: base, perProcessName: true }));
+    const plain = createPgDb(URL, { applicationName: 'italent-api:dev' });
+    try {
+      expect(a!.applicationName).not.toBe(b!.applicationName);
+      expect(a!.applicationName!.startsWith('italent-api:v')).toBe(true);
+      expect(Buffer.byteLength(a!.applicationName!)).toBeLessThanOrEqual(63);
+      expect(plain.applicationName).toBe('italent-api:dev');
+    } finally {
+      await Promise.all([a!.close(), b!.close(), plain.close()]);
+    }
   });
 });
 

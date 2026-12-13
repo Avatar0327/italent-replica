@@ -50,6 +50,7 @@ const opsToken = secretEnv('OPS_METRICS_TOKEN');
 const opsMetrics = {
   ...(opsToken ? { token: opsToken } : {}),
   ...(handle?.poolMax === undefined ? {} : { poolMax: handle.poolMax }),
+  ...(handle?.applicationName ? { poolApplicationName: handle.applicationName } : {}),
 };
 
 serve(

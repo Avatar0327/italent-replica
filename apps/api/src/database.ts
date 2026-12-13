@@ -68,7 +68,7 @@ export async function databaseFromEnv(
   options: LocalDatabaseOptions = {},
 ): Promise<DbHandle | undefined> {
   const applicationName = applicationNameFromEnv(env);
-  const pg = openConnection('DATABASE_URL', (url) => createPgDb(url, { applicationName }), env);
+  const pg = openConnection('DATABASE_URL', (url) => createPgDb(url, { applicationName, perProcessName: true }), env);
   if (pg) return pg;
   if (!isDevelopment(env)) return undefined;
   const dir = localPgliteDir(env, options);

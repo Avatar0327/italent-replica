@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { PGlite } from '@electric-sql/pglite';
@@ -22,6 +23,8 @@ export interface DbHandle {
   readonly driver: 'pg' | 'pglite';
   /** 本进程连接池上限（仅真 PG；PGlite 单连接不报）。 */
   readonly poolMax?: number;
+  /** 本进程连接池实际写进连接的 application_name（仅真 PG 且设置了 applicationName；指标据此只数本进程的会话）。 */
+  readonly applicationName?: string;
   /** 执行迁移；folder 默认包内迁移目录（升级测试可传只含前一部分迁移的目录）。 */
   migrate(folder?: string): Promise<void>;
   close(): Promise<void>;
@@ -31,13 +34,23 @@ export interface DbHandle {
  * 连接真 PostgreSQL（生产与 `test:pg`）。
  * applicationName：写进连接的 application_name（pg_stat_activity 可见）。API 与后台进程设为 `italent-api:<版本>`，
  * F-082 的部署检查脚本据此确认目标库上已没有应用连接（契约 §6.5，DEC-386）。
+ * perProcessName：在 application_name 后追加本进程专属后缀（`<名称>#<12 位十六进制>`，前缀不变，部署检查照常按前缀数），
+ * 让 pg_stat_activity 能区分“本进程的池”和同库同角色的其他实例（甲-5c1 指标）；只有长驻 API 进程需要。
  */
-export function createPgDb(url: string, options: { max?: number; applicationName?: string } = {}): DbHandle {
+export function createPgDb(
+  url: string,
+  options: { max?: number; applicationName?: string; perProcessName?: boolean } = {},
+): DbHandle {
+  // application_name 最长 63 字节，超长会被服务端静默截断：先截基础名，保证后缀完整
+  const applicationName =
+    options.applicationName && options.perProcessName
+      ? `${options.applicationName.slice(0, 50)}#${randomBytes(6).toString('hex')}`
+      : options.applicationName;
   const client = guardTransactions(
     postgres(url, {
       max: options.max ?? 10,
       onnotice: () => undefined,
-      ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
+      ...(applicationName ? { connection: { application_name: applicationName } } : {}),
     }),
   );
   const db = drizzlePg(client, { schema });
@@ -45,6 +58,7 @@ export function createPgDb(url: string, options: { max?: number; applicationName
     db: trackTransactionCommits(db as unknown as Db),
     driver: 'pg',
     poolMax: options.max ?? 10,
+    ...(applicationName ? { applicationName } : {}),
     migrate: (folder = migrationsFolder) => migratePg(db, { migrationsFolder: folder }),
     close: () => client.end(),
   };
