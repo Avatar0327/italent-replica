@@ -1,12 +1,21 @@
 import { Alert, Button, Descriptions, Table } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ApiError } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
+import { usePermissions } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
 import { fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { useRead } from '../part-time/useRead.js';
 import { m } from './messages.js';
 import { errorKind } from './model.js';
 import { settings, type SettingSummary } from './settings-messages.js';
+
+/** 与 fetchObjectPermission 同口径：对象拒权只置灰五项；网络或 5xx 局部重试；会话、租户等错误交回全局。 */
+function accessFailure(error: unknown) {
+  if (!error) return undefined;
+  if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) return 'retry';
+  return ['FORBIDDEN', 'NOT_FOUND', 'PAGE_PERMISSION_REQUIRED'].includes(error.code) ? undefined : 'global';
+}
 
 type Row = Record<string, string | number | boolean | null>;
 function SettingTable({ setting }: { setting: SettingSummary }) {
@@ -31,6 +40,15 @@ export function OfferSettings() {
   const access = useRead<ObjectPermission>(`/api/tenant/permission/me/objects/${code}`);
   const detail = access.data?.objectCode === code && !access.data.summary ? access.data : undefined;
   const denied = ({ field }: SettingSummary) => !!field && !fieldAccess(detail, field).visible;
+  const failure = accessFailure(access.error);
+  const { ensure } = usePermissions();
+  // 会话或租户失效经权限底座重查，由 Shell 接管提示和恢复入口（同 r1）；接管前局部提示不撤。
+  useEffect(() => {
+    if (failure !== 'global') return;
+    const controller = new AbortController();
+    void ensure(code, controller.signal);
+    return () => controller.abort();
+  }, [failure, ensure]);
   return (
     <>
       <h1>{m.settings}</h1>
@@ -40,7 +58,7 @@ export function OfferSettings() {
           {(['Offer管理', '入职'] as const).map((group) => (
             <section key={group}>
               <h2>{group}</h2>
-              {group === '入职' && !!access.error && errorKind(access.error) === 'error' && (
+              {group === '入职' && !!failure && (
                 <Alert
                   type="warning"
                   message={m.settingsAccessFailed}
