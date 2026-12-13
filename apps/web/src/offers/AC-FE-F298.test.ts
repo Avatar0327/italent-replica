@@ -320,4 +320,15 @@ describe('AC-FE-F650a Offer 写表单', () => {
     await render();
     expect(allText()).not.toMatch(/新建.*Offer|Offer编辑|编辑并同步/);
   });
+  it('清空已有的出生日期后保存，按 null 提交', async () => {
+    writer();
+    Object.assign(row, { birthDate: '1990-01-01' });
+    Object.assign(permission, { editableFields: [...fields, 'birthDate'] });
+    permission.viewableFields = [...permission.viewableFields, 'birthDate'];
+    await render();
+    await click('Offer编辑');
+    expect(input('birthDate').value).toBe('1990-01-01');
+    await fill('birthDate', '');
+    await save('PUT', '7', { birthDate: null });
+  });
 });
