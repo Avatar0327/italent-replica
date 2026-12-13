@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { build } from 'vite';
@@ -7,7 +7,14 @@ import { expect, it, vi } from 'vitest';
 const approvalSource = "export const sample = 'demo-completed-transfer'";
 
 // 使用正式 Vite 配置和可独立构建的最小应用，避免因文件缺失而误判拦截成功。
-async function bundle(file: string, source: string, entry = file, nodeEnv = 'production', worker?: string) {
+async function bundle(
+  file: string,
+  source: string,
+  entry = file,
+  nodeEnv = 'production',
+  worker?: string,
+  prepare?: (src: string) => void,
+) {
   const root = mkdtempSync(join(tmpdir(), 'jia9a-'));
   const put = (path: string, text: string) => {
     const target = join(root, 'src', path);
@@ -21,6 +28,7 @@ async function bundle(file: string, source: string, entry = file, nodeEnv = 'pro
     put('main.ts', 'export const ready = true');
     if (worker) put('job.ts', worker);
     put(file, source);
+    prepare?.(join(root, 'src'));
     vi.stubEnv('NODE_ENV', nodeEnv);
     return await build({
       root,
@@ -82,20 +90,25 @@ it('AC-FE-JIA9a 生产构建保留普通 Worker 和非替身内联资源', async
   );
 });
 
-// DEC-1285：大小写不敏感的文件系统上，另一种目录拼写指向同一个替身文件，必须同样拒绝；
-// 大小写敏感时该路径不存在，构建失败或拿到空结果，产物同样不能出现替身原文。
-const folded = existsSync(tmpdir().toUpperCase());
+// DEC-1285：另一种目录拼写指向同一个替身文件，必须同样拒绝。大小写不敏感的文件系统上 Demo-Stubs/ 天然
+// 就是 demo-stubs/；大小写敏感（Linux CI）时建一个硬链接到同一文件，两种环境都真实解析到替身，不靠路径缺失。
+function caseVariant(src: string) {
+  const real = join(src, 'demo-stubs/approval.ts');
+  const variant = join(src, 'Demo-Stubs/approval.ts');
+  if (!existsSync(variant)) {
+    mkdirSync(dirname(variant));
+    linkSync(real, variant);
+  }
+  expect(statSync(variant).ino).toBe(statSync(real).ino);
+}
 it.each([
   ['静态导入', "import { sample } from './Demo-Stubs/approval.js'; console.log(sample)"],
   ['eager glob', "console.log(import.meta.glob('./Demo-Stubs/approval.ts', { eager: true }))"],
 ])('AC-FE-JIA9a 正式生产构建拒绝替身目录大小写变体（%s）', async (_, source) => {
-  const result = bundle('main.ts', source);
-  if (folded) return expect(result).rejects.toThrow(/禁止新增 demo-stubs 引用/);
-  const text = await result.then(
-    (out) => ('output' in out ? out.output.map((f) => (f.type === 'chunk' ? f.code : String(f.source))).join() : ''),
-    (error: Error) => error.message,
+  // 只认守卫对入口的拒绝；解析失败、夹具错误等其他异常都不匹配，直接判失败。
+  await expect(bundle('main.ts', source, 'main.ts', 'production', undefined, caseVariant)).rejects.toThrow(
+    /禁止新增 demo-stubs 引用：main\.ts/,
   );
-  expect(text).not.toContain('demo-completed-transfer');
 });
 
 const legacy = "import '../demo-stubs/approval.js';";

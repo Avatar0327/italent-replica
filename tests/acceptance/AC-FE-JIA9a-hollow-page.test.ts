@@ -1,24 +1,25 @@
 /// <reference lib="dom" />
 // @vitest-environment happy-dom
-import { resolve } from 'node:path';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { h, uiHarness } from './support/f474-ui.js';
+import { hollow } from '../../apps/web/dev/demo-stub-guard.js';
+
+// 生产空壳条件：demo-stubs 下每个替身都换成生产构建同一个生成函数产出的空壳，再动态导入页面。
+// 不按页面逐个点名，页面经任何路径引用到替身，拿到的都是生产里的空值（C 审 P2-2 曾因此抛 TypeError）。
+// 模块执行器只允许读工作区内的文件，空壳放在仓库 node_modules 下，每次覆盖。
+const stubDir = resolve('apps/web/src/demo-stubs');
+const shellDir = resolve('node_modules/.jia9a-c');
+mkdirSync(shellDir, { recursive: true });
+for (const name of readdirSync(stubDir)) {
+  const shell = join(shellDir, name.replace(/\.ts$/, '.mjs'));
+  writeFileSync(shell, hollow(ts, join(stubDir, name)));
+  vi.doMock(join(stubDir, name), () => import(/* @vite-ignore */ shell));
+}
+const { h, uiHarness } = await import('./support/f474-ui.js');
 const { TransferList } = await import(resolve('apps/web/src/transfer/TransferList.tsx'));
 const { UsersPage } = await import(resolve('apps/web/src/settings/UsersPage.tsx'));
-
-// 用生产构建同一个生成函数产出的空壳替换调动替身，按页面真实渲染核对表现。
-// 模块执行器只允许读工作区内的文件，临时文件放在仓库 node_modules 下，每次覆盖。
-vi.mock('../../apps/web/src/demo-stubs/transfer.js', async () => {
-  const { mkdirSync, writeFileSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { hollow } = await import('../../apps/web/dev/demo-stub-guard.js');
-  const ts = (await import('typescript')).default;
-  const dir = resolve('node_modules/.jia9a-c');
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, 'transfer.mjs');
-  writeFileSync(file, hollow(ts, resolve('apps/web/src/demo-stubs/transfer.ts')));
-  return import(/* @vite-ignore */ file);
-});
 
 it('AC-FE-JIA9a 调动列表拿到空壳时照常显示表头和空列表，不出现合成行', async () => {
   const ui = uiHarness();
