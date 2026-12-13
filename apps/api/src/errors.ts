@@ -1,4 +1,4 @@
-import { IdempotencyConflictError, RevisionConflictError } from '@italent/db';
+import { IdempotencyConflictError, RevisionConflictError, storageLogCode } from '@italent/db';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
@@ -93,6 +93,17 @@ export function errorResponse(c: Context, code: ErrorCode, message: string, deta
   return c.json(body, ERROR_STATUS[code]);
 }
 
+/** F-653 / F-704：驱动异常的消息、参数和 cause 都可能含业务样本，只允许已登记的应用码、SQLSTATE 和连接码。 */
+export function errorLogCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && Object.hasOwn(ERROR_STATUS, code)) return code;
+  return storageLogCode(error) ?? 'INTERNAL_ERROR';
+}
+
+export function logErrorCode(error: unknown): void {
+  console.error(errorLogCode(error));
+}
+
 /** app.onError：AppError 按码返回；其他异常一律 500，不向客户端泄露内部信息。 */
 export function handleError(err: Error, c: Context): Response {
   if (err instanceof AppError) return errorResponse(c, err.code, err.message, err.details);
@@ -100,6 +111,6 @@ export function handleError(err: Error, c: Context): Response {
     return errorResponse(c, 'REVISION_CONFLICT', err.message, { expected: err.expectedRevision });
   }
   if (err instanceof IdempotencyConflictError) return errorResponse(c, 'IDEMPOTENCY_CONFLICT', err.message);
-  console.error(err);
+  logErrorCode(err);
   return errorResponse(c, 'INTERNAL_ERROR', '服务器内部错误');
 }

@@ -86,6 +86,7 @@ export const m = {
   required: '必填',
   choose: '请选择',
   saved: '操作成功',
+  recheckFailed: '权限复核失败，请重新加载',
   empty: '这里什么都没有...',
   translate: '翻译助手',
   configure: '配置表单',

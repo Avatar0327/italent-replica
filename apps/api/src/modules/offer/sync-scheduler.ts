@@ -9,7 +9,7 @@
  */
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { pendingRetirementBefore } from '../employment/retire-rehire-eligibility.js';
 import { readOfferSyncSetting, syncOfferWhenDue, type OfferSyncContext } from './sync.js';
@@ -164,7 +164,7 @@ export function startOfferSyncScheduler(
   const intervalMs = options.intervalMs ?? 3_600_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('Offer 补同步间隔须为不小于 1000 的毫秒数');
-  const onError = options.onError ?? ((error: unknown) => console.error('Offer 补同步运行失败', error));
+  const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;

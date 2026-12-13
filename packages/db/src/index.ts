@@ -25,6 +25,7 @@ export {
   type CommandPhase,
   connectionCode,
   isClassifiedFailure,
+  storageLogCode,
 } from './command-failure.js';
 export { createPgDb, createPgliteDb, type Db, type DbHandle, migrationsFolder, openPgliteDir } from './client.js';
 export {
