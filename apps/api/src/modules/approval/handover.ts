@@ -530,7 +530,10 @@ async function takeoverTarget(
   return { userId: takeover.userId, reason: `原异常管理员停用，替代人不能接手，转租户管理员；${takeover.reason}` };
 }
 
-/** 业务单锁先于关联员工锁的类型：失效等 Offer 路径先持 Offer 行再锁待入职员工（offer/linkage.ts 全局顺序）。 */
+/**
+ * 业务单锁先于关联员工锁的类型：失效等 Offer 路径先持 Offer 行再锁待入职员工（offer/linkage.ts 全局顺序）。
+ * 失效、删除持批量单头后先锁齐单内全部子项再锁员工（offer/approval.ts lockOfferBatches），与这里同序。
+ */
 const OFFER_FIRST: readonly BusinessType[] = ['offer_batch', 'offer'];
 
 /** F-261：改期/撤销与自动账号任务共用员工锁，全局停用把停用者关联的员工并入闭包。 */
