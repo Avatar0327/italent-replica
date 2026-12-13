@@ -4,7 +4,7 @@ import { capture, choose, item, named, pickDate, save } from './contracts-fixtur
 import { departmentId, entryId, objectGrant, personId, setupEntries } from './entry-fixtures.js';
 
 const otherId = '71000000-0000-4000-8000-000000000009';
-async function prepare(page: Page, url: string, listed = false) {
+async function prepare(page: Page, url: string, listed = false, before?: () => Promise<void>) {
   const state = await setupEntries(page, url);
   state.removed = !listed;
   const checked: string[] = [];
@@ -47,6 +47,7 @@ async function prepare(page: Page, url: string, listed = false) {
   await page.reload();
   const button = (label: string) => page.getByRole('button', named(label));
   await expect(button('添加待入职')).toBeVisible();
+  await before?.();
   if (listed) await page.getByRole('row').filter({ hasText: state.row.name }).getByRole('checkbox').check();
   await button('添加待入职').click();
   const dialog = page.getByRole('dialog');
@@ -119,6 +120,50 @@ test('F-649b 列表有数据时撤权：403 后清掉旧列表、选择与人员
 });
 
 const unavailable = { status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂不可用' } } };
+// P2-1：条件复核失败暂停期间创建成功，写回执直接确认，不发列表查询；复核成功后的首次查询自然刷新（DEC-1268）。
+test('F-649b 条件复核失败期间创建成功：直接确认关闭，恢复后只按仍有权条件查询一次', async ({ page, baseURL }) => {
+  const lists: URLSearchParams[] = [];
+  const filter = async (label: string, option: string) => {
+    const control = page.getByRole('combobox', { name: label });
+    await page.locator('.page-filters .ant-select').filter({ has: control }).click();
+    await page.locator('.ant-select-dropdown:visible').getByTitle(option, { exact: true }).click();
+  };
+  const reload = page.getByRole('button', { name: '重新加载' });
+  const collection = 'TenantBase.OnboardingCollection';
+  const { submit, dialog, writes, row, button } = await prepare(page, baseURL!, false, async () => {
+    await filter('信息采集状态', '未发起');
+    await page.route('**/pending-entries?*', (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      lists.push(query);
+      if (!query.has('collectionStatus')) return route.fallback();
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } });
+    });
+    // 信息采集状态查看权被撤（来源对象无 status），材料复核第一次 503。
+    await page.route(`**/permission/me/objects/${collection}`, (r) => r.fulfill({ json: objectGrant(collection) }));
+    await filter('入职材料状态', '未交齐');
+    await expect(reload).toBeVisible();
+    await page.route('**/permission/me/objects/TenantBase.OnboardingMaterial', (r) => r.fulfill(unavailable), {
+      times: 1,
+    });
+    await reload.click();
+    await expect(page.getByText('权限复核失败，请重新加载')).toBeVisible();
+  });
+  const paused = lists.length;
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  expect(lists).toHaveLength(paused);
+  await button('添加待入职').click();
+  await expect(submit).toBeEnabled();
+  await button('取消').click();
+  await reload.click();
+  await expect(page.getByRole('row').filter({ hasText: row.name })).toBeVisible();
+  expect(lists.slice(paused).map((q) => Object.fromEntries(q))).toEqual([
+    { view: 'all', page: '1', pageSize: '30', materialStatus: 'partial' },
+  ]);
+  expect(writes).toHaveLength(1);
+});
+
 const brokenChecks = [
   ['任职权限网络失败', 'TenantBase.EmploymentRecord', (r: Route) => r.abort('failed')],
   ['人员权限 503', 'TenantBase.Employee', (r: Route) => r.fulfill(unavailable)],

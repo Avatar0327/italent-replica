@@ -82,9 +82,10 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
     if (on) setState(undefined);
     setHeld(on);
   };
-  // 暂停期间确认的删除合并到恢复路径的首次读取，无需再发一次查询。
-  const afterDelete = () => (active.current ? read() : Promise.resolve());
-  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, hold, afterDelete };
+  // 写回执已确认后的刷新（创建、删除共用）：条件复核中 / 复核失败 / 拒权停读时不发查询，
+  // 由恢复路径的首次读取刷新，回执直接确认，不因暂停被判为结果未知（DEC-1268）。
+  const afterWrite = () => (active.current ? read() : Promise.resolve());
+  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, hold, afterWrite };
 }
 // 创建被拒（403）：停读并丢掉旧列表，暂停创建入口，重新核验任职与人员对象权限（F-649 403 清屏）。
 async function recheck(
@@ -159,7 +160,7 @@ function EntryList() {
       view={view}
       access={access}
       canViewHistory={canViewHistory}
-      refresh={() => refresh(read.afterDelete, row)}
+      refresh={() => refresh(read.afterWrite, row)}
       open={(action) => setOpen({ row, action })}
     />
   )).filter((column) => !filters.hidden.has(String(column.key)));
@@ -176,7 +177,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
-            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} {...add} />}
+            add={(view === 'today' || view === 'all') && <AddEntry refresh={() => refresh(read.afterWrite)} {...add} />}
             row={keys.length === 1 ? data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />
