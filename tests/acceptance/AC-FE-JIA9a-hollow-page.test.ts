@@ -1,13 +1,15 @@
+/// <reference lib="dom" />
 // @vitest-environment happy-dom
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { h, uiHarness } from './support/f474-ui.js';
-import { TransferList } from '../../apps/web/src/transfer/TransferList.js';
+const { TransferList } = await import(resolve('apps/web/src/transfer/TransferList.tsx'));
 
 // 用生产构建同一个生成函数产出的空壳替换调动替身，按页面真实渲染核对表现。
 // 模块执行器只允许读工作区内的文件，临时文件放在仓库 node_modules 下，每次覆盖。
 vi.mock('../../apps/web/src/demo-stubs/transfer.js', async () => {
   const { mkdirSync, writeFileSync } = await import('node:fs');
-  const { join, resolve } = await import('node:path');
+  const { join } = await import('node:path');
   const { hollow } = await import('../../apps/web/dev/demo-stub-guard.js');
   const ts = (await import('typescript')).default;
   const dir = resolve('node_modules/.jia9a-c');
