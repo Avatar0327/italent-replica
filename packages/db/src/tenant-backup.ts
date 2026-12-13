@@ -547,14 +547,23 @@ export function sealBackup(backup: TenantBackup, key: Buffer): Buffer {
   return Buffer.concat([MAGIC, iv, cipher.getAuthTag(), body]);
 }
 
-export function openBackup(sealed: Buffer, key: Buffer): TenantBackup {
-  let backup: TenantBackup;
+/** 轮换期「读旧写新」（甲-6a③-1）：keys 按新、旧顺序给，逐把试；GCM 认证标签保证只有对的那把能解开。 */
+export function openBackup(sealed: Buffer, keys: Buffer | readonly Buffer[]): TenantBackup {
+  let backup: TenantBackup | undefined;
   try {
     if (!sealed.subarray(0, 4).equals(MAGIC)) throw new Error('magic');
-    const decipher = createDecipheriv(CIPHER, key, sealed.subarray(4, 16));
-    decipher.setAuthTag(sealed.subarray(16, 32));
-    const body = Buffer.concat([decipher.update(sealed.subarray(32)), decipher.final()]);
-    backup = parseLossless<TenantBackup>(body.toString('utf8'));
+    for (const key of Array.isArray(keys) ? keys : [keys]) {
+      try {
+        const decipher = createDecipheriv(CIPHER, key, sealed.subarray(4, 16));
+        decipher.setAuthTag(sealed.subarray(16, 32));
+        const body = Buffer.concat([decipher.update(sealed.subarray(32)), decipher.final()]);
+        backup = parseLossless<TenantBackup>(body.toString('utf8'));
+        break;
+      } catch {
+        // 换下一把
+      }
+    }
+    if (!backup) throw new Error('no key matched');
   } catch {
     throw new BackupIntegrityError('DECRYPT_FAILED', '备份无法解密：密钥不对或内容被篡改');
   }
