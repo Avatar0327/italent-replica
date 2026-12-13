@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
-    "start": "node dist/server.js"
+    "start": "sh ./start.sh"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.3",

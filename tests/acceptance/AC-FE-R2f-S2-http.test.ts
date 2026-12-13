@@ -27,10 +27,11 @@ async function json<T>(response: Response) {
   return (await response.json()) as T;
 }
 
-it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计与分组明细', async () => {
+it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选随范围及统计与分组明细', async () => {
   const db = database().db;
   const w = await structureWorld(db, `${prefix}S2`);
-  const parent = await w.org(`${prefix}parent`, undefined, '机构');
+  const division = await w.org(`${prefix}division`);
+  const parent = await w.org(`${prefix}parent`, division, '机构');
   const child = await w.org(`${prefix}child`, parent, '机构');
   const outside = await w.org(`${prefix}outside`);
   const other = await structureWorld(db, `${prefix}foreign`);
@@ -67,16 +68,8 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   expect(entryObjects).toEqual([HR_STRUCTURE_OBJECT]);
 
   const candidatesPath = structureOrgUrl(TODAY);
-  const candidates = async () =>
-    json<{ items: { id: string; name: string; parentId: string | null; enabled: boolean }[] }>(
-      await get(candidatesPath),
-    );
-  expect(await candidates()).toEqual({
-    items: expect.arrayContaining([
-      { id: child.id, name: child.name, parentId: parent.id, enabled: true },
-      { id: outside.id, name: outside.name, parentId: w.tenantId, enabled: true },
-    ]),
-  });
+  const candidates = async () => json<{ items: { id: string }[] }>(await get(candidatesPath));
+  expect(await candidates()).toEqual({ items: [] });
   expect((await candidates()).items.map(({ id }) => id)).not.toContain(foreign.id);
   expect((await api.request('GET', candidatesPath, { ...who, tenant: other.tenantId })).status).toBe(403);
   expect((await api.request('GET', candidatesPath, { ...who, user: denied.id })).status).toBe(403);
@@ -100,6 +93,22 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
     body: { kind: 'org_range', orgRanges: [{ orgId: parent.id, includeDescendants: true }] },
   });
   expect(scope.status, await scope.clone().text()).toBe(200);
+  expect(await candidates()).toEqual({
+    items: [
+      { id: w.tenantId, name: w.session.tenant.name, selectable: false },
+      { id: division.id, name: division.name, selectable: false },
+      { id: parent.id, name: parent.name, parentId: division.id, enabled: true },
+      { id: child.id, name: child.name, parentId: parent.id, enabled: true },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+    parents: { [division.id]: w.tenantId },
+  });
+  for (const id of [outside.id, w.tenantId, division.id, '10000000-0000-4000-8000-000000000019']) {
+    for (const field of ['departmentId', 'institutionId']) {
+      const response = await get(`${STRUCTURE_BASE}?${field}=${id}`);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' } });
+    }
+  }
 
   const institution = { field: 'institutionId', op: 'eq', values: [parent.id] } satisfies BoardCondition;
   const department = { field: 'departmentId', op: 'eq', values: [parent.id] } satisfies BoardCondition;
@@ -115,7 +124,6 @@ it('AC-FE-R2f-01/03/11 单授 B49 的真实入口、候选独立范围及统计�
   for (const zero of [
     [{ ...institution, includeChildren: false }, department],
     [institution, { ...department, includeChildren: false }],
-    [{ ...department, values: [outside.id] }],
   ]) {
     const empty = await overview(zero);
     expect(empty.hasDataPermission).toBe(true);
