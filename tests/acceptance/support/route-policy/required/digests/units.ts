@@ -1284,7 +1284,7 @@ export const DIGESTS: Digests = {
     writeScheme: '35b7f612c2cb',
   },
   'apps/api/src/modules/onboarding/codes-token.ts': {
-    parseToken: 'd055f6389051',
+    parseToken: '2537e37a4f71',
   },
   'apps/api/src/modules/onboarding/codes.ts': {
     codeTarget: '3bdd7db36aea',
@@ -3583,7 +3583,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/codes-routes.ts#route:POST /codes/:id/reset': '20bf42627b45',
   'apps/api/src/modules/onboarding/codes-routes.ts#route:POST /codes/:id/revoke': 'e5ae9f466861',
   'apps/api/src/modules/onboarding/codes-routes.ts#writeScheme': '84aa6ff99ab3',
-  'apps/api/src/modules/onboarding/codes-token.ts#parseToken': 'f5a743d36bf1',
+  'apps/api/src/modules/onboarding/codes-token.ts#parseToken': '5973c644f6da',
   'apps/api/src/modules/onboarding/codes.ts#codeTarget': '86cd33f58aa1',
   'apps/api/src/modules/onboarding/codes.ts#explainCode': 'a0459ac33f09',
   'apps/api/src/modules/onboarding/codes.ts#listCodes': '96147c3f30ad',
