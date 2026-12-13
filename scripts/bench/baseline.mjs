@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { sql, withTenant } from '@italent/db';
-import { createTestDb } from '@italent/testkit';
+import { createPgDb, markIsolatedTestDb, sql, withTenant } from '@italent/db';
+import { PERSONNEL_OBJECTS } from '@italent/domain';
+import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.ts';
+import { checkPage, checkTree, staffPath, withDatabase } from './support.mjs';
 import { DEMO_STAFF } from '../../apps/api/src/demo/scale-data.ts';
 import { runEmploymentActivations } from '../../apps/api/src/modules/employment/activation-scheduler.ts';
-import { cmd } from '../../tests/acceptance/support/tenant-api.ts';
+import { cmd, tenantApi } from '../../tests/acceptance/support/tenant-api.ts';
 import { cloneStaff, execWorld } from '../../tests/acceptance/AC-OA-exec-support.ts';
 import { rename } from '../../tests/acceptance/AC-OA-items-support.ts';
 import { TRANSFER_NODES } from '../../tests/acceptance/AC-APV-support.ts';
@@ -59,23 +61,35 @@ async function api(w, path, body, status = 200) {
   return data;
 }
 
-async function reads(w, measure) {
+async function reads({ w, orgs }, measure) {
+  // 组织调整夹具的字段目录不含人员对象，单独绑定人员目录，保留原 HR 的授权和范围。
+  const authorize = (req) => w.authorize(req);
+  registerScopeProvider(authorize, {
+    authorize,
+    scope: async () => w.access.employment,
+    fields: async (_, __, code) => new Set(PERSONNEL_OBJECTS.find((o) => o.code === code)?.fields.map((f) => f.code)),
+  });
+  const staff = tenantApi(w.db, { authorize, clock: w.clock });
+  const call = (method, path) => staff.request(method, path, w.as(w.hr.id));
+  // 种子没有人员排序号，按工号和 ID 取前 100 页，独立于被测接口。
+  const rows = await withTenant(w.db, w.tenant.id, (tx) =>
+    tx.execute(sql`SELECT id FROM employment_employees ORDER BY code COLLATE "C",id LIMIT 1500`),
+  );
+  const ids = rows.map((row) => row.id);
   for (const [label, page, filter] of [
     ['首页', 1, ''],
     ['翻页', 100, ''],
     ['筛选', 1, DEMO_STAFF[0].name],
   ]) {
-    const path = `employment/employees?page=${page}&pageSize=20&name=${encodeURIComponent(filter)}`;
+    const path = staffPath(page, filter);
     await measure(label, 20, async (time) => {
-      const result = await time(() => api(w, path));
-      assert.equal(result.page, page);
-      assert.equal(result.items.length, 20);
-      if (filter) assert(result.items.every((x) => x.name === filter));
+      const result = await time(() => api({ call }, path));
+      checkPage(result, page, ids, filter);
     });
   }
   await measure('组织树', 20, async (time) => {
     const tree = await time(() => api(w, 'org/organizations/tree?dimension=admin'));
-    assert.equal(tree.total, 300);
+    checkTree(tree, [w.subject, w.a, w.b, ...orgs]);
   });
 }
 
@@ -123,17 +137,14 @@ async function writes({ w, orgs, staff, ids }, measure) {
 }
 
 export async function run(size, load) {
-  const handle = await createTestDb();
-  const { db } = handle;
-  try {
+  await withDatabase(process.env.TEST_DATABASE_URL, createPgDb, async (db) => {
+    markIsolatedTestDb(db);
     const [role] = await db.execute(sql`SELECT current_setting('server_version_num')::int / 10000 AS major
       FROM pg_roles WHERE rolname=current_user AND current_user='app_owner' AND NOT rolsuper AND NOT rolbypassrls`);
     assert.equal(role?.major, 16);
     const data = await seed(db, size);
     const measure = sampler(db, size, load);
-    await reads(data.w, measure);
-    await writes(data, measure);
-  } finally {
-    await handle.close();
-  }
+    await reads(data, measure);
+    if (process.env.BENCH_READS_ONLY !== '1') await writes(data, measure);
+  });
 }
