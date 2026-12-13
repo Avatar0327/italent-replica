@@ -3,6 +3,7 @@
  * 从资格同步抽出：员工锁 → 队列行锁 → 有效记录复核 → 业务保存点 → 队列回执，同一事务。
  * 按 consumer.kind 独立取批次；未登记 kind 不取数。处理器只写业务，不自行提交或更新队列。
  */
+import { logErrorCode } from '../../errors.js';
 import { isUuid, sql, type Db, type Tx, withPlatform, withTenant } from '@italent/db';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import {
@@ -146,7 +147,7 @@ async function consume(
     if (failure) await recordCommandFailure(db, ctx, ctx.commandId, failure);
     return counted;
   } catch (error) {
-    return recover(db, ctx, item, error, progress, failure, consumer);
+    return recover(db, ctx, item, error, progress, failure);
   }
 }
 
@@ -185,7 +186,6 @@ async function recover(
   error: unknown,
   progress: { phase: CommandPhase; attempts: number },
   businessFailure: CommandFailure | undefined,
-  consumer: EmploymentOutboxConsumer,
 ): Promise<keyof OutboxRunResult> {
   let recheckFailed = false;
   if (progress.phase === 'commit') {
@@ -205,7 +205,7 @@ async function recover(
   await withTenant(db, ctx.tenantId, (tx) => markFailed(tx, ctx, item.id, failure.errorCode)).catch(() => {
     /* 存储仍不可写：行保持原状，下一轮重试。 */
   });
-  console.error(`${consumer.label}处理失败`, ctx.commandId, failure.outcome, failure.errorCode);
+  logErrorCode(error);
   return 'failed';
 }
 
@@ -278,9 +278,7 @@ export function startEmploymentOutboxConsumer(db: Db, consumer: EmploymentOutbox
   const tick = () => {
     if (running) return;
     running = sweep(db, consumer)
-      .catch((error: unknown) =>
-        console.error(`${consumer.label}调度失败`, classifyCommandFailure(error, 'execute').errorCode),
-      )
+      .catch(logErrorCode)
       .finally(() => {
         running = null;
       });

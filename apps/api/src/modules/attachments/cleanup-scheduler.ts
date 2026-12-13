@@ -3,6 +3,7 @@
  * 一轮未结束时跳过新的一轮；stop() 等待在途轮次。多实例同时运行靠文件行 FOR UPDATE SKIP LOCKED 与状态复核去重。
  * 测试注入 clock，不依赖真实等待。
  */
+import { logErrorCode } from '../../errors.js';
 import type { Db } from '@italent/db';
 import { cleanupFailureReason, runAttachmentCleanup, type CleanupRun } from './cleanup.js';
 import type { AttachmentBlobStore } from './blob-store.js';
@@ -24,13 +25,13 @@ export function startAttachmentCleanupScheduler(
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('附件清理间隔须为不小于 1000 的毫秒数');
   const clock = options.clock ?? (() => new Date());
-  const onError = options.onError ?? ((error: unknown) => console.error('附件清理运行失败', error));
   const report = (runs: readonly CleanupRun[]) => {
     // 单文件失败已记入 attachment_cleanup_attempts 并会在下一轮重试；这里只上报，便于运维发现持续失败
     const failed = runs.flatMap((run) =>
       run.outcomes.filter((o) => o.state === 'failed').map((o) => ({ tenantId: run.tenantId, ...o })),
     );
-    if (failed.length) onError(new Error(`附件清理失败 ${failed.length} 条：${JSON.stringify(failed)}`));
+    if (failed.length)
+      (options.onError ?? logErrorCode)(new Error(`附件清理失败 ${failed.length} 条：${JSON.stringify(failed)}`));
   };
   let running: Promise<void> | null = null;
   const tick = () => {
@@ -38,7 +39,10 @@ export function startAttachmentCleanupScheduler(
     running = runAttachmentCleanup({ db, clock, ...(options.store ? { store: options.store } : {}) })
       .then((result) => report(result.runs))
       // 整轮抛出的异常可能是带 SQL / 参数的驱动错误：只上报白名单码，不把原始异常交给日志
-      .catch((error: unknown) => onError(new Error(`附件清理运行失败：${cleanupFailureReason(error)}`)))
+      .catch((error: unknown) => {
+        if (!options.onError) return logErrorCode(error);
+        options.onError(new Error(`附件清理运行失败：${cleanupFailureReason(error)}`));
+      })
       .finally(() => {
         running = null;
       });

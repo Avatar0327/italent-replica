@@ -2,7 +2,7 @@
 import './support/exit-gate-enforced.js';
 import { getUser, setUserStatus, grantMembership, revokeMembership, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
 import { leaveBody } from './AC-EXIT-gate-support.js';
 import { rehireWorld } from './AC-RT-rehire-support.js';
@@ -45,6 +45,40 @@ async function cancel(x: World, id: string) {
 }
 
 describe('F-261 默认生效与账号关联', () => {
+  it('AC-DM-F261 / F-704：已停用账号到期结算写审计失败，提交后只报恢复码且调度可补办', async () => {
+    const x = await world('audit-recovery');
+    const user = await account(x);
+    await setUserStatus(x.db, { userId: user.id, status: 'disabled', expectedRevision: user.revision }, cmd());
+    const disabled = await account(x);
+    expect(disabled.status).toBe('disabled');
+    // 放行原事务的 pending 审计，只拒绝提交后消费者的结算。
+    await x.db.execute(sql`CREATE FUNCTION f704_settle() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'settlement failed' USING ERRCODE = 'P0704'; END $$`);
+    await x.db.execute(sql`CREATE TRIGGER f704_settle BEFORE INSERT ON audit_events FOR EACH ROW
+      WHEN (NEW.action = 'employment.exit_account.task' AND NEW.after->>'status' = 'disabled')
+      EXECUTE FUNCTION f704_settle()`);
+    const task = (id: string) =>
+      x.sqlRows(sql`SELECT status FROM exit_account_tasks
+      WHERE tenant_id=${x.session.tenant.id} AND business_id=${id}::uuid`);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let leave: Awaited<ReturnType<typeof create>>;
+    try {
+      leave = await create(x, '2026-10-04');
+      expect((await x.business(leave.id)).status).toBe('effective');
+      expect(await task(leave.id)).toEqual([{ status: 'pending' }]);
+      expect(log.mock.calls).toEqual([
+        [JSON.stringify({ type: 'transaction.after-commit.pending-recovery', code: 'P0704' })],
+      ]);
+    } finally {
+      log.mockRestore();
+      await x.db.execute(sql`DROP TRIGGER f704_settle ON audit_events`);
+      await x.db.execute(sql`DROP FUNCTION f704_settle()`);
+    }
+    await x.runScheduler('2026-10-06T03:00:00Z');
+    expect(await task(leave.id)).toEqual([{ status: 'disabled' }]);
+    expect((await account(x)).revision).toBe(disabled.revision);
+  });
+
   it('DEC-142 两租户先后到点：仍有到期离职时暂缓恢复，最后一个撤销后保留的恢复请求生效', async () => {
     const x = await world('restore-owner');
     const y = await world('restore-other');
