@@ -25,8 +25,8 @@ function run(allow: unknown[], advisories: unknown[], code = Number(advisories.l
   return spawnSync(process.execPath, [resolve(script)], { cwd, env, encoding: 'utf8' });
 }
 
-const entry = { id: 'GHSA-2345-6789-cfgh', reason: '上游尚无修复版本', expires: '2099-12-31' };
-const high = { github_advisory_id: entry.id, severity: 'high', patched_versions: '<0.0.0' };
+const entry = { package: 'left-pad', id: 'GHSA-2345-6789-cfgh', reason: '上游尚无修复版本', expires: '2099-12-31' };
+const high = { module_name: 'left-pad', github_advisory_id: entry.id, severity: 'high', patched_versions: '<0.0.0' };
 
 it('AC-CI-JIA6A2 独立执行生产依赖审计，扫描异常不能放行', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -46,11 +46,21 @@ it('AC-CI-JIA6A2 只有精确匹配且无修复版的公告可豁免，不能连
   expect(run([entry], [high]).status).toBe(0);
   expect(run([], [high])).toMatchObject(blocked(entry.id));
   expect(run([entry], [{ ...high, patched_versions: '>=2' }])).toMatchObject(blocked(entry.id));
+  expect(run([entry], [{ ...high, module_name: 'right-pad' }])).toMatchObject(blocked(entry.id));
   const other = { github_advisory_id: 'GHSA-2345-6789-cfgj', severity: 'critical' };
   expect(run([entry], [high, other])).toMatchObject(blocked(other.github_advisory_id));
 });
 
-it.each([{ reason: ' ' }, { expires: '2000-01-01' }, { expires: '2099-02-29' }, { id: '*' }])(
+it.each([
+  { reason: ' ' },
+  { expires: '2000-01-01' },
+  { expires: '2099-02-29' },
+  { id: '*' },
+  { id: 'GHSA-2345-6789-cf_h' },
+  { package: undefined },
+  { package: '' },
+  { package: 'Bad Name' },
+])(
   'AC-CI-JIA6A2 无命中也校验白名单 %j',
   (invalid) => expect(run([{ ...entry, ...invalid }], [])).toMatchObject(blocked('白名单')),
 );
