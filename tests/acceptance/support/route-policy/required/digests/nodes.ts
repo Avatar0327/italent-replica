@@ -10745,7 +10745,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/ops/metrics.ts#MIN_TOKEN_LENGTH': ['4f79bfca3f58', 'e3b0c44298fc'],
   'apps/api/src/ops/metrics.ts#digest': ['a69b911190ab', '6112bd3e12a9'],
   'apps/api/src/ops/metrics.ts#opsTokenMatches': ['d2cc9f037982', '09f9407acab5'],
-  'apps/api/src/ops/metrics.ts#poolMetrics': ['e39f36b37846', '9608168bec58'],
+  'apps/api/src/ops/metrics.ts#poolMetrics': ['f52051fdd484', '9608168bec58'],
   'apps/api/src/route-policy/access.ts#RouteAccess': ['fe0beaaaf2ed', 'f43aff7e9b35'],
   'apps/api/src/route-policy/access.ts#accessByContext': ['124b6a566878', '6db7d94156a7'],
   'apps/api/src/route-policy/access.ts#bindAccess': ['af37bae504c1', 'ca6791a651f2'],

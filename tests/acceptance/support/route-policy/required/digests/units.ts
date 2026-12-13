@@ -2519,7 +2519,7 @@ export const DIGESTS: Digests = {
     transferTargetContext: '70902a7725a9',
   },
   'apps/api/src/ops/metrics.ts': {
-    opsDbMetricsHandler: '251aaa0671a4',
+    opsDbMetricsHandler: '5ecdaee3fb26',
     opsTokenMatches: 'd2cc9f037982',
   },
   'packages/domain/src/analytics/hr-dashboard.ts': {
