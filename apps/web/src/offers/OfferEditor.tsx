@@ -10,7 +10,9 @@ import { useApiClient } from '../foundation/Session.js';
 import { useConflictCommand, type Sending } from '../foundation/forms/ConflictCommands.js';
 import { queryCommandResult, type CommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
-import type { CommandForm } from '../foundation/forms/useCommandForm.js';
+import { CommandStatus } from '../foundation/forms/CommandStatus.js';
+import { slotKey } from '../foundation/forms/slot.js';
+import { usePinnedCommand, type CommandForm } from '../foundation/forms/useCommandForm.js';
 import { ui } from '../foundation/messages.js';
 import { refPaths } from '../part-time/references.js';
 import { useRead } from '../part-time/useRead.js';
@@ -60,13 +62,15 @@ function matches(row: OfferRow, { id, action }: Target) {
 export function useOfferEditor(refresh: () => void) {
   const [target, open] = useState<Target>();
   const [denied, deny] = useState(false);
+  const [pending, setPending] = useState<string[]>([]);
   const current = useRef(target);
   current.current = target;
   const detail = useRead<OfferRow>(target ? path(target.id) : null);
   // 回调绑定到每次打开（target 对象）：迟到的查询结果只落到它自己的命令，不关闭、刷新或清掉后开的表单。
   const bind = (instance?: Target) => ({
-    close() {
+    close(unknown?: boolean) {
       if (current.current !== instance) return;
+      if (unknown && instance) setPending((ids) => (ids.includes(instance.id) ? ids : [...ids, instance.id]));
       open(undefined);
       deny(false);
       // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
@@ -83,7 +87,11 @@ export function useOfferEditor(refresh: () => void) {
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
   const blocked = (denied || invalid || !!detail.error) && (
-    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={close} retry={close} />
+    <PageState
+      kind={detail.error ? errorKind(detail.error) : 'forbidden'}
+      refresh={() => close()}
+      retry={() => close()}
+    />
   );
   const form =
     target &&
@@ -92,10 +100,30 @@ export function useOfferEditor(refresh: () => void) {
     ) : (
       <PageState kind="loading" />
     ));
-  return { open, blocked, form };
+  // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单。
+  const done = () => {
+    if (!current.current) refresh();
+  };
+  // 同一 Offer 重开时，表单里已经有这条命令的状态条，列表上不再重复显示。
+  const results = pending
+    .filter((id) => id !== target?.id)
+    .map((id) => <PendingResult key={id} id={id} deny={() => deny(true)} done={done} />);
+  return { open, blocked, form, pending: results };
 }
 
-type Props = { target: Target; row: OfferRow; close(): void; deny(): void };
+// 关闭后原单可能进入审批或失效，行上不再有编辑入口；挂起命令的只读回查不能跟着消失。
+function PendingResult({ id, deny, done }: { id: string; deny(): void; done(): void }) {
+  const api = useApiClient();
+  const slot = slotKey(apiRoot, id);
+  const form = usePinnedCommand([slot], slot);
+  if (form.status !== 'unknown') return null;
+  const queryResult = async () => {
+    if ((await recover(form, api, id, deny))?.status === 'done') done();
+  };
+  return <CommandStatus submission={{ ...form, queryResult }} />;
+}
+
+type Props = { target: Target; row: OfferRow; close(unknown?: boolean): void; deny(): void };
 function OfferEditor({ target, row, close, deny }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
@@ -119,7 +147,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
   const cmd = useConflictCommand(apiRoot, snapshot(row), read, { action });
   const sync = action === 'editSync';
   const names: string[] = editable.filter((name) => Object.hasOwn(row, name) && Object.hasOwn(cmd.full, name));
-  if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={close} />;
+  if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={() => close()} />;
   if (sync) names.push('syncPendingEntry');
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
@@ -139,7 +167,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
       groups={[{ title, fields }]}
       submission={{ ...cmd.form, queryResult }}
       initialValues={{ ...row, syncPendingEntry: false }}
-      onClose={close}
+      onClose={() => close(cmd.form.status === 'unknown')}
       onSubmit={(values) =>
         cmd.run({ values: blankDates(values), editableFields: names, send }).catch((error) => {
           if (errorKind(error) === 'forbidden') cmd.form.clear();

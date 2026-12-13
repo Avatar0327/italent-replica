@@ -66,17 +66,15 @@ function OfferListReader() {
   const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
-  const switchView = (next: View) => {
-    setView(next);
-    setFilters({});
-    setPage(1);
-    setDetail(undefined);
-    setSign(undefined);
-  };
   const changeFilters = (next: Filters) => {
     setFilters(next);
     setPage(1);
     setSign(undefined);
+  };
+  const switchView = (next: View) => {
+    setView(next);
+    changeFilters({});
+    setDetail(undefined);
   };
   const visible = (label: string) => visibleColumn(label, (field) => permission.field(field).visible, rows);
   const act = (row: OfferRow, key: string) => {
@@ -91,6 +89,7 @@ function OfferListReader() {
       <OfferToolbar view={view} />
       <OfferViews view={view} switchView={switchView} />
       <section className="list-card">
+        {editor.pending}
         <OfferFilters rows={rows} view={view} filters={allowedFilters} setFilters={changeFilters} visible={visible} />
         {!ready ? (
           state
