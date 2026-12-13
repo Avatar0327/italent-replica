@@ -66,9 +66,10 @@ let refresh: ReturnType<typeof vi.fn>;
 let denied: ReturnType<typeof vi.fn>;
 let root: ReturnType<typeof createRoot>;
 let revision: number;
+let hold: Promise<void> | undefined;
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  [writes, replies, verdict, revision] = [[], [], undefined, 8];
+  [writes, replies, verdict, revision, hold] = [[], [], undefined, 8, undefined];
   refresh = vi.fn(async () => {});
   denied = vi.fn(async () => {});
   vi.stubGlobal(
@@ -85,6 +86,7 @@ beforeEach(async () => {
       const [key, ifMatch] = [headers.get('idempotency-key'), headers.get('if-match')];
       writes.push({ path, method: init.method, key, revision: ifMatch, body: String(init.body) });
       const status = replies.shift() ?? 201;
+      await hold;
       if (status === 503) return fail(503, 'SERVICE_UNAVAILABLE');
       if (status === 400) return fail(400, 'VALIDATION_FAILED');
       if (status === 403) return fail(403, 'FORBIDDEN');
@@ -177,6 +179,25 @@ it('F-649b-b2 重发 403 按拒权清屏处理：解锁、复核权限，不再�
   expect(form()).toMatchObject({ locked: false });
   expect(form().state).toBeUndefined();
   expect(button('按原命令重发')).toBeUndefined();
+  expect(writes).toHaveLength(2);
+});
+
+// 重发在途时弹窗可关（提交内核处理中不占 FormOverlay 的 busy）：重开的弹窗按原命令草稿回填过人员、部门。
+it('F-649b-b2 重发在途时关闭重开，403 落定后关掉重开的弹窗，不留原草稿的人员与部门', async () => {
+  replies.push(503, 403);
+  await unknownThenReopen();
+  let release = () => {};
+  hold = new Promise((resolve) => (release = resolve));
+  await click('按原命令重发');
+  expect(form()).toMatchObject({ status: 'submitting', locked: true });
+  await act(async () => overlay.props!.onClose());
+  await click('添加待入职');
+  expect(dialog()).not.toBeNull();
+  await act(async () => release());
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(dialog()).toBeNull();
+  await click('添加待入职');
+  expect(form().state).toBeUndefined();
   expect(writes).toHaveLength(2);
 });
 
