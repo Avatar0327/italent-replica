@@ -61,6 +61,29 @@
       "obj:TenantBase.Offer:view"
     ]
   },
+  "GET /api/tenant/offers/:id/editing": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "2a146d3522c1",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.Offer/TenantBase.Offer.detail"
+    ],
+    "trace": [
+      "btn:TenantBase.Offer#Offer.StatusTransfer@list",
+      "btn:TenantBase.Offer#OfferLineOpStatusTransfer@list_row",
+      "obj:TenantBase.Offer:create",
+      "obj:TenantBase.Offer:delete",
+      "obj:TenantBase.Offer:update"
+    ]
+  },
   "GET /api/tenant/offers/:id/esign-context": {
     "all": {
       "code": "NOT_FOUND",

@@ -44,7 +44,7 @@ export const GRAPH: Graph = {
     '#summaryOf',
     '#voidedVisible',
   ],
-  'apps/api/src/modules/command-result/service.ts#summaryOf': ['#UUID'],
+  'apps/api/src/modules/command-result/service.ts#summaryOf': ['#ENTRY_SYNCS', '#UUID'],
   'apps/api/src/modules/command-result/service.ts#voidedChecks': [
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
   ],

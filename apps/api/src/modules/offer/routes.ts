@@ -15,7 +15,7 @@ import { policedSub } from '../../route-policy/index.js';
 import { jsonBody } from '../employment/context.js';
 import { pageQuery, uuidParam } from '../job/context.js';
 import { getModuleViewableFields } from '../permission/module-access.js';
-import { objectContext } from '../permission/module-route-access.js';
+import { objectContext, requestScope } from '../permission/module-route-access.js';
 import {
   offerFieldsCheck,
   offerOperationCheck,
@@ -242,7 +242,8 @@ export const registerOfferRoutes: TenantRouteModule = (router, deps) => {
   });
   // 编辑用现值（F-650a1 r2b P2-2）：按当前编辑权 + 当前数据范围放行，不走已办读者的冻结快照，带 revision / rowActions
   module.get('/:id/editing', async (c) => {
-    const ctx = await offerReadContext(c, deps, OFFER_OBJECT, 'update');
+    const base = await objectContext(c, deps, OFFER_OBJECT, 'update');
+    const ctx = { ...base, scope: await requestScope(c, deps, base, OFFER_OBJECT) } satisfies OfferContext;
     const id = uuidParam(c);
     const { allowed } = await offerActionAccess(deps, ctx);
     const body = await withTenant(deps.db, ctx.tenantId, (tx) => offerDetail(tx, ctx, id, allowed));

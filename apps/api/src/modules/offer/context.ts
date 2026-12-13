@@ -41,13 +41,8 @@ export interface OfferContext extends TenantContext {
 }
 
 /** 读：对象查看权 + 当前数据范围（列表 / 详情按页面编码解析，DEC-121 无组织对象须看全部）。 */
-export async function offerReadContext(
-  c: Context<TenantEnv>,
-  deps: TenantRouteDeps,
-  objectCode = OFFER_OBJECT,
-  operation: 'view' | 'update' = 'view',
-) {
-  const base = await objectContext(c, deps, objectCode, operation);
+export async function offerReadContext(c: Context<TenantEnv>, deps: TenantRouteDeps, objectCode = OFFER_OBJECT) {
+  const base = await objectContext(c, deps, objectCode, 'view');
   return { ...base, scope: await requestScope(c, deps, base, objectCode) } satisfies OfferContext;
 }
 

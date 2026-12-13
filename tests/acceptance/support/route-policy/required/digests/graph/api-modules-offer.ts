@@ -485,6 +485,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/offer/service.ts#offerDetail',
     'apps/api/src/modules/offer/transitions.ts#offerActionAccess',
   ],
+  'apps/api/src/modules/offer/routes.ts#route:GET /:id/editing': [
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/offer/context.ts#trimOffer',
+    'apps/api/src/modules/offer/service.ts#offerDetail',
+    'apps/api/src/modules/offer/transitions.ts#offerActionAccess',
+    'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'apps/api/src/modules/permission/module-route-access.ts#requestScope',
+    'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
+  ],
   'apps/api/src/modules/offer/routes.ts#route:GET /dictionaries/:kind': [
     'apps/api/src/modules/offer/dictionaries.ts#listOfferDictionary',
     'apps/api/src/modules/offer/dictionaries.ts#offerDictionaryKind',
