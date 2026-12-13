@@ -377,4 +377,22 @@ describe('AC-FE-F650a Offer 写表单', () => {
       else expect(allText()).toContain(ui.denied);
     },
   );
+  it('并入批量审批的并发 409 先重读详情和权限，核对后才按新版本重提', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成新姓名');
+    const mock = vi.mocked(fetch);
+    const details = { reason: 'OFFER_CONCURRENT_CONFLICT' };
+    const error = { code: 'CONFLICT', message: 'Offer 正被并发处理，请刷新后重试', details };
+    mock.mockResolvedValueOnce(Response.json({ error }, { status: 409 }));
+    await save('PUT', '7', { name: '合成新姓名' });
+    expect(input('name').disabled).toBe(true);
+    row.revision = 8;
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', { name: '合成新姓名' });
+    expect(input('name')).toBeNull();
+  });
 });
