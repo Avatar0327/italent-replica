@@ -78,6 +78,7 @@ function reader(people: Person[] | null = null) {
     scope: async () => ({
       ...EMPTY_SCOPE,
       all: rights.people === null,
+      orgIds: [w.A.id, w.B.id, w.H.id],
       hasDataPermission: true,
       terms: rights.people
         ? [{ dimension: 'management', orgIds: [], personIds: rights.people.map(({ id }) => id) }]
@@ -245,7 +246,7 @@ it('AC-HA-F608-02 最新离职先定窗口归属，再按部门和图点过滤',
   );
 });
 
-it('AC-HA-F608-02 部门空值、全选和否定按真值表，合法候选可在统计范围外', async () => {
+it('AC-HA-F608-02 部门空值、全选和否定按真值表，有权部门可无匹配人员', async () => {
   const { A, B, H, p } = w;
   const { get } = reader([p.oct1, p.intern, unassigned]);
   const group = '2026-10';

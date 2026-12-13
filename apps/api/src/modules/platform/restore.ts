@@ -373,7 +373,7 @@ export async function openRestoredTenant(
     );
     if (verified?.ok !== true) throw new BackupIntegrityError('RESTORE_NOT_VERIFIED', '恢复校验未通过，租户保持隔离');
     const [tenant] = rowsOf<{ status: string; revision: number }>(
-      await tx.execute(sql`SELECT status, revision FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`),
+      await tx.execute(sql`SELECT status, revision FROM tenants WHERE id = ${tenantId}::uuid FOR NO KEY UPDATE`),
     );
     if (tenant?.status !== 'restoring') {
       throw new BackupIntegrityError('RESTORE_NOT_VERIFIED', '租户不在恢复隔离状态');

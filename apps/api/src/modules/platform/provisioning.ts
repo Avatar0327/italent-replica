@@ -14,6 +14,7 @@ import {
   type PlatformCommandContext,
   type PlatformCommandMeta,
   runPlatformCommand,
+  sql,
   type Tenant,
   tenants,
   type Tx,
@@ -89,6 +90,11 @@ export async function provisionTenant(
   return runPlatformCommand(db, meta, 'tenant.provision', input, async (ctx) => {
     await assertCodeFree(ctx.tx, input.code);
     await assertActiveUsers(ctx.tx, [input.firstAdminUserId, input.exceptionAdminUserId]);
+    // B-01 §5.5.3（P2-2）：写第一条成员关系之前，按账号主键序一次取齐两个账号的 users / 状态行锁，
+    // 两条首位 / 异常管理员互换的开通命令才不会各持一个、互等另一个。
+    await ctx.tx.execute(
+      sql`SELECT auth_lock_accounts(ARRAY[${input.firstAdminUserId}::uuid, ${input.exceptionAdminUserId}::uuid])`,
+    );
     const tenant = await insertTenant(ctx, input);
     const tenantId = tenant.id;
     // DEC-158：开通时这两人尚无人员档案，登记为外部用户并带业务身份；日后以同一登录邮箱建档 / 入职时自动转内部员工
@@ -147,6 +153,7 @@ async function assertActiveUsers(tx: Tx, ids: readonly string[]) {
     .select({ id: users.id, status: users.status })
     .from(users)
     .where(inArray(users.id, wanted))
+    .orderBy(users.id)
     .for('share');
   const active = new Set(rows.filter((u) => u.status === 'active').map((u) => u.id));
   const missing = wanted.filter((id) => !active.has(id));

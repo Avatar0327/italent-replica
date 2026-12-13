@@ -49,7 +49,7 @@ it('AC-DM-F261：消费者故障保留已提交结果并继续其他任务，同
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual({
       type: 'transaction.after-commit.pending-recovery',
-      key: 'broken',
+      code: 'INTERNAL_ERROR',
     });
   } finally {
     log.mockRestore();

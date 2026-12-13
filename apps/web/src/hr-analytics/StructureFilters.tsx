@@ -11,7 +11,13 @@ import {
   type BoardCondition,
 } from './board-interaction.js';
 import { AppliedConditions, BoardConditions, type ConditionField } from './BoardConditions.js';
-import { CandidateHint, useCandidates, type CandidateState, type OrgCandidate } from './BoardCandidates.js';
+import {
+  CandidateHint,
+  organizationNodes,
+  useCandidates,
+  type CandidateState,
+  type OrgCandidate,
+} from './BoardCandidates.js';
 import type { BoardMemoryState } from './BoardQueryFilters.js';
 import { m } from './messages.js';
 import { candidateUuid, readStatus, validAsOf } from './model.js';
@@ -86,13 +92,11 @@ function dictionary(
 }
 
 function organization(key: 'institutionId' | 'departmentId', state: CandidateState<OrgCandidate>): ConditionField {
-  const tree = state.items
-    .filter(({ id, name }) => validBoardValue(id) && accepts[key](id) && name)
-    .map(({ id, name, enabled, parentId }) => ({ id, parentId, value: id, title: enabled ? name : m.inactive(name) }));
+  const tree = organizationNodes(state).filter(({ id, title }) => validBoardValue(id) && accepts[key](id) && title);
   const field = candidateField(
     key,
     state,
-    tree.map(({ title, value }) => ({ label: title, value })),
+    tree.filter((node) => !node.disabled).map(({ title, value }) => ({ label: title, value })),
     tree.length === state.items.length,
   );
   return { ...field, tree: field.available ? tree : [], includeChildren: true };

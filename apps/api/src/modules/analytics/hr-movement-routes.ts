@@ -101,7 +101,7 @@ function loadBoard<T>(
     base.tenantId,
     async (tx) => {
       const [department] = query.conditions;
-      await requireMovementDepartment(tx, base.tenantId, asOf, department);
+      await requireMovementDepartment(tx, base.tenantId, asOf, department, scope);
       const tree = await orgTree(tx, base.tenantId, asOf);
       const data = await loadMovement(tx, { tenantId: base.tenantId, asOf, scope }, window);
       const inside = department && movementDepartmentPredicate(tree, department);

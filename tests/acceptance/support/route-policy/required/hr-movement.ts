@@ -51,7 +51,7 @@ const board = (path: string, result: string): Obligation => {
       {
         role: 'impl',
         unit: `${ROUTES}#loadBoard`,
-        anchor: 'await requireMovementDepartment(tx, base.tenantId, asOf, department)',
+        anchor: 'await requireMovementDepartment(tx, base.tenantId, asOf, department, scope)',
       },
       {
         role: 'impl',
