@@ -298,6 +298,86 @@ for (const [status, code, text] of [
     await expect(retry).toHaveCount(0);
   });
 
+// r5（DEC-1297 方案 B）：先缓存任职设置权限，站内进 Offer 设置后按 replies 依次应答；用尽后回 fallback。
+// 跳转前一律 200，跳转后到点局部重试前一律 500：开发态 StrictMode 挂载会重复读取，不能消耗 replies。
+type Reply = readonly [status: number, code?: string];
+const ok: Reply = [200];
+const internal: Reply = [500, 'INTERNAL'];
+const accessFailed = '任职设置权限加载失败，部分设置暂不可用。';
+const phases: Record<string, Reply | undefined> = { cache: ok, failing: internal };
+async function cachedSettings(page: Page, replies: Reply[], fallback: () => Reply) {
+  const objectCode = 'TenantBase.EmploymentSettings';
+  const url = `**/objects/${objectCode}`;
+  const state = { requests: 0, phase: 'cache', replies };
+  await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
+    r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
+  );
+  await page.route(url, (r) => {
+    state.requests++;
+    const [status, code] = phases[state.phase] ?? state.replies.shift() ?? fallback();
+    if (status === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+    return r.fulfill({ status, json: { error: { code } } });
+  });
+  await Promise.all([page.waitForResponse(url), page.goto('/exit-settings')]);
+  state.phase = 'failing';
+  await page.evaluate(() => {
+    history.pushState({ ...history.state, key: 'f650d-r5' }, '', '/offers/settings');
+    window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  });
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  await expect(page.getByText(accessFailed)).toBeVisible();
+  state.phase = 'replies';
+  await page.getByRole('button', named('重新加载')).click();
+  return state;
+}
+const globalCases = [
+  [401, 'UNAUTHENTICATED', 'status', '请选择演示身份或提供会话上下文'],
+  [403, 'TENANT_NOT_MEMBER', 'alert', '加载失败，请稍后重试'],
+  [403, 'TENANT_UNAVAILABLE', 'alert', '加载失败，请稍后重试'],
+  [400, 'TENANT_CONTEXT_REQUIRED', 'alert', '加载失败，请稍后重试'],
+] as const;
+// 与外壳同形：401 为登录态（status），其余为错误态（alert）；目录、旧字典和局部提示一并撤掉。
+async function expectGlobalState(page: Page, role: 'status' | 'alert', text: string) {
+  const workspace = page.locator('.shell-workspace');
+  await expect(workspace.getByRole(role).filter({ hasText: text })).toBeVisible();
+  await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+  await expect(page.getByText('测试拒绝原因')).toHaveCount(0);
+  await expect(page.getByText(accessFailed)).toHaveCount(0);
+}
+// 停在提示页期间不得自动重查；点重试后只重读有限次。
+async function retryBounded(page: Page, state: { requests: number }) {
+  const settled = state.requests;
+  await page.waitForTimeout(800);
+  expect(state.requests).toBe(settled);
+  return async () => {
+    await page.locator('.shell-workspace').getByRole('button', named('重新加载')).click();
+    await expect(page.getByRole('navigation', named('设置目录'))).toBeVisible();
+    await expect(page.getByText('测试拒绝原因')).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(state.requests - settled).toBeGreaterThan(0);
+    expect(state.requests - settled).toBeLessThanOrEqual(2);
+  };
+}
+
+for (const [status, code, role, text] of globalCases)
+  test(`AC-FE-F650d-R5 缓存路径 500 后重试遇 ${code}、其后仍 500，页面显示同外壳的提示，重试恢复且请求有界`, async ({
+    page,
+  }) => {
+    let recovered = false;
+    const state = await cachedSettings(page, [[status, code]], () => (recovered ? ok : internal));
+    await expectGlobalState(page, role, text);
+    const retry = await retryBounded(page, state);
+    recovered = true;
+    await retry();
+  });
+
+test('AC-FE-F650d-R5 缓存路径 500 后重试遇 401、服务端随即恢复 200，不自动连续重查', async ({ page }) => {
+  const state = await cachedSettings(page, [[401, 'UNAUTHENTICATED']], () => ok);
+  await expectGlobalState(page, 'status', '请选择演示身份或提供会话上下文');
+  const retry = await retryBounded(page, state);
+  await retry();
+});
+
 test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
   const url = '**/offers/dictionaries/refusal-reasons';
   await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
