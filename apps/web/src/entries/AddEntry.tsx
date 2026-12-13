@@ -39,7 +39,23 @@ const isDenied = (error: unknown) => error instanceof ApiError && error.status =
 const notSent = (error: unknown) =>
   Promise.reject(isDenied(error) ? error : new ApiError(0, 'NOT_SENT', 'unknown', m.notSent));
 const unconfirmed = () => Promise.reject(new Error(kernel.unknown));
-type Props = { refresh(): Promise<void>; denied(): Promise<void> };
+// 403 后的创建入口：checking / failed 时暂停，两个对象的最新授权都取回才回到 open（F-649 403 清屏）。
+export type Gate = 'open' | 'checking' | 'failed';
+type Props = { refresh(): Promise<void>; denied(): Promise<void>; gate: Gate; retry(): void };
+const Recheck = ({ retry }: Pick<Props, 'retry'>) => (
+  <Button size="small" onClick={retry}>
+    {m.recheck}
+  </Button>
+);
+// 复核临时失败：提示并给重新核验入口；否则沿用拒权后的通用提示。
+const notice = (gate: Gate, retry: () => void, denied: boolean) =>
+  gate === 'failed' ? (
+    <>
+      {m.recheckFailed} <Recheck retry={retry} />
+    </>
+  ) : denied ? (
+    ui.denied
+  ) : undefined;
 
 export function AddEntry(props: Props) {
   const p = useEntryAccess();
@@ -56,15 +72,16 @@ function AddButton(props: Props) {
   if (!['id', 'name', 'revision'].every((key) => people.field(key).visible)) return null;
   return (
     <>
-      <Button type="primary" onClick={() => setOpen(true)}>
+      <Button type="primary" disabled={props.gate !== 'open'} onClick={() => setOpen(true)}>
         {m.add}
       </Button>
+      {props.gate === 'failed' && <Recheck retry={props.retry} />}
       {open && <AddForm {...props} onClose={() => setOpen(false)} />}
     </>
   );
 }
 // 与延期、取消一致：弹窗打开才挂表单内核，命令状态留在页面根部的存储里。
-function AddForm({ refresh, denied, onClose }: Props & { onClose(): void }) {
+function AddForm({ refresh, denied, gate, retry, onClose }: Props & { onClose(): void }) {
   const api = useApiClient();
   const form = useCommandForm(slotKey(collection));
   // 拒权后换一份只含本人填写字段的表单；查询确认成功后保持不可提交，直到刷新并关闭。
@@ -88,7 +105,9 @@ function AddForm({ refresh, denied, onClose }: Props & { onClose(): void }) {
     const prior = form.peek();
     // 冲突核对后同一人员沿用已确认的版本；改选人员时清掉上一人的版本基线（结果未知的锁定命令清不掉，内核仍锁定）。
     if (prior?.businessId !== id) form.clear();
-    const revision = prior?.latest?.id === id ? prior.revision : (await read(id).catch(notSent)).revision;
+    // 本次读取失败时清掉上一条已确认失败的状态，让“尚未发送命令”不被旧拒绝遮住（未知锁定时 clear 不生效）。
+    const fresh = () => read(id).catch((error: unknown) => (form.clear(), notSent(error)));
+    const revision = prior?.latest?.id === id ? prior.revision : (await fresh()).revision;
     const result = await form.submit({
       values,
       revision,
@@ -117,7 +136,7 @@ function AddForm({ refresh, denied, onClose }: Props & { onClose(): void }) {
       key={kept.round}
       open
       initialValues={kept.values}
-      notice={kept.round > 0 && !form.state ? ui.denied : undefined}
+      notice={notice(gate, retry, kept.round > 0 && !form.state)}
       mode="modal"
       className="entry-form"
       title={m.add}
@@ -126,7 +145,7 @@ function AddForm({ refresh, denied, onClose }: Props & { onClose(): void }) {
       groups={[{ title: m.entryInfo, fields }]}
       submission={{
         ...form,
-        locked: form.locked || closing,
+        locked: form.locked || closing || gate !== 'open',
         reload: () => form.reread((id) => read(String(id))),
         queryResult,
       }}

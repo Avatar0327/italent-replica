@@ -17,7 +17,7 @@ import { DeleteBubble } from './DeleteBubble.js';
 import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
-import { AddEntry } from './AddEntry.js';
+import { AddEntry, type Gate } from './AddEntry.js';
 import { cancelAvailable, collection, object, type Row, type View } from './model.js';
 import { EMPLOYEE_OBJECT } from '../employment-records/model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
@@ -73,13 +73,26 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
   };
   return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, hold };
 }
-// 创建被拒（403）：停读并丢掉旧列表，重新核验任职与人员对象权限后只读允许查看的数据（F-649 403 清屏）。
-async function recheck(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void) {
+// 创建被拒（403）：停读并丢掉旧列表，暂停创建入口，重新核验任职与人员对象权限（F-649 403 清屏）。
+async function recheck(
+  access: ReturnType<typeof useEntryAccess>,
+  hold: (on: boolean) => void,
+  gate: (to: Gate) => void,
+) {
   hold(true);
+  gate('checking');
   const signal = new AbortController().signal;
-  // 核验失败时 ensure 已把错误记进权限状态；无论成败都恢复读取，列表仍由服务端按当前权限裁剪。
-  await Promise.allSettled([object, EMPLOYEE_OBJECT].map((code) => access.ensure(code, signal, 'recovery')));
+  // 复核遇网络错误或 5xx 时 ensure 返回 undefined 且不更新快照：旧授权不可沿用，保持暂停并给重新核验入口。
+  const grants = await Promise.all([object, EMPLOYEE_OBJECT].map((code) => access.ensure(code, signal, 'recovery')));
+  // 列表无论成败都恢复读取，仍由服务端按当前权限裁剪。
   hold(false);
+  gate(grants.every(Boolean) ? 'open' : 'failed');
+}
+// 403 后的创建入口：denied 先清勾选与行表单再暂停复核，retry 只重新复核（F-649 403 清屏）。
+function useAddGate(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void, reset: () => void) {
+  const [gate, setGate] = useState<Gate>('open');
+  const check = () => recheck(access, hold, setGate);
+  return { gate, denied: () => (reset(), check()), retry: () => void check() };
 }
 function EntryList() {
   const access = useEntryAccess();
@@ -97,7 +110,7 @@ function EntryList() {
     await read.read();
     setKeys([]);
   };
-  const denied = () => (setKeys([]), close(), recheck(access, read.hold));
+  const add = useAddGate(access, read.hold, () => (setKeys([]), close()));
   const columns = entryColumns(view, canViewHistory ? 232 : 164, (row) => (
     <RowActions
       row={row}
@@ -121,7 +134,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
-            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} denied={denied} />}
+            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} {...add} />}
             row={keys.length === 1 ? read.data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />

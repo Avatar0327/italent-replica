@@ -24,6 +24,8 @@ export const m = {
   },
   add: '添加待入职',
   notSent: '未能读取人员版本，尚未发送命令，请稍后重试',
+  recheck: '重新核验权限',
+  recheckFailed: '权限核验失败，暂不能添加待入职。',
   loginEmail: '登录邮箱',
   views: { all: '全部待入职', today: '今日待入职', cancelled: '已取消入职', hired: '已入职' },
   kind: { hire: '新增入职', rehire: '重聘入职', retire_rehire: '返聘入职' },
