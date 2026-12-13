@@ -18,7 +18,8 @@ import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
 import { AddEntry } from './AddEntry.js';
-import { cancelAvailable, collection, type Row, type View } from './model.js';
+import { cancelAvailable, collection, object, type Row, type View } from './model.js';
+import { EMPLOYEE_OBJECT } from '../employment-records/model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
 import { m } from './messages.js';
 import './entries.css';
@@ -46,6 +47,7 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
   const path = `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}${filters}`;
   const epoch = useRef(0);
   const [state, setState] = useState<{ path: string; data?: PageResult<Row>; error?: unknown }>();
+  const [held, setHeld] = useState(false);
   const read = useCallback(async () => {
     const current = ++epoch.current;
     try {
@@ -57,13 +59,27 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
     }
   }, [api, path]);
   useEffect(() => {
+    if (held) return;
     void read().catch(() => {});
     return () => {
       epoch.current++;
     };
-  }, [read]);
-  const current = state?.path === path ? state : undefined;
-  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read };
+  }, [read, held]);
+  const current = !held && state?.path === path ? state : undefined;
+  // hold：拒权后先丢掉旧数据并停读，权限重新核验后再读（F-649 403 清屏）。
+  const hold = (on: boolean) => {
+    if (on) setState(undefined);
+    setHeld(on);
+  };
+  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, hold };
+}
+// 创建被拒（403）：停读并丢掉旧列表，重新核验任职与人员对象权限后只读允许查看的数据（F-649 403 清屏）。
+async function recheck(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void) {
+  hold(true);
+  const signal = new AbortController().signal;
+  // 核验失败时 ensure 已把错误记进权限状态；无论成败都恢复读取，列表仍由服务端按当前权限裁剪。
+  await Promise.allSettled([object, EMPLOYEE_OBJECT].map((code) => access.ensure(code, signal, 'recovery')));
+  hold(false);
 }
 function EntryList() {
   const access = useEntryAccess();
@@ -81,6 +97,7 @@ function EntryList() {
     await read.read();
     setKeys([]);
   };
+  const denied = () => (setKeys([]), close(), recheck(access, read.hold));
   const columns = entryColumns(view, canViewHistory ? 232 : 164, (row) => (
     <RowActions
       row={row}
@@ -104,7 +121,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
-            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} />}
+            add={(view === 'today' || view === 'all') && <AddEntry refresh={refresh} denied={denied} />}
             row={keys.length === 1 ? read.data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />

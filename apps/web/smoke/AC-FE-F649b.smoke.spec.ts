@@ -34,8 +34,11 @@ async function prepare(page: Page, url: string, listed = false) {
     if (status === 403) state.removed = true;
     if (status === 201) {
       state.removed = false;
-      const employeeRevision = state.hidden.includes('employeeRevision') ? undefined : ++who.revision;
-      return route.fulfill({ status, json: { id: entryId, employeeId: who.id, revision: 1, employeeRevision } });
+      // 后端照常递增人员版本，无 employeeRevision 查看权时只在回执里裁掉该键（context.ts trimEmploymentResponse）。
+      const employeeRevision = ++who.revision;
+      const json = { id: entryId, employeeId: who.id, revision: 1, employeeRevision };
+      if (state.hidden.includes('employeeRevision')) delete (json as Partial<typeof json>).employeeRevision;
+      return route.fulfill({ status, json });
     }
     const code = status === 409 ? 'REVISION_CONFLICT' : 'FORBIDDEN';
     const details = { fieldErrors: { loginEmail: ['不可披露字段'] } };
@@ -103,12 +106,12 @@ test('F-649b 结果未知时锁定，按原命令查询确认失败后由用户�
 test('F-649b 列表有数据时撤权：403 后清掉旧列表、选择与人员引用，重新核验权限后再读', async ({ page, baseURL }) => {
   const { replies, dialog, submit, row, reads, checked } = await prepare(page, baseURL!, true);
   replies.push(403);
-  const [readsBefore, checksBefore] = [reads.length, checked.length];
+  const listed = () => reads.filter((r) => r.includes('pending-entries')).length;
+  const [readsBefore, checksBefore] = [listed(), checked.length];
   await submit.click();
   await expect(dialog.getByText('暂无访问权限')).toBeVisible();
   await expect.poll(() => checked.length).toBeGreaterThan(checksBefore);
-  await expect.poll(() => reads.filter((r) => r.includes('pending-entries')).length).toBeGreaterThan(0);
-  expect(reads.length).toBeGreaterThan(readsBefore);
+  await expect.poll(listed).toBeGreaterThan(readsBefore);
   await expect(page.getByText(row.name)).toHaveCount(0);
   await expect(page.getByText(/不可披露/)).toHaveCount(0);
   await expect(page.locator('.ant-checkbox-checked')).toHaveCount(0);
@@ -152,6 +155,7 @@ test('F-649b 查询确认成功后到刷新关闭前不能再次提交', async (
   const { replies, submit, button, writes, dialog, state } = await prepare(page, baseURL!);
   replies.push(503);
   await submit.click();
+  await expect(submit).toBeDisabled();
   const commandId = writes[0]!.command!;
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));

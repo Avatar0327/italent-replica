@@ -32,34 +32,44 @@ const fields = [
   field('employType', m.employType, <Select options={relations} />),
   field('loginEmail', m.loginEmail, <Input />, [{ type: 'email' }]),
 ];
-// 拒权只给通用提示：服务端说明与字段明细不回填表单（F-649 权限负例：403 不泄露详情）。
-const hide = (error: unknown) =>
-  error instanceof ApiError && error.status === 403 ? new ApiError(403, error.code, 'forbidden', ui.denied) : error;
+// 用户自己填写的字段：403 后保留；人员、部门是服务端引用，失权后不再展示（F-649 权限负例：403 清屏）。
+const typed = ['effectiveDate', 'employType', 'loginEmail'];
+const isDenied = (error: unknown) => error instanceof ApiError && error.status === 403;
+// 提交前读人员版本失败：命令尚未生成，不能显示“结果尚未确认”（403 仍按拒权清屏处理）。
+const notSent = (error: unknown) =>
+  Promise.reject(isDenied(error) ? error : new ApiError(0, 'NOT_SENT', 'unknown', m.notSent));
+const unconfirmed = () => Promise.reject(new Error(kernel.unknown));
+type Props = { refresh(): Promise<void>; denied(): Promise<void> };
 
-export function AddEntry({ refresh }: { refresh(): Promise<void> }) {
+export function AddEntry(props: Props) {
   const p = useEntryAccess();
   const create = !!p.snapshot.objects[object]?.dataOperations.create && p.can('Employment.Create');
   // 任职侧都允许才查人员对象权限（选人要看姓名），无新增权不多发授权请求（同 F-649a）。
   return create && p.field('employeeId').visible && written.every((key) => p.field(key).editable) ? (
-    <AddButton refresh={refresh} />
+    <AddButton {...props} />
   ) : null;
 }
-function AddButton({ refresh }: { refresh(): Promise<void> }) {
+function AddButton(props: Props) {
   const [open, setOpen] = useState(false);
-  if (!usePermissions(EMPLOYEE_OBJECT).field('name').visible) return null;
+  const people = usePermissions(EMPLOYEE_OBJECT);
+  // 选人要看姓名；提交要读人员 id 与 revision 作 If-Match，拿不到版本就不给可提交入口。
+  if (!['id', 'name', 'revision'].every((key) => people.field(key).visible)) return null;
   return (
     <>
       <Button type="primary" onClick={() => setOpen(true)}>
         {m.add}
       </Button>
-      {open && <AddForm refresh={refresh} onClose={() => setOpen(false)} />}
+      {open && <AddForm {...props} onClose={() => setOpen(false)} />}
     </>
   );
 }
 // 与延期、取消一致：弹窗打开才挂表单内核，命令状态留在页面根部的存储里。
-function AddForm({ refresh, onClose }: { refresh(): Promise<void>; onClose(): void }) {
+function AddForm({ refresh, denied, onClose }: Props & { onClose(): void }) {
   const api = useApiClient();
   const form = useCommandForm(slotKey(collection));
+  // 拒权后换一份只含本人填写字段的表单；查询确认成功后保持不可提交，直到刷新并关闭。
+  const [kept, setKept] = useState<{ round: number; values?: Values }>({ round: 0 });
+  const [closing, setClosing] = useState(false);
   const close = () => void (form.clear(), onClose());
   // 创建的版本对象是所选人员（If-Match = 人员 revision）；重读只回填人员 ID，其余字段都是本人草稿。
   const read = async (id: string) => {
@@ -69,13 +79,16 @@ function AddForm({ refresh, onClose }: { refresh(): Promise<void>; onClose(): vo
   };
   const queryResult = async () => {
     const result = await form.recoverResult((cmd) => queryCommandResult(api, cmd.id, async () => undefined));
-    if (result?.status === 'done') await refresh().then(close, close);
+    if (result?.status !== 'done') return;
+    setClosing(true);
+    await refresh().then(close, close);
   };
   const submit = async (values: Values) => {
     const id = String(values.employeeId);
-    const confirmed = form.peek();
-    // 冲突核对后沿用已确认的版本重提，不悄悄换成最新版本；其余情况提交时读取人员版本。
-    const revision = confirmed?.latest?.id === id ? confirmed.revision : (await read(id)).revision;
+    const prior = form.peek();
+    // 冲突核对后同一人员沿用已确认的版本；改选人员时清掉上一人的版本基线（结果未知的锁定命令清不掉，内核仍锁定）。
+    if (prior?.businessId !== id) form.clear();
+    const revision = prior?.latest?.id === id ? prior.revision : (await read(id).catch(notSent)).revision;
     const result = await form.submit({
       values,
       revision,
@@ -87,9 +100,12 @@ function AddForm({ refresh, onClose }: { refresh(): Promise<void>; onClose(): vo
           method: 'POST',
           command: { ...command, body: pendingBody(command.body) },
         });
-        const bumped = Number(receipt.employeeRevision) > Number(command.revision);
-        if (!receipt.id || receipt.employeeId !== id || !Number.isSafeInteger(receipt.revision) || !bumped)
-          throw new Error(kernel.unknown);
+        if (!receipt.id || receipt.employeeId !== id || !Number.isSafeInteger(receipt.revision)) return unconfirmed();
+        // employeeRevision 无查看权时缺键（context.ts trimEmploymentResponse）：在场严格核验递增，缺键回读人员版本确认。
+        const after = Object.hasOwn(receipt, 'employeeRevision')
+          ? receipt.employeeRevision
+          : (await read(id).catch(unconfirmed)).revision;
+        if (!Number.isSafeInteger(after) || Number(after) <= Number(command.revision)) return unconfirmed();
         await refreshAfter(refresh);
         return { id };
       },
@@ -98,15 +114,35 @@ function AddForm({ refresh, onClose }: { refresh(): Promise<void>; onClose(): vo
   };
   return (
     <FormOverlay
+      key={kept.round}
       open
+      initialValues={kept.values}
+      notice={kept.round > 0 && !form.state ? ui.denied : undefined}
       mode="modal"
       className="entry-form"
       title={m.add}
       recordKey={collection}
       onClose={close}
       groups={[{ title: m.entryInfo, fields }]}
-      submission={{ ...form, reload: () => form.reread((id) => read(String(id))), queryResult }}
-      onSubmit={(values) => submit(values).catch((error: unknown) => Promise.reject(hide(error)))}
+      submission={{
+        ...form,
+        locked: form.locked || closing,
+        reload: () => form.reread((id) => read(String(id))),
+        queryResult,
+      }}
+      onSubmit={(values) =>
+        submit(values).catch((error: unknown) => {
+          if (isDenied(error)) {
+            form.clear();
+            setKept(({ round }) => ({
+              round: round + 1,
+              values: Object.fromEntries(typed.map((k) => [k, values[k]])),
+            }));
+            void denied();
+          }
+          throw error;
+        })
+      }
     />
   );
 }
