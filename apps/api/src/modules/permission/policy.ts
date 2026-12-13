@@ -2,7 +2,7 @@ import { PERSONNEL_OBJECT } from '@italent/domain';
 /**
  * 权限模块路由的现状声明（F-039 PR-A；附录 A「/api/tenant/permission」43 条：routes 17 / data-scope 8 /
  * scope-policy 12 / user-routes 6）。企业设置类接口按 8 类管理员能力鉴权（06 §7.1），权限配置 DTO 没有字段目录，
- * 按能力整对象可见；管理员任命与撤销在 adminCommand 查台账前复核现权，配置对象无范围故返回后不复核。
+ * 按能力整对象可见；管理员任命、撤销与编辑在查台账前复核现权，配置对象无范围故返回后不复核。
  * 与附录 A 的差异（按现状代码修正）：PUT / DELETE person-links 的处理函数是固定拒绝（不查管理员能力），
  * 登记为 member + 守卫 permission.personLinksReadOnly，而非 admin other_settings。
  */
@@ -126,7 +126,7 @@ export const PERMISSION_POLICIES = defineTable('permission', {
   [`GET ${BASE}/admins`]: admin('admin_manage', personColumns),
   [`GET ${BASE}/admins/:id`]: admin('admin_manage', byId),
   [`POST ${BASE}/admins`]: admin('admin_manage', { write: configWrite('permission.createAdminGuard') }),
-  [`PUT ${BASE}/admins/:id`]: admin('admin_manage', { ...byId, write: adminCommand }),
+  [`PUT ${BASE}/admins/:id`]: admin('admin_manage', { ...byId, write: configWrite('permission.updateGuard') }),
   [`POST ${BASE}/admins/:id/revoke`]: admin('admin_manage', {
     ...byId,
     write: commandWrite('permission.revokeGuard', none('配置对象无范围')),

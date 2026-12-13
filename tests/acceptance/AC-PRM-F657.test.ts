@@ -160,8 +160,10 @@ it.runIf(testDbMode() === 'pg').each(['移出', '停用'])(
 
 it('AC-PRM-F657 写入声明登记事务守卫', async () => {
   const w = await setup();
-  const routes = routeManifest(w.api.app).declared.filter((r) => r.method === 'POST');
-  const footprint = (url: string) => routes.find((r) => r.path === url)?.policy.write?.footprint;
+  const routes = routeManifest(w.api.app).declared.filter((r) => r.method === 'POST' || r.method === 'PUT');
+  const footprint = (url: string, method = 'POST') =>
+    routes.find((r) => r.method === method && r.path === url)?.policy.write?.footprint;
+  expect(footprint(`${path}/:id`, 'PUT')).toBe('permission.updateGuard');
   expect(footprint(`${path}/:id/revoke`)).toBe('permission.revokeGuard');
   expect(footprint(path)).toBe('permission.createAdminGuard');
 });

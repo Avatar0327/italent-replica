@@ -299,14 +299,27 @@ export async function revokeAdmin(
   return { id: row.id, status: after.status, revision: after.revision };
 }
 
-/** 整体替换可授权集合，revision + 1。 */
+/**
+ * PUT 的事务守卫（执行与台账重放同走）：等管理员锁之后才复核操作者的现行管理能力和可授范围。
+ * 不查版本与状态：重放时记录已被本命令推进，版本冲突仍由执行路径判定。
+ */
+export function updateGuard(ctx: AdminContext, change: AdminUpdate): CommandGuard {
+  return {
+    async before(tx) {
+      await lockAdminActor(tx, ctx, change.grantableProfileIds);
+      const actor = await grantableSetsOf(tx, ctx.userId);
+      if (!hasAdminCapability(actor.heldRoles, 'admin_manage')) throw new AppError('FORBIDDEN', '无权编辑管理员');
+      const row = await loadAdmin(tx, change.adminId, true);
+      await assertCanDelegate(tx, actor, row.role as AdminRole, change);
+    },
+  };
+}
+
+/** 整体替换可授权集合，revision + 1。调用方须已通过 updateGuard。 */
 export async function updateAdmin(tx: Tx, write: WriteContext, change: AdminUpdate): Promise<PermissionAdminView> {
-  await lockAdminActor(tx, write, change.grantableProfileIds);
   const current = await loadAdmin(tx, change.adminId, true);
   if (current.status !== 'active') throw new AppError('NOT_FOUND', '管理员记录不存在');
   if (current.revision !== change.expectedRevision) throw revisionConflict(change.expectedRevision, current.revision);
-  await assertCanDelegate(tx, await grantableSetsOf(tx, write.userId), current.role as AdminRole, change);
-
   if (change.contractConfiguration !== undefined && change.contractConfiguration !== current.contractConfiguration)
     await assertContractConfigurationGrant(tx, write.userId, true);
   const before = await viewOf(tx, current);

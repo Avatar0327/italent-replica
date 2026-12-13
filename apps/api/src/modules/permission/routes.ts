@@ -34,6 +34,7 @@ import {
   revokeAdmin,
   revokeGuard,
   updateAdmin,
+  updateGuard,
 } from './admins.js';
 import { registerDataScopeRoutes } from './data-scope-routes.js';
 import { objectCatalog } from './catalog.js';
@@ -360,7 +361,15 @@ function adminRoutes(router: Router, deps: TenantRouteDeps): void {
   router.put(`${BASE}/admins/:id`, async (c) => {
     const ctx = await guard(c, deps, 'admin_manage');
     const change = { adminId: idParam(c, 'id'), expectedRevision: ifMatch(c), ...(await parseBody(c, adminSetsBody)) };
-    const result = await command(c, deps, ctx, { op: 'admin.update', change }, (tx, w) => updateAdmin(tx, w, change));
+    const result = await command(
+      c,
+      deps,
+      ctx,
+      { op: 'admin.update', change },
+      (tx, w) => updateAdmin(tx, w, change),
+      200,
+      updateGuard(ctx, change),
+    );
     etag(c, (result.body as { revision: number }).revision);
     return c.json(result.body);
   });
