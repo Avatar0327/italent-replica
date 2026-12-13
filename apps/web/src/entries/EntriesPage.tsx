@@ -1,5 +1,5 @@
 import { Alert, Button, Drawer, Dropdown, Select, Space, Tabs, type TableColumnsType } from 'antd';
-import { useCallback, useLayoutEffect, useRef, useState, type Key, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type Key, type ReactNode } from 'react';
 import dayjs from 'dayjs';
 import { EMPLOYEE_STATUS_LABELS, ENTRY_STATUS_LABELS, MODULE_OBJECTS } from '@italent/domain';
 import { ListPage } from '../foundation/templates.js';
@@ -19,7 +19,9 @@ import { DeleteBubble } from './DeleteBubble.js';
 import { PostponeForm } from './PostponeForm.js';
 import { CancelForm } from './CancelForm.js';
 import { CompleteLoader } from './CompleteForm.js';
+import { AddEntry, type Gate } from './AddEntry.js';
 import { cancelAvailable, collection, object, type Row, type View } from './model.js';
+import { EMPLOYEE_OBJECT } from '../employment-records/model.js';
 import { EntryStore, useEntryAccess } from './commands.js';
 import { m } from './messages.js';
 import './entries.css';
@@ -44,8 +46,10 @@ function EntryCommands() {
 }
 function useEntries(view: View, page: { page: number; pageSize: number }, filters: string | undefined) {
   const api = useApiClient();
+  const [held, setHeld] = useState(false);
+  // 条件权限复核中（filters 为空，DEC-1268）或创建拒权停读（held，F-649 403 清屏）时都不发查询。
   const path =
-    filters === undefined
+    held || filters === undefined
       ? undefined
       : `${collection}?view=${view}&page=${page.page}&pageSize=${page.pageSize}${filters}`;
   const active = useRef<{ path: string; epoch: number } | null>(null);
@@ -73,9 +77,48 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
     };
   }, [path, read]);
   const current = state?.path === path ? state : undefined;
-  // 暂停期间确认的删除合并到恢复路径的首次读取，无需再发一次查询。
-  const afterDelete = () => (active.current ? read() : Promise.resolve());
-  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, afterDelete };
+  // hold：拒权后先丢掉旧数据并停读，权限重新核验后再读（F-649 403 清屏）。
+  const hold = (on: boolean) => {
+    if (on) setState(undefined);
+    setHeld(on);
+  };
+  // 写回执已确认后的刷新（创建、删除共用）：条件复核中 / 复核失败 / 拒权停读时不发查询，
+  // 由恢复路径的首次读取刷新，回执直接确认，不因暂停被判为结果未知（DEC-1268）。
+  const afterWrite = () => (active.current ? read() : Promise.resolve());
+  return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, hold, afterWrite };
+}
+// 创建被拒（403）：停读并丢掉旧列表，暂停创建入口，重新核验任职与人员对象权限（F-649 403 清屏）。
+async function recheck(
+  access: ReturnType<typeof useEntryAccess>,
+  hold: (on: boolean) => void,
+  gate: (to: Gate) => void,
+) {
+  hold(true);
+  gate('checking');
+  const signal = new AbortController().signal;
+  // 复核遇网络错误或 5xx 时 ensure 返回 undefined 且不更新快照：旧授权不可沿用，保持暂停并给重新核验入口。
+  const grants = await Promise.all([object, EMPLOYEE_OBJECT].map((code) => access.ensure(code, signal, 'recovery')));
+  // 列表无论成败都恢复读取，仍由服务端按当前权限裁剪。
+  hold(false);
+  gate(grants.every(Boolean) ? 'open' : 'failed');
+}
+// 暂停放在页面外、按租户 + 身份分键：离开入职页再返回仍暂停，换租户或身份不继承（F-649b r4，DEC-1280）。
+const paused = new Map<string, Gate>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener));
+function setPaused(key: string, to: Gate) {
+  if (to === 'open') paused.delete(key);
+  else paused.set(key, to);
+  listeners.forEach((listener) => listener());
+}
+// 403 后的创建入口：denied 先清勾选与行表单再暂停复核，retry 只重新复核（F-649 403 清屏）。
+function useAddGate(access: ReturnType<typeof useEntryAccess>, hold: (on: boolean) => void, reset: () => void) {
+  const session = useSession();
+  const key = `${session.tenantId}/${session.identityKey}`;
+  const snapshot = () => paused.get(key) ?? 'open';
+  const gate = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const check = () => recheck(access, hold, (to) => setPaused(key, to));
+  return { gate, denied: () => (reset(), check()), retry: () => void check() };
 }
 // DEC-1273。有效删除回执一到即把该行版本移出可操作列表，再刷新；刷新在途、失败或返回旧响应都不恢复该行。
 function useDeletedRows(data: PageResult<Row>, setKeys: (update: (keys: Key[]) => Key[]) => void) {
@@ -89,12 +132,14 @@ function useDeletedRows(data: PageResult<Row>, setKeys: (update: (keys: Key[]) =
     },
   };
 }
-function EntryList() {
-  const access = useEntryAccess();
+function useCanViewHistory() {
   const records = usePermissions(RECORD_OBJECT);
   const recordGrant = records.snapshot.objects[RECORD_OBJECT];
-  const canViewHistory =
-    recordGrant?.objectCode === RECORD_OBJECT && !recordGrant.summary && !records.loading && !records.error;
+  return recordGrant?.objectCode === RECORD_OBJECT && !recordGrant.summary && !records.loading && !records.error;
+}
+function EntryList() {
+  const access = useEntryAccess();
+  const canViewHistory = useCanViewHistory();
   const [view, setView] = useState<View>('all');
   const [keys, setKeys] = useState<Key[]>([]);
   const [open, setOpen] = useState<{ row: Row; action: EntryAction }>();
@@ -108,13 +153,14 @@ function EntryList() {
     await reload();
     setKeys([]);
   };
+  const add = useAddGate(access, read.hold, () => (setKeys([]), close()));
   const columns = entryColumns(view, canViewHistory ? 232 : 164, (row) => (
     <RowActions
       row={row}
       view={view}
       access={access}
       canViewHistory={canViewHistory}
-      refresh={() => refresh(read.afterDelete, row)}
+      refresh={() => refresh(read.afterWrite, row)}
       open={(action) => setOpen({ row, action })}
     />
   )).filter((column) => !filters.hidden.has(String(column.key)));
@@ -131,6 +177,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
+            add={(view === 'today' || view === 'all') && <AddEntry refresh={() => refresh(read.afterWrite)} {...add} />}
             row={keys.length === 1 ? data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />
@@ -399,13 +446,15 @@ function RowActions({
   );
 }
 
-function Toolbar({ view, row, open }: { view: View; row?: Row; open(row: Row, action: 'postpone' | 'cancel'): void }) {
+type ToolbarProps = { view: View; row?: Row; add: ReactNode; open(row: Row, action: 'postpone' | 'cancel'): void };
+function Toolbar({ view, row, open, add }: ToolbarProps) {
   const p = useEntryAccess();
   const writable = !!row && validObject(row) && !!row.employeeId && p.edit;
   const postponeEnabled = writable && p.field('effectiveDate').editable;
   const cancelEnabled = writable && cancelAvailable(row);
   return (
     <Space>
+      {add}
       {m.toolbar[view].map((label) => (
         <Button key={label} disabled>
           {label}
