@@ -85,3 +85,36 @@ it.each([
   inspector.mockReturnValue(host && `ws://${host}:9229/test`);
   await expect(import('../../apps/api/src/server.js')).rejects.toThrow(expected);
 });
+
+// 启动暂停模式（--inspect-brk / --inspect-wait）在应用代码执行前就已监听，所以拦截必须发生在 Node 启动之前：
+// 入口是 sh 脚本，PATH 里放一个假 node 来观察是否真的被启动。
+const launcher = resolve('apps/api/start.sh');
+writeFileSync(join(cwd, 'node'), '#!/bin/sh\necho started "$@"\n', { mode: 0o755 });
+const start = (args: string[], env: Record<string, string>) =>
+  spawnSync('/bin/sh', [launcher, ...args], { env: { PATH: cwd, ...env }, encoding: 'utf8', timeout: 20000 });
+
+it.each([
+  [['--inspect-brk=0.0.0.0:0'], {}],
+  [['--inspect-wait=[::]:0'], {}],
+  [['--inspect=example.com:0'], {}],
+  [[], { NODE_OPTIONS: '--max-old-space-size=512 --inspect-brk=0.0.0.0' }],
+  [['--inspect-wait=0.0.0.0'], { NODE_ENV: 'test' }],
+])('AC-CI-JIA6A2 生产启动入口在 Node 启动前拦截全接口调试参数 %j %j', (args, env) => {
+  expect(start(args, { NODE_ENV: 'production', ...env })).toMatchObject({
+    ...blocked('调试监听'),
+    stdout: '',
+  });
+});
+
+it.each([
+  [['--inspect-brk'], 'production'],
+  [['--inspect=127.0.0.1:9229'], 'production'],
+  [['--inspect-wait=localhost:0'], 'production'],
+  [['--inspect=[::1]:0'], 'production'],
+  [['--inspect=9230'], 'production'],
+  [['--inspect-port=0.0.0.0:9229'], 'production'],
+  [['--inspect-brk=0.0.0.0:0'], 'development'],
+  [[], 'production'],
+])('AC-CI-JIA6A2 回环监听、开发环境和未开启调试的启动正常放行 %j %s', (args, NODE_ENV) => {
+  expect(start(args, { NODE_ENV })).toMatchObject({ status: 0, stdout: expect.stringContaining('started') });
+});
