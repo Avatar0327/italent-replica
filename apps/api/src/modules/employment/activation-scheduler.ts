@@ -43,6 +43,7 @@ import { runAutoRegularizationSlot } from './auto-regularization-scheduler.js';
 import { runRetirementSlot } from './retirement-scheduler.js';
 import { runOrgAdjustmentSlot } from '../org-adjustment/execution-runner.js';
 import { EmploymentError } from './errors.js';
+import type { JobMonitor } from './slot-monitor.js';
 import { dueLinkageEmployees, runDuePartTimeLinkage } from './part-time/linkage.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -275,6 +276,9 @@ export function startEmploymentActivationScheduler(
     readonly clock?: () => Date;
     readonly onError?: (error: unknown) => void;
     readonly integrationAuthorize?: Authorizer;
+    readonly monitor?: JobMonitor;
+    /** 测试替身：替换定时生效入口。 */
+    readonly run?: typeof runEmploymentActivations;
   } = {},
 ): EmploymentActivationScheduler {
   const intervalMs = options.intervalMs ?? 5 * 60_000;

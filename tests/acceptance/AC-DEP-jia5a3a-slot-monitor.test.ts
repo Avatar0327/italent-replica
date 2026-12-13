@@ -1,0 +1,99 @@
+import { randomUUID } from 'node:crypto';
+import { createTenant } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
+import {
+  monitoredSlot,
+  tagTenant,
+  type SlotOutcome,
+  type TenantErrorSink,
+} from '../../apps/api/src/modules/employment/slot-monitor.js';
+
+const testDb = useTestDb();
+const job = 'employment.test-slot';
+let a: string;
+let b: string;
+beforeEach(async () => {
+  const seed = () =>
+    createTenant(
+      testDb().db,
+      { code: randomUUID(), name: '封装测试租户' },
+      { actorUserId: null, commandId: randomUUID() },
+    );
+  a = (await seed()).id;
+  b = (await seed()).id;
+});
+afterEach(() => (vi.restoreAllMocks(), vi.unstubAllEnvs()));
+
+function setup() {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const onError = vi.fn();
+  const monitor = createJobFailureMonitor(testDb().db);
+  const slot = (body: (fail: TenantErrorSink) => Promise<SlotOutcome>) =>
+    monitoredSlot(testDb().db, monitor, job, onError, body);
+  const seen = () => log.mock.calls.map(([line]) => JSON.parse(line as string));
+  const counts = (level = 'error') =>
+    seen()
+      .filter((r) => r.level === level)
+      .map((r) => [r.tenantId, r.count]);
+  return { slot, onError, seen, counts };
+}
+const boom = Object.assign(new Error('员工 E-001 合成业务值'), { code: 'SERVICE_UNAVAILABLE' });
+
+describe('AC-DEP-jia5a3a 槽封装', () => {
+  it('每槽每租户只计一次失败，平台级用 null；每次仍回调原 onError', async () => {
+    const { slot, onError, seen, counts } = setup();
+    await slot(async (fail) => (fail(boom, a), fail(boom, a), fail(boom), fail(boom)));
+    expect(counts()).toEqual([
+      [a, 1],
+      [null, 1],
+    ]);
+    expect(onError).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(seen())).not.toContain('E-001');
+  });
+
+  it('正常结束后清零没出错的租户，租户之间互不影响，连续失败到阈值恰一条 alert', async () => {
+    const { slot, counts } = setup();
+    const both = (fail: TenantErrorSink) => (fail(boom, a), fail(boom, b));
+    await slot(async (fail) => both(fail));
+    await slot(async (fail) => both(fail)); // a=2 b=2
+    await slot(async (fail) => fail(boom, b)); // b=3 并报 alert，a 被清零
+    await slot(async (fail) => both(fail)); // a=1 b=4
+    expect(counts()).toEqual([
+      [a, 1],
+      [b, 1],
+      [a, 2],
+      [b, 2],
+      [b, 3],
+      [a, 1],
+      [b, 4],
+    ]);
+    expect(counts('alert')).toEqual([[b, 3]]);
+  });
+
+  it('提前退出（partial）不清零没处理到的租户', async () => {
+    const { slot, counts } = setup();
+    await slot(async (fail) => fail(boom, a));
+    await slot(async () => 'partial');
+    await slot(async (fail) => fail(boom, a));
+    expect(counts()).toEqual([
+      [a, 1],
+      [a, 2],
+    ]);
+  });
+
+  it('槽抛出带租户标记的错误：记到该租户、原样抛出、不回调 onError、不做成功清零', async () => {
+    const { slot, onError, counts } = setup();
+    await slot(async (fail) => fail(boom, a));
+    const thrown = tagTenant(new Error('明细'), b);
+    await expect(slot(async () => Promise.reject(thrown))).rejects.toBe(thrown);
+    await slot(async (fail) => fail(boom, a));
+    expect(counts()).toEqual([
+      [a, 1],
+      [b, 1],
+      [a, 2],
+    ]);
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+});
