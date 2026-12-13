@@ -45,7 +45,7 @@ export function DeleteBubble({
               'delete',
             );
           });
-          // DEC-1268 有效回执已结束删除命令。读失败只由列表显示并重试。
+          // DEC-1268 有效回执已结束删除命令。refresh 先移出本行（DEC-1273），读失败只由列表显示并重试。
           void message.success(m.saved);
           close();
           void refresh().catch(() => {});

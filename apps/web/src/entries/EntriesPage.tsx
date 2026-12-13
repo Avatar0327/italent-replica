@@ -77,6 +77,18 @@ function useEntries(view: View, page: { page: number; pageSize: number }, filter
   const afterDelete = () => (active.current ? read() : Promise.resolve());
   return { data: current?.data ?? { items: [] }, loading: !current, error: current?.error, read, afterDelete };
 }
+// DEC-1273。有效删除回执一到即把该行版本移出可操作列表，再刷新；刷新在途、失败或返回旧响应都不恢复该行。
+function useDeletedRows(data: PageResult<Row>, setKeys: (update: (keys: Key[]) => Key[]) => void) {
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
+  const version = (row: Row) => `${row.id}@${row.revision}`;
+  return {
+    data: { ...data, items: data.items.filter((row) => !deleted.has(version(row))) },
+    remove(row: Row) {
+      setDeleted((previous) => new Set(previous).add(version(row)));
+      setKeys((keys) => keys.filter((key) => key !== row.id));
+    },
+  };
+}
 function EntryList() {
   const access = useEntryAccess();
   const records = usePermissions(RECORD_OBJECT);
@@ -90,7 +102,9 @@ function EntryList() {
   const filters = useStatusFilters(access, () => setKeys([]));
   const read = useEntries(view, filters.page, filters.query);
   const denied = read.error instanceof ApiError && read.error.status === 403;
-  const refresh = async (reload = read.read) => {
+  const { data, remove } = useDeletedRows(read.data, setKeys);
+  const refresh = async (reload = read.read, deleted?: Row) => {
+    if (deleted) remove(deleted);
     await reload();
     setKeys([]);
   };
@@ -100,7 +114,7 @@ function EntryList() {
       view={view}
       access={access}
       canViewHistory={canViewHistory}
-      refresh={() => refresh(read.afterDelete)}
+      refresh={() => refresh(read.afterDelete, row)}
       open={(action) => setOpen({ row, action })}
     />
   )).filter((column) => !filters.hidden.has(String(column.key)));
@@ -117,7 +131,7 @@ function EntryList() {
         tabBarExtraContent={
           <Toolbar
             view={view}
-            row={keys.length === 1 ? read.data.items.find((row) => row.id === keys[0]) : undefined}
+            row={keys.length === 1 ? data.items.find((row) => row.id === keys[0]) : undefined}
             open={(row, action) => setOpen({ row, action })}
           />
         }
@@ -125,7 +139,7 @@ function EntryList() {
       <Alert key={view} className="entry-notice" showIcon type="info" closable message={m.notices[view]} />
       <ListPage
         title={m.title}
-        data={read.data}
+        data={data}
         columns={columns}
         rowKey="id"
         page={filters.page}
