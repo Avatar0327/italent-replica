@@ -7,6 +7,7 @@ import { AppPages } from '../foundation/AppPages.js';
 import { ui } from '../foundation/messages.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { SessionProvider, type Session } from '../foundation/Session.js';
+import { m } from './messages.js';
 
 const session: Session = {
   tenantId: 'tenant',
@@ -106,7 +107,12 @@ it('AC-FE-F651A2 第 2 页点姓名打开计划详情，关闭后仍停在第 2 
 });
 
 it('AC-FE-F651A2 任务字段被裁剪时只显示返回的列，任务无 id 仍显示；列表行无 id 不给详情入口', async () => {
-  const tasks = [{ name: '合成任务一', startOn: '2026-03-01' }, { name: '合成任务二' }];
+  // 真实投影：任务名称、阶段名称、阶段键共用 name 字段权，开始日期按同一字段集合投影。
+  const stage = { stageKey: 'stage-x', stageName: '合成阶段' };
+  const tasks = [
+    { name: '合成任务一', ...stage, startOn: '2026-03-01' },
+    { name: '合成任务二', ...stage, startOn: '2026-03-02' },
+  ];
   await openPage({
     [page(1)]: [Response.json({ items: [row('plan-a', '合成员工甲'), { employeeName: '合成员工丁' }], total: 2 })],
     '/plans/plan-a': [
@@ -119,8 +125,53 @@ it('AC-FE-F651A2 任务字段被裁剪时只显示返回的列，任务无 id �
   expect(drawer()).toContain('合成任务一');
   expect(drawer()).toContain('合成任务二');
   const heads = [...document.querySelectorAll('.detail-drawer thead th')].map((node) => node.textContent);
-  expect(heads).toEqual(['任务名称', '开始日期']);
+  expect(heads).toEqual(['任务名称', '阶段', '开始日期']);
+  expect(drawer()).not.toContain('stage-x');
 });
+
+it('AC-FE-F651A2 姓名被裁剪时在首个可见业务列给详情入口，列序与表头不变', async () => {
+  const requests = await openPage({
+    [page(1)]: [Response.json({ items: [{ id: 'plan-a', revision: 1, employeeCode: 'ZZ01', status: 'active' }] })],
+    '/plans/plan-a': [Response.json({ ...plan, employeeName: undefined })],
+  });
+  const heads = [...host.querySelectorAll('thead th')].map((node) => node.textContent);
+  expect(heads).toEqual(['工号', '融入状态']);
+  expect(host.textContent).not.toContain('plan-a');
+  expect([...host.querySelectorAll('button')].map((node) => node.textContent)).toContain('ZZ01');
+  await click('ZZ01');
+  expect(requests.at(-1)).toBe('/plans/plan-a');
+  expect(drawer()).toContain('合成开通邮箱');
+});
+
+it('AC-FE-F651A2 任务业务字段全部被裁剪时不挂载任务表、不显示内部标识', async () => {
+  const task = (id: string) => ({ id, revision: 1, carriedFromTaskId: 'task-w', availableActions: [] });
+  await openPage({
+    [page(1)]: [Response.json({ items: [row('plan-a', '合成员工甲')], total: 1 })],
+    '/plans/plan-a': [Response.json({ ...plan, tasks: [task('task-x'), task('task-y')] })],
+  });
+  await click('合成员工甲');
+  expect(drawer()).toContain(m.noFields);
+  expect(document.querySelectorAll('.detail-drawer th, .detail-drawer td')).toHaveLength(0);
+  expect(drawer()).not.toMatch(/task-x|task-y|task-w/);
+});
+
+for (const [status, code, state] of [
+  [403, 'FORBIDDEN', ui.denied],
+  [404, 'NOT_FOUND', ui.missing],
+] as const)
+  it(`AC-FE-F651A2 DEC-1278 已看过的计划再次读取返回 ${status} 时先清屏再显示通用状态`, async () => {
+    const message = `合成撤权明细${status}`;
+    await openPage({
+      [page(1)]: [Response.json({ items: [row('plan-a', '合成员工甲')], total: 1 })],
+      '/plans/plan-a': [Response.json(plan), Response.json({ error: { code, message } }, { status })],
+    });
+    await click('合成员工甲');
+    expect(drawer()).toContain('合成开通邮箱');
+    await close();
+    await click('合成员工甲');
+    expect(drawer()).toContain(state);
+    expect(document.body.textContent).not.toMatch(new RegExp(`${message}|合成方案甲|合成开通邮箱|合成入职当天|ZZ01`));
+  });
 
 it('AC-FE-F651A2 换看另一计划时不残留上一份详情；403 / 404 不显示数据与服务端明细', async () => {
   let pending!: (response: Response) => void;
