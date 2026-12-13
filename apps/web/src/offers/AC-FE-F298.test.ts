@@ -416,4 +416,32 @@ describe('AC-FE-F650a Offer 写表单', () => {
     expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
     expect(allText()).not.toContain('查询结果');
   });
+  it('A 的迟到回执不冲掉 B 的未提交草稿', async () => {
+    writer();
+    const other = { ...row, id: '40000000-0000-4000-8000-000000000651', name: '合成乙候选人' };
+    response = async () => Response.json(listFixture([row, other]));
+    const mock = vi.mocked(fetch);
+    const original = mock.getMockImplementation()!;
+    mock.mockImplementation(async (url, init) =>
+      String(url).endsWith(other.id) ? Response.json({ ...other, name: '合成乙详情' }) : original(url, init),
+    );
+    const edit = (index: number) =>
+      act(async () =>
+        [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Offer编辑')[index]!.click(),
+      );
+    await render();
+    await edit(0);
+    await fill('name', '合成甲修改');
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    await save('PUT', '7', { name: '合成甲修改' });
+    let deliver!: (response: Response) => void;
+    mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+    await click('查询结果');
+    await cancel();
+    await edit(1);
+    await fill('name', '合成乙草稿');
+    row.revision = 8;
+    await act(async () => deliver(summary(row.id, 8)));
+    expect(input('name').value).toBe('合成乙草稿');
+  });
 });
