@@ -70,6 +70,7 @@ function reader(people: Person[], dictionaries = true, board = true) {
         : {
             ...EMPTY_SCOPE,
             hasDataPermission: true,
+            orgIds: [x.parent.id, x.child.id],
             terms: [{ dimension: 'management', orgIds: [], personIds: people.map(({ id }) => id) }],
           },
     fields: async (_tenant, _user, objectCode) =>
@@ -129,6 +130,7 @@ it('AC-HA-F608-01 父子任选含下级不重复，精确模式与人员范围�
   }
   await counts(get, conditions(eq('departmentId', [parent.id], false)), [parentP]);
   const scoped = reader([childP]);
+  await expectCandidateDenied(scoped.get, conditions(eq('departmentId', [child.id, x.outside.id])));
   const ids = [parent.id, child.id];
   expect(await json<{ items: Person[] }>(await scoped.get(`${orgCandidates}&asOf=${TODAY}`))).toMatchObject({
     items: expect.arrayContaining(ids.map((id) => expect.objectContaining({ id }))),

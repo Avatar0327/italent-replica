@@ -164,7 +164,7 @@ async function loadBoardPeople<R = undefined>(
     deps.db,
     base.tenantId,
     async (tx) => {
-      await requireStructureCandidates(tx, deps, base, asOf, query.conditions);
+      await requireStructureCandidates(tx, deps, base, asOf, query.conditions, scope);
       const lookup = await lookupOf(tx, base.tenantId, asOf);
       const people = await structurePeople(tx, { tenantId: base.tenantId, asOf, scope }, BOARD_EMPLOY_TYPES);
       const data: BoardData = {

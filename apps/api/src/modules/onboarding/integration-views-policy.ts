@@ -24,6 +24,8 @@ const detail = fixed(
     'id',
     'revision',
     'name',
+    'employeeName',
+    'employeeCode',
     'status',
     'cycleId',
     'schemeId',
@@ -80,6 +82,9 @@ export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
   ),
   'GET /plans/:id': all(carriers(detail, point), detail, {
     invalidId: BAD_REQUEST,
-    optional: rowActions(point, [...planActions, 'remind']),
+    optional: {
+      ...rowActions(point, [...planActions, 'remind']),
+      employeeDisplay: { ...employeeDisplay, scope: point },
+    },
   }),
 });
