@@ -259,6 +259,31 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     ]);
   });
 
+  it('P3-1 迟到告警的日志输出抛错时被隔离，不产生未处理 rejection，也不再写库', async () => {
+    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    const { failure } = capture();
+    await failure(job, a, null);
+    await failure(job, a, null);
+    const rejected: unknown[] = [];
+    const onRejected = (reason: unknown) => rejected.push(reason);
+    process.on('unhandledRejection', onRejected);
+    try {
+      const tx = trackTx(300);
+      const log = vi.mocked(console.error);
+      log.mockImplementation((line) => {
+        if (JSON.parse(String(line)).level === 'alert') throw new Error('日志输出故障');
+      });
+      await within(2000, failure(job, a, null));
+      await tx.settled();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(rejected).toEqual([]);
+      expect(log.mock.calls.filter(([line]) => JSON.parse(String(line)).level === 'alert')).toHaveLength(1);
+      expect(tx.calls).toHaveLength(1);
+    } finally {
+      process.off('unhandledRejection', onRejected);
+    }
+  });
+
   // 期限只接受 1～2147483647 的整数（Node 定时器上限），否则回退 5000。
   it.each([
     ['0', 5000],
