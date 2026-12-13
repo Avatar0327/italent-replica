@@ -171,6 +171,8 @@ export interface BusinessAdapter {
     ctx: ApprovalContext,
     businessIds: readonly string[],
     options: { readonly organization: boolean; readonly reassignFrom?: string },
+    /** 不同单据共用业务行时合并排序（单份与批量 Offer）。 */
+    byType?: ReadonlyMap<BusinessType, readonly string[]>,
   ): Promise<void>;
   /**
    * 办理决定前的业务前提（R3-T07 无目标校验 IDP-R10）；同意、不同意、驳回都会调用，`decision` 标明是哪一种，

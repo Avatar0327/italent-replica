@@ -30424,6 +30424,32 @@
         ]
       }
     },
+    "POST /api/tenant/permission/admins/:id/revoke": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "permission",
+      "primitives": {
+        "admin": [
+          "adminGuard"
+        ],
+        "command": [
+          "ifMatch / meta",
+          "write() / command()"
+        ]
+      }
+    },
     "POST /api/tenant/permission/grants": {
       "edge": {
         "anonymous": {

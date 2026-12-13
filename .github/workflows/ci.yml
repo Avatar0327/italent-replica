@@ -161,6 +161,22 @@ jobs:
           echo "strict=$strict" | tee -a "$GITHUB_OUTPUT"
           echo "::notice title=生成物新鲜度::GENERATED_STRICT=$strict，$mode：$reason"
           echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "$GITHUB_STEP_SUMMARY"
+  audit-prod:
+    name: >-
+      ${{ format('{0}pnpm audit --prod', github.event_name == 'pull_request' && github.event.action == 'labeled'
+      && github.event.label.name != 'queue-head' && '忽略无关标签 / ' || '') }}
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.mode != 'docs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: node scripts/ci/audit-prod.mjs
+
   # 轻量检查：在途 PR 的唯一测试 job，完整模式下也跑（承担原第 1 片的 lint / typecheck / build，与分片并行）。
   # 单测只挑不碰数据库、秒级的部分：packages/domain（lint 禁止 IO 的纯业务规则）与 merge:main 纯函数，本地约 15 秒
   light:

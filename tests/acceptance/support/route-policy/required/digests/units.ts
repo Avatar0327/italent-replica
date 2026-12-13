@@ -1288,7 +1288,7 @@ export const DIGESTS: Digests = {
     writeScheme: '35b7f612c2cb',
   },
   'apps/api/src/modules/onboarding/codes-token.ts': {
-    parseToken: 'd055f6389051',
+    parseToken: '918bfbd85af3',
   },
   'apps/api/src/modules/onboarding/codes.ts': {
     codeTarget: '3bdd7db36aea',
@@ -1788,11 +1788,12 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/permission/profiles/:id': '6b87fc9f8f78',
     'route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/data-operations': '3223bd8fe9d8',
     'route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/fields': '27a71ad764e6',
-    'route:POST /api/tenant/permission/admins': '5b37587b01a1',
+    'route:POST /api/tenant/permission/admins': '45ead16d29cd',
+    'route:POST /api/tenant/permission/admins/:id/revoke': 'b723946594b2',
     'route:POST /api/tenant/permission/grants': '58df94ccb438',
     'route:POST /api/tenant/permission/grants/:id/revoke': 'ea42a2752d0b',
     'route:POST /api/tenant/permission/profiles': 'e677befa3a93',
-    'route:PUT /api/tenant/permission/admins/:id': 'b3ec2383a3c1',
+    'route:PUT /api/tenant/permission/admins/:id': '52d33e94acfc',
     'route:PUT /api/tenant/permission/profiles/:id/objects/:objectCode': '30c1c8004696',
     'route:PUT /api/tenant/permission/profiles/:id/objects/:objectCode/data-operations': 'b54b5302ecf0',
     'route:PUT /api/tenant/permission/profiles/:id/objects/:objectCode/fields': '19438161635e',
@@ -3592,7 +3593,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/codes-routes.ts#route:POST /codes/:id/reset': '20bf42627b45',
   'apps/api/src/modules/onboarding/codes-routes.ts#route:POST /codes/:id/revoke': 'e5ae9f466861',
   'apps/api/src/modules/onboarding/codes-routes.ts#writeScheme': '84aa6ff99ab3',
-  'apps/api/src/modules/onboarding/codes-token.ts#parseToken': 'f5a743d36bf1',
+  'apps/api/src/modules/onboarding/codes-token.ts#parseToken': '5973c644f6da',
   'apps/api/src/modules/onboarding/codes.ts#codeTarget': '86cd33f58aa1',
   'apps/api/src/modules/onboarding/codes.ts#explainCode': 'a0459ac33f09',
   'apps/api/src/modules/onboarding/codes.ts#listCodes': '96147c3f30ad',
@@ -3980,11 +3981,12 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '4d602a2718b0',
   'apps/api/src/modules/permission/routes.ts#route:GET /api/tenant/permission/profiles/:id/objects/:objectCode/fields':
     'bab0c55f4acd',
-  'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins': '8ce0aba49cbc',
+  'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins': '5fa99b543c2f',
+  'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/admins/:id/revoke': '48d4bbc6c5e9',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/grants': '61bbac2c6248',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/grants/:id/revoke': '3a918c491b89',
   'apps/api/src/modules/permission/routes.ts#route:POST /api/tenant/permission/profiles': 'e83e3f5b0f1a',
-  'apps/api/src/modules/permission/routes.ts#route:PUT /api/tenant/permission/admins/:id': 'c1d070f1a60a',
+  'apps/api/src/modules/permission/routes.ts#route:PUT /api/tenant/permission/admins/:id': 'c0d1085d931c',
   'apps/api/src/modules/permission/routes.ts#route:PUT /api/tenant/permission/profiles/:id/objects/:objectCode':
     '9fb0d74a1d8c',
   'apps/api/src/modules/permission/routes.ts#route:PUT /api/tenant/permission/profiles/:id/objects/:objectCode/data-operations':

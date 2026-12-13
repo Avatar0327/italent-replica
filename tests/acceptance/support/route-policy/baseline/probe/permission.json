@@ -452,6 +452,23 @@
       "admin:admin_manage"
     ]
   },
+  "POST /api/tenant/permission/admins/:id/revoke": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "3da9f43d1b9d",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "d40a65b9992b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": [
+      "admin:admin_manage"
+    ]
+  },
   "POST /api/tenant/permission/grants": {
     "all": {
       "code": "VALIDATION_FAILED",

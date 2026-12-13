@@ -33,6 +33,37 @@ function captureConsole() {
 describe('AC-EXIT-F036-05 失败尝试写入被拒：进程日志不含拦路名单（F-641 第 7 轮 P2-9）', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it.each(['audit_events', 'employment_outbox'])('F-704：%s 写入拦路样本失败，只记录错误码', async (table) => {
+    const { db } = database();
+    const x = await lateLeaveScene(db, `f704-${table}`, 'hidden');
+    const before = { state: await x.state(), business: await x.business() };
+    const id = x.draft!.id;
+    const target = sql.identifier(table);
+    // 只在失败事件实际带有拦路样本时抛错，避免误测同次审批更早的写入。
+    await db.execute(sql`CREATE OR REPLACE FUNCTION f704_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE sample text;
+      BEGIN
+        sample := coalesce(to_jsonb(NEW)->'after', to_jsonb(NEW)#>'{payload,after}') #>> '{detail,blockers,0,id}';
+        IF sample IS NOT NULL THEN
+          RAISE EXCEPTION 'blocked %', left(sample, 8) USING ERRCODE = 'P0704';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    const action = sql.identifier(table === 'audit_events' ? 'action' : 'event_type');
+    await db.execute(sql`CREATE TRIGGER f704 BEFORE INSERT ON ${target} FOR EACH ROW
+      WHEN (NEW.${action} = 'employment.activation.failed') EXECUTE FUNCTION f704_fail()`);
+    const logs = captureConsole();
+    try {
+      expect((await x.approve()).status).toBe(500);
+      expect(await x.failures()).toEqual([]);
+      expect({ state: await x.state(), business: await x.business() }).toEqual(before);
+      expect(logs().includes(id.slice(0, 8)), '样本 ID 及其前缀不得进日志').toBe(false);
+      expect(logs()).toBe('P0704');
+    } finally {
+      await db.execute(sql`DROP TRIGGER f704 ON ${target}`);
+    }
+  });
+
   it('42501：通用 500、整体回滚、仍按 42501 业务失败归类，日志里没有任何拦路项 ID', async () => {
     const { db } = database();
     const x = await lateLeaveScene(db, 'f641-log-redaction', 'hidden', '2026-10-08');
