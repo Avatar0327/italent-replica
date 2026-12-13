@@ -6,5 +6,13 @@
     "fieldQueries": [],
     "scopeQueries": [],
     "trace": []
+  },
+  "GET /readyz": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
   }
 }

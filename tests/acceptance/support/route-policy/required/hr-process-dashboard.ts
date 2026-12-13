@@ -63,7 +63,7 @@ const view = (path: string): Obligation => ({
     {
       role: 'call',
       unit: `${ROUTES}#readProcessBoard`,
-      anchor: 'await requireProcessCandidates(tx, p.tenantId, p.asOf, p.conditions)',
+      anchor: 'await requireProcessCandidates(tx, p.tenantId, p.asOf, p.conditions, p.scope)',
     },
     {
       role: 'impl',

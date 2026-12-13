@@ -985,6 +985,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
   ],
   'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': [
+    'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/onboarding/integration-views-access.ts#planMissing',
     'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleForPlanSql',
@@ -1682,11 +1683,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-task-read.ts#listMyIntegration': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
+    '#assignment',
     '#headColumns',
     '#project',
+    '#stillAssigned',
     '#taskColumns',
     '#taskFrom',
     '#visible',
+    'apps/api/src/modules/onboarding/integration-views-fields.ts#canOrderBy',
   ],
   'apps/api/src/modules/onboarding/integration-task-read.ts#projectTask': ['#project'],
   'apps/api/src/modules/onboarding/integration-task-read.ts#readMyIntegrationPlan': [
@@ -1704,9 +1708,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
     'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql',
     'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
+    '#assignment',
     '#projectTask',
+    '#stillAssigned',
     '#taskColumns',
     '#taskFrom',
+  ],
+  'apps/api/src/modules/onboarding/integration-task-read.ts#stillAssigned': [
+    'apps/api/src/modules/onboarding/integration-assignee.ts#resolveIntegrationAssignees',
   ],
   'apps/api/src/modules/onboarding/integration-task-read.ts#visible': [
     'apps/api/src/modules/onboarding/integration-task-access.ts#myPlanOwnerSql',
@@ -1729,6 +1738,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-task-routes.ts#readMine': [
     'apps/api/src/modules/onboarding/integration-task-access.ts#requireMyIntegrationView',
     'apps/api/src/tenant-context.ts#tenantOf',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/onboarding/integration-task-routes.ts#route:GET /my/integration/plans': [
     'apps/api/src/modules/job/context.ts#pageQuery',
@@ -1786,6 +1796,7 @@ export const GRAPH: Graph = {
     '#planVisibleSql',
   ],
   'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleSql': [
+    'apps/api/src/modules/employment/context.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#employmentVisibilitySql',
   ],
   'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView': [
@@ -1839,9 +1850,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#parseFilters': ['#filters'],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /plans/:id': [
+    'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay',
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectPlanDetail',
+    '#employeeDisplayFields',
     '#rowActions',
     '#viewContext',
     'apps/api/src/tenant-context.ts#tenantOf',
@@ -1870,11 +1883,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-commands.ts#integrationRemindUsers',
   ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#viewContext': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/onboarding/integration-views-access.ts#PLAN_OBJECT',
     'apps/api/src/modules/onboarding/integration-views-access.ts#planScopes',
     'apps/api/src/modules/onboarding/integration-views-access.ts#requirePlanView',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
     'apps/api/src/tenant-context.ts#tenantOf',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
