@@ -169,7 +169,7 @@ export const lockAdminRecords = (tx: Tx, tenantId: string) =>
  * | --- | --- | --- |
  * | 任命 | 租户 SHARE → 管理锁 → 操作者账号、成员 SHARE → 插入管理员 | 符合 |
  * | 撤销 | 租户 SHARE → 管理锁 → 操作者账号、成员 SHARE → 目标管理员 UPDATE | 符合 |
- * | PUT /admins/:id | 租户 SHARE → 引用的业务身份按 ID KEY SHARE → 管理锁 → 操作者账号、成员 SHARE → 锁内复核 admin_manage 与可授范围（执行与台账重放同一守卫）→ 目标管理员 UPDATE | 符合 |
+ * | PUT /admins/:id | 租户 SHARE → 业务身份按 ID KEY SHARE → 管理锁 → 账号、成员 SHARE → 锁内复核管理能力与可授范围（含重放）→ 目标 UPDATE | 符合 |
  * | 租户停用 | 租户 SHARE → 自动接管 → 管理锁 → 账号 SHARE → 成员 NO KEY UPDATE → 管理员行 SHARE | 符合 |
  * | 移出租户 | 与租户停用同走 revokeMembership | 符合 |
  * | 全局停用 | 租户 SHARE → 接管业务预锁 → 管理锁 → 账号 NO KEY UPDATE → 成员、管理员行 SHARE → 接管锁实例 | 符合 |
