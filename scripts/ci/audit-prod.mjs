@@ -7,16 +7,10 @@ const entries = JSON.parse(readFileSync('scripts/ci/audit-allowlist.json', 'utf8
 assert(Array.isArray(entries), '审计白名单必须是数组');
 const today = new Date().toISOString().slice(0, 10);
 const allowed = new Set();
-// 包名规则对齐 npm 的 validate-npm-package-name（新包规则）；scope 后的名字部分允许以 _ 开头。
-function validPackageName(name) {
-  if (typeof name !== 'string' || !name || name.length > 214 || name !== name.toLowerCase()) return false;
-  if (/^[._]/.test(name) || ['node_modules', 'favicon.ico'].includes(name)) return false;
-  const parts = /^@([^/]+)\/([^/]+)$/.exec(name)?.slice(1) ?? [name];
-  return parts.every((part) => encodeURIComponent(part) === part && !/[~'!()*]/.test(part));
-}
 for (const { package: name, id, reason, expires } of entries) {
   // 豁免按包名与公告编号成对匹配；GHSA 字符集取 GitHub 实际使用的 20 个字母数字。
-  assert(validPackageName(name), '白名单包名无效');
+  // 包名格式只查非空、≤214 字符、无空白；是否豁免以与 pnpm 报告的 module_name 逐字相同为准。
+  assert(typeof name === 'string' && name && name.length <= 214 && !/\s/.test(name), '白名单包名无效');
   assert(typeof id === 'string' && /^GHSA(-[2-9cfghjmpqrvwx]{4}){3}$/.test(id), '白名单编号无效');
   assert(!allowed.has(`${name} ${id}`), '白名单条目重复');
   assert(typeof reason === 'string' && reason.trim(), `白名单 ${id} 缺少理由`);
