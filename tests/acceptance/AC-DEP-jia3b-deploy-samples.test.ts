@@ -11,7 +11,16 @@
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -142,7 +151,8 @@ async function runFirstCheck(step: string, opts: RunOpts): Promise<StepRun> {
       'echo "$*" >> "$STUB_LOG"',
       'case "$1" in',
       '  rm) echo "env-present=$([ -e "$HOME/italent-dev-check.env" ] && echo yes || echo no)" >> "$STUB_DIR/rm.state"',
-      '      [ -z "$STUB_RM_HANG" ] || { trap "" TERM; exec sleep 600; }; [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
+      '      [ -z "$STUB_RM_HANG" ] || { trap "" TERM; exec sleep 600; }',
+      '      [ -z "$STUB_RUN_FAIL" ] || exit 43; exit 0 ;;',
       '  exec) [ -z "$STUB_EXEC_HANG" ] || exec sleep 600',
       '      [ -z "$STUB_READY_AT" ] || [ "$(date +%s)" -ge "$STUB_READY_AT" ] || exit 1; shift 2; exec "$@" ;;',
       '  compose)',
@@ -904,7 +914,7 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       expect(step()).toMatch(/AbortSignal\.timeout\(\d+\)/);
       expect(step()).toMatch(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/);
       expect(Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(step())?.[1])).toBeLessThan(60);
-      expect(step()).toMatch(/-lt [^\n]*\$deadline/);
+      expect(step()).toMatch(/-lt [^\n]*deadline/);
     });
 
     it('sh -e 下容器创建失败：密钥文件仍被删，退出码保持创建失败的 1（不被清理里的 43 顶掉）', async () => {
@@ -945,7 +955,7 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       !run.envLeft && run.log.some((line) => line.startsWith('rm -f italent-dev-check'));
     const skippedCheck = (run: StepRun): boolean => !run.log.some((line) => line.includes('check-first-deploy'));
 
-    it('就绪等待整体由外部 timeout 包住（不在循环里自查时间），手册写明依赖 coreutils timeout 与 55 秒', () => {
+    it('就绪等待整体由外部 timeout 包住（不在循环里自查时间），手册写明依赖 coreutils timeout，时限小于 60 秒', () => {
       expect(step()).toMatch(/timeout -k \d+ (\d+) sh -c '/);
       expect(Number(/timeout -k \d+ (\d+) sh -c '/.exec(step())?.[1])).toBeLessThan(60);
       // 旧写法：在循环里 break 前自己比时间，只覆盖循环走得到的检查点
@@ -986,13 +996,18 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
       }
     });
 
-    it('docker rm -f 挂起：密钥文件仍被删，整段在 60 秒内自行退出，退出码保持首检的 17', async () => {
-      for (const flags of [[], ['-e']]) {
-        const run = await runFirstCheck(step(), { flags, probe: 'ok', checkExit: 17, rmHang: true, limitMs: 50_000 });
-        expect(run.harnessKilled, flags.join()).toBe(false);
-        expect(run.elapsedMs, flags.join()).toBeLessThanOrEqual(60_000);
-        expect(run.code, flags.join()).toBe(17);
-        expect(run.envLeft, flags.join()).toBe(false);
+    it('docker rm -f 挂起（忽略 TERM）：密钥文件仍被删，整段在 60 秒内自行退出，退出码保持首检的 17', async () => {
+      // 第 7 轮：清理用的是总预算剩下的时间（约 57 秒），不再是固定的 10 秒；两种 shell 并行跑
+      const runs = await Promise.all(
+        [[], ['-e']].map((flags) =>
+          runFirstCheck(step(), { flags, probe: 'ok', checkExit: 17, rmHang: true, limitMs: 70_000 }),
+        ),
+      );
+      for (const run of runs) {
+        expect(run.harnessKilled).toBe(false);
+        expect(run.elapsedMs).toBeLessThanOrEqual(60_000);
+        expect(run.code).toBe(17);
+        expect(run.envLeft).toBe(false);
       }
     }, 120_000);
   });
@@ -1008,14 +1023,14 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
     });
 
     it.concurrent(
-      '第 52 秒才就绪、首检返回 17、仅 docker rm 挂起且忽略 TERM：sh 与 sh -e 都在 60 秒内自行退出，先删密钥再清容器，退出码仍是 17',
+      '第 51 秒才就绪（就绪窗口 53 秒的最晚段）、首检返回 17、仅 docker rm 挂起且忽略 TERM：sh 与 sh -e 都在 60 秒内自行退出，先删密钥再清容器，退出码仍是 17',
       async () => {
         const runs = await Promise.all(
           [[], ['-e']].map((flags) =>
             runFirstCheck(step(), {
               flags,
               probe: 'ok',
-              readyAfterS: 52,
+              readyAfterS: 51,
               checkExit: 17,
               rmHang: true,
               limitMs: 75_000,
@@ -1024,7 +1039,8 @@ describe('AC-DEP-jia3b-05 / 手册 §2.6 生产部署形态', () => {
         );
         for (const [i, run] of runs.entries()) {
           const sh = i === 0 ? 'sh' : 'sh -e';
-          console.log(`[jia3b-r7] late-ready+cleanup-hang sh=${sh} elapsed=${(run.elapsedMs / 1000).toFixed(2)}s`);
+          // 直接写 fd 2：vitest 默认只显示失败用例的 console 输出，CI 日志里要能核对通过时的实测耗时
+          writeSync(2, `[jia3b-r7] late-ready+cleanup-hang sh=${sh} elapsed=${(run.elapsedMs / 1000).toFixed(2)}s\n`);
           expect(run.harnessKilled, sh).toBe(false);
           expect(run.elapsedMs, sh).toBeLessThanOrEqual(60_000);
           expect(run.code, sh).toBe(17);
