@@ -19,7 +19,7 @@ const session: Session = {
 };
 const object = 'TenantBase.OnboardingIntegration';
 const root$ = '/api/tenant/onboarding/my/integration';
-const ids = ['1', '2', '3', '4', '5'].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+const ids = ['1', '2', '3', '4', '5', '6'].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
 const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
 const full = { update: true, editable: ['formValues'], buttons: [button] };
 const formFields = [
@@ -42,7 +42,7 @@ let root: Root | undefined;
 const host = document.createElement('div');
 
 // 恢复槽由模块级存储持有（关闭重开仍锁定），各用例用不同任务 ID 互不影响。
-async function visit(grant: typeof full, id: string, detail: Reply[], complete: Reply[] = []) {
+async function visit(grant: typeof full, id: string, detail: Reply[], complete: Reply[] = [], results: Reply[] = []) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   const calls: Call[] = [];
@@ -61,7 +61,13 @@ async function visit(grant: typeof full, id: string, detail: Reply[], complete: 
         buttons: grant.buttons,
       });
     calls.push({ method: init.method ?? 'GET', url, headers: new Headers(init.headers), body: init.body as string });
-    const queue = url.includes('/complete') ? complete : url.includes('/tasks/') ? detail : lists;
+    const queue = url.includes('/complete')
+      ? complete
+      : url.includes('/commands/')
+        ? results
+        : url.includes('/tasks/')
+          ? detail
+          : lists;
     const next = queue.length > 1 ? queue.shift() : queue[0];
     const value = typeof next === 'function' ? next() : next;
     return value instanceof Response ? value : Response.json(value ?? { items: [], todos: [] });
@@ -182,4 +188,31 @@ it('任务详情 403 / 404 时清屏，不显示任务数据或拒绝明细', as
     expect(hasButton('提交')).toBe(false);
     await leave();
   }
+});
+
+it('结果未知后用原命令 ID 回查：本任务新版本已办理则放开并回读待办，不重发提交', async () => {
+  const id = ids[5]!;
+  const lost = Response.json({ error: { code: 'INTERNAL', message: '合成' } }, { status: 503 });
+  const result = (commandId: string) => ({
+    commandId,
+    status: 'succeeded',
+    commandType: null,
+    businessType: null,
+    businessId: id,
+    revision: 4,
+    httpStatus: 200,
+    completedAt: '2026-12-13T02:00:00.000Z',
+  });
+  let key = '';
+  const { calls, lists } = await visit(full, id, [delegated(id)], [lost], [() => result(key)]);
+  await click('详情');
+  await type('合成意见');
+  await click('提交');
+  key = posts(calls)[0]!.headers.get('idempotency-key')!;
+  lists[0] = { items: [], todos: [] };
+  await click(kernel.query);
+  expect(calls.some((call) => call.url === `/api/tenant/commands/${key}/result`)).toBe(true);
+  expect(calls.at(-1)!.url).toContain(`${root$}/plans?`);
+  expect(text()).not.toMatch(/合成任务|合成说明/);
+  expect(posts(calls)).toHaveLength(1);
 });
