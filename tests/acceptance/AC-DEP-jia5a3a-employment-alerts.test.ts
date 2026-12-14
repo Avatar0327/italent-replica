@@ -354,6 +354,101 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
       ]);
       expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
     });
+
+    // 同一槽里两个实例的成功与失败交错到达（P2-2d）：本槽首次真实失败必须登记 1 次，同槽成功不得清零已登记的失败
+    describe.each([
+      { path: '租户续页', days: ['08', '09', '10'] },
+      { path: '平台扫描', days: ['11', '12', '13'] },
+    ])('$path 同槽成功与失败交错', ({ path, days }) => {
+      const platform = path === '平台扫描';
+      const who = () => (platform ? null : tenants[1]!);
+      // 失败实例在 hold 放行后才抛错：租户路径抛在 b 的续页，平台路径抛在整次扫描
+      const runner = (hold: Promise<void> | null) =>
+        (async (_db: Db, _meta: unknown, input: { cursor?: string } = {}) => {
+          const [a, b, c] = tenants as [string, string, string];
+          if (hold && (platform || input.cursor)) {
+            await hold;
+            throw new AppError('SERVICE_UNAVAILABLE', '合成故障');
+          }
+          if (platform) return { runs: [] };
+          return { runs: input.cursor ? [run(b)] : [run(a), run(b, { nextCursor: randomUUID() }), run(c)] };
+        }) as unknown as typeof runEmploymentActivations;
+      const instance = (day: string, n: number, hold: Promise<void> | null) =>
+        startEmploymentActivationScheduler(testDb().db, {
+          intervalMs: 60_000,
+          clock: () => minute(day, n),
+          onError: () => {},
+          monitor: createJobFailureMonitor(testDb().db),
+          run: runner(hold),
+        });
+      // 槽 8、9 各失败一次：真实调度器，租户路径让 b 的转交步骤抛错，平台路径让整次扫描抛错
+      const failLater = async (day: string) => {
+        dutyFault.tenantId = tenants[1]!;
+        const down = (async () => {
+          throw new AppError('SERVICE_UNAVAILABLE', '合成平台故障');
+        }) as typeof runEmploymentActivations;
+        for (const n of [8, 9])
+          await startEmploymentActivationScheduler(testDb().db, {
+            intervalMs: 60_000,
+            clock: () => minute(day, n),
+            onError: () => {},
+            monitor: createJobFailureMonitor(testDb().db),
+            ...(platform ? { run: down } : {}),
+          }).stop();
+      };
+      const fresh = async (day: string) => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        await instance(day, 1, null).stop(); // 槽 1 成功：把共用的平台计数行复位为 0
+        return log;
+      };
+
+      it('成功先到、失败后到：本槽计 1 且有 1 条日志，槽 8、9 失败后计到 3 并告警 1 次', async () => {
+        const [day] = days as [string];
+        const log = await fresh(day);
+        const hold = gate();
+        const failing = instance(day, 7, hold.opened);
+        const failingStopped = failing.stop();
+        await instance(day, 7, null).stop(); // 同槽另一实例先完成并登记成功
+        hold.open();
+        await failingStopped;
+        expect(jobLines(log, who())).toEqual([['error', 1]]);
+        await failLater(day);
+        expect(jobLines(log, who())).toEqual([
+          ['error', 1],
+          ['error', 2],
+          ['error', 3],
+          ['alert', 3],
+        ]);
+      });
+
+      it('失败先到、成功后到：本槽计 1，同槽成功不清零，槽 8、9 失败后计到 3 并告警 1 次', async () => {
+        const [, day] = days as [string, string];
+        const log = await fresh(day);
+        const hold = gate();
+        hold.open();
+        await instance(day, 7, hold.opened).stop();
+        await instance(day, 7, null).stop();
+        expect(jobLines(log, who())).toEqual([['error', 1]]);
+        await failLater(day);
+        expect(jobLines(log, who())).toEqual([
+          ['error', 1],
+          ['error', 2],
+          ['error', 3],
+          ['alert', 3],
+        ]);
+      });
+
+      it('同槽重复失败：两个实例都失败，只计 1 次', async () => {
+        const [, , day] = days as [string, string, string];
+        const log = await fresh(day);
+        const hold = gate();
+        const both = [instance(day, 7, hold.opened).stop(), instance(day, 7, hold.opened).stop()];
+        hold.open();
+        await Promise.all(both);
+        expect(jobLines(log, who())).toEqual([['error', 1]]);
+        expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
+      });
+    });
   });
 
   it('租户路径故障：定时生效、离职账号、离职导入各为故障租户写 alert，正常租户无记录', async () => {
