@@ -29,7 +29,7 @@
     "personnel": 23,
     "platform": 9,
     "qualification": 55,
-    "root": 2,
+    "root": 3,
     "self-service": 21,
     "succession": 52,
     "succession-platform": 2,
@@ -43,5 +43,5 @@
     "team-dashboard": 3,
     "tenant-settings": 3
   },
-  "total": 1063
+  "total": 1064
 }

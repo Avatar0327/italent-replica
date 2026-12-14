@@ -16759,6 +16759,24 @@
       "module": "root",
       "primitives": {}
     },
+    "GET /ops/metrics/db": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "nonMember": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "GET /readyz": {
       "edge": {
         "anonymous": {
