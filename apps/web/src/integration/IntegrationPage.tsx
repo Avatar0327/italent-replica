@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { PageState } from '../foundation/PageState.js';
+import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { useRead } from '../part-time/useRead.js';
 import { IntegrationList } from './IntegrationList.js';
@@ -114,18 +115,25 @@ export function IntegrationPage() {
   const [params, setParams] = useSearchParams();
   const view = viewNames.find((name) => name === params.get('view')) ?? 'initiated';
   const [planId, setPlanId] = useState<string | null>(null);
+  const { refresh } = usePermissions();
   // 计数缺键 = 该视图依赖未授权字段，不给入口；计数读不到时一律不出入口（fail-closed）。
   const read = useRead<{ counts: Partial<Record<ViewName, number>> }>('/api/tenant/onboarding/integration/views');
   const counts = read.data?.counts;
-  const columns = initiatedColumns(timezone);
-  const switchView = (next: ViewName) => {
+  // 视图一变（点卡片、浏览器后退 / 前进）：旧视图上开的详情作废（卸载即中止读取，迟到结果不回显），
+  // 计数按当前授权重读，撤权后不沿用旧计数（DEC-1278）。
+  const [shown, setShown] = useState(view);
+  if (shown !== view) {
+    setShown(view);
     setPlanId(null);
-    setParams({ view: next });
-  };
-  // 卡片随列表传入：列表 403 时与旧行一起清掉，读取中仍可换视图。
-  // 计数 403 时列表同样无权，由列表给出无权限页；其它失败在卡片位置提示并可重试。
-  const failed = read.error && !(read.error instanceof ApiError && read.error.status === 403);
-  const cards = failed ? (
+    read.refresh();
+  }
+  const columns = initiatedColumns(timezone);
+  const switchView = (next: ViewName) => setParams({ view: next });
+  // 计数与列表同走对象查看权：计数 403（含重试）整页无权限，列表与详情一起卸载。
+  if (read.error instanceof ApiError && read.error.status === 403)
+    return <PageState kind="forbidden" refresh={refresh} />;
+  // 卡片随列表传入：列表 403 时与旧行一起清掉，读取中仍可换视图；计数其它失败在卡片位置提示并可重试。
+  const cards = read.error ? (
     <PageState kind="error" error={read.error} retry={read.refresh} />
   ) : (
     counts && (
