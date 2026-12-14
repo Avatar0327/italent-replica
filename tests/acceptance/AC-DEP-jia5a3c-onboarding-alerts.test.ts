@@ -21,6 +21,8 @@ import { runWelcomeLetterSlot } from '../../apps/api/src/modules/onboarding/welc
 const fault = vi.hoisted(() => ({
   tenant: '',
   mode: 'consume' as 'consume' | 'fetch',
+  only: null as string | null, // 只对这个槽函数注入故障（其余槽走真实实现）
+  platform: false, // 平台扫描（启用租户枚举）失败
   calls: new Map<string, number>(),
 }));
 vi.mock('@italent/db', async (importOriginal) => {
@@ -43,10 +45,17 @@ vi.mock('@italent/db', async (importOriginal) => {
         return original.withTenant(...args);
       // 计数按调用它的槽函数分开（栈里的 runXxxSlot），一次调度能让七个槽各走一遍
       const slot = /(run\w+Slot)/.exec(new Error().stack ?? '')?.[1] ?? '?';
+      if (fault.only && slot !== fault.only) return original.withTenant(...args);
       const call = (fault.calls.get(slot) ?? 0) + 1;
       fault.calls.set(slot, call);
       if (fault.mode === 'consume' && call !== 2) return Promise.resolve(call === 1 ? [candidate] : []);
       return Promise.reject(new Error(SECRET));
+    },
+    withPlatform: (...args: Parameters<typeof original.withPlatform>) => {
+      const stack = new Error().stack ?? '';
+      if (fault.platform && stack.includes('active-tenants') && !stack.includes('job-failure-alert'))
+        return Promise.reject(new Error(SECRET));
+      return original.withPlatform(...args);
     },
   };
 });
@@ -71,8 +80,33 @@ const JOBS = [
   'onboarding.integration-process-receipt',
   'onboarding.material-reminder',
 ];
-// 租户时区 06:30：材料提醒（06 点窗口）与融入任务开启（06:30 后）都在窗口内
-const clock = () => new Date('2026-12-01T22:30:00Z');
+// 租户时区 06:30：材料提醒（06 点窗口）与融入任务开启（06:30 后）都在窗口内；每个时间槽 1 分钟，槽号由时钟决定
+const BASE = Date.parse('2026-12-01T22:30:00Z');
+const SLOT = 60_000;
+let now = BASE;
+const clock = () => new Date(now);
+const slotOf = (at: number) => Math.floor(at / SLOT) * SLOT;
+const SLOT_FUNCTIONS = [
+  'runCollectionCreationSlot',
+  'runWelcomeLetterSlot',
+  'runPreparationSlot',
+  'runIntegrationOpeningSlot',
+  'runIntegrationReceiptSlot',
+  'runIntegrationProcessReceiptSlot',
+  'runMaterialReminderSlot',
+];
+// 一次完整的调度（一个“实例”跑一个时间槽）
+const round = async (monitor: ReturnType<typeof createJobFailureMonitor>) => {
+  fault.calls.clear();
+  const scheduler = startEmploymentActivationScheduler(testDb().db, {
+    intervalMs: SLOT,
+    clock,
+    onError: () => {},
+    monitor,
+    run: async () => ({ runs: [] }),
+  });
+  await scheduler.stop();
+};
 const testDb = useTestDb();
 let a: string;
 let b: string;
@@ -80,7 +114,8 @@ beforeEach(async () => {
   const seed = () =>
     createTenant(testDb().db, { code: randomUUID(), name: '告警租户' }, { actorUserId: null, commandId: randomUUID() });
   [a, b] = [(await seed()).id, (await seed()).id];
-  Object.assign(fault, { tenant: a, mode: 'consume', calls: new Map() });
+  Object.assign(fault, { tenant: a, mode: 'consume', only: null, platform: false, calls: new Map() });
+  now = BASE;
 });
 afterEach(() => (vi.restoreAllMocks(), vi.unstubAllEnvs()));
 
@@ -93,16 +128,9 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
     const log = quiet();
     const monitor = createJobFailureMonitor(testDb().db);
     for (const job of JOBS) await monitor.failure(job, b, new Error('早先失败')); // 本槽正常结束应被清零
-    for (let round = 1; round <= 3; round++) {
-      fault.calls.clear();
-      const scheduler = startEmploymentActivationScheduler(testDb().db, {
-        intervalMs: 60_000,
-        clock,
-        onError: () => {},
-        monitor,
-        run: async () => ({ runs: [] }),
-      });
-      await scheduler.stop();
+    for (let n = 0; n < 3; n++) {
+      now = BASE + n * SLOT; // 三个不同的时间槽
+      await round(monitor);
     }
     const seen = records(log).filter((r) => JOBS.includes(r.job));
     for (const job of JOBS) {
@@ -121,6 +149,74 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
     const ofB = records(log).filter((r) => r.tenantId === b && JOBS.includes(r.job));
     expect(ofB.map((r) => r.count)).toEqual(Array(14).fill(1));
   });
+
+  // P2-1：任务按时间槽计数，同槽多个实例的重复失败只登记一次（DEC-1300）
+  it('同一时间槽三个实例都失败：每个任务只计 1，不告警', async () => {
+    const log = quiet();
+    const monitor = createJobFailureMonitor(testDb().db);
+    for (let n = 0; n < 3; n++) await round(monitor);
+    const seen = records(log).filter((r) => JOBS.includes(r.job) && r.tenantId === a);
+    for (const job of JOBS)
+      expect(seen.filter((r) => r.job === job).map((r) => [r.level ?? 'error', r.count])).toEqual([['error', 1]]);
+  });
+
+  it('成功与失败在同一槽内交错：已连续失败两槽时，不论先后都计到 3 并告警，不被同槽成功清零', async () => {
+    const log = quiet();
+    const monitor = createJobFailureMonitor(testDb().db);
+    const seed = async () => {
+      for (const job of JOBS)
+        for (const back of [2, 1]) await monitor.failure(job, a, new Error('x'), slotOf(BASE) - back * SLOT);
+      log.mockClear();
+    };
+    const summary = () =>
+      JOBS.map((job) =>
+        records(log)
+          .filter((r) => r.job === job && r.tenantId === a)
+          .map((r) => [r.level ?? 'error', r.count]),
+      );
+    const healthy = randomUUID();
+    await seed();
+    fault.tenant = healthy; // 本槽先成功（租户 a 没有故障）
+    await round(monitor);
+    fault.tenant = a; // 失败后到
+    await round(monitor);
+    expect(summary()).toEqual(
+      JOBS.map(() => [
+        ['error', 3],
+        ['alert', 3],
+      ]),
+    );
+    log.mockClear();
+    await round(monitor); // 同一槽：失败先到，随后成功后到，计数保留
+    fault.tenant = healthy;
+    await round(monitor);
+    for (const job of JOBS) await monitor.failure(job, a, new Error('x'), slotOf(BASE) + SLOT);
+    expect(records(log).map((r) => r.count)).toEqual(JOBS.map(() => 4));
+  });
+
+  it('平台扫描失败：同一时间槽三个实例只登记一次，不告警', async () => {
+    fault.platform = true;
+    const log = quiet();
+    const monitor = createJobFailureMonitor(testDb().db);
+    for (let n = 0; n < 3; n++) await round(monitor);
+    const seen = records(log).filter((r) => r.job === JOBS[0]);
+    expect(seen.map((r) => [r.tenantId, r.level ?? 'error', r.count])).toEqual([[null, 'error', 1]]);
+  });
+
+  // P3-1：每次只让一个槽函数出故障，核对真实调度入口输出的唯一任务名（互换两个任务名必须能检出）
+  it.each(JOBS.map((job, i) => [job, SLOT_FUNCTIONS[i]!]))(
+    '只让 %s 对应的槽函数出故障：上报的任务名唯一',
+    async (job, fn) => {
+      fault.only = fn;
+      const log = quiet();
+      await round(createJobFailureMonitor(testDb().db));
+      expect(
+        records(log)
+          .filter((r) => r.job.startsWith('onboarding.'))
+          .map((r) => [r.job, r.tenantId, r.count]),
+      ).toEqual([[job, a, 1]]);
+    },
+  );
 
   const slots = {
     [JOBS[0]!]: runCollectionCreationSlot,
