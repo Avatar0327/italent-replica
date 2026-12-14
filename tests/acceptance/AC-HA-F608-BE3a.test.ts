@@ -259,11 +259,18 @@ describe('F608-BE3a 计算测试（注入权限夹具）', () => {
     expect(await normalized.text()).toBe(authorized);
   });
 
-  it('F608-N 有效候选与看板范围独立，匹配一项不能扩大批量单范围或审批实例披露', async () => {
+  it('F608-N 范围外候选同形拒绝，匹配一项不能扩大批量单范围或审批实例披露', async () => {
     const selected = conditions(values('departmentId', 'eq', f.a, f.b));
     const owner = client(f.w.applicant.userId, managementScope(f.w.tenant.id, [f.a]));
-    await expectRows(owner, 'inFlightCount', selected, [f.approved.id, f.singleDept]);
-    await expectRows(owner, 'inFlightCount', conditions(values('departmentId', 'eq', f.b)), []);
+    await expectRows(owner, 'inFlightCount', conditions(values('departmentId', 'eq', f.a)), [
+      f.approved.id,
+      f.singleDept,
+    ]);
+    for (const path of outlets) {
+      const response = await owner.get(`${path}?${query(selected)}`);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message: '部分筛选条件不可用' } });
+    }
     const stranger = client(f.stranger);
     await expectRows(stranger, 'inFlightCount', selected, []);
     await expectRows(stranger, 'taskDurationByNode', selected, []);
@@ -437,7 +444,13 @@ describe('F608-BE3a 真实权限验收', () => {
     expect(await exportLogs()).toEqual(beforeForeign);
 
     const narrowedRevision = await setScope(initialRevision, [b]);
-    await expectScopedRows('缩范围后', [], [singleDeptB]);
+    for (const path of outlets) {
+      for (const filter of [...filtersA, both]) {
+        await expectForbidden(await get(path, filter), `缩范围后 ${path}`, '部分筛选条件不可用');
+      }
+    }
+    expect(await exportLogs()).toEqual(beforeForeign);
+    await expectRowsAtOutlets(filtersB, [singleDeptB], '缩范围后单选乙部');
     await setScope(narrowedRevision, [a, b]);
     await expectScopedRows('恢复范围后', rowsA, rowsB);
 

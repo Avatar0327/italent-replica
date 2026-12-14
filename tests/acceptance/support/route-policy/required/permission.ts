@@ -221,6 +221,7 @@ export const PERMISSION: RequiredTable = {
   'GET /api/tenant/permission/admins/:id': [guarded('admin_manage', 'GET', '/admins/:id')],
   'POST /api/tenant/permission/admins': [guarded('admin_manage', 'POST', '/admins')],
   'PUT /api/tenant/permission/admins/:id': [guarded('admin_manage', 'PUT', '/admins/:id')],
+  'POST /api/tenant/permission/admins/:id/revoke': [guarded('admin_manage', 'POST', '/admins/:id/revoke')],
   'GET /api/tenant/permission/licenses': [guarded('license_balance', 'GET', '/licenses')],
   'GET /api/tenant/permission/licenses/:licenseType/seats': [
     guarded('license_usage', 'GET', '/licenses/:licenseType/seats'),

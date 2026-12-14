@@ -127,6 +127,7 @@ describe('AC-FE-0-07 公共对象目录与后端逐应用核对', () => {
       // F-465b：人事报表子菜单按三张报表任一对象显示。
       ...([M.hrRoster.code, M.hrMovementReport.code, M.hrStructureReport.code].includes(code) ? ['hr-reports'] : []),
       ...(code === M.hrReportDesign.code ? ['hr-report-design'] : []),
+      ...(code === M.onboardingIntegration.code ? ['integration'] : []),
       ...(app === 'transfer' && code === M.employmentRecord.code
         ? [
             'all-people',
@@ -144,6 +145,7 @@ describe('AC-FE-0-07 公共对象目录与后端逐应用核对', () => {
             'retirements',
           ]
         : []),
+      ...(code === M.onboardingIntegration.code ? ['my-integration'] : []),
       // F-190b：带教信息分组，子项仍沿用原路径。
       ...(app === 'idp' && code === 'IDP.TutorShip' ? ['tutorship-information-group'] : []),
     ]);

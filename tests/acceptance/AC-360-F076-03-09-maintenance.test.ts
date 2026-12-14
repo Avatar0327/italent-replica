@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { survey360Links, survey360Outbox, survey360People, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCredentialMaintenance } from '../../apps/api/src/modules/survey360/credential-maintenance.js';
 import { credentialConfig } from '../../apps/api/src/modules/survey360/credential-config.js';
 import {
@@ -264,6 +264,24 @@ describe('AC-360-F076-09 批量发放：有界批次、KDF 并发上限、崩溃
     );
     // 日志不含明文
     expect(JSON.stringify(warnings)).not.toMatch(/2222222222/);
+    // F-704：发放与 outbox 同事务写回失败，默认告警也不能展开链接编号。
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await runCredentialMaintenance(w.db, {
+        tenantId: w.tenantId,
+        clock: at('2026-10-01T02:05:00Z'),
+        hooks: { duringWriteBack: (id) => Promise.reject(new Error(id)) },
+      });
+      expect(log.mock.calls).toHaveLength(4);
+      for (const [line] of log.mock.calls)
+        expect(JSON.parse(line)).toEqual({
+          level: 'warn',
+          message: 'survey360.credential.issue_failing',
+          code: 'WRITE_FAILED',
+        });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('pending 超过 1 小时写运行日志告警（链接行的 created_at 取数据库时间，故用真实时钟推进）', async () => {

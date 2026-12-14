@@ -1,6 +1,9 @@
 .entries-page .page-heading {
   display: none;
 }
+.entries-page .entry-status-filter {
+  width: 148px;
+}
 .entries-page .entry-notice {
   white-space: pre-line;
   margin-bottom: 16px;

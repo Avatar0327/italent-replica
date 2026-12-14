@@ -9,6 +9,7 @@ import {
   authorizeInTransaction,
   getModuleViewableFieldsInTransaction,
   resolveModuleScopeInTransaction,
+  type ModuleScope,
 } from '../permission/module-access.js';
 import { hasCreatorScope } from '../permission/module-route-access.js';
 import { unavailableBoardSelection, type BoardCondition } from './board-query.js';
@@ -52,18 +53,19 @@ async function requireSequenceCandidates(tx: Tx, deps: Deps, ctx: TenantContext,
   );
 }
 
-/** F-608 §5.1：候选独立于人员统计范围，旧标量与新条件走同一批量复核。 */
+/** F-608 §5.1：旧标量与新条件走同一批量复核。 */
 export async function requireStructureCandidates(
   tx: Tx,
   deps: Deps,
   ctx: TenantContext,
   asOf: string,
   conditions: readonly Condition[],
+  scope: ModuleScope,
 ) {
   const inTenant = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
   const organizations = conditions.filter(isOrganization).flatMap(selected);
   if (organizations.length) {
-    const items = await readOrganizationCandidates(tx, ctx.tenantId, asOf);
+    const items = await readOrganizationCandidates(tx, ctx.tenantId, asOf, scope);
     requireCandidates(
       organizations,
       items.map(({ id }) => id),

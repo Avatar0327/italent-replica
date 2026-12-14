@@ -1,3 +1,4 @@
+import { url as inspectorUrl } from 'node:inspector';
 import { startESignScheduler } from './modules/esign/scheduler.js';
 import { startSequenceSyncScheduler } from './modules/job/sequence-worker.js';
 import { maybeStartQualificationSyncScheduler } from './modules/qualification/sync-worker.js';
@@ -23,6 +24,12 @@ import {
   startCredentialMaintenanceScheduler,
 } from './modules/survey360/credential-maintenance.js';
 import { dummyDigest } from './modules/survey360/credentials.js';
+
+// 甲-6a-2：只检查已开启的调试监听，配置调试端口本身不会开启 Inspector。
+const debugUrl = inspectorUrl();
+if (process.env.NODE_ENV !== 'development' && debugUrl && ['0.0.0.0', '[::]'].includes(new URL(debugUrl).hostname)) {
+  throw new Error('非开发环境禁止在所有网络接口开启调试监听');
+}
 
 // F-080：360 报告 PDF / 报表 PNG 用项目内置的中文字体；字体缺失或被改动时这里抛错，进程拒绝启动（不再有缺字体 503）
 await exportStartupCheck((line) => console.log(line));
