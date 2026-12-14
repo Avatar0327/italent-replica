@@ -225,17 +225,78 @@ describe('AC-FE-F650a Offer 写表单', () => {
       ...extra,
     });
   const problem = (status: number, code: string) => Response.json({ error: { code } }, { status });
-  it.skip('F-650a2 实现：从真实部门候选新建实习 Offer，只发授权字段', async () => {
-    writer();
-    await render();
-    await click('新建实习Offer');
-    expect(input('name')).not.toBeNull();
+  describe('F650a2 新建入口', () => {
     const { name, personalEmail, plannedEntryDate, departmentId } = offerRow;
-    for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
-    const select = document.querySelector('.form-overlay .ant-select-selector')!;
-    await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
-    await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
-    await save('POST', '0', { entry: 'intern', name, personalEmail, plannedEntryDate, departmentId });
+    const body = { name, personalEmail, plannedEntryDate, departmentId };
+    const created = '40000000-0000-4000-8000-000000000652';
+    const menuItem = (text: string) =>
+      [...document.querySelectorAll<HTMLElement>('.ant-dropdown-menu-item')].find((n) => n.textContent === text)!;
+    async function openCreate(entry: string) {
+      if (entry === '新建Offer') return click(entry);
+      await click('新建实习Offer ▾');
+      await act(async () => menuItem(entry).click());
+    }
+    async function fillAll() {
+      for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
+      const select = document.querySelector('.form-overlay .ant-select-selector')!;
+      await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+      await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
+    }
+    it.each([
+      ['新建Offer', 'offer'],
+      ['新建实习生', 'intern'],
+    ])('%s：从真实部门候选新建，只发授权字段并带入口', async (label, entry) => {
+      writer();
+      await render();
+      await openCreate(label);
+      await fillAll();
+      await save('POST', '0', { entry, ...body });
+      expect(input('name')).toBeNull();
+    });
+    it('必填未填不发请求；校招生提前实习缺候选接口，入口禁用', async () => {
+      writer();
+      await render();
+      await openCreate('新建Offer');
+      await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+      expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.body)).toBe(false);
+      await cancel();
+      await click('新建实习Offer ▾');
+      expect(menuItem('校招生提前实习').getAttribute('aria-disabled')).toBe('true');
+    });
+    it.each(['无新建操作', '入口字段不可编辑'])('%s：不显示新建入口', async (mode) => {
+      writer();
+      if (mode === '无新建操作') Object.assign(permission, { dataOperations: { create: false, update: true } });
+      else permission.editableFields = fields.filter((field) => field !== 'entry') as never;
+      await render();
+      expect(allText()).toContain(offerRow.name);
+      expect(allText()).not.toMatch(/新建Offer|新建实习Offer/);
+    });
+    it('新建 403：表单收起，不留半截表单与回执', async () => {
+      const error = vi.spyOn(message, 'error');
+      writer('edit', true);
+      await render();
+      await openCreate('新建实习生');
+      await fillAll();
+      await save('POST', '0', { entry: 'intern', ...body });
+      expect(input('name')).toBeNull();
+      expect(error).toHaveBeenCalledWith(ui.denied);
+      expect(allText()).not.toContain('敏感回执');
+    });
+    it('结果未知：换入口重开仍锁定，按原命令查询成功后解锁', async () => {
+      writer();
+      await render();
+      await openCreate('新建Offer');
+      await fillAll();
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', { entry: 'offer', ...body });
+      await cancel();
+      await openCreate('新建实习生');
+      expect(input('name').disabled).toBe(true);
+      vi.mocked(fetch).mockResolvedValueOnce(summary(created, 1, { commandType: 'POST /api/tenant/offers' }));
+      await click('查询结果');
+      expect(input('name')).toBeNull();
+      expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    });
   });
   it.each(['edit', 'editSync', '403'])('详情基线、差异提交和拒权清屏 %s', async (mode) => {
     const sync = mode === 'editSync';
