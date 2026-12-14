@@ -1,5 +1,5 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Space, Switch, message } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, type ApiClient, type Command } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { ui } from '../foundation/messages.js';
@@ -27,6 +27,8 @@ type Props = TaskActionProps & {
   /** task 是当前详情（冲突重读后为最新），opened 是打开时读到的那份：命令基线与版本取后者。 */
   task: Detail;
   opened: Detail;
+  /** 本次打开或冲突重读后已按服务端当前授权重核过办理权；核完前不放出提交。 */
+  verified: boolean;
   reread(): Promise<Latest>;
   denied(cause: unknown): void;
   close(): void;
@@ -79,6 +81,16 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
   const [refusal, setRefusal] = useState<unknown>();
   // 冲突重读拿到的最新完整详情：名称、说明、状态、字段集合与办理资格都以它为准。
   const [latest, setLatest] = useState<Detail>();
+  // 打开详情与冲突重读都按服务端当前授权重核对象权限（DEC-1268 recheck：空授权即明确失权），不沿用缓存的办理权。
+  const [verified, setVerified] = useState(false);
+  const verify = async () => {
+    setVerified(false);
+    const grant = await permissions.ensure(object, new AbortController().signal, 'recheck');
+    setVerified(!!grant);
+  };
+  useEffect(() => {
+    if (!permissions.loading) void verify();
+  }, [permissions.loading]);
   const recheck = () => {
     setRefusal(undefined);
     setLatest(undefined);
@@ -86,7 +98,7 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
     clear();
   };
   const reread = async () => {
-    const detail = await api.request<Detail>(path);
+    const [detail] = await Promise.all([api.request<Detail>(path), verify()]);
     setLatest(detail);
     return { id, revision: detail.revision ?? -1, values: detail.formValues ?? {} };
   };
@@ -103,13 +115,18 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
         !data && <PageState kind="loading" />
       )}
       {task && data && (
-        <TaskForm key={data.revision} {...{ id, refresh, close, reread, task }} opened={data} denied={setRefusal} />
+        <TaskForm
+          key={data.revision}
+          {...{ id, refresh, close, reread, task, verified }}
+          opened={data}
+          denied={setRefusal}
+        />
       )}
     </Drawer>
   );
 }
 
-function TaskForm({ id, task, opened, refresh, reread, denied, close }: Props) {
+function TaskForm({ id, task, opened, verified, refresh, reread, denied, close }: Props) {
   const api = useApiClient();
   const [form] = Form.useForm<Values>();
   const fields = task.formFields ?? [];
@@ -128,13 +145,15 @@ function TaskForm({ id, task, opened, refresh, reread, denied, close }: Props) {
     // 按本次落定的结果处理：内核落定时已放开恢复槽，跨版本重开后再按槽查不到原命令。
     const settled = await writer.form.recoverResult(lookup);
     if (settled?.status === 'rejected') setNotice(rejectionText(settled.error));
+    // 跨版本落定后原命令已离开当前槽：表单回到本次读到的服务端真实值，不留本人未执行的草稿。
+    if (settled && settled.revision !== current.revision) form.resetFields();
     if (settled?.status !== 'done') return;
     writer.form.clear();
     finish();
   };
   const submission = { ...writer.form, queryResult };
   const permission = usePermissions(object);
-  const writable = !writer.invalid && eligible(task, permission);
+  const writable = verified && !writer.invalid && eligible(task, permission);
   useDraftRefill(submission, writable ? codes : [], form);
   const locked = submission.locked || !writable;
   const submit = async () => {
