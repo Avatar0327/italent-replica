@@ -1,5 +1,5 @@
 import { Button, type TableColumnsType } from 'antd';
-import { useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
@@ -128,8 +128,11 @@ export function IntegrationPage() {
     read.refresh();
   }
   // F-651D：落定事件可能来自已卸载的详情，按来源计划与当前抽屉判断；计数与当前列表总要重读。
+  // 提交阶段同步（不在渲染中写 ref），先于任何迟到回执回调。
   const viewing = useRef(planId);
-  viewing.current = planId;
+  useLayoutEffect(() => {
+    viewing.current = planId;
+  }, [planId]);
   const [runs, setRuns] = useState({ list: 0, detail: 0 });
   const reread = (detail = 0) => {
     read.refresh();
