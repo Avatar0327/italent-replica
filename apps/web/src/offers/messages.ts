@@ -1,4 +1,4 @@
-import type { OfferApprovalStatus, OfferStatus, OfferSyncStatus, OfferType } from '@italent/domain';
+import type { OfferApprovalStatus, OfferSource, OfferStatus, OfferSyncStatus, OfferType } from '@italent/domain';
 
 // 列序与列宽：派发附录 B2；菜单、弹窗文案按 R2a / R2e3～R2e6 截图。
 export const viewSpecs = [
@@ -242,6 +242,7 @@ export const readEnums: Record<string, Readonly<Record<string, string>>> = {
   status: states,
   approvalStatus: approvals,
   offerType: { social: '社招', campus: '校招', intern: '实习' } satisfies Record<OfferType, string>,
+  source: { new_hire: '新增人员', intern_conversion: '实习生转正' } satisfies Record<OfferSource, string>,
   hasProbation: { true: '是', false: '否' },
   syncStatus: { success: '成功', failed: '失败' } satisfies Record<OfferSyncStatus, string>,
 };
@@ -359,5 +360,6 @@ export const offerForm = {
   saved: 'Offer 已保存',
   created: 'Offer 已新建',
   required: '必填项未填写',
-  type: 'Offer类型',
+  offerType: 'Offer类型',
+  source: '来源',
 };

@@ -1,4 +1,4 @@
-import { OFFER_FIELDS, offerRequiredFields } from '@italent/domain';
+import { OFFER_FIELDS, OFFER_SOURCES, offerRequiredFields } from '@italent/domain';
 import { Radio, message } from 'antd';
 import { useRef, useState } from 'react';
 import { FormOverlay } from '../foundation/FormOverlay.js';
@@ -17,10 +17,16 @@ export type Entry = 'offer' | 'intern';
 const CREATE = `POST ${apiRoot}`;
 const titles: Record<Entry, string> = { offer: m.newOffer, intern: m.newIntern };
 
-/** 新建门槛：对象新建操作 + 列表新建按钮 + 入口字段（后端按载荷键逐个判字段编辑权，entry 恒在载荷里）。 */
-export function useCreateAccess() {
+/**
+ * 新建门槛：对象新建操作 + 列表新建按钮 + 入口字段（后端按载荷键逐个判字段编辑权，entry 恒在载荷里）；
+ * 每个入口还须能编辑本类型全部必填字段（后端按类型判必填，缺一项必然 400），两个入口各判各的。
+ */
+export function useCreateAccess(): Record<Entry, boolean> {
   const p = usePermissions(object);
-  return !!p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list') && p.field('entry').editable;
+  const base = !!p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
+  const ready = (type: 'intern' | null) =>
+    base && ['entry', ...offerRequiredFields(type)].every((name) => p.field(name).editable);
+  return { offer: ready(null), intern: ready('intern') };
 }
 
 export function useOfferCreator(refresh: () => void) {
@@ -47,12 +53,13 @@ function OfferCreator({ entry, close, deny }: Props) {
   const saved = useRef(false);
   // 两个入口共用集合恢复槽与同一 action：结果未知时换入口重开仍锁定，只给查询入口。
   const cmd = useConflictCommand(apiRoot, { revision: 0, values: {} }, undefined, { action: 'create' });
-  const typed = entry === 'offer' && p.field('offerType').editable;
-  const names = [...(typed ? ['offerType'] : []), ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
+  // 类型与来源只在普通入口：实习入口类型固定为实习，来源按后端默认“新增人员”。
+  const radios = (['offerType', 'source'] as const).filter((name) => entry === 'offer' && p.field(name).editable);
+  const names = [...radios, ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
   // 社招与校招同一必填集合（OF-R1），普通入口未选类型时后端按社招判，前端同口径取严。
   const required: readonly string[] = offerRequiredFields(entry === 'offer' ? null : 'intern');
   const fields = names.map((name) => ({
-    ...(name === 'offerType' ? typeField() : offerField(name)),
+    ...(name === 'offerType' || name === 'source' ? radioField(name) : offerField(name)),
     rules: required.includes(name) ? [{ required: true, message: t.required }] : [],
   }));
   const send = async ({ command }: Sending) => {
@@ -87,7 +94,11 @@ function OfferCreator({ entry, close, deny }: Props) {
       title={titles[entry]}
       groups={[{ title: titles[entry], fields }]}
       submission={{ ...cmd.form, queryResult }}
-      onClose={() => close(saved.current)}
+      onClose={() => {
+        // 已确认失败（400 等）并取消的草稿不再被下一个入口回填；结果未知时内核仍锁定、clear 不动它。
+        cmd.form.clear();
+        close(saved.current);
+      }}
       onSubmit={async (values) => {
         const run = { values: { ...blankDates(values), entry }, editableFields: [...names, 'entry'], send };
         await cmd.run(run).catch((error: unknown) => {
@@ -100,10 +111,11 @@ function OfferCreator({ entry, close, deny }: Props) {
   );
 }
 
-function typeField() {
-  const options = (['social', 'campus'] as const).map((value) => ({ value, label: readEnums.offerType![value] }));
+function radioField(name: 'offerType' | 'source') {
+  const values = name === 'offerType' ? ['social', 'campus'] : OFFER_SOURCES;
+  const options = values.map((value) => ({ value, label: readEnums[name]![value] }));
   const access = { visible: true, editable: true };
-  return { name: 'offerType', label: t.type, control: <Radio.Group options={options} />, access };
+  return { name, label: t[name], control: <Radio.Group options={options} />, access };
 }
 
 // 后端可空日期只收 null；与编辑表单同一提交边界规则。

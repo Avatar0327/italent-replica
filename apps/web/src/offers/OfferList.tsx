@@ -60,7 +60,8 @@ function OfferListReader() {
   const allowedFilters = Object.fromEntries(Object.entries(filters).filter(([key]) => permission.field(key).visible));
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
   const editor = useOfferEditor(result.refresh);
-  const creator = useOfferCreator(result.refresh);
+  const [counts, refreshAll] = useCountedRefresh(result.refresh);
+  const creator = useOfferCreator(refreshAll);
   if (editor.blocked || creator.blocked) return editor.blocked || creator.blocked;
   // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
   const shown = (id?: string) => !!id && !editor.lost.includes(id);
@@ -89,7 +90,7 @@ function OfferListReader() {
   return (
     <>
       <OfferToolbar view={view} ready={ready} creator={creator} />
-      <OfferViews view={view} switchView={switchView} />
+      <OfferViews view={view} switchView={switchView} counts={counts} />
       <section className="list-card">
         {editor.pending}
         <OfferFilters rows={rows} view={view} filters={allowedFilters} setFilters={changeFilters} visible={visible} />
@@ -130,6 +131,15 @@ function OfferListReader() {
     </>
   );
 }
+// 新建改变各视图数量：数量各读各的 total，新建落定后与列表一起重读（P2-5）。
+function useCountedRefresh(refresh: () => void) {
+  const [counts, setCounts] = useState(0);
+  const all = () => {
+    refresh();
+    setCounts((n) => n + 1);
+  };
+  return [counts, all] as const;
+}
 function OfferPager({ page, total, onChange }: { page: number; total: number; onChange(page: number): void }) {
   return (
     <div className="page-toolbar">
@@ -147,7 +157,10 @@ function OfferToolbar({ view, ready, creator: { open, form } }: ToolbarProps) {
   const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
   const create = useCreateAccess();
   const labels = toolbars[view]?.filter(
-    (label) => (create || ![m.newOffer, m.newIntern].includes(label)) && (label !== actionLabels.send || canSend),
+    (label) =>
+      (label !== m.newOffer || create.offer) &&
+      (label !== m.newIntern || create.intern) &&
+      (label !== actionLabels.send || canSend),
   );
   return (
     <header className="page-heading">
@@ -265,7 +278,8 @@ function ViewCount({ view }: { view: View }) {
   const result = useRead<OfferListResult>(listPath(view, 1, {}, 1));
   return <strong>{result.data?.total ?? m.empty}</strong>;
 }
-function OfferViews({ view, switchView }: { view: View; switchView(view: View): void }) {
+type ViewsProps = { view: View; switchView(view: View): void; counts: number };
+function OfferViews({ view, switchView, counts }: ViewsProps) {
   const spec = viewSpecs.find((v) => v.key === view)!;
   return (
     <nav className="offer-views" aria-label={m.title}>
@@ -274,7 +288,7 @@ function OfferViews({ view, switchView }: { view: View; switchView(view: View): 
           <span>{viewSpecs[0].label}</span>
         </button>
         <div className="offer-pending-summary">
-          <ViewCount view={pendingViews.includes(view) ? view : 'pending'} />
+          <ViewCount key={counts} view={pendingViews.includes(view) ? view : 'pending'} />
           <Dropdown
             trigger={['click']}
             menu={{
@@ -293,7 +307,7 @@ function OfferViews({ view, switchView }: { view: View; switchView(view: View): 
         <div key={v.key} className={`offer-view ${view === v.key ? 'offer-active' : ''}`}>
           <button aria-label={v.label} aria-pressed={view === v.key} onClick={() => switchView(v.key)}>
             <span>{v.label}</span>
-            <ViewCount view={v.key} />
+            <ViewCount key={counts} view={v.key} />
           </button>
         </div>
       ))}
