@@ -196,6 +196,7 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
 
   it('平台扫描失败：同一时间槽三个实例只登记一次，不告警', async () => {
     fault.platform = true;
+    now = BASE + 100 * SLOT; // 平台计数不分租户，避开前面用例已推进到的槽
     const log = quiet();
     const monitor = createJobFailureMonitor(testDb().db);
     for (let n = 0; n < 3; n++) await round(monitor);

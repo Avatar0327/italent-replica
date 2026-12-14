@@ -31,7 +31,9 @@ const testDb = useTestDb();
 afterEach(() => ((boom.on = false), vi.restoreAllMocks()));
 
 const records = (log: { mock: { calls: unknown[][] } }, job: string) =>
-  log.mock.calls.map(([line]) => JSON.parse(line as string)).filter((r) => r.event === 'job.failure' && r.job === job);
+  log.mock.calls
+    .map(([line]) => JSON.parse(line as string))
+    .filter((r) => r.event === 'job.failure' && r.level === 'error' && r.job === job);
 
 /** 预置：租户 tenant 已连续失败 2 个槽、健康租户有 1 次早先失败；跑本槽后核对计数与告警。 */
 async function expectThirdSlot(job: string, tenant: string, at: Date, errors: unknown[]) {

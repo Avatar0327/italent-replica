@@ -5,6 +5,7 @@ import {
   runIntegrationReceiptSlot,
 } from '../onboarding/integration-process-receipts.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
+import { isResultFailure } from '../onboarding/tenant-tag.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runMaterialReminderSlot } from '../onboarding/material-work-reminders.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
@@ -365,13 +366,15 @@ async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthoriz
   // BE-11a（R2-T08 §7.2）：已排期的组织调整按租户串行执行，同一定时器、同一时间槽
   await runOrgAdjustmentSlot(db, clock, onError);
   // DEC-1294：onboarding 的七个槽各用固定任务名经 monitoredSlot 上报，租户归属由各槽自己用 tagTenant 标记
+  // 带上时间槽号：同槽多个实例的重复失败只登记一次（DEC-1300）。作业结果失败只给监控，不走原 onError
+  const quiet = (error: unknown) => void (isResultFailure(error) || onError(error));
   const watched = (job: string, body: (fail: (error: unknown) => void) => Promise<SlotOutcome>) =>
-    monitoredSlot(db, monitor, job, onError, async (fail) => body(fail));
-  await watched('onboarding.collection-creation', (fail) => runCollectionCreationSlot(db, clock, fail));
+    monitoredSlot(db, monitor, job, quiet, async (fail) => body(fail), slot);
+  await watched('onboarding.collection-creation', (fail) => runCollectionCreationSlot(db, clock, fail, fail));
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
   await watched('onboarding.welcome-letter', (fail) => runWelcomeLetterSlot(db, clock, fail));
   // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
-  await watched('onboarding.preparation', (fail) => runPreparationSlot(db, clock, fail));
+  await watched('onboarding.preparation', (fail) => runPreparationSlot(db, clock, fail, fail));
   await watched('onboarding.integration-opening', (fail) => runIntegrationOpeningSlot(db, clock, fail));
   await watched('onboarding.integration-receipt', (fail) =>
     runIntegrationReceiptSlot(db, clock, fail, integrationAuthorize),

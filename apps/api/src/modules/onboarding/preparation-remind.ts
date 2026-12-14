@@ -19,7 +19,7 @@ import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
 import { tagTenant, type SlotOutcome } from '../employment/slot-monitor.js';
-import { rethrowTagged } from './tenant-tag.js';
+import { resultFailure, rethrowTagged } from './tenant-tag.js';
 import { lockPendingEntry } from '../employment/employee-status.js';
 import { entryCaseContext } from '../employment/entry-case.js';
 import { entryLifecyclePort, type EntryCaseWriteRef } from '../employment/onboarding-entry-port.js';
@@ -270,6 +270,7 @@ export async function runPreparationSlot(
   db: Db,
   clock: () => Date,
   onError: (error: unknown) => void,
+  report?: (error: unknown) => void,
 ): Promise<SlotOutcome> {
   const started = Date.now();
   for await (const tenant of activeTenants(db, null)) {
@@ -278,15 +279,17 @@ export async function runPreparationSlot(
         label: 'launch' as const,
         find: launchCandidates,
         // 到期事项发起失败（无办理人、规则歧义、范围变化）也退避，别每轮重试
-        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) =>
-          (await startEntryPreparations(tx, ctx, ref, 'auto')).some((receipt) => receipt.status === 'failed'),
+        run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
+          const receipts = await startEntryPreparations(tx, ctx, ref, 'auto');
+          return receipts.flatMap((receipt) => (receipt.status === 'failed' ? [receipt.code] : []))[0];
+        },
       },
       {
         label: 'remind' as const,
         find: remindCandidates,
         run: async (tx: Tx, ctx: EmploymentContext, ref: Candidate) => {
           await remindDueTasks(tx, ctx, ref);
-          return false;
+          return undefined;
         },
       },
     ];
@@ -302,6 +305,7 @@ export async function runPreparationSlot(
         for (const ref of targets) {
           if (Date.now() - started > SLOT_BUDGET_MS) return 'partial'; // 后面的租户没处理到，不做成功清零（DEC-1294④）
           try {
+            let failedCode: string | undefined; // 发起回执 failed：事务提交后再向监控登记
             await withTenant(db, tenant.id, async (tx) => {
               await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
               // 员工锁与 16a-7 调度口径一致：遇忙跳过，不排队等 HR 事务；认领不到同样跳过（没抢到作业，不记账）
@@ -326,6 +330,7 @@ export async function runPreparationSlot(
                   }),
                 );
                 outcome = failed ? 'failed' : 'ok';
+                failedCode = failed;
               } catch (error) {
                 if (disconnected(error)) return waitForConnectionClose();
                 // 过期候选（改期 / 取消 / 被他人先处理）与忙锁退避一段时间让出窗口；其余错误按失败记账并上报
@@ -335,6 +340,7 @@ export async function runPreparationSlot(
               }
               await recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now);
             });
+            if (failedCode) report?.(resultFailure(failedCode, tenant.id));
           } catch (error) {
             // 事务本身没能提交（会话被终止、连接断开等）：认领与结果一并回滚，下一轮原样续跑
             onError(tagTenant(error, tenant.id));
