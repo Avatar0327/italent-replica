@@ -30,8 +30,8 @@ function setup() {
   const onError = vi.fn();
   const monitor = createJobFailureMonitor(testDb().db);
   const job = `employment.test-slot-${randomUUID()}`; // 平台级计数按任务名存，每个用例独立一份
-  const slot = (body: (fail: TenantErrorSink) => Promise<SlotOutcome>) =>
-    monitoredSlot(testDb().db, monitor, job, onError, body);
+  const slot = (body: (fail: TenantErrorSink) => Promise<SlotOutcome>, slotId?: number) =>
+    monitoredSlot(testDb().db, monitor, job, onError, body, slotId);
   const seen = () => log.mock.calls.map(([line]) => JSON.parse(line as string));
   const counts = (level = 'error') =>
     seen()
@@ -117,6 +117,26 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
     await slot(async (fail) => fail(boom));
     expect(counts()).toEqual([
       [null, 1],
+      [null, 2],
+    ]);
+  });
+
+  it('带槽编号时，同槽的失败在库里原子登记：另一个实例、并发实例同槽都不再计数，下一槽照常累计', async () => {
+    const { slot, onError, counts } = setup();
+    const both = (fail: TenantErrorSink) => (fail(boom, a), fail(boom));
+    await slot(async (fail) => both(fail), 7);
+    await Promise.all([slot(async (fail) => both(fail), 7), slot(async (fail) => both(fail), 7)]);
+    expect(counts()).toEqual([
+      [a, 1],
+      [null, 1],
+    ]);
+    expect(onError).toHaveBeenCalledTimes(6); // 原 onError 每次照常回调
+    await slot(async (fail) => both(fail), 8);
+    await slot(async (fail) => both(fail), 6); // 更早的槽（落后的实例）视为已登记
+    expect(counts()).toEqual([
+      [a, 1],
+      [null, 1],
+      [a, 2],
       [null, 2],
     ]);
   });

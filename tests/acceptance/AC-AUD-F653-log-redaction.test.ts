@@ -36,14 +36,8 @@ const expectedFailureLine = {
   code: 'INTERNAL_ERROR',
   count: null,
 };
-function isExpectedFailureLine(args: unknown[]): boolean {
-  if (args.length !== 1 || typeof args[0] !== 'string') return false;
-  try {
-    return JSON.stringify(JSON.parse(args[0])) === JSON.stringify(expectedFailureLine);
-  } catch {
-    return false;
-  }
-}
+// 原始字符串逐字相等：不先解析，重复字段、多行格式化 JSON 或夹带样本的写法都过不了
+const isExpectedFailureLine = (args: unknown[]) => args.length === 1 && args[0] === JSON.stringify(expectedFailureLine);
 
 it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全匹配', () => {
   const line = JSON.stringify(expectedFailureLine);

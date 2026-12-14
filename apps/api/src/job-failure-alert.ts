@@ -27,6 +27,8 @@ function errorCode(error: unknown): string {
 }
 
 // 同一个主键上的冲突更新由数据库串行化。只用本次写入返回的次数，在独立事务提交后判断阈值。
+// 带 slot 的失败在这一行上原子登记（DEC-1300）：只有 last_slot 为空或早于本槽的写入才计数并推进 last_slot，
+// 同槽的其他实例、提交确认丢失后的回查、并发败者都落在 WHERE 之外，返回 0（未登记，不计数）。
 // 总期限到点后写入被放弃：仍在排队的写入一进事务就退出，已开始的写入在提交前检查，抛错回滚，
 // 所以排队中的写入不会递增或复位。唯一例外：写入已通过最后一次检查、只是提交确认晚于期限，此时计数已落库，
 // 期限返回 null 后由 onLate 对这个迟到的成功结果补做一次阈值判断，不再写库、不重试。
@@ -36,6 +38,7 @@ async function updateCount(
   tenantId: string | null,
   failed: boolean,
   onLate?: (count: number) => void,
+  slot?: number,
 ) {
   let abandoned = false;
   const live = () => {
@@ -54,21 +57,23 @@ async function updateCount(
       live();
       return 0;
     }
-    const set = { count: sql`${table.count} + 1` };
+    const lastSlot = slot ?? null;
+    const set = { count: sql`${table.count} + 1`, ...(slot === undefined ? {} : { lastSlot }) };
+    const setWhere = slot === undefined ? undefined : sql`${table.lastSlot} IS NULL OR ${table.lastSlot} < ${slot}`;
     const [row] =
       tenantId === null
         ? await tx
             .insert(platformJobFailureCounts)
-            .values({ job, count: 1 })
-            .onConflictDoUpdate({ target: platformJobFailureCounts.job, set })
+            .values({ job, count: 1, lastSlot })
+            .onConflictDoUpdate({ target: platformJobFailureCounts.job, set, setWhere })
             .returning()
         : await tx
             .insert(jobFailureCounts)
-            .values({ job, tenantId, count: 1 })
-            .onConflictDoUpdate({ target: [jobFailureCounts.tenantId, jobFailureCounts.job], set })
+            .values({ job, tenantId, count: 1, lastSlot })
+            .onConflictDoUpdate({ target: [jobFailureCounts.tenantId, jobFailureCounts.job], set, setWhere })
             .returning();
     live();
-    return row!.count;
+    return row?.count ?? 0; // 失败写入至少为 1，0 表示本槽已有人登记
   };
   const run = (async () => {
     try {
@@ -96,13 +101,15 @@ async function updateCount(
 export function createJobFailureMonitor(db: Db) {
   const threshold = alertThreshold();
   return {
-    async failure(job: string, tenantId: string | null, error: unknown) {
+    /** slot：时间槽编号；同一（任务、租户、槽）只登记一次，重复上报直接返回，不计数也不写日志。 */
+    async failure(job: string, tenantId: string | null, error: unknown, slot?: number) {
       const code = errorCode(error);
       const logRecord = (count: number | null) => ({ event: 'job.failure', job, tenantId, code, count });
       const alert = (count: number | null) => {
         if (count === threshold) console.error(JSON.stringify({ level: 'alert', ...logRecord(count) }));
       };
-      const count = await updateCount(db, job, tenantId, true, alert);
+      const count = await updateCount(db, job, tenantId, true, alert, slot);
+      if (count === 0) return;
       console.error(JSON.stringify({ level: 'error', ...logRecord(count) }));
       alert(count);
     },
