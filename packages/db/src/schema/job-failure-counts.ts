@@ -14,6 +14,8 @@ export const jobFailureCounts = pgTable(
     // （DEC-1300、DEC-1306）：同一（任务、租户、槽）的失败在这一行上原子登记，只计一次
     lastSlot: bigint('last_slot', { mode: 'number' }),
     failSlot: bigint('fail_slot', { mode: 'number' }),
+    // 本槽成功清零前的计数：同槽的真实失败晚到时从它接着加 1，不因成功先到而丢掉此前的连续失败（DEC-1310）
+    clearedCount: bigint('cleared_count', { mode: 'number' }),
   },
   (t) => [primaryKey({ columns: [t.tenantId, t.job] }), check('job_failure_counts_valid', sql`${t.count} >= 0`)],
 );
@@ -26,6 +28,8 @@ export const platformJobFailureCounts = pgTable(
     count: bigint('count', { mode: 'number' }).notNull(),
     lastSlot: bigint('last_slot', { mode: 'number' }),
     failSlot: bigint('fail_slot', { mode: 'number' }),
+    // 本槽成功清零前的计数：同槽的真实失败晚到时从它接着加 1，不因成功先到而丢掉此前的连续失败（DEC-1310）
+    clearedCount: bigint('cleared_count', { mode: 'number' }),
   },
   (t) => [check('platform_job_failure_counts_valid', sql`${t.count} >= 0`)],
 );

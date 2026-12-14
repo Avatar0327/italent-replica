@@ -62,9 +62,13 @@ async function updateCount(
     // 失败：本槽未登记过失败，且没有更新的槽成功推进过（同槽成功先到仍要登记）；
     // 成功：本槽没有成功过，也没有登记过本槽或更晚槽的失败（同槽成功不清零已登记的失败）。
     const [lastSlot, failSlot] = failed ? [null, slot ?? null] : [slot ?? null, null];
+    // 同槽成功已先清零时（last_slot = 本槽），失败从清零前保存的计数接着加 1（DEC-1310，失败优先）
+    const sameSlot = sql`${table.lastSlot} = ${slot}`;
+    const base = sql`CASE WHEN ${sameSlot} THEN coalesce(${table.clearedCount}, 0) ELSE ${table.count} END`;
+    const grown = slot === undefined ? sql`${table.count} + 1` : sql`${base} + 1`;
     const set = {
-      count: failed ? sql`${table.count} + 1` : 0,
-      ...(slot === undefined ? {} : failed ? { failSlot } : { lastSlot }),
+      count: failed ? grown : 0,
+      ...(slot === undefined ? {} : failed ? { failSlot } : { lastSlot, clearedCount: sql`${table.count}` }),
     };
     const lastOk = failed ? sql`${table.lastSlot} <= ${slot}` : sql`${table.lastSlot} < ${slot}`;
     const setWhere =
