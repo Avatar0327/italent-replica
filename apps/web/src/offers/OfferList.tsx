@@ -152,23 +152,23 @@ function OfferToolbar({ view, ready, creator: { open, form } }: ToolbarProps) {
   return (
     <header className="page-heading">
       <ViewHeading title={m.title} />
-      <Space wrap>
-        {labels?.map((label) =>
-          label === m.newOffer ? (
-            <Button key={label} type="primary" disabled={!ready} onClick={() => open('offer')}>
-              {label}
-            </Button>
-          ) : label === m.newIntern ? (
-            <InternEntries key={label} ready={ready} open={open} />
-          ) : (
-            <Button key={label} disabled>
-              {label}
-            </Button>
-          ),
-        )}
-      </Space>
+      <Space wrap>{labels?.map((label) => toolbarButton(label, ready, open))}</Space>
       {ready && form}
     </header>
+  );
+}
+function toolbarButton(label: string, ready: boolean, open: (entry: Entry) => void) {
+  if (label === m.newIntern) return <InternEntries key={label} ready={ready} open={open} />;
+  const create = label === m.newOffer;
+  return (
+    <Button
+      key={label}
+      type={create ? 'primary' : 'default'}
+      disabled={!create || !ready}
+      onClick={create ? () => open('offer') : undefined}
+    >
+      {label}
+    </Button>
   );
 }
 // 原站下拉两项：新建实习生 / 校招生提前实习；后者缺校招候选来源，暂禁用（【等决定】）。

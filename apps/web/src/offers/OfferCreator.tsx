@@ -14,7 +14,7 @@ import { apiRoot, errorKind, object, type OfferRow } from './model.js';
 
 /** 两个已接线的新建入口（DEC-527③）；校招生提前实习缺校招候选来源，入口暂禁用（见 F-650a2 结果【等决定】）。 */
 export type Entry = 'offer' | 'intern';
-const CREATE = 'POST /api/tenant/offers';
+const CREATE = `POST ${apiRoot}`;
 const titles: Record<Entry, string> = { offer: m.newOffer, intern: m.newIntern };
 
 /** 新建门槛：对象新建操作 + 列表新建按钮 + 入口字段（后端按载荷键逐个判字段编辑权，entry 恒在载荷里）。 */
