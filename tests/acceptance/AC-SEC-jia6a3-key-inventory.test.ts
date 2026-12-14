@@ -2,11 +2,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { BackupIntegrityError, openBackup, sealBackup, type TenantBackup } from '@italent/db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { openBackup, sealBackup, type TenantBackup } from '@italent/db';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
+import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secret-box.js';
 
 const root = join(import.meta.dirname, '..', '..');
 const manual = readFileSync(join(root, 'docs/06_部署/01_部署运行手册.md'), 'utf8');
@@ -20,22 +21,31 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** 配置面上的密钥名：.env.example 的键，加上代码里按环境变量读取的名字（直读或经取值函数）。 */
+const secret = /(KEY|SECRET|PEPPER|HMAC|TOKEN|PASSWORD|SALT)/;
+const reader = 'decodeKey|decodePreviousKey|secretEnv|required';
+const access = new RegExp(`(?:env\\??\\.\\[?\\s*['"]?|(?:${reader})\\(\\s*(?:env,\\s*)?['"])([A-Z][A-Z0-9_]+)`, 'g');
+const destructured = /\{([^}]*)\}\s*=\s*(?:process\.)?env\b/g;
+
+/** 一段源码里按环境变量读取的密钥名：直读、可选链、方括号、取值函数、解构都认；认不出的写法不静默放过。 */
+export function secretNamesInSource(code: string): string[] {
+  const picked = [...code.matchAll(access)].map((m) => m[1] ?? '');
+  for (const [, body] of code.matchAll(destructured)) {
+    picked.push(...(body ?? '').split(',').map((part) => /^\s*([A-Z][A-Z0-9_]+)/.exec(part)?.[1] ?? ''));
+  }
+  return picked.filter((name) => secret.test(name));
+}
+
+/** 配置面上的密钥名：.env.example 的键，加上代码里按环境变量读取的名字。 */
 function secretNamesInCode(): Set<string> {
   const names = new Set<string>();
-  const secret = /(KEY|SECRET|PEPPER)/;
   for (const line of readFileSync(join(root, '.env.example'), 'utf8').split('\n')) {
     const name = /^([A-Z][A-Z0-9_]+)=/.exec(line)?.[1];
     if (name && secret.test(name)) names.add(name);
   }
-  const reader = 'decodeKey|decodePreviousKey|secretEnv|required';
-  const access = new RegExp(`(?:env\\.|env\\[\\s*['"]|(?:${reader})\\(\\s*(?:env,\\s*)?['"])([A-Z][A-Z0-9_]+)`, 'g');
   const dirs = ['apps/api/src', ...readdirSync(join(root, 'packages')).map((p) => `packages/${p}/src`)];
   for (const dir of dirs) {
     for (const file of sourceFiles(join(root, dir))) {
-      for (const [, name] of readFileSync(file, 'utf8').matchAll(access)) {
-        if (name && secret.test(name)) names.add(name);
-      }
+      for (const name of secretNamesInSource(readFileSync(file, 'utf8'))) names.add(name);
     }
   }
   return names;
@@ -88,26 +98,71 @@ describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
   });
 });
 
+describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
+  it('收集器认得解构、可选链、方括号与 HMAC / TOKEN 类名字', () => {
+    const snippets = ['const { A_SECRET, B_KEY: b } = process.env;', 'env?.C_KEY', "env?.['D_HMAC']", 'env.E_TOKEN'];
+    expect(snippets.flatMap(secretNamesInSource).sort()).toEqual(['A_SECRET', 'B_KEY', 'C_KEY', 'D_HMAC', 'E_TOKEN']);
+  });
+
+  const sub = (id: string) => new RegExp(`^### ${id}[\\s\\S]*?(?=^###? |(?![\\s\\S]))`, 'm').exec(section)?.[0] ?? '';
+
+  const cell = (key: string) =>
+    rows()
+      .find((cells) => cells[0]?.includes(key))
+      ?.join('') ?? '';
+  // 重置 = 撤销旧码并签发新码（AC-EN-BE16-10-codes 覆盖）；CLI 不能重封原快照；outbox 三类事件；确认令牌只影响再次提交者
+  it.each([
+    ['6\\.5\\.1', ['撤销旧码并签发新码', '暂停签发和重置'], '重置即用新密钥重新封存'],
+    ['6\\.5\\.2', ['不能重封原时点', '保留期'], '重新导出后'],
+    ['6\\.5\\.3', ['作答邀请', '确认邀请', 'survey360.report_forward'], '待发邀请都已发送'],
+  ])('§%s 的口径：必写 %j，不得写“%s”', (id, must, forbidden) => {
+    const text = sub(id);
+    for (const phrase of must) expect(text, phrase).toContain(phrase);
+    expect(text).not.toContain(forbidden);
+  });
+
+  it('盘点表：outbox 行覆盖报告转发；EXIT_ACK 只影响再次提交且仍需确认的申请', () => {
+    expect(cell('OUTBOX')).toContain('survey360.report_forward');
+    expect(cell('EXIT_ACK')).toContain('再次提交且仍需确认的申请');
+  });
+});
+
 const fakeKey = () => randomBytes(32);
 const text = (key: Buffer) => key.toString('base64');
-const envNames = ['ONBOARDING_CODE_KEY', 'ONBOARDING_CODE_KEY_PREVIOUS'] as const;
-const saved = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+
+// 不读、不写回运行环境里已有的密钥：原 env 只留引用并套一层记录；密钥用例在干净 env 里跑，收尾只换回引用。
+const originalEnv = process.env;
+const touched: string[] = [];
+const watch = (k: string | symbol) => (secret.test(String(k)) ? touched.push(String(k)) : 0);
+const recorded = new Proxy(originalEnv, {
+  get: (t, k, r) => (watch(k), Reflect.get(t, k, r)),
+  set: (t, k, v, r) => (watch(k), Reflect.set(t, k, v, r)),
+  deleteProperty: (t, k) => (watch(k), Reflect.deleteProperty(t, k)),
+});
+let clean: NodeJS.ProcessEnv = {};
+process.env = recorded;
+beforeEach(() => {
+  clean = { NODE_ENV: 'production' };
+  process.env = clean;
+});
 afterEach(() => {
-  for (const name of envNames) {
-    if (saved[name] === undefined) delete process.env[name];
-    else process.env[name] = saved[name];
-  }
+  process.env = recorded;
+});
+afterAll(() => {
+  process.env = originalEnv;
+  expect(touched, '收尾阶段也没有碰原环境里的密钥类变量').toEqual([]);
 });
 const setKeys = (current: Buffer, previous?: Buffer) => {
-  process.env.ONBOARDING_CODE_KEY = text(current);
-  if (previous) process.env.ONBOARDING_CODE_KEY_PREVIOUS = text(previous);
-  else delete process.env.ONBOARDING_CODE_KEY_PREVIOUS;
+  clean.ONBOARDING_CODE_KEY = text(current);
+  if (previous) clean.ONBOARDING_CODE_KEY_PREVIOUS = text(previous);
+  else delete clean.ONBOARDING_CODE_KEY_PREVIOUS;
 };
 
-describe('AC-SEC-jia6a3-key-inventory 入职公共码：旧数据重封后退役', () => {
+describe('AC-SEC-jia6a3-key-inventory 入职公共码：新旧并存与退役', () => {
   const tenantId = randomUUID();
 
-  it('旧密钥封存 → 新旧并存时解封并用新密钥重封 → 退役：重封的可读，未重封的按暂不可用', () => {
+  // 重置的真实路径（撤销旧码 + 签发新码，旧令牌立刻失效）由 AC-EN-BE16-10-codes 覆盖；这里只测密钥原语。
+  it('底层原语：旧密钥封存的，新旧并存时可解封并可用新密钥重封；退役后未重封的按暂不可用', () => {
     const oldKey = fakeKey();
     const newKey = fakeKey();
     setKeys(oldKey);
@@ -124,11 +179,28 @@ describe('AC-SEC-jia6a3-key-inventory 入职公共码：旧数据重封后退役
     setKeys(newKey);
     expect(openToken(resealed, tenantId, rowA, 'add_pending')).toBe(minted.token);
     expect(parseToken(minted.token)).toBeNull();
-    expect(() => openToken(forgotten, tenantId, rowB, 'add_pending')).toThrow(AppError);
+    expect(() => openToken(forgotten, tenantId, rowB, 'add_pending')).toThrow(
+      expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }),
+    );
+  });
+
+  it('滚动重启：只认旧密钥的实例验不了新密钥签的码；先暂停签发，混合期里旧码两边都通', () => {
+    const oldKey = fakeKey();
+    const newKey = fakeKey();
+    setKeys(oldKey);
+    const beforeSwitch = mintToken(tenantId);
+    setKeys(newKey, oldKey);
+    const afterSwitch = mintToken(tenantId);
+    expect(parseToken(afterSwitch.token)?.publicId).toBe(afterSwitch.publicId);
+    expect(parseToken(beforeSwitch.token)?.publicId).toBe(beforeSwitch.publicId);
+
+    setKeys(oldKey);
+    expect(parseToken(afterSwitch.token)).toBeNull(); // 要避免的局面：没有暂停签发，混合期新码时通时不通
+    expect(parseToken(beforeSwitch.token)?.publicId).toBe(beforeSwitch.publicId); // 暂停签发时混合期没有新码
   });
 });
 
-describe('AC-SEC-jia6a3-key-inventory 租户备份：重新导出后退役', () => {
+describe('AC-SEC-jia6a3-key-inventory 租户备份：底层原语与退役', () => {
   const backup = {
     manifest: { format: 'italent-tenant-backup', formatVersion: BACKUP_FORMAT_VERSION, tenantId: randomUUID() },
     platform: { tenants: [], users: [], systemSettings: [] },
@@ -136,12 +208,47 @@ describe('AC-SEC-jia6a3-key-inventory 租户备份：重新导出后退役', () 
     jsonNulls: {},
   } as unknown as TenantBackup;
 
-  it('旧备份用 [新, 旧] 读出后以新密钥重封；退役旧密钥后重封的可开，未重封的报解密失败', () => {
+  // 注意：CLI 的 export 是重新查库导出当前数据，不是重封原快照；这里只证明底层原语能做，不代表 CLI 有该操作。
+  it('底层原语 sealBackup / openBackup 可用 [新, 旧] 读出并以新密钥重封；退役旧密钥后旧文件报 DECRYPT_FAILED', () => {
     const oldKey = fakeKey();
     const newKey = fakeKey();
     const untouched = sealBackup(backup, oldKey);
     const resealed = sealBackup(openBackup(untouched, [newKey, oldKey]), newKey);
     expect(openBackup(resealed, newKey)).toEqual(backup);
-    expect(() => openBackup(untouched, newKey)).toThrow(BackupIntegrityError);
+    const failure = expect.objectContaining({ name: 'BackupIntegrityError', reason: 'DECRYPT_FAILED' });
+    expect(() => openBackup(untouched, newKey)).toThrow(failure);
+  });
+});
+
+describe('AC-SEC-jia6a3-key-inventory 邀请 outbox：全部事件共用密钥，旧 kid 退役', () => {
+  const kid = (name: string) => [name, fakeKey()] as const;
+  const events = ['survey360.answer_invitation', 'survey360.confirm_invitation', 'survey360.report_forward'];
+
+  it.each(events)('%s：新旧 kid 并存仍可解封；去掉旧 kid 后解封失败', (eventType) => {
+    const [oldKid, oldBytes] = kid('k1');
+    const [newKid, newBytes] = kid('k2');
+    const where = { tenantId: randomUUID(), outboxId: randomUUID(), eventType };
+    const sealed = sealJson(
+      { outboxKeys: new Map([[oldKid, oldBytes]]), outboxCurrent: oldKid },
+      { token: 'x' },
+      where,
+    );
+    const both = {
+      outboxKeys: new Map([
+        [oldKid, oldBytes],
+        [newKid, newBytes],
+      ]),
+      outboxCurrent: newKid,
+    };
+    expect(openSealed(both, sealed, where).token).toBe('x');
+    expect(sealJson(both, { token: 'x' }, where).kid).toBe(newKid);
+    const retired = { outboxKeys: new Map([[newKid, newBytes]]), outboxCurrent: newKid };
+    expect(() => openSealed(retired, sealed, where)).toThrow(/kid 不在配置里/);
+  });
+});
+
+describe('AC-SEC-jia6a3-key-inventory 测试没有碰运行环境里的密钥', () => {
+  it('收集与收尾阶段没有读写过原环境里任何密钥类变量', () => {
+    expect(touched).toEqual([]);
   });
 });
