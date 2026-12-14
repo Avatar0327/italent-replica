@@ -39,9 +39,10 @@ export const m = {
     result: '结果',
     started: '发起成功',
     mentorUnavailable: '发起成功（导师不可用，请另行安排）',
-    missing: '未返回结果（无权限或已不可发起）',
+    missing: (count: number) => `另有 ${count} 人未返回结果（无权限或已不可发起）`,
     failed: (code: string) => `发起失败（${code}）`,
     confirmed: '已确认发起成功',
+    batchSettled: '批次已处理，逐条结果尚未取得，请刷新列表查看',
     codes: {
       INTEGRATION_SCHEME_NOT_MATCHED: '没有匹配的融入方案',
       INTEGRATION_PLAN_ACTIVE: '该员工已有进行中的融入计划',

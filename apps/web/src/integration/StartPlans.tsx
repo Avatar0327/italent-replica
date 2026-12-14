@@ -7,8 +7,9 @@ import { ApiError, type Command } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
-import { createFormStore, type Values } from '../foundation/forms/store.js';
+import { createFormStore, type Submission, type Values } from '../foundation/forms/store.js';
 import { useBatchCommand } from '../foundation/forms/useCommandForm.js';
+import { ui } from '../foundation/messages.js';
 import { useApiClient } from '../foundation/Session.js';
 import { m } from './messages.js';
 
@@ -68,8 +69,7 @@ function batch(raw: unknown, ids: readonly string[]): Receipt[] {
   }
   return items as Receipt[];
 }
-function outcome(receipt: Receipt | undefined) {
-  if (!receipt) return s.missing;
+function outcome(receipt: Receipt) {
   if (receipt.status !== 'failed') return receipt.code ? s.mentorUnavailable : s.started;
   return s.codes[receipt.code!] ?? s.failed(receipt.code!);
 }
@@ -81,22 +81,29 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const form = useBatchCommand(plans, ids, store);
   const [receipts, setReceipts] = useState<Receipt[]>();
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
-  const [ended, setEnded] = useState<'done' | 'gone'>();
-  const sending = useRef(false);
+  // settled 记落定命令自己的类型（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员。
+  const [settled, setSettled] = useState<{ batch: boolean }>();
+  const [gone, setGone] = useState(false);
+  // 在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4）。
+  const [sending, setSending] = useState(false);
+  const sendingNow = useRef(false);
+  const busy = sending || form.busy;
   const close = () => {
+    if (busy) return;
     if (!form.locked) form.clear();
     props.close();
   };
-  // 无权 / 对象已不存在（gone）：弹窗留着拒绝提示，不静默关窗，但清掉所选人员、不能再提交；
-  // 完成或 gone 都按当前授权重读列表与计数（DEC-1278 撤权清屏）。
-  const settle = () => {
-    const state = form.peek();
-    const error = state?.status === 'rejected' ? state.error : undefined;
-    const gone = error instanceof ApiError && [403, 404].includes(error.status);
-    if (gone || state?.status === 'done') {
-      setEnded(gone ? 'gone' : 'done');
-      done();
-    }
+  // 按命令实际落定的状态（submit / recoverResult 的返回值）判断，不读本入口的空条目（r1 P2-3）。
+  // 发起或回查被拒 403 / 404：弹窗留着提示，不静默关窗，但清掉人员、不能再提交；回查被拒时命令锁照旧（F-120）。
+  // 完成或被拒都按当前授权重读列表与计数并清空勾选（DEC-1278 撤权清屏）。
+  const settle = (state: Submission | undefined) => {
+    const error = state?.status === 'rejected' ? state.error : state?.readError;
+    const denied = error instanceof ApiError && [403, 404].includes(error.status);
+    // 命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。
+    if (state?.status === 'done') setSettled({ batch: Array.isArray(state.values.targets) });
+    else if (!denied) return;
+    if (denied) setGone(true);
+    done();
   };
   const send = async (command: Command<Values>) => {
     const path = props.batch ? `${plans}/start-batch` : plans;
@@ -105,64 +112,71 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     return { id: command.id };
   };
   const submit = async () => {
-    if (sending.current || form.locked) return;
-    sending.current = true;
+    if (sendingNow.current || form.locked) return;
+    sendingNow.current = true;
+    setSending(true);
     try {
       if (form.status === 'rejected' || form.status === 'done') form.clear();
       const targets = rows.map((row) => ({ id: row.cycleId, revision: row.revision! }));
       const values: Values = props.batch ? { targets } : { staffId: ids[0]! };
-      await form.submit({ values, baseline: {}, editableFields: Object.keys(values), revision: 0, send });
-      settle();
+      settle(await form.submit({ values, baseline: {}, editableFields: Object.keys(values), revision: 0, send }));
     } finally {
-      sending.current = false;
+      sendingNow.current = false;
+      setSending(false);
     }
   };
   const queryResult = async () => {
-    await form.recoverResult((sent) => queryCommandResult(api, sent.id, async () => undefined));
-    settle();
+    settle(await form.recoverResult((sent) => queryCommandResult(api, sent.id, async () => undefined)));
   };
   const footer = [
-    <Button key="close" onClick={close}>
+    <Button key="close" disabled={busy} onClick={close}>
       {s.close}
     </Button>,
-    !ended && (
+    !gone && !settled && (
       <Button key="confirm" type="primary" disabled={form.locked} onClick={() => void submit()}>
         {s.confirm}
       </Button>
     ),
   ];
   return (
-    <Modal open title={s.title} onCancel={close} maskClosable={false} footer={footer}>
-      {ended !== 'gone' && (
+    <Modal open title={s.title} onCancel={close} closable={!busy} maskClosable={false} footer={footer}>
+      {/* 回执、落定提示出来后不再列所选人员：后端滤掉的人不留姓名（r1 P2-1），回查落定的也可能是别的命令。 */}
+      {!gone && !settled && !receipts && (
         <p>
           {s.selected(rows.length)}
           {rows.map((row) => row.employeeName ?? row.employeeCode).join('、')}
         </p>
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
-      {ended === 'done' && !receipts && <p role="status">{s.confirmed}</p>}
-      {receipts && <Receipts rows={rows} receipts={receipts} />}
+      {gone && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
+      {settled && !receipts && <p role="status">{settled.batch ? s.batchSettled : s.confirmed}</p>}
+      {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
 }
 
-/** 逐条回执按所选人员排列：后端滤掉的目标（无权、已不可发起）也列出来，不静默丢掉。 */
+/** 逐条回执按所选人员排列；后端滤掉的目标（无权、已不可发起）只给匿名人数，不显示其姓名、工号。 */
 function Receipts({ rows, receipts }: { rows: readonly Startable[]; receipts: readonly Receipt[] }) {
+  const returned = rows.filter((row) => receipts.some((item) => item.id === row.cycleId));
+  const missing = rows.length - returned.length;
   return (
-    <Table<Startable>
-      size="small"
-      rowKey="cycleId"
-      pagination={false}
-      dataSource={[...rows]}
-      columns={[
-        { key: 'person', title: s.person, render: (_, row) => row.employeeName ?? row.employeeCode },
-        {
-          key: 'result',
-          title: s.result,
-          render: (_, row) => outcome(receipts.find((item) => item.id === row.cycleId)),
-        },
-      ]}
-    />
+    <>
+      <Table<Startable>
+        size="small"
+        rowKey="cycleId"
+        pagination={false}
+        dataSource={returned}
+        columns={[
+          { key: 'person', title: s.person, render: (_, row) => row.employeeName ?? row.employeeCode },
+          {
+            key: 'result',
+            title: s.result,
+            render: (_, row) => outcome(receipts.find((item) => item.id === row.cycleId)!),
+          },
+        ]}
+      />
+      {missing > 0 && <p role="status">{s.missing(missing)}</p>}
+    </>
   );
 }
 
@@ -175,9 +189,10 @@ export function useStart(done: () => void) {
   const [selected, setSelected] = useState(none);
   const [starting, setStarting] = useState<{ rows: Startable[]; batch: boolean }>();
   const blocked = batchBlock(selected.rows);
+  // 操作列只在本页有可单个发起的行时出（列表按 when 判断），勾选另按 canBatch，二者互不带出（r1 P2-6）。
   const column: TableColumnType<NotStarted> = {
     title: s.operation,
-    dataIndex: 'availableActions',
+    key: 'start',
     render: (_, row) =>
       canStart(row) && (
         <Button type="link" onClick={() => setStarting({ rows: [row], batch: false })}>
@@ -197,7 +212,7 @@ export function useStart(done: () => void) {
     done();
   };
   return {
-    column,
+    action: { column, when: canStart },
     selection: {
       keys: selected.keys,
       onChange: (keys: Key[], rows: NotStarted[]) => setSelected({ keys, rows }),
@@ -205,5 +220,10 @@ export function useStart(done: () => void) {
     },
     dialog: starting && <StartDialog {...starting} close={() => setStarting(undefined)} done={started} />,
     reset: () => setSelected(none),
+    /** 列表被拒 403：整页清屏，连同弹窗与其中的人员、回执一起收起（DEC-1278）。 */
+    deny: () => {
+      setSelected(none);
+      setStarting(undefined);
+    },
   };
 }

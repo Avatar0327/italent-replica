@@ -170,9 +170,11 @@ export function IntegrationPage() {
     if (name === 'initiated') return list(linked(columns, (row) => row.id, setPlanId));
     // 原站“批量发起融入计划”在已发起视图工具栏；后端只给未发起行 start / startBatch，复刻放在本视图的勾选操作里。
     if (name === 'not-started')
-      return list<NotStarted>([...notStartedColumns, start.column], {
+      return list<NotStarted>(notStartedColumns, {
+        rowAction: start.action,
         selectable: canBatch,
         selection: start.selection,
+        onForbidden: start.deny,
       });
     return list(linked(taskColumns(name), (row) => row.planId, setPlanId));
   };

@@ -347,9 +347,10 @@ it.each([
 });
 
 it('AC-FE-F651C 结果查询 404 仍待确认；查询被拒 403 清掉人员展示并重读，命令锁不解', async () => {
+  // 本例命令结束时仍锁定，存储是模块级的：换用别的员工，锁不带进后续用例。
   const replies: Record<string, Reply[]> = {
     '/views': [counts(2), counts(1)],
-    [list]: [page(row(1), row(2)), page(row(2))],
+    [list]: [page(row(6), row(7)), page(row(7))],
     '/plans': [unknown()],
   };
   const sent = await openPage(replies);
@@ -358,12 +359,12 @@ it('AC-FE-F651C 结果查询 404 仍待确认；查询被拒 403 清掉人员展
   const denied = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
   replies[resultPath(key(sent))] = [Response.json({}, { status: 404 }), Response.json(denied, { status: 403 })];
   await click('查询结果', dialog());
-  expect(dialog().textContent).toContain('合成新人1');
+  expect(dialog().textContent).toContain('合成新人6');
   expect(reads(sent, '/views')).toBe(1);
   await click('查询结果', dialog());
   expect(dialog().textContent).toContain(ui.denied);
   expect(dialog().textContent).toContain('结果待确认');
-  expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
+  expect(document.body.textContent).not.toMatch(/合成新人6|合成拒绝明细/);
   expect(reads(sent, '/views')).toBe(2);
   expect(posts(sent)).toHaveLength(1);
 });

@@ -1,5 +1,6 @@
 import { Select } from 'antd';
 import { useEffect, useState, type ComponentProps } from 'react';
+import type { TableColumnType } from 'antd';
 import { ApiError, pageQuery, type PageRequest, type PageResult } from '../foundation/client.js';
 import { ui } from '../foundation/messages.js';
 import { PageState } from '../foundation/PageState.js';
@@ -15,11 +16,16 @@ type ListProps<T extends object> = Pick<
   source: string;
   /** F-651C：本页有可勾选的行才出勾选框（行动作由服务端给，前端不预先放出勾选）。 */
   selectable?: (row: T) => boolean;
+  /** 行动作列：本页有 when 成立的行才出，不按 availableActions 是否非空判断。 */
+  rowAction?: { column: TableColumnType<T>; when: (row: T) => boolean };
+  /** 列表被拒 403 时通知页面一并清掉叠在列表上的内容（如发起弹窗）。 */
+  onForbidden?: () => void;
 };
 
 const pageSizes = [15, 20, 50, 100, 200];
 
-export function IntegrationList<T extends object>({ source, columns, selectable, selection, ...props }: ListProps<T>) {
+export function IntegrationList<T extends object>(listProps: ListProps<T>) {
+  const { source, columns, selectable, selection, rowAction, onForbidden, ...props } = listProps;
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const { refresh } = usePermissions();
   const path = `/api/tenant/onboarding/integration/views/${source}?${pageQuery(page)}`;
@@ -34,7 +40,11 @@ export function IntegrationList<T extends object>({ source, columns, selectable,
   useEffect(() => {
     if (correcting) changePage({ ...page, page: lastPage });
   }, [correcting, lastPage, page, changePage]);
-  if (error instanceof ApiError && error.status === 403) return <PageState kind="forbidden" refresh={refresh} />;
+  const denied = error instanceof ApiError && error.status === 403;
+  useEffect(() => {
+    if (denied) onForbidden?.();
+  }, [denied, onForbidden]);
+  if (denied) return <PageState kind="forbidden" refresh={refresh} />;
   if (loading || correcting)
     return (
       <section className="list-page">
@@ -69,6 +79,7 @@ export function IntegrationList<T extends object>({ source, columns, selectable,
       typeof field !== 'string' || items.some((item) => Object.hasOwn(item, field) && filled(item[field as keyof T]))
     );
   });
+  if (rowAction && items.some(rowAction.when)) visible.push(rowAction.column);
   return (
     <ListPage<T>
       {...props}
