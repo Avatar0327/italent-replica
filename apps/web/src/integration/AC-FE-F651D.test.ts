@@ -26,9 +26,8 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0
 // 命令存储是模块级的（关闭重开仍锁定）：拒权用例留下的冲突 / 未知锁在 planC～planG 上，不波及其它用例。
 const [planA, planB, planA2, planC, planD] = [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)];
 const [planE, planF, planG] = [uuid(6), uuid(7), uuid(8)];
-const [planH, planI, planJ, planK, planL, planM, planN, planO, planP, planQ] = [
-  9, 10, 14, 15, 16, 17, 18, 19, 20, 23,
-].map(uuid);
+const [planH, planI, planJ, planK, planL] = [uuid(9), uuid(10), uuid(14), uuid(15), uuid(16)];
+const [planM, planN, planO, planP, planQ] = [uuid(17), uuid(18), uuid(19), uuid(20), uuid(23)];
 const [taskOpen, taskDone, taskLater] = [uuid(11), uuid(12), uuid(13)];
 const task = (id: string, name: string, status: string, revision: number, availableActions: string[] = []) => ({
   ...{ id, revision, name, status, availableActions, stageKey: 'stage-a', stageName: '合成入职当天' },
