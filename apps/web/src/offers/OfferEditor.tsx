@@ -161,8 +161,13 @@ export function useOfferEditor(refresh: () => void) {
   const row = detail.data;
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
+  // 整页拒权后刷新：该单已失权，列表待确认记录随之移出（同列表回查拒权），旧命令结果不再显示；内核锁定不动。
+  const leave = () => {
+    if (current.current) pending.drop(current.current.id);
+    reset();
+  };
   const blocked = (denied || invalid || !!detail.error) && (
-    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={reset} retry={reset} />
+    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={leave} retry={reset} />
   );
   const form =
     target &&
@@ -230,7 +235,9 @@ function OfferEditor({ target, row, close, deny }: Props) {
   sent.current = cmd.form.state?.command?.id ?? sent.current;
   const sync = action === 'editSync';
   const names: string[] = editable.filter((name) => Object.hasOwn(row, name) && Object.hasOwn(cmd.full, name));
-  if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={() => close()} />;
+  // 局部无权页刷新与关闭抽屉同一出口：带上最后一条命令，同单旧结果淘汰，未确认的命令仍可在列表回查。
+  const leave = () => close(cmd.form.status === 'unknown', sent.current);
+  if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={leave} />;
   if (sync) names.push('syncPendingEntry');
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
