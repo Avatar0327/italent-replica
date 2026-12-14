@@ -144,6 +144,13 @@ export function IntegrationPage() {
     reread(same && !next ? 1 : 0);
     if (same && next) setPlanId(next);
   };
+  // 重读遇拒权：仍在看来源计划才清屏（含关闭重开后的新抽屉）；换看或关闭即作废，不干扰别的计划。
+  const [gone, setGone] = useState<{ id: string; status: number }>();
+  if (gone && gone.id !== planId) setGone(undefined);
+  const denied = (source: string, status: number) => {
+    reread();
+    if (viewing.current === source) setGone({ id: source, status });
+  };
   const columns = initiatedColumns(timezone);
   const switchView = (next: ViewName) => setParams({ view: next });
   // 计数与列表同走对象查看权：计数 403（含重试）整页无权限，列表与详情一起卸载。
@@ -185,7 +192,8 @@ export function IntegrationPage() {
         onClose={() => setPlanId(null)}
         run={runs.detail}
         onChanged={changed}
-        onDenied={() => reread()}
+        onDenied={denied}
+        denied={gone?.status}
       />
     </>
   );

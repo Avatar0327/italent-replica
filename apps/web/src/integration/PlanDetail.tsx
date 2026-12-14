@@ -5,7 +5,7 @@ import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRead } from '../part-time/useRead.js';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { InitiatedPlan } from './IntegrationPage.js';
 import { m } from './messages.js';
 import { PlanActions, RemindButton, remindable, type ActionPlan } from './PlanActions.js';
@@ -54,15 +54,14 @@ interface BodyProps {
   id: string;
   columns: TableColumnsType<InitiatedPlan>;
   onChanged?(source: string, next?: string): void;
-  onDenied?(): void;
+  onDenied?(source: string, status: number): void;
+  denied?: number;
 }
-function PlanBody({ id, columns, onChanged, onDenied }: BodyProps) {
+function PlanBody({ id, columns, onChanged, onDenied, denied }: BodyProps) {
   const { timezone } = useSession();
   const { data, error, refresh, reload } = useRead<Plan>(
     `/api/tenant/onboarding/integration/plans/${encodeURIComponent(id)}`,
   );
-  // useRead.reload 有旧数据时保留旧界面：冲突「重读最新版本」、未知「回查原单」遇拒权在这里接住清屏。
-  const [denied, setDenied] = useState<number>();
   // 拒权与范围外（404）都不回显服务端明细，也不保留上一份详情（DEC-1278：先清掉计划头与任务表再显示通用状态）。
   const gone = denied ?? denial(error);
   if (gone) return <PageState kind={gone === 403 ? 'forbidden' : 'not-found'} />;
@@ -73,11 +72,9 @@ function PlanBody({ id, columns, onChanged, onDenied }: BodyProps) {
   const visible = present(taskColumns(timezone), tasks);
   const reread = () =>
     reload().catch((failure: unknown) => {
+      // useRead.reload 遇拒权仍保留旧界面：交页面按来源计划清屏（本实例可能已被关闭重开替换）。
       const status = denial(failure);
-      if (status) {
-        setDenied(status);
-        onDenied?.();
-      }
+      if (status) onDenied?.(id, status);
       throw failure;
     }) as Promise<ActionPlan>;
   // F-651D：写入落定交页面按来源计划处理（重读详情 / 换看新计划 / 不抢占），本组件可能已卸载。
@@ -127,8 +124,10 @@ interface DetailProps {
   onClose(): void;
   /** F-651D：动作写入落定（source 为发起动作的计划）；重新发起成功时带新计划 ID。 */
   onChanged?(source: string, next?: string): void;
-  /** 冲突重读 / 回查原单遇 403 / 404：详情已清屏，页面重读计数与列表。 */
-  onDenied?(): void;
+  /** 冲突重读 / 回查原单遇 403 / 404（source 为发起重读的计划）：页面按当前抽屉清屏，并重读计数与列表。 */
+  onDenied?(source: string, status: number): void;
+  /** 页面判定当前计划已拒权（403 / 404）：清掉详情与全部动作，只显示通用状态。 */
+  denied?: number;
   /** 页面递增即重挂载详情重读（同计划关闭重开后，迟到的落定也能刷到新抽屉）。 */
   run?: number;
 }
