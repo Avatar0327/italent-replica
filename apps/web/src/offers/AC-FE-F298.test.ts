@@ -633,32 +633,49 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
       expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
     });
+    // r5 / r6 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（offline 时第二次断网）。
+    const resaveAfterLateFailure = async (late: 'failed' | 'not_executed', offline: boolean) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(0);
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      const failed = { status: 'failed', httpStatus: 409, revision: null };
+      const notRun = { status: 'not_executed', commandType: null, ...rollback };
+      await act(async () => deliver(summary(null, 0, late === 'not_executed' ? notRun : failed)));
+      expect(input('name').disabled).toBe(false);
+      await fill('name', '合成甲再改');
+      if (offline) mock.mockRejectedValueOnce(new TypeError('offline'));
+      await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+      const writes = mock.mock.calls.filter(([, init]) => init?.body);
+      expect(writes).toHaveLength(2);
+      const [first, second] = writes.map(([, init]) => new Headers(init?.headers).get('idempotency-key'));
+      expect(second).toBeTruthy();
+      expect(second).not.toBe(first);
+      return { mock, success, second: second! };
+    };
+    // 第二条命令按命令 ID 回查成功：只查第二条、不再写、提示已保存，且没有旧命令的失败 / 未执行文案。
+    type Resaved = Awaited<ReturnType<typeof resaveAfterLateFailure>>;
+    const confirmSecond = async ({ mock, success, second }: Resaved) => {
+      row.revision = 8;
+      const verdict = { commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id' };
+      mock.mockResolvedValueOnce(Response.json({ ...verdict, businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2);
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+      expect(allText()).not.toContain(forms.resultFailed);
+      expect(allText()).not.toContain(forms.resultNotExecuted);
+    };
     // r5 P2：重开后原查询迟到失败、在同一抽屉手动再保存；列表只认新命令，旧结果不遮蔽新命令的状态。
     it.each(['failed 409 后断网', 'not_executed 后断网', '保存成功'])(
       '重开 A、原查询失败后再次保存（%s）：按新命令显示',
       async (mode) => {
-        const success = vi.spyOn(message, 'success');
-        const mock = await lostThenClose();
-        let deliver!: (response: Response) => void;
-        mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
-        await click('查询结果');
-        await edit(0);
-        const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
-        const failed = { status: 'failed', httpStatus: 409, revision: null };
-        const notRun = { status: 'not_executed', commandType: null, ...rollback };
-        await act(async () => deliver(summary(null, 0, mode.startsWith('not_executed') ? notRun : failed)));
-        expect(input('name').disabled).toBe(false);
-        await fill('name', '合成甲再改');
-        if (mode !== '保存成功') mock.mockRejectedValueOnce(new TypeError('offline'));
-        await act(async () =>
-          document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click(),
-        );
+        const late = mode.startsWith('not_executed') ? 'not_executed' : 'failed';
+        const { mock, success, second } = await resaveAfterLateFailure(late, mode !== '保存成功');
         if (mode !== '保存成功') await cancel();
-        const writes = mock.mock.calls.filter(([, init]) => init?.body);
-        expect(writes).toHaveLength(2);
-        const [first, second] = writes.map(([, init]) => new Headers(init?.headers).get('idempotency-key'));
-        expect(second).toBeTruthy();
-        expect(second).not.toBe(first);
         expect(allText()).not.toContain(forms.resultFailed);
         expect(allText()).not.toContain(forms.resultNotExecuted);
         if (mode === '保存成功') {
@@ -667,13 +684,18 @@ describe('AC-FE-F650a Offer 写表单', () => {
           expect(allText()).not.toContain('查询结果');
           return;
         }
-        row.revision = 8;
-        const verdict = { commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id' };
-        mock.mockResolvedValueOnce(Response.json({ ...verdict, businessId: row.id, revision: 8 }));
-        await click('查询结果');
-        expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
-        expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2);
-        expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+        await confirmSecond({ mock, success, second });
+      },
+    );
+    // r6 P2：第二次断网后不关抽屉，直接在抽屉里回查第二条命令成功；关闭后列表不得留第一条命令的失败结果。
+    it.each(['failed', 'not_executed'] as const)(
+      '重开 A、原查询 %s 后再次保存断网，抽屉内回查成功：无旧失败提示',
+      async (late) => {
+        const resaved = await resaveAfterLateFailure(late, true);
+        expect(input('name').disabled).toBe(true);
+        await confirmSecond(resaved);
+        expect(input('name')).toBeNull();
+        expect(allText()).not.toContain('查询结果');
       },
     );
   });
