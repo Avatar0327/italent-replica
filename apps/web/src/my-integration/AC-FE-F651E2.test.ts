@@ -19,7 +19,7 @@ const session: Session = {
 };
 const object = 'TenantBase.OnboardingIntegration';
 const root$ = '/api/tenant/onboarding/my/integration';
-const ids = Array.from({ length: 33 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
+const ids = Array.from({ length: 37 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
 const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
 const full = { update: true, editable: ['formValues'], buttons: [button] };
 const formFields = [
@@ -628,4 +628,68 @@ it('P2-B③ 权限快照刷新后重开、对象权限明细迟到：同版本�
     expect(posts(calls)).toHaveLength(2);
     await leave();
   }
+});
+
+it('P2-1 成功回执先到、重开的详情随后 503 或加载中被关闭：仍刷新一次待办、已完成任务移出待办，不发额外提交', async () => {
+  for (const [shut, id] of [
+    [false, ids[33]!],
+    [true, ids[34]!],
+  ] as const) {
+    const done = { ...delegated(id), status: 'completed', revision: 4, formValues: { note: '合成' } };
+    const answer = deferred();
+    const reading = deferred();
+    let key = '';
+    const result = () => answer.gate.then(() => succeeded(key, id));
+    const detail = [delegated(id), done, () => reading.gate.then(() => (shut ? done : lost()))];
+    const { calls, lists } = await visit(full, id, detail, [lost], [result]);
+    await click('详情');
+    await type('合成意见');
+    await click('提交');
+    key = posts(calls)[0]!.headers.get('idempotency-key')!;
+    await click(ui.cancel);
+    await click('详情');
+    await click(kernel.query);
+    await click(ui.cancel);
+    await click('详情');
+    lists[0] = { items: [], todos: [] };
+    const before = listReads(calls);
+    await answer.release();
+    // 用户在详情加载中关闭抽屉（成功回执若已关掉详情则无需再关）
+    if (shut) await act(async () => document.body.querySelector<HTMLElement>('.ant-drawer-close')?.click());
+    await reading.release();
+    expect(listReads(calls) - before).toBe(1);
+    expect(posts(calls)).toHaveLength(1);
+    expect(text()).not.toContain('合成任务');
+    await leave();
+  }
+});
+
+it('P2-2 A 回查成功后待办回读临时 503、点“重新加载”成功：正在填写的 B 抽屉与输入都在，不发额外提交', async () => {
+  const [a, b] = [ids[35]!, ids[36]!];
+  const done = { ...delegated(a), status: 'completed', revision: 4, formValues: { note: '合成' } };
+  const answer = deferred();
+  let key = '';
+  const detail = routed({ [a]: [delegated(a), done], [b]: [delegated(b)] });
+  const result = () => answer.gate.then(() => succeeded(key, a));
+  const { calls, lists } = await visit(full, [a, b], [detail], [lost], [result]);
+  await click('详情');
+  await type('合成A意见');
+  await click('提交');
+  key = posts(calls)[0]!.headers.get('idempotency-key')!;
+  await click(ui.cancel);
+  await click('详情');
+  await click(kernel.query);
+  await click(ui.cancel);
+  await click('详情', 1);
+  await type('合成B未保存输入');
+  lists.splice(0, lists.length, lost, { items: [], todos: [taskOf(b)] });
+  const before = listReads(calls);
+  await answer.release();
+  expect(hasButton(ui.retry)).toBe(true);
+  expect(draft()).toBe('合成B未保存输入');
+  await click(ui.retry);
+  expect(hasButton(ui.retry)).toBe(false);
+  expect(draft()).toBe('合成B未保存输入');
+  expect(listReads(calls) - before).toBe(2);
+  expect(posts(calls)).toHaveLength(1);
 });
