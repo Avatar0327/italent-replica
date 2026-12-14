@@ -1,5 +1,5 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Space, Switch, message } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, type ApiClient, type Command } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { ui } from '../foundation/messages.js';
@@ -12,7 +12,7 @@ import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { useConflictCommand } from '../foundation/forms/ConflictCommands.js';
 import { FormLock, LockedField } from '../foundation/forms/FormLock.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
-import { createFormStore, type Latest } from '../foundation/forms/store.js';
+import { createFormStore, type Latest, type Submission } from '../foundation/forms/store.js';
 import { FormCommands, useDraftRefill } from '../foundation/forms/useCommandForm.js';
 import { isBlank, type Values } from '../foundation/forms/values.js';
 import { useRead } from '../part-time/useRead.js';
@@ -39,6 +39,8 @@ const object = 'TenantBase.OnboardingIntegration';
 const controls = { text: <Input />, number: <InputNumber />, boolean: <Switch />, date: <TenantDatePicker /> };
 // 模块级存储：结果未知的命令在关闭详情、切换标签或重开后仍钉在原任务上（claude_fe_rules e / g）。
 const store = createFormStore();
+// 回查落定交给当前挂载的同一任务表单：发起回查的抽屉已关闭重开时，由新表单回填真实值并给出结论。
+const landing = new Map<string, (settled?: Submission) => void>();
 type Receipt = { id?: unknown; businessId?: unknown; status?: unknown; revision?: unknown };
 /** 办理回执 / 命令结果：须指向本任务，且版本高于本次实际提交的 revision；办理回执另须已完成。 */
 function accept(receipt: Receipt, id: string, sent: { revision?: number }) {
@@ -82,11 +84,14 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
   // 冲突重读拿到的最新完整详情：名称、说明、状态、字段集合与办理资格都以它为准。
   const [latest, setLatest] = useState<Detail>();
   // 打开详情与冲突重读都按服务端当前授权重核对象权限（DEC-1268 recheck：空授权即明确失权），不沿用缓存的办理权。
+  // 只有最新一次复核能放开提交：迟到的旧响应不得覆盖新的失败或失权。
   const [verified, setVerified] = useState(false);
+  const turn = useRef(0);
   const verify = async () => {
+    const mine = ++turn.current;
     setVerified(false);
     const grant = await permissions.ensure(object, new AbortController().signal, 'recheck');
-    setVerified(!!grant);
+    if (mine === turn.current) setVerified(!!grant);
   };
   useEffect(() => {
     if (!permissions.loading) void verify();
@@ -96,6 +101,10 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
     setLatest(undefined);
     permissions.refresh();
     clear();
+  };
+  const reload = () => {
+    clear();
+    void verify();
   };
   const reread = async () => {
     const [detail] = await Promise.all([api.request<Detail>(path), verify()]);
@@ -110,7 +119,7 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
   return (
     <Drawer open width={640} rootClassName="integration-task" title={title} onClose={close}>
       {failure ? (
-        <PageState kind={state} error={failure} retry={refusal ? recheck : clear} />
+        <PageState kind={state} error={failure} retry={refusal ? recheck : reload} />
       ) : (
         !data && <PageState kind="loading" />
       )}
@@ -142,8 +151,11 @@ function TaskForm({ id, task, opened, verified, refresh, reread, denied, close }
   };
   const queryResult = async () => {
     const lookup = (sent: Command<Values>) => queryCommandResult(api, sent.id, async (r) => accept(r, id, sent).id);
-    // 按本次落定的结果处理：内核落定时已放开恢复槽，跨版本重开后再按槽查不到原命令。
     const settled = await writer.form.recoverResult(lookup);
+    (landing.get(id) ?? landed)(settled);
+  };
+  // 按本次落定的结果处理：内核落定时已放开恢复槽，跨版本重开后再按槽查不到原命令。
+  const landed = (settled?: Submission) => {
     if (settled?.status === 'rejected') setNotice(rejectionText(settled.error));
     // 跨版本落定后原命令已离开当前槽：表单回到本次读到的服务端真实值，不留本人未执行的草稿。
     if (settled && settled.revision !== current.revision) form.resetFields();
@@ -151,10 +163,16 @@ function TaskForm({ id, task, opened, verified, refresh, reread, denied, close }
     writer.form.clear();
     finish();
   };
+  useEffect(() => {
+    landing.set(id, landed);
+    return () => void (landing.get(id) === landed && landing.delete(id));
+  });
   const submission = { ...writer.form, queryResult };
   const permission = usePermissions(object);
-  const writable = verified && !writer.invalid && eligible(task, permission);
-  useDraftRefill(submission, writable ? codes : [], form);
+  // 复核中只挡提交、不算失权：可提交字段仍按当前授权回填，免得用服务端空值盖掉同版本草稿。
+  const handling = !writer.invalid && eligible(task, permission);
+  const writable = verified && handling;
+  useDraftRefill(submission, handling ? codes : [], form);
   const locked = submission.locked || !writable;
   const submit = async () => {
     const values = await form.validateFields().catch(() => undefined);
