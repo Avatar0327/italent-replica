@@ -46,7 +46,12 @@ const rows = () =>
   section
     .split('\n')
     .filter((line) => line.startsWith('|') && line.includes('`'))
-    .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
+    .map((line) =>
+      line
+        .split('|')
+        .slice(1, -1)
+        .map((cell) => cell.trim()),
+    );
 
 describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
   it('手册有 §6.5 盘点表，代码里每个密钥配置项都登记在表里', () => {
@@ -67,7 +72,10 @@ describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
       const dual = cells[3] ?? '';
       expect(dual.startsWith('是') || dual.startsWith('否'), cells[0]).toBe(true);
       if (dual.startsWith('是')) {
-        expect(namesIn(cells[0] ?? '').some((n) => /PREVIOUS|CURRENT|KEYS$/.test(n)), cells[0]).toBe(true);
+        expect(
+          namesIn(cells[0] ?? '').some((n) => /PREVIOUS|CURRENT|KEYS$/.test(n)),
+          cells[0],
+        ).toBe(true);
       } else {
         expect(dual.length, `${cells[0]} 需写明理由`).toBeGreaterThan(2);
       }
