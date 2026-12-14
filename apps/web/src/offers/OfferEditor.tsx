@@ -103,7 +103,7 @@ export function useOfferEditor(refresh: () => void) {
   const [lost, setLost] = useState<string[]>([]);
   const current = useRef(target);
   current.current = target;
-  // 整页拒权时被拒表单里最后一条命令（DEC-1308）：刷新时列表按它保留查询入口。
+  // 当前打开实例最后一条命令：发出即记（invalid 整页无权不经拒权回调，DEC-1311），拒权回调也带上（DEC-1308）。
   const refused = useRef<string>(undefined);
   // 实例令牌：每次打开抽屉、每次从列表发起查询各发一个。异步回调落地前核对令牌，
   // 不属于当前实例的结果只处理它自己的命令，不关闭、刷新或清掉后开的表单。
@@ -140,6 +140,9 @@ export function useOfferEditor(refresh: () => void) {
       refused.current = command;
       deny(true);
     },
+    issue(command: string) {
+      if (live.current === instance) refused.current = command;
+    },
   });
   // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
   // 失权后移出 A 的列表待确认条：读回 404 时内核仍钉着该命令（不能 clear），但用户已无权回查这张单。
@@ -162,13 +165,11 @@ export function useOfferEditor(refresh: () => void) {
       settle: (state: Settled) => pending.store(id, commandId, state),
     };
   };
-  const { close, deny: denyOpen } = bind(target);
   const { update } = useOfferAccess();
   const row = detail.data;
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
-  // 整页拒权后刷新（DEC-1308）：只清同单较早命令的结果和被拒的页面；列表按最新命令保留查询入口，
-  // 不依赖该单是否还有编辑操作；内核锁定不动。
+  // 整页无权刷新（DEC-1308）：淘汰同单旧结果，列表按最新命令保留查询入口，不看编辑操作；内核锁定不动。
   const leave = () => {
     if (current.current) pending.track(current.current.id, true, refused.current);
     reset();
@@ -178,11 +179,7 @@ export function useOfferEditor(refresh: () => void) {
   );
   const form =
     target &&
-    (row ? (
-      <OfferEditor key={target.id} target={target} row={row} close={close} deny={denyOpen} />
-    ) : (
-      <PageState kind="loading" />
-    ));
+    (row ? <OfferEditor key={target.id} target={target} row={row} {...bind(target)} /> : <PageState kind="loading" />);
   // 同一 Offer 重开时，表单里已经有这条命令的状态条，列表上不再重复显示。
   const results = pending
     .entries(target?.id)
@@ -217,8 +214,9 @@ type Props = {
   row: OfferRow;
   close(unknown?: boolean, command?: string): void;
   deny(command?: string): void;
+  issue(command: string): void;
 };
-function OfferEditor({ target, row, close, deny }: Props) {
+function OfferEditor({ target, row, close, deny, issue }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
   const api = useApiClient();
@@ -255,6 +253,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
     sent.current = command.id;
+    issue(command.id);
     const result = await api
       .request<OfferRow>(path(id), { method: 'PUT', command })
       .catch(concurrent)
