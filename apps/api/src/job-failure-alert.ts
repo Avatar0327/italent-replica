@@ -57,25 +57,31 @@ async function updateCount(
       live();
       return 0;
     }
-    // 带槽号的成功也走同一条条件写入：行不存在就建一行（count 0），已有行则清零，并都把 last_slot 推进到本槽，
-    // 较早槽迟到的失败（含提交确认丢失后的回查）因此不会在较新槽成功之后又被登记（DEC-1304）。
-    const lastSlot = slot ?? null;
+    // 带槽号的成功也走同一条条件写入：行不存在就建一行（count 0），已有行则清零。
+    // last_slot 记成功推进的槽、fail_slot 记已登记失败的槽（DEC-1306）：
+    // 失败：本槽未登记过失败，且没有更新的槽成功推进过（同槽成功先到仍要登记）；
+    // 成功：本槽没有成功过，也没有登记过本槽或更晚槽的失败（同槽成功不清零已登记的失败）。
+    const [lastSlot, failSlot] = failed ? [null, slot ?? null] : [slot ?? null, null];
     const set = {
       count: failed ? sql`${table.count} + 1` : 0,
-      ...(slot === undefined ? {} : { lastSlot }),
+      ...(slot === undefined ? {} : failed ? { failSlot } : { lastSlot }),
     };
-    const setWhere = slot === undefined ? undefined : sql`${table.lastSlot} IS NULL OR ${table.lastSlot} < ${slot}`;
+    const lastOk = failed ? sql`${table.lastSlot} <= ${slot}` : sql`${table.lastSlot} < ${slot}`;
+    const setWhere =
+      slot === undefined
+        ? undefined
+        : sql`(${table.lastSlot} IS NULL OR ${lastOk}) AND (${table.failSlot} IS NULL OR ${table.failSlot} < ${slot})`;
     const count = failed ? 1 : 0;
     const [row] =
       tenantId === null
         ? await tx
             .insert(platformJobFailureCounts)
-            .values({ job, count, lastSlot })
+            .values({ job, count, lastSlot, failSlot })
             .onConflictDoUpdate({ target: platformJobFailureCounts.job, set, setWhere })
             .returning()
         : await tx
             .insert(jobFailureCounts)
-            .values({ job, tenantId, count, lastSlot })
+            .values({ job, tenantId, count, lastSlot, failSlot })
             .onConflictDoUpdate({ target: [jobFailureCounts.tenantId, jobFailureCounts.job], set, setWhere })
             .returning();
     live();

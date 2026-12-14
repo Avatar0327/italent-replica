@@ -10,8 +10,10 @@ export const jobFailureCounts = pgTable(
       .references(() => tenants.id),
     job: text('job').notNull(),
     count: bigint('count', { mode: 'number' }).notNull(),
-    // 最近一次计入失败的时间槽：同一（任务、租户、槽）的失败在这一行上原子登记，只计一次（DEC-1300）
+    // 最近一次成功推进的时间槽；failSlot 是最近一次登记失败的槽。两列分开，同槽的成功与失败才互不吞掉
+    // （DEC-1300、DEC-1306）：同一（任务、租户、槽）的失败在这一行上原子登记，只计一次
     lastSlot: bigint('last_slot', { mode: 'number' }),
+    failSlot: bigint('fail_slot', { mode: 'number' }),
   },
   (t) => [primaryKey({ columns: [t.tenantId, t.job] }), check('job_failure_counts_valid', sql`${t.count} >= 0`)],
 );
@@ -23,6 +25,7 @@ export const platformJobFailureCounts = pgTable(
     job: text('job').primaryKey(),
     count: bigint('count', { mode: 'number' }).notNull(),
     lastSlot: bigint('last_slot', { mode: 'number' }),
+    failSlot: bigint('fail_slot', { mode: 'number' }),
   },
   (t) => [check('platform_job_failure_counts_valid', sql`${t.count} >= 0`)],
 );
