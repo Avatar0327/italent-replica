@@ -1,12 +1,32 @@
 /**
  * 必需项表：根路由与平台运营（apps/api/src/app.ts、modules/platform/routes.ts）。
- * /healthz 公开；平台接口的运营身份由平台中间件统一校验（边界探测已覆盖），处理函数内没有对象 / 按钮 / 范围判定，
+ * /healthz 和 /readyz 公开。平台中间件统一校验运营身份（边界探测已覆盖），处理函数内没有对象 / 按钮 / 范围判定，
  * 表项为空数组（审定：逐条读过 platform/routes.ts 的 9 个处理函数，只取 operatorOf 作台账操作人）。
  */
-import type { RequiredTable } from './types.js';
+import type { Evidence, RequiredTable } from './types.js';
+
+const METRICS = 'apps/api/src/ops/metrics.ts';
+// 甲-5c：运维令牌守卫在处理函数里，常量时间比较在 opsTokenMatches
+const OPS_TOKEN: Evidence[] = [
+  {
+    role: 'call',
+    unit: `${METRICS}#opsDbMetricsHandler`,
+    anchor: "if (!opsTokenMatches(c.req.header('authorization'), config.token)) {",
+  },
+  { role: 'impl', unit: `${METRICS}#opsTokenMatches`, anchor: "return configured && presented !== '' && equal;" },
+];
 
 export const ROOT: RequiredTable = {
   'GET /healthz': [],
+  'GET /readyz': [],
+  // 甲-5c：运维令牌鉴权，处理函数只做令牌比较与计数查询，无对象 / 按钮 / 范围判定
+  'GET /ops/metrics/db': [
+    {
+      perm: 'guard:ops.metricsToken',
+      note: '运维令牌（Bearer）；不经成员 / 运营中间件，未配置令牌一律 401',
+      at: OPS_TOKEN,
+    },
+  ],
   'POST /api/platform/users': [],
   'POST /api/platform/tenants': [],
   'GET /api/platform/command-failures': [],

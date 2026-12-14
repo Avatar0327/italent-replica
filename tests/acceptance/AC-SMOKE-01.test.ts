@@ -12,14 +12,16 @@ import { describe, expect, it } from 'vitest';
 const testDb = useTestDb();
 
 describe('AC-SMOKE-01 骨架链路：迁移 → 数据库 → API', () => {
-  it('迁移后的库可写入，健康检查经数据库探测返回 ok', async () => {
+  it('迁移后的库可写入，就绪检查经数据库探测返回 ok', async () => {
     const { db } = testDb();
     await db.insert(platformMeta).values({ key: 'smoke', value: 'AC-SMOKE-01' });
 
-    const res = await createApp({ db }).request('/healthz');
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'ok' });
+    const app = createApp({ db });
+    for (const path of ['/healthz', '/readyz']) {
+      const res = await app.request(path);
+      expect(res.status, path).toBe(200);
+      expect(await res.json()).toEqual({ status: 'ok' });
+    }
   });
 
   it('未知接口返回机器可读错误码', async () => {
