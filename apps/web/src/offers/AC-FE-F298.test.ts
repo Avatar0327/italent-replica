@@ -633,8 +633,8 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
       expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
     });
-    // r5 / r6 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（offline 时第二次断网）。
-    const resaveAfterLateFailure = async (late: 'failed' | 'not_executed', offline: boolean) => {
+    // r5～r7 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（第二次断网 / 409 / 403 / 成功）。
+    const resaveAfterLateFailure = async (late: 'failed' | 'not_executed', next: 'offline' | 409 | 403 | 'ok') => {
       const success = vi.spyOn(message, 'success');
       const mock = await lostThenClose();
       let deliver!: (response: Response) => void;
@@ -647,7 +647,9 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await act(async () => deliver(summary(null, 0, late === 'not_executed' ? notRun : failed)));
       expect(input('name').disabled).toBe(false);
       await fill('name', '合成甲再改');
-      if (offline) mock.mockRejectedValueOnce(new TypeError('offline'));
+      if (next === 'offline') mock.mockRejectedValueOnce(new TypeError('offline'));
+      if (next === 409) mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      if (next === 403) mock.mockResolvedValueOnce(problem(403, 'FORBIDDEN'));
       await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
       const writes = mock.mock.calls.filter(([, init]) => init?.body);
       expect(writes).toHaveLength(2);
@@ -658,23 +660,28 @@ describe('AC-FE-F650a Offer 写表单', () => {
     };
     // 第二条命令按命令 ID 回查成功：只查第二条、不再写、提示已保存，且没有旧命令的失败 / 未执行文案。
     type Resaved = Awaited<ReturnType<typeof resaveAfterLateFailure>>;
-    const confirmSecond = async ({ mock, success, second }: Resaved) => {
-      row.revision = 8;
-      const verdict = { commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id' };
-      mock.mockResolvedValueOnce(Response.json({ ...verdict, businessId: row.id, revision: 8 }));
-      await click('查询结果');
-      expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
+    const verdict = (second: string, extra = {}) =>
+      Response.json({ commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id', ...extra });
+    // 只有第二条命令的结果、写入仍是两次，旧命令的失败 / 未执行文案不再出现。
+    const noStale = (mock: Resaved['mock']) => {
       expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2);
-      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
       expect(allText()).not.toContain(forms.resultFailed);
       expect(allText()).not.toContain(forms.resultNotExecuted);
+    };
+    const confirmSecond = async ({ mock, success, second }: Resaved) => {
+      row.revision = 8;
+      mock.mockResolvedValueOnce(verdict(second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+      noStale(mock);
     };
     // r5 P2：重开后原查询迟到失败、在同一抽屉手动再保存；列表只认新命令，旧结果不遮蔽新命令的状态。
     it.each(['failed 409 后断网', 'not_executed 后断网', '保存成功'])(
       '重开 A、原查询失败后再次保存（%s）：按新命令显示',
       async (mode) => {
         const late = mode.startsWith('not_executed') ? 'not_executed' : 'failed';
-        const { mock, success, second } = await resaveAfterLateFailure(late, mode !== '保存成功');
+        const { mock, success, second } = await resaveAfterLateFailure(late, mode === '保存成功' ? 'ok' : 'offline');
         if (mode !== '保存成功') await cancel();
         expect(allText()).not.toContain(forms.resultFailed);
         expect(allText()).not.toContain(forms.resultNotExecuted);
@@ -691,12 +698,68 @@ describe('AC-FE-F650a Offer 写表单', () => {
     it.each(['failed', 'not_executed'] as const)(
       '重开 A、原查询 %s 后再次保存断网，抽屉内回查成功：无旧失败提示',
       async (late) => {
-        const resaved = await resaveAfterLateFailure(late, true);
+        const resaved = await resaveAfterLateFailure(late, 'offline');
         expect(input('name').disabled).toBe(true);
         await confirmSecond(resaved);
         expect(input('name')).toBeNull();
         expect(allText()).not.toContain('查询结果');
       },
     );
+    // r7 P2：第二条命令之后进入无权页，点“刷新页面”回到列表，同单第一条命令的结果不得再现。
+    const lateCases = ['failed', 'not_executed'] as const;
+    // 只剩详情里没有的出生日期可编辑：对象编辑权还在，表单内无可编辑字段，进入抽屉内的局部无权页。
+    const onlyBirthDate = () =>
+      Object.assign(permission, { editableFields: ['birthDate'], viewableFields: [...fields, 'birthDate'] });
+    it.each(lateCases)('原查询 %s，第二次断网后回查原单失去字段编辑权：局部无权页刷新后列表查询成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      onlyBirthDate();
+      await click(forms.original);
+      expect(input('name')).toBeNull();
+      await click(ui.refreshPage);
+      await confirmSecond(resaved);
+    });
+    it.each(lateCases)('原查询 %s，第二次 409 重读时失去字段编辑权：局部无权页刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 409);
+      onlyBirthDate();
+      await click('重读最新版本');
+      expect(input('name')).toBeNull();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    it.each(lateCases)('原查询 %s，第二次保存直接 403：整页无权刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 403);
+      expect(allText()).toContain(ui.denied);
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    it.each(lateCases)('原查询 %s，第二次断网、抽屉回查确认 403：整页无权刷新后无旧结果', async (late) => {
+      const { mock, second } = await resaveAfterLateFailure(late, 'offline');
+      mock.mockResolvedValueOnce(verdict(second, { status: 'failed', httpStatus: 403, revision: null }));
+      await click('查询结果');
+      expect(allText()).toContain(ui.denied);
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    // 拒权时该单的列表待确认记录一并移出（同列表回查拒权）；内核仍锁定第二条命令，重开 A 只读回查，不重发。
+    it.each(lateCases)('原查询 %s，第二次回查成功但详情读回 404：恢复权限刷新后重开再查成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      row.revision = 8;
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(allText()).toContain(ui.denied);
+      aGone = false;
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      expect(allText()).not.toContain('查询结果');
+      noStale(resaved.mock);
+      await edit(0);
+      expect(input('name').disabled).toBe(true);
+      await confirmSecond(resaved);
+      expect(input('name')).toBeNull();
+    });
   });
 });
