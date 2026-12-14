@@ -20,7 +20,8 @@
  * 连接角色必须是迁移角色（表属主），非超级用户、不带 BYPASSRLS（受 FORCE RLS 约束），否则拒绝执行。
  * 机密不进进程参数（进程列表里别的用户可见）：连接串只从环境变量读，命令行不再有 --target-url
  * （第 3 轮：按“有没有口令”过滤挡不住编码后的口令键、重复参数等写法，直接取消这个入口，出现即拒绝且不回显）。
- * 环境变量：DATABASE_URL（现网，迁移角色）、TARGET_DATABASE_URL（隔离库）、BACKUP_ENCRYPTION_KEY（base64 的 32 字节密钥）、APP_VERSION（代码版本）。
+ * 环境变量：DATABASE_URL（现网，迁移角色）、TARGET_DATABASE_URL（隔离库）、BACKUP_ENCRYPTION_KEY（base64 的 32 字节密钥，导出与读取都用）、
+ * BACKUP_ENCRYPTION_KEY_PREVIOUS（可选，轮换期的旧密钥，只用于读取旧备份）、APP_VERSION（代码版本）。
  * 构建后运行：node apps/api/dist/ops/platform-cli.js <命令> ...
  */
 import { randomUUID } from 'node:crypto';
@@ -42,10 +43,24 @@ function required(name: string, value: string | undefined): string {
   return value;
 }
 
-function backupKey(): Buffer {
-  const key = Buffer.from(required('BACKUP_ENCRYPTION_KEY', secretEnv('BACKUP_ENCRYPTION_KEY')), 'base64');
-  if (key.length !== 32) throw new Error('BACKUP_ENCRYPTION_KEY 须为 base64 编码的 32 字节');
+function decodeBackupKey(name: string, value: string | undefined, strict = false): Buffer {
+  const text = required(name, value);
+  const key = Buffer.from(text, 'base64');
+  // strict 只给新增的 _PREVIOUS：Node 宽松解码会忽略标点，要求规范写法才放行
+  if (key.length !== 32 || (strict && key.toString('base64') !== text.trim()))
+    throw new Error(`${name} 须为 base64 编码的 32 字节`);
   return key;
+}
+
+/** 写入（导出）一律用新密钥。 */
+function backupKey(): Buffer {
+  return decodeBackupKey('BACKUP_ENCRYPTION_KEY', secretEnv('BACKUP_ENCRYPTION_KEY'));
+}
+
+/** 读取（检查 / 恢复 / 演练）：新密钥在前，轮换期可选的旧密钥在后（读旧写新）。 */
+function backupReadKeys(): Buffer[] {
+  const previous = secretEnv('BACKUP_ENCRYPTION_KEY_PREVIOUS');
+  return [backupKey(), ...(previous ? [decodeBackupKey('BACKUP_ENCRYPTION_KEY_PREVIOUS', previous, true)] : [])];
 }
 
 /** 恢复 / 导出只用迁移角色：超级用户或 BYPASSRLS 会绕过租户隔离的数据库兜底，一律拒绝。 */
@@ -173,8 +188,8 @@ async function main(argv: string[]) {
     throw new Error(USAGE); // 解析异常会带出参数原文，参数里若有机密就泄露了：只给固定用法提示
   }
   const live = () => open('DATABASE_URL');
-  const readBackup = (file = required('--in', values.in), key?: Buffer) =>
-    openBackup(readFileSync(file), key ?? backupKey());
+  const readBackup = (file = required('--in', values.in), keys?: Buffer[]) =>
+    openBackup(readFileSync(file), keys ?? backupReadKeys());
   switch (command) {
     case 'bootstrap-operator':
     case 'grant-operator':
@@ -209,6 +224,7 @@ async function main(argv: string[]) {
       return openRestored(readBackup, values['command-id']);
     case 'drill': {
       const key = backupKey();
+      const readKeys = backupReadKeys();
       const version = deployedVersion();
       return report(
         await runTenantDrill(
@@ -221,8 +237,8 @@ async function main(argv: string[]) {
           {
             exportFile: (tenantId, file) =>
               withDb(live(), ({ db }) => fileExporter(db, key, version, meta)(tenantId, file)),
-            restore: (file) => restore(() => readBackup(file, key), values.hashes),
-            open: (file) => openRestored(() => readBackup(file, key)),
+            restore: (file) => restore(() => readBackup(file, readKeys), values.hashes),
+            open: (file) => openRestored(() => readBackup(file, readKeys)),
           },
         ),
       );

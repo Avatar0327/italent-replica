@@ -201,10 +201,13 @@ export const m = {
   title: 'Offer管理',
   settings: '入职设置',
   settingsNav: '设置目录',
+  settingsAccessFailed: '任职设置权限加载失败，部分设置暂不可用。',
   summary: '设置摘要',
   back: '返回列表',
-  demo: '演示数据',
-  readonly: '只读演示：不提供设置修改；未验证的当前值显示 --。',
+  readonly: '设置仅供查看。未接入的值显示为 --，分页列表仅展示首页。',
+  later: (name: string) => `${name}（v1.1 提供）`,
+  enabled: (value: boolean) => (value ? '启用' : '停用'),
+  collectionLink: '候选人采集链接',
   empty: '--',
   transfer: '转移状态',
   invalidate: '失效Offer',
@@ -245,8 +248,8 @@ export const readEnums: Record<string, Readonly<Record<string, string>>> = {
 export const actions = {
   approve: '发起Offer审批',
   edit: 'Offer编辑',
-  send: '发送Offer',
-  resend: '重发Offer',
+  send: m.later('发送Offer'),
+  resend: m.later('重发Offer'),
   sync: '编辑并同步',
   associate: '关联在职实习生',
   view: '查看Offer',
@@ -262,7 +265,7 @@ export const toolbars: Record<string, string[]> = {
   pending: ['新建Offer', '新建实习Offer', '导入', '批量编辑', '更多操作'],
   unsubmitted: ['导入', '批量编辑', '批量发起Offer审批'],
   approving: ['批量催办'],
-  approved: ['批量编辑', '发送Offer', '转移状态', '导出数据'],
+  approved: ['批量编辑', actions.send, '转移状态', '导出数据'],
   sent: ['转移状态', '导出数据', '导入Offer'],
   accepted: ['转移状态', '导出数据'],
   rejected: ['转移状态', '导出数据'],
@@ -336,4 +339,22 @@ export const mailText = {
   cc: '抄送',
   bcc: '密送',
   notSent: '暂无Offer邮件',
+};
+
+export const editLabels: Record<string, string> = {
+  syncPendingEntry: '同步修改待入职信息',
+  name: '姓名',
+  departmentId: '录用部门',
+  birthDate: '出生日期',
+  channelName: '渠道名称',
+  levelId: '职级',
+  dottedManagerId: '虚线经理',
+  hrbpId: 'HRBP',
+  contractCompanyId: '合同主体法人公司',
+};
+export const offerForm = {
+  failed: 'Offer 已保存，待入职信息同步失败',
+  skipped: 'Offer 已保存，未同步待入职信息',
+  replaced: '原 Offer 已失效，新 Offer 已发起审批',
+  saved: 'Offer 已保存',
 };

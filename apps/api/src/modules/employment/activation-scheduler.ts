@@ -34,7 +34,7 @@ import {
   withTenant,
 } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activateDueBusinesses } from './activation-service.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
@@ -43,6 +43,8 @@ import { runAutoRegularizationSlot } from './auto-regularization-scheduler.js';
 import { runRetirementSlot } from './retirement-scheduler.js';
 import { runOrgAdjustmentSlot } from '../org-adjustment/execution-runner.js';
 import { EmploymentError } from './errors.js';
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
 import { dueLinkageEmployees, runDuePartTimeLinkage } from './part-time/linkage.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -107,10 +109,14 @@ export async function runEmploymentActivations(
   const now = (options.clock ?? (() => new Date()))();
   const runs: EmploymentActivationRun[] = [];
   for await (const tenant of activeTenants(db, normalized.tenantId)) {
-    const run = await sweepTenant(db, meta, tenant, now, normalized);
-    await drainExitAccounts(db, tenant.id, now);
-    // R2-T09a：职责转交菜单指定日期到期执行（F-408④）；在任职生效之后，离职当天生效的人先落地再转交
-    runs.push({ ...run, dutyTransfer: await dueDutyTransfers(db, tenant, now, meta.commandId) });
+    try {
+      const run = await sweepTenant(db, meta, tenant, now, normalized);
+      await drainExitAccounts(db, tenant.id, now);
+      // R2-T09a：职责转交菜单指定日期到期执行（F-408④）；在任职生效之后，离职当天生效的人先落地再转交
+      runs.push({ ...run, dutyTransfer: await dueDutyTransfers(db, tenant, now, meta.commandId) });
+    } catch (error) {
+      throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
+    }
   }
   const result: EmploymentActivationRunResult = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
@@ -275,25 +281,29 @@ export function startEmploymentActivationScheduler(
     readonly clock?: () => Date;
     readonly onError?: (error: unknown) => void;
     readonly integrationAuthorize?: Authorizer;
+    readonly monitor?: JobMonitor;
+    /** 测试替身：替换定时生效入口。 */
+    readonly run?: typeof runEmploymentActivations;
   } = {},
 ): EmploymentActivationScheduler {
   const intervalMs = options.intervalMs ?? 5 * 60_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('定时生效间隔须为不小于 1000 的毫秒数');
   const clock = options.clock ?? (() => new Date());
-  const onError = options.onError ?? ((error: unknown) => console.error('定时生效运行失败', error));
+  const onError = options.onError ?? logErrorCode;
+  const monitor = options.monitor ?? createJobFailureMonitor(db);
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
     const slot = Math.floor(clock().getTime() / intervalMs) * intervalMs;
-    running = runSlot(db, slot, clock, onError, options.integrationAuthorize)
+    running = runSlot(db, slot, { clock, onError, monitor, run: options.run }, options.integrationAuthorize)
       .catch(onError)
       .finally(() => {
         running = null;
       });
   };
-  const accounts = startExitAccountScheduler(db, { clock, onError, intervalMs });
-  const imports = startExitImportScheduler(db, { clock, onError, intervalMs });
+  const accounts = startExitAccountScheduler(db, { clock, onError, intervalMs, monitor });
+  const imports = startExitImportScheduler(db, { clock, onError, intervalMs, monitor });
   const timer = setInterval(tick, intervalMs);
   tick();
   return {
@@ -306,28 +316,46 @@ export function startEmploymentActivationScheduler(
   };
 }
 
-async function runSlot(
-  db: Db,
-  slot: number,
-  clock: () => Date,
-  onError: (error: unknown) => void,
-  integrationAuthorize?: Authorizer,
-): Promise<void> {
-  const report = (run: EmploymentActivationRun | undefined) => {
-    // 非业务错误不记失败、下一轮重试；这里只上报，便于运维发现持续出错的员工。
-    if (run?.errors.length) onError(new Error(`定时生效部分员工未处理：${JSON.stringify(run)}`));
-  };
-  const first = await runEmploymentActivations(db, { actorUserId: null, commandId: `emp-act:${slot}` }, {}, { clock });
-  for (const run of first.runs) {
-    report(run);
-    let cursor = run.nextCursor;
-    while (cursor) {
-      const meta = { actorUserId: null, commandId: `emp-act:${slot}:${cursor}` };
-      const next = await runEmploymentActivations(db, meta, { tenantId: run.tenantId, cursor }, { clock });
-      report(next.runs[0]);
-      cursor = next.runs[0]?.nextCursor ?? null;
-    }
-  }
+interface SlotDeps {
+  readonly clock: () => Date;
+  readonly onError: (error: unknown) => void;
+  readonly monitor: JobMonitor;
+  readonly run?: typeof runEmploymentActivations;
+}
+
+async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthorize?: Authorizer): Promise<void> {
+  const { clock, onError, monitor } = deps;
+  const activate = deps.run ?? runEmploymentActivations;
+  // 失败上报按租户逐个来：只取 run.errors / 职责转交错误里的错误码，不把整份结果（含员工 ID）写进错误消息。
+  await monitoredSlot(
+    db,
+    monitor,
+    'employment.activation',
+    onError,
+    async (fail) => {
+      const report = (run: EmploymentActivationRun | undefined) => {
+        const first = run?.errors[0] ?? run?.dutyTransfer?.errors[0];
+        if (run && first) fail(codedError(first.code), run.tenantId);
+      };
+      const first = await activate(db, { actorUserId: null, commandId: `emp-act:${slot}` }, {}, { clock });
+      // 先把首次返回里全部租户的结果上报，再逐租户翻页：某租户续页抛错时，其他租户已产生的失败不能漏报
+      for (const run of first.runs) report(run);
+      for (const run of first.runs) {
+        let cursor = run.nextCursor;
+        while (cursor) {
+          const meta = { actorUserId: null, commandId: `emp-act:${slot}:${cursor}` };
+          const next = await activate(db, meta, { tenantId: run.tenantId, cursor }, { clock }).catch(
+            (error: unknown) => {
+              throw tagTenant(error, run.tenantId); // 续页中途失败也归到这个租户
+            },
+          );
+          report(next.runs[0]);
+          cursor = next.runs[0]?.nextCursor ?? null;
+        }
+      }
+    },
+    slot,
+  );
   // BE-15a（DEC-539①）：自动转正的每日批次挂在同一定时器上，落地之后再发起；各租户按本地时点自行判断当天是否已跑
   await runAutoRegularizationSlot(db, slot, clock, onError);
   // BE-15b2（DEC-539①）：自动发起考核的每日批次接在自动转正之后（先转正，再按入职天数发起考核）

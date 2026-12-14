@@ -34,6 +34,12 @@ const ALLOWED: Readonly<Record<string, { reason: string; lines: readonly string[
       'await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`survey360:key_rotated:${to}`}, 0))`);',
     ],
   },
+  'packages/db/src/platform-ops.ts': {
+    reason: 'F-657：current_tenant_id() 返回数据库 uuid，::text 与任命、撤销、PUT 及回补的 asUuid 同键',
+    lines: [
+      "SELECT pg_advisory_xact_lock(hashtextextended('permission.admin.revoke:' || current_tenant_id()::text, 0))",
+    ],
+  },
   'packages/db/migrations/0027_personnel_sort_rank_refresh.sql': {
     reason: '键里的租户是 plpgsql 的 uuid 类型变量，target::text 即数据库规范小写文本',
     lines: ["PERFORM pg_advisory_xact_lock(hashtextextended('personnel_sort_ranks:' || target::text, 0));"],

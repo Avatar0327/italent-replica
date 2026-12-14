@@ -4573,6 +4573,10 @@
         ],
         "object": [
           "objectContext"
+        ],
+        "scope": [
+          "requestScope",
+          "scopeSql"
         ]
       }
     },
@@ -4592,7 +4596,11 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/analytics/team-dashboard/components/:code": {
       "edge": {
@@ -4610,7 +4618,33 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
+    },
+    "GET /api/tenant/analytics/team-dashboard/organization-candidates": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "team-dashboard",
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/approval/admin-logs": {
       "edge": {
@@ -4882,6 +4916,9 @@
         ],
         "own": [
           "listTodos / listNotifications / listInstances"
+        ],
+        "scope": [
+          "employment visibility"
         ]
       }
     },
@@ -5261,10 +5298,18 @@
       "module": "command-result",
       "primitives": {
         "guard": [
+          "command.result.offerEdit",
           "command.result.registered",
           "command.result.retryActivation"
         ],
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:update"
+        ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -9907,6 +9952,43 @@
         "scope": [
           "creator scope",
           "requestScope"
+        ]
+      }
+    },
+    "GET /api/tenant/offers/:id/editing": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "offers",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "fieldsOut": [
+          "trimModuleResponse"
+        ],
+        "object": [
+          "object.* 动作",
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:update"
+        ],
+        "scope": [
+          "creator scope",
+          "resolveModuleScope"
         ]
       }
     },
@@ -16715,6 +16797,39 @@
       }
     },
     "GET /healthz": {
+      "edge": {
+        "anonymous": {
+          "status": 200
+        },
+        "member": {
+          "status": 200
+        },
+        "nonMember": {
+          "status": 200
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
+    "GET /ops/metrics/db": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "nonMember": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
+    "GET /readyz": {
       "edge": {
         "anonymous": {
           "status": 200
@@ -30375,6 +30490,32 @@
           "adminGuard"
         ],
         "command": [
+          "write() / command()"
+        ]
+      }
+    },
+    "POST /api/tenant/permission/admins/:id/revoke": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "permission",
+      "primitives": {
+        "admin": [
+          "adminGuard"
+        ],
+        "command": [
+          "ifMatch / meta",
           "write() / command()"
         ]
       }

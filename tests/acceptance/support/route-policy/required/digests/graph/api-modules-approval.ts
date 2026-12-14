@@ -1829,9 +1829,14 @@ export const GRAPH: Graph = {
     'packages/domain/src/approval/routing.ts#adminRecused',
     'packages/domain/src/approval/routing.ts#avoidSelfExceptionAdmin',
   ],
+  'apps/api/src/modules/approval/handover.ts#linkedEmployees': ['apps/api/src/modules/approval/context.ts#rowsOf'],
   'apps/api/src/modules/approval/handover.ts#lockHandoverParticipants': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
     'apps/api/src/modules/approval/context.ts#rowsOf',
+    '#OFFER_FIRST',
+    '#linkedEmployees',
+    '#missedLock',
+    'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
   ],
   'apps/api/src/modules/approval/handover.ts#ownRequestBlocker': [
@@ -2148,11 +2153,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/queries.ts#listNotifications': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
     '#iso',
+    'apps/api/src/modules/onboarding/integration-assignee.ts#resolveIntegrationAssignees',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
     'apps/api/src/modules/onboarding/material-work-notices.ts#MATERIAL_NOTICE_BUSINESS',
     'apps/api/src/modules/onboarding/material-work-notices.ts#renderMaterialNotice',
     'packages/domain/src/employment/exit-notice-templates.ts#renderExitNotice',
     'packages/domain/src/esign/notice-templates.ts#renderEsignNotice',
     'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/approval/queries.ts#listTodos': ['apps/api/src/modules/approval/context.ts#rowsOf', '#iso'],
   'apps/api/src/modules/approval/recusal.ts#assertNotRecused': [

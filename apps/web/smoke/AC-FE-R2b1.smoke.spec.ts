@@ -105,14 +105,34 @@ test('AC-FE-R2b1-05 查看行操作打开真实详情，关闭后列表仍在', 
   await expect(page.getByRole('button', named(offerRow.name))).toBeVisible();
 });
 test('AC-FE-R2b1-06 设置21项没有可编辑控件或写入口', async ({ page }) => {
+  const fields = ['preparationItems', 'addSchemes', 'entryEmailRules', 'integrationSchemes', 'materialRules'];
+  await page.route('**/objects/TenantBase.EmploymentSettings', (route) =>
+    route.fulfill({
+      json: { ...offerPermission, objectCode: 'TenantBase.EmploymentSettings', viewableFields: fields },
+    }),
+  );
+  const paths = ['preparation-items', 'add-schemes', 'entry-email-rules', 'integration/schemes', 'material-rules'];
+  const titles = ['入职准备事项', '扫码添加待入职方案', '生成邮箱规则', '新员工融入设置', '材料设置'];
+  for (const path of ['offers/dictionaries/refusal-reasons', ...paths]) {
+    const key = path === 'entry-email-rules' ? 'entryEmailRules' : 'items';
+    await page.route(`**/${path}`, (r) => r.fulfill({ json: { [key]: [{ id: 'r1', name: `测试-${path}` }] } }));
+  }
   await open(page);
   await page.getByRole('link', named('入职设置')).click();
   const nav = page.getByRole('navigation', named('设置目录'));
   await expect(nav.getByRole('button')).toHaveCount(21);
+  const summary = page.getByRole('region', named('设置摘要'));
+  await expect(summary).toContainText('测试-offers/dictionaries/refusal-reasons');
+  await expect(page.locator('.offers-page')).not.toContainText('演示数据');
   await page.screenshot({ animations: 'disabled', path: '../../.demo/fer2b1-settings.png' });
   for (const button of await nav.getByRole('button').all()) {
     await button.click();
     const content = page.getByRole('region', named('设置摘要'));
+    const index = titles.indexOf((await button.textContent())!);
+    if (index >= 0) await expect(content).toContainText(`测试-${paths[index]}`);
+    await expect(content).not.toContainText(/合成|原站|HSoffer|自动催办入职准备事项开/);
+    if ((await button.textContent()) === '入职信息采集规则')
+      await expect(content.getByRole('button', { name: /采集链接.*v1\.1 提供/ })).toBeDisabled();
     await expect(
       content.locator('input:not([disabled]), textarea:not([disabled]), select:not([disabled])'),
     ).toHaveCount(0);
@@ -120,6 +140,288 @@ test('AC-FE-R2b1-06 设置21项没有可编辑控件或写入口', async ({ page
   }
   await nav.getByRole('button', named('Offer管理授权模式')).click();
   await expect(page.getByRole('region', named('设置摘要'))).toContainText('仅按管理单元授权');
+});
+
+test('AC-FE-F650d-R2-1 OF-R8 保留同步规则字段，未读取的值逐行显示占位', async ({ page }) => {
+  await page.goto('/offers/settings');
+  await page.getByRole('button', named('Offer同步规则')).click();
+  const summary = page.getByRole('region', named('设置摘要'));
+  for (const label of ['在职实习生正式Offer同步待入职', '同步时机', '其他同步时机', 'Offer自动同步待入职']) {
+    const row = summary.getByRole('row').filter({ has: page.getByText(label, { exact: true }) });
+    await expect(row.locator('.ant-descriptions-item-content')).toHaveText('--');
+  }
+});
+
+test('AC-FE-F650d-R2-2 直达设置等待 Offer 明细期间显示加载，200 前后从未显示拒权', async ({ page }) => {
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.body?.textContent?.includes('暂无访问权限')) document.documentElement.dataset.sawDenial = 'yes';
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  await page.route('**/permission/me/snapshot', (r) =>
+    r.fulfill({
+      json: {
+        ...snapshotFixture,
+        apps: snapshotFixture.apps.map((app) => ({
+          ...app,
+          entryObjects: app.app === 'transfer' ? [...app.entryObjects, offerPermission.objectCode] : app.entryObjects,
+        })),
+      },
+    }),
+  );
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  const url = '**/objects/TenantBase.Offer';
+  await page.route(url, async (r) => {
+    await wait;
+    await r.fulfill({ json: offerPermission });
+  });
+  try {
+    await Promise.all([page.waitForRequest(url), page.goto('/offers/settings')]);
+    await expect(page.locator('.offers-page')).toContainText('正在加载…');
+    await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('navigation', named('设置目录'))).toBeVisible();
+  expect(await page.locator('html').getAttribute('data-saw-denial')).toBeNull();
+});
+
+test('AC-FE-F650d-R2-3 任职设置权限 500 只影响五项，局部重试不重载 Offer 字典', async ({ page }) => {
+  let attempts = 0;
+  let dictionaries = 0;
+  let unavailable = true;
+  const reads: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(preparation-items|add-schemes|entry-email-rules|integration\/schemes|material-rules)$/.test(path))
+      reads.push(path);
+  });
+  await page.route('**/offers/dictionaries/refusal-reasons', (r) => {
+    dictionaries++;
+    return r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } });
+  });
+  await page.route('**/objects/TenantBase.EmploymentSettings', (r) => {
+    attempts++;
+    if (unavailable) return r.fulfill({ status: 500, json: { error: { message: '内部错误细节' } } });
+    return r.fulfill({
+      json: { ...offerPermission, objectCode: 'TenantBase.EmploymentSettings', viewableFields: ['materialRules'] },
+    });
+  });
+  await page.goto('/offers/settings');
+  const retry = page.getByRole('button', named('重新加载'));
+  await expect(retry).toBeVisible();
+  const nav = page.getByRole('navigation', named('设置目录'));
+  await expect(nav).toBeVisible();
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('内部错误细节');
+  const titles = ['入职准备事项', '扫码添加待入职方案', '生成邮箱规则', '新员工融入设置', '材料设置'];
+  for (const title of titles) await expect(nav.getByRole('button', named(title))).toBeDisabled();
+  const expected = { attempts: attempts + 1, dictionaries, reads: [] };
+  unavailable = false;
+  await retry.click();
+  await expect(nav.getByRole('button', named('材料设置'))).toBeEnabled();
+  await expect(nav.getByRole('button', named('生成邮箱规则'))).toBeDisabled();
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  expect({ attempts, dictionaries, reads }).toEqual(expected);
+});
+
+for (const [status, code, text] of [
+  [401, 'UNAUTHENTICATED', '请选择演示身份或提供会话上下文'],
+  [403, 'TENANT_NOT_MEMBER', '加载失败，请稍后重试'],
+  [403, 'TENANT_UNAVAILABLE', '加载失败，请稍后重试'],
+] as const)
+  test(`AC-FE-F650d-R3 任职设置权限 500 后重试遇 ${code}，交回全局错误并保留恢复入口`, async ({ page }) => {
+    let reply = 500;
+    await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
+      r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
+    );
+    const objectCode = 'TenantBase.EmploymentSettings';
+    await page.route(`**/objects/${objectCode}`, (r) => {
+      if (reply === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+      return r.fulfill({ status: reply, json: { error: { code: reply === 500 ? 'INTERNAL' : code } } });
+    });
+    await page.goto('/offers/settings');
+    const nav = page.getByRole('navigation', named('设置目录'));
+    const retry = page.getByRole('button', named('重新加载'));
+    await expect(page.getByText('测试拒绝原因')).toBeVisible();
+    reply = status;
+    await retry.click();
+    await expect(page.locator('.shell-workspace')).toContainText(text);
+    await expect(nav).toHaveCount(0);
+    await expect(page.getByText('测试拒绝原因')).toHaveCount(0);
+    reply = 200;
+    await retry.click();
+    await expect(nav).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
+for (const [status, code, text] of [
+  [401, 'UNAUTHENTICATED', '请选择演示身份或提供会话上下文'],
+  [403, 'TENANT_NOT_MEMBER', '加载失败，请稍后重试'],
+  [403, 'TENANT_UNAVAILABLE', '加载失败，请稍后重试'],
+  [400, 'TENANT_CONTEXT_REQUIRED', '加载失败，请稍后重试'],
+] as const)
+  test(`AC-FE-F650d-R4 先进离职退休设置缓存任职设置权限，站内进 Offer 设置 500 后重试遇 ${code} 交回全局`, async ({
+    page,
+  }) => {
+    let reply = 200;
+    await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
+      r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
+    );
+    const objectCode = 'TenantBase.EmploymentSettings';
+    const url = `**/objects/${objectCode}`;
+    await page.route(url, (r) => {
+      if (reply === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+      return r.fulfill({ status: reply, json: { error: { code: reply === 500 ? 'INTERNAL' : code } } });
+    });
+    // 离职退休设置经权限底座读取同一对象并缓存；随后站内 PUSH 进入 Offer 设置（History API + router popstate）。
+    await Promise.all([page.waitForResponse(url), page.goto('/exit-settings')]);
+    reply = 500;
+    await page.evaluate(() => {
+      history.pushState({ ...history.state, key: 'f650d-r4' }, '', '/offers/settings');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    });
+    const nav = page.getByRole('navigation', named('设置目录'));
+    const retry = page.getByRole('button', named('重新加载'));
+    await expect(retry).toBeVisible();
+    await expect(page.getByText('测试拒绝原因')).toBeVisible();
+    reply = status;
+    await retry.click();
+    await expect(page.locator('.shell-workspace')).toContainText(text);
+    await expect(nav).toHaveCount(0);
+    await expect(page.getByText('测试拒绝原因')).toHaveCount(0);
+    reply = 200;
+    await retry.click();
+    await expect(nav).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
+// r5（DEC-1297 方案 B）：先缓存任职设置权限，站内进 Offer 设置后按 replies 依次应答；用尽后回 fallback。
+// 跳转前一律 200，跳转后到点局部重试前一律 500：开发态 StrictMode 挂载会重复读取，不能消耗 replies。
+type Reply = readonly [status: number, code?: string];
+const ok: Reply = [200];
+const internal: Reply = [500, 'INTERNAL'];
+const accessFailed = '任职设置权限加载失败，部分设置暂不可用。';
+const phases: Record<string, Reply | undefined> = { cache: ok, failing: internal };
+async function cachedSettings(page: Page, replies: Reply[], fallback: () => Reply) {
+  const objectCode = 'TenantBase.EmploymentSettings';
+  const url = `**/objects/${objectCode}`;
+  const state = { requests: 0, phase: 'cache', replies };
+  await page.route('**/offers/dictionaries/refusal-reasons', (r) =>
+    r.fulfill({ json: { items: [{ id: 'r1', name: '测试拒绝原因' }] } }),
+  );
+  await page.route(url, (r) => {
+    state.requests++;
+    const [status, code] = phases[state.phase] ?? state.replies.shift() ?? fallback();
+    if (status === 200) return r.fulfill({ json: { ...offerPermission, objectCode } });
+    return r.fulfill({ status, json: { error: { code } } });
+  });
+  await Promise.all([page.waitForResponse(url), page.goto('/exit-settings')]);
+  state.phase = 'failing';
+  await page.evaluate(() => {
+    history.pushState({ ...history.state, key: 'f650d-r5' }, '', '/offers/settings');
+    window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  });
+  await expect(page.getByText('测试拒绝原因')).toBeVisible();
+  await expect(page.getByText(accessFailed)).toBeVisible();
+  state.phase = 'replies';
+  await page.getByRole('button', named('重新加载')).click();
+  return state;
+}
+const globalCases = [
+  [401, 'UNAUTHENTICATED', 'status', '请选择演示身份或提供会话上下文'],
+  [403, 'TENANT_NOT_MEMBER', 'alert', '加载失败，请稍后重试'],
+  [403, 'TENANT_UNAVAILABLE', 'alert', '加载失败，请稍后重试'],
+  [400, 'TENANT_CONTEXT_REQUIRED', 'alert', '加载失败，请稍后重试'],
+] as const;
+// 与外壳同形：401 为登录态（status），其余为错误态（alert）；目录、旧字典和局部提示一并撤掉。
+async function expectGlobalState(page: Page, role: 'status' | 'alert', text: string) {
+  const workspace = page.locator('.shell-workspace');
+  await expect(workspace.getByRole(role).filter({ hasText: text })).toBeVisible();
+  await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+  await expect(page.getByText('测试拒绝原因')).toHaveCount(0);
+  await expect(page.getByText(accessFailed)).toHaveCount(0);
+}
+// 停在提示页期间不得自动重查；点重试后只重读有限次。
+async function retryBounded(page: Page, state: { requests: number }) {
+  const settled = state.requests;
+  await page.waitForTimeout(800);
+  expect(state.requests).toBe(settled);
+  return async () => {
+    await page.locator('.shell-workspace').getByRole('button', named('重新加载')).click();
+    await expect(page.getByRole('navigation', named('设置目录'))).toBeVisible();
+    await expect(page.getByText('测试拒绝原因')).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(state.requests - settled).toBeGreaterThan(0);
+    expect(state.requests - settled).toBeLessThanOrEqual(2);
+  };
+}
+
+for (const [status, code, role, text] of globalCases)
+  test(`AC-FE-F650d-R5 缓存路径 500 后重试遇 ${code}、其后仍 500，页面显示同外壳的提示，重试恢复且请求有界`, async ({
+    page,
+  }) => {
+    let recovered = false;
+    const state = await cachedSettings(page, [[status, code]], () => (recovered ? ok : internal));
+    await expectGlobalState(page, role, text);
+    const retry = await retryBounded(page, state);
+    recovered = true;
+    await retry();
+  });
+
+test('AC-FE-F650d-R5 缓存路径 500 后重试遇 401、服务端随即恢复 200，不自动连续重查', async ({ page }) => {
+  const state = await cachedSettings(page, [[401, 'UNAUTHENTICATED']], () => ok);
+  await expectGlobalState(page, 'status', '请选择演示身份或提供会话上下文');
+  const retry = await retryBounded(page, state);
+  await retry();
+});
+
+test('AC-FE-F650d 设置权限不足时禁用相应入口，字典返回403不保留上次结果', async ({ page }) => {
+  const url = '**/offers/dictionaries/refusal-reasons';
+  await page.route(url, (r) => r.fulfill({ json: { items: [{ id: 'r1', name: '旧原因' }] } }));
+  await page.goto('/offers/settings');
+  await expect(page.getByText('旧原因')).toBeVisible();
+  await expect(page.getByRole('button', named('材料设置'))).toBeDisabled();
+  await page.getByRole('button', named('Offer模板')).click();
+  await page.route(url, (r) => r.fulfill({ status: 403, json: { error: { message: '私有原因' } } }));
+  await page.getByRole('button', named('Offer拒绝/取消入职原因')).click();
+  const summary = page.getByRole('region', named('设置摘要'));
+  await expect(summary).toContainText('暂无访问权限');
+  await expect(summary).not.toContainText(/旧原因|私有原因|薪酬福利不满意/);
+});
+
+test('AC-FE-F650d 无编辑权隐藏工具栏发送，无Offer查看权隐藏设置入口', async ({ page }) => {
+  await open(page);
+  await view(page, '审批通过');
+  await expect(page.locator('.page-heading')).not.toContainText('发送Offer');
+  await page.route('**/objects/TenantBase.Offer', (r) =>
+    r.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }),
+  );
+  await page.goto('/offers/settings');
+  await expect(page.locator('.offers-page')).toContainText('暂无访问权限');
+  await expect(page.getByRole('link', named('入职设置'))).toHaveCount(0);
+  await expect(page.getByRole('navigation', named('设置目录'))).toHaveCount(0);
+});
+
+test('AC-FE-F650d 发送、重发显示版本且禁用，历史邮件仍可查看', async ({ page }) => {
+  await page.route('**/objects/TenantBase.Offer', (r) =>
+    r.fulfill({ json: { ...offerPermission, dataOperations: { update: true } } }),
+  );
+  await open(page);
+  await page.route('**/offers?view=*', (r) => {
+    const sent = new URL(r.request().url()).searchParams.get('view') === 'sent';
+    const rowActions = sent ? { primary: ['resend'], menu: ['view'] } : { primary: [], menu: ['send', 'view'] };
+    const row = { ...offerRow, status: sent ? 'sent' : 'pending', rowActions };
+    return r.fulfill({ json: listFixture([row]) });
+  });
+  await view(page, '审批通过');
+  await expect(page.getByRole('button', { name: /发送Offer.*v1\.1 提供/ })).toBeDisabled();
+  await expect((await menu(page)).getByRole('menuitem', { name: /发送Offer.*v1\.1 提供/ })).toBeDisabled();
+  await view(page, '已发Offer');
+  await expect(page.getByRole('button', { name: /重发Offer.*v1\.1 提供/ }).first()).toBeDisabled();
+  await expect((await menu(page)).getByRole('menuitem', named('查看Offer邮件'))).toBeEnabled();
 });
 
 test('AC-FE-R2b1-07 入口遵守服务端快照，不能直达绕过', async ({ page }) => {

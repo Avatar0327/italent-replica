@@ -93,10 +93,22 @@ async function offerSnapshot(tx: Tx, ctx: ApprovalContext, id: string): Promise<
 }
 
 const lockOne = async (tx: Tx, ctx: ApprovalContext, id: string) => offerRows(tx, ctx.tenantId, [id], true);
+// DEC-1267：交接只取锁，不读取候选人和薪资字段。等锁后若有漏行，不得在管理员锁内补取。
+async function lockOffers(tx: Tx, ctx: ApprovalContext, ids: readonly string[]) {
+  const locked = rowsOf(
+    await tx.execute(sql`SELECT id FROM offers WHERE tenant_id=${ctx.tenantId}
+    AND id=ANY(${`{${ids.join(',')}}`}::uuid[]) ORDER BY id FOR UPDATE`),
+  );
+  if (locked.length !== new Set(ids).size) throw new AppError('REVISION_CONFLICT', 'Offer 已变化，请刷新后重提');
+}
+
 const settleOne = (outcome: Outcome) => async (tx: Tx, ctx: ApprovalContext, id: string) =>
   settle(tx, ctx, await lockOne(tx, ctx, id), outcome);
 
 export const offerAdapter: BusinessAdapter = {
+  async lockMany(tx, ctx, ids, _options, byType) {
+    if (!byType?.has('offer_batch')) await lockOffers(tx, ctx, ids);
+  },
   async lock(tx, ctx, id) {
     await lockOne(tx, ctx, id);
   },
@@ -218,6 +230,18 @@ function settleBatch(outcome: Outcome, status = BATCH_STATUS[outcome]) {
 }
 
 export const offerBatchAdapter: BusinessAdapter = {
+  async lockMany(tx, ctx, ids, _options, byType) {
+    // 批量单头先按 ID 取齐，再把所有子项与单份审批合为一次升序锁定。
+    const batches = rowsOf<{ offer_ids: string[] }>(
+      await tx.execute(sql`SELECT ARRAY(SELECT i.offer_id FROM offer_batch_approval_items i
+          WHERE i.tenant_id=b.tenant_id AND i.batch_id=b.id) AS offer_ids
+        FROM offer_batch_approvals b WHERE b.tenant_id=${ctx.tenantId}
+          AND b.id=ANY(${`{${ids.join(',')}}`}::uuid[]) ORDER BY b.id FOR UPDATE`),
+    );
+    if (batches.length !== new Set(ids).size || batches.some((batch) => !batch.offer_ids.length))
+      throw new AppError('REVISION_CONFLICT', '批量审批单已变化，请刷新后重提');
+    await lockOffers(tx, ctx, batches.flatMap((batch) => batch.offer_ids).concat(byType?.get('offer') ?? []));
+  },
   async lock(tx, ctx, id) {
     const { offerIds } = await loadBatch(tx, ctx.tenantId, id, true);
     await offerRows(tx, ctx.tenantId, offerIds, true);

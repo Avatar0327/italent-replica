@@ -628,7 +628,7 @@ function registerReadRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const ctx = readCtx(c, deps);
     const page = pageQuery(c);
     const items = await withTenant(deps.db, ctx.tenantId, async (tx) =>
-      listNotifications(tx, ctx.tenantId, ctx.userId, page, await materialNoticeReader(tx, deps, ctx)),
+      listNotifications(tx, ctx, page, await materialNoticeReader(tx, deps, ctx)),
     );
     return c.json({ items, page: page.page, pageSize: page.pageSize });
   });

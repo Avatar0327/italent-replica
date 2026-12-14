@@ -1,6 +1,7 @@
 /** DEC-431① / F-261：按实际事务登记后续任务，保存点不等于提交，消费不能重入原事务的锁。 */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Db } from './client.js';
+import { storageLogCode } from './command-failure.js';
 import type { Tx } from './tenant-context.js';
 
 type Effect = () => Promise<void>;
@@ -132,12 +133,13 @@ async function consume(effects: Map<string, Effect>) {
   const batches = [effects];
   await draining.run(batches, async () => {
     for (let index = 0; index < batches.length; index++)
-      for (const [key, effect] of batches[index]!) {
+      for (const effect of batches[index]!.values()) {
         try {
           await effect();
-        } catch {
+        } catch (error) {
           // 业务与持久任务已经提交。失败留给持久队列回查，不改写已提交命令的结果。
-          console.error(JSON.stringify({ type: 'transaction.after-commit.pending-recovery', key }));
+          const code = storageLogCode(error) ?? 'INTERNAL_ERROR';
+          console.error(JSON.stringify({ type: 'transaction.after-commit.pending-recovery', code }));
         }
       }
   });

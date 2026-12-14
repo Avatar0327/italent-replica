@@ -1,4 +1,4 @@
-import { ORG_DIMENSIONS, type OrgDimension } from '@italent/domain';
+import { type AdminRole, ORG_DIMENSIONS, type OrgDimension } from '@italent/domain';
 import { ApiError, type PageRequest } from '../foundation/client.js';
 import { m } from './messages.js';
 import { m as matrix } from '../approval/matrix/messages.js';
@@ -177,12 +177,14 @@ export interface UserMou {
   name: string;
 }
 export interface AdminRow {
+  revision: number;
+  canRevoke: boolean;
   department?: { id: string; name: string | null } | null;
   id: string;
   userId: string;
   displayName: string;
   email: string;
-  role: string;
+  role: AdminRole;
   mous: UserMou[];
   createdAt: string;
   createdBy: { userId: string; displayName: string } | null;

@@ -1,5 +1,5 @@
 {
-  "id": "bd7a6ddd-d8bd-4255-8fc9-61bcdf5dca58",
+  "id": "1ed5abbc-e5b1-420e-8f96-ebd4f296aabc",
   "prevId": "9f541460-bbfa-4344-bbff-0078e7e0a72b",
   "version": "7",
   "dialect": "postgresql",
@@ -33766,24 +33766,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "issued_account_id": {
-          "name": "issued_account_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "issued_binding_revision": {
-          "name": "issued_binding_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "issued_person_binding": {
-          "name": "issued_person_binding",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -34522,13 +34504,6 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
-        },
-        "binding_revision": {
-          "name": "binding_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "email_locked": {
           "name": "email_locked",
@@ -81356,6 +81331,94 @@
         "auth_sessions_revoke_pair": {
           "name": "auth_sessions_revoke_pair",
           "value": "(\"auth_sessions\".\"revoked_at\" IS NULL) = (\"auth_sessions\".\"revoke_reason\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.job_failure_counts": {
+      "name": "job_failure_counts",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "job": {
+          "name": "job",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "count": {
+          "name": "count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "job_failure_counts_tenant_id_tenants_id_fk": {
+          "name": "job_failure_counts_tenant_id_tenants_id_fk",
+          "tableFrom": "job_failure_counts",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "job_failure_counts_tenant_id_job_pk": {
+          "name": "job_failure_counts_tenant_id_job_pk",
+          "columns": [
+            "tenant_id",
+            "job"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "job_failure_counts_valid": {
+          "name": "job_failure_counts_valid",
+          "value": "\"job_failure_counts\".\"count\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.platform_job_failure_counts": {
+      "name": "platform_job_failure_counts",
+      "schema": "",
+      "columns": {
+        "job": {
+          "name": "job",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "count": {
+          "name": "count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "platform_job_failure_counts_valid": {
+          "name": "platform_job_failure_counts_valid",
+          "value": "\"platform_job_failure_counts\".\"count\" >= 0"
         }
       },
       "isRLSEnabled": false

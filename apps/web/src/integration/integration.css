@@ -1,0 +1,8 @@
+.integration-views {
+  margin: 0;
+}
+.integration-views strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+}
