@@ -357,8 +357,8 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
 
     // 同一槽里两个实例的成功与失败交错到达（P2-2d）：本槽首次真实失败必须登记 1 次，同槽成功不得清零已登记的失败
     describe.each([
-      { path: '租户续页', days: ['08', '09', '10'] },
-      { path: '平台扫描', days: ['11', '12', '13'] },
+      { path: '租户续页', days: ['08', '09', '10', '11', '12'] },
+      { path: '平台扫描', days: ['16', '17', '18', '19', '20'] },
     ])('$path 同槽成功与失败交错', ({ path, days }) => {
       const platform = path === '平台扫描';
       const who = () => (platform ? null : tenants[1]!);
@@ -447,6 +447,48 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
         await Promise.all(both);
         expect(jobLines(log, who())).toEqual([['error', 1]]);
         expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
+      });
+
+      // 槽 5、6 连续失败，已有计数 2（阈值 3）；槽 7 的成功与失败交错到达，结果都须是计数 3、alert 1 次（DEC-1310）
+      const twice = async (day: string) => {
+        const log = await fresh(day);
+        for (const n of [5, 6]) {
+          const open = gate();
+          open.open();
+          await instance(day, n, open.opened).stop();
+        }
+        expect(jobLines(log, who())).toEqual([
+          ['error', 1],
+          ['error', 2],
+        ]);
+        return log;
+      };
+      const three = [
+        ['error', 1],
+        ['error', 2],
+        ['error', 3],
+        ['alert', 3],
+      ];
+
+      it('已有计数 2：槽 7 成功先到、失败后到，计数接着加到 3，alert 恰 1 条', async () => {
+        const day = days[3]!;
+        const log = await twice(day);
+        const hold = gate();
+        const failingStopped = instance(day, 7, hold.opened).stop();
+        await instance(day, 7, null).stop(); // 同槽另一实例先登记成功
+        hold.open();
+        await failingStopped;
+        expect(jobLines(log, who())).toEqual(three);
+      });
+
+      it('已有计数 2：槽 7 失败先到、成功后到，计数 3，alert 恰 1 条', async () => {
+        const day = days[4]!;
+        const log = await twice(day);
+        const hold = gate();
+        hold.open();
+        await instance(day, 7, hold.opened).stop();
+        await instance(day, 7, null).stop();
+        expect(jobLines(log, who())).toEqual(three);
       });
     });
   });
