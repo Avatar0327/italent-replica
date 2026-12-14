@@ -21,24 +21,58 @@ const host = document.createElement('div');
 let root: Root;
 const base = '/api/tenant/onboarding/integration';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [planA, planB, taskOpen, taskDone, taskLater] = [uuid(1), uuid(2), uuid(11), uuid(12), uuid(13)];
+// 命令存储是模块级的（关闭重开仍锁定）：拒权用例留下的冲突 / 未知锁在 planC、planD 上，不波及其它用例。
+const [planA, planB, planA2, planC, planD] = [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)];
+const [taskOpen, taskDone, taskLater] = [uuid(11), uuid(12), uuid(13)];
 const task = (id: string, name: string, status: string, revision: number, availableActions: string[] = []) => ({
   ...{ id, revision, name, status, availableActions, stageKey: 'stage-a', stageName: '合成入职当天' },
   ...{ startOn: '2026-03-01', dueOn: '2026-03-02', completedAt: null },
 });
 // 形状照 GET /plans/:id：projectPlanDetail + 员工显示 + 计划级 / 任务级 availableActions（integration-views-routes.ts）。
-const detail = (extra: object = {}) => ({
-  ...{ id: planA, revision: 3, cycleId: uuid(21), schemeId: uuid(22), name: { 'zh-CN': '合成方案甲' } },
-  ...{ status: 'active', startOn: '2026-03-01', attempt: 1, snapshot: { stages: [] }, history: [] },
-  ...{ employeeName: '合成员工甲', employeeCode: 'ZZ01', availableActions: ['terminate', 'syncTaskText'] },
-  tasks: [
-    task(taskOpen, '合成开通邮箱', 'open', 2, ['remind']),
-    task(taskDone, '合成领取工牌', 'completed', 5),
-    task(taskLater, '合成首月面谈', 'scheduled', 1),
+// 状态关系照后端：history 为同员工各轮（最新在前），终止一并结束未完成任务，重新发起沿用原方案快照。
+const detail = (extra: Record<string, unknown> = {}) => {
+  const { id = planA, status = 'active', attempt = 1 } = extra;
+  const live = status === 'active';
+  return {
+    ...{ id, revision: 3, cycleId: uuid(21), schemeId: uuid(22), name: { 'zh-CN': '合成方案甲' } },
+    ...{ status, startOn: '2026-03-01', attempt, snapshot: { stages: [] }, history: [{ id, attempt, status }] },
+    ...{
+      employeeName: '合成员工甲',
+      employeeCode: 'ZZ01',
+      availableActions: live ? ['terminate', 'syncTaskText'] : ['restart'],
+    },
+    tasks: [
+      task(taskOpen, '合成开通邮箱', live ? 'open' : 'terminated', 2, live ? ['remind'] : []),
+      task(taskDone, '合成领取工牌', 'completed', 5),
+      task(taskLater, '合成首月面谈', live ? 'scheduled' : 'terminated', 1),
+    ],
+    ...extra,
+  };
+};
+const restarted = detail({
+  ...{ id: planA2, revision: 1, attempt: 2 },
+  history: [
+    { id: planA2, attempt: 2, status: 'active' },
+    { id: planA, attempt: 1, status: 'terminated' },
   ],
-  ...extra,
 });
-const row = { id: planA, revision: 3, employeeName: '合成员工甲', status: 'active' };
+const other = detail({ id: planB, employeeName: '合成员工乙', employeeCode: 'ZZ02' });
+const row = (id = planA, status = 'active', employeeName = '合成员工甲') => ({ id, revision: 3, employeeName, status });
+const initiated = '/views/initiated?page=1&pageSize=15';
+const list = (...rows: object[]) => Response.json({ items: rows, total: rows.length });
+/** 延后到测试放行才返回的响应：模拟请求未返回期间用户关闭 / 换看详情。 */
+function later() {
+  let resolve!: (reply: Response) => void;
+  const reply = new Promise<Response>((done) => (resolve = done));
+  return {
+    reply: () => reply,
+    release: (value: Response) =>
+      act(async () => {
+        resolve(value);
+        await new Promise((done) => setTimeout(done, 0));
+      }),
+  };
+}
 // 断网按函数延后到请求时才拒绝，避免预置时就成了未处理的拒绝。
 type Reply = Response | Promise<Response> | (() => Promise<Response>);
 interface Sent {
@@ -48,7 +82,7 @@ interface Sent {
   ifMatch: string | null;
   body: unknown;
 }
-async function openPage(replies: Record<string, Reply[]>) {
+async function openPage(replies: Record<string, Reply[]>, entry = '/integration') {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   const sent: Sent[] = [];
@@ -68,15 +102,14 @@ async function openPage(replies: Record<string, Reply[]>) {
     const method = init?.method ?? 'GET';
     sent.push({ path, method, key: headers.get('idempotency-key'), ifMatch: headers.get('if-match'), body });
     if (path === '/views' && !replies[path]?.length) return Response.json({ counts: { initiated: 1 } });
-    if (path === '/views/initiated?page=1&pageSize=15' && !replies[path]?.length)
-      return Response.json({ items: [row], total: 1 });
+    if (path === initiated && !replies[path]?.length) return list(row());
     const reply = replies[path]?.shift();
     if (!reply) throw new Error(`未预置响应：${method} ${path}`);
     return typeof reply === 'function' ? reply() : reply;
   });
   document.body.append(host);
   root = createRoot(host);
-  const router = h(MemoryRouter, { initialEntries: ['/integration'], children: h(AppPages) });
+  const router = h(MemoryRouter, { initialEntries: [entry], children: h(AppPages) });
   await act(async () =>
     root.render(h(SessionProvider, { session, children: h(PermissionsProvider, { children: router }) })),
   );
@@ -99,8 +132,8 @@ const buttons = (label: string) =>
 const press = (label: string) => act(async () => buttons(label)[0]!.click());
 const confirmPop = () =>
   act(async () => document.querySelector<HTMLButtonElement>('.ant-popconfirm .ant-btn-primary')!.click());
-const openPlan = () =>
-  act(async () => [...host.querySelectorAll<HTMLElement>('button')].find((n) => text(n) === '合成员工甲')!.click());
+const openPlan = (name = '合成员工甲') =>
+  act(async () => [...host.querySelectorAll<HTMLElement>('button')].find((n) => text(n) === name)!.click());
 const close = () => act(async () => document.querySelector<HTMLElement>('.detail-drawer .ant-drawer-close')!.click());
 const posts = (sent: Sent[]) => sent.filter((each) => each.method === 'POST');
 const views = (sent: Sent[]) => sent.filter((each) => each.path === '/views').length;
@@ -129,13 +162,11 @@ it('AC-FE-F651D 负例：没有 availableActions（含被裁剪）时不显示�
   expect(heads).not.toContain('操作');
 });
 
-it('AC-FE-F651D 终止须二次确认；确认后带 If-Match 提交，成功后重读详情与视图计数', async () => {
+it('AC-FE-F651D 终止须二次确认；确认后带 If-Match 提交，成功后重读详情、视图计数与当前列表', async () => {
   const sent = await openPage({
-    [`/plans/${planA}`]: [
-      Response.json(detail()),
-      Response.json(detail({ revision: 4, status: 'terminated', availableActions: ['restart'] })),
-    ],
+    [`/plans/${planA}`]: [Response.json(detail()), Response.json(detail({ revision: 4, status: 'terminated' }))],
     [`/plans/${planA}/terminate`]: [Response.json({ id: planA, revision: 4, status: 'terminated' })],
+    [initiated]: [list(row()), list(row(planA, 'terminated'))],
   });
   await openPlan();
   const counted = views(sent);
@@ -150,6 +181,11 @@ it('AC-FE-F651D 终止须二次确认；确认后带 If-Match 提交，成功后
   expect(drawer()).toContain('已终止');
   expect(buttons('终止')).toHaveLength(0);
   expect(buttons('重新发起')).toHaveLength(1);
+  // P2-3：列表按原页码同步重读，关闭抽屉后行状态已是已终止。
+  expect(sent.filter((each) => each.path === initiated)).toHaveLength(2);
+  await close();
+  expect(text(host)).toContain('已终止');
+  expect(text(host)).not.toContain('进行中');
 });
 
 it('AC-FE-F651D 同步任务文本只带未结束任务的 id 与版本，成功后重读详情与计数', async () => {
@@ -176,21 +212,44 @@ it('AC-FE-F651D 同步任务文本只带未结束任务的 id 与版本，成功
   expect(views(sent)).toBe(counted + 1);
 });
 
-it('AC-FE-F651D 重新发起成功后打开新计划详情并重读计数', async () => {
-  const terminated = detail({ status: 'terminated', availableActions: ['restart'] });
-  const fresh = detail({ id: planB, revision: 1, attempt: 2, name: { 'zh-CN': '合成方案乙' } });
+it('AC-FE-F651D 重新发起成功后打开新计划详情、重读计数与列表；关闭后再点该行进入新计划', async () => {
   const sent = await openPage({
-    [`/plans/${planA}`]: [Response.json(terminated)],
-    [`/plans/${planA}/restart`]: [Response.json({ id: planB, revision: 1, status: 'active' })],
-    [`/plans/${planB}`]: [Response.json(fresh)],
+    [`/plans/${planA}`]: [Response.json(detail({ status: 'terminated' }))],
+    [`/plans/${planA}/restart`]: [Response.json({ id: planA2, revision: 1, status: 'active' })],
+    [`/plans/${planA2}`]: [Response.json(restarted), Response.json(restarted)],
+    [initiated]: [list(row(planA, 'terminated')), list(row(planA2))],
   });
   await openPlan();
   const counted = views(sent);
   await press('重新发起');
   expect(posts(sent)).toEqual([expect.objectContaining({ path: `/plans/${planA}/restart`, ifMatch: '3', body: {} })]);
-  expect(plans(sent, planB)).toBe(1);
+  expect(plans(sent, planA2)).toBe(1);
   expect(views(sent)).toBe(counted + 1);
-  expect(drawer()).toContain('合成方案乙');
+  expect(drawer()).toContain('进行中');
+  expect(buttons('终止')).toHaveLength(1);
+  await close();
+  await openPlan();
+  expect(plans(sent, planA2)).toBe(2);
+  expect(plans(sent, planA)).toBe(1);
+});
+
+it('AC-FE-F651D 从过期未完成任务进入，终止后列表同步重读，已结束的任务行移除', async () => {
+  const overdue = '/views/overdue?page=1&pageSize=15';
+  const due = { planId: planA, employeeName: '合成员工甲', name: '合成开通邮箱', dueOn: '2026-03-02' };
+  await openPage(
+    {
+      [`/plans/${planA}`]: [Response.json(detail()), Response.json(detail({ revision: 4, status: 'terminated' }))],
+      [`/plans/${planA}/terminate`]: [Response.json({ id: planA, revision: 4, status: 'terminated' })],
+      [overdue]: [list(due), list()],
+    },
+    '/integration?view=overdue',
+  );
+  expect(text(host)).toContain('合成开通邮箱');
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  await close();
+  expect(text(host)).not.toContain('合成开通邮箱');
 });
 
 it('AC-FE-F651D 催办按任务版本提交，回执版本不变也算成功，并重读详情与计数', async () => {
@@ -213,7 +272,7 @@ it('AC-FE-F651D 409 版本冲突提示重读最新版本，核对后按最新版
     [`/plans/${planA}`]: [
       Response.json(detail()),
       Response.json(detail({ revision: 5 })),
-      Response.json(detail({ revision: 6, status: 'terminated', availableActions: [] })),
+      Response.json(detail({ revision: 6, status: 'terminated' })),
     ],
     [`/plans/${planA}/terminate`]: [
       Response.json(conflict, { status: 409 }),
@@ -258,7 +317,7 @@ it('AC-FE-F651D 结果未知时锁定并给“查询结果”，关闭重开不�
     [`/plans/${planA}`]: [
       Response.json(detail()),
       Response.json(detail()),
-      Response.json(detail({ revision: 4, status: 'terminated', availableActions: [] })),
+      Response.json(detail({ revision: 4, status: 'terminated' })),
     ],
     [`/plans/${planA}/terminate`]: [() => Promise.reject(new TypeError('合成断网'))],
   });
@@ -283,4 +342,88 @@ it('AC-FE-F651D 结果未知时锁定并给“查询结果”，关闭重开不�
   expect(posts(sent)).toHaveLength(1);
   expect(views(sent)).toBe(counted + 1);
   expect(drawer()).toContain('已终止');
+});
+
+/** DEC-1278：旧详情、任务与动作入口都清掉，只剩通用状态，不回显服务端明细。 */
+function cleared(state: string) {
+  expect(drawer()).toContain(state.replace(/\s/g, ''));
+  expect(document.body.textContent).not.toMatch(/合成拒绝明细|合成开通邮箱|合成方案甲|ZZ01/);
+  for (const label of ['终止', '同步任务文本', '催办', kernel.reload, kernel.original])
+    expect(buttons(label.replace(/\s/g, ''))).toHaveLength(0);
+}
+const refusal = (status: number, code: string) =>
+  Response.json({ error: { code, message: '合成拒绝明细' } }, { status });
+
+it('AC-FE-F651D 版本冲突后「重读最新版本」遇 403：清掉旧详情与动作入口，显示通用状态并重读计数', async () => {
+  const conflict = { error: { code: 'REVISION_CONFLICT', message: '合成冲突' } };
+  const sent = await openPage({
+    [`/plans/${planC}`]: [Response.json(detail({ id: planC })), refusal(403, 'FORBIDDEN')],
+    [`/plans/${planC}/terminate`]: [Response.json(conflict, { status: 409 })],
+    [initiated]: [list(row(planC))],
+  });
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  const counted = views(sent);
+  await press(kernel.reload);
+  cleared(ui.denied);
+  expect(views(sent)).toBe(counted + 1);
+});
+
+it('AC-FE-F651D 结果未知时「回查原单」遇 404：清掉旧详情与动作入口，显示通用状态并重读计数', async () => {
+  const sent = await openPage({
+    [`/plans/${planD}`]: [Response.json(detail({ id: planD })), refusal(404, 'NOT_FOUND')],
+    [`/plans/${planD}/terminate`]: [() => Promise.reject(new TypeError('合成断网'))],
+    [initiated]: [list(row(planD))],
+  });
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  const counted = views(sent);
+  await press(kernel.original);
+  cleared(ui.missing);
+  expect(views(sent)).toBe(counted + 1);
+});
+
+for (const switched of [false, true])
+  it(`AC-FE-F651D 重新发起回执迟到时已${switched ? '换看员工乙' : '关闭抽屉'}：不抢占当前抽屉，仍重读计数`, async () => {
+    const receipt = later();
+    const sent = await openPage({
+      [`/plans/${planA}`]: [Response.json(detail({ status: 'terminated' }))],
+      [`/plans/${planA}/restart`]: [receipt.reply],
+      [`/plans/${planB}`]: [Response.json(other)],
+      [initiated]: [list(row(planA, 'terminated'), row(planB, 'active', '合成员工乙'))],
+    });
+    await openPlan();
+    await press('重新发起');
+    await close();
+    if (switched) await openPlan('合成员工乙');
+    const counted = views(sent);
+    await receipt.release(Response.json({ id: planA2, revision: 1, status: 'active' }));
+    expect(plans(sent, planA2)).toBe(0);
+    expect(views(sent)).toBe(counted + 1);
+    if (switched) expect(drawer()).toContain('合成员工乙');
+    else expect(document.querySelector('.ant-drawer-open')).toBeNull();
+  });
+
+it('AC-FE-F651D 终止期间关闭并重开同一计划：回执到达后新抽屉重读，显示已终止', async () => {
+  const receipt = later();
+  const sent = await openPage({
+    [`/plans/${planA}`]: [
+      Response.json(detail()),
+      Response.json(detail()),
+      Response.json(detail({ revision: 4, status: 'terminated' })),
+    ],
+    [`/plans/${planA}/terminate`]: [receipt.reply],
+  });
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  await close();
+  await openPlan();
+  expect(drawer()).toContain('进行中');
+  await receipt.release(Response.json({ id: planA, revision: 4, status: 'terminated' }));
+  expect(plans(sent)).toBe(3);
+  expect(drawer()).toContain('已终止');
+  expect(buttons('重新发起')).toHaveLength(1);
 });
