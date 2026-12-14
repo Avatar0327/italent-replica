@@ -1,9 +1,11 @@
 // 甲-6a③-2：密钥全盘点（代码 ⇄ 部署手册 §6.5 对账）与完整轮换 / 退役流程。密钥全部是测试内临时生成的假值。
+import './support/key-env-guard.js'; // 必须第一个导入：监测先于被测模块就位
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openBackup, sealBackup, type TenantBackup } from '@italent/db';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetKeyEnv, restoreEnv, setKeyEnv, violations } from './support/key-env-guard.js';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
 import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secret-box.js';
@@ -103,6 +105,19 @@ describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
     expect(snippets.flatMap(secretNamesInSource).sort()).toEqual(['A_SECRET', 'B_KEY', 'C_KEY', 'D_HMAC', 'E_TOKEN']);
   });
 
+  it("普通方括号读取 env['X'] 也认（负例），credential-config 三个名字由代码收集直接命中", () => {
+    expect(secretNamesInSource(`env['F_KEY'] + env["G_SECRET"]`)).toEqual(['F_KEY', 'G_SECRET']);
+    const found = secretNamesInSource(
+      readFileSync(join(root, 'apps/api/src/modules/survey360/credential-config.ts'), 'utf8'),
+    );
+    for (const name of [
+      'SURVEY360_CREDENTIAL_KEYS_RETIRED',
+      'SURVEY360_CREDENTIAL_KEYS_COMPROMISED',
+      'SURVEY360_OUTBOX_KEY_CURRENT',
+    ])
+      expect(found, name).toContain(name);
+  });
+
   const sub = (id: string) => new RegExp(`^### ${id}[\\s\\S]*?(?=^###? |(?![\\s\\S]))`, 'm').exec(section)?.[0] ?? '';
 
   const cell = (key: string) =>
@@ -111,7 +126,7 @@ describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
       ?.join('') ?? '';
   // 重置 = 撤销旧码并签发新码（AC-EN-BE16-10-codes 覆盖）；CLI 不能重封原快照；outbox 三类事件；确认令牌只影响再次提交者
   it.each([
-    ['6\\.5\\.1', ['撤销旧码并签发新码', '暂停签发和重置'], '重置即用新密钥重新封存'],
+    ['6\\.5\\.1', ['撤销旧码并签发新码', '暂停签发和重置', '旧主新备用'], '没有“只读、不签发”的阶段'],
     ['6\\.5\\.2', ['不能重封原时点', '保留期'], '重新导出后'],
     ['6\\.5\\.3', ['作答邀请', '确认邀请', 'survey360.report_forward'], '待发邀请都已发送'],
   ])('§%s 的口径：必写 %j，不得写“%s”', (id, must, forbidden) => {
@@ -129,32 +144,16 @@ describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
 const fakeKey = () => randomBytes(32);
 const text = (key: Buffer) => key.toString('base64');
 
-// 不读、不写回运行环境里已有的密钥：原 env 只留引用并套一层记录；密钥用例在干净 env 里跑，收尾只换回引用。
-const originalEnv = process.env;
-const touched: string[] = [];
-const watch = (k: string | symbol) => (secret.test(String(k)) ? touched.push(String(k)) : 0);
-const recorded = new Proxy(originalEnv, {
-  get: (t, k, r) => (watch(k), Reflect.get(t, k, r)),
-  set: (t, k, v, r) => (watch(k), Reflect.set(t, k, v, r)),
-  deleteProperty: (t, k) => (watch(k), Reflect.deleteProperty(t, k)),
-});
-let clean: NodeJS.ProcessEnv = {};
-process.env = recorded;
-beforeEach(() => {
-  clean = { NODE_ENV: 'production' };
-  process.env = clean;
-});
-afterEach(() => {
-  process.env = recorded;
-});
+// 不读、不写回运行环境里已有的密钥：监测在 support/key-env-guard 里先于被测模块安装，整个文件生命周期有效。
+beforeEach(() => resetKeyEnv(true));
+afterEach(() => resetKeyEnv(false));
 afterAll(() => {
-  process.env = originalEnv;
-  expect(touched, '收尾阶段也没有碰原环境里的密钥类变量').toEqual([]);
+  restoreEnv();
+  expect(violations, '收集、用例与清理阶段都没碰原环境里的密钥类变量').toEqual([]);
 });
 const setKeys = (current: Buffer, previous?: Buffer) => {
-  clean.ONBOARDING_CODE_KEY = text(current);
-  if (previous) clean.ONBOARDING_CODE_KEY_PREVIOUS = text(previous);
-  else delete clean.ONBOARDING_CODE_KEY_PREVIOUS;
+  setKeyEnv('ONBOARDING_CODE_KEY', text(current));
+  setKeyEnv('ONBOARDING_CODE_KEY_PREVIOUS', previous && text(previous));
 };
 
 describe('AC-SEC-jia6a3-key-inventory 入职公共码：新旧并存与退役', () => {
@@ -247,7 +246,14 @@ describe('AC-SEC-jia6a3-key-inventory 邀请 outbox：全部事件共用密钥�
 });
 
 describe('AC-SEC-jia6a3-key-inventory 测试没有碰运行环境里的密钥', () => {
-  it('收集与收尾阶段没有读写过原环境里任何密钥类变量', () => {
-    expect(touched).toEqual([]);
+  it('监测有效：测试文件自己读写密钥类变量会被记下（对照），其余时候为空', () => {
+    expect(violations).toEqual([]);
+    void process.env.ZZ_PROBE_KEY;
+    process.env.ZZ_PROBE_KEY = 'x';
+    expect(violations).toEqual(['get ZZ_PROBE_KEY', 'set ZZ_PROBE_KEY']);
+    const seen = process.env.ZZ_PROBE_KEY; // 覆盖层内，不落到真实环境
+    expect(violations).toHaveLength(3);
+    violations.length = 0;
+    expect(seen).toBe('x');
   });
 });
