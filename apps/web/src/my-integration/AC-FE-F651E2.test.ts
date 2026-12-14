@@ -335,7 +335,7 @@ it('P2-4 结果未知后重开时缺办理按钮、表单写权或 update：不�
     [{ ...full, buttons: [] }, ids[14]!],
     [{ ...full, editable: [] }, ids[15]!],
     [{ ...full, update: false }, ids[16]!],
-  ] as const) {
+  ] as [typeof full, string][]) {
     const first = await visit(full, id, [delegated(id)], [lost]);
     await click('详情');
     await type('合成意见');
