@@ -55,7 +55,27 @@ it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全�
   expect(isExpectedFailureLine([line, new Error(sample)])).toBe(false);
   expect(isExpectedFailureLine([line, sample])).toBe(false);
   expect(isExpectedFailureLine([sample])).toBe(false);
+  // 原始字符串必须与 JSON.stringify(预期行) 逐字相同：重复字段、多行格式化 JSON 都不能靠解析后相等混过去
+  const duplicated = line.replace('{"level":"error",', `{"level":"${sample}","level":"error",`);
+  expect(isExpectedFailureLine([duplicated])).toBe(false);
+  expect(isExpectedFailureLine([JSON.stringify(expectedFailureLine, null, 2)])).toBe(false);
 });
+
+it('AC-AUD-F653：定时生效调度器只放行一条结构化行，连续两条合法行的第二条按普通日志校验而被拒', () => {
+  const line = JSON.stringify(expectedFailureLine);
+  expect(onlyControlledLogs([[line]], true)).toBe(true);
+  expect(onlyControlledLogs([[line], ['42501']], true)).toBe(true);
+  expect(onlyControlledLogs([[line], [line]], true)).toBe(false);
+  expect(onlyControlledLogs([[line]], false)).toBe(false);
+  expect(onlyControlledLogs([['42501']], true)).toBe(false); // 定时生效调度器必须恰好有一条
+});
+
+// 放行（定时生效调度器恰好一条结构化行）之后，其余调用必须逐条等于 ['42501']
+function onlyControlledLogs(calls: unknown[][], activation: boolean): boolean {
+  const index = activation ? calls.findIndex(isExpectedFailureLine) : -1;
+  if (activation && index < 0) return false;
+  return calls.filter((_, i) => i !== index).every((args) => args.length === 1 && args[0] === '42501');
+}
 
 const schedulers = [
   startAuditRetentionScheduler,
@@ -78,10 +98,9 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await start(broken(failure)).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
-    // 只有定时生效调度器（DEC-1259 失败告警）允许额外一行结构化 job.failure：单参数、字段与取值完全匹配；
+    // 只有定时生效调度器（DEC-1259 失败告警）允许恰好一条结构化 job.failure：单参数、原始字符串逐字匹配；
     // 其余调度器和其余日志一律只许 ['42501']
-    const allowed = start === startEmploymentActivationScheduler ? isExpectedFailureLine : () => false;
-    for (const args of log.mock.calls.filter((call) => !allowed(call))) expect(args).toEqual(['42501']);
+    expect(onlyControlledLogs(log.mock.calls, start === startEmploymentActivationScheduler)).toBe(true);
   },
 );
 

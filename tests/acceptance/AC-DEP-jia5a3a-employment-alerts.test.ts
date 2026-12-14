@@ -1,13 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { createTenant, runPlatformCommand } from '@italent/db';
+import { createTenant, type Db, platformCommandLedger, runPlatformCommand } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../apps/api/src/errors.js';
 import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
 import {
   startEmploymentActivationScheduler,
   runEmploymentActivations,
   type EmploymentActivationRun,
 } from '../../apps/api/src/modules/employment/activation-scheduler.js';
+
+// 让指定租户的“指定日期转交”这一步抛出带登记错误码的异常，真实的 runEmploymentActivations 会把它记进该租户的 run 结果
+const dutyFault = vi.hoisted(() => ({ tenantId: null as string | null }));
+vi.mock('../../apps/api/src/modules/duty-transfer/scheduler.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../apps/api/src/modules/duty-transfer/scheduler.js')>();
+  return {
+    ...original,
+    runDueMenuDutyTransfers: (...args: Parameters<typeof original.runDueMenuDutyTransfers>) => {
+      if (args[1].id === dutyFault.tenantId) throw new AppError('SERVICE_UNAVAILABLE', '合成转交故障');
+      return original.runDueMenuDutyTransfers(...args);
+    },
+  };
+});
 
 const testDb = useTestDb();
 const clock = () => new Date('2026-12-01T00:00:00Z');
@@ -20,7 +34,7 @@ beforeEach(async () => {
     tenants.push((await createTenant(testDb().db, { code: randomUUID(), name: '告警租户' }, meta)).id);
   }
 });
-afterEach(() => (vi.restoreAllMocks(), vi.unstubAllEnvs()));
+afterEach(() => (vi.restoreAllMocks(), vi.unstubAllEnvs(), (dutyFault.tenantId = null)));
 
 const run = (tenantId: string, over: Partial<EmploymentActivationRun> = {}): EmploymentActivationRun => ({
   tenantId,
@@ -154,6 +168,112 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
       const mine = records(log).filter((r) => r.job === 'employment.activation');
       expect(mine.filter((r) => r.level === 'alert').map((r) => [r.tenantId, r.count])).toEqual([[b, 3]]);
       expect(mine.filter((r) => r.level === 'error').map((r) => r.count)).toEqual([1, 2, 3]);
+    });
+  });
+
+  describe('同一时间槽按（任务、槽、租户）原子登记，不靠对象身份', () => {
+    const at = (day: string) => new Date(`2026-12-${day}T00:00:00Z`); // 台账全库共用，每个用例换一天的槽
+    const start = (db: Db, when: Date) =>
+      startEmploymentActivationScheduler(db, {
+        intervalMs: 60_000,
+        clock: () => when,
+        onError: () => {},
+        monitor: createJobFailureMonitor(testDb().db),
+      });
+    const mineOf = (log: { mock: { calls: unknown[][] } }, b: string) =>
+      records(log)
+        .filter((r) => r.job === 'employment.activation' && r.tenantId === b)
+        .map((r) => [r.level, r.count]);
+    // 只让台账登记那次事务“提交成功但确认丢失”：命令执行器回查时读到的是本实例刚提交的结果
+    const lostConfirmation = (real: Db) =>
+      new Proxy(real, {
+        get(target, prop) {
+          if (prop !== 'transaction') return Reflect.get(target, prop, target);
+          return async (fn: (tx: unknown) => Promise<unknown>, config?: unknown) => {
+            let ledger = false;
+            const result = await target.transaction((tx) => {
+              const spy = new Proxy(tx, {
+                get(inner, key) {
+                  if (key !== 'insert') return Reflect.get(inner, key, inner);
+                  return (table: unknown) => (
+                    (ledger ||= table === platformCommandLedger),
+                    inner.insert(table as never)
+                  );
+                },
+              });
+              return fn(spy);
+            }, config as never);
+            if (ledger) throw Object.assign(new Error('连接断开，提交确认丢失'), { code: '08006' });
+            return result;
+          };
+        },
+      });
+    // 租户 b 的所有租户事务抛错：续页在登记续页台账之前就失败
+    const tenantDown = (real: Db, b: string) =>
+      new Proxy(real, {
+        get(target, prop) {
+          if (prop !== 'transaction') return Reflect.get(target, prop, target);
+          return (fn: (tx: unknown) => Promise<unknown>, config?: unknown) =>
+            target.transaction((tx) => {
+              const guard = new Proxy(tx, {
+                get(inner, key) {
+                  if (key !== 'execute') return Reflect.get(inner, key, inner);
+                  return (query: unknown, ...rest: unknown[]) => {
+                    const text = JSON.stringify(query);
+                    if (text.includes('app.tenant_id') && text.includes(b))
+                      throw new AppError('SERVICE_UNAVAILABLE', '合成故障');
+                    return (inner.execute as (...args: unknown[]) => unknown)(query, ...rest);
+                  };
+                },
+              });
+              return fn(guard);
+            }, config as never);
+        },
+      });
+
+    it('首跑提交成功但确认丢失、回查命中自己刚提交的结果：租户 b 仍计 1 次，后续重放不再累计', async () => {
+      const b = tenants[1]!;
+      dutyFault.tenantId = b;
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await start(lostConfirmation(testDb().db), at('03')).stop();
+      expect(mineOf(log, b)).toEqual([['error', 1]]);
+      for (let i = 0; i < 2; i++) await start(testDb().db, at('03')).stop();
+      expect(mineOf(log, b)).toEqual([['error', 1]]);
+    });
+
+    it('首页成功重放、续页持续抛错：三个实例串行，租户 b 只计 1 次且无 alert', async () => {
+      const [a, b, c] = tenants as [string, string, string];
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const when = at('04');
+      const slot = Math.floor(when.getTime() / 60_000) * 60_000;
+      await runPlatformCommand(
+        testDb().db,
+        { actorUserId: null, commandId: `emp-act:${slot}` },
+        'employment.activation.run',
+        { tenantId: null, cursor: null, limit: 200 },
+        async () => ({ runs: [run(a), run(b, { nextCursor: randomUUID() }), run(c)] }),
+      );
+      for (let i = 0; i < 3; i++) await start(tenantDown(testDb().db, b), when).stop();
+      expect(mineOf(log, b)).toEqual([['error', 1]]);
+      expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
+    });
+
+    it('首页成功重放、续页持续抛错：三个实例并发，租户 b 只计 1 次且无 alert', async () => {
+      const [a, b, c] = tenants as [string, string, string];
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const when = at('05');
+      const slot = Math.floor(when.getTime() / 60_000) * 60_000;
+      await runPlatformCommand(
+        testDb().db,
+        { actorUserId: null, commandId: `emp-act:${slot}` },
+        'employment.activation.run',
+        { tenantId: null, cursor: null, limit: 200 },
+        async () => ({ runs: [run(a), run(b, { nextCursor: randomUUID() }), run(c)] }),
+      );
+      const instances = [0, 1, 2].map(() => start(tenantDown(testDb().db, b), when));
+      await Promise.all(instances.map((scheduler) => scheduler.stop()));
+      expect(mineOf(log, b)).toEqual([['error', 1]]);
+      expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
     });
   });
 
