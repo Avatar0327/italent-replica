@@ -10,7 +10,7 @@ import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 
-describe('F-650a2 新建 Offer：部门移出数据范围后的服务端护栏', () => {
+describe('AC-OF-F650a2 新建 Offer：部门移出数据范围后的服务端护栏', () => {
   it('旧部门 + 新命令 ID 再提交：404 拒绝，不新增 Offer；换成范围内部门同一载荷可建', async () => {
     const w = await offerRealWorld(testDb().db, 'f650a2-dept-scope');
     const dept = await w.seeder.request('POST', '/api/tenant/org/organizations', {
