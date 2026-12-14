@@ -188,3 +188,16 @@ it('AC-FE-F651B 视图连续切换时旧视图迟到响应不回显，挂起期�
   expect(host.textContent).toContain('合成即将到期任务');
   expect(host.textContent).not.toMatch(/合成迟到任务|合成已发起行/);
 });
+
+it('AC-FE-F651B 计数读取失败（非 403）时在卡片位置提示，重试后出现视图入口', async () => {
+  const failed = { error: { code: 'INTERNAL', message: '合成计数失败' } };
+  const requests = await openPage({
+    '/views': [Response.json(failed, { status: 503 }), counts(allCounts)],
+    [view('initiated')]: [Response.json({ items: [], total: 0 })],
+  });
+  expect(cards()).toEqual([]);
+  expect(host.textContent).toContain(ui.failed);
+  await click(ui.retry);
+  expect(requests.filter((path) => path === '/views')).toHaveLength(2);
+  expect(cards()).toEqual(['已发起员工7', '即将到期任务6', '过期未完成任务5', '全部任务9', '未发起员工8']);
+});
