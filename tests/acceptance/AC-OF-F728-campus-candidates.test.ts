@@ -14,13 +14,9 @@ import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 const PATH = '/campus-candidates';
+const ORDER = sql`SELECT id FROM offers ORDER BY created_at DESC, id DESC`;
 
-interface Candidates {
-  readonly items: Record<string, unknown>[];
-  readonly total: number;
-  readonly page: number;
-  readonly pageSize: number;
-}
+type Candidates = { items: Record<string, unknown>[]; total: number; page: number; pageSize: number };
 
 async function candidates(w: OfferRealWorld, query = ''): Promise<Candidates> {
   const response = await w.real('GET', `${PATH}${query}`);
@@ -78,8 +74,7 @@ describe('AC-OF-F728 校招候选读取', () => {
     const body = await candidates(w);
     expect(idsOf(body)).toEqual([inside.id]);
     expect(body.total).toBe(1);
-    expect(idsOf(body)).not.toContain(outside.id);
-    expect(idsOf(body)).not.toContain(foreign.id);
+    for (const id of [outside.id, foreign.id]) expect(idsOf(body)).not.toContain(id);
   });
 
   it('关键字按姓名模糊匹配；% 与 _ 按字面匹配；个人邮箱同样可检索；不命中返回空列表', async () => {
@@ -101,11 +96,8 @@ describe('AC-OF-F728 校招候选读取', () => {
   it('分页：total 为全量，页间不重不漏，顺序为创建时间倒序 + id 倒序', async () => {
     const w = await offerRealWorld(testDb().db, 'f728-page');
     for (let i = 0; i < 5; i += 1) await campus(w, { name: `合成分页${i}` });
-    const order = rowsOf<{ id: string }>(
-      await withTenant(w.db, w.tenant.id, (tx) =>
-        tx.execute(sql`SELECT id FROM offers ORDER BY created_at DESC, id DESC`),
-      ),
-    ).map((row) => row.id);
+    const rows = await withTenant(w.db, w.tenant.id, (tx) => tx.execute(ORDER));
+    const order = rowsOf<{ id: string }>(rows).map((row) => row.id);
     const seen: unknown[] = [];
     for (const page of [1, 2, 3]) {
       const body = await candidates(w, `?page=${page}&pageSize=2`);
@@ -114,8 +106,7 @@ describe('AC-OF-F728 校招候选读取', () => {
     }
     expect(seen).toEqual(order);
     expect((await candidates(w, '?page=4&pageSize=2')).items).toEqual([]);
-    const bad = await w.real('GET', `${PATH}?pageSize=0`);
-    expect(bad.status).toBe(400);
+    expect((await w.real('GET', `${PATH}?pageSize=0`)).status).toBe(400);
   });
 
   it('没有新建 Offer 的操作权（入口不可用）返回 403；字段查看权被撤的字段不返回', async () => {
@@ -130,15 +121,13 @@ describe('AC-OF-F728 校招候选读取', () => {
     expect(noDepartment.items[0]).not.toHaveProperty('departmentName');
     expect(noDepartment.items[0]).not.toHaveProperty('departmentId');
     await w.permitObject(MODULE_OBJECTS.offer, ['name']);
-    const noName = await candidates(w);
-    expect(noName.items[0]).not.toHaveProperty('name');
+    expect((await candidates(w)).items[0]).not.toHaveProperty('name');
     // 看不见的字段不得经关键字检索泄露
     const hidden = await w.real('GET', `${PATH}?keyword=${encodeURIComponent('合成')}`);
     expect(hidden.status).toBe(403);
     expect((await errorOf(hidden)).details).toMatchObject({ reason: 'FILTER_FIELD_HIDDEN' });
     await w.setOps({ create: false });
-    const denied = await w.real('GET', PATH);
-    expect(denied.status).toBe(403);
+    expect((await w.real('GET', PATH)).status).toBe(403);
   });
 
   it('与 POST 同口径：候选里的每一份都能拿去新建；非候选（社招 / 已失效 / 范围外 / 跨租户）新建同样被拒', async () => {
@@ -160,11 +149,8 @@ describe('AC-OF-F728 校招候选读取', () => {
       expect(rejected.status).toBe(400);
       expect((await errorOf(rejected)).details).toMatchObject({ reason: 'OFFER_CAMPUS_REQUIRED' });
     }
-    for (const id of [outside.id, foreign.id, randomUUID()]) {
-      expect((await earlyIntern(w, id)).status).toBe(404);
-    }
-    expect(listed).not.toContain(invalid.id);
-    expect(listed).not.toContain(outside.id);
+    for (const id of [outside.id, foreign.id, randomUUID()]) expect((await earlyIntern(w, id)).status).toBe(404);
+    for (const id of [invalid.id, outside.id]) expect(listed).not.toContain(id);
   });
 
   it('路由不被 /:id 吞：campus-candidates 不按 Offer ID 解析（无 400 / 404），管理员全放行实例同样 200', async () => {
