@@ -14,6 +14,7 @@ export const PERMISSION_DECLARED: ModuleDeclared = {
     'GET /api/tenant/permission/profiles/:id/objects/:objectCode/data-operations',
     'GET /api/tenant/permission/profiles/:id/objects/:objectCode/fields',
     'GET /api/tenant/permission/users/:userId',
+    'POST /api/tenant/permission/admins/:id/revoke',
     'POST /api/tenant/permission/grants/:id/revoke',
     'POST /api/tenant/permission/users/:userId/remove',
     'POST /api/tenant/permission/users/:userId/status',

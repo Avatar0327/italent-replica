@@ -79,7 +79,10 @@ function OfferListReader() {
   };
   return (
     <>
-      <OfferToolbar view={view} />
+      <OfferToolbar
+        view={view}
+        canSend={ready && permission.snapshot.objects[object]?.dataOperations.update === true}
+      />
       <OfferViews view={view} switchView={switchView} />
       <section className="list-card">
         <OfferFilters rows={rows} view={view} filters={allowedFilters} setFilters={changeFilters} visible={visible} />
@@ -130,12 +133,13 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-function OfferToolbar({ view }: { view: View }) {
+function OfferToolbar({ view, canSend }: { view: View; canSend: boolean }) {
+  const labels = toolbars[view]?.filter((label) => label !== actionLabels.send || canSend);
   return (
     <header className="page-heading">
       <ViewHeading title={m.title} />
       <Space wrap>
-        {toolbars[view]?.map((label) => (
+        {labels?.map((label) => (
           <Button key={label} disabled>
             {label}
           </Button>

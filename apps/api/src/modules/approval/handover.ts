@@ -1,4 +1,4 @@
-import { lockTransferParticipants } from '../employment/transfer-locks.js';
+import { lockAllParticipantHeads, lockTransferParticipants } from '../employment/transfer-locks.js';
 /**
  * 异常管理员交接（DEC-098）：异常管理员停用前必须指定替代人——引用其为异常管理员的流程以当前版本为底稿重新发布，
  * 记下替代人，其名下在办的异常任务转给替代人；之后才允许撤销其成员关系（迁移 0030 触发器把关）。
@@ -10,6 +10,7 @@ import { lockTransferParticipants } from '../employment/transfer-locks.js';
  * F-008 / R6-3：一个事务里处理多张单（停用接管、手动交接的一批）时按全局取锁顺序逐单处理，见 LOCK_ORDER。
  */
 import { sql, type MembershipRevocation, type Tx } from '@italent/db';
+import { AppError } from '../../errors.js';
 import {
   adminRecused,
   avoidSelfExceptionAdmin,
@@ -349,6 +350,10 @@ async function reassignAll(
   await persistRun(tx, run, action);
 }
 
+// 全局停用在同一事务内跨租户切换。按租户记录业务锁已覆盖的实例，跟随事务或保存点回滚。
+const prelockKey = (tenantId: string) => `italent.handover_${tenantId.replaceAll('-', '')}`;
+const missedLock = () => new AppError('REVISION_CONFLICT', '接管范围已变化，请刷新后重提');
+
 /**
  * DEC-123：成员停用的同一事务内，把其名下剩余的在途异常待办自动转派——交接时指定的替代人能接手的（具备审批资格、
  * 数据范围覆盖该实例、不是发起人或异动本人）转给替代人；其余以及没有指定替代人的，转给租户管理员（DEC-098 的接管
@@ -371,9 +376,16 @@ export async function takeOverOnDeactivation(
     : null;
   // F-017：会签合席可能推进业务。跨页先收齐参与闭包，不能在持实例锁后追加较小员工锁。
   const instances = await allPendingInLockOrder(tx, tenantId, userId);
-  // F-065：撤销成员关系不预取组织锁（入职首次绑定是组织锁 → 成员行 FOR UPDATE，会成环），调动实例在 openRun 时按既有顺序取得。
-  // F-069：全局停用的组织锁已由 prelockOnDeactivation 在锁账号行之前取齐，这里只是重入；已关闸，待转集合不会再增加。
-  await lockHandoverParticipants(tx, ctx, instances, { organization: false });
+  if (revocation.reason === 'user_disabled' && options.settle !== false) {
+    // DEC-1267：此时已持管理员锁，业务锁只能重入。恢复对账（不结算）与成员撤销均无此前缀。
+    const [row] = rowsOf<{ ids: string | null }>(
+      await tx.execute(sql`SELECT current_setting(${prelockKey(tenantId)},true) AS ids`),
+    );
+    const held = new Set(row?.ids?.split(','));
+    if (instances.some(({ id }) => !held.has(id))) throw missedLock();
+  } else {
+    await lockHandoverParticipants(tx, ctx, instances, { organization: false });
+  }
   for (const { id } of instances)
     await takeOverInstance(tx, ctx, id, userId, successor, successorScope, options.settle ?? true);
 }
@@ -383,21 +395,19 @@ export async function takeOverOnDeactivation(
  * （org/locks.ts 全局锁序，账号行排在组织锁之后）；停用若已持账号行锁、再因调动接管（openRun → lockEstablishment）等组织锁，
  * 就与持组织锁等账号行的入职成环（40P01）。所以先按手动交接的同一顺序取齐：派单闸 → 员工闭包 → 业务 → 组织（organization: true）；
  * 之后的 takeOverOnDeactivation 重入这些锁。闸一关，待转的在途实例集合只会减少、不会增加，预取覆盖接管将要锁的全部实例。
- * 撤销成员关系不走这里：它不锁 users 行，也不持成员行锁进入接管（F-065）。
+ * 撤销成员关系不走这里：接管完成后才取管理员锁和账号行锁。
  */
 export async function prelockOnDeactivation(tx: Tx, deps: TenantRouteDeps, revocation: MembershipRevocation) {
   const { tenantId, userId } = revocation;
   await closeAssigneeGate(tx, tenantId, userId);
   const instances = await allPendingInLockOrder(tx, tenantId, userId);
-  // F-261：改期/撤销与自动账号任务共用员工锁；必须并入预锁闭包，不能等取到组织或账号锁后再补。
-  const people = rowsOf<{ employee_id: string }>(
-    await tx.execute(sql`
-    SELECT employee_id FROM permission_user_person_links WHERE tenant_id=${tenantId} AND user_id=${userId}::uuid`),
-  );
   await lockHandoverParticipants(tx, deactivationContext(deps, revocation), instances, {
     organization: true,
-    employees: people.map((p) => p.employee_id),
+    global: { userId },
   });
+  // 实例与业务单的关联在发起时固定。实例行仍由 openRun 在账号锁后取，保留跨租户重新激活屏障（R5-2）。
+  const ids = instances.map(({ id }) => id).join(',');
+  await tx.execute(sql`SELECT set_config(${prelockKey(tenantId)},${ids},true)`);
 }
 
 function deactivationContext(deps: TenantRouteDeps, revocation: MembershipRevocation): ApprovalContext {
@@ -521,8 +531,28 @@ async function takeoverTarget(
 }
 
 /**
- * 交接前统一取锁：员工（任职业务的参与闭包）→ 各业务的业务行与资源锁（适配器 lockMany，按业务自己的规范顺序）→ 之后逐单锁
- * 实例。组织锁按路径区分（见适配器 lockMany 的 options）：手动交接（organization: true）在登记替代人（成员行 KEY SHARE）
+ * 业务单锁先于关联员工锁的类型：失效等 Offer 路径先持 Offer 行再锁待入职员工（offer/linkage.ts 全局顺序）。
+ * 失效、删除共同顺序：批量单头按 ID → 全部子项与本 Offer 合并按 ID → 仅失效且存在关联待入职时锁员工及业务头
+ * → 作废审批（子项重入）→ 实例（offer/approval.ts lockOfferBatches），与这里同序。
+ */
+const OFFER_FIRST: readonly BusinessType[] = ['offer_batch', 'offer'];
+
+/** F-261：改期/撤销与自动账号任务共用员工锁，全局停用把停用者关联的员工并入闭包。 */
+async function linkedEmployees(tx: Tx, tenantId: string, userId: string) {
+  const people = rowsOf<{ employee_id: string }>(
+    await tx.execute(sql`SELECT employee_id FROM permission_user_person_links
+      WHERE tenant_id=${tenantId} AND user_id=${userId}::uuid ORDER BY employee_id`),
+  );
+  return people.map((p) => p.employee_id);
+}
+
+/**
+ * 交接前统一取锁：Offer 批量单头与 Offer（按 ID）→ 员工（任职业务的参与闭包，全局停用并入关联员工）→ 其余业务的业务行与资源锁
+ * （适配器 lockMany，按业务自己的规范顺序）→ 之后逐单锁实例。Offer 在前，与失效、待入职联动“Offer 行 → 员工”一致；
+ * 若员工先于 Offer，全局停用持员工锁等 Offer 行、失效持 Offer 行等员工锁会成环（40P01）。
+ * 全局停用的关联员工在持 Offer 锁之后才读：同步绑定账号发生在 Offer 行锁之下，这里读到的就是锁内的现状；
+ * 其余路径（入职首次绑定）由之后的账号锁串行，不在此重读。
+ * 组织锁按路径区分（见适配器 lockMany 的 options）：手动交接（organization: true）在登记替代人（成员行 KEY SHARE）
  * 之前取（F-065），但批里没有调动、也不可能会签合席时不取（reassignFrom，F-070）；全局停用在锁账号行之前同样以 true
  * 预取（F-069）；撤销成员关系的接管没有账号锁前缀，不预取。
  * 发展计划的批量干预按计划 ID 升序锁计划再锁实例，这里同样先按计划 ID 升序锁齐本批的计划，两边锁序一致，
@@ -532,18 +562,40 @@ async function lockHandoverParticipants(
   tx: Tx,
   ctx: ApprovalContext,
   batch: readonly LockKey[],
-  options: { readonly organization: boolean; readonly reassignFrom?: string; readonly employees?: readonly string[] },
+  options: { organization: boolean; reassignFrom?: string; global?: { userId: string } },
 ) {
-  const employees = [...new Set([...batch.map((item) => item.employee_id), ...(options.employees ?? [])])]
+  // 混合批次也先锁 Offer 等业务行，最后处理可能预取组织资源的兼职、任职，避免与不预取组织的移出反序。
+  const rows = batch.length
+    ? rowsOf<{ business_type: BusinessType; business_id: string }>(
+        await tx.execute(sql`SELECT business_type, business_id::text FROM approval_instances
+      WHERE tenant_id=${ctx.tenantId} AND id = ANY(${`{${batch.map((item) => item.id).join(',')}}`}::uuid[])
+      ORDER BY CASE business_type WHEN 'employment' THEN 2 WHEN 'part_time' THEN 1 ELSE 0 END,
+        business_type, business_id`),
+      )
+    : [];
+  if (rows.length !== batch.length) throw missedLock();
+  const byType = new Map<BusinessType, string[]>();
+  for (const row of rows) {
+    const ids = byType.get(row.business_type) ?? [];
+    ids.push(row.business_id);
+    byType.set(row.business_type, ids);
+  }
+  for (const type of OFFER_FIRST) {
+    if (byType.has(type)) await ADAPTERS[type].lockMany?.(tx, ctx, byType.get(type)!, options, byType);
+  }
+  const linked = options.global ? await linkedEmployees(tx, ctx.tenantId, options.global.userId) : [];
+  const employees = [...new Set([...batch.map((item) => item.employee_id), ...linked])]
     .filter((id) => id !== '00000000-0000-0000-0000-000000000000')
     .sort();
   if (employees.length) await lockTransferParticipants(tx, ctx, employees[0]!, employees.slice(1));
   if (!batch.length) return;
-  const rows = rowsOf<{ business_type: BusinessType; business_id: string }>(
-    await tx.execute(sql`SELECT business_type, business_id::text FROM approval_instances
-      WHERE tenant_id=${ctx.tenantId} AND id = ANY(${`{${batch.map((item) => item.id).join(',')}}`}::uuid[])`),
-  );
-  const byType = new Map<BusinessType, string[]>();
-  for (const row of rows) byType.set(row.business_type, [...(byType.get(row.business_type) ?? []), row.business_id]);
-  for (const [type, ids] of byType) await ADAPTERS[type].lockMany?.(tx, ctx, ids, options);
+  if (options.global && byType.has('employment')) await lockAllParticipantHeads(tx, ctx);
+  for (const [type, ids] of byType) {
+    if (OFFER_FIRST.includes(type)) continue;
+    const adapter = ADAPTERS[type];
+    await adapter.lockMany?.(tx, ctx, ids, options, byType);
+    // 单条适配器仍可能锁业务行。任职的批锁只预取公共资源，离职等单据还需逐单取齐。
+    if (options.global && (!adapter.lockMany || type === 'employment'))
+      for (const id of ids) await adapter.lock(tx, ctx, id, options.global.userId);
+  }
 }
