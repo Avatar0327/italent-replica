@@ -19,6 +19,8 @@ import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { ui } from '../foundation/messages.js';
 import { useRead } from '../part-time/useRead.js';
+import { FormCommands } from '../foundation/forms/useCommandForm.js';
+import { useOfferEditor, useOfferAccess } from './OfferEditor.js';
 import { OfferDetail } from './OfferDialogs.js';
 import { m, toolbars, viewSpecs } from './messages.js';
 import {
@@ -41,7 +43,11 @@ import {
 
 export function OfferList() {
   const session = useSession();
-  return <OfferListReader key={JSON.stringify([session.tenantId, session.userId, session.identityKey])} />;
+  return (
+    <FormCommands key={JSON.stringify([session.tenantId, session.userId, session.identityKey])}>
+      <OfferListReader />
+    </FormCommands>
+  );
 }
 function OfferListReader() {
   const [view, setView] = useState<View>('pending');
@@ -54,37 +60,38 @@ function OfferListReader() {
     Object.entries(filters).filter(([field]) => permission.field(field).visible),
   );
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
-  const rows = result.data?.items ?? [];
+  const editor = useOfferEditor(result.refresh);
+  if (editor.blocked) return editor.blocked;
+  // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
+  const shown = (id?: string) => !!id && !editor.lost.includes(id);
+  const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
   const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
-  const switchView = (next: View) => {
-    setView(next);
-    setFilters({});
-    setPage(1);
-    setDetail(undefined);
-    setSign(undefined);
-  };
   const changeFilters = (next: Filters) => {
     setFilters(next);
     setPage(1);
     setSign(undefined);
   };
+  const switchView = (next: View) => {
+    setView(next);
+    changeFilters({});
+    setDetail(undefined);
+  };
   const visible = (label: string) => visibleColumn(label, (field) => permission.field(field).visible, rows);
   const act = (row: OfferRow, key: string) => {
     if (!row.id) return;
+    if (key === 'edit' || key === 'editSync') editor.open({ action: key, id: row.id });
     if (key === 'sign') setSign(row.id);
     if (key === 'viewMail') openMail(row.id);
     if (key === 'view') setDetail(row.id);
   };
   return (
     <>
-      <OfferToolbar
-        view={view}
-        canSend={ready && permission.snapshot.objects[object]?.dataOperations.update === true}
-      />
+      <OfferToolbar view={view} ready={ready} />
       <OfferViews view={view} switchView={switchView} />
       <section className="list-card">
+        {editor.pending}
         <OfferFilters rows={rows} view={view} filters={allowedFilters} setFilters={changeFilters} visible={visible} />
         {!ready ? (
           state
@@ -117,8 +124,9 @@ function OfferListReader() {
           </>
         )}
       </section>
-      {sign && <SourceSignDialog source={{ kind: 'offer', id: sign }} onClose={() => setSign(undefined)} />}
-      {detail && <OfferDetail key={detail} id={detail} close={() => setDetail(undefined)} />}
+      {ready && editor.form}
+      {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
+      {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
   );
 }
@@ -133,8 +141,13 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-function OfferToolbar({ view, canSend }: { view: View; canSend: boolean }) {
-  const labels = toolbars[view]?.filter((label) => label !== actionLabels.send || canSend);
+function OfferToolbar({ view, ready }: { view: View; ready: boolean }) {
+  const p = usePermissions(object);
+  const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
+  const create = p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
+  const labels = toolbars[view]?.filter(
+    (label) => (create || ![m.newOffer, m.newIntern].includes(label)) && (label !== actionLabels.send || canSend),
+  );
   return (
     <header className="page-heading">
       <ViewHeading title={m.title} />
@@ -149,9 +162,13 @@ function OfferToolbar({ view, canSend }: { view: View; canSend: boolean }) {
   );
 }
 function RowActions({ row, act }: { row: OfferRow; act(key: string): void }) {
-  const { primary, menu } = readActions(row);
+  const { update } = useOfferAccess();
+  const all = readActions(row);
+  const show = (key: string) => update || !['edit', 'editSync'].includes(key);
+  const primary = all.primary.filter(show);
+  const menu = all.menu.filter(show);
   if (!row.id) return null;
-  const enabled = (key: string) => ['view', 'viewMail', 'sign'].includes(key);
+  const enabled = (key: string) => ['view', 'viewMail', 'sign', 'edit', 'editSync'].includes(key);
   return (
     <Space size={0}>
       {primary.map((key) => (

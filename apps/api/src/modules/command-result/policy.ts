@@ -7,6 +7,7 @@
  * - F-537 / DEC-956：仅向本人返回台账已持久作废的 not_executed，沿用 F-120 摘要字段。
  * - F-553（DEC-968）：登记类型另按当前来源、任务和人员变量授权，仍是本人同租户回查。
  * - F-036 S6′：迟到调动的敏感重试回执也按本人当前的重试权限、调动单范围和原尝试涉及的离职可见性复核。
+ * - F-650a1 r3b：Offer 编辑成功回执的 entrySync / replacedOfferId 仅在回查时本人仍有 Offer 编辑权且本单与原单在当前写范围内才返回。
  * - 不新增授权项编码。只读，不写台账、不写审计。
  */
 import { defineTable } from '../../route-policy/index.js';
@@ -32,7 +33,7 @@ export const COMMAND_RESULT_POLICIES = defineTable('command-result', {
   'GET /api/tenant/commands/:commandId/result': own({
     predicate: 'command.result.initiator',
     denied: NOT_FOUND,
-    guards: ['command.result.registered', 'command.result.retryActivation'],
+    guards: ['command.result.registered', 'command.result.retryActivation', 'command.result.offerEdit'],
     fields: RESULT,
     invalidId: BAD_REQUEST,
   }),
