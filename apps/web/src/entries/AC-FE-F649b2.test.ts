@@ -283,7 +283,9 @@ it('F-649b-b2 查询在途时关闭重开，确认成功后列表刷新完成前
   querying = new Promise((resolve) => (answer = resolve));
   refreshing = new Promise((resolve) => (refreshed = resolve));
   verdict = 'succeeded';
-  const query = form().queryResult!();
+  // 在 act 内启动查询（开始回查会更新 AddForm），保存 Promise，等屏障放行后再等它完成。
+  let query: Promise<void> | undefined;
+  await act(async () => void (query = form().queryResult!()));
   await act(async () => overlay.props!.onClose());
   await click('添加待入职');
   await act(async () => answer());
