@@ -3,7 +3,7 @@
 // 恢复槽按任职周期钉在集合路径下：同一员工的单个与批量互锁，结果未知时关闭重开仍只读，不换命令 ID 重发。
 import { Button, Modal, Table, Tooltip, type TableColumnType } from 'antd';
 import { useRef, useState, type Key } from 'react';
-import { ApiError, type Command } from '../foundation/client.js';
+import { ApiError, rejectionMessage, type Command } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
@@ -81,13 +81,13 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const form = useBatchCommand(plans, ids, store);
   const [receipts, setReceipts] = useState<Receipt[]>();
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
-  // settled 记落定命令自己的类型（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员。
-  const [settled, setSettled] = useState<{ batch: boolean }>();
+  // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员。
+  const [settled, setSettled] = useState<Submission>();
   const [gone, setGone] = useState(false);
-  // 在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4）。
+  // 提交或结果查询在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4、r2 P2-3a）。
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
-  const busy = sending || form.busy;
+  const busy = sending || form.busy || !!form.state?.reading;
   const close = () => {
     if (busy) return;
     if (!form.locked) form.clear();
@@ -99,8 +99,10 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const settle = (state: Submission | undefined) => {
     const error = state?.status === 'rejected' ? state.error : state?.readError;
     const denied = error instanceof ApiError && [403, 404].includes(error.status);
-    // 命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。
-    if (state?.status === 'done') setSettled({ batch: Array.isArray(state.values.targets) });
+    // 回查确认的是另一条命令（未执行 / 失败）：槽已放开，本入口的条目是空的，提示照原命令的终态给出，
+    // 旧选择作废，须重新核对后显式发起（r2 P2-3b）。本入口自己的被拒照旧保留输入，可改正重提。
+    const foreign = state?.status === 'rejected' && form.peek() !== state;
+    if (state?.status === 'done' || foreign) setSettled(state);
     else if (!denied) return;
     if (denied) setGone(true);
     done();
@@ -149,10 +151,16 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
       {gone && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
-      {settled && !receipts && <p role="status">{settled.batch ? s.batchSettled : s.confirmed}</p>}
+      {settled && !receipts && <Settled state={settled} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
+}
+
+/** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。 */
+function Settled({ state }: { state: Submission }) {
+  if (state.status === 'rejected') return <p role="alert">{rejectionMessage(state.error)}</p>;
+  return <p role="status">{Array.isArray(state.values.targets) ? s.batchSettled : s.confirmed}</p>;
 }
 
 /** 逐条回执按所选人员排列；后端滤掉的目标（无权、已不可发起）只给匿名人数，不显示其姓名、工号。 */
@@ -183,7 +191,7 @@ function Receipts({ rows, receipts }: { rows: readonly Startable[]; receipts: re
 const none = { keys: [] as Key[], rows: [] as NotStarted[] };
 /**
  * 未发起视图的发起入口：行内“发起融入计划”看 start，勾选批量看 startBatch（都取服务端 availableActions）。
- * done 由页面重读列表与计数；换视图时页面调 reset 清掉勾选。
+ * done 由页面重读列表与计数；换视图时页面调 reset 清掉勾选与弹窗。
  */
 export function useStart(done: () => void) {
   const [selected, setSelected] = useState(none);
@@ -211,6 +219,10 @@ export function useStart(done: () => void) {
     setSelected(none);
     done();
   };
+  const reset = () => {
+    setSelected(none);
+    setStarting(undefined);
+  };
   return {
     action: { column, when: canStart },
     selection: {
@@ -219,11 +231,9 @@ export function useStart(done: () => void) {
       actions,
     },
     dialog: starting && <StartDialog {...starting} close={() => setStarting(undefined)} done={started} />,
-    reset: () => setSelected(none),
+    /** 换视图（含浏览器后退）：勾选与发起弹窗一起收起，未确认命令仍锁在模块级存储里（r2 P2-5b）。 */
+    reset,
     /** 列表被拒 403：整页清屏，连同弹窗与其中的人员、回执一起收起（DEC-1278）。 */
-    deny: () => {
-      setSelected(none);
-      setStarting(undefined);
-    },
+    deny: reset,
   };
 }
