@@ -11,7 +11,6 @@ const existing = new Map<string, string>([
   ['contracts/ContractList.tsx', 'demo-stubs/contracts.ts'],
   ['evaluation/EvaluationPage.tsx', 'demo-stubs/evaluation.ts'],
   ['idp/PlanDetail.tsx', 'demo-stubs/idp.ts'],
-  ['offers/settings-messages.ts', 'demo-stubs/offers.ts'],
   ['personnel/StaffFilters.tsx', 'demo-stubs/personnel.ts'],
   ['self-service/pages/ManagerPage.tsx', 'demo-stubs/self-service.ts'],
   ['self-service/pages/SelfPage.tsx', 'demo-stubs/self-service.ts'],
