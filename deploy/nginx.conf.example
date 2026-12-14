@@ -1,0 +1,92 @@
+# 反向代理样例（手册 §2.6 HTTPS 与域名）。放到 nginx 的 http 上下文（如 /etc/nginx/conf.d/italent.conf）。
+# 前端静态文件与 /api 在同一个域名下，浏览器看不到跨源：不开 CORS，不跨域带 Cookie。
+# 占位：server_name、证书路径、静态目录按实际替换；证书与私钥不入库。
+upstream italent_api {
+    # 单机形态用本机地址；容器形态改为 api:3000
+    server 127.0.0.1:3000;
+}
+
+# 360 登录接口代理限速（手册 §6.3）：每分钟 300 次，突发 600，超限回 429。
+# 限频键沿用应用里的地址聚合口径（apps/api/src/modules/survey360/client-ip.ts）：IPv4 按地址本身，
+# IPv4-mapped（::ffff:a.b.c.d）按其 IPv4，IPv6 按 /64（取前 4 组）。压缩写法（::）的补零长度由头尾组数决定，
+# 所以按“头 h 组、尾 t 组”分别写：尾部不超过 4 组时前 4 组 = 头 h 组 + 补零；尾部 5～7 组时前 4 组 = 头 h 组 + 全部补零 + 尾部前几组。
+# 只有这些写法被识别；其余键为空：nginx 不对空键计数，由应用内的 §6.3 限频兜底，不会把所有人并进一个桶。
+# 空键只留给十六进制写法的 IPv4-mapped，即恰有两组尾段的 ::ffff:a:b（如 ::ffff:c000:207，Linux 的 $remote_addr 对它输出点分写法）；
+# ::ffff:1:2:3:4:5 之类带更多组的写法是普通 IPv6，照常按 /64 计数，不能被这条排除规则截断。
+# map 里只允许 default "" 加正则项，不要加字符串项。正则项按顺序取第一个匹配，下面各项互不重叠（尾部组数用 $ 锚定）。
+map $remote_addr $italent_client_bucket {
+    default "";
+    "~^(?<v4>\d+\.\d+\.\d+\.\d+)$" $v4;
+    "~^::ffff:(?<v4>\d+\.\d+\.\d+\.\d+)$" $v4;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4}):(?<d>[0-9a-f]{1,4}):" $a:$b:$c:$d::/64;
+    "~^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$" "";
+    "~^::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" 0:0:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:0:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:0:0::/64;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4}):(?<c>[0-9a-f]{1,4})::(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?$" $a:$b:$c:0::/64;
+    "~^::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:0:0:$t1::/64;
+    "~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:0:$t1:$t2::/64;
+    "~^::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?<t3>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" 0:$t1:$t2:$t3::/64;
+    "~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:0:0:$t1::/64;
+    "~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:0:$t1:$t2::/64;
+    "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:$b:0:$t1::/64;
+}
+
+limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m;
+
+server {
+    listen 80;
+    server_name italent.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name italent.example.com;
+
+    ssl_certificate     /etc/ssl/italent/fullchain.pem;
+    ssl_certificate_key /etc/ssl/italent/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 请求体上限：API 最大的接口是 16 MiB，代理放宽到 20m，更细的限制由 API 自己执行
+    client_max_body_size 20m;
+    limit_req_status 429;
+
+    # 覆盖而不是追加转发头：审计取 X-Forwarded-For 第一跳，客户端自带的值必须丢掉（手册 §6）
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+
+    root /usr/share/nginx/html;
+
+    # 登录接口单独限速；不要把请求体和 x-survey360-* 请求头写进代理日志（手册 §6.3）。
+    # 代理自己限出的 429 接到下面的命名 location，带 Retry-After 与 REQUEST_RATE_LIMITED；
+    # 上游 API 返回的 429 不经 error_page（不开 proxy_intercept_errors），原样透传。
+    location = /api/survey360/portal/login {
+        limit_req zone=italent_login burst=600 nodelay;
+        error_page 429 = @italent_rate_limited;
+        proxy_pass http://italent_api;
+    }
+
+    location /api/ {
+        proxy_pass http://italent_api;
+    }
+
+    # 与 API 的 REQUEST_RATE_LIMITED 同形（apps/api 的 portal.ts）：整数秒 Retry-After，机器可读错误码。
+    # 本层写了 add_header，上层的 HSTS 不再继承，所以这里重复写一次。
+    location @italent_rate_limited {
+        default_type application/json;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Retry-After 1 always;
+        return 429 '{"error":{"code":"REQUEST_RATE_LIMITED","message":"请求过于频繁，请稍后再试"}}';
+    }
+
+    # 单页应用：未知路径回退 index.html
+    location / {
+        try_files $uri /index.html;
+    }
+}

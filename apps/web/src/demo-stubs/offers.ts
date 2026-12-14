@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:offers.ts
 export const offerSettingExamples: Record<string, string[][]> = {
   reasons: [
     ['薪酬福利不满意', '--', '1', '2000-01-01', '--'],
