@@ -4,7 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { message } from 'antd';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OFFER_APPROVAL_STATUSES, OFFER_VIEWS } from '@italent/domain';
+import { OFFER_APPROVAL_STATUSES, OFFER_VIEWS, missingOfferFields, offerRequiredFields } from '@italent/domain';
+import { parseOfferCreate } from '../../../api/src/modules/offer/input.js';
+// 后端错误类经 @italent/db 解析迁移目录，浏览器环境加载不了；只替换错误类，解析规则仍是真实的 createSchema。
+vi.mock('../../../api/src/errors.js', () => ({ AppError: class extends Error {} }));
 import { SessionProvider } from '../foundation/Session.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
@@ -227,8 +230,32 @@ describe('AC-FE-F650a Offer 写表单', () => {
   const problem = (status: number, code: string) => Response.json({ error: { code } }, { status });
   describe('F650a2 新建入口', () => {
     const { name, personalEmail, plannedEntryDate, departmentId } = offerRow;
-    const body = { name, personalEmail, plannedEntryDate, departmentId };
+    const [level, person, company] = ['a0', 'a1', 'a2'].map((p) => `${p}000000-0000-4000-8000-000000000652`);
+    const internBody = { name, personalEmail, plannedEntryDate, departmentId };
+    const socialBody = { ...internBody, channelName: '合成渠道', costCenter: 'CC-652', levelId: level };
+    Object.assign(socialBody, { directManagerId: person, hrbpId: person, contractCompanyId: company });
+    const bodyOf = (entry: string) => ({ entry, ...(entry === 'offer' ? socialBody : internBody) });
+    const social = offerRequiredFields(null);
     const created = '40000000-0000-4000-8000-000000000652';
+    let departments: object[] = [];
+    const writes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body);
+    // 候选按真实读口路径返回；部门可缩小范围（P2-3）。
+    function author(editable: readonly string[] = social, deny = false) {
+      writer('edit', deny);
+      const granted = ['entry', ...editable];
+      Object.assign(permission, {
+        editableFields: granted,
+        viewableFields: [...permission.viewableFields, ...granted],
+      });
+      departments = [{ id: departmentId, name: '合成部门' }];
+      const refs = { '/job/levels': level, '/personnel/employees': person, '/master-data/companies': company };
+      const original = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (String(url).includes('/org/organizations')) return Response.json({ items: departments });
+        const hit = Object.entries(refs).find(([path]) => String(url).includes(path));
+        return hit && !init?.body ? Response.json({ items: [{ id: hit[1], name: '合成候选' }] }) : original(url, init);
+      });
+    }
     const menuItem = (text: string) =>
       [...document.querySelectorAll<HTMLElement>('.ant-dropdown-menu-item')].find((n) => n.textContent === text)!;
     async function openCreate(entry: string) {
@@ -236,25 +263,38 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await click('新建实习Offer ▾');
       await act(async () => menuItem(entry).click());
     }
-    async function fillAll() {
-      for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
-      const select = document.querySelector('.form-overlay .ant-select-selector')!;
+    async function pick(field: string) {
+      const item = document.querySelector(`.form-overlay label[for="${field}"]`)!.closest('.ant-form-item')!;
+      const select = item.querySelector('.ant-select-selector')!;
       await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
-      await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
+      await act(async () => [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].at(-1)!.click());
+    }
+    async function fillAll(entry: string) {
+      for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
+      await pick('departmentId');
+      if (entry !== 'offer') return;
+      for (const key of ['channelName', 'costCenter'] as const) await fill(key, socialBody[key]);
+      for (const key of ['levelId', 'directManagerId', 'hrbpId', 'contractCompanyId']) await pick(key);
+    }
+    // 真实后端解析与必填校验（P2-1）：载荷不全时成功用例也不能算过。
+    function backendAccepts(entry: string) {
+      const sent = parseOfferCreate(JSON.parse(String(writes()[0]![1]!.body)));
+      expect(missingOfferFields(entry === 'offer' ? null : 'intern', sent)).toEqual([]);
     }
     it.each([
       ['新建Offer', 'offer'],
       ['新建实习生', 'intern'],
-    ])('%s：从真实部门候选新建，只发授权字段并带入口', async (label, entry) => {
-      writer();
+    ])('%s：从真实候选新建，载荷过后端解析与必填校验，带入口', async (label, entry) => {
+      author();
       await render();
       await openCreate(label);
-      await fillAll();
-      await save('POST', '0', { entry, ...body });
+      await fillAll(entry);
+      await save('POST', '0', bodyOf(entry));
+      backendAccepts(entry);
       expect(input('name')).toBeNull();
     });
     it('必填未填不发请求；校招生提前实习缺候选接口，入口禁用', async () => {
-      writer();
+      author();
       await render();
       await openCreate('新建Offer');
       await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
@@ -271,30 +311,96 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).toContain(offerRow.name);
       expect(allText()).not.toMatch(/新建Offer|新建实习Offer/);
     });
-    it('新建 403：整页拒权，不留半截表单与回执', async () => {
-      writer('edit', true);
+    it.each([
+      ['普通新建缺职级编辑权', 'levelId', ['新建实习Offer ▾']],
+      ['实习新建缺部门编辑权', 'departmentId', []],
+    ])('%s：按各自必填字段隐藏入口，具备条件的入口保留', async (_, missing, kept) => {
+      author(social.filter((field) => field !== missing));
+      await render();
+      expect(allText()).toContain(offerRow.name);
+      const entries = [...document.querySelectorAll('button')].map((b) => b.textContent ?? '');
+      expect(entries.filter((text) => text.startsWith('新建'))).toEqual(kept);
+    });
+    it.each([
+      ['新增人员', 'new_hire'],
+      ['实习生转正', 'intern_conversion'],
+      ['无来源编辑权', undefined],
+    ])('来源 %s：请求体按所选来源发送，无编辑权不发', async (label, source) => {
+      author(source ? [...social, 'source'] : social);
+      await render();
+      await openCreate('新建Offer');
+      await fillAll('offer');
+      const radios = () => [...document.querySelectorAll<HTMLElement>('.form-overlay .ant-radio-wrapper')];
+      if (!source) expect(radios()).toHaveLength(0);
+      else
+        await act(async () =>
+          radios()
+            .find((n) => n.textContent === label)!
+            .querySelector('input')!
+            .click(),
+        );
+      await save('POST', '0', { ...bodyOf('offer'), ...(source && { source }) });
+      backendAccepts('offer');
+    });
+    it('400 明确失败后取消：换入口不回填，部门范围缩小后旧部门不能再提交', async () => {
+      author();
       await render();
       await openCreate('新建实习生');
-      await fillAll();
-      await save('POST', '0', { entry: 'intern', ...body });
+      await fillAll('intern');
+      vi.mocked(fetch).mockResolvedValueOnce(problem(400, 'VALIDATION_FAILED'));
+      await save('POST', '0', bodyOf('intern'));
+      await cancel();
+      departments = [];
+      await openCreate('新建Offer');
+      expect(input('name').value).toBe('');
+      for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
+      await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+      expect(writes()).toHaveLength(1);
+      expect(allText()).not.toContain(departmentId);
+    });
+    it('新建 403：整页拒权，不留半截表单与回执', async () => {
+      author(social, true);
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      await save('POST', '0', bodyOf('intern'));
       expect(input('name')).toBeNull();
       expect(allText()).toContain(ui.denied);
       expect(allText()).not.toMatch(/敏感回执|合成接线候选人/);
     });
     it('结果未知：换入口重开仍锁定，按原命令查询成功后解锁', async () => {
-      writer();
+      author();
       await render();
       await openCreate('新建Offer');
-      await fillAll();
+      await fillAll('offer');
       vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
-      await save('POST', '0', { entry: 'offer', ...body });
+      await save('POST', '0', bodyOf('offer'));
       await cancel();
       await openCreate('新建实习生');
       expect(input('name').disabled).toBe(true);
       vi.mocked(fetch).mockResolvedValueOnce(summary(created, 1, { commandType: 'POST /api/tenant/offers' }));
       await click('查询结果');
       expect(input('name')).toBeNull();
-      expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(writes()).toHaveLength(1);
+    });
+    it('从 0 新建到 1：抽屉关闭，主表出现新行，待发与全部数量同步', async () => {
+      author();
+      let items: object[] = [];
+      response = async () => Response.json(listFixture(items));
+      // 待发与各视图数量各自读未筛选读口的 total（七个视图）。
+      const counts = () => [
+        ...new Set([...document.querySelectorAll('.offer-views strong')].map((n) => n.textContent)),
+      ];
+      await render();
+      expect(counts()).toEqual(['0']);
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      items = [row];
+      await save('POST', '0', bodyOf('intern'));
+      expect(input('name')).toBeNull();
+      expect(allText()).toContain(offerRow.name);
+      expect(counts()).toEqual(['1']);
+      expect(document.querySelectorAll('.offer-views strong')).toHaveLength(7);
     });
   });
   it.each(['edit', 'editSync', '403'])('详情基线、差异提交和拒权清屏 %s', async (mode) => {

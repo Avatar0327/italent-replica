@@ -78,8 +78,8 @@ for (const [label, field, name] of [
   });
 }
 
-test('AC-FE-F650a2 新建实习生：下拉进入，只发授权字段，校招入口禁用', async ({ page, context }) => {
-  const editable = ['entry', 'name', 'personalEmail', 'plannedEntryDate'];
+test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填，校招入口禁用', async ({ page, context }) => {
+  const editable = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
   const viewableFields = [...offerPermission.viewableFields, 'entry', 'revision'];
   const writer = {
     ...offerPermission,
@@ -101,6 +101,10 @@ test('AC-FE-F650a2 新建实习生：下拉进入，只发授权字段，校招�
   await context.route('**/api/tenant/offers', (route) =>
     route.request().method() === 'POST' ? route.fulfill({ status: 201, json: created }) : route.fallback(),
   );
+  const department = { id: offerRow.departmentId, name: offerRow.departmentName };
+  await context.route('**/api/tenant/org/organizations?*', (route) =>
+    route.fulfill({ json: { items: [department], total: 1, page: 1, pageSize: 200 } }),
+  );
   await page.goto('/offers');
   await page.getByRole('button', named('新建实习Offer ▾')).click();
   await expect(page.getByRole('menuitem', named('校招生提前实习'))).toHaveAttribute('aria-disabled', 'true');
@@ -109,9 +113,12 @@ test('AC-FE-F650a2 新建实习生：下拉进入，只发授权字段，校招�
   await form.locator('#name').fill('合成实习生');
   await form.locator('#personalEmail').fill('intern653@example.com');
   await form.locator('#plannedEntryDate').fill('2026-12-20');
+  await form.locator('.ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText(department.name).click();
   const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/tenant/offers'));
   await form.getByRole('button', { name: /^保 ?存$/ }).click();
   const body = { entry: 'intern', name: '合成实习生', personalEmail: 'intern653@example.com' };
-  expect((await posted).postDataJSON()).toEqual({ ...body, plannedEntryDate: '2026-12-20' });
+  const departmentId = department.id;
+  expect((await posted).postDataJSON()).toEqual({ ...body, plannedEntryDate: '2026-12-20', departmentId });
   await expect(form).toBeHidden();
 });
