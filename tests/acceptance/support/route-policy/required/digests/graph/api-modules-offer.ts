@@ -137,6 +137,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-route-access.ts#writeFields',
     'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
   ],
+  'apps/api/src/modules/offer/command-result.ts#offerEditResultVisible': [
+    'apps/api/src/authorization.ts#requirePermission',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#scopeAllows',
+    'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
+  ],
   'apps/api/src/modules/offer/content.ts#LABEL_KEYS': ['packages/domain/src/offer/views.ts#OFFER_NAME_FIELDS'],
   'apps/api/src/modules/offer/content.ts#captureNames': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
@@ -216,6 +223,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#trimModuleResponse',
     'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
   ],
+  'apps/api/src/modules/offer/context.ts#trimOfferForEditing': ['#trimOffer'],
   'apps/api/src/modules/offer/dictionaries.ts#atLimit': ['#OFFER_DICTIONARY_LIMIT', '#ofKind', '#t'],
   'apps/api/src/modules/offer/dictionaries.ts#audit': [
     'apps/api/src/audit/record.ts#recordAudit',
@@ -488,6 +496,15 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/offer/frozen-detail.ts#frozenOfferDetail',
     'apps/api/src/modules/offer/service.ts#offerDetail',
     'apps/api/src/modules/offer/transitions.ts#offerActionAccess',
+  ],
+  'apps/api/src/modules/offer/routes.ts#route:GET /:id/editing': [
+    'apps/api/src/modules/job/context.ts#uuidParam',
+    'apps/api/src/modules/offer/context.ts#trimOfferForEditing',
+    'apps/api/src/modules/offer/service.ts#offerDetail',
+    'apps/api/src/modules/offer/transitions.ts#offerActionAccess',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScope',
+    'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
   ],
   'apps/api/src/modules/offer/routes.ts#route:GET /dictionaries/:kind': [
     'apps/api/src/modules/offer/dictionaries.ts#listOfferDictionary',

@@ -388,6 +388,19 @@ export const OFFERS: RequiredTable = {
     ...readView('/:id'),
     ...actionDisclosure('/:id', 'const { allowed } = await offerActionAccess(deps, ctx)'),
   ],
+  // F-650a1 r2b P2-2：编辑用现值读取，按 object.update + 当前数据范围放行，不走冻结快照
+  [`GET ${BASE}/:id/editing`]: [
+    {
+      perm: `obj:${OFFER}:update`,
+      facts: ['object:objectContext', `objectOp:${OFFER}:update`],
+      at: [
+        at('GET', '/:id/editing', "const base = await objectContext(c, deps, OFFER_OBJECT, 'update')"),
+        OBJECT_CONTEXT,
+        OFFER_CONST,
+      ],
+    },
+    ...actionDisclosure('/:id/editing', 'const { allowed } = await offerActionAccess(deps, ctx)'),
+  ],
   [`POST ${BASE}`]: [
     ...offerWrite(
       'POST',
