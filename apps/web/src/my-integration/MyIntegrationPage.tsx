@@ -1,6 +1,6 @@
 import type { IntegrationTaskStatus } from '@italent/domain';
 import { Button, Tabs, type TableColumnsType } from 'antd';
-import { useState, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { ApiError, pageQuery, type PageRequest } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { ui } from '../foundation/messages.js';
@@ -57,8 +57,23 @@ export function MyIntegrationPage() {
   const [plan, setPlan] = useState<{ id: string; from: PageRequest }>();
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const path = plan ? `${plans}/${encodeURIComponent(plan.id)}` : plans;
-  const { data, error, loading, refresh } = useRead<Result>(`${path}?${pageQuery(page)}`);
+  const read = useRead<Result>(`${path}?${pageQuery(page)}`);
+  const { error, refresh } = read;
+  // 任务办理完成后回读待办期间保留当前这份表：整表卸载会连带关掉别的任务正在填写的抽屉；换页、换标签不保留。
+  const [kept, setKept] = useState<Result>();
+  useEffect(() => {
+    if (!read.loading) setKept(undefined);
+  }, [read.loading]);
+  const data = read.data ?? (read.loading ? kept : undefined);
+  const loading = read.loading && !data;
+  const shown = useRef(data);
+  shown.current = data;
+  const done = () => {
+    setKept(shown.current);
+    refresh();
+  };
   const change = (next: PageRequest) => {
+    setKept(undefined);
     setPage(next);
     // 本人计划与办理人待办共用 URL，切换时也要重新读取当前授权下的结果。
     refresh();
@@ -112,5 +127,5 @@ export function MyIntegrationPage() {
   }
   if (data && 'items' in data && tab === 'items') return list(data.items, planColumns);
   const tasks = data && 'tasks' in data ? data.tasks : data?.todos;
-  return list(tasks ?? [], taskColumns(timezone, refresh));
+  return list(tasks ?? [], taskColumns(timezone, done));
 }
