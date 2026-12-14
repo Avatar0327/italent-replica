@@ -514,8 +514,11 @@ describe('AC-FE-F650a Offer 写表单', () => {
       act(async () =>
         [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Offer编辑')[index]!.click(),
       );
-    async function lostThenClose() {
+    // extra：额外开放的可编辑字段（r8 用必审字段“转正后基本工资”）。
+    async function lostThenClose(extra?: string) {
       writer();
+      const viewableFields = [...permission.viewableFields, ...(extra ? [extra] : [])];
+      if (extra) Object.assign(permission, { editableFields: [...fields, extra], viewableFields });
       aGone = false;
       Object.assign(other, { revision: 7, rowActions: row.rowActions });
       response = async () => Response.json(listFixture([row, other]));
@@ -633,10 +636,15 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
       expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
     });
-    // r5～r7 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（第二次断网 / 409 / 403 / 成功）。
-    const resaveAfterLateFailure = async (late: 'failed' | 'not_executed', next: 'offline' | 409 | 403 | 'ok') => {
+    // r5～r8 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（第二次断网 / 409 / 403 / 成功）；
+    // change 为第二次修改的字段与值（r8 改必审字段）。
+    const resaveAfterLateFailure = async (
+      late: 'failed' | 'not_executed',
+      next: 'offline' | 409 | 403 | 'ok',
+      change = ['name', '合成甲再改'],
+    ) => {
       const success = vi.spyOn(message, 'success');
-      const mock = await lostThenClose();
+      const mock = await lostThenClose(change[0] === 'name' ? undefined : change[0]);
       let deliver!: (response: Response) => void;
       mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
       await click('查询结果');
@@ -646,7 +654,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
       const notRun = { status: 'not_executed', commandType: null, ...rollback };
       await act(async () => deliver(summary(null, 0, late === 'not_executed' ? notRun : failed)));
       expect(input('name').disabled).toBe(false);
-      await fill('name', '合成甲再改');
+      await fill(change[0]!, change[1]!);
       if (next === 'offline') mock.mockRejectedValueOnce(new TypeError('offline'));
       if (next === 409) mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
       if (next === 403) mock.mockResolvedValueOnce(problem(403, 'FORBIDDEN'));
@@ -743,7 +751,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).toContain(offerRow.name);
       noStale(mock);
     });
-    // 拒权时该单的列表待确认记录一并移出（同列表回查拒权）；内核仍锁定第二条命令，重开 A 只读回查，不重发。
+    // r8（DEC-1308）：整页拒权刷新只清旧结果，列表仍按第二条命令给查询入口；重开 A 也只读回查，不重发。
     it.each(lateCases)('原查询 %s，第二次回查成功但详情读回 404：恢复权限刷新后重开再查成功', async (late) => {
       const resaved = await resaveAfterLateFailure(late, 'offline');
       row.revision = 8;
@@ -754,12 +762,52 @@ describe('AC-FE-F650a Offer 写表单', () => {
       aGone = false;
       await click(ui.refreshPage);
       expect(allText()).toContain(offerRow.name);
-      expect(allText()).not.toContain('查询结果');
+      expect(allText()).toContain('查询结果');
       noStale(resaved.mock);
       await edit(0);
       expect(input('name').disabled).toBe(true);
       await confirmSecond(resaved);
       expect(input('name')).toBeNull();
+    });
+    // r8 P2-1：审批通过的 A 第二次改必审字段，服务端重新发起审批，A 进入审批中、行上无编辑入口。
+    const reapproving = () =>
+      Object.assign(row, { revision: 8, approvalStatus: 'approving', rowActions: { primary: [], menu: [] } });
+    // 恢复权限刷新后不靠编辑按钮：列表按第二条命令查询并确认，旧命令结果不再出现，写入仍两次。
+    const restoreAndConfirm = async (resaved: Resaved) => {
+      expect(allText()).toContain(ui.denied);
+      aGone = false;
+      await click(ui.refreshPage);
+      // A 仍在列表上但审批中无编辑操作（reapproving 置空行操作；审批状态列在本组权限下不显示）。
+      const rowOfA = document.querySelector(`tr[data-row-key="${offerRow.id}"]`)?.textContent;
+      expect(rowOfA).toContain(offerRow.name);
+      expect(rowOfA).not.toContain('Offer编辑');
+      noStale(resaved.mock);
+      await confirmSecond(resaved);
+      expect(allText()).not.toContain('查询结果');
+    };
+    const resaveMustApprove = async (late: (typeof lateCases)[number]) => {
+      Object.assign(row, { approvalStatus: 'approved', salaryAfterRegular: 10000 });
+      const resaved = await resaveAfterLateFailure(late, 'offline', ['salaryAfterRegular', '12000']);
+      const writes = resaved.mock.mock.calls.filter(([, init]) => init?.body);
+      expect(JSON.parse(String(writes[1]![1]!.body))).toMatchObject({ salaryAfterRegular: 12000 });
+      return resaved;
+    };
+    it.each(lateCases)('原查询 %s，改必审字段后抽屉回查读回 404：刷新后审批中的 A 仍可在列表查询', async (late) => {
+      const resaved = await resaveMustApprove(late);
+      reapproving();
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      await restoreAndConfirm(resaved);
+    });
+    it.each(lateCases)('原查询 %s，再次保存断网后关闭，列表回查读回 404：刷新后审批中的 A 仍可查询', async (late) => {
+      const resaved = await resaveMustApprove(late);
+      await cancel();
+      reapproving();
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      await restoreAndConfirm(resaved);
     });
   });
 });
