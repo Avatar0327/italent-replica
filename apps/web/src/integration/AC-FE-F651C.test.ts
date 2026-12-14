@@ -78,6 +78,24 @@ const dialog = () => document.querySelector<HTMLElement>('.ant-modal')!;
 const checkRow = (index: number) =>
   act(async () => host.querySelectorAll<HTMLElement>('tr.ant-table-row input[type="checkbox"]')[index]!.click());
 const posts = (sent: Sent[]) => sent.filter((item) => item.method === 'POST');
+const key = (sent: Sent[]) => posts(sent)[0]!.headers.get('idempotency-key')!;
+const resultPath = (id: string) => `/api/tenant/commands/${id}/result`;
+const reads = (sent: Sent[], path: string) => sent.filter((item) => item.path === path).length;
+// 形状照 F-120 + 融入结果投影：批量只有摘要（businessId / revision 为空、httpStatus 200），没有逐条结果。
+const summary = (commandId: string, batch: boolean) =>
+  Response.json({
+    ...{ commandId, status: 'succeeded', commandType: `POST ${base}/plans${batch ? '/start-batch' : ''}` },
+    ...{ businessType: null, businessId: batch ? null : uuid(901), revision: batch ? null : 1 },
+    ...{ httpStatus: batch ? 200 : 201, completedAt: '2026-04-01T00:00:00Z' },
+  });
+const unknown = () => Response.json({ error: { code: 'INTERNAL' } }, { status: 503 });
+const openSingle = () => click('发起融入计划', host);
+const openBatch =
+  (...rows: number[]) =>
+  async () => {
+    for (const index of rows) await checkRow(index);
+    await click('批量发起融入计划', host);
+  };
 afterEach(async () => {
   await act(() => root.unmount());
   host.remove();
@@ -133,12 +151,10 @@ it('AC-FE-F651C 批量发起逐条回执：成功、方案未匹配、版本冲�
     targets: [1, 2, 3, 4].map((n) => ({ id: uuid(n), revision: 10 + n })),
   });
   const lines = [...dialog().querySelectorAll('tbody tr')].map((node) => node.textContent);
-  expect(lines).toEqual([
-    '合成新人1发起成功',
-    '合成新人2没有匹配的融入方案',
-    '合成新人3员工信息已变更，请刷新后重试',
-    '合成新人4未返回结果（无权限或已不可发起）',
-  ]);
+  expect(lines).toEqual(['合成新人1发起成功', '合成新人2没有匹配的融入方案', '合成新人3员工信息已变更，请刷新后重试']);
+  // 后端按当前范围滤掉的目标只留匿名提示，整个弹窗不出现其姓名、工号（r1 P2-1）。
+  expect(dialog().textContent).toContain('另有 1 人未返回结果');
+  expect(dialog().textContent).not.toMatch(/合成新人4|ZZ4/);
   expect(sent.filter((item) => item.path === '/views')).toHaveLength(2);
 });
 
@@ -186,13 +202,9 @@ it('AC-FE-F651C 结果未知：只读锁定，关闭重开仍锁定不另发命�
   expect(dialog().textContent).toContain('结果待确认');
   await click('确定', dialog());
   expect(posts(sent)).toHaveLength(1);
-  const result = {
-    ...{ commandId: id, status: 'succeeded', commandType: 'POST /api/tenant/onboarding/integration/plans' },
-    ...{ businessType: null, businessId: uuid(901), revision: 1, httpStatus: 201, completedAt: '2026-04-01T00:00:00Z' },
-  };
   sent.length = 0;
   // 结果查询路径不在融入前缀下，按完整路径应答。
-  replies[`/api/tenant/commands/${id}/result`] = [Response.json(result)];
+  replies[resultPath(id)] = [summary(id, false)];
   await click('查询结果', dialog());
   expect(sent.map((item) => item.path)).toContain(`/api/tenant/commands/${id}/result`);
   expect(posts(sent)).toHaveLength(0);
@@ -245,14 +257,10 @@ it('AC-FE-F651C 发起被拒 403：弹窗提示无权限并清掉所选人员，
   });
   await click('发起融入计划', host);
   await click('确定', dialog());
-  // 明确提示，不静默关窗；旧的人员姓名与服务端拒绝明细都不留。
-  expect(dialog().textContent).toContain(ui.denied);
-  expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
-  expect(buttons(dialog())).not.toContain('确定');
+  // 列表重读也 403：整页按统一清屏收起弹窗，页面明确提示无权限；旧的人员姓名与服务端拒绝明细都不留。
   expect(host.textContent).toContain(ui.denied);
+  expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
   expect(posts(sent)).toHaveLength(1);
-  await click('关闭', dialog());
-  expect(document.body.textContent).not.toContain('合成新人1');
 });
 
 it('AC-FE-F651C 发起遇 404（员工已不在范围）：弹窗提示并按当前授权重读列表与计数', async () => {
@@ -267,4 +275,115 @@ it('AC-FE-F651C 发起遇 404（员工已不在范围）：弹窗提示并按当
   expect(document.body.textContent).not.toMatch(/合成新人1|合成缺失明细/);
   expect(host.textContent).toContain('合成新人2');
   expect(sent.filter((item) => item.path === '/views')).toHaveLength(2);
+});
+
+// 批量全员失败与部分失败，回查拿到的是同一份摘要（结果投影不带逐条 items），两种情形走同一条断言。
+it('AC-FE-F651C 批量结果未知后回查（全员失败 / 部分失败）：只有批次摘要，不提示发起成功，按原命令 ID 不另发写请求', async () => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(2)],
+    [list]: [page(row(1), row(2)), page(row(1), row(2))],
+    '/plans/start-batch': [unknown()],
+  };
+  const sent = await openPage(replies);
+  await openBatch(0, 1)();
+  await click('确定', dialog());
+  replies[resultPath(key(sent))] = [summary(key(sent), true)];
+  await click('查询结果', dialog());
+  expect(sent.map((item) => item.path)).toContain(resultPath(key(sent)));
+  expect(dialog().textContent).toContain('批次已处理');
+  expect(dialog().textContent).not.toContain('发起成功');
+  expect(posts(sent)).toHaveLength(1);
+  expect(reads(sent, '/views')).toBe(2);
+});
+
+it.each([
+  ['单个转批量', openSingle, openBatch(0, 1), false, '已确认发起成功'],
+  ['批量转单个', openBatch(0, 1), openSingle, true, '批次已处理'],
+  ['部分重叠批次', openBatch(0, 1), openBatch(0, 2), true, '批次已处理'],
+])('AC-FE-F651C 交叉回查（%s）：按原命令落定，重读列表与计数、清空勾选，旧选择不能直接重提', async (...args) => {
+  const [, first, second, batch, text] = args;
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(3), counts(3)],
+    [list]: [page(row(1), row(2), row(3)), page(row(1), row(2), row(3))],
+    [batch ? '/plans/start-batch' : '/plans']: [unknown()],
+  };
+  const sent = await openPage(replies);
+  await first();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await second();
+  expect(dialog().textContent).toContain('结果待确认');
+  replies[resultPath(key(sent))] = [summary(key(sent), batch)];
+  await click('查询结果', dialog());
+  expect(dialog().textContent).toContain(text);
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(posts(sent)).toHaveLength(1);
+  expect(reads(sent, '/views')).toBe(2);
+  expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
+});
+
+it.each([
+  [201, '发起成功'],
+  [403, ui.denied],
+  [404, ui.missing],
+])('AC-FE-F651C 提交在途不能关窗，迟到的 %s 落在同一弹窗', async (status, text) => {
+  let finish!: (response: Response) => void;
+  const sent = await openPage({
+    '/views': [counts(), counts()],
+    [list]: [page(row(1)), page(row(1))],
+    '/plans': [new Promise((resolve) => (finish = resolve))],
+  });
+  await openSingle();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  expect(document.querySelector('.ant-modal-close')).toBeNull();
+  expect(dialog().textContent).toContain('处理中');
+  const body = status === 201 ? { id: uuid(901), revision: 1, status: 'active' } : { error: { code: 'X' } };
+  await act(async () => finish(Response.json(body, { status })));
+  expect(dialog().textContent).toContain(text);
+  expect(buttons(dialog())).not.toContain('确定');
+  if (status !== 201) expect(dialog().textContent).not.toContain('合成新人1');
+  expect(posts(sent)).toHaveLength(1);
+});
+
+it('AC-FE-F651C 结果查询 404 仍待确认；查询被拒 403 清掉人员展示并重读，命令锁不解', async () => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(1)],
+    [list]: [page(row(1), row(2)), page(row(2))],
+    '/plans': [unknown()],
+  };
+  const sent = await openPage(replies);
+  await openSingle();
+  await click('确定', dialog());
+  const denied = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
+  replies[resultPath(key(sent))] = [Response.json({}, { status: 404 }), Response.json(denied, { status: 403 })];
+  await click('查询结果', dialog());
+  expect(dialog().textContent).toContain('合成新人1');
+  expect(reads(sent, '/views')).toBe(1);
+  await click('查询结果', dialog());
+  expect(dialog().textContent).toContain(ui.denied);
+  expect(dialog().textContent).toContain('结果待确认');
+  expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
+  expect(reads(sent, '/views')).toBe(2);
+  expect(posts(sent)).toHaveLength(1);
+});
+
+it('AC-FE-F651C 发起成功后列表单独 403：整页清屏，回执弹窗不留人员', async () => {
+  await openPage({
+    '/views': [counts(), counts()],
+    [list]: [page(row(1)), Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 })],
+    '/plans': [Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 })],
+  });
+  await openSingle();
+  await click('确定', dialog());
+  expect(host.textContent).toContain(ui.denied);
+  expect(document.body.textContent).not.toContain('合成新人1');
+});
+
+it('AC-FE-F651C 只有批量发起权限：有勾选与批量入口，无单个按钮也无空操作列', async () => {
+  await openPage({ '/views': [counts(2)], [list]: [page(row(1, ['startBatch']), row(2, ['startBatch']))] });
+  expect(buttons(host)).not.toContain('发起融入计划');
+  expect([...host.querySelectorAll('th')].map((node) => node.textContent)).not.toContain('操作');
+  await checkRow(0);
+  expect(buttons(host)).toContain('批量发起融入计划');
 });
