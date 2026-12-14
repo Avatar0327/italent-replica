@@ -19,7 +19,7 @@ const session: Session = {
 };
 const object = 'TenantBase.OnboardingIntegration';
 const root$ = '/api/tenant/onboarding/my/integration';
-const ids = Array.from({ length: 17 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
+const ids = Array.from({ length: 21 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
 const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
 const full = { update: true, editable: ['formValues'], buttons: [button] };
 const formFields = [
@@ -350,4 +350,71 @@ it('P2-4 结果未知后重开时缺办理按钮、表单写权或 update：不�
     expect(posts(first.calls).length + posts(calls).length).toBe(1);
     await leave();
   }
+});
+
+it('P2-A 同一应用内撤权后重开或冲突重读：重新核对对象权限，不显示提交且不发提交', async () => {
+  // 重开：先有办理权打开，关闭后服务端撤销 update，再打开
+  const reopenId = ids[17]!;
+  const grant = { ...full };
+  const first = await visit(grant, reopenId, [delegated(reopenId)]);
+  await click('详情');
+  expect(hasButton('提交')).toBe(true);
+  await click(ui.cancel);
+  grant.update = false;
+  await click('详情');
+  await settle();
+  expect(drawer()).toContain('合成说明');
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(first.calls)).toHaveLength(0);
+  await leave();
+  // 冲突重读：409 后服务端撤销办理按钮，重读到新版本、确认差异后仍不得提交
+  const rereadId = ids[18]!;
+  const revoked = { ...full };
+  const latest = { ...delegated(rereadId), revision: 4 };
+  const { calls } = await visit(revoked, rereadId, [delegated(rereadId), latest], [conflict]);
+  await click('详情');
+  await type('合成意见');
+  await click('提交');
+  revoked.buttons = [];
+  await click(kernel.reload);
+  if (hasButton(kernel.confirm)) await click(kernel.confirm);
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(calls)).toHaveLength(1);
+  await leave();
+  // 结果未知后关闭、撤销表单写权再重开：不显示提交，保留查询结果入口
+  const unknownId = ids[19]!;
+  const narrowed = { ...full };
+  const third = await visit(narrowed, unknownId, [delegated(unknownId)], [lost]);
+  await click('详情');
+  await type('合成意见');
+  await click('提交');
+  await click(ui.cancel);
+  narrowed.editable = [];
+  await click('详情');
+  await settle();
+  expect(drawer()).toContain(kernel.unknown);
+  expect(hasButton(kernel.query)).toBe(true);
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(third.calls)).toHaveLength(1);
+});
+
+it('P2-B 结果未知后别人已办完、跨版本回查未执行：只读表单显示服务端真实值，不含本人草稿', async () => {
+  const id = ids[20]!;
+  const actual = { note: '合成实际办理值' };
+  const done = { ...delegated(id), status: 'completed', revision: 4, formValues: actual };
+  let key = '';
+  const { calls } = await visit(full, id, [delegated(id), done], [lost], [() => notExecuted(key)]);
+  await click('详情');
+  await type('合成未执行输入');
+  await click('提交');
+  key = posts(calls)[0]!.headers.get('idempotency-key')!;
+  await click(ui.cancel);
+  await click('详情');
+  expect(drawer()).toContain(kernel.unknown);
+  await click(kernel.query);
+  await settle();
+  expect(text()).toContain(kernel.resultNotExecuted);
+  expect(draft()).toBe('合成实际办理值');
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(calls)).toHaveLength(1);
 });
