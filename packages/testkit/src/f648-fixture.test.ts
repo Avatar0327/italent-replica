@@ -96,7 +96,7 @@ describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）'
   const database = useTestDb({ confirmationRelations: true });
   const unrelatedRegisteredFile = 'AC-TRF-65-same-value';
 
-  it('登记的无关用例只推迟维护，不建读探针序列、不替换读函数、也没有收尾检查', async () => {
+  const assertDefaultOff = async () => {
     const handle = database();
     const check = await prepareConfirmationRelations(handle, () => acceptanceFile(unrelatedRegisteredFile));
     const [state] = rows(
@@ -109,6 +109,20 @@ describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）'
     );
     expect(state).toEqual({ probe_sequence: false, probe_function: false, source_trigger: 'D' });
     expect(check).toBeUndefined();
+  };
+
+  it('登记的无关用例只推迟维护，不建读探针序列、不替换读函数、也没有收尾检查', assertDefaultOff);
+
+  // r12 / 审查 r11 P2-1：开发者全局设了 F648_READ_PROBE=1 时，默认用例不得因继承变量而误报
+  it('开发者环境已设 F648_READ_PROBE=1 时，默认关闭用例仍通过', async () => {
+    const saved = process.env.F648_READ_PROBE;
+    process.env.F648_READ_PROBE = '1';
+    try {
+      await assertDefaultOff();
+    } finally {
+      if (saved === undefined) delete process.env.F648_READ_PROBE;
+      else process.env.F648_READ_PROBE = saved;
+    }
   });
 });
 
