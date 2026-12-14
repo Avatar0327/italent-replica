@@ -36,10 +36,11 @@ interface Props {
 const store = createFormStore();
 const base = '/api/tenant/onboarding/integration';
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
+const segments = { terminate: 'terminate', restart: 'restart', syncTaskText: 'sync-task-text' } as const;
 const path = (action: Action, id: string) =>
   action === 'remind'
     ? `${base}/tasks/${encodeURIComponent(id)}/remind`
-    : `${base}/plans/${encodeURIComponent(id)}/${action === 'syncTaskText' ? 'sync-task-text' : action}`;
+    : `${base}/plans/${encodeURIComponent(id)}/${segments[action]}`;
 const can = (row: { availableActions?: unknown }, action: Action) =>
   Array.isArray(row.availableActions) && row.availableActions.includes(action);
 /** 同步只带未结束（未开始 / 未完成）且有 id、版本的任务（integration-commands.ts syncText）。 */
