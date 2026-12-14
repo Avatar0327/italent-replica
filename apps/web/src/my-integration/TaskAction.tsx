@@ -1,4 +1,4 @@
-import { Button, Descriptions, Drawer, Form, Input, InputNumber, Space, Switch, message } from 'antd';
+import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Space, Switch, message } from 'antd';
 import { useState } from 'react';
 import { ApiError, type ApiClient, type Command } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
@@ -23,7 +23,14 @@ type Kind = 'text' | 'number' | 'boolean' | 'date';
 type Field = { code: string; label: string; kind: Kind; required: boolean };
 /** GET /my/integration/tasks/:id：字段按后端裁剪返回；只有本人受托且可见表单时才带 formFields / formValues。 */
 type Detail = Values & { id: string; status?: string; revision?: number; formFields?: Field[]; formValues?: Values };
-type Props = TaskActionProps & { task: Detail; reread(): Promise<Latest>; denied(cause: unknown): void; close(): void };
+type Props = TaskActionProps & {
+  /** task 是当前详情（冲突重读后为最新），opened 是打开时读到的那份：命令基线与版本取后者。 */
+  task: Detail;
+  opened: Detail;
+  reread(): Promise<Latest>;
+  denied(cause: unknown): void;
+  close(): void;
+};
 
 const tasks = '/api/tenant/onboarding/my/integration/tasks';
 const object = 'TenantBase.OnboardingIntegration';
@@ -44,6 +51,7 @@ async function complete(api: ApiClient, id: string, command: Command<{ values: V
   const path = `${tasks}/${encodeURIComponent(id)}/complete`;
   return accept(await api.request<Receipt>(path, { method: 'POST', command }), id, command);
 }
+const rejectionText = (error: unknown) => (error instanceof Error ? error.message : ui.failed);
 const blocked = (cause: unknown) => cause instanceof ApiError && [403, 404].includes(cause.status);
 
 export function TaskAction(props: TaskActionProps) {
@@ -65,57 +73,68 @@ export function TaskAction(props: TaskActionProps) {
 function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void }) {
   const api = useApiClient();
   const path = `${tasks}/${encodeURIComponent(id)}`;
+  const permissions = usePermissions(object);
   const { data, error, refresh: clear } = useRead<Detail>(path);
-  // 无权或任务已不属于本人：重新读取让旧数据退场，只显示拒绝状态（DEC-1278 清屏口径）。
-  const denied = (cause: unknown) => blocked(cause) && clear();
-  const reread = async () => {
-    try {
-      const latest = await api.request<Detail>(path);
-      return { id, revision: latest.revision ?? -1, values: latest.formValues ?? {} };
-    } catch (cause) {
-      denied(cause);
-      throw cause;
-    }
+  // 提交或重读被拒（403/404）后停在通用拒绝状态：详情再读到 200 也不恢复，重新验权后才恢复（DEC-1278 清屏口径）。
+  const [refusal, setRefusal] = useState<unknown>();
+  // 冲突重读拿到的最新完整详情：名称、说明、状态、字段集合与办理资格都以它为准。
+  const [latest, setLatest] = useState<Detail>();
+  const recheck = () => {
+    setRefusal(undefined);
+    setLatest(undefined);
+    permissions.refresh();
+    clear();
   };
-  const status = error instanceof ApiError ? error.status : 0;
+  const reread = async () => {
+    const detail = await api.request<Detail>(path);
+    setLatest(detail);
+    return { id, revision: detail.revision ?? -1, values: detail.formValues ?? {} };
+  };
+  const failure = refusal ?? error;
+  const status = failure instanceof ApiError ? failure.status : 0;
   const state = status === 403 ? 'forbidden' : status === 404 ? 'not-found' : 'error';
-  const title = typeof data?.name === 'string' ? data.name : m.detail;
+  const task = failure ? undefined : (latest ?? data);
+  const title = typeof task?.name === 'string' ? task.name : m.detail;
   return (
     <Drawer open width={640} rootClassName="integration-task" title={title} onClose={close}>
-      {error ? <PageState kind={state} error={error} retry={clear} /> : !data && <PageState kind="loading" />}
-      {data && <TaskForm key={data.revision} {...{ id, refresh, close, denied, reread }} task={data} />}
+      {failure ? (
+        <PageState kind={state} error={failure} retry={refusal ? recheck : clear} />
+      ) : (
+        !data && <PageState kind="loading" />
+      )}
+      {task && data && (
+        <TaskForm key={data.revision} {...{ id, refresh, close, reread, task }} opened={data} denied={setRefusal} />
+      )}
     </Drawer>
   );
 }
 
-function TaskForm({ id, task, refresh, reread, denied, close }: Props) {
+function TaskForm({ id, task, opened, refresh, reread, denied, close }: Props) {
   const api = useApiClient();
-  const permission = usePermissions(object);
   const [form] = Form.useForm<Values>();
   const fields = task.formFields ?? [];
   const codes = fields.map((field) => field.code);
-  const current = { id, revision: task.revision ?? -1, values: task.formValues ?? {} };
-  const writer = useConflictCommand(tasks, current, reread, { action: 'complete' });
+  const current = { id, revision: opened.revision ?? -1, values: opened.formValues ?? {} };
+  const { deny, read } = denial(reread, denied);
+  const [notice, setNotice] = useState<string>();
+  const writer = useConflictCommand(tasks, current, read, { action: 'complete' });
   const finish = () => {
     void message.success(m.done);
     refresh();
     close();
   };
   const queryResult = async () => {
-    await writer.form.recoverResult((sent) => queryCommandResult(api, sent.id, async (r) => accept(r, id, sent).id));
-    if (writer.form.peek()?.status !== 'done') return;
+    const lookup = (sent: Command<Values>) => queryCommandResult(api, sent.id, async (r) => accept(r, id, sent).id);
+    // 按本次落定的结果处理：内核落定时已放开恢复槽，跨版本重开后再按槽查不到原命令。
+    const settled = await writer.form.recoverResult(lookup);
+    if (settled?.status === 'rejected') setNotice(rejectionText(settled.error));
+    if (settled?.status !== 'done') return;
     writer.form.clear();
     finish();
   };
   const submission = { ...writer.form, queryResult };
-  // 办理权看对象 update、按钮与 formValues 字段写权；只有开放中的纯表单任务才可提交（后端 integration-task-complete）。
-  const writable =
-    !!task.formFields &&
-    task.status === 'open' &&
-    !writer.invalid &&
-    !!permission.snapshot.objects[object]?.dataOperations.update &&
-    permission.can('BE16.IntegrationComplete') &&
-    permission.field('formValues').editable;
+  const permission = usePermissions(object);
+  const writable = !writer.invalid && eligible(task, permission);
   useDraftRefill(submission, writable ? codes : [], form);
   const locked = submission.locked || !writable;
   const submit = async () => {
@@ -132,7 +151,7 @@ function TaskForm({ id, task, refresh, reread, denied, close }: Props) {
         },
       });
     } catch (cause) {
-      denied(cause);
+      if (deny(cause)) writer.form.clear();
       return;
     }
     finish();
@@ -142,6 +161,8 @@ function TaskForm({ id, task, refresh, reread, denied, close }: Props) {
     <Space direction="vertical" style={{ width: '100%' }}>
       <TaskInfo task={task} />
       <CommandStatus submission={submission} labels={labels} />
+      {/* 跨版本重开时落定的原命令已不在当前槽上，CommandStatus 不显示它：由这里给出回查结论。 */}
+      {notice && !submission.state && <Alert type="error" showIcon message={notice} />}
       <FormLock locked={locked}>
         <Form form={form} layout="vertical" initialValues={current.values} disabled={locked}>
           {fields.map(formItem)}
@@ -149,14 +170,43 @@ function TaskForm({ id, task, refresh, reread, denied, close }: Props) {
       </FormLock>
       <Space>
         <Button onClick={close}>{ui.cancel}</Button>
-        {writable || submission.locked ? (
+        {/* 显隐只看当前办理资格；结果未知的锁定只决定能否点击，查询结果入口在 CommandStatus 里保留。 */}
+        {writable && (
           <Button type="primary" loading={submission.busy} disabled={locked} onClick={() => void submit()}>
             {m.submit}
           </Button>
-        ) : null}
+        )}
       </Space>
     </Space>
   );
+}
+
+/** 办理资格：开放中的纯表单任务，且有对象 update、办理按钮与 formValues 字段写权（后端 integration-task-complete）。 */
+function eligible(task: Detail, permission: ReturnType<typeof usePermissions>) {
+  const update = !!permission.snapshot.objects[object]?.dataOperations.update;
+  const handle = permission.can('BE16.IntegrationComplete') && permission.field('formValues').editable;
+  return !!task.formFields && task.status === 'open' && update && handle;
+}
+
+/**
+ * 提交或重读被拒（403/404）：交详情进入拒绝状态。提交被拒的草稿由调用方清掉；
+ * 409 后的草稿内核按冲突锁定保留（claude_fe_rules g），拒绝状态下不显示，重新验权后才回到表单。
+ */
+function denial(reread: Props['reread'], denied: Props['denied']) {
+  const deny = (cause: unknown) => {
+    if (!blocked(cause)) return false;
+    denied(cause);
+    return true;
+  };
+  const read = async () => {
+    try {
+      return await reread();
+    } catch (cause) {
+      deny(cause);
+      throw cause;
+    }
+  };
+  return { deny, read };
 }
 
 function TaskInfo({ task }: { task: Detail }) {
