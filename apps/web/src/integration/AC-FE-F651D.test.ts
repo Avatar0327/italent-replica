@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { message } from 'antd';
 import { act, createElement as h } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
@@ -8,6 +9,7 @@ import { ui } from '../foundation/messages.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { SessionProvider, type Session } from '../foundation/Session.js';
+import { m } from './messages.js';
 
 const session: Session = {
   tenantId: 'tenant',
@@ -24,6 +26,9 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0
 // 命令存储是模块级的（关闭重开仍锁定）：拒权用例留下的冲突 / 未知锁在 planC～planG 上，不波及其它用例。
 const [planA, planB, planA2, planC, planD] = [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)];
 const [planE, planF, planG] = [uuid(6), uuid(7), uuid(8)];
+const [planH, planI, planJ, planK, planL, planM, planN, planO, planP, planQ] = [
+  9, 10, 14, 15, 16, 17, 18, 19, 20, 23,
+].map(uuid);
 const [taskOpen, taskDone, taskLater] = [uuid(11), uuid(12), uuid(13)];
 const task = (id: string, name: string, status: string, revision: number, availableActions: string[] = []) => ({
   ...{ id, revision, name, status, availableActions, stageKey: 'stage-a', stageName: '合成入职当天' },
@@ -490,4 +495,166 @@ it('AC-FE-F651D 终止期间关闭并重开同一计划：回执到达后新抽�
   expect(plans(sent)).toBe(3);
   expect(drawer()).toContain('已终止');
   expect(buttons('重新发起')).toHaveLength(1);
+});
+
+/** 按原命令 ID 查结果（F-120）：下一次请求回“已成功”摘要。 */
+function succeeded(sent: Sent[], key: string, businessId: string, revision: number) {
+  vi.mocked(globalThis.fetch).mockImplementationOnce(async (url) => {
+    sent.push({ path: String(url), method: 'GET', key: null, ifMatch: null, body: undefined });
+    const summary = { commandId: key, status: 'succeeded', businessId, revision, commandType: 'x' };
+    return Response.json({ ...summary, businessType: null, httpStatus: 200, completedAt: 'z' });
+  });
+}
+const gone = (id: string) => detail({ id, revision: 4, status: 'terminated' });
+
+it('AC-FE-F651D 终止结果未知、重开时已终止只剩重新发起：仍给「查询结果」，只查不重发，落定后可重新发起', async () => {
+  const sent = await openPage({
+    [`/plans/${planH}`]: [Response.json(detail({ id: planH })), Response.json(gone(planH)), Response.json(gone(planH))],
+    [`/plans/${planH}/terminate`]: [() => Promise.reject(new TypeError('合成断网'))],
+    [`/plans/${planH}/restart`]: [Response.json({ id: planI, revision: 1, status: 'active' })],
+    [`/plans/${planI}`]: [Response.json(detail({ id: planI, revision: 1, attempt: 2 }))],
+    [initiated]: [list(row(planH)), list(row(planH, 'terminated')), list(row(planI))],
+  });
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  await close();
+  await openPlan();
+  expect(buttons('终止')).toHaveLength(0);
+  expect(buttons(kernel.query)).toHaveLength(1);
+  expect(buttons('重新发起')[0]!.disabled).toBe(true);
+  const [command] = posts(sent);
+  succeeded(sent, command!.key!, planH, 4);
+  await press(kernel.query);
+  expect(sent.map((each) => each.path)).toContain(`/api/tenant/commands/${command!.key}/result`);
+  expect(posts(sent)).toHaveLength(1);
+  expect(buttons(kernel.query)).toHaveLength(0);
+  await press('重新发起');
+  expect(posts(sent).map((each) => each.path)).toEqual([`/plans/${planH}/terminate`, `/plans/${planH}/restart`]);
+  expect(plans(sent, planI)).toBe(1);
+});
+
+for (const [id, next, reopen] of [
+  [planJ, planK, true],
+  [planP, planQ, false],
+] as const)
+  it(`AC-FE-F651D 终止遇 409、${reopen ? '关闭重开后' : '重读时'}已被他人终止：重读后释放冲突锁，原命令不重发，可重新发起`, async () => {
+    const sent = await openPage({
+      [`/plans/${id}`]: [
+        Response.json(detail({ id })),
+        ...(reopen ? [Response.json(gone(id))] : []),
+        Response.json(gone(id)),
+      ],
+      [`/plans/${id}/terminate`]: [Response.json(conflicted, { status: 409 })],
+      [`/plans/${id}/restart`]: [Response.json({ id: next, revision: 1, status: 'active' })],
+      [`/plans/${next}`]: [Response.json(detail({ id: next, revision: 1, attempt: 2 }))],
+      [initiated]: [list(row(id)), list(row(next))],
+    });
+    const warned = vi.spyOn(message, 'warning');
+    await openPlan();
+    await press('终止');
+    await confirmPop();
+    if (reopen) {
+      await close();
+      await openPlan();
+      expect(buttons('终止')).toHaveLength(0);
+      expect(buttons('重新发起')[0]!.disabled).toBe(true);
+    }
+    expect(buttons(kernel.reload)).toHaveLength(1);
+    await press(kernel.reload);
+    expect(drawer()).not.toContain(kernel.conflict.replace(/\s/g, ''));
+    expect(warned).toHaveBeenCalledWith(m.actionGone);
+    expect(buttons('重新发起')[0]!.disabled).toBe(false);
+    await press('重新发起');
+    const [terminate, restart] = posts(sent);
+    expect([terminate!.path, restart!.path]).toEqual([`/plans/${id}/terminate`, `/plans/${id}/restart`]);
+    expect(restart).toMatchObject({ ifMatch: '4' });
+    expect(posts(sent)).toHaveLength(2);
+  });
+
+/** 计划带 n 个未完成任务：方案最多 50×50 个任务，同步每次最多 100 条（integration-commands-routes.ts）。 */
+const many = (id: string, n: number, revision = 3) =>
+  detail({ id, revision, tasks: Array.from({ length: n }, (_, i) => task(uuid(1000 + i), `合成任务${i}`, 'open', 1)) });
+const syncs = (sent: Sent[], id: string) => posts(sent).filter((each) => each.path === `/plans/${id}/sync-task-text`);
+const ids = (post?: Sent) => (post!.body as { targets: { id: string }[] }).targets.map((each) => each.id);
+const receipt = (id: string, revision: number) => Response.json({ id, revision, status: 'active' });
+const progress = (done: number, left: number) =>
+  m.syncPartial.replace('{done}', String(done)).replace('{left}', String(left)).replace(/\s/g, '');
+
+for (const [id, n, sizes] of [
+  [planL, 100, [100]],
+  [planM, 101, [100, 1]],
+] as const)
+  it(`AC-FE-F651D ${n} 个未结束任务分 ${sizes.length} 批同步：每批 ≤100 条，后一批用上一批回执的计划版本与新命令 ID`, async () => {
+    const sent = await openPage({
+      [`/plans/${id}`]: [Response.json(many(id, n)), Response.json(many(id, n, 3 + sizes.length))],
+      [`/plans/${id}/sync-task-text`]: sizes.map((_, index) => receipt(id, 4 + index)),
+      [initiated]: [list(row(id))],
+    });
+    const done = vi.spyOn(message, 'success');
+    await openPlan();
+    await press('同步任务文本');
+    const batches = syncs(sent, id);
+    expect(batches.map((each) => ids(each).length)).toEqual(sizes);
+    expect(batches.map((each) => each.ifMatch)).toEqual(sizes.map((_, index) => String(3 + index)));
+    expect(new Set(batches.map((each) => each.key)).size).toBe(sizes.length);
+    expect(batches.flatMap(ids)).toEqual(many(id, n).tasks.map((each) => each.id));
+    // 整轮只在最后一批落定后提示一次、重读一次。
+    expect(done.mock.calls).toEqual([[m.actionDone.syncTaskText]]);
+    expect(plans(sent, id)).toBe(2);
+  });
+
+it('AC-FE-F651D 分批同步第 2 批版本冲突：停在第 2 批并提示已同步 / 剩余条数，重读核对后再点同步只提交剩余任务', async () => {
+  const sent = await openPage({
+    [`/plans/${planN}`]: [3, 6, 7].map((revision) => Response.json(many(planN, 101, revision))),
+    [`/plans/${planN}/sync-task-text`]: [
+      receipt(planN, 4),
+      Response.json(conflicted, { status: 409 }),
+      receipt(planN, 7),
+    ],
+    [initiated]: [list(row(planN))],
+  });
+  const done = vi.spyOn(message, 'success');
+  await openPlan();
+  await press('同步任务文本');
+  expect(syncs(sent, planN)).toHaveLength(2);
+  expect(drawer()).toContain(kernel.conflict.replace(/\s/g, ''));
+  expect(drawer()).toContain(progress(100, 1));
+  await press(kernel.reload);
+  await press(kernel.confirm.replace(/\s/g, ''));
+  await press('同步任务文本');
+  const [first, second, third] = syncs(sent, planN);
+  expect(ids(third)).toEqual([uuid(1100)]);
+  expect(third).toMatchObject({ ifMatch: '6' });
+  expect(new Set([first!.key, second!.key, third!.key]).size).toBe(3);
+  expect(drawer()).not.toContain(progress(100, 1));
+  expect(done.mock.calls).toEqual([[m.actionDone.syncTaskText]]);
+});
+
+it('AC-FE-F651D 分批同步第 2 批结果未知：停在第 2 批并锁定，只按原命令 ID 查询；确认后再点同步只提交剩余任务', async () => {
+  const sent = await openPage({
+    [`/plans/${planO}`]: [3, 5, 6].map((revision) => Response.json(many(planO, 201, revision))),
+    [`/plans/${planO}/sync-task-text`]: [
+      receipt(planO, 4),
+      () => Promise.reject(new TypeError('合成断网')),
+      receipt(planO, 6),
+    ],
+    [initiated]: [list(row(planO)), list(row(planO)), list(row(planO))],
+  });
+  await openPlan();
+  await press('同步任务文本');
+  const [, unknown] = syncs(sent, planO);
+  expect(syncs(sent, planO)).toHaveLength(2);
+  expect(drawer()).toContain(kernel.query);
+  expect(drawer()).toContain(progress(100, 101));
+  expect(buttons('同步任务文本')[0]!.disabled).toBe(true);
+  succeeded(sent, unknown!.key!, planO, 5);
+  await press(kernel.query);
+  expect(syncs(sent, planO)).toHaveLength(2);
+  expect(drawer()).toContain(progress(200, 1));
+  await press('同步任务文本');
+  const third = syncs(sent, planO)[2];
+  expect(ids(third)).toEqual([uuid(1200)]);
+  expect(third).toMatchObject({ ifMatch: '5' });
+  expect(drawer()).not.toContain(progress(200, 1));
 });
