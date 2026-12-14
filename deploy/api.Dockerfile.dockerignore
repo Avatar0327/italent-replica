@@ -1,0 +1,9 @@
+# 构建上下文排除项：环境文件与任何机密绝不进上下文
+.env*
+**/.env*
+.git
+**/node_modules
+**/dist
+.dev_inputs
+.dev_result.md
+**/secrets

@@ -9,4 +9,12 @@ export const m = {
   completedAt: '完成日期',
   noFields: '当前没有可显示的字段',
   states: { active: '进行中', completed: '已完成', terminated: '已终止' },
+  planDetail: '融入计划详情',
+  tasks: '融入任务',
+  taskName: '任务名称',
+  stage: '阶段',
+  taskStartOn: '开始日期',
+  dueOn: '截止日期',
+  taskStatus: '任务状态',
+  taskStates: { scheduled: '未开始', open: '未完成', completed: '已完成', terminated: '已终止' },
 };

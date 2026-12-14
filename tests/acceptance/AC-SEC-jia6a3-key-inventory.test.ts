@@ -1,4 +1,4 @@
-// 甲-6a③-2：密钥全盘点（代码 ⇄ 部署手册 §6.5 对账）与完整轮换 / 退役流程。密钥全部是测试内临时生成的假值。
+// 甲-6a③-2：密钥全盘点（代码 ⇄ 部署手册 §6.6 对账）与完整轮换 / 退役流程。密钥全部是测试内临时生成的假值。
 import './support/key-env-guard.js'; // 必须第一个导入：监测先于被测模块就位
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secre
 
 const root = join(import.meta.dirname, '..', '..');
 const manual = readFileSync(join(root, 'docs/06_部署/01_部署运行手册.md'), 'utf8');
-const section = /^## 6\.5 密钥盘点与轮换[\s\S]*?(?=^## |(?![\s\S]))/m.exec(manual)?.[0] ?? '';
+const section = /^## 6\.6 密钥盘点与轮换[\s\S]*?(?=^## |(?![\s\S]))/m.exec(manual)?.[0] ?? '';
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -68,11 +68,11 @@ const rows = () =>
     );
 
 describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
-  it('手册有 §6.5 盘点表，代码里每个密钥配置项都登记在表里', () => {
+  it('手册有 §6.6 盘点表，代码里每个密钥配置项都登记在表里', () => {
     expect(section).not.toBe('');
     const listed = new Set(rows().flatMap((cells) => namesIn(cells[0] ?? '')));
     const missing = [...secretNamesInCode()].filter((name) => !listed.has(name));
-    expect(missing, `代码里有、手册 §6.5 没登记：${missing.join(', ')}`).toEqual([]);
+    expect(missing, `代码里有、手册 §6.6 没登记：${missing.join(', ')}`).toEqual([]);
   });
 
   it('每行写清用途、来源、是否新旧并存与口径；“是”须有新旧并存的配置项，“否”须写明理由', () => {
@@ -96,7 +96,7 @@ describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
     }
   });
 
-  it('手册只写步骤：§6.5 不含 32 字节 base64 示例值', () => {
+  it('手册只写步骤：§6.6 不含 32 字节 base64 示例值', () => {
     expect(section).not.toBe('');
     expect(section).not.toMatch(/[A-Za-z0-9+/]{43}=/);
   });
@@ -129,9 +129,9 @@ describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
       ?.join('') ?? '';
   // 重置 = 撤销旧码并签发新码（AC-EN-BE16-10-codes 覆盖）；CLI 不能重封原快照；outbox 三类事件；确认令牌只影响再次提交者
   it.each([
-    ['6\\.5\\.1', ['撤销旧码并签发新码', '暂停签发和重置', '旧主新备用'], '没有“只读、不签发”的阶段'],
-    ['6\\.5\\.2', ['不能重封原时点', '保留期'], '重新导出后'],
-    ['6\\.5\\.3', ['作答邀请', '确认邀请', 'survey360.report_forward'], '待发邀请都已发送'],
+    ['6\\.6\\.1', ['撤销旧码并签发新码', '暂停签发和重置', '旧主新备用'], '没有“只读、不签发”的阶段'],
+    ['6\\.6\\.2', ['不能重封原时点', '保留期'], '重新导出后'],
+    ['6\\.6\\.3', ['作答邀请', '确认邀请', 'survey360.report_forward'], '待发邀请都已发送'],
   ])('§%s 的口径：必写 %j，不得写“%s”', (id, must, forbidden) => {
     const text = sub(id);
     for (const phrase of must) expect(text, phrase).toContain(phrase);
