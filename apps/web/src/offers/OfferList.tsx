@@ -88,10 +88,7 @@ function OfferListReader() {
   };
   return (
     <>
-      <OfferToolbar
-        view={view}
-        canSend={ready && permission.snapshot.objects[object]?.dataOperations.update === true}
-      />
+      <OfferToolbar view={view} ready={ready} />
       <OfferViews view={view} switchView={switchView} />
       <section className="list-card">
         {editor.pending}
@@ -144,8 +141,9 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-function OfferToolbar({ view, canSend }: { view: View; canSend: boolean }) {
+function OfferToolbar({ view, ready }: { view: View; ready: boolean }) {
   const p = usePermissions(object);
+  const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
   const create = p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
   const labels = toolbars[view]?.filter(
     (label) => (create || ![m.newOffer, m.newIntern].includes(label)) && (label !== actionLabels.send || canSend),
