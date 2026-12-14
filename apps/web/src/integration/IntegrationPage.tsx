@@ -1,7 +1,9 @@
 import { Button, type TableColumnsType } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
+import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
+import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { useRead } from '../part-time/useRead.js';
 import { IntegrationList } from './IntegrationList.js';
@@ -113,38 +115,45 @@ export function IntegrationPage() {
   const view = viewNames.find((name) => name === params.get('view')) ?? 'initiated';
   const [planId, setPlanId] = useState<string | null>(null);
   // 计数缺键 = 该视图依赖未授权字段，不给入口；计数读不到时一律不出入口（fail-closed）。
-  const counts = useRead<{ counts: Partial<Record<ViewName, number>> }>('/api/tenant/onboarding/integration/views').data
-    ?.counts;
+  const read = useRead<{ counts: Partial<Record<ViewName, number>> }>('/api/tenant/onboarding/integration/views');
+  const counts = read.data?.counts;
   const columns = initiatedColumns(timezone);
   const switchView = (next: ViewName) => {
     setPlanId(null);
     setParams({ view: next });
   };
   // 卡片随列表传入：列表 403 时与旧行一起清掉，读取中仍可换视图。
-  const cards = counts && (
-    <nav className="intern-views integration-views" aria-label={m.title}>
-      {viewNames
-        .filter((name) => counts[name] !== undefined)
-        .map((name) => (
-          <button key={name} aria-pressed={view === name} onClick={() => switchView(name)}>
-            <span>{m.views[name]}</span>
-            <strong>{counts[name]}</strong>
-          </button>
-        ))}
-    </nav>
+  // 计数 403 时列表同样无权，由列表给出无权限页；其它失败在卡片位置提示并可重试。
+  const failed = read.error && !(read.error instanceof ApiError && read.error.status === 403);
+  const cards = failed ? (
+    <PageState kind="error" error={read.error} retry={read.refresh} />
+  ) : (
+    counts && (
+      <nav className="intern-views integration-views" aria-label={m.title}>
+        {viewNames
+          .filter((name) => counts[name] !== undefined)
+          .map((name) => (
+            <button key={name} aria-pressed={view === name} onClick={() => switchView(name)}>
+              <span>{m.views[name]}</span>
+              <strong>{counts[name]}</strong>
+            </button>
+          ))}
+      </nav>
+    )
   );
   // 按视图重挂载列表：页码归 1，上一视图的结果与迟到响应都不进入新视图。
   const list = <T extends object>(listed: TableColumnsType<T>) => (
     <IntegrationList<T> key={view} source={view} title={m.title} columns={listed} filters={cards} />
   );
+  const listFor = (name: ViewName) => {
+    if (name === 'initiated') return list(linked(columns, (row) => row.id, setPlanId));
+    if (name === 'not-started') return list(notStartedColumns);
+    return list(linked(taskColumns(name), (row) => row.planId, setPlanId));
+  };
   // 详情抽屉叠在列表上，列表保持挂载：关闭后页码、条数与已读结果原样保留，不重读。
   return (
     <>
-      {view === 'initiated'
-        ? list(linked(columns, (row) => row.id, setPlanId))
-        : view === 'not-started'
-          ? list(notStartedColumns)
-          : list(linked(taskColumns(view), (row) => row.planId, setPlanId))}
+      {listFor(view)}
       <PlanDetail id={planId} columns={columns} onClose={() => setPlanId(null)} />
     </>
   );
