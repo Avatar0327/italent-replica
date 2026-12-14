@@ -809,5 +809,31 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await click('查询结果');
       await restoreAndConfirm(resaved);
     });
+    // r9 P2-1：重读权限后失去全部字段编辑权（对象编辑开关仍在），不经拒权回调直接整页无权；
+    // 刷新后与第二条命令确认后都不得出现第一条命令的旧结果，写入始终两次。
+    const noFields = () => Object.assign(permission, { editableFields: [] });
+    const wholePageDenied = () => {
+      expect(document.querySelector('.list-card')).toBeNull();
+      expect(allText()).toContain(ui.denied);
+    };
+    it.each(lateCases)('原查询 %s，第二次断网后回查原单失去全部字段编辑权：整页无权刷新后查询成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      noFields();
+      await click(forms.original);
+      wholePageDenied();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(resaved.mock);
+      await confirmSecond(resaved);
+    });
+    it.each(lateCases)('原查询 %s，第二次 409 重读时失去全部字段编辑权：整页无权刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 409);
+      noFields();
+      await click('重读最新版本');
+      wholePageDenied();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
   });
 });
