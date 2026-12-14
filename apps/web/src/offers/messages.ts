@@ -359,6 +359,7 @@ export const offerForm = {
   replaced: '原 Offer 已失效，新 Offer 已发起审批',
   saved: 'Offer 已保存',
   created: 'Offer 已新建',
+  departmentGone: '所选部门已不在可选范围，请重新选择',
   required: '必填项未填写',
   offerType: 'Offer类型',
   source: '来源',

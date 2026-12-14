@@ -61,7 +61,7 @@ function OfferListReader() {
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
   const editor = useOfferEditor(result.refresh);
   const [counts, refreshAll] = useCountedRefresh(result.refresh);
-  const creator = useOfferCreator(refreshAll);
+  const creator = useOfferCreator(refreshAll, editor.handOff);
   if (editor.blocked || creator.blocked) return editor.blocked || creator.blocked;
   // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
   const shown = (id?: string) => !!id && !editor.lost.includes(id);
@@ -89,7 +89,7 @@ function OfferListReader() {
   };
   return (
     <>
-      <OfferToolbar view={view} ready={ready} creator={creator} />
+      <OfferToolbar view={view} ready={ready} open={creator.open} />
       <OfferViews view={view} switchView={switchView} counts={counts} />
       <section className="list-card">
         {editor.pending}
@@ -104,12 +104,7 @@ function OfferListReader() {
               pagination={false}
               dataSource={rows}
               columns={offerColumns(view, visible, (row) => setDetail(row.id), act)}
-              scroll={{
-                x: viewSpecs
-                  .find((v) => v.key === view)!
-                  .columns.filter(([label]) => visible(label))
-                  .reduce((sum, [, width]) => sum + width, 188),
-              }}
+              scroll={{ x: tableWidth(view, visible) }}
               locale={{
                 emptyText: <Empty description={result.data?.hasDataPermission === false ? ui.noScope : ui.empty} />,
               }}
@@ -125,7 +120,9 @@ function OfferListReader() {
           </>
         )}
       </section>
-      {ready && editor.form}
+      {/* 表单不随列表重读卸载（P2-4）：回查落定后刷新列表时，开着的新建 / 编辑草稿留着；列表出错才收起。 */}
+      {!error && editor.form}
+      {!error && creator.form}
       {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
       {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
@@ -140,6 +137,11 @@ function useCountedRefresh(refresh: () => void) {
   };
   return [counts, all] as const;
 }
+const tableWidth = (view: View, visible: (label: string) => boolean) =>
+  viewSpecs
+    .find((v) => v.key === view)!
+    .columns.filter(([label]) => visible(label))
+    .reduce((sum, [, width]) => sum + width, 188);
 function OfferPager({ page, total, onChange }: { page: number; total: number; onChange(page: number): void }) {
   return (
     <div className="page-toolbar">
@@ -151,8 +153,8 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-type ToolbarProps = { view: View; ready: boolean; creator: ReturnType<typeof useOfferCreator> };
-function OfferToolbar({ view, ready, creator: { open, form } }: ToolbarProps) {
+type ToolbarProps = { view: View; ready: boolean; open(entry: Entry): void };
+function OfferToolbar({ view, ready, open }: ToolbarProps) {
   const p = usePermissions(object);
   const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
   const create = useCreateAccess();
@@ -166,7 +168,6 @@ function OfferToolbar({ view, ready, creator: { open, form } }: ToolbarProps) {
     <header className="page-heading">
       <ViewHeading title={m.title} />
       <Space wrap>{labels?.map((label) => toolbarButton(label, ready, open))}</Space>
-      {ready && form}
     </header>
   );
 }

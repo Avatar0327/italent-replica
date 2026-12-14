@@ -28,7 +28,11 @@ const labels: Record<string, string> = {
   ...Object.fromEntries(detailSections.flatMap((s) => s.fields.map((l) => [fieldOf(l), l]))),
   ...editLabels,
 };
-const paths: Record<string, string> = { ...refPaths, hrbpId: refs.employeeId, contractCompanyId: refs.companyId };
+export const offerRefPaths: Record<string, string> = {
+  ...refPaths,
+  hrbpId: refs.employeeId,
+  contractCompanyId: refs.companyId,
+};
 
 export function useOfferAccess() {
   const p = usePermissions(object);
@@ -46,7 +50,7 @@ function control(name: string) {
     const options = Object.entries(readEnums.hasProbation!).map(([key, label]) => ({ value: key === 'true', label }));
     return <Radio.Group options={options} />;
   }
-  if (paths[name]) return <RefSelect path={paths[name]} ariaLabel={labels[name]} />;
+  if (offerRefPaths[name]) return <RefSelect path={offerRefPaths[name]} ariaLabel={labels[name]} />;
   if (/Months$|^salary|Base$/.test(name)) return <InputNumber min={0} />;
   return <Input type={name.endsWith('Date') ? 'date' : 'text'} />;
 }
@@ -184,7 +188,9 @@ export function useOfferEditor(refresh: () => void) {
   const results = pending
     .entries(target?.id)
     .map(({ id, settled }) => <PendingResult key={id} id={id} claim={claim} settled={settled} />);
-  return { open, blocked, form, pending: results, lost };
+  // 列表上打开新建抽屉也是另开一个实例（F-650a2 P2-4，由 useOfferCreator 调用）。
+  const handOff = () => (live.current = {});
+  return { open, blocked, form, pending: results, lost, handOff };
 }
 
 const without = <T,>(all: Record<string, T>, id: string) =>
