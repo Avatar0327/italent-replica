@@ -1,0 +1,32 @@
+# 单机形态的 API 守护单元样例（手册 §2.6 单机形态）。装到 /etc/systemd/system/italent-api.service。
+# 机密只放在 EnvironmentFile 指向的文件里（属主 italent、权限 0600），不要写进 Environment=。
+[Unit]
+Description=iTalent replica API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=italent
+Group=italent
+WorkingDirectory=/opt/italent/apps/api
+EnvironmentFile=/etc/italent/api.env
+Environment=NODE_ENV=production
+Environment=PORT=3000
+ExecStart=/usr/bin/node /opt/italent/apps/api/dist/server.js
+Restart=on-failure
+RestartSec=5
+
+# API 默认监听所有网卡（server.ts 没有 HOST 配置），用 IP 访问控制只放行本机（反向代理）与数据库主机
+IPAddressDeny=any
+IPAddressAllow=localhost
+# 数据库不在本机时，取消注释并填数据库主机地址：
+# IPAddressAllow=<数据库主机地址>
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,6 @@
 import { codeText } from '../foundation/code-text.js';
 import { Button, Tooltip, type TableColumnsType } from 'antd';
-import { internalUserGaps } from '../demo-stubs/settings-columns.js';
+import { internalUserGaps } from './user-gap-columns.js';
 import type { User } from './model.js';
 import { Status } from './parts.js';
 import { m } from './messages.js';

@@ -144,8 +144,8 @@ it('AC-HA-F608-N 实际撤销 B50 身份后旧、新输入重放均拒绝，重�
   const caller = await viewer('f608-b50-revoke', A);
   const { read, exportsLogged } = caller;
   const inside = [p.jan31, p.m30, p.retired, p.lastYear];
-  // 两部门都是合法候选，部门范围仍只允许甲部人员。旧标量和新条件均作三出口对照。
-  await expectRows(read, department(A.id, B.id), A, inside);
+  await expectDenied(read, department(A.id, B.id), selectionDenied);
+  await expectRows(read, {}, A, inside);
   for (const query of bothInputs(A.id)) await expectRows(read, query, A, inside);
   expect(await exportsLogged()).toBe(3);
 
@@ -173,7 +173,8 @@ it('AC-HA-F608-02 / F608-N 真实组织范围缩小后，B50 三出口拒绝已�
   await caller.scopeTo(B);
   await expectDenied(read, linked, selectionDenied);
   expect(await exportsLogged()).toBe(1);
-  await expectRows(read, filters, B, [p.m31]);
+  await expectDenied(read, filters, selectionDenied);
+  await expectRows(read, department(B.id), B, [p.m31]);
 
   await caller.scopeTo(A, B);
   await expectRows(read, linked, A, [p.m30]);
@@ -228,7 +229,7 @@ it('AC-HA-F608-02 ne 候选失效与新授姓名权交错时，B50 明细不得�
   const excluded = await w.org('合成空候选部门');
   const name = '合成快照员工';
   const person = await w.hire(name, '2026-06-01', org);
-  const { userId } = await viewer('f608-b50-snapshot', org);
+  const { userId } = await viewer('f608-b50-snapshot', org, excluded);
   const profile = await createProfile(permission, 'f608-b50-name-viewer');
   await body(
     await setObjectPermission(

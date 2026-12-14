@@ -13,7 +13,7 @@ import {
   type Tx,
   withTenant,
 } from '@italent/db';
-import { AppError } from '../errors.js';
+import { AppError, logErrorCode } from '../errors.js';
 import { auditActor } from '../system-actor.js';
 import { CommandFailureError } from './failures.js';
 import { currentAuditRequest } from './request-context.js';
@@ -134,9 +134,7 @@ export async function withFailedImportLog<T>(db: Db, task: FailedImport, run: ()
   } catch (error) {
     // 原始请求里没有导入行的不是可识别的导入任务（只留失败命令审计）
     if (task.total > 0 && !(error instanceof CommandFailureError && error.failure.outcome === 'unknown')) {
-      await recordFailedImport(db, task, error).catch((logError: unknown) => {
-        console.error(JSON.stringify({ type: 'audit.failed_import.unwritable', ...task, error: String(logError) }));
-      });
+      await recordFailedImport(db, task, error).catch(logErrorCode);
     }
     throw error;
   }

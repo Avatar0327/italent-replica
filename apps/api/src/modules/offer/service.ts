@@ -175,12 +175,14 @@ export async function loadOffer(tx: Tx, ctx: OfferContext, id: string): Promise<
 
 /**
  * 删除 / 失效 / 编辑改写 Offer 的取锁单一入口（F-219，DEC-431①）：先按 ID 升序锁本 Offer 所在的在途批量单，再锁 Offer，
- * 取到 Offer 锁后复核关联未变（变了即 409）。与审批动作（批量单 → 子表 Offer 升序 → 实例）同序，
+ * 取到 Offer 锁后复核关联未变（变了即 409）。随后要作废批量审批的入口（失效、删除）传 siblings，持批量单头时按 ID
+ * 锁齐单内全部子项（F-657 r5）；仅失效且存在关联待入职时才再锁员工及业务头，删除不锁员工，随后作废审批（子项重入）
+ * → 实例。与审批动作（批量单 → 子表 Offer 升序 → 实例）同序，
  * 删除 B × 失效 A 都先排在批量单上，不会一个先锁 Offer、一个先锁批量单而成环（40P01）。
  */
-export async function lockOfferWithBatches(tx: Tx, ctx: OfferContext, id: string): Promise<OfferRow> {
+export async function lockOfferWithBatches(tx: Tx, ctx: OfferContext, id: string, siblings = false): Promise<OfferRow> {
   const { lockOfferBatches } = await import('./approval.js');
-  const recheck = await lockOfferBatches(tx, ctx.tenantId, id);
+  const recheck = await lockOfferBatches(tx, ctx.tenantId, id, siblings);
   const row = await lockOffer(tx, ctx, id);
   await recheck();
   return row;
@@ -473,7 +475,7 @@ async function replaceOffer(
  * 随 Offer 级联删除，删除前的发送历史（先后、类型、收件人、抄送 / 密送、投递状态）一并写进审计快照（审查 #406 P2-03）。
  */
 export async function deleteOffer(tx: Tx, ctx: OfferContext, id: string) {
-  const before = await lockOfferWithBatches(tx, ctx, id);
+  const before = await lockOfferWithBatches(tx, ctx, id, true);
   assertOfferRevision(ctx.expectedRevision, before.revision);
   if (!offerEditable(facts(before)))
     throw new AppError('CONFLICT', '只有待发且不在审批中的 Offer 可以删除', { reason: 'OFFER_NOT_EDITABLE' });
@@ -665,9 +667,10 @@ export async function transferOffer(tx: Tx, ctx: OfferContext, id: string, input
 
 /** 失效（OF-R7）：确定即失效，记失效时间；不可恢复（转移候选为空、只能复制）。 */
 export async function invalidateOffer(tx: Tx, ctx: OfferContext, id: string, input: OfferInvalidateInput) {
-  // BE-14a3：先锁在途批量单再锁 Offer（与审批动作同序），取锁后复核关联未变；随后在同一事务里作废在途审批
+  // BE-14a3：先锁在途批量单再锁 Offer（与审批动作同序），取锁后复核关联未变；随后在同一事务里作废在途审批。
+  // 作废会碰到的批量单子项在锁关联员工之前一并锁齐（F-657 r5）
   const { cancelOfferApprovals } = await import('./approval.js');
-  const before = await lockOfferWithBatches(tx, ctx, id);
+  const before = await lockOfferWithBatches(tx, ctx, id, true);
   assertOfferRevision(ctx.expectedRevision, before.revision);
   const plan = planOfferInvalidation(facts(before), input);
   if (!plan.ok) failPlan(plan);

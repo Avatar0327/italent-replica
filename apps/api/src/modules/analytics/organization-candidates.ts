@@ -6,7 +6,8 @@ import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { rowsOf } from '../employment/read-model.js';
 import { nearestVisibleParents } from '../org/tree.js';
-import { objectContext } from '../permission/module-route-access.js';
+import { scopeSql, type ModuleScope } from '../permission/module-access.js';
+import { objectContext, requestScope } from '../permission/module-route-access.js';
 import { dateQuery } from './hr-dashboard-routes.js';
 
 export const ORGANIZATION_CANDIDATES_PATH = '/api/tenant/analytics/organization-candidates';
@@ -23,7 +24,14 @@ export const ANALYSIS_CANDIDATE_OBJECTS = {
 
 type AnalysisObject = keyof typeof ANALYSIS_CANDIDATE_OBJECTS;
 
+/** DEC-810②：只有这三个报表沿用完整候选树，统计数据仍按各自范围裁剪。 */
+export function usesFullReportTree(object: string) {
+  return ['HrRoster', 'HrStructureReport', 'HrMovementReport'].includes(object);
+}
+
+type OrgScope = Pick<ModuleScope, 'all' | 'orgIds'>;
 interface OrganizationCandidate {
+  readonly selectable: boolean;
   readonly id: string;
   readonly name: string;
   readonly parentId: string | null;
@@ -31,10 +39,21 @@ interface OrganizationCandidate {
 }
 
 /** DEC-961：筛选树按租户时点列出行政节点，包含停用版本。只从数据库读取候选所需字段。 */
-export async function readOrganizationCandidates(tx: Tx, tenantId: string, asOf: string) {
-  const nodes = rowsOf<OrganizationCandidate>(
-    await tx.execute(sql`
-      SELECT v.org_id AS id, v.name, l.parent_org_id AS "parentId", v.enabled
+export async function readOrganizationCandidates(
+  tx: Tx,
+  tenantId: string,
+  asOf: string,
+  scope: OrgScope,
+  paths = false,
+) {
+  // DEC-1161：只用解析器给出的组织并集，人员、创建人等行权限不授予组织候选。
+  const { all, orgIds } = scope;
+  const allowed = scopeSql(
+    { all, orgIds, personIds: [], hasDataPermission: all || !!orgIds.length },
+    { org: sql`v.org_id` },
+  );
+  const versions = sql`
+      SELECT v.org_id AS id, v.name, l.parent_org_id AS "parentId", v.enabled, ${allowed} AS selectable
       FROM (
         SELECT DISTINCT ON (org_id) id, org_id, name, enabled, stop_date
         FROM org_versions
@@ -44,7 +63,14 @@ export async function readOrganizationCandidates(tx: Tx, tenantId: string, asOf:
       LEFT JOIN org_hierarchy_links l
         ON l.tenant_id = ${tenantId} AND l.version_id = v.id AND l.dimension = 'admin'
       WHERE v.stop_date >= ${asOf}::date
-      ORDER BY v.org_id
+    `;
+  const nodes = rowsOf<OrganizationCandidate>(
+    await tx.execute(sql`
+      WITH RECURSIVE nodes AS (${versions}), picked AS (
+        SELECT * FROM nodes WHERE selectable
+        UNION
+        SELECT p.* FROM nodes p JOIN picked c ON p.id = c."parentId" WHERE ${paths} AND NOT p.selectable
+      ) SELECT * FROM picked ORDER BY id
     `),
   );
   const ids = nodes.map(({ id }) => id);
@@ -57,6 +83,18 @@ export async function readOrganizationCandidates(tx: Tx, tenantId: string, asOf:
     ...nodes[position]!,
     parentId: parent === null ? null : ids[parent]!,
   }));
+}
+
+export async function candidateTree(tx: Tx, tenantId: string, asOf: string, scope: OrgScope) {
+  const nodes = await readOrganizationCandidates(tx, tenantId, asOf, scope, true);
+  // 祖先之间的边单列，路径节点不披露停用状态或统计。
+  const parents: Record<string, string> = {};
+  const items = nodes.map(({ selectable, ...node }) => {
+    if (selectable) return node;
+    if (node.parentId) parents[node.id] = node.parentId;
+    return { id: node.id, name: node.name, selectable };
+  });
+  return Object.keys(parents).length ? { items, parents } : { items };
 }
 
 function organizationCandidateObject(c: Context): AnalysisObject {
@@ -72,8 +110,9 @@ export function registerOrganizationCandidates(router: Hono<TenantEnv>, deps: Te
     const object = organizationCandidateObject(c);
     const ctx = await objectContext(c, deps, ANALYSIS_CANDIDATE_OBJECTS[object], 'view');
     const asOf = dateQuery(c, 'asOf') ?? tenantLocalDate(ctx.now, ctx.timezone);
-    // FE-R2f §3.1、U2：全租户候选只服务于筛选，统计接口按自身的数据范围取数。
-    const items = await withTenant(deps.db, ctx.tenantId, (tx) => readOrganizationCandidates(tx, ctx.tenantId, asOf));
-    return c.json({ items });
+    const scope = usesFullReportTree(object)
+      ? { all: true, orgIds: [] }
+      : await requestScope(c, deps, ctx, ANALYSIS_CANDIDATE_OBJECTS[object]);
+    return c.json(await withTenant(deps.db, ctx.tenantId, (tx) => candidateTree(tx, ctx.tenantId, asOf, scope)));
   });
 }
