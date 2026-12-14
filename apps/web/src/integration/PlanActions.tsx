@@ -59,9 +59,10 @@ const chunks = (targets: Target[]) =>
   Array.from({ length: Math.ceil(targets.length / batch) }, (_, index) => ({
     targets: targets.slice(index * batch, (index + 1) * batch),
   }));
+const unsynced = (plan: string, targets: Target[]) => targets.filter((each) => !synced.get(plan)?.has(each.id));
 /** 续传去掉已同步的任务；记录里已全部同步过（过期）时按全部未结束任务重来。 */
 const remaining = (plan: string, targets: Target[]) => {
-  const rest = targets.filter((each) => !synced.get(plan)?.has(each.id));
+  const rest = unsynced(plan, targets);
   return rest.length ? rest : targets;
 };
 function progress(plan: string, values: Values, more: boolean) {
@@ -202,7 +203,7 @@ function PlanStatus({ plan, ...props }: Props) {
   const { state } = useCommandForm(slotKey(`${base}/plans`, plan.id), store);
   const held = isLocked(state) ? planActions.find((action) => action === state!.context?.action) : undefined;
   const done = synced.get(plan.id);
-  const left = syncTargets(plan).filter((each) => !done?.has(each.id)).length;
+  const left = unsynced(plan.id, syncTargets(plan)).length;
   const text = m.syncPartial.replace('{done}', String(done?.size)).replace('{left}', String(left));
   return (
     <>
