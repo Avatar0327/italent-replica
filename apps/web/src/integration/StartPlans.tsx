@@ -80,22 +80,23 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const ids = rows.map((row) => row.cycleId);
   const form = useBatchCommand(plans, ids, store);
   const [receipts, setReceipts] = useState<Receipt[]>();
-  // 只看本弹窗里落定的完成：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
-  const [finished, setFinished] = useState(false);
+  // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
+  const [ended, setEnded] = useState<'done' | 'gone'>();
   const sending = useRef(false);
   const close = () => {
     if (!form.locked) form.clear();
     props.close();
   };
-  // 无权 / 对象已不存在：关弹窗不留所选人员，列表与计数按当前授权重读（DEC-1278 撤权清屏）。
+  // 无权 / 对象已不存在（gone）：弹窗留着拒绝提示，不静默关窗，但清掉所选人员、不能再提交；
+  // 完成或 gone 都按当前授权重读列表与计数（DEC-1278 撤权清屏）。
   const settle = () => {
     const state = form.peek();
-    const gone =
-      state?.status === 'rejected' && state.error instanceof ApiError && [403, 404].includes(state.error.status);
-    if (gone) form.clear();
-    if (gone) props.close();
-    if (state?.status === 'done') setFinished(true);
-    if (gone || state?.status === 'done') done();
+    const error = state?.status === 'rejected' ? state.error : undefined;
+    const gone = error instanceof ApiError && [403, 404].includes(error.status);
+    if (gone || state?.status === 'done') {
+      setEnded(gone ? 'gone' : 'done');
+      done();
+    }
   };
   const send = async (command: Command<Values>) => {
     const path = props.batch ? `${plans}/start-batch` : plans;
@@ -124,7 +125,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     <Button key="close" onClick={close}>
       {s.close}
     </Button>,
-    !finished && (
+    !ended && (
       <Button key="confirm" type="primary" disabled={form.locked} onClick={() => void submit()}>
         {s.confirm}
       </Button>
@@ -132,12 +133,14 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   ];
   return (
     <Modal open title={s.title} onCancel={close} maskClosable={false} footer={footer}>
-      <p>
-        {s.selected(rows.length)}
-        {rows.map((row) => row.employeeName ?? row.employeeCode).join('、')}
-      </p>
+      {ended !== 'gone' && (
+        <p>
+          {s.selected(rows.length)}
+          {rows.map((row) => row.employeeName ?? row.employeeCode).join('、')}
+        </p>
+      )}
       <CommandStatus submission={{ ...form, queryResult }} />
-      {finished && !receipts && <p role="status">{s.confirmed}</p>}
+      {ended === 'done' && !receipts && <p role="status">{s.confirmed}</p>}
       {receipts && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
