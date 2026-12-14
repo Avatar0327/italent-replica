@@ -271,16 +271,15 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).toContain(offerRow.name);
       expect(allText()).not.toMatch(/新建Offer|新建实习Offer/);
     });
-    it('新建 403：表单收起，不留半截表单与回执', async () => {
-      const error = vi.spyOn(message, 'error');
+    it('新建 403：整页拒权，不留半截表单与回执', async () => {
       writer('edit', true);
       await render();
       await openCreate('新建实习生');
       await fillAll();
       await save('POST', '0', { entry: 'intern', ...body });
       expect(input('name')).toBeNull();
-      expect(error).toHaveBeenCalledWith(ui.denied);
-      expect(allText()).not.toContain('敏感回执');
+      expect(allText()).toContain(ui.denied);
+      expect(allText()).not.toMatch(/敏感回执|合成接线候选人/);
     });
     it('结果未知：换入口重开仍锁定，按原命令查询成功后解锁', async () => {
       writer();

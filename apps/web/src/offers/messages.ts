@@ -357,4 +357,7 @@ export const offerForm = {
   skipped: 'Offer 已保存，未同步待入职信息',
   replaced: '原 Offer 已失效，新 Offer 已发起审批',
   saved: 'Offer 已保存',
+  created: 'Offer 已新建',
+  required: '必填项未填写',
+  type: 'Offer类型',
 };

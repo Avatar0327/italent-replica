@@ -20,6 +20,7 @@ import { useSession } from '../foundation/Session.js';
 import { ui } from '../foundation/messages.js';
 import { useRead } from '../part-time/useRead.js';
 import { FormCommands } from '../foundation/forms/useCommandForm.js';
+import { useCreateAccess, useOfferCreator, type Entry } from './OfferCreator.js';
 import { useOfferEditor, useOfferAccess } from './OfferEditor.js';
 import { OfferDetail } from './OfferDialogs.js';
 import { m, toolbars, viewSpecs } from './messages.js';
@@ -56,12 +57,11 @@ function OfferListReader() {
   const [detail, setDetail] = useState<string>();
   const [sign, setSign] = useState<string>();
   const permission = usePermissions(object);
-  const allowedFilters = Object.fromEntries(
-    Object.entries(filters).filter(([field]) => permission.field(field).visible),
-  );
+  const allowedFilters = Object.fromEntries(Object.entries(filters).filter(([key]) => permission.field(key).visible));
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
   const editor = useOfferEditor(result.refresh);
-  if (editor.blocked) return editor.blocked;
+  const creator = useOfferCreator(result.refresh);
+  if (editor.blocked || creator.blocked) return editor.blocked || creator.blocked;
   // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
   const shown = (id?: string) => !!id && !editor.lost.includes(id);
   const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
@@ -88,7 +88,7 @@ function OfferListReader() {
   };
   return (
     <>
-      <OfferToolbar view={view} ready={ready} />
+      <OfferToolbar view={view} ready={ready} creator={creator} />
       <OfferViews view={view} switchView={switchView} />
       <section className="list-card">
         {editor.pending}
@@ -141,10 +141,11 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-function OfferToolbar({ view, ready }: { view: View; ready: boolean }) {
+type ToolbarProps = { view: View; ready: boolean; creator: ReturnType<typeof useOfferCreator> };
+function OfferToolbar({ view, ready, creator: { open, form } }: ToolbarProps) {
   const p = usePermissions(object);
   const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
-  const create = p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
+  const create = useCreateAccess();
   const labels = toolbars[view]?.filter(
     (label) => (create || ![m.newOffer, m.newIntern].includes(label)) && (label !== actionLabels.send || canSend),
   );
@@ -152,13 +153,35 @@ function OfferToolbar({ view, ready }: { view: View; ready: boolean }) {
     <header className="page-heading">
       <ViewHeading title={m.title} />
       <Space wrap>
-        {labels?.map((label) => (
-          <Button key={label} disabled>
-            {label}
-          </Button>
-        ))}
+        {labels?.map((label) =>
+          label === m.newOffer ? (
+            <Button key={label} type="primary" disabled={!ready} onClick={() => open('offer')}>
+              {label}
+            </Button>
+          ) : label === m.newIntern ? (
+            <InternEntries key={label} ready={ready} open={open} />
+          ) : (
+            <Button key={label} disabled>
+              {label}
+            </Button>
+          ),
+        )}
       </Space>
+      {ready && form}
     </header>
+  );
+}
+// 原站下拉两项：新建实习生 / 校招生提前实习；后者缺校招候选来源，暂禁用（【等决定】）。
+function InternEntries({ ready, open }: { ready: boolean; open(entry: Entry): void }) {
+  const [intern, campus] = m.internEntries;
+  const items = [
+    { key: 'intern', label: intern },
+    { key: 'campus', label: campus, disabled: true },
+  ];
+  return (
+    <Dropdown trigger={['click']} disabled={!ready} menu={{ items, onClick: () => open('intern') }}>
+      <Button>{m.newIntern} ▾</Button>
+    </Dropdown>
   );
 }
 function RowActions({ row, act }: { row: OfferRow; act(key: string): void }) {

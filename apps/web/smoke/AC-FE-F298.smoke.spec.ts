@@ -77,3 +77,41 @@ for (const [label, field, name] of [
     expect(url.searchParams.get('view')).toBe('unsubmitted');
   });
 }
+
+test('AC-FE-F650a2 新建实习生：下拉进入，只发授权字段，校招入口禁用', async ({ page, context }) => {
+  const editable = ['entry', 'name', 'personalEmail', 'plannedEntryDate'];
+  const viewableFields = [...offerPermission.viewableFields, 'entry', 'revision'];
+  const writer = {
+    ...offerPermission,
+    viewableFields,
+    dataOperations: { read: true, create: true },
+    editableFields: editable,
+  };
+  await context.route('**/api/tenant/permission/me/objects/**', (route) =>
+    route.fulfill({ json: { ...writer, buttons: [{ buttonCode: 'create', level: 'list' }] } }),
+  );
+  // 后端 201 = offerDto（表行去租户 + 派生列），不带列表的 rowActions / 名称列。
+  const created = { id: '40000000-0000-4000-8000-000000000653', revision: 1, entry: 'intern', offerType: 'intern' };
+  Object.assign(created, {
+    source: 'new_hire',
+    status: 'pending',
+    approvalStatus: 'unsubmitted',
+    hasPendingEntry: false,
+  });
+  await context.route('**/api/tenant/offers', (route) =>
+    route.request().method() === 'POST' ? route.fulfill({ status: 201, json: created }) : route.fallback(),
+  );
+  await page.goto('/offers');
+  await page.getByRole('button', named('新建实习Offer ▾')).click();
+  await expect(page.getByRole('menuitem', named('校招生提前实习'))).toHaveAttribute('aria-disabled', 'true');
+  await page.getByRole('menuitem', named('新建实习生')).click();
+  const form = page.locator('.form-overlay');
+  await form.locator('#name').fill('合成实习生');
+  await form.locator('#personalEmail').fill('intern653@example.com');
+  await form.locator('#plannedEntryDate').fill('2026-12-20');
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/tenant/offers'));
+  await form.getByRole('button', { name: /^保 ?存$/ }).click();
+  const body = { entry: 'intern', name: '合成实习生', personalEmail: 'intern653@example.com' };
+  expect((await posted).postDataJSON()).toEqual({ ...body, plannedEntryDate: '2026-12-20' });
+  await expect(form).toBeHidden();
+});
