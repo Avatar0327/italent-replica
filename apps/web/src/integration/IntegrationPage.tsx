@@ -1,5 +1,5 @@
 import { Button, type TableColumnsType } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
@@ -127,6 +127,20 @@ export function IntegrationPage() {
     setPlanId(null);
     read.refresh();
   }
+  // F-651D：落定事件可能来自已卸载的详情，按来源计划与当前抽屉判断；计数与当前列表总要重读。
+  const viewing = useRef(planId);
+  viewing.current = planId;
+  const [runs, setRuns] = useState({ list: 0, detail: 0 });
+  const reread = (detail = 0) => {
+    read.refresh();
+    setRuns((n) => ({ list: n.list + 1, detail: n.detail + detail }));
+  };
+  // 仍在看来源计划：重新发起换看新一轮，其它重读详情；已关闭或换看别的计划时不抢占当前抽屉。
+  const changed = (source: string, next?: string) => {
+    const same = viewing.current === source;
+    reread(same && !next ? 1 : 0);
+    if (same && next) setPlanId(next);
+  };
   const columns = initiatedColumns(timezone);
   const switchView = (next: ViewName) => setParams({ view: next });
   // 计数与列表同走对象查看权：计数 403（含重试）整页无权限，列表与详情一起卸载。
@@ -151,7 +165,7 @@ export function IntegrationPage() {
   );
   // 按视图重挂载列表：页码归 1，上一视图的结果与迟到响应都不进入新视图。
   const list = <T extends object>(listed: TableColumnsType<T>) => (
-    <IntegrationList<T> key={view} source={view} title={m.title} columns={listed} filters={cards} />
+    <IntegrationList<T> key={view} source={view} title={m.title} columns={listed} filters={cards} reloads={runs.list} />
   );
   const listFor = (name: ViewName) => {
     if (name === 'initiated') return list(linked(columns, (row) => row.id, setPlanId));
@@ -166,11 +180,9 @@ export function IntegrationPage() {
         id={planId}
         columns={columns}
         onClose={() => setPlanId(null)}
-        // F-651D：动作落定后重读计数；重新发起换看新一轮计划。
-        onChanged={(next) => {
-          read.refresh();
-          if (next) setPlanId(next);
-        }}
+        run={runs.detail}
+        onChanged={changed}
+        onDenied={() => reread()}
       />
     </>
   );

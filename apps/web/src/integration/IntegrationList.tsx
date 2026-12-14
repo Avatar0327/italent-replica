@@ -11,11 +11,15 @@ import { m } from './messages.js';
 type ListProps<T extends object> = Pick<
   ComponentProps<typeof ListPage<T>>,
   'title' | 'columns' | 'view' | 'actions' | 'selection' | 'filters'
-> & { source: string };
+> & {
+  source: string;
+  /** 页面在动作落定后递增：按当前页码与条数重读，末页纠偏照旧（F-651D）。 */
+  reloads?: number;
+};
 
 const pageSizes = [15, 20, 50, 100, 200];
 
-export function IntegrationList<T extends object>({ source, columns, ...props }: ListProps<T>) {
+export function IntegrationList<T extends object>({ source, columns, reloads, ...props }: ListProps<T>) {
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const { refresh } = usePermissions();
   const path = `/api/tenant/onboarding/integration/views/${source}?${pageQuery(page)}`;
@@ -25,6 +29,11 @@ export function IntegrationList<T extends object>({ source, columns, ...props }:
     // 快速切回相同 URL 时也开启新代次，不能沿用上次完成的结果。
     refreshList();
   };
+  const [seen, setSeen] = useState(reloads);
+  if (seen !== reloads) {
+    setSeen(reloads);
+    refreshList();
+  }
   const lastPage = data?.total === undefined ? page.page : Math.max(1, Math.ceil(data.total / page.pageSize));
   const correcting = page.page > lastPage;
   useEffect(() => {
