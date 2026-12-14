@@ -242,7 +242,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
     return { id };
   };
   async function queryResult() {
-    if ((await recover(cmd.form, api, id, deny))?.status === 'done') close();
+    if ((await recover(cmd.form, api, id, deny))?.status === 'done') close(false, sent.current);
   }
   const title = sync ? actions.sync : actions.edit;
   return (
