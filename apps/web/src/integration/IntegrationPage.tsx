@@ -1,10 +1,14 @@
 import { Button, type TableColumnsType } from 'antd';
 import { useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router';
 import { tenantDate } from '../foundation/dates.js';
 import { useSession } from '../foundation/Session.js';
+import { useRead } from '../part-time/useRead.js';
 import { IntegrationList } from './IntegrationList.js';
 import { m } from './messages.js';
 import { PlanDetail } from './PlanDetail.js';
+import '../intern/intern.css';
+import './integration.css';
 
 export interface InitiatedPlan {
   id?: string;
@@ -17,6 +21,23 @@ export interface InitiatedPlan {
   startOn?: string;
   completedAt?: string | null;
 }
+/** 到期类与全部任务视图的行（projectViewRow 的 TASK_ROW 投影）；planId 只用于打开所属计划详情。 */
+interface ViewTask {
+  planId?: string;
+  employeeName?: string;
+  employeeCode?: string | null;
+  name?: string;
+  status?: keyof typeof m.taskStates;
+  startOn?: string;
+  dueOn?: string;
+}
+interface NotStarted {
+  employeeName?: string;
+  employeeCode?: string | null;
+  startOn?: string;
+}
+type ViewName = keyof typeof m.views;
+const viewNames = Object.keys(m.views) as ViewName[];
 
 export function initiatedColumns(timezone: string): TableColumnsType<InitiatedPlan> {
   return [
@@ -33,23 +54,50 @@ export function initiatedColumns(timezone: string): TableColumnsType<InitiatedPl
   ];
 }
 
-export function IntegrationPage() {
-  const { timezone } = useSession();
-  const [planId, setPlanId] = useState<string | null>(null);
-  const columns = initiatedColumns(timezone);
-  // 详情入口放在本行首个有值的业务列：姓名在就是姓名，姓名被裁剪时落到工号等后续列（原站详情未截到，按最保守做法）。
-  // 只换单元格渲染，列定义、列序与表头不动；裁剪掉 id 的行没有可读的详情，不给入口。
-  const cell = (column: (typeof columns)[number], row: InitiatedPlan, index: number) => {
-    const value = 'dataIndex' in column ? row[column.dataIndex as keyof InitiatedPlan] : undefined;
+// 列取原站“即将到期任务”页（员工 / 任务名称 / 开始日期 / 截止日期）中视图接口返回的部分；
+// 全部任务含已完成、已终止，另加任务状态（原站该视图列未截到，未验证）。
+function taskColumns(view: ViewName): TableColumnsType<ViewTask> {
+  const columns: TableColumnsType<ViewTask> = [
+    { title: m.employee, dataIndex: 'employeeName' },
+    { title: m.employeeCode, dataIndex: 'employeeCode' },
+    { title: m.taskName, dataIndex: 'name' },
+    { title: m.taskStartOn, dataIndex: 'startOn' },
+    { title: m.dueOn, dataIndex: 'dueOn' },
+  ];
+  if (view !== 'tasks') return columns;
+  return [
+    ...columns,
+    { title: m.taskStatus, dataIndex: 'status', render: (_, row) => row.status && m.taskStates[row.status] },
+  ];
+}
+
+const notStartedColumns: TableColumnsType<NotStarted> = [
+  { title: m.employeeName, dataIndex: 'employeeName' },
+  { title: m.employeeCode, dataIndex: 'employeeCode' },
+  { title: m.startOn, dataIndex: 'startOn' },
+];
+
+/**
+ * 详情入口放在本行首个有值的业务列：姓名在就是姓名，姓名被裁剪时落到工号等后续列（原站详情未截到，按最保守做法）。
+ * 只换单元格渲染，列定义、列序与表头不动；取不到计划 id 的行没有可读的详情，不给入口。
+ */
+function linked<T extends object>(
+  columns: TableColumnsType<T>,
+  planOf: (row: T) => string | undefined,
+  open: (id: string) => void,
+) {
+  const cell = (column: (typeof columns)[number], row: T, index: number) => {
+    const value = 'dataIndex' in column ? row[column.dataIndex as keyof T] : undefined;
     return (column.render ? column.render(value, row, index) : value) as ReactNode;
   };
   const blank = (value: ReactNode) => value === undefined || value === null || value === '';
-  const listed = columns.map((column) => ({
+  return columns.map((column) => ({
     ...column,
-    render: (_: unknown, row: InitiatedPlan, index: number) => {
+    render: (_: unknown, row: T, index: number) => {
       const entry = columns.find((each) => !blank(cell(each, row, index)));
-      return row.id && entry === column ? (
-        <Button type="link" onClick={() => setPlanId(row.id!)}>
+      const id = planOf(row);
+      return id && entry === column ? (
+        <Button type="link" onClick={() => open(id)}>
           {cell(column, row, index)}
         </Button>
       ) : (
@@ -57,10 +105,46 @@ export function IntegrationPage() {
       );
     },
   }));
+}
+
+export function IntegrationPage() {
+  const { timezone } = useSession();
+  const [params, setParams] = useSearchParams();
+  const view = viewNames.find((name) => name === params.get('view')) ?? 'initiated';
+  const [planId, setPlanId] = useState<string | null>(null);
+  // 计数缺键 = 该视图依赖未授权字段，不给入口；计数读不到时一律不出入口（fail-closed）。
+  const counts = useRead<{ counts: Partial<Record<ViewName, number>> }>('/api/tenant/onboarding/integration/views').data
+    ?.counts;
+  const columns = initiatedColumns(timezone);
+  const switchView = (next: ViewName) => {
+    setPlanId(null);
+    setParams({ view: next });
+  };
+  // 卡片随列表传入：列表 403 时与旧行一起清掉，读取中仍可换视图。
+  const cards = counts && (
+    <nav className="intern-views integration-views" aria-label={m.title}>
+      {viewNames
+        .filter((name) => counts[name] !== undefined)
+        .map((name) => (
+          <button key={name} aria-pressed={view === name} onClick={() => switchView(name)}>
+            <span>{m.views[name]}</span>
+            <strong>{counts[name]}</strong>
+          </button>
+        ))}
+    </nav>
+  );
+  // 按视图重挂载列表：页码归 1，上一视图的结果与迟到响应都不进入新视图。
+  const list = <T extends object>(listed: TableColumnsType<T>) => (
+    <IntegrationList<T> key={view} source={view} title={m.title} columns={listed} filters={cards} />
+  );
   // 详情抽屉叠在列表上，列表保持挂载：关闭后页码、条数与已读结果原样保留，不重读。
   return (
     <>
-      <IntegrationList source="initiated" title={m.initiated} columns={listed} />
+      {view === 'initiated'
+        ? list(linked(columns, (row) => row.id, setPlanId))
+        : view === 'not-started'
+          ? list(notStartedColumns)
+          : list(linked(taskColumns(view), (row) => row.planId, setPlanId))}
       <PlanDetail id={planId} columns={columns} onClose={() => setPlanId(null)} />
     </>
   );

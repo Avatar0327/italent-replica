@@ -105,7 +105,8 @@ it('AC-FE-F651B 五视图卡片显示计数，切换后按视图列读取，任�
   await card('过期未完成任务');
   expect(requests.slice(-1)).toEqual([view('overdue')]);
   expect(heads()).toEqual(['员工', '工号', '任务名称', '开始日期', '截止日期']);
-  for (const text of ['合成员工1', 'ZZ1', '合成开通邮箱', '2026-03-01', '2026-03-05']) expect(host.textContent).toContain(text);
+  for (const text of ['合成员工1', 'ZZ1', '合成开通邮箱', '2026-03-01', '2026-03-05'])
+    expect(host.textContent).toContain(text);
   expect(host.textContent).not.toMatch(/plan-1|cycle-a|scheme-a/);
   expect(buttons()).not.toContain('催办');
   await click('合成员工1');
