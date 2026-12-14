@@ -12,4 +12,15 @@ export const m = {
   due: '截止日期',
   completed: '完成日期',
   noFields: '暂无可展示字段',
+  detail: '详情',
+  submit: '提交',
+  done: '已提交办理',
+  required: (label: string) => `请填写${label}`,
+  info: {
+    description: '任务说明',
+    status: '任务状态',
+    startOn: '开始日期',
+    dueOn: '截止日期',
+    completedAt: '完成日期',
+  },
 };
