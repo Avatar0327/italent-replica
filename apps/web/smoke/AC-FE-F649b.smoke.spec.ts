@@ -268,29 +268,47 @@ test('F-649b 成功回执裁剪人员版本时回读确认，只创建一次并�
   expect(writes).toHaveLength(1);
 });
 
-test('F-649b 查询确认成功后到刷新关闭前不能再次提交', async ({ page, baseURL }) => {
-  const { replies, submit, button, writes, dialog, state } = await prepare(page, baseURL!);
-  replies.push(503);
-  await submit.click();
-  // 保存禁用不代表创建请求已捕获（busy 早于人员版本读取），先等到 POST 再取命令 ID。
-  await expect.poll(() => writes.length).toBe(1);
-  const commandId = writes[0]!.command!;
-  let release = () => {};
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  await page.route('**/pending-entries?*', async (r) => {
-    await gate;
-    await r.fallback();
+// r2 P2-3：查询在途时关闭重开，防重锁跟着页面而不是弹窗；查询结果与列表刷新分别放行。
+for (const reopen of [false, true])
+  test(`F-649b 查询确认成功后到刷新关闭前不能再次提交${reopen ? '（查询在途时关闭重开）' : ''}`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { replies, submit, button, writes, dialog, state } = await prepare(page, baseURL!);
+    replies.push(503);
+    await submit.click();
+    // 保存禁用不代表创建请求已捕获（busy 早于人员版本读取），先等到 POST 再取命令 ID。
+    await expect.poll(() => writes.length).toBe(1);
+    const commandId = writes[0]!.command!;
+    let [release, answer] = [() => {}, () => {}];
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    await page.route('**/pending-entries?*', async (r) => {
+      await gate;
+      await r.fallback();
+    });
+    await page.route(`**/commands/${commandId}/result`, async (r) => {
+      await answered;
+      await r.fulfill({ json: { commandId, status: 'succeeded' } });
+    });
+    state.removed = false;
+    const asked = page.waitForRequest(/\/result$/);
+    await button('查询结果').click();
+    await asked;
+    if (reopen) {
+      await button('取消').click();
+      await expect(dialog).toHaveCount(0);
+      await button('添加待入职').click();
+      await expect(dialog).toBeVisible();
+    }
+    const listing = page.waitForRequest(/pending-entries\?/);
+    answer();
+    await listing;
+    await submit.click({ timeout: 1500 }).catch(() => {});
+    release();
+    await expect(dialog).toHaveCount(0);
+    expect(writes).toHaveLength(1);
   });
-  await page.route(`**/commands/${commandId}/result`, (r) => r.fulfill({ json: { commandId, status: 'succeeded' } }));
-  state.removed = false;
-  const listing = page.waitForRequest(/pending-entries\?/);
-  await button('查询结果').click();
-  await listing;
-  await submit.click({ timeout: 1500 }).catch(() => {});
-  release();
-  await expect(dialog).toHaveCount(0);
-  expect(writes).toHaveLength(1);
-});
 
 test('F-649b 未知时重开仍锁定，回查后原命令重放，确认失败后换键重提', async ({ page, baseURL }) => {
   const { replies, submit, button, writes, row } = await prepare(page, baseURL!);

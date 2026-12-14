@@ -5,22 +5,27 @@
  * 接线：真实 AddEntry + 真实提交内核 + 真实 API 客户端；FormOverlay 换成只转交 props 的替身（表单控件不在本测范围）。
  * 回执形状照 employment/routes.ts 创建业务（id / employeeId / revision / employeeRevision）与 F-120 结果查询。
  */
-import { act, createElement as h } from 'react';
+import { act, createElement as h, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { SessionProvider } from '../foundation/Session.js';
 import { createFormStore } from '../foundation/forms/store.js';
 import { FormCommands } from '../foundation/forms/useCommandForm.js';
 import type { FormOverlayProps } from '../foundation/FormOverlay.js';
+import type { Values } from '../foundation/forms/values.js';
 import { AddEntry } from './AddEntry.js';
+import { EntryStore } from './commands.js';
 import { object } from './model.js';
 
-const overlay = vi.hoisted(() => ({ props: undefined as FormOverlayProps | undefined }));
+const overlay = vi.hoisted(() => ({ props: undefined as FormOverlayProps | undefined, controls: {} as Values }));
+// 替身按 antd 表单的方式持有控件值：挂载时取 initialValues，内核草稿变化时回填（useDraftRefill），重新挂载才清空。
 vi.mock('../foundation/FormOverlay.js', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useRef } = await import('react');
   return {
     FormOverlay(props: FormOverlayProps) {
-      overlay.props = props;
+      const controls = useRef<Values>({ ...props.initialValues });
+      Object.assign(controls.current, props.submission?.state?.values);
+      [overlay.props, overlay.controls] = [props, controls.current];
       return createElement('div', { role: 'dialog' }, props.footerExtra);
     },
   };
@@ -61,25 +66,31 @@ interface Write {
 const fail = (status: number, code: string) => Response.json({ error: { code, message: '合成拒绝' } }, { status });
 let writes: Write[];
 let replies: Reply[];
-let verdict: 'failed' | undefined;
+let verdict: 'failed' | 'succeeded' | undefined;
 let refresh: Mock<() => Promise<void>>;
 let denied: Mock<() => Promise<void>>;
 let root: ReturnType<typeof createRoot>;
 let revision: number;
 let hold: Promise<void> | undefined;
+let querying: Promise<void> | undefined;
+let refreshing: Promise<void> | undefined;
+let switchTab: (shown: boolean) => void;
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  [writes, replies, verdict, revision, hold] = [[], [], undefined, 8, undefined];
-  refresh = vi.fn(async () => {});
+  [writes, replies, verdict, revision] = [[], [], undefined, 8];
+  [hold, querying, refreshing] = [undefined, undefined, undefined];
+  refresh = vi.fn(async () => void (await refreshing));
   denied = vi.fn(async () => {});
   vi.stubGlobal(
     'fetch',
     vi.fn(async (path: string, init: RequestInit) => {
       if (path.includes('/commands/')) {
         const commandId = decodeURIComponent(path.split('/').at(-2)!);
+        await querying;
         if (!verdict) return fail(404, 'NOT_FOUND');
         const result = { commandId, status: verdict, commandType: null, businessType: null, businessId: null };
-        return Response.json({ ...result, revision: null, httpStatus: 400, completedAt: '2026-10-15T01:00:00Z' });
+        const httpStatus = verdict === 'failed' ? 400 : 201;
+        return Response.json({ ...result, revision: null, httpStatus, completedAt: '2026-10-15T01:00:00Z' });
       }
       if (init.method !== 'POST') return Response.json({ id: personId, name: '合成入职甲', revision });
       const headers = new Headers(init.headers);
@@ -96,7 +107,14 @@ beforeEach(async () => {
   );
   root = createRoot(document.body.appendChild(document.createElement('div')));
   const props = { refresh, denied, gate: 'open' as const, retry() {} };
-  const tree = h(FormCommands, { store: createFormStore(), children: h(AddEntry, props) });
+  // 与 EntriesPage 一致：命令存储在页面根部；切到“已取消入职”页签时 AddEntry 整个卸载，切回再挂载。
+  function Tabs() {
+    const [shown, setShown] = useState(true);
+    switchTab = setShown;
+    return shown ? h(AddEntry, props) : null;
+  }
+  const store = createFormStore();
+  const tree = h(EntryStore.Provider, { value: store }, h(FormCommands, { store, children: h(Tabs) }));
   await act(async () => root.render(h(SessionProvider, { session, children: tree })));
 });
 afterEach(async () => {
@@ -183,22 +201,99 @@ it('F-649b-b2 重发 403 按拒权清屏处理：解锁、复核权限，不再�
 });
 
 // 重发在途时弹窗可关（提交内核处理中不占 FormOverlay 的 busy）：重开的弹窗按原命令草稿回填过人员、部门。
-it('F-649b-b2 重发在途时关闭重开，403 落定后关掉重开的弹窗，不留原草稿的人员与部门', async () => {
-  replies.push(503, 403);
-  await unknownThenReopen();
+// 落定时按页面层的状态处理当前弹窗（r2 P2-2）：普通关闭重开与切页签后重开同一结论。
+const typedOnly = { effectiveDate: values.effectiveDate, employType: values.employType, loginEmail: values.loginEmail };
+async function replayInFlight(reopen: () => Promise<void>) {
   let release = () => {};
   hold = new Promise((resolve) => (release = resolve));
   await click('按原命令重发');
   expect(form()).toMatchObject({ status: 'submitting', locked: true });
   await act(async () => overlay.props!.onClose());
+  await reopen();
   await click('添加待入职');
-  expect(dialog()).not.toBeNull();
+  expect(overlay.controls).toMatchObject({ employeeId: personId, departmentId: values.departmentId });
   await act(async () => release());
-  expect(denied).toHaveBeenCalledTimes(1);
+}
+const viaTabs = async () => {
+  await act(async () => switchTab(false));
+  await act(async () => switchTab(true));
+};
+for (const [name, reopen] of [
+  ['关闭重开', async () => {}],
+  ['切到别的页签再切回重开', viaTabs],
+] as const)
+  it(`F-649b-b2 重发在途时${name}，403 落定后清掉原草稿的人员与部门、复核权限`, async () => {
+    replies.push(503, 403);
+    await unknownThenReopen();
+    await replayInFlight(reopen);
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(form().state).toBeUndefined();
+    expect(overlay.controls).toEqual(typedOnly);
+    expect(button('按原命令重发')).toBeUndefined();
+    expect(writes).toHaveLength(2);
+  });
+
+it('F-649b-b2 重发在途时切到别的页签再切回重开，201 落定后关闭弹窗，不能再发第 3 次创建', async () => {
+  replies.push(503, 201);
+  await unknownThenReopen();
+  await replayInFlight(viaTabs);
   expect(dialog()).toBeNull();
-  await click('添加待入职');
-  expect(form().state).toBeUndefined();
+  expect(refresh).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(2);
+});
+
+// r2 P2-1：回查资格绑定命令 ID；换键生成的新命令再次未知时，必须重新回查原单才给重发（关闭重开也绕不过）。
+async function newKeyUnknownNeedsRecheck() {
+  replies.push(503);
+  await submit();
+  expect(writes.at(-1)!.key).not.toBe(writes[0]!.key);
+  expect(form()).toMatchObject({ status: 'unknown', locked: true });
+  expect(button('按原命令重发')).toBeUndefined();
+  await act(async () => overlay.props!.onClose());
+  await click('添加待入职');
+  expect(form()).toMatchObject({ status: 'unknown', locked: true });
+  expect(button('按原命令重发')).toBeUndefined();
+  await act(() => form().reload!());
+  expect(button('按原命令重发')).toBeDefined();
+}
+it('F-649b-b2 重发再未知、确认失败后换键又未知：新命令回查前不给重发', async () => {
+  replies.push(503, 503);
+  await unknownThenReopen();
+  await click('按原命令重发');
+  verdict = 'failed';
+  await act(() => form().queryResult!());
+  verdict = undefined;
+  await newKeyUnknownNeedsRecheck();
+  expect(writes).toHaveLength(3);
+});
+it('F-649b-b2 重发被拒（400）后换键又未知：新命令回查前不给重发', async () => {
+  replies.push(503, 400);
+  await unknownThenReopen();
+  await click('按原命令重发');
+  await newKeyUnknownNeedsRecheck();
+  expect(writes).toHaveLength(3);
+});
+
+// r2 P2-3：查询确认成功到列表刷新完成之间，跨弹窗都不能再提交（保留 afterWrite 暂停语义：刷新完才关闭）。
+it('F-649b-b2 查询在途时关闭重开，确认成功后列表刷新完成前不能再次提交', async () => {
+  replies.push(503);
+  await click('添加待入职');
+  await submit();
+  let [answer, refreshed] = [() => {}, () => {}];
+  querying = new Promise((resolve) => (answer = resolve));
+  refreshing = new Promise((resolve) => (refreshed = resolve));
+  verdict = 'succeeded';
+  const query = form().queryResult!();
+  await act(async () => overlay.props!.onClose());
+  await click('添加待入职');
+  await act(async () => answer());
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(form().locked).toBe(true);
+  await submit();
+  expect(writes).toHaveLength(1);
+  await act(async () => (refreshed(), await query));
+  expect(dialog()).toBeNull();
+  expect(writes).toHaveLength(1);
 });
 
 it('F-649b-b2 重发再未知后查询确认失败，才允许换新键重提（新键不同于原键）', async () => {
