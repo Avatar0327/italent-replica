@@ -111,11 +111,14 @@ describe('AC-OF-F728 校招候选读取', () => {
 
   it('没有新建 Offer 的操作权（入口不可用）返回 403；字段查看权被撤的字段不返回', async () => {
     const w = await offerRealWorld(testDb().db, 'f728-perm');
-    await campus(w);
+    const own = await campus(w);
     await w.permitObject(MODULE_OBJECTS.offer, ['personalEmail']);
     const noEmail = await candidates(w);
     expect(noEmail.items[0]).not.toHaveProperty('personalEmail');
     expect(noEmail.items[0]).toHaveProperty('name');
+    // 隐藏邮箱不得再参与关键字匹配：只命中该邮箱的关键字搜不到任何行
+    const byEmail = await candidates(w, `?keyword=${encodeURIComponent(String(own.personalEmail))}`);
+    expect(byEmail).toMatchObject({ items: [], total: 0 });
     await w.permitObject(MODULE_OBJECTS.offer, ['departmentId']);
     const noDepartment = await candidates(w);
     expect(noDepartment.items[0]).not.toHaveProperty('departmentName');
@@ -128,6 +131,29 @@ describe('AC-OF-F728 校招候选读取', () => {
     expect((await errorOf(hidden)).details).toMatchObject({ reason: 'FILTER_FIELD_HIDDEN' });
     await w.setOps({ create: false });
     expect((await w.real('GET', PATH)).status).toBe(403);
+  });
+
+  it('入口与新建实习 Offer 工具栏同口径：列表新建按钮或实习入口三个字段的编辑权缺一都返回 403', async () => {
+    const w = await offerRealWorld(testDb().db, 'f728-entry');
+    await campus(w);
+    await candidates(w);
+    await w.denyButtons(['create']);
+    expect((await w.real('GET', PATH)).status).toBe(403);
+    for (const field of ['entry', 'campusOfferId', 'plannedEntryDate']) {
+      await w.denyEdit([field]);
+      expect((await w.real('GET', PATH)).status, field).toBe(403);
+    }
+    await w.denyEdit([]);
+    expect((await candidates(w)).total).toBe(1);
+  });
+
+  it('没有 Offer id 的查看权时整体 403：不披露任何候选 id，也不从未裁剪行补回', async () => {
+    const w = await offerRealWorld(testDb().db, 'f728-noid');
+    const offer = await campus(w);
+    await w.permitObject(MODULE_OBJECTS.offer, ['id']);
+    const response = await w.real('GET', PATH);
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(offer.id);
   });
 
   it('与 POST 同口径：候选里的每一份都能拿去新建；非候选（社招 / 已失效 / 范围外 / 跨租户）新建同样被拒', async () => {
