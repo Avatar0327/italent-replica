@@ -24,4 +24,11 @@ export const m = {
   dueOn: '截止日期',
   taskStatus: '任务状态',
   taskStates: { scheduled: '未开始', open: '未完成', completed: '已完成', terminated: '已终止' },
+  // F-651D：动作文案与原站一致性未验证（PR「与原站的一致性」）。
+  actions: { terminate: '终止', restart: '重新发起', syncTaskText: '同步任务文本', remind: '催办' },
+  actionDone: { terminate: '已终止', restart: '已重新发起', syncTaskText: '已同步任务文本', remind: '已催办' },
+  terminateConfirm: '确定终止该融入计划吗？未完成的任务将一并终止。',
+  ok: '确定',
+  cancel: '取消',
+  taskActions: '操作',
 };

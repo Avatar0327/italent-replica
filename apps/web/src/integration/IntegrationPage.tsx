@@ -162,7 +162,16 @@ export function IntegrationPage() {
   return (
     <>
       {listFor(view)}
-      <PlanDetail id={planId} columns={columns} onClose={() => setPlanId(null)} />
+      <PlanDetail
+        id={planId}
+        columns={columns}
+        onClose={() => setPlanId(null)}
+        // F-651D：动作落定后重读计数；重新发起换看新一轮计划。
+        onChanged={(next) => {
+          read.refresh();
+          if (next) setPlanId(next);
+        }}
+      />
     </>
   );
 }
