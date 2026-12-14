@@ -236,16 +236,35 @@ it('AC-FE-F651C 权限负例：勾选里有不可批量发起的行时批量按�
   expect(posts(sent)).toHaveLength(0);
 });
 
-it('AC-FE-F651C 发起被拒 403：关闭弹窗并重读，列表 403 时清屏不留旧行与所选人员', async () => {
+it('AC-FE-F651C 发起被拒 403：弹窗提示无权限并清掉所选人员，列表 403 时清屏不留旧行', async () => {
   const denied = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
-  await openPage({
+  const sent = await openPage({
     '/views': [counts(), counts()],
     [list]: [page(row(1)), Response.json(denied, { status: 403 })],
     '/plans': [Response.json(denied, { status: 403 })],
   });
   await click('发起融入计划', host);
   await click('确定', dialog());
-  expect(document.querySelector('.ant-modal-wrap:not([style*="none"]) .ant-modal')).toBeNull();
+  // 明确提示，不静默关窗；旧的人员姓名与服务端拒绝明细都不留。
+  expect(dialog().textContent).toContain(ui.denied);
   expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
+  expect(buttons(dialog())).not.toContain('确定');
   expect(host.textContent).toContain(ui.denied);
+  expect(posts(sent)).toHaveLength(1);
+  await click('关闭', dialog());
+  expect(document.body.textContent).not.toContain('合成新人1');
+});
+
+it('AC-FE-F651C 发起遇 404（员工已不在范围）：弹窗提示并按当前授权重读列表与计数', async () => {
+  const sent = await openPage({
+    '/views': [counts(2), counts(1)],
+    [list]: [page(row(1), row(2)), page(row(2))],
+    '/plans': [Response.json({ error: { code: 'NOT_FOUND', message: '合成缺失明细' } }, { status: 404 })],
+  });
+  await click('发起融入计划', host);
+  await click('确定', dialog());
+  expect(dialog().textContent).toContain(ui.missing);
+  expect(document.body.textContent).not.toMatch(/合成新人1|合成缺失明细/);
+  expect(host.textContent).toContain('合成新人2');
+  expect(sent.filter((item) => item.path === '/views')).toHaveLength(2);
 });
