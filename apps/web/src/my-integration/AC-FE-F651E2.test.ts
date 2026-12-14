@@ -1,0 +1,185 @@
+// @vitest-environment happy-dom
+import { act, createElement as h } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AppPages } from '../foundation/AppPages.js';
+import { ui } from '../foundation/messages.js';
+import { messages as kernel } from '../foundation/forms/messages.js';
+import { PermissionsProvider } from '../foundation/Permissions.js';
+import { SessionProvider, type Session } from '../foundation/Session.js';
+
+const session: Session = {
+  tenantId: 'tenant',
+  identityKey: 'handler',
+  timezone: 'Asia/Shanghai',
+  tenantName: '',
+  displayName: '',
+  source: 'server',
+};
+const object = 'TenantBase.OnboardingIntegration';
+const root$ = '/api/tenant/onboarding/my/integration';
+const ids = ['1', '2', '3', '4', '5'].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
+const full = { update: true, editable: ['formValues'], buttons: [button] };
+const formFields = [
+  { code: 'note', label: '合成说明', kind: 'text', required: true },
+  { code: 'done', label: '合成确认', kind: 'boolean', required: false },
+];
+// 真实 GET /my/integration/tasks/:id 形状：受托时带 formFields / formValues（integration-task-read.ts projectTask）
+const taskOf = (id: string) => ({
+  id,
+  name: '合成任务',
+  description: '合成描述',
+  status: 'open',
+  revision: 3,
+  dueOn: '2026-12-20',
+});
+const delegated = (id: string) => ({ ...taskOf(id), formFields, formValues: null });
+type Call = { method: string; url: string; headers: Headers; body?: string };
+type Reply = Response | object | (() => Response | object);
+let root: Root | undefined;
+const host = document.createElement('div');
+
+// 恢复槽由模块级存储持有（关闭重开仍锁定），各用例用不同任务 ID 互不影响。
+async function visit(grant: typeof full, id: string, detail: Reply[], complete: Reply[] = []) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
+  const calls: Call[] = [];
+  const lists: object[] = [{ items: [], todos: [taskOf(id)] }];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (url.endsWith('/permission/me/snapshot')) {
+      const apps = [{ app: 'transfer', visible: true, entryObjects: [object] }];
+      return Response.json({ session: { ...session, userId: 'handler' }, apps, scope: [], adminMenus: [] });
+    }
+    if (url.includes('/permission/me/objects/'))
+      return Response.json({
+        objectCode: object,
+        dataOperations: { view: true, update: grant.update },
+        viewableFields: ['name', 'description', 'status', 'revision', 'dueOn', 'formValues'],
+        editableFields: grant.editable,
+        buttons: grant.buttons,
+      });
+    calls.push({ method: init.method ?? 'GET', url, headers: new Headers(init.headers), body: init.body as string });
+    const queue = url.includes('/complete') ? complete : url.includes('/tasks/') ? detail : lists;
+    const next = queue.length > 1 ? queue.shift() : queue[0];
+    const value = typeof next === 'function' ? next() : next;
+    return value instanceof Response ? value : Response.json(value ?? { items: [], todos: [] });
+  });
+  document.body.append(host);
+  root = createRoot(host);
+  const router = h(MemoryRouter, { initialEntries: ['/my-integration'], children: h(AppPages) });
+  await act(async () =>
+    root!.render(h(SessionProvider, { session, children: h(PermissionsProvider, { children: router }) })),
+  );
+  await act(async () => vi.dynamicImportSettled());
+  await click('办理人待办');
+  return { calls, lists };
+}
+async function leave() {
+  await act(() => root?.unmount());
+  root = undefined;
+  host.remove();
+}
+afterEach(async () => {
+  await leave();
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+});
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+async function click(label: string) {
+  await act(async () => {
+    const all = [...document.body.querySelectorAll<HTMLElement>('button,[role="tab"]')];
+    all.find((el) => el.textContent?.replace(/\s/g, '') === label)!.click();
+  });
+  await settle();
+}
+const text = () => document.body.textContent ?? '';
+const hasButton = (label: string) =>
+  [...document.body.querySelectorAll('button')].some((el) => el.textContent?.replace(/\s/g, '') === label);
+async function type(value: string) {
+  const input = document.body.querySelector<HTMLInputElement>('.integration-task input[type="text"],textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+const posts = (calls: Call[]) => calls.filter((call) => call.method === 'POST');
+
+it('办理人打开任务详情填写表单提交：带命令 ID 与版本，只提交表单值，成功后回读待办并关闭', async () => {
+  const id = ids[0]!;
+  const receipt = { id, revision: 4, status: 'completed' };
+  const { calls, lists } = await visit(full, id, [delegated(id)], [receipt]);
+  await click('详情');
+  expect(calls.at(-1)!.url).toBe(`${root$}/tasks/${id}`);
+  for (const value of ['合成任务', '合成描述', '未完成', '2026-12-20', '合成说明', '合成确认'])
+    expect(text()).toContain(value);
+  await type('合成办理意见');
+  lists[0] = { items: [], todos: [] };
+  await click('提交');
+  const [post] = posts(calls);
+  expect(post!.url).toBe(`${root$}/tasks/${id}/complete`);
+  expect(post!.headers.get('if-match')).toBe('3');
+  expect(post!.headers.get('idempotency-key')).toBeTruthy();
+  expect(JSON.parse(post!.body!)).toEqual({ values: { note: '合成办理意见' } });
+  expect(calls.at(-1)!.url).toContain(`${root$}/plans?`);
+  expect(text()).not.toMatch(/合成任务|合成说明/);
+});
+
+it('缺办理按钮或表单写权时只读查看，不显示提交；本人计划任务无表单也只读', async () => {
+  for (const grant of [
+    { ...full, buttons: [] },
+    { ...full, editable: [] },
+    { ...full, update: false },
+  ]) {
+    const { calls } = await visit(grant, ids[1]!, [delegated(ids[1]!)]);
+    await click('详情');
+    expect(text()).toContain('合成说明');
+    expect(hasButton('提交')).toBe(false);
+    expect(posts(calls)).toEqual([]);
+    await leave();
+  }
+  const { calls } = await visit(full, ids[1]!, [{ ...taskOf(ids[1]!), status: 'completed' }]);
+  await click('详情');
+  expect(text()).toContain('已完成');
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(calls)).toEqual([]);
+});
+
+it('409 版本冲突保留输入、不自动重提；结果未知时只读锁定，关闭重开仍锁定且不换命令重发', async () => {
+  const conflict = Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成' } }, { status: 409 });
+  const { calls } = await visit(full, ids[2]!, [delegated(ids[2]!)], [conflict]);
+  await click('详情');
+  await type('合成意见');
+  await click('提交');
+  expect(text()).toContain(kernel.conflict);
+  expect(posts(calls)).toHaveLength(1);
+  await leave();
+
+  const lost = () => Response.json({ error: { code: 'INTERNAL', message: '合成' } }, { status: 503 });
+  const second = await visit(full, ids[3]!, [delegated(ids[3]!)], [lost]);
+  await click('详情');
+  await type('合成意见');
+  await click('提交');
+  expect(text()).toContain(kernel.unknown);
+  await click(ui.cancel);
+  await click('详情');
+  expect(text()).toContain(kernel.unknown);
+  expect(document.body.querySelector('.integration-task button[type="button"].ant-btn-primary[disabled]')).toBeTruthy();
+  expect(posts(second.calls)).toHaveLength(1);
+});
+
+it('任务详情 403 / 404 时清屏，不显示任务数据或拒绝明细', async () => {
+  for (const [status, message] of [
+    [403, ui.denied],
+    [404, ui.missing],
+  ] as const) {
+    const denied = Response.json({ error: { code: 'X', message: '合成拒绝明细' } }, { status });
+    await visit(full, ids[4]!, [denied]);
+    await click('详情');
+    expect(text()).toContain(message);
+    expect(text()).not.toMatch(/合成描述|合成说明|合成拒绝明细/);
+    expect(hasButton('提交')).toBe(false);
+    await leave();
+  }
+});
