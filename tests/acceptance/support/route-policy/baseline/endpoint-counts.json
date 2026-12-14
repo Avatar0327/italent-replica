@@ -20,7 +20,7 @@
     "idp": 58,
     "insurance": 4,
     "job": 20,
-    "offers": 24,
+    "offers": 25,
     "onboarding": 92,
     "onboarding-public": 1,
     "org": 19,
@@ -43,5 +43,5 @@
     "team-dashboard": 3,
     "tenant-settings": 3
   },
-  "total": 1064
+  "total": 1065
 }

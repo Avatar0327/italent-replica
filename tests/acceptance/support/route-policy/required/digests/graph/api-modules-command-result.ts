@@ -20,6 +20,7 @@ export const GRAPH: Graph = {
     '#COMMAND_ID',
     '#authorizeActivationRetryResult',
     'apps/api/src/modules/command-result/service.ts#readOwnCommandResult',
+    'apps/api/src/modules/offer/command-result.ts#offerEditResultVisible',
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
   'apps/api/src/modules/command-result/service.ts#commandResultRegistry': [
@@ -43,8 +44,9 @@ export const GRAPH: Graph = {
     '#readRegisteredCommandResult',
     '#summaryOf',
     '#voidedVisible',
+    'apps/api/src/modules/offer/command-result.ts#OFFER_EDIT_COMMAND',
   ],
-  'apps/api/src/modules/command-result/service.ts#summaryOf': ['#UUID'],
+  'apps/api/src/modules/command-result/service.ts#summaryOf': ['#ENTRY_SYNCS', '#UUID'],
   'apps/api/src/modules/command-result/service.ts#voidedChecks': [
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
   ],

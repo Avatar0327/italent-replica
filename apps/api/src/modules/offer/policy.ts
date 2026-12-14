@@ -180,6 +180,15 @@ export const OFFER_POLICIES = defineTable('offers', {
     fields: record,
     optional: ACTION_DISCLOSURE,
   }),
+  'GET /:id/editing': object({
+    ...byId,
+    object: OFFER,
+    operation: 'update',
+    button: noButton('编辑前读现值，使用 Offer 编辑开关'),
+    scope: point,
+    fields: record,
+    optional: ACTION_DISCLOSURE,
+  }),
   'GET /:id/esign-context': object({
     ...byId,
     object: OFFER,
