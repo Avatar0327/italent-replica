@@ -1,5 +1,5 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Space, Switch, message } from 'antd';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, type ApiClient, type Command } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { ui } from '../foundation/messages.js';
@@ -42,7 +42,7 @@ const object = 'TenantBase.OnboardingIntegration';
 const controls = { text: <Input />, number: <InputNumber />, boolean: <Switch />, date: <TenantDatePicker /> };
 // 模块级存储：结果未知的命令在关闭详情、切换标签或重开后仍钉在原任务上（claude_fe_rules e / g）。
 const store = createFormStore();
-// 回查落定交给当前打开的同一任务详情：发起回查的抽屉已关闭重开时，由新表单回填真实值并给出结论；
+// 回查落定交给当前打开的同一任务详情：成功时关掉它；其余结论在发起回查的抽屉已关闭重开时，由新表单回填真实值并给出，
 // 重开的详情还在加载时先存着，表单挂载后收口。
 const landing = new Map<string, (settled?: Submission) => void>();
 type Receipt = { id?: unknown; businessId?: unknown; status?: unknown; revision?: unknown };
@@ -62,20 +62,32 @@ async function complete(api: ApiClient, id: string, command: Command<{ values: V
 const rejectionText = (error: unknown) => (error instanceof Error ? error.message : ui.failed);
 const blocked = (cause: unknown) => cause instanceof ApiError && [403, 404].includes(cause.status);
 
-export function TaskAction(props: TaskActionProps) {
-  const [open, setOpen] = useState(false);
+// 打开中的详情登记在这里、由页面级宿主渲染，不挂在待办表的行里：待办回读临时失败时整表卸载，正在填写的抽屉和输入仍在。
+let shown: string[] = [];
+const watchers = new Set<() => void>();
+const show = (next: string[]) => {
+  shown = next;
+  watchers.forEach((notify) => notify());
+};
+const watch = (notify: () => void) => (watchers.add(notify), () => void watchers.delete(notify));
+
+export function TaskAction({ id }: { id: string }) {
   return (
-    <>
-      <Button type="link" onClick={() => setOpen(true)}>
-        {m.detail}
-      </Button>
-      {open && (
-        <FormCommands store={store}>
-          <TaskDetail {...props} close={() => setOpen(false)} />
-        </FormCommands>
-      )}
-    </>
+    <Button type="link" onClick={() => show([...shown.filter((other) => other !== id), id])}>
+      {m.detail}
+    </Button>
   );
+}
+
+/** 页面级宿主：随页面卸载（换租户、明确拒权清屏、权限快照重挂）一并关掉所有详情。 */
+export function TaskDrawers({ refresh }: Pick<TaskActionProps, 'refresh'>) {
+  const ids = useSyncExternalStore(watch, () => shown);
+  useEffect(() => () => void (shown = []), []);
+  return ids.map((id) => (
+    <FormCommands key={id} store={store}>
+      <TaskDetail id={id} refresh={refresh} close={() => show(shown.filter((other) => other !== id))} />
+    </FormCommands>
+  ));
 }
 
 function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void }) {
@@ -89,7 +101,8 @@ function TaskDetail({ id, refresh, close }: TaskActionProps & { close(): void })
   const [latest, setLatest] = useState<Detail>();
   const [arrived, setArrived] = useState<{ settled?: Submission }>();
   useEffect(() => {
-    const receive = (settled?: Submission) => setArrived({ settled });
+    // 成功已由发起回查的表单刷新待办，这里只关掉详情（加载中、读取失败也一样）；其余结论等表单挂载后收口。
+    const receive = (settled?: Submission) => (settled?.status === 'done' ? close() : setArrived({ settled }));
     landing.set(id, receive);
     return () => void (landing.get(id) === receive && landing.delete(id));
   }, [id]);
@@ -163,16 +176,20 @@ function TaskForm({ id, task, opened, verified, arrived, received, refresh, rere
   const queryResult = async () => {
     const lookup = (sent: Command<Values>) => queryCommandResult(api, sent.id, async (r) => accept(r, id, sent).id);
     const settled = await writer.form.recoverResult(lookup);
+    // 成功落定当场刷新待办，恰好一次，不等任何表单挂载。
+    if (settled?.status === 'done') {
+      writer.form.clear();
+      void message.success(m.done);
+      refresh();
+    }
     (landing.get(id) ?? landed)(settled);
   };
   // 按本次落定的结果处理：内核落定时已放开恢复槽，跨版本重开后再按槽查不到原命令。
   const landed = (settled?: Submission) => {
+    if (settled?.status === 'done') return close();
     if (settled?.status === 'rejected') setNotice(rejectionText(settled.error));
     // 跨版本落定后原命令已离开当前槽：表单回到本次读到的服务端真实值，不留本人未执行的草稿。
     if (settled && settled.revision !== current.revision) form.resetFields();
-    if (settled?.status !== 'done') return;
-    writer.form.clear();
-    finish();
   };
   useArrived(arrived, received, landed);
   const submission = { ...writer.form, queryResult };

@@ -1,6 +1,6 @@
 import type { IntegrationTaskStatus } from '@italent/domain';
 import { Button, Tabs, type TableColumnsType } from 'antd';
-import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { useState, type ComponentType } from 'react';
 import { ApiError, pageQuery, type PageRequest } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
 import { ui } from '../foundation/messages.js';
@@ -27,14 +27,16 @@ const tabs = [
   { key: 'todos', label: m.todos },
 ];
 
-// E2 独立登记任务操作，尚未接入时不显示操作列。
+// E2 独立登记任务操作，尚未接入时不显示操作列；打开的详情由页面级宿主 TaskDrawers 渲染，不随待办表卸载。
 export type TaskActionProps = { id: string; refresh(): void };
-const { './TaskAction.tsx': TaskAction } = import.meta.glob<ComponentType<TaskActionProps>>('./TaskAction.tsx', {
-  eager: true,
-  import: 'TaskAction',
-});
+type Actions = {
+  TaskAction: ComponentType<{ id: string }>;
+  TaskDrawers: ComponentType<Pick<TaskActionProps, 'refresh'>>;
+};
+const { './TaskAction.tsx': actions } = import.meta.glob<Actions>('./TaskAction.tsx', { eager: true });
+const { TaskAction, TaskDrawers } = actions ?? {};
 
-function taskColumns(timezone: string, refresh: () => void): TableColumnsType<Task> {
+function taskColumns(timezone: string): TableColumnsType<Task> {
   const columns: TableColumnsType<Task> = [
     { title: m.name, dataIndex: 'name' },
     { title: m.status, dataIndex: 'status', render: (_, row) => row.status && m.states[row.status] },
@@ -46,7 +48,7 @@ function taskColumns(timezone: string, refresh: () => void): TableColumnsType<Ta
       render: (_, row) => row.completedAt && tenantDate(new Date(row.completedAt), timezone),
     },
   ];
-  if (TaskAction) columns.push({ key: 'task', render: (_, row) => <TaskAction id={row.id} refresh={refresh} /> });
+  if (TaskAction) columns.push({ key: 'task', render: (_, row) => <TaskAction id={row.id} /> });
   return columns;
 }
 
@@ -57,23 +59,10 @@ export function MyIntegrationPage() {
   const [plan, setPlan] = useState<{ id: string; from: PageRequest }>();
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const path = plan ? `${plans}/${encodeURIComponent(plan.id)}` : plans;
-  const read = useRead<Result>(`${path}?${pageQuery(page)}`);
-  const { error, refresh } = read;
-  // 任务办理完成后回读待办期间保留当前这份表：整表卸载会连带关掉别的任务正在填写的抽屉；换页、换标签不保留。
-  const [kept, setKept] = useState<Result>();
-  useEffect(() => {
-    if (!read.loading) setKept(undefined);
-  }, [read.loading]);
-  const data = read.data ?? (read.loading ? kept : undefined);
-  const loading = read.loading && !data;
-  const shown = useRef(data);
-  shown.current = data;
-  const done = () => {
-    setKept(shown.current);
-    refresh();
-  };
+  const { data, error, loading, refresh } = useRead<Result>(`${path}?${pageQuery(page)}`);
+  // 宿主与表、加载态、读取错误并列在同一位置：回读待办加载中或临时失败都不卸载正在填写的详情；明确拒权（403）整页清屏。
+  const drawers = TaskDrawers && <TaskDrawers refresh={refresh} />;
   const change = (next: PageRequest) => {
-    setKept(undefined);
     setPage(next);
     // 本人计划与办理人待办共用 URL，切换时也要重新读取当前授权下的结果。
     refresh();
@@ -92,7 +81,13 @@ export function MyIntegrationPage() {
   };
   if (error instanceof ApiError && error.status === 403)
     return <PageState kind="forbidden" refresh={permissions.refresh} />;
-  if (loading) return <PageState kind="loading" />;
+  if (loading)
+    return (
+      <>
+        <PageState kind="loading" />
+        {drawers}
+      </>
+    );
 
   const planColumns: TableColumnsType<Plan> = [
     { title: m.scheme, dataIndex: 'name', render: (_, row) => row.name?.['zh-CN'] },
@@ -123,9 +118,14 @@ export function MyIntegrationPage() {
       return typeof field !== 'string' || items.some((row) => Object.hasOwn(row, field));
     });
     if (items.length && !visible.length) visible.push({ title: m.noFields });
-    return <ListPage {...props} data={{ items }} columns={visible} />;
+    return (
+      <>
+        <ListPage {...props} data={{ items }} columns={visible} />
+        {drawers}
+      </>
+    );
   }
   if (data && 'items' in data && tab === 'items') return list(data.items, planColumns);
   const tasks = data && 'tasks' in data ? data.tasks : data?.todos;
-  return list(tasks ?? [], taskColumns(timezone, done));
+  return list(tasks ?? [], taskColumns(timezone));
 }
