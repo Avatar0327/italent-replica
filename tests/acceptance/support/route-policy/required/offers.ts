@@ -20,6 +20,7 @@ const SEND = `${O}/send.ts`;
 const MAIL = `${O}/mail.ts`;
 const CANDIDATES = `${O}/campus-candidates.ts`;
 const CANDIDATES_ANCHOR = "const base = await objectContext(c, deps, OFFER_OBJECT, 'create')";
+const CANDIDATES_BUTTON = "await button(deps, base, OFFER_OBJECT, 'create', 'list')";
 const CTX = `${O}/context.ts`;
 const MRA = 'apps/api/src/modules/permission/module-route-access.ts';
 const OFFER = 'TenantBase.Offer';
@@ -42,6 +43,17 @@ const OFFER_CONST: Evidence = {
   unit: 'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
   anchor: "'TenantBase.Offer'",
 };
+const MRA_BUTTON: Evidence = {
+  role: 'impl',
+  unit: `${MRA}#button`,
+  anchor: "action: 'object.button', resource: buttonResource(objectCode, code, level)",
+};
+const CANDIDATES_WRITE = at(
+  'GET',
+  '/campus-candidates',
+  "await writeFields(deps, base, OFFER_OBJECT, 'create', ENTRY_PAYLOAD)",
+  CANDIDATES,
+);
 const READ_CONTEXT: Evidence = {
   role: 'impl',
   unit: `${CTX}#offerReadContext`,
@@ -403,12 +415,23 @@ export const OFFERS: RequiredTable = {
     },
     ...actionDisclosure('/:id/editing', 'const { allowed } = await offerActionAccess(deps, ctx)'),
   ],
-  // F-728：校招生提前实习的校招 Offer 候选，入口权限与 POST 新建同口径（object.create），范围同 POST（不带页面编码）
+  // F-728：校招生提前实习的校招 Offer 候选，入口 = 对象新增开关 + 列表级 create 按钮 + 实习入口三字段编辑权（审查 r1 P2-1），
+  // 范围同 POST（不带页面编码）
   [`GET ${BASE}/campus-candidates`]: [
     {
       perm: `obj:${OFFER}:create`,
       facts: ['object:objectContext', `objectOp:${OFFER}:create`],
-      at: [at('GET', '/campus-candidates', CANDIDATES_ANCHOR, CANDIDATES), OBJECT_CONTEXT, OFFER_CONST],
+      at: [
+        at('GET', '/campus-candidates', CANDIDATES_ANCHOR, CANDIDATES),
+        OBJECT_CONTEXT,
+        OFFER_CONST,
+        CANDIDATES_WRITE,
+      ],
+    },
+    {
+      perm: `btn:${OFFER}#create@list`,
+      facts: ['button:button()'],
+      at: [at('GET', '/campus-candidates', CANDIDATES_BUTTON, CANDIDATES), MRA_BUTTON],
     },
   ],
   [`POST ${BASE}`]: [

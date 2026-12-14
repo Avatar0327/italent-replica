@@ -135,12 +135,15 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/offer/campus-candidates.ts#route:GET /campus-candidates': [
     'apps/api/src/modules/job/context.ts#pageQuery',
+    '#ENTRY_PAYLOAD',
     '#MAX_KEYWORD',
     '#candidateRows',
     'apps/api/src/modules/offer/context.ts#trimOffer',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScope',
+    'apps/api/src/modules/permission/module-route-access.ts#button',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'apps/api/src/modules/permission/module-route-access.ts#writeFields',
     'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
   ],
   'apps/api/src/modules/offer/checks.ts#offerCopyCheck': [

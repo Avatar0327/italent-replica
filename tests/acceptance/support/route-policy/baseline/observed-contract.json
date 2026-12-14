@@ -10144,6 +10144,9 @@
       },
       "module": "offers",
       "primitives": {
+        "button": [
+          "button()"
+        ],
         "fieldsOut": [
           "trimModuleResponse"
         ],

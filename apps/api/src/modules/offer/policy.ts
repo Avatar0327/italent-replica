@@ -171,12 +171,12 @@ export const OFFER_POLICIES = defineTable('offers', {
       }),
     },
   }),
-  // F-728：校招生提前实习的校招 Offer 候选。入口权限与 POST 新建同口径（object.create），范围同 POST（不带页面编码），
-  // 姓名 / 个人邮箱关键字检索需对应字段查看权（姓名无权 403 FILTER_FIELD_HIDDEN），返回行按 Offer 字段查看权裁剪
+  // F-728：校招生提前实习的校招 Offer 候选。入口 = 对象新增开关 + 列表级 create 按钮 + 实习入口三字段编辑权（与前端
+  // 新建实习入口同口径），范围同 POST（不带页面编码）；无 id 查看权整体 403，姓名无权按关键字检索 403 FILTER_FIELD_HIDDEN
   'GET /campus-candidates': object({
     object: OFFER,
     operation: 'create',
-    button: noButton('候选读取按新建入口的对象新增开关'),
+    button: button('create', 'list'),
     scope: listScope(SCOPE),
     fields: shape('offer.campusCandidate'),
   }),

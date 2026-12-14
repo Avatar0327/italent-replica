@@ -5840,6 +5840,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/offer/approval.ts#submitOfferApproval': ['e345af7b1780', '841fd243c4a8'],
   'apps/api/src/modules/offer/approval.ts#submitOfferBatch': ['2b8a2b99ebc5', '0954d4a825fe'],
   'apps/api/src/modules/offer/approval.ts#submitted': ['2118a8fb9632', '3ccdf2334d98'],
+  'apps/api/src/modules/offer/campus-candidates.ts#ENTRY_PAYLOAD': ['ff597a57e631', 'e3b0c44298fc'],
   'apps/api/src/modules/offer/campus-candidates.ts#MAX_KEYWORD': ['795e730566a1', 'e3b0c44298fc'],
   'apps/api/src/modules/offer/campus-candidates.ts#candidateRows': ['6409e4ee2916', '49f54bfa97c1'],
   'apps/api/src/modules/offer/campus-candidates.ts#escapeLike': ['af75f5731f2f', 'e3b0c44298fc'],

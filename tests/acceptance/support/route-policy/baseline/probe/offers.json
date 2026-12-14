@@ -193,6 +193,7 @@
       "scope:TenantBase/TenantBase.Offer/-"
     ],
     "trace": [
+      "btn:TenantBase.Offer#create@list",
       "obj:TenantBase.Offer:create"
     ]
   },

@@ -2,7 +2,9 @@
  * 校招生提前实习的校招 Offer 候选（F-728，DEC-1314）：GET /api/tenant/offers/campus-candidates。
  * 候选集合 = 当前用户用 entry=campus_early_intern 新建时 service.ts campusCarried 会接受的 Offer：offer_type = 'campus'、
  * status 不是 invalid、落在新建同一份数据范围内（POST 的范围不带页面编码，这里同样不用列表页的 TenantBase.Offer.list）。
- * 入口权限与新建同口径：对象新增开关（object.create）。字段按 Offer 字段查看权裁剪（trimOffer），不借本接口绕过。
+ * 入口权限与前端“新建实习 Offer”入口同口径（审查 r1 P2-1）：对象新增开关（object.create）+ 列表级 create 按钮 + 实习入口的
+ * entry / campusOfferId / plannedEntryDate 编辑权，缺一返回 403；POST 本身不变。
+ * 字段按 Offer 字段查看权裁剪（trimOffer），不借本接口绕过；没有 id 查看权时整体 403（没有 id 选不了，不从未裁剪行补回）。
  */
 import { offers, sql, withTenant, type Tx } from '@italent/db';
 import { OFFER_OBJECT } from '@italent/domain';
@@ -12,11 +14,13 @@ import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { pageQuery } from '../job/context.js';
 import { getModuleViewableFields, resolveModuleScope, scopeSql } from '../permission/module-access.js';
-import { objectContext } from '../permission/module-route-access.js';
+import { button, objectContext, writeFields } from '../permission/module-route-access.js';
 import { trimOffer, type OfferContext } from './context.js';
 import { offerDepartmentNames } from './read-names.js';
 
 const MAX_KEYWORD = 100;
+/** 校招生提前实习入口必需的字段编辑资格；POST 按载荷键判编辑权，这里用同一组键。 */
+const ENTRY_PAYLOAD = { entry: null, campusOfferId: null, plannedEntryDate: null };
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
 
 interface CandidateQuery {
@@ -75,6 +79,8 @@ export function registerCampusCandidates(module: Hono<TenantEnv>, deps: TenantRo
   // 必须注册在 GET /:id 之前，否则 campus-candidates 会被当作 Offer ID 解析（400）
   module.get('/campus-candidates', async (c) => {
     const base = await objectContext(c, deps, OFFER_OBJECT, 'create');
+    await button(deps, base, OFFER_OBJECT, 'create', 'list');
+    await writeFields(deps, base, OFFER_OBJECT, 'create', ENTRY_PAYLOAD);
     const ctx = {
       ...base,
       scope: await resolveModuleScope(deps, base, undefined, OFFER_OBJECT),
@@ -82,6 +88,8 @@ export function registerCampusCandidates(module: Hono<TenantEnv>, deps: TenantRo
     const keyword = (c.req.query('keyword') ?? '').trim();
     if (keyword.length > MAX_KEYWORD) throw new AppError('VALIDATION_FAILED', 'keyword 过长');
     const viewable = await getModuleViewableFields(deps, ctx, OFFER_OBJECT);
+    if (viewable && !viewable.has('id'))
+      throw new AppError('FORBIDDEN', '无权查看 Offer 标识，候选不可用', { reason: 'CANDIDATE_ID_HIDDEN' });
     if (keyword && viewable && !viewable.has('name'))
       throw new AppError('FORBIDDEN', '无权按该字段筛选', { reason: 'FILTER_FIELD_HIDDEN', fields: ['name'] });
     const page = pageQuery(c);
@@ -93,11 +101,8 @@ export function registerCampusCandidates(module: Hono<TenantEnv>, deps: TenantRo
     };
     const { total, items } = await withTenant(deps.db, ctx.tenantId, (tx) => candidateRows(tx, ctx, query));
     const trimmed = (await trimOffer(deps, ctx, { items })) as { items: Record<string, unknown>[] };
-    // id 是选择后提交 campusOfferId 的定位键，与 departmentId 一样不依赖展示字段；departmentId 只用于名称裁剪，不返回
-    const result = trimmed.items.map(({ departmentId: _department, ...row }, index) => ({
-      ...row,
-      id: items[index]!.id,
-    }));
+    // departmentId 只用于名称裁剪，不返回；id 已由上面的查看权判定保证可见，随 trimOffer 原样保留
+    const result = trimmed.items.map(({ departmentId: _department, ...row }) => row);
     return c.json({ items: result, total, page: page.page, pageSize: page.pageSize });
   });
 }
