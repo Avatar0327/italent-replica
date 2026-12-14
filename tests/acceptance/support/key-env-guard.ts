@@ -18,25 +18,39 @@ function record(op: string, name: string | symbol): void {
 
 type Access = (op: string, name: string | symbol) => void;
 
-/** 以 base 为原环境造守卫代理；覆盖层与记录函数可注入，便于用合成环境单测（不碰真实 process.env）。 */
+/**
+ * 以 base 为原环境造守卫代理；覆盖层与记录函数可注入，便于用合成环境单测（不碰真实 process.env）。
+ * 代理目标是空对象、base 只留在闭包里：目标若是原环境，引擎的不变式检查会读它的属性描述符，触发原生环境读取。
+ * 密钥类名字（及覆盖层已有的名字）只看覆盖层，其余名字显式委托给 base；描述符一律报 configurable，空目标才不抛错。
+ */
 export function makeGuardedEnv(base: NodeJS.ProcessEnv, layer: Map<string, string>, onAccess: Access) {
-  const direct = (name: string | symbol) => typeof name === 'string' && (secretName.test(name) || layer.has(name));
-  return new Proxy(base, {
-    get: (target, name, receiver) => (
-      onAccess('get', name),
-      direct(name) ? layer.get(String(name)) : Reflect.get(target, name, receiver)
-    ),
-    has: (target, name) => (direct(name) ? layer.has(String(name)) : Reflect.has(target, name)),
-    set: (target, name, value, receiver) => {
+  const direct = (name: string | symbol): name is string =>
+    typeof name === 'string' && (secretName.test(name) || layer.has(name));
+  return new Proxy({} as NodeJS.ProcessEnv, {
+    get: (_, name) => (onAccess('get', name), direct(name) ? layer.get(name) : Reflect.get(base, name)),
+    has: (_, name) => (direct(name) ? layer.has(name) : Reflect.has(base, name)),
+    set: (_, name, value) => {
       onAccess('set', name);
-      return direct(name)
-        ? Boolean(layer.set(String(name), String(value)))
-        : Reflect.set(target, name, value, receiver);
+      return direct(name) ? Boolean(layer.set(name, String(value))) : Reflect.set(base, name, value);
     },
-    deleteProperty: (target, name) => {
+    deleteProperty: (_, name) => {
       onAccess('delete', name);
-      return direct(name) ? (layer.delete(String(name)), true) : Reflect.deleteProperty(target, name);
+      return direct(name) ? (layer.delete(name), true) : Reflect.deleteProperty(base, name);
     },
+    ownKeys: () => [...Reflect.ownKeys(base).filter((name) => !direct(name)), ...layer.keys()],
+    getOwnPropertyDescriptor: (_, name) => {
+      if (direct(name)) {
+        return layer.has(name)
+          ? { value: layer.get(name), writable: true, enumerable: true, configurable: true }
+          : undefined;
+      }
+      const found = Reflect.getOwnPropertyDescriptor(base, name);
+      return found && { ...found, configurable: true };
+    },
+    defineProperty: (_, name, descriptor) =>
+      direct(name)
+        ? Boolean(layer.set(name, String(descriptor.value)))
+        : Reflect.defineProperty(base, name, descriptor),
   });
 }
 
