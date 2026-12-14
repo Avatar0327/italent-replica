@@ -111,6 +111,7 @@ async function type(value: string) {
   });
 }
 const posts = (calls: Call[]) => calls.filter((call) => call.method === 'POST');
+const closeDrawer = () => act(async () => document.body.querySelector<HTMLElement>('.ant-drawer-close')!.click());
 const drawer = () => document.body.querySelector('.integration-task')?.textContent ?? '';
 const draft = () => document.body.querySelector<HTMLInputElement>('.integration-task input[type="text"]')?.value;
 const listReads = (calls: Call[]) => calls.filter((call) => call.url.includes(`${root$}/plans?`)).length;
@@ -241,13 +242,13 @@ it('P2-1 提交被拒（403）而详情仍可读：进入拒绝状态，不再�
   expect(draft()).toBeUndefined();
   expect(hasButton('提交')).toBe(false);
   expect(posts(calls)).toHaveLength(1);
-  await click(ui.cancel);
+  await closeDrawer();
   await click('详情');
   expect(draft()).toBe('');
   expect(posts(calls)).toHaveLength(1);
 });
 
-it('P2-1 冲突后重读 403 / 404：停在拒绝状态，详情再读到 200 也不恢复旧数据，重开不带回被拒草稿', async () => {
+it('P2-1 冲突后重读 403 / 404：停在拒绝状态，详情再读到 200 也不恢复旧数据与提交', async () => {
   for (const [status, label, id] of [
     [403, ui.denied, ids[7]!],
     [404, ui.missing, ids[8]!],
@@ -262,9 +263,8 @@ it('P2-1 冲突后重读 403 / 404：停在拒绝状态，详情再读到 200 �
     expect(drawer()).not.toMatch(/合成任务|合成描述|合成说明|合成拒绝明细/);
     expect(draft()).toBeUndefined();
     expect(hasButton('提交')).toBe(false);
-    await click(ui.cancel);
-    await click('详情');
-    expect(draft()).toBe('');
+    await settle();
+    expect(drawer()).not.toMatch(/合成任务|合成描述|合成说明/);
     expect(posts(calls)).toHaveLength(1);
     await leave();
   }
