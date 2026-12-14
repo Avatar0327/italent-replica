@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+import { act, createElement as h } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AppPages } from '../foundation/AppPages.js';
+import { ui } from '../foundation/messages.js';
+import { PermissionsProvider } from '../foundation/Permissions.js';
+import { SessionProvider, type Session } from '../foundation/Session.js';
+
+const session: Session = {
+  tenantId: 'tenant',
+  identityKey: 'reader',
+  timezone: 'Asia/Shanghai',
+  tenantName: '',
+  displayName: '',
+  source: 'server',
+};
+const host = document.createElement('div');
+let root: Root;
+const base = '/api/tenant/onboarding/integration';
+const view = (name: string, page = 1) => `/views/${name}?page=${page}&pageSize=15`;
+// 形状照 GET /views（countIntegrationViews：缺字段权的视图不出键）与 GET /views/:view（projectViewRow + rowActions）。
+const allCounts = { initiated: 7, 'due-soon': 6, overdue: 5, tasks: 9, 'not-started': 8 };
+const counts = (value: object) => Response.json({ counts: value });
+const task = (id: string, name: string, extra: object = {}) => ({
+  ...{ id, revision: 1, planId: `plan-${id}`, cycleId: 'cycle-a', schemeId: 'scheme-a', name },
+  ...{ description: null, status: 'open', startOn: '2026-03-01', dueOn: '2026-03-05', completedAt: null },
+  ...{ employeeName: `合成员工${id}`, employeeCode: `ZZ${id}`, availableActions: ['remind'] },
+  ...extra,
+});
+const plan = {
+  ...{ id: 'plan-1', revision: 3, cycleId: 'cycle-a', schemeId: 'scheme-a', name: { 'zh-CN': '合成方案甲' } },
+  ...{ status: 'active', startOn: '2026-03-01', attempt: 1, snapshot: { stages: [] }, history: [] },
+  ...{ employeeName: '合成员工1', employeeCode: 'ZZ1', availableActions: ['terminate', 'syncTaskText'] },
+  tasks: [{ id: '1', revision: 1, name: '合成开通邮箱', status: 'open', availableActions: ['remind'] }],
+};
+type Reply = Response | Promise<Response>;
+async function openPage(replies: Record<string, Reply[]>, entry = '/integration') {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
+  const requests: string[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    if (String(url).endsWith('/permission/me/snapshot')) {
+      const entryObjects = ['TenantBase.EmploymentRecord', 'TenantBase.OnboardingIntegration'];
+      return Response.json({
+        session: { ...session, userId: 'reader' },
+        apps: [{ app: 'transfer', visible: true, entryObjects }],
+        scope: [],
+        adminMenus: [],
+      });
+    }
+    const path = String(url).slice(base.length);
+    requests.push(path);
+    return replies[path]!.shift()!;
+  });
+  document.body.append(host);
+  root = createRoot(host);
+  const router = h(MemoryRouter, { initialEntries: [entry], children: h(AppPages) });
+  await act(async () =>
+    root.render(h(SessionProvider, { session, children: h(PermissionsProvider, { children: router }) })),
+  );
+  await act(async () => vi.dynamicImportSettled());
+  return requests;
+}
+const cards = () => [...host.querySelectorAll('.integration-views button')].map((node) => node.textContent);
+const heads = () => [...host.querySelectorAll('thead th')].map((node) => node.textContent);
+const buttons = () => [...host.querySelectorAll('button')].map((node) => node.textContent);
+const click = (text: string) =>
+  act(async () => [...host.querySelectorAll<HTMLElement>('button')].find((node) => node.textContent === text)!.click());
+const card = (label: string) =>
+  act(async () =>
+    [...host.querySelectorAll<HTMLElement>('.integration-views button')]
+      .find((node) => node.textContent?.startsWith(label))!
+      .click(),
+  );
+afterEach(async () => {
+  await act(() => root.unmount());
+  host.remove();
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('AC-FE-F651B 五视图卡片显示计数，切换后按视图列读取，任务行可开计划详情，行动作按钮本片不出', async () => {
+  const requests = await openPage({
+    '/views': [counts(allCounts)],
+    [view('initiated')]: [Response.json({ items: [], total: 0 })],
+    [view('overdue')]: [Response.json({ items: [task('1', '合成开通邮箱')], total: 5 })],
+    '/plans/plan-1': [Response.json(plan)],
+    [view('not-started')]: [
+      Response.json({
+        items: [
+          {
+            ...{ cycleId: 'cycle-b', startOn: '2026-04-01', employeeName: '合成员工乙', employeeCode: 'ZZ9' },
+            ...{ availableActions: ['start', 'startBatch'], revision: 4 },
+          },
+        ],
+        total: 8,
+      }),
+    ],
+  });
+  expect(cards()).toEqual(['已发起员工7', '即将到期任务6', '过期未完成任务5', '全部任务9', '未发起员工8']);
+  expect(host.querySelector('.integration-views [aria-pressed="true"]')?.textContent).toBe('已发起员工7');
+  await card('过期未完成任务');
+  expect(requests.slice(-1)).toEqual([view('overdue')]);
+  expect(heads()).toEqual(['员工', '工号', '任务名称', '开始日期', '截止日期']);
+  for (const text of ['合成员工1', 'ZZ1', '合成开通邮箱', '2026-03-01', '2026-03-05']) expect(host.textContent).toContain(text);
+  expect(host.textContent).not.toMatch(/plan-1|cycle-a|scheme-a/);
+  expect(buttons()).not.toContain('催办');
+  await click('合成员工1');
+  expect(requests.at(-1)).toBe('/plans/plan-1');
+  expect(document.querySelector('.detail-drawer')?.textContent).toContain('合成方案甲');
+  expect(document.body.textContent).not.toMatch(/终止|同步任务|催办/);
+  await act(async () => document.querySelector<HTMLElement>('.detail-drawer .ant-drawer-close')!.click());
+  await card('未发起员工');
+  expect(heads()).toEqual(['姓名', '工号', '入职日期']);
+  expect(host.textContent).toContain('合成员工乙');
+  // 未发起没有计划，不给详情入口；发起写口不在本片。
+  expect(buttons()).not.toContain('合成员工乙');
+  expect(document.body.textContent).not.toMatch(/发起融入|批量发起|cycle-b/);
+  expect(requests.filter((path) => path === '/views')).toHaveLength(1);
+});
+
+it('AC-FE-F651B 全部任务视图带任务状态列', async () => {
+  await openPage(
+    {
+      '/views': [counts(allCounts)],
+      [view('tasks')]: [Response.json({ items: [task('2', '合成领工牌', { status: 'completed' })], total: 9 })],
+    },
+    '/integration?view=tasks',
+  );
+  expect(heads()).toEqual(['员工', '工号', '任务名称', '开始日期', '截止日期', '任务状态']);
+  expect(host.textContent).toContain('已完成');
+  expect(host.querySelector('.integration-views [aria-pressed="true"]')?.textContent).toBe('全部任务9');
+});
+
+it('AC-FE-F651B 无到期类视图字段权时不显示其入口；直接访问 403 清屏、不留计数与服务端明细', async () => {
+  const limited = { initiated: 7, tasks: 9, 'not-started': 8 };
+  const denied = { error: { code: 'FIELD_FORBIDDEN', message: '合成字段拒绝明细' } };
+  const requests = await openPage(
+    {
+      '/views': [counts(limited)],
+      [view('overdue')]: [Response.json(denied, { status: 403 })],
+    },
+    '/integration?view=overdue',
+  );
+  expect(requests).toContain(view('overdue'));
+  expect(host.textContent).toContain(ui.denied);
+  expect(host.textContent).not.toMatch(/合成字段拒绝明细|已发起员工|全部任务|未发起员工|[789]/);
+  expect(cards()).toEqual([]);
+});
+
+it('AC-FE-F651B 计数只列服务端返回的视图', async () => {
+  await openPage({
+    '/views': [counts({ initiated: 7, tasks: 9, 'not-started': 8 })],
+    [view('initiated')]: [Response.json({ items: [], total: 0 })],
+  });
+  expect(cards()).toEqual(['已发起员工7', '全部任务9', '未发起员工8']);
+});
+
+it('AC-FE-F651B 计数读取 403 时不显示任何视图入口与计数', async () => {
+  await openPage({
+    '/views': [Response.json({ error: { code: 'FORBIDDEN', message: '合成计数拒绝' } }, { status: 403 })],
+    [view('initiated')]: [Response.json({ items: [{ id: 'plan-1', employeeName: '合成员工1' }], total: 1 })],
+  });
+  expect(cards()).toEqual([]);
+  expect(host.textContent).not.toMatch(/合成计数拒绝|即将到期任务|过期未完成任务/);
+});
+
+it('AC-FE-F651B 视图连续切换时旧视图迟到响应不回显，挂起期间不残留上一视图的行', async () => {
+  let late!: (response: Response) => void;
+  await openPage({
+    '/views': [counts(allCounts)],
+    [view('initiated')]: [Response.json({ items: [{ id: 'plan-1', employeeName: '合成已发起行' }], total: 7 })],
+    [view('tasks')]: [new Promise((resolve) => (late = resolve))],
+    [view('due-soon')]: [Response.json({ items: [task('3', '合成即将到期任务')], total: 6 })],
+  });
+  expect(host.textContent).toContain('合成已发起行');
+  await card('全部任务');
+  expect(host.textContent).not.toContain('合成已发起行');
+  expect(host.textContent).toContain(ui.loading);
+  // 读取挂起时卡片仍在，可直接换到下一视图。
+  await card('即将到期任务');
+  expect(host.textContent).toContain('合成即将到期任务');
+  await act(async () => late(Response.json({ items: [task('4', '合成迟到任务')], total: 9 })));
+  expect(host.textContent).toContain('合成即将到期任务');
+  expect(host.textContent).not.toMatch(/合成迟到任务|合成已发起行/);
+});
