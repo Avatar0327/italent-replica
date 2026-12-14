@@ -278,16 +278,20 @@ it('AC-FE-F651B 详情读取中前进到另一视图：迟到成功的详情不�
 
 it('AC-FE-F651B 视图 403 后后退：重新读取计数，按新授权不再出被撤权的两张卡片', async () => {
   const limited = { initiated: 7, tasks: 9, 'not-started': 8 };
+  let recount!: (response: Response) => void;
   const requests = await openPage({
-    '/views': [counts(allCounts), counts(limited), counts(limited)],
+    '/views': [counts(allCounts), counts(limited), new Promise((resolve) => (recount = resolve))],
     [view('initiated')]: [Response.json({ items: [], total: 0 }), Response.json({ items: [], total: 0 })],
     [view('overdue')]: [deniedBody('FIELD_FORBIDDEN')],
   });
   await card('过期未完成任务');
   expect(host.textContent).toContain(ui.denied);
+  const before = requests.length;
   await back();
-  expect(requests.filter((path) => path === '/views').length).toBeGreaterThanOrEqual(2);
-  expect(requests.at(-1)).not.toBe(view('overdue'));
+  expect(requests.slice(before)).toContain('/views');
+  expect(requests.slice(before)).not.toContain(view('overdue'));
+  expect(cards()).toEqual([]);
+  await act(async () => recount(counts(limited)));
   expect(cards()).toEqual(['已发起员工7', '全部任务9', '未发起员工8']);
   expect(host.textContent).not.toMatch(/即将到期任务|过期未完成任务/);
 });
