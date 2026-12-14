@@ -21,8 +21,9 @@ const host = document.createElement('div');
 let root: Root;
 const base = '/api/tenant/onboarding/integration';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-// 命令存储是模块级的（关闭重开仍锁定）：拒权用例留下的冲突 / 未知锁在 planC、planD 上，不波及其它用例。
+// 命令存储是模块级的（关闭重开仍锁定）：拒权用例留下的冲突 / 未知锁在 planC～planG 上，不波及其它用例。
 const [planA, planB, planA2, planC, planD] = [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)];
+const [planE, planF, planG] = [uuid(6), uuid(7), uuid(8)];
 const [taskOpen, taskDone, taskLater] = [uuid(11), uuid(12), uuid(13)];
 const task = (id: string, name: string, status: string, revision: number, availableActions: string[] = []) => ({
   ...{ id, revision, name, status, availableActions, stageKey: 'stage-a', stageName: '合成入职当天' },
@@ -382,6 +383,69 @@ it('AC-FE-F651D 结果未知时「回查原单」遇 404：清掉旧详情与动
   const counted = views(sent);
   await press(kernel.original);
   cleared(ui.missing);
+  expect(views(sent)).toBe(counted + 1);
+});
+
+const conflicted = { error: { code: 'REVISION_CONFLICT', message: '合成冲突' } };
+/** 冲突走「重读最新版本」、断网走「回查原单」：两条重读路径的预置与按钮。 */
+const paths = [
+  {
+    id: planE,
+    status: 403,
+    code: 'FORBIDDEN',
+    state: ui.denied,
+    button: kernel.reload,
+    fail: Response.json(conflicted, { status: 409 }),
+  },
+  {
+    id: planF,
+    status: 404,
+    code: 'NOT_FOUND',
+    state: ui.missing,
+    button: kernel.original,
+    fail: () => Promise.reject(new TypeError('合成断网')),
+  },
+];
+for (const { id, status, code, state, button, fail } of paths)
+  it(`AC-FE-F651D 「${button}」挂起期间关闭重开同一计划，迟到的 ${status} 清掉新抽屉的详情与动作`, async () => {
+    const reread = later();
+    const sent = await openPage({
+      [`/plans/${id}`]: [Response.json(detail({ id })), reread.reply, Response.json(detail({ id }))],
+      [`/plans/${id}/terminate`]: [fail],
+      [initiated]: [list(row(id))],
+    });
+    await openPlan();
+    await press('终止');
+    await confirmPop();
+    await press(button.replace(/\s/g, ''));
+    await close();
+    await openPlan();
+    expect(drawer()).toContain('合成方案甲');
+    const counted = views(sent);
+    await reread.release(refusal(status, code));
+    cleared(state);
+    expect(views(sent)).toBe(counted + 1);
+  });
+
+it('AC-FE-F651D 重读挂起期间已换看员工乙：迟到的 403 不清当前抽屉，仍重读计数', async () => {
+  const reread = later();
+  const sent = await openPage({
+    [`/plans/${planG}`]: [Response.json(detail({ id: planG })), reread.reply],
+    [`/plans/${planG}/terminate`]: [Response.json(conflicted, { status: 409 })],
+    [`/plans/${planB}`]: [Response.json(other)],
+    [initiated]: [list(row(planG), row(planB, 'active', '合成员工乙'))],
+  });
+  await openPlan();
+  await press('终止');
+  await confirmPop();
+  await press(kernel.reload);
+  await close();
+  await openPlan('合成员工乙');
+  const counted = views(sent);
+  await reread.release(refusal(403, 'FORBIDDEN'));
+  expect(drawer()).toContain('ZZ02');
+  expect(drawer()).not.toContain(ui.denied.replace(/\s/g, ''));
+  expect(buttons('终止')).toHaveLength(1);
   expect(views(sent)).toBe(counted + 1);
 });
 
