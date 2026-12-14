@@ -1,0 +1,20 @@
+mem_ok=1 free=72% level=1 9:35  up 6 days, 10:48, 1 user, load averages: 3.22 5.78 7.32
+mem_ok=1 free=73% level=1 9:35  up 6 days, 10:48, 1 user, load averages: 3.21 5.73 7.29
+已生成部门、员工 1 102
+已生成部门、员工 51 3584
+已生成部门、员工 101 6934
+已生成部门、员工 151 10284
+已生成部门、员工 201 13634
+已生成部门、员工 251 16964
+20000 首页
+mem_ok=1 free=56% level=1 9:37  up 6 days, 10:51, 1 user, load averages: 7.85 6.59 7.37
+{"size":20000,"name":"首页","n":20,"p50":922.59,"p95":1501.25,"max":2042.66,"sql":[23,23]}
+20000 翻页
+mem_ok=1 free=49% level=1 9:38  up 6 days, 10:51, 1 user, load averages: 12.29 7.71 7.75
+{"size":20000,"name":"翻页","n":20,"p50":897.73,"p95":1006.03,"max":1771.81,"sql":[23,23]}
+20000 筛选
+mem_ok=1 free=50% level=1 9:38  up 6 days, 10:52, 1 user, load averages: 11.89 7.87 7.80
+{"size":20000,"name":"筛选","n":20,"p50":50.93,"p95":56.49,"max":58.44,"sql":[23,23]}
+20000 组织树
+mem_ok=1 free=50% level=1 9:38  up 6 days, 10:52, 1 user, load averages: 11.89 7.87 7.80
+{"size":20000,"name":"组织树","n":20,"p50":237.69,"p95":256.15,"max":261.68,"sql":[30,30]}

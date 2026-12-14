@@ -13,6 +13,7 @@ import { createApp } from './app.js';
 import { databaseFromEnv, localPgliteDir } from './database.js';
 import { HTTP_SERVER_OPTIONS } from './middleware.js';
 import { identityResolverFromEnv } from './identity.js';
+import { secretEnv } from './secret-env.js';
 import { startEmploymentActivationScheduler } from './modules/employment/activation-scheduler.js';
 import { startAuditRetentionScheduler } from './audit/retention.js';
 import { startSuccessionScheduler } from './modules/succession/scheduler.js';
@@ -39,7 +40,7 @@ const identity = identityResolverFromEnv();
 // F-076：作答凭据 / outbox 加密密钥配置有误（缺失、长度不足、版本关系不合法）时进程拒绝启动
 const credentialConfig = checkCredentialConfigAtStartup();
 // 设 DATABASE_URL 连真 PG；只有 NODE_ENV=development 且未设时才用本地 PGlite 并自动迁移（F-025，见 database.ts）
-const handle = await databaseFromEnv();
+const handle = await databaseFromEnv(process.env, { perProcessName: true });
 if (handle?.driver === 'pglite') {
   console.log(`开发环境未设 DATABASE_URL：使用本地 PGlite（${localPgliteDir()}），已执行迁移`);
   // PGlite 落盘：退出前关库，避免数据目录处于未刷写状态
@@ -51,10 +52,17 @@ if (handle?.driver === 'pglite') {
 if (handle) await assertNoKeyRollback(handle.db, credentialConfig);
 await dummyDigest(credentialConfig.kdf);
 const port = Number(process.env.PORT ?? 3000);
+// 甲-5c：数据库指标端点的运维令牌（只放 Secret 管理）；未设则端点一律 401
+const opsToken = secretEnv('OPS_METRICS_TOKEN');
+const opsMetrics = {
+  ...(opsToken ? { token: opsToken } : {}),
+  ...(handle?.poolMax === undefined ? {} : { poolMax: handle.poolMax }),
+  ...(handle?.applicationName ? { poolApplicationName: handle.applicationName } : {}),
+};
 
 serve(
   {
-    fetch: createApp(handle ? { db: handle.db, identity } : { identity }).fetch,
+    fetch: createApp(handle ? { db: handle.db, identity, opsMetrics } : { identity, opsMetrics }).fetch,
     port,
     serverOptions: HTTP_SERVER_OPTIONS,
   },
