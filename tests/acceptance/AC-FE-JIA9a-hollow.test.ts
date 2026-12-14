@@ -16,7 +16,7 @@ function uniqueLiterals(others: string) {
   });
 }
 
-it('AC-FE-JIA9a 正式生产构建把 9 个替身全部换成空壳，产物不含替身独有内容，内部员工占位列保留', async () => {
+it('AC-FE-JIA9a 正式生产构建把 8 个替身全部换成空壳，产物不含替身独有内容，内部员工占位列保留', async () => {
   const loaded = new Map<string, string>();
   const others: string[] = [];
   const probe: Plugin = {

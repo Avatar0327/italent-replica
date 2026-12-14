@@ -53,6 +53,7 @@ import { registerAuditRoutes } from './audit/routes.js';
 import { registerSurvey360Routes } from './modules/survey360/routes.js';
 import { captureCommandFailures } from './audit/capture.js';
 import { ROOT_POLICIES, tenantPolicyTable } from './app-policy.js';
+import { type OpsMetricsConfig, opsDbMetricsHandler } from './ops/metrics.js';
 import { policed, type PolicyTable, useMiddleware, verifyRouteDeclarations } from './route-policy/index.js';
 import { registerTalentRoutes } from './modules/talent/routes.js';
 import { MODEL_IMAGE_BODY_LIMIT } from './modules/talent/model-image-format.js';
@@ -134,6 +135,8 @@ export interface AppDeps {
    * useTestDb() 建的隔离测试库，否则 createApp 抛错。
    */
   readonly formulaIdBinding?: boolean;
+  /** 甲-5c 数据库指标端点的运维令牌与连接池上限；不配令牌则端点一律 401。 */
+  readonly opsMetrics?: OpsMetricsConfig;
 }
 
 // 默认 32KB 之外放宽的接口（各自仍有上限）；createApp 里 limitBody 使用
@@ -211,6 +214,9 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
     c.header('Cache-Control', 'no-store');
     return (await ready()) ? c.json({ status: 'ok' }) : errorResponse(c, 'SERVICE_UNAVAILABLE', '服务未就绪');
   });
+
+  // 甲-5c：运维令牌鉴权在处理函数内完成，不经租户 / 平台身份中间件
+  root.get('/ops/metrics/db', opsDbMetricsHandler(deps.db, deps.opsMetrics));
 
   if (deps.db) {
     root.route('/', createTenantRouter(deps.db, deps, formulaIdBinding));
