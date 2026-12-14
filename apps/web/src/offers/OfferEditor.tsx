@@ -103,6 +103,8 @@ export function useOfferEditor(refresh: () => void) {
   const [lost, setLost] = useState<string[]>([]);
   const current = useRef(target);
   current.current = target;
+  // 整页拒权时被拒表单里最后一条命令（DEC-1308）：刷新时列表按它保留查询入口。
+  const refused = useRef<string>(undefined);
   // 实例令牌：每次打开抽屉、每次从列表发起查询各发一个。异步回调落地前核对令牌，
   // 不属于当前实例的结果只处理它自己的命令，不关闭、刷新或清掉后开的表单。
   const live = useRef<object>(undefined);
@@ -114,6 +116,7 @@ export function useOfferEditor(refresh: () => void) {
   const open = (next: Target) => {
     const instance = { ...next };
     live.current = instance;
+    refused.current = undefined;
     // 重开即在表单里看到该单当前命令的状态，旧的列表结果不再显示（之后的新命令有自己的结果）。
     pending.forget(next.id);
     setTarget(instance);
@@ -132,8 +135,10 @@ export function useOfferEditor(refresh: () => void) {
       if (instance) pending.track(instance.id, unknown, command);
       reset();
     },
-    deny() {
-      if (live.current === instance) deny(true);
+    deny(command?: string) {
+      if (live.current !== instance) return;
+      refused.current = command;
+      deny(true);
     },
   });
   // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
@@ -144,10 +149,11 @@ export function useOfferEditor(refresh: () => void) {
     if (!current.current) live.current = token;
     return {
       deny() {
-        pending.drop(id);
         const opened = current.current;
-        if (live.current === token || opened?.id === id) deny(true);
-        else if (opened) setLost((ids) => [...ids, id]);
+        // 整页拒权不移出待确认记录（DEC-1308），恢复权限刷新后仍按最新命令回查；只隔离 A 的行时才移出。
+        if (live.current === token || opened?.id === id) return deny(true);
+        pending.drop(id);
+        if (opened) setLost((ids) => [...ids, id]);
         else reload();
       },
       done() {
@@ -161,9 +167,10 @@ export function useOfferEditor(refresh: () => void) {
   const row = detail.data;
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
-  // 整页拒权后刷新：该单已失权，列表待确认记录随之移出（同列表回查拒权），旧命令结果不再显示；内核锁定不动。
+  // 整页拒权后刷新（DEC-1308）：只清同单较早命令的结果和被拒的页面；列表按最新命令保留查询入口，
+  // 不依赖该单是否还有编辑操作；内核锁定不动。
   const leave = () => {
-    if (current.current) pending.drop(current.current.id);
+    if (current.current) pending.track(current.current.id, true, refused.current);
     reset();
   };
   const blocked = (denied || invalid || !!detail.error) && (
@@ -205,16 +212,24 @@ function PendingResult({ id, claim, settled }: PendingProps) {
   return settled ? <CommandStatus submission={{ ...form, state: settled }} /> : null;
 }
 
-type Props = { target: Target; row: OfferRow; close(unknown?: boolean, command?: string): void; deny(): void };
+type Props = {
+  target: Target;
+  row: OfferRow;
+  close(unknown?: boolean, command?: string): void;
+  deny(command?: string): void;
+};
 function OfferEditor({ target, row, close, deny }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
   const api = useApiClient();
+  // 本次打开里最后一条命令（落定后内核放开槽也记得），关闭和拒权时交给列表判断同单是否产生了新命令。
+  const sent = useRef<string>(undefined);
+  const refuse = () => deny(sent.current);
   // 业务详情重读（重读最新版本 / 回查原单）的 403 与撤范围后的 404 走同一个清屏出口；写请求只认 403。
   const guard =
     (kinds: readonly string[]) =>
     (e: unknown): never => {
-      if (kinds.includes(errorKind(e))) deny();
+      if (kinds.includes(errorKind(e))) refuse();
       throw e;
     };
   const snapshot = (values: OfferRow) => ({ id, revision: values.revision as number, values });
@@ -224,14 +239,12 @@ function OfferEditor({ target, row, close, deny }: Props) {
     const fresh = await ensure(object, new AbortController().signal, 'recovery');
     if (!fresh) throw new Error(ui.failed);
     if (!matches(latest, target)) {
-      deny();
+      refuse();
       throw new Error(ui.denied);
     }
     return snapshot(latest);
   };
   const cmd = useConflictCommand(apiRoot, snapshot(row), read, { action });
-  // 本次打开里最后一条命令（落定后内核放开槽也记得），关闭时交给列表判断同单是否产生了新命令。
-  const sent = useRef<string>(undefined);
   sent.current = cmd.form.state?.command?.id ?? sent.current;
   const sync = action === 'editSync';
   const names: string[] = editable.filter((name) => Object.hasOwn(row, name) && Object.hasOwn(cmd.full, name));
@@ -241,6 +254,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
   if (sync) names.push('syncPendingEntry');
   const fields = names.map(offerField);
   const send = async ({ command }: Sending) => {
+    sent.current = command.id;
     const result = await api
       .request<OfferRow>(path(id), { method: 'PUT', command })
       .catch(concurrent)
@@ -249,7 +263,7 @@ function OfferEditor({ target, row, close, deny }: Props) {
     return { id };
   };
   async function queryResult() {
-    if ((await recover(cmd.form, api, id, deny))?.status === 'done') close(false, sent.current);
+    if ((await recover(cmd.form, api, id, refuse))?.status === 'done') close(false, sent.current);
   }
   const title = sync ? actions.sync : actions.edit;
   return (
