@@ -15,12 +15,15 @@ async function withProbeEnv<T>(value: string | undefined, run: () => Promise<T>)
   const saved = process.env.F648_READ_PROBE;
   if (value === undefined) delete process.env.F648_READ_PROBE;
   else process.env.F648_READ_PROBE = value;
+  let pending: Promise<T>;
   try {
-    return await run();
+    // 夹具在首次异步等待前就读完开关，所以拿到 Promise 立即恢复；用例超时后下一条不会读到本次的值。
+    pending = run();
   } finally {
     if (saved === undefined) delete process.env.F648_READ_PROBE;
     else process.env.F648_READ_PROBE = saved;
   }
+  return pending;
 }
 const rows = (result: unknown): unknown[] => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows);
 
