@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openBackup, sealBackup, type TenantBackup } from '@italent/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resetKeyEnv, setKeyEnv, violations } from './support/key-env-guard.js';
+import { makeGuardedEnv, resetKeyEnv, setKeyEnv, violations } from './support/key-env-guard.js';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
 import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secret-box.js';
@@ -260,5 +260,63 @@ describe('AC-SEC-jia6a3-key-inventory 测试没有碰运行环境里的密钥', 
     expect(violations).toHaveLength(3);
     violations.length = 0;
     expect(seen).toBe('x');
+  });
+
+  // 守卫的代理目标不能是原环境：引擎做不变式检查会读目标属性描述符，触发原生环境读取（审查 r3 的 --trace-env 实测）。
+  describe('守卫不读原环境里的密钥类变量', () => {
+    const secretName = /(KEY|SECRET|PEPPER|HMAC|TOKEN|PASSWORD|SALT)/;
+    function install() {
+      const probe = `ZZ_PROBE_KEY_${randomUUID().replaceAll('-', '_')}`;
+      const base: NodeJS.ProcessEnv = { [probe]: randomUUID(), ZZ_PLAIN_VAR: randomUUID() };
+      const reads: string[] = [];
+      const counted = new Proxy(base, {
+        get: (t, n, r) => (typeof n === 'string' && secretName.test(n) && reads.push(`get ${n}`), Reflect.get(t, n, r)),
+        has: (t, n) => (typeof n === 'string' && secretName.test(n) && reads.push(`has ${n}`), Reflect.has(t, n)),
+        getOwnPropertyDescriptor: (t, n) => (
+          typeof n === 'string' && secretName.test(n) && reads.push(`descriptor ${n}`),
+          Reflect.getOwnPropertyDescriptor(t, n)
+        ),
+      });
+      const env = makeGuardedEnv(counted, new Map(), () => undefined);
+      return { env, base, probe, reads };
+    }
+
+    it('列举、展开、in、读取都不触达原环境的密钥类名字（旧实现：目标即原环境，会被读）', () => {
+      const { env, probe, reads } = install();
+      void Object.keys(env);
+      void { ...env };
+      void (probe in env);
+      void env[probe];
+      void Object.getOwnPropertyDescriptor(env, probe);
+      expect(reads).toEqual([]);
+    });
+
+    it('列举与展开结果里没有原环境的密钥类名字，也没有它的值', () => {
+      const { env, probe, base } = install();
+      expect(Object.keys(env)).not.toContain(probe);
+      expect(Object.keys({ ...env })).not.toContain(probe);
+      expect(probe in env).toBe(false);
+      expect(env[probe]).toBeUndefined();
+      expect(Object.values(env)).not.toContain(base[probe]);
+    });
+
+    it('密钥类名字的读写只落覆盖层；其余名字的读、写、in、delete、列举照常透传', () => {
+      const { env, base, probe } = install();
+      const before = base[probe];
+      env[probe] = 'x';
+      expect(env[probe]).toBe('x');
+      expect(Object.keys(env)).toContain(probe); // 覆盖层里的名字可见
+      expect(base[probe]).toBe(before);
+      delete env[probe];
+      expect(probe in env).toBe(false);
+      expect(base[probe]).toBe(before);
+      expect('ZZ_PLAIN_VAR' in env && Object.keys(env)).toContain('ZZ_PLAIN_VAR');
+      expect(env.ZZ_PLAIN_VAR).toBe(base.ZZ_PLAIN_VAR);
+      env.ZZ_PLAIN_NEW = '1';
+      expect(base.ZZ_PLAIN_NEW).toBe('1');
+      expect(Object.keys({ ...env })).toContain('ZZ_PLAIN_NEW');
+      delete env.ZZ_PLAIN_NEW;
+      expect('ZZ_PLAIN_NEW' in base).toBe(false);
+    });
   });
 });
