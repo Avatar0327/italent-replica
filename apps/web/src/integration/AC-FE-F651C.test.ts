@@ -76,7 +76,7 @@ const click = (text: string, scope: ParentNode = document) =>
   );
 const dialog = () => document.querySelector<HTMLElement>('.ant-modal')!;
 const checkRow = (index: number) =>
-  act(async () => host.querySelectorAll<HTMLElement>('tbody input[type="checkbox"]')[index]!.click());
+  act(async () => host.querySelectorAll<HTMLElement>('tr.ant-table-row input[type="checkbox"]')[index]!.click());
 const posts = (sent: Sent[]) => sent.filter((item) => item.method === 'POST');
 afterEach(async () => {
   await act(() => root.unmount());
@@ -219,6 +219,21 @@ it('AC-FE-F651C 权限负例：只有单个发起动作时不出勾选与批量�
   expect(buttons(host)).toContain('发起融入计划');
   expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
   expect(host.textContent).not.toContain('批量发起');
+});
+
+it('AC-FE-F651C 权限负例：勾选里有不可批量发起的行时批量按钮置灰，不发请求', async () => {
+  const sent = await openPage({
+    '/views': [counts(2)],
+    [list]: [page(row(1), row(2, ['start']))],
+  });
+  for (const index of [0, 1]) await checkRow(index);
+  const batch = [...host.querySelectorAll<HTMLButtonElement>('button')].find((node) =>
+    node.textContent?.includes('批量发起融入计划'),
+  );
+  expect(batch?.disabled).toBe(true);
+  await act(async () => batch!.click());
+  expect(document.querySelector('.ant-modal')).toBeNull();
+  expect(posts(sent)).toHaveLength(0);
 });
 
 it('AC-FE-F651C 发起被拒 403：关闭弹窗并重读，列表 403 时清屏不留旧行与所选人员', async () => {

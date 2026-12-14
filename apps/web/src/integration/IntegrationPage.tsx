@@ -1,5 +1,5 @@
 import { Button, type TableColumnsType } from 'antd';
-import { useState, type ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
@@ -10,6 +10,7 @@ import { useRead } from '../part-time/useRead.js';
 import { IntegrationList } from './IntegrationList.js';
 import { m } from './messages.js';
 import { PlanDetail } from './PlanDetail.js';
+import { canBatch, useStart, type NotStarted } from './StartPlans.js';
 import '../intern/intern.css';
 import './integration.css';
 
@@ -33,11 +34,6 @@ interface ViewTask {
   status?: keyof typeof m.taskStates;
   startOn?: string;
   dueOn?: string;
-}
-interface NotStarted {
-  employeeName?: string;
-  employeeCode?: string | null;
-  startOn?: string;
 }
 type ViewName = keyof typeof m.views;
 const viewNames = Object.keys(m.views) as ViewName[];
@@ -115,16 +111,23 @@ export function IntegrationPage() {
   const [params, setParams] = useSearchParams();
   const view = viewNames.find((name) => name === params.get('view')) ?? 'initiated';
   const [planId, setPlanId] = useState<string | null>(null);
+  // 发起后重挂载列表（页码归 1，勾选清空）并重读计数，复用 B 片的视图与计数读口。
+  const [generation, setGeneration] = useState(0);
   const { refresh } = usePermissions();
   // 计数缺键 = 该视图依赖未授权字段，不给入口；计数读不到时一律不出入口（fail-closed）。
   const read = useRead<{ counts: Partial<Record<ViewName, number>> }>('/api/tenant/onboarding/integration/views');
   const counts = read.data?.counts;
+  const start = useStart(() => {
+    read.refresh();
+    setGeneration((value) => value + 1);
+  });
   // 视图一变（点卡片、浏览器后退 / 前进）：旧视图上开的详情作废（卸载即中止读取，迟到结果不回显），
   // 计数按当前授权重读，撤权后不沿用旧计数（DEC-1278）。
   const [shown, setShown] = useState(view);
   if (shown !== view) {
     setShown(view);
     setPlanId(null);
+    start.reset();
     read.refresh();
   }
   const columns = initiatedColumns(timezone);
@@ -150,12 +153,27 @@ export function IntegrationPage() {
     )
   );
   // 按视图重挂载列表：页码归 1，上一视图的结果与迟到响应都不进入新视图。
-  const list = <T extends object>(listed: TableColumnsType<T>) => (
-    <IntegrationList<T> key={view} source={view} title={m.title} columns={listed} filters={cards} />
+  const list = <T extends object>(
+    listed: TableColumnsType<T>,
+    more?: Partial<ComponentProps<typeof IntegrationList<T>>>,
+  ) => (
+    <IntegrationList<T>
+      key={`${view}-${generation}`}
+      source={view}
+      title={m.title}
+      columns={listed}
+      filters={cards}
+      {...more}
+    />
   );
   const listFor = (name: ViewName) => {
     if (name === 'initiated') return list(linked(columns, (row) => row.id, setPlanId));
-    if (name === 'not-started') return list(notStartedColumns);
+    // 原站“批量发起融入计划”在已发起视图工具栏；后端只给未发起行 start / startBatch，复刻放在本视图的勾选操作里。
+    if (name === 'not-started')
+      return list<NotStarted>([...notStartedColumns, start.column], {
+        selectable: canBatch,
+        selection: start.selection,
+      });
     return list(linked(taskColumns(name), (row) => row.planId, setPlanId));
   };
   // 详情抽屉叠在列表上，列表保持挂载：关闭后页码、条数与已读结果原样保留，不重读。
@@ -163,6 +181,7 @@ export function IntegrationPage() {
     <>
       {listFor(view)}
       <PlanDetail id={planId} columns={columns} onClose={() => setPlanId(null)} />
+      {start.dialog}
     </>
   );
 }

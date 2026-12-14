@@ -11,11 +11,15 @@ import { m } from './messages.js';
 type ListProps<T extends object> = Pick<
   ComponentProps<typeof ListPage<T>>,
   'title' | 'columns' | 'view' | 'actions' | 'selection' | 'filters'
-> & { source: string };
+> & {
+  source: string;
+  /** F-651C：本页有可勾选的行才出勾选框（行动作由服务端给，前端不预先放出勾选）。 */
+  selectable?: (row: T) => boolean;
+};
 
 const pageSizes = [15, 20, 50, 100, 200];
 
-export function IntegrationList<T extends object>({ source, columns, ...props }: ListProps<T>) {
+export function IntegrationList<T extends object>({ source, columns, selectable, selection, ...props }: ListProps<T>) {
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const { refresh } = usePermissions();
   const path = `/api/tenant/onboarding/integration/views/${source}?${pageQuery(page)}`;
@@ -57,9 +61,13 @@ export function IntegrationList<T extends object>({ source, columns, ...props }:
 
   const items = data?.items ?? [];
   // 字段只取本页投影，动作列不绑定 dataIndex。裁剪掉 id 时行键也只在本页内使用。
+  // 空数组（如本页没有任何行动作 availableActions）同未返回，不出空列。
+  const filled = (value: unknown) => !Array.isArray(value) || value.length > 0;
   const visible = columns.filter((column) => {
     const field = 'dataIndex' in column && column.dataIndex;
-    return typeof field !== 'string' || items.some((item) => Object.hasOwn(item, field));
+    return (
+      typeof field !== 'string' || items.some((item) => Object.hasOwn(item, field) && filled(item[field as keyof T]))
+    );
   });
   return (
     <ListPage<T>
@@ -73,6 +81,7 @@ export function IntegrationList<T extends object>({ source, columns, ...props }:
       error={error}
       retry={refreshList}
       exportAction={null}
+      selection={!selectable || items.some(selectable) ? selection : undefined}
     />
   );
 }
