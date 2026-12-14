@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createTenant } from '@italent/db';
+import type * as DbModule from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
@@ -17,9 +18,13 @@ import { runWelcomeLetterSlot } from '../../apps/api/src/modules/onboarding/welc
 
 // 只对“故障租户”换掉 withTenant：consume 模式下第 1 次调用（候选翻页）返回一条合成候选，第 2 次（处理候选）抛错，
 // 之后返回空页；fetch 模式下每次都抛错。其他租户走真实实现。
-const fault = vi.hoisted(() => ({ tenant: '', mode: 'consume' as 'consume' | 'fetch', calls: 0 }));
+const fault = vi.hoisted(() => ({
+  tenant: '',
+  mode: 'consume' as 'consume' | 'fetch',
+  calls: new Map<string, number>(),
+}));
 vi.mock('@italent/db', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@italent/db')>();
+  const original = await importOriginal<typeof DbModule>();
   const uuid = '00000000-0000-4000-8000-000000000001';
   const candidate = {
     id: uuid,
@@ -33,8 +38,13 @@ vi.mock('@italent/db', async (importOriginal) => {
   return {
     ...original,
     withTenant: (...args: Parameters<typeof original.withTenant>) => {
-      if (args[1] !== fault.tenant) return original.withTenant(...args);
-      const call = ++fault.calls;
+      // 监控自己写计数表也走 withTenant，不能被故障注入影响
+      if (args[1] !== fault.tenant || new Error().stack?.includes('job-failure-alert'))
+        return original.withTenant(...args);
+      // 计数按调用它的槽函数分开（栈里的 runXxxSlot），一次调度能让七个槽各走一遍
+      const slot = /(run\w+Slot)/.exec(new Error().stack ?? '')?.[1] ?? '?';
+      const call = (fault.calls.get(slot) ?? 0) + 1;
+      fault.calls.set(slot, call);
       if (fault.mode === 'consume' && call !== 2) return Promise.resolve(call === 1 ? [candidate] : []);
       return Promise.reject(new Error(SECRET));
     },
@@ -70,7 +80,7 @@ beforeEach(async () => {
   const seed = () =>
     createTenant(testDb().db, { code: randomUUID(), name: '告警租户' }, { actorUserId: null, commandId: randomUUID() });
   [a, b] = [(await seed()).id, (await seed()).id];
-  Object.assign(fault, { tenant: a, mode: 'consume', calls: 0 });
+  Object.assign(fault, { tenant: a, mode: 'consume', calls: new Map() });
 });
 afterEach(() => (vi.restoreAllMocks(), vi.unstubAllEnvs()));
 
@@ -84,7 +94,7 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
     const monitor = createJobFailureMonitor(testDb().db);
     for (const job of JOBS) await monitor.failure(job, b, new Error('早先失败')); // 本槽正常结束应被清零
     for (let round = 1; round <= 3; round++) {
-      fault.calls = 0;
+      fault.calls.clear();
       const scheduler = startEmploymentActivationScheduler(testDb().db, {
         intervalMs: 60_000,
         clock,
@@ -107,9 +117,9 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
       await monitor.failure(job, b, new Error('再失败')); // b 已被清零，计数从 1 重来
     }
     expect(JSON.stringify(seen)).not.toContain(SECRET);
-    expect(
-      seen.filter((r) => r.tenantId === b && r.count !== 1 && r.event === 'job.failure' && r.level === 'error').length,
-    ).toBe(0);
+    // b 的 7 条早先失败和 7 条再失败都是第 1 次：中间被本槽清零
+    const ofB = records(log).filter((r) => r.tenantId === b && JOBS.includes(r.job));
+    expect(ofB.map((r) => r.count)).toEqual(Array(14).fill(1));
   });
 
   const slots = {
@@ -141,7 +151,7 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
     const monitor = createJobFailureMonitor(testDb().db);
     const job = `onboarding.preparation.${randomUUID()}`;
     const run = (budgetUsed: boolean) => {
-      fault.calls = 0;
+      fault.calls.clear();
       const now = vi.spyOn(Date, 'now');
       let t = 0;
       now.mockImplementation(() => (t += budgetUsed ? 40_000 : 0));
@@ -150,7 +160,7 @@ describe('AC-DEP-jia5a3c onboarding 定时槽接入失败告警', () => {
         monitor,
         job,
         () => {},
-        (fail) => runPreparationSlot(testDb().db, clock, fail) as never,
+        (fail) => runPreparationSlot(testDb().db, clock, fail),
       ).finally(() => now.mockRestore());
     };
     const failB = async () => {

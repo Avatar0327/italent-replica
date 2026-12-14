@@ -18,6 +18,7 @@ import { asUuid, tryAdvisoryLock } from '../../advisory-lock.js';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
 import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { startCollection } from './collection-tasks.js';
@@ -145,7 +146,7 @@ export async function runCollectionCreationSlot(db: Db, clock: () => Date, onErr
       try {
         await withTenant(db, tenant.id, (tx) => consumeCreation(tx, ctx, target));
       } catch {
-        onError(new Error('采集创建作业事务未确认，下一轮按队列状态恢复'));
+        onError(tagTenant(new Error('采集创建作业事务未确认，下一轮按队列状态恢复'), tenant.id));
       }
     }
   }

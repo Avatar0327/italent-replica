@@ -44,7 +44,7 @@ import { runRetirementSlot } from './retirement-scheduler.js';
 import { runOrgAdjustmentSlot } from '../org-adjustment/execution-runner.js';
 import { EmploymentError } from './errors.js';
 import { createJobFailureMonitor } from '../../job-failure-alert.js';
-import { codedError, monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor, type SlotOutcome } from './slot-monitor.js';
 import { dueLinkageEmployees, runDuePartTimeLinkage } from './part-time/linkage.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -364,13 +364,20 @@ async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthoriz
   await runRetirementSlot(db, slot, clock, onError);
   // BE-11a（R2-T08 §7.2）：已排期的组织调整按租户串行执行，同一定时器、同一时间槽
   await runOrgAdjustmentSlot(db, clock, onError);
-  await runCollectionCreationSlot(db, clock, onError);
+  // DEC-1294：onboarding 的七个槽各用固定任务名经 monitoredSlot 上报，租户归属由各槽自己用 tagTenant 标记
+  const watched = (job: string, body: (fail: (error: unknown) => void) => Promise<SlotOutcome>) =>
+    monitoredSlot(db, monitor, job, onError, async (fail) => body(fail));
+  await watched('onboarding.collection-creation', (fail) => runCollectionCreationSlot(db, clock, fail));
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
-  await runWelcomeLetterSlot(db, clock, onError);
+  await watched('onboarding.welcome-letter', (fail) => runWelcomeLetterSlot(db, clock, fail));
   // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
-  await runPreparationSlot(db, clock, onError);
-  await runIntegrationOpeningSlot(db, clock, onError);
-  await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
-  await runIntegrationProcessReceiptSlot(db, clock, onError, integrationAuthorize);
-  await runMaterialReminderSlot(db, clock, onError);
+  await watched('onboarding.preparation', (fail) => runPreparationSlot(db, clock, fail));
+  await watched('onboarding.integration-opening', (fail) => runIntegrationOpeningSlot(db, clock, fail));
+  await watched('onboarding.integration-receipt', (fail) =>
+    runIntegrationReceiptSlot(db, clock, fail, integrationAuthorize),
+  );
+  await watched('onboarding.integration-process-receipt', (fail) =>
+    runIntegrationProcessReceiptSlot(db, clock, fail, integrationAuthorize),
+  );
+  await watched('onboarding.material-reminder', (fail) => runMaterialReminderSlot(db, clock, fail));
 }

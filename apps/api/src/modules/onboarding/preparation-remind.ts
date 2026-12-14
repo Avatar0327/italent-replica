@@ -18,6 +18,8 @@ import { addDays, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant, type SlotOutcome } from '../employment/slot-monitor.js';
+import { rethrowTagged } from './tenant-tag.js';
 import { lockPendingEntry } from '../employment/employee-status.js';
 import { entryCaseContext } from '../employment/entry-case.js';
 import { entryLifecyclePort, type EntryCaseWriteRef } from '../employment/onboarding-entry-port.js';
@@ -264,7 +266,11 @@ async function recordOutcome(tx: Tx, ref: Candidate, tenantId: string, job: Job,
     WHERE tenant_id=${tenantId} AND id=${ref.caseId}::uuid`);
 }
 
-export async function runPreparationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
+export async function runPreparationSlot(
+  db: Db,
+  clock: () => Date,
+  onError: (error: unknown) => void,
+): Promise<SlotOutcome> {
   const started = Date.now();
   for await (const tenant of activeTenants(db, null)) {
     const jobs = [
@@ -288,11 +294,13 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
       // 按阶段 id 顺着游标翻页：跳过（忙锁 / 没抢到）的候选不记账，但游标越过它们，窗口外的候选本轮就能处理（P2-2）
       let after = FIRST_PAGE;
       for (;;) {
-        const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant, clock(), after));
+        const targets = await withTenant(db, tenant.id, (tx) => job.find(tx, tenant, clock(), after)).catch(
+          rethrowTagged(tenant.id),
+        );
         if (targets.length === 0) break;
         after = targets[targets.length - 1]!.caseId;
         for (const ref of targets) {
-          if (Date.now() - started > SLOT_BUDGET_MS) return;
+          if (Date.now() - started > SLOT_BUDGET_MS) return 'partial'; // 后面的租户没处理到，不做成功清零（DEC-1294④）
           try {
             await withTenant(db, tenant.id, async (tx) => {
               await tx.execute(sql`SELECT set_config('lock_timeout', ${`${LOCK_WAIT_MS}ms`}, true)`);
@@ -322,13 +330,14 @@ export async function runPreparationSlot(db: Db, clock: () => Date, onError: (er
                 if (disconnected(error)) return waitForConnectionClose();
                 // 过期候选（改期 / 取消 / 被他人先处理）与忙锁退避一段时间让出窗口；其余错误按失败记账并上报
                 outcome = stale(error) || busy(error) ? 'busy' : 'failed';
-                if (outcome === 'failed') onError(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'));
+                if (outcome === 'failed')
+                  onError(tagTenant(new Error('准备事项定时作业事务未确认，下一轮按任务状态恢复'), tenant.id));
               }
               await recordOutcome(tx, ref, tenant.id, job.label, outcome, ctx.now);
             });
           } catch (error) {
             // 事务本身没能提交（会话被终止、连接断开等）：认领与结果一并回滚，下一轮原样续跑
-            onError(error);
+            onError(tagTenant(error, tenant.id));
           }
         }
       }
