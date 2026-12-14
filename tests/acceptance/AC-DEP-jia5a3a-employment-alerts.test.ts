@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createTenant, type Db, platformCommandLedger, runPlatformCommand } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DutyScheduler from '../../apps/api/src/modules/duty-transfer/scheduler.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
 import {
@@ -13,7 +14,7 @@ import {
 // 让指定租户的“指定日期转交”这一步抛出带登记错误码的异常，真实的 runEmploymentActivations 会把它记进该租户的 run 结果
 const dutyFault = vi.hoisted(() => ({ tenantId: null as string | null }));
 vi.mock('../../apps/api/src/modules/duty-transfer/scheduler.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../apps/api/src/modules/duty-transfer/scheduler.js')>();
+  const original = await importOriginal<typeof DutyScheduler>();
   return {
     ...original,
     runDueMenuDutyTransfers: (...args: Parameters<typeof original.runDueMenuDutyTransfers>) => {
