@@ -633,5 +633,48 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
       expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
     });
+    // r5 P2：重开后原查询迟到失败、在同一抽屉手动再保存；列表只认新命令，旧结果不遮蔽新命令的状态。
+    it.each(['failed 409 后断网', 'not_executed 后断网', '保存成功'])(
+      '重开 A、原查询失败后再次保存（%s）：按新命令显示',
+      async (mode) => {
+        const success = vi.spyOn(message, 'success');
+        const mock = await lostThenClose();
+        let deliver!: (response: Response) => void;
+        mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+        await click('查询结果');
+        await edit(0);
+        const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+        const failed = { status: 'failed', httpStatus: 409, revision: null };
+        const notRun = { status: 'not_executed', commandType: null, ...rollback };
+        await act(async () => deliver(summary(null, 0, mode.startsWith('not_executed') ? notRun : failed)));
+        expect(input('name').disabled).toBe(false);
+        await fill('name', '合成甲再改');
+        if (mode !== '保存成功') mock.mockRejectedValueOnce(new TypeError('offline'));
+        await act(async () =>
+          document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click(),
+        );
+        if (mode !== '保存成功') await cancel();
+        const writes = mock.mock.calls.filter(([, init]) => init?.body);
+        expect(writes).toHaveLength(2);
+        const [first, second] = writes.map(([, init]) => new Headers(init?.headers).get('idempotency-key'));
+        expect(second).toBeTruthy();
+        expect(second).not.toBe(first);
+        expect(allText()).not.toContain(forms.resultFailed);
+        expect(allText()).not.toContain(forms.resultNotExecuted);
+        if (mode === '保存成功') {
+          expect(input('name')).toBeNull();
+          expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+          expect(allText()).not.toContain('查询结果');
+          return;
+        }
+        row.revision = 8;
+        const verdict = { commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id' };
+        mock.mockResolvedValueOnce(Response.json({ ...verdict, businessId: row.id, revision: 8 }));
+        await click('查询结果');
+        expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
+        expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2);
+        expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+      },
+    );
   });
 });
