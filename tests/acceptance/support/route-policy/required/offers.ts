@@ -18,6 +18,8 @@ const ROUTES = `${O}/routes.ts`;
 const TRANSITIONS = `${O}/transitions.ts`;
 const SEND = `${O}/send.ts`;
 const MAIL = `${O}/mail.ts`;
+const CANDIDATES = `${O}/campus-candidates.ts`;
+const CANDIDATES_ANCHOR = "const base = await objectContext(c, deps, OFFER_OBJECT, 'create')";
 const CTX = `${O}/context.ts`;
 const MRA = 'apps/api/src/modules/permission/module-route-access.ts';
 const OFFER = 'TenantBase.Offer';
@@ -400,6 +402,14 @@ export const OFFERS: RequiredTable = {
       ],
     },
     ...actionDisclosure('/:id/editing', 'const { allowed } = await offerActionAccess(deps, ctx)'),
+  ],
+  // F-728：校招生提前实习的校招 Offer 候选，入口权限与 POST 新建同口径（object.create），范围同 POST（不带页面编码）
+  [`GET ${BASE}/campus-candidates`]: [
+    {
+      perm: `obj:${OFFER}:create`,
+      facts: ['object:objectContext', `objectOp:${OFFER}:create`],
+      at: [at('GET', '/campus-candidates', CANDIDATES_ANCHOR, CANDIDATES), OBJECT_CONTEXT, OFFER_CONST],
+    },
   ],
   [`POST ${BASE}`]: [
     ...offerWrite(

@@ -1200,6 +1200,9 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/job/sequence-targets.ts': {
     authorizeSequenceTargets: '1fb53404a2f5',
   },
+  'apps/api/src/modules/offer/campus-candidates.ts': {
+    'route:GET /campus-candidates': 'b0bbc37bd177',
+  },
   'apps/api/src/modules/offer/checks.ts': {
     offerCopyCheck: '126b33fd41ea',
     offerCreateCheck: '21da4c7f0654',
@@ -3536,6 +3539,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/job/sequence-routes.ts#route:POST /api/tenant/job/posts/sync-sequence': '0329a7b794ee',
   'apps/api/src/modules/job/sequence-sync.ts#queueSequenceSync': '520a828fe8d5',
   'apps/api/src/modules/job/sequence-targets.ts#authorizeSequenceTargets': 'a999a37c1763',
+  'apps/api/src/modules/offer/campus-candidates.ts#route:GET /campus-candidates': 'ce8d4ea12afa',
   'apps/api/src/modules/offer/checks.ts#offerCopyCheck': 'f873093bc788',
   'apps/api/src/modules/offer/checks.ts#offerCreateCheck': 'c8cf54037b00',
   'apps/api/src/modules/offer/command-result.ts#offerEditResultVisible': '359d24e8bddb',

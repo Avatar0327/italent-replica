@@ -28,8 +28,7 @@ async function candidates(w: OfferRealWorld, query = ''): Promise<Candidates> {
   return (await response.json()) as Candidates;
 }
 
-const campus = (w: OfferRealWorld, extra: Record<string, unknown> = {}) =>
-  w.social({ offerType: 'campus', ...extra });
+const campus = (w: OfferRealWorld, extra: Record<string, unknown> = {}) => w.social({ offerType: 'campus', ...extra });
 const idsOf = (body: Candidates) => body.items.map((item) => item.id);
 
 /** 范围外的录用部门（普通成员只有部门 A）。 */

@@ -128,6 +128,21 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/offer/service.ts#loadOffer',
     'apps/api/src/modules/offer/service.ts#offerDto',
   ],
+  'apps/api/src/modules/offer/campus-candidates.ts#candidateRows': [
+    '#escapeLike',
+    'apps/api/src/modules/offer/read-names.ts#offerDepartmentNames',
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+  ],
+  'apps/api/src/modules/offer/campus-candidates.ts#route:GET /campus-candidates': [
+    'apps/api/src/modules/job/context.ts#pageQuery',
+    '#MAX_KEYWORD',
+    '#candidateRows',
+    'apps/api/src/modules/offer/context.ts#trimOffer',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScope',
+    'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'packages/domain/src/offer/rules.ts#OFFER_OBJECT',
+  ],
   'apps/api/src/modules/offer/checks.ts#offerCopyCheck': [
     'apps/api/src/modules/offer/service.ts#offerCopyWrites',
     'apps/api/src/modules/permission/module-route-access.ts#writeFields',

@@ -182,6 +182,20 @@
       "obj:TenantBase.Offer:view"
     ]
   },
+  "GET /api/tenant/offers/campus-candidates": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [
+      "fields:TenantBase.Offer"
+    ],
+    "scopeQueries": [
+      "scope:TenantBase/TenantBase.Offer/-"
+    ],
+    "trace": [
+      "obj:TenantBase.Offer:create"
+    ]
+  },
   "GET /api/tenant/offers/dictionaries/:kind": {
     "all": {
       "code": "VALIDATION_FAILED",
