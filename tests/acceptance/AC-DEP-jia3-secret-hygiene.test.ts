@@ -84,7 +84,7 @@ describe('AC-DEP-jia3 / P0：格式错误的连接串不回显', () => {
 describe('AC-DEP-jia3 / P0：读机密类环境变量只走共用函数（静态守卫）', () => {
   const SHARED = ['apps/api/src/secret-env.ts', 'scripts/lib/secret-env.mjs'];
   const SECRET_READ =
-    /(process\.env|\benv)(\.|\[\s*['"])(DATABASE_URL|TARGET_DATABASE_URL|APP_DATABASE_URL|API_BASE_URL|DEV_IDENTITY_SECRET|BACKUP_ENCRYPTION_KEY)\b|process\.env\[\s*[a-z]/;
+    /(process\.env|\benv)(\.|\[\s*['"])(DATABASE_URL|TARGET_DATABASE_URL|APP_DATABASE_URL|API_BASE_URL|DEV_IDENTITY_SECRET|BACKUP_ENCRYPTION_KEY|OPS_METRICS_TOKEN)\b|process\.env\[\s*[a-z]/;
   // 第 5 轮：范围补上 apps/web（vite.config.ts 读签名主密钥）
   const scanned = () =>
     ['apps/api/src', 'apps/web', 'packages/db/src', 'packages/db/scripts', 'scripts']
