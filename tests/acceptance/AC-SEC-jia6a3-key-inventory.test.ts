@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { openBackup, sealBackup, type TenantBackup } from '@italent/db';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
-import { AppError } from '../../apps/api/src/errors.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
 import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secret-box.js';
 
