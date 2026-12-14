@@ -19,7 +19,7 @@ const session: Session = {
 };
 const object = 'TenantBase.OnboardingIntegration';
 const root$ = '/api/tenant/onboarding/my/integration';
-const ids = ['1', '2', '3', '4', '5', '6'].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+const ids = Array.from({ length: 17 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
 const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
 const full = { update: true, editable: ['formValues'], buttons: [button] };
 const formFields = [
@@ -56,7 +56,7 @@ async function visit(grant: typeof full, id: string, detail: Reply[], complete: 
       return Response.json({
         objectCode: object,
         dataOperations: { view: true, update: grant.update },
-        viewableFields: ['name', 'description', 'status', 'revision', 'dueOn', 'formValues'],
+        viewableFields: ['id', 'name', 'description', 'status', 'revision', 'dueOn', 'formValues'],
         editableFields: grant.editable,
         buttons: grant.buttons,
       });
@@ -111,6 +111,31 @@ async function type(value: string) {
   });
 }
 const posts = (calls: Call[]) => calls.filter((call) => call.method === 'POST');
+const drawer = () => document.body.querySelector('.integration-task')?.textContent ?? '';
+const draft = () => document.body.querySelector<HTMLInputElement>('.integration-task input[type="text"]')?.value;
+const listReads = (calls: Call[]) => calls.filter((call) => call.url.includes(`${root$}/plans?`)).length;
+const lost = () => Response.json({ error: { code: 'INTERNAL', message: '合成' } }, { status: 503 });
+const conflict = () => Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成' } }, { status: 409 });
+const refused = (status: number) => () => Response.json({ error: { code: 'X', message: '合成拒绝明细' } }, { status });
+// 真实结果投影（integration-task-result.ts）：commandType 是办理接口的命令类型
+const commandType = 'POST /api/tenant/onboarding/my/integration/tasks/:id/complete';
+const succeeded = (commandId: string, id: string) => ({
+  commandId,
+  status: 'succeeded',
+  commandType,
+  businessType: null,
+  businessId: id,
+  revision: 4,
+  httpStatus: 200,
+  completedAt: '2026-12-13T02:00:00.000Z',
+});
+const notExecuted = (commandId: string) => ({
+  ...succeeded(commandId, ''),
+  status: 'not_executed',
+  businessId: null,
+  revision: null,
+  httpStatus: 503,
+});
 
 it('办理人打开任务详情填写表单提交：带命令 ID 与版本，只提交表单值，成功后回读待办并关闭', async () => {
   const id = ids[0]!;
@@ -153,7 +178,6 @@ it('缺办理按钮或表单写权时只读查看，不显示提交；本人计�
 });
 
 it('409 版本冲突保留输入、不自动重提；结果未知时只读锁定，关闭重开仍锁定且不换命令重发', async () => {
-  const conflict = Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成' } }, { status: 409 });
   const { calls } = await visit(full, ids[2]!, [delegated(ids[2]!)], [conflict]);
   await click('详情');
   await type('合成意见');
@@ -162,7 +186,6 @@ it('409 版本冲突保留输入、不自动重提；结果未知时只读锁定
   expect(posts(calls)).toHaveLength(1);
   await leave();
 
-  const lost = () => Response.json({ error: { code: 'INTERNAL', message: '合成' } }, { status: 503 });
   const second = await visit(full, ids[3]!, [delegated(ids[3]!)], [lost]);
   await click('详情');
   await type('合成意见');
@@ -192,19 +215,8 @@ it('任务详情 403 / 404 时清屏，不显示任务数据或拒绝明细', as
 
 it('结果未知后用原命令 ID 回查：本任务新版本已办理则放开并回读待办，不重发提交', async () => {
   const id = ids[5]!;
-  const lost = Response.json({ error: { code: 'INTERNAL', message: '合成' } }, { status: 503 });
-  const result = (commandId: string) => ({
-    commandId,
-    status: 'succeeded',
-    commandType: null,
-    businessType: null,
-    businessId: id,
-    revision: 4,
-    httpStatus: 200,
-    completedAt: '2026-12-13T02:00:00.000Z',
-  });
   let key = '';
-  const { calls, lists } = await visit(full, id, [delegated(id)], [lost], [() => result(key)]);
+  const { calls, lists } = await visit(full, id, [delegated(id)], [lost], [() => succeeded(key, id)]);
   await click('详情');
   await type('合成意见');
   await click('提交');
@@ -215,4 +227,127 @@ it('结果未知后用原命令 ID 回查：本任务新版本已办理则放开
   expect(calls.at(-1)!.url).toContain(`${root$}/plans?`);
   expect(text()).not.toMatch(/合成任务|合成说明/);
   expect(posts(calls)).toHaveLength(1);
+});
+
+it('P2-1 提交被拒（403）而详情仍可读：进入拒绝状态，不再显示原任务、说明、草稿与提交，重开草稿已清', async () => {
+  const id = ids[6]!;
+  const { calls } = await visit(full, id, [delegated(id)], [refused(403)]);
+  await click('详情');
+  await type('合成草稿意见');
+  await click('提交');
+  await settle();
+  expect(drawer()).toContain(ui.denied);
+  expect(drawer()).not.toMatch(/合成任务|合成描述|合成说明|合成拒绝明细/);
+  expect(draft()).toBeUndefined();
+  expect(hasButton('提交')).toBe(false);
+  expect(posts(calls)).toHaveLength(1);
+  await click(ui.cancel);
+  await click('详情');
+  expect(draft()).toBe('');
+  expect(posts(calls)).toHaveLength(1);
+});
+
+it('P2-1 冲突后重读 403 / 404：停在拒绝状态，详情再读到 200 也不恢复旧数据，重开不带回被拒草稿', async () => {
+  for (const [status, label, id] of [
+    [403, ui.denied, ids[7]!],
+    [404, ui.missing, ids[8]!],
+  ] as const) {
+    const { calls } = await visit(full, id, [delegated(id), refused(status), delegated(id)], [conflict]);
+    await click('详情');
+    await type('合成草稿意见');
+    await click('提交');
+    await click(kernel.reload);
+    await settle();
+    expect(drawer()).toContain(label);
+    expect(drawer()).not.toMatch(/合成任务|合成描述|合成说明|合成拒绝明细/);
+    expect(draft()).toBeUndefined();
+    expect(hasButton('提交')).toBe(false);
+    await click(ui.cancel);
+    await click('详情');
+    expect(draft()).toBe('');
+    expect(posts(calls)).toHaveLength(1);
+    await leave();
+  }
+});
+
+it('P2-2 冲突重读按最新完整详情刷新：文本变了显示新名称说明；表单被裁或已完成则只读、确认后不发提交', async () => {
+  const renamed = (id: string) => ({ ...delegated(id), name: '合成新任务', description: '合成新描述', revision: 4 });
+  const trimmed = (id: string) => ({ ...taskOf(id), revision: 4 });
+  const completed = (id: string) => ({ ...delegated(id), status: 'completed', revision: 4, formValues: {} });
+  for (const [latest, id] of [
+    [renamed, ids[9]!],
+    [trimmed, ids[10]!],
+    [completed, ids[11]!],
+  ] as const) {
+    const { calls } = await visit(full, id, [delegated(id), latest(id)], [conflict]);
+    await click('详情');
+    await type('合成意见');
+    await click('提交');
+    await click(kernel.reload);
+    if (latest === renamed) {
+      expect(drawer()).toContain('合成新任务');
+      expect(drawer()).toContain('合成新描述');
+      expect(drawer()).not.toContain('合成描述');
+      expect(hasButton('提交')).toBe(true);
+    } else {
+      if (hasButton(kernel.confirm)) await click(kernel.confirm);
+      expect(hasButton('提交')).toBe(false);
+      expect(posts(calls)).toHaveLength(1);
+    }
+    if (latest === trimmed) expect(drawer()).not.toContain('合成说明');
+    if (latest === completed) expect(drawer()).toContain('已完成');
+    await leave();
+  }
+});
+
+it('P2-3 结果未知后关闭、跨新版本重开，原命令回查成功则关闭并只刷新一次待办，未执行仍给出明确提示', async () => {
+  const done = (id: string) => ({ ...delegated(id), status: 'completed', revision: 4, formValues: { note: '合成' } });
+  for (const [verdict, id] of [
+    [succeeded, ids[12]!],
+    [notExecuted, ids[13]!],
+  ] as const) {
+    let key = '';
+    const reply = () => verdict(key, id);
+    const { calls, lists } = await visit(full, id, [delegated(id), done(id)], [lost], [reply]);
+    await click('详情');
+    await type('合成意见');
+    await click('提交');
+    key = posts(calls)[0]!.headers.get('idempotency-key')!;
+    await click(ui.cancel);
+    await click('详情');
+    expect(drawer()).toContain(kernel.unknown);
+    lists[0] = { items: [], todos: [] };
+    const before = listReads(calls);
+    await click(kernel.query);
+    await settle();
+    expect(calls.filter((call) => call.url === `/api/tenant/commands/${key}/result`)).toHaveLength(1);
+    expect(posts(calls)).toHaveLength(1);
+    if (verdict === succeeded) {
+      expect(document.body.querySelector('.integration-task')).toBeNull();
+      expect(listReads(calls) - before).toBe(1);
+    } else expect(text()).toContain(kernel.resultNotExecuted);
+    await leave();
+  }
+});
+
+it('P2-4 结果未知后重开时缺办理按钮、表单写权或 update：不显示提交，仍保留原命令的查询结果入口', async () => {
+  for (const [grant, id] of [
+    [{ ...full, buttons: [] }, ids[14]!],
+    [{ ...full, editable: [] }, ids[15]!],
+    [{ ...full, update: false }, ids[16]!],
+  ] as const) {
+    const first = await visit(full, id, [delegated(id)], [lost]);
+    await click('详情');
+    await type('合成意见');
+    await click('提交');
+    expect(drawer()).toContain(kernel.unknown);
+    await leave();
+    const { calls } = await visit(grant, id, [delegated(id)]);
+    await click('详情');
+    expect(drawer()).toContain(kernel.unknown);
+    expect(hasButton(kernel.query)).toBe(true);
+    expect(hasButton('提交')).toBe(false);
+    expect(posts(first.calls).length + posts(calls).length).toBe(1);
+    await leave();
+  }
 });

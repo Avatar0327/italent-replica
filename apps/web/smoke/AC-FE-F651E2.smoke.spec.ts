@@ -27,7 +27,7 @@ async function integration(page: Page, buttons: object[]) {
       json: {
         objectCode: object,
         dataOperations: { view: true, update: true },
-        viewableFields: ['name', 'description', 'status', 'revision', 'dueOn', 'formValues'],
+        viewableFields: ['id', 'name', 'description', 'status', 'revision', 'dueOn', 'formValues'],
         editableFields: ['formValues'],
         buttons,
       },
