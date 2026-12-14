@@ -165,9 +165,11 @@ describe('F-648 withProbeEnv 的恢复时序', () => {
   it('run() 还在等待时环境变量已经恢复，不会漏给下一条用例', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    const pending = withProbeEnv('1', () => gate);
+    // 临时值必须与调用前的值不同，否则进程启动时已设 F648_READ_PROBE=1 的模式下，没恢复也会断言成立（r14）
+    const before = process.env.F648_READ_PROBE;
+    const pending = withProbeEnv(before === '1' ? undefined : '1', () => gate);
     try {
-      expect(process.env.F648_READ_PROBE).toBe(originalProbeEnv);
+      expect(process.env.F648_READ_PROBE).toBe(before);
     } finally {
       release();
       await pending;
