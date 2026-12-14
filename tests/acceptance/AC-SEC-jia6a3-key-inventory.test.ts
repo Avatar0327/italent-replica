@@ -4,8 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openBackup, sealBackup, type TenantBackup } from '@italent/db';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resetKeyEnv, restoreEnv, setKeyEnv, violations } from './support/key-env-guard.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetKeyEnv, setKeyEnv, violations } from './support/key-env-guard.js';
 import { BACKUP_FORMAT_VERSION } from '../../packages/db/src/tenant-backup.js';
 import { mintToken, openToken, parseToken, sealToken } from '../../apps/api/src/modules/onboarding/codes-token.js';
 import { openSealed, sealJson } from '../../apps/api/src/modules/survey360/secret-box.js';
@@ -147,13 +147,9 @@ describe('AC-SEC-jia6a3-key-inventory 收集器与手册口径', () => {
 const fakeKey = () => randomBytes(32);
 const text = (key: Buffer) => key.toString('base64');
 
-// 不读、不写回运行环境里已有的密钥：监测在 support/key-env-guard 里先于被测模块安装，整个文件生命周期有效。
+// 不读、不写回运行环境里已有的密钥：监测在 support/key-env-guard 里先于被测模块安装，收集、各用例、afterAll 清理都在其内。
 beforeEach(() => resetKeyEnv(true));
 afterEach(() => resetKeyEnv(false));
-afterAll(() => {
-  restoreEnv();
-  expect(violations, '收集、用例与清理阶段都没碰原环境里的密钥类变量').toEqual([]);
-});
 const setKeys = (current: Buffer, previous?: Buffer) => {
   setKeyEnv('ONBOARDING_CODE_KEY', text(current));
   setKeyEnv('ONBOARDING_CODE_KEY_PREVIOUS', previous && text(previous));
