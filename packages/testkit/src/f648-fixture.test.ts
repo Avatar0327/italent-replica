@@ -10,6 +10,18 @@ const acceptanceFile = (name: string) =>
   fileURLToPath(new URL(`../../../tests/acceptance/${name}.test.ts`, import.meta.url));
 const unknownConfirmationFile = acceptanceFile('AC-NEW-confirmation');
 const registeredFile = 'AC-TRF-F181a-draft-guard';
+const originalProbeEnv = process.env.F648_READ_PROBE;
+async function withProbeEnv<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
+  const saved = process.env.F648_READ_PROBE;
+  if (value === undefined) delete process.env.F648_READ_PROBE;
+  else process.env.F648_READ_PROBE = value;
+  try {
+    return await run();
+  } finally {
+    if (saved === undefined) delete process.env.F648_READ_PROBE;
+    else process.env.F648_READ_PROBE = saved;
+  }
+}
 const rows = (result: unknown): unknown[] => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows);
 
 it('DEC-1239：只有登记的验收文件才可推迟建模', () => {
@@ -98,7 +110,10 @@ describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）'
 
   const assertDefaultOff = async () => {
     const handle = database();
-    const check = await prepareConfirmationRelations(handle, () => acceptanceFile(unrelatedRegisteredFile));
+    // 默认用例只在自己内部清掉开发者全局变量，结束（含失败）后恢复原值
+    const check = await withProbeEnv(undefined, () =>
+      prepareConfirmationRelations(handle, () => acceptanceFile(unrelatedRegisteredFile)),
+    );
     const [state] = rows(
       await handle.db.execute(sql`
       SELECT to_regclass('f648_relation.test_confirmation_read') IS NOT NULL AS probe_sequence,
@@ -115,14 +130,29 @@ describe('F-648 探针默认关闭（无关用例走与 main 一致的路径）'
 
   // r12 / 审查 r11 P2-1：开发者全局设了 F648_READ_PROBE=1 时，默认用例不得因继承变量而误报
   it('开发者环境已设 F648_READ_PROBE=1 时，默认关闭用例仍通过', async () => {
-    const saved = process.env.F648_READ_PROBE;
-    process.env.F648_READ_PROBE = '1';
-    try {
-      await assertDefaultOff();
-    } finally {
-      if (saved === undefined) delete process.env.F648_READ_PROBE;
-      else process.env.F648_READ_PROBE = saved;
-    }
+    await withProbeEnv('1', assertDefaultOff);
+    expect(process.env.F648_READ_PROBE).toBe(originalProbeEnv);
+  });
+});
+
+// r12：显式开启（环境变量）仍要真正建出探针，防止默认用例的清变量把开关本身测没了
+describe('F-648 探针显式开启（F648_READ_PROBE=1）', () => {
+  const database = useTestDb({ confirmationRelations: true });
+
+  it('设了环境变量且未传参数时创建探针序列、替换读函数并返回收尾检查', async () => {
+    const handle = database();
+    const check = await withProbeEnv('1', () =>
+      prepareConfirmationRelations(handle, () => acceptanceFile('AC-TRF-65-same-value')),
+    );
+    const [state] = rows(
+      await handle.db.execute(sql`
+      SELECT to_regclass('f648_relation.test_confirmation_read') IS NOT NULL AS probe_sequence,
+        pg_get_functiondef('public.f648_relation_counts(uuid,uuid,date)'::regprocedure) LIKE '%nextval%'
+          AS probe_function
+    `),
+    );
+    expect(state).toEqual({ probe_sequence: true, probe_function: true });
+    expect(typeof check).toBe('function');
   });
 });
 
