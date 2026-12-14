@@ -156,6 +156,22 @@ describe('F-648 探针显式开启（F648_READ_PROBE=1）', () => {
   });
 });
 
+// r13 / 审查 r12 P3：用例超时后 vitest 会接着跑下一条，环境变量必须在 run() 同步部分结束时就恢复，
+// 不能等数据库 Promise 落定。
+describe('F-648 withProbeEnv 的恢复时序', () => {
+  it('run() 还在等待时环境变量已经恢复，不会漏给下一条用例', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const pending = withProbeEnv('1', () => gate);
+    try {
+      expect(process.env.F648_READ_PROBE).toBe(originalProbeEnv);
+    } finally {
+      release();
+      await pending;
+    }
+  });
+});
+
 describe.skipIf(testDbMode() !== 'pg')('F-648 探针默认关闭：普通会话不预载 auto_explain', () => {
   const database = useTestDb({ confirmationRelations: true });
   it('普通会话没有加载 auto_explain 执行器钩子', async () => {
