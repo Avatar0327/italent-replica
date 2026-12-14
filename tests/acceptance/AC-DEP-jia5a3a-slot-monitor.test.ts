@@ -140,4 +140,62 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       [null, 2],
     ]);
   });
+
+  // 较新槽的成功要原子推进 last_slot（DEC-1304）：迟到的旧槽失败不得在成功清零之后又被登记
+  describe.each([
+    ['租户路径', (fail: TenantErrorSink) => fail(boom, a), a],
+    ['平台扫描路径', (fail: TenantErrorSink) => fail(boom), null],
+  ])('较新槽成功后，迟到的旧槽失败不计数（%s）', (_name, failIt, who) => {
+    const failedAt = async (slot: ReturnType<typeof setup>['slot'], n: number) => slot(async (fail) => failIt(fail), n);
+    const okAt = (slot: ReturnType<typeof setup>['slot'], n: number) => slot(async () => undefined, n);
+
+    it('计数行不存在：槽 8 成功后，槽 7 迟到的失败不计，槽 9 失败才计 1', async () => {
+      const { slot, counts } = setup();
+      await okAt(slot, 8);
+      await failedAt(slot, 7);
+      expect(counts()).toEqual([]);
+      await failedAt(slot, 9);
+      expect(counts()).toEqual([[who, 1]]);
+    });
+
+    it('计数已为 0：槽 6 成功清零、槽 7 再成功后，槽 6 迟到的失败不计', async () => {
+      const { slot, counts } = setup();
+      await failedAt(slot, 5);
+      await okAt(slot, 6);
+      await okAt(slot, 7);
+      await failedAt(slot, 6);
+      expect(counts()).toEqual([[who, 1]]);
+      await failedAt(slot, 8);
+      expect(counts()).toEqual([
+        [who, 1],
+        [who, 1],
+      ]);
+    });
+
+    it('已有正计数：槽 6 失败计 1，槽 8 成功清零，槽 7 迟到的失败不计；槽 9、10 失败计到 2 且无 alert', async () => {
+      const { slot, counts } = setup();
+      await failedAt(slot, 6);
+      await okAt(slot, 8);
+      await failedAt(slot, 7);
+      await failedAt(slot, 9);
+      await failedAt(slot, 10);
+      expect(counts()).toEqual([
+        [who, 1],
+        [who, 1],
+        [who, 2],
+      ]);
+      expect(counts('alert')).toEqual([]);
+    });
+
+    it('较早槽的成功不得清掉较新槽已登记的失败', async () => {
+      const { slot, counts } = setup();
+      await failedAt(slot, 9);
+      await okAt(slot, 8);
+      await failedAt(slot, 10);
+      expect(counts()).toEqual([
+        [who, 1],
+        [who, 2],
+      ]);
+    });
+  });
 });

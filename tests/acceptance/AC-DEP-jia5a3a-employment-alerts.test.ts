@@ -186,7 +186,8 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
         .filter((r) => r.job === 'employment.activation' && r.tenantId === b)
         .map((r) => [r.level, r.count]);
     // 只让台账登记那次事务“提交成功但确认丢失”：命令执行器回查时读到的是本实例刚提交的结果
-    const lostConfirmation = (real: Db) =>
+    // hold：台账提交成功后先通知 committed，再等 release 才抛确认丢失（用屏障控制提交与回查之间的顺序）
+    const lostConfirmation = (real: Db, hold?: { committed: () => void; release: Promise<void> }) =>
       new Proxy(real, {
         get(target, prop) {
           if (prop !== 'transaction') return Reflect.get(target, prop, target);
@@ -204,7 +205,11 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
               });
               return fn(spy);
             }, config as never);
-            if (ledger) throw Object.assign(new Error('连接断开，提交确认丢失'), { code: '08006' });
+            if (ledger) {
+              hold?.committed();
+              await hold?.release;
+              throw Object.assign(new Error('连接断开，提交确认丢失'), { code: '08006' });
+            }
             return result;
           };
         },
@@ -274,6 +279,79 @@ describe('AC-DEP-jia5a3a 定时生效接入失败告警', () => {
       const instances = [0, 1, 2].map(() => start(tenantDown(testDb().db, b), when));
       await Promise.all(instances.map((scheduler) => scheduler.stop()));
       expect(mineOf(log, b)).toEqual([['error', 1]]);
+      expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
+    });
+
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      return { open, opened };
+    };
+    const minute = (day: string, n: number) => new Date(at(day).getTime() + n * 60_000);
+    const jobLines = (log: { mock: { calls: unknown[][] } }, tenantId: string | null) =>
+      records(log)
+        .filter((r) => r.job === 'employment.activation' && r.tenantId === tenantId)
+        .map((r) => [r.level, r.count]);
+
+    it('租户路径：较新槽成功清零后，迟到的旧槽回查不再计入，槽 9、10 失败只计到 2 且无 alert', async () => {
+      const b = tenants[1]!;
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      dutyFault.tenantId = b;
+      await start(testDb().db, minute('06', 6)).stop(); // 槽 6：b 失败，计 1
+      const committed = gate();
+      const release = gate();
+      // 槽 7：b 失败，台账提交成功但确认延迟
+      const slow = start(
+        lostConfirmation(testDb().db, { committed: committed.open, release: release.opened }),
+        minute('06', 7),
+      );
+      const slowStopped = slow.stop();
+      await committed.opened;
+      dutyFault.tenantId = null;
+      await start(testDb().db, minute('06', 8)).stop(); // 槽 8：另一实例成功，清零 b
+      release.open(); // 槽 7 的实例收到连接错误，回查命中已提交的结果
+      await slowStopped;
+      expect(jobLines(log, b)).toEqual([['error', 1]]);
+      dutyFault.tenantId = b;
+      await start(testDb().db, minute('06', 9)).stop();
+      await start(testDb().db, minute('06', 10)).stop();
+      expect(jobLines(log, b)).toEqual([
+        ['error', 1],
+        ['error', 1],
+        ['error', 2],
+      ]);
+      expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
+    });
+
+    it('平台扫描路径：较新槽成功复位后，迟到的旧槽失败不再计入，槽 9、10 失败只计到 2 且无 alert', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const down = (async () => {
+        throw new AppError('SERVICE_UNAVAILABLE', '合成平台故障');
+      }) as typeof runEmploymentActivations;
+      const ok = (async () => ({ runs: [] })) as unknown as typeof runEmploymentActivations;
+      const late = gate();
+      const startRun = (n: number, runner: typeof runEmploymentActivations) =>
+        startEmploymentActivationScheduler(testDb().db, {
+          intervalMs: 60_000,
+          clock: () => minute('07', n),
+          onError: () => {},
+          monitor: createJobFailureMonitor(testDb().db),
+          run: runner,
+        });
+      await startRun(6, down).stop(); // 槽 6：平台级失败，计 1
+      const slow = startRun(7, (async () => (await late.opened, down(null as never, null as never, {}, {}))) as never);
+      const slowStopped = slow.stop();
+      await startRun(8, ok).stop(); // 槽 8：另一实例成功，复位平台级计数
+      late.open(); // 槽 7 的实例这时才报出失败
+      await slowStopped;
+      expect(jobLines(log, null)).toEqual([['error', 1]]);
+      await startRun(9, down).stop();
+      await startRun(10, down).stop();
+      expect(jobLines(log, null)).toEqual([
+        ['error', 1],
+        ['error', 1],
+        ['error', 2],
+      ]);
       expect(records(log).filter((r) => r.level === 'alert')).toEqual([]);
     });
   });
