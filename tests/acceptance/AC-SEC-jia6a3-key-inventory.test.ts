@@ -24,7 +24,10 @@ function sourceFiles(dir: string): string[] {
 
 const secret = /(KEY|SECRET|PEPPER|HMAC|TOKEN|PASSWORD|SALT)/;
 const reader = 'decodeKey|decodePreviousKey|secretEnv|required';
-const access = new RegExp(`(?:env\\??\\.\\[?\\s*['"]?|(?:${reader})\\(\\s*(?:env,\\s*)?['"])([A-Z][A-Z0-9_]+)`, 'g');
+const access = new RegExp(
+  `(?:env\\??\\.|env(?:\\?\\.)?\\[\\s*['"]|(?:${reader})\\(\\s*(?:env,\\s*)?['"])([A-Z][A-Z0-9_]+)`,
+  'g',
+);
 const destructured = /\{([^}]*)\}\s*=\s*(?:process\.)?env\b/g;
 
 /** 一段源码里按环境变量读取的密钥名：直读、可选链、方括号、取值函数、解构都认；认不出的写法不静默放过。 */
@@ -195,6 +198,12 @@ describe('AC-SEC-jia6a3-key-inventory 入职公共码：新旧并存与退役', 
     setKeys(oldKey);
     expect(parseToken(afterSwitch.token)).toBeNull(); // 要避免的局面：没有暂停签发，混合期新码时通时不通
     expect(parseToken(beforeSwitch.token)?.publicId).toBe(beforeSwitch.publicId); // 暂停签发时混合期没有新码
+
+    setKeys(oldKey, newKey); // 旧主新备用：两把都能读，仍用旧主签发，只带旧密钥的实例也验得了
+    const stillOld = mintToken(tenantId);
+    expect(parseToken(afterSwitch.token)?.publicId).toBe(afterSwitch.publicId);
+    setKeys(oldKey);
+    expect(parseToken(stillOld.token)?.publicId).toBe(stillOld.publicId);
   });
 });
 
