@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 import { act, createElement as h } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { message } from 'antd';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OFFER_APPROVAL_STATUSES, OFFER_VIEWS } from '@italent/domain';
 import { SessionProvider } from '../foundation/Session.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
+import { messages as forms } from '../foundation/forms/messages.js';
+import { offerForm } from './messages.js';
 const tenant = '10000000-0000-4000-8000-000000000001';
 const snapshotFixture = {
   session: { tenantId: tenant, timezone: 'Asia/Shanghai' },
@@ -56,7 +59,8 @@ beforeEach(() => {
     if (url.endsWith('/permission/me/snapshot')) return Response.json(snapshotFixture);
     if (url.includes('/permission/me/objects/')) return Response.json(permission);
     if (url.endsWith('/offers/views')) return Response.json({ items: OFFER_VIEWS });
-    if (url.endsWith(`/offers/${offerRow.id}`)) return Response.json({ ...row, name: '合成详情候选人' });
+    if ([`/offers/${offerRow.id}`, `/offers/${offerRow.id}/editing`].some((tail) => url.endsWith(tail)))
+      return Response.json({ ...row, name: '合成详情候选人' });
     return response();
   });
   host = document.createElement('div');
@@ -164,5 +168,672 @@ describe('AC-FE-F298 真实列表与详情', () => {
     const detail = document.querySelector('.detail-drawer')!;
     expect(detail.textContent).toContain(status === 403 ? ui.denied : status === 404 ? ui.missing : ui.failed);
     expect(detail.textContent).not.toContain(offerRow.departmentName);
+  });
+});
+
+describe('AC-FE-F650a Offer 写表单', () => {
+  const fields = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
+  const writer = (action = 'edit', deny = false) => {
+    Object.assign(permission, {
+      dataOperations: { create: true, update: true },
+      buttons: [
+        { buttonCode: 'create', level: 'list' },
+        { buttonCode: 'update', level: 'detail' },
+      ],
+      viewableFields: [...fields, 'revision', 'positionId'],
+      editableFields: fields,
+    });
+    Object.assign(row, { revision: 7, rowActions: { primary: [action], menu: [] } });
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).includes('/org/organizations'))
+        return Response.json({ items: [{ id: offerRow.departmentId, name: '合成部门' }] });
+      if (!init?.body) return original(url, init);
+      if (deny) return Response.json({ error: { code: 'FORBIDDEN', message: '敏感回执' } }, { status: 403 });
+      return Response.json({ id: row.id, revision: 8, entrySync: 'pushed' });
+    });
+  };
+  const input = (name: string) => document.querySelector<HTMLInputElement>(`.form-overlay #${name}`)!;
+  async function fill(name: string, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(name), value);
+      input(name).dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  async function save(method: string, revision: string, body: object) {
+    await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+    const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body);
+    expect(writes).toHaveLength(1);
+    const [url, init] = writes[0]!;
+    expect(url).toBe('/api/tenant/offers' + (method === 'POST' ? '' : '/' + offerRow.id));
+    expect(init?.method).toBe(method);
+    expect(new Headers(init?.headers).get('if-match')).toBe(revision);
+    expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy();
+    expect(JSON.parse(String(init?.body))).toEqual(body);
+  }
+  const cancel = () =>
+    act(async () => document.querySelector<HTMLButtonElement>('.form-overlay .ant-drawer-footer button')!.click());
+  const sentId = () =>
+    new Headers(vi.mocked(fetch).mock.calls.find(([, init]) => init?.body)![1]?.headers).get('idempotency-key');
+  const summary = (businessId: unknown, revision: number, extra = {}) =>
+    Response.json({
+      commandId: sentId(),
+      status: 'succeeded',
+      commandType: 'PUT /api/tenant/offers/:id',
+      businessId,
+      revision,
+      ...extra,
+    });
+  const problem = (status: number, code: string) => Response.json({ error: { code } }, { status });
+  it.skip('F-650a2 实现：从真实部门候选新建实习 Offer，只发授权字段', async () => {
+    writer();
+    await render();
+    await click('新建实习Offer');
+    expect(input('name')).not.toBeNull();
+    const { name, personalEmail, plannedEntryDate, departmentId } = offerRow;
+    for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
+    const select = document.querySelector('.form-overlay .ant-select-selector')!;
+    await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
+    await save('POST', '0', { entry: 'intern', name, personalEmail, plannedEntryDate, departmentId });
+  });
+  it.each(['edit', 'editSync', '403'])('详情基线、差异提交和拒权清屏 %s', async (mode) => {
+    const sync = mode === 'editSync';
+    writer(sync ? mode : 'edit', mode === '403');
+    await render();
+    await click(sync ? '编辑并同步' : 'Offer编辑');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    expect(input('positionId')).toBeNull();
+    await fill('name', '合成修改');
+    if (sync)
+      await act(async () => document.querySelector<HTMLInputElement>('#syncPendingEntry input:not(:checked)')!.click());
+    await save('PUT', '7', { name: '合成修改', ...(sync && { syncPendingEntry: true }) });
+    expect(input('name')).toBeNull();
+    if (mode === '403') {
+      expect(allText()).toContain(ui.denied);
+      expect(allText()).not.toMatch(/敏感回执|合成接线候选人|合成详情候选人/);
+    }
+  });
+  it('再次编辑同一条时，新详情返回前不显示上次详情', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    expect(input('name').value).toBe('合成详情候选人');
+    const cancel = document.querySelector<HTMLButtonElement>('.form-overlay .ant-drawer-footer button')!;
+    await act(async () => cancel.click());
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}));
+    await click('Offer编辑');
+    expect(input('name')).toBeNull();
+  });
+  it('同步默认否，读到 409 时保留草稿，核对后仅按新版本显式重提', async () => {
+    writer('editSync');
+    await render();
+    await click('编辑并同步');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    await fill('name', '合成新姓名');
+    const mock = vi.mocked(fetch);
+    mock.mockResolvedValueOnce(Response.json({ error: { code: 'REVISION_CONFLICT' } }, { status: 409 }));
+    const body = { name: '合成新姓名', syncPendingEntry: false };
+    await save('PUT', '7', body);
+    row.revision = 8;
+    row.personalEmail = 'changed@example.com';
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    expect(input('name').value).toBe(body.name);
+    expect(input('personalEmail').value).toBe(row.personalEmail);
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', body);
+    expect(input('name')).toBeNull();
+  });
+  it('冲突重读时姓名转为只读，重提只发仍可编辑的邮箱', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成旧草稿');
+    const mock = vi.mocked(fetch);
+    mock.mockResolvedValueOnce(Response.json({ error: { code: 'REVISION_CONFLICT' } }, { status: 409 }));
+    await save('PUT', '7', { name: '合成旧草稿' });
+    row.revision = 8;
+    Object.assign(permission, { editableFields: ['personalEmail'] });
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    expect(input('name')).toBeNull();
+    await fill('personalEmail', 'new@example.com');
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', { personalEmail: 'new@example.com' });
+  });
+  it.each(['断网', '回执裁剪'])('%s 后锁定，按命令 ID 查询并回读同一 Offer，不重发写入', async (mode) => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    expect(input('name')?.value).toBe('合成详情候选人');
+    await fill('name', '合成修改');
+    const mock = vi.mocked(fetch);
+    if (mode === '断网') mock.mockRejectedValueOnce(new TypeError('offline'));
+    else mock.mockResolvedValueOnce(Response.json({ name: '不可展示的回执' }));
+    await save('PUT', '7', { name: '合成修改' });
+    const commandId = new Headers(mock.mock.calls.find(([, init]) => init?.body)![1]?.headers).get('idempotency-key');
+    expect(input('name').disabled).toBe(true);
+    expect(allText()).not.toContain('不可展示的回执');
+    const result = { commandId, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id', businessId: row.id };
+    mock.mockResolvedValueOnce(Response.json({ ...result, revision: 8 }));
+    await click('查询结果');
+    expect(input('name').disabled).toBe(true);
+    row.revision = 8;
+    mock.mockResolvedValueOnce(Response.json({ ...result, revision: 8 }));
+    await click('查询结果');
+    expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${commandId}/result`)).toBe(true);
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    expect(input('name')).toBeNull();
+  });
+  it('有编辑权限但无按钮授权，不显示编辑', async () => {
+    writer();
+    permission.buttons = [];
+    await render();
+    expect(allText()).not.toContain('Offer编辑');
+  });
+  it('仅查看时不显示新建和编辑入口', async () => {
+    row.rowActions = { primary: ['edit', 'editSync'], menu: [] };
+    await render();
+    expect(allText()).not.toMatch(/新建.*Offer|Offer编辑|编辑并同步/);
+  });
+  it('清空已有的出生日期后保存，按 null 提交', async () => {
+    writer();
+    Object.assign(row, { birthDate: '1990-01-01' });
+    Object.assign(permission, { editableFields: [...fields, 'birthDate'] });
+    permission.viewableFields = [...permission.viewableFields, 'birthDate'];
+    await render();
+    await click('Offer编辑');
+    expect(input('birthDate').value).toBe('1990-01-01');
+    await fill('birthDate', '');
+    await save('PUT', '7', { birthDate: null });
+  });
+  it.each(['回查确认 403', '读回详情 404', '重读时拒权', '摘要 404'])(
+    '%s：拒权与出范围清屏，摘要未出仍待确认',
+    async (mode) => {
+      writer();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      const mock = vi.mocked(fetch);
+      if (mode === '重读时拒权') mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      else mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+      if (mode === '重读时拒权') {
+        const original = mock.getMockImplementation()!;
+        mock.mockImplementation(async (url, init) =>
+          String(url).includes('/permission/me/objects/') ? problem(403, 'FORBIDDEN') : original(url, init),
+        );
+        await click('重读最新版本');
+      } else {
+        if (mode === '回查确认 403')
+          mock.mockResolvedValueOnce(summary(null, 0, { status: 'failed', httpStatus: 403, revision: null }));
+        if (mode === '读回详情 404')
+          mock.mockResolvedValueOnce(summary(row.id, 8)).mockResolvedValueOnce(problem(404, 'NOT_FOUND'));
+        if (mode === '摘要 404') mock.mockResolvedValueOnce(problem(404, 'NOT_FOUND'));
+        await click('查询结果');
+      }
+      const pending = mode === '摘要 404';
+      expect(!!document.querySelector('.list-card')).toBe(pending);
+      expect(allText().includes('合成接线候选人')).toBe(pending);
+      if (pending) expect(input('name').disabled).toBe(true);
+      else expect(allText()).toContain(ui.denied);
+    },
+  );
+  it('并入批量审批的并发 409 先重读详情和权限，核对后才按新版本重提', async () => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成新姓名');
+    const mock = vi.mocked(fetch);
+    const details = { reason: 'OFFER_CONCURRENT_CONFLICT' };
+    const error = { code: 'CONFLICT', message: 'Offer 正被并发处理，请刷新后重试', details };
+    mock.mockResolvedValueOnce(Response.json({ error }, { status: 409 }));
+    await save('PUT', '7', { name: '合成新姓名' });
+    expect(input('name').disabled).toBe(true);
+    row.revision = 8;
+    await click('重读最新版本');
+    await click('已核对差异，继续编辑');
+    mock.mockClear().mockResolvedValueOnce(Response.json({ id: row.id, revision: 9 }));
+    await save('PUT', '8', { name: '合成新姓名' });
+    expect(input('name')).toBeNull();
+  });
+  it.each(['审批中', '失效'])('关闭后原单%s，挂起命令仍可只读回查', async (mode) => {
+    writer();
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成修改');
+    const mock = vi.mocked(fetch);
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    await save('PUT', '7', { name: '合成修改' });
+    Object.assign(row, { revision: 8, rowActions: { primary: ['view'], menu: [] } });
+    await cancel();
+    expect(allText()).not.toContain('Offer编辑');
+    const copy = '40000000-0000-4000-8000-000000000650';
+    if (mode === '审批中') mock.mockResolvedValueOnce(summary(row.id, 8));
+    else
+      mock
+        .mockResolvedValueOnce(summary(copy, 1, { replacedOfferId: row.id }))
+        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1 }));
+    await click('查询结果');
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+    expect(allText()).not.toContain('查询结果');
+  });
+  it('A 的迟到回执不冲掉 B 的未提交草稿', async () => {
+    writer();
+    const other = { ...row, id: '40000000-0000-4000-8000-000000000651', name: '合成乙候选人' };
+    response = async () => Response.json(listFixture([row, other]));
+    const mock = vi.mocked(fetch);
+    const original = mock.getMockImplementation()!;
+    mock.mockImplementation(async (url, init) =>
+      String(url).endsWith(`${other.id}/editing`)
+        ? Response.json({ ...other, name: '合成乙详情' })
+        : original(url, init),
+    );
+    const edit = (index: number) =>
+      act(async () =>
+        [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Offer编辑')[index]!.click(),
+      );
+    await render();
+    await edit(0);
+    await fill('name', '合成甲修改');
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    await save('PUT', '7', { name: '合成甲修改' });
+    let deliver!: (response: Response) => void;
+    mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+    await click('查询结果');
+    await cancel();
+    await edit(1);
+    await fill('name', '合成乙草稿');
+    row.revision = 8;
+    await act(async () => deliver(summary(row.id, 8)));
+    expect(input('name').value).toBe('合成乙草稿');
+  });
+  it('已办审批人兼有编辑权：普通详情是冻结快照，编辑改读现值后可保存', async () => {
+    writer();
+    const mock = vi.mocked(fetch);
+    const original = mock.getMockImplementation()!;
+    const frozen = { id: row.id, name: '合成冻结姓名', contentView: { mode: 'frozen' } };
+    mock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith(`/offers/${offerRow.id}`)) return Response.json(frozen);
+      if (String(url).endsWith(`/offers/${offerRow.id}/editing`)) return Response.json({ ...row, name: '合成现值' });
+      return original(url, init);
+    });
+    await render();
+    await click('Offer编辑');
+    expect(input('name').value).toBe('合成现值');
+    await fill('name', '合成修改');
+    mock.mockResolvedValueOnce(Response.json({ id: row.id, revision: 8 }));
+    await save('PUT', '7', { name: '合成修改' });
+    expect(input('name')).toBeNull();
+  });
+  describe('P2-6 新单回查用命令摘要里的权威字段', () => {
+    const copy = '40000000-0000-4000-8000-000000000650';
+    async function lostReceipt() {
+      writer();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+    }
+    it.each([false, true])('新单无法读来源字段（有权 %s）：回查成功解锁并显示重审提示', async (visible) => {
+      const success = vi.spyOn(message, 'success');
+      await lostReceipt();
+      const detail = { id: copy, revision: 1, ...(visible && { copiedFromOfferId: row.id }) };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(summary(copy, 1, { replacedOfferId: row.id }))
+        .mockResolvedValueOnce(Response.json(detail));
+      await click('查询结果');
+      expect(input('name')).toBeNull();
+      expect(success).toHaveBeenCalledWith(offerForm.replaced);
+    });
+    it('摘要没有关联到本单的新单：不采信，保持锁定', async () => {
+      await lostReceipt();
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(summary(copy, 1))
+        .mockResolvedValueOnce(Response.json({ id: copy, revision: 1, copiedFromOfferId: row.id }));
+      await click('查询结果');
+      expect(input('name').disabled).toBe(true);
+    });
+    it.each(['failed', 'skipped'] as const)('同步 %s 依据命令摘要提示', async (entrySync) => {
+      const warning = vi.spyOn(message, 'warning');
+      await lostReceipt();
+      vi.mocked(fetch).mockResolvedValueOnce(summary(row.id, 8, { entrySync }));
+      row.revision = 8;
+      await click('查询结果');
+      expect(input('name')).toBeNull();
+      expect(warning).toHaveBeenCalledWith(offerForm[entrySync]);
+    });
+  });
+  describe('r3a 实例令牌、重读 404 与列表回查结果', () => {
+    const other = { ...offerRow, id: '40000000-0000-4000-8000-000000000651', name: '合成乙候选人' };
+    let aGone = false;
+    const edit = (index: number) =>
+      act(async () =>
+        [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Offer编辑')[index]!.click(),
+      );
+    // extra：额外开放的可编辑字段（r8 用必审字段“转正后基本工资”）。
+    async function lostThenClose(extra?: string) {
+      writer();
+      const viewableFields = [...permission.viewableFields, ...(extra ? [extra] : [])];
+      if (extra) Object.assign(permission, { editableFields: [...fields, extra], viewableFields });
+      aGone = false;
+      Object.assign(other, { revision: 7, rowActions: row.rowActions });
+      response = async () => Response.json(listFixture([row, other]));
+      const mock = vi.mocked(fetch);
+      const original = mock.getMockImplementation()!;
+      mock.mockImplementation(async (url, init) => {
+        if (String(url).endsWith(`${other.id}/editing`)) return Response.json({ ...other, name: '合成乙详情' });
+        if (aGone && String(url).endsWith(`${row.id}/editing`)) return problem(404, 'NOT_FOUND');
+        return original(url, init);
+      });
+      await render();
+      await edit(0);
+      await fill('name', '合成甲修改');
+      mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成甲修改' });
+      await cancel();
+      return mock;
+    }
+    it.each(['重读最新版本', '回查原单'])('撤范围后点“%s”读到 404：清屏，不留旧列表和草稿', async (button) => {
+      writer();
+      const mock = vi.mocked(fetch);
+      const original = mock.getMockImplementation()!;
+      mock.mockImplementation(async (url, init) =>
+        aGone && String(url).endsWith(`${row.id}/editing`) ? problem(404, 'NOT_FOUND') : original(url, init),
+      );
+      aGone = false;
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成修改');
+      if (button === '重读最新版本') mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      else mock.mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成修改' });
+      aGone = true;
+      await click(button);
+      expect(document.querySelector('.list-card')).toBeNull();
+      expect(input('name')).toBeNull();
+      expect(allText()).not.toContain(offerRow.name);
+      expect(allText()).toContain(ui.denied);
+    });
+    it.each(['确认 403', '成功后详情 404', '迟到成功'])('列表发起回查，A %s 迟到不清 B 的草稿', async (mode) => {
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(1);
+      await fill('name', '合成乙草稿');
+      row.revision = 8;
+      aGone = mode === '成功后详情 404';
+      const late = mode === '确认 403' ? summary(null, 0, { status: 'failed', httpStatus: 403, revision: null }) : null;
+      await act(async () => deliver(late ?? summary(row.id, 8)));
+      expect(input('name').value).toBe('合成乙草稿');
+      expect(document.querySelector('.list-card')).not.toBeNull();
+      expect(allText()).not.toContain(ui.denied);
+      expect(allText()).not.toContain('查询结果');
+    });
+    it.each(['failed 409', 'not_executed', '成功'])('列表回查结果 %s 在页面上可区分', async (mode) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose();
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      if (mode === 'failed 409')
+        mock.mockResolvedValueOnce(summary(null, 0, { status: 'failed', httpStatus: 409, revision: null }));
+      if (mode === 'not_executed')
+        mock.mockResolvedValueOnce(summary(null, 0, { status: 'not_executed', commandType: null, ...rollback }));
+      if (mode === '成功') row.revision = 8;
+      if (mode === '成功') mock.mockResolvedValueOnce(summary(row.id, 8));
+      await click('查询结果');
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText().includes(forms.resultFailed)).toBe(mode === 'failed 409');
+      expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
+      expect(allText()).toContain(offerRow.name);
+    });
+    // r4 P2-7：迟到拒权只隔离 A 已失权的内容；B 的草稿不动，同单重开时同步清屏。
+    it.each(['打开 B', '重开 A'])('列表回查成功后 A 详情迟到 404（%s）：隔离 A 的失权内容', async (mode) => {
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(mode === '打开 B' ? 1 : 0);
+      if (mode === '打开 B') await fill('name', '合成乙草稿');
+      row.revision = 8;
+      aGone = true;
+      await act(async () => deliver(summary(row.id, 8)));
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText()).not.toMatch(new RegExp(`${offerRow.name}|合成详情候选人|合成甲修改|查询结果`));
+      if (mode === '打开 B') {
+        expect(input('name').value).toBe('合成乙草稿');
+        expect(allText()).toContain(other.name);
+        expect(allText()).not.toContain(ui.denied);
+      } else {
+        expect(input('name')).toBeNull();
+        expect(allText()).toContain(ui.denied);
+      }
+    });
+    // r4 P2：回查期间重开再关闭原单，迟到的确认结果由 useOfferEditor 按原命令保存，列表照常显示。
+    it.each(['failed 409', 'not_executed', '成功'])('列表回查中重开再关闭 A，迟到结果 %s 仍可区分', async (mode) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose();
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(0);
+      expect(input('name').disabled).toBe(true);
+      await cancel();
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      row.revision = 8;
+      const late = {
+        'failed 409': () => summary(null, 0, { status: 'failed', httpStatus: 409, revision: null }),
+        not_executed: () => summary(null, 0, { status: 'not_executed', commandType: null, ...rollback }),
+        成功: () => summary(row.id, 8),
+      }[mode]!;
+      await act(async () => deliver(late()));
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+      expect(allText().includes(forms.resultFailed)).toBe(mode === 'failed 409');
+      expect(allText().includes(forms.resultNotExecuted)).toBe(mode === 'not_executed');
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(mode === '成功');
+    });
+    // r5～r8 共用：列表回查挂起时重开 A，原查询迟到失败，表单解锁后手动再保存（第二次断网 / 409 / 403 / 成功）；
+    // change 为第二次修改的字段与值（r8 改必审字段）。
+    const resaveAfterLateFailure = async (
+      late: 'failed' | 'not_executed',
+      next: 'offline' | 409 | 403 | 'ok',
+      change = ['name', '合成甲再改'],
+    ) => {
+      const success = vi.spyOn(message, 'success');
+      const mock = await lostThenClose(change[0] === 'name' ? undefined : change[0]);
+      let deliver!: (response: Response) => void;
+      mock.mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await edit(0);
+      const rollback = { businessType: null, revision: null, httpStatus: 503, completedAt: '2026-12-13T00:00:00Z' };
+      const failed = { status: 'failed', httpStatus: 409, revision: null };
+      const notRun = { status: 'not_executed', commandType: null, ...rollback };
+      await act(async () => deliver(summary(null, 0, late === 'not_executed' ? notRun : failed)));
+      expect(input('name').disabled).toBe(false);
+      await fill(change[0]!, change[1]!);
+      if (next === 'offline') mock.mockRejectedValueOnce(new TypeError('offline'));
+      if (next === 409) mock.mockResolvedValueOnce(problem(409, 'REVISION_CONFLICT'));
+      if (next === 403) mock.mockResolvedValueOnce(problem(403, 'FORBIDDEN'));
+      await act(async () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!.click());
+      const writes = mock.mock.calls.filter(([, init]) => init?.body);
+      expect(writes).toHaveLength(2);
+      const [first, second] = writes.map(([, init]) => new Headers(init?.headers).get('idempotency-key'));
+      expect(second).toBeTruthy();
+      expect(second).not.toBe(first);
+      return { mock, success, second: second! };
+    };
+    // 第二条命令按命令 ID 回查成功：只查第二条、不再写、提示已保存，且没有旧命令的失败 / 未执行文案。
+    type Resaved = Awaited<ReturnType<typeof resaveAfterLateFailure>>;
+    const verdict = (second: string, extra = {}) =>
+      Response.json({ commandId: second, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id', ...extra });
+    // 只有第二条命令的结果、写入仍是两次，旧命令的失败 / 未执行文案不再出现。
+    const noStale = (mock: Resaved['mock']) => {
+      expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2);
+      expect(allText()).not.toContain(forms.resultFailed);
+      expect(allText()).not.toContain(forms.resultNotExecuted);
+    };
+    const confirmSecond = async ({ mock, success, second }: Resaved) => {
+      row.revision = 8;
+      mock.mockResolvedValueOnce(verdict(second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(mock.mock.calls.some(([url]) => url === `/api/tenant/commands/${second}/result`)).toBe(true);
+      expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+      noStale(mock);
+    };
+    // r5 P2：重开后原查询迟到失败、在同一抽屉手动再保存；列表只认新命令，旧结果不遮蔽新命令的状态。
+    it.each(['failed 409 后断网', 'not_executed 后断网', '保存成功'])(
+      '重开 A、原查询失败后再次保存（%s）：按新命令显示',
+      async (mode) => {
+        const late = mode.startsWith('not_executed') ? 'not_executed' : 'failed';
+        const { mock, success, second } = await resaveAfterLateFailure(late, mode === '保存成功' ? 'ok' : 'offline');
+        if (mode !== '保存成功') await cancel();
+        expect(allText()).not.toContain(forms.resultFailed);
+        expect(allText()).not.toContain(forms.resultNotExecuted);
+        if (mode === '保存成功') {
+          expect(input('name')).toBeNull();
+          expect(success.mock.calls.some(([text]) => text === offerForm.saved)).toBe(true);
+          expect(allText()).not.toContain('查询结果');
+          return;
+        }
+        await confirmSecond({ mock, success, second });
+      },
+    );
+    // r6 P2：第二次断网后不关抽屉，直接在抽屉里回查第二条命令成功；关闭后列表不得留第一条命令的失败结果。
+    it.each(['failed', 'not_executed'] as const)(
+      '重开 A、原查询 %s 后再次保存断网，抽屉内回查成功：无旧失败提示',
+      async (late) => {
+        const resaved = await resaveAfterLateFailure(late, 'offline');
+        expect(input('name').disabled).toBe(true);
+        await confirmSecond(resaved);
+        expect(input('name')).toBeNull();
+        expect(allText()).not.toContain('查询结果');
+      },
+    );
+    // r7 P2：第二条命令之后进入无权页，点“刷新页面”回到列表，同单第一条命令的结果不得再现。
+    const lateCases = ['failed', 'not_executed'] as const;
+    // 只剩详情里没有的出生日期可编辑：对象编辑权还在，表单内无可编辑字段，进入抽屉内的局部无权页。
+    const onlyBirthDate = () =>
+      Object.assign(permission, { editableFields: ['birthDate'], viewableFields: [...fields, 'birthDate'] });
+    it.each(lateCases)('原查询 %s，第二次断网后回查原单失去字段编辑权：局部无权页刷新后列表查询成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      onlyBirthDate();
+      await click(forms.original);
+      expect(input('name')).toBeNull();
+      await click(ui.refreshPage);
+      await confirmSecond(resaved);
+    });
+    it.each(lateCases)('原查询 %s，第二次 409 重读时失去字段编辑权：局部无权页刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 409);
+      onlyBirthDate();
+      await click('重读最新版本');
+      expect(input('name')).toBeNull();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    it.each(lateCases)('原查询 %s，第二次保存直接 403：整页无权刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 403);
+      expect(allText()).toContain(ui.denied);
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    it.each(lateCases)('原查询 %s，第二次断网、抽屉回查确认 403：整页无权刷新后无旧结果', async (late) => {
+      const { mock, second } = await resaveAfterLateFailure(late, 'offline');
+      mock.mockResolvedValueOnce(verdict(second, { status: 'failed', httpStatus: 403, revision: null }));
+      await click('查询结果');
+      expect(allText()).toContain(ui.denied);
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
+    // r8（DEC-1308）：整页拒权刷新只清旧结果，列表仍按第二条命令给查询入口；重开 A 也只读回查，不重发。
+    it.each(lateCases)('原查询 %s，第二次回查成功但详情读回 404：恢复权限刷新后重开再查成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      row.revision = 8;
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(allText()).toContain(ui.denied);
+      aGone = false;
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      expect(allText()).toContain('查询结果');
+      noStale(resaved.mock);
+      await edit(0);
+      expect(input('name').disabled).toBe(true);
+      await confirmSecond(resaved);
+      expect(input('name')).toBeNull();
+    });
+    // r8 P2-1：审批通过的 A 第二次改必审字段，服务端重新发起审批，A 进入审批中、行上无编辑入口。
+    const reapproving = () =>
+      Object.assign(row, { revision: 8, approvalStatus: 'approving', rowActions: { primary: [], menu: [] } });
+    // 恢复权限刷新后不靠编辑按钮：列表按第二条命令查询并确认，旧命令结果不再出现，写入仍两次。
+    const restoreAndConfirm = async (resaved: Resaved) => {
+      expect(allText()).toContain(ui.denied);
+      aGone = false;
+      await click(ui.refreshPage);
+      // A 仍在列表上但审批中无编辑操作（reapproving 置空行操作；审批状态列在本组权限下不显示）。
+      const rowOfA = document.querySelector(`tr[data-row-key="${offerRow.id}"]`)?.textContent;
+      expect(rowOfA).toContain(offerRow.name);
+      expect(rowOfA).not.toContain('Offer编辑');
+      noStale(resaved.mock);
+      await confirmSecond(resaved);
+      expect(allText()).not.toContain('查询结果');
+    };
+    const resaveMustApprove = async (late: (typeof lateCases)[number]) => {
+      Object.assign(row, { approvalStatus: 'approved', salaryAfterRegular: 10000 });
+      const resaved = await resaveAfterLateFailure(late, 'offline', ['salaryAfterRegular', '12000']);
+      const writes = resaved.mock.mock.calls.filter(([, init]) => init?.body);
+      expect(JSON.parse(String(writes[1]![1]!.body))).toMatchObject({ salaryAfterRegular: 12000 });
+      return resaved;
+    };
+    it.each(lateCases)('原查询 %s，改必审字段后抽屉回查读回 404：刷新后审批中的 A 仍可在列表查询', async (late) => {
+      const resaved = await resaveMustApprove(late);
+      reapproving();
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      await restoreAndConfirm(resaved);
+    });
+    it.each(lateCases)('原查询 %s，再次保存断网后关闭，列表回查读回 404：刷新后审批中的 A 仍可查询', async (late) => {
+      const resaved = await resaveMustApprove(late);
+      await cancel();
+      reapproving();
+      aGone = true;
+      resaved.mock.mockResolvedValueOnce(verdict(resaved.second, { businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      await restoreAndConfirm(resaved);
+    });
+    // r9 P2-1：重读权限后失去全部字段编辑权（对象编辑开关仍在），不经拒权回调直接整页无权；
+    // 刷新后与第二条命令确认后都不得出现第一条命令的旧结果，写入始终两次。
+    const noFields = () => Object.assign(permission, { editableFields: [] });
+    const wholePageDenied = () => {
+      expect(document.querySelector('.list-card')).toBeNull();
+      expect(allText()).toContain(ui.denied);
+    };
+    it.each(lateCases)('原查询 %s，第二次断网后回查原单失去全部字段编辑权：整页无权刷新后查询成功', async (late) => {
+      const resaved = await resaveAfterLateFailure(late, 'offline');
+      noFields();
+      await click(forms.original);
+      wholePageDenied();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(resaved.mock);
+      await confirmSecond(resaved);
+    });
+    it.each(lateCases)('原查询 %s，第二次 409 重读时失去全部字段编辑权：整页无权刷新后无旧结果', async (late) => {
+      const { mock } = await resaveAfterLateFailure(late, 409);
+      noFields();
+      await click('重读最新版本');
+      wholePageDenied();
+      await click(ui.refreshPage);
+      expect(allText()).toContain(offerRow.name);
+      noStale(mock);
+    });
   });
 });

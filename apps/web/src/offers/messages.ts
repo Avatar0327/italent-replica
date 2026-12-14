@@ -340,3 +340,21 @@ export const mailText = {
   bcc: '密送',
   notSent: '暂无Offer邮件',
 };
+
+export const editLabels: Record<string, string> = {
+  syncPendingEntry: '同步修改待入职信息',
+  name: '姓名',
+  departmentId: '录用部门',
+  birthDate: '出生日期',
+  channelName: '渠道名称',
+  levelId: '职级',
+  dottedManagerId: '虚线经理',
+  hrbpId: 'HRBP',
+  contractCompanyId: '合同主体法人公司',
+};
+export const offerForm = {
+  failed: 'Offer 已保存，待入职信息同步失败',
+  skipped: 'Offer 已保存，未同步待入职信息',
+  replaced: '原 Offer 已失效，新 Offer 已发起审批',
+  saved: 'Offer 已保存',
+};

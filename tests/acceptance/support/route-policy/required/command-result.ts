@@ -24,6 +24,17 @@ const RETRY_RESULT: Evidence = {
   unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
   anchor: 'await authorizeActivationRetryResult(tx, deps, ctx, body)',
 };
+const OFFER_EDIT_RESULT = 'apps/api/src/modules/offer/command-result.ts#offerEditResultVisible';
+const OFFER_EDIT_CALL: Evidence = {
+  role: 'call',
+  unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
+  anchor: '(body) => offerEditResultVisible(tx, deps, ctx, body)',
+};
+const OFFER_EDIT_GATE: Evidence = {
+  role: 'impl',
+  unit: `${SERVICE}#readOwnCommandResult`,
+  anchor: '!!(await offerEditVisible?.(entry.responseBody))',
+};
 const DISPATCH: Evidence = {
   role: 'call',
   unit: `${SERVICE}#readOwnCommandResult`,
@@ -80,6 +91,34 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'scope',
           unit: `${EMPLOYMENT}/late-termination-disclosure.ts#lateTerminationDisclosed`,
           anchor: 'employmentRecordVisibleTo(tx, ctx, attempt.employeeId, attempt.departmentId, attempt.id)',
+        },
+      ],
+    },
+    {
+      perm: 'guard:command.result.offerEdit',
+      facts: ['guard:command.result.offerEdit'],
+      note: 'Offer 编辑成功回执的 entrySync / replacedOfferId 按回查时的当前编辑权与写范围投影，否则退回八键摘要',
+      at: [OFFER_EDIT_CALL, OFFER_EDIT_GATE],
+    },
+    {
+      perm: 'obj:TenantBase.Offer:update',
+      purpose: 'when:command.result.offerEdit',
+      facts: ['object:object.* 动作', 'objectOp:TenantBase.Offer:update'],
+      need: { scope: 'guard', guard: 'command.result.offerEdit' },
+      at: [
+        OFFER_EDIT_CALL,
+        OFFER_EDIT_GATE,
+        {
+          role: 'call',
+          unit: OFFER_EDIT_RESULT,
+          anchor:
+            "await requirePermission(authorize, { ...ctx, action: 'object.update', " +
+            'resource: OFFER_OBJECT, fields: [] })',
+        },
+        {
+          role: 'scope',
+          unit: OFFER_EDIT_RESULT,
+          anchor: 'scopeAllows(scope, { orgId: row.departmentId, creatorId: row.createdBy })',
         },
       ],
     },
