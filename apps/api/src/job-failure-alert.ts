@@ -48,7 +48,7 @@ async function updateCount(
     live();
     await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
     const table = tenantId === null ? platformJobFailureCounts : jobFailureCounts;
-    if (!failed) {
+    if (!failed && slot === undefined) {
       const scope = tenantId === null ? undefined : eq(jobFailureCounts.tenantId, tenantId);
       await tx
         .update(table)
@@ -57,23 +57,29 @@ async function updateCount(
       live();
       return 0;
     }
+    // 带槽号的成功也走同一条条件写入：行不存在就建一行（count 0），已有行则清零，并都把 last_slot 推进到本槽，
+    // 较早槽迟到的失败（含提交确认丢失后的回查）因此不会在较新槽成功之后又被登记（DEC-1304）。
     const lastSlot = slot ?? null;
-    const set = { count: sql`${table.count} + 1`, ...(slot === undefined ? {} : { lastSlot }) };
+    const set = {
+      count: failed ? sql`${table.count} + 1` : 0,
+      ...(slot === undefined ? {} : { lastSlot }),
+    };
     const setWhere = slot === undefined ? undefined : sql`${table.lastSlot} IS NULL OR ${table.lastSlot} < ${slot}`;
+    const count = failed ? 1 : 0;
     const [row] =
       tenantId === null
         ? await tx
             .insert(platformJobFailureCounts)
-            .values({ job, count: 1, lastSlot })
+            .values({ job, count, lastSlot })
             .onConflictDoUpdate({ target: platformJobFailureCounts.job, set, setWhere })
             .returning()
         : await tx
             .insert(jobFailureCounts)
-            .values({ job, tenantId, count: 1, lastSlot })
+            .values({ job, tenantId, count, lastSlot })
             .onConflictDoUpdate({ target: [jobFailureCounts.tenantId, jobFailureCounts.job], set, setWhere })
             .returning();
     live();
-    return row?.count ?? 0; // 失败写入至少为 1，0 表示本槽已有人登记
+    return row?.count ?? 0; // 失败写入至少为 1，0 表示本槽已有人登记；成功写入的返回值不使用
   };
   const run = (async () => {
     try {
@@ -113,8 +119,9 @@ export function createJobFailureMonitor(db: Db) {
       console.error(JSON.stringify({ level: 'error', ...logRecord(count) }));
       alert(count);
     },
-    async success(job: string, tenantId: string | null) {
-      if ((await updateCount(db, job, tenantId, false)) === null) {
+    /** slot：带上后同时推进 last_slot，较早槽迟到的失败不再计数；不带时只清零。 */
+    async success(job: string, tenantId: string | null, slot?: number) {
+      if ((await updateCount(db, job, tenantId, false, undefined, slot)) === null) {
         const record = { event: 'job.failure.reset_failed', job, tenantId, code: 'SERVICE_UNAVAILABLE', count: null };
         console.error(JSON.stringify({ level: 'error', ...record }));
       }

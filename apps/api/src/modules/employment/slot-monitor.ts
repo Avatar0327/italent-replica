@@ -64,8 +64,8 @@ export async function monitoredSlot(
   if (!platformFailed && outcome !== 'partial') {
     try {
       for await (const tenant of activeTenants(db, null))
-        if (!failed.has(tenant.id)) enqueue(() => monitor.success(job, tenant.id));
-      enqueue(() => monitor.success(job, null)); // 平台扫描本槽正常，复位平台级计数
+        if (!failed.has(tenant.id)) enqueue(() => monitor.success(job, tenant.id, slot));
+      enqueue(() => monitor.success(job, null, slot)); // 平台扫描本槽正常，复位平台级计数
     } catch (error) {
       onError(error);
       record(error);

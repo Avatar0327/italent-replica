@@ -143,9 +143,10 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
 
   // 较新槽的成功要原子推进 last_slot（DEC-1304）：迟到的旧槽失败不得在成功清零之后又被登记
   describe.each([
-    ['租户路径', (fail: TenantErrorSink) => fail(boom, a), a],
-    ['平台扫描路径', (fail: TenantErrorSink) => fail(boom), null],
-  ])('较新槽成功后，迟到的旧槽失败不计数（%s）', (_name, failIt, who) => {
+    ['租户路径', (fail: TenantErrorSink) => fail(boom, a), () => a],
+    ['平台扫描路径', (fail: TenantErrorSink) => fail(boom), () => null],
+  ])('较新槽成功后，迟到的旧槽失败不计数（%s）', (_name, failIt, whoOf) => {
+    // whoOf 延迟取值：租户 id 在 beforeEach 里才有，收集阶段还是 undefined
     const failedAt = async (slot: ReturnType<typeof setup>['slot'], n: number) => slot(async (fail) => failIt(fail), n);
     const okAt = (slot: ReturnType<typeof setup>['slot'], n: number) => slot(async () => undefined, n);
 
@@ -155,7 +156,7 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       await failedAt(slot, 7);
       expect(counts()).toEqual([]);
       await failedAt(slot, 9);
-      expect(counts()).toEqual([[who, 1]]);
+      expect(counts()).toEqual([[whoOf(), 1]]);
     });
 
     it('计数已为 0：槽 6 成功清零、槽 7 再成功后，槽 6 迟到的失败不计', async () => {
@@ -164,11 +165,11 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       await okAt(slot, 6);
       await okAt(slot, 7);
       await failedAt(slot, 6);
-      expect(counts()).toEqual([[who, 1]]);
+      expect(counts()).toEqual([[whoOf(), 1]]);
       await failedAt(slot, 8);
       expect(counts()).toEqual([
-        [who, 1],
-        [who, 1],
+        [whoOf(), 1],
+        [whoOf(), 1],
       ]);
     });
 
@@ -180,9 +181,9 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       await failedAt(slot, 9);
       await failedAt(slot, 10);
       expect(counts()).toEqual([
-        [who, 1],
-        [who, 1],
-        [who, 2],
+        [whoOf(), 1],
+        [whoOf(), 1],
+        [whoOf(), 2],
       ]);
       expect(counts('alert')).toEqual([]);
     });
@@ -193,8 +194,8 @@ describe('AC-DEP-jia5a3a 槽封装', () => {
       await okAt(slot, 8);
       await failedAt(slot, 10);
       expect(counts()).toEqual([
-        [who, 1],
-        [who, 2],
+        [whoOf(), 1],
+        [whoOf(), 2],
       ]);
     });
   });
