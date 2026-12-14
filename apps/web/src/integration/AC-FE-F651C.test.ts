@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement as h } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AppPages } from '../foundation/AppPages.js';
 import { ui } from '../foundation/messages.js';
@@ -36,7 +36,18 @@ interface Sent {
   headers: Headers;
   body?: unknown;
 }
-async function openPage(replies: Record<string, Reply[]>) {
+// 测试里模拟浏览器后退：拿到路由的 navigate（同 AC-FE-F651B）。
+let go: (delta: number) => void;
+function History() {
+  const navigate = useNavigate();
+  go = (delta) => void navigate(delta);
+  return null;
+}
+const back = () => act(async () => go(-1));
+// 每个用例一个合成身份：模块级存储的恢复槽按（租户 + 身份）隔离，用例之间不串锁，同一用例内仍共享。
+let identities = 0;
+async function openPage(replies: Record<string, Reply[]>, entries = ['/integration?view=not-started']) {
+  const current = { ...session, identityKey: `starter-${++identities}` };
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   const sent: Sent[] = [];
@@ -44,7 +55,7 @@ async function openPage(replies: Record<string, Reply[]>) {
     if (String(url).endsWith('/permission/me/snapshot')) {
       const entryObjects = ['TenantBase.EmploymentRecord', 'TenantBase.OnboardingIntegration'];
       return Response.json({
-        session: { ...session, userId: 'starter' },
+        session: { ...current, userId: current.identityKey },
         apps: [{ app: 'transfer', visible: true, entryObjects }],
         scope: [],
         adminMenus: [],
@@ -59,9 +70,9 @@ async function openPage(replies: Record<string, Reply[]>) {
   });
   document.body.append(host);
   root = createRoot(host);
-  const router = h(MemoryRouter, { initialEntries: ['/integration?view=not-started'] }, h(AppPages));
+  const router = h(MemoryRouter, { initialEntries: entries }, h(History), h(AppPages));
   await act(async () =>
-    root.render(h(SessionProvider, { session, children: h(PermissionsProvider, { children: router }) })),
+    root.render(h(SessionProvider, { session: current, children: h(PermissionsProvider, { children: router }) })),
   );
   await act(async () => vi.dynamicImportSettled());
   return sent;
@@ -87,6 +98,12 @@ const summary = (commandId: string, batch: boolean) =>
     ...{ commandId, status: 'succeeded', commandType: `POST ${base}/plans${batch ? '/start-batch' : ''}` },
     ...{ businessType: null, businessId: batch ? null : uuid(901), revision: batch ? null : 1 },
     ...{ httpStatus: batch ? 200 : 201, completedAt: '2026-04-01T00:00:00Z' },
+  });
+// 形状照 F-120 validRollback：台账写入阶段已确认回滚，原命令未执行。
+const rolledBack = (commandId: string) =>
+  Response.json({
+    ...{ commandId, status: 'not_executed', commandType: `POST ${base}/plans`, businessType: null },
+    ...{ businessId: null, revision: null, httpStatus: 503, completedAt: '2026-04-01T00:00:00Z' },
   });
 const unknown = () => Response.json({ error: { code: 'INTERNAL' } }, { status: 503 });
 const openSingle = () => click('发起融入计划', host);
@@ -248,7 +265,7 @@ it('AC-FE-F651C 权限负例：勾选里有不可批量发起的行时批量按�
   expect(posts(sent)).toHaveLength(0);
 });
 
-it('AC-FE-F651C 发起被拒 403：弹窗提示无权限并清掉所选人员，列表 403 时清屏不留旧行', async () => {
+it('AC-FE-F651C 发起被拒 403 且列表重读也 403：整页清屏，弹窗连同人员与拒绝明细一起收起', async () => {
   const denied = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
   const sent = await openPage({
     '/views': [counts(), counts()],
@@ -347,10 +364,9 @@ it.each([
 });
 
 it('AC-FE-F651C 结果查询 404 仍待确认；查询被拒 403 清掉人员展示并重读，命令锁不解', async () => {
-  // 本例命令结束时仍锁定，存储是模块级的：换用别的员工，锁不带进后续用例。
   const replies: Record<string, Reply[]> = {
     '/views': [counts(2), counts(1)],
-    [list]: [page(row(6), row(7)), page(row(7))],
+    [list]: [page(row(1), row(2)), page(row(2))],
     '/plans': [unknown()],
   };
   const sent = await openPage(replies);
@@ -359,12 +375,12 @@ it('AC-FE-F651C 结果查询 404 仍待确认；查询被拒 403 清掉人员展
   const denied = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
   replies[resultPath(key(sent))] = [Response.json({}, { status: 404 }), Response.json(denied, { status: 403 })];
   await click('查询结果', dialog());
-  expect(dialog().textContent).toContain('合成新人6');
+  expect(dialog().textContent).toContain('合成新人1');
   expect(reads(sent, '/views')).toBe(1);
   await click('查询结果', dialog());
   expect(dialog().textContent).toContain(ui.denied);
   expect(dialog().textContent).toContain('结果待确认');
-  expect(document.body.textContent).not.toMatch(/合成新人6|合成拒绝明细/);
+  expect(document.body.textContent).not.toMatch(/合成新人1|合成拒绝明细/);
   expect(reads(sent, '/views')).toBe(2);
   expect(posts(sent)).toHaveLength(1);
 });
@@ -387,4 +403,73 @@ it('AC-FE-F651C 只有批量发起权限：有勾选与批量入口，无单个�
   expect([...host.querySelectorAll('th')].map((node) => node.textContent)).not.toContain('操作');
   await checkRow(0);
   expect(buttons(host)).toContain('批量发起融入计划');
+});
+
+it.each([
+  ['成功', true],
+  ['被拒 403', false],
+])('AC-FE-F651C 交叉回查在途不能关窗（%s）：旧选择不能再提交，拒权后不留人员且命令仍锁定', async (_, ok) => {
+  let finish!: (response: Response) => void;
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(1)],
+    [list]: [page(row(1), row(2)), page(row(2))],
+    '/plans': [unknown()],
+  };
+  const sent = await openPage(replies);
+  await openSingle();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openBatch(0, 1)();
+  replies[resultPath(key(sent))] = [new Promise((resolve) => (finish = resolve))];
+  await click('查询结果', dialog());
+  await click('关闭', dialog());
+  expect(document.querySelector('.ant-modal-close')).toBeNull();
+  expect(dialog().textContent).toContain('合成新人2');
+  const denied = Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 });
+  await act(async () => finish(ok ? summary(key(sent), false) : denied));
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(dialog().textContent).toContain(ok ? '已确认发起成功' : '结果待确认');
+  if (!ok) expect(dialog().textContent).not.toMatch(/合成新人|合成拒绝明细/);
+  expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
+  expect(posts(sent)).toHaveLength(1);
+});
+
+it('AC-FE-F651C 交叉回查确认原命令未执行（单个转批量）：保留未执行提示，清空旧勾选并重读，须重新核对后发起', async () => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(2)],
+    [list]: [page(row(1), row(2)), page(row(1), row(2))],
+    '/plans': [unknown()],
+  };
+  const sent = await openPage(replies);
+  await openSingle();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openBatch(0, 1)();
+  replies[resultPath(key(sent))] = [rolledBack(key(sent))];
+  await click('查询结果', dialog());
+  expect(dialog().textContent).toContain('已确认原命令未执行，请核对后重新提交');
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(reads(sent, '/views')).toBe(2);
+  expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
+  expect(posts(sent)).toHaveLength(1);
+});
+
+it('AC-FE-F651C 回执弹窗留着时后退到列表单独 403 的视图：整页清屏，不留回执与人员', async () => {
+  const tasks = '/views/tasks?page=1&pageSize=15';
+  await openPage(
+    {
+      '/views': [counts(), counts(), counts()],
+      [list]: [page(row(1)), page()],
+      [tasks]: [Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 })],
+      '/plans': [Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 })],
+    },
+    ['/integration?view=tasks', '/integration?view=not-started'],
+  );
+  await openSingle();
+  await click('确定', dialog());
+  expect(dialog().textContent).toContain('发起成功');
+  await back();
+  expect(host.textContent).toContain(ui.denied);
+  expect(document.querySelector('.ant-modal')).toBeNull();
+  expect(document.body.textContent).not.toMatch(/合成新人1|发起成功|合成拒绝明细/);
 });
