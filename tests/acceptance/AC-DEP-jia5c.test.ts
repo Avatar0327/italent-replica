@@ -203,9 +203,13 @@ describe('AC-DEP-jia5c1-r4 / 驱动解析语义（重复 / 空 / 片段）', () 
     }
   });
 
-  it.each(['target_session_attrs=read-write', 'sslmode=disable', 'connect_timeout=15'])(
-    'URL 片段（%s#pool）：驱动初始化成功，片段不并入查询参数',
-    async (pair) => {
+  it.each([
+    ['target_session_attrs=read-write', 'target_session_attrs', 'read-write'],
+    ['sslmode=disable', 'ssl', false],
+    ['connect_timeout=15', 'connect_timeout', 15],
+  ] as const)(
+    'URL 片段（%s#pool）：驱动初始化成功，片段不并入查询参数，驱动解析值不变',
+    async (pair, optionKey, expected) => {
       const [key, value] = pair.split('=') as [string, string];
       const url = `${withQuery((u) => {
         u.searchParams.set('application_name', 'ops');
@@ -214,6 +218,8 @@ describe('AC-DEP-jia5c1-r4 / 驱动解析语义（重复 / 空 / 片段）', () 
       const handle = createPgDb(url, { applicationName: 'italent-api:dev', perProcessName: true });
       try {
         expect(handle.applicationName).toMatch(/^ops#[0-9a-f]{12}$/);
+        const { options } = (handle.db as unknown as { $client: { options: Record<string, unknown> } }).$client;
+        expect(options[optionKey]).toBe(expected);
       } finally {
         await handle.close();
       }
