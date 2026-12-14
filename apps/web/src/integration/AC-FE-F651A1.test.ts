@@ -28,6 +28,7 @@ async function openList(entryObjects: string[], items: object[], total = 31, ...
       const apps = [{ app: 'transfer', visible: true, entryObjects }];
       return Response.json({ session: { ...session, userId: 'reader' }, apps, scope: [], adminMenus: [] });
     }
+    if (String(url).endsWith('/integration/views')) return Response.json({ counts: { initiated: 1 } });
     requests.push(String(url));
     if (requests.length === 1) return Response.json({ items, total });
     if (next.length) return next.shift()!;

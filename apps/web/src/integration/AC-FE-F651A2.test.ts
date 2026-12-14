@@ -60,6 +60,7 @@ async function openPage(replies: Record<string, Reply[]>) {
       });
     }
     const path = String(url).slice(base.length);
+    if (path === '/views') return Response.json({ counts: { initiated: 1 } });
     requests.push(path);
     return replies[path]!.shift()!;
   });

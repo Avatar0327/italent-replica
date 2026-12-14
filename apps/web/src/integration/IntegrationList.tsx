@@ -35,6 +35,12 @@ export function IntegrationList<T extends object>({ source, columns, ...props }:
     return (
       <section className="list-page">
         <div className="list-card">
+          {/* 页面传入的视图切换随读取中保留，挂起时也能换到别的视图。 */}
+          {props.filters && (
+            <div className="page-filters" aria-label={ui.filter}>
+              {props.filters}
+            </div>
+          )}
           <PageState kind="loading" />
           <div className="page-toolbar">
             <Select

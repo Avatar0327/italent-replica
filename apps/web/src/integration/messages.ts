@@ -1,6 +1,13 @@
 export const m = {
   title: '新员工融入',
-  initiated: '已发起员工',
+  views: {
+    initiated: '已发起员工',
+    'due-soon': '即将到期任务',
+    overdue: '过期未完成任务',
+    tasks: '全部任务',
+    'not-started': '未发起员工',
+  },
+  employee: '员工',
   employeeName: '姓名',
   employeeCode: '工号',
   name: '融入方案',
