@@ -103,7 +103,8 @@ test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填�
   );
   const department = { id: offerRow.departmentId, name: offerRow.departmentName };
   await context.route('**/api/tenant/org/organizations?*', (route) =>
-    route.fulfill({ json: { items: [department], total: 1, page: 1, pageSize: 200 } }),
+    // 与真实读口外层一致（org/routes.ts GET /organizations）：items、total、hasDataPermission。
+    route.fulfill({ json: { items: [department], total: 1, hasDataPermission: true } }),
   );
   await page.goto('/offers');
   await page.getByRole('button', named('新建实习Offer ▾')).click();

@@ -238,8 +238,9 @@ describe('AC-FE-F650a Offer 写表单', () => {
     const social = offerRequiredFields(null);
     const created = '40000000-0000-4000-8000-000000000652';
     let departments: object[] = [];
+    let departmentsDenied = false;
     const writes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.body);
-    // 候选按真实读口路径返回；部门可缩小范围（P2-3）。
+    // 候选按真实读口路径返回；部门可缩小范围或拒权（P2-3）。
     function author(editable: readonly string[] = social, deny = false) {
       writer('edit', deny);
       const granted = ['entry', ...editable];
@@ -248,10 +249,12 @@ describe('AC-FE-F650a Offer 写表单', () => {
         viewableFields: [...permission.viewableFields, ...granted],
       });
       departments = [{ id: departmentId, name: '合成部门' }];
+      departmentsDenied = false;
       const refs = { '/job/levels': level, '/personnel/employees': person, '/master-data/companies': company };
       const original = vi.mocked(fetch).getMockImplementation()!;
       vi.mocked(fetch).mockImplementation(async (url, init) => {
-        if (String(url).includes('/org/organizations')) return Response.json({ items: departments });
+        if (String(url).includes('/org/organizations'))
+          return departmentsDenied ? problem(403, 'FORBIDDEN') : Response.json({ items: departments });
         const hit = Object.entries(refs).find(([path]) => String(url).includes(path));
         return hit && !init?.body ? Response.json({ items: [{ id: hit[1], name: '合成候选' }] }) : original(url, init);
       });
@@ -263,11 +266,12 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await click('新建实习Offer ▾');
       await act(async () => menuItem(entry).click());
     }
-    async function pick(field: string) {
+    async function pick(field: string, text?: string) {
       const item = document.querySelector(`.form-overlay label[for="${field}"]`)!.closest('.ant-form-item')!;
       const select = item.querySelector('.ant-select-selector')!;
       await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
-      await act(async () => [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].at(-1)!.click());
+      const options = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')];
+      await act(async () => (text ? options.find((n) => n.textContent === text) : options.at(-1))!.click());
     }
     async function fillAll(entry: string) {
       for (const [key, value] of Object.entries({ name, personalEmail, plannedEntryDate })) await fill(key, value);
@@ -342,6 +346,16 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await save('POST', '0', { ...bodyOf('offer'), ...(source && { source }) });
       backendAccepts('offer');
     });
+    it('部门候选 403：整页拒权，表单与列表都不留', async () => {
+      author();
+      departmentsDenied = true;
+      await render();
+      await openCreate('新建实习生');
+      await act(async () => {});
+      expect(input('name')).toBeNull();
+      expect(document.querySelector('.list-card')).toBeNull();
+      expect(allText()).toContain(ui.denied);
+    });
     it('400 明确失败后取消：换入口不回填，部门范围缩小后旧部门不能再提交', async () => {
       author();
       await render();
@@ -381,6 +395,77 @@ describe('AC-FE-F650a Offer 写表单', () => {
       vi.mocked(fetch).mockResolvedValueOnce(summary(created, 1, { commandType: 'POST /api/tenant/offers' }));
       await click('查询结果');
       expect(input('name')).toBeNull();
+      expect(writes()).toHaveLength(1);
+    });
+    // P2-3(c)：结果未知期间锁照旧；回查确认失败 / 未执行后，已移出候选的旧部门不能再提交，须重选。
+    const rollback = { businessType: null, httpStatus: 503, completedAt: '2026-12-14T00:00:00.000Z' };
+    it.each([
+      ['failed/400', { status: 'failed', httpStatus: 400 }],
+      ['not_executed/503', { status: 'not_executed', ...rollback }],
+    ])('结果未知后部门缩小，回查确认 %s：选有效部门前 POST 只有 1 次', async (_, verdict) => {
+      author();
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      await cancel();
+      const kept = 'd0000000-0000-4000-8000-000000000652';
+      departments = [{ id: kept, name: '合成部门乙' }];
+      await openCreate('新建实习生');
+      expect(input('name').disabled).toBe(true);
+      const result = { ...verdict, revision: null, commandType: 'POST /api/tenant/offers' };
+      vi.mocked(fetch).mockResolvedValueOnce(summary(null, 0, result));
+      await click('查询结果');
+      await fill('name', '合成改名');
+      const primary = () => document.querySelector<HTMLButtonElement>('.form-overlay button.ant-btn-primary')!;
+      const flagged = () => !!document.querySelector('.form-overlay .ant-form-item-has-error');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes().length > 1 || flagged()).toBe(true));
+      expect(writes()).toHaveLength(1);
+      await pick('departmentId', '合成部门乙');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      expect(JSON.parse(String(writes()[1]![1]!.body))).toMatchObject({ name: '合成改名', departmentId: kept });
+    });
+    // P2-4：列表上的编辑回查与新建抽屉互不干扰，迟到结果只作用于原命令和原实例。
+    it.each(['迟到成功', '迟到确认 403'])('编辑回查%s：新建抽屉里已填的姓名不清空，不多写', async (mode) => {
+      author();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成甲修改');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成甲修改' });
+      await cancel();
+      let deliver!: (response: Response) => void;
+      vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await openCreate('新建实习生');
+      await fill('name', '合成新建草稿');
+      row.revision = 8;
+      const denied = summary(null, 0, { status: 'failed', httpStatus: 403, revision: null });
+      await act(async () => deliver(mode === '迟到成功' ? summary(row.id, 8) : denied));
+      expect(input('name').value).toBe('合成新建草稿');
+      expect(allText()).not.toContain(ui.denied);
+      expect(writes()).toHaveLength(1);
+    });
+    it('新建回查挂起时关闭，再编辑另一单：原新建回查确认 403 不清编辑草稿', async () => {
+      author();
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      let deliver!: (response: Response) => void;
+      vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => (deliver = resolve)));
+      await click('查询结果');
+      await cancel();
+      await click('Offer编辑');
+      await fill('name', '合成乙草稿');
+      const denied = { status: 'failed', httpStatus: 403, revision: null, commandType: 'POST /api/tenant/offers' };
+      await act(async () => deliver(summary(null, 0, denied)));
+      expect(input('name').value).toBe('合成乙草稿');
+      expect(allText()).not.toContain(ui.denied);
       expect(writes()).toHaveLength(1);
     });
     it('从 0 新建到 1：抽屉关闭，主表出现新行，待发与全部数量同步', async () => {
