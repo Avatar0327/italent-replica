@@ -145,6 +145,9 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
   const smallCount = kind === 'future' ? SMALL + 1 : SMALL;
   const largeCount = kind === 'future' ? LARGE + 1 : LARGE;
   const readPair = async (enabledFirst = false) => {
+    // 刚造完 / 增长后的第一次读，模型阶段比其后任何一次读都少 5 页（PG16 实测 840 对 845，与启用 / 停用无关：
+    // 其后停用、启用多次交替恒为 845）。丢弃这一次，两条路径才处在同一稳态再比较。
+    await readCandidates(w, token);
     if (enabledFirst) {
       const enabled = await readCandidates(w, token);
       await setStatus(w, s.confirmer.id, 'disabled');
