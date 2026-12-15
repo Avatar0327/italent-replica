@@ -109,37 +109,31 @@ describe('AC-OF-F728 校招候选读取', () => {
     expect((await w.real('GET', `${PATH}?pageSize=0`)).status).toBe(400);
   });
 
-  it('没有新建 Offer 的操作权（入口不可用）返回 403；字段查看权被撤的字段不返回', async () => {
+  it('没有新建 Offer 的操作权返回 403；姓名 / 邮箱 / 部门的查看权被撤（编辑权随之失效）同样整体 403，不返回、不可检索', async () => {
     const w = await offerRealWorld(testDb().db, 'f728-perm');
     const own = await campus(w);
-    await w.permitObject(MODULE_OBJECTS.offer, ['personalEmail']);
-    const noEmail = await candidates(w);
-    expect(noEmail.items[0]).not.toHaveProperty('personalEmail');
-    expect(noEmail.items[0]).toHaveProperty('name');
-    // 隐藏邮箱不得再参与关键字匹配：只命中该邮箱的关键字搜不到任何行
-    const byEmail = await candidates(w, `?keyword=${encodeURIComponent(String(own.personalEmail))}`);
-    expect(byEmail).toMatchObject({ items: [], total: 0 });
-    await w.permitObject(MODULE_OBJECTS.offer, ['departmentId']);
-    const noDepartment = await candidates(w);
-    expect(noDepartment.items[0]).not.toHaveProperty('departmentName');
-    expect(noDepartment.items[0]).not.toHaveProperty('departmentId');
-    await w.permitObject(MODULE_OBJECTS.offer, ['name']);
-    expect((await candidates(w)).items[0]).not.toHaveProperty('name');
-    // 看不见的字段不得经关键字检索泄露
-    const hidden = await w.real('GET', `${PATH}?keyword=${encodeURIComponent('合成')}`);
-    expect(hidden.status).toBe(403);
-    expect((await errorOf(hidden)).details).toMatchObject({ reason: 'FILTER_FIELD_HIDDEN' });
+    const byEmail = `?keyword=${encodeURIComponent(String(own.personalEmail))}`;
+    for (const field of ['personalEmail', 'departmentId', 'name']) {
+      await w.permitObject(MODULE_OBJECTS.offer, [field]);
+      for (const query of ['', byEmail]) {
+        const response = await w.real('GET', `${PATH}${query}`);
+        expect(response.status, field).toBe(403);
+        expect(await response.text()).not.toContain(own.id);
+      }
+    }
+    await w.permitObject(MODULE_OBJECTS.offer);
+    expect((await candidates(w, byEmail)).total).toBe(1);
     await w.setOps({ create: false });
     expect((await w.real('GET', PATH)).status).toBe(403);
   });
 
-  it('入口与新建实习 Offer 工具栏同口径：列表新建按钮或实习入口三个字段的编辑权缺一都返回 403', async () => {
+  it('入口与新建实习 Offer 工具栏同口径：列表新建按钮、entry、campusOfferId 与实习必填四项的编辑权缺一都返回 403', async () => {
     const w = await offerRealWorld(testDb().db, 'f728-entry');
     await campus(w);
     await candidates(w);
     await w.denyButtons(['create']);
     expect((await w.real('GET', PATH)).status).toBe(403);
-    for (const field of ['entry', 'campusOfferId', 'plannedEntryDate']) {
+    for (const field of ['entry', 'campusOfferId', 'plannedEntryDate', 'name', 'personalEmail', 'departmentId']) {
       await w.denyEdit([field]);
       expect((await w.real('GET', PATH)).status, field).toBe(403);
     }
@@ -153,6 +147,18 @@ describe('AC-OF-F728 校招候选读取', () => {
     await w.permitObject(MODULE_OBJECTS.offer, ['id']);
     const response = await w.real('GET', PATH);
     expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(offer.id);
+  });
+
+  it('无 Offer id 查看权先判 403：超长关键字（101 字符）也不得变成 400；有 id 查看权时仍 400', async () => {
+    const w = await offerRealWorld(testDb().db, 'f728-noid-long');
+    const offer = await campus(w);
+    const long = `${PATH}?keyword=${'合'.repeat(101)}`;
+    expect((await w.real('GET', long)).status).toBe(400);
+    await w.permitObject(MODULE_OBJECTS.offer, ['id']);
+    const response = await w.real('GET', long);
+    expect(response.status).toBe(403);
+    expect((await errorOf(response.clone())).details).toMatchObject({ reason: 'CANDIDATE_ID_HIDDEN' });
     expect(await response.text()).not.toContain(offer.id);
   });
 
