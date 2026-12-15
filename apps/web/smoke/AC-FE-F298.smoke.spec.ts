@@ -78,7 +78,7 @@ for (const [label, field, name] of [
   });
 }
 
-test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填，校招入口禁用', async ({ page, context }) => {
+test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填，校招入口放开（F-729）', async ({ page, context }) => {
   const editable = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
   const viewableFields = [...offerPermission.viewableFields, 'entry', 'revision'];
   const writer = {

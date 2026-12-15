@@ -412,8 +412,10 @@ describe('AC-FE-F650a Offer 写表单', () => {
         await dropdown();
         await click(ui.noticeMore);
         await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('page')).toBe('2'));
-        await vi.waitFor(() => expect(campusTexts()).toContain('合成校招24'));
-        expect([...document.querySelectorAll('button')].some((b) => b.textContent === ui.noticeMore)).toBe(false);
+        // 下拉是虚拟列表，只渲染可视的选项：按“加载更多”消失判追加（20 + 5 = 总数 25；若第二页替换首页则仍显示）。
+        const more = () => [...document.querySelectorAll('button')].some((b) => b.textContent === ui.noticeMore);
+        await vi.waitFor(() => expect(more()).toBe(false));
+        expect(campusTexts()[0]).toBe('合成校招0');
         await search('合成校招2');
         await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('keyword')).toBe('合成校招2'));
         expect(reads().at(-1)!.searchParams.get('page')).toBe('1');
