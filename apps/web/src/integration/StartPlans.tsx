@@ -94,9 +94,10 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const [receipts, setReceipts] = useState<Receipt[]>();
   const parsed = useRef<Receipt[]>(undefined);
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
-  // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员。
+  // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员，
+  // 值为被拒命令落定的状态：提交被拒（rejected）由 Settled 提示，回查被拒（unknown）才出无权限提示（r5 P2-9）。
   const [settled, setSettled] = useState<Submission>();
-  const [gone, setGone] = useState(false);
+  const [gone, setGone] = useState<string>();
   // 提交或结果查询在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4、r2 P2-3a）。
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -118,7 +119,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     const here = props.batch ? 'batch' : 'single';
     const foreign = state?.status === 'rejected' && (form.peek() !== state || kind(state.values) !== here);
     if (state?.status === 'done' || foreign) setSettled(state);
-    if (denied) setGone(true);
+    if (denied) setGone(state?.status);
     return state?.status === 'done' || foreign || denied;
   };
   const settle = useLanding(form, ids, end, done);
@@ -168,7 +169,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
         </p>
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
-      {gone && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
+      {gone === 'unknown' && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
       {settled && !receipts && <Settled state={settled} shown={form.state} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>

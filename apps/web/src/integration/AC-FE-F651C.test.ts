@@ -570,11 +570,9 @@ it.each([
   await forward();
   await openBatch(...order)();
   expect(dialog().textContent).toContain('合成新人2');
-  await act(async () =>
-    finish(Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status })),
-  );
+  await act(async () => finish(Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status })));
   expect(dialog().textContent).not.toMatch(/合成新人2|合成拒绝明细/);
-  // r5 P2-9：提交被拒只由落定提示出一次，不再叠加查询被拒的无权限提示。
+  // r5 P2-9：提交被拒只出落定提示，回查被拒只出无权限提示，各一次。
   const notes = [...dialog().querySelectorAll('[role="alert"]')].map((node) => node.textContent);
   expect(notes.filter((text) => /暂无访问权限|页面或记录不存在/.test(text ?? ''))).toHaveLength(1);
   if (status === 404) expect(dialog().textContent).not.toContain('暂无访问权限');
