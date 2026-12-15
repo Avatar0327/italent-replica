@@ -1006,12 +1006,18 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
   };
   it('F-120 与任职类型删除回查：两侧在途期间同形，审计提交后各新增一条 404 审计', async () => {
     const keys = { range: 'f617c-fly-range', hit: 'f617c-fly-hit' };
-    const { w, deny, lookups, expected, audits, markers } = await setup('inflight', Object.values(keys));
+    const { w, deny, lookups, expected, audits, markers, attempts } = await setup('inflight', Object.values(keys));
     /** 另一连接对 approval_instances 持锁到请求返回；在途期间（起点后 400、700ms）各回查一次。 */
     const inFlight = (api: ReturnType<typeof apiWith>, key: string) =>
       holding(w, 'approval_instances', async () => {
         const start = performance.now();
-        const probes = [400, 700].map(async (offset) => (await at(start, offset), (await lookups(key)).shape));
+        // 先等本次办理的在途标记真的已提交（拒绝已在途），再按原偏移回查；偏移只保证不早于原采样点（F-643）
+        const probes = [400, 700].map(async (offset) => {
+          await until(`${key} 的在途标记已提交`, async () => (await attempts(key)).length === 1);
+          await at(start, offset);
+          return (await lookups(key)).shape;
+        });
+        probes.forEach((probe) => void probe.catch(() => undefined)); // 等待失败时先于 Promise.all 到来的拒绝不成为未处理拒绝
         await deny(api, key);
         return Promise.all(probes);
       });
@@ -1119,8 +1125,13 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       let probes: Awaited<ReturnType<typeof rounds>> = [];
       if (mode === 'range') {
         begin();
-        await at(t0, 150);
-        id = (await attempts(key))[0]!;
+        // 等在途标记已提交、办理事务已退出（命令锁已放）再取样，不按固定 150ms 猜（F-643）
+        await until('越范围一侧：在途标记已提交且办理事务已退出', async () => {
+          const ids = await attempts(key);
+          if (ids.length !== 1 || (await phase(key)).held !== 0) return false;
+          [id] = ids as [string];
+          return true;
+        });
         probes = await rounds(key, id, { held: 0 });
       } else {
         ({ id, probes } = await holding(w, 'approval_instances', waitsOnLock));
@@ -1206,9 +1217,18 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
           await other.deny(apiWith(w, second(w)), key);
         };
         const runs = Promise.all([deny(apiWith(w, first(w)), key), launchSecond()]);
-        await at(start, 450);
-        const both = { audits: await audits(key), ids: await attempts(key) };
-        await at(start, 950);
+        void runs.catch(() => undefined); // 取样等待失败时，两笔办理的拒绝由 finally 放锁后收尾，不成为未处理拒绝
+        // 等第二笔的标记也已提交（两行并存）再取样：先取标记行、后取审计，审计只增不减，取到 0 即当时也是 0（F-643）
+        let ids: string[] = [];
+        await until(
+          '第二笔的在途标记已提交（两行标记并存）',
+          async () => ((ids = await attempts(key)), ids.length >= 2),
+        );
+        const both = { audits: await audits(key), ids };
+        // 等第一笔的失败审计已提交（第二笔晚 300ms 发起、晚截止）再取样，不按固定 950ms 猜（F-643）
+        await until('第一笔的失败审计已提交', async () =>
+          (await auditPaths(key)).some((path) => path.includes(task.id)),
+        );
         const state = { paths: await auditPaths(key), ids: await attempts(key), lookups: (await lookups(key)).shape };
         await runs;
         return { both, state };
