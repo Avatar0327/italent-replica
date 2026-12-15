@@ -739,8 +739,8 @@ const ended = {
 };
 const finished = (id: string, revision: number) => {
   const plan = many(id, 102, revision);
-  plan.tasks[100] = { ...task(uuid(1100), '合成任务100', 'completed', 2), completedAt: '2026-03-02T08:00:00Z' };
-  return plan;
+  const done = { ...task(uuid(1100), '合成任务100', 'completed', 2), completedAt: '2026-03-02T08:00:00Z' };
+  return { ...plan, tasks: plan.tasks.map((each, index) => (index === 100 ? done : each)) };
 };
 for (const [id, how] of [
   [uuid(40), 'rejected'],
