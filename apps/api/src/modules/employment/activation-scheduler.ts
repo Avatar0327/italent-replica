@@ -358,13 +358,13 @@ async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthoriz
     slot,
   );
   // BE-15a（DEC-539①）：自动转正的每日批次挂在同一定时器上，落地之后再发起；各租户按本地时点自行判断当天是否已跑
-  await runAutoRegularizationSlot(db, slot, clock, onError);
+  await runAutoRegularizationSlot(db, slot, clock, onError, { monitor });
   // BE-15b2（DEC-539①）：自动发起考核的每日批次接在自动转正之后（先转正，再按入职天数发起考核）
-  await runAutoAssessmentSlot(db, slot, clock, onError);
+  await runAutoAssessmentSlot(db, slot, clock, onError, { monitor });
   // BE-5c2（R2-T04 §9.2）：预计退休日期 / 弹性范围的每日批次，预计日期先于弹性范围
-  await runRetirementSlot(db, slot, clock, onError);
+  await runRetirementSlot(db, slot, clock, onError, { monitor });
   // BE-11a（R2-T08 §7.2）：已排期的组织调整按租户串行执行，同一定时器、同一时间槽
-  await runOrgAdjustmentSlot(db, clock, onError);
+  await runOrgAdjustmentSlot(db, clock, onError, {}, { monitor, slot });
   // DEC-1294：onboarding 的七个槽各用固定任务名经 monitoredSlot 上报，租户归属由各槽自己用 tagTenant 标记
   // 带上时间槽号：同槽多个实例的重复失败只登记一次（DEC-1300）。作业结果失败只给监控，不走原 onError
   const quiet = (error: unknown) => void (isResultFailure(error) || onError(error));
