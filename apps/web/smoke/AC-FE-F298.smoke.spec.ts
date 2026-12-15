@@ -108,7 +108,7 @@ test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填�
   );
   await page.goto('/offers');
   await page.getByRole('button', named('新建实习Offer ▾')).click();
-  await expect(page.getByRole('menuitem', named('校招生提前实习'))).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('menuitem', named('校招生提前实习'))).not.toHaveAttribute('aria-disabled', 'true');
   await page.getByRole('menuitem', named('新建实习生')).click();
   const form = page.locator('.form-overlay');
   await form.locator('#name').fill('合成实习生');
