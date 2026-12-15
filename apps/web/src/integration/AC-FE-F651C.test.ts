@@ -585,10 +585,14 @@ it.each([
 });
 
 // F-732：回查被拒与另一条命令的提交被拒先后落在同一弹窗，两种顺序都两条提示并存、各出一次。
+// r1 P2-1：乙迟到的是成功时同理，清屏后的成功提示不再从开窗时的人员里点名。
 it.each([
-  ['回查被拒→提交被拒', true],
-  ['提交被拒→回查被拒', false],
-])('AC-FE-F651C 先后两次被拒（%s）：无权限提示与落定的拒绝都保留，人员清掉、不能再提交', async (_, queryFirst) => {
+  ['回查被拒→提交被拒', true, 404],
+  ['提交被拒→回查被拒', false, 404],
+  ['回查被拒→提交成功', true, 201],
+  ['提交成功→回查被拒', false, 201],
+])('AC-FE-F651C 先后两次落定（%s）：无权限提示与乙的结局都保留，人员清掉、不能再提交', async (...args) => {
+  const [, queryFirst, status] = args;
   let finish!: (response: Response) => void;
   const late = new Promise<Response>((resolve) => (finish = resolve));
   const replies: Record<string, Reply[]> = {
@@ -610,14 +614,79 @@ it.each([
   replies[resultPath(key(sent))] = [Response.json(forbidden, { status: 403 })];
   const missing = { error: { code: 'NOT_FOUND', message: '合成缺失明细' } };
   const query = () => click('查询结果', dialog());
-  const reject = () => act(async () => finish(Response.json(missing, { status: 404 })));
+  const started = { id: uuid(902), revision: 1, status: 'active' };
+  const reply = status === 404 ? Response.json(missing, { status }) : Response.json(started, { status });
+  const reject = () => act(async () => finish(reply));
   for (const step of queryFirst ? [query, reject] : [reject, query]) await step();
   const notes = [...dialog().querySelectorAll('[role="alert"]')].map((node) => node.textContent ?? '');
   expect(notes.filter((text) => text.includes(ui.denied))).toHaveLength(1);
-  expect(notes.filter((text) => text.includes(ui.missing))).toHaveLength(1);
+  if (status === 404) expect(notes.filter((text) => text.includes(ui.missing))).toHaveLength(1);
   expect(dialog().textContent).not.toMatch(/合成新人|ZZ|合成拒绝明细|合成缺失明细/);
+  const shown = [...dialog().querySelectorAll('[role="status"]')].map((node) => node.textContent);
+  if (status === 201) expect(shown.filter((text) => text === '已确认发起成功')).toHaveLength(1);
   expect(buttons(dialog())).not.toContain('确定');
   expect(posts(sent)).toHaveLength(2);
+});
+
+const denied = () =>
+  [...dialog().querySelectorAll('[role="alert"]')].filter((node) => node.textContent?.includes(ui.denied));
+// r1 P2-2：回查被拒过的弹窗，无权限提示只看 gone.denied，不随占槽命令的状态（在途 / 落定成功）收起。
+it('AC-FE-F651C 甲提交在途时乙回查被拒：无权限提示出且只出一次，甲落定后仍在，乙仍锁定', async () => {
+  let finishA!: (response: Response) => void;
+  let finishB!: (response: Response) => void;
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 8 }, () => counts(2)),
+    [list]: Array.from({ length: 8 }, () => page(row(1), row(2))),
+    '/views/tasks?page=1&pageSize=15': [tasks403(), tasks403()],
+    '/plans': [unknown(), new Promise((resolve) => (finishA = resolve))],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  await openSecond();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openSecond();
+  replies[resultPath(key(sent))] = [new Promise((resolve) => (finishB = resolve))];
+  await click('查询结果', dialog());
+  await back();
+  await forward();
+  await openSingle();
+  await click('确定', dialog());
+  await back();
+  await forward();
+  await openBatch(0, 1)();
+  await act(async () => finishB(Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 })));
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ/);
+  await act(async () => finishA(Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 })));
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ/);
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(buttons(dialog())).toContain('查询结果');
+  expect(posts(sent)).toHaveLength(2);
+});
+
+it.each([
+  ['单个', false],
+  ['批量', true],
+])('AC-FE-F651C %s回查被拒后再查确认成功：无权限提示仍只出一次，命令解锁，不另发 POST', async (_, many) => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(1), counts(1)],
+    [list]: [page(row(1), row(2)), page(row(2)), page(row(2))],
+    [many ? '/plans/start-batch' : '/plans']: [unknown()],
+  };
+  const sent = await openPage(replies);
+  await (many ? openBatch(0, 1) : openSingle)();
+  await click('确定', dialog());
+  const forbidden = Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 });
+  replies[resultPath(key(sent))] = [forbidden, summary(key(sent), many)];
+  await click('查询结果', dialog());
+  await click('查询结果', dialog());
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).toContain(many ? '批次已处理' : '已确认发起成功');
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ|结果待确认/);
+  expect(buttons(dialog())).not.toContain('查询结果');
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(posts(sent)).toHaveLength(1);
 });
 
 // F-733：单个命令回查落定成功，提示点名本弹窗里属于该命令目标的人（显示规则同逐条回执），其余人员不点名。

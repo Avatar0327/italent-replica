@@ -96,7 +96,8 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
   // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员、不能再提交。
   // 提交被拒由 Settled 提示，回查被拒（unknown）才出无权限提示（r5 P2-9）；gone.denied 记本弹窗出现过回查被拒，
-  // 之后再落定的拒绝由 Settled 另外显示、不收起它，先后顺序不同结果一致（F-732）。
+  // 之后再落定的拒绝由 Settled 另外显示、不收起它，先后顺序不同结果一致（F-732）；无权限提示只看 gone.denied，
+  // 不随占槽命令在途或落定成功收起（r1 P2-2）。
   const [settled, setSettled] = useState<Submission>();
   const [gone, setGone] = useState<{ denied: boolean }>();
   // 提交或结果查询在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4、r2 P2-3a）。
@@ -170,8 +171,8 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
         </p>
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
-      {gone?.denied && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
-      {settled && !receipts && <Settled state={settled} shown={form.state} rows={rows} />}
+      {gone?.denied && <p role="alert">{ui.denied}</p>}
+      {settled && !receipts && <Settled state={settled} shown={form.state} rows={gone ? undefined : rows} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
@@ -217,15 +218,15 @@ function useLanding(
   };
 }
 
-/** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。 */
-function Settled({ state, shown, rows }: { state: Submission; shown?: Submission; rows: readonly Startable[] }) {
+/** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。
+ * 不给 rows（已清屏）时成功只出匿名提示，不从开窗时的人员里重新点名（r1 P2-1）。 */
+function Settled({ state, shown, rows }: { state: Submission; shown?: Submission; rows?: readonly Startable[] }) {
   // 落定的拒绝正是内核当前状态时（单个甲与批量 [甲] 共用条目），CommandStatus 已提示，不重复出（r4 P2-8）。
   if (state.status === 'rejected' && shown?.status === 'rejected' && shown.command?.id === state.command?.id)
     return null;
   if (state.status === 'rejected') return <p role="alert">{rejectionMessage(state.error)}</p>;
-  return (
-    <p role="status">{Array.isArray(state.values.targets) ? s.batchSettled : confirmedText(state.values, rows)}</p>
-  );
+  if (Array.isArray(state.values.targets)) return <p role="status">{s.batchSettled}</p>;
+  return <p role="status">{rows ? confirmedText(state.values, rows) : s.confirmed([], 0)}</p>;
 }
 /**
  * 单个命令落定成功（F-733）：点名本弹窗人员里属于该命令目标的人，姓名或工号同 Receipts；不在本弹窗所选里的目标
