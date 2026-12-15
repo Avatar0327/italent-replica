@@ -68,6 +68,7 @@ function OfferListReader() {
   const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
   const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
+  const forms = !error || errorKind(error) === 'error';
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
   const changeFilters = (next: Filters) => {
     setFilters(next);
@@ -120,9 +121,10 @@ function OfferListReader() {
           </>
         )}
       </section>
-      {/* 表单不随列表重读卸载（P2-4）：回查落定后刷新列表时，开着的新建 / 编辑草稿留着；列表出错才收起。 */}
-      {!error && editor.form}
-      {!error && creator.form}
+      {/* 表单不随列表重读卸载（P2-4）。可恢复的读取失败（503、断网）也留着草稿，重新加载后接着填（P2-7）；
+          拒权、登录失效、未找到才收起。 */}
+      {forms && editor.form}
+      {forms && creator.form}
       {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
       {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
