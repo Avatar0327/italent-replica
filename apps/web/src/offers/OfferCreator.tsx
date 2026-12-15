@@ -170,7 +170,7 @@ function departmentCheck(api: ReturnType<typeof useApiClient>, deny: () => void,
         if (errorKind(e) === 'forbidden') deny();
         throw new Error(e instanceof Error && e.message === refText.optionsLimit ? e.message : refText.optionsError);
       });
-      if (!rows.some((row) => row.id === id)) throw new Error(t.departmentGone);
+      if (!rows.some((row) => String(row.id) === id)) throw new Error(t.departmentGone);
     },
   };
 }
