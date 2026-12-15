@@ -38,6 +38,11 @@ export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T
   url.pathname = `/${catalog!.name}`;
   // 只有计量连接在启动参数里预载 auto_explain；角色级不预载，普通会话不装执行器钩子（DEC-1295）。
   url.searchParams.set('session_preload_libraries', 'auto_explain');
+  // 先用同参数的一次性连接只连上即断开：库内 autovacuum 刚更新过目录后，首个新后端要重建关系缓存，目录读页会落进
+  // 它首个请求的读模型阶段（PG16 实测 +5 页）。每次计量前都做，启用 / 停用两路口径一致，计量的读本身不变。
+  const warm = createPgDb(url.toString(), { max: 1 });
+  await warm.db.execute(sql`SELECT 1`);
+  await warm.close();
   const executions: Execution[] = [];
   let collecting = false;
   const connection = createPgDb(url.toString(), {
