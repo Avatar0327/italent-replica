@@ -11,7 +11,7 @@ import {
   Tooltip,
   type TableColumnsType,
 } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SourceSignDialog } from '../esign/SourceSignDialog.js';
 import { ViewHeading } from '../foundation/ViewHeading.js';
 import { PageState } from '../foundation/PageState.js';
@@ -20,6 +20,7 @@ import { useSession } from '../foundation/Session.js';
 import { ui } from '../foundation/messages.js';
 import { useRead } from '../part-time/useRead.js';
 import { FormCommands } from '../foundation/forms/useCommandForm.js';
+import { useCreateAccess, useOfferCreator, type Entry } from './OfferCreator.js';
 import { useOfferEditor, useOfferAccess } from './OfferEditor.js';
 import { OfferDetail } from './OfferDialogs.js';
 import { m, toolbars, viewSpecs } from './messages.js';
@@ -56,16 +57,14 @@ function OfferListReader() {
   const [detail, setDetail] = useState<string>();
   const [sign, setSign] = useState<string>();
   const permission = usePermissions(object);
-  const allowedFilters = Object.fromEntries(
-    Object.entries(filters).filter(([field]) => permission.field(field).visible),
-  );
+  const allowedFilters = Object.fromEntries(Object.entries(filters).filter(([key]) => permission.field(key).visible));
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
-  const editor = useOfferEditor(result.refresh);
-  if (editor.blocked) return editor.blocked;
+  const error = result.error ?? permission.error;
+  const { editor, creator, counts, fatal } = useOfferForms(result.refresh, error);
+  if (editor.blocked || creator.blocked) return editor.blocked || creator.blocked;
   // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
   const shown = (id?: string) => !!id && !editor.lost.includes(id);
   const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
-  const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
   const changeFilters = (next: Filters) => {
@@ -88,8 +87,8 @@ function OfferListReader() {
   };
   return (
     <>
-      <OfferToolbar view={view} ready={ready} />
-      <OfferViews view={view} switchView={switchView} />
+      <OfferToolbar view={view} ready={ready} open={creator.open} />
+      <OfferViews view={view} switchView={switchView} counts={counts} />
       <section className="list-card">
         {editor.pending}
         <OfferFilters rows={rows} view={view} filters={allowedFilters} setFilters={changeFilters} visible={visible} />
@@ -103,12 +102,7 @@ function OfferListReader() {
               pagination={false}
               dataSource={rows}
               columns={offerColumns(view, visible, (row) => setDetail(row.id), act)}
-              scroll={{
-                x: viewSpecs
-                  .find((v) => v.key === view)!
-                  .columns.filter(([label]) => visible(label))
-                  .reduce((sum, [, width]) => sum + width, 188),
-              }}
+              scroll={{ x: tableWidth(view, visible) }}
               locale={{
                 emptyText: <Empty description={result.data?.hasDataPermission === false ? ui.noScope : ui.empty} />,
               }}
@@ -124,12 +118,50 @@ function OfferListReader() {
           </>
         )}
       </section>
-      {ready && editor.form}
+      {/* 表单不随列表重读卸载（P2-4）。可恢复的读取失败（503、断网）也留着草稿，重新加载后接着填（P2-7）；
+          拒权、登录失效、未找到才收起。 */}
+      {!fatal && editor.form}
+      {!fatal && creator.form}
       {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
       {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
   );
 }
+function useOfferForms(refresh: () => void, error: unknown) {
+  // 可恢复的读取失败（503、断网）保留开着的表单：抽屉遮罩挡住列表上的“重新加载”，抽屉里另给重试入口（r4 P2-7②）。
+  const recoverable = !!error && errorKind(error) === 'error';
+  const notice = recoverable && (
+    <Space>
+      {ui.failed}
+      <Button onClick={refresh}>{ui.retry}</Button>
+    </Space>
+  );
+  const editor = useOfferEditor(refresh, notice);
+  const [counts, refreshAll] = useCountedRefresh(refresh);
+  const creator = useOfferCreator(refreshAll, editor.handOff, notice);
+  // 拒权、登录失效、未找到时作废开着的表单，之后重试再遇临时失败也不挂回旧表单（r4 P2-7①）。
+  const fatal = !!error && !recoverable;
+  useEffect(() => {
+    if (!fatal) return;
+    editor.dismiss();
+    creator.dismiss();
+  }, [fatal]);
+  return { editor, creator, counts, fatal };
+}
+// 新建改变各视图数量：数量各读各的 total，新建落定后与列表一起重读（P2-5）。
+function useCountedRefresh(refresh: () => void) {
+  const [counts, setCounts] = useState(0);
+  const all = () => {
+    refresh();
+    setCounts((n) => n + 1);
+  };
+  return [counts, all] as const;
+}
+const tableWidth = (view: View, visible: (label: string) => boolean) =>
+  viewSpecs
+    .find((v) => v.key === view)!
+    .columns.filter(([label]) => visible(label))
+    .reduce((sum, [, width]) => sum + width, 188);
 function OfferPager({ page, total, onChange }: { page: number; total: number; onChange(page: number): void }) {
   return (
     <div className="page-toolbar">
@@ -141,24 +173,49 @@ function OfferPager({ page, total, onChange }: { page: number; total: number; on
     </div>
   );
 }
-function OfferToolbar({ view, ready }: { view: View; ready: boolean }) {
+type ToolbarProps = { view: View; ready: boolean; open(entry: Entry): void };
+function OfferToolbar({ view, ready, open }: ToolbarProps) {
   const p = usePermissions(object);
   const canSend = ready && p.snapshot.objects[object]?.dataOperations.update === true;
-  const create = p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
+  const create = useCreateAccess();
   const labels = toolbars[view]?.filter(
-    (label) => (create || ![m.newOffer, m.newIntern].includes(label)) && (label !== actionLabels.send || canSend),
+    (label) =>
+      (label !== m.newOffer || create.offer) &&
+      (label !== m.newIntern || create.intern) &&
+      (label !== actionLabels.send || canSend),
   );
   return (
     <header className="page-heading">
       <ViewHeading title={m.title} />
-      <Space wrap>
-        {labels?.map((label) => (
-          <Button key={label} disabled>
-            {label}
-          </Button>
-        ))}
-      </Space>
+      <Space wrap>{labels?.map((label) => toolbarButton(label, ready, open))}</Space>
     </header>
+  );
+}
+function toolbarButton(label: string, ready: boolean, open: (entry: Entry) => void) {
+  if (label === m.newIntern) return <InternEntries key={label} ready={ready} open={open} />;
+  const create = label === m.newOffer;
+  return (
+    <Button
+      key={label}
+      type={create ? 'primary' : 'default'}
+      disabled={!create || !ready}
+      onClick={create ? () => open('offer') : undefined}
+    >
+      {label}
+    </Button>
+  );
+}
+// 原站下拉两项：新建实习生 / 校招生提前实习；后者缺校招候选来源，暂禁用（【等决定】）。
+function InternEntries({ ready, open }: { ready: boolean; open(entry: Entry): void }) {
+  const [intern, campus] = m.internEntries;
+  const items = [
+    { key: 'intern', label: intern },
+    { key: 'campus', label: campus, disabled: true },
+  ];
+  return (
+    <Dropdown trigger={['click']} disabled={!ready} menu={{ items, onClick: () => open('intern') }}>
+      <Button>{m.newIntern} ▾</Button>
+    </Dropdown>
   );
 }
 function RowActions({ row, act }: { row: OfferRow; act(key: string): void }) {
@@ -242,7 +299,8 @@ function ViewCount({ view }: { view: View }) {
   const result = useRead<OfferListResult>(listPath(view, 1, {}, 1));
   return <strong>{result.data?.total ?? m.empty}</strong>;
 }
-function OfferViews({ view, switchView }: { view: View; switchView(view: View): void }) {
+type ViewsProps = { view: View; switchView(view: View): void; counts: number };
+function OfferViews({ view, switchView, counts }: ViewsProps) {
   const spec = viewSpecs.find((v) => v.key === view)!;
   return (
     <nav className="offer-views" aria-label={m.title}>
@@ -251,7 +309,7 @@ function OfferViews({ view, switchView }: { view: View; switchView(view: View): 
           <span>{viewSpecs[0].label}</span>
         </button>
         <div className="offer-pending-summary">
-          <ViewCount view={pendingViews.includes(view) ? view : 'pending'} />
+          <ViewCount key={counts} view={pendingViews.includes(view) ? view : 'pending'} />
           <Dropdown
             trigger={['click']}
             menu={{
@@ -270,7 +328,7 @@ function OfferViews({ view, switchView }: { view: View; switchView(view: View): 
         <div key={v.key} className={`offer-view ${view === v.key ? 'offer-active' : ''}`}>
           <button aria-label={v.label} aria-pressed={view === v.key} onClick={() => switchView(v.key)}>
             <span>{v.label}</span>
-            <ViewCount view={v.key} />
+            <ViewCount key={counts} view={v.key} />
           </button>
         </div>
       ))}
