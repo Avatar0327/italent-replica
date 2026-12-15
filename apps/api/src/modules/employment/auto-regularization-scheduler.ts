@@ -28,6 +28,7 @@ import {
 import { loadEnabledAutoRegularizationRules, readAutoRegularizationEnabled } from './auto-regularization-rules.js';
 import { EmploymentError } from './errors.js';
 import { rowsOf } from './record-store.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 import type { EmploymentContext } from './types.js';
 
@@ -67,8 +68,13 @@ export async function runAutoRegularizations(
   if (replay) return replay.value;
   const now = (options.clock ?? (() => new Date()))();
   const runs: AutoRegularizationTenantRun[] = [];
-  for await (const tenant of activeTenants(db, normalized.tenantId))
-    runs.push(await sweepTenant(db, meta, tenant, now));
+  for await (const tenant of activeTenants(db, normalized.tenantId)) {
+    try {
+      runs.push(await sweepTenant(db, meta, tenant, now));
+    } catch (error) {
+      throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
+    }
+  }
   const result = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
     await ctx.auditPlatform({
@@ -156,25 +162,32 @@ async function sweepEmployee(
   }
 }
 
-/** 定时器每个时间槽调用一次：同一槽的命令 ID 相同（多实例同槽只有一个结果登记）；出错只上报，不影响定时生效。 */
+/**
+ * 定时器每个时间槽调用一次：同一槽的命令 ID 相同（多实例同槽只有一个结果登记）；出错只上报，不影响定时生效。
+ * 失败按租户上报（5a-3b）：只取错误码，不把整份结果（含员工 ID）写进错误消息；run 仅供测试替身。
+ */
 export async function runAutoRegularizationSlot(
   db: Db,
   slot: number,
   clock: () => Date,
   onError: (error: unknown) => void,
+  deps: { readonly monitor?: JobMonitor; readonly run?: typeof runAutoRegularizations } = {},
 ): Promise<void> {
-  try {
-    const result = await runAutoRegularizations(
-      db,
-      { actorUserId: null, commandId: `emp-auto-reg:${slot}` },
-      {},
-      {
-        clock,
-      },
-    );
-    for (const run of result.runs)
-      if (run.errors.length) onError(new Error(`自动转正部分员工未处理：${JSON.stringify(run)}`));
-  } catch (error) {
-    onError(error);
-  }
+  const run = deps.run ?? runAutoRegularizations;
+  await monitoredSlot(
+    db,
+    deps.monitor,
+    'employment.auto-regularization',
+    onError,
+    async (fail) => {
+      try {
+        const result = await run(db, { actorUserId: null, commandId: `emp-auto-reg:${slot}` }, {}, { clock });
+        for (const { tenantId, errors } of result.runs) if (errors[0]) fail(codedError(errors[0].code), tenantId);
+      } catch (error) {
+        fail(error);
+        return 'partial'; // 后面的租户没跑，不做成功清零
+      }
+    },
+    slot,
+  );
 }
