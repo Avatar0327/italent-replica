@@ -213,7 +213,11 @@ describe.each(CASES)('AC-DEP-jia5a3b2 $name 接入失败告警', (c) => {
 describe('AC-DEP-jia5a3b2 退休汇总型失败按租户逐个上报', () => {
   const retire = (tenantId: string, purposes: object[]) => ({ runs: [{ tenantId, purposes }] });
   const aborted = { aborted: true, purpose: 'expected_date' };
-  const failed = { aborted: false, failed: [{ employeeId: fault.secret, reason: fault.secret }] };
+  const failed = {
+    aborted: false,
+    purpose: 'last_working_day',
+    failed: [{ employeeId: fault.secret, reason: fault.secret }],
+  };
 
   it.each([
     ['租约中止', [aborted], 'RETIREMENT_BATCH_ABORTED'],
@@ -227,9 +231,15 @@ describe('AC-DEP-jia5a3b2 退休汇总型失败按租户逐个上报', () => {
     await monitor.failure(job, c, new Error('早先失败'));
     log.mockClear();
     const onError = vi.fn();
-    const run = async () => ({ runs: [...retire(b, [...purposes]).runs, { tenantId: a, purposes: [] }] });
+    // 替身先走 onTenantRun 再返回同一结果：seen 去重失效时 onError 翻倍，键只留租户时少于批次数
+    const run = async (_d: unknown, _m: unknown, _i: unknown, o?: { onTenantRun?: (r: object) => void }) => {
+      const tenantRun = retire(b, [...purposes]).runs[0] as object;
+      o?.onTenantRun?.(tenantRun);
+      return { runs: [tenantRun, { tenantId: a, purposes: [] }] };
+    };
     await runRetirementSlot(db(), nextSlot(), clock, onError, { monitor, run } as never);
     expect(records(log, job).map((r) => [r.tenantId, r.code, r.count])).toEqual([[b, code, 1]]);
+    expect(onError).toHaveBeenCalledTimes(purposes.length); // 每个失败批次恰一次
     expect(JSON.stringify(log.mock.calls) + onError.mock.calls.map(String)).not.toContain(fault.secret);
     await monitor.failure(job, c, new Error('再失败')); // 没出错的租户 c 已被清零
     expect(records(log, job).at(-1)).toMatchObject({ tenantId: c, count: 1 });
