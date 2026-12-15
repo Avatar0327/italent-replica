@@ -1013,9 +1013,19 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         const start = performance.now();
         // 先等本次办理的在途标记真的已提交（拒绝已在途），再按原偏移回查；偏移只保证不早于原采样点（F-643）
         const probes = [400, 700].map(async (offset) => {
-          await until(`${key} 的在途标记已提交`, async () => (await attempts(key)).length === 1);
+          let id = '';
+          await until(`${key} 的在途标记已提交`, async () => {
+            const ids = await attempts(key);
+            [id] = ids as [string];
+            return ids.length === 1;
+          });
           await at(start, offset);
-          return (await lookups(key)).shape;
+          const shape = (await lookups(key)).shape;
+          // 回查完成后本次尝试仍在途（标记行还是这个 id）：在途期望与结束后期望同形，样本跨过截止就证明不了在途（F-643 r1）
+          expect(await attempts(key), `${key} 起点后 ${offset}ms 的探针回查完成时本次办理已结束，样本跨过截止`).toEqual(
+            [id],
+          );
+          return shape;
         });
         probes.forEach((probe) => void probe.catch(() => undefined)); // 等待失败时先于 Promise.all 到来的拒绝不成为未处理拒绝
         await deny(api, key);
