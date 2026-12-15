@@ -124,14 +124,16 @@ export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
     pending.forget(next.id);
     setTarget(instance);
   };
-  // 同一 ID 重开时不能让上一份详情成为初始值；列表明确拒权 / 登录失效时只作废表单、不刷新列表（r4 P2-7①）。
-  const dismiss = () => {
+  // 同一 ID 重开时不能让上一份详情成为初始值；列表明确拒权 / 登录失效时只作废表单、不刷新列表（r4 P2-7①），
+  // 但同整页无权一样按最新命令留列表查询入口：单子可能已进审批、行上没有编辑按钮（DEC-1308，r5 P2-7③）。
+  const dismiss = (kept?: boolean) => {
+    if (kept && current.current) pending.track(current.current.id, true, refused.current);
     live.current = undefined;
     setTarget(undefined);
     detail.refresh();
   };
-  const reset = () => {
-    dismiss();
+  const reset = (kept?: boolean) => {
+    dismiss(kept);
     deny(false);
     reload();
   };
@@ -175,12 +177,9 @@ export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
   // 整页无权刷新（DEC-1308）：淘汰同单旧结果，列表按最新命令保留查询入口，不看编辑操作；内核锁定不动。
-  const leave = () => {
-    if (current.current) pending.track(current.current.id, true, refused.current);
-    reset();
-  };
+  const leave = () => reset(true);
   const blocked = (denied || invalid || !!detail.error) && (
-    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={leave} retry={reset} />
+    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={leave} retry={() => reset()} />
   );
   const form =
     target &&
@@ -191,7 +190,7 @@ export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
     .map(({ id, settled }) => <PendingResult key={id} id={id} claim={claim} settled={settled} />);
   // 列表上打开新建抽屉也是另开一个实例（F-650a2 P2-4，由 useOfferCreator 调用）。
   const handOff = () => (live.current = {});
-  return { open, blocked, form, pending: results, lost, handOff, dismiss };
+  return { open, blocked, form, pending: results, lost, handOff, dismiss: () => dismiss(true) };
 }
 
 const without = <T,>(all: Record<string, T>, id: string) =>
