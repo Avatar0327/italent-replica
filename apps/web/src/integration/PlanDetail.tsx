@@ -89,7 +89,7 @@ function PlanBody({ id, columns, onChanged, onDenied, denied }: BodyProps) {
     });
   return (
     <>
-      {acts && <PlanActions plan={data as ActionPlan} {...props} />}
+      {acts && <PlanActions plan={data as ActionPlan} inline={visible.length > 0} {...props} />}
       <Descriptions
         size="small"
         column={2}

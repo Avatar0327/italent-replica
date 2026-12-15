@@ -17,6 +17,7 @@ export interface Target {
   revision: number;
 }
 export interface ActionTask extends Partial<Target> {
+  name?: unknown;
   status?: string;
   availableActions?: string[];
 }
@@ -39,10 +40,10 @@ const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 /** 同步每次最多 100 条（integration-commands-routes.ts targetsInput），超出按批提交。 */
 const batch = 100;
 /**
- * P2-4：分批同步中途停下（冲突 / 结果未知 / 被拒）时按计划记下已同步的任务（模块级，关闭重开仍在），
- * 再点同步只提交其余任务；整轮最后一批落定即清除。
+ * P2-4：分批同步按计划记本轮全部任务与已同步任务（模块级，关闭重开仍在）。每批落定（含查询确认）先计入，
+ * 本轮全部同步完才算完成并清除；中途停下（冲突 / 结果未知 / 被拒）后再点同步只提交其余任务。
  */
-const synced = new Map<string, Set<string>>();
+const rounds = new Map<string, { all: Set<string>; done: Set<string> }>();
 const segments = { terminate: 'terminate', restart: 'restart', syncTaskText: 'sync-task-text' } as const;
 const path = (action: Action, id: string) =>
   action === 'remind'
@@ -59,16 +60,22 @@ const chunks = (targets: Target[]) =>
   Array.from({ length: Math.ceil(targets.length / batch) }, (_, index) => ({
     targets: targets.slice(index * batch, (index + 1) * batch),
   }));
-const unsynced = (plan: string, targets: Target[]) => targets.filter((each) => !synced.get(plan)?.has(each.id));
-/** 续传去掉已同步的任务；记录里已全部同步过（过期）时按全部未结束任务重来。 */
-const remaining = (plan: string, targets: Target[]) => {
-  const rest = unsynced(plan, targets);
+const ids = (targets: Target[]) => targets.map((each) => each.id);
+const unsynced = (plan: string, targets: Target[]) => targets.filter((each) => !rounds.get(plan)?.done.has(each.id));
+/** 开始或续传一轮：去掉已同步的任务；记录里已全部同步过（过期）时按全部未结束任务重开一轮。 */
+function begin(plan: string, targets: Target[]) {
+  const [rest, round] = [unsynced(plan, targets), rounds.get(plan)];
+  if (round && rest.length) ids(rest).forEach((id) => round.all.add(id));
+  else rounds.set(plan, { all: new Set(ids(targets)), done: new Set() });
   return rest.length ? rest : targets;
-};
-function progress(plan: string, values: Values, more: boolean) {
-  if (!more) return void synced.delete(plan);
-  const ids = (values.targets as Target[]).map((each) => each.id);
-  synced.set(plan, new Set([...(synced.get(plan) ?? []), ...ids]));
+}
+/** 计入一批，返回本轮是否已全部同步（是则清除记录）。 */
+function record(plan: string, values: Values) {
+  const round = rounds.get(plan);
+  ids(values.targets as Target[]).forEach((id) => round?.done.add(id));
+  const complete = !round || [...round.all].every((id) => round.done.has(id));
+  if (complete) rounds.delete(plan);
+  return complete;
 }
 /**
  * 回执与 F-120 摘要同一核对（integration-commands.ts）：终止、同步推进计划版本；催办返回任务、版本不变；
@@ -86,15 +93,15 @@ function useAction(action: Action, target: Target, props: Omit<Props, 'plan'>) {
   // 槽按稳定原单路径：计划三个动作共用计划槽，动作记在上下文里（F-147），任一未确认时其他动作一并锁定。
   const command: CommandForm = useCommandForm(slotKey(collection, target.id), store);
   const form = forAction(command, { action });
-  // more：同步整轮还没完（分批中途、或此前停过的续传批次经查询确认），记下本批；否则整轮完成、清除记录。
-  const settle = (result: Outcome | undefined, next?: string, more = false) => {
+  // 同步落定的这批（含查询确认）先计入本轮，本轮没同步完只更新进度提示，全部完成才提示一次成功。
+  const settle = (result: Outcome | undefined, next?: string) => {
     if (!result || !['done', 'rejected'].includes(result.status)) return;
-    if (action === 'syncTaskText' && result.status === 'done') progress(target.id, result.values, more);
-    const partial = action === 'syncTaskText' && synced.has(target.id);
+    const partial = action === 'syncTaskText' && result.status === 'done' && !record(target.id, result.values);
     command.clear();
-    if (result.status === 'done' && !partial) void message.success(m.actionDone[action]);
     // 被拒（含 403 / 404、计划已结束等业务冲突）按通用文案提示，再重读：撤权时详情由重读的 403 / 404 清屏。
-    else if (!result.race) void message.error(result.refused ?? rejectionMessage(result.error));
+    if (result.status === 'rejected' && !result.race)
+      void message.error(result.refused ?? rejectionMessage(result.error));
+    else if (result.status === 'done' && !partial) void message.success(m.actionDone[action]);
     props.onChanged(result.status === 'done' && action === 'restart' ? next : undefined);
   };
   let next: string | undefined;
@@ -120,13 +127,13 @@ function useAction(action: Action, target: Target, props: Omit<Props, 'plan'>) {
   // 同步按 ≤100 条分批：每批独立命令 ID、带上一批回执的计划版本；任一批未落定即停，内核按该批显示冲突 / 待确认。
   const submit = async (values: Values) => {
     const sync = action === 'syncTaskText';
-    const batches = sync ? chunks(remaining(target.id, values.targets as Target[])) : [values];
+    const batches = sync ? chunks(begin(target.id, values.targets as Target[])) : [values];
     [next, revision] = [undefined, target.revision];
     let result: Outcome | undefined;
     for (const [index, each] of batches.entries()) {
       result = await send(each);
       if (result.status !== 'done' || index === batches.length - 1) break;
-      progress(target.id, each, true);
+      record(target.id, each);
     }
     settle(result, next);
   };
@@ -156,7 +163,7 @@ function useAction(action: Action, target: Target, props: Omit<Props, 'plan'>) {
         return target.id;
       }),
     );
-    settle(result, next, synced.has(target.id));
+    settle(result, next);
   };
   return { form: { ...form, reload, queryResult }, submit };
 }
@@ -199,17 +206,37 @@ function Pending({ action, target, ...props }: Omit<ButtonProps, 'values'>) {
  * P2-2：计划槽里未确认的命令（处理中 / 结果未知 / 冲突）独立于当前可写按钮显示：可用动作变了（如已终止只剩重新发起）、
  * 原按钮卸载后仍按原命令的动作查询结果或重读。另显示分批同步的进度与续传方式（P2-4）。
  */
-function PlanStatus({ plan, ...props }: Props) {
+function PlanStatus({ plan, inline, ...props }: Props & { inline: boolean }) {
   const { state } = useCommandForm(slotKey(`${base}/plans`, plan.id), store);
   const held = isLocked(state) ? planActions.find((action) => action === state!.context?.action) : undefined;
-  const done = synced.get(plan.id);
+  const tasks = (plan.tasks ?? []).filter((task) => task.id && !(inline && remindable(task)));
+  const done = rounds.get(plan.id)?.done;
   const left = unsynced(plan.id, syncTargets(plan)).length;
   const text = m.syncPartial.replace('{done}', String(done?.size)).replace('{left}', String(left));
   return (
     <>
       {held && <Pending action={held} target={plan} {...props} />}
-      {done && left > 0 && can(plan, 'syncTaskText') && <Alert type="warning" showIcon message={text} />}
+      {tasks.map((task) => (
+        <TaskStatus key={task.id} task={task} {...props} />
+      ))}
+      {!!done?.size && left > 0 && can(plan, 'syncTaskText') && <Alert type="warning" showIcon message={text} />}
     </>
+  );
+}
+
+/**
+ * 审查 r2b P2：任务槽里未确认的催办，在该任务行内没有催办按钮时（如任务已完成）独立给查询 / 回查入口；
+ * 不恢复催办按钮、不重发。行内有按钮时仍在行内显示。
+ */
+function TaskStatus({ task, ...props }: Omit<Props, 'plan'> & { task: ActionTask }) {
+  const { state } = useCommandForm(slotKey(`${base}/tasks`, task.id!), store);
+  if (!isLocked(state)) return null;
+  const name = typeof task.name === 'string' ? `「${task.name}」` : '';
+  return (
+    <Space direction="vertical">
+      {m.actions.remind + name}
+      <Pending action="remind" target={{ id: task.id!, revision: task.revision ?? 0 }} {...props} />
+    </Space>
   );
 }
 
@@ -233,11 +260,12 @@ function Buttons({ plan, ...props }: Props) {
   ) : null;
 }
 
-export function PlanActions(props: Props) {
+/** inline：详情里显示任务表（可催办任务的催办状态在行内）。 */
+export function PlanActions({ inline = false, ...props }: Props & { inline?: boolean }) {
   return (
     <Space direction="vertical">
       <Buttons {...props} />
-      <PlanStatus {...props} />
+      <PlanStatus {...props} inline={inline} />
     </Space>
   );
 }
