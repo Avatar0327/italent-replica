@@ -123,14 +123,16 @@ it('AC-FE-F651B 五视图卡片显示计数，切换后按视图列读取，任�
   await click('合成员工1');
   expect(requests.at(-1)).toBe(`/plans/${uuid(1)}`);
   expect(document.querySelector('.detail-drawer')?.textContent).toContain('合成方案甲');
-  expect(document.body.textContent).not.toMatch(/终止|同步任务|催办/);
+  // F-651D 起计划详情按 availableActions 出终止 / 同步 / 催办（AC-FE-F651D）；列表行仍不出行动作按钮。
+  expect(host.textContent).not.toMatch(/终止|同步任务|催办/);
   await act(async () => document.querySelector<HTMLElement>('.detail-drawer .ant-drawer-close')!.click());
   await card('未发起员工');
-  expect(heads()).toEqual(['姓名', '工号', '入职日期']);
+  // F-651C：行带发起动作时多出勾选列与操作列（发起按钮由 AC-FE-F651C 覆盖）。
+  expect(heads()).toEqual(['', '姓名', '工号', '入职日期', '操作']);
   expect(host.textContent).toContain('合成员工乙');
-  // 未发起没有计划，不给详情入口；发起写口不在本片。
+  // 未发起没有计划，不给详情入口；周期 id 不显示。
   expect(buttons()).not.toContain('合成员工乙');
-  expect(document.body.textContent).not.toMatch(/发起融入|批量发起|cycle-b/);
+  expect(document.body.textContent).not.toMatch(/cycle-b/);
   // 每次换视图都按当前授权重读计数（撤权后不沿用旧计数）。
   expect(requests.filter((path) => path === '/views')).toHaveLength(3);
 });
