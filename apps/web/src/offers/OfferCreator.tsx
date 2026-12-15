@@ -9,6 +9,8 @@ import { useConflictCommand, type Sending } from '../foundation/forms/ConflictCo
 import { queryCommandResult, type CommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
 import { offerField, offerRefPaths } from './OfferEditor.js';
+import { m as refText } from '../contracts/messages.js';
+import { CandidateSelect, readCandidates } from './candidates.js';
 import { m, offerForm as t, readEnums } from './messages.js';
 import { apiRoot, errorKind, object, type OfferRow } from './model.js';
 
@@ -35,21 +37,31 @@ export function useOfferCreator(refresh: () => void, handOff: () => void) {
   const [denied, deny] = useState(false);
   // 实例令牌：每次打开发一个，关闭即作废。关闭后迟到的回查只处理它自己的命令，不关闭、不拒权后开的表单（P2-4）。
   const live = useRef(0);
+  // 当前打开实例锁定的命令：同一命令关闭重开后，原查询的迟到成功 / 拒权由重开的抽屉接住（r3a P2-4）。
+  const held = useRef<string>(undefined);
+  // 回查确认失败 / 未执行的命令：草稿来自它们时保存前核部门，跟命令走，抽屉关了又开也不丢（r3a P2-3(c)）。
+  const failed = useRef(new Set<string>()).current;
   const open = (next: Entry) => {
     handOff();
     live.current++;
     setEntry(next);
   };
-  const bind = (instance: number) => ({
-    close(saved?: boolean) {
-      if (live.current === instance) {
-        live.current++;
-        setEntry(undefined);
-      }
-      if (saved) refresh();
-    },
-    deny: () => live.current === instance && deny(true),
-  });
+  const bind = (instance: number) => {
+    const mine = (command?: string) => live.current === instance || (!!command && held.current === command);
+    return {
+      close(saved?: boolean, command?: string) {
+        if (mine(command)) {
+          live.current++;
+          held.current = undefined;
+          setEntry(undefined);
+        }
+        if (saved) refresh();
+      },
+      deny: (command?: string) => mine(command) && deny(true),
+      hold: (command?: string) => void (live.current === instance && (held.current = command)),
+      failed,
+    };
+  };
   const reset = () => {
     deny(false);
     setEntry(undefined);
@@ -61,33 +73,36 @@ export function useOfferCreator(refresh: () => void, handOff: () => void) {
   return { open, form, blocked };
 }
 
-type Props = { entry: Entry; close(saved?: boolean): void; deny(): void };
-function OfferCreator({ entry, close, deny }: Props) {
+type Pass = (command?: string) => void;
+type Props = { entry: Entry; close(saved?: boolean, c?: string): void; deny: Pass; hold: Pass; failed: Set<string> };
+function OfferCreator({ entry, close, deny, hold, failed }: Props) {
   const api = useApiClient();
   const p = usePermissions(object);
   const saved = useRef(false);
-  // 回查确认失败 / 未执行后才核部门：此时 RefSelect 会把已移出候选的旧部门补成可选项（P2-3(c)）。
-  const recheck = useRef(false);
+  // 取消即作废：部门核验在途时关闭抽屉，核验返回后不再提交（r3a P2-6）。
+  const open = useRef(true);
+  useEffect(() => ((open.current = true), () => void (open.current = false)), []);
   // 两个入口共用集合恢复槽与同一 action：结果未知时换入口重开仍锁定，只给查询入口。
   const cmd = useConflictCommand(apiRoot, { revision: 0, values: {} }, undefined, { action: 'create' });
+  const command = cmd.form.state?.command?.id;
+  useEffect(() => hold(command), [command]);
   // 类型与来源只在普通入口：实习入口类型固定为实习，来源按后端默认“新增人员”。
   const radios = (['offerType', 'source'] as const).filter((name) => entry === 'offer' && p.field(name).editable);
   const names = [...radios, ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
-  useCandidateDenial(names, deny);
   // 社招与校招同一必填集合（OF-R1），普通入口未选类型时后端按社招判，前端同口径取严。
   const required: readonly string[] = offerRequiredFields(entry === 'offer' ? null : 'intern');
-  const inScope = {
-    validator: async (_: unknown, id?: string) => {
-      if (recheck.current && id && !(await departmentListed(api, id))) throw new Error(t.departmentGone);
-    },
-  };
-  const fields = names.map((name) => ({
-    ...(name === 'offerType' || name === 'source' ? radioField(name) : offerField(name)),
-    rules: [
+  // 草稿来自回查确认失败 / 未执行的命令时才核部门（按命令判断，P2-3(c)）。
+  const inScope = departmentCheck(api, deny, () => failed.has(cmd.form.peek()?.command?.id ?? ''));
+  const fields = names.map((name) => {
+    const base = name === 'offerType' || name === 'source' ? radioField(name) : offerField(name);
+    const path = offerRefPaths[name];
+    const control = path ? <CandidateSelect path={path} ariaLabel={base.label} deny={deny} /> : base.control;
+    const rules = [
       ...(required.includes(name) ? [{ required: true, message: t.required }] : []),
       ...(name === 'departmentId' ? [inScope] : []),
-    ],
-  }));
+    ];
+    return { ...base, control, rules };
+  });
   const send = async ({ command }: Sending) => {
     const result = await api.request<OfferRow>(apiRoot, { method: 'POST', command }).catch((e: unknown) => {
       if (errorKind(e) === 'forbidden') deny();
@@ -101,18 +116,21 @@ function OfferCreator({ entry, close, deny }: Props) {
   };
   async function queryResult() {
     let lost = false;
+    let sentId: string | undefined;
     const result = await cmd.form.recoverResult(async (sent) => {
+      sentId = sent.id;
       const verdict = await queryCommandResult(api, sent.id, confirmCreated).catch((e: unknown) => {
         lost = errorKind(e) === 'forbidden';
         throw e;
       });
       lost = verdict.status === 'failed' && verdict.httpStatus === 403;
-      recheck.current ||= verdict.status === 'failed' || verdict.status === 'not_executed';
+      if (verdict.status === 'failed' || verdict.status === 'not_executed') failed.add(sent.id);
       return verdict;
     });
+    // 结果交给持有这条命令的实例（原实例或同命令重开的抽屉），再放开恢复槽。
+    if (lost) deny(sentId);
+    else if (result?.status === 'done') close(true, sentId);
     if (result?.status === 'done' || lost) cmd.form.clear();
-    if (lost) deny();
-    else if (result?.status === 'done') close(true);
   }
   return (
     <FormOverlay
@@ -123,10 +141,12 @@ function OfferCreator({ entry, close, deny }: Props) {
       submission={{ ...cmd.form, queryResult }}
       onClose={() => {
         // 已确认失败（400 等）并取消的草稿不再被下一个入口回填；结果未知时内核仍锁定、clear 不动它。
+        open.current = false;
         cmd.form.clear();
         close(saved.current);
       }}
       onSubmit={async (values) => {
+        if (!open.current) return;
         const run = { values: { ...blankDates(values), entry }, editableFields: [...names, 'entry'], send };
         await cmd.run(run).catch((error: unknown) => {
           if (errorKind(error) === 'forbidden') cmd.form.clear();
@@ -139,33 +159,20 @@ function OfferCreator({ entry, close, deny }: Props) {
 }
 
 /**
- * 候选读口被拒（403）走统一拒权出口：RefSelect 只给出“读取失败”，分不出拒权，这里对同一读口首页单独探一次（P2-3(a)）。
- * 只认 403；其余失败仍由 RefSelect 局部报错。
+ * 下拉会把已移出候选的旧部门补成可选项，保存前按与下拉同一读法核对它仍在候选里；
+ * 五页全满按读不全拦下（同 RefSelect），读取 403 走统一拒权出口。
  */
-function useCandidateDenial(names: readonly string[], deny: () => void) {
-  const api = useApiClient();
-  const refused = useRef(deny);
-  refused.current = deny;
-  const key = [...new Set(names.flatMap((name) => offerRefPaths[name] ?? []))].join('\n');
-  useEffect(() => {
-    const controller = new AbortController();
-    for (const path of key ? key.split('\n') : [])
-      api.request(`${path}?page=1&pageSize=1`, { signal: controller.signal }).catch((e: unknown) => {
-        if (!controller.signal.aborted && errorKind(e) === 'forbidden') refused.current();
+function departmentCheck(api: ReturnType<typeof useApiClient>, deny: () => void, recheck: () => boolean) {
+  return {
+    validator: async (_: unknown, id?: string) => {
+      if (!id || !recheck()) return;
+      const rows = await readCandidates(api, offerRefPaths.departmentId!).catch((e: unknown) => {
+        if (errorKind(e) === 'forbidden') deny();
+        throw new Error(e instanceof Error && e.message === refText.optionsLimit ? e.message : refText.optionsError);
       });
-    return () => controller.abort();
-  }, [api, key]);
-}
-
-/** 按真实部门读口逐页（与 RefSelect 同一有界页数）核对已选部门仍在当前候选里；读不到按不在处理，要求重选。 */
-async function departmentListed(api: ReturnType<typeof useApiClient>, id: string) {
-  for (let page = 1; page <= 5; page++) {
-    const path = `${offerRefPaths.departmentId}?page=${page}&pageSize=200`;
-    const { items } = await api.request<{ items: { id?: unknown }[] }>(path);
-    if (items.some((row) => row.id === id)) return true;
-    if (items.length < 200) return false;
-  }
-  return false;
+      if (!rows.some((row) => row.id === id)) throw new Error(t.departmentGone);
+    },
+  };
 }
 
 function radioField(name: 'offerType' | 'source') {
