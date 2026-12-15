@@ -54,7 +54,11 @@ export async function runAutoRegularizations(
   db: Db,
   meta: PlatformCommandMeta,
   input: { readonly tenantId?: string } = {},
-  options: { readonly clock?: () => Date } = {},
+  options: {
+    readonly clock?: () => Date;
+    /** 每个租户扫描结束就回调（失败告警用）：后面的租户抛错、或登记时重放别的实例的结果，本实例的失败都不会丢。 */
+    readonly onTenantRun?: (run: AutoRegularizationTenantRun) => void;
+  } = {},
 ): Promise<{ runs: AutoRegularizationTenantRun[] }> {
   if (input.tenantId !== undefined && !isUuid(input.tenantId))
     throw new AppError('VALIDATION_FAILED', '租户标识必须是 UUID');
@@ -69,11 +73,14 @@ export async function runAutoRegularizations(
   const now = (options.clock ?? (() => new Date()))();
   const runs: AutoRegularizationTenantRun[] = [];
   for await (const tenant of activeTenants(db, normalized.tenantId)) {
+    let tenantRun: AutoRegularizationTenantRun;
     try {
-      runs.push(await sweepTenant(db, meta, tenant, now));
+      tenantRun = await sweepTenant(db, meta, tenant, now);
     } catch (error) {
       throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
     }
+    runs.push(tenantRun);
+    options.onTenantRun?.(tenantRun);
   }
   const result = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
@@ -181,8 +188,16 @@ export async function runAutoRegularizationSlot(
     onError,
     async (fail) => {
       try {
-        const result = await run(db, { actorUserId: null, commandId: `emp-auto-reg:${slot}` }, {}, { clock });
-        for (const { tenantId, errors } of result.runs) if (errors[0]) fail(codedError(errors[0].code), tenantId);
+        // 本实例扫描出的失败当场上报；最终返回的结果可能是同槽另一实例登记的（或重放），再补报一遍，已报的租户跳过
+        const seen = new Set<string>();
+        const report = ({ tenantId, errors }: { tenantId: string; errors: { code: string }[] }) => {
+          if (!errors[0] || seen.has(tenantId)) return;
+          seen.add(tenantId);
+          fail(codedError(errors[0].code), tenantId);
+        };
+        const meta = { actorUserId: null, commandId: `emp-auto-reg:${slot}` };
+        const result = await run(db, meta, {}, { clock, onTenantRun: report });
+        result.runs.forEach(report);
       } catch (error) {
         fail(error);
         return 'partial'; // 后面的租户没跑，不做成功清零
