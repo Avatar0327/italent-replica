@@ -42,7 +42,7 @@ const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 /** 同步每次最多 100 条（integration-commands-routes.ts targetsInput），超出按批提交。 */
 const batch = 100;
 /**
- * P2-4：分批同步按计划记本轮全部任务与已同步任务（模块级，关闭重开仍在）。每批落定（含查询确认）先计入，
+ * P2-4：分批同步按计划记本轮待同步任务与已同步任务（模块级，关闭重开仍在）。每批落定（含查询确认）先计入，
  * 本轮全部同步完才算完成并清除；中途停下（冲突 / 结果未知 / 被拒）后再点同步只提交其余任务。
  */
 const rounds = new Map<string, { all: Set<string>; done: Set<string> }>();
@@ -64,12 +64,16 @@ const chunks = (targets: Target[]) =>
   }));
 const ids = (targets: Target[]) => targets.map((each) => each.id);
 const unsynced = (plan: string, targets: Target[]) => targets.filter((each) => !rounds.get(plan)?.done.has(each.id));
-/** 开始或续传一轮：去掉已同步的任务；记录里已全部同步过（过期）时按全部未结束任务重开一轮。 */
+/**
+ * 开始或续传一轮：去掉已同步的任务；记录里已全部同步过（过期）时按全部未结束任务重开一轮。
+ * 审查 r3 P2-1：续传时本轮待同步目标按最新详情重定（期间被办理人完成的任务不再计入），已同步记录保留。
+ */
 function begin(plan: string, targets: Target[]) {
-  const [rest, round] = [unsynced(plan, targets), rounds.get(plan)];
-  if (round && rest.length) ids(rest).forEach((id) => round.all.add(id));
-  else rounds.set(plan, { all: new Set(ids(targets)), done: new Set() });
-  return rest.length ? rest : targets;
+  const rest = unsynced(plan, targets);
+  const next = rest.length ? rest : targets;
+  const done = rest.length ? rounds.get(plan)?.done : undefined;
+  rounds.set(plan, { all: new Set(ids(next)), done: done ?? new Set() });
+  return next;
 }
 /** 计入一批，返回本轮是否已全部同步（是则清除记录）。 */
 function record(plan: string, values: Values) {
