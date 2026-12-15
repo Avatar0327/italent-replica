@@ -732,3 +732,51 @@ for (const [id, mail, other, reopen] of [
     expect(posts(sent)).toEqual([expect.objectContaining({ path: `/tasks/${mail}/remind` })]);
     expect(buttons(kernel.query)).toHaveLength(0);
   });
+
+// 审查 r3 P2-1：续传前第 101 条被办理人完成（后端拒绝同步已结束任务），续传按最新详情只提交第 102 条，整轮成功提示一次。
+const ended = {
+  error: { code: 'CONFLICT', message: '已结束的任务不能同步', details: { reason: 'INTEGRATION_TASK_ENDED' } },
+};
+const finished = (id: string, revision: number) => {
+  const plan = many(id, 102, revision);
+  plan.tasks[100] = { ...task(uuid(1100), '合成任务100', 'completed', 2), completedAt: '2026-03-02T08:00:00Z' };
+  return plan;
+};
+for (const [id, how] of [
+  [uuid(40), 'rejected'],
+  [uuid(41), 'conflict'],
+  [uuid(42), 'lost'],
+] as const)
+  it(`AC-FE-F651D 102 条续传前第 101 条已完成（${how}）：续传只提交第 102 条，成功只提示一次、不留进度`, async () => {
+    const lost = how === 'lost';
+    const reread = how === 'conflict' ? 5 : 4;
+    const first = lost ? () => Promise.reject(new TypeError('合成断网')) : receipt(id, 4);
+    const second = how === 'rejected' ? ended : conflicted;
+    const sent = await openPage({
+      [`/plans/${id}`]: [
+        Response.json(many(id, 102)),
+        Response.json(finished(id, reread)),
+        Response.json(finished(id, 6)),
+      ],
+      [`/plans/${id}/sync-task-text`]: [
+        first,
+        ...(lost ? [] : [Response.json(second, { status: 409 })]),
+        receipt(id, reread + 1),
+      ],
+      [initiated]: [1, 2, 3, 4].map(() => list(row(id))),
+    });
+    const done = vi.spyOn(message, 'success');
+    await openPlan();
+    await press('同步任务文本');
+    if (lost) succeeded(sent, syncs(sent, id)[0]!.key!, id, 4);
+    if (lost) await press(kernel.query);
+    if (how === 'conflict') await press(kernel.reload);
+    if (how === 'conflict') await press(kernel.confirm.replace(/\s/g, ''));
+    expect(drawer()).toContain(progress(100, 1));
+    await press('同步任务文本');
+    expect(ids(syncs(sent, id).at(-1))).toEqual([uuid(1101)]);
+    expect(syncs(sent, id).at(-1)).toMatchObject({ ifMatch: String(reread) });
+    expect(done.mock.calls).toEqual([[m.actionDone.syncTaskText]]);
+    expect(drawer()).not.toContain('分批同步未完成');
+    expect(buttons('同步任务文本')[0]!.disabled).toBe(false);
+  });
