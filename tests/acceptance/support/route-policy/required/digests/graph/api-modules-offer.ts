@@ -128,6 +128,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/offer/service.ts#loadOffer',
     'apps/api/src/modules/offer/service.ts#offerDto',
   ],
+  'apps/api/src/modules/offer/campus-candidates.ts#ENTRY_PAYLOAD': [
+    'packages/domain/src/offer/rules.ts#offerRequiredFields',
+  ],
   'apps/api/src/modules/offer/campus-candidates.ts#candidateRows': [
     '#escapeLike',
     'apps/api/src/modules/offer/read-names.ts#offerDepartmentNames',

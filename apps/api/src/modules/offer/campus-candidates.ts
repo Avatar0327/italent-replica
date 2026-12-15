@@ -3,11 +3,11 @@
  * 候选集合 = 当前用户用 entry=campus_early_intern 新建时 service.ts campusCarried 会接受的 Offer：offer_type = 'campus'、
  * status 不是 invalid、落在新建同一份数据范围内（POST 的范围不带页面编码，这里同样不用列表页的 TenantBase.Offer.list）。
  * 入口权限与前端“新建实习 Offer”入口同口径（审查 r1 P2-1）：对象新增开关（object.create）+ 列表级 create 按钮 + 实习入口的
- * entry / campusOfferId / plannedEntryDate 编辑权，缺一返回 403；POST 本身不变。
+ * entry / campusOfferId + 实习必填四项（name、personalEmail、departmentId、plannedEntryDate）编辑权，缺一返回 403；POST 本身不变。
  * 字段按 Offer 字段查看权裁剪（trimOffer），不借本接口绕过；没有 id 查看权时整体 403（没有 id 选不了，不从未裁剪行补回）。
  */
 import { offers, sql, withTenant, type Tx } from '@italent/db';
-import { OFFER_OBJECT } from '@italent/domain';
+import { OFFER_OBJECT, offerRequiredFields } from '@italent/domain';
 import type { Hono } from 'hono';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -19,8 +19,10 @@ import { trimOffer, type OfferContext } from './context.js';
 import { offerDepartmentNames } from './read-names.js';
 
 const MAX_KEYWORD = 100;
-/** 校招生提前实习入口必需的字段编辑资格；POST 按载荷键判编辑权，这里用同一组键。 */
-const ENTRY_PAYLOAD = { entry: null, campusOfferId: null, plannedEntryDate: null };
+/** 与「新建实习 Offer」工具栏同一组编辑资格：entry + 实习必填四项（复用 offerRequiredFields）+ 校招子入口的 campusOfferId。 */
+const ENTRY_PAYLOAD = Object.fromEntries(
+  ['entry', 'campusOfferId', ...offerRequiredFields('intern')].map((field) => [field, null]),
+);
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
 
 interface CandidateQuery {
@@ -85,11 +87,12 @@ export function registerCampusCandidates(module: Hono<TenantEnv>, deps: TenantRo
       ...base,
       scope: await resolveModuleScope(deps, base, undefined, OFFER_OBJECT),
     } satisfies OfferContext;
-    const keyword = (c.req.query('keyword') ?? '').trim();
-    if (keyword.length > MAX_KEYWORD) throw new AppError('VALIDATION_FAILED', 'keyword 过长');
     const viewable = await getModuleViewableFields(deps, ctx, OFFER_OBJECT);
+    // 准入类判定先于参数校验：没有 id 查看权时任何参数（含超长关键字）都只得到 403
     if (viewable && !viewable.has('id'))
       throw new AppError('FORBIDDEN', '无权查看 Offer 标识，候选不可用', { reason: 'CANDIDATE_ID_HIDDEN' });
+    const keyword = (c.req.query('keyword') ?? '').trim();
+    if (keyword.length > MAX_KEYWORD) throw new AppError('VALIDATION_FAILED', 'keyword 过长');
     if (keyword && viewable && !viewable.has('name'))
       throw new AppError('FORBIDDEN', '无权按该字段筛选', { reason: 'FILTER_FIELD_HIDDEN', fields: ['name'] });
     const page = pageQuery(c);
