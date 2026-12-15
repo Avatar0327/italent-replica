@@ -14,6 +14,8 @@ type ListProps<T extends object> = Pick<
   'title' | 'columns' | 'view' | 'actions' | 'selection' | 'filters'
 > & {
   source: string;
+  /** 页面在动作落定后递增：按当前页码与条数重读，末页纠偏照旧（F-651D）。 */
+  reloads?: number;
   /** F-651C：本页有可勾选的行才出勾选框（行动作由服务端给，前端不预先放出勾选）。 */
   selectable?: (row: T) => boolean;
   /** 行动作列：本页有 when 成立的行才出，不按 availableActions 是否非空判断。 */
@@ -25,7 +27,7 @@ type ListProps<T extends object> = Pick<
 const pageSizes = [15, 20, 50, 100, 200];
 
 export function IntegrationList<T extends object>(listProps: ListProps<T>) {
-  const { source, columns, selectable, selection, rowAction, onForbidden, ...props } = listProps;
+  const { source, columns, selectable, selection, reloads, rowAction, onForbidden, ...props } = listProps;
   const [page, setPage] = useState({ page: 1, pageSize: 15 });
   const { refresh } = usePermissions();
   const path = `/api/tenant/onboarding/integration/views/${source}?${pageQuery(page)}`;
@@ -35,6 +37,11 @@ export function IntegrationList<T extends object>(listProps: ListProps<T>) {
     // 快速切回相同 URL 时也开启新代次，不能沿用上次完成的结果。
     refreshList();
   };
+  const [seen, setSeen] = useState(reloads);
+  if (seen !== reloads) {
+    setSeen(reloads);
+    refreshList();
+  }
   const lastPage = data?.total === undefined ? page.page : Math.max(1, Math.ceil(data.total / page.pageSize));
   const correcting = page.page > lastPage;
   useEffect(() => {
