@@ -19,11 +19,16 @@ const START_LIMIT = 100;
 // 模块级：切走视图再回来，结果未知的发起仍锁定。
 const store = createFormStore();
 // 迟到落定的认领者（useLanding）：返回是否接手。
-const late = new Set<(state: Submission) => boolean>();
+const late = new Set<(state: Submission, receipts?: Receipt[]) => boolean>();
 /** 命令类型取它自己的请求值：批量带 targets，单个带 staffId；别页恢复来的没有请求值，类型不明。 */
 function kind(values: Values) {
   if (Array.isArray(values.targets)) return 'batch';
   if ('staffId' in values) return 'single';
+}
+/** 命令涉及的周期：批量取 targets，单个取 staffId（即所选周期）。 */
+function targetsOf(values: Values): string[] {
+  if (Array.isArray(values.targets)) return (values.targets as { id: string }[]).map((target) => target.id);
+  return typeof values.staffId === 'string' ? [values.staffId] : [];
 }
 
 /** GET /views/not-started 的行（NOT_STARTED_ROW 投影）；revision 是员工版本，只在可批量发起时返回。 */
@@ -87,6 +92,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const ids = rows.map((row) => row.cycleId);
   const form = useBatchCommand(plans, ids, store);
   const [receipts, setReceipts] = useState<Receipt[]>();
+  const parsed = useRef<Receipt[]>(undefined);
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
   // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员。
   const [settled, setSettled] = useState<Submission>();
@@ -103,7 +109,8 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   // 按命令实际落定的状态（submit / recoverResult 的返回值）判断，不读本入口的空条目（r1 P2-3）。
   // 发起或回查被拒 403 / 404：弹窗留着提示，不静默关窗，但清掉人员、不能再提交；回查被拒时命令锁照旧（F-120）。
   // 完成或被拒都按当前授权重读列表与计数并清空勾选（DEC-1278 撤权清屏）；返回值即要不要清屏重读。
-  const end = (state?: Submission) => {
+  const end = (state?: Submission, handed?: Receipt[]) => {
+    if (handed) setReceipts(handed);
     const error = state?.status === 'rejected' ? state.error : state?.readError;
     const denied = error instanceof ApiError && [403, 404].includes(error.status);
     // 回查确认的是另一条命令（未执行 / 失败）：提示照原命令的终态给出，旧选择作废，须重新核对后显式发起（r2 P2-3b）。
@@ -114,11 +121,12 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     if (denied) setGone(true);
     return state?.status === 'done' || foreign || denied;
   };
-  const settle = useLanding(form, end, done);
+  const settle = useLanding(form, ids, end, done);
   const send = async (command: Command<Values>) => {
     const path = props.batch ? `${plans}/start-batch` : plans;
     const raw = await api.request<unknown>(path, { method: 'POST', command });
-    setReceipts(props.batch ? batch(raw, ids) : single(raw, command, ids[0]!));
+    parsed.current = props.batch ? batch(raw, ids) : single(raw, command, ids[0]!);
+    setReceipts(parsed.current);
     return { id: command.id };
   };
   const submit = async () => {
@@ -129,7 +137,9 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       if (form.status === 'rejected' || form.status === 'done') form.clear();
       const targets = rows.map((row) => ({ id: row.cycleId, revision: row.revision! }));
       const values: Values = props.batch ? { targets } : { staffId: ids[0]! };
-      settle(await form.submit({ values, baseline: {}, editableFields: Object.keys(values), revision: 0, send }));
+      parsed.current = undefined;
+      const state = await form.submit({ values, baseline: {}, editableFields: Object.keys(values), revision: 0, send });
+      settle(state, parsed.current);
     } finally {
       sendingNow.current = false;
       setSending(false);
@@ -159,17 +169,22 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
       {gone && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
-      {settled && !receipts && <Settled state={settled} />}
+      {settled && !receipts && <Settled state={settled} shown={form.state} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
 }
 
 /**
- * 迟到落定（r3 P2-7）：发出命令的弹窗随换视图卸载后，结果按命令 ID 交给重开后锁在同一条命令上的弹窗，
+ * 迟到落定（r3 P2-7）：发出命令的弹窗随换视图卸载后，结果交给重开后锁在同一条命令上、或勾选里含该命令人员的弹窗，
  * 由它显示终态并清屏；没有这样的弹窗时只按落定状态清屏重读。end 处理本弹窗的显示，返回要不要清屏重读。
  */
-function useLanding(form: ReturnType<typeof useBatchCommand>, end: (state?: Submission) => boolean, done: () => void) {
+function useLanding(
+  form: ReturnType<typeof useBatchCommand>,
+  ids: readonly string[],
+  end: (state?: Submission, receipts?: Receipt[]) => boolean,
+  done: () => void,
+) {
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -181,23 +196,30 @@ function useLanding(form: ReturnType<typeof useBatchCommand>, end: (state?: Subm
   if (inflight && inflight !== held) setHeld(inflight);
   // 不写依赖：end、done 每次渲染都是新的，认领者随渲染换成最新的那份（卸载时清掉）。
   useEffect(() => {
-    if (!held) return;
-    const take = (state: Submission) => {
-      if (state.command?.id !== held) return false;
-      if (end(state)) done();
+    const take = (state: Submission, receipts?: Receipt[]) => {
+      const targets = targetsOf(state.values);
+      const mine = !!held && state.command?.id === held;
+      // 内核只认重开勾选里第一条占槽命令：落定命令涉及本弹窗的人员，同样作废这次选择（r4 P2-7a）。
+      if (!mine && !targets.some((id) => ids.includes(id))) return false;
+      // 同一命令、同一目标集合才转交直接响应的逐条回执（r4 P2-7b）；只取得查询摘要时仍用摘要文案。
+      const same = mine && targets.length === ids.length && targets.every((id) => ids.includes(id));
+      if (end(state, same ? receipts : undefined)) done();
       return true;
     };
     late.add(take);
     return () => void late.delete(take);
   });
-  return (state?: Submission) => {
-    const taken = !live.current && !!state && [...late].some((take) => take(state));
+  return (state?: Submission, receipts?: Receipt[]) => {
+    const taken = !live.current && !!state && [...late].some((take) => take(state, receipts));
     if (!taken && end(state)) done();
   };
 }
 
 /** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。 */
-function Settled({ state }: { state: Submission }) {
+function Settled({ state, shown }: { state: Submission; shown?: Submission }) {
+  // 落定的拒绝正是内核当前状态时（单个甲与批量 [甲] 共用条目），CommandStatus 已提示，不重复出（r4 P2-8）。
+  if (state.status === 'rejected' && shown?.status === 'rejected' && shown.command?.id === state.command?.id)
+    return null;
   if (state.status === 'rejected') return <p role="alert">{rejectionMessage(state.error)}</p>;
   return <p role="status">{Array.isArray(state.values.targets) ? s.batchSettled : s.confirmed}</p>;
 }
