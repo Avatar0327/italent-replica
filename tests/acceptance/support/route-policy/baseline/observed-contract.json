@@ -10134,6 +10134,41 @@
         ]
       }
     },
+    "GET /api/tenant/offers/campus-candidates": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "offers",
+      "primitives": {
+        "button": [
+          "button()"
+        ],
+        "fieldsOut": [
+          "trimModuleResponse"
+        ],
+        "object": [
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:create"
+        ],
+        "scope": [
+          "resolveModuleScope",
+          "scopeSql"
+        ]
+      }
+    },
     "GET /api/tenant/offers/dictionaries/:kind": {
       "edge": {
         "anonymous": {
