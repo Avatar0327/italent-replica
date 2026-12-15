@@ -21,6 +21,7 @@ import { notifyMessage } from '../approval/notifications.js';
 import { lockOrganizationSettings } from '../org/locks.js';
 import { createPermissionAuthorizer } from '../permission/authorizer.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
+import { monitoredSlot, type JobMonitor } from './slot-monitor.js';
 import {
   profileFormatErrors,
   profilePatch,
@@ -553,7 +554,13 @@ export async function purgeExpiredExitImports(db: Db, tenantId: string): Promise
  */
 export function startExitImportScheduler(
   db: Db,
-  options: { clock: () => Date; onError: (error: unknown) => void; intervalMs: number; authorize?: Authorizer },
+  options: {
+    clock: () => Date;
+    onError: (error: unknown) => void;
+    intervalMs: number;
+    authorize?: Authorizer;
+    monitor?: JobMonitor;
+  },
 ) {
   const state = stateOf(db);
   state.clock = options.clock;
@@ -563,12 +570,12 @@ export function startExitImportScheduler(
   const timer = setInterval(
     () => {
       if (running) return;
-      running = (async () => {
+      running = monitoredSlot(db, options.monitor, 'employment.exit-import', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
-          await drainExitImports(db, tenant.id).catch(options.onError);
-          await purgeExpiredExitImports(db, tenant.id).catch(options.onError);
+          await drainExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
+          await purgeExpiredExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
         }
-      })()
+      })
         .catch(options.onError)
         .finally(() => {
           running = null;

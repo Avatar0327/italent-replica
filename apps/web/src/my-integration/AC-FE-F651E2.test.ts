@@ -19,7 +19,7 @@ const session: Session = {
 };
 const object = 'TenantBase.OnboardingIntegration';
 const root$ = '/api/tenant/onboarding/my/integration';
-const ids = Array.from({ length: 25 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
+const ids = Array.from({ length: 37 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
 const button = { buttonCode: 'BE16.IntegrationComplete', level: 'detail' };
 const full = { update: true, editable: ['formValues'], buttons: [button] };
 const formFields = [
@@ -37,7 +37,7 @@ const taskOf = (id: string) => ({
 });
 const delegated = (id: string) => ({ ...taskOf(id), formFields, formValues: null });
 type Call = { method: string; url: string; headers: Headers; body?: string };
-type Reply = Response | object | (() => Response | object | Promise<Response | object>);
+type Reply = Response | object | ((url: string) => Response | object | Promise<Response | object>);
 let root: Root | undefined;
 // 对象权限请求的排队应答：用于延迟或让某次权限复核失败；为空时按 grant 即时应答。
 const objectReplies: ((grant: () => Response) => Promise<Response> | Response)[] = [];
@@ -54,12 +54,18 @@ const deferred = () => {
 const host = document.createElement('div');
 
 // 恢复槽由模块级存储持有（关闭重开仍锁定），各用例用不同任务 ID 互不影响。
-async function visit(grant: typeof full, id: string, detail: Reply[], complete: Reply[] = [], results: Reply[] = []) {
+async function visit(
+  grant: typeof full,
+  id: string | string[],
+  detail: Reply[],
+  complete: Reply[] = [],
+  results: Reply[] = [],
+) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   const calls: Call[] = [];
   const checks: string[] = [];
-  const lists: object[] = [{ items: [], todos: [taskOf(id)] }];
+  const lists: object[] = [{ items: [], todos: [id].flat().map(taskOf) }];
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     if (url.endsWith('/permission/me/snapshot')) {
       const apps = [{ app: 'transfer', visible: true, entryObjects: [object] }];
@@ -86,7 +92,7 @@ async function visit(grant: typeof full, id: string, detail: Reply[], complete: 
           ? detail
           : lists;
     const next = queue.length > 1 ? queue.shift() : queue[0];
-    const value = await (typeof next === 'function' ? next() : next);
+    const value = await (typeof next === 'function' ? next(url) : next);
     return value instanceof Response ? value : Response.json(value ?? { items: [], todos: [] });
   });
   document.body.append(host);
@@ -111,10 +117,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-async function click(label: string) {
+async function click(label: string, nth = 0) {
   await act(async () => {
     const all = [...document.body.querySelectorAll<HTMLElement>('button,[role="tab"]')];
-    all.find((el) => el.textContent?.replace(/\s/g, '') === label)!.click();
+    all.filter((el) => el.textContent?.replace(/\s/g, '') === label)[nth]!.click();
   });
   await settle();
 }
@@ -148,6 +154,12 @@ const succeeded = (commandId: string, id: string) => ({
   httpStatus: 200,
   completedAt: '2026-12-13T02:00:00.000Z',
 });
+// 多任务用例：详情、办理、回查按 URL 里的任务 ID 各自排队
+const routed = (queues: Record<string, Reply[]>) => (url: string) => {
+  const queue = Object.entries(queues).find(([id]) => url.includes(id))![1];
+  const next = queue.length > 1 ? queue.shift() : queue[0];
+  return typeof next === 'function' ? next(url) : (next ?? {});
+};
 const notExecuted = (commandId: string) => ({
   ...succeeded(commandId, ''),
   status: 'not_executed',
@@ -155,6 +167,7 @@ const notExecuted = (commandId: string) => ({
   revision: null,
   httpStatus: 503,
 });
+const failed = (commandId: string) => ({ ...notExecuted(commandId), status: 'failed', httpStatus: 422 });
 
 it('办理人打开任务详情填写表单提交：带命令 ID 与版本，只提交表单值，成功后回读待办并关闭', async () => {
   const id = ids[0]!;
@@ -518,4 +531,165 @@ it('P2-B 同版本回查：重开时详情先到、权限复核稍后成功，�
   await click('提交');
   expect(posts(calls)).toHaveLength(2);
   expect(JSON.parse(posts(calls)[1]!.body!)).toEqual({ values: { note: '合成改正意见' } });
+});
+
+it('P2-B① 重开详情加载中原命令回执先到：未执行 / 失败结论不丢，详情返回后显示真实值与提示，不显示提交', async () => {
+  const actual = { note: '合成实际办理值' };
+  for (const [verdict, notice, id] of [
+    [notExecuted, kernel.resultNotExecuted, ids[25]!],
+    [failed, kernel.resultFailed, ids[26]!],
+  ] as const) {
+    const done = { ...delegated(id), status: 'completed', revision: 4, formValues: actual };
+    const answer = deferred();
+    const reading = deferred();
+    let key = '';
+    const result = () => answer.gate.then(() => verdict(key));
+    const detail = [delegated(id), done, () => reading.gate.then(() => done)];
+    const { calls } = await visit(full, id, detail, [lost], [result]);
+    await click('详情');
+    await type('合成未执行输入');
+    await click('提交');
+    key = posts(calls)[0]!.headers.get('idempotency-key')!;
+    await click(ui.cancel);
+    await click('详情');
+    await click(kernel.query);
+    await click(ui.cancel);
+    await click('详情');
+    await answer.release();
+    await reading.release();
+    expect(drawer()).toContain(notice);
+    expect(draft()).toBe('合成实际办理值');
+    expect(hasButton('提交')).toBe(false);
+    expect(posts(calls)).toHaveLength(1);
+    await leave();
+  }
+});
+
+it('P2-B② 任务 A 已关闭、回查成功：刷新一次待办，不关闭正在填写的任务 B、不丢输入、不发额外提交', async () => {
+  const [a, b] = [ids[27]!, ids[28]!];
+  const done = { ...delegated(a), status: 'completed', revision: 4, formValues: { note: '合成' } };
+  const answer = deferred();
+  let key = '';
+  const detail = routed({ [a]: [delegated(a), done], [b]: [delegated(b)] });
+  const result = () => answer.gate.then(() => succeeded(key, a));
+  const { calls, lists } = await visit(full, [a, b], [detail], [lost], [result]);
+  await click('详情');
+  await type('合成A意见');
+  await click('提交');
+  key = posts(calls)[0]!.headers.get('idempotency-key')!;
+  await click(ui.cancel);
+  await click('详情');
+  await click(kernel.query);
+  await click(ui.cancel);
+  lists[0] = { items: [], todos: [{ ...taskOf(a), status: 'completed' }, taskOf(b)] };
+  await click('详情', 1);
+  await type('合成B未保存输入');
+  const before = listReads(calls);
+  await answer.release();
+  expect(document.body.querySelector('.integration-task')).toBeTruthy();
+  expect(draft()).toBe('合成B未保存输入');
+  expect(listReads(calls) - before).toBe(1);
+  expect(posts(calls)).toHaveLength(1);
+});
+
+it('P2-B③ 权限快照刷新后重开、对象权限明细迟到：同版本未执行后立即保留本人输入；真实撤权仍不显示提交', async () => {
+  for (const [revoke, a, b] of [
+    [false, ids[29]!, ids[30]!],
+    [true, ids[31]!, ids[32]!],
+  ] as const) {
+    const grant = { ...full };
+    let key = '';
+    const detail = routed({ [a]: [delegated(a)], [b]: [delegated(b)] });
+    const complete = routed({ [a]: [lost], [b]: [refused(403)] });
+    const { calls } = await visit(grant, [a, b], [detail], [complete], [() => notExecuted(key)]);
+    await click('详情');
+    await type('合成输入A');
+    await click('提交');
+    key = posts(calls)[0]!.headers.get('idempotency-key')!;
+    await click(kernel.original);
+    await click(ui.cancel);
+    await click('详情', 1);
+    await type('合成B输入');
+    await click('提交');
+    expect(drawer()).toContain(ui.denied);
+    const check = deferred();
+    objectReplies.length = 0;
+    for (let n = 0; n < 4; n++) objectReplies.push((reply) => check.gate.then(reply));
+    // 重新验权刷新权限快照：整页重挂回到“我的计划”，回办理人待办重开 A
+    await click(ui.retry);
+    await click('办理人待办');
+    await click('详情');
+    if (revoke) grant.update = false;
+    await check.release();
+    await click(kernel.query);
+    expect(text()).toContain(kernel.resultNotExecuted);
+    if (!revoke) expect(draft()).toBe('合成输入A');
+    expect(hasButton('提交')).toBe(!revoke);
+    expect(posts(calls)).toHaveLength(2);
+    await leave();
+  }
+});
+
+it('P2-1 成功回执先到、重开的详情随后 503 或加载中被关闭：仍刷新一次待办、已完成任务移出待办，不发额外提交', async () => {
+  for (const [shut, id] of [
+    [false, ids[33]!],
+    [true, ids[34]!],
+  ] as const) {
+    const done = { ...delegated(id), status: 'completed', revision: 4, formValues: { note: '合成' } };
+    const answer = deferred();
+    const reading = deferred();
+    let key = '';
+    const result = () => answer.gate.then(() => succeeded(key, id));
+    const detail = [delegated(id), done, () => reading.gate.then(() => (shut ? done : lost()))];
+    const { calls, lists } = await visit(full, id, detail, [lost], [result]);
+    await click('详情');
+    await type('合成意见');
+    await click('提交');
+    key = posts(calls)[0]!.headers.get('idempotency-key')!;
+    await click(ui.cancel);
+    await click('详情');
+    await click(kernel.query);
+    await click(ui.cancel);
+    await click('详情');
+    lists[0] = { items: [], todos: [] };
+    const before = listReads(calls);
+    await answer.release();
+    // 用户在详情加载中关闭抽屉（成功回执若已关掉详情则无需再关）
+    if (shut) await act(async () => document.body.querySelector<HTMLElement>('.ant-drawer-close')?.click());
+    await reading.release();
+    expect(listReads(calls) - before).toBe(1);
+    expect(posts(calls)).toHaveLength(1);
+    expect(text()).not.toContain('合成任务');
+    await leave();
+  }
+});
+
+it('P2-2 A 回查成功后待办回读临时 503、点“重新加载”成功：正在填写的 B 抽屉与输入都在，不发额外提交', async () => {
+  const [a, b] = [ids[35]!, ids[36]!];
+  const done = { ...delegated(a), status: 'completed', revision: 4, formValues: { note: '合成' } };
+  const answer = deferred();
+  let key = '';
+  const detail = routed({ [a]: [delegated(a), done], [b]: [delegated(b)] });
+  const result = () => answer.gate.then(() => succeeded(key, a));
+  const { calls, lists } = await visit(full, [a, b], [detail], [lost], [result]);
+  await click('详情');
+  await type('合成A意见');
+  await click('提交');
+  key = posts(calls)[0]!.headers.get('idempotency-key')!;
+  await click(ui.cancel);
+  await click('详情');
+  await click(kernel.query);
+  await click(ui.cancel);
+  await click('详情', 1);
+  await type('合成B未保存输入');
+  lists.splice(0, lists.length, lost, { items: [], todos: [taskOf(b)] });
+  const before = listReads(calls);
+  await answer.release();
+  expect(hasButton(ui.retry)).toBe(true);
+  expect(draft()).toBe('合成B未保存输入');
+  await click(ui.retry);
+  expect(hasButton(ui.retry)).toBe(false);
+  expect(draft()).toBe('合成B未保存输入');
+  expect(listReads(calls) - before).toBe(2);
+  expect(posts(calls)).toHaveLength(1);
 });
