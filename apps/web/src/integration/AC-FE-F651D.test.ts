@@ -640,6 +640,7 @@ it('AC-FE-F651D 分批同步第 2 批结果未知：停在第 2 批并锁定，�
     ],
     [initiated]: [list(row(planO)), list(row(planO)), list(row(planO))],
   });
+  const failed = vi.spyOn(message, 'error');
   await openPlan();
   await press('同步任务文本');
   const [, unknown] = syncs(sent, planO);
@@ -651,9 +652,83 @@ it('AC-FE-F651D 分批同步第 2 批结果未知：停在第 2 批并锁定，�
   await press(kernel.query);
   expect(syncs(sent, planO)).toHaveLength(2);
   expect(drawer()).toContain(progress(200, 1));
+  expect(failed).not.toHaveBeenCalled();
   await press('同步任务文本');
   const third = syncs(sent, planO)[2];
   expect(ids(third)).toEqual([uuid(1200)]);
   expect(third).toMatchObject({ ifMatch: '5' });
   expect(drawer()).not.toContain(progress(200, 1));
 });
+
+// 审查 r2b P2-4：丢响应的那批经查询确认后先计入进度，再按本轮剩余任务判断是否完成（首批 / 末批都不能误判）。
+for (const [id, n, lost, reopen] of [
+  [uuid(24), 101, 0, false],
+  [uuid(25), 101, 0, true],
+  [uuid(26), 101, 1, false],
+  [uuid(27), 201, 2, false],
+  [uuid(28), 100, 0, false],
+] as const)
+  it(`AC-FE-F651D ${n} 条第 ${lost + 1} 批响应丢失${reopen ? '、关闭重开后' : ''}查询确认：不重复提交，成功只提示一次、不报错`, async () => {
+    const rest = n - 100 * (lost + 1);
+    const sent = await openPage({
+      [`/plans/${id}`]: [3, ...(reopen ? [4 + lost] : []), 4 + lost, 5 + lost].map((rev) =>
+        Response.json(many(id, n, rev)),
+      ),
+      [`/plans/${id}/sync-task-text`]: [
+        ...Array.from({ length: lost }, (_, index) => receipt(id, 4 + index)),
+        () => Promise.reject(new TypeError('合成断网')),
+        receipt(id, 5 + lost),
+      ],
+      [initiated]: [1, 2, 3, 4].map(() => list(row(id))),
+    });
+    const [done, failed] = [vi.spyOn(message, 'success'), vi.spyOn(message, 'error')];
+    await openPlan();
+    await press('同步任务文本');
+    expect(syncs(sent, id)).toHaveLength(lost + 1);
+    if (reopen) await close();
+    if (reopen) await openPlan();
+    succeeded(sent, syncs(sent, id)[lost]!.key!, id, 4 + lost);
+    await press(kernel.query);
+    expect(done).toHaveBeenCalledTimes(rest > 0 ? 0 : 1);
+    if (rest > 0) {
+      expect(drawer()).toContain(progress(100 * (lost + 1), rest));
+      await press('同步任务文本');
+      expect(syncs(sent, id).at(-1)).toMatchObject({ ifMatch: String(4 + lost) });
+    }
+    expect(syncs(sent, id).flatMap(ids)).toEqual(many(id, n).tasks.map((each) => each.id));
+    expect(done.mock.calls).toEqual([[m.actionDone.syncTaskText]]);
+    expect(failed).not.toHaveBeenCalled();
+    expect(drawer()).not.toContain('分批同步未完成');
+  });
+
+// 审查 r2b P2（催办）：任务已完成、不再可催办，未确认的催办仍按原命令查询；不恢复该任务的催办按钮，也不重发。
+for (const [id, mail, other, reopen] of [
+  [uuid(30), uuid(32), uuid(34), true],
+  [uuid(31), uuid(33), uuid(35), false],
+] as const)
+  it(`AC-FE-F651D 催办结果未知后任务已完成，${reopen ? '关闭重开' : '点「回查原单」'}：仍给「查询结果」，只查原命令不重发`, async () => {
+    const tasks = (status: string) => [
+      task(mail, '合成开通邮箱', status, 2, status === 'open' ? ['remind'] : []),
+      task(other, '合成首月面谈', 'open', 1, ['remind']),
+    ];
+    const sent = await openPage({
+      [`/plans/${id}`]: ['open', 'completed', 'completed'].map((each) =>
+        Response.json(detail({ id, tasks: tasks(each) })),
+      ),
+      [`/tasks/${mail}/remind`]: [() => Promise.reject(new TypeError('合成断网'))],
+      [initiated]: [1, 2, 3].map(() => list(row(id))),
+    });
+    await openPlan();
+    await press('催办');
+    expect(buttons(kernel.query)).toHaveLength(1);
+    if (reopen) await close();
+    await (reopen ? openPlan() : press(kernel.original));
+    expect(buttons('催办')).toHaveLength(1);
+    expect(buttons(kernel.query)).toHaveLength(1);
+    const [command] = posts(sent);
+    succeeded(sent, command!.key!, mail, 2);
+    await press(kernel.query);
+    expect(sent.map((each) => each.path)).toContain(`/api/tenant/commands/${command!.key}/result`);
+    expect(posts(sent)).toEqual([expect.objectContaining({ path: `/tasks/${mail}/remind` })]);
+    expect(buttons(kernel.query)).toHaveLength(0);
+  });
