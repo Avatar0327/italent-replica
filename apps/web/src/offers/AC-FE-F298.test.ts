@@ -537,6 +537,31 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).not.toContain(ui.denied);
       expect(writes()).toHaveLength(1);
     });
+    // P2-7：迟到结果触发的列表重读失败（可恢复）时，新建草稿不随列表错误卸载，重新加载后仍在。
+    it.each(['迟到成功', '迟到确认 403'])('编辑回查%s后列表重读 503：新建草稿保留，重新加载后仍在', async (mode) => {
+      author();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成甲修改');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成甲修改' });
+      await cancel();
+      const late = deferred();
+      await click('查询结果');
+      await openCreate('新建实习生');
+      await fill('name', '合成新建草稿');
+      row.revision = 8;
+      response = async () => problem(503, 'UNAVAILABLE');
+      const denied = summary(null, 0, { status: 'failed', httpStatus: 403, revision: null });
+      await late(mode === '迟到成功' ? summary(row.id, 8) : denied);
+      await vi.waitFor(() => expect(allText()).toContain(ui.failed));
+      expect(input('name')?.value).toBe('合成新建草稿');
+      response = async () => Response.json(listFixture([row]));
+      await click(ui.retry);
+      await vi.waitFor(() => expect(allText()).not.toContain(ui.failed));
+      expect(input('name')?.value).toBe('合成新建草稿');
+      expect(writes()).toHaveLength(1);
+    });
     it('新建回查挂起时关闭，再编辑另一单：原新建回查确认 403 不清编辑草稿', async () => {
       author();
       await render();
