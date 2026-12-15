@@ -1,6 +1,6 @@
 import { OFFER_FIELDS } from '@italent/domain';
 import { Input, InputNumber, Radio, message } from 'antd';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { RefSelect, refPaths as refs } from '../contracts/references.js';
 import { FormOverlay } from '../foundation/FormOverlay.js';
 import { ApiError, type ApiClient } from '../foundation/client.js';
@@ -28,7 +28,11 @@ const labels: Record<string, string> = {
   ...Object.fromEntries(detailSections.flatMap((s) => s.fields.map((l) => [fieldOf(l), l]))),
   ...editLabels,
 };
-const paths: Record<string, string> = { ...refPaths, hrbpId: refs.employeeId, contractCompanyId: refs.companyId };
+export const offerRefPaths: Record<string, string> = {
+  ...refPaths,
+  hrbpId: refs.employeeId,
+  contractCompanyId: refs.companyId,
+};
 
 export function useOfferAccess() {
   const p = usePermissions(object);
@@ -46,7 +50,7 @@ function control(name: string) {
     const options = Object.entries(readEnums.hasProbation!).map(([key, label]) => ({ value: key === 'true', label }));
     return <Radio.Group options={options} />;
   }
-  if (paths[name]) return <RefSelect path={paths[name]} ariaLabel={labels[name]} />;
+  if (offerRefPaths[name]) return <RefSelect path={offerRefPaths[name]} ariaLabel={labels[name]} />;
   if (/Months$|^salary|Base$/.test(name)) return <InputNumber min={0} />;
   return <Input type={name.endsWith('Date') ? 'date' : 'text'} />;
 }
@@ -95,7 +99,7 @@ function usePending() {
   };
 }
 
-export function useOfferEditor(refresh: () => void) {
+export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
   const [target, setTarget] = useState<Target>();
   const [denied, deny] = useState(false);
   const pending = usePending();
@@ -114,19 +118,23 @@ export function useOfferEditor(refresh: () => void) {
     refresh();
   };
   const open = (next: Target) => {
-    const instance = { ...next };
-    live.current = instance;
+    const instance = (live.current = { ...next });
     refused.current = undefined;
     // 重开即在表单里看到该单当前命令的状态，旧的列表结果不再显示（之后的新命令有自己的结果）。
     pending.forget(next.id);
     setTarget(instance);
   };
-  const reset = () => {
+  // 同一 ID 重开时不能让上一份详情成为初始值；列表明确拒权 / 登录失效时只作废表单、不刷新列表（r4 P2-7①），
+  // 但同整页无权一样按最新命令留列表查询入口：单子可能已进审批、行上没有编辑按钮（DEC-1308，r5 P2-7③）。
+  const dismiss = (kept?: boolean) => {
+    if (kept && current.current) pending.track(current.current.id, true, refused.current);
     live.current = undefined;
     setTarget(undefined);
-    deny(false);
-    // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
     detail.refresh();
+  };
+  const reset = (kept?: boolean) => {
+    dismiss(kept);
+    deny(false);
     reload();
   };
   const bind = (instance?: Target) => ({
@@ -143,6 +151,7 @@ export function useOfferEditor(refresh: () => void) {
     issue(command: string) {
       if (live.current === instance) refused.current = command;
     },
+    notice,
   });
   // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
   // 失权后移出 A 的列表待确认条：读回 404 时内核仍钉着该命令（不能 clear），但用户已无权回查这张单。
@@ -159,9 +168,7 @@ export function useOfferEditor(refresh: () => void) {
         if (opened) setLost((ids) => [...ids, id]);
         else reload();
       },
-      done() {
-        if (!current.current) reload();
-      },
+      done: () => void (current.current || reload()),
       settle: (state: Settled) => pending.store(id, commandId, state),
     };
   };
@@ -170,12 +177,9 @@ export function useOfferEditor(refresh: () => void) {
   // 恢复时重取权限被明确拒绝（失去对象编辑权）同样清屏，不只收起表单。
   const invalid = target && row && (!matches(row, target) || !update);
   // 整页无权刷新（DEC-1308）：淘汰同单旧结果，列表按最新命令保留查询入口，不看编辑操作；内核锁定不动。
-  const leave = () => {
-    if (current.current) pending.track(current.current.id, true, refused.current);
-    reset();
-  };
+  const leave = () => reset(true);
   const blocked = (denied || invalid || !!detail.error) && (
-    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={leave} retry={reset} />
+    <PageState kind={detail.error ? errorKind(detail.error) : 'forbidden'} refresh={leave} retry={() => reset()} />
   );
   const form =
     target &&
@@ -184,7 +188,9 @@ export function useOfferEditor(refresh: () => void) {
   const results = pending
     .entries(target?.id)
     .map(({ id, settled }) => <PendingResult key={id} id={id} claim={claim} settled={settled} />);
-  return { open, blocked, form, pending: results, lost };
+  // 列表上打开新建抽屉也是另开一个实例（F-650a2 P2-4，由 useOfferCreator 调用）。
+  const handOff = () => (live.current = {});
+  return { open, blocked, form, pending: results, lost, handOff, dismiss: () => dismiss(true) };
 }
 
 const without = <T,>(all: Record<string, T>, id: string) =>
@@ -215,8 +221,9 @@ type Props = {
   close(unknown?: boolean, command?: string): void;
   deny(command?: string): void;
   issue(command: string): void;
+  notice?: ReactNode;
 };
-function OfferEditor({ target, row, close, deny, issue }: Props) {
+function OfferEditor({ target, row, close, deny, issue, notice }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
   const api = useApiClient();
@@ -272,6 +279,7 @@ function OfferEditor({ target, row, close, deny, issue }: Props) {
       title={title}
       groups={[{ title, fields }]}
       submission={{ ...cmd.form, queryResult }}
+      notice={notice}
       initialValues={{ ...row, syncPendingEntry: false }}
       onClose={() => close(cmd.form.status === 'unknown', sent.current)}
       onSubmit={(values) =>
