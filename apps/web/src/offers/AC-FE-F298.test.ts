@@ -562,6 +562,88 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(input('name')?.value).toBe('合成新建草稿');
       expect(writes()).toHaveLength(1);
     });
+    // r4 P2-7①：列表明确拒权 / 登录失效后表单作废，重新加载期间与再遇 503 时都不恢复旧表单。
+    async function retryInto503() {
+      let fail!: () => void;
+      response = () => new Promise<Response>((resolve) => (fail = () => resolve(problem(503, 'UNAVAILABLE'))));
+      await click(ui.retry);
+      expect(input('name')).toBeNull();
+      await act(async () => fail());
+      await vi.waitFor(() => expect(allText()).toContain(ui.failed));
+      expect(input('name')).toBeNull();
+      expect(writes()).toHaveLength(1);
+    }
+    it.each([
+      [403, 'FORBIDDEN'],
+      [401, 'UNAUTHENTICATED'],
+    ])('编辑回查迟到成功后列表 %s，重新加载遇 503：新建草稿不再出现', async (status, code) => {
+      author();
+      await render();
+      await click('Offer编辑');
+      await fill('name', '合成甲修改');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('PUT', '7', { name: '合成甲修改' });
+      await cancel();
+      const late = deferred();
+      await click('查询结果');
+      await openCreate('新建实习生');
+      await fill('name', '合成新建草稿');
+      row.revision = 8;
+      response = async () => problem(status, code);
+      await late(summary(row.id, 8));
+      await vi.waitFor(() => expect(input('name')).toBeNull());
+      await retryInto503();
+    });
+    it('新建回查迟到成功后列表 403，重新加载遇 503：编辑表单不再出现，重开时重读详情', async () => {
+      author();
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      const late = deferred();
+      await click('查询结果');
+      await cancel();
+      await click('Offer编辑');
+      await fill('name', '合成编辑草稿');
+      response = async () => problem(403, 'FORBIDDEN');
+      await late(summary(created, 1, { commandType: CREATE }));
+      await vi.waitFor(() => expect(input('name')).toBeNull());
+      const details = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/editing')).length;
+      const read = details();
+      await retryInto503();
+      response = async () => Response.json(listFixture([row]));
+      await click(ui.retry);
+      await click('Offer编辑');
+      await vi.waitFor(() => expect(details()).toBe(read + 1));
+    });
+    // r4 P2-3(c)：回查确认失败后连续纠错，直接被拒的新命令照样核部门，直到取消或保存成功；首次保存不读部门。
+    it('回查确认 400 后邮箱再被拒 400，部门缩小后修正邮箱：选有效部门前 POST 保持 2 次', async () => {
+      author();
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      const orgReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/organizations'));
+      const before = orgReads().length;
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      expect(orgReads()).toHaveLength(before);
+      vi.mocked(fetch).mockResolvedValueOnce(summary(null, 0, { ...failed400, revision: null, commandType: CREATE }));
+      await click('查询结果');
+      const base = vi.mocked(fetch).getMockImplementation()!;
+      const reject = async (url: RequestInfo | URL, init?: RequestInit) =>
+        init?.body ? problem(400, 'VALIDATION_FAILED') : base(url, init);
+      vi.mocked(fetch).mockImplementation(reject);
+      await fill('personalEmail', 'retry652@example.com');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      vi.mocked(fetch).mockImplementation(base);
+      departments = [{ id: 'd0000000-0000-4000-8000-000000000652', name: '合成部门乙' }];
+      await fill('personalEmail', personalEmail);
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
+      expect(writes()).toHaveLength(2);
+    });
     it('新建回查挂起时关闭，再编辑另一单：原新建回查确认 403 不清编辑草稿', async () => {
       author();
       await render();
