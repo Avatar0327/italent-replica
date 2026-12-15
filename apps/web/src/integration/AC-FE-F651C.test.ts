@@ -543,8 +543,9 @@ it.each([
   ['乙、甲，乙提交迟到 403', [1, 0], false],
   ['甲、乙，乙交叉查询迟到 403', [0, 1], true],
   ['乙、甲，乙交叉查询迟到 403', [1, 0], true],
+  ['甲、乙，乙提交迟到 404', [0, 1], false, 404],
 ])('AC-FE-F651C 重开勾选含多条未确认命令（%s）：乙不残留，甲的命令锁保留', async (...args) => {
-  const [, order, query] = args;
+  const [, order, query, status = 403] = args;
   let finish!: (response: Response) => void;
   const late = new Promise<Response>((resolve) => (finish = resolve));
   const replies: Record<string, Reply[]> = {
@@ -570,9 +571,13 @@ it.each([
   await openBatch(...order)();
   expect(dialog().textContent).toContain('合成新人2');
   await act(async () =>
-    finish(Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 })),
+    finish(Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status })),
   );
   expect(dialog().textContent).not.toMatch(/合成新人2|合成拒绝明细/);
+  // r5 P2-9：提交被拒只由落定提示出一次，不再叠加查询被拒的无权限提示。
+  const notes = [...dialog().querySelectorAll('[role="alert"]')].map((node) => node.textContent);
+  expect(notes.filter((text) => /暂无访问权限|页面或记录不存在/.test(text ?? ''))).toHaveLength(1);
+  if (status === 404) expect(dialog().textContent).not.toContain('暂无访问权限');
   expect(buttons(dialog())).not.toContain('确定');
   expect(buttons(dialog())).toContain('查询结果');
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
