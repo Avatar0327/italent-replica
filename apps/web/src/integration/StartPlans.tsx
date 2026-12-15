@@ -2,7 +2,7 @@
 // 按钮只看服务端行动作 availableActions（start / startBatch），前端不自判权限。两种发起都走 F-147 批量内核，
 // 恢复槽按任职周期钉在集合路径下：同一员工的单个与批量互锁，结果未知时关闭重开仍只读，不换命令 ID 重发。
 import { Button, Modal, Table, Tooltip, type TableColumnType } from 'antd';
-import { useRef, useState, type Key } from 'react';
+import { useEffect, useRef, useState, type Key } from 'react';
 import { ApiError, rejectionMessage, type Command } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
@@ -18,6 +18,13 @@ const s = m.start;
 const START_LIMIT = 100;
 // 模块级：切走视图再回来，结果未知的发起仍锁定。
 const store = createFormStore();
+// 迟到落定的认领者（useLanding）：返回是否接手。
+const late = new Set<(state: Submission) => boolean>();
+/** 命令类型取它自己的请求值：批量带 targets，单个带 staffId；别页恢复来的没有请求值，类型不明。 */
+function kind(values: Values) {
+  if (Array.isArray(values.targets)) return 'batch';
+  if ('staffId' in values) return 'single';
+}
 
 /** GET /views/not-started 的行（NOT_STARTED_ROW 投影）；revision 是员工版本，只在可批量发起时返回。 */
 export interface NotStarted {
@@ -95,18 +102,19 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   };
   // 按命令实际落定的状态（submit / recoverResult 的返回值）判断，不读本入口的空条目（r1 P2-3）。
   // 发起或回查被拒 403 / 404：弹窗留着提示，不静默关窗，但清掉人员、不能再提交；回查被拒时命令锁照旧（F-120）。
-  // 完成或被拒都按当前授权重读列表与计数并清空勾选（DEC-1278 撤权清屏）。
-  const settle = (state: Submission | undefined) => {
+  // 完成或被拒都按当前授权重读列表与计数并清空勾选（DEC-1278 撤权清屏）；返回值即要不要清屏重读。
+  const end = (state?: Submission) => {
     const error = state?.status === 'rejected' ? state.error : state?.readError;
     const denied = error instanceof ApiError && [403, 404].includes(error.status);
-    // 回查确认的是另一条命令（未执行 / 失败）：槽已放开，本入口的条目是空的，提示照原命令的终态给出，
-    // 旧选择作废，须重新核对后显式发起（r2 P2-3b）。本入口自己的被拒照旧保留输入，可改正重提。
-    const foreign = state?.status === 'rejected' && form.peek() !== state;
+    // 回查确认的是另一条命令（未执行 / 失败）：提示照原命令的终态给出，旧选择作废，须重新核对后显式发起（r2 P2-3b）。
+    // 单个甲与批量 [甲] 共用条目，还要核对原命令与本入口的类型（r3 P2-3b）。本入口自己的被拒照旧保留输入，可改正重提。
+    const here = props.batch ? 'batch' : 'single';
+    const foreign = state?.status === 'rejected' && (form.peek() !== state || kind(state.values) !== here);
     if (state?.status === 'done' || foreign) setSettled(state);
-    else if (!denied) return;
     if (denied) setGone(true);
-    done();
+    return state?.status === 'done' || foreign || denied;
   };
+  const settle = useLanding(form, end, done);
   const send = async (command: Command<Values>) => {
     const path = props.batch ? `${plans}/start-batch` : plans;
     const raw = await api.request<unknown>(path, { method: 'POST', command });
@@ -155,6 +163,37 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
+}
+
+/**
+ * 迟到落定（r3 P2-7）：发出命令的弹窗随换视图卸载后，结果按命令 ID 交给重开后锁在同一条命令上的弹窗，
+ * 由它显示终态并清屏；没有这样的弹窗时只按落定状态清屏重读。end 处理本弹窗的显示，返回要不要清屏重读。
+ */
+function useLanding(form: ReturnType<typeof useBatchCommand>, end: (state?: Submission) => boolean, done: () => void) {
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => void (live.current = false);
+  }, []);
+  // 本弹窗打开期间看到在途（提交或查询）的占槽命令就记下，迟到落定时由发出它的已卸载弹窗转交过来。
+  const inflight = form.busy || form.state?.reading ? form.state?.command?.id : undefined;
+  const [held, setHeld] = useState<string>();
+  if (inflight && inflight !== held) setHeld(inflight);
+  // 不写依赖：end、done 每次渲染都是新的，认领者随渲染换成最新的那份（卸载时清掉）。
+  useEffect(() => {
+    if (!held) return;
+    const take = (state: Submission) => {
+      if (state.command?.id !== held) return false;
+      if (end(state)) done();
+      return true;
+    };
+    late.add(take);
+    return () => void late.delete(take);
+  });
+  return (state?: Submission) => {
+    const taken = !live.current && !!state && [...late].some((take) => take(state));
+    if (!taken && end(state)) done();
+  };
 }
 
 /** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。 */
