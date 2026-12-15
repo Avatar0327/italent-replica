@@ -77,7 +77,7 @@ export async function runRetirementBatches(
   db: Db,
   meta: PlatformCommandMeta,
   input: { readonly tenantId?: string } = {},
-  options: { readonly clock?: () => Date } = {},
+  options: { readonly clock?: () => Date; readonly onTenantRun?: (run: RetirementTenantRun) => void } = {},
 ): Promise<{ runs: RetirementTenantRun[] }> {
   if (input.tenantId !== undefined && !isUuid(input.tenantId))
     throw new AppError('VALIDATION_FAILED', '租户标识必须是 UUID');
@@ -88,11 +88,15 @@ export async function runRetirementBatches(
   const now = clock();
   const runs: RetirementTenantRun[] = [];
   for await (const tenant of activeTenants(db, normalized.tenantId)) {
+    let tenantRun: RetirementTenantRun;
     try {
-      runs.push(await sweepTenant(db, meta, tenant, clock, now));
+      tenantRun = await sweepTenant(db, meta, tenant, clock, now);
     } catch (error) {
       throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
     }
+    runs.push(tenantRun);
+    // 本实例已确定的租户结果立刻交出：后序租户 / 平台枚举抛错、或同槽台账已被别的实例登记，都不能让它丢失
+    options.onTenantRun?.(tenantRun);
   }
   const result = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
@@ -406,12 +410,24 @@ export async function runRetirementSlot(
     onError,
     async (fail) => {
       try {
-        const result = await run(db, { actorUserId: null, commandId: `ret-rule:${slot}` }, {}, { clock });
-        for (const { tenantId, purposes } of result.runs)
-          for (const purpose of purposes)
-            if (purpose.aborted)
-              fail(codedError('RETIREMENT_BATCH_ABORTED'), tenantId); // 租约过期后续跑
-            else if (purpose.failed.length) fail(codedError('RETIREMENT_BATCH_FAILED'), tenantId);
+        // 同一租户的同一批次只报一次；与监控“每租户每槽只计一次”叠加，onError 也不重复回调
+        const seen = new Set<string>();
+        const report = ({ tenantId, purposes }: RetirementTenantRun) => {
+          for (const purpose of purposes) {
+            const code = purpose.aborted
+              ? 'RETIREMENT_BATCH_ABORTED'
+              : purpose.failed.length
+                ? 'RETIREMENT_BATCH_FAILED'
+                : null;
+            const key = `${tenantId}:${purpose.purpose}`;
+            if (!code || seen.has(key)) continue;
+            seen.add(key);
+            fail(codedError(code), tenantId); // 租约过期后续跑
+          }
+        };
+        const meta = { actorUserId: null, commandId: `ret-rule:${slot}` };
+        const result = await run(db, meta, {}, { clock, onTenantRun: report });
+        result.runs.forEach(report); // 补报回放 / 替身 run 返回的结果
       } catch (error) {
         fail(error);
         return 'partial';
