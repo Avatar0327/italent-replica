@@ -94,10 +94,11 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const [receipts, setReceipts] = useState<Receipt[]>();
   const parsed = useRef<Receipt[]>(undefined);
   // 只看本弹窗里落定的结果：上次关窗后才到的旧结果不挡这次发起（提交前由内核清掉）。
-  // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员，
-  // 值为被拒命令落定的状态：提交被拒（rejected）由 Settled 提示，回查被拒（unknown）才出无权限提示（r5 P2-9）。
+  // settled 记落定的命令（回查时可能是锁着这些槽的另一条命令）；gone 一经出现就不再显示人员、不能再提交。
+  // 提交被拒由 Settled 提示，回查被拒（unknown）才出无权限提示（r5 P2-9）；gone.denied 记本弹窗出现过回查被拒，
+  // 之后再落定的拒绝由 Settled 另外显示、不收起它，先后顺序不同结果一致（F-732）。
   const [settled, setSettled] = useState<Submission>();
-  const [gone, setGone] = useState<string>();
+  const [gone, setGone] = useState<{ denied: boolean }>();
   // 提交或结果查询在途不让关窗：回执与结局都只落在发出它的这个弹窗里，关了重开不会对不上（r1 P2-4、r2 P2-3a）。
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -113,14 +114,14 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
   const end = (state?: Submission, handed?: Receipt[]) => {
     if (handed) setReceipts(handed);
     const error = state?.status === 'rejected' ? state.error : state?.readError;
-    const denied = error instanceof ApiError && [403, 404].includes(error.status);
+    const refused = error instanceof ApiError && [403, 404].includes(error.status);
     // 回查确认的是另一条命令（未执行 / 失败）：提示照原命令的终态给出，旧选择作废，须重新核对后显式发起（r2 P2-3b）。
     // 单个甲与批量 [甲] 共用条目，还要核对原命令与本入口的类型（r3 P2-3b）。本入口自己的被拒照旧保留输入，可改正重提。
     const here = props.batch ? 'batch' : 'single';
     const foreign = state?.status === 'rejected' && (form.peek() !== state || kind(state.values) !== here);
     if (state?.status === 'done' || foreign) setSettled(state);
-    if (denied) setGone(state?.status);
-    return state?.status === 'done' || foreign || denied;
+    if (refused) setGone((was) => ({ denied: !!was?.denied || state?.status === 'unknown' }));
+    return state?.status === 'done' || foreign || refused;
   };
   const settle = useLanding(form, ids, end, done);
   const send = async (command: Command<Values>) => {
@@ -169,8 +170,8 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
         </p>
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
-      {gone === 'unknown' && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
-      {settled && !receipts && <Settled state={settled} shown={form.state} />}
+      {gone?.denied && form.status === 'unknown' && <p role="alert">{ui.denied}</p>}
+      {settled && !receipts && <Settled state={settled} shown={form.state} rows={rows} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
@@ -217,12 +218,24 @@ function useLanding(
 }
 
 /** 回查落定的结局；命令类型取它自己的请求值（批量带 targets），不看本弹窗是单个还是批量。 */
-function Settled({ state, shown }: { state: Submission; shown?: Submission }) {
+function Settled({ state, shown, rows }: { state: Submission; shown?: Submission; rows: readonly Startable[] }) {
   // 落定的拒绝正是内核当前状态时（单个甲与批量 [甲] 共用条目），CommandStatus 已提示，不重复出（r4 P2-8）。
   if (state.status === 'rejected' && shown?.status === 'rejected' && shown.command?.id === state.command?.id)
     return null;
   if (state.status === 'rejected') return <p role="alert">{rejectionMessage(state.error)}</p>;
-  return <p role="status">{Array.isArray(state.values.targets) ? s.batchSettled : s.confirmed}</p>;
+  return (
+    <p role="status">{Array.isArray(state.values.targets) ? s.batchSettled : confirmedText(state.values, rows)}</p>
+  );
+}
+/**
+ * 单个命令落定成功（F-733）：点名本弹窗人员里属于该命令目标的人，姓名或工号同 Receipts；不在本弹窗所选里的目标
+ * 只给匿名人数，不为取姓名另发请求。现有入口认领时目标总与勾选重叠，匿名分支是防御，按函数验。
+ */
+export function confirmedText(values: Values, rows: readonly NotStarted[]) {
+  const targets = targetsOf(values);
+  const named = rows.filter((row) => !!row.cycleId && targets.includes(row.cycleId));
+  const names = named.map((row) => row.employeeName ?? row.employeeCode).filter((name): name is string => !!name);
+  return s.confirmed(names, targets.length - named.length);
 }
 
 /** 逐条回执按所选人员排列；后端滤掉的目标（无权、已不可发起）只给匿名人数，不显示其姓名、工号。 */
