@@ -7,6 +7,7 @@ import { AppPages } from '../foundation/AppPages.js';
 import { ui } from '../foundation/messages.js';
 import { PermissionsProvider } from '../foundation/Permissions.js';
 import { SessionProvider, type Session } from '../foundation/Session.js';
+import { confirmedText } from './StartPlans.js';
 
 const session: Session = {
   tenantId: 'tenant',
@@ -226,7 +227,7 @@ it('AC-FE-F651C 结果未知：只读锁定，关闭重开仍锁定不另发命�
   await click('查询结果', dialog());
   expect(sent.map((item) => item.path)).toContain(`/api/tenant/commands/${id}/result`);
   expect(posts(sent)).toHaveLength(0);
-  expect(dialog().textContent).toContain('已确认发起成功');
+  expect(dialog().textContent).toContain('合成新人1已确认发起成功');
   expect(sent.filter((item) => item.path === '/views')).toHaveLength(1);
 });
 
@@ -315,7 +316,7 @@ it('AC-FE-F651C 批量结果未知后回查（全员失败 / 部分失败）：�
 });
 
 it.each([
-  ['单个转批量', openSingle, openBatch(0, 1), false, '已确认发起成功'],
+  ['单个转批量', openSingle, openBatch(0, 1), false, '合成新人1已确认发起成功'],
   ['批量转单个', openBatch(0, 1), openSingle, true, '批次已处理'],
   ['部分重叠批次', openBatch(0, 1), openBatch(0, 2), true, '批次已处理'],
 ])('AC-FE-F651C 交叉回查（%s）：按原命令落定，重读列表与计数、清空勾选，旧选择不能直接重提', async (...args) => {
@@ -429,7 +430,7 @@ it.each([
   const denied = Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 });
   await act(async () => finish(ok ? summary(key(sent), false) : denied));
   expect(buttons(dialog())).not.toContain('确定');
-  expect(dialog().textContent).toContain(ok ? '已确认发起成功' : '结果待确认');
+  expect(dialog().textContent).toContain(ok ? '合成新人1已确认发起成功' : '结果待确认');
   if (!ok) expect(dialog().textContent).not.toMatch(/合成新人|合成拒绝明细/);
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
   expect(posts(sent)).toHaveLength(1);
@@ -522,7 +523,7 @@ it.each([
   await act(async () => finish(ok ? success : denied));
   expect(buttons(dialog())).not.toContain('确定');
   // 提交迟到带直接响应，逐条回执随之转交（r4 P2-7b）；只有查询摘要时才用摘要文案。
-  if (ok) expect(dialog().textContent).toContain(query ? '已确认发起成功' : '合成新人1发起成功');
+  if (ok) expect(dialog().textContent).toContain(query ? '合成新人1已确认发起成功' : '合成新人1发起成功');
   else expect(dialog().textContent).not.toMatch(/合成新人|合成拒绝明细/);
   if (query && !ok) expect(dialog().textContent).toContain('结果待确认');
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
@@ -581,6 +582,142 @@ it.each([
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
   expect(host.textContent).not.toContain('合成新人2');
   expect(posts(sent)).toHaveLength(2);
+});
+
+// F-732：回查被拒与另一条命令的提交被拒先后落在同一弹窗，两种顺序都两条提示并存、各出一次。
+// r1 P2-1：乙迟到的是成功时同理，清屏后的成功提示不再从开窗时的人员里点名。
+it.each([
+  ['回查被拒→提交被拒', true, 404],
+  ['提交被拒→回查被拒', false, 404],
+  ['回查被拒→提交成功', true, 201],
+  ['提交成功→回查被拒', false, 201],
+])('AC-FE-F651C 先后两次落定（%s）：无权限提示与乙的结局都保留，人员清掉、不能再提交', async (...args) => {
+  const [, queryFirst, status] = args;
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>((resolve) => (finish = resolve));
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 6 }, () => counts(2)),
+    [list]: [page(row(1), row(2)), page(row(1), row(2)), page(row(1)), page(row(1))],
+    '/views/tasks?page=1&pageSize=15': [tasks403()],
+    '/plans': [unknown(), late],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  await openSingle();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openSecond();
+  await click('确定', dialog());
+  await back();
+  await forward();
+  await openBatch(0, 1)();
+  const forbidden = { error: { code: 'FORBIDDEN', message: '合成拒绝明细' } };
+  replies[resultPath(key(sent))] = [Response.json(forbidden, { status: 403 })];
+  const missing = { error: { code: 'NOT_FOUND', message: '合成缺失明细' } };
+  const query = () => click('查询结果', dialog());
+  const started = { id: uuid(902), revision: 1, status: 'active' };
+  const reply = status === 404 ? Response.json(missing, { status }) : Response.json(started, { status });
+  const reject = () => act(async () => finish(reply));
+  for (const step of queryFirst ? [query, reject] : [reject, query]) await step();
+  const notes = [...dialog().querySelectorAll('[role="alert"]')].map((node) => node.textContent ?? '');
+  expect(notes.filter((text) => text.includes(ui.denied))).toHaveLength(1);
+  if (status === 404) expect(notes.filter((text) => text.includes(ui.missing))).toHaveLength(1);
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ|合成拒绝明细|合成缺失明细/);
+  const shown = [...dialog().querySelectorAll('[role="status"]')].map((node) => node.textContent);
+  if (status === 201) expect(shown.filter((text) => text === '已确认发起成功')).toHaveLength(1);
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(posts(sent)).toHaveLength(2);
+});
+
+const denied = () =>
+  [...dialog().querySelectorAll('[role="alert"]')].filter((node) => node.textContent?.includes(ui.denied));
+// r1 P2-2：回查被拒过的弹窗，无权限提示只看 gone.denied，不随占槽命令的状态（在途 / 落定成功）收起。
+it('AC-FE-F651C 甲提交在途时乙回查被拒：无权限提示出且只出一次，甲落定后仍在，乙仍锁定', async () => {
+  let finishA!: (response: Response) => void;
+  let finishB!: (response: Response) => void;
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 8 }, () => counts(2)),
+    [list]: Array.from({ length: 8 }, () => page(row(1), row(2))),
+    '/views/tasks?page=1&pageSize=15': [tasks403(), tasks403()],
+    '/plans': [unknown(), new Promise((resolve) => (finishA = resolve))],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  await openSecond();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openSecond();
+  replies[resultPath(key(sent))] = [new Promise((resolve) => (finishB = resolve))];
+  await click('查询结果', dialog());
+  await back();
+  await forward();
+  await openSingle();
+  await click('确定', dialog());
+  await back();
+  await forward();
+  await openBatch(0, 1)();
+  await act(async () => finishB(Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 })));
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ/);
+  await act(async () => finishA(Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 })));
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ/);
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(buttons(dialog())).toContain('查询结果');
+  expect(posts(sent)).toHaveLength(2);
+});
+
+it.each([
+  ['单个', false],
+  ['批量', true],
+])('AC-FE-F651C %s回查被拒后再查确认成功：无权限提示仍只出一次，命令解锁，不另发 POST', async (_, many) => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(1), counts(1)],
+    [list]: [page(row(1), row(2)), page(row(2)), page(row(2))],
+    [many ? '/plans/start-batch' : '/plans']: [unknown()],
+  };
+  const sent = await openPage(replies);
+  await (many ? openBatch(0, 1) : openSingle)();
+  await click('确定', dialog());
+  const forbidden = Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 });
+  replies[resultPath(key(sent))] = [forbidden, summary(key(sent), many)];
+  await click('查询结果', dialog());
+  await click('查询结果', dialog());
+  expect(denied()).toHaveLength(1);
+  expect(dialog().textContent).toContain(many ? '批次已处理' : '已确认发起成功');
+  expect(dialog().textContent).not.toMatch(/合成新人|ZZ|结果待确认/);
+  expect(buttons(dialog())).not.toContain('查询结果');
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(posts(sent)).toHaveLength(1);
+});
+
+// F-733：单个命令回查落定成功，提示点名本弹窗里属于该命令目标的人（显示规则同逐条回执），其余人员不点名。
+it.each([
+  ['重叠认领：乙的单个命令落在批量 [甲, 乙]', true],
+  ['本弹窗自己的单个命令', false],
+])('AC-FE-F651C 回查落定成功点名目标（%s）', async (_, overlap) => {
+  const replies: Record<string, Reply[]> = {
+    '/views': [counts(2), counts(2)],
+    [list]: [page(row(1), row(2)), page(row(1), row(2))],
+    '/plans': [unknown()],
+  };
+  const sent = await openPage(replies);
+  await (overlap ? openSecond : openSingle)();
+  await click('确定', dialog());
+  if (overlap) await click('关闭', dialog());
+  if (overlap) await openBatch(0, 1)();
+  replies[resultPath(key(sent))] = [summary(key(sent), false)];
+  await click('查询结果', dialog());
+  const notes = [...dialog().querySelectorAll('[role="status"]')].map((node) => node.textContent);
+  expect(notes.filter((text) => text === `合成新人${overlap ? 2 : 1}已确认发起成功`)).toHaveLength(1);
+  if (overlap) expect(dialog().textContent).not.toMatch(/合成新人1|ZZ1/);
+  expect(posts(sent)).toHaveLength(1);
+});
+
+// F-733：目标不在本弹窗所选里时只给人数。现有入口认领时单个命令的目标总在本弹窗勾选里，界面走不到，按函数验。
+it('AC-FE-F651C 落定成功的目标不在本弹窗所选里：不出姓名、工号，只给人数', () => {
+  const text = confirmedText({ staffId: uuid(3) }, [row(1), row(2)]);
+  expect(text).toBe('其他 1 人已确认发起成功');
+  expect(text).not.toMatch(/合成新人|ZZ/);
+  expect(confirmedText({ staffId: uuid(2) }, [row(1), row(2)])).toBe('合成新人2已确认发起成功');
 });
 
 // r4 P2-7b：迟到的直接响应带逐条回执，同一命令、同一目标集合重开时一并转交，不退回摘要文案。
