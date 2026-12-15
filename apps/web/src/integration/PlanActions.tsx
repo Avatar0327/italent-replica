@@ -36,6 +36,8 @@ interface Props {
 // 模块级存储（同 esign / contracts 先例）：关闭重开详情、切换视图后，结果未知的命令仍锁定，不另起命令 ID。
 const store = createFormStore();
 const base = '/api/tenant/onboarding/integration';
+/** 命令槽与写路径共用的原单集合：计划、任务。 */
+const [plansAt, tasksAt] = [`${base}/plans`, `${base}/tasks`];
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 /** 同步每次最多 100 条（integration-commands-routes.ts targetsInput），超出按批提交。 */
 const batch = 100;
@@ -47,8 +49,8 @@ const rounds = new Map<string, { all: Set<string>; done: Set<string> }>();
 const segments = { terminate: 'terminate', restart: 'restart', syncTaskText: 'sync-task-text' } as const;
 const path = (action: Action, id: string) =>
   action === 'remind'
-    ? `${base}/tasks/${encodeURIComponent(id)}/remind`
-    : `${base}/plans/${encodeURIComponent(id)}/${segments[action]}`;
+    ? `${tasksAt}/${encodeURIComponent(id)}/remind`
+    : `${plansAt}/${encodeURIComponent(id)}/${segments[action]}`;
 const can = (row: { availableActions?: unknown }, action: Action) =>
   Array.isArray(row.availableActions) && row.availableActions.includes(action);
 /** 同步只带未结束（未开始 / 未完成）且有 id、版本的任务（integration-commands.ts syncText）。 */
@@ -89,7 +91,7 @@ function accepted(action: Action, target: string, sent: number, id: unknown, rev
 
 function useAction(action: Action, target: Target, props: Omit<Props, 'plan'>) {
   const api = useApiClient();
-  const collection = action === 'remind' ? `${base}/tasks` : `${base}/plans`;
+  const collection = action === 'remind' ? tasksAt : plansAt;
   // 槽按稳定原单路径：计划三个动作共用计划槽，动作记在上下文里（F-147），任一未确认时其他动作一并锁定。
   const command: CommandForm = useCommandForm(slotKey(collection, target.id), store);
   const form = forAction(command, { action });
@@ -207,7 +209,7 @@ function Pending({ action, target, ...props }: Omit<ButtonProps, 'values'>) {
  * 原按钮卸载后仍按原命令的动作查询结果或重读。另显示分批同步的进度与续传方式（P2-4）。
  */
 function PlanStatus({ plan, inline, ...props }: Props & { inline: boolean }) {
-  const { state } = useCommandForm(slotKey(`${base}/plans`, plan.id), store);
+  const { state } = useCommandForm(slotKey(plansAt, plan.id), store);
   const held = isLocked(state) ? planActions.find((action) => action === state!.context?.action) : undefined;
   const tasks = (plan.tasks ?? []).filter((task) => task.id && !(inline && remindable(task)));
   const done = rounds.get(plan.id)?.done;
@@ -229,7 +231,7 @@ function PlanStatus({ plan, inline, ...props }: Props & { inline: boolean }) {
  * 不恢复催办按钮、不重发。行内有按钮时仍在行内显示。
  */
 function TaskStatus({ task, ...props }: Omit<Props, 'plan'> & { task: ActionTask }) {
-  const { state } = useCommandForm(slotKey(`${base}/tasks`, task.id!), store);
+  const { state } = useCommandForm(slotKey(tasksAt, task.id!), store);
   if (!isLocked(state)) return null;
   const name = typeof task.name === 'string' ? `「${task.name}」` : '';
   return (
