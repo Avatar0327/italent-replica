@@ -1,6 +1,6 @@
 import { OFFER_FIELDS } from '@italent/domain';
 import { Input, InputNumber, Radio, message } from 'antd';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { RefSelect, refPaths as refs } from '../contracts/references.js';
 import { FormOverlay } from '../foundation/FormOverlay.js';
 import { ApiError, type ApiClient } from '../foundation/client.js';
@@ -99,7 +99,7 @@ function usePending() {
   };
 }
 
-export function useOfferEditor(refresh: () => void) {
+export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
   const [target, setTarget] = useState<Target>();
   const [denied, deny] = useState(false);
   const pending = usePending();
@@ -118,19 +118,21 @@ export function useOfferEditor(refresh: () => void) {
     refresh();
   };
   const open = (next: Target) => {
-    const instance = { ...next };
-    live.current = instance;
+    const instance = (live.current = { ...next });
     refused.current = undefined;
     // 重开即在表单里看到该单当前命令的状态，旧的列表结果不再显示（之后的新命令有自己的结果）。
     pending.forget(next.id);
     setTarget(instance);
   };
-  const reset = () => {
+  // 同一 ID 重开时不能让上一份详情成为初始值；列表明确拒权 / 登录失效时只作废表单、不刷新列表（r4 P2-7①）。
+  const dismiss = () => {
     live.current = undefined;
     setTarget(undefined);
-    deny(false);
-    // 同一 ID 重开时，不能让上一份详情成为新表单的初始值。
     detail.refresh();
+  };
+  const reset = () => {
+    dismiss();
+    deny(false);
     reload();
   };
   const bind = (instance?: Target) => ({
@@ -147,6 +149,7 @@ export function useOfferEditor(refresh: () => void) {
     issue(command: string) {
       if (live.current === instance) refused.current = command;
     },
+    notice,
   });
   // 回查确认时有表单开着就不刷新列表，免得卸掉正在编辑的表单；关闭它时 reset 会刷新。
   // 失权后移出 A 的列表待确认条：读回 404 时内核仍钉着该命令（不能 clear），但用户已无权回查这张单。
@@ -163,9 +166,7 @@ export function useOfferEditor(refresh: () => void) {
         if (opened) setLost((ids) => [...ids, id]);
         else reload();
       },
-      done() {
-        if (!current.current) reload();
-      },
+      done: () => void (current.current || reload()),
       settle: (state: Settled) => pending.store(id, commandId, state),
     };
   };
@@ -190,7 +191,7 @@ export function useOfferEditor(refresh: () => void) {
     .map(({ id, settled }) => <PendingResult key={id} id={id} claim={claim} settled={settled} />);
   // 列表上打开新建抽屉也是另开一个实例（F-650a2 P2-4，由 useOfferCreator 调用）。
   const handOff = () => (live.current = {});
-  return { open, blocked, form, pending: results, lost, handOff };
+  return { open, blocked, form, pending: results, lost, handOff, dismiss };
 }
 
 const without = <T,>(all: Record<string, T>, id: string) =>
@@ -221,8 +222,9 @@ type Props = {
   close(unknown?: boolean, command?: string): void;
   deny(command?: string): void;
   issue(command: string): void;
+  notice?: ReactNode;
 };
-function OfferEditor({ target, row, close, deny, issue }: Props) {
+function OfferEditor({ target, row, close, deny, issue, notice }: Props) {
   const { action, id } = target;
   const { editable, update, ensure } = useOfferAccess();
   const api = useApiClient();
@@ -278,6 +280,7 @@ function OfferEditor({ target, row, close, deny, issue }: Props) {
       title={title}
       groups={[{ title, fields }]}
       submission={{ ...cmd.form, queryResult }}
+      notice={notice}
       initialValues={{ ...row, syncPendingEntry: false }}
       onClose={() => close(cmd.form.status === 'unknown', sent.current)}
       onSubmit={(values) =>

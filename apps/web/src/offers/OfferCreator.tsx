@@ -1,6 +1,6 @@
 import { OFFER_FIELDS, OFFER_SOURCES, offerRequiredFields } from '@italent/domain';
 import { Radio, message } from 'antd';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FormOverlay } from '../foundation/FormOverlay.js';
 import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
@@ -32,7 +32,7 @@ export function useCreateAccess(): Record<Entry, boolean> {
 }
 
 /** handOff：打开新建前让编辑实例让位，之后编辑的迟到回查拒权只隔离原单，不整页清掉新建草稿（P2-4）。 */
-export function useOfferCreator(refresh: () => void, handOff: () => void) {
+export function useOfferCreator(refresh: () => void, handOff: () => void, notice?: ReactNode) {
   const [entry, setEntry] = useState<Entry>();
   const [denied, deny] = useState(false);
   // 实例令牌：每次打开发一个，关闭即作废。关闭后迟到的回查只处理它自己的命令，不关闭、不拒权后开的表单（P2-4）。
@@ -60,6 +60,7 @@ export function useOfferCreator(refresh: () => void, handOff: () => void) {
       deny: (command?: string) => mine(command) && deny(true),
       hold: (command?: string) => void (live.current === instance && (held.current = command)),
       failed,
+      notice,
     };
   };
   const reset = () => {
@@ -70,12 +71,13 @@ export function useOfferCreator(refresh: () => void, handOff: () => void) {
   // 403 不留半截表单：整页拒权，回执与草稿都不再显示（与 a1 编辑同一出口）。
   const blocked = denied && <PageState kind="forbidden" refresh={reset} retry={reset} />;
   const form = entry && !denied && <OfferCreator key={live.current} entry={entry} {...bind(live.current)} />;
-  return { open, form, blocked };
+  // 列表明确拒权 / 登录失效时作废本实例（r4 P2-7①）：之后的重试不再挂回旧表单；未确认命令仍由内核锁着。
+  return { open, form, blocked, dismiss: () => bind(live.current).close() };
 }
 
 type Pass = (command?: string) => void;
 type Props = { entry: Entry; close(saved?: boolean, c?: string): void; deny: Pass; hold: Pass; failed: Set<string> };
-function OfferCreator({ entry, close, deny, hold, failed }: Props) {
+function OfferCreator({ entry, close, deny, hold, failed, notice }: Props & { notice?: ReactNode }) {
   const api = useApiClient();
   const p = usePermissions(object);
   const saved = useRef(false);
@@ -139,6 +141,7 @@ function OfferCreator({ entry, close, deny, hold, failed }: Props) {
       title={titles[entry]}
       groups={[{ title: titles[entry], fields }]}
       submission={{ ...cmd.form, queryResult }}
+      notice={notice}
       onClose={() => {
         // 已确认失败（400 等）并取消的草稿不再被下一个入口回填；结果未知时内核仍锁定、clear 不动它。
         open.current = false;
@@ -147,7 +150,13 @@ function OfferCreator({ entry, close, deny, hold, failed }: Props) {
       }}
       onSubmit={async (values) => {
         if (!open.current) return;
-        const run = { values: { ...blankDates(values), entry }, editableFields: [...names, 'entry'], send };
+        // 草稿来自要核部门的命令时，这次的新命令也要核：连续纠错时直接被拒仍不放松，直到取消或保存成功（r4）。
+        const carry = failed.has(cmd.form.peek()?.command?.id ?? '');
+        const mark = (sending: Sending) => {
+          if (carry) failed.add(sending.command.id);
+          return send(sending);
+        };
+        const run = { values: { ...blankDates(values), entry }, editableFields: [...names, 'entry'], send: mark };
         await cmd.run(run).catch((error: unknown) => {
           if (errorKind(error) === 'forbidden') cmd.form.clear();
           throw error;

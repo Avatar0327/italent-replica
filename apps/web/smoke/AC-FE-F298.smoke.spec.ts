@@ -124,16 +124,14 @@ test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填�
   await expect(form).toBeHidden();
 });
 
-// r4 P2-7②：编辑回查迟到成功引发列表重读 503 时新建抽屉开着，遮罩挡住列表上的“重新加载”；
-// 抽屉里的重试入口须能用正常鼠标点击（不用 force、不直接调 DOM click），重试成功后草稿仍在、不多写。
+// r4 P2-7②：抽屉遮罩挡住列表上的“重新加载”，抽屉内重试入口须能正常鼠标点击（不用 force / DOM click）。
 test('AC-FE-F650a2 列表重读 503 时抽屉内重新加载：草稿保留，只有原 PUT 一次写', async ({ page, context }) => {
-  const fields = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
   const row = { ...offerRow, revision: 7, rowActions: { primary: ['edit'], menu: [] } };
   const writer = {
     ...offerPermission,
     viewableFields: [...offerPermission.viewableFields, 'entry', 'revision'],
     dataOperations: { read: true, create: true, update: true },
-    editableFields: fields,
+    editableFields: ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'],
     buttons: [
       { buttonCode: 'create', level: 'list' },
       { buttonCode: 'update', level: 'detail' },
@@ -142,17 +140,12 @@ test('AC-FE-F650a2 列表重读 503 时抽屉内重新加载：草稿保留，�
   const writes: string[] = [];
   page.on('request', (r) => r.url().includes('/api/tenant/offers') && r.method() !== 'GET' && writes.push(r.method()));
   let listStatus = 200;
+  const unavailable = { status: 503, json: { error: { code: 'UNAVAILABLE' } } };
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   await context.route('**/api/tenant/permission/me/objects/**', (route) => route.fulfill({ json: writer }));
   await context.route('**/api/tenant/offers?*', (route) =>
-    listStatus === 200
-      ? route.fulfill({ json: listFixture([row]) })
-      : route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } }),
-  );
-  const department = { id: row.departmentId, name: row.departmentName };
-  await context.route('**/api/tenant/org/organizations?*', (route) =>
-    route.fulfill({ json: { items: [department], total: 1, hasDataPermission: true } }),
+    route.fulfill(listStatus === 200 ? { json: listFixture([row]) } : unavailable),
   );
   await context.route(`**/api/tenant/offers/${row.id}/editing`, (route) => route.fulfill({ json: row }));
   // 编辑保存断网：结果未知，列表留查询入口。

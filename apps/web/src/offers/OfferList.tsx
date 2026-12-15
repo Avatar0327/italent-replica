@@ -11,7 +11,7 @@ import {
   Tooltip,
   type TableColumnsType,
 } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SourceSignDialog } from '../esign/SourceSignDialog.js';
 import { ViewHeading } from '../foundation/ViewHeading.js';
 import { PageState } from '../foundation/PageState.js';
@@ -59,16 +59,13 @@ function OfferListReader() {
   const permission = usePermissions(object);
   const allowedFilters = Object.fromEntries(Object.entries(filters).filter(([key]) => permission.field(key).visible));
   const result = useRead<OfferListResult>(listPath(view, page, allowedFilters));
-  const editor = useOfferEditor(result.refresh);
-  const [counts, refreshAll] = useCountedRefresh(result.refresh);
-  const creator = useOfferCreator(refreshAll, editor.handOff);
+  const error = result.error ?? permission.error;
+  const { editor, creator, counts, fatal } = useOfferForms(result.refresh, error);
   if (editor.blocked || creator.blocked) return editor.blocked || creator.blocked;
   // 迟到拒权已失权的 Offer 不再显示（行、姓名、详情、签署），其余行和开着的表单不动。
   const shown = (id?: string) => !!id && !editor.lost.includes(id);
   const rows = (result.data?.items ?? []).filter((row) => !row.id || shown(row.id));
-  const error = result.error ?? permission.error;
   const ready = !error && !result.loading && !permission.loading;
-  const forms = !error || errorKind(error) === 'error';
   const state = error ? <PageState kind={errorKind(error)} retry={result.refresh} /> : <PageState kind="loading" />;
   const changeFilters = (next: Filters) => {
     setFilters(next);
@@ -123,12 +120,33 @@ function OfferListReader() {
       </section>
       {/* 表单不随列表重读卸载（P2-4）。可恢复的读取失败（503、断网）也留着草稿，重新加载后接着填（P2-7）；
           拒权、登录失效、未找到才收起。 */}
-      {forms && editor.form}
-      {forms && creator.form}
+      {!fatal && editor.form}
+      {!fatal && creator.form}
       {shown(sign) && <SourceSignDialog source={{ kind: 'offer', id: sign! }} onClose={() => setSign(undefined)} />}
       {shown(detail) && <OfferDetail key={detail} id={detail!} close={() => setDetail(undefined)} />}
     </>
   );
+}
+function useOfferForms(refresh: () => void, error: unknown) {
+  // 可恢复的读取失败（503、断网）保留开着的表单：抽屉遮罩挡住列表上的“重新加载”，抽屉里另给重试入口（r4 P2-7②）。
+  const recoverable = !!error && errorKind(error) === 'error';
+  const notice = recoverable && (
+    <Space>
+      {ui.failed}
+      <Button onClick={refresh}>{ui.retry}</Button>
+    </Space>
+  );
+  const editor = useOfferEditor(refresh, notice);
+  const [counts, refreshAll] = useCountedRefresh(refresh);
+  const creator = useOfferCreator(refreshAll, editor.handOff, notice);
+  // 拒权、登录失效、未找到时作废开着的表单，之后重试再遇临时失败也不挂回旧表单（r4 P2-7①）。
+  const fatal = !!error && !recoverable;
+  useEffect(() => {
+    if (!fatal) return;
+    editor.dismiss();
+    creator.dismiss();
+  }, [fatal]);
+  return { editor, creator, counts, fatal };
 }
 // 新建改变各视图数量：数量各读各的 total，新建落定后与列表一起重读（P2-5）。
 function useCountedRefresh(refresh: () => void) {
