@@ -32,6 +32,7 @@ import {
   parseOfferDictionaryInput,
   saveOfferDictionaryEntry,
 } from './dictionaries.js';
+import { registerCampusCandidates } from './campus-candidates.js';
 import { registerOfferESign } from './esign-routes.js';
 import { frozenOfferDetail } from './frozen-detail.js';
 import { withRehireHint } from './identity.js';
@@ -231,6 +232,7 @@ export const registerOfferRoutes: TenantRouteModule = (router, deps) => {
     };
     return c.json(await trimOffer(deps, ctx, body));
   });
+  registerCampusCandidates(module, deps); // 静态路径须先于 GET /:id 注册
   module.get('/:id', async (c) => {
     const ctx = await offerReadContext(c, deps);
     const id = uuidParam(c);

@@ -11,6 +11,8 @@ import { tenantLocalDate } from '@italent/domain';
 import { recordAudit } from '../../audit/record.js';
 import { userOfPerson } from '../approval/resolver.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
+import { rethrowTagged } from './tenant-tag.js';
 import { rowsOf } from '../employment/read-model.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { tryLockEmployee } from './employee-try-lock.js';
@@ -150,7 +152,9 @@ export async function runMaterialReminderSlot(db: Db, clock: () => Date, onError
     const tenantCtx = { tenantId: tenant.id, timezone: tenant.timezone, now: start, userId: null, commandId: '' };
     let cursor: Candidate | undefined;
     for (;;) {
-      const targets = await withTenant(db, tenant.id, (tx) => candidates(tx, tenantCtx, today, cursor));
+      const targets = await withTenant(db, tenant.id, (tx) => candidates(tx, tenantCtx, today, cursor)).catch(
+        rethrowTagged(tenant.id),
+      );
       for (const target of targets) {
         const now = clock();
         if (!window(now, tenant.timezone) || tenantLocalDate(now, tenant.timezone) !== today) break;
@@ -158,9 +162,9 @@ export async function runMaterialReminderSlot(db: Db, clock: () => Date, onError
         try {
           await withTenant(db, tenant.id, (tx) => consume(tx, ctx, target, today));
         } catch {
-          onError(new Error('MATERIAL_REMINDER_FAILED'));
+          onError(tagTenant(new Error('MATERIAL_REMINDER_FAILED'), tenant.id));
           await withTenant(db, tenant.id, (tx) => backoff(tx, ctx, target)).catch(() =>
-            onError(new Error('MATERIAL_REMINDER_BACKOFF_FAILED')),
+            onError(tagTenant(new Error('MATERIAL_REMINDER_BACKOFF_FAILED'), tenant.id)),
           );
         }
       }

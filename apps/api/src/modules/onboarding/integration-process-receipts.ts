@@ -13,6 +13,8 @@ import { AppError } from '../../errors.js';
 import type { Authorizer } from '../../authorization.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
+import { rethrowTagged } from './tenant-tag.js';
 import { loadAssessment } from '../employment/assessment-store.js';
 import { rowsOf } from '../employment/read-model.js';
 import type { BusinessContext } from '../job/context.js';
@@ -108,7 +110,7 @@ export async function runIntegrationReceiptSlot(
     for (;;) {
       const page: Candidate[] = await withTenant(db, tenant.id, async (tx) =>
         rowsOf<Candidate>(await receipts(tx, tenant.id, now, after)),
-      );
+      ).catch(rethrowTagged(tenant.id));
       for (const candidate of page) {
         try {
           await withTenant(db, tenant.id, (tx) =>
@@ -128,7 +130,7 @@ export async function runIntegrationReceiptSlot(
           );
         } catch (error) {
           const code = error instanceof AppError ? error.code : 'INTERNAL_ERROR';
-          onError(new Error(`融入考核回执未处理（${code}）`));
+          onError(tagTenant(new Error(`融入考核回执未处理（${code}）`), tenant.id));
         }
       }
       if (page.length < 100) break;
@@ -287,9 +289,9 @@ export async function runIntegrationProcessReceiptSlot(
     do {
       after = await runBoundIntegrationReceiptPage(deps, ctx, registrations, after, (error) => {
         const code = error instanceof AppError ? error.code : 'INTERNAL_ERROR';
-        onError(new Error(`融入办理流程回执未处理（${code}）`));
+        onError(tagTenant(new Error(`融入办理流程回执未处理（${code}）`), tenant.id));
       }).catch((error: unknown) => {
-        onError(error);
+        onError(tagTenant(error, tenant.id));
         return undefined;
       });
     } while (after);

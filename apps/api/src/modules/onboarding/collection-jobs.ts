@@ -18,11 +18,13 @@ import { asUuid, tryAdvisoryLock } from '../../advisory-lock.js';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
 import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
 import { startCollection } from './collection-tasks.js';
 import { tryLockEmployee } from './employee-try-lock.js';
 import { slotPages } from './slot-paging.js';
+import { resultFailure } from './tenant-tag.js';
 
 const unfinished = inArray(jobs.status, ['pending', 'failed']);
 const jobKey = (tenantId: string, caseId: string) => and(eq(jobs.tenantId, tenantId), eq(jobs.caseId, caseId));
@@ -127,9 +129,15 @@ async function consumeCreation(tx: Tx, ctx: EmploymentContext, target: { id: str
     .update(jobs)
     .set({ ...outcome, attempts, updatedAt: ctx.now })
     .where(key);
+  return outcome.status === 'failed' ? outcome.reason : undefined;
 }
 
-export async function runCollectionCreationSlot(db: Db, clock: () => Date, onError: (error: unknown) => void) {
+export async function runCollectionCreationSlot(
+  db: Db,
+  clock: () => Date,
+  onError: (error: unknown) => void,
+  report?: (error: unknown) => void,
+) {
   for await (const tenant of activeTenants(db, null)) {
     for await (const target of slotPages(db, tenant.id, (tx, after) =>
       creationTargets(tx, tenant.id, clock(), after),
@@ -143,9 +151,10 @@ export async function runCollectionCreationSlot(db: Db, clock: () => Date, onErr
         expectedRevision: 0,
       };
       try {
-        await withTenant(db, tenant.id, (tx) => consumeCreation(tx, ctx, target));
+        const failed = await withTenant(db, tenant.id, (tx) => consumeCreation(tx, ctx, target));
+        if (failed) report?.(resultFailure(failed, tenant.id)); // 保存点回滚、作业已记 failed：提交后按租户登记
       } catch {
-        onError(new Error('采集创建作业事务未确认，下一轮按队列状态恢复'));
+        onError(tagTenant(new Error('采集创建作业事务未确认，下一轮按队列状态恢复'), tenant.id));
       }
     }
   }
