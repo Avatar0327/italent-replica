@@ -215,35 +215,43 @@ describe('AC-DEP-jia5a3b2 退休汇总型失败按租户逐个上报', () => {
   const aborted = { aborted: true, purpose: 'expected_date' };
   const failed = {
     aborted: false,
-    purpose: 'last_working_day',
+    purpose: 'flexible_range',
     failed: [{ employeeId: fault.secret, reason: fault.secret }],
   };
 
-  it.each([
+  // 替身两种模式：先即时回调再返回汇总（seen 失效时 onError 翻倍）/ 只返回汇总（汇总补报失效时一次都没有）
+  const cases = [
     ['租约中止', [aborted], 'RETIREMENT_BATCH_ABORTED'],
     ['有员工处理失败', [failed], 'RETIREMENT_BATCH_FAILED'],
     ['两批次都失败只计一次', [aborted, failed], 'RETIREMENT_BATCH_ABORTED'],
-  ] as const)('%s：只有出错的租户计一次，带登记错误码，日志与 onError 不含业务值', async (_n, purposes, code) => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const [a, b, c] = tenants as [string, string, string];
-    const job = 'employment.retirement';
-    const monitor = createJobFailureMonitor(db());
-    await monitor.failure(job, c, new Error('早先失败'));
-    log.mockClear();
-    const onError = vi.fn();
-    // 替身先走 onTenantRun 再返回同一结果：seen 去重失效时 onError 翻倍，键只留租户时少于批次数
-    const run = async (_d: unknown, _m: unknown, _i: unknown, o?: { onTenantRun?: (r: object) => void }) => {
-      const tenantRun = retire(b, [...purposes]).runs[0] as object;
-      o?.onTenantRun?.(tenantRun);
-      return { runs: [tenantRun, { tenantId: a, purposes: [] }] };
-    };
-    await runRetirementSlot(db(), nextSlot(), clock, onError, { monitor, run } as never);
-    expect(records(log, job).map((r) => [r.tenantId, r.code, r.count])).toEqual([[b, code, 1]]);
-    expect(onError).toHaveBeenCalledTimes(purposes.length); // 每个失败批次恰一次
-    expect(JSON.stringify(log.mock.calls) + onError.mock.calls.map(String)).not.toContain(fault.secret);
-    await monitor.failure(job, c, new Error('再失败')); // 没出错的租户 c 已被清零
-    expect(records(log, job).at(-1)).toMatchObject({ tenantId: c, count: 1 });
-  });
+  ] as const;
+  const modes = [
+    ['先即时回调再返回汇总', true],
+    ['只返回汇总', false],
+  ] as const;
+  it.each(cases.flatMap(([n, p, c]) => modes.map(([m, immediate]) => [`${n}（${m}）`, p, c, immediate] as const)))(
+    '%s：只有出错的租户计一次，带登记错误码，日志与 onError 不含业务值',
+    async (_n, purposes, code, immediate) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const [a, b, c] = tenants as [string, string, string];
+      const job = 'employment.retirement';
+      const monitor = createJobFailureMonitor(db());
+      await monitor.failure(job, c, new Error('早先失败'));
+      log.mockClear();
+      const onError = vi.fn();
+      const run = async (_d: unknown, _m: unknown, _i: unknown, o?: { onTenantRun?: (r: object) => void }) => {
+        const tenantRun = retire(b, [...purposes]).runs[0] as object;
+        if (immediate) o?.onTenantRun?.(tenantRun);
+        return { runs: [tenantRun, { tenantId: a, purposes: [] }] };
+      };
+      await runRetirementSlot(db(), nextSlot(), clock, onError, { monitor, run } as never);
+      expect(records(log, job).map((r) => [r.tenantId, r.code, r.count])).toEqual([[b, code, 1]]);
+      expect(onError).toHaveBeenCalledTimes(purposes.length); // 每个失败批次恰一次
+      expect(JSON.stringify(log.mock.calls) + onError.mock.calls.map(String)).not.toContain(fault.secret);
+      await monitor.failure(job, c, new Error('再失败')); // 没出错的租户 c 已被清零
+      expect(records(log, job).at(-1)).toMatchObject({ tenantId: c, count: 1 });
+    },
+  );
 
   it('两个退休错误码已登记（告警日志不再落成 INTERNAL_ERROR）', () => {
     expect(Object.keys(ERROR_STATUS)).toEqual(
