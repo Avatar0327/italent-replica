@@ -44,6 +44,7 @@ function History() {
   return null;
 }
 const back = () => act(async () => go(-1));
+const forward = () => act(async () => go(1));
 // 每个用例一个合成身份：模块级存储的恢复槽按（租户 + 身份）隔离，用例之间不串锁，同一用例内仍共享。
 let identities = 0;
 async function openPage(replies: Record<string, Reply[]>, entries = ['/integration?view=not-started']) {
@@ -434,7 +435,13 @@ it.each([
   expect(posts(sent)).toHaveLength(1);
 });
 
-it('AC-FE-F651C 交叉回查确认原命令未执行（单个转批量）：保留未执行提示，清空旧勾选并重读，须重新核对后发起', async () => {
+// 单个甲与批量 [甲] 共用同一条目：交叉与否要看原命令与当前入口的类型，不能只看条目（r3 P2-3b）。
+it.each([
+  ['单个转批量，勾选甲乙', openBatch(0, 1), true],
+  ['单个转批量，仅勾选甲', openBatch(0), true],
+  ['原单个入口', openSingle, false],
+])('AC-FE-F651C 回查确认原命令未执行（%s）：交叉入口清空旧勾选并重读，原入口保留输入可改正重提', async (...args) => {
+  const [, second, cross] = args;
   const replies: Record<string, Reply[]> = {
     '/views': [counts(2), counts(2)],
     [list]: [page(row(1), row(2)), page(row(1), row(2))],
@@ -444,12 +451,13 @@ it('AC-FE-F651C 交叉回查确认原命令未执行（单个转批量）：保�
   await openSingle();
   await click('确定', dialog());
   await click('关闭', dialog());
-  await openBatch(0, 1)();
+  await second();
   replies[resultPath(key(sent))] = [rolledBack(key(sent))];
   await click('查询结果', dialog());
   expect(dialog().textContent).toContain('已确认原命令未执行，请核对后重新提交');
-  expect(buttons(dialog())).not.toContain('确定');
-  expect(reads(sent, '/views')).toBe(2);
+  expect(buttons(dialog()).includes('确定')).toBe(!cross);
+  expect(reads(sent, '/views')).toBe(cross ? 2 : 1);
+  expect(reads(sent, list)).toBe(cross ? 2 : 1);
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
   expect(posts(sent)).toHaveLength(1);
 });
@@ -472,4 +480,49 @@ it('AC-FE-F651C 回执弹窗留着时后退到列表单独 403 的视图：整�
   expect(host.textContent).toContain(ui.denied);
   expect(document.querySelector('.ant-modal')).toBeNull();
   expect(document.body.textContent).not.toMatch(/合成新人1|发起成功|合成拒绝明细/);
+});
+
+// r3 P2-7：在途时后退到列表 403 的视图、再前进重开，迟到结果由重开的、锁在同一条命令上的弹窗接手。
+it.each([
+  ['提交迟到 201', false, true],
+  ['提交迟到 403', false, false],
+  ['交叉查询迟到成功', true, true],
+  ['交叉查询迟到 403', true, false],
+])('AC-FE-F651C 在途后退再前进重开（%s）：迟到结果落在新弹窗，不重复提交、拒权不留人员', async (...args) => {
+  const [, query, ok] = args;
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>((resolve) => (finish = resolve));
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 6 }, () => counts(2)),
+    [list]: [page(row(1), row(2)), page(row(1), row(2)), page(row(2))],
+    '/views/tasks?page=1&pageSize=15': [Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 })],
+    '/plans': [query ? unknown() : late],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  const reopen = query ? openBatch(0, 1) : openSingle;
+  await openSingle();
+  await click('确定', dialog());
+  if (query) {
+    await click('关闭', dialog());
+    await reopen();
+    replies[resultPath(key(sent))] = [late];
+    await click('查询结果', dialog());
+  }
+  await back();
+  expect(document.querySelector('.ant-modal')).toBeNull();
+  await forward();
+  await reopen();
+  expect(buttons(dialog())).toContain('确定');
+  const denied = Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 });
+  const success = query
+    ? summary(key(sent), false)
+    : Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 });
+  await act(async () => finish(ok ? success : denied));
+  expect(buttons(dialog())).not.toContain('确定');
+  if (ok) expect(dialog().textContent).toContain('已确认发起成功');
+  else expect(dialog().textContent).not.toMatch(/合成新人|合成拒绝明细/);
+  if (query && !ok) expect(dialog().textContent).toContain('结果待确认');
+  expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
+  if (ok) expect(host.textContent).not.toContain('合成新人1');
+  expect(posts(sent)).toHaveLength(1);
 });
