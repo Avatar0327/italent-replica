@@ -27,6 +27,50 @@ const failure = Object.assign(new Error(`Failed query: select $1, params: ${samp
 });
 const broken = (error: unknown) => ({ transaction: vi.fn().mockRejectedValue(error) }) as unknown as Db;
 
+// 定时生效调度器在 broken 库下的失败告警行：任务、租户为空（平台扫描未取得租户）、固定错误码、计数未知
+const expectedFailureLine = {
+  level: 'error',
+  event: 'job.failure',
+  job: 'employment.activation',
+  tenantId: null,
+  code: 'INTERNAL_ERROR',
+  count: null,
+};
+// 原始字符串逐字相等：不先解析，重复字段、多行格式化 JSON 或夹带样本的写法都过不了
+const isExpectedFailureLine = (args: unknown[]) => args.length === 1 && args[0] === JSON.stringify(expectedFailureLine);
+
+it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全匹配', () => {
+  const line = JSON.stringify(expectedFailureLine);
+  expect(isExpectedFailureLine([line])).toBe(true);
+  expect(isExpectedFailureLine([JSON.stringify({ ...expectedFailureLine, sql: sample })])).toBe(false);
+  expect(isExpectedFailureLine([JSON.stringify({ ...expectedFailureLine, job: 'employment.exit-account' })])).toBe(
+    false,
+  );
+  expect(isExpectedFailureLine([line, new Error(sample)])).toBe(false);
+  expect(isExpectedFailureLine([line, sample])).toBe(false);
+  expect(isExpectedFailureLine([sample])).toBe(false);
+  // 原始字符串必须与 JSON.stringify(预期行) 逐字相同：重复字段、多行格式化 JSON 都不能靠解析后相等混过去
+  const duplicated = line.replace('{"level":"error",', `{"level":"${sample}","level":"error",`);
+  expect(isExpectedFailureLine([duplicated])).toBe(false);
+  expect(isExpectedFailureLine([JSON.stringify(expectedFailureLine, null, 2)])).toBe(false);
+});
+
+it('AC-AUD-F653：定时生效调度器只放行一条结构化行，连续两条合法行的第二条按普通日志校验而被拒', () => {
+  const line = JSON.stringify(expectedFailureLine);
+  expect(onlyControlledLogs([[line]], true)).toBe(true);
+  expect(onlyControlledLogs([[line], ['42501']], true)).toBe(true);
+  expect(onlyControlledLogs([[line], [line]], true)).toBe(false);
+  expect(onlyControlledLogs([[line]], false)).toBe(false);
+  expect(onlyControlledLogs([['42501']], true)).toBe(false); // 定时生效调度器必须恰好有一条
+});
+
+// 放行（定时生效调度器恰好一条结构化行）之后，其余调用必须逐条等于 ['42501']
+function onlyControlledLogs(calls: unknown[][], activation: boolean): boolean {
+  const index = activation ? calls.findIndex(isExpectedFailureLine) : -1;
+  if (activation && index < 0) return false;
+  return calls.filter((_, i) => i !== index).every((args) => args.length === 1 && args[0] === '42501');
+}
+
 const schedulers = [
   startAuditRetentionScheduler,
   startAttachmentCleanupScheduler,
@@ -48,7 +92,9 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await start(broken(failure)).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
-    for (const args of log.mock.calls) expect(args).toEqual(['42501']);
+    // 只有定时生效调度器（DEC-1259 失败告警）允许恰好一条结构化 job.failure：单参数、原始字符串逐字匹配；
+    // 其余调度器和其余日志一律只许 ['42501']
+    expect(onlyControlledLogs(log.mock.calls, start === startEmploymentActivationScheduler)).toBe(true);
   },
 );
 
