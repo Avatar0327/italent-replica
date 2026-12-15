@@ -454,7 +454,9 @@ it.each([
   await second();
   replies[resultPath(key(sent))] = [rolledBack(key(sent))];
   await click('查询结果', dialog());
-  expect(dialog().textContent).toContain('已确认原命令未执行，请核对后重新提交');
+  // 同一拒绝只留一个提示出口（r4 P2-8：仅勾选甲时共用条目，内核状态与落定提示曾各出一次）。
+  const alerts = [...dialog().querySelectorAll('[role="alert"]')].map((node) => node.textContent);
+  expect(alerts.filter((text) => text?.includes('已确认原命令未执行，请核对后重新提交'))).toHaveLength(1);
   expect(buttons(dialog()).includes('确定')).toBe(!cross);
   expect(reads(sent, '/views')).toBe(cross ? 2 : 1);
   expect(reads(sent, list)).toBe(cross ? 2 : 1);
@@ -519,10 +521,94 @@ it.each([
     : Response.json({ id: uuid(901), revision: 1, status: 'active' }, { status: 201 });
   await act(async () => finish(ok ? success : denied));
   expect(buttons(dialog())).not.toContain('确定');
-  if (ok) expect(dialog().textContent).toContain('已确认发起成功');
+  // 提交迟到带直接响应，逐条回执随之转交（r4 P2-7b）；只有查询摘要时才用摘要文案。
+  if (ok) expect(dialog().textContent).toContain(query ? '已确认发起成功' : '合成新人1发起成功');
   else expect(dialog().textContent).not.toMatch(/合成新人|合成拒绝明细/);
   if (query && !ok) expect(dialog().textContent).toContain('结果待确认');
   expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
   if (ok) expect(host.textContent).not.toContain('合成新人1');
+  expect(posts(sent)).toHaveLength(1);
+});
+
+const tasks403 = () => Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 });
+const openSecond = () =>
+  act(async () =>
+    [...host.querySelectorAll<HTMLElement>('button')]
+      .filter((node) => node.textContent?.replace(/\s/g, '') === '发起融入计划')[1]!
+      .click(),
+  );
+// r4 P2-7a：重开的勾选里排在前面的是另一条待确认命令（甲）时，乙的迟到拒绝同样要让这次选择作废，甲的锁照旧。
+it.each([
+  ['甲、乙，乙提交迟到 403', [0, 1], false],
+  ['乙、甲，乙提交迟到 403', [1, 0], false],
+  ['甲、乙，乙交叉查询迟到 403', [0, 1], true],
+  ['乙、甲，乙交叉查询迟到 403', [1, 0], true],
+])('AC-FE-F651C 重开勾选含多条未确认命令（%s）：乙不残留，甲的命令锁保留', async (...args) => {
+  const [, order, query] = args;
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>((resolve) => (finish = resolve));
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 6 }, () => counts(2)),
+    [list]: [page(row(1), row(2)), page(row(1), row(2)), page(row(1))],
+    '/views/tasks?page=1&pageSize=15': [tasks403()],
+    '/plans': [unknown(), query ? unknown() : late],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  await openSingle();
+  await click('确定', dialog());
+  await click('关闭', dialog());
+  await openSecond();
+  await click('确定', dialog());
+  if (query) {
+    await click('关闭', dialog());
+    await openBatch(1)();
+    replies[resultPath(posts(sent)[1]!.headers.get('idempotency-key')!)] = [late];
+    await click('查询结果', dialog());
+  }
+  await back();
+  await forward();
+  await openBatch(...order)();
+  expect(dialog().textContent).toContain('合成新人2');
+  await act(async () =>
+    finish(Response.json({ error: { code: 'FORBIDDEN', message: '合成拒绝明细' } }, { status: 403 })),
+  );
+  expect(dialog().textContent).not.toMatch(/合成新人2|合成拒绝明细/);
+  expect(buttons(dialog())).not.toContain('确定');
+  expect(buttons(dialog())).toContain('查询结果');
+  expect(host.querySelectorAll('tr.ant-table-row input:checked')).toHaveLength(0);
+  expect(host.textContent).not.toContain('合成新人2');
+  expect(posts(sent)).toHaveLength(2);
+});
+
+// r4 P2-7b：迟到的直接响应带逐条回执，同一命令、同一目标集合重开时一并转交，不退回摘要文案。
+it.each([
+  ['批量：甲成功、乙方案未匹配', true],
+  ['单个：导师不可用', false],
+])('AC-FE-F651C 在途后退再前进重开，迟到直接响应（%s）：逐条结果与原因照常显示', async (_, many) => {
+  let finish!: (response: Response) => void;
+  const replies: Record<string, Reply[]> = {
+    '/views': Array.from({ length: 6 }, () => counts(2)),
+    [list]: [page(row(1), row(2)), page(row(1), row(2)), page(row(2))],
+    '/views/tasks?page=1&pageSize=15': [tasks403()],
+    [many ? '/plans/start-batch' : '/plans']: [new Promise((resolve) => (finish = resolve))],
+  };
+  const sent = await openPage(replies, ['/integration?view=tasks', '/integration?view=not-started']);
+  const reopen = many ? openBatch(0, 1) : openSingle;
+  await reopen();
+  await click('确定', dialog());
+  await back();
+  await forward();
+  await reopen();
+  const items = [
+    { id: uuid(1), revision: 1, status: 'active' },
+    { id: uuid(2), status: 'failed', code: 'INTEGRATION_SCHEME_NOT_MATCHED' },
+  ];
+  const mentor = { id: uuid(901), revision: 1, status: 'active', code: 'INTEGRATION_MENTOR_UNAVAILABLE' };
+  await act(async () => finish(many ? Response.json({ items }) : Response.json(mentor, { status: 201 })));
+  const lines = [...dialog().querySelectorAll('tbody tr')].map((node) => node.textContent);
+  const expected = ['合成新人1发起成功（导师不可用，请另行安排）'];
+  expect(lines).toEqual(many ? ['合成新人1发起成功', '合成新人2没有匹配的融入方案'] : expected);
+  expect(dialog().textContent).not.toMatch(/逐条结果尚未取得|已确认发起成功/);
+  expect(buttons(dialog())).not.toContain('确定');
   expect(posts(sent)).toHaveLength(1);
 });
