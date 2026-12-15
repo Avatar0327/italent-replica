@@ -176,7 +176,8 @@ test('AC-FE-F650a2 列表重读 503 时抽屉内重新加载：草稿保留，�
   await expect(retry).toBeVisible();
   listStatus = 200;
   await retry.click();
-  await expect(retry).toBeHidden();
+  // 等列表行重新出现（列表数据已返回）再核草稿与写入次数，不只看重试按钮消失（r4 审查 P3）。
+  await expect(page.locator(`tr[data-row-key="${row.id}"]`)).toBeVisible();
   await expect(form.locator('#name')).toHaveValue('合成新建草稿');
   expect(writes).toEqual(['PUT']);
 });

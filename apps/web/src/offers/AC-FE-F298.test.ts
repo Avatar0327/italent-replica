@@ -563,7 +563,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(writes()).toHaveLength(1);
     });
     // r4 P2-7①：列表明确拒权 / 登录失效后表单作废，重新加载期间与再遇 503 时都不恢复旧表单。
-    async function retryInto503() {
+    async function retryInto503(sent = 1) {
       let fail!: () => void;
       response = () => new Promise<Response>((resolve) => (fail = () => resolve(problem(503, 'UNAVAILABLE'))));
       await click(ui.retry);
@@ -571,7 +571,7 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await act(async () => fail());
       await vi.waitFor(() => expect(allText()).toContain(ui.failed));
       expect(input('name')).toBeNull();
-      expect(writes()).toHaveLength(1);
+      expect(writes()).toHaveLength(sent);
     }
     it.each([
       [403, 'FORBIDDEN'],
@@ -616,6 +616,40 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await click(ui.retry);
       await click('Offer编辑');
       await vi.waitFor(() => expect(details()).toBe(read + 1));
+    });
+    // r5 P2-7③：列表拒权自动关掉结果未知的编辑抽屉后，审批中的单没有编辑按钮，列表上仍须按原 PUT 查询。
+    it('新建迟到成功后列表 403 关掉结果未知的编辑，503 后恢复：审批中的 Offer 在列表按原 PUT 查询成功', async () => {
+      author([...social, 'salaryAfterRegular']);
+      Object.assign(row, { approvalStatus: 'approved', salaryAfterRegular: 10000 });
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      const late = deferred();
+      await click('查询结果');
+      await cancel();
+      await click('Offer编辑');
+      await fill('salaryAfterRegular', '12000');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await act(async () => primary().click());
+      const put = new Headers(writes()[1]![1]!.headers).get('idempotency-key');
+      response = async () => problem(403, 'FORBIDDEN');
+      await late(summary(created, 1, { commandType: CREATE }));
+      await vi.waitFor(() => expect(input('name')).toBeNull());
+      await retryInto503(2);
+      Object.assign(row, { revision: 8, approvalStatus: 'approving', rowActions: { primary: [], menu: [] } });
+      response = async () => Response.json(listFixture([row]));
+      await click(ui.retry);
+      await vi.waitFor(() => expect(allText()).toContain(offerRow.name));
+      expect(allText()).not.toContain('Offer编辑');
+      const verdict = { commandId: put, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id' };
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...verdict, businessId: row.id, revision: 8 }));
+      await click('查询结果');
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => url === `/api/tenant/commands/${put}/result`)).toBe(true);
+      await vi.waitFor(() => expect(allText()).not.toContain('查询结果'));
+      expect(input('name')).toBeNull();
+      expect(writes().map(([, init]) => init?.method)).toEqual(['POST', 'PUT']);
     });
     // r4 P2-3(c)：回查确认失败后连续纠错，直接被拒的新命令照样核部门，直到取消或保存成功；首次保存不读部门。
     it('回查确认 400 后邮箱再被拒 400，部门缩小后修正邮箱：选有效部门前 POST 保持 2 次', async () => {
