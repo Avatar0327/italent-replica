@@ -8,9 +8,12 @@ import { useRead } from '../part-time/useRead.js';
 import type { ReactNode } from 'react';
 import type { InitiatedPlan } from './IntegrationPage.js';
 import { m } from './messages.js';
+import { PlanActions, RemindButton, remindable, type ActionPlan } from './PlanActions.js';
 
 interface PlanTask {
   id?: string;
+  revision?: number;
+  availableActions?: string[];
   name?: string;
   stageName?: string;
   status?: keyof typeof m.taskStates;
@@ -43,19 +46,50 @@ function taskColumns(timezone: string): TableColumnsType<PlanTask> {
   ];
 }
 
-function PlanBody({ id, columns }: { id: string; columns: TableColumnsType<InitiatedPlan> }) {
+/** 拒权与范围外返回状态码，其它失败返回 undefined。 */
+const denial = (error: unknown) =>
+  error instanceof ApiError && (error.status === 403 || error.status === 404) ? error.status : undefined;
+
+interface BodyProps {
+  id: string;
+  columns: TableColumnsType<InitiatedPlan>;
+  onChanged?(source: string, next?: string): void;
+  onDenied?(source: string, status: number): void;
+  denied?: number;
+}
+function PlanBody({ id, columns, onChanged, onDenied, denied }: BodyProps) {
   const { timezone } = useSession();
-  const { data, error, refresh } = useRead<Plan>(`/api/tenant/onboarding/integration/plans/${encodeURIComponent(id)}`);
+  const { data, error, refresh, reload } = useRead<Plan>(
+    `/api/tenant/onboarding/integration/plans/${encodeURIComponent(id)}`,
+  );
   // 拒权与范围外（404）都不回显服务端明细，也不保留上一份详情（DEC-1278：先清掉计划头与任务表再显示通用状态）。
-  if (error instanceof ApiError && (error.status === 403 || error.status === 404))
-    return <PageState kind={error.status === 403 ? 'forbidden' : 'not-found'} />;
+  const gone = denied ?? denial(error);
+  if (gone) return <PageState kind={gone === 403 ? 'forbidden' : 'not-found'} />;
   if (error) return <PageState kind="error" error={error} retry={refresh} />;
   if (!data) return <PageState kind="loading" />;
   const head = present(columns, [data]);
   const tasks = data.tasks ?? [];
   const visible = present(taskColumns(timezone), tasks);
+  const reread = () =>
+    reload().catch((failure: unknown) => {
+      // useRead.reload 遇拒权仍保留旧界面：交页面按来源计划清屏（本实例可能已被关闭重开替换）。
+      const status = denial(failure);
+      if (status) onDenied?.(id, status);
+      throw failure;
+    }) as Promise<ActionPlan>;
+  // F-651D：写入落定交页面按来源计划处理（重读详情 / 换看新计划 / 不抢占），本组件可能已卸载。
+  const props = { reread, onChanged: (next?: string) => onChanged?.(id, next) };
+  const acts = typeof data.id === 'string' && typeof data.revision === 'number';
+  // 操作列只在有任务带 remind 时出现，且任务业务字段至少有一列可见。
+  if (visible.length && tasks.some(remindable))
+    visible.push({
+      title: m.taskActions,
+      key: 'actions',
+      render: (_, task) => <RemindButton task={task} {...props} />,
+    });
   return (
     <>
+      {acts && <PlanActions plan={data as ActionPlan} inline={visible.length > 0} {...props} />}
       <Descriptions
         size="small"
         column={2}
@@ -88,15 +122,23 @@ interface DetailProps {
   /** 计划头复用列表列定义（标题、取值与日期换算同口径）。 */
   columns: TableColumnsType<InitiatedPlan>;
   onClose(): void;
+  /** F-651D：动作写入落定（source 为发起动作的计划）；重新发起成功时带新计划 ID。 */
+  onChanged?(source: string, next?: string): void;
+  /** 冲突重读 / 回查原单遇 403 / 404（source 为发起重读的计划）：页面按当前抽屉清屏，并重读计数与列表。 */
+  onDenied?(source: string, status: number): void;
+  /** 页面判定当前计划已拒权（403 / 404）：清掉详情与全部动作，只显示通用状态。 */
+  denied?: number;
+  /** 页面递增即重挂载详情重读（同计划关闭重开后，迟到的落定也能刷到新抽屉）。 */
+  run?: number;
 }
-export function PlanDetail({ id, columns, onClose }: DetailProps) {
+export function PlanDetail({ id, columns, onClose, run, ...events }: DetailProps) {
   // 按计划 id 重挂载：换看另一计划时不沿用上一份结果。
   return (
     <DetailPage
       open={!!id}
       onClose={onClose}
       title={m.planDetail}
-      summary={id && <PlanBody key={id} id={id} columns={columns} />}
+      summary={id && <PlanBody key={`${id}#${run ?? 0}`} id={id} columns={columns} {...events} />}
     />
   );
 }
