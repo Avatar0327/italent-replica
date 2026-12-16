@@ -123,7 +123,7 @@ function useCampusList(query: { keyword: string; page: number; attempt: number }
         })),
       (e: unknown) => {
         const kind = errorKind(e);
-        const status = kind === 'forbidden' ? 'unavailable' : kind === 'login' ? 'login' : 'error';
+        const status = ({ forbidden: 'unavailable', login: 'login' } as Record<string, Status>)[kind] ?? 'error';
         // 登录失效时续页的已读候选也一并清掉（P2-3）。
         if (active) setList((l) => (kind === 'login' ? { items: [], total: 0, status } : { ...l, status }));
       },
