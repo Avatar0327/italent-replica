@@ -193,11 +193,15 @@ export async function world360(db: Db, label: string, options: { access?: Employ
    * 租户身份管理员按 permission 的“新建身份 → 登记应用 → 配对象权限”建一个 360 身份（自定义身份同此路径），
    * 并加入企业管理员的可授权身份。
    */
-  async function defineProfile(name: string, objects: readonly ObjectPermissionBody[]) {
+  async function defineProfile(
+    name: string,
+    objects: readonly ObjectPermissionBody[],
+    apps: readonly string[] = [survey360.SURVEY360_APP],
+  ) {
     const code = `s360_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const created = await ok<{ id: string; revision: number }>(
       enterprise('POST', '/profiles', {
-        body: { code, name, apps: [survey360.SURVEY360_APP], licenseType: null },
+        body: { code, name, apps, licenseType: null },
       }),
       201,
     );

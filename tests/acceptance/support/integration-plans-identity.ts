@@ -49,6 +49,7 @@ export async function specialistClient(w: World, profile: InstalledProfile) {
     });
   });
   const api = tenantApi(w.db, { authorize: undefined, clock: () => now });
-  return (path: string) =>
+  const get = (path: string) =>
     api.request('GET', `/api/tenant/onboarding/integration${path}`, { user: user.id, tenant: w.tenantId });
+  return Object.assign(get, { userId: user.id });
 }

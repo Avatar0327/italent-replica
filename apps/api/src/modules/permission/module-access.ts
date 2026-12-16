@@ -17,9 +17,14 @@ export function scopeAppOf(objectCode: string | undefined): string {
   return (objectCode && objectCatalog.get(objectCode)?.application) || ORG_EMPLOYEE_APP;
 }
 
+interface AuthorizationOptions {
+  /** F-648 确认链接已在同一租户事务内从当日读模型判定负责身份。 */
+  readonly managerActive: boolean;
+}
+
 interface AccessProvider {
   scope(query: ScopeQuery, tx?: Tx): Promise<ModuleScope>;
-  authorize(request: Parameters<Authorizer>[0], tx: Tx): Promise<boolean>;
+  authorize(request: Parameters<Authorizer>[0], tx: Tx, options?: AuthorizationOptions): Promise<boolean>;
   fields(tenantId: string, userId: string, objectCode: string, tx?: Tx, asOf?: string): Promise<ReadonlySet<string>>;
   editableFields?(
     tenantId: string,
@@ -33,10 +38,10 @@ const providers = new WeakMap<Authorizer, AccessProvider>();
 export function registerScopeProvider(authorize: Authorizer, provider: AccessProvider): void {
   providers.set(authorize, provider);
 }
-export function authorizeInTransaction(authorize: Authorizer, tx: Tx): Authorizer {
+export function authorizeInTransaction(authorize: Authorizer, tx: Tx, options?: AuthorizationOptions): Authorizer {
   const provider = providers.get(authorize);
   if (!provider) return authorize;
-  const bound: Authorizer = (request) => provider.authorize(request, tx);
+  const bound: Authorizer = (request) => provider.authorize(request, tx, options);
   providers.set(bound, provider);
   return bound;
 }

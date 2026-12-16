@@ -51,11 +51,20 @@ function perProcessApplicationName(base: string): string {
  */
 export function createPgDb(
   url: string,
-  options: { max?: number; applicationName?: string; perProcessName?: boolean } = {},
+  options: {
+    max?: number;
+    applicationName?: string;
+    perProcessName?: boolean;
+    onNotice?: (message: string) => void;
+  } = {},
 ): DbHandle {
   const raw = postgres(url, {
     max: options.max ?? 10,
-    onnotice: () => undefined,
+    onnotice: options.onNotice
+      ? (notice) => {
+          if (notice.message !== undefined) options.onNotice?.(notice.message);
+        }
+      : () => undefined,
     ...(options.applicationName ? { connection: { application_name: options.applicationName } } : {}),
   });
   // 连接名以驱动解析结果为准（URL 查询参数优先于选项、重复参数取最后一个、空值保持为空），不自己解析 URL；
