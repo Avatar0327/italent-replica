@@ -244,6 +244,16 @@ it('AC-FE-F737 批量全部成功后刷新、列表已空：页面级入口按�
   ]);
   expect(text(document.body)).not.toContain('结果待确认');
 });
+it('AC-FE-F737 待确认入口只查结果：原命令确认未执行后也不出“确定”，不另起命令', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  const key = await batchLost(session, replies, sent);
+  list(replies);
+  await boot(session, replies, sent, '/integration?view=not-started');
+  await press('查看');
+  replies[`/api/tenant/commands/${key}/result`] = [result(key, { status: 'not_executed', httpStatus: 503 })];
+  await click(dialog, kernel.query);
+  expect([buttons(dialog, kernel.query).length, buttons(dialog, '确定').length, posts(sent).length]).toEqual([0, 0, 1]);
+});
 it('AC-FE-F737 待确认发起入口按身份隔离：本人刷新后可见，换身份刷新看不到', async () => {
   const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
   await batchLost(session, replies, sent);
