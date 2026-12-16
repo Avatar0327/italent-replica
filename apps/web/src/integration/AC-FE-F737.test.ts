@@ -21,10 +21,10 @@ const user = (): Session => ({
   ...{ tenantId: 'tenant', identityKey: `f737-${++identities}`, timezone: 'Asia/Shanghai' },
   ...{ tenantName: '', displayName: '', source: 'server' },
 });
-/** 打开页面：先卸载并重新加载全部页面模块，模拟整页刷新（模块级存储清空，localStorage 保留）。 */
-async function boot(session: Session, replies: Record<string, Reply[]>, sent: Sent[], entry: string) {
+/** 打开页面：先卸载并重新加载全部页面模块，模拟整页刷新（模块级存储清空，localStorage 保留）；keep 时沿用页面模块。 */
+async function boot(session: Session, replies: Record<string, Reply[]>, sent: Sent[], entry: string, keep = false) {
   if (root) await act(() => root!.unmount());
-  vi.resetModules();
+  if (!keep) vi.resetModules();
   const [{ AppPages }, { PermissionsProvider }, { SessionProvider }] = await Promise.all([
     import('../foundation/AppPages.js'),
     import('../foundation/Permissions.js'),
@@ -349,4 +349,27 @@ it('AC-FE-F737 待确认命令落定后删记录在 Web Lock 排队：关窗期�
   expect([text(document.body).includes('结果待确认'), !!localStorage.getItem(pendingKey)]).toEqual([false, true]);
   await act(async () => release());
   expect([text(document.body).includes('结果待确认'), localStorage.getItem(pendingKey)]).toEqual([false, null]);
+});
+it('AC-FE-F737 本页落定只排除当前租户、身份下的命令：同页换租户或换身份后，同一命令 ID 的待确认记录仍有入口和计数', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  const key = await batchLost(session, replies, sent);
+  const saved = localStorage.getItem(pendingKey)!;
+  list(replies);
+  await boot(session, replies, sent, '/integration?view=not-started');
+  replies[`/api/tenant/commands/${key}/result`] = [result(key, { items: active(1, 2) })];
+  await press('查看');
+  await click(dialog, kernel.query);
+  await click(dialog, '关闭');
+  expect([text(document.body).includes('结果待确认'), localStorage.getItem(pendingKey)]).toEqual([false, null]);
+  // 恢复记录的条目键与恢复槽以 [租户, 身份] 开头（存储里是转义后的 JSON）；同一命令 ID 改挂到别的会话下。
+  const own = (each: Session) => JSON.stringify(JSON.stringify([each.tenantId, each.identityKey])).slice(1, -2);
+  for (const change of [{ tenantId: 'tenant-b' }, { identityKey: `${session.identityKey}-b` }]) {
+    const other = { ...session, ...change };
+    localStorage.setItem(pendingKey, saved.replaceAll(own(session), own(other)));
+    list(replies);
+    await boot(other, replies, sent, '/integration?view=not-started', true);
+    expect(text(document.body)).toContain('有1条发起融入计划的结果待确认');
+    expect(buttons('', '查看')).toHaveLength(1);
+  }
+  expect(posts(sent)).toHaveLength(1);
 });
