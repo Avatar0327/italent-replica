@@ -1158,6 +1158,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/policy.ts#SURVEY360_LINK_POLICIES': [
     '#EMPLOYEE_VIEW',
     '#byId',
+    '#confirmAppraiserAdd',
     '#linkRead',
     '#linkWrite',
     'apps/api/src/route-policy/presets.ts#all',
@@ -1215,6 +1216,12 @@ export const GRAPH: Graph = {
     'apps/api/src/route-policy/presets.ts#noButton',
   ],
   'apps/api/src/modules/survey360/policy.ts#byId': ['apps/api/src/route-policy/presets.ts#BAD_REQUEST'],
+  'apps/api/src/modules/survey360/policy.ts#confirmAppraiserAdd': [
+    '#EMPLOYEE_VIEW',
+    '#linkWrite',
+    'apps/api/src/route-policy/presets.ts#all',
+    'apps/api/src/route-policy/presets.ts#noFields',
+  ],
   'apps/api/src/modules/survey360/policy.ts#linkRead': ['#TOKEN', 'apps/api/src/route-policy/presets.ts#publicRoute'],
   'apps/api/src/modules/survey360/policy.ts#linkWrite': [
     '#TOKEN',

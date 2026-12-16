@@ -2143,6 +2143,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/survey360/confirm-candidates.ts': {
     confirmerCandidateFilter: 'b0cc7717cb11',
+    loadConfirmablePerson: '8a6de8b69f22',
   },
   'apps/api/src/modules/survey360/context.ts': {
     allActivitiesOf: '0444a03fe454',
@@ -4253,6 +4254,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'a3a137b723f4',
   'apps/api/src/modules/survey360/answering.ts#tokenEntry': '4a96cd306294',
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': 'e2f8e08ae212',
+  'apps/api/src/modules/survey360/confirm-candidates.ts#loadConfirmablePerson': 'a0ad848a0367',
   'apps/api/src/modules/survey360/context.ts#allActivitiesOf': 'b0b910cd10df',
   'apps/api/src/modules/survey360/context.ts#buttonOf': 'be9585bef866',
   'apps/api/src/modules/survey360/context.ts#can': '4f9a7571a0e1',

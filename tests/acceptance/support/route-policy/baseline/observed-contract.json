@@ -20649,6 +20649,12 @@
         "command": [
           "revision(c)",
           "runCommand / runWrite"
+        ],
+        "object": [
+          "object.* 动作"
+        ],
+        "scope": [
+          "scopeSql"
         ]
       }
     },

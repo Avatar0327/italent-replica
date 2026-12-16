@@ -1558,27 +1558,37 @@ const SESSION_ROUTES: readonly (readonly [string, string, readonly Evidence[]])[
  * 确认链接候选（F-648，DEC-1176）：令牌持有人没有会话，员工信息查看权与数据范围取自确认人挂接的账号
  * （confirmerCandidateFilter：验权与范围解析固定都做），范围为空 / 无账号 / 无查看权 → 空列表。
  */
-const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
-  [
-    {
-      perm: `obj:${EMPLOYEE}:view`,
-      facts: ['object:object.* 动作'],
-      at: [
-        call(`${ANSWERING}#route:GET /confirmation/candidates`, 'await confirmerCandidateFilter('),
-        impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const canView = await authorizeInTransaction('),
-        impl(
-          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
-          "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []",
-        ),
-        impl(
-          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
-          'const resolved = await resolveModuleScopeInTransaction(',
-        ),
-        EMPLOYEE_CONST,
-      ],
-    },
-  ],
-  { [`obj:${EMPLOYEE}:view`]: bound(list('survey360.employeeScope'), SCOPE_AT['survey360.confirmerCandidateScope']) },
+const candidateEmployee = (entry: string, anchor: string, via: Obligation['at'] = []): Obligation[] =>
+  withNeeds(
+    [
+      {
+        perm: `obj:${EMPLOYEE}:view`,
+        facts: ['object:object.* 动作'],
+        at: [
+          call(`${ANSWERING}#route:${entry}`, anchor),
+          ...via,
+          impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const canView = await authorizeInTransaction('),
+          impl(
+            `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+            "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []",
+          ),
+          impl(
+            `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+            'const resolved = await resolveModuleScopeInTransaction(',
+          ),
+          EMPLOYEE_CONST,
+        ],
+      },
+    ],
+    { [`obj:${EMPLOYEE}:view`]: bound(list('survey360.employeeScope'), SCOPE_AT['survey360.confirmerCandidateScope']) },
+  );
+
+const CANDIDATE_EMPLOYEE = candidateEmployee('GET /confirmation/candidates', 'await confirmerCandidateFilter(');
+// F-693：添加评价者的 personId 分支经 loadConfirmablePerson 复用同一套验权与范围
+const ADD_APPRAISER_EMPLOYEE = candidateEmployee(
+  'POST /confirmation/appraisers',
+  'loadConfirmablePerson(tx, deps, tenant, link, input.personId)',
+  [impl(`${S}/confirm-candidates.ts#loadConfirmablePerson`, 'await confirmerCandidateFilter(')],
 );
 
 export const SURVEY360: RequiredTable = {
@@ -1588,6 +1598,7 @@ export const SURVEY360: RequiredTable = {
       `${method} /api/survey360/link${path === '/' ? '' : path}`,
       [
         ...(method === 'GET' && path === '/confirmation/candidates' ? CANDIDATE_EMPLOYEE : []),
+        ...(method === 'POST' && path === '/confirmation/appraisers' ? ADD_APPRAISER_EMPLOYEE : []),
         {
           perm: 'guard:survey360.linkToken',
           note: '外部评价者凭链接令牌访问，不经成员中间件（DEC-280 / DEC-291 Q2）',
