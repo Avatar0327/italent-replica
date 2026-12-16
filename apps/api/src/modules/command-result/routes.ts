@@ -9,6 +9,7 @@ import {
   retryNotPending,
   type RetryReceipt,
 } from '../employment/late-termination-disclosure.js';
+import { offerEditResultVisible } from '../offer/command-result.js';
 import { requireBusinessWriteScope } from '../employment/replay-guard.js';
 import { readOwnCommandResult } from './service.js';
 
@@ -33,9 +34,16 @@ export const registerCommandResultRoutes: TenantRouteModule = (router, deps) => 
     const commandId = c.req.param('commandId');
     if (!COMMAND_ID.test(commandId)) throw new AppError('VALIDATION_FAILED', '命令 ID 格式不合法');
     const result = await withTenant(deps.db, ctx.tenantId, (tx) =>
-      readOwnCommandResult(tx, ctx, commandId, deps, async (commandType, body) => {
-        if (commandType === ACTIVATION_RETRY_COMMAND) await authorizeActivationRetryResult(tx, deps, ctx, body);
-      }),
+      readOwnCommandResult(
+        tx,
+        ctx,
+        commandId,
+        deps,
+        async (commandType, body) => {
+          if (commandType === ACTIVATION_RETRY_COMMAND) await authorizeActivationRetryResult(tx, deps, ctx, body);
+        },
+        (body) => offerEditResultVisible(tx, deps, ctx, body),
+      ),
     );
     c.header('Cache-Control', 'private, no-store');
     // 不是本人的、不存在的、结果未知的同为 404；前端不得把 404 当作确定失败

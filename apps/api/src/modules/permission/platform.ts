@@ -11,10 +11,11 @@ import {
   permissionAdmins,
   RevisionConflictError,
   runPlatformCommand,
+  sql,
   type Tx,
 } from '@italent/db';
 import { ADMIN_ROLES } from '@italent/domain';
-import { type PermissionAdminView, viewOf, writeGrantableSets } from './admins.js';
+import { lockAdminRecords, type PermissionAdminView, viewOf, writeGrantableSets } from './admins.js';
 import { assertActiveMember } from './members.js';
 
 /**
@@ -26,9 +27,14 @@ export async function bootstrapTenantAdmin(
   input: { readonly tenantId: string; readonly userId: string },
   meta: PlatformCommandMeta,
 ): Promise<PermissionAdminView> {
-  return runPlatformCommand(db, meta, 'permission.bootstrap_tenant_admin', input, (ctx) =>
-    bootstrapTenantAdminIn(ctx, input, meta),
-  );
+  return runPlatformCommand(db, meta, 'permission.bootstrap_tenant_admin', input, async (ctx) => {
+    // 已有租户的独立入口。开通新租户直接调用 In，未提交的租户对其他事务不可见。
+    await ctx.inTenant(input.tenantId, async (tx) => {
+      await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+      await lockAdminRecords(tx, input.tenantId);
+    });
+    return bootstrapTenantAdminIn(ctx, input, meta);
+  });
 }
 
 /**

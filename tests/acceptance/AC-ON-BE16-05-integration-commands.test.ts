@@ -14,7 +14,13 @@ const database = useTestDb();
 async function expectCommandReceipt(
   response: Response,
   commandId: string,
-  expected: { commandType: string; businessId: string | null; revision: number | null; httpStatus: 200 | 201 },
+  expected: {
+    commandType: string;
+    businessId: string | null;
+    revision: number | null;
+    httpStatus: 200 | 201;
+    items?: unknown[];
+  },
 ) {
   expect(response.status, commandId).toBe(200);
   const body = await response.json();
@@ -95,12 +101,11 @@ it('AC-ON-BE16-05 批量逐对象验版及裁剪，重放与回查复核当前�
         ],
       },
     });
-  expect(await w.json(await submit())).toEqual({
-    items: [
-      { id: a.cycleId, revision: 1, status: 'active' },
-      { id: stale.cycleId, status: 'failed', code: 'REVISION_CONFLICT' },
-    ],
-  });
+  const direct = [
+    { id: a.cycleId, revision: 1, status: 'active' },
+    { id: stale.cycleId, status: 'failed', code: 'REVISION_CONFLICT' },
+  ];
+  expect(await w.json(await submit())).toEqual({ items: direct });
   expect(await w.json(await submit())).toMatchObject({ items: [{ id: a.cycleId }, { id: stale.cycleId }] });
   const lookup = () => api.request('GET', commandResultPath(key), w.as);
   await expectCommandReceipt(await lookup(), key, {
@@ -108,6 +113,7 @@ it('AC-ON-BE16-05 批量逐对象验版及裁剪，重放与回查复核当前�
     businessId: null,
     revision: null,
     httpStatus: 200,
+    items: direct, // F-734：批量回查带与直接响应一致的逐条结果
   });
   rights.plan = [];
   expect(await w.json(await submit())).toEqual({ items: [] });

@@ -219,6 +219,24 @@ export async function instanceOfTask(tx: Tx, tenantId: string, taskId: string): 
   return row.instance_id;
 }
 
+/**
+ * 任务所属实例与办理人（F-648）：路由层在读业务快照、算字段权限之前先用它核对请求人就是任务办理人（DEC-063）。
+ * 任务不存在与 instanceOfTask 同一个 404。
+ */
+export async function taskAssigneeOf(
+  tx: Tx,
+  tenantId: string,
+  taskId: string,
+): Promise<{ instanceId: string; assigneeUserId: string | null }> {
+  const [row] = rowsOf<{ instance_id: string; assignee_user_id: string | null }>(
+    await tx.execute(
+      sql`SELECT instance_id, assignee_user_id FROM approval_tasks WHERE tenant_id=${tenantId} AND id=${taskId}::uuid`,
+    ),
+  );
+  if (!row) throw new AppError('NOT_FOUND', '审批任务不存在');
+  return { instanceId: row.instance_id, assigneeUserId: row.assignee_user_id };
+}
+
 /** 实例的全部任务（流转判定用）：按序号分批读取，每条语句有界，不因历史累积而拒绝（DEC-101）。 */
 export async function loadTasks(tx: Tx, tenantId: string, instanceId: string): Promise<TaskRow[]> {
   const tasks: TaskRow[] = [];

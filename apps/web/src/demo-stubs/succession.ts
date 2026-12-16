@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:succession.ts
 import { s } from '../succession/messages.js';
 // DEC-456②：关键岗位库与卡片字段配置后端未提供，只作独立示意；禁止充当真实接口失败后的回退结果。
 const sample = s.demoSamples;

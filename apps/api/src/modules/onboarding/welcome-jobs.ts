@@ -17,6 +17,7 @@ import {
 import { EMPLOYEE_STATUS, tenantLocalDate } from '@italent/domain';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import type { EntryLifecycleContext } from '../employment/onboarding-entry-port.js';
@@ -118,7 +119,7 @@ export async function runWelcomeLetterSlot(db: Db, clock: () => Date, onError: (
       try {
         await withTenant(db, tenant.id, (tx) => consumeWelcome(tx, ctx, target));
       } catch {
-        onError(new Error('欢迎信作业事务未确认，下一轮按队列状态恢复'));
+        onError(tagTenant(new Error('欢迎信作业事务未确认，下一轮按队列状态恢复'), tenant.id));
       }
     }
   }

@@ -28,10 +28,10 @@ import { registerOrgAdjustmentRoutes } from './modules/org-adjustment/routes.js'
 import { registerDutyTransferRoutes } from './modules/duty-transfer/routes.js';
 import type { Db } from '@italent/db';
 import { EXIT_IMPORT_BODY_LIMIT } from '@italent/domain';
-import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Authorizer } from './authorization.js';
-import { AppError, errorResponse, handleError } from './errors.js';
+import { errorResponse, handleError } from './errors.js';
+import { readinessProbe } from './readiness.js';
 import { denyAllIdentity, type IdentityResolver } from './identity.js';
 import { DEFAULT_BODY_LIMIT, limitBody, requireJson } from './middleware.js';
 import type { TenantRouteDeps, TenantRouteModule } from './routes.js';
@@ -53,6 +53,7 @@ import { registerAuditRoutes } from './audit/routes.js';
 import { registerSurvey360Routes } from './modules/survey360/routes.js';
 import { captureCommandFailures } from './audit/capture.js';
 import { ROOT_POLICIES, tenantPolicyTable } from './app-policy.js';
+import { type OpsMetricsConfig, opsDbMetricsHandler } from './ops/metrics.js';
 import { policed, type PolicyTable, useMiddleware, verifyRouteDeclarations } from './route-policy/index.js';
 import { registerTalentRoutes } from './modules/talent/routes.js';
 import { MODEL_IMAGE_BODY_LIMIT } from './modules/talent/model-image-format.js';
@@ -117,7 +118,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
 ];
 
 export interface AppDeps {
-  /** 不传则 /healthz 只报告进程存活，不探测数据库，也不挂载租户接口。 */
+  /** 不传则 /readyz 返回 503，不挂载租户和平台接口。/healthz 始终只报告进程存活。 */
   readonly db?: Db;
   /** 身份解析；缺省谁都不认（401）。生产实现由 B-01 提供，见 identity.ts。 */
   readonly identity?: IdentityResolver;
@@ -134,6 +135,8 @@ export interface AppDeps {
    * useTestDb() 建的隔离测试库，否则 createApp 抛错。
    */
   readonly formulaIdBinding?: boolean;
+  /** 甲-5c 数据库指标端点的运维令牌与连接池上限；不配令牌则端点一律 401。 */
+  readonly opsMetrics?: OpsMetricsConfig;
 }
 
 // 默认 32KB 之外放宽的接口（各自仍有上限）；createApp 里 limitBody 使用
@@ -202,16 +205,18 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   // 默认 32KB；只有登记的个别接口放宽且仍有上限（身份对象权限整对象替换，见 permission/routes.ts）
   useMiddleware(root, '*', limitBody(DEFAULT_BODY_LIMIT, BODY_LIMIT_EXCEPTIONS), 'limitBody');
 
-  root.get('/healthz', async (c) => {
-    if (deps.db) {
-      try {
-        await deps.db.execute(sql`SELECT 1`);
-      } catch {
-        throw new AppError('SERVICE_UNAVAILABLE', '数据库不可用');
-      }
-    }
-    return c.json({ status: 'ok' as const });
+  const ready = readinessProbe(deps.db);
+  root.get('/healthz', (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ status: 'ok' });
   });
+  root.get('/readyz', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return (await ready()) ? c.json({ status: 'ok' }) : errorResponse(c, 'SERVICE_UNAVAILABLE', '服务未就绪');
+  });
+
+  // 甲-5c：运维令牌鉴权在处理函数内完成，不经租户 / 平台身份中间件
+  root.get('/ops/metrics/db', opsDbMetricsHandler(deps.db, deps.opsMetrics));
 
   if (deps.db) {
     root.route('/', createTenantRouter(deps.db, deps, formulaIdBinding));

@@ -50,7 +50,7 @@ describe('AC-FE-R2b1 真实读口接入后的展示契约', () => {
     expect(url.searchParams.get('pageSize')).toBe('15');
     expect(detailSections.flatMap((s) => s.fields).some((label) => /拒绝|备注/.test(label))).toBe(false);
   });
-  it('设置目录顺序按截图，8项Offer加13项入职；只保留设置合成样例', () => {
+  it('F-650d 设置目录保留8项Offer加13项入职，不预填样例或租户当前值', () => {
     expect(settings.filter((s) => s.group === 'Offer管理').map((s) => s.id)).toEqual([
       'reasons',
       'sync',
@@ -62,6 +62,6 @@ describe('AC-FE-R2b1 真实读口接入后的展示契约', () => {
       'matching',
     ]);
     expect(settings.filter((s) => s.group === '入职')).toHaveLength(13);
-    expect(settings.filter((s) => s.rows).every((s) => s.rows!.length >= 2 && s.rows!.length <= 3)).toBe(true);
+    expect(settings.filter((s) => 'rows' in s || 'values' in s)).toEqual([]);
   });
 });
