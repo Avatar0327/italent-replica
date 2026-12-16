@@ -70,7 +70,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 const buttons = (text: string) =>
-  [...document.querySelectorAll('button')].filter((b) => b.textContent?.replace(/\s/g, '') === text);
+  Array.from(document.querySelectorAll('button')).filter((b) => b.textContent?.replace(/\s/g, '') === text);
 const click = (text: string, i = 0) => act(async () => buttons(text)[i]!.click());
 
 it('AC-DT-01 直接离职逐条分配，再预览提交。严格投影离职计划，写入 403 清屏', async () => {
