@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement as h } from 'react';
+import { act, createElement as h, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { message } from 'antd';
 import { MemoryRouter } from 'react-router';
@@ -13,6 +13,7 @@ import { PermissionsProvider } from '../foundation/Permissions.js';
 import { ui } from '../foundation/messages.js';
 import { messages as forms } from '../foundation/forms/messages.js';
 import { m as refText } from '../contracts/messages.js';
+import { RefSelect } from '../contracts/references.js';
 import { offerForm } from './messages.js';
 const tenant = '10000000-0000-4000-8000-000000000001';
 const snapshotFixture = {
@@ -988,6 +989,45 @@ describe('AC-FE-F650a Offer 写表单', () => {
     expect(input('name').value).toBe('合成修改');
     expect(allText()).not.toContain(ui.denied);
   });
+  // F-735 r1 P2-1：候选 403 整页拒权后，结果未知命令的迟到回查成功不能自行解除拒权、带回列表与编辑入口。
+  it.each(['原抽屉', '关闭后重新编辑'])('候选 403 整页拒权后迟到回查成功（%s）：拒权页保留', async (mode) => {
+    writer();
+    const gates: ((response: Response) => void)[] = [];
+    let hold = mode === '原抽屉';
+    const mock = vi.mocked(fetch);
+    const original = mock.getMockImplementation()!;
+    mock.mockImplementation(async (url, init) =>
+      hold && String(url).includes('/org/organizations')
+        ? new Promise<Response>((resolve) => gates.push(resolve))
+        : original(url, init),
+    );
+    await render();
+    await click('Offer编辑');
+    await fill('name', '合成修改');
+    mock.mockRejectedValueOnce(new TypeError('offline'));
+    await save('PUT', '7', { name: '合成修改' });
+    if (mode === '关闭后重新编辑') {
+      await cancel();
+      hold = true;
+      await click('Offer编辑');
+    }
+    let answer!: (response: Response) => void;
+    mock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    await click('查询结果');
+    await act(async () => gates.forEach((release) => release(problem(403, 'FORBIDDEN'))));
+    expect(allText()).toContain(ui.denied);
+    const readBacks = () => mock.mock.calls.filter(([url]) => String(url).endsWith('/editing')).length;
+    const before = readBacks();
+    row.revision = 8;
+    await act(async () => answer(summary(row.id, 8)));
+    await vi.waitFor(() => expect(readBacks()).toBe(before + 1));
+    await act(async () => {});
+    expect(allText()).toContain(ui.denied);
+    expect(allText()).toContain(ui.refreshPage);
+    expect(document.querySelector('.list-card')).toBeNull();
+    expect(allText()).not.toMatch(/Offer编辑|合成接线候选人/);
+    expect(mock.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1);
+  });
   it('再次编辑同一条时，新详情返回前不显示上次详情', async () => {
     writer();
     await render();
@@ -1569,5 +1609,36 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).toContain(offerRow.name);
       noStale(mock);
     });
+  });
+});
+// F-735 r1 P3-1：同一 RefSelect 切走再切回时，只报告当前请求的失败，不重放旧路径的失败。
+describe('F-735 RefSelect 失败通知', () => {
+  it('A 403 → 切到 B（未返回）→ 切回 A 成功：回调只触发一次', async () => {
+    const reports: string[] = [];
+    let go!: (path: string) => void;
+    let attempts = 0;
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (String(url).startsWith('/api/tenant/b?')) return new Promise<Response>(() => {});
+      return ++attempts === 1
+        ? Response.json({}, { status: 403 })
+        : Response.json({ items: [{ id: 'a1', name: '合成甲' }] });
+    });
+    function Probe() {
+      const [path, setPath] = useState('/api/tenant/a');
+      go = setPath;
+      return h(RefSelect, { path, onFailure: (failure) => reports.push(failure) });
+    }
+    const session = { tenantId: tenant, identityKey: 'reader', tenantName: '', timezone: 'Asia/Shanghai' };
+    await act(async () =>
+      root.render(
+        h(SessionProvider, { session: { ...session, displayName: '', source: 'server' }, children: h(Probe) }),
+      ),
+    );
+    await vi.waitFor(() => expect(reports).toEqual(['forbidden']));
+    await act(async () => go('/api/tenant/b'));
+    await act(async () => go('/api/tenant/a'));
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    await act(async () => {});
+    expect(reports).toEqual(['forbidden']);
   });
 });
