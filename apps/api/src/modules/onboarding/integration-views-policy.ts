@@ -4,8 +4,10 @@ import {
   button,
   BAD_REQUEST,
   fixed,
+  guardScope,
   listScope,
   noButton,
+  noScope,
   NOT_FOUND,
   object,
   pointScope,
@@ -14,6 +16,8 @@ import {
 import type { FieldsPolicy, ScopePolicy } from '../../route-policy/types.js';
 import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { integrationActions, type IntegrationCommandAction } from './integration-commands-access.js';
+import { POOL_FIELDS } from './integration-pool-access.js';
+import { SCHEME_FIELDS, SCHEME_SETTINGS } from './integration-schemes-access.js';
 import { PLAN_OBJECT } from './integration-views-access.js';
 
 const DEC = 'R2-T01 §7.3 / DEC-967';
@@ -24,6 +28,8 @@ const detail = fixed(
     'id',
     'revision',
     'name',
+    'employeeName',
+    'employeeCode',
     'status',
     'cycleId',
     'schemeId',
@@ -60,6 +66,22 @@ function rowActions(scope: ScopePolicy, keys: readonly IntegrationCommandAction[
 }
 const planActions = ['terminate', 'restart', 'syncTaskText'] as const;
 
+function settingDisclosure(keys: readonly string[], scope: ScopePolicy, guard = 'onboarding.planSettings') {
+  return object({
+    object: SCHEME_SETTINGS,
+    operation: 'view',
+    button: viewButton,
+    scope,
+    fields: fixed(keys, DEC, SCHEME_SETTINGS),
+    guards: [guard], // other_settings 只控制配置披露。
+  });
+}
+
+const reminder = settingDisclosure(
+  SCHEME_FIELDS,
+  listScope('onboarding.reminderVisibleSql'),
+  'onboarding.canViewReminder',
+);
 const employeeDisplay = object({
   object: EMPLOYEE_OBJECT,
   operation: 'view',
@@ -69,17 +91,22 @@ const employeeDisplay = object({
 });
 
 export const INTEGRATION_VIEW_POLICIES = defineTable('onboarding', {
-  'GET /views': all(carriers(counts, listed), counts),
+  'GET /views': all(carriers(counts, listed), counts, { optional: { reminder } }),
   'GET /views/:view': all(
     carriers(page, listed),
     projector('onboarding.projectViewRow', 'onboarding.integrationViews'),
     {
       invalidId: BAD_REQUEST,
-      optional: { ...rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']), employeeDisplay },
+      optional: { ...rowActions(listed, ['start', 'startBatch', ...planActions, 'remind']), employeeDisplay, reminder },
     },
   ),
   'GET /plans/:id': all(carriers(detail, point), detail, {
     invalidId: BAD_REQUEST,
-    optional: rowActions(point, [...planActions, 'remind']),
+    optional: {
+      ...rowActions(point, [...planActions, 'remind']),
+      scheme: settingDisclosure(SCHEME_FIELDS, guardScope('onboarding.requireSchemeOrgs', NOT_FOUND)),
+      pool: settingDisclosure(POOL_FIELDS, noScope('任务池分类是租户级配置')),
+      employeeDisplay: { ...employeeDisplay, scope: point },
+    },
   }),
 });

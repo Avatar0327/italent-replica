@@ -78,6 +78,7 @@ function reader(people: Person[] | null = null) {
     scope: async () => ({
       ...EMPTY_SCOPE,
       all: rights.people === null,
+      orgIds: [w.A.id, w.B.id, w.H.id],
       hasDataPermission: true,
       terms: rights.people
         ? [{ dimension: 'management', orgIds: [], personIds: rights.people.map(({ id }) => id) }]
@@ -245,7 +246,7 @@ it('AC-HA-F608-02 最新离职先定窗口归属，再按部门和图点过滤',
   );
 });
 
-it('AC-HA-F608-02 部门空值、全选和否定按真值表，合法候选可在统计范围外', async () => {
+it('AC-HA-F608-02 部门空值、全选和否定按真值表，有权部门可无匹配人员', async () => {
   const { A, B, H, p } = w;
   const { get } = reader([p.oct1, p.intern, unassigned]);
   const group = '2026-10';
@@ -394,6 +395,5 @@ it('AC-HA-F608-N 三出口拒绝非法运算符、冲突形状、重复参数、
     await reject(get, path, suffix({ conditions: '中'.repeat(700) }), 413, 'PAYLOAD_TOO_LARGE');
   }
   await reject(get, outlets[2]!, `${suffix({})}&page=1`, 400, 'VALIDATION_FAILED');
-  await reject(get, `${detail('6.32')}/export`, suffix({}), 404, 'NOT_FOUND');
   expect(await exportLogs()).toBe(before);
 });

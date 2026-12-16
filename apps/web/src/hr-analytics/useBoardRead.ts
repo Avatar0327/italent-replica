@@ -6,11 +6,14 @@ import { useReportRead } from '../hr-reports/useReportRead.js';
 import { boardFilterMemory, boardMemoryFilters, hasBoardFilter, snapshotBoardFilters } from './board-filter-memory.js';
 import type { BoardMemoryCode, RememberedFilters } from './board-filter-memory.js';
 import { readStatus } from './model.js';
+import type { BoardExportRequest } from './BoardExport.js';
 import { boardQueryFits, withBoardPoint, type BoardPoint } from './board-interaction.js';
 
 interface BoardResponse {
   asOf: string;
   hasDataPermission: boolean;
+  from?: string;
+  to?: string;
 }
 interface Selection<Target> {
   target: Target;
@@ -92,6 +95,24 @@ interface BoardRequest {
   remember?: RememberedFilters;
 }
 
+function exportRequest(
+  detailPath: string | null,
+  { key, data }: { key: string; data?: BoardResponse },
+  reject: BoardExportRequest['file']['reject'],
+): BoardExportRequest | undefined {
+  if (!detailPath || !data?.hasDataPermission) return;
+  // 明细请求已绑定已应用筛选和原钻取键。文件只去掉分页，时点和流程窗口取成功回执。
+  const [path, search] = detailPath.split('?', 2);
+  const params = new URLSearchParams(search);
+  params.delete('page');
+  params.delete('pageSize');
+  params.set('asOf', data.asOf);
+  if (data.from !== undefined) params.set('from', data.from);
+  if (data.to !== undefined) params.set('to', data.to);
+  const [board, , code] = path!.split('/').slice(-3);
+  return { key, file: { url: `${path}/export?${params}`, fileName: `${board}-${code}-${data.asOf}.csv`, reject } };
+}
+
 function useBoardOutlets<Target, Overview extends BoardResponse, Detail extends BoardResponse>(
   query: BoardRequest,
   restoring: boolean,
@@ -107,16 +128,13 @@ function useBoardOutlets<Target, Overview extends BoardResponse, Detail extends 
   const [lastRetryAt, setLastRetryAt] = useState(0);
   const { filters, points, generation } = query;
   const read = useReportRead<Overview>(invalidated || restoring ? null : overviewUrl(filters, points), generation);
-  const inline = useReportRead<Detail>(
-    read.data?.hasDataPermission && inlineUrl ? inlineUrl(read.data, filters, inlinePage.page, points) : null,
-    inlinePage.generation,
-  );
+  const inlinePath =
+    read.data?.hasDataPermission && inlineUrl ? inlineUrl(read.data, filters, inlinePage.page, points) : null;
+  const inline = useReportRead<Detail>(inlinePath, inlinePage.generation);
   const inlineInvalidation = detailInvalidation(inline.error, inline.data);
   // 关闭开始时取消读取，选中项留到抽屉过渡结束以完成库内焦点归还。
-  const detail = useReportRead<Detail>(
-    selected?.open && !inlineInvalidation ? detailUrl(selected, filters, points) : null,
-    detailGeneration,
-  );
+  const detailPath = selected?.open && !inlineInvalidation ? detailUrl(selected, filters, points) : null;
+  const detail = useReportRead<Detail>(detailPath, detailGeneration);
   const current = inlineInvalidation ?? detailInvalidation(detail.error, detail.data);
   const blocked = current ?? invalidated;
   useEffect(() => {
@@ -130,11 +148,21 @@ function useBoardOutlets<Target, Overview extends BoardResponse, Detail extends 
   const data = blocked ? undefined : read.data;
   const changeInlinePage = (page: number) =>
     setInlinePage((previous) => ({ page, generation: previous.generation + 1 }));
+  function rejectRead(error: unknown, retryAt = 0) {
+    if (retryAt) setLastRetryAt((previous) => Math.max(previous, retryAt));
+    const reason = detailInvalidation(error);
+    if (reason) {
+      select(undefined);
+      setInvalidated(reason);
+    }
+  }
   return {
     read,
     data,
     detail,
+    detailExport: data?.hasDataPermission ? exportRequest(detailPath, detail, rejectRead) : undefined,
     inline,
+    inlineExport: data?.hasDataPermission ? exportRequest(inlinePath, inline, rejectRead) : undefined,
     selected: inlineInvalidation || (conditional && blocked) ? undefined : selected,
     inlinePage: inlinePage.page,
     changeInlinePage,
@@ -156,14 +184,7 @@ function useBoardOutlets<Target, Overview extends BoardResponse, Detail extends 
       select(undefined);
       setInvalidated(undefined);
     },
-    rejectRead(error: unknown, retryAt = 0) {
-      if (retryAt) setLastRetryAt((previous) => Math.max(previous, retryAt));
-      const reason = detailInvalidation(error);
-      if (reason) {
-        select(undefined);
-        setInvalidated(reason);
-      }
-    },
+    rejectRead,
   };
 }
 

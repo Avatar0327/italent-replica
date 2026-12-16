@@ -1245,20 +1245,24 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/organization-candidates.ts#ANALYSIS_CANDIDATE_OBJECTS': [
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
+  'apps/api/src/modules/analytics/organization-candidates.ts#candidateTree': ['#readOrganizationCandidates'],
   'apps/api/src/modules/analytics/organization-candidates.ts#organizationCandidateObject': [
     '#ANALYSIS_CANDIDATE_OBJECTS',
   ],
   'apps/api/src/modules/analytics/organization-candidates.ts#readOrganizationCandidates': [
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
     'apps/api/src/modules/org/tree.ts#nearestVisibleParents',
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
   'apps/api/src/modules/analytics/organization-candidates.ts#route:GET /api/tenant/analytics/organization-candidates': [
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
     '#ANALYSIS_CANDIDATE_OBJECTS',
     '#ORGANIZATION_CANDIDATES_PATH',
+    '#candidateTree',
     '#organizationCandidateObject',
-    '#readOrganizationCandidates',
+    '#usesFullReportTree',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+    'apps/api/src/modules/permission/module-route-access.ts#requestScope',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/analytics/stat-report-csv.ts#exportReportCsv': [
@@ -1324,32 +1328,38 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#SHOWN': [
     'packages/domain/src/analytics/team-dashboard.ts#TEAM_DASHBOARD_COMPONENTS',
   ],
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#detailQuery': [
+    'apps/api/src/modules/analytics/hr-structure-board.ts#isGrouped',
+    'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
+    '#NOT_FOUND_TEXT',
+    'apps/api/src/modules/job/context.ts#pageQuery',
+    'packages/domain/src/analytics/team-dashboard.ts#TEAM_DASHBOARD_COMPONENTS',
+  ],
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard': [
-    'apps/api/src/modules/analytics/hr-structure-board.ts#structureComponents',
-    '#SHOWN',
     '#TEAM_DASHBOARD_BASE',
-    '#teamPeople',
+    '#teamRead',
   ],
   'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/components/:code':
-    [
-      'apps/api/src/modules/analytics/hr-structure-board.ts#componentMembers',
-      'apps/api/src/modules/analytics/hr-structure-board.ts#isGrouped',
-      'apps/api/src/modules/analytics/hr-structure-routes.ts#groupQuery',
-      '#NOT_FOUND_TEXT',
-      '#TEAM_DASHBOARD_BASE',
-      '#teamPeople',
-      'apps/api/src/modules/job/context.ts#pageQuery',
-      'packages/domain/src/analytics/team-dashboard.ts#TEAM_DASHBOARD_COMPONENTS',
-    ],
-  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamPeople': [
+    ['#TEAM_DASHBOARD_BASE', '#teamRead'],
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#route:GET /api/tenant/analytics/team-dashboard/organization-candidates':
+    ['#TEAM_DASHBOARD_BASE', '#teamRead'],
+  'apps/api/src/modules/analytics/team-dashboard-routes.ts#teamRead': [
+    'apps/api/src/modules/analytics/board-query.ts#unavailableBoardSelection',
     'apps/api/src/modules/analytics/hr-dashboard-routes.ts#dateQuery',
+    'apps/api/src/modules/analytics/hr-structure-board.ts#componentMembers',
     'apps/api/src/modules/analytics/hr-structure-board.ts#filterPeople',
+    'apps/api/src/modules/analytics/hr-structure-board.ts#structureComponents',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#BOARD_EMPLOY_TYPES',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#departmentFilter',
     'apps/api/src/modules/analytics/hr-structure-routes.ts#lookupOf',
     'apps/api/src/modules/analytics/hr-structure.ts#structurePeopleWhere',
+    'apps/api/src/modules/analytics/organization-candidates.ts#candidateTree',
     '#NOT_FOUND_TEXT',
+    '#SHOWN',
+    '#detailQuery',
     'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#MAX_SCOPE_IDS',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/tenant-context.ts#tenantOf',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
@@ -1357,12 +1367,17 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/scope-persons.ts#currentPersons',
   ],
   'apps/api/src/modules/analytics/team-dashboard.ts#ledOrgIds': [
+    '#validOrgVersions',
     'apps/api/src/modules/permission/scope-hierarchy.ts#MAX_SCOPE_IDS',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
   ],
   'apps/api/src/modules/analytics/team-dashboard.ts#teamVisibility': [
+    'apps/api/src/modules/analytics/hr-dashboard.ts#current',
+    'apps/api/src/modules/analytics/hr-dashboard.ts#inServiceFrom',
     '#chainSql',
     '#ledOrgIds',
+    '#validOrgVersions',
     'apps/api/src/modules/permission/manager-identity.ts#managerIdentity',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#MAX_SCOPE_IDS',
   ],
 };

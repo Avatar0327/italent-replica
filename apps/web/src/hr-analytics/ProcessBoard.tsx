@@ -9,6 +9,7 @@ import { cellText, pageSize, type Filters } from '../hr-reports/model.js';
 import { organizationField, useCandidates, type OrgCandidate } from './BoardCandidates.js';
 import { BoardChart, ChartItem } from './BoardCharts.js';
 import { BoardDetailDrawer, BoardGroupSelector } from './BoardDetailDrawer.js';
+import { BoardExport } from './BoardExport.js';
 import { BoardQueryFilters } from './BoardQueryFilters.js';
 import { BoardTrendChart } from './BoardTrendChart.js';
 import { BoardReadFeedback, ReadState } from './ReadState.js';
@@ -221,6 +222,7 @@ function ProcessCard({
 }) {
   const { code, name } = component;
   const list = code === 'inFlightList';
+  const download = list && !board.detailDrawer.open ? board.inlineExport : undefined;
   const metrics = isProcessStat(component);
   const chart = !list && (!metrics || code === 'inFlightAbnormal' || isProcessRatio(component));
   return (
@@ -244,6 +246,7 @@ function ProcessCard({
           </Button>
         )}
       </header>
+      {download && <BoardExport key={download.key} {...download.file} disabled={board.waiting} />}
       {metrics && <ProcessMetrics component={component} open={open} />}
       {list && <ProcessList board={board} />}
       {chart && <ProcessChart component={component} open={open} />}
@@ -271,6 +274,7 @@ function ProcessDetails({
       title={component.name}
       asOf={selected.asOf}
       read={detail}
+      download={board.detailExport}
       table={detail.data?.hasDataPermission ? processDetailTable(detail.data) : undefined}
       missing={m.componentMissing}
       controls={

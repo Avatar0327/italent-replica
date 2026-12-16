@@ -77,3 +77,107 @@ for (const [label, field, name] of [
     expect(url.searchParams.get('view')).toBe('unsubmitted');
   });
 }
+
+test('AC-FE-F650a2 新建实习生：下拉进入，载荷含实习全部必填，校招入口放开（F-729）', async ({ page, context }) => {
+  const editable = ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'];
+  const viewableFields = [...offerPermission.viewableFields, 'entry', 'revision'];
+  const writer = {
+    ...offerPermission,
+    viewableFields,
+    dataOperations: { read: true, create: true },
+    editableFields: editable,
+  };
+  await context.route('**/api/tenant/permission/me/objects/**', (route) =>
+    route.fulfill({ json: { ...writer, buttons: [{ buttonCode: 'create', level: 'list' }] } }),
+  );
+  // 后端 201 = offerDto（表行去租户 + 派生列），不带列表的 rowActions / 名称列。
+  const created = { id: '40000000-0000-4000-8000-000000000653', revision: 1, entry: 'intern', offerType: 'intern' };
+  Object.assign(created, {
+    source: 'new_hire',
+    status: 'pending',
+    approvalStatus: 'unsubmitted',
+    hasPendingEntry: false,
+  });
+  await context.route('**/api/tenant/offers', (route) =>
+    route.request().method() === 'POST' ? route.fulfill({ status: 201, json: created }) : route.fallback(),
+  );
+  const department = { id: offerRow.departmentId, name: offerRow.departmentName };
+  await context.route('**/api/tenant/org/organizations?*', (route) =>
+    // 与真实读口外层一致（org/routes.ts GET /organizations）：items、total、hasDataPermission。
+    route.fulfill({ json: { items: [department], total: 1, hasDataPermission: true } }),
+  );
+  await page.goto('/offers');
+  await page.getByRole('button', named('新建实习Offer ▾')).click();
+  await expect(page.getByRole('menuitem', named('校招生提前实习'))).not.toHaveAttribute('aria-disabled', 'true');
+  await page.getByRole('menuitem', named('新建实习生')).click();
+  const form = page.locator('.form-overlay');
+  await form.locator('#name').fill('合成实习生');
+  await form.locator('#personalEmail').fill('intern653@example.com');
+  await form.locator('#plannedEntryDate').fill('2026-12-20');
+  await form.locator('.ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText(department.name).click();
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/tenant/offers'));
+  await form.getByRole('button', { name: /^保 ?存$/ }).click();
+  const body = { entry: 'intern', name: '合成实习生', personalEmail: 'intern653@example.com' };
+  const departmentId = department.id;
+  expect((await posted).postDataJSON()).toEqual({ ...body, plannedEntryDate: '2026-12-20', departmentId });
+  await expect(form).toBeHidden();
+});
+
+// r4 P2-7②：抽屉遮罩挡住列表上的“重新加载”，抽屉内重试入口须能正常鼠标点击（不用 force / DOM click）。
+test('AC-FE-F650a2 列表重读 503 时抽屉内重新加载：草稿保留，只有原 PUT 一次写', async ({ page, context }) => {
+  const row = { ...offerRow, revision: 7, rowActions: { primary: ['edit'], menu: [] } };
+  const writer = {
+    ...offerPermission,
+    viewableFields: [...offerPermission.viewableFields, 'entry', 'revision'],
+    dataOperations: { read: true, create: true, update: true },
+    editableFields: ['entry', 'name', 'personalEmail', 'plannedEntryDate', 'departmentId'],
+    buttons: [
+      { buttonCode: 'create', level: 'list' },
+      { buttonCode: 'update', level: 'detail' },
+    ],
+  };
+  const writes: string[] = [];
+  page.on('request', (r) => r.url().includes('/api/tenant/offers') && r.method() !== 'GET' && writes.push(r.method()));
+  let listStatus = 200;
+  const unavailable = { status: 503, json: { error: { code: 'UNAVAILABLE' } } };
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await context.route('**/api/tenant/permission/me/objects/**', (route) => route.fulfill({ json: writer }));
+  await context.route('**/api/tenant/offers?*', (route) =>
+    route.fulfill(listStatus === 200 ? { json: listFixture([row]) } : unavailable),
+  );
+  await context.route(`**/api/tenant/offers/${row.id}/editing`, (route) => route.fulfill({ json: row }));
+  // 编辑保存断网：结果未知，列表留查询入口。
+  await context.route(`**/api/tenant/offers/${row.id}`, (route) =>
+    route.request().method() === 'PUT' ? route.abort('internetdisconnected') : route.fallback(),
+  );
+  await context.route('**/api/tenant/commands/*/result', async (route) => {
+    const commandId = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2)!);
+    await held;
+    row.revision = 8;
+    const result = { commandId, status: 'succeeded', commandType: 'PUT /api/tenant/offers/:id', businessType: 'offer' };
+    const done = { businessId: row.id, revision: 8, httpStatus: 200, completedAt: '2026-12-15T02:00:00.000Z' };
+    await route.fulfill({ json: { ...result, ...done } });
+  });
+  await page.goto('/offers');
+  await page.getByRole('button', named('Offer编辑')).click();
+  const form = page.locator('.form-overlay');
+  await form.locator('#name').fill('合成甲修改');
+  await form.getByRole('button', { name: /^保 ?存$/ }).click();
+  await form.getByRole('button', { name: /^取 ?消$/ }).click();
+  await page.getByRole('button', named('查询结果')).click();
+  await page.getByRole('button', named('新建实习Offer ▾')).click();
+  await page.getByRole('menuitem', named('新建实习生')).click();
+  await form.locator('#name').fill('合成新建草稿');
+  listStatus = 503;
+  release();
+  const retry = form.getByRole('button', named('重新加载'));
+  await expect(retry).toBeVisible();
+  listStatus = 200;
+  await retry.click();
+  // 等列表行重新出现（列表数据已返回）再核草稿与写入次数，不只看重试按钮消失（r4 审查 P3）。
+  await expect(page.locator(`tr[data-row-key="${row.id}"]`)).toBeVisible();
+  await expect(form.locator('#name')).toHaveValue('合成新建草稿');
+  expect(writes).toEqual(['PUT']);
+});

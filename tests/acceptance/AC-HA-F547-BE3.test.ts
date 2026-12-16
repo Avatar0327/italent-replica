@@ -456,9 +456,7 @@ it('AC-HA-F547-06 B51 重复成功各记一次，审计存储失败无附件和�
   }
 });
 
-it('AC-HA-F547-02/07 B51 任务按节点导出，未知组件和 7.2.15 占位无文件无成功日志', async () => {
-  const code = 'lateApprovalByApprover';
-  expect((await details(get, code, WINDOW)).map(({ id }) => id)).toEqual([f.late.id]);
+it('AC-HA-F547-02/07 B51 任务按节点导出，未知组件无文件无成功日志', async () => {
   const taskCode = 'taskDurationByNode';
   const query = `${WINDOW}&group=${encodeURIComponent(NODE)}`;
   const tasks = await details(get, taskCode, query);
@@ -469,11 +467,9 @@ it('AC-HA-F547-02/07 B51 任务按节点导出，未知组件和 7.2.15 占位�
     ['任务 ID', ...COMMON],
     ...tasks.map((task) => [task.id, task.instanceId, `'${NODE}`, '', String(task.value), '']),
   ]);
-  for (const unavailable of ['unknown', code]) {
-    const before = await logs(f.w, unavailable);
-    await expectError(await get(download(unavailable)), 404, 'NOT_FOUND');
-    expect(await logs(f.w, unavailable)).toEqual(before);
-  }
+  const before = await logs(f.w, 'unknown');
+  await expectError(await get(download('unknown')), 404, 'NOT_FOUND');
+  expect(await logs(f.w, 'unknown')).toEqual(before);
 });
 
 it('AC-HA-F547-06 B51 过限拒绝文件并且不留成功日志', async () => {

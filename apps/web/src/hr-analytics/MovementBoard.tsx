@@ -26,7 +26,7 @@ import { useBoardRead } from './useBoardRead.js';
 import './hr-movement.css';
 
 type ChartCard = Extract<MovementCard, { options: unknown }>;
-type Target = { card: Exclude<MovementCard, { body: 'unavailable' }>; group?: string; rowLabel?: string };
+type Target = { card: MovementCard; group?: string; rowLabel?: string };
 
 function EstablishmentTable({
   table,
@@ -114,9 +114,7 @@ function Card({
       ? (group?: string) => open({ card, group })
       : undefined;
   let content;
-  if (card.body === 'unavailable') {
-    content = <p className="board-chart-empty">{card.text}</p>;
-  } else if (card.body === 'table') {
+  if (card.body === 'table') {
     content = (
       <EstablishmentTable
         table={card.table}
@@ -161,6 +159,7 @@ function MovementDetails({ board, departmentText }: { board: MovementRead; depar
       title={selected.target.card.name}
       asOf={selected.asOf}
       read={detail}
+      download={board.detailExport}
       table={detail.data?.hasDataPermission ? memberDetailTable(detail.data) : undefined}
       missing={m.componentMissing}
       controls={

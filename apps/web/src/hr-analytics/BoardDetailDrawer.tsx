@@ -4,6 +4,7 @@ import { DetailPage } from '../foundation/templates.js';
 import { ReadOnlyReportTable } from '../hr-reports/ReportTable.js';
 import { m as report } from '../hr-reports/messages.js';
 import type { DisplayTable, RosterPage } from '../hr-reports/model.js';
+import { BoardExport, type BoardExportRequest } from './BoardExport.js';
 import { ReadState } from './ReadState.js';
 import { m } from './messages.js';
 import { canRetryRead } from './model.js';
@@ -14,6 +15,7 @@ export function BoardDetailDrawer({
   read,
   table,
   controls,
+  download,
   missing,
   waiting,
   drawer,
@@ -29,6 +31,7 @@ export function BoardDetailDrawer({
   };
   table?: DisplayTable;
   controls?: ReactNode;
+  download?: BoardExportRequest;
   missing?: string;
   waiting: boolean;
   drawer: { open: boolean; onClose(): void; afterClose(): void };
@@ -48,6 +51,7 @@ export function BoardDetailDrawer({
               {m.asOf(asOf)}
             </p>
             {controls}
+            {download && <BoardExport key={download.key} {...download.file} disabled={waiting} />}
             <ReadState
               loading={loading}
               error={error}

@@ -6,6 +6,7 @@
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ids } from './AC-HA-13a-support.js';
+import { parseCsv } from './AC-HA-roster-support.js';
 import { uniqueSuffix } from './support/unique.js';
 import { MOVEMENT_BASE as BASE, movementClient, movementWorld, type MovementWorld } from './AC-HA-13b-support.js';
 
@@ -20,7 +21,7 @@ describe('AC-HA-F544 6.32 不含实习生', () => {
     c = movementClient(w.db, w.who);
   }, 600_000);
 
-  it('AC-HA-F544-01 入职 15 天即离职的实习生不计入 6.32，正式员工计入；数字 = 部门占比分母 = 明细', async () => {
+  it('AC-HA-F544-01 / AC-HA-F547-07 入职 15 天即离职的实习生不计入 6.32，正式员工计入；数字 = 部门占比分母 = 明细', async () => {
     const intern = await w.hire('短期实习生', '2026-09-20', w.E, { employType: 'intern' });
     const regular = await w.hire('短期正式员工', '2026-09-25', w.E);
     await w.leave(intern.id, '2026-10-05', { type: w.T.vol });
@@ -31,6 +32,20 @@ describe('AC-HA-F544 6.32 不含实习生', () => {
     await c.expectCount(BASE, '6.32', ids(regular), AS_OF, w.E.id);
     await c.expectCount(BASE, '6.32', ids(regular), `${AS_OF}&departmentId=${w.E.id}`);
     expect(await c.group('6.32', AS_OF, w.E.id)).toMatchObject({ count: 1, ratio: 0.5 });
+
+    const query = `${AS_OF}&departmentId=${w.E.id}&group=${w.E.id}`;
+    const path = `${BASE}/components/6.32`;
+    const detail = await c.get(`${path}?${query}`);
+    expect(detail.status).toBe(200);
+    const { items } = (await detail.json()) as { items: { id: string; employeeId: string; organizationId: string }[] };
+    expect(items.map(({ id }) => id)).toEqual([regular.id]);
+    const file = await c.get(`${path}/export?${query}`);
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+    expect(parseCsv(await file.text())).toEqual([
+      ['明细行 ID', '员工 ID', '组织 ID'],
+      ...items.map(({ id, employeeId, organizationId }) => [id, employeeId, organizationId]),
+    ]);
     // 其他离职组件仍含实习生
     await c.expectCount(BASE, '6.29', ids(intern, regular), `${AS_OF}&departmentId=${w.E.id}`);
   });

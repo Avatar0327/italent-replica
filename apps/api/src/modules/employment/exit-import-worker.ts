@@ -21,6 +21,7 @@ import { notifyMessage } from '../approval/notifications.js';
 import { lockOrganizationSettings } from '../org/locks.js';
 import { createPermissionAuthorizer } from '../permission/authorizer.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
+import { monitoredSlot, type JobMonitor } from './slot-monitor.js';
 import {
   profileFormatErrors,
   profilePatch,
@@ -204,9 +205,7 @@ async function terminalFailure(db: Db, tenant: TenantRow, batch: ClaimedBatch, s
 /** 终态 failed：剩余 pending 行各记一条 SYSTEM_ERROR，其余收尾与 completed 相同（计数、结束时间、15 天保留期、操作日志）。 */
 async function failTerminally(db: Db, tenant: TenantRow, batch: ClaimedBatch, now: Date, reason: string) {
   await finish(db, tenant, batch, now, { pending: { column: null, reason: 'SYSTEM_ERROR' }, failed: reason });
-  console.error(
-    JSON.stringify({ type: 'employment.exit-import.batch-failed', tenantId: tenant.id, batchId: batch.id, reason }),
-  );
+  console.error(JSON.stringify({ type: 'employment.exit-import.batch-failed', code: 'SYSTEM_ERROR' }));
 }
 
 async function hasPendingRows(db: Db, tenantId: string, batchId: string): Promise<boolean> {
@@ -555,7 +554,13 @@ export async function purgeExpiredExitImports(db: Db, tenantId: string): Promise
  */
 export function startExitImportScheduler(
   db: Db,
-  options: { clock: () => Date; onError: (error: unknown) => void; intervalMs: number; authorize?: Authorizer },
+  options: {
+    clock: () => Date;
+    onError: (error: unknown) => void;
+    intervalMs: number;
+    authorize?: Authorizer;
+    monitor?: JobMonitor;
+  },
 ) {
   const state = stateOf(db);
   state.clock = options.clock;
@@ -565,12 +570,12 @@ export function startExitImportScheduler(
   const timer = setInterval(
     () => {
       if (running) return;
-      running = (async () => {
+      running = monitoredSlot(db, options.monitor, 'employment.exit-import', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
-          await drainExitImports(db, tenant.id).catch(options.onError);
-          await purgeExpiredExitImports(db, tenant.id).catch(options.onError);
+          await drainExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
+          await purgeExpiredExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
         }
-      })()
+      })
         .catch(options.onError)
         .finally(() => {
           running = null;

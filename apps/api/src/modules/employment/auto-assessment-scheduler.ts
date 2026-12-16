@@ -34,6 +34,7 @@ import { localHour } from './auto-regularization-scheduler.js';
 import { EmploymentError } from './errors.js';
 import { rowsOf } from './record-store.js';
 import { lockTransferParticipants } from './transfer-locks.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
 import type { EmploymentContext } from './types.js';
 
 const RUN_OPERATION = 'employment.auto-assessment.run';
@@ -52,7 +53,11 @@ export async function runAutoAssessments(
   db: Db,
   meta: PlatformCommandMeta,
   input: { readonly tenantId?: string } = {},
-  options: { readonly clock?: () => Date } = {},
+  options: {
+    readonly clock?: () => Date;
+    /** 每个租户扫描结束就回调（失败告警用）：后面的租户抛错、或登记时重放别的实例的结果，本实例的失败都不会丢。 */
+    readonly onTenantRun?: (run: AutoAssessmentTenantRun) => void;
+  } = {},
 ): Promise<{ runs: AutoAssessmentTenantRun[] }> {
   if (input.tenantId !== undefined && !isUuid(input.tenantId))
     throw new AppError('VALIDATION_FAILED', '租户标识必须是 UUID');
@@ -66,8 +71,16 @@ export async function runAutoAssessments(
   if (replay) return replay.value;
   const now = (options.clock ?? (() => new Date()))();
   const runs: AutoAssessmentTenantRun[] = [];
-  for await (const tenant of activeTenants(db, normalized.tenantId))
-    runs.push(await sweepTenant(db, meta, tenant, now));
+  for await (const tenant of activeTenants(db, normalized.tenantId)) {
+    let tenantRun: AutoAssessmentTenantRun;
+    try {
+      tenantRun = await sweepTenant(db, meta, tenant, now);
+    } catch (error) {
+      throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
+    }
+    runs.push(tenantRun);
+    options.onTenantRun?.(tenantRun);
+  }
   const result = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
     await ctx.auditPlatform({
@@ -221,23 +234,37 @@ async function sweepEmployee(
   }
 }
 
-/** 定时器每个时间槽调用一次：同一槽的命令 ID 相同（多实例同槽只有一个结果登记）；出错只上报，不影响定时生效。 */
+/** 定时器每个时间槽调用一次：出错只上报，不影响定时生效；失败按租户上报，只带错误码（5a-3b）。 */
 export async function runAutoAssessmentSlot(
   db: Db,
   slot: number,
   clock: () => Date,
   onError: (error: unknown) => void,
+  deps: { readonly monitor?: JobMonitor; readonly run?: typeof runAutoAssessments } = {},
 ): Promise<void> {
-  try {
-    const result = await runAutoAssessments(
-      db,
-      { actorUserId: null, commandId: `emp-auto-assess:${slot}` },
-      {},
-      { clock },
-    );
-    for (const run of result.runs)
-      if (run.errors.length) onError(new Error(`自动发起考核部分员工未处理：${JSON.stringify(run)}`));
-  } catch (error) {
-    onError(error);
-  }
+  const run = deps.run ?? runAutoAssessments;
+  await monitoredSlot(
+    db,
+    deps.monitor,
+    'employment.auto-assessment',
+    onError,
+    async (fail) => {
+      try {
+        // 本实例扫描出的失败当场上报；最终返回的结果可能是同槽另一实例登记的（或重放），再补报一遍，已报的租户跳过
+        const seen = new Set<string>();
+        const report = ({ tenantId, errors }: { tenantId: string; errors: { code: string }[] }) => {
+          if (!errors[0] || seen.has(tenantId)) return;
+          seen.add(tenantId);
+          fail(codedError(errors[0].code), tenantId);
+        };
+        const meta = { actorUserId: null, commandId: `emp-auto-assess:${slot}` };
+        const result = await run(db, meta, {}, { clock, onTenantRun: report });
+        result.runs.forEach(report);
+      } catch (error) {
+        fail(error);
+        return 'partial';
+      }
+    },
+    slot,
+  );
 }

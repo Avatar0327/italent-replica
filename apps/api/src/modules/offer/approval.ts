@@ -161,12 +161,20 @@ async function inFlightBatchIds(tx: Tx, tenantId: string, offerId: string) {
  * 失效的取锁顺序（未决 14）：先按 ID 升序锁本 Offer 所在的在途批量单，再由调用方锁 Offer——与审批动作（批量单 →
  * 子表 Offer 升序 → 实例）同序，两份 Offer 同时失效也都先排在批量单上，不成环。返回的复核在取到 Offer 锁后调用：
  * 期间关联变了（新并入别的批量单）即 409，由客户端刷新重提。
+ * siblings（失效、删除：随后会作废这些批量单）：持批量单头时就把单内全部子项与本 Offer 按 ID 升序一次锁齐，之后作废审批
+ * 经 openRun 再锁子项只是重入；否则失效在锁关联员工之后才补锁其他子项，与全局停用“Offer → 员工”反序成环（F-657 r5）。
+ * 子项在批量单头锁下读取，删除等改子项的入口同样先排在批量单头上，读到的就是锁内现状。
  */
-export async function lockOfferBatches(tx: Tx, tenantId: string, offerId: string) {
+export async function lockOfferBatches(tx: Tx, tenantId: string, offerId: string, siblings = false) {
   const ids = await inFlightBatchIds(tx, tenantId, offerId);
   for (const id of ids)
     await tx.execute(sql`SELECT 1 FROM offer_batch_approvals WHERE tenant_id = ${tenantId} AND id = ${id}::uuid
       FOR UPDATE`);
+  if (siblings && ids.length)
+    await tx.execute(sql`SELECT id FROM offers WHERE tenant_id = ${tenantId} AND id IN (
+        SELECT offer_id FROM offer_batch_approval_items WHERE tenant_id = ${tenantId}
+          AND batch_id = ANY(${`{${ids.join(',')}}`}::uuid[]) UNION SELECT ${offerId}::uuid)
+      ORDER BY id FOR UPDATE`);
   return async () => {
     if ((await inFlightBatchIds(tx, tenantId, offerId)).join() !== ids.join())
       throw new AppError('CONFLICT', 'Offer 正被并发处理，请刷新后重试', { reason: 'OFFER_CONCURRENT_CONFLICT' });

@@ -321,7 +321,7 @@ async function expectError(response: Response, status: number, code: string, det
   expect(await response.json()).toMatchObject({ error: { code, ...(details ? { details } : {}) } });
 }
 
-it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和占位组件，错误无附件或成功日志', async () => {
+it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和不可用组件，错误无附件或成功日志', async () => {
   for (const [board, read, who, code] of [
     [structure, readStructure, s.w.who, '6.01'],
     [movement, readMovement, m.who, '6.27'],
@@ -353,10 +353,13 @@ it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和占位组件，错误无附
     await expectError(await readMovement(download(movement, code)), 400, 'VALIDATION_FAILED');
     expect(await logs(m.tenantId, movement, code)).toEqual(before);
   }
+});
+
+it('AC-HA-F547-07 B50 6.32 开放下载，组内记录逐行与明细一致', async () => {
+  const code = '6.32';
   const query = `${date(movement)}&${group(m.A.id)}`;
-  expect((await detailRows(readMovement, movement, '6.32', query)).map(({ id }) => id)).toEqual([m.p.m30.id]);
-  await expectError(await readMovement(download(movement, '6.32', query)), 404, 'NOT_FOUND');
-  expect(await logs(m.tenantId, movement, '6.32')).toEqual([]);
+  await compareDetail(readMovement, movement, code, query, [m.p.m30]);
+  expect(await logs(m.tenantId, movement, code)).toHaveLength(1);
 });
 
 function controlledRead(

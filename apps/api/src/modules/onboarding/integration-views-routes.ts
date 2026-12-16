@@ -7,8 +7,13 @@ import { policedSub } from '../../route-policy/index.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
 import { EMPLOYEE_OBJECT } from '../employment/context.js';
+import { projectEmployeeDisplay } from '../employment/employees.js';
 import { pageQuery, uuidParam } from '../job/context.js';
-import { authorizeInTransaction, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+} from '../permission/module-access.js';
 import {
   allowedIntegrationAction,
   hasUnclosedIntegrationAssessment,
@@ -18,8 +23,9 @@ import { integrationCycle, type IntegrationCommandAction } from './integration-c
 import { and, eq, onboardingIntegrationPlans as plans, onboardingIntegrationTasks as tasks } from '@italent/db';
 import { registerIntegrationCommands } from './integration-commands-routes.js';
 import { readIntegrationPlan } from './integration-plans-read.js';
+import { SCHEME_FIELDS, SCHEME_SETTINGS } from './integration-schemes-access.js';
 import { assertViewFields, projectPlanDetail, projectViewRow } from './integration-views-fields.js';
-import { PLAN_OBJECT, PLAN_ROOT, planScopes, requirePlanView } from './integration-views-access.js';
+import { PLAN_OBJECT, PLAN_ROOT, planScopes, planSettings, requirePlanView } from './integration-views-access.js';
 import { INTEGRATION_VIEW_POLICIES } from './integration-views-policy.js';
 import {
   countIntegrationViews,
@@ -48,10 +54,19 @@ function parseFilters(c: Context<TenantEnv>) {
 async function viewContext(c: Context<TenantEnv>, deps: TenantRouteDeps, tx: Tx) {
   const tenant = tenantOf(c);
   await requirePlanView(authorizeInTransaction(deps.authorize, tx), tenant);
-  const scopes = await planScopes(tx, deps, tenant);
+  const employee = await resolveModuleScopeInTransaction(deps, tenant, tx, EMPLOYEE_OBJECT);
+  const scopes = { ...(await planScopes(tx, deps, tenant)), employee, tenantId: tenant.tenantId };
   const fields = await getModuleViewableFieldsInTransaction(deps, tenant, PLAN_OBJECT, tx);
   c.header('Cache-Control', 'private, no-store');
   return { tenant, scopes, fields, today: tenantLocalDate(deps.clock(), tenant.timezone) };
+}
+
+async function canViewReminder(tx: Tx, deps: TenantRouteDeps, tenant: ReturnType<typeof tenantOf>) {
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  if (!(await authorize({ ...tenant, action: 'admin.other_settings' }))) return false;
+  const visible = await getModuleViewableFieldsInTransaction(deps, tenant, SCHEME_SETTINGS, tx);
+  if (visible && !visible.has(SCHEME_FIELDS[0])) return false;
+  return authorize({ ...tenant, action: 'object.view', resource: SCHEME_SETTINGS, fields: SCHEME_FIELDS });
 }
 
 async function employeeDisplayFields(tx: Tx, deps: TenantRouteDeps, tenant: ReturnType<typeof tenantOf>) {
@@ -129,7 +144,10 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
   module.get('/views', (c) =>
     withTenant(deps.db, tenantOf(c).tenantId, async (tx) => {
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
-      return c.json({ counts: await countIntegrationViews(tx, tenant.tenantId, scopes, { today }, fields) });
+      const reminderScope = async () => ((await canViewReminder(tx, deps, tenant)) ? scopes.integration : undefined);
+      return c.json({
+        counts: await countIntegrationViews(tx, tenant.tenantId, scopes, today, fields, reminderScope),
+      });
     }),
   );
   module.get('/views/:view', (c) =>
@@ -140,7 +158,10 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
       const paging = pageQuery(c);
       const { tenant, scopes, fields, today } = await viewContext(c, deps, tx);
       assertViewFields(view, query, fields);
-      const result = await listIntegrationView(tx, tenant.tenantId, scopes, view, { today, ...query }, paging, fields);
+      const reminderScope =
+        view === 'due-soon' && (await canViewReminder(tx, deps, tenant)) ? scopes.integration : undefined;
+      const filters = { today, reminderScope, ...query };
+      const result = await listIntegrationView(tx, tenant.tenantId, scopes, view, filters, paging, fields);
       const employeeFields = await employeeDisplayFields(tx, deps, tenant);
       const actions = await rowActions(tx, deps, tenant, fields, view, result.items);
       return c.json({
@@ -171,9 +192,12 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
         'tasks',
         detail.tasks.map((task) => ({ ...task, cycleId: detail.cycleId })),
       );
-      const projected = projectPlanDetail(detail, fields);
+      const settings = await planSettings(tx, deps, tenant, scopes.integration, detail);
+      const projected = projectPlanDetail(detail, fields, settings);
+      const employeeFields = await employeeDisplayFields(tx, deps, tenant);
       return c.json({
         ...projected,
+        ...projectEmployeeDisplay({ name: detail.employeeName, code: detail.employeeCode }, employeeFields),
         ...actions,
         tasks: (projected.tasks as Record<string, unknown>[]).map((task, index) => ({
           ...task,

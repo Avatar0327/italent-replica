@@ -24,7 +24,8 @@ import {
   taskPost,
   when,
 } from './AC-APV-F478-support.js';
-import { processClient } from './AC-HA-13c-support.js';
+import { PROCESS_BASE, processClient } from './AC-HA-13c-support.js';
+import { parseCsv } from './AC-HA-roster-support.js';
 
 const database = useTestDb();
 const at = (date: string, time = '01:00') => `${date}T${time}:00.000Z`;
@@ -53,7 +54,7 @@ async function approveAt(w: ApprovalWorld, view: InstanceView, userId: string, i
   return w.json<InstanceView>(await w.taskAction(userId, task!.id, 'approve', view.revision));
 }
 
-it('AC-HA-F543-01 7.2.15 按实例聚合：会签末节点甲 10:00、乙 10:05 同意只计乙；一单一行，合计 = 晚审批实例数', async () => {
+it('AC-HA-F543-01 / AC-HA-F547-07 7.2.15 按实例聚合：会签末节点甲 10:00、乙 10:05 同意只计乙；一单一行，合计 = 晚审批实例数', async () => {
   const w = await approvalWorld(database().db, 'f543-late-approval');
   w.setNow(at('2026-09-01'));
   const s = await transferScene(w);
@@ -85,6 +86,25 @@ it('AC-HA-F543-01 7.2.15 按实例聚合：会签末节点甲 10:00、乙 10:05 
   const ranking = (await board.component('lateApprovalByApprover', WINDOW)).groups;
   expect(ranking.reduce((sum, g) => sum + g.count, 0)).toBe(2);
   expect((await board.component('lateApprovalByCategory', WINDOW)).total).toBe(2);
+  // AC-HA-F547-07：同一窗口内两次会签均按实例归属，下载也可按最后办理人钻取。
+  const code = 'lateApprovalByApprover';
+  for (const filter of [{}, { group: s.inHrbp.userId }]) {
+    const params = new URLSearchParams(WINDOW);
+    if (filter.group) params.set('group', filter.group);
+    const items = await board.detail(code, WINDOW, filter);
+    const file = await board.get(`${PROCESS_BASE}/components/${code}/export?${params}`);
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+    expect(file.headers.get('content-disposition')).toBe(
+      'attachment; filename="hr-process-dashboard-lateApprovalByApprover-2026-10-19.csv"',
+    );
+    expect(parseCsv(await file.text())).toEqual([
+      ['明细行 ID', '审批实例 ID', '分组', '系列', '值', '是否命中'],
+      ...items.map(({ id, instanceId, group, series, value, hit }) =>
+        [id, instanceId, group, series, value, hit].map((cell) => String(cell ?? '')),
+      ),
+    ]);
+  }
 });
 
 /** 通用：调动场景 + 两节点（单人 → 会签），返回晚审批所需的辅助。 */

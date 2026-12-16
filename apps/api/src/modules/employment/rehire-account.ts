@@ -9,7 +9,7 @@
  */
 import { eq, exitAccountTasks, permissionUserPersonLinks, sql, type Tx } from '@italent/db';
 import { ENTRY_STATUS, tenantLocalDate } from '@italent/domain';
-import { changeRehireLoginEmail, enableRehireAccount } from '../permission/user-provisioning.js';
+import { changeRehireLoginEmail, enableRehireAccount, lockBoundAccount } from '../permission/user-provisioning.js';
 import { consumeAccountAfterCommit, saveTask, taskKey, type AccountTask } from './exit-account-store.js';
 import { facts, type EnterTenant } from './exit-account-worker.js';
 import { rowsOf } from './record-store.js';
@@ -47,6 +47,8 @@ export async function applyRehireAccount(tx: Tx, ctx: EmployeeStatusHookContext,
   );
   // 编辑已取消的待入职（仍是取消状态）也会经这里落地：取消的重聘不沿用账号
   if (person?.cancelled) return;
+  // 组织锁（任职部门校验）已在落地前取过：账号锁在它之后、改名之前取，与移出租户同序（设计 §5.5.3，审查 P2）
+  if (person?.email) await lockBoundAccount(tx, userId);
   const renamed = person?.email ? await changeRehireLoginEmail(tx, ctx, userId, person.email) : null;
   if (!person?.leaveId) return;
   const task = await lockTask(tx, ctx.tenantId, person.leaveId);
@@ -71,6 +73,8 @@ async function enableNow(tx: Tx, ctx: EmployeeStatusHookContext, task: AccountTa
   const inTx: EnterTenant = (_tenantId, run) => run(tx);
   const plan = await facts(inTx, [{ id: ctx.tenantId, timezone: ctx.timezone }], task.userId, ctx.now);
   if (plan.some((f) => f.due) || !plan.some((f) => f.task.businessId === task.businessId && f.terminal)) return;
+  // 启用函数先锁账号、恢复成员时才取租户；先按 租户 → 账号 取锁，函数内的锁复用已持有的强锁（设计 §5.5.3）
+  await lockBoundAccount(tx, task.userId);
   const revision = await enableRehireAccount(tx, ctx, task.userId, task.autoRevision);
   if (revision === null) return;
   // 记下启用后的 revision：重聘失效时据此判断账号是否仍是本规则启用后的状态（人工改过不再认领）

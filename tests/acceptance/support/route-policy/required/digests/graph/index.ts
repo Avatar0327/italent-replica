@@ -33,6 +33,7 @@ import { GRAPH as api_modules_talent } from './api-modules-talent.js';
 import { GRAPH as api_modules_talent_review } from './api-modules-talent-review.js';
 import { GRAPH as api_modules_tenant_settings } from './api-modules-tenant-settings.js';
 import { GRAPH as api_modules_transfer } from './api-modules-transfer.js';
+import { GRAPH as api_ops } from './api-ops.js';
 import { GRAPH as api_root } from './api-root.js';
 import { GRAPH as api_route_policy } from './api-route-policy.js';
 import { GRAPH as api_seeds } from './api-seeds.js';
@@ -93,6 +94,7 @@ export const GRAPH: Graph = {
   ...api_modules_talent_review,
   ...api_modules_tenant_settings,
   ...api_modules_transfer,
+  ...api_ops,
   ...api_root,
   ...api_route_policy,
   ...api_seeds,

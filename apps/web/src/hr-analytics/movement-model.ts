@@ -18,7 +18,7 @@ function queryOf(filters: Filters) {
 export const movementOverviewUrl = (filters: Filters) => `${base}?${queryOf(filters)}`;
 
 export function movementDetailUrl(code: HrMovementCode, filters: Filters, page: number, group?: string) {
-  if (code === '6.32' || (movementNeedsGroup(code) && group === undefined)) return null;
+  if (movementNeedsGroup(code) && group === undefined) return null;
   const params = queryOf(filters);
   if (group !== undefined) params.set('group', group);
   pageQuery({ page, pageSize }).forEach((value, key) => params.set(key, value));
@@ -65,7 +65,7 @@ type ChartCard = CardHead & { options: GroupOption[] } & (
     | { body: 'nested-pie'; points: NestedChartPoint[]; total: number | null }
   );
 type TableCard = CardHead & { body: 'table'; table: DisplayTable };
-export type MovementCard = ChartCard | TableCard | (CardHead & { body: 'unavailable'; text: string });
+export type MovementCard = ChartCard | TableCard;
 
 const countText = (value: number | null | undefined) => cellText('count', value);
 
@@ -154,8 +154,6 @@ function establishmentTable(groups: readonly MovementGroup[]): DisplayTable {
 
 function cardOf({ code, name, groups, value }: Component): MovementCard {
   const head = { code, name };
-  // DEC-962 / U11：在服务端修正候选之前，整个组件只显示占位。
-  if (code === '6.32') return { ...head, body: 'unavailable', text: m.statisticsUnavailable };
   if (code === '3.1.36') return { ...head, body: 'table', table: establishmentTable(groups) };
   const options = groups.map(({ key, label }) => ({ key, label }));
   if (code === '6.26') return { ...head, body: 'area', options, ...hireExitSeries(groups) };
@@ -164,6 +162,13 @@ function cardOf({ code, name, groups, value }: Component): MovementCard {
     return { ...head, body: 'line', options, percent, ...monthlySeries(groups, percent) };
   }
   if (code === '6.29' || code === '6.30') return { ...head, body: 'nested-pie', total: value, ...nestedGroups(groups) };
+  if (code === '6.32') {
+    const points = groups.map((group) => ({
+      ...countPoint(group),
+      text: m.shortTenureShare(countText(group.count), cellText('rate', group.ratio)),
+    }));
+    return { ...head, body: 'pie', total: value, options, points };
+  }
   return { ...head, body: code === '6.27' ? 'pie' : 'column', total: value, options, points: groups.map(countPoint) };
 }
 

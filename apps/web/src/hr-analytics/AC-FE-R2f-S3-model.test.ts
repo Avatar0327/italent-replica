@@ -105,16 +105,21 @@ describe('AC-FE-R2f-04 人员流动统计适配', () => {
     expect(cellText('executionRate', null)).toBe('—');
   });
 
-  it('6.32 单人样本为未转正实习生的真实回执只产生占位模型', () => {
-    expect(movementCards(result('6.32', [point(filters.departmentId, 1, { ratio: 1 })], 1))).toEqual([
+  it('6.32 直接显示回执中的部门人数和占比，使用原部门键打开明细', () => {
+    expect(movementCards(result('6.32', [point(filters.departmentId, 3, { ratio: 0.4286 })], 7))).toEqual([
       {
         code: '6.32',
         name: '入职一个月内离职各部门人数占比',
-        body: 'unavailable',
-        text: '统计口径暂不可用',
+        body: 'pie',
+        total: 7,
+        options: [{ key: filters.departmentId, label: filters.departmentId }],
+        points: [{ key: filters.departmentId, label: filters.departmentId, value: 3, text: '3 人 · 42.86%' }],
       },
     ]);
-    expect(movementDetailUrl('6.32', filters, 1, filters.departmentId)).toBeNull();
+    const params = new URLSearchParams({ ...filters, group: filters.departmentId, page: '1', pageSize: '20' });
+    expect(movementDetailUrl('6.32', filters, 1, filters.departmentId)).toBe(
+      `/api/tenant/analytics/hr-movement/components/6.32?${params}`,
+    );
   });
 
   it('只发送适用筛选和原样编码的组；必选组为空时没有请求 URL', () => {

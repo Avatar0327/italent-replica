@@ -102,7 +102,7 @@ export const m = {
     '统计最近 12 个自然月（含本月）。离职按生效日归月，最后工作日仍计在职。' +
     '离职率以期初、期末平均人数为分母。调动人数仅统计调动业务。',
   movementDepartment: '部门',
-  statisticsUnavailable: '统计口径暂不可用',
+  shortTenureShare: (count: string, share: string) => `${count} 人 · ${share}`,
   chooseGroup: '请选择分组后查看详情',
   trendPeriod: '统计期间',
   trendValue: '统计值',
