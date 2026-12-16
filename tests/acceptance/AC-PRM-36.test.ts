@@ -182,11 +182,11 @@ describe('AC-PRM-36 DEC-177 任职记录可见口径：记录部门 ∪ 员工�
     const inReview = await get(`/businesses/${pending.id}`);
     expect(inReview.status).toBe(200);
     expect(await inReview.json()).toMatchObject({ status: 'in_review', fields: { departmentId: a.outside.id } });
-    // 链上一条（范围外历史）随之可见，不再被裁成 null。
+    // DEC-1190：历史行可读不意味着有权获知它与当前记录的前驱关系。
     const detail = await get(`/records/${current}`);
     expect(await detail.json()).toMatchObject({
-      previousRecordId: history,
-      before: { fields: { departmentId: a.outside.id } },
+      previousRecordId: null,
+      before: null,
     });
   });
 
