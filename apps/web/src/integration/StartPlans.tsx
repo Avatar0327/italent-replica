@@ -2,16 +2,16 @@
 // 按钮只看服务端行动作 availableActions（start / startBatch），前端不自判权限。两种发起都走 F-147 批量内核，
 // 恢复槽按任职周期钉在集合路径下：同一员工的单个与批量互锁，结果未知时关闭重开仍只读，不换命令 ID 重发。
 import { Button, Modal, Table, Tooltip, type TableColumnType } from 'antd';
-import { useEffect, useRef, useState, type Key } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type Key } from 'react';
 import { ApiError, rejectionMessage, type ApiClient, type Command } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
 import { sharedRecovery } from '../foundation/forms/recovery.js';
-import { createFormStore, type Submission, type Values } from '../foundation/forms/store.js';
+import { createFormStore, isLocked, type Submission, type Values } from '../foundation/forms/store.js';
 import { useBatchCommand } from '../foundation/forms/useCommandForm.js';
 import { ui } from '../foundation/messages.js';
-import { useApiClient } from '../foundation/Session.js';
+import { useApiClient, useSession } from '../foundation/Session.js';
 import { m } from './messages.js';
 
 const plans = '/api/tenant/onboarding/integration/plans';
@@ -19,7 +19,8 @@ const s = m.start;
 const START_LIMIT = 100;
 // 模块级：切走视图再回来，结果未知的发起仍锁定。F-737：接共用恢复记录，整页刷新后仍按原命令 ID 查询结果；
 // DEC-955 只禁调动 / 审批，浏览器没有 Web Locks 时与组织调整一样退回无锁读写。
-const store = createFormStore({ recovery: sharedRecovery('integration-start', { requireLocks: false }) });
+const recovery = sharedRecovery('integration-start', { requireLocks: false });
+const store = createFormStore({ recovery });
 // 迟到落定的认领者（useLanding）：返回是否接手。
 const late = new Set<(state: Submission, receipts?: Receipt[]) => boolean>();
 /** 命令的请求值：提交时另存一份在上下文里（随恢复记录保存），刷新后载入的命令没有请求体，取上下文（F-737）。 */
@@ -79,7 +80,8 @@ function batch(raw: unknown, ids: readonly string[]): Receipt[] {
   for (const item of items as Partial<Receipt>[]) {
     const known = typeof item?.id === 'string' && ids.includes(item.id) && !seen.has(item.id);
     const failed = item?.status === 'failed';
-    const valid = failed ? typeof item.code === 'string' : revised(item?.revision, 0) && text(item?.code);
+    const active = item?.status === 'active' && revised(item.revision, 0) && text(item.code);
+    const valid = failed ? typeof item.code === 'string' : active;
     if (!known || typeof item.status !== 'string' || !valid) throw new Error(kernel.invalidReceipt);
     seen.add(item.id!);
   }
@@ -92,7 +94,7 @@ function outcome(receipt: Receipt) {
 
 /**
  * F-734：批量发起的成功摘要带逐条 items（与直接响应同形状，已按当前权限重滤），命令目标与本弹窗所选一致时逐条显示；
- * 没有 items（单个发起）只给摘要文案。items 不合形状按无效回执处理，命令锁照旧。
+ * 没有 items（单个发起）只给摘要文案。items 不合形状、目标集合与所选不一致按无效回执处理，命令锁照旧。
  */
 async function query(api: ApiClient, form: ReturnType<typeof useBatchCommand>, ids: readonly string[]) {
   let handed: Receipt[] | undefined;
@@ -101,14 +103,18 @@ async function query(api: ApiClient, form: ReturnType<typeof useBatchCommand>, i
       if (!('items' in summary)) return undefined;
       const targets = targetsOf(asked(held));
       const items = batch(summary, targets);
-      if (targets.length === ids.length && targets.every((id) => ids.includes(id))) handed = items;
+      // r1 P2-2：原命令目标与本弹窗所选不一致（部分重叠、批量转单个）不能确认，锁与记录留给待确认入口按原批次查。
+      if (targets.length !== ids.length || !targets.every((id) => ids.includes(id)))
+        throw new Error(kernel.invalidReceipt);
+      handed = items;
       return undefined;
     }),
   );
   return [state, handed] as const;
 }
 
-function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(): void; done(): void }) {
+type DialogProps = { rows: readonly Startable[]; batch: boolean; pending?: boolean; close(): void; done(): void };
+function StartDialog(props: DialogProps) {
   const { rows, done } = props;
   const api = useApiClient();
   const ids = rows.map((row) => row.cycleId);
@@ -163,7 +169,9 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       const targets = rows.map((row) => ({ id: row.cycleId, revision: row.revision! }));
       const values: Values = props.batch ? { targets } : { staffId: ids[0]! };
       parsed.current = undefined;
-      const input = { values, baseline: {}, editableFields: Object.keys(values), revision: 0, context: values };
+      // 恢复记录只存命令类型与目标周期 ID（r1 P3-2），不存员工版本等请求字段。
+      const context = props.batch ? { targets: ids.map((id) => ({ id })) } : values;
+      const input = { values, baseline: {}, editableFields: Object.keys(values), revision: 0, context };
       const state = await form.submit({ ...input, send });
       settle(state, parsed.current);
     } finally {
@@ -176,7 +184,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     <Button key="close" disabled={busy} onClick={close}>
       {s.close}
     </Button>,
-    !gone && !settled && (
+    !gone && !settled && !props.pending && (
       <Button key="confirm" type="primary" disabled={form.locked} onClick={() => void submit()}>
         {s.confirm}
       </Button>
@@ -188,12 +196,12 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       {!gone && !settled && !receipts && (
         <p>
           {s.selected(rows.length)}
-          {rows.map((row) => row.employeeName ?? row.employeeCode).join('、')}
+          {rows.flatMap((row) => row.employeeName ?? row.employeeCode ?? []).join('、')}
         </p>
       )}
       <CommandStatus submission={{ ...form, queryResult }} />
       {gone?.denied && <p role="alert">{ui.denied}</p>}
-      {settled && !receipts && <Settled state={settled} shown={form.state} rows={gone ? undefined : rows} />}
+      {settled && (!receipts || gone) && <Settled state={settled} shown={form.state} rows={gone ? undefined : rows} />}
       {receipts && !gone && <Receipts rows={rows} receipts={receipts} />}
     </Modal>
   );
@@ -264,6 +272,7 @@ export function confirmedText(values: Values, rows: readonly NotStarted[]) {
 function Receipts({ rows, receipts }: { rows: readonly Startable[]; receipts: readonly Receipt[] }) {
   const returned = rows.filter((row) => receipts.some((item) => item.id === row.cycleId));
   const missing = rows.length - returned.length;
+  if (!rows.some((row) => row.employeeName ?? row.employeeCode)) return <Tally receipts={receipts} missing={missing} />;
   return (
     <>
       <Table<Startable>
@@ -285,6 +294,28 @@ function Receipts({ rows, receipts }: { rows: readonly Startable[]; receipts: re
   );
 }
 
+/** 待确认入口打开的弹窗没有人员（r1 P2-1）：逐条结果按结局文案计人数，不出姓名、工号。 */
+function Tally({ receipts, missing }: { receipts: readonly Receipt[]; missing: number }) {
+  const counts = new Map<string, number>();
+  for (const item of receipts) counts.set(outcome(item), (counts.get(outcome(item)) ?? 0) + 1);
+  const tally = [...counts].map(([label, count]) => s.tally(label, count)).join('；');
+  return <p role="status">{missing > 0 ? `${tally}；${s.missing(missing)}` : tally}</p>;
+}
+
+/**
+ * r1 P2-1：本租户、本身份下未确认的发起命令（共用恢复记录的条目键以 [租户, 身份] 开头）。发起全部成功后未发起列表
+ * 已排除这些人，刷新后靠它找回原命令；只有周期 ID，没有人员。已在本页落定、记录尚未删完的不算。
+ */
+function usePending(): { rows: Startable[]; batch: boolean }[] {
+  const { tenantId, identityKey } = useSession();
+  const own = `${JSON.stringify([tenantId, identityKey]).slice(0, -1)},`;
+  const open = (key: string) => key.startsWith(own) && (!store.get(key) || isLocked(store.get(key)));
+  const read = () => JSON.stringify((recovery.load() ?? []).filter((it) => open(it.key)).map((it) => it.context ?? {}));
+  const pending = JSON.parse(useSyncExternalStore(store.subscribe, read)) as Values[];
+  const rows = (values: Values) => targetsOf(values).map((cycleId) => ({ cycleId }));
+  return pending.map((values) => ({ rows: rows(values), batch: kind(values) === 'batch' }));
+}
+
 const none = { keys: [] as Key[], rows: [] as NotStarted[] };
 /**
  * 未发起视图的发起入口：行内“发起融入计划”看 start，勾选批量看 startBatch（都取服务端 availableActions）。
@@ -292,8 +323,19 @@ const none = { keys: [] as Key[], rows: [] as NotStarted[] };
  */
 export function useStart(done: () => void) {
   const [selected, setSelected] = useState(none);
-  const [starting, setStarting] = useState<{ rows: Startable[]; batch: boolean }>();
+  const [starting, setStarting] = useState<Omit<DialogProps, 'close' | 'done'>>();
   const blocked = batchBlock(selected.rows);
+  const pending = usePending();
+  // 页面级（任何视图）的待确认入口，不依赖未发起列表的候选行：复刻增强，原站无此入口（DEC-1345）。
+  // 只查原命令的结果，不能发起：原命令被拒后弹窗也不出“确定”，不对没列出的人员另起命令。
+  const banner = pending[0] && (
+    <p role="status">
+      {s.pending(pending.length)}
+      <Button type="link" onClick={() => setStarting({ ...pending[0]!, pending: true })}>
+        {s.open}
+      </Button>
+    </p>
+  );
   // 操作列只在本页有可单个发起的行时出（列表按 when 判断），勾选另按 canBatch，二者互不带出（r1 P2-6）。
   const column: TableColumnType<NotStarted> = {
     title: s.operation,
@@ -327,7 +369,12 @@ export function useStart(done: () => void) {
       onChange: (keys: Key[], rows: NotStarted[]) => setSelected({ keys, rows }),
       actions,
     },
-    dialog: starting && <StartDialog {...starting} close={() => setStarting(undefined)} done={started} />,
+    dialog: (
+      <>
+        {banner}
+        {starting && <StartDialog {...starting} close={() => setStarting(undefined)} done={started} />}
+      </>
+    ),
     /** 换视图（含浏览器后退）：勾选与发起弹窗一起收起，未确认命令仍锁在模块级存储里（r2 P2-5b）。 */
     reset,
     /** 列表被拒 403：整页清屏，连同弹窗与其中的人员、回执一起收起（DEC-1278）。 */
