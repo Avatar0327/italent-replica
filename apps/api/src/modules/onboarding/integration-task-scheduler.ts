@@ -13,6 +13,7 @@ import {
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants, type TenantRow } from '../employment/active-tenants.js';
+import { tagTenant } from '../employment/slot-monitor.js';
 import { tryLockEmployee } from './employee-try-lock.js';
 import { tryLockIntegrationStaff } from './integration-task-lock.js';
 import { integrationOpeningDay, openScheduledIntegrationTask } from './integration-task-start.js';
@@ -68,7 +69,7 @@ async function openTenantTasks(db: Db, tenant: TenantRow, now: Date, onError: (e
         });
       } catch (error) {
         // 整个候选事务回滚时保留 scheduled，下一轮再从队首读；提交结果未知也由持久状态判定。
-        onError(new Error(`融入任务开启未确认（${task.id}，${errorCode(error)}）`));
+        onError(tagTenant(new Error(`融入任务开启未确认（${task.id}，${errorCode(error)}）`), tenant.id));
       }
     }
     if (page.length < PAGE_SIZE) return;
@@ -83,7 +84,7 @@ export async function runIntegrationOpeningSlot(db: Db, clock: () => Date, onErr
     try {
       await openTenantTasks(db, tenant, now, onError);
     } catch (error) {
-      onError(new Error(`融入任务候选扫描失败（${tenant.id}，${errorCode(error)}）`));
+      onError(tagTenant(new Error(`融入任务候选扫描失败（${tenant.id}，${errorCode(error)}）`), tenant.id));
     }
   }
 }

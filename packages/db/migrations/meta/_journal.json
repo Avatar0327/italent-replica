@@ -1842,6 +1842,62 @@
       "when": 1797033644375,
       "tag": "0262_b01_s1a2_eligibility",
       "breakpoints": true
+    },
+    {
+      "idx": 263,
+      "version": "7",
+      "when": 1797114501666,
+      "tag": "0263_jia5a2_job_failure_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 264,
+      "version": "7",
+      "when": 1797221246769,
+      "tag": "0264_jia5a3_job_failure_last_slot",
+      "breakpoints": true
+    },
+    {
+      "idx": 265,
+      "version": "7",
+      "when": 1797248204077,
+      "tag": "0265_jia5a3_job_failure_fail_slot",
+      "breakpoints": true
+    },
+    {
+      "idx": 266,
+      "version": "7",
+      "when": 1797251650631,
+      "tag": "0266_jia5a3_job_failure_cleared_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 267,
+      "version": "7",
+      "when": 1797251650632,
+      "tag": "0267_f648_link_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 268,
+      "version": "7",
+      "when": 1797251650633,
+      "tag": "0268_f648_manager_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 269,
+      "version": "7",
+      "when": 1797251650634,
+      "tag": "0269_f648_relation_publish",
+      "breakpoints": true
+    },
+    {
+      "idx": 270,
+      "version": "7",
+      "when": 1797251650635,
+      "tag": "0270_f648_tenant_read_pages",
+      "breakpoints": true
     }
   ]
 }

@@ -11,6 +11,7 @@ import { rowsOf, schedulerAwareContext } from '../approval/context.js';
 import { notifyMessage } from '../approval/notifications.js';
 import { latestInstanceOf } from '../approval/store.js';
 import { activeTenants, type TenantRow } from '../employment/active-tenants.js';
+import { codedError, monitoredSlot, type JobMonitor } from '../employment/slot-monitor.js';
 import { lockOrganizationSettings } from '../org/locks.js';
 import {
   executionGroupsOf,
@@ -52,6 +53,11 @@ export interface RunnerOptions {
   readonly scopeOf?: ApplicantScopeOf;
   /** §7.6A 单头范围复核的测试替身；生产默认复核审批主体及全部所选组织。 */
   readonly subjectCheck?: (tx: Tx, adjustment: AdjustmentHead, at: ScopeAt) => Promise<boolean>;
+  /**
+   * 内部回调（只给定时槽的失败告警用）：可恢复失败的计次事务提交后调用，只带已登记的安全错误码，不带错误消息；
+   * 遇忙 / fencing / 提交结果未知不调用。tenant 照常返回 stopped:'retry'，这里是唯一让该次失败进入监控的地方。
+   */
+  readonly onRecoverableFailure?: (code: string) => void;
   /** 测试钩子：抛错即模拟在该点崩溃。 */
   readonly hooks?: {
     readonly afterGroup?: (group: ExecutionGroup) => Promise<void> | void;
@@ -364,6 +370,7 @@ async function recordRetry(run: Run, group: ExecutionGroup, error: unknown) {
     return { attempts: row!.attempts };
   });
   if ('settled' in counted) return counted.settled === 1 ? ('done' as const) : ('failed' as const);
+  run.options.onRecoverableFailure?.('SERVICE_UNAVAILABLE'); // 计次已提交；未计满与第 5 次收尾都算本槽失败
   return counted.attempts < MAX_GROUP_ATTEMPTS ? ('retry' as const) : ('failed' as const);
 }
 
@@ -458,19 +465,38 @@ async function audit(tx: Tx, run: Run, action: string, after: Record<string, unk
   });
 }
 
-/** 定时器每个时间槽调用一次（activation-scheduler.ts runSlot）；出错只上报，不影响其他租户与定时生效。 */
+/**
+ * 定时器每个时间槽调用一次（activation-scheduler.ts runSlot）；出错只上报，不影响其他租户与定时生效。
+ * 失败按租户上报（5a-3b）：一个租户抛错后其余租户照常执行，也照常做成功清零。
+ */
 export async function runOrgAdjustmentSlot(
   db: Db,
   clock: () => Date,
   onError: (error: unknown) => void,
   options: RunnerOptions = {},
+  deps: { readonly monitor?: JobMonitor; readonly slot?: number } = {},
 ): Promise<void> {
-  try {
-    for await (const tenant of activeTenants(db, null)) {
-      const open = await hasOpenExecution(db, tenant.id).catch((error: unknown) => (onError(error), false));
-      if (open) await runOrgAdjustmentTenant(db, tenant, clock, options).catch(onError);
-    }
-  } catch (error) {
-    onError(error);
-  }
+  await monitoredSlot(
+    db,
+    deps.monitor,
+    'org-adjustment.execution',
+    onError,
+    async (fail) => {
+      try {
+        for await (const tenant of activeTenants(db, null)) {
+          try {
+            if (await hasOpenExecution(db, tenant.id)) {
+              const onRecoverableFailure = (code: string) => fail(codedError(code), tenant.id);
+              await runOrgAdjustmentTenant(db, tenant, clock, { ...options, onRecoverableFailure });
+            }
+          } catch (error) {
+            fail(error, tenant.id);
+          }
+        }
+      } catch (error) {
+        fail(error);
+      }
+    },
+    deps.slot,
+  );
 }

@@ -417,12 +417,14 @@ export const APPROVAL: RequiredTable = {
       perm: 'own:approval.recipient',
       facts: ['own:listTodos / listNotifications / listInstances'],
       at: [
-        route(
-          'GET',
-          '/notifications',
-          'listNotifications(tx, ctx.tenantId, ctx.userId, page, await materialNoticeReader(tx, deps, ctx))',
-        ),
+        route('GET', '/notifications', 'listNotifications(tx, ctx, page, await materialNoticeReader(tx, deps, ctx))'),
         fn('listNotifications', 'recipient_user_id=', `${DIR}/queries.ts`),
+        fn('listNotifications', 'myDelegationSql(ctx)', `${DIR}/queries.ts`),
+        fn(
+          'listNotifications',
+          'await resolveIntegrationAssignees(tx, row.subject, row.rule, today, ctx.userId)',
+          `${DIR}/queries.ts`,
+        ),
       ],
     },
     ...[

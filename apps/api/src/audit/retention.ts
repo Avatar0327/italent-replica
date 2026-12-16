@@ -17,7 +17,7 @@ import {
   withPlatform,
   pgErrorCode,
 } from '@italent/db';
-import { AppError } from '../errors.js';
+import { AppError, logErrorCode } from '../errors.js';
 
 const RUN_OPERATION = 'audit.retention.run';
 const BATCH_SIZE = 5000;
@@ -160,7 +160,7 @@ export function startAuditRetentionScheduler(
     throw new RangeError('日志清理间隔须为不小于 60000 的毫秒数');
   }
   const clock = options.clock ?? (() => new Date());
-  const onError = options.onError ?? ((error: unknown) => console.error('日志保留期清理失败', error));
+  const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;

@@ -7,8 +7,13 @@ import { policedSub } from '../../route-policy/index.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
 import { EMPLOYEE_OBJECT } from '../employment/context.js';
+import { projectEmployeeDisplay } from '../employment/employees.js';
 import { pageQuery, uuidParam } from '../job/context.js';
-import { authorizeInTransaction, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+} from '../permission/module-access.js';
 import {
   allowedIntegrationAction,
   hasUnclosedIntegrationAssessment,
@@ -48,7 +53,8 @@ function parseFilters(c: Context<TenantEnv>) {
 async function viewContext(c: Context<TenantEnv>, deps: TenantRouteDeps, tx: Tx) {
   const tenant = tenantOf(c);
   await requirePlanView(authorizeInTransaction(deps.authorize, tx), tenant);
-  const scopes = await planScopes(tx, deps, tenant);
+  const employee = await resolveModuleScopeInTransaction(deps, tenant, tx, EMPLOYEE_OBJECT);
+  const scopes = { ...(await planScopes(tx, deps, tenant)), employee, tenantId: tenant.tenantId };
   const fields = await getModuleViewableFieldsInTransaction(deps, tenant, PLAN_OBJECT, tx);
   c.header('Cache-Control', 'private, no-store');
   return { tenant, scopes, fields, today: tenantLocalDate(deps.clock(), tenant.timezone) };
@@ -172,8 +178,10 @@ export const registerIntegrationViewRoutes: TenantRouteModule = (router, deps) =
         detail.tasks.map((task) => ({ ...task, cycleId: detail.cycleId })),
       );
       const projected = projectPlanDetail(detail, fields);
+      const employeeFields = await employeeDisplayFields(tx, deps, tenant);
       return c.json({
         ...projected,
+        ...projectEmployeeDisplay({ name: detail.employeeName, code: detail.employeeCode }, employeeFields),
         ...actions,
         tasks: (projected.tasks as Record<string, unknown>[]).map((task, index) => ({
           ...task,

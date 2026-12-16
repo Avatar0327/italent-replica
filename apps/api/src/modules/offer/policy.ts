@@ -171,11 +171,30 @@ export const OFFER_POLICIES = defineTable('offers', {
       }),
     },
   }),
+  // F-728：校招生提前实习的校招 Offer 候选。入口 = 对象新增开关 + 列表级 create 按钮 + entry / campusOfferId +
+  // 实习必填四项编辑权（与前端新建实习入口同口径，复用 offerRequiredFields('intern')），范围同 POST（不带页面编码）；
+  // 无 id 查看权整体 403，姓名无权按关键字检索 403 FILTER_FIELD_HIDDEN
+  'GET /campus-candidates': object({
+    object: OFFER,
+    operation: 'create',
+    button: button('create', 'list'),
+    scope: listScope(SCOPE),
+    fields: shape('offer.campusCandidate'),
+  }),
   'GET /:id': object({
     ...byId,
     object: OFFER,
     operation: 'view',
     button: noButton('只读'),
+    scope: point,
+    fields: record,
+    optional: ACTION_DISCLOSURE,
+  }),
+  'GET /:id/editing': object({
+    ...byId,
+    object: OFFER,
+    operation: 'update',
+    button: noButton('编辑前读现值，使用 Offer 编辑开关'),
     scope: point,
     fields: record,
     optional: ACTION_DISCLOSURE,
