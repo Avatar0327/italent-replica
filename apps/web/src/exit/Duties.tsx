@@ -56,12 +56,9 @@ export function useDuties(employeeId?: string) {
   const load = useCallback(
     (query: string, signal: AbortSignal) => {
       if (!query.trim()) return Promise.resolve([]);
-      return people(query, signal).catch((error) => {
-        if (!signal.aborted && forbidden(error)) set((s) => (s.scope === scope ? { scope, error } : s));
-        throw error;
-      });
+      return people(query, signal);
     },
-    [people, scope],
+    [people],
   );
   const select = (key: string, receiver?: Choice) =>
     set((s) => {
@@ -73,14 +70,33 @@ export function useDuties(employeeId?: string) {
 
 type Row = Duty & { disabled: boolean };
 type Controls = Pick<ReturnType<typeof useDuties>, 'load' | 'select'> & { rows: Row[] };
-export function DutyReceivers({ rows, load, select }: Controls) {
-  return rows.map(({ key, description, disabled, receiver }) => (
-    <Form.Item key={key} label={description}>
+export function DutyReceivers({ rows, ...controls }: Controls) {
+  return rows.map((row) => <DutyReceiver key={row.key} row={row} {...controls} />);
+}
+
+function DutyReceiver({ row, load, select }: Omit<Controls, 'rows'> & { row: Row }) {
+  // 姓名搜索拒权只影响当前候选，不能改变 DT-R4 依赖的职责和分配状态。
+  const [denied, setDenied] = useState(false);
+  const search = useCallback(
+    async (query: string, signal: AbortSignal) => {
+      setDenied(false);
+      try {
+        return await load(query, signal);
+      } catch (error) {
+        if (!signal.aborted && forbidden(error)) setDenied(true);
+        throw error;
+      }
+    },
+    [load],
+  );
+  const { key, description, disabled, receiver } = row;
+  return (
+    <Form.Item label={description} extra={denied && ui.denied}>
       <LockedField disabled={disabled}>
-        <PersonSelect load={load} value={disabled ? undefined : receiver} onChange={(v) => select(key, v)} />
+        <PersonSelect load={search} value={disabled ? undefined : receiver} onChange={(v) => select(key, v)} />
       </LockedField>
     </Form.Item>
-  ));
+  );
 }
 
 const org = MODULE_OBJECTS.organization.code;
