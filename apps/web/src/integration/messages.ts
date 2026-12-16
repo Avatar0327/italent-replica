@@ -53,7 +53,9 @@ export const m = {
     mentorUnavailable: '发起成功（导师不可用，请另行安排）',
     missing: (count: number) => `另有 ${count} 人未返回结果（无权限或已不可发起）`,
     failed: (code: string) => `发起失败（${code}）`,
-    confirmed: '已确认发起成功',
+    // F-733：单个命令回查落定成功时点名本弹窗里的目标；不在本弹窗所选里的只给人数（同 missing 的匿名规则）。
+    confirmed: (names: readonly string[], others: number) =>
+      `${[...names, ...(others > 0 ? [`其他 ${others} 人`] : [])].join('、')}已确认发起成功`,
     batchSettled: '批次已处理，逐条结果尚未取得，请刷新列表查看',
     codes: {
       INTEGRATION_SCHEME_NOT_MATCHED: '没有匹配的融入方案',
