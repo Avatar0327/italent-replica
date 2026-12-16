@@ -959,6 +959,35 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(allText()).not.toMatch(/敏感回执|合成接线候选人|合成详情候选人/);
     }
   });
+  // F-735：a1 编辑的候选读取（含分页）403 同 a2 新建整页拒权；503 / 断网只在字段报错，表单与草稿保留。
+  it.each([
+    ['首页 403', 1, () => problem(403, 'FORBIDDEN')],
+    ['第二页 403', 2, () => problem(403, 'FORBIDDEN')],
+    ['首页 503', 1, () => problem(503, 'UNAVAILABLE')],
+    ['第二页断网', 2, () => Promise.reject(new TypeError('offline'))],
+  ] as const)('编辑部门候选%s', async (label, page, fail) => {
+    writer();
+    const full = Array.from({ length: 200 }, (_, i) => ({ id: `dept-${i}`, name: `合成部门${i}` }));
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).includes('/org/organizations')) return original(url, init);
+      const at = Number(new URL(String(url), 'http://local').searchParams.get('page'));
+      return at === page ? fail() : Response.json({ items: full });
+    });
+    await render();
+    await click('Offer编辑');
+    if (label.includes('403')) {
+      await vi.waitFor(() => expect(allText()).toContain(ui.denied));
+      expect(input('name')).toBeNull();
+      expect(document.querySelector('.list-card')).toBeNull();
+      return;
+    }
+    const department = () => document.querySelector('.form-overlay .ant-select-status-error');
+    await vi.waitFor(() => expect(department()).not.toBeNull());
+    await fill('name', '合成修改');
+    expect(input('name').value).toBe('合成修改');
+    expect(allText()).not.toContain(ui.denied);
+  });
   it('再次编辑同一条时，新详情返回前不显示上次详情', async () => {
     writer();
     await render();
