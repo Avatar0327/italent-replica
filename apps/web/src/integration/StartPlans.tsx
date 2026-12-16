@@ -3,10 +3,11 @@
 // 恢复槽按任职周期钉在集合路径下：同一员工的单个与批量互锁，结果未知时关闭重开仍只读，不换命令 ID 重发。
 import { Button, Modal, Table, Tooltip, type TableColumnType } from 'antd';
 import { useEffect, useRef, useState, type Key } from 'react';
-import { ApiError, rejectionMessage, type Command } from '../foundation/client.js';
+import { ApiError, rejectionMessage, type ApiClient, type Command } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages as kernel } from '../foundation/forms/messages.js';
+import { sharedRecovery } from '../foundation/forms/recovery.js';
 import { createFormStore, type Submission, type Values } from '../foundation/forms/store.js';
 import { useBatchCommand } from '../foundation/forms/useCommandForm.js';
 import { ui } from '../foundation/messages.js';
@@ -16,10 +17,13 @@ import { m } from './messages.js';
 const plans = '/api/tenant/onboarding/integration/plans';
 const s = m.start;
 const START_LIMIT = 100;
-// 模块级：切走视图再回来，结果未知的发起仍锁定。
-const store = createFormStore();
+// 模块级：切走视图再回来，结果未知的发起仍锁定。F-737：接共用恢复记录，整页刷新后仍按原命令 ID 查询结果；
+// DEC-955 只禁调动 / 审批，浏览器没有 Web Locks 时与组织调整一样退回无锁读写。
+const store = createFormStore({ recovery: sharedRecovery('integration-start', { requireLocks: false }) });
 // 迟到落定的认领者（useLanding）：返回是否接手。
 const late = new Set<(state: Submission, receipts?: Receipt[]) => boolean>();
+/** 命令的请求值：提交时另存一份在上下文里（随恢复记录保存），刷新后载入的命令没有请求体，取上下文（F-737）。 */
+const asked = (state: Submission): Values => state.context ?? state.values;
 /** 命令类型取它自己的请求值：批量带 targets，单个带 staffId；别页恢复来的没有请求值，类型不明。 */
 function kind(values: Values) {
   if (Array.isArray(values.targets)) return 'batch';
@@ -86,6 +90,24 @@ function outcome(receipt: Receipt) {
   return s.codes[receipt.code!] ?? s.failed(receipt.code!);
 }
 
+/**
+ * F-734：批量发起的成功摘要带逐条 items（与直接响应同形状，已按当前权限重滤），命令目标与本弹窗所选一致时逐条显示；
+ * 没有 items（单个发起）只给摘要文案。items 不合形状按无效回执处理，命令锁照旧。
+ */
+async function query(api: ApiClient, form: ReturnType<typeof useBatchCommand>, ids: readonly string[]) {
+  let handed: Receipt[] | undefined;
+  const state = await form.recoverResult((sent, held) =>
+    queryCommandResult(api, sent.id, async (summary) => {
+      if (!('items' in summary)) return undefined;
+      const targets = targetsOf(asked(held));
+      const items = batch(summary, targets);
+      if (targets.length === ids.length && targets.every((id) => ids.includes(id))) handed = items;
+      return undefined;
+    }),
+  );
+  return [state, handed] as const;
+}
+
 function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(): void; done(): void }) {
   const { rows, done } = props;
   const api = useApiClient();
@@ -119,7 +141,7 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
     // 回查确认的是另一条命令（未执行 / 失败）：提示照原命令的终态给出，旧选择作废，须重新核对后显式发起（r2 P2-3b）。
     // 单个甲与批量 [甲] 共用条目，还要核对原命令与本入口的类型（r3 P2-3b）。本入口自己的被拒照旧保留输入，可改正重提。
     const here = props.batch ? 'batch' : 'single';
-    const foreign = state?.status === 'rejected' && (form.peek() !== state || kind(state.values) !== here);
+    const foreign = state?.status === 'rejected' && (form.peek() !== state || kind(asked(state)) !== here);
     if (state?.status === 'done' || foreign) setSettled(state);
     if (refused) setGone((was) => ({ denied: !!was?.denied || state?.status === 'unknown' }));
     return state?.status === 'done' || foreign || refused;
@@ -141,16 +163,15 @@ function StartDialog(props: { rows: readonly Startable[]; batch: boolean; close(
       const targets = rows.map((row) => ({ id: row.cycleId, revision: row.revision! }));
       const values: Values = props.batch ? { targets } : { staffId: ids[0]! };
       parsed.current = undefined;
-      const state = await form.submit({ values, baseline: {}, editableFields: Object.keys(values), revision: 0, send });
+      const input = { values, baseline: {}, editableFields: Object.keys(values), revision: 0, context: values };
+      const state = await form.submit({ ...input, send });
       settle(state, parsed.current);
     } finally {
       sendingNow.current = false;
       setSending(false);
     }
   };
-  const queryResult = async () => {
-    settle(await form.recoverResult((sent) => queryCommandResult(api, sent.id, async () => undefined)));
-  };
+  const queryResult = async () => settle(...(await query(api, form, ids)));
   const footer = [
     <Button key="close" disabled={busy} onClick={close}>
       {s.close}
@@ -200,7 +221,7 @@ function useLanding(
   // 不写依赖：end、done 每次渲染都是新的，认领者随渲染换成最新的那份（卸载时清掉）。
   useEffect(() => {
     const take = (state: Submission, receipts?: Receipt[]) => {
-      const targets = targetsOf(state.values);
+      const targets = targetsOf(asked(state));
       const mine = !!held && state.command?.id === held;
       // 内核只认重开勾选里第一条占槽命令：落定命令涉及本弹窗的人员，同样作废这次选择（r4 P2-7a）。
       if (!mine && !targets.some((id) => ids.includes(id))) return false;
@@ -214,7 +235,7 @@ function useLanding(
   });
   return (state?: Submission, receipts?: Receipt[]) => {
     const taken = !live.current && !!state && [...late].some((take) => take(state, receipts));
-    if (!taken && end(state)) done();
+    if (!taken && end(state, receipts)) done();
   };
 }
 
@@ -225,8 +246,8 @@ function Settled({ state, shown, rows }: { state: Submission; shown?: Submission
   if (state.status === 'rejected' && shown?.status === 'rejected' && shown.command?.id === state.command?.id)
     return null;
   if (state.status === 'rejected') return <p role="alert">{rejectionMessage(state.error)}</p>;
-  if (Array.isArray(state.values.targets)) return <p role="status">{s.batchSettled}</p>;
-  return <p role="status">{rows ? confirmedText(state.values, rows) : s.confirmed([], 0)}</p>;
+  if (Array.isArray(asked(state).targets)) return <p role="status">{s.batchSettled}</p>;
+  return <p role="status">{rows ? confirmedText(asked(state), rows) : s.confirmed([], 0)}</p>;
 }
 /**
  * 单个命令落定成功（F-733）：点名本弹窗人员里属于该命令目标的人，姓名或工号同 Receipts；不在本弹窗所选里的目标
