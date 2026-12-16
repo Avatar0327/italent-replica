@@ -379,6 +379,13 @@ describe('AC-FE-F650a Offer 写表单', () => {
         await vi.waitFor(() => expect(campusTexts()).toContain(fullLabel));
         await pick('campusOfferId', fullLabel);
       }
+      // 真实鼠标点击：按下会先触发 rc-select 的外部点击收起（P2-3 r2），只调 click() 测不出。
+      async function press(text: string) {
+        const button = [...document.querySelectorAll('button')].find((n) => n.textContent?.trim() === text)!;
+        for (const type of ['mousedown', 'mouseup', 'click'])
+          await act(async () => void button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })));
+      }
+      const idle = () => act(() => new Promise((done) => setTimeout(done, 400)));
       async function search(keyword: string) {
         const box = field()!.querySelector<HTMLInputElement>('input')!;
         await act(async () => {
@@ -501,8 +508,33 @@ describe('AC-FE-F650a Offer 写表单', () => {
         expect(campusTexts()).toEqual([]);
         if (text === ui.login) return expect(field()!.textContent).not.toContain(ui.retry);
         broken = false;
-        await click(ui.retry);
+        await press(ui.retry);
         await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙']));
+        await idle();
+        expect(reads().at(-1)!.searchParams.get('keyword')).toBe('乙');
+        expect(campusTexts()).toEqual(['合成校招乙']);
+      });
+      it('搜乙续页失败后鼠标重试：保留乙首页并追加第二页，不回到无关键字首页', async () => {
+        campusAuthor();
+        let broken = true;
+        const rows = [trimmed, { id: '1', name: '合成校招乙二' }, { id: '2', name: '合成校招乙三' }];
+        const ok = campus;
+        campus = (q) => {
+          if (!q.get('keyword')) return ok(q);
+          if (q.get('page') === '2') return broken ? problem(503, 'UNAVAILABLE') : pageOf(rows.slice(2), 3);
+          return pageOf(rows.slice(0, 2), 3);
+        };
+        await openCampus();
+        await dropdown();
+        await search('乙');
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙', '合成校招乙二']));
+        await click(ui.noticeMore);
+        await vi.waitFor(() => expect(allText()).toContain(offerForm.campusFailed));
+        broken = false;
+        await press(ui.retry);
+        await idle();
+        expect(campusTexts()).toEqual(['合成校招乙', '合成校招乙二', '合成校招乙三']);
+        expect(reads().at(-1)!.searchParams.get('keyword')).toBe('乙');
       });
       it('候选 503：可重试提示，重新加载后恢复；空列表显示空态文案', async () => {
         campusAuthor();
