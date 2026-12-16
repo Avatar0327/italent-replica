@@ -1,5 +1,5 @@
 import { Button, type TableColumnsType } from 'antd';
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { tenantDate } from '../foundation/dates.js';
@@ -106,6 +106,36 @@ function linked<T extends object>(
   }));
 }
 
+type ListMore<T extends object> = Partial<ComponentProps<typeof IntegrationList<T>>>;
+
+// F-651D：落定事件可能来自已卸载的详情，按来源计划与当前抽屉判断；计数与当前列表总要重读。
+function useDetailRuns(planId: string | null, setPlanId: (id: string) => void, refreshCounts: () => void) {
+  // 提交阶段同步（不在渲染中写 ref），先于任何迟到回执回调。
+  const viewing = useRef(planId);
+  useLayoutEffect(() => {
+    viewing.current = planId;
+  }, [planId]);
+  const [runs, setRuns] = useState({ list: 0, detail: 0 });
+  const reread = (detail = 0) => {
+    refreshCounts();
+    setRuns((n) => ({ list: n.list + 1, detail: n.detail + detail }));
+  };
+  // 仍在看来源计划：重新发起换看新一轮，其它重读详情；已关闭或换看别的计划时不抢占当前抽屉。
+  const changed = (source: string, next?: string) => {
+    const same = viewing.current === source;
+    reread(same && !next ? 1 : 0);
+    if (same && next) setPlanId(next);
+  };
+  // 重读遇拒权：仍在看来源计划才清屏（含关闭重开后的新抽屉）；换看或关闭即作废，不干扰别的计划。
+  const [gone, setGone] = useState<{ id: string; status: number }>();
+  if (gone && gone.id !== planId) setGone(undefined);
+  const denied = (source: string, status: number) => {
+    reread();
+    if (viewing.current === source) setGone({ id: source, status });
+  };
+  return { runs, changed, denied, gone };
+}
+
 export function IntegrationPage() {
   const { timezone } = useSession();
   const [params, setParams] = useSearchParams();
@@ -130,6 +160,7 @@ export function IntegrationPage() {
     start.reset();
     read.refresh();
   }
+  const { runs, changed, denied, gone } = useDetailRuns(planId, setPlanId, read.refresh);
   const columns = initiatedColumns(timezone);
   const switchView = (next: ViewName) => setParams({ view: next });
   // 计数与列表同走对象查看权：计数 403（含重试）整页无权限，列表与详情一起卸载。
@@ -153,16 +184,14 @@ export function IntegrationPage() {
     )
   );
   // 按视图重挂载列表：页码归 1，上一视图的结果与迟到响应都不进入新视图。
-  const list = <T extends object>(
-    listed: TableColumnsType<T>,
-    more?: Partial<ComponentProps<typeof IntegrationList<T>>>,
-  ) => (
+  const list = <T extends object>(listed: TableColumnsType<T>, more?: ListMore<T>) => (
     <IntegrationList<T>
       key={`${view}-${generation}`}
       source={view}
       title={m.title}
       columns={listed}
       filters={cards}
+      reloads={runs.list}
       {...more}
     />
   );
@@ -182,7 +211,15 @@ export function IntegrationPage() {
   return (
     <>
       {listFor(view)}
-      <PlanDetail id={planId} columns={columns} onClose={() => setPlanId(null)} />
+      <PlanDetail
+        id={planId}
+        columns={columns}
+        onClose={() => setPlanId(null)}
+        run={runs.detail}
+        onChanged={changed}
+        onDenied={denied}
+        denied={gone?.status}
+      />
       {start.dialog}
     </>
   );

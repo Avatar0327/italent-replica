@@ -32,7 +32,7 @@ const commandResultRegistry = createCommandResultRegistry([
   ...WELCOME_COMMAND_RESULTS,
   ...MATERIAL_WORK_COMMAND_RESULTS,
 ]);
-type RegisteredResult = ReturnType<CommandResultRegistration['project']>;
+type RegisteredResult = Awaited<ReturnType<CommandResultRegistration['project']>>;
 
 export interface OwnCommandResult {
   readonly commandId: string;
@@ -167,7 +167,7 @@ async function readRegisteredCommandResult(
 ): Promise<RegisteredResult | undefined> {
   try {
     await registration.authorize(tx, deps, ctx, body, meta.commandId);
-    return registration.project(body, meta);
+    return await registration.project(body, meta, { tx, deps, ctx });
   } catch (error) {
     // 来源缺失、越界与任务错绑走路由统一的 404 信封。
     if (error instanceof AppError && error.code === 'NOT_FOUND') return undefined;
