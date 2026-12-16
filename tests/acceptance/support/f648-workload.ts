@@ -117,6 +117,17 @@ export function assertPageBudget(label: string, pair: { enabled: number; disable
     expect(pages, `${label} ${path} 单路总页数`).toBeLessThanOrEqual(baseline + 256);
 }
 
+/** DEC-1339：首读只受单路 baseline + 256 约束；两路之差只比已预热的第 2、3 次读（每对仍走 assertPageBudget）。 */
+export function assertWarmedBudget(
+  label: string,
+  first: number[],
+  warmed: { enabled: number; disabled: number }[],
+  baseline: number,
+) {
+  for (const pages of first) expect(pages, `${label} 首读单路总页数`).toBeLessThanOrEqual(baseline + 256);
+  for (const pair of warmed) assertPageBudget(label, pair, baseline);
+}
+
 /** 能安全重放的只读语句：SELECT / WITH 开头，不加锁、不写数据、不改会话设置、不取咨询锁。 */
 const replayable = (text: string) =>
   /^\s*(select|with)\b/i.test(text) &&

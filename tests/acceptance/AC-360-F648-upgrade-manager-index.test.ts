@@ -12,7 +12,7 @@ import { fullAccess, world360 } from './AC-360-support.js';
 import { accountOf } from './support/f648-accounts.js';
 import { externalConfirmerScene, hire } from './support/f648-confirmer-scene.js';
 import { recordPressure, withOldSnapshot } from './support/f648-pressure.js';
-import { assertPageBudget, observeWorkload, spanDrift } from './support/f648-workload.js';
+import { assertWarmedBudget, observeWorkload, spanDrift } from './support/f648-workload.js';
 
 const rowsOf = (r: unknown): unknown[] => (Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? []));
 const database = useTestDb({ migrateBefore: '_f648_manager_index' });
@@ -62,14 +62,18 @@ it('AC-360-F648-upgrade：迁移建派生表与索引并回填；升级前绑定
     });
     const first = await read();
     const second = await read();
-    for (const result of [baseline, first, second]) expect(result.values).toEqual([{ organizations: 0, reports: 2 }]);
-    const pair = { enabled: first.modelPages, disabled: second.modelPages };
+    const third = await read();
+    for (const result of [baseline, first, second, third])
+      expect(result.values).toEqual([{ organizations: 0, reports: 2 }]);
+    const pair = { enabled: second.modelPages, disabled: third.modelPages };
     recordPressure('迁移前快照释放/同键', {
       baseline: baseline.modelPages,
-      first: pair.enabled,
-      second: pair.disabled,
+      first: first.modelPages,
+      second: pair.enabled,
+      third: pair.disabled,
     });
-    assertPageBudget('释放后同键首读与次读', pair, baseline.modelPages);
+    // DEC-1339：首读仍取样、仍受 baseline + 256；两路之差只比已预热的第 2、3 次读。
+    assertWarmedBudget('释放后同键', [first.modelPages], [pair], baseline.modelPages);
   } else await handle.migrate();
 
   expect(await present(), '升级后两张派生表与两个索引都已建').toBe(TABLES.length + INDEXES.length);

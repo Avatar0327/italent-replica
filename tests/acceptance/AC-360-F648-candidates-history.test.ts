@@ -17,7 +17,7 @@ import { externalConfirmerScene } from './support/f648-confirmer-scene.js';
 import { recordPressure, withOldSnapshot } from './support/f648-pressure.js';
 import {
   analyzeSynthetic,
-  assertPageBudget,
+  assertWarmedBudget,
   observeWorkload,
   rowDiff,
   seedFutureCharge,
@@ -54,17 +54,18 @@ function readCandidates(w: World360, token: string) {
 type Capture = Awaited<ReturnType<typeof readCandidates>>;
 type Pair<T> = { enabled: T; disabled: T };
 
-function checkPhysical(label: string, zero: Pair<Capture>, values: Pair<Capture>) {
-  const { enabled, disabled } = values;
-  const model = { enabled: enabled.modelPages, disabled: disabled.modelPages };
-  if (zero.enabled.totalPages === undefined) return;
-  const baseline = Math.max(zero.enabled.totalPages, zero.disabled.totalPages!);
-  const modelBaseline = Math.max(zero.enabled.modelPages, zero.disabled.modelPages);
-  const total = { enabled: enabled.totalPages!, disabled: disabled.totalPages! };
-  const stages = { enabled: enabled.stages, disabled: disabled.stages };
+/** DEC-1339：每路读三次。首读仍取样、仍受 baseline + 256 约束；两路之差只比已预热的第 2、3 次读。 */
+function checkPhysical(label: string, zero: Pair<Capture[]>, values: Pair<Capture[]>) {
+  const [on, off] = [zero.enabled[0]!, zero.disabled[0]!];
+  if (on.totalPages === undefined) return;
+  const baseline = Math.max(on.totalPages, off.totalPages!);
+  const modelBaseline = Math.max(on.modelPages, off.modelPages);
+  const reads = <T>(pick: (c: Capture) => T) =>
+    values.enabled.map((c, i) => ({ enabled: pick(c), disabled: pick(values.disabled[i]!) }));
+  const [total, model, stages] = [reads((c) => c.totalPages!), reads((c) => c.modelPages), reads((c) => c.stages)];
   recordPressure(`${label}/原执行`, { model, total, baseline, modelBaseline, stages });
-  assertPageBudget(label, total, baseline);
-  assertPageBudget(`${label}/读模型`, model, modelBaseline);
+  assertWarmedBudget(label, [total[0]!.enabled, total[0]!.disabled], total.slice(1), baseline);
+  assertWarmedBudget(`${label}/读模型`, [model[0]!.enabled, model[0]!.disabled], model.slice(1), modelBaseline);
 }
 
 async function setStatus(w: World360, employeeId: string, status: 'active' | 'disabled') {
@@ -144,19 +145,24 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
   };
   const smallCount = kind === 'future' ? SMALL + 1 : SMALL;
   const largeCount = kind === 'future' ? LARGE + 1 : LARGE;
-  const readPair = async (enabledFirst = false) => {
+  const readPair = async (enabledFirst = false, times = 1): Promise<Pair<Capture[]>> => {
+    const read = async () => {
+      const out: Capture[] = [];
+      for (let i = 0; i < times; i++) out.push(await readCandidates(w, token));
+      return out;
+    };
     if (enabledFirst) {
-      const enabled = await readCandidates(w, token);
+      const enabled = await read();
       await setStatus(w, s.confirmer.id, 'disabled');
-      return { enabled, disabled: await readCandidates(w, token) };
+      return { enabled, disabled: await read() };
     }
-    const disabled = await readCandidates(w, token);
+    const disabled = await read();
     await setStatus(w, s.confirmer.id, 'active');
-    const enabled = await readCandidates(w, token);
+    const enabled = await read();
     await setStatus(w, s.confirmer.id, 'disabled');
     return { enabled, disabled };
   };
-  const collect = async (count: number, result: Pair<Capture>, zero: Pair<Capture>) => {
+  const collect = async (count: number, result: Pair<Capture[]>, zero: Pair<Capture[]>) => {
     checkPhysical(`${label}/${count}`, zero, result);
     // 原诊断仍可新鲜统计/强制走索引。只在首次实际请求量完后维护和重放。
     if (diagnostic) await analyzeSynthetic(w.db);
@@ -164,19 +170,19 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
       ...read.result,
       work: await workload(w.db, w.tenantId, read.calls, diagnostic ? 'index-diagnostic' : 'default'),
     });
-    return { enabled: await score(result.enabled), disabled: await score(result.disabled) };
+    return { enabled: await score(result.enabled[0]!), disabled: await score(result.disabled[0]!) };
   };
   const zero = await readPair(true);
   const run = async () => {
     await grow(0, smallCount);
-    const small = await collect(smallCount, await readPair(), zero);
+    const small = await collect(smallCount, await readPair(false, 3), zero);
     await checkFixture();
     await grow(smallCount, largeCount - smallCount);
-    const large = await collect(largeCount, await readPair(), zero);
+    const large = await collect(largeCount, await readPair(false, 3), zero);
     await checkFixture();
     return { small, large };
   };
-  return !diagnostic && zero.enabled.totalPages !== undefined ? withOldSnapshot(w.db, run) : run();
+  return !diagnostic && zero.enabled[0]!.totalPages !== undefined ? withOldSnapshot(w.db, run) : run();
 }
 
 type Read = Awaited<ReturnType<typeof measure>>['small']['enabled'];
