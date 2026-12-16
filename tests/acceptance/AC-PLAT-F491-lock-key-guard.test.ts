@@ -69,7 +69,8 @@ const ALLOWED: Readonly<Record<string, { reason: string; lines: readonly string[
     ],
   },
   'packages/testkit/src/test-db.ts': {
-    reason: 'F-648 r19 测试夹具：数字常量键 MIGRATION_QUIET_LOCK（648_019），键里没有 UUID；只在管理库上让迁移与页数计量互斥',
+    reason:
+      'F-648 r19 测试夹具：数字常量键 MIGRATION_QUIET_LOCK（648_019），键里没有 UUID；只在管理库上让迁移与页数计量互斥',
     lines: [
       'await admin.unsafe(`SELECT pg_advisory_lock_shared(${MIGRATION_QUIET_LOCK})`);',
       'await admin.unsafe(`SELECT pg_advisory_unlock_shared(${MIGRATION_QUIET_LOCK})`);',
