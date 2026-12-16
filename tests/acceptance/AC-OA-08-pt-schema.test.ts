@@ -118,6 +118,23 @@ it('AC-OA-08：拒绝非法枚举、缺失或混用的基线、目标引用冲�
     expect(await insert({ ...row, adjustment_id: otherId })).toMatch(/^23503/);
 });
 
+it.each(['position_id', 'position_item_id', 'created_record_id'] as const)(
+  'AC-OA-08：结束兼职不得写入 %s',
+  async (field) => {
+    const { w, insert, refs } = await fixture('oa-pt-end');
+    const end = { operation: 2, part_time_record_id: await w.seedPartTime(), base_record_revision: 1 };
+    const values = {
+      position_id: randomUUID(),
+      position_item_id: refs.position_item_id,
+      created_record_id: await w.seedPartTime({ startDate: '2026-11-01' }),
+    };
+    await withTenant(w.db, w.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO job_position_objects(id, tenant_id) VALUES (${values.position_id}, ${w.tenantId})`),
+    );
+    expect(await insert({ ...end, [field]: values[field] })).toMatch(/^23514 org_adjustment_part_time_end_only\b/);
+  },
+);
+
 it('AC-OA-08：强制 RLS，其他租户看不到也不能代写，不接受外租户员工或部门', async () => {
   const { w, insert, add, read } = await fixture('oa-pt-scope');
   const other = await partTimeWorld(w.db, 'oa-pt-other');
