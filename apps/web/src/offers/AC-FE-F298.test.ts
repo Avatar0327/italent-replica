@@ -337,12 +337,18 @@ describe('AC-FE-F650a Offer 写表单', () => {
       };
       // 字段被裁剪：个人邮箱置空、部门不返回（F-728 trimOffer 口径）。
       const trimmed = { id: '50000000-0000-4000-8000-000000000730', name: '合成校招乙', personalEmail: null };
+      const fullLabel = '合成校招甲 · campus729@example.com · 合成部门';
+      const pageOf = (items: object[], total = items.length) => Response.json({ items, total, page: 1, pageSize: 20 });
       let campus: (q: URLSearchParams) => Response;
       const reads = () =>
         vi
           .mocked(fetch)
           .mock.calls.map(([url]) => new URL(String(url), 'http://local'))
           .filter((url) => url.pathname === '/api/tenant/offers/campus-candidates');
+      const searchBy = (hits: (keyword: string) => Response) => {
+        const ok = campus;
+        campus = (q) => (q.get('keyword') ? hits(q.get('keyword')!) : ok(q));
+      };
       function campusAuthor() {
         author();
         campus = (q) => Response.json({ items: [full, trimmed], total: 2, page: Number(q.get('page')), pageSize: 20 });
@@ -368,6 +374,11 @@ describe('AC-FE-F650a Offer 写表单', () => {
             .querySelector('.ant-select-selector')!
             .dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
         );
+      async function chooseFull() {
+        await dropdown();
+        await vi.waitFor(() => expect(campusTexts()).toContain(fullLabel));
+        await pick('campusOfferId', fullLabel);
+      }
       async function search(keyword: string) {
         const box = field()!.querySelector<HTMLInputElement>('input')!;
         await act(async () => {
@@ -395,14 +406,14 @@ describe('AC-FE-F650a Offer 写表单', () => {
       });
       it('关键字检索带 keyword 重读首页；“加载更多”读下一页并追加', async () => {
         campusAuthor();
-        const rows = Array.from({ length: 25 }, (_, i) => ({
+        const rows = Array.from({ length: 3 }, (_, i) => ({
           id: `${campusId.slice(0, -2)}${10 + i}`,
           name: `合成校招${i}`,
         }));
         campus = (q) => {
           const [page, size] = [Number(q.get('page')), Number(q.get('pageSize'))];
           return Response.json({
-            items: rows.slice((page - 1) * size, page * size),
+            items: rows.slice((page - 1) * 2, page * 2),
             total: rows.length,
             page,
             pageSize: size,
@@ -412,10 +423,11 @@ describe('AC-FE-F650a Offer 写表单', () => {
         await dropdown();
         await click(ui.noticeMore);
         await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('page')).toBe('2'));
-        // 下拉是虚拟列表，只渲染可视的选项：按“加载更多”消失判追加（20 + 5 = 总数 25；若第二页替换首页则仍显示）。
+        // 每页实返 2 条、共 3 条（少于虚拟列表可视数）：“加载更多”消失且三条各一次，替换、丢页、重复追加都判红（P3-1）。
         const more = () => [...document.querySelectorAll('button')].some((b) => b.textContent === ui.noticeMore);
         await vi.waitFor(() => expect(more()).toBe(false));
         expect(campusTexts()[0]).toBe('合成校招0');
+        expect(campusTexts()).toEqual(['合成校招0', '合成校招1', '合成校招2']);
         await search('合成校招2');
         await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('keyword')).toBe('合成校招2'));
         expect(reads().at(-1)!.searchParams.get('page')).toBe('1');
@@ -435,6 +447,62 @@ describe('AC-FE-F650a Offer 写表单', () => {
         expect(field()!.querySelector('.ant-select')).toBeNull();
         expect(allText()).not.toContain(ui.denied);
         expect(document.querySelector('.list-card')).not.toBeNull();
+      });
+      it.each(['CANDIDATE_ID_HIDDEN', 'FILTER_FIELD_HIDDEN'])('已选后检索 403 %s：旧选择作废', async (reason) => {
+        campusAuthor();
+        searchBy(() => Response.json({ error: { code: 'FORBIDDEN', details: { reason } } }, { status: 403 }));
+        await openCampus();
+        await fillAll('intern');
+        await chooseFull();
+        await search('合成');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusUnavailable));
+        await act(async () => primary().click());
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.required));
+        expect(writes()).toHaveLength(0);
+      });
+      it('已选甲后检索：零命中出空态、命中乙不混入甲，无姓名行不拼占位段', async () => {
+        campusAuthor();
+        searchBy((k) => pageOf(k === '乙' ? [trimmed, { id: '0', departmentName: '校招部' }] : []));
+        await openCampus();
+        await chooseFull();
+        await search('无此人');
+        await vi.waitFor(() => expect(allText()).toContain(offerForm.campusEmpty));
+        expect(campusTexts()).toEqual([]);
+        await search('乙');
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙', '校招部']));
+      });
+      it('结果未知后重开：已选甲不在候选首页时显示已选占位，不露原始 ID', async () => {
+        campusAuthor();
+        await openCampus();
+        await fillAll('intern');
+        await chooseFull();
+        vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+        await save('POST', '0', { ...bodyOf('campus_early_intern'), campusOfferId: campusId });
+        campus = () => pageOf([trimmed], 21);
+        await cancel();
+        await openCreate('校招生提前实习');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusChosen));
+        expect(field()!.textContent).not.toContain(campusId);
+      });
+      it.each([
+        ['503', () => problem(503, 'UNAVAILABLE'), offerForm.campusFailed],
+        ['网络失败', () => Promise.reject(new TypeError('offline')), offerForm.campusFailed],
+        ['401', () => problem(401, 'UNAUTHENTICATED'), ui.login],
+      ])('搜甲成功后改搜乙首页 %s：不再展示甲，可重试的恢复后只剩乙', async (_, fail, text) => {
+        campusAuthor();
+        let broken = true;
+        searchBy((k) => (k === '甲' ? pageOf([full]) : broken ? (fail() as Response) : pageOf([trimmed])));
+        await openCampus();
+        await dropdown();
+        await search('甲');
+        await vi.waitFor(() => expect(campusTexts()).toEqual([fullLabel]));
+        await search('乙');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(text));
+        expect(campusTexts()).toEqual([]);
+        if (text === ui.login) return expect(field()!.textContent).not.toContain(ui.retry);
+        broken = false;
+        await click(ui.retry);
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙']));
       });
       it('候选 503：可重试提示，重新加载后恢复；空列表显示空态文案', async () => {
         campusAuthor();
