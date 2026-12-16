@@ -7,7 +7,14 @@ const fallbackKey = randomBytes(32);
 let active = 0;
 
 type Input = { loginName: string; ipBucket: string };
-type Options = { requestTimeoutMs: number; limits?: Partial<typeof LIMITS>; key?: Buffer; now?: () => number };
+type Options = {
+  requestTimeoutMs: number;
+  limits?: Partial<typeof LIMITS>;
+  key?: Buffer;
+  now?: () => number;
+  /** 仅供验收放宽并发闸；生产不传，固定 4（设计 §5.2）。 */
+  concurrency?: number;
+};
 type Outcome = 'success' | 'failure' | 'release';
 type Snapshot = {
   userId: string | null;
@@ -65,7 +72,7 @@ export function createLoginThrottle(db: Db, options: Options) {
 
   return {
     async run<T>(input: Input, work: (attempt: Attempt) => Promise<T>) {
-      if (active >= 4) return BUSY;
+      if (active >= (options.concurrency ?? 4)) return BUSY;
       active += 1;
       let leaseId: string | undefined;
       try {
