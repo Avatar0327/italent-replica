@@ -186,10 +186,11 @@ it('AC-FE-F737 批量发起结果未知后整页刷新：重选同一批仍给�
   expect(buttons(dialog, kernel.query)).toHaveLength(0);
   expect(posts(sent)).toHaveLength(1);
 });
-it('AC-FE-F737 批量发起刷新后回查 404：提示查不到，锁与“查询结果”都在、不重提；再查 403 照旧清屏、锁不解', async () => {
+it('AC-FE-F737 批量发起刷新后回查 404 不重提；再查 403 清屏、锁不解；再查成功（带 items）只出匿名落定提示', async () => {
   const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
   const key = await batchLost(session, replies, sent);
-  replies[`/api/tenant/commands/${key}/result`] = [refusal(404), refusal(403)];
+  const items = [{ id: uuid(1), status: 'active', revision: 1 }];
+  replies[`/api/tenant/commands/${key}/result`] = [refusal(404), refusal(403), result(key, { items })];
   await click(dialog, kernel.query);
   expect(text(document.querySelector(dialog))).toContain(kernel.resultPending);
   expect(buttons(dialog, kernel.query)).toHaveLength(1);
@@ -199,5 +200,84 @@ it('AC-FE-F737 批量发起刷新后回查 404：提示查不到，锁与“查�
   expect(text(document.querySelector(dialog))).toContain(ui.denied);
   expect(text(document.querySelector(dialog))).not.toMatch(/合成新人1|合成拒绝明细/);
   expect(buttons(dialog, kernel.query)).toHaveLength(1);
+  expect(posts(sent)).toHaveLength(1);
+  await click(dialog, kernel.query);
+  expect(text(document.querySelector(dialog))).toContain(m.start.batchSettled);
+  expect(text(document.querySelector(dialog))).toContain(ui.denied);
+  expect(text(document.querySelector(dialog))).not.toMatch(/合成新人1|合成拒绝明细/);
+  expect(buttons(dialog, kernel.query)).toHaveLength(0);
+});
+
+// r1：真实后端发起成功后，未发起视图按 NOT EXISTS 排除这些周期，列表为空（views/not-started）。
+const pendingKey = 'italent.commands.pending:integration-start';
+function list(replies: Record<string, Reply[]>, ...rows: object[]) {
+  replies['/views'] = [1, 2, 3].map(() => Response.json({ counts: { initiated: 0, 'not-started': rows.length } }));
+  replies['/views/not-started?page=1&pageSize=15'] = [1, 2, 3].map(() => Response.json({ items: rows, total: 2 }));
+  replies['/views/initiated?page=1&pageSize=15'] = [Response.json({ items: [], total: 0 })];
+}
+it('AC-FE-F737 批量全部成功后刷新、列表已空：页面级入口按原命令查询，只出匿名汇总，不重发；记录只存周期 ID', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  const key = await batchLost(session, replies, sent);
+  const [record] = JSON.parse(localStorage.getItem(pendingKey)!) as { context: unknown }[];
+  expect(record!.context).toEqual({ targets: [{ id: uuid(1) }, { id: uuid(2) }] });
+  list(replies);
+  await boot(session, replies, sent, '/integration?view=not-started');
+  expect(host.querySelectorAll('tr.ant-table-row')).toHaveLength(0);
+  expect(text(document.body)).toContain('有1条发起融入计划的结果待确认');
+  await press('查看');
+  const code = 'INTEGRATION_SCHEME_NOT_MATCHED';
+  const items = [
+    { id: uuid(1), status: 'active', revision: 1 },
+    { id: uuid(2), status: 'failed', code },
+  ];
+  const odd = [{ ...items[0], status: 'in_progress' }, items[1]];
+  replies[`/api/tenant/commands/${key}/result`] = [result(key, { items: odd }), result(key, { items })];
+  await click(dialog, kernel.query);
+  expect(buttons(dialog, kernel.query)).toHaveLength(1);
+  await click(dialog, kernel.query);
+  expect(text(document.querySelector(dialog))).toContain(`${m.start.started}1人；${m.start.codes[code]}1人`);
+  expect(text(document.querySelector(dialog))).not.toContain('合成新人');
+  expect([buttons(dialog, kernel.query).length, posts(sent).length, localStorage.getItem(pendingKey)]).toEqual([
+    0,
+    1,
+    null,
+  ]);
+  expect(text(document.body)).not.toContain('结果待确认');
+});
+it('AC-FE-F737 待确认发起入口按身份隔离：本人刷新后可见，换身份刷新看不到', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  await batchLost(session, replies, sent);
+  list(replies);
+  await boot(session, replies, sent, '/integration');
+  expect(text(document.body)).toContain('有1条发起融入计划的结果待确认');
+  await boot(user(), replies, sent, '/integration?view=not-started');
+  expect(text(document.body)).not.toContain('结果待确认');
+});
+it('AC-FE-F737 回查带 items、目标与所选部分重叠（批量或单个）时不解锁；同一批换顺序重选照常逐条显示', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  const key = await batchLost(session, replies, sent);
+  const items = [
+    { id: uuid(1), status: 'active', revision: 1 },
+    { id: uuid(2), status: 'failed', code: 'X' },
+  ];
+  replies[`/api/tenant/commands/${key}/result`] = [1, 2, 3].map(() => result(key, { items }));
+  list(replies, row(2));
+  await boot(session, replies, sent, '/integration?view=not-started');
+  await act(async () => host.querySelector<HTMLElement>('tr.ant-table-row input[type="checkbox"]')!.click());
+  await press('批量发起融入计划');
+  await click(dialog, kernel.query);
+  expect([buttons(dialog, kernel.query).length, !!localStorage.getItem(pendingKey)]).toEqual([1, true]);
+  await click(dialog, '关闭');
+  await press('发起融入计划');
+  await click(dialog, kernel.query);
+  expect([buttons(dialog, kernel.query).length, !!localStorage.getItem(pendingKey)]).toEqual([1, true]);
+  list(replies, row(2), row(1));
+  await boot(session, replies, sent, '/integration?view=not-started');
+  for (const box of [...host.querySelectorAll<HTMLElement>('tr.ant-table-row input[type="checkbox"]')])
+    await act(async () => box.click());
+  await press('批量发起融入计划');
+  await click(dialog, kernel.query);
+  const rows = [...document.querySelectorAll(`${dialog} tr.ant-table-row`)].map(text);
+  expect(rows).toEqual([`合成新人2${m.start.failed('X')}`, '合成新人1发起成功']);
   expect(posts(sent)).toHaveLength(1);
 });
