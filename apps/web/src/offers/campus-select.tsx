@@ -15,6 +15,8 @@ const PAGE_SIZE = 20;
 const labelOf = (row: Campus) =>
   [row.name, row.personalEmail, row.departmentName].filter(Boolean).join(' · ') || m.empty;
 
+const retry = <Q extends { attempt: number }>(q: Q) => ({ ...q, attempt: q.attempt + 1 });
+const nextPage = <Q extends { page: number }>(q: Q) => ({ ...q, page: q.page + 1 });
 type Props = { value?: string | null; onChange?(next: string | null): void };
 /**
  * 校招生提前实习的“*校招Offer”下拉（F-729）：读 F-728 候选接口，关键字防抖后重读首页，“加载更多”追加下一页。
@@ -26,6 +28,7 @@ export function CampusSelect({ value, onChange }: Props) {
   const [query, setQuery] = useState({ keyword: '', page: 1, attempt: 0 });
   const list = useCampusList(query);
   const [chosen, setChosen] = useState<{ id: string; label: string }>();
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => {
       const keyword = search.trim();
@@ -44,6 +47,12 @@ export function CampusSelect({ value, onChange }: Props) {
   const loading = list.status === 'loading';
   // 续页按钮在读取中保留并禁用（同 FilterCandidates），读满总数后才消失。
   const more = list.status !== 'error' && list.items.length < list.total;
+  // 下拉展开时重试按钮放进弹层并阻止按下失焦（P2-3 r2）：弹层外按下会收起下拉、清空搜索词，防抖后把查询重置为无关键字。
+  const again = list.status === 'error' && (
+    <Button size="small" onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery(retry)}>
+      {ui.retry}
+    </Button>
+  );
   return (
     <>
       <Select
@@ -56,6 +65,7 @@ export function CampusSelect({ value, onChange }: Props) {
         disabled={lock.disabled}
         loading={loading}
         onSearch={setSearch}
+        onOpenChange={setOpen}
         onChange={lock.guard((next?: string) => {
           const hit = options.find((o) => o.value === next);
           setChosen(hit && { id: hit.value, label: hit.label });
@@ -68,6 +78,7 @@ export function CampusSelect({ value, onChange }: Props) {
         popupRender={(menu) => (
           <>
             {menu}
+            {again}
             {more && (
               <Button
                 block
@@ -75,7 +86,7 @@ export function CampusSelect({ value, onChange }: Props) {
                 size="small"
                 disabled={loading}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={nextPage}
+                onClick={() => setQuery(nextPage)}
               >
                 {ui.noticeMore}
               </Button>
@@ -87,16 +98,11 @@ export function CampusSelect({ value, onChange }: Props) {
       {list.status === 'error' && (
         <Space>
           {t.campusFailed}
-          <Button size="small" onClick={() => setQuery((q) => ({ ...q, attempt: q.attempt + 1 }))}>
-            {ui.retry}
-          </Button>
+          {!open && again}
         </Space>
       )}
     </>
   );
-  function nextPage() {
-    setQuery((q) => ({ ...q, page: q.page + 1 }));
-  }
 }
 
 /** 按页读候选：首页替换、后续页追加；403 记为入口不可用，401 记为登录失效，其余失败记为可重试。 */
