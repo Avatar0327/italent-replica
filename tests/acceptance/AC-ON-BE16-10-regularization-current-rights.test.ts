@@ -764,8 +764,8 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       Run['name'],
       Record<(typeof modes)[number][0], number[]>
     >;
-    // 每个模式每侧 3 次，两侧先后轮换、逐对交错（先测哪一侧还随档位错开，全程两侧各占一半先手）：无原单样本与命中样本处在
-    // 同一时段，不再全排在命中提交之前
+    // 每个模式每侧 3 次，两侧先后轮换、逐对交错（先手按 (i + 档位序号) % 2 轮换，9 对中 bare 先手 5 次、hidden 先手 4 次）：
+    // 无原单样本与命中样本处在同一时段，不再全排在命中提交之前
     for (const [m, [mode, holdMs]] of modes.entries())
       for (let i = 0; i < 3; i++)
         for (const side of (i + m) % 2 ? [hidden, bare] : [bare, hidden])
