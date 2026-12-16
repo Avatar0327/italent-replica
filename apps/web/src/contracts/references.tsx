@@ -45,15 +45,23 @@ export type OptionsFailure = 'forbidden' | 'error';
 const failureOf = (e: unknown): OptionsFailure =>
   e instanceof ApiError && e.kind === 'forbidden' ? 'forbidden' : 'error';
 /** 候选按服务端权限逐页读取（有界）；读不全时报错，不把截断结果当完整集合。 */
-export function useOptions(path: string | null) {
+export function useOptions(path: string | null, onFailure?: (failure: OptionsFailure) => void) {
   const api = useApiClient();
+  // 失败只随当前有效请求通知一次：切走再切回时不重放旧路径的失败（F-735 r1 P3-1）。
+  const report = useRef(onFailure);
+  report.current = onFailure;
   const [state, setState] = useState<{ path: string; rows?: Row[]; failure?: OptionsFailure }>();
   useEffect(() => {
     if (!path) return;
     let active = true;
     shared(api, path).then(
       (rows) => active && setState({ path, rows }),
-      (e: unknown) => active && setState({ path, failure: failureOf(e) }),
+      (e: unknown) => {
+        if (!active) return;
+        const failure = failureOf(e);
+        setState({ path, failure });
+        report.current?.(failure);
+      },
     );
     return () => {
       active = false;
@@ -63,7 +71,6 @@ export function useOptions(path: string | null) {
   return {
     rows: current?.rows ?? [],
     error: !!current?.failure,
-    failure: current?.failure,
     options: (current?.rows ?? []).map((row) => ({
       value: String(row.id),
       label: label(row),
@@ -89,10 +96,7 @@ export function RefSelect({
   /** 读取失败时告知类别；不传则只在字段报错（其他调用方行为不变）。 */
   onFailure?: (failure: OptionsFailure) => void;
 }) {
-  const { options, error, failure } = useOptions(path);
-  const report = useRef(onFailure);
-  report.current = onFailure;
-  useEffect(() => void (failure && report.current?.(failure)), [failure, path]);
+  const { options, error } = useOptions(path, onFailure);
   const lock = useFormLock(disabled);
   // 已停用 / 无权查看的旧值仍显示 ID，不用合成名称替换真实关联。
   const known = new Set(options.map((option) => option.value));

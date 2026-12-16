@@ -148,6 +148,8 @@ export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
     deny(command?: string) {
       if (live.current !== instance) return;
       refused.current = command;
+      // 作废本实例：迟到的回查成功不得经 close→reset 自行解除整页拒权（F-735 r1 P2-1），只能由用户刷新。
+      live.current = {};
       deny(true);
     },
     issue(command: string) {
