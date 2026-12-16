@@ -31,9 +31,23 @@ function DateInput({ onChange }: { onChange(v: string): void }) {
 vi.mock('../../apps/web/src/exit/ExitFields.js', () => ({
   ExitFields: () => h(Form.Item, { name: 'lastWorkDate' }, h(DateInput)),
 }));
+type Picker = {
+  disabled: boolean;
+  value?: { label: string };
+  onChange(v: object): void;
+  load(query: string, signal: AbortSignal): Promise<unknown>;
+};
 vi.mock('../../apps/web/src/foundation/selectors.js', () => ({
-  PersonSelect: ({ disabled, onChange }: { disabled: boolean; onChange(v: object): void }) =>
-    h('button', { disabled, type: 'button', onClick: () => onChange({ value: 'r', label: '合成接收人' }) }, '选人'),
+  PersonSelect: ({ disabled, value, onChange, load }: Picker) => {
+    const search = () => load('合成', new AbortController().signal).catch(() => undefined);
+    return h(
+      'div',
+      null,
+      value?.label,
+      h('button', { disabled, type: 'button', onClick: () => onChange({ value: 'r', label: '合成接收人' }) }, '选人'),
+      h('button', { disabled, type: 'button', onClick: search }, '搜索'),
+    );
+  },
 }));
 const { ExitForm } = await load('exit/ExitForm');
 const items = [
@@ -72,6 +86,35 @@ afterEach(async () => {
 const buttons = (text: string) =>
   Array.from(document.querySelectorAll('button')).filter((b) => b.textContent?.replace(/\s/g, '') === text);
 const click = (text: string, i = 0) => act(async () => buttons(text)[i]!.click());
+
+it('AC-DT-01 接收人搜索 403 保留职责和已选接收人，未分配完仍禁止直接离职', async () => {
+  await render('a');
+  await click('填日期');
+  await click('选人');
+  const request = vi.fn(async () => denied());
+  vi.stubGlobal('fetch', request);
+  await click('搜索', 1);
+  expect(request).toHaveBeenCalledWith(expect.stringContaining('employeeName='), expect.anything());
+  expect(document.body.textContent).toContain('暂无访问权限');
+  expect(buttons('提交')[0]?.disabled).toBe(true);
+  expect(document.body.textContent).toContain('1 个职责未设置接收人');
+  expect(document.body.textContent).toMatch(/合成下属.*合成接收人.*合成组织/);
+  expect(document.body.textContent).not.toContain('受限内容');
+});
+
+it('AC-FE-F087-14ab 预览 403 提示拒权并清空职责和接收人', async () => {
+  await render('a');
+  await click('填日期');
+  await click('选人');
+  await click('选人', 1);
+  expect(document.body.textContent).toContain('合成接收人');
+  const request = vi.fn(async () => denied());
+  vi.stubGlobal('fetch', request);
+  await click('提交');
+  expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/preview$/), expect.anything());
+  expect(document.body.textContent).toContain('暂无访问权限');
+  expect(document.body.textContent).not.toMatch(/职责转交|合成下属|合成组织|合成接收人|受限内容/);
+});
 
 it('AC-DT-01 直接离职逐条分配，再预览提交。严格投影离职计划，写入 403 清屏', async () => {
   await render('a');
