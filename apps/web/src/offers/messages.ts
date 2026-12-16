@@ -1,4 +1,4 @@
-import type { OfferApprovalStatus, OfferStatus, OfferSyncStatus, OfferType } from '@italent/domain';
+import type { OfferApprovalStatus, OfferSource, OfferStatus, OfferSyncStatus, OfferType } from '@italent/domain';
 
 // 列序与列宽：派发附录 B2；菜单、弹窗文案按 R2a / R2e3～R2e6 截图。
 export const viewSpecs = [
@@ -201,10 +201,13 @@ export const m = {
   title: 'Offer管理',
   settings: '入职设置',
   settingsNav: '设置目录',
+  settingsAccessFailed: '任职设置权限加载失败，部分设置暂不可用。',
   summary: '设置摘要',
   back: '返回列表',
-  demo: '演示数据',
-  readonly: '只读演示：不提供设置修改；未验证的当前值显示 --。',
+  readonly: '设置仅供查看。未接入的值显示为 --，分页列表仅展示首页。',
+  later: (name: string) => `${name}（v1.1 提供）`,
+  enabled: (value: boolean) => (value ? '启用' : '停用'),
+  collectionLink: '候选人采集链接',
   empty: '--',
   transfer: '转移状态',
   invalidate: '失效Offer',
@@ -239,14 +242,15 @@ export const readEnums: Record<string, Readonly<Record<string, string>>> = {
   status: states,
   approvalStatus: approvals,
   offerType: { social: '社招', campus: '校招', intern: '实习' } satisfies Record<OfferType, string>,
+  source: { new_hire: '新增人员', intern_conversion: '实习生转正' } satisfies Record<OfferSource, string>,
   hasProbation: { true: '是', false: '否' },
   syncStatus: { success: '成功', failed: '失败' } satisfies Record<OfferSyncStatus, string>,
 };
 export const actions = {
   approve: '发起Offer审批',
   edit: 'Offer编辑',
-  send: '发送Offer',
-  resend: '重发Offer',
+  send: m.later('发送Offer'),
+  resend: m.later('重发Offer'),
   sync: '编辑并同步',
   associate: '关联在职实习生',
   view: '查看Offer',
@@ -262,7 +266,7 @@ export const toolbars: Record<string, string[]> = {
   pending: ['新建Offer', '新建实习Offer', '导入', '批量编辑', '更多操作'],
   unsubmitted: ['导入', '批量编辑', '批量发起Offer审批'],
   approving: ['批量催办'],
-  approved: ['批量编辑', '发送Offer', '转移状态', '导出数据'],
+  approved: ['批量编辑', actions.send, '转移状态', '导出数据'],
   sent: ['转移状态', '导出数据', '导入Offer'],
   accepted: ['转移状态', '导出数据'],
   rejected: ['转移状态', '导出数据'],
@@ -336,4 +340,33 @@ export const mailText = {
   cc: '抄送',
   bcc: '密送',
   notSent: '暂无Offer邮件',
+};
+
+export const editLabels: Record<string, string> = {
+  syncPendingEntry: '同步修改待入职信息',
+  name: '姓名',
+  departmentId: '录用部门',
+  birthDate: '出生日期',
+  channelName: '渠道名称',
+  levelId: '职级',
+  dottedManagerId: '虚线经理',
+  hrbpId: 'HRBP',
+  contractCompanyId: '合同主体法人公司',
+};
+export const offerForm = {
+  failed: 'Offer 已保存，待入职信息同步失败',
+  skipped: 'Offer 已保存，未同步待入职信息',
+  replaced: '原 Offer 已失效，新 Offer 已发起审批',
+  saved: 'Offer 已保存',
+  created: 'Offer 已新建',
+  departmentGone: '所选部门已不在可选范围，请重新选择',
+  required: '必填项未填写',
+  offerType: 'Offer类型',
+  source: '来源',
+  // F-729：字段名“校招Offer”与占位按原站 R2e3 截图 23；其后空态 / 不可用 / 加载失败 / 已选占位四条原站未取证，未验证。
+  campusOffer: '校招Offer',
+  campusEmpty: '暂无可选的校招 Offer',
+  campusUnavailable: '当前无权使用校招生提前实习，请联系管理员开通',
+  campusFailed: '校招 Offer 候选加载失败',
+  campusChosen: '已选校招 Offer',
 };

@@ -1,4 +1,5 @@
 /** F-481 §5.4：按任务快照过期 / 提醒；租户目录分页，单任务事务，失败下轮重试。 */
+import { logErrorCode } from '../../errors.js';
 import { and, eq, esignTasks, sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { ESIGN_NOTICE_BUSINESS_TYPE, ESIGN_REMIND_TEMPLATE } from '@italent/domain';
 import { classifyCommandFailure } from '../../audit/failures.js';
@@ -25,9 +26,9 @@ interface Options {
 }
 
 function report(error: unknown, onError: Options['onError'], scope: object) {
-  // 只输出分类码和内部标识，驱动异常可能带 SQL / 正文，不能直接交给日志。
+  if (!onError) return logErrorCode(error);
   const failure = classifyCommandFailure(error, 'execute');
-  (onError ?? console.error)(new Error(`电子签署调度失败：${JSON.stringify({ ...scope, ...failure })}`));
+  onError(new Error(`电子签署调度失败：${JSON.stringify({ ...scope, ...failure })}`));
 }
 
 /** 沿用现有调度器：平台事务只枚举启用租户，业务读写及命令台账始终处于租户 RLS 下。 */

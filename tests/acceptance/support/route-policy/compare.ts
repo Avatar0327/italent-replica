@@ -55,6 +55,8 @@ const WEAKER_ONLY = [
 export function observedIdentity(key: string, route: ObservedRoute): Identity {
   // F-076 §4.7：门户独立认证，缺会话也返回 401；不能据此推成租户成员接口。
   if (/^[A-Z]+ \/api\/survey360\/portal(?:\/|$)/.test(key)) return 'public';
+  // 甲-5c：运维令牌端点只认 Bearer 令牌，缺令牌也是 401；不是租户成员接口
+  if (key === 'GET /ops/metrics/db') return 'public';
   if (route.edge.anonymous.status !== 401) return 'public';
   if (key.includes(' /api/platform/')) return 'platform';
   return 'tenant';

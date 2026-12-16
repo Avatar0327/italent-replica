@@ -85,7 +85,7 @@ function readProcessBoard<T>(deps: TenantRouteDeps, p: ProcessContext, read: (tx
     deps.db,
     p.tenantId,
     async (tx) => {
-      await requireProcessCandidates(tx, p.tenantId, p.asOf, p.conditions);
+      await requireProcessCandidates(tx, p.tenantId, p.asOf, p.conditions, p.scope);
       return read(tx);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },

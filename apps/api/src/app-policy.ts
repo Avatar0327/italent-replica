@@ -1,5 +1,5 @@
 /**
- * 应用级登记表（F-039 PR-A）：根路由器的 `/healthz`，以及直接挂在租户路由器上的模块登记表的合并。
+ * 应用级登记表（F-039 PR-A）：根路由器的健康探针，以及直接挂在租户路由器上的模块登记表的合并。
  * 子应用（employment / approval / contracts / self-service / survey360 两个）在各自路由文件里经 policedSub 套自己的表；
  * 平台路由器在 modules/platform/routes.ts 套 PLATFORM_POLICIES。新模块：写好 policy.ts 后在这里追加一行。
  */
@@ -35,6 +35,12 @@ import { publicRoute } from './route-policy/presets.js';
 export const ROOT_POLICIES = defineTable('root', {
   // 健康检查无数据、无租户；公开路由必须带 guards，这里为空并写明原因（DEC-291 Q2）
   'GET /healthz': publicRoute('健康检查只返回 { status }，不读任何租户数据，故 guards 为空', 'DEC-291 Q2', []),
+  'GET /readyz': publicRoute('只核对迁移台账，不读租户数据，不返回故障详情，故 guards 为空', 'DEC-291 Q2', []),
+  'GET /ops/metrics/db': publicRoute(
+    '运维令牌（Bearer）鉴权，只返回连接池计数，不读租户数据；令牌缺失 / 错误 / 未配置一律 401',
+    'DEC-1259 甲-5c',
+    ['ops.metricsToken'],
+  ),
 });
 
 /** 直接挂在租户路由器上的模块登记表（含测试夹具追加的表）；键重叠在合并时报错。 */

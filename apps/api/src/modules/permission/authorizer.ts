@@ -17,13 +17,23 @@ export function createPermissionAuthorizer(
   // 仅缓存平台层时区（每个外层验权请求刷新）；成员、身份与范围始终实时读取。
   // 租户事务的应用角色无权读取平台 tenants 表，写入口沿用已认证上下文中的时区。
   const timezones = new Map<string, string>();
-  const evaluate = async (request: Parameters<Authorizer>[0], tx: Tx): Promise<boolean> => {
+  const evaluate = async (
+    request: Parameters<Authorizer>[0],
+    tx: Tx,
+    options?: { readonly managerActive: boolean },
+  ): Promise<boolean> => {
     const objectCode = objectOf(request.action, request.resource);
-    const subject = await loadSubject(tx, request.userId, objectCode, {
-      tenantId: request.tenantId,
-      userId: request.userId,
-      asOf: tenantLocalDate(clock(), request.timezone ?? timezones.get(request.tenantId) ?? 'UTC'),
-    });
+    const subject = await loadSubject(
+      tx,
+      request.userId,
+      objectCode,
+      {
+        tenantId: request.tenantId,
+        userId: request.userId,
+        asOf: tenantLocalDate(clock(), request.timezone ?? timezones.get(request.tenantId) ?? 'UTC'),
+      },
+      options?.managerActive,
+    );
     const currentCatalog = await tenantObjectCatalog(tx, catalog, objectCode);
     if (objectCode && CONFIG_OBJECTS.has(objectCode)) {
       if (!(await configAllowed(tx, request.userId, objectCode, subject, currentCatalog))) return false;

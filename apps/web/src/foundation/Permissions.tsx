@@ -9,12 +9,13 @@ import {
 import { canButton, fieldAccess, type FieldAccess, type ObjectPermission } from './permission-model.js';
 import { SessionProvider, useApiClient, useSession, type Session } from './Session.js';
 
+type LoadMode = 'recovery' | 'recheck';
 interface PermissionState {
   snapshot: PermissionSnapshot;
   loading: boolean;
   error?: unknown;
   refresh(): void;
-  ensure(object: string, signal: AbortSignal, mode?: 'recovery'): Promise<ObjectPermission | undefined>;
+  ensure(object: string, signal: AbortSignal, mode?: LoadMode): Promise<ObjectPermission | undefined>;
 }
 const PermissionContext = createContext<PermissionState>({
   snapshot: emptyPermissions,
@@ -74,9 +75,9 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
     return () => current.controller.abort();
   }, [api, context.tenantId, context.identityKey, generation]);
   const ensure = useCallback(
-    async (object: string, signal: AbortSignal, mode?: 'recovery') => {
+    async (object: string, signal: AbortSignal, mode?: LoadMode) => {
       if (state.loading || state.error || signal.aborted) return undefined;
-      const fresh = mode === 'recovery';
+      const fresh = mode !== undefined;
       const cached = state.snapshot.objects[object];
       if (!fresh && cached && !cached.summary) return cached;
       const current = epoch.current;
@@ -90,7 +91,8 @@ function PermissionsLoader({ children }: { children: ReactNode }) {
               ...value,
               snapshot: { ...value.snapshot, objects: { ...value.snapshot.objects, [object]: next } },
             }));
-          return permission;
+          // DEC-1268 筛选复核用空授权表示明确失权，undefined 仅表示未能确认。原表单恢复保持原语义。
+          return mode === 'recheck' ? next : permission;
         });
         current.objects.set(object, pending);
       }
