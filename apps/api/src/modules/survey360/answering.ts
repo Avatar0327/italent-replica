@@ -46,6 +46,7 @@ import {
   uuid,
   type Writer,
 } from './context.js';
+import { confirmerAccount, confirmerCandidateFilter } from './confirm-candidates.js';
 import { findLink, type LinkRow, lockActivityForRelations } from './links.js';
 import { hasTask, type TaskRow, taskQuery } from './tasks.js';
 import { advancePage, ensureTiming, findTiming } from './timings.js';
@@ -764,18 +765,29 @@ async function bumpConfirmation(
 
 function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
   const entryOf = tokenEntry(deps);
-  module.get('/confirmation/candidates', (c) =>
-    linkRead(deps, entryOf, 'confirm', async (tx) => {
-      // 上级、同事、下级、其他只能从内部员工中选（E3-R19）：只列已挂接组织员工的人员
-      const q = c.req.query('q')?.trim() ?? '';
-      const items = rows<{ id: string; name: string; department: string | null; position: string | null }>(
-        await tx.execute(sql`SELECT id, name, department, position FROM survey360_people
-          WHERE employee_id IS NOT NULL AND name ILIKE ${`%${q}%`} ORDER BY name, id LIMIT 50`),
-      );
-      // 候选搜索跨本单人员，选择前只用默认头像，不能扩大确认令牌的实际图片下载名单。
-      return { items: items.map((person) => ({ ...person, avatar: null })) };
-    })(c),
-  );
+  module.get('/confirmation/candidates', async (c) => {
+    const entry = await entryOf(c);
+    return linkRead(
+      deps,
+      async () => entry,
+      'confirm',
+      async (tx, link) => {
+        // 上级、同事、下级、其他只能从内部员工中选（E3-R19）：只列已挂接组织员工的人员，且限于确认人自己的员工信息
+        // 数据范围（F-648，DEC-1176）；没有可用账号 / 范围时返回空列表，不退回全租户。
+        // 各种“没有候选”的情形（没有账号、移出租户、停用、晚挂接、范围为空）走同一条路径：账号核对、范围解析、
+        // 候选查询的次数与顺序都一样，只是谓词为 FALSE，响应与耗时都不泄露是哪一种。
+        const q = c.req.query('q')?.trim() ?? '';
+        const account = await confirmerAccount(tx, entry.tenant, link);
+        const scope = (await confirmerCandidateFilter(tx, deps, entry.tenant, account, sql`p`)) ?? sql`FALSE`;
+        const items = rows<{ id: string; name: string; department: string | null; position: string | null }>(
+          await tx.execute(sql`SELECT p.id, p.name, p.department, p.position FROM survey360_people p
+          WHERE ${scope} AND p.name ILIKE ${`%${q}%`} ORDER BY p.name, p.id LIMIT 50`),
+        );
+        // 候选搜索跨本单人员，选择前只用默认头像，不能扩大确认令牌的实际图片下载名单。
+        return { items: items.map((person) => ({ ...person, avatar: null })) };
+      },
+    )(c);
+  });
   module.post('/confirmation/appraisers', (c) =>
     linkWrite(
       deps,

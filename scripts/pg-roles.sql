@@ -30,6 +30,15 @@ GRANT pg_signal_backend TO app_owner;
 -- 看不全就判失败。本脚本的测试账号不是超级用户，授予这一个内建只读角色，让真 PG 用例与超级用户连接等价。
 GRANT pg_read_all_stats TO app_owner;
 
+-- F-648 压力验收捕获 app_owner 会话实际执行的计划。auto_explain 不再按角色预载（普通会话不装执行器钩子，
+-- DEC-1295）；只有计量连接在启动参数里显式 session_preload_libraries=auto_explain 时才加载，所以授予设置权。
+-- 旧环境里残留的角色级预载在这里清掉（可重复执行）。
+ALTER ROLE app_owner RESET session_preload_libraries;
+GRANT SET ON PARAMETER session_preload_libraries TO app_owner;
+GRANT SET ON PARAMETER auto_explain.log_min_duration, auto_explain.log_format,
+  auto_explain.log_analyze, auto_explain.log_buffers, auto_explain.log_timing,
+  auto_explain.log_level, auto_explain.log_nested_statements, auto_explain.log_parameter_max_length TO app_owner;
+
 -- 测试管理库（建库命令所连的库）归 app_owner，已存在时（CI 容器由 POSTGRES_DB 建出，属主是 postgres）也改过来
 SELECT 'ALTER DATABASE italent_test OWNER TO app_owner'
 WHERE EXISTS (SELECT 1 FROM pg_database WHERE datname = 'italent_test')
