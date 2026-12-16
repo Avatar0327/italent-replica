@@ -9,11 +9,11 @@ import { m, offerForm as t } from './messages.js';
 import { apiRoot, errorKind } from './model.js';
 
 type Campus = { id: string; name?: string | null; personalEmail?: string | null; departmentName?: string | null };
-type Status = 'loading' | 'ready' | 'error' | 'unavailable';
+type Status = 'loading' | 'ready' | 'error' | 'unavailable' | 'login';
 const PAGE_SIZE = 20;
-// 被裁剪为空的段不拼进选项（F-729）：只显示有值的姓名 / 个人邮箱 / 部门。
+// 被裁剪为空的段不拼进选项（F-729）：只显示有值的姓名 / 个人邮箱 / 部门，三段全空才整体用占位。
 const labelOf = (row: Campus) =>
-  [row.name ?? m.empty, row.personalEmail, row.departmentName].filter(Boolean).join(' · ');
+  [row.name, row.personalEmail, row.departmentName].filter(Boolean).join(' · ') || m.empty;
 
 type Props = { value?: string | null; onChange?(next: string | null): void };
 /**
@@ -25,7 +25,7 @@ export function CampusSelect({ value, onChange }: Props) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState({ keyword: '', page: 1, attempt: 0 });
   const list = useCampusList(query);
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useState<{ id: string; label: string }>();
   useEffect(() => {
     const timer = setTimeout(() => {
       const keyword = search.trim();
@@ -33,10 +33,14 @@ export function CampusSelect({ value, onChange }: Props) {
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
+  // 候选拒权后旧选择作废（P2-1），由必填拦住提交；结果未知锁定期间不动草稿，保留按原命令查询。
+  const stale = list.status === 'unavailable' && !!value && !lock.disabled;
+  useEffect(() => void (stale && onChange?.(null)), [stale, onChange]);
   if (list.status === 'unavailable') return <Alert type="warning" showIcon message={t.campusUnavailable} />;
   const options = list.items.map((row) => ({ value: row.id, label: labelOf(row) }));
-  // 换关键字后已选项可能不在当前页：沿用选中时的显示文字。
-  const extra = value && !options.some((o) => o.value === value) ? [{ value, label: chosen ?? value }] : [];
+  // 候选只用本次查询结果（P2-2）；已选不在本页时沿用选中时的文字，恢复的草稿无文字时用占位，不露 ID。
+  const label =
+    options.find((o) => o.value === value)?.label ?? (chosen && chosen.id === value ? chosen.label : t.campusChosen);
   const loading = list.status === 'loading';
   // 续页按钮在读取中保留并禁用（同 FilterCandidates），读满总数后才消失。
   const more = list.status !== 'error' && list.items.length < list.total;
@@ -53,12 +57,14 @@ export function CampusSelect({ value, onChange }: Props) {
         loading={loading}
         onSearch={setSearch}
         onChange={lock.guard((next?: string) => {
-          setChosen(options.find((o) => o.value === next)?.label);
+          const hit = options.find((o) => o.value === next);
+          setChosen(hit && { id: hit.value, label: hit.label });
           onChange?.(next ?? null);
         })}
         status={list.status === 'error' ? 'error' : undefined}
         notFoundContent={loading ? ui.loading : t.campusEmpty}
-        options={[...options, ...extra]}
+        options={options}
+        labelRender={() => label}
         popupRender={(menu) => (
           <>
             {menu}
@@ -77,6 +83,7 @@ export function CampusSelect({ value, onChange }: Props) {
           </>
         )}
       />
+      {list.status === 'login' && ui.login}
       {list.status === 'error' && (
         <Space>
           {t.campusFailed}
@@ -92,7 +99,7 @@ export function CampusSelect({ value, onChange }: Props) {
   }
 }
 
-/** 按页读候选：首页替换、后续页追加；403 记为入口不可用，其余失败记为可重试。 */
+/** 按页读候选：首页替换、后续页追加；403 记为入口不可用，401 记为登录失效，其余失败记为可重试。 */
 function useCampusList(query: { keyword: string; page: number; attempt: number }) {
   const api = useApiClient();
   const [list, setList] = useState<{ items: Campus[]; total: number; status: Status }>({
@@ -104,7 +111,8 @@ function useCampusList(query: { keyword: string; page: number; attempt: number }
     let active = true;
     const params = new URLSearchParams({ page: String(query.page), pageSize: String(PAGE_SIZE) });
     if (query.keyword) params.set('keyword', query.keyword);
-    setList((l) => ({ ...l, status: 'loading' }));
+    // 新关键字 / 首页重读先清掉旧结果（P2-3），只有续页读取保留本查询已读页。
+    setList((l) => (query.page > 1 ? { ...l, status: 'loading' } : { items: [], total: 0, status: 'loading' }));
     api.request<PageResult<Campus>>(`${apiRoot}/campus-candidates?${params}`).then(
       ({ items, total }) =>
         active &&
@@ -113,8 +121,12 @@ function useCampusList(query: { keyword: string; page: number; attempt: number }
           total: total ?? 0,
           status: 'ready',
         })),
-      (e: unknown) =>
-        active && setList((l) => ({ ...l, status: errorKind(e) === 'forbidden' ? 'unavailable' : 'error' })),
+      (e: unknown) => {
+        const kind = errorKind(e);
+        const status = kind === 'forbidden' ? 'unavailable' : kind === 'login' ? 'login' : 'error';
+        // 登录失效时续页的已读候选也一并清掉（P2-3）。
+        if (active) setList((l) => (kind === 'login' ? { items: [], total: 0, status } : { ...l, status }));
+      },
     );
     return () => void (active = false);
   }, [api, query]);
