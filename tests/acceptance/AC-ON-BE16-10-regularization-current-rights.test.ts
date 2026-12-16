@@ -155,7 +155,7 @@ const mutexCase = async (w: RegularizationWorld, extra: string[] = []) => {
     expect(audits).toEqual(bodies.map(() => audits[0]));
     expect(audits[0]).toMatchObject({ row: { outcome: 'business_failed', error_code: 'NOT_FOUND', http_status: 404 } });
   };
-  return { plan, task, deny, apply, sameShape };
+  return { plan, task, deny, apply, sameShape, bodies };
 };
 /** 同一办理人名下另一条融入任务（另一名试用员工与其计划）：与 mutexCase 的任务是两条不同任务（DEC-1133）。 */
 const otherTask = async (w: RegularizationWorld) => {
@@ -774,6 +774,11 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     for (const [mode] of modes)
       expect(Math.abs(median(runs.hidden[mode]) - median(runs.bare[mode])), report).toBeLessThan(50);
     await Promise.all(sides.map((side) => side.sameShape()));
+    // 两套夹具各有自己的响应体记录：两侧各次拒绝响应（含作废重采产生的）再逐条与无原单侧首个响应深度比较（F-644 r1 P2-1，DEC-1141）
+    const everyBody = [...bare.bodies, ...hidden.bodies];
+    expect(bare.bodies.length, '无原单侧有响应体').toBeGreaterThanOrEqual(9);
+    expect(hidden.bodies.length, '命中侧有响应体').toBeGreaterThanOrEqual(9);
+    expect(everyBody, '两侧拒绝响应体逐条同形').toEqual(everyBody.map(() => bare.bodies[0]));
     expect([await bare.w.counts(), await hidden.w.counts()]).toEqual(before);
     // 审计路径逐请求核对（F-644 ②）：每条采样按命令键恰有一条审计，路径含本侧任务与本侧办理人，再只把路径里的任务段归一化后
     // 两侧逐列比较；两侧审计不再靠同一夹具的同一任务路径而“天然相等”
@@ -785,9 +790,9 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
           WHERE tenant_id=${side.w.tenant.id} AND command_id=${commandId}`,
       );
       expect(found, `${commandId} 恰有一条失败审计`).toHaveLength(1);
-      expect([found[0]!.actor, found[0]!.path], `${commandId} 审计记本侧办理人与本侧任务路径`).toEqual([
+      expect([found[0]!.actor, found[0]!.path], `${commandId} 审计记本侧办理人与本侧任务完整路径`).toEqual([
         side.w.hr.id,
-        expect.stringContaining(side.task.id),
+        side.w.completePath(side.task.id),
       ]);
       audits.push({ ...found[0]!.row, path: found[0]!.path.replace(side.task.id, ':task') });
     }
@@ -806,6 +811,7 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     for (const [, holdMs] of modes) {
       const first = (name: Run['name']) => lags[`${name}/${holdMs}`]!.slice(0, 3);
       expect(first('hidden'), JSON.stringify(lags)).toHaveLength(3);
+      expect(first('bare'), JSON.stringify(lags)).toHaveLength(3);
       const gap = Math.abs(median(first('hidden')) - median(first('bare')));
       expect(gap, JSON.stringify(lags)).toBeLessThan(50);
     }
