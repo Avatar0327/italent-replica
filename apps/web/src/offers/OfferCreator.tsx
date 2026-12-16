@@ -96,8 +96,8 @@ function OfferCreator({ entry, close, deny, hold, failed, notice }: Props & { no
   const names = [...campusOf(entry), ...radios, ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
   // 社招与校招同一必填集合（OF-R1），普通入口未选类型时后端按社招判，前端同口径取严。
   const required: readonly string[] = [...campusOf(entry), ...offerRequiredFields(entry === 'offer' ? null : 'intern')];
-  // 草稿来自回查确认失败 / 未执行的命令时才核部门（按命令判断，P2-3(c)）。
-  const inScope = departmentCheck(api, deny, () => failed.has(cmd.form.peek()?.command?.id ?? ''));
+  // 草稿来自回查确认失败 / 未执行的命令时才核部门（按命令判断，P2-3(c)）；读取结果按命令缓存（F-736）。
+  const inScope = useDepartmentCheck(deny, failed, () => cmd.form.peek()?.command?.id ?? '');
   const fields = names.map((name) => {
     const base = specialField(name) ?? offerField(name);
     const path = offerRefPaths[name];
@@ -170,15 +170,37 @@ function OfferCreator({ entry, close, deny, hold, failed, notice }: Props & { no
   );
 }
 
+type Row = Awaited<ReturnType<typeof readCandidates>>[number];
+type Read = (id: string) => Promise<Row[]>;
+/** 部门核验的读取只留最近一份，键为“命令 + 部门”（F-736）；实例级，抽屉关了重开必然重读。 */
+function useDepartmentCheck(deny: () => void, failed: Set<string>, command: () => string) {
+  const api = useApiClient();
+  const checked = useRef<{ key: string; rows: Promise<Row[]> }>(undefined);
+  const read = (id: string) => {
+    const key = `${command()}\n${id}`;
+    if (checked.current?.key !== key) checked.current = { key, rows: readCandidates(api, offerRefPaths.departmentId!) };
+    const mine = checked.current;
+    // 读取失败不缓存：503 / 读不全 / 403 下次照常重读，结果与改前一致。
+    return mine.rows.catch((e: unknown) => {
+      if (checked.current === mine) checked.current = undefined;
+      throw e;
+    });
+  };
+  const forget = () => void (checked.current = undefined);
+  return departmentCheck(deny, () => failed.has(command()), read, forget);
+}
 /**
  * 下拉会把已移出候选的旧部门补成可选项，保存前按与下拉同一读法核对它仍在候选里；
  * 五页全满按读不全拦下（同 RefSelect），读取 403 走统一拒权出口。
+ * read 按“命令 + 部门”只留最近一份：同一命令重复核验不重读；换命令、重选部门（含清空或改回原部门）必然重读（F-736）。
  */
-function departmentCheck(api: ReturnType<typeof useApiClient>, deny: () => void, recheck: () => boolean) {
+function departmentCheck(deny: () => void, recheck: () => boolean, read: Read, forget: () => void) {
   return {
     validator: async (_: unknown, id?: string) => {
+      // 清空部门也作废缓存：清空后再选回原部门同样重读。
+      if (!id) forget();
       if (!id || !recheck()) return;
-      const rows = await readCandidates(api, offerRefPaths.departmentId!).catch((e: unknown) => {
+      const rows = await read(id).catch((e: unknown) => {
         if (errorKind(e) === 'forbidden') deny();
         throw new Error(e instanceof Error && e.message === refText.optionsLimit ? e.message : refText.optionsError);
       });
