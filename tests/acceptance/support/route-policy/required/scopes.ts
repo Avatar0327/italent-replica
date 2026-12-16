@@ -65,6 +65,10 @@ export const SCOPE_AT = {
       'const inScope = await employeesInScope(tx, employees, [...listed, ...(position ? [position] : [])]);',
     ),
   ],
+  // F-648：确认链接候选按确认人挂接账号的员工信息范围过滤（候选 SQL 内谓词，范围为空 / 无账号 → 空列表）
+  'survey360.confirmerCandidateScope': [
+    scope(`${M}/survey360/confirm-candidates.ts#confirmerCandidateFilter`, 'scopeSql(scope, columns)'),
+  ],
   'survey360.object.byId': [
     scope(
       `${M}/survey360/relations.ts#registerAutoAdd`,
