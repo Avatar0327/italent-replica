@@ -46,7 +46,7 @@ import {
   uuid,
   type Writer,
 } from './context.js';
-import { confirmerAccount, confirmerCandidateFilter } from './confirm-candidates.js';
+import { confirmerAccount, confirmerCandidateFilter, loadConfirmablePerson } from './confirm-candidates.js';
 import { findLink, type LinkRow, lockActivityForRelations } from './links.js';
 import { hasTask, type TaskRow, taskQuery } from './tasks.js';
 import { advancePage, ensureTiming, findTiming } from './timings.js';
@@ -788,8 +788,9 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
       },
     )(c);
   });
-  module.post('/confirmation/appraisers', (c) =>
-    linkWrite(
+  module.post('/confirmation/appraisers', async (c) => {
+    const { tenant } = await entryOf(c);
+    return linkWrite(
       deps,
       entryOf,
       'confirm',
@@ -802,7 +803,7 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if (!role) fail('VALIDATION_FAILED', '评价角色不存在', 'ROLE_NOT_FOUND');
         const internalOnly = survey360.INTERNAL_ONLY_ROLES.includes(role!.code as survey360.BuiltinRoleCode);
         let person;
-        if (input.personId) person = await loadPerson(tx, input.personId);
+        if (input.personId) person = await loadConfirmablePerson(tx, deps, tenant, link, input.personId);
         else if (input.person && !internalOnly)
           person = (await findPersonByEmail(tx, input.person.email)) ?? (await createPerson(tx, ctx, input.person));
         else fail('VALIDATION_FAILED', '上级、同事、下级、其他只能从内部员工中选', 'INTERNAL_ONLY');
@@ -813,8 +814,8 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         return { id: relation.id, appraiserPersonId: relation.appraiserPersonId, roleId: relation.roleId };
       },
       { status: 201 },
-    )(c),
-  );
+    )(c);
+  });
   module.delete('/confirmation/appraisers/:relationId', (c) => {
     const relationId = uuidParam(c, 'relationId');
     // 关系须属于确认单的评价对象：先于状态与 revision 校验；命令前（含重放）同样校验，已移除的关系照认归属

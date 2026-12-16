@@ -6,7 +6,8 @@ import type { TenantContext } from '../../tenant-context.js';
 import { managerRelationCounts } from '../permission/manager-identity.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeSql } from '../permission/module-access.js';
 import { firstCreatorSql } from '../permission/scope-audit.js';
-import { rows } from './context.js';
+import { fail, rows } from './context.js';
+import { loadPerson } from './people.js';
 import { withStatementFloor } from './statement-floor.js';
 
 /**
@@ -93,4 +94,24 @@ export async function confirmerCandidateFilter(
     creator: firstCreatorSql(tenant.tenantId, sql`${alias}.employee_id`, 'employment.employee.create'),
   };
   return sql`(${alias}.employee_id IS NOT NULL AND ${scopeSql(scope, columns)})`;
+}
+
+/**
+ * 确认人按 personId 添加评价者（F-693，DEC-1187）：目标人员必须落在确认人的候选范围内，与候选搜索同一口径。
+ * 范围外与不存在走同一段查询并抛同一个 NOT_FOUND（状态码、错误码、消息都相同），不泄露范围外人员是否存在。
+ */
+export async function loadConfirmablePerson(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: Pick<TenantContext, 'tenantId' | 'timezone'>,
+  link: { readonly id: string },
+  personId: string,
+) {
+  const account = await confirmerAccount(tx, tenant, link);
+  const scope = (await confirmerCandidateFilter(tx, deps, tenant, account, sql`p`)) ?? sql`FALSE`;
+  const [visible] = rows<{ id: string }>(
+    await tx.execute(sql`SELECT p.id FROM survey360_people p WHERE p.id = ${personId}::uuid AND ${scope}`),
+  );
+  if (!visible) fail('NOT_FOUND', '人员不存在');
+  return loadPerson(tx, personId);
 }
