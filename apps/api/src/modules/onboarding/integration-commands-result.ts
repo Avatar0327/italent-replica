@@ -3,8 +3,10 @@ import {
   hideDeniedVoided,
   voidedLowerRef,
   voidedSchema,
+  type CommandResultDeps,
   type CommandResultRegistration,
 } from '../command-result/registry.js';
+import type { TenantContext } from '../../tenant-context.js';
 import {
   integrationActions,
   requireIntegrationAction,
@@ -32,6 +34,12 @@ const batchReceipt = z.strictObject({
     }),
   ),
 });
+const batchContext = ({ deps, ctx }: { deps: CommandResultDeps; ctx: TenantContext }) => ({
+  ...ctx,
+  now: deps.clock(),
+  expectedRevision: 0,
+  commandId: '',
+});
 export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
   Object.keys(integrationActions) as IntegrationCommandAction[]
 ).map((action) => {
@@ -39,7 +47,7 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
   return {
     commandType,
     async authorize(tx, deps, ctx, body) {
-      const context = { ...ctx, now: deps.clock(), expectedRevision: 0, commandId: '' };
+      const context = batchContext({ deps, ctx });
       if (action === 'startBatch') {
         const parsed = batchReceipt.safeParse(body);
         if (!parsed.success || !(await filterIntegrationBatch(tx, deps, context, parsed.data.items)).length)
@@ -65,8 +73,13 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
       });
     },
     voidedPayload: voidedSchema({ ref: voidedLowerRef }),
-    project(body, { commandId, completedAt }) {
+    async project(body, { commandId, completedAt }, scope) {
       const row = action === 'startBatch' ? undefined : receipt.parse(body);
+      // F-734：批量发起只此一类额外带逐条结果，与直接响应同一过滤函数，按当前权限重新裁剪
+      const items =
+        action === 'startBatch' && scope
+          ? await filterIntegrationBatch(scope.tx, scope.deps, batchContext(scope), batchReceipt.parse(body).items)
+          : undefined;
       return {
         commandId,
         commandType,
@@ -76,6 +89,7 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
         revision: row?.revision ?? null,
         completedAt,
         httpStatus: action === 'start' ? 201 : 200,
+        ...(items && { items }),
       };
     },
   };

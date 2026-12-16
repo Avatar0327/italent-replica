@@ -847,6 +847,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationActions',
     'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction',
     'apps/api/src/modules/onboarding/integration-commands-batch.ts#filterIntegrationBatch',
+    '#batchContext',
     '#batchReceipt',
     '#receipt',
     'apps/api/src/modules/onboarding/integration-commands-routes.ts#integrationCommandType',

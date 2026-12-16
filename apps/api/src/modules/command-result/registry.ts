@@ -36,7 +36,9 @@ export interface CommandResultRegistration {
   project(
     body: unknown,
     meta: { readonly commandId: string; readonly completedAt: string },
-  ): Readonly<Record<string, unknown>>;
+    /** 投影要按当前权限重新过滤回执时（F-734 批量发起逐条结果）用；与 `authorize` 同一租户事务。 */
+    scope?: { readonly tx: Tx; readonly deps: CommandResultDeps; readonly ctx: TenantContext },
+  ): Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>;
   /**
    * DEC-956 作废回执的授权（可选）。作废行没有成功回执，只可能带发起方在 `voidRef` 里登记的来源标识；
    * 登记它的类型在交出“未执行”摘要前必须先过这里（NOT_FOUND 即路由 404）。未登记的类型保持原行为，不变宽也不变窄。
