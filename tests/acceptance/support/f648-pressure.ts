@@ -1,6 +1,7 @@
 /** DEC-1220：每态新连接首发请求，只取 auto_explain 顶层原执行计划。 */
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { createPgDb, sql, type Db } from '@italent/db';
+import { MIGRATION_QUIET_LOCK } from '@italent/testkit';
 import { expect } from 'vitest';
 
 /** DEC-1256：Vitest 可隐藏通过用例的控制台输出，保留同一份合成场景的页数。 */
@@ -32,7 +33,21 @@ export function phaseOf(query: string) {
   return 'other';
 }
 
-export async function measureExecution<T>(db: Db, run: (origin: Db) => Promise<T>) {
+/** 计量期间不许别的测试文件跑迁移：迁移提交会重置在读连接的缓存，读模型阶段凭空多出几十到几百页（F-648 r19）。 */
+async function whileMigrationQuiet<T>(run: () => Promise<T>): Promise<T> {
+  const lock = createPgDb(process.env.TEST_DATABASE_URL!, { max: 1 });
+  try {
+    await lock.db.execute(sql.raw(`SELECT pg_advisory_lock(${MIGRATION_QUIET_LOCK})`));
+    return await run();
+  } finally {
+    await lock.close(); // 断开连接即释放
+  }
+}
+
+export const measureExecution = <T>(db: Db, run: (origin: Db) => Promise<T>) =>
+  whileMigrationQuiet(() => measureLocked(db, run));
+
+async function measureLocked<T>(db: Db, run: (origin: Db) => Promise<T>) {
   const [catalog] = (await db.execute(sql`SELECT current_database() AS name`)) as unknown as { name: string }[];
   const url = new URL(process.env.TEST_DATABASE_URL!);
   url.pathname = `/${catalog!.name}`;
