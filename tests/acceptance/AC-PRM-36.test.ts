@@ -275,7 +275,7 @@ describe('AC-PRM-36 DEC-177 任职记录可见口径：记录部门 ∪ 员工�
     });
   });
 
-  it('P3-1：“使用用户”范围下本人创建的前驱照常显示，他人创建的前驱仍裁成 null', async () => {
+  it('DEC-1349：“使用用户”范围下，本人和他人创建的前驱 ID 与变更前快照均为 null', async () => {
     const c = await tenantFixture('丙');
     const objectCode = MODULE_OBJECTS.employmentRecord.code;
     const policy = await c.api.request(
@@ -301,7 +301,7 @@ describe('AC-PRM-36 DEC-177 任职记录可见口径：记录部门 ∪ 员工�
         previousRecordId: string | null;
         before: unknown;
       };
-    expect(await read(second.id)).toMatchObject({ previousRecordId: first.id, before: { fields: expect.any(Object) } });
+    expect(await read(second.id)).toMatchObject({ previousRecordId: null, before: null });
     expect(await read(first.id)).toMatchObject({ previousRecordId: null, before: null });
   });
 });
