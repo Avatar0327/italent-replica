@@ -205,15 +205,15 @@ function toolbarButton(label: string, ready: boolean, open: (entry: Entry) => vo
     </Button>
   );
 }
-// 原站下拉两项：新建实习生 / 校招生提前实习；后者缺校招候选来源，暂禁用（【等决定】）。
+// 原站下拉两项：新建实习生 / 校招生提前实习，同一实习准入（F-729）。
 function InternEntries({ ready, open }: { ready: boolean; open(entry: Entry): void }) {
   const [intern, campus] = m.internEntries;
   const items = [
     { key: 'intern', label: intern },
-    { key: 'campus', label: campus, disabled: true },
+    { key: 'campus_early_intern', label: campus },
   ];
   return (
-    <Dropdown trigger={['click']} disabled={!ready} menu={{ items, onClick: () => open('intern') }}>
+    <Dropdown trigger={['click']} disabled={!ready} menu={{ items, onClick: ({ key }) => open(key as Entry) }}>
       <Button>{m.newIntern} ▾</Button>
     </Dropdown>
   );
