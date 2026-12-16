@@ -1,3 +1,4 @@
+import type { Tx } from '@italent/db';
 import { z } from 'zod';
 import {
   hideDeniedVoided,
@@ -6,6 +7,7 @@ import {
   type CommandResultDeps,
   type CommandResultRegistration,
 } from '../command-result/registry.js';
+import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import {
   integrationActions,
@@ -40,6 +42,21 @@ const batchContext = ({ deps, ctx }: { deps: CommandResultDeps; ctx: TenantConte
   expectedRevision: 0,
   commandId: '',
 });
+/**
+ * 批量回查当前仍可见的逐条结果。动作权限被撤（403）、结果形状异常和一条都不可见都按不存在 404，
+ * 不披露命令存在（F-734）；授权与投影各调一次，以每次的最终结果为准，不信前一次。
+ */
+async function visibleBatch(scope: { tx: Tx; deps: CommandResultDeps; ctx: TenantContext }, body: unknown) {
+  const parsed = batchReceipt.safeParse(body);
+  if (!parsed.success) throw integrationMissing();
+  const items = await filterIntegrationBatch(scope.tx, scope.deps, batchContext(scope), parsed.data.items).catch(
+    (error: unknown) => {
+      throw error instanceof AppError && error.status === 403 ? integrationMissing() : error;
+    },
+  );
+  if (!items.length) throw integrationMissing();
+  return items;
+}
 export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
   Object.keys(integrationActions) as IntegrationCommandAction[]
 ).map((action) => {
@@ -49,9 +66,7 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
     async authorize(tx, deps, ctx, body) {
       const context = batchContext({ deps, ctx });
       if (action === 'startBatch') {
-        const parsed = batchReceipt.safeParse(body);
-        if (!parsed.success || !(await filterIntegrationBatch(tx, deps, context, parsed.data.items)).length)
-          throw integrationMissing();
+        await visibleBatch({ tx, deps, ctx }, body);
         return;
       }
       const parsed = receipt.safeParse(body);
@@ -76,10 +91,7 @@ export const INTEGRATION_COMMAND_RESULTS: CommandResultRegistration[] = (
     async project(body, { commandId, completedAt }, scope) {
       const row = action === 'startBatch' ? undefined : receipt.parse(body);
       // F-734：批量发起只此一类额外带逐条结果，与直接响应同一过滤函数，按当前权限重新裁剪
-      const items =
-        action === 'startBatch' && scope
-          ? await filterIntegrationBatch(scope.tx, scope.deps, batchContext(scope), batchReceipt.parse(body).items)
-          : undefined;
+      const items = action === 'startBatch' && scope ? await visibleBatch(scope, body) : undefined;
       return {
         commandId,
         commandType,

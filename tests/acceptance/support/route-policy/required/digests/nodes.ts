@@ -6334,12 +6334,13 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
     '1bbf9c0b8aba',
   ],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#INTEGRATION_COMMAND_RESULTS': [
-    '097186b8ee10',
-    '9b67179ae128',
+    '8855fd28f9c4',
+    '4b68b355970d',
   ],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#batchContext': ['fd222b830519', 'e3b0c44298fc'],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#batchReceipt': ['56c49c97a9af', 'eeffe604f101'],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#receipt': ['470711d3b746', '3d5be863553b'],
+  'apps/api/src/modules/onboarding/integration-commands-result.ts#visibleBatch': ['a59f05d2e096', 'd69dd70a4eb9'],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#empty': ['40dd4493b2c6', 'fa363758b0fe'],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#integrationCommandPaths': [
     '81bafc7bd9b3',

@@ -1,9 +1,26 @@
 import { grantMembership } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type * as Batch from '../../apps/api/src/modules/onboarding/integration-commands-batch.js';
 import { commandResultPath } from '../../apps/web/src/foundation/forms/command-result.js';
-import { base, day, restricted, world, type World } from './support/integration-plans-world.js';
-import { cmd, seedTenantWithMember } from './support/tenant-api.js';
+import { base, day, now, restricted, world, type World } from './support/integration-plans-world.js';
+import { cmd, seedTenantWithMember, tenantApi } from './support/tenant-api.js';
+
+/** 放在两次过滤之间执行的钩子：模拟授权之后、投影之前数据范围收窄（跨业务日或并发撤权）。 */
+const between = vi.hoisted(() => ({ run: undefined as undefined | (() => void) }));
+vi.mock('../../apps/api/src/modules/onboarding/integration-commands-batch.js', async (importOriginal) => {
+  const original = await importOriginal<typeof Batch>();
+  return {
+    ...original,
+    filterIntegrationBatch: async (...args: Parameters<typeof original.filterIntegrationBatch>) => {
+      const visible = await original.filterIntegrationBatch(...args);
+      const hook = between.run;
+      between.run = undefined;
+      hook?.();
+      return visible;
+    },
+  };
+});
 
 /** F-734：start-batch 的命令结果回查在八键摘要之外带逐条结果（docs/08_设计/F-120 返回结构）。 */
 const database = useTestDb();
@@ -123,4 +140,31 @@ it('F-734 单个发起与别人的批量命令：单个仍是八键摘要，别�
   await grantMembership(w.db, { tenantId: w.tenantId, userId: outsider.user.id, expectedRevision: 0 }, cmd());
   const other = await api.request('GET', commandResultPath('f734-k3'), { tenant: w.tenantId, user: outsider.user.id });
   expect(other.status).toBe(404);
+});
+
+it('F-734 r1 授权通过后、投影时目标全部不可见：回查 404，不返回空的逐条结果', async () => {
+  const { w, second, target } = await setup('f734-race');
+  const rights = { employment: [w.orgB], plan: [w.orgB] };
+  const api = restricted(w, rights);
+  await w.json(await submitter(w, api, [target(second.cycleId)], 'f734-k4'));
+  between.run = () => {
+    rights.plan = [];
+  };
+  const response = await api.request('GET', commandResultPath('f734-k4'), w.as);
+  expect(response.status, await response.clone().text()).toBe(404);
+});
+
+it('F-734 r1 撤掉 startBatch 按钮权限、保留成员与范围：回查是 404 NOT_FOUND，不是 403', async () => {
+  const { w, second, target } = await setup('f734-button');
+  await w.json(
+    await submitter(w, restricted(w, { employment: 'all', plan: 'all' }), [target(second.cycleId)], 'f734-k5'),
+  );
+  const revoked = tenantApi(w.db, {
+    clock: () => now,
+    authorize: (request) =>
+      request.action !== 'object.button' || !request.resource?.includes('BE16.IntegrationStartBatch'),
+  });
+  const response = await revoked.request('GET', commandResultPath('f734-k5'), w.as);
+  expect(response.status, await response.clone().text()).toBe(404);
+  expect(await response.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
 });
