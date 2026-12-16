@@ -125,6 +125,45 @@ function write(route: string, operation: 'create' | 'update'): Obligation[] {
   ];
 }
 
+/** F-087〔21〕：两条视图路由均在分页、计数前按方案设置权决定是否适用实际提醒窗口。 */
+function planViews(): RequiredTable {
+  const table = { ...ONBOARDING_PLANS };
+  const file = 'apps/api/src/modules/onboarding/integration-views';
+  const need = { scope: 'list', predicate: 'onboarding.reminderVisibleSql' } as const;
+  const purpose = 'disclosure:reminder';
+  const check = (anchor: string): Evidence => ({ role: 'impl', unit: `${file}-routes.ts#canViewReminder`, anchor });
+  for (const route of ['GET /views', 'GET /views/:view']) {
+    const key = route.replace('GET ', 'GET /api/tenant/onboarding/integration');
+    const at: Evidence[] = [
+      { role: 'call', unit: `${file}-routes.ts#route:${route}`, anchor: 'await canViewReminder(tx, deps, tenant)' },
+      { role: 'scope', unit: `${file}.ts#source`, anchor: 'reminderVisibleSql(query.reminderScope)' },
+      { role: 'scope', unit: `${file}.ts#reminderVisibleSql`, anchor: 'scopeSql(scope,' },
+    ];
+    table[key] = [
+      ...table[key]!,
+      {
+        perm: 'guard:onboarding.canViewReminder',
+        purpose,
+        need,
+        facts: ['admin:admin.*'],
+        at: [...at, check("action: 'admin.other_settings'")],
+      },
+      {
+        perm: `obj:${SETTINGS}:view`,
+        purpose,
+        need,
+        facts: ['object:object.* 动作'],
+        at: [
+          ...at,
+          check("action: 'object.view', resource: SCHEME_SETTINGS, fields: SCHEME_FIELDS"),
+          check('visible.has(SCHEME_FIELDS[0])'),
+        ],
+      },
+    ];
+  }
+  return table;
+}
+
 export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_COLLECTION,
   ...PREPARATION_REQUIRED,
@@ -132,7 +171,7 @@ export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_PREP_WORK,
   ...ONBOARDING_SCHEMES,
   ...ONBOARDING_CODES,
-  ...ONBOARDING_PLANS,
+  ...planViews(),
   ...ONBOARDING_INTEGRATION_COMMANDS,
   ...ONBOARDING_INTEGRATION_MY,
   ...ONBOARDING_MATERIAL,
