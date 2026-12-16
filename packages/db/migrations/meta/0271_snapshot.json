@@ -1,5 +1,5 @@
 {
-  "id": "ba46a538-faa2-4fe1-ad3b-1ac323311489",
+  "id": "23f315e4-059d-4a0d-acf5-a377ed8e217f",
   "prevId": "c486b045-77ca-47b4-a0b4-28adea3e1248",
   "version": "7",
   "dialect": "postgresql",
@@ -69513,6 +69513,10 @@
         "org_adjustment_part_time_position_ref": {
           "name": "org_adjustment_part_time_position_ref",
           "value": "num_nonnulls(\"org_adjustment_part_time_items\".\"position_id\", \"org_adjustment_part_time_items\".\"position_item_id\") <= 1"
+        },
+        "org_adjustment_part_time_end_only": {
+          "name": "org_adjustment_part_time_end_only",
+          "value": "\"org_adjustment_part_time_items\".\"operation\" <> 2 OR num_nonnulls(\"org_adjustment_part_time_items\".\"position_id\", \"org_adjustment_part_time_items\".\"position_item_id\", \"org_adjustment_part_time_items\".\"created_record_id\") = 0"
         },
         "org_adjustment_part_time_phase": {
           "name": "org_adjustment_part_time_phase",

@@ -25,6 +25,7 @@ CREATE TABLE "org_adjustment_part_time_items" (
         ELSE "org_adjustment_part_time_items"."part_time_record_id" IS NOT NULL AND COALESCE("org_adjustment_part_time_items"."base_record_revision", 0) > 0 END),
 	CONSTRAINT "org_adjustment_part_time_department_ref" CHECK (num_nonnulls("org_adjustment_part_time_items"."department_id", "org_adjustment_part_time_items"."department_item_id") = CASE WHEN "org_adjustment_part_time_items"."operation" = 2 THEN 0 ELSE 1 END),
 	CONSTRAINT "org_adjustment_part_time_position_ref" CHECK (num_nonnulls("org_adjustment_part_time_items"."position_id", "org_adjustment_part_time_items"."position_item_id") <= 1),
+	CONSTRAINT "org_adjustment_part_time_end_only" CHECK ("org_adjustment_part_time_items"."operation" <> 2 OR num_nonnulls("org_adjustment_part_time_items"."position_id", "org_adjustment_part_time_items"."position_item_id", "org_adjustment_part_time_items"."created_record_id") = 0),
 	CONSTRAINT "org_adjustment_part_time_phase" CHECK ("org_adjustment_part_time_items"."exec_phase" IN (0, 2)),
 	CONSTRAINT "org_adjustment_part_time_result" CHECK ("org_adjustment_part_time_items"."execution_result" IN (1, 2))
 );

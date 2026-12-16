@@ -729,6 +729,10 @@ export const orgAdjustmentPartTimeItems = pgTable(
       sql`num_nonnulls(${t.departmentId}, ${t.departmentItemId}) = CASE WHEN ${t.operation} = 2 THEN 0 ELSE 1 END`,
     ),
     check('org_adjustment_part_time_position_ref', sql`num_nonnulls(${t.positionId}, ${t.positionItemId}) <= 1`),
+    check(
+      'org_adjustment_part_time_end_only',
+      sql`${t.operation} <> 2 OR num_nonnulls(${t.positionId}, ${t.positionItemId}, ${t.createdRecordId}) = 0`,
+    ),
     check('org_adjustment_part_time_phase', sql`${t.execPhase} IN (0, 2)`),
     check('org_adjustment_part_time_result', sql`${t.executionResult} IN (1, 2)`),
   ],
