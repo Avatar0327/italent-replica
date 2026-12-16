@@ -23,8 +23,12 @@ const recovery = sharedRecovery('integration-start', { requireLocks: false });
 const store = createFormStore({ recovery });
 // 迟到落定的认领者（useLanding）：返回是否接手。
 const late = new Set<(state: Submission, receipts?: Receipt[]) => boolean>();
-// 本页已落定的命令 ID（r2 P2-1b）：共用记录的删除可能在 Web Lock 后排队，关窗清掉内存条目后也不再算待确认。
+// 本页已落定的命令（r2 P2-1b）：共用记录的删除可能在 Web Lock 后排队，关窗清掉内存条目后也不再算待确认。
+// 按“租户 + 身份 + 命令 ID”记（r3 P2-1b）：同页换租户或换身份后，别的会话里同 ID 的待确认记录照常计入。
 const landed = new Set<string>();
+/** 本租户、本身份的共用恢复记录条目键前缀（键以 [租户, 身份] 开头），也作落定记录的会话前缀。 */
+const ownOf = ({ tenantId, identityKey }: { tenantId: string; identityKey: string }) =>
+  `${JSON.stringify([tenantId, identityKey]).slice(0, -1)},`;
 /** 命令的请求值：提交时另存一份在上下文里（随恢复记录保存），刷新后载入的命令没有请求体，取上下文（F-737）。 */
 const asked = (state: Submission): Values => state.context ?? state.values;
 /** 命令类型取它自己的请求值：批量带 targets，单个带 staffId；别页恢复来的没有请求值，类型不明。 */
@@ -224,6 +228,7 @@ function useLanding(
     live.current = true;
     return () => void (live.current = false);
   }, []);
+  const own = ownOf(useSession());
   // 本弹窗打开期间看到在途（提交或查询）的占槽命令就记下，迟到落定时由发出它的已卸载弹窗转交过来。
   const inflight = form.busy || form.state?.reading ? form.state?.command?.id : undefined;
   const [held, setHeld] = useState<string>();
@@ -244,7 +249,7 @@ function useLanding(
     return () => void late.delete(take);
   });
   return (state?: Submission, receipts?: Receipt[]) => {
-    if (state?.command && !isLocked(state)) landed.add(state.command.id);
+    if (state?.command && !isLocked(state)) landed.add(own + state.command.id);
     const taken = !live.current && !!state && [...late].some((take) => take(state, receipts));
     if (!taken && end(state, receipts)) done();
   };
@@ -310,10 +315,9 @@ function Tally({ receipts, missing }: { receipts: readonly Receipt[]; missing: n
  * 已排除这些人，刷新后靠它找回原命令；只有周期 ID，没有人员。已在本页落定、记录尚未删完的不算。
  */
 function usePending(): { rows: Startable[]; batch: boolean }[] {
-  const { tenantId, identityKey } = useSession();
-  const own = `${JSON.stringify([tenantId, identityKey]).slice(0, -1)},`;
+  const own = ownOf(useSession());
   const open = (key: string) => key.startsWith(own) && (!store.get(key) || isLocked(store.get(key)));
-  const live = (it: { key: string; commandId: string }) => open(it.key) && !landed.has(it.commandId);
+  const live = (it: { key: string; commandId: string }) => open(it.key) && !landed.has(own + it.commandId);
   const read = () => JSON.stringify((recovery.load() ?? []).filter(live).map((it) => it.context ?? {}));
   const pending = JSON.parse(useSyncExternalStore(store.subscribe, read)) as Values[];
   const rows = (values: Values) => targetsOf(values).map((cycleId) => ({ cycleId }));
