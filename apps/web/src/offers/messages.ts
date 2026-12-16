@@ -363,4 +363,10 @@ export const offerForm = {
   required: '必填项未填写',
   offerType: 'Offer类型',
   source: '来源',
+  // F-729：字段名“校招Offer”与占位按原站 R2e3 截图 23；其后空态 / 不可用 / 加载失败 / 已选占位四条原站未取证，未验证。
+  campusOffer: '校招Offer',
+  campusEmpty: '暂无可选的校招 Offer',
+  campusUnavailable: '当前无权使用校招生提前实习，请联系管理员开通',
+  campusFailed: '校招 Offer 候选加载失败',
+  campusChosen: '已选校招 Offer',
 };

@@ -316,7 +316,8 @@ describe('AC-FE-F650a Offer 写表单', () => {
       backendAccepts(entry);
       expect(input('name')).toBeNull();
     });
-    it('必填未填不发请求；校招生提前实习缺候选接口，入口禁用', async () => {
+    // F-729 改口径：校招生提前实习与新建实习生同一准入；无实习准入时整个下拉不显示（见下方“按各自必填字段隐藏入口”）。
+    it('必填未填不发请求；有实习准入时校招生提前实习入口放开', async () => {
       author();
       await render();
       await openCreate('新建Offer');
@@ -324,7 +325,231 @@ describe('AC-FE-F650a Offer 写表单', () => {
       expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.body)).toBe(false);
       await cancel();
       await click('新建实习Offer ▾');
-      expect(menuItem('校招生提前实习').getAttribute('aria-disabled')).toBe('true');
+      expect(menuItem('校招生提前实习').getAttribute('aria-disabled')).not.toBe('true');
+    });
+    describe('F-729 校招生提前实习：*校招Offer 下拉', () => {
+      const campusId = '50000000-0000-4000-8000-000000000729';
+      const full = {
+        id: campusId,
+        name: '合成校招甲',
+        personalEmail: 'campus729@example.com',
+        departmentName: '合成部门',
+      };
+      // 字段被裁剪：个人邮箱置空、部门不返回（F-728 trimOffer 口径）。
+      const trimmed = { id: '50000000-0000-4000-8000-000000000730', name: '合成校招乙', personalEmail: null };
+      const fullLabel = '合成校招甲 · campus729@example.com · 合成部门';
+      const pageOf = (items: object[], total = items.length) => Response.json({ items, total, page: 1, pageSize: 20 });
+      let campus: (q: URLSearchParams) => Response;
+      const reads = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.map(([url]) => new URL(String(url), 'http://local'))
+          .filter((url) => url.pathname === '/api/tenant/offers/campus-candidates');
+      const searchBy = (hits: (keyword: string) => Response) => {
+        const ok = campus;
+        campus = (q) => (q.get('keyword') ? hits(q.get('keyword')!) : ok(q));
+      };
+      function campusAuthor() {
+        author();
+        campus = (q) => Response.json({ items: [full, trimmed], total: 2, page: Number(q.get('page')), pageSize: 20 });
+        const original = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const href = new URL(String(url), 'http://local');
+          return href.pathname.endsWith('/campus-candidates') ? campus(href.searchParams) : original(url, init);
+        });
+      }
+      const field = () => document.querySelector('.form-overlay label[for="campusOfferId"]')?.closest('.ant-form-item');
+      const campusTexts = () =>
+        [...document.querySelectorAll('.ant-select-item-option')]
+          .map((n) => n.textContent ?? '')
+          .filter((t) => t.includes('校招'));
+      async function openCampus() {
+        await render();
+        await openCreate('校招生提前实习');
+        await vi.waitFor(() => expect(reads().length).toBeGreaterThan(0));
+      }
+      const dropdown = () =>
+        act(async () =>
+          field()!
+            .querySelector('.ant-select-selector')!
+            .dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+        );
+      async function chooseFull() {
+        await dropdown();
+        await vi.waitFor(() => expect(campusTexts()).toContain(fullLabel));
+        await pick('campusOfferId', fullLabel);
+      }
+      // 真实鼠标点击：按下会先触发 rc-select 的外部点击收起（P2-3 r2），只调 click() 测不出。
+      async function press(text: string) {
+        const button = [...document.querySelectorAll('button')].find((n) => n.textContent?.trim() === text)!;
+        for (const type of ['mousedown', 'mouseup', 'click'])
+          await act(async () => void button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })));
+      }
+      const idle = () => act(() => new Promise((done) => setTimeout(done, 400)));
+      async function search(keyword: string) {
+        const box = field()!.querySelector<HTMLInputElement>('input')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, keyword);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      it('选项按接口渲染、裁剪字段不出空段；未选不提交并提示必填，选中后带 entry 与 campusOfferId', async () => {
+        campusAuthor();
+        await openCampus();
+        expect(field()!.querySelector('.ant-form-item-required')?.textContent).toBe(offerForm.campusOffer);
+        expect(field()!.textContent).toContain('请选择');
+        expect(reads()[0]!.searchParams.get('page')).toBe('1');
+        await fillAll('intern');
+        await dropdown();
+        await vi.waitFor(() =>
+          expect(campusTexts()).toEqual(['合成校招甲 · campus729@example.com · 合成部门', '合成校招乙']),
+        );
+        await act(async () => primary().click());
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.required));
+        expect(writes()).toHaveLength(0);
+        await pick('campusOfferId', campusTexts()[0]);
+        await save('POST', '0', { ...bodyOf('campus_early_intern'), campusOfferId: campusId });
+        backendAccepts('campus_early_intern');
+      });
+      it('关键字检索带 keyword 重读首页；“加载更多”读下一页并追加', async () => {
+        campusAuthor();
+        const rows = Array.from({ length: 3 }, (_, i) => ({
+          id: `${campusId.slice(0, -2)}${10 + i}`,
+          name: `合成校招${i}`,
+        }));
+        campus = (q) => {
+          const [page, size] = [Number(q.get('page')), Number(q.get('pageSize'))];
+          return Response.json({
+            items: rows.slice((page - 1) * 2, page * 2),
+            total: rows.length,
+            page,
+            pageSize: size,
+          });
+        };
+        await openCampus();
+        await dropdown();
+        await click(ui.noticeMore);
+        await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('page')).toBe('2'));
+        // 每页实返 2 条、共 3 条（少于虚拟列表可视数）：“加载更多”消失且三条各一次，替换、丢页、重复追加都判红（P3-1）。
+        const more = () => [...document.querySelectorAll('button')].some((b) => b.textContent === ui.noticeMore);
+        await vi.waitFor(() => expect(more()).toBe(false));
+        expect(campusTexts()[0]).toBe('合成校招0');
+        expect(campusTexts()).toEqual(['合成校招0', '合成校招1', '合成校招2']);
+        await search('合成校招2');
+        await vi.waitFor(() => expect(reads().at(-1)!.searchParams.get('keyword')).toBe('合成校招2'));
+        expect(reads().at(-1)!.searchParams.get('page')).toBe('1');
+      });
+      it.each([
+        ['准入 403（无 Offer id 查看权等）', 'CANDIDATE_ID_HIDDEN'],
+        ['检索遇 FILTER_FIELD_HIDDEN', 'FILTER_FIELD_HIDDEN'],
+      ])('候选接口%s：入口不可用提示，不显示空下拉，也不进整页拒权', async (_, reason) => {
+        campusAuthor();
+        const ok = campus;
+        const denied = (q: URLSearchParams) => reason === 'CANDIDATE_ID_HIDDEN' || !!q.get('keyword');
+        const body = { error: { code: 'FORBIDDEN', message: '合成拒绝', details: { reason } } };
+        campus = (q) => (denied(q) ? Response.json(body, { status: 403 }) : ok(q));
+        await openCampus();
+        if (reason === 'FILTER_FIELD_HIDDEN') await search('合成');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusUnavailable));
+        expect(field()!.querySelector('.ant-select')).toBeNull();
+        expect(allText()).not.toContain(ui.denied);
+        expect(document.querySelector('.list-card')).not.toBeNull();
+      });
+      it.each(['CANDIDATE_ID_HIDDEN', 'FILTER_FIELD_HIDDEN'])('已选后检索 403 %s：旧选择作废', async (reason) => {
+        campusAuthor();
+        searchBy(() => Response.json({ error: { code: 'FORBIDDEN', details: { reason } } }, { status: 403 }));
+        await openCampus();
+        await fillAll('intern');
+        await chooseFull();
+        await search('合成');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusUnavailable));
+        await act(async () => primary().click());
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.required));
+        expect(writes()).toHaveLength(0);
+      });
+      it('已选甲后检索：零命中出空态、命中乙不混入甲，无姓名行不拼占位段', async () => {
+        campusAuthor();
+        searchBy((k) => pageOf(k === '乙' ? [trimmed, { id: '0', departmentName: '校招部' }] : []));
+        await openCampus();
+        await chooseFull();
+        await search('无此人');
+        await vi.waitFor(() => expect(allText()).toContain(offerForm.campusEmpty));
+        expect(campusTexts()).toEqual([]);
+        await search('乙');
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙', '校招部']));
+      });
+      it('结果未知后重开：已选甲不在候选首页时显示已选占位，不露原始 ID', async () => {
+        campusAuthor();
+        await openCampus();
+        await fillAll('intern');
+        await chooseFull();
+        vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+        await save('POST', '0', { ...bodyOf('campus_early_intern'), campusOfferId: campusId });
+        campus = () => pageOf([trimmed], 21);
+        await cancel();
+        await openCreate('校招生提前实习');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusChosen));
+        expect(field()!.textContent).not.toContain(campusId);
+      });
+      it.each([
+        ['503', () => problem(503, 'UNAVAILABLE'), offerForm.campusFailed],
+        ['网络失败', () => Promise.reject(new TypeError('offline')), offerForm.campusFailed],
+        ['401', () => problem(401, 'UNAUTHENTICATED'), ui.login],
+      ])('搜甲成功后改搜乙首页 %s：不再展示甲，可重试的恢复后只剩乙', async (_, fail, text) => {
+        campusAuthor();
+        let broken = true;
+        searchBy((k) => (k === '甲' ? pageOf([full]) : broken ? (fail() as Response) : pageOf([trimmed])));
+        await openCampus();
+        await dropdown();
+        await search('甲');
+        await vi.waitFor(() => expect(campusTexts()).toEqual([fullLabel]));
+        await search('乙');
+        await vi.waitFor(() => expect(field()!.textContent).toContain(text));
+        expect(campusTexts()).toEqual([]);
+        if (text === ui.login) return expect(field()!.textContent).not.toContain(ui.retry);
+        broken = false;
+        await press(ui.retry);
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙']));
+        await idle();
+        expect(reads().at(-1)!.searchParams.get('keyword')).toBe('乙');
+        expect(campusTexts()).toEqual(['合成校招乙']);
+      });
+      it('搜乙续页失败后鼠标重试：保留乙首页并追加第二页，不回到无关键字首页', async () => {
+        campusAuthor();
+        let broken = true;
+        const rows = [trimmed, { id: '1', name: '合成校招乙二' }, { id: '2', name: '合成校招乙三' }];
+        const ok = campus;
+        campus = (q) => {
+          if (!q.get('keyword')) return ok(q);
+          if (q.get('page') === '2') return broken ? problem(503, 'UNAVAILABLE') : pageOf(rows.slice(2), 3);
+          return pageOf(rows.slice(0, 2), 3);
+        };
+        await openCampus();
+        await dropdown();
+        await search('乙');
+        await vi.waitFor(() => expect(campusTexts()).toEqual(['合成校招乙', '合成校招乙二']));
+        await click(ui.noticeMore);
+        await vi.waitFor(() => expect(allText()).toContain(offerForm.campusFailed));
+        broken = false;
+        await press(ui.retry);
+        await idle();
+        expect(campusTexts()).toEqual(['合成校招乙', '合成校招乙二', '合成校招乙三']);
+        expect(reads().at(-1)!.searchParams.get('keyword')).toBe('乙');
+      });
+      it('候选 503：可重试提示，重新加载后恢复；空列表显示空态文案', async () => {
+        campusAuthor();
+        let fail = true;
+        campus = () =>
+          fail ? problem(503, 'UNAVAILABLE') : Response.json({ items: [], total: 0, page: 1, pageSize: 20 });
+        await openCampus();
+        await vi.waitFor(() => expect(field()!.textContent).toContain(offerForm.campusFailed));
+        expect(field()!.querySelector('.ant-select')).not.toBeNull();
+        fail = false;
+        await click(ui.retry);
+        await vi.waitFor(() => expect(field()!.textContent).not.toContain(offerForm.campusFailed));
+        await dropdown();
+        await vi.waitFor(() => expect(allText()).toContain(offerForm.campusEmpty));
+      });
     });
     it.each(['无新建操作', '入口字段不可编辑'])('%s：不显示新建入口', async (mode) => {
       writer();

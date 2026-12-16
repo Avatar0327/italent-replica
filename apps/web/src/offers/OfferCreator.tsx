@@ -10,14 +10,16 @@ import { queryCommandResult, type CommandResult } from '../foundation/forms/comm
 import { messages } from '../foundation/forms/messages.js';
 import { offerField, offerRefPaths } from './OfferEditor.js';
 import { m as refText } from '../contracts/messages.js';
+import { CampusSelect } from './campus-select.js';
 import { CandidateSelect, readCandidates } from './candidates.js';
 import { m, offerForm as t, readEnums } from './messages.js';
 import { apiRoot, errorKind, object, type OfferRow } from './model.js';
 
-/** 两个已接线的新建入口（DEC-527③）；校招生提前实习缺校招候选来源，入口暂禁用（见 F-650a2 结果【等决定】）。 */
-export type Entry = 'offer' | 'intern';
+/** 三个新建入口（DEC-527③）；校招生提前实习的校招 Offer 候选来自 F-728 接口（F-729）。 */
+export type Entry = 'offer' | 'intern' | 'campus_early_intern';
 const CREATE = `POST ${apiRoot}`;
-const titles: Record<Entry, string> = { offer: m.newOffer, intern: m.newIntern };
+// 原站两个实习入口的表单标题都是“新建实习Offer”（R2e3 截图 21、23）。
+const titles: Record<Entry, string> = { offer: m.newOffer, intern: m.newIntern, campus_early_intern: m.newIntern };
 
 /**
  * 新建门槛：对象新建操作 + 列表新建按钮 + 入口字段（后端按载荷键逐个判字段编辑权，entry 恒在载荷里）；
@@ -28,7 +30,8 @@ export function useCreateAccess(): Record<Entry, boolean> {
   const base = !!p.snapshot.objects[object]?.dataOperations.create && p.can('create', 'list');
   const ready = (type: 'intern' | null) =>
     base && ['entry', ...offerRequiredFields(type)].every((name) => p.field(name).editable);
-  return { offer: ready(null), intern: ready('intern') };
+  // 校招生提前实习与新建实习生同一准入（F-729）；候选接口另判 campusOfferId 等，拒绝时下拉处提示入口不可用。
+  return { offer: ready(null), intern: ready('intern'), campus_early_intern: ready('intern') };
 }
 
 /** handOff：打开新建前让编辑实例让位，之后编辑的迟到回查拒权只隔离原单，不整页清掉新建草稿（P2-4）。 */
@@ -90,13 +93,13 @@ function OfferCreator({ entry, close, deny, hold, failed, notice }: Props & { no
   useEffect(() => hold(command), [command]);
   // 类型与来源只在普通入口：实习入口类型固定为实习，来源按后端默认“新增人员”。
   const radios = (['offerType', 'source'] as const).filter((name) => entry === 'offer' && p.field(name).editable);
-  const names = [...radios, ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
+  const names = [...campusOf(entry), ...radios, ...OFFER_FIELDS.filter((name) => p.field(name).editable)];
   // 社招与校招同一必填集合（OF-R1），普通入口未选类型时后端按社招判，前端同口径取严。
-  const required: readonly string[] = offerRequiredFields(entry === 'offer' ? null : 'intern');
+  const required: readonly string[] = [...campusOf(entry), ...offerRequiredFields(entry === 'offer' ? null : 'intern')];
   // 草稿来自回查确认失败 / 未执行的命令时才核部门（按命令判断，P2-3(c)）。
   const inScope = departmentCheck(api, deny, () => failed.has(cmd.form.peek()?.command?.id ?? ''));
   const fields = names.map((name) => {
-    const base = name === 'offerType' || name === 'source' ? radioField(name) : offerField(name);
+    const base = specialField(name) ?? offerField(name);
     const path = offerRefPaths[name];
     const control = path ? <CandidateSelect path={path} ariaLabel={base.label} deny={deny} /> : base.control;
     const rules = [
@@ -182,6 +185,19 @@ function departmentCheck(api: ReturnType<typeof useApiClient>, deny: () => void,
       if (!rows.some((row) => String(row.id) === id)) throw new Error(t.departmentGone);
     },
   };
+}
+
+// 校招生提前实习在表单顶部多一项必填“校招Offer”（R2e3 截图 23）。
+const campusOf = (entry: Entry) => (entry === 'campus_early_intern' ? ['campusOfferId'] : []);
+const campusField = {
+  name: 'campusOfferId',
+  label: t.campusOffer,
+  control: <CampusSelect />,
+  access: { visible: true, editable: true },
+};
+function specialField(name: string) {
+  if (name === 'campusOfferId') return campusField;
+  return name === 'offerType' || name === 'source' ? radioField(name) : undefined;
 }
 
 function radioField(name: 'offerType' | 'source') {

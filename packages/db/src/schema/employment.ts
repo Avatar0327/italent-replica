@@ -716,6 +716,33 @@ export const employmentTimeline = pgTable(
   ],
 );
 
+/**
+ * F-648 第 8 轮（DEC-1143②）：直线经理关系的生效区间（派生表，迁移 0261 的触发器维护，业务代码只读）。
+ * 每条时间轴上非空的任职一行：direct_manager_id 是该任职当前生效的直线经理（最新一版记录快照，没有快照取任职记录本身），
+ * [start_date, until_date) 是该任职在时间轴上的有效区间（无上界为 infinity）；没有直线经理的任职不建行。
+ * 负责人身份判定按 until_date > asOf 取候选，已改挂给别人或已结束的任职不进候选；候选仍回时间轴、任职与快照核对。
+ */
+export const employmentManagerSpans = pgTable(
+  'employment_manager_spans',
+  {
+    tenantId: tenantId(),
+    recordId: uuid('record_id').notNull(),
+    directManagerId: uuid('direct_manager_id').notNull(),
+    startDate: day('start_date').notNull(),
+    untilDate: day('until_date').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.recordId] }),
+    foreignKey({
+      name: 'employment_manager_spans_timeline_fk',
+      columns: [t.tenantId, t.recordId],
+      foreignColumns: [employmentTimeline.tenantId, employmentTimeline.recordId],
+    }).onDelete('cascade'),
+    index('employment_manager_spans_manager').on(t.tenantId, t.directManagerId, t.untilDate),
+    check('employment_manager_spans_dates', sql`${t.untilDate} > ${t.startDate}`),
+  ],
+);
+
 export const employmentOutbox = pgTable(
   'employment_outbox',
   {

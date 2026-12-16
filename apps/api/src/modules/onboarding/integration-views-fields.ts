@@ -3,13 +3,15 @@
  * 复用融入对象现有的字段权限编码，不新增授权项；响应一律走显式白名单，原始 JSON（方案快照、行）不整体放行：
  * - 业务字段：映射到字段编码，无该编码则省略；
  * - 固定结构键（值为 null）：只表达形状与次序（尝试序号、阶段 / 任务的嵌套），不含业务取值，随计划可见性一并返回；
- * - 无授权编码的配置值（值为 false：提醒天数、任务分类、来源等）：只在角色未做字段限制时返回，受限身份一律省略；
- * - 阶段名称、阶段键走 name 字段权，原任务引用、快照内的阶段 / 任务标识走 id 字段权，历史的起止时间走 startOn / completedAt（第 3 轮 P2-3）；
+ * - 任务配置单独核任职设置权，不能用融入对象全字段代替。发起来源（false）仍只在融入字段不受限时返回；
+ * - 阶段名称和阶段键（含快照阶段 id）走 name，原任务引用和快照任务 id 走 id，历史起止时间走 startOn / completedAt；
  * - 白名单以外的键（方案范围、优先级、失败通知人、条件等管理字段）一律不输出。
  * 筛选、视图、汇总同样先看字段权：用到未授权字段判断的请求在查询前拒绝，不靠事后裁剪响应来掩盖统计。
  */
 import { AppError } from '../../errors.js';
 import { projectEmployeeDisplay } from '../employment/employees.js';
+import { POOL_FIELDS } from './integration-pool-access.js';
+import { SCHEME_FIELDS } from './integration-schemes-access.js';
 import type { ViewName } from './integration-views.js';
 
 /** 字段编码集合；undefined 表示该角色未做字段限制。 */
@@ -20,10 +22,14 @@ type Json = Record<string, unknown>;
 const allowed = (viewable: Viewable, code: string | null | false) =>
   code === null || viewable === undefined || (code !== false && viewable.has(code));
 
-function pick(row: Json, spec: Spec, viewable: Viewable): Json {
+const [scheme] = SCHEME_FIELDS;
+const [pool] = POOL_FIELDS;
+
+function pick(row: Json, spec: Spec, viewable: Viewable, settings?: ReadonlySet<string>): Json {
   const out: Json = {};
   for (const [key, code] of Object.entries(spec)) {
-    if (key in row && allowed(viewable, code)) out[key] = row[key];
+    const visible = code === scheme || code === pool ? settings?.has(code) : allowed(viewable, code);
+    if (key in row && visible) out[key] = row[key];
   }
   return out;
 }
@@ -38,12 +44,9 @@ const PLAN_ROW: Spec = {
   startOn: 'startOn',
   completedAt: 'completedAt',
 };
-const TASK_ROW: Spec = {
+const TASK_FIELDS: Spec = {
   id: 'id',
   revision: 'revision',
-  planId: 'id',
-  cycleId: 'cycleId',
-  schemeId: 'schemeId',
   name: 'name',
   description: 'description',
   status: 'status',
@@ -51,6 +54,7 @@ const TASK_ROW: Spec = {
   dueOn: 'dueOn',
   completedAt: 'completedAt',
 };
+const TASK_ROW: Spec = { ...TASK_FIELDS, planId: 'id', cycleId: 'cycleId', schemeId: 'schemeId' };
 const NOT_STARTED_ROW: Spec = { cycleId: 'cycleId', startOn: 'startOn' };
 const VIEW_ROWS: Record<ViewName, Spec> = {
   initiated: PLAN_ROW,
@@ -64,18 +68,11 @@ const VIEW_ROWS: Record<ViewName, Spec> = {
 const STAGE_FIELD = 'name';
 const PLAN_HEAD: Spec = { ...PLAN_ROW, attempt: null, origin: false };
 const PLAN_TASK: Spec = {
-  id: 'id',
-  revision: 'revision',
-  name: 'name',
-  description: 'description',
-  status: 'status',
-  startOn: 'startOn',
-  dueOn: 'dueOn',
-  completedAt: 'completedAt',
+  ...TASK_FIELDS,
   stageKey: STAGE_FIELD,
   stageName: STAGE_FIELD,
-  category: false,
-  reminderDays: false,
+  category: pool,
+  reminderDays: scheme,
   carriedFromTaskId: 'id',
 };
 const PLAN_HISTORY: Spec = {
@@ -86,13 +83,13 @@ const PLAN_HISTORY: Spec = {
   startedAt: 'startOn',
   endedAt: 'completedAt',
 };
-const SNAPSHOT: Spec = { name: 'name', description: 'description', reminder: false };
-const SNAPSHOT_STAGE: Spec = { id: 'id', name: 'name', start: 'startOn', due: 'dueOn' };
+const SNAPSHOT: Spec = { name: 'name', description: 'description', reminder: scheme };
+const SNAPSHOT_STAGE: Spec = { id: STAGE_FIELD, name: STAGE_FIELD, start: 'startOn', due: 'dueOn' };
 const SNAPSHOT_TASK: Spec = {
   id: 'id',
-  poolTaskId: false,
-  employeeVisible: false,
-  reminder: false,
+  poolTaskId: scheme,
+  employeeVisible: scheme,
+  reminder: scheme,
   start: 'startOn',
   due: 'dueOn',
   assignee: 'assignees',
@@ -101,12 +98,12 @@ const SNAPSHOT_TASK: Spec = {
 const list = (value: unknown): Json[] => (Array.isArray(value) ? (value as Json[]) : []);
 
 /** 冻结的方案快照只输出任务相关字段：阶段与任务按结构键保留，管理字段不在白名单内。 */
-function projectSnapshot(snapshot: Json, viewable: Viewable): Json {
+function projectSnapshot(snapshot: Json, viewable: Viewable, settings: ReadonlySet<string>): Json {
   const stages = list(snapshot.stages).map((stage) => ({
     ...pick(stage, SNAPSHOT_STAGE, viewable),
-    tasks: list(stage.tasks).map((task) => pick(task, SNAPSHOT_TASK, viewable)),
+    tasks: list(stage.tasks).map((task) => pick(task, SNAPSHOT_TASK, viewable, settings)),
   }));
-  return { ...pick(snapshot, SNAPSHOT, viewable), stages };
+  return { ...pick(snapshot, SNAPSHOT, viewable, settings), stages };
 }
 
 export interface ViewRow extends Json {
@@ -127,12 +124,12 @@ export interface PlanDetail extends Json {
   readonly history: Json[];
 }
 
-export function projectPlanDetail(detail: PlanDetail, viewable: Viewable): Json {
+export function projectPlanDetail(detail: PlanDetail, viewable: Viewable, settings: ReadonlySet<string>): Json {
   const { snapshot, tasks, history, ...head } = detail;
   return {
     ...pick(head, PLAN_HEAD, viewable),
-    snapshot: projectSnapshot(snapshot, viewable),
-    tasks: tasks.map((task) => pick(task, PLAN_TASK, viewable)),
+    snapshot: projectSnapshot(snapshot, viewable, settings),
+    tasks: tasks.map((task) => pick(task, PLAN_TASK, viewable, settings)),
     history: history.map((item) => pick(item, PLAN_HISTORY, viewable)),
   };
 }
