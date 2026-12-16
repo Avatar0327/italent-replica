@@ -71,12 +71,7 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
   expect(snapshot.apps.find(({ app }) => app === 'staff')?.entryObjects).toEqual([HR_MOVEMENT_OBJECT]);
 
   const candidates = '/api/tenant/analytics/organization-candidates?object=HrMovement&asOf=' + today;
-  expect(await json(await get(candidates))).toMatchObject({
-    items: expect.arrayContaining([
-      { id: child.id, name: child.name, parentId: parent.id, enabled: true },
-      { id: outside.id, name: outside.name, parentId: tenant, enabled: true },
-    ]),
-  });
+  expect(await json(await get(candidates))).toEqual({ items: [] });
   for (const path of [candidates, MOVEMENT_BASE, MOVEMENT_BASE + '/components/6.28?group=2026-02']) {
     expect((await api.request('GET', path, { ...who, user: denied.id })).status).toBe(403);
   }
@@ -91,7 +86,7 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
   };
   const overview = async (departmentId: string) =>
     json<Board>(await get(MOVEMENT_BASE + '?' + new URLSearchParams({ asOf: today, departmentId })));
-  expect((await overview(parent.id)).hasDataPermission).toBe(false);
+  expect(await json(await get(MOVEMENT_BASE))).toMatchObject({ hasDataPermission: false });
   await json(
     await api.request('PUT', `/api/tenant/permission/scopes/${reader.id}/TenantBase`, {
       ...asAdmin,
@@ -116,7 +111,11 @@ it('AC-FE-R2f-01/04/11 单授 B50 真实入口、候选与数据范围、月份�
     closing: 0,
     count: 1,
   });
-  expect(groups('6.26', await overview(outside.id)).every(({ count }) => count === 0)).toBe(true);
+  const tree = await json<{ items: { id: string }[] }>(await get(candidates));
+  expect(tree.items.map(({ id }) => id).sort()).toEqual(
+    [tenant, parent.id, child.id, internDept.id, formalDept.id].sort(),
+  );
+  expect((await get(`${MOVEMENT_BASE}?departmentId=${outside.id}`)).status).toBe(403);
   // F-544（DEC-962）：6.32 只计范围内正式员工，实习生 10/1 入职 10/20 离职不计（规格 35 第 148 行）
   const movement632 = async (departmentId: string) =>
     (await overview(departmentId)).components.find(({ code }) => code === '6.32');

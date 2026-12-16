@@ -41,7 +41,7 @@ const MODULE_OBJECTS = 'packages/domain/src/permission/module-actions.ts#MODULE_
 const CANDIDATE_GATE: Evidence = {
   role: 'call',
   unit: `${ROUTES}#loadBoardPeople`,
-  anchor: 'await requireStructureCandidates(tx, deps, base, asOf, query.conditions)',
+  anchor: 'await requireStructureCandidates(tx, deps, base, asOf, query.conditions, scope)',
 };
 
 /** F-608 §5.1：限制性条件须经过候选对象授权。看板查看权与统计范围各自独立。 */

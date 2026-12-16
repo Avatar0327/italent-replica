@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:personnel.ts
 /** DEC-456 L2：仅用于缺失筛选契约的合成样例，不混入后端员工列表或档案。 */
 export const filterExamples = [
   { id: 'sample-a', name: '合成样例甲', gender: '女', department: '示例研发部', company: '示例公司甲' },

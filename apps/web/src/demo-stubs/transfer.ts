@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:transfer.ts
 export interface TransferListRow {
   id: string;
   name: string;

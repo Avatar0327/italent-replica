@@ -108,6 +108,7 @@ describe('守卫：带 tenant_id 的表必须启用并强制 RLS', () => {
       users: '全局身份，一人可属多租户',
       system_settings: '系统级预置，租户只读',
       platform_meta: '平台元数据（M0）',
+      platform_job_failure_counts: '尚未取得租户列表的平台扫描连续失败次数，不含租户任务',
       platform_audit_events: '平台命令审计（全部平台命令，含所涉租户标记），只追加',
       platform_command_ledger: '平台写命令幂等台账',
       platform_command_failures: '平台命令失败审计（R1-T16，DEC-199），平台层受限通道，只追加',

@@ -16,6 +16,7 @@ import { ENTRY_STATUS, tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
+import { monitoredSlot, type JobMonitor } from './slot-monitor.js';
 import { drainExitHandoverRetries } from './exit-handover-retry.js';
 import { readAccountSettings, saveTask, type AccountTask } from './exit-account-store.js';
 import { rowsOf } from './record-store.js';
@@ -308,6 +309,7 @@ export function startExitAccountScheduler(
     clock: () => Date;
     onError: (error: unknown) => void;
     intervalMs: number;
+    monitor?: JobMonitor;
   },
 ) {
   let running: Promise<void> | null = null;
@@ -315,15 +317,15 @@ export function startExitAccountScheduler(
     () => {
       if (running) return;
       const now = options.clock();
-      running = (async () => {
+      running = monitoredSlot(db, options.monitor, 'employment.exit-account', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
           try {
             await drainExitAccounts(db, tenant.id, now);
           } catch (error) {
-            options.onError(error);
+            fail(error, tenant.id);
           }
         }
-      })()
+      })
         .catch(options.onError)
         .finally(() => {
           running = null;

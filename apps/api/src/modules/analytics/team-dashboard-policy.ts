@@ -1,7 +1,7 @@
 /**
  * 团队人事看板（35 §2.1b、AC-HA-06，DEC-763③）的 F-039 声明。没有授权对象：这是 DEC-415 的例外，对部门负责人 / 直线经理开放，
  * 实现方式是“接口按调用者算范围”（team-dashboard.ts teamVisibility：本人 + 负责部门 + 汇报链），所以登记为 own——
- * 数据按当前用户定位，不判对象查看权，也不读角色数据范围。响应只含固定键的计数、分组与范围内的人员 ID。
+ * 数据按当前用户定位，不读角色数据范围。部门候选沿用同一谓词，额外投影不可选的祖先路径（DEC-1161）。
  */
 import { defineTable } from '../../route-policy/index.js';
 import { fixed, own } from '../../route-policy/presets.js';
@@ -22,6 +22,10 @@ const DETAIL_KEYS = [
 ];
 
 export const TEAM_DASHBOARD_POLICIES = defineTable('team-dashboard', {
+  [`GET ${TEAM_DASHBOARD_BASE}/organization-candidates`]: own({
+    predicate: SCOPE,
+    fields: fixed(['items', 'parents'], 'DEC-1161：团队部门和不可选祖先路径'),
+  }),
   [`GET ${TEAM_DASHBOARD_BASE}`]: own({
     predicate: SCOPE,
     fields: fixed(

@@ -80,6 +80,7 @@ export const m = {
   save: '保存',
   cancel: '取消',
   revoke: '撤销',
+  revokeAdmin: (name: string, role: string) => `确认撤销${name}的${role}身份？`,
   revokeTitle: '撤销此身份？该用户的共享数据范围会保留。',
   required: '请填写此项',
   invalid: '请检查必填项及格式',

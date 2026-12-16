@@ -5,6 +5,7 @@ import {
   runIntegrationReceiptSlot,
 } from '../onboarding/integration-process-receipts.js';
 import { runPreparationSlot } from '../onboarding/preparation-remind.js';
+import { isResultFailure } from '../onboarding/tenant-tag.js';
 import { runIntegrationOpeningSlot } from '../onboarding/integration-task-scheduler.js';
 import { runMaterialReminderSlot } from '../onboarding/material-work-reminders.js';
 import { runWelcomeLetterSlot } from '../onboarding/welcome-jobs.js';
@@ -34,7 +35,7 @@ import {
   withTenant,
 } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
-import { AppError } from '../../errors.js';
+import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { activateDueBusinesses } from './activation-service.js';
 import { activeTenants, type TenantRow } from './active-tenants.js';
@@ -43,6 +44,8 @@ import { runAutoRegularizationSlot } from './auto-regularization-scheduler.js';
 import { runRetirementSlot } from './retirement-scheduler.js';
 import { runOrgAdjustmentSlot } from '../org-adjustment/execution-runner.js';
 import { EmploymentError } from './errors.js';
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor, type SlotOutcome } from './slot-monitor.js';
 import { dueLinkageEmployees, runDuePartTimeLinkage } from './part-time/linkage.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
@@ -107,10 +110,14 @@ export async function runEmploymentActivations(
   const now = (options.clock ?? (() => new Date()))();
   const runs: EmploymentActivationRun[] = [];
   for await (const tenant of activeTenants(db, normalized.tenantId)) {
-    const run = await sweepTenant(db, meta, tenant, now, normalized);
-    await drainExitAccounts(db, tenant.id, now);
-    // R2-T09a：职责转交菜单指定日期到期执行（F-408④）；在任职生效之后，离职当天生效的人先落地再转交
-    runs.push({ ...run, dutyTransfer: await dueDutyTransfers(db, tenant, now, meta.commandId) });
+    try {
+      const run = await sweepTenant(db, meta, tenant, now, normalized);
+      await drainExitAccounts(db, tenant.id, now);
+      // R2-T09a：职责转交菜单指定日期到期执行（F-408④）；在任职生效之后，离职当天生效的人先落地再转交
+      runs.push({ ...run, dutyTransfer: await dueDutyTransfers(db, tenant, now, meta.commandId) });
+    } catch (error) {
+      throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
+    }
   }
   const result: EmploymentActivationRunResult = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
@@ -275,25 +282,29 @@ export function startEmploymentActivationScheduler(
     readonly clock?: () => Date;
     readonly onError?: (error: unknown) => void;
     readonly integrationAuthorize?: Authorizer;
+    readonly monitor?: JobMonitor;
+    /** 测试替身：替换定时生效入口。 */
+    readonly run?: typeof runEmploymentActivations;
   } = {},
 ): EmploymentActivationScheduler {
   const intervalMs = options.intervalMs ?? 5 * 60_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('定时生效间隔须为不小于 1000 的毫秒数');
   const clock = options.clock ?? (() => new Date());
-  const onError = options.onError ?? ((error: unknown) => console.error('定时生效运行失败', error));
+  const onError = options.onError ?? logErrorCode;
+  const monitor = options.monitor ?? createJobFailureMonitor(db);
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
     const slot = Math.floor(clock().getTime() / intervalMs) * intervalMs;
-    running = runSlot(db, slot, clock, onError, options.integrationAuthorize)
+    running = runSlot(db, slot, { clock, onError, monitor, run: options.run }, options.integrationAuthorize)
       .catch(onError)
       .finally(() => {
         running = null;
       });
   };
-  const accounts = startExitAccountScheduler(db, { clock, onError, intervalMs });
-  const imports = startExitImportScheduler(db, { clock, onError, intervalMs });
+  const accounts = startExitAccountScheduler(db, { clock, onError, intervalMs, monitor });
+  const imports = startExitImportScheduler(db, { clock, onError, intervalMs, monitor });
   const timer = setInterval(tick, intervalMs);
   tick();
   return {
@@ -306,43 +317,70 @@ export function startEmploymentActivationScheduler(
   };
 }
 
-async function runSlot(
-  db: Db,
-  slot: number,
-  clock: () => Date,
-  onError: (error: unknown) => void,
-  integrationAuthorize?: Authorizer,
-): Promise<void> {
-  const report = (run: EmploymentActivationRun | undefined) => {
-    // 非业务错误不记失败、下一轮重试；这里只上报，便于运维发现持续出错的员工。
-    if (run?.errors.length) onError(new Error(`定时生效部分员工未处理：${JSON.stringify(run)}`));
-  };
-  const first = await runEmploymentActivations(db, { actorUserId: null, commandId: `emp-act:${slot}` }, {}, { clock });
-  for (const run of first.runs) {
-    report(run);
-    let cursor = run.nextCursor;
-    while (cursor) {
-      const meta = { actorUserId: null, commandId: `emp-act:${slot}:${cursor}` };
-      const next = await runEmploymentActivations(db, meta, { tenantId: run.tenantId, cursor }, { clock });
-      report(next.runs[0]);
-      cursor = next.runs[0]?.nextCursor ?? null;
-    }
-  }
+interface SlotDeps {
+  readonly clock: () => Date;
+  readonly onError: (error: unknown) => void;
+  readonly monitor: JobMonitor;
+  readonly run?: typeof runEmploymentActivations;
+}
+
+async function runSlot(db: Db, slot: number, deps: SlotDeps, integrationAuthorize?: Authorizer): Promise<void> {
+  const { clock, onError, monitor } = deps;
+  const activate = deps.run ?? runEmploymentActivations;
+  // 失败上报按租户逐个来：只取 run.errors / 职责转交错误里的错误码，不把整份结果（含员工 ID）写进错误消息。
+  await monitoredSlot(
+    db,
+    monitor,
+    'employment.activation',
+    onError,
+    async (fail) => {
+      const report = (run: EmploymentActivationRun | undefined) => {
+        const first = run?.errors[0] ?? run?.dutyTransfer?.errors[0];
+        if (run && first) fail(codedError(first.code), run.tenantId);
+      };
+      const first = await activate(db, { actorUserId: null, commandId: `emp-act:${slot}` }, {}, { clock });
+      // 先把首次返回里全部租户的结果上报，再逐租户翻页：某租户续页抛错时，其他租户已产生的失败不能漏报
+      for (const run of first.runs) report(run);
+      for (const run of first.runs) {
+        let cursor = run.nextCursor;
+        while (cursor) {
+          const meta = { actorUserId: null, commandId: `emp-act:${slot}:${cursor}` };
+          const next = await activate(db, meta, { tenantId: run.tenantId, cursor }, { clock }).catch(
+            (error: unknown) => {
+              throw tagTenant(error, run.tenantId); // 续页中途失败也归到这个租户
+            },
+          );
+          report(next.runs[0]);
+          cursor = next.runs[0]?.nextCursor ?? null;
+        }
+      }
+    },
+    slot,
+  );
   // BE-15a（DEC-539①）：自动转正的每日批次挂在同一定时器上，落地之后再发起；各租户按本地时点自行判断当天是否已跑
-  await runAutoRegularizationSlot(db, slot, clock, onError);
+  await runAutoRegularizationSlot(db, slot, clock, onError, { monitor });
   // BE-15b2（DEC-539①）：自动发起考核的每日批次接在自动转正之后（先转正，再按入职天数发起考核）
-  await runAutoAssessmentSlot(db, slot, clock, onError);
+  await runAutoAssessmentSlot(db, slot, clock, onError, { monitor });
   // BE-5c2（R2-T04 §9.2）：预计退休日期 / 弹性范围的每日批次，预计日期先于弹性范围
-  await runRetirementSlot(db, slot, clock, onError);
+  await runRetirementSlot(db, slot, clock, onError, { monitor });
   // BE-11a（R2-T08 §7.2）：已排期的组织调整按租户串行执行，同一定时器、同一时间槽
-  await runOrgAdjustmentSlot(db, clock, onError);
-  await runCollectionCreationSlot(db, clock, onError);
+  await runOrgAdjustmentSlot(db, clock, onError, {}, { monitor, slot });
+  // DEC-1294：onboarding 的七个槽各用固定任务名经 monitoredSlot 上报，租户归属由各槽自己用 tagTenant 标记
+  // 带上时间槽号：同槽多个实例的重复失败只登记一次（DEC-1300）。作业结果失败只给监控，不走原 onError
+  const quiet = (error: unknown) => void (isResultFailure(error) || onError(error));
+  const watched = (job: string, body: (fail: (error: unknown) => void) => Promise<SlotOutcome>) =>
+    monitoredSlot(db, monitor, job, quiet, async (fail) => body(fail), slot);
+  await watched('onboarding.collection-creation', (fail) => runCollectionCreationSlot(db, clock, fail, fail));
   // BE-16 16a-7（R2-T01 §8）：欢迎信作业，接在采集创建之后
-  await runWelcomeLetterSlot(db, clock, onError);
+  await watched('onboarding.welcome-letter', (fail) => runWelcomeLetterSlot(db, clock, fail));
   // BE-16 16a-3b2（R2-T01 §8）：准备事项定时发起与自动催办，接在欢迎信之后
-  await runPreparationSlot(db, clock, onError);
-  await runIntegrationOpeningSlot(db, clock, onError);
-  await runIntegrationReceiptSlot(db, clock, onError, integrationAuthorize);
-  await runIntegrationProcessReceiptSlot(db, clock, onError, integrationAuthorize);
-  await runMaterialReminderSlot(db, clock, onError);
+  await watched('onboarding.preparation', (fail) => runPreparationSlot(db, clock, fail, fail));
+  await watched('onboarding.integration-opening', (fail) => runIntegrationOpeningSlot(db, clock, fail));
+  await watched('onboarding.integration-receipt', (fail) =>
+    runIntegrationReceiptSlot(db, clock, fail, integrationAuthorize),
+  );
+  await watched('onboarding.integration-process-receipt', (fail) =>
+    runIntegrationProcessReceiptSlot(db, clock, fail, integrationAuthorize),
+  );
+  await watched('onboarding.material-reminder', (fail) => runMaterialReminderSlot(db, clock, fail));
 }
