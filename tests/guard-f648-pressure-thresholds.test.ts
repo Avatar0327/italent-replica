@@ -20,4 +20,9 @@ it('DEC-1220／DEC-1224：压力监测以固定的 8 页差值和 256 页单路�
   expect(() => assertWarmedBudget('新场景', [356, 300], warmed, 100)).not.toThrow();
   expect(() => assertWarmedBudget('新场景', [357, 300], warmed, 100)).toThrow('首读单路总页数');
   expect(() => assertWarmedBudget('新场景', [300], [{ enabled: 356, disabled: 347 }], 100)).toThrow('两路之差');
+  expect(() => assertWarmedBudget('新场景', [300, 357], warmed, 100)).toThrow('首读单路总页数');
+  expect(() => assertWarmedBudget('新场景', [300], [...warmed, { enabled: 356, disabled: 347 }], 100)).toThrow(
+    '两路之差',
+  );
+  expect(() => assertWarmedBudget('新场景', [300], [{ enabled: 357, disabled: 357 }], 100)).toThrow('单路总页数');
 });
