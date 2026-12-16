@@ -62,6 +62,7 @@ afterEach(async () => {
   localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, 'locks');
 });
 
 const text = (node: Element | null | undefined) => (node?.textContent ?? '').replace(/\s/g, '');
@@ -290,4 +291,62 @@ it('AC-FE-F737 回查带 items、目标与所选部分重叠（批量或单个�
   const rows = [...document.querySelectorAll(`${dialog} tr.ant-table-row`)].map(text);
   expect(rows).toEqual([`合成新人2${m.start.failed('X')}`, '合成新人1发起成功']);
   expect(posts(sent)).toHaveLength(1);
+});
+
+/** r2：两个不重叠的批次先后发起、都结果未知（各一条恢复记录）；刷新后列表已空，返回两条命令 ID。 */
+async function twoLost(session: Session, replies: Record<string, Reply[]>, sent: Sent[]) {
+  replies['/plans/start-batch'] = [refusal(503), refusal(503)];
+  for (const n of [1, 2]) {
+    list(replies, row(n));
+    await boot(session, replies, sent, '/integration?view=not-started');
+    await act(async () => host.querySelector<HTMLElement>('tr.ant-table-row input[type="checkbox"]')!.click());
+    await press('批量发起融入计划');
+    await click(dialog, '确定');
+  }
+  list(replies);
+  await boot(session, replies, sent, '/integration?view=not-started');
+  return posts(sent).map((post) => post.key!);
+}
+const active = (...ns: number[]) => ns.map((n) => ({ id: uuid(n), status: 'active', revision: 1 }));
+it('AC-FE-F737 两条待确认批次各有入口：首批一直 404 不挡次批，次批按原命令单独落定', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], {} as Record<string, Reply[]>];
+  const [first, second] = await twoLost(session, replies, sent);
+  expect(text(document.body)).toContain('有2条发起融入计划的结果待确认');
+  expect([buttons('', '查看1').length, buttons('', '查看2').length]).toEqual([1, 1]);
+  replies[`/api/tenant/commands/${first}/result`] = [refusal(404), refusal(404)];
+  replies[`/api/tenant/commands/${second}/result`] = [result(second!, { items: active(2) })];
+  await press('查看1');
+  await click(dialog, kernel.query);
+  expect(text(document.querySelector(dialog))).toContain(kernel.resultPending);
+  await click(dialog, '关闭');
+  await press('查看2');
+  await click(dialog, kernel.query);
+  expect(text(document.querySelector(dialog))).toContain(`${m.start.started}1人`);
+  await click(dialog, '关闭');
+  expect(text(document.body)).toContain('有1条发起融入计划的结果待确认');
+  await press('查看');
+  await click(dialog, kernel.query);
+  expect(buttons(dialog, kernel.query)).toHaveLength(1);
+  const asked = sent.filter((each) => each.path.endsWith('/result')).map((each) => each.path);
+  expect(asked).toEqual([first, second, first].map((key) => `/api/tenant/commands/${key}/result`));
+  expect(posts(sent)).toHaveLength(2);
+});
+it('AC-FE-F737 待确认命令落定后删记录在 Web Lock 排队：关窗期间入口不回弹，删完后也不再计入', async () => {
+  const [session, sent, replies] = [user(), [] as Sent[], startReplies()];
+  const key = await batchLost(session, replies, sent);
+  list(replies);
+  await boot(session, replies, sent, '/integration?view=not-started');
+  let release = () => {};
+  const queued = new Promise<void>((resolve) => (release = resolve));
+  // 同源别页占着锁：删记录排队，回查结果已在内存落定。
+  const request = async (_name: string, _options: object, run: () => unknown) => (await queued, run());
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+  replies[`/api/tenant/commands/${key}/result`] = [result(key, { items: active(1, 2) })];
+  await press('查看');
+  await click(dialog, kernel.query);
+  expect(text(document.body)).not.toContain('结果待确认');
+  await click(dialog, '关闭');
+  expect([text(document.body).includes('结果待确认'), !!localStorage.getItem(pendingKey)]).toEqual([false, true]);
+  await act(async () => release());
+  expect([text(document.body).includes('结果待确认'), localStorage.getItem(pendingKey)]).toEqual([false, null]);
 });
