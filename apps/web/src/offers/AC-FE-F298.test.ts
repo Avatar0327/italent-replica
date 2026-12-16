@@ -952,6 +952,44 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await vi.waitFor(() => expect(writes()).toHaveLength(3));
       expect(orgReads()).toHaveLength(base + 2);
     });
+    // r1 P2-1：再次点选当前已选部门（值不变、无 onChange）也算重选，作废缓存，保存时重读。
+    async function reselect() {
+      const item = document.querySelector('.form-overlay label[for="departmentId"]')!.closest('.ant-form-item')!;
+      await act(async () =>
+        item.querySelector('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+      );
+      const current = document.querySelector<HTMLElement>('.ant-select-item-option-selected')!;
+      expect(current.textContent).toBe('合成部门');
+      await act(async () => current.click());
+    }
+    const gone = 'd0000000-0000-4000-8000-000000000737';
+    it('F-736 r1 部门有效→失效后再点选当前部门：保存重读，提示失效，不发 POST', async () => {
+      const base = await failedWith();
+      await fill('name', '');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 1));
+      departments = [{ id: gone, name: '合成部门乙' }];
+      await reselect();
+      await fill('name', '合成改名');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
+      expect(orgReads()).toHaveLength(base + 2);
+      expect(writes()).toHaveLength(1);
+    });
+    it('F-736 r1 部门失效→恢复有效后再点选当前部门：保存重读，按原部门提交', async () => {
+      const base = await failedWith();
+      const valid = departments;
+      departments = [{ id: gone, name: '合成部门乙' }];
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
+      expect(orgReads()).toHaveLength(base + 1);
+      departments = valid;
+      await reselect();
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      expect(orgReads()).toHaveLength(base + 2);
+      expect(JSON.parse(String(writes()[1]![1]!.body))).toMatchObject({ name, departmentId });
+    });
     it('新建回查挂起时关闭，再编辑另一单：原新建回查确认 403 不清编辑草稿', async () => {
       author();
       await render();

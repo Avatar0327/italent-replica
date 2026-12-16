@@ -97,11 +97,11 @@ function OfferCreator({ entry, close, deny, hold, failed, notice }: Props & { no
   // 社招与校招同一必填集合（OF-R1），普通入口未选类型时后端按社招判，前端同口径取严。
   const required: readonly string[] = [...campusOf(entry), ...offerRequiredFields(entry === 'offer' ? null : 'intern')];
   // 草稿来自回查确认失败 / 未执行的命令时才核部门（按命令判断，P2-3(c)）；读取结果按命令缓存（F-736）。
-  const inScope = useDepartmentCheck(deny, failed, () => cmd.form.peek()?.command?.id ?? '');
+  const [inScope, picker] = useDepartmentCheck(deny, failed, () => cmd.form.peek()?.command?.id ?? '');
   const fields = names.map((name) => {
     const base = specialField(name) ?? offerField(name);
     const path = offerRefPaths[name];
-    const control = path ? <CandidateSelect path={path} ariaLabel={base.label} deny={deny} /> : base.control;
+    const control = path ? <CandidateSelect path={path} {...picker(name, base.label)} /> : base.control;
     const rules = [
       ...(required.includes(name) ? [{ required: true, message: t.required }] : []),
       ...(name === 'departmentId' ? [inScope] : []),
@@ -186,13 +186,20 @@ function useDepartmentCheck(deny: () => void, failed: Set<string>, command: () =
       throw e;
     });
   };
+  // 清空或再次点选当前部门都作废（F-736 r1）：之后的核验重读，不借重选前的结果。
   const forget = () => void (checked.current = undefined);
-  return departmentCheck(deny, () => failed.has(command()), read, forget);
+  // 候选下拉的公共属性；只有部门下拉接“再次点选当前项”通知。
+  const picker = (name: string, ariaLabel: string) => ({
+    ariaLabel,
+    deny,
+    onReselect: name === 'departmentId' ? forget : undefined,
+  });
+  return [departmentCheck(deny, () => failed.has(command()), read, forget), picker] as const;
 }
 /**
  * 下拉会把已移出候选的旧部门补成可选项，保存前按与下拉同一读法核对它仍在候选里；
  * 五页全满按读不全拦下（同 RefSelect），读取 403 走统一拒权出口。
- * read 按“命令 + 部门”只留最近一份：同一命令重复核验不重读；换命令、重选部门（含清空或改回原部门）必然重读（F-736）。
+ * read 按“命令 + 部门”只留最近一份：同一命令重复核验不重读；换命令、重选部门（含清空、改回原部门、再点当前部门）必然重读（F-736）。
  */
 function departmentCheck(deny: () => void, recheck: () => boolean, read: Read, forget: () => void) {
   return {
