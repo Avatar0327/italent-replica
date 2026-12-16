@@ -599,7 +599,7 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       const w = await world(`locked-${name}`);
       return { name, w, ...(await mutexCase(w)), ...(await stageKit(w)) };
     };
-    const made = [await make('bare'), await make('hidden')];
+    const made = await Promise.all((['bare', 'hidden'] as const).map((name) => make(name))); // 两套世界并行建（F-644 r2）
     const t0 = performance.now();
     /** 每侧自己的业务时钟（起点为本世界业务时刻）随真实时间推进：失败审计时间与响应时刻在同一时钟下比较（第 11 轮审查 P2-3）。 */
     const sides = made.map((side) => {
@@ -764,10 +764,11 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       Run['name'],
       Record<(typeof modes)[number][0], number[]>
     >;
-    // 每个模式每侧 3 次，两侧先后轮换、逐对交错：无原单样本与命中样本处在同一时段，不再全排在命中提交之前
-    for (const [mode, holdMs] of modes)
+    // 每个模式每侧 3 次，两侧先后轮换、逐对交错（先测哪一侧还随档位错开，全程两侧各占一半先手）：无原单样本与命中样本处在
+    // 同一时段，不再全排在命中提交之前
+    for (const [m, [mode, holdMs]] of modes.entries())
       for (let i = 0; i < 3; i++)
-        for (const side of i % 2 ? [hidden, bare] : [bare, hidden])
+        for (const side of (i + m) % 2 ? [hidden, bare] : [bare, hidden])
           runs[side.name][mode].push(await timed(side, holdMs));
     const report = JSON.stringify({ ...runs, stalls });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
