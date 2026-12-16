@@ -846,9 +846,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationActions',
     'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction',
-    'apps/api/src/modules/onboarding/integration-commands-batch.ts#filterIntegrationBatch',
-    '#batchReceipt',
+    '#batchContext',
     '#receipt',
+    '#visibleBatch',
     'apps/api/src/modules/onboarding/integration-commands-routes.ts#integrationCommandType',
     'apps/api/src/modules/onboarding/integration-commands.ts#visibleIntegrationTarget',
     'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
@@ -858,6 +858,12 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#receipt': [
     'apps/api/src/modules/command-result/registry.ts#voidedLowerRef',
+  ],
+  'apps/api/src/modules/onboarding/integration-commands-result.ts#visibleBatch': [
+    'apps/api/src/modules/onboarding/integration-commands-batch.ts#filterIntegrationBatch',
+    '#batchContext',
+    '#batchReceipt',
+    'apps/api/src/modules/onboarding/integration-task-lock.ts#integrationMissing',
   ],
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#integrationCommandType': [
     '#integrationCommandPaths',
