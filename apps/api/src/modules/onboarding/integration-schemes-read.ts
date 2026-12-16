@@ -56,6 +56,17 @@ export async function listSchemes(
   );
 }
 
+/** 历史计划只核对方案存在且当前全部组织可见。归档不抹去发起时的配置，也不开放方案点查。 */
+export async function requirePlanSchemeScope(tx: Tx, tenantId: string, scope: ModuleScope, id: string) {
+  const rows = rowsOf<{ id: string }>(
+    await tx.execute(sql`
+      SELECT s.id FROM onboarding_integration_schemes s
+      WHERE s.tenant_id = ${tenantId} AND s.id = ${id}
+        AND EXISTS (SELECT 1 FROM ${schemeOrgs}) AND ${visible(scope)}`),
+  );
+  if (!rows.length) throw schemeMissing();
+}
+
 export async function readScheme(
   tx: Tx,
   tenantId: string,
