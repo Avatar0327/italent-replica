@@ -176,7 +176,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
-          anchor: 'return registration.project(body, meta)',
+          anchor: 'return await registration.project(body, meta, { tx, deps, ctx })',
         },
         {
           role: 'impl',

@@ -278,7 +278,7 @@ export const DIGESTS: Digests = {
     commandResultRegistry: '25fa1e5a460f',
     latestFailureGroup: 'c0081166b9c5',
     readOwnCommandResult: '1b08fce6aee1',
-    readRegisteredCommandResult: '65202ba7fc9a',
+    readRegisteredCommandResult: 'c01936147e3c',
     voidedVisible: 'd8495e54f4ac',
   },
   'apps/api/src/modules/contracts/context.ts': {
