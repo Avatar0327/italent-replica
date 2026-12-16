@@ -23,6 +23,8 @@ const recovery = sharedRecovery('integration-start', { requireLocks: false });
 const store = createFormStore({ recovery });
 // 迟到落定的认领者（useLanding）：返回是否接手。
 const late = new Set<(state: Submission, receipts?: Receipt[]) => boolean>();
+// 本页已落定的命令 ID（r2 P2-1b）：共用记录的删除可能在 Web Lock 后排队，关窗清掉内存条目后也不再算待确认。
+const landed = new Set<string>();
 /** 命令的请求值：提交时另存一份在上下文里（随恢复记录保存），刷新后载入的命令没有请求体，取上下文（F-737）。 */
 const asked = (state: Submission): Values => state.context ?? state.values;
 /** 命令类型取它自己的请求值：批量带 targets，单个带 staffId；别页恢复来的没有请求值，类型不明。 */
@@ -242,6 +244,7 @@ function useLanding(
     return () => void late.delete(take);
   });
   return (state?: Submission, receipts?: Receipt[]) => {
+    if (state?.command && !isLocked(state)) landed.add(state.command.id);
     const taken = !live.current && !!state && [...late].some((take) => take(state, receipts));
     if (!taken && end(state, receipts)) done();
   };
@@ -310,7 +313,8 @@ function usePending(): { rows: Startable[]; batch: boolean }[] {
   const { tenantId, identityKey } = useSession();
   const own = `${JSON.stringify([tenantId, identityKey]).slice(0, -1)},`;
   const open = (key: string) => key.startsWith(own) && (!store.get(key) || isLocked(store.get(key)));
-  const read = () => JSON.stringify((recovery.load() ?? []).filter((it) => open(it.key)).map((it) => it.context ?? {}));
+  const live = (it: { key: string; commandId: string }) => open(it.key) && !landed.has(it.commandId);
+  const read = () => JSON.stringify((recovery.load() ?? []).filter(live).map((it) => it.context ?? {}));
   const pending = JSON.parse(useSyncExternalStore(store.subscribe, read)) as Values[];
   const rows = (values: Values) => targetsOf(values).map((cycleId) => ({ cycleId }));
   return pending.map((values) => ({ rows: rows(values), batch: kind(values) === 'batch' }));
@@ -328,12 +332,16 @@ export function useStart(done: () => void) {
   const pending = usePending();
   // 页面级（任何视图）的待确认入口，不依赖未发起列表的候选行：复刻增强，原站无此入口（DEC-1345）。
   // 只查原命令的结果，不能发起：原命令被拒后弹窗也不出“确定”，不对没列出的人员另起命令。
+  // 每条待确认命令各有入口、各按原命令回查（r2 P2-1a）：某条一直查不到，不挡其他条；多于一条时按序号区分。
   const banner = pending[0] && (
     <p role="status">
       {s.pending(pending.length)}
-      <Button type="link" onClick={() => setStarting({ ...pending[0]!, pending: true })}>
-        {s.open}
-      </Button>
+      {pending.map((each, i) => (
+        <Button key={i} type="link" onClick={() => setStarting({ ...each, pending: true })}>
+          {s.open}
+          {pending.length > 1 && i + 1}
+        </Button>
+      ))}
     </p>
   );
   // 操作列只在本页有可单个发起的行时出（列表按 when 判断），勾选另按 canBatch，二者互不带出（r1 P2-6）。
