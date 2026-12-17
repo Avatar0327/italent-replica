@@ -296,6 +296,17 @@ async function seedSyntheticBatch(db: Db, s: SyntheticSeed) {
         CROSS JOIN LATERAL jsonb_populate_record(NULL::${tableSql},to_jsonb(sample)||${patch}) cloned`);
     }
     if (s.history) await reassignHistory(tx, s, s.history.reassignedTo);
+    if (s.history && testDbMode() === 'pglite') {
+      // DEC-1365：空统计下 0192 先按日期连接路径与所有组织，再逐对查父级，单批重算随组织数平方增长。
+      // 按 SQL 原顺序先用版本 ID 关联层级。只为这两个延迟触发器单独规划，不沿用或留下缓存计划。
+      await tx.execute(sql`SET LOCAL plan_cache_mode = force_custom_plan`);
+      await tx.execute(sql`SET LOCAL join_collapse_limit = 1`);
+      await tx.execute(sql`SET LOCAL enable_nestloop = off`);
+      await tx.execute(sql`SET CONSTRAINTS personnel_org_ranks_flush, personnel_org_link_ranks_flush IMMEDIATE`);
+      await tx.execute(sql`SET LOCAL enable_nestloop = DEFAULT`);
+      await tx.execute(sql`SET LOCAL join_collapse_limit = DEFAULT`);
+      await tx.execute(sql`SET LOCAL plan_cache_mode = DEFAULT`);
+    }
   });
 }
 
