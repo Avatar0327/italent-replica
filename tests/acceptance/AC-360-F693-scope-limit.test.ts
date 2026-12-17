@@ -40,7 +40,7 @@ async function limited(label: string) {
 
 describe('F-693 r3 P2-5 员工范围超限时外部人员免解析范围', () => {
   it('新建外部客户 / 原键重放 / 引用已存在的外部上级都是 201，不是 413', async () => {
-    const { w, s, post } = await limited('f693g');
+    const { w, post } = await limited('f693g');
     const customer = await w.ok<PersonView>(
       w.request('POST', '/people', { ifMatch: 0, body: { name: '外部上级', email: 'up-f693g@example.com' } }),
       201,
@@ -67,7 +67,7 @@ describe('F-693 r3 P2-5 员工范围超限时外部人员免解析范围', () =>
   }, 120_000);
 
   it('超限下上级是范围外员工与随机不存在，都是同形 404，不是 413', async () => {
-    const { w, s, post } = await limited('f693h');
+    const { s, post } = await limited('f693h');
     const ref = (superiorPersonId: string) =>
       post(
         { person: { name: '客户丙', email: `${crypto.randomUUID()}@example.com`, superiorPersonId } },

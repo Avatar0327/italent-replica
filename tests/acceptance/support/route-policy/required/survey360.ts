@@ -1592,7 +1592,8 @@ const ADD_APPRAISER_CALLS = [
   call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'loadConfirmablePerson(tx, deps, tenant, link, input.personId)'),
   call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'manualAppraiser(tx, ctx, deps, tenant, link, input.person)'),
   impl(`${S}/confirm-candidates.ts#loadConfirmablePerson`, 'await confirmerCanSee('),
-  impl(`${S}/confirm-candidates.ts#manualAppraiser`, 'await confirmerCanSee('),
+  impl(`${S}/confirm-candidates.ts#manualAppraiser`, 'await superiorVisible('),
+  impl(`${S}/confirm-candidates.ts#superiorVisible`, 'await confirmerCanSee('),
   impl(`${S}/confirm-candidates.ts#confirmerCanSee`, 'await confirmerCandidateFilter('),
 ];
 const ADD_APPRAISER_EMPLOYEE: Obligation[] = [
@@ -1608,7 +1609,7 @@ const ADD_APPRAISER_EMPLOYEE: Obligation[] = [
   ).map((o): Obligation => ({
     ...o,
     purpose: `when:${ADD_APPRAISER_GUARD}`,
-    note: 'personId / 已挂接员工的邮箱 / 上级引用才要求；手工新建外部客户不要；同键重放也复核（replayed）',
+    note: '只有 personId 与上级是员工才要求；邮箱命中员工直接拒绝；手工新建外部客户不要；同键重放也复核',
   })),
 ];
 

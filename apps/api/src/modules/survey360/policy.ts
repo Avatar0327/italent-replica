@@ -563,8 +563,9 @@ const linkWrite = (reason: string, fields: 'body' | 'none', extra: { invalidId?:
   });
 
 /**
- * 确认人添加评价者（F-693 r1 P2-4）：员工信息查看权与范围只对 personId、已挂接员工的邮箱与上级引用这些分支生效
- * （confirm-candidates.ts confirmerCanSee），手工新建外部客户不需要，故登记为条件守卫而非准入。
+ * 确认人添加评价者（F-693 r1 P2-4）：员工信息查看权与范围只对 personId 和“上级是员工”的引用生效
+ * （confirm-candidates.ts confirmerCanSee）；手工录入的邮箱命中任何员工直接拒绝、不解析范围，
+ * 手工新建外部客户也不需要，故登记为条件守卫而非准入。
  */
 const CONFIRM_EMPLOYEE = 'survey360.confirmAppraiserEmployee';
 function confirmAppraiserAdd(): RoutePolicy {

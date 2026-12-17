@@ -678,8 +678,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/survey360/people.ts#loadPerson',
   ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#manualAppraiser': [
-    '#confirmerCanSee',
     '#isEmployeeEmail',
+    '#superiorVisible',
     'apps/api/src/modules/survey360/context.ts#fail',
     'apps/api/src/modules/survey360/people.ts#createPerson',
     'apps/api/src/modules/survey360/people.ts#findPersonByEmail',
@@ -687,6 +687,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/confirm-candidates.ts#receiptStillVisible': [
     '#confirmerCanSee',
     'apps/api/src/modules/survey360/context.ts#fail',
+  ],
+  'apps/api/src/modules/survey360/confirm-candidates.ts#superiorVisible': [
+    '#confirmerCanSee',
+    'apps/api/src/modules/survey360/context.ts#rows',
   ],
   'apps/api/src/modules/survey360/context.ts#BUTTONS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_BUTTONS'],
   'apps/api/src/modules/survey360/context.ts#OBJECTS': ['packages/domain/src/survey360/catalog.ts#SURVEY360_OBJECTS'],

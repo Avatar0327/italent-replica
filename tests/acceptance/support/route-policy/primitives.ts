@@ -346,7 +346,7 @@ export const PRIMITIVES: readonly Primitive[] = [
     ['survey360.unrestricted', call('requireUnrestricted'), { modules: ['survey360'] }],
     // 导入评价者选“同步”（body.sync === true）时才要员工信息查看权与范围（relations.ts preflight）
     ['survey360.syncEmployees', /if \(body\?\.sync === true\) await routeEmployeeScope\(/, { modules: ['survey360'] }],
-    // 确认人添加评价者：personId / 已挂接员工的邮箱 / 上级引用才要员工信息查看权与范围（confirm-candidates.ts confirmerCanSee）
+    // 确认人添加评价者：只有 personId 与“上级是员工”才解析员工范围；邮箱命中员工直接拒绝（confirm-candidates.ts）
     ['survey360.confirmAppraiserEmployee', call('manualAppraiser'), { modules: ['survey360-link'] }],
     ['hrStructure.candidates', call('requireStructureCandidates'), { modules: ['hr-structure'] }],
     ['contractBoard.candidates', call('requireContractCandidates'), { modules: ['contract-board'] }],

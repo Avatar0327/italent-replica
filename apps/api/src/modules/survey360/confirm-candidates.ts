@@ -1,6 +1,7 @@
 import { sql, type Tx } from '@italent/db';
 import { PERSONNEL_OBJECT, tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
+import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { managerRelationCounts } from '../permission/manager-identity.js';
@@ -143,15 +144,37 @@ export async function loadConfirmablePerson(
   return loadPerson(tx, personId);
 }
 
-/** 邮箱是否属于本租户任何员工（人员表里挂接了员工的行，或员工档案的个人 / 工作邮箱）；只查邮箱，不解析确认人范围。 */
-async function isEmployeeEmail(tx: Tx, value: string) {
+/**
+ * 邮箱是否属于本租户任何员工（人员表里挂接了员工的行、员工档案的个人 / 工作邮箱，或账号登录邮箱，与 sync.ts
+ * 同步取邮箱的来源一致）；只查邮箱，不解析确认人范围。
+ */
+async function isEmployeeEmail(tx: Tx, tenantId: string, value: string) {
   const hit = await tx.execute(sql`SELECT 1 FROM survey360_people WHERE employee_id IS NOT NULL
       AND lower(email) = lower(${value})
     UNION ALL SELECT 1 FROM employment_employees e
       JOIN LATERAL (SELECT pv.email, pv.work_email FROM personnel_employee_versions pv
         WHERE pv.tenant_id = e.tenant_id AND pv.employee_id = e.id ORDER BY pv.revision DESC LIMIT 1) v ON true
-      WHERE lower(v.email) = lower(${value}) OR lower(v.work_email) = lower(${value})`);
+      WHERE lower(v.email) = lower(${value}) OR lower(v.work_email) = lower(${value})
+    UNION ALL SELECT 1 FROM tenant_member_accounts(ARRAY(SELECT l.user_id FROM permission_user_person_links l
+        WHERE l.tenant_id = ${tenantId}::uuid)) acc WHERE lower(acc.email) = lower(${value})`);
   return rows(hit).length > 0;
+}
+
+type Deps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
+type Tenant = Pick<TenantContext, 'tenantId' | 'timezone'>;
+
+/**
+ * 上级引用是否可见：不存在直接 false（不解析范围）；外部人员放行；员工才解析范围，范围超上限按“看不见”处理（r4）。
+ */
+async function superiorVisible(tx: Tx, deps: Deps, tenant: Tenant, link: { readonly id: string }, id: string) {
+  const [found] = rows(await tx.execute(sql`SELECT 1 FROM survey360_people WHERE id = ${id}::uuid`));
+  if (!found) return false;
+  try {
+    return await confirmerCanSee(tx, deps, tenant, link, id, true);
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'PAYLOAD_TOO_LARGE') return false;
+    throw error;
+  }
 }
 
 /**
@@ -166,10 +189,11 @@ export async function manualAppraiser(
   link: { readonly id: string },
   input: PersonInput,
 ) {
-  if (await isEmployeeEmail(tx, input.email)) fail('VALIDATION_FAILED', '内部员工请按人员选择添加', 'INTERNAL_ONLY');
+  if (await isEmployeeEmail(tx, tenant.tenantId, input.email))
+    fail('VALIDATION_FAILED', '内部员工请按人员选择添加', 'INTERNAL_ONLY');
   const existing = await findPersonByEmail(tx, input.email);
   if (existing) return existing;
   const superior = input.superiorPersonId;
-  if (superior && !(await confirmerCanSee(tx, deps, tenant, link, superior, true))) fail('NOT_FOUND', '人员不存在');
+  if (superior && !(await superiorVisible(tx, deps, tenant, link, superior))) fail('NOT_FOUND', '人员不存在');
   return createPerson(tx, ctx, input);
 }
