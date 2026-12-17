@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { fullAccess, world360, type World360 } from './AC-360-support.js';
+import { loginEmailOf } from './AC-EMP-support.js';
 import { hire } from './support/f648-confirmer-scene.js';
 
 const testDb = useTestDb();
@@ -138,6 +139,20 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
 
     const customer = await s.manual(named('客户甲'));
     expect(customer.status, await customer.clone().text()).toBe(201);
+  });
+
+  // r4 P2-1：已在职、尚未同步到 360 的员工，登录邮箱同样按内部员工拒绝
+  it('手工录入未同步员工的登录邮箱：与范围外员工邮箱同形 400，零写入', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f693i', { access });
+    const s = await scene(w);
+    access.scope = scopeOf([s.M.id, s.E.id, s.P1.id]);
+    const late = await hire(w, '未同步员工', (await w.session.org('丙部门', { establishedOn: '2025-01-01' })).id);
+    const before = await writes(w);
+    const rejected = await shape(await s.manual({ name: '范围外X', email: await s.emailOf(s.personOf(s.X.id)) }));
+    const byLogin = await s.manual({ name: '未同步', email: loginEmailOf(late.id) });
+    expect(await shape(byLogin)).toEqual(rejected);
+    expect(await writes(w)).toEqual(before);
   });
 
   it('新建客户的上级在范围外与不存在同形（404），零写入；范围内上级成功', async () => {
