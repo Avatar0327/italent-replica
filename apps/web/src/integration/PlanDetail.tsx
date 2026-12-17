@@ -78,7 +78,11 @@ function PlanBody({ id, columns, onChanged, onDenied, denied }: BodyProps) {
       throw failure;
     }) as Promise<ActionPlan>;
   // F-651D：写入落定交页面按来源计划处理（重读详情 / 换看新计划 / 不抢占），本组件可能已卸载。
-  const props = { reread, onChanged: (next?: string) => onChanged?.(id, next) };
+  const props = {
+    reread,
+    onChanged: (next?: string) => onChanged?.(id, next),
+    onDenied: (status: number) => onDenied?.(id, status),
+  };
   const acts = typeof data.id === 'string' && typeof data.revision === 'number';
   // 操作列只在有任务带 remind 时出现，且任务业务字段至少有一列可见。
   if (visible.length && tasks.some(remindable))

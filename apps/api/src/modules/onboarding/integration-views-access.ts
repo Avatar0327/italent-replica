@@ -7,8 +7,16 @@ import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { employmentCreator, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { employmentVisibilitySql } from '../employment/visibility.js';
-import { resolveModuleScopeInTransaction, type ModuleScope } from '../permission/module-access.js';
-import { SCHEME_ROOT } from './integration-schemes-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+  type ModuleScope,
+} from '../permission/module-access.js';
+import { POOL_FIELDS } from './integration-pool-access.js';
+import { requireSchemeOrgs, SCHEME_FIELDS, SCHEME_ROOT, SCHEME_SETTINGS } from './integration-schemes-access.js';
+import { schemeOrgIds } from './integration-schemes-input.js';
+import { requirePlanSchemeScope } from './integration-schemes-read.js';
 
 export const PLAN_ROOT = SCHEME_ROOT;
 export const PLAN_OBJECT = MODULE_OBJECTS.onboardingIntegration.code;
@@ -37,6 +45,35 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
     resolveModuleScopeInTransaction(deps, ctx, tx, PLAN_OBJECT),
   ]);
   return { employment, integration, tenantId: ctx.tenantId };
+}
+
+/** DEC-967：设置只决定附加配置披露。方案变更范围后，当前方案和发起时的整份范围都须可读。 */
+export async function planSettings(
+  tx: Tx,
+  deps: AccessDeps,
+  ctx: TenantContext,
+  scope: ModuleScope,
+  detail: { schemeId: string; snapshot: Record<string, unknown> },
+) {
+  const settings = new Set<string>();
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  if (!(await authorize({ ...ctx, action: 'admin.other_settings' }))) return settings;
+  const visible = await getModuleViewableFieldsInTransaction(deps, ctx, SCHEME_SETTINGS, tx);
+  const canView = (fields: readonly [string]) =>
+    (!visible || visible.has(fields[0])) &&
+    authorize({ ...ctx, action: 'object.view', resource: SCHEME_SETTINGS, fields });
+  if (await canView(POOL_FIELDS)) settings.add(POOL_FIELDS[0]);
+  if (!(await canView(SCHEME_FIELDS))) return settings;
+  const orgs = schemeOrgIds.safeParse(detail.snapshot.orgIds);
+  if (!orgs.success) return settings;
+  try {
+    requireSchemeOrgs(scope, orgs.data);
+    await requirePlanSchemeScope(tx, ctx.tenantId, scope, detail.schemeId);
+    settings.add(SCHEME_FIELDS[0]);
+  } catch (error) {
+    if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+  }
+  return settings;
 }
 
 /**
