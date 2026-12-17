@@ -109,6 +109,11 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
   if (!diagnostic) {
     await db.execute(sql`ALTER TABLE org_charge_spans SET (autovacuum_enabled = false)`);
     await db.execute(sql`ALTER TABLE employment_manager_spans SET (autovacuum_enabled = false)`);
+    const options = await db.execute(sql`
+      SELECT COALESCE('autovacuum_enabled=false' = ANY(reloptions), false) AS paused
+      FROM pg_catalog.pg_class WHERE oid = f648_relation.tenant_read_table(${w.tenantId}::uuid)`);
+    const rows = Array.isArray(options) ? options : (options as { rows: unknown[] }).rows;
+    expect([...rows], '计量前须暂停本租户私有读表的自动维护').toEqual([{ paused: true }]);
   }
   const grow = async (offset: number, count: number) => {
     const seed: SyntheticSeed = {
