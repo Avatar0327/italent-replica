@@ -117,8 +117,8 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
     expect(after.audits).toBeGreaterThan(before.audits);
   });
 
-  // r1 P2-1：手工录入（person / superiorPersonId）同一入口内不得绕过范围
-  it('手工录入命中范围外员工的邮箱被拒（与范围外 personId 同形），零写入；范围内员工与新建客户照常', async () => {
+  // r1 P2-1 / r3 DEC-1361：手工录入的邮箱命中任何员工（范围内外都一样）统一拒绝，不解析员工范围
+  it('手工录入邮箱命中任何员工（范围内 / 范围外 / 范围为空）同形拒绝，零写入；未命中才新建外部客户', async () => {
     const access = fullAccess();
     const w = await world360(testDb().db, 'f693d', { access });
     const s = await scene(w);
@@ -126,18 +126,20 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
     const before = await writes(w);
 
     const outside = await s.manual({ name: '范围外X', email: await s.emailOf(s.personOf(s.X.id)) });
-    const missing = await s.post({ personId: randomUUID(), roleId: w.role('customer') });
-    expect(outside.status).toBe(404);
-    expect(await shape(outside)).toEqual(await shape(missing));
+    const inside = await s.manual({ name: '同部门P1', email: await s.emailOf(s.personOf(s.P1.id)) });
+    expect(outside.status).toBe(400);
+    expect(await outside.clone().text()).toContain('内部员工请按人员选择添加');
+    expect(await shape(inside), '范围内命中与范围外命中完全同形').toEqual(await shape(outside));
+    access.scope = EMPTY_SCOPE;
+    const empty = await s.manual({ name: '空范围X', email: await s.emailOf(s.personOf(s.X.id)) });
+    expect(await shape(empty), '范围为空时同形').toEqual(await shape(outside));
     expect(await writes(w), '被拒的请求不写关系表、不写审计').toEqual(before);
 
-    const inside = await s.manual({ name: '同部门P1', email: await s.emailOf(s.personOf(s.P1.id)) });
-    expect(inside.status, await inside.clone().text()).toBe(201);
     const customer = await s.manual(named('客户甲'));
     expect(customer.status, await customer.clone().text()).toBe(201);
   });
 
-  it('新建客户的上级在范围外与不存在同形（400 SUPERIOR_NOT_FOUND），零写入；范围内上级成功', async () => {
+  it('新建客户的上级在范围外与不存在同形（404），零写入；范围内上级成功', async () => {
     const access = fullAccess();
     const w = await world360(testDb().db, 'f693e', { access });
     const s = await scene(w);
@@ -146,8 +148,7 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
 
     const outside = await s.manual({ ...named('客户乙'), superiorPersonId: s.personOf(s.X.id) });
     const missing = await s.manual({ ...named('客户乙'), superiorPersonId: randomUUID() });
-    expect(missing.status).toBe(400);
-    expect(await outside.clone().text()).toContain('SUPERIOR_NOT_FOUND');
+    expect(missing.status).toBe(404);
     expect(await shape(outside)).toEqual(await shape(missing));
     expect(await writes(w)).toEqual(before);
 
