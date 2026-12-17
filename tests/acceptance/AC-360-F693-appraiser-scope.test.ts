@@ -39,7 +39,7 @@ async function scene(w: World360) {
   const confirm = w.link(await w.token(activity.id, personOf(M.id), 'survey360.confirm_invitation'));
   const post = (body: object, key = randomUUID(), ifMatch = 1) =>
     confirm('POST', '/confirmation/appraisers', { ifMatch, idempotencyKey: key, body }); // 确认单创建后 revision 为 1
-  const add = (personId: string, key?: string) => post({ personId, roleId: w.role('peer') }, key);
+  const add = (personId: string, key = randomUUID()) => post({ personId, roleId: w.role('peer') }, key);
   // 手工录入客户；每次成功会推进确认单 revision，故取当前值
   const manual = async (person: object, key = randomUUID()) =>
     post({ person, roleId: w.role('customer') }, key, (await w.ok<{ revision: number }>(confirm('GET', ''))).revision);
@@ -174,7 +174,7 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
     const before = await writes(w);
     access.scope = EMPTY_SCOPE;
     const replay = await s.add(s.personOf(s.P1.id), key);
-    const fresh = await s.add(s.personOf(s.P1.id));
+    const fresh = await s.post({ personId: s.personOf(s.P1.id), roleId: w.role('peer') }, randomUUID(), 2);
     expect(replay.status, '撤权后原键重放不得再给原成功回执').toBe(404);
     expect(await shape(replay)).toEqual(await shape(fresh));
     expect(await writes(w)).toEqual(before);

@@ -562,9 +562,14 @@ const linkWrite = (reason: string, fields: 'body' | 'none', extra: { invalidId?:
     ),
   });
 
-function confirmAppraiserAdd() {
-  const { write: writePolicy, ...admission } = linkWrite('确认人添加评价者', 'body');
-  return all([admission as RoutePolicy, EMPLOYEE_VIEW], noFields('回执只含本链接可见的内容'), { write: writePolicy });
+/**
+ * 确认人添加评价者（F-693 r1 P2-4）：员工信息查看权与范围只对 personId、已挂接员工的邮箱与上级引用这些分支生效
+ * （confirm-candidates.ts confirmerCanSee），手工新建外部客户不需要，故登记为条件守卫而非准入。
+ */
+const CONFIRM_EMPLOYEE = 'survey360.confirmAppraiserEmployee';
+function confirmAppraiserAdd(): RoutePolicy {
+  const policy = linkWrite('确认人添加评价者', 'body');
+  return { ...policy, guards: [...(policy.guards ?? []), CONFIRM_EMPLOYEE] };
 }
 
 export const SURVEY360_LINK_POLICIES = defineTable('survey360-link', {

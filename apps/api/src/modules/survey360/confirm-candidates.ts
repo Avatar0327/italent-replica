@@ -6,8 +6,8 @@ import type { TenantContext } from '../../tenant-context.js';
 import { managerRelationCounts } from '../permission/manager-identity.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction, scopeSql } from '../permission/module-access.js';
 import { firstCreatorSql } from '../permission/scope-audit.js';
-import { fail, rows } from './context.js';
-import { loadPerson } from './people.js';
+import { fail, rows, type Writer } from './context.js';
+import { createPerson, findPersonByEmail, loadPerson, type PersonInput } from './people.js';
 import { withStatementFloor } from './statement-floor.js';
 
 /**
@@ -97,9 +97,35 @@ export async function confirmerCandidateFilter(
 }
 
 /**
- * 确认人按 personId 添加评价者（F-693，DEC-1187）：目标人员必须落在确认人的候选范围内，与候选搜索同一口径。
- * 范围外与不存在走同一段查询并抛同一个 NOT_FOUND（状态码、错误码、消息都相同），不泄露范围外人员是否存在。
+ * 确认人添加评价者时目标人员是否在其候选范围内（F-693，DEC-1187），与候选搜索同一口径；范围外与不存在同走这段查询。
+ * externalOk：手工录入复用 / 引用的外部人员（未挂接员工）不受员工范围约束，只有挂接员工的人员才按范围判。
  */
+export async function confirmerCanSee(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: Pick<TenantContext, 'tenantId' | 'timezone'>,
+  link: { readonly id: string },
+  personId: string,
+  externalOk = false,
+): Promise<boolean> {
+  const account = await confirmerAccount(tx, tenant, link);
+  const scope = (await confirmerCandidateFilter(tx, deps, tenant, account, sql`p`)) ?? sql`FALSE`;
+  const visible = externalOk ? sql`(p.employee_id IS NULL OR ${scope})` : scope;
+  const found = rows<{ id: string }>(
+    await tx.execute(sql`SELECT p.id FROM survey360_people p WHERE p.id = ${personId}::uuid AND ${visible}`),
+  );
+  return found.length > 0;
+}
+
+/** 同键重放命中台账时复核回执里的评价者：撤权 / 范围收窄后与新命令同为 404（外部人员不受员工范围约束）。 */
+export const receiptStillVisible =
+  (deps: Parameters<typeof confirmerCanSee>[1], tenant: Parameters<typeof confirmerCanSee>[2]) =>
+  async (tx: Tx, link: { readonly id: string }, receipt: unknown): Promise<void> => {
+    const { appraiserPersonId } = receipt as { appraiserPersonId: string };
+    if (!(await confirmerCanSee(tx, deps, tenant, link, appraiserPersonId, true))) fail('NOT_FOUND', '人员不存在');
+  };
+
+/** personId 分支：范围外与不存在都是同一个 NOT_FOUND（状态码、错误码、消息都相同），不泄露范围外人员是否存在。 */
 export async function loadConfirmablePerson(
   tx: Tx,
   deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
@@ -107,11 +133,29 @@ export async function loadConfirmablePerson(
   link: { readonly id: string },
   personId: string,
 ) {
-  const account = await confirmerAccount(tx, tenant, link);
-  const scope = (await confirmerCandidateFilter(tx, deps, tenant, account, sql`p`)) ?? sql`FALSE`;
-  const [visible] = rows<{ id: string }>(
-    await tx.execute(sql`SELECT p.id FROM survey360_people p WHERE p.id = ${personId}::uuid AND ${scope}`),
-  );
-  if (!visible) fail('NOT_FOUND', '人员不存在');
+  if (!(await confirmerCanSee(tx, deps, tenant, link, personId))) fail('NOT_FOUND', '人员不存在');
   return loadPerson(tx, personId);
+}
+
+/**
+ * 手工录入（F-693 r1）：邮箱命中已挂接员工时同 personId 分支（须在范围内，否则 404）；命中外部人员照旧复用；
+ * 新建客户时引用的上级同样按范围校验，范围外与不存在同为 400 SUPERIOR_NOT_FOUND。
+ */
+export async function manualAppraiser(
+  tx: Tx,
+  ctx: Writer,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: Pick<TenantContext, 'tenantId' | 'timezone'>,
+  link: { readonly id: string },
+  input: PersonInput,
+) {
+  const existing = await findPersonByEmail(tx, input.email);
+  if (existing) {
+    if (!(await confirmerCanSee(tx, deps, tenant, link, existing.id, true))) fail('NOT_FOUND', '人员不存在');
+    return existing;
+  }
+  const superior = input.superiorPersonId;
+  if (superior && !(await confirmerCanSee(tx, deps, tenant, link, superior, true)))
+    fail('VALIDATION_FAILED', '上级人员不存在', 'SUPERIOR_NOT_FOUND');
+  return createPerson(tx, ctx, input);
 }
