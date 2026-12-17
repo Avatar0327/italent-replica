@@ -1158,7 +1158,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
     const rec = watched(database().db);
     const hit = () => apiWith(w, detailPage(usingUser(w.hr.id)), rec.db);
     /** 三次回查，前后各取阶段（held：持该命令键命令锁的会话数，waits：其中卡在审批实例表锁上的数），每轮后核对这次办理（id）的标记仍是唯一一行。 */
-    const rounds = async (key: string, id: string, want: Partial<Stage>) => {
+    const rounds = async (key: string, id: string | Promise<string>, want: Partial<Stage>) => {
       const out = [];
       for (let i = 0; i < 3; i++) {
         const before = await phase(key);
@@ -1166,11 +1166,31 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         expect(before, `${key} 第 ${i + 1} 轮回查发起前的阶段`).toMatchObject(want);
         // 标记读取本身有 80ms 慢读策略：与回查同时读，不多占持锁复核的预算
         const [probe, ids] = await Promise.all([lookups(key, true), attempts(key)]);
-        expect(ids, '每轮回查期间这次办理的在途标记仍在').toEqual([id]);
+        expect(ids, '每轮回查期间这次办理的在途标记仍在').toEqual([await id]);
         out.push({ before, ...probe, after: await phase(key) });
       }
       return out;
     };
+    // F-744：持锁、办理、两个回查和逐轮标记读已占满被测池的 5 条连接，基线读另用一条。
+    const baseline = await anotherPool(1);
+    onTestFinished(() => baseline.close());
+    const heldRounds = (key: string) =>
+      withTenant(
+        baseline.db,
+        w.tenant.id,
+        async (tx) => {
+          // withTenant 的 set_config 已在首轮前固定快照。基线的 80ms 慢读与首轮并行，不再串行消耗复核预算。
+          const initial = tx
+            .execute(
+              sql`SELECT to_jsonb(m)->>'attempt_id' AS id FROM command_rejections_in_flight m
+              WHERE command_id=${key} ORDER BY started_at`,
+            )
+            .then((result) => rowsOf<{ id: string }>(result)[0]!.id);
+          const [id, probes] = await Promise.all([initial, rounds(key, initial, { held: 1, waits: 1 })]);
+          return { id, probes };
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      );
     /** range：越范围，业务事务早已退出。held：先确认办理事务在等审批实例表锁（持命令锁），再回查，回查完才放锁。slow：同样先确认在等锁，
      * 自办理请求发出起 150ms 放锁（复核预算 500ms 内：放锁前再确认仍在等、放锁点早于 350ms），确认办理事务退出、命令锁放掉后才回查。 */
     const sample = async (key: string, api: ReturnType<typeof apiWith>, mode: 'range' | 'held' | 'slow') => {
@@ -1182,8 +1202,8 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         begin();
         const waited = await waiting(key, t0, 350, () => false);
         pid = waited!.pid;
+        if (mode === 'held') return heldRounds(key);
         const id = (await attempts(key))[0]!;
-        if (mode === 'held') return { id, probes: await rounds(key, id, { held: 1, waits: 1 }) };
         await at(t0, 150);
         // 放锁前仍是同一个会话在等表锁（复核没被取消）
         expect((await phase(key)).waiters, '放锁前办理事务仍在等表锁（复核没被取消）').toEqual([waited!.pid]);
