@@ -27,7 +27,9 @@ async function scene(w: World360) {
     w.request('POST', '/people/sync', { body: {} }),
   );
   const personOf = (id: string) => sync.created.find((c) => c.employeeId === id)!.personId;
-  const q = await w.enableQuestionnaire(await w.keyBehavior());
+  const q = await w.enableQuestionnaire(
+    await w.keyBehavior({ self: 0, superior: 5, peer: 3, subordinate: 2, customer: 1 }),
+  );
   const activity = await w.activity();
   const object = await w.object(activity.id, personOf(E.id), [q.id]);
   await w.ok(
@@ -35,14 +37,17 @@ async function scene(w: World360) {
     201,
   );
   const confirm = w.link(await w.token(activity.id, personOf(M.id), 'survey360.confirm_invitation'));
-  const add = (personId: string) =>
-    confirm('POST', '/confirmation/appraisers', {
-      ifMatch: 1, // 确认单创建后 revision 为 1
-      idempotencyKey: randomUUID(),
-      body: { personId, roleId: w.role('peer') },
-    });
-  return { M, E, P1, X, personOf, add };
+  const post = (body: object, key = randomUUID(), ifMatch = 1) =>
+    confirm('POST', '/confirmation/appraisers', { ifMatch, idempotencyKey: key, body }); // 确认单创建后 revision 为 1
+  const add = (personId: string, key?: string) => post({ personId, roleId: w.role('peer') }, key);
+  // 手工录入客户；每次成功会推进确认单 revision，故取当前值
+  const manual = async (person: object, key = randomUUID()) =>
+    post({ person, roleId: w.role('customer') }, key, (await w.ok<{ revision: number }>(confirm('GET', ''))).revision);
+  const emailOf = async (id: string) => (await w.ok<{ email: string }>(w.request('GET', `/people/${id}`))).email;
+  return { M, E, P1, X, personOf, add, post, manual, emailOf };
 }
+const named = (n: string) => ({ name: n, email: `${randomUUID()}@example.com` });
+const shape = async (res: Response) => ({ status: res.status, body: await res.text() });
 
 /** 关系表与审计日志的当前行数：被拒的请求两者都不得增加。 */
 async function writes(w: World360) {
@@ -110,5 +115,68 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
     const after = await writes(w);
     expect(after.relations).toBe(before.relations + 1);
     expect(after.audits).toBeGreaterThan(before.audits);
+  });
+
+  // r1 P2-1：手工录入（person / superiorPersonId）同一入口内不得绕过范围
+  it('手工录入命中范围外员工的邮箱被拒（与范围外 personId 同形），零写入；范围内员工与新建客户照常', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f693d', { access });
+    const s = await scene(w);
+    access.scope = scopeOf([s.M.id, s.E.id, s.P1.id]);
+    const before = await writes(w);
+
+    const outside = await s.manual({ name: '范围外X', email: await s.emailOf(s.personOf(s.X.id)) });
+    const missing = await s.post({ personId: randomUUID(), roleId: w.role('customer') });
+    expect(outside.status).toBe(404);
+    expect(await shape(outside)).toEqual(await shape(missing));
+    expect(await writes(w), '被拒的请求不写关系表、不写审计').toEqual(before);
+
+    const inside = await s.manual({ name: '同部门P1', email: await s.emailOf(s.personOf(s.P1.id)) });
+    expect(inside.status, await inside.clone().text()).toBe(201);
+    const customer = await s.manual(named('客户甲'));
+    expect(customer.status, await customer.clone().text()).toBe(201);
+  });
+
+  it('新建客户的上级在范围外与不存在同形（400 SUPERIOR_NOT_FOUND），零写入；范围内上级成功', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f693e', { access });
+    const s = await scene(w);
+    access.scope = scopeOf([s.M.id, s.E.id, s.P1.id]);
+    const before = await writes(w);
+
+    const outside = await s.manual({ ...named('客户乙'), superiorPersonId: s.personOf(s.X.id) });
+    const missing = await s.manual({ ...named('客户乙'), superiorPersonId: randomUUID() });
+    expect(missing.status).toBe(400);
+    expect(await outside.clone().text()).toContain('SUPERIOR_NOT_FOUND');
+    expect(await shape(outside)).toEqual(await shape(missing));
+    expect(await writes(w)).toEqual(before);
+
+    const inside = await s.manual({ ...named('客户丙'), superiorPersonId: s.personOf(s.P1.id) });
+    expect(inside.status, await inside.clone().text()).toBe(201);
+    access.scope = EMPTY_SCOPE; // 没有员工范围也能新建外部客户（P2-4：员工查看权只对员工分支生效）
+    const bare = await s.manual(named('客户丁'));
+    expect(bare.status, await bare.clone().text()).toBe(201);
+  });
+
+  // r1 P2-2：命令台账命中后仍按当前范围复核结果对象
+  it('撤权后同键重放被拒（与新命令同形）；仍有权限时同键重放返回原回执', async () => {
+    const access = fullAccess();
+    const w = await world360(testDb().db, 'f693f', { access });
+    const s = await scene(w);
+    access.scope = scopeOf([s.M.id, s.E.id, s.P1.id]);
+    const key = randomUUID();
+    const first = await s.add(s.personOf(s.P1.id), key);
+    const firstText = await first.text();
+    expect(first.status, firstText).toBe(201);
+    const again = await s.add(s.personOf(s.P1.id), key);
+    expect({ status: again.status, body: await again.json() }).toEqual({ status: 201, body: JSON.parse(firstText) });
+
+    const before = await writes(w);
+    access.scope = EMPTY_SCOPE;
+    const replay = await s.add(s.personOf(s.P1.id), key);
+    const fresh = await s.add(s.personOf(s.P1.id));
+    expect(replay.status, '撤权后原键重放不得再给原成功回执').toBe(404);
+    expect(await shape(replay)).toEqual(await shape(fresh));
+    expect(await writes(w)).toEqual(before);
   });
 });

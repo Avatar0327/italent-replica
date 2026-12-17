@@ -2,6 +2,7 @@
  * AC-360-06 按组织架构自动添加评价者（E3-R18）；AC-360-07 请上级确认评价关系，确认后前台不可再改（E3-R19）。
  */
 import { useTestDb } from '@italent/testkit';
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { type PersonView, type RelationView, world360, type World360 } from './AC-360-support.js';
 
@@ -126,7 +127,18 @@ describe('AC-360-07 请上级确认评价关系', () => {
       ifMatch: current.revision,
       body: { personId: external.id, roleId: w.role('peer') },
     });
-    expect(peerExternal.status).toBe(400);
+    // F-693：未挂接员工的 personId 与不存在同为 404 NOT_FOUND（不再是 400），不泄露其存在
+    const unknown = await confirm('POST', '/confirmation/appraisers', {
+      ifMatch: current.revision,
+      body: { personId: randomUUID(), roleId: w.role('peer') },
+    });
+    expect(peerExternal.status).toBe(404);
+    const peerExternalText = await peerExternal.text();
+    expect(JSON.parse(peerExternalText).error.code).toBe('NOT_FOUND');
+    expect({ status: peerExternal.status, body: peerExternalText }).toEqual({
+      status: unknown.status,
+      body: await unknown.text(),
+    });
     const customer = await confirm('POST', '/confirmation/appraisers', {
       ifMatch: current.revision,
       body: { person: { name: '客户甲', email: 'customer-r07@example.com' }, roleId: w.role('customer') },
