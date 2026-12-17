@@ -1475,6 +1475,12 @@ export const GRAPH: Graph = {
     '#stages',
     '#visible',
   ],
+  'apps/api/src/modules/onboarding/integration-schemes-read.ts#requirePlanSchemeScope': [
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeMissing',
+    '#schemeOrgs',
+    '#visible',
+  ],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#stages': ['#array', '#tasks', '#timing'],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#tasks': ['#array', '#timing'],
   'apps/api/src/modules/onboarding/integration-schemes-read.ts#visible': [
@@ -1797,6 +1803,16 @@ export const GRAPH: Graph = {
     '#PLAN_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
+  'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings': [
+    'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#requireSchemeOrgs',
+    'apps/api/src/modules/onboarding/integration-schemes-input.ts#schemeOrgIds',
+    'apps/api/src/modules/onboarding/integration-schemes-read.ts#requirePlanSchemeScope',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
   'apps/api/src/modules/onboarding/integration-views-access.ts#planVisibleForPlanSql': [
     '#currentRecordSql',
     '#planVisibleSql',
@@ -1811,7 +1827,9 @@ export const GRAPH: Graph = {
     '#PLAN_OBJECT',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_HEAD': ['#PLAN_ROW'],
-  'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#PLAN_TASK': ['#STAGE_FIELD', '#TASK_FIELDS'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#SNAPSHOT_STAGE': ['#STAGE_FIELD'],
+  'apps/api/src/modules/onboarding/integration-views-fields.ts#TASK_ROW': ['#TASK_FIELDS'],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#VIEW_ROWS': [
     '#NOT_STARTED_ROW',
     '#PLAN_ROW',
@@ -1845,6 +1863,12 @@ export const GRAPH: Graph = {
     '#pick',
   ],
   'apps/api/src/modules/onboarding/integration-views-fields.ts#viewAvailable': ['#VIEW_NEEDS', '#allowed'],
+  'apps/api/src/modules/onboarding/integration-views-routes.ts#canViewReminder': [
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_FIELDS',
+    'apps/api/src/modules/onboarding/integration-schemes-access.ts#SCHEME_SETTINGS',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#employeeDisplayFields': [
     'apps/api/src/modules/employment/context.ts#EMPLOYEE_OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
@@ -1859,6 +1883,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/employees.ts#projectEmployeeDisplay',
     'apps/api/src/modules/job/context.ts#uuidParam',
     'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan',
+    'apps/api/src/modules/onboarding/integration-views-access.ts#planSettings',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectPlanDetail',
     '#employeeDisplayFields',
     '#rowActions',
@@ -1866,6 +1891,7 @@ export const GRAPH: Graph = {
     'apps/api/src/tenant-context.ts#tenantOf',
   ],
   'apps/api/src/modules/onboarding/integration-views-routes.ts#route:GET /views': [
+    '#canViewReminder',
     '#viewContext',
     'apps/api/src/modules/onboarding/integration-views.ts#countIntegrationViews',
     'apps/api/src/tenant-context.ts#tenantOf',
@@ -1874,6 +1900,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/context.ts#pageQuery',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#assertViewFields',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#projectViewRow',
+    '#canViewReminder',
     '#employeeDisplayFields',
     '#parseFilters',
     '#rowActions',
@@ -1922,6 +1949,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-views.ts#planFrom': [
     'apps/api/src/modules/onboarding/integration-views-access.ts#currentRecordSql',
   ],
+  'apps/api/src/modules/onboarding/integration-views.ts#reminderVisibleSql': [
+    'apps/api/src/modules/permission/module-access.ts#scopeSql',
+  ],
   'apps/api/src/modules/onboarding/integration-views.ts#source': [
     'apps/api/src/modules/onboarding/integration-views-access.ts#currentRecordSql',
     'apps/api/src/modules/onboarding/integration-views-fields.ts#canOrderBy',
@@ -1931,6 +1961,7 @@ export const GRAPH: Graph = {
     '#UNFINISHED',
     '#entryKinds',
     '#planFrom',
+    '#reminderVisibleSql',
     '#taskFilters',
     '#taskFrom',
     '#taskOrder',

@@ -150,7 +150,11 @@ interface Rule {
   /** 规则需要的额外谓词（如审批管理员范围，对 approval_instances 别名 i）；返回 null 表示没有权限。 */
   readonly resolve?: (deps: Deps, ctx: TenantContext) => Promise<SQL | RowRoots | null>;
   /** 按查阅者当前权限动态决定可见的快照字段（优先于固定字段与对象查看字段），例如随关联对象的审计可见权增减的字段。 */
-  readonly dynamicFields?: (deps: Deps, ctx: TenantContext) => Promise<ReadonlySet<string>>;
+  readonly dynamicFields?: (
+    deps: Deps,
+    ctx: TenantContext,
+    objectFields: ReadonlySet<string> | undefined,
+  ) => Promise<ReadonlySet<string>>;
   /**
    * 带 resolve 的规则同样先要 objectCode 的查看权，再按该对象的查看字段裁剪（R3-T03 第 3 轮 R2-P2-4：360 日志按
    * 真实对象判定）；不设时保持原样（审批实例等只按 resolve 与固定字段）。
@@ -615,19 +619,13 @@ const RULES: readonly Rule[] = [
     types: [INTEGRATION_PLAN_AUDIT_TYPE],
     objectCode: PLAN_OBJECT,
     objectPermission: true,
-    fixedFields: [
-      'id',
-      'staffId',
-      'attempt',
-      'status',
-      'revision',
-      'taskCount',
-      'replayed',
-      'taskId',
-      'planStatus',
-      'taskStatus',
-      'taskRevision',
-    ],
+    async dynamicFields(_deps, _ctx, objectFields) {
+      // F-087〔21〕：列表 SQL 和详情投影共用解析后的字段集合，任务别名按当前融入字段权加入。
+      const fields = new Set(['id', 'staffId', 'attempt', 'status', 'revision', 'taskCount', 'replayed', 'planStatus']);
+      const task = { taskId: 'id', taskStatus: 'status', taskRevision: 'revision' };
+      for (const [key, code] of Object.entries(task)) if (!objectFields || objectFields.has(code)) fields.add(key);
+      return fields;
+    },
     async resolve(deps, ctx) {
       if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: EMPLOYMENT }))) return null;
       const [employment, integration] = await Promise.all([
@@ -1339,7 +1337,7 @@ async function resolveRule(deps: Deps, ctx: TenantContext, rule: Rule): Promise<
     const scope = { all: false, hasDataPermission: true } as ModuleScope;
     const objectFields = rule.objectPermission ? await getModuleViewableFields(deps, ctx, rule.objectCode) : undefined;
     const fields = rule.dynamicFields
-      ? await rule.dynamicFields(deps, ctx)
+      ? await rule.dynamicFields(deps, ctx, objectFields)
       : (fixed ?? withProtocol(objectFields, rule.protocol));
     const inputs = { extra, objectFields, ...(roots ? { roots } : {}) };
     if (rule.types.includes('survey360-person'))

@@ -1,6 +1,6 @@
 // F-651D：融入计划的终止、重新发起、同步任务文本与任务催办（R2-T01 §7.2），按钮只按服务端 availableActions 显示。
 import { Alert, Button, Popconfirm, Space, message } from 'antd';
-import { rejectionMessage } from '../foundation/client.js';
+import { ApiError, rejectionMessage } from '../foundation/client.js';
 import { useApiClient, useSession, type Session } from '../foundation/Session.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { forAction } from '../foundation/forms/action.js';
@@ -33,6 +33,7 @@ interface Props {
   reread(): Promise<ActionPlan>;
   /** 写入已落定：重读详情与视图计数；重新发起成功时带新计划 ID。 */
   onChanged(next?: string): void;
+  onDenied(status: number): void;
 }
 
 // 模块级存储：关闭重开详情、切换视图后，结果未知的命令仍锁定，不另起命令 ID。F-737：接共用恢复记录，整页刷新后
@@ -208,6 +209,9 @@ function useAction(action: Action, target: Target, props: Omit<Props, 'plan'>) {
         return target.id;
       }),
     );
+    // F-738：查询被拒只清来源计划的详情，原命令仍锁定。查询 404 由内核按待确认处理。
+    if (result?.status === 'unknown' && result.readError instanceof ApiError && result.readError.status === 403)
+      return props.onDenied(result.readError.status);
     settle(result, next);
   };
   return { form: { ...form, reload, queryResult }, submit };

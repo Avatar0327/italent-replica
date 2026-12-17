@@ -1870,6 +1870,34 @@
       "when": 1797251650631,
       "tag": "0266_jia5a3_job_failure_cleared_count",
       "breakpoints": true
+    },
+    {
+      "idx": 267,
+      "version": "7",
+      "when": 1797251650632,
+      "tag": "0267_f648_link_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 268,
+      "version": "7",
+      "when": 1797251650633,
+      "tag": "0268_f648_manager_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 269,
+      "version": "7",
+      "when": 1797251650634,
+      "tag": "0269_f648_relation_publish",
+      "breakpoints": true
+    },
+    {
+      "idx": 270,
+      "version": "7",
+      "when": 1797251650635,
+      "tag": "0270_f648_tenant_read_pages",
+      "breakpoints": true
     }
   ]
 }

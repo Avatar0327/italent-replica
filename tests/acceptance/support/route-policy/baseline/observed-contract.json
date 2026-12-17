@@ -3751,7 +3751,14 @@
         }
       },
       "module": "survey360-link",
-      "primitives": {}
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/survey360/link/tasks/:relationId/questionnaires/:questionnaireId": {
       "edge": {
@@ -10695,6 +10702,9 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
         "button": [
           "buttonResource",
           "object.button"
@@ -10707,9 +10717,11 @@
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -10879,6 +10891,9 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10910,6 +10925,9 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
         "button": [
           "buttonResource",
           "object.button"

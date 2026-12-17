@@ -11,7 +11,15 @@ import type { ViewRow } from './integration-views-fields.js';
 export async function readIntegrationPlan(tx: Tx, tenantId: string, scopes: PlanViewScopes, id: string, today: string) {
   const visible = planVisibleForPlanSql(scopes, today);
   const name = personnelHooks.currentName(tenantId, sql`e.id`, sql`e.name`);
-  const [head] = rowsOf<ViewRow & { id: string; status: string; cycleId: string; snapshot: Record<string, unknown> }>(
+  const [head] = rowsOf<
+    ViewRow & {
+      id: string;
+      status: string;
+      cycleId: string;
+      schemeId: string;
+      snapshot: Record<string, unknown>;
+    }
+  >(
     await tx.execute(sql`
     SELECT p.id, p.revision, p.staff_id AS "cycleId", p.scheme_id AS "schemeId", p.snapshot->'name' AS name,
       p.status, p.entry_on::text AS "startOn", p.attempt, p.origin, ${name} AS "employeeName", e.code AS "employeeCode",
