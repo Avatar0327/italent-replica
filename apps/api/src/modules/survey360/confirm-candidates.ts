@@ -98,7 +98,8 @@ export async function confirmerCandidateFilter(
 
 /**
  * 确认人添加评价者时目标人员是否在其候选范围内（F-693，DEC-1187），与候选搜索同一口径；范围外与不存在同走这段查询。
- * externalOk：手工录入复用 / 引用的外部人员（未挂接员工）不受员工范围约束，只有挂接员工的人员才按范围判。
+ * externalOk：手工录入复用 / 引用的外部人员（未挂接员工）不受员工范围约束，先判外部人员直接放行，
+ * 只有员工才去解析员工范围（范围超上限不得牵连外部人员，F-693 r3 P2-5）。
  */
 export async function confirmerCanSee(
   tx: Tx,
@@ -108,11 +109,16 @@ export async function confirmerCanSee(
   personId: string,
   externalOk = false,
 ): Promise<boolean> {
+  if (externalOk) {
+    const external = await tx.execute(
+      sql`SELECT 1 FROM survey360_people WHERE id = ${personId}::uuid AND employee_id IS NULL`,
+    );
+    if (rows(external).length > 0) return true;
+  }
   const account = await confirmerAccount(tx, tenant, link);
   const scope = (await confirmerCandidateFilter(tx, deps, tenant, account, sql`p`)) ?? sql`FALSE`;
-  const visible = externalOk ? sql`(p.employee_id IS NULL OR ${scope})` : scope;
   const found = rows<{ id: string }>(
-    await tx.execute(sql`SELECT p.id FROM survey360_people p WHERE p.id = ${personId}::uuid AND ${visible}`),
+    await tx.execute(sql`SELECT p.id FROM survey360_people p WHERE p.id = ${personId}::uuid AND ${scope}`),
   );
   return found.length > 0;
 }
@@ -137,9 +143,20 @@ export async function loadConfirmablePerson(
   return loadPerson(tx, personId);
 }
 
+/** 邮箱是否属于本租户任何员工（人员表里挂接了员工的行，或员工档案的个人 / 工作邮箱）；只查邮箱，不解析确认人范围。 */
+async function isEmployeeEmail(tx: Tx, value: string) {
+  const hit = await tx.execute(sql`SELECT 1 FROM survey360_people WHERE employee_id IS NOT NULL
+      AND lower(email) = lower(${value})
+    UNION ALL SELECT 1 FROM employment_employees e
+      JOIN LATERAL (SELECT pv.email, pv.work_email FROM personnel_employee_versions pv
+        WHERE pv.tenant_id = e.tenant_id AND pv.employee_id = e.id ORDER BY pv.revision DESC LIMIT 1) v ON true
+      WHERE lower(v.email) = lower(${value}) OR lower(v.work_email) = lower(${value})`);
+  return rows(hit).length > 0;
+}
+
 /**
- * 手工录入（F-693 r1）：邮箱命中已挂接员工时同 personId 分支（须在范围内，否则 404）；命中外部人员照旧复用；
- * 新建客户时引用的上级同样按范围校验，范围外与不存在同为 400 SUPERIOR_NOT_FOUND。
+ * 手工录入（F-693 r3，DEC-1361）：邮箱命中本租户任何员工（不论在不在确认人范围内）一律同一个拒绝，
+ * 不解析范围，范围内外同形；命中外部人员照旧复用；新建客户时引用的上级范围外与不存在同为 404。
  */
 export async function manualAppraiser(
   tx: Tx,
@@ -149,13 +166,10 @@ export async function manualAppraiser(
   link: { readonly id: string },
   input: PersonInput,
 ) {
+  if (await isEmployeeEmail(tx, input.email)) fail('VALIDATION_FAILED', '内部员工请按人员选择添加', 'INTERNAL_ONLY');
   const existing = await findPersonByEmail(tx, input.email);
-  if (existing) {
-    if (!(await confirmerCanSee(tx, deps, tenant, link, existing.id, true))) fail('NOT_FOUND', '人员不存在');
-    return existing;
-  }
+  if (existing) return existing;
   const superior = input.superiorPersonId;
-  if (superior && !(await confirmerCanSee(tx, deps, tenant, link, superior, true)))
-    fail('VALIDATION_FAILED', '上级人员不存在', 'SUPERIOR_NOT_FOUND');
+  if (superior && !(await confirmerCanSee(tx, deps, tenant, link, superior, true))) fail('NOT_FOUND', '人员不存在');
   return createPerson(tx, ctx, input);
 }

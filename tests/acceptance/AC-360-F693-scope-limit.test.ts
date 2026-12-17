@@ -16,7 +16,9 @@ const NOW = new Date('2026-10-01T01:00:00Z');
 describe('F-693 r3 P2-5 员工范围超限时外部人员免解析范围', () => {
   it('新建外部客户 / 原键重放 / 引用已存在的外部上级都是 201，不是 413', async () => {
     const w = await world360(testDb().db, 'f693g', { access: fullAccess() });
-    const s = await externalConfirmerScene(w, { weights: { self: 0, superior: 5, peer: 3, subordinate: 2, customer: 1 } });
+    const s = await externalConfirmerScene(w, {
+      weights: { self: 0, superior: 5, peer: 3, subordinate: 2, customer: 1 },
+    });
     await s.attach();
     await s.setSuperior(s.personOf(s.P1.id));
     const token = await s.inviteToken(s.P1.id);

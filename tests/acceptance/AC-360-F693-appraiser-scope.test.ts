@@ -127,12 +127,13 @@ describe('F-693 确认链接添加评价者：personId 分支按确认人数据�
 
     const outside = await s.manual({ name: '范围外X', email: await s.emailOf(s.personOf(s.X.id)) });
     const inside = await s.manual({ name: '同部门P1', email: await s.emailOf(s.personOf(s.P1.id)) });
-    expect(outside.status).toBe(400);
-    expect(await outside.clone().text()).toContain('内部员工请按人员选择添加');
-    expect(await shape(inside), '范围内命中与范围外命中完全同形').toEqual(await shape(outside));
+    const rejected = await shape(outside);
+    expect(rejected.status).toBe(400);
+    expect(rejected.body).toContain('内部员工请按人员选择添加');
+    expect(await shape(inside), '范围内命中与范围外命中完全同形').toEqual(rejected);
     access.scope = EMPTY_SCOPE;
     const empty = await s.manual({ name: '空范围X', email: await s.emailOf(s.personOf(s.X.id)) });
-    expect(await shape(empty), '范围为空时同形').toEqual(await shape(outside));
+    expect(await shape(empty), '范围为空时同形').toEqual(rejected);
     expect(await writes(w), '被拒的请求不写关系表、不写审计').toEqual(before);
 
     const customer = await s.manual(named('客户甲'));

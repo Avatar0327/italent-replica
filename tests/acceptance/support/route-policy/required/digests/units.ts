@@ -2142,10 +2142,10 @@ export const DIGESTS: Digests = {
     tokenEntry: 'f4856133eba2',
   },
   'apps/api/src/modules/survey360/confirm-candidates.ts': {
-    confirmerCanSee: 'b5bfac7c8138',
+    confirmerCanSee: 'dc95f2cd45ce',
     confirmerCandidateFilter: 'b0cc7717cb11',
     loadConfirmablePerson: 'f28353ee7586',
-    manualAppraiser: 'fff50e365490',
+    manualAppraiser: '4d37826cf399',
   },
   'apps/api/src/modules/survey360/context.ts': {
     allActivitiesOf: '0444a03fe454',
@@ -4255,10 +4255,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/survey360/answering.ts#route:PUT /tasks/:relationId/questionnaires/:questionnaireId':
     'a3a137b723f4',
   'apps/api/src/modules/survey360/answering.ts#tokenEntry': '4a96cd306294',
-  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCanSee': 'b4922d5cc991',
+  'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCanSee': 'f7b31120c661',
   'apps/api/src/modules/survey360/confirm-candidates.ts#confirmerCandidateFilter': 'e2f8e08ae212',
   'apps/api/src/modules/survey360/confirm-candidates.ts#loadConfirmablePerson': '2edbc94f3781',
-  'apps/api/src/modules/survey360/confirm-candidates.ts#manualAppraiser': 'e54a5ccf510b',
+  'apps/api/src/modules/survey360/confirm-candidates.ts#manualAppraiser': '15fa361606dc',
   'apps/api/src/modules/survey360/context.ts#allActivitiesOf': 'b0b910cd10df',
   'apps/api/src/modules/survey360/context.ts#buttonOf': 'be9585bef866',
   'apps/api/src/modules/survey360/context.ts#can': '4f9a7571a0e1',

@@ -669,6 +669,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/survey360/confirm-candidates.ts#isEmployeeEmail': [
+    'apps/api/src/modules/survey360/context.ts#rows',
+  ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#loadConfirmablePerson': [
     '#confirmerCanSee',
     'apps/api/src/modules/survey360/context.ts#fail',
@@ -676,6 +679,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/confirm-candidates.ts#manualAppraiser': [
     '#confirmerCanSee',
+    '#isEmployeeEmail',
     'apps/api/src/modules/survey360/context.ts#fail',
     'apps/api/src/modules/survey360/people.ts#createPerson',
     'apps/api/src/modules/survey360/people.ts#findPersonByEmail',
