@@ -33,6 +33,8 @@ export const m = {
 /** 离职管理（FE-R2c2）：三视图、离职申请 / 直接离职、详情与交接、编辑改期、撤销。 */
 export const x = {
   title: '离职管理',
+  duties: '职责转交',
+  unassigned: (n: number) => `${n} 个职责未设置接收人`,
   views: { in_progress: '离职中的员工', completed: '已完成的离职', all: '全部离职记录' } as Record<string, string>,
   fields: {
     employeeId: '离职员工',
