@@ -1186,8 +1186,15 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
               WHERE command_id=${key} ORDER BY started_at`,
             )
             .then((result) => rowsOf<{ id: string }>(result)[0]!.id);
-          const [id, probes] = await Promise.all([initial, rounds(key, initial, { held: 1, waits: 1 })]);
-          return { id, probes };
+          const pending = [initial, rounds(key, initial, { held: 1, waits: 1 })] as const;
+          try {
+            const [id, probes] = await Promise.all(pending);
+            return { id, probes };
+          } catch (error) {
+            // 保留最先出现的错误，等基线和已发回查都结束后再退出事务、释放表锁。
+            await Promise.allSettled(pending);
+            throw error;
+          }
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
       );
