@@ -1584,12 +1584,33 @@ const candidateEmployee = (entry: string, anchor: string, via: Obligation['at'] 
   );
 
 const CANDIDATE_EMPLOYEE = candidateEmployee('GET /confirmation/candidates', 'await confirmerCandidateFilter(');
-// F-693：添加评价者的 personId 分支经 loadConfirmablePerson 复用同一套验权与范围
-const ADD_APPRAISER_EMPLOYEE = candidateEmployee(
-  'POST /confirmation/appraisers',
-  'loadConfirmablePerson(tx, deps, tenant, link, input.personId)',
-  [impl(`${S}/confirm-candidates.ts#loadConfirmablePerson`, 'await confirmerCandidateFilter(')],
-);
+// F-693：添加评价者的 personId / 已挂接员工邮箱 / 上级引用经 confirmerCanSee 复用同一套验权与范围；手工新建外部客户不要，
+// 故员工信息查看权登记为条件准入（when:survey360.confirmAppraiserEmployee），不是路由准入（r1 P2-4）
+const ADD_APPRAISER_ROUTE = 'POST /confirmation/appraisers';
+const ADD_APPRAISER_GUARD = 'survey360.confirmAppraiserEmployee';
+const ADD_APPRAISER_CALLS = [
+  call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'loadConfirmablePerson(tx, deps, tenant, link, input.personId)'),
+  call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'manualAppraiser(tx, ctx, deps, tenant, link, input.person)'),
+  impl(`${S}/confirm-candidates.ts#loadConfirmablePerson`, 'await confirmerCanSee('),
+  impl(`${S}/confirm-candidates.ts#manualAppraiser`, 'await confirmerCanSee('),
+  impl(`${S}/confirm-candidates.ts#confirmerCanSee`, 'await confirmerCandidateFilter('),
+];
+const ADD_APPRAISER_EMPLOYEE: Obligation[] = [
+  {
+    perm: `guard:${ADD_APPRAISER_GUARD}`,
+    facts: [`guard:${ADD_APPRAISER_GUARD}`, 'or:survey360.confirmCandidate'],
+    at: ADD_APPRAISER_CALLS,
+  },
+  ...candidateEmployee(
+    ADD_APPRAISER_ROUTE,
+    'manualAppraiser(tx, ctx, deps, tenant, link, input.person)',
+    ADD_APPRAISER_CALLS,
+  ).map((o): Obligation => ({
+    ...o,
+    purpose: `when:${ADD_APPRAISER_GUARD}`,
+    note: 'personId / 已挂接员工的邮箱 / 上级引用才要求；手工新建外部客户不要；同键重放也复核（replayed）',
+  })),
+];
 
 export const SURVEY360: RequiredTable = {
   ...Object.fromEntries([...ROUTES, ...PR_B_ROUTES].map((r) => [`${r.method} ${BASE}${r.path}`, obligations(r)])),

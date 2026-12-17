@@ -20650,8 +20650,14 @@
           "revision(c)",
           "runCommand / runWrite"
         ],
+        "guard": [
+          "survey360.confirmAppraiserEmployee"
+        ],
         "object": [
           "object.* 动作"
+        ],
+        "or": [
+          "survey360.confirmCandidate"
         ],
         "scope": [
           "scopeSql"
