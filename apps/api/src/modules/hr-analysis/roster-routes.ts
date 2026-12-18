@@ -14,7 +14,14 @@ import type { TenantEnv } from '../../tenant-context.js';
 import { pageQuery } from '../job/context.js';
 import { validIsoDate } from '../org/read-model.js';
 import { exportLimitResponse, rosterCsv } from './roster-csv.js';
-import { requireExportButton, requireFilterField, rosterAccess, type RosterAccess } from './roster-access.js';
+import { recordReportExport } from './report-export-audit.js';
+import {
+  requireExportButton,
+  requireFilterField,
+  rosterAccess,
+  ROSTER_OBJECT,
+  type RosterAccess,
+} from './roster-access.js';
 import { countRoster, listRoster, trimRosterRow, type RosterFilter } from './roster-query.js';
 import { ROSTER_EXPORT_MAX_ROWS } from '@italent/domain';
 
@@ -89,14 +96,13 @@ export function registerRosterRoutes(router: Hono<TenantEnv>, deps: TenantRouteD
       };
     });
     if (!result.items) return exportLimitResponse(c, result.total);
-    const items = result.items;
+    const file = rosterCsv(
+      rights.columns,
+      result.items.map((row) => trimRosterRow(row, rights.columns)),
+    );
+    await recordReportExport(deps.db, rights.ctx, { objectType: ROSTER_OBJECT, code: 'roster', name: '员工花名册' });
     c.header('Content-Type', 'text/csv; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="roster-${asOf}.csv"`);
-    return c.body(
-      rosterCsv(
-        rights.columns,
-        items.map((row) => trimRosterRow(row, rights.columns)),
-      ),
-    );
+    return c.body(file);
   });
 }
