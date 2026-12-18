@@ -327,7 +327,8 @@ describe('工作流接线（合并队列兼容）', () => {
       ?.split(',')
       .map((n) => Number(n.trim()));
     expect(matrix).toEqual(Array.from({ length: count }, (_, i) => i + 1));
-    expect(block).toContain(`--kind ${kind} --shard \${{ matrix.shard }} --of ${count}`);
+    const pattern = new RegExp(String.raw`--kind ${kind} --shard \$\{\{ matrix\.shard \}\} --of (\d+)(?=\s|$)`);
+    expect(Number(pattern.exec(block)?.[1])).toBe(count);
     expect(block).not.toMatch(/--shard=/);
   });
 
