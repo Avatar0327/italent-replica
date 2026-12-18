@@ -11,6 +11,7 @@ import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPgDb, type DbHandle, openPgliteDir } from '@italent/db';
+import { openConnection, secretEnv } from './secret-env.js';
 
 /** 本地演示数据的根目录（源码与 dist 运行时都解析到仓库根的 `.demo/`）。 */
 export const LOCAL_DEMO_DIR = fileURLToPath(new URL('../../../.demo/', import.meta.url));
@@ -23,6 +24,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface LocalDatabaseOptions {
   /** 演示根目录；缺省仓库根 `.demo/`。只有测试会换成临时目录（不经环境变量，避免放宽删除范围）。 */
   readonly demoRoot?: string;
+  /** 连接名追加进程专属后缀（甲-5c1 指标用）：只有长驻 API 入口（server.ts）显式开启，demo / 其他入口不开。 */
+  readonly perProcessName?: boolean;
 }
 
 function isDevelopment(env: Env): boolean {
@@ -66,7 +69,13 @@ export async function databaseFromEnv(
   env: Env = process.env,
   options: LocalDatabaseOptions = {},
 ): Promise<DbHandle | undefined> {
-  if (env.DATABASE_URL) return createPgDb(env.DATABASE_URL, { applicationName: applicationNameFromEnv(env) });
+  const applicationName = applicationNameFromEnv(env);
+  const pg = openConnection(
+    'DATABASE_URL',
+    (url) => createPgDb(url, { applicationName, perProcessName: options.perProcessName === true }),
+    env,
+  );
+  if (pg) return pg;
   if (!isDevelopment(env)) return undefined;
   const dir = localPgliteDir(env, options);
   realDemoRoot(options);
@@ -86,7 +95,8 @@ export async function databaseFromEnv(
  */
 export function resetLocalDatabase(env: Env = process.env, options: LocalDatabaseOptions = {}): string {
   if (!isDevelopment(env)) throw new Error('只允许在 NODE_ENV=development 下重置本地演示数据库');
-  if (env.DATABASE_URL) throw new Error('设置了 DATABASE_URL：重置只清本地 PGlite，不动真 PostgreSQL，请自行重建该库');
+  if (secretEnv('DATABASE_URL', env))
+    throw new Error('设置了 DATABASE_URL：重置只清本地 PGlite，不动真 PostgreSQL，请自行重建该库');
   const dir = localPgliteDir(env, options);
   const root = realDemoRoot(options);
   if (!existsSync(dir)) return dir;

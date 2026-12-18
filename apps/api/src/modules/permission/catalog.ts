@@ -7,6 +7,8 @@ import {
   EVALUATION_FLOW_OBJECTS,
   EVALUATION_OBJECTS,
   MODULE_OBJECTS,
+  ONBOARDING_MENTOR_RELATION_BUTTON,
+  ONBOARDING_MENTOR_RELATION_FIELDS,
   SELF_APPLICATION_OBJECTS,
   ObjectCatalog,
   type ObjectDefinition,
@@ -14,6 +16,17 @@ import {
   PAGE_CARRIERS,
   survey360,
 } from '@italent/domain';
+
+// DEC-1051：导师关系只加入租户授权目录，标准身份仍从 MODULE_OBJECTS 读取既有融入权限。
+const integrationDefaults = MODULE_OBJECTS.onboardingIntegration;
+const onboardingIntegration: ObjectDefinition = {
+  ...integrationDefaults,
+  fields: [
+    ...integrationDefaults.fields,
+    ...ONBOARDING_MENTOR_RELATION_FIELDS.map((code) => ({ code, system: false })),
+  ],
+  buttons: [...integrationDefaults.buttons, ONBOARDING_MENTOR_RELATION_BUTTON],
+};
 
 /**
  * 预先登记已上线模块的真实对象定义（DEC-080）。360 对象随三类内置 360 身份一起登记（DEC-280，R3-T03 基础契约）：
@@ -24,7 +37,7 @@ import {
  * 页面载体 QUALIFICATION_PAGES（C1-2b）只在这里登记，不进 QUALIFICATION_OBJECTS。
  */
 export const objectCatalog = new ObjectCatalog([
-  ...Object.values(MODULE_OBJECTS),
+  ...Object.values({ ...MODULE_OBJECTS, onboardingIntegration }),
   ...Object.values(SELF_APPLICATION_OBJECTS),
   ...Object.values(survey360.SURVEY360_OBJECTS),
   ...Object.values(QUALIFICATION_OBJECTS),

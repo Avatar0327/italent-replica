@@ -1,6 +1,6 @@
 /** F-474-8b §3.1：公开行政区划、无租户数据、仅 SELECT；随迁移播种。 */
 import { sql } from 'drizzle-orm';
-import { type AnyPgColumn, check, pgTable, smallint, text } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, check, pgTable, smallint, text, unique } from 'drizzle-orm/pg-core';
 
 export const adminRegions = pgTable(
   'admin_regions',
@@ -11,6 +11,7 @@ export const adminRegions = pgTable(
     name: text('name').notNull(),
   },
   (t) => [
+    unique('admin_regions_code_level_unique').on(t.code, t.level),
     check('admin_regions_level_check', sql`${t.level} BETWEEN 1 AND 3`),
     check('admin_regions_level_parent', sql`(${t.level} = 1) = (${t.parentCode} IS NULL)`),
   ],

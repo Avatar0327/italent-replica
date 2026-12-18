@@ -15,9 +15,10 @@ export interface StructurePerson {
   readonly sequenceId: string | null;
   readonly levelId: string | null;
   readonly employmentForm: string | null;
-  /** 人员类别名称（任职字段 employment_type 是字典 ID，取数时换成字典名称）。 */
+  /** 看板的人员类别名称，供原有筛选使用。 */
   readonly employmentType: string | null;
-  readonly employmentSource: string | null;
+  /** B53 的字段只有命中任职记录范围且有查看权才出现。 */
+  readonly positionEmployment: { readonly categoryId?: string | null; readonly source?: string | null } | null;
   /** 雇佣关系（internal / intern）。 */
   readonly employType: string;
   readonly employeeStatus: number;
@@ -28,10 +29,18 @@ export interface StructurePerson {
   readonly educationLevel: string | null;
 }
 
-type StructureContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'>;
+export interface StructurePositionProjection {
+  readonly category: boolean;
+  readonly attributes: readonly SQL[];
+  readonly value: SQL;
+}
+
+type StructureContext = Pick<DashboardAsOf, 'tenantId' | 'asOf' | 'scope'> & {
+  readonly position?: StructurePositionProjection;
+};
 const attribute = (column: string, alias: string) => sql`${current(column)} AS ${sql.identifier(alias)}`;
 /**
- * 人员类别：任职存字典 ID（F-323a / DEC-706），看板分组键、报表列与 employmentType 筛选都按名称（同 roster-query）。
+ * 人员类别：任职存字典 ID（F-323a / DEC-706），看板 employmentType 筛选仍按名称（同 roster-query）。
  * 取当前名称；停用 / 软删的字典项照常取名（历史引用仍显示）。
  */
 const categoryName = (tenantId: string) => sql`(SELECT et.name FROM employment_types et
@@ -52,7 +61,7 @@ export function structurePeople(
  */
 export async function structurePeopleWhere(
   tx: Tx,
-  a: Pick<StructureContext, 'tenantId' | 'asOf'>,
+  a: Pick<StructureContext, 'tenantId' | 'asOf' | 'position'>,
   employTypes: readonly string[],
   visible: SQL,
 ): Promise<StructurePerson[]> {
@@ -61,17 +70,18 @@ export async function structurePeopleWhere(
     attribute('sequence_id', 'sequenceId'),
     attribute('level_id', 'levelId'),
     attribute('employment_form', 'employmentForm'),
-    categoryName(a.tenantId),
-    attribute('employment_source', 'employmentSource'),
+    a.position ? sql`NULL::text AS "employmentType"` : categoryName(a.tenantId),
+    ...(a.position?.attributes ?? []),
     attribute('employ_type', 'employType'),
     sql`${current('work_year_company_before')}::double precision AS "workYearCompanyBefore"`,
   ];
   return rowsOf<StructurePerson>(
     await tx.execute(sql`SELECT m.id, m."departmentId", m."sequenceId", m."levelId", m."employmentForm",
-        m."employmentType", m."employmentSource", m."employType", m."employeeStatus",
+        m."employmentType", m."employType", m."employeeStatus",
+        ${a.position?.value ?? sql`NULL::jsonb`} AS "positionEmployment",
         m."entryDate", m."workYearCompanyBefore",
         pv.gender, pv.birthday::text AS birthday, pv.education_level AS "educationLevel"
-      FROM (SELECT DISTINCT ON (r.employee_id) r.employee_id AS id, r.employee_id,
+      FROM (SELECT DISTINCT ON (r.employee_id) r.employee_id AS id, r.employee_id, r.id AS record_id,
           ${current('department_id')} AS org_id, NULL::uuid AS creator_id, ${sql.join(columns, sql`, `)},
           s.employee_status::int AS "employeeStatus", r.entry_date::text AS "entryDate"
         ${inServiceFrom(a, employType(employTypes))}
@@ -95,6 +105,8 @@ export interface OrgTree {
   name(orgId: string): string;
   /** 自身在前、逐级上溯到租户根组织（上级链断开或成环时止于最后一个可达节点）。 */
   chain(orgId: string | null): string[];
+  /** 部门筛选使用同一条行政链，含所选部门。 */
+  subtree(orgId: string): string[];
   /** 最近的“机构”大类组织（含自身，不含根）；没有时回落租户根组织。 */
   institution(orgId: string | null): string;
   /** 一级组织 = 租户根下第一层；挂在根上的人归根组织。 */
@@ -126,6 +138,7 @@ export async function orgTree(tx: Tx, tenantId: string, asOf: string): Promise<O
     root: tenantId,
     name: (orgId) => nodes.get(orgId)?.name ?? orgId,
     chain,
+    subtree: (orgId) => [orgId, ...[...nodes.keys()].filter((id) => id !== orgId && chain(id).includes(orgId))],
     institution: (orgId) =>
       chain(orgId).find((id) => id !== tenantId && nodes.get(id)?.broadType === '机构') ?? tenantId,
     level1: (orgId) => {
@@ -150,12 +163,15 @@ export async function jobDictionary(
   tenantId: string,
   asOf: string,
   kind: 'sequence' | 'level',
+  ids?: readonly string[],
 ): Promise<DictionaryItem[]> {
+  if (ids?.length === 0) return [];
+  const referenced = ids ? sql`AND object_id = ANY(${`{${ids.join(',')}}`}::uuid[])` : sql``;
   const table = sql.identifier(kind === 'sequence' ? 'job_sequence_versions' : 'job_level_versions');
   const rows = rowsOf<{ id: string; name: string; active: boolean }>(
     await tx.execute(sql`SELECT id, name, active FROM (SELECT DISTINCT ON (object_id) object_id AS id, name, code,
         display_order, enabled AND stop_date>=${asOf}::date AS active
-      FROM ${table} WHERE tenant_id=${tenantId} AND start_date<=${asOf}::date
+      FROM ${table} WHERE tenant_id=${tenantId} AND start_date<=${asOf}::date ${referenced}
       ORDER BY object_id, start_date DESC, version_no DESC) d
       ORDER BY display_order NULLS LAST, code COLLATE "C", id`),
   );

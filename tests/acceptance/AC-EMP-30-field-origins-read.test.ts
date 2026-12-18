@@ -205,8 +205,12 @@ describe('AC-EMP-30 只读来源接口：行内容与字段裁剪', () => {
     const x = await seeded(['place']);
     const response = await x.read(`${BASE}/businesses/${x.draft.id}/field-origins`);
     expect(response.status, await response.clone().text()).toBe(200);
-    const text = JSON.stringify(await response.json());
-    for (const leaked of ['preset:place', 'ZZ_地点', x.visibleSource.id])
+    const body = (await response.json()) as { fields: OriginField[] };
+    expect(body.fields.find(({ fieldCode }) => fieldCode === 'preset:placeRegionCode')).toMatchObject({
+      value: null,
+    });
+    const text = JSON.stringify(body);
+    for (const leaked of ['"preset:place"', 'ZZ_地点', x.visibleSource.id])
       expect(text, `不应出现 ${leaked}`).not.toContain(leaked);
     expect(text).toContain('preset:remarks');
   });

@@ -6,7 +6,7 @@
  *   这两类以 CommandFailureError 抛出并携带分类，调用方（调度器、逐条回执）据此区分“确定失败”与“结果未知 /
  *   存储故障”，不能只看它是不是应用错误（PR #75 第二轮 P2-8）。
  * 业务写入已整体回滚，失败审计在独立事务里另写一条；审计库也写不进去时落到兜底通道（结构化进程日志），
- * 两边用同一个预生成的事件编号，仍按三类标注，不伪造、不丢弃。同一请求只记一次：执行器记过的，入口兜底不再记。
+ * 受控接收器沿用同一个事件编号；默认进程日志只记分类和错误码。同一请求只记一次：执行器记过的，入口兜底不再记。
  */
 import {
   type CommandFailure,
@@ -15,11 +15,12 @@ import {
   type Db,
   insertCommandFailure,
   pgErrorCode,
+  storageLogCode,
   type Tx,
   withTenant,
 } from '@italent/db';
 import { randomUUID } from 'node:crypto';
-import { AppError } from '../errors.js';
+import { AppError, errorLogCode } from '../errors.js';
 import { auditActor } from '../system-actor.js';
 import { currentAuditRequest } from './request-context.js';
 
@@ -83,7 +84,13 @@ export type AuditFallbackRecord = CommandFailureInput & {
 };
 
 let fallbackSink: (record: AuditFallbackRecord) => void = (record) => {
-  console.error(JSON.stringify({ type: 'audit.command_failure.fallback', ...record }));
+  const { outcome } = record;
+  const storageError =
+    record.storageError === 'CONNECTION_LOST'
+      ? record.storageError
+      : (storageLogCode({ code: record.storageError }) ?? 'UNKNOWN');
+  const errorCode = errorLogCode({ code: record.errorCode });
+  console.error(JSON.stringify({ type: 'audit.command_failure.fallback', outcome, errorCode, storageError }));
 };
 
 /** 替换兜底通道（测试或接入外部日志系统）；返回恢复原通道的函数。 */
@@ -95,12 +102,19 @@ export function setAuditFallbackSink(sink: (record: AuditFallbackRecord) => void
   };
 }
 
+/**
+ * 失败审计行的上下文。`occurredAt` 是对外公开的事件时间，给了就优先于请求时钟：拒绝边界内登记的拒绝传对齐后的时刻，
+ * 不落真实写入时点（DEC-1124）；`now` 是没有请求上下文时的兜底。
+ */
+interface FailureContext {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly now?: Date;
+  readonly occurredAt?: Date;
+}
+
 /** 失败命令审计行；与业务写入同一事务写入的调用方（批量子项的确定失败回执）也用它，保证口径一致。 */
-export function commandFailureEntry(
-  ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
-  commandId: string,
-  failure: CommandFailure,
-) {
+export function commandFailureEntry(ctx: FailureContext, commandId: string, failure: CommandFailure) {
   const request = currentAuditRequest();
   return {
     id: randomUUID(),
@@ -111,17 +125,19 @@ export function commandFailureEntry(
     confirmedRollback: undefined,
     method: request?.method ?? null,
     path: request?.path ?? null,
-    occurredAt: request?.clock() ?? ctx.now ?? new Date(),
+    occurredAt: ctx.occurredAt ?? request?.clock() ?? ctx.now ?? new Date(),
     ...(request ? { source: request.source } : {}),
   };
 }
 
 export async function recordCommandFailure(
   db: Db,
-  ctx: { readonly tenantId: string; readonly userId: string; readonly now?: Date },
+  ctx: FailureContext,
   commandId: string,
   failure: CommandFailure,
   voidOldCommand?: (tx: Tx, occurredAt: Date) => Promise<boolean>,
+  /** 与失败审计同事务的收尾（清除同键在途标记，DEC-1131）。 */
+  settle?: (tx: Tx) => Promise<void>,
 ): Promise<boolean> {
   const request = currentAuditRequest();
   if (request) request.state.failureRecorded = true;
@@ -131,6 +147,7 @@ export async function recordCommandFailure(
       // DEC-956：事务一起提交作废台账与回滚证据。写任一项失败时，查询无法读到半份结论。
       const voided = await voidOldCommand?.(tx, entry.occurredAt);
       await insertCommandFailure(tx, { ...entry, confirmedRollback: voided ? true : undefined });
+      await settle?.(tx);
       return voided ?? false;
     });
   } catch (storageError) {

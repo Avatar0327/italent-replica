@@ -230,6 +230,9 @@ function pickRecord(record: unknown, allowed: ReadonlySet<string>): Row | null {
 export function composeBusiness(live: object, content: EmploymentContent, allowed: ReadonlySet<string>): Row {
   const frozen = content.business;
   const result = pickFacts(live, BUSINESS_FACTS);
+  // DEC-1182 B1：员工整体版本号会随同员工的任何草稿创建而加 1，已办的离职 / 退休读者借它能感知隐藏申请；这两类不公开
+  // （并发校验仍在服务端内部比对，不依赖响应里的这个字段）。其余业务类型不变（F-692 另议）。
+  if (EXIT_KINDS.has(String((live as Row).kind))) delete result.employeeRevision;
   result.fields = pickCodes(frozen.fields, allowed);
   result.customFields = pickCustom(frozen.customFields, allowed);
   result.record = pickRecord(frozen.record, allowed);
@@ -326,23 +329,32 @@ export async function selectEmploymentRead(
   businessId: string,
   kinds?: readonly string[],
 ): Promise<EmploymentRead> {
-  return withTenant(deps.db, ctx.tenantId, async (tx) => {
-    const kind = await liveKindOf(tx, ctx.tenantId, businessId);
-    if (!kind || (kinds && !kinds.includes(kind))) return LIVE_READ;
-    const instance = await latestInstanceOf(tx, ctx.tenantId, 'employment', businessId);
-    if (!instance) return LIVE_READ;
-    const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
-    const data = await openAsParticipant(tx, ctx, deps.clock(), instance.id);
-    const selection: ContentSelection = data?.content ?? { mode: 'live' };
-    const contentView = contentViewOf(instance.id, selection);
-    if (!data || selection.mode === 'live') return { contentView, frozen: null };
-    const content = selection.frozen.content.ext;
-    // 缺办理份内容（含改造前写下的、新写但局部缺损的）一律失败闭合，不拿现值顶替（DEC-807；不做旧数据兼容，DEC-402）
-    if (!hasRequiredContent(content, kind)) {
-      throw approvalError('SERVICE_UNAVAILABLE', 'APPROVAL_HANDLING_CONTENT_MISSING', '办理记录暂不可读取，请稍后重试');
-    }
-    const own = await getModuleViewableFieldsInTransaction(bound, ctx, data.snapshot.fieldObjectCode, tx);
-    const viewable = await viewableWithForeign(data.snapshot, own, foreignVisibility(bound, ctx, tx));
-    return { contentView, frozen: { content, allowed: disclosedFields(data, ctx.userId, viewable) } };
-  });
+  return withTenant(deps.db, ctx.tenantId, (tx) => selectEmploymentReadInTransaction(tx, deps, ctx, businessId, kinds));
+}
+
+/** 同 selectEmploymentRead，在调用方事务内选（授权器与字段权都绑定该事务）；事务内按原详情入口复核时用。 */
+export async function selectEmploymentReadInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  ctx: TenantContext,
+  businessId: string,
+  kinds?: readonly string[],
+): Promise<EmploymentRead> {
+  const kind = await liveKindOf(tx, ctx.tenantId, businessId);
+  if (!kind || (kinds && !kinds.includes(kind))) return LIVE_READ;
+  const instance = await latestInstanceOf(tx, ctx.tenantId, 'employment', businessId);
+  if (!instance) return LIVE_READ;
+  const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
+  const data = await openAsParticipant(tx, ctx, deps.clock(), instance.id);
+  const selection: ContentSelection = data?.content ?? { mode: 'live' };
+  const contentView = contentViewOf(instance.id, selection);
+  if (!data || selection.mode === 'live') return { contentView, frozen: null };
+  const content = selection.frozen.content.ext;
+  // 缺办理份内容（含改造前写下的、新写但局部缺损的）一律失败闭合，不拿现值顶替（DEC-807；不做旧数据兼容，DEC-402）
+  if (!hasRequiredContent(content, kind)) {
+    throw approvalError('SERVICE_UNAVAILABLE', 'APPROVAL_HANDLING_CONTENT_MISSING', '办理记录暂不可读取，请稍后重试');
+  }
+  const own = await getModuleViewableFieldsInTransaction(bound, ctx, data.snapshot.fieldObjectCode, tx);
+  const viewable = await viewableWithForeign(data.snapshot, own, foreignVisibility(bound, ctx, tx));
+  return { contentView, frozen: { content, allowed: disclosedFields(data, ctx.userId, viewable) } };
 }

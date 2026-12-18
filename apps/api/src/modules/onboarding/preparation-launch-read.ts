@@ -30,21 +30,28 @@ export async function listDuePreparations(
   tenantId: string,
   day: string,
   limit: number,
-  after?: { dueOn: string; taskId: string },
+  afterCaseId?: string,
+  notBefore?: Date,
 ) {
   checkPage({ limit, offset: 0 });
-  return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string }>(
+  // 退避中的阶段先不入选：持久化在阶段行上（prep_retry_at），多实例、重启后一致
+  const retryReady = notBefore
+    ? sql`AND (c.prep_retry_at IS NULL OR c.prep_retry_at<=${notBefore.toISOString()}::timestamptz)`
+    : sql``;
+  return rowsOf<EntryCaseWriteRef & { taskId: string; itemId: string; dueOn: string; epoch: number; attempt: number }>(
     await tx.execute(sql`
     SELECT c.id AS "caseId", c.revision AS "caseRevision", c.employee_id AS "employeeId",
       b.id AS "businessId", b.revision AS "businessRevision",
-      t.id AS "taskId", t.item_id AS "itemId", t.next_due_on::text AS "dueOn"
+      t.id AS "taskId", t.item_id AS "itemId", t.next_due_on::text AS "dueOn",
+      c.prep_epoch AS epoch, c.prep_launch_attempt AS attempt
     FROM onboarding_preparation_tasks t
     JOIN onboarding_entry_cases c ON c.tenant_id=t.tenant_id AND c.id=t.case_id
     JOIN employment_business_objects b ON b.tenant_id=c.tenant_id AND b.id=c.current_business_id
     WHERE t.tenant_id=${tenantId} AND t.status='scheduled' AND t.next_due_on<=${day}::date
       AND c.state='pending' AND t.case_revision=c.revision
-      ${after ? sql`AND (t.next_due_on, t.id)>(${after.dueOn}::date,${after.taskId}::uuid)` : sql``}
-    ORDER BY t.next_due_on,t.id LIMIT ${limit}
+      ${afterCaseId ? sql`AND c.id>${afterCaseId}::uuid` : sql``}
+      ${retryReady}
+    ORDER BY ${afterCaseId ? sql`c.id,` : sql``} t.next_due_on,t.id LIMIT ${limit}
   `),
   );
 }

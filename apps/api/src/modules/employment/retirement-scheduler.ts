@@ -34,6 +34,7 @@ import {
 } from './retirement-compute.js';
 import { loadRetirementRulesForRun } from './retirement-rules.js';
 import { rowsOf } from './record-store.js';
+import { codedError, monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 import type { EmploymentContext } from './types.js';
 
@@ -76,7 +77,7 @@ export async function runRetirementBatches(
   db: Db,
   meta: PlatformCommandMeta,
   input: { readonly tenantId?: string } = {},
-  options: { readonly clock?: () => Date } = {},
+  options: { readonly clock?: () => Date; readonly onTenantRun?: (run: RetirementTenantRun) => void } = {},
 ): Promise<{ runs: RetirementTenantRun[] }> {
   if (input.tenantId !== undefined && !isUuid(input.tenantId))
     throw new AppError('VALIDATION_FAILED', '租户标识必须是 UUID');
@@ -86,8 +87,17 @@ export async function runRetirementBatches(
   const clock = options.clock ?? (() => new Date());
   const now = clock();
   const runs: RetirementTenantRun[] = [];
-  for await (const tenant of activeTenants(db, normalized.tenantId))
-    runs.push(await sweepTenant(db, meta, tenant, clock, now));
+  for await (const tenant of activeTenants(db, normalized.tenantId)) {
+    let tenantRun: RetirementTenantRun;
+    try {
+      tenantRun = await sweepTenant(db, meta, tenant, clock, now);
+    } catch (error) {
+      throw tagTenant(error, tenant.id); // 供失败告警归属到租户；异常本身不变
+    }
+    runs.push(tenantRun);
+    // 本实例已确定的租户结果立刻交出：后序租户 / 平台枚举抛错、或同槽台账已被别的实例登记，都不能让它丢失
+    options.onTenantRun?.(tenantRun);
+  }
   const result = { runs };
   return runPlatformCommand(db, meta, RUN_OPERATION, normalized, async (ctx) => {
     const all = runs.flatMap((run) => run.purposes);
@@ -381,21 +391,48 @@ async function finish(batch: Batch) {
   });
 }
 
-/** 定时器每个时间槽调用一次：同一槽的命令 ID 相同（多实例同槽只有一个结果登记）；出错只上报，不影响定时生效。 */
+/**
+ * 定时器每个时间槽调用一次：同一槽的命令 ID 相同（多实例同槽只有一个结果登记）；出错只上报，不影响定时生效。
+ * 失败按租户上报（5a-3b）：两个批次任一中止或有员工未处理，该租户本槽计一次，错误只带码，不带员工 ID。
+ */
 export async function runRetirementSlot(
   db: Db,
   slot: number,
   clock: () => Date,
   onError: (error: unknown) => void,
+  deps: { readonly monitor?: JobMonitor; readonly run?: typeof runRetirementBatches } = {},
 ): Promise<void> {
-  try {
-    const result = await runRetirementBatches(db, { actorUserId: null, commandId: `ret-rule:${slot}` }, {}, { clock });
-    for (const run of result.runs)
-      for (const purpose of run.purposes)
-        if (purpose.aborted)
-          onError(new Error(`退休规则批次中止（租约过期后续跑）：${run.tenantId} ${purpose.purpose}`));
-        else if (purpose.failed.length) onError(new Error(`退休规则批次部分员工未处理：${JSON.stringify(purpose)}`));
-  } catch (error) {
-    onError(error);
-  }
+  const run = deps.run ?? runRetirementBatches;
+  await monitoredSlot(
+    db,
+    deps.monitor,
+    'employment.retirement',
+    onError,
+    async (fail) => {
+      try {
+        // 同一租户的同一批次只报一次；与监控“每租户每槽只计一次”叠加，onError 也不重复回调
+        const seen = new Set<string>();
+        const report = ({ tenantId, purposes }: RetirementTenantRun) => {
+          for (const purpose of purposes) {
+            const code = purpose.aborted
+              ? 'RETIREMENT_BATCH_ABORTED'
+              : purpose.failed.length
+                ? 'RETIREMENT_BATCH_FAILED'
+                : null;
+            const key = `${tenantId}:${purpose.purpose}`;
+            if (!code || seen.has(key)) continue;
+            seen.add(key);
+            fail(codedError(code), tenantId); // 租约过期后续跑
+          }
+        };
+        const meta = { actorUserId: null, commandId: `ret-rule:${slot}` };
+        const result = await run(db, meta, {}, { clock, onTenantRun: report });
+        result.runs.forEach(report); // 补报回放 / 替身 run 返回的结果
+      } catch (error) {
+        fail(error);
+        return 'partial';
+      }
+    },
+    slot,
+  );
 }

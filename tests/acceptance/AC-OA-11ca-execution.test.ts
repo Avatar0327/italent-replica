@@ -3,12 +3,10 @@ import { orgAdjustmentTransferItems, orgSettings, sql, withTenant, type Db } fro
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
-import { loadAdjustmentHead, loadExecutionItems } from '../../apps/api/src/modules/org-adjustment/execution-groups.js';
 import type { ApplicantScopeOf } from '../../apps/api/src/modules/org-adjustment/executors/applicant-scope.js';
 import * as execution from '../../apps/api/src/modules/org-adjustment/executors/index.js';
 import { runOrgAdjustmentTenant } from '../../apps/api/src/modules/org-adjustment/execution-runner.js';
 import { RUNNER_LEASE_MS } from '../../apps/api/src/modules/org-adjustment/runner-lease.js';
-import { transferExecutor } from '../../apps/api/src/modules/org-adjustment/executors/transfer.js';
 import { scheduleOrgAdjustmentExecution } from '../../apps/api/src/modules/org-adjustment/schedule.js';
 import { normalizeLinkage } from '../../apps/api/src/modules/transfer/linkage/input.js';
 import { expandScopeOrgSet } from '../../apps/api/src/modules/permission/scope-hierarchy.js';
@@ -319,32 +317,21 @@ it('依赖组失败及人员范围撤销各按业务失败回写，调动业务�
   ]);
 });
 
-it('职位 / 编制 / 兼职写入口维持未注册，负责人两项联动继续拒绝（调动写入口已由 BE-11c-b 注册）', async () => {
+it('职位写入口执行校验，兼职写入口维持未注册（编制明细自 11e 起开放）', async () => {
   const w = await itemsWorld(testDb().db, 'ZZ_BE11C_CLOSED');
   const view = await w.created();
-  for (const section of ['position-items', 'establishment-items', 'part-time-items']) {
+  const position = `${BASE}/${view.id}/position-items`;
+  const missing = `${position}/${randomUUID()}`;
+  const options = { ifMatch: view.revision, body: {} };
+  await expectError(await w.call('POST', position, options), 400, 'VALIDATION_FAILED');
+  await expectError(await w.call('PATCH', missing, options), 400, 'VALIDATION_FAILED');
+  await expectError(await w.call('DELETE', missing, { ifMatch: view.revision }), 404, 'NOT_FOUND');
+  for (const section of ['part-time-items']) {
     for (const method of ['POST', 'PATCH', 'DELETE']) {
       const suffix = method === 'POST' ? '' : `/${randomUUID()}`;
       const response = await w.call(method, `${BASE}/${view.id}/${section}${suffix}`, { ifMatch: view.revision });
       expect(response.status, `${method} ${section}`).toBe(404);
     }
-  }
-  const worker = await w.person('ZZ_BE11C_负责人', w.a);
-  for (const key of ['transferOldHeadSubordinates', 'adjustNewHeadManager']) {
-    await expectError(
-      await w.addItem(view.id, {
-        entry: 'detail.change',
-        adjustType: 2,
-        targetOrgId: w.a,
-        personInChargeId: worker.employeeId,
-        transferOldHeadSubordinates: false,
-        adjustNewHeadManager: false,
-        [key]: true,
-      }),
-      400,
-      'VALIDATION_FAILED',
-      'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-    );
   }
 });
 
@@ -409,7 +396,8 @@ it('申请人合同范围撤销，调动组终结并保留原合同', async () =
   expect(row).toEqual({ count: 1 });
 });
 
-it.each(['single', 'swap'] as const)('AC-OA-52 内部执行证据 %s：即时校验拒绝并回滚整组', async (mode) => {
+// swap（组内互调）自 11e 起由组末 E2 校验接管，成功 / 回滚见 AC-OA-51-52-carried-group.test.ts
+it('AC-OA-52 内部执行证据 single：即时校验拒绝并回滚整组', async () => {
   const f = await fixture();
   const parentId = await f.w.org('ZZ_BE11C_编制上级', f.tenant.id);
   const targetId = await f.w.org('ZZ_BE11C_编制目标', parentId);
@@ -435,10 +423,6 @@ it.each(['single', 'swap'] as const)('AC-OA-52 内部执行证据 %s：即时校
     });
   }
   await f.row({ departmentId: targetId, withEstablishment: true });
-  if (mode === 'swap') {
-    const other = await f.w.person('ZZ_BE11C_互调员工', targetId);
-    await f.row({ employeeId: other.employeeId, seq: 2, departmentId: f.w.a, withEstablishment: true });
-  }
   const snapshot = () =>
     f.inTenant(async (tx) => {
       const query = await tx.execute(sql`SELECT
@@ -448,27 +432,11 @@ it.each(['single', 'swap'] as const)('AC-OA-52 内部执行证据 %s：即时校
       return resultRows(query)[0];
     });
   const before = await snapshot();
-  if (mode === 'single') {
-    expect((await f.schedule()).dataVolume).toBe(1);
-    await f.run();
-    expect(await f.results()).toMatchObject([
-      { execution_result: 2, execution_reason: 'VALIDATION_FAILED', created_business_id: null },
-    ]);
-  } else {
-    // §7.4：11c 没有多条生成调动行的公开组，这里用同一事务和生产端口验证过渡期拒绝。
-    await expect(
-      f.inTenant(async (tx) => {
-        const adjustment = await loadAdjustmentHead(tx, f.tenant.id, f.id);
-        const items = await loadExecutionItems(tx, f.tenant.id, f.id, { includeTransfers: true });
-        const [lead] = items;
-        return transferExecutor(async () => ALL)(tx, {
-          ...f.ctx,
-          adjustment,
-          group: { id: lead!.id, lead: lead!, items },
-        });
-      }),
-    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED', message: expect.stringContaining('兄弟部门含下级编制') });
-  }
+  expect((await f.schedule()).dataVolume).toBe(1);
+  await f.run();
+  expect(await f.results()).toMatchObject([
+    { execution_result: 2, execution_reason: 'ESTABLISHMENT_GROUP_CONSTRAINT_FAILED', created_business_id: null },
+  ]);
   expect(await snapshot()).toEqual(before);
   expect((await f.results()).every((row) => row.created_business_id === null)).toBe(true);
 });

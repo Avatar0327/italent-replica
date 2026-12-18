@@ -87,6 +87,12 @@ import { survey360AuditScope } from '../modules/survey360/access.js';
 import { OPEN_READ } from '../modules/qualification/access.js';
 import { type SourceRedactor } from './qualification-sources.js';
 import { auditRedactors } from './source-registry.js';
+import {
+  INTEGRATION_PLAN_AUDIT_TYPE,
+  IntegrationFormAuditFields,
+  integrationAuditFieldScope,
+  integrationFormVisibleSql,
+} from './integration-form.js';
 import { survey360PersonAuditFields } from './survey360-person.js';
 import { IDP_AUDIT_ACTIONS, IDP_ORG_OBJECTS, IDP_PERSON_OBJECTS } from '../modules/idp/access.js';
 import { KEY_INFO, keyInfoScopeSql, keyInfoSnapshot, type KeyInfoSpec } from '../modules/idp/key-info-scope.js';
@@ -144,7 +150,11 @@ interface Rule {
   /** 规则需要的额外谓词（如审批管理员范围，对 approval_instances 别名 i）；返回 null 表示没有权限。 */
   readonly resolve?: (deps: Deps, ctx: TenantContext) => Promise<SQL | RowRoots | null>;
   /** 按查阅者当前权限动态决定可见的快照字段（优先于固定字段与对象查看字段），例如随关联对象的审计可见权增减的字段。 */
-  readonly dynamicFields?: (deps: Deps, ctx: TenantContext) => Promise<ReadonlySet<string>>;
+  readonly dynamicFields?: (
+    deps: Deps,
+    ctx: TenantContext,
+    objectFields: ReadonlySet<string> | undefined,
+  ) => Promise<ReadonlySet<string>>;
   /**
    * 带 resolve 的规则同样先要 objectCode 的查看权，再按该对象的查看字段裁剪（R3-T03 第 3 轮 R2-P2-4：360 日志按
    * 真实对象判定）；不设时保持原样（审批实例等只按 resolve 与固定字段）。
@@ -606,23 +616,16 @@ const RULES: readonly Rule[] = [
     )`,
   },
   {
-    types: ['onboarding-integration-plan'],
+    types: [INTEGRATION_PLAN_AUDIT_TYPE],
     objectCode: PLAN_OBJECT,
     objectPermission: true,
-    // 计划审计只含回执与状态键（无表单 / 方案内容），按字段白名单展示；可见性与融入视图一致：员工须同时在任职与融入两个范围内。
-    fixedFields: [
-      'id',
-      'staffId',
-      'attempt',
-      'status',
-      'revision',
-      'taskCount',
-      'replayed',
-      'taskId',
-      'planStatus',
-      'taskStatus',
-      'taskRevision',
-    ],
+    async dynamicFields(_deps, _ctx, objectFields) {
+      // F-087〔21〕：列表 SQL 和详情投影共用解析后的字段集合，任务别名按当前融入字段权加入。
+      const fields = new Set(['id', 'staffId', 'attempt', 'status', 'revision', 'taskCount', 'replayed', 'planStatus']);
+      const task = { taskId: 'id', taskStatus: 'status', taskRevision: 'revision' };
+      for (const [key, code] of Object.entries(task)) if (!objectFields || objectFields.has(code)) fields.add(key);
+      return fields;
+    },
     async resolve(deps, ctx) {
       if (!(await deps.authorize({ ...ctx, action: 'object.view', resource: EMPLOYMENT }))) return null;
       const [employment, integration] = await Promise.all([
@@ -1110,6 +1113,7 @@ export interface AuditViewer {
   readonly withheld: SQL;
   /** 该行不展示逐份答案（DEC-358②），与 withheld 分别判断。 */
   readonly answersWithheld: SQL;
+  readonly integrationFormVisible: SQL;
   /** 查询出口按查看人当前的源对象范围与源字段权裁剪“带出值”（任职资格，qualification-sources.ts）。 */
   readonly redact: SourceRedactor['redact'];
   /** 该日志适用的查看字段；undefined = 不限字段。row = 该行的 withheld / answersWithheld 列（不传按脱敏处理）。 */
@@ -1125,10 +1129,29 @@ export interface AuditViewer {
 interface RowMasks {
   readonly withheld?: boolean | null;
   readonly answersWithheld?: boolean | null;
+  readonly integrationFormVisible?: boolean | null;
 }
 
 const EVENT = 'audit_events';
 const TASK = 'audit_operation_logs';
+
+function visibleEventScopes(
+  entries: Iterable<ResolvedRule>,
+  viewer: Viewer,
+  field: string | undefined,
+  integrationFormVisible: SQL,
+) {
+  return [...entries].map(
+    (entry) => sql`(${eventTypes(entry.rule)}
+      AND ${entry.rule.visible(entry.scope, rowOf(EVENT), viewer, entry.inputs)}
+      AND ${entry.linkage?.visible ?? sql`true`}
+      AND ${
+        entry.rule.types.includes(INTEGRATION_PLAN_AUDIT_TYPE)
+          ? integrationAuditFieldScope([...(entry.fields ?? [])], field, integrationFormVisible)
+          : (entry.linkage?.matches(field) ?? entryFieldScope(entry, field))
+      })`,
+  );
+}
 
 /** 在查询事务之外解析（范围解析各自开租户事务）；返回的谓词放进查询的 WHERE，分页之前生效。 */
 export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string): Promise<AuditViewer> {
@@ -1143,12 +1166,12 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
   const config = await resolveConfigFields(deps, ctx, present);
   const viewer = { tenantId: ctx.tenantId, userId: ctx.userId };
   const redact = await auditRedactors(deps, ctx, present);
-  const events = [...resolved.values()].map(
-    (entry) => sql`(${eventTypes(entry.rule)}
-      AND ${entry.rule.visible(entry.scope, rowOf(EVENT), viewer, entry.inputs)}
-      AND ${entry.linkage?.visible ?? sql`true`}
-      AND ${entry.linkage?.matches(field) ?? entryFieldScope(entry, field)})`,
-  );
+  const integration = resolved.get(RULE_BY_TYPE.get(INTEGRATION_PLAN_AUDIT_TYPE)!);
+  const integrationFormVisible =
+    integration && (integration.inputs.objectFields?.has('formValues') ?? true)
+      ? integrationFormVisibleSql(ctx)
+      : sql`false`;
+  const events = visibleEventScopes(resolved.values(), viewer, field, integrationFormVisible);
   const item = itemRow();
   // transfer-linkage 目前只写数据变更事件；未来新增任务写入须单独登记逐行字段规则。
   const tasks = [...resolved.values()]
@@ -1195,6 +1218,7 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
       ${orgRun ? orgAdjustmentCount(orgRun, viewer) : sql`NULL::int`})`,
     withheld: maskColumn([...resolved.values()], 'withheld'),
     answersWithheld: maskColumn([...resolved.values()], 'answersWithheld'),
+    integrationFormVisible,
     redact,
     fieldsOf: (objectType, action, paths, row) => {
       if (objectType === TRANSFER_LINKAGE) return new ExactAuditFields(paths ?? []);
@@ -1203,6 +1227,8 @@ export async function auditViewer(deps: Deps, ctx: TenantContext, field?: string
       if (isConfigLog(objectType, action)) return undefined;
       const rule = RULE_BY_TYPE.get(objectType);
       const entry = rule ? resolved.get(rule) : undefined;
+      if (objectType === INTEGRATION_PLAN_AUDIT_TYPE)
+        return new IntegrationFormAuditFields(entry?.fields ?? [], row?.integrationFormVisible === true);
       return entry?.withheld ? maskedFields(entry, action, row) : entry?.fields;
     },
   };
@@ -1311,7 +1337,7 @@ async function resolveRule(deps: Deps, ctx: TenantContext, rule: Rule): Promise<
     const scope = { all: false, hasDataPermission: true } as ModuleScope;
     const objectFields = rule.objectPermission ? await getModuleViewableFields(deps, ctx, rule.objectCode) : undefined;
     const fields = rule.dynamicFields
-      ? await rule.dynamicFields(deps, ctx)
+      ? await rule.dynamicFields(deps, ctx, objectFields)
       : (fixed ?? withProtocol(objectFields, rule.protocol));
     const inputs = { extra, objectFields, ...(roots ? { roots } : {}) };
     if (rule.types.includes('survey360-person'))

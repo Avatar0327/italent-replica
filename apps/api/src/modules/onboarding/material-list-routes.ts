@@ -19,6 +19,7 @@ import {
   materialStatusScope,
   readMaterialList,
 } from './material-list.js';
+import { materialWorkView } from './material-work-access.js';
 
 export async function readEntryMaterials(c: Context<TenantEnv>, deps: TenantRouteDeps) {
   const businessId = uuidParam(c, 'businessId');
@@ -37,7 +38,14 @@ export async function readEntryMaterials(c: Context<TenantEnv>, deps: TenantRout
         EMPLOYMENT_OBJECT,
         `${EMPLOYMENT_OBJECT}.detail`,
       );
-      return readMaterialList(tx, ctx, businessId, scope, access, page);
+      const work = await materialWorkView(
+        tx,
+        deps,
+        { ...ctx, now: deps.clock(), expectedRevision: 0, commandId: '' },
+        { businessId },
+        access.fields,
+      );
+      return readMaterialList(tx, ctx, businessId, scope, access, page, work);
     }),
   );
 }

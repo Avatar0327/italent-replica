@@ -254,14 +254,12 @@ describe('AC-TRF-35 DEC-112 前序业务生效失败时其后业务挂起', () =
     expect(jump.status).toBe(409);
 
     fullDepartments.delete(w.to.id);
-    // DEC-278（第 2 轮，不豁免未落地申请）：A 迟到重试时区间 [10-05, 10-07) 内另有同日在后的 B 与已改到批准日的 C →
-    // A、B 依次记需重建；C 是 B 的 blocker，不再被挂起、先落地。HR 再重试 B、A，三者仍按原计划日 / 操作序号排序。
+    // F-036 S6′（去掉条件 g，设计 §6.8）：A 迟到重试时区间 [10-05, 10-07) 内同日在后的 B 与已改到批准日的 C 都是在途申请，
+    // 是向后更新的候选，A 自动重建后直接落地；C 不再被挂起。B 排在 A 的落地之后，属于同周期内第二次重建，现在同样
+    // 自动落地（原为记需重建、要 HR 再重试 B、A）；三者仍按原计划日 / 操作序号排序，待办清空。
     expect((await w.retry(a, '2026-10-07T04:00:00Z')).status).toBe(200);
-    expect((await w.business(a.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
-    expect((await w.business(b.id)).activation).toMatchObject({ status: 'failed', failureReason: 'REBUILD_REQUIRED' });
-    expect((await w.business(c.id)).activation).toMatchObject({ status: 'effective' });
-    expect((await w.retry(b, '2026-10-07T05:00:00Z')).status).toBe(200);
-    expect((await w.retry(a, '2026-10-07T06:00:00Z')).status).toBe(200);
+    for (const target of [a, b, c])
+      expect((await w.business(target.id)).activation).toMatchObject({ status: 'effective' });
     const chain = await w.session.records(employee.id, '2026-10-07');
     expect(chain.map((record) => record.id).slice(-3)).toEqual([a.id, b.id, c.id]);
     expect(chain.filter((record) => record.isCurrent)).toEqual([expect.objectContaining({ id: c.id })]);

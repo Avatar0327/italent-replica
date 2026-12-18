@@ -1,4 +1,5 @@
 import type { Evidence, Need, Obligation, RequiredTable } from './types.js';
+import { materialActionObligations } from './onboarding-material-work.js';
 
 const BASE = '/api/tenant/onboarding';
 const OBJECT = 'TenantBase.EmploymentSettings';
@@ -103,6 +104,7 @@ function materialListObligations(): Obligation[] {
       ],
     })),
     { perm: `guard:${guard}`, at: [entry, scope] },
+    ...materialActionObligations(),
   ];
 }
 

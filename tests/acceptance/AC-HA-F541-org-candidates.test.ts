@@ -57,6 +57,16 @@ async function grantView(db: Db, tenantId: string, userId: string, object: Analy
       canDelete: false,
     });
     await tx.insert(permissionGrants).values({ tenantId, profileId, userId });
+    if (object === 'HrStructure') {
+      await tx.insert(permissionIdentityScopes).values({
+        tenantId,
+        profileId,
+        appCode: 'TenantBase',
+        targetKind: 'entity',
+        targetCode: MODULE_OBJECTS.hrStructure.code,
+        seeAll: true,
+      });
+    }
   });
 }
 
@@ -127,9 +137,28 @@ describe('F-541 人事分析组织候选 HTTP', () => {
     expect(body).toEqual(expected(enabled));
   }
 
-  it.each(OBJECTS)('AC-HA-F541-01：只授 %s 查看权也能读取全租户行政树，逐节点仅四个字段', async (object) => {
+  it('AC-HA-F541-01：F-039 逐对象登记看板列表范围和报表完整树', () => {
+    const route = routeManifest(x.api.app).declared.find(({ method, path }) => `${method} ${path}` === ENDPOINT);
+    const board = { mode: 'list', predicate: 'hrAnalysis.organizationCandidates' };
+    const report = { mode: 'none' };
+    const byObject = {
+      'TenantBase.ContractBoard': board,
+      'TenantBase.HrDashboard': board,
+      'TenantBase.HrMovement': board,
+      'TenantBase.HrMovementReport': report,
+      'TenantBase.HrProcessDashboard': board,
+      'TenantBase.HrRoster': report,
+      'TenantBase.HrStructure': board,
+      'TenantBase.HrStructureReport': report,
+    };
+    expect(route?.policy).toMatchObject({ kind: 'object', scope: { byObject } });
+  });
+
+  it.each(OBJECTS)('AC-HA-F541-01：%s 看板按对象范围裁剪，全部和报表保留四字段全树', async (object) => {
     const response = await get(object, object);
-    await expectTree(response.clone());
+    if (['HrDashboard', 'HrMovement', 'HrProcessDashboard', 'ContractBoard'].includes(object)) {
+      expect(await readNodes(response.clone())).toEqual({ items: [] });
+    } else await expectTree(response.clone());
     recorder.recordFact(ENDPOINT, 'fixedKeys', await observe(response));
   });
 
@@ -141,7 +170,7 @@ describe('F-541 人事分析组织候选 HTTP', () => {
     recorder.recordFact(ENDPOINT, 'outcome', await observe(response));
   });
 
-  it('AC-HA-F541-03：组织主数据树 403，仅有 B49 查看权仍可读候选，历史时点停用标识按版本返回', async () => {
+  it('AC-HA-F541-03：组织主数据树 403，B49 有全部范围仍可读候选，历史时点停用标识按版本返回', async () => {
     const who = { user: x.users.get('HrStructure'), tenant: x.main.tenantId };
     const master = await x.api.request('GET', '/api/tenant/org/organizations/tree?dimension=admin', who);
     expect(master.status).toBe(403);

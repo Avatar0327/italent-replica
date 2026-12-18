@@ -74,9 +74,9 @@ test('F493-FE-03 网络失败关闭重开，原键重提', async ({ page }) => {
   expect(posts[1]).toEqual(posts[0]);
 });
 
-test('模板以 blob 下载，文件名取响应头，26 列仅表头', async ({ page }) => {
+test('模板以 blob 下载，文件名取响应头，28 列仅表头', async ({ page }) => {
   await setupExits(page, [importButton]);
-  const bytes = await buildXlsx([importHeader]);
+  const bytes = await buildXlsx([[...importHeader, '工作地省份编码', '籍贯省份编码']]);
   let tenant: string | undefined;
   await page.route('**/api/tenant/employment/exits/import/template', (route) => {
     tenant = route.request().headers()['x-tenant-id'];

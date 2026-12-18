@@ -71,10 +71,11 @@ export function diffAuditFields(before: unknown, after: unknown): AuditFieldChan
   const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
   const changes: AuditFieldChange[] = [];
   for (const key of keys) {
-    if (TECHNICAL_FIELDS.has(lastSegment(key))) continue;
+    const formValue = key.startsWith('formValues.');
+    if (!formValue && TECHNICAL_FIELDS.has(lastSegment(key))) continue;
     const from = left.get(key) ?? null;
     const to = right.get(key) ?? null;
-    if (sameValue(from, to)) continue;
+    if (formValue ? from === to : sameValue(from, to)) continue;
     changes.push({ field: key, from, to });
   }
   return changes;

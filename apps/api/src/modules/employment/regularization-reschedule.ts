@@ -211,7 +211,15 @@ async function relocateRecord(
   if (!earlier) {
     const prior = await findPredecessor(tx, ctx.tenantId, record.employeeId, oldPoint.date, oldPoint.order);
     if (prior && prior.staffId === record.staffId)
-      await propagateEmployeeStatus(tx, ctx, record, record.employeeStatus, prior.employeeStatus, target);
+      await propagateEmployeeStatus(
+        tx,
+        ctx,
+        record,
+        record.employeeStatus,
+        prior.employeeStatus,
+        'regularization',
+        target,
+      );
   }
   await detachTimeline(tx, ctx, business, oldPoint);
   const predecessor = await findPredecessor(tx, ctx.tenantId, record.employeeId, target.date, target.order);
@@ -244,6 +252,7 @@ async function relocateRecord(
       { ...record, effectiveDate: target.date },
       predecessor.employeeStatus,
       record.employeeStatus,
+      'regularization',
       oldPoint,
     );
 }

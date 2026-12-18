@@ -3,7 +3,9 @@ import { auditEvents, eq, onboardingIntegrationPlans } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { integrationDate } from '../../apps/api/src/modules/onboarding/integration-schemes-input.js';
+import { bootstrapTenantAdmin } from '../../apps/api/src/modules/permission/platform.js';
 import { auditApi } from './AC-AUD-support.js';
+import { installSpecialist, limitPlanFields, specialistClient } from './support/integration-plans-identity.js';
 import {
   base,
   day,
@@ -17,7 +19,7 @@ import {
   world as buildWorld,
   type World,
 } from './support/integration-plans-world.js';
-import { tenantApi } from './support/tenant-api.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 const world = (label: string) => buildWorld(database, label);
@@ -171,6 +173,44 @@ describe('AC-ON-03、AC-ON-BE16-02 融入计划快照与五视图', () => {
   });
 });
 
+it.each([1, 3])('AC-ON-BE16-02 F-087〔21〕无设置权的临期列表与计数不随方案提醒 %i 天变化', async (days) => {
+  const w = await world(`ZZ_BE16_DUE_${days}`);
+  const profile = await installSpecialist(w);
+  await limitPlanFields(w, profile, ['dueOn', 'status']);
+  const get = await specialistClient(w, profile);
+  const path = `/schemes/${w.schemeA.id}`;
+  const patch = async (ifMatch: number, orgIds: string[]) =>
+    w.json(
+      await w.api.request('PATCH', base + path, {
+        ...w.as,
+        ifMatch,
+        body: { reminder: { mode: 'on', days }, orgIds },
+      }),
+    );
+  const start = async (name: string) => w.start((await w.hire(name, w.orgA, '2026-11-19')).cycleId, w.orgA);
+  await patch(1, [w.orgA]);
+  await start('ZZ_BE16_后天到期');
+  const check = async (total: number) => {
+    const page = async (n: number) => w.json(await get(`/views/due-soon?pageSize=1&page=${n}`));
+    expect((await w.json(await get('/views'))).counts['due-soon']).toBe(total);
+    expect(await page(1)).toMatchObject({ total, items: total ? [{ dueOn: '2026-11-23', status: 'open' }] : [] });
+    expect(await page(2)).toEqual({ total, items: [] });
+  };
+  expect((await get(path)).status).toBe(403);
+  await check(0);
+  await bootstrapTenantAdmin(w.db, { tenantId: w.tenantId, userId: get.userId }, cmd());
+  await check(days === 3 ? 1 : 0);
+  if (days === 3) {
+    await patch(2, [w.orgA, w.orgB]);
+    await check(0);
+    await start('ZZ_BE16_冻结越界');
+    await patch(3, [w.orgA]);
+    await check(1);
+    expect((await w.api.request('DELETE', base + path, { ...w.as, ifMatch: 4 })).status).toBe(204);
+    await check(1);
+  }
+});
+
 describe('AC-ON-BE16-02 撤销、重新发起与同周期单计划', () => {
   let w: World;
   beforeAll(async () => {
@@ -201,6 +241,35 @@ describe('AC-ON-BE16-02 撤销、重新发起与同周期单计划', () => {
       'onboarding.integration_plan.settle',
       'onboarding.integration_plan.start',
     ]);
+  });
+
+  it.each([
+    ['taskId', 'id'],
+    ['taskStatus', 'status'],
+    ['taskRevision', 'revision'],
+  ] as const)('F-087〔21〕完成日志 %s 的列表、筛选和详情遵守 %s 字段权', async (field, code) => {
+    const plan = await w.start(await w.staff(`ZZ_BE16_审计_${field}`, w.orgB), w.orgB);
+    const [task] = await w.taskRows(plan.id);
+    await w.run(async (tx) => (await ports()).settleIntegrationTask(tx, w.ctx(task!.revision), task!.id, {}));
+    const all = ['id', 'status', 'revision'];
+    const rights = { employment: [w.orgB], plan: [w.orgB], fields: all };
+    const api = auditApi(w.db, () => now, { authorize: restrictedAuthorizer(rights) });
+    const query = { objectId: plan.id, action: 'onboarding.integration_plan.settle' };
+    const filtered = () => api.dataChanges(w.as, { ...query, field });
+    const [hit] = (await filtered()).items;
+    const value = { taskId: task!.id, taskStatus: 'completed', taskRevision: task!.revision + 1 }[field];
+    expect(hit!.changes).toContainEqual(expect.objectContaining({ field, to: value }));
+    const detail = () => api.dataChange(w.as, hit!.id);
+    expect((await detail()).after).toHaveProperty(field, value);
+    rights.fields = all.filter((key) => key !== code);
+    expect(await filtered()).toMatchObject({ items: [], nextCursor: null });
+    const [row] = (await api.dataChanges(w.as, query)).items;
+    for (const shown of [row!, await detail()]) {
+      expect(shown.changes.map((change) => change.field)).not.toContain(field);
+      expect(shown).not.toHaveProperty(`before.${field}`);
+      expect(shown).not.toHaveProperty(`after.${field}`);
+      if (code === 'id') expect(shown.content).not.toContain(task!.id);
+    }
   });
 
   it('撤销终止未完成任务并保留已完成任务；重新发起保留成果、其余按当日重开', async () => {

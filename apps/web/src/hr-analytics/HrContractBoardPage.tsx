@@ -136,6 +136,7 @@ function ContractBoard({ today, refresh }: { today: string; refresh(): void }) {
           title={selected.target.card.name}
           asOf={selected.asOf}
           read={detail}
+          download={board.detailExport}
           table={detail.data?.hasDataPermission ? contractDetailTable(detail.data) : undefined}
           missing={m.componentMissing}
           controls={

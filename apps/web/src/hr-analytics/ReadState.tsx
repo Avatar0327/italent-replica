@@ -52,6 +52,9 @@ export function BoardReadFeedback({
     waiting: boolean;
     forbidden: boolean;
     noScope: boolean;
+    conditional?: boolean;
+    limit?: boolean;
+    memory?: { reset(): void };
     retry(): void;
   };
   refresh(): void;
@@ -63,8 +66,16 @@ export function BoardReadFeedback({
         <Alert
           type="error"
           role="alert"
-          message={m.boardDenied}
-          action={<Button onClick={refresh}>{ui.refreshPage}</Button>}
+          message={board.conditional ? m.selectionDenied : m.boardDenied}
+          action={
+            board.conditional && board.memory ? (
+              <Button disabled={waiting} onClick={board.memory.reset}>
+                {m.clearAndQuery}
+              </Button>
+            ) : (
+              <Button onClick={refresh}>{ui.refreshPage}</Button>
+            )
+          }
         />
       ) : (
         <ReadState
@@ -74,6 +85,7 @@ export function BoardReadFeedback({
           retry={canRetryRead(read.error) ? retry : undefined}
         />
       )}
+      {board.limit && <Alert type="warning" role="status" message={m.limit} data-board-png="exclude" />}
       {noScope && <Alert type="info" message={report.noScope} />}
     </>
   );

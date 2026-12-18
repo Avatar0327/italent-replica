@@ -26,6 +26,8 @@ import {
 } from '../permission/module-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
 import { lockMaterialConfig, materialDefinitions, materialRuleCoversOrg } from './material-config.js';
+import { materialHistory } from './material-work.js';
+import type { materialWorkView } from './material-work-access.js';
 
 export const MATERIAL = MODULE_OBJECTS.onboardingMaterial.code;
 registerPersonScopedObject(MATERIAL);
@@ -162,6 +164,7 @@ export async function readMaterialList(
   entryScope: ModuleScope,
   access: Awaited<ReturnType<typeof materialReadScope>>,
   page: { limit: number; offset: number },
+  work: Awaited<ReturnType<typeof materialWorkView>>,
 ) {
   const department = sql`COALESCE(snap.department_id, r.department_id)`;
   const [entry] = rowsOf<{ caseId: string | null }>(
@@ -201,13 +204,31 @@ export async function readMaterialList(
     .orderBy(asc(items.position), asc(items.id))
     .limit(page.limit)
     .offset(page.offset);
+  const history = work.showHistory
+    ? await materialHistory(
+        tx,
+        ctx.tenantId,
+        rows.map((row) => row.id),
+        access.fields,
+      )
+    : null;
   return {
+    ...(work.actions.length ? { businessRevision: work.businessRevision } : {}),
     items: rows.map(({ definitionName, ...row }) => {
       const visible = Object.fromEntries(
         Object.entries(row).filter(([key]) => !access.fields || access.fields.has(key)),
       );
+      const submissions = history?.get(row.id);
+      const availableActions = work.actions.filter((action) =>
+        action === 'receive'
+          ? row.status === 'submitted'
+          : action === 'remind'
+            ? row.status !== 'received'
+            : row.status === 'pending' || visible.allowSupplement === true,
+      );
+      const projection = { ...visible, ...(submissions ? { submissions } : {}), availableActions };
       // 冻结名称是 definitionId 的展示标签，随该引用一并授权。
-      return Object.hasOwn(visible, 'definitionId') ? { ...visible, definitionName } : visible;
+      return Object.hasOwn(visible, 'definitionId') ? { ...projection, definitionName } : projection;
     }),
   };
 }

@@ -1,14 +1,19 @@
 import { auditCommandFailures, and, commandLedger, eq, sql, type Tx } from '@italent/db';
 import { tryAdvisoryLock } from '../../advisory-lock.js';
 import { commandTypeOf } from '../../command-type.js';
+import { rejectionInFlight } from '../../command-rejection.js';
 import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js';
 import { AppError, ERROR_STATUS, type ErrorCode } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
+import { OFFER_EDIT_COMMAND } from '../offer/command-result.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
+import { INTEGRATION_COMMAND_RESULTS } from '../onboarding/integration-commands-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
 import { INTEGRATION_SCHEME_COMMAND_RESULTS } from '../onboarding/integration-schemes-result.js';
+import { INTEGRATION_FORM_RESULT } from '../onboarding/integration-task-result.js';
 import { PREPARATION_COMMAND_RESULTS } from '../onboarding/preparation-work-result.js';
 import { WELCOME_COMMAND_RESULTS } from '../onboarding/welcome-result.js';
+import { MATERIAL_WORK_COMMAND_RESULTS } from '../onboarding/material-work-result.js';
 import {
   createCommandResultRegistry,
   voidedSchema,
@@ -20,11 +25,14 @@ import {
 const commandResultRegistry = createCommandResultRegistry([
   ...ESIGN_COMMAND_RESULTS,
   ...INTEGRATION_POOL_COMMAND_RESULTS,
+  ...INTEGRATION_COMMAND_RESULTS,
   ...INTEGRATION_SCHEME_COMMAND_RESULTS,
+  INTEGRATION_FORM_RESULT,
   ...PREPARATION_COMMAND_RESULTS,
   ...WELCOME_COMMAND_RESULTS,
+  ...MATERIAL_WORK_COMMAND_RESULTS,
 ]);
-type RegisteredResult = ReturnType<CommandResultRegistration['project']>;
+type RegisteredResult = Awaited<ReturnType<CommandResultRegistration['project']>>;
 
 export interface OwnCommandResult {
   readonly commandId: string;
@@ -33,11 +41,16 @@ export interface OwnCommandResult {
   readonly businessType: string | null;
   readonly businessId: string | null;
   readonly revision: number | null;
+  /** 台账响应带的权威关联（F-650a1 r2b）：Offer 编辑失效重建时的原单 ID；没有就不出现。 */
+  readonly replacedOfferId?: string;
+  /** Offer 编辑并同步的待入职同步结果；没有就不出现。 */
+  readonly entrySync?: (typeof ENTRY_SYNCS)[number];
   /** 写接口实际返回的状态；失败审计没有记录且不是公共错误码时为 null，不猜。 */
   readonly httpStatus: number | null;
   readonly completedAt: string;
 }
 
+const ENTRY_SYNCS = ['pushed', 'unchanged', 'skipped', 'failed'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -45,7 +58,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * 1. 先按（租户，命令 ID）查台账，不带发起人条件：台账里有这个命令 ID 就已有权威归属，不是本人（含发起人为空的
  *    历史 / 系统行）直接 undefined，不得再回退到失败审计——否则别人用同一命令 ID 碰撞留下的失败审计会被当成“本人失败”；
  * 2. DEC-956：只有已作废的本人台账行可给出未执行结论；审计证明回滚本身不能阻止旧键后续写入。
- * 3. 台账没有且本人同键写入不在途，才看本人最新时间整组失败审计；其中任一条不确定则维持未知。
+ * 3. 台账没有且本人同键写入不在途（命令锁空闲且无登记的拒绝在途标记），才看本人最新时间整组失败审计；其中任一条不确定则维持未知。
  * 摘要只取台账响应里的 id / revision / kind；登记类型（F-553）的成功回执则以同一事务授权后得到的投影为准。整个查询只读。
  */
 export async function readOwnCommandResult(
@@ -53,6 +66,9 @@ export async function readOwnCommandResult(
   ctx: TenantContext,
   commandId: string,
   deps?: CommandResultDeps,
+  authorizeLedger?: (commandType: string | null, body: unknown) => Promise<void>,
+  /** Offer 编辑成功摘要的新增字段按当前权限与范围复核（F-650a1 r3b P2-6）；不给就一律不投影。 */
+  offerEditVisible?: (body: unknown) => Promise<boolean>,
 ): Promise<OwnCommandResult | RegisteredResult | undefined> {
   // 先取锁再读台账，避免并发提交刚落库、回查却选中旧的回滚证据。拿不到锁仍可返回已有的权威台账。
   const idle = await tryAdvisoryLock(tx, ...commandExecutionKey(ctx.tenantId, ctx.userId, commandId));
@@ -62,6 +78,7 @@ export async function readOwnCommandResult(
     .where(and(eq(commandLedger.tenantId, ctx.tenantId), eq(commandLedger.commandId, commandId)));
   if (entry) {
     if (entry.actorUserId !== ctx.userId) return undefined;
+    await authorizeLedger?.(entry.commandType, entry.responseBody);
     const rollbackHttpStatus = voidedCommandHttpStatus(entry);
     // 已作废的台账行没有成功回执可供登记类型核对来源，只给未执行摘要；其余登记类型按 F-553 授权投影。
     const registration = entry.commandType ? commandResultRegistry.get(entry.commandType) : undefined;
@@ -73,16 +90,28 @@ export async function readOwnCommandResult(
     // 登记了作废授权的类型：授权不过就与不存在一样 404，不披露命令类型、回滚状态与时间（P2-2）
     if (registration?.authorizeVoided && !(await voidedVisible(tx, deps, ctx, registration, entry.responseBody)))
       return undefined;
+    const { replacedOfferId, entrySync, ...summary } = summaryOf(entry.responseBody);
+    // 新增两项只对 Offer 编辑成功的命令开放，且回查时当前仍有编辑权与范围；其他命令、失败与作废行保持八键摘要
+    const offerEdit =
+      entry.commandType === OFFER_EDIT_COMMAND &&
+      rollbackHttpStatus === undefined &&
+      entry.responseStatus >= 200 &&
+      entry.responseStatus < 300 &&
+      !!(await offerEditVisible?.(entry.responseBody));
     return {
       commandId,
       status: rollbackHttpStatus === undefined ? ledgerStatus(entry.responseStatus) : 'not_executed',
       commandType: entry.commandType,
-      ...summaryOf(entry.responseBody),
+      ...summary,
+      ...(offerEdit && { ...(replacedOfferId && { replacedOfferId }), ...(entrySync && { entrySync }) }),
       httpStatus: rollbackHttpStatus ?? entry.responseStatus,
       completedAt: entry.createdAt.toISOString(),
     };
   }
-  if (!idle) return undefined;
+  // 登记的拒绝已放命令锁但失败审计未提交时，同键在途标记仍在：与锁被持有同形，不回退旧失败记录（DEC-1131）。
+  // 在途标记不论锁是否被持有都照查，两侧走同一条查询路径，不凭耗时区分（DEC-1133）
+  const pending = await rejectionInFlight(tx, ctx, commandId);
+  if (!idle || pending) return undefined;
   const latest = await latestFailureGroup(tx, ctx, commandId);
   if (!latest?.occurredAt || latest.hasUncertain) return undefined;
   const commandType = commandTypeOf(latest.method, latest.path);
@@ -137,8 +166,8 @@ async function readRegisteredCommandResult(
   meta: Parameters<CommandResultRegistration['project']>[1],
 ): Promise<RegisteredResult | undefined> {
   try {
-    await registration.authorize(tx, deps, ctx, body);
-    return registration.project(body, meta);
+    await registration.authorize(tx, deps, ctx, body, meta.commandId);
+    return await registration.project(body, meta, { tx, deps, ctx });
   } catch (error) {
     // 来源缺失、越界与任务错绑走路由统一的 404 信封。
     if (error instanceof AppError && error.code === 'NOT_FOUND') return undefined;
@@ -187,13 +216,23 @@ async function latestFailureGroup(
 
 const ledgerStatus = (httpStatus: number) => (httpStatus < 400 ? 'succeeded' : 'failed');
 
-/** 台账响应的最小摘要：业务 ID（id，须为 UUID）、版本（revision）、业务类型（kind）；缺什么返回 null。 */
-function summaryOf(body: unknown): Pick<OwnCommandResult, 'businessType' | 'businessId' | 'revision'> {
+/**
+ * 台账响应的最小摘要：业务 ID（id，须为 UUID）、版本（revision）、业务类型（kind）；缺什么返回 null。
+ * Offer 编辑的两个权威关联（replacedOfferId 须为 UUID，entrySync 须在枚举内）在这里只做格式提取，是否对外投影由
+ * readOwnCommandResult 按命令类型与当前权限决定（F-650a1 r3b）。
+ */
+function summaryOf(
+  body: unknown,
+): Pick<OwnCommandResult, 'businessType' | 'businessId' | 'revision'> &
+  Pick<OwnCommandResult, 'replacedOfferId' | 'entrySync'> {
   const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-  const { id, revision, kind } = record;
+  const { id, revision, kind, replacedOfferId, entrySync } = record;
+  const sync = ENTRY_SYNCS.find((value) => value === entrySync);
   return {
     businessType: typeof kind === 'string' ? kind : null,
     businessId: typeof id === 'string' && UUID.test(id) ? id : null,
     revision: typeof revision === 'number' && Number.isInteger(revision) ? revision : null,
+    ...(typeof replacedOfferId === 'string' && UUID.test(replacedOfferId) && { replacedOfferId }),
+    ...(sync && { entrySync: sync }),
   };
 }

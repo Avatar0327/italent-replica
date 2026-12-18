@@ -10,6 +10,7 @@ import { m } from './messages.js';
 import { DepartmentFilter, useReportDepartment, type DepartmentContext } from './DepartmentFilter.js';
 import {
   movement,
+  movementGroupLabels,
   movementMonthLimit,
   rosterFilterColumns,
   rosterFilters,
@@ -19,6 +20,7 @@ import {
   validStructureFilters,
   type Column,
   type Filters,
+  type MovementCapabilities,
 } from './model.js';
 export interface QueryField {
   key: string;
@@ -26,10 +28,11 @@ export interface QueryField {
   type?: string;
   bounds?: { min: string; max: string };
   options?: { value: string; label: string }[];
+  emptyOption?: string;
   control?(value: string, busy: boolean, change: (value: string) => void): ReactNode;
   appliedText?(value: string, filters: Filters): string | undefined;
 }
-function fieldsOf(code: string, columns: Column[]): QueryField[] {
+function fieldsOf(code: string, columns: Column[], capabilities?: MovementCapabilities): QueryField[] {
   const seen = (key: string) => columns.some((c) => c.key === key);
   const fields: QueryField[] = [];
   if (!['1.07', '1.1.01', '1.1.02'].includes(code)) fields.push({ key: 'asOf', label: m.asOf, type: 'date' });
@@ -45,6 +48,25 @@ function fieldsOf(code: string, columns: Column[]): QueryField[] {
   if (movement(code)) {
     fields.push({ key: 'year', label: m.year, type: 'number' });
     if (code === 'institution') fields.push({ key: 'month', label: m.month, type: 'number' });
+    if (capabilities?.employType?.length)
+      fields.push({
+        key: 'employType',
+        label: m.employType,
+        emptyOption: m.defaultEmployType,
+        options: HR_STRUCTURE_REPORT_EMPLOY_TYPES.filter((value) => capabilities.employType!.includes(value)).map(
+          (value) => ({ value, label: value === 'all' ? m.all : reportCellLabel('employType', value)! }),
+        ),
+      });
+    if (capabilities?.recordStart)
+      fields.push(
+        { key: 'recordStartFrom', label: m.recordStartFrom, type: 'date' },
+        { key: 'recordStartTo', label: m.recordStartTo, type: 'date' },
+      );
+    const groups = capabilities?.groupBy?.flatMap((value) => {
+      const label = movementGroupLabels[value];
+      return label ? [{ value: value === 'sequence' ? '' : value, label }] : [];
+    });
+    if (groups && groups.length > 1) fields.push({ key: 'groupBy', label: m.groupBy, options: groups });
   }
   if (structureReport(code))
     fields.push({
@@ -94,20 +116,19 @@ function FilterControl({
   change(value: string): void;
 }) {
   const value = draft[field.key] ?? '';
-  if (field.options)
+  if (field.options) {
+    const emptyLabel = field.emptyOption ?? (roster ? m.rosterStatuses : m.all);
+    const prependEmpty = field.emptyOption !== undefined || !['employType', 'groupBy'].includes(field.key);
     return (
       <Select
         aria-label={field.label}
         value={value}
         disabled={busy}
-        options={
-          field.key === 'employType'
-            ? field.options
-            : [{ value: '', label: roster ? m.rosterStatuses : m.all }, ...field.options]
-        }
+        options={prependEmpty ? [{ value: '', label: emptyLabel }, ...field.options] : field.options}
         onChange={change}
       />
     );
+  }
   return (
     <Input
       aria-label={field.label}
@@ -127,6 +148,7 @@ export function ReportFilters({
   code,
   initial,
   columns,
+  capabilities,
   busy,
   blocked,
   applied,
@@ -136,6 +158,7 @@ export function ReportFilters({
   code: string;
   initial: Filters;
   columns: Column[];
+  capabilities?: MovementCapabilities;
   busy: boolean;
   blocked?: boolean;
   applied?: Filters;
@@ -146,7 +169,7 @@ export function ReportFilters({
   const validateDepartment = departments ? validStructureFilters : undefined;
   return (
     <QueryFilters
-      fields={fieldsOf(code, columns)}
+      fields={fieldsOf(code, columns, capabilities)}
       initial={initial}
       busy={busy}
       submitDisabled={blocked}

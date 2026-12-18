@@ -1,6 +1,12 @@
 import { routeManifest, type Authorizer } from '@italent/api';
 import { sql, withTenant } from '@italent/db';
-import { buttonResource, HR_MOVEMENT_OBJECT, HR_STRUCTURE_OBJECT, MODULE_OBJECTS } from '@italent/domain';
+import {
+  buttonResource,
+  HR_MOVEMENT_OBJECT,
+  HR_STRUCTURE_OBJECT,
+  MODULE_OBJECTS,
+  PERSONNEL_OBJECT,
+} from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { rowsOf } from '../../apps/api/src/modules/employment/read-model.js';
@@ -32,6 +38,8 @@ import { HR_STRUCTURE as REQUIRED_STRUCTURE } from './support/route-policy/requi
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 
 const database = useTestDb();
+/** 名称披露额外取范围的两个对象（人员、组织）；这里不授权它们。 */
+const NAME_OBJECTS: string[] = [PERSONNEL_OBJECT, MODULE_OBJECTS.organization.code];
 const structure = { base: STRUCTURE_BASE, name: 'hr-structure', object: HR_STRUCTURE_OBJECT, asOf: TODAY };
 const movement = { base: MOVEMENT_BASE, name: 'hr-movement', object: HR_MOVEMENT_OBJECT, asOf: MOVEMENT_TODAY };
 const COLUMNS = ['明细行 ID', '员工 ID', '组织 ID'];
@@ -313,7 +321,7 @@ async function expectError(response: Response, status: number, code: string, det
   expect(await response.json()).toMatchObject({ error: { code, ...(details ? { details } : {}) } });
 }
 
-it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和占位组件，错误无附件或成功日志', async () => {
+it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和不可用组件，错误无附件或成功日志', async () => {
   for (const [board, read, who, code] of [
     [structure, readStructure, s.w.who, '6.01'],
     [movement, readMovement, m.who, '6.27'],
@@ -345,10 +353,13 @@ it('AC-HA-F547-02/06/07 B49/B50 拒绝非法查询和占位组件，错误无附
     await expectError(await readMovement(download(movement, code)), 400, 'VALIDATION_FAILED');
     expect(await logs(m.tenantId, movement, code)).toEqual(before);
   }
+});
+
+it('AC-HA-F547-07 B50 6.32 开放下载，组内记录逐行与明细一致', async () => {
+  const code = '6.32';
   const query = `${date(movement)}&${group(m.A.id)}`;
-  expect((await detailRows(readMovement, movement, '6.32', query)).map(({ id }) => id)).toEqual([m.p.m30.id]);
-  await expectError(await readMovement(download(movement, '6.32', query)), 404, 'NOT_FOUND');
-  expect(await logs(m.tenantId, movement, '6.32')).toEqual([]);
+  await compareDetail(readMovement, movement, code, query, [m.p.m30]);
+  expect(await logs(m.tenantId, movement, code)).toHaveLength(1);
 });
 
 function controlledRead(
@@ -365,6 +376,8 @@ function controlledRead(
   registerScopeProvider(authorize, {
     scope: async ({ tenantId, objectCode, pageCode, dataSourceCode }) => {
       expect(tenantId).toBe(who.tenant);
+      // 明细名称披露（F-542）只会另取人员 / 组织对象的范围；没授它们 = 不披露名称。其它对象仍必须是已授权的看板
+      if (NAME_OBJECTS.includes(objectCode!)) return EMPTY_SCOPE;
       expect(grants.has(objectCode!)).toBe(true);
       expect([pageCode, dataSourceCode]).toEqual([`${objectCode}.list`, `${objectCode}.list`]);
       return scopes.get(objectCode!) ?? EMPTY_SCOPE;

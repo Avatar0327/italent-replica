@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { HR_MOVEMENT_COMPONENTS, HR_MOVEMENT_OBJECT, HR_STRUCTURE_OBJECT, movementMonths } from '@italent/domain';
 import { expect, seedDemoUser, snapshotFixture, test } from './fixtures.js';
+import { expectBoardDownload } from './board-detail-export.js';
 
 const overview = /\/analytics\/hr-movement(?:\?|$)/;
 const details = /\/analytics\/hr-movement\/components\//;
@@ -49,7 +50,7 @@ function board(asOf = today, hasDataPermission = true, count = 24) {
     '6.29': parts,
     '6.30': parts,
     '6.31': [{ key: 'under6m', label: prefix + '司龄', count }],
-    '6.32': [{ key: child, label: prefix + '仅有未转正短司龄离职实习生的部门', count: 1, ratio: 1 }],
+    '6.32': [{ key: child, label: prefix + '短司龄离职正式员工的部门', count: 1, ratio: 1 }],
     '3.1.36': Array.from({ length: 21 }, (_, index) => ({
       key: index === 20 ? capacity : `10000000-0000-4000-8010-${String(index).padStart(12, '0')}`,
       orgId: index === 20 ? child : root,
@@ -100,7 +101,7 @@ function detail(route: Route) {
     asOf: url.searchParams.get('asOf'),
     hasDataPermission: true,
     group: url.searchParams.get('group'),
-    total: 24,
+    total: code === '6.32' ? 1 : 24,
     page,
     pageSize: 20,
     items: [{ id, employeeId: id, organizationId: child }],
@@ -216,7 +217,7 @@ test('AC-FE-R2f-01 B50 单授权入口、无权和未知后缀', async ({ page }
   expect(forbidden).toEqual([]);
 });
 
-test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', async ({ page }) => {
+test('AC-FE-R2f-04 / AC-HA-F547-09 部门、月份、双环导出和独立编制', async ({ page }) => {
   const queries: URL[] = [];
   const calls: URL[] = [];
   await page.route(overview, (route) => {
@@ -226,7 +227,7 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await page.route(details, (route) => {
     const url = new URL(route.request().url());
     calls.push(url);
-    if (url.pathname.endsWith('/6.32') || !url.searchParams.has('group')) return route.fulfill({ status: 400 });
+    if (!url.searchParams.has('group')) return route.fulfill({ status: 400 });
     return route.fulfill({ json: detail(route) });
   });
   await page.goto('/hr-dashboard/movement');
@@ -243,10 +244,6 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await expect(page.getByText(/部门 ZZ_FER2F_S3_部门（包含下级）/)).toBeVisible();
   expect(Object.fromEntries(queries[1]!.searchParams)).toEqual({ asOf: today, departmentId: root });
 
-  const suppressed = card(page, '6.32');
-  await expect(suppressed.getByText('统计口径暂不可用', { exact: true })).toBeVisible();
-  await expect(suppressed.getByText(/^(1|100%|共 1 人)$/)).toHaveCount(0);
-  await expect(suppressed.getByRole('button')).toHaveCount(0);
   await expect(card(page, '6.28').getByText('13.08%', { exact: true })).toBeVisible();
 
   const drawer = page.getByRole('dialog');
@@ -275,7 +272,11 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await card(page, '6.29')
     .getByRole('button', { name: /查看详情.*ZZ_FER2F_S3_原因/ })
     .click();
-  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
+  await expectBoardDownload(page, drawer, 'hr-movement-6.29-2026-10-27.csv', {
+    asOf: '2026-10-27',
+    departmentId: root,
+    group: reason,
+  });
   await close();
 
   const table = card(page, '3.1.36');
@@ -300,6 +301,21 @@ test('AC-FE-R2f-04 部门、月份、双环、独立编制和实习生占位', a
   await expect(drawer).toHaveCount(0);
   await expect(table.getByText(prefix + '编制0', { exact: true })).toBeVisible();
   expect(queries[2]?.searchParams.get('departmentId')).toBe(child);
+});
+
+test('AC-HA-F547-09 B50 6.32 展示服务端占比并按部门钻取、导出', async ({ page }) => {
+  await page.route(details, (route) => route.fulfill({ json: detail(route) }));
+  await page.goto('/hr-dashboard/movement');
+  const shortTenure = card(page, '6.32');
+  await expect(shortTenure.getByText('共 1 人', { exact: true })).toBeVisible();
+  const point = shortTenure.getByRole('button', { name: /查看详情.*短司龄离职正式员工.*100%/ });
+  const request = page.waitForRequest(details);
+  await point.click();
+  const params = new URL((await request).url()).searchParams;
+  expect(Object.fromEntries(params)).toEqual({ asOf: today, group: child, page: '1', pageSize: '20' });
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByText(prefix + 'row_1')).toBeVisible();
+  await expectBoardDownload(page, drawer, `hr-movement-6.32-${today}.csv`, { asOf: today, group: child });
 });
 
 test('AC-FE-R2f-11 候选拒绝及无数据权限区别于真实零值，详情拒绝清退旧看板', async ({ page }) => {

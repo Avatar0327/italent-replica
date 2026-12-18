@@ -11,7 +11,13 @@ import { insertedWindow, recordWindow } from '../employment/reporting-cycle.js';
 import { employmentVisibilitySql } from '../employment/visibility.js';
 import type { EmploymentContext, EmploymentRecord, PresetFields } from '../employment/types.js';
 import type { CapacityRecord } from './capacity-read.js';
-import { countsTransfer, matchesOccupancy, pendingTransfers, resolveProjectedTransfer } from './employment-check.js';
+import {
+  countsTransfer,
+  matchesOccupancy,
+  occupancyEmployTypes,
+  pendingTransfers,
+  resolveProjectedTransfer,
+} from './employment-check.js';
 import { clipMembership, membershipWindows } from './membership-windows.js';
 import { loadSchemeBatch } from './schemes.js';
 import { readSettings } from './settings.js';
@@ -67,16 +73,18 @@ export async function readOrganizationProjections(
   const result: OrganizationProjection[] = [];
   for (const capacity of capacities) {
     const scheme = schemes.get(capacity.schemeId)!;
+    // 方案明确列出的雇佣关系（含外部人员）参与匹配；没配范围时用调用方给的默认口径（F-546）
+    const types = occupancyEmployTypes(scheme.occupancyRanges, employmentTypes);
     const candidates = sources.filter(
       (s) =>
-        employmentTypes.includes(s.fields.employType ?? '') &&
+        types.includes(s.fields.employType ?? '') &&
         s.effectiveDate >= capacity.periodStart &&
         s.effectiveDate <= capacity.periodEnd &&
         matchesOccupancy(s.fields, scheme.occupancyRanges) &&
         !(
           s.counterpart &&
           s.counterpart.departmentId === s.fields.departmentId &&
-          employmentTypes.includes(s.counterpart?.employType ?? '') &&
+          types.includes(s.counterpart?.employType ?? '') &&
           matchesOccupancy(s.counterpart, scheme.occupancyRanges)
         ),
     );

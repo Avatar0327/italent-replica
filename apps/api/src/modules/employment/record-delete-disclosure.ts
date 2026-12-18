@@ -3,10 +3,10 @@
  * 拒绝响应只披露操作人**此刻**有权读到的对象：命令跑完后在新的租户事务里重新解析当前读范围与字段权，
  * 不沿用入口旧上下文（命令等待期间权限可能已被部分收回）；联动项还按目标对象自身的读口径逐个复核——
  * 组织走组织详情范围，员工走任职行可见性（DEC-177）。不能证明全部可见就整体换成通用提示。
- * 通用 DELETE /businesses/:id 不经此处，响应契约不变。
+ * 通用 DELETE /businesses/:id 仅复用带组织名称的联动拒绝投影（F-616）。
  */
 import { withTenant } from '@italent/db';
-import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
+import { MODULE_OBJECTS } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import {
@@ -17,8 +17,8 @@ import {
   type ModuleScope,
 } from '../permission/module-access.js';
 import { creatorOf, hasCreatorScope } from '../permission/scope-audit.js';
-import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, requireEmployeeInScope } from './context.js';
-import { getEmployee } from './employees.js';
+import { EMPLOYMENT_OBJECT } from './context.js';
+import { canShowDepartmentName } from './department-disabled-error.js';
 import {
   disclosePendingApplications,
   LINKED_CHANGES_REASON,
@@ -28,6 +28,7 @@ import {
   type LinkageTargets,
 } from './deletion-guards.js';
 import { visibleEmploymentRecords } from './visibility.js';
+import { canShowReportingPath } from './reporting-disclosure.js';
 import type { EmploymentContext } from './types.js';
 import type { Tx } from '@italent/db';
 
@@ -52,34 +53,18 @@ interface ReadView {
   readonly employeeFields: Viewable;
   readonly orgScope: ModuleScope;
   readonly orgFields: Viewable;
-  /** 员工详情接口（`GET /employees/:id`）的现行读口径：对象查看权、详情范围与可看字段。 */
-  readonly person: {
-    readonly canView: boolean;
-    readonly scope: ModuleScope;
-    readonly fields: Viewable;
-    /** 数据范围“看全部”的受信旁路：详情入口对旁路也要逐员工复核读权（同 `bindEmployeeResource`）。 */
-    readonly bypass: boolean;
-    readonly mayRead: (employeeId: string) => Promise<boolean>;
-  };
 }
 
 async function resolveReadView(deps: TenantRouteDeps, ctx: EmploymentContext, tx: Tx): Promise<ReadView> {
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
   const detail = (object: string) => resolveModuleScopeInTransaction(bound, ctx, tx, object, `${object}.detail`);
-  const [employeeScope, orgScope, employeeFields, orgFields, personScope, personFields, canView, bypass] =
-    await Promise.all([
-      detail(EMPLOYMENT_OBJECT),
-      detail(ORGANIZATION_OBJECT),
-      getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYMENT_OBJECT, tx),
-      getModuleViewableFieldsInTransaction(bound, ctx, ORGANIZATION_OBJECT, tx),
-      detail(EMPLOYEE_OBJECT),
-      getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYEE_OBJECT, tx),
-      bound.authorize({ ...ctx, action: 'object.view', resource: EMPLOYEE_OBJECT }),
-      bound.authorize({ ...ctx, action: 'data.scope.all' }),
-    ]);
-  const mayRead = async (resource: string) => bound.authorize({ ...ctx, action: 'tenant.employment.read', resource });
-  const person = { canView, scope: personScope, fields: personFields, bypass, mayRead };
-  return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields, person };
+  const [employeeScope, orgScope, employeeFields, orgFields] = await Promise.all([
+    detail(EMPLOYMENT_OBJECT),
+    detail(ORGANIZATION_OBJECT),
+    getModuleViewableFieldsInTransaction(bound, ctx, EMPLOYMENT_OBJECT, tx),
+    getModuleViewableFieldsInTransaction(bound, ctx, ORGANIZATION_OBJECT, tx),
+  ]);
+  return { ctx: { ...ctx, scope: employeeScope }, tx, employeeFields, orgScope, orgFields };
 }
 
 /** 组织按组织详情接口的读口径：范围命中（含创建人维度）才算可见；下级展开由范围解析器已给出的 orgIds 承担。 */
@@ -100,34 +85,6 @@ async function employeesVisible(view: ReadView, employeeIds: readonly string[]):
   return visible.length > 0 && visible.every(Boolean);
 }
 
-/**
- * 一个人按员工详情接口的两步口径可读：入口先 `bindEmployeeResource`（受信旁路要有该员工读权；其余按最新任职快照判范围，
- * 范围外同 404，即 `requireEmployeeInScope`），再用详情的取数函数（按任职时间线当前行判范围）。两步都过才算可读。
- */
-async function personReadable(view: ReadView, employeeId: string, asOf: string): Promise<boolean> {
-  const { scope, bypass, mayRead } = view.person;
-  try {
-    if (bypass && !(await mayRead(employeeId))) return false;
-    await requireEmployeeInScope(view.tx, { ...view.ctx, scope }, employeeId);
-    await getEmployee(view.tx, view.ctx.tenantId, employeeId, asOf, scope);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 路径人员按员工详情接口的口径复核：对象查看权 + `name` 字段权 + 逐人详情范围（`personReadable`）；
- * 同时仍要求任职行可见（DEC-177）。循环汇报的实名路径逐个拼了员工姓名，证明不了每个人都可见就不披露。
- */
-async function peopleVisible(view: ReadView, employeeIds: readonly string[]): Promise<boolean> {
-  const { canView, fields } = view.person;
-  if (!canView || !can(fields, 'name') || !(await employeesVisible(view, employeeIds))) return false;
-  const asOf = tenantLocalDate(view.ctx.now, view.ctx.timezone);
-  for (const id of new Set(employeeIds)) if (!(await personReadable(view, id, asOf))) return false;
-  return true;
-}
-
 async function targetsVisible(view: ReadView, targets: LinkageTargets | undefined): Promise<boolean> {
   if (!targets) return false;
   const { orgIds, employeeIds } = targets;
@@ -138,14 +95,23 @@ async function targetsVisible(view: ReadView, targets: LinkageTargets | undefine
   );
 }
 
-function fieldsShown(view: ReadView, change: { readonly [key: string]: unknown; readonly kind: string }): boolean {
+type Linkage = { readonly [key: string]: unknown; readonly kind: string };
+
+function organizationRoleFields(change: Linkage): string[] | undefined {
+  const roles = Array.isArray(change.roles) ? (change.roles as unknown[]) : [];
+  const fields = roles.map((role) => (typeof role === 'string' ? ORG_ROLE_FIELDS[role] : undefined));
+  return fields.every((field): field is string => typeof field === 'string') ? fields : undefined;
+}
+
+function fieldsShown(view: ReadView, change: Linkage): boolean {
   switch (change.kind) {
     case 'organization': {
-      const roles = Array.isArray(change.roles) ? (change.roles as string[]) : [];
+      const fields = organizationRoleFields(change);
       return (
+        fields !== undefined &&
         can(view.orgFields, 'name') &&
         can(view.orgFields, 'id') &&
-        roles.every((role) => ORG_ROLE_FIELDS[role] !== undefined && can(view.orgFields, ORG_ROLE_FIELDS[role]!))
+        fields.every((field) => can(view.orgFields, field))
       );
     }
     case 'directManager':
@@ -165,7 +131,7 @@ function fieldsShown(view: ReadView, change: { readonly [key: string]: unknown; 
 
 /** 逐项关系都能证明目标对象可见且字段可看才原样披露；否则整体通用提示（含混合权限）。 */
 async function projectLinked(view: ReadView, error: LinkedChangesError): Promise<AppError> {
-  const linkages = (error.details as { linkages: { kind: string }[] }).linkages;
+  const linkages = (error.details as { linkages: Linkage[] }).linkages;
   for (const [index, change] of linkages.entries()) {
     if (!fieldsShown(view, change) || !(await targetsVisible(view, error.targets[index]))) return genericLinked(error);
   }
@@ -176,19 +142,43 @@ function genericLinked(error: AppError): AppError {
   return new AppError(error.code, GENERIC_LINKED_MESSAGE, { reason: LINKED_CHANGES_REASON });
 }
 
-/** 循环汇报：经理字段可看，且路径上的人都按员工详情口径可见、姓名字段可看，才给完整路径（DEC-177）。 */
-async function projectCycle(view: ReadView, error: ReportingCycleDeletionError): Promise<AppError> {
-  if (!can(view.employeeFields, 'directManagerId')) return error;
-  return (await peopleVisible(view, error.path)) ? error.disclosed : error;
+export async function discloseLegacyLinkedBlock(
+  deps: TenantRouteDeps,
+  ctx: EmploymentContext,
+  error: LinkedChangesError,
+) {
+  const { linkages } = error.details as { linkages: Linkage[] };
+  const organizations = linkages.filter((change) => change.kind === 'organization');
+  if (!organizations.length) return error;
+  try {
+    return await withTenant(deps.db, ctx.tenantId, async (tx) => {
+      const current = { ...ctx, authorize: deps.authorize, now: deps.clock() };
+      for (const change of organizations) {
+        const fields = organizationRoleFields(change);
+        if (
+          !fields?.length ||
+          typeof change.orgId !== 'string' ||
+          !(await canShowDepartmentName(tx, current, change.orgId, ['id', ...fields]))
+        )
+          return genericLinked(error);
+      }
+      return error;
+    });
+  } catch {
+    return genericLinked(error);
+  }
 }
 
 async function project(deps: TenantRouteDeps, ctx: EmploymentContext, error: AppError): Promise<AppError> {
   try {
     return await withTenant(deps.db, ctx.tenantId, async (tx) => {
+      if (error instanceof ReportingCycleDeletionError) {
+        const current = { ...ctx, authorize: deps.authorize, now: deps.clock() };
+        return (await canShowReportingPath(tx, current, error.path)) ? error.disclosed : error;
+      }
       const view = await resolveReadView(deps, ctx, tx);
       if (error instanceof PendingApplicationError)
         return disclosePendingApplications(tx, view.ctx, error, view.employeeFields, { trimStatus: true });
-      if (error instanceof ReportingCycleDeletionError) return projectCycle(view, error);
       return projectLinked(view, error as LinkedChangesError);
     });
   } catch {

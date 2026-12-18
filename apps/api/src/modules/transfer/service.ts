@@ -17,7 +17,7 @@ import { employmentApprovalHooks } from '../employment/approval-hooks.js';
 import { withEstablishmentConfirmation } from '../employment/activation-checks.js';
 import { auditEmployment, requireEmploymentWrite } from '../employment/context.js';
 import { readEmploymentSettings } from '../employment/configuration.js';
-import { normalizeEmploymentInput } from '../employment/fields.js';
+import { normalizeEmploymentInput, rejectPlaceRegionInput } from '../employment/fields.js';
 import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import { loadEmploymentBusiness } from '../employment/read-model.js';
 import { transitionEmployment } from '../employment/transitions.js';
@@ -33,6 +33,7 @@ import {
 } from './access.js';
 import { readTransferCatalog, readTransferSettings, resolveTransferForm } from './configuration.js';
 import { requireEmployeeTransferFields } from './employee-policy.js';
+import { requireEmployeeTransferReferences, type EmployeeReferenceDeps } from './employee-references.js';
 import { dutySubordinateIds, normalizeLinkage, type LinkageOptions } from './linkage/input.js';
 import { saveNewTransferLinkage, type LinkageTarget } from './linkage/service.js';
 import type { LinkageAccess } from './linkage/access.js';
@@ -69,10 +70,22 @@ export interface TransferInput {
   readonly linkageAccess?: LinkageAccess;
 }
 
-export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw: unknown): Promise<TransferInput> {
+/** 同一租户命令内可复用调动配置读取，仍逐表单走相同的解析校验。 */
+export interface TransferFormReads {
+  catalog(date: string): ReturnType<typeof readTransferCatalog>;
+  form(id: string): ReturnType<typeof resolveTransferForm>;
+}
+
+export async function normalizeTransferInput(
+  tx: Tx,
+  ctx: EmploymentContext,
+  raw: unknown,
+  reads?: TransferFormReads,
+): Promise<TransferInput> {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '调动表单字段不合法', parsed.error.issues);
   const input = parsed.data;
+  if (input.initiator !== 'hr') rejectPlaceRegionInput(input.fields);
   const linkage = input.linkage === undefined || input.linkage === null ? null : normalizeLinkage(input.linkage);
   // 12 附录：本人调动表单没有薪资、合同、试岗等区块，人事申请入口不能带联动。
   if (input.initiator !== 'hr' && linkage?.esign)
@@ -80,7 +93,8 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
   if (input.initiator === 'employee' && hasLinkage(linkage))
     throw new AppError('VALIDATION_FAILED', '本人调动申请不能设置联动业务', { reason: 'TRANSFER_LINKAGE_NOT_ALLOWED' });
   if (input.formId === 'standard') throw new AppError('VALIDATION_FAILED', '调动接口必须选择真实表单');
-  const catalog = await readTransferCatalog(tx, ctx.tenantId, input.effectiveDate);
+  const catalog = await (reads?.catalog(input.effectiveDate) ??
+    readTransferCatalog(tx, ctx.tenantId, input.effectiveDate));
   const type = catalog.types.find((item) => item.code === input.transferTypeCode);
   if (!type) throw new AppError('VALIDATION_FAILED', '调动类型在生效日不可用');
   if (
@@ -107,7 +121,7 @@ export async function normalizeTransferInput(tx: Tx, ctx: EmploymentContext, raw
     (input.initiator !== 'hr' && input.mode !== 'application')
   )
     throw new AppError('VALIDATION_FAILED', '表单与调动入口不匹配', { reason: 'TRANSFER_FORM_ENTRY_MISMATCH' });
-  await resolveTransferForm(tx, ctx.tenantId, employment.formId);
+  await (reads?.form(employment.formId) ?? resolveTransferForm(tx, ctx.tenantId, employment.formId));
   if (input.initiator === 'employee')
     await requireEmployeeTransferFields(
       tx,
@@ -161,7 +175,13 @@ export async function transferTargetContext(
     : ctx;
 }
 
-export async function createTransfer(tx: Tx, ctx: EmploymentContext, employeeId: string, input: TransferInput) {
+export async function createTransfer(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  input: TransferInput,
+  referenceDeps: EmployeeReferenceDeps,
+) {
   if (input.initiator === 'employee') ctx = { ...ctx, selfServiceEmployeeId: employeeId };
   ctx = { ...ctx, managerTransfer: input.initiator === 'manager' };
   // F-008 / org/locks.ts：参与员工闭包 → 业务 → 组织 → 编制 → 审批实例；锁内重验关系/范围。
@@ -179,6 +199,14 @@ export async function createTransfer(tx: Tx, ctx: EmploymentContext, employeeId:
   const sourceContext = { ...ctx, transferTarget: undefined };
   ctx = await transferTargetContext(tx, sourceContext, employeeId, input, prepared.fields.departmentId);
   await requireTransferWrite(ctx, input);
+  if (input.initiator === 'employee')
+    await requireEmployeeTransferReferences(
+      tx,
+      referenceDeps,
+      ctx,
+      input.employment.effectiveDate,
+      input.employment.fields,
+    );
   if (input.employment.mode === 'direct') await requireDirectTransfer(tx, ctx);
   const form = await resolveTransferForm(tx, ctx.tenantId, input.employment.formId);
   // F-181a：暂存按（经办人 × 员工）一份——暂存 / 提交先换掉自己旧的暂存单（同事务，失败整体回滚）。

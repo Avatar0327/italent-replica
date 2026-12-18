@@ -1,0 +1,4 @@
+ALTER TABLE "onboarding_integration_tasks" ADD COLUMN "assessment_id" uuid;--> statement-breakpoint
+ALTER TABLE "onboarding_integration_tasks" ADD COLUMN "assessment_receipt_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "onboarding_integration_tasks" ADD CONSTRAINT "onboarding_task_assessment_fk" FOREIGN KEY ("tenant_id","assessment_id") REFERENCES "public"."employment_probation_assessments"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "onboarding_integration_tasks" ADD CONSTRAINT "onboarding_task_assessment_unique" UNIQUE("tenant_id","assessment_id");

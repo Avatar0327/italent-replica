@@ -47,16 +47,11 @@ it('AC-FE-R2f-05/11 实际 B51 单对象入口、组织范围与审批披露、�
   const picked = new URLSearchParams({ category: 'transfer', departmentId: team });
   const overview = (query = picked) => get(PROCESS_BASE + '?' + query).then((r) => w.json<ProcessOverview>(r));
   const candidates = '/api/tenant/analytics/organization-candidates?object=HrProcessDashboard';
-  expect(await w.json(await get(candidates))).toMatchObject({
-    items: expect.arrayContaining([
-      { id: child, parentId: team, enabled: true, name: prefix + '下级' },
-      { id: outside, parentId: w.tenant.id, enabled: true, name: prefix + '范围外' },
-    ]),
-  });
+  expect(await w.json(await get(candidates))).toEqual({ items: [] });
   for (const path of [candidates, PROCESS_BASE, PROCESS_BASE + '/components/inFlightList']) {
     expect((await get(path, other.userId)).status).toBe(403);
   }
-  expect((await overview()).hasDataPermission).toBe(false);
+  expect((await overview(new URLSearchParams())).hasDataPermission).toBe(false);
   await w.json(
     await admin.api.request('PUT', '/api/tenant/permission/scopes/' + reader.userId + '/TenantBase', {
       ...admin.asAdmin,
@@ -103,9 +98,9 @@ it('AC-FE-R2f-05/11 实际 B51 单对象入口、组织范围与审批披露、�
   });
   expect(await detail('inFlightByApprover', 1, { group: reader.userId, series: 'offer' })).toMatchObject({ total: 0 });
   expect(await detail('inFlightCount', 1, { hit: 'false' })).toMatchObject({ total: 0 });
-  const empty = await overview(new URLSearchParams({ departmentId: outside }));
-  expect(empty.hasDataPermission).toBe(true);
-  expect(empty.components.find(({ code }) => code === 'inFlightList')?.total).toBe(0);
+  const tree = await w.json<{ items: { id: string }[] }>(await get(candidates));
+  expect(tree.items.map(({ id }) => id).sort()).toEqual([w.tenant.id, team, child].sort());
+  expect((await get(`${PROCESS_BASE}?departmentId=${outside}`)).status).toBe(403);
 
   const foreign = await approvalWorld(database().db, prefix + 'foreign');
   const foreignRead = await admin.api.request('GET', candidates, { user: reader.userId, tenant: foreign.tenant.id });

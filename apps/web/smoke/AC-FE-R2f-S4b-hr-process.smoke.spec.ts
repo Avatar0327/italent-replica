@@ -3,7 +3,6 @@ import { HR_PROCESS_COMPONENTS, HR_PROCESS_DASHBOARD_OBJECT } from '@italent/dom
 import { expect, seedDemoUser, snapshotFixture, test } from './fixtures.js';
 
 // 回执形状照 apps/api/src/modules/analytics/hr-process-dashboard.ts（hrProcessOverview / hrProcessPage）
-const base = '/api/tenant/analytics/hr-process-dashboard';
 const overview = /\/analytics\/hr-process-dashboard(?:\?|$)/;
 const details = /\/analytics\/hr-process-dashboard\/components\//;
 const candidates = '**/analytics/organization-candidates?*';
@@ -14,7 +13,6 @@ const week = '2026-11-16';
 const fullWeek = '2026-11-09';
 const org = '10000000-0000-4000-8000-100000000061';
 const initiator = '10000000-0000-4000-8000-100000000062';
-const approver = '10000000-0000-4000-8000-100000000063';
 type Code = (typeof HR_PROCESS_COMPONENTS)[number]['code'];
 const WITH_HITS = new Set<string>([
   'inFlightCount',
@@ -46,8 +44,6 @@ function board() {
     lateSubmitByCategory: [group('transfer', 2)],
     // 数值文字宽度不同（1 / 12），各行条形仍须共用同一轨道（审查 P2-1 第 2 轮）
     lateSubmitByInitiator: [group(initiator, 1), group(prefix + '发起人', 12)],
-    lateApprovalByCategory: [group('offer', 1)],
-    lateApprovalByApprover: [group(approver, 2)],
     // 7.2.02 也画横条：两类计数位数悬殊（1 / 1000），窄卡里数值与条都须留在卡内（审查 P2-2 第 3 轮）
     inFlightAbnormal: [group('approverLeft', 1), group('expired', 1000)],
     // 正、零、负同图，正负等绝对值且文字宽度不同（审查 P2-1）；末行是半幅以内的样本（0.4 倍刻度）
@@ -126,14 +122,7 @@ test.beforeEach(async ({ page }) => {
   await page.route(candidates, (r) => r.fulfill({ json: { items: [] } }));
 });
 
-test('AC-FE-R2f-05 质量与应用补全四分区，7.2.15 只占位，比率命中钻取带 hit 且业务单不可见实例无跳转', async ({
-  page,
-}) => {
-  const reads: URL[] = [];
-  page.on('request', (r) => {
-    const url = new URL(r.url());
-    if (url.pathname.startsWith(base + '/components/')) reads.push(url);
-  });
+test('AC-FE-R2f-05 质量与应用补全四分区，比率命中钻取带 hit 且业务单不可见实例无跳转', async ({ page }) => {
   await page.goto('/hr-dashboard/process');
   const headings = ['在途流程监控', '流程时效分析', '流程质量分析', '流程应用情况'];
   await expect(page.getByRole('heading', { level: 2 }), 'B51 应按规格顺序显示四个分区').toHaveText(headings, {
@@ -143,11 +132,6 @@ test('AC-FE-R2f-05 质量与应用补全四分区，7.2.15 只占位，比率命
   expect(
     await page.getByRole('article').evaluateAll((items) => items.map((item) => item.getAttribute('aria-label'))),
   ).toEqual(HR_PROCESS_COMPONENTS.map(({ name }) => name));
-
-  const placeholder = card(page, 'lateApprovalByApprover');
-  await expect(placeholder.getByText('统计口径暂不可用', { exact: true })).toBeVisible();
-  await expect(placeholder.getByRole('button'), '7.2.15 不应有图表或查看详情入口').toHaveCount(0);
-  await expect(placeholder.getByText(approver)).toHaveCount(0);
 
   const ranking = card(page, 'lateSubmitByInitiator');
   await expect(ranking.getByRole('button', { name: /^查看详情：/ })).toHaveText([/发起人.*12/, /1/]);
@@ -192,8 +176,6 @@ test('AC-FE-R2f-05 质量与应用补全四分区，7.2.15 只占位，比率命
   await drawer(page).getByRole('button', { name: '关闭', exact: true }).click();
   await open('transferApprovalRate', /查看详情：业务总量/, {});
   await drawer(page).getByRole('button', { name: '关闭', exact: true }).click();
-
-  expect(reads.filter((url) => url.pathname.endsWith('/lateApprovalByApprover'))).toEqual([]);
 });
 
 // 条形相对零轴的两端位置，按半幅归一：正值 [0, 正]，负值 [负, 0]，零值 [0, 0]

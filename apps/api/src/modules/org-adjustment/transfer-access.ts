@@ -17,14 +17,20 @@ import { requirePermission, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { employmentCapacityContext } from '../permission/module-capacity-authorization.js';
-import { carriedCandidates } from '../establishment/carried-candidates.js';
+import { carriedAncestorCandidates, carriedCandidates } from '../establishment/carried-candidates.js';
 import { authorizeCarriedWrites } from '../establishment/carried-transfer.js';
-import { EMPLOYMENT_OBJECT, requireLinkedEmploymentRecord } from '../employment/context.js';
+import {
+  EMPLOYMENT_OBJECT,
+  requireEmploymentWrite,
+  requireLinkedEmploymentRecord,
+  requireScopedEmploymentObject,
+} from '../employment/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { requireTransferSource } from '../transfer/access.js';
+import { prepareHeadTransferBatch } from '../transfer/head-batch.js';
 import {
   authorizeContractChange,
   authorizeLinkageWrite,
@@ -36,10 +42,19 @@ import type { LinkageOptions } from '../transfer/linkage/input.js';
 import { normalizeLinkage } from '../transfer/linkage/input.js';
 import { notEligible } from '../transfer/linkage/validation.js';
 import { previewTransferChecked } from '../transfer/preview.js';
-import { normalizeTransferInput, requireTransferWrite } from '../transfer/service.js';
+import { normalizeTransferInput, requireTransferWrite, transferTargetContext } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
+import {
+  authorizePosition,
+  loadPositions,
+  positionOrganizations,
+  positionReference,
+  type PositionChange,
+} from './position-items.js';
+import { assertNoMovedReference } from './position-moves.js';
 import { loadTransfers, type TransferItem } from './transfer-items-store.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
@@ -56,6 +71,7 @@ const FIELD_CODE: Readonly<Record<string, string>> = {
   departmentId: 'transferItems.departmentId',
   departmentItemId: 'transferItems.departmentId',
   positionId: 'transferItems.positionId',
+  positionItemId: 'transferItems.positionId',
   postId: 'transferItems.postId',
   levelId: 'transferItems.levelId',
   directManagerId: 'transferItems.directManagerId',
@@ -99,9 +115,13 @@ export type TransferActor = 'applicant' | 'current_approver';
 interface Env {
   readonly deps: TransferAuthorityDeps;
   readonly base: TenantContext;
-  readonly button: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
+  readonly actor: TransferActor;
+  /** 生成行（换负责人联动，§8.2）复用发起它的组织行的按钮，不另判编辑明细按钮，所以为空。 */
+  readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
+  /** 职位明细两侧（审批人改单 / 分批复制的重放，P2-12）；不给时按库里当前的职位明细判。 */
+  readonly positionSides?: PositionSides;
 }
-type View = Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>;
+type View = Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
 
 const contexts = new WeakMap<Tx, { readonly base: TenantContext; readonly built: Promise<EmploymentContext> }>();
 
@@ -207,9 +227,15 @@ async function authorizeEstablishment(
   );
   if (!orgIds.length) return;
   const capacity = await employmentCapacityContext(tx, ctx);
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
-  const candidates = await carriedCandidates(tx, capacity, orgIds, view.effectiveDate, today);
-  await authorizeCarriedWrites(tx, capacity, candidates, today);
+  // 执行组按生效日 E 选对象、写字段（carryEstablishment：orgAdjustmentGroup 时 today = E），写权要按同一批对象与字段计划判；
+  // 权限本身仍按请求时的当前授权（P2-1）。
+  const day = view.effectiveDate;
+  const candidates = await carriedCandidates(tx, capacity, orgIds, day, day);
+  const sourceId = source?.fields.departmentId;
+  if (sourceId && !candidates.some(({ orgId }) => orgId === sourceId)) {
+    candidates.push(...(await carriedAncestorCandidates(tx, capacity, sourceId, day, day)));
+  }
+  await authorizeCarriedWrites(tx, capacity, candidates, day);
 }
 
 /** 新旧两侧共用的前置：写按钮 + 主体组织在主对象范围 + 新旧目标部门在组织对象范围 + 字段写权 + 旧值一侧联动与带编。 */
@@ -224,7 +250,7 @@ async function authorizeChange(
   touched: Readonly<Record<string, null>> = {},
 ) {
   await authorizeItem(tx, env.deps, env.base, {
-    button: [OBJECT, ...env.button],
+    button: env.button && !isGeneratedRow(before, after) ? [OBJECT, ...env.button] : undefined,
     subjectOrgId: view.approvalSubjectOrgId,
     orgIds: [before?.departmentId, after?.departmentId],
   });
@@ -267,6 +293,26 @@ export function assertLinkageSupported(linkage: unknown): void {
   });
 }
 
+type PositionReferences = Pick<ItemWorld, 'positions'> & Partial<Pick<ItemWorld, 'items' | 'view'>>;
+type PositionSides = { before: PositionReferences; after: PositionReferences };
+
+async function authorizePositionReference(
+  tx: Tx,
+  env: Env,
+  view: View,
+  state: PositionReferences,
+  row: TransferContent,
+) {
+  const position = state.positions.find((item) => item.id === row.positionItemId);
+  const sideView = state.view ?? view;
+  if (position)
+    await authorizeItem(tx, env.deps, env.base, {
+      subjectOrgId: sideView.approvalSubjectOrgId,
+      orgIds: await positionOrganizations(tx, position, sideView.effectiveDate, state.items),
+    });
+  positionReference(state.positions, row);
+}
+
 async function saveRow(
   tx: Tx,
   env: Env,
@@ -275,16 +321,44 @@ async function saveRow(
   draft: TransferContent,
   before: TransferItem | null,
   touched?: Readonly<Record<string, null>>,
+  positionSides?: PositionSides,
 ) {
   assertLinkageSupported(draft.linkage);
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
-  const input = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  positionSides ??= env.positionSides;
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
+  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
+  if (draft.positionId && env.button && !isGeneratedRow(before, draft)) {
+    const positions = positionSides?.after.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
+    await assertNoMovedReference(tx, ctx.tenantId, view, new Set([draft.positionId]), positions);
+  }
+  const virtual = draft.positionItemId || before?.positionItemId;
+  if (virtual) {
+    let sides = positionSides;
+    if (!sides) {
+      const current = { positions: await loadPositions(tx, ctx.tenantId, view.id) };
+      sides = { before: current, after: current };
+    }
+    if (before?.positionItemId) await authorizePositionReference(tx, env, view, sides.before, before);
+    if (draft.positionItemId) await authorizePositionReference(tx, env, view, sides.after, draft);
+  }
+  const input = virtual
+    ? {
+        ...parsed,
+        writable: {
+          ...parsed.writable,
+          fields: { ...parsed.employment.fields, positionId: draft.positionItemId },
+        },
+      }
+    : parsed;
   await requireTransferWrite(ctx, input);
   // 目标部门是同单新增组织时没有正式 ID：预览只判已选的部门（未选部门的场景表单允许预览）
   const preview = await previewTransferChecked(tx, ctx, employeeId, input);
   await requireTransferWrite(preview.context, input);
+  if (draft.positionItemId && preview.value.form.fieldModes['preset:positionId'] !== 'editable')
+    throw new AppError('VALIDATION_FAILED', '当前调动表单不允许修改职位');
   await authorizeLinkageWrite(tx, ctx, access, {
     employeeId,
     operation: before ? 'update' : 'create',
@@ -294,10 +368,60 @@ async function saveRow(
   return input;
 }
 
+/**
+ * 目标任职范围（P2-1）：与调动预览同一判定（previewTransferChecked）——目标部门在任职写入范围内，
+ * 或标准表单 + 租户开启目标部门放宽。目标是同单新增组织（还没有正式 ID）时与预览一样不判。
+ */
+async function requireTargetScope(
+  tx: Tx,
+  ctx: EmploymentContext,
+  view: View,
+  employeeId: string,
+  draft: TransferContent,
+) {
+  if (!draft.departmentId) return;
+  const bare = { ...draft, positionId: null, positionItemId: null };
+  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, bare));
+  const target = await transferTargetContext(tx, ctx, employeeId, parsed, draft.departmentId);
+  await requireScopedEmploymentObject(tx, target, employeeId, draft.departmentId);
+}
+
+/**
+ * 分批改目标（DEC-1082②）：先判申请人按钮、主体组织、新旧目标部门范围、字段写权、员工可达与目标任职范围，
+ * 再去查目标部门的职位候选，范围外的目标部门不会因“有无同名职位 / 是否歧义”而得到不同的回执（P2-1）。
+ */
+async function authorizeRetarget(tx: Tx, env: Env, view: View, row: TransferItem, draft: TransferContent) {
+  const ctx = await employment(tx, env);
+  await authorizeChange(tx, env, view, ctx, row.employeeId, row, draft);
+  await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
+  await requireTargetScope(tx, ctx, view, row.employeeId, draft);
+}
+
+/**
+ * 只判员工可达（任职对象写权 + 员工在任职范围，范围外 404）：换负责人先过它再判经理（P2-02）。
+ * 停用转移生成时带上目标：按新建口径过授权链并判目标任职范围，全在查候选职位之前（P2-1）。
+ */
+async function reachEmployee(
+  tx: Tx,
+  env: Env,
+  employeeId: string,
+  target?: { readonly view: View; readonly draft: TransferContent },
+) {
+  const ctx = await employment(tx, env);
+  await requireTransferSource(tx, ctx, employeeId, INITIATOR);
+  if (!target) return;
+  await authorizeChange(tx, env, target.view, ctx, employeeId, null, target.draft, GENERATED_TOUCHED);
+  await requireTargetScope(tx, ctx, target.view, employeeId, target.draft);
+}
+
 async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
   const ctx = await employment(tx, env);
   const access = await authorizeChange(tx, env, view, ctx, row.employeeId, row, null);
   await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
+  // §6.3 删除按旧值复核。关闭审批联动时可能没有新行经过保存门禁。
+  if (env.actor === 'current_approver' && row.generatedByItemId) {
+    await requireEmploymentWrite(ctx, 'create', { fields: transferRaw(view.effectiveDate, row).fields });
+  }
   await authorizeLinkageWrite(tx, ctx, access, {
     employeeId: row.employeeId,
     operation: 'update',
@@ -306,15 +430,79 @@ async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
   });
 }
 
+/** 生成行写入时没有请求体可供路由逐字段判写权，员工字段在这里按新建口径补上（P2-01）。 */
+/** 生成行（§8.2）：新建候选还没有 generatedByItemId，由生成门禁整体不带按钮；已落库的行自带标记。 */
+const GENERATED_TOUCHED = { 'transferItems.employeeId': null } as const;
+
+const isGeneratedRow = (before: TransferItem | null, after: TransferContent | null) =>
+  Boolean(before?.generatedByItemId ?? (after as Partial<TransferItem> | null)?.generatedByItemId);
+
+async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
+  const ctx = await employment(tx, env);
+  const batch = await prepareHeadTransferBatch(tx, ctx, ids, view.effectiveDate);
+  const authorized = new Map<string, Promise<LinkageAccess>>();
+  return {
+    currentFields: batch.currentFields,
+    async save(employeeId: string, draft: TransferContent) {
+      // 只有 head-change 的无附加联动、无带编新建可合并相同部门和相同字段的授权。
+      if (draft.linkage || draft.withEstablishment)
+        return saveRow(tx, env, view, employeeId, draft, null, GENERATED_TOUCHED);
+      const key = JSON.stringify([draft.departmentId, Object.keys(changedTransferFields(null, draft))]);
+      const access =
+        authorized.get(key) ?? authorizeChange(tx, env, view, ctx, employeeId, null, draft, GENERATED_TOUCHED);
+      authorized.set(key, access);
+      await access;
+      return batch.save(employeeId, transferRaw(view.effectiveDate, draft));
+    },
+  };
+}
+
+/** 生成的职位停用行：与手写职位明细同一条授权链（职位写权 + 组织范围），审批人口径用审批按钮。 */
+async function authorizePositions(tx: Tx, env: Env, view: AdjustmentView, changes: readonly PositionChange[]) {
+  for (const change of changes) {
+    await authorizePosition(tx, env.deps, env.base, view, change, env.actor === 'current_approver');
+  }
+}
+
+/** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
+function generatedGate(env: Env): TransferGate {
+  return {
+    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
+    ...(env.actor === 'current_approver'
+      ? { headBatch: (tx: Tx, view: View, ids: readonly string[]) => headBatch(tx, env, view, ids) }
+      : {}),
+    remove: (tx, view, row) => removeRow(tx, env, view, row),
+    reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
+    generated: () => generatedGate(env),
+    async rejudge(tx, view, rows, previous) {
+      for (const [index, row] of rows.entries()) {
+        await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null);
+      }
+    },
+    async rejudgeRemoved(tx, view, rows) {
+      for (const row of rows) await removeRow(tx, env, view, row);
+    },
+  };
+}
+
 export function transferGate(
   deps: TransferAuthorityDeps,
   base: TenantContext,
   actor: TransferActor = 'applicant',
+  positionSides?: PositionSides,
 ): TransferGate {
-  const env: Env = { deps, base, button: actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve };
+  const button = actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve;
+  const env: Env = { deps, base, actor, button, positionSides };
   return {
-    save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before),
+    save: (tx, view, employeeId, draft, before) =>
+      saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),
+    reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
+    authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
+    authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
+    generated: () => generatedGate({ ...env, button: undefined, positionSides: undefined }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
@@ -342,11 +530,11 @@ export async function authorizeTransferRows(
   if (rows.length) await transferGate(deps, ctx).rejudge(tx, view, rows);
 }
 
-/** 审批人编辑一行时用于授权的新旧两侧（首次编辑时的整行，存在命令台账里供重放重判）。 */
-export interface ApproverEditRecord {
-  readonly before: TransferItem;
-  readonly after: TransferItem;
-}
+/** 首次审批编辑的授权依据，存入命令台账供重放。空侧表示生成行的新建或删除。 */
+export type ApproverEditRecord =
+  | { readonly before: TransferItem; readonly after: TransferItem }
+  | { readonly before: null; readonly after: TransferItem }
+  | { readonly before: TransferItem; readonly after: null };
 
 /**
  * 审批中编辑的同键重放（第 3 轮 P2-1、第 4 轮 P2-2）：行已按首次编辑落库，所以按命令台账里记下的首次新旧两侧，
@@ -359,7 +547,13 @@ export async function rejudgeApproverEdits(
   base: TenantContext,
   view: AdjustmentView,
   edits: readonly ApproverEditRecord[],
+  positionSides?: PositionSides,
 ): Promise<void> {
-  const env: Env = { deps, base, button: HEAD_BUTTONS.approve };
-  for (const { before, after } of edits) await saveRow(tx, env, view, after.employeeId, after, before);
+  const gate = transferGate(deps, base, 'current_approver', positionSides);
+  const generated = gate.generated();
+  for (const { before, after } of edits) {
+    if (after === null) await generated.remove(tx, view, before);
+    else if (before === null) await generated.save(tx, view, after.employeeId, after, null);
+    else await gate.save(tx, view, after.employeeId, after, before);
+  }
 }

@@ -1,3 +1,4 @@
+import { writeWithProvinceCode } from '../insurance/province-code.js';
 import { employmentDashboardDate, refreshApprovedDashboardDate } from '../approval/dashboard-date.js';
 import { validateEmploymentForm } from './employment-forms.js';
 import { validateEmploymentType } from './employment-types.js';
@@ -314,7 +315,14 @@ async function insertVersionRow(tx: Tx, table: string, input: Record<string, unk
     }),
     sql`, `,
   );
-  await tx.execute(sql`INSERT INTO ${sql.identifier(table)} (${columns}) VALUES (${parameters})`);
+  const statement = sql`INSERT INTO ${sql.identifier(table)} (${columns}) VALUES (${parameters})`;
+  if (!VERSION_TABLES.has(table)) {
+    await tx.execute(statement);
+    return;
+  }
+  await writeWithProvinceCode(tx, values.placeRegionCode, 'placeRegionCode', `${table}_place_region_fk`, (savepoint) =>
+    savepoint.execute(statement),
+  );
 }
 
 function versionValues(input: Record<string, unknown>, status?: VersionStatus): Record<string, unknown> {
@@ -324,6 +332,7 @@ function versionValues(input: Record<string, unknown>, status?: VersionStatus): 
     entryStatus: _entry,
     plannedEffectiveDate: _planned,
     manualPlan: _manual,
+    placeRegionLevel: _placeRegionLevel,
     ...values
   } = input;
   return status ? { ...values, employeeStatus: status.employeeStatus, entryStatus: status.entryStatus } : values;

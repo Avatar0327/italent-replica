@@ -1,6 +1,6 @@
 /**
  * 组织明细载荷校验（R2-T08 §2.2 / §5，BE-10b2）。结构用 strict zod（未知字段 400）；按调整类型与入口限定可填字段，
- * 11d / 11e 前未开放的能力（转移组织、编制同步、负责人联动）一律关口拒绝。上级与转移组织二选一引用已有组织或本单新增行。
+ * 11d / 11e 前未开放的能力（转移组织、编制同步）一律关口拒绝；负责人联动自 11c2-a 开放（生成行见 head-change.ts）。上级与转移组织二选一引用已有组织或本单新增行。
  */
 import { ORG_ITEM_ENTRY_BUTTONS, type OrgItemEntry } from '@italent/domain';
 import { z } from 'zod';
@@ -149,7 +149,7 @@ export function assertEntryType(input: AddItemInput) {
   if (peer && input.parent !== undefined) throw invalid('parent', '新建同级组织的上级取同级组织的上级，不能另选');
 }
 
-/** 只许本类型（入口）的字段；11d / 11e 前未开放的能力按关口拒绝。 */
+/** 只许本类型（入口）的字段；编制同步（11f）未开放，按关口拒绝（停用转移自 11d2 起开放，含编制 / 兼职的整支在生成时拒绝）。 */
 export function assertItemFields(kind: 1 | 2 | 3 | 'drag', input: Partial<Record<ItemFieldKey, unknown>>) {
   const allowed = new Set(ALLOWED[kind]);
   const extra = (Object.keys(fields) as ItemFieldKey[]).find((key) => input[key] !== undefined && !allowed.has(key));
@@ -158,16 +158,6 @@ export function assertItemFields(kind: 1 | 2 | 3 | 'drag', input: Partial<Record
   if (input.syncEstablishment === true || establishment.slice(1).some((key) => input[key] != null)) {
     throw new AppError('VALIDATION_FAILED', '编制同步随编制模块上线后开放', {
       reason: 'ORG_ADJUSTMENT_ESTABLISHMENT_SYNC_NOT_AVAILABLE',
-    });
-  }
-  if (input.transferOldHeadSubordinates === true || input.adjustNewHeadManager === true || input.newHeadManagerId) {
-    throw new AppError('VALIDATION_FAILED', '负责人联动随任职调整上线后开放', {
-      reason: 'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-    });
-  }
-  if (input.transferTo != null) {
-    throw new AppError('CONFLICT', '停用转移组织随人员与职位明细上线后开放', {
-      reason: 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE',
     });
   }
 }

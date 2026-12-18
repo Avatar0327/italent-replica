@@ -1744,7 +1744,7 @@
         ]
       }
     },
-    "DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
+    "DELETE /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId": {
       "edge": {
         "anonymous": {
           "code": "UNAUTHENTICATED",
@@ -1770,21 +1770,131 @@
           "revision(c)",
           "runCommand / runWrite"
         ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
         "guard": [
           "orgAdjustment.item"
         ],
         "object": [
-          "objectContext"
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
         ],
         "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "scope": [
+          "creator scope",
+          "visible()"
+        ]
+      }
+    },
+    "DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button",
+          "requireTransferButton"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
+          "requireObjectWrite",
+          "transfer write"
+        ],
+        "guard": [
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
+        ],
+        "object": [
+          "object.* 动作",
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:create",
           "TenantBase.OrganizationApproval:update"
         ],
         "postcheck": [
           "org result"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
-          "scopeSql"
+          "employment scope",
+          "scope.all",
+          "scopeSql",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
+        ]
+      }
+    },
+    "DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "scope": [
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -1840,6 +1950,7 @@
           "checkScope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -3640,7 +3751,14 @@
         }
       },
       "module": "survey360-link",
-      "primitives": {}
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/survey360/link/tasks/:relationId/questionnaires/:questionnaireId": {
       "edge": {
@@ -3802,7 +3920,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3811,8 +3934,7 @@
         "scope": [
           "employment visibility",
           "requestScope",
-          "scope.all",
-          "scopeSql"
+          "scope.all"
         ]
       }
     },
@@ -3833,17 +3955,24 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.ContractBoard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -3864,7 +3993,12 @@
       },
       "module": "contract-board",
       "primitives": {
+        "guard": [
+          "contractBoard.candidates",
+          "contractBoard.linkage"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -3874,7 +4008,8 @@
           "employment visibility",
           "requestScope",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -3926,13 +4061,18 @@
       },
       "module": "hr-dashboard",
       "primitives": {
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.HrDashboard:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scopeSql",
@@ -4020,6 +4160,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4082,6 +4223,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4113,6 +4255,7 @@
       "module": "hr-movement",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4181,7 +4324,11 @@
         "button": [
           "adminScope(buttons)"
         ],
+        "fieldsOut": [
+          "disclose*"
+        ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4189,6 +4336,7 @@
         ],
         "scope": [
           "adminScope",
+          "creator scope",
           "employment visibility",
           "requestScope",
           "scope.all",
@@ -4357,6 +4505,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4388,6 +4537,7 @@
       "module": "hr-structure",
       "primitives": {
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
@@ -4423,6 +4573,10 @@
         ],
         "object": [
           "objectContext"
+        ],
+        "scope": [
+          "requestScope",
+          "scopeSql"
         ]
       }
     },
@@ -4442,7 +4596,11 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/analytics/team-dashboard/components/:code": {
       "edge": {
@@ -4460,7 +4618,33 @@
         }
       },
       "module": "team-dashboard",
-      "primitives": {}
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
+    },
+    "GET /api/tenant/analytics/team-dashboard/organization-candidates": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "team-dashboard",
+      "primitives": {
+        "scope": [
+          "scopeSql"
+        ]
+      }
     },
     "GET /api/tenant/approval/admin-logs": {
       "edge": {
@@ -4727,8 +4911,14 @@
       },
       "module": "approval",
       "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
         "own": [
           "listTodos / listNotifications / listInstances"
+        ],
+        "scope": [
+          "employment visibility"
         ]
       }
     },
@@ -5108,7 +5298,22 @@
       "module": "command-result",
       "primitives": {
         "guard": [
-          "command.result.registered"
+          "command.result.offerEdit",
+          "command.result.registered",
+          "command.result.retryActivation"
+        ],
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:update"
+        ],
+        "scope": [
+          "creator scope",
+          "employment scope",
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
         ]
       }
     },
@@ -7994,6 +8199,38 @@
         ]
       }
     },
+    "GET /api/tenant/establishment/capacities/:id/versions": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "establishment",
+      "primitives": {
+        "fieldsOut": [
+          "trimWithFields / trimSubset"
+        ],
+        "object": [
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationEstablishment:view"
+        ],
+        "scope": [
+          "establishment visible*/check*",
+          "requestScope"
+        ]
+      }
+    },
     "GET /api/tenant/establishment/copy-jobs/:id": {
       "edge": {
         "anonymous": {
@@ -9718,6 +9955,43 @@
         ]
       }
     },
+    "GET /api/tenant/offers/:id/editing": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "offers",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "fieldsOut": [
+          "trimModuleResponse"
+        ],
+        "object": [
+          "object.* 动作",
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:update"
+        ],
+        "scope": [
+          "creator scope",
+          "resolveModuleScope"
+        ]
+      }
+    },
     "GET /api/tenant/offers/:id/esign-context": {
       "edge": {
         "anonymous": {
@@ -9857,6 +10131,41 @@
         "scope": [
           "creator scope",
           "requestScope"
+        ]
+      }
+    },
+    "GET /api/tenant/offers/campus-candidates": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "offers",
+      "primitives": {
+        "button": [
+          "button()"
+        ],
+        "fieldsOut": [
+          "trimModuleResponse"
+        ],
+        "object": [
+          "objectContext"
+        ],
+        "objectOp": [
+          "TenantBase.Offer:create"
+        ],
+        "scope": [
+          "resolveModuleScope",
+          "scopeSql"
         ]
       }
     },
@@ -10238,12 +10547,50 @@
       },
       "module": "onboarding",
       "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
         "objectOp": [
           "TenantBase.EmploymentRecord:view",
           "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/entries/:businessId/materials/:id/submissions/:submissionId/attachments/:fileId/content": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
         ]
       }
     },
@@ -10355,6 +10702,13 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10363,9 +10717,11 @@
           "TenantBase.OnboardingIntegration:view"
         ],
         "scope": [
+          "creator scope",
           "employment visibility",
           "scope.all",
-          "scopeSql"
+          "scopeSql",
+          "visible()"
         ]
       }
     },
@@ -10535,6 +10891,9 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10566,6 +10925,13 @@
       },
       "module": "onboarding",
       "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
         "object": [
           "object.* 动作"
         ],
@@ -10639,6 +11005,87 @@
         ],
         "scope": [
           "scopeSql"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/plans": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/plans/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "visible()"
+        ]
+      }
+    },
+    "GET /api/tenant/onboarding/my/integration/tasks/:id": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "object": [
+          "object.* 动作"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
         ]
       }
     },
@@ -16410,6 +16857,39 @@
       "module": "root",
       "primitives": {}
     },
+    "GET /ops/metrics/db": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "nonMember": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
+    "GET /readyz": {
+      "edge": {
+        "anonymous": {
+          "status": 200
+        },
+        "member": {
+          "status": 200
+        },
+        "nonMember": {
+          "status": 200
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "PATCH /api/tenant/approval/matrices/:id": {
       "edge": {
         "anonymous": {
@@ -16518,6 +16998,7 @@
           "transferBusinessContext"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -16728,6 +17209,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -16887,6 +17369,7 @@
           "TenantBase.EmploymentRecord:update"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -18175,15 +18658,13 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
-    "PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
+    "PATCH /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId": {
       "edge": {
         "anonymous": {
           "code": "UNAUTHENTICATED",
@@ -18210,8 +18691,7 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireObjectWrite",
-          "writeFields"
+          "requireObjectWrite"
         ],
         "guard": [
           "orgAdjustment.item"
@@ -18223,11 +18703,119 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
+        "scope": [
+          "creator scope",
+          "visible()"
+        ]
+      }
+    },
+    "PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button",
+          "requireTransferButton"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
+          "requireObjectWrite",
+          "transfer write",
+          "writeFields"
+        ],
+        "guard": [
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
+        ],
+        "object": [
+          "object.* 动作",
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:create",
+          "TenantBase.OrganizationApproval:update"
+        ],
         "postcheck": [
           "org result"
         ],
         "scope": [
-          "creator scope"
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "scope.all",
+          "scopeSql",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
+        ]
+      }
+    },
+    "PATCH /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "scope": [
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -18285,6 +18873,7 @@
           "creator scope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -22722,6 +23311,9 @@
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
         ],
+        "postcheck": [
+          "org result"
+        ],
         "scope": [
           "checkScope",
           "employment scope",
@@ -22769,7 +23361,9 @@
         ],
         "scope": [
           "employment scope",
-          "readPageContext"
+          "employment visibility",
+          "readPageContext",
+          "scope.all"
         ],
         "scopePoint": [
           "employment point"
@@ -22986,6 +23580,7 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）"
@@ -24396,6 +24991,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
@@ -24655,6 +25251,9 @@
         "button": [
           "object.button"
         ],
+        "domain": [
+          "transfer.initiator"
+        ],
         "fieldsIn": [
           "requireEmploymentWrite"
         ],
@@ -24665,6 +25264,7 @@
           "employment.linkage"
         ],
         "object": [
+          "object.* 动作",
           "readPageContext"
         ],
         "scope": [
@@ -24767,6 +25367,7 @@
           "requireEmploymentWrite"
         ],
         "fieldsOut": [
+          "disclose*",
           "employment runWrite()"
         ],
         "guard": [
@@ -24778,6 +25379,11 @@
         ],
         "objectOp": [
           "TenantBase.EmploymentRecord:create"
+        ],
+        "scope": [
+          "creator scope",
+          "employment visibility",
+          "scope.all"
         ]
       }
     },
@@ -25461,6 +26067,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",
@@ -25515,7 +26122,9 @@
           "TenantBase.EmploymentRecord:create"
         ],
         "scope": [
+          "creator scope",
           "employment scope",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -28073,6 +28682,226 @@
         ]
       }
     },
+    "POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/entries/:businessId/materials/:id/attachments/:fileId/upload": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/entries/:businessId/materials/:id/receive": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/entries/:businessId/materials/:id/submit": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/entries/:businessId/materials/remind": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingMaterial:view"
+        ],
+        "scope": [
+          "employment visibility",
+          "scope.all",
+          "scopeSql"
+        ]
+      }
+    },
     "POST /api/tenant/onboarding/entries/:businessId/preparations/remind": {
       "edge": {
         "anonymous": {
@@ -28223,6 +29052,213 @@
         ]
       }
     },
+    "POST /api/tenant/onboarding/integration/plans": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/integration/plans/:id/restart": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/integration/plans/:id/sync-task-text": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/integration/plans/:id/terminate": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/integration/plans/start-batch": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ]
+      }
+    },
     "POST /api/tenant/onboarding/integration/schemes": {
       "edge": {
         "anonymous": {
@@ -28293,6 +29329,48 @@
         ]
       }
     },
+    "POST /api/tenant/onboarding/integration/tasks/:id/remind": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:view",
+          "TenantBase.OnboardingIntegration:view"
+        ],
+        "scope": [
+          "employment visibility"
+        ]
+      }
+    },
     "POST /api/tenant/onboarding/material-rules": {
       "edge": {
         "anonymous": {
@@ -28326,6 +29404,44 @@
         ],
         "scope": [
           "scopeSql"
+        ]
+      }
+    },
+    "POST /api/tenant/onboarding/my/integration/tasks/:id/complete": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "onboarding",
+      "primitives": {
+        "button": [
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "assertRevision",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireEmploymentWrite",
+          "requireObjectWrite"
+        ],
+        "object": [
+          "object.* 动作",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OnboardingIntegration:view"
         ]
       }
     },
@@ -28594,11 +29710,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:create"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -28628,16 +29742,60 @@
           "orgAdjustment.head"
         ],
         "object": [
+          "object.* 动作",
           "objectContext"
         ],
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
+        "scope": [
+          "creator scope",
+          "visible()"
+        ]
+      }
+    },
+    "POST /api/tenant/org-adjustment/adjustments/:id/establishment-items": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
+          "object.button"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireObjectWrite"
+        ],
+        "guard": [
+          "orgAdjustment.item"
+        ],
+        "object": [
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.OrganizationApproval:update"
         ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -28723,6 +29881,71 @@
         "button": [
           "button()",
           "buttonResource",
+          "object.button",
+          "requireTransferButton"
+        ],
+        "command": [
+          "revision(c)",
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "checkFields",
+          "linkage write",
+          "requireEmploymentWrite",
+          "requireObjectWrite",
+          "transfer write",
+          "writeFields"
+        ],
+        "guard": [
+          "employment.linkage",
+          "orgAdjustment.item",
+          "transfer.source"
+        ],
+        "object": [
+          "object.* 动作",
+          "objectContext",
+          "requireObjectWrite（对象写操作权）"
+        ],
+        "objectOp": [
+          "TenantBase.EmploymentRecord:create",
+          "TenantBase.OrganizationApproval:update"
+        ],
+        "postcheck": [
+          "org result"
+        ],
+        "scope": [
+          "checkScope",
+          "creator scope",
+          "employment scope",
+          "scope.all",
+          "scopeSql",
+          "visible()"
+        ],
+        "scopePoint": [
+          "employment point"
+        ]
+      }
+    },
+    "POST /api/tenant/org-adjustment/adjustments/:id/position-items": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "REVISION_REQUIRED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "org-adjustment",
+      "primitives": {
+        "button": [
+          "button()",
+          "buttonResource",
           "object.button"
         ],
         "command": [
@@ -28730,8 +29953,7 @@
           "runCommand / runWrite"
         ],
         "fieldsIn": [
-          "requireObjectWrite",
-          "writeFields"
+          "requireObjectWrite"
         ],
         "guard": [
           "orgAdjustment.item"
@@ -28743,11 +29965,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -28935,6 +30155,7 @@
           "employment scope",
           "employment visibility",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [
@@ -28980,11 +30201,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29022,11 +30241,9 @@
         "objectOp": [
           "TenantBase.OrganizationApproval:update"
         ],
-        "postcheck": [
-          "org result"
-        ],
         "scope": [
-          "creator scope"
+          "creator scope",
+          "visible()"
         ]
       }
     },
@@ -29319,6 +30536,32 @@
           "adminGuard"
         ],
         "command": [
+          "write() / command()"
+        ]
+      }
+    },
+    "POST /api/tenant/permission/admins/:id/revoke": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "FORBIDDEN",
+          "status": 403
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "permission",
+      "primitives": {
+        "admin": [
+          "adminGuard"
+        ],
+        "command": [
+          "ifMatch / meta",
           "write() / command()"
         ]
       }
@@ -30508,6 +31751,7 @@
         ],
         "scope": [
           "checkScope",
+          "creator scope",
           "employment scope",
           "employment visibility",
           "scope.all",

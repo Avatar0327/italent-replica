@@ -1,4 +1,22 @@
 {
+  "DELETE /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "3120bed0fa2a",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApprovalDetail#DelOrgEstApprovalOfOrgApprovalDetail@list_row",
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
   "DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
     "all": {
       "code": "NOT_FOUND",
@@ -14,6 +32,24 @@
     "scopeQueries": [],
     "trace": [
       "btn:TenantBase.OrganizationApprovalDetail#DelteOrgApprovalDetail@list_row",
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
+  "DELETE /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "3120bed0fa2a",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApproval#EditAdjustOrgDetailBtn@detail",
       "obj:TenantBase.OrganizationApproval:update"
     ]
   },
@@ -139,6 +175,24 @@
       "obj:TenantBase.OrganizationApproval:update"
     ]
   },
+  "PATCH /api/tenant/org-adjustment/adjustments/:id/establishment-items/:itemId": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "0125d9d3d6ed",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApprovalDetail#EditOrgEstApprovalOfOrgApprovalDetail@list_row",
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
   "PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId": {
     "all": {
       "code": "VALIDATION_FAILED",
@@ -153,6 +207,24 @@
     },
     "scopeQueries": [],
     "trace": [
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
+  "PATCH /api/tenant/org-adjustment/adjustments/:id/position-items/:itemId": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "0125d9d3d6ed",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApproval#EditAdjustOrgDetailBtn@detail",
       "obj:TenantBase.OrganizationApproval:update"
     ]
   },
@@ -203,6 +275,24 @@
       "obj:TenantBase.OrganizationApproval:update"
     ]
   },
+  "POST /api/tenant/org-adjustment/adjustments/:id/establishment-items": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "3969f1836602",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApprovalDetail#AddOrgEstApprovalOfOrgApprovalDetail@list_row",
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
   "POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase": {
     "all": {
       "code": "NOT_FOUND",
@@ -234,6 +324,24 @@
     },
     "scopeQueries": [],
     "trace": [
+      "obj:TenantBase.OrganizationApproval:update"
+    ]
+  },
+  "POST /api/tenant/org-adjustment/adjustments/:id/position-items": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "8af26f8f5ab8",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "invalidId": {
+      "code": "VALIDATION_FAILED",
+      "error": "17147722c2a8",
+      "status": 400
+    },
+    "scopeQueries": [],
+    "trace": [
+      "btn:TenantBase.OrganizationApproval#EditAdjustOrgDetailBtn@detail",
       "obj:TenantBase.OrganizationApproval:update"
     ]
   },

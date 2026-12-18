@@ -30,7 +30,7 @@ import {
   validateObjectPermission,
 } from '@italent/domain';
 import { lockTenantSeeds, recordLedger } from '../../seeds/grant-ledger.js';
-import { viewOf } from './admins.js';
+import { lockAdminRecords, viewOf } from './admins.js';
 import { auditAs, type PlatformWriteContext } from './audit.js';
 import { objectCatalog } from './catalog.js';
 import { consumeSeat, type LicenseOverage } from './licenses.js';
@@ -76,7 +76,8 @@ export async function installMissingStandardProfiles(tx: Tx, write: PlatformWrit
     if (source === undefined) missing.push(profile);
     else skipped.push({ code: profile.code, reason: source === 'standard' ? 'ALREADY_INSTALLED' : 'CODE_TAKEN' });
   }
-  const installed = await installProfilesForTenantAdmins(tx, write, missing);
+  const { installed, grantAdminProfiles } = await installProfilesForTenantAdmins(tx, write, missing);
+  await grantAdminProfiles();
   // F-052：读已有编码与插入之间，租户可能已提交同编码自定义身份（创建身份不取补装锁）：该编码没装上，按 CODE_TAKEN 跳过
   const done = new Set(installed.map((p) => p.code));
   for (const profile of missing)
@@ -92,7 +93,7 @@ export async function installProfilesForTenantAdmins(
   tx: Tx,
   write: PlatformWriteContext,
   profiles: readonly StandardProfile[],
-): Promise<InstalledProfile[]> {
+) {
   const installed: InstalledProfile[] = [];
   for (const profile of profiles) {
     const row = await installProfileIfFree(tx, write, profile);
@@ -101,8 +102,12 @@ export async function installProfilesForTenantAdmins(
   // DEC-402③：autoHeld 身份（员工）不进可授权集合；过滤后为空（如存量租户只缺员工身份）就不碰管理员记录
   const held = new Set(profiles.filter((p) => p.autoHeld).map((p) => p.code));
   const grantable = installed.filter((p) => !held.has(p.code)).map((p) => p.id);
-  if (grantable.length) await grantableToTenantAdmins(tx, write, grantable);
-  return installed;
+  const grantAdminProfiles = async () => {
+    if (!grantable.length) return;
+    await lockAdminRecords(tx, write.tenantId);
+    await grantableToTenantAdmins(tx, write, grantable);
+  };
+  return { installed, grantAdminProfiles };
 }
 
 /** 新装身份加入有效租户管理员的可授权业务身份：推进管理员记录 revision（防并发整体覆盖丢失）、写审计。 */

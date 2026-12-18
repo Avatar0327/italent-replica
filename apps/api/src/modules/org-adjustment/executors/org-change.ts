@@ -12,26 +12,36 @@ import { orgEmploymentTargetsPage, requiresEmploymentChoice } from '../../org/em
 import { updateOrganization, type OrganizationPatch } from '../../org/write-service.js';
 import type { GroupExecutor, GroupInput } from '../execution-groups.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
-import { assertBaseline, groupItems, liveOrg, markItem, orgWriteContext, parentOf, type ExecItem } from './context.js';
+import {
+  assertBaseline,
+  authorizeSourceOrg,
+  groupItems,
+  liveOrg,
+  markItem,
+  orgWriteContext,
+  type ExecItem,
+  type OrgSourceExecutor,
+} from './context.js';
+import { assertNoLaterEstablishmentVersions } from '../later-versions.js';
+import { endSubtreeEstablishments } from './establishment-end.js';
 import { linkEmploymentPage } from './org-employment.js';
 
-export function orgChangeExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
-  return async (tx, input) => {
-    const [item] = await groupItems(tx, input);
-    if (item!.execPhase === 1) return linkEmploymentPage(tx, scopeOf, input, item!);
-    await lockOrganizationSettings(tx, input.tenantId);
-    const parentId = await parentOf(tx, input, item!);
-    // 新上级按解析后的正式 ID 复核（同单新增行引用时原始列为空），见 org-create.ts。
-    await applicantScopes(tx, scopeOf, input, input.adjustment).orgs([item!.targetOrgId, parentId]);
-    await assertBaseline(tx, input, [item!]);
-    const patch = await changePatch(tx, input, item!, parentId);
-    const ctx = await orgWriteContext(tx, input, item!.targetOrgId!);
-    const saved = await updateOrganization(tx, ctx, item!.targetOrgId!, patch, { employmentLinkage: 'deferred' });
+export function orgChangeExecutor(scopeOf: ApplicantScopeOf): OrgSourceExecutor {
+  return async (tx, input, source) => {
+    const item = source?.item ?? (await groupItems(tx, input))[0]!;
+    if (item.execPhase === 1) return linkEmploymentPage(tx, scopeOf, input, item);
+    if (!source) await lockOrganizationSettings(tx, input.tenantId);
+    const { parentId } =
+      source ?? (await authorizeSourceOrg(tx, input, applicantScopes(tx, scopeOf, input, input.adjustment), item));
+    await assertBaseline(tx, input, [item]);
+    const patch = await changePatch(tx, input, item, parentId);
+    const ctx = await orgWriteContext(tx, input, item.targetOrgId!);
+    const saved = await updateOrganization(tx, ctx, item.targetOrgId!, patch, { employmentLinkage: 'deferred' });
     const date = input.adjustment.effectiveDate;
     const link =
       patch.addEmployment === true &&
       (await orgEmploymentTargetsPage(tx, input.tenantId, saved.id, date, null, 1)).length > 0;
-    await markItem(tx, input, item!.id, { executedVersionId: saved.versionId, ...(link && { execPhase: 1 }) });
+    await markItem(tx, input, item.id, { executedVersionId: saved.versionId, ...(link && { execPhase: 1 }) });
     return link ? 'pending' : 'done';
   };
 }
@@ -64,9 +74,18 @@ export function orgDeactivateExecutor(scopeOf: ApplicantScopeOf): GroupExecutor 
     const scopes = applicantScopes(tx, scopeOf, input, input.adjustment);
     await scopes.orgs([lead.targetOrgId]);
     await assertBaseline(tx, input, items);
+    const orgIds = items.flatMap((item) => (item.targetOrgId ? [item.targetOrgId] : []));
+    // §5.7 E3：本组还没写过编制时（携带编制已写过的组在 plan 段先判）停用日之后已有版本的对象不能被结束口盖住
+    if (!input.establishment?.entries().length)
+      await assertNoLaterEstablishmentVersions(tx, input.tenantId, orgIds, input.adjustment.effectiveDate);
+    // §8.4 步骤④：整支编制先结束，再写组织停用（⑥）；无论是否勾选“同步编制”都结束，与组织停用同组同事务
+    await endSubtreeEstablishments(tx, input, orgIds);
     const ctx = await orgWriteContext(tx, input, lead.targetOrgId!);
     const patch = { effectiveDate: input.adjustment.effectiveDate, enabled: false };
-    const saved = await updateOrganization(tx, ctx, lead.targetOrgId!, patch, { authorizeCascade: scopes.cascade });
+    const saved = await updateOrganization(tx, ctx, lead.targetOrgId!, patch, {
+      authorizeCascade: scopes.cascade,
+      establishmentEnds: true,
+    });
     await markItem(tx, input, lead.id, { executedVersionId: saved.versionId });
     for (const row of items.slice(1)) {
       const version = row.targetOrgId && (await liveOrg(tx, input, row.targetOrgId))?.versionId;

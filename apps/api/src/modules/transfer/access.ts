@@ -5,7 +5,7 @@ import { AppError } from '../../errors.js';
 import { EMPLOYMENT_OBJECT, employmentCreator } from '../employment/context.js';
 import { rowsOf } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { scopeAllowsInTransaction, authorizeInTransaction } from '../permission/module-access.js';
+import { scopeAllowsInTransaction, authorizeInTransaction, scopeSql } from '../permission/module-access.js';
 import { currentPersons } from '../permission/scope-persons.js';
 import { managerIdentity, managerIdentityWithOrgs } from '../permission/manager-identity.js';
 
@@ -81,6 +81,45 @@ export async function requireTransferSource(
     (!binding || !(await inTeam(tx, ctx, binding.employeeId, employeeId, source.departmentId, today)))
   )
     throw new AppError('FORBIDDEN', '只能为本人团队成员发起调动');
+}
+
+/** 审批负责人联动的候选固定走 HR 入口。一次取范围结论，仍按候选顺序拒绝本人或不可达员工。 */
+export async function requireHrTransferSources(tx: Tx, ctx: EmploymentContext, employeeIds: readonly string[]) {
+  await requireTransferButton(
+    { ...ctx, authorize: ctx.authorize ? authorizeInTransaction(ctx.authorize, tx) : undefined },
+    'hr',
+  );
+  const ids = employeeIds.map((id) => id.toLowerCase());
+  const [binding] = rowsOf<{ employeeId: string }>(
+    await tx.execute(sql`
+      SELECT employee_id AS "employeeId" FROM permission_user_person_links
+      WHERE tenant_id=${ctx.tenantId} AND user_id=${ctx.userId}::uuid
+    `),
+  );
+  const today = tenantLocalDate(ctx.now, ctx.timezone);
+  const columns = { person: sql`source.id`, creator: sql`source.creator_id` };
+  const scope = ctx.scope;
+  const allowed = scope
+    ? sql`CASE WHEN source.department_id IS NULL THEN ${scopeSql(scope, columns)}
+        ELSE ${scopeSql(scope, { ...columns, org: sql`source.department_id` })} END`
+    : sql`false`;
+  const sources = rowsOf<{ id: string; code: string | null }>(
+    await tx.execute(sql`
+      SELECT source.id,source.code FROM (
+        SELECT e.id,e.code,p.department_id,${employmentCreator(ctx.tenantId, sql`e.id`)} AS creator_id
+        FROM employment_employees e
+        LEFT JOIN (${currentPersons(ctx.tenantId, today)}) p ON p.employee_id=e.id
+        WHERE e.tenant_id=${ctx.tenantId} AND e.id=ANY(${`{${ids.join(',')}}`}::uuid[])
+      ) source
+      WHERE ${allowed}
+    `),
+  );
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  for (const id of ids) {
+    if (binding?.employeeId === id) throw new AppError('FORBIDDEN', '不能通过他人调动入口为本人发起调动');
+    if (!byId.has(id)) throw new AppError('NOT_FOUND', '员工不存在');
+  }
+  return byId;
 }
 
 async function inTeam(

@@ -34,7 +34,7 @@ describe('AC-OA-02 新负责人须在本组织（DEC-644 A-12）', () => {
     expect((await w.checked(view.id)).valid).toBe(true);
   });
 
-  it('负责人变化：两项联动必填；任一为“是” → 400 HEAD_LINKAGE_NOT_AVAILABLE；负责人未变不许填', async () => {
+  it('负责人变化：两项联动必填；指定新负责人的上级须同时选“调整”；负责人未变不许填联动', async () => {
     const w = await itemsWorld(testDb().db, 'oa02');
     const inside = await w.person('内部负责人', w.a);
     const view = await w.created();
@@ -45,13 +45,12 @@ describe('AC-OA-02 新负责人须在本组织（DEC-644 A-12）', () => {
       400,
       'VALIDATION_FAILED',
     );
-    for (const flag of ['transferOldHeadSubordinates', 'adjustNewHeadManager'])
-      await expectError(
-        await w.addItem(view.id, { ...base, ...linkage, [flag]: true }),
-        400,
-        'VALIDATION_FAILED',
-        'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-      );
+    // 11c2-a 起联动为“是”不再整体拒绝（生成行见 AC-OA-02-05-generated）；只剩选项之间的一致性校验
+    await expectError(
+      await w.addItem(view.id, { ...base, ...linkage, newHeadManagerId: inside.employeeId }),
+      400,
+      'VALIDATION_FAILED',
+    );
     await expectError(await w.addItem(view.id, { ...rename(w.a), ...linkage }), 400, 'VALIDATION_FAILED');
     expect(await w.rows(view.id)).toEqual([]);
   });
@@ -76,13 +75,13 @@ describe('11d / 11e 之前的关口（§8.4、§5.8）', () => {
     expect((await w.addItem(view.id, stop(w.a, { syncEstablishment: false }))).status).toBe(201);
   });
 
-  it('停用整支有编制 → 校验报 END_NOT_AVAILABLE（只报一次、带组织）', async () => {
+  it('停用整支有编制 → 11e 起校验通过，不再报 END_NOT_AVAILABLE（§5.7）', async () => {
     const w = await itemsWorld(testDb().db, 'oagate');
     const view = await w.created();
     await w.capacity(w.a);
     await w.item(view.id, stop(w.a));
     const result = await w.checked(view.id);
-    expect(reasons(result).filter((r) => r === 'ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE')).toHaveLength(1);
-    expect(result.errors).toContainEqual(expect.objectContaining({ orgId: w.a }));
+    expect(reasons(result)).not.toContain('ORG_ADJUSTMENT_ESTABLISHMENT_END_NOT_AVAILABLE');
+    expect(result.valid).toBe(true);
   });
 });

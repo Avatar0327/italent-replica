@@ -1,3 +1,4 @@
+import { requireEmployeeTransferReferences } from '../transfer/employee-references.js';
 import { withTenant } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import { Hono, type Context } from 'hono';
@@ -125,7 +126,7 @@ function registerTransferRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) 
       self.deps,
       self.ctx,
       commandInput,
-      async (tx, ctx) => ({ status: 201, body: await createTransfer(tx, ctx, self.employee.id, input) }),
+      async (tx, ctx) => ({ status: 201, body: await createTransfer(tx, ctx, self.employee.id, input, deps) }),
       { guard: selfTransferGuard(self, raw, deps) },
     );
   });
@@ -141,7 +142,8 @@ function selfTransferGuard(self: SelfAccess, raw: unknown, deps: TenantRouteDeps
     before: async (tx) => {
       await self.check(tx);
       await requireSelfServiceButtons(tx, self.ctx);
-      await ownTransferInput(tx, self.ctx, raw, deps);
+      const { employment } = await ownTransferInput(tx, self.ctx, raw, deps);
+      await requireEmployeeTransferReferences(tx, deps, self.ctx, employment.effectiveDate, employment.fields);
     },
   };
 }

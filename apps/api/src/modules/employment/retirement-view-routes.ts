@@ -118,7 +118,7 @@ function registerRetirementInFlight(router: Hono<TenantEnv>, deps: TenantRouteDe
     const detail =
       flight && read
         ? await withTenant(deps.db, ctx.tenantId, (tx) =>
-            loadRetirementDetail(tx, ctx.tenantId, flight.id, read.frozen ? undefined : ctx.scope),
+            loadRetirementDetail(tx, ctx.tenantId, flight.id, read.frozen ? undefined : ctx.scope, ctx.scope),
           )
         : null;
     if (!detail || !read) return c.json({ item: null });
@@ -205,7 +205,7 @@ function registerRetirementDetail(router: Hono<TenantEnv>, deps: TenantRouteDeps
     const today = tenantLocalDate(ctx.now, ctx.timezone);
     const detail = await withTenant(deps.db, ctx.tenantId, async (tx) =>
       (await loadEmploymentBusiness(tx, ctx.tenantId, id, today, scope))
-        ? loadRetirementDetail(tx, ctx.tenantId, id, scope)
+        ? loadRetirementDetail(tx, ctx.tenantId, id, scope, ctx.scope)
         : null,
     );
     if (!detail) throw new AppError('NOT_FOUND', '任职业务不存在');

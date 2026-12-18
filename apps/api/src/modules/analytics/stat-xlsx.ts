@@ -12,6 +12,7 @@ export type ExportMode = 'data' | 'formula';
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
+type ColumnRange = readonly [first: number, last: number];
 const escape = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 // XML 1.0 不允许的控制字符与非字符码位不写进文件（按码位过滤，免得正则里写控制字符）
@@ -46,7 +47,7 @@ export class StatSheet {
     return `<c r="${ref}"><f>${escape(cell.formula)}</f><v>${cell.value}</v></c>`;
   }
 
-  xml(): string {
+  xml(textColumns?: ColumnRange): string {
     const rows = new Map<number, [number, string][]>();
     for (const [ref, cell] of this.#cells) {
       const [, letters, row] = /^([A-Z]+)(\d+)$/.exec(ref)!;
@@ -67,13 +68,19 @@ export class StatSheet {
     const mergeXml = this.#merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('');
     const merges = mergeXml ? `<mergeCells count="${this.#merges.length}">${mergeXml}</mergeCells>` : '';
     const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-    return `${head}<worksheet xmlns="${NS}"><sheetData>${data}</sheetData>${merges}</worksheet>`;
+    const cols = textColumns ? `<cols><col min="${textColumns[0]}" max="${textColumns[1]}" style="1"/></cols>` : '';
+    return `${head}<worksheet xmlns="${NS}">${cols}<sheetData>${data}</sheetData>${merges}</worksheet>`;
   }
 }
 
 /** 单工作表（Sheet1）的 xlsx 文件。 */
-export function statWorkbook(sheet: StatSheet): Buffer {
+export function statWorkbook(sheet: StatSheet, textColumns?: ColumnRange): Buffer {
   const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const styleType = textColumns
+    ? '<Override PartName="/xl/styles.xml" ' +
+      'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    : '';
+  const styleRelation = textColumns ? `<Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/>` : '';
   const entries: Record<string, string> = {
     '[Content_Types].xml': `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -81,15 +88,28 @@ export function statWorkbook(sheet: StatSheet): Buffer {
       <Override PartName="/xl/workbook.xml"
         ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
       <Override PartName="/xl/worksheets/sheet1.xml"
-        ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
+        ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>${styleType}</Types>`,
     '_rels/.rels': `${head}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/officeDocument"
       Target="xl/workbook.xml"/></Relationships>`,
     'xl/workbook.xml': `${head}<workbook xmlns="${NS}" xmlns:r="${REL}"><sheets>
       <sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     'xl/_rels/workbook.xml.rels': `${head}<Relationships xmlns="${PKG}"><Relationship Id="rId1"
-      Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
-    'xl/worksheets/sheet1.xml': sheet.xml(),
+      Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/>${styleRelation}</Relationships>`,
+    'xl/worksheets/sheet1.xml': sheet.xml(textColumns),
   };
+  if (textColumns) {
+    // 内建格式 49 是 Excel 的文本格式，列默认样式覆盖以后填入的单元格。
+    entries['xl/styles.xml'] = `${head}<styleSheet xmlns="${NS}">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill>
+        <fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border/></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+      <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+    </styleSheet>`;
+  }
   const files = Object.entries(entries).map(([name, data]) => ({ name, data: Buffer.from(data) }));
   boundedSize(files.reduce((sum, file) => sum + file.data.length, 0));
   return zipFiles(files);

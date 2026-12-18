@@ -64,6 +64,7 @@ type AuditEventRow = typeof auditEvents.$inferSelect & {
   linkagePaths: string[] | null;
   withheld: boolean | null;
   answersWithheld: boolean | null;
+  integrationFormVisible: boolean | null;
 };
 
 export function registerAuditRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
@@ -340,6 +341,7 @@ function eventColumns(viewer: Awaited<ReturnType<typeof auditViewer>>) {
     linkagePaths: sql<string[] | null>`${viewer.linkagePaths}`,
     withheld: sql<boolean | null>`${viewer.withheld}`,
     answersWithheld: sql<boolean | null>`${viewer.answersWithheld}`,
+    integrationFormVisible: sql<boolean | null>`${viewer.integrationFormVisible}`,
     changes: sql<AuditFieldChange[] | null>`${viewer.eventChanges}`,
   };
 }

@@ -1,5 +1,6 @@
+import { employeePositionApplicability, isEmployeeTransfer } from '../transfer/employee-position.js';
 import { sql, type Tx } from '@italent/db';
-import { FORM_DEPENDENCY_RESET, changedInputFields, requestInputFields, type FieldOriginInput } from '@italent/domain';
+import { FORM_DEPENDENCY_RESET, changedInputFields, requestInputFields } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { derivationFields } from './field-derivations.js';
@@ -13,7 +14,13 @@ import {
 } from './field-origin-store.js';
 import type { PreparedFormInheritance } from './inheritance.js';
 import { camelRow, rowsOf, snapshotFields, type EmploymentPayloadRow } from './record-store.js';
-import type { EmploymentContext, EmploymentRecord, NormalizedEmploymentInput, PresetFields } from './types.js';
+import type {
+  EmploymentBusinessPatch,
+  EmploymentContext,
+  EmploymentRecord,
+  NormalizedEmploymentInput,
+  PresetFields,
+} from './types.js';
 
 interface OriginActorOptions {
   readonly approvalEdit?: boolean;
@@ -52,8 +59,8 @@ export async function fieldOriginEditor(
 }
 
 interface FormOriginInput {
-  readonly request?: FieldOriginInput & { lastWorkDate?: string | null };
-  readonly businessId: string;
+  readonly request?: EmploymentBusinessPatch;
+  readonly businessId?: string;
   readonly actor: ReturnType<typeof originActorKind>;
   readonly before?: EmploymentPayloadRow;
 }
@@ -66,7 +73,10 @@ export function formFieldOrigins(
   const { request = normalized, before, actor, businessId } = options;
   const changed = before ? changedInputFields(before, prepared) : new Set<string>();
   // F-036 §4.4.1、DEC-977：整版重提带上的同值字段沿用已有来源。
-  const entered = before ? changedInputFields(before, request) : requestInputFields(request);
+  const entered = new Set(before ? changedInputFields(before, request) : requestInputFields(request));
+  const clearsInheritedProvince =
+    request.fields?.placeRegionCode === null && !before?.explicitFieldCodes.includes('preset:placeRegionCode');
+  if (clearsInheritedProvince) entered.add('preset:placeRegionCode');
   const byField = new Map<string, FieldOriginDraft>();
   for (const origin of prepared.formSnapshot.fieldDerivations ?? []) {
     const field = derivationFields(origin).field;
@@ -85,7 +95,8 @@ export function formFieldOrigins(
   }
   const sourceBusinessId = normalized.kind === 'org_adjustment' && actor === 'system-input' ? businessId : undefined;
   for (const fieldCode of entered) {
-    if (byField.has(fieldCode) || (before && !changed.has(fieldCode))) continue;
+    const clearsProvince = clearsInheritedProvince && fieldCode === 'preset:placeRegionCode';
+    if (byField.has(fieldCode) || (before && !changed.has(fieldCode) && !clearsProvince)) continue;
     const value = fieldCode.startsWith('custom:')
       ? prepared.customFields[fieldCode.slice('custom:'.length)]
       : prepared.fields[fieldCode.slice('preset:'.length) as keyof typeof prepared.fields];
@@ -235,10 +246,17 @@ export async function requireSavedValuesApplicable(
   if (!row) return;
   const payload = camelRow(row);
   const savedDeferred = new Set(payload.deferredFieldCodes as string[]);
-  const settled = await settleFieldValues(tx, ctx, businessId, {
-    fields: snapshotFields(payload),
-    deferredFieldCodes: [...savedDeferred],
-  });
+  const positionApplies =
+    payload.kind === 'transfer' && (await isEmployeeTransfer(tx, ctx, businessId))
+      ? employeePositionApplicability(tx, ctx, payload.effectiveDate as string)
+      : undefined;
+  const settled = await settleFieldValues(
+    tx,
+    ctx,
+    businessId,
+    { fields: snapshotFields(payload), deferredFieldCodes: [...savedDeferred] },
+    { positionApplies },
+  );
   const decided = new Set(
     settled.origins
       .filter(({ originKind }) => originKind === 'fallback' || originKind === 'restore')

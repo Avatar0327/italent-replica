@@ -30,10 +30,15 @@ import { employmentVisibilitySql } from '../employment/visibility.js';
 import { offerViewConditions } from '../offer/service.js';
 import { scopeSql, type ModuleScope } from '../permission/module-access.js';
 
-/** 看板的计算上下文：全部相对 asOf；timezone 只用于把 Offer 发送时刻折成租户当地日期。 */
+/**
+ * 看板的计算上下文：全部相对 asOf；timezone 只用于把 Offer 发送时刻折成租户当地日期。
+ * from（F-549，DEC-1031 ②）：区间起点，asOf 即区间末日 to；给出时“本年 / 本月”类窗口的起点改为 from，
+ * 时点指标与“未来 30 天”类窗口仍只看 asOf；不给时窗口取自然年初 / 月初。
+ */
 export interface DashboardAsOf {
   readonly tenantId: string;
   readonly asOf: string;
+  readonly from?: string;
   readonly timezone: string;
   readonly scope: ModuleScope;
   readonly renewalTypeIds: readonly string[];
@@ -44,6 +49,8 @@ type Visibility = 'employment' | 'org' | 'offer';
 interface Metric {
   readonly visibility: Visibility;
   readonly rows: Rows;
+  /** F-545：候选所属员工在 asOf 的雇佣关系须 ∈ WORKING_TYPES（整板人员范围）；人员类指标已在自己的谓词里限定。 */
+  readonly working?: true;
 }
 
 const NULL_UUID = sql`NULL::uuid`;
@@ -57,8 +64,17 @@ const list = (items: readonly string[]) =>
   );
 /** 人事看板与人员流动（BE-13b）共用的“在职口径”雇佣关系：内部员工 + 实习生（外部人员不计）。 */
 export const WORKING_TYPES = ['internal', 'intern'];
-const yearStart = (asOf: string) => `${asOf.slice(0, 4)}-01-01`;
-const monthStart = (asOf: string) => `${asOf.slice(0, 7)}-01`;
+/**
+ * 员工在 asOf 的雇佣关系（任职周期，实习转正另开新周期）：取主职时间轴上覆盖 asOf 的那一段任职记录所属的周期——
+ * 开始日当天起算、离职 / 退休生效前一天止；还没开始、已离职或重聘间隙里没有覆盖的周期，不回退到前后的周期，不计。
+ */
+const workingEmployee = (c: DashboardAsOf, employeeId: SQL) => sql`(SELECT k.employ_type FROM employment_timeline tl
+  JOIN employment_records r ON r.tenant_id=tl.tenant_id AND r.id=tl.record_id
+  JOIN employment_cycles k ON k.tenant_id=r.tenant_id AND k.id=r.staff_id
+  WHERE tl.tenant_id=${c.tenantId} AND tl.employee_id=${employeeId} AND tl.valid_during @> ${c.asOf}::date
+    AND r.service_type='primary' AND r.kind NOT IN ('leave','retirement') LIMIT 1) IN (${list(WORKING_TYPES)})`;
+const yearStart = (a: DashboardAsOf) => a.from ?? `${a.asOf.slice(0, 4)}-01-01`;
+const monthStart = (a: DashboardAsOf) => a.from ?? `${a.asOf.slice(0, 7)}-01`;
 /** asOf 当日结束（次日 0 点，租户时区）：记录时间严格早于它即“asOf 时已知”（同退休视图）。 */
 const dayEnd = (c: DashboardAsOf) => sql`((${c.asOf}::date + 1)::timestamp AT TIME ZONE ${c.timezone})`;
 
@@ -205,10 +221,10 @@ const soonEnd = (a: DashboardAsOf) => addDays(a.asOf, HR_DASHBOARD_SOON_DAYS);
 const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   regularEmployees: { visibility: 'employment', rows: (a) => inService(a, employType(['internal'])) },
   interns: { visibility: 'employment', rows: (a) => inService(a, employType(['intern'])) },
-  entriesThisYear: { visibility: 'employment', rows: (a) => entries(a, 'hired', yearStart(a.asOf)) },
+  entriesThisYear: { visibility: 'employment', rows: (a) => entries(a, 'hired', yearStart(a)) },
   leavesThisYear: {
     visibility: 'employment',
-    rows: (a) => exits(a, finished(a, yearStart(a.asOf)), false),
+    rows: (a) => exits(a, finished(a, yearStart(a)), false),
   },
   probationExpiring30: {
     visibility: 'employment',
@@ -216,6 +232,7 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   },
   contractExpiring30: {
     visibility: 'employment',
+    working: true,
     rows: (a) => contracts(a, expiringContract(a.asOf, HR_DASHBOARD_SOON_DAYS, config(a), true)),
   },
   probationOverdue: {
@@ -224,6 +241,7 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
   },
   contractOverdue: {
     visibility: 'employment',
+    working: true,
     rows: (a) => contracts(a, expiredUnrenewedContract(a.asOf, config(a), true)),
   },
   offerPending: { visibility: 'offer', rows: (a) => offerRows(a, viewIs('pending')) },
@@ -233,10 +251,10 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
       offerRows(
         a,
         sql`${viewIs('sent')} AND (${offers.sentAt} AT TIME ZONE ${a.timezone})::date
-          BETWEEN ${monthStart(a.asOf)}::date AND ${a.asOf}::date`,
+          BETWEEN ${monthStart(a)}::date AND ${a.asOf}::date`,
       ),
   },
-  entriesThisMonth: { visibility: 'employment', rows: (a) => entries(a, 'hired', monthStart(a.asOf)) },
+  entriesThisMonth: { visibility: 'employment', rows: (a) => entries(a, 'hired', monthStart(a)) },
   pendingEntries: { visibility: 'employment', rows: (a) => entries(a, 'all') },
   regularizedThisMonth: {
     visibility: 'employment',
@@ -244,13 +262,13 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
       business(
         a,
         'regularization',
-        sql`s.state='effective' AND p.effective_date BETWEEN ${monthStart(a.asOf)}::date AND ${a.asOf}::date`,
+        sql`s.state='effective' AND p.effective_date BETWEEN ${monthStart(a)}::date AND ${a.asOf}::date`,
         true,
       ),
   },
   leavesThisMonth: {
     visibility: 'employment',
-    rows: (a) => exits(a, finished(a, monthStart(a.asOf)), false),
+    rows: (a) => exits(a, finished(a, monthStart(a)), false),
   },
   offerApproving: {
     visibility: 'offer',
@@ -260,10 +278,15 @@ const METRICS: Readonly<Record<HrDashboardCode, Metric>> = {
     visibility: 'employment',
     rows: (a) => business(a, 'regularization', processing(a)),
   },
-  transferInProgress: { visibility: 'employment', rows: (a) => business(a, 'transfer', processing(a)) },
-  exitInProgress: { visibility: 'employment', rows: (a) => exits(a, processing(a), true) },
+  transferInProgress: {
+    visibility: 'employment',
+    working: true,
+    rows: (a) => business(a, 'transfer', processing(a)),
+  },
+  exitInProgress: { visibility: 'employment', working: true, rows: (a) => exits(a, processing(a), true) },
   contractApproving: {
     visibility: 'employment',
+    working: true,
     rows: (a) => {
       const q = contractRequests;
       return sql`SELECT ${pick(sql`${q.id}`, sql`${q.employeeId}`, NULL_UUID, sql`${q.createdBy}`)}
@@ -304,7 +327,8 @@ export function employmentVisible(a: Pick<DashboardAsOf, 'tenantId' | 'scope'>, 
 export function indicatorRows(code: HrDashboardCode, a: DashboardAsOf): SQL {
   const metric = METRICS[code];
   return sql`SELECT DISTINCT ON (m.id) m.id, m.employee_id, m.org_id FROM (${metric.rows(a)}) m
-    WHERE ${visible(a, metric.visibility)} ORDER BY m.id, m.org_id`;
+    WHERE ${visible(a, metric.visibility)} AND ${metric.working ? workingEmployee(a, sql`m.employee_id`) : sql`true`}
+    ORDER BY m.id, m.org_id`;
 }
 
 /** 23 个数字：一条语句、同一快照。 */
@@ -324,7 +348,10 @@ export async function hrDashboardPage(
   page: { readonly limit: number; readonly offset: number },
 ) {
   const result = await pageRows(tx, indicatorRows(code, a), page);
-  return { total: result.total, items: result.items.map(({ id, employeeId }) => ({ id, employeeId })) };
+  return {
+    total: result.total,
+    items: result.items.map(({ id, employeeId, organizationId }) => ({ id, employeeId, organizationId })),
+  };
 }
 
 /** 候选行（id / employee_id / org_id 三列，id 唯一）的一页，按 id 排序；BE-13a 合同情况看板同用。 */

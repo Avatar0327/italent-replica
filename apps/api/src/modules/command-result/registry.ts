@@ -30,12 +30,15 @@ export const voidedLowerRef = voidedRef.refine((ref) => ref === ref.toLowerCase(
 /** 授权与投影在发起人匹配后的同一租户事务内执行。 */
 export interface CommandResultRegistration {
   readonly commandType: string;
-  authorize(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, body: unknown): Promise<void>;
+  /** `commandId` 是台账里的命令 ID：需要按该次发起定位绑定的类型（F-617 流程动作）据此复核。 */
+  authorize(tx: Tx, deps: CommandResultDeps, ctx: TenantContext, body: unknown, commandId: string): Promise<void>;
   /** 台账行的命令 ID 与完成时间随第二参数给出；需要保持 F-120 摘要契约的类型自行带上，其余类型忽略。 */
   project(
     body: unknown,
     meta: { readonly commandId: string; readonly completedAt: string },
-  ): Readonly<Record<string, unknown>>;
+    /** 投影要按当前权限重新过滤回执时（F-734 批量发起逐条结果）用；与 `authorize` 同一租户事务。 */
+    scope?: { readonly tx: Tx; readonly deps: CommandResultDeps; readonly ctx: TenantContext },
+  ): Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>;
   /**
    * DEC-956 作废回执的授权（可选）。作废行没有成功回执，只可能带发起方在 `voidRef` 里登记的来源标识；
    * 登记它的类型在交出“未执行”摘要前必须先过这里（NOT_FOUND 即路由 404）。未登记的类型保持原行为，不变宽也不变窄。

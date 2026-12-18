@@ -256,10 +256,40 @@ const EMPLOY_TYPES: readonly Option[] = [
   { key: 'internal', label: '内部员工' },
   { key: 'intern', label: '实习生' },
 ];
-const present = (people: readonly Person[], pick: (p: Person) => string | null) =>
-  [...new Set(people.map(pick).filter((v): v is string => !!v))].sort();
+function present(values: readonly (string | null | undefined)[]) {
+  return [...new Set(values.filter((value): value is string => typeof value === 'string'))].sort();
+}
 
-function positionColumns(people: readonly Person[], x: StructureLookup): Column[] {
+// 空白与文本「未填」保持不同的键；无披露权的记录保留 undefined，不计入空白。
+function sourceKey(person: Person): string | undefined {
+  const value = person.positionEmployment?.source;
+  return value === undefined ? undefined : value?.trim() ? value : '';
+}
+
+function sourceColumns(people: readonly Person[]): Column[] {
+  return present(people.map(sourceKey))
+    .sort((a, b) => Number(a === '') - Number(b === ''))
+    .map((value) => count(`source:${value}`, value || '未填', (person) => sourceKey(person) === value));
+}
+
+function categoryColumns(people: readonly Person[], categories: readonly DictionaryItem[]): Column[] {
+  const key = (person: Person) => person.positionEmployment?.categoryId;
+  const known = new Set(categories.map(({ id }) => id));
+  const missing = present(people.map(key)).filter((id) => !known.has(id));
+  return [
+    ...categories.map(({ id, name }) => count(`category:${id}`, name, (person) => key(person) === id)),
+    ...missing.map((id) => count(`category:${id}`, '名称不可用', (person) => key(person) === id)),
+    ...(people.some((person) => key(person) === null)
+      ? [count('category:', '未填', (person) => key(person) === null)]
+      : []),
+  ];
+}
+
+function positionColumns(
+  people: readonly Person[],
+  x: StructureLookup,
+  categories: readonly DictionaryItem[],
+): Column[] {
   const active = (items: readonly DictionaryItem[]) => items.filter((item) => item.active);
   return [
     total,
@@ -276,10 +306,8 @@ function positionColumns(people: readonly Person[], x: StructureLookup): Column[
     }),
     count(`status:${EMPLOYEE_STATUS.probation}`, '试用', probation),
     count(`status:${EMPLOYEE_STATUS.regular}`, '正式', (p) => p.employeeStatus === EMPLOYEE_STATUS.regular),
-    // 人员来源是自由文本、人员类别取字典名称（取数时已由 ID 换成名称），都按范围内出现的值展开；
-    // 序列与职级按 asOf 当天有效的字典展开
-    ...present(people, (p) => p.employmentSource).map((v) => count(`source:${v}`, v, (p) => p.employmentSource === v)),
-    ...present(people, (p) => p.employmentType).map((v) => count(`category:${v}`, v, (p) => p.employmentType === v)),
+    ...sourceColumns(people),
+    ...categoryColumns(people, categories),
     ...active(x.sequences).map((s) => count(`sequence:${s.id}`, s.name, (p) => p.sequenceId === s.id)),
     ...active(x.levels).map((l) => count(`level:${l.id}`, l.name, (p) => p.levelId === l.id)),
     ...genders,
@@ -291,9 +319,12 @@ export function structureReport(
   code: HrStructureReportCode,
   people: readonly Person[],
   x: StructureLookup,
-  options: { readonly exact?: boolean } = {},
+  options: { readonly exact?: boolean; readonly categories?: readonly DictionaryItem[] } = {},
 ) {
-  const columns = code === 'quality' ? qualityColumns(x, options.exact ?? false) : positionColumns(people, x);
+  const columns =
+    code === 'quality'
+      ? qualityColumns(x, options.exact ?? false)
+      : positionColumns(people, x, options.categories ?? []);
   const cells = (group: readonly Person[]) =>
     Object.fromEntries(columns.map((column) => [column.key, column.value(group)]));
   const byOrg = new Map<string, Person[]>();

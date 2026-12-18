@@ -1,0 +1,4 @@
+ALTER TABLE "org_adjustment_transfer_items" ADD COLUMN "in_place_business_id" uuid;--> statement-breakpoint
+ALTER TABLE "org_adjustment_transfer_items" ADD COLUMN "linkage_version_id" uuid;--> statement-breakpoint
+ALTER TABLE "org_adjustment_transfer_items" ADD CONSTRAINT "org_adjustment_transfer_in_place_fk" FOREIGN KEY ("tenant_id","employee_id","in_place_business_id") REFERENCES "public"."employment_business_objects"("tenant_id","employee_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "org_adjustment_transfer_items" ADD CONSTRAINT "org_adjustment_transfer_linkage_version_fk" FOREIGN KEY ("tenant_id","linkage_version_id") REFERENCES "public"."transfer_linkage_versions"("tenant_id","id") ON DELETE no action ON UPDATE no action;

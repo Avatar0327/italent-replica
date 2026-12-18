@@ -9,6 +9,8 @@ export function settingsApi(api: ApiClient) {
         method: 'POST',
         command: newCommand(userInput(values)),
       }),
+    revokeAdmin: (row: { id: string; revision: number }) =>
+      api.request(`${base}/admins/${row.id}/revoke`, { method: 'POST', command: newCommand({}, row.revision) }),
     revoke: (grant: { id: string; revision: number }) =>
       api.request(`${base}/grants/${grant.id}/revoke`, {
         method: 'POST',

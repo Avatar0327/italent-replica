@@ -7,9 +7,11 @@ const SOURCE = 'apps/api/src/modules/esign/source-command-result.ts';
 const TASK = 'apps/api/src/modules/esign/source-result-access.ts';
 const POOL = 'apps/api/src/modules/onboarding/integration-pool-result.ts';
 const PREPARATION = 'apps/api/src/modules/onboarding/preparation-work-result.ts';
+const INTEGRATION_FORM = 'apps/api/src/modules/onboarding/integration-task-result.ts';
 const POOL_ACCESS = 'apps/api/src/modules/onboarding/integration-pool-access.ts';
 const WELCOME_RESULT = 'apps/api/src/modules/onboarding/welcome-result.ts';
 const WELCOME_ACCESS = 'apps/api/src/modules/onboarding/welcome-access.ts';
+const MATERIAL_RESULT = 'apps/api/src/modules/onboarding/material-work-result.ts';
 const SCHEMES = 'apps/api/src/modules/onboarding/integration-schemes';
 const SCHEME_RESULT_SCOPE: Evidence = {
   role: 'scope',
@@ -17,6 +19,22 @@ const SCHEME_RESULT_SCOPE: Evidence = {
   anchor: 'await requireSchemeResultScope(tx, ctx.tenantId, scope, body, httpStatus === 204)',
 };
 const EMPLOYMENT = 'apps/api/src/modules/employment';
+const RETRY_RESULT: Evidence = {
+  role: 'call',
+  unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
+  anchor: 'await authorizeActivationRetryResult(tx, deps, ctx, body)',
+};
+const OFFER_EDIT_RESULT = 'apps/api/src/modules/offer/command-result.ts#offerEditResultVisible';
+const OFFER_EDIT_CALL: Evidence = {
+  role: 'call',
+  unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
+  anchor: '(body) => offerEditResultVisible(tx, deps, ctx, body)',
+};
+const OFFER_EDIT_GATE: Evidence = {
+  role: 'impl',
+  unit: `${SERVICE}#readOwnCommandResult`,
+  anchor: '!!(await offerEditVisible?.(entry.responseBody))',
+};
 const DISPATCH: Evidence = {
   role: 'call',
   unit: `${SERVICE}#readOwnCommandResult`,
@@ -43,7 +61,7 @@ export const COMMAND_RESULT: RequiredTable = {
         {
           role: 'call',
           unit: `${ROUTES}#route:GET /api/tenant/commands/:commandId/result`,
-          anchor: 'withTenant(deps.db, ctx.tenantId, (tx) => readOwnCommandResult(tx, ctx, commandId, deps))',
+          anchor: 'readOwnCommandResult(tx, ctx, commandId, deps, async (commandType, body)',
         },
         { role: 'impl', unit: `${SERVICE}#readOwnCommandResult`, anchor: 'entry.actorUserId !== ctx.userId' },
         {
@@ -54,9 +72,90 @@ export const COMMAND_RESULT: RequiredTable = {
       ],
     },
     {
+      perm: 'guard:command.result.retryActivation',
+      facts: ['guard:command.result.retryActivation'],
+      note: '对迟到调动的敏感重试回执，按原失败尝试和当前离职可见性复核',
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'impl',
+          unit: `${SERVICE}#readOwnCommandResult`,
+          anchor: 'await authorizeLedger?.(entry.commandType, entry.responseBody)',
+        },
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await assertRetryReceiptVisible(tx, ctx, body)',
+        },
+        {
+          role: 'scope',
+          unit: `${EMPLOYMENT}/late-termination-disclosure.ts#lateTerminationDisclosed`,
+          anchor: 'employmentRecordVisibleTo(tx, ctx, attempt.employeeId, attempt.departmentId, attempt.id)',
+        },
+      ],
+    },
+    {
+      perm: 'guard:command.result.offerEdit',
+      facts: ['guard:command.result.offerEdit'],
+      note: 'Offer 编辑成功回执的 entrySync / replacedOfferId 按回查时的当前编辑权与写范围投影，否则退回八键摘要',
+      at: [OFFER_EDIT_CALL, OFFER_EDIT_GATE],
+    },
+    {
+      perm: 'obj:TenantBase.Offer:update',
+      purpose: 'when:command.result.offerEdit',
+      facts: ['object:object.* 动作', 'objectOp:TenantBase.Offer:update'],
+      need: { scope: 'guard', guard: 'command.result.offerEdit' },
+      at: [
+        OFFER_EDIT_CALL,
+        OFFER_EDIT_GATE,
+        {
+          role: 'call',
+          unit: OFFER_EDIT_RESULT,
+          anchor:
+            "await requirePermission(authorize, { ...ctx, action: 'object.update', " +
+            'resource: OFFER_OBJECT, fields: [] })',
+        },
+        {
+          role: 'scope',
+          unit: OFFER_EDIT_RESULT,
+          anchor: 'scopeAllows(scope, { orgId: row.departmentId, creatorId: row.createdBy })',
+        },
+      ],
+    },
+    {
+      perm: 'obj:TenantBase.EmploymentRecord:update',
+      purpose: 'when:command.result.retryActivation',
+      need: { scope: 'guard', guard: 'command.result.retryActivation' },
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await updateContextInTransaction(tx, deps, tenant)',
+        },
+        {
+          role: 'scope',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: 'await requireBusinessWriteScope(tx, ctx.authorize!, ctx, receipt.id)',
+        },
+      ],
+    },
+    {
+      perm: 'btn:TenantBase.EmploymentRecord#Employment.RetryActivation@detail',
+      purpose: 'when:command.result.retryActivation',
+      at: [
+        RETRY_RESULT,
+        {
+          role: 'call',
+          unit: `${ROUTES}#authorizeActivationRetryResult`,
+          anchor: "await requireEmploymentWrite(ctx, 'update', {}, 'Employment.RetryActivation')",
+        },
+      ],
+    },
+    {
       perm: 'guard:command.result.registered',
       facts: ['guard:command.result.registered'],
-      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备办理核当前受托关系',
+      note: '签署核来源、任务与历史变量；任务池与欢迎信、手册按当前任职设置权限复核，融入方案另核当前组织范围；准备与融入办理核当前受托关系',
       at: [
         DISPATCH,
         {
@@ -64,17 +163,25 @@ export const COMMAND_RESULT: RequiredTable = {
           unit: `${SERVICE}#commandResultRegistry`,
           anchor:
             'createCommandResultRegistry([...ESIGN_COMMAND_RESULTS, ...INTEGRATION_POOL_COMMAND_RESULTS, ' +
-            '...INTEGRATION_SCHEME_COMMAND_RESULTS, ...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS,])',
+            '...INTEGRATION_COMMAND_RESULTS, ' +
+            '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
+            '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS, ' +
+            '...MATERIAL_WORK_COMMAND_RESULTS,])',
         },
         {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
-          anchor: 'await registration.authorize(tx, deps, ctx, body)',
+          anchor: 'await registration.authorize(tx, deps, ctx, body, meta.commandId)',
         },
         {
           role: 'impl',
           unit: `${SERVICE}#readRegisteredCommandResult`,
-          anchor: 'return registration.project(body, meta)',
+          anchor: 'return await registration.project(body, meta, { tx, deps, ctx })',
+        },
+        {
+          role: 'impl',
+          unit: `${MATERIAL_RESULT}#MATERIAL_WORK_COMMAND_RESULTS`,
+          anchor: 'await requireMaterialWorkAccess(tx, deps, ctx, action)',
         },
         {
           role: 'impl',
@@ -90,6 +197,11 @@ export const COMMAND_RESULT: RequiredTable = {
           role: 'impl',
           unit: `${PREPARATION}#requireVisible`,
           anchor: 'if (id) await requirePreparationReceiptVisible(tx, ctx, id);',
+        },
+        {
+          role: 'impl',
+          unit: `${INTEGRATION_FORM}#requireVisible`,
+          anchor: 'await hideDeniedVoided(() => requireIntegrationFormReceipt(tx, deps, ctx, id, commandId))',
         },
         {
           role: 'impl',

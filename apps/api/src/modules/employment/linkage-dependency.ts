@@ -5,6 +5,10 @@
  * DEC-112 前序门禁（后笔挂起），由 HR 处理，F-036 接管重建。
  * 足迹按落地时实际使用的有效字段计算：已落地的业务读任职记录（与 transfer-linkage.ts 的 applyTransferLinkage 同一口径，
  * 延迟继承的部门已解析）；未落地的申请读最新载荷，部门为空（生效时才继承）时该角色按“可能依赖”处理。
+ *
+ * 触发面（F-036 设计 §6.9，DEC-943 U4 甲）：迟到重建接管后，前序只在“重建不能自动做”的残余情形才记 REBUILD_REQUIRED——
+ * 重建集合超过 1000 条、或台账缺失无法还原如期视图；同周期多笔迟到、前序是迟到调动都由重建自动完成，不再产生 blocker。
+ * 下面的豁免与前序复核只作用于这些残余失败（isRebuildBlocker 以失败原因 REBUILD_REQUIRED 为前提），逻辑不变、代码保留。
  */
 import { sql, type Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';

@@ -5,7 +5,7 @@ import { usePinnedCommand, type CommandForm } from '../foundation/forms/useComma
 import { loadPreview, savedNotice } from '../self-service/shared/transfer-loading.js';
 import { text } from './messages.js';
 import { missingTransferRequiredFields } from '@italent/domain';
-import { saveTransfer } from './api.js';
+import { saveTransfer, TransferApiError } from './api.js';
 import {
   needsEstablishmentConfirm,
   sendWithEstablishmentConfirm,
@@ -17,6 +17,7 @@ import { transferCommands, transferEntry, transferResult, transferSlot } from '.
 import type { TransferAction, TransferFormModel } from './types.js';
 import { useHrWrite } from './useHrWrite.js';
 import { useTerminateConfirm } from './useTerminateConfirm.js';
+import { forgetProvince } from './province.js';
 
 type SetModel = React.Dispatch<React.SetStateAction<TransferFormModel>>;
 /** F-571：本次拒绝的提示标记走内核（同审批、组织调整）；与 transferCommands 同为模块级，各挂载实例共用。 */
@@ -48,9 +49,8 @@ export function useHrTransferCommand(
   const action = (command.state?.context?.action as TransferAction | undefined) ?? chosen;
   const processing = awaitingEstablishment || command.status === 'submitting' || command.status === 'unknown';
   const reread = useRef<{ employeeId: string; loaded: Reread }>(undefined);
-  const commandNotice = noticeOf(write.result, action);
   const read = async () => {
-    const loaded = await loadPreview(tenantId, model, new AbortController().signal);
+    const loaded = await loadPreview(tenantId, forgetProvince(model), new AbortController().signal);
     reread.current = { employeeId: model.employeeId, loaded };
     return previewRecord(model.employeeId, loaded.preview);
   };
@@ -83,7 +83,7 @@ export function useHrTransferCommand(
     commandError: write.error,
     // 处理中只显示本次竞争、且仍锁在同一条恢复命令上的原因；表单里的旧错误不带进来（第 3 轮 P2-3）。
     processingError: write.raceFor(processing ? command.state?.command?.id : undefined),
-    commandNotice,
+    commandNotice: noticeOf(write.result, action),
     busy: awaitingEstablishment || command.locked,
     conflict,
     needsReload: false,
@@ -102,10 +102,11 @@ export function useHrTransferCommand(
         setAction(action);
         phase.current = 'settling';
         restart();
-        await submitHrTransfer(command, write, { tenantId, model, preview, action }, () => {
+        const denied = await submitHrTransfer(command, write, { tenantId, model, preview, action }, () => {
           setAwaitingEstablishment(true);
           return confirmEstablishment();
         });
+        if (denied) setModel((current) => ({ ...forgetProvince(current), preview: null }));
       } catch (error) {
         // 确认取消时收到原 409：保留输入，提示由确认框处理。
         if (!needsEstablishmentConfirm(error)) throw error;
@@ -184,6 +185,11 @@ function submitHrTransfer(
         else if (unsent) write.refuse(outcome.refused ?? '');
         // 普通拒绝由 useHrWrite 给出提示，下次提交按当时的预览起算。
         if (outcome.status === 'done' || outcome.status === 'rejected') command.clear();
+        return (
+          outcome.status === 'rejected' &&
+          outcome.error instanceof TransferApiError &&
+          [403, 404].includes(outcome.error.status)
+        );
       }),
     ask,
   );

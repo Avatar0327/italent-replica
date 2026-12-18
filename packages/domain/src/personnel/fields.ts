@@ -6,7 +6,7 @@ export interface PersonnelField {
   readonly system?: boolean;
 }
 /**
- * F-605 §2、§4 / DEC-1035：C1 先登记可配置的省份字段，P1 / P2 随各自持久层启用业务载荷。
+ * F-605 §2、§4 / DEC-1035：两个独立的业务字段，各归自己的对象。
  * 获准读到的 null 表示未填，缺查看权省略键。写入省略键表示未提交，显式 null 同样要求该字段编辑权。
  */
 export const PLACE_REGION_FIELD = { code: 'placeRegionCode', kind: 'text' } as const satisfies PersonnelField;
@@ -24,6 +24,7 @@ export const EMPLOYEE_EDITABLE_FIELDS: readonly PersonnelField[] = [
   { code: 'nation', kind: 'text' },
   { code: 'nationality', kind: 'text' },
   { code: 'registAddress', kind: 'text' },
+  NATIVE_REGION_FIELD,
   { code: 'marryCategory', kind: 'text' },
   { code: 'politicalStatus', kind: 'text' },
   { code: 'workDate', kind: 'date' },

@@ -61,7 +61,10 @@ const fields = [
   'termType',
   'termMonths',
 ];
-export async function setupCreate(page: Page, options: { noCreate?: boolean; hidden?: string[] } = {}) {
+export async function setupCreate(
+  page: Page,
+  options: { noCreate?: boolean; hidden?: string[]; regions?: boolean } = {},
+) {
   const state = { revision: 5, saved: false, reads: [] as string[], requests: [] as ReturnType<typeof sent>[] };
   await page.route('**/permission/me/snapshot', (route) =>
     route.fulfill({
@@ -75,13 +78,19 @@ export async function setupCreate(page: Page, options: { noCreate?: boolean; hid
   );
   await page.route('**/permission/me/objects/*', (route) => {
     const objectCode = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!);
+    const region = options.regions
+      ? { 'TenantBase.EmploymentRecord': 'placeRegionCode', 'TenantBase.EmployeeInformation': 'nativeRegionCode' }[
+          objectCode
+        ]
+      : undefined;
+    const allowed = (region ? [...fields, region] : fields).filter((field) => !options.hidden?.includes(field));
 
     return route.fulfill({
       json: {
         objectCode,
         dataOperations: { read: true, create: true, update: true },
-        viewableFields: fields.filter((field) => !options.hidden?.includes(field)),
-        editableFields: fields.filter((field) => !options.hidden?.includes(field)),
+        viewableFields: allowed,
+        editableFields: allowed,
         buttons: [...(options.noCreate ? [] : ['Employee.Create']), 'Employment.Create', 'create', 'update'].flatMap(
           (buttonCode) => ['detail', 'list'].map((level) => ({ buttonCode, level })),
         ),

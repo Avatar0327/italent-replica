@@ -84,7 +84,34 @@ export async function contextOf(
   objectCode = EMPLOYMENT_OBJECT,
   pageCode?: string,
 ): Promise<EmploymentContext> {
-  const operation = action === 'tenant.employment.read' ? 'object.view' : action;
+  const result = await entryContext(tenant, action, expectedRevision, objectCode, {
+    authorize: deps.authorize,
+    clock: deps.clock,
+    scope: (context) =>
+      resolveModuleScope(deps, context, tenantLocalDate(context.now, tenant.timezone), objectCode, pageCode),
+  });
+  return resource ? bindEmployeeResource(deps, result, operationOf(action), resource) : result;
+}
+
+/** 入口上下文的解析来源：HTTP 入口用请求的授权器与范围；事务内复核把两者都绑定到调用方事务。 */
+interface EntryDeps extends Pick<TenantRouteDeps, 'authorize' | 'clock'> {
+  readonly scope: (context: TenantContext & { readonly now: Date }) => Promise<EmploymentScope>;
+}
+
+const operationOf = (action: string) => (action === 'tenant.employment.read' ? 'object.view' : action);
+
+/**
+ * 入口上下文的公共部分：对象操作权 → 按对象 / 页面码解析数据范围（页面兼数据源，scope-resolver 按页面 / 数据源 / 实体
+ * 的优先级合成，页面可覆盖实体）→ 受信旁路。contextOf 与事务内的原入口复核共用，口径不分叉。
+ */
+async function entryContext(
+  tenant: TenantContext,
+  action: string,
+  expectedRevision: number,
+  objectCode: string,
+  deps: EntryDeps,
+): Promise<EmploymentContext> {
+  const operation = operationOf(action);
   await requirePermission(deps.authorize, {
     ...tenant,
     action: operation,
@@ -99,12 +126,39 @@ export async function contextOf(
     'TenantBase.EmploymentCustomField',
     'TenantBase.EmploymentType',
   ].includes(objectCode);
-  const scope = configuration
-    ? undefined
-    : await resolveModuleScope(deps, context, tenantLocalDate(now, tenant.timezone), objectCode, pageCode);
+  const scope = configuration ? undefined : await deps.scope(context);
   const trustedScopeBypass = await deps.authorize({ ...tenant, action: 'data.scope.all' });
-  const result = { ...context, scope, authorize: deps.authorize, objectCode, trustedScopeBypass };
-  return resource ? bindEmployeeResource(deps, result, operation, resource) : result;
+  return { ...context, scope, authorize: deps.authorize, objectCode, trustedScopeBypass };
+}
+
+/**
+ * 原任职详情入口（readPageContext 'detail'）在调用方事务内的同一份上下文（F-617c，DEC-1016）：同一个 entryContext、
+ * 同一页面码，授权器与范围解析都绑定本事务。事务内“按原入口复核原单可见性”都由这里取上下文，不另写近似判断。
+ */
+export function detailPageContextInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: TenantContext,
+): Promise<EmploymentContext> {
+  const pageCode = `${EMPLOYMENT_OBJECT}.detail`; // 与 readPageContext(c, deps, 'detail') 同码
+  return entryContext(tenant, 'tenant.employment.read', 0, EMPLOYMENT_OBJECT, {
+    authorize: authorizeInTransaction(deps.authorize, tx),
+    clock: deps.clock,
+    scope: (context) => resolveModuleScopeInTransaction(deps, context, tx, EMPLOYMENT_OBJECT, pageCode),
+  });
+}
+
+/** 无页面范围的任职更新入口在结果回查事务内复核。 */
+export function updateContextInTransaction(
+  tx: Tx,
+  deps: Pick<TenantRouteDeps, 'authorize' | 'clock'>,
+  tenant: TenantContext,
+): Promise<EmploymentContext> {
+  return entryContext(tenant, 'object.update', 0, EMPLOYMENT_OBJECT, {
+    authorize: authorizeInTransaction(deps.authorize, tx),
+    clock: deps.clock,
+    scope: (context) => resolveModuleScopeInTransaction(deps, context, tx, EMPLOYMENT_OBJECT),
+  });
 }
 
 /**
@@ -323,6 +377,19 @@ export async function requireEmploymentWrite(
   }
 }
 
+/** 预演沿用入口的查看门禁，带入省份时再核对该操作的精确写字段权。 */
+export async function requirePlaceRegionPreviewWrite(
+  tx: Tx,
+  ctx: EmploymentContext,
+  operation: 'create' | 'update',
+  fields: { readonly placeRegionCode?: string | null } | undefined,
+) {
+  if (!fields || !Object.hasOwn(fields, 'placeRegionCode') || !ctx.authorize) return;
+  await requireEmploymentWrite({ ...ctx, authorize: authorizeInTransaction(ctx.authorize, tx) }, operation, {
+    fields: { placeRegionCode: fields.placeRegionCode },
+  });
+}
+
 /**
  * 已办冻结读取（F-476 P4）时失败详情的额外取舍：字段再叠办理披露集合（办理时上限 ∩ 办理节点表单），
  * 失败详情里的后续记录按读取人的当前数据范围判可见——它们不是本人办理的那份内容，不享受 DEC-834④ 的范围例外。
@@ -358,7 +425,27 @@ async function projectActivationFailures(
   if (!input || typeof input !== 'object') return input;
   const row = { ...(input as Record<string, unknown>) };
   if (row.items) row.items = await projectActivationFailures(deps, row.items, view);
-  const activation = row.activation as { failureReason?: string; details?: Record<string, unknown> } | undefined;
+  const activation = row.activation as
+    | {
+        failureReason?: string | null;
+        reason?: string | null;
+        failureCount?: number;
+        details?: Record<string, unknown>;
+      }
+    | undefined;
+  if (
+    activation &&
+    typeof row.id === 'string' &&
+    [activation.failureReason, activation.reason].includes('REBUILD_REQUIRED')
+  ) {
+    const { rebuildFailureVisible } = await import('./late-window-visible.js');
+    const id = row.id;
+    const shown = await withTenant(deps.db, view.ctx.tenantId, (tx) =>
+      rebuildFailureVisible(tx, view.ctx.tenantId, view.ctx.scope, id),
+    );
+    // 通用详情 / 待办用 failureReason，离职详情与列表用 reason；两处同一判定
+    if (!shown) row.activation = { ...activation, ...(activation.reason ? { reason: null } : { failureReason: null }) };
+  }
   if (activation?.failureReason === 'EXIT_LATER_RECORD_EXISTS' && activation.details) {
     const { projectExitFailureDetails } = await import('./exit-later-records.js');
     row.activation = {
@@ -367,6 +454,14 @@ async function projectActivationFailures(
         projectExitFailureDetails(tx, view.ctx, activation.details!, view.viewable, view.frozenRead),
       ),
     };
+  }
+  if (activation?.failureReason === 'LATE_AFTER_TERMINATION' && typeof row.id === 'string') {
+    // DEC-1164：对该离职无权的读者只见通用结果（原因码 / 文案只给有权者）。
+    const { lateTerminationDisclosed, GENERIC_ACTIVATION_REASON } = await import('./late-termination-disclosure.js');
+    const disclosed = await withTenant(deps.db, view.ctx.tenantId, (tx) =>
+      lateTerminationDisclosed(tx, view.ctx, row.id as string, activation.failureCount),
+    );
+    if (!disclosed) row.activation = { ...activation, failureReason: GENERIC_ACTIVATION_REASON };
   }
   return row;
 }

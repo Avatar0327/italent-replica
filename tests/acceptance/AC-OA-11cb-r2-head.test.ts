@@ -84,17 +84,4 @@ describe('P2-2 新负责人在本单调入本组织：提交可过；移除调�
     await w.deleteTransfer(view.id, moved.items[0]!.id);
     expect((await w.checked(view.id)).errors.map((e) => e.reason)).toContain(HEAD_NOT_IN_ORG);
   });
-
-  it.each(['transferOldHeadSubordinates', 'adjustNewHeadManager'])(
-    '自动生成联动选项 %s = true 本片仍 400 ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE',
-    async (key) => {
-      const { w, view, outsider } = await headChange(`r2-head-linkage-${key}`);
-      await w.transfer(view.id, w.transferBody(outsider.employeeId, { orgId: w.b }));
-      const rows = (await w.rows(view.id)).filter((row) => row.target_org_id === w.b);
-
-      const res = await w.patchItem(view.id, rows[0]!.id, { [key]: true });
-
-      await expectError(res, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_HEAD_LINKAGE_NOT_AVAILABLE');
-    },
-  );
 });

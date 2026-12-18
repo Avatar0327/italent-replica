@@ -5,7 +5,8 @@ import { linkageApproval } from '../transfer/linkage/approval.js';
 import type { ForeignField } from './foreign-fields.js';
 import { queueExitAccount } from '../employment/exit-account-store.js';
 import { plannedEffectiveDate } from '../employment/timeline.js';
-import { lockTransferBusiness } from '../employment/transfer-locks.js';
+import { lockAllParticipantHeads, lockTransferBusiness } from '../employment/transfer-locks.js';
+import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 /**
  * 业务适配：把任职申请、人员自助变更申请转换为审批快照（表单值、变更前原值、变化字段、条件取值、路由部门），
  * 并在审批结束时调用各模块已有的可信端口（任职状态机 / 申请落地），与审批写入同事务。
@@ -41,7 +42,7 @@ import { parseExitPatch, updateExitFields } from '../employment/exit-application
 import { businessKind, loadExitRequest } from '../employment/exit-gate.js';
 import { assertRetirementFields, loadRetirementRequest } from '../employment/retirement-application.js';
 import { requireExitEditRights } from '../employment/replay-guard.js';
-import { authorizeInTransaction } from '../permission/module-access.js';
+import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { transitionEmployment } from '../employment/transitions.js';
 import { PRESET_FIELD_NAMES, type PresetFields } from '../employment/types.js';
 import { updateEmploymentBusiness } from '../employment/write-service.js';
@@ -170,6 +171,8 @@ export interface BusinessAdapter {
     ctx: ApprovalContext,
     businessIds: readonly string[],
     options: { readonly organization: boolean; readonly reassignFrom?: string },
+    /** 不同单据共用业务行时合并排序（单份与批量 Offer）。 */
+    byType?: ReadonlyMap<BusinessType, readonly string[]>,
   ): Promise<void>;
   /**
    * 办理决定前的业务前提（R3-T07 无目标校验 IDP-R10）；同意、不同意、驳回都会调用，`decision` 标明是哪一种，
@@ -211,7 +214,23 @@ async function employmentTransition(
   action: 'approve' | 'reject' | 'disapprove' | 'withdraw',
 ) {
   const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
-  await transitionEmployment(tx, { ...ctx, expectedRevision }, { id, action });
+  const authorize = ctx.lateRebuildAuthorize;
+  await transitionEmployment(
+    tx,
+    { ...ctx, expectedRevision },
+    {
+      id,
+      action,
+      approvalRebuildActor:
+        authorize &&
+        (async () => ({
+          kind: 'operator',
+          scope: await resolveModuleScopeInTransaction({ authorize, clock: () => ctx.now }, ctx, tx, EMPLOYMENT_OBJECT),
+          authorize: authorizeInTransaction(authorize, tx),
+          injected: true,
+        })),
+    },
+  );
 }
 
 async function latestPayload(tx: Tx, tenantId: string, businessId: string) {
@@ -399,6 +418,23 @@ async function completedTransferDates(
   return { ...dates, actualEffectiveDate: business.effectiveDate };
 }
 
+/** 专用审批表单沿用其白名单，省份也不进入需要披露的变化清单。 */
+function employmentPresetChanges(
+  formFields: readonly string[],
+  fields: PresetFields,
+  values: Row,
+  originals: Row | null,
+) {
+  const placeRegionApplicable = formFields.includes('placeRegionCode');
+  if (!placeRegionApplicable) {
+    delete values.placeRegionCode;
+    delete originals?.placeRegionCode;
+  }
+  return PRESET_FIELD_NAMES.filter(
+    (field) => (field !== 'placeRegionCode' || placeRegionApplicable) && !same(fields[field], originals?.[field]),
+  );
+}
+
 const employmentAdapter: BusinessAdapter = {
   async lock(tx, ctx, businessId, reassignFrom) {
     const [owner] = rowsOf<{ employee_id: string; kind: string }>(
@@ -409,6 +445,8 @@ const employmentAdapter: BusinessAdapter = {
     if (!owner) throw new AppError('NOT_FOUND', '任职业务不存在');
     await lockTransferBusiness(tx, ctx, businessId);
     await lockEmploymentEmployee(tx, ctx, owner.employee_id);
+    // F-036 §6.3：迟到审批可能写其他任职头，须先于组织和编制锁取齐。
+    if (owner.kind === 'transfer') await lockAllParticipantHeads(tx, ctx);
     await tx.execute(sql`SELECT 1 FROM employment_business_objects
       WHERE tenant_id=${ctx.tenantId} AND id=${businessId}::uuid FOR UPDATE`);
     // org/locks.ts：员工 / 业务 → 组织 → 编制 → 实例；审批推进时只重入资源锁。
@@ -439,8 +477,10 @@ const employmentAdapter: BusinessAdapter = {
         FROM employment_business_objects b
         WHERE b.tenant_id=${ctx.tenantId} AND b.id = ANY(${`{${businessIds.join(',')}}`}::uuid[]) ORDER BY b.id`),
     );
-    if (rows.some((row) => row.kind === 'transfer')) await lockEstablishment(tx, ctx, { initializeDefault: false });
-    else if (rows.length && (await mayAdvanceBusiness(tx, ctx, businessIds, options.reassignFrom))) {
+    if (rows.some((row) => row.kind === 'transfer')) {
+      await lockAllParticipantHeads(tx, ctx);
+      await lockEstablishment(tx, ctx, { initializeDefault: false });
+    } else if (rows.length && (await mayAdvanceBusiness(tx, ctx, businessIds, options.reassignFrom))) {
       await lockOrganizationSettings(tx, ctx.tenantId);
       // 离职合席结算会当场进入生效链：有未落地调动申请时还要取编制锁（与 lock 的离职分支同一个取锁函数）
       for (const row of rows.filter((item) => item.kind === 'leave' || item.kind === 'retirement'))
@@ -489,7 +529,7 @@ const employmentAdapter: BusinessAdapter = {
       ...Object.keys(customValues(before?.customFields)),
     ]);
     const changedFields = [
-      ...PRESET_FIELD_NAMES.filter((field) => !same(fields[field], originals?.[field])),
+      ...employmentPresetChanges(type.formFields, fields, values, originals),
       ...[...customCodes].filter((code) => !same(values[code], originals?.[code])),
       // 业务日期是本单新内容，审批人必须看得到；最后工作日只在离职 / 退休单上出现。
       'effectiveDate',
@@ -561,10 +601,13 @@ const employmentAdapter: BusinessAdapter = {
     const { exit, employment, datesOnly } = splitExitEdit(input);
     if (!Object.keys(exit).length || !datesOnly) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);
-      await updateEmploymentBusiness(tx, { ...ctx, expectedRevision }, id, employmentPatch(employment), {
-        approvalEdit: true,
-        ...ctx.exitReschedule,
-      });
+      await updateEmploymentBusiness(
+        tx,
+        { ...ctx, expectedRevision, reportingDisclosureAuthorize: ctx.handlingAuthorize },
+        id,
+        employmentPatch(employment),
+        { approvalEdit: true, ...ctx.exitReschedule },
+      );
     }
     if (Object.keys(exit).length) {
       const expectedRevision = await businessRevision(tx, ctx.tenantId, id);

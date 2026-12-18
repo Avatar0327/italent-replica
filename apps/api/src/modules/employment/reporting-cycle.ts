@@ -9,6 +9,7 @@ import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import { personnelHooks } from './personnel-hooks.js';
 import { rowsOf } from './read-model.js';
+import { canShowReportingPath } from './reporting-disclosure.js';
 import { employmentTimelineNeighbors } from './timeline.js';
 import type { EmploymentContext } from './types.js';
 
@@ -101,21 +102,26 @@ export async function findReportingCycle(
 /** 直线经理会使本人汇报线成环时 400；提示照搬原站，成环晚于记录生效日时补注起始日。区间为空不校验。 */
 export async function assertNoReportingCycle(
   tx: Tx,
-  tenantId: string,
+  ctx: EmploymentContext,
   employeeId: string,
   managerId: string | null,
   window: ReportingWindow | null,
 ): Promise<void> {
   if (!managerId || !window) return;
-  const cycle = await findReportingCycle(tx, tenantId, employeeId, managerId, window);
+  const cycle = await findReportingCycle(tx, ctx.tenantId, employeeId, managerId, window);
   if (!cycle) return;
-  const names = await employeeNames(tx, tenantId, cycle.path);
-  const line = cycle.path.map((id) => names.get(id) ?? id).join('→');
+  const details = { reason: 'REPORTING_CYCLE', fields: { directManagerId: '直线经理会形成循环汇报' } };
+  const names = (await canShowReportingPath(tx, ctx, cycle.path))
+    ? await employeeNames(tx, ctx.tenantId, cycle.path)
+    : undefined;
+  if (!names || cycle.path.some((id) => !names.has(id)))
+    throw new AppError('VALIDATION_FAILED', '存在循环汇报，请修改直线经理', details);
+  const line = cycle.path.map((id) => names.get(id)).join('→');
   const suffix = cycle.from > window.from ? `（自 ${cycle.from} 起）` : '';
   throw new AppError(
     'VALIDATION_FAILED',
-    `存在以下循环汇报，请修改。${names.get(employeeId) ?? employeeId} 的直线经理汇报线循环：${line}${suffix}`,
-    { reason: 'REPORTING_CYCLE', fields: { directManagerId: '直线经理会形成循环汇报' }, from: cycle.from },
+    `存在以下循环汇报，请修改。${names.get(employeeId)} 的直线经理汇报线循环：${line}${suffix}`,
+    { ...details, from: cycle.from },
   );
 }
 

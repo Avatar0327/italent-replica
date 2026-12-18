@@ -557,6 +557,7 @@ export const GRAPH: Graph = {
     '#customValues',
     '#employmentAdapter',
     '#employmentPatch',
+    '#employmentPresetChanges',
     '#employmentTransition',
     '#exitConditionValues',
     '#exitMetadata',
@@ -587,8 +588,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/retirement-application.ts#assertRetirementFields',
+    'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferBusiness',
-    'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
     'apps/api/src/modules/employment/write-service.ts#updateEmploymentBusiness',
     'apps/api/src/modules/establishment/store.ts#lockEstablishment',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
@@ -598,9 +599,16 @@ export const GRAPH: Graph = {
     'packages/domain/src/approval/types.ts#approvalTypeOfBusiness',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/approval/adapters.ts#employmentPresetChanges': [
+    '#same',
+    'apps/api/src/modules/employment/types.ts#PRESET_FIELD_NAMES',
+  ],
   'apps/api/src/modules/approval/adapters.ts#employmentTransition': [
     '#businessRevision',
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     'apps/api/src/modules/employment/transitions.ts#transitionEmployment',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/approval/adapters.ts#exitConditionValues': ['#exitInitiation'],
   'apps/api/src/modules/approval/adapters.ts#exitInitiation': [
@@ -1821,9 +1829,14 @@ export const GRAPH: Graph = {
     'packages/domain/src/approval/routing.ts#adminRecused',
     'packages/domain/src/approval/routing.ts#avoidSelfExceptionAdmin',
   ],
+  'apps/api/src/modules/approval/handover.ts#linkedEmployees': ['apps/api/src/modules/approval/context.ts#rowsOf'],
   'apps/api/src/modules/approval/handover.ts#lockHandoverParticipants': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
     'apps/api/src/modules/approval/context.ts#rowsOf',
+    '#OFFER_FIRST',
+    '#linkedEmployees',
+    '#missedLock',
+    'apps/api/src/modules/employment/transfer-locks.ts#lockAllParticipantHeads',
     'apps/api/src/modules/employment/transfer-locks.ts#lockTransferParticipants',
   ],
   'apps/api/src/modules/approval/handover.ts#ownRequestBlocker': [
@@ -2140,9 +2153,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/queries.ts#listNotifications': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
     '#iso',
+    'apps/api/src/modules/onboarding/integration-assignee.ts#resolveIntegrationAssignees',
+    'apps/api/src/modules/onboarding/integration-task-access.ts#myDelegationSql',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#MATERIAL_NOTICE_BUSINESS',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#renderMaterialNotice',
     'packages/domain/src/employment/exit-notice-templates.ts#renderExitNotice',
     'packages/domain/src/esign/notice-templates.ts#renderEsignNotice',
     'packages/domain/src/onboarding/preparation-notice-templates.ts#renderPreparationNotice',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/approval/queries.ts#listTodos': ['apps/api/src/modules/approval/context.ts#rowsOf', '#iso'],
   'apps/api/src/modules/approval/recusal.ts#assertNotRecused': [
@@ -2456,6 +2474,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/queries.ts#listNotifications',
     '#readCtx',
     'apps/api/src/modules/job/context.ts#pageQuery',
+    'apps/api/src/modules/onboarding/material-work-notices.ts#materialNoticeReader',
   ],
   'apps/api/src/modules/approval/routes.ts#route:GET /processes': [
     'apps/api/src/modules/approval/access.ts#requireProcessView',
@@ -2645,9 +2664,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/approval/routes.ts#snapshotOfTask': [
     'apps/api/src/modules/approval/adapters.ts#ADAPTERS',
+    'apps/api/src/modules/approval/context.ts#approvalError',
     '#readCtx',
-    'apps/api/src/modules/approval/store.ts#instanceOfTask',
     'apps/api/src/modules/approval/store.ts#loadInstance',
+    'apps/api/src/modules/approval/store.ts#taskAssigneeOf',
   ],
   'apps/api/src/modules/approval/routes.ts#tenantCtx': [
     'apps/api/src/modules/approval/context.ts#canonicalId',
@@ -3078,6 +3098,7 @@ export const GRAPH: Graph = {
     '#assertPendingRoom',
     '#auditTask',
   ],
+  'apps/api/src/modules/approval/store.ts#taskAssigneeOf': ['apps/api/src/modules/approval/context.ts#rowsOf'],
   'apps/api/src/modules/approval/store.ts#taskOf': ['#iso'],
   'apps/api/src/modules/approval/store.ts#withActorNames': ['apps/api/src/audit/query.ts#operatorNames'],
   'apps/api/src/modules/approval/subjects.ts#freezeSubjects': [

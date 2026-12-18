@@ -127,6 +127,13 @@ const ORG_ADJUSTMENT_SEE_ALL: PresetSeeAllTarget = {
   targetCode: MODULE_OBJECTS.orgAdjustment.code,
 };
 
+/** F-548 §6、DEC-415：只给两类管理员报表定义的看全部；对象与按钮由租户显式授予（DEC-1032）。 */
+const HR_REPORT_DESIGN_SEE_ALL: PresetSeeAllTarget = {
+  appCode: ORG_EMPLOYEE_APP,
+  targetKind: 'entity',
+  targetCode: MODULE_OBJECTS.hrReportDesign.code,
+};
+
 /** R2-T09a、DEC-415：职责转交记录按被转交人控范围，看全部给本模块的预置管理员（人事专员不预置）。 */
 const DUTY_TRANSFER_SEE_ALL: PresetSeeAllTarget = {
   appCode: ORG_EMPLOYEE_APP,
@@ -200,11 +207,26 @@ const grant = (definition: ObjectDefinition) => {
       buttons: definition.buttons.map((b) => ({ buttonCode: b.code, level: b.level })),
     };
   if (BE16_SEE_ALL.some(({ targetCode }) => targetCode === definition.code)) {
-    return partial(
+    // R2-T01 §9.2：准备事项和材料随流程生成，HR 发起、办理与催办只需对象更新权。
+    const updateOnly =
+      definition.code === MODULE_OBJECTS.onboardingPreparation.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code;
+    const preset = partial(
       definition,
-      ['create', 'update'],
+      updateOnly ? ['update'] : ['create', 'update'],
       definition.buttons.map(({ code }) => code),
     );
+    // DEC-1218②：采集与材料的详情读取走对象查看，出厂身份无需通用详情按钮。
+    if (
+      definition.code === MODULE_OBJECTS.onboardingCollection.code ||
+      definition.code === MODULE_OBJECTS.onboardingMaterial.code
+    ) {
+      return {
+        ...preset,
+        buttons: preset.buttons.filter((button) => button.buttonCode !== 'detail' || button.level !== 'list_row'),
+      };
+    }
+    return preset;
   }
   return READ_ONLY_OBJECTS.has(definition.code) ? readOnly(definition) : full(definition);
 };
@@ -526,7 +548,7 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
     licenseType: CORE_HR,
     apps: [ORG_EMPLOYEE_APP],
     objects: [
-      ...BUSINESS_OBJECTS.map(grant),
+      ...BUSINESS_OBJECTS.filter((o) => o.code !== MODULE_OBJECTS.hrReportDesign.code).map(grant),
       ...SOCIAL_INSURANCE_VIEW_OBJECTS.map(readOnly),
       fieldSubset(MODULE_OBJECTS.jobGraph, [], [], { create: false, update: false, delete: false }, [
         { buttonCode: 'rebuild', level: 'list' },
@@ -544,6 +566,7 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
       ...ANALYTICS_BE13B_SEE_ALL,
       ORG_ADJUSTMENT_SEE_ALL,
       DUTY_TRANSFER_SEE_ALL,
+      HR_REPORT_DESIGN_SEE_ALL,
     ],
   },
   {
@@ -555,11 +578,20 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
     // DEC-767：看板类对象与看板类看全部归 HR 专员 / HR 经理；员工结构报表、流动情况报表保留查看，不预置看全部，
     // 取数按管理单元（F-466）。
     objects: [
-      ...BUSINESS_OBJECTS.filter((o) => !HR_BOARD_OBJECT_CODES.includes(o.code)).map(grant),
+      ...BUSINESS_OBJECTS.filter(
+        (o) => !HR_BOARD_OBJECT_CODES.includes(o.code) && o.code !== MODULE_OBJECTS.hrReportDesign.code,
+      ).map(grant),
       ...SOCIAL_INSURANCE_VIEW_OBJECTS.map(readOnly),
     ],
     hr: true,
-    seeAll: [BLACKLIST_SEE_ALL, ASSESSMENT_SEE_ALL, ...BE16_SEE_ALL, ORG_ADJUSTMENT_SEE_ALL, DUTY_TRANSFER_SEE_ALL],
+    seeAll: [
+      BLACKLIST_SEE_ALL,
+      ASSESSMENT_SEE_ALL,
+      ...BE16_SEE_ALL,
+      ORG_ADJUSTMENT_SEE_ALL,
+      DUTY_TRANSFER_SEE_ALL,
+      HR_REPORT_DESIGN_SEE_ALL,
+    ],
   },
   {
     // 原站描述“相比人事管理员……除去了设置菜单”：不含流程配置对象
@@ -575,6 +607,7 @@ export const STANDARD_PROFILES: readonly StandardProfile[] = [
         ![
           APPROVAL_PROCESS_OBJECT,
           MODULE_OBJECTS.hrRoster.code,
+          MODULE_OBJECTS.hrReportDesign.code,
           MODULE_OBJECTS.employmentType.code,
           MODULE_OBJECTS.orgAdjustment.code,
           MODULE_OBJECTS.orgAdjustmentDetail.code,

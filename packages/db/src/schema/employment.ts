@@ -1,3 +1,4 @@
+import { adminRegions } from './admin-regions.js';
 import { employmentForms } from './employment-forms.js';
 import { employmentTypes } from './employment-types.js';
 /**
@@ -149,6 +150,8 @@ function presetFields() {
     levelId: uuid('level_id'),
     gradeId: uuid('grade_id'),
     place: text('place'),
+    placeRegionCode: text('place_region_code'),
+    placeRegionLevel: smallint('place_region_level').notNull().default(1),
     directManagerId: uuid('direct_manager_id'),
     dottedManagerId: uuid('dotted_manager_id'),
     employmentType: uuid('employment_type'),
@@ -176,6 +179,8 @@ interface PresetColumns {
   readonly workYearCompanyBefore: AnyPgColumn;
   readonly employmentForm: AnyPgColumn;
   readonly employmentType: AnyPgColumn;
+  readonly placeRegionCode: AnyPgColumn;
+  readonly placeRegionLevel: AnyPgColumn;
   readonly tenantId: AnyPgColumn;
   readonly departmentId: AnyPgColumn;
   readonly positionId: AnyPgColumn;
@@ -192,6 +197,13 @@ interface PresetColumns {
 
 function presetRules(name: string, t: PresetColumns): PgTableExtraConfigValue[] {
   return [
+    // F-605 §2：辅助列固定省级，组合外键保留业务字段 NULL。
+    check(`${name}_place_region_level`, sql`${t.placeRegionLevel} = 1`),
+    foreignKey({
+      name: `${name}_place_region_fk`,
+      columns: [t.placeRegionCode, t.placeRegionLevel],
+      foreignColumns: [adminRegions.code, adminRegions.level],
+    }),
     foreignKey({
       name: `${name}_form_fk`,
       columns: [t.tenantId, t.employmentForm],
@@ -263,6 +275,84 @@ function changeTypeRule(name: string, changeType: AnyPgColumn) {
 }
 
 export const employmentOriginSeq = pgSequence('employment_origin_seq');
+
+const propagationKinds = ['forward-update', 'status-propagate'] as const;
+const propagationTriggers = [
+  'record-edit',
+  'materialize',
+  'import',
+  'rehire-seniority',
+  'late-execution',
+  'regularization',
+  'entry-completion',
+  'probation-adjustment',
+] as const;
+
+export const employmentPropagationCommands = pgTable(
+  'employment_propagation_commands',
+  {
+    tenantId: tenantId(),
+    id: id(),
+    seq: bigint('seq', { mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('employment_origin_seq')`),
+    employeeId: uuid('employee_id').notNull(),
+    kind: text('kind', { enum: propagationKinds }).notNull(),
+    trigger: text('trigger', { enum: propagationTriggers }).notNull(),
+    sourceBusinessId: uuid('source_business_id').notNull(),
+    sourceVersionNo: integer('source_version_no').notNull(),
+    sourceRecordId: uuid('source_record_id'),
+    sourcePointDate: day('source_point_date').notNull(),
+    sourcePointOrder: integer('source_point_order').notNull(),
+    untilDate: day('until_date'),
+    untilOrder: integer('until_order'),
+    changes: jsonb('changes').$type<readonly { field: string; before: unknown; after: unknown }[]>().notNull(),
+    config: jsonb('config').$type<readonly string[]>().notNull(),
+    targetCount: integer('target_count').notNull(),
+    commandId: text('command_id'),
+    actorUserId: uuid('actor_user_id').notNull(),
+    createdAt: utc(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: 'employment_propagation_commands_business_fk',
+      columns: [table.tenantId, table.employeeId, table.sourceBusinessId],
+      foreignColumns: [
+        employmentBusinessObjects.tenantId,
+        employmentBusinessObjects.employeeId,
+        employmentBusinessObjects.id,
+      ],
+    }),
+    foreignKey({
+      name: 'employment_propagation_commands_version_fk',
+      columns: [table.tenantId, table.sourceBusinessId, table.sourceVersionNo],
+      foreignColumns: [
+        employmentPayloadVersions.tenantId,
+        employmentPayloadVersions.businessId,
+        employmentPayloadVersions.versionNo,
+      ],
+    }),
+    foreignKey({
+      name: 'employment_propagation_commands_record_fk',
+      columns: [table.tenantId, table.employeeId, table.sourceRecordId],
+      foreignColumns: [employmentRecords.tenantId, employmentRecords.employeeId, employmentRecords.id],
+    }),
+    check(
+      'employment_propagation_commands_kind_check',
+      sql`${table.kind} IN (${sql.raw(propagationKinds.map((kind) => `'${kind}'`).join(', '))})`,
+    ),
+    check(
+      'employment_propagation_commands_trigger_check',
+      sql`${table.trigger} IN (${sql.raw(propagationTriggers.map((trigger) => `'${trigger}'`).join(', '))})`,
+    ),
+    check('employment_propagation_commands_target_count_check', sql`${table.targetCount} >= 0`),
+    check(
+      'employment_propagation_commands_until_check',
+      sql`(${table.untilDate} IS NULL) = (${table.untilOrder} IS NULL)`,
+    ),
+    index('employment_propagation_commands_employee_seq').on(table.tenantId, table.employeeId, table.seq),
+  ],
+);
 
 export const employmentFieldOrigins = pgTable(
   'employment_field_origins',
@@ -623,6 +713,33 @@ export const employmentTimeline = pgTable(
         AND lower(${t.validDuring}) = ${t.startDate})`,
     ),
     check('employment_timeline_sort_order', sql`${t.sortOrder} >= 0`),
+  ],
+);
+
+/**
+ * F-648 第 8 轮（DEC-1143②）：直线经理关系的生效区间（派生表，迁移 0261 的触发器维护，业务代码只读）。
+ * 每条时间轴上非空的任职一行：direct_manager_id 是该任职当前生效的直线经理（最新一版记录快照，没有快照取任职记录本身），
+ * [start_date, until_date) 是该任职在时间轴上的有效区间（无上界为 infinity）；没有直线经理的任职不建行。
+ * 负责人身份判定按 until_date > asOf 取候选，已改挂给别人或已结束的任职不进候选；候选仍回时间轴、任职与快照核对。
+ */
+export const employmentManagerSpans = pgTable(
+  'employment_manager_spans',
+  {
+    tenantId: tenantId(),
+    recordId: uuid('record_id').notNull(),
+    directManagerId: uuid('direct_manager_id').notNull(),
+    startDate: day('start_date').notNull(),
+    untilDate: day('until_date').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.recordId] }),
+    foreignKey({
+      name: 'employment_manager_spans_timeline_fk',
+      columns: [t.tenantId, t.recordId],
+      foreignColumns: [employmentTimeline.tenantId, employmentTimeline.recordId],
+    }).onDelete('cascade'),
+    index('employment_manager_spans_manager').on(t.tenantId, t.directManagerId, t.untilDate),
+    check('employment_manager_spans_dates', sql`${t.untilDate} > ${t.startDate}`),
   ],
 );
 

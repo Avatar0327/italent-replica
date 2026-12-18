@@ -56,9 +56,9 @@ export interface PermissionWorld {
   readonly asAdmin: { user: string; tenant: string };
 }
 
-export async function seedPermissionWorld(db: Db): Promise<PermissionWorld> {
+export async function seedPermissionWorld(db: Db, label = 'prm'): Promise<PermissionWorld> {
   for (const definition of [DEMO_OBJECT, OTHER_APP_OBJECT, LARGE_OBJECT]) registerObjectDefinition(definition);
-  const { tenant, user: admin } = await seedTenantWithMember(db, 'prm');
+  const { tenant, user: admin } = await seedTenantWithMember(db, label);
   const adminRecord = await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: admin.id }, cmd());
   // authorize: undefined → createApp 使用真实的权限授权器
   const api = tenantApi(db, { authorize: undefined });

@@ -12,16 +12,16 @@ export type ExitImportRowKey =
   | 'householdAddress' | 'registAddress' | 'school' | 'major' | 'lastWorkDate' | 'exitTypeName' | 'exitReasonName'
   | 'whereaboutsName' | 'exitNote'; // prettier-ignore
 
-export interface ExitImportColumn {
+export interface ExitImportColumn<Key extends string = ExitImportRowKey> {
   readonly letter: string;
   /** 模板第 1 行的列名原文，必填列带「*」。 */
   readonly name: string;
   readonly required: boolean;
   /** A 列不写入、不进报文，键为 null。 */
-  readonly key: ExitImportRowKey | null;
+  readonly key: Key | null;
 }
 
-const column = (letter: string, name: string, key: ExitImportRowKey | null): ExitImportColumn => ({
+const column = <Key extends string>(letter: string, name: string, key: Key | null): ExitImportColumn<Key> => ({
   letter,
   name,
   required: name.startsWith('*'),
@@ -29,7 +29,7 @@ const column = (letter: string, name: string, key: ExitImportRowKey | null): Exi
 });
 
 export const EXIT_IMPORT_COLUMNS: readonly ExitImportColumn[] = [
-  column('A', '导入结果', null),
+  column<ExitImportRowKey>('A', '导入结果', null),
   column('B', '*姓名', 'name'),
   column('C', '*电子邮件', 'email'),
   column('D', '*部门编码', 'departmentCode'),
@@ -57,6 +57,12 @@ export const EXIT_IMPORT_COLUMNS: readonly ExitImportColumn[] = [
   column('Z', '离职说明', 'exitNote'),
 ];
 
+export const EXIT_IMPORT_PROVINCE_COLUMNS = [
+  column('AA', '工作地省份编码', 'placeRegionCode'),
+  column('AB', '籍贯省份编码', 'nativeRegionCode'),
+] as const;
+export type ExitImportProvinceKey = NonNullable<(typeof EXIT_IMPORT_PROVINCE_COLUMNS)[number]['key']>;
+
 /** 请求体上限 1 MiB（设计 §5）：app.ts 的 limitBody 例外与前端预判共用。 */
 export const EXIT_IMPORT_BODY_LIMIT = 1024 * 1024;
 /** 系统错误重试上限（设计 §6.3）：达到后仍失败，剩余行记 SYSTEM_ERROR。 */
@@ -81,6 +87,9 @@ export const EXIT_IMPORT_REASONS = [
   'RANGE_INVERTED',
   'NOT_HISTORICAL',
   'NOT_SUPPORTED',
+  'REGION_CODE_INVALID',
+  'REGION_CODE_NOT_FOUND',
+  'REGION_NOT_PROVINCE',
   'EMAIL_IN_EMPLOYEE',
   'EMAIL_DUPLICATE_IN_FILE',
   'LOGIN_TAKEN',
@@ -130,6 +139,9 @@ const VALUE_SUFFIX: Readonly<Partial<Record<ExitImportReason, (limit: number | u
   RANGE_INVERTED: () => '不能早于入职日期',
   NOT_HISTORICAL: () => '必须早于今天，今天及以后的离职请走离职流程',
   NOT_SUPPORTED: () => '暂不支持导入，请清空后再导入',
+  REGION_CODE_INVALID: () => '不是六位省份编码',
+  REGION_CODE_NOT_FOUND: () => '不存在，请检查省份编码',
+  REGION_NOT_PROVINCE: () => '不是省级行政区编码',
   EMAIL_IN_EMPLOYEE: () => '在员工信息中已存在，不允许导入',
   EMAIL_DUPLICATE_IN_FILE: () => '在导入文件中重复出现，无法导入',
 };
@@ -149,7 +161,7 @@ export function exitImportErrorText(
   const known = reason as ExitImportReason;
   const rowLevel = ROW_LEVEL_TEXT[known];
   if (rowLevel) return rowLevel;
-  const found = EXIT_IMPORT_COLUMNS.find((c) => c.letter === columnLetter);
+  const found = [...EXIT_IMPORT_COLUMNS, ...EXIT_IMPORT_PROVINCE_COLUMNS].find((c) => c.letter === columnLetter);
   if (!found) throw new Error(`原因码 ${reason} 需要有效的列字母，收到：${String(columnLetter)}`);
   const prefix = `[${found.name}]：`;
   if (known === 'REQUIRED') return `${prefix}${found.name}不能为空`;

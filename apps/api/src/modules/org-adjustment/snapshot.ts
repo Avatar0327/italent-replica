@@ -1,6 +1,6 @@
 /**
- * 组织调整的审批快照（R2-T08 §4.5，BE-10c / BE-11c-b）：头（含调整范围）+ 组织分区 + 调动分区（transfer-snapshot.ts）；
- * 职位 / 编制 / 兼职分区不在本片。
+ * 组织调整的审批快照（R2-T08 §4.5，BE-10c / BE-11c-b）：头（含调整范围）+ 组织、调动及职位分区；
+ * 编制与兼职分区随各自批次开放。
  * - 头字段按编码直接取值；组织分区每个编码一份 `[{ itemId, value }]`，只列本单相对基线实际有变化的行（编码按
  *   itemId，与行序无关），另带 `orgItems.count`（明细行数，不是表单字段，不进变化字段）；
  * - 原值：改组织行按建行基线版本（base_version_id）取组织字段的原值，`originals` 同形 `[{ itemId, value: 基线值 }]`；
@@ -23,6 +23,10 @@ import type { BusinessSnapshot } from '../approval/adapters.js';
 import { rowsOf } from '../org/read-model.js';
 import { loadItems, type OrgItem } from './items-store.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
+import { establishmentSnapshot } from './establishment-read.js';
+import { loadEstablishments } from './establishment-items.js';
+import { loadPositions } from './position-items.js';
+import { positionSnapshot } from './position-read.js';
 import { transferSection } from './transfer-snapshot.js';
 import {
   contractCurrentValues,
@@ -95,13 +99,17 @@ export function buildSnapshot(
   sources: ReadonlyMap<string, string | null> = new Map(),
   owners: ReadonlyMap<string, ContractOwner> = new Map(),
   contractValues: ReadonlyMap<string, ContractValues> = new Map(),
+  positions = { values: {} as Values, originals: {} as Values },
+  positionCount = 0,
+  establishments = { values: {} as Values, originals: {} as Values },
+  establishmentCount = 0,
 ): BusinessSnapshot {
   const head = headValues(view);
   const org = orgSection(items, baselines);
   const transfer = transferSection(transfers, sources, owners, contractValues);
   const section = {
-    values: { ...org.values, ...transfer.values },
-    originals: { ...org.originals, ...transfer.originals },
+    values: { ...org.values, ...transfer.values, ...positions.values, ...establishments.values },
+    originals: { ...org.originals, ...transfer.originals, ...positions.originals, ...establishments.originals },
   };
   return {
     approvalType: 'org_adjustment',
@@ -116,6 +124,8 @@ export function buildSnapshot(
       ...head,
       ...section.values,
       'orgItems.count': items.length,
+      ...(positionCount ? { 'positionItems.count': positionCount } : {}),
+      ...(establishmentCount ? { 'establishmentItems.count': establishmentCount } : {}),
       ...(transfers.length ? { 'transferItems.count': transfers.length } : {}),
     },
     originals: Object.keys(section.originals).length ? section.originals : null,
@@ -177,6 +187,8 @@ export async function orgAdjustmentSnapshot(tx: Tx, tenantId: string, id: string
   if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
   const items = await loadItems(tx, tenantId, id);
   const transfers = await loadTransfers(tx, tenantId, id);
+  const positions = await loadPositions(tx, tenantId, id);
+  const establishments = await loadEstablishments(tx, tenantId, id);
   return buildSnapshot(
     view,
     items,
@@ -185,6 +197,10 @@ export async function orgAdjustmentSnapshot(tx: Tx, tenantId: string, id: string
     await sourceDepartments(tx, tenantId, transfers),
     await contractOwners(tx, tenantId, transfers),
     await contractCurrentValues(tx, tenantId, transfers),
+    await positionSnapshot(tx, positions),
+    positions.length,
+    establishmentSnapshot(establishments),
+    establishments.length,
   );
 }
 

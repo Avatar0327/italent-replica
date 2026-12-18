@@ -8,9 +8,8 @@ import { exitFollowingRecords, assertNoLaterExitRecords } from './exit-later-rec
  * 退休（R2-T04 §4）走同一编排器，差异只有：要求 retirement_requests 扩展行、审计动作名、版本链落地后回写实际退休日期
  * 并按快照 P 重派生退休类型（R-1，保存点内），同时返聘的退休在合同端口之后生成返聘（R-2，§8.3），事件带 kind / reEmployed。
  */
-import { randomUUID } from 'node:crypto';
 import { and, eq, exitEffects, sql, type Tx } from '@italent/db';
-import { addDays, resolveLateLeave, tenantLocalDate, type TimelineSegment } from '@italent/domain';
+import { tenantLocalDate, type TimelineSegment } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { activationFailureOf, ruleRejection } from './activation-checks.js';
 import {
@@ -26,6 +25,7 @@ import { settleExitDuties } from './exit-duty-clear.js';
 import { runExitEffectiveHooks, type ExitActivationSource } from './exit-confirmation.js';
 // 订阅方在加载时登记到 effective 端口（F-229 作废在途考核）；编排器是唯一调用端口的地方，随它一起加载
 import './exit-void-assessments.js';
+import '../onboarding/integration-process-exit.js';
 import './exit-terminate-flows.js';
 // 离职生效写黑名单（BE-8b1）同样订阅 effective 端口
 import './exit-blacklist.js';
@@ -55,13 +55,12 @@ import {
   type VoidedApplication,
 } from './exit-void-applications.js';
 import { assertInternEndable } from './intern-eligibility.js';
-import { assertNoRebuildRequired } from './late-transfer.js';
+import { EMPTY_ACTOR, beginLanding, finishLanding, rebuildMembersOf, type RebuildActor } from './late-rebuild.js';
 import { loadRetirementRequest, rederiveRetireType } from './retirement-application.js';
 import { createRetirementRehire } from './retirement-rehire.js';
 import { blockingPredecessors } from './linkage-dependency.js';
 import {
   bumpEmploymentBusiness,
-  insertEmploymentRow,
   lockEmploymentBusiness,
   rowsOf,
   type LockedEmploymentBusiness,
@@ -69,11 +68,12 @@ import {
 import { detachFutureTransfers, loadPlannedEffectiveDate } from './timeline.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 import type { EmploymentContext } from './types.js';
-import { appendEmploymentState, materializeEmploymentRecord } from './write-service.js';
+import { appendEmploymentState } from './write-service.js';
 import { appendEmployee, employeeSnapshot } from '../personnel/employee-write.js';
 
 export interface ExitActivationOptions {
   readonly trigger: ActivationTrigger;
+  readonly actor?: RebuildActor;
   /**
    * 缺省按离职单判定（exitSourceOf）：直接离职为 direct，申请为 approval，变动类型“实习结束”的直接离职为 free_direct。
    * free_direct = 免审批直接生效（DEC-593，BE-6b 结束实习：次日生效，类型 / 原因为空，不发交接）。
@@ -94,68 +94,6 @@ export type ExitActivationResult =
   | { readonly outcome: 'failed'; readonly reason: string; readonly detail: Record<string, unknown> };
 
 type ExitRow = NonNullable<Awaited<ReturnType<typeof loadExitRequest>>>;
-
-/** 步骤 0：迟到判定（调用 resolveLateLeave）与简单顺延。区间非空 fail-closed；顺延只追加系统修订载荷版本，人工日期留在前一版本。 */
-export async function postponeLateExit(
-  tx: Tx,
-  ctx: EmploymentContext,
-  business: LockedEmploymentBusiness,
-  planned: string,
-  executionDate: string,
-): Promise<{ postponed: boolean; lastWorkDate: string; effectiveDate: string }> {
-  const resolved = resolveLateLeave({ lastWorkDate: addDays(planned, -1), executionDate });
-  if (!resolved.late)
-    return { postponed: false, lastWorkDate: resolved.lastWorkDate, effectiveDate: resolved.effectiveDate };
-  // 窗口起点与成员的计划日都只取 §5.0A（planned = 创建时的 L + 1）
-  await assertNoRebuildRequired(tx, ctx, business, planned, executionDate);
-  const previous = business.payload;
-  const next = {
-    ...previous,
-    id: randomUUID(),
-    versionNo: previous.versionNo + 1,
-    previousVersionId: previous.id,
-    effectiveDate: resolved.effectiveDate,
-    lastWorkDate: resolved.lastWorkDate,
-    commandId: ctx.commandId,
-    triggerBusinessId: business.id,
-  };
-  const { fields, ...metadata } = next;
-  const markers = await insertEmploymentRow(
-    tx,
-    'employment_payload_versions',
-    { ...metadata, ...fields, createdAt: ctx.now.toISOString() },
-    {
-      ctx,
-      recordId: business.id,
-      origins: [
-        {
-          fieldCode: 'preset:lastWorkDate',
-          originKind: 'system-input',
-          value: resolved.lastWorkDate,
-          reason: 'late-execution',
-        },
-      ],
-    },
-  );
-  business.payload = { ...next, ...markers };
-  await auditEmployment(
-    tx,
-    ctx,
-    business.payload.kind === 'retirement' ? 'employment.retirement.rescheduled' : 'employment.leave.rescheduled',
-    'employment-business',
-    business.id,
-    { effectiveDate: previous.effectiveDate, lastWorkDate: previous.lastWorkDate },
-    {
-      reason: 'late-execution',
-      originalLastWorkDate: previous.lastWorkDate,
-      originalEffectiveDate: previous.effectiveDate,
-      lastWorkDate: resolved.lastWorkDate,
-      effectiveDate: resolved.effectiveDate,
-      executedAt: ctx.now.toISOString(),
-    },
-  );
-  return { postponed: true, lastWorkDate: resolved.lastWorkDate, effectiveDate: resolved.effectiveDate };
-}
 
 const sorted = (ids: readonly string[]) => [...ids].sort();
 const sameIds = (a: readonly string[], b: readonly string[]) => {
@@ -423,10 +361,9 @@ async function runSteps(
   business: LockedEmploymentBusiness,
   exit: ExitRow,
   source: ExitActivationSource,
-  trigger: ActivationTrigger,
+  options: ExitActivationOptions,
   heads: ReadonlyMap<string, number>,
 ) {
-  const today = tenantLocalDate(ctx.now, ctx.timezone);
   const planned = await loadPlannedEffectiveDate(tx, ctx.tenantId, business.id, business.payload.effectiveDate);
   const ref = {
     businessId: business.id,
@@ -435,7 +372,8 @@ async function runSteps(
     releaseDate: exit.preReleaseDate,
   };
   const before: TimelineSegment[] = await loadTimelineSegments(tx, ctx, business.employeeId);
-  const late = await postponeLateExit(tx, ctx, business, planned, today);
+  const landing = await beginLanding(tx, ctx, business, { ...options, actor: options.actor ?? EMPTY_ACTOR }, planned);
+  const late = landing.exit;
   if (late.postponed) {
     await revalidateAfterPostponement(tx, ctx, business, exit, late.lastWorkDate, source);
     await assertExtendedEmploymentAvailable(tx, ctx, ref, before, planned, late.effectiveDate);
@@ -453,7 +391,7 @@ async function runSteps(
   if (isOverLimitAck((exit.pendingTransferAck ?? null) as AckRecord | null))
     await auditIncompleteAck(tx, ctx, business, voided, late.lastWorkDate);
   // 离职不作为向后更新 / 状态传播的来源（§5.6）；落地时的部门可用性由 materialize 对离职跳过（R-O6）
-  await materializeEmploymentRecord(tx, ctx, business, { forwardUpdate: false, skipStatusPropagation: true });
+  await finishLanding(tx, ctx, landing);
   if (business.payload.kind === 'retirement') await syncActualRetirementDate(tx, ctx, business, late);
   const detached = await detachAndVoid(tx, ctx, business, detachable, late.lastWorkDate, heads, voided);
   const detail = { effectiveDate: late.effectiveDate, lastWorkDate: late.lastWorkDate, postponed: late.postponed };
@@ -501,7 +439,7 @@ async function runSteps(
     reEmployed: retirement?.reEmployed === true,
   });
   // 审批落地由调用命令统一递增一次业务 revision；调度 / 重试 / 内部入口在这里递增
-  if (trigger !== 'approval') await bumpEmploymentBusiness(tx, ctx, business);
+  if (options.trigger !== 'approval') await bumpEmploymentBusiness(tx, ctx, business);
   return late;
 }
 
@@ -514,6 +452,7 @@ export async function activateIfDue(
   tx: Tx,
   ctx: EmploymentContext,
   businessId: string,
+  actor?: RebuildActor,
 ): Promise<ExitActivationResult | null> {
   const [head] = rowsOf<{ revision: number; effectiveDate: string }>(
     await tx.execute(sql`SELECT b.revision, p.effective_date::text AS "effectiveDate"
@@ -525,7 +464,8 @@ export async function activateIfDue(
   if (!head) throw new AppError('NOT_FOUND', '任职业务不存在');
   const planned = await loadPlannedEffectiveDate(tx, ctx.tenantId, businessId, head.effectiveDate);
   if (tenantLocalDate(ctx.now, ctx.timezone) < planned) return null;
-  return activateExit(tx, { ...ctx, expectedRevision: Number(head.revision) }, businessId, { trigger: 'approval' });
+  const scoped = { ...ctx, expectedRevision: Number(head.revision) };
+  return activateExit(tx, scoped, businessId, { trigger: 'approval', actor });
 }
 
 /**
@@ -594,19 +534,19 @@ export async function activateExit(
   const saved = { state: business.state, eventNo: business.eventNo, payload: business.payload };
   let late: Awaited<ReturnType<typeof runSteps>>;
   try {
-    late = await tx.transaction((savepoint) =>
-      runSteps(savepoint, ctx, business, exit, source, options.trigger, heads),
-    );
+    late = await tx.transaction((savepoint) => runSteps(savepoint, ctx, business, exit, source, options, heads));
   } catch (error) {
     const failure = activationFailureOf(error) ?? ruleRejection(error);
     if (!failure) throw error;
     Object.assign(business, saved);
+    // 完整拦路成员取门禁那条 SQL 的结果（随异常带出保存点），回滚后不重查：两条语句各有快照（F-036 §6.4，P2-8）
+    const members = rebuildMembersOf(error);
     await recordActivationAttempt(
       tx,
       ctx,
       item,
       { outcome: 'failed', trigger: options.trigger, ...failure },
-      { bumpRevision },
+      { bumpRevision, members },
     );
     return { outcome: 'failed', reason: failure.reason, detail: failure.detail };
   }

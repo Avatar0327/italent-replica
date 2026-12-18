@@ -1,4 +1,4 @@
-import { EMPLOYEE_FIELDS, SUBSETS, type PersonnelField, type SubsetKind } from '@italent/domain';
+import { EMPLOYEE_FIELDS, NATIVE_REGION_FIELD, SUBSETS, type PersonnelField, type SubsetKind } from '@italent/domain';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
 import { parseCustomFields } from './custom-fields.js';
@@ -23,6 +23,8 @@ export function subsetKind(value: string): SubsetKind {
   return value as SubsetKind;
 }
 function fieldSchema(field: PersonnelField): z.ZodType {
+  // F-605 §2：保留原类型与空白，省份校验在对象、人员和字段授权之后执行。
+  if (field.code === NATIVE_REGION_FIELD.code) return z.unknown();
   switch (field.kind) {
     case 'boolean':
       return z.boolean();
@@ -60,7 +62,7 @@ export function parseFields(fields: readonly PersonnelField[], value: unknown, a
   return result;
 }
 /** F-474-6c：customFields 与预置字段同请求提交；只带自定义字段时也算有修改，空对象不算。 */
-export function employeeInput(value: unknown): Row {
+export function employeeInput(value: unknown, { allowNativeRegion = false } = {}): Row {
   const isRecord = !!value && typeof value === 'object' && !Array.isArray(value);
   const { customFields: raw, ...rest } = isRecord ? (value as Row) : ({} as Row);
   const custom =
@@ -70,7 +72,10 @@ export function employeeInput(value: unknown): Row {
           throw new AppError('VALIDATION_FAILED', '人员字段不合法');
         });
   const hasCustom = Object.keys(custom).length > 0;
-  const result = parseFields(EMPLOYEE_FIELDS, isRecord ? rest : value, hasCustom);
+  const fields = allowNativeRegion
+    ? EMPLOYEE_FIELDS
+    : EMPLOYEE_FIELDS.filter((field) => field.code !== NATIVE_REGION_FIELD.code);
+  const result = parseFields(fields, isRecord ? rest : value, hasCustom);
   if (hasCustom) result.customFields = custom;
   if ('name' in result && (typeof result.name !== 'string' || !result.name.length))
     throw new AppError('VALIDATION_FAILED', '姓名不能为空');

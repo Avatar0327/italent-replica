@@ -25,7 +25,7 @@ import {
 import { assertProbationTerms, probationTerms } from './entry-options.js';
 import { requireContractCreateAccess } from './entry-contract.js';
 import { entryContractSchema, type EntryContract } from './entry-contract-schema.js';
-import { parseEmploymentInput } from './fields.js';
+import { parseEmploymentInput, rejectPlaceRegionInput } from './fields.js';
 import { rowsOf, type LockedEmploymentBusiness } from './record-store.js';
 import type { CustomFields, EmploymentContext, PresetFields } from './types.js';
 import { createEmploymentBusiness, validateNewCycleEmployment } from './write-service.js';
@@ -86,6 +86,7 @@ export function parseRehirePlan(raw: unknown, startDate: string): RehirePlan {
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', '返聘计划字段不合法', parsed.error.issues);
   const { entry = {}, contract, ...business } = parsed.data;
   assertProbationTerms(entry);
+  rejectPlaceRegionInput(business.fields);
   const normalized = parseEmploymentInput({
     ...business,
     kind: 'retire_rehire',

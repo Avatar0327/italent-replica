@@ -70,6 +70,7 @@ export const APP_OBJECT_DIRECTORY: Readonly<Record<AppId, readonly string[]>> = 
     MODULE_OBJECTS.hrMovement,
     MODULE_OBJECTS.hrProcessDashboard,
     MODULE_OBJECTS.contractBoard,
+    MODULE_OBJECTS.hrReportDesign,
   ]),
   transfer: withPrimary('TenantBase.EmploymentRecord', [
     MODULE_OBJECTS.employmentRecord,

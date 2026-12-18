@@ -14,7 +14,7 @@ import type { TenantEnv } from '../../tenant-context.js';
 import { policedSub } from '../../route-policy/index.js';
 import { jsonBody } from '../employment/context.js';
 import { pageQuery, uuidParam } from '../job/context.js';
-import { getModuleViewableFields } from '../permission/module-access.js';
+import { getModuleViewableFields, resolveModuleScope } from '../permission/module-access.js';
 import { objectContext } from '../permission/module-route-access.js';
 import {
   offerFieldsCheck,
@@ -23,6 +23,7 @@ import {
   runDictionaryWrite,
   runOfferWrite,
   trimOffer,
+  trimOfferForEditing,
   type OfferContext,
 } from './context.js';
 import {
@@ -31,6 +32,7 @@ import {
   parseOfferDictionaryInput,
   saveOfferDictionaryEntry,
 } from './dictionaries.js';
+import { registerCampusCandidates } from './campus-candidates.js';
 import { registerOfferESign } from './esign-routes.js';
 import { frozenOfferDetail } from './frozen-detail.js';
 import { withRehireHint } from './identity.js';
@@ -230,6 +232,7 @@ export const registerOfferRoutes: TenantRouteModule = (router, deps) => {
     };
     return c.json(await trimOffer(deps, ctx, body));
   });
+  registerCampusCandidates(module, deps); // 静态路径须先于 GET /:id 注册
   module.get('/:id', async (c) => {
     const ctx = await offerReadContext(c, deps);
     const id = uuidParam(c);
@@ -239,6 +242,19 @@ export const registerOfferRoutes: TenantRouteModule = (router, deps) => {
     const { allowed } = await offerActionAccess(deps, ctx);
     const body = await withTenant(deps.db, ctx.tenantId, (tx) => offerDetail(tx, ctx, id, allowed));
     return c.json(await trimOffer(deps, ctx, body));
+  });
+  // 编辑用现值（F-650a1 r2b P2-2）：按当前编辑权 + 实体写范围放行（与 PUT 同一口径，不按详情页范围），
+  // 不走已办读者的冻结快照；revision 在编辑上下文里经授权保留（DEC-980）
+  module.get('/:id/editing', async (c) => {
+    const base = await objectContext(c, deps, OFFER_OBJECT, 'update');
+    const ctx = {
+      ...base,
+      scope: await resolveModuleScope(deps, base, undefined, OFFER_OBJECT),
+    } satisfies OfferContext;
+    const id = uuidParam(c);
+    const { allowed } = await offerActionAccess(deps, ctx);
+    const body = await withTenant(deps.db, ctx.tenantId, (tx) => offerDetail(tx, ctx, id, allowed));
+    return c.json(await trimOfferForEditing(deps, ctx, body));
   });
   registerCommands(module, deps);
   registerOfferESign(module, deps);

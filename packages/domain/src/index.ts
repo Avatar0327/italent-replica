@@ -27,7 +27,9 @@ export * from './approval/index.js';
 export * from './contracts/rules.js';
 export { addMonths } from './audit/retention.js';
 export * from './employment/employee-status.js';
+export * from './employment/employ-type.js';
 export * from './employment/field-origins.js';
+export * from './employment/late-rebuild-plan.js';
 export * from './employment/late-execution.js';
 export * from './employment/execution-order.js';
 export * from './employment/exit-occupancy.js';
@@ -96,6 +98,8 @@ export * from './employment/custom-field-definitions.js';
 
 export {
   ONBOARDING_BUTTONS,
+  ONBOARDING_MENTOR_RELATION_BUTTON,
+  ONBOARDING_MENTOR_RELATION_FIELDS,
   ONBOARDING_ENTRY_STATUS_FIELDS,
   ONBOARDING_FORM_FIELDS,
   ENTRY_INFO_COLLECTION_PROCESS,

@@ -51,6 +51,7 @@ function writtenFields(rows: readonly ImportRowInput[]) {
     ['postId', (row) => row.postName],
     ['levelId', (row) => row.levelName],
     ['place', (row) => row.place],
+    ['placeRegionCode', (row) => row.placeRegionCode],
     ['exitTypeCode', (row) => row.exitTypeName],
     ['reasonCode', (row) => row.exitReasonName],
     ['whereaboutsCode', (row) => row.whereaboutsName],

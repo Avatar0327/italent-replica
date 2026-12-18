@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import {
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -13,6 +14,7 @@ import {
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { attachmentFiles } from './attachments.js';
 import { onboardingEntryCases } from './onboarding.js';
 import { orgObjects } from './org.js';
 import { tenantMemberships, tenants } from './tenancy.js';
@@ -167,6 +169,94 @@ export const onboardingMaterialItems = pgTable(
         OR (${t.status} = 'submitted' AND ${t.submittedAt} IS NOT NULL AND ${t.receivedAt} IS NULL)
         OR (${t.status} = 'received' AND ${t.submittedAt} IS NOT NULL
           AND ${t.receivedAt} IS NOT NULL AND ${t.receivedAt} >= ${t.submittedAt})`,
+    ),
+  ],
+);
+
+export const onboardingMaterialSubmissions = pgTable(
+  'onboarding_material_submissions',
+  {
+    tenantId: tenant(),
+    id: id(),
+    itemId: uuid('item_id').notNull(),
+    version: integer('version').notNull(),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull(),
+    submittedBy: uuid('submitted_by').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }),
+    receivedBy: uuid('received_by'),
+  },
+  (t) => [
+    unique('onboarding_material_submissions_tenant_id').on(t.tenantId, t.id),
+    unique('onboarding_material_submission_version').on(t.tenantId, t.itemId, t.version),
+    foreignKey({
+      name: 'onboarding_material_submission_item_fk',
+      columns: [t.tenantId, t.itemId],
+      foreignColumns: [onboardingMaterialItems.tenantId, onboardingMaterialItems.id],
+    }),
+    foreignKey({
+      name: 'onboarding_material_submission_submitter_fk',
+      columns: [t.tenantId, t.submittedBy],
+      foreignColumns: [tenantMemberships.tenantId, tenantMemberships.userId],
+    }),
+    foreignKey({
+      name: 'onboarding_material_submission_receiver_fk',
+      columns: [t.tenantId, t.receivedBy],
+      foreignColumns: [tenantMemberships.tenantId, tenantMemberships.userId],
+    }),
+    check('onboarding_material_submission_version_positive', sql`${t.version} > 0`),
+    check(
+      'onboarding_material_submission_receipt',
+      sql`(${t.receivedAt} IS NULL) = (${t.receivedBy} IS NULL)
+        AND (${t.receivedAt} IS NULL OR ${t.receivedAt} >= ${t.submittedAt})`,
+    ),
+  ],
+);
+
+export const onboardingMaterialSubmissionFiles = pgTable(
+  'onboarding_material_submission_files',
+  {
+    tenantId: tenant(),
+    submissionId: uuid('submission_id').notNull(),
+    fileId: uuid('file_id').notNull(),
+    position: integer('position').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.submissionId, t.position] }),
+    unique('onboarding_material_submission_file_owner').on(t.tenantId, t.fileId),
+    foreignKey({
+      name: 'onboarding_material_submission_file_submission_fk',
+      columns: [t.tenantId, t.submissionId],
+      foreignColumns: [onboardingMaterialSubmissions.tenantId, onboardingMaterialSubmissions.id],
+    }),
+    foreignKey({
+      name: 'onboarding_material_submission_file_attachment_fk',
+      columns: [t.tenantId, t.fileId],
+      foreignColumns: [attachmentFiles.tenantId, attachmentFiles.id],
+    }),
+    check('onboarding_material_submission_file_position', sql`${t.position} >= 0`),
+  ],
+);
+
+export const onboardingMaterialReminders = pgTable(
+  'onboarding_material_reminders',
+  {
+    tenantId: tenant(),
+    caseId: uuid('case_id').notNull(),
+    nextRemindOn: date('next_remind_on').notNull(),
+    retryAt: timestamp('retry_at', { withTimezone: true }),
+    failures: integer('failures').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.caseId] }),
+    foreignKey({
+      name: 'onboarding_material_reminder_case_fk',
+      columns: [t.tenantId, t.caseId],
+      foreignColumns: [onboardingEntryCases.tenantId, onboardingEntryCases.id],
+    }),
+    index('onboarding_material_reminders_due').on(t.tenantId, t.nextRemindOn, t.caseId),
+    check(
+      'onboarding_material_reminders_retry',
+      sql`${t.failures} >= 0 AND (${t.retryAt} IS NULL) = (${t.failures} = 0)`,
     ),
   ],
 );

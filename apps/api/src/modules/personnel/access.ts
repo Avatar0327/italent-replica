@@ -1,7 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 import { personnelCreationScope } from '../permission/scope-resolver.js';
 import { sql, withTenant, type Tx } from '@italent/db';
-import { buttonResource, PERSONNEL_OBJECTS, SUBSETS, tenantLocalDate } from '@italent/domain';
+import { buttonResource, NATIVE_REGION_FIELD, PERSONNEL_OBJECTS, SUBSETS, tenantLocalDate } from '@italent/domain';
 import type { Context } from 'hono';
 import { requirePermission, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
@@ -114,9 +114,14 @@ export async function trim(deps: TenantRouteDeps, ctx: PersonnelContext, objectC
   return trimWithFields(value, fields);
 }
 export function trimWithFields(value: Row, fields: ReadonlySet<string> | undefined) {
-  const { customFields, ...plain } = value;
+  const { customFields, nativeRegionLevel: _level, ...plain } = value;
+  // 看全部范围的授权器也可能未返回字段集；此时籍贯省份仍要求明确的字段查看权。
   const trimmed = Object.fromEntries(
-    Object.entries(plain).filter(([key]) => fields === undefined || fields.has(key === 'avatar' ? 'name' : key)),
+    Object.entries(plain).filter(([key]) =>
+      key === NATIVE_REGION_FIELD.code
+        ? fields?.has(key)
+        : fields === undefined || fields.has(key === 'avatar' ? 'name' : key),
+    ),
   );
   // F-474-6c：customFields 是容器，键本身不是权限字段；逐个 custom:<id> 裁剪，没有可见值时连键都不返回。
   if (customFields === undefined) return trimmed;

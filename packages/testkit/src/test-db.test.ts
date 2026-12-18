@@ -77,6 +77,7 @@ describe('测试库：全新库 + 迁移 + PG 16 基线特性', () => {
     }
   });
 
+  // 按垫片数逐个建库跑迁移，耗时随垫片数增长。
   it('F-306：切点已包含建表迁移时保留原表，后续 migrate 不撤除正式表', async () => {
     const journal = JSON.parse(readFileSync(join(migrationsFolder, 'meta', '_journal.json'), 'utf8')) as {
       entries: { tag: string }[];
@@ -98,7 +99,7 @@ describe('测试库：全新库 + 迁移 + PG 16 基线特性', () => {
         await handle.close();
       }
     }
-  });
+  }, 180_000);
 
   it('迁移已执行，可读写 platform_meta', async () => {
     const { db } = testDb();

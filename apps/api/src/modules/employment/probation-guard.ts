@@ -35,7 +35,8 @@ export function registerProbationProcessCheck(name: string, check: ProbationProc
 
 export const PROBATION_PROCESS_IN_REVIEW = 'PROBATION_PROCESS_IN_REVIEW';
 
-async function regularizationInReview(tx: Tx, ctx: EmploymentContext, target: ProbationProcessTarget) {
+/** 该员工审批中的另一张转正申请（没有则 undefined）：互斥判定与调用方复核原单可见性共用（DEC-1016）。 */
+export async function regularizationInReviewId(tx: Tx, ctx: EmploymentContext, target: ProbationProcessTarget) {
   const [row] = rowsOf<{ id: string }>(
     await tx.execute(sql`SELECT b.id FROM employment_business_objects b
       JOIN LATERAL (SELECT p.kind FROM employment_payload_versions p WHERE p.tenant_id=b.tenant_id
@@ -47,7 +48,11 @@ async function regularizationInReview(tx: Tx, ctx: EmploymentContext, target: Pr
         AND b.id IS DISTINCT FROM ${target.businessId ?? null}::uuid
       LIMIT 1`),
   );
-  if (row)
+  return row?.id;
+}
+
+async function regularizationInReview(tx: Tx, ctx: EmploymentContext, target: ProbationProcessTarget) {
+  if (await regularizationInReviewId(tx, ctx, target))
     throw new AppError('CONFLICT', '该员工有审批中的转正申请，不能再发起转正或调整试用期', {
       reason: PROBATION_PROCESS_IN_REVIEW,
       process: 'regularization',

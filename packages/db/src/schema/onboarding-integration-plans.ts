@@ -8,12 +8,14 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { employmentProbationAssessments } from './employment-probation.js';
 import { employmentBusinessObjects, employmentCycles } from './employment.js';
 import { onboardingIntegrationSchemes } from './onboarding-integration-schemes.js';
 import { onboardingIntegrationTaskPool } from './onboarding-integration-pool.js';
@@ -134,6 +136,8 @@ export const onboardingIntegrationTasks = pgTable(
     completedAt: timestamp('completed_at', { withTimezone: true }),
     result: jsonb('result').$type<Readonly<Record<string, unknown>>>(),
     carriedFromTaskId: uuid('carried_from_task_id'),
+    assessmentId: uuid('assessment_id'),
+    assessmentReceiptAt: timestamp('assessment_receipt_at', { withTimezone: true }),
     revision: integer('revision').notNull().default(1),
     createdAt: utc('created_at'),
     updatedAt: utc('updated_at'),
@@ -152,6 +156,12 @@ export const onboardingIntegrationTasks = pgTable(
       columns: [t.tenantId, t.poolTaskId],
       foreignColumns: [onboardingIntegrationTaskPool.tenantId, onboardingIntegrationTaskPool.id],
     }).onDelete('restrict'),
+    unique('onboarding_task_assessment_unique').on(t.tenantId, t.assessmentId),
+    foreignKey({
+      name: 'onboarding_task_assessment_fk',
+      columns: [t.tenantId, t.assessmentId],
+      foreignColumns: [employmentProbationAssessments.tenantId, employmentProbationAssessments.id],
+    }),
     index('onboarding_task_plan').on(t.tenantId, t.planId, t.stageSequence, t.sequence, t.id),
     index('onboarding_task_start').on(t.tenantId, t.status, t.startOn, t.id),
     index('onboarding_task_due').on(t.tenantId, t.status, t.dueOn, t.id),
@@ -162,5 +172,31 @@ export const onboardingIntegrationTasks = pgTable(
       AND ${t.startOn} <= ${t.dueOn} AND (${t.status} = 'completed') = (${t.completedAt} IS NOT NULL)
       AND ${t.reminderDays} >= 0`,
     ),
+  ],
+);
+
+export const onboardingIntegrationAssignees = pgTable(
+  'onboarding_integration_assignees',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    taskId: uuid('task_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    active: boolean('active').notNull().default(true),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.taskId, table.userId], name: 'onboarding_integration_assignees_pk' }),
+    foreignKey({
+      name: 'onboarding_integration_assignees_task_fk',
+      columns: [table.tenantId, table.taskId],
+      foreignColumns: [onboardingIntegrationTasks.tenantId, onboardingIntegrationTasks.id],
+    }),
+    foreignKey({
+      name: 'onboarding_integration_assignees_member_fk',
+      columns: [table.tenantId, table.userId],
+      foreignColumns: [tenantMemberships.tenantId, tenantMemberships.userId],
+    }),
+    index('onboarding_integration_assignees_inbox')
+      .on(table.tenantId, table.userId, table.taskId)
+      .where(sql`${table.active}`),
   ],
 );

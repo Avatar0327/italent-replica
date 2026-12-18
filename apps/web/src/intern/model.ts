@@ -11,6 +11,7 @@ import {
 import { ApiError } from '../foundation/client.js';
 import { isBlank, projectFields, type Values } from '../foundation/forms/values.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
+import { provinceChanges, provinceProjection, workplaceProvince } from '../shared/province-values.js';
 import { m } from './messages.js';
 
 export const object = 'TenantBase.EmploymentRecord';
@@ -180,9 +181,11 @@ export function editableFields(fields: readonly string[], p: ObjectPermission | 
  * 转正日期为空，默认有试用期（补证 R2f1）。默认带出的值就是基线，用户没改就不算修改。
  */
 export function openingValues(record?: Values): Values {
+  const fields = record?.fields as Values | undefined;
   return {
     effectiveDate: null,
-    ...projectFields(record?.fields as Values | undefined, ['departmentId', ...reportingFields]),
+    ...projectFields(fields, ['departmentId', ...reportingFields]),
+    ...provinceProjection(fields),
     probation: true,
     probationMonths: null,
     probationEndDate: null,
@@ -246,8 +249,7 @@ export function regularizeFieldErrors(error: unknown) {
 const present = (values: Values, keys: readonly string[]) =>
   Object.fromEntries(keys.filter((key) => !isBlank(values[key])).map((key) => [key, values[key]]));
 
-/** POST /interns/:id/regularize（intern-regularization.ts internRegularizationInput，严格体）。 */
-export function regularizeBody(values: Values): Values {
+function regularizationControls(values: Values): Values {
   const probation = values.probation === true;
   return {
     ...present(values, ['effectiveDate', 'departmentId', ...reportingFields]),
@@ -255,14 +257,19 @@ export function regularizeBody(values: Values): Values {
     ...(probation ? present(values, ['probationMonths', 'probationEndDate']) : {}),
   };
 }
+/** POST /interns/:id/regularize（intern-regularization.ts 严格体）。 */
+export function regularizeBody(values: Values, _revision?: number, baseline: Values = {}): Values {
+  const fields = provinceChanges(values, baseline);
+  return { ...regularizationControls(values), ...(Object.hasOwn(fields, workplaceProvince) ? { fields } : {}) };
+}
 /** 通用申请先创建 draft，再按草稿 revision 提交审批（F-284 HTTP 契约）。 */
-export function applicationBody(values: Values): Values {
-  const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizeBody(values);
+export function applicationBody(values: Values, _revision?: number, baseline: Values = {}): Values {
+  const { effectiveDate, probation, probationMonths, probationEndDate, ...fields } = regularizationControls(values);
   return {
     kind: 'intern_regularization',
     mode: 'application',
     effectiveDate,
-    fields,
+    fields: { ...fields, ...provinceChanges(values, baseline) },
     probation,
     ...(probation ? { probationMonths, probationEndDate } : {}),
   };

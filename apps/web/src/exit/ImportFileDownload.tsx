@@ -1,30 +1,35 @@
 import { Button } from 'antd';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { xi } from './messages.js';
 import { importPath } from './exit-import-model.js';
 
-/** F-493 §9.2 / §9.5 共用下载入口，服务端重新验权与判断保留期；file 缺省为错误文件，导入历史页另下原文件。 */
+type DownloadProps = {
+  businessId: string;
+  file?: 'error-file' | 'source-file';
+  fallbackName?: string;
+  children: ReactNode;
+};
+
+/** F-493 §9.2 / §9.5 共用下载入口，服务端重新验权与判断保留期。 */
 export function ImportFileDownload({
   businessId,
   file = 'error-file',
   fallbackName = xi.errorFileName,
   children,
-}: {
-  businessId: string;
-  file?: 'error-file' | 'source-file';
-  fallbackName?: string;
-  children: ReactNode;
-}) {
-  const { tenantId, identityKey } = useSession();
+}: DownloadProps) {
+  const { tenantId, userId, identityKey } = useSession();
+  const { snapshot, loading, error: permissionsError, refresh } = usePermissions();
   const running = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
+  // scope 随服务端权限快照整体更换，同周期的对象明细加载保持它稳定。
+  useLayoutEffect(() => {
     setBusy(false);
-    setError('');
     return () => running.current?.abort();
-  }, [tenantId, identityKey, businessId, file]);
+  }, [tenantId, userId, identityKey, businessId, file, snapshot.scope, loading, permissionsError]);
+  useLayoutEffect(() => setError(''), [tenantId, userId, identityKey, businessId, file]);
   const download = async () => {
     if (running.current && !running.current.signal.aborted) return;
     const controller = new AbortController();
@@ -41,7 +46,7 @@ export function ImportFileDownload({
         const payload = (await response.json().catch(() => null)) as {
           error?: { code?: string; details?: { reason?: string } };
         } | null;
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
           setError(
             response.status === 404 &&
               payload?.error?.code === 'NOT_FOUND' &&
@@ -49,10 +54,13 @@ export function ImportFileDownload({
               ? xi.fileExpired
               : xi.fileDownloadFailed,
           );
+          if (response.status === 401 || response.status === 403) refresh();
+        }
         return;
       }
       if (!response.headers.get('content-type')?.includes('spreadsheetml.sheet')) throw new Error();
       const blob = await response.blob();
+      // 刷新权限或切换上下文后，已到达响应头的旧文件也不得被浏览器保存。
       if (controller.signal.aborted) return;
       const disposition = response.headers.get('content-disposition') ?? '';
       const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];

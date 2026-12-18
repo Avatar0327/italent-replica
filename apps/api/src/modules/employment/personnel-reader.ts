@@ -19,6 +19,8 @@ interface IncumbentQuery {
   readonly tenantId: string;
   readonly positionId: string;
   readonly asOf: string;
+  /** 只看当前部门为它的任职（组织调整搬职位的执行期复核按“职位 + 原部门”判存在）。 */
+  readonly departmentId?: string | null;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -54,6 +56,12 @@ function query(input: IncumbentQuery, columns: SQL = INCUMBENT_COLUMNS) {
     WHERE t.tenant_id=${input.tenantId} AND t.valid_during @> ${input.asOf}::date
       AND (CASE WHEN latest.id IS NULL THEN r.position_id ELSE latest.position_id END)=${input.positionId}
       AND r.kind NOT IN ('leave','retirement') AND r.service_type='primary'
+      ${
+        input.departmentId === undefined
+          ? sql``
+          : sql`AND (CASE WHEN latest.id IS NULL THEN r.department_id
+        ELSE latest.department_id END) IS NOT DISTINCT FROM ${input.departmentId}::uuid`
+      }
   `;
 }
 

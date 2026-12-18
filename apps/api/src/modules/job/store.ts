@@ -1,6 +1,7 @@
 import { sql, type Tx } from '@italent/db';
 import type { JobWriteContext } from './types.js';
 import { recordAudit } from '../../audit/record.js';
+import { auditActor } from '../../system-actor.js';
 
 export function rowsOf<T>(result: unknown): T[] {
   return (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
@@ -36,14 +37,17 @@ export async function auditJob(
 ): Promise<void> {
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
-    actorUserId: ctx.userId,
+    actorUserId: auditActor(ctx.userId),
     commandId: ctx.commandId,
     occurredAt: ctx.now,
     action,
     objectType,
     objectId,
     before,
-    after,
+    after:
+      ctx.orgAdjustmentId && after && typeof after === 'object'
+        ? { ...after, trigger: `org-adjustment:${ctx.orgAdjustmentId}` }
+        : after,
     ...(scope ? { scope } : {}),
   });
 }

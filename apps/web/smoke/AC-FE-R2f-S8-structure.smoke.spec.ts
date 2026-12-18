@@ -166,7 +166,7 @@ test('AC-FE-R2f-07 两入口使用已运行条件下载两种模式，任职表�
   }
 
   await main(page).getByRole('link', { name: position, exact: true }).click();
-  await expect(download(page)).toHaveCount(0);
+  await expect(actionButton(main(page), '下载')).toBeVisible();
   await expect(main(page).locator('thead th')).toHaveText([
     '一级组织',
     '合计',

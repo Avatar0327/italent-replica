@@ -90,9 +90,12 @@ export function invalid(field: string, message: string): AppError {
   return new AppError('VALIDATION_FAILED', message, { field });
 }
 
+export const unavailableJobReference = (field: string) =>
+  invalid(field, '引用对象不存在、未生效、已停用或不在当前租户');
+
 export async function requiredJob(tx: Tx, tenantId: string, kind: JobKind, id: string, asOf: string) {
   const record = await loadJobObject(tx, tenantId, kind, id, asOf);
-  if (!record?.enabled) throw invalid(kind, '引用对象不存在、未生效、已停用或不在当前租户');
+  if (!record?.enabled) throw unavailableJobReference(kind);
   return record;
 }
 

@@ -24,6 +24,9 @@ export interface TestDbOptions {
   readonly migrateBefore?: string;
 }
 
+/** 咨询锁键：迁移持共享、页数计量持独占。咨询锁按库区分，两边都在 TEST_DATABASE_URL 指向的管理库上取。 */
+export const MIGRATION_QUIET_LOCK = 648_019;
+
 /** 创建一个全新的空库并跑完全部迁移（或按 migrateBefore 只跑前一部分）。每个测试文件调用一次，互不共享数据。 */
 export async function createTestDb(options: TestDbOptions = {}): Promise<DbHandle> {
   const url = process.env.TEST_DATABASE_URL;
@@ -73,6 +76,16 @@ async function createFreshPgDatabase(adminUrl: string): Promise<DbHandle> {
   const handle = createPgDb(url.toString(), { max: 5 });
   return {
     ...handle,
+    // 迁移是单事务，提交时一次灌满共享失效队列，正在读的别的连接会被整体重置缓存（F-648 r19）。迁移持共享锁，
+    // 页数计量持独占锁（MIGRATION_QUIET_LOCK），两者互斥；迁移之间仍并行。锁放在管理库，各测试文件共用。
+    async migrate(folder) {
+      await admin.unsafe(`SELECT pg_advisory_lock_shared(${MIGRATION_QUIET_LOCK})`);
+      try {
+        await handle.migrate(folder);
+      } finally {
+        await admin.unsafe(`SELECT pg_advisory_unlock_shared(${MIGRATION_QUIET_LOCK})`);
+      }
+    },
     async close() {
       await handle.close();
       await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);

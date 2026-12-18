@@ -18,7 +18,8 @@ it('AC-PER-F325 升级：保留旧档案版本，新列初始为空，升级后�
   const snapshot = () =>
     withTenant(handle.db, tenant.id, async (tx) =>
       rows(
-        await tx.execute(sql`SELECT to_jsonb(v) - 'daily_wage_standard' - 'custom_fields' AS body
+        await tx.execute(sql`SELECT
+        to_jsonb(v) - 'daily_wage_standard' - 'custom_fields' - 'native_region_level' AS body
         FROM personnel_employee_versions v WHERE employee_id=${employeeId}::uuid ORDER BY revision`),
       ),
     );
@@ -57,12 +58,15 @@ it('AC-PER-F325 升级：保留旧档案版本，新列初始为空，升级后�
       FROM personnel_employee_versions WHERE employee_id=${employeeId}::uuid ORDER BY revision`),
     );
     expect(old).toEqual([{ wage: null }, { wage: null }]);
-    // F-474-6c：旧版本升级后自定义字段列为 {}（NOT NULL DEFAULT），不改写旧行其他列。
-    const custom = rows(
-      await tx.execute(sql`SELECT custom_fields FROM personnel_employee_versions
-      WHERE employee_id=${employeeId}::uuid ORDER BY revision`),
+    // F-474-6c / F-605 §2：旧档案原值保留，新列各自按迁移定义初始化。
+    const defaults = rows(
+      await tx.execute(sql`SELECT custom_fields, native_region_code, native_region_level
+      FROM personnel_employee_versions WHERE employee_id=${employeeId}::uuid ORDER BY revision`),
     );
-    expect(custom).toEqual([{ custom_fields: {} }, { custom_fields: {} }]);
+    expect(defaults).toEqual([
+      { custom_fields: {}, native_region_code: null, native_region_level: 1 },
+      { custom_fields: {}, native_region_code: null, native_region_level: 1 },
+    ]);
     expect(await readEmployee(tx, context, employeeId)).toMatchObject({ dailyWageStandard: null, revision: 2 });
     expect(await appendEmployee(tx, context, employeeId, { dailyWageStandard: '123456789012.34' })).toBe(3);
     expect(await readEmployee(tx, context, employeeId)).toMatchObject({

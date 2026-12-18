@@ -10,6 +10,7 @@ import {
   sent,
   setupCreate,
 } from './intern-create-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 const profile = {
   backupMail: 'personal@example.com',
@@ -25,6 +26,35 @@ const profile = {
   major: '合成专业',
   graduateDate: '2026-06-30',
 };
+
+test('AC-HA-F605-05 两个未建档证件重新匹配时，不把 A 的省份写给 B', async ({ page }) => {
+  const state = await setupCreate(page, { regions: true });
+  const matched: string[] = [];
+  await page.route('**/employment/rehire-matches', (route) => {
+    matched.push(route.request().postDataJSON().idNumber);
+    return route.fulfill({ json: { matched: false } });
+  });
+  await routeProvinces(page);
+  await openCreate(page);
+  await fillCreate(page);
+  const id = editor(page).getByLabel('证件号码', { exact: true });
+  const match = editor(page).getByRole('button', { name: /校\s*验/ });
+  await id.fill('SYNTHETIC-ID-A');
+  await match.click();
+  await expect(editor(page).getByText('未匹配到离职 / 退休人员')).toBeVisible();
+  await chooseProvince(page, editor(page).getByRole('combobox', { name: '籍贯省份' }), '北京市');
+  await chooseProvince(page, editor(page).getByRole('combobox', { name: '工作地省份' }), '广东省');
+  await id.fill('SYNTHETIC-ID-B');
+  await match.click();
+  await expect(editor(page).getByText('未匹配到离职 / 退休人员')).toBeVisible();
+  await saveCreate(page).click();
+  await expect(editor(page)).toHaveCount(0);
+  expect(matched).toEqual(['SYNTHETIC-ID-A', 'SYNTHETIC-ID-B']);
+  expect(state.requests).toHaveLength(1);
+  expect(state.requests[0]!.body).toMatchObject({ profile: { idNumber: 'SYNTHETIC-ID-B' } });
+  expect(state.requests[0]!.body.profile).not.toHaveProperty('nativeRegionCode');
+  expect(state.requests[0]!.body.fields).not.toHaveProperty('placeRegionCode');
+});
 
 test('AC-FE-R2d4-profile-01 新增全资料同一命令写入，裁剪回执正常完成', async ({ page }) => {
   const state = await setupCreate(page);

@@ -1,3 +1,4 @@
+import { rejectPlaceRegionInput } from './fields.js';
 /**
  * 离职申请的发起方式与字段子集（R2-T03 §4B，DEC-283 预留）：hr / self（本人）/ manager（经理代发）。
  * self / manager 只能走子集（原因 personal / family、去向三选一、手写申请附件），HR 字段一律 400 而不是静默忽略；
@@ -142,6 +143,7 @@ export function assertBusinessInputSubset(
     readonly effectiveDate?: string;
   },
 ): void {
+  rejectPlaceRegionInput(input.fields);
   if (initiation === 'hr') return;
   const extra = [
     ...(Object.keys(input.fields ?? {}).length ? ['fields'] : []),

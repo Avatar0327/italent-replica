@@ -1,3 +1,4 @@
+// ITALENT#DEMO_STUB:self-service.ts
 import { messages as m } from '../self-service/pages/messages.js';
 
 /** DEC-456/470：本人完整人员子集与工作台卡片尚无本入口接口。示例与真实响应隔离，不能提交。 */

@@ -37,6 +37,19 @@ it('DEC-085 本人自助权限不依赖管理范围，不能代他人、改清�
   expect(
     (await request({ employeeId: s.employee.id, subset: 'education', values: { school: '自助大学' } })).status,
   ).toBe(201);
+  const requests = () =>
+    withTenant(db, s.tenant.id, (tx) =>
+      tx.execute(sql`SELECT id, revision FROM personnel_change_requests ORDER BY id`),
+    );
+  const beforeInjection = await requests();
+  const injected = await request({
+    employeeId: s.employee.id,
+    subset: 'education',
+    values: { school: '自助大学', nativeRegionCode: '110000' },
+  });
+  expect(injected.status).toBe(400);
+  expect(await injected.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+  expect(await requests()).toEqual(beforeInjection);
   expect((await request({ employeeId: other.id, subset: 'education', values: { school: '越权' } })).status).toBe(404);
   expect((await request({ employeeId: s.employee.id, subset: 'education', values: { degree: '清单外' } })).status).toBe(
     403,

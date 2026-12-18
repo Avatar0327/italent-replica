@@ -5,10 +5,11 @@
  * DEC-154：调动申请审批中不能再直接调动，同日在后的 B 用直接组织调整（其他直接业务仍按操作先后排序）。
  */
 import { runEmploymentActivations } from '@italent/api';
+import { MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { approvalWorld, type ApprovalWorld, type InstanceView } from './AC-APV-support.js';
-import { cmd } from './support/tenant-api.js';
+import { cmd, tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 const D = '2026-10-05';
@@ -124,22 +125,56 @@ describe('AC-EMP-15 审批中编辑申请：按申请落地时的真实插入位
   });
 
   it('反例：B 先保存、A 后提交时 A 排在当日最后、当天生效，改经理为 M 真实成环，仍拒绝且不写入', async () => {
-    const { w, x, m, e, editManager } = await scene('emp15-approval-edit-cycle');
+    const { w, head, x, m, e } = await scene('emp15-approval-edit-cycle');
     await direct(w, e.employeeId, D, { directManagerId: x.employeeId });
     const a = await w.application(e.employeeId, { directManagerId: null }, { effectiveDate: D });
     const view = await w.submit(a);
     await direct(w, m.employeeId, '2026-10-06', { directManagerId: e.employeeId });
 
-    const edited = await editManager(view, m.employeeId);
+    const real = tenantApi(w.db, { authorize: undefined, clock: w.clock });
+    const readEmployee = ({ employeeId }: { employeeId: string }) =>
+      real.request('GET', `/api/tenant/employment/employees/${employeeId}`, w.as(head.userId));
+    for (const person of [e, m]) expect(await w.json(await readEmployee(person))).toMatchObject({ name: person.name });
+    const edit = () =>
+      real.request('POST', `/api/tenant/approval/tasks/${current(view).id}/edit`, {
+        ...w.as(head.userId),
+        ifMatch: view.revision,
+        body: { fields: { directManagerId: m.employeeId } },
+      });
+    const expectUnchanged = async () => {
+      expect((await w.business(a.id)).fields).toMatchObject({ directManagerId: null });
+      expect(await w.detail(view.id)).toMatchObject({
+        status: 'running',
+        currentNodeKey: 'out_head',
+        revision: view.revision,
+      });
+    };
+    const edited = await edit();
     expect(edited.status, await edited.clone().text()).toBe(400);
-    expect(await edited.json()).toMatchObject({
-      error: { message: '存在以下循环汇报，请修改。员工E 的直线经理汇报线循环：员工E→下属M→员工E（自 2026-10-06 起）' },
+    const details = { reason: 'REPORTING_CYCLE', fields: { directManagerId: '直线经理会形成循环汇报' } };
+    expect(await edited.json()).toEqual({
+      error: {
+        code: 'VALIDATION_FAILED',
+        message: '存在以下循环汇报，请修改。员工E 的直线经理汇报线循环：员工E→下属M→员工E（自 2026-10-06 起）',
+        details: { ...details, from: '2026-10-06' },
+      },
     });
-    expect((await w.business(a.id)).fields).toMatchObject({ directManagerId: null });
-    expect(await w.detail(view.id)).toMatchObject({
-      status: 'running',
-      currentNodeKey: 'out_head',
-      revision: view.revision,
+    await expectUnchanged();
+
+    const object = MODULE_OBJECTS.employee.code;
+    const policy = `/api/tenant/permission/scope-policies/TenantBase/${object}/page/${object}.detail`;
+    await w.json(await w.request(w.hr.id, 'PUT', policy, { ifMatch: 0, body: { rules: [] } }));
+    expect((await readEmployee(m)).status).toBe(404);
+    const denied = await edit();
+    const text = await denied.text();
+    expect(denied.status, text).toBe(400);
+    for (const person of [e, m]) {
+      expect(text).not.toContain(person.name);
+      expect(text).not.toContain(person.employeeId);
+    }
+    expect(JSON.parse(text)).toEqual({
+      error: { code: 'VALIDATION_FAILED', message: '存在循环汇报，请修改直线经理', details },
     });
+    await expectUnchanged();
   });
 });

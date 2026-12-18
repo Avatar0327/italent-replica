@@ -1,13 +1,15 @@
 /**
- * R2-T01 §7.3 融入五视图。范围谓词（两个对象的数据范围）先于分页与计数；未发起以外的视图都从计划出发，
+ * R2-T01 §7.3 融入五视图。范围谓词（任职、融入和员工的数据范围）先于分页与计数；未发起以外的视图都从计划出发，
  * 员工只能经“周期 → 当前任职部门”判定可见，范围为空时一律无结果（fail-closed）。
  */
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
 import { ENTRY_LIKE_KINDS } from '../employment/employee-status.js';
+import { personnelHooks } from '../employment/personnel-hooks.js';
 import { rowsOf } from '../employment/record-store.js';
-import { currentRecordSql, planVisibleSql, type PlanScopes } from './integration-views-access.js';
-import { canOrderBy, viewAvailable, type Viewable } from './integration-views-fields.js';
+import { scopeSql, type ModuleScope } from '../permission/module-access.js';
+import { currentRecordSql, planVisibleSql, type PlanViewScopes } from './integration-views-access.js';
+import { canOrderBy, viewAvailable, type Viewable, type ViewRow } from './integration-views-fields.js';
 
 export const VIEW_NAMES = ['initiated', 'due-soon', 'overdue', 'tasks', 'not-started'] as const;
 export type ViewName = (typeof VIEW_NAMES)[number];
@@ -16,6 +18,7 @@ export const TASK_STATUSES = ['scheduled', 'open', 'completed', 'terminated'] as
 export interface ViewQuery {
   /** 租户业务日 YYYY-MM-DD；到期判断不使用数据库当前日期。 */
   readonly today: string;
+  readonly reminderScope?: ModuleScope | undefined;
   readonly stageKey?: string | undefined;
   readonly status?: (typeof TASK_STATUSES)[number] | undefined;
   readonly dueFrom?: string | undefined;
@@ -65,6 +68,24 @@ function taskFilters(query: ViewQuery): SQL[] {
   ];
 }
 
+/** 与计划详情一致：归档方案仍核当前和发起时的完整范围，空范围不披露。 */
+function reminderVisibleSql(scope?: ModuleScope) {
+  if (!scope) return sql`false`;
+  const frozen = sql`CASE WHEN jsonb_typeof(p.snapshot->'orgIds') = 'array'
+    THEN p.snapshot->'orgIds' ELSE '[]'::jsonb END`;
+  const current = sql`SELECT o.org_id FROM onboarding_integration_scope_orgs o
+    WHERE o.tenant_id = p.tenant_id AND o.scheme_id = p.scheme_id`;
+  const visible = scopeSql(scope, { org: sql`targets.org_id` });
+  return sql`EXISTS (SELECT 1 FROM onboarding_integration_schemes s
+    WHERE s.tenant_id = p.tenant_id AND s.id = p.scheme_id AND EXISTS (${current})
+      AND jsonb_array_length(${frozen}) BETWEEN 1 AND 50
+      AND NOT EXISTS (
+        SELECT 1 FROM (${current} UNION ALL
+          SELECT CASE WHEN audit_is_uuid(value) THEN value::uuid END FROM jsonb_array_elements_text(${frozen})
+        ) targets WHERE targets.org_id IS NULL OR NOT ${visible}
+      ))`;
+}
+
 function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Viewable): Source {
   const tenant = sql`c.tenant_id = ${tenantId}`;
   const today = sql`${query.today}::date`;
@@ -81,12 +102,13 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
         order: sql`p.started_at DESC, p.id`,
       };
     case 'due-soon':
-      // 窗口为截止前 N 天至当日（N = 冻结的有效提醒天数）；提醒关闭（0）只显示当日到期。
+      // F-087〔21〕：配置不可见时固定看租户今日和明日（F-585），列表与两处计数共用此窗口。
       return {
         select: TASK_SELECT,
         from: taskFrom(query.today),
         where: sql`${tenant} AND ${RUNNING} AND t.due_on >= ${today}
-          AND t.due_on <= ${today} + COALESCE(t.reminder_days, 0)`,
+          AND t.due_on <= ${today} + CASE WHEN ${reminderVisibleSql(query.reminderScope)}
+            THEN COALESCE(t.reminder_days, 0) ELSE 1 END`,
         order: taskOrder(viewable),
       };
     case 'overdue':
@@ -105,7 +127,8 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
       };
     case 'not-started':
       return {
-        select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn"`,
+        select: sql`c.id AS "cycleId", c.entry_date::text AS "startOn",
+          e.revision AS "employeeRevision"`,
         from: sql`FROM employment_cycles c ${currentRecordSql(query.today)}`,
         where: sql`${tenant} AND c.entry_date <= ${today} AND cur.effective AND ${CANDIDATE_STATUSES}
           AND cur.entry_status IS DISTINCT FROM 1 AND c.entry_type IN (${entryKinds()})
@@ -119,7 +142,7 @@ function source(tenantId: string, view: ViewName, query: ViewQuery, viewable: Vi
 export async function listIntegrationView(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
+  scopes: PlanViewScopes,
   view: ViewName,
   query: ViewQuery,
   page: { limit: number; offset: number },
@@ -127,9 +150,11 @@ export async function listIntegrationView(
 ) {
   const { select, from, where, order } = source(tenantId, view, query, viewable);
   const visible = planVisibleSql(scopes);
-  const items = rowsOf<Record<string, unknown>>(
-    await tx.execute(sql`SELECT ${select} ${from} WHERE ${where} AND ${visible}
-      ORDER BY ${order} LIMIT ${page.limit} OFFSET ${page.offset}`),
+  const name = personnelHooks.currentName(tenantId, sql`e.id`, sql`e.name`);
+  const items = rowsOf<ViewRow>(
+    await tx.execute(sql`SELECT ${select}, ${name} AS "employeeName", e.code AS "employeeCode" ${from}
+      JOIN employment_employees e ON e.tenant_id = c.tenant_id AND e.id = c.employee_id
+      WHERE ${where} AND ${visible} ORDER BY ${order} LIMIT ${page.limit} OFFSET ${page.offset}`),
   );
   return { items, total: await countView(tx, tenantId, scopes, view, query, viewable) };
 }
@@ -137,7 +162,7 @@ export async function listIntegrationView(
 async function countView(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
+  scopes: PlanViewScopes,
   view: ViewName,
   query: ViewQuery,
   viewable: Viewable,
@@ -154,14 +179,21 @@ async function countView(
 export async function countIntegrationViews(
   tx: Tx,
   tenantId: string,
-  scopes: PlanScopes,
-  query: ViewQuery,
+  scopes: PlanViewScopes,
+  today: string,
   viewable: Viewable,
+  resolveReminderScope: () => Promise<ModuleScope | undefined>,
 ) {
   const counts: Partial<Record<ViewName, number>> = {};
   for (const view of VIEW_NAMES) {
     if (!viewAvailable(view, viewable)) continue;
-    counts[view] = await countView(tx, tenantId, scopes, view, { today: query.today }, viewable);
+    // 已发起覆盖范围内所有有计划的周期。没有可见计划时无需查询设置权。
+    if (view === 'due-soon' && counts.initiated === 0) {
+      counts[view] = 0;
+      continue;
+    }
+    const query = view === 'due-soon' ? { today, reminderScope: await resolveReminderScope() } : { today };
+    counts[view] = await countView(tx, tenantId, scopes, view, query, viewable);
   }
   return counts;
 }

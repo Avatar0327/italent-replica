@@ -64,14 +64,22 @@ export interface HeadAccess {
   contractByUser?: Map<string, ModuleScope>;
   /** 编制对象的组织范围（带编调动按它判，F-039 编制写权）；缺省看全部。 */
   establishment?: ModuleScope;
+  /** 职位对象的组织范围（职位明细按它判可达，BE-11e-2）；缺省看全部。 */
+  position?: ModuleScope;
+  /** 编制详情页的数据范围（页面级策略，窄于实体级 `establishment`；E3 回执与详情同口径，BE-11e-2）；缺省同实体级。 */
+  establishmentDetail?: ModuleScope;
   deniedButtons: Set<string>;
   deniedFields: Set<string>;
+  /** 只对某个用户没有写权限的字段编码（F-648：同一单上并排比较“有写权 / 无写权”两个账号）。 */
+  deniedFieldsByUser: Map<string, Set<string>>;
   /** 看不到的字段编码（查看权）。 */
   hiddenFields: Set<string>;
   /** 只对某个用户看不到的字段编码（审批人盲审用例按人区分）。 */
   hiddenByUser: Map<string, Set<string>>;
   /** 没有申请单对象查看权（object.view）。 */
   viewDenied?: boolean;
+  /** 没有编制对象查看权（object.view）：编制详情 / 读取同款当前读授权。 */
+  establishmentViewDenied?: boolean;
 }
 
 const catalogFields = (objectCode: string) =>
@@ -93,14 +101,19 @@ export async function headWorld(db: Db, label: string) {
     employment: ALL,
     deniedButtons: new Set(),
     deniedFields: new Set(),
+    deniedFieldsByUser: new Map(),
     hiddenFields: new Set(),
     hiddenByUser: new Map(),
   };
   const decide = (req: AuthorizationRequest) => {
     if (req.action === 'object.button') return !access.deniedButtons.has(req.resource!.split('#')[1]!.split('@')[0]!);
     if (req.action === 'object.create' || req.action === 'object.update')
-      return !(req.fields ?? []).some((f) => access.deniedFields.has(f));
+      return !(req.fields ?? []).some(
+        (f) => access.deniedFields.has(f) || access.deniedFieldsByUser.get(req.userId)?.has(f),
+      );
     if (req.action === 'object.view' && req.resource === MAIN) return !access.viewDenied;
+    if (req.action === 'object.view' && req.resource === MODULE_OBJECTS.establishment.code)
+      return !access.establishmentViewDenied;
     return true;
   };
   const authorize: Authorizer = decide;
@@ -109,7 +122,9 @@ export async function headWorld(db: Db, label: string) {
       if (q.objectCode === MAIN) return access.main;
       if (q.objectCode === ORG) return access.org;
       if (q.objectCode === CONTRACT_OBJECT) return access.contractByUser?.get(q.userId) ?? access.contract ?? ALL;
-      if (q.objectCode === MODULE_OBJECTS.establishment.code) return access.establishment ?? ALL;
+      if (q.objectCode === MODULE_OBJECTS.establishment.code)
+        return (q.pageCode?.endsWith('.detail') && access.establishmentDetail) || (access.establishment ?? ALL);
+      if (q.objectCode === MODULE_OBJECTS.jobPosition.code) return access.position ?? ALL;
       return q.objectCode === EMPLOYMENT_OBJECT ? access.employment : ALL;
     },
     authorize: async (req) => decide(req),

@@ -195,7 +195,7 @@ export const xi = {
   errorFileName: '下载导入错误报告.xlsx',
   entry: '导入历史离职人员',
   pick: '选择 Excel 文件',
-  hint: '首行为列名，必填列以「*」标识；每次最多导入 1000 行。',
+  hint: '首行为列名，必填列以「*」标识；每次最多导入 1000 行。AA 工作地省份编码、AB 籍贯省份编码可留空，填报时请使用六位省级编码文本。',
   template: '下载模板',
   templateName: '历史离职人员导入模板.xlsx',
   submit: '保存',
@@ -212,6 +212,9 @@ export const xi = {
     duplicate: (label: string) => `列名重复：${label}`,
     tooLarge: '文件过大，请分批导入',
     invalid: '文件内容不符合导入要求，请检查后重试',
+    provinceFile: '请修正省份编码后重新选择文件',
+    provinceCell: (row: number, column: string, label: string) =>
+      `第 ${row} 行 ${column}「${label}」须填写六位编码文本或留空，请将数值或公式转换为文本。`,
     download: '模板下载失败，请重试',
   },
 };

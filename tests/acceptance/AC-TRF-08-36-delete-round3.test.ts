@@ -178,7 +178,7 @@ describe('第三轮 3：循环汇报拒绝不暴露操作人看不到的人员',
     return { ...w, yi };
   }
 
-  it('只管 A、B 且无经理字段权限：仍拒绝删除，提示不含乙的姓名、ID 与成环日期；看全部且有经理字段时给出完整路径', async () => {
+  it('只管 A、B 且无经理字段权限：仍拒绝删除，提示不含乙的姓名、ID 与成环日期；看全部且有经理和姓名字段权时给出完整路径', async () => {
     const w = await cycleWorld('r3-cycle');
     const before = await w.timeline();
     const limited = w.operator([w.a.id, w.b.id]);
@@ -191,7 +191,7 @@ describe('第三轮 3：循环汇报拒绝不暴露操作人看不到的人员',
     expect(text).not.toContain('2026-09-15');
     expect(await w.timeline()).toEqual(before);
 
-    const full = w.operator([], [...RECORD_FIELDS, 'directManagerId'], { all: true });
+    const full = w.operator([], [...RECORD_FIELDS, 'directManagerId', 'name'], { all: true });
     const disclosed = await w.remove(full, w.toB.id);
     const fullText = await disclosed.text();
     expect(disclosed.status, fullText).toBe(400);

@@ -65,6 +65,7 @@ export const onboardingIntegrationTaskPool = pgTable(
     assessmentType: text('assessment_type').$type<AssessmentType>(),
     assessmentName: text('assessment_name'),
     formFields: jsonb('form_fields').$type<readonly IntegrationPoolFormField[]>(),
+    processApprovalType: text('process_approval_type'),
     revision: integer('revision').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -97,9 +98,12 @@ export const onboardingIntegrationTaskPool = pgTable(
       sql`(${t.category} = 'probation_assessment'
         AND ${t.assessmentType} IS NOT NULL AND ${t.assessmentType} IN (${assessmentsSql})
         AND ${t.assessmentName} IS NOT NULL AND char_length(btrim(${t.assessmentName})) BETWEEN 1 AND 100
-        AND ${t.formFields} IS NULL)
+        AND ${t.formFields} IS NULL AND ${t.processApprovalType} IS NULL)
         OR (${t.category} <> 'probation_assessment' AND ${t.assessmentType} IS NULL AND ${t.assessmentName} IS NULL
-        AND ${t.formFields} IS NOT NULL AND jsonb_typeof(${t.formFields}) = 'array')`,
+        AND ((${t.formFields} IS NOT NULL AND jsonb_typeof(${t.formFields}) = 'array'
+          AND ${t.processApprovalType} IS NULL)
+        OR (${t.formFields} IS NULL AND ${t.processApprovalType} IS NOT NULL
+          AND char_length(btrim(${t.processApprovalType})) > 0)))`,
     ),
   ],
 );

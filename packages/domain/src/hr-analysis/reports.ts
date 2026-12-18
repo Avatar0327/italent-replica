@@ -3,7 +3,15 @@
  * 12 张预置报表：员工名册分析 8 张（本文件定义其中 1.06 / 1.07 / 1.1.02 的专用列，其余沿用花名册列）、
  * 人事报表 3 张与员工花名册（沿用既有接口，目录只引用）。每列声明受哪个对象的哪个字段权约束，列表与导出共用。
  */
-import type { RosterColumn, RosterSource } from './roster.js';
+import {
+  EMPLOY_TYPE_LABELS,
+  ROSTER_COLUMNS,
+  ROSTER_EMPLOY_TYPES,
+  ROSTER_EMPLOYEE_STATUSES,
+  ROSTER_FIXED_COLUMNS,
+  type RosterColumn,
+  type RosterSource,
+} from './roster.js';
 
 export type ReportGroup = '员工名册分析' | '人事报表' | '员工花名册';
 /** 目录条目依赖的“人事分析”权限对象（MODULE_OBJECTS 的键）。 */
@@ -129,6 +137,142 @@ export const EMPLOYMENT_HISTORY_COLUMNS: readonly RosterColumn[] = [
 export const MOVEMENT_CATEGORIES = ['entry', 'regularization', 'transfer', 'leave'] as const;
 export type MovementCategory = (typeof MOVEMENT_CATEGORIES)[number];
 
+/** 名册固定报表与报表设计共用人员口径，F-548 §3.1。 */
+export const ROSTER_BASES: Readonly<
+  Record<
+    string,
+    {
+      readonly statuses: readonly number[];
+      readonly employTypes: readonly string[];
+    }
+  >
+> = {
+  '1.01': { statuses: ROSTER_EMPLOYEE_STATUSES, employTypes: ['internal'] },
+  '1.04': { statuses: ROSTER_EMPLOYEE_STATUSES, employTypes: ['intern'] },
+  '1.05': { statuses: ROSTER_EMPLOYEE_STATUSES, employTypes: ['external'] },
+  '1.08': { statuses: ROSTER_EMPLOYEE_STATUSES, employTypes: ROSTER_EMPLOY_TYPES },
+  '1.1.01': { statuses: [2, 3, 6, 8], employTypes: ['internal', 'intern', 'external'] },
+};
+
+/** 固定报表筛选和可保存筛选共用字段权来源，F-548 §3.2。 */
+export const REPORT_FILTER_GATES = {
+  name: ['person', 'name'],
+  email: ['person', 'email'],
+  workDateFrom: ['person', 'workDate'],
+  workDateTo: ['person', 'workDate'],
+  employeeStatus: ['person', 'employeeStatus'],
+  number: ['contract', 'number'],
+  category: ['record', 'kind'],
+} as const satisfies Readonly<Record<string, readonly [RosterSource, string]>>;
+
+type ReportDesignFilterKey = keyof typeof REPORT_FILTER_GATES;
+type ReportDesignFilter = {
+  readonly key: ReportDesignFilterKey;
+  readonly gate: (typeof REPORT_FILTER_GATES)[ReportDesignFilterKey];
+} & (
+  | { readonly operator: 'contains'; readonly minLength: 1; readonly maxLength: 200 }
+  | { readonly operator: 'gte' | 'lte' }
+  | { readonly operator: 'eq'; readonly options: readonly (string | number)[] }
+);
+
+const contains = (key: 'name' | 'email' | 'number'): ReportDesignFilter => ({
+  key,
+  gate: REPORT_FILTER_GATES[key],
+  operator: 'contains',
+  minLength: 1,
+  maxLength: 200,
+});
+const NAME_FILTER = contains('name');
+const rosterFilters = (statuses: readonly number[]): readonly ReportDesignFilter[] => [
+  NAME_FILTER,
+  contains('email'),
+  { key: 'workDateFrom', gate: REPORT_FILTER_GATES.workDateFrom, operator: 'gte' },
+  { key: 'workDateTo', gate: REPORT_FILTER_GATES.workDateTo, operator: 'lte' },
+  { key: 'employeeStatus', gate: REPORT_FILTER_GATES.employeeStatus, operator: 'eq', options: statuses },
+];
+
+const ON_DUTY_POPULATIONS = (
+  [
+    ['internal', '1.01'],
+    ['intern', '1.04'],
+    ['external', '1.05'],
+    ['internalAndIntern', '1.08'],
+  ] as const
+).map(([code, reportCode]) => ({ code, reportCode, base: ROSTER_BASES[reportCode]! }));
+const ROSTER_REPORT_COLUMNS = [...ROSTER_FIXED_COLUMNS, ...ROSTER_COLUMNS];
+const EDITABLE_AS_OF = { key: 'asOf', editable: true } as const;
+const BOUND_AS_OF = { key: 'asOf', editable: false } as const;
+
+type ReportDesignDataset = {
+  readonly name: string;
+  readonly columns: readonly RosterColumn[];
+  readonly requires: readonly RosterSource[];
+  readonly params: readonly { readonly key: 'asOf' | 'from' | 'to'; readonly editable: boolean }[];
+  readonly filters: readonly ReportDesignFilter[];
+} & (
+  | { readonly code: 'onDuty'; readonly populations: readonly (typeof ON_DUTY_POPULATIONS)[number][] }
+  | {
+      readonly code: 'allEmployees' | 'employmentHistory' | 'contractLedger' | 'movementDetail';
+      readonly reportCode: '1.1.01' | DedicatedReport;
+    }
+);
+
+/** F-548 §3：只开放这五个数据集；requires 只列共同准入链之外的对象。 */
+export const REPORT_DESIGN_DATASETS: readonly ReportDesignDataset[] = [
+  {
+    code: 'onDuty',
+    name: '在职人员',
+    columns: ROSTER_REPORT_COLUMNS,
+    requires: [],
+    params: [EDITABLE_AS_OF],
+    populations: ON_DUTY_POPULATIONS,
+    filters: rosterFilters(ROSTER_EMPLOYEE_STATUSES),
+  },
+  {
+    code: 'allEmployees',
+    name: '全部员工',
+    columns: ROSTER_REPORT_COLUMNS,
+    requires: ['record'],
+    params: [BOUND_AS_OF],
+    reportCode: '1.1.01',
+    filters: rosterFilters(ROSTER_BASES['1.1.01']!.statuses),
+  },
+  {
+    code: 'employmentHistory',
+    name: '员工任职信息',
+    columns: EMPLOYMENT_HISTORY_COLUMNS,
+    requires: ['record'],
+    params: [BOUND_AS_OF],
+    reportCode: '1.1.02',
+    filters: [NAME_FILTER],
+  },
+  {
+    code: 'contractLedger',
+    name: '合同台账',
+    columns: CONTRACT_LEDGER_COLUMNS,
+    requires: ['contract'],
+    params: [EDITABLE_AS_OF],
+    reportCode: '1.06',
+    filters: [NAME_FILTER, contains('number')],
+  },
+  {
+    code: 'movementDetail',
+    name: '异动人员明细',
+    columns: MOVEMENT_DETAIL_COLUMNS,
+    requires: ['record'],
+    params: [BOUND_AS_OF, { key: 'from', editable: true }, { key: 'to', editable: true }],
+    reportCode: '1.07',
+    filters: [
+      { key: 'category', gate: REPORT_FILTER_GATES.category, operator: 'eq', options: MOVEMENT_CATEGORIES },
+      NAME_FILTER,
+    ],
+  },
+];
+
+export function reportDesignDataset(code: string): ReportDesignDataset | undefined {
+  return REPORT_DESIGN_DATASETS.find((dataset) => dataset.code === code);
+}
+
 const CELL_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   category: { entry: '入职', regularization: '转正', transfer: '调动', leave: '离职' },
   operation: { create: '签订', renew: '续签' },
@@ -145,7 +289,7 @@ const CELL_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = 
     intern_regularization: '实习转正',
     part_time: '兼职',
   },
-  employType: { internal: '内部员工', intern: '实习生', external: '外部人员' },
+  employType: EMPLOY_TYPE_LABELS,
 };
 
 /** 报表导出单元格里的码值转中文（花名册类的列沿用 rosterCellText）。 */

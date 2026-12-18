@@ -72,6 +72,20 @@ describe('R1-T13 员工自助（真实授权器、无员工授权行）', () => 
     expect(applications.items.some((item) => item.businessId === draft.id)).toBe(false);
   });
 
+  it('AC-HA-F605-05 本人调动预览和正式提交仍拒绝省份字段', async () => {
+    const profile = async () => world.json<{ employee: { revision: number } }>(await request('/profile'));
+    const { revision } = (await profile()).employee;
+    const body = { ...input(), fields: { departmentId: department, placeRegionCode: '440000' } };
+    for (const path of ['/transfer/preview', '/transfer']) {
+      const denied = await request(path, 'POST', body, revision);
+      expect(denied.status).toBe(400);
+      expect(await denied.json()).toMatchObject({
+        error: { code: 'VALIDATION_FAILED', message: '当前表单不允许编辑此任职字段' },
+      });
+    }
+    expect((await profile()).employee.revision).toBe(revision);
+  });
+
   it('AC-TRF-01/39：同一 HR 表单按身份裁剪；日期与新部门必填，拒绝越权字段与直接调动', async () => {
     const preview = await world.json<{ form: { id: string; fieldModes: Record<string, string> }; fields: object }>(
       await request('/transfer/preview', 'POST', input()),

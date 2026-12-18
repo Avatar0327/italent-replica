@@ -20,11 +20,15 @@ import { CONTENT_KEYS, type OrgItem } from './items-store.js';
 import { projectHeadRows } from './queries.js';
 import {
   projectTransfer,
+  sameDayLinkageStatuses,
   TRANSFER_SECTION,
   transferSectionDisclosed,
   visibleContractCodes,
   visibleTransfers,
 } from './transfer-read.js';
+
+import { establishmentSectionShown, projectEstablishment, visibleEstablishments } from './establishment-read.js';
+import { positionSectionShown, projectPosition, visiblePositions } from './position-read.js';
 
 export const ORG_SECTION = 'org';
 
@@ -65,6 +69,22 @@ export async function readDetail(tx: Tx, tenantId: string, disclosure: Disclosur
     const { rows, hiddenRowCount } = await visibleTransfers(tx, tenantId, disclosure, source, visibleOrg);
     if (rows.length > 0) sections[TRANSFER_SECTION] = { count: rows.length, hiddenRowCount };
   }
+  if (positionSectionShown(disclosure)) {
+    const positions = visiblePositions(source, disclosure);
+    if (positions.length)
+      sections.position = {
+        count: positions.length,
+        hiddenRowCount: (source.positions?.length ?? 0) - positions.length,
+      };
+  }
+  if (establishmentSectionShown(disclosure.fields)) {
+    const rows = visibleEstablishments(source, disclosure);
+    if (rows.length)
+      sections.establishment = {
+        count: rows.length,
+        hiddenRowCount: (source.establishments?.length ?? 0) - rows.length,
+      };
+  }
   // 内容取 source（冻结时是办理时的头），并发元数据 revision 取当前业务现值：写请求带它做 If-Match（设计 §0.2）
   const { revision } = disclosure.view;
   return {
@@ -76,8 +96,38 @@ export async function readDetail(tx: Tx, tenantId: string, disclosure: Disclosur
   };
 }
 
-/** 明细（路由 14）：section 只接受 org / transfer；分区字段全不披露时与不存在同一 404。 */
+/** 明细（路由 14）：section 接受 org / transfer / position；分区字段全不披露时与不存在同一 404。 */
 export async function readItems(tx: Tx, tenantId: string, disclosure: Disclosure, section: string) {
+  if (section === 'position' && positionSectionShown(disclosure)) {
+    const source = await sourceOf(tx, tenantId, disclosure);
+    const rows = visiblePositions(source, disclosure);
+    return {
+      adjustmentId: source.head.id,
+      section,
+      hiddenRowCount: (source.positions?.length ?? 0) - rows.length,
+      items: rows.map((row) => ({
+        ...projectPosition(row, disclosure.fields),
+        executionResult: row.executionResult,
+        executionReason: row.executionReason,
+        executionMessage: row.executionMessage,
+      })),
+    };
+  }
+  if (section === 'establishment' && establishmentSectionShown(disclosure.fields)) {
+    const source = await sourceOf(tx, tenantId, disclosure);
+    const rows = visibleEstablishments(source, disclosure);
+    return {
+      adjustmentId: source.head.id,
+      section,
+      hiddenRowCount: (source.establishments?.length ?? 0) - rows.length,
+      items: rows.map((row) => ({
+        ...projectEstablishment(row, disclosure.fields),
+        executionResult: row.executionResult,
+        executionReason: row.executionReason,
+        executionMessage: row.executionMessage,
+      })),
+    };
+  }
   if (section === TRANSFER_SECTION && transferSectionDisclosed(disclosure)) {
     return readTransferItems(tx, tenantId, disclosure);
   }
@@ -106,8 +156,10 @@ async function readTransferItems(tx: Tx, tenantId: string, disclosure: Disclosur
   const context = {
     fields: disclosure.fields,
     contractCodes: await visibleContractCodes(tx, tenantId, disclosure, rows),
+    linkageStatuses: await sameDayLinkageStatuses(tx, tenantId, rows),
     names: new Map(Object.entries(source.names)),
     sources: new Map(Object.entries(source.transferSources ?? {})),
+    sameDayTransfers: new Set(source.sameDayTransfers),
     results: new Map((source.transferResults ?? []).map((row) => [row.id, row])),
   };
   const items = rows.map((row) => projectTransfer(row, context));

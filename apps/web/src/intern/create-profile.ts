@@ -1,4 +1,4 @@
-import { PERSONNEL_OBJECT, SUBSETS } from '@italent/domain';
+import { NATIVE_REGION_FIELD, PERSONNEL_OBJECT, PLACE_REGION_FIELD, SUBSETS } from '@italent/domain';
 import { ApiError } from '../foundation/client.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
 import { isBlank, type Values } from '../foundation/forms/values.js';
@@ -15,6 +15,7 @@ const ordinary = [
   'idType',
   'idNumber',
   'dailyWageStandard',
+  NATIVE_REGION_FIELD.code,
 ];
 const education: Record<string, string> = {
   educationLevel: 'educationLevel',
@@ -45,7 +46,7 @@ export function profileAccess(profile?: ObjectPermission, subset?: ObjectPermiss
 export function providedFields(values: Values, editable: readonly string[], touched: readonly string[]) {
   return editable.filter(
     (name) =>
-      !profileFields.includes(name) ||
+      (!profileFields.includes(name) && name !== PLACE_REGION_FIELD.code) ||
       (values[name] !== undefined && (name !== 'idType' || !isBlank(values.idNumber) || touched.includes(name))),
   );
 }

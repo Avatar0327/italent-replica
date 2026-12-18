@@ -52,20 +52,59 @@ export async function nextTransferSeq(tx: Tx, tenantId: string, adjustmentId: st
   return row!.seq + 1;
 }
 
-/** 基线任职记录里的部门（“变更前”）：行 ID → 部门 ID（无部门为 null）。 */
-export async function sourceDepartments(
-  tx: Tx,
-  tenantId: string,
-  rows: readonly TransferItem[],
-): Promise<Map<string, string | null>> {
-  if (!rows.length) return new Map();
-  const found = rowsOf<{ id: string; department_id: string | null }>(
-    await tx.execute(sql`SELECT t.id, r.department_id FROM org_adjustment_transfer_items t
-      JOIN employment_records r ON r.tenant_id = t.tenant_id AND r.employee_id = t.employee_id
-        AND r.id = t.base_record_id
-      WHERE t.tenant_id = ${tenantId} AND t.id = ANY(${`{${rows.map((row) => row.id).join(',')}}`}::uuid[])`),
+/**
+ * 同日就地改不另存变更前值：已执行行取本次快照前的部门，同日草稿取基线任职的最新快照。
+ * 跨日继续读基线记录。行范围和明细投影共用这份来源，避免重提或二次调整沿用最初入职部门。
+ */
+export const transferBaselineFrom = sql`FROM org_adjustment_transfer_items t
+  JOIN org_adjustments h ON h.tenant_id=t.tenant_id AND h.id=t.adjustment_id
+  JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.employee_id=t.employee_id AND r.id=t.base_record_id
+  LEFT JOIN LATERAL (
+    SELECT p.version_no, p.department_id FROM employment_payload_versions p
+    WHERE p.tenant_id=r.tenant_id AND p.business_id=r.id AND p.is_record_snapshot
+      AND (t.in_place_business_id IS NULL OR p.version_no < (
+        SELECT min(own.version_no) FROM employment_payload_versions own
+        WHERE own.tenant_id=r.tenant_id AND own.business_id=r.id AND own.is_record_snapshot
+          AND own.command_id='org-adjustment:' || t.adjustment_id::text || ':' || t.id::text))
+    ORDER BY p.version_no DESC LIMIT 1
+  ) prior ON r.kind IN ('hire','rehire','retire_rehire') AND r.start_date=h.effective_date`;
+
+export const transferBaselineDepartment = sql`CASE WHEN prior.version_no IS NULL
+  THEN r.department_id ELSE prior.department_id END`;
+
+interface TransferBaseline {
+  readonly id: string;
+  readonly departmentId: string | null;
+  readonly sameDay: boolean;
+}
+
+export async function transferBaselines(tx: Tx, tenantId: string, rows: readonly TransferItem[]) {
+  if (!rows.length) return [];
+  return rowsOf<TransferBaseline>(
+    await tx.execute(sql`SELECT t.id, ${transferBaselineDepartment} AS "departmentId",
+      (r.kind IN ('hire','rehire','retire_rehire') AND r.start_date=h.effective_date) AS "sameDay"
+      ${transferBaselineFrom}
+      WHERE t.tenant_id=${tenantId} AND t.id=ANY(${`{${rows.map((row) => row.id).join(',')}}`}::uuid[])`),
   );
-  return new Map(found.map((row) => [row.id, row.department_id]));
+}
+
+/**
+ * 走“同日入职就地改”分支的行（基线任职是生效日 `date` 当天的入职类业务）：执行器原地改入职业务、不写编制，
+ * 带编 E3 的写入计划不计这些行（第 3 轮 P2-8，与执行器 `isSameDayEntry` 同一判断）。
+ */
+export async function sameDayEntryIds(tx: Tx, tenantId: string, rowIds: readonly string[], date: string) {
+  if (!rowIds.length) return new Set<string>();
+  const rows = rowsOf<{ id: string }>(
+    await tx.execute(sql`SELECT t.id ${transferBaselineFrom}
+      WHERE t.tenant_id=${tenantId} AND t.id=ANY(${`{${rowIds.join(',')}}`}::uuid[])
+        AND r.kind IN ('hire','rehire','retire_rehire') AND r.start_date=${date}::date`),
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
+/** 基线任职部门（“变更前”）：行 ID → 部门 ID。 */
+export async function sourceDepartments(tx: Tx, tenantId: string, rows: readonly TransferItem[]) {
+  return new Map((await transferBaselines(tx, tenantId, rows)).map((row) => [row.id, row.departmentId]));
 }
 
 /** 明细审计：before / after 带申请单 ID，便于按单检索（行删除后仍可查）。 */

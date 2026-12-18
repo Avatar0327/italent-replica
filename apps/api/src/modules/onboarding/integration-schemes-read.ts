@@ -56,6 +56,17 @@ export async function listSchemes(
   );
 }
 
+/** 历史计划只核对方案存在且当前全部组织可见。归档不抹去发起时的配置，也不开放方案点查。 */
+export async function requirePlanSchemeScope(tx: Tx, tenantId: string, scope: ModuleScope, id: string) {
+  const rows = rowsOf<{ id: string }>(
+    await tx.execute(sql`
+      SELECT s.id FROM onboarding_integration_schemes s
+      WHERE s.tenant_id = ${tenantId} AND s.id = ${id}
+        AND EXISTS (SELECT 1 FROM ${schemeOrgs}) AND ${visible(scope)}`),
+  );
+  if (!rows.length) throw schemeMissing();
+}
+
 export async function readScheme(
   tx: Tx,
   tenantId: string,
@@ -81,6 +92,12 @@ export async function readScheme(
   return scheme;
 }
 
+export class AmbiguousIntegrationScheme extends AppError {
+  constructor(readonly recipients: readonly string[]) {
+    super('CONFLICT', '同优先级有多个融入方案命中', { reason: 'INTEGRATION_SCHEME_AMBIGUOUS' });
+  }
+}
+
 /** R2-T01 §7.1。只接受可信任职事实；调用方负责员工及周期授权。 */
 export async function matchIntegrationScheme(tx: Tx, tenantId: string, facts: IntegrationMatchFacts) {
   const { orgId, ...conditions } = facts;
@@ -92,11 +109,12 @@ export async function matchIntegrationScheme(tx: Tx, tenantId: string, facts: In
         SELECT 1 FROM jsonb_each(s.conditions) c(key, options)
         WHERE NOT COALESCE(c.options ? (${JSON.stringify(conditions)}::jsonb ->> c.key), false)
       )
-    ORDER BY s.priority, s.id LIMIT 2`),
+    ORDER BY s.priority FETCH FIRST 1 ROW WITH TIES`),
   );
-  if (match[0] && match[1]?.priority === match[0].priority) {
-    throw new AppError('CONFLICT', '同优先级有多个融入方案命中', { reason: 'INTEGRATION_SCHEME_AMBIGUOUS' });
-  }
+  if (match.length > 1)
+    throw new AmbiguousIntegrationScheme([
+      ...new Set(match.flatMap((scheme) => (scheme.failureRecipientId ? [scheme.failureRecipientId] : []))),
+    ]);
   return match[0] ?? null;
 }
 

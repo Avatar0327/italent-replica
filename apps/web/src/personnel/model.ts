@@ -160,6 +160,7 @@ export const profileSections = [
       'householdCategory',
       'householdAddress',
       'registAddress',
+      'nativeRegionCode',
       'officePhone',
       'mobilePhone',
       'contactAddress',

@@ -72,8 +72,10 @@ it('AC-FE-R2f-02 真实概览的 23 码、三月入职六月离职及转正审�
   expect(board.indicators.find(({ code }) => code === 'probationExpiring30')?.value).toBe(1);
   const expiring = await json<DashboardDetail>(await get(detailUrl('probationExpiring30', board.asOf, 1)));
   const inProgress = await json<DashboardDetail>(await get(detailUrl('regularizationInProgress', board.asOf, 1)));
-  expect(expiring.items).toEqual([{ id: employee.id, employeeId: employee.id }]);
-  expect(inProgress.items).toEqual([{ id: regularize.id, employeeId: employee.id }]);
+  // 调用者为租户管理员，人员 / 组织名称字段权与范围俱全：按 AC-HA-F542-names 披露 employeeName / organizationName（DEC-961）。
+  const disclosed = { employeeName: `${prefix}Probation`, organizationId: w.from.id, organizationName: '调出部门' };
+  expect(expiring.items).toEqual([{ id: employee.id, employeeId: employee.id, ...disclosed }]);
+  expect(inProgress.items).toEqual([{ id: regularize.id, employeeId: employee.id, ...disclosed }]);
 }, 90_000);
 
 it('AC-FE-R2f-01/02/11 单授 B48 的真实快照、三项 Offer、空范围及跨租户拒绝', async () => {

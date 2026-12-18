@@ -23,6 +23,7 @@ import { applyPendingDraft, catalogType } from '../../transfer/draft-restore.js'
 import { useDraftRestore } from '../../transfer/useDraftRestore.js';
 import { transferCommands } from '../../transfer/commands.js';
 import { commandId } from '../../foundation/client.js';
+import { forgetProvince, province, provinceMode } from '../../transfer/province.js';
 import type {
   EmployeeChoice,
   FieldValue,
@@ -163,7 +164,7 @@ export function keptForm(model: TransferFormModel): TransferFormModel {
   return { ...kept, fields: {}, customFields: {}, preview: null };
 }
 const blankForm = (model: TransferFormModel): TransferFormModel => ({
-  ...model,
+  ...forgetProvince(model),
   withEstablishment: false,
   fields: {},
   customFields: {},
@@ -183,7 +184,7 @@ function selectField(setModel: SetModel, setError: SetText) {
       field === 'reasonCode'
         ? { ...current, reasonCode: value }
         : {
-            ...current,
+            ...forgetProvince(current),
             [field]: value,
             ...selectedType(current, field, value),
             reasonCode: field === 'transferTypeCode' ? '' : current.reasonCode,
@@ -406,7 +407,9 @@ function usePreview(
   setNotice: SetText,
   adapter?: TransferFormAdapter,
 ) {
-  const input = JSON.stringify(previewInput(model));
+  const request = previewInput(model);
+  const sentProvince = Object.hasOwn(request.fields, province);
+  const input = JSON.stringify(request);
   useEffect(() => {
     if (saved || !model.employeeId || !model.effectiveDate || !model.transferTypeCode) {
       setBusy(false);
@@ -419,14 +422,26 @@ function usePreview(
         .then((result) => {
           if (controller.signal.aborted) return;
           // F-153：带出的暂存字段等对应预览到达后，按当前字段权限回填（DEC-511）。
-          setModel((current) => applyPendingDraft({ ...current, ...result }));
+          setModel((current) => {
+            const next = { ...current, ...result };
+            if (provinceMode(next) !== 'editable') return applyPendingDraft(forgetProvince(next));
+            return applyPendingDraft({
+              ...next,
+              provinceBaseline: sentProvince ? current.provinceBaseline : result.preview?.fields[province],
+            });
+          });
           setNotice(result.unavailable ? text.referencesUnavailable : '');
           setError('');
         })
         .catch((cause: unknown) => {
           if (!controller.signal.aborted) {
             setError(requestError(cause));
-            setModel((current) => ({ ...current, preview: null }));
+            setModel((current) => ({
+              ...(cause instanceof TransferApiError && [403, 404].includes(cause.status)
+                ? forgetProvince(current)
+                : current),
+              preview: null,
+            }));
           }
         })
         .finally(() => {
@@ -438,7 +453,7 @@ function usePreview(
       controller.abort();
     };
     // input covers the scalar selection and explicit edits; returned defaults never trigger another request.
-  }, [tenantId, model.employeeId, input, saved, reload, setModel, setBusy, setError, setNotice, adapter]);
+  }, [tenantId, model.employeeId, input, sentProvince, saved, reload, setModel, setBusy, setError, setNotice, adapter]);
 }
 
 function referenceQuery(
@@ -474,6 +489,7 @@ function editField(setModel: SetModel) {
     const key = source === 'preset' ? 'fields' : 'customFields';
     setModel((current) => {
       const values = { ...current[key], [code]: value };
+      if (code === province && source === 'preset' && provinceMode(current) !== 'editable') return current;
       if (source === 'preset' && code === 'postId') delete values.sequenceId;
       if (current.initiator === 'employee' && source === 'preset' && code === 'departmentId')
         delete values.directManagerId;

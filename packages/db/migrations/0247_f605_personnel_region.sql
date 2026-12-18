@@ -1,0 +1,4 @@
+ALTER TABLE "personnel_employee_versions" ADD COLUMN "native_region_code" text;--> statement-breakpoint
+ALTER TABLE "personnel_employee_versions" ADD COLUMN "native_region_level" smallint DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "personnel_employee_versions" ADD CONSTRAINT "personnel_employee_versions_native_region_fk" FOREIGN KEY ("native_region_code","native_region_level") REFERENCES "public"."admin_regions"("code","level") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "personnel_employee_versions" ADD CONSTRAINT "personnel_employee_versions_native_region_level" CHECK ("personnel_employee_versions"."native_region_level" = 1);

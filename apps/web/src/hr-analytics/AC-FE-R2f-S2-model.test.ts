@@ -3,39 +3,32 @@ import { expect, it } from 'vitest';
 import { structureCards, structureDetailUrl, structureOrgUrl, structureOverviewUrl } from './structure-model.js';
 
 const asOf = '2026-10-01';
-const filters = { asOf, institutionId: 'ZZ_FER2F_inst', departmentId: 'ZZ_FER2F_dept' };
 const params = (path: string) => Object.fromEntries(new URL(path, 'https://example.com').searchParams);
 
-it('AC-FE-R2f-03 两个包含下级分别默认 true，准确传 false，空组织省略开关', () => {
-  expect(params(structureOverviewUrl(filters))).toEqual({
+it('AC-FE-R2f-03 两个包含下级独立传递，A、D、E 共用已应用条件', () => {
+  const conditions = JSON.stringify([
+    { field: 'institutionId', op: 'eq', values: ['10000000-0000-4000-8000-000000000001'], includeChildren: true },
+    { field: 'departmentId', op: 'ne', values: ['10000000-0000-4000-8000-000000000002'], includeChildren: false },
+    { field: 'employmentForm', op: 'eq', values: ['zz_full_time'] },
+    { field: 'employmentType', op: 'eq', values: ['合成人员 & 类别'] },
+  ]);
+  const filters = { asOf, conditions };
+  const points = [{ source: '6.14', sourceLabel: '性别结构', group: '男', label: '男' }];
+  const linkage = JSON.stringify([{ source: '6.14', points: [{ group: '男' }] }]);
+  expect(params(structureOverviewUrl(filters, points))).toEqual({ ...filters, linkage });
+  expect(params(structureDetailUrl('6.14', filters, 2, '空/ & +', points))).toEqual({
     ...filters,
-    institutionIncludeChildren: 'true',
-    departmentIncludeChildren: 'true',
-  });
-  expect(
-    params(
-      structureOverviewUrl({
-        ...filters,
-        institutionIncludeChildren: 'false',
-        departmentIncludeChildren: 'false',
-        ignored: 'ZZ_FER2F_unknown',
-      }),
-    ),
-  ).toEqual({ ...filters, institutionIncludeChildren: 'false', departmentIncludeChildren: 'false' });
-  expect(params(structureOverviewUrl({ asOf, institutionIncludeChildren: 'false' }))).toEqual({ asOf });
-});
-
-it('AC-FE-R2f-03 已应用条件原样传详细页，分组用回执的键，传人员类别名称与用工形式编码', () => {
-  const draft = { asOf, employmentForm: 'ZZ_FER2F_A+B/01', employmentType: 'ZZ_FER2F_类别 & 名称' };
-  expect(params(structureOverviewUrl(draft))).toEqual(draft);
-  expect(params(structureDetailUrl('6.14', draft, 2, '空/ & +'))).toEqual({
-    ...draft,
+    linkage,
     group: '空/ & +',
     page: '2',
     pageSize: '20',
   });
-  expect(params(structureDetailUrl('6.05', draft, 1, ''))).toHaveProperty('group', '');
-  expect(params(structureDetailUrl('6.02', draft, 1))).not.toHaveProperty('group');
+  expect(params(structureDetailUrl('6.14', filters, undefined, '空/ & +', points))).toEqual({
+    ...filters,
+    linkage,
+    group: '空/ & +',
+  });
+  expect(params(structureDetailUrl('6.02', { asOf }, 1))).not.toHaveProperty('group');
   expect(params(structureOrgUrl(asOf))).toEqual({ object: 'HrStructure', asOf });
 });
 

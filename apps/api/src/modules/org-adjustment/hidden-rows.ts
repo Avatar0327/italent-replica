@@ -2,6 +2,11 @@
  * 组织对象范围外的明细行（读接口“隐藏行”的同一判定）：整单校验信封要把这些行的问题折叠掉（F-339 ②）。
  * 判定本身在 disclosure.ts 的 `visibleItems`（目标 / 新上级 / 转移目标逐个在组织范围，引用的行也须可见），这里只取它的补集。
  */
+import { loadAdjustment } from './service.js';
+import { establishmentOrganizations, loadEstablishments } from './establishment-items.js';
+import { establishmentSectionShown, visibleEstablishments } from './establishment-read.js';
+import { loadPositions, positionOrganizations } from './position-items.js';
+import { positionSectionShown, visiblePositions } from './position-read.js';
 import type { Tx } from '@italent/db';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -13,8 +18,15 @@ import {
 } from '../permission/module-access.js';
 import { AppError } from '../../errors.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
-import { loadOrgCreators, orgAdjustmentDisclosure, orgSectionDisclosed, visibleItems } from './disclosure.js';
+import {
+  loadOrgCreators,
+  orgAdjustmentDisclosure,
+  orgSectionDisclosed,
+  visibleItems,
+  type Disclosure,
+} from './disclosure.js';
 import { loadItems, type OrgItem } from './items-store.js';
+import { establishmentReadable } from './later-versions.js';
 import { transferSectionDisclosed, visibleTransfers } from './transfer-read.js';
 import { loadTransfers } from './transfer-items-store.js';
 
@@ -98,6 +110,12 @@ export async function hiddenTransferIds(
   return new Set(transfers.filter((row) => !shown.has(row.id)).map((row) => row.id));
 }
 
+/** 调动分区对本人是否披露，与读接口同一判定：分区字段全被遮蔽时整区不披露，连行数也不能回显（第 5 轮 P2-02）。 */
+export async function transferSectionShown(tx: Tx, deps: Deps, ctx: TenantContext): Promise<boolean> {
+  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
+  return transferSectionDisclosed({ fields });
+}
+
 /**
  * 错误信封里调动行的隐藏集合 = 读接口看不到的行 ∪（调动分区字段全被遮蔽时的全部行）（第 3 轮 P2-2）。
  * 读接口在分区字段全遮蔽时整个分区不披露，信封也不能带任何调动行 ID。写路径的“行不可达”判定仍用 `hiddenTransferIds`。
@@ -109,8 +127,7 @@ export async function hiddenTransferRows(
   adjustmentId: string,
   hiddenOrg: ReadonlySet<string>,
 ): Promise<ReadonlySet<string>> {
-  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
-  if (transferSectionDisclosed({ fields })) return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg);
+  if (await transferSectionShown(tx, deps, ctx)) return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg);
   return new Set((await loadTransfers(tx, ctx.tenantId, adjustmentId)).map((row) => row.id));
 }
 
@@ -119,18 +136,82 @@ export async function hiddenTransferRows(
  * 组织分区字段全被遮蔽时整区折叠（与读接口同一规则，第 5 轮同根因）；调动行的引用可见性仍只看组织范围（`org`），
  * 不随组织分区是否披露变化（detail.ts）。
  */
+async function hiddenPositions(
+  tx: Tx,
+  ctx: TenantContext,
+  view: { id: string; effectiveDate: string },
+  disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'>,
+) {
+  const positions = await loadPositions(tx, ctx.tenantId, view.id);
+  const items = await loadItems(tx, ctx.tenantId, view.id);
+  const positionOrgs = Object.fromEntries(
+    await Promise.all(
+      positions.map(async (row) => [row.id, await positionOrganizations(tx, row, view.effectiveDate, items)] as const),
+    ),
+  );
+  const visible = new Set(
+    positionSectionShown(disclosure)
+      ? visiblePositions({ positions, items, positionOrgs }, disclosure).map((row) => row.id)
+      : [],
+  );
+  return positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
+}
+
+/**
+ * 编制行除组织范围外还要过编制读授权：编制问题（基线变化、负数等）源自编制对象现状，读不到的不能借整单校验探测（DEC-1149 ⑦）。
+ * `detail` = 只按申请单明细可见性判（删组织行时的免写权级联例外，P2-5）：申请详情里看得见的引用照样拦，不因底层编制读权被撤就当隐藏。
+ */
+async function hiddenEstablishments(
+  tx: Tx,
+  deps: Deps,
+  ctx: TenantContext,
+  view: { id: string },
+  disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'>,
+  detail: boolean,
+) {
+  const establishments = await loadEstablishments(tx, ctx.tenantId, view.id);
+  const items = await loadItems(tx, ctx.tenantId, view.id);
+  const establishmentOrgs = Object.fromEntries(
+    await Promise.all(establishments.map(async (e) => [e.id, await establishmentOrganizations(tx, e, items)] as const)),
+  );
+  const orgIds = Object.values(establishmentOrgs).flat();
+  const readable = detail ? new Set(orgIds) : await establishmentReadable(tx, deps, ctx)(orgIds);
+  const visible = new Set(
+    establishmentSectionShown(disclosure.fields)
+      ? visibleEstablishments({ establishments, items, establishmentOrgs }, disclosure)
+          .filter((row) => establishmentOrgs[row.id]!.every((orgId) => readable.has(orgId)))
+          .map((row) => row.id)
+      : [],
+  );
+  return establishments.filter((row) => !visible.has(row.id)).map((row) => row.id);
+}
+
+/** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */
 export async function hiddenEnvelopeIds(
   tx: Tx,
   deps: Deps,
   ctx: TenantContext,
   adjustmentId: string,
+  detail = false,
 ): Promise<ReadonlySet<string>> {
   const org = await hiddenItemIds(tx, deps, ctx, adjustmentId);
   const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
   const orgRows = orgSectionDisclosed({ fields })
     ? org
     : new Set((await loadItems(tx, ctx.tenantId, adjustmentId)).map((item) => item.id));
-  return new Set([...orgRows, ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org))]);
+  const view = await loadAdjustment(tx, ctx.tenantId, adjustmentId);
+  const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
+  const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
+  const positions = view ? await hiddenPositions(tx, ctx, view, { fields, orgScope, orgCreators }) : [];
+  const establishments = view
+    ? await hiddenEstablishments(tx, deps, ctx, view, { fields, orgScope, orgCreators }, detail)
+    : [];
+  return new Set([
+    ...orgRows,
+    ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org)),
+    ...positions,
+    ...establishments,
+  ]);
 }
 
 /** 审批人回调信封的披露视图：折叠行集合 + 错误字段裁剪用的可见字段集（与读接口同一份 `disclosure.fields`）。 */
@@ -170,7 +251,12 @@ export async function envelopeViewForViewer(
     if (error instanceof AppError && error.code === 'NOT_FOUND') return null;
     throw error;
   });
-  if (!disclosure) return { hidden: new Set([...items, ...transfers].map((row) => row.id)), fields: new Set() };
+  if (!disclosure) {
+    const positions = await loadPositions(tx, ctx.tenantId, adjustmentId);
+    const establishments = await loadEstablishments(tx, ctx.tenantId, adjustmentId);
+    const all = [...items, ...transfers, ...positions, ...establishments];
+    return { hidden: new Set(all.map((row) => row.id)), fields: new Set() };
+  }
   const visibleOrg = new Set(visibleItems(disclosure, items).items.map((item) => item.id));
   const shownOrg = orgSectionDisclosed(disclosure) ? visibleOrg : new Set<string>();
   const shownTransfer = new Set(
@@ -182,5 +268,10 @@ export async function envelopeViewForViewer(
     ...items.filter((item) => !shownOrg.has(item.id)),
     ...transfers.filter((row) => !shownTransfer.has(row.id)),
   ];
-  return { hidden: new Set(hidden.map((row) => row.id)), fields: disclosure.fields };
+  const positions = await hiddenPositions(tx, ctx, disclosure.view, disclosure);
+  const establishments = await hiddenEstablishments(tx, deps, ctx, disclosure.view, disclosure, false);
+  return {
+    hidden: new Set([...hidden.map((row) => row.id), ...positions, ...establishments]),
+    fields: disclosure.fields,
+  };
 }

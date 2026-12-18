@@ -96,6 +96,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/attachments/carrier-read.ts#respondAttachment': [
     'packages/domain/src/attachments/filename.ts#attachmentDisposition',
   ],
+  'apps/api/src/modules/attachments/material-read.ts#materialTargetTag': ['#MATERIAL_BUSINESS_TYPE'],
   'apps/api/src/modules/attachments/routes.ts#route:DELETE /api/tenant/attachments/:id': [
     'apps/api/src/modules/attachments/access.ts#sameOrigin',
     '#ATTACHMENTS_BASE',

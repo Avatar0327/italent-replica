@@ -1,0 +1,100 @@
+# CI 按耗时均衡分片（F-716，DEC-1230③）
+
+> app_owner 跳过功能已由 DEC-1254 移至 F-719，本文件不含该功能。
+
+## 1. 按耗时均衡分片
+
+`scripts/ci/shard-plan.mjs` 取代 vitest 自带的 `--shard=K/N`（按路径哈希切，各片耗时悬殊，实测 25～42 分钟）：
+
+1. 全集取自 Vitest 自己的文件发现（`vitest list --filesOnly`，同一份 `vitest.config.ts`），不自写目录遍历；
+   `tests/ci-shard-plan.test.ts` 用 Vitest Node API 另取一份清单逐项比对，含 dist 目录、符号链接等易漏情形；
+2. 读 `test-durations.<kind>.json`（`pglite` 给 PGlite 组，`pg` 给 PostgreSQL 与 app_owner 两组共用）；
+3. LPT 装箱：按耗时从大到小，每个文件放进当前总耗时最小的一片，同耗时按路径排序，结果完全确定；
+4. 只输出第 K 片的清单（每行一个文件），ci.yml 把清单交给 vitest 作文件过滤参数。
+
+要点：
+
+- 登记表里没有的新文件按登记表**中位数**估计，不漏跑、不重跑；登记表里多出的已删除文件被忽略。
+- `kind=pg` 先剔除 `tests/acceptance/AC-360-F043-race-pg.test.ts`（由 `test-pg-race` 单独跑，带重试）；PGlite 组照旧包含。
+- 文件路径只允许 `[A-Za-z0-9_./@+-]`；vitest 的文件过滤是“小写后的路径包含该子串”，若某测试路径（大小写折叠后）是另一个
+  测试路径的子串或折叠后同名，脚本直接报错（宁可红灯，也不静默多跑），现状为 0 处。
+- 本地试跑：`node scripts/ci/shard-plan.mjs --kind pglite --shard 1 --of 8`（清单在 stdout，各片估计耗时在 stderr）。
+
+## 2. 刷新耗时 JSON
+
+耗时取自 CI 分片日志里 vitest 打印的逐文件行（`✓ <文件> (N tests) 1234ms`；整文件被跳过的记 100ms）。
+单片内多个文件并行，所以该耗时是“并发下的挂钟时间”，数值约为实际单片运行时长的 2.6 倍
+（2026-12-11 实测 `Duration` / 耗时之和 = 0.38～0.40，十八片一致），只用作相对权重。
+两份表现有的 `source` 取自 CI 运行 48751129743（PR claude/F-547-FE，Node 24）：PGlite 为 1–8 片，PG 为超级用户与 app_owner 各 1–5 片的平均。
+
+```bash
+# 取一次完整 CI 运行（队首 PR 或 main）各分片作业的日志；<job-id> 用 gh run view <run> --json jobs 查
+gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs > pglite-1.log     # PGlite 8 片各取一份
+gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs > pg-1.log         # PG 超级用户与 app_owner 两组，各取所选运行的全部分片
+node scripts/ci/refresh-durations.mjs --kind pglite --out scripts/ci/test-durations.pglite.json \
+  --source "CI 运行 <id> PGlite 1–8 片" pglite-*.log
+node scripts/ci/refresh-durations.mjs --kind pg --out scripts/ci/test-durations.pg.json \
+  --source "CI 运行 <id> PG <M> 片与 app_owner <N> 片的平均" pg-*.log app-*.log   # 填所选运行的实际片数
+```
+
+同一文件出现在多份日志里取平均。解析与写表的顺序固定为“先全部校验，最后才写”，任何一步不通过都以非 0 退出，旧 JSON 逐字节保留：
+
+- 凡形如逐文件结果行（时间戳 + `✓ / ❯ / ×` + `*.test.ts` + `(…)`）的行都必须带合法耗时：括号后整段只允许 `N ms`，可带
+  `N MB heap used` 后缀；`375ms/s`、`1.25s`、缺耗时一律报错，不会因“没匹配上”被丢掉；
+- 单行值、同一文件累加值、多份日志求和值、平均值都必须是非负安全整数，超界 / 舍入 / Infinity / NaN 都报错；
+- 每份日志只含 1 行 `Test Files … (N)` 汇总，且解析出的文件数等于 N，路径都在仓库测试目录内。
+
+耗时 JSON 不必精确：新增 / 变慢的文件按中位数或旧值估计，只会让某一片略忙，不影响正确性；建议在测试量增长约 10% 或某片明显变慢时刷新一次。
+
+## 3. 片数取舍（2026-12-11 实测 / 估计）
+
+日志取自运行 48751129743（Node 24）。按“估计耗时之和 × 0.38 + 约 1.5 分钟启动 / 安装开销”折算最慢一片：
+
+| 组 | 旧（哈希切） | 新（估计） |
+|---|---|---|
+| PGlite | 8 片，25～42 分钟 | 8 片，约 33 分钟 |
+| PostgreSQL / app_owner | 5 片，33～58 分钟（PG 2/5 近 5 次 36～58 分钟） | 5 片，约 39 分钟 |
+
+DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 片（约 33 分钟），但峰值并发作业数会增加（估计）：
+
+- 单个 Node 24 完整运行：PGlite 8 + PG 5 + app_owner 5 + race 1 + light 1 = 20 个同时就绪（估计）；若 PG / app_owner 改 6 片则为 22。
+  实测仓库可用并发约 20～22，与别的运行重叠时 6+6 已见作业排队（light checks 排约 3.5 分钟，分片排 22～80 秒），所以不采用；5 片峰值 20，实测不排队。
+- 每周定时和默认手动触发同时跑 Node 22 与 24（估计）：PGlite 16 + PG 5 + app_owner 5 + race 1 + light 2 = 29 个同时就绪，上述 20 对 22 的比较不适用于这两类运行。
+
+## 4. PG16 app_owner 增至 7 片（F-743，DEC-1371，2026-12-17）
+
+完整 CI 只将 app_owner 从 5 片增至 7 片，PG 超级用户仍为 5 片，PGlite 仍为 8 片，三组超时均为 60 分钟。
+#985 的 app_owner 3/5 在慢 runner 上首次跑完测试已用 3565 秒，6 秒后作业被取消。
+单个 Node 24 完整运行中测试分片、race 与 light 的同时就绪数预计由 20 增至 22（沿用 DEC-1250 口径；计入同样只依赖 changes 的 audit-prod 则为 21→23）。DEC-1250 记录的 6+6 方案同口径为 22，
+当时分片排队 22～80 秒，light checks 排队约 3.5 分钟。本次接受类似的排队风险，给慢分片留出收尾时间。
+
+对 2424 个 PG 测试文件逐片运行 `node scripts/ci/shard-plan.mjs --kind pg --shard i --of N`，取标准错误首行。
+最重片估计是文件耗时之和，仅用于按比例折算实际运行时间。
+
+| 片数 N | 最重片估计 | 相对 5 片 |
+|---|---:|---:|
+| 5 | 6245 秒 | 100% |
+| 6 | 5204 秒 | 83% |
+| 7 | 4460 秒 | 71% |
+
+按 4460 / 6245 折算，慢 runner 从 3565 秒降至约 2550 秒（约 42 分钟），正常 runner 从 2300 秒降至约 1640 秒。
+各片实际用时以合并队列的完整 CI 为准。
+
+## 5. PG16 超级用户增至 7 片（F-746，DEC-1371 延伸、DEC-1375，2026-12-18）
+
+超级用户分 5 片时，已有 4 个分片用时超过 50 分钟，最慢一片距 60 分钟上限仅剩 3 分钟。
+
+| PR | CI 运行 | 超级用户分片用时 |
+|---|---|---|
+| #987 | 50095069661 | 1/5 用时 54 分钟 |
+| #988 | 50192485262 | 4/5 用时 57 分钟 |
+| #987 | 50202295179 | 3/5 用时 56 分钟，4/5 用时 52 分钟 |
+
+在运行 50202295179 中，app_owner 分为 7 片后每片用时 26～29 分钟。超级用户也从 5 片增至 7 片，保留 60 分钟上限。
+按第 4 节口径，单次 Node 24 完整运行的同时就绪作业从 22 个增至 24 个。接受额外两个作业的启动开销和排队风险，
+给慢分片留出收尾时间。超级用户的实际用时以合并队列完整 CI 为准。
+
+要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M` 与 `shard-plan.mjs --of M` 三处；
+这三处一致性由 `tests/ci-shard-plan.test.ts` 的“工作流接线”核对。
+
+合并队列脚本把名称含 `shard` 的作业 ≥ 8 个且无一为 `skipped` 认作完整运行，PGlite 组始终保持 ≥ 8 片，作业名格式不变。

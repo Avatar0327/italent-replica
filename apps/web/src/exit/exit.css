@@ -56,3 +56,9 @@
 .exit-import {
   width: 100%;
 }
+
+.exit-import-issues {
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0;
+}

@@ -50,7 +50,8 @@ export const employeeAttributes = sql`e.code,COALESCE(v.name,e.name) AS employee
   ${sortRankColumns},person_rank.order_code,
   jl.level AS level_sort_number,jg.grade AS grade_sort_number,jp.display_order AS position_sort_number`;
 /** numeric 在 JSON 中默认成为数字；先转 text，确保列表与详情都不经 JS 浮点数。 */
-export const employeeProfile = sql`to_jsonb(v)||jsonb_build_object('daily_wage_standard',v.daily_wage_standard::text)`;
+export const employeeProfile = sql`(to_jsonb(v)-'native_region_level')
+  ||jsonb_build_object('daily_wage_standard',v.daily_wage_standard::text)`;
 export function employeeDto(row: Row, ctx: PersonnelContext): Row {
   const profile = (row.profile ?? {}) as Row;
   const dto = camel(profile);

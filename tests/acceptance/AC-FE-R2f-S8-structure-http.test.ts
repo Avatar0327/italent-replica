@@ -9,11 +9,13 @@ import {
   withTenant,
   type Db,
 } from '@italent/db';
+import { MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, expect, it } from 'vitest';
 import { initialFilters, reportOf, reportUrl } from '../../apps/web/src/hr-reports/model.js';
 import { structureWorld, TODAY, type Report } from './AC-HA-13a-support.js';
 import { downloadXlsx, expectModesEqual } from './AC-HA-F482-support.js';
+import { BASE, setObjectPermission } from './AC-PRM-support.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 import { uniqueSuffix } from './support/unique.js';
 import { formulaCells, valueAt } from './support/xlsx-read.js';
@@ -27,7 +29,7 @@ const candidatePath = `/api/tenant/analytics/organization-candidates?object=${ob
 
 async function grantView(db: Db, tenantId: string, userId: string) {
   await grantMembership(db, { tenantId, userId, expectedRevision: 0 }, cmd());
-  await withTenant(db, tenantId, async (tx) => {
+  return withTenant(db, tenantId, async (tx) => {
     const [profile] = await tx
       .insert(permissionProfiles)
       .values({ tenantId, code: object, name: prefix + object })
@@ -43,6 +45,7 @@ async function grantView(db: Db, tenantId: string, userId: string) {
       canDelete: false,
     });
     await tx.insert(permissionGrants).values({ tenantId, profileId, userId });
+    return { id: profileId, code: profile!.code, revision: profile!.revision };
   });
 }
 
@@ -78,11 +81,42 @@ async function fixture() {
     { email: `zz_fer2f_${uniqueSuffix()}@example.com`, displayName: prefix + 'VIEWER' },
     cmd(),
   );
-  await grantView(db, world.tenantId, viewer.id);
+  const profile = await grantView(db, world.tenantId, viewer.id);
   await grantView(db, other.tenantId, viewer.id);
-  await bootstrapTenantAdmin(db, { tenantId: world.tenantId, userId: world.who.user }, cmd());
+  const adminRecord = await bootstrapTenantAdmin(db, { tenantId: world.tenantId, userId: world.who.user }, cmd());
   const client = api(db);
-  const scope = await client.request('PUT', `/api/tenant/permission/scopes/${viewer.id}/TenantBase`, {
+  const sourceObject = MODULE_OBJECTS.employmentRecord.code;
+  const permission = {
+    db,
+    tenant: world.session.tenant,
+    admin: world.session.user,
+    adminRecord,
+    api: client,
+    asAdmin: world.who,
+  };
+  const source = await setObjectPermission(
+    permission,
+    profile,
+    {
+      dataOperations: { create: false, update: false, delete: false },
+      fields: ['employmentSource', 'employmentType'].map((fieldCode) => ({ fieldCode, view: true, edit: false })),
+      buttons: [],
+    },
+    sourceObject,
+  );
+  expect(source.status, await source.clone().text()).toBe(200);
+
+  const sourcePolicy = await client.request(
+    'PUT',
+    `${BASE}/scope-policies/TenantBase/${sourceObject}/page/${sourceObject}.list`,
+    {
+      ...world.who,
+      ifMatch: 0,
+      body: { rules: [{ dimension: 'management' }] },
+    },
+  );
+  expect(sourcePolicy.status, await sourcePolicy.clone().text()).toBe(200);
+  const scope = await client.request('PUT', `${BASE}/scopes/${viewer.id}/TenantBase`, {
     ...world.who,
     ifMatch: 0,
     body: { kind: 'org_range', orgRanges: [{ orgId: parent.id, includeDescendants: true }] },
@@ -90,7 +124,7 @@ async function fixture() {
   expect(scope.status, await scope.clone().text()).toBe(200);
   const get = (path: string, tenant = world.tenantId, user = viewer.id) =>
     client.request('GET', path, { tenant, user });
-  return { get, world, other, parent, child, outside, foreign, sequence };
+  return { get, world, other, parent, child, outside, foreign, sequence, category, unused };
 }
 
 let x: Awaited<ReturnType<typeof fixture>>;
@@ -120,16 +154,24 @@ it('AC-FE-R2f-07 B53 请求走真实 HTTP，动态维度与含下级切换，素
     expect.arrayContaining([
       'employType:internal:ratio',
       `source:${prefix}SOURCE`,
-      `category:${prefix}CATEGORY`,
+      `category:${x.category.id}`,
+      `category:${x.unused.id}`,
       `sequence:${x.sequence.id}`,
     ]),
   );
-  expect(keys).not.toContain(`category:${prefix}UNUSED`);
+  // §6.2：范围内有候选，可用字典全展开。UNUSED 只被范围外员工引用，列仍出现，计数为 0。
+  expect(initial.summary.cells).toMatchObject({
+    [`source:${prefix}SOURCE`]: 1,
+    [`category:${x.category.id}`]: 1,
+    [`category:${x.unused.id}`]: 0,
+  });
   expect((await read({ departmentIncludeChildren: 'false' })).summary.cells.total).toBe(0);
   expect((await read({ asOf: historical, employType: 'all' })).summary.cells.total).toBe(1);
   const both = await read({ employType: 'all' });
   expect(both.summary.cells).toMatchObject({ total: 2, 'employType:intern:ratio': 0.5 });
-  expect((await x.get(`${position!.endpoint}/export?mode=data`)).status).toBe(404);
+  const invalidMode = await x.get(`${position!.endpoint}/export?mode=data`);
+  expect(invalidMode.status).toBe(400);
+  expect(await invalidMode.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
 
   const quality = reportOf('quality')!;
   const applied = { ...filters, asOf: historical, employType: 'all' };

@@ -118,6 +118,9 @@ function listed(view: InternViewKey, visible: readonly string[]) {
 export interface Options {
   buttons?: string[];
   viewableFields?: string[];
+  extraFields?: string[];
+  extraEditableFields?: string[];
+  readOnlyFields?: string[];
 }
 /**
  * 可变的“服务端状态”：用例在写接口里改它，写后回读（员工 / 申请单 revision、列表）按它返回。
@@ -133,6 +136,10 @@ export interface Server {
   /** 受控交错：任职记录应答后调用（模拟另一位 HR 随即改了任职）。 */
   afterRecords?: () => void;
 }
+const editable = (options: Options) =>
+  [...(options.viewableFields ?? viewable), ...(options.extraEditableFields ?? options.extraFields ?? [])].filter(
+    (field) => !options.readOnlyFields?.includes(field),
+  );
 /** 列表请求按 view 返回对应视图的一行；读回 query 便于断言。 */
 export async function setup(page: Page, options: Options = {}) {
   const queries: URLSearchParams[] = [];
@@ -157,8 +164,8 @@ export async function setup(page: Page, options: Options = {}) {
       json: {
         objectCode: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!),
         dataOperations: { read: true, create: true, update: true },
-        viewableFields: options.viewableFields ?? viewable,
-        editableFields: options.viewableFields ?? viewable,
+        viewableFields: [...(options.viewableFields ?? viewable), ...(options.extraFields ?? [])],
+        editableFields: editable(options),
         buttons: (options.buttons ?? allButtons).map((buttonCode) => ({ buttonCode, level: 'detail' })),
       },
     }),

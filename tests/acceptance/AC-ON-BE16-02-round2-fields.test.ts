@@ -71,10 +71,11 @@ describe('AC-ON-BE16-02 第 2 轮 P2-3 计划详情的快照、任务、历史�
   it('受限角色只看名称与状态：业务字段按字段权裁剪，固定结构键保留，快照与任务同口径', async () => {
     const api = restricted(w, { employment: [w.orgA], plan: [w.orgA], fields: ['name', 'status'] });
     const body = await w.json(await w.get(`/plans/${planId}`, api));
-    // 只留形状键与有字段权的业务键；阶段 / 任务标识走 id、阶段名走 name，提醒、分类、来源等无授权口径的值省略。
+    // 快照阶段 id 与任务 stageKey 是同一阶段键，均随 name 返回；任务自身的 id 仍按 id 裁剪。
     expect(Object.keys(body).sort()).toEqual(['attempt', 'history', 'name', 'snapshot', 'status', 'tasks']);
     expect(Object.keys(body.snapshot).sort()).toEqual(['name', 'stages']);
-    expect(Object.keys(body.snapshot.stages[0]).sort()).toEqual(['name', 'tasks']);
+    expect(Object.keys(body.snapshot.stages[0]).sort()).toEqual(['id', 'name', 'tasks']);
+    expect(body.snapshot.stages[0].id).toBe(body.tasks[0].stageKey);
     expect(Object.keys(body.snapshot.stages[0].tasks[0])).toEqual([]);
     expect(Object.keys(body.tasks[0]).sort()).toEqual(['name', 'stageKey', 'stageName', 'status']);
     expect(Object.keys(body.history[0]).sort()).toEqual(['attempt', 'status']);

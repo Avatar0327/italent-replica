@@ -103,10 +103,13 @@ export async function listEmployees(
   return data.map((row) => {
     const { department_id: departmentId, ...rest } = row;
     const organization = organizations.get(departmentId as string);
-    return employeeDto(
+    const employee = employeeDto(
       { ...rest, org_code: organization?.code ?? null, org_full_name: organization?.fullName ?? null },
       ctx,
     );
+    // F-605 §4：人员列表维持原列集，籍贯省份只在档案详情、历史和受控回执投影。
+    delete employee.nativeRegionCode;
+    return employee;
   });
 }
 export function subsetDto(row: Row, kind: SubsetKind) {

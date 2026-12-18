@@ -2,6 +2,7 @@
  * 组织明细与生效日行政树的叠加（R2-T08 §5.2 / §5.6）：写入、整单校验、改头收窄范围共用同一份快照与口径。
  * 范围判定按生效日原树 + 本单新增行（不以明细拟变更上级扩大已有组织范围）；循环 / 层级 / 停用整支 / 引用交 `planOrgTree`。
  */
+import { loadEstablishments, type EstablishmentRow } from './establishment-items.js';
 import type { Tx } from '@italent/db';
 import {
   isInAdjustmentRange,
@@ -20,6 +21,8 @@ import { loadItems, type OrgItem } from './items-store.js';
 import type { AdjustmentView } from './service.js';
 import { loadTransfers, sourceDepartments, type TransferItem } from './transfer-items-store.js';
 
+import { loadPositions, type PositionRow } from './position-items.js';
+
 export const OUT_OF_RANGE = 'ORG_ADJUSTMENT_OUT_OF_RANGE';
 export const PLAN_MESSAGES: Record<OrgPlanReason, string> = {
   ORG_ADJUSTMENT_CYCLE: '上级组织不能是该组织自己或其下级',
@@ -36,7 +39,22 @@ export interface ItemWorld {
   readonly orgs: ReadonlyMap<string, OrgRecord>;
   /** 调动明细（BE-11c-b）与各行基线任职里的来源部门（“变更前”不单独建列）。 */
   readonly transfers: TransferItem[];
+  readonly positions: PositionRow[];
+  readonly establishments: EstablishmentRow[];
   readonly transferSources: ReadonlyMap<string, string | null>;
+}
+
+/** 生成行跟随暂存的来源组织行（§3 暂存明细，DEC-644 A-8）：只做授权与格式校验，不进业务校验、基线、生成依据与执行。 */
+export const followsStaged = (row: { readonly generatedByItemId: string | null }, staged: ReadonlySet<string>) =>
+  row.generatedByItemId !== null && staged.has(row.generatedByItemId);
+
+/**
+ * 参加整单业务校验与基线的调动行（P2-09）：去掉跟随暂存来源的生成行。提交 / 重提、审批中编辑、同意前兜底与路由 7
+ * 都经 `assertWhole` / `checkWorld` 用这一份；授权（§6.3）仍对全部行判。
+ */
+export function liveTransfers(world: Pick<ItemWorld, 'items' | 'transfers'>): TransferItem[] {
+  const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  return world.transfers.filter((row) => !followsStaged(row, staged));
 }
 
 /** `view` 可以是改后的头（审批中编辑的候选状态）；组织快照按它的生效日取。 */
@@ -45,7 +63,18 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
   const snapshot = await loadOrgSnapshot(tx, tenantId, view.effectiveDate);
   const transfers = await loadTransfers(tx, tenantId, view.id);
   const transferSources = await sourceDepartments(tx, tenantId, transfers);
-  return { tenantId, view, items, orgs: new Map(snapshot.map((org) => [org.id, org])), transfers, transferSources };
+  const positions = await loadPositions(tx, tenantId, view.id);
+  const establishments = await loadEstablishments(tx, tenantId, view.id);
+  return {
+    tenantId,
+    view,
+    items,
+    positions,
+    establishments,
+    orgs: new Map(snapshot.map((org) => [org.id, org])),
+    transfers,
+    transferSources,
+  };
 }
 
 /** 复用组织模块只读判断所需的上下文：只用到租户与当前时刻（编码预占是否过期），不落组织版本。 */

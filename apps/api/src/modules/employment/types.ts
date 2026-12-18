@@ -1,6 +1,8 @@
+import type { EstablishmentGroupCollector } from '../establishment/group-collector.js';
+import type { CapacityScopeChecks } from '../establishment/store.js';
 import type { Authorizer } from '../../authorization.js';
 import type { resolveModuleScope } from '../permission/module-access.js';
-import type { EmployeeStatusCode, EntryStatusCode } from '@italent/domain';
+import type { EmployeeStatusCode, EmployType, EntryStatusCode } from '@italent/domain';
 import type { ActivationSummary } from './activation-store.js';
 export const BUSINESS_KINDS = [
   'hire',
@@ -34,7 +36,7 @@ export type ChangeType = (typeof CHANGE_TYPES)[number];
  */
 export type EmploymentState =
   'draft' | 'in_review' | 'approved' | 'rejected' | 'disapproved' | 'voided' | 'effective' | 'deleted';
-export type EmployType = 'internal' | 'intern' | 'external';
+export type { EmployType } from '@italent/domain';
 export type CustomValue = string | number | boolean | null;
 export type CustomFields = Readonly<Record<string, CustomValue>>;
 export type FormId = string;
@@ -46,6 +48,7 @@ export const PRESET_FIELD_NAMES = [
   'levelId',
   'gradeId',
   'place',
+  'placeRegionCode',
   'directManagerId',
   'dottedManagerId',
   'employmentType',
@@ -76,6 +79,7 @@ export interface PresetFields {
   readonly levelId: string | null;
   readonly gradeId: string | null;
   readonly place: string | null;
+  readonly placeRegionCode: string | null;
   readonly directManagerId: string | null;
   readonly dottedManagerId: string | null;
   readonly employmentType: string | null;
@@ -118,6 +122,7 @@ export interface EmploymentContext {
   readonly scopeEmployeeId?: string;
   readonly scopeEmployeeCreatorId?: string | null;
   readonly authorize?: Authorizer;
+  readonly reportingDisclosureAuthorize?: Authorizer;
   readonly objectCode?: string;
   readonly trustedScopeBypass?: boolean;
   /**
@@ -149,6 +154,10 @@ export interface EmploymentContext {
   readonly systemProxy?: boolean;
   /** 组织调整执行器调用时带本单 ID，本单的暂停行不拦本单写入（R2-T08 §7.6）。 */
   readonly orgAdjustmentId?: string;
+  /** 组织调整执行组只在调出侧需要查上级编制时解析申请人的范围。 */
+  readonly carriedAncestorScope?: () => Promise<CapacityScopeChecks>;
+  /** 组织调整执行组的编制收集器（§5.8）：带它时携带编制不逐条校验层级约束，写过的对象登记到组里，提交前统一校验。 */
+  readonly orgAdjustmentGroup?: EstablishmentGroupCollector;
   /**
    * 交互保存入口的超编确认（F-026，AC-EST-02）：只由 HTTP 保存路由设置。带它时非严格控编超编先 409
    * CONFIRMATION_REQUIRED（整单回滚），客户端带 confirmed 重提放行；严格控编照旧拒绝。

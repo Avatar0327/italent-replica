@@ -67,6 +67,20 @@ export const PRE_UPGRADE_SHIMS: readonly PreUpgradeShim[] = [
     type: 'numeric',
     migration: 'f432_seniority_correction',
   },
+  // F-605 P1：旧库夹具通过当前 API 追加任职时，业务列由 0245 在正式迁移中重新加入。
+  {
+    table: 'employment_payload_versions',
+    column: 'place_region_code',
+    type: 'text',
+    migration: 'f605_employment_region',
+  },
+  { table: 'employment_records', column: 'place_region_code', type: 'text', migration: 'f605_employment_region' },
+  {
+    table: 'personnel_employee_versions',
+    column: 'native_region_code',
+    type: 'text',
+    migration: 'f605_personnel_region',
+  },
   // F-036 S5（DEC-991）：删除已生效业务时墓碑记下删除前在时间轴上的生效日。
   {
     table: 'employment_record_tombstones',
@@ -84,6 +98,31 @@ export interface PreUpgradeTableShim {
 }
 
 export const PRE_UPGRADE_TABLE_SHIMS: readonly PreUpgradeTableShim[] = [
+  {
+    table: 'employment_propagation_commands',
+    migration: 'f036_propagation_commands',
+    columns: [
+      { name: 'tenant_id', type: 'uuid' },
+      { name: 'id', type: 'uuid' },
+      { name: 'seq', type: 'bigint' },
+      { name: 'employee_id', type: 'uuid' },
+      { name: 'kind', type: 'text' },
+      { name: 'trigger', type: 'text' },
+      { name: 'source_business_id', type: 'uuid' },
+      { name: 'source_version_no', type: 'integer' },
+      { name: 'source_record_id', type: 'uuid' },
+      { name: 'source_point_date', type: 'date' },
+      { name: 'source_point_order', type: 'integer' },
+      { name: 'until_date', type: 'date' },
+      { name: 'until_order', type: 'integer' },
+      { name: 'changes', type: 'jsonb' },
+      { name: 'config', type: 'jsonb' },
+      { name: 'target_count', type: 'integer' },
+      { name: 'command_id', type: 'text' },
+      { name: 'actor_user_id', type: 'uuid' },
+      { name: 'created_at', type: 'timestamp with time zone' },
+    ],
+  },
   // F-036：旧结构用当前 API 造任职载荷时，来源行临时进同样受租户隔离的垫片。
   {
     table: 'employment_field_origins',
@@ -143,6 +182,18 @@ export const PRE_UPGRADE_TABLE_SHIMS: readonly PreUpgradeTableShim[] = [
   },
 ];
 
+/**
+ * 函数垫片：当前代码在租户写入口先调用 0262 才创建的取锁函数（B-01 S1a-2，设计 §5.5.3）；旧库临时放一个空实现，
+ * 第一次 migrate 前撤掉，由正式迁移建回。只在库里没有同名函数时放，不覆盖正式函数。
+ */
+const LOCK_FUNCTION_SHIM = 'tenant_lock_account(uuid, boolean)';
+
+async function lockFunctionMissing(handle: DbHandle): Promise<boolean> {
+  const result = await handle.db.execute(sql`SELECT 1 AS present FROM pg_proc WHERE proname = 'tenant_lock_account'`);
+  const rows = Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? []);
+  return rows.length === 0;
+}
+
 const ident = (name: string) => sql.raw(`"${name.replaceAll('"', '""')}"`);
 
 async function existingColumns(handle: DbHandle): Promise<Set<string>> {
@@ -163,17 +214,30 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
   const tables = new Set([...present].map((key) => key.split('.')[0]));
   const added = PRE_UPGRADE_SHIMS.filter((s) => tables.has(s.table) && !present.has(`${s.table}.${s.column}`));
   const addedTables = PRE_UPGRADE_TABLE_SHIMS.filter((s) => !tables.has(s.table));
-  if (!added.length && !addedTables.length) return handle;
+  const lockShim = await lockFunctionMissing(handle);
+  if (!added.length && !addedTables.length && !lockShim) return handle;
+  const temporaryOriginSeq = addedTables.some((shim) => shim.table === 'employment_field_origins');
   await handle.db.transaction(async (tx) => {
+    if (temporaryOriginSeq) {
+      await tx.execute(sql`CREATE SEQUENCE employment_origin_seq`);
+      await tx.execute(sql`GRANT USAGE, SELECT ON SEQUENCE employment_origin_seq TO app_user`);
+    }
     for (const s of addedTables) {
       const columns = s.columns.map((column) => sql`${ident(column.name)} ${sql.raw(column.type)}`);
       await tx.execute(sql`CREATE TABLE ${ident(s.table)} (${sql.join(columns, sql`, `)})`);
       await tx.execute(sql`SELECT enable_tenant_isolation(${s.table}::regclass)`);
       await tx.execute(sql`GRANT SELECT, INSERT ON ${ident(s.table)} TO app_user`);
     }
+    if (temporaryOriginSeq)
+      await tx.execute(
+        sql`ALTER TABLE employment_field_origins ALTER COLUMN seq SET DEFAULT nextval('employment_origin_seq')`,
+      );
     for (const s of added) {
       await tx.execute(sql`ALTER TABLE ${ident(s.table)} ADD COLUMN ${ident(s.column)} ${sql.raw(s.type)}`);
     }
+    if (lockShim)
+      await tx.execute(sql`CREATE FUNCTION tenant_lock_account(p_user uuid, p_exclusive boolean DEFAULT false)
+        RETURNS void LANGUAGE sql AS 'SELECT'`);
   });
   let pending = true;
   return {
@@ -187,6 +251,8 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
           for (const s of [...addedTables].reverse()) {
             await tx.execute(sql`DROP TABLE ${ident(s.table)}`);
           }
+          if (temporaryOriginSeq) await tx.execute(sql`DROP SEQUENCE employment_origin_seq`);
+          if (lockShim) await tx.execute(sql.raw(`DROP FUNCTION ${LOCK_FUNCTION_SHIM}`));
         });
         pending = false;
       }

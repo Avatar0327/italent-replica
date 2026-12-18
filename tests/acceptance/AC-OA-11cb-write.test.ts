@@ -1,6 +1,6 @@
 /**
  * BE-11c-b 调动明细写入（R2-T08 §6.1 路由 16～18）：新增 / 修改 / 删除、基线、审计、幂等、
- * AC-OA-05（第 501 条 413）、AC-OA-42（调动部分，来源 / 目标部门受调整范围约束）、同日入职与重复员工的拒绝。
+ * AC-OA-05（第 501 条 413）、AC-OA-42（调动部分，来源 / 目标部门受调整范围约束）、同日入职开放与重复员工的拒绝。
  */
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
@@ -87,15 +87,17 @@ describe('调动明细新增 / 修改 / 删除', () => {
     expect(await w.transferRows(view.id)).toHaveLength(1);
   });
 
-  it('生效日当天入职的员工：409 ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE（11c2 开放），不新增', async () => {
+  it('AC-OA-21 生效日当天入职的员工：201，保存生效日入职基线', async () => {
     const w = await transferWorld(testDb().db, 'oa11cb-same-day');
     const mover = await w.staffHiredOnEffectiveDate(w.a);
     const view = await w.created(w.headBody({ adjustmentRange: [w.a, w.b] }));
 
     const res = await w.addTransfer(view.id, w.transferBody(mover, { orgId: w.b }));
 
-    await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_SAME_DAY_ENTRY_NOT_AVAILABLE');
-    expect(await w.transferRows(view.id)).toEqual([]);
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await w.transferRows(view.id)).toMatchObject([
+      { employee_id: mover, base_record_id: (await w.currentRecord(mover))!.id, exec_phase: 0 },
+    ]);
   });
 });
 
@@ -159,12 +161,17 @@ describe('AC-OA-42 调动部分：来源与目标部门受调整范围约束', (
 });
 
 describe('关闭项保持关闭', () => {
-  it('职位 / 编制 / 兼职明细路由仍未注册', async () => {
+  it('职位与编制写路由校验载荷，兼职明细路由仍未注册', async () => {
     const w = await transferWorld(testDb().db, 'oa11cb-closed-routes');
     const view = await w.created();
-    for (const path of ['position-items', 'establishment-items', 'part-time-items']) {
-      const res = await w.call('POST', `${BASE}/${view.id}/${path}`, { ifMatch: view.revision, body: {} });
-      expect(res.status, path).toBe(404);
-    }
+    const position = await w.call('POST', `${BASE}/${view.id}/position-items`, { ifMatch: view.revision, body: {} });
+    await expectError(position, 400, 'VALIDATION_FAILED');
+    const establishment = await w.call('POST', `${BASE}/${view.id}/establishment-items`, {
+      ifMatch: view.revision,
+      body: {},
+    });
+    await expectError(establishment, 400, 'VALIDATION_FAILED');
+    const partTime = await w.call('POST', `${BASE}/${view.id}/part-time-items`, { ifMatch: view.revision, body: {} });
+    expect(partTime.status).toBe(404);
   });
 });

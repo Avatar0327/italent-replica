@@ -18,6 +18,7 @@ import { personnelHooks } from './personnel-hooks.js';
 import { checkPage, rowsOf } from './read-model.js';
 import { plannedEffectiveDate } from './timeline.js';
 import type { EmploymentScope, EmploymentState, PageQuery } from './types.js';
+import { effectVisibleSql, rebuildFailureVisible } from './late-window-visible.js';
 import { employmentVisibilitySql } from './visibility.js';
 
 export const EXIT_VIEWS = ['in_progress', 'completed', 'all', 'cancellations'] as const;
@@ -249,6 +250,10 @@ export interface CandidateSource {
   /** 追加的选择列，每列以逗号结尾。 */
   readonly columns: SQL;
   readonly joins: SQL;
+  /** 仅供需要按离职前驱任职筛选或取值的候选源使用，每列以逗号开头。 */
+  readonly predecessorColumns?: SQL;
+  /** 对应 predecessorColumns 读取的额外快照列，每列以逗号开头。 */
+  readonly predecessorSnapshotColumns?: SQL;
 }
 export const LEAVE_SOURCE: CandidateSource = { kind: 'leave', columns: sql``, joins: sql`` };
 
@@ -303,10 +308,11 @@ function candidates(
         COALESCE(snap.position_id, r.position_id) AS position_id,
         CASE WHEN snap.id IS NULL THEN r.sequence_id ELSE snap.sequence_id END AS sequence_id,
         COALESCE(CASE WHEN snap.id IS NULL THEN r.is_key_person ELSE snap.is_key_person END, false) AS is_key_person
+        ${source.predecessorColumns ?? sql``}
       FROM employment_timeline t
       JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
       LEFT JOIN LATERAL (SELECT v.id, v.department_id, v.position_id, v.sequence_id, v.is_key_person
-        FROM employment_payload_versions v
+        ${source.predecessorSnapshotColumns ?? sql``} FROM employment_payload_versions v
         WHERE v.tenant_id=r.tenant_id AND v.business_id=r.id AND v.is_record_snapshot
         ORDER BY v.version_no DESC LIMIT 1) snap ON true
       WHERE t.tenant_id=b.tenant_id AND t.employee_id=b.employee_id AND t.start_date<=p.last_work_date
@@ -348,6 +354,21 @@ export async function pageOfCandidates<T extends { id?: unknown }>(
   return { total: Number(rows[0]?.total ?? 0), rows };
 }
 
+/**
+ * 离职 / 退休单（详情与列表行）的出口投影——条件 h 的单一入口（DEC-1147、DEC-1182）：历史 REBUILD_REQUIRED 是按办理人
+ * 当时的权限写的，读者当前范围看不到任何拦路项时不给原因码。
+ */
+export async function projectedItem<T extends ExitItem>(
+  tx: Tx,
+  tenantId: string,
+  reader: EmploymentScope | undefined,
+  item: T,
+): Promise<T> {
+  if (item.activation?.reason !== 'REBUILD_REQUIRED' || (await rebuildFailureVisible(tx, tenantId, reader, item.id)))
+    return item;
+  return { ...item, activation: { ...item.activation, reason: null } };
+}
+
 /** 一个视图的一页（离职）。 */
 export async function listExitView(
   tx: Tx,
@@ -366,7 +387,10 @@ export async function listExitView(
     candidates(tenantId, scope, where, viewOrder(input.view, input.show)),
     input.page,
   );
-  return { total, items: rows.filter((row) => row.id).map(toItem) };
+  const items: ExitItem[] = [];
+  for (const row of rows.filter((candidate) => candidate.id))
+    items.push(await projectedItem(tx, tenantId, scope, toItem(row)));
+  return { total, items };
 }
 
 /** 扩展行的业务字段（详情用）；金额按数字返回，缺省为 null。 */
@@ -417,8 +441,11 @@ export interface ExitDetail extends ExitItem, ExitExtension {
 
 const amount = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 
-/** 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。 */
-async function loadDetailParts(tx: Tx, tenantId: string, id: string) {
+/**
+ * 详情的附属读取：扩展行、载荷版本、状态事件、审批实例、效果台账（同一事务内逐条读取）。
+ * 效果汇总只计读者当前可见的目标：隐藏申请被离职作废不让读者反推它存在（F-036 §6.4 条件 h，DEC-1147，见 effectVisibleSql）。
+ */
+async function loadDetailParts(tx: Tx, tenantId: string, id: string, reader: EmploymentScope | undefined) {
   const [extension] = rowsOf<Record<string, unknown>>(
     await tx.execute(sql`
     SELECT attachment_refs AS "attachmentRefs", handover_employee_id AS "handoverEmployeeId",
@@ -457,8 +484,14 @@ async function loadDetailParts(tx: Tx, tenantId: string, id: string) {
   );
   const effects = rowsOf<ExitDetail['effects'][number]>(
     await tx.execute(sql`
-    SELECT phase, kind, count(*)::int AS count FROM exit_effects
-    WHERE tenant_id=${tenantId} AND business_id=${id}::uuid GROUP BY phase, kind
+    SELECT phase, kind, count(*)::int AS count FROM exit_effects x
+    WHERE x.tenant_id=${tenantId} AND x.business_id=${id}::uuid
+      AND ${effectVisibleSql(tenantId, reader, {
+        type: sql`x.target_type`,
+        employee: sql`x.employee_id`,
+        target: sql`x.target_id`,
+      })}
+    GROUP BY phase, kind
     ORDER BY ${exitListOrder('effectSummary').order}
   `),
   );
@@ -472,14 +505,16 @@ export async function loadExitDetail(
   id: string,
   scope: EmploymentScope | undefined,
   source: CandidateSource = LEAVE_SOURCE,
+  /** 汇总件数按谁的可见性裁剪：已办冻结视图的 `scope` 为 undefined（不套当前范围读内容），但读者当前范围仍要裁剪。 */
+  reader: EmploymentScope | undefined = scope,
 ): Promise<ExitDetail | null> {
   const candidateSql = candidates(tenantId, scope, [sql`b.id=${id}::uuid`], exitListOrder('businessId').order, source);
   const [row] = rowsOf<ExitRow>(await tx.execute(sql`SELECT * FROM (${candidateSql}) base`));
   if (!row) return null;
-  const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id);
+  const { extension: ext, versions, events, instance, effects } = await loadDetailParts(tx, tenantId, id, reader);
   const counted = (kind: string) =>
     effects.filter((effect) => effect.kind === kind).reduce((sum, effect) => sum + Number(effect.count), 0);
-  const item = toItem(row);
+  const item = await projectedItem(tx, tenantId, reader, toItem(row));
   const failure =
     item.activation?.reason === 'EXIT_LATER_RECORD_EXISTS'
       ? await activationSummary(tx, tenantId, id, row.status)

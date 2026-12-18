@@ -53,6 +53,7 @@ import {
 } from '../../route-policy/index.js';
 import {
   admin,
+  all,
   allFields,
   any,
   BAD_REQUEST,
@@ -551,6 +552,20 @@ export const APPROVAL_POLICIES = defineTable('approval', {
   'GET /notifications': own({
     predicate: 'approval.recipient',
     fields: fixed(NOTIFICATION_KEYS, 'F-039 §3.5 固定键 listNotifications'),
+    optional: {
+      materialNotice: all(
+        [MODULE_OBJECTS.employmentRecord.code, MODULE_OBJECTS.onboardingMaterial.code].map((code) =>
+          object({
+            object: code,
+            operation: 'view',
+            button: noButton('仅决定本人材料催办通知的可见性'),
+            scope: listScope('onboarding.materialNoticeReader'),
+            fields: projector('onboarding.materialNoticeReader', 'approval.materialNotice'),
+          }),
+        ),
+        projector('onboarding.materialNoticeReader', 'approval.materialNotice'),
+      ),
+    },
   }),
   // role 域 initiated（发起人）/ participated（任一非 self_skip 任务的审批人或被抄送人）；businessId 可选过滤
   // view=applications（F-474-3b）：只含本人发起的实例，固定键为 APPLICATION_KEYS；无 view 保持 listInstances 原行为

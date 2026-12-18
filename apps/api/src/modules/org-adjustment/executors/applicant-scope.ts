@@ -1,6 +1,6 @@
 /**
  * R2-T08 §6.3 授权矩阵“执行”列：执行时按**申请人（单据创建人）当时**的范围复核，三层——
- * 主体层（申请单对象范围含审批主体组织、账号仍有效）、组织层（目标与新上级在组织对象范围）、任职层（逐员工）。
+ * 单头（账号、审批主体、所选组织）、明细组织（目标与新上级在组织对象范围）、任职层（逐员工）。
  * 范围为空一律拒绝（硬规则 1）；拒绝统一记 APPLICANT_OUT_OF_SCOPE，不披露范围外组织。
  */
 import { and, eq, orgAdjustmentOrgItems, sql, type Tx } from '@italent/db';
@@ -14,6 +14,8 @@ import { isEmploymentRecordVisible } from '../../employment/visibility.js';
 import type { EmploymentRecord } from '../../employment/types.js';
 import type { CascadeAuthorizer } from '../../org/deactivation.js';
 import { loadOrgSnapshot } from '../../org/read-model.js';
+import type { CapacityScopeChecks } from '../../establishment/store.js';
+import { capacityScopeChecks } from '../../permission/module-capacity-authorization.js';
 import { scopeAllows, scopeAppOf } from '../../permission/module-access.js';
 import { authorizeOrgResult } from '../../permission/org-result-scope.js';
 import { resolveDataScope } from '../../permission/scope-resolver.js';
@@ -46,6 +48,19 @@ export function applicantSubjectCheck(scopeOf: ApplicantScopeOf) {
     if (!(await isActiveAccount(tx, at.tenantId, adjustment.createdBy))) return false;
     const scope = await scopeOf(tx, query(at, adjustment, ORG_ADJUSTMENT_OBJECT_CODE));
     return scopeAllows(scope, { orgId: adjustment.subjectOrgId });
+  };
+}
+
+/** §6.3：执行开始的锁内事务复核单头；所选组织使用与明细相同的组织范围判定。 */
+export function applicantStartCheck(scopeOf: ApplicantScopeOf) {
+  const subjectAllowed = applicantSubjectCheck(scopeOf);
+  return async (tx: Tx, adjustment: AdjustmentHead, at: ScopeAt) => {
+    if (!(await subjectAllowed(tx, adjustment, at))) return false;
+    const selected = rowsOf<{ org_id: string }>(
+      await tx.execute(sql`SELECT org_id FROM org_adjustment_range_orgs
+        WHERE tenant_id=${at.tenantId} AND adjustment_id=${adjustment.id}::uuid`),
+    );
+    return applicantScopes(tx, scopeOf, at, adjustment).allowsOrgs(selected.map((row) => row.org_id));
   };
 }
 
@@ -109,10 +124,14 @@ export function applicantScopes(tx: Tx, scopeOf: ApplicantScopeOf, at: ScopeAt, 
       throw error;
     }
   };
-  const orgs = async (ids: readonly (string | null | undefined)[]) => {
+  const allowsOrgs = async (ids: readonly (string | null | undefined)[]) => {
     for (const id of ids) {
-      if (id && !(await orgAllowed(id))) throw outOfScope();
+      if (id && !(await orgAllowed(id))) return false;
     }
+    return true;
+  };
+  const orgs = async (ids: readonly (string | null | undefined)[]) => {
+    if (!(await allowsOrgs(ids))) throw outOfScope();
   };
   const createdOrg = (orgId: string, itemId: string) =>
     assertCreatedOrgScope(tx, at, adjustment, orgAllowed, { orgId, itemId });
@@ -151,5 +170,33 @@ export function applicantScopes(tx: Tx, scopeOf: ApplicantScopeOf, at: ScopeAt, 
       throw error;
     }
   };
-  return { orgs, createdOrg, cascade, employment, employee, contract };
+  const carriedAncestorScope = async (): Promise<CapacityScopeChecks> => {
+    const scope = await scopeOf(tx, query(at, adjustment, MODULE_OBJECTS.establishment.code));
+    const checks = capacityScopeChecks(ctx, scope);
+    return applicantCapacityChecks(checks, orgs);
+  };
+  return { allowsOrgs, orgs, createdOrg, cascade, employment, employee, contract, carriedAncestorScope };
+}
+
+function applicantCapacityChecks(
+  checks: CapacityScopeChecks,
+  orgs: (ids: readonly string[]) => Promise<void>,
+): CapacityScopeChecks {
+  return {
+    authorizeCapacityLookup: (tx, orgId) =>
+      checkApplicantCapacity(async () => {
+        await orgs([orgId]);
+        await checks.authorizeCapacityLookup(tx, orgId);
+      }),
+    authorizeCapacityScope: (tx, target) => checkApplicantCapacity(() => checks.authorizeCapacityScope(tx, target)),
+  };
+}
+
+async function checkApplicantCapacity(check: () => Promise<void>) {
+  try {
+    await check();
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') throw outOfScope();
+    throw error;
+  }
 }

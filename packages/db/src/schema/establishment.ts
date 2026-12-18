@@ -194,6 +194,8 @@ export const establishmentVersions = pgTable(
     reservedLocal: integer('reserved_local').notNull().default(0),
     reservedInclusive: integer('reserved_inclusive').notNull().default(0),
     strictControl: boolean('strict_control').notNull().default(false),
+    /** 编制结束（R2-T08 §5.7）：追加一条 ended 版本，不改旧版本；读取现行编制时过滤掉。 */
+    ended: boolean('ended').notNull().default(false),
     createdAt: utc(),
   },
   (t): PgTableExtraConfigValue[] => [

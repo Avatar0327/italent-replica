@@ -53,10 +53,11 @@ it('AC-HA-F432-02：离职以最后工作日冻结累计司龄，分段与流出
   const e = await w.hire('合成离职司龄员工', '2025-01-01', org, { workYearCompanyBefore: 2 });
   await w.leave(e.id, '2026-01-01');
   const c = movementClient(db, w.who);
-  const query = `asOf=2026-10-06&year=2026&departmentId=${org.id}`;
-  const distribution = await c.groups('6.31', query);
+  const boardQuery = `asOf=2026-10-06&departmentId=${org.id}`;
+  const reportQuery = `${boardQuery}&year=2026`;
+  const distribution = await c.groups('6.31', boardQuery);
   expect(distribution.find((g) => g.key === '2to5y')?.count).toBe(1);
-  const report = await c.report('outflow', query);
+  const report = await c.report('outflow', reportQuery);
   expect(report.tables!.find((t) => t.key === 'sequences')!.summary.cells).toMatchObject({
     averageTenure: 3,
     'tenure:2to5y': 1,
@@ -64,7 +65,7 @@ it('AC-HA-F432-02：离职以最后工作日冻结累计司龄，分段与流出
   const early = await w.hire('合成短期离职员工', '2026-09-01', org, { workYearCompanyBefore: 2 });
   await w.leave(early.id, '2026-09-15');
   // F-431 原始年数 <= 0.083 的阈值保留；校正后 2 年多不再属于短期离职。
-  expect((await c.detail(MOVEMENT_BASE, '6.32', query)).ids).not.toContain(early.id);
+  expect((await c.detail(MOVEMENT_BASE, '6.32', boardQuery)).ids).not.toContain(early.id);
   const revision = (await w.x.session.getEmployee(e.id)).revision;
   await w.x.session.business(
     e.id,
@@ -76,7 +77,7 @@ it('AC-HA-F432-02：离职以最后工作日冻结累计司龄，分段与流出
     },
     revision,
   );
-  const after = await c.report('outflow', query);
+  const after = await c.report('outflow', reportQuery);
   expect(after.tables!.find((t) => t.key === 'sequences')!.summary.cells).toMatchObject({
     averageTenure: 2.5,
     'tenure:2to5y': 2,

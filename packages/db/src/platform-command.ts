@@ -14,8 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import { withTransactionTenantScope } from './after-commit.js';
 import type { Db } from './client.js';
 import { insertAuditEvent } from './audit.js';
-import { classifyCommandFailure, type CommandFailure, type CommandPhase, connectionCode } from './command-failure.js';
-import { pgErrorCode } from './pg-error.js';
+import { classifyCommandFailure, type CommandFailure, type CommandPhase, storageLogCode } from './command-failure.js';
 import { platformAuditEvents, platformCommandFailures, platformCommandLedger } from './schema/index.js';
 import { APP_ROLE, isUuid, type Tx, withPlatform } from './tenant-context.js';
 
@@ -162,12 +161,14 @@ async function recordPlatformFailure(
   try {
     await withPlatform(db, (tx) => tx.insert(platformCommandFailures).values(entry));
   } catch (storageError) {
-    // 平台审计库也写不进去：落到进程日志兜底（同一事件编号），不丢、不伪造
+    // F-704：只记录失败分类和错误码，不把整条命令或业务原因交给进程日志。
+    const original = { code: failure.errorCode };
     console.error(
       JSON.stringify({
         type: 'audit.platform_command_failure.fallback',
-        ...entry,
-        storageError: pgErrorCode(storageError) ?? connectionCode(storageError) ?? 'UNKNOWN',
+        outcome: failure.outcome,
+        errorCode: storageLogCode(original) ?? 'INTERNAL_ERROR',
+        storageError: storageLogCode(storageError) ?? 'UNKNOWN',
       }),
     );
   }
@@ -222,7 +223,17 @@ function contextFor(tx: Tx, meta: PlatformCommandMeta): PlatformCommandContext {
     // 延迟约束触发器（任职时间线完整性等，均 INITIALLY DEFERRED）默认到提交时才执行，那时已切回平台角色、
     // 读不了租户表（权限不足）。离开租户上下文前就地执行完毕，再恢复为延迟（与各约束的初始模式一致）。
     // 例：停用异常管理员时接管合并会签席位、重新结算后批准业务（PR #60 第三轮在真 PostgreSQL 上发现）。
-    await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
+    // F-648 的私有两阶段发布算在根事务尾部。离开租户路径时仍校验所有 public 业务约束。
+    await tx.execute(sql`
+      DO $$
+      DECLARE names text;
+      BEGIN
+        SELECT string_agg(DISTINCT format('%I.%I', 'public', conname), ', ') INTO names
+          FROM pg_catalog.pg_constraint WHERE connamespace = 'public'::regnamespace AND condeferrable;
+        IF names IS NOT NULL THEN
+          EXECUTE 'SET CONSTRAINTS ' || names || ' IMMEDIATE';
+        END IF;
+      END $$`);
     await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
     await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
     await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);

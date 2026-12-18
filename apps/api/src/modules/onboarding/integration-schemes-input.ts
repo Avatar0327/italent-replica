@@ -14,7 +14,7 @@ const inherit = z.strictObject({ mode: z.literal('inherit') });
 const reminder = z.discriminatedUnion('mode', [off, on]);
 const taskReminder = z.discriminatedUnion('mode', [inherit, off, on]);
 
-const assignee = z.discriminatedUnion('type', [
+export const integrationAssignee = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('employee') }),
   z.strictObject({ type: z.literal('member'), id: normalizedUuid }),
   z.strictObject({ type: z.literal('position'), id: normalizedUuid }),
@@ -46,7 +46,7 @@ const task = z.strictObject({
   id: normalizedUuid.optional(),
   poolTaskId: normalizedUuid,
   ...dates,
-  assignee,
+  assignee: integrationAssignee,
   employeeVisible: z.boolean(),
   reminder: taskReminder.default({ mode: 'inherit' }),
   action: z.unknown().optional(),

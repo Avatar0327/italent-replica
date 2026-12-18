@@ -534,7 +534,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/job/store.ts#auditJob',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
-  'apps/api/src/modules/job/store.ts#auditJob': ['apps/api/src/audit/record.ts#recordAudit'],
+  'apps/api/src/modules/job/store.ts#auditJob': [
+    'apps/api/src/audit/record.ts#recordAudit',
+    'apps/api/src/system-actor.ts#auditActor',
+  ],
   'apps/api/src/modules/job/store.ts#insertRow': ['#snakeCase'],
   'apps/api/src/modules/job/uniqueness.ts#assertJobCodeAvailable': [
     'apps/api/src/modules/job/metadata.ts#JOB_KINDS',
@@ -556,7 +559,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/job/validation.ts#checkSelectedRange': ['#invalid', '#requiredJob'],
   'apps/api/src/modules/job/validation.ts#requiredJob': [
     'apps/api/src/modules/job/read-model.ts#loadJobObject',
-    '#invalid',
+    '#unavailableJobReference',
   ],
   'apps/api/src/modules/job/validation.ts#treeFields': [
     '#SEQUENCE_ANCESTOR_FIELDS',
@@ -564,6 +567,7 @@ export const GRAPH: Graph = {
     '#invalid',
     '#requiredJob',
   ],
+  'apps/api/src/modules/job/validation.ts#unavailableJobReference': ['#invalid'],
   'apps/api/src/modules/job/validation.ts#validateJobAssignment': ['#checkSelectedRange', '#invalid', '#requiredJob'],
   'apps/api/src/modules/job/validation.ts#validateJobFields': [
     'apps/api/src/modules/job/competency.ts#validateCompetencyModel',

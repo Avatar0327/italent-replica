@@ -25,6 +25,7 @@ import {
   exitDetailPayload,
   loadExitDetail,
   pageOfCandidates,
+  projectedItem,
   toItem,
   trimWith,
   type CandidateSource,
@@ -129,9 +130,15 @@ function withoutLeaveOnly<T extends object>(value: T): Record<string, unknown> {
   return kept;
 }
 
-async function toRetirementItem(tx: Tx, row: RetirementRow, restore: EmploymentContext | undefined) {
+async function toRetirementItem(
+  tx: Tx,
+  tenantId: string,
+  scope: EmploymentScope | undefined,
+  row: RetirementRow,
+  restore: EmploymentContext | undefined,
+) {
   const { retireType, reEmployed, expectedRetirementDate, submittedAt: _submittedAt, ...exit } = row;
-  const item = toItem(exit);
+  const item = await projectedItem(tx, tenantId, scope, toItem(exit));
   return withoutLeaveOnly({
     ...item,
     ...(await retirementRestoreActions(tx, restore, item)),
@@ -182,7 +189,7 @@ export async function listRetirementBills(
   const items = [];
   for (const row of rows) {
     if (!row.id) continue;
-    const item = await toRetirementItem(tx, row, restore);
+    const item = await toRetirementItem(tx, tenantId, scope, row, restore);
     items.push(trimWith(RETIREMENT_RESPONSE_DEPENDENCIES, item, input.show));
   }
   return { total, items };
@@ -194,10 +201,12 @@ export async function loadRetirementDetail(
   tenantId: string,
   id: string,
   scope: EmploymentScope | undefined,
+  /** 已办冻结视图的 scope 为 undefined（不套当前范围读内容）；effects 汇总仍按读者当前范围裁剪，同离职详情。 */
+  reader: EmploymentScope | undefined = scope,
 ): Promise<
   (ExitDetail & { retireType: string | null; reEmployed: boolean; expectedRetirementDate: string | null }) | null
 > {
-  const detail = await loadExitDetail(tx, tenantId, id, scope, RETIREMENT_SOURCE);
+  const detail = await loadExitDetail(tx, tenantId, id, scope, RETIREMENT_SOURCE, reader);
   if (!detail) return null;
   const { retireType, reEmployed, expectedRetirementDate } = detail as unknown as RetirementRow;
   return { ...detail, retireType, reEmployed: reEmployed ?? false, expectedRetirementDate };

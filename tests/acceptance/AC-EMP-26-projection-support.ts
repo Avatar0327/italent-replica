@@ -5,6 +5,7 @@ const deferred = [
   'levelId',
   'gradeId',
   'place',
+  'placeRegionCode',
   'directManagerId',
   'dottedManagerId',
   'employmentType',

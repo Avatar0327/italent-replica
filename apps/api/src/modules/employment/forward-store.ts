@@ -4,6 +4,7 @@ import { auditEmployment } from './context.js';
 import { changedDerivationKeys, derivationFields, type DerivationRule } from './field-derivations.js';
 import { loadDerivationAnchors, type FieldOriginDraft } from './field-origin-store.js';
 import { insertEmploymentRow, rowsOf, type EmploymentPayloadRow } from './record-store.js';
+import type { VersionStatus } from './employee-status.js';
 import type { ForwardFieldChange, ForwardValues } from './forward-rules.js';
 import type { EmploymentContext, PresetFields } from './types.js';
 
@@ -38,6 +39,7 @@ export async function appendForwardPayload(
   isRecordSnapshot: boolean,
   changes: readonly ForwardFieldChange[],
   origins: readonly FieldOriginDraft[],
+  status?: VersionStatus,
 ): Promise<EmploymentPayloadRow> {
   const codes = changes.map(({ field }) => forwardFieldCode(field));
   const next: EmploymentPayloadRow = {
@@ -57,16 +59,23 @@ export async function appendForwardPayload(
     tx,
     'employment_payload_versions',
     { ...metadata, ...fields, createdAt: ctx.now.toISOString() },
-    { ctx, origins, recordId: isRecordSnapshot ? next.businessId : undefined },
+    { ctx, origins, recordId: isRecordSnapshot ? next.businessId : undefined, status },
   );
   return { ...next, ...markers };
 }
 
-async function latestForwardSourceVersion(tx: Tx, ctx: EmploymentContext, businessId: string | null) {
+async function latestForwardSourceVersion(
+  tx: Tx,
+  ctx: EmploymentContext,
+  businessId: string | null,
+  versionNo?: number,
+) {
   // 锁内固定本次传播的来源版本；来源后来的人工编辑或同步不应倒灌这次传播。
+  // 重放迟到命令时指定命令发出时的版本（§6.8）：来源之后改了备注，不能把新版本记成这条传播的来源。
   const [source] = rowsOf<{ id: string; versionNo: number }>(
     await tx.execute(sql`SELECT id, version_no AS "versionNo" FROM employment_payload_versions
       WHERE tenant_id=${ctx.tenantId} AND business_id=${businessId}::uuid
+        AND (${versionNo ?? null}::int IS NULL OR version_no=${versionNo ?? null}::int)
       ORDER BY version_no DESC LIMIT 1`),
   );
   return source;
@@ -78,8 +87,9 @@ export async function loadForwardSource(
   businessId: string,
   before: PresetFields,
   after: PresetFields,
+  versionNo?: number,
 ) {
-  const version = await latestForwardSourceVersion(tx, ctx, businessId);
+  const version = await latestForwardSourceVersion(tx, ctx, businessId, versionNo);
   if (!version) throw new TypeError('向后更新的来源载荷不存在');
   const keys = changedDerivationKeys(before, after);
   const anchors = await loadDerivationAnchors(tx, ctx, businessId, keys);
@@ -128,6 +138,8 @@ export async function auditForwardTarget(
   next: EmploymentPayloadRow,
   changes: readonly ForwardFieldChange[],
   sourceVersionNo?: number,
+  /** 迟到执行触发的向后更新另记触发来源、计划日 / 实际执行日等（F-036 §8，DEC-269）。 */
+  extraMeta: Readonly<Record<string, unknown>> = {},
 ): Promise<void> {
   sourceVersionNo ??= (await latestForwardSourceVersion(tx, ctx, next.triggerBusinessId ?? null))?.versionNo;
   await tx.execute(sql`
@@ -143,6 +155,6 @@ export async function auditForwardTarget(
     Object.fromEntries(changes.map((change) => [change.field, change.before])),
     Object.fromEntries(changes.map((change) => [change.field, change.after])),
     next.id,
-    { sourceVersionNo: sourceVersionNo ?? null },
+    { sourceVersionNo: sourceVersionNo ?? null, ...extraMeta },
   );
 }

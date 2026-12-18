@@ -51,6 +51,8 @@ export interface EntryLifecyclePort {
     ref: EntryCaseWriteRef,
     allowedStates: readonly OnboardingEntryCase['state'][],
   ): Promise<OnboardingEntryCase>;
+  /** 准备事项匹配用的人员 / 任职事实变了（提前办理入职、人员资料编辑）：同事务换代调度并重算未完成事项。 */
+  factsChanged(tx: Tx, ctx: EntryLifecycleContext, employeeId: string): Promise<void>;
 }
 
 let installed: EntryLifecyclePort | undefined;
@@ -59,6 +61,10 @@ export function registerEntryLifecyclePort(port: EntryLifecyclePort): void {
   if (installed && installed !== port) throw new Error('入职阶段端口重复装配');
   installed = port;
 }
+
+/** 未装配入职阶段（只跑人员 / 任职的场景）时无事可做，不当作错误。 */
+export const notifyEntryFactsChanged = async (tx: Tx, ctx: EntryLifecycleContext, employeeId: string) =>
+  installed?.factsChanged(tx, ctx, employeeId);
 
 export function entryLifecyclePort(): EntryLifecyclePort {
   if (!installed) throw new Error('入职阶段端口未装配');

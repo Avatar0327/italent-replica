@@ -47,7 +47,7 @@ export async function exitImportErrorFile(
     if (batch.status !== 'completed' && batch.status !== 'failed')
       throw new AppError('CONFLICT', '导入尚未结束，请稍后再下载', { reason: 'EXIT_IMPORT_NOT_FINISHED' });
     const [expired] = rowsOf<{ expired: boolean }>(
-      await tx.execute(sql`SELECT (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+      await tx.execute(sql`SELECT (purged_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())) AS expired
         FROM exit_import_batches WHERE tenant_id=${ctx.tenantId} AND id=${batchId}::uuid`),
     );
     if (expired?.expired) throw notFound('EXIT_IMPORT_FILE_EXPIRED', '错误文件已过期（保留 15 天）');

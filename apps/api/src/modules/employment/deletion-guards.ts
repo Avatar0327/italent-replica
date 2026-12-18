@@ -13,6 +13,7 @@ import { establishmentPeriodStartsWithin } from '../establishment/employment-che
 import { employmentDepartmentDisable } from '../org/employment-validity.js';
 import { assertEstablishmentCapacity } from './activation-checks.js';
 import { auditEmployment, employmentRecordVisibleTo, requireLinkedEmploymentRecord } from './context.js';
+import { departmentDisabled } from './department-disabled-error.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { rowsOf } from './record-store.js';
 import { validateEmploymentReferences } from './references.js';
@@ -37,7 +38,7 @@ export const LINKED_CHANGES_REASON = 'EMPLOYMENT_LINKED_CHANGES_EXIST';
 
 /**
  * DEC-012 / DEC-172 的拒绝。响应详情与历史完全一致（linkages 不含 targets）；targets 与 linkages 同序，
- * 供新路由的拒绝投影按目标对象自身的读口径逐项验权，通用 DELETE /businesses/:id 不使用它。
+ * 供拒绝投影按目标对象自身的读口径逐项验权。
  */
 export class LinkedChangesError extends AppError {
   readonly targets: readonly (LinkageTargets | undefined)[];
@@ -186,11 +187,7 @@ export async function assertRestoredPredecessor(
   if (fields.departmentId && !options.delegateIntervalChecks) {
     const disabled = await employmentDepartmentDisable(tx, ctx.tenantId, fields.departmentId, window.from);
     if (disabled && (window.to === null || disabled.disabledOn < window.to))
-      throw new AppError(
-        'VALIDATION_FAILED',
-        `任职部门【${disabled.name}】已被停用（停用日期：${disabled.disabledOn}），请检查`,
-        { reason: 'EMPLOYMENT_DEPARTMENT_DISABLED', disabledOn: disabled.disabledOn },
-      );
+      throw await departmentDisabled(tx, ctx, fields.departmentId, disabled);
   }
   await validateRestoredReferences(tx, ctx, previous, window, options.delegateIntervalChecks === true);
   const moved = fields.departmentId !== deleted.fields.departmentId || fields.positionId !== deleted.fields.positionId;

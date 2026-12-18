@@ -135,6 +135,7 @@ function ManagementBoard({ title, today, refresh }: BoardProps) {
           title={selected.target.name}
           asOf={selected.asOf}
           read={detail}
+          download={board.detailExport}
           table={detail.data?.hasDataPermission ? detailTable(detail.data) : undefined}
           waiting={waiting}
           drawer={board.detailDrawer}
@@ -175,7 +176,13 @@ export function HrDashboardPage() {
         ))}
       </nav>
       <Board
-        key={JSON.stringify([session.tenantId, session.userId, session.identityKey, tab.path])}
+        key={JSON.stringify([
+          session.tenantId,
+          session.userId,
+          session.identityKey,
+          tab.path,
+          tab.path === 'structure' ? today : undefined,
+        ])}
         title={tab.label}
         today={today}
         refresh={refresh}

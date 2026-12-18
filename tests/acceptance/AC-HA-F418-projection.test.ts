@@ -221,7 +221,8 @@ describe('AC-HA-F418 编制业务投影', () => {
     const s = await setup({ occupancyRanges: [{ employmentType: 'intern' }] });
     const p = await w.hire(name('非占编人员'), '2026-02-01', s.A);
     await w.transfer(p.id, '2026-10-15', s.B);
-    await both(s.a.id, { actual: 1, pendingIn: 0, pendingOut: 0 });
+    // 方案只计实习生：内部员工不占编，实有也是 0（F-546，与预增 / 预减同一占编范围）
+    await both(s.a.id, { actual: 0, pendingIn: 0, pendingOut: 0 });
     await both(s.b.id, { actual: 0, pendingIn: 0, pendingOut: 0 });
   });
 

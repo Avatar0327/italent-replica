@@ -51,6 +51,8 @@ const head = () => ({
   enabled: boolean('enabled').default(true).notNull(),
   archived: boolean('archived').default(false).notNull(),
   revision: integer('revision').default(1).notNull(),
+  // 租户内单调配置版本（准备配置锁下取 max+1）：定时扫描比较“版本变了”，不比墙钟时间戳（BE-16 16a-3b2 r3 P2-1）
+  configVersion: integer('config_version').default(0).notNull(),
   createdAt: stamp('created_at').defaultNow().notNull(),
   updatedAt: stamp('updated_at').defaultNow().notNull(),
   createdBy: uuid('created_by').notNull(),

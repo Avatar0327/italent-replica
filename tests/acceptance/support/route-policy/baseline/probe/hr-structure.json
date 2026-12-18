@@ -41,29 +41,33 @@
   },
   "GET /api/tenant/analytics/hr-structure/reports/:report": {
     "all": {
-      "code": "NOT_FOUND",
-      "error": "409ae0b268e4",
-      "status": 404
+      "status": 200
     },
-    "fieldQueries": [],
+    "fieldQueries": [
+      "fields:TenantBase.EmploymentRecord"
+    ],
     "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentRecord/TenantBase.EmploymentRecord.list",
       "scope:TenantBase/TenantBase.HrStructureReport/TenantBase.HrStructureReport.list"
     ],
     "trace": [
+      "obj:TenantBase.EmploymentRecord:view",
       "obj:TenantBase.HrStructureReport:view"
     ]
   },
   "GET /api/tenant/analytics/hr-structure/reports/:report/export": {
     "all": {
-      "code": "NOT_FOUND",
-      "error": "409ae0b268e4",
-      "status": 404
+      "status": 200
     },
-    "fieldQueries": [],
+    "fieldQueries": [
+      "fields:TenantBase.EmploymentRecord"
+    ],
     "scopeQueries": [
+      "scope:TenantBase/TenantBase.EmploymentRecord/TenantBase.EmploymentRecord.list",
       "scope:TenantBase/TenantBase.HrStructureReport/TenantBase.HrStructureReport.list"
     ],
     "trace": [
+      "obj:TenantBase.EmploymentRecord:view",
       "obj:TenantBase.HrStructureReport:view"
     ]
   }

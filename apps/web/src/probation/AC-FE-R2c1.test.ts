@@ -146,6 +146,20 @@ describe('AC-FE-R2c1 ③ 提交体与回执按真实接口形状', () => {
     expect(() => model.acceptAdjust({ ...receipt, revision: 4 }, row.employeeId!, 4)).toThrow();
     expect(() => model.acceptAdjust({ ...receipt, records: [] }, row.employeeId!, 4)).toThrow();
   });
+  it('AC-HA-F605-05 单人直接转正只发省份差异，同样选一人的批量不发', () => {
+    const items = [{ employeeId: row.employeeId!, revision: 4 }];
+    const baseline = { placeRegionCode: '110000' };
+    const values = { probationResult: 'pass', placeRegionCode: '440000' };
+    const body: (
+      draft: typeof values,
+      targets: typeof items,
+      base?: typeof baseline,
+    ) => ReturnType<typeof model.regularizationsBody> = model.regularizationsBody;
+    expect(body(values, items, baseline).items).toEqual([{ ...items[0], fields: { placeRegionCode: '440000' } }]);
+    expect(body({ ...values, ...baseline }, items, baseline).items).toEqual(items);
+    expect(body(values, items).items).toEqual(items);
+  });
+
   it('直接转正：不填日期不发键，员工 revision 逐人在 items 里', () => {
     expect(
       model.regularizationsBody({ effectiveDate: '', probationResult: 'pass' }, [{ employeeId: 'e1', revision: 3 }]),

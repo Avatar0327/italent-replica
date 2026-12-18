@@ -34,6 +34,9 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   echo "PostgreSQL 镜像：\`$image\`" >>"$GITHUB_STEP_SUMMARY"
 fi
 
+# DEC-1376：超级用户与 app_owner 分片统一关闭 autovacuum，避免后台维护落在 F-648 取样期间。
+pg_settings=(-c max_locks_per_transaction=256 -c autovacuum=off)
+
 # 健康检查走 TCP（-h 127.0.0.1）：初始化期间的临时实例只听 unix socket，避免“初始化未完成就判健康”
 docker run -d --name "$NAME" \
   -e POSTGRES_USER=postgres \
@@ -44,7 +47,7 @@ docker run -d --name "$NAME" \
   --health-interval 5s \
   --health-timeout 5s \
   --health-retries 10 \
-  "$image" -c max_locks_per_transaction=256 >/dev/null
+  "$image" "${pg_settings[@]}" >/dev/null
 
 for _ in $(seq 1 90); do
   status="$(docker inspect --format '{{.State.Health.Status}}' "$NAME")"

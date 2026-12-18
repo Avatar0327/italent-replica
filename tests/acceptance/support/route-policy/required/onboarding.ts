@@ -1,12 +1,15 @@
 /** BE-16 16b-0。任务池为租户级任职设置，配置字段与管理员能力在命令内再次复核。 */
 import { ONBOARDING_COLLECTION } from './onboarding-collection.js';
 import { ONBOARDING_MATERIAL } from './onboarding-material.js';
+import { ONBOARDING_MATERIAL_WORK } from './onboarding-material-work.js';
 import { PREPARATION_REQUIRED } from './onboarding-preparation.js';
 import { ONBOARDING_PREP_WORK } from './onboarding-prep-work.js';
 import { ONBOARDING_TASKS } from './onboarding-tasks.js';
 import { ONBOARDING_WELCOME } from './onboarding-welcome.js';
 import type { Evidence, Obligation, RequiredTable } from './types.js';
 import { ONBOARDING_PLANS } from './onboarding-plans.js';
+import { ONBOARDING_INTEGRATION_COMMANDS } from './onboarding-integration-commands.js';
+import { ONBOARDING_INTEGRATION_MY } from './onboarding-integration-my.js';
 import { ONBOARDING_SCHEMES } from './onboarding-schemes.js';
 import { ONBOARDING_CODES } from './onboarding-codes.js';
 
@@ -122,6 +125,45 @@ function write(route: string, operation: 'create' | 'update'): Obligation[] {
   ];
 }
 
+/** F-087〔21〕：两条视图路由均在分页、计数前按方案设置权决定是否适用实际提醒窗口。 */
+function planViews(): RequiredTable {
+  const table = { ...ONBOARDING_PLANS };
+  const file = 'apps/api/src/modules/onboarding/integration-views';
+  const need = { scope: 'list', predicate: 'onboarding.reminderVisibleSql' } as const;
+  const purpose = 'disclosure:reminder';
+  const check = (anchor: string): Evidence => ({ role: 'impl', unit: `${file}-routes.ts#canViewReminder`, anchor });
+  for (const route of ['GET /views', 'GET /views/:view']) {
+    const key = route.replace('GET ', 'GET /api/tenant/onboarding/integration');
+    const at: Evidence[] = [
+      { role: 'call', unit: `${file}-routes.ts#route:${route}`, anchor: 'await canViewReminder(tx, deps, tenant)' },
+      { role: 'scope', unit: `${file}.ts#source`, anchor: 'reminderVisibleSql(query.reminderScope)' },
+      { role: 'scope', unit: `${file}.ts#reminderVisibleSql`, anchor: 'scopeSql(scope,' },
+    ];
+    table[key] = [
+      ...table[key]!,
+      {
+        perm: 'guard:onboarding.canViewReminder',
+        purpose,
+        need,
+        facts: ['admin:admin.*'],
+        at: [...at, check("action: 'admin.other_settings'")],
+      },
+      {
+        perm: `obj:${SETTINGS}:view`,
+        purpose,
+        need,
+        facts: ['object:object.* 动作'],
+        at: [
+          ...at,
+          check("action: 'object.view', resource: SCHEME_SETTINGS, fields: SCHEME_FIELDS"),
+          check('visible.has(SCHEME_FIELDS[0])'),
+        ],
+      },
+    ];
+  }
+  return table;
+}
+
 export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_COLLECTION,
   ...PREPARATION_REQUIRED,
@@ -129,8 +171,11 @@ export const ONBOARDING: RequiredTable = {
   ...ONBOARDING_PREP_WORK,
   ...ONBOARDING_SCHEMES,
   ...ONBOARDING_CODES,
-  ...ONBOARDING_PLANS,
+  ...planViews(),
+  ...ONBOARDING_INTEGRATION_COMMANDS,
+  ...ONBOARDING_INTEGRATION_MY,
   ...ONBOARDING_MATERIAL,
+  ...ONBOARDING_MATERIAL_WORK,
   ...ONBOARDING_WELCOME,
   [`GET ${BASE}/categories`]: read(
     'GET /categories',

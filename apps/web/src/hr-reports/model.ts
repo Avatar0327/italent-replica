@@ -61,12 +61,22 @@ export interface Statistics {
   key?: string;
   name?: string;
 }
+export interface MovementCapabilities {
+  employType?: readonly string[];
+  recordStart?: true;
+  groupBy?: readonly string[];
+}
 interface MovementReportData {
   asOf: string;
   year: number;
   month: number | null;
   tables: Statistics[];
   hasDataPermission: boolean;
+  capabilities?: MovementCapabilities;
+  employType?: string;
+  recordStartFrom?: string;
+  recordStartTo?: string;
+  groupBy?: string;
 }
 export type ReportData = RosterPage | (Statistics & { hasDataPermission: boolean }) | MovementReportData;
 export interface CatalogItem extends Pick<PersonnelReport, 'code' | 'name' | 'group' | 'endpoint'> {
@@ -133,11 +143,19 @@ export function movementMonthLimit({ asOf, year }: Filters): number {
   return Number(year || asOfYear) === Number(asOfYear) ? Number(asOf?.slice(5, 7)) || 12 : 12;
 }
 
-export function validMovementFilters({ asOf = '', year, month }: Filters): boolean {
+export function validMovementFilters({ asOf = '', year, month, recordStartFrom, recordStartTo }: Filters): boolean {
   const lastYear = Number(asOf.slice(0, 4));
   return (
     validReportDate(asOf) &&
     lastYear >= 1900 &&
+    ((!recordStartFrom && !recordStartTo) ||
+      Boolean(
+        recordStartFrom &&
+        recordStartTo &&
+        validReportDate(recordStartFrom) &&
+        validReportDate(recordStartTo) &&
+        recordStartFrom <= recordStartTo,
+      )) &&
     (!year || (/^\d{1,4}$/.test(year) && Number(year) >= 1900 && Number(year) <= lastYear)) &&
     (!month ||
       (/^\d{1,2}$/.test(month) &&
@@ -151,7 +169,11 @@ export function movementResultFilters(filters: Filters, data: MovementReportData
     ...filters,
     asOf: data.asOf,
     year: String(data.year),
-    ...(data.month != null && { month: String(data.month) }),
+    month: data.month == null ? '' : String(data.month),
+    employType: data.employType ?? '',
+    recordStartFrom: data.recordStartFrom ?? '',
+    recordStartTo: data.recordStartTo ?? '',
+    groupBy: data.groupBy ?? '',
   };
 }
 
@@ -187,14 +209,19 @@ export function reportUrl(
   exporting = false,
   mode?: ExportMode,
 ) {
-  // 部门名称只供界面回显。B54 只有各机构接收月份，只有年度查询接收下钻节点（设计 §4.7）。
+  // 部门名称只供界面回显。查询和表级文件按 F-605 §7.1 使用各自的参数白名单。
   const { code } = report;
   let keys = Object.keys(filters);
   if (structureReport(code)) keys = ['asOf', 'employType', 'departmentId', 'departmentIncludeChildren'];
   if (movement(code)) {
     keys = ['asOf', 'year', 'departmentId'];
     if (code === 'institution') keys.push('month');
-    if (code === 'flow' && !exporting) keys.push('parentId');
+    if (code !== 'establishment') keys.push('employType');
+    const grouped = code === 'inflow' || code === 'outflow';
+    if (code === 'flow') keys.push('parentId');
+    if (code === 'flow' || grouped) keys.push('recordStartFrom', 'recordStartTo');
+    if (grouped) keys.push('groupBy');
+    if (exporting && code === 'outflow') keys.push('table');
   }
   const entries = keys.map((key): [string, string] => [key, filters[key] ?? '']);
   const params = new URLSearchParams(entries.filter(([, value]) => value !== ''));
@@ -202,7 +229,7 @@ export function reportUrl(
     params.set('page', String(page));
     params.set('pageSize', String(pageSize));
   }
-  if (exporting && mode) params.set('mode', mode);
+  if (exporting && mode && supportsStatExport(code)) params.set('mode', mode);
   return `${report.endpoint}${exporting ? '/export' : ''}?${params}`;
 }
 export function errorText(error: unknown, exporting = false): string {
@@ -243,18 +270,27 @@ export interface DisplayTable {
   total: number;
   summary?: Row;
 }
+export const movementGroupLabels: Readonly<Partial<Record<string, string>>> = {
+  sequence: m.jobSequence,
+  level: m.jobLevel,
+  place: m.workProvince,
+};
 const groupLabels: Readonly<Partial<Record<string, string>>> = {
   monthly: m.groupMonth,
   institution: m.institution,
   inflow: m.jobSequence,
   reasons: m.exitTypeAndReason,
   sequences: m.jobSequence,
-  establishment: m.drillOrganization,
+  levels: m.jobLevel,
+  places: m.workProvince,
+  establishment: m.establishmentObject,
 };
 
 export function tablesOf(code: string, data: ReportData, drilled = false): DisplayTable[] {
   if ('items' in data) return [{ key: code, columns: data.columns, rows: data.items, total: data.total }];
   const tables = 'tables' in data ? data.tables : [data];
+  const inflowLabel =
+    code === 'inflow' && 'tables' in data ? movementGroupLabels[data.groupBy ?? 'sequence'] : undefined;
   return tables.map((table, index) => ({
     key: table.key ?? String(index),
     name: table.name,
@@ -262,6 +298,7 @@ export function tablesOf(code: string, data: ReportData, drilled = false): Displ
       {
         key: '_label',
         label:
+          inflowLabel ??
           groupLabels[code === 'outflow' ? (table.key ?? code) : code] ??
           (code === 'flow' && drilled ? m.drillOrganization : m.organization),
       },

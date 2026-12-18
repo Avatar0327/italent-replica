@@ -4,8 +4,11 @@ import { parentOrg, subtreeIds } from './org-reader.js';
 import { loadScheme } from './schemes.js';
 import { invalid, rowsOf, type EstablishmentContext } from './store.js';
 
+/** 约束求和只认方案、周期与取数日期；组收集器的末级校验没有完整记录，只用这几项（R2-T08 §5.8）。 */
+export type ShareKey = Pick<CapacityRecord, 'orgId' | 'schemeId' | 'periodStart' | 'startDate'>;
+
 /** 含下级额度在数据库求和；本级维护模式累加所有后代本级数。 */
-async function sumChildren(tx: Tx, ctx: EstablishmentContext, orgId: string, record: CapacityRecord) {
+async function sumChildren(tx: Tx, ctx: EstablishmentContext, orgId: string, record: ShareKey) {
   const scheme = await loadScheme(tx, ctx.tenantId, record.schemeId, record.startDate);
   const scope =
     scheme.maintenanceMode === 'local'
@@ -25,13 +28,13 @@ async function sumChildren(tx: Tx, ctx: EstablishmentContext, orgId: string, rec
       WHERE tenant_id = ${ctx.tenantId} AND start_date <= ${record.startDate}::date
       ORDER BY org_id, start_date DESC, version_no DESC
     ), capacities AS (
-      SELECT DISTINCT ON (v.object_id) v.local_capacity, v.inclusive_capacity
+      SELECT DISTINCT ON (v.object_id) v.local_capacity, v.inclusive_capacity, v.ended
       FROM establishment_versions v JOIN establishment_objects o
         ON o.tenant_id = v.tenant_id AND o.id = v.object_id
       WHERE v.tenant_id = ${ctx.tenantId} AND v.start_date <= ${record.startDate}::date
         AND o.scheme_id = ${record.schemeId} AND o.period_start = ${record.periodStart}::date AND ${scope}
       ORDER BY v.object_id, v.start_date DESC, v.version_no DESC
-    ) SELECT COALESCE(SUM(${amount}), 0)::text AS total FROM capacities
+    ) SELECT COALESCE(SUM(${amount}), 0)::text AS total FROM capacities WHERE NOT ended
   `);
   return Number(rowsOf<{ total: string }>(result)[0]?.total ?? 0);
 }
@@ -49,6 +52,11 @@ export async function validateCapacity(tx: Tx, ctx: EstablishmentContext, record
   if (inclusive < local + (await sumChildren(tx, ctx, record.orgId, record))) {
     throw invalid('inclusiveCapacity', '含下级编制不得小于本级与直接下级含下级之和');
   }
+  await validateParentShare(tx, ctx, record);
+}
+
+/** 第四条：兄弟含下级之和不得超过上级可分配（含下级 − 本级）。上级已结束或没有编制时无需判断。 */
+export async function validateParentShare(tx: Tx, ctx: EstablishmentContext, record: ShareKey): Promise<void> {
   const parentId = await parentOrg(tx, ctx.tenantId, record.orgId, record.startDate);
   if (!parentId) return;
   const parent = await capacityFor(tx, ctx.tenantId, parentId, record.schemeId, record.periodStart, record.startDate);

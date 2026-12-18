@@ -172,7 +172,11 @@ const ITEM_OP = (method: string, path: string) => op(method, path, 'update');
 /** 新增 / 编辑明细在命令事务内经 authorizeFields → authorizeOrgFields 判组织对象写操作权（B1b，首次与重放都经过）。 */
 const ITEM_ORG_WRITE = (method: string, path: string, anchor: string): Evidence[] => [
   call(method, path, anchor),
-  { role: 'impl', unit: `${AUTH}#authorizeOrgFields`, anchor: 'await requireObjectWrite(bound.authorize, ctx, {' },
+  {
+    role: 'impl',
+    unit: `${AUTH}#authorizeOrgFields`,
+    anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
+  },
   HEAD_WRITE[1]!,
 ];
 function itemBtn(
@@ -230,6 +234,13 @@ const TRANSFER_CHECK: Evidence = {
   anchor: 'await command.check(tx, stored)',
 };
 const TA = 'apps/api/src/modules/org-adjustment/transfer-access.ts';
+const SUBMISSION = 'apps/api/src/modules/org-adjustment/submission.ts';
+/** 提交 / 重提 / 重放与整单校验共用的逐行重判（submission.ts）：调动、职位、编制三类明细行按新建口径逐行判。 */
+const DETAIL_ROWS: Evidence = {
+  role: 'impl',
+  unit: `${SUBMISSION}#authorizeDetailRows`,
+  anchor: 'await authorizeTransferRows(tx, deps, ctx, stored)',
+};
 const TRF = 'apps/api/src/modules/transfer';
 const rowAt = (fn: string, anchor: string): Evidence => ({ role: 'impl', unit: `${TA}#${fn}`, anchor });
 /** 增 / 改走 saveRow，删行走 removeRow；两条链都先 authorizeChange（新旧两侧共用的前置），提交重判走 saveRow。 */
@@ -408,7 +419,8 @@ const REBASE_ITEM_CHAIN: Evidence[] = [
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
 ];
 const REBASE_ALL_CHAIN: Evidence[] = [
-  call('POST', REBASE_ALL, 'await authorizeTransferRows(tx, deps, ctx, view)'),
+  call('POST', REBASE_ALL, 'await authorizeDetailRows(tx, deps, ctx, view)'),
+  DETAIL_ROWS,
   rowAt('authorizeTransferRows', 'await transferGate(deps, ctx).rejudge(tx, view, rows)'),
   rowAt('transferGate', 'await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null)'),
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
@@ -422,6 +434,74 @@ const submitGuards = [
 /** 提交的调动行重判：组织调整对象写权（authorizeChange → requireObjectWrite）与来源员工入口按钮。 */
 const SUBMIT_WRITE: Evidence[] = [SUBMIT_CHECK, ...TRANSFER_SUBMIT, ...OBJECT_WRITE];
 const SUBMIT_BUTTON: Evidence[] = [SUBMIT_CHECK, ...TRANSFER_SUBMIT, ...TRANSFER_SOURCE_BUTTON('saveRow')];
+
+// ---- 换负责人生成调动行（BE-11c2-a）：组织明细写入后在同一命令事务里经 TransferGate 保存 / 删除生成行 ----------
+const ORG_ITEMS = 'apps/api/src/modules/org-adjustment/org-items.ts';
+const HEAD_CHANGE = 'apps/api/src/modules/org-adjustment/head-change.ts';
+const unitAt = (file: string, fn: string, anchor: string): Evidence => ({
+  role: 'impl',
+  unit: `${file}#${fn}`,
+  anchor,
+});
+/** 生成行的保存链：组织明细写入后 syncHeadRows → generate → 生成门禁 save → saveRow（与人工调动行同一条授权链，不再要求调动行按钮）。 */
+const GENERATED_SAVE = rowAt('generatedGate', 'saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED)');
+const generatedSave = (method: string, path: string, ...writers: Evidence[]): Evidence[] => [
+  call(method, path, 'return itemCommand('),
+  ...writers,
+  unitAt(HEAD_CHANGE, 'syncHeadRows', 'created.push(...(await generate(tx, ctx, world, gate, after, BOTH, rows)))'),
+  unitAt(HEAD_CHANGE, 'generate', 'await generated.save(tx, view, entry.employeeId, draft, null)'),
+  GENERATED_SAVE,
+];
+/** 生成行的删除链：删组织明细前 syncHeadRows → dropGenerated → dropRows → 生成门禁 remove → removeRow（按调动行删除口径授权）。 */
+const generatedRemove = (path: string): Evidence[] => [
+  call('DELETE', path, 'return itemCommand('),
+  unitAt(
+    ORG_ITEMS,
+    'deleteOrgItem',
+    'const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items)',
+  ),
+  unitAt(
+    HEAD_CHANGE,
+    'syncHeadRows',
+    'const dropped = await dropGenerated(tx, ctx, world, gate, new Set([source.id]))',
+  ),
+  unitAt(HEAD_CHANGE, 'dropGenerated', 'return dropRows(tx, ctx, world, gate, rows)'),
+  unitAt(HEAD_CHANGE, 'dropRows', 'await gate.generated().remove(tx, world.view, row)'),
+  rowAt('generatedGate', 'remove: (tx, view, row) => removeRow(tx, env, view, row)'),
+];
+const GENERATED_ADD = (path: string) =>
+  generatedSave('POST', path, unitAt(ORG_ITEMS, 'addOrgItem', 'const generated = await syncHeadRows('));
+const GENERATED_PATCH = (path: string) =>
+  generatedSave(
+    'PATCH',
+    path,
+    unitAt(ORG_ITEMS, 'patchOrgItem', 'await rewrite(tx, ctx, world, before, after, Object.keys(patch), gate)'),
+    unitAt(
+      ORG_ITEMS,
+      'rewrite',
+      'const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items)',
+    ),
+  );
+/** 生成行的来源员工范围、联动写权与任职创建权；来源员工入口按钮（requireTransferButton）归在来源员工守卫之下。 */
+function generatedGuards(chain: Evidence[], fn: 'saveRow' | 'removeRow'): Obligation[] {
+  const source = transferSourceGuard(fn, ...chain);
+  const record: Obligation = {
+    perm: 'obj:TenantBase.EmploymentRecord:create',
+    purpose: 'guard:transfer.source',
+    inner: { role: 'required' },
+    facts: ['object:object.* 动作', RECORD_CREATE_FACT],
+    at: [
+      ...chain,
+      rowAt(fn, 'const ctx = await employment(tx, env)'),
+      rowAt('employment', "action: 'object.create', resource: EMPLOYMENT_OBJECT, fields: []"),
+    ],
+  };
+  return [
+    withFacts(source, ['button:requireTransferButton'], TRANSFER_SOURCE_BUTTON(fn)),
+    linkageGuard(fn, ...chain),
+    record,
+  ];
+}
 
 // ---- 读取（BE-10d，路由 12～15）---------------------------------------------------------------------------------
 const READ = 'apps/api/src/modules/org-adjustment/read-routes.ts';
@@ -548,7 +628,140 @@ function reader(path: string, anchor: string): Obligation[] {
 }
 const READER_ANCHOR = 'await orgAdjustmentDisclosure(tx, deps, ctx, id)';
 
+const POSITIONS = `${BASE}/:id/position-items`;
+const POSITION_ROUTES = 'apps/api/src/modules/org-adjustment/position-routes.ts';
+const POSITION_ITEMS = 'apps/api/src/modules/org-adjustment/position-items.ts';
+const positionAnchor = (anchor: string): Evidence => unitAt(POSITION_ROUTES, 'positionCommand', anchor);
+const positionWrite = (method: string, path: string, operation: string): Obligation[] => {
+  const route: Evidence = {
+    role: 'call',
+    unit: `${POSITION_ROUTES}#route:${method} ${path}`,
+    anchor: `positionCommand(c, deps, '${operation}')`,
+  };
+  const judge = positionAnchor('await authorizePosition(tx, deps, ctx, view, { before, after })');
+  return [
+    {
+      perm: `obj:${OBJ}:update`,
+      facts: ['object:objectContext', `objectOp:${OBJ}:update`, 'object:requireObjectWrite（对象写操作权）'],
+      at: [
+        route,
+        positionAnchor("objectContext(c, deps, OBJECT, 'update', revision(c))"),
+        CONTEXT,
+        { role: 'const', unit: `${POSITION_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
+        ...OBJECT_CONST.slice(1),
+        judge,
+        unitAt(POSITION_ITEMS, 'authorizePositionWrites', 'objectCode: POSITION'),
+        HEAD_WRITE[1]!,
+      ],
+    },
+    {
+      perm: `btn:${OBJ}#EditAdjustOrgDetailBtn@detail`,
+      facts: ['button:button()', 'button:buttonResource', 'button:object.button'],
+      at: [
+        route,
+        positionAnchor('await button(deps, ctx, OBJECT, ...HEAD_BUTTONS.update)'),
+        BUTTON,
+        judge,
+        ITEM_BUTTON,
+      ],
+    },
+    {
+      perm: 'guard:orgAdjustment.item',
+      facts: ['guard:orgAdjustment.item'],
+      at: [
+        route,
+        judge,
+        unitAt(POSITION_ITEMS, 'positionButton', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(
+          POSITION_ITEMS,
+          'positionAnchors',
+          'await anchorsReachable(tx, deps, ctx, view, POSITION, lists.flat())',
+        ),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
+        SCOPES,
+      ],
+    },
+  ];
+};
+
+// ---- 编制明细（BE-11e，路由 25～27）----------------------------------------------------------------------------
+const ESTABLISHMENTS = `${BASE}/:id/establishment-items`;
+const EST_ROUTES = 'apps/api/src/modules/org-adjustment/establishment-routes.ts';
+const EST_ITEMS = 'apps/api/src/modules/org-adjustment/establishment-items.ts';
+const estAnchor = (anchor: string): Evidence => unitAt(EST_ROUTES, 'establishmentCommand', anchor);
+const establishmentWrite = (method: string, path: string, operation: string, code: string): Obligation[] => {
+  const route: Evidence = {
+    role: 'call',
+    unit: `${EST_ROUTES}#route:${method} ${path}`,
+    anchor: `establishmentCommand(c, deps, '${operation}')`,
+  };
+  const apply = estAnchor('applyEstablishment(tx, deps, { ...ctx, commandId }');
+  const judge = unitAt(
+    EST_ROUTES,
+    'applyEstablishment',
+    'await authorizeEstablishment(tx, deps, ctx, view, { before, after }, rowButton)',
+  );
+  return [
+    {
+      perm: `obj:${OBJ}:update`,
+      facts: ['object:objectContext', `objectOp:${OBJ}:update`, 'object:requireObjectWrite（对象写操作权）'],
+      at: [
+        route,
+        estAnchor("objectContext(c, deps, OBJECT, 'update', revision(c))"),
+        CONTEXT,
+        { role: 'const', unit: `${EST_ROUTES}#OBJECT`, anchor: 'ORG_ADJUSTMENT_OBJECT_CODE' },
+        ...OBJECT_CONST.slice(1),
+        apply,
+        judge,
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'objectCode: OBJECT'),
+        HEAD_WRITE[1]!,
+      ],
+    },
+    {
+      perm: `btn:${DETAIL_OBJ}#${code}@list_row`,
+      facts: ['button:button()', 'button:buttonResource', 'button:object.button'],
+      at: [
+        route,
+        estAnchor('await button(deps, ctx, rowButton[0], rowButton[1], rowButton[2])'),
+        BUTTON,
+        apply,
+        judge,
+        ITEM_BUTTON,
+      ],
+    },
+    {
+      perm: 'guard:orgAdjustment.item',
+      facts: ['guard:orgAdjustment.item'],
+      at: [
+        route,
+        apply,
+        judge,
+        unitAt(EST_ITEMS, 'authorizeEstablishment', 'establishmentAnchors(tx, deps, ctx, view, [change])'),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'await authorizeItem(tx, deps, ctx,'),
+        unitAt(POSITION_ITEMS, 'anchorsReachable', 'scopeAllows(scope, { orgId })'),
+        SCOPES,
+      ],
+    },
+  ];
+};
+
 export const ORG_ADJUSTMENT: RequiredTable = {
+  [`POST ${ESTABLISHMENTS}`]: establishmentWrite('POST', ESTABLISHMENTS, 'add', 'AddOrgEstApprovalOfOrgApprovalDetail'),
+  [`PATCH ${ESTABLISHMENTS}/:itemId`]: establishmentWrite(
+    'PATCH',
+    `${ESTABLISHMENTS}/:itemId`,
+    'patch',
+    'EditOrgEstApprovalOfOrgApprovalDetail',
+  ),
+  [`DELETE ${ESTABLISHMENTS}/:itemId`]: establishmentWrite(
+    'DELETE',
+    `${ESTABLISHMENTS}/:itemId`,
+    'delete',
+    'DelOrgEstApprovalOfOrgApprovalDetail',
+  ),
+  [`POST ${POSITIONS}`]: positionWrite('POST', POSITIONS, 'add'),
+  [`PATCH ${POSITIONS}/:itemId`]: positionWrite('PATCH', `${POSITIONS}/:itemId`, 'patch'),
+  [`DELETE ${POSITIONS}/:itemId`]: positionWrite('DELETE', `${POSITIONS}/:itemId`, 'delete'),
   [`POST ${BASE}`]: [
     op('POST', BASE, 'create', undefined, true),
     btn('POST', BASE, 'AddAdjustOrgApprovalBtn', 'list'),
@@ -565,7 +778,11 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     head('POST', `${BASE}/:id/void`, 'authorizeHeadAction(tx, deps, ctx, {', 'authorizeHeadAction'),
   ],
   [`POST ${BASE}/:id/check`]: [
-    op('POST', `${BASE}/:id/check`, 'update', "const ctx = await objectContext(c, deps, OBJECT, 'update')"),
+    withFacts(
+      op('POST', `${BASE}/:id/check`, 'update', "const ctx = await objectContext(c, deps, OBJECT, 'update')"),
+      ['object:object.* 动作'],
+      [],
+    ),
     btn('POST', `${BASE}/:id/check`, 'EditAdjustOrgDetailBtn', 'detail', 'authorizeHeadAction'),
     head('POST', `${BASE}/:id/check`, 'authorizeHeadAction(tx, deps, ctx, {', 'authorizeHeadAction'),
   ],
@@ -584,8 +801,46 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     {
       perm: 'guard:orgAdjustment.item',
       facts: ['guard:orgAdjustment.item'],
-      note: '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；调动行逐行再走保存链',
-      at: [call('POST', `${BASE}/:id/submit`, 'await orgScopeAuthorizer(deps, ctx)(tx, rowOrgIds('), ORG_ROWS],
+      note:
+        '全部明细（含暂存行）涉及的组织按新建口径逐个在组织对象范围（§6.3 路由 10，before = null）；' +
+        '组织对象字段写权（含停用的 enabled）与锚点随首提回执保存，重放用现权先判原范围再判原字段（DEC-1206）；' +
+        '调动行逐行再走保存链',
+      at: [
+        call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionScope(tx, deps, ctx, stored)'),
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeSubmissionScope`,
+          anchor: 'await orgScopeAuthorizer(deps, ctx)(tx, orgIds);',
+        },
+        ORG_ROWS,
+        call('POST', `${BASE}/:id/submit`, 'await authorizeSubmissionFields(tx, deps, ctx, orgScope)'),
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeSubmissionFields`,
+          anchor: 'await authorizeStoredOrgFields(tx, deps, ctx, items);',
+        },
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeStoredOrgFields`,
+          anchor: "if (rows.some((row) => row.adjustType === 3)) keys.add('enabled');",
+        },
+        {
+          role: 'impl',
+          unit: `${SUBMISSION}#authorizeStoredOrgFields`,
+          anchor: 'await authorizeOrgFields(tx, deps, ctx, operation, [...keys]);',
+        },
+        {
+          role: 'impl',
+          unit: `${AUTH}#authorizeOrgFields`,
+          anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
+        },
+        call('POST', `${BASE}/:id/submit`, 'await rejudgeBasis(tx, deps, ctx, view, orgBasis);'),
+        unitAt(
+          'apps/api/src/modules/org-adjustment/judged-basis.ts',
+          'rejudgeBasis',
+          'await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));',
+        ),
+      ],
     },
     ...submitGuards,
   ],
@@ -615,7 +870,7 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       ITEM_ORG_WRITE(
         'POST',
         ITEMS,
-        "authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input)),",
+        "await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));",
       ),
     ),
     ...ENTRIES.map(([entry, object, code, level]) =>
@@ -639,6 +894,7 @@ export const ORG_ADJUSTMENT: RequiredTable = {
       ),
     ),
     itemScope('POST', ITEMS),
+    ...generatedGuards(GENERATED_ADD(ITEMS), 'saveRow'),
   ],
   [`PATCH ${ITEMS}/:itemId`]: [
     op(
@@ -654,11 +910,17 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     ),
     ROW('EditOrgApprovalDetail')('PATCH', `${ITEMS}/:itemId`, 'await button(deps, ctx, ...ROW_EDIT)'),
     itemScope('PATCH', `${ITEMS}/:itemId`),
+    ...generatedGuards(GENERATED_PATCH(`${ITEMS}/:itemId`), 'saveRow'),
   ],
   [`DELETE ${ITEMS}/:itemId`]: [
-    ITEM_OP('DELETE', `${ITEMS}/:itemId`),
+    withFacts(
+      ITEM_OP('DELETE', `${ITEMS}/:itemId`),
+      ['object:requireObjectWrite（对象写操作权）'],
+      [...generatedRemove(`${ITEMS}/:itemId`), ...OBJECT_WRITE],
+    ),
     ROW('DelteOrgApprovalDetail')('DELETE', `${ITEMS}/:itemId`, 'await button(deps, ctx, ...rowDelete)'),
     itemScope('DELETE', `${ITEMS}/:itemId`, 'return itemCommand('),
+    ...generatedGuards(generatedRemove(`${ITEMS}/:itemId`), 'removeRow'),
   ],
   [`POST ${TRANSFERS}`]: [
     transferOp('POST', TRANSFERS),

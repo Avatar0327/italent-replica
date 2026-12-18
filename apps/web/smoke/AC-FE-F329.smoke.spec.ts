@@ -178,6 +178,120 @@ const personPath = `/api/tenant/personnel/employees/${employee}`;
 const drawer = (page: Page) => page.getByRole('dialog', { name: '编辑人员', exact: true });
 const brief = (writes: Write[]) => writes.map(({ method, path, revision, body }) => [method, path, revision, body]);
 
+test('AC-HA-F605-05 档案省份：字典失败后重试、按编码搜索、保存回读及显式清空', async ({ page }) => {
+  const field = 'nativeRegionCode';
+  const profile = permissions['TenantBase.EmployeeInformation'] as {
+    editableFields: string[];
+    viewableFields: string[];
+  };
+  let unavailable = true;
+  await page.route('**/insurance/regions*', (route) => {
+    return unavailable
+      ? route.fulfill({ status: 503, json: { error: { code: 'SERVICE_UNAVAILABLE' } } })
+      : route.fulfill({
+          json: { items: [{ code: '440000', parentCode: null, level: 1, name: '广东省' }] },
+        });
+  });
+  const server = await setup(page, {
+    ...permissions,
+    'TenantBase.EmployeeInformation': {
+      ...profile,
+      editableFields: [...profile.editableFields, field],
+      viewableFields: [...profile.viewableFields, 'registAddress', field],
+    },
+  });
+  Object.assign(server.person, { registAddress: '合成籍贯', [field]: null });
+  await page
+    .getByRole('row', { name: /合成林晓/ })
+    .getByRole('button', named('编辑人员'))
+    .click();
+  await expect(drawer(page).getByText('籍贯省份', { exact: true })).toHaveCount(0);
+  await drawer(page).getByRole('button', named('取消')).click();
+  await page.getByRole('button', { name: '合成林晓', exact: true }).click();
+  const basic = page.getByRole('region', { name: '员工信息', exact: true });
+  await expect(basic.getByText('合成籍贯', { exact: true })).toBeVisible();
+  const edit = basic.getByRole('button', named('编辑籍贯省份'));
+  await edit.click();
+  const form = page.getByRole('dialog', { name: '编辑籍贯省份', exact: true });
+  const province = item(form, '籍贯省份');
+  const select = province.getByRole('combobox');
+  await expect(province.getByRole('alert')).toContainText('省份字典读取失败');
+  await expect(select).toBeDisabled();
+  expect(server.writes).toHaveLength(0);
+  unavailable = false;
+  await province.getByRole('button', named('重试')).click();
+  await select.fill('440000');
+  await page.getByRole('option', { name: '广东省', exact: true }).click();
+  await form.getByRole('button', save).click();
+  await expect(form).toHaveCount(0);
+  await expect(basic.getByRole('cell', { name: '籍贯省份 广东省 编辑籍贯省份', exact: true })).toBeVisible();
+  await edit.click();
+  await expect(province).toContainText('广东省');
+  await province.locator('.ant-select').hover();
+  await province.locator('.ant-select-clear').click();
+  await form.getByRole('button', save).click();
+  await expect(form).toHaveCount(0);
+  expect(brief(server.writes)).toEqual([
+    ['PATCH', personPath, '1', { [field]: '440000' }],
+    ['PATCH', personPath, '2', { [field]: null }],
+  ]);
+  await edit.click();
+  await select.fill('440000');
+  await page.getByRole('option', { name: '广东省', exact: true }).click();
+  server.next.push('abort');
+  await form.getByRole('button', save).click();
+  await expect(form.getByText('结果待确认', { exact: false })).toBeVisible();
+  await form.getByRole('button', named('取消')).click();
+  await page.getByRole('dialog', { name: '员工档案', exact: true }).getByRole('button', named('编辑人员')).click();
+  await expect(drawer(page).getByRole('button', save)).toBeDisabled();
+  expect(brief(server.writes).slice(2)).toEqual([['PATCH', personPath, '3', { [field]: '440000' }]]);
+});
+
+test('AC-HA-F605-05 任职省份：读取字典全名，保存断线后仍锁定原任职且不重提', async ({ page }) => {
+  const field = 'placeRegionCode';
+  const employment = permissions['TenantBase.EmploymentRecord'] as {
+    editableFields: string[];
+    viewableFields: string[];
+  };
+  await page.route('**/insurance/regions*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { code: '110000', parentCode: null, level: 1, name: '北京市' },
+          { code: '440000', parentCode: null, level: 1, name: '广东省' },
+        ],
+      },
+    }),
+  );
+  const server = await setup(page, {
+    ...permissions,
+    'TenantBase.EmploymentRecord': {
+      ...employment,
+      editableFields: [...employment.editableFields, field],
+      viewableFields: [...employment.viewableFields, field],
+    },
+  });
+  Object.assign(server.record.fields, { [field]: '110000' });
+  await page.getByRole('button', { name: '合成林晓', exact: true }).click();
+  await page.getByRole('tab', { name: '任职记录', exact: true }).click();
+  await expect(page.locator('.staff-record').getByText('北京市', { exact: true })).toBeVisible();
+  const edit = page.getByRole('button', named('编辑任职'));
+  const form = page.getByRole('dialog', { name: '编辑任职', exact: true });
+  await edit.click();
+  await item(form, '工作地省份').getByRole('combobox').fill('广东');
+  await page.getByRole('option', { name: '广东省', exact: true }).click();
+  server.next.push('abort');
+  await form.getByRole('button', save).click();
+  await expect(form.getByText('结果待确认', { exact: false })).toBeVisible();
+  await form.getByRole('button', named('取消')).click();
+  await edit.click();
+  await expect(form.getByRole('button', save)).toBeDisabled();
+  expect(brief(server.writes)).toEqual([
+    ['PATCH', `/api/tenant/employment/records/${recordId}`, '3', { fields: { [field]: '440000' } }],
+  ]);
+  expect(server.record.fields).toHaveProperty(field, '110000');
+});
+
 test('AC-FE-F329-01 列表行与抬头「编辑人员」：两节整表、只提交改动字段，日工资标准不出现', async ({ page }) => {
   const server = await setup(page);
   await page

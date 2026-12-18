@@ -2,10 +2,14 @@
  * R2-T08 §7.4 执行组、组间顺序与涉及组织集合（§7.6 范围规则）。
  * 暂存行及其连带行不组成执行组；一组 = 一条非暂存用户明细 + 它的连带行。各明细执行器随 BE-11b～11f 接入。
  */
+import { loadEstablishments, type EstablishmentRow } from './establishment-items.js';
 import { and, eq, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { rowsOf } from '../approval/context.js';
+import type { EstablishmentGroupCollector } from '../establishment/group-collector.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
+import { anchorOrg, loadPositions, positionOrganizations, type PositionRow } from './position-items.js';
+import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
   readonly id: string;
@@ -25,14 +29,31 @@ interface OrgExecutionItem {
 type TransferRow = typeof orgAdjustmentTransferItems.$inferSelect;
 type TransferExecutionItem = Pick<
   TransferRow,
-  'id' | 'seq' | 'employeeId' | 'departmentId' | 'departmentItemId' | 'execPhase' | 'executionResult'
+  | 'id'
+  | 'seq'
+  | 'employeeId'
+  | 'departmentId'
+  | 'departmentItemId'
+  | 'positionItemId'
+  | 'generatedByItemId'
+  | 'execPhase'
+  | 'executionResult'
 > & { readonly adjustType: 'transfer' };
 
-export type ExecutionItem = OrgExecutionItem | TransferExecutionItem;
+type PositionExecutionItem = Omit<PositionRow, 'adjustType'> & {
+  readonly adjustType: 'position';
+  readonly operation: number;
+};
+type EstablishmentExecutionItem = EstablishmentRow & { readonly adjustType: 'establishment' };
+export type ExecutionItem =
+  OrgExecutionItem | TransferExecutionItem | PositionExecutionItem | EstablishmentExecutionItem;
+const isOrg = (item: ExecutionItem): item is OrgExecutionItem => typeof item.adjustType === 'number';
 
 export interface ExecutionSections {
   /** 排期默认开启（BE-11c-b）；运行器按是否登记了调动执行器决定。 */
   readonly includeTransfers?: boolean;
+  readonly includePositions?: boolean;
+  readonly includeEstablishments?: boolean;
 }
 
 export interface ExecutionGroup {
@@ -65,6 +86,8 @@ export interface GroupInput {
   /** 本事务内重读的组快照（F-341）：exec_phase / 执行结果是本次调用前的最新值。 */
   readonly group: ExecutionGroup;
   readonly commandId: string;
+  /** 本组的编制收集器（R2-T08 §5.8）：由 `withEstablishmentGroup` 注入，组内编制写入登记在此，提交前统一校验。 */
+  readonly establishment?: EstablishmentGroupCollector;
 }
 
 /** 明细执行器：在 fenced 组事务内写入；'pending' 表示分页未完（§7.5），运行器另起事务再调。 */
@@ -99,7 +122,16 @@ export async function loadExecutionItems(
         AND NOT i.is_staged AND NOT coalesce(s.is_staged, false)
       ORDER BY i.seq`),
   );
-  if (!sections.includeTransfers) return orgs;
+  const positions = sections.includePositions ? await loadPositions(tx, tenantId, adjustmentId) : [];
+  const positionItems: PositionExecutionItem[] = positions.map((row) => ({
+    ...row,
+    operation: row.adjustType,
+    adjustType: 'position',
+  }));
+  const establishments: EstablishmentExecutionItem[] = (
+    sections.includeEstablishments ? await loadEstablishments(tx, tenantId, adjustmentId) : []
+  ).map((row) => ({ ...row, adjustType: 'establishment' }));
+  if (!sections.includeTransfers) return [...orgs, ...positionItems, ...establishments];
   const t = orgAdjustmentTransferItems;
   const transfers = await tx
     .select({
@@ -108,43 +140,76 @@ export async function loadExecutionItems(
       employeeId: t.employeeId,
       departmentId: t.departmentId,
       departmentItemId: t.departmentItemId,
+      positionItemId: t.positionItemId,
+      generatedByItemId: t.generatedByItemId,
       execPhase: t.execPhase,
       executionResult: t.executionResult,
     })
     .from(t)
-    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId), sql`${t.generatedByItemId} IS NULL`));
-  // 生成行随 11c2 / 11d 的发起组接入；这里仅发现独立的用户行。
-  return [...orgs, ...transfers.map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' }))];
+    .where(and(eq(t.tenantId, tenantId), eq(t.adjustmentId, adjustmentId)));
+  // 暂存的来源组织行不执行，它的生成行跟随不执行（§8.2：不进数据量、暂停范围与执行组）
+  const staged = new Set(
+    rowsOf<{ id: string }>(
+      await tx.execute(sql`SELECT id FROM org_adjustment_org_items
+        WHERE tenant_id=${tenantId} AND adjustment_id=${adjustmentId}::uuid AND is_staged`),
+    ).map((row) => row.id),
+  );
+  return [
+    ...orgs,
+    ...positionItems,
+    ...establishments,
+    ...transfers
+      .filter((item) => !followsStaged(item, staged))
+      .map((item): TransferExecutionItem => ({ ...item, adjustType: 'transfer' })),
+  ];
 }
 
 /** §7.4 单内顺序：新增（按新建链深度）→ 变更（按生效日完整新树拓扑）→ 停用（目标自下而上）；同层按序号。 */
 export async function executionGroupsOf(tx: Tx, tenantId: string, items: readonly ExecutionItem[], date: string) {
-  const orgItems = items.filter((item) => item.adjustType !== 'transfer');
-  const leads = items.filter((item) => item.adjustType === 'transfer' || !item.cascadedFromItemId);
+  const orgItems = items.filter(isOrg);
   const byId = new Map(orgItems.map((item) => [item.id, item]));
+  const generatedByLead = new Map<
+    string,
+    (TransferExecutionItem | PositionExecutionItem | EstablishmentExecutionItem)[]
+  >();
+  const leads = items.filter((item) => {
+    if (isOrg(item)) return !item.cascadedFromItemId;
+    // §7.4 / §8.4：新增 / 变更 / 停用转移生成的调动行与停用职位行，同来源组织行一组执行
+    const source = item.generatedByItemId && byId.get(item.generatedByItemId);
+    if (!source) return true;
+    const generated = generatedByLead.get(source.id) ?? [];
+    generated.push(item);
+    generatedByLead.set(source.id, generated);
+    return false;
+  });
   const depth = (item: OrgExecutionItem, next: (i: OrgExecutionItem) => OrgExecutionItem | undefined) => {
     const seen = new Set([item.id]);
     for (let cur = next(item); cur && !seen.has(cur.id); cur = next(cur)) seen.add(cur.id);
     return seen.size - 1;
   };
-  const orgLeads = leads.filter((item) => item.adjustType !== 'transfer');
+  const orgLeads = leads.filter(isOrg);
   const orgDepth = await targetDepths(tx, tenantId, orgLeads, date);
   const changedAbove = await changedAncestorCounts(tx, tenantId, orgLeads, byId, date);
   const rank = (item: ExecutionItem): [number, number] => {
     if (item.adjustType === 1) return [1, depth(item, (i) => byId.get(i.parentItemId ?? ''))];
     if (item.adjustType === 2) return [2, changedAbove.get(item.id) ?? 0];
-    if (item.adjustType === 'transfer') return [3, 0];
-    return [4, -(orgDepth.get(item.targetOrgId!) ?? 0)];
+    if (item.adjustType === 'transfer') return [4, 0];
+    // 编制：新增组织之后、职位与调动之前（§7.4）；同层按序号
+    if (item.adjustType === 'establishment') return [3, 1];
+    if (item.adjustType === 'position') return [item.operation === 1 || item.operation === 4 ? 3 : 5, 0];
+    return [6, -(orgDepth.get(item.targetOrgId!) ?? 0)];
   };
   const ranked = leads.map((lead) => ({ lead, rank: rank(lead) }));
   ranked.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.lead.seq - b.lead.seq);
   return ranked.map(({ lead }): ExecutionGroup => ({
     id: lead.id,
     lead,
-    items:
-      lead.adjustType === 'transfer'
-        ? [lead]
-        : orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+    items: isOrg(lead)
+      ? [
+          ...orgItems.filter((item) => item.id === lead.id || item.cascadedFromItemId === lead.id),
+          ...(generatedByLead.get(lead.id) ?? []),
+        ]
+      : [lead],
   }));
 }
 
@@ -233,11 +298,19 @@ export async function groupScope(
   items: readonly ExecutionItem[],
   date: string,
 ): Promise<string[]> {
-  const byId = new Map(items.filter((item) => item.adjustType !== 'transfer').map((item) => [item.id, item]));
+  const byId = new Map(items.filter(isOrg).map((item) => [item.id, item]));
   const scope = new Set<string>();
   const subtrees: string[] = [];
   const add = (id: string | null | undefined) => id && scope.add(id);
   for (const item of group.items) {
+    if (item.adjustType === 'position') {
+      for (const id of await positionOrganizations(tx, { ...item, adjustType: item.operation }, date)) add(id);
+      continue;
+    }
+    if (item.adjustType === 'establishment') {
+      add(item.orgId ?? (await anchorOrg(tx, item)));
+      continue;
+    }
     if (item.adjustType === 'transfer') {
       const source = await findCurrentRecord(tx, tenantId, item.employeeId, date);
       add(source?.fields.departmentId);
@@ -255,13 +328,28 @@ export async function groupScope(
   return [...scope].sort();
 }
 
-/** 组织明细仍可分页，调动组为同分区单事务；表名只从受控的组类型取得。 */
-export function executionTable(group: ExecutionGroup) {
-  return sql.identifier(
-    group.lead.adjustType === 'transfer' ? 'org_adjustment_transfer_items' : 'org_adjustment_org_items',
-  );
+/** 按物理表读写组员，仍在同一 fenced 事务中。 */
+export function executionPartitions(items: readonly ExecutionItem[]) {
+  const orgIds: string[] = [];
+  const transferIds: string[] = [];
+  const positionIds: string[] = [];
+  const establishmentIds: string[] = [];
+  for (const item of items) {
+    if (isOrg(item)) orgIds.push(item.id);
+    else if (item.adjustType === 'transfer') transferIds.push(item.id);
+    else if (item.adjustType === 'establishment') establishmentIds.push(item.id);
+    else positionIds.push(item.id);
+  }
+  return [
+    { table: sql.identifier('org_adjustment_org_items'), ids: orgIds },
+    { table: sql.identifier('org_adjustment_transfer_items'), ids: transferIds },
+    { table: sql.identifier('org_adjustment_position_items'), ids: positionIds },
+    { table: sql.identifier('org_adjustment_establishment_items'), ids: establishmentIds },
+  ].filter(({ ids }) => ids.length);
 }
 
 export function executionRefs(item: ExecutionItem) {
-  return item.adjustType === 'transfer' ? [item.departmentItemId] : [item.parentItemId, item.transferToItemId];
+  if (isOrg(item)) return [item.parentItemId, item.transferToItemId];
+  if (item.adjustType === 'position' || item.adjustType === 'establishment') return [item.orgItemId];
+  return [item.departmentItemId, item.positionItemId, item.generatedByItemId];
 }

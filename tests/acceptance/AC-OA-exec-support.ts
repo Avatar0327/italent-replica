@@ -8,6 +8,7 @@ import { expect } from 'vitest';
 import {
   runOrgAdjustmentTenant,
   type RunnerOptions,
+  type TenantRunResult,
 } from '../../apps/api/src/modules/org-adjustment/execution-runner.js';
 import { RUNNER_LEASE_MS } from '../../apps/api/src/modules/org-adjustment/runner-lease.js';
 import type { ModuleScope } from '../../apps/api/src/modules/permission/module-access.js';
@@ -61,6 +62,18 @@ export async function execWorld(db: Db, label: string, options: FlowOptions = {}
     const runOptions = { holderToken: `p-${randomUUID()}`, scopeOf, ...over };
     return runOrgAdjustmentTenant(db, tenant, w.clock, runOptions);
   };
+
+  /**
+   * 竞态测试专用（F-626）：执行器遇员工行锁被占会整组返回 'busy' 停在本刻（不等锁、不计失败），下一刻续跑。
+   * 只在上一次结果为 busy 时续跑，最多 maxRetries 次；遇忙不释放租约，续跑须沿用首跑的持有者令牌。
+   * 其它停止原因（fencing / retry / unconfirmed）不续跑，原样交给断言。须在占锁方都结算之后调用。
+   */
+  async function continueWhileBusy(first: TenantRunResult, holderToken: string, maxRetries = 3) {
+    let result = first;
+    for (let retry = 0; retry < maxRetries && result.stopped === 'busy'; retry += 1)
+      result = await run({ holderToken });
+    return result;
+  }
 
   async function staff(departmentId: string, name = `ZZ_员工${uniqueSuffix()}`) {
     const created = await w.employee(name);
@@ -185,6 +198,7 @@ export async function execWorld(db: Db, label: string, options: FlowOptions = {}
     scopeOf,
     tenant,
     run,
+    continueWhileBusy,
     staff,
     approved,
     outcomes,

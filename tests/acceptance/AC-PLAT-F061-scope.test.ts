@@ -105,8 +105,8 @@ const MATRIX = `${TR_APP}.Matrix`;
 const PRESET_COUNT = STANDARD_PROFILES.flatMap(presetSeeAllTargets).length;
 
 describe('AC-PLAT-F061 D3 批准清单守卫（DEC-374②、DEC-384）', () => {
-  it('批准清单逐项核对：DEC-374② 4 + DEC-384 32 + DEC-408② 2 + DEC-415 30（含 BE-16 10）+ DEC-767 10（DEC-503）', () => {
-    expect(SEE_ALL_BACKFILL_APPROVED).toHaveLength(78);
+  it('批准清单逐项核对：DEC-374② 4 + DEC-384 32 + DEC-408② 2 + DEC-415 32（含 BE-16 10）+ DEC-767 10（DEC-503）', () => {
+    expect(SEE_ALL_BACKFILL_APPROVED).toHaveLength(80);
     const byDec = (dec: string) => SEE_ALL_BACKFILL_APPROVED.filter((a) => a.dec === dec);
     expect(byDec('DEC-374②')).toEqual(
       APPROVED.map((targetCode) => ({
@@ -120,7 +120,7 @@ describe('AC-PLAT-F061 D3 批准清单守卫（DEC-374②、DEC-384）', () => {
     expect(byDec('DEC-384')).toHaveLength(32);
     expect(byDec('DEC-408②').map((a) => a.targetCode)).toEqual([`${TR_APP}.ScoreRule`, `${TR_APP}.ModuleGrade`]);
     const dec415 = byDec('DEC-415');
-    expect(dec415).toHaveLength(30);
+    expect(dec415).toHaveLength(32);
     expect(dec415.filter((a) => a.profileCode === TR).map((a) => a.targetCode)).toEqual(DEC_415);
     expect(dec415.filter((a) => DEC_415_BE16_TARGETS.includes(a.targetCode))).toEqual(
       DEC_415_ORG_EMPLOYEE_ADMINS.flatMap((profileCode) =>
@@ -135,7 +135,7 @@ describe('AC-PLAT-F061 D3 批准清单守卫（DEC-374②、DEC-384）', () => {
     );
     // 组织员工模块的预置管理员：黑名单（BE-8a）、试用期考核（BE-15b1）、人事看板（BE-12b）、人事流程看板（BE-13c）、
     // 人员结构分析 / 员工结构报表 / 合同情况（BE-13a）、人员流动分析 / 流动情况报表（BE-13b）、组织调整申请（BE-10a2）、
-    // 职责转交记录（R2-T09a）
+    // 职责转交记录（R2-T09a）、报表设计（F-548 S0）
     expect(dec415.filter((a) => a.profileCode !== TR && !DEC_415_BE16_TARGETS.includes(a.targetCode))).toEqual(
       [
         'TenantBase.Blacklist',
@@ -149,6 +149,7 @@ describe('AC-PLAT-F061 D3 批准清单守卫（DEC-374②、DEC-384）', () => {
         'TenantBase.HrMovementReport',
         'TenantBase.OrganizationApproval',
         'TenantBase.DutyTransferCommon',
+        'TenantBase.HrReportDesign',
       ].flatMap((targetCode) =>
         DEC_415_ORG_EMPLOYEE_ADMINS.filter(
           (profileCode) => profileCode === 'standard_org_system_admin' || !DEC_415_BOARD_TARGETS.includes(targetCode),
@@ -182,7 +183,7 @@ describe('AC-PLAT-F061 D3 批准清单守卫（DEC-374②、DEC-384）', () => {
     const unique = new Set(
       SEE_ALL_BACKFILL_APPROVED.map((a) => `${a.profileCode}|${a.appCode}|${a.targetKind}|${a.targetCode}`),
     );
-    expect(unique.size).toBe(78);
+    expect(unique.size).toBe(80);
   });
 
   it('批准的目标就是身份定义里全部预置看全部的目标：unapprovedSeeAllTargets() 为空，看全部编码与批准清单逐项一致', () => {

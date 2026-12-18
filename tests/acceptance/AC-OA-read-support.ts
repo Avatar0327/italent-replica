@@ -52,7 +52,7 @@ export interface PreviewNode {
 }
 export interface PreviewView {
   adjustmentId: string;
-  effectiveDate: string;
+  effectiveDate?: string;
   roots: PreviewNode[];
 }
 

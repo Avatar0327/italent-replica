@@ -139,11 +139,12 @@ describe('AC-DM-30-F493-34 错误文件 15 天到期（下载部分）', () => {
 });
 
 describe('AC-DM-30-F493-39 模板下载', () => {
-  it('只有第 1 行，26 个列名逐字等于 §3.1，没有数据行和批注；没有导入按钮 403', async () => {
+  it('只有第 1 行，A–Z 逐字等于 §3.1，追加 AA/AB，无数据行和批注', async () => {
     const x = await importWorld(database().db, '39');
     const book = await bookOf(await x.session.request('GET', '/exits/import/template'), '历史离职人员导入模板.xlsx');
     expectHeaderRow(book);
-    expect(book.cells.size).toBe(26);
+    expect([valueAt(book, 'AA1'), valueAt(book, 'AB1')]).toEqual(['工作地省份编码', '籍贯省份编码']);
+    expect(book.cells.size).toBe(28);
     expect([...book.cells.keys()].every((ref) => ref.endsWith('1'))).toBe(true);
     expect([...book.entries.keys()].filter((name) => /comments|drawing/i.test(name))).toEqual([]);
   });
@@ -155,13 +156,14 @@ describe('AC-DM-30-F493-39 模板下载', () => {
     expect((await withButton.get('/exits/import/template')).status).toBe(200);
   });
 
-  it('保留功能权与按钮、撤任职对象看全部：仍 200，只有 26 个表头（设计 §8.2 末条）', async () => {
+  it('保留功能权与按钮、撤任职对象看全部：仍 200，只有 28 个表头（设计 §8.2 末条）', async () => {
     const op = await importOperator(await importWorld(database().db, '39-noscope'));
     await op.revokeScope(RECORD_OBJECT_CODE);
     const response = await op.get('/exits/import/template');
     expect(response.status, await response.clone().text()).toBe(200);
     const book = await readXlsx(Buffer.from(await response.arrayBuffer()));
-    expect(book.cells.size).toBe(26);
+    expect([valueAt(book, 'AA1'), valueAt(book, 'AB1')]).toEqual(['工作地省份编码', '籍贯省份编码']);
+    expect(book.cells.size).toBe(28);
     expect([...book.cells.keys()].every((ref) => ref.endsWith('1'))).toBe(true);
   });
 });

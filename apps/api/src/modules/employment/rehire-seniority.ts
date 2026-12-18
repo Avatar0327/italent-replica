@@ -161,6 +161,7 @@ export async function completeRehireSeniority(
   const fields = await applyRehireSeniority(tx, ctx, business, record, point.sortOrder, true);
   if (fields.workYearCompanyBefore !== record.fields.workYearCompanyBefore) {
     await forwardUpdateEmployment(tx, ctx, {
+      trigger: 'rehire-seniority',
       employeeId: record.employeeId,
       businessId: record.id,
       staffId: record.staffId,

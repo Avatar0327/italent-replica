@@ -91,6 +91,20 @@ async function independentBusiness(scene: Scene) {
   });
 }
 
+/** 同员工排在已办调动单之后的一张直接调动（HR 直接办理，手写生效日与工作地）。 */
+async function laterBusiness(scene: Scene) {
+  const { w } = scene;
+  const employee = await w.json<{ revision: number }>(
+    await w.request(w.hr.id, 'GET', `${EMP}/employees/${scene.subjectId}`),
+  );
+  const response = await w.request(w.hr.id, 'POST', `${EMP}/employees/${scene.subjectId}/businesses`, {
+    ifMatch: employee.revision,
+    body: { kind: 'transfer', mode: 'direct', effectiveDate: '2026-10-20', fields: { place: '后续地点' } },
+  });
+  expect(response.status, await response.clone().text()).toBe(201);
+  return ((await response.json()) as { id: string }).id;
+}
+
 /** 给被读业务的工作地追加一行“向后更新”来源，来源业务是另一张独立的单（手写时刻与值）。 */
 async function seedPlaceSource(scene: Scene, sourceBusinessId: string, targetBusinessId = scene.businessId) {
   const { w } = scene;
@@ -251,8 +265,9 @@ describe('AC-EMP-31 内容对拍', () => {
   it('己：来源业务的办理份缺失——只清来源 ID，目标业务照常 200（目标自己办理份缺失才是 503，见丁）', async () => {
     const x = await approvedThenEdited('emp31-f');
     const { w, approver } = x.scene;
-    // 被读的是同员工的入职业务；它的工作地来源指向审批人办理过的那张调动单
-    const target = await independentBusiness(x.scene);
+    // 被读的是同员工排在调动单之后的一张直接调动；它的工作地来源指向审批人办理过的那张调动单。
+    // 来源须排在目标之前：来源不在目标之前的向后更新按 F-036 §6.5.2 作废，读取时不再算有效来源。
+    const target = await laterBusiness(x.scene);
     await seedPlaceSource(x.scene, x.scene.businessId, target);
     const read = () => fetched<OriginsBody>(x.approver, `${EMP}/businesses/${target}/field-origins`);
     const before = await read();

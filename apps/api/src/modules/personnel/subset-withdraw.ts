@@ -8,7 +8,13 @@
  * - 员工资料追加一条清空后的新版本（版本链，DEC-019 字段审计随 appendEmployee 写入），不覆盖历史版本。
  */
 import { sql, type Tx } from '@italent/db';
-import { EMPLOYEE_EDITABLE_FIELDS, EMPLOYEE_REFLECTED_FIELDS, SUBSETS, type SubsetKind } from '@italent/domain';
+import {
+  EMPLOYEE_EDITABLE_FIELDS,
+  EMPLOYEE_REFLECTED_FIELDS,
+  NATIVE_REGION_FIELD,
+  SUBSETS,
+  type SubsetKind,
+} from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { unbindSubsetAttachments } from '../attachments/subset-binding.js';
 import { appendEmployee, employeeSnapshot } from './employee-write.js';
@@ -16,8 +22,9 @@ import { runSubsetSavePolicy, type SubsetSource } from './subset-policy.js';
 import { persistSubset } from './subsets.js';
 import { camel, rows, type PersonnelContext, type Row } from './store.js';
 
-/** 撤回后仍保留的员工字段：只有姓名与个人邮箱（设计 §4.1 第 7 条）；账号 / 重聘标记同属可编辑资料，一并清空。 */
-const KEEP = new Set(['name', 'displayName', 'email']);
+/** 设计 §4.1 第 7 条：原清空范围保留姓名与个人邮箱；账号 / 重聘标记同属可编辑资料，一并清空。 */
+// F-605 §3.2：籍贯省份由独立 HR 入口维护，不属于采集撤回的清空范围。
+const KEEP = new Set(['name', 'displayName', 'email', NATIVE_REGION_FIELD.code]);
 const withdrawnRehire = () =>
   new AppError('CONFLICT', '重聘或返聘入职不可撤回', { reason: 'COLLECTION_WITHDRAW_REHIRE' });
 

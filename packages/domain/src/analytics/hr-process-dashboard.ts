@@ -66,7 +66,7 @@ export const HR_PROCESS_COMPONENTS = [
   { no: '7.2.12', code: 'lateSubmitByCategory', name: '晚提交流程数', module: 'quality', subject: 'instance' },
   { no: '7.2.13', code: 'lateSubmitByInitiator', name: '晚提交按发起人排名', module: 'quality', subject: 'instance' },
   { no: '7.2.14', code: 'lateApprovalByCategory', name: '晚审批流程数', module: 'quality', subject: 'instance' },
-  { no: '7.2.15', code: 'lateApprovalByApprover', name: '晚审批按审批人排名', module: 'quality', subject: 'task' },
+  { no: '7.2.15', code: 'lateApprovalByApprover', name: '晚审批按审批人排名', module: 'quality', subject: 'instance' },
   { no: '7.2.16', code: 'submitLag', name: '发起时间 − 业务日期 平均天数', module: 'quality', subject: 'instance' },
   {
     no: '7.2.17',

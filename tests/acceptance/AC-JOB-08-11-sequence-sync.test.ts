@@ -321,18 +321,25 @@ it('AC-JOB-08 审批中追加版本、作废不改；已批未来、同日多条
     { tenantId: s.world.tenant.id },
     { clock: () => new Date('2026-10-09T01:00:00Z') },
   );
-  // DEC-278（第 2 轮，不豁免未落地申请）：三笔已批准申请都迟到，前序的区间含后序 → 前两笔记需重建、同日末条先落地；
-  // HR 依次重试后两者按原计划日 / 操作序号排在前，最终顺序与如期执行一致。
-  expect(run.runs[0]).toMatchObject({ failed: [first.id, second.id], activated: [sameDay.id], errors: [] });
-  s.world.setNow('2026-10-09T02:00:00Z');
-  for (const late of [second, first]) {
-    const current = (await (await s.world.request('GET', `/businesses/${late.id}`)).json()) as { revision: number };
-    const retried = await s.world.request('POST', `/businesses/${late.id}/activation/retry`, {
-      ifMatch: current.revision,
-      body: {},
+  // S5'（设计 §10.2，DEC-1137）：条件 b 放开，前序区间含后序不再一律记需重建，迟到的前序直接按实际执行日落地；
+  // S6'（去掉条件 g，设计 §6.8）：同日末条先落地后，操作序号更靠前的后序申请是同周期第二次迟到落地，同样自动重建落地，
+  // 同一次调度三笔都生效，不再记 REBUILD_REQUIRED、也不用 HR 重试。
+  expect(run.runs[0]).toMatchObject({ failed: [], errors: [] });
+  expect([...run.runs[0]!.activated].sort()).toEqual([first.id, second.id, sameDay.id].sort());
+  const status = async (id: string) =>
+    (await (await s.world.request('GET', `/businesses/${id}`)).json()) as never as {
+      status: string;
+      effectiveDate: string;
+      activation: { status: string; failureReason: string | null; failureCount: number };
+    };
+  for (const id of [first.id, second.id, sameDay.id]) {
+    expect(await status(id)).toMatchObject({
+      status: 'effective',
+      effectiveDate: '2026-10-09',
+      activation: { status: 'effective', failureCount: 0, failureReason: null },
     });
-    expect(retried.status, await retried.clone().text()).toBe(200);
   }
+  // 三笔按原计划日与操作序号排序：前序、第二笔、同日末条
   const records = await s.world.records(s.employee.id, '2026-10-09');
   expect(records.map((r) => r.id)).toEqual([
     s.employee.recordId,

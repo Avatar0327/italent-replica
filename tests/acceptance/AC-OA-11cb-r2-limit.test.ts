@@ -13,7 +13,7 @@ import { resultRows } from './AC-ORG-people-support.js';
 const testDb = useTestDb();
 
 describe('AC-OA-52 单行（公开写入口）', () => {
-  it('勾选带编、目标部门编制不足：执行 VALIDATION_FAILED，编制与任职都不变', async () => {
+  it('勾选带编、目标部门编制不足：执行 ESTABLISHMENT_GROUP_CONSTRAINT_FAILED，编制与任职都不变', async () => {
     const w = await transferWorld(testDb().db, 'oa52-single');
     const parentId = await w.org('ZZ_编制上级', w.tenant.id);
     const targetId = await w.org('ZZ_编制目标', parentId);
@@ -67,7 +67,7 @@ describe('AC-OA-52 单行（公开写入口）', () => {
     const [row] = await w.transferRows(view.id);
     expect(row).toMatchObject({
       execution_result: 2,
-      execution_reason: 'VALIDATION_FAILED',
+      execution_reason: 'ESTABLISHMENT_GROUP_CONSTRAINT_FAILED',
       created_business_id: null,
     });
     expect(await snapshot()).toEqual(before);

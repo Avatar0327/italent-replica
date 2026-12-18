@@ -25,10 +25,12 @@ import {
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { establishmentVersions } from './establishment.js';
 import { employmentBusinessObjects, employmentEmployees, employmentRecords } from './employment.js';
-import { jobLevelObjects, jobPositionObjects, jobPostObjects } from './job.js';
+import { jobLevelObjects, jobPositionObjects, jobPositionVersions, jobPostObjects } from './job.js';
 import { orgObjects, orgVersions } from './org.js';
 import { tenantMemberships, tenants } from './tenancy.js';
+import { transferLinkageVersions } from './transfer.js';
 
 const id = () =>
   uuid('id')
@@ -408,6 +410,137 @@ export const orgAdjustmentEmploymentFailures = pgTable(
   ],
 );
 
+/** 职位明细（R2-T08 §2.3）。原值从职位版本链读取。 */
+export const orgAdjustmentPositionItems = pgTable(
+  'org_adjustment_position_items',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    adjustmentId: uuid('adjustment_id').notNull(),
+    seq: integer('seq').notNull(),
+    adjustType: smallint('adjust_type').notNull(),
+    targetPositionId: uuid('target_position_id'),
+    sourcePositionId: uuid('source_position_id'),
+    baseVersionId: uuid('base_version_id'),
+    orgId: uuid('org_id'),
+    orgItemId: uuid('org_item_id'),
+    name: text('name'),
+    postId: uuid('post_id'),
+    parentPositionId: uuid('parent_position_id'),
+    parentSpecified: boolean('parent_specified').notNull().default(false),
+    generatedByItemId: uuid('generated_by_item_id'),
+    createdPositionId: uuid('created_position_id'),
+    execPhase: smallint('exec_phase').notNull().default(0),
+    executionResult: smallint('execution_result'),
+    executionReason: text('execution_reason'),
+    executionMessage: text('execution_message'),
+  },
+  (t) => [
+    unique('org_adjustment_position_row').on(t.tenantId, t.adjustmentId, t.id),
+    unique('org_adjustment_position_seq').on(t.tenantId, t.adjustmentId, t.seq),
+    foreignKey({
+      name: 'org_adjustment_position_adjustment_fk',
+      columns: [t.tenantId, t.adjustmentId],
+      foreignColumns: [orgAdjustments.tenantId, orgAdjustments.id],
+    }).onDelete('cascade'),
+    ...(
+      [
+        ['target', t.targetPositionId, jobPositionObjects],
+        ['source', t.sourcePositionId, jobPositionObjects],
+        ['base', t.baseVersionId, jobPositionVersions],
+        ['org', t.orgId, orgObjects],
+        ['post', t.postId, jobPostObjects],
+        ['parent', t.parentPositionId, jobPositionObjects],
+        ['created', t.createdPositionId, jobPositionObjects],
+      ] as const
+    ).map(([key, col, ref]) =>
+      foreignKey({
+        name: `org_adjustment_position_${key}_fk`,
+        columns: [t.tenantId, col],
+        foreignColumns: [ref.tenantId, ref.id],
+      }),
+    ),
+    ...(
+      [
+        ['org_item', t.orgItemId],
+        ['generated_by', t.generatedByItemId],
+      ] as const
+    ).map(([key, col]) =>
+      foreignKey({
+        name: `org_adjustment_position_${key}_fk`,
+        columns: [t.tenantId, t.adjustmentId, col],
+        foreignColumns: [orgAdjustmentOrgItems.tenantId, orgAdjustmentOrgItems.adjustmentId, orgAdjustmentOrgItems.id],
+      }),
+    ),
+    check('org_adjustment_position_type', sql`${t.adjustType} IN (1, 2, 3, 4)`),
+    check('org_adjustment_position_refs', sql`num_nonnulls(${t.orgId}, ${t.orgItemId}) <= 1`),
+    check('org_adjustment_position_phase', sql`${t.execPhase} IN (0, 2) AND ${t.executionResult} IN (1, 2)`),
+  ],
+);
+
+/**
+ * 编制明细（R2-T08 §2.3 / §5.4）。operation：1 新建 / 2 调整 / 3 转移（转移与 sync_* 随 11f）。
+ * 组织用 org_id（已有组织）或 org_item_id（本单新增组织）二选一；delta 对新建是初始编制、对调整是带符号增减；
+ * “变更前”不建列：基线版本 base_version_id 指向编制版本链上执行前的现行版本，原值从版本链读。
+ */
+export const orgAdjustmentEstablishmentItems = pgTable(
+  'org_adjustment_establishment_items',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    adjustmentId: uuid('adjustment_id').notNull(),
+    seq: integer('seq').notNull(),
+    operation: smallint('operation').notNull(),
+    orgId: uuid('org_id'),
+    orgItemId: uuid('org_item_id'),
+    delta: integer('delta').notNull(),
+    targetOrgId: uuid('target_org_id'),
+    baseVersionId: uuid('base_version_id'),
+    generatedByItemId: uuid('generated_by_item_id'),
+    execPhase: smallint('exec_phase').notNull().default(0),
+    executionResult: smallint('execution_result'),
+    executionReason: text('execution_reason'),
+    executionMessage: text('execution_message'),
+  },
+  (t) => [
+    unique('org_adjustment_establishment_row').on(t.tenantId, t.adjustmentId, t.id),
+    unique('org_adjustment_establishment_seq').on(t.tenantId, t.adjustmentId, t.seq),
+    foreignKey({
+      name: 'org_adjustment_establishment_adjustment_fk',
+      columns: [t.tenantId, t.adjustmentId],
+      foreignColumns: [orgAdjustments.tenantId, orgAdjustments.id],
+    }).onDelete('cascade'),
+    ...(
+      [
+        ['org', t.orgId, orgObjects],
+        ['target_org', t.targetOrgId, orgObjects],
+        ['base', t.baseVersionId, establishmentVersions],
+      ] as const
+    ).map(([key, col, ref]) =>
+      foreignKey({
+        name: `org_adjustment_establishment_${key}_fk`,
+        columns: [t.tenantId, col],
+        foreignColumns: [ref.tenantId, ref.id],
+      }),
+    ),
+    ...(
+      [
+        ['org_item', t.orgItemId],
+        ['generated_by', t.generatedByItemId],
+      ] as const
+    ).map(([key, col]) =>
+      foreignKey({
+        name: `org_adjustment_establishment_${key}_fk`,
+        columns: [t.tenantId, t.adjustmentId, col],
+        foreignColumns: [orgAdjustmentOrgItems.tenantId, orgAdjustmentOrgItems.adjustmentId, orgAdjustmentOrgItems.id],
+      }),
+    ),
+    check('org_adjustment_establishment_operation', sql`${t.operation} IN (1, 2, 3)`),
+    check('org_adjustment_establishment_refs', sql`num_nonnulls(${t.orgId}, ${t.orgItemId}) <= 1`),
+    check('org_adjustment_establishment_phase', sql`${t.execPhase} IN (0, 2) AND ${t.executionResult} IN (1, 2)`),
+  ],
+);
+
 /** 调动明细（R2-T08 §2.3）；同日就地改的结果列随 11c2。 */
 export const orgAdjustmentTransferItems = pgTable(
   'org_adjustment_transfer_items',
@@ -437,6 +570,8 @@ export const orgAdjustmentTransferItems = pgTable(
     generatedByItemId: uuid('generated_by_item_id'),
     generatedReason: text('generated_reason'),
     createdBusinessId: uuid('created_business_id'),
+    inPlaceBusinessId: uuid('in_place_business_id'),
+    linkageVersionId: uuid('linkage_version_id'),
     execPhase: smallint('exec_phase').notNull().default(0),
     executionResult: smallint('execution_result'),
     executionReason: text('execution_reason'),
@@ -465,6 +600,20 @@ export const orgAdjustmentTransferItems = pgTable(
         employmentBusinessObjects.id,
       ],
     }),
+    foreignKey({
+      name: 'org_adjustment_transfer_in_place_fk',
+      columns: [t.tenantId, t.employeeId, t.inPlaceBusinessId],
+      foreignColumns: [
+        employmentBusinessObjects.tenantId,
+        employmentBusinessObjects.employeeId,
+        employmentBusinessObjects.id,
+      ],
+    }),
+    foreignKey({
+      name: 'org_adjustment_transfer_linkage_version_fk',
+      columns: [t.tenantId, t.linkageVersionId],
+      foreignColumns: [transferLinkageVersions.tenantId, transferLinkageVersions.id],
+    }),
     ...(
       [
         ['department', t.departmentId, orgObjects],
@@ -483,14 +632,15 @@ export const orgAdjustmentTransferItems = pgTable(
     ),
     ...(
       [
-        ['department_item', t.departmentItemId],
-        ['generated_by', t.generatedByItemId],
+        ['department_item', t.departmentItemId, orgAdjustmentOrgItems],
+        ['generated_by', t.generatedByItemId, orgAdjustmentOrgItems],
+        ['position_item', t.positionItemId, orgAdjustmentPositionItems],
       ] as const
-    ).map(([key, column]) =>
+    ).map(([key, column, target]) =>
       foreignKey({
         name: `org_adjustment_transfer_${key}_fk`,
         columns: [t.tenantId, t.adjustmentId, column],
-        foreignColumns: [orgAdjustmentOrgItems.tenantId, orgAdjustmentOrgItems.adjustmentId, orgAdjustmentOrgItems.id],
+        foreignColumns: [target.tenantId, target.adjustmentId, target.id],
       }),
     ),
     check('org_adjustment_transfer_department_ref', sql`num_nonnulls(${t.departmentId}, ${t.departmentItemId}) = 1`),

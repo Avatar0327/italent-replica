@@ -13,6 +13,7 @@ import { AppError } from '../../errors.js';
 import { requireNew } from '../job/context.js';
 import {
   checkIntegrationPoolAction,
+  requireConfigurableProcess,
   type IntegrationPoolAction,
   type PoolCreateInput,
   type PoolPatchInput,
@@ -64,6 +65,7 @@ export function readIntegrationPoolTask(tx: Tx, tenantId: string, id: string) {
 }
 
 function storedAction(row: IntegrationPoolTask) {
+  if (row.processApprovalType !== null) return { type: 'process', approvalType: row.processApprovalType };
   return row.category === 'probation_assessment'
     ? { type: 'assessment', assessmentType: row.assessmentType, name: row.assessmentName }
     : { type: 'form', fields: row.formFields };
@@ -76,13 +78,16 @@ export async function lockIntegrationPoolTaskForAttachment(tx: Tx, tenantId: str
   if (!task.enabled) {
     throw new AppError('VALIDATION_FAILED', '融入任务定义已停用', { reason: 'INTEGRATION_TASK_DISABLED' });
   }
+  await requireConfigurableProcess(tx, tenantId, action);
   return poolTaskView(task, action);
 }
 
 function actionColumns(action: IntegrationPoolAction) {
+  const none = { assessmentType: null, assessmentName: null, formFields: null, processApprovalType: null };
+  if (action.type === 'process') return { ...none, processApprovalType: action.approvalType };
   return action.type === 'assessment'
-    ? { assessmentType: action.assessmentType, assessmentName: action.name, formFields: null }
-    : { assessmentType: null, assessmentName: null, formFields: action.fields };
+    ? { ...none, assessmentType: action.assessmentType, assessmentName: action.name }
+    : { ...none, formFields: action.fields };
 }
 
 export function poolTaskView(row: IntegrationPoolTask, action = storedAction(row)) {
@@ -126,6 +131,7 @@ async function lockAtRevision(tx: Tx, ctx: PoolContext, id: string) {
 export async function createIntegrationPoolTask(tx: Tx, ctx: PoolContext, input: PoolCreateInput) {
   requireNew(ctx);
   const action = checkIntegrationPoolAction(input.category, input.action);
+  await requireConfigurableProcess(tx, ctx.tenantId, action);
   const [row] = await tx
     .insert(pool)
     .values({
@@ -152,6 +158,10 @@ export async function updateIntegrationPoolTask(tx: Tx, ctx: PoolContext, id: st
   const before = await lockAtRevision(tx, ctx, id);
   const category = input.category ?? before.category;
   const action = checkIntegrationPoolAction(category, input.action === undefined ? storedAction(before) : input.action);
+  // 停用与不改配置的保存沿用原条目；改动作、改类别或重新启用都形成新配置，须重验发布态
+  const reconfigured = input.action !== undefined || category !== before.category;
+  if (reconfigured || (input.enabled === true && !before.enabled))
+    await requireConfigurableProcess(tx, ctx.tenantId, action);
   const [row] = await tx
     .update(pool)
     .set({

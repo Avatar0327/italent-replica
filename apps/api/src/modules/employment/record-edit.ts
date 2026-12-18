@@ -1,3 +1,5 @@
+import { isEmployeeTransfer, POSITION_FIELD } from '../transfer/employee-position.js';
+import { validateProvinceCode } from '../insurance/province-code.js';
 import { affectsEstablishmentOccupancy } from '../establishment/employment-check.js';
 import { assertNotPausedByOrgAdjustment } from '../org-adjustment/pause.js';
 import { reconcileCompletion } from '../transfer/completion.js';
@@ -15,10 +17,11 @@ import {
   type FieldOriginKind,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { getCustomFieldsForInheritance } from './configuration.js';
-import { auditEmployment, requireScopedEmploymentObject } from './context.js';
+import { auditEmployment, requirePlaceRegionPreviewWrite, requireScopedEmploymentObject } from './context.js';
 import { isExitKind, requireExitPermission } from './exit-gate.js';
-import { normalizeBusinessPatch, validateCustomValue } from './fields.js';
+import { normalizeBusinessPatch, rejectPlaceRegionInput, validateCustomValue } from './fields.js';
 import {
   isForwardEditSupported,
   type ForwardEditEntry,
@@ -26,10 +29,10 @@ import {
   type ForwardValues,
 } from './forward-rules.js';
 import { appendForwardPayload, forwardFieldCode, systemForwardOrigins } from './forward-store.js';
-import { loadFieldOrigins, type FieldOriginDraft } from './field-origin-store.js';
+import { FIELD_NOT_APPLICABLE, loadFieldOrigins, type FieldOriginDraft } from './field-origin-store.js';
 import { appendPayloadFieldOrigins, originActorKind } from './field-origin-write.js';
 import { forwardUpdateEmployment } from './forward-update.js';
-import { sequenceForNewPost } from './inheritance.js';
+import { resolveDerivation, sequenceForNewPost } from './field-derivations.js';
 import { loadEmploymentRecord } from './read-model.js';
 import { bumpEmploymentBusiness, lockEmploymentBusiness, type LockedEmploymentBusiness } from './record-store.js';
 import { assertEmploymentDepartmentAvailable, validateEmploymentReferences } from './references.js';
@@ -46,6 +49,7 @@ export async function editedValues(
   ctx: EmploymentContext,
   record: EmploymentRecord,
   patch: EmploymentBusinessPatch,
+  preview = false,
 ) {
   if (patch.effectiveDate !== undefined || patch.lastWorkDate !== undefined) {
     throw new AppError('VALIDATION_FAILED', '任职字段编辑入口不能重排生效日期', { reason: 'RECORD_DATE_IMMUTABLE' });
@@ -71,9 +75,58 @@ export async function editedValues(
   const fields = { ...record.fields, ...patch.fields, ...(sequenceId ? { sequenceId } : {}) };
   await requireScopedEmploymentObject(tx, ctx, record.employeeId, record.fields.departmentId, record.id);
   await requireScopedEmploymentObject(tx, ctx, record.employeeId, fields.departmentId, record.id);
+  if (isExitKind(record.kind) || isPendingEntryRecord(record)) rejectPlaceRegionInput(patch.fields);
+  if (preview) await requirePlaceRegionPreviewWrite(tx, ctx, 'update', patch.fields);
+  await validateProvinceCode(tx, patch.fields?.placeRegionCode, 'placeRegionCode');
   await validateSelectedEmploymentType(tx, ctx.tenantId, fields.employmentType, record.fields.employmentType);
   await validateSelectedEmploymentForm(tx, ctx.tenantId, fields.employmentForm, record.fields.employmentForm);
-  return { values: { fields, customFields }, hasNamedChanges };
+  const supplement = await supplementsSelfTransferPosition(tx, ctx, record, patch);
+  const referenceId = patch.fields?.positionId;
+  const derivedManager =
+    supplement && referenceId && !Object.hasOwn(patch.fields ?? {}, 'directManagerId')
+      ? await resolveDerivation(tx, ctx.tenantId, record.employeeId, record.effectiveDate, {
+          rule: 'position-manager',
+          referenceId,
+        })
+      : undefined;
+  if (derivedManager !== undefined) fields.directManagerId = derivedManager;
+  return { values: { fields, customFields }, hasNamedChanges, supplement, derivedManager };
+}
+
+async function supplementsSelfTransferPosition(
+  tx: Tx,
+  ctx: EmploymentContext,
+  record: EmploymentRecord,
+  patch: EmploymentBusinessPatch,
+) {
+  if (record.kind !== 'transfer' || record.fields.positionId !== null || !patch.fields?.positionId) return false;
+  if (!(await isEmployeeTransfer(tx, ctx, record.id))) return false;
+  const state = (await loadFieldOrigins(tx, ctx, record.id, [POSITION_FIELD])).get(POSITION_FIELD);
+  // DEC-292：只放宽本人调动自动置空后的补录。人工清空与场景留空保持现有历史编辑规则。
+  return state?.lastWriter?.reason === FIELD_NOT_APPLICABLE || (state?.lastWriter === null && state.suspended.size > 0);
+}
+
+/** 历史补录的传播只涉及 DEC-292 的职位和由它带出的经理。 */
+export function positionSupplementForwardValues(
+  record: EmploymentRecord,
+  after: ForwardValues,
+  derivedManager: string | null | undefined,
+): ForwardValues {
+  return {
+    fields: {
+      ...record.fields,
+      positionId: after.fields.positionId,
+      directManagerId: derivedManager === undefined ? record.fields.directManagerId : derivedManager,
+    },
+    customFields: record.customFields,
+  };
+}
+
+interface RecordEditOptions {
+  forwardUpdate?: boolean;
+  linkageDate?: string;
+  establishmentWarnings?: EstablishmentWarning[];
+  orgAdjustmentEntry?: true;
 }
 
 /** 内部编辑端口；页面、人员、交接的入口接入时保留真实 entry，不模拟审批权限。 */
@@ -83,19 +136,20 @@ export async function editEmploymentRecord(
   id: string,
   input: EmploymentBusinessPatch,
   entry: ForwardEditEntry = 'api',
-  options: { forwardUpdate?: boolean; linkageDate?: string; establishmentWarnings?: EstablishmentWarning[] } = {},
+  options: RecordEditOptions = {},
 ) {
-  const { linkageDate } = options;
+  const { linkageDate, orgAdjustmentEntry } = options;
   const patch = normalizeBusinessPatch(input);
   await lockTransferBusiness(tx, ctx, id);
   const business = await lockEmploymentBusiness(tx, ctx, id);
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   const record = await loadEmploymentRecord(tx, ctx.tenantId, id, today);
   if (business.state !== 'effective' || !record) throw new AppError('CONFLICT', '只能编辑有效任职记录');
+  if (orgAdjustmentEntry) requireOrgAdjustmentEntryEdit(ctx, record.kind);
   // R2-T03 §4A：编辑离职 / 退休记录需 DimissionEdit（页面、批量、导入编辑行同一端口）；日期键仍由 editedValues 以 RECORD_DATE_IMMUTABLE 拒绝
   if (isExitKind(record.kind))
     await requireExitPermission(ctx, 'update', { employeeId: record.employeeId, kind: record.kind, patch });
-  const { values: after, hasNamedChanges } = await editedValues(tx, ctx, record, patch);
+  const { values: after, hasNamedChanges, supplement, derivedManager } = await editedValues(tx, ctx, record, patch);
   // R2-T08 §7.6：员工主部门、原部门或新部门正在执行组织调整时 409（页面、批量、导入编辑同一端口；离职 / 退休不判）。
   if (!isExitKind(record.kind)) {
     const departmentIds = [record.fields.departmentId, after.fields.departmentId];
@@ -111,7 +165,7 @@ export async function editEmploymentRecord(
   ) {
     throw new AppError('VALIDATION_FAILED', '任职工号必须等于员工主档工号');
   }
-  const reporting = await editedRecordReporting(tx, ctx, record, patch);
+  const reporting = await editedRecordReporting(tx, ctx, record, patch, derivedManager !== undefined);
   if (reporting?.window && linkageDate) reporting.window = { ...reporting.window, from: linkageDate };
   // DEC-138 / 139：编辑待入职与添加、办理入职共用入职日期 × 部门校验
   if (isPendingEntryRecord(record))
@@ -119,36 +173,40 @@ export async function editEmploymentRecord(
   await validateEmploymentReferences(tx, ctx, after.fields, record.effectiveDate, reporting, linkageDate);
   const { beforeAudit, afterAudit, changes } = recordEditDiff(record, after, hasNamedChanges);
   const origins = await editOrigins(tx, ctx, { id, business, record }, patch, after.fields, changes, linkageDate);
-  if (!changes.length) return requireSavedBusiness(tx, ctx, id);
-  // REQ-EMP-003 / 07 A7：历史、兼职、批量编辑只改本记录不传播；控编投影按同一判断，不模拟不会发生的传播（S1-P2-04）。
-  const propagates = options.forwardUpdate !== false && isForwardEditSupported({ ...record, entry, today });
-  if (await affectsEstablishmentOccupancy(tx, ctx, record.fields, after.fields, record.effectiveDate))
-    await assertEstablishmentCapacity(
-      tx,
-      ctx,
-      {
-        businessId: id,
-        employeeId: record.employeeId,
-        kind: 'transfer',
-        effectiveDate: record.effectiveDate,
-        fields: after.fields,
-        departmentId: after.fields.departmentId,
-        positionId: after.fields.positionId,
-        propagates,
-      },
-      entry === 'import' ? (options.establishmentWarnings ?? []) : undefined,
-    );
+  if (!changes.length && !orgAdjustmentEntry) return requireSavedBusiness(tx, ctx, id);
+  // DEC-292：本人调动自动置空后的历史补录也按值匹配向后更新，使用同一控编门禁。
+  const standardPropagation = isForwardEditSupported({ ...record, entry, today });
+  const propagates =
+    options.forwardUpdate !== false &&
+    (standardPropagation || (supplement && record.serviceType === 'primary' && entry !== 'batch_edit'));
+  const warnings = entry === 'import' ? (options.establishmentWarnings ?? []) : undefined;
+  // R2-T08 §5.8 第 11 项：同日就地改只校验占编，向后传播也不重算带编分配。
+  const reconcileCarried = orgAdjustmentEntry ? false : undefined;
+  await checkEditedCapacity(tx, ctx, record, after, { propagates, warnings, reconcileCarried });
   business.payload = await appendForwardPayload(tx, ctx, business.payload, after, id, true, changes, origins);
-  await auditEmployment(tx, ctx, 'employment.record.edit', 'employment-record', id, beforeAudit, afterAudit);
-  if (propagates) {
+  const meta = orgAdjustmentEntry ? { trigger: `org-adjustment:${ctx.orgAdjustmentId}` } : undefined;
+  await auditEmployment(
+    tx,
+    ctx,
+    'employment.record.edit',
+    'employment-record',
+    id,
+    beforeAudit,
+    afterAudit,
+    undefined,
+    meta,
+  );
+  if (propagates && changes.length) {
     await forwardUpdateEmployment(tx, ctx, {
+      trigger: entry === 'import' ? 'import' : 'record-edit',
       employeeId: business.employeeId,
       businessId: id,
       staffId: record.staffId,
       effectiveDate: record.effectiveDate,
       before: record,
-      after,
-      establishmentWarnings: entry === 'import' ? (options.establishmentWarnings ?? []) : undefined,
+      after: standardPropagation ? after : positionSupplementForwardValues(record, after, derivedManager),
+      establishmentWarnings: warnings,
+      reconcileCarried,
     });
   }
   if (record.effectiveDate > today)
@@ -157,6 +215,38 @@ export async function editEmploymentRecord(
   await reconcileCompletion(tx, ctx, business.employeeId);
   await bumpAndNotifyEntry(tx, ctx, business, record);
   return requireSavedBusiness(tx, ctx, id);
+}
+
+function requireOrgAdjustmentEntryEdit(ctx: EmploymentContext, kind: EmploymentRecord['kind']) {
+  if (!ctx.orgAdjustmentId || ctx.userId !== SYSTEM_USER_ID || !ENTRY_KINDS.includes(kind))
+    throw new AppError('FORBIDDEN', '同日入职就地改须经组织调整执行器');
+}
+
+async function checkEditedCapacity(
+  tx: Tx,
+  ctx: EmploymentContext,
+  record: EmploymentRecord,
+  { fields }: ForwardValues,
+  options: { propagates: boolean; reconcileCarried?: false; warnings?: EstablishmentWarning[] },
+) {
+  const { id, employeeId, effectiveDate } = record;
+  if (await affectsEstablishmentOccupancy(tx, ctx, record.fields, fields, effectiveDate))
+    await assertEstablishmentCapacity(
+      tx,
+      ctx,
+      {
+        businessId: id,
+        employeeId,
+        kind: 'transfer',
+        effectiveDate,
+        fields,
+        departmentId: fields.departmentId,
+        positionId: fields.positionId,
+        propagates: options.propagates,
+        reconcileCarried: options.reconcileCarried,
+      },
+      options.warnings,
+    );
 }
 
 function recordEditDiff(record: ForwardValues, after: ForwardValues, hasNamedChanges: boolean) {
@@ -222,16 +312,18 @@ function editedRecordOrigins(
     const fieldCode = forwardFieldCode(field);
     if (named.has(fieldCode)) {
       origins.push({ fieldCode, originKind: 'hr-record', value: after });
-    } else if (field === 'sequenceId' && fields.postId) {
-      // 未点名序列时，editedValues 中唯一能改写序列的是 DEC-107 职务派生。
-      origins.push({
-        fieldCode,
-        originKind: 'derive-edit',
-        value: after,
-        derivationRule: 'post-sequence',
-        referenceId: fields.postId,
-        sourceBusinessId: businessId,
-      });
+    } else {
+      const referenceId =
+        field === 'sequenceId' ? fields.postId : field === 'directManagerId' ? fields.positionId : null;
+      if (referenceId)
+        origins.push({
+          fieldCode,
+          originKind: 'derive-edit',
+          value: after,
+          derivationRule: field === 'sequenceId' ? 'post-sequence' : 'position-manager',
+          referenceId,
+          sourceBusinessId: businessId,
+        });
     }
   }
   return origins;
@@ -278,8 +370,9 @@ export async function editedRecordReporting(
   ctx: EmploymentContext,
   record: EmploymentRecord,
   patch: EmploymentBusinessPatch,
+  derivedManager = false,
 ) {
-  if (!patch.fields || !Object.hasOwn(patch.fields, 'directManagerId')) return undefined;
+  if (!derivedManager && (!patch.fields || !Object.hasOwn(patch.fields, 'directManagerId'))) return undefined;
   return { employeeId: record.employeeId, window: await recordWindow(tx, ctx.tenantId, record.id) };
 }
 

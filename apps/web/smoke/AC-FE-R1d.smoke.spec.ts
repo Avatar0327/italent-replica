@@ -199,7 +199,11 @@ test('AC-FE-R1d-1 本人调动抽屉复用联动与提交，显式字段携带 r
       fieldModes: { 'preset:departmentId': 'editable' },
     },
   };
-  await page.route('**/self-service/transfer/preview', (route) => route.fulfill({ json: preview }));
+  await page.route('**/self-service/transfer/preview', (route) =>
+    route.fulfill({
+      json: { ...preview, positionCleared: route.request().postDataJSON().fields.departmentId === department },
+    }),
+  );
   await page.route('**/self-service/transfer/references/departmentId?*', (route) =>
     route.fulfill({ json: { items: [{ id: department, name: '合成目标部门' }] } }),
   );
@@ -219,7 +223,10 @@ test('AC-FE-R1d-1 本人调动抽屉复用联动与提交，显式字段携带 r
   await page.screenshot({ path: testInfo.outputPath('self-form.png') });
   await drawer.locator('select[name="departmentId"]').selectOption('');
   await expect(drawer.getByRole('button', { name: '提交', exact: true })).toBeDisabled();
+  await expect(drawer.getByText('职位由 HR 补充')).toHaveCount(0);
   await drawer.locator('select[name="departmentId"]').selectOption(department);
+  await expect(drawer.getByText('职位由 HR 补充')).toBeVisible();
+  await expect(drawer.locator('[name="positionId"]')).toHaveCount(0);
   await expect(drawer.getByRole('button', { name: '提交', exact: true })).toBeEnabled();
   await drawer.getByRole('button', { name: '提交', exact: true }).click();
   await expect(page.getByText('申请已提交审批，请在“我的申请”核对。')).toBeVisible();

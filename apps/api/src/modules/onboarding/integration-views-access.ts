@@ -5,17 +5,30 @@ import { requirePermission, type Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
-import { EMPLOYMENT_OBJECT } from '../employment/context.js';
+import { employmentCreator, EMPLOYMENT_OBJECT } from '../employment/context.js';
 import { employmentVisibilitySql } from '../employment/visibility.js';
-import { resolveModuleScopeInTransaction, type ModuleScope } from '../permission/module-access.js';
-import { SCHEME_ROOT } from './integration-schemes-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+  type ModuleScope,
+} from '../permission/module-access.js';
+import { POOL_FIELDS } from './integration-pool-access.js';
+import { requireSchemeOrgs, SCHEME_FIELDS, SCHEME_ROOT, SCHEME_SETTINGS } from './integration-schemes-access.js';
+import { schemeOrgIds } from './integration-schemes-input.js';
+import { requirePlanSchemeScope } from './integration-schemes-read.js';
 
 export const PLAN_ROOT = SCHEME_ROOT;
 export const PLAN_OBJECT = MODULE_OBJECTS.onboardingIntegration.code;
 type AccessDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 export interface PlanScopes {
+  readonly tenantId?: string;
   readonly employment: ModuleScope;
   readonly integration: ModuleScope;
+}
+export interface PlanViewScopes extends PlanScopes {
+  readonly employee: ModuleScope;
+  readonly tenantId: string;
 }
 
 export const planMissing = () => new AppError('NOT_FOUND', '融入计划不存在');
@@ -31,7 +44,36 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
     resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT),
     resolveModuleScopeInTransaction(deps, ctx, tx, PLAN_OBJECT),
   ]);
-  return { employment, integration };
+  return { employment, integration, tenantId: ctx.tenantId };
+}
+
+/** DEC-967：设置只决定附加配置披露。方案变更范围后，当前方案和发起时的整份范围都须可读。 */
+export async function planSettings(
+  tx: Tx,
+  deps: AccessDeps,
+  ctx: TenantContext,
+  scope: ModuleScope,
+  detail: { schemeId: string; snapshot: Record<string, unknown> },
+) {
+  const settings = new Set<string>();
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  if (!(await authorize({ ...ctx, action: 'admin.other_settings' }))) return settings;
+  const visible = await getModuleViewableFieldsInTransaction(deps, ctx, SCHEME_SETTINGS, tx);
+  const canView = (fields: readonly [string]) =>
+    (!visible || visible.has(fields[0])) &&
+    authorize({ ...ctx, action: 'object.view', resource: SCHEME_SETTINGS, fields });
+  if (await canView(POOL_FIELDS)) settings.add(POOL_FIELDS[0]);
+  if (!(await canView(SCHEME_FIELDS))) return settings;
+  const orgs = schemeOrgIds.safeParse(detail.snapshot.orgIds);
+  if (!orgs.success) return settings;
+  try {
+    requireSchemeOrgs(scope, orgs.data);
+    await requirePlanSchemeScope(tx, ctx.tenantId, scope, detail.schemeId);
+    settings.add(SCHEME_FIELDS[0]);
+  } catch (error) {
+    if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
+  }
+  return settings;
 }
 
 /**
@@ -43,7 +85,7 @@ export async function planScopes(tx: Tx, deps: AccessDeps, ctx: TenantContext): 
  * 视图、详情、审计共用本定位器（别名 c / cur），范围判断与未发起判断因此同口径。
  */
 export const currentRecordSql = (today: string) => sql`LEFT JOIN LATERAL (
-  SELECT CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS department_id,
+  SELECT r.id, CASE WHEN snap.id IS NULL THEN r.department_id ELSE snap.department_id END AS department_id,
     st.employee_status, st.entry_status, t.valid_during @> ${today}::date AND t.staff_id = c.id AS effective
   FROM employment_timeline t
   JOIN employment_records r ON r.tenant_id = t.tenant_id AND r.id = t.record_id
@@ -58,11 +100,19 @@ export const currentRecordSql = (today: string) => sql`LEFT JOIN LATERAL (
   ORDER BY (t.valid_during @> ${today}::date) DESC, t.start_date, t.sort_order DESC LIMIT 1
 ) AS cur ON true`;
 
-/** 两个对象的数据范围同时满足（fail-closed）；谓词在分页与计数之前使用，须配合 currentRecordSql（别名 c / cur）。 */
-export function planVisibleSql(scopes: PlanScopes): SQL {
+/** F-087〔20〕五视图和详情在任职与融入范围内再按员工范围筛选，字段是否获授权不影响行范围。 */
+export function planVisibleSql(scopes: PlanScopes | PlanViewScopes): SQL {
   const columns = { employee: sql`c.employee_id`, department: sql`cur.department_id` };
-  return sql`(${employmentVisibilitySql(scopes.employment, columns)}
-    AND ${employmentVisibilitySql(scopes.integration, columns)})`;
+  const employee =
+    'employee' in scopes
+      ? employmentVisibilitySql(scopes.employee, {
+          ...columns,
+          creator: employmentCreator(scopes.tenantId, columns.employee),
+        })
+      : sql`true`;
+  const record = scopes.tenantId ? { creator: employmentCreator(scopes.tenantId, sql`cur.id`, true) } : {};
+  return sql`(${employmentVisibilitySql(scopes.employment, { ...columns, ...record })}
+    AND ${employmentVisibilitySql(scopes.integration, columns)} AND ${employee})`;
 }
 
 /** 对计划别名 p 的自足谓词（详情与审计用）：自带周期与当前记录连接，口径同 planVisibleSql。 */

@@ -98,6 +98,7 @@ export async function authorizeEmploymentResult(
  */
 const LINKED_ACTIONS = new Set([
   'employment.forward-update',
+  'employment.org-adjustment.rebased',
   'employment.record.restore',
   'employment.part_time.ended_by_exit',
   'employment.part_time.ended_by_transfer',

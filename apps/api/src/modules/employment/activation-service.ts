@@ -1,3 +1,4 @@
+import { operatorRebuildActor, type LandingOptions } from './late-rebuild.js';
 import { lockTransferParticipants } from './transfer-locks.js';
 /**
  * 到期待生效业务的落地（R1-T08）：定时任务与 HR 重试共用同一条按序推进逻辑。
@@ -29,6 +30,7 @@ import {
 } from './activation-store.js';
 import { blockingPredecessors } from './linkage-dependency.js';
 import { lockEmploymentEmployee } from './record-store.js';
+import { retryNotPending } from './late-termination-disclosure.js';
 import { retireRehireActivationDecision } from './retire-rehire-eligibility.js';
 import type { EmploymentContext } from './types.js';
 
@@ -78,6 +80,8 @@ async function waitingRehire(
   trigger: ActivationTrigger,
   result: ActivationResult,
 ): Promise<PendingActivation | null> {
+  // 同日就地改的返聘已经落地，这次到期只执行补齐项。
+  if (item.materialized) return null;
   const decision = await retireRehireActivationDecision(tx, ctx, item);
   if (!decision) return null;
   // 只去重等待通知；失败只有显式重试才能再进这里，必须保留本次失败次数与审计。
@@ -100,6 +104,10 @@ export async function activateDueBusinesses(
   trigger: Exclude<ActivationTrigger, 'approval'>,
   retryBusinessId?: string,
 ): Promise<ActivationResult> {
+  const options: LandingOptions = {
+    trigger,
+    actor: trigger === 'scheduler' ? { kind: 'system' } : operatorRebuildActor(ctx),
+  };
   const result: ActivationResult = { activated: [], failed: [], suspended: [] };
   let queue = await dueQueue(tx, ctx, employeeId);
   // 本轮尚未解决的前序，按队列顺序：失败未修正的、本轮失败的、被挂起的。每条后序对照全部而不只是最近一次失败，
@@ -131,7 +139,7 @@ export async function activateDueBusinesses(
     // 走过离职门禁的离职 / 退休（有扩展行）；可信造数（无扩展行）保持其他业务的 activate 端口行为
     if (isExitKind(item.kind) && (await loadExitRequest(tx, ctx.tenantId, item.id))) {
       // 离职只经 activateExit 单一编排器：它自己记生效尝试（生效 / 失败 / 挂起），这里只汇总结果
-      const outcome = await activateExit(tx, { ...ctx, expectedRevision: item.revision }, item.id, { trigger });
+      const outcome = await activateExit(tx, { ...ctx, expectedRevision: item.revision }, item.id, options);
       if (outcome.outcome === 'effective') {
         result.activated.push(item.id);
         queue = await dueQueue(tx, ctx, employeeId);
@@ -142,36 +150,28 @@ export async function activateDueBusinesses(
       if (outcome.outcome === 'failed') {
         result.failed.push(item.id);
         if (item.id !== retryBusinessId || outcome.reason !== REBUILD_REQUIRED) attempted.add(item.id);
-        unresolved.push({
-          ...item,
-          lastOutcome: 'failed',
-          lastReason: outcome.reason,
-          lastBlockerIds: failureBlockerIds(outcome.detail),
-        });
+        unresolved.push(failedItem(item, outcome.reason, outcome.detail));
       } else if (outcome.outcome === 'suspended') {
         result.suspended.push(item.id);
         unresolved.push({ ...item, lastOutcome: 'suspended', lastBlockedBy: outcome.blockedByBusinessId });
       }
       continue;
     }
-    const failure = await activateWithJudgement(tx, ctx, item);
+    const failure = await activateWithJudgement(tx, ctx, item, options);
     if (failure) {
       await recordActivationAttempt(tx, ctx, item, { outcome: 'failed', trigger, ...failure });
       result.failed.push(item.id);
       if (item.id !== retryBusinessId || failure.reason !== REBUILD_REQUIRED) attempted.add(item.id);
       // 队列项是失败前读出的：带上本次失败原因与 blockers，后序才能按设计 §2.5 判断是否豁免。
-      if (!item.reminderOnly)
-        unresolved.push({
-          ...item,
-          lastOutcome: 'failed',
-          lastReason: failure.reason,
-          lastBlockerIds: failureBlockerIds(failure.detail),
-        });
+      if (!item.reminderOnly) unresolved.push(failedItem(item, failure.reason, failure.detail));
       continue;
     }
     await recordActivationAttempt(tx, ctx, item, { outcome: 'effective', trigger });
-    // 无联动直接业务早已落地；复查不改其他业务载荷，无需重读或再次报告为新生效。
-    if (item.reminderOnly) continue;
+    // 无联动直接业务不再报告为新生效；迟到落地的向后更新可能改写其后申请，只刷新后序队列项（不重置遍历）。
+    if (item.reminderOnly) {
+      queue = await refreshQueueAfter(tx, ctx, employeeId, queue, index);
+      continue;
+    }
     result.activated.push(item.id);
     // 已生效的这条离开队列；其后申请的 revision / 载荷可能被向后更新改写，从头重读。
     queue = await dueQueue(tx, ctx, employeeId);
@@ -179,6 +179,21 @@ export async function activateDueBusinesses(
     index = -1;
   }
   return result;
+}
+
+function failedItem(item: PendingActivation, reason: string, detail: Parameters<typeof failureBlockerIds>[0]) {
+  return { ...item, lastOutcome: 'failed' as const, lastReason: reason, lastBlockerIds: failureBlockerIds(detail) };
+}
+
+async function refreshQueueAfter(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  queue: readonly PendingActivation[],
+  index: number,
+) {
+  const fresh = new Map((await dueQueue(tx, ctx, employeeId)).map((entry) => [entry.id, entry]));
+  return queue.map((entry, position) => (position <= index ? entry : (fresh.get(entry.id) ?? entry)));
 }
 
 /**
@@ -189,7 +204,7 @@ export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId
   await lockTransferParticipants(tx, ctx, employeeId);
   await lockEmploymentEmployee(tx, ctx, employeeId);
   const { item, before } = await activationPredecessors(tx, ctx, employeeId, businessId);
-  if (!item) throw new AppError('CONFLICT', '只有审批通过、尚未生效的申请可以重试生效', { reason: 'NOT_PENDING' });
+  if (!item) throw retryNotPending();
   if (item.revision !== ctx.expectedRevision)
     throw new AppError('REVISION_CONFLICT', '任职数据已变更，请刷新后显式重提', {
       expected: ctx.expectedRevision,
@@ -199,7 +214,7 @@ export async function retryActivation(tx: Tx, ctx: EmploymentContext, businessId
     throw new AppError('CONFLICT', '该申请没有生效失败或挂起，等待定时生效', { reason: 'NOT_FAILED' });
   if (item.plannedDate > tenantLocalDate(ctx.now, ctx.timezone))
     throw new AppError('CONFLICT', '尚未到任职生效日期', { reason: 'EFFECTIVE_DATE_NOT_REACHED' });
-  const rehireDecision = await retireRehireActivationDecision(tx, ctx, item);
+  const rehireDecision = item.materialized ? null : await retireRehireActivationDecision(tx, ctx, item);
   const blocker =
     item.reminderOnly || rehireDecision
       ? undefined

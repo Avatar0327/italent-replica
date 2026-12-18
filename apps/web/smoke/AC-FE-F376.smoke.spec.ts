@@ -1,6 +1,7 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect, employee } from './fixtures.js';
-import { applicationId, business, employeeRevision, openDetail, rows, setup } from './intern-fixtures.js';
+import { applicationId, business, employeeRevision, manager, openDetail, rows, setup } from './intern-fixtures.js';
+import { choose } from './contracts-fixtures.js';
 import {
   company,
   editor,
@@ -11,6 +12,7 @@ import {
   sent,
   setupCreate,
 } from './intern-create-fixtures.js';
+import { chooseProvince, routeProvinces } from './province-fixtures.js';
 
 // F-376（F-285 R3 P2-R3-F1）：已发出的写命令照常确认，但离页 / 期间发生导航后，迟到回调不得再导航。
 const dialog = (page: Page) => page.getByRole('dialog', { name: '实习转正申请', exact: true });
@@ -32,8 +34,15 @@ async function enterFrom(page: Page, from: string, entry = '/interns') {
 }
 
 /** 实习转正申请两步真实回执（POST 创建 → submit），提交后的本单 GET 回读可受控挂起。 */
-async function application(page: Page, from = '/staff') {
-  const fixture = await setup(page);
+async function application(page: Page, from = '/staff', withProvince = false) {
+  const extraFields = withProvince ? ['placeRegionCode'] : [];
+  const extraEditableFields = [...extraFields];
+  const readOnlyFields: string[] = [];
+  const fixture = await setup(page, { extraFields, extraEditableFields, readOnlyFields });
+  if (withProvince) {
+    fixture.server.record.placeRegionCode = '110000';
+    await routeProvinces(page);
+  }
   const created: ReturnType<typeof posted>[] = [];
   const submitted: ReturnType<typeof posted>[] = [];
   const state = {
@@ -42,6 +51,10 @@ async function application(page: Page, from = '/staff') {
     release: undefined as (() => void) | undefined,
     holdCreate: false,
     releaseCreate: undefined as (() => void) | undefined,
+    revokeProvince(...fields: string[]) {
+      extraEditableFields.pop();
+      readOnlyFields.push(...fields);
+    },
   };
   const receipt = (status: string, revision: number) =>
     business('intern_regularization', {
@@ -56,6 +69,8 @@ async function application(page: Page, from = '/staff') {
     });
   await page.route(`**/employment/employees/${employee}/businesses`, async (route) => {
     created.push(posted(route.request()));
+    if (!extraEditableFields.length && Object.hasOwn((created.at(-1)?.body.fields ?? {}) as object, 'placeRegionCode'))
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: '字段编辑权已撤销' } } });
     if (state.holdCreate) await new Promise<void>((resolve) => (state.releaseCreate = resolve));
     fixture.server.employeeRevision = employeeRevision + 1;
     return route.fulfill({ status: 201, json: receipt('draft', 1) });
@@ -87,6 +102,97 @@ async function application(page: Page, from = '/staff') {
   await dialog(page).getByRole('radio', { name: '否', exact: true }).check();
   return { created, submitted, state };
 }
+
+test('AC-HA-F605-05 实习转正申请可清空当前工作地省份，提交已有单时不重写', async ({ page }) => {
+  const { created, submitted } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await expect(select).toBeVisible();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  const item = form.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: '工作地省份' }) });
+  await item.locator('.ant-select').hover();
+  await item.locator('.ant-select-clear').click();
+  await form.getByRole('button', { name: /提\s*交$/ }).click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(1);
+  expect(created[0]!.body.fields).toHaveProperty('placeRegionCode', null);
+  expect(submitted).toEqual([{ body: {} }]);
+});
+
+test('AC-HA-F605-05 拒权清理：实习转正申请不显示旧省份，重提不写省份', async ({ page }) => {
+  const { created, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  await chooseProvince(page, select, '广东省');
+  state.revokeProvince();
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await submit.click();
+  await expect.poll(() => created[0]?.body.fields).toHaveProperty('placeRegionCode', '440000');
+  await expect(select).toHaveCount(0);
+  await expect(form.getByText('广东省', { exact: true })).toHaveCount(0);
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(2);
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+});
+
+test('AC-HA-F605-05 拒权回填：实习转正申请撤直线经理编辑权，回填为空且重提不写', async ({ page }) => {
+  const { created, submitted, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const province = form.getByRole('combobox', { name: '工作地省份' });
+  const managerSelect = form.getByRole('combobox', { name: '直线经理' });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, province, '广东省');
+  await choose(form, '直线经理', '合成经理');
+  state.revokeProvince('directManagerId');
+  await submit.click();
+  await expect
+    .poll(() => created[0]?.body.fields)
+    .toMatchObject({
+      placeRegionCode: '440000',
+      directManagerId: manager,
+    });
+  await expect(province).toHaveCount(0);
+  await expect(managerSelect).toBeDisabled();
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created).toHaveLength(2);
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+  expect(created[1]!.body.fields).not.toHaveProperty('directManagerId');
+  expect(submitted).toEqual([{ body: {} }]);
+});
+
+test('AC-HA-F605-05 拒权重读：实习员工回读 503，重试前锁定且不显示撤编经理', async ({ page }) => {
+  const { created, submitted, state } = await application(page, '/staff', true);
+  const form = dialog(page);
+  const select = form.getByRole('combobox', { name: '工作地省份' });
+  const submit = form.getByRole('button', { name: /提\s*交$/ });
+  await chooseProvince(page, select, '广东省');
+  await choose(form, '直线经理', '合成经理');
+  state.revokeProvince('directManagerId');
+  let fail = true;
+  const records = `/employment/employees/${employee}/records`;
+  await page.route(`**${records}?*`, (route) => (fail ? route.fulfill({ status: 503 }) : route.fallback()));
+  const readFailure = page.waitForResponse((response) => response.url().includes(records) && response.status() === 503);
+  await submit.click();
+  await readFailure;
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  await expect(form.getByText('读取最新记录失败，请重读后再提交')).toBeVisible();
+  expect(created).toHaveLength(1);
+  expect(submitted).toHaveLength(0);
+  fail = false;
+  await form.getByRole('button', { name: /重\s*读/ }).click();
+  await expect(form.getByText('北京市', { exact: true })).toBeVisible();
+  await expect(form.getByText('合成经理', { exact: true })).toHaveCount(0);
+  await submit.click();
+  await expect(page.getByText('实习转正申请提交成功')).toBeVisible();
+  expect(created[1]!.body.fields).not.toHaveProperty('placeRegionCode');
+  expect(created[1]!.body.fields).not.toHaveProperty('directManagerId');
+  expect(submitted).toEqual([{ body: {} }]);
+});
 
 /** 提交后等到本单回读确实在途（挂起中）。 */
 async function submitAndHold(page: Page, state: { hold: boolean; release?: () => void }) {

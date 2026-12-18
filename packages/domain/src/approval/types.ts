@@ -24,7 +24,13 @@ import { MODULE_OBJECTS } from '../permission/module-actions.js';
 import { IDP_APP } from '../idp/catalog.js';
 import { TALENT_REVIEW_OBJECTS } from '../talent-review/catalog.js';
 import { PERSONNEL_OBJECT } from '../personnel/catalog.js';
-import { EMPLOYEE_EDITABLE_FIELDS, PLACE_REGION_FIELD, SUBSETS, type SubsetKind } from '../personnel/fields.js';
+import {
+  EMPLOYEE_EDITABLE_FIELDS,
+  NATIVE_REGION_FIELD,
+  PLACE_REGION_FIELD,
+  SUBSETS,
+  type SubsetKind,
+} from '../personnel/fields.js';
 
 /** 审批人表达式（REQ-APV-002；F-028 / DEC-230 新增「直接上级」）。 */
 export const APPROVER_EXPRESSIONS = [
@@ -454,14 +460,17 @@ const EMPLOYEE_INFO_CONDITION_FIELDS: readonly ConditionField[] = PERSONNEL_COND
 export const PROFILE_FORM_FIELDS = ['gender', 'age'] as const;
 
 const employmentFormFields = [
-  // F-605 C1 仅开放授权配置，任职审批的业务字段随 P1 按适用表单启用。
+  // F-605 §3.1：离职、退休、兼职等专用审批沿用原字段清单。
   ...MODULE_OBJECTS.employmentRecord.fields
     .filter((f) => !f.system && f.code !== PLACE_REGION_FIELD.code)
     .map((f) => f.code),
   ...PROFILE_FORM_FIELDS,
 ];
 const personnelFormFields = [...new Set(Object.values(SUBSETS).flatMap((subset) => subset.fields.map((f) => f.code)))];
-const employeeInfoFormFields = EMPLOYEE_EDITABLE_FIELDS.filter((f) => !f.system).map((f) => f.code);
+// F-605 §3.2：个人信息变更审批沿用原准入清单。
+const employeeInfoFormFields = EMPLOYEE_EDITABLE_FIELDS.filter(
+  (f) => !f.system && f.code !== NATIVE_REGION_FIELD.code,
+).map((f) => f.code);
 
 /**
  * employee_info：个人信息变更（员工信息主表），发起入口留待后续业务接入（DEC-116），尚无运行时适配器。
@@ -561,7 +570,9 @@ const employmentType = (
     adapter: 'employment',
     defaultProcessCode,
     conditionFields,
-    formFields: employmentFormFields,
+    formFields: ['hire', 'transfer', 'regularization', 'intern_regularization'].includes(code)
+      ? [...employmentFormFields, PLACE_REGION_FIELD.code]
+      : employmentFormFields,
     readonlyFields: PROFILE_FORM_FIELDS,
     approvalEdit: true,
   }) as const satisfies ApprovalTypeDefinition;

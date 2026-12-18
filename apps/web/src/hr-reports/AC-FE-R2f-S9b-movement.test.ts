@@ -4,7 +4,7 @@ import { catalogReportOf, cellText, initialFilters, reportOf, reportUrl, support
 const asOf = '2026-10-06';
 const departmentId = '10000000-0000-4000-8000-000000000002';
 
-it.each(['inflow', 'outflow', 'establishment'])('AC-FE-R2f-08 %s 只传时点、年度和含下级的部门', (code) => {
+it.each(['inflow', 'outflow', 'establishment'])('AC-FE-R2f-08 %s 按报表参数白名单取数', (code) => {
   const report = reportOf(code);
   const endpoint = `/api/tenant/analytics/hr-movement/reports/${code}`;
   expect(report?.endpoint, '数据分析应登记此统计报表端点').toBe(endpoint);
@@ -30,7 +30,12 @@ it.each(['inflow', 'outflow', 'establishment'])('AC-FE-R2f-08 %s 只传时点、
     'https://example.com',
   );
   expect(url.pathname).toBe(endpoint);
-  expect(Object.fromEntries(url.searchParams)).toEqual({ asOf, year: '2025', departmentId });
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    asOf,
+    year: '2025',
+    departmentId,
+    ...(code === 'establishment' ? {} : { employType: 'internal' }),
+  });
 });
 
 it('AC-FE-R2f-08 组织编制执行率显示服务端百分比，零值与空值有别', () => {

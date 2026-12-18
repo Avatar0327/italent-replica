@@ -83,6 +83,8 @@ export interface InheritanceInput {
    * 候选里其余的键是沿用上一版的覆盖值，不受“当前表单是否允许编辑”约束，也不触发派生；缺省 = 候选里全是输入（创建）。
    */
   readonly requestFieldCodes?: ReadonlySet<string>;
+  /** 审批节点已有职位编辑授权，员工发起表单的模式仍用于继承。 */
+  readonly approvalPositionEdit?: true;
   /** 修改已保存申请时上一版的派生记录：改期时依据未变的派生按新日期重取。 */
   readonly previousDerivations?: readonly FieldDerivation[];
   /** F-363：仅待入职重建服务传入锁内旧引用；不由 HTTP 请求体解析。 */
@@ -154,6 +156,7 @@ async function applyExplicitPresetFields(
     if (
       input.kind === 'transfer' &&
       isRequestInput(input, `preset:${field}`) &&
+      !(field === 'positionId' && input.approvalPositionEdit) &&
       fieldMode(`preset:${field}`) !== 'editable'
     )
       throw new AppError('VALIDATION_FAILED', '当前表单不允许编辑此任职字段');
@@ -321,25 +324,37 @@ function applyPresetInheritance(
   return originPolicies;
 }
 
+interface InheritanceBatchData {
+  readonly form: Awaited<ReturnType<typeof resolveTransferForm>>;
+  readonly customFields: readonly CustomFieldDefinition[];
+  readonly employee: { readonly code: string | null };
+  readonly predecessor: EmploymentRecord | null;
+}
+
 export async function prepareInheritance(
   tx: Tx,
   ctx: EmploymentContext,
   input: InheritanceInput,
   frozenForm?: TrustedFormSnapshot,
   previousCustomFields?: CustomFields,
+  batch?: InheritanceBatchData,
 ): Promise<PreparedFormInheritance> {
   businessDate(input.effectiveDate);
   let configured =
     input.kind === 'transfer'
-      ? await applyInitiatorFieldModes(tx, ctx, await resolveTransferForm(tx, ctx.tenantId, input.formId))
+      ? await applyInitiatorFieldModes(
+          tx,
+          ctx,
+          batch?.form ?? (await resolveTransferForm(tx, ctx.tenantId, input.formId)),
+        )
       : resolveForm(input.formId);
   configured = await selfServiceForm(tx, ctx, input, configured);
   const form = frozenForm ? frozenFormModes(frozenForm) : configured;
-  const employee = await employeeCode(tx, ctx.tenantId, input.employeeId);
+  const employee = batch?.employee ?? (await employeeCode(tx, ctx.tenantId, input.employeeId));
   const parsedFields = presetFieldsSchema.safeParse(input.fields ?? {});
   if (!parsedFields.success) throw new AppError('VALIDATION_FAILED', '任职预置字段不合法');
   const fields = emptyFields();
-  const definitions = (await getCustomFieldsForInheritance(tx, ctx.tenantId)).map((field) => ({
+  const definitions = (batch?.customFields ?? (await getCustomFieldsForInheritance(tx, ctx.tenantId))).map((field) => ({
     ...field,
     inherit: frozenForm ? (frozenForm.customInheritance[field.id] ?? false) : field.inherit,
   }));
@@ -348,9 +363,12 @@ export async function prepareInheritance(
   const derivedOrigins: FieldDerivation[] = [];
   const deferredFieldCodes: string[] = [];
   const startsNewCycle = NEW_CYCLES.includes(input.kind);
-  const previous = startsNewCycle
-    ? null
-    : await findPredecessor(tx, ctx.tenantId, input.employeeId, input.effectiveDate);
+  let previous: EmploymentRecord | null = null;
+  if (!startsNewCycle) {
+    previous = batch
+      ? batch.predecessor
+      : await findPredecessor(tx, ctx.tenantId, input.employeeId, input.effectiveDate);
+  }
   const eligible = previous && (!input.staffId || previous.staffId === input.staffId) ? previous : null;
   const metadata = snapshotForm(input, form, startsNewCycle, definitions);
   const originPolicies = applyPresetInheritance(metadata, eligible, fields, deferredFieldCodes);
@@ -537,11 +555,16 @@ const RESOLUTION_FIRST = ['preset:departmentId', 'preset:positionId'];
 const byResolutionOrder = (a: string, b: string) =>
   (RESOLUTION_FIRST.indexOf(a) + 1 || 99) - (RESOLUTION_FIRST.indexOf(b) + 1 || 99);
 
+export interface EffectiveInheritancePoint {
+  readonly staffId: string;
+  readonly predecessor: Pick<EmploymentRecord, 'id' | 'staffId' | 'fields' | 'customFields'> | null;
+}
+
 export async function resolveEffectiveInheritance(
   _tx: Tx,
   _ctx: EmploymentContext,
   prepared: PreparedInheritance,
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ): Promise<{ fields: PresetFields; customFields: CustomFields; resolutions: FieldResolution[] }> {
   const fields = { ...prepared.fields };
   const customFields = { ...prepared.customFields };
@@ -566,7 +589,7 @@ export async function resolveEffectiveInheritance(
 
 function resolveFromPredecessor(
   deferredCodes: readonly string[],
-  previous: EmploymentRecord | null,
+  previous: EffectiveInheritancePoint['predecessor'],
   fields: PresetFields,
   customFields: Record<string, CustomValue>,
 ): FieldResolution[] {
@@ -597,7 +620,7 @@ export function resolveReopenedFields(
     customFields: CustomFields;
     formSnapshot: Pick<PreparedInheritance['formSnapshot'], 'startsNewCycle'>;
   },
-  effective: { staffId: string; predecessor: EmploymentRecord | null },
+  effective: EffectiveInheritancePoint,
 ) {
   const fields = { ...base.fields };
   const customFields = { ...base.customFields };

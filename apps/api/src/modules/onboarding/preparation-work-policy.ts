@@ -90,50 +90,53 @@ const mineView = () =>
   });
 const mineRead = all([mineView()], mineFields, { optional: { availableActions: mineActions } });
 
-function mineWrite(action: 'complete' | 'batch') {
+const mineReceipt = (paths: string[]) => fixed(paths, 'R2-T01 §9.1 办理回执仅回最小状态');
+type MineFields = ReturnType<typeof mineReceipt>;
+
+/** 办理两个写入口共用：查看待办 + 更新待办；工号回写经任职编辑且关闭向后联动，联动范围复核（DEC-178）静态可达 */
+function mineWriteObjects(action: 'complete' | 'batch', fields: MineFields, rows?: Spec['rows']) {
   const mapped = PREPARATION_BUTTONS[action];
-  const fields = fixed(
-    action === 'batch' ? ['items.id', 'items.revision', 'items.status', 'items.code'] : ['id', 'revision', 'status'],
-    'R2-T01 §9.1 办理回执仅回最小状态',
+  return [
+    object({ object: PREPARATION, operation: 'view', scope: mineScope, button: noButton('办理须可见待办'), fields }),
+    object({
+      object: PREPARATION,
+      operation: 'update',
+      scope: mineScope,
+      button: button(mapped.code, mapped.level),
+      fields,
+      guards: ['employment.linkage'],
+      ...(rows ? { rows } : {}),
+    }),
+  ];
+}
+
+const mineWriteRule = (ledger: 'single' | 'perItem') =>
+  write(
+    { guard: 'onboarding.requirePreparationHandler' },
+    'onboarding.requirePreparationAssignee',
+    'onboarding.requirePreparationAssignee',
+    { ledger, controls: ['values'], preconditions: ['onboarding.lockPreparationEntry'] },
   );
-  return all(
-    [
-      object({ object: PREPARATION, operation: 'view', scope: mineScope, button: noButton('办理须可见待办'), fields }),
-      object({
-        object: PREPARATION,
-        operation: 'update',
-        scope: mineScope,
-        button: button(mapped.code, mapped.level),
-        fields,
-        // 工号回写经任职编辑且关闭向后联动；联动范围复核（DEC-178）静态可达，开启联动时仍按范围拒绝
-        guards: ['employment.linkage'],
-        ...(action === 'batch'
-          ? {
-              rows: {
-                path: 'targets[*]',
-                target: { body: 'targets[*].id' },
-                fields: none('待办标识是控制项'),
-                batch: 'receipt' as const,
-              },
-            }
-          : {}),
-      }),
-    ],
-    fields,
-    {
-      ...(action === 'batch' ? {} : { invalidId: BAD_REQUEST }),
-      write: write(
-        { guard: 'onboarding.requirePreparationHandler' },
-        'onboarding.requirePreparationAssignee',
-        'onboarding.requirePreparationAssignee',
-        {
-          ledger: action === 'batch' ? 'perItem' : 'single',
-          controls: action === 'batch' ? ['values'] : ['values'],
-          preconditions: ['onboarding.lockPreparationEntry'],
-        },
-      ),
-    },
-  );
+
+/** 单条办理：回执只回 id / revision / status；路径 ID 非法返回 400。 */
+function mineCompleteWrite() {
+  const fields = mineReceipt(['id', 'revision', 'status']);
+  return all(mineWriteObjects('complete', fields), fields, {
+    invalidId: BAD_REQUEST,
+    write: mineWriteRule('single'),
+  });
+}
+
+/** 批量办理：逐行回执 items.*；待办标识是控制项，逐条落台账；路径无 ID 参数。 */
+function mineBatchWrite() {
+  const fields = mineReceipt(['items.id', 'items.revision', 'items.status', 'items.code']);
+  const rows: Spec['rows'] = {
+    path: 'targets[*]',
+    target: { body: 'targets[*].id' },
+    fields: none('待办标识是控制项'),
+    batch: 'receipt',
+  };
+  return all(mineWriteObjects('batch', fields, rows), fields, { write: mineWriteRule('perItem') });
 }
 
 const listFields = projector('onboarding.projectEntryPreparations', 'onboarding.entryPreparations');
@@ -149,6 +152,6 @@ export const PREPARATION_WORK_POLICIES = defineTable('onboarding', {
     invalidId: BAD_REQUEST,
     optional: { availableActions: mineActions },
   }),
-  'POST /my/preparations/:id/complete': mineWrite('complete'),
-  'POST /my/preparations/complete-batch': mineWrite('batch'),
+  'POST /my/preparations/:id/complete': mineCompleteWrite(),
+  'POST /my/preparations/complete-batch': mineBatchWrite(),
 });

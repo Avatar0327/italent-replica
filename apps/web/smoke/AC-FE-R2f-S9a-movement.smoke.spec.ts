@@ -67,7 +67,7 @@ function result(
   code: keyof typeof reportNames,
   options: { label?: string; scope?: boolean; empty?: boolean } = {},
 ) {
-  const { asOf = today, year = asOf.slice(0, 4), parentId, month } = params(route);
+  const { asOf = today, year = asOf.slice(0, 4), parentId, month, employType } = params(route);
   const lastMonth = year === asOf.slice(0, 4) ? asOf.slice(5, 7) : '12';
   const cells: Record<string, number | null> =
     code === 'flow'
@@ -109,6 +109,8 @@ function result(
     report: code,
     name: title,
     hasDataPermission: options.scope ?? true,
+    capabilities: { employType: ['internal', 'intern', 'all'] },
+    ...(employType ? { employType } : {}),
     tables: [
       {
         key: code,
@@ -207,6 +209,8 @@ test('AC-FE-R2f-08 各月和各机构在两个入口使用相同条件，两种�
       }
       await input(page, '时点日期').fill(past);
       await pick(page, labels.parent);
+      await main(page).getByRole('combobox', { name: '雇佣关系', exact: true }).press('ArrowDown');
+      await page.locator('.ant-select-dropdown:visible').getByText('实习生', { exact: true }).click();
       await query(page).click();
       await expect(main(page).getByText(/当前结果条件.*2026-04-15.*ZZ_FER2F_上级/)).toBeVisible();
       await input(page, '年度').fill('2025');
@@ -222,6 +226,7 @@ test('AC-FE-R2f-08 各月和各机构在两个入口使用相同条件，两种�
             asOf: past,
             year: '2026',
             departmentId: parent,
+            employType: 'intern',
             ...(code === 'institution' ? { month: '4' } : {}),
             mode,
           },

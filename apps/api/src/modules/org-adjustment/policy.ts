@@ -72,6 +72,8 @@ const headWrite = (fields: FieldsFrom, preconditions: readonly string[]) =>
 const DETAIL = ORG_ADJUSTMENT_DETAIL_OBJECT_CODE;
 const ITEMS = `${BASE}/:id/org-items`;
 const itemsShape = shape('orgAdjustment.items');
+/** 换负责人生成调动行（BE-11c2-a）走人工调动同一条授权链：来源员工范围与联动写权。 */
+const GENERATED_GUARDS = ['transfer.source', 'employment.linkage'] as const;
 /** `authorizeItem`：主体组织不在 OrganizationApproval 范围 → 404「组织调整申请不存在」；行涉及的组织不在组织范围 → 404。 */
 const itemScope = guardScope('orgAdjustment.item', NOT_FOUND);
 const ITEM_EDIT = [...EDIT, 'orgAdjustment.itemLimits'];
@@ -102,6 +104,44 @@ const itemRoute = (buttons: RoutePolicy, fields: FieldsFrom, guards: readonly st
  */
 const transferShape = shape('orgAdjustment.transferItems');
 const transferScope = guardScope('orgAdjustment.item', NOT_FOUND);
+const POSITIONS = `${BASE}/:id/position-items`;
+const positionRoute = (fields: FieldsFrom) =>
+  object({
+    object: OBJECT,
+    operation: 'update',
+    button: button('EditAdjustOrgDetailBtn', 'detail'),
+    scope: guardScope('orgAdjustment.item', NOT_FOUND),
+    fields: shape('orgAdjustment.positionItems'),
+    write: write(fields, 'orgAdjustment.positionItem', 'orgAdjustment.positionItemReplay', {
+      ledger: 'single',
+      preconditions: EDIT,
+    }),
+    ...byId,
+  });
+const ESTABLISHMENTS = `${BASE}/:id/establishment-items`;
+const establishmentShape = shape('orgAdjustment.establishmentItems');
+/** 编制明细写路由（BE-11e，路由 25～27）：主对象 update + 明细行按钮（detail 对象 list_row）；编制对象写权与组织范围由守卫判。 */
+const establishmentRoute = (rowButton: string, fields: FieldsFrom) =>
+  all(
+    [
+      object({
+        object: OBJECT,
+        operation: 'update',
+        button: noButton('按钮由行操作决定，在 buttonOnly 分支'),
+        scope: guardScope('orgAdjustment.item', NOT_FOUND),
+        fields: establishmentShape,
+      }),
+      buttonOnly(DETAIL, button(rowButton, 'list_row'), FORBIDDEN),
+    ],
+    establishmentShape,
+    {
+      write: write(fields, 'orgAdjustment.establishmentItem', 'orgAdjustment.establishmentItemReplay', {
+        ledger: 'single',
+        preconditions: EDIT,
+      }),
+      ...byId,
+    },
+  );
 const TRANSFERS = `${BASE}/:id/transfer-items`;
 const transferRoute = (fields: FieldsFrom) =>
   object({
@@ -233,21 +273,33 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
       ),
     ),
     'body',
+    GENERATED_GUARDS,
   ),
   [`PATCH ${ITEMS}/:itemId`]: itemRoute(
     buttonOnly(DETAIL, button('EditOrgApprovalDetail', 'list_row'), FORBIDDEN),
     'body',
+    GENERATED_GUARDS,
   ),
-  // 删行：连带行随发起行删；被引用 / 连带行本身 409
+  // 删行：连带行随发起行删；被引用 / 连带行本身 409。换负责人生成行（11c2-a）随组织行删，
+  // 按调动行删除口径（gate.remove）判写权；字段写权由守卫 orgAdjustment.item 判
   [`DELETE ${ITEMS}/:itemId`]: itemRoute(
     buttonOnly(DETAIL, button('DelteOrgApprovalDetail', 'list_row'), FORBIDDEN),
-    none('删行无请求体，不提取字段'),
+    { guard: 'orgAdjustment.item' },
+    GENERATED_GUARDS,
   ),
   // 路由 16～18：调动明细新增 / 修改 / 删除
   [`POST ${TRANSFERS}`]: transferRoute('body'),
   [`PATCH ${TRANSFERS}/:itemId`]: transferRoute('body'),
   // 删行无请求体，但命令内仍按旧联动判合同 / 职责转交等写权（gate.remove），字段写权由守卫 orgAdjustment.item 判
   [`DELETE ${TRANSFERS}/:itemId`]: transferRoute({ guard: 'orgAdjustment.item' }),
+  [`POST ${POSITIONS}`]: positionRoute('body'),
+  [`PATCH ${POSITIONS}/:itemId`]: positionRoute('body'),
+  [`DELETE ${POSITIONS}/:itemId`]: positionRoute({ guard: 'orgAdjustment.item' }),
+  [`POST ${ESTABLISHMENTS}`]: establishmentRoute('AddOrgEstApprovalOfOrgApprovalDetail', 'body'),
+  [`PATCH ${ESTABLISHMENTS}/:itemId`]: establishmentRoute('EditOrgEstApprovalOfOrgApprovalDetail', 'body'),
+  [`DELETE ${ESTABLISHMENTS}/:itemId`]: establishmentRoute('DelOrgEstApprovalOfOrgApprovalDetail', {
+    guard: 'orgAdjustment.item',
+  }),
   // 路由 8：单行刷新基线；section = org 按组织行，= transfer 按调动行（隐藏 / 不存在同一 404，再按当前权限重判）
   // 无请求体；调动行重判经保存链复核任职 / 联动写权，字段写权由守卫 orgAdjustment.item 判
   // 按钮按 section 分两条链（第 3 轮 P2-4，与路由 4 的入口九选一同形，用 any 逐支登记证据）：

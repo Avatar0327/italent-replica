@@ -54,6 +54,11 @@ export async function lockPreparationConfig(tx: Tx, tenantId: string, mode: 'rea
   await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(${preparationGate(tenantId)})`);
 }
 
+/** 租户当前配置版本：规则与事项两张表里的最大版本。写入在写锁内取它 +1，扫描在读锁内读它并记下（P2-1）。 */
+export const currentConfigVersion = (tenantId: string) => sql`GREATEST(
+  (SELECT COALESCE(max(config_version), 0) FROM onboarding_preparation_rules WHERE tenant_id = ${tenantId}),
+  (SELECT COALESCE(max(config_version), 0) FROM onboarding_preparation_items WHERE tenant_id = ${tenantId}))`;
+
 export async function preparationRuleChildren(tx: Tx, tenantId: string, ruleId: string) {
   const orgs = await tx
     .select({ id: roots.orgId })
@@ -76,7 +81,8 @@ export async function preparationRuleChildren(tx: Tx, tenantId: string, ruleId: 
 }
 
 async function detail(tx: Tx, row: Head) {
-  const { tenantId, createdBy: _creator, updatedBy: _updater, ...dto } = row;
+  // configVersion 是租户级调度版本，回传会让范围外的保存可见（DEC-1016 越权类）；只留给扫描使用。
+  const { tenantId, createdBy: _creator, updatedBy: _updater, configVersion: _version, ...dto } = row;
   return 'itemId' in dto ? { ...dto, ...(await preparationRuleChildren(tx, tenantId, row.id)) } : dto;
 }
 
@@ -212,7 +218,8 @@ export async function writePreparationConfig(
   if (previous?.archived) preparationConfigMissing();
   assertRevision(ctx.expectedRevision, previous?.revision ?? 0);
   const before = previous ? await detail(tx, previous) : null;
-  const base = { revision: ctx.expectedRevision + 1, updatedAt: ctx.now, updatedBy: ctx.userId };
+  const configVersion = sql<number>`${currentConfigVersion(ctx.tenantId)} + 1`;
+  const base = { revision: ctx.expectedRevision + 1, updatedAt: ctx.now, updatedBy: ctx.userId, configVersion };
   const created = { tenantId: ctx.tenantId, createdAt: ctx.now, createdBy: ctx.userId };
   const merged = { ...before, ...patch };
   const id = previous?.id;

@@ -17,6 +17,7 @@ import {
 } from './platform-command.js';
 import {
   type MembershipStatus,
+  permissionAdmins,
   permissionOutbox,
   type PlatformOperator,
   platformOperators,
@@ -88,7 +89,9 @@ export interface TenantStatusChange {
 /** 停用 / 恢复隔离 / 重新开放。restoring 期间除平台方外一律拒绝访问（DEC-061）。审计写入该租户。 */
 export async function setTenantStatus(db: Db, change: TenantStatusChange, meta: PlatformCommandMeta): Promise<Tenant> {
   return runPlatformCommand(db, meta, 'tenant.set_status', change, async (ctx) => {
-    const [before] = await ctx.tx.select().from(tenants).where(eq(tenants.id, change.tenantId)).for('update');
+    // NO KEY UPDATE 而非 UPDATE（B-01 §5.5.3，P2-1）：与成员写入的 FOR SHARE 互斥即可，
+    // 不挡其他事务写引用租户的外键（审计、outbox 的 KEY SHARE），否则与持账号行锁的离职结算互等成环。
+    const [before] = await ctx.tx.select().from(tenants).where(eq(tenants.id, change.tenantId)).for('no key update');
     const [row] = await ctx.tx
       .update(tenants)
       .set({ status: change.status, revision: change.expectedRevision + 1, updatedAt: sql`now()` })
@@ -152,15 +155,25 @@ export async function setUserStatus(
     const deactivating = seen?.status === 'active' && change.status === 'disabled';
     const prelocked = new Set<string>();
     const planned = new Map<string, { id: string; timezone: string }>();
-    if ((deactivating || coordination) && membershipRevokeHook && membershipPrelockHook) {
+    if (deactivating || (coordination && membershipRevokeHook && membershipPrelockHook)) {
       for (const tenant of [
         ...(await activeMembershipTenants(ctx, change.userId)),
         ...(coordination?.sourceTenants ?? []),
       ])
         planned.set(tenant.id, tenant);
-      for (const tenant of [...planned.values()].sort((a, b) => a.id.localeCompare(b.id))) {
-        await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipPrelockHook);
-        prelocked.add(tenant.id);
+      // F-657：分阶段按租户 ID 取齐租户行、接管业务锁、管理员锁，持账号锁后不得再补取。
+      const ordered = [...planned.values()].sort((a, b) => a.id.localeCompare(b.id));
+      if (deactivating) {
+        for (const { id } of ordered) await lockTenantShare(ctx, id);
+      }
+      if (membershipRevokeHook && membershipPrelockHook) {
+        for (const tenant of ordered) {
+          await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipPrelockHook);
+          prelocked.add(tenant.id);
+        }
+      }
+      if (deactivating) {
+        for (const { id } of ordered) await ctx.inTenant(id, lockTenantAdmins);
       }
     }
     const [before] = await ctx.tx.select().from(users).where(eq(users.id, change.userId)).for('no key update');
@@ -173,15 +186,26 @@ export async function setUserStatus(
         throw new RevisionConflictError('用户的成员关系', change.expectedRevision);
       await coordination.before(ctx, [...planned.values()]);
     }
-    if (before?.status === 'active' && change.status === 'disabled' && membershipRevokeHook) {
+    if (before?.status === 'active' && change.status === 'disabled') {
       const tenantsNow = await activeMembershipTenants(ctx, change.userId);
       // 预取与锁账号行之间，该账号在预取没覆盖的租户新成为有效成员（重新激活等）：此时已持账号行锁，不能再补取业务锁
       // （入职首次绑定持组织锁等账号行，会成环）。回滚并要求显式重提；重提时那个租户已在预取范围内。
-      if (membershipPrelockHook && tenantsNow.some((tenant) => !prelocked.has(tenant.id))) {
+      if (!deactivating || tenantsNow.some((tenant) => !planned.has(tenant.id))) {
         throw new RevisionConflictError('用户的成员关系（停用期间在预取之外的租户发生变化）', change.expectedRevision);
       }
-      for (const tenant of tenantsNow) {
-        await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipRevokeHook);
+      for (const { id } of tenantsNow) {
+        await ctx.inTenant(id, (tx) =>
+          tx
+            .select({ id: tenantMemberships.id })
+            .from(tenantMemberships)
+            .where(eq(tenantMemberships.userId, change.userId))
+            .for('share'),
+        );
+      }
+      for (const { id } of tenantsNow) await ctx.inTenant(id, (tx) => assertAdminRemains(tx, change.userId));
+      if (membershipRevokeHook) {
+        for (const tenant of tenantsNow)
+          await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipRevokeHook);
       }
     }
     const [row] = await ctx.tx
@@ -281,6 +305,46 @@ export function grantMembershipIn(
   return applyMembershipChange(ctx, change, meta, 'active', registration);
 }
 
+const lockTenantShare = (ctx: PlatformCommandContext, tenantId: string) =>
+  ctx.tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
+
+// 与任命/撤销的 advisoryLock('permission.admin.revoke:', asUuid(tenantId)) 同键。仅在 inTenant 内取数据库 UUID。
+async function lockTenantAdmins(tx: Tx) {
+  await tx.execute(sql`
+    SELECT pg_advisory_xact_lock(hashtextextended('permission.admin.revoke:' || current_tenant_id()::text, 0))
+  `);
+}
+
+export class LastTenantAdminError extends Error {
+  readonly status = 409;
+  readonly code = 'CONFLICT';
+  readonly details = { reason: 'LAST_TENANT_ADMIN' };
+}
+
+// DEC-1262：只拦截会失去最后一人的变更。锁后另起语句，和自撤一样只计身份、成员及账号均有效的管理员。
+async function assertAdminRemains(tx: Tx, userId: string) {
+  const a = permissionAdmins;
+  const m = tenantMemberships;
+  const active = await tx
+    .select({ target: sql<boolean>`${a.userId} = ${userId}::uuid` })
+    .from(a)
+    .innerJoin(m, and(eq(m.tenantId, a.tenantId), eq(m.userId, a.userId)))
+    .where(
+      and(
+        eq(a.status, 'active'),
+        eq(a.role, 'tenant_admin'),
+        eq(m.status, 'active'),
+        sql`EXISTS (SELECT 1 FROM tenant_member_accounts(ARRAY[${a.userId}]) u WHERE u.status='active')`,
+      ),
+    )
+    .limit(2)
+    .for('share', { of: a });
+  if (active.length === 1 && active[0]?.target) throw new LastTenantAdminError('必须保留至少一名租户管理员');
+}
+
+const lockUserShare = (ctx: PlatformCommandContext, userId: string) =>
+  ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('share');
+
 async function applyMembershipChange(
   ctx: PlatformCommandContext,
   change: MembershipChange,
@@ -290,9 +354,10 @@ async function applyMembershipChange(
 ): Promise<TenantMembership> {
   const op = status === 'active' ? 'tenant_membership.grant' : 'tenant_membership.revoke';
   const timezone = status === 'revoked' ? await tenantTimezone(ctx.tx, change.tenantId) : null;
+  // 锁序（B-01 §5.5.3）：租户行 FOR SHARE → users 行 → 状态行；成员触发器沿用同一顺序，入口先取齐，不在写入后才补锁。
+  await lockTenantShare(ctx, change.tenantId);
   // 授予 / 重新激活与全局停用串行：先以 FOR SHARE 锁住 users 行（与停用的 NO KEY UPDATE 互斥，R1-T07 R5-2）。
-  if (status === 'active')
-    await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, change.userId)).for('share');
+  if (status === 'active') await lockUserShare(ctx, change.userId);
   return ctx.inTenant(change.tenantId, async () => {
     // 撤销先经挂接点接管（不持成员行锁），最后才锁成员行改状态：持成员行锁期间不再等任何业务锁（R1-T07 R5-1）。
     // 最后这一步也不能反过来等“已引用该成员、正在等业务锁”的事务（F-008 / R6-2，如首次交接插入替代人记录时
@@ -303,8 +368,14 @@ async function applyMembershipChange(
       const { tenantId, userId } = change;
       await membershipRevokeHook(ctx.tx, { tenantId, userId, reason: 'membership_revoked', timezone, ...meta });
     }
+    // 撤销也在锁成员行之前取 users 锁：对已撤销成员再次撤销时，触发器不再先锁成员行、后等被重聘持有的账号
+    if (status === 'revoked') {
+      await lockTenantAdmins(ctx.tx);
+      await ctx.tx.execute(sql`SELECT tenant_lock_account(${change.userId}::uuid)`);
+    }
     const before = await findMembership(ctx, change, true);
     assertMembershipRevision(before, change, status);
+    if (status === 'revoked' && before?.status === 'active') await assertAdminRemains(ctx.tx, change.userId);
     const after = before
       ? await updateMembership(ctx, before, status)
       : await insertMembership(ctx, change, registration);
@@ -553,6 +624,9 @@ async function changePlatformOperator(
   });
 }
 
+/** “有效运营”的唯一口径：运营身份有效且全局账号有效。平台接口准入与首位运营的全库检查都用它，不得各写各的。 */
+const activeOperatorCondition = and(eq(platformOperators.status, 'active'), eq(users.status, 'active'));
+
 /** 平台接口的准入判断：全局账号有效且平台运营身份有效（每次请求调用，不缓存）。 */
 export async function isActivePlatformOperator(db: Db, userId: string): Promise<boolean> {
   const [row] = await withPlatform(db, (tx) =>
@@ -560,11 +634,20 @@ export async function isActivePlatformOperator(db: Db, userId: string): Promise<
       .select({ userId: platformOperators.userId })
       .from(platformOperators)
       .innerJoin(users, eq(users.id, platformOperators.userId))
-      .where(
-        and(eq(platformOperators.userId, userId), eq(platformOperators.status, 'active'), eq(users.status, 'active')),
-      ),
+      .where(and(eq(platformOperators.userId, userId), activeOperatorCondition)),
   );
   return row !== undefined;
+}
+
+/** 全库当前所有有效运营（与 isActivePlatformOperator 同一口径）；首位运营登记前用它判断“是否已有人能进平台”。 */
+export async function listActivePlatformOperators(db: Db): Promise<{ userId: string; email: string | null }[]> {
+  return withPlatform(db, (tx) =>
+    tx
+      .select({ userId: platformOperators.userId, email: users.email })
+      .from(platformOperators)
+      .innerJoin(users, eq(users.id, platformOperators.userId))
+      .where(activeOperatorCondition),
+  );
 }
 
 function audit(action: string, objectType: string, objectId: string, before: unknown, after: unknown) {

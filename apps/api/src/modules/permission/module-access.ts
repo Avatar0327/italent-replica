@@ -17,9 +17,14 @@ export function scopeAppOf(objectCode: string | undefined): string {
   return (objectCode && objectCatalog.get(objectCode)?.application) || ORG_EMPLOYEE_APP;
 }
 
+interface AuthorizationOptions {
+  /** F-648 确认链接已在同一租户事务内从当日读模型判定负责身份。 */
+  readonly managerActive: boolean;
+}
+
 interface AccessProvider {
   scope(query: ScopeQuery, tx?: Tx): Promise<ModuleScope>;
-  authorize(request: Parameters<Authorizer>[0], tx: Tx): Promise<boolean>;
+  authorize(request: Parameters<Authorizer>[0], tx: Tx, options?: AuthorizationOptions): Promise<boolean>;
   fields(tenantId: string, userId: string, objectCode: string, tx?: Tx, asOf?: string): Promise<ReadonlySet<string>>;
   editableFields?(
     tenantId: string,
@@ -33,10 +38,10 @@ const providers = new WeakMap<Authorizer, AccessProvider>();
 export function registerScopeProvider(authorize: Authorizer, provider: AccessProvider): void {
   providers.set(authorize, provider);
 }
-export function authorizeInTransaction(authorize: Authorizer, tx: Tx): Authorizer {
+export function authorizeInTransaction(authorize: Authorizer, tx: Tx, options?: AuthorizationOptions): Authorizer {
   const provider = providers.get(authorize);
   if (!provider) return authorize;
-  const bound: Authorizer = (request) => provider.authorize(request, tx);
+  const bound: Authorizer = (request) => provider.authorize(request, tx, options);
   providers.set(bound, provider);
   return bound;
 }
@@ -143,23 +148,34 @@ export async function trimModuleResponse<T extends object>(
 export async function trimModuleResponse(deps: Deps, ctx: TenantContext, objectCode: string, value: object | object[]) {
   const fields = await getModuleViewableFields(deps, ctx, objectCode);
   if (fields === undefined) return value;
-  // Validation/result envelopes are protocol metadata, not configurable business fields (DEC-080 b).
-  const envelope = new Set([
-    'valid',
-    'errors',
-    'warnings',
-    'canSubmit',
-    'requiresConfirmation',
-    'isBeyondEstablishment',
-  ]);
+  return Array.isArray(value)
+    ? value.map((row) => trimModuleFields(objectCode, fields, row))
+    : trimModuleFields(objectCode, fields, value);
+}
+
+// Validation/result envelopes are protocol metadata, not configurable business fields (DEC-080 b).
+const RESPONSE_ENVELOPE = new Set([
+  'valid',
+  'errors',
+  'warnings',
+  'canSubmit',
+  'requiresConfirmation',
+  'isBeyondEstablishment',
+]);
+
+/** 响应字段裁剪也可用于已经在租户事务内解析完字段权的投影。 */
+export function trimModuleFields<T extends object>(
+  objectCode: string,
+  fields: ReadonlySet<string> | undefined,
+  row: T,
+): Partial<T> {
+  if (fields === undefined) return row;
   const person = ['TenantBase.Employee', 'TenantBase.EmployeeInformation'].includes(objectCode);
-  const trim = (row: object) =>
-    Object.fromEntries(
-      Object.entries(row).filter(
-        ([field]) => envelope.has(field) || fields.has(person && field === 'avatar' ? 'name' : field),
-      ),
-    );
-  return Array.isArray(value) ? value.map(trim) : trim(value);
+  return Object.fromEntries(
+    Object.entries(row).filter(
+      ([field]) => RESPONSE_ENVELOPE.has(field) || fields.has(person && field === 'avatar' ? 'name' : field),
+    ),
+  ) as Partial<T>;
 }
 
 function terms(scope: ModuleScope): readonly ScopeTerm[] {

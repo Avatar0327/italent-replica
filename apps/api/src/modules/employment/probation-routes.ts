@@ -33,7 +33,12 @@ import { requirePermission } from '../../authorization.js';
 import { adjustProbation, probationDetail } from './probation.js';
 import { listProbationResults, parseProbationResultInput, saveProbationResult } from './probation-results.js';
 import { listProbationView, PROBATION_VIEW_CONTROLS, type ProbationViewItem } from './probation-views.js';
-import { createRegularizationBusiness, parseRegularizationInput, regularizeEmployees } from './regularization.js';
+import {
+  createRegularizationBusiness,
+  discloseRegularizationReceipt,
+  parseRegularizationInput,
+  regularizeEmployees,
+} from './regularization.js';
 import {
   loadRegularizationDraft,
   saveRegularizationDraft,
@@ -99,6 +104,29 @@ function probationWriteGuard(
       for (const item of receipt?.items ?? []) await requireEmployeeInScope(tx, scoped, item.employeeId);
     },
   });
+}
+
+/**
+ * 单人直接转正（可带 fields.placeRegionCode，F-619）：先取员工行与业务头锁、封口，再读当前授权并校验实际字段载荷
+ * （同 F-565 的同单守卫）。probationWriteGuard 在锁外读授权，等员工行锁期间被收回的省份编辑权仍会被沿用。
+ * 重放复核沿用 probationWriteGuard.replayed：回执里的员工按当前范围复核；批量与申请不带省份，仍走 probationWriteGuard。
+ */
+function lockedRegularizationGuard(deps: TenantRouteDeps, ctx: EmploymentContext, payload: object, employeeId: string) {
+  const base = probationWriteGuard(deps, ctx, 'create', payload, []);
+  const locked = sameOrderScopeGuard(deps, ctx, {
+    ...transferReceiptNames('regularization'),
+    lock: { employeeId },
+    authorize: async (_tx, scoped) => {
+      await requirePermission(scoped.authorize!, {
+        ...scoped,
+        action: 'object.create',
+        resource: scoped.objectCode!,
+        fields: [],
+      });
+      await requireEmploymentWrite(scoped, 'create', payload, 'Employment.Create');
+    },
+  });
+  return { ...locked, replayed: base.replayed };
 }
 
 /** 通用入口请求体里的试用结果（转正控制项，不进任职字段校验）；不是对象或没带时原样返回。 */
@@ -200,9 +228,11 @@ export function registerProbationRoutes(
   router.post('/regularizations', async (c) => {
     const ctx = await readContext(c, deps, 'object.create');
     const input = parseRegularizationInput(await jsonBody(c));
+    const fields = input.items[0]?.fields;
     const payload = {
       kind: 'regularization',
       mode: input.mode,
+      ...(fields ? { fields } : {}),
       ...(input.effectiveDate ? { effectiveDate: input.effectiveDate } : {}),
     };
     await requireEmploymentWrite(ctx, 'create', payload, 'Employment.Create');
@@ -212,8 +242,13 @@ export function registerProbationRoutes(
       ctx,
       input,
       async (tx, context) => ({ status: 200, body: await regularizeEmployees(tx, context, input) }),
-      // 回执是固定形状（逐人状态 / 业务 ID / 错误），不含任职字段值
-      { guard: probationWriteGuard(deps, ctx, 'create', payload, []), project: (body) => body },
+      {
+        guard:
+          input.mode === 'direct' && input.items.length === 1
+            ? lockedRegularizationGuard(deps, ctx, payload, input.items[0]!.employeeId)
+            : probationWriteGuard(deps, ctx, 'create', payload, []),
+        project: (body, current) => discloseRegularizationReceipt(deps, current, body),
+      },
     );
   });
   registerRegularizationReschedule(router, deps, authorizeBusinessWrite);

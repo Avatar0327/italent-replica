@@ -37,7 +37,9 @@ describe('P2-3 调动行刷新基线', () => {
     const conflict = await w.submit(view.id);
     await expectError(conflict, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
     expect((await bodyOf(conflict)).error?.details?.items).toEqual(
-      expect.arrayContaining(rows.map((itemId) => ({ section: 'transfer', itemId }))),
+      expect.arrayContaining(
+        rows.map((itemId) => ({ section: 'transfer', itemId, reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' })),
+      ),
     );
 
     const before = (await w.stored(view.id))!.revision;
@@ -64,7 +66,9 @@ describe('P2-3 调动行刷新基线', () => {
     expect(await revisions()).toEqual([firstBase! + 1, secondBase]);
     const conflict = await w.submit(view.id);
     await expectError(conflict, 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
-    expect((await bodyOf(conflict)).error?.details?.items).toEqual([{ section: 'transfer', itemId: rows[1] }]);
+    expect((await bodyOf(conflict)).error?.details?.items).toEqual([
+      { section: 'transfer', itemId: rows[1], reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED' },
+    ]);
   });
 
   it('员工不在申请人任职范围：单行 404、整单被拒，基线与 revision 都不动', async () => {

@@ -4,6 +4,7 @@ import {
   sql,
   type Tx,
   type OnboardingEntryCase,
+  onboardingEntryCases,
   onboardingPreparationAssignees as assignees,
   onboardingPreparationTasks as tasks,
 } from '@italent/db';
@@ -137,6 +138,26 @@ export async function updatePreparationTask(
   const before = await syncPreparationAssignees(tx, ctx, task.id, users);
   await auditPreparationTask(tx, ctx, task, next!, action, before, users);
   return next!;
+}
+
+/**
+ * 调度状态换代（P2-5）：阶段版本 +1，最近扫描时刻与两条退避清零。改期 / 恢复 / 取消 / 事实变化都经此换代，
+ * 换代前读到的尝试（旧 epoch）之后再来记账一律落空，不会把旧失败次数和重试截止写回新配置。
+ * 阶段迁移与它同一条 UPDATE（返回行即最新状态），事实变化对账另走 resetPreparationSchedule。
+ */
+export const scheduleResetPatch = () => ({
+  prepEpoch: sql`${onboardingEntryCases.prepEpoch} + 1`,
+  prepCheckedAt: null,
+  prepRetryAt: null,
+  prepFailures: 0,
+  prepRemindRetryAt: null,
+});
+
+export async function resetPreparationSchedule(tx: Tx, tenantId: string, stageId: string) {
+  await tx
+    .update(onboardingEntryCases)
+    .set(scheduleResetPatch())
+    .where(and(eq(onboardingEntryCases.tenantId, tenantId), eq(onboardingEntryCases.id, stageId)));
 }
 
 export async function rebaseEntryPreparations(tx: Tx, ctx: EntryLifecycleContext, stage: OnboardingEntryCase) {

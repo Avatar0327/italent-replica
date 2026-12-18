@@ -6,5 +6,23 @@
     "fieldQueries": [],
     "scopeQueries": [],
     "trace": []
+  },
+  "GET /ops/metrics/db": {
+    "all": {
+      "code": "UNAUTHENTICATED",
+      "error": "4b5eaf510520",
+      "status": 401
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
+  },
+  "GET /readyz": {
+    "all": {
+      "status": 200
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
   }
 }

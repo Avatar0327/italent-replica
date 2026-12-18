@@ -47,20 +47,31 @@ export interface LaunchReceipt {
   }[];
 }
 
-async function publishPresets(db: Db, tenantId: string, userId: string, exceptionAdmin: string, types: string[]) {
+async function publishPresets(
+  db: Db,
+  tenantId: string,
+  userId: string,
+  exceptionAdmin: string,
+  types: string[],
+  assessmentWithdrawal: boolean,
+) {
   await withTenant(db, tenantId, async (tx) => {
     const ctx = { tenantId, userId, timezone: 'Asia/Shanghai', now: new Date(), commandId: randomUUID() };
     for (const installed of await installPresets(tx, { ...ctx, expectedRevision: 0 })) {
       if (!types.includes(installed.approvalType)) continue;
       const preset = PRESET_PROCESSES.find((p) => p.presetKey === installed.presetKey)!;
-      const definition = { ...preset.definition, exceptionAdminUserId: exceptionAdmin };
+      const nodes =
+        assessmentWithdrawal && installed.approvalType.endsWith('_assessment')
+          ? preset.definition.nodes.map((node) => ({ ...node, actions: { ...node.actions, revoke: true } }))
+          : preset.definition.nodes;
+      const definition = { ...preset.definition, nodes, exceptionAdminUserId: exceptionAdmin };
       const draft = await replaceDraft(tx, { ...ctx, expectedRevision: installed.revision }, installed.id, definition);
       await publishProcess(tx, { ...ctx, expectedRevision: draft.revision }, installed.id);
     }
   });
 }
 
-export async function assessmentWorld(db: Db, label: string) {
+export async function assessmentWorld(db: Db, label: string, options: { assessmentWithdrawal?: boolean } = {}) {
   const w = await approvalWorld(db, `pb15b1-${label}`);
   // 试用结果字典的预置项（DEC-361 种子）：新租户开通即装，夹具按模块补装
   await withTenant(db, w.tenant.id, (tx) =>
@@ -75,11 +86,14 @@ export async function assessmentWorld(db: Db, label: string) {
   // 转正申请预置流程第一节点是部门负责人：没有负责人提交即报错（DEC-054）
   const head = await w.person('部门负责人', department);
   await w.setOrgRoles(department, { head: head.employeeId });
-  await publishPresets(db, w.tenant.id, w.hr.id, w.exceptionAdmin, [
-    'probation_assessment',
-    'regularization_assessment',
-    'regularization',
-  ]);
+  await publishPresets(
+    db,
+    w.tenant.id,
+    w.hr.id,
+    w.exceptionAdmin,
+    ['probation_assessment', 'regularization_assessment', 'regularization'],
+    options.assessmentWithdrawal === true,
+  );
 
   /** 试用员工：入职 2026-09-01，试用到 endDate（预计结束日），账号已绑定，直线经理 = manager。 */
   async function probationer(

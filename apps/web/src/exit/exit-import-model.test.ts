@@ -96,13 +96,13 @@ describe('AC-DM-30-F493-FE-02 / 07 导入文件解析', () => {
     const row = [...requiredRows(1)[0]!];
     row[25] = '';
     const parsed = rowsOf([importHeader, row], fileName);
-    if (!('rows' in parsed)) throw new Error(parsed.error);
+    if (!('rows' in parsed)) throw new Error(JSON.stringify(parsed));
     const bytes = (rows: unknown) => new TextEncoder().encode(JSON.stringify({ rows, fileName })).length;
     // 空字符串会转 null，换成文本时 JSON 引号比 null 少两字节。
     const room = EXIT_IMPORT_BODY_LIMIT - bytes(parsed.rows) + 2;
     row[25] = '合'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3);
     const edge = rowsOf([importHeader, row], fileName);
-    if (!('rows' in edge)) throw new Error(edge.error);
+    if (!('rows' in edge)) throw new Error(JSON.stringify(edge));
     expect(bytes(edge.rows)).toBe(EXIT_IMPORT_BODY_LIMIT);
     row[25] += 'x';
     expect(rowsOf([importHeader, row], fileName)).toEqual({ error: '文件过大，请分批导入' });
@@ -132,7 +132,7 @@ describe('AC-DM-30-F493-FE-02 / 07 导入文件解析', () => {
     // 空白格 7,200 × 26 = 187,200 个：只有样式、没有值，不算有效数据，不能据此整份拒绝
     const bytes = await buildXlsx([importHeader, ...requiredRows(100)], { rowsXml: styledBlankRowsXml(102, 7_200) });
     const parsed = importRowsOf(await readXlsx(bytes));
-    expect('rows' in parsed ? parsed.rows.length : parsed.error).toBe(100);
+    expect('rows' in parsed ? parsed.rows.length : parsed).toBe(100);
     expect('rows' in parsed && parsed.rows[99]).toMatchObject({ rowNo: 101, email: 'synthetic.100@example.com' });
   });
 
@@ -143,7 +143,7 @@ describe('AC-DM-30-F493-FE-02 / 07 导入文件解析', () => {
       const sheet = await readXlsx(await buildXlsx(head, { rowsXml: emptyTextRowsXml(102, 7_200, mixed) }));
       expect(sheet.rows).toHaveLength(101);
       const parsed = importRowsOf(sheet);
-      expect('rows' in parsed ? parsed.rows.length : parsed.error).toBe(100);
+      expect('rows' in parsed ? parsed.rows.length : parsed).toBe(100);
       expect('rows' in parsed && parsed.rows[99]).toMatchObject({ rowNo: 101, email: 'synthetic.100@example.com' });
     }
   });
@@ -158,7 +158,7 @@ describe('AC-DM-30-F493-FE-02 / 07 导入文件解析', () => {
     // 不按最右列坐标逐行展开（否则 10,000 × 16,384 ≈ 1.6 亿个元素）：保留的格数不超过数据本身的格数
     expect(sheet.rows.reduce((n, row) => n + row.cells.length, 0)).toBeLessThanOrEqual(101 * importHeader.length);
     const parsed = importRowsOf(sheet);
-    expect('rows' in parsed ? parsed.rows.length : parsed.error).toBe(100);
+    expect('rows' in parsed ? parsed.rows.length : parsed).toBe(100);
     // 同样的位置放有值的格：每行确要展开到 XFD，累计超过预算即以 XlsxError 中止，不等全部展开
     const valued = await buildXlsx([importHeader, requiredRows(1)[0]!], {
       rowsXml: xfdRowsXml(3, 10_000, 1),

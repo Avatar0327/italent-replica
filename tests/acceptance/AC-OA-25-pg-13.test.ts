@@ -7,6 +7,7 @@
 import { sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import type { TenantRunResult } from '../../apps/api/src/modules/org-adjustment/execution-runner.js';
 import { lockOrganizationSettings } from '../../apps/api/src/modules/org/locks.js';
 import { E, type ExecWorld, execWorld } from './AC-OA-exec-support.js';
 import { rename } from './AC-OA-items-support.js';
@@ -22,11 +23,15 @@ const settings = (w: ExecWorld): HeldLockSpec => ({
 });
 
 async function race(w: ExecWorld, order: Order, other: () => Promise<Response>) {
-  const runner = () => w.run();
+  const holderToken = `p-oa25-1-${order}`;
+  const runner = () => w.run({ holderToken });
   const settled = await queueBehind(settings(w), w.db, order === 'runner-first' ? [runner, other] : [other, runner]);
   const [run, write] = order === 'runner-first' ? settled : [settled[1]!, settled[0]!];
   expect(run!.status, '执行无死锁').toBe('fulfilled');
   expect(write!.status, '对方无死锁').toBe('fulfilled');
+  // CI 负载高时执行器可能先碰到被调动请求攥着的员工锁，整组 busy 停在本刻；对方结算放锁后续跑（F-626）
+  const last = await w.continueWhileBusy((run as PromiseFulfilledResult<TenantRunResult>).value, holderToken);
+  expect(last.stopped, '续跑后执行器不应仍停在 busy').not.toBe('busy');
   return (write as PromiseFulfilledResult<Response>).value;
 }
 

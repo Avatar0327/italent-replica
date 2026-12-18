@@ -12,6 +12,7 @@ import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { recordReportExport } from '../hr-analysis/report-export-audit.js';
 import type { objectContext } from '../permission/module-route-access.js';
+import type { MovementFilters } from './hr-movement-cohort.js';
 import type { ExportStamp } from './stat-report-layout.js';
 import { attachmentHeader, statWorkbook, type ExportMode, type StatSheet } from './stat-xlsx.js';
 
@@ -29,6 +30,7 @@ export interface StatExport {
   readonly reportCode: string;
   readonly fileName: string;
   readonly mode: ExportMode;
+  readonly employType?: MovementFilters['employType'];
   readonly layout: (stamp: ExportStamp) => StatSheet;
 }
 
@@ -48,6 +50,7 @@ export async function exportStatReport(
   await recordReportExport(deps.db, base, {
     objectType: job.object,
     code: job.reportCode,
+    employType: job.employType,
     name: job.fileName.replace(/\.xlsx$/, ''),
   });
   c.header('Content-Type', XLSX_CONTENT_TYPE);

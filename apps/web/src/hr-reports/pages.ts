@@ -10,5 +10,13 @@ export const pages: ModulePages = {
       objectCodes: ['TenantBase.HrRoster', 'TenantBase.HrMovementReport', 'TenantBase.HrStructureReport'],
       page: lazyPage('HrReportsPage', () => import('./HrReportsPage.js')),
     },
+    {
+      id: 'hr-report-design',
+      app: 'staff',
+      group: 'people',
+      label: m.designTitle,
+      objectCodes: ['TenantBase.HrReportDesign'],
+      page: lazyPage('HrReportDesignPlaceholder', () => import('./design/HrReportDesignPlaceholder.js')),
+    },
   ],
 };

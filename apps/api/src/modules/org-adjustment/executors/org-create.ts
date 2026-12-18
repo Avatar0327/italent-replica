@@ -8,32 +8,30 @@ import { allocateCode } from '../../org/codes.js';
 import { lockOrganizationSettings } from '../../org/locks.js';
 import { createOrganization, type OrganizationInput } from '../../org/write-service.js';
 import { AppError } from '../../../errors.js';
-import type { GroupExecutor } from '../execution-groups.js';
 import { applicantScopes, type ApplicantScopeOf } from './applicant-scope.js';
-import { groupItems, markItem, orgWriteContext, parentOf } from './context.js';
+import { authorizeSourceOrg, groupItems, markItem, orgWriteContext, type OrgSourceExecutor } from './context.js';
 
-export function orgCreateExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
-  return async (tx, input) => {
-    const [item] = await groupItems(tx, input);
-    if (item!.createdOrgId) return 'done';
-    await lockOrganizationSettings(tx, input.tenantId);
-    const parentId = await parentOf(tx, input, item!);
+export function orgCreateExecutor(scopeOf: ApplicantScopeOf): OrgSourceExecutor {
+  return async (tx, input, source) => {
+    const item = source?.item ?? (await groupItems(tx, input))[0]!;
+    if (item.createdOrgId) return 'done';
+    if (!source) await lockOrganizationSettings(tx, input.tenantId);
+    const { parentId } =
+      source ?? (await authorizeSourceOrg(tx, input, applicantScopes(tx, scopeOf, input, input.adjustment), item));
     if (!parentId) throw new AppError('CONFLICT', '所依赖的同单明细未执行成功', { reason: 'DEPENDENCY_FAILED' });
-    // 按解析后的正式上级授权：引用同单新增行时原始列为空，且组间可能已撤权，不能沿用被引用组当时的授权（§6.3）。
-    await applicantScopes(tx, scopeOf, input, input.adjustment).orgs([parentId]);
     const ctx = await orgWriteContext(tx, input);
     const organization: OrganizationInput = {
-      name: item!.name ?? '',
+      name: item.name ?? '',
       parents: { admin: { parentId } },
       establishedOn: input.adjustment.effectiveDate,
-      code: item!.code ?? (await allocateCode(tx, ctx)),
-      ...(item!.shortName !== null && { shortName: item!.shortName }),
-      displayOrder: item!.displayOrder,
-      personInChargeId: item!.personInChargeId,
-      hrbpId: item!.hrbpId,
+      code: item.code ?? (await allocateCode(tx, ctx)),
+      ...(item.shortName !== null && { shortName: item.shortName }),
+      displayOrder: item.displayOrder,
+      personInChargeId: item.personInChargeId,
+      hrbpId: item.hrbpId,
     };
     const saved = await createOrganization(tx, ctx, organization);
-    await markItem(tx, input, item!.id, { createdOrgId: saved.id, executedVersionId: saved.versionId });
+    await markItem(tx, input, item.id, { createdOrgId: saved.id, executedVersionId: saved.versionId });
     return 'done';
   };
 }

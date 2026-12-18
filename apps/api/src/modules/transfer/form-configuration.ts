@@ -57,7 +57,10 @@ export async function resolveTransferForm(tx: Tx, tenantId: string, id: string):
   if (!standard && !stored && !legacy) throw new AppError('VALIDATION_FAILED', '调动表单未配置');
   const definitions = await getCustomFieldsForInheritance(tx, tenantId);
   const fieldModes: Record<string, TransferFieldMode> = Object.fromEntries([
-    ...PRESET_FIELD_NAMES.map((name) => [`preset:${name}`, 'editable' as const]),
+    ...PRESET_FIELD_NAMES.map((name) => [
+      `preset:${name}`,
+      name === 'placeRegionCode' && !legacy ? 'readonly' : 'editable',
+    ]),
     ...definitions.map((field) => [`custom:${field.id}`, 'editable' as const]),
   ]);
   // 12 附录：本人调动表单仅任职调整基本字段，无薪资、合同、试岗、编制区块。

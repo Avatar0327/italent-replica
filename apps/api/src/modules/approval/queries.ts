@@ -1,8 +1,11 @@
 /** “我的”列表：待办、通知、我发起 / 参与的实例，按接收人过滤；管理员留痕日志按数据范围过滤。均为有界分页。 */
 import { sql, type Tx } from '@italent/db';
-import { renderEsignNotice, renderExitNotice, renderPreparationNotice } from '@italent/domain';
+import { renderEsignNotice, renderExitNotice, renderPreparationNotice, tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
-import { rowsOf } from './context.js';
+import { resolveIntegrationAssignees } from '../onboarding/integration-assignee.js';
+import { myDelegationSql } from '../onboarding/integration-task-access.js';
+import { MATERIAL_NOTICE_BUSINESS, renderMaterialNotice } from '../onboarding/material-work-notices.js';
+import { type ApprovalContext, type Row, rowsOf } from './context.js';
 import { visibleRecordInstances } from './disclosure.js';
 import { withActorNames } from './store.js';
 
@@ -41,28 +44,75 @@ export async function listTodos(tx: Tx, tenantId: string, userId: string, page: 
   }));
 }
 
-export async function listNotifications(tx: Tx, tenantId: string, userId: string, page: Page) {
-  // 业务引用：挂业务单的消息用自己的，挂审批实例的取实例所属业务单，收件人据此回到业务单（F-420，F-400 R2 P3-5）
-  const rows = rowsOf(
-    await tx.execute(sql`SELECT n.*,COALESCE(n.business_type,i.business_type) AS ref_type,
-        COALESCE(n.business_id,i.business_id) AS ref_id
+type NoticeCandidate = Row & {
+  id: string;
+  cursor_at: string;
+  subject: Parameters<typeof resolveIntegrationAssignees>[1];
+  rule: Parameters<typeof resolveIntegrationAssignees>[2];
+};
+
+export async function listNotifications(
+  tx: Tx,
+  ctx: ApprovalContext,
+  page: Page,
+  material: { filter: SQL; names: SQL },
+) {
+  const today = tenantLocalDate(ctx.now, ctx.timezone);
+  const rows: Row[] = [];
+  const batchSize = Math.min(100, page.offset + page.limit);
+  let skip = page.offset;
+  let cursor = sql`true`;
+  // F-087〔20〕历史指派可能仍为 active，只让当前仍可办理的催办占用分页名额。
+  while (rows.length < page.limit) {
+    const batch = rowsOf<NoticeCandidate>(
+      await tx.execute(sql`SELECT n.*,n.created_at::text AS cursor_at,
+        COALESCE(n.business_type,i.business_type) AS ref_type,
+        COALESCE(n.business_id,i.business_id) AS ref_id,${material.names} AS material_names,
+        jsonb_build_object('tenantId',p.tenant_id,'employeeId',p.employee_id,'staffId',p.staff_id) AS subject,
+        jsonb_build_object('employeeVisible',t.employee_visible,'assignee',t.assignee) AS rule
       FROM approval_notifications n
       LEFT JOIN approval_instances i ON i.tenant_id=n.tenant_id AND i.id=n.instance_id
-      WHERE n.tenant_id=${tenantId} AND n.recipient_user_id=${userId}::uuid
-      ORDER BY n.created_at DESC,n.id LIMIT ${page.limit} OFFSET ${page.offset}`),
-  );
+      LEFT JOIN onboarding_integration_tasks t ON n.business_type='onboarding_integration_task'
+        AND t.tenant_id=n.tenant_id AND t.id=n.business_id
+      LEFT JOIN onboarding_integration_plans p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+      WHERE n.tenant_id=${ctx.tenantId} AND n.recipient_user_id=${ctx.userId}::uuid
+        AND ${material.filter}
+        AND (n.business_type IS DISTINCT FROM 'onboarding_integration_task'
+          OR (t.status='open' AND ${myDelegationSql(ctx)}))
+        AND ${cursor} ORDER BY n.created_at DESC,n.id LIMIT ${batchSize}`),
+    );
+    for (const row of batch) {
+      if (row.business_type === 'onboarding_integration_task') {
+        const current = await resolveIntegrationAssignees(tx, row.subject, row.rule, today, ctx.userId);
+        if (!current.users?.includes(ctx.userId)) continue;
+      }
+      if (skip) skip--;
+      else rows.push(row);
+      if (rows.length === page.limit) break;
+    }
+    if (batch.length < batchSize) break;
+    // 保留 PostgreSQL 微秒精度，避免同一毫秒内的通知在批次边界跳过。
+    const last = batch.at(-1)!;
+    cursor = sql`(n.created_at < ${last.cursor_at}::timestamptz
+      OR (n.created_at = ${last.cursor_at}::timestamptz AND n.id > ${last.id}::uuid))`;
+  }
   return rows.map((row) => {
     const template = (row.template_code as string | null) ?? null;
     // 目录里有的模板码渲染标题 / 正文（DEC-045：界面不显示模板码）；没有的为 null
     const payload = (row.payload as Record<string, unknown> | null) ?? null;
-    const rendered = template?.startsWith('esign_')
-      ? { ...renderEsignNotice(template, payload), sender: null }
-      : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
+    const isMaterial = row.business_type === MATERIAL_NOTICE_BUSINESS;
+    const rendered = isMaterial
+      ? renderMaterialNotice(row.material_names)
+      : template === 'onboarding_integration_remind'
+        ? { title: '融入任务催办', body: '请在我的融入任务中查看待办。', sender: null }
+        : template?.startsWith('esign_')
+          ? { ...renderEsignNotice(template, payload), sender: null }
+          : (renderPreparationNotice(template, payload) ?? renderExitNotice(template, payload));
     return {
       id: String(row.id),
       instanceId: (row.instance_id as string | null) ?? null,
       businessType: (row.ref_type as string | null) ?? null,
-      businessId: (row.ref_id as string | null) ?? null,
+      businessId: isMaterial ? null : ((row.ref_id as string | null) ?? null),
       taskId: (row.task_id as string | null) ?? null,
       kind: String(row.kind),
       channel: String(row.channel),

@@ -5,8 +5,10 @@
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { operatorRebuildActor } from '../../apps/api/src/modules/employment/late-rebuild.js';
 import { runEmploymentTransition } from '../../apps/api/src/modules/employment/transitions.js';
 import { activationWorld, type ActivationWorld } from './AC-TRF-activation-support.js';
+import { orgScope, revocable } from './support/revocable-rights.js';
 
 const database = useTestDb();
 const departmentBefore = (record: { readonly before?: unknown }) =>
@@ -20,7 +22,12 @@ async function leave(w: ActivationWorld, employeeId: string, lastWorkDate: strin
   );
 }
 
-function approveAt(w: ActivationWorld, target: { id: string; revision: number }, at: string) {
+function approveAt(
+  w: ActivationWorld,
+  target: { id: string; revision: number },
+  at: string,
+  scope?: ReturnType<typeof orgScope>,
+) {
   return runEmploymentTransition(
     w.db,
     {
@@ -31,7 +38,13 @@ function approveAt(w: ActivationWorld, target: { id: string; revision: number },
       commandId: randomUUID(),
       expectedRevision: target.revision,
     },
-    { id: target.id, action: 'approve' },
+    {
+      id: target.id,
+      action: 'approve',
+      ...(scope
+        ? { approvalRebuildActor: async () => operatorRebuildActor({ scope, authorize: revocable().authorize }) }
+        : {}),
+    },
   );
 }
 
@@ -56,7 +69,15 @@ it('正常离职 + 同日稍后批准、原计划日更早的迟到调动：排�
   const person = await w.hired();
   const transfer = await w.apply(person.employee.id, '2026-10-05', { departmentId: w.to.id });
   const exit = await leave(w, person.employee.id, '2026-10-09');
-  await w.approve(transfer, '2026-10-10T02:00:00Z');
+  // F-036 S5′：已落地的离职是迟到调动区间内的向后更新候选，审批落地按审批人的范围校验目标（DEC-1016），
+  // 范围覆盖调动前后部门才能写入；审批中心不给范围时按空范围整单拒绝（见 AC-TRF-68-reject）。
+  const approved = await approveAt(
+    w,
+    transfer,
+    '2026-10-10T02:00:00Z',
+    orgScope(w.session.tenant.id, '2026-10-10', w.from.id, w.to.id),
+  );
+  expect(approved.status).toBe(200);
   const sameDay = (await w.session.records(person.employee.id, '2026-10-10')).filter(
     (r) => r.effectiveDate === '2026-10-10',
   );
@@ -65,7 +86,7 @@ it('正常离职 + 同日稍后批准、原计划日更早的迟到调动：排�
   expect(departmentBefore(await w.session.record(exit.id, '2026-10-10'))).toBe(w.to.id);
 });
 
-it('离职生效后才批准、最终生效日晚于离职生效日的调动：批准通过但不落地，记需重建待 HR；离职不变', async () => {
+it('离职生效后才批准、最终生效日晚于离职生效日的调动：批准通过但不落地，记 LATE_AFTER_TERMINATION 待 HR（§6.9）；离职不变', async () => {
   // 第 2 轮（DEC-278 不豁免未落地申请）：区间 [10-05, 10-12) 内含已落地的离职 → 不再按顺序校验 409，
   // 而是与已落地迟到调动同一口径：申请停在审批通过、记 REBUILD_REQUIRED 并进入 HR 待办。
   const w = await activationWorld(database().db, 'samedayleaveafter');
@@ -78,7 +99,7 @@ it('离职生效后才批准、最终生效日晚于离职生效日的调动：�
   expect((approved.body as { status: string }).status).toBe('approved');
   expect((await w.business(transfer.id)).activation).toMatchObject({
     status: 'failed',
-    failureReason: 'REBUILD_REQUIRED',
+    failureReason: 'LATE_AFTER_TERMINATION',
   });
   expect((await w.todos()).map((item) => item.id)).toContain(transfer.id);
   expect(await w.session.records(person.employee.id, '2026-10-12')).toEqual(before);

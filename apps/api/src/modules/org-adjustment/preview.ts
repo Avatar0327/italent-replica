@@ -26,6 +26,9 @@ import { canSee, orgInScope, visibleItems, type Disclosure } from './disclosure.
 import type { OrgItem } from './items-store.js';
 import { exceedsPreviewLimit, type PreviewOrg, previewTooLarge, type PreviewTree } from './preview-input.js';
 
+import { visibleEstablishments } from './establishment-read.js';
+import { visiblePositions } from './position-read.js';
+
 export { establishmentByOrg, headNames, pickScheme } from './preview-input.js';
 
 type Mark = 'added' | 'changed' | 'deactivated';
@@ -39,6 +42,9 @@ export interface PreviewNode {
   personInChargeName: string | null;
   /** 编制原值（含下级）；没有编制、本单新增或看不到时为 null。 */
   establishment: number | null;
+  positionDelta?: number;
+  /** 本单编制明细对该节点的净增减（新增 / 调整的 delta 累计；预览“编制增减”标记，同步生成行由 11f 补）。 */
+  establishmentDelta?: number;
   mark: Mark | null;
   masked: string[];
   children: PreviewNode[];
@@ -105,7 +111,7 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
 
   const drafts = new Map<string, Draft>();
   for (const org of input.orgs) {
-    if (orgVisible(org.id)) drafts.set(org.id, existingDraft(org, attrsVisible(org.id)));
+    if (orgVisible(org.id)) drafts.set(org.id, existingDraft(org, attrsVisible(org.id), see('personInChargeId')));
   }
   for (const item of items) overlay(item, drafts, see);
   throughStaged(drafts, stagedParents(visible, see));
@@ -121,8 +127,31 @@ export function previewOf({ content, input }: PreviewSource, disclosure: Disclos
   }
   // 子树之外的组织不参与向上找最近可见祖先（原行为：只在调整范围子树内找）
   const parentOf = (orgId: string) => orgs.get(orgId)?.parentId ?? null;
+  if (['orgId', 'adjustType', 'targetPositionId'].every((key) => canSee(disclosure.fields, `positionItems.${key}`))) {
+    const add = (key: string | null, delta: number) => {
+      const node = key && drafts.get(key)?.node;
+      if (node) node.positionDelta = (node.positionDelta ?? 0) + delta;
+    };
+    for (const row of visiblePositions(content, disclosure)) {
+      const old = content.positionBefore?.[row.id] ?? null;
+      const next = row.orgId ?? row.orgItemId;
+      if (row.adjustType === 1 || row.adjustType === 4) add(next, 1);
+      if (row.adjustType === 3 || (row.adjustType === 2 && next && old !== next)) add(old, -1);
+      if (row.adjustType === 2 && next && old !== next) add(next, 1);
+    }
+  }
+  if (['orgId', 'operation', 'delta'].every((key) => canSee(disclosure.fields, `establishmentItems.${key}`))) {
+    for (const row of visibleEstablishments(content, disclosure)) {
+      const node = drafts.get(row.orgId ?? row.orgItemId ?? '')?.node;
+      if (node && row.operation !== 3) node.establishmentDelta = (node.establishmentDelta ?? 0) + row.delta;
+    }
+  }
   const roots = assemble(drafts, range, parentOf);
-  return { adjustmentId: head.id, effectiveDate: head.effectiveDate, roots };
+  return {
+    adjustmentId: head.id,
+    ...(canSee(disclosure.fields, 'effectiveDate') ? { effectiveDate: head.effectiveDate } : {}),
+    roots,
+  };
 }
 
 /**
@@ -155,13 +184,14 @@ function throughStaged(drafts: Map<string, Draft>, staged: ReadonlyMap<string, s
   }
 }
 
-function existingDraft(org: PreviewOrg, visible: boolean): Draft {
+/** 既有组织的负责人姓名除属性可见外，还要 `orgItems.personInChargeId` 可披露（F-087-A 〔11〕）；不可见只给 null、不记 masked。 */
+function existingDraft(org: PreviewOrg, visible: boolean, headVisible: boolean): Draft {
   const masked = visible ? [] : ['name', ...ATTR_FIELDS];
   return {
     node: node(org.id, org.id, null, visible ? org.name : null, masked),
     parentKey: org.parentId,
     sort: { sequence: org.sequence, code: org.code, added: 0, tie: org.id },
-    head: visible ? org.personInChargeId : null,
+    head: visible && headVisible ? org.personInChargeId : null,
   };
 }
 

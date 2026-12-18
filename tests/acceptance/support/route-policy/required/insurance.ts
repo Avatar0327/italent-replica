@@ -36,7 +36,7 @@ const objectView = (path: string, object: string, name: string, key: string, cod
   at: [call(path, `await requireView(deps, tenant, ${name})`), REQUIRE_VIEW, ...objectConst(name, key, code)],
 });
 
-// 员工范围与任职记录查看权在 readPageContext → contextOf（与任职详情同一判定）
+// 员工范围与任职记录查看权在 readPageContext → contextOf → entryContext（与任职详情同一判定）
 const PAGE: Evidence = {
   role: 'impl',
   unit: `${CTX}#readPageContext`,
@@ -44,7 +44,7 @@ const PAGE: Evidence = {
 };
 const READ: Evidence = {
   role: 'impl',
-  unit: `${CTX}#contextOf`,
+  unit: `${CTX}#entryContext`,
   anchor: 'await requirePermission(deps.authorize, { ...tenant, action: operation, resource: objectCode,',
 };
 const RECORD_CONST: Evidence = {

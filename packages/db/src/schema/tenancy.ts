@@ -68,6 +68,8 @@ export const users = pgTable(
   (t) => [
     check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
     check('users_status_valid', sql`${t.status} IN ('active', 'disabled')`),
+    // B-01 §5.5.2：全 0 UUID 留给“未知账号”探针（固定一行 false），真实账号不得占用
+    check('users_id_not_reserved', sql`${t.id} <> '00000000-0000-0000-0000-000000000000'::uuid`),
   ],
 );
 
