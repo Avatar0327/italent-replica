@@ -11,6 +11,7 @@ import {
   assertModelPoints,
   growUnrelatedObjects,
   measureExecution,
+  phaseOf,
   recordPressure,
   rollbackPublications,
   withOldSnapshot,
@@ -146,8 +147,20 @@ async function checkLogicalPair(fixture: Scene, reports: number) {
   });
 }
 
+const diagnose = process.env.F742_DIAG === '1';
+
+// 隔离库的累计计数包含连接初始化及规划等开销，不能加进执行页数。
+async function catalogPages(db: Db) {
+  const [row] = (await db.execute(sql`SELECT sum(coalesce(heap_blks_hit,0) + coalesce(heap_blks_read,0)
+    + coalesce(idx_blks_hit,0) + coalesce(idx_blks_read,0)) AS pages FROM pg_statio_sys_tables`)) as unknown as {
+    pages: string;
+  }[];
+  return Number(row!.pages);
+}
+
 async function physical(fixture: Scene) {
   const { w, token } = fixture;
+  const before = diagnose ? await catalogPages(w.db) : 0;
   const result = await measureExecution(w.db, async (db) => {
     const api = tenantApi(db, { clock: () => NOW, authorize: undefined });
     const response = await api.request('GET', '/api/survey360/link/confirmation/candidates', {
@@ -160,7 +173,7 @@ async function physical(fixture: Scene) {
   expect(
     result.executions.filter(({ 'Query Text': text }) => text.includes('public.f648_relation_counts(')),
   ).toHaveLength(1);
-  return result;
+  return { ...result, catalog: diagnose ? (await catalogPages(w.db)) - before : undefined };
 }
 
 type Pair = { enabled: Awaited<ReturnType<typeof physical>>; disabled: Awaited<ReturnType<typeof physical>> };
@@ -210,6 +223,38 @@ async function probeSingleLo(fixture: Scene, oid: string) {
   });
 }
 
+function stageDiff({ enabled, disabled }: Pair) {
+  const keys = new Set([...Object.keys(enabled.stages), ...Object.keys(disabled.stages)]);
+  return Object.fromEntries([...keys].map((k) => [k, (enabled.stages[k] ?? 0) - (disabled.stages[k] ?? 0)]));
+}
+
+async function recordPlans(fixture: Scene, label: string, pair: Pair) {
+  if (!diagnose) return;
+  const { w, s } = fixture;
+  for (const state of ['enabled', 'disabled'] as const) {
+    // auto_explain 没有 Planning Time。两路结束后只规划模型语句，不执行、不计分。
+    const key = state === 'enabled' ? s.confirmer.id : EMPTY_KEY;
+    const [planning] = (await withTenant(w.db, w.tenantId, (tx) =>
+      tx.execute(sql`
+      EXPLAIN (SUMMARY, FORMAT JSON) SELECT public.f648_relation_counts(
+        ${w.tenantId}::uuid, ${key}::uuid, '2026-10-01'::date) AS counts`),
+    )) as unknown as object[];
+    const plans = pair[state].executions.map(({ 'Query Text': query, ...plan }) => ({
+      phase: phaseOf(query),
+      ...plan,
+    }));
+    // 只保留计划结构和计量值，丢弃条件表达式中的参数值。
+    const safePlans = JSON.parse(
+      JSON.stringify(plans, (k, v) =>
+        typeof v === 'string' && !['phase', 'Node Type', 'Relation Name', 'Index Name', 'Join Type'].includes(k)
+          ? undefined
+          : v,
+      ),
+    );
+    recordPressure(`${label}/${state}/诊断`, { catalogPages: pair[state].catalog, planning, plans: safePlans });
+  }
+}
+
 function checkBudget(label: string, pair: Pair, baseline: number) {
   const { enabled, disabled } = pair;
   const measured = {
@@ -220,14 +265,15 @@ function checkBudget(label: string, pair: Pair, baseline: number) {
   recordPressure(`${label}/原执行`, {
     baseline,
     ...measured,
+    stageDiff: stageDiff(pair),
     stages: { enabled: enabled.stages, disabled: disabled.stages },
   });
-  const plan = () => JSON.stringify([enabled.executions, disabled.executions]);
+  const diff = () => JSON.stringify(stageDiff(pair));
   if (measured.delta > APPROVED_PATH_GAP)
-    expect(measured.delta, `${label} 两路之差。原执行计划 ${plan()}`).toBeLessThanOrEqual(APPROVED_PATH_GAP);
+    expect(measured.delta, `${label} 两路之差。各阶段启用减停用 ${diff()}`).toBeLessThanOrEqual(APPROVED_PATH_GAP);
   const total = Math.max(enabled.total, disabled.total);
   if (total > baseline + APPROVED_SINGLE_PATH_HEADROOM)
-    expect(total, `${label} 单路总页数。原执行计划 ${plan()}`).toBeLessThanOrEqual(
+    expect(total, `${label} 单路总页数。各阶段启用减停用 ${diff()}`).toBeLessThanOrEqual(
       baseline + APPROVED_SINGLE_PATH_HEADROOM,
     );
 }
@@ -267,14 +313,17 @@ for (const [kind, reports] of [
         const baseline = Math.max(zero.enabled.total, zero.disabled.total);
         recordPressure(`${kind}/${reports}/零压力`, {
           baseline,
+          stageDiff: stageDiff(zero),
           enabled: zero.enabled.total,
           disabled: zero.disabled.total,
           stages: { enabled: zero.enabled.stages, disabled: zero.disabled.stages },
         });
+        await recordPlans(fixture, `${kind}/${reports}/零压力`, zero);
         checkConfiguration(zero, reports);
         await withOldSnapshot(db, async () => {
           const checkStage = async (scale: number) => {
             const pair = await measurePair(fixture);
+            await recordPlans(fixture, `${kind}/${reports}/${scale}`, pair);
             checkBudget(`${kind}/${reports}/${scale}`, pair, baseline);
             checkConfiguration(pair, reports);
             await checkLogicalPair(fixture, reports);
@@ -350,7 +399,15 @@ it.skipIf(testDbMode() !== 'pg')(
       END
       $probe$`);
       const both = await measurePair(fixture);
-      expect(Math.abs(both.enabled.total - both.disabled.total)).toBeLessThanOrEqual(APPROVED_PATH_GAP);
+      await recordPlans(fixture, '历史同步扫描负对照', both);
+      recordPressure('历史同步扫描负对照/分段', {
+        enabled: both.enabled.stages,
+        disabled: both.disabled.stages,
+        stageDiff: stageDiff(both),
+      });
+      expect(Math.abs(both.enabled.total - both.disabled.total), JSON.stringify(stageDiff(both))).toBeLessThanOrEqual(
+        APPROVED_PATH_GAP,
+      );
       for (const path of ['enabled', 'disabled'] as const) {
         expect(both[path].stages.model! - zero[path].stages.model!).toBeGreaterThanOrEqual(512);
       }
