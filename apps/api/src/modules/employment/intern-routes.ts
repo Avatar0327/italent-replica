@@ -128,6 +128,7 @@ function registerInternCreate(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       input,
       async (tx, context) => ({ status: 201, body: await createInternEntry(tx, deps, context, plan) }),
       {
+        tenantInitGate: input.kind === 'hire',
         guard: internCreateGuard(deps, employeeCtx, ctx, plan),
         project: (body) => projectInternProfile(deps, ctx, body),
       },
