@@ -286,7 +286,6 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
     const result = await loadReport(deps, ctx, report.code, query);
     if (mode === undefined) return exportPositionCsv(c, deps, ctx, result, report.name);
     const page = result.project(true);
-    const { employType, filter } = query;
     return exportStatReport(c, deps, ctx.base, {
       object: HR_STRUCTURE_REPORT_OBJECT,
       reportCode: report.code,

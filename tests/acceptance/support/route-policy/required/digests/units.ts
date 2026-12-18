@@ -114,7 +114,7 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/analytics/hr-structure/components/:code': 'a2d512ef7aa3',
     'route:GET /api/tenant/analytics/hr-structure/components/:code/export': '97a8787bddee',
     'route:GET /api/tenant/analytics/hr-structure/reports/:report': 'd8f5024cff5a',
-    'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': 'b77cc53f905e',
+    'route:GET /api/tenant/analytics/hr-structure/reports/:report/export': '12fb08881f78',
   },
   'apps/api/src/modules/analytics/hr-structure.ts': {
     structurePeople: '11fe4ee731ec',
