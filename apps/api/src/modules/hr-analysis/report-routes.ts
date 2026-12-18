@@ -33,6 +33,7 @@ import { tenantOf, type TenantEnv } from '../../tenant-context.js';
 import { pageQuery } from '../job/context.js';
 import { validIsoDate } from '../org/read-model.js';
 import type { Row } from '../personnel/store.js';
+import { recordReportExport } from './report-export-audit.js';
 import {
   countHistory,
   countLedger,
@@ -243,14 +244,18 @@ export function registerReportRoutes(router: Hono<TenantEnv>, deps: TenantRouteD
         : { total, items: await source.list(ROSTER_EXPORT_MAX_ROWS, 0) };
     });
     if (!result.items) return exportLimitResponse(c, result.total);
+    const file = rosterCsv(
+      rights.columns,
+      result.items.map((row) => trimRosterRow(row, rights.columns)),
+      cellText,
+    );
+    await recordReportExport(deps.db, rights.ctx, {
+      objectType: MODULE_OBJECTS[report.permission].code,
+      code: report.code,
+      name: report.name,
+    });
     c.header('Content-Type', 'text/csv; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="report-${report.code}-${asOf}.csv"`);
-    return c.body(
-      rosterCsv(
-        rights.columns,
-        result.items.map((row) => trimRosterRow(row, rights.columns)),
-        cellText,
-      ),
-    );
+    return c.body(file);
   });
 }
