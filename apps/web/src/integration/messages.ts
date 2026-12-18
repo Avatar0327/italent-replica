@@ -57,6 +57,9 @@ export const m = {
     confirmed: (names: readonly string[], others: number) =>
       `${[...names, ...(others > 0 ? [`其他 ${others} 人`] : [])].join('、')}已确认发起成功`,
     batchSettled: '批次已处理，逐条结果尚未取得，请刷新列表查看',
+    pending: (count: number) => `有 ${count} 条发起融入计划的结果待确认`,
+    open: '查看',
+    tally: (label: string, count: number) => `${label} ${count} 人`,
     codes: {
       INTEGRATION_SCHEME_NOT_MATCHED: '没有匹配的融入方案',
       INTEGRATION_PLAN_ACTIVE: '该员工已有进行中的融入计划',
