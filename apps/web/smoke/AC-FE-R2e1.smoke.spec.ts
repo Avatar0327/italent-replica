@@ -561,3 +561,40 @@ test('AC-FE-R2e1 P2-2 冲突后放弃主题修改，无改动保存后重开仅 
   expect(response.request().headers()['if-match']).toBe(String(revision));
   expect(patches).toEqual([{ content: newContent }]);
 });
+
+test('AC-FE-R2e2-1a 去调整先保存新申请，范围被拒后可修正，按回执进入并返回原单', async ({ page, baseURL }) => {
+  await signIn(page, baseURL!, 'writer');
+  await page.goto(PATH);
+  await page.getByRole('button', { name: intake, exact: true }).click();
+  const form = page.getByRole('dialog', { name: intake, exact: true });
+  const subject = form.getByRole('textbox', { name: '调整主题' });
+  const name = 'ZZ_FER2E21A_去调整';
+  await subject.fill(name);
+  const date = form.getByRole('textbox', { name: '选择日期' });
+  await date.fill(EFFECTIVE);
+  await date.press('Enter');
+  await pickOrg(page, form.getByRole('combobox', { name: '审批主体组织' }), ROOT);
+  const enter = form.getByRole('button', { name: '去调整' });
+  const editor = page.getByRole('region', { name: '组织调整编辑器' });
+  const rejected = responseFor(page, API, 'POST');
+  await enter.click();
+  expect((await rejected).status()).toBe(400);
+  await expect(form.getByText('调整范围须选择 1～20 个组织')).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(subject).toHaveValue(name);
+
+  await pickOrg(page, form.getByRole('combobox', { name: '调整范围' }), candidate(1));
+  await subject.click();
+  const saved = responseFor(page, API, 'POST');
+  await enter.click();
+  const response = await saved;
+  expect(response.status()).toBe(201);
+  const { id } = (await response.json()) as { id: string };
+  await expect(editor).toContainText(candidate(1));
+  await expect(editor).not.toContainText(candidate(2));
+  expect(new URL(page.url()).searchParams.get('id')).toBe(id);
+  await editor.getByRole('button', { name: /^返\s*回$/ }).click();
+  await expect(detail(page)).toHaveAccessibleName(name);
+  await detail(page).getByRole('button', { name: '去调整' }).click();
+  await expect(editor).toContainText(candidate(1));
+});

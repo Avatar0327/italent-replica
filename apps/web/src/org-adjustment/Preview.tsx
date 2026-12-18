@@ -17,16 +17,16 @@ import {
 
 type Format = 'png' | 'svg';
 const marks = { added: text.added, changed: text.changed, deactivated: text.stopped };
+export function NodeName({ node }: { node: PreviewNode }) {
+  return (
+    <Space>
+      {display(node.name)}
+      {node.mark && <Tag>{marks[node.mark]}</Tag>}
+    </Space>
+  );
+}
 const columns = [
-  {
-    title: text.name,
-    render: (_: unknown, node: PreviewNode) => (
-      <Space>
-        {display(node.name)}
-        {node.mark && <Tag>{marks[node.mark]}</Tag>}
-      </Space>
-    ),
-  },
+  { title: text.name, render: (_: unknown, node: PreviewNode) => <NodeName node={node} /> },
   { title: text.head, dataIndex: 'personInChargeName', render: display },
   { title: text.lead, render: () => missing },
   { title: text.capacity, dataIndex: 'establishment', render: display },
