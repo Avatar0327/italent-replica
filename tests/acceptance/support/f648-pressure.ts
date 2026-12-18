@@ -65,7 +65,10 @@ async function measureLocked<T>(db: Db, run: (origin: Db) => Promise<T>) {
     onNotice(message) {
       if (!collecting) return;
       const raw = /^duration: .*? plan:\n([\s\S]+)$/.exec(message)?.[1];
-      if (raw) executions.push(JSON.parse(raw) as Execution);
+      if (!raw) return;
+      const execution = JSON.parse(raw) as Execution;
+      if (process.env.F742_DIAG === '1') Object.assign(execution, { durationMs: parseFloat(message.slice(10)) });
+      executions.push(execution);
     },
   });
   try {

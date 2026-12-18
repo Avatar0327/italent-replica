@@ -15,7 +15,7 @@ name: CI
 # - 同一分支/PR 连续推送时取消旧运行，只验证最新提交
 # - Draft PR 不跑，转 Ready 后再跑
 # - Node 22（engines 下限）只在每周定时与手动触发时补跑，日常只跑 Node 24
-# - 分片（DEC-454①、F-716）：PGlite 8 片、PostgreSQL 与 app_owner 各 5 片；每片的文件清单由 scripts/ci/shard-plan.mjs
+# - 分片（DEC-454①、F-716、DEC-1371）：PGlite 8 片、PG 超级用户 5 片、app_owner 7 片。清单由 scripts/ci/shard-plan.mjs
 #   按 scripts/ci/test-durations.*.json 的耗时用 LPT 装箱得出（不再用 vitest 的路径哈希 --shard），
 #   lint/typecheck/build 在轻量检查 job 里跑，与分片并行；刷新耗时与片数取舍见 scripts/ci/README.md
 # - 必需检查名称由汇总 job 保留：纯文档时要求分片被跳过，完整模式要求分片全部成功；
@@ -384,10 +384,10 @@ jobs:
   # F-209 / F-210 / F-211 连续三批都是这样漏过去的；静态 grep 筛不全，所以让 CI 直接用普通角色拦。
   # 角色定义与本地 dev-db.sh 共用 scripts/pg-roles.sql。新验收测试须能在普通角色下通过（见 AGENTS.md §3 第 2 条）。
   # 作业名保留 “shard”：合并队列脚本按名称里的 shard / race 判定完整 CI 与真红。
-  # 不跑 F-043 race（已由 test-pg-race 覆盖，且并发用例与角色无关）；超时与分片数同 test-pg-shards。
+  # F-043 race 由 test-pg-race 单独覆盖。DEC-1371 将 app_owner 增至 7 片，超时仍与 test-pg-shards 同为 60 分钟。
   test-pg-app-role-shards:
     name: >-
-      ${{ format('{0}test (PostgreSQL 16 app_owner, shard {1}/5)',
+      ${{ format('{0}test (PostgreSQL 16 app_owner, shard {1}/7)',
       github.event_name == 'pull_request' && github.event.action == 'labeled'
       && github.event.label.name != 'queue-head' && '忽略无关标签 / ' || '', matrix.shard) }}
     needs: changes
@@ -400,7 +400,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     env:
       # CI 一次性容器内的测试口令，非机密；app_owner 由 scripts/ci-postgres.sh（PG_APP_ROLE=1）建出
       TEST_DATABASE_URL: postgres://app_owner:app_owner@localhost:5432/italent_test
@@ -428,7 +428,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Plan shard (balanced by recorded durations)
-        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 5 > "$RUNNER_TEMP/shard-files.txt"
+        run: node scripts/ci/shard-plan.mjs --kind pg --shard ${{ matrix.shard }} --of 7 > "$RUNNER_TEMP/shard-files.txt"
       - name: Run PostgreSQL tests as app_owner
         run: >-
           pnpm test:pg --exclude=tests/acceptance/AC-360-F043-race-pg.test.ts
