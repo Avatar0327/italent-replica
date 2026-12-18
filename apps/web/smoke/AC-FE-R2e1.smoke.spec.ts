@@ -247,8 +247,18 @@ test('AC-OA-42 新建草稿、0 和 21 个范围由服务器拒绝、编辑后�
   await date.press('Enter');
   await form.getByRole('textbox', { name: '调整内容' }).fill(CONTENT);
   await pickOrg(page, form.getByRole('combobox', { name: '审批主体组织' }), ROOT);
+  const enterSave = responseFor(page, API, 'POST');
   await form.getByRole('button', { name: '去调整' }).click();
-  await expect(page.getByText('编辑器在第二片提供')).toBeVisible();
+  expect((await enterSave).status()).toBe(400);
+  await expect(form.getByText('调整范围须选择 1～20 个组织', { exact: true })).toBeVisible();
+  await expect(subject).toHaveValue(name);
+  await expect(date).toHaveValue(EFFECTIVE);
+  await expect(form.getByRole('textbox', { name: '调整内容' })).toHaveValue(CONTENT);
+  const approvalOrg = form.locator('.ant-select').filter({ has: page.getByRole('combobox', { name: '审批主体组织' }) });
+  await expect(approvalOrg.locator('.ant-select-selection-item')).toHaveText(ROOT);
+  await expect(form).toBeVisible();
+  await expect(page.getByRole('heading', { name: '组织调整编辑器' })).toBeHidden();
+  await expect(page.getByRole('region', { name: '调整预览' })).toBeHidden();
   await subject.click();
 
   const save = async () => {
