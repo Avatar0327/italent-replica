@@ -29,10 +29,10 @@ export function AdjustmentPage() {
   const select = (id?: string, action?: string) => setParams(id ? { id, ...(action ? { action } : {}) } : {});
   const created = useAdjustmentCommand(
     undefined,
-    (id) => {
+    (id, editor) => {
       setCreating(false);
       list.refresh();
-      select(id);
+      select(id, editor ? 'editor' : undefined);
     },
     permissions,
   );
