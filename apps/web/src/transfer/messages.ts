@@ -108,6 +108,8 @@ export const linkageText = {
   dutyReceiver: '下属转交给',
   dutySubordinates: '转交的下属（汇报给调动人）',
   dutyDepartmentHead: '转交部门负责人',
+  headUnavailable: '原部门不可见，无法在此转交部门负责人',
+  cancelHead: '取消转交部门负责人',
   detail: '联动执行情况',
   pending: '尚未执行（调动生效时执行）',
   // F-481 §8.1：调动详情合同段只读显示所选签署模板；停用的模板标注，名称不可读的不显示裸 ID。

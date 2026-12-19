@@ -1,5 +1,6 @@
 /** 调动表单的联动区块（R1-T10，`13` §7 HR 端“他人调动申请”表单）：只在 HR 入口出现，本人申请没有（`12` 附录）。 */
 import type { ReactNode } from 'react';
+import { sourceDepartment } from './linkage-api.js';
 import { linkageText } from './messages.js';
 import type { Choice, ContractChoice, LinkageDraft, TransferFormProps, TransferCatalog } from './types.js';
 
@@ -43,7 +44,7 @@ export function LinkageFields({ model, busy, onLinkage }: TransferFormProps) {
         </LinkageAccess>
       </div>
       <LinkageAccess catalog={model.catalog} codes={['dutyTransfer']}>
-        <DutyFields draft={draft} people={people} change={change} />
+        <DutyFields model={model} people={people} change={change} />
       </LinkageAccess>
     </fieldset>
   );
@@ -164,11 +165,14 @@ export function ContractDetails({ draft, contracts, change }: ContractProps) {
 }
 
 export function DutyFields(props: {
-  draft: LinkageDraft;
+  model: TransferFormProps['model'];
   people: readonly Choice[];
   change: (patch: Partial<LinkageDraft>) => void;
 }) {
-  const { draft, people, change } = props;
+  const { model, people, change } = props;
+  const draft = model.linkage;
+  if (!draft) return null;
+  const unavailable = !sourceDepartment(model);
   return (
     <div className="transfer-grid">
       <h3>{linkageText.dutyTransfer}</h3>
@@ -202,11 +206,18 @@ export function DutyFields(props: {
         <input
           type="checkbox"
           name="transferDepartmentHead"
+          disabled={unavailable}
           checked={draft.transferDepartmentHead}
           onChange={(event) => change({ transferDepartmentHead: event.target.checked })}
         />
         {linkageText.dutyDepartmentHead}
+        {unavailable && <span role="note">{linkageText.headUnavailable}</span>}
       </label>
+      {unavailable && draft.transferDepartmentHead && (
+        <button type="button" onClick={() => change({ transferDepartmentHead: false })}>
+          {linkageText.cancelHead}
+        </button>
+      )}
     </div>
   );
 }

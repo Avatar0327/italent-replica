@@ -20,6 +20,12 @@
 import { sql, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
 import { scopeSql, type ModuleScope } from '../permission/module-access.js';
+import { firstCreatorSql } from '../permission/scope-audit.js';
+
+export function employmentCreator(tenantId: string, objectId: SQL, business = false): SQL {
+  // DEC-198：创建人取最小元数据表（不随审计保留期清理）。
+  return firstCreatorSql(tenantId, objectId, business ? 'employment.business.create' : 'employment.employee.create');
+}
 
 export interface EmploymentVisibilityColumns {
   /** 员工 ID 列（uuid）。 */

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Commands from '../../apps/api/src/commands.js';
+import type { EmploymentBusiness } from '../../apps/api/src/modules/employment/types.js';
 import { addPending, businessRevision, entryWorld } from './AC-EN-BE2a-support.js';
 import { gateWorld, leaveBody } from './AC-EXIT-gate-support.js';
 import {
@@ -468,13 +469,29 @@ describe('F-202 DEC-406 跨员工混合批次 POST /records/batch-edit：只有�
     expect(await snapshot(x.w.db, tenantOf(x))).toEqual(before);
   });
 
-  it('对照：范围含两个部门时，同键重放返回原响应', async () => {
+  it('对照：范围收窄但仍含两个部门时，同键重放只裁剪离职目标的前驱', async () => {
     const { x, sent } = await mixedBatch('f202-mixed-scope-same');
     const key = randomUUID();
-    const first = await firstOk(sent, key);
+    const first = (await firstOk(sent, key)) as { items: EmploymentBusiness[] };
+    const [firstLeave, firstOrdinary] = first.items;
+    expect(firstLeave?.kind).toBe('leave');
+    expect(firstLeave?.record?.before).toEqual(expect.any(Object));
+    expect(firstLeave?.record?.previousRecordId).toEqual(expect.any(String));
+    expect(firstOrdinary?.id).toBe(x.otherOrdinary.id);
+
     x.rights.scope = orgScope(tenantOf(x), TODAY, x.w.from.id, x.w.to.id);
     const replay = await sent.send(key);
     expect(replay.status, await replay.clone().text()).toBe(200);
-    expect(await replay.json()).toEqual(first);
+    const body = (await replay.json()) as typeof first;
+    expect(body.items[0]?.record?.before).toBeNull();
+    expect(body.items[0]?.record?.previousRecordId).toBeNull();
+    expect(body.items[1]).toEqual(firstOrdinary);
+    expect(body).toEqual({
+      ...first,
+      items: [
+        { ...firstLeave, record: { ...firstLeave!.record, before: null, previousRecordId: null } },
+        ...first.items.slice(1),
+      ],
+    });
   });
 });

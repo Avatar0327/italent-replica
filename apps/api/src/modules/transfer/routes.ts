@@ -69,6 +69,8 @@ export function registerTransferRoutes(router: Hono<TenantEnv>, deps: TenantRout
     const visibleForm = await visibleTransferForm(form, viewable, ctx, deps);
     return c.json({
       ...((await trimEmploymentResponse(deps, ctx, preview.value)) as object),
+      // 联动取原部门：单独给一份按读者范围读取授权过的部门（before 对受限读者恒为 null，F-640 第 6 轮 P2-2）。
+      sourceDepartmentId: viewable === undefined || viewable.has('departmentId') ? preview.sourceDepartmentId : null,
       form: visibleForm,
       ...(preview.value.positionCleared !== undefined
         ? { positionCleared: (viewable === undefined || viewable.has('departmentId')) && preview.value.positionCleared }
