@@ -63,7 +63,18 @@ async function snapshotSql(db: Db) {
   return found[0].replace(/\s+INTO STRICT snapshot/, '');
 }
 
-/** 计划形状：只留节点类型、关系、索引、函数名与连接类型；不关任何规划器开关。计划取自表属主连接（app_platform 无 auth_* 直接权限）。 */
+/** 计划里逐个节点的（类型、关系、索引），按关系名精确匹配，不对整串做正则。 */
+type ScanNode = { type: unknown; rel: unknown; index: unknown };
+function scanNodes(node: Record<string, unknown>): ScanNode[] {
+  const children = (node['Plans'] as Record<string, unknown>[] | undefined) ?? [];
+  const self = { type: node['Node Type'], rel: node['Relation Name'], index: node['Index Name'] };
+  return [self, ...children.flatMap(scanNodes)];
+}
+
+/**
+ * 计划形状：只留节点类型、关系、索引、函数名与连接类型；另返回逐节点扫描方式。不关任何规划器开关。
+ * 计划取自表属主连接（app_platform 无 auth_* 直接权限）。
+ */
 async function planOf(db: Db, loginName: string) {
   const text = (await snapshotSql(db)).replace(/\blogin_name\b/g, `'${loginName.replace(/'/g, "''")}'::text`);
   const [row] = rowsOf<{ 'QUERY PLAN': unknown }>(await db.execute(sql.raw(`EXPLAIN (FORMAT JSON) ${text}`)));
@@ -76,7 +87,7 @@ async function planOf(db: Db, loginName: string) {
   const root = (typeof row!['QUERY PLAN'] === 'string' ? JSON.parse(row!['QUERY PLAN']) : row!['QUERY PLAN']) as {
     Plan: Record<string, unknown>;
   }[];
-  return JSON.stringify(shape(root[0]!.Plan));
+  return { shape: JSON.stringify(shape(root[0]!.Plan)), scans: scanNodes(root[0]!.Plan) };
 }
 
 describe('AC-AUTH-S1b2-06（S1-03）：失败路径实际读取行数与计划不随成员数量增长', () => {
@@ -105,8 +116,15 @@ describe('AC-AUTH-S1b2-06（S1-03）：失败路径实际读取行数与计划�
     const plans: Record<string, string> = {};
     for (const [name, loginName] of Object.entries(names)) {
       const { stats } = await reads(db, loginName);
-      plans[name] = await planOf(db, loginName);
+      const plan = await planOf(db, loginName);
+      plans[name] = plan.shape;
       seen[name] = stats;
+      // 默认规划器下认证表必须走索引点查：凭据点查退化成顺序扫描时读量探针在小库上仍是 0 行，只能由计划抓
+      for (const rel of AUTH) {
+        const onRel = plan.scans.filter((n) => n.rel === rel);
+        expect(onRel.length, `${name}:${rel} 计划里应有扫描节点`).toBeGreaterThan(0);
+        for (const n of onRel) expect(n.type, `${name}:${rel}`).not.toBe('Seq Scan');
+      }
       for (const rel of FORBIDDEN) expect(stats[rel], `${name}:${rel}`).toEqual([0, 0]);
       for (const rel of AUTH) expect(stats[rel]![0], `${name}:${rel}`).toBeLessThanOrEqual(2);
       expect(plans[name], name).toContain('auth_login_eligibility'); // 真实 T1 里的资格探针函数节点
