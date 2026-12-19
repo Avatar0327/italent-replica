@@ -222,16 +222,23 @@ function registerEmployees(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     await requireEmploymentWrite(ctx, 'create', profile, 'Employee.Create', EMPLOYEE_OBJECT);
     // DEC-121（保持 DEC-081）：新员工尚无任职鉴权字段，仅显式看全部范围可创建；开通预置只覆盖职务、编制方案。
     requireEmploymentScope(ctx);
-    return runWrite(c, deps, ctx, input, async (tx, context) => {
-      const employee = await createEmployee(tx, context, profile);
-      // DEC-128：建档即在同一事务内自动创建并绑定租户用户（AC-PRM-31）
-      await provisionEmployeeUser(tx, context, {
-        employeeId: employee.id,
-        loginEmail: input.loginEmail,
-        displayName: employee.name,
-      });
-      return { status: 201, body: employee };
-    });
+    return runWrite(
+      c,
+      deps,
+      ctx,
+      input,
+      async (tx, context) => {
+        const employee = await createEmployee(tx, context, profile);
+        // DEC-128：建档即在同一事务内自动创建并绑定租户用户（AC-PRM-31）
+        await provisionEmployeeUser(tx, context, {
+          employeeId: employee.id,
+          loginEmail: input.loginEmail,
+          displayName: employee.name,
+        });
+        return { status: 201, body: employee };
+      },
+      { tenantInitGate: true },
+    );
   });
   router.get('/employees', async (c) => {
     const ctx = await readPageContext(c, deps, 'list', undefined, EMPLOYEE_OBJECT);
