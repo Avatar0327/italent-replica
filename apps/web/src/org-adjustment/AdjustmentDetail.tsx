@@ -86,7 +86,7 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
   const { command, edit, allowVoid, act, openEditor, editor, back } = useDetail(row, refresh);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(!!voiding);
-  if (editor) return <Editor id={row.id} back={back} />;
+  if (editor) return <Editor row={row} back={back} refresh={refresh} />;
   return (
     <div className="oa-detail">
       {!editing && (

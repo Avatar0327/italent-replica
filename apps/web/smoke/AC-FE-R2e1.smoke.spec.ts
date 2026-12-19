@@ -608,3 +608,21 @@ test('AC-FE-R2e2-1a 去调整先保存新申请，范围被拒后可修正，按
   await detail(page).getByRole('button', { name: '去调整' }).click();
   await expect(editor).toContainText(candidate(1));
 });
+
+test('AC-OA-42 新建下级后重新读取范围预览并标新增', async ({ page, baseURL }) => {
+  await signIn(page, baseURL!, 'writer');
+  const { id } = await seedConflictDraft(page, 'ZZ_FER2E21B_新建下级', CONTENT);
+  await page.goto(detailUrl(id) + '&action=editor');
+  const editor = page.getByRole('region', { name: '组织调整编辑器' });
+  await editor.getByText(ROOT, { exact: true }).click();
+  await editor.getByRole('button', { name: '新建下级组织' }).click();
+  const form = page.getByRole('dialog', { name: '新建下级组织' });
+  const name = 'ZZ_FER2E21B_下级';
+  await form.getByRole('textbox', { name: '组织名称' }).fill(name);
+  const saved = responseFor(page, `${API}/${id}/org-items`, 'POST');
+  const refreshed = responseFor(page, `${API}/${id}/preview`);
+  await form.getByRole('button', { name: /^保\s*存$/ }).click();
+  expect((await saved).status()).toBe(201);
+  expect((await refreshed).status()).toBe(200);
+  await expect(editor.locator('.ant-tree-title').filter({ hasText: name })).toContainText('新增');
+});
