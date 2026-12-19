@@ -205,6 +205,8 @@ export async function startAdjustmentBackend() {
     const { api, ...data } = await seed(handle.db);
     const valid = [data.writer, data.reader, data.outside, data.approver];
     const server = createServer(async (req, res) => {
+      // 导出后切换申请时，避免测试代理复用已被本地服务关闭的空闲连接。
+      res.setHeader('Connection', 'close');
       const user = String(req.headers['x-fer2e1-user'] ?? '');
       if (!valid.includes(user) || req.headers['x-tenant-id'] !== data.tenant || !req.url?.startsWith('/api/tenant/')) {
         res.writeHead(403).end();
