@@ -98,13 +98,13 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
 function withDateDiff(state: Submission | undefined, dateVisible: boolean) {
   if (state?.status !== 'conflict' || !state.latest) return state;
-  if (!dateVisible) {
+  const latest = state.latest.values.effectiveDate;
+  if (!dateVisible || !latest) {
     const hidden = { field: 'unverifiableDate', before: undefined, latest: undefined, mine: undefined };
     return { ...state, differences: [...(state.differences ?? []), hidden] };
   }
   const before = state.baseline.effectiveDate;
-  const latest = state.latest.values.effectiveDate;
-  if (!before || !latest || sameValue(before, latest)) return state;
+  if (!before || sameValue(before, latest)) return state;
   const date = { field: 'effectiveDate', before, latest, mine: undefined };
   return { ...state, differences: [...(state.differences ?? []), date] };
 }

@@ -374,3 +374,29 @@ it('无日期查看权时原单生效日被改，409 后提示无法核对，确
   expect(inputValue('编码')).toBe('NEW');
   expect(button('保存')?.disabled).toBe(false);
 });
+
+// 修复前页面仍有查看权，重读缺日期会误报“字段值无变化”。
+it('弹窗打开后撤权，页面权限快照滞后时 409 重读缺日期仍提示无法核对', async () => {
+  await open();
+  await start();
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url !== detail && url !== detail + '/preview') return response;
+    const record = await response.json();
+    delete record.effectiveDate;
+    return Response.json(record);
+  });
+  status = 409;
+  await click('保存');
+  const modal = button('保存')!.closest('[role="dialog"]')!;
+  expect(modal.textContent).not.toContain('字段值无变化');
+  expect(modal.querySelector('tbody')?.textContent).toContain('原单生效日无权查看，无法核对');
+  expect(button('保存')?.disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  expect(writes).toHaveLength(1);
+  expect(inputValue('组织名称')).toBe('新建部门');
+  await change('编码', 'NEW');
+  expect(inputValue('编码')).toBe('NEW');
+  expect(button('保存')?.disabled).toBe(false);
+});
