@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, isUuid, orgHierarchyLinks, orgObjects, orgVersions, sql, type Tx } from '@italent/db';
 import { hasCapacityFrom } from '../establishment/capacity-exists.js';
 import { AppError } from '../../errors.js';
-import { assertCodeAvailable, consumeCode, ensureOrgSetup } from './codes.js';
+import { assertCodeAvailable, consumeCode, ensureOrgSetup, lockOrgSetup } from './codes.js';
 import { applyEstablishedOnCorrection, planEstablishedOnCorrection } from './correction.js';
 import {
   assertDeactivationAfterEstablished,
@@ -160,7 +160,7 @@ export async function updateOrganization(
   const lockedEmployees = linkNow
     ? await lockOrgEmploymentTargets(tx, employmentCtx, orgId, effectiveDate, options.employmentBatch)
     : [];
-  await ensureOrgSetup(tx, ctx);
+  await lockOrgSetup(tx, ctx);
   const [object] = await tx.select().from(orgObjects).where(objectKey(ctx.tenantId, orgId)).for('no key update');
   if (!object) throw new AppError('NOT_FOUND', '组织不存在');
   assertRevision(ctx.expectedRevision, object.revision);
@@ -463,7 +463,7 @@ export async function assignTransferOrganizationPeople(
     .limit(1);
   if (!root) throw new AppError('SERVICE_UNAVAILABLE', '组织根尚未初始化');
   const ctx = { ...context, rootName: root.name, expectedRevision: 0 };
-  await ensureOrgSetup(tx, ctx);
+  await lockOrgSetup(tx, ctx);
   const [object] = await tx.select().from(orgObjects).where(objectKey(ctx.tenantId, orgId)).for('no key update');
   if (!object) throw new AppError('NOT_FOUND', '组织不存在');
   return updateOrganization(tx, { ...ctx, expectedRevision: object.revision }, orgId, { effectiveDate, ...people });

@@ -67,10 +67,12 @@ async function loadObjectPermissionRows(
   tx: Tx,
   profileIds: readonly string[],
   objectCode?: string,
+  tenantId?: string,
 ): Promise<(ObjectPermission & { profileId: string })[]> {
   if (profileIds.length === 0) return [];
-  const byObject = (table: { profileId: AnyPgColumn; objectCode: AnyPgColumn }) =>
+  const byObject = (table: { tenantId: AnyPgColumn; profileId: AnyPgColumn; objectCode: AnyPgColumn }) =>
     and(
+      tenantId === undefined ? undefined : eq(table.tenantId, tenantId),
       inArray(table.profileId, [...profileIds]),
       objectCode === undefined ? undefined : eq(table.objectCode, objectCode),
     );
@@ -103,14 +105,20 @@ export async function loadGrantedObjectPermissions(
   managerQuery?: ManagerQuery,
   managerActive?: boolean,
 ): Promise<GrantedObjectPermission[]> {
+  // DEC-1383：沿 (tenant_id, code) 从目标编码起取首行，再核对完全相等，避免误用相邻身份。
+  // 租户参数只求值一次。RLS 已固定 tenant_id，复合下界在租户内等价于 code >= 目标编码。
   const confirmationProfiles =
     managerQuery && managerActive !== undefined
       ? scopeRows<{ profileId: string; manager: boolean }>(
           await tx.execute(sql`
             SELECT profile_id AS "profileId", false AS manager FROM permission_grants
               WHERE tenant_id = ${managerQuery.tenantId} AND user_id = ${userId} AND status = 'active'
-            UNION ALL SELECT id, true FROM permission_profiles
-              WHERE tenant_id = ${managerQuery.tenantId} AND code = ${MANAGER_PROFILE_CODE} AND ${managerActive}
+            UNION ALL SELECT id, true FROM (
+              SELECT id, code FROM permission_profiles
+              WHERE tenant_id = (SELECT ${managerQuery.tenantId}::uuid)
+                AND (code, tenant_id) >= (${MANAGER_PROFILE_CODE}, current_tenant_id())
+              ORDER BY code LIMIT 1
+            ) AS candidate WHERE ${managerActive} AND code = ${MANAGER_PROFILE_CODE}
           `),
         )
       : undefined;
@@ -129,7 +137,7 @@ export async function loadGrantedObjectPermissions(
     }
   }
   if (profileIds.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
-  const permissions = await loadObjectPermissionRows(tx, profileIds, objectCode);
+  const permissions = await loadObjectPermissionRows(tx, profileIds, objectCode, managerQuery?.tenantId);
   if (permissions.length === 0) return defaults.map((permission) => objectPermissionSets(permission));
   const apps = await tx
     .select({ profileId: permissionProfileApps.profileId, appCode: permissionProfileApps.appCode })

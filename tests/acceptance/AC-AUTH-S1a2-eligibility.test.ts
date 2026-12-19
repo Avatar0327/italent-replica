@@ -82,7 +82,8 @@ const suspend = async (tenantId: string, status: 'active' | 'suspended' | 'resto
 };
 
 describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC / app_user 无执行权', () => {
-  const EXPECTED = [
+  // S1a-2 的八个：三个平台入口 + 五个仅由触发器调用的内部函数（设计 §3.8）。
+  const S1A2_FUNCTIONS = [
     'auth_login_eligibility',
     'auth_lock_accounts',
     'auth_membership_after_change',
@@ -91,20 +92,30 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
     'auth_user_contexts',
     'auth_users_after_disable',
     'auth_users_after_insert',
+  ];
+  // S1b-1 的五个（设计 §5.5.2）：四个公开给 app_platform 的限频入口 + 一个只被落定 / 回收调用的内部辅助函数。
+  const S1B1_ENTRIES = ['auth_reserve_login', 'auth_settle_login', 'auth_release_login', 'auth_reclaim_login'];
+  const S1B1_INVOKER_HELPERS = ['auth_expire_login_lock'];
+  const EXPECTED = [...S1A2_FUNCTIONS, ...S1B1_ENTRIES, ...S1B1_INVOKER_HELPERS].sort();
+  const PLATFORM_CALLABLE = [
+    'auth_lock_accounts',
+    'auth_login_eligibility',
+    'auth_user_contexts',
+    ...S1B1_ENTRIES,
   ].sort();
-  const PLATFORM_CALLABLE = ['auth_lock_accounts', 'auth_login_eligibility', 'auth_user_contexts'];
+  const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 
-  it('auth_* 函数恰为设计 §3.8 列出的八个，全部 SECURITY DEFINER 且 search_path = public, pg_temp', async () => {
+  it('auth_* 函数恰为 S1a-2 八个加 S1b-1 五个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
     const rows = rowsOf<{ name: string; definer: boolean; config: string[] | null }>(
       await testDb().db.execute(sql`SELECT p.proname AS name, p.prosecdef AS definer, p.proconfig AS config
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
     );
-    expect(rows.map((r) => r.name)).toEqual(EXPECTED);
-    expect(rows.filter((r) => !r.definer)).toEqual([]);
+    expect(names(rows)).toEqual(EXPECTED);
+    expect(names(rows.filter((r) => !r.definer))).toEqual(S1B1_INVOKER_HELPERS);
     expect(rows.filter((r) => !r.config?.includes('search_path=public, pg_temp'))).toEqual([]);
   });
 
-  it('PUBLIC 与 app_user 对它们无 EXECUTE；app_platform 只能执行锁账号、资格探针、本人上下文三个入口', async () => {
+  it('PUBLIC 与 app_user 无 EXECUTE；app_platform 只能执行三个 S1a-2 入口与 S1b-1 四个限频入口', async () => {
     const rows = rowsOf<{ name: string; pub: boolean; app_user: boolean; platform: boolean }>(
       await testDb().db.execute(sql`SELECT p.proname AS name,
           has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
@@ -112,9 +123,9 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
           has_function_privilege('app_platform', p.oid, 'EXECUTE') AS platform
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
     );
-    expect(rows.map((r) => r.name)).toEqual(EXPECTED);
+    expect(names(rows)).toEqual(EXPECTED);
     expect(rows.filter((r) => r.pub || r.app_user)).toEqual([]);
-    expect(rows.filter((r) => r.platform).map((r) => r.name)).toEqual(PLATFORM_CALLABLE);
+    expect(names(rows.filter((r) => r.platform))).toEqual(PLATFORM_CALLABLE);
   });
 
   it('app_user 仍无 auth_* 表的任何直接权限（S1a-1 的 42501 边界不变）', async () => {

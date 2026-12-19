@@ -1,5 +1,5 @@
 {
-  "id": "23f315e4-059d-4a0d-acf5-a377ed8e217f",
+  "id": "47aad7d1-4228-4c4d-b4bd-692f7ca6e2df",
   "prevId": "c486b045-77ca-47b4-a0b4-28adea3e1248",
   "version": "7",
   "dialect": "postgresql",
@@ -2404,127 +2404,6 @@
         "permission_profiles_source_valid": {
           "name": "permission_profiles_source_valid",
           "value": "\"permission_profiles\".\"source\" IN ('standard', 'custom')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.org_charge_spans": {
-      "name": "org_charge_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version_id": {
-          "name": "version_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "org_id": {
-          "name": "org_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "person_in_charge_id": {
-          "name": "person_in_charge_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "org_charge_spans_person": {
-          "name": "org_charge_spans_person",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "person_in_charge_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "org_charge_spans_tenant_id_tenants_id_fk": {
-          "name": "org_charge_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_charge_spans_version_fk": {
-          "name": "org_charge_spans_version_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "org_versions",
-          "columnsFrom": [
-            "tenant_id",
-            "org_id",
-            "version_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "org_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "org_charge_spans_tenant_id_version_id_pk": {
-          "name": "org_charge_spans_tenant_id_version_id_pk",
-          "columns": [
-            "tenant_id",
-            "version_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "org_charge_spans_dates": {
-          "name": "org_charge_spans_dates",
-          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -11410,119 +11289,6 @@
         "employment_field_origins_kind_check": {
           "name": "employment_field_origins_kind_check",
           "value": "\"employment_field_origins\".\"origin_kind\" IN ('inherit','deferred','resolved','none','copy','employee-input','hr-input',\n        'system-input','approval-edit','hr-record','forward-update','derive','derive-edit','sequence-sync',\n        'status-propagate','retain','fallback','restore')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.employment_manager_spans": {
-      "name": "employment_manager_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "record_id": {
-          "name": "record_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "direct_manager_id": {
-          "name": "direct_manager_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "employment_manager_spans_manager": {
-          "name": "employment_manager_spans_manager",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direct_manager_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "employment_manager_spans_tenant_id_tenants_id_fk": {
-          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "employment_manager_spans_timeline_fk": {
-          "name": "employment_manager_spans_timeline_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "employment_timeline",
-          "columnsFrom": [
-            "tenant_id",
-            "record_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "record_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "employment_manager_spans_tenant_id_record_id_pk": {
-          "name": "employment_manager_spans_tenant_id_record_id_pk",
-          "columns": [
-            "tenant_id",
-            "record_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "employment_manager_spans_dates": {
-          "name": "employment_manager_spans_dates",
-          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -69198,337 +68964,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.org_adjustment_part_time_items": {
-      "name": "org_adjustment_part_time_items",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "adjustment_id": {
-          "name": "adjustment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "seq": {
-          "name": "seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "operation": {
-          "name": "operation",
-          "type": "smallint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "employee_id": {
-          "name": "employee_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "part_time_record_id": {
-          "name": "part_time_record_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "base_record_revision": {
-          "name": "base_record_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "department_id": {
-          "name": "department_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "department_item_id": {
-          "name": "department_item_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "position_id": {
-          "name": "position_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "position_item_id": {
-          "name": "position_item_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "end_date": {
-          "name": "end_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "generated_by_item_id": {
-          "name": "generated_by_item_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_record_id": {
-          "name": "created_record_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "exec_phase": {
-          "name": "exec_phase",
-          "type": "smallint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "execution_result": {
-          "name": "execution_result",
-          "type": "smallint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "execution_reason": {
-          "name": "execution_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "execution_message": {
-          "name": "execution_message",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "org_adjustment_part_time_items_tenant_id_tenants_id_fk": {
-          "name": "org_adjustment_part_time_items_tenant_id_tenants_id_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_adjustment_fk": {
-          "name": "org_adjustment_part_time_adjustment_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "org_adjustments",
-          "columnsFrom": [
-            "tenant_id",
-            "adjustment_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_employee_fk": {
-          "name": "org_adjustment_part_time_employee_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "employment_employees",
-          "columnsFrom": [
-            "tenant_id",
-            "employee_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_department_fk": {
-          "name": "org_adjustment_part_time_department_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "org_objects",
-          "columnsFrom": [
-            "tenant_id",
-            "department_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_position_fk": {
-          "name": "org_adjustment_part_time_position_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "job_position_objects",
-          "columnsFrom": [
-            "tenant_id",
-            "position_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_record_fk": {
-          "name": "org_adjustment_part_time_record_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "employment_records",
-          "columnsFrom": [
-            "tenant_id",
-            "employee_id",
-            "part_time_record_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "employee_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_created_record_fk": {
-          "name": "org_adjustment_part_time_created_record_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "employment_records",
-          "columnsFrom": [
-            "tenant_id",
-            "employee_id",
-            "created_record_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "employee_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_department_item_fk": {
-          "name": "org_adjustment_part_time_department_item_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "org_adjustment_org_items",
-          "columnsFrom": [
-            "tenant_id",
-            "adjustment_id",
-            "department_item_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "adjustment_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_position_item_fk": {
-          "name": "org_adjustment_part_time_position_item_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "org_adjustment_position_items",
-          "columnsFrom": [
-            "tenant_id",
-            "adjustment_id",
-            "position_item_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "adjustment_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_adjustment_part_time_generated_by_fk": {
-          "name": "org_adjustment_part_time_generated_by_fk",
-          "tableFrom": "org_adjustment_part_time_items",
-          "tableTo": "org_adjustment_org_items",
-          "columnsFrom": [
-            "tenant_id",
-            "adjustment_id",
-            "generated_by_item_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "adjustment_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "org_adjustment_part_time_seq": {
-          "name": "org_adjustment_part_time_seq",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "adjustment_id",
-            "seq"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "org_adjustment_part_time_seq_positive": {
-          "name": "org_adjustment_part_time_seq_positive",
-          "value": "\"org_adjustment_part_time_items\".\"seq\" > 0"
-        },
-        "org_adjustment_part_time_operation": {
-          "name": "org_adjustment_part_time_operation",
-          "value": "\"org_adjustment_part_time_items\".\"operation\" IN (1, 2, 3)"
-        },
-        "org_adjustment_part_time_baseline": {
-          "name": "org_adjustment_part_time_baseline",
-          "value": "CASE WHEN \"org_adjustment_part_time_items\".\"operation\" = 1 THEN \"org_adjustment_part_time_items\".\"part_time_record_id\" IS NULL AND \"org_adjustment_part_time_items\".\"base_record_revision\" IS NULL\n        ELSE \"org_adjustment_part_time_items\".\"part_time_record_id\" IS NOT NULL AND COALESCE(\"org_adjustment_part_time_items\".\"base_record_revision\", 0) > 0 END"
-        },
-        "org_adjustment_part_time_department_ref": {
-          "name": "org_adjustment_part_time_department_ref",
-          "value": "num_nonnulls(\"org_adjustment_part_time_items\".\"department_id\", \"org_adjustment_part_time_items\".\"department_item_id\") = CASE WHEN \"org_adjustment_part_time_items\".\"operation\" = 2 THEN 0 ELSE 1 END"
-        },
-        "org_adjustment_part_time_position_ref": {
-          "name": "org_adjustment_part_time_position_ref",
-          "value": "num_nonnulls(\"org_adjustment_part_time_items\".\"position_id\", \"org_adjustment_part_time_items\".\"position_item_id\") <= 1"
-        },
-        "org_adjustment_part_time_end_only": {
-          "name": "org_adjustment_part_time_end_only",
-          "value": "\"org_adjustment_part_time_items\".\"operation\" <> 2 OR num_nonnulls(\"org_adjustment_part_time_items\".\"position_id\", \"org_adjustment_part_time_items\".\"position_item_id\", \"org_adjustment_part_time_items\".\"created_record_id\") = 0"
-        },
-        "org_adjustment_part_time_phase": {
-          "name": "org_adjustment_part_time_phase",
-          "value": "\"org_adjustment_part_time_items\".\"exec_phase\" IN (0, 2)"
-        },
-        "org_adjustment_part_time_result": {
-          "name": "org_adjustment_part_time_result",
-          "value": "\"org_adjustment_part_time_items\".\"execution_result\" IN (1, 2)"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.org_adjustment_pauses": {
       "name": "org_adjustment_pauses",
       "schema": "",
@@ -82049,6 +81484,294 @@
       },
       "isRLSEnabled": false
     },
+    "public.org_charge_spans": {
+      "name": "org_charge_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version_id": {
+          "name": "version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "person_in_charge_id": {
+          "name": "person_in_charge_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "org_charge_spans_person": {
+          "name": "org_charge_spans_person",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "person_in_charge_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "org_charge_spans_tenant_id_tenants_id_fk": {
+          "name": "org_charge_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_charge_spans_version_fk": {
+          "name": "org_charge_spans_version_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "org_versions",
+          "columnsFrom": [
+            "tenant_id",
+            "org_id",
+            "version_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "org_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "org_charge_spans_tenant_id_version_id_pk": {
+          "name": "org_charge_spans_tenant_id_version_id_pk",
+          "columns": [
+            "tenant_id",
+            "version_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "org_charge_spans_dates": {
+          "name": "org_charge_spans_dates",
+          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.employment_manager_spans": {
+      "name": "employment_manager_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "record_id": {
+          "name": "record_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direct_manager_id": {
+          "name": "direct_manager_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "employment_manager_spans_manager": {
+          "name": "employment_manager_spans_manager",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "direct_manager_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "employment_manager_spans_tenant_id_tenants_id_fk": {
+          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "employment_manager_spans_timeline_fk": {
+          "name": "employment_manager_spans_timeline_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "employment_timeline",
+          "columnsFrom": [
+            "tenant_id",
+            "record_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "record_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "employment_manager_spans_tenant_id_record_id_pk": {
+          "name": "employment_manager_spans_tenant_id_record_id_pk",
+          "columns": [
+            "tenant_id",
+            "record_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "employment_manager_spans_dates": {
+          "name": "employment_manager_spans_dates",
+          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "f648_relation.objects": {
+      "name": "objects",
+      "schema": "f648_relation",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_id": {
+          "name": "object_id",
+          "type": "oid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_mask": {
+          "name": "slot_mask",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "objects_tenant_id_tenants_id_fk": {
+          "name": "objects_tenant_id_tenants_id_fk",
+          "tableFrom": "objects",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "objects_tenant_id_object_id_pk": {
+          "name": "objects_tenant_id_object_id_pk",
+          "columns": [
+            "tenant_id",
+            "object_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "f648_relation.blocks": {
       "name": "blocks",
       "schema": "f648_relation",
@@ -82116,60 +81839,6 @@
           "value": "\"f648_relation\".\"blocks\".\"incoming\" >= 0"
         }
       },
-      "isRLSEnabled": false
-    },
-    "f648_relation.objects": {
-      "name": "objects",
-      "schema": "f648_relation",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "object_id": {
-          "name": "object_id",
-          "type": "oid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "slot_mask": {
-          "name": "slot_mask",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "objects_tenant_id_tenants_id_fk": {
-          "name": "objects_tenant_id_tenants_id_fk",
-          "tableFrom": "objects",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "objects_tenant_id_object_id_pk": {
-          "name": "objects_tenant_id_object_id_pk",
-          "columns": [
-            "tenant_id",
-            "object_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "f648_relation.pending": {

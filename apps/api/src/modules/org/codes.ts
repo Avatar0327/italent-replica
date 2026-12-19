@@ -9,6 +9,7 @@ import {
   sql,
   type Tx,
 } from '@italent/db';
+import { assertTenantInitGate } from '../../tenant-init-gate.js';
 import { AppError } from '../../errors.js';
 import { recordAudit } from '../../audit/record.js';
 import { lockOrganizationSettings } from './locks.js';
@@ -23,10 +24,20 @@ export interface OrgSetupContext {
 }
 
 /** 全部编码写入先锁同一租户设置行，避免跨“实体/预占”两表抢码（REQ-ORG-002）。 */
-export async function ensureOrgSetup(tx: Tx, ctx: OrgSetupContext): Promise<void> {
+async function lockAndCheckRoot(tx: Tx, ctx: OrgSetupContext) {
   await lockOrganizationSettings(tx, ctx.tenantId);
-  const [existing] = await tx.select().from(orgObjects).where(eq(orgObjects.id, ctx.tenantId));
-  if (existing) return;
+  const [root] = await tx.select({ id: orgObjects.id }).from(orgObjects).where(eq(orgObjects.id, ctx.tenantId));
+  return !!root;
+}
+
+/** 修改和联动只取原有组织锁，不能从员工锁回头取 gate 或补建根。 */
+export async function lockOrgSetup(tx: Tx, ctx: OrgSetupContext): Promise<void> {
+  if (!(await lockAndCheckRoot(tx, ctx))) throw new AppError('NOT_FOUND', '组织不存在');
+}
+
+export async function ensureOrgSetup(tx: Tx, ctx: OrgSetupContext): Promise<void> {
+  if (await lockAndCheckRoot(tx, ctx)) return;
+  await assertTenantInitGate(tx, ctx.tenantId);
   await tx.insert(orgObjects).values({ id: ctx.tenantId, tenantId: ctx.tenantId });
   const [version] = await tx
     .insert(orgVersions)

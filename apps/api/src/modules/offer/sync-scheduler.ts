@@ -1,7 +1,7 @@
 /**
  * Offer 夜间补同步（R2 BE-14b2；34 OF-R8「接受且距入职日 ≤ N 天，由每晚定时任务补同步」，AGENTS §10 定时任务）。
  * 按各租户时区的业务日判定（DEC-056）：已发 / 已接受、未关联待入职、按租户同步时机到期的 Offer 逐条同步。
- * - 每条 Offer 一个事务，先 FOR UPDATE SKIP LOCKED 锁 Offer 行（与手动“立即同步”、其他实例互斥），锁内重判；
+ * - 每条 Offer 一个事务，先取共享 tenant_init_gate，再 FOR UPDATE SKIP LOCKED 锁 Offer 行（与手动“立即同步”、其他实例互斥），锁内重判；
  * - 幂等：已关联待入职的 Offer 不在候选里；失败的同一业务日只重试一次（失败记次数与原因，次日再试）；
  * - 有界且不饿死：限量之前先在 SQL 里按状态 / 时机筛出可处理项，再按（计划入职日, ID）分页扫完（每页 limit 条，每租户每次
  *   最多 5000 条）；不可处理的（如在职实习生且开关关闭）留在候选里也不会挡住后面的；
@@ -10,6 +10,7 @@
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import { AppError, logErrorCode } from '../../errors.js';
+import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { pendingRetirementBefore } from '../employment/retire-rehire-eligibility.js';
 import { readOfferSyncSetting, syncOfferWhenDue, type OfferSyncContext } from './sync.js';
@@ -143,7 +144,10 @@ async function syncOne(
     commandId: `offer-sync:${today}:${id}`,
   };
   try {
-    const result = await withTenant(db, tenant.id, (tx) => syncOfferWhenDue(tx, ctx, id, { skipLocked: true }));
+    const result = await withTenant(db, tenant.id, async (tx) => {
+      await lockTenantInitGateShared(tx, tenant.id);
+      return syncOfferWhenDue(tx, ctx, id, { skipLocked: true });
+    });
     if (!result.attempted) return;
     (result.row!.syncStatus === 'success' ? run.synced : run.failed).push(id);
   } catch (error) {
