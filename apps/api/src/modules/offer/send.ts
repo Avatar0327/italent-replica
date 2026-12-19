@@ -73,7 +73,7 @@ export function registerOfferSend(module: Hono<TenantEnv>, deps: TenantRouteDeps
           body: synced.attempted ? { ...offerDto(synced.row!), sendRecord: sent.sendRecord } : sent,
         };
       },
-      { replayed: offerStillVisible },
+      { replayed: offerStillVisible, tenantInitGate: true },
     );
   });
 }

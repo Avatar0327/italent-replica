@@ -1,4 +1,5 @@
 import './support/exit-gate-enforced.js';
+import { lockTenantInitGateShared } from '../../apps/api/src/tenant-init-gate.js';
 import { randomUUID } from 'node:crypto';
 import {
   dutyTransferRecords,
@@ -42,8 +43,9 @@ const result = (completed: number, skippedLocked = 0) => ({ completed, failed: 0
 /** 调度直接从已批准单据开始，只需租户、操作人和一个在用部门。 */
 async function pagingWorld(db: Db, label: string) {
   const { tenant, user } = await seedTenantWithMember(db, label);
-  const department = await withTenant(db, tenant.id, (tx) =>
-    createOrganization(
+  const department = await withTenant(db, tenant.id, async (tx) => {
+    await lockTenantInitGateShared(tx, tenant.id);
+    return createOrganization(
       tx,
       {
         tenantId: tenant.id,
@@ -55,8 +57,8 @@ async function pagingWorld(db: Db, label: string) {
         expectedRevision: 0,
       },
       { name: '合成转交部门', establishedOn: '2026-01-01', parents: { admin: { parentId: tenant.id } } },
-    ),
-  );
+    );
+  });
   const sqlRows = <T>(statement: ReturnType<typeof sql>) =>
     withTenant(db, tenant.id, async (tx) => rowsOf<T>(await tx.execute(statement)));
   const managerOf = (employeeId: string) =>

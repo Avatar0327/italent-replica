@@ -303,14 +303,17 @@ function registerReservations(router: Hono<TenantEnv>, deps: TenantRouteDeps): v
     await button(deps, ctx, OBJECT, 'reserve', 'list');
     await writeFields(deps, ctx, OBJECT, 'create', {});
     visible(await requestScope(c, deps, ctx, OBJECT), undefined);
-    return write(c, deps, ctx, {}, async (tx, writeCtx) => ({ status: 201, body: await reserveCode(tx, writeCtx) }));
+    return write(c, deps, ctx, 'mayInitialize', {}, async (tx, writeCtx) => ({
+      status: 201,
+      body: await reserveCode(tx, writeCtx),
+    }));
   });
   router.delete(`${BASE}/code-reservations/:id`, async (c) => {
     const ctx = await context(c, deps, 'delete', revision(c));
     const id = orgId(c);
     await button(deps, ctx, OBJECT, 'release', 'detail');
     visible(await requestScope(c, deps, ctx, OBJECT), undefined);
-    return write(c, deps, ctx, {}, async (tx, writeCtx) => ({
+    return write(c, deps, ctx, 'mayInitialize', {}, async (tx, writeCtx) => ({
       status: 200,
       body: await releaseCode(tx, writeCtx, id),
     }));
@@ -337,6 +340,7 @@ function registerCorrection(router: Hono<TenantEnv>, deps: TenantRouteDeps): voi
       c,
       deps,
       ctx,
+      'existing',
       input,
       async (tx, writeCtx) => ({
         status: 200,
@@ -376,6 +380,7 @@ function registerWrites(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
       c,
       deps,
       ctx,
+      'mayInitialize',
       input,
       async (tx, writeCtx) => ({
         status: 201,
@@ -393,6 +398,7 @@ function registerWrites(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
       c,
       deps,
       ctx,
+      'mayInitialize',
       input,
       async (tx, writeCtx) => ({
         status: 200,
@@ -509,6 +515,7 @@ async function importOrgRows(c: Context<TenantEnv>, deps: TenantRouteDeps, ctx: 
     c,
     deps,
     ctx,
+    'mayInitialize',
     input,
     async (tx, writeCtx) => ({
       status: 200,
@@ -539,6 +546,7 @@ async function write(
   c: Context<TenantEnv>,
   deps: TenantRouteDeps,
   ctx: OrgWriteContext,
+  setup: 'existing' | 'mayInitialize',
   input: unknown,
   execute: (tx: Tx, ctx: OrgWriteContext) => Promise<Awaited<ReturnType<typeof runCommand>>>,
   trim = true,
@@ -568,6 +576,7 @@ async function write(
     } else if (typeof value.id === 'string') await authorizeOrgResult(tx, ctx, scope, value.id, status === 201);
   };
   const result = await runCommand(deps.db, ctx, {
+    tenantInitGate: setup === 'mayInitialize',
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, input },
     execute: async (tx, commandId) => {
@@ -700,6 +709,7 @@ function registerUpdate(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
       c,
       deps,
       ctx,
+      'existing',
       input,
       async (tx, writeCtx) => {
         // DEC-129：级联停用的每个下级都须在操作人当前数据范围内；范围外按不存在处理，不列名称。
