@@ -13,6 +13,8 @@ export const labels = {
 } as const;
 
 export const text = {
+  parent: '上级组织',
+  createOrg: { 'editor.sub': '新建下级组织', 'editor.peer': '新建同级组织', 'editor.create': '新建组织' },
   title: '一体化组织调整审批',
   application: '组织调整申请',
   edit: '修改申请',
@@ -30,6 +32,8 @@ export const text = {
   from: '生效日期起',
   to: '生效日期止',
   preview: '调整预览',
+  reloadPreview: '重读预览',
+  unverifiableDate: '原单生效日无权查看，无法核对',
   tree: '树状图',
   chart: '架构图',
   chartAlt: '组织调整架构图',

@@ -576,8 +576,8 @@ export const DIGESTS: Digests = {
     tickHandoverItem: '4e308a4a5be9',
   },
   'apps/api/src/modules/employment/exit-import-download.ts': {
-    exitImportErrorFile: '9e5ac9cd294a',
-    exitImportSourceFile: 'c6696c5640f7',
+    exitImportErrorFile: '725eae1642b3',
+    exitImportSourceFile: '5c12242f8e0b',
   },
   'apps/api/src/modules/employment/exit-import-file.ts': {
     appendProvinceHeaders: 'bf3bdf387d01',
@@ -587,7 +587,7 @@ export const DIGESTS: Digests = {
     viewableColumns: '825673313560',
   },
   'apps/api/src/modules/employment/exit-import-history.ts': {
-    listExitImportHistory: 'd38f7ddc938a',
+    listExitImportHistory: 'dd4df9ace6b2',
   },
   'apps/api/src/modules/employment/exit-import.ts': {
     requireExitImportAccess: '0616befec7c1',
@@ -3109,7 +3109,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'e6b97d5ea60d',
   'apps/api/src/modules/employment/exit-handover.ts#isHandoverParticipant': '9b0335d7116c',
   'apps/api/src/modules/employment/exit-handover.ts#tickHandoverItem': '37afb6be75dd',
-  'apps/api/src/modules/employment/exit-import-download.ts#exitImportErrorFile': '6b431a6f051e',
+  'apps/api/src/modules/employment/exit-import-download.ts#exitImportErrorFile': '5dc6324c776c',
   'apps/api/src/modules/employment/exit-import-download.ts#exitImportSourceFile': '67d0becc80c8',
   'apps/api/src/modules/employment/exit-import-file.ts#appendProvinceHeaders': '135327edc531',
   'apps/api/src/modules/employment/exit-import-file.ts#errorCell': '7f5f1b53109e',
