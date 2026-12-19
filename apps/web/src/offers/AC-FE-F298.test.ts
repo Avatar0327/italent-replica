@@ -903,6 +903,93 @@ describe('AC-FE-F650a Offer 写表单', () => {
       await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
       expect(writes()).toHaveLength(2);
     });
+    // F-736：部门核验按命令缓存读取结果，同一命令重复核验不重读；重选部门、换新命令必须重读。
+    const orgReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/organizations'));
+    async function failedWith(more: object[] = []) {
+      author();
+      departments = [...more, ...departments];
+      await render();
+      await openCreate('新建实习生');
+      await fillAll('intern');
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'));
+      await save('POST', '0', bodyOf('intern'));
+      vi.mocked(fetch).mockResolvedValueOnce(summary(null, 0, { ...failed400, revision: null, commandType: CREATE }));
+      await click('查询结果');
+      return orgReads().length;
+    }
+    it('F-736 同一命令内多次核验只读一次部门，重选部门后重读', async () => {
+      const base = await failedWith([{ id: 'd0000000-0000-4000-8000-000000000736', name: '合成部门乙' }]);
+      await fill('name', '');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 1));
+      // 清空后选回原部门、改选乙再改回原部门：每次重选都重读。
+      const item = document.querySelector('.form-overlay label[for="departmentId"]')!.closest('.ant-form-item')!;
+      const clear = new MouseEvent('mousedown', { bubbles: true });
+      await act(async () => item.querySelector('.ant-select-clear')!.dispatchEvent(clear));
+      expect(item.querySelector('.ant-select-selection-item')).toBeNull();
+      await pick('departmentId', '合成部门');
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 2));
+      await pick('departmentId', '合成部门乙');
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 3));
+      await pick('departmentId', '合成部门');
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 4));
+      await fill('name', '合成改名');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      expect(orgReads()).toHaveLength(base + 4);
+      expect(JSON.parse(String(writes()[1]![1]!.body))).toMatchObject({ name: '合成改名', departmentId });
+    });
+    it('F-736 连续纠错：每条新命令各重读一次部门，不借上一命令的读取结果', async () => {
+      const base = await failedWith();
+      const original = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url, init) =>
+        init?.body ? problem(400, 'VALIDATION_FAILED') : original(url, init),
+      );
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      expect(orgReads()).toHaveLength(base + 1);
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(3));
+      expect(orgReads()).toHaveLength(base + 2);
+    });
+    // r1 P2-1：再次点选当前已选部门（值不变、无 onChange）也算重选，作废缓存，保存时重读。
+    async function reselect() {
+      const item = document.querySelector('.form-overlay label[for="departmentId"]')!.closest('.ant-form-item')!;
+      await act(async () =>
+        item.querySelector('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+      );
+      const current = document.querySelector<HTMLElement>('.ant-select-item-option-selected')!;
+      expect(current.textContent).toBe('合成部门');
+      await act(async () => current.click());
+    }
+    const gone = 'd0000000-0000-4000-8000-000000000737';
+    it('F-736 r1 部门有效→失效后再点选当前部门：保存重读，提示失效，不发 POST', async () => {
+      const base = await failedWith();
+      await fill('name', '');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(orgReads()).toHaveLength(base + 1));
+      departments = [{ id: gone, name: '合成部门乙' }];
+      await reselect();
+      await fill('name', '合成改名');
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
+      expect(orgReads()).toHaveLength(base + 2);
+      expect(writes()).toHaveLength(1);
+    });
+    it('F-736 r1 部门失效→恢复有效后再点选当前部门：保存重读，按原部门提交', async () => {
+      const base = await failedWith();
+      const valid = departments;
+      departments = [{ id: gone, name: '合成部门乙' }];
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(allText()).toContain(offerForm.departmentGone));
+      expect(orgReads()).toHaveLength(base + 1);
+      departments = valid;
+      await reselect();
+      await act(async () => primary().click());
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      expect(orgReads()).toHaveLength(base + 2);
+      expect(JSON.parse(String(writes()[1]![1]!.body))).toMatchObject({ name, departmentId });
+    });
     it('新建回查挂起时关闭，再编辑另一单：原新建回查确认 403 不清编辑草稿', async () => {
       author();
       await render();
