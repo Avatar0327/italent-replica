@@ -13,6 +13,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { employmentBusinessObjects, employmentEmployees } from './employment.js';
@@ -21,6 +22,7 @@ import { tenantMemberships, tenants } from './tenancy.js';
 const utc = (name: string) => timestamp(name, { withTimezone: true });
 const count = (name: string) => integer(name).notNull().default(0);
 
+// F-645 §9.1：复用批次以保留既有外键与 RLS，历史表名不变，离职明细仍用原表。
 export const exitImportBatches = pgTable(
   'exit_import_batches',
   {
@@ -33,6 +35,15 @@ export const exitImportBatches = pgTable(
     commandId: text('command_id').notNull(),
     submittedBy: uuid('submitted_by').notNull(),
     fileName: text('file_name').notNull(),
+    kind: text('kind').notNull().default('exit'),
+    resumeOf: uuid('resume_of'),
+    fileHash: text('file_hash'),
+    sheetManifest: jsonb('sheet_manifest').$type<{ sheet: string; chunks: number; rows: number }[]>(),
+    precheckExpiresAt: utc('precheck_expires_at'),
+    conflictCount: count('conflict_count'),
+    skippedCount: count('skipped_count'),
+    overwrittenCount: count('overwritten_count'),
+    stoppedAtStage: text('stopped_at_stage'),
     status: text('status').notNull().default('queued'),
     total: integer('total').notNull(),
     createdCount: count('created_count'),
@@ -63,15 +74,39 @@ export const exitImportBatches = pgTable(
       .where(sql`${t.purgedAt} IS NULL`),
     // 导入历史本人列表（设计 §8.4）
     index('exit_import_batches_own_list').on(t.tenantId, t.submittedBy, sql`${t.createdAt} DESC`, sql`${t.id} DESC`),
-    check('exit_import_batches_status', sql`${t.status} IN ('queued','running','completed','failed')`),
-    check('exit_import_batches_total', sql`${t.total} BETWEEN 1 AND 1000`),
+    foreignKey({
+      name: 'exit_import_batches_resume_fk',
+      columns: [t.tenantId, t.resumeOf],
+      foreignColumns: [t.tenantId, t.id],
+    }),
+    uniqueIndex('exit_import_batches_active_tenant')
+      .on(t.tenantId)
+      .where(sql`${t.kind} = 'tenant' AND ${t.status} IN ('uploading','prechecking','prechecked','queued','running')`),
+    check('exit_import_batches_kind', sql`${t.kind} IN ('exit','onboard','assignment','tenant')`),
+    check(
+      'exit_import_batches_status',
+      sql`${t.status} IN ('uploading','prechecking','prechecked','queued','running',
+        'completed','failed','stopped','expired')`,
+    ),
+    check(
+      'exit_import_batches_total',
+      sql`${t.total} BETWEEN CASE WHEN ${t.status} IN ('uploading','expired') THEN 0 ELSE 1 END
+        AND CASE WHEN ${t.kind} = 'tenant' THEN 20000 ELSE 1000 END`,
+    ),
+    check(
+      'exit_import_batches_import_counts',
+      sql`${t.conflictCount} >= 0 AND ${t.skippedCount} >= 0 AND ${t.overwrittenCount} >= 0`,
+    ),
     check(
       'exit_import_batches_counts',
       sql`${t.createdCount} >= 0 AND ${t.errorRowCount} >= 0 AND ${t.errorCount} >= 0 AND ${t.attempts} >= 0
         AND ${t.errorRowCount} <= ${t.total} AND ${t.errorCount} >= ${t.errorRowCount}`,
     ),
     check('exit_import_batches_file_name', sql`char_length(${t.fileName}) BETWEEN 1 AND 255`),
-    check('exit_import_batches_expires', sql`${t.expiresAt} IS NULL OR ${t.status} IN ('completed','failed')`),
+    check(
+      'exit_import_batches_expires',
+      sql`${t.expiresAt} IS NULL OR ${t.status} IN ('completed','failed','stopped','expired')`,
+    ),
   ],
 );
 
