@@ -1,5 +1,5 @@
 {
-  "id": "275a0b07-7af4-4f81-b9fa-7eb317ec4891",
+  "id": "47aad7d1-4228-4c4d-b4bd-692f7ca6e2df",
   "prevId": "c486b045-77ca-47b4-a0b4-28adea3e1248",
   "version": "7",
   "dialect": "postgresql",
@@ -2404,127 +2404,6 @@
         "permission_profiles_source_valid": {
           "name": "permission_profiles_source_valid",
           "value": "\"permission_profiles\".\"source\" IN ('standard', 'custom')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.org_charge_spans": {
-      "name": "org_charge_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version_id": {
-          "name": "version_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "org_id": {
-          "name": "org_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "person_in_charge_id": {
-          "name": "person_in_charge_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "org_charge_spans_person": {
-          "name": "org_charge_spans_person",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "person_in_charge_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "org_charge_spans_tenant_id_tenants_id_fk": {
-          "name": "org_charge_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "org_charge_spans_version_fk": {
-          "name": "org_charge_spans_version_fk",
-          "tableFrom": "org_charge_spans",
-          "tableTo": "org_versions",
-          "columnsFrom": [
-            "tenant_id",
-            "org_id",
-            "version_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "org_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "org_charge_spans_tenant_id_version_id_pk": {
-          "name": "org_charge_spans_tenant_id_version_id_pk",
-          "columns": [
-            "tenant_id",
-            "version_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "org_charge_spans_dates": {
-          "name": "org_charge_spans_dates",
-          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -11410,119 +11289,6 @@
         "employment_field_origins_kind_check": {
           "name": "employment_field_origins_kind_check",
           "value": "\"employment_field_origins\".\"origin_kind\" IN ('inherit','deferred','resolved','none','copy','employee-input','hr-input',\n        'system-input','approval-edit','hr-record','forward-update','derive','derive-edit','sequence-sync',\n        'status-propagate','retain','fallback','restore')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.employment_manager_spans": {
-      "name": "employment_manager_spans",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "record_id": {
-          "name": "record_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "direct_manager_id": {
-          "name": "direct_manager_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_date": {
-          "name": "start_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "until_date": {
-          "name": "until_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "employment_manager_spans_manager": {
-          "name": "employment_manager_spans_manager",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direct_manager_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "until_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "employment_manager_spans_tenant_id_tenants_id_fk": {
-          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "employment_manager_spans_timeline_fk": {
-          "name": "employment_manager_spans_timeline_fk",
-          "tableFrom": "employment_manager_spans",
-          "tableTo": "employment_timeline",
-          "columnsFrom": [
-            "tenant_id",
-            "record_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "record_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "employment_manager_spans_tenant_id_record_id_pk": {
-          "name": "employment_manager_spans_tenant_id_record_id_pk",
-          "columns": [
-            "tenant_id",
-            "record_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "employment_manager_spans_dates": {
-          "name": "employment_manager_spans_dates",
-          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
         }
       },
       "isRLSEnabled": false
@@ -60609,64 +60375,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'exit'"
-        },
-        "resume_of": {
-          "name": "resume_of",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "file_hash": {
-          "name": "file_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sheet_manifest": {
-          "name": "sheet_manifest",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "precheck_expires_at": {
-          "name": "precheck_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "conflict_count": {
-          "name": "conflict_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "skipped_count": {
-          "name": "skipped_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "overwritten_count": {
-          "name": "overwritten_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "stopped_at_stage": {
-          "name": "stopped_at_stage",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -60841,22 +60549,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "exit_import_batches_active_tenant": {
-          "name": "exit_import_batches_active_tenant",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"exit_import_batches\".\"kind\" = 'tenant' AND \"exit_import_batches\".\"status\" IN ('uploading','prechecking','prechecked','queued','running')",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -60887,21 +60579,6 @@
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
-        },
-        "exit_import_batches_resume_fk": {
-          "name": "exit_import_batches_resume_fk",
-          "tableFrom": "exit_import_batches",
-          "tableTo": "exit_import_batches",
-          "columnsFrom": [
-            "tenant_id",
-            "resume_of"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -60916,21 +60593,13 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "exit_import_batches_kind": {
-          "name": "exit_import_batches_kind",
-          "value": "\"exit_import_batches\".\"kind\" IN ('exit','onboard','assignment','tenant')"
-        },
         "exit_import_batches_status": {
           "name": "exit_import_batches_status",
-          "value": "\"exit_import_batches\".\"status\" IN ('uploading','prechecking','prechecked','queued','running',\n        'completed','failed','stopped','expired')"
+          "value": "\"exit_import_batches\".\"status\" IN ('queued','running','completed','failed')"
         },
         "exit_import_batches_total": {
           "name": "exit_import_batches_total",
-          "value": "\"exit_import_batches\".\"total\" BETWEEN CASE WHEN \"exit_import_batches\".\"status\" IN ('uploading','expired') THEN 0 ELSE 1 END\n        AND CASE WHEN \"exit_import_batches\".\"kind\" = 'tenant' THEN 20000 ELSE 1000 END"
-        },
-        "exit_import_batches_import_counts": {
-          "name": "exit_import_batches_import_counts",
-          "value": "\"exit_import_batches\".\"conflict_count\" >= 0 AND \"exit_import_batches\".\"skipped_count\" >= 0 AND \"exit_import_batches\".\"overwritten_count\" >= 0"
+          "value": "\"exit_import_batches\".\"total\" BETWEEN 1 AND 1000"
         },
         "exit_import_batches_counts": {
           "name": "exit_import_batches_counts",
@@ -60942,7 +60611,7 @@
         },
         "exit_import_batches_expires": {
           "name": "exit_import_batches_expires",
-          "value": "\"exit_import_batches\".\"expires_at\" IS NULL OR \"exit_import_batches\".\"status\" IN ('completed','failed','stopped','expired')"
+          "value": "\"exit_import_batches\".\"expires_at\" IS NULL OR \"exit_import_batches\".\"status\" IN ('completed','failed')"
         }
       },
       "isRLSEnabled": false
@@ -61277,440 +60946,6 @@
         "exit_import_rows_refs": {
           "name": "exit_import_rows_refs",
           "value": "(\"exit_import_rows\".\"status\" IN ('succeeded','created_with_error')) = (\"exit_import_rows\".\"employee_id\" IS NOT NULL)\n        AND (\"exit_import_rows\".\"employee_id\" IS NOT NULL) = (\"exit_import_rows\".\"exit_business_id\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.import_audit_links": {
-      "name": "import_audit_links",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_id": {
-          "name": "batch_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sheet": {
-          "name": "sheet",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "row_no": {
-          "name": "row_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "seq": {
-          "name": "seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "audit_event_id": {
-          "name": "audit_event_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "target_type": {
-          "name": "target_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "target_id": {
-          "name": "target_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "import_audit_links_batch_fk": {
-          "name": "import_audit_links_batch_fk",
-          "tableFrom": "import_audit_links",
-          "tableTo": "exit_import_batches",
-          "columnsFrom": [
-            "tenant_id",
-            "batch_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "import_audit_links_tenant_id_batch_id_sheet_row_no_seq_pk": {
-          "name": "import_audit_links_tenant_id_batch_id_sheet_row_no_seq_pk",
-          "columns": [
-            "tenant_id",
-            "batch_id",
-            "sheet",
-            "row_no",
-            "seq"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "import_audit_links_row_no": {
-          "name": "import_audit_links_row_no",
-          "value": "\"import_audit_links\".\"row_no\" >= 1"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.import_row_results": {
-      "name": "import_row_results",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_id": {
-          "name": "batch_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sheet": {
-          "name": "sheet",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "row_no": {
-          "name": "row_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_code": {
-          "name": "source_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "row_hash": {
-          "name": "row_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "resolved_refs_hash": {
-          "name": "resolved_refs_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "stage": {
-          "name": "stage",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "block_no": {
-          "name": "block_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "conflict_kind": {
-          "name": "conflict_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decision": {
-          "name": "decision",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_by": {
-          "name": "decided_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_id": {
-          "name": "target_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_revision": {
-          "name": "target_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_fingerprint": {
-          "name": "target_fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "unit_key": {
-          "name": "unit_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "rollback_cause": {
-          "name": "rollback_cause",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "gate_class": {
-          "name": "gate_class",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "gate_source": {
-          "name": "gate_source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "cause_row_no": {
-          "name": "cause_row_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "errors": {
-          "name": "errors",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        }
-      },
-      "indexes": {
-        "import_row_results_status_idx": {
-          "name": "import_row_results_status_idx",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "batch_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "import_row_results_target_idx": {
-          "name": "import_row_results_target_idx",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "target_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "import_row_results_batch_fk": {
-          "name": "import_row_results_batch_fk",
-          "tableFrom": "import_row_results",
-          "tableTo": "exit_import_batches",
-          "columnsFrom": [
-            "tenant_id",
-            "batch_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "import_row_results_tenant_id_batch_id_sheet_row_no_pk": {
-          "name": "import_row_results_tenant_id_batch_id_sheet_row_no_pk",
-          "columns": [
-            "tenant_id",
-            "batch_id",
-            "sheet",
-            "row_no"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "import_row_results_row_no": {
-          "name": "import_row_results_row_no",
-          "value": "\"import_row_results\".\"row_no\" >= 1 AND \"import_row_results\".\"cause_row_no\" >= 1"
-        },
-        "import_row_results_status": {
-          "name": "import_row_results_status",
-          "value": "\"import_row_results\".\"status\" IN ('pending','succeeded','overwritten','skipped','already_done','failed',\n        'not_executed','succeeded_with_warning')"
-        },
-        "import_row_results_decision": {
-          "name": "import_row_results_decision",
-          "value": "\"import_row_results\".\"decision\" IS NULL OR (\"import_row_results\".\"conflict_kind\" IS NOT NULL AND \"import_row_results\".\"decision\" IN ('skip','overwrite'))"
-        },
-        "import_row_results_rollback": {
-          "name": "import_row_results_rollback",
-          "value": "\"import_row_results\".\"rollback_cause\" IN ('DATA','SYSTEM')"
-        },
-        "import_row_results_gate_class": {
-          "name": "import_row_results_gate_class",
-          "value": "\"import_row_results\".\"gate_class\" IN ('transfer','regularization')"
-        },
-        "import_row_results_gate_source": {
-          "name": "import_row_results_gate_source",
-          "value": "\"import_row_results\".\"gate_source\" IN ('transfer_request','regularization_request',\n        'probation_assessment','regularization_assessment')"
-        },
-        "import_row_results_errors": {
-          "name": "import_row_results_errors",
-          "value": "jsonb_typeof(\"import_row_results\".\"errors\") = 'array'"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.import_sheet_chunks": {
-      "name": "import_sheet_chunks",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_id": {
-          "name": "batch_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sheet": {
-          "name": "sheet",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "chunk_no": {
-          "name": "chunk_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "rows": {
-          "name": "rows",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "row_count": {
-          "name": "row_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "import_sheet_chunks_batch_fk": {
-          "name": "import_sheet_chunks_batch_fk",
-          "tableFrom": "import_sheet_chunks",
-          "tableTo": "exit_import_batches",
-          "columnsFrom": [
-            "tenant_id",
-            "batch_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "import_sheet_chunks_tenant_id_batch_id_sheet_chunk_no_pk": {
-          "name": "import_sheet_chunks_tenant_id_batch_id_sheet_chunk_no_pk",
-          "columns": [
-            "tenant_id",
-            "batch_id",
-            "sheet",
-            "chunk_no"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "import_sheet_chunks_number": {
-          "name": "import_sheet_chunks_number",
-          "value": "\"import_sheet_chunks\".\"chunk_no\" >= 1 AND \"import_sheet_chunks\".\"row_count\" >= 1"
-        },
-        "import_sheet_chunks_length": {
-          "name": "import_sheet_chunks_length",
-          "value": "\"import_sheet_chunks\".\"rows\" IS NULL OR jsonb_array_length(\"import_sheet_chunks\".\"rows\") = \"import_sheet_chunks\".\"row_count\""
         }
       },
       "isRLSEnabled": false
@@ -82249,6 +81484,294 @@
       },
       "isRLSEnabled": false
     },
+    "public.org_charge_spans": {
+      "name": "org_charge_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version_id": {
+          "name": "version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "person_in_charge_id": {
+          "name": "person_in_charge_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "org_charge_spans_person": {
+          "name": "org_charge_spans_person",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "person_in_charge_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "org_charge_spans_tenant_id_tenants_id_fk": {
+          "name": "org_charge_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "org_charge_spans_version_fk": {
+          "name": "org_charge_spans_version_fk",
+          "tableFrom": "org_charge_spans",
+          "tableTo": "org_versions",
+          "columnsFrom": [
+            "tenant_id",
+            "org_id",
+            "version_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "org_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "org_charge_spans_tenant_id_version_id_pk": {
+          "name": "org_charge_spans_tenant_id_version_id_pk",
+          "columns": [
+            "tenant_id",
+            "version_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "org_charge_spans_dates": {
+          "name": "org_charge_spans_dates",
+          "value": "\"org_charge_spans\".\"until_date\" > \"org_charge_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.employment_manager_spans": {
+      "name": "employment_manager_spans",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "record_id": {
+          "name": "record_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direct_manager_id": {
+          "name": "direct_manager_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "employment_manager_spans_manager": {
+          "name": "employment_manager_spans_manager",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "direct_manager_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "until_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "employment_manager_spans_tenant_id_tenants_id_fk": {
+          "name": "employment_manager_spans_tenant_id_tenants_id_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "employment_manager_spans_timeline_fk": {
+          "name": "employment_manager_spans_timeline_fk",
+          "tableFrom": "employment_manager_spans",
+          "tableTo": "employment_timeline",
+          "columnsFrom": [
+            "tenant_id",
+            "record_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "record_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "employment_manager_spans_tenant_id_record_id_pk": {
+          "name": "employment_manager_spans_tenant_id_record_id_pk",
+          "columns": [
+            "tenant_id",
+            "record_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "employment_manager_spans_dates": {
+          "name": "employment_manager_spans_dates",
+          "value": "\"employment_manager_spans\".\"until_date\" > \"employment_manager_spans\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "f648_relation.objects": {
+      "name": "objects",
+      "schema": "f648_relation",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_id": {
+          "name": "object_id",
+          "type": "oid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_mask": {
+          "name": "slot_mask",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "objects_tenant_id_tenants_id_fk": {
+          "name": "objects_tenant_id_tenants_id_fk",
+          "tableFrom": "objects",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "objects_tenant_id_object_id_pk": {
+          "name": "objects_tenant_id_object_id_pk",
+          "columns": [
+            "tenant_id",
+            "object_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "f648_relation.blocks": {
       "name": "blocks",
       "schema": "f648_relation",
@@ -82316,60 +81839,6 @@
           "value": "\"f648_relation\".\"blocks\".\"incoming\" >= 0"
         }
       },
-      "isRLSEnabled": false
-    },
-    "f648_relation.objects": {
-      "name": "objects",
-      "schema": "f648_relation",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "object_id": {
-          "name": "object_id",
-          "type": "oid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "slot_mask": {
-          "name": "slot_mask",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "objects_tenant_id_tenants_id_fk": {
-          "name": "objects_tenant_id_tenants_id_fk",
-          "tableFrom": "objects",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "objects_tenant_id_object_id_pk": {
-          "name": "objects_tenant_id_object_id_pk",
-          "columns": [
-            "tenant_id",
-            "object_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "f648_relation.pending": {

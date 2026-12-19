@@ -224,7 +224,7 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
   // 本步事务回调跑完（执行器已返回）即记下 step.before：此后再抛错只可能来自提交，结果未知（F-409）。
   const step: { before?: string; busy?: boolean } = {};
   try {
-    return await fenced(run.db, run.lease, async (tx) => {
+    const execute = async (tx: Tx) => {
       const states = await groupStates(tx, run, group);
       const settled = settledResult(states, group);
       if (settled !== null) return settled === 1 ? ('done' as const) : ('failed' as const);
@@ -251,7 +251,8 @@ async function attempt(run: Run, group: ExecutionGroup, executor: GroupExecutor)
       step.before = progressMark(states);
       step.busy = result === 'busy';
       return result;
-    });
+    };
+    return await fenced(run.db, run.lease, execute, group.lead.adjustType === 1);
   } catch (error) {
     if (error instanceof FencingLost) throw error;
     // 遇忙时执行器没写过任何进度：提交回执丢失与否结果都是“本刻让出”，不能交给 confirmStep（进度没变会被判回滚而计次）
