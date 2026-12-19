@@ -9,7 +9,12 @@ import { sameValue, type Values } from '../foundation/forms/values.js';
 import { store } from './commands.js';
 import { collection, orgBody, orgReceipt, type Entry, detailPath, type Detail, type PreviewNode } from './model.js';
 
-export function useOrgCreate(row: Detail, refresh: () => void, preview: { refresh(): void; loading: boolean }) {
+interface PreviewRefresh {
+  refresh(): void;
+  loading: boolean;
+}
+
+export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
   const api = useApiClient();
   const path = detailPath(row.id);
   const url = path + '/org-items';
@@ -78,7 +83,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: { refres
   const error = command.state?.error;
   // 409 等范围树重读结束，再由内核状态区展示冲突并允许核对。
   const waiting = preview.loading && error instanceof ApiError && error.status === 409;
-  const form = { ...command, reload, queryResult, state: waiting ? undefined : withDateDiff(command.state) };
+  const state = waiting ? undefined : withDateDiff(command.state, dateVisible);
+  const form = { ...command, reload, queryResult, state };
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -90,10 +96,15 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: { refres
 }
 
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
-function withDateDiff(state?: Submission) {
-  const before = state?.baseline.effectiveDate;
-  const latest = state?.latest?.values.effectiveDate;
-  if (state?.status !== 'conflict' || !before || !latest || sameValue(before, latest)) return state;
+function withDateDiff(state: Submission | undefined, dateVisible: boolean) {
+  if (state?.status !== 'conflict' || !state.latest) return state;
+  if (!dateVisible) {
+    const hidden = { field: 'unverifiableDate', before: undefined, latest: undefined, mine: undefined };
+    return { ...state, differences: [...(state.differences ?? []), hidden] };
+  }
+  const before = state.baseline.effectiveDate;
+  const latest = state.latest.values.effectiveDate;
+  if (!before || !latest || sameValue(before, latest)) return state;
   const date = { field: 'effectiveDate', before, latest, mine: undefined };
   return { ...state, differences: [...(state.differences ?? []), date] };
 }

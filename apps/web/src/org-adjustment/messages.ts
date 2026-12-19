@@ -33,6 +33,7 @@ export const text = {
   to: '生效日期止',
   preview: '调整预览',
   reloadPreview: '重读预览',
+  unverifiableDate: '原单生效日无权查看，无法核对',
   tree: '树状图',
   chart: '架构图',
   chartAlt: '组织调整架构图',

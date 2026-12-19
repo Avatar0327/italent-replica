@@ -80,15 +80,16 @@ interface Props {
 export function CreateActions({ row, roots, selected, refresh, preview }: Props) {
   const nodes = choices(roots);
   const [entry, open] = useState<Entry>();
-  const { form, save, notice } = useOrgCreate(row, refresh, preview);
   const { field, allowed, dateVisible } = useCreateAccess();
+  const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const pick = entry === 'editor.create';
   const fields = createFields(nodes, pick, field);
-  if (form.status === 'conflict' && form.state?.differences?.some((d) => d.field === 'effectiveDate'))
+  const date = form.state?.differences?.find((d) => d.field === 'effectiveDate' || d.field === 'unverifiableDate');
+  if (form.status === 'conflict' && date)
     fields.push({
-      name: 'effectiveDate',
-      label: labels.effectiveDate,
-      access: { visible: dateVisible, editable: false },
+      name: date.field,
+      label: date.field === 'unverifiableDate' ? text.unverifiableDate : labels.effectiveDate,
+      access: { visible: date.field === 'unverifiableDate' || dateVisible, editable: false },
       control: null,
     });
   const find = (key: unknown) => nodes.find((n) => n.key === key);

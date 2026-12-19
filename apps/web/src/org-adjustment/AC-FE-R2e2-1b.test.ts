@@ -346,3 +346,31 @@ it('保存收到错单号 201 保持结果未知，三个入口锁定且不重�
   await click('查询结果');
   expect(writes).toHaveLength(1);
 });
+
+it('无日期查看权时原单生效日被改，409 后提示无法核对，确认后草稿仍可编辑', async () => {
+  deny.add('effectiveDate');
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url !== detail && url !== detail + '/preview') return response;
+    const record = await response.json();
+    record.effectiveDate = revision === 1 ? '2026-12-21' : '2026-12-23';
+    if (deny.has('effectiveDate')) delete record.effectiveDate;
+    return Response.json(record);
+  });
+  await open();
+  await start();
+  status = 409;
+  await click('保存');
+  const modal = button('保存')!.closest('[role="dialog"]')!;
+  expect(modal.querySelector('tbody')?.textContent).toContain('原单生效日无权查看，无法核对');
+  expect(modal.textContent).not.toContain('字段值无变化');
+  expect(modal.textContent).not.toMatch(/2026-12-(21|23)/);
+  expect(button('保存')?.disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  expect(writes).toHaveLength(1);
+  expect(inputValue('组织名称')).toBe('新建部门');
+  await change('编码', 'NEW');
+  expect(inputValue('编码')).toBe('NEW');
+  expect(button('保存')?.disabled).toBe(false);
+});
