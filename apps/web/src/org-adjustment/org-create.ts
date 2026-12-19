@@ -3,8 +3,9 @@ import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
 import { slotKey } from '../foundation/forms/slot.js';
+import type { Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
-import type { Values } from '../foundation/forms/values.js';
+import { sameValue, type Values } from '../foundation/forms/values.js';
 import { store } from './commands.js';
 import { collection, orgBody, orgReceipt, type Entry, detailPath, type Detail, type PreviewNode } from './model.js';
 
@@ -77,7 +78,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: { refres
   const error = command.state?.error;
   // 409 等范围树重读结束，再由内核状态区展示冲突并允许核对。
   const waiting = preview.loading && error instanceof ApiError && error.status === 409;
-  const form = { ...command, reload, queryResult, state: waiting ? undefined : command.state };
+  const form = { ...command, reload, queryResult, state: waiting ? undefined : withDateDiff(command.state) };
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -86,4 +87,13 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: { refres
       ? error.serverMessage
       : undefined;
   return { form, save, notice: waiting ? undefined : notice };
+}
+
+// 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
+function withDateDiff(state?: Submission) {
+  const before = state?.baseline.effectiveDate;
+  const latest = state?.latest?.values.effectiveDate;
+  if (state?.status !== 'conflict' || !before || !latest || sameValue(before, latest)) return state;
+  const date = { field: 'effectiveDate', before, latest, mine: undefined };
+  return { ...state, differences: [...(state.differences ?? []), date] };
 }

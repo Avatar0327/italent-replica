@@ -32,6 +32,7 @@ export const text = {
   from: '生效日期起',
   to: '生效日期止',
   preview: '调整预览',
+  reloadPreview: '重读预览',
   tree: '树状图',
   chart: '架构图',
   chartAlt: '组织调整架构图',

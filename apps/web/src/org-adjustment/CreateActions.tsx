@@ -5,7 +5,7 @@ import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { orgObject } from '../org/page-model.js';
-import { text } from './messages.js';
+import { labels, text } from './messages.js';
 import { display, type Entry, type Detail, type PreviewNode } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
@@ -34,7 +34,7 @@ function useCreateAccess() {
       field('parentOrgId').editable
     );
   };
-  return { field, allowed };
+  return { field, allowed, dateVisible: main.field('effectiveDate').visible };
 }
 
 function createFields(nodes: PreviewNode[], pick: boolean, field: ReturnType<typeof useCreateAccess>['field']) {
@@ -75,15 +75,22 @@ interface Props {
   roots: PreviewNode[];
   selected?: string;
   refresh(): void;
-  preview: { refresh(): void; loading: boolean };
+  preview: { refresh(): void; loading: boolean; error?: unknown };
 }
 export function CreateActions({ row, roots, selected, refresh, preview }: Props) {
   const nodes = choices(roots);
   const [entry, open] = useState<Entry>();
   const { form, save, notice } = useOrgCreate(row, refresh, preview);
-  const { field, allowed } = useCreateAccess();
+  const { field, allowed, dateVisible } = useCreateAccess();
   const pick = entry === 'editor.create';
   const fields = createFields(nodes, pick, field);
+  if (form.status === 'conflict' && form.state?.differences?.some((d) => d.field === 'effectiveDate'))
+    fields.push({
+      name: 'effectiveDate',
+      label: labels.effectiveDate,
+      access: { visible: dateVisible, editable: false },
+      control: null,
+    });
   const find = (key: unknown) => nodes.find((n) => n.key === key);
   const close = () => {
     form.clear();
@@ -116,6 +123,10 @@ export function CreateActions({ row, roots, selected, refresh, preview }: Props)
           titleExtra={pick ? undefined : find(selected)?.name}
           groups={[{ title: '', fields }]}
           notice={notice}
+          footerExtra={
+            form.status === 'rejected' &&
+            !!preview.error && <Button onClick={preview.refresh}>{text.reloadPreview}</Button>
+          }
           submission={{ ...form, locked: form.locked || !allowed(entry) || !(pick ? nodes.length : find(selected)) }}
           onClose={close}
           onSubmit={async (values) => {

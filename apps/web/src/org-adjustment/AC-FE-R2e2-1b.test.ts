@@ -252,3 +252,97 @@ it('409 等待预览重读才显示冲突与确认操作', async () => {
   await click('已核对差异，继续编辑');
   await click('取消');
 });
+
+const inputValue = (label: string) => document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)?.value;
+it('编码冲突后预览 503，弹窗内重读保留草稿，修改编码后保存', async () => {
+  await open();
+  await start();
+  await change('编码', 'USED');
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (response.status === 409) {
+      revision = 1;
+      return Response.json({ error: { code: 'CONFLICT', message: '编码已占用' } }, { status: 409 });
+    }
+    if (url === detail + '/preview' && reads === 2)
+      return Response.json({ error: { code: 'UNAVAILABLE', message: '预览暂不可用' } }, { status: 503 });
+    return response;
+  });
+  status = 409;
+  await click('保存');
+  const modal = button('保存')!.closest('[role="dialog"]')!;
+  expect(modal.textContent).toContain('编码已占用');
+  expect(button('保存')?.disabled).toBe(true);
+  expect(reads).toBe(2);
+  expect(modal.contains(button('重读预览')!)).toBe(true);
+  await click('重读预览');
+  expect(reads).toBe(3);
+  expect(writes).toHaveLength(1);
+  expect(inputValue('组织名称')).toBe('新建部门');
+  expect(inputValue('编码')).toBe('USED');
+  await change('编码', 'FREE');
+  status = 201;
+  await click('保存');
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ 2: '1', 3: { name: '新建部门', code: 'FREE' } });
+  expect(document.querySelector('.ant-tree')?.textContent).toContain('新建部门新增');
+});
+
+it('版本冲突在确认区显示生效日期原值和最新值，核对后草稿可编辑', async () => {
+  await open();
+  await start();
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url !== detail && url !== detail + '/preview') return response;
+    return Response.json({ ...(await response.json()), effectiveDate: '2026-12-23' });
+  });
+  status = 409;
+  await click('保存');
+  const modal = button('保存')!.closest('[role="dialog"]')!;
+  expect(modal.textContent).not.toContain('字段值无变化');
+  const cells = [...modal.querySelectorAll('tbody tr.ant-table-row td')].map((cell) => cell.textContent);
+  expect(cells.slice(0, 3)).toEqual([
+    '生效日期',
+    expect.stringContaining('2026-12-21'),
+    expect.stringContaining('2026-12-23'),
+  ]);
+  expect(inputValue('组织名称')).toBe('新建部门');
+  expect(button('保存')?.disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  expect(writes).toHaveLength(1);
+  await change('编码', 'NEW');
+  status = 201;
+  await click('保存');
+  expect(writes[1]).toEqual([
+    detail + '/org-items',
+    'POST',
+    '2',
+    { entry: 'editor.sub', adjustType: 1, parent: { orgId: 'org' }, name: '新建部门', code: 'NEW' },
+  ]);
+});
+
+it('保存收到错单号 201 保持结果未知，三个入口锁定且不重复 POST', async () => {
+  await open();
+  await start();
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (response.status !== 201) return response;
+    return Response.json({ ...(await response.json()), adjustmentId: 'other' }, { status: 201 });
+  });
+  await click('保存');
+  expect(button('保存')!.closest('[role="dialog"]')?.textContent).toContain('结果待确认');
+  expect(button('保存')?.disabled).toBe(true);
+  await click('保存');
+  await click('取消');
+  for (const label of ['新建下级组织', '新建同级组织', '新建组织']) {
+    expect(button(label)?.disabled).toBe(true);
+    await click(label);
+  }
+  expect(document.body.textContent).toContain('结果待确认');
+  expect(writes).toHaveLength(1);
+  await click('查询结果');
+  expect(writes).toHaveLength(1);
+});
