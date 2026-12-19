@@ -19,11 +19,15 @@ const HASH_BYTES = 32;
 let calls = 0;
 let inflight = 0;
 let peak = 0;
+const byTier = new Map<string, number>();
 export const kdfCallCount = () => calls;
+/** 按参数档（N/r/p）的调用次数，档数有界；验收用来区分“正确档”与“错档”。 */
+export const kdfCallsByTier = () => new Map(byTier);
 export const kdfPeakConcurrency = () => peak;
 export function resetKdfCallCount(): void {
   calls = 0;
   peak = 0;
+  byTier.clear();
 }
 
 export function serialLookup(key: Buffer, normalizedSerial: string): string {
@@ -36,6 +40,8 @@ function passwordPrehash(key: Buffer, normalizedPassword: string): Buffer {
 
 function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buffer> {
   calls += 1;
+  const tier = `${params.N}/${params.r}/${params.p}`;
+  byTier.set(tier, (byTier.get(tier) ?? 0) + 1);
   inflight += 1;
   peak = Math.max(peak, inflight);
   return new Promise<Buffer>((resolve, reject) => {
@@ -61,7 +67,7 @@ export async function hashPassword(
   return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
 }
 
-interface ParsedDigest {
+export interface ParsedDigest {
   readonly params: ScryptParams;
   readonly salt: Buffer;
   readonly hash: Buffer;
@@ -85,7 +91,7 @@ const validParams = ({ N, r, p }: ScryptParams) =>
   N < 2 ** (16 * r) &&
   128 * N * r <= MAX_MEMORY_BYTES;
 
-function parseDigest(digest: string): ParsedDigest | undefined {
+export function parseDigest(digest: string): ParsedDigest | undefined {
   const parts = digest.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return undefined;
   const params = { N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]) };
@@ -116,6 +122,11 @@ let dummy: Promise<string> | undefined;
 export function dummyDigest(params: ScryptParams = DEFAULT_SCRYPT): Promise<string> {
   dummy ??= hashPassword(randomBytes(32), randomBytes(16).toString('hex'), params);
   return dummy;
+}
+
+/** B-01 哑摘要（设计 §5.2）：合成格式合法、哈希随机的摘要，不做 KDF；校验时恰好一次 KDF 且恒为假。 */
+export function syntheticDigest(params: ScryptParams): string {
+  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(randomBytes(SALT_BYTES))}$${b64(randomBytes(HASH_BYTES))}`;
 }
 
 export interface IssuedCredential {

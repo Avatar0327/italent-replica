@@ -781,7 +781,7 @@ export const GRAPH: Graph = {
     '#registeredKeyVersion',
   ],
   'apps/api/src/modules/survey360/credential-key-registry.ts#registeredKeyVersion': ['#rowsOf'],
-  'apps/api/src/modules/survey360/credentials.ts#derive': ['#HASH_BYTES', '#calls', '#inflight', '#peak'],
+  'apps/api/src/modules/survey360/credentials.ts#derive': ['#HASH_BYTES', '#byTier', '#calls', '#inflight', '#peak'],
   'apps/api/src/modules/survey360/credentials.ts#dummyDigest': [
     'apps/api/src/modules/survey360/credential-config.ts#DEFAULT_SCRYPT',
     '#dummy',
