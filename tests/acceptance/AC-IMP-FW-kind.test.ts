@@ -3,11 +3,12 @@ import { ImportKindRegistry, type ImportKindHandler } from '../../apps/api/src/m
 import { randomUUID } from 'node:crypto';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   drainExitImports,
   purgeExpiredExitImports,
   purgeExpiredImports,
+  startExitImportScheduler,
 } from '../../apps/api/src/modules/employment/exit-import-worker.js';
 import { importWorld, type ImportWorld } from './AC-DM-30-support.js';
 
@@ -84,13 +85,14 @@ it('AC-IMP-FW 注册表拒绝未注册和重复注册，按 kind 返回处理器
   const registry = new ImportKindRegistry();
   const handler = fake('tenant', []);
   expect(() => registry.get('tenant')).toThrow();
+  expect(() => registry.register({ ...handler, kind: 'exit' })).toThrow(/exit/);
   registry.register(handler);
   expect(registry.get('tenant')).toBe(handler);
   expect(() => registry.register(handler)).toThrow();
   expect(() => registry.get('assignment')).toThrow();
 });
 
-it('F-02 离职只清自己的原始列，其他种类仅由各自处理器清块，未注册不标记', async () => {
+it('AC-IMP-FW F-02 离职只清自己的原始列，其他种类仅由各自处理器清块，未注册不标记', async () => {
   const x = await importWorld(database().db, 'fw3');
   const calls: string[] = [];
   const registry = new ImportKindRegistry();
@@ -121,4 +123,25 @@ it('F-02 离职只清自己的原始列，其他种类仅由各自处理器清�
     { kind: 'tenant', name: 'tenant', cleared: true, purged: true },
   ]);
   expect(await x.batchOf(exit)).toMatchObject({ status: 'completed' });
+
+  const nextOnboard = await enqueue(x, 'onboard');
+  const nextTenant = await enqueue(x, 'tenant');
+  await x.q(sql`UPDATE exit_import_batches SET status='completed',expires_at=now()-interval '1 day'
+    WHERE tenant_id=${x.tenantId} AND id IN (${nextOnboard},${nextTenant})`);
+  const errors: unknown[] = [];
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const scheduler = startExitImportScheduler(x.db, {
+      clock: () => new Date(),
+      onError: (error) => errors.push(error),
+      intervalMs: 1000,
+      registry,
+    });
+    vi.advanceTimersByTime(1000);
+    await scheduler.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(errors).toEqual([]);
+  expect(calls.slice(2).sort()).toEqual([`onboard/${nextOnboard}`, `tenant/${nextTenant}`]);
 });

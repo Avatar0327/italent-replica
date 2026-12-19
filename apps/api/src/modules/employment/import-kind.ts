@@ -25,6 +25,7 @@ export class ImportKindRegistry {
   private readonly handlers = new Map<string, ImportKindHandler>();
 
   register(handler: ImportKindHandler): void {
+    if (handler.kind === 'exit') throw new Error('Import kind exit is reserved for built-in purge');
     if (this.handlers.has(handler.kind)) throw new Error(`Duplicate import handler: ${handler.kind}`);
     this.handlers.set(handler.kind, handler);
   }
