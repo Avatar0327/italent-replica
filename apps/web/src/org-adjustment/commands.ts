@@ -13,7 +13,7 @@ import { createRefusalMarks, useRefusalMarks } from '../foundation/forms/refusal
 import { collection, detailPath, type Detail } from './model.js';
 
 // DEC-955 只禁调动 / 审批写入：组织调整在浏览器不支持 Web Locks 时退回无锁登记，照常保存。
-const store = createFormStore({ recovery: sharedRecovery('org-adjustment', { requireLocks: false }) });
+export const store = createFormStore({ recovery: sharedRecovery('org-adjustment', { requireLocks: false }) });
 /** F-566：与 store 同为模块级，详情、编辑弹窗、新建入口的各挂载实例共用（关闭重开详情也认得处理中的命令）。 */
 const marks = createRefusalMarks();
 /**

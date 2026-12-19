@@ -1,8 +1,10 @@
 import { Button, Col, Row, Space, Tree, type TreeDataNode } from 'antd';
+import { useState } from 'react';
+import { CreateActions } from './CreateActions.js';
 import { PageState } from '../foundation/PageState.js';
 import { RemoteContent, useRemote } from '../org/page-support.js';
 import { labels, text } from './messages.js';
-import { detailPath, previewRows, type PreviewNode } from './model.js';
+import { detailPath, previewRows, type Detail, type PreviewNode } from './model.js';
 import { NodeName } from './Preview.js';
 
 function metric(label: string, value: number | null | undefined, delta = false) {
@@ -26,9 +28,11 @@ function treeNode(node: PreviewNode): TreeDataNode {
   };
 }
 
-export function Editor({ id, back }: { id: string; back(): void }) {
-  const preview = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(`${detailPath(id)}/preview`);
+export function Editor({ row, back, refresh }: { row: Detail; back(): void; refresh(): void }) {
+  const [selected, select] = useState<string>();
+  const preview = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(`${detailPath(row.id)}/preview`);
   const data = preview.data;
+  const roots = previewRows(data?.roots ?? [], false);
   return (
     <div className="oa-detail" role="region" aria-label={text.editorTitle}>
       <div className="oa-section-heading">
@@ -43,7 +47,12 @@ export function Editor({ id, back }: { id: string; back(): void }) {
             </h3>
             <RemoteContent state={preview}>
               {data?.roots.length ? (
-                <Tree defaultExpandAll selectable={false} treeData={previewRows(data.roots, false).map(treeNode)} />
+                <Tree
+                  defaultExpandAll
+                  selectedKeys={selected ? [selected] : []}
+                  onSelect={(keys) => select(keys[0]?.toString())}
+                  treeData={roots.map(treeNode)}
+                />
               ) : (
                 <PageState kind="empty" />
               )}
@@ -53,6 +62,7 @@ export function Editor({ id, back }: { id: string; back(): void }) {
         <Col span={8}>
           <section aria-label={text.action}>
             <h3>{text.action}</h3>
+            <CreateActions row={row} roots={roots} selected={selected} refresh={refresh} preview={preview} />
           </section>
         </Col>
       </Row>
