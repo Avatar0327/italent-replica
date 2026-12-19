@@ -46,6 +46,7 @@ describe('分片：全集 / 不相交 / 确定性', () => {
   it.each([
     ['pglite', 8],
     ['pg', 5],
+    ['pg', 7],
   ] as const)('真实仓库 %s 组 %i 片：并集 = 全集、不相交、无空片', (kind, count) => {
     const recorded = loadDurations(kind);
     const pool = kind === 'pg' ? files.filter((f) => f !== RACE_FILE) : files;
@@ -314,8 +315,8 @@ describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）
 describe('工作流接线（合并队列兼容）', () => {
   const groups = [
     { job: 'check-shards', title: 'test (PGlite, Node {1}, shard {2}/8)', kind: 'pglite', count: 8 },
-    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/5)', kind: 'pg', count: 5 },
-    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/5)', kind: 'pg', count: 5 },
+    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/7)', kind: 'pg', count: 7 },
+    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/7)', kind: 'pg', count: 7 },
   ];
 
   it.each(groups)('$job：作业名格式、matrix 片数与 --of 一致', ({ job, title, kind, count }) => {
@@ -326,7 +327,8 @@ describe('工作流接线（合并队列兼容）', () => {
       ?.split(',')
       .map((n) => Number(n.trim()));
     expect(matrix).toEqual(Array.from({ length: count }, (_, i) => i + 1));
-    expect(block).toContain(`--kind ${kind} --shard \${{ matrix.shard }} --of ${count}`);
+    const pattern = new RegExp(String.raw`--kind ${kind} --shard \$\{\{ matrix\.shard \}\} --of (\d+)(?=\s|$)`);
+    expect(Number(pattern.exec(block)?.[1])).toBe(count);
     expect(block).not.toMatch(/--shard=/);
   });
 

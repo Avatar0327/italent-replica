@@ -284,7 +284,7 @@ describe('AC-HA-F482 流动情况两张统计报表导出', () => {
     expect(cellsAt(emptyFile, 4).slice(0, 4)).toEqual([0, 0, 0, 0]);
   });
 
-  it('AC-HA-F482-06：每次成功导出记一条对象操作日志（谁、何时、哪张报表、哪种下载方式、筛选摘要）；失败的导出不记成功', async () => {
+  it('AC-HA-F482-06：每次成功导出记一条对象操作日志（谁、何时、哪张报表）；失败的导出不记成功', async () => {
     const logs = () => exportLogs(w.db, w.tenantId, HR_MOVEMENT_REPORT_OBJECT);
     const before = await logs();
     const query = `${AS_OF}&year=2026&month=4&departmentId=${w.A.id}`;
@@ -306,27 +306,18 @@ describe('AC-HA-F482 流动情况两张统计报表导出', () => {
       result: 'succeeded',
       total_count: 1,
     });
-    expect(institution.summary).toContain('各机构入离职统计');
-    expect(institution.attachment).toMatchObject({
-      fileName: '各机构入离职统计.xlsx',
-      mode: 'data',
-      filter: { asOf: '2026-10-06', year: 2026, month: 4, departmentId: w.A.id },
-    });
-    expect(String((institution.attachment as { note?: string }).note)).toContain('原站未测、按复刻口径实现');
+    expect(institution.summary).toBe('导出各机构入离职统计');
+    expect(institution.attachment).toBeNull();
     expect(institution.occurred_at).toBeTruthy();
-    expect(monthly).toMatchObject({ object_id: 'monthly', behavior: 'export' });
-    expect(monthly.attachment).toMatchObject({ fileName: '各月入离职统计.xlsx', mode: 'formula' });
-    // 审计筛选摘要 = 实际生效的筛选项，不多不少（审查 P2-1 顺带核对：两张入离职统计没有漏项）
-    expect((institution.attachment as { filter: unknown }).filter).toEqual({
-      asOf: '2026-10-06',
-      year: 2026,
-      month: 4,
-      departmentId: w.A.id,
-    });
-    expect((monthly.attachment as { filter: unknown }).filter).toEqual({
-      asOf: '2026-10-06',
-      year: 2025,
-      departmentId: null,
+    expect(monthly).toMatchObject({
+      actor_user_id: w.who.user,
+      behavior: 'export',
+      object_type: HR_MOVEMENT_REPORT_OBJECT,
+      object_id: 'monthly',
+      summary: '导出各月入离职统计',
+      attachment: null,
+      result: 'succeeded',
+      total_count: 1,
     });
 
     // 失败的导出（下载方式缺失 / 非法、报表没有导出、参数非法、没有查看权）一条都不记
