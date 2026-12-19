@@ -118,15 +118,9 @@ export function dummyDigest(params: ScryptParams = DEFAULT_SCRYPT): Promise<stri
   return dummy;
 }
 
-/** 按参数档缓存的哑摘要工厂（B-01 设计 §5.2）：各调用方各建一份，缓存互不相通，预热 360 的缓存不影响别人的参数档。 */
-export function createDummyDigests(): (params: ScryptParams) => Promise<string> {
-  const cache = new Map<string, Promise<string>>();
-  return (params) => {
-    const tag = `${params.N}:${params.r}:${params.p}`;
-    const hit = cache.get(tag) ?? hashPassword(randomBytes(32), randomBytes(16).toString('hex'), params);
-    cache.set(tag, hit);
-    return hit;
-  };
+/** B-01 哑摘要（设计 §5.2）：合成格式合法、哈希随机的摘要，不做 KDF；校验时恰好一次 KDF 且恒为假。 */
+export function syntheticDigest(params: ScryptParams): string {
+  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(randomBytes(SALT_BYTES))}$${b64(randomBytes(HASH_BYTES))}`;
 }
 
 export interface IssuedCredential {

@@ -797,6 +797,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/credentials.ts#parseDigest': ['#HASH_BYTES', '#SALT_BYTES', '#validParams'],
   'apps/api/src/modules/survey360/credentials.ts#passwordPrehash': ['#PASSWORD_LABEL'],
   'apps/api/src/modules/survey360/credentials.ts#serialLookup': ['#SERIAL_LABEL'],
+  'apps/api/src/modules/survey360/credentials.ts#syntheticDigest': ['#HASH_BYTES', '#SALT_BYTES', '#b64'],
   'apps/api/src/modules/survey360/credentials.ts#validParams': ['#MAX_MEMORY_BYTES'],
   'apps/api/src/modules/survey360/credentials.ts#verifyPassword': [
     'apps/api/src/modules/survey360/credential-config.ts#DEFAULT_SCRYPT',

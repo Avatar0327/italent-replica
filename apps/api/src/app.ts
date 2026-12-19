@@ -55,6 +55,7 @@ import { captureCommandFailures } from './audit/capture.js';
 import { ROOT_POLICIES, tenantPolicyTable } from './app-policy.js';
 import { type OpsMetricsConfig, opsDbMetricsHandler } from './ops/metrics.js';
 import { policed, type PolicyTable, useMiddleware, verifyRouteDeclarations } from './route-policy/index.js';
+import { type AuthDeps, loginHandler } from './modules/auth/routes.js';
 import { registerTalentRoutes } from './modules/talent/routes.js';
 import { MODEL_IMAGE_BODY_LIMIT } from './modules/talent/model-image-format.js';
 import { registerIdpRoutes } from './modules/idp/routes.js';
@@ -118,6 +119,8 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
 ];
 
 export interface AppDeps {
+  /** B-01 正式登录的口令与限频配置；缺省读环境变量（pepper 缺失时登录一律 401）。 */
+  readonly auth?: AuthDeps;
   /** 不传则 /readyz 返回 503，不挂载租户和平台接口。/healthz 始终只报告进程存活。 */
   readonly db?: Db;
   /** 身份解析；缺省谁都不认（401）。生产实现由 B-01 提供，见 identity.ts。 */
@@ -219,6 +222,7 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   root.get('/ops/metrics/db', opsDbMetricsHandler(deps.db, deps.opsMetrics));
 
   if (deps.db) {
+    root.post('/api/auth/login', loginHandler(deps.db, deps.auth));
     root.route('/', createTenantRouter(deps.db, deps, formulaIdBinding));
     // 平台运营层（R1-T17）：只认平台运营身份，与租户上下文和租户内权限互不相通
     root.route(

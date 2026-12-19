@@ -16,6 +16,13 @@ const OPS_TOKEN: Evidence[] = [
   { role: 'impl', unit: `${METRICS}#opsTokenMatches`, anchor: "return configured && presented !== '' && equal;" },
 ];
 
+const AUTH = 'apps/api/src/modules/auth';
+// B-01：登录凭据校验在登录服务里；T1 预留 / 落定与 F-498 资格也在同一函数
+const AUTH_LOGIN: Evidence[] = [
+  { role: 'call', unit: `${AUTH}/routes.ts#loginHandler`, anchor: 'const result = await login({' },
+  { role: 'impl', unit: `${AUTH}/login.ts#createLogin`, anchor: 'verified ||= real && ok;' },
+];
+
 export const ROOT: RequiredTable = {
   'GET /healthz': [],
   'GET /readyz': [],
@@ -27,6 +34,8 @@ export const ROOT: RequiredTable = {
       at: OPS_TOKEN,
     },
   ],
+  // B-01 S1b-2：未认证入口，凭据在处理函数内校验；无对象 / 按钮 / 范围判定
+  'POST /api/auth/login': [{ perm: 'guard:auth.login', note: '凭据校验 + 限频锁定；失败一律同形 401', at: AUTH_LOGIN }],
   'POST /api/platform/users': [],
   'POST /api/platform/tenants': [],
   'GET /api/platform/command-failures': [],

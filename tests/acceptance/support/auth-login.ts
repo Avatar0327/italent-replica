@@ -63,7 +63,11 @@ export const login = (
 
 /** 同形比较口径（设计 §8）：状态码、正文、认证相关响应头；排除 Date 与 X-Trace-Id。 */
 export async function shape(res: Response) {
-  const headers = [...res.headers.entries()].filter(([k]) => !['date', 'x-trace-id'].includes(k)).sort();
+  const headers: [string, string][] = [];
+  res.headers.forEach((value, name) => {
+    if (!['date', 'x-trace-id'].includes(name)) headers.push([name, value]);
+  });
+  headers.sort();
   return { status: res.status, body: await res.text(), headers };
 }
 

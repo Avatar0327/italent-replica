@@ -31,7 +31,8 @@ const sessionsOf = async (userId: string) =>
     bucket: string | null;
   }>(
     await testDb().db.execute(sql`SELECT encode(token_hash, 'hex') AS token, remember_me,
-      created_at::text AS created, absolute_expires_at::text AS expires, credential_epoch::text AS epoch,
+      created_at::text AS created, credential_epoch::text AS epoch,
+      (extract(epoch FROM absolute_expires_at) * 1000)::bigint::text AS expires,
       client_bucket AS bucket FROM auth_sessions WHERE user_id = ${userId}::uuid ORDER BY created_at, id`),
   );
 
@@ -54,7 +55,7 @@ describe('AC-AUTH-S1b2-01（S1-01）：正确凭据登录', () => {
     expect(await res.json()).toEqual({ expiresAt });
     const [row] = await sessionsOf(plain.id);
     expect(row).toMatchObject({ token: sha256(tokenOf(res)), remember_me: false });
-    expect(new Date(`${row!.expires}Z`.replace(' ', 'T').replace('+00Z', 'Z')).getTime()).toBe(BASE + 12 * 3_600_000);
+    expect(Number(row!.expires)).toBe(BASE + 12 * 3_600_000);
     expect(JSON.stringify(rowsOf(await db.execute(sql`SELECT * FROM auth_sessions`)))).not.toContain(tokenOf(res));
 
     const kept = await login(app, { login: plain.login, password: PASSWORD, rememberMe: true });
