@@ -1,9 +1,12 @@
 /** B-01 S1b-2 夹具：造可登录账号、起带注入配置的应用、发登录请求。只用假 pepper、小 scrypt 参数（设计 §10）。 */
 import { createHash } from 'node:crypto';
+import { expect } from 'vitest';
 import { type Db, sql } from '@italent/db';
 import { createApp } from '../../../apps/api/src/app.js';
 import { hashPassword } from '../../../apps/api/src/modules/survey360/credentials.js';
+import { provisionImportAccount, readUsers } from '../AC-F493-s2-support.js';
 import { makeOperator, member, newTenant, newUser } from './auth-s1a.js';
+import { uniqueSuffix } from './unique.js';
 
 export const LIGHT = { N: 16, r: 8, p: 1 };
 export const LIGHT_OLD = { N: 32, r: 8, p: 1 };
@@ -26,6 +29,15 @@ export async function seedAccount(db: Db, over: Seed = {}) {
   const user = await newUser(db);
   if ((over.context ?? 'member') === 'member') await member(db, (await newTenant(db)).id, user.id);
   if (over.context === 'operator') await makeOperator(db, user.id);
+  await writeCredential(db, user.id, over);
+  if (over.status === 'disabled')
+    await db.execute(sql`UPDATE users SET status = 'disabled' WHERE id = ${user.id}::uuid`);
+  if (over.email !== undefined)
+    await db.execute(sql`UPDATE users SET email = ${over.email} WHERE id = ${user.id}::uuid`);
+  return { id: user.id, login: (over.email === undefined ? user.email : over.email) as string };
+}
+
+async function writeCredential(db: Db, userId: string, over: Seed) {
   const params = over.params ?? LIGHT;
   const key = PEPPERS.keys.get(over.pepper ?? 'v1') ?? Buffer.alloc(32, 9);
   const digest =
@@ -34,12 +46,21 @@ export async function seedAccount(db: Db, over: Seed = {}) {
       : await hashPassword(key, (over.password ?? PASSWORD).normalize('NFKC'), params);
   if (over.credential !== 'none')
     await db.execute(sql`INSERT INTO auth_password_credentials (user_id, digest, pepper_version)
-      VALUES (${user.id}::uuid, ${digest}, ${over.pepper ?? 'v1'})`);
-  if (over.status === 'disabled')
-    await db.execute(sql`UPDATE users SET status = 'disabled' WHERE id = ${user.id}::uuid`);
-  if (over.email !== undefined)
-    await db.execute(sql`UPDATE users SET email = ${over.email} WHERE id = ${user.id}::uuid`);
-  return { id: user.id, login: user.email as string };
+      VALUES (${userId}::uuid, ${digest}, ${over.pepper ?? 'v1'})`);
+}
+
+/** 经迁移 0211 的导入开通函数造账号：联系邮箱未被占用得虚拟登录名，已被占用得 NULL；随后恢复 active 并补凭据与成员关系。 */
+export async function seedImported(db: Db, kind: 'unclaimed' | 'claimed') {
+  const [tenant, owner] = [await newTenant(db), await newUser(db)];
+  await member(db, tenant.id, owner.id);
+  const contact = kind === 'claimed' ? (owner.email as string) : `imp-${uniqueSuffix()}@example.com`;
+  const created = await provisionImportAccount(db, tenant.id, owner.id, contact);
+  expect(created.login_assigned).toBe(kind === 'unclaimed');
+  await db.execute(sql`UPDATE users SET status = 'active' WHERE id = ${created.account_id}::uuid`);
+  await member(db, tenant.id, created.account_id);
+  await writeCredential(db, created.account_id, {});
+  const [row] = await readUsers(db, [created.account_id]);
+  return { id: created.account_id, login: row!.email };
 }
 
 export function appFor(db: Db, auth: Auth = {}, clock = { now: BASE }) {

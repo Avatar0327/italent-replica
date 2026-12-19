@@ -8,6 +8,9 @@ DECLARE
   expires timestamptz := p_now + CASE WHEN p_remember THEN interval '24 hours' ELSE interval '12 hours' END;
   new_id uuid;
 BEGIN
+  IF octet_length(p_token_hash) <> 32 OR p_now IS NULL OR NOT isfinite(p_now) THEN
+    RAISE EXCEPTION 'auth_issue_session: invalid argument' USING ERRCODE = '22023';
+  END IF;
   PERFORM auth_lock_accounts(ARRAY[p_user]);
   -- 锁内复验：规范登录名未变、active、凭据仍在、代次仍等于 T1、至少一个可用上下文
   PERFORM 1 FROM users u
@@ -21,11 +24,13 @@ BEGIN
     absolute_expires_at, client_bucket)
   VALUES (p_token_hash, p_user, p_epoch, p_remember, p_now, p_now, expires, p_bucket)
   RETURNING id INTO new_id;
-  -- 每人最多 5 个有效会话：第 6 个起撤销最早的（D4）
+  -- 每人最多 5 个有效会话（D4）：只在签发前仍有效的旧会话（未撤销、未绝对过期、未空闲过期）里
+  -- 撤销最早的，保留最新 4 个；新行与已空闲过期的行不参与（§5.4）
   UPDATE auth_sessions SET revoked_at = p_now, revoke_reason = 'evicted'
    WHERE id IN (SELECT id FROM auth_sessions
-                 WHERE user_id = p_user AND revoked_at IS NULL AND absolute_expires_at > p_now
-                 ORDER BY created_at DESC, id DESC OFFSET 5);
+                 WHERE user_id = p_user AND id <> new_id AND revoked_at IS NULL AND absolute_expires_at > p_now
+                   AND last_seen_at > p_now - interval '2 hours'
+                 ORDER BY created_at DESC, id DESC OFFSET 4);
   INSERT INTO auth_security_events(kind, occurred_at, user_id, session_id, client_bucket, detail)
   VALUES ('login_succeeded', p_now, p_user, new_id, p_bucket, jsonb_build_object('rememberMe', p_remember));
   RETURN expires;
@@ -36,6 +41,9 @@ CREATE FUNCTION auth_upgrade_digest(p_user uuid, p_epoch bigint, p_old_digest te
   p_new_digest text, p_new_pepper text)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
+  IF p_new_digest !~ '^scrypt\$' OR p_old_digest IS NULL OR p_new_pepper IS NULL OR p_old_pepper IS NULL THEN
+    RAISE EXCEPTION 'auth_upgrade_digest: invalid argument' USING ERRCODE = '22023';
+  END IF;
   PERFORM auth_lock_accounts(ARRAY[p_user]);
   -- 业务代次变化时不写入升级；同代次下对旧摘要 + 旧 pepper 版本做 CAS，未命中只放弃（§5.5.3）
   IF NOT EXISTS (SELECT 1 FROM auth_account_state WHERE user_id = p_user AND credential_epoch = p_epoch) THEN

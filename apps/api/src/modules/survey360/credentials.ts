@@ -19,11 +19,15 @@ const HASH_BYTES = 32;
 let calls = 0;
 let inflight = 0;
 let peak = 0;
+const byTier = new Map<string, number>();
 export const kdfCallCount = () => calls;
+/** 按参数档（N/r/p）的调用次数，档数有界；验收用来区分“正确档”与“错档”。 */
+export const kdfCallsByTier = () => new Map(byTier);
 export const kdfPeakConcurrency = () => peak;
 export function resetKdfCallCount(): void {
   calls = 0;
   peak = 0;
+  byTier.clear();
 }
 
 export function serialLookup(key: Buffer, normalizedSerial: string): string {
@@ -36,6 +40,8 @@ function passwordPrehash(key: Buffer, normalizedPassword: string): Buffer {
 
 function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buffer> {
   calls += 1;
+  const tier = `${params.N}/${params.r}/${params.p}`;
+  byTier.set(tier, (byTier.get(tier) ?? 0) + 1);
   inflight += 1;
   peak = Math.max(peak, inflight);
   return new Promise<Buffer>((resolve, reject) => {

@@ -8,13 +8,17 @@ export const CURRENT_SCRYPT: ScryptParams = { N: 32768, r: 8, p: 3 };
 const MIN_PEPPER_BYTES = 32;
 const VERSION = /^[A-Za-z0-9.-]{1,32}$/;
 
-/** AUTH_PASSWORD_PEPPERS=“版本:base64,版本:base64”，AUTH_PASSWORD_PEPPER_CURRENT=当前版本；缺失或不合格返回 undefined（登录一律走哑摘要）。 */
+/** AUTH_PASSWORD_PEPPERS=“版本:base64,版本:base64”，AUTH_PASSWORD_PEPPER_CURRENT=当前版本；
+ *  任何一项格式不合格（多余字段、版本不合规、不足 32 字节、版本重复、当前版本不在列表）整体返回 undefined（登录一律走哑摘要）。 */
 export function readPeppers(env: Readonly<Record<string, string | undefined>> = process.env): Peppers | undefined {
-  const entries = (env['AUTH_PASSWORD_PEPPERS'] ?? '').split(',').map((item) => item.trim().split(':'));
   const keys = new Map<string, Buffer>();
-  for (const [version = '', encoded = ''] of entries) {
+  for (const item of (env['AUTH_PASSWORD_PEPPERS'] ?? '').split(',')) {
+    const [version = '', encoded = '', ...extra] = item.trim().split(':');
     const key = Buffer.from(encoded, 'base64');
-    if (VERSION.test(version) && key.length >= MIN_PEPPER_BYTES) keys.set(version, key);
+    const canonical = key.toString('base64').replace(/=+$/, '') === encoded.replace(/=+$/, '');
+    if (extra.length || !VERSION.test(version) || keys.has(version) || !canonical || key.length < MIN_PEPPER_BYTES)
+      return undefined;
+    keys.set(version, key);
   }
   const current = env['AUTH_PASSWORD_PEPPER_CURRENT']?.trim() ?? '';
   return keys.has(current) ? { keys, current } : undefined;

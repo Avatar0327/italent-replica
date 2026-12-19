@@ -4,6 +4,7 @@ import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { kdfCallCount, dummyDigest } from '../../apps/api/src/modules/survey360/credentials.js';
+import { readPeppers } from '../../apps/api/src/modules/auth/login-config.js';
 import { rowsOf } from './support/auth-s1a.js';
 import {
   appFor,
@@ -14,6 +15,7 @@ import {
   PASSWORD,
   PEPPERS,
   seedAccount,
+  seedImported,
   sha256,
   shape,
   tokenOf,
@@ -29,11 +31,13 @@ const sessionsOf = async (userId: string) =>
     expires: string;
     epoch: string;
     bucket: string | null;
+    revoked: string | null;
   }>(
     await testDb().db.execute(sql`SELECT encode(token_hash, 'hex') AS token, remember_me,
       created_at::text AS created, credential_epoch::text AS epoch,
       (extract(epoch FROM absolute_expires_at) * 1000)::bigint::text AS expires,
-      client_bucket AS bucket FROM auth_sessions WHERE user_id = ${userId}::uuid ORDER BY created_at, id`),
+      client_bucket AS bucket, revoked_at::text AS revoked
+      FROM auth_sessions WHERE user_id = ${userId}::uuid ORDER BY created_at, id`),
   );
 
 describe('AC-AUTH-S1b2-01（S1-01）：正确凭据登录', () => {
@@ -50,7 +54,7 @@ describe('AC-AUTH-S1b2-01（S1-01）：正确凭据登录', () => {
     expect(cookie).toContain('Secure');
     expect(cookie).toContain('SameSite=Strict');
     expect(cookie).toContain('Path=/');
-    expect(cookie).not.toMatch(/Domain=|Max-Age/i);
+    expect(cookie).not.toMatch(/Domain=|Max-Age|Expires/i);
     const expiresAt = new Date(BASE + 12 * 3_600_000).toISOString();
     expect(await res.json()).toEqual({ expiresAt });
     const [row] = await sessionsOf(plain.id);
@@ -61,6 +65,12 @@ describe('AC-AUTH-S1b2-01（S1-01）：正确凭据登录', () => {
     const kept = await login(app, { login: plain.login, password: PASSWORD, rememberMe: true });
     expect(kept.headers.get('set-cookie')).toContain(`Max-Age=${24 * 3600}`);
     expect(await kept.json()).toEqual({ expiresAt: new Date(BASE + 24 * 3_600_000).toISOString() });
+    expect(kept.headers.get('set-cookie')).not.toMatch(/Expires/i);
+    const rows = await sessionsOf(plain.id);
+    const keptRow = rows.find((r) => r.token === sha256(tokenOf(kept)));
+    expect(keptRow).toMatchObject({ remember_me: true });
+    expect(Number(keptRow!.expires)).toBe(BASE + 24 * 3_600_000);
+    expect(JSON.stringify(rows)).not.toContain(tokenOf(kept));
   });
 
   it('开发 / 测试模式 Cookie 名为 italent_session 且无 Secure；成功写 login_succeeded 事件（detail 仅 rememberMe）', async () => {
@@ -95,6 +105,36 @@ describe('AC-AUTH-S1b2-01（S1-01）：正确凭据登录', () => {
       ),
     );
     expect(rows.map((r) => r.revoke_reason)).toEqual(['evicted', null, null, null, null, null]);
+  });
+
+  it('淘汰只在签发前仍有效的旧会话里选：同一毫秒连续签发，每次新行都有效、始终恰好 5 个有效', async () => {
+    const { db } = testDb();
+    const { app } = appFor(db, { limits: { account_ip: 100, account: 100 } });
+    const user = await seedAccount(db);
+    for (let i = 0; i < 20; i += 1) {
+      const res = await login(app, { login: user.login, password: PASSWORD, rememberMe: false });
+      expect(res.status).toBe(200);
+      const live = (await sessionsOf(user.id)).filter((r) => r.revoked === null).map((r) => r.token);
+      expect(live, `第 ${i + 1} 次`).toContain(sha256(tokenOf(res))); // 旧写法按 id 倒序，会以 1/6 概率淘汰刚签发的行
+      expect(live).toHaveLength(Math.min(i + 1, 5));
+    }
+  });
+
+  it('已空闲过期（超 2 小时未活动）的旧会话不占名额：不再淘汰有效会话', async () => {
+    const { db } = testDb();
+    const { app, clock } = appFor(db);
+    const user = await seedAccount(db);
+    for (let i = 0; i < 5; i += 1) {
+      clock.now += 1000;
+      expect((await login(app, { login: user.login, password: PASSWORD, rememberMe: false })).status).toBe(200);
+    }
+    await db.execute(sql`UPDATE auth_sessions SET last_seen_at = last_seen_at - interval '3 hours'
+      WHERE user_id = ${user.id}::uuid AND id IN (SELECT id FROM auth_sessions WHERE user_id = ${user.id}::uuid
+        ORDER BY created_at LIMIT 2)`);
+    clock.now += 1000;
+    expect((await login(app, { login: user.login, password: PASSWORD, rememberMe: false })).status).toBe(200);
+    const rows = await sessionsOf(user.id);
+    expect(rows.filter((r) => r.revoked !== null)).toEqual([]); // 3 个有效 + 2 个已过期 + 1 个新，无人被淘汰
   });
 
   it('摘要升级：旧 pepper 版本与旧参数档登录成功后换成当前版本与当前档；升级后仍可登录', async () => {
@@ -149,6 +189,38 @@ describe('AC-AUTH-S1b2-02（S1-03）：八类失败同形，KDF 次数与参数�
   });
 });
 
+describe('AC-AUTH-S1b2-02a（S1-03 / P2-3）：pepper 配置严格解析', () => {
+  const good = Buffer.alloc(32, 7).toString('base64');
+  const env = (peppers: string, current = 'v1') => ({
+    AUTH_PASSWORD_PEPPERS: peppers,
+    AUTH_PASSWORD_PEPPER_CURRENT: current,
+  });
+  const bad: [string, ReturnType<typeof env>][] = [
+    ['多余字段', env(`v1:${good}:extra`)],
+    ['版本不合规', env(`v 1:${good}`, 'v 1')],
+    ['长度不足', env(`v1:${Buffer.alloc(31, 7).toString('base64')}`)],
+    ['当前版本不在列表', env(`v1:${good}`, 'v2')],
+    ['版本重复', env(`v1:${good},v1:${good}`)],
+    ['同列表里夹带一项坏的', env(`v1:${good},v2:short`)],
+    ['非 base64 字符', env('v1:!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')],
+  ];
+  it('合格配置被接受', () => {
+    expect(readPeppers(env(`v1:${good},v2.b-3:${good}`, 'v2.b-3'))?.current).toBe('v2.b-3');
+  });
+  it.each(bad)('%s：返回 undefined；登录走哑摘要，正确密码也同形 401、无会话行', async (_name, config) => {
+    expect(readPeppers(config)).toBeUndefined();
+    const { db } = testDb();
+    const { app } = appFor(db, { peppers: readPeppers(config) });
+    const ordinary = await seedAccount(db);
+    const user = await seedAccount(db);
+    const wrong = await login(app, { login: ordinary.login, password: 'wrong password 123', rememberMe: false });
+    const right = await login(app, { login: user.login, password: PASSWORD, rememberMe: false });
+    expect(right.status).toBe(401);
+    expect(await shape(right)).toEqual(await shape(wrong));
+    expect(await sessionsOf(user.id)).toEqual([]);
+  });
+});
+
 describe('AC-AUTH-S1b2-02b（S1-03）：T2 复验失败与失败路径不读租户业务表', () => {
   it.each([
     ['停用', (id: string) => sql`UPDATE users SET status = 'disabled' WHERE id = ${id}::uuid`],
@@ -170,11 +242,21 @@ describe('AC-AUTH-S1b2-02b（S1-03）：T2 复验失败与失败路径不读租�
     });
     const [victim, other] = [await seedAccount(db), await seedAccount(db)];
     const wrong = await login(app, { login: other.login, password: 'wrong password 123', rememberMe: false });
+    const counters = async () =>
+      rowsOf<{ failures: number; leases: number; locks: number }>(
+        await db.execute(sql`SELECT
+          (SELECT coalesce(sum(confirmed_failures), 0)::int FROM auth_login_throttles) AS failures,
+          (SELECT count(*)::int FROM auth_attempt_leases) AS leases,
+          (SELECT count(*)::int FROM auth_security_events WHERE kind = 'locked') AS locks`),
+      )[0]!;
+    const before = await counters();
     armed = victim.id;
     const res = await login(app, { login: victim.login, password: PASSWORD, rememberMe: false });
     expect(res.status).toBe(401);
     expect(await shape(res)).toEqual(await shape(wrong));
     expect(await sessionsOf(victim.id)).toEqual([]);
+    // §5.5.2：复验失败只归还预留，不计失败桶、不产生锁定事件，租约不残留
+    expect(await counters()).toEqual(before);
   });
 
   it('资格探针与限频入口只引用 auth_* 表，失败路径不读成员关系 / 租户 / 运营表', async () => {
@@ -189,23 +271,32 @@ describe('AC-AUTH-S1b2-02b（S1-03）：T2 复验失败与失败路径不读租�
 });
 
 describe('AC-AUTH-S1b2-03（F498-01 / F498-02）：F-498 登录名资格', () => {
-  it('虚拟登录名账号：active、有凭据、密码正确也同形 401，无会话行', async () => {
+  it('F498-01：0211“邮箱未占用”分支得虚拟登录名；恢复 active、有凭据后用实际登录名 + 正确密码仍同形 401，无会话行', async () => {
     const { db } = testDb();
     const { app } = appFor(db);
-    const virtual = await seedAccount(db, { email: `va-${uniqueSuffix()}@virtualaccount.invalid` });
-    const wrong = await login(app, { login: virtual.login, password: 'wrong password 123', rememberMe: false });
-    const right = await login(app, { login: virtual.login, password: PASSWORD, rememberMe: false });
-    expect(await shape(right)).toEqual(await shape(wrong));
+    const virtual = await seedImported(db, 'unclaimed');
+    expect(virtual.login).toMatch(/^va-[0-9a-f]{32}@virtualaccount\.invalid$/);
+    const ordinary = await seedAccount(db);
+    const wrong = await login(app, { login: ordinary.login, password: 'wrong password 123', rememberMe: false });
+    const right = await login(app, { login: virtual.login!, password: PASSWORD, rememberMe: false });
     expect(right.status).toBe(401);
+    expect(await shape(right)).toEqual(await shape(wrong));
     expect(await sessionsOf(virtual.id)).toEqual([]);
   });
 
-  it('登录名为 NULL 的账号：显示名、ID、空串登录都得 401', async () => {
+  it('F498-02：0211“邮箱已占用”分支得 NULL 登录名；显示名、ID、空串登录都同形 401，无会话行', async () => {
     const { db } = testDb();
     const { app } = appFor(db);
-    const bare = await seedAccount(db, { email: null });
-    for (const value of ['', '   ', '认证资格账号', bare.id, 'null']) {
-      expect((await login(app, { login: value, password: PASSWORD, rememberMe: false })).status, value).toBe(401);
+    const bare = await seedImported(db, 'claimed');
+    expect(bare.login).toBeNull();
+    const ordinary = await seedAccount(db);
+    const wrong = await shape(
+      await login(app, { login: ordinary.login, password: 'wrong password 123', rememberMe: false }),
+    );
+    for (const value of ['', '   ', '合成导入人员', bare.id, 'null']) {
+      const res = await login(app, { login: value, password: PASSWORD, rememberMe: false });
+      expect(res.status, value).toBe(401);
+      expect(await shape(res), value).toEqual(wrong);
     }
     expect(await sessionsOf(bare.id)).toEqual([]);
   });

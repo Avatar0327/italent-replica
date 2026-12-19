@@ -38,6 +38,8 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
   const peppers = options.peppers ?? readPeppers();
   const accepted = options.accepted ?? [CURRENT_SCRYPT];
   const clock = options.now ?? Date.now;
+  // 启动时按受理档各生成一份哑摘要并复用，不在每次失败路径上现生成（设计 §5.2）
+  const tiers = accepted.map((params) => ({ params, dummy: syntheticDigest(params) }));
   const throttle = createLoginThrottle(db, {
     requestTimeoutMs: 30_000,
     limits: options.limits,
@@ -49,7 +51,7 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
     throttle.run({ loginName: normalizeLoginName(input.login), ipBucket: input.ipBucket }, async (attempt) => {
       const { snapshot, settle } = attempt;
       const password = input.password.normalize('NFKC');
-      const verified = await verifyTiers(snapshot, input.login, password, peppers, accepted);
+      const verified = await verifyTiers(snapshot, input.login, password, peppers, tiers);
       await options.afterVerify?.();
       const refuse = async () => {
         const settled = await withPlatform(db, (tx) => settle(tx, 'failure'));
@@ -65,7 +67,8 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
               ${snapshot.credentialEpoch}::bigint, decode(${createHash('sha256').update(token).digest('hex')}, 'hex'),
               ${input.rememberMe}, ${new Date(clock()).toISOString()}::timestamptz, ${input.ipBucket}) AS value`,
           );
-          const outcome = await settle(tx, issued ? 'success' : 'failure');
+          // T2 复验未过（代次已变、凭据撤销、账号停用）只归还预留，不计失败也不产生锁定事件（§5.5.2）
+          const outcome = await settle(tx, issued ? 'success' : 'release');
           if (outcome !== true) throw new Rollback(outcome);
           return issued;
         });
@@ -92,7 +95,7 @@ async function verifyTiers(
   login: string,
   password: string,
   peppers: Peppers | undefined,
-  accepted: readonly ScryptParams[],
+  tiers: readonly { params: ScryptParams; dummy: string }[],
 ): Promise<boolean> {
   const digest = snapshot.digest;
   const eligible =
@@ -103,11 +106,9 @@ async function verifyTiers(
   const parsed = eligible && digest ? parseDigest(digest) : undefined;
   const key = peppers?.keys.get(snapshot.pepperVersion ?? '');
   let verified = false;
-  for (const tier of accepted) {
-    const real = !!parsed && !!key && same(parsed.params, tier);
-    const ok = real
-      ? await verifyPassword(digest!, key!, password)
-      : await verifyPassword(syntheticDigest(tier), IDLE, password);
+  for (const { params, dummy } of tiers) {
+    const real = !!parsed && !!key && same(parsed.params, params);
+    const ok = real ? await verifyPassword(digest!, key!, password) : await verifyPassword(dummy, IDLE, password);
     verified ||= real && ok;
   }
   return verified;
