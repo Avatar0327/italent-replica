@@ -1,13 +1,15 @@
 import { Alert, Button, Descriptions, Modal, Space } from 'antd';
 import { labels, text } from './messages.js';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { ApiError } from '../foundation/client.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRemote } from '../org/page-support.js';
-import { ApplicationForm, EditorPlaceholder } from './ApplicationForm.js';
+import { Editor } from './Editor.js';
+import { ApplicationForm } from './ApplicationForm.js';
 import { useAdjustmentAccess, useAdjustmentCommand } from './commands.js';
 import { ApprovalHistory, OrgSections } from './DetailSections.js';
 import { detailPath, display, editableOrder, rangeLabel, type Detail } from './model.js';
@@ -55,12 +57,19 @@ export function AdjustmentDetail(props: Props) {
   );
 }
 
-function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh(): void }) {
+function useDetail(row: Detail, refresh: () => void) {
+  const [params, select] = useSearchParams();
+  const openEditor = () => select({ id: row.id, action: 'editor' });
   const { userId } = useSession();
   const access = useAdjustmentAccess();
-  const command = useAdjustmentCommand(row, refresh, access);
-  const [editing, setEditing] = useState(false);
-  const [confirming, setConfirming] = useState(!!voiding);
+  const command = useAdjustmentCommand(
+    row,
+    (_, editor) => {
+      refresh();
+      if (editor) openEditor();
+    },
+    access,
+  );
   const mayEdit = row.contentView.mode === 'live' && editableOrder(row, userId);
   const edit = mayEdit && access.edit;
   const allowVoid = mayEdit && access.void;
@@ -69,6 +78,15 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
       // 已由内核保存失败或未知状态，留在详情供用户查看及恢复。
     });
   };
+  const editor = edit && !command.form.locked && params.get('action') === 'editor';
+  return { command, edit, allowVoid, act, openEditor, editor, back: () => select({ id: row.id }) };
+}
+
+function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh(): void }) {
+  const { command, edit, allowVoid, act, openEditor, editor, back } = useDetail(row, refresh);
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(!!voiding);
+  if (editor) return <Editor id={row.id} back={back} />;
   return (
     <div className="oa-detail">
       {!editing && (
@@ -88,7 +106,9 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
                 <Button disabled={command.form.locked} onClick={() => setEditing(true)}>
                   {text.edit}
                 </Button>
-                <EditorPlaceholder disabled={command.form.locked} />
+                <Button disabled={command.form.locked} onClick={openEditor}>
+                  {text.editor}
+                </Button>
                 <Button
                   type="primary"
                   disabled={command.form.locked}
