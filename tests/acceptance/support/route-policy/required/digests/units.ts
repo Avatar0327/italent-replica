@@ -255,7 +255,7 @@ export const DIGESTS: Digests = {
     write: '21eaa866d01d',
   },
   'apps/api/src/modules/auth/login.ts': {
-    verifyTiers: 'd40ed5506dd0',
+    verifyTiers: 'b82e883af760',
   },
   'apps/api/src/modules/auth/routes.ts': {
     loginHandler: '4c6f5b254d28',
@@ -2879,7 +2879,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/attachments/routes.ts#route:POST /api/tenant/attachments': '2b554c4fdd26',
   'apps/api/src/modules/attachments/routes.ts#route:POST /api/tenant/attachments/:id/upload': '9fac9089d0bc',
   'apps/api/src/modules/attachments/routes.ts#write': 'a2d494eb0825',
-  'apps/api/src/modules/auth/login.ts#verifyTiers': 'bf53c02118f3',
+  'apps/api/src/modules/auth/login.ts#verifyTiers': 'be6fa9ce0206',
   'apps/api/src/modules/auth/routes.ts#loginHandler': '0c6712c1b5a7',
   'apps/api/src/modules/avatar/routes.ts#present': '2253c4be6de7',
   'apps/api/src/modules/avatar/routes.ts#route:DELETE /api/tenant/account/avatar': '27ba4d2c7ef8',

@@ -3,10 +3,13 @@ import { createHash } from 'node:crypto';
 import { sql, withPlatform, withTenant } from '@italent/db';
 import { pgErrorCode, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { parseDigest } from '../../apps/api/src/modules/survey360/credentials.js';
 import { member, newTenant, newUser, rowsOf } from './support/auth-s1a.js';
 
-const OLD = 'scrypt$16$8$1$c2FsdG9sZA$aGFzaG9sZA';
-const NEW = 'scrypt$16$8$1$c2FsdG5ldw$aGFzaG5ldw';
+const digestOf = (fill: number) =>
+  `scrypt$16$8$1$${Buffer.alloc(16, fill).toString('base64url')}$${Buffer.alloc(32, fill).toString('base64url')}`;
+const OLD = digestOf(1); // 合法形状：能通过运行时 parseDigest（见下方用例）
+const NEW = digestOf(2);
 const database = useTestDb({ migrateBefore: '_b01_s1b2_login_issue' });
 
 it('S1b-2 升级：入口仅 app_platform 可执行；升级后签发 / 摘要 CAS 入口可用，升级前的账号与成员关系原样保留', async () => {
@@ -63,4 +66,25 @@ it('S1b-2 升级：入口仅 app_platform 可执行；升级后签发 / 摘要 C
   expect(await bad(sql`SELECT auth_upgrade_digest(${user.id}::uuid, 0, ${NEW}, 'v2', 'not-a-digest', 'v3')`)).toBe(
     '22023',
   );
+
+  // 合法前缀 + 坏结构：参数段、盐 / 哈希长度、N 不是 2 的幂、N ≥ 2^(16r)、内存超限，运行时解析器判损坏，SQL 同样拒绝
+  const [salt, body] = [Buffer.alloc(16, 3).toString('base64url'), Buffer.alloc(32, 3).toString('base64url')];
+  const shapes = [
+    `scrypt$16$8$1$${salt}`,
+    `scrypt$16$8$1$${salt}$${body}$extra`,
+    `scrypt$16$8$1$${salt.slice(1)}$${body}`,
+    `scrypt$16$8$1$${salt}$${body.slice(1)}`,
+    `scrypt$15$8$1$${salt}$${body}`,
+    `scrypt$16$8$0$${salt}$${body}`,
+    `scrypt$16$33$1$${salt}$${body}`,
+    `scrypt$16$8$17$${salt}$${body}`,
+    `scrypt$65536$1$1$${salt}$${body}`,
+    `scrypt$1048576$8$1$${salt}$${body}`,
+  ];
+  for (const digest of shapes) {
+    expect(parseDigest(digest), digest).toBeUndefined();
+    const call = sql`SELECT auth_upgrade_digest(${user.id}::uuid, 0, ${NEW}, 'v2', ${digest}, 'v3')`;
+    expect(await bad(call), digest).toBe('22023');
+  }
+  for (const digest of [OLD, NEW, `scrypt$32768$8$3$${salt}$${body}`]) expect(parseDigest(digest)).toBeDefined();
 });

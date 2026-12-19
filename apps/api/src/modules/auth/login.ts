@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { isLoginNameUsable, normalizeLoginName } from '@italent/domain';
 import { sql, withPlatform, type Db, type Tx } from '@italent/db';
 import type { ScryptParams } from '../survey360/credential-config.js';
-import { hashPassword, parseDigest, syntheticDigest, verifyPassword } from '../survey360/credentials.js';
+import { hashPassword, parseDigest, verifyPassword } from '../survey360/credentials.js';
 import { CURRENT_SCRYPT, readPeppers, type Peppers } from './login-config.js';
 import { createLoginThrottle } from './login-throttle.js';
 
@@ -22,7 +22,6 @@ type Failure = { status: number; code: string; details?: unknown; retryAfter?: n
 export type LoginResult = { token: string; expiresAt: string; maxAge?: number } | Failure;
 
 type Snapshot = Parameters<Parameters<ReturnType<typeof createLoginThrottle>['run']>[1]>[0]['snapshot'];
-const IDLE = Buffer.alloc(32);
 const UNAUTHENTICATED = { status: 401, code: 'UNAUTHENTICATED' } as const;
 const same = (a: ScryptParams, b: ScryptParams) => a.N === b.N && a.r === b.r && a.p === b.p;
 const rows = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: unknown[] }).rows) as T[];
@@ -38,8 +37,8 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
   const peppers = options.peppers ?? readPeppers();
   const accepted = options.accepted ?? [CURRENT_SCRYPT];
   const clock = options.now ?? Date.now;
-  // 启动时按受理档各生成一份哑摘要并复用，不在每次失败路径上现生成（设计 §5.2）
-  const tiers = accepted.map((params) => ({ params, dummy: syntheticDigest(params) }));
+  const tiers = warmDummies(accepted); // 启动时预热一次，失败路径复用（设计 §5.2）
+  tiers.catch(() => undefined);
   const throttle = createLoginThrottle(db, {
     requestTimeoutMs: 30_000,
     limits: options.limits,
@@ -51,7 +50,7 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
     throttle.run({ loginName: normalizeLoginName(input.login), ipBucket: input.ipBucket }, async (attempt) => {
       const { snapshot, settle } = attempt;
       const password = input.password.normalize('NFKC');
-      const verified = await verifyTiers(snapshot, input.login, password, peppers, tiers);
+      const verified = await verifyTiers(snapshot, input.login, password, peppers, await tiers);
       await options.afterVerify?.();
       const refuse = async () => {
         const settled = await withPlatform(db, (tx) => settle(tx, 'failure'));
@@ -87,6 +86,16 @@ export function createLogin(db: Db, options: LoginOptions = {}) {
     });
 }
 
+/** 设计 §5.2：按受理列表每档用随机密钥 + 随机口令做一次真 KDF 得到哑摘要，哑摘要校验用同一随机密钥。 */
+export function warmDummies(accepted: readonly ScryptParams[]) {
+  return Promise.all(
+    accepted.map(async (params) => {
+      const key = randomBytes(32);
+      return { params, key, dummy: await hashPassword(key, randomBytes(16).toString('hex'), params) };
+    }),
+  );
+}
+
 type Held = Pick<Snapshot, 'userId' | 'credentialEpoch' | 'digest' | 'pepperVersion'>;
 
 /** 每个受理档各做一次 KDF：参数一致的档用真摘要，其余用哑摘要，所有失败分支的工作量相同（设计 §5.2）。 */
@@ -95,7 +104,7 @@ async function verifyTiers(
   login: string,
   password: string,
   peppers: Peppers | undefined,
-  tiers: readonly { params: ScryptParams; dummy: string }[],
+  tiers: Awaited<ReturnType<typeof warmDummies>>,
 ): Promise<boolean> {
   const digest = snapshot.digest;
   const eligible =
@@ -106,9 +115,9 @@ async function verifyTiers(
   const parsed = eligible && digest ? parseDigest(digest) : undefined;
   const key = peppers?.keys.get(snapshot.pepperVersion ?? '');
   let verified = false;
-  for (const { params, dummy } of tiers) {
+  for (const { params, key: dummyKey, dummy } of tiers) {
     const real = !!parsed && !!key && same(parsed.params, params);
-    const ok = real ? await verifyPassword(digest!, key!, password) : await verifyPassword(dummy, IDLE, password);
+    const ok = real ? await verifyPassword(digest!, key!, password) : await verifyPassword(dummy, dummyKey, password);
     verified ||= real && ok;
   }
   return verified;

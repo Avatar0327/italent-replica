@@ -3,7 +3,12 @@ import { isLoginNameUsable } from '@italent/domain';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
-import { kdfCallCount, dummyDigest } from '../../apps/api/src/modules/survey360/credentials.js';
+import {
+  kdfCallCount,
+  kdfCallsByTier,
+  resetKdfCallCount,
+  dummyDigest,
+} from '../../apps/api/src/modules/survey360/credentials.js';
 import { readPeppers } from '../../apps/api/src/modules/auth/login-config.js';
 import { rowsOf } from './support/auth-s1a.js';
 import {
@@ -219,6 +224,46 @@ describe('AC-AUTH-S1b2-02a（S1-03 / P2-3）：pepper 配置严格解析', () =>
     expect(await shape(right)).toEqual(await shape(wrong));
     expect(await sessionsOf(user.id)).toEqual([]);
   });
+});
+
+describe('AC-AUTH-S1b2-02c（S1-03 / P2-3，DEC-1408）：base64 只收规范形式，畸形按缺失处理', () => {
+  // 0xfb 字节在标准字母表里产生 + 和 /，才能区分 URL-safe 字母表；32 字节规范串末尾恰好一个 =
+  const bytes = Buffer.alloc(32, 0xfb);
+  const canonical = bytes.toString('base64');
+  const variants: [string, string][] = [
+    ['多一个 =', `${canonical}=`],
+    ['少填充', canonical.replace(/=+$/, '')],
+    ['中间夹 =', `${canonical.slice(0, 20)}=${canonical.slice(21)}`],
+    ['URL-safe 字母表', canonical.replace(/\+/g, '-').replace(/\//g, '_')],
+  ];
+  const config = (encoded: string) => ({ AUTH_PASSWORD_PEPPERS: `v1:${encoded}`, AUTH_PASSWORD_PEPPER_CURRENT: 'v1' });
+  const tiers = { [`${LIGHT.N}/${LIGHT.r}/${LIGHT.p}`]: 1, [`${LIGHT_OLD.N}/${LIGHT_OLD.r}/${LIGHT_OLD.p}`]: 1 };
+
+  it('规范串被接受：同一密钥的账号可登录（对照组）', async () => {
+    const { db } = testDb();
+    const user = await seedAccount(db, { key: bytes });
+    const { app } = appFor(db, { peppers: readPeppers(config(canonical)), accepted: [LIGHT, LIGHT_OLD] });
+    expect((await login(app, { login: user.login, password: PASSWORD, rememberMe: false })).status).toBe(200);
+  });
+
+  it.each(variants)(
+    '%s：经环境配置入口走真实登录，正确密码也同形 401、无会话，每个受理档哑摘要 KDF 各一次',
+    async (_n, encoded) => {
+      const { db } = testDb();
+      const user = await seedAccount(db, { key: bytes });
+      const ordinary = await seedAccount(db);
+      const peppers = readPeppers(config(encoded));
+      expect(peppers).toBeUndefined();
+      const { app } = appFor(db, { peppers, accepted: [LIGHT, LIGHT_OLD] });
+      const wrong = await login(app, { login: ordinary.login, password: 'wrong password 123', rememberMe: false });
+      resetKdfCallCount();
+      const right = await login(app, { login: user.login, password: PASSWORD, rememberMe: false });
+      expect(right.status).toBe(401);
+      expect(Object.fromEntries(kdfCallsByTier())).toEqual(tiers);
+      expect(await shape(right)).toEqual(await shape(wrong));
+      expect(await sessionsOf(user.id)).toEqual([]);
+    },
+  );
 });
 
 describe('AC-AUTH-S1b2-02b（S1-03）：T2 复验失败与失败路径不读租户业务表', () => {

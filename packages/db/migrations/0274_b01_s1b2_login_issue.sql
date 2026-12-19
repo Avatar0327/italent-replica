@@ -40,8 +40,23 @@ $$;
 CREATE FUNCTION auth_upgrade_digest(p_user uuid, p_epoch bigint, p_old_digest text, p_old_pepper text,
   p_new_digest text, p_new_pepper text)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  parts text[];
+  n bigint;
+  r integer;
 BEGIN
-  IF p_new_digest !~ '^scrypt\$' OR p_old_digest IS NULL OR p_new_pepper IS NULL OR p_old_pepper IS NULL THEN
+  IF p_old_digest IS NULL OR p_new_pepper IS NULL OR p_old_pepper IS NULL OR p_new_digest IS NULL THEN
+    RAISE EXCEPTION 'auth_upgrade_digest: invalid argument' USING ERRCODE = '22023';
+  END IF;
+  -- 新摘要须与运行时解析器同形：scrypt$N$r$p$盐(16 字节)$哈希(32 字节)，N 为 2 的幂且 N < 2^(16r)、r ≤ 32、p ≤ 16、内存 ≤ 256MB
+  IF p_new_digest !~ '^scrypt\$[1-9][0-9]{0,8}\$[1-9][0-9]?\$[1-9][0-9]?\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$' THEN
+    RAISE EXCEPTION 'auth_upgrade_digest: invalid argument' USING ERRCODE = '22023';
+  END IF;
+  parts := string_to_array(p_new_digest, '$');
+  n := parts[2]::bigint;
+  r := parts[3]::integer;
+  IF n < 2 OR (n & (n - 1)) <> 0 OR r > 32 OR parts[4]::integer > 16
+     OR n::numeric >= power(2::numeric, 16 * r) OR 128 * n * r > 268435456 THEN
     RAISE EXCEPTION 'auth_upgrade_digest: invalid argument' USING ERRCODE = '22023';
   END IF;
   PERFORM auth_lock_accounts(ARRAY[p_user]);

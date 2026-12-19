@@ -18,6 +18,8 @@ export type Seed = {
   password?: string;
   params?: typeof LIGHT;
   pepper?: string;
+  /** 覆盖该 pepper 版本的密钥字节（P2-3：配置串变体要与真密钥同值，宽松解析才会放行）。 */
+  key?: Buffer;
   status?: 'active' | 'disabled';
   context?: 'member' | 'operator' | 'none';
   credential?: 'ok' | 'none' | 'corrupt';
@@ -39,7 +41,7 @@ export async function seedAccount(db: Db, over: Seed = {}) {
 
 async function writeCredential(db: Db, userId: string, over: Seed) {
   const params = over.params ?? LIGHT;
-  const key = PEPPERS.keys.get(over.pepper ?? 'v1') ?? Buffer.alloc(32, 9);
+  const key = over.key ?? PEPPERS.keys.get(over.pepper ?? 'v1') ?? Buffer.alloc(32, 9);
   const digest =
     over.credential === 'corrupt'
       ? 'scrypt$bad'

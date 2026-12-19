@@ -27,7 +27,7 @@ export const GRAPH: Graph = {
     '#call',
     '#upgradeDigest',
     '#verifyTiers',
-    'apps/api/src/modules/survey360/credentials.ts#syntheticDigest',
+    '#warmDummies',
     'packages/domain/src/auth/login-name.ts#normalizeLoginName',
   ],
   'apps/api/src/modules/auth/login.ts#upgradeDigest': [
@@ -37,12 +37,12 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/survey360/credentials.ts#parseDigest',
   ],
   'apps/api/src/modules/auth/login.ts#verifyTiers': [
-    '#IDLE',
     '#same',
     'apps/api/src/modules/survey360/credentials.ts#parseDigest',
     'apps/api/src/modules/survey360/credentials.ts#verifyPassword',
     'packages/domain/src/auth/login-name.ts#isLoginNameUsable',
   ],
+  'apps/api/src/modules/auth/login.ts#warmDummies': ['apps/api/src/modules/survey360/credentials.ts#hashPassword'],
   'apps/api/src/modules/auth/routes.ts#loginHandler': [
     'apps/api/src/modules/auth/login.ts#createLogin',
     '#FAILED',

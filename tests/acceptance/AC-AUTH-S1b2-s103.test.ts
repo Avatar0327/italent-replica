@@ -3,7 +3,13 @@ import { randomBytes } from 'node:crypto';
 import { revokePlatformOperator, setTenantStatus, sql, withPlatform } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
-import { kdfCallsByTier, resetKdfCallCount } from '../../apps/api/src/modules/survey360/credentials.js';
+import { warmDummies } from '../../apps/api/src/modules/auth/login.js';
+import {
+  kdfCallsByTier,
+  parseDigest,
+  resetKdfCallCount,
+  verifyPassword,
+} from '../../apps/api/src/modules/survey360/credentials.js';
 import { appFor, LIGHT, LIGHT_OLD, login, PASSWORD, seedAccount } from './support/auth-login.js';
 import {
   expectConsistent,
@@ -47,18 +53,30 @@ async function reads(db: Db, loginName: string) {
   });
 }
 
-/** 计划取自表属主连接：app_platform 对 auth_* 表没有直接权限（S1a-1），计划形状与角色无关。 */
+/** 生产 T1 里的快照语句：从已安装的 auth_reserve_login 函数定义里取，不在测试里另抄一份。 */
+async function snapshotSql(db: Db) {
+  const [row] = rowsOf<{ def: string }>(
+    await db.execute(sql`SELECT pg_get_functiondef('auth_reserve_login'::regproc) AS def`),
+  );
+  const found = /SELECT jsonb_build_object\('userId'[\s\S]*?auth_login_eligibility\(lookup\.id\) e;/.exec(row!.def);
+  if (!found) throw new Error('auth_reserve_login 里找不到快照语句');
+  return found[0].replace(/\s+INTO STRICT snapshot/, '');
+}
+
+/** 计划形状：只留节点类型、关系、索引、函数名与连接类型；不关任何规划器开关。计划取自表属主连接（app_platform 无 auth_* 直接权限）。 */
 async function planOf(db: Db, loginName: string) {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL enable_seqscan = off`);
-    return JSON.stringify(
-      rowsOf<Record<string, unknown>>(
-        await tx.execute(sql`EXPLAIN (FORMAT JSON) SELECT u.id, s.credential_epoch, c.digest
-          FROM users u LEFT JOIN auth_account_state s ON s.user_id = u.id
-          LEFT JOIN auth_password_credentials c ON c.user_id = u.id WHERE u.email = ${loginName}`),
-      ),
-    );
+  const text = (await snapshotSql(db)).replace(/\blogin_name\b/g, `'${loginName.replace(/'/g, "''")}'::text`);
+  const [row] = rowsOf<{ 'QUERY PLAN': unknown }>(await db.execute(sql.raw(`EXPLAIN (FORMAT JSON) ${text}`)));
+  const shape = (node: Record<string, unknown>): unknown => ({
+    ...Object.fromEntries(
+      ['Node Type', 'Relation Name', 'Index Name', 'Function Name', 'Join Type'].map((k) => [k, node[k]]),
+    ),
+    plans: ((node['Plans'] as Record<string, unknown>[] | undefined) ?? []).map(shape),
   });
+  const root = (typeof row!['QUERY PLAN'] === 'string' ? JSON.parse(row!['QUERY PLAN']) : row!['QUERY PLAN']) as {
+    Plan: Record<string, unknown>;
+  }[];
+  return JSON.stringify(shape(root[0]!.Plan));
 }
 
 describe('AC-AUTH-S1b2-06（S1-03）：失败路径实际读取行数与计划不随成员数量增长', () => {
@@ -84,14 +102,17 @@ describe('AC-AUTH-S1b2-06（S1-03）：失败路径实际读取行数与计划�
       operator: await many(false, true),
     };
     const seen: Record<string, Record<string, number[]>> = {};
+    const plans: Record<string, string> = {};
     for (const [name, loginName] of Object.entries(names)) {
       const { stats } = await reads(db, loginName);
-      const plan = await planOf(db, loginName);
+      plans[name] = await planOf(db, loginName);
       seen[name] = stats;
       for (const rel of FORBIDDEN) expect(stats[rel], `${name}:${rel}`).toEqual([0, 0]);
       for (const rel of AUTH) expect(stats[rel]![0], `${name}:${rel}`).toBeLessThanOrEqual(2);
-      expect(plan, name).not.toMatch(/Seq Scan|tenant_memberships|platform_operators/);
+      expect(plans[name], name).toContain('auth_login_eligibility'); // 真实 T1 里的资格探针函数节点
+      expect(plans[name], name).not.toMatch(/tenant_memberships|platform_operators/);
     }
+    for (const name of Object.keys(plans)) expect(plans[name], name).toEqual(plans['single']); // §12.1：计划形状一致
     for (const name of ['allDown', 'lastUp', 'operator'] as const) expect(seen[name], name).toEqual(seen['single']);
   });
 });
@@ -123,6 +144,37 @@ describe('AC-AUTH-S1b2-07（S1-03）：各受理档 KDF 调用记录区分正确
     resetKdfCallCount();
     expect((await login(narrow, { login: stale.login, password: PASSWORD, rememberMe: false })).status).toBe(401);
     expect(calls()).toEqual({ [tier(LIGHT)]: 1 }); // 旧档不在受理列表：从不按它自己的参数校验
+  });
+});
+
+describe('AC-AUTH-S1b2-07a（S1-03 / P2-5）：哑摘要按 §5.2 预热，每档随机密钥 + 随机口令，只预热一次', () => {
+  const tier = (p: typeof LIGHT) => `${p.N}/${p.r}/${p.p}`;
+
+  it('warmDummies：每档一份真 KDF 摘要，密钥随机且不是零密钥，摘要参数与该档一致，用同一密钥校验任意口令为假', async () => {
+    resetKdfCallCount();
+    const [a, b] = [await warmDummies([LIGHT, LIGHT_OLD]), await warmDummies([LIGHT, LIGHT_OLD])];
+    expect(Object.fromEntries(kdfCallsByTier())).toEqual({ [tier(LIGHT)]: 2, [tier(LIGHT_OLD)]: 2 });
+    for (const [i, params] of [LIGHT, LIGHT_OLD].entries()) {
+      expect(a[i]!.params).toEqual(params);
+      expect(a[i]!.key).toHaveLength(32);
+      expect(a[i]!.key.equals(Buffer.alloc(32))).toBe(false);
+      expect(a[i]!.key.equals(b[i]!.key)).toBe(false);
+      expect(a[i]!.dummy).not.toBe(b[i]!.dummy);
+      expect(parseDigest(a[i]!.dummy)?.params).toEqual(params);
+      expect(await verifyPassword(a[i]!.dummy, a[i]!.key, PASSWORD)).toBe(false);
+    }
+  });
+
+  it('createLogin 只在创建时预热一次：多次失败登录后每档 KDF = 1 次预热 + 每次登录 1 次（逐请求合成或零密钥实现会不等）', async () => {
+    const { db } = testDb();
+    resetKdfCallCount();
+    const { app } = appFor(db, { accepted: [LIGHT, LIGHT_OLD] });
+    for (let i = 0; i < 3; i += 1)
+      expect(
+        (await login(app, { login: `ghost-${uniqueSuffix()}@example.com`, password: PASSWORD, rememberMe: false }))
+          .status,
+      ).toBe(401);
+    expect(Object.fromEntries(kdfCallsByTier())).toEqual({ [tier(LIGHT)]: 4, [tier(LIGHT_OLD)]: 4 });
   });
 });
 
