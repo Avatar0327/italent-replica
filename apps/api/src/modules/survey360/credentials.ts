@@ -61,7 +61,7 @@ export async function hashPassword(
   return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
 }
 
-interface ParsedDigest {
+export interface ParsedDigest {
   readonly params: ScryptParams;
   readonly salt: Buffer;
   readonly hash: Buffer;
@@ -85,7 +85,7 @@ const validParams = ({ N, r, p }: ScryptParams) =>
   N < 2 ** (16 * r) &&
   128 * N * r <= MAX_MEMORY_BYTES;
 
-function parseDigest(digest: string): ParsedDigest | undefined {
+export function parseDigest(digest: string): ParsedDigest | undefined {
   const parts = digest.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return undefined;
   const params = { N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]) };
@@ -116,6 +116,17 @@ let dummy: Promise<string> | undefined;
 export function dummyDigest(params: ScryptParams = DEFAULT_SCRYPT): Promise<string> {
   dummy ??= hashPassword(randomBytes(32), randomBytes(16).toString('hex'), params);
   return dummy;
+}
+
+/** 按参数档缓存的哑摘要工厂（B-01 设计 §5.2）：各调用方各建一份，缓存互不相通，预热 360 的缓存不影响别人的参数档。 */
+export function createDummyDigests(): (params: ScryptParams) => Promise<string> {
+  const cache = new Map<string, Promise<string>>();
+  return (params) => {
+    const tag = `${params.N}:${params.r}:${params.p}`;
+    const hit = cache.get(tag) ?? hashPassword(randomBytes(32), randomBytes(16).toString('hex'), params);
+    cache.set(tag, hit);
+    return hit;
+  };
 }
 
 export interface IssuedCredential {
