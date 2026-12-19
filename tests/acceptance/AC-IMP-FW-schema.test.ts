@@ -64,6 +64,11 @@ it('B-06 零行上传可直接过期，封存及其他状态不可为零', async
   const id = await batch('tenant', 'uploading', 0);
   await rejected(query(sql`UPDATE exit_import_batches SET status='prechecking' WHERE id=${id}`));
   await query(sql`UPDATE exit_import_batches SET status='expired' WHERE id=${id}`);
+  const upload = await batch('tenant', 'uploading', 1);
+  expect(await query(sql`UPDATE exit_import_batches SET total=0 WHERE id=${upload} RETURNING total`)).toEqual([
+    { total: 0 },
+  ]);
+  await query(sql`UPDATE exit_import_batches SET status='expired' WHERE id=${upload}`);
   await batch('tenant', 'expired', 0);
   await rejected(batch('tenant', 'uploading', -1));
   for (const status of ['prechecking', 'prechecked', 'queued', 'running', 'completed', 'stopped', 'failed']) {
@@ -89,6 +94,11 @@ it('AC-IMP-FW B-02/03 §7.2 每租户仅限一个非终态整租户批次，终�
   const id = await batch('tenant', 'uploading', 0);
   await other.batch('tenant', 'queued', 1);
   await batch('exit', 'running', 1);
+  for (const kind of ['onboard', 'assignment']) {
+    await batch(kind, 'queued', 1);
+    await batch(kind, 'running', 1);
+  }
+  for (const status of ['completed', 'failed', 'stopped', 'expired']) await batch('tenant', status, 1);
   for (const status of ['uploading', 'prechecking', 'prechecked', 'queued', 'running']) {
     await rejected(batch('tenant', status, 1), '23505');
   }
@@ -149,6 +159,11 @@ it('AC-IMP-FW §9.3 暂存块可置空，决定只能写入有冲突的行，行
   await rejected(query(sql`UPDATE import_sheet_chunks SET row_count=2`));
   await query(sql`UPDATE import_sheet_chunks SET rows=NULL`);
   await rejected(query(sql`UPDATE import_audit_links SET seq=2`), '42501');
+  for (const field of ['conflict_count', 'skipped_count', 'overwritten_count']) {
+    await rejected(query(sql`UPDATE exit_import_batches SET ${sql.identifier(field)}=-1 WHERE id=${id}`));
+  }
+  await rejected(query(sql`UPDATE import_row_results SET cause_row_no=0`));
+  await rejected(query(sql`UPDATE import_row_results SET errors='{}'::jsonb`));
   await rejected(query(sql`UPDATE import_row_results SET row_no=0`));
   await rejected(query(sql`UPDATE import_row_results SET decision='skip'`));
   await query(sql`UPDATE import_row_results SET conflict_kind='employee', decision='overwrite'`);
