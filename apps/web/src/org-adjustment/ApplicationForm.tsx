@@ -1,18 +1,10 @@
-import { Button, Input, Popover } from 'antd';
+import { Input } from 'antd';
 import { labels, text } from './messages.js';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { TenantDatePicker } from '../foundation/selectors.js';
 import { display, rangeLabel, type Detail, type RangeOrg } from './model.js';
 import { FormOrgChoice } from './OrgChoice.js';
 import type { useAdjustmentCommand } from './commands.js';
-
-export function EditorPlaceholder({ disabled }: { disabled: boolean }) {
-  return (
-    <Popover trigger="click" content={text.editorPlaceholder}>
-      <Button disabled={disabled}>{text.editor}</Button>
-    </Popover>
-  );
-}
 
 export function ApplicationForm({
   row,
@@ -70,6 +62,13 @@ export function ApplicationForm({
     },
     field('content', <Input.TextArea aria-label={labels.content} maxLength={1000} showCount />),
   ];
+  const save = (editor: boolean) => (values: Record<string, unknown>) =>
+    command.send(
+      row ? 'edit' : 'create',
+      { ...values, ...(!row && { adjustmentRange: values.adjustmentRange ?? [] }) },
+      fields.filter((item) => item.access.editable).map(({ name }) => name),
+      editor,
+    );
   return (
     <FormOverlay
       open
@@ -80,15 +79,9 @@ export function ApplicationForm({
       initialValues={command.baseline}
       submission={{ ...command.form, locked: command.form.locked || !editable }}
       notice={command.race}
-      footerExtra={editable && <EditorPlaceholder disabled={command.form.locked} />}
+      extraSubmit={editable && access.edit ? { label: text.editor, onSubmit: save(true) } : undefined}
       onClose={onClose}
-      onSubmit={(values) =>
-        command.send(
-          row ? 'edit' : 'create',
-          { ...values, ...(!row && { adjustmentRange: values.adjustmentRange ?? [] }) },
-          fields.filter((item) => item.access.editable).map(({ name }) => name),
-        )
-      }
+      onSubmit={save(false)}
     />
   );
 }

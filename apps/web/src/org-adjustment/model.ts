@@ -57,6 +57,8 @@ export interface PreviewNode {
   name: string | null;
   personInChargeName: string | null;
   establishment: number | null;
+  positionDelta?: number;
+  establishmentDelta?: number;
   mark: 'added' | 'changed' | 'deactivated' | null;
   masked: string[];
   children: PreviewNode[];

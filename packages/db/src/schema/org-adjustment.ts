@@ -651,3 +651,89 @@ export const orgAdjustmentTransferItems = pgTable(
     check('org_adjustment_transfer_result', sql`${t.executionResult} IN (1, 2)`),
   ],
 );
+
+/** 兼职明细（R2-T08 §2.3、§2.5、§2.6）。新增 1 无基线，结束 2 / 转移 3 取原兼职记录的业务头 revision。 */
+export const orgAdjustmentPartTimeItems = pgTable(
+  'org_adjustment_part_time_items',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    adjustmentId: uuid('adjustment_id').notNull(),
+    seq: integer('seq').notNull(),
+    operation: smallint('operation').notNull(),
+    employeeId: uuid('employee_id').notNull(),
+    partTimeRecordId: uuid('part_time_record_id'),
+    baseRecordRevision: integer('base_record_revision'),
+    departmentId: uuid('department_id'),
+    departmentItemId: uuid('department_item_id'),
+    positionId: uuid('position_id'),
+    positionItemId: uuid('position_item_id'),
+    endDate: date('end_date', { mode: 'string' }),
+    generatedByItemId: uuid('generated_by_item_id'),
+    createdRecordId: uuid('created_record_id'),
+    execPhase: smallint('exec_phase').notNull().default(0),
+    executionResult: smallint('execution_result'),
+    executionReason: text('execution_reason'),
+    executionMessage: text('execution_message'),
+  },
+  (t) => [
+    unique('org_adjustment_part_time_seq').on(t.tenantId, t.adjustmentId, t.seq),
+    adjustmentFk('org_adjustment_part_time_adjustment_fk', t).onDelete('cascade'),
+    ...(
+      [
+        ['employee', t.employeeId, employmentEmployees],
+        ['department', t.departmentId, orgObjects],
+        ['position', t.positionId, jobPositionObjects],
+      ] as const
+    ).map(([key, column, target]) =>
+      foreignKey({
+        name: `org_adjustment_part_time_${key}_fk`,
+        columns: [t.tenantId, column],
+        foreignColumns: [target.tenantId, target.id],
+      }),
+    ),
+    ...(
+      [
+        ['record', t.partTimeRecordId],
+        ['created_record', t.createdRecordId],
+      ] as const
+    ).map(([key, column]) =>
+      foreignKey({
+        name: `org_adjustment_part_time_${key}_fk`,
+        columns: [t.tenantId, t.employeeId, column],
+        foreignColumns: [employmentRecords.tenantId, employmentRecords.employeeId, employmentRecords.id],
+      }),
+    ),
+    ...(
+      [
+        ['department_item', t.departmentItemId, orgAdjustmentOrgItems],
+        ['position_item', t.positionItemId, orgAdjustmentPositionItems],
+        ['generated_by', t.generatedByItemId, orgAdjustmentOrgItems],
+      ] as const
+    ).map(([key, column, target]) =>
+      foreignKey({
+        name: `org_adjustment_part_time_${key}_fk`,
+        columns: [t.tenantId, t.adjustmentId, column],
+        foreignColumns: [target.tenantId, target.adjustmentId, target.id],
+      }),
+    ),
+    check('org_adjustment_part_time_seq_positive', sql`${t.seq} > 0`),
+    check('org_adjustment_part_time_operation', sql`${t.operation} IN (1, 2, 3)`),
+    check(
+      'org_adjustment_part_time_baseline',
+      sql`CASE WHEN ${t.operation} = 1 THEN ${t.partTimeRecordId} IS NULL AND ${t.baseRecordRevision} IS NULL
+        ELSE ${t.partTimeRecordId} IS NOT NULL AND COALESCE(${t.baseRecordRevision}, 0) > 0 END`,
+    ),
+    check(
+      'org_adjustment_part_time_department_ref',
+      sql`num_nonnulls(${t.departmentId}, ${t.departmentItemId}) = CASE WHEN ${t.operation} = 2 THEN 0 ELSE 1 END`,
+    ),
+    check('org_adjustment_part_time_position_ref', sql`num_nonnulls(${t.positionId}, ${t.positionItemId}) <= 1`),
+    check(
+      'org_adjustment_part_time_end_only',
+      sql`${t.operation} <> 2 OR num_nonnulls(${t.positionId}, ${t.positionItemId}, ${t.createdRecordId}) = 0`,
+    ),
+    check('org_adjustment_part_time_phase', sql`${t.execPhase} IN (0, 2)`),
+    check('org_adjustment_part_time_result', sql`${t.executionResult} IN (1, 2)`),
+  ],
+);

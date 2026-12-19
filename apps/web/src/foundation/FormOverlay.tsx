@@ -32,6 +32,7 @@ export interface FormOverlayProps {
   title: string;
   titleExtra?: ReactNode;
   footerExtra?: ReactNode;
+  extraSubmit?: { label: string; onSubmit: FormOverlayProps['onSubmit'] };
   className?: string;
   open: boolean;
   mode?: 'drawer' | 'modal';
@@ -64,7 +65,7 @@ function useSubmission(props: FormOverlayProps, form: FormInstance) {
       alive.current = false;
     };
   }, []);
-  const submit = async (values: Record<string, unknown>) => {
+  const submit = async (values: Record<string, unknown>, save = props.onSubmit) => {
     if (submitting.current || props.submission?.locked) return;
     submitting.current = true;
     setBusy(true);
@@ -72,7 +73,7 @@ function useSubmission(props: FormOverlayProps, form: FormInstance) {
     try {
       // 只提交当前可编辑字段；只读初始值不作为用户输入偷偷带回。
       const editable = submittableOf(props.groups);
-      await props.onSubmit(Object.fromEntries(Object.entries(values).filter(([name]) => editable.includes(name))));
+      await save(Object.fromEntries(Object.entries(values).filter(([name]) => editable.includes(name))));
       if (alive.current) props.onClose();
     } catch (cause) {
       if (!alive.current) return;
@@ -83,11 +84,27 @@ function useSubmission(props: FormOverlayProps, form: FormInstance) {
       if (alive.current) setBusy(false);
     }
   };
-  return { busy, error, submit };
+  const extra = props.extraSubmit;
+  const footerExtra = extra ? (
+    <Button
+      disabled={busy || props.submission?.locked}
+      onClick={() =>
+        void form.validateFields().then(
+          (values) => submit(values, extra.onSubmit),
+          () => undefined,
+        )
+      }
+    >
+      {extra.label}
+    </Button>
+  ) : (
+    props.footerExtra
+  );
+  return { busy, error, submit, footerExtra };
 }
 function OpenForm(props: FormOverlayProps) {
   const [form] = Form.useForm();
-  const { busy, error, submit } = useSubmission(props, form);
+  const { busy, error, submit, footerExtra } = useSubmission(props, form);
   const submission = props.submission;
   const locked = busy || !!submission?.locked;
   // 重读后按内核 refillDraft 回填（F-142，claude_fe_rules b）：只有改过且当前可提交的字段保留草稿。
@@ -98,7 +115,7 @@ function OpenForm(props: FormOverlayProps) {
       <Button onClick={props.onClose} disabled={busy}>
         {ui.cancel}
       </Button>
-      {props.footerExtra}
+      {footerExtra}
       <Button type="primary" disabled={locked} loading={busy} onClick={() => form.submit()}>
         {ui.save}
       </Button>
