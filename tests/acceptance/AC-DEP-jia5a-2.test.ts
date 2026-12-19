@@ -180,13 +180,21 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
     ]);
   });
 
-  it('P2-2 超时后迟到执行的递增与复位作废，不打乱后续计数', async () => {
+  async function withShortReportDeadline(report: () => Promise<unknown>) {
     vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
+    try {
+      await report();
+    } finally {
+      vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '5000');
+    }
+  }
+
+  it('P2-2 超时后迟到执行的递增与复位作废，不打乱后续计数', async () => {
     const { failure, success, records } = capture();
     await failure(job, a, null);
     const stall = stallEntry();
     try {
-      await within(2000, Promise.all([failure(job, a, null), success(job, a)]));
+      await withShortReportDeadline(() => within(2000, Promise.all([failure(job, a, null), success(job, a)])));
     } finally {
       await stall.settled();
     }
@@ -218,12 +226,11 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
   }
 
   it('P2-2a 提交确认迟到但已成功时，达到阈值只补告警一次，不再写库', async () => {
-    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
     const { failure, records } = capture();
     await failure(job, a, null);
     await failure(job, a, null);
     const tx = trackTx(300);
-    await within(2000, failure(job, a, null));
+    await withShortReportDeadline(() => within(2000, failure(job, a, null)));
     await tx.settled();
     vi.mocked(testDb().db.transaction).mockRestore();
     await failure(job, a, null);
@@ -238,13 +245,12 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
   });
 
   it('P2-2a 迟到确认为失败（写入被放弃）时不告警，下一次失败仍正常到阈值', async () => {
-    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
     const { failure, records } = capture();
     await failure(job, a, null);
     await failure(job, a, null);
     const stall = stallEntry();
     try {
-      await within(2000, failure(job, a, null));
+      await withShortReportDeadline(() => within(2000, failure(job, a, null)));
     } finally {
       await stall.settled();
     }
@@ -260,7 +266,6 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
   });
 
   it('P3-1 迟到告警的日志输出抛错时被隔离，不产生未处理 rejection，也不再写库', async () => {
-    vi.stubEnv('JOB_FAILURE_REPORT_TIMEOUT_MS', '50');
     const { failure } = capture();
     await failure(job, a, null);
     await failure(job, a, null);
@@ -273,7 +278,7 @@ describe('AC-DEP-jia5a-2 定时任务连续失败告警', () => {
       log.mockImplementation((line) => {
         if (JSON.parse(String(line)).level === 'alert') throw new Error('日志输出故障');
       });
-      await within(2000, failure(job, a, null));
+      await withShortReportDeadline(() => within(2000, failure(job, a, null)));
       await tx.settled();
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(rejected).toEqual([]);

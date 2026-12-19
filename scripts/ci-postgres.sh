@@ -34,9 +34,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   echo "PostgreSQL 镜像：\`$image\`" >>"$GITHUB_STEP_SUMMARY"
 fi
 
-# 普通角色分片含 F-648 的造数后首次读取监测，保留未维护窗口。
-pg_settings=(-c max_locks_per_transaction=256)
-if [ "${PG_APP_ROLE:-}" = 1 ]; then pg_settings+=(-c autovacuum=off); fi
+# DEC-1376：超级用户与 app_owner 分片统一关闭 autovacuum，避免后台维护落在 F-648 取样期间。
+pg_settings=(-c max_locks_per_transaction=256 -c autovacuum=off)
 
 # 健康检查走 TCP（-h 127.0.0.1）：初始化期间的临时实例只听 unix socket，避免“初始化未完成就判健康”
 docker run -d --name "$NAME" \

@@ -261,7 +261,7 @@ describe('AC-HA-F482 员工素质结构报表导出', () => {
     expect(valueAt(emptyFile, 'D4')).toBe(0);
   });
 
-  it('AC-HA-F482-12：成功导出记一条对象操作日志（谁、何时、哪张报表、下载方式、筛选摘要）；失败的导出不记成功；不是报表的页签 404', async () => {
+  it('AC-HA-F482-12：成功导出记一条对象操作日志（谁、何时、哪张报表）；失败的导出不记成功；不是报表的页签 404', async () => {
     const logs = () => exportLogs(x.w.db, x.w.tenantId, HR_STRUCTURE_REPORT_OBJECT);
     const before = await logs();
     const query = `${AS_OF}&employType=all&departmentId=${x.a.id}`;
@@ -277,13 +277,8 @@ describe('AC-HA-F482 员工素质结构报表导出', () => {
       result: 'succeeded',
       total_count: 1,
     });
-    expect(written[0]!.summary).toContain('员工素质结构');
-    expect(written[0]!.attachment).toMatchObject({
-      fileName: FILE,
-      mode: 'formula',
-      filter: { asOf: '2026-10-01', employType: 'all', departmentId: x.a.id },
-    });
-    expect(String((written[0]!.attachment as { note?: string }).note)).toContain('原站未测、按复刻口径实现');
+    expect(written[0]!.summary).toBe('导出员工素质结构');
+    expect(written[0]!.attachment).toBeNull();
 
     const settled = (await logs()).length;
     const denied = boardClient(x.w.db, x.w.who, restrictedAuthorizer({ deny: HR_STRUCTURE_REPORT_OBJECT }));
@@ -300,15 +295,15 @@ describe('AC-HA-F482 员工素质结构报表导出', () => {
     expect((await logs()).length).toBe(settled);
   });
 
-  it('AC-HA-F482-14：“包含下级”开关（true / false / 缺省）取数范围不同，文件人数与审计筛选摘要都要区分（审查 P2-1）', async () => {
+  it('AC-HA-F482-14：“包含下级”开关（true / false / 缺省）改变文件人数，操作日志只记报表', async () => {
     const logs = () => exportLogs(x.w.db, x.w.tenantId, HR_STRUCTURE_REPORT_OBJECT);
     // 机构A 本级 1 人（导出乙）、下级部门A1 内部员工 1 人（导出甲）；实习生默认不计
-    const cases: [string, number, boolean][] = [
-      ['departmentIncludeChildren=true', 2, true],
-      ['departmentIncludeChildren=false', 1, false],
-      ['', 2, true], // 缺省 = 勾选
+    const cases: [string, number][] = [
+      ['departmentIncludeChildren=true', 2],
+      ['departmentIncludeChildren=false', 1],
+      ['', 2], // 缺省 = 勾选
     ];
-    for (const [flag, people, effective] of cases) {
+    for (const [flag, people] of cases) {
       const query = [AS_OF, `departmentId=${x.a.id}`, flag].filter(Boolean).join('&');
       const before = await logs();
       const { book } = await download(query, 'data');
@@ -317,23 +312,8 @@ describe('AC-HA-F482 员工素质结构报表导出', () => {
       expect(valueAt(book, `D${4 + page.rows.length}`), `${query} 文件合计人数`).toBe(people);
       const written = newRows(before, await logs());
       expect(written, query).toHaveLength(1);
-      expect((written[0]!.attachment as { filter: unknown }).filter, `${query} 审计筛选摘要`).toEqual({
-        asOf: '2026-10-01',
-        employType: 'internal',
-        departmentId: x.a.id,
-        departmentIncludeChildren: effective,
-      });
+      expect(written[0], query).toMatchObject({ summary: '导出员工素质结构', attachment: null });
     }
-    // 没选部门时开关不起作用，但摘要仍写出实际生效值，口径固定
-    const before = await logs();
-    await download(AS_OF, 'data');
-    const [written] = newRows(before, await logs());
-    expect((written!.attachment as { filter: unknown }).filter).toEqual({
-      asOf: '2026-10-01',
-      employType: 'internal',
-      departmentId: null,
-      departmentIncludeChildren: true,
-    });
   });
 
   it('AC-HA-F482-13：缺租户头 / 跨租户 / 无身份一律拒绝，与页面接口同状态', async () => {
