@@ -17,11 +17,13 @@ const body = async (c: Context) => {
   return { login: value['login'] as string, password: value['password'] as string, rememberMe: remember === true };
 };
 
-export function loginHandler(db: Db, deps: AuthDeps = {}) {
-  const login = createLogin(db, deps);
+// 未配置数据库时路由仍登记在册，处理函数直接报未就绪（同 /ops/metrics/db 的做法）
+export function loginHandler(db: Db | undefined, deps: AuthDeps = {}) {
+  const login = db ? createLogin(db, deps) : undefined;
   const production = deps.production ?? process.env['NODE_ENV'] === 'production';
   return async (c: Context) => {
     c.header('Cache-Control', 'no-store');
+    if (!login) return errorResponse(c, 'SERVICE_UNAVAILABLE', '服务未就绪');
     const input = await body(c);
     if (!input) return errorResponse(c, 'VALIDATION_FAILED', '请求格式不正确');
     const result = await login({ ...input, ipBucket: requestBucket(c, []) });

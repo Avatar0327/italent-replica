@@ -20,7 +20,7 @@ const AUTH = 'apps/api/src/modules/auth';
 // B-01：登录凭据校验在登录服务里；T1 预留 / 落定与 F-498 资格也在同一函数
 const AUTH_LOGIN: Evidence[] = [
   { role: 'call', unit: `${AUTH}/routes.ts#loginHandler`, anchor: 'const result = await login({' },
-  { role: 'impl', unit: `${AUTH}/login.ts#createLogin`, anchor: 'verified ||= real && ok;' },
+  { role: 'impl', unit: `${AUTH}/login.ts#verifyTiers`, anchor: 'verified ||= real && ok;' },
 ];
 
 export const ROOT: RequiredTable = {

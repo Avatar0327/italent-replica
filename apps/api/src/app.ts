@@ -221,8 +221,8 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   // 甲-5c：运维令牌鉴权在处理函数内完成，不经租户 / 平台身份中间件
   root.get('/ops/metrics/db', opsDbMetricsHandler(deps.db, deps.opsMetrics));
 
+  root.post('/api/auth/login', loginHandler(deps.db, deps.auth));
   if (deps.db) {
-    root.post('/api/auth/login', loginHandler(deps.db, deps.auth));
     root.route('/', createTenantRouter(deps.db, deps, formulaIdBinding));
     // 平台运营层（R1-T17）：只认平台运营身份，与租户上下文和租户内权限互不相通
     root.route(

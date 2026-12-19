@@ -255,10 +255,10 @@ export const DIGESTS: Digests = {
     write: '21eaa866d01d',
   },
   'apps/api/src/modules/auth/login.ts': {
-    createLogin: '9802e3ef157b',
+    verifyTiers: 'b0435a05001f',
   },
   'apps/api/src/modules/auth/routes.ts': {
-    loginHandler: '7bbf010d0d4c',
+    loginHandler: '4c6f5b254d28',
   },
   'apps/api/src/modules/avatar/routes.ts': {
     present: '614229153b55',
@@ -2879,8 +2879,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/attachments/routes.ts#route:POST /api/tenant/attachments': '2b554c4fdd26',
   'apps/api/src/modules/attachments/routes.ts#route:POST /api/tenant/attachments/:id/upload': '9fac9089d0bc',
   'apps/api/src/modules/attachments/routes.ts#write': 'a2d494eb0825',
-  'apps/api/src/modules/auth/login.ts#createLogin': '7a612e35a31f',
-  'apps/api/src/modules/auth/routes.ts#loginHandler': '0512325a0b36',
+  'apps/api/src/modules/auth/login.ts#verifyTiers': '7ad6863be55f',
+  'apps/api/src/modules/auth/routes.ts#loginHandler': '0c6712c1b5a7',
   'apps/api/src/modules/avatar/routes.ts#present': '2253c4be6de7',
   'apps/api/src/modules/avatar/routes.ts#route:DELETE /api/tenant/account/avatar': '27ba4d2c7ef8',
   'apps/api/src/modules/avatar/routes.ts#route:GET /api/tenant/account/avatar': 'f8413d5a7ce0',
