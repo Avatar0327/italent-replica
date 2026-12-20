@@ -1,3 +1,6 @@
+import { messages } from '../foundation/forms/messages.js';
+import type { Values } from '../foundation/forms/values.js';
+import type { text } from './messages.js';
 import { ORG_ADJUSTMENT_APPROVAL_STATUS, ORG_ADJUSTMENT_STATUS_FILTERS } from '@italent/domain';
 import type { PageRequest } from '../foundation/client.js';
 
@@ -53,6 +56,8 @@ export interface OrgItem {
   employmentFailureHiddenCount?: number;
 }
 export interface PreviewNode {
+  orgId?: string | null;
+  itemId?: string | null;
   key: string;
   name: string | null;
   personInChargeName: string | null;
@@ -116,3 +121,23 @@ export const downloadName = (name: string, format: 'png' | 'svg') =>
   `${Array.from(name, (char) => (char.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(char) ? '＿' : char)).join(
     '',
   )}.${format}`;
+
+export type Entry = keyof typeof text.createOrg;
+export function orgBody(entry: Entry, node: PreviewNode, values: Values) {
+  const ref = node.orgId ? { orgId: node.orgId } : { itemId: node.itemId };
+  return { ...values, entry, adjustType: 1, [entry === 'editor.peer' ? 'siblingOf' : 'parent']: ref };
+}
+export function orgReceipt(raw: unknown, id: string, revision: number | undefined) {
+  const result = raw as { adjustmentId?: string; revision?: number; items?: { id: string }[] } | null;
+  if (
+    result?.adjustmentId !== id ||
+    revision === undefined ||
+    !Number.isSafeInteger(result.revision) ||
+    result.revision !== revision + 1 ||
+    !Array.isArray(result?.items) ||
+    typeof result.items[0]?.id !== 'string' ||
+    !result.items[0].id
+  )
+    throw new Error(messages.invalidReceipt);
+  return { id };
+}
