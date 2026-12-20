@@ -98,7 +98,7 @@ async function transferCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ref
       const synced = await syncOfferWhenDue(tx, ctx, id);
       return { status: 200, body: synced.attempted ? offerDto(synced.row!) : moved };
     },
-    { replayed: offerStillVisible },
+    { replayed: offerStillVisible, tenantInitGate: input.target === 'accepted' },
   );
 }
 
@@ -128,7 +128,7 @@ export function registerOfferTransitions(module: Hono<TenantEnv>, deps: TenantRo
       'update',
       offerOperationCheck('update'),
       async (tx, ctx) => ({ status: 200, body: await syncOfferNow(tx, ctx, id) }),
-      { replayed: offerStillVisible },
+      { replayed: offerStillVisible, tenantInitGate: true },
     );
   });
   module.post('/:id/link-employee', async (c) => {

@@ -13,7 +13,7 @@ import { createRefusalMarks, useRefusalMarks } from '../foundation/forms/refusal
 import { collection, detailPath, type Detail } from './model.js';
 
 // DEC-955 只禁调动 / 审批写入：组织调整在浏览器不支持 Web Locks 时退回无锁登记，照常保存。
-const store = createFormStore({ recovery: sharedRecovery('org-adjustment', { requireLocks: false }) });
+export const store = createFormStore({ recovery: sharedRecovery('org-adjustment', { requireLocks: false }) });
 /** F-566：与 store 同为模块级，详情、编辑弹窗、新建入口的各挂载实例共用（关闭重开详情也认得处理中的命令）。 */
 const marks = createRefusalMarks();
 /**
@@ -118,7 +118,8 @@ export function acceptReceipt(receipt: unknown, id: string | undefined, sent: nu
   return { id: result.id };
 }
 
-export function useAdjustmentCommand(row: Detail | undefined, updated: (id: string) => void, access: AdjustmentAccess) {
+type Updated = (id: string, editor?: boolean) => void;
+export function useAdjustmentCommand(row: Detail | undefined, updated: Updated, access: AdjustmentAccess) {
   const api = useApiClient();
   const id = row?.id;
   const command = useCommandForm(slotKey(collection, id), store);
@@ -159,15 +160,15 @@ export function useAdjustmentCommand(row: Detail | undefined, updated: (id: stri
     }
   }
 
-  async function send(action: Action, values: Values = {}, editableFields: readonly string[] = []) {
+  async function send(action: Action, values: Values = {}, editableFields: readonly string[] = [], editor = false) {
+    const saved = editor ? (id: string) => updated(id, true) : updated;
     marks.supersede(command, row?.revision);
     const state = command.peek();
     const latest = state?.latest?.values ?? baseline;
     if (action === 'edit' && row && !changedFields(values, latest, editableFields).length) {
       if (isLocked(state)) throw state?.error ?? new Error(messages.unknown);
       command.clear();
-      updated(row.id);
-      return;
+      return saved(row.id);
     }
     const writing = action === 'create' ? collection : detailPath(id!);
     const url = action === 'submit' || action === 'void' ? `${writing}/${action}` : writing;
@@ -191,7 +192,7 @@ export function useAdjustmentCommand(row: Detail | undefined, updated: (id: stri
       });
     const result = await settle(slotKey(collection, id), command, submit);
     if (result.status !== 'done' || !result.businessId) throw result.error ?? new Error(messages.unknown);
-    updated(result.businessId);
+    saved(result.businessId);
     command.clear();
   }
 

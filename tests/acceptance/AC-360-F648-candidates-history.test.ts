@@ -82,6 +82,14 @@ const absSum = (diff: Record<string, number>) => Object.values(diff).reduce((n, 
  * 依次量：小规模启用 → 停用 → 增长历史 → 大规模停用 → 重新启用。
  */
 async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' | 'history' | 'future') {
+  const diagnose = process.env.F742_DIAG === '1';
+  let start = diagnose ? performance.now() : 0;
+  const mark = (stage: string) => {
+    if (!diagnose) return;
+    const now = performance.now();
+    process.stdout.write(`F742 ${label} ${stage} ${(now - start).toFixed(1)}ms\n`);
+    start = now;
+  };
   const w = await world360(db, label, { access: fullAccess() });
   const s = await externalConfirmerScene(w, { leaf });
   await s.attach();
@@ -109,6 +117,14 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
   if (!diagnostic) {
     await db.execute(sql`ALTER TABLE org_charge_spans SET (autovacuum_enabled = false)`);
     await db.execute(sql`ALTER TABLE employment_manager_spans SET (autovacuum_enabled = false)`);
+    // DEC-1353：场景发布时已建好租户私有读表，避免两次计量之间自动分析改变点查的规划读页。
+    const readTable = sql.identifier(`p_${w.tenantId.replaceAll('-', '')}`);
+    await db.execute(sql`ALTER TABLE f648_relation.${readTable} SET (autovacuum_enabled = false)`);
+    const options = await db.execute(sql`
+      SELECT COALESCE('autovacuum_enabled=false' = ANY(reloptions), false) AS paused
+      FROM pg_catalog.pg_class WHERE oid = f648_relation.tenant_read_table(${w.tenantId}::uuid)`);
+    const rows = Array.isArray(options) ? options : (options as { rows: unknown[] }).rows;
+    expect([...rows], '计量前须暂停本租户私有读表的自动维护').toEqual([{ paused: true }]);
   }
   const grow = async (offset: number, count: number) => {
     const seed: SyntheticSeed = {
@@ -172,14 +188,51 @@ async function measure(db: Db, label: string, leaf: boolean, kind: 'diagnostic' 
     });
     return { enabled: await score(result.enabled[0]!), disabled: await score(result.disabled[0]!) };
   };
+  mark('fixture');
   const zero = await readPair(true);
+  mark('zero');
   const run = async () => {
+    mark('snapshot');
     await grow(0, smallCount);
+    mark('small.grow');
     const small = await collect(smallCount, await readPair(false, 3), zero);
+    mark('small.read+collect');
     await checkFixture();
+    mark('small.checkFixture');
     await grow(smallCount, largeCount - smallCount);
+    mark('large.grow');
     const large = await collect(largeCount, await readPair(false, 3), zero);
+    mark('large.read+collect');
     await checkFixture();
+    mark('large.checkFixture');
+    // DEC-1365：只在全部取样和夹具核验结束后清点，避免先访问被测索引。
+    if (diagnose) {
+      const tables = [
+        'org_objects',
+        'org_versions',
+        'org_hierarchy_links',
+        'employment_employees',
+        'employment_cycles',
+        'employment_business_objects',
+        'employment_payload_versions',
+        'employment_records',
+        'employment_timeline',
+        'org_charge_spans',
+        'employment_manager_spans',
+        'personnel_org_sort_ranks',
+      ];
+      const counts = await withTenant(db, w.tenantId, async (tx) => {
+        const out: Record<string, number> = {};
+        for (const table of tables) {
+          const result = await tx.execute(sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}
+            WHERE tenant_id = ${w.tenantId}`);
+          const rows = Array.isArray(result) ? result : (result as { rows: unknown[] }).rows;
+          out[table] = (rows[0] as { n: number }).n;
+        }
+        return out;
+      });
+      process.stdout.write(`F742 ${label} counts ${JSON.stringify(counts)}\n`);
+    }
     return { small, large };
   };
   return !diagnostic && zero.enabled[0]!.totalPages !== undefined ? withOldSnapshot(w.db, run) : run();

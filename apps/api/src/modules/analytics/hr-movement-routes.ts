@@ -406,7 +406,7 @@ function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRoute
     if (!report || report.code === 'establishment') throw new AppError('NOT_FOUND', '该报表没有导出');
     const query = movementReportQuery(c, report.code, ctx.asOf, true);
     const mode = isMovementWorkbook(report.code) ? exportMode(c) : undefined;
-    const { period, departmentId } = query;
+    const { period } = query;
     const { tables, filters } = await reportTables(c, deps, ctx, report.code, query);
     if (!isMovementWorkbook(report.code)) {
       const table = query.table === undefined ? tables[0] : tables.find(({ key }) => key === query.table);
@@ -420,13 +420,7 @@ function registerMovementReportRoutes(router: Hono<TenantEnv>, deps: TenantRoute
       reportCode: report.code,
       fileName: `${report.name}.xlsx`,
       mode: mode!,
-      filter: {
-        asOf: ctx.asOf,
-        year: period.year,
-        ...(report.code === 'institution' ? { month: period.month } : {}),
-        departmentId: departmentId ?? null,
-        ...(filters.employType ? { employType: filters.employType } : {}),
-      },
+      employType: filters.employType,
       layout: (stamp) =>
         report.code === 'monthly'
           ? monthlySheet(period.year, rows, stamp)

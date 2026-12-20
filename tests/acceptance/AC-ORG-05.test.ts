@@ -1,4 +1,5 @@
 /** AC-ORG-04/05：服务端编制校验扩展点。真实编制计算由 R1-T04 接入，不采信客户端自报的标志。 */
+import { lockTenantInitGateShared } from '../../apps/api/src/tenant-init-gate.js';
 import { randomUUID } from 'node:crypto';
 import { withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
@@ -33,6 +34,7 @@ describe('AC-ORG-04/05 写前二次校验与强控', () => {
     const service = await import('../../apps/api/src/modules/org/write-service.js');
     const assess = async () => ({ isBeyondEstablishment: true, strictControl: true });
     await withTenant(testDb().db, tenant.tenant.id, async (tx) => {
+      await lockTenantInitGateShared(tx, tenant.tenant.id);
       const ctx = context();
       const validation = await service.validateOrganization(tx, ctx, input(), assess);
       expect(validation).toMatchObject({ isBeyondEstablishment: true, strictControl: true, canSubmit: false });
@@ -47,6 +49,7 @@ describe('AC-ORG-04/05 写前二次校验与强控', () => {
     const service = await import('../../apps/api/src/modules/org/write-service.js');
     const assess = async () => ({ isBeyondEstablishment: true, strictControl: false });
     await withTenant(testDb().db, tenant.tenant.id, async (tx) => {
+      await lockTenantInitGateShared(tx, tenant.tenant.id);
       const validation = await service.validateOrganization(tx, context(), input(), assess);
       expect(validation).toMatchObject({ requiresConfirmation: true, canSubmit: false });
       await expect(service.createOrganization(tx, context(), input(), assess)).rejects.toMatchObject({
@@ -63,6 +66,7 @@ describe('AC-ORG-04/05 写前二次校验与强控', () => {
     let beyond = false;
     const assess = async () => ({ isBeyondEstablishment: beyond, strictControl: true });
     await withTenant(testDb().db, tenant.tenant.id, async (tx) => {
+      await lockTenantInitGateShared(tx, tenant.tenant.id);
       const ctx = context();
       expect(await service.validateOrganization(tx, ctx, input(), assess)).toMatchObject({ canSubmit: true });
       beyond = true;

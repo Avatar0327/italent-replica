@@ -247,8 +247,18 @@ test('AC-OA-42 新建草稿、0 和 21 个范围由服务器拒绝、编辑后�
   await date.press('Enter');
   await form.getByRole('textbox', { name: '调整内容' }).fill(CONTENT);
   await pickOrg(page, form.getByRole('combobox', { name: '审批主体组织' }), ROOT);
+  const enterSave = responseFor(page, API, 'POST');
   await form.getByRole('button', { name: '去调整' }).click();
-  await expect(page.getByText('编辑器在第二片提供')).toBeVisible();
+  expect((await enterSave).status()).toBe(400);
+  await expect(form.getByText('调整范围须选择 1～20 个组织', { exact: true })).toBeVisible();
+  await expect(subject).toHaveValue(name);
+  await expect(date).toHaveValue(EFFECTIVE);
+  await expect(form.getByRole('textbox', { name: '调整内容' })).toHaveValue(CONTENT);
+  const approvalOrg = form.locator('.ant-select').filter({ has: page.getByRole('combobox', { name: '审批主体组织' }) });
+  await expect(approvalOrg.locator('.ant-select-selection-item')).toHaveText(ROOT);
+  await expect(form).toBeVisible();
+  await expect(page.getByRole('heading', { name: '组织调整编辑器' })).toBeHidden();
+  await expect(page.getByRole('region', { name: '调整预览' })).toBeHidden();
   await subject.click();
 
   const save = async () => {
@@ -560,4 +570,59 @@ test('AC-FE-R2e1 P2-2 冲突后放弃主题修改，无改动保存后重开仅 
   expect(response.status()).toBe(200);
   expect(response.request().headers()['if-match']).toBe(String(revision));
   expect(patches).toEqual([{ content: newContent }]);
+});
+
+test('AC-FE-R2e2-1a 去调整先保存新申请，范围被拒后可修正，按回执进入并返回原单', async ({ page, baseURL }) => {
+  await signIn(page, baseURL!, 'writer');
+  await page.goto(PATH);
+  await page.getByRole('button', { name: intake, exact: true }).click();
+  const form = page.getByRole('dialog', { name: intake, exact: true });
+  const subject = form.getByRole('textbox', { name: '调整主题' });
+  const name = 'ZZ_FER2E21A_去调整';
+  await subject.fill(name);
+  const date = form.getByRole('textbox', { name: '选择日期' });
+  await date.fill(EFFECTIVE);
+  await date.press('Enter');
+  await pickOrg(page, form.getByRole('combobox', { name: '审批主体组织' }), ROOT);
+  const enter = form.getByRole('button', { name: '去调整' });
+  const editor = page.getByRole('region', { name: '组织调整编辑器' });
+  const rejected = responseFor(page, API, 'POST');
+  await enter.click();
+  expect((await rejected).status()).toBe(400);
+  await expect(form.getByText('调整范围须选择 1～20 个组织')).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(subject).toHaveValue(name);
+
+  await pickOrg(page, form.getByRole('combobox', { name: '调整范围' }), candidate(1));
+  await subject.click();
+  const saved = responseFor(page, API, 'POST');
+  await enter.click();
+  const response = await saved;
+  expect(response.status()).toBe(201);
+  const { id } = (await response.json()) as { id: string };
+  await expect(editor).toContainText(candidate(1));
+  await expect(editor).not.toContainText(candidate(2));
+  expect(new URL(page.url()).searchParams.get('id')).toBe(id);
+  await editor.getByRole('button', { name: /^返\s*回$/ }).click();
+  await expect(detail(page)).toHaveAccessibleName(name);
+  await detail(page).getByRole('button', { name: '去调整' }).click();
+  await expect(editor).toContainText(candidate(1));
+});
+
+test('AC-OA-42 新建下级后重新读取范围预览并标新增', async ({ page, baseURL }) => {
+  await signIn(page, baseURL!, 'writer');
+  const { id } = await seedConflictDraft(page, 'ZZ_FER2E21B_新建下级', CONTENT);
+  await page.goto(detailUrl(id) + '&action=editor');
+  const editor = page.getByRole('region', { name: '组织调整编辑器' });
+  await editor.getByText(ROOT, { exact: true }).click();
+  await editor.getByRole('button', { name: '新建下级组织' }).click();
+  const form = page.getByRole('dialog', { name: '新建下级组织' });
+  const name = 'ZZ_FER2E21B_下级';
+  await form.getByRole('textbox', { name: '组织名称' }).fill(name);
+  const saved = responseFor(page, `${API}/${id}/org-items`, 'POST');
+  const refreshed = responseFor(page, `${API}/${id}/preview`);
+  await form.getByRole('button', { name: /^保\s*存$/ }).click();
+  expect((await saved).status()).toBe(201);
+  expect((await refreshed).status()).toBe(200);
+  await expect(editor.locator('.ant-tree-title').filter({ hasText: name })).toContainText('新增');
 });
