@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { isLoginNameUsable, normalizeLoginName } from '@italent/domain';
 import { sql, withPlatform, type Db, type Tx } from '@italent/db';
 import type { ScryptParams } from '../survey360/credential-config.js';
-import { hashPassword, parseDigest, verifyPassword } from '../survey360/credentials.js';
+import { hashPassword, parseDigest, verifyPassword, warmupHash } from '../survey360/credentials.js';
 import { CURRENT_SCRYPT, readPeppers, type Peppers } from './login-config.js';
 import { createLoginThrottle } from './login-throttle.js';
 
@@ -91,7 +91,7 @@ export function warmDummies(accepted: readonly ScryptParams[]) {
   return Promise.all(
     accepted.map(async (params) => {
       const key = randomBytes(32);
-      return { params, key, dummy: await hashPassword(key, randomBytes(16).toString('hex'), params) };
+      return { params, key, dummy: await warmupHash(key, randomBytes(16).toString('hex'), params) };
     }),
   );
 }

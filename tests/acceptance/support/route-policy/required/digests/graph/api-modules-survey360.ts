@@ -782,6 +782,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/credential-key-registry.ts#registeredKeyVersion': ['#rowsOf'],
   'apps/api/src/modules/survey360/credentials.ts#derive': ['#HASH_BYTES', '#byTier', '#calls', '#inflight', '#peak'],
+  'apps/api/src/modules/survey360/credentials.ts#digestOf': ['#SALT_BYTES', '#b64', '#derive', '#passwordPrehash'],
   'apps/api/src/modules/survey360/credentials.ts#dummyDigest': [
     'apps/api/src/modules/survey360/credential-config.ts#DEFAULT_SCRYPT',
     '#dummy',
@@ -789,10 +790,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/credentials.ts#hashPassword': [
     'apps/api/src/modules/survey360/credential-config.ts#DEFAULT_SCRYPT',
-    '#SALT_BYTES',
-    '#b64',
-    '#derive',
-    '#passwordPrehash',
+    '#digestOf',
   ],
   'apps/api/src/modules/survey360/credentials.ts#parseDigest': ['#HASH_BYTES', '#SALT_BYTES', '#validParams'],
   'apps/api/src/modules/survey360/credentials.ts#passwordPrehash': ['#PASSWORD_LABEL'],
@@ -805,6 +803,7 @@ export const GRAPH: Graph = {
     '#parseDigest',
     '#passwordPrehash',
   ],
+  'apps/api/src/modules/survey360/credentials.ts#warmupHash': ['#digestOf'],
   'apps/api/src/modules/survey360/export-files.ts#BLOCK_SIZE': ['#SIZE'],
   'apps/api/src/modules/survey360/export-files.ts#CELL_LINE': ['#SIZE'],
   'apps/api/src/modules/survey360/export-files.ts#Layout': [

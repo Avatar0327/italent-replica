@@ -15,7 +15,7 @@ const PASSWORD_LABEL = 'survey360:password:';
 const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 
-/** 测试用的 KDF 调用计数与并发峰值（AC-02 命令内 0 次、AC-09 并发 ≤ 2、PR-2a 的 AC-31 工作量相同）。 */
+/** 测试用 KDF 计数与并发峰值（AC-02 命令内 0 次、AC-09 并发 ≤ 2、PR-2a AC-31）；B-01 启动预热只计按档、不计 calls。 */
 let calls = 0;
 let inflight = 0;
 let peak = 0;
@@ -38,8 +38,8 @@ function passwordPrehash(key: Buffer, normalizedPassword: string): Buffer {
   return createHmac('sha256', key).update(PASSWORD_LABEL).update(normalizedPassword).digest();
 }
 
-function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buffer> {
-  calls += 1;
+function derive(secret: Buffer, salt: Buffer, params: ScryptParams, counted = true): Promise<Buffer> {
+  if (counted) calls += 1;
   const tier = `${params.N}/${params.r}/${params.p}`;
   byTier.set(tier, (byTier.get(tier) ?? 0) + 1);
   inflight += 1;
@@ -57,14 +57,23 @@ function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buf
 
 const b64 = (bytes: Buffer) => bytes.toString('base64url');
 
-export async function hashPassword(
+async function digestOf(key: Buffer, password: string, params: ScryptParams, counted: boolean): Promise<string> {
+  const salt = randomBytes(SALT_BYTES);
+  const hash = await derive(passwordPrehash(key, password), salt, params, counted);
+  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
+}
+
+export function hashPassword(
   key: Buffer,
   normalizedPassword: string,
   params: ScryptParams = DEFAULT_SCRYPT,
 ): Promise<string> {
-  const salt = randomBytes(SALT_BYTES);
-  const hash = await derive(passwordPrehash(key, normalizedPassword), salt, params);
-  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
+  return digestOf(key, normalizedPassword, params, true);
+}
+
+/** B-01 启动预热（设计 §5.2）：同样做真 KDF、计入按档计数，但不算“命令内 KDF”。 */
+export function warmupHash(key: Buffer, normalizedPassword: string, params: ScryptParams): Promise<string> {
+  return digestOf(key, normalizedPassword, params, false);
 }
 
 export interface ParsedDigest {

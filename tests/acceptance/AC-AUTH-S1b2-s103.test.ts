@@ -5,6 +5,7 @@ import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { warmDummies } from '../../apps/api/src/modules/auth/login.js';
 import {
+  kdfCallCount,
   kdfCallsByTier,
   parseDigest,
   resetKdfCallCount,
@@ -193,6 +194,7 @@ describe('AC-AUTH-S1b2-07a（S1-03 / P2-5）：哑摘要按 §5.2 预热，每�
           .status,
       ).toBe(401);
     expect(Object.fromEntries(kdfCallsByTier())).toEqual({ [tier(LIGHT)]: 4, [tier(LIGHT_OLD)]: 4 });
+    expect(kdfCallCount()).toBe(6); // 启动预热不算命令内 KDF（F-076 AC-02 的计数），只算 3 次登录 × 2 档
   });
 });
 
