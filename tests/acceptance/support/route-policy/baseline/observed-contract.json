@@ -20450,6 +20450,24 @@
         ]
       }
     },
+    "POST /api/auth/login": {
+      "edge": {
+        "anonymous": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        },
+        "member": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "POST /api/platform/succession/jobs/run": {
       "edge": {
         "anonymous": {
