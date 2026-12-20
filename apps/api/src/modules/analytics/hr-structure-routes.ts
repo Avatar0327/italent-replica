@@ -286,19 +286,11 @@ export function registerHrStructureRoutes(router: Hono<TenantEnv>, deps: TenantR
     const result = await loadReport(deps, ctx, report.code, query);
     if (mode === undefined) return exportPositionCsv(c, deps, ctx, result, report.name);
     const page = result.project(true);
-    const { employType, filter } = query;
     return exportStatReport(c, deps, ctx.base, {
       object: HR_STRUCTURE_REPORT_OBJECT,
       reportCode: report.code,
       fileName: '员工素质结构.xlsx', // 原站文件名 = 报表名.xlsx（evidence §4），与页签名「员工素质结构统计」不同
       mode,
-      // 审计摘要要能区分取数范围：“包含下级”的实际生效值（缺省 = 勾选）一并记（审查 P2-1，DEC-809④）
-      filter: {
-        asOf: ctx.asOf,
-        employType,
-        departmentId: filter.departmentId ?? null,
-        departmentIncludeChildren: filter.departmentIncludeChildren,
-      },
       layout: (stamp) => qualitySheet(page, stamp),
     });
   });

@@ -98,6 +98,7 @@ export async function runOfferWrite(
   check: OfferCheck,
   execute: (tx: Tx, ctx: OfferContext) => Promise<CommandResult>,
   options: {
+    readonly tenantInitGate?: boolean;
     readonly isNew?: boolean;
     /** 重放命中台账后复核结果对象仍在当前范围内（撤范围后同键重放不再交出原响应）。 */
     readonly replayed?: (tx: Tx, ctx: OfferContext, body: unknown) => Promise<void>;
@@ -123,6 +124,7 @@ export async function runOfferWrite(
   };
   const result = await mapErrors(lockConflict, () =>
     runCommand(deps.db, ctx, {
+      tenantInitGate: options.tenantInitGate,
       id: c.req.header('idempotency-key'),
       fingerprint: { method: c.req.method, path: c.req.path, revision: ctx.expectedRevision, input },
       guard,

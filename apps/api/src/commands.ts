@@ -26,6 +26,7 @@ import { commandTypeOf } from './command-type.js';
 import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
 import type { TenantContext } from './tenant-context.js';
+import { lockTenantInitGateShared } from './tenant-init-gate.js';
 import { advisoryLock, advisoryLockSharedPair, asUuid } from './advisory-lock.js';
 import { clearRejectionInFlight, markRejectionInFlight, newAttemptId } from './command-rejection.js';
 
@@ -53,6 +54,8 @@ export interface CommandGuard {
 }
 
 export interface Command {
+  /** F-645：本命令可能初始化组织根或创建人员。 */
+  readonly tenantInitGate?: boolean;
   /** 客户端命令 ID（Idempotency-Key 请求头）；必填。 */
   readonly id: string | undefined;
   readonly commandType?: string;
@@ -189,6 +192,15 @@ export const commandExecutionKey = (tenantId: string, userId: string, commandId:
 const ledgerWriteKey = (tenantId: string, commandId: string) =>
   ['command-ledger-write:', asUuid(tenantId), ':', commandId] as const;
 
+function lockCommandLedger(tx: Tx, ctx: TenantContext, commandId: string) {
+  // 台账键保护同租户同键的写入与作废；发起人键保留 F-120 失败回查的隔离。
+  return advisoryLockSharedPair(
+    tx,
+    ledgerWriteKey(ctx.tenantId, commandId),
+    commandExecutionKey(ctx.tenantId, ctx.userId, commandId),
+  );
+}
+
 /** DEC-956：专用台账回执只存旧键拒绝码和初次 5xx 的 HTTP 状态。 */
 export function voidedCommandHttpStatus(entry: Pick<CommandResultRow, 'responseStatus' | 'responseBody'>) {
   if (entry.responseStatus !== 409) return undefined;
@@ -224,12 +236,8 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   const failClosed: FailClosed = { db, scope: ctx, commandId };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
-      // 台账键保护同租户同键的写入与作废；发起人键保留 F-120 失败回查的隔离。
-      await advisoryLockSharedPair(
-        tx,
-        ledgerWriteKey(ctx.tenantId, commandId),
-        commandExecutionKey(ctx.tenantId, ctx.userId, commandId),
-      );
+      if (command.tenantInitGate) await lockTenantInitGateShared(tx, ctx.tenantId);
+      await lockCommandLedger(tx, ctx, commandId);
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
       const result = await executeFailClosed(tx, command, failClosed);

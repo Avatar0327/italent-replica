@@ -103,7 +103,7 @@ export async function listExitImportHistory(
           (SELECT a.display_name FROM tenant_member_accounts(ARRAY[b.submitted_by]) a LIMIT 1) AS submitter_name,
           (b.purged_at IS NOT NULL OR (b.expires_at IS NOT NULL AND b.expires_at <= now())) AS expired
         FROM exit_import_batches b
-        WHERE ${sql.join(conditions, sql` AND `)}
+        WHERE b.kind='exit' AND ${sql.join(conditions, sql` AND `)}
         ORDER BY b.created_at DESC, b.id DESC
         LIMIT ${EXIT_IMPORT_HISTORY_PAGE_SIZE + 1} OFFSET ${(query.page - 1) * EXIT_IMPORT_HISTORY_PAGE_SIZE}`),
     );

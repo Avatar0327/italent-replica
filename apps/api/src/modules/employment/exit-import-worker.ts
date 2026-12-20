@@ -32,6 +32,7 @@ import {
 import { submitterStillAllowed } from './exit-import-recheck.js';
 import { findDepartment, resolveImportRow, type ResolvedImportRow } from './exit-import-resolve.js';
 import { emailKey, type ImportRowInput, type RowError } from './exit-import-shape.js';
+import { ImportKindRegistry, type ImportKindHandler } from './import-kind.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
 import { and, asc, eq } from 'drizzle-orm';
@@ -121,6 +122,7 @@ export async function exitImportIdle(db: Db): Promise<void> {
 }
 
 interface ClaimedBatch extends ImportBatchRef {
+  readonly kind: 'exit';
   readonly attempts: number;
 }
 
@@ -141,16 +143,16 @@ export async function drainExitImports(db: Db, tenantId: string): Promise<{ batc
 
 async function claim(db: Db, tenantId: string): Promise<ClaimedBatch | null> {
   const [row] = await withTenant(db, tenantId, async (tx) =>
-    rowsOf<{ id: string; submitted_by: string; attempts: number }>(
+    rowsOf<{ id: string; kind: 'exit'; submitted_by: string; attempts: number }>(
       await tx.execute(sql`UPDATE exit_import_batches SET status='running', lease_until=now() + ${LEASE},
         attempts=attempts+1, started_at=COALESCE(started_at, now()), revision=revision+1
         WHERE tenant_id=${tenantId} AND id=(SELECT id FROM exit_import_batches WHERE tenant_id=${tenantId}
-          AND (status='queued' OR (status='running' AND lease_until < now()))
+          AND kind='exit' AND (status='queued' OR (status='running' AND lease_until < now()))
           ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING id::text, submitted_by::text, attempts`),
+        RETURNING id::text, kind, submitted_by::text, attempts`),
     ),
   );
-  return row ? { id: row.id, submittedBy: row.submitted_by, attempts: row.attempts } : null;
+  return row ? { id: row.id, kind: row.kind, submittedBy: row.submitted_by, attempts: row.attempts } : null;
 }
 
 async function runBatch(db: Db, state: State, tenant: TenantRow, batch: ClaimedBatch): Promise<void> {
@@ -236,7 +238,7 @@ async function recordFailure(db: Db, tenantId: string, batchId: string, error: u
   try {
     await withTenant(db, tenantId, (tx) =>
       tx.execute(sql`UPDATE exit_import_batches SET last_error=${reason}, lease_until=now() + interval '1 minute'
-        WHERE tenant_id=${tenantId} AND id=${batchId}::uuid AND status='running'`),
+        WHERE tenant_id=${tenantId} AND id=${batchId}::uuid AND kind='exit' AND status='running'`),
     );
   } catch {
     // 租约本来就会过期，这里只是让接管更快
@@ -296,7 +298,7 @@ async function runRow(tx: Tx, tenant: TenantRow, batch: ClaimedBatch, row: Impor
   const done = await writeImportRow(tx, ctx, batch, row, resolved);
   // 成功行与本行写入同事务续租（设计 §6.2 第 5 步）：长批次持续处理期间不会被另一执行者当作过期接管
   await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE}
-    WHERE tenant_id=${tenant.id} AND id=${batch.id}::uuid AND status='running'`);
+    WHERE tenant_id=${tenant.id} AND id=${batch.id}::uuid AND kind='exit' AND status='running'`);
   const errors: RowError[] = done.loginAssigned ? [] : [{ column: 'C', reason: 'LOGIN_TAKEN' }];
   await settle(tx, tenant.id, batch.id, row.rowNo, errors.length ? 'created_with_error' : 'succeeded', {
     errors,
@@ -371,7 +373,7 @@ async function finish(db: Db, tenant: TenantRow, batch: ClaimedBatch, now: Date,
     if (closing.pending) {
       const [owned] = rowsOf<{ id: string }>(
         await tx.execute(sql`SELECT id FROM exit_import_batches WHERE tenant_id=${tenant.id}
-          AND id=${batch.id}::uuid AND status='running' AND attempts=${batch.attempts} FOR UPDATE`),
+          AND id=${batch.id}::uuid AND kind='exit' AND status='running' AND attempts=${batch.attempts} FOR UPDATE`),
       );
       if (!owned) return;
       const errors = JSON.stringify([closing.pending]);
@@ -396,7 +398,7 @@ async function finish(db: Db, tenant: TenantRow, batch: ClaimedBatch, now: Date,
       await tx.execute(sql`UPDATE exit_import_batches SET status=${closing.failed ? 'failed' : 'completed'},
         created_count=${created}, error_row_count=${errorRows}, error_count=${errorCount}, finished_at=now(),
         expires_at=now() + ${RETAIN}, lease_until=NULL, last_error=${closing.failed ?? null}, revision=revision+1
-        WHERE tenant_id=${tenant.id} AND id=${batch.id}::uuid AND status='running' RETURNING id`),
+        WHERE tenant_id=${tenant.id} AND id=${batch.id}::uuid AND kind='exit' AND status='running' RETURNING id`),
     );
     if (!closed) return;
     const orgOf = departmentResolver(tx, tenant.id);
@@ -450,8 +452,9 @@ async function notifySubmitter(tx: Tx, tenant: TenantRow, batch: ClaimedBatch, e
   const [info] = rowsOf<{ file_name: string; display_name: string | null }>(
     await tx.execute(sql`SELECT b.file_name,
         (SELECT a.display_name FROM tenant_member_accounts(ARRAY[b.submitted_by]) a LIMIT 1) AS display_name
-      FROM exit_import_batches b WHERE b.tenant_id=${tenant.id} AND b.id=${batch.id}::uuid`),
+      FROM exit_import_batches b WHERE b.kind='exit' AND b.tenant_id=${tenant.id} AND b.id=${batch.id}::uuid`),
   );
+  if (!info) return;
   await notifyMessage(
     tx,
     {
@@ -467,9 +470,9 @@ async function notifySubmitter(tx: Tx, tenant: TenantRow, batch: ClaimedBatch, e
       recipientUserId: batch.submittedBy,
       templateCode: errorCount >= 1 ? EXIT_IMPORT_FINISHED_TEMPLATE : EXIT_IMPORT_FINISHED_CLEAN_TEMPLATE,
       payload: {
-        fileName: stripControl(info?.file_name ?? ''),
+        fileName: stripControl(info.file_name ?? ''),
         errors: String(errorCount),
-        senderName: info?.display_name ?? '',
+        senderName: info.display_name ?? '',
       },
     },
   );
@@ -522,25 +525,45 @@ const RAW_COLUMNS = [
 ] as const;
 const PURGE_BATCHES = 20;
 
-/**
- * 到期清理：完成满 15 天（expires_at 已过）且还没清理的批次，把全部明细行（含成功行）的原始列置 NULL 并记 purged_at。
- * 一个租户事务；用数据库时间；再跑一遍不会改任何东西（purged_at 已有的批次不再选中）。返回本次清理的批次数。
- */
-export async function purgeExpiredExitImports(db: Db, tenantId: string): Promise<number> {
-  return withTenant(db, tenantId, async (tx) => {
-    const batches = rowsOf<{ id: string }>(
-      await tx.execute(sql`SELECT id::text FROM exit_import_batches WHERE tenant_id=${tenantId}
-        AND expires_at < now() AND purged_at IS NULL ORDER BY expires_at, id LIMIT ${PURGE_BATCHES}
-        FOR UPDATE SKIP LOCKED`),
-    );
-    if (!batches.length) return 0;
-    const ids = `{${batches.map((b) => b.id).join(',')}}`;
+// F-645 §9.1 离职保留原执行器，只把原始列清理接入分派。
+const exitPurge: Pick<ImportKindHandler, 'purge'> = {
+  async purge(tx, tenantId, batchIds) {
     const cleared = sql.join(
       RAW_COLUMNS.map((column) => sql`${sql.identifier(column)}=NULL`),
       sql`, `,
     );
+    const ids = `{${batchIds.join(',')}}`;
     await tx.execute(sql`UPDATE exit_import_rows SET ${cleared}, updated_at=now()
       WHERE tenant_id=${tenantId} AND batch_id=ANY(${ids}::uuid[])`);
+  },
+};
+
+export function purgeExpiredExitImports(db: Db, tenantId: string): Promise<number> {
+  return purgeExpiredImports(db, tenantId, new ImportKindRegistry());
+}
+
+/** 只锁可处理的批次，避免未注册种类占满限额。清理和标记同事务，失败一起回滚。 */
+export async function purgeExpiredImports(db: Db, tenantId: string, registry: ImportKindRegistry): Promise<number> {
+  const kinds = ['exit', ...registry.kinds()].map((kind) => sql`${kind}`);
+  return withTenant(db, tenantId, async (tx) => {
+    const batches = rowsOf<{ id: string; kind: string }>(
+      await tx.execute(sql`SELECT id::text, kind FROM exit_import_batches WHERE tenant_id=${tenantId}
+        AND kind IN (${sql.join(kinds, sql`, `)})
+        AND expires_at < now() AND purged_at IS NULL ORDER BY expires_at, id LIMIT ${PURGE_BATCHES}
+        FOR UPDATE SKIP LOCKED`),
+    );
+    if (!batches.length) return 0;
+    const groups = new Map<string, string[]>();
+    for (const { kind, id } of batches) {
+      const group = groups.get(kind);
+      if (group) group.push(id);
+      else groups.set(kind, [id]);
+    }
+    for (const [kind, ids] of groups) {
+      const handler = kind === 'exit' ? exitPurge : registry.get(kind);
+      await handler.purge(tx, tenantId, ids);
+    }
+    const ids = `{${batches.map((b) => b.id).join(',')}}`;
     await tx.execute(sql`UPDATE exit_import_batches SET purged_at=now(), revision=revision+1
       WHERE tenant_id=${tenantId} AND id=ANY(${ids}::uuid[])`);
     return batches.length;
@@ -560,9 +583,11 @@ export function startExitImportScheduler(
     intervalMs: number;
     authorize?: Authorizer;
     monitor?: JobMonitor;
+    registry?: ImportKindRegistry;
   },
 ) {
   const state = stateOf(db);
+  const registry = options.registry ?? new ImportKindRegistry();
   state.clock = options.clock;
   // 进程重启后没有请求带入授权器：缺省按库建权限授权器；测试等场景可显式传入
   if (options.authorize) state.authorize = options.authorize;
@@ -573,7 +598,7 @@ export function startExitImportScheduler(
       running = monitoredSlot(db, options.monitor, 'employment.exit-import', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
           await drainExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
-          await purgeExpiredExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
+          await purgeExpiredImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
         }
       })
         .catch(options.onError)
