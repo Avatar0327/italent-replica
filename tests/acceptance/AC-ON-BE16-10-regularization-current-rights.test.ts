@@ -186,8 +186,15 @@ const summary = (commandId: string, taskId: string, revision: number) => ({
   completedAt: expect.any(String),
 });
 
-const at = (start: number, offset: number) =>
-  new Promise((resolve) => setTimeout(resolve, Math.max(start + offset - performance.now(), 0)));
+const at = async (start: number, offset: number) => {
+  // 定时器可能提前醒来，按同一个绝对截止时间复核，避免提前放锁（DEC-1417）。
+  const deadline = start + offset;
+  for (;;) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, remaining));
+  }
+};
 /**
  * 轮询到条件成立，否则失败：整个等待共用一个绝对截止（起点 + within 毫秒，默认 5 秒），发出查询前与收到结果后都对着它，
  * 截止之后才返回的命中同样按超时失败，不再多补一次判断（F-639④）；用它确认锁等待、标记登记等阶段已真实出现再继续。
