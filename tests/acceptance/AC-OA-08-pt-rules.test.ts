@@ -5,7 +5,6 @@
 import { randomUUID } from 'node:crypto';
 import { withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import type { Context } from 'hono';
 import { expect, it } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
 import { loadPartTime } from '../../apps/api/src/modules/employment/part-time/read.js';
@@ -34,7 +33,7 @@ const [employeeId, recordId, departmentId, departmentItemId, positionId, positio
 /** 路由层同一入口：parseBody（zod 失败 → 400）再建行；返回行或 AppError 的状态码。 */
 async function add(raw: Record<string, unknown>, rows: unknown[] = []) {
   try {
-    const c = { req: { json: async () => raw } } as unknown as Context;
+    const c = { req: { json: async () => raw } } as unknown as Parameters<typeof parseBody>[0];
     const input = await parseBody(c, partTimeAdd);
     const withBase = input.operation === 1 ? null : base;
     return newPartTimeItem(randomUUID(), adjustment, rows as never, input, withBase);
@@ -58,7 +57,7 @@ it('AC-OA-08：结束 / 转移未给结束日 = 生效日 − 1；新增行缺�
   expect([row.operation, row.baseRecordRevision, row.seq]).toEqual([2, 3, 1]);
 });
 
-it('三种操作的载荷正反例：原兼职、部门二选一、职位至多一个、结束行只结束', async () => {
+it('AC-OA-08 三种操作的载荷正反例：原兼职、部门二选一、职位至多一个、结束行只结束', async () => {
   expect(typeof (await create({ positionItemId }))).toBe('object');
   expect(typeof (await move({ departmentId: undefined, departmentItemId, positionId }))).toBe('object');
   const rejected = await Promise.all([
@@ -80,7 +79,7 @@ it('三种操作的载荷正反例：原兼职、部门二选一、职位至多�
   expect(rejected).toEqual(Array(rejected.length).fill(400));
 });
 
-it('DEC-1427 日期边界：结束 [开始日 − 1, 生效日 − 1]，转移固定生效日 − 1，新增不早于生效日', async () => {
+it('AC-OA-08 DEC-1427 日期边界：结束 [开始日 − 1, 生效日 − 1]，转移固定生效日 − 1，新增不早于生效日', async () => {
   expect(await endDateOf(end({ endDate: '2026-08-31' }))).toBe('2026-08-31');
   expect(await endDateOf(end({ endDate: '2026-10-31' }))).toBe('2026-10-31');
   expect(await endDateOf(move({ endDate: '2026-10-31' }))).toBe('2026-10-31');
@@ -96,7 +95,7 @@ it('DEC-1427 日期边界：结束 [开始日 − 1, 生效日 − 1]，转移�
   expect(rejected).toEqual(Array(rejected.length).fill(400));
 });
 
-it('补丁：改引用整组替换并重判形状与日期；空补丁 400', async () => {
+it('AC-OA-08 补丁：改引用整组替换并重判形状与日期；空补丁 400', async () => {
   const row = (await end()) as Parameters<typeof partTimePatchOf>[0];
   expect(partTimePatchOf(row, { endDate: '2026-09-30' }, EFFECTIVE, base).endDate).toBe('2026-09-30');
   expect(partTimePatchOf(row, { endDate: null }, EFFECTIVE, base).endDate).toBe('2026-10-31');
@@ -118,7 +117,7 @@ it('补丁：改引用整组替换并重判形状与日期；空补丁 400', asy
   expect(partTimePatch.safeParse({}).success).toBe(false);
 });
 
-it('§5.3 兼职明细上限 500：第 501 条 413 ORG_ADJUSTMENT_LIMIT_EXCEEDED', async () => {
+it('AC-OA-08 §5.3 兼职明细上限 500：第 501 条 413 ORG_ADJUSTMENT_LIMIT_EXCEEDED', async () => {
   const rows = Array.from({ length: 500 }, (_, index) => ({ seq: index + 1 }));
   expect(((await add({ operation: 1, employeeId, departmentId }, rows.slice(1))) as { seq: number }).seq).toBe(501);
   try {
@@ -133,7 +132,7 @@ it('§5.3 兼职明细上限 500：第 501 条 413 ORG_ADJUSTMENT_LIMIT_EXCEEDED
   }
 });
 
-it('§2.5 基线：revision 同 read.ts 读形状；四种拒绝同一 404；改记录 / 不再进行中报 BASELINE_CHANGED', async () => {
+it('AC-OA-08 §2.5 基线：revision 同 read.ts 读形状；四种拒绝同一 404；改记录 / 不再进行中报 BASELINE_CHANGED', async () => {
   const w = await partTimeWorld(testDb().db, 'oa08-rules');
   const other = await w.employee('他人');
   const hire = { kind: 'hire', mode: 'direct', effectiveDate: '2025-01-01', fields: { departmentId: w.primaryOrg.id } };
