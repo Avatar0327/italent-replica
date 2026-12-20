@@ -346,6 +346,8 @@ export const PRIMITIVES: readonly Primitive[] = [
     ['survey360.unrestricted', call('requireUnrestricted'), { modules: ['survey360'] }],
     // 导入评价者选“同步”（body.sync === true）时才要员工信息查看权与范围（relations.ts preflight）
     ['survey360.syncEmployees', /if \(body\?\.sync === true\) await routeEmployeeScope\(/, { modules: ['survey360'] }],
+    // 确认人添加评价者：只有 personId 与“上级是员工”才解析员工范围；邮箱命中员工直接拒绝（confirm-candidates.ts）
+    ['survey360.confirmAppraiserEmployee', call('manualAppraiser'), { modules: ['survey360-link'] }],
     ['hrStructure.candidates', call('requireStructureCandidates'), { modules: ['hr-structure'] }],
     ['contractBoard.candidates', call('requireContractCandidates'), { modules: ['contract-board'] }],
     ['contractBoard.linkage', call('requireContractLinkage'), { modules: ['contract-board'] }],
@@ -478,6 +480,15 @@ export const DISJUNCTIONS: readonly Disjunction[] = [
     pattern: call('orgAdjustmentDisclosure'),
     modules: ['org-adjustment'],
     branches: [['object'], ['relation']],
+    absorbs: ['object', 'scope'],
+  },
+  {
+    // survey360/confirm-candidates.ts：确认链接添加评价者，员工信息查看权与范围只在 personId / 已挂接员工邮箱 / 上级引用
+    // 分支里解析并拒绝，手工新建外部客户不要（F-693 r1 P2-4）；准入本身只有链接令牌与命令
+    name: 'survey360.confirmCandidate',
+    pattern: /\b(?:loadConfirmablePerson|manualAppraiser)\s*\(/,
+    modules: ['survey360-link'],
+    branches: [['fieldsIn']],
     absorbs: ['object', 'scope'],
   },
   {

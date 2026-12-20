@@ -1558,28 +1558,60 @@ const SESSION_ROUTES: readonly (readonly [string, string, readonly Evidence[]])[
  * 确认链接候选（F-648，DEC-1176）：令牌持有人没有会话，员工信息查看权与数据范围取自确认人挂接的账号
  * （confirmerCandidateFilter：验权与范围解析固定都做），范围为空 / 无账号 / 无查看权 → 空列表。
  */
-const CANDIDATE_EMPLOYEE: Obligation[] = withNeeds(
-  [
-    {
-      perm: `obj:${EMPLOYEE}:view`,
-      facts: ['object:object.* 动作'],
-      at: [
-        call(`${ANSWERING}#route:GET /confirmation/candidates`, 'await confirmerCandidateFilter('),
-        impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const canView = await authorizeInTransaction('),
-        impl(
-          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
-          "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []",
-        ),
-        impl(
-          `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
-          'const resolved = await resolveModuleScopeInTransaction(',
-        ),
-        EMPLOYEE_CONST,
-      ],
-    },
-  ],
-  { [`obj:${EMPLOYEE}:view`]: bound(list('survey360.employeeScope'), SCOPE_AT['survey360.confirmerCandidateScope']) },
-);
+const candidateEmployee = (entry: string, anchor: string, via: Obligation['at'] = []): Obligation[] =>
+  withNeeds(
+    [
+      {
+        perm: `obj:${EMPLOYEE}:view`,
+        facts: ['object:object.* 动作'],
+        at: [
+          call(`${ANSWERING}#route:${entry}`, anchor),
+          ...via,
+          impl(`${S}/confirm-candidates.ts#confirmerCandidateFilter`, 'const canView = await authorizeInTransaction('),
+          impl(
+            `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+            "action: 'object.view', resource: PERSONNEL_OBJECT, fields: []",
+          ),
+          impl(
+            `${S}/confirm-candidates.ts#confirmerCandidateFilter`,
+            'const resolved = await resolveModuleScopeInTransaction(',
+          ),
+          EMPLOYEE_CONST,
+        ],
+      },
+    ],
+    { [`obj:${EMPLOYEE}:view`]: bound(list('survey360.employeeScope'), SCOPE_AT['survey360.confirmerCandidateScope']) },
+  );
+
+const CANDIDATE_EMPLOYEE = candidateEmployee('GET /confirmation/candidates', 'await confirmerCandidateFilter(');
+// F-693：添加评价者的 personId / 已挂接员工邮箱 / 上级引用经 confirmerCanSee 复用同一套验权与范围；手工新建外部客户不要，
+// 故员工信息查看权登记为条件准入（when:survey360.confirmAppraiserEmployee），不是路由准入（r1 P2-4）
+const ADD_APPRAISER_ROUTE = 'POST /confirmation/appraisers';
+const ADD_APPRAISER_GUARD = 'survey360.confirmAppraiserEmployee';
+const ADD_APPRAISER_CALLS = [
+  call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'loadConfirmablePerson(tx, deps, tenant, link, input.personId)'),
+  call(`${ANSWERING}#route:${ADD_APPRAISER_ROUTE}`, 'manualAppraiser(tx, ctx, deps, tenant, link, input.person)'),
+  impl(`${S}/confirm-candidates.ts#loadConfirmablePerson`, 'await confirmerCanSee('),
+  impl(`${S}/confirm-candidates.ts#manualAppraiser`, 'await superiorVisible('),
+  impl(`${S}/confirm-candidates.ts#superiorVisible`, 'await confirmerCanSee('),
+  impl(`${S}/confirm-candidates.ts#confirmerCanSee`, 'await confirmerCandidateFilter('),
+];
+const ADD_APPRAISER_EMPLOYEE: Obligation[] = [
+  {
+    perm: `guard:${ADD_APPRAISER_GUARD}`,
+    facts: [`guard:${ADD_APPRAISER_GUARD}`, 'or:survey360.confirmCandidate'],
+    at: ADD_APPRAISER_CALLS,
+  },
+  ...candidateEmployee(
+    ADD_APPRAISER_ROUTE,
+    'manualAppraiser(tx, ctx, deps, tenant, link, input.person)',
+    ADD_APPRAISER_CALLS,
+  ).map((o): Obligation => ({
+    ...o,
+    purpose: `when:${ADD_APPRAISER_GUARD}`,
+    note: '只有 personId 与上级是员工才要求；邮箱命中员工直接拒绝；手工新建外部客户不要；同键重放也复核',
+  })),
+];
 
 export const SURVEY360: RequiredTable = {
   ...Object.fromEntries([...ROUTES, ...PR_B_ROUTES].map((r) => [`${r.method} ${BASE}${r.path}`, obligations(r)])),
@@ -1588,6 +1620,7 @@ export const SURVEY360: RequiredTable = {
       `${method} /api/survey360/link${path === '/' ? '' : path}`,
       [
         ...(method === 'GET' && path === '/confirmation/candidates' ? CANDIDATE_EMPLOYEE : []),
+        ...(method === 'POST' && path === '/confirmation/appraisers' ? ADD_APPRAISER_EMPLOYEE : []),
         {
           perm: 'guard:survey360.linkToken',
           note: '外部评价者凭链接令牌访问，不经成员中间件（DEC-280 / DEC-291 Q2）',
