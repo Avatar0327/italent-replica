@@ -117,7 +117,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/idp/competency.ts#competencyCandidates': ['#provider'],
   'apps/api/src/modules/idp/employment-source.ts#sourceRecordVisible': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/employment/visibility.ts#isEmploymentRecordVisible',
     'apps/api/src/modules/idp/access.ts#rowsOf',
   ],

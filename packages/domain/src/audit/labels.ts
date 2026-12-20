@@ -68,6 +68,7 @@ const OBJECTS: Readonly<Record<string, AuditObjectMeta>> = {
   'exit-cancellation': { label: '撤销的离职记录', app: ORG_PEOPLE },
   'exit-account-task': { label: '离退休账号处理任务', app: ORG_PEOPLE },
   'exit-effect': { label: '离职下游效果', app: ORG_PEOPLE },
+  'employment-late-skip': { label: '迟到调动未同步提醒', app: ORG_PEOPLE },
   'duty-transfer-record': { label: '职责转交记录', app: ORG_PEOPLE },
   employment_form: { label: '用工形式字典', app: ORG_PEOPLE },
   employment_type: { label: '人员类别', app: ORG_PEOPLE },
@@ -239,6 +240,9 @@ export function auditAppScope(app: string): AuditAppScope {
 
 /** 任职记录（及引用同名字段的组织、调动等对象）的字段中文名。 */
 const FIELD_LABELS: Readonly<Record<string, string>> = {
+  lateSkipHint: '需补处理',
+  lateSkipTarget: '未同步的申请',
+  lateSkipFields: '未同步的字段',
   earlyEnabled: '启用提前停用',
   basis: '停用基准',
   time: '指定时刻',

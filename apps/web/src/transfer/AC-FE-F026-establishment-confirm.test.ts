@@ -86,9 +86,16 @@ const preview = {
 let saves: (Reply | Promise<Reply>)[];
 let posts: { body: Record<string, unknown>; key: string | null }[];
 let hasDraft: boolean;
+let dutyPreview: { sourceDepartmentId: string | null } | undefined;
+const receiverId = randomUUID();
+const dutyTransfer = {
+  subordinates: [{ employeeId: randomUUID(), receiverId, relation: 'direct' }],
+  orgRoles: [{ orgId: DEPARTMENT, receiverId, role: 'person_in_charge' }],
+};
 let deletes: { body: unknown; key: string | null; revision: string | null }[];
 function replyOf(url: URL, method: string): Reply | Promise<Reply> {
   const path = url.pathname;
+  const permissions = dutyPreview ? [...fields, 'dutyTransfer'] : fields;
   if (path === SAVE_PATH && method === 'POST') return saves[Math.min(posts.length - 1, saves.length - 1)]!;
   if (path === `${DRAFT_PATH}/${BUSINESS}` && method === 'DELETE') {
     if (deletes.length === 1) return needConfirm();
@@ -100,17 +107,17 @@ function replyOf(url: URL, method: string): Reply | Promise<Reply> {
       today: TODAY,
       types: [{ code: 'transfer', name: '部门间调动', formId: 'hr' }],
       reasons: [],
-      viewableFields: fields,
-      editableFields: fields,
+      viewableFields: permissions,
+      editableFields: permissions,
     });
   if (path === '/api/tenant/employment/employees')
     return ok({ items: [{ id: EMPLOYEE, name: '合成员工', code: 'DEMO-026', revision: 3 }] });
-  if (path === `${SAVE_PATH}/preview`) return ok(preview);
+  if (path === `${SAVE_PATH}/preview`) return ok(dutyPreview ? { ...preview, ...dutyPreview, before: null } : preview);
   if (path === DRAFT_PATH)
     return ok({ draft: hasDraft ? { id: BUSINESS, revision: 1, transferTypeCode: 'transfer' } : null });
   if (path === `/api/tenant/employment/businesses/${BUSINESS}`) return ok({ ...receipt(), status: 'draft' });
   if (path === `/api/tenant/employment/transfers/${BUSINESS}/linkage`)
-    return ok({ businessId: BUSINESS, revision: 1, options: null });
+    return ok({ businessId: BUSINESS, revision: 1, options: dutyPreview ? { dutyTransfer } : null });
   if (path === '/api/tenant/transfer/insurance-origin')
     return ok({ regionCode: null, planId: null, companyId: null, planName: null, companyName: null });
   return ok({ items: [], hasDataPermission: true });
@@ -121,6 +128,7 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   posts = [];
+  dutyPreview = undefined;
   hasDraft = false;
   deletes = [];
   vi.stubGlobal(
@@ -212,6 +220,45 @@ const dialogButton = (primary: boolean) => {
 };
 
 const confirmed = (body: Record<string, unknown>) => ({ ...body, confirmed: true });
+
+describe('DEC-1367 HR 部门负责人转交', () => {
+  const head = () => host.querySelector<HTMLInputElement>('input[name="transferDepartmentHead"]')!;
+  const hint = '原部门不可见，无法在此转交部门负责人';
+  it('原部门不可见时不可勾选，提示原因，其他调动仍可保存', async () => {
+    dutyPreview = { sourceDepartmentId: null };
+    await open();
+    expect(head().disabled).toBe(true);
+    expect(host.textContent).toContain(hint);
+    expect(button('保存')?.disabled).toBe(false);
+  });
+
+  it('暂存恢复已勾选时拦截提交，显式取消该项后仍可转交下属', async () => {
+    hasDraft = true;
+    dutyPreview = { sourceDepartmentId: null };
+    saves = [ok(receipt())];
+    await open('apply');
+    expect(head().checked).toBe(true);
+    await click(button('提交'));
+    expect(posts).toHaveLength(0);
+    expect(button('暂存')?.disabled).toBe(true);
+    expect(host.textContent).toContain(hint);
+    await click(Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '取消转交部门负责人'));
+    expect(head().checked).toBe(false);
+    await click(button('提交'));
+    expect(posts[0]?.body.linkage).toEqual({ dutyTransfer: { ...dutyTransfer, orgRoles: [] } });
+  });
+
+  it('原部门可用时照常提交负责人及下属转交', async () => {
+    hasDraft = true;
+    dutyPreview = { sourceDepartmentId: DEPARTMENT };
+    saves = [ok(receipt())];
+    await open('apply');
+    expect(head().disabled).toBe(false);
+    expect(host.textContent).not.toContain(hint);
+    await click(button('提交'));
+    expect(posts[0]?.body.linkage).toEqual({ dutyTransfer });
+  });
+});
 
 describe('AC-FE-F026 非严格控编超编：保存先确认，确认后带 confirmed 重提', () => {
   it('AC-FE-F026-01 409 CONFIRMATION_REQUIRED：弹中文确认框，不显示英文原因码，不报错', async () => {
