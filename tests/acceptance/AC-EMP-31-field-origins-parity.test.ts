@@ -19,7 +19,7 @@ const MODIFIED_AT = '2026-10-07T08:09:10.000Z';
 interface OriginRow {
   fieldCode: string;
   value: unknown;
-  origin: { kind: string; label: string | null; at: string; sourceBusinessId: string | null } | null;
+  origin: { kind: string; label: string | null; at: string | null; sourceBusinessId: string | null } | null;
   policy: string | null;
   pending: boolean;
   suspended: boolean;
@@ -182,7 +182,8 @@ describe('AC-EMP-31 内容对拍', () => {
     expect(detail.body.fields?.place).toBe(AFTER);
     expect(placeRow(origins)).toMatchObject({
       value: AFTER,
-      origin: { kind: 'hr-record', label: 'HR 补录', at: MODIFIED_AT },
+      // 范围内 HR 是受限读者：来源时间不返回（第 5 轮 P2-1，设计 §11.14）
+      origin: { kind: 'hr-record', label: 'HR 补录', at: null },
       pending: false,
       suspended: false,
     });

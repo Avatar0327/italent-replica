@@ -1,6 +1,7 @@
 import { codeText } from '../../foundation/code-text.js';
 import { useState } from 'react';
 import { LinkageFields } from '../../transfer/LinkageFields.js';
+import { headTransferBlocked } from '../../transfer/linkage-api.js';
 import { missingTransferRequiredFields, requiredTransferFields, type CustomFieldOption } from '@italent/domain';
 import { text, presetLabels, jobReferences } from '../../transfer/messages.js';
 import { ProvincePair } from '../../transfer/ProvincePair.js';
@@ -370,6 +371,7 @@ export function transferBlocked({ model, busy, actionsDisabled }: TransferFormPr
     !!actionsDisabled ||
     !preview ||
     !!preview.requiredFieldsUnavailable ||
+    headTransferBlocked(model) ||
     missingTransferRequiredFields(preview.form, { ...preview.fields, ...model.fields }).length > 0
   );
 }
