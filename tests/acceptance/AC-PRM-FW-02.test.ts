@@ -83,6 +83,13 @@ describe('AC-PRM-FW-02 现状必测基准（独立于声明）', () => {
         expect(entry.edge.member.status, key).toBe(200);
         continue;
       }
+      if (key === 'POST /api/auth/login') {
+        // B-01：未认证入口，探测请求体不含凭据，三种身份都是 400 VALIDATION_FAILED，不读任何租户数据
+        for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {
+          expect(edge, key).toEqual({ status: 400, code: 'VALIDATION_FAILED' });
+        }
+        continue;
+      }
       if (key === 'GET /ops/metrics/db') {
         // 甲-5c：只认运维令牌，不经成员 / 运营中间件；探测不带令牌，三种身份都是 401
         for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {
