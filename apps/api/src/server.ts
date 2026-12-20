@@ -58,6 +58,8 @@ const opsMetrics = {
   ...(opsToken ? { token: opsToken } : {}),
   ...(handle?.poolMax === undefined ? {} : { poolMax: handle.poolMax }),
   ...(handle?.applicationName ? { poolApplicationName: handle.applicationName } : {}),
+  // 甲-5c2：数据卷路径不是机密，按普通环境变量读；未设则不报卷子项
+  ...(process.env.OPS_METRICS_DISK_PATH ? { diskPath: process.env.OPS_METRICS_DISK_PATH } : {}),
 };
 
 serve(

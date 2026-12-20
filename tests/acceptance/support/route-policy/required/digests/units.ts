@@ -2539,7 +2539,7 @@ export const DIGESTS: Digests = {
     transferTargetContext: '70902a7725a9',
   },
   'apps/api/src/ops/metrics.ts': {
-    opsDbMetricsHandler: '5ecdaee3fb26',
+    opsDbMetricsHandler: '23585101302a',
     opsTokenMatches: 'd2cc9f037982',
   },
   'packages/domain/src/analytics/hr-dashboard.ts': {
@@ -4544,7 +4544,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/service.ts#requireTransferWrite': '27b94794f43d',
   'apps/api/src/modules/transfer/service.ts#transferBusinessContext': '6c6e280855ca',
   'apps/api/src/modules/transfer/service.ts#transferTargetContext': '1f7f71f7d487',
-  'apps/api/src/ops/metrics.ts#opsDbMetricsHandler': 'f86ad4ad6c78',
+  'apps/api/src/ops/metrics.ts#opsDbMetricsHandler': '8d7ebd33ae1f',
   'apps/api/src/ops/metrics.ts#opsTokenMatches': '09f9407acab5',
   'packages/domain/src/analytics/hr-dashboard.ts#HR_DASHBOARD_OBJECT': 'e3b0c44298fc',
   'packages/domain/src/analytics/hr-movement.ts#HR_MOVEMENT_OBJECT': 'e3b0c44298fc',

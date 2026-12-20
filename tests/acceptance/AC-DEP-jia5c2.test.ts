@@ -120,7 +120,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('AC-DEP-jia5c2 / 真锁�
       let waiting: Promise<unknown> | undefined;
       const during = await holder.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT v FROM jia5c2_lock_probe WHERE id = 1 FOR UPDATE`);
-        waiting = waiter.db.execute(sql`UPDATE jia5c2_lock_probe SET v = v + 1 WHERE id = 1`);
+        // drizzle 的 execute 是惰性的，调 then 才真正发出；不等它完成（它要等 A 释放）
+        waiting = waiter.db.execute(sql`UPDATE jia5c2_lock_probe SET v = v + 1 WHERE id = 1`).then(() => 'done');
         // 等 B 真正进入等锁状态再取指标（同步点，不是重试过测）
         for (let i = 0; i < 100; i++) {
           const { body } = await metricsOf(app);
