@@ -1,10 +1,11 @@
 /**
  * R2-T08 §7.2 执行权（租约 + fencing）与 §7.3 选单。
- * 同一租户任一时刻只有一个持有者；之后每个执行事务首句比对 fencing，被接管的旧进程不可能再提交任何写入。
+ * 同一租户任一时刻只有一个持有者；之后每个执行事务在业务写入前比对 fencing，被接管的旧进程不可能再提交任何写入。
  */
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant, type Db, type Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
+import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import { rowsOf } from '../approval/context.js';
 import { localHour } from '../employment/auto-regularization-scheduler.js';
 
@@ -52,9 +53,15 @@ export async function claimOrgAdjustmentRunner(
   });
 }
 
-/** 每个执行事务首句（锁序 ⓪）：比对 fencing，一致则顺延租约；不一致整事务回滚。 */
-export async function fenced<T>(db: Db, lease: RunnerLease, run: (tx: Tx) => Promise<T>): Promise<T> {
+/** 仅新增组织组先取共享 gate，随后与其他组一样：比对 fencing，一致则顺延租约；不一致整事务回滚。 */
+export async function fenced<T>(
+  db: Db,
+  lease: RunnerLease,
+  run: (tx: Tx) => Promise<T>,
+  createsOrg = false,
+): Promise<T> {
   return withTenant(db, lease.tenantId, async (tx) => {
+    if (createsOrg) await lockTenantInitGateShared(tx, lease.tenantId);
     const [row] = rowsOf<{ fencing_no: number; holder_token: string | null }>(
       await tx.execute(sql`SELECT fencing_no::int AS fencing_no, holder_token FROM org_adjustment_tenant_runners
         WHERE tenant_id=${lease.tenantId} FOR UPDATE`),

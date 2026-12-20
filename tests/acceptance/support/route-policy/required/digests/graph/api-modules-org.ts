@@ -15,8 +15,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org/codes.ts#ensureOrgSetup': [
     'apps/api/src/audit/record.ts#recordAudit',
-    'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
+    '#lockAndCheckRoot',
+    'apps/api/src/tenant-init-gate.ts#assertTenantInitGate',
   ],
+  'apps/api/src/modules/org/codes.ts#lockAndCheckRoot': ['apps/api/src/modules/org/locks.ts#lockOrganizationSettings'],
+  'apps/api/src/modules/org/codes.ts#lockOrgSetup': ['#lockAndCheckRoot'],
   'apps/api/src/modules/org/codes.ts#nextCode': ['#available'],
   'apps/api/src/modules/org/codes.ts#releaseCode': ['#ensureOrgSetup', '#ownedReservation', '#reservationAudit'],
   'apps/api/src/modules/org/codes.ts#reservationAudit': ['apps/api/src/audit/record.ts#recordAudit'],
@@ -637,7 +640,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/establishment/capacity-exists.ts#hasCapacityFrom',
   ],
   'apps/api/src/modules/org/write-service.ts#assignTransferOrganizationPeople': [
-    'apps/api/src/modules/org/codes.ts#ensureOrgSetup',
+    'apps/api/src/modules/org/codes.ts#lockOrgSetup',
     '#objectKey',
     '#requireTransferOrganizationScope',
     '#updateOrganization',
@@ -691,7 +694,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org/write-service.ts#updateOrganization': [
     'apps/api/src/modules/org-adjustment/pause.ts#assertNotPausedByOrgAdjustment',
     'apps/api/src/modules/org/codes.ts#assertCodeAvailable',
-    'apps/api/src/modules/org/codes.ts#ensureOrgSetup',
+    'apps/api/src/modules/org/codes.ts#lockOrgSetup',
     'apps/api/src/modules/org/custom-fields.ts#resolveCustomFields',
     'apps/api/src/modules/org/deactivation.ts#assertDeactivationAfterEstablished',
     'apps/api/src/modules/org/deactivation.ts#assertParentAvailable',

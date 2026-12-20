@@ -671,6 +671,7 @@ export async function runWrite(
    * 缺省两项与之前完全相同。
    */
   options: {
+    readonly tenantInitGate?: boolean;
     readonly guard?: CommandGuard;
     readonly project?: (body: unknown, current: EmploymentContext) => unknown | Promise<unknown>;
     /** 请求指纹用的规范化路径；缺省取原始请求路径（F-469：删除结果查询需与写入口同口径）。 */
@@ -695,6 +696,7 @@ export async function runWrite(
       }
     : options.guard;
   const result = await runCommand(deps.db, ctx, {
+    tenantInitGate: options.tenantInitGate,
     id: key,
     fingerprint: {
       method: c.req.method,

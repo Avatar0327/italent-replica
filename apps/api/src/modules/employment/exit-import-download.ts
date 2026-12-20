@@ -40,6 +40,7 @@ export async function exitImportErrorFile(
         and(
           eq(exitImportBatches.tenantId, ctx.tenantId),
           eq(exitImportBatches.id, batchId),
+          eq(exitImportBatches.kind, 'exit'),
           eq(exitImportBatches.submittedBy, ctx.userId),
         ),
       );
@@ -48,7 +49,7 @@ export async function exitImportErrorFile(
       throw new AppError('CONFLICT', '导入尚未结束，请稍后再下载', { reason: 'EXIT_IMPORT_NOT_FINISHED' });
     const [expired] = rowsOf<{ expired: boolean }>(
       await tx.execute(sql`SELECT (purged_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())) AS expired
-        FROM exit_import_batches WHERE tenant_id=${ctx.tenantId} AND id=${batchId}::uuid`),
+        FROM exit_import_batches WHERE kind='exit' AND tenant_id=${ctx.tenantId} AND id=${batchId}::uuid`),
     );
     if (expired?.expired) throw notFound('EXIT_IMPORT_FILE_EXPIRED', '错误文件已过期（保留 15 天）');
     if (batch.errorCount === 0) throw notFound('EXIT_IMPORT_NO_ERROR_FILE', '该批次没有错误，无需下载错误文件');
@@ -86,7 +87,8 @@ export async function exitImportSourceFile(
       await tx.execute(sql`SELECT file_name, total,
           (purged_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())) AS expired
         FROM exit_import_batches
-        WHERE tenant_id=${ctx.tenantId}::uuid AND id=${batchId}::uuid AND submitted_by=${ctx.userId}::uuid`),
+        WHERE kind='exit' AND tenant_id=${ctx.tenantId}::uuid AND id=${batchId}::uuid
+          AND submitted_by=${ctx.userId}::uuid`),
     );
     if (!batch) throw new AppError('NOT_FOUND', '导入批次不存在');
     if (batch.expired) throw notFound('EXIT_IMPORT_FILE_EXPIRED', '导入文件已过期（保留 15 天）');

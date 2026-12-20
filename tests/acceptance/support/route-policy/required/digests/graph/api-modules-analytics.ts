@@ -1276,11 +1276,10 @@ export const GRAPH: Graph = {
     'packages/domain/src/hr-analysis/roster.ts#ROSTER_EXPORT_MAX_ROWS',
   ],
   'apps/api/src/modules/analytics/stat-report-export.ts#exportStatReport': [
-    'apps/api/src/audit/record.ts#recordOperationLog',
-    '#EXPORT_NOTE',
     '#XLSX_CONTENT_TYPE',
     'apps/api/src/modules/analytics/stat-xlsx.ts#attachmentHeader',
     'apps/api/src/modules/analytics/stat-xlsx.ts#statWorkbook',
+    'apps/api/src/modules/hr-analysis/report-export-audit.ts#recordReportExport',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/analytics/stat-report-layout.ts#institutionSheet': [
