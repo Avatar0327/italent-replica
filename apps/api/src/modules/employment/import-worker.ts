@@ -1,0 +1,148 @@
+/**
+ * F-645 §9.1 通用导入的执行步骤：执行循环 runImportBatch 留在 exit-import-worker.ts（离职与通用共用），
+ * 这里把处理器（import-kind.ts）接成循环要的步骤：待执行单元取自 import_row_results（§9.3），逐单元事务写入。
+ * 通用收尾只汇总计数、置终态；操作日志与完成通知归各处理器片与 S3b（§10），这里不写。
+ */
+import { sql, withTenant, type Db, type Tx } from '@italent/db';
+import type { SQL } from 'drizzle-orm';
+import { AppError } from '../../errors.js';
+import type { ImportKindHandler } from './import-kind.js';
+import { rowsOf } from './record-store.js';
+
+export const LEASE = sql`interval '5 minutes'`;
+export const RETAIN = sql`interval '15 days'`;
+const PAGE = 50;
+
+export interface ClaimedImportBatch {
+  readonly id: string;
+  readonly kind: string;
+  readonly submittedBy: string;
+  readonly attempts: number;
+}
+
+export interface Closing {
+  /** 收尾前把本批剩余的 pending 行统一记成这条行级错误（同一事务，且只有仍持有本次领取的执行者能记）。 */
+  readonly pending?: { readonly column: null; readonly reason: 'SUBMITTER_FORBIDDEN' | 'SYSTEM_ERROR' };
+  /** 终态 failed 的原因（写 last_error）；缺省置 completed。 */
+  readonly failed?: string;
+}
+
+/** 一个 kind 的执行步骤：runImportBatch 只管调度，行存在哪、单元怎么写、收尾写什么由 kind 提供。 */
+export interface BatchSteps {
+  beforeBatch?(): Promise<void> | undefined;
+  hasPending(): Promise<boolean>;
+  allowed(): Promise<boolean>;
+  /** 执行一页待执行单元；已无待执行单元时返回 false。 */
+  runPage(): Promise<boolean>;
+  finish(closing?: Closing): Promise<void>;
+}
+
+/** 提交单元：同 sheet 同 unit_key 的行；unit_key 为空则一行一个单元。 */
+interface Unit {
+  readonly sheet: string;
+  readonly key: string | null;
+  readonly rowNo: number;
+}
+
+export function handlerSteps(
+  db: Db,
+  tenantId: string,
+  batch: ClaimedImportBatch,
+  handler: ImportKindHandler,
+): BatchSteps {
+  const context = (tx: Tx) => ({ tx, tenantId, batchId: batch.id, submittedBy: batch.submittedBy });
+  return {
+    hasPending: async () => (await pendingUnits(db, tenantId, batch.id)).length > 0,
+    allowed: () => withTenant(db, tenantId, (tx) => handler.authorize(context(tx))),
+    async runPage() {
+      const units = await pendingUnits(db, tenantId, batch.id);
+      for (const unit of units)
+        await runUnit(db, tenantId, batch, unit, (tx, rowNos) => {
+          return handler.writeUnit(context(tx), { sheet: unit.sheet, key: unit.key, rowNos });
+        });
+      return units.length > 0;
+    },
+    finish: (closing) => finishBatch(db, tenantId, batch, closing),
+  };
+}
+
+async function pendingUnits(db: Db, tenantId: string, batchId: string): Promise<Unit[]> {
+  const rows = await withTenant(db, tenantId, async (tx) =>
+    rowsOf<{ sheet: string; row_no: number; unit_key: string | null }>(
+      await tx.execute(sql`SELECT sheet, row_no, unit_key FROM import_row_results WHERE tenant_id=${tenantId}
+        AND batch_id=${batchId}::uuid AND status='pending' ORDER BY sheet, row_no LIMIT ${PAGE}`),
+    ),
+  );
+  const seen = new Set<string>();
+  return rows.flatMap(({ sheet, row_no: rowNo, unit_key: key }) => {
+    if (key !== null && seen.has(`${sheet}\n${key}`)) return [];
+    if (key !== null) seen.add(`${sheet}\n${key}`);
+    return [{ sheet, key, rowNo }];
+  });
+}
+
+const unitRows = (tenantId: string, batchId: string, unit: Unit): SQL =>
+  sql`tenant_id=${tenantId} AND batch_id=${batchId}::uuid AND sheet=${unit.sheet} AND status='pending' AND ${
+    unit.key === null ? sql`unit_key IS NULL AND row_no=${unit.rowNo}` : sql`unit_key=${unit.key}`
+  }`;
+
+/**
+ * 一单元一个租户事务（§7.4、§11）：锁住仍 pending 的行再写，写完同事务置行终态并续租。
+ * 业务拒绝（4xx）整单元回滚后另开事务记该单元的行 failed；其余视为系统故障交给 runImportBatch 中止本轮。
+ */
+async function runUnit(
+  db: Db,
+  tenantId: string,
+  batch: ClaimedImportBatch,
+  unit: Unit,
+  write: (tx: Tx, rowNos: number[]) => Promise<void>,
+): Promise<void> {
+  const where = unitRows(tenantId, batch.id, unit);
+  try {
+    await withTenant(db, tenantId, async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+      const rows = rowsOf<{ row_no: number }>(
+        await tx.execute(sql`SELECT row_no FROM import_row_results WHERE ${where} ORDER BY row_no FOR UPDATE`),
+      );
+      if (!rows.length) return; // 别的执行者已处理（租约被接管后的旧执行者）
+      const rowNos = rows.map((row) => row.row_no);
+      await write(tx, rowNos);
+      // 处理器已自行置终态的行（如 already_done）不动，其余记成功
+      await tx.execute(sql`UPDATE import_row_results SET status='succeeded' WHERE ${where}`);
+      await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE}
+        WHERE tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'`);
+    });
+  } catch (error) {
+    if (!(error instanceof AppError) || error.status >= 500) throw error;
+    const errors = JSON.stringify([{ column: null, reason: error.code }]);
+    await withTenant(db, tenantId, (tx) =>
+      tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb WHERE ${where}`),
+    );
+  }
+}
+
+/** 汇总计数、置 completed / failed、结束时间、15 天保留期、清租约，同一事务；租约已被接管则什么都不写。 */
+async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, closing: Closing = {}) {
+  // 只有仍持有本次领取（attempts 未变）的执行者能收尾：旧执行者不改接管者的批次与行
+  const own = sql`tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'
+    AND attempts=${batch.attempts}`;
+  await withTenant(db, tenantId, async (tx) => {
+    if (closing.pending) {
+      const owned = rowsOf(await tx.execute(sql`SELECT id FROM exit_import_batches WHERE ${own} FOR UPDATE`));
+      if (!owned.length) return;
+      const errors = JSON.stringify([closing.pending]);
+      await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb
+        WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid AND status='pending'`);
+    }
+    await tx.execute(sql`UPDATE exit_import_batches SET status=${closing.failed ? 'failed' : 'completed'},
+      created_count=c.created, error_row_count=c.error_rows, error_count=c.errors, skipped_count=c.skipped,
+      overwritten_count=c.overwritten, finished_at=now(), expires_at=now() + ${RETAIN}, lease_until=NULL,
+      last_error=${closing.failed ?? null}, revision=revision+1
+      FROM (SELECT count(*) FILTER (WHERE status IN ('succeeded','succeeded_with_warning')) AS created,
+          count(*) FILTER (WHERE status IN ('failed','succeeded_with_warning')) AS error_rows,
+          COALESCE(sum(jsonb_array_length(errors)), 0) AS errors, count(*) FILTER (WHERE status='skipped') AS skipped,
+          count(*) FILTER (WHERE status='overwritten') AS overwritten
+        FROM import_row_results WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid) c
+      WHERE ${own}`);
+  });
+}
