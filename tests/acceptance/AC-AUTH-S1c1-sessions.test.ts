@@ -1,4 +1,5 @@
 /** B-01 S1c-1a（S1-10、S1-11，设计 §4.3、§5.4）：每人 5 个会话与会话固定；GET /api/auth/session 的内容与 401。 */
+import { randomBytes } from 'node:crypto';
 import { getTenant, setTenantStatus, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
@@ -106,5 +107,15 @@ describe('AC-AUTH-S1c1-sessions（S1-11）：GET /api/auth/session', () => {
         'UNAUTHENTICATED',
       ]);
     }
+  });
+
+  it('编码规范但库中无对应会话的令牌：401 UNAUTHENTICATED，带 no-store', async () => {
+    const api = await sessionApp(testDb().db);
+    const res = await api.session(randomBytes(32).toString('base64url'));
+    expect([res.status, res.headers.get('cache-control'), await errorCode(res)]).toEqual([
+      401,
+      'no-store',
+      'UNAUTHENTICATED',
+    ]);
   });
 });

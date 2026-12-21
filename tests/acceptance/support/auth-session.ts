@@ -19,23 +19,22 @@ export const HOUR = 60 * MINUTE;
 type Clock = { now: number };
 type Send = { token?: string; tenant?: string; method?: string; headers?: Record<string, string> };
 
-function resolverFor(db: Db, production: boolean, clock: Clock): IdentityResolver {
-  return createSessionIdentityResolver(db, { production, now: () => clock.now });
-}
-
-/** 会话应用：登录、登出、会话资料与租户探针 / 平台接口同一时钟；production 决定 Cookie 名与 Secure。 */
-export async function sessionApp(db: Db, options: { production?: boolean; clock?: Clock } = {}) {
+/** 会话应用：登录、登出、会话资料与租户探针 / 平台接口同一时钟；production 决定 Cookie 名与 Secure。
+ * wallClock：不注入时钟（同生产），锁后复验取库内当前时间，供真 PG 锁等待交错用例按真实时间植入会话。 */
+export async function sessionApp(db: Db, options: { production?: boolean; clock?: Clock; wallClock?: boolean } = {}) {
   const production = options.production ?? true;
   const clock = options.clock ?? { now: BASE };
+  const now = options.wallClock ? undefined : () => clock.now;
   await installTenantProbe(db);
+  const identity: IdentityResolver = createSessionIdentityResolver(db, { production, now });
   const app = createApp({
     db,
     authorize: allowAll,
     tenantRoutes: [probeRoutes],
     routePolicies: [PROBE_POLICIES],
-    identity: resolverFor(db, production, clock),
+    identity,
     clock: () => new Date(clock.now),
-    auth: { peppers: PEPPERS, accepted: [LIGHT], now: () => clock.now, production },
+    auth: { peppers: PEPPERS, accepted: [LIGHT], now, production },
   } as never) as { request: (path: string, init: RequestInit) => Response | Promise<Response> };
   const name = production ? COOKIE.production : COOKIE.development;
   const send = (path: string, init: Send = {}) =>
@@ -64,6 +63,20 @@ export async function sessionApp(db: Db, options: { production?: boolean; clock?
     logout: (token?: string) => send('/api/auth/logout', { token, method: 'POST', headers: SAME_ORIGIN }),
     session: (token?: string) => send('/api/auth/session', { token }),
   };
+}
+
+/** 真 PG 交错：确认本库已有 n 个连接在等锁（pg_stat_activity 的 Lock 等待），不靠固定睡眠推进。 */
+export async function waitUntilBlocked(db: Db, n: number, timeoutMs: number): Promise<boolean> {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const [row] = rowsOf<{ n: number }>(
+      await db.execute(sql`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`),
+    );
+    if ((row?.n ?? 0) >= n) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
 }
 
 export const hashOf = (token: string) => createHash('sha256').update(Buffer.from(token, 'base64url')).digest('hex');

@@ -9,24 +9,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { employmentSession } from './AC-EMP-support.js';
 import { appFor, BASE, login, PASSWORD, seedAccount, shape } from './support/auth-login.js';
 import { member, newTenant, rowsOf, stateOf } from './support/auth-s1a.js';
-import { hashOf, MINUTE, plantSession, sessionApp, sessionByToken } from './support/auth-session.js';
+import { hashOf, MINUTE, plantSession, sessionApp, sessionByToken, waitUntilBlocked } from './support/auth-session.js';
 import { cmd } from './support/tenant-api.js';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 const testDb = useTestDb();
-
-async function waitUntilBlocked(db: Db, n: number, timeoutMs: number): Promise<boolean> {
-  const until = Date.now() + timeoutMs;
-  while (Date.now() < until) {
-    const [row] = rowsOf<{ n: number }>(
-      await db.execute(sql`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`),
-    );
-    if ((row?.n ?? 0) >= n) return true;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  return false;
-}
 
 const disable = async (db: Db, userId: string) =>
   setUserStatus(db, { userId, status: 'disabled', expectedRevision: (await getUser(db, userId))!.revision }, cmd());

@@ -1,4 +1,5 @@
 /** B-01 S1c-1a（S1-09、S1-12，设计 §4.5、§3.x 安全事件）：登出四个分支一律 204 + 清 Cookie；安全事件与零台账写入。 */
+import { randomBytes } from 'node:crypto';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
@@ -95,5 +96,22 @@ describe('AC-AUTH-S1c1-logout（S1-12）：安全事件与零台账写入', () =
     const text = JSON.stringify([...(await eventsOf(user.id)), ...(await eventsOf(null))]);
     for (const secret of [token, hashOf(token), PASSWORD]) expect(text).not.toContain(secret);
     expect(await ledgerWrites(db, tenant.id)).toBe(before);
+  });
+
+  it('编码规范但库中无对应会话的令牌：204 + 清 Cookie，零写入（无事件、无撤销、台账不变）', async () => {
+    const { db } = testDb();
+    const api = await sessionApp(db);
+    const user = await seedAccount(db);
+    const tenant = await newTenant(db);
+    await member(db, tenant.id, user.id);
+    const token = await api.signIn(user.login);
+    const before = [await ledgerWrites(db, tenant.id), await eventsOf(user.id)];
+    const unknown = randomBytes(32).toString('base64url'); // 规范 32 字节 base64url，通过 Cookie 解析，库中未命中
+    expect(await sessionByToken(db, unknown)).toBeUndefined();
+    const res = await api.logout(unknown);
+    expect([res.status, res.headers.get('cache-control')]).toEqual([204, 'no-store']);
+    expect(cookieParts(res)).toMatchObject({ name: api.name, value: '', maxAge: 'Max-Age=0' });
+    expect([await ledgerWrites(db, tenant.id), await eventsOf(user.id)]).toEqual(before);
+    expect(await sessionByToken(db, token)).toMatchObject({ revoked: false });
   });
 });
