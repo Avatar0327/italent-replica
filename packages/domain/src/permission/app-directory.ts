@@ -80,6 +80,8 @@ export const APP_OBJECT_DIRECTORY: Readonly<Record<AppId, readonly string[]>> = 
     MODULE_OBJECTS.onboardingPreparation,
     MODULE_OBJECTS.onboardingMaterial,
     MODULE_OBJECTS.onboardingIntegration,
+    // F-087-14c1（DEC-1427，同 DEC-803① 先例）：职责转交菜单入口归 transfer；仅登记归属，不增加任何授权。
+    MODULE_OBJECTS.dutyTransfer,
   ]),
   approval: codes(APPROVAL_OBJECTS),
   self: [PERSONNEL_REQUEST_OBJECT],
