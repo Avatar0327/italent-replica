@@ -1,7 +1,8 @@
 import { ORG_ADJUSTMENT_OBJECT_CODE, ORG_ITEM_ENTRY_BUTTONS } from '@italent/domain';
 import { Button, Input, Space } from 'antd';
-import { useState } from 'react';
+import { useState, type ChangeEventHandler } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
+import type { FieldAccess } from '../foundation/permission-model.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { orgObject } from '../org/page-model.js';
@@ -13,6 +14,48 @@ export function choices(roots: PreviewNode[]): PreviewNode[] {
   return roots
     .flatMap((node) => (node.mark === 'deactivated' ? [] : [node, ...choices(node.children)]))
     .filter((n) => n.orgId || n.itemId);
+}
+
+type RefProps = {
+  label: string;
+  nodes: PreviewNode[];
+  value?: string;
+  onChange?: ChangeEventHandler<HTMLSelectElement>;
+};
+function RefSelect({ label, nodes, value, onChange }: RefProps) {
+  return (
+    <select aria-label={label} value={value ?? ''} onChange={onChange}>
+      <option value="" />
+      {!!value && !nodes.some((n) => n.key === value) && (
+        <option value={value} disabled>
+          {text.refGoneOption}
+        </option>
+      )}
+      {nodes.map((n) => (
+        <option key={n.key} value={n.key}>
+          {display(n.name)}
+        </option>
+      ))}
+    </select>
+  );
+}
+/**
+ * 上级 / 转移组织：本次选的值已不在候选（如 409 重读后被停用）时列为失效项，须重新选择或清空才能保存，不静默丢弃；
+ * 明细原值（kept）未改动时不提交（只发改动字段），不拦。
+ */
+export function refField(
+  name: string,
+  label: string,
+  nodes: PreviewNode[],
+  access: FieldAccess,
+  required = false,
+  kept?: unknown,
+) {
+  const validator = async (_: unknown, value: unknown) => {
+    if (value && value !== kept && !nodes.some((n) => n.key === value)) throw new Error(text.refGone);
+  };
+  const control = <RefSelect label={label} nodes={nodes} />;
+  return { name, label, access, control, rules: [{ required }, { validator }] } satisfies FormField;
 }
 
 // 同时受组织对象字段权的明细字段（与服务端 authorizeOrgFields 同表）；其余只看 `orgItems.*`。
@@ -53,23 +96,7 @@ export function dateField(form: CreateForm, dateVisible: boolean): FormField[] {
 
 function createFields(nodes: PreviewNode[], pick: boolean, field: ReturnType<typeof useCreateAccess>['field']) {
   const fields: FormField[] = [];
-  if (pick)
-    fields.push({
-      name: 'parentKey',
-      label: text.parent,
-      access: field('parentOrgId'),
-      rules: [{ required: true }],
-      control: (
-        <select aria-label={text.parent}>
-          <option value="" />
-          {nodes.map((n) => (
-            <option key={n.key} value={n.key}>
-              {display(n.name)}
-            </option>
-          ))}
-        </select>
-      ),
-    });
+  if (pick) fields.push(refField('parentKey', text.parent, nodes, field('parentOrgId'), true));
   const input = (name: string, label: string, maxLength: number, required = false) =>
     fields.push({
       name,

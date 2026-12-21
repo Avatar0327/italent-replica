@@ -149,7 +149,8 @@ export function itemValues(item: OrgItem): Values {
   const { parentOrgId, parentItemId, transferToOrgId, transferToItemId, ...rest } = item;
   return { ...rest, parentKey: parentOrgId ?? parentItemId, transferKey: transferToOrgId ?? transferToItemId };
 }
-export function orgReceipt(raw: unknown, id: string, revision: number | undefined) {
+/** 路由 5 回执的 items[0] 就是被编辑行：PATCH 时传 itemId 核对，错行按回执无效（结果未知）处理。 */
+export function orgReceipt(raw: unknown, id: string, revision: number | undefined, itemId?: string) {
   const result = raw as { adjustmentId?: string; revision?: number; items?: { id: string }[] } | null;
   if (
     result?.adjustmentId !== id ||
@@ -158,7 +159,8 @@ export function orgReceipt(raw: unknown, id: string, revision: number | undefine
     result.revision !== revision + 1 ||
     !Array.isArray(result?.items) ||
     typeof result.items[0]?.id !== 'string' ||
-    !result.items[0].id
+    !result.items[0].id ||
+    (itemId !== undefined && result.items[0].id !== itemId)
   )
     throw new Error(messages.invalidReceipt);
   return { id };

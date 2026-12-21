@@ -494,8 +494,8 @@ it.each([
   await open();
   await click(label);
   await change('简称', '简');
-  if (method === 'POST') await choose('是否新增任职', '否');
   await change('上级组织', 'draft');
+  if (method === 'POST') await choose('是否新增任职', '否'); // 改上级后才可选（P2②）
   status = 409;
   hide = true;
   await click('保存');
@@ -527,5 +527,19 @@ it('PATCH 回执明细 ID 不是目标行时不落定成功、不重发', async 
   await click('保存');
   expect(document.querySelector('.ant-modal')).not.toBeNull();
   expect(button('保存')?.disabled).toBe(true);
+  expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { shortName: '简' }]]);
+  await click('查询结果'); // 按原命令回查确认后解锁，期间不重发
+  expect(writes).toHaveLength(1);
+  expect(button('新建组织')?.disabled).toBe(false);
+});
+
+it('明细原上级已不在候选但本次未改动时不拦，只发改动字段', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ parentOrgId: 'gone' })];
+  await open();
+  await click('编辑明细');
+  expect(options('上级组织')).toEqual(['', 'gone', 'other', 'draft']);
+  await change('简称', '简');
+  await click('保存');
   expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { shortName: '简' }]]);
 });
