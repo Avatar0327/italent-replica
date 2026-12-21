@@ -96,12 +96,15 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
   // S1b-1 的五个（设计 §5.5.2）：四个公开给 app_platform 的限频入口 + 一个只被落定 / 回收调用的内部辅助函数。
   const S1B1_ENTRIES = ['auth_reserve_login', 'auth_settle_login', 'auth_release_login', 'auth_reclaim_login'];
   const S1B1_INVOKER_HELPERS = ['auth_expire_login_lock'];
-  const EXPECTED = [...S1A2_FUNCTIONS, ...S1B1_ENTRIES, ...S1B1_INVOKER_HELPERS].sort();
+  // S1b-2 的两个（设计 §5.4、§5.5.3）：登录 T2 的会话签发与摘要升级，都授予 app_platform。
+  const S1B2_ENTRIES = ['auth_issue_session', 'auth_upgrade_digest'];
+  const EXPECTED = [...S1A2_FUNCTIONS, ...S1B1_ENTRIES, ...S1B1_INVOKER_HELPERS, ...S1B2_ENTRIES].sort();
   const PLATFORM_CALLABLE = [
     'auth_lock_accounts',
     'auth_login_eligibility',
     'auth_user_contexts',
     ...S1B1_ENTRIES,
+    ...S1B2_ENTRIES,
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 

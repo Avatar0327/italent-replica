@@ -57,6 +57,8 @@ export function observedIdentity(key: string, route: ObservedRoute): Identity {
   if (/^[A-Z]+ \/api\/survey360\/portal(?:\/|$)/.test(key)) return 'public';
   // 甲-5c：运维令牌端点只认 Bearer 令牌，缺令牌也是 401；不是租户成员接口
   if (key === 'GET /ops/metrics/db') return 'public';
+  // B-01：登录入口未认证即可访问，探测请求体不合格时返回 400，不是租户成员接口
+  if (key === 'POST /api/auth/login') return 'public';
   if (route.edge.anonymous.status !== 401) return 'public';
   if (key.includes(' /api/platform/')) return 'platform';
   return 'tenant';

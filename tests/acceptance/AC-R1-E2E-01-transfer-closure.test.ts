@@ -7,11 +7,12 @@
  * 全程真实授权器、真实身份；每步断言业务结果，AC 编号写在各步标题里：
  * AC-TRF-01/06/32/37/38/42/45/46、AC-APV-01/02、AC-EMP-01/05/11/13、AC-FWD-01/02/03/14、AC-PRM-04/26/29、AC-AUD-04。
  */
-import { tenantLocalDate } from '@italent/domain';
+import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { InstanceView } from './AC-APV-support.js';
-import { chain, e2eWorld, type Actor, type E2EWorld, type EmploymentRecordView } from './AC-R1-E2E-support.js';
+import { createProfile, grant, makeGrantable } from './AC-PRM-support.js';
+import { chain, e2eWorld, hrActor, type Actor, type E2EWorld, type EmploymentRecordView } from './AC-R1-E2E-support.js';
 
 const database = useTestDb();
 const SELF = '/api/tenant/self-service';
@@ -132,7 +133,8 @@ describe('E2E-01 员工发起调动 → 审批 → 定时生效 → 版本链 / 
       activation: { status: 'effective', failureCount: 0 },
       record: {
         effectiveDate: TRANSFER_DATE,
-        previousRecordId: hireRecordId,
+        previousRecordId: null,
+        before: null,
         fields: { departmentId: w.to, directManagerId: w.inHead.employeeId, place: '原地点' },
       },
     });
@@ -152,15 +154,15 @@ describe('E2E-01 员工发起调动 → 审批 → 定时生效 → 版本链 / 
         effectiveDate: TRANSFER_DATE,
         stopDate: '9999-12-31',
         departmentId: w.to,
-        previousRecordId: hireRecordId,
+        previousRecordId: null,
         isCurrent: true,
       },
     ]);
-    // 「变更前」从版本链上一条取，不单独建列（硬规则 3）。
-    const detail = await w.json<{ before: { fields: Record<string, unknown> } | null }>(
+    // DEC-1190：即使两部门均在范围内，受限 HR 也不从详情获知真实前驱。
+    const detail = await w.json<{ previousRecordId: string | null; before: unknown }>(
       await w.request(w.hr, 'GET', `/api/tenant/employment/records/${applicationId}?asOf=${TRANSFER_DATE}`),
     );
-    expect(detail.before).toMatchObject({ fields: { departmentId: w.from } });
+    expect(detail).toMatchObject({ previousRecordId: null, before: null });
     // 重复运行不重复生效。
     expect((await w.runScheduler('2026-10-14T17:20:00Z')).activated).toEqual([]);
     expect(await w.records(w.hr, employeeId, TRANSFER_DATE)).toHaveLength(2);
@@ -195,7 +197,8 @@ describe('E2E-01 员工发起调动 → 审批 → 定时生效 → 版本链 / 
     const updated = await w.business(w.hr, applicationId);
     // 部门与变动前值不同（调入部门 ≠ 调出部门）不替换；地点与变动前值相同 → 替换（AC-FWD-01 / 02 / 03）。
     expect(updated.record).toMatchObject({
-      previousRecordId: backfillId,
+      previousRecordId: null,
+      before: null,
       fields: { departmentId: w.to, place: '新地点' },
     });
 
@@ -210,7 +213,8 @@ describe('E2E-01 员工发起调动 → 审批 → 定时生效 → 版本链 / 
     sameDayId = sameDay.id;
     expect(sameDay.record).toMatchObject({
       effectiveDate: TRANSFER_DATE,
-      previousRecordId: applicationId,
+      previousRecordId: null,
+      before: null,
       fields: { departmentId: w.to, place: '新地点', remarks: '同日转正' },
     });
     const records = await w.records(w.hr, employeeId, TRANSFER_DATE);
@@ -226,6 +230,36 @@ describe('E2E-01 员工发起调动 → 审批 → 定时生效 → 版本链 / 
       expect.objectContaining({ id: sameDayId, effectiveDate: TRANSFER_DATE, stopDate: '9999-12-31', isCurrent: true }),
     ]);
     expect(records.filter((record: EmploymentRecordView) => record.isCurrent)).toHaveLength(1);
+  });
+
+  it('DEC-1346 对照：有任职记录看全部权限的 HR 仍可核对补录和同日转正后的真实前驱', async () => {
+    const reader = await hrActor(w.admin, '前驱对照人事', [w.from, w.to]);
+    const profile = await createProfile(w.admin, 'e2e-record-history');
+    const scope = await w.admin.api.request(
+      'PUT',
+      `/api/tenant/permission/profiles/${profile.id}/data-scopes/TenantBase`,
+      {
+        ...w.admin.asAdmin,
+        ifMatch: 0,
+        body: { targetKind: 'entity', targetCode: MODULE_OBJECTS.employmentRecord.code, seeAll: true },
+      },
+    );
+    expect(scope.status, await scope.clone().text()).toBe(200);
+    await makeGrantable(w.admin, [profile.id]);
+    expect((await grant(w.admin, reader.user, profile.id)).status).toBe(201);
+
+    const records = await w.records(reader, employeeId, TRANSFER_DATE);
+    expect(records.map(({ id, previousRecordId }) => [id, previousRecordId])).toEqual([
+      [hireRecordId, null],
+      [backfillId, hireRecordId],
+      [applicationId, backfillId],
+      [sameDayId, applicationId],
+    ]);
+    expect((await w.business(reader, applicationId)).record).toMatchObject({
+      previousRecordId: backfillId,
+      before: { fields: { departmentId: w.from, place: '新地点' } },
+    });
+    expect((await w.business(w.hr, applicationId)).record).toMatchObject({ previousRecordId: null, before: null });
   });
 
   it('步骤 5（R1-T13 / T14 / T02，AC-TRF-38/42、AC-PRM-04/26）：员工自助、调入部门经理工作台、范围内 HR 都看到变更；调出经理与范围外 HR 看不到', async () => {
