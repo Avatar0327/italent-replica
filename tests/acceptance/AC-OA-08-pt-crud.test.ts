@@ -4,11 +4,12 @@
  * 本单组织 / 职位引用；授权负例（行按钮、partTimeItems 字段、兼职按钮按口径①、目标部门组织范围）；范围外员工 / 记录同形。
  */
 import { randomUUID } from 'node:crypto';
-import { orgAdjustmentPositionItems } from '@italent/db';
+import { orgAdjustmentPositionItems, sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
 import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part-time/store.js';
+import { loadPartTimes } from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
 import { only } from './AC-OA-head-support.js';
 import { newOrg, rename } from './AC-OA-items-support.js';
@@ -331,6 +332,50 @@ describe('AC-OA-08 兼职明细增删改：第 2 轮返工回归（Sol r1 P2-1�
       expect(patched.status, JSON.stringify(patched)).toBe(200);
     }
     const rows = await w.rows(id);
+    expect(rows.map((row) => row.id)).toEqual(added.map((row) => row.id));
+    expect(rows.map((row) => row.seq)).toEqual(added.map((row) => row.seq));
+  });
+});
+
+describe('AC-OA-08 兼职明细增删改：第 3 轮返工回归（Sol r2 P2-4 PATCH、P3）', () => {
+  it('P2-4 PATCH：已存结束行的原兼职结束日提前到生效日前、再失去 Employment.PartTimeEdit → 逐字节同不存在 404', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r3-patch-ended');
+    const id = await w.draft();
+    const recordId = await w.record(w.b);
+    const row = await w.added(id, { operation: 2, employeeId: w.employeeId, partTimeRecordId: recordId });
+    await w.inTenant((tx) =>
+      tx.execute(sql`INSERT INTO employment_part_time_terms(tenant_id, employee_id, record_id, term_no, end_date,
+          source, command_id)
+        VALUES (${w.tenant.id}, ${w.employeeId}, ${recordId}, 2, '2026-10-15', 'edit', ${`pt-term-${randomUUID()}`})`),
+    );
+    w.access.deniedButtons.add('Employment.PartTimeEdit'); // 其他写权与范围都保留
+    const s = await w.state(id);
+    const missing = await w.apply(id, 'add', {
+      operation: 2,
+      employeeId: w.employeeId,
+      partTimeRecordId: randomUUID(),
+    });
+    expectError(missing, 404, 'NOT_FOUND');
+    const patched = await w.apply(id, 'patch', { endDate: '2026-10-20' }, row.id);
+    expect(errorBytes(patched)).toBe(errorBytes(missing));
+    await expectUnchanged(w, id, s);
+  });
+
+  it('P3 loadPartTimes 自带 ORDER BY seq：同一连接关掉索引扫描（走堆顺序）也按新增顺序返回', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r3-order');
+    const id = await w.draft();
+    const added = [];
+    for (const departmentId of [w.b, w.a, w.b])
+      added.push(await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId }));
+    for (const row of added.slice(0, 2)) {
+      const patched = await w.apply(id, 'patch', { endDate: '2027-03-31' }, row.id);
+      expect(patched.status, JSON.stringify(patched)).toBe(200);
+    }
+    const rows = await w.inTenant(async (tx) => {
+      for (const plan of ['enable_indexscan', 'enable_indexonlyscan', 'enable_bitmapscan'])
+        await tx.execute(sql.raw(`SET LOCAL ${plan} = off`));
+      return loadPartTimes(tx, w.tenant.id, id);
+    });
     expect(rows.map((row) => row.id)).toEqual(added.map((row) => row.id));
     expect(rows.map((row) => row.seq)).toEqual(added.map((row) => row.seq));
   });
