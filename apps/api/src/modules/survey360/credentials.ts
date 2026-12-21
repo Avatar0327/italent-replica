@@ -15,15 +15,19 @@ const PASSWORD_LABEL = 'survey360:password:';
 const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 
-/** 测试用的 KDF 调用计数与并发峰值（AC-02 命令内 0 次、AC-09 并发 ≤ 2、PR-2a 的 AC-31 工作量相同）。 */
+/** 测试用 KDF 计数与并发峰值（AC-02 命令内 0 次、AC-09 并发 ≤ 2、PR-2a AC-31）；B-01 启动预热只计按档、不计 calls。 */
 let calls = 0;
 let inflight = 0;
 let peak = 0;
+const byTier = new Map<string, number>();
 export const kdfCallCount = () => calls;
+/** 按参数档（N/r/p）的调用次数，档数有界；验收用来区分“正确档”与“错档”。 */
+export const kdfCallsByTier = () => new Map(byTier);
 export const kdfPeakConcurrency = () => peak;
 export function resetKdfCallCount(): void {
   calls = 0;
   peak = 0;
+  byTier.clear();
 }
 
 export function serialLookup(key: Buffer, normalizedSerial: string): string {
@@ -34,8 +38,10 @@ function passwordPrehash(key: Buffer, normalizedPassword: string): Buffer {
   return createHmac('sha256', key).update(PASSWORD_LABEL).update(normalizedPassword).digest();
 }
 
-function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buffer> {
-  calls += 1;
+function derive(secret: Buffer, salt: Buffer, params: ScryptParams, counted = true): Promise<Buffer> {
+  if (counted) calls += 1;
+  const tier = `${params.N}/${params.r}/${params.p}`;
+  byTier.set(tier, (byTier.get(tier) ?? 0) + 1);
   inflight += 1;
   peak = Math.max(peak, inflight);
   return new Promise<Buffer>((resolve, reject) => {
@@ -51,17 +57,26 @@ function derive(secret: Buffer, salt: Buffer, params: ScryptParams): Promise<Buf
 
 const b64 = (bytes: Buffer) => bytes.toString('base64url');
 
-export async function hashPassword(
+async function digestOf(key: Buffer, password: string, params: ScryptParams, counted: boolean): Promise<string> {
+  const salt = randomBytes(SALT_BYTES);
+  const hash = await derive(passwordPrehash(key, password), salt, params, counted);
+  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
+}
+
+export function hashPassword(
   key: Buffer,
   normalizedPassword: string,
   params: ScryptParams = DEFAULT_SCRYPT,
 ): Promise<string> {
-  const salt = randomBytes(SALT_BYTES);
-  const hash = await derive(passwordPrehash(key, normalizedPassword), salt, params);
-  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(salt)}$${b64(hash)}`;
+  return digestOf(key, normalizedPassword, params, true);
 }
 
-interface ParsedDigest {
+/** B-01 启动预热（设计 §5.2）：同样做真 KDF、计入按档计数，但不算“命令内 KDF”。 */
+export function warmupHash(key: Buffer, normalizedPassword: string, params: ScryptParams): Promise<string> {
+  return digestOf(key, normalizedPassword, params, false);
+}
+
+export interface ParsedDigest {
   readonly params: ScryptParams;
   readonly salt: Buffer;
   readonly hash: Buffer;
@@ -85,7 +100,7 @@ const validParams = ({ N, r, p }: ScryptParams) =>
   N < 2 ** (16 * r) &&
   128 * N * r <= MAX_MEMORY_BYTES;
 
-function parseDigest(digest: string): ParsedDigest | undefined {
+export function parseDigest(digest: string): ParsedDigest | undefined {
   const parts = digest.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return undefined;
   const params = { N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]) };
@@ -116,6 +131,11 @@ let dummy: Promise<string> | undefined;
 export function dummyDigest(params: ScryptParams = DEFAULT_SCRYPT): Promise<string> {
   dummy ??= hashPassword(randomBytes(32), randomBytes(16).toString('hex'), params);
   return dummy;
+}
+
+/** B-01 哑摘要（设计 §5.2）：合成格式合法、哈希随机的摘要，不做 KDF；校验时恰好一次 KDF 且恒为假。 */
+export function syntheticDigest(params: ScryptParams): string {
+  return `scrypt$${params.N}$${params.r}$${params.p}$${b64(randomBytes(SALT_BYTES))}$${b64(randomBytes(HASH_BYTES))}`;
 }
 
 export interface IssuedCredential {

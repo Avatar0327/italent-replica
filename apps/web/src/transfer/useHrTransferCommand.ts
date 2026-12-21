@@ -13,6 +13,7 @@ import {
 } from './establishment-confirm.js';
 import { draftValues, editableKeys, previewRecord, withReread } from './hr-conflict.js';
 import { terminatesOriginalContract } from './hr-form-model.js';
+import { headTransferBlocked } from './linkage-api.js';
 import { transferCommands, transferEntry, transferResult, transferSlot } from './commands.js';
 import type { TransferAction, TransferFormModel } from './types.js';
 import { useHrWrite } from './useHrWrite.js';
@@ -93,7 +94,7 @@ export function useHrTransferCommand(
       const { preview } = model;
       if (phase.current !== 'idle') return;
       if (write.result || command.locked || loadingPreview || !preview || preview.requiredFieldsUnavailable) return;
-      if (model.typeConfirmation) return;
+      if (model.typeConfirmation || headTransferBlocked(model)) return;
       if (missingTransferRequiredFields(preview.form, { ...preview.fields, ...model.fields }).length) return;
       phase.current = 'confirming';
       try {

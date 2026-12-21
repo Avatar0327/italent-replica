@@ -28,6 +28,12 @@ interface Point {
 }
 interface Target extends Point {
   readonly id: string;
+  /**
+   * 记录种类。独立业务（非组织调整）从自己保存的快照出发，只接收迟到命令的值匹配，不重放旧的值传播命令（§6.3、§6.6），
+   * 所以值传播命令既不分配给它、也不会因 A / B 类无法还原而拒绝它；状态传播命令仍照常分配（F-640 ③）。
+   * 不给种类时按需要重放处理（直接调用方的旧口径）。
+   */
+  readonly kind?: string;
 }
 interface CommandRow {
   readonly seq: string;
@@ -160,6 +166,7 @@ function assignToTarget(
       if (change) status.push({ seq, sourceId: row.sourceId, from: Number(change.before), to: Number(change.after) });
       continue;
     }
+    if (target.kind !== undefined && target.kind !== 'org_adjustment') continue;
     if (blocked.has(row.seq)) return undefined;
     const changes = inside.has(row.sourceId)
       ? row.changes.map((change) => ({ ...change, fromStart: starts.has(`${row.seq}|${change.field}`) }))
