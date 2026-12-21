@@ -3,15 +3,26 @@
  * 转移 = 结束原兼职 + 新增（开始日 = 生效日），不原地改部门。只放纯函数与读库校验，路由 / 授权 / 整单校验随 1c、1d、2 接入。
  */
 import { randomUUID } from 'node:crypto';
-import { sql, type orgAdjustmentPartTimeItems, type Tx } from '@italent/db';
+import { and, eq, orgAdjustmentPartTimeItems as table, sql, type Tx } from '@italent/db';
 import { addDays, PART_TIME_KIND } from '@italent/domain';
 import { z } from 'zod';
+import { recordAudit } from '../../audit/record.js';
+import type { CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
+import { auditActor } from '../../system-actor.js';
 import { PART_TIME_END, PART_TIME_START, partTimeFrom, partTimeNotFound } from '../employment/part-time/read.js';
 import { partTimeCurrentSql } from '../employment/part-time/span-sql.js';
+import { readPartTimeRecords } from '../employment/part-time/store.js';
 import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
+import type { ItemAuthorization } from './access.js';
+import { hiddenAmong, ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
+import { loadWorld, type ItemWorld } from './item-tree.js';
+import { bumpRevision } from './items-store.js';
+import { assertPartTimeInRange, authorizePartTime } from './part-time-access.js';
+import { editable, type AdjustmentView, type WriteContext } from './service.js';
+import type { TransferAuthorityDeps } from './transfer-access.js';
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const refs = {
@@ -28,7 +39,7 @@ export const partTimeAdd = z.strictObject({
   partTimeRecordId: uuid.optional(),
 });
 export const partTimePatch = z.strictObject(refs).refine((input) => Object.keys(input).length > 0);
-export type PartTimeItem = typeof orgAdjustmentPartTimeItems.$inferSelect;
+export type PartTimeItem = typeof table.$inferSelect;
 export type PartTimeAdd = z.infer<typeof partTimeAdd>;
 export type PartTimePatch = z.infer<typeof partTimePatch>;
 /** 结束 / 转移行的建行基线：原兼职业务头 revision（§2.5）与开始日（结束日下限）。 */
@@ -87,8 +98,15 @@ export function partTimePatchOf(
   effectiveDate: string,
   base: PartTimeBaseline | null,
 ): PartTimeItem {
+  const next = mergePartTime(row, patch);
+  assertShape(next);
+  return withEndDate(next, effectiveDate, base);
+}
+
+/** 只合并不校验：授权要先于读基线与行内容校验（1c），按合并后的新值判。 */
+export function mergePartTime(row: PartTimeItem, patch: PartTimePatch): PartTimeItem {
   const touched = (...keys: (keyof PartTimePatch)[]) => keys.some((key) => patch[key] !== undefined);
-  const next: PartTimeItem = {
+  return {
     ...row,
     ...(touched('departmentId', 'departmentItemId')
       ? { departmentId: patch.departmentId ?? null, departmentItemId: patch.departmentItemId ?? null }
@@ -98,8 +116,6 @@ export function partTimePatchOf(
       : {}),
     ...(patch.endDate !== undefined ? { endDate: patch.endDate } : {}),
   };
-  assertShape(next);
-  return withEndDate(next, effectiveDate, base);
 }
 
 /** 新行：§5.3 上限 500（超限 413，`count` = 写入后的条数）；结束 / 转移行的基线由调用方先经 partTimeBaseline 取得。 */
@@ -186,4 +202,132 @@ export async function partTimeBaselineIssues(
       });
   }
   return issues;
+}
+
+export const loadPartTimes = (tx: Tx, tenantId: string, adjustmentId: string): Promise<PartTimeItem[]> =>
+  tx
+    .select()
+    .from(table)
+    .where(and(eq(table.tenantId, tenantId), eq(table.adjustmentId, adjustmentId)))
+    .orderBy(table.seq);
+
+export interface PartTimeRowChange {
+  readonly before: PartTimeItem | null;
+  readonly after: PartTimeItem | null;
+}
+
+/** 插 / 改 / 删一行并在同一事务记审计（写法同 persistEstablishment）。 */
+export async function persistPartTime(tx: Tx, ctx: WriteContext, view: AdjustmentView, change: PartTimeRowChange) {
+  const { before, after } = change;
+  const row = after ?? before!;
+  const predicate = and(eq(table.tenantId, ctx.tenantId), eq(table.adjustmentId, view.id), eq(table.id, row.id));
+  if (!after) await tx.delete(table).where(predicate);
+  else if (!before) await tx.insert(table).values(after);
+  else {
+    const { id: _id, tenantId: _tenant, adjustmentId: _adjustment, seq: _seq, ...content } = after;
+    await tx.update(table).set(content).where(predicate);
+  }
+  await recordAudit(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: auditActor(ctx.userId),
+    action: `org-adjustment.item.${before ? (after ? 'update' : 'delete') : 'create'}`,
+    objectType: 'org-adjustment-item',
+    objectId: row.id,
+    commandId: ctx.commandId,
+    before,
+    after,
+    scope: { orgId: view.approvalSubjectOrgId },
+    occurredAt: ctx.now,
+  });
+}
+
+export interface PartTimeApplied {
+  readonly id: string;
+  readonly itemId: string | null;
+  readonly operation: 'add' | 'patch' | 'delete';
+  readonly input: unknown;
+  readonly rowButton?: ItemAuthorization['button'];
+}
+
+/**
+ * 兼职明细增删改（路由 22～24 随 1d 接入）：editable → 定位行 → 授权（先于读基线，范围外与不存在同形）→ 基线 → 行内容
+ * → 同一记录至多一条结束 / 转移 → 本单引用 → 调整范围 → 落库 → revision。PATCH 只用现读开始日判边界，不刷新基线。
+ */
+export async function applyPartTimeItem(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: WriteContext,
+  applied: PartTimeApplied,
+): Promise<CommandResult> {
+  const { id, itemId, operation, input, rowButton } = applied;
+  const view = await editable(tx, ctx, id);
+  const world = await loadWorld(tx, ctx.tenantId, view);
+  const rows = await loadPartTimes(tx, ctx.tenantId, id);
+  const before = operation === 'add' ? null : rows.find((row) => row.id === itemId);
+  if (before === undefined) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  const draft =
+    operation === 'delete'
+      ? null
+      : before
+        ? mergePartTime(before, input as PartTimePatch)
+        : addSide(input as PartTimeAdd);
+  const basis = await authorizePartTime(tx, deps, ctx, view, { before, after: draft }, rowButton);
+  let after: PartTimeItem | null = null;
+  if (draft) {
+    const recordId = draft.operation === ADD ? null : draft.partTimeRecordId;
+    const base = recordId && (await partTimeBaseline(tx, ctx.tenantId, draft.employeeId, recordId, view.effectiveDate));
+    after = before
+      ? partTimePatchOf(before, input as PartTimePatch, view.effectiveDate, base || null)
+      : newPartTimeItem(ctx.tenantId, view, rows, input as PartTimeAdd, base || null);
+    assertSingleEnd(rows, after);
+    await assertPartTimeRefs(tx, deps, ctx, world, after);
+    const [source] = recordId ? await readPartTimeRecords(tx, ctx, [recordId]) : [];
+    assertPartTimeInRange(world, after, source?.departmentId ?? null);
+  }
+  const change = { before, after };
+  await persistPartTime(tx, ctx, view, change);
+  const revision = await bumpRevision(tx, ctx, id);
+  return { status: operation === 'add' ? 201 : 200, body: { adjustmentId: id, revision, change, basis } };
+}
+
+const addSide = (input: PartTimeAdd) => ({
+  operation: input.operation,
+  employeeId: input.employeeId,
+  partTimeRecordId: input.partTimeRecordId ?? null,
+  departmentId: input.departmentId ?? null,
+  departmentItemId: input.departmentItemId ?? null,
+  positionId: input.positionId ?? null,
+  positionItemId: input.positionItemId ?? null,
+  endDate: input.endDate ?? null,
+});
+
+/** DEC-1435 口径③：同一兼职记录在本单至多一条结束 / 转移行（应用层判，不加索引）。 */
+function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
+  if (row.operation === ADD) return;
+  const taken = rows.some(
+    (other) => other.id !== row.id && other.operation !== ADD && other.partTimeRecordId === row.partTimeRecordId,
+  );
+  if (taken)
+    throw new AppError('CONFLICT', '本单已有该兼职记录的结束或转移明细', {
+      reason: 'ORG_ADJUSTMENT_ITEM_DUPLICATE',
+      partTimeRecordId: row.partTimeRecordId,
+    });
+}
+
+/** 部门只能引用本单新增组织行、职位只能引用本单职位明细；隐藏行与不存在同一 404（照 assertOrgItemTarget，不靠 FK）。 */
+async function assertPartTimeRefs(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: WriteContext,
+  world: ItemWorld,
+  row: PartTimeItem,
+) {
+  if (row.departmentItemId) {
+    const item = world.items.find((entry) => entry.id === row.departmentItemId);
+    if (!item || (await hiddenAmong(tx, deps, ctx, world.items)).has(item.id))
+      throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+    if (item.adjustType !== 1) throw invalid('departmentItemId', '兼职部门只能引用本单新增的组织明细');
+  }
+  if (row.positionItemId && !world.positions.some((entry) => entry.id === row.positionItemId))
+    throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
 }

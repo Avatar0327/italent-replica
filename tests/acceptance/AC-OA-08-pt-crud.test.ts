@@ -16,6 +16,7 @@ import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 const CUTOFF = '2026-10-31'; // 生效日 2026-11-01 − 1
+const [CREATE, UPDATE] = ['org-adjustment.item.create', 'org-adjustment.item.update'];
 
 function expectError(res: Receipt, status: number, code: string, reason?: string) {
   expect(res.status, JSON.stringify(res)).toBe(status);
@@ -51,19 +52,19 @@ describe('AC-OA-08 兼职明细增删改：正例', () => {
     expect(created.body!.revision).toBe(s0.revision + 1);
     expect(await w.rows(id)).toEqual([row]);
     if (operation === 2) expect(row.endDate).toBe(CUTOFF);
-    expect(await w.itemAudits(id)).toEqual(['org-adjustment.item.create']);
+    expect(await w.itemAudits(id)).toEqual([CREATE]);
 
     const value = 'departmentId' in patch ? { departmentId: w.a } : patch;
     const patched = await w.apply(id, 'patch', value, row.id);
     expect(patched.status, JSON.stringify(patched)).toBe(200);
     expect(patched.body!.revision).toBe(s0.revision + 2);
     expect((await w.rows(id))[0]).toMatchObject(value);
-    expect((await w.itemAudits(id)).at(-1)).toBe('org-adjustment.item.update');
+    expect((await w.itemAudits(id)).sort()).toEqual([CREATE, UPDATE]); // 固定时钟同一时刻，按动作比对
 
     const removed = await w.apply(id, 'delete', {}, row.id);
     expect(removed.status, JSON.stringify(removed)).toBe(200);
     expect(await w.state(id)).toEqual({ rows: [], revision: s0.revision + 3, audits: 3 });
-    expect((await w.itemAudits(id)).at(-1)).toBe('org-adjustment.item.delete');
+    expect((await w.itemAudits(id)).sort()).toEqual([CREATE, 'org-adjustment.item.delete', UPDATE]);
   });
 
   it('结束行 PATCH 只按现读开始日判边界，不刷新 baseRecordRevision；同一记录再加结束 / 转移 → 409', async () => {
