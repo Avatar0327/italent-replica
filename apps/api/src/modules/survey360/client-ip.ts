@@ -120,7 +120,8 @@ export function isValidCidr(cidr: string): boolean {
 
 /**
  * TRUSTED_PROXY_CIDRS（逗号分隔 CIDR），360 与 B-01 共用（B-01 设计 §9、§11）。单值 none 表示直连、无可信代理；
- * none 与 CIDR 混填、非法 CIDR 抛错。requireExplicit（B-01 生产）时未设置或空串也抛错，360 仍按“未设置 = 空列表”。
+ * none 与 CIDR 混填、非法 CIDR 抛错。requireExplicit（B-01 生产）时未设置、空串或只含分隔符也抛错，
+ * 只有显式 none 才表示不信任任何代理；360 仍按“未设置 = 空列表”。
  */
 export function parseTrustedProxyCidrs(
   env: Readonly<Record<string, string | undefined>>,
@@ -128,15 +129,15 @@ export function parseTrustedProxyCidrs(
     readonly requireExplicit: boolean;
   },
 ): readonly string[] {
-  const text = (env['TRUSTED_PROXY_CIDRS'] ?? '').trim();
-  if (!text) {
-    if (options.requireExplicit) throw new Error('TRUSTED_PROXY_CIDRS 未显式设置（有代理写网段，直连写 none）');
-    return [];
-  }
-  const parts = text
+  const parts = (env['TRUSTED_PROXY_CIDRS'] ?? '')
     .split(',')
     .map((part) => part.trim())
     .filter(Boolean);
+  if (!parts.length) {
+    if (options.requireExplicit)
+      throw new Error('TRUSTED_PROXY_CIDRS 未显式设置或只含分隔符（有代理写网段，直连写 none）');
+    return [];
+  }
   if (parts.includes('none')) {
     if (parts.length > 1) throw new Error('TRUSTED_PROXY_CIDRS 的 none 不能与 CIDR 混填');
     return [];

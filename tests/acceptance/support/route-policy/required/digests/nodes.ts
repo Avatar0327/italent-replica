@@ -9271,7 +9271,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/survey360/client-ip.ts#isValidCidr': ['d30aa7aee4bf', '4b85b0e7e17e'],
   'apps/api/src/modules/survey360/client-ip.ts#lists': ['7bbd3990fb7e', 'f82fee3afe42'],
   'apps/api/src/modules/survey360/client-ip.ts#parseAddress': ['9600bf2f7b3f', 'a99f9d307692'],
-  'apps/api/src/modules/survey360/client-ip.ts#parseTrustedProxyCidrs': ['912032604af9', '880638209d25'],
+  'apps/api/src/modules/survey360/client-ip.ts#parseTrustedProxyCidrs': ['a13006b4e9a3', '4c303a47c27e'],
   'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['e53c890d3fb0', 'ddc067ae9642'],
   'apps/api/src/modules/survey360/client-ip.ts#trustedList': ['2a5b6c09ec4d', '01e50e25adc5'],
   'apps/api/src/modules/survey360/confirm-candidates.ts#LIST_PAGE': ['314d099757bb', '7bffaf5e425a'],
