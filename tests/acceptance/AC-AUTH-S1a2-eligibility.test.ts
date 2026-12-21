@@ -81,7 +81,7 @@ const suspend = async (tenantId: string, status: 'active' | 'suspended' | 'resto
   return setTenantStatus(db, { tenantId, status, expectedRevision: row!.revision }, cmd());
 };
 
-describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC / app_user 无执行权', () => {
+describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC 无执行权、app_user 只可租户准入', () => {
   // S1a-2 的八个：三个平台入口 + 五个仅由触发器调用的内部函数（设计 §3.8）。
   const S1A2_FUNCTIONS = [
     'auth_login_eligibility',
@@ -98,17 +98,28 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
   const S1B1_INVOKER_HELPERS = ['auth_expire_login_lock'];
   // S1b-2 的两个（设计 §5.4、§5.5.3）：登录 T2 的会话签发与摘要升级，都授予 app_platform。
   const S1B2_ENTRIES = ['auth_issue_session', 'auth_upgrade_digest'];
-  const EXPECTED = [...S1A2_FUNCTIONS, ...S1B1_ENTRIES, ...S1B1_INVOKER_HELPERS, ...S1B2_ENTRIES].sort();
+  // S1c-1a 的五个（DEC-1433、DEC-1436）：租户准入授 app_user，其余四个授 app_platform。
+  const S1C1A_TENANT = ['auth_admit_tenant'];
+  const S1C1A_ENTRIES = ['auth_admit_platform', 'auth_logout', 'auth_resolve_session', 'auth_touch_session'];
+  const EXPECTED = [
+    ...S1A2_FUNCTIONS,
+    ...S1B1_ENTRIES,
+    ...S1B1_INVOKER_HELPERS,
+    ...S1B2_ENTRIES,
+    ...S1C1A_TENANT,
+    ...S1C1A_ENTRIES,
+  ].sort();
   const PLATFORM_CALLABLE = [
     'auth_lock_accounts',
     'auth_login_eligibility',
     'auth_user_contexts',
     ...S1B1_ENTRIES,
     ...S1B2_ENTRIES,
+    ...S1C1A_ENTRIES,
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 
-  it('auth_* 函数恰为 S1a-2 八个加 S1b-1 五个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
+  it('auth_* 函数恰为 S1a-2 八个、S1b-1 五个、S1b-2 两个加 S1c-1a 五个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
     const rows = rowsOf<{ name: string; definer: boolean; config: string[] | null }>(
       await testDb().db.execute(sql`SELECT p.proname AS name, p.prosecdef AS definer, p.proconfig AS config
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
@@ -118,7 +129,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
     expect(rows.filter((r) => !r.config?.includes('search_path=public, pg_temp'))).toEqual([]);
   });
 
-  it('PUBLIC 与 app_user 无 EXECUTE；app_platform 只能执行三个 S1a-2 入口与 S1b-1 四个限频入口', async () => {
+  it('PUBLIC 无 EXECUTE；app_user 只能执行 auth_admit_tenant；app_platform 只能执行既定入口加 S1c-1a 四个', async () => {
     const rows = rowsOf<{ name: string; pub: boolean; app_user: boolean; platform: boolean }>(
       await testDb().db.execute(sql`SELECT p.proname AS name,
           has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
@@ -127,7 +138,8 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
     );
     expect(names(rows)).toEqual(EXPECTED);
-    expect(rows.filter((r) => r.pub || r.app_user)).toEqual([]);
+    expect(rows.filter((r) => r.pub)).toEqual([]);
+    expect(names(rows.filter((r) => r.app_user))).toEqual(['auth_admit_tenant']);
     expect(names(rows.filter((r) => r.platform))).toEqual(PLATFORM_CALLABLE);
   });
 
