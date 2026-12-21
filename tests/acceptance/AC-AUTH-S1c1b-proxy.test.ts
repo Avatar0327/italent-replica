@@ -60,6 +60,20 @@ describe('AC-AUTH-S1c1b-proxy（S1-07）：真实 server.ts 启动检查', () =>
     60_000,
   );
 
+  // r2：拆分后全为空项的值与未设置同等对待，只有显式 none 才表示不信任任何代理
+  it.each([' , ', ',', ' ,, '])(
+    'NODE_ENV=production 设为 %j（只含分隔符）：拒绝启动，stderr 同时含 B-01 与 TRUSTED_PROXY_CIDRS，不建本地库',
+    (value) => {
+      const result = runServer({ NODE_ENV: 'production', TRUSTED_PROXY_CIDRS: value });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('B-01');
+      expect(result.stderr).toContain('TRUSTED_PROXY_CIDRS');
+      expect(result.stderr).not.toContain(IDENTITY_REFUSAL);
+      expect(existsSync(result.dir)).toBe(false);
+    },
+    60_000,
+  );
+
   it.each(['none, 10.0.0.0/8', '10.0.0.0/8,none', '10.0.0.0/8, bogus', '10.0.0.1'])(
     'NODE_ENV=production 设为 %j（none 混填 / 非法 CIDR）：拒绝启动，stderr 含 B-01 与 TRUSTED_PROXY_CIDRS',
     (value) => {
@@ -73,9 +87,11 @@ describe('AC-AUTH-S1c1b-proxy（S1-07）：真实 server.ts 启动检查', () =>
   );
 
   it.each(['none', ' none ', '10.0.0.0/8, fd00::/8'])(
-    'NODE_ENV=production 设为 %j：代理检查通过（随后才在身份解析处拒启）',
+    'NODE_ENV=production 设为 %j：代理检查通过（带开发签名密钥也在身份解析处拒启）',
     (value) => {
-      const result = runServer({ NODE_ENV: 'production', TRUSTED_PROXY_CIDRS: value });
+      // 合成开发签名密钥（假值）：F025 场景不被代理校验提前截断，仍须命中后续身份拒启
+      const env = { NODE_ENV: 'production', TRUSTED_PROXY_CIDRS: value, DEV_IDENTITY_SECRET: 'p'.repeat(32) };
+      const result = runServer(env);
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(IDENTITY_REFUSAL);
       expect(result.stderr).not.toContain('TRUSTED_PROXY_CIDRS');
