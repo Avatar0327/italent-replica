@@ -54,7 +54,7 @@ const rethrowMissing = (error: unknown, missing: () => AppError) => {
   throw error instanceof AppError && error.code === 'NOT_FOUND' ? missing() : error;
 };
 
-/** ① 行按钮 + 主体组织 + 已有目标部门在组织对象范围 → ② 字段写权 → ③ 任职范围 → ④ 兼职按钮与字段权（逐侧）。 */
+/** ① 行按钮 + 主体组织 + 已有目标部门在组织对象范围 → ② 字段写权 → ③ 两侧任职范围 / 存在（404）→ ④ 逐侧兼职按钮与字段权（403）。 */
 export async function authorizePartTime(
   tx: Tx,
   deps: TransferAuthorityDeps,
@@ -62,7 +62,7 @@ export async function authorizePartTime(
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
 ): Promise<JudgedBasis> {
-  const sides = [change.after, change.before].filter((side) => side !== null);
+  const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
   await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
   const fields = Object.fromEntries(
@@ -80,8 +80,9 @@ export async function authorizePartTime(
     ? await updateContextInTransaction(tx, deps, ctx)
     : await employment(tx, { deps, base: ctx, actor: 'applicant' });
   const writes = [judgedWrite(OBJECT, 'update', fields)];
-  for (const side of sides)
-    writes.push(...(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after)));
+  const grants = [];
+  for (const side of sides) grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after));
+  for (const grant of grants) await grant(writes);
   return { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
 }
 
@@ -97,27 +98,27 @@ async function authorizeSide(tx: Tx, emp: EmploymentContext, effectiveDate: stri
     if (record?.employeeId !== side.employeeId) throw partTimeNotFound();
     await requireEmployeeInScope(tx, emp, side.employeeId).catch((error) => rethrowMissing(error, partTimeNotFound));
     await requirePartTimeRecordScope(tx, emp, record, record.departmentId);
-    // 新侧在前：不可选记录（生效日已结束）与不存在同一 404，先于旧侧授权与兼职按钮 403（Sol P2-4）；正式基线授权后读
+    // 新侧不可选记录（生效日已结束）与不存在同一 404，与两侧范围都先于任一侧兼职按钮 403（Sol P2-4、r3）；正式基线授权后读
     if (current) await partTimeBaseline(tx, emp.tenantId, record.employeeId, record.id, effectiveDate);
   }
   if (side.departmentId) await requireScopedEmploymentObject(tx, emp, side.employeeId, side.departmentId);
-  const writes: JudgedWrite[] = [];
-  if (side.operation !== END) {
-    // 新增 / 转移的新段 = 任职 create（开始日 = 生效日，按 effectiveDate 判，§7.2）
-    const created = {
-      effectiveDate,
-      ...(side.operation === ADD && side.endDate ? { endDate: side.endDate } : {}),
-      departmentId: side.departmentId ?? side.departmentItemId,
-      ...(side.positionId || side.positionItemId ? { positionId: side.positionId ?? side.positionItemId } : {}),
-    };
-    await requireEmploymentWrite(emp, 'create', created, PART_TIME_BUTTONS.direct);
-    writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'create', created));
-  }
-  if (side.operation !== ADD) {
-    await requireEmploymentWrite(emp, 'update', { endDate: side.endDate }, PART_TIME_BUTTONS.edit);
-    writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'update', { endDate: side.endDate }));
-  }
-  return writes;
+  return async (writes: JudgedWrite[]) => {
+    if (side.operation !== END) {
+      // 新增 / 转移的新段 = 任职 create（开始日 = 生效日，按 effectiveDate 判，§7.2）
+      const created = {
+        effectiveDate,
+        ...(side.operation === ADD && side.endDate ? { endDate: side.endDate } : {}),
+        departmentId: side.departmentId ?? side.departmentItemId,
+        ...(side.positionId || side.positionItemId ? { positionId: side.positionId ?? side.positionItemId } : {}),
+      };
+      await requireEmploymentWrite(emp, 'create', created, PART_TIME_BUTTONS.direct);
+      writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'create', created));
+    }
+    if (side.operation !== ADD) {
+      await requireEmploymentWrite(emp, 'update', { endDate: side.endDate }, PART_TIME_BUTTONS.edit);
+      writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'update', { endDate: side.endDate }));
+    }
+  };
 }
 
 /** 口径②：新增 / 转移行目标部门、结束 / 转移行原兼职所在部门都须在调整范围内；本单新增组织按行 ID 判（照 transferMiss）。 */
