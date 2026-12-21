@@ -56,10 +56,11 @@ export function handlerSteps(
     allowed: () => withTenant(db, tenantId, (tx) => handler.authorize(context(tx))),
     async runPage() {
       const units = await pendingUnits(db, tenantId, batch.id);
-      for (const unit of units)
-        await runUnit(db, tenantId, batch, unit, (tx, rowNos) => {
-          return handler.writeUnit(context(tx), { sheet: unit.sheet, key: unit.key, rowNos });
-        });
+      for (const unit of units) {
+        const write = (tx: Tx, rowNos: number[]) =>
+          handler.writeUnit(context(tx), { sheet: unit.sheet, key: unit.key, rowNos });
+        if (!(await runUnit(db, tenantId, batch, unit, write))) return false; // 已被接管：停手，收尾也会落空
+      }
       return units.length > 0;
     },
     finish: (closing) => finishBatch(db, tenantId, batch, closing),
@@ -86,8 +87,14 @@ const unitRows = (tenantId: string, batchId: string, unit: Unit): SQL =>
     unit.key === null ? sql`unit_key IS NULL AND row_no=${unit.rowNo}` : sql`unit_key=${unit.key}`
   }`;
 
+/** 只有仍持有本次领取（attempts 未变）的执行者能写：锁批次行复核，旧执行者不改接管者的批次、行与租约 */
+const own = (tenantId: string, batch: ClaimedImportBatch) => sql`tenant_id=${tenantId} AND id=${batch.id}::uuid
+  AND kind=${batch.kind} AND status='running' AND attempts=${batch.attempts}`;
+const owned = async (tx: Tx, tenantId: string, batch: ClaimedImportBatch) =>
+  rowsOf(await tx.execute(sql`SELECT id FROM exit_import_batches WHERE ${own(tenantId, batch)} FOR UPDATE`)).length > 0;
+
 /**
- * 一单元一个租户事务（§7.4、§11）：锁住仍 pending 的行再写，写完同事务置行终态并续租。
+ * 一单元一个租户事务（§7.4、§11）：复核批次归属、锁住仍 pending 的行再写，写完同事务置行终态并续租。
  * 业务拒绝（4xx）整单元回滚后另开事务记该单元的行 failed；其余视为系统故障交给 runImportBatch 中止本轮。
  */
 async function runUnit(
@@ -96,40 +103,39 @@ async function runUnit(
   batch: ClaimedImportBatch,
   unit: Unit,
   write: (tx: Tx, rowNos: number[]) => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
   const where = unitRows(tenantId, batch.id, unit);
   try {
-    await withTenant(db, tenantId, async (tx) => {
+    return await withTenant(db, tenantId, async (tx) => {
       await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+      if (!(await owned(tx, tenantId, batch))) return false;
       const rows = rowsOf<{ row_no: number }>(
         await tx.execute(sql`SELECT row_no FROM import_row_results WHERE ${where} ORDER BY row_no FOR UPDATE`),
       );
-      if (!rows.length) return; // 别的执行者已处理（租约被接管后的旧执行者）
+      if (!rows.length) return true; // 别的执行者已处理
       const rowNos = rows.map((row) => row.row_no);
       await write(tx, rowNos);
       // 处理器已自行置终态的行（如 already_done）不动，其余记成功
       await tx.execute(sql`UPDATE import_row_results SET status='succeeded' WHERE ${where}`);
-      await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE}
-        WHERE tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'`);
+      await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE} WHERE ${own(tenantId, batch)}`);
+      return true;
     });
   } catch (error) {
     if (!(error instanceof AppError) || error.status >= 500) throw error;
     const errors = JSON.stringify([{ column: null, reason: error.code }]);
-    await withTenant(db, tenantId, (tx) =>
-      tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb WHERE ${where}`),
-    );
+    return withTenant(db, tenantId, async (tx) => {
+      if (!(await owned(tx, tenantId, batch))) return false;
+      await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb WHERE ${where}`);
+      return true;
+    });
   }
 }
 
 /** 汇总计数、置 completed / failed、结束时间、15 天保留期、清租约，同一事务；租约已被接管则什么都不写。 */
 async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, closing: Closing = {}) {
-  // 只有仍持有本次领取（attempts 未变）的执行者能收尾：旧执行者不改接管者的批次与行
-  const own = sql`tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'
-    AND attempts=${batch.attempts}`;
   await withTenant(db, tenantId, async (tx) => {
     if (closing.pending) {
-      const owned = rowsOf(await tx.execute(sql`SELECT id FROM exit_import_batches WHERE ${own} FOR UPDATE`));
-      if (!owned.length) return;
+      if (!(await owned(tx, tenantId, batch))) return;
       const errors = JSON.stringify([closing.pending]);
       await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb
         WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid AND status='pending'`);
@@ -143,6 +149,6 @@ async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, 
           COALESCE(sum(jsonb_array_length(errors)), 0) AS errors, count(*) FILTER (WHERE status='skipped') AS skipped,
           count(*) FILTER (WHERE status='overwritten') AS overwritten
         FROM import_row_results WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid) c
-      WHERE ${own}`);
+      WHERE ${own(tenantId, batch)}`);
   });
 }

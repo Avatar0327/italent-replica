@@ -91,7 +91,7 @@ const resultsOf = (x: ImportWorld, batchId: string) =>
 const batchRow = async (x: ImportWorld, batchId: string) =>
   (
     await x.q<Record<string, unknown>>(sql`SELECT status, attempts, lease_until, last_error, created_count,
-      error_row_count, error_count, finished_at IS NOT NULL AS finished,
+      error_row_count, error_count, skipped_count, overwritten_count, finished_at IS NOT NULL AS finished,
       round(extract(epoch FROM expires_at - finished_at) / 86400)::int AS retain_days,
       extract(epoch FROM lease_until - now())::float AS lease_seconds
       FROM exit_import_batches WHERE tenant_id=${x.tenantId} AND id=${batchId}`)
@@ -405,4 +405,150 @@ it('AC-IMP-FW §9.1 租约接管（同 F-493-10①）后旧执行者不改他人
   expect(calls).toEqual([]);
   expect(await batchRow(x, id)).toEqual(closed);
   expect(await resultsOf(x, id)).toEqual(after);
+});
+
+it('AC-IMP-FW §9.1 租约接管后旧执行者走成功 / 4xx / 5xx：不调处理器，接管者的行、租约与 last_error 都不变', async () => {
+  const x = await importWorld(database().db, 'fw-w11');
+  for (const mode of ['ok', '4xx', '5xx'] as const) {
+    const calls: Call[] = [];
+    const handler = fake('onboard', calls, {
+      write: () => {
+        if (mode === '4xx') throw new AppError('VALIDATION_FAILED', '合成业务拒绝');
+        if (mode === '5xx') throw new AppError('SERVICE_UNAVAILABLE', '合成系统故障');
+      },
+    });
+    const id = await enqueue(x, 'onboard', [
+      ['人员', 1, null],
+      ['人员', 2, null],
+    ]);
+    // 第 1 次领取的租约过期后被第 2 次领取接管：接管者持有 attempts=2、剩余约 240 秒的租约，行仍 pending
+    await x.q(sql`UPDATE exit_import_batches SET status='running', attempts=2, started_at=now(),
+      lease_until=now() + interval '240 seconds' WHERE tenant_id=${x.tenantId} AND id=${id}`);
+    const pick = ({ status, attempts, lease_until, last_error, finished }: Record<string, unknown>) => ({
+      status,
+      attempts,
+      lease_until,
+      last_error,
+      finished,
+    });
+    const rows = await resultsOf(x, id);
+    const batch = pick(await batchRow(x, id));
+    const stale = { id, kind: 'onboard', submittedBy: x.session.user.id, attempts: 1 };
+    const errors: unknown[] = [];
+    await runImportBatch(x.db, x.tenantId, stale, handlerSteps(x.db, x.tenantId, stale, handler)).catch(
+      (error: unknown) => errors.push(error),
+    );
+    expect({ mode, calls, errors }).toEqual({ mode, calls: [], errors: [] });
+    expect(await resultsOf(x, id)).toEqual(rows);
+    expect(pick(await batchRow(x, id))).toEqual(batch);
+  }
+});
+
+it('AC-IMP-FW §11 调度补偿与通用唤醒共用同租户单飞：第二批在第一批释放后才执行', async () => {
+  const x = await importWorld(database().db, 'fw-w12');
+  const first = await enqueue(x, 'onboard', [
+    ['人员', 1, null],
+    ['人员', 2, null],
+  ]);
+  const second = await enqueue(x, 'onboard', [['人员', 1, null]]);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let entered!: () => void;
+  const paused = new Promise<void>((resolve) => (entered = resolve));
+  // 屏障放在事务之外（PGlite 单连接，事务里停会挡住所有人）：首批复核事务提交后，它的下一个事务开始前停住
+  let pauseNext = false;
+  const db = new Proxy(x.db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (key !== 'transaction' || typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        if (pauseNext) {
+          pauseNext = false;
+          entered();
+          await gate;
+        }
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+  const firstSeenBySecond: string[] = [];
+  const handler = fake('onboard', []);
+  const registry = registryOf({
+    ...handler,
+    async authorize(context) {
+      const { tx, batchId } = context as Context;
+      if (batchId === first) pauseNext = true;
+      if (batchId === second) {
+        const [row] = rowsOf<{ status: string }>(
+          await tx.execute(sql`SELECT status FROM exit_import_batches WHERE id=${first}`),
+        );
+        firstSeenBySecond.push(row!.status);
+      }
+      return true;
+    },
+  });
+  wakeImports(db, x.tenantId, registry);
+  await paused;
+  const errors: unknown[] = [];
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const scheduler = startExitImportScheduler(db, {
+      clock: () => new Date(),
+      onError: (error) => errors.push(error),
+      intervalMs: 1000,
+      registry,
+    });
+    vi.advanceTimersByTime(1000);
+    // 调度器这一轮起跑、首批仍停在屏障上：给它足够时间去领第二批
+    await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    release();
+    await scheduler.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+  await exitImportIdle(db);
+  expect(errors).toEqual([]);
+  expect(firstSeenBySecond).toEqual(['completed']);
+  expect(await batchRow(x, first)).toMatchObject({ status: 'completed', created_count: 2 });
+  expect(await batchRow(x, second)).toMatchObject({ status: 'completed', created_count: 1 });
+});
+
+it('AC-IMP-FW §9.1 收尾汇总混合终态：处理器预置的 succeeded_with_warning / skipped / overwritten 保留并分别计数', async () => {
+  const x = await importWorld(database().db, 'fw-w13');
+  const preset: Record<number, string> = { 2: 'succeeded_with_warning', 3: 'skipped', 4: 'overwritten' };
+  const handler = fake('onboard', []);
+  const registry = registryOf({
+    ...handler,
+    async writeUnit(context, unit) {
+      await handler.writeUnit(context, unit);
+      const { tx, tenantId, batchId } = context as Context;
+      const rowNo = (unit as Unit).rowNos[0]!;
+      const status = preset[rowNo];
+      if (!status) return;
+      const warnings = status === 'succeeded_with_warning' ? [{ column: 'C', reason: 'SYN_WARNING' }] : [];
+      await tx.execute(sql`UPDATE import_row_results SET status=${status}, errors=${JSON.stringify(warnings)}::jsonb
+        WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND row_no=${rowNo}`);
+    },
+  });
+  const id = await enqueue(
+    x,
+    'onboard',
+    [1, 2, 3, 4, 5].map((n) => ['人员', n, null] as [string, number, null]),
+  );
+  await drainImports(x.db, x.tenantId, registry);
+  expect((await resultsOf(x, id)).map((r) => r.status)).toEqual([
+    'succeeded',
+    'succeeded_with_warning',
+    'skipped',
+    'overwritten',
+    'succeeded',
+  ]);
+  expect(await batchRow(x, id)).toMatchObject({
+    status: 'completed',
+    created_count: 3,
+    error_row_count: 1,
+    error_count: 1,
+    skipped_count: 1,
+    overwritten_count: 1,
+  });
 });

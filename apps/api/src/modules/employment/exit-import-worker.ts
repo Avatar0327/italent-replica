@@ -263,7 +263,8 @@ async function recordFailure(db: Db, tenantId: string, batch: ClaimedBatch, erro
   try {
     await withTenant(db, tenantId, (tx) =>
       tx.execute(sql`UPDATE exit_import_batches SET last_error=${reason}, lease_until=now() + interval '1 minute'
-        WHERE tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'`),
+        WHERE tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'
+          AND attempts=${batch.attempts}`),
     );
   } catch {
     // 租约本来就会过期，这里只是让接管更快
@@ -616,7 +617,9 @@ export function startExitImportScheduler(
       running = monitoredSlot(db, options.monitor, 'employment.exit-import', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
           await drainExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
-          await drainImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
+          // 与唤醒共用同租户单飞（§11）：唤醒的循环在跑就等它收尾后再扫一遍，不并行领下一批
+          const drain = () => drainImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
+          await startLoop(db, tenant.id, 'import', drain);
           await purgeExpiredImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
         }
       })

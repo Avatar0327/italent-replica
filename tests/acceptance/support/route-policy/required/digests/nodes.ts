@@ -2919,7 +2919,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/exit-import-worker.ts#pendingRows': ['139138e30f5d', '2fe8239f726c'],
   'apps/api/src/modules/employment/exit-import-worker.ts#processRow': ['f0725c77c20b', 'cf4cdd2abb89'],
   'apps/api/src/modules/employment/exit-import-worker.ts#reasonOf': ['5c44f299af96', 'e804453bd05d'],
-  'apps/api/src/modules/employment/exit-import-worker.ts#recordFailure': ['bf3fc3cb13f6', '836ebcf04664'],
+  'apps/api/src/modules/employment/exit-import-worker.ts#recordFailure': ['dfe230c5e002', '836ebcf04664'],
   'apps/api/src/modules/employment/exit-import-worker.ts#runBatch': ['a0c0c9bfa501', 'ac12528eaccb'],
   'apps/api/src/modules/employment/exit-import-worker.ts#runImportBatch': ['700b1e03375e', '11da231a63a2'],
   'apps/api/src/modules/employment/exit-import-worker.ts#runRow': ['27d5694ca044', '368c62452fe1'],
