@@ -1,0 +1,1 @@
+-- B-01 S1a-3 红测试占位：auth_purge_expired 在实现提交里补齐。
