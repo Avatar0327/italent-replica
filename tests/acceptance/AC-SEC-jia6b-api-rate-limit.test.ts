@@ -73,9 +73,9 @@ function apiLimitProblems(text: string): string[] {
 function manualLimit(heading: RegExp): { perMinute: number; burst: number }[] {
   const start = manual.search(heading);
   if (start < 0) return [];
-  const rest = manual.slice(start + 1);
-  const next = rest.search(/^#{1,4} /m);
-  const text = manual.slice(start, next < 0 ? undefined : start + 1 + next);
+  const body = manual.indexOf('\n', start) + 1;
+  const next = manual.slice(body).search(/^#{1,4} /m);
+  const text = manual.slice(start, next < 0 ? undefined : body + next);
   const phrase = /`\/api\/` 下其余接口[^。\n]*?洪泛限速[^。\n]*?每分钟 (\d+) 次、突发 (\d+)/g;
   return [...text.matchAll(phrase)].map((m) => ({ perMinute: Number(m[1]), burst: Number(m[2]) }));
 }
