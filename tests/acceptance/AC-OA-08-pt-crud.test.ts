@@ -4,6 +4,7 @@
  * 本单组织 / 职位引用；授权负例（行按钮、partTimeItems 字段、兼职按钮按口径①、目标部门组织范围）；范围外员工 / 记录同形。
  */
 import { randomUUID } from 'node:crypto';
+import { orgAdjustmentPositionItems } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-model.js';
@@ -11,7 +12,7 @@ import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part
 import { insertPartTimeRecord } from './AC-PT-support.js';
 import { only } from './AC-OA-head-support.js';
 import { newOrg, rename } from './AC-OA-items-support.js';
-import { errorBytes, ptCrudWorld, type PtCrudWorld, type Receipt } from './AC-OA-pt-crud-support.js';
+import { APPROVE_BUTTON, errorBytes, ptCrudWorld, type PtCrudWorld, type Receipt } from './AC-OA-pt-crud-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
@@ -225,5 +226,112 @@ describe('AC-OA-08 兼职明细：范围外员工 / 记录与不存在同形', (
     answers.push(errorBytes(await end(mine)));
     expect(new Set(answers).size).toBe(1);
     await expectUnchanged(w, id, s);
+  });
+});
+
+describe('AC-OA-08 兼职明细增删改：第 2 轮返工回归（Sol r1 P2-1～4、P3）', () => {
+  const EMPLOYMENT_CREATE = 'object.create@TenantBase.EmploymentRecord';
+
+  it('P2-1 结束行只要任职 update + endDate 写权：整个禁止任职 create 仍可结束，新增 / 转移行 403', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-end-only');
+    const id = await w.draft();
+    const recordId = await w.record(w.b);
+    w.access.deniedOps = new Set([EMPLOYMENT_CREATE]);
+    const s = await w.state(id);
+    const add = { operation: 1, employeeId: w.employeeId, departmentId: w.b };
+    expectError(await w.apply(id, 'add', add), 403, 'FORBIDDEN');
+    const transfer = { operation: 3, employeeId: w.employeeId, partTimeRecordId: recordId, departmentId: w.a };
+    expectError(await w.apply(id, 'add', transfer), 403, 'FORBIDDEN');
+    await expectUnchanged(w, id, s);
+    const ended = await w.apply(id, 'add', { operation: 2, employeeId: w.employeeId, partTimeRecordId: recordId });
+    expect(ended.status, JSON.stringify(ended)).toBe(201);
+  });
+
+  it('P2-2 服务自绑 EditAdjustOrgDetailBtn@detail：调用方不传或换成别的按钮，缺该按钮都 403', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-row-button');
+    const id = await w.draft();
+    const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.b });
+    const s = await w.state(id);
+    w.access.deniedButtons.add('EditAdjustOrgDetailBtn');
+    const body = { operation: 1, employeeId: w.employeeId, departmentId: w.a };
+    expectError(await w.apply(id, 'add', body), 403, 'FORBIDDEN');
+    expectError(await w.apply(id, 'add', body, undefined, { rowButton: APPROVE_BUTTON }), 403, 'FORBIDDEN');
+    expectError(await w.apply(id, 'patch', { endDate: '2027-01-31' }, row.id), 403, 'FORBIDDEN');
+    expectError(await w.apply(id, 'delete', {}, row.id, { rowButton: APPROVE_BUTTON }), 403, 'FORBIDDEN');
+    await expectUnchanged(w, id, s);
+  });
+
+  it('P2-3 positionItemId 指向本人看不到的职位明细 = 不存在（逐字节 404）', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-hidden-position');
+    const id = await w.draft();
+    const [hidden] = await w.inTenant((tx) =>
+      tx
+        .insert(orgAdjustmentPositionItems)
+        .values({ tenantId: w.tenant.id, adjustmentId: id, seq: 1, adjustType: 1, orgId: w.a, name: '合成职位' })
+        .returning({ id: orgAdjustmentPositionItems.id }),
+    );
+    w.access.org = only(w.b); // 职位明细所在组织 a 出了组织范围 → 该行隐藏
+    const s = await w.state(id);
+    const add = (positionItemId: string) =>
+      w.apply(id, 'add', { operation: 1, employeeId: w.employeeId, departmentId: w.b, positionItemId });
+    const missing = await add(randomUUID());
+    expectError(missing, 404, 'NOT_FOUND');
+    expect(errorBytes(await add(hidden!.id))).toBe(errorBytes(missing));
+    await expectUnchanged(w, id, s);
+  });
+
+  it('P2-3 旧值引用的本单新增组织因范围收缩隐藏后：改绑、删除都按不存在 404', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-hidden-old');
+    const id = await w.draft();
+    const created = (await w.item(id, newOrg(w.a))).items[0]!.id;
+    const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentItemId: created });
+    w.access.org = only(w.b); // 新增组织挂在 a 下，a 出了组织范围 → 该组织明细隐藏
+    const s = await w.state(id);
+    expectError(await w.apply(id, 'patch', { departmentId: w.b }, row.id), 404, 'NOT_FOUND');
+    expectError(await w.apply(id, 'delete', {}, row.id), 404, 'NOT_FOUND');
+    await expectUnchanged(w, id, s);
+  });
+
+  it('P2-4 有明细写权、缺 Employment.PartTimeEdit：生效日已结束的兼职 = 不存在（逐字节 404，先于按钮 403）', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-ended');
+    const id = await w.draft();
+    const ended = await w.inTenant((tx) =>
+      insertPartTimeRecord(tx, {
+        tenantId: w.tenant.id,
+        employeeId: w.employeeId,
+        departmentId: w.b,
+        endDate: '2026-10-15',
+      }),
+    );
+    w.access.deniedButtons.add('Employment.PartTimeEdit');
+    const s = await w.state(id);
+    const end = (recordId: string, operation: number) =>
+      w.apply(id, 'add', {
+        operation,
+        employeeId: w.employeeId,
+        partTimeRecordId: recordId,
+        ...(operation === 3 ? { departmentId: w.a } : {}),
+      });
+    for (const operation of [2, 3]) {
+      const missing = await end(randomUUID(), operation);
+      expectError(missing, 404, 'NOT_FOUND');
+      expect(errorBytes(await end(ended, operation)), `operation ${operation}`).toBe(errorBytes(missing));
+    }
+    await expectUnchanged(w, id, s);
+  });
+
+  it('P3 loadPartTimes 多行按 seq 返回：先加的行被改过（堆里后移）也不乱序', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r2-order');
+    const id = await w.draft();
+    const added = [];
+    for (const departmentId of [w.b, w.a, w.b])
+      added.push(await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId }));
+    for (const row of added.slice(0, 2)) {
+      const patched = await w.apply(id, 'patch', { endDate: '2027-03-31' }, row.id);
+      expect(patched.status, JSON.stringify(patched)).toBe(200);
+    }
+    const rows = await w.rows(id);
+    expect(rows.map((row) => row.id)).toEqual(added.map((row) => row.id));
+    expect(rows.map((row) => row.seq)).toEqual(added.map((row) => row.seq));
   });
 });

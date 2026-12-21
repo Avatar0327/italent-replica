@@ -3,11 +3,13 @@
  * 组织与任职范围）+ 一名在 a 入职的员工与一条兼职记录；`apply` 直接调服务，AppError 转成与路由同形的回执。
  */
 import { randomUUID } from 'node:crypto';
-import { asc, eq, orgAdjustmentPartTimeItems, withTenant, type Db } from '@italent/db';
+import type { orgAdjustmentPartTimeItems } from '@italent/db';
+import { withTenant, type Db } from '@italent/db';
 import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import { AppError } from '../../apps/api/src/errors.js';
 import {
   applyPartTimeItem,
+  loadPartTimes,
   partTimeAdd,
   partTimePatch,
 } from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
@@ -15,7 +17,8 @@ import { itemsWorld } from './AC-OA-items-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
-export const ROW_BUTTON = [ORG_ADJUSTMENT_OBJECT_CODE, 'EditAdjustOrgDetailBtn', 'detail'] as const;
+/** 调用方自带的别的按钮（r2 P2-2：服务自绑 EditAdjustOrgDetailBtn@detail，传什么都不替换）。 */
+export const APPROVE_BUTTON = [ORG_ADJUSTMENT_OBJECT_CODE, 'EditApprovalIngApply', 'detail'] as const;
 export interface Receipt {
   readonly status: number;
   readonly body?: { adjustmentId: string; revision: number; change: { before: unknown; after: Row | null } };
@@ -25,6 +28,7 @@ type Row = typeof orgAdjustmentPartTimeItems.$inferSelect;
 interface Options {
   readonly user?: string;
   readonly revision?: number;
+  readonly rowButton?: typeof APPROVE_BUTTON;
 }
 
 export async function ptCrudWorld(db: Db, label: string) {
@@ -56,7 +60,13 @@ export async function ptCrudWorld(db: Db, label: string) {
       commandId: randomUUID(),
     };
     const deps = { db, authorize: w.authorize, clock: w.clock };
-    const applied = { id, itemId: itemId ?? null, operation, input, rowButton: ROW_BUTTON };
+    const applied = {
+      id,
+      itemId: itemId ?? null,
+      operation,
+      input,
+      ...(o.rowButton ? { rowButton: o.rowButton } : {}),
+    };
     try {
       return (await inTenant((tx) => applyPartTimeItem(tx, deps, ctx, applied))) as Receipt;
     } catch (error) {
@@ -70,14 +80,8 @@ export async function ptCrudWorld(db: Db, label: string) {
     if (res.status !== 201) throw new Error(JSON.stringify(res));
     return res.body!.change.after!;
   }
-  const rows = (id: string) =>
-    inTenant((tx) =>
-      tx
-        .select()
-        .from(orgAdjustmentPartTimeItems)
-        .where(eq(orgAdjustmentPartTimeItems.adjustmentId, id))
-        .orderBy(asc(orgAdjustmentPartTimeItems.seq)),
-    );
+  /** 直接用产品的 loadPartTimes（r2 P3：顺序断言验产品的 ORDER BY，不用夹具自己的）。 */
+  const rows = (id: string) => inTenant((tx) => loadPartTimes(tx, w.tenant.id, id));
   /** 本单状态：兼职行、revision、明细审计条数（拒绝路径断言“什么都没变”）。 */
   const state = async (id: string) => ({
     rows: await rows(id),
