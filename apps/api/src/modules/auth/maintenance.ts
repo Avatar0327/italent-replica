@@ -17,18 +17,26 @@ export interface AuthMaintenanceOptions {
   readonly monitor?: Monitor;
 }
 
-/** 一批一个短事务；本批不足 batchSize 或达到 maxBatches 即停。函数只认固定步骤名（迁移 auth_purge_expired）。 */
-async function runStep(db: Db, step: AuthMaintenanceStep, now: Date, batchSize: number, maxBatches: number) {
-  let total = 0;
+/**
+ * 一批一个短事务；本批不足 batchSize 或达到 maxBatches 即停。函数只认固定步骤名（迁移 auth_purge_expired）。
+ * 每批提交后立即计入报告：后续批次失败时，已提交批次的删除数不丢（审查 P2-1）。
+ */
+async function runStep(
+  db: Db,
+  step: AuthMaintenanceStep,
+  now: Date,
+  batchSize: number,
+  maxBatches: number,
+  report: AuthMaintenanceReport,
+) {
   for (let batch = 0; batch < maxBatches; batch++) {
     const rows = await withPlatform(db, (tx) =>
       tx.execute(sql`SELECT auth_purge_expired(${step}, ${batchSize}::int, ${now.toISOString()}::timestamptz) AS n`),
     );
     const n = Number((Array.isArray(rows) ? rows : (rows as { rows: { n: unknown }[] }).rows)[0]?.n ?? 0);
-    total += n;
-    if (n < batchSize) break;
+    report[step] += n;
+    if (n < batchSize) return;
   }
-  return total;
 }
 
 /** 可独立执行（S1-14）：各步骤互不影响；任一步失败计入共用失败计数，全部成功则复位（DEC-052）。 */
@@ -40,7 +48,7 @@ export async function runAuthMaintenance(db: Db, options: AuthMaintenanceOptions
   let firstError: unknown;
   for (const step of STEPS) {
     try {
-      report[step] = await runStep(db, step, now, batchSize, maxBatches);
+      await runStep(db, step, now, batchSize, maxBatches, report);
     } catch (error) {
       report.failed.push(step);
       firstError ??= error;

@@ -3,22 +3,28 @@
 CREATE FUNCTION auth_purge_expired(p_step text, p_batch integer, p_now timestamptz)
 RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
-  locks integer;
+  locks integer := 0;
   leases integer;
   done integer;
+  bucket auth_login_throttles;
 BEGIN
   IF p_step IS NULL OR p_step NOT IN ('reclaim', 'sessions', 'throttles', 'events') OR p_now IS NULL THEN
     RAISE EXCEPTION 'auth_purge_expired: unknown step or missing time' USING ERRCODE = '22023';
   END IF;
   IF p_batch IS NULL OR p_batch <= 0 THEN RETURN 0; END IF;
   IF p_step = 'reclaim' THEN
-    -- 到期锁与到期预留交给 0271 的 auth_reclaim_login（解锁并记 unlocked 事件、删到期预留），不在这里重复实现。
-    -- 它不返回行数：先按同样的次序锁住本批行来计数，调用方据此判断是否还有下一批；本事务已持有的锁不会被它跳过。
-    SELECT count(*) INTO locks FROM (SELECT 1 FROM auth_login_throttles WHERE locked_until <= p_now
-      ORDER BY scope, key LIMIT p_batch FOR UPDATE SKIP LOCKED) picked;
-    SELECT count(*) INTO leases FROM (SELECT 1 FROM auth_attempt_leases WHERE expires_at <= p_now
-      ORDER BY expires_at LIMIT p_batch FOR UPDATE SKIP LOCKED) picked;
-    PERFORM auth_reclaim_login(p_batch, p_now);
+    -- 与 0271 auth_reclaim_login 相同的两条语句（同样的条件、次序与 SKIP LOCKED）；它不返回行数，
+    -- 这里在同一批里取实际回收数，调用方据此判断是否续批，不再用预选计数（审查 P2-2）。
+    -- 逐行解锁仍交给 0271 的 auth_expire_login_lock（清 locked_until 并记 unlocked 事件）；
+    -- 循环里的行已由本事务锁住且满足 locked_until <= p_now，每次迭代就是一次实际解锁。
+    FOR bucket IN SELECT * FROM auth_login_throttles WHERE locked_until <= p_now
+      ORDER BY scope, key LIMIT p_batch FOR UPDATE SKIP LOCKED LOOP
+      PERFORM auth_expire_login_lock(bucket, p_now);
+      locks := locks + 1;
+    END LOOP;
+    DELETE FROM auth_attempt_leases WHERE id IN (SELECT id FROM auth_attempt_leases WHERE expires_at <= p_now
+      ORDER BY expires_at LIMIT p_batch FOR UPDATE SKIP LOCKED);
+    GET DIAGNOSTICS leases = ROW_COUNT;
     RETURN locks + leases;
   ELSIF p_step = 'sessions' THEN
     -- 审查 P2-3：未撤销的看绝对过期或空闲满 2 小时（与 0274 签发淘汰的 `last_seen_at > p_now - 2 hours` 互补，
