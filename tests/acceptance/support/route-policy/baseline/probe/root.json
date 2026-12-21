@@ -24,5 +24,15 @@
     "fieldQueries": [],
     "scopeQueries": [],
     "trace": []
+  },
+  "POST /api/auth/login": {
+    "all": {
+      "code": "VALIDATION_FAILED",
+      "error": "1537c7b4e135",
+      "status": 400
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
   }
 }

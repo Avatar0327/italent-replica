@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import type { EmploymentBusiness } from '../../apps/api/src/modules/employment/types.js';
 import { addPending, businessRevision, entryWorld } from './AC-EN-BE2a-support.js';
 import { gateWorld, leaveBody } from './AC-EXIT-gate-support.js';
 import {
@@ -38,7 +39,7 @@ const LAST_WORK_DAY = '2026-10-01';
 
 async function exitWorld(label: string) {
   const w = await gateWorld(database().db, label, { today: TODAY });
-  const { employee } = await w.hired();
+  const { employee, hire } = await w.hired();
   const leave = await w.createdLeave(employee.id, leaveBody(LAST_WORK_DAY, 'direct'));
   const { authorize, rights } = revocable();
   const api = tenantApi(w.db, { authorize, clock });
@@ -49,7 +50,7 @@ async function exitWorld(label: string) {
       idempotencyKey: init.key,
       ...(init.body ? { body: init.body } : {}),
     });
-  return { w, employee, leave, rights, call };
+  return { w, employee, hire, leave, rights, call };
 }
 type ExitWorld = Awaited<ReturnType<typeof exitWorld>>;
 
@@ -179,14 +180,25 @@ describe.each(PATHS)('F-195 历史离职记录的$name：员工已在 B 重新�
     expect(await snapshot(x.w.db, x.w.session.tenant.id)).toEqual(before);
   });
 
-  it('对照：范围含 A 与 B 时同键重放返回原响应', async () => {
+  it('DEC-1346 对照：范围收窄到 A 与 B 时同键重放只裁剪离职记录的前驱，不重复写入', async () => {
     const x = await rehiredWorld(`f195-rehired-same-${path.name.length}`);
     const key = randomUUID();
     const { revisions, first } = await firstEdit(x, path, key);
+    const before = await snapshot(x.w.db, x.w.session.tenant.id);
+    // PATCH 直接返回业务，批量和导入各有一条编辑行。只替换这条记录的两项前驱信息。
+    const original = (await first.json()) as EmploymentBusiness | { items: EmploymentBusiness[] };
+    if ('items' in original) expect(original.items).toHaveLength(1);
+    const leave = 'items' in original ? original.items[0]! : original;
+    expect(leave).toMatchObject({
+      id: x.leave.id,
+      record: { previousRecordId: x.hire.id, before: { fields: { departmentId: x.w.from.id } } },
+    });
+    const projected = { ...leave, record: { ...leave.record, previousRecordId: null, before: null } };
     x.rights.scope = orgRights(x, x.w.from.id, x.w.to.id);
     const replay = await path.send(x, key, revisions);
     expect(replay.status, await replay.clone().text()).toBe(200);
-    expect(await replay.json()).toEqual(await first.json());
+    expect(await replay.json()).toEqual('items' in original ? { ...original, items: [projected] } : projected);
+    expect(await snapshot(x.w.db, x.w.session.tenant.id)).toEqual(before);
   });
 });
 

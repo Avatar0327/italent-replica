@@ -5,6 +5,7 @@
  * - 字段权：任职字段按任职记录对象裁剪；姓名 / 工号按人员对象；机构类列（任职机构、一至三级组织、任职部门）
  *   随任职记录的 departmentId 字段权；用不可见字段筛选一律 403，不让筛选成为探针；
  * - isCurrent / serviceType 同样按任职记录字段权裁剪，用它们筛选（current / serviceType）也须可见；
+ *   受限读者的截止日与当前状态由可见记录组成的时间轴计算，展示与筛选使用同一日期区间（F-036 设计 §11.16）；
  * - 只列时间轴上的主职记录（兼职 / 借调 / 外派走兼职接口，不在本列表）；所有任职记录行都是已生效的
  *   （审批中的业务在 employment_business_objects / employment_state_events，不进 employment_records）。
  */
@@ -20,7 +21,6 @@ import { getModuleViewableFields } from '../permission/module-access.js';
 import {
   EMPLOYEE_OBJECT,
   EMPLOYMENT_OBJECT,
-  employmentCreator,
   pageQuery,
   queryDate,
   readPageContext,
@@ -31,8 +31,8 @@ import { projectEmployeeDisplay } from './employees.js';
 import { resolveDepartmentIds } from './exit-queries.js';
 import { normalizedUuid } from './fields.js';
 import { listEmploymentRecordsByIds, rowsOf } from './read-model.js';
+import { projectTimelineSql, visibleTimelineRows } from './record-intervals.js';
 import { personnelHooks } from './personnel-hooks.js';
-import { employmentVisibilitySql } from './visibility.js';
 import type { EmploymentRecord, PageQuery } from './types.js';
 
 /** “任职中”= 试用 / 正式 / 非正式；其余人员状态（待入职、离职、退休等）不算（规格：任职状态默认任职中）。 */
@@ -133,37 +133,33 @@ function requireViewableFilters(filter: RecordListFilter, show: Viewable): void 
   if (!allowed) throw new AppError('FORBIDDEN', '筛选字段不可查看');
 }
 
-// 记录的最终部门 / 人员状态：优先取完整生效快照，没有快照的旧行回落到记录本身（同 read-model recordsQuery）
-const DEPARTMENT = sql`(CASE WHEN snap.present THEN snap.department_id ELSE r.department_id END)`;
-const STATUS = sql`(CASE WHEN snap.present THEN snap.employee_status ELSE r.employee_status END)`;
-
 function likePattern(keyword: string): string {
   return `%${keyword.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
 }
 
-function filterPredicates(tenantId: string, asOf: string, filter: RecordListFilter, departmentIds?: string[]): SQL[] {
-  const name = personnelHooks.currentName(tenantId, sql`e.id`, sql`e.name`);
-  const parts: SQL[] = [sql`r.service_type='primary'`];
-  if (filter.name) parts.push(sql`${name} ILIKE ${likePattern(filter.name)} ESCAPE '\\'`);
-  if (filter.email) parts.push(sql`lower(v.email) LIKE ${likePattern(filter.email.toLowerCase())} ESCAPE '\\'`);
+function filterPredicates(filter: RecordListFilter, departmentIds?: string[]): SQL {
+  const parts: SQL[] = [sql`true`];
+  if (filter.name) parts.push(sql`name ILIKE ${likePattern(filter.name)} ESCAPE '\\'`);
+  if (filter.email) parts.push(sql`lower(email) LIKE ${likePattern(filter.email.toLowerCase())} ESCAPE '\\'`);
   if (filter.employeeStatus === 'working')
     parts.push(
-      sql`${STATUS} IN (${sql.join(
+      sql`employee_status IN (${sql.join(
         WORKING_STATUSES.map((code) => sql`${code}`),
         sql`,`,
       )})`,
     );
-  else if (filter.employeeStatus !== undefined) parts.push(sql`${STATUS}=${filter.employeeStatus}`);
-  if (departmentIds) parts.push(sql`${DEPARTMENT}=ANY(${`{${departmentIds.join(',')}}`}::uuid[])`);
-  if (filter.current !== undefined)
-    parts.push(filter.current ? sql`t.valid_during @> ${asOf}::date` : sql`NOT (t.valid_during @> ${asOf}::date)`);
-  return parts;
+  else if (filter.employeeStatus !== undefined) parts.push(sql`employee_status=${filter.employeeStatus}`);
+  if (departmentIds) parts.push(sql`department_id=ANY(${`{${departmentIds.join(',')}}`}::uuid[])`);
+  if (filter.current !== undefined) parts.push(sql`is_current=${filter.current}`);
+  return sql.join(parts, sql` AND `);
 }
 
 interface PageRow {
   readonly id: string;
   readonly code: string | null;
   readonly name: string;
+  readonly stop_date: string;
+  readonly is_current: boolean;
 }
 
 async function pageOfRecords(
@@ -174,30 +170,26 @@ async function pageOfRecords(
   departmentIds: string[] | undefined,
   page: PageQuery,
 ): Promise<{ rows: PageRow[]; total: number }> {
-  const visible = employmentVisibilitySql(ctx.scope, {
-    employee: sql`r.employee_id`,
-    department: DEPARTMENT,
-    creator: employmentCreator(ctx.tenantId, sql`r.id`, true),
-  });
-  const where = sql.join([visible, ...filterPredicates(ctx.tenantId, asOf, filter, departmentIds)], sql` AND `);
   const name = personnelHooks.currentName(ctx.tenantId, sql`e.id`, sql`e.name`);
-  const result = rowsOf<{ total: number; id: string | null; code: string | null; name: string | null }>(
+  const timeline = projectTimelineSql(
+    visibleTimelineRows(ctx.tenantId, ctx.scope),
+    asOf,
+    !!ctx.scope && !ctx.scope.all,
+  );
+  const result = rowsOf<({ total: number } & PageRow) | { total: number; id: null }>(
     await tx.execute(sql`
-      WITH base AS MATERIALIZED (
-        SELECT r.id, e.code, ${name} AS name, t.start_date, t.sort_order
-        FROM employment_records r
-        JOIN employment_timeline t ON t.tenant_id=r.tenant_id AND t.record_id=r.id
-        JOIN employment_employees e ON e.tenant_id=r.tenant_id AND e.id=r.employee_id
-        LEFT JOIN LATERAL (SELECT p.department_id, p.employee_status, true AS present
-          FROM employment_payload_versions p
-          WHERE p.tenant_id=r.tenant_id AND p.employee_id=r.employee_id AND p.business_id=r.id
-            AND p.is_record_snapshot
-          ORDER BY p.version_no DESC LIMIT 1) snap ON true
+      WITH dated AS (
+        SELECT t.id,t.start_date,t.sort_order,t.stop_date,t.is_current,t.department_id,t.employee_status,
+          e.code,${name} AS name,v.email
+        FROM (${timeline}) t
+        JOIN employment_employees e ON e.tenant_id=${ctx.tenantId} AND e.id=t.employee_id
         LEFT JOIN LATERAL (SELECT pv.email FROM personnel_employee_versions pv
           WHERE pv.tenant_id=e.tenant_id AND pv.employee_id=e.id ORDER BY pv.revision DESC LIMIT 1) v ON true
-        WHERE r.tenant_id=${ctx.tenantId} AND ${where}
+      ), base AS MATERIALIZED (
+        SELECT id,code,name,start_date,sort_order,stop_date,is_current
+        FROM dated WHERE ${filterPredicates(filter, departmentIds)}
       ), counted AS (SELECT count(*)::int AS total FROM base)
-      SELECT counted.total, page.id, page.code, page.name FROM counted
+      SELECT counted.total, page.id, page.code, page.name, page.stop_date, page.is_current FROM counted
       LEFT JOIN LATERAL (SELECT * FROM base ORDER BY start_date DESC, sort_order DESC, id
         LIMIT ${page.limit} OFFSET ${page.offset}) page ON true
       ORDER BY page.start_date DESC NULLS LAST, page.sort_order DESC NULLS LAST, page.id
@@ -206,7 +198,7 @@ async function pageOfRecords(
   const total = result[0]?.total ?? 0;
   return {
     total,
-    rows: result.filter((row) => row.id).map((row) => ({ id: row.id!, code: row.code, name: row.name! })),
+    rows: result.filter((row): row is PageRow & { total: number } => row.id !== null),
   };
 }
 
@@ -224,8 +216,8 @@ async function projectRows(
     return {
       kind: record.kind,
       effectiveDate: record.effectiveDate,
-      stopDate: record.stopDate,
-      isCurrent: record.isCurrent,
+      stopDate: row.stop_date,
+      isCurrent: row.is_current,
       serviceType: record.serviceType,
       fields: {
         departmentId: record.fields.departmentId,
@@ -272,20 +264,25 @@ export function registerRecordList(router: Hono<TenantEnv>, deps: TenantRouteDep
     const show = await viewableFor(deps, ctx);
     requireViewableFilters(filter, show);
     const today = tenantLocalDate(ctx.now, ctx.timezone);
-    const { rows, total, records } = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-      const departmentIds = filter.departmentId
-        ? await resolveDepartmentIds(tx, ctx.tenantId, filter.departmentId, filter.includeChildren, today)
-        : undefined;
-      const found = await pageOfRecords(tx, ctx, asOf, filter, departmentIds, page);
-      const loaded = await listEmploymentRecordsByIds(
-        tx,
-        ctx.tenantId,
-        found.rows.map((row) => row.id),
-        asOf,
-        ctx.scope,
-      );
-      return { ...found, records: new Map(loaded.map((record) => [record.id, record])) };
-    });
+    const { rows, total, records } = await withTenant(
+      deps.db,
+      ctx.tenantId,
+      async (tx) => {
+        const departmentIds = filter.departmentId
+          ? await resolveDepartmentIds(tx, ctx.tenantId, filter.departmentId, filter.includeChildren, today)
+          : undefined;
+        const found = await pageOfRecords(tx, ctx, asOf, filter, departmentIds, page);
+        const loaded = await listEmploymentRecordsByIds(
+          tx,
+          ctx.tenantId,
+          found.rows.map((row) => row.id),
+          asOf,
+          ctx.scope,
+        );
+        return { ...found, records: new Map(loaded.map((record) => [record.id, record])) };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
     return c.json({
       items: await projectRows(deps, ctx, show, today, rows, records),
       total,
