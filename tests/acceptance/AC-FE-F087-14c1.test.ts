@@ -233,6 +233,16 @@ describe('AC-FE-F087-14c1 职责转交记录三页签', () => {
     expect(requests.at(-1)?.searchParams.get('source')).toBe('1');
   });
 
+  it('DEC-1433⑥ 操作人列一律显示“--”，页面不出现平台用户 id', async () => {
+    const operatorId = record('x', 'x').operatorId;
+    await render();
+    await clickTab('待生效转交记录');
+    const column = headers().indexOf('操作人');
+    expect(column).toBeGreaterThanOrEqual(0);
+    expect(host.querySelector(`tbody tr.ant-table-row td:nth-child(${column + 1})`)?.textContent).toBe('--');
+    expect(host.textContent).not.toContain(operatorId);
+  });
+
   it('末页记录消失后刷新，页码回到最后有效页并显示该页数据', async () => {
     rows = Array.from({ length: 21 }, (_, i) => numbered(i + 1));
     await render();

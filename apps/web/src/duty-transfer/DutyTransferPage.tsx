@@ -189,7 +189,8 @@ function useColumns(fields: Field[]): TableColumnsType<Row> {
     if (field === 'employeeId' || field === 'receiverId') return <NameOf path={refPaths.employeeId} id={value} />;
     if (field === 'source' || field === 'status' || field === 'dutyType') return text(value, m[field]);
     if (field === 'transferTime' && typeof value === 'string') return tenantMinute(value, timezone);
-    // TODO(等决定)：operatorId 是平台用户 id，后端未给姓名、前端也无用户名解析接口，暂显示原值。
+    // DEC-1433⑥：操作人姓名放 14c2；operatorId 是平台用户 id，不显示原值。
+    if (field === 'operatorId') return '--';
     return text(value);
   };
   return fields.map((field) => ({ key: field, title: m.columns[field], render: (_, row) => cell(field, row) }));
