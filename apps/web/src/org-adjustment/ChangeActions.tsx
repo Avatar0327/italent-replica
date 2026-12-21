@@ -94,10 +94,10 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
   async function edit(itemId: string) {
     try {
       const item = await readItem(itemId);
-      // 读取期间已改选别的节点时丢弃过期响应，弹窗标题与提交目标始终是同一节点。
+      // 读取期间已改选别的节点时丢弃过期响应（成功与失败都丢弃），弹窗标题与提交目标始终是同一节点。
       if (latest.current?.itemId === itemId) open({ entry: 'edit', item });
     } catch (error) {
-      void message.error(rejectionMessage(error));
+      if (latest.current?.itemId === itemId) void message.error(rejectionMessage(error));
     }
   }
   async function submit(values: Record<string, unknown>) {

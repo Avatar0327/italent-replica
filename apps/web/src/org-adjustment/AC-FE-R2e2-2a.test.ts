@@ -295,6 +295,37 @@ it('明细读取迟到时丢弃过期响应：改选 B 后弹窗与 PATCH 目标
   expect(writes).toEqual([[detail + '/org-items/it2', 'PATCH', '1', { shortName: '简' }]]);
 });
 
+it('明细读取迟到失败时不提示：B 的弹窗不出现 A 的错误，PATCH 目标仍是 B', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  marks.s1 = { mark: 'changed', itemId: 'it2' };
+  items = [item({}), item({ id: 'it2', targetOrgId: 's1', name: '改名下级' })];
+  const inner = fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === detail + '/items/org' && !held) {
+      held = true; // 挂起选中 A 时的明细读取，迟到返回的列表已不含 A
+      await gate;
+      return Response.json({ adjustmentId: 'oa', section: 'org', items: items.filter((i) => i.id !== 'it1') });
+    }
+    return inner(url, init);
+  });
+  await open();
+  await click('编辑明细');
+  const b = [...document.querySelectorAll('.ant-tree-title')].find((t) => t.textContent?.includes('下级甲'));
+  await act(async () => (b as HTMLElement).click());
+  await click('编辑明细');
+  expect(document.querySelector('.ant-modal')?.textContent).toContain('下级甲');
+  await act(async () => release());
+  expect(document.body.textContent).not.toContain('该明细已不存在或无权查看');
+  expect(document.querySelector('.ant-modal')?.textContent).toContain('下级甲');
+  expect(inputValue('组织名称')).toBe('改名下级');
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/it2', 'PATCH', '1', { shortName: '简' }]]);
+});
+
 it('停用明细只开放转移字段，PATCH 只发是否分批转移', async () => {
   land({ adjustType: 3 });
   items = [item({ adjustType: 3, name: null, parentOrgId: null, addEmployment: null, transferToOrgId: 'other' })];
