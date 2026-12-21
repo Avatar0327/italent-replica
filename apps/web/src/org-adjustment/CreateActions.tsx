@@ -6,35 +6,49 @@ import { usePermissions } from '../foundation/Permissions.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { orgObject } from '../org/page-model.js';
 import { labels, text } from './messages.js';
-import { display, type Entry, type Detail, type PreviewNode } from './model.js';
+import { display, itemBody, orgBody, type Entry, type Detail, type OrgEntry, type PreviewNode } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
-function choices(roots: PreviewNode[]): PreviewNode[] {
+export function choices(roots: PreviewNode[]): PreviewNode[] {
   return roots
     .flatMap((node) => (node.mark === 'deactivated' ? [] : [node, ...choices(node.children)]))
     .filter((n) => n.orgId || n.itemId);
 }
 
-function useCreateAccess() {
+// 同时受组织对象字段权的明细字段（与服务端 authorizeOrgFields 同表）；其余只看 `orgItems.*`。
+const ORG_FIELDS = ['name', 'code', 'shortName', 'displayOrder', 'parentOrgId'];
+export function useCreateAccess() {
   const main = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
   const org = usePermissions(orgObject);
   const field = (key: string) => {
     const a = main.field('orgItems.' + key);
-    const b = org.field(key === 'parentOrgId' ? 'parents' : key);
+    const b = ORG_FIELDS.includes(key) ? org.field(key === 'parentOrgId' ? 'parents' : key) : a;
     return { visible: a.visible && b.visible, editable: a.editable && b.editable };
   };
-  const allowed = (entry: Entry) => {
-    const { code, level } = ORG_ITEM_ENTRY_BUTTONS[entry];
+  const write = (create: boolean) =>
+    !!main.snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.dataOperations.update &&
+    !!org.snapshot.objects[orgObject]?.dataOperations[create ? 'create' : 'update'];
+  const allowed = (entry: OrgEntry) => {
+    const { code, level, adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
+    const create = adjustType === 1;
     return (
       main.can(code, level) &&
-      main.snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.dataOperations.update &&
-      org.snapshot.objects[orgObject]?.dataOperations.create &&
+      write(create) &&
       main.field('orgItems.adjustType').editable &&
-      field('name').editable &&
-      field('parentOrgId').editable
+      (create ? field('name').editable && field('parentOrgId').editable : main.field('orgItems.targetOrgId').editable)
     );
   };
-  return { field, allowed, dateVisible: main.field('effectiveDate').visible };
+  return { field, allowed, write, dateVisible: main.field('effectiveDate').visible };
+}
+
+type CreateForm = ReturnType<typeof useOrgCreate>['form'];
+/** 409 核对区的生效日期行：生效日期属于原单，只作只读核对项。 */
+export function dateField(form: CreateForm, dateVisible: boolean): FormField[] {
+  const date = form.state?.differences?.find((d) => d.field === 'effectiveDate' || d.field === 'unverifiableDate');
+  if (form.status !== 'conflict' || !date) return [];
+  const hidden = date.field === 'unverifiableDate';
+  const label = hidden ? text.unverifiableDate : labels.effectiveDate;
+  return [{ name: date.field, label, access: { visible: hidden || dateVisible, editable: false }, control: null }];
 }
 
 function createFields(nodes: PreviewNode[], pick: boolean, field: ReturnType<typeof useCreateAccess>['field']) {
@@ -70,28 +84,21 @@ function createFields(nodes: PreviewNode[], pick: boolean, field: ReturnType<typ
   return fields;
 }
 
-interface Props {
+export interface Props {
   row: Detail;
   roots: PreviewNode[];
   selected?: string;
   refresh(): void;
   preview: { refresh(): void; loading: boolean; error?: unknown };
+  hideStatus?: boolean; // 变更 / 停用弹窗打开时由弹窗显示命令状态
 }
-export function CreateActions({ row, roots, selected, refresh, preview }: Props) {
+export function CreateActions({ row, roots, selected, refresh, preview, hideStatus }: Props) {
   const nodes = choices(roots);
   const [entry, open] = useState<Entry>();
   const { field, allowed, dateVisible } = useCreateAccess();
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const pick = entry === 'editor.create';
-  const fields = createFields(nodes, pick, field);
-  const date = form.state?.differences?.find((d) => d.field === 'effectiveDate' || d.field === 'unverifiableDate');
-  if (form.status === 'conflict' && date)
-    fields.push({
-      name: date.field,
-      label: date.field === 'unverifiableDate' ? text.unverifiableDate : labels.effectiveDate,
-      access: { visible: date.field === 'unverifiableDate' || dateVisible, editable: false },
-      control: null,
-    });
+  const fields = [...createFields(nodes, pick, field), ...dateField(form, dateVisible)];
   const find = (key: unknown) => nodes.find((n) => n.key === key);
   const close = () => {
     form.clear();
@@ -114,7 +121,7 @@ export function CreateActions({ row, roots, selected, refresh, preview }: Props)
             </Button>
           ),
       )}
-      {!entry && <CommandStatus submission={form} />}
+      {!entry && !hideStatus && <CommandStatus submission={form} />}
       {entry && (
         <FormOverlay
           open
@@ -135,8 +142,7 @@ export function CreateActions({ row, roots, selected, refresh, preview }: Props)
             if (!node || !allowed(entry)) throw new Error(text.orgError);
             if (!values.code) delete values.code;
             await save(
-              entry,
-              node,
+              { entry, body: (sent) => orgBody(entry, node, itemBody(sent, nodes, false)) },
               values,
               fields.filter((f) => f.access.editable).map((f) => f.name),
             );

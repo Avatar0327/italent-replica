@@ -314,9 +314,9 @@ describe('子串碰撞按 Vitest 的过滤规则（含大小写折叠）（P2）
 
 describe('工作流接线（合并队列兼容）', () => {
   const groups = [
-    { job: 'check-shards', title: 'test (PGlite, Node {1}, shard {2}/8)', kind: 'pglite', count: 8 },
-    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/7)', kind: 'pg', count: 7 },
-    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/7)', kind: 'pg', count: 7 },
+    { job: 'check-shards', title: 'test (PGlite, Node {1}, shard {2}/10)', kind: 'pglite', count: 10 },
+    { job: 'test-pg-shards', title: 'test (PostgreSQL 16, shard {1}/9)', kind: 'pg', count: 9 },
+    { job: 'test-pg-app-role-shards', title: 'test (PostgreSQL 16 app_owner, shard {1}/9)', kind: 'pg', count: 9 },
   ];
 
   it.each(groups)('$job：作业名格式、matrix 片数与 --of 一致', ({ job, title, kind, count }) => {
