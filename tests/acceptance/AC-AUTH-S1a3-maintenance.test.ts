@@ -188,6 +188,63 @@ describe('AC-AUTH-S1a3-05 一步失败不影响其余步骤，计入 auth-mainte
     expect(await run()).toEqual({ reclaim: 0, sessions: 1, throttles: 0, events: 0, failed: [] });
     expect(await failures()).toBe(0);
   });
+
+  it('审查 P2-1：第一批已提交、第二批才失败，报告保留已提交的 2 条，仍记 failed 并上报', async () => {
+    const { db } = testDb();
+    await reset();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = (await newUser(db)).id;
+    for (let i = 0; i < 5; i++) await insertSession(db, user, { lastSeenAt: at(-DAY), expiresAt: at(-HOUR) });
+    // 序列不随事务回滚：第一批删 2 行用掉 1、2，第二批第一行取到 3 时抛错
+    await db.execute(sql`CREATE SEQUENCE s1a3_batch_seq`);
+    await db.execute(sql`CREATE FUNCTION s1a3_fail_second() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF nextval('s1a3_batch_seq') > 2 THEN RAISE EXCEPTION 's1a3 second batch'; END IF; RETURN OLD; END $$`);
+    await db.execute(sql`CREATE TRIGGER s1a3_fail_second BEFORE DELETE ON auth_sessions
+      FOR EACH ROW EXECUTE FUNCTION s1a3_fail_second()`);
+    try {
+      const broken = await run({ batchSize: 2 });
+      expect(broken).toEqual({ reclaim: 0, sessions: 2, throttles: 0, events: 0, failed: ['sessions'] });
+      expect(await count('auth_sessions')).toBe(3);
+      expect(await failures()).toBe(1);
+    } finally {
+      await db.execute(sql`DROP TRIGGER s1a3_fail_second ON auth_sessions`);
+      await db.execute(sql`DROP FUNCTION s1a3_fail_second()`);
+      await db.execute(sql`DROP SEQUENCE s1a3_batch_seq`);
+    }
+    expect(await run({ batchSize: 2 })).toEqual({ reclaim: 0, sessions: 3, throttles: 0, events: 0, failed: [] });
+    expect(await failures()).toBe(0);
+  });
+});
+
+describe('AC-AUTH-S1a3-08 reclaim 是否续批按同一批的实际回收数（审查 P2-2）', () => {
+  it('回收过程中新到期的预留被同一批删掉：本批实际 2 条，批满继续下一批，报告 reclaim=2', async () => {
+    const { db } = testDb();
+    await reset();
+    await throttle(at(-HOUR), at(-MINUTE));
+    // 模拟“预选之后、回收之前另一事务让一条预留到期”：到期锁被解锁时插入一条已到期预留，
+    // 同一批随后的预留删除会把它删掉，本批实际回收 = 1 锁 + 1 预留。
+    await db.execute(sql`CREATE FUNCTION s1a3_late_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO auth_attempt_leases (id, ip_key, account_key, account_ip_key, window_started_at, expires_at)
+        VALUES (gen_random_uuid(), decode('00', 'hex'), decode('01', 'hex'), decode('02', 'hex'),
+          NEW.updated_at - interval '10 minutes', NEW.updated_at - interval '1 second');
+        RETURN NULL;
+      END $$`);
+    await db.execute(sql`CREATE TRIGGER s1a3_late_lease AFTER UPDATE ON auth_login_throttles FOR EACH ROW
+      WHEN (OLD.locked_until IS NOT NULL AND NEW.locked_until IS NULL) EXECUTE FUNCTION s1a3_late_lease()`);
+    try {
+      expect(await run({ batchSize: 2 })).toEqual({ reclaim: 2, sessions: 0, throttles: 1, events: 0, failed: [] });
+      expect(await count('auth_attempt_leases')).toBe(0);
+      expect(await count('auth_login_throttles')).toBe(0);
+      const unlocked = await query<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM auth_security_events WHERE kind = 'unlocked'`,
+      );
+      expect(unlocked[0]!.n).toBe(1);
+    } finally {
+      await db.execute(sql`DROP TRIGGER s1a3_late_lease ON auth_login_throttles`);
+      await db.execute(sql`DROP FUNCTION s1a3_late_lease()`);
+    }
+  });
 });
 
 describe('AC-AUTH-S1a3-06 auth_purge_expired 受限函数（DEC-1434③）', () => {
@@ -218,6 +275,16 @@ describe('AC-AUTH-S1a3-06 auth_purge_expired 受限函数（DEC-1434③）', () 
     const call = sql`SELECT auth_purge_expired('events', 1, ${iso(NOW)}::timestamptz)`;
     expect(await withTenant(db, tenant.id, (tx) => tx.execute(call)).catch(pgErrorCode)).toBe('42501');
     expect(await withPlatform(db, (tx) => tx.execute(call)).then(() => 'ok', pgErrorCode)).toBe('ok');
+  });
+
+  it('忽略属主后，直接 EXECUTE 授权集合恰为 app_platform（审查 P3）', async () => {
+    const grantees = await query<{ grantee: string }>(
+      sql`SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+        WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'auth_purge_expired'
+          AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner`,
+    );
+    expect(grantees.map((g) => g.grantee).sort()).toEqual(['app_platform']);
   });
 
   it('不认识的步骤（含拼接片段）抛错；批量为空或 ≤0 返回 0、不删任何行', async () => {
