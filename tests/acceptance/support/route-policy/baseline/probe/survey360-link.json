@@ -74,6 +74,9 @@
       "status": 404
     },
     "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
     "scopeQueries": [],
     "trace": []
   },

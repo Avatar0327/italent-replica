@@ -46,12 +46,18 @@ import {
   uuid,
   type Writer,
 } from './context.js';
-import { confirmerAccount, confirmerCandidateFilter } from './confirm-candidates.js';
+import {
+  confirmerAccount,
+  confirmerCandidateFilter,
+  loadConfirmablePerson,
+  manualAppraiser,
+  receiptStillVisible,
+} from './confirm-candidates.js';
 import { findLink, type LinkRow, lockActivityForRelations } from './links.js';
 import { hasTask, type TaskRow, taskQuery } from './tasks.js';
 import { advancePage, ensureTiming, findTiming } from './timings.js';
 import { completeTodo } from './todos.js';
-import { createPerson, findPersonByEmail, loadPerson, personInput } from './people.js';
+import { loadPerson, personInput } from './people.js';
 import { type LoadedQuestionnaire, loadQuestionnaire } from './questionnaires.js';
 import { addRelation, appraiserList, confirmationView, loadRelation, removeRelation } from './relations.js';
 import { policedSub } from '../../route-policy/index.js';
@@ -145,6 +151,8 @@ function linkWrite<T>(
   options: {
     status?: 200 | 201;
     guard?: (tx: Tx, link: LinkRow, a: ActivityRow) => Promise<unknown>;
+    /** 命中台账、返回原回执之前按当前权限复核回执（撤权后同键重放不得再给原成功结果）。 */
+    replayed?: (tx: Tx, link: LinkRow, receipt: unknown) => Promise<unknown>;
     /** 不针对某个对象版本的计时命令（打开 / 翻页）：不要求 If-Match（同 write() 的 revisionFree）。 */
     revisionFree?: boolean;
   } = {},
@@ -163,13 +171,16 @@ function linkWrite<T>(
     const result = await runCommand(deps.db, caller, {
       id: c.req.header('idempotency-key'),
       fingerprint: { method: c.req.method, path: c.req.path, link: link.id, revision: expectedRevision, input },
-      // 作答的首次执行、重放和失败回查共用 ledgerExit 的事务内复核（#199；F-076 §4.2）。
-      ...(kind === 'answer'
+      // 作答的首次执行、重放和失败回查共用 ledgerExit 的事务内复核（#199；F-076 §4.2）；确认添加另配回执复核。
+      ...(kind === 'answer' || options.replayed
         ? {
             guard: {
               before: async (tx: Tx) => {
                 const current = await resolve(tx, locate, kind);
                 await options.guard?.(tx, current.link, current.activity);
+              },
+              replayed: async (tx: Tx, replay: { body: unknown }) => {
+                await options.replayed?.(tx, (await resolve(tx, locate, kind)).link, replay.body);
               },
             },
           }
@@ -788,8 +799,9 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
       },
     )(c);
   });
-  module.post('/confirmation/appraisers', (c) =>
-    linkWrite(
+  module.post('/confirmation/appraisers', async (c) => {
+    const { tenant } = await entryOf(c);
+    return linkWrite(
       deps,
       entryOf,
       'confirm',
@@ -802,9 +814,9 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if (!role) fail('VALIDATION_FAILED', '评价角色不存在', 'ROLE_NOT_FOUND');
         const internalOnly = survey360.INTERNAL_ONLY_ROLES.includes(role!.code as survey360.BuiltinRoleCode);
         let person;
-        if (input.personId) person = await loadPerson(tx, input.personId);
+        if (input.personId) person = await loadConfirmablePerson(tx, deps, tenant, link, input.personId);
         else if (input.person && !internalOnly)
-          person = (await findPersonByEmail(tx, input.person.email)) ?? (await createPerson(tx, ctx, input.person));
+          person = await manualAppraiser(tx, ctx, deps, tenant, link, input.person);
         else fail('VALIDATION_FAILED', '上级、同事、下级、其他只能从内部员工中选', 'INTERNAL_ONLY');
         if (internalOnly && !person!.employeeId)
           fail('VALIDATION_FAILED', '上级、同事、下级、其他只能从内部员工中选', 'INTERNAL_ONLY');
@@ -812,9 +824,13 @@ function registerConfirmRoutes(module: Hono<TenantEnv>, deps: TenantRouteDeps) {
         await bumpConfirmation(tx, ctx, confirmation);
         return { id: relation.id, appraiserPersonId: relation.appraiserPersonId, roleId: relation.roleId };
       },
-      { status: 201 },
-    )(c),
-  );
+      {
+        status: 201,
+        // 同键重放按当前范围复核回执里的评价者（撤权后与新命令同为 404）
+        replayed: receiptStillVisible(deps, tenant),
+      },
+    )(c);
+  });
   module.delete('/confirmation/appraisers/:relationId', (c) => {
     const relationId = uuidParam(c, 'relationId');
     // 关系须属于确认单的评价对象：先于状态与 revision 校验；命令前（含重放）同样校验，已移除的关系照认归属

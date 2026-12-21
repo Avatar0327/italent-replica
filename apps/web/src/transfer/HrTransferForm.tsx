@@ -188,7 +188,7 @@ function AdjustmentSection(props: HrTransferFormProps) {
       {model.preview ? <EmploymentFields {...props} provinceWritable={props.writable} /> : <p>{text.readyHint}</p>}
       {model.linkage && model.preview && (
         <LinkageAccess catalog={model.catalog} codes={['dutyTransfer']}>
-          <DutyFields draft={model.linkage} people={people} change={(patch) => onLinkage?.(patch)} />
+          <DutyFields model={model} people={people} change={(patch) => onLinkage?.(patch)} />
         </LinkageAccess>
       )}
     </SectionFrame>

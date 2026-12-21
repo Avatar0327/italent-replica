@@ -5708,6 +5708,7 @@
           "readPageContext"
         ],
         "scope": [
+          "employment scope",
           "readPageContext"
         ]
       }
@@ -6555,6 +6556,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -6589,6 +6591,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -6618,6 +6621,7 @@
           "readPageContext"
         ],
         "scope": [
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -7356,6 +7360,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readPageContext",
           "scope.all",
@@ -13581,6 +13586,7 @@
           "ownRecords / ownApplications"
         ],
         "scope": [
+          "employment scope",
           "employment visibility",
           "scope.all",
           "scopeSql"
@@ -20444,6 +20450,24 @@
         ]
       }
     },
+    "POST /api/auth/login": {
+      "edge": {
+        "anonymous": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        },
+        "member": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        },
+        "nonMember": {
+          "code": "VALIDATION_FAILED",
+          "status": 400
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "POST /api/platform/succession/jobs/run": {
       "edge": {
         "anonymous": {
@@ -20660,6 +20684,18 @@
         "command": [
           "revision(c)",
           "runCommand / runWrite"
+        ],
+        "guard": [
+          "survey360.confirmAppraiserEmployee"
+        ],
+        "object": [
+          "object.* 动作"
+        ],
+        "or": [
+          "survey360.confirmCandidate"
+        ],
+        "scope": [
+          "scopeSql"
         ]
       }
     },
@@ -24450,6 +24486,7 @@
       "module": "employment",
       "primitives": {
         "command": [
+          "assertRevision",
           "runCommand / runWrite"
         ],
         "domain": [
@@ -26124,6 +26161,7 @@
         "scope": [
           "creator scope",
           "employment scope",
+          "scope.all",
           "scopeSql",
           "visible()"
         ],
@@ -31807,6 +31845,7 @@
         ],
         "scope": [
           "employment scope",
+          "scope.all",
           "visible()"
         ],
         "scopePoint": [
@@ -35658,6 +35697,7 @@
         ],
         "scope": [
           "checkScope",
+          "employment scope",
           "employment visibility",
           "readContext（非配置对象）",
           "scope.all",

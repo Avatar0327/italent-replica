@@ -14,11 +14,14 @@ import { WithOpening } from '../intern/RegularizeForm.js';
 import { CommandModal, SubmitForm } from './EditForm.js';
 import { useExitCommand, useFormSubmit } from './ExitCommands.js';
 import { ExitFields } from './ExitFields.js';
+import { ui } from '../foundation/messages.js';
+import { forbidden, useExitDuties } from './Duties.js';
 import { x } from './messages.js';
 import {
   acceptDraft,
   acceptExit,
   createBody,
+  createEntries,
   editableFields,
   exitEmployees,
   object,
@@ -42,7 +45,8 @@ export function ExitForm(props: ExitFormProps) {
   const [employee, setEmployee] = useState(props.employee);
   const [picked, setPicked] = useState(props.employee);
   const people = usePeople();
-  if (picked) return <ExitOpening {...props} employee={picked} />;
+  const chosen = props.employee ?? picked;
+  if (chosen) return <ExitOpening key={chosen.value} {...props} employee={chosen} />;
   return (
     <Modal
       open
@@ -100,7 +104,7 @@ function ExitEditor(props: EditorProps) {
   return <CreateEditor {...props} onDraft={setDraft} />;
 }
 
-function CreateEditor({
+function useCreateEditor({
   mode,
   employee,
   onDone,
@@ -120,9 +124,13 @@ function CreateEditor({
   const cmd = useExitCommand(exitEmployees, target, mode, onDone);
   useDraftRefill(cmd.form, editable, form);
   const preview = usePreview(employeeId);
-  const locked = cmd.disabled || !permission?.dataOperations.create;
+  const writable =
+    createEntries(permission).includes(mode) &&
+    ['kind', 'mode', 'lastWorkDate'].every((field) => permission?.editableFields.includes(field));
+  const locked = cmd.disabled || !writable;
+  const duty = useExitDuties(writable ? employeeId : undefined, permission, mode === 'direct');
   const { error, submit } = useFormSubmit(
-    locked,
+    locked || duty.blocked,
     async () => {
       const values = projectFields(await form.validateFields(), editable);
       validateExit(values, editable);
@@ -132,7 +140,8 @@ function CreateEditor({
       const { notice } = preview.checked;
       if (notice.blockers.length) return false;
       const ack: Values = notice.ackToken ? { pendingTransferAck: notice.ackToken } : {};
-      const done = await cmd.submit(values, editable, {
+      if (duty.plan) values.dutyTransfer = duty.plan;
+      const done = await cmd.submit(values, duty.plan ? [...editable, 'dutyTransfer'] : editable, {
         path: slotKey(exitEmployees, employeeId),
         method: 'POST',
         body: (merged, confirm) => createBody(merged, mode, { ...ack, ...confirm }),
@@ -150,6 +159,20 @@ function CreateEditor({
     },
     onClose,
   );
+  return { cmd, error, submit, duty, locked, editable, form, baseline, permission, black, preview };
+}
+
+function CreateEditor(props: Parameters<typeof useCreateEditor>[0]) {
+  const { onClose, mode, employee } = props;
+  const editor = useCreateEditor(props);
+  const { cmd, error, submit, duty, locked, editable, form, baseline, permission, black, preview } = editor;
+  if (forbidden(error) || forbidden(cmd.form.state?.error)) {
+    const close = () => {
+      cmd.form.clear();
+      onClose();
+    };
+    return <Modal open onCancel={close} title={ui.denied} footer={null} />;
+  }
   const notice = preview.checked?.notice;
   return (
     <CommandModal
@@ -160,7 +183,7 @@ function CreateEditor({
       onSubmit={submit}
       locked={locked}
       submitLabel={notice?.label ?? x.submit}
-      submitDisabled={!!notice?.blockers.length}
+      submitDisabled={duty.blocked || !!notice?.blockers.length}
       before={
         <>
           <p>
@@ -178,6 +201,7 @@ function CreateEditor({
         onValuesChange={(changed: Values) => 'lastWorkDate' in changed && preview.reset()}
       >
         <ExitFields editable={editable} permission={permission} black={black} />
+        {duty.section}
       </Form>
     </CommandModal>
   );

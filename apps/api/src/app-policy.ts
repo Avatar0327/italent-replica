@@ -30,7 +30,7 @@ import { TALENT_REVIEW_POLICIES } from './modules/talent-review/policy.js';
 import { SUCCESSION_POLICIES } from './modules/succession/policy.js';
 import { TENANT_SETTING_POLICIES } from './modules/tenant-settings/policy.js';
 import { defineTable, mergeTables, type PolicyTable } from './route-policy/index.js';
-import { publicRoute } from './route-policy/presets.js';
+import { none, publicRoute, write } from './route-policy/presets.js';
 
 export const ROOT_POLICIES = defineTable('root', {
   // 健康检查无数据、无租户；公开路由必须带 guards，这里为空并写明原因（DEC-291 Q2）
@@ -40,6 +40,22 @@ export const ROOT_POLICIES = defineTable('root', {
     '运维令牌（Bearer）鉴权，只返回连接池计数，不读租户数据；令牌缺失 / 错误 / 未配置一律 401',
     'DEC-1259 甲-5c',
     ['ops.metricsToken'],
+  ),
+  'POST /api/auth/login': publicRoute(
+    '正式登录入口：未认证访问，凭据在处理函数内校验；失败一律同形 401，限频与锁定由 T1 预留落定',
+    'DEC-1402',
+    ['auth.login'],
+    {
+      write: write(
+        none('登录请求体含凭据，不提取业务字段'),
+        none('无业务写足迹：只写限频计数、会话行与关键安全事件（DEC-377④）'),
+        none('回执只有过期时间与会话 Cookie，不含业务数据'),
+        {
+          ledger: 'none',
+          ledgerReason: '认证入口不走命令台账（DEC-377③，设计 §4.8）：台账会留存凭据；结果未知时重新登录',
+        },
+      ),
+    },
   ),
 });
 

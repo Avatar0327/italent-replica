@@ -55,6 +55,7 @@ function model(initiator: 'hr' | 'employee' = 'hr'): TransferFormModel {
       },
       fields: { departmentId: 'department-2' },
       customFields: {},
+      sourceDepartmentId: 'department-1',
       before: { fields: { departmentId: 'department-1' }, customFields: {} },
       employeeRevision: 3,
       allowDirectTransfer: true,

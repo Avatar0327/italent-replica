@@ -1,6 +1,7 @@
 /** 调动联动的提交载荷与接口（R1-T10）。 */
 import { contractApi } from '../contracts/model.js';
 import { TRANSFER_API, transferRequest } from './api.js';
+import { linkageText } from './messages.js';
 import type {
   ContractChoice,
   InsuranceAdjustKey,
@@ -46,6 +47,7 @@ function esignPayload(draft: LinkageDraft) {
 /** 草稿 → 服务端 linkage；没有任何联动时返回 undefined（不提交该键）。 */
 export function linkagePayload(draft: LinkageDraft | undefined, sourceDepartmentId: string | null) {
   if (!draft) return undefined;
+  if (draft.transferDepartmentHead && !sourceDepartmentId) throw new Error(linkageText.headUnavailable);
   const contractFields = Object.fromEntries(
     Object.entries(draft.contractFields).filter(([, value]) => value !== null && value !== ''),
   );
@@ -79,8 +81,14 @@ export function linkagePayload(draft: LinkageDraft | undefined, sourceDepartment
 }
 
 export function sourceDepartment(model: TransferFormModel): string | null {
-  const value = model.preview?.before?.fields.departmentId;
+  // 服务端按读者范围给出的原部门；受限读者的 `before` 恒为 null，不能从它取（F-640 第 6 轮 P2-2）。
+  const value = model.preview?.sourceDepartmentId;
   return typeof value === 'string' ? value : null;
+}
+
+// DEC-1367：暂存恢复或冲突重读后保留勾选，须由用户明确取消。
+export function headTransferBlocked(model: TransferFormModel) {
+  return !!model.linkage?.transferDepartmentHead && !sourceDepartment(model);
 }
 
 /**
