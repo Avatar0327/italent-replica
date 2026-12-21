@@ -159,7 +159,9 @@ describe('AC-AUTH-S1a3-04 每批有上限、可重复执行', () => {
 describe('AC-AUTH-S1a3-05 一步失败不影响其余步骤，计入 auth-maintenance 失败次数，全部成功后复位', () => {
   const failures = async () =>
     (
-      await query<{ count: number }>(sql`SELECT count FROM platform_job_failure_counts WHERE job = 'auth-maintenance'`)
+      await query<{ count: number }>(
+        sql`SELECT count::int AS count FROM platform_job_failure_counts WHERE job = 'auth-maintenance'`,
+      )
     )[0]?.count;
 
   it('sessions 步骤抛错：限频、事件照常清理；次数 +1；下一轮全部成功后复位为 0', async () => {
