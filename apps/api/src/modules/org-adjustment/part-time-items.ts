@@ -125,7 +125,7 @@ export function newPartTimeItem(
     operation: input.operation,
     employeeId: input.employeeId,
     partTimeRecordId: input.partTimeRecordId ?? null,
-    baseRecordRevision: base?.revision ?? null,
+    baseRecordRevision: input.operation === ADD ? null : (base?.revision ?? null), // §2.5 新增行无基线
     departmentId: null,
     departmentItemId: null,
     positionId: null,
