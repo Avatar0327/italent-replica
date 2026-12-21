@@ -25,7 +25,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'italent-s1c1b-proxy-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** 起真实 server.ts；外部环境里的同名变量一律去掉，只用本用例给的值。 */
-function runServer(env: Record<string, string>) {
+function runServer(env: Record<string, string | undefined>) {
   const dir = join(scratch, `${uniqueSuffix()}.pglite`);
   const {
     DATABASE_URL: _url,

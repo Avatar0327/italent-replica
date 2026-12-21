@@ -19,6 +19,7 @@ import { startAuditRetentionScheduler } from './audit/retention.js';
 import { startSuccessionScheduler } from './modules/succession/scheduler.js';
 import { exportStartupCheck } from './modules/survey360/export-runtime.js';
 import { checkCredentialConfigAtStartup } from './modules/survey360/credential-config.js';
+import { parseTrustedProxyCidrs } from './modules/survey360/client-ip.js';
 import {
   assertNoKeyRollback,
   startCredentialMaintenanceScheduler,
@@ -34,6 +35,14 @@ if (process.env.NODE_ENV !== 'development' && debugUrl && ['0.0.0.0', '[::]'].in
 // F-080：360 报告 PDF / 报表 PNG 用项目内置的中文字体；字体缺失或被改动时这里抛错，进程拒绝启动（不再有缺字体 503）
 await exportStartupCheck((line) => console.log(line));
 
+// B-01 §9：生产必须显式设置 TRUSTED_PROXY_CIDRS（直连写 none），先于身份检查，配置不对就拒绝启动
+const trustedProxyCidrs = (() => {
+  try {
+    return parseTrustedProxyCidrs(process.env, { requireExplicit: process.env.NODE_ENV === 'production' });
+  } catch (error) {
+    throw new Error(`B-01 登录配置无效：${(error as Error).message}`);
+  }
+})();
 // 生产环境未接入真实登录（B-01）时，这里直接抛错阻止启动，不回退到不安全的身份实现。
 // 授权不在此注入：createApp 缺省使用权限模型授权器（R1-T01），默认拒绝。
 const identity = identityResolverFromEnv();
@@ -62,7 +71,13 @@ const opsMetrics = {
 
 serve(
   {
-    fetch: createApp(handle ? { db: handle.db, identity, opsMetrics } : { identity, opsMetrics }).fetch,
+    fetch: createApp({
+      ...(handle ? { db: handle.db } : {}),
+      identity,
+      opsMetrics,
+      auth: { trustedProxyCidrs },
+      publicBaseUrl: process.env.PUBLIC_BASE_URL,
+    }).fetch,
     port,
     serverOptions: HTTP_SERVER_OPTIONS,
   },

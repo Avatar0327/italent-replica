@@ -94,7 +94,8 @@ describe('AC-AUTH-S1c1b-origin（S1-13）：登录同样校验（不带 Cookie �
     const { app } = appFor(db);
     const account = await seedAccount(db);
     const body = { login: account.login, password: PASSWORD };
-    for (const headers of [{ origin: EVIL }, { 'sec-fetch-site': 'cross-site' }, {}]) {
+    const refused: Record<string, string>[] = [{ origin: EVIL }, { 'sec-fetch-site': 'cross-site' }, {}];
+    for (const headers of refused) {
       const res = await post(app, body, headers);
       expect(await observe(res)).toEqual(MISMATCH);
       expect(res.headers.get('set-cookie')).toBeNull();
@@ -111,13 +112,8 @@ describe('AC-AUTH-S1c1b-origin（S1-13）：生产允许来源取 PUBLIC_BASE_UR
   const post = (deps: { publicBaseUrl?: string }, headers: Record<string, string>) => {
     vi.stubEnv('NODE_ENV', 'production');
     const app = createApp(deps);
-    return app
-      .request('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
-        body: '{}',
-      })
-      .then(observe);
+    const init = { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' };
+    return Promise.resolve(app.request('/api/auth/login', init)).then(observe);
   };
   const PASSED = { status: 503, code: 'SERVICE_UNAVAILABLE' };
 

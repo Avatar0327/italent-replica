@@ -108,3 +108,40 @@ export function requestBucket(c: Context, trusted: readonly string[]): string {
   const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket;
   return clientBucket({ peer: socket?.remoteAddress, forwardedFor: c.req.header('x-forwarded-for'), trusted });
 }
+
+/** 形如 10.0.0.0/8 或 fd00::/8（前缀长度必填，避免把单个地址误写成整段）。 */
+export function isValidCidr(cidr: string): boolean {
+  const [address = '', prefix, ...rest] = cidr.split('/');
+  if (rest.length || prefix === undefined || !/^\d{1,3}$/.test(prefix)) return false;
+  const length = Number(prefix);
+  if (isIPv4(address)) return length <= 32;
+  return isIPv6(address) && length <= 128;
+}
+
+/**
+ * TRUSTED_PROXY_CIDRS（逗号分隔 CIDR），360 与 B-01 共用（B-01 设计 §9、§11）。单值 none 表示直连、无可信代理；
+ * none 与 CIDR 混填、非法 CIDR 抛错。requireExplicit（B-01 生产）时未设置或空串也抛错，360 仍按“未设置 = 空列表”。
+ */
+export function parseTrustedProxyCidrs(
+  env: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly requireExplicit: boolean;
+  },
+): readonly string[] {
+  const text = (env['TRUSTED_PROXY_CIDRS'] ?? '').trim();
+  if (!text) {
+    if (options.requireExplicit) throw new Error('TRUSTED_PROXY_CIDRS 未显式设置（有代理写网段，直连写 none）');
+    return [];
+  }
+  const parts = text
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.includes('none')) {
+    if (parts.length > 1) throw new Error('TRUSTED_PROXY_CIDRS 的 none 不能与 CIDR 混填');
+    return [];
+  }
+  const invalid = parts.find((cidr) => !isValidCidr(cidr));
+  if (invalid !== undefined) throw new Error(`TRUSTED_PROXY_CIDRS 的条目不是合法的 CIDR：${invalid}`);
+  return parts;
+}
