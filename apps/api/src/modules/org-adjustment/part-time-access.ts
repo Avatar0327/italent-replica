@@ -11,6 +11,7 @@ import {
   requireEmployeeInScope,
   requireEmploymentWrite,
   requireScopedEmploymentObject,
+  updateContextInTransaction,
 } from '../employment/context.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { readPartTimeRecords } from '../employment/part-time/store.js';
@@ -19,14 +20,16 @@ import { readEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
-import { authorizeItem, type ItemAuthorization } from './access.js';
+import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import { judgedWrite, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
-import type { PartTimeItem } from './part-time-items.js';
+import { partTimeBaseline, type PartTimeItem } from './part-time-items.js';
 import type { AdjustmentView } from './service.js';
 import { employment, type TransferAuthorityDeps } from './transfer-access.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
+/** 增删改都是改单：服务自绑编辑按钮，不由调用方省略或替换（Sol r1 P2-2）。 */
+const BUTTON = [OBJECT, ...HEAD_BUTTONS.update] as const;
 const ADD = 1;
 const END = 2;
 /** 行列 → OrganizationApproval 字段 `partTimeItems.*`（本单新增部门 / 职位与已有的同一字段）。 */
@@ -58,11 +61,10 @@ export async function authorizePartTime(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
-  button?: ItemAuthorization['button'],
 ): Promise<JudgedBasis> {
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
-  await authorizeItem(tx, deps, ctx, { button, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
+  await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
   const fields = Object.fromEntries(
     Object.entries(COLUMN_FIELD)
       .filter(([column]) => !change.before || !change.after || differs(change.before, change.after, column))
@@ -73,16 +75,20 @@ export async function authorizePartTime(
     operation: 'update',
     payload: fields,
   });
-  const emp = await employment(tx, { deps, base: ctx, actor: 'applicant' });
+  // 任职写权按操作判：只有结束时是 update 上下文（不要求任职 create），新增 / 转移才判 create（Sol r1 P2-1）
+  const emp = sides.every((side) => side.operation === END)
+    ? await updateContextInTransaction(tx, deps, ctx)
+    : await employment(tx, { deps, base: ctx, actor: 'applicant' });
   const writes = [judgedWrite(OBJECT, 'update', fields)];
-  for (const side of sides) writes.push(...(await authorizeSide(tx, emp, view.effectiveDate, side)));
-  return { objectCode: OBJECT, ...(button ? { button } : {}), anchors: [...new Set(anchors)], writes };
+  for (const side of sides)
+    writes.push(...(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after)));
+  return { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
 }
 
 const differs = (before: Side, after: Side, column: string) =>
   before[column as keyof Side] !== after[column as keyof Side];
 
-async function authorizeSide(tx: Tx, emp: EmploymentContext, effectiveDate: string, side: Side) {
+async function authorizeSide(tx: Tx, emp: EmploymentContext, effectiveDate: string, side: Side, current: boolean) {
   if (side.operation === ADD) {
     await readEmploymentEmployee(tx, emp, side.employeeId);
     await requireEmployeeInScope(tx, emp, side.employeeId).catch((error) => rethrowMissing(error, employeeMissing));
@@ -91,6 +97,8 @@ async function authorizeSide(tx: Tx, emp: EmploymentContext, effectiveDate: stri
     if (record?.employeeId !== side.employeeId) throw partTimeNotFound();
     await requireEmployeeInScope(tx, emp, side.employeeId).catch((error) => rethrowMissing(error, partTimeNotFound));
     await requirePartTimeRecordScope(tx, emp, record, record.departmentId);
+    // 新侧的不可选记录（生效日已结束）与不存在同一 404，先于兼职按钮 403（Sol r1 P2-4）；正式基线仍在授权后读
+    if (current) await partTimeBaseline(tx, emp.tenantId, record.employeeId, record.id, effectiveDate);
   }
   if (side.departmentId) await requireScopedEmploymentObject(tx, emp, side.employeeId, side.departmentId);
   const writes: JudgedWrite[] = [];

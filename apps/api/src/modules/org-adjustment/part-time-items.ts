@@ -15,8 +15,7 @@ import { partTimeCurrentSql } from '../employment/part-time/span-sql.js';
 import { readPartTimeRecords } from '../employment/part-time/store.js';
 import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
-import type { ItemAuthorization } from './access.js';
-import { hiddenAmong, ROW_NOT_FOUND } from './hidden-rows.js';
+import { hiddenEnvelopeIds, ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision } from './items-store.js';
@@ -246,7 +245,6 @@ export interface PartTimeApplied {
   readonly itemId: string | null;
   readonly operation: 'add' | 'patch' | 'delete';
   readonly input: unknown;
-  readonly rowButton?: ItemAuthorization['button'];
 }
 
 /**
@@ -259,7 +257,7 @@ export async function applyPartTimeItem(
   ctx: WriteContext,
   applied: PartTimeApplied,
 ): Promise<CommandResult> {
-  const { id, itemId, operation, input, rowButton } = applied;
+  const { id, itemId, operation, input } = applied;
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
   const rows = await loadPartTimes(tx, ctx.tenantId, id);
@@ -271,20 +269,21 @@ export async function applyPartTimeItem(
       : before
         ? mergePartTime(before, input as PartTimePatch)
         : addSide(input as PartTimeAdd);
-  const basis = await authorizePartTime(tx, deps, ctx, view, { before, after: draft }, rowButton);
-  let after: PartTimeItem | null = null;
-  if (draft) {
-    const recordId = draft.operation === ADD ? null : draft.partTimeRecordId;
-    const base = recordId && (await partTimeBaseline(tx, ctx.tenantId, draft.employeeId, recordId, view.effectiveDate));
-    after = before
+  const basis = await authorizePartTime(tx, deps, ctx, view, { before, after: draft });
+  const recordId = !draft || draft.operation === ADD ? null : draft.partTimeRecordId;
+  const base = recordId && (await partTimeBaseline(tx, ctx.tenantId, draft!.employeeId, recordId, view.effectiveDate));
+  const after = !draft
+    ? null
+    : before
       ? partTimePatchOf(before, input as PartTimePatch, view.effectiveDate, base || null)
       : newPartTimeItem(ctx.tenantId, view, rows, input as PartTimeAdd, base || null);
-    assertSingleEnd(rows, after);
-    await assertPartTimeRefs(tx, deps, ctx, world, after);
+  if (after) assertSingleEnd(rows, after);
+  const change = { before, after };
+  await assertPartTimeRefs(tx, deps, ctx, world, change);
+  if (after) {
     const [source] = recordId ? await readPartTimeRecords(tx, ctx, [recordId]) : [];
     assertPartTimeInRange(world, after, source?.departmentId ?? null);
   }
-  const change = { before, after };
   await persistPartTime(tx, ctx, view, change);
   const revision = await bumpRevision(tx, ctx, id);
   return { status: operation === 'add' ? 201 : 200, body: { adjustmentId: id, revision, change, basis } };
@@ -314,20 +313,23 @@ function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
     });
 }
 
-/** 部门只能引用本单新增组织行、职位只能引用本单职位明细；隐藏行与不存在同一 404（照 assertOrgItemTarget，不靠 FK）。 */
+/**
+ * 部门只能引用本单新增组织行、职位只能引用本单职位明细（照 assertOrgItemTarget，不靠 FK）。新侧不存在与两侧引用隐藏
+ * 同一 404：旧侧引用的行因范围收缩隐藏后也不能改绑 / 删除（Sol r1 P2-3，可见性同读接口 hiddenEnvelopeIds）。
+ */
 async function assertPartTimeRefs(
   tx: Tx,
   deps: TransferAuthorityDeps,
   ctx: WriteContext,
   world: ItemWorld,
-  row: PartTimeItem,
+  { before, after }: PartTimeRowChange,
 ) {
-  if (row.departmentItemId) {
-    const item = world.items.find((entry) => entry.id === row.departmentItemId);
-    if (!item || (await hiddenAmong(tx, deps, ctx, world.items)).has(item.id))
-      throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
-    if (item.adjustType !== 1) throw invalid('departmentItemId', '兼职部门只能引用本单新增的组织明细');
-  }
-  if (row.positionItemId && !world.positions.some((entry) => entry.id === row.positionItemId))
+  const refs = [before, after].flatMap((row) => (row ? [row.departmentItemId, row.positionItemId] : []));
+  if (!refs.some(Boolean)) return;
+  const hidden = await hiddenEnvelopeIds(tx, deps, ctx, world.view.id);
+  const item = after?.departmentItemId ? world.items.find((entry) => entry.id === after.departmentItemId) : null;
+  const position = !after?.positionItemId || world.positions.some((entry) => entry.id === after.positionItemId);
+  if (item === undefined || !position || refs.some((ref) => ref && hidden.has(ref)))
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  if (item && item.adjustType !== 1) throw invalid('departmentItemId', '兼职部门只能引用本单新增的组织明细');
 }
