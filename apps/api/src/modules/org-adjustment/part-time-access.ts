@@ -62,7 +62,7 @@ export async function authorizePartTime(
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
 ): Promise<JudgedBasis> {
-  const sides = [change.before, change.after].filter((side) => side !== null);
+  const sides = [change.after, change.before].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
   await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
   const fields = Object.fromEntries(
@@ -97,7 +97,7 @@ async function authorizeSide(tx: Tx, emp: EmploymentContext, effectiveDate: stri
     if (record?.employeeId !== side.employeeId) throw partTimeNotFound();
     await requireEmployeeInScope(tx, emp, side.employeeId).catch((error) => rethrowMissing(error, partTimeNotFound));
     await requirePartTimeRecordScope(tx, emp, record, record.departmentId);
-    // 新侧的不可选记录（生效日已结束）与不存在同一 404，先于兼职按钮 403（Sol r1 P2-4）；正式基线仍在授权后读
+    // 新侧在前：不可选记录（生效日已结束）与不存在同一 404，先于旧侧授权与兼职按钮 403（Sol P2-4）；正式基线授权后读
     if (current) await partTimeBaseline(tx, emp.tenantId, record.employeeId, record.id, effectiveDate);
   }
   if (side.departmentId) await requireScopedEmploymentObject(tx, emp, side.employeeId, side.departmentId);
