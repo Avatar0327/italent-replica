@@ -33,13 +33,12 @@ import { submitterStillAllowed } from './exit-import-recheck.js';
 import { findDepartment, resolveImportRow, type ResolvedImportRow } from './exit-import-resolve.js';
 import { emailKey, type ImportRowInput, type RowError } from './exit-import-shape.js';
 import { ImportKindRegistry, type ImportKindHandler } from './import-kind.js';
+import { handlerSteps, LEASE, RETAIN, type BatchSteps, type Closing } from './import-worker.js';
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
 import { and, asc, eq } from 'drizzle-orm';
 
 const PAGE = 50;
-const LEASE = sql`interval '5 minutes'`;
-const RETAIN = sql`interval '15 days'`;
 
 export interface ExitImportTestHooks {
   /** 领到批次后、处理第一行前；rejected 即中止该租户本轮。 */
@@ -81,35 +80,41 @@ export function wakeExitImports(db: Db, tenantId: string, clock?: () => Date, au
   const state = stateOf(db);
   if (clock) state.clock = clock;
   if (authorize) state.authorize = authorize;
-  setImmediate(() => void startLoop(db, tenantId));
+  setImmediate(() => void startLoop(db, tenantId, 'exit', () => drainExitImports(db, tenantId)));
 }
 
-function startLoop(db: Db, tenantId: string): Promise<void> {
+/** F-645：通用批次的唤醒；同租户单飞与离职各占一条，互不阻塞。 */
+export function wakeImports(db: Db, tenantId: string, registry: ImportKindRegistry): void {
+  setImmediate(() => void startLoop(db, tenantId, 'import', () => drainImports(db, tenantId, registry)));
+}
+
+function startLoop(db: Db, tenantId: string, lane: 'exit' | 'import', drain: () => Promise<unknown>) {
   const state = stateOf(db);
-  const running = state.loops.get(tenantId);
+  const key = lane === 'exit' ? tenantId : `import:${tenantId}`;
+  const running = state.loops.get(key);
   if (running) {
-    state.again.add(tenantId); // 运行中又来了新批次：当前循环收尾后再扫一遍
+    state.again.add(key); // 运行中又来了新批次：当前循环收尾后再扫一遍
     return running;
   }
   const loop = (async () => {
     try {
       do {
-        state.again.delete(tenantId);
-        await drainExitImports(db, tenantId);
-      } while (state.again.has(tenantId));
+        state.again.delete(key);
+        await drain();
+      } while (state.again.has(key));
     } catch (error) {
       console.error(
         JSON.stringify({
-          type: 'employment.exit-import.wake-failed',
+          type: lane === 'exit' ? 'employment.exit-import.wake-failed' : 'employment.import.wake-failed',
           tenantId,
           category: error instanceof AppError ? error.code : 'SYSTEM_ERROR',
         }),
       );
     } finally {
-      state.loops.delete(tenantId);
+      state.loops.delete(key);
     }
   })();
-  state.loops.set(tenantId, loop);
+  state.loops.set(key, loop);
   return loop;
 }
 
@@ -122,7 +127,7 @@ export async function exitImportIdle(db: Db): Promise<void> {
 }
 
 interface ClaimedBatch extends ImportBatchRef {
-  readonly kind: 'exit';
+  readonly kind: string;
   readonly attempts: number;
 }
 
@@ -132,7 +137,7 @@ export async function drainExitImports(db: Db, tenantId: string): Promise<{ batc
   let batches = 0;
   for await (const tenant of activeTenants(db, tenantId)) {
     for (;;) {
-      const batch = await claim(db, tenant.id);
+      const batch = await claim(db, tenant.id, ['exit']);
       if (!batch) break;
       batches += 1;
       await runBatch(db, state, tenant, batch);
@@ -141,13 +146,31 @@ export async function drainExitImports(db: Db, tenantId: string): Promise<{ batc
   return { batches };
 }
 
-async function claim(db: Db, tenantId: string): Promise<ClaimedBatch | null> {
+/** F-645 §9.1：通用 worker 只领已注册的非离职 kind；未注册 kind 不领，状态、尝试次数、租约都不动。 */
+export async function drainImports(db: Db, tenantId: string | null, registry: ImportKindRegistry) {
+  const kinds = registry.kinds().filter((kind) => kind !== 'exit');
+  let batches = 0;
+  if (!kinds.length) return { batches };
+  for await (const tenant of activeTenants(db, tenantId)) {
+    for (;;) {
+      const batch = await claim(db, tenant.id, kinds);
+      if (!batch) break;
+      batches += 1;
+      await runImportBatch(db, tenant.id, batch, handlerSteps(db, tenant.id, batch, registry.get(batch.kind)));
+    }
+  }
+  return { batches };
+}
+
+/** 领取结果带 kind：离职 worker 传 ['exit']，通用 worker 传注册表里的 kind。 */
+async function claim(db: Db, tenantId: string, kinds: readonly string[]): Promise<ClaimedBatch | null> {
+  const among = `{${kinds.join(',')}}`;
   const [row] = await withTenant(db, tenantId, async (tx) =>
-    rowsOf<{ id: string; kind: 'exit'; submitted_by: string; attempts: number }>(
+    rowsOf<{ id: string; kind: string; submitted_by: string; attempts: number }>(
       await tx.execute(sql`UPDATE exit_import_batches SET status='running', lease_until=now() + ${LEASE},
         attempts=attempts+1, started_at=COALESCE(started_at, now()), revision=revision+1
         WHERE tenant_id=${tenantId} AND id=(SELECT id FROM exit_import_batches WHERE tenant_id=${tenantId}
-          AND kind='exit' AND (status='queued' OR (status='running' AND lease_until < now()))
+          AND kind = ANY(${among}::text[]) AND (status='queued' OR (status='running' AND lease_until < now()))
           ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING id::text, kind, submitted_by::text, attempts`),
     ),
@@ -155,39 +178,40 @@ async function claim(db: Db, tenantId: string): Promise<ClaimedBatch | null> {
   return row ? { id: row.id, kind: row.kind, submittedBy: row.submitted_by, attempts: row.attempts } : null;
 }
 
-async function runBatch(db: Db, state: State, tenant: TenantRow, batch: ClaimedBatch): Promise<void> {
+/** 离职走 runImportBatch 的薄包装：行仍在 exit_import_rows，复核、逐行、收尾（日志 + 通知）与测试挂钩不变。 */
+function runBatch(db: Db, state: State, tenant: TenantRow, batch: ClaimedBatch): Promise<void> {
+  return runImportBatch(db, tenant.id, batch, {
+    beforeBatch: () => state.hooks.beforeBatch?.(),
+    hasPending: () => hasPendingRows(db, tenant.id, batch.id),
+    allowed: () => submitterStillAllowed(db, tenant, batch.id, batch.submittedBy, authorizerOf(db, state), state.clock),
+    async runPage() {
+      const pending = await pendingRows(db, tenant.id, batch.id);
+      for (const record of pending) await processRow(db, state, tenant, batch, record);
+      return pending.length > 0;
+    },
+    finish: (closing) => finish(db, tenant, batch, state.clock(), closing),
+  });
+}
+
+/** F-645 §9.1 执行循环（租约、尝试上限、复核、逐单元、系统故障、终态），按批次 kind 参数化，各 kind 只提供步骤。 */
+export async function runImportBatch(db: Db, tenantId: string, batch: ClaimedBatch, steps: BatchSteps) {
   // 领到时尝试次数已超上限：进程在第 5 次中途崩溃、没机会走到下面的终态分支；仍有剩余工作就不再处理任何行（防崩溃循环）。
   // 已无 pending 行（最后一行已提交、只差收尾事务）则按正常完成收尾，不记失败（设计 §6.2 恢复表）
   if (batch.attempts > EXIT_IMPORT_MAX_ATTEMPTS) {
-    if (await hasPendingRows(db, tenant.id, batch.id))
-      return failTerminally(db, tenant, batch, state.clock(), 'ATTEMPTS_EXCEEDED');
-    return finish(db, tenant, batch, state.clock());
+    if (await steps.hasPending()) return failTerminally(batch, steps, 'ATTEMPTS_EXCEEDED');
+    return steps.finish();
   }
   try {
-    await state.hooks.beforeBatch?.();
+    await steps.beforeBatch?.();
     // 复核放在领到批次之后、第一行之前：提交后被撤权的人，剩余行一律 SUBMITTER_FORBIDDEN、零写入（设计 §6.3）
-    const allowed = await submitterStillAllowed(
-      db,
-      tenant,
-      batch.id,
-      batch.submittedBy,
-      authorizerOf(db, state),
-      state.clock,
-    );
-    if (!allowed)
-      return await finish(db, tenant, batch, state.clock(), {
-        pending: { column: null, reason: 'SUBMITTER_FORBIDDEN' },
-      });
-    for (;;) {
-      const pending = await pendingRows(db, tenant.id, batch.id);
-      if (!pending.length) break;
-      for (const record of pending) await processRow(db, state, tenant, batch, record);
-    }
-    await finish(db, tenant, batch, state.clock());
+    if (!(await steps.allowed()))
+      return await steps.finish({ pending: { column: null, reason: 'SUBMITTER_FORBIDDEN' } });
+    for (let more = true; more;) more = await steps.runPage();
+    await steps.finish();
   } catch (error) {
     // 第 5 次仍是系统故障：批次终态 failed，不再抛出（否则调度器每轮都会重新领它）；终态写不进去才按普通故障处理
-    if (batch.attempts >= EXIT_IMPORT_MAX_ATTEMPTS && (await terminalFailure(db, tenant, batch, state, error))) return;
-    await recordFailure(db, tenant.id, batch.id, error);
+    if (batch.attempts >= EXIT_IMPORT_MAX_ATTEMPTS && (await terminalFailure(batch, steps, error))) return;
+    await recordFailure(db, tenantId, batch, error);
     throw error;
   }
 }
@@ -195,19 +219,20 @@ async function runBatch(db: Db, state: State, tenant: TenantRow, batch: ClaimedB
 const reasonOf = (error: unknown) =>
   error instanceof AppError ? error.code : error instanceof Error ? error.name : 'SYSTEM_ERROR';
 
-async function terminalFailure(db: Db, tenant: TenantRow, batch: ClaimedBatch, state: State, error: unknown) {
+async function terminalFailure(batch: ClaimedBatch, steps: BatchSteps, error: unknown) {
   try {
-    await failTerminally(db, tenant, batch, state.clock(), reasonOf(error));
+    await failTerminally(batch, steps, reasonOf(error));
     return true;
   } catch {
     return false;
   }
 }
 
-/** 终态 failed：剩余 pending 行各记一条 SYSTEM_ERROR，其余收尾与 completed 相同（计数、结束时间、15 天保留期、操作日志）。 */
-async function failTerminally(db: Db, tenant: TenantRow, batch: ClaimedBatch, now: Date, reason: string) {
-  await finish(db, tenant, batch, now, { pending: { column: null, reason: 'SYSTEM_ERROR' }, failed: reason });
-  console.error(JSON.stringify({ type: 'employment.exit-import.batch-failed', code: 'SYSTEM_ERROR' }));
+/** 终态 failed：剩余 pending 行各记一条 SYSTEM_ERROR，其余收尾与 completed 相同（计数、结束时间、15 天保留期等）。 */
+async function failTerminally(batch: ClaimedBatch, steps: BatchSteps, reason: string) {
+  await steps.finish({ pending: { column: null, reason: 'SYSTEM_ERROR' }, failed: reason });
+  const type = batch.kind === 'exit' ? 'employment.exit-import.batch-failed' : 'employment.import.batch-failed';
+  console.error(JSON.stringify({ type, code: 'SYSTEM_ERROR' }));
 }
 
 async function hasPendingRows(db: Db, tenantId: string, batchId: string): Promise<boolean> {
@@ -233,12 +258,13 @@ async function pendingRows(db: Db, tenantId: string, batchId: string): Promise<I
 }
 
 /** 系统故障：批次留在 running，写下原因，租约缩到 1 分钟让下一次唤醒尽快接管；写不进去也不掩盖原错误。 */
-async function recordFailure(db: Db, tenantId: string, batchId: string, error: unknown): Promise<void> {
+async function recordFailure(db: Db, tenantId: string, batch: ClaimedBatch, error: unknown): Promise<void> {
   const reason = reasonOf(error);
   try {
     await withTenant(db, tenantId, (tx) =>
       tx.execute(sql`UPDATE exit_import_batches SET last_error=${reason}, lease_until=now() + interval '1 minute'
-        WHERE tenant_id=${tenantId} AND id=${batchId}::uuid AND kind='exit' AND status='running'`),
+        WHERE tenant_id=${tenantId} AND id=${batch.id}::uuid AND kind=${batch.kind} AND status='running'
+          AND attempts=${batch.attempts}`),
     );
   } catch {
     // 租约本来就会过期，这里只是让接管更快
@@ -356,13 +382,6 @@ async function markFailed(db: Db, tenantId: string, batchId: string, rowNo: numb
 }
 
 // ---- 收尾 ---------------------------------------------------------------------------------------------
-
-interface Closing {
-  /** 收尾前把本批剩余的 pending 行统一记成这条行级错误（同一事务，且只有仍持有本次领取的执行者能记）。 */
-  readonly pending?: RowError;
-  /** 终态 failed 的原因（写 last_error）；缺省置 completed。 */
-  readonly failed?: string;
-}
 
 /**
  * 汇总计数、置 completed / failed、写一条导入操作日志，同一事务；租约已被别的执行者接管（status 不再是 running）
@@ -598,6 +617,9 @@ export function startExitImportScheduler(
       running = monitoredSlot(db, options.monitor, 'employment.exit-import', options.onError, async (fail) => {
         for await (const tenant of activeTenants(db, null)) {
           await drainExitImports(db, tenant.id).catch((error: unknown) => fail(error, tenant.id));
+          // 与唤醒共用同租户单飞（§11）：唤醒的循环在跑就等它收尾后再扫一遍，不并行领下一批
+          const drain = () => drainImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
+          await startLoop(db, tenant.id, 'import', drain);
           await purgeExpiredImports(db, tenant.id, registry).catch((error: unknown) => fail(error, tenant.id));
         }
       })

@@ -1,5 +1,6 @@
 import { Button, Col, Row, Space, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
+import { ChangeActions } from './ChangeActions.js';
 import { CreateActions } from './CreateActions.js';
 import { PageState } from '../foundation/PageState.js';
 import { RemoteContent, useRemote } from '../org/page-support.js';
@@ -30,6 +31,7 @@ function treeNode(node: PreviewNode): TreeDataNode {
 
 export function Editor({ row, back, refresh }: { row: Detail; back(): void; refresh(): void }) {
   const [selected, select] = useState<string>();
+  const [changing, setChanging] = useState(false);
   const preview = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(`${detailPath(row.id)}/preview`);
   const data = preview.data;
   const roots = previewRows(data?.roots ?? [], false);
@@ -62,7 +64,10 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         <Col span={8}>
           <section aria-label={text.action}>
             <h3>{text.action}</h3>
-            <CreateActions row={row} roots={roots} selected={selected} refresh={refresh} preview={preview} />
+            <Space direction="vertical">
+              <CreateActions {...{ row, roots, selected, refresh, preview }} hideStatus={changing} />
+              <ChangeActions {...{ row, roots, selected, refresh, preview }} onOpen={setChanging} />
+            </Space>
           </section>
         </Col>
       </Row>
