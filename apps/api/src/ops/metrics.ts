@@ -68,12 +68,14 @@ async function activityMetrics(db: Db, config: OpsMetricsConfig) {
              AS local_idle_in_transaction,
            current_setting('max_connections')::int AS server_max_connections,
            (count(*) FILTER (WHERE wait_event_type = 'Lock'))::int AS lock_waiting,
-           -- 等锁起点取 pg_locks.waitstart；刚开始等的瞬间它可能还是空，退回语句开始时间
-           coalesce(max(extract(epoch FROM clock_timestamp() - coalesce(
-             (SELECT min(l.waitstart) FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted), a.query_start)))
+           -- 等待起点（w.since）在 LATERAL 里先读，之后才取时钟；起点仍可能晚于时钟（时钟偏差），差值取零下限
+           coalesce(max(greatest(0, extract(epoch FROM clock_timestamp() - coalesce(w.since, a.query_start))))
              FILTER (WHERE wait_event_type = 'Lock'), 0)::float8 AS lock_max_wait_seconds,
            pg_database_size(current_database())::float8 AS database_size_bytes
       FROM pg_stat_activity a
+      -- 起点取 pg_locks.waitstart，只查等锁会话；刚开始等的瞬间它可能还是空，退回语句开始时间
+      LEFT JOIN LATERAL (SELECT min(l.waitstart) AS since FROM pg_locks l
+                          WHERE a.wait_event_type = 'Lock' AND l.pid = a.pid AND NOT l.granted) w ON true
      WHERE datname = current_database() AND usename = current_user`);
   // postgres.js 返回数组，PGlite 返回 { rows }
   const row = (Array.isArray(result) ? result : (result as { rows: PoolRow[] }).rows)[0];

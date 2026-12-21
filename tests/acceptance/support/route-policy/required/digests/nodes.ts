@@ -10796,7 +10796,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/transfer/service.ts#transferBusinessContext': ['902a3fc206b0', '6c6e280855ca'],
   'apps/api/src/modules/transfer/service.ts#transferTargetContext': ['70902a7725a9', '1f7f71f7d487'],
   'apps/api/src/ops/metrics.ts#MIN_TOKEN_LENGTH': ['4f79bfca3f58', 'e3b0c44298fc'],
-  'apps/api/src/ops/metrics.ts#activityMetrics': ['f0be95027151', '023743b2d1a3'],
+  'apps/api/src/ops/metrics.ts#activityMetrics': ['66cfa7961410', '023743b2d1a3'],
   'apps/api/src/ops/metrics.ts#digest': ['a69b911190ab', '6112bd3e12a9'],
   'apps/api/src/ops/metrics.ts#opsTokenMatches': ['d2cc9f037982', '09f9407acab5'],
   'apps/api/src/ops/metrics.ts#volumeMetrics': ['6777bc59ad79', '4e2e6438b237'],
