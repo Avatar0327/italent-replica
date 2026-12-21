@@ -549,12 +549,12 @@ it('明细原上级已不在候选但本次未改动时不拦，只发改动字�
 // FE-R2e2-2a2 r2 P2①：每次 409 确认后以重读值为“未改原值”，PATCH 差异与失效校验同一基准。
 const stopItem = { adjustType: 3, name: null, parentOrgId: null, addEmployment: null };
 it.each([
-  ['上级组织', 'parent', { parentItemId: 'draft' }, { parentOrgId: 'other' }],
+  ['上级组织', 'parent', { parentOrgId: null, parentItemId: 'draft' }, { parentOrgId: 'other' }],
   ['转移至', 'transferTo', { ...stopItem, transferToItemId: 'draft' }, { ...stopItem, transferToOrgId: 'other' }],
 ] as const)('%s：两次 409 后重选的失效目标仍被拦截，清空后按新版本提交', async (label, ref, b, c) => {
   if (ref === 'transferTo') land({ adjustType: 3 });
   else marks.org = { mark: 'changed', itemId: 'it1' };
-  items = [item({ parentOrgId: null, ...b })];
+  items = [item({ ...b })];
   const inner = fetch;
   let hide = false; // 第二次冲突前另一标签页停用了“本单部门”
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -566,7 +566,7 @@ it.each([
   await open();
   await click('编辑明细');
   await edit();
-  items = [item({ parentOrgId: null, ...c })]; // 别人把目标改成“别的部门”
+  items = [item({ ...c })]; // 别人把目标改成“别的部门”
   status = 409;
   await click('保存');
   await click('已核对差异，继续编辑');
