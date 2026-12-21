@@ -75,7 +75,7 @@ async function sessionTenant(db: Db, identity: SessionIdentityResolver, request:
   const admission = await admitTenant(db, ref, tenantId, now);
   if (admission.outcome === 'not_member') throw new AppError('TENANT_NOT_MEMBER', '不是该租户的成员');
   if (admission.outcome === 'unavailable') throw new AppError('TENANT_UNAVAILABLE', '租户暂不可用');
-  if (admission.outcome !== 'ok' || !(await touchSession(db, ref, now))) {
+  if (admission.outcome !== 'ok' || !(await touchSession(db, ref, identity.lockNow()))) {
     throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
   }
   return { tenantId, userId: ref.userId, timezone: admission.timezone, tenantName: admission.tenantName };

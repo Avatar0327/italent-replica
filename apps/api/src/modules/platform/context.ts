@@ -25,7 +25,7 @@ export function platformContext(db: Db, identity: IdentityResolver): MiddlewareH
       if (admitted === 'forbidden') {
         throw new AppError('FORBIDDEN', '仅平台运营身份可调用平台接口', { reason: 'PLATFORM_OPERATOR_REQUIRED' });
       }
-      if (!ref || admitted !== 'ok' || !(await touchSession(db, ref, now))) {
+      if (!ref || admitted !== 'ok' || !(await touchSession(db, ref, identity.lockNow()))) {
         throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
       }
       c.set('operator', { userId: ref.userId });

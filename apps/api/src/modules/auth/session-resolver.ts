@@ -5,10 +5,11 @@ import type { IdentityResolver } from '../../identity.js';
 import { sessionCookieName } from './session-cookie.js';
 
 export type SessionRef = { readonly userId: string; readonly sessionId: string; readonly epoch: string };
-/** now()：服务端时钟的 ISO 时间，准入与活动刷新共用同一个值。 */
+/** now()：准入用的服务端时钟；lockNow()：锁后复验时刻，注入时钟时同 now()，生产为 null（库内锁后取当前时钟）。 */
 export type SessionIdentityResolver = IdentityResolver & {
   session(request: Request): Promise<SessionRef | null>;
   now(): string;
+  lockNow(): string | null;
 };
 
 export const rows = <T>(result: unknown) =>
@@ -45,10 +46,12 @@ export function createSessionIdentityResolver(
     session,
     resolve: async (request) => (await session(request))?.userId ?? null,
     now: () => new Date((options.now ?? Date.now)()).toISOString(),
+    lockNow: () => (options.now ? new Date(options.now()).toISOString() : null),
   };
 }
 
-const args = (ref: SessionRef, now: string) => sql`${ref.sessionId}::uuid, ${ref.epoch}::bigint, ${now}::timestamptz`;
+const args = (ref: SessionRef, now: string | null) =>
+  sql`${ref.sessionId}::uuid, ${ref.epoch}::bigint, ${now}::timestamptz`;
 
 /** 平台准入，另带会话资料所需的本会话字段；在调用方的平台事务内执行，便于会话资料共用一个快照。 */
 export async function admitPlatformIn(tx: Tx, ref: SessionRef, now: string) {
@@ -65,8 +68,8 @@ export async function admitTenant(db: Db, ref: SessionRef, tenantId: string, now
   return rows<{ outcome: string; tenantName: string; timezone: string }>(result)[0]!;
 }
 
-/** 准入通过后以同一会话引用单调刷新活动（§5.5 活动）；等锁期间被撤销或已过期时返回 false，调用方回 401。 */
-export async function touchSession(db: Db, ref: SessionRef, now: string): Promise<boolean> {
+/** 准入通过后以同一会话引用单调刷新活动（§5.5.1）；锁后按当前时钟复验，等锁期间被撤销或已过期时返回 false，调用方回 401。 */
+export async function touchSession(db: Db, ref: SessionRef, now: string | null): Promise<boolean> {
   const result = await withPlatform(db, (tx) => tx.execute(sql`SELECT auth_touch_session(${args(ref, now)}) AS ok`));
   return rows<{ ok: boolean }>(result)[0]?.ok === true;
 }

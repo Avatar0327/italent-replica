@@ -264,7 +264,7 @@ export const DIGESTS: Digests = {
     admitPlatformIn: 'd220e4b3fda0',
   },
   'apps/api/src/modules/auth/session-routes.ts': {
-    logoutHandler: '13c3dab87630',
+    logoutHandler: '638f86585b94',
     profileIn: '6022fc90ec8b',
   },
   'apps/api/src/modules/avatar/routes.ts': {

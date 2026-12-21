@@ -19,7 +19,7 @@ export function logoutHandler(db: Db | undefined, deps: AuthDeps = {}) {
     if (!db || !ctx) return errorResponse(c, 'SERVICE_UNAVAILABLE', '服务未就绪');
     const hash = sessionTokenHash(c.req.raw, ctx.production);
     if (hash) {
-      const now = ctx.resolver.now();
+      const now = ctx.resolver.lockNow(); // 生产为 null：库内取账号锁与会话行锁后再取当前时钟复验
       await withPlatform(db, (tx) => tx.execute(sql`SELECT auth_logout(decode(${hash}, 'hex'), ${now}::timestamptz)`));
     }
     // 清除 Cookie 的属性与签发处（routes.ts，设计 §7.1）逐项相同，只把值置空并 Max-Age=0
@@ -61,7 +61,7 @@ export function sessionHandler(db: Db | undefined, deps: AuthDeps = {}) {
     const snapshot = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
     const profile = ref && (await withPlatform(db, (tx) => profileIn(tx, ref, now), snapshot));
     // 查询最终通过才算该次准入，随后以同一会话引用刷新活动；等锁期间被撤销或过期则 401
-    if (!ref || !profile || !(await touchSession(db, ref, now))) {
+    if (!ref || !profile || !(await touchSession(db, ref, ctx.resolver.lockNow()))) {
       return errorResponse(c, 'UNAUTHENTICATED', '未登录或身份无效');
     }
     return c.json(profile);

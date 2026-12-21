@@ -41,14 +41,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
     FROM r LEFT JOIN tenants t ON r.outcome = 'ok' AND t.id = current_tenant_id()
 $$;
 --> statement-breakpoint
--- 活动刷新（§5.5）：只锁这一行会话（不取账号锁、桶锁），锁后按新快照复验再单调推进；锁后无效返回 false。
+-- 活动刷新（§5.5.1）：只锁这一行会话（不取账号锁、桶锁），锁后按新快照及当前时钟复验再单调推进；锁后无效返回 false。
+-- p_now 为 NULL（生产）时复验时刻取锁后的 clock_timestamp()；测试注入固定时钟（同 0271）。
 CREATE FUNCTION auth_touch_session(p_session uuid, p_epoch bigint, p_now timestamptz)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  IF p_now IS NULL OR NOT isfinite(p_now) THEN
+  IF NOT isfinite(p_now) THEN
     RAISE EXCEPTION 'auth_touch_session: invalid argument' USING ERRCODE = '22023';
   END IF;
   PERFORM 1 FROM auth_sessions WHERE id = p_session FOR UPDATE;
+  p_now := COALESCE(p_now, clock_timestamp());
   UPDATE auth_sessions SET last_seen_at = GREATEST(last_seen_at, p_now)
    WHERE id = p_session AND (SELECT outcome FROM auth_admit_platform(p_session, p_epoch, p_now)) <> 'unauthenticated';
   RETURN FOUND;
@@ -60,12 +62,14 @@ CREATE FUNCTION auth_logout(p_hash bytea, p_now timestamptz)
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE sid uuid; uid uuid; epoch bigint;
 BEGIN
-  IF p_now IS NULL OR NOT isfinite(p_now) THEN
+  IF NOT isfinite(p_now) THEN
     RAISE EXCEPTION 'auth_logout: invalid argument' USING ERRCODE = '22023';
   END IF;
   SELECT s.id, s.user_id, s.credential_epoch INTO sid, uid, epoch FROM auth_sessions s WHERE s.token_hash = p_hash;
   IF sid IS NULL THEN RETURN; END IF;
   PERFORM auth_lock_accounts(ARRAY[uid]);
+  PERFORM 1 FROM auth_sessions WHERE id = sid FOR UPDATE;
+  p_now := COALESCE(p_now, clock_timestamp());
   UPDATE auth_sessions SET revoked_at = p_now, revoke_reason = 'logout'
    WHERE id = sid AND (SELECT outcome FROM auth_admit_platform(sid, epoch, p_now)) <> 'unauthenticated';
   IF NOT FOUND THEN RETURN; END IF;
