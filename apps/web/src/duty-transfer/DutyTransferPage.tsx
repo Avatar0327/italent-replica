@@ -73,6 +73,11 @@ function Records(props: { fields: readonly string[]; refresh(): void }) {
   const data = useMemo(() => parse(result.data), [result.data]);
   const visible = (field: Field) => props.fields.includes(field);
   const columns = useColumns(COLUMNS[tab].filter(visible));
+  const total = data?.total;
+  // 末页记录被生效 / 作废后当前页可能越界：回到最后有效页并重读（页码随之更新）。
+  useEffect(() => {
+    if (total !== undefined) setPage((current) => Math.min(current, Math.max(1, Math.ceil(total / PAGE_SIZE))));
+  }, [total]);
   const apply = (next: Filters) => {
     setPage(1);
     setFilters(next);
@@ -97,6 +102,8 @@ function Records(props: { fields: readonly string[]; refresh(): void }) {
             label={m.columns.source}
             labels={m.source}
             value={filters.source}
+            // 待生效缺省来源后端即按菜单查（records.ts listDutyRecords），清空会与查询不符，故不可清空。
+            clearable={tab !== 'pending'}
             onChange={(source) => apply({ ...filters, source })}
           />
         )}
@@ -105,6 +112,7 @@ function Records(props: { fields: readonly string[]; refresh(): void }) {
             label={m.columns.status}
             labels={m.status}
             value={filters.status}
+            clearable
             onChange={(status) => apply({ ...filters, status })}
           />
         )}
@@ -157,11 +165,12 @@ function EnumFilter(props: {
   label: string;
   labels: Record<number, string>;
   value?: number;
+  clearable: boolean;
   onChange(value: number | undefined): void;
 }) {
   return (
     <Select<number>
-      allowClear
+      allowClear={props.clearable}
       aria-label={props.label}
       placeholder={props.label}
       value={props.value}

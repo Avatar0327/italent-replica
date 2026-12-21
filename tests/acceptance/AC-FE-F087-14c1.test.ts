@@ -62,6 +62,7 @@ let recordStatus: number;
 let fields: string[];
 let rows: Record<string, unknown>[];
 let requests: URL[];
+let hold: Promise<unknown> | undefined;
 
 const json = (status: number, body: unknown) => Response.json(body, { status });
 function respond(input: RequestInfo | URL) {
@@ -81,7 +82,10 @@ function respond(input: RequestInfo | URL) {
   if (path === RECORDS) {
     requests.push(url);
     if (recordStatus !== 200) return json(recordStatus, { error: { code: 'FORBIDDEN', message: '无权访问' } });
-    return json(200, { total: rows.length, items: rows.map(trim) });
+    // 同后端：按 page / pageSize 切片（默认 50），total 为全量条数。
+    const size = Number(url.searchParams.get('pageSize') ?? 50);
+    const start = (Number(url.searchParams.get('page') ?? 1) - 1) * size;
+    return json(200, { total: rows.length, items: rows.slice(start, start + size).map(trim) });
   }
   if (path.startsWith('/api/tenant/personnel/employees/'))
     return json(200, { id: path.split('/').pop(), name: path.endsWith(E1) ? '合成员工甲' : '合成员工乙' });
@@ -100,6 +104,10 @@ async function render() {
 const headers = () => Array.from(host.querySelectorAll('thead th')).map((node) => node.textContent?.trim());
 const bodyText = () => host.querySelector('tbody')?.textContent ?? '';
 const forbidden = () => !!host.textContent?.includes('暂无访问权限');
+const text = (selector: string) => host.querySelector(selector)?.textContent?.trim();
+const sourceFilter = () => host.querySelector('[aria-label="数据来源"]')?.closest('.ant-select');
+const numbered = (n: number) =>
+  record(`81400000-0000-4000-8000-${String(n).padStart(12, '0')}`, `合成部门第${String(n).padStart(2, '0')}条`);
 async function clickTab(label: string) {
   const tab = Array.from(host.querySelectorAll('[role="tab"]')).find((node) => node.textContent === label);
   expect(tab, `应有页签：${label}`).toBeTruthy();
@@ -120,7 +128,10 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => respond(input)),
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (hold && new URL(String(input), 'http://local').pathname === RECORDS) await hold;
+      return respond(input);
+    }),
   );
   identity = '20000000-0000-4000-8000-000000000871';
   objectStatus = 200;
@@ -128,6 +139,7 @@ beforeEach(() => {
   fields = [...ALL_FIELDS];
   rows = [record('81400000-0000-4000-8000-000000000001', '合成研发部 负责人')];
   requests = [];
+  hold = undefined;
   host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
 });
@@ -174,6 +186,9 @@ describe('AC-FE-F087-14c1 职责转交记录三页签', () => {
     recordStatus = 403;
     await clickButton('刷新');
     expect(forbidden()).toBe(true);
+    // 专用无权限态（PageState forbidden）：主标题 + “刷新页面”动作；通用错误态没有这两样。
+    expect(text('.ant-result-title')).toBe('暂无访问权限');
+    expect(Array.from(host.querySelectorAll('button')).map((node) => node.textContent?.trim())).toContain('刷新页面');
     expect(host.textContent).not.toContain('合成研发部 负责人');
   });
 
@@ -190,8 +205,46 @@ describe('AC-FE-F087-14c1 职责转交记录三页签', () => {
     expect(bodyText()).toContain('合成研发部 负责人');
     identity = '20000000-0000-4000-8000-000000000872';
     rows = [record('81400000-0000-4000-8000-000000000002', '合成市场部 店长')];
+    let release = () => {};
+    hold = new Promise<void>((done) => (release = done));
     await render();
+    // 新身份记录尚未返回：旧身份的行已经不在。
+    expect(host.textContent).not.toContain('合成研发部 负责人');
+    expect(host.textContent).not.toContain('合成市场部 店长');
+    release();
+    await settle();
     expect(host.textContent).not.toContain('合成研发部 负责人');
     expect(bodyText()).toContain('合成市场部 店长');
+  });
+
+  it('待生效页签清除数据来源后，控件与请求仍为默认“菜单”（后端缺省即按菜单查）', async () => {
+    await render();
+    await clickTab('待生效转交记录');
+    const clear = sourceFilter()?.querySelector('.ant-select-clear');
+    if (clear) {
+      await act(async () => {
+        clear.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        clear.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      await settle();
+    }
+    expect(sourceFilter()?.querySelector('.ant-select-selection-item')?.textContent).toBe('【职责转交】菜单');
+    expect(requests.at(-1)?.searchParams.get('tab')).toBe('pending');
+    expect(requests.at(-1)?.searchParams.get('source')).toBe('1');
+  });
+
+  it('末页记录消失后刷新，页码回到最后有效页并显示该页数据', async () => {
+    rows = Array.from({ length: 21 }, (_, i) => numbered(i + 1));
+    await render();
+    await act(async () => (host.querySelector('.ant-pagination-item-2') as HTMLElement).click());
+    await settle();
+    expect(requests.at(-1)?.searchParams.get('page')).toBe('2');
+    expect(bodyText()).toContain('合成部门第21条');
+    rows = rows.slice(0, 20);
+    await clickButton('刷新');
+    expect(requests.at(-1)?.searchParams.get('page')).toBe('1');
+    expect(text('.ant-pagination-item-active')).toBe('1');
+    expect(bodyText()).toContain('合成部门第01条');
+    expect(bodyText()).toContain('合成部门第20条');
   });
 });
