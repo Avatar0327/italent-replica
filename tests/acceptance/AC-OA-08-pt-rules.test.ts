@@ -57,6 +57,12 @@ it('AC-OA-08：结束 / 转移未给结束日 = 生效日 − 1；新增行缺�
   expect([row.operation, row.baseRecordRevision, row.seq]).toEqual([2, 3, 1]);
 });
 
+it('AC-OA-08 §2.5 新增行无基线：调用方传入非空基线也不写 baseRecordRevision（库 CHECK baseline）', () => {
+  const input = partTimeAdd.parse({ operation: 1, employeeId, departmentId });
+  const row = newPartTimeItem(randomUUID(), adjustment, [], input, base);
+  expect([row.operation, row.partTimeRecordId, row.baseRecordRevision]).toEqual([1, null, null]);
+});
+
 it('AC-OA-08 三种操作的载荷正反例：原兼职、部门二选一、职位至多一个、结束行只结束', async () => {
   expect(typeof (await create({ positionItemId }))).toBe('object');
   expect(typeof (await move({ departmentId: undefined, departmentItemId, positionId }))).toBe('object');
@@ -115,6 +121,30 @@ it('AC-OA-08 补丁：改引用整组替换并重判形状与日期；空补丁 
     departmentItemId,
   });
   expect(partTimePatch.safeParse({}).success).toBe(false);
+  const parsed = async (raw: Record<string, unknown>) => {
+    try {
+      const c = { req: { json: async () => raw } } as unknown as Parameters<typeof parseBody>[0];
+      return await parseBody(c, partTimePatch);
+    } catch (error) {
+      return (error as AppError).status;
+    }
+  };
+  const smuggled = [{ operation: 3 }, { employeeId }, { partTimeRecordId: recordId }];
+  expect(await Promise.all(smuggled.map((extra) => parsed({ endDate: '2026-09-30', ...extra })))).toEqual([
+    400, 400, 400,
+  ]);
+  const staffed = partTimePatchOf(created, { positionId }, EFFECTIVE, null);
+  expect(partTimePatchOf(staffed, { positionItemId }, EFFECTIVE, null)).toMatchObject({
+    positionId: null,
+    positionItemId,
+  });
+  let both: unknown;
+  try {
+    both = partTimePatchOf(staffed, { positionId, positionItemId }, EFFECTIVE, null);
+  } catch (error) {
+    both = (error as AppError).status;
+  }
+  expect(both).toBe(400);
 });
 
 it('AC-OA-08 §5.3 兼职明细上限 500：第 501 条 413 ORG_ADJUSTMENT_LIMIT_EXCEEDED', async () => {
