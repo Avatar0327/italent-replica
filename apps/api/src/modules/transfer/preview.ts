@@ -6,7 +6,7 @@ import type { Tx } from '@italent/db';
 import { partTimePermissionCode, tenantLocalDate } from '@italent/domain';
 import { readEmploymentSettings, getCustomFieldsForInheritance } from '../employment/configuration.js';
 import { prepareInheritance, inheritancePreview, resolveEffectiveInheritance } from '../employment/inheritance.js';
-import { findPredecessor } from '../employment/read-model.js';
+import { findPredecessor, findReadablePredecessor } from '../employment/read-model.js';
 import { readEmploymentEmployee } from '../employment/record-store.js';
 import { requirePlaceRegionPreviewWrite, requireScopedEmploymentObject } from '../employment/context.js';
 import type { EmploymentContext } from '../employment/types.js';
@@ -113,6 +113,9 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
   return {
     context,
     requiredDepartmentMissing: !effective.fields.departmentId,
+    sourceDepartmentId: await sourceDepartmentId(tx, ctx, employeeId, input.employment.effectiveDate, before, {
+      hidden: ['hidden', 'absent'].includes(form.fieldModes['preset:departmentId'] ?? 'editable'),
+    }),
     ...(partTimes ? { partTimes } : {}),
     value: {
       employeeId,
@@ -130,6 +133,28 @@ export async function previewTransferChecked(tx: Tx, ctx: EmploymentContext, emp
       allowDirectTransfer: input.initiator === 'hr' && settings.allowDirectTransfer,
     },
   };
+}
+
+/**
+ * 联动“转交部门负责人”要的原部门（预览的 `before` 对受限读者恒为 null，不再拿它取，F-640 第 6 轮 P2-2）。
+ * 看全部的读者取真实前驱的部门；受限读者只取历史记录范围内读得到的最近前驱的部门（与历史记录列表同一判定），
+ * 所以他看不到的 D 不外露，有 D / 没有 D 的两条链给出同一结果。部门字段在表单里隐藏时不给。
+ * 保存时仍由联动命令事务按调出部门的写范围与负责人身份重新校验（linkage/access.ts），这里只是预填。
+ */
+async function sourceDepartmentId(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  effectiveDate: string,
+  before: Awaited<ReturnType<typeof findPredecessor>>,
+  form: { hidden: boolean },
+) {
+  if (form.hidden) return null;
+  const record =
+    ctx.scope && !ctx.scope.all
+      ? await findReadablePredecessor(tx, ctx.tenantId, employeeId, effectiveDate, ctx.scope)
+      : before;
+  return record?.fields.departmentId ?? null;
 }
 
 const PART_TIME_FIELD_CODES = {

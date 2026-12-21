@@ -38,7 +38,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/decide.ts#buttonResource',
   ],
   'apps/api/src/modules/approval/access.ts#instanceScopeSql': [
-    'apps/api/src/modules/employment/context.ts#employmentCreator',
+    'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
   'apps/api/src/modules/approval/access.ts#isOfferBusiness': ['#OFFER_BUSINESS_TYPES'],

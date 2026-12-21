@@ -27,7 +27,9 @@ interface Created {
 interface Preview {
   fields: Record<string, unknown>;
   customFields: Record<string, unknown>;
-  before: { fields: Record<string, unknown>; customFields: Record<string, unknown> };
+  before: { fields: Record<string, unknown>; customFields: Record<string, unknown> } | null;
+  previousRecordId: string | null;
+  sourceDepartmentId: string | null;
   form: { fieldModes: Record<string, string>; customFields: { id: string }[] };
 }
 
@@ -155,7 +157,10 @@ describe('AC-TRF PR #63 第二轮预览最小披露', () => {
       },
     });
     expect(response.status, await response.clone().text()).toBe(200);
-    return (await response.json()) as Preview;
+    const result = (await response.json()) as Preview;
+    // DEC-1190 / F-036 §11.15：受限预览只单列可读的原部门，不披露前驱。
+    expect(result).toMatchObject({ before: null, previousRecordId: null, sourceDepartmentId: world.inside.id });
+    return result;
   };
 
   it('不可查看的自定义字段ID和预置字段不能通过form.fieldModes泄露', async () => {
@@ -166,7 +171,7 @@ describe('AC-TRF PR #63 第二轮预览最小披露', () => {
     expect(result.form.fieldModes).not.toHaveProperty('preset:place');
     expect(result.form.fieldModes).toHaveProperty(`custom:${world.visibleCustom.id}`, 'editable');
     expect(result.form.customFields.map((field) => field.id)).toContain(world.visibleCustom.id);
-    expect(result.before.customFields).toHaveProperty(world.visibleCustom.id, '可见附加值');
+    expect(result.customFields).toHaveProperty(world.visibleCustom.id, '可见附加值');
   });
 
   it('标准表单可选范围外部门，但自动带出的经理及原经理UUID不能越出当前人员范围', async () => {
@@ -176,7 +181,6 @@ describe('AC-TRF PR #63 第二轮预览最小披露', () => {
     const result = await preview(employee.id, world.outside.id);
     expect(result.fields.departmentId).toBe(world.outside.id);
     expect([null, undefined]).toContain(result.fields.directManagerId);
-    expect([null, undefined]).toContain(result.before.fields.directManagerId);
     expect(JSON.stringify(result)).not.toContain(hiddenManager.id);
   });
 
@@ -186,7 +190,6 @@ describe('AC-TRF PR #63 第二轮预览最小披露', () => {
     const employee = await world.person(world.inside.id, visibleManager.id);
     const automatic = await preview(employee.id, world.inside.id);
     expect(automatic.fields.directManagerId).toBe(visibleManager.id);
-    expect(automatic.before.fields.directManagerId).toBe(visibleManager.id);
     const selected = await preview(employee.id, world.inside.id, { directManagerId: visibleManager.id });
     expect(selected.fields.directManagerId).toBe(visibleManager.id);
   });

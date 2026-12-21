@@ -44,6 +44,8 @@ export interface TransferPreview {
   readonly fields: FieldValues;
   readonly customFields: FieldValues;
   readonly before: { fields: FieldValues; customFields: FieldValues } | null;
+  /** 联动“转交部门负责人”的原部门（服务端按读者范围授权后给出，不随 `before` 被受限读者清空）。 */
+  readonly sourceDepartmentId?: string | null;
   readonly employeeRevision: number;
   readonly allowDirectTransfer: boolean;
   readonly allowedActions?: { application: boolean; directList: boolean; directRow: boolean };

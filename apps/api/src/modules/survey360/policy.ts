@@ -562,6 +562,17 @@ const linkWrite = (reason: string, fields: 'body' | 'none', extra: { invalidId?:
     ),
   });
 
+/**
+ * 确认人添加评价者（F-693 r1 P2-4）：员工信息查看权与范围只对 personId 和“上级是员工”的引用生效
+ * （confirm-candidates.ts confirmerCanSee）；手工录入的邮箱命中任何员工直接拒绝、不解析范围，
+ * 手工新建外部客户也不需要，故登记为条件守卫而非准入。
+ */
+const CONFIRM_EMPLOYEE = 'survey360.confirmAppraiserEmployee';
+function confirmAppraiserAdd(): RoutePolicy {
+  const policy = linkWrite('确认人添加评价者', 'body');
+  return { ...policy, guards: [...(policy.guards ?? []), CONFIRM_EMPLOYEE] };
+}
+
 export const SURVEY360_LINK_POLICIES = defineTable('survey360-link', {
   'GET /': linkRead('链接主页：作答链接给任务清单、确认链接给确认单'),
   'GET /tasks/:relationId/questionnaires/:questionnaireId': linkRead(
@@ -588,7 +599,8 @@ export const SURVEY360_LINK_POLICIES = defineTable('survey360-link', {
   // F-058：本单人员集合（avatarPersonIds：作答任务 / 确认页的评价对象与评价者）里的当前有效头像；集合外、
   // 非 UUID、不存在一律 404（linkRead 内 notFound）
   'GET /avatars/:attachmentId/content': linkRead('作答 / 确认页人员头像：只给本单人员集合的当前头像字节'),
-  'POST /confirmation/appraisers': linkWrite('确认人添加评价者', 'body'),
+  // F-693（DEC-1187）：personId 分支同候选搜索，目标人员须在确认人的员工信息数据范围内（范围外与不存在同形 404）
+  'POST /confirmation/appraisers': confirmAppraiserAdd(),
   'DELETE /confirmation/appraisers/:relationId': linkWrite('确认人删除评价者', 'none', byId),
   'POST /confirmation/submit': linkWrite('确认人提交', 'body'),
 });
