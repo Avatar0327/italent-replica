@@ -24,6 +24,7 @@ import {
   startCredentialMaintenanceScheduler,
 } from './modules/survey360/credential-maintenance.js';
 import { dummyDigest } from './modules/survey360/credentials.js';
+import { startAuthMaintenanceScheduler } from './modules/auth/maintenance.js';
 
 // 甲-6a-2：只检查已开启的调试监听，配置调试端口本身不会开启 Inspector。
 const debugUrl = inspectorUrl();
@@ -125,5 +126,12 @@ if (handle && process.env.SUCCESSION_SCHEDULER !== 'off') {
 if (handle && process.env.SURVEY360_CREDENTIAL_MAINTENANCE_SCHEDULER !== 'off') {
   startCredentialMaintenanceScheduler(handle.db, {
     intervalMs: Number(process.env.SURVEY360_CREDENTIAL_MAINTENANCE_INTERVAL_MS || 60_000),
+  });
+}
+// B-01 §3.9 认证清理任务 auth-maintenance：回收到期锁与预留，清理过期会话、已结束限频窗口与超期安全事件；
+// 多实例靠 SKIP LOCKED 分批去重，可关闭或调整间隔（缺省 15 分钟）。
+if (handle && process.env.AUTH_MAINTENANCE_SCHEDULER !== 'off') {
+  startAuthMaintenanceScheduler(handle.db, {
+    intervalMs: Number(process.env.AUTH_MAINTENANCE_INTERVAL_MS || 900_000),
   });
 }
