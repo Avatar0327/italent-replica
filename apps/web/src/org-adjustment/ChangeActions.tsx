@@ -89,10 +89,9 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
   const canEdit = (kind = 2) => detail.can('EditOrgApprovalDetail', 'list_row') && write(kind === 1);
   const permitted = mode?.item ? !!editKind && canEdit(editKind) : !!mode && fresh && allowed(mode.entry);
   const kind = mode?.item ? (editKind ?? 2) : mode?.entry === 'editor.stop' ? 3 : 2;
-  const fields = [
-    ...itemFields(kind, options, field, mode?.item && itemValues(mode.item)),
-    ...dateField(form, dateVisible),
-  ];
+  // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
+  const base = mode?.item && { ...itemValues(mode.item), ...form.state?.baseline };
+  const fields = [...itemFields(kind, options, field, base), ...dateField(form, dateVisible)];
   const open = (next?: Mode) => {
     form.clear();
     setMode(next);
@@ -111,7 +110,7 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
     if (!node || !mode || !permitted) throw new Error(text.orgError);
     const { entry, item } = mode;
     const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
-    const all = { ...(item && itemValues(item)), ...values };
+    const all = { ...base, ...values };
     if ('addEmployment' in values && !linked((key) => all[key])) values.addEmployment = null;
     const body = (sent: Record<string, unknown>) =>
       entry === 'edit' ? itemBody(sent, options, true) : orgBody(entry, node, itemBody(sent, options, false));

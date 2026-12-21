@@ -20,11 +20,12 @@ type RefProps = {
   label: string;
   nodes: PreviewNode[];
   value?: string;
+  disabled?: boolean;
   onChange?: ChangeEventHandler<HTMLSelectElement>;
 };
-function RefSelect({ label, nodes, value, onChange }: RefProps) {
+function RefSelect({ label, nodes, value, disabled, onChange }: RefProps) {
   return (
-    <select aria-label={label} value={value ?? ''} onChange={onChange}>
+    <select aria-label={label} value={value ?? ''} disabled={disabled} onChange={onChange}>
       <option value="" />
       {!!value && !nodes.some((n) => n.key === value) && (
         <option value={value} disabled>
