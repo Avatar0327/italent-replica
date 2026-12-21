@@ -258,7 +258,14 @@ export const DIGESTS: Digests = {
     verifyTiers: 'b82e883af760',
   },
   'apps/api/src/modules/auth/routes.ts': {
-    loginHandler: '4c6f5b254d28',
+    loginHandler: '5f040968aa0c',
+  },
+  'apps/api/src/modules/auth/session-resolver.ts': {
+    admitPlatformIn: 'd220e4b3fda0',
+  },
+  'apps/api/src/modules/auth/session-routes.ts': {
+    logoutHandler: '13c3dab87630',
+    profileIn: '6022fc90ec8b',
   },
   'apps/api/src/modules/avatar/routes.ts': {
     present: '614229153b55',
@@ -2884,7 +2891,10 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/attachments/routes.ts#route:POST /api/tenant/attachments/:id/upload': '9fac9089d0bc',
   'apps/api/src/modules/attachments/routes.ts#write': 'a2d494eb0825',
   'apps/api/src/modules/auth/login.ts#verifyTiers': 'be6fa9ce0206',
-  'apps/api/src/modules/auth/routes.ts#loginHandler': '0c6712c1b5a7',
+  'apps/api/src/modules/auth/routes.ts#loginHandler': '99e2d9e4c620',
+  'apps/api/src/modules/auth/session-resolver.ts#admitPlatformIn': '8cf44196dc76',
+  'apps/api/src/modules/auth/session-routes.ts#logoutHandler': '2ced07d0ba7c',
+  'apps/api/src/modules/auth/session-routes.ts#profileIn': '277af6b33534',
   'apps/api/src/modules/avatar/routes.ts#present': '2253c4be6de7',
   'apps/api/src/modules/avatar/routes.ts#route:DELETE /api/tenant/account/avatar': '27ba4d2c7ef8',
   'apps/api/src/modules/avatar/routes.ts#route:GET /api/tenant/account/avatar': 'f8413d5a7ce0',

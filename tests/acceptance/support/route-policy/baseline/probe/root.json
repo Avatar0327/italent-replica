@@ -1,4 +1,14 @@
 {
+  "GET /api/auth/session": {
+    "all": {
+      "code": "UNAUTHENTICATED",
+      "error": "28bde520bedc",
+      "status": 401
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
+  },
   "GET /healthz": {
     "all": {
       "status": 200
@@ -30,6 +40,14 @@
       "code": "VALIDATION_FAILED",
       "error": "1537c7b4e135",
       "status": 400
+    },
+    "fieldQueries": [],
+    "scopeQueries": [],
+    "trace": []
+  },
+  "POST /api/auth/logout": {
+    "all": {
+      "status": 204
     },
     "fieldQueries": [],
     "scopeQueries": [],

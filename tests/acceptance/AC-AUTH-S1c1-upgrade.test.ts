@@ -20,7 +20,7 @@ it('S1c-1a 升级：五个入口按角色授权；升级前的会话可解析、
         has_function_privilege('app_platform', p.oid, 'EXECUTE') AS platform,
         has_function_privilege('app_user', p.oid, 'EXECUTE') AS tenant,
         EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS public
-        FROM pg_proc p WHERE p.proname = ANY(${NAMES}::text[]) ORDER BY p.proname`),
+        FROM pg_proc p WHERE p.proname::text = ANY(string_to_array(${NAMES.join(',')}, ',')) ORDER BY p.proname`),
     );
   expect(await grants()).toEqual([]);
   await database().migrate();

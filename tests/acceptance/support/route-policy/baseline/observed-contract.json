@@ -3624,6 +3624,24 @@
         ]
       }
     },
+    "GET /api/auth/session": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "nonMember": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
     "GET /api/onboarding/public/code-explanation": {
       "edge": {
         "anonymous": {
@@ -20463,6 +20481,21 @@
         "nonMember": {
           "code": "VALIDATION_FAILED",
           "status": 400
+        }
+      },
+      "module": "root",
+      "primitives": {}
+    },
+    "POST /api/auth/logout": {
+      "edge": {
+        "anonymous": {
+          "status": 204
+        },
+        "member": {
+          "status": 204
+        },
+        "nonMember": {
+          "status": 204
         }
       },
       "module": "root",

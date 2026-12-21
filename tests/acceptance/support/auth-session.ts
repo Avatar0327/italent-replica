@@ -3,7 +3,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { type Db, sql, withTenant } from '@italent/db';
 import { installTenantProbe } from '@italent/testkit';
 import { createApp } from '../../../apps/api/src/app.js';
-import { denyAllIdentity, type IdentityResolver } from '../../../apps/api/src/identity.js';
+import type { IdentityResolver } from '../../../apps/api/src/identity.js';
+import { createSessionIdentityResolver } from '../../../apps/api/src/modules/auth/session-resolver.js';
 import { BASE, LIGHT, login, PASSWORD, PEPPERS, tokenOf } from './auth-login.js';
 import { rowsOf } from './auth-s1a.js';
 import { PROBE_POLICIES, probeRoutes } from './probe-routes.js';
@@ -18,13 +19,8 @@ export const HOUR = 60 * MINUTE;
 type Clock = { now: number };
 type Send = { token?: string; tenant?: string; method?: string; headers?: Record<string, string> };
 
-// 红测阶段 resolver 模块尚未落地：按路径动态加载，缺失时退回 denyAll，让用例按断言失败而不是导入异常。
-const RESOLVER = '../../../apps/api/src/modules/auth/session-resolver.js';
-async function resolverFor(db: Db, production: boolean, clock: Clock): Promise<IdentityResolver> {
-  const mod = (await import(/* @vite-ignore */ RESOLVER).catch(() => null)) as {
-    createSessionIdentityResolver: (db: Db, o: { production: boolean; now: () => number }) => IdentityResolver;
-  } | null;
-  return mod ? mod.createSessionIdentityResolver(db, { production, now: () => clock.now }) : denyAllIdentity;
+function resolverFor(db: Db, production: boolean, clock: Clock): IdentityResolver {
+  return createSessionIdentityResolver(db, { production, now: () => clock.now });
 }
 
 /** 会话应用：登录、登出、会话资料与租户探针 / 平台接口同一时钟；production 决定 Cookie 名与 Secure。 */
@@ -37,7 +33,7 @@ export async function sessionApp(db: Db, options: { production?: boolean; clock?
     authorize: allowAll,
     tenantRoutes: [probeRoutes],
     routePolicies: [PROBE_POLICIES],
-    identity: await resolverFor(db, production, clock),
+    identity: resolverFor(db, production, clock),
     clock: () => new Date(clock.now),
     auth: { peppers: PEPPERS, accepted: [LIGHT], now: () => clock.now, production },
   } as never) as { request: (path: string, init: RequestInit) => Response | Promise<Response> };

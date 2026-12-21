@@ -5,6 +5,7 @@ import { errorResponse } from '../../errors.js';
 import type { ErrorCode } from '../../errors.js';
 import { requestBucket } from '../survey360/client-ip.js';
 import { createLogin, type LoginOptions } from './login.js';
+import { sessionCookieName } from './session-cookie.js';
 
 export type AuthDeps = LoginOptions & { production?: boolean };
 
@@ -33,7 +34,7 @@ export function loginHandler(db: Db | undefined, deps: AuthDeps = {}) {
       return errorResponse(c, result.code as ErrorCode, message, result.details);
     }
     // 设计 §7.1：生产用 __Host- 前缀（无 Domain、Path=/、Secure），开发 / 测试无 Secure
-    const name = production ? '__Host-italent_session' : 'italent_session';
+    const name = sessionCookieName(production);
     const attrs = ['Path=/', 'HttpOnly', ...(production ? ['Secure'] : []), 'SameSite=Strict'];
     if (result.maxAge !== undefined) attrs.push(`Max-Age=${result.maxAge}`);
     c.header('Set-Cookie', `${name}=${result.token}; ${attrs.join('; ')}`);

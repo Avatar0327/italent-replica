@@ -8,10 +8,12 @@ import { cookieParts, hashOf, ledgerWrites, sessionApp, sessionByToken } from '.
 
 const testDb = useTestDb();
 
-async function eventsOf(userId: string) {
+async function eventsOf(userId: string | null) {
+  // 锁定事件按账号键（HMAC）记，不带 user_id（0271）：传 null 取锁定事件，本用例只有一个账号被锁
+  const where = userId ? sql`user_id = ${userId}::uuid` : sql`kind = 'locked'`;
   return rowsOf<{ kind: string; detail: unknown; session: string | null }>(
     await testDb().db.execute(sql`SELECT kind, detail, session_id::text AS session FROM auth_security_events
-      WHERE user_id = ${userId}::uuid ORDER BY occurred_at, kind`),
+      WHERE ${where} ORDER BY occurred_at, kind`),
   );
 }
 
@@ -69,6 +71,7 @@ describe('AC-AUTH-S1c1-logout（S1-12）：安全事件与零台账写入', () =
     const user = await seedAccount(db);
     const tenant = await newTenant(db);
     await member(db, tenant.id, user.id);
+    const locked = await seedAccount(db); // 种子账号会写平台台账，须在取基线之前建好
     const before = await ledgerWrites(db, tenant.id);
 
     const token = await api.signIn(user.login);
@@ -85,12 +88,11 @@ describe('AC-AUTH-S1c1-logout（S1-12）：安全事件与零台账写入', () =
       session: session.id,
     });
 
-    const locked = await seedAccount(db);
     for (let i = 0; i < 5; i += 1)
       await login(api.app as never, { login: locked.login, password: 'wrong', rememberMe: false });
-    expect((await eventsOf(locked.id)).map((e) => e.kind)).toEqual(['locked']);
+    expect((await eventsOf(null)).map((e) => e.kind)).toEqual(['locked']);
 
-    const text = JSON.stringify([...(await eventsOf(user.id)), ...(await eventsOf(locked.id))]);
+    const text = JSON.stringify([...(await eventsOf(user.id)), ...(await eventsOf(null))]);
     for (const secret of [token, hashOf(token), PASSWORD]) expect(text).not.toContain(secret);
     expect(await ledgerWrites(db, tenant.id)).toBe(before);
   });

@@ -57,6 +57,23 @@ export const ROOT_POLICIES = defineTable('root', {
       ),
     },
   ),
+  'POST /api/auth/logout': publicRoute(
+    '登出：只撤销 Cookie 令牌对应的有效会话，任何情况一律 204',
+    'DEC-1433',
+    ['auth.session'],
+    {
+      write: write(
+        none('登出不带业务字段'),
+        none('无业务写足迹：只撤销本会话并写 logout 安全事件'),
+        none('204 无内容'),
+        {
+          ledger: 'none',
+          ledgerReason: '认证入口不走命令台账（DEC-377③）：结果未知时按 GET /api/auth/session 回查会话状态',
+        },
+      ),
+    },
+  ),
+  'GET /api/auth/session': publicRoute('会话资料：处理函数内准入，只回本人', 'DEC-1433', ['auth.session']),
 });
 
 /** 直接挂在租户路由器上的模块登记表（含测试夹具追加的表）；键重叠在合并时报错。 */
