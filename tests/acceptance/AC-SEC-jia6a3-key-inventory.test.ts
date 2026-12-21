@@ -96,6 +96,25 @@ describe('AC-SEC-jia6a3-key-inventory 全盘点与部署手册', () => {
     }
   });
 
+  it('会话 Cookie 令牌一行（B-01 S1c-1a，DEC-1301②）：无服务端密钥，认证模块不新增密钥环境变量', () => {
+    const name = '会话 Cookie 令牌（无服务端密钥）';
+    const table = section.split('\n').filter((line) => line.startsWith('|'));
+    const cells = (table.find((line) => line.startsWith(`| ${name} |`)) ?? '').split('|').slice(1, -1);
+    expect(cells.map((c) => c.trim())).toEqual([
+      name,
+      '会话身份，库里只存令牌的 SHA-256',
+      '每次登录随机生成 32 字节，不来自环境变量',
+      '否：没有密钥可轮换',
+      '单个会话靠登出或停用撤销，全部会话靠代次推进撤销（整库封存归 S4-06）',
+    ]);
+    const dev = table.find((line) => line.startsWith('| `DEV_IDENTITY_SECRET` |')) ?? '';
+    expect(dev).toContain(`“${name}”`);
+    expect(dev).not.toContain('另行补入');
+    const auth = sourceFiles(join(root, 'apps/api/src/modules/auth'));
+    const read = new Set(auth.flatMap((file) => secretNamesInSource(readFileSync(file, 'utf8'))));
+    expect([...read].sort()).toEqual(['AUTH_PASSWORD_PEPPERS', 'AUTH_PASSWORD_PEPPER_CURRENT', 'AUTH_THROTTLE_KEY']);
+  });
+
   it('手册只写步骤：§6.6 不含 32 字节 base64 示例值', () => {
     expect(section).not.toBe('');
     expect(section).not.toMatch(/[A-Za-z0-9+/]{43}=/);
