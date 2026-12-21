@@ -265,6 +265,36 @@ it('已有明细走 PATCH，只发改动字段；清空上级发 null', async ()
   expect(document.querySelector('.ant-modal')).toBeNull();
 });
 
+it('明细读取迟到时丢弃过期响应：改选 B 后弹窗与 PATCH 目标都是 B，不写到 A', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  marks.s1 = { mark: 'changed', itemId: 'it2' };
+  items = [item({}), item({ id: 'it2', targetOrgId: 's1', name: '改名下级' })];
+  const inner = fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === detail + '/items/org' && !held) {
+      held = true; // 只挂起选中 A 时的第一次明细读取
+      await gate;
+    }
+    return inner(url, init);
+  });
+  await open();
+  await click('编辑明细');
+  const b = [...document.querySelectorAll('.ant-tree-title')].find((t) => t.textContent?.includes('下级甲'));
+  await act(async () => (b as HTMLElement).click());
+  expect(document.querySelector('.ant-modal')).toBeNull(); // A 的明细读取仍挂起
+  await act(async () => release());
+  expect(document.querySelector('.ant-modal')).toBeNull();
+  await click('编辑明细');
+  expect(document.querySelector('.ant-modal')?.textContent).toContain('下级甲');
+  expect(inputValue('组织名称')).toBe('改名下级');
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/it2', 'PATCH', '1', { shortName: '简' }]]);
+});
+
 it('停用明细只开放转移字段，PATCH 只发是否分批转移', async () => {
   land({ adjustType: 3 });
   items = [item({ adjustType: 3, name: null, parentOrgId: null, addEmployment: null, transferToOrgId: 'other' })];

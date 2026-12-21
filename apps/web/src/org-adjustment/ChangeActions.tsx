@@ -1,6 +1,6 @@
 import { ORG_ADJUSTMENT_DETAIL_OBJECT_CODE } from '@italent/domain';
 import { App, Button, Input, InputNumber, Radio, Space } from 'antd';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { rejectionMessage } from '../foundation/client.js';
@@ -74,6 +74,8 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
   const { form, save, readItem, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const [mode, setMode] = useState<Mode>();
   const node = flat(roots).find((n) => n.key === selected);
+  const latest = useRef(node);
+  latest.current = node;
   // 上级与转移组织的候选不含本组织整支（停用连带整支，改上级不能成环）。
   const branch = new Set(node ? flat([node]).map((n) => n.key) : []);
   const options = choices(roots).filter((n) => !branch.has(n.key));
@@ -91,7 +93,9 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
   };
   async function edit(itemId: string) {
     try {
-      open({ entry: 'edit', item: await readItem(itemId) });
+      const item = await readItem(itemId);
+      // 读取期间已改选别的节点时丢弃过期响应，弹窗标题与提交目标始终是同一节点。
+      if (latest.current?.itemId === itemId) open({ entry: 'edit', item });
     } catch (error) {
       void message.error(rejectionMessage(error));
     }
