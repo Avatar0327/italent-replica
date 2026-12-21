@@ -11,7 +11,7 @@ import { findCurrentRecord } from '../../apps/api/src/modules/employment/read-mo
 import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part-time/store.js';
 import { loadPartTimes } from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
-import { only } from './AC-OA-head-support.js';
+import { only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg, rename } from './AC-OA-items-support.js';
 import { APPROVE_BUTTON, errorBytes, ptCrudWorld, type PtCrudWorld, type Receipt } from './AC-OA-pt-crud-support.js';
 import { uniqueSuffix } from './support/unique.js';
@@ -378,5 +378,29 @@ describe('AC-OA-08 兼职明细增删改：第 3 轮返工回归（Sol r2 P2-4 P
     });
     expect(rows.map((row) => row.id)).toEqual(added.map((row) => row.id));
     expect(rows.map((row) => row.seq)).toEqual(added.map((row) => row.seq));
+  });
+});
+
+describe('AC-OA-08 兼职明细增删改：第 4 轮返工回归（Sol r3 P2：两侧 404 类判定先于任一侧 403）', () => {
+  it('PATCH 改目标部门：任一侧任职范围外的 404 都先于兼职按钮 403（逐字节同只缺范围时的 404）', async () => {
+    const w = await ptCrudWorld(testDb().db, 'pt-crud-r4-phase');
+    const id = await w.draft();
+    const toA = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.b });
+    const toB = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.a });
+    w.access.employment = onlyPeople(w.a, w.employeeId); // 只留该员工与部门 a；组织对象范围仍覆盖 a、b
+    const s = await w.state(id);
+    const cases = [
+      ['旧侧 b 出范围', toA.id, w.a],
+      ['新侧 b 出范围', toB.id, w.b],
+    ] as const;
+    for (const [name, rowId, departmentId] of cases) {
+      w.access.deniedButtons.clear();
+      const scopeOnly = await w.apply(id, 'patch', { departmentId }, rowId);
+      expectError(scopeOnly, 404, 'NOT_FOUND');
+      expect(scopeOnly.error?.message, name).toBe('任职数据不存在');
+      w.access.deniedButtons.add('Employment.PartTime');
+      expect(errorBytes(await w.apply(id, 'patch', { departmentId }, rowId)), name).toBe(errorBytes(scopeOnly));
+    }
+    await expectUnchanged(w, id, s);
   });
 });
