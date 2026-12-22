@@ -123,7 +123,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 
-  it('auth_* 函数恰为 S1a-2 八个、S1b-1 五个、S1b-2 两个、S1c-1a 五个加 S1a-3 一个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
+  it('auth_* 函数恰为 S1a-2 八个、S1b-1 五个、S1b-2 两个、S1c-1a 五个加 S1a-3 一个；内部辅助外均 SECURITY DEFINER，search_path 固定', async () => {
     const rows = rowsOf<{ name: string; definer: boolean; config: string[] | null }>(
       await testDb().db.execute(sql`SELECT p.proname AS name, p.prosecdef AS definer, p.proconfig AS config
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
