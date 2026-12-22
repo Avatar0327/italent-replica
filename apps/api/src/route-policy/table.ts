@@ -40,7 +40,7 @@ export const PORTAL_TABLE = 'survey360-portal';
 const LEDGER_NONE_ALLOWED: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [PORTAL_TABLE, new Set(['POST /login', 'POST /logout'])],
   // B-01 正式登录（DEC-377③ 例外，B-01 设计 §2 台账行）；登出 / 改密 / 设密随各自片登记
-  ['root', new Set(['POST /api/auth/login'])],
+  ['root', new Set(['POST /api/auth/login', 'POST /api/auth/logout'])],
 ]);
 
 /**
@@ -61,7 +61,7 @@ function assertLedger(policy: RoutePolicy, key: string, table: string, top = tru
       if (!allowed) {
         throw new Error(
           `策略表 ${table} 的 ${key}：ledger: 'none' 只允许 ${PORTAL_TABLE} 表里 public 顶层声明的 POST /login、` +
-            'POST /logout 与 root 表的 POST /api/auth/login（DEC-377③）',
+            'POST /logout 与 root 表的 POST /api/auth/login、POST /api/auth/logout（DEC-377③）',
         );
       }
     }
