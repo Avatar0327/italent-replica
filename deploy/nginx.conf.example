@@ -33,6 +33,8 @@ map $remote_addr $italent_client_bucket {
 }
 
 limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m;
+# /api/ 通用洪泛限速（甲-6b，手册 §6.3）：同一个地址聚合键，每分钟 3000 次，突发 3000；只挡洪泛，同出口共享额度。
+limit_req_zone $italent_client_bucket zone=italent_api:10m rate=3000r/m;
 
 server {
     listen 80;
@@ -73,6 +75,8 @@ server {
     }
 
     location /api/ {
+        limit_req zone=italent_api burst=3000 nodelay;
+        error_page 429 = @italent_rate_limited;
         proxy_pass http://italent_api;
     }
 
