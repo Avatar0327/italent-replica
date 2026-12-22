@@ -79,7 +79,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
             if (error instanceof ApiError && error.status === 409) preview.refresh();
             throw error;
           });
-        return orgReceipt(receipt, row.id, sent.revision);
+        return orgReceipt(receipt, row.id, sent.revision, itemId);
       },
     });
     if (result.status === 'done') return done();
