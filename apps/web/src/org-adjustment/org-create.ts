@@ -10,9 +10,17 @@ import { store } from './commands.js';
 import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
-/** 路由 4 新增一行，或带 itemId 走路由 5 改已有明细（只发与 baseline 不同的字段）。 */
+// 发送与结果回查共用路径模板，只有路由 5 发送差异字段。
+function route(entry: unknown, id = ':id') {
+  if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase' } as const;
+  if (entry === 'rebase') return { method: 'POST', suffix: `/items/org/${id}/rebase` } as const;
+  if (entry === 'delete' || entry === 'edit')
+    return { method: entry === 'delete' ? 'DELETE' : 'PATCH', suffix: `/org-items/${id}` } as const;
+  return { method: 'POST', suffix: '/org-items' } as const;
+}
+
 export interface OrgWrite {
-  entry: OrgEntry | 'edit';
+  entry: OrgEntry | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
   itemId?: string;
   baseline?: Values;
   body(values: Values): Values;
@@ -28,7 +36,10 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
   const read = () => api.request<Detail>(path);
-  const reread = () => command.reread(() => latestOf(api, path, command.peek()?.context?.itemId));
+  const reread = () => {
+    const context = command.peek()?.context;
+    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined));
+  };
   function reload() {
     preview.refresh();
     return reread();
@@ -40,9 +51,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function queryResult() {
     const result = await command.recoverResult((sent, state) =>
       queryCommandResult(api, sent.id, async (summary) => {
-        // 路由 4 / 5 返回 adjustmentId，通用摘要只提取 id，因此按原命令和原单版本核对。
-        const patch = !!state.context?.itemId;
-        const type = `${patch ? 'PATCH' : 'POST'} ${collection}/:id/org-items${patch ? '/:id' : ''}`;
+        const { method, suffix } = route(state.context?.entry);
+        const type = `${method} ${collection}/:id${suffix}`;
         if (
           state.businessId !== row.id ||
           (summary.commandType !== null && summary.commandType !== type) ||
@@ -69,17 +79,17 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       baseline: { ...write.baseline, effectiveDate },
       values,
       editableFields,
-      patchOnly: !!itemId,
+      patchOnly: entry === 'edit',
       context: { entry, effectiveDate, ...(itemId && { itemId }) },
       send: async (sent) => {
-        const target = itemId ? `${url}/${encodeURIComponent(itemId)}` : url;
+        const { method, suffix } = route(entry, itemId && encodeURIComponent(itemId));
         const receipt = await api
-          .request(target, { method: itemId ? 'PATCH' : 'POST', command: { ...sent, body: write.body(sent.body) } })
+          .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
             if (error instanceof ApiError && error.status === 409) preview.refresh();
             throw error;
           });
-        return orgReceipt(receipt, row.id, sent.revision, itemId);
+        return orgReceipt(receipt, row.id, sent.revision, itemId, entry);
       },
     });
     if (result.status === 'done') return done();

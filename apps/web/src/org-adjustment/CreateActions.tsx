@@ -149,7 +149,12 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
             </Button>
           ),
       )}
-      {!entry && !hideStatus && <CommandStatus submission={form} />}
+      {!entry && !hideStatus && (
+        <CommandStatus
+          submission={form}
+          labels={Object.fromEntries(dateField(form, dateVisible).map((f) => [f.name, f.label]))}
+        />
+      )}
       {entry && (
         <FormOverlay
           open
