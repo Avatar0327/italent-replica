@@ -78,7 +78,8 @@ let status: number;
 let deleted: boolean;
 let changed: boolean;
 let check: unknown;
-let commandType: string;
+let commandType: string | undefined;
+let summaryRevision: number;
 let wrongRow: boolean;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -88,6 +89,8 @@ beforeEach(() => {
   reads = heads = 0;
   requests = [];
   revision = 1;
+  // 固定原命令的回执版本，后续查询不能推进原单或摘要版本。
+  summaryRevision = 2;
   status = 200;
   deleted = changed = wrongRow = false;
   check = { valid: true, errors: [], warnings: [] };
@@ -96,7 +99,7 @@ beforeEach(() => {
     if (init.method !== 'GET') {
       requests.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
       if (!status) throw new TypeError('offline');
-      if (status === 409) revision++;
+      if (status === 409 && !url.endsWith('/check')) revision++;
       if (status >= 400) {
         const code = { 409: 'REVISION_CONFLICT', 403: 'FORBIDDEN', 400: 'VALIDATION_FAILED' }[status];
         return Response.json({ error: { code, message: '原样原因' + status } }, { status });
@@ -114,7 +117,7 @@ beforeEach(() => {
         commandType,
         status: 'succeeded',
         businessId: null,
-        revision: ++revision,
+        revision: summaryRevision,
         httpStatus: 200,
       });
     if (url === detail) {
@@ -280,11 +283,12 @@ it('拖拽 400 保留选择；409 重读并核对后按新版本重提', async (
   await click('保存');
   expect(requests[2]).toMatchObject({ 2: '2', 3: { addEmployment: true } });
 });
-it.each([
+const recoveryRoutes = [
   ['删除', 'DELETE ', '/:id/org-items/:id'],
   ['单行刷新基线', 'POST ', '/:id/items/org/:id/rebase'],
   ['整单刷新基线', 'POST ', '/:id/rebase'],
-] as const)('%s 错行或断网锁住所有写入口，错路由不能落定，按原命令回查', async (label, method, suffix) => {
+] as const;
+it.each(recoveryRoutes)('%s 错行或断网锁住所有写入口，错路由不能落定，按原命令回查', async (label, method, suffix) => {
   await open();
   await select('待停部门');
   wrongRow = true;
@@ -294,6 +298,7 @@ it.each([
   expect(button('新建组织')?.disabled).toBe(true);
   expect(dragHandle('原部门')).toBeNull();
   expect(button('整单刷新基线')?.disabled).toBe(true);
+  revision = 3; // 写入后已有其他命令，详情比原命令摘要更新
   commandType = 'POST ' + collection + '/:id/org-items';
   await click('查询结果');
   expect(button('整单刷新基线')?.disabled).toBe(true);
@@ -337,4 +342,86 @@ it('整单刷新发生冲突时原校验已过期，不能继续显示通过', a
   await click('整单刷新基线');
   expect(document.body.textContent).toContain('原样原因409');
   expect(document.body.textContent).not.toContain('校验通过');
+});
+
+for (const [label, method, suffix] of recoveryRoutes) {
+  it.each(['缺类型', '错版', '原单落后'])(
+    `${label}回查：%s 时不解锁，只有原命令摘要正确且原单不早于摘要才解锁`,
+    async (fault) => {
+      await open();
+      await select('待停部门');
+      status = 0;
+      await click(label);
+      if (label === '删除') await click('确认删除');
+      expect(requests[0]?.[2]).toBe('1');
+      const type = method + collection + suffix;
+      commandType = fault === '缺类型' ? undefined : type;
+      summaryRevision = fault === '错版' ? 3 : 2;
+      revision = fault === '原单落后' ? 1 : 3;
+      await click('查询结果');
+      expect(button('整单刷新基线')?.disabled).toBe(true);
+      expect(button('新建组织')?.disabled).toBe(true);
+      expect(heads).toBe(fault === '原单落后' ? 2 : 1);
+      commandType = type;
+      summaryRevision = 2;
+      revision = 3;
+      await click('查询结果');
+      expect(button('整单刷新基线')?.disabled).toBe(false);
+      expect(requests).toHaveLength(1);
+    },
+  );
+}
+
+it('整单刷新 409：详情成功但预览首次 503，重读两者成功并确认前不能再提交', async () => {
+  await open();
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url === detail + '/preview' && reads === 2)
+      return Response.json({ error: { code: 'UNAVAILABLE', message: '预览暂不可用' } }, { status: 503 });
+    return response;
+  });
+  status = 409;
+  await click('整单刷新基线');
+  expect([heads, reads]).toEqual([2, 2]);
+  expect(document.body.textContent).toContain('原样原因409');
+  const confirm = '已核对差异，继续编辑';
+  const blocked = button(confirm)?.disabled;
+  await click(confirm);
+  status = 200;
+  const locked = button('整单刷新基线')?.disabled;
+  await click('整单刷新基线');
+  expect(requests).toHaveLength(1);
+  expect([blocked, locked]).toEqual([true, true]);
+  await click('重读最新版本');
+  expect([heads, reads]).toEqual([3, 3]);
+  expect(title('原部门')).toBeDefined();
+  expect(button('整单刷新基线')?.disabled).toBe(true);
+  expect(button(confirm)?.disabled).toBe(false);
+  await click(confirm);
+  expect(requests).toHaveLength(1);
+  await click('整单刷新基线');
+  expect(requests[1]).toEqual([detail + '/rebase', 'POST', '2', {}]);
+});
+
+it('整单校验自身 409 清除通过提示，重读预览并原样提示，不占用写命令槽', async () => {
+  await open();
+  await click('整单校验');
+  expect(document.body.textContent).toContain('校验通过');
+  status = 409;
+  await click('整单校验');
+  expect(document.body.textContent).not.toContain('校验通过');
+  expect(document.body.textContent).toContain('原样原因409');
+  expect([reads, heads]).toEqual([2, 1]);
+  expect(button('已核对差异，继续编辑')).toBeUndefined();
+  expect(button('整单刷新基线')?.disabled).toBe(false);
+  status = 200;
+  await click('整单刷新基线');
+  expect(requests).toEqual([
+    [detail + '/check', 'POST', null, {}],
+    [detail + '/check', 'POST', null, {}],
+    [detail + '/rebase', 'POST', '1', {}],
+  ]);
+  expect([reads, heads]).toEqual([3, 2]);
+  expect(button('整单刷新基线')?.disabled).toBe(false);
 });
