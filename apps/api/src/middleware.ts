@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { errorResponse } from './errors.js';
+import { SESSION_COOKIE_DEVELOPMENT, SESSION_COOKIE_PRODUCTION } from './modules/auth/session-cookie.js';
 
 /** 请求体默认上限 32KB（AGENTS.md §10「请求」）。个别接口可在路由上另挂更大的 bodyLimit。 */
 export const DEFAULT_BODY_LIMIT = 32 * 1024;
@@ -52,3 +53,47 @@ export const limitBody = (
     return (override?.handler ?? fallback)(c, next);
   };
 };
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const SESSION_COOKIES = new Set([SESSION_COOKIE_PRODUCTION, SESSION_COOKIE_DEVELOPMENT]);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** 网址的 origin；不是网址（或 origin 为 "null"）时返回 undefined。 */
+function originOf(url: string | undefined): string | undefined {
+  try {
+    const origin = new URL(url ?? '').origin;
+    return origin === 'null' ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}
+
+// 只看名称：同名 Cookie 不论取值都按带会话处理，宁可多校验
+const hasSessionCookie = (header: string | undefined) =>
+  (header ?? '').split(';').some((pair) => SESSION_COOKIES.has(pair.split('=', 1)[0]!.trim()));
+
+/**
+ * B-01 同源校验（设计 §7.2）：带会话 Cookie 的非安全方法，以及 /api/auth/* 下全部非安全方法（防登录 CSRF）。
+ * 有 Origin 时须等于允许来源；缺 Origin 时 Sec-Fetch-Site 须为 same-origin / none；两者都没有就拒绝。
+ * 允许来源：生产为 PUBLIC_BASE_URL 的 origin，缺值或不是网址一律拒绝（fail-closed）；开发 / 测试为回环 origin（端口不限）。
+ */
+export function requireSameOrigin(publicBaseUrl: string | undefined): MiddlewareHandler {
+  const production = process.env['NODE_ENV'] === 'production';
+  const allowed = originOf(publicBaseUrl);
+  const accepts = (origin: string) =>
+    production
+      ? allowed !== undefined && origin === allowed
+      : originOf(origin) === origin && LOOPBACK_HOSTS.has(new URL(origin).hostname);
+  return async (c, next) => {
+    const guarded = c.req.path.startsWith('/api/auth/') || hasSessionCookie(c.req.header('cookie'));
+    if (guarded && !SAFE_METHODS.has(c.req.method)) {
+      const origin = c.req.header('origin');
+      const site = c.req.header('sec-fetch-site');
+      const sameOrigin = origin === undefined ? site === 'same-origin' || site === 'none' : accepts(origin);
+      if (!sameOrigin || (production && allowed === undefined)) {
+        return errorResponse(c, 'FORBIDDEN', '请求来源不符', { reason: 'ORIGIN_MISMATCH' });
+      }
+    }
+    await next();
+  };
+}

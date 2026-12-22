@@ -4,7 +4,7 @@
  * - development / test 缺省时在进程内生成随机密钥（重启后旧数据解不开，只用于本地与测试）。
  */
 import { randomBytes } from 'node:crypto';
-import { isIPv4, isIPv6 } from 'node:net';
+import { parseTrustedProxyCidrs } from './client-ip.js';
 
 export interface ScryptParams {
   readonly N: number;
@@ -141,13 +141,8 @@ export function parseCredentialConfig(env: Env, options: { readonly lenient: boo
     (lenient && outboxText === undefined ? 'dev' : fail('SURVEY360_OUTBOX_KEY_CURRENT 缺失'));
   if (!outboxKeys.has(outboxCurrent)) fail('SURVEY360_OUTBOX_KEY_CURRENT 必须在 SURVEY360_OUTBOX_KEYS 里');
 
-  const trustedProxyCidrs = (env['TRUSTED_PROXY_CIDRS'] ?? '')
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  for (const cidr of trustedProxyCidrs) {
-    if (!isValidCidr(cidr)) fail(`TRUSTED_PROXY_CIDRS 的条目不是合法的 CIDR：${cidr}`);
-  }
+  // 360 保留“未设置 = 空列表”；none 与混填的口径与 B-01 共用（client-ip.ts）
+  const trustedProxyCidrs = trustedProxies(env);
 
   return {
     credentialKeys,
@@ -163,13 +158,12 @@ export function parseCredentialConfig(env: Env, options: { readonly lenient: boo
   };
 }
 
-/** 形如 10.0.0.0/8 或 fd00::/8（前缀长度必填，避免把单个地址误写成整段）。 */
-export function isValidCidr(cidr: string): boolean {
-  const [address = '', prefix, ...rest] = cidr.split('/');
-  if (rest.length || prefix === undefined || !/^\d{1,3}$/.test(prefix)) return false;
-  const length = Number(prefix);
-  if (isIPv4(address)) return length <= 32;
-  return isIPv6(address) && length <= 128;
+function trustedProxies(env: Env): readonly string[] {
+  try {
+    return parseTrustedProxyCidrs(env, { requireExplicit: false });
+  } catch (error) {
+    return fail((error as Error).message);
+  }
 }
 
 /** development / test 才允许缺省生成密钥和覆盖配置；其余环境按生产处理。 */
