@@ -350,12 +350,13 @@ describe('AC-PRM-FW-01 createApp 真实装配', () => {
     expect(new Set(fullPaths).size).toBe(fullPaths.length);
   });
 
-  it('8 条中间件按最终路径登记（根 3、租户 2、项目写边界 1、平台 2）', () => {
+  it('9 条中间件按最终路径登记（根 3、API 同源校验 1、租户 2、项目写边界 1、平台 2）', () => {
     const manifest = routeManifest(createApp({ db: testDb().db }));
     expect(manifest.middleware.map((m) => m.paths)).toEqual([
       ['/*'],
       ['/*'],
       ['/*'],
+      ['/api/*'],
       ['/api/tenant/*'],
       ['/api/tenant/*'],
       ['/api/tenant/talent-review/projects/:id/*'],

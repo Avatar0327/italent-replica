@@ -643,6 +643,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/survey360/client-ip.ts#isTrusted': ['#bucketAddress', '#trustedList'],
   'apps/api/src/modules/survey360/client-ip.ts#parseAddress': ['#ipv6Groups'],
+  'apps/api/src/modules/survey360/client-ip.ts#parseTrustedProxyCidrs': ['#isValidCidr'],
   'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['#clientBucket'],
   'apps/api/src/modules/survey360/client-ip.ts#trustedList': ['#lists'],
   'apps/api/src/modules/survey360/confirm-candidates.ts#LIST_PAGE': [
@@ -795,12 +796,16 @@ export const GRAPH: Graph = {
     '#decodeKey',
     '#entries',
     '#fail',
-    '#isValidCidr',
     '#required',
+    '#trustedProxies',
     '#versionList',
     '#versionOf',
   ],
   'apps/api/src/modules/survey360/credential-config.ts#required': ['#fail'],
+  'apps/api/src/modules/survey360/credential-config.ts#trustedProxies': [
+    'apps/api/src/modules/survey360/client-ip.ts#parseTrustedProxyCidrs',
+    '#fail',
+  ],
   'apps/api/src/modules/survey360/credential-config.ts#versionList': ['#versionOf'],
   'apps/api/src/modules/survey360/credential-config.ts#versionOf': ['#SMALLINT_MAX', '#fail'],
   'apps/api/src/modules/survey360/credential-key-registry.ts#assertIssuableVersion': [
