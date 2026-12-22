@@ -78,6 +78,8 @@ export interface HeadAccess {
   hiddenByUser: Map<string, Set<string>>;
   /** 没有申请单对象查看权（object.view）。 */
   viewDenied?: boolean;
+  /** 整个被拒的对象级操作 `action@对象`（如任职 `object.create`，不再对空字段 create 一律放行；BE-11e2-1c r2）。 */
+  deniedOps?: Set<string>;
   /** 没有编制对象查看权（object.view）：编制详情 / 读取同款当前读授权。 */
   establishmentViewDenied?: boolean;
 }
@@ -106,6 +108,7 @@ export async function headWorld(db: Db, label: string) {
     hiddenByUser: new Map(),
   };
   const decide = (req: AuthorizationRequest) => {
+    if (access.deniedOps?.has(`${req.action}@${req.resource}`)) return false;
     if (req.action === 'object.button') return !access.deniedButtons.has(req.resource!.split('#')[1]!.split('@')[0]!);
     if (req.action === 'object.create' || req.action === 'object.update')
       return !(req.fields ?? []).some(

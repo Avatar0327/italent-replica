@@ -10,6 +10,7 @@ import { collection, path } from './model.js';
 
 // FE-R2e2-2a：编辑器变更 / 停用既有组织（路由 4）与改已有明细（路由 5）。
 const deny = vi.hoisted(() => new Set<string>());
+const readonly = vi.hoisted(() => new Set<string>()); // 只有查看权的字段
 vi.mock('../foundation/Permissions.js', async (original) => ({
   ...(await original<object>()),
   usePermissions: (object: string) => ({
@@ -17,7 +18,7 @@ vi.mock('../foundation/Permissions.js', async (original) => ({
       objects: { [object]: { dataOperations: { create: !deny.has('create'), update: !deny.has(object + ':update') } } },
     },
     can: (code: string) => !deny.has(code),
-    field: (code: string) => ({ visible: !deny.has(code), editable: !deny.has(code) }),
+    field: (code: string) => ({ visible: !deny.has(code), editable: !deny.has(code) && !readonly.has(code) }),
   }),
 }));
 const session = {
@@ -108,6 +109,7 @@ function land(body: { adjustType?: number }) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   deny.clear();
+  readonly.clear();
   marks = {};
   status = 201;
   reads = 0;
@@ -447,4 +449,182 @@ it.each([
   expect(writes[0]).toMatchObject({ 1: method });
   expect(button('新建组织')?.disabled).toBe(false);
   expect(tree()).toContain('现有部门变更');
+});
+
+// FE-R2e2-2a2 P2②：服务端只在改名或改行政上级时接受是否新增任职（employment-linkage.ts）。
+it('撤回改名后是否新增任职不可选，PATCH 发 addEmployment: null 清空原选择', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ shortName: '旧简', parentOrgId: null })];
+  await open();
+  await click('编辑明细');
+  await change('组织名称', '');
+  expect(document.querySelector<HTMLInputElement>('[aria-label="是否新增任职"] input')?.disabled).toBe(true);
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { name: null, addEmployment: null }]]);
+});
+
+it('仍改名时是否新增任职仍必填，选择后 PATCH 带上选择', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ parentOrgId: null, addEmployment: null })];
+  await open();
+  await click('编辑明细');
+  await change('组织名称', '新名');
+  await click('保存');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50))); // antd 校验异步出错误提示
+  expect(document.body.textContent).toContain('改名或调整上级时，须选择是否新增任职');
+  expect(writes).toEqual([]);
+  await choose('是否新增任职', '是');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { name: '新名', addEmployment: true }]]);
+});
+
+// FE-R2e2-2a2 P2③：409 重读后原选上级已不在候选，不得静默丢弃后保存其余字段。
+it.each([
+  ['变更组织', 'POST'],
+  ['编辑明细', 'PATCH'],
+])('%s：409 重读后所选上级失效，不提交并提示，重新选择后按新版本提交', async (label, method) => {
+  if (method === 'PATCH') marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ parentOrgId: null })];
+  const inner = fetch;
+  let hide = false; // 另一标签页停用了本单新增的“本单部门”，重读后的预览不再含它
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url !== detail + '/preview' || !hide) return inner(url, init);
+    reads++;
+    const [first, other] = roots();
+    return Response.json({ adjustmentId: 'oa', roots: [first, { ...other, children: [] }] });
+  });
+  await open();
+  await click(label);
+  await change('简称', '简');
+  await change('上级组织', 'draft');
+  if (method === 'POST') await choose('是否新增任职', '否'); // 改上级后才可选（P2②）
+  status = 409;
+  hide = true;
+  await click('保存');
+  await click('已核对差异，继续编辑');
+  status = 201;
+  await click('保存');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(writes).toHaveLength(1);
+  expect(document.body.textContent).toContain('原选择已失效，请重新选择或清空');
+  await change('上级组织', 'other');
+  await click('保存');
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ 1: method, 2: '2', 3: { shortName: '简', parent: { orgId: 'other' } } });
+});
+
+// FE-R2e2-2a2〔顺手改〕：路由 5 回执 items[0] 是被编辑行，错行回执按结果未知处理，不落定、不重发。
+it('PATCH 回执明细 ID 不是目标行时不落定成功、不重发', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({})];
+  const inner = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'PATCH') return inner(url, init);
+    writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
+    return Response.json({ adjustmentId: 'oa', revision: ++revision, items: [{ id: 'it9', seq: 2 }] });
+  });
+  await open();
+  await click('编辑明细');
+  await change('简称', '简');
+  await click('保存');
+  expect(document.querySelector('.ant-modal')).not.toBeNull();
+  expect(button('保存')?.disabled).toBe(true);
+  expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { shortName: '简' }]]);
+  await click('查询结果'); // 按原命令回查确认后解锁，期间不重发
+  expect(writes).toHaveLength(1);
+  expect(button('新建组织')?.disabled).toBe(false);
+});
+
+it('明细原上级已不在候选但本次未改动时不拦，只发改动字段', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ parentOrgId: 'gone' })];
+  await open();
+  await click('编辑明细');
+  expect(options('上级组织')).toEqual(['', 'gone', 'other', 'draft']);
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/it1', 'PATCH', '1', { shortName: '简' }]]);
+});
+
+// FE-R2e2-2a2 r2 P2①：每次 409 确认后以重读值为“未改原值”，PATCH 差异与失效校验同一基准。
+const stopItem = { adjustType: 3, name: null, parentOrgId: null, addEmployment: null };
+it.each([
+  ['上级组织', 'parent', { parentOrgId: null, parentItemId: 'draft' }, { parentOrgId: 'other' }],
+  ['转移至', 'transferTo', { ...stopItem, transferToItemId: 'draft' }, { ...stopItem, transferToOrgId: 'other' }],
+] as const)('%s：两次 409 后重选的失效目标仍被拦截，清空后按新版本提交', async (label, ref, b, c) => {
+  if (ref === 'transferTo') land({ adjustType: 3 });
+  else marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item({ ...b })];
+  const inner = fetch;
+  let hide = false; // 第二次冲突前另一标签页停用了“本单部门”
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url !== detail + '/preview' || !hide) return inner(url, init);
+    const [first, other] = roots();
+    return Response.json({ adjustmentId: 'oa', roots: [first, { ...other, children: [] }] });
+  });
+  const edit = () => (ref === 'parent' ? change('简称', '简') : choose('是否分批转移', '否'));
+  await open();
+  await click('编辑明细');
+  await edit();
+  items = [item({ ...c })]; // 别人把目标改成“别的部门”
+  status = 409;
+  await click('保存');
+  await click('已核对差异，继续编辑');
+  expect(document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)?.value).toBe('other');
+  await change(label, 'draft');
+  hide = true;
+  await click('保存');
+  await click('已核对差异，继续编辑');
+  status = 201;
+  await click('保存');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(writes).toHaveLength(2);
+  expect(document.body.textContent).toContain('原选择已失效，请重新选择或清空');
+  await change(label, '');
+  await click('保存');
+  const other = ref === 'parent' ? { shortName: '简' } : { batchTransfer: false };
+  expect(writes[2]).toEqual([detail + '/org-items/it1', 'PATCH', '3', { ...other, [ref]: null }]);
+});
+
+// FE-R2e2-2a2 r2 P2②：409 重读后只读名称变成改名，再保存不得误清是否新增任职。
+it('名称只读：409 重读出别人的改名后，只改简称不发 addEmployment', async () => {
+  marks.org = { mark: 'changed', itemId: 'it1' };
+  readonly.add('name');
+  items = [item({ name: null, shortName: '旧简', parentOrgId: null, addEmployment: null })];
+  await open();
+  await click('编辑明细');
+  await change('简称', '简');
+  items = [item({ name: '别人改的名', shortName: '旧简', parentOrgId: null, addEmployment: false })];
+  status = 409;
+  await click('保存');
+  await click('已核对差异，继续编辑');
+  expect(document.querySelector('.ant-modal')?.textContent).toContain('别人改的名'); // 只读名称按重读值显示
+  status = 201;
+  await click('保存');
+  expect(writes[1]).toEqual([detail + '/org-items/it1', 'PATCH', '2', { shortName: '简' }]);
+});
+
+// FE-R2e2-2a2 r2 P2③：结果未知只读锁定，上级 / 转移目标下拉同样禁用。
+it.each([
+  ['上级组织', 2],
+  ['转移至', 3],
+] as const)('错行回执结果未知时%s下拉禁用', async (label, kind) => {
+  if (kind === 3) land({ adjustType: 3 });
+  else marks.org = { mark: 'changed', itemId: 'it1' };
+  items = [item(kind === 3 ? { ...stopItem, transferToOrgId: 'other' } : {})];
+  const inner = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'PATCH') return inner(url, init);
+    writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
+    return Response.json({ adjustmentId: 'oa', revision: ++revision, items: [{ id: 'it9', seq: 2 }] });
+  });
+  await open();
+  await click('编辑明细');
+  await change(label, 'draft');
+  await click('保存');
+  expect(button('保存')?.disabled).toBe(true);
+  const locked = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)?.disabled;
+  await click('查询结果'); // 先回查解锁再断言，未知结果的锁不漏到下一个用例
+  expect(writes).toHaveLength(1);
+  expect(locked).toBe(true);
 });
