@@ -60,8 +60,9 @@ let status: number;
 let reads: string[];
 let identityKey: string;
 let tenantId: string;
+let verdict: 'not_executed' | 'failed' | 'succeeded';
 let queries: { url: string; method: string }[];
-let posts: { url: string; headers: Headers; body: { items: { receiverId: string | null }[] } }[];
+let posts: { url: string; headers: Headers; body: { items: { receiverId: string | null; revision?: number }[] } }[];
 function respond(url: string, init: RequestInit) {
   const body = init.body && JSON.parse(String(init.body));
   if (body) posts.push({ url, body, headers: new Headers(init.headers) });
@@ -73,7 +74,15 @@ function respond(url: string, init: RequestInit) {
     return Response.json({ error: { code, message: '合成拒绝' } }, { status });
   }
   if (url.endsWith('/result'))
-    return Response.json({ commandId: url.split('/').at(-2), status: 'succeeded', httpStatus: 200 });
+    return Response.json({
+      commandId: url.split('/').at(-2),
+      status: verdict,
+      businessType: null,
+      businessId: null,
+      revision: null,
+      completedAt: '2026-12-21T01:02:03.000Z',
+      httpStatus: { failed: 422, not_executed: 500, succeeded: 200 }[verdict],
+    });
   if (url.startsWith(base + '/records'))
     return Response.json({ total: 1, items: [{ id: 'r', dutyDetails: '合成旧记录' }] });
   if (url.startsWith(base + '/departed')) {
@@ -127,6 +136,7 @@ beforeEach(() => {
   items = duties();
   identityKey = uniqueSuffix();
   tenantId = 't';
+  verdict = 'succeeded';
   queries = [];
   reads = [];
   posts = [];
@@ -421,4 +431,98 @@ it('AC-FE-F087-14c2 明确拒绝保留输入，允许修改后重新检查', asy
   await chooseRow(1, '合成丙');
   await click('确定');
   expect(posts[2]!.body.items[1]?.receiverId).toBe(c);
+});
+
+async function submitLatest(receiverId: string, edited: string) {
+  expect(posts).toHaveLength(2);
+  await click('确定');
+  await confirm();
+  const resent = posts.slice(2);
+  expect(resent.map(({ url }) => url)).toEqual([path + '/check', path]);
+  expect(resent.map(({ body }) => body.items[0]?.revision)).toEqual([9, 9]);
+  expect(resent[0]!.body).toEqual({
+    timing: 'scheduled',
+    transferDate: later,
+    items: [
+      { ...org, receiverId, revision: 9 },
+      { ...sub, receiverId: edited },
+    ],
+  });
+  expect(resent[1]!.body).toEqual(resent[0]!.body);
+  expect(resent[1]!.headers.get('idempotency-key')).not.toBe(posts[1]!.headers.get('idempotency-key'));
+}
+it.each(['版本 8', '403'])('AC-FE-F087-14c2 409 重读迟到（%s）不覆盖重选人员的新版本 9', async (reply) => {
+  await open();
+  await chooseRow(1, '合成乙');
+  await click('确定');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // 故意忽略 signal，即使旧请求已取消也交付迟到的响应。
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const result = respond(url, init);
+    if (url === path + '/duties' && reads.filter((u) => u === url).length === 2) {
+      await gate;
+      if (reply === '403')
+        return Response.json({ error: { code: 'FORBIDDEN', message: '旧读取拒绝' } }, { status: 403 });
+    }
+    return result;
+  });
+  items[0]!.pending = { ...pending, revision: 8, receiverId: c };
+  fail = path;
+  status = 409;
+  await confirm();
+  fail = 'none';
+  expect(reads.filter((u) => u === path + '/duties')).toHaveLength(2);
+  await click('合成乙');
+  items[0]!.pending = { ...pending, revision: 9, transferDate: later };
+  await click('合成甲');
+  await click('设置接收人');
+  expect(reads.filter((u) => u === path + '/duties')).toHaveLength(3);
+  await act(async () => release());
+  expect(text()).not.toContain('暂无访问权限');
+  await click('已核对差异，继续编辑');
+  await submitLatest(b, b);
+});
+it.each(['not_executed', 'failed'] as const)(
+  'AC-FE-F087-14c2 跨菜单查单 %s 后按新版本 9 编辑，保留原输入和原因',
+  async (result) => {
+    await open();
+    await chooseRow(1, '合成乙');
+    await click('确定');
+    fail = path;
+    status = 200;
+    await confirm();
+    const key = posts[1]!.headers.get('idempotency-key');
+    await act(async () => root.render(null));
+    fail = 'none';
+    items[0]!.pending = { ...pending, receiverId: c, revision: 9, transferDate: later };
+    await open();
+    expect(buttons('确定')[0]?.disabled).toBe(true);
+    verdict = result;
+    await click('查询结果');
+    expect(queries).toEqual([{ method: 'GET', url: '/api/tenant/commands/' + key + '/result' }]);
+    expect(text()).toContain(result === 'failed' ? '已确认原命令未执行成功' : '已确认原命令未执行，请核对');
+    expect(document.querySelectorAll('.ant-form-item [data-choice]')[1]?.getAttribute('data-choice')).toBe(b);
+    expect(buttons('确定')[0]?.disabled).toBe(false);
+    await chooseRow(1, '合成丙');
+    await submitLatest(c, c);
+  },
+);
+it('AC-FE-F087-14c2 409 自动重读后手动再读按版本 9 核对，保留本人修改', async () => {
+  await open();
+  await chooseRow(1, '合成乙');
+  await click('确定');
+  items[0]!.pending = { ...pending, revision: 8 };
+  fail = path;
+  status = 409;
+  await confirm();
+  fail = 'none';
+  items[0]!.pending = { ...pending, revision: 9, receiverId: c, transferDate: later };
+  await click('重读最新版本');
+  expect(reads.filter((u) => u === path + '/duties')).toHaveLength(3);
+  expect(buttons('确定')[0]?.disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  await submitLatest(c, b);
 });
