@@ -8,7 +8,7 @@ import { useConflictCommand } from '../foundation/forms/ConflictCommands.js';
 import { FormLock } from '../foundation/forms/FormLock.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
-import type { Values } from '../foundation/forms/values.js';
+import { refillDraft, sameValue, type Values } from '../foundation/forms/values.js';
 import { ui } from '../foundation/messages.js';
 import { PageState } from '../foundation/PageState.js';
 import { canButton, fieldAccess, type ObjectPermission } from '../foundation/permission-model.js';
@@ -92,8 +92,14 @@ function snapshot(id: string, rows: Rows) {
   return { id, revision: 0, values: { rows, ...receivers, transferDate } };
 }
 
-function payload(rows: Rows, values: Values) {
-  const items = rows.map((r) => {
+function payload(rows: Rows, values: Values, recovered: boolean) {
+  const transferDate = values.transferDate;
+  // DT-R2 的日期作用于整批，重提时不能把未改的异日计划一起改期。
+  const included = rows.filter(
+    ({ key, pending }) =>
+      !recovered || !pending || pending.transferDate === transferDate || !sameValue(values[key], pending.receiverId),
+  );
+  const items = included.map((r) => {
     const receiverId = values[r.key] ?? null;
     const revision = r.pending?.revision ?? r.cleared?.revision;
     const dutyType = r.dutyType;
@@ -101,7 +107,6 @@ function payload(rows: Rows, values: Values) {
       ? { dutyType, orgId: r.orgId, orgRole: r.orgRole, receiverId, revision }
       : { dutyType, subordinateId: r.subordinateId, relation: r.relation, receiverId, revision };
   });
-  const transferDate = values.transferDate;
   return transferDate ? { timing: 'scheduled', transferDate, items } : { timing: 'immediate', items };
 }
 
@@ -124,30 +129,43 @@ function receipt({ batchId, count, records }: Receipt, id: string, revision?: nu
   return { id };
 }
 
-function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
+function useDutyDraft(id: string, initial: Rows) {
   const api = useApiClient();
   const resource = base + '/people';
   const path = resource + '/' + encodeURIComponent(id);
   const current = snapshot(id, initial);
-  const { form, full, run } = useConflictCommand(resource, current, async () => {
+  const { form, run } = useConflictCommand(resource, current, async () => {
     const data = await api.request<{ employeeId: string; items: Rows }>(path + '/duties');
     return snapshot(data.employeeId, data.items);
   });
-  const [draft, set] = useState<Values>(form.state?.values ?? current.values);
+  const { state } = form;
+  const [opening] = useState(state);
+  const [draft, set] = useState<Values>(current.values);
+  useEffect(() => {
+    if (!state) return;
+    if (state === opening && state.status === 'conflict') return void form.reread(async () => current);
+    if (state !== opening || form.locked) return set(state.values);
+    // 外层版本固定为 0，重选时用本次职责清单重新合并原命令中的本人编辑。
+    const { values, editedFields: edited } = state;
+    const latest = current.values;
+    set(refillDraft({ values, edited, latest, submittable: Object.keys(latest) }));
+  }, [state?.values]);
+  return { api, path, form, run, draft, set, opening };
+}
+
+function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
+  const { api, path, form, run, draft, set, opening } = useDutyDraft(id, initial);
   const [preview, show] = useState<Check & { body: ReturnType<typeof payload> }>();
   const [checking, wait] = useState(false);
   const [error, report] = useState<string>();
   const { state, reload } = form;
   useEffect(() => {
-    if (state?.values) set(state.values);
-  }, [state?.values]);
-  useEffect(() => {
     if (forbidden(state?.readError)) deny();
   }, [state, deny]);
-  const rows = (state?.latest ? full.rows : (state?.baseline.rows ?? initial)) as Rows;
+  const rows = draft.rows as Rows;
   const titles = rows.map((r) => [r.key, r.description]);
   const labels = { ...Object.fromEntries(titles), transferDate: m.columns.transferDate };
-  const body = payload(rows, draft);
+  const body = payload(rows, draft, !!(opening?.latest || state?.latest));
   async function check() {
     wait(true);
     report(undefined);
@@ -171,6 +189,7 @@ function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
     if (!preview) return;
     show(undefined);
     try {
+      if (state && state === opening) form.clear();
       await run({
         values: draft,
         editableFields: Object.keys(labels),

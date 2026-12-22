@@ -7,11 +7,13 @@ import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { useRead } from '../part-time/useRead.js';
-import { ConflictCommands } from '../foundation/forms/ConflictCommands.js';
+import { createFormStore } from '../foundation/forms/store.js';
+import { FormCommands } from '../foundation/forms/useCommandForm.js';
 import { Designate, canDesignate } from './Designate.js';
 import { m } from './messages.js';
 import './duty-transfer.css';
 
+const store = createFormStore();
 const OBJECT = 'TenantBase.DutyTransferCommon';
 const API = '/api/tenant/duty-transfers/records';
 const PAGE_SIZE = 20;
@@ -40,7 +42,7 @@ export function DutyTransferPage() {
       {access.state === 'loading' && <PageState kind="loading" />}
       {access.state === 'error' && <PageState kind="error" error={access.error} retry={access.refresh} />}
       {access.state === 'denied' && <PageState kind="forbidden" refresh={access.refresh} />}
-      <ConflictCommands>{access.state === 'allowed' && <Records {...access} />}</ConflictCommands>
+      <FormCommands store={store}>{access.state === 'allowed' && <Records {...access} />}</FormCommands>
     </div>
   );
 }
