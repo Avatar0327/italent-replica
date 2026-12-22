@@ -7,6 +7,8 @@ import { PageState } from '../foundation/PageState.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useSession } from '../foundation/Session.js';
 import { useRead } from '../part-time/useRead.js';
+import { ConflictCommands } from '../foundation/forms/ConflictCommands.js';
+import { Designate, canDesignate } from './Designate.js';
 import { m } from './messages.js';
 import './duty-transfer.css';
 
@@ -38,7 +40,7 @@ export function DutyTransferPage() {
       {access.state === 'loading' && <PageState kind="loading" />}
       {access.state === 'error' && <PageState kind="error" error={access.error} retry={access.refresh} />}
       {access.state === 'denied' && <PageState kind="forbidden" refresh={access.refresh} />}
-      {access.state === 'allowed' && <Records fields={access.fields} refresh={access.refresh} />}
+      <ConflictCommands>{access.state === 'allowed' && <Records {...access} />}</ConflictCommands>
     </div>
   );
 }
@@ -62,10 +64,13 @@ function useObjectAccess() {
   if (error) return { state: 'error', error, refresh } as const;
   if (missing) return { state: 'denied', refresh } as const;
   if (loading || pending) return { state: 'loading', refresh } as const;
-  return { state: 'allowed', fields: permission.viewableFields, refresh } as const;
+  const writable = canDesignate(permission);
+  const deny = () => setMissing(true);
+  const fields = permission.viewableFields;
+  return { state: 'allowed', fields, writable, refresh, deny } as const;
 }
 
-function Records(props: { fields: readonly string[]; refresh(): void }) {
+function Records(props: { fields: readonly string[]; writable: boolean; deny(): void; refresh(): void }) {
   const [tab, setTab] = useState<Tab>('all');
   const [page, setPage] = useState(1);
   const [filters, setFilters] = useState<Filters>(DEFAULTS.all);
@@ -87,6 +92,7 @@ function Records(props: { fields: readonly string[]; refresh(): void }) {
     return <PageState kind="forbidden" refresh={props.refresh} />;
   return (
     <section>
+      {props.writable && <Designate deny={props.deny} refresh={result.refresh} />}
       <h2>{m.records}</h2>
       <Tabs
         activeKey={tab}
@@ -189,7 +195,7 @@ function useColumns(fields: Field[]): TableColumnsType<Row> {
     if (field === 'employeeId' || field === 'receiverId') return <NameOf path={refPaths.employeeId} id={value} />;
     if (field === 'source' || field === 'status' || field === 'dutyType') return text(value, m[field]);
     if (field === 'transferTime' && typeof value === 'string') return tenantMinute(value, timezone);
-    // DEC-1433⑥：操作人姓名放 14c2；operatorId 是平台用户 id，不显示原值。
+    // DEC-1433⑥：后端无 operatorName，维持 --。
     if (field === 'operatorId') return '--';
     return text(value);
   };
