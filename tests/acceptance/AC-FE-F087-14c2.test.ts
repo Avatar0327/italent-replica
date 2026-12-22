@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DUTY_TRANSFER_FIELDS, DUTY_TRANSFER_OBJECT, dutyConfirmMessage } from '@italent/domain';
+import { uniqueSuffix } from './support/unique.js';
 
 const web = createRequire(resolve('apps/web/package.json'));
 const { createElement: h, act } = web('react');
@@ -57,26 +58,37 @@ let root: ReturnType<typeof createRoot>;
 let fail: string;
 let status: number;
 let reads: string[];
+let identityKey: string;
+let tenantId: string;
+let queries: { url: string; method: string }[];
 let posts: { url: string; headers: Headers; body: { items: { receiverId: string | null }[] } }[];
 function respond(url: string, init: RequestInit) {
   const body = init.body && JSON.parse(String(init.body));
   if (body) posts.push({ url, body, headers: new Headers(init.headers) });
   else reads.push(url);
+  if (url.endsWith('/result')) queries.push({ url, method: init.method ?? 'GET' });
   if (url === fail || url.startsWith(fail + '?')) {
     if (status === 200) return Response.json({ batchId: 'x', records: [], count: 1 });
     const code = status === 409 ? 'REVISION_CONFLICT' : status === 403 ? 'FORBIDDEN' : 'VALIDATION_FAILED';
     return Response.json({ error: { code, message: '合成拒绝' } }, { status });
   }
+  if (url.endsWith('/result'))
+    return Response.json({ commandId: url.split('/').at(-2), status: 'succeeded', httpStatus: 200 });
   if (url.startsWith(base + '/records'))
     return Response.json({ total: 1, items: [{ id: 'r', dutyDetails: '合成旧记录' }] });
-  if (url.startsWith(base + '/departed'))
-    return Response.json({
-      total: 1,
-      items: [{ employeeId, name: '合成退休', kind: 'retirement', date: '2026-12-01', dutyCount: 1 }],
-    });
+  if (url.startsWith(base + '/departed')) {
+    const row = { employeeId, name: '合成退休', kind: 'retirement', date: '2026-12-01', dutyCount: 1 };
+    const first = Array.from({ length: 20 }, (_, i) => ({
+      ...row,
+      employeeId: 'e' + i,
+      name: '合成离职' + i,
+      kind: 'leave',
+    }));
+    return Response.json({ total: 21, items: url.includes('page=2&') ? [row] : first });
+  }
   if (url.endsWith('/duties'))
     return Response.json({
-      employeeId,
+      employeeId: url.split('/').at(-2),
       items,
       total: items.length,
       hint: null,
@@ -113,6 +125,9 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }));
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => respond(url, init));
   items = duties();
+  identityKey = uniqueSuffix();
+  tenantId = 't';
+  queries = [];
   reads = [];
   posts = [];
   fail = 'none';
@@ -130,7 +145,7 @@ const render = () =>
     root.render(
       h(
         SessionProvider,
-        { session: { tenantId: 't', identityKey: 'u', timezone: 'Asia/Shanghai', today: '2026-12-21' } },
+        { session: { tenantId, identityKey, timezone: 'Asia/Shanghai', today: '2026-12-21' } },
         h(DutyTransferPage),
       ),
     ),
@@ -213,7 +228,12 @@ it('AC-FE-F087-14c2 检查离职退休人员，由行进入补转交，带清空
   items = [{ ...duties()[1], cleared: { recordId: 'c', source: 4, revision: 9 } }];
   await render();
   await click('检查离职退休人员');
-  expect(reads.some((url) => url.startsWith(base + '/departed?'))).toBe(true);
+  expect(text()).toContain('合成离职19');
+  await act(async () => document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click());
+  expect(reads.filter((url) => url.startsWith(base + '/departed'))).toEqual([
+    base + '/departed?page=1&pageSize=20',
+    base + '/departed?page=2&pageSize=20',
+  ]);
   expect(text()).toContain('合成退休');
   await click('补转交');
   await chooseRow(0, '合成乙');
@@ -255,6 +275,57 @@ it('AC-FE-F087-14c2 409 自动重读，用最新版本和未改行，保留修�
   ]);
   expect(posts[3]!.headers.get('idempotency-key')).not.toBe(posts[1]!.headers.get('idempotency-key'));
 });
+async function conflict() {
+  fail = path;
+  status = 409;
+  await confirm();
+  fail = 'none';
+  await click('已核对差异，继续编辑');
+}
+it('AC-FE-F087-14c2 409 重提不把别人刚设的组织职责改到本人选择的日期', async () => {
+  items[0]!.pending = null;
+  await open();
+  await chooseRow(1, '合成丙');
+  await radio('指定日期');
+  await click('填日期');
+  await click('确定');
+  items[0]!.pending = pending;
+  await conflict();
+  await click('确定');
+  await confirm();
+  const expected = { timing: 'scheduled', transferDate: later, items: [{ ...sub, receiverId: c }] };
+  expect(posts.slice(2).map(({ url, body }) => ({ url, body }))).toEqual([
+    { url: path + '/check', body: expected },
+    { url: path, body: expected },
+  ]);
+});
+it('AC-FE-F087-14c2 核对版本 8 后重选人员，按版本 9 回填未改职责并保留本人修改', async () => {
+  await open();
+  await chooseRow(1, '合成乙');
+  await click('确定');
+  items[0]!.pending = { ...pending, revision: 8, receiverId: c };
+  await conflict();
+  await click('合成乙');
+  items[0]!.pending = { ...pending, revision: 9, transferDate: later };
+  await click('合成甲');
+  await click('设置接收人');
+  expect(reads.filter((url) => url === path + '/duties')).toHaveLength(3);
+  expect(
+    Array.from(document.querySelectorAll('.ant-form-item [data-choice]'), (el) => el.getAttribute('data-choice')),
+  ).toEqual([b, b]);
+  expect(text()).toContain(later);
+  await click('确定');
+  await confirm();
+  expect(posts[2]!.body).toEqual({
+    timing: 'scheduled',
+    transferDate: later,
+    items: [
+      { ...org, receiverId: b, revision: 9 },
+      { ...sub, receiverId: b },
+    ],
+  });
+  expect(posts[3]!.body).toEqual(posts[2]!.body);
+});
 it.each(['/duties', '/check', '/departed', '提交'])(
   'AC-FE-F087-14c2 %s 403 清空已显示职责、人员、记录和确认内容',
   async (step) => {
@@ -280,7 +351,7 @@ it.each(['/duties', '/check', '/departed', '提交'])(
     expect(text()).not.toMatch(/合成|请确认以下信息/);
   },
 );
-it.each([false, true])('AC-FE-F087-14c2 无效回执换人后仍锁原单（职责已清空 %s）', async (empty) => {
+async function unknownReceipt() {
   await open();
   await click('确定');
   fail = path;
@@ -288,14 +359,55 @@ it.each([false, true])('AC-FE-F087-14c2 无效回执换人后仍锁原单（职�
   await confirm();
   expect(text()).toContain('结果待确认');
   fail = 'none';
+}
+async function verifyRecovery() {
+  expect(text()).toContain('结果待确认');
+  expect(buttons('确定')[0]?.disabled).toBe(true);
+  const key = posts[1]!.headers.get('idempotency-key');
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  const url = '/api/tenant/commands/' + key + '/result';
+  const query = { url, method: 'GET' };
+  fail = url;
+  status = 404;
+  await click('查询结果');
+  expect(queries).toEqual([query]);
+  expect(text()).toContain('结果待确认');
+  expect(buttons('确定')[0]?.disabled).toBe(true);
+  fail = 'none';
+  items = duties();
+  await click('查询结果');
+  expect(queries).toEqual([query, query]);
+  expect(text()).not.toMatch(/结果待确认|查询结果/);
+  await click('合成甲');
+  await click('设置接收人');
+  expect(buttons('确定')[0]?.disabled).toBe(false);
+  expect(posts).toHaveLength(2);
+}
+it('AC-FE-F087-14c2 切走菜单再回来仍锁原命令，其他身份不受影响', async () => {
+  await unknownReceipt();
+  const original = identityKey;
+  await act(async () => root.render(null));
+  identityKey = uniqueSuffix();
+  await open();
+  expect(buttons('确定')[0]?.disabled).toBe(false);
+  await act(async () => root.render(null));
+  identityKey = original;
+  tenantId = 'other';
+  await open();
+  expect(buttons('确定')[0]?.disabled).toBe(false);
+  await act(async () => root.render(null));
+  tenantId = 't';
+  await open();
+  await verifyRecovery();
+});
+it.each([false, true])('AC-FE-F087-14c2 无效回执换人后仍锁原单（职责已清空 %s）', async (empty) => {
+  await unknownReceipt();
   await click('合成乙');
   expect(text()).not.toContain('结果待确认');
   if (empty) items = [];
   await click('合成甲');
   if (buttons('设置接收人').length) await click('设置接收人');
-  expect(text()).toContain('结果待确认');
-  expect(buttons('确定')[0]?.disabled).toBe(true);
-  expect(posts).toHaveLength(2);
+  await verifyRecovery();
 });
 it('AC-FE-F087-14c2 明确拒绝保留输入，允许修改后重新检查', async () => {
   await open();
