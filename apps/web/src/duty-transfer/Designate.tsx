@@ -1,5 +1,5 @@
 import { DUTY_TRANSFER_SET_RECEIVER_BUTTON, dutyConfirmMessage } from '@italent/domain';
-import { Alert, Button, Form, Modal, Pagination, Radio, Space, message } from 'antd';
+import { Alert, Button, Form, Modal, Radio, Space, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { DutyReceivers, forbidden, useDuties } from '../exit/Duties.js';
 import { newCommand, rejectionMessage } from '../foundation/client.js';
@@ -15,13 +15,11 @@ import { canButton, fieldAccess, type ObjectPermission } from '../foundation/per
 import { PersonSelect, TenantDatePicker, type Choice } from '../foundation/selectors.js';
 import { useApiClient } from '../foundation/Session.js';
 import { useNames } from '../idp/useNames.js';
-import { useRead } from '../part-time/useRead.js';
 import { m } from './messages.js';
 
 const base = '/api/tenant/duty-transfers';
 type Duties = ReturnType<typeof useDuties>;
 type Rows = NonNullable<Duties['rows']>;
-type Person = { employeeId: string; name: string; kind: keyof typeof m.kinds; date: string; dutyCount: number };
 type Actions = { deny(): void; refresh(): void };
 export const canDesignate = (p: ObjectPermission) =>
   !!p.dataOperations.create &&
@@ -32,20 +30,17 @@ export function Designate({ deny, refresh }: Actions) {
   const [feedback, holder] = message.useMessage();
   const [person, choose] = useState<Choice>();
   const [open, edit] = useState(false);
-  const [page, turn] = useState(0);
-  const list = useRead<{ items: Person[]; total: number }>(page ? `${base}/departed?page=${page}&pageSize=20` : null);
   const duties = useDuties(person?.value);
   useEffect(() => {
-    if (forbidden(list.error) || forbidden(duties.error)) deny();
-  }, [list.error, duties.error, deny]);
-  const select = (next: Choice | undefined, show = false) => {
+    if (forbidden(duties.error)) deny();
+  }, [duties.error, deny]);
+  const select = (next: Choice | undefined) => {
     choose(next);
-    edit(show);
+    edit(false);
   };
   const done = () => {
     void feedback.success(m.success);
     choose((active) => (active?.value === person?.value ? undefined : active));
-    turn(0);
     refresh();
   };
   const rows = duties.rows;
@@ -58,27 +53,12 @@ export function Designate({ deny, refresh }: Actions) {
         <Button disabled={!rows} onClick={() => edit(true)}>
           {m.set}
         </Button>
-        <Button onClick={() => turn(page ? 0 : 1)}>{m.departed}</Button>
       </Space>
-      {list.loading && ui.loading}
-      {list.data?.total === 0 && ui.empty}
-      {!!list.error && <PageState kind="error" error={list.error} retry={list.refresh} />}
-      {list.data?.items.map(({ employeeId: value, name: label, kind, date, dutyCount }) => (
-        <p key={value}>
-          {label} · {date} {m.kinds[kind]} · {m.title} ({dutyCount})
-          <Button type="link" onClick={() => select({ value, label }, true)}>
-            {m.supplement}
-          </Button>
-        </p>
-      ))}
-      {list.data && (
-        <Pagination current={page} pageSize={20} showSizeChanger={false} total={list.data.total} onChange={turn} />
-      )}
       {!!duties.error && <PageState kind="error" error={duties.error} retry={duties.refresh} />}
       {person && !rows && !duties.error ? ui.loading : null}
       {rows?.length === 0 && m.empty}
       {person && rows && open && (
-        <Editor key={duties.scope} id={person.value} rows={rows} load={duties.load} deny={deny} refresh={done} />
+        <Editor key={duties.scope} id={person.value} rows={rows} duties={duties} deny={deny} refresh={done} />
       )}
     </section>
   );
@@ -110,7 +90,7 @@ function payload(rows: Rows, values: Values, recovered: boolean) {
   return transferDate ? { timing: 'scheduled', transferDate, items } : { timing: 'immediate', items };
 }
 
-type EditorProps = Actions & { id: string; rows: Rows; load: Duties['load'] };
+type EditorProps = Actions & { id: string; rows: Rows; duties: Duties };
 type Check = {
   count: number;
   receivers: { receiverId: string; name: string }[];
@@ -129,43 +109,57 @@ function receipt({ batchId, count, records }: Receipt, id: string, revision?: nu
   return { id };
 }
 
-function useDutyDraft(id: string, initial: Rows) {
+function useDutyDraft({ id, rows, duties }: EditorProps) {
   const api = useApiClient();
   const resource = base + '/people';
   const path = resource + '/' + encodeURIComponent(id);
-  const current = snapshot(id, initial);
-  const { form, run } = useConflictCommand(resource, current, async () => {
-    const data = await api.request<{ employeeId: string; items: Rows }>(path + '/duties');
-    return snapshot(data.employeeId, data.items);
-  });
+  // Editor 随 duties.scope 重建，只有 useDuties 发 GET，切人或刷新即废弃旧请求。
+  const [current] = useState(() => snapshot(id, rows));
+  const { form, run } = useConflictCommand(resource, current);
   const { state } = form;
   const [opening] = useState(state);
-  const [draft, set] = useState<Values>(current.values);
-  useEffect(() => {
-    if (!state) return;
-    if (state === opening && state.status === 'conflict') return void form.reread(async () => current);
-    if (state !== opening || form.locked) return set(state.values);
-    // 外层版本固定为 0，重选时用本次职责清单重新合并原命令中的本人编辑。
-    const { values, editedFields: edited } = state;
+  const [editable, set] = useState<Values>(() => {
     const latest = current.values;
-    set(refillDraft({ values, edited, latest, submittable: Object.keys(latest) }));
-  }, [state?.values]);
-  return { api, path, form, run, draft, set, opening };
+    if (!opening) return latest;
+    const { values, editedFields: edited } = opening;
+    return refillDraft({ values, edited, latest, submittable: Object.keys(latest) });
+  });
+  // 在途命令保留原值。查单拒绝与解锁在同一次渲染切到本次 GET 合成的草稿。
+  const pending = state?.status === 'submitting' || state?.status === 'unknown';
+  const draft = pending ? state.values : editable;
+  const [applied, apply] = useState(false);
+  const conflict = state?.status === 'conflict';
+  const newConflict = conflict && (opening?.status !== 'conflict' || opening.command !== state.command);
+  useEffect(() => {
+    if (newConflict) return duties.refresh();
+    if (applied || !state || state.reading || state.command !== opening?.command) return;
+    if (conflict || state.status === 'unknown') {
+      apply(true);
+      void form.reread(async () => current);
+    }
+  }, [state, applied, newConflict]);
+  const ready = !conflict || (applied && !newConflict);
+  // 计划没变的业务拒绝仍允许保留用户只改日期的操作。
+  const recovered =
+    !!opening && (opening.status === 'conflict' || !!opening.latest || !sameValue(opening.baseline.rows, rows));
+  const reload = async () => duties.refresh();
+  return { api, path, form: { ...form, reload }, run, draft, set, ready, recovered };
 }
 
-function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
-  const { api, path, form, run, draft, set, opening } = useDutyDraft(id, initial);
+function useTransfer(props: EditorProps) {
+  const { id, deny, refresh } = props;
+  const { api, path, form, run, draft, set, ready, recovered } = useDutyDraft(props);
   const [preview, show] = useState<Check & { body: ReturnType<typeof payload> }>();
   const [checking, wait] = useState(false);
   const [error, report] = useState<string>();
-  const { state, reload } = form;
+  const { state } = form;
   useEffect(() => {
     if (forbidden(state?.readError)) deny();
   }, [state, deny]);
   const rows = draft.rows as Rows;
   const titles = rows.map((r) => [r.key, r.description]);
   const labels = { ...Object.fromEntries(titles), transferDate: m.columns.transferDate };
-  const body = payload(rows, draft, !!(opening?.latest || state?.latest));
+  const body = payload(rows, draft, recovered);
   async function check() {
     wait(true);
     report(undefined);
@@ -189,7 +183,8 @@ function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
     if (!preview) return;
     show(undefined);
     try {
-      if (state && state === opening) form.clear();
+      // 外层版本固定为 0，显式重提时让内核以本次读取为基线。
+      if (state && !form.locked && !sameValue(state.baseline.rows, rows)) form.clear();
       await run({
         values: draft,
         editableFields: Object.keys(labels),
@@ -205,7 +200,6 @@ function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
         form.clear();
         deny();
       }
-      if (form.peek()?.status === 'conflict') await reload?.();
     }
   }
   async function queryResult() {
@@ -216,7 +210,7 @@ function useTransfer({ id, rows: initial, deny, refresh }: EditorProps) {
     }
   }
   const locked = form.locked || checking || !!preview;
-  const status = <CommandStatus submission={{ ...form, queryResult }} labels={labels} />;
+  const status = ready && <CommandStatus submission={{ ...form, queryResult }} labels={labels} />;
   return { draft, set, rows, status, locked, check, error, preview, submit, cancel: () => show(undefined) };
 }
 
@@ -246,13 +240,13 @@ function Editor(props: EditorProps) {
     <>
       <FormLock locked={locked}>
         <Space wrap>
-          <PersonSelect label={m.all} value={all} load={props.load} disabled={locked} onChange={pick} />
+          <PersonSelect label={m.all} value={all} load={props.duties.load} disabled={locked} onChange={pick} />
           <Button disabled={!all || locked} onClick={() => change(keys, all)}>
             {m.apply}
           </Button>
         </Space>
         <Form component={false}>
-          <DutyReceivers rows={controls} load={props.load} select={(k, v) => change([k], v)} />
+          <DutyReceivers rows={controls} load={props.duties.load} select={(k, v) => change([k], v)} />
         </Form>
         <Space wrap>
           <Radio.Group disabled={locked} value={scheduled} onChange={(e) => update(e.target.value ? '' : null)}>
