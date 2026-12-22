@@ -557,3 +557,6 @@ export async function rejudgeApproverEdits(
     else await gate.save(tx, view, after.employeeId, after, before);
   }
 }
+
+/** 兼职明细授权（BE-11e2-1c）复用同一任职上下文；另起导出，不改登记过的证据单元本体（F-039）。 */
+export { employment };
