@@ -80,7 +80,8 @@ export const login = (
 ) =>
   (app as { request: (p: string, i: RequestInit) => Promise<Response> }).request('/api/auth/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
+    // 设计 §7.2：登录受同源校验，夹具按同源浏览器补 Origin（与 S1c-1a 夹具同值）
+    headers: { 'content-type': 'application/json', origin: 'http://localhost', ...headers },
     body: JSON.stringify(body),
   });
 

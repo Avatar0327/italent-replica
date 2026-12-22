@@ -33,7 +33,7 @@ import type { Authorizer } from './authorization.js';
 import { errorResponse, handleError } from './errors.js';
 import { readinessProbe } from './readiness.js';
 import { denyAllIdentity, type IdentityResolver } from './identity.js';
-import { DEFAULT_BODY_LIMIT, limitBody, requireJson } from './middleware.js';
+import { DEFAULT_BODY_LIMIT, limitBody, requireJson, requireSameOrigin } from './middleware.js';
 import type { TenantRouteDeps, TenantRouteModule } from './routes.js';
 import { type TenantEnv, tenantContext } from './tenant-context.js';
 import { registerTenantSettingRoutes } from './modules/tenant-settings/routes.js';
@@ -140,6 +140,8 @@ export interface AppDeps {
   readonly formulaIdBinding?: boolean;
   /** 甲-5c 数据库指标端点的运维令牌与连接池上限；不配令牌则端点一律 401。 */
   readonly opsMetrics?: OpsMetricsConfig;
+  /** PUBLIC_BASE_URL：生产同源校验的允许来源取其 origin，缺值时一律拒绝（B-01 §7.2）；开发 / 测试不用。 */
+  readonly publicBaseUrl?: string | undefined;
 }
 
 // 默认 32KB 之外放宽的接口（各自仍有上限）；createApp 里 limitBody 使用
@@ -207,6 +209,8 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   useMiddleware(root, '*', requireJson, 'requireJson');
   // 默认 32KB；只有登记的个别接口放宽且仍有上限（身份对象权限整对象替换，见 permission/routes.ts）
   useMiddleware(root, '*', limitBody(DEFAULT_BODY_LIMIT, BODY_LIMIT_EXCEPTIONS), 'limitBody');
+  // B-01 §7.2：带会话 Cookie 的写请求与 /api/auth/* 写请求必须同源（防 CSRF 与登录 CSRF）
+  useMiddleware(root, '/api/*', requireSameOrigin(deps.publicBaseUrl), 'requireSameOrigin');
 
   const ready = readinessProbe(deps.db);
   root.get('/healthz', (c) => {
