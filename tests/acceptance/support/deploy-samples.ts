@@ -591,6 +591,7 @@ map $remote_addr $italent_client_bucket {
   "~^(?<a>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?<t2>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:0:$t1:$t2::/64;
   "~^(?<a>[0-9a-f]{1,4}):(?<b>[0-9a-f]{1,4})::(?<t1>[0-9a-f]{1,4}):(?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}$" $a:$b:0:$t1::/64; }
 limit_req_zone $italent_client_bucket zone=italent_login:10m rate=300r/m;
+limit_req_zone $italent_client_bucket zone=italent_api:10m rate=3000r/m;
 server {
   listen 80;
   server_name italent.example.com;
@@ -615,6 +616,8 @@ server {
     error_page 429 = @italent_rate_limited;
     proxy_pass http://italent_api; }
   location /api/ {
+    limit_req zone=italent_api burst=3000 nodelay;
+    error_page 429 = @italent_rate_limited;
     proxy_pass http://italent_api; }
   location @italent_rate_limited {
     default_type application/json;

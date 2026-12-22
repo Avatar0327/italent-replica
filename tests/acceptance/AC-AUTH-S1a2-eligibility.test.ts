@@ -98,13 +98,22 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC /
   const S1B1_INVOKER_HELPERS = ['auth_expire_login_lock'];
   // S1b-2 的两个（设计 §5.4、§5.5.3）：登录 T2 的会话签发与摘要升级，都授予 app_platform。
   const S1B2_ENTRIES = ['auth_issue_session', 'auth_upgrade_digest'];
-  const EXPECTED = [...S1A2_FUNCTIONS, ...S1B1_ENTRIES, ...S1B1_INVOKER_HELPERS, ...S1B2_ENTRIES].sort();
+  // S1a-3 的一个（设计 §3.9）：auth-maintenance 的按步骤分批清理，只授予 app_platform。
+  const S1A3_ENTRIES = ['auth_purge_expired'];
+  const EXPECTED = [
+    ...S1A2_FUNCTIONS,
+    ...S1B1_ENTRIES,
+    ...S1B1_INVOKER_HELPERS,
+    ...S1B2_ENTRIES,
+    ...S1A3_ENTRIES,
+  ].sort();
   const PLATFORM_CALLABLE = [
     'auth_lock_accounts',
     'auth_login_eligibility',
     'auth_user_contexts',
     ...S1B1_ENTRIES,
     ...S1B2_ENTRIES,
+    ...S1A3_ENTRIES,
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 
