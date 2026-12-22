@@ -258,7 +258,7 @@ export const DIGESTS: Digests = {
     verifyTiers: 'b82e883af760',
   },
   'apps/api/src/modules/auth/routes.ts': {
-    loginHandler: '5f040968aa0c',
+    loginHandler: '6ad8f00c0e0e',
   },
   'apps/api/src/modules/auth/session-resolver.ts': {
     admitPlatformIn: 'd220e4b3fda0',

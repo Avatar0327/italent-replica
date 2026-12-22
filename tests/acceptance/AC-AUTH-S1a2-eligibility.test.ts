@@ -101,6 +101,8 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
   // S1c-1a 的五个（DEC-1433、DEC-1436）：租户准入授 app_user，其余四个授 app_platform。
   const S1C1A_TENANT = ['auth_admit_tenant'];
   const S1C1A_ENTRIES = ['auth_admit_platform', 'auth_logout', 'auth_resolve_session', 'auth_touch_session'];
+  // S1a-3 的一个（设计 §3.9）：auth-maintenance 的按步骤分批清理，只授予 app_platform。
+  const S1A3_ENTRIES = ['auth_purge_expired'];
   const EXPECTED = [
     ...S1A2_FUNCTIONS,
     ...S1B1_ENTRIES,
@@ -108,6 +110,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     ...S1B2_ENTRIES,
     ...S1C1A_TENANT,
     ...S1C1A_ENTRIES,
+    ...S1A3_ENTRIES,
   ].sort();
   const PLATFORM_CALLABLE = [
     'auth_lock_accounts',
@@ -116,10 +119,11 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     ...S1B1_ENTRIES,
     ...S1B2_ENTRIES,
     ...S1C1A_ENTRIES,
+    ...S1A3_ENTRIES,
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();
 
-  it('auth_* 函数恰为 S1a-2 八个、S1b-1 五个、S1b-2 两个加 S1c-1a 五个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
+  it('auth_* 函数恰为 S1a-2 八个、S1b-1 五个、S1b-2 两个、S1c-1a 五个加 S1a-3 一个；除内部辅助函数外均 SECURITY DEFINER，search_path 固定', async () => {
     const rows = rowsOf<{ name: string; definer: boolean; config: string[] | null }>(
       await testDb().db.execute(sql`SELECT p.proname AS name, p.prosecdef AS definer, p.proconfig AS config
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'auth\\_%' ORDER BY 1`),
@@ -129,7 +133,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     expect(rows.filter((r) => !r.config?.includes('search_path=public, pg_temp'))).toEqual([]);
   });
 
-  it('PUBLIC 无 EXECUTE；app_user 只能执行 auth_admit_tenant；app_platform 只能执行既定入口加 S1c-1a 四个', async () => {
+  it('PUBLIC 无 EXECUTE；app_user 只能执行 auth_admit_tenant；app_platform 只能执行既定入口加 S1c-1a 四个与 S1a-3 一个', async () => {
     const rows = rowsOf<{ name: string; pub: boolean; app_user: boolean; platform: boolean }>(
       await testDb().db.execute(sql`SELECT p.proname AS name,
           has_function_privilege('public', p.oid, 'EXECUTE') AS pub,

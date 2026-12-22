@@ -53,10 +53,12 @@ export async function probeEdges(
   for (const route of manifest.declared) {
     const path = instantiatePath(route.path);
     const body = route.method === 'GET' ? undefined : {};
+    // B-01 设计 §7.2：/api/auth/* 写请求受同源校验，探测按同源浏览器带 Origin（对其他端点无影响）
+    const headers = { origin: 'http://localhost' };
     const [anonymous, nonMember, memberOnly] = await Promise.all([
-      api.request(route.method, path, { tenant: tenant.id, body }),
-      api.request(route.method, path, { tenant: tenant.id, user: outsider.id, body }),
-      api.request(route.method, path, { tenant: tenant.id, user: member.id, body }),
+      api.request(route.method, path, { tenant: tenant.id, body, headers }),
+      api.request(route.method, path, { tenant: tenant.id, user: outsider.id, body, headers }),
+      api.request(route.method, path, { tenant: tenant.id, user: member.id, body, headers }),
     ]);
     out[`${route.method} ${route.path}`] = {
       anonymous: await observe(anonymous),

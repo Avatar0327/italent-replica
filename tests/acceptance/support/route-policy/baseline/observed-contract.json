@@ -24519,6 +24519,7 @@
       "module": "employment",
       "primitives": {
         "command": [
+          "assertRevision",
           "runCommand / runWrite"
         ],
         "domain": [

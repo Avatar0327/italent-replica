@@ -54,6 +54,8 @@ const expected = {
     M.onboardingPreparation.code,
     M.onboardingMaterial.code,
     M.onboardingIntegration.code,
+    // F-087-14c1（DEC-1427）：职责转交菜单入口按本对象显隐，仅登记归属。
+    M.dutyTransfer.code,
   ],
   approval: APPROVAL_OBJECTS.map((object) => object.code),
   self: [PERSONNEL_REQUEST_OBJECT],
@@ -146,6 +148,7 @@ describe('AC-FE-0-07 公共对象目录与后端逐应用核对', () => {
           ]
         : []),
       ...(code === M.onboardingIntegration.code ? ['my-integration'] : []),
+      ...(code === M.dutyTransfer.code ? ['duty-transfers'] : []),
       // F-190b：带教信息分组，子项仍沿用原路径。
       ...(app === 'idp' && code === 'IDP.TutorShip' ? ['tutorship-information-group'] : []),
     ]);

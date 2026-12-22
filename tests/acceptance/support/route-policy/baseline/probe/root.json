@@ -37,9 +37,10 @@
   },
   "POST /api/auth/login": {
     "all": {
-      "code": "VALIDATION_FAILED",
-      "error": "1537c7b4e135",
-      "status": 400
+      "code": "FORBIDDEN",
+      "error": "58b4b8f7ef69",
+      "reason": "ORIGIN_MISMATCH",
+      "status": 403
     },
     "fieldQueries": [],
     "scopeQueries": [],
@@ -47,7 +48,10 @@
   },
   "POST /api/auth/logout": {
     "all": {
-      "status": 204
+      "code": "FORBIDDEN",
+      "error": "58b4b8f7ef69",
+      "reason": "ORIGIN_MISMATCH",
+      "status": 403
     },
     "fieldQueries": [],
     "scopeQueries": [],
