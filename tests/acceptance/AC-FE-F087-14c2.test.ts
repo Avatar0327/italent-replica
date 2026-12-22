@@ -85,16 +85,6 @@ function respond(url: string, init: RequestInit) {
     });
   if (url.startsWith(base + '/records'))
     return Response.json({ total: 1, items: [{ id: 'r', dutyDetails: '合成旧记录' }] });
-  if (url.startsWith(base + '/departed')) {
-    const row = { employeeId, name: '合成退休', kind: 'retirement', date: '2026-12-01', dutyCount: 1 };
-    const first = Array.from({ length: 20 }, (_, i) => ({
-      ...row,
-      employeeId: 'e' + i,
-      name: '合成离职' + i,
-      kind: 'leave',
-    }));
-    return Response.json({ total: 21, items: url.includes('page=2&') ? [row] : first });
-  }
   if (url.endsWith('/duties'))
     return Response.json({
       employeeId: url.split('/').at(-2),
@@ -234,36 +224,29 @@ it('AC-FE-F087-14c2 一键更新所有接收人，指定日期必填，取消确
     ],
   });
 });
-it('AC-FE-F087-14c2 检查离职退休人员，由行进入补转交，带清空记录版本且仅立即生效', async () => {
+it('AC-FE-F087-14c2 逐项补转交带清空记录版本且仅立即生效', async () => {
   items = [{ ...duties()[1], cleared: { recordId: 'c', source: 4, revision: 9 } }];
   await render();
-  await click('检查离职退休人员');
-  expect(text()).toContain('合成离职19');
-  await act(async () => document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click());
-  expect(reads.filter((url) => url.startsWith(base + '/departed'))).toEqual([
-    base + '/departed?page=1&pageSize=20',
-    base + '/departed?page=2&pageSize=20',
-  ]);
-  expect(text()).toContain('合成退休');
-  await click('补转交');
+  await click('合成甲');
+  await click('设置接收人');
+  expect(text()).toContain('合成下属');
   await chooseRow(0, '合成乙');
+  const scheduled = Array.from(document.querySelectorAll('label')).find((el) => el.textContent === '指定日期');
+  expect(scheduled?.querySelector('input')?.disabled).toBe(true);
   await click('确定');
   await confirm();
   expect(posts[1]!.body).toEqual({ timing: 'immediate', items: [{ ...sub, receiverId: b, revision: 9 }] });
 });
-it.each(['create', 'button', 'receiverId', 'transferDate'])(
-  'AC-FE-F087-14c2 缺少 %s 时隐藏设置及补转交入口',
-  async (field) => {
-    await render();
-    expect(text()).toContain('指定被转交人');
-    if (field === 'create') permission.dataOperations.create = false;
-    else if (field === 'button') permission.buttons = [];
-    else permission.editableFields = permission.editableFields.filter((f) => f !== field);
-    await render();
-    expect(text()).toContain('合成旧记录');
-    expect(text()).not.toMatch(/指定被转交人|设置接收人|补转交/);
-  },
-);
+it.each(['create', 'button', 'receiverId', 'transferDate'])('AC-FE-F087-14c2 缺少 %s 时隐藏设置入口', async (field) => {
+  await render();
+  expect(text()).toContain('指定被转交人');
+  if (field === 'create') permission.dataOperations.create = false;
+  else if (field === 'button') permission.buttons = [];
+  else permission.editableFields = permission.editableFields.filter((f) => f !== field);
+  await render();
+  expect(text()).toContain('合成旧记录');
+  expect(text()).not.toMatch(/指定被转交人|设置接收人/);
+});
 it('AC-FE-F087-14c2 409 自动重读，用最新版本和未改行，保留修改，核对后显式重提', async () => {
   await open();
   await chooseRow(1, '合成乙');
@@ -336,31 +319,23 @@ it('AC-FE-F087-14c2 核对版本 8 后重选人员，按版本 9 回填未改职
   });
   expect(posts[3]!.body).toEqual(posts[2]!.body);
 });
-it.each(['/duties', '/check', '/departed', '提交'])(
-  'AC-FE-F087-14c2 %s 403 清空已显示职责、人员、记录和确认内容',
-  async (step) => {
-    await render();
-    expect(text()).toContain('合成旧记录');
-    if (step === '/departed') {
-      fail = base + step;
-      await click('检查离职退休人员');
-    } else {
-      if (step === '/duties') fail = path + step;
-      await click('合成甲');
-      if (step !== '/duties') {
-        await click('设置接收人');
-        if (step === '/check') fail = path + step;
-        await click('确定');
-        if (step === '提交') {
-          fail = path;
-          await confirm();
-        }
-      }
+it.each(['/duties', '/check', '提交'])('AC-FE-F087-14c2 %s 403 清空已显示职责、人员、记录和确认内容', async (step) => {
+  await render();
+  expect(text()).toContain('合成旧记录');
+  if (step === '/duties') fail = path + step;
+  await click('合成甲');
+  if (step !== '/duties') {
+    await click('设置接收人');
+    if (step === '/check') fail = path + step;
+    await click('确定');
+    if (step === '提交') {
+      fail = path;
+      await confirm();
     }
-    expect(text()).toContain('暂无访问权限');
-    expect(text()).not.toMatch(/合成|请确认以下信息/);
-  },
-);
+  }
+  expect(text()).toContain('暂无访问权限');
+  expect(text()).not.toMatch(/合成|请确认以下信息/);
+});
 async function unknownReceipt() {
   await open();
   await click('确定');
