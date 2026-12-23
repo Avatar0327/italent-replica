@@ -151,7 +151,9 @@ it('审计清理同槽台账重放只累计一次，原回调仍各一次，预�
   const job = 'audit.retention';
   const a = (await tenant()).id;
   const b = (await tenant()).id;
+  const c = (await tenant()).id;
   await seed(job, b);
+  await seed(job, c);
   log.mockClear();
   const at = new Date();
   const onError = vi.fn();
@@ -175,10 +177,14 @@ it('审计清理同槽台账重放只累计一次，原回调仍各一次，预�
   });
   for (let i = 0; i < 2; i++) await startAuditRetentionScheduler(source, { clock: () => at, onError }).stop();
   expect(batches).toBe(200);
-  const errors = JSON.stringify([{ tenantId: a, code: '23505' }]);
-  expect(onError.mock.calls.map(([e]) => e.message)).toEqual(Array(2).fill('日志清理部分租户失败：' + errors));
+  expect(onError).toHaveBeenCalledTimes(2);
+  for (const [e] of onError.mock.calls) {
+    expect(e.message).toMatch(/^日志清理部分租户失败：/);
+    expect(JSON.parse(e.message.split('：')[1])).toEqual([{ tenantId: a, code: '23505' }]);
+  }
   expect(events(job)).toEqual([[a, 'INTERNAL_ERROR', 1]]);
   expect(await count(job, b)).toBe(1);
+  expect(await count(job, c)).toBe(0);
 });
 
 it('凭据维护清理抛错原样中断，已跑的停用租户清零，未轮到的不清；连续失败只告警一次', async () => {
