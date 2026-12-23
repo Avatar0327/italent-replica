@@ -109,6 +109,24 @@ it.each([
     expect(await runEvaluationLeave(source, id)).toEqual({ picked: 1, done: 0, skipped: 1, failed: 0 });
 });
 
+it('AC-DEP-jia5a4b 资格同步扫描正常跑完空轮时，平台计数清零，退避租户保留计数', async () => {
+  const job = 'qualification_sync';
+  const { id } = await tenant();
+  await seed(job, id);
+  log.mockClear();
+  const brokenScan = intercept((sql) => {
+    if (sql.includes('SELECT id FROM tenants')) throw fault();
+    return undefined;
+  });
+  await startQualificationSyncScheduler(brokenScan).stop();
+  await startQualificationSyncScheduler(brokenScan).stop();
+  await startQualificationSyncScheduler(db()).stop();
+  await startQualificationSyncScheduler(brokenScan).stop();
+  expect(events(job)).toEqual([1, 2, 1].map((n) => [null, 'SERVICE_UNAVAILABLE', n]));
+  expect(events(job, 'alert')).toEqual([]);
+  expect(await count(job, id)).toBe(1);
+});
+
 const queued = () => ({
   id: randomUUID(),
   commandId: randomUUID(),
