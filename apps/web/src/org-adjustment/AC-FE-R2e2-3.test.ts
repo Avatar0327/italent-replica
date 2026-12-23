@@ -384,3 +384,16 @@ it('暂存变更不叠加到树，已有明细的目标仍不可再选', async (
   await click('保存');
   expect(writes).toEqual([[detail + '/org-items/changed', 'PATCH', '1', { shortName: '暂存简称' }]]);
 });
+
+it('列表未读回时，不能在暂存明细缺失的候选中选目标', async () => {
+  staged = true;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  holdList = () => pending;
+  await open();
+  const blocked = ['变更组织', '停用组织'].map((label) => button(label)?.disabled);
+  await act(async () => release());
+  expect(blocked).toEqual([true, true]);
+  await click('停用组织');
+  expect(options('目标组织')).toEqual(['', 'a', 'sub', 'b']);
+});
