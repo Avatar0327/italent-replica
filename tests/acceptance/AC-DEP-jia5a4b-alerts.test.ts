@@ -75,7 +75,7 @@ it.each([
   ['evaluation_leave', (d: Db) => maybeStartLeaveConsumerScheduler(d, {})!],
   ['qualification_sync', (d: Db) => startQualificationSyncScheduler(d)],
   ['review_group_exit', (d: Db) => startReviewGroupExitScheduler(d)],
-] as const)('%s 同轮两行失败只计一次，退避空轮不清零，成功跳过才复位', async (job, start) => {
+] as const)('AC-DEP-jia5a4b %s 同轮两行失败只计一次，退避空轮不清零，成功跳过才复位', async (job, start) => {
   const { id } = await tenant();
   const row = {
     id: randomUUID(),
@@ -114,7 +114,7 @@ const queued = () => ({
   commandId: randomUUID(),
   payload: { after: { recipientUserId: randomUUID() } },
 });
-it('序列同步吞下的逐行故障到阈值只告警一次，完整成功一轮后从头计数', async () => {
+it('AC-DEP-jia5a4b 序列同步吞下的逐行故障到阈值只告警一次，完整成功一轮后从头计数', async () => {
   const { id } = await tenant();
   const source = intercept((sql, current) => {
     if (id !== current || !sql.includes('job.sequence-sync.requested')) return;
@@ -129,7 +129,7 @@ it('序列同步吞下的逐行故障到阈值只告警一次，完整成功一�
   expect(events(sequence, 'alert')).toEqual([[id, 'SERVICE_UNAVAILABLE', 3]]);
 });
 
-it('序列同步有下一页时不能提前清零，续页异常保留原计数且不清后面的租户', async () => {
+it('AC-DEP-jia5a4b 序列同步有下一页时不能提前清零，续页异常保留原计数且不清后面的租户', async () => {
   const [a, b] = [(await tenant()).id, (await tenant()).id].sort() as [string, string];
   await seed(sequence, a);
   await seed(sequence, b);
@@ -147,7 +147,7 @@ it('序列同步有下一页时不能提前清零，续页异常保留原计数�
   expect(await count(sequence, b)).toBe(1);
 });
 
-it('审计清理同槽台账重放只累计一次，原回调仍各一次，预算用尽的租户不清零', async () => {
+it('AC-DEP-jia5a4b 审计清理同槽台账重放只累计一次，原回调仍各一次，预算用尽的租户不清零', async () => {
   const job = 'audit.retention';
   const a = (await tenant()).id;
   const b = (await tenant()).id;
@@ -187,7 +187,7 @@ it('审计清理同槽台账重放只累计一次，原回调仍各一次，预�
   expect(await count(job, c)).toBe(0);
 });
 
-it('凭据维护清理抛错原样中断，已跑的停用租户清零，未轮到的不清；连续失败只告警一次', async () => {
+it('AC-DEP-jia5a4b 凭据维护清理抛错原样中断，已跑的停用租户清零，未轮到的不清；连续失败只告警一次', async () => {
   const [a, b, c] = (await Promise.all([tenant(), tenant(), tenant()])).sort((x, y) => x.id.localeCompare(y.id));
   await setTenantStatus(db(), { tenantId: a!.id, expectedRevision: a!.revision, status: 'suspended' }, meta());
   for (const t of [a!, c!]) await seed(credential, t.id);
@@ -196,6 +196,7 @@ it('凭据维护清理抛错原样中断，已跑的停用租户清零，未轮�
   const onError = vi.fn();
   const source = intercept((sql, id) => {
     if (id === b!.id && sql.includes('SELECT scope, key_hash')) throw error;
+    return undefined;
   });
   for (let i = 0; i < 4; i++) await startCredentialMaintenanceScheduler(source, { onError }).stop();
   expect(onError).toHaveBeenCalledTimes(4);
@@ -208,7 +209,7 @@ it('凭据维护清理抛错原样中断，已跑的停用租户清零，未轮�
   expect(events(credential, 'alert')).toEqual([[b!.id, 'SERVICE_UNAVAILABLE', 3]]);
 });
 
-it('凭据维护逐行写回失败仍返回汇总，清理成功不能抹掉本轮失败', async () => {
+it('AC-DEP-jia5a4b 凭据维护逐行写回失败仍返回汇总，清理成功不能抹掉本轮失败', async () => {
   const { id } = await tenant();
   let picked = false;
   const source = intercept((sql, current) => {
@@ -236,13 +237,14 @@ it('凭据维护逐行写回失败仍返回汇总，清理成功不能抹掉本�
   expect(events(credential)).toEqual([[id, 'SERVICE_UNAVAILABLE', 1]]);
 });
 
-it('凭据版本预检失败归平台，不清租户，监控故障也不替换原异常', async () => {
+it('AC-DEP-jia5a4b 凭据版本预检失败归平台，不清租户，监控故障也不替换原异常', async () => {
   const { id } = await tenant();
   await seed(credential, id);
   log.mockClear();
   const error = fault();
   const source = intercept((sql) => {
     if (sql.includes('max(version)::int')) throw error;
+    return undefined;
   });
   const onError = vi.fn();
   await startCredentialMaintenanceScheduler(source, { onError }).stop();
