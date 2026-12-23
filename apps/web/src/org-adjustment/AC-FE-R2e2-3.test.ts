@@ -397,3 +397,27 @@ it('列表未读回时，不能在暂存明细缺失的候选中选目标', asyn
   await click('停用组织');
   expect(options('目标组织')).toEqual(['', 'a', 'sub', 'b']);
 });
+
+it('预览编辑读取迟到，不得遮住从列表带回的未知命令', async () => {
+  await open();
+  await click('预览');
+  const title = [...document.querySelectorAll<HTMLElement>('.ant-tree-title')].find((t) =>
+    t.textContent?.includes('预览改名'),
+  );
+  await act(async () => title!.click());
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  holdList = () => pending;
+  await click('编辑明细');
+  holdList = undefined;
+  await click(list);
+  await act(async () => release());
+  status = 0;
+  await click('单行刷新基线', row('changed'));
+  await click('预览');
+  const visible = !!button('查询结果');
+  await click(list);
+  await click('查询结果');
+  expect(writes).toHaveLength(1);
+  expect(visible).toBe(true);
+});
