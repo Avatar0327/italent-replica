@@ -787,14 +787,14 @@ it.each([
     port.advance(121);
     const lost = new Error('合成完成确认丢失');
     const otherOwner = randomUUID();
-    const completions: (typeof successionSyncBatches.$inferSelect)[] = [];
+    const completions: { status: unknown; leaseOwner?: unknown }[] = [];
     const transaction: typeof deps.transaction = async (work) => {
       let drop = false;
       try {
         const value = await deps.transaction(async (tx) => {
           const row = await work(tx);
           if (row && typeof row === 'object' && 'status' in row && row.status === 'completed') {
-            completions.push(row as typeof successionSyncBatches.$inferSelect);
+            completions.push(row);
             drop = completions.length === 1;
             if (drop && takeover) throw lost;
           }
