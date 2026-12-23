@@ -654,3 +654,81 @@ it('AC-IMP-FW R-03 already_done 携带覆盖决定也不增加本批收尾覆盖
   await drainImports(x.db, x.tenantId, registryOf(handler));
   expect(await batchRow(x, id)).toMatchObject({ status: 'completed', created_count: 0, overwritten_count: 1 });
 });
+
+it.each(['errors', 'conflict_kind'])(
+  'AC-IMP-FW S-27 同组已失败行直写未登记 %s 时撤销建档并恢复整个单元',
+  async (field) => {
+    const x = await importWorld(database().db, 'fw-peer-' + field);
+    const before = await x.employeeCount();
+    const id = await enqueue(x, 'onboard', [
+      ['人员', 1, 'pair'],
+      ['人员', 2, 'pair'],
+    ]);
+    const original = [{ column: 'C', reason: 'INVALID_DATE' }];
+    await x.q(sql`UPDATE import_row_results SET status='failed',errors=${JSON.stringify(original)}::jsonb
+      WHERE tenant_id=${x.tenantId} AND batch_id=${id} AND sheet='人员' AND row_no=2`);
+    let wrote = false;
+    const handler: ImportKindHandler = {
+      ...fake('onboard', []),
+      async writeUnit({ tx, tenantId, submittedBy, batchId }, raw) {
+        expect((raw as Unit).rowNos).toEqual([1]);
+        await createEmployee(
+          tx,
+          {
+            tenantId,
+            userId: submittedBy,
+            timezone: x.session.tenant.timezone,
+            now: new Date(),
+            commandId: randomUUID(),
+            expectedRevision: 0,
+          },
+          { code: null, name: '合成同组员工' },
+        );
+        const unknown = 'UNREGISTERED_PEER';
+        const errors = field === 'errors' ? [...original, { column: 'D', reason: unknown }] : original;
+        const result = await tx.execute(sql`UPDATE import_row_results
+          SET errors=${JSON.stringify(errors)}::jsonb,conflict_kind=${field === 'conflict_kind' ? unknown : null}
+          WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND sheet='人员' AND row_no=2 AND status='failed'
+          RETURNING row_no`);
+        wrote = rowsOf(result).length === 1;
+      },
+    };
+    await expect(drainImports(x.db, x.tenantId, registryOf(handler))).rejects.toThrow('未登记导入原因码');
+    expect(wrote).toBe(true);
+    expect(await x.employeeCount()).toBe(before);
+    expect(await batchRow(x, id)).toMatchObject({ status: 'running', last_error: 'Error' });
+    expect(
+      await x.q(sql`SELECT status,errors,conflict_kind FROM import_row_results
+        WHERE tenant_id=${x.tenantId} AND batch_id=${id} ORDER BY row_no`),
+    ).toEqual([
+      { status: 'pending', errors: [], conflict_kind: null },
+      { status: 'failed', errors: original, conflict_kind: null },
+    ]);
+  },
+);
+
+it('AC-IMP-FW S-27 已失败行不参与成功置位，其他表、组和空键单行互不影响', async () => {
+  const x = await importWorld(database().db, 'fw-unit-boundary');
+  const id = await enqueue(x, 'onboard', [
+    ['甲', 1, 'pair'],
+    ['甲', 2, 'pair'],
+    ['甲', 3, null],
+    ['甲', 4, null],
+    ['甲', 5, 'other'],
+    ['乙', 1, 'pair'],
+  ]);
+  // 单元外的历史未知码不能阻止当前单元提交。
+  await x.q(sql`UPDATE import_row_results SET status='failed',
+    errors=CASE WHEN sheet='甲' AND row_no=2 THEN '[{"column":"C","reason":"INVALID_DATE"}]'::jsonb
+      ELSE '[{"column":"C","reason":"UNKNOWN_HISTORY"}]'::jsonb END
+    WHERE tenant_id=${x.tenantId} AND batch_id=${id} AND (sheet='乙' OR row_no IN (2,4,5))`);
+  const calls: Call[] = [];
+  await drainImports(x.db, x.tenantId, registryOf(fake('onboard', calls)));
+  expect(calls.map((c) => c.unit.rowNos)).toEqual([[1], [3]]);
+  const rows = await resultsOf(x, id);
+  expect(rows.filter((r) => r.status === 'succeeded').map((r) => [r.sheet, r.row_no])).toEqual([
+    ['甲', 1],
+    ['甲', 3],
+  ]);
+  expect(rows.filter((r) => r.status === 'failed')).toHaveLength(4);
+});

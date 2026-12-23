@@ -620,3 +620,43 @@ it('A-06 R-03 already_done 保留原写入结果，但不进入本批覆盖明�
     items: [{ rowNo: 2 }],
   });
 });
+
+it.each([1, 2])('S-27 DEC-1457 已勾覆盖单独落在末页，隐藏原因在第 %i 行时与整组待执行同形', async (causeRowNo) => {
+  const w = await fixture();
+  w.limited.add('transfer_request');
+  w.limited.add('regularization_request');
+  const unitKey = 'overwrite-group';
+  const overwrite = { ...old, unitKey, conflictKind: 'ASSIGNMENT_EXISTS', decision: 'overwrite' };
+  const gates = [
+    { gateClass: 'transfer', gateSource: 'transfer_request', reason: 'TRANSFER_IN_REVIEW' },
+    { gateClass: 'regularization', gateSource: 'regularization_request', reason: 'PROBATION_PROCESS_IN_REVIEW' },
+  ];
+  const readGroup = async (blocked: boolean) => {
+    const rollback = { causeRowNo, errors: [error('EMPLOYEE_GROUP_ROLLED_BACK')] };
+    const added = gates.map(({ gateClass, gateSource, reason }, i) => {
+      const row = { gateClass, unitKey };
+      if (!blocked) return { ...row, status: 'pending' };
+      return causeRowNo === i + 1 ? { ...row, gateSource, errors: [error(reason)] } : { ...row, ...rollback };
+    });
+    await w.load([...added, blocked ? { ...overwrite, ...rollback } : { ...overwrite, status: 'pending' }]);
+    const { items, ...summary } = await w.read();
+    const last = await w.read({ offset: 2, limit: 1 });
+    expect(last.items).toEqual([items[2]]);
+    return { items, last, summary };
+  };
+  const pending = await readGroup(false);
+  const blocked = await readGroup(true);
+  expect(JSON.stringify(pending.items)).toBe(JSON.stringify(blocked.items));
+  expect(JSON.stringify(pending.last)).toBe(JSON.stringify(blocked.last));
+  expect(JSON.stringify(pending.summary)).toBe(JSON.stringify(blocked.summary));
+  expect(pending.summary).toEqual({ total: 3, counts: { failed: 2, rolledBack: 1 }, conflictCount: 0 });
+  expect(pending.last.items).toMatchObject([
+    {
+      ...cleared,
+      rowNo: 3,
+      status: 'failed',
+      errors: [{ column: null, reason: 'EMPLOYEE_GROUP_ROLLED_BACK' }],
+      causeReason: 'TRANSFER_SCOPE_REQUIRED',
+    },
+  ]);
+});
