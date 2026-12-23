@@ -5,6 +5,7 @@ import {
   jobFailureCounts,
   platformJobFailureCounts,
   successionCalcRuns,
+  successionSyncBatches,
   withPlatform,
   withTenant,
   type Db,
@@ -22,11 +23,14 @@ import * as offers from '../../apps/api/src/modules/offer/sync.js';
 import { runOfferSyncSweep, startOfferSyncScheduler } from '../../apps/api/src/modules/offer/sync-scheduler.js';
 import { startOrderCodeScheduler } from '../../apps/api/src/modules/personnel/order-code-scheduler.js';
 import { SUCCESSION_PRODUCERS } from '../../apps/api/src/modules/succession/calc-jobs.js';
-import { enqueueCalcRun } from '../../apps/api/src/modules/succession/calc-worker.js';
+import * as worker from '../../apps/api/src/modules/succession/calc-worker.js';
 import { registerSuccessionSync } from '../../apps/api/src/modules/succession/ports.js';
 import { startSuccessionScheduler, SUCCESSION_JOBS } from '../../apps/api/src/modules/succession/scheduler.js';
 import * as sync from '../../apps/api/src/modules/succession/sync-consume.js';
 
+import { createInMemoryTalentReviewSyncPort } from '../../apps/api/src/modules/talent-review/sync-port-memory.js';
+import { syncFixture, FX } from './support/sync-port-contract.js';
+import { syncTestTransaction } from './AC-SC-sync-support.js';
 import { enableHealthRunner } from './AC-SC-07-health-support.js';
 import { successionWorld, SC_NOW, SC_TODAY } from './AC-SC-support.js';
 
@@ -90,10 +94,11 @@ const options = () => ({ monitor, onError });
 
 it('A1/A4 合同只清本轮完整租户，截断、后续租户保留计数，失败保留原汇总回调', async () => {
   const job = 'contracts';
-  const run = (query: () => unknown) => startContractScheduler(fixture(query), options()).stop();
+  const run = (query: () => unknown) =>
+    startContractScheduler(fixture(query, sequence([], [], [], [{ status: 'cancelled' }])), options()).stop();
   await monitor.failure(job, b, fault);
-  // 第一条锁定后申请已丢失，回查无成功记录；第二租户完整空扫成功。
-  await run(sequence([tenant(a), tenant(b)], [item], [item], [], [], [], [], []));
+  // 第一条锁定后申请已丢失，回查无成功记录；第二租户实际处理一条已撤销申请，记录 skipped。
+  await run(sequence([tenant(a), tenant(b)], [item], [item], [], [], [], [], [item], [item], [], []));
   expect(onError.mock.calls).toEqual([[new Error('合同任务失败 1 条，请查看失败列表')]]);
   expect(seen(job)).toEqual([
     [b, 'CONFLICT', 1],
@@ -110,7 +115,7 @@ it('A1/A4 合同只清本轮完整租户，截断、后续租户保留计数，�
   ]);
 });
 
-it('A1/A2/A3/A6 电子签两类扫描失败只计一次，保留逐类回调、原返回，成功后重新计数', async () => {
+it('A1/A2/A3/A6 电子签两类扫描失败只计一次，保留逐类回调、原返回，空轮保留计数', async () => {
   const job = 'esign';
   const scan = () => {
     let n = 0;
@@ -130,7 +135,7 @@ it('A1/A2/A3/A6 电子签两类扫描失败只计一次，保留逐类回调、�
   await startESignScheduler(fixture(sequence([tenant(a)])), options()).stop();
   await startESignScheduler(scan(), options()).stop();
   await monitor.failure(job, b, fault);
-  expect(seen(job).map((r) => r[2])).toEqual([1, 1, 2, 3, 4, 1, 1]);
+  expect(seen(job).map((r) => r[2])).toEqual([1, 1, 2, 3, 4, 5, 2]);
 });
 
 it('A1/A4/A6 Offer 只报 errors，保留两字段结构；业务失败不告警，空轮和满额不清零', async () => {
@@ -279,7 +284,15 @@ it('A1/A4 继任恢复吞下的批次异常计一次，退避跳过不清零，�
     [a, 'CONFLICT', 1],
     [a, 'CONFLICT', 2],
   ]);
-  consume.mockResolvedValueOnce({ status: 'completed' } as never);
+  // 重读别的实例已提交的终态不代表本轮处理成功或失败。
+  for (const status of ['completed', 'blocked']) {
+    consume.mockResolvedValueOnce({ status } as never);
+    await run(false);
+    expect(await count(a, job)).toBe(2);
+  }
+  const completed = { status: 'completed' } as never;
+  sync.savedBatches.add(completed);
+  consume.mockResolvedValueOnce(completed);
   await run(false);
   await run(false);
   expect(seen(job).at(-1)).toEqual([a, 'CONFLICT', 1]);
@@ -301,7 +314,7 @@ it('AC-DEP-jia5a4a A4 继任计算空轮只清平台，连续 blocked 累计到�
   const tick = () => startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }).stop();
   const advance = async () => {
     const id = await w.asTenant((tx) =>
-      enqueueCalcRun(
+      worker.enqueueCalcRun(
         tx,
         {
           tenantId,
@@ -340,7 +353,7 @@ it('AC-DEP-jia5a4a A4 继任计算空轮只清平台，连续 blocked 累计到�
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('AC-DEP-jia5a4a A4 合同未满额但员工行被锁时保留计数，真正无候选时清零', async () => {
+it('AC-DEP-jia5a4a A4 合同未满额但员工行被锁或无候选时均保留计数', async () => {
   const job = 'contracts';
   const tick = (items: unknown[]) =>
     startContractScheduler(fixture(sequence([tenant(a)], items, [])), options()).stop();
@@ -348,11 +361,11 @@ it('AC-DEP-jia5a4a A4 合同未满额但员工行被锁时保留计数，真正�
   await tick([item]);
   expect(await count(a, job)).toBe(1);
   await tick([]);
-  expect(await count(a, job)).toBe(0);
+  expect(await count(a, job)).toBe(1);
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁时保留计数，真正无候选时清零', async () => {
+it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁或无候选时均保留计数', async () => {
   const job = 'attachments.cleanup';
   const tick = (items: unknown[]) =>
     startAttachmentCleanupScheduler(
@@ -363,6 +376,215 @@ it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁时保留计数，真正�
   await tick([item]);
   expect(await count(a, job)).toBe(1);
   await tick([]);
-  expect(await count(a, job)).toBe(0);
+  expect(await count(a, job)).toBe(1);
   expect(onError).not.toHaveBeenCalled();
+});
+
+it('R1 电子签失败间隔空轮仍在第三次告警，实际执行 skipped 才复位', async () => {
+  const job = 'esign';
+  const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
+  const tick = (items: unknown[]) =>
+    startESignScheduler(
+      fixture(sequence([tenant(a)], items, []), () => ({ for: () => [] })),
+      options(),
+    ).stop();
+  await tick([item]);
+  await tick([]);
+  await tick([item]);
+  await tick([]);
+  await tick([item]);
+  expect(seen(job).map((row) => row[2])).toEqual([1, 2, 3]);
+  expect(seen(job, 'alert')).toEqual([[a, 'CONFLICT', 3]]);
+  command.mockImplementationOnce((db, _, cmd) => db.transaction((tx) => cmd.execute(tx, cmd.id!)));
+  await tick([item]);
+  expect(await count(a, job)).toBe(0);
+});
+
+it.each(['contracts', 'esign', 'personnel.order-code'])('R1 %s 只重读成功回执不清零', async (job) => {
+  await monitor.failure(job, a, fault);
+  vi.spyOn(commands, 'runCommand').mockResolvedValue({ status: 200, body: { outcome: 'expired' } });
+  const db = fixture(sequence([tenant(a)], [item], [item], [item]));
+  if (job === 'contracts') await startContractScheduler(db, options()).stop();
+  if (job === 'esign') await startESignScheduler(db, options()).stop();
+  if (job === 'personnel.order-code') await startOrderCodeScheduler(db, options()).stop();
+  expect(await count(a, job)).toBe(1);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it('R1 单号从一小时改三小时，两个新周期继续累计，命令号仍按原槽序号', async () => {
+  const hour = 3600000;
+  const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
+  const tick = (period: number, time: number) =>
+    startOrderCodeScheduler(fixture(sequence([tenant(a)])), {
+      ...options(),
+      intervalMs: period * hour,
+      clock: () => new Date(time * hour),
+    }).stop();
+  await tick(1, 10);
+  await tick(3, 12);
+  await tick(3, 15);
+  expect(command.mock.calls.map(([, , cmd]) => cmd.id)).toEqual([
+    'person-order:3600000:10',
+    'person-order:10800000:4',
+    'person-order:10800000:5',
+  ]);
+  expect(await count(a, 'personnel.order-code')).toBe(3);
+  expect(seen('personnel.order-code', 'alert')).toEqual([[a, 'CONFLICT', 3]]);
+});
+
+function barrier() {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { ready, release };
+}
+
+it('R1 三个实例先选中同一条 run 再依次执行，只有落库 blocked 的实例记失败', async () => {
+  const w = await successionWorld(testDb().db, 'alert-race');
+  const tenantId = w.tenant.id;
+  const job = 'succession.org_health';
+  const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'org_health');
+  const id = await w.asTenant((tx) =>
+    worker.enqueueCalcRun(
+      tx,
+      {
+        tenantId,
+        kind: 'org_health',
+        trigger: 'manual',
+        commandId: randomUUID(),
+        requestedBy: w.user.id,
+        businessDate: SC_TODAY,
+        objects: [],
+      },
+      SC_NOW,
+    ),
+  );
+  const selected = barrier();
+  const original = worker.runCalcPage;
+  let arrivals = 0;
+  let previous = selected.ready;
+  vi.spyOn(worker, 'runCalcPage').mockImplementation(async (...args) => {
+    if (args[2] !== id) return original(...args);
+    const page = previous.then(() => original(...args));
+    previous = page.then(() => undefined);
+    if (++arrivals === 3) selected.release();
+    return page;
+  });
+  const tick = () => startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }).stop();
+  await Promise.all([tick(), tick(), tick()]);
+  expect(arrivals).toBe(3);
+  const [run] = await w.asTenant((tx) => tx.select().from(successionCalcRuns).where(eq(successionCalcRuns.id, id)));
+  expect(run?.status).toBe('blocked');
+  expect(await count(tenantId, job)).toBe(1);
+  expect(seen(job, 'alert')).toEqual([]);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it('R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 计到 2', async () => {
+  const w = await successionWorld(testDb().db, 'alert-sync');
+  const tenantId = w.tenant.id;
+  const std = await w.standard();
+  await enableHealthRunner(w);
+  const fixture = syncFixture();
+  const source = fixture.runs![0]!;
+  const runId = randomUUID();
+  const port = createInMemoryTalentReviewSyncPort({
+    ...fixture,
+    tenantId,
+    runs: [
+      {
+        ...source,
+        header: {
+          ...source.header,
+          runId,
+          actorUserId: w.user.id,
+          ownerUserId: w.user.id,
+          principalUserId: w.user.id,
+          businessDate: SC_TODAY,
+          scopeExplicit: true,
+          scopeOrgIds: [std.orgA.id],
+        },
+        nominations: [std.successor1, std.successor2].map((employee, i) => ({
+          ...source.nominations[0]!,
+          nominationId: i ? FX.n2 : FX.n1,
+          objectId: i ? FX.o2 : FX.o1,
+          kind: 'org',
+          orgId: std.orgA.id,
+          positionId: null,
+          successorEmployeeId: employee.id,
+          readinessId: null,
+          readinessCode: null,
+        })),
+        orgHealth: [],
+      },
+    ],
+  });
+  const deps = {
+    db: w.db,
+    port,
+    clock: () => SC_NOW,
+    authorize: () => true,
+    transaction: syncTestTransaction(w.db, tenantId, port),
+  };
+  const batch = await sync.planSyncRun(deps, { tenantId, runId, leaseOwner: randomUUID() });
+  expect(batch?.status).toBe('executing');
+  port.revoke({ objectIds: [FX.o1] });
+  port.advance(121);
+  registerSuccessionSync(w.db, () => deps);
+  const job = 'succession.sync_recovery';
+  await monitor.failure(job, tenantId, fault);
+  const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'sync_recovery');
+  await startSuccessionScheduler(w.db, { jobs, clock: deps.clock, onError }).stop();
+  const [result] = await w.asTenant((tx) =>
+    tx.select().from(successionSyncBatches).where(eq(successionSyncBatches.sourceRunId, runId)),
+  );
+  expect(result).toMatchObject({ status: 'completed', result: 'partial' });
+  expect(await count(tenantId, job)).toBe(2);
+  expect(seen(job).at(-1)).toEqual([tenantId, 'INTERNAL_ERROR', 2]);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it('R1 exit_sweep 失败上报受阻时 position_risk 已完成，stop 等上报释放', async () => {
+  const entered = barrier();
+  const resume = barrier();
+  const failure = monitor.failure.bind(monitor);
+  vi.spyOn(monitor, 'failure').mockImplementation(async (...args) => {
+    entered.release();
+    await resume.ready;
+    await failure(...args);
+  });
+  let finished = false;
+  const jobs = [
+    {
+      kind: 'exit_sweep' as const,
+      run: async () => {
+        throw fault;
+      },
+    },
+    {
+      kind: 'position_risk' as const,
+      run: async () => {
+        finished = true;
+      },
+    },
+  ];
+  let stopped = false;
+  const stop = startSuccessionScheduler(testDb().db, { ...options(), jobs })
+    .stop()
+    .then(() => {
+      stopped = true;
+    });
+  try {
+    await entered.ready;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(finished).toBe(true);
+    expect(stopped).toBe(false);
+    expect(onError.mock.calls).toEqual([['exit_sweep', fault]]);
+  } finally {
+    resume.release();
+    await stop;
+  }
+  expect(stopped).toBe(true);
+  expect(seen('succession.exit_sweep')).toEqual([[null, 'CONFLICT', 1]]);
 });

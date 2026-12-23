@@ -139,6 +139,7 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
       }));
     await start(db).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
+    expect(log.mock.calls).toContainEqual(['42501']);
     expect(onlyControlledLogs(log.mock.calls, failureJobs.get(start) ?? [])).toBe(true);
   },
 );
