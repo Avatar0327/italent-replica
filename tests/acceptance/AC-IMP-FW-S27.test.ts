@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { importRowResults, withTenant } from '@italent/db';
+import { exitImportBatches, importRowResults, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { JOB_KINDS } from '../../apps/api/src/modules/job/metadata.js';
@@ -51,7 +51,7 @@ const changed = { ...cleared, status: 'failed', errors: [{ column: null, reason:
 
 async function fixture() {
   const { db } = database();
-  const { id, ctx } = await batchWorld(db, 'assignment');
+  const { ctx } = await batchWorld(db, 'assignment');
   ctx.kinds.register(fakeKind('assignment'));
   const calls: string[] = [];
   const limited = new Set<ImportObject>();
@@ -78,9 +78,19 @@ async function fixture() {
   });
   objects.forEach(add);
   expect(() => add('transfer')).toThrow();
+  let id: string;
   async function load(facts: Fact[]) {
     await run(async (tx) => {
-      await tx.delete(importRowResults);
+      id = randomUUID();
+      await tx.insert(exitImportBatches).values({
+        tenantId: ctx.tenantId,
+        id,
+        submittedBy: ctx.userId,
+        commandId: id,
+        kind: 'assignment',
+        fileName: 'test.xlsx',
+        total: facts.length,
+      });
       await tx.insert(importRowResults).values(
         facts.map((fact, index) => ({
           tenantId: ctx.tenantId,
@@ -296,4 +306,67 @@ it('S-27 表 3 已写入只看行目标，格式类原样；先分页后投影�
     const mutant = await w.read({}, object);
     expect(() => check(mutant.items)).toThrow();
   }
+});
+
+it('AC-IMP-FW S-27 同组多条门禁拒绝仍按 cause_row_no 归因，不能用最后一次拒绝覆盖', async () => {
+  const w = await fixture();
+  w.limited.add('transfer_request');
+  w.limited.add('regularization_request');
+  await w.load([
+    { unitKey: 'same', gateClass: 'transfer', gateSource: 'transfer_request', errors: [error('TRANSFER_IN_REVIEW')] },
+    { unitKey: 'same', causeRowNo: 1, errors: [error('EMPLOYEE_GROUP_ROLLED_BACK')] },
+    {
+      unitKey: 'same',
+      gateClass: 'regularization',
+      gateSource: 'regularization_request',
+      errors: [error('PROBATION_PROCESS_IN_REVIEW')],
+    },
+  ]);
+  const page = await w.read({ offset: 1, limit: 1 });
+  expect(page.items[0]?.causeReason).toBe('TRANSFER_SCOPE_REQUIRED');
+});
+
+it('AC-IMP-FW S-27 已写入行的历史冲突不改写成功状态、不重现冲突摘要', async () => {
+  const w = await fixture();
+  w.limited.add('profile');
+  await w.load([{ ...old, status: 'overwritten', conflictKind: 'PERSON_EXISTS' }]);
+  expect(await w.read({}, 'employee')).toMatchObject({
+    counts: { overwritten: 1 },
+    conflictCount: 0,
+    items: [{ status: 'overwritten', targetId: visible, conflictKind: null, errors: [] }],
+  });
+});
+
+it('AC-IMP-FW A-06 覆盖投影只给审计员当前可见的覆盖行，不包含其他行和计数', async () => {
+  const { db } = database();
+  const { id, ctx, peer } = await batchWorld(db, 'assignment');
+  ctx.kinds.register(fakeKind('assignment'));
+  const authorities = new ImportAuthorities();
+  authorities.register('transfer', async () => ({
+    keyDomainAll: false,
+    writeKeys: new Set<string>(),
+    scopePredicate: async (target) => 'id' in target && target.id === visible,
+  }));
+  const viewer = {
+    ...ctx,
+    authorities,
+    userId: peer,
+    authorize: ({ action }: { action: string }) => action === 'admin.audit_log',
+  };
+  await withTenant(db, ctx.tenantId, async (tx) => {
+    await tx.insert(importRowResults).values(
+      ['succeeded', 'overwritten', 'overwritten'].map((status, i) => ({
+        tenantId: ctx.tenantId,
+        batchId: id,
+        sheet: '任职',
+        rowNo: i + 1,
+        status,
+        targetId: i === 2 ? hidden : visible,
+      })),
+    );
+    await expect(projectImportResults(tx, viewer, id, () => 'transfer')).rejects.toMatchObject({ status: 404 });
+    const result = await projectImportResults(tx, viewer, id, () => 'transfer', { overwrites: true });
+    expect(result).toMatchObject({ total: 1, counts: { overwritten: 1 }, items: [{ rowNo: 2 }] });
+    expect(JSON.stringify(result)).not.toContain(hidden);
+  });
 });
