@@ -122,7 +122,7 @@ export async function runContractJobs(
     // 游标只表示本租户仍有工作；每轮重新排到期优先级，不能让旧游标跳过新到期项。
     const nextCursor = candidates.length > batch.length ? 'pending' : null;
     runs.push({ tenantId: tenant.id, businessDate: today, outcomes, nextCursor });
-    if (!nextCursor) options.round?.completed.add(tenant.id);
+    if (!nextCursor && !outcomes.some((outcome) => outcome.state === 'locked')) options.round?.completed.add(tenant.id);
     if (options.round) options.round.current = null;
     remaining -= batch.length;
   }

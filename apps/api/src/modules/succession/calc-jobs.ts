@@ -134,11 +134,12 @@ export async function dispatchCalcJobs(
   for (const tenant of page.tenants) {
     try {
       const ids = await prepareCommand(deps.db, tenant, new Date(page.productionAt), matched[0]!, input);
-      let complete = ids.length < 200;
+      // blocked / partial 不再入选，后续空轮不能替失败的 run 清零。
+      let complete = ids.length > 0 && ids.length < 200;
       for (const id of ids) {
         if (input.userId) await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!));
         const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock());
-        if (status === 'running') complete = false;
+        if (status !== 'succeeded') complete = false;
         if (status === 'blocked' || status === 'partial') round?.fail(tenant.id, { code: 'INTERNAL_ERROR' });
       }
       if (complete) round?.completed.add(tenant.id);

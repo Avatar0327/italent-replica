@@ -279,8 +279,9 @@ async function cleanTenant(
     }
     remaining -= ids.length;
   }
-  // 预算按候选扣减，SKIP LOCKED 不产生 outcome。
-  if (remaining > 0) round?.completed.add(tenant.id);
+  // 预算按候选扣减。没有回执的候选可能仍被锁住，不能当作真正的空轮。
+  const selected = limit - remaining;
+  if (remaining > 0 && outcomes.length === selected) round?.completed.add(tenant.id);
   return outcomes;
 }
 
