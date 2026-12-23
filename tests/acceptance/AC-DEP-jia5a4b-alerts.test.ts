@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { createTenant, type Db, eq, jobFailureCounts, setTenantStatus, sql, withTenant } from '@italent/db';
+import {
+  createTenant,
+  type Db,
+  eq,
+  jobFailureCounts,
+  platformJobFailureCounts,
+  setTenantStatus,
+  sql,
+  withPlatform,
+  withTenant,
+} from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
@@ -445,4 +455,246 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-DEP-jia5a4b P2-2 PG16 跨实
     expect(await locked()).toBe(0);
     expect(await count(credential, id)).toBe(0);
   });
+});
+
+function barrier() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  return { wait, release };
+}
+
+describe('AC-DEP-jia5a4b DEC-1462 序列同步', () => {
+  const scan = (...ids: string[]) =>
+    intercept((query) => (query.includes('SELECT id FROM tenants') ? ids.map((id) => ({ id })) : undefined));
+  const broken = (id: string | null) =>
+    intercept((query) => {
+      if (query.includes('SELECT id FROM tenants')) {
+        if (id === null) throw fault();
+        return [{ id }];
+      }
+      if (query.includes('SELECT timezone FROM tenants')) throw fault();
+    });
+  const read = (id: string | null) =>
+    id
+      ? count(sequence, id)
+      : withPlatform(
+          db(),
+          async (tx) =>
+            (await tx.select().from(platformJobFailureCounts).where(eq(platformJobFailureCounts.job, sequence)))[0]
+              ?.count,
+        );
+  const real = () => createJobFailureMonitor(db());
+  // 控制相邻轮次只差 1 毫秒，不依赖本机执行速度，也不推进调度器的定时器。
+  let tick = Date.now();
+  function run(source: Db, monitor = real()) {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(++tick);
+    try {
+      return startSequenceSyncScheduler(source, undefined, monitor).stop();
+    } finally {
+      time.mockRestore();
+    }
+  }
+  beforeEach(async () => {
+    tick = Math.max(tick, Date.now());
+    await run(scan());
+  });
+  async function failBoth(id: string) {
+    await run(broken(id));
+    await run(broken(null));
+  }
+  const alerts = (id: string | null) => events(sequence, 'alert').filter(([owner]) => owner === id);
+
+  it('旧轮 A 清零受阻，排队的 B 和平台清零都不能抹掉新失败', async () => {
+    const a = (await tenant()).id;
+    const b = (await tenant()).id;
+    const c = (await tenant()).id;
+    const gate = barrier();
+    const scanned = barrier();
+    const resets: (string | null)[] = [];
+    const monitor = real();
+    const source = intercept((query) => {
+      if (query.includes('SELECT id FROM tenants')) return [{ id: a }, { id: b }, { id: c }];
+      // 已进入 C，说明 B 已完成并排在 A 后面。
+      if (query.includes('SELECT timezone FROM tenants') && query.includes(c)) scanned.release();
+    });
+    const first = run(source, {
+      ...monitor,
+      async success(job, id, slot) {
+        resets.push(id);
+        if (id === a) await gate.wait;
+        await monitor.success(job, id, slot);
+      },
+    });
+    try {
+      await scanned.wait;
+      await failBoth(b);
+      await failBoth(b);
+      expect(resets).toEqual([a]);
+      expect(await read(b)).toBe(2);
+      expect(await read(null)).toBe(2);
+    } finally {
+      gate.release();
+      await first;
+    }
+    expect(resets).toEqual([a, b, c, null]);
+    expect.soft(await read(b)).toBe(2);
+    expect.soft(await read(null)).toBe(2);
+    await failBoth(b);
+    for (const id of [b, null]) {
+      expect.soft(await read(id)).toBe(3);
+      expect.soft(alerts(id)).toEqual([[id, 'SERVICE_UNAVAILABLE', 3]]);
+    }
+  });
+
+  it('较新一轮成功后租户和平台均清零，空扫描只清平台', async () => {
+    const { id } = await tenant();
+    await failBoth(id);
+    await failBoth(id);
+    expect(await read(id)).toBe(2);
+    expect(await read(null)).toBe(2);
+    await run(scan(id));
+    expect(await read(id)).toBe(0);
+    expect(await read(null)).toBe(0);
+    await failBoth(id);
+    await failBoth(id);
+    expect(await read(null)).toBe(2);
+    await run(scan());
+    expect(await read(null)).toBe(0);
+    expect(await read(id)).toBe(2);
+  });
+
+  it('相邻轮次按开始顺序上报，租户和平台逐轮累加，达到阈值各告警一次', async () => {
+    const { id } = await tenant();
+    for (const n of [1, 2, 3, 4]) {
+      await failBoth(id);
+      expect(await read(id)).toBe(n);
+      expect(await read(null)).toBe(n);
+    }
+    expect(alerts(id)).toEqual([[id, 'SERVICE_UNAVAILABLE', 3]]);
+    expect(alerts(null)).toEqual([[null, 'SERVICE_UNAVAILABLE', 3]]);
+    expect(log.mock.calls.filter(([line]) => line === 'SERVICE_UNAVAILABLE')).toHaveLength(8);
+  });
+
+  it.each(['租户', '平台'])('%s较早轮失败迟到，告警只推迟，不会一直漏', async (scope) => {
+    const id = scope === '租户' ? (await tenant()).id : null;
+    const gate = barrier();
+    const ready = barrier();
+    const monitor = real();
+    const source = broken(id);
+    const first = run(source, {
+      ...monitor,
+      async failure(...args) {
+        ready.release();
+        await gate.wait;
+        await monitor.failure(...args);
+      },
+    });
+    const counts = [];
+    try {
+      await ready.wait;
+      await run(source);
+      counts.push(await read(id));
+    } finally {
+      gate.release();
+      await first;
+    }
+    counts.push(await read(id));
+    await run(source);
+    counts.push(await read(id));
+    expect.soft(alerts(id)).toEqual([]);
+    await run(source);
+    counts.push(await read(id));
+    expect.soft(counts).toEqual([1, 1, 2, 3]);
+    expect.soft(events(sequence)).toEqual([1, 2, 3].map((n) => [id, 'SERVICE_UNAVAILABLE', n]));
+    expect(alerts(id)).toEqual([[id, 'SERVICE_UNAVAILABLE', 3]]);
+    expect(log.mock.calls.filter(([line]) => line === 'SERVICE_UNAVAILABLE')).toHaveLength(4);
+  });
+});
+
+it('AC-DEP-jia5a4b DEC-1462 凭据写回失败正常落库不补日志，重领后只补一条错误码', async () => {
+  portalCredentials(true, { kdf: { N: 1024, r: 8, p: 1 } });
+  try {
+    const { w } = await sceneB(db(), 'j5reclaim');
+    const id = w.tenantId;
+    const link = await withTenant(db(), id, async (tx) => {
+      const [row] = rowsOf<{ id: string }>(
+        await tx.execute(sql`SELECT id FROM survey360_links WHERE credential_state='pending' LIMIT 1`),
+      );
+      await tx.execute(sql`UPDATE survey360_links SET revoked=true WHERE id<>${row!.id}::uuid`);
+      return row!.id;
+    });
+    const state = () =>
+      withTenant(
+        db(),
+        id,
+        async (tx) =>
+          rowsOf(
+            await tx.execute(sql`SELECT credential_state, credential_attempts, credential_error
+        FROM survey360_links WHERE id=${link}::uuid`),
+          )[0],
+      );
+    const writeError = new AppError('SERVICE_UNAVAILABLE', `${marker} ${link} fake-credential`);
+    const cleanupError = new AppError('INTERNAL_ERROR', marker);
+    const source = (old: boolean) =>
+      intercept((query, current) => {
+        if (query.includes('SELECT id::text AS id FROM tenants')) return [{ id }];
+        if (current !== id) return;
+        if (old && query.includes('SELECT id, event_type, payload FROM survey360_outbox')) throw writeError;
+        if (!old && query.includes('SELECT scope, key_hash')) throw cleanupError;
+      });
+    const onError = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    log.mockClear();
+    await startCredentialMaintenanceScheduler(source(true), { onError }).stop();
+    expect(await state()).toEqual({
+      credential_state: 'pending',
+      credential_attempts: 1,
+      credential_error: 'WRITE_FAILED',
+    });
+    expect(events(credential)).toEqual([[id, 'SERVICE_UNAVAILABLE', 1]]);
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockClear();
+
+    // 旧事务回滚后再挡住异常返回，不持有数据库连接。新实例过认领期限后签发成功，清理失败先登记。
+    const gate = barrier();
+    const rolledBack = barrier();
+    const delayed = new Proxy(source(true), {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key, target);
+        return async (...args: Parameters<Db['transaction']>) => {
+          try {
+            return await target.transaction(...args);
+          } catch (error) {
+            if (error === writeError) {
+              rolledBack.release();
+              await gate.wait;
+            }
+            throw error;
+          }
+        };
+      },
+    });
+    const at = Date.now();
+    const first = startCredentialMaintenanceScheduler(delayed, { clock: () => new Date(at), onError }).stop();
+    try {
+      await rolledBack.wait;
+      await startCredentialMaintenanceScheduler(source(false), {
+        clock: () => new Date(at + 6 * 60_000),
+        onError,
+      }).stop();
+      expect(events(credential)).toEqual([[id, 'INTERNAL_ERROR', 2]]);
+      expect(log).toHaveBeenCalledTimes(1);
+      log.mockClear();
+    } finally {
+      gate.release();
+      await first;
+    }
+    expect(onError.mock.calls).toEqual([[cleanupError]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(await state()).toEqual({ credential_state: 'issued', credential_attempts: 1, credential_error: null });
+    expect(log.mock.calls).toEqual([['SERVICE_UNAVAILABLE']]);
+    expect(await count(credential, id)).toBe(2);
+  } finally {
+    resetCredentialConfig();
+  }
 });
