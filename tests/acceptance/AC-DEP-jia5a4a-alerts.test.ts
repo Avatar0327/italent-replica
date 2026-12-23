@@ -1,0 +1,273 @@
+import { randomUUID } from 'node:crypto';
+import { createTenant, type Db, type Tx } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as commands from '../../apps/api/src/commands.js';
+import { AppError } from '../../apps/api/src/errors.js';
+import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
+import { startAttachmentCleanupScheduler } from '../../apps/api/src/modules/attachments/cleanup-scheduler.js';
+import { startContractScheduler } from '../../apps/api/src/modules/contracts/scheduler.js';
+import { runESignJobs, startESignScheduler } from '../../apps/api/src/modules/esign/scheduler.js';
+import * as offers from '../../apps/api/src/modules/offer/sync.js';
+import { runOfferSyncSweep, startOfferSyncScheduler } from '../../apps/api/src/modules/offer/sync-scheduler.js';
+import { startOrderCodeScheduler } from '../../apps/api/src/modules/personnel/order-code-scheduler.js';
+import { SUCCESSION_PRODUCERS } from '../../apps/api/src/modules/succession/calc-jobs.js';
+import { registerSuccessionSync } from '../../apps/api/src/modules/succession/ports.js';
+import { startSuccessionScheduler, SUCCESSION_JOBS } from '../../apps/api/src/modules/succession/scheduler.js';
+import * as sync from '../../apps/api/src/modules/succession/sync-consume.js';
+
+// 只替换候选、锁和业务写入。真实 start 首轮、租户循环、回执、监控与计数库，stop 等到上报完成。
+const testDb = useTestDb();
+const sample = randomUUID();
+const fault = new AppError('CONFLICT', sample);
+const item = { id: sample, employeeId: sample, kind: 'activate' };
+const tenant = (id: string) => ({ id, timezone: 'UTC', status: 'active' });
+let a: string;
+let b: string;
+let monitor: ReturnType<typeof createJobFailureMonitor>;
+const onError = vi.fn();
+let logs: string[];
+beforeEach(async () => {
+  const seed = async () =>
+    (
+      await createTenant(
+        testDb().db,
+        { code: randomUUID(), name: '合成租户' },
+        { actorUserId: null, commandId: randomUUID() },
+      )
+    ).id;
+  a = await seed();
+  b = await seed();
+  logs = [];
+  onError.mockReset();
+  vi.stubEnv('JOB_FAILURE_ALERT_THRESHOLD', '3');
+  monitor = createJobFailureMonitor(testDb().db);
+  vi.spyOn(console, 'error').mockImplementation((...args) => void logs.push(args.join(' ')));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  expect(logs.join(' ')).not.toContain(sample);
+});
+const seen = (job: string, level = 'error') =>
+  logs
+    .filter((s) => s.startsWith('{'))
+    .map((s) => JSON.parse(s))
+    .filter((r) => r.job === job && r.level === level && r.event === 'job.failure')
+    .map((r) => [r.tenantId, r.code, r.count]);
+
+function fixture(query: () => unknown, where: () => unknown = () => []) {
+  return {
+    transaction: async (work: (tx: Tx) => Promise<unknown>) => {
+      let setup = 2; // withPlatform / withTenant 的 set_config 和 SET LOCAL ROLE
+      return work({
+        execute: async () => (setup-- > 0 ? [] : query()),
+        select: () => ({ from: () => ({ where }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+      } as unknown as Tx);
+    },
+  } as unknown as Db;
+}
+const sequence =
+  (...pages: unknown[]) =>
+  () =>
+    pages.shift() ?? [];
+const options = () => ({ monitor, onError });
+
+it('A1/A4 合同只清本轮完整租户，截断、后续租户保留计数，失败保留原汇总回调', async () => {
+  const job = 'contracts';
+  const run = (query: () => unknown) => startContractScheduler(fixture(query), options()).stop();
+  await monitor.failure(job, b, fault);
+  // 第一条锁定后申请已丢失，回查无成功记录；第二租户完整空扫成功。
+  await run(sequence([tenant(a), tenant(b)], [item], [item], [], [], [], [], []));
+  expect(onError.mock.calls).toEqual([[new Error('合同任务失败 1 条，请查看失败列表')]]);
+  expect(seen(job)).toEqual([
+    [b, 'CONFLICT', 1],
+    [a, 'NOT_FOUND', 1],
+  ]);
+  await monitor.failure(job, b, fault);
+  await run(sequence([tenant(a), tenant(b)], Array(101).fill(item)));
+  await monitor.failure(job, a, fault);
+  await monitor.failure(job, b, fault);
+  expect(seen(job).slice(-3)).toEqual([
+    [b, 'CONFLICT', 1],
+    [a, 'CONFLICT', 2],
+    [b, 'CONFLICT', 2],
+  ]);
+});
+
+it('A1/A2/A3/A6 电子签两类扫描失败只计一次，保留逐类回调、原返回，成功后重新计数', async () => {
+  const job = 'esign';
+  const scan = () => {
+    let n = 0;
+    return fixture(() => {
+      if (++n === 1) return [tenant(a), tenant(b)];
+      if (n <= 3) throw fault;
+      return [];
+    });
+  };
+  expect(await runESignJobs(scan(), { onError })).toEqual({ expired: 0, reminded: 0, skipped: 0, failed: 2 });
+  const original = onError.mock.calls.map(([err]) => err.message);
+  onError.mockClear();
+  await monitor.failure(job, b, fault);
+  for (let i = 0; i < 4; i++) await startESignScheduler(scan(), options()).stop();
+  expect(onError.mock.calls.map(([err]) => err.message)).toEqual(Array(4).fill(original).flat());
+  expect(seen(job, 'alert')).toEqual([[a, 'CONFLICT', 3]]);
+  await startESignScheduler(fixture(sequence([tenant(a)])), options()).stop();
+  await startESignScheduler(scan(), options()).stop();
+  await monitor.failure(job, b, fault);
+  expect(seen(job).map((r) => r[2])).toEqual([1, 1, 2, 3, 4, 1, 1]);
+});
+
+it('A1/A4/A6 Offer 只报 errors，保留两字段结构；业务失败不告警，空轮和满额不清零', async () => {
+  const job = 'offer.sync';
+  vi.spyOn(offers, 'readOfferSyncSetting').mockResolvedValue({
+    enabled: true,
+    mode: 'on_accept',
+    days: 30,
+    internConversion: true,
+  });
+  const attempt = vi.spyOn(offers, 'syncOfferWhenDue').mockRejectedValue(fault);
+  const db = () => fixture(sequence([tenant(a)], [item]));
+  const errors = [{ offerId: sample, code: 'CONFLICT' }];
+  expect(await runOfferSyncSweep(db())).toEqual({ scanned: 1, synced: [], failed: [], errors });
+  await startOfferSyncScheduler(db(), options()).stop();
+  expect(onError.mock.calls).toEqual([[new Error(`Offer 补同步部分未处理：${JSON.stringify(errors)}`)]]);
+  expect(seen(job)).toEqual([[a, 'CONFLICT', 1]]);
+  await startOfferSyncScheduler(fixture(sequence([tenant(a)])), options()).stop();
+  attempt.mockResolvedValue({ attempted: true, row: { syncStatus: 'success' } as never });
+  vi.spyOn(await import('../../apps/api/src/tenant-init-gate.js'), 'lockTenantInitGateShared').mockResolvedValue();
+  const full = fixture(sequence([tenant(a)], ...Array(25).fill(Array(200).fill(item))));
+  await startOfferSyncScheduler(full, options()).stop();
+  expect(attempt).toHaveBeenCalledTimes(5002);
+  await monitor.failure(job, a, fault);
+  expect(seen(job).at(-1)).toEqual([a, 'CONFLICT', 2]);
+  attempt.mockResolvedValue({ attempted: true, row: { syncStatus: 'failed' } as never });
+  await startOfferSyncScheduler(db(), options()).stop();
+  expect(seen(job)).toHaveLength(2);
+});
+
+it('A1/A5 单号同一时段两实例计一次，回执写失败不另计，原回调仍各两次', async () => {
+  const clock = vi.fn(() => new Date(36000000));
+  vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
+  const run = () => {
+    let first = true;
+    const db = fixture(() => {
+      if (!first) throw fault;
+      first = false;
+      return [tenant(a)];
+    });
+    return startOrderCodeScheduler(db, { ...options(), clock }).stop();
+  };
+  await Promise.all([run(), run()]);
+  expect(clock).toHaveBeenCalledTimes(2);
+  const errors = [{ tenantId: a, state: 'failed', error: 'CONFLICT' }];
+  expect(onError.mock.calls.map(([e]) => e.message).sort()).toEqual(
+    Array(2)
+      .fill(['人员排序失败回执无法保存', `人员排序重算失败：${JSON.stringify(errors)}`])
+      .flat()
+      .sort(),
+  );
+  expect(seen('personnel.order-code')).toEqual([[a, 'CONFLICT', 1]]);
+});
+
+it('A1/A4 附件失败不被清零，500 个候选即使全被锁跳过也不清零', async () => {
+  const job = 'attachments.cleanup';
+  const run = (count: number, fail: boolean) => {
+    let read = 0;
+    const where = () => ({
+      for: () => {
+        if (!fail) return [];
+        if (++read === 1) throw fault;
+        return [{ status: 'registered' }];
+      },
+      [Symbol.iterator]: () => [][Symbol.iterator](),
+    });
+    return startAttachmentCleanupScheduler(
+      fixture(sequence([tenant(a)], Array(count).fill(item)), where),
+      options(),
+    ).stop();
+  };
+  await run(1, true);
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]![0].message).toContain('附件清理失败 1 条');
+  expect(seen(job)).toEqual([[a, 'INTERNAL_ERROR', 1]]);
+  await run(500, false);
+  await monitor.failure(job, a, fault);
+  expect(seen(job).at(-1)).toEqual([a, 'CONFLICT', 2]);
+});
+
+it('A2 整轮抛错归平台，第四次不重复告警，成功清零，原附件回调仍脱敏', async () => {
+  const job = 'attachments.cleanup';
+  const fail = () =>
+    startAttachmentCleanupScheduler(
+      fixture(() => {
+        throw fault;
+      }),
+      options(),
+    ).stop();
+  for (let i = 0; i < 4; i++) await fail();
+  expect(seen(job, 'alert')).toEqual([[null, 'CONFLICT', 3]]);
+  await startAttachmentCleanupScheduler(fixture(sequence([])), options()).stop();
+  await fail();
+  expect(seen(job).map((r) => r[2])).toEqual([1, 2, 3, 4, 1]);
+  expect(onError.mock.calls).toEqual(Array(5).fill([new Error('附件清理运行失败：app_error: 业务校验未通过')]));
+});
+
+it('A1 继任逐 kind 计，租户汇总、整轮抛错均不阻断后续任务，监控抛错也隔离', async () => {
+  const next = vi.fn(async () => {});
+  const jobs = [
+    SUCCESSION_JOBS.find((j) => j.kind === 'exit_sweep')!,
+    {
+      kind: 'org_stats' as const,
+      run: async () => {
+        throw fault;
+      },
+    },
+    { kind: 'org_health' as const, run: next },
+  ];
+  vi.spyOn(
+    SUCCESSION_PRODUCERS.find((p) => p.kind === 'exit_sweep')!,
+    'runTenant',
+  ).mockRejectedValue(fault);
+  const run = () => startSuccessionScheduler(fixture(sequence([tenant(a)])), { ...options(), jobs }).stop();
+  await run();
+  expect(seen('succession.exit_sweep')).toEqual([[a, 'SERVICE_UNAVAILABLE', 1]]);
+  expect(seen('succession.org_stats')).toEqual([[null, 'CONFLICT', 1]]);
+  vi.spyOn(monitor, 'failure').mockRejectedValue(fault);
+  vi.spyOn(monitor, 'success').mockRejectedValue(fault);
+  await run();
+  expect(next).toHaveBeenCalledTimes(2);
+  expect(onError.mock.calls).toEqual([
+    ['org_stats', fault],
+    ['org_stats', fault],
+  ]);
+});
+
+it('A1/A4 继任恢复吞下的批次异常计一次，退避跳过不清零，实际完成才清零', async () => {
+  const job = 'succession.sync_recovery';
+  const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'sync_recovery');
+  const batch = { id: sample, status: 'waiting', autoRetryCount: 0, revision: 1 };
+  const consume = vi.spyOn(sync, 'consumeRun').mockRejectedValue(fault);
+  const save = vi.spyOn(sync, 'save').mockResolvedValue(batch as never);
+  const run = async (retry: boolean) => {
+    const page = sequence([retry ? { ...batch, nextRetryAt: new Date(Date.now() + 600000) } : batch], []);
+    const where = () => Object.assign([tenant(a)], { orderBy: () => ({ limit: page }), for: () => [batch] });
+    const db = fixture(sequence([tenant(a)], []), where);
+    registerSuccessionSync(db, (deps) => ({ ...deps, port: { loadRun: async () => ({}) } }) as never);
+    await startSuccessionScheduler(db, { ...options(), jobs }).stop();
+  };
+  await run(false);
+  await run(true);
+  await run(false);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(seen(job)).toEqual([
+    [a, 'CONFLICT', 1],
+    [a, 'CONFLICT', 2],
+  ]);
+  consume.mockResolvedValueOnce({ status: 'completed' } as never);
+  await run(false);
+  await run(false);
+  expect(seen(job).at(-1)).toEqual([a, 'CONFLICT', 1]);
+  expect(onError).not.toHaveBeenCalled();
+});
