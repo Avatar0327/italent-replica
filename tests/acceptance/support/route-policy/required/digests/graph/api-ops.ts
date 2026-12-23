@@ -5,6 +5,7 @@
 import type { Graph } from '../../../evidence-graph.js';
 
 export const GRAPH: Graph = {
-  'apps/api/src/ops/metrics.ts#opsDbMetricsHandler': ['#opsTokenMatches', '#poolMetrics'],
+  'apps/api/src/ops/metrics.ts#activityMetrics': ['#volumeMetrics'],
+  'apps/api/src/ops/metrics.ts#opsDbMetricsHandler': ['#activityMetrics', '#opsTokenMatches'],
   'apps/api/src/ops/metrics.ts#opsTokenMatches': ['#MIN_TOKEN_LENGTH', '#digest'],
 };

@@ -1,7 +1,12 @@
 import { messages } from '../foundation/forms/messages.js';
 import type { Values } from '../foundation/forms/values.js';
 import type { text } from './messages.js';
-import { ORG_ADJUSTMENT_APPROVAL_STATUS, ORG_ADJUSTMENT_STATUS_FILTERS } from '@italent/domain';
+import {
+  ORG_ADJUSTMENT_APPROVAL_STATUS,
+  ORG_ADJUSTMENT_STATUS_FILTERS,
+  ORG_ITEM_ENTRY_BUTTONS,
+  type OrgItemEntry,
+} from '@italent/domain';
 import type { PageRequest } from '../foundation/client.js';
 
 export const collection = '/api/tenant/org-adjustment/adjustments';
@@ -40,6 +45,7 @@ export interface Detail extends Head {
 export interface OrgItem {
   id: string;
   adjustType?: number;
+  targetOrgId?: string | null;
   name?: string | null;
   code?: string | null;
   shortName?: string | null;
@@ -126,12 +132,12 @@ export const downloadName = (name: string, format: 'png' | 'svg') =>
     '',
   )}.${format}`;
 
-export type Entry = keyof typeof text.createOrg;
-export type OrgEntry = Entry | keyof typeof text.orgAction;
+export type Entry = keyof typeof text.createOrg | 'detail.create';
+export type OrgEntry = OrgItemEntry;
 const refOf = (node: PreviewNode) => (node.orgId ? { orgId: node.orgId } : { itemId: node.itemId });
 export function orgBody(entry: OrgEntry, node: PreviewNode, values: Values) {
-  if (entry === 'editor.change' || entry === 'editor.stop')
-    return { ...values, entry, adjustType: entry === 'editor.change' ? 2 : 3, targetOrgId: node.orgId };
+  const { adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
+  if (adjustType !== 1) return { ...values, entry, adjustType, targetOrgId: node.orgId };
   return { ...values, entry, adjustType: 1, [entry === 'editor.peer' ? 'siblingOf' : 'parent']: refOf(node) };
 }
 /** 上级 / 转移组织在表单里存预览节点 key（= 组织 ID 或本单行 ID），提交时换成引用；PATCH 时清空发 null。 */
@@ -150,7 +156,7 @@ export function itemValues(item: OrgItem): Values {
   return { ...rest, parentKey: parentOrgId ?? parentItemId, transferKey: transferToOrgId ?? transferToItemId };
 }
 /** 路由 5 回执的 items[0] 就是被编辑行：PATCH 时传 itemId 核对，错行按回执无效（结果未知）处理。 */
-export function orgReceipt(raw: unknown, id: string, revision: number | undefined, itemId?: string) {
+export function orgReceipt(raw: unknown, id: string, revision: number | undefined, itemId?: string, entry?: string) {
   const result = raw as { adjustmentId?: string; revision?: number; items?: { id: string }[] } | null;
   if (
     result?.adjustmentId !== id ||
@@ -158,9 +164,10 @@ export function orgReceipt(raw: unknown, id: string, revision: number | undefine
     !Number.isSafeInteger(result.revision) ||
     result.revision !== revision + 1 ||
     !Array.isArray(result?.items) ||
-    typeof result.items[0]?.id !== 'string' ||
-    !result.items[0].id ||
-    (itemId !== undefined && result.items[0].id !== itemId)
+    (entry !== 'rebaseAll' && !result.items.length) ||
+    result.items.some((item) => typeof item?.id !== 'string' || !item.id) ||
+    (itemId !== undefined &&
+      (entry === 'delete' ? !result.items.some((item) => item.id === itemId) : result.items[0]?.id !== itemId))
   )
     throw new Error(messages.invalidReceipt);
   return { id };
