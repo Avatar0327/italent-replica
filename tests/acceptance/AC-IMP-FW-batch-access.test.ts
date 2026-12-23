@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql, withTenant } from '@italent/db';
+import { PERSONNEL_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { AppError } from '../../apps/api/src/errors.js';
+import { EMPLOYEE_OBJECT } from '../../apps/api/src/modules/employment/context.js';
 import { requireImportBatch } from '../../apps/api/src/modules/employment/import-access.js';
 import { ImportKindRegistry } from '../../apps/api/src/modules/employment/import-kind.js';
 import { batchWorld, fakeKind } from './AC-IMP-FW-S27-support.js';
@@ -18,6 +21,7 @@ it.each(['exit', 'onboard', 'assignment', 'tenant'] as const)(
     let audit = false;
     let full = true;
     let deniedAction = '';
+    let deniedScope = '';
     const access = async (
       op: 'rows' | 'overwrites' | 'source-file' | 'error-file' | 'receipt-file' | 'decisions' | 'execute' | 'retry',
       userId = ctx.userId,
@@ -25,8 +29,11 @@ it.each(['exit', 'onboard', 'assignment', 'tenant'] as const)(
       tenantId = ctx.tenantId,
       kinds = ctx.kinds,
     ) => {
-      const authorize = ({ action }: { action: string }) =>
-        action === 'admin.audit_log' ? audit : allowed && action !== deniedAction;
+      const authorize: Authorizer = ({ action, resource }) => {
+        if (action === 'admin.audit_log') return audit;
+        if (action === 'data.scope.all' && resource === deniedScope) return false;
+        return allowed && action !== deniedAction;
+      };
       try {
         return await withTenant(db, tenantId, (tx) =>
           requireImportBatch(tx, { ...ctx, kinds, tenantId, userId, authorize }, batchId, op),
@@ -81,9 +88,14 @@ it.each(['exit', 'onboard', 'assignment', 'tenant'] as const)(
       full = false;
       expect(await access('rows')).toBe(missing);
       expect(await access('overwrites', peer)).toBe(missing);
+      full = true;
+      expect(await access('overwrites', peer)).toBe(kind);
     } else if (kind === 'exit') {
       for (deniedAction of ['object.create', 'object.button', 'data.scope.all'])
         expect(await access('rows')).toBe(missing);
+      deniedAction = '';
+      for (deniedScope of [EMPLOYEE_OBJECT, PERSONNEL_OBJECT]) expect(await access('rows'), deniedScope).toBe(missing);
+      deniedScope = '';
     } else {
       const rejected = new ImportKindRegistry();
       rejected.register(
