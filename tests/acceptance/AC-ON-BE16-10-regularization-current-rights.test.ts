@@ -598,9 +598,12 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
 
   // 第 9、10 轮审查 P2-2：两条未获披露授权的拒绝（无原单＋员工越范围 / 命中不可读原单）同一起点计时、同一边界回应
   // （DEC-1123）。(a) 另一连接对 approval_instances 持 ACCESS EXCLUSIVE 锁到请求返回；(b) 持锁 150ms 即放，复核语句慢
-  // 而不触任何单条上限。两侧各采样 3 次取中位数，差须 < 50ms：第 10 轮实现差约 185ms（a）、逾 100ms（b），对齐后只剩
-  // 计时抖动（数毫秒），50ms 远低于前者、远高于后者。另加无阻塞样本（第 12 轮审查 P3）。响应与审计同形、零业务写入（只真 PG）
-  it.skipIf(testDbMode() !== 'pg')('实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入', async () => {
+  // 而不触任何单条上限。两侧各采样 5 次取中位数，差须 < 50ms（超线时该档两侧各补 4 次、按 9 次中位数同线再判一次，只补一次，
+  // DEC-1439）：第 10 轮实现差约 185ms（a）、逾 100ms（b），对齐后只剩计时抖动（数毫秒）与零星离群，50ms 远低于前者、远高于
+  // 后者。另加无阻塞样本（第 12 轮审查 P3）。响应与审计同形、零业务写入（只真 PG）
+  const locked = '实例表持锁或复核慢时两种拒绝耗时不可区分：同形 404、审计同形、零写入';
+  // 5 次一轮约 32s，补样每档再加约 9s：只放宽本用例时限，不动全局 testTimeout（DEC-1439）
+  it.skipIf(testDbMode() !== 'pg')(locked, { timeout: 90_000 }, async () => {
     // 两套同法建的夹具、租户隔离（F-644 ①）：无原单夹具从不提交转正申请，命中夹具先提交一张在审原单；两侧交错采样
     const make = async (name: 'bare' | 'hidden') => {
       const w = await world(`locked-${name}`);
@@ -753,7 +756,7 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     };
     const timed = async (side: Run, holdMs?: number, tries = 4): Promise<number> =>
       (await timedOnce(side, holdMs)) ?? (tries > 1 ? timed(side, holdMs, tries - 1) : expect.fail('快读样本连续偏晚'));
-    const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[1]!;
+    const median = (runs: number[]) => [...runs].sort((x, y) => x - y)[runs.length >> 1]!; // 奇数个样本的中位数
     const [bare, hidden] = sides as [Run, Run];
     await hidden.apply();
     // 两套夹具业务状态隔离：无原单一侧整个租户没有审批实例，命中一侧有那张在审原单（F-644 ①）
@@ -771,21 +774,32 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       Run['name'],
       Record<(typeof modes)[number][0], number[]>
     >;
-    // 每个模式每侧 3 次，两侧先后轮换、逐对交错（先手按 (i + 档位序号) % 2 轮换，9 对中 bare 先手 5 次、hidden 先手 4 次）：
+    // 每个模式每侧 5 次，两侧先后轮换、逐对交错（先手按 (i + 档位序号) % 2 轮换，15 对中 bare 先手 8 次、hidden 先手 7 次）：
     // 无原单样本与命中样本处在同一时段，不再全排在命中提交之前
-    for (const [m, [mode, holdMs]] of modes.entries())
-      for (let i = 0; i < 3; i++)
+    const sample = async (m: number, from: number, to: number) => {
+      const [mode, holdMs] = modes[m]!;
+      for (let i = from; i < to; i++)
         for (const side of (i + m) % 2 ? [hidden, bare] : [bare, hidden])
           runs[side.name][mode].push(await timed(side, holdMs));
-    const report = JSON.stringify({ ...runs, stalls });
+    };
+    for (const m of modes.keys()) await sample(m, 0, 5);
+    // 差值超线的档位两侧再交错补 4 次、按 9 次中位数用同一 50ms 再判；只补一次，补完仍超线照常失败（DEC-1439）。
+    // 门槛与统计量不变：系统性差异每个样本都抬高，补样后照旧超线；零星离群（#1001 两侧都有）被正常样本稀释
+    const gapOf = (mode: (typeof modes)[number][0]) => Math.abs(median(runs.hidden[mode]) - median(runs.bare[mode]));
+    const resampled: string[] = []; // 触发补样的档位与补样前的 5 次中位数差，写进报告
+    for (const [m, [mode]] of modes.entries())
+      if (gapOf(mode) >= 50) {
+        resampled.push(`${mode}:${gapOf(mode)}`);
+        await sample(m, 5, 9);
+      }
+    const report = JSON.stringify({ ...runs, stalls, resampled });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
-    for (const [mode] of modes)
-      expect(Math.abs(median(runs.hidden[mode]) - median(runs.bare[mode])), report).toBeLessThan(50);
+    for (const [mode] of modes) expect(gapOf(mode), report).toBeLessThan(50);
     await Promise.all(sides.map((side) => side.sameShape()));
     // 两套夹具各有自己的响应体记录：两侧各次拒绝响应（含作废重采产生的）再逐条与无原单侧首个响应深度比较（F-644 r1 P2-1，DEC-1141）
     const everyBody = [...bare.bodies, ...hidden.bodies];
-    expect(bare.bodies.length, '无原单侧有响应体').toBeGreaterThanOrEqual(9);
-    expect(hidden.bodies.length, '命中侧有响应体').toBeGreaterThanOrEqual(9);
+    expect(bare.bodies.length, '无原单侧有响应体').toBeGreaterThanOrEqual(15);
+    expect(hidden.bodies.length, '命中侧有响应体').toBeGreaterThanOrEqual(15);
     expect(everyBody, '两侧拒绝响应体逐条同形').toEqual(everyBody.map(() => bare.bodies[0]));
     expect([await bare.w.counts(), await hidden.w.counts()]).toEqual(before);
     // 审计路径逐请求核对（F-644 ②）：每条采样按命令键恰有一条审计，路径含本侧任务与本侧办理人，再只把路径里的任务段归一化后
@@ -807,8 +821,8 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     expect(audits).toEqual(audits.map(() => audits[0]));
     expect(audits[0]).toMatchObject({ outcome: 'business_failed', error_code: 'NOT_FOUND', http_status: 404 });
     // 第 11 轮审查 P2-3：办理人经审计接口按命令键读两侧失败审计。对外的审计时间取对齐后的时刻：与各自响应时刻之差两侧
-    // 同口径（中位数差 < 同一 50ms，第 11 轮实现约 510ms / 140ms）。每个模式每侧取最先三条观测（含作废重采的）硬比，
-    // 不按样本是否被采纳筛选（F-644 ⑥）
+    // 同口径（中位数差 < 同一 50ms，第 11 轮实现约 510ms / 140ms）。每个模式每侧取最先五条观测（含作废重采的）硬比，
+    // 不按样本是否被采纳筛选（F-644 ⑥）；补样在前五次之后才发生，其观测不进这一项（DEC-1439）
     const lags: Record<string, number[]> = {};
     for (const { side, holdMs, commandId, answeredAt } of observed) {
       const items = await side.ahead(commandId);
@@ -817,9 +831,9 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     }
     console.info(`F-617c 审计时间减响应时刻（毫秒）${JSON.stringify(lags)}`);
     for (const [, holdMs] of modes) {
-      const first = (name: Run['name']) => lags[`${name}/${holdMs}`]!.slice(0, 3);
-      expect(first('hidden'), JSON.stringify(lags)).toHaveLength(3);
-      expect(first('bare'), JSON.stringify(lags)).toHaveLength(3);
+      const first = (name: Run['name']) => lags[`${name}/${holdMs}`]!.slice(0, 5);
+      expect(first('hidden'), JSON.stringify(lags)).toHaveLength(5);
+      expect(first('bare'), JSON.stringify(lags)).toHaveLength(5);
       const gap = Math.abs(median(first('hidden')) - median(first('bare')));
       expect(gap, JSON.stringify(lags)).toBeLessThan(50);
     }

@@ -25,6 +25,8 @@ export const text = {
   updateDescendantLevels: '是否更新下级层级',
   addEmployment: '是否新增任职',
   employmentRequired: '改名或调整上级时，须选择是否新增任职',
+  refGone: '原选择已失效，请重新选择或清空',
+  refGoneOption: '（已失效）',
   title: '一体化组织调整审批',
   application: '组织调整申请',
   edit: '修改申请',
