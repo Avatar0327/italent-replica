@@ -13,6 +13,10 @@ export const labels = {
 } as const;
 
 export const text = {
+  listView: '明细调整（组织）',
+  previewView: '预览',
+  adjustType: '调整类型',
+  target: '目标组织',
   parent: '上级组织',
   createOrg: { 'editor.sub': '新建下级组织', 'editor.peer': '新建同级组织', 'editor.create': '新建组织' },
   orgAction: { 'editor.change': '变更组织', 'editor.stop': '停用组织' },

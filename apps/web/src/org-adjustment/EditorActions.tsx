@@ -9,7 +9,7 @@ import { flat, yesNo } from './ChangeActions.js';
 import { choices, dateField, useCreateAccess, type Props } from './CreateActions.js';
 import { useAdjustmentAccess } from './commands.js';
 import { text } from './messages.js';
-import { detailPath, display, itemBody, orgBody, type PreviewNode } from './model.js';
+import { detailPath, display, itemBody, orgBody, type OrgItem, type PreviewNode } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
 const entry = 'editor.drag';
@@ -81,13 +81,13 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
   return { drag, modal };
 }
 
-export function EditorActions({ row, roots, selected, refresh, preview }: Props) {
+export function EditorActions({ row, roots, selected, refresh, preview, item }: Props & { item?: OrgItem }) {
   const { edit, field } = useAdjustmentAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, field('effectiveDate').visible);
   const [removing, remove] = useState<string>();
-  const node = flat(roots).find((n) => n.key === selected);
-  const id = node?.itemId;
+  const node = item ? undefined : flat(roots).find((n) => n.key === selected);
+  const id = item?.id ?? node?.itemId;
   const disabled = form.locked || preview.loading;
   function run(action: 'delete' | 'rebase' | 'rebaseAll', itemId?: string) {
     const previous = form.peek()?.context;
@@ -115,7 +115,7 @@ export function EditorActions({ row, roots, selected, refresh, preview }: Props)
                 run('delete', id);
               }}
             >
-              {display(node.name)}
+              {display(item ? (item.targetOrgName ?? item.name) : node?.name)}
             </Modal>
           </>
         )}
@@ -124,15 +124,17 @@ export function EditorActions({ row, roots, selected, refresh, preview }: Props)
             {text.rebase}
           </Button>
         )}
-        <Button disabled={disabled} onClick={() => run('rebaseAll')}>
-          {text.rebaseAll}
-        </Button>
+        {!item && (
+          <Button disabled={disabled} onClick={() => run('rebaseAll')}>
+            {text.rebaseAll}
+          </Button>
+        )}
       </Space>
-      {notice && ['delete', 'rebase', 'rebaseAll'].includes(String(form.state?.context?.entry)) && (
+      {!item && notice && ['delete', 'rebase', 'rebaseAll'].includes(String(form.state?.context?.entry)) && (
         <Alert type="error" message={notice} />
       )}
       {/* 写入后旧校验结果失效，迟到的校验响应也不能覆盖新版本。 */}
-      <Check key={form.state?.command?.id} id={row.id} disabled={disabled} preview={preview} />
+      {!item && <Check key={form.state?.command?.id} id={row.id} disabled={disabled} preview={preview} />}
     </>
   );
 }

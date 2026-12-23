@@ -21,13 +21,13 @@ const organizationColumns = [
   [text.batch, 'batchTransfer'],
   [text.transferTo, 'transferToOrgName'],
 ] as const;
-const allColumns = organizationColumns.map(([title, dataIndex]) => ({
+export const allColumns = organizationColumns.map(([title, dataIndex]) => ({
   title,
   dataIndex,
   render: (value: string | boolean | null | undefined) =>
     typeof value === 'boolean' ? (value ? text.yes : text.no) : display(value),
 }));
-const outcomes: TableColumnsType<OrgItem> = [
+export const outcomes: TableColumnsType<OrgItem> = [
   { title: text.staged, dataIndex: 'stagedLabel', render: display },
   { title: text.result, dataIndex: 'executionResultLabel', render: display },
   { title: text.reason, render: (_, row) => display(row.executionMessage ?? row.executionReason) },

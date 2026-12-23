@@ -1,6 +1,6 @@
 import { ORG_ADJUSTMENT_DETAIL_OBJECT_CODE } from '@italent/domain';
 import { App, Button, Form, Input, InputNumber, Radio, Space, type RadioChangeEvent } from 'antd';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { rejectionMessage } from '../foundation/client.js';
@@ -10,7 +10,11 @@ import { display, itemBody, itemValues, orgBody, type OrgItem, type PreviewNode 
 import { useOrgCreate } from './org-create.js';
 
 type Kind = 1 | 2 | 3;
-type Mode = { entry: 'editor.change' | 'editor.stop'; item?: undefined } | { entry: 'edit'; item: OrgItem };
+const editorEntries = ['editor.change', 'editor.stop'] as const;
+const listEntries = ['detail.change', 'detail.stop'] as const;
+type Action = (typeof editorEntries | typeof listEntries)[number];
+const actionLabel = (entry: Action) => text.orgAction[entry.endsWith('.stop') ? 'editor.stop' : 'editor.change'];
+type Mode = { entry: Action; item?: undefined } | { entry: 'edit'; item: OrgItem };
 // 预览节点的标记即本单该行的调整类型，决定“编辑明细”可改的字段（item-validation ALLOWED）。
 const KIND = { added: 1, changed: 2, deactivated: 3 } as const;
 export const yesNo = [true, false].map((value) => ({ value, label: value ? text.yes : text.no }));
@@ -70,34 +74,43 @@ function Employment(props: { value?: boolean; onChange?(event: RadioChangeEvent)
 }
 
 type Props = Omit<CreateProps, 'hideStatus'> & { onOpen(open: boolean): void };
-/** 编辑器变更 / 停用既有组织（路由 4），以及改本单已有明细（路由 5），与新建共用同一命令槽。 */
-export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }: Props) {
-  const { message } = App.useApp();
-  const { field, allowed, write, dateVisible } = useCreateAccess();
-  const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
-  const { form, save, readItem, notice } = useOrgCreate(row, refresh, preview, dateVisible);
-  const [mode, setMode] = useState<Mode>();
-  const node = flat(roots).find((n) => n.key === selected);
-  const latest = useRef(node);
-  latest.current = node;
-  // 上级与转移组织的候选不含本组织整支（停用连带整支，改上级不能成环）。
+function useTarget({ roots, selected, list }: Props, item: OrgItem | undefined, field: Access) {
+  const [target, select] = useState<string>();
+  // 暂存明细不叠加到预览，仍须从可选目标里排除。
+  const used = new Set(list?.map((i) => i.targetOrgId));
+  const nodes = flat(roots);
+  const targets = nodes.filter((n) => n.orgId && !n.itemId && !used.has(n.orgId));
+  const node =
+    list && item
+      ? nodes.find((n) => n.itemId === item.id || (n.orgId === item.targetOrgId && !!n.orgId))
+      : nodes.find((n) => n.key === (list ? target : selected));
   const branch = new Set(node ? flat([node]).map((n) => n.key) : []);
   const options = choices(roots).filter((n) => !branch.has(n.key));
-  const fresh = !!node?.orgId && !node.itemId;
-  const editKind = node?.itemId && node.mark ? KIND[node.mark] : undefined;
-  // 与路由 5 同口径：主对象 update + 明细对象按钮 + 组织对象按行类型 create / update。
-  const canEdit = (kind = 2) => detail.can('EditOrgApprovalDetail', 'list_row') && write(kind === 1);
-  const permitted = mode?.item ? !!editKind && canEdit(editKind) : !!mode && fresh && allowed(mode.entry);
-  const kind = mode?.item ? (editKind ?? 2) : mode?.entry === 'editor.stop' ? 3 : 2;
-  // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
-  const base = mode?.item && { ...itemValues(mode.item), ...form.state?.baseline };
-  const fields = [...itemFields(kind, options, field, base), ...dateField(form, dateVisible)];
-  const open = (next?: Mode) => {
-    form.clear();
-    setMode(next);
-    onOpen(!!next);
-  };
-  async function edit(itemId: string) {
+  const fresh = list ? targets.length > 0 : !!node?.orgId && !node.itemId;
+  const type = list?.find((i) => i.id === item?.id)?.adjustType;
+  const listKind = type === 1 || type === 2 || type === 3 ? type : undefined;
+  const previewKind = node?.itemId && node.mark ? KIND[node.mark] : undefined;
+  const editKind = list ? listKind : previewKind;
+  const picker = refField('targetOrgId', text.target, targets, field('targetOrgId'), true, undefined, (event) =>
+    select(event.target.value),
+  );
+  return { node, options, fresh, editKind, picker, select };
+}
+
+function useItemReader(
+  node: PreviewNode | undefined,
+  readItem: ReturnType<typeof useOrgCreate>['readItem'],
+  open: (mode: Mode) => void,
+) {
+  const { message } = App.useApp();
+  const latest = useRef(node);
+  useLayoutEffect(() => {
+    latest.current = node;
+    return () => {
+      latest.current = undefined;
+    };
+  }, [node]);
+  return async function edit(itemId: string) {
     try {
       const item = await readItem(itemId);
       // 读取期间已改选别的节点时丢弃过期响应（成功与失败都丢弃），弹窗标题与提交目标始终是同一节点。
@@ -105,28 +118,62 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
     } catch (error) {
       if (latest.current?.itemId === itemId) void message.error(rejectionMessage(error));
     }
-  }
+  };
+}
+
+/** 编辑器变更 / 停用既有组织（路由 4），以及改本单已有明细（路由 5），与新建共用同一命令槽。 */
+export function useChangeActions(props: Props) {
+  const { row, refresh, preview, onOpen, list } = props;
+  const { field, allowed, write, dateVisible } = useCreateAccess();
+  const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
+  const { form, save, readItem, notice } = useOrgCreate(row, refresh, preview, dateVisible);
+  const [mode, setMode] = useState<Mode>();
+  const { node, options, fresh, editKind, picker, select } = useTarget(props, mode?.item, field);
+  // 与路由 5 同口径：主对象 update + 明细对象按钮 + 组织对象按行类型 create / update。
+  const canEdit = (kind = 2) => detail.can('EditOrgApprovalDetail', 'list_row') && write(kind === 1);
+  const permitted = mode?.item ? !!editKind && canEdit(editKind) : !!mode && fresh && allowed(mode.entry);
+  const newKind = mode?.entry.endsWith('.stop') ? 3 : 2;
+  const kind = mode?.item ? (editKind ?? 2) : newKind;
+  // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
+  const base = mode?.item && { ...itemValues(mode.item), ...form.state?.baseline };
+  const fields = [...itemFields(kind, options, field, base), ...dateField(form, dateVisible)];
+  if (list && !mode?.item) fields.unshift(picker);
+  const open = (next?: Mode) => {
+    select(undefined);
+    form.clear();
+    setMode(next);
+    onOpen(!!next);
+  };
+  const edit = useItemReader(node, readItem, open);
   async function submit(values: Record<string, unknown>) {
-    if (!node || !mode || !permitted) throw new Error(text.orgError);
+    if (!mode || !permitted || (!mode.item && (!node || (list && values.targetOrgId !== node.key))))
+      throw new Error(text.orgError);
     const { entry, item } = mode;
     const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
     const all = { ...base, ...values };
     if ('addEmployment' in values && !linked((key) => all[key])) values.addEmployment = null;
     const body = (sent: Record<string, unknown>) =>
-      entry === 'edit' ? itemBody(sent, options, true) : orgBody(entry, node, itemBody(sent, options, false));
+      entry === 'edit' ? itemBody(sent, options, true) : orgBody(entry, node!, itemBody(sent, options, false));
     await save({ entry, itemId: item?.id, baseline: item && itemValues(item), body }, values, editable);
   }
-  return (
+  const editButton = (item: OrgItem) =>
+    item.adjustType &&
+    canEdit(item.adjustType) && (
+      <Button disabled={form.locked || preview.loading} onClick={() => open({ entry: 'edit', item })}>
+        {text.editItem}
+      </Button>
+    );
+  const buttons = (
     <Space wrap>
-      {(['editor.change', 'editor.stop'] as const).map(
+      {(list ? listEntries : editorEntries).map(
         (entry) =>
           allowed(entry) && (
             <Button key={entry} disabled={form.locked || !fresh} onClick={() => open({ entry })}>
-              {text.orgAction[entry]}
+              {actionLabel(entry)}
             </Button>
           ),
       )}
-      {canEdit(editKind) && (
+      {!list && canEdit(editKind) && (
         <Button disabled={form.locked || !editKind} onClick={() => void edit(node!.itemId!)}>
           {text.editItem}
         </Button>
@@ -136,8 +183,8 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
           open
           mode="modal"
           recordKey={row.id}
-          title={mode.item ? text.editItem : text.orgAction[mode.entry]}
-          titleExtra={display(node?.name)}
+          title={mode.item ? text.editItem : actionLabel(mode.entry)}
+          titleExtra={list ? (mode.item?.targetOrgName ?? mode.item?.name) : display(node?.name)}
           groups={[{ title: '', fields }]}
           initialValues={mode.item && itemValues(mode.item)}
           notice={notice}
@@ -148,4 +195,9 @@ export function ChangeActions({ row, roots, selected, refresh, preview, onOpen }
       )}
     </Space>
   );
+  return { buttons, editButton };
+}
+
+export function ChangeActions(props: Props) {
+  return useChangeActions(props).buttons;
 }
