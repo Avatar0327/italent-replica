@@ -348,5 +348,5 @@ const partTimeRoute = (fields: FieldsFrom) =>
 export const ORG_ADJUSTMENT_PART_TIME_POLICIES = defineTable('org-adjustment', {
   [`POST ${PART_TIMES}`]: partTimeRoute('body'),
   [`PATCH ${PART_TIMES}/:itemId`]: partTimeRoute('body'),
-  [`DELETE ${PART_TIMES}/:itemId`]: partTimeRoute({ guard: 'orgAdjustment.item' }),
+  [`DELETE ${PART_TIMES}/:itemId`]: partTimeRoute({ guard: 'orgAdjustment.partTimeItem' }),
 });

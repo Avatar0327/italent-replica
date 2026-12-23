@@ -10,12 +10,19 @@ import type { TenantEnv } from '../../tenant-context.js';
 import { EMPLOYMENT_OBJECT, requireEmployeeInScope, requireScopedEmploymentObject } from '../employment/context.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { parseBody, revision, uuidParam } from '../job/context.js';
-import { getModuleViewableFields, resolveModuleScopeInTransaction } from '../permission/module-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFields,
+  resolveModuleScopeInTransaction,
+} from '../permission/module-access.js';
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
 import { button, objectContext } from '../permission/module-route-access.js';
+import { requireObjectWrite } from '../permission/object-write.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
 import { canSee } from './disclosure.js';
 import { hiddenEnvelopeIds, ROW_NOT_FOUND } from './hidden-rows.js';
+import { loadItems } from './items-store.js';
+import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime } from './part-time-access.js';
 import {
   applyPartTimeItem,
@@ -27,12 +34,13 @@ import {
   type PartTimeItem,
   type PartTimeRowChange,
 } from './part-time-items.js';
+import { loadPositions } from './position-items.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
 const BASE = '/api/tenant/org-adjustment/adjustments/:id/part-time-items';
 type Operation = PartTimeApplied['operation'];
-type Receipt = { adjustmentId: string; revision: number; change: PartTimeRowChange };
+type Receipt = { adjustmentId: string; revision: number; change: PartTimeRowChange; basis: JudgedBasis };
 
 export function registerPartTimeRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.post(BASE, (c) => partTimeCommand(c, deps, 'add'));
@@ -62,7 +70,8 @@ async function requireVisibleDenial(
   await requireEmployeeInScope(tx, emp, employeeId);
   if (partTimeRecordId) {
     const source = await readPartTimeSource(tx, ctx.tenantId, employeeId, partTimeRecordId, view.effectiveDate);
-    if (!source) throw missing();
+    // 同 authorizeSide：仅新侧要求在生效日仍可选，删除旧行不受影响。
+    if (!source || (change.after && !source.base)) throw missing();
     await requirePartTimeRecordScope(tx, emp, source, source.departmentId);
   }
   for (const side of [change.before, change.after]) {
@@ -78,10 +87,17 @@ async function checkAccess(
   view: AdjustmentView,
   change: PartTimeRowChange,
 ) {
-  const refs = [change.before, change.after].flatMap((row) => (row ? [row.departmentItemId, row.positionItemId] : []));
-  if (refs.some(Boolean)) {
+  const sides = [change.before, change.after].filter((row) => row !== null);
+  const departments = sides.map((row) => row.departmentItemId).filter((id) => id !== null);
+  const positions = sides.map((row) => row.positionItemId).filter((id) => id !== null);
+  if (departments.length || positions.length) {
+    // 已删除的引用不在隐藏集合里，必须按类型确认仍属于本单。
     const hidden = await hiddenEnvelopeIds(tx, deps, ctx, view.id);
-    if (refs.some((ref) => ref && hidden.has(ref))) throw missing();
+    const orgRows = departments.length ? await loadItems(tx, ctx.tenantId, view.id) : [];
+    const positionRows = positions.length ? await loadPositions(tx, ctx.tenantId, view.id) : [];
+    if (departments.some((id) => hidden.has(id) || !orgRows.some((row) => row.id === id && row.adjustType === 1)))
+      throw missing();
+    if (positions.some((id) => hidden.has(id) || !positionRows.some((row) => row.id === id))) throw missing();
   }
   try {
     await authorizePartTime(tx, deps, ctx, view, change).catch(async (error: unknown) => {
@@ -104,9 +120,9 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
 
   // 单头锁覆盖台账判定与写入。缺行须放行到台账，成功删除后同键重放仍能按旧回执复核。
   let view: AdjustmentView;
-  let row: PartTimeItem | undefined;
   const requireTarget = async (tx: Tx) => {
     if (!itemId) return;
+    const row = (await loadPartTimes(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
     if (!row) throw missing();
     await checkAccess(tx, deps, ctx, view, { before: row, after: operation === 'delete' ? null : row });
   };
@@ -123,12 +139,17 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
           orgIds: [],
           button: [OBJECT, ...HEAD_BUTTONS.update],
         });
-        if (itemId) row = (await loadPartTimes(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
       },
       conflicted: requireTarget,
       replayed: async (tx, receipt) => {
-        if (row) await requireTarget(tx);
-        await checkAccess(tx, deps, ctx, view, (receipt.body as Receipt).change);
+        const { change, basis } = receipt.body as Receipt;
+        await checkAccess(tx, deps, ctx, view, change);
+        // DEC-1204：归一化会抹去草稿差异。部门已按组织范围复核，不能再按申请单对象判部门锚点。
+        const authorize = authorizeInTransaction(deps.authorize, tx);
+        for (const { objectCode, operation, fields } of basis.writes) {
+          const payload = Object.fromEntries(fields.map((field) => [field, null]));
+          await requireObjectWrite(authorize, ctx, { objectCode, operation, payload });
+        }
       },
     },
     execute: async (tx, commandId) => {
