@@ -83,6 +83,9 @@ let status: number;
 let writes: unknown[][];
 let reads: string[];
 let command: string | null;
+let beforeWrite: (() => Promise<void>) | undefined;
+let beforeHead: (() => Promise<void>) | undefined;
+let cascaded: boolean;
 let holdList: (() => Promise<void>) | undefined;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -93,12 +96,23 @@ beforeEach(() => {
   status = 200;
   writes = [];
   reads = [];
+  beforeWrite = beforeHead = undefined;
+  cascaded = false;
   holdList = undefined;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
       const headers = new Headers(init.headers);
       command = headers.get('idempotency-key');
       writes.push([url, init.method, headers.get('if-match'), JSON.parse(String(init.body))]);
+      await beforeWrite?.();
+      if (cascaded) {
+        const error = {
+          code: 'CONFLICT',
+          message: '连带停用的明细随发起行，不能单独修改或删除',
+          details: { reason: 'ORG_ADJUSTMENT_ITEM_CASCADED' },
+        };
+        return Response.json({ error }, { status: 409 });
+      }
       if (!status) throw new TypeError('offline');
       if (status === 409) revision++;
       if (status >= 400) {
@@ -118,6 +132,7 @@ beforeEach(() => {
         businessId: null,
         httpStatus: 200,
       });
+    if (url === detail) await beforeHead?.();
     if (url === detail)
       return Response.json({
         id: 'list',
@@ -420,4 +435,112 @@ it('预览编辑读取迟到，不得遮住从列表带回的未知命令', asyn
   await click('查询结果');
   expect(writes).toHaveLength(1);
   expect(visible).toBe(true);
+});
+
+function deferResponse() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  return { wait: () => pending, finish: () => act(async () => release()) };
+}
+const countReads = (path: string) => reads.filter((url) => url === detail + path).length;
+
+it.each(['列表', '预览'])('返工 1a 从%s发起刷新，切到列表后才发生版本冲突，重读当前列表', async (origin) => {
+  await open();
+  const gate = deferResponse();
+  beforeWrite = gate.wait;
+  status = 409;
+  if (origin === '预览') {
+    await click('预览');
+    await click('整单刷新基线');
+  } else {
+    await click('单行刷新基线', row('draft'));
+    await click('预览');
+  }
+  expect(writes).toHaveLength(1);
+  expect(countReads('/items/org')).toBe(1);
+  await click(list);
+  expect(row('draft').textContent).toContain('D1');
+  const before = countReads('/items/org');
+  await gate.finish();
+  expect(document.body.textContent).toContain('明细拒绝409');
+  await click('已核对差异，继续编辑');
+  expect(countReads('/items/org')).toBe(before + 1);
+  expect(row('draft').textContent).toContain('D2');
+  expect(countReads('/preview')).toBe(2);
+  await click('预览');
+  expect(document.querySelector('.ant-tree')?.textContent).toContain('组织甲2');
+  expect(writes).toHaveLength(1);
+});
+
+it('返工 1a 冲突落在预览时不读列表，再切回不显示上次的旧值', async () => {
+  await open();
+  const gate = deferResponse();
+  beforeWrite = gate.wait;
+  status = 409;
+  await click('单行刷新基线', row('draft'));
+  await click('预览');
+  await gate.finish();
+  expect(countReads('/items/org')).toBe(1);
+  expect(document.body.textContent).toContain('明细拒绝409');
+  await click('已核对差异，继续编辑');
+  const pending = deferResponse();
+  holdList = pending.wait;
+  await click(list);
+  const stale = row('draft')?.textContent;
+  await pending.finish();
+  expect(stale).toBeUndefined();
+  expect(row('draft').textContent).toContain('D2');
+});
+
+it('返工 1b 列表与预览先完成，等待申请单重读完成才显示冲突提示及核对入口', async () => {
+  await open();
+  const gate = deferResponse();
+  beforeHead = gate.wait;
+  status = 409;
+  await click('单行刷新基线', row('changed'));
+  const during = document.body.textContent;
+  const canReload = !!button('重读最新版本');
+  expect(countReads('')).toBe(2);
+  expect(countReads('/preview')).toBe(2);
+  expect(row('draft').textContent).toContain('D2');
+  await gate.finish();
+  expect(document.body.textContent).toContain('明细拒绝409');
+  await click('已核对差异，继续编辑');
+  expect(during).not.toContain('明细拒绝409');
+  expect(during).not.toContain('版本冲突');
+  expect(canReload).toBe(false);
+});
+
+it.each(['申请单', '列表'])('返工 1b %s重读失败仍可手动重读和核对，不重发写命令', async (source) => {
+  await open();
+  const fail = async () => {
+    throw new TypeError('offline');
+  };
+  if (source === '申请单') beforeHead = fail;
+  else holdList = fail;
+  status = 409;
+  await click('单行刷新基线', row('draft'));
+  expect(document.body.textContent).toContain('读取失败，输入已保留，请重新读取。');
+  expect(button('已核对差异，继续编辑')?.disabled).not.toBe(false);
+  beforeHead = holdList = undefined;
+  await click('重读最新版本');
+  expect(document.body.textContent).toContain('明细拒绝409');
+  expect(row('draft').textContent).toContain('D2');
+  await click('已核对差异，继续编辑');
+  expect(writes).toHaveLength(1);
+});
+
+it('返工 2 连带行保存收到 409 CONFLICT / ORG_ADJUSTMENT_ITEM_CASCADED，原文可见且非结果未知', async () => {
+  await open();
+  cascaded = true;
+  await click('编辑明细', row('child'));
+  await change('转移至', 'b');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/child', 'PATCH', '1', { transferTo: { orgId: 'b' } }]]);
+  expect(document.body.textContent).toContain('连带停用的明细随发起行，不能单独修改或删除');
+  expect(document.body.textContent).not.toContain('结果待确认');
+  expect(button('查询结果')).toBeUndefined();
+  expect(button('重读最新版本')).toBeUndefined();
+  expect(button('保存')?.disabled).toBe(false);
+  await click('取消');
 });
