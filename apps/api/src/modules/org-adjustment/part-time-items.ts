@@ -10,9 +10,14 @@ import { recordAudit } from '../../audit/record.js';
 import type { CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import { auditActor } from '../../system-actor.js';
-import { PART_TIME_END, PART_TIME_START, partTimeFrom, partTimeNotFound } from '../employment/part-time/read.js';
+import {
+  PART_TIME_DEPARTMENT,
+  PART_TIME_END,
+  PART_TIME_START,
+  partTimeFrom,
+  partTimeNotFound,
+} from '../employment/part-time/read.js';
 import { partTimeCurrentSql } from '../employment/part-time/span-sql.js';
-import { readPartTimeRecords } from '../employment/part-time/store.js';
 import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
 import { hiddenEnvelopeIds, ROW_NOT_FOUND } from './hidden-rows.js';
@@ -80,7 +85,7 @@ function withEndDate(row: PartTimeItem, effectiveDate: string, base: PartTimeBas
     if (row.endDate !== null && row.endDate < effectiveDate) throw invalid('endDate', '结束日期不能早于生效日期');
     return row;
   }
-  // 结束 / 转移行须先经 partTimeBaseline 取得原兼职；缺了按原兼职不可用处理，不建无基线的行（库 CHECK 也不允许）
+  // 结束 / 转移行须先取得原兼职基线；缺了按原兼职不可用处理，不建无基线的行（库 CHECK 也不允许）
   if (!base) throw partTimeNotFound();
   const cutoff = addDays(effectiveDate, -1);
   const endDate = row.endDate ?? cutoff;
@@ -102,7 +107,7 @@ export function partTimePatchOf(
   return withEndDate(next, effectiveDate, base);
 }
 
-/** 只合并不校验：授权要先于读基线与行内容校验（1c），按合并后的新值判。 */
+/** 只合并不校验：授权要先于使用基线与行内容校验（1c），按合并后的新值判。 */
 export function mergePartTime(row: PartTimeItem, patch: PartTimePatch): PartTimeItem {
   const touched = (...keys: (keyof PartTimePatch)[]) => keys.some((key) => patch[key] !== undefined);
   return {
@@ -117,7 +122,7 @@ export function mergePartTime(row: PartTimeItem, patch: PartTimePatch): PartTime
   };
 }
 
-/** 新行：§5.3 上限 500（超限 413，`count` = 写入后的条数）；结束 / 转移行的基线由调用方先经 partTimeBaseline 取得。 */
+/** 新行：§5.3 上限 500（超限 413，`count` = 写入后的条数）；结束 / 转移行的基线由调用方从已授权的原兼职取得。 */
 export function newPartTimeItem(
   tenantId: string,
   adjustment: { readonly id: string; readonly effectiveDate: string },
@@ -156,17 +161,40 @@ export function newPartTimeItem(
   return partTimePatchOf(row, input, adjustment.effectiveDate, base);
 }
 
-/** 属于该员工、非主职、kind 为兼职、生效日进行中（transfer-port `exists` 同一口径，按生效日判）；否则 undefined。 */
-async function readBaseline(tx: Tx, tenantId: string, employeeId: string, recordId: string, date: string) {
-  const [row] = rowsOf<{ revision: number; startDate: string }>(
+export interface PartTimeSource {
+  readonly id: string;
+  readonly employeeId: string;
+  readonly departmentId: string | null;
+  readonly base: PartTimeBaseline | null;
+}
+
+/** DEC-1441②③：在同一条 SQL 中取当前部门、业务头和期限。旧侧仍要验范围，只有新侧要求生效日可选。 */
+export async function readPartTimeSource(
+  tx: Tx,
+  tenantId: string,
+  employeeId: string,
+  recordId: string,
+  date: string,
+): Promise<PartTimeSource | undefined> {
+  type Row = Pick<PartTimeSource, 'id' | 'departmentId'> & PartTimeBaseline & { selectable: boolean };
+  const [row] = rowsOf<Row>(
     await tx.execute(sql`
-      SELECT b.revision, r.start_date::text AS "startDate" ${partTimeFrom({ tenantId })}
+      SELECT r.id, ${PART_TIME_DEPARTMENT} AS "departmentId",
+        b.revision, r.start_date::text AS "startDate",
+        (r.kind=${PART_TIME_KIND} AND ${partTimeCurrentSql(PART_TIME_START, PART_TIME_END, date)}) AS selectable
+      ${partTimeFrom({ tenantId })}
       WHERE r.tenant_id=${tenantId} AND r.id=${recordId}::uuid AND r.employee_id=${employeeId}::uuid
-        AND r.service_type <> 'primary' AND r.kind=${PART_TIME_KIND}
-        AND ${partTimeCurrentSql(PART_TIME_START, PART_TIME_END, date)}
+        AND r.service_type <> 'primary'
     `),
   );
-  return row && { revision: Number(row.revision), startDate: row.startDate };
+  if (!row) return undefined;
+  const { id, departmentId } = row;
+  const base = row.selectable ? { revision: Number(row.revision), startDate: row.startDate } : null;
+  return { id, employeeId, departmentId, base };
+}
+
+async function readBaseline(tx: Tx, tenantId: string, employeeId: string, recordId: string, date: string) {
+  return (await readPartTimeSource(tx, tenantId, employeeId, recordId, date))?.base;
 }
 
 /** 结束 / 转移行的建行基线；不存在 / 不属该员工 / 非兼职 / 生效日不进行中统一 404，不区分原因（1c 范围外员工同一出口）。 */
@@ -248,7 +276,7 @@ export interface PartTimeApplied {
 }
 
 /**
- * 兼职明细增删改（路由 22～24 随 1d 接入）：editable → 定位行 → 授权（先于读基线，范围外与不存在同形）→ 基线 → 行内容
+ * 兼职明细增删改（路由 22～24 随 1d 接入）：editable → 定位行 → 授权（范围外与不存在同形）→ 取已授权基线 → 行内容
  * → 同一记录至多一条结束 / 转移 → 本单引用 → 调整范围 → 落库 → revision。PATCH 只用现读开始日判边界，不刷新基线。
  */
 export async function applyPartTimeItem(
@@ -269,21 +297,17 @@ export async function applyPartTimeItem(
       : before
         ? mergePartTime(before, input as PartTimePatch)
         : addSide(input as PartTimeAdd);
-  const basis = await authorizePartTime(tx, deps, ctx, view, { before, after: draft });
-  const recordId = !draft || draft.operation === ADD ? null : draft.partTimeRecordId;
-  const base = recordId && (await partTimeBaseline(tx, ctx.tenantId, draft!.employeeId, recordId, view.effectiveDate));
+  const { basis, source } = await authorizePartTime(tx, deps, ctx, view, { before, after: draft });
+  const base = source?.base ?? null;
   const after = !draft
     ? null
     : before
-      ? partTimePatchOf(before, input as PartTimePatch, view.effectiveDate, base || null)
-      : newPartTimeItem(ctx.tenantId, view, rows, input as PartTimeAdd, base || null);
+      ? partTimePatchOf(before, input as PartTimePatch, view.effectiveDate, base)
+      : newPartTimeItem(ctx.tenantId, view, rows, input as PartTimeAdd, base);
   if (after) assertSingleEnd(rows, after);
   const change = { before, after };
   await assertPartTimeRefs(tx, deps, ctx, world, change);
-  if (after) {
-    const [source] = recordId ? await readPartTimeRecords(tx, ctx, [recordId]) : [];
-    assertPartTimeInRange(world, after, source?.departmentId ?? null);
-  }
+  if (after) assertPartTimeInRange(world, after, source?.departmentId ?? null);
   await persistPartTime(tx, ctx, view, change);
   const revision = await bumpRevision(tx, ctx, id);
   return { status: operation === 'add' ? 201 : 200, body: { adjustmentId: id, revision, change, basis } };
