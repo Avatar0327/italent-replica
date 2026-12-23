@@ -117,7 +117,7 @@ export interface Props {
   roots: PreviewNode[];
   selected?: string;
   refresh(): void;
-  preview: { refresh(): void; loading: boolean; error?: unknown };
+  preview: { refresh(): void; loading: boolean; data: unknown; error?: unknown };
   hideStatus?: boolean; // 变更 / 停用弹窗打开时由弹窗显示命令状态
 }
 export function CreateActions({ row, roots, selected, refresh, preview, hideStatus }: Props) {
@@ -149,7 +149,12 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
             </Button>
           ),
       )}
-      {!entry && !hideStatus && <CommandStatus submission={form} />}
+      {!entry && !hideStatus && (
+        <CommandStatus
+          submission={form}
+          labels={Object.fromEntries(dateField(form, dateVisible).map((f) => [f.name, f.label]))}
+        />
+      )}
       {entry && (
         <FormOverlay
           open

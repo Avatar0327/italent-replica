@@ -2,6 +2,7 @@ import { Button, Col, Row, Space, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
 import { ChangeActions } from './ChangeActions.js';
 import { CreateActions } from './CreateActions.js';
+import { EditorActions, useDrag } from './EditorActions.js';
 import { PageState } from '../foundation/PageState.js';
 import { RemoteContent, useRemote } from '../org/page-support.js';
 import { labels, text } from './messages.js';
@@ -13,19 +14,19 @@ function metric(label: string, value: number | null | undefined, delta = false) 
   return <span>{`${label} ${delta && value > 0 ? '+' : ''}${value}`}</span>;
 }
 
-function treeNode(node: PreviewNode): TreeDataNode {
+function treeNode(node: PreviewNode, drag: ReturnType<typeof useDrag>['drag']): TreeDataNode {
   const { key, positionDelta, establishment, establishmentDelta, children } = node;
   return {
     key,
     title: (
-      <Space wrap>
+      <Space wrap {...drag(node)}>
         <NodeName node={node} />
         {metric(text.positionDelta, positionDelta, true)}
         {metric(text.establishment, establishment)}
         {metric(text.establishmentDelta, establishmentDelta, true)}
       </Space>
     ),
-    children: children.map(treeNode),
+    children: children.map((child) => treeNode(child, drag)),
   };
 }
 
@@ -35,6 +36,8 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
   const preview = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(`${detailPath(row.id)}/preview`);
   const data = preview.data;
   const roots = previewRows(data?.roots ?? [], false);
+  const props = { row, roots, selected, refresh, preview };
+  const { drag, modal } = useDrag(props);
   return (
     <div className="oa-detail" role="region" aria-label={text.editorTitle}>
       <div className="oa-section-heading">
@@ -53,7 +56,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
                   defaultExpandAll
                   selectedKeys={selected ? [selected] : []}
                   onSelect={(keys) => select(keys[0]?.toString())}
-                  treeData={roots.map(treeNode)}
+                  treeData={roots.map((node) => treeNode(node, drag))}
                 />
               ) : (
                 <PageState kind="empty" />
@@ -65,8 +68,10 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
           <section aria-label={text.action}>
             <h3>{text.action}</h3>
             <Space direction="vertical">
-              <CreateActions {...{ row, roots, selected, refresh, preview }} hideStatus={changing} />
-              <ChangeActions {...{ row, roots, selected, refresh, preview }} onOpen={setChanging} />
+              <CreateActions {...props} hideStatus={changing || !!modal} />
+              <ChangeActions {...props} onOpen={setChanging} />
+              <EditorActions {...props} />
+              {modal}
             </Space>
           </section>
         </Col>
