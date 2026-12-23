@@ -190,17 +190,18 @@ export async function runCalcPageWith(
   id: string,
   handlers: readonly CalcHandler[],
   now: Date,
-  progress?: { replayed: boolean },
+  progress?: { advanced: boolean },
 ): Promise<CalcRun['status']> {
-  const replay = (run: CalcRun) => {
-    if (progress) progress.replayed = true;
-    return run.status;
-  };
+  let xid: string | undefined;
   let observed: CalcRun | undefined;
   try {
     return await withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (run.status !== 'pending' && run.status !== 'running') return replay(run);
+      if (run.status !== 'pending' && run.status !== 'running') return run.status;
+      if (progress) {
+        xid = rowsOf<{ id: string }>(await tx.execute(sql`SELECT txid_current()::text AS id`))[0]!.id;
+        progress.advanced = true;
+      }
       observed = run;
       const handler = handlers.find((h) => h.kind === run.kind);
       if (!handler) throw new CalcBlocked('KIND_UNAVAILABLE');
@@ -211,7 +212,11 @@ export async function runCalcPageWith(
     const previous = observed;
     return withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (run.revision !== previous.revision) return replay(run);
+      if (progress && run.revision !== previous.revision) {
+        const check = await tx.execute(sql`SELECT txid_status(${xid}::bigint) = 'committed' AS ok`);
+        progress.advanced = run.revision === previous.revision + 1 && rowsOf<{ ok: boolean }>(check)[0]!.ok;
+      }
+      if (run.revision !== previous.revision) return run.status;
       const code = error instanceof CalcBlocked ? error.code : 'STORAGE_UNAVAILABLE';
       const [after] = await tx
         .update(runs)

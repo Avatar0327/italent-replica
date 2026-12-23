@@ -139,10 +139,10 @@ export async function dispatchCalcJobs(
       let succeeded = 0;
       for (const id of ids) {
         if (input.userId) await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!));
-        const progress = { replayed: false };
+        const progress = round ? { advanced: false } : undefined;
         const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress);
         if (status === 'running') complete = false;
-        if (progress.replayed) continue;
+        if (!progress?.advanced) continue;
         if (status === 'succeeded') succeeded++;
         if (status === 'blocked' || status === 'partial') round?.fail(tenant.id, { code: 'INTERNAL_ERROR' });
       }

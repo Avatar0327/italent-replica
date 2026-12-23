@@ -75,15 +75,16 @@ export async function recoverSyncBatches(deps: SyncDeps, tenantId: string, round
   }
 }
 async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, batch: SyncBatch, round?: JobRound) {
+  const input = { tenantId, runId: batch.sourceRunId, leaseOwner: randomUUID() };
   // 未获租约、等待和退避均不是成功。只在真正处理完时复位。
   const observe = (result: SyncBatch | undefined) => {
-    if (!result || !savedBatches.has(result)) return;
+    const completedHere = result?.status === 'completed' && result.leaseOwner === input.leaseOwner;
+    if (!result || (!savedBatches.has(result) && !completedHere)) return;
     if (result.status === 'blocked') round?.fail(tenantId, { code: 'SERVICE_UNAVAILABLE' });
     else if (result.status === 'completed' && result.result === 'partial')
       round?.fail(tenantId, { code: 'INTERNAL_ERROR' });
     else if (result.status === 'completed' || result.status === 'terminated') round?.complete(tenantId, 1);
   };
-  const input = { tenantId, runId: batch.sourceRunId, leaseOwner: randomUUID() };
   const header = await withTenant(deps.db, tenantId, (tx) =>
     deps.port.loadRun(tx, { tenantId, runId: batch.sourceRunId }),
   );
