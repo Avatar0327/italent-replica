@@ -552,3 +552,45 @@ it('AC-IMP-FW §9.1 收尾汇总混合终态：处理器预置的 succeeded_with
     overwritten_count: 1,
   });
 });
+
+it('AC-IMP-FW S-27 通用写入保留已登记 4xx，拒绝未登记码入库', async () => {
+  const x = await importWorld(database().db, 'fw-s27');
+  const codes = ['FORBIDDEN', 'NOT_FOUND', 'CONFLICT', 'ATTACHMENT_INVALID'] as const;
+  const id = await enqueue(
+    x,
+    'onboard',
+    codes.map((_, i) => ['人员', i + 1, null]),
+  );
+  const handler = fake('onboard', [], {
+    write({ rowNos }) {
+      throw new AppError(codes[rowNos[0]! - 1]!, '合成业务拒绝');
+    },
+  });
+  await drainImports(x.db, x.tenantId, registryOf(handler));
+  expect((await resultsOf(x, id)).map((row) => row.errors)).toEqual(
+    ['FORBIDDEN', 'NOT_FOUND', 'CONFLICT', 'RESULT_SCOPE_CHANGED'].map((reason) => [{ column: null, reason }]),
+  );
+});
+
+it('AC-IMP-FW A-06 收尾的带警告覆盖不重复计入新增', async () => {
+  const x = await importWorld(database().db, 'fw-a06');
+  const id = await enqueue(x, 'onboard', [
+    ['人员', 1, null],
+    ['人员', 2, null],
+  ]);
+  const handler = fake('onboard', []);
+  await drainImports(
+    x.db,
+    x.tenantId,
+    registryOf({
+      ...handler,
+      async writeUnit({ tx, tenantId, batchId }, unit) {
+        const n = (unit as Unit).rowNos[0]!;
+        await tx.execute(sql`UPDATE import_row_results SET status='succeeded_with_warning',
+        decision=${n === 1 ? 'overwrite' : null}, conflict_kind=${n === 1 ? 'PERSON_EXISTS' : null}
+        WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND row_no=${n}`);
+      },
+    }),
+  );
+  expect(await batchRow(x, id)).toMatchObject({ created_count: 1, overwritten_count: 1 });
+});

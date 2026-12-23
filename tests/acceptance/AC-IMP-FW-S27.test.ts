@@ -57,7 +57,9 @@ async function fixture() {
   const limited = new Set<ImportObject>();
   const noDetails = new Set<ImportObject>();
   const authorities = new ImportAuthorities();
-  const viewer = { ...ctx, authorities, authorize: () => false };
+  const viewer: Parameters<typeof projectImportResults>[1] = { ...ctx, authorities, authorize: () => false };
+  const outOfScope = new Set([hidden]);
+  const readOnly = new Set<string>();
   const add = (object: ImportObject) =>
     authorities.register(object, async (_tx, reader, purpose): Promise<Authority> => {
       expect(reader.userId).toBe(ctx.userId);
@@ -66,7 +68,8 @@ async function fixture() {
         keyDomainAll: !limited.has(object),
         writeKeys: new Set(['kind', 'mode', 'effectiveDate', 'departmentId']),
         scopePredicate: async (target) => {
-          if ('id' in target) return target.id !== hidden;
+          if ('id' in target)
+            return !outOfScope.has(target.id) && (target.access === 'read' || !readOnly.has(target.id));
           expect(target.detailFields).toEqual(['id', 'assessmentName', 'assessmentDate']);
           return !noDetails.has(object);
         },
@@ -105,7 +108,7 @@ async function fixture() {
   }
   const read = (query: { offset?: number; limit?: number; status?: string } = {}, object: ImportObject = 'transfer') =>
     withTenant(db, ctx.tenantId, (tx) => projectImportResults(tx, viewer, id, () => object, query));
-  return { limited, noDetails, viewer, run, load, read, calls };
+  return { limited, noDetails, viewer, run, load, read, calls, readOnly, outOfScope };
 }
 
 it.each([true, false])('S-27 三处同源、写计划完整键，整租户=%s', async (all) => {
@@ -116,8 +119,8 @@ it.each([true, false])('S-27 三处同源、写计划完整键，整租户=%s', 
       for (const purpose of ['precheck', 'execute', 'view'] as const) {
         const auth = await importAuthority(tx, w.viewer, object, purpose);
         expect(auth.keyDomainAll).toBe(all);
-        expect(await auth.scopePredicate({ id: visible })).toBe(true);
-        expect(await auth.scopePredicate({ id: hidden })).toBe(false);
+        expect(await auth.scopePredicate({ id: visible, access: 'read' })).toBe(true);
+        expect(await auth.scopePredicate({ id: hidden, access: 'write' })).toBe(false);
         checkPlan(auth.writeKeys);
         const mutant = new Set(auth.writeKeys);
         mutant.delete('effectiveDate');
@@ -171,6 +174,21 @@ it('S-27 枚举守卫：门禁分来源，新增未登记原因码变异必红',
   const reasons = [
     ...plain,
     ...assignments,
+    'FORBIDDEN',
+    'FIELD_FORBIDDEN',
+    'CONFLICT',
+    'NOT_FOUND',
+    'REVISION_CONFLICT',
+    'LINKED_RECORD_OUT_OF_SCOPE',
+    'ORG_FUTURE_VERSION_EXISTS',
+    'JOB_FUTURE_VERSION_EXISTS',
+    'REVISION_REQUIRED',
+    'IDEMPOTENCY_KEY_REQUIRED',
+    'IDEMPOTENCY_CONFLICT',
+    'UNAUTHENTICATED',
+    'TENANT_NOT_MEMBER',
+    'TENANT_UNAVAILABLE',
+    'TENANT_CONTEXT_REQUIRED',
     'PERSON_EXISTS',
     'KEY_MISMATCH',
     'CODE_CONFLICT',
@@ -368,5 +386,144 @@ it('AC-IMP-FW A-06 覆盖投影只给审计员当前可见的覆盖行，不包�
     const result = await projectImportResults(tx, viewer, id, () => 'transfer', { overwrites: true });
     expect(result).toMatchObject({ total: 1, counts: { overwritten: 1 }, items: [{ rowNo: 2 }] });
     expect(JSON.stringify(result)).not.toContain(hidden);
+  });
+});
+
+async function pages(w: Awaited<ReturnType<typeof fixture>>) {
+  const all = await w.read();
+  const first = await w.read({ limit: 1 });
+  const last = await w.read({ offset: all.total - 1, limit: 1 });
+  const failed = await w.read({ status: 'failed' });
+  return JSON.stringify({ all, first, last, failed });
+}
+
+const added = { unitKey: 'same', gateClass: 'transfer' };
+const rolled = { unitKey: 'same', errors: [error('EMPLOYEE_GROUP_ROLLED_BACK')], causeRowNo: 1 };
+it.each<[string, Fact]>([
+  ['G-09⑤ H', { ...old, targetId: hidden, conflictKind: 'ASSIGNMENT_EXISTS' }],
+  ['G-09⑤ H 硬错误', { ...old, targetId: hidden, errors: [error('PENDING_SAME_KEY')] }],
+  ['G-12⑤ Y1', { gateSource: 'transfer_request', errors: [error('TRANSFER_IN_REVIEW')] }],
+  ['G-12⑤ Y2', { gateSource: 'transfer_request', errors: [error('TRANSFER_APPROVED_PENDING')] }],
+  ['范围外目标', { ...old, targetId: hidden, errors: [error('TARGET_CHANGED')] }],
+])('S-27 N/X 与 %s 同组两条新增，首末页和汇总同形', async (_, fact) => {
+  const w = await fixture();
+  w.limited.add('transfer_request');
+  await w.load([
+    { ...added, status: 'pending' },
+    { ...added, status: 'pending' },
+    { unitKey: 'same', status: 'pending' },
+  ]);
+  const expected = await pages(w);
+  const mask = 'TRANSFER_SCOPE_REQUIRED';
+  expect(await w.read()).toMatchObject({
+    total: 3,
+    counts: { failed: 2, rolledBack: 1 },
+    conflictCount: 0,
+    items: [
+      { ...cleared, errors: [{ column: null, reason: mask }], causeReason: null },
+      { ...cleared, errors: [{ column: null, reason: mask }], causeReason: null },
+      { errors: [{ column: null, reason: 'EMPLOYEE_GROUP_ROLLED_BACK' }], causeReason: mask },
+    ],
+  });
+  await w.load([{ ...added, ...fact }, { ...added, ...rolled }, rolled]);
+  expect(await pages(w)).toBe(expected);
+});
+
+it('S-27 G-13 转正申请可见但任一考核不可见时不透露门禁来源，纯文件失败不受影响', async () => {
+  const w = await fixture();
+  w.limited.add('probation_assessment');
+  const gateClass = 'regularization';
+  const errors = plain.slice(0, 6).map(error);
+  await w.load([
+    { gateClass, gateSource: 'regularization_request', errors: [error('PROBATION_PROCESS_IN_REVIEW')] },
+    { gateClass, errors },
+  ]);
+  expect((await w.read()).items.map((row) => row.errors)).toEqual([
+    [{ column: null, reason: 'REGULARIZATION_SCOPE_REQUIRED' }],
+    errors,
+  ]);
+});
+
+it.each(['REF_DISABLED', 'REF_AMBIGUOUS'])('S-27 DEC-1456 %s 撤权、未登记与不存在同形，归因跨页', async (reason) => {
+  const w = await fixture();
+  const facts = (code: string): Fact[] => [
+    {
+      unitKey: 'same',
+      errors: [
+        { ...error(code), ...{ name: '合成部门', code: 'fixture' } },
+        { column: 'E', reason: 'REF_DISABLED' },
+      ],
+    },
+    rolled,
+  ];
+  await w.load(facts('REF_NOT_FOUND'));
+  const absent = await pages(w);
+  await w.load(facts(reason));
+  expect(await pages(w)).toBe(absent);
+  const hits = reason === 'REF_AMBIGUOUS' ? [visible, hidden] : [hidden];
+  w.outOfScope.delete(hidden);
+  w.viewer.referencesVisible = async (row, column, read) => {
+    expect(row.rowNo).toBe(1);
+    const auth = await read('organization');
+    if (column === 'E') return false;
+    expect(column).toBe('D');
+    return (await Promise.all(hits.map((id) => auth.scopePredicate({ id, access: 'read' })))).every(Boolean);
+  };
+  const before = await w.read();
+  expect(before.items[0]?.errors).toEqual([error(reason), { column: 'E', reason: 'REF_NOT_FOUND' }]);
+  expect(before.items[1]?.causeReason).toBe(reason);
+  w.outOfScope.add(hidden);
+  expect(await pages(w)).toBe(absent);
+  expect((await w.read()).items[1]?.causeReason).toBe('REF_NOT_FOUND');
+  expect(JSON.stringify(await w.read())).not.toMatch(/合成部门|fixture/);
+  expect(new Set(w.calls)).toEqual(new Set(['view']));
+});
+
+it('S-27 同一目标可读不可写，旧单冲突清空而已写入行保留', async () => {
+  const w = await fixture();
+  w.readOnly.add(visible);
+  await w.load([
+    { ...old, conflictKind: 'ASSIGNMENT_EXISTS' },
+    { ...old, errors: [error('PENDING_SAME_KEY')] },
+    { ...old, status: 'succeeded' },
+  ]);
+  expect((await w.read()).items).toMatchObject([changed, changed, { ...old, status: 'succeeded' }]);
+});
+
+it('A-06 审计员只计带警告的成功覆盖，排除带警告的新增和未成功的覆盖', async () => {
+  const { db } = database();
+  const { ctx, id, peer } = await batchWorld(db, 'onboard');
+  ctx.kinds.register(fakeKind('onboard'));
+  const authorities = new ImportAuthorities();
+  authorities.register('employee', async () => ({
+    keyDomainAll: true,
+    writeKeys: new Set<string>(),
+    scopePredicate: async () => true,
+  }));
+  const viewer = {
+    ...ctx,
+    authorities,
+    userId: peer,
+    authorize: ({ action }: { action: string }) => action === 'admin.audit_log',
+  };
+  const overwrite = { decision: 'overwrite', conflictKind: 'PERSON_EXISTS' };
+  const warning = { status: 'succeeded_with_warning', errors: [error('IGNORED_ON_OVERWRITE')] };
+  await withTenant(db, ctx.tenantId, async (tx) => {
+    await tx.insert(importRowResults).values(
+      [warning, { ...warning, ...overwrite }, { ...overwrite, status: 'failed' }].map((r, i) => ({
+        tenantId: ctx.tenantId,
+        batchId: id,
+        sheet: '人员',
+        rowNo: i + 1,
+        targetId: visible,
+        ...r,
+      })),
+    );
+    const result = await projectImportResults(tx, viewer, id, () => 'employee', { overwrites: true });
+    expect(result).toMatchObject({
+      total: 1,
+      counts: { succeeded_with_warning: 1 },
+      items: [{ rowNo: 2, ...warning }],
+    });
   });
 });
