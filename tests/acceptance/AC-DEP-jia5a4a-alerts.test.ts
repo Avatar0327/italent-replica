@@ -481,8 +481,8 @@ it('AC-DEP-jia5a4a R1 三个实例先选中同一条 run 再依次执行，只�
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('AC-DEP-jia5a4a R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 计到 2', async () => {
-  const w = await successionWorld(testDb().db, 'alert-sync');
+async function plannedRecovery(code: string) {
+  const w = await successionWorld(testDb().db, code);
   const tenantId = w.tenant.id;
   const std = await w.standard();
   await enableHealthRunner(w);
@@ -529,6 +529,11 @@ it('AC-DEP-jia5a4a R1 恢复计划在执行前撤回来源权限，completed / p
   };
   const batch = await sync.planSyncRun(deps, { tenantId, runId, leaseOwner: randomUUID() });
   expect(batch?.status).toBe('executing');
+  return { w, tenantId, runId, deps, port };
+}
+
+it('AC-DEP-jia5a4a R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 计到 2', async () => {
+  const { w, tenantId, runId, deps, port } = await plannedRecovery('alert-sync');
   port.revoke({ objectIds: [FX.o1] });
   port.advance(121);
   registerSuccessionSync(w.db, () => deps);
@@ -676,3 +681,157 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
   };
   return { owner, tick, read, interleave };
 }
+
+// 拦截真实页事务的返回点。回滚场景在事务回调内抛错，其他场景在提交完成后才抛错。
+it.each([
+  { scenario: '本次 partial 已提交', size: 1, expected: 2 },
+  { scenario: '本次 succeeded 已提交', size: 0, expected: 0 },
+  { scenario: '本次只提交 running，另一实例接续写成 partial', size: 201, expected: 1 },
+  { scenario: '本次 partial 已回滚，另一实例提交相同 revision 和状态', size: 1, rollback: true, expected: 1 },
+])('AC-DEP-jia5a4a R2 计算提交确认丢失，$scenario', async ({ size, rollback, expected }) => {
+  const w = await successionWorld(testDb().db, `r2-calc-${size}-${expected}`);
+  await enableHealthRunner(w);
+  const tenantId = w.tenant.id;
+  const job = 'succession.org_health';
+  const id = await w.asTenant((tx) =>
+    worker.enqueueCalcRun(
+      tx,
+      {
+        tenantId,
+        kind: 'org_health',
+        trigger: 'manual',
+        commandId: randomUUID(),
+        requestedBy: w.user.id,
+        businessDate: SC_TODAY,
+        // 合成的组织不存在，真实健康度处理器将对象记为失败。
+        objects: Array.from({ length: size }, () => ({ objectId: randomUUID(), objectType: 'org' as const })),
+      },
+      SC_NOW,
+    ),
+  );
+  const read = async (tx: Tx) => (await tx.select().from(successionCalcRuns).where(eq(successionCalcRuns.id, id)))[0]!;
+  const original = worker.runCalcPage;
+  const lost = new Error('合成提交确认丢失');
+  const states: [string, number][] = [];
+  let injected = false;
+  const transaction: Db['transaction'] = async (work, config) => {
+    if (injected) return w.db.transaction(work, config);
+    try {
+      await w.db.transaction(async (tx) => {
+        await work(tx);
+        const row = await read(tx);
+        states.push([row.status, row.revision]);
+        injected = true;
+        if (rollback) throw lost;
+      }, config);
+    } catch (error) {
+      if (error !== lost) throw error;
+      const row = await w.asTenant(read);
+      states.push([row.status, row.revision]);
+    }
+    if (rollback || size > 200) await original(w.db, tenantId, id, undefined, SC_NOW);
+    throw lost;
+  };
+  const wrapped = new Proxy(w.db, {
+    get: (db, key, receiver) => (key === 'transaction' ? transaction : Reflect.get(db, key, receiver)),
+  });
+  vi.spyOn(worker, 'runCalcPage').mockImplementation((...args) => {
+    if (args[2] === id) {
+      args[0] = wrapped;
+      // 仅接续场景的第一页用无改动处理器，第二页仍走真实健康度处理器。
+      if (size > 200)
+        args[3] = [
+          {
+            kind: 'org_health',
+            objectType: 'org',
+            authorizePage: async () => w.user.id,
+            execute: async () => 'unchanged',
+          },
+        ];
+    }
+    return original(...args);
+  });
+  await monitor.failure(job, tenantId, fault);
+  const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'org_health');
+  await startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }).stop();
+  const final = await w.asTenant(read);
+  expect(injected).toBe(true);
+  const first = size > 200 ? 'running' : final.status;
+  expect(states).toEqual(
+    rollback
+      ? [
+          ['partial', 2],
+          ['pending', 1],
+        ]
+      : [[first, 2]],
+  );
+  expect(final).toMatchObject({ status: size ? 'partial' : 'succeeded', revision: size > 200 ? 3 : 2 });
+  expect(onError).not.toHaveBeenCalled();
+  expect(await count(tenantId, job)).toBe(expected);
+  expect(
+    seen(job)
+      .filter(([owner]) => owner === tenantId)
+      .map(([, code]) => code),
+  ).toEqual(expected === 2 ? ['CONFLICT', 'INTERNAL_ERROR'] : ['CONFLICT']);
+});
+
+it.each([
+  { result: 'partial', takeover: false, expected: 2 },
+  { result: 'partial', takeover: true, expected: 1 },
+  { result: 'succeeded', takeover: false, expected: 0 },
+])(
+  'AC-DEP-jia5a4a R2 同步恢复完成确认丢失，$result，其他执行者接管=$takeover',
+  async ({ result, takeover, expected }) => {
+    const { w, tenantId, runId, deps, port } = await plannedRecovery(`r2-sync-${expected}`);
+    if (result === 'partial') port.revoke({ objectIds: [FX.o1] });
+    port.advance(121);
+    const lost = new Error('合成完成确认丢失');
+    const otherOwner = randomUUID();
+    const completions: (typeof successionSyncBatches.$inferSelect)[] = [];
+    const transaction: typeof deps.transaction = async (work) => {
+      let drop = false;
+      try {
+        const value = await deps.transaction(async (tx) => {
+          const row = await work(tx);
+          if (row && typeof row === 'object' && 'status' in row && row.status === 'completed') {
+            completions.push(row as typeof successionSyncBatches.$inferSelect);
+            drop = completions.length === 1;
+            if (drop && takeover) throw lost;
+          }
+          return row;
+        });
+        if (drop) throw lost;
+        return value;
+      } catch (error) {
+        if (error === lost && takeover) {
+          // 原终结事务回滚，等原租约到期，由另一个真实执行者完成，旧执行者只能重读。
+          port.advance(121);
+          await sync.consumeRun(deps, { tenantId, runId, leaseOwner: otherOwner });
+        }
+        throw error;
+      }
+    };
+    registerSuccessionSync(w.db, () => ({ ...deps, transaction }));
+    const job = 'succession.sync_recovery';
+    await monitor.failure(job, tenantId, fault);
+    const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'sync_recovery');
+    await startSuccessionScheduler(w.db, { jobs, clock: deps.clock, onError }).stop();
+    expect(completions).toHaveLength(2);
+    const [written, reread] = completions;
+    expect(reread).not.toBe(written);
+    expect(written?.leaseOwner).toBeTruthy();
+    expect(reread).toMatchObject({
+      sourceRunId: runId,
+      status: 'completed',
+      result,
+      leaseOwner: takeover ? otherOwner : written!.leaseOwner,
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(await count(tenantId, job)).toBe(expected);
+    expect(
+      seen(job)
+        .filter(([owner]) => owner === tenantId)
+        .map(([, code]) => code),
+    ).toEqual(expected === 2 ? ['CONFLICT', 'INTERNAL_ERROR'] : ['CONFLICT']);
+  },
+);
