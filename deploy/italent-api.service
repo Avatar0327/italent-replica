@@ -13,7 +13,7 @@ WorkingDirectory=/opt/italent/apps/api
 EnvironmentFile=/etc/italent/api.env
 Environment=NODE_ENV=production
 Environment=PORT=3000
-ExecStart=/usr/bin/node /opt/italent/apps/api/dist/server.js
+ExecStart=/bin/sh /opt/italent/apps/api/start.sh
 Restart=on-failure
 RestartSec=5
 
