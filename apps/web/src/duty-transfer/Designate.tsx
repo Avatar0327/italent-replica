@@ -37,6 +37,12 @@ export function Designate({ deny, refresh }: Actions) {
   const list = useRead<{ items: Departed[]; total: number }>(
     page ? `${base}/departed?page=${page}&pageSize=${pageSize}` : null,
   );
+  const total = list.data?.total;
+  const lastPage = total === undefined || total === 0 ? page : Math.ceil(total / pageSize);
+  const correcting = page > lastPage;
+  useEffect(() => {
+    if (correcting) turn(lastPage);
+  }, [correcting, lastPage]);
   const duties = useDuties(person?.value);
   useEffect(() => {
     if (forbidden(list.error) || forbidden(duties.error)) deny();
@@ -64,8 +70,8 @@ export function Designate({ deny, refresh }: Actions) {
         </Button>
         <Button onClick={() => turn(page ? 0 : 1)}>{m.departed}</Button>
       </Space>
-      {list.loading && ui.loading}
-      {list.data?.total === 0 && ui.empty}
+      {(list.loading || correcting) && ui.loading}
+      {total === 0 && ui.empty}
       {!!list.error && <PageState kind="error" error={list.error} />}
       {list.data?.items.map(({ employeeId: value, name: label, kind, date, dutyCount }) => (
         <p key={value}>
@@ -75,7 +81,7 @@ export function Designate({ deny, refresh }: Actions) {
           </Button>
         </p>
       ))}
-      {list.data && (
+      {list.data && !correcting && (
         <Pagination
           current={page}
           pageSize={pageSize}
