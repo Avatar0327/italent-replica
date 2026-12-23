@@ -1,5 +1,5 @@
-import { ORG_ADJUSTMENT_OBJECT_CODE, ORG_ITEM_ENTRY_BUTTONS } from '@italent/domain';
-import { Button, Input, Space } from 'antd';
+import { ORG_ADJUSTMENT_DETAIL_OBJECT_CODE, ORG_ADJUSTMENT_OBJECT_CODE, ORG_ITEM_ENTRY_BUTTONS } from '@italent/domain';
+import { Alert, Button, Input, Space } from 'antd';
 import { useState, type ChangeEventHandler } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import type { FieldAccess } from '../foundation/permission-model.js';
@@ -7,7 +7,16 @@ import { usePermissions } from '../foundation/Permissions.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { orgObject } from '../org/page-model.js';
 import { labels, text } from './messages.js';
-import { display, itemBody, orgBody, type Entry, type Detail, type OrgEntry, type PreviewNode } from './model.js';
+import {
+  display,
+  itemBody,
+  orgBody,
+  type Entry,
+  type Detail,
+  type OrgEntry,
+  type OrgItem,
+  type PreviewNode,
+} from './model.js';
 import { useOrgCreate } from './org-create.js';
 
 export function choices(roots: PreviewNode[]): PreviewNode[] {
@@ -51,11 +60,12 @@ export function refField(
   access: FieldAccess,
   required = false,
   kept?: unknown,
+  onChange?: RefProps['onChange'],
 ) {
   const validator = async (_: unknown, value: unknown) => {
     if (value && value !== kept && !nodes.some((n) => n.key === value)) throw new Error(text.refGone);
   };
-  const control = <RefSelect label={label} nodes={nodes} />;
+  const control = <RefSelect label={label} nodes={nodes} onChange={onChange} />;
   return { name, label, access, control, rules: [{ required }, { validator }] } satisfies FormField;
 }
 
@@ -63,6 +73,7 @@ export function refField(
 const ORG_FIELDS = ['name', 'code', 'shortName', 'displayOrder', 'parentOrgId'];
 export function useCreateAccess() {
   const main = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
+  const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const org = usePermissions(orgObject);
   const field = (key: string) => {
     const a = main.field('orgItems.' + key);
@@ -73,10 +84,10 @@ export function useCreateAccess() {
     !!main.snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.dataOperations.update &&
     !!org.snapshot.objects[orgObject]?.dataOperations[create ? 'create' : 'update'];
   const allowed = (entry: OrgEntry) => {
-    const { code, level, adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
+    const { objectCode, code, level, adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
     const create = adjustType === 1;
     return (
-      main.can(code, level) &&
+      (objectCode === ORG_ADJUSTMENT_DETAIL_OBJECT_CODE ? detail : main).can(code, level) &&
       write(create) &&
       main.field('orgItems.adjustType').editable &&
       (create ? field('name').editable && field('parentOrgId').editable : main.field('orgItems.targetOrgId').editable)
@@ -118,14 +129,17 @@ export interface Props {
   selected?: string;
   refresh(): void;
   preview: { refresh(): void; loading: boolean; data: unknown; error?: unknown };
+  list?: OrgItem[];
   hideStatus?: boolean; // 变更 / 停用弹窗打开时由弹窗显示命令状态
 }
-export function CreateActions({ row, roots, selected, refresh, preview, hideStatus }: Props) {
+export function CreateActions({ row, roots, selected, refresh, preview, hideStatus, list }: Props) {
   const nodes = choices(roots);
   const [entry, open] = useState<Entry>();
   const { field, allowed, dateVisible } = useCreateAccess();
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
-  const pick = entry === 'editor.create';
+  const pick = entry === 'editor.create' || entry === 'detail.create';
+  const entries: Entry[] = list ? ['detail.create'] : (Object.keys(text.createOrg) as Entry[]);
+  const label = (key: Entry) => text.createOrg[key === 'detail.create' ? 'editor.create' : key];
   const fields = [...createFields(nodes, pick, field), ...dateField(form, dateVisible)];
   const find = (key: unknown) => nodes.find((n) => n.key === key);
   const close = () => {
@@ -134,18 +148,18 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
   };
   return (
     <Space wrap>
-      {(Object.keys(text.createOrg) as Entry[]).map(
+      {entries.map(
         (key) =>
           allowed(key) && (
             <Button
               key={key}
-              disabled={form.locked || !nodes.length || (key !== 'editor.create' && !find(selected))}
+              disabled={form.locked || !nodes.length || (!list && key !== 'editor.create' && !find(selected))}
               onClick={() => {
                 form.clear();
                 open(key);
               }}
             >
-              {text.createOrg[key]}
+              {label(key)}
             </Button>
           ),
       )}
@@ -155,12 +169,13 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
           labels={Object.fromEntries(dateField(form, dateVisible).map((f) => [f.name, f.label]))}
         />
       )}
+      {list && !entry && !hideStatus && notice && <Alert type="error" message={notice} />}
       {entry && (
         <FormOverlay
           open
           mode="modal"
           recordKey={row.id}
-          title={text.createOrg[entry]}
+          title={label(entry)}
           titleExtra={pick ? undefined : find(selected)?.name}
           groups={[{ title: '', fields }]}
           notice={notice}
