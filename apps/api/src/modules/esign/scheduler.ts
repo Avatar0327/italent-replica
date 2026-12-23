@@ -1,4 +1,5 @@
 /** F-481 §5.4：按任务快照过期 / 提醒；租户目录分页，单任务事务，失败下轮重试。 */
+import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
 import { logErrorCode } from '../../errors.js';
 import { and, eq, esignTasks, sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { ESIGN_NOTICE_BUSINESS_TYPE, ESIGN_REMIND_TEMPLATE } from '@italent/domain';
@@ -32,11 +33,16 @@ function report(error: unknown, onError: Options['onError'], scope: object) {
 }
 
 /** 沿用现有调度器：平台事务只枚举启用租户，业务读写及命令台账始终处于租户 RLS 下。 */
-export async function runESignJobs(db: Db, options: Options = {}) {
+export async function runESignJobs(db: Db, options: Options = {}, round?: JobRound) {
   const clock = options.clock ?? (() => new Date());
   const now = clock();
   let tenantCursor: string | null = null;
   const counts = { expired: 0, reminded: 0, skipped: 0, failed: 0 };
+  const failed = (error: unknown, scope: { tenantId: string; kind: Kind; taskId?: string }) => {
+    counts.failed += 1;
+    round?.fail(scope.tenantId, error);
+    report(error, options.onError, scope);
+  };
   for (;;) {
     const tenants: Tenant[] = await withPlatform(db, async (tx) =>
       rowsOf(
@@ -57,18 +63,17 @@ export async function runESignJobs(db: Db, options: Options = {}) {
                 counts[result] += 1;
               } catch (error) {
                 // runCommand 已回查台账并记录分类失败审计；这里只报调度日志，不重复记失败。
-                counts.failed += 1;
-                report(error, options.onError, { tenantId: tenant.id, taskId: candidate.id, kind });
+                failed(error, { tenantId: tenant.id, taskId: candidate.id, kind });
               }
             }
             if (candidates.length < PAGE_SIZE) break;
             cursor = candidates.at(-1)!.id;
           }
         } catch (error) {
-          counts.failed += 1;
-          report(error, options.onError, { tenantId: tenant.id, kind });
+          failed(error, { tenantId: tenant.id, kind });
         }
       }
+      round?.completed.add(tenant.id);
     }
     if (tenants.length < PAGE_SIZE) break;
     tenantCursor = tenants.at(-1)!.id;
@@ -195,14 +200,15 @@ function deadlineLabel(at: Date, timezone: string) {
 }
 
 /** 启动即执行；轮次不重叠；stop 取消后续轮次并等待在途事务完成。测试直接调用 runESignJobs 推进时钟。 */
-export function startESignScheduler(db: Db, options: Options & { readonly intervalMs?: number } = {}) {
+export function startESignScheduler(db: Db, options: Options & MonitorOptions & { readonly intervalMs?: number } = {}) {
   const intervalMs = options.intervalMs ?? 300_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000 || intervalMs > 2_147_483_647)
     throw new RangeError('电子签署调度间隔须为 1000～2147483647 毫秒');
+  const run = jobRunner(db, options, 'esign');
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runESignJobs(db, options)
+    running = run((round) => runESignJobs(db, options, round))
       .then(() => undefined)
       .catch((error: unknown) => report(error, options.onError, { kind: 'round' }))
       .finally(() => {

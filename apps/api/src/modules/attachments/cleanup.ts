@@ -7,6 +7,7 @@
  * 每条一个小事务（行锁 SKIP LOCKED + 复核状态），失败回滚后另开事务记 attachment_cleanup_attempts，不影响其他条；
  * 状态推进后文件不再是候选，所以重复执行无额外变化（AGENTS §10 定时任务：可重复执行，失败记次数与原因）。
  */
+import type { JobRound } from '../../job-round.js';
 import {
   attachmentCleanupAttempts as A,
   attachmentFiles as F,
@@ -35,6 +36,7 @@ export type CleanupKind = 'expire' | 'purge';
 
 export interface CleanupInput {
   readonly db: Db;
+  readonly round?: JobRound;
   readonly clock: () => Date;
   /** 只清理这一个租户；缺省时列出全部活跃租户逐个处理。 */
   readonly tenantId?: string;
@@ -253,7 +255,14 @@ async function processFile(
   }
 }
 
-async function cleanTenant(db: Db, tenant: Tenant, now: Date, store: AttachmentBlobStore, limit: number) {
+async function cleanTenant(
+  db: Db,
+  tenant: Tenant,
+  now: Date,
+  store: AttachmentBlobStore,
+  limit: number,
+  round?: JobRound,
+) {
   const outcomes: CleanupOutcome[] = [];
   let remaining = limit;
   // 先过期再清理：同一轮里刚转待清理的文件 cleanup_at = 现在，一定还在宽限期内
@@ -263,9 +272,15 @@ async function cleanTenant(db: Db, tenant: Tenant, now: Date, store: AttachmentB
     for (const id of ids) {
       const outcome = await processFile(db, tenant, id, kind, now, store);
       if (outcome) outcomes.push(outcome);
+      if (outcome?.state === 'failed') {
+        const storage = /^(blob_delete_failed|db_error):/.test(outcome.error);
+        round?.fail(tenant.id, { code: storage ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_ERROR' });
+      }
     }
     remaining -= ids.length;
   }
+  // 预算按候选扣减，SKIP LOCKED 不产生 outcome。
+  if (remaining > 0) round?.completed.add(tenant.id);
   return outcomes;
 }
 
@@ -280,7 +295,7 @@ export async function runAttachmentCleanup(input: CleanupInput): Promise<{ runs:
   for await (const tenant of activeTenants(input.db, input.tenantId ?? null))
     runs.push({
       tenantId: tenant.id,
-      outcomes: await cleanTenant(input.db, tenant, now, input.store ?? PgBlobStore, limit),
+      outcomes: await cleanTenant(input.db, tenant, now, input.store ?? PgBlobStore, limit, input.round),
     });
   return { runs };
 }

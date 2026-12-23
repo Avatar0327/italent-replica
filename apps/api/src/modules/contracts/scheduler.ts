@@ -1,3 +1,5 @@
+import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { codedError } from '../employment/slot-monitor.js';
 import {
   and,
   eq,
@@ -77,7 +79,7 @@ const tenantCursors = new WeakMap<Db, string>();
 export async function runContractJobs(
   db: Db,
   input: ContractSchedulerInput = {},
-  options: { clock?: () => Date; authorize?: Authorizer } = {},
+  options: { clock?: () => Date; authorize?: Authorizer; round?: JobRound } = {},
 ) {
   const limit = input.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500)
@@ -100,6 +102,7 @@ export async function runContractJobs(
   let remaining = limit;
   for (const tenant of tenants.slice(0, 20)) {
     if (remaining === 0) break;
+    if (options.round) options.round.current = tenant.id;
     const today = tenantLocalDate(now, tenant.timezone);
     const candidates = await dueCandidates(db, tenant, today, remaining);
     const batch = candidates.slice(0, remaining);
@@ -111,11 +114,16 @@ export async function runContractJobs(
       return expandedRules;
     };
     for (const candidate of batch) {
-      outcomes.push(await runCandidate(db, tenant, candidate, now, authorize, renewalRules));
+      const outcome = await runCandidate(db, tenant, candidate, now, authorize, renewalRules);
+      outcomes.push(outcome);
+      if ('error' in outcome && typeof outcome.error === 'string')
+        options.round?.fail(tenant.id, codedError(outcome.error));
     }
     // 游标只表示本租户仍有工作；每轮重新排到期优先级，不能让旧游标跳过新到期项。
     const nextCursor = candidates.length > batch.length ? 'pending' : null;
     runs.push({ tenantId: tenant.id, businessDate: today, outcomes, nextCursor });
+    if (!nextCursor) options.round?.completed.add(tenant.id);
+    if (options.round) options.round.current = null;
     remaining -= batch.length;
   }
   const nextTenantCursor = tenants.length > runs.length ? (runs.at(-1)?.tenantId ?? null) : null;
@@ -355,14 +363,15 @@ async function saveAttempt(
 
 export function startContractScheduler(
   db: Db,
-  options: { intervalMs?: number; onError?: (error: unknown) => void } = {},
+  options: MonitorOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {},
 ) {
   const interval = options.intervalMs ?? 300_000;
   if (!Number.isSafeInteger(interval) || interval < 1000) throw new RangeError('合同调度间隔须至少 1000ms');
+  const run = jobRunner(db, options, 'contracts');
   let running: Promise<unknown> | null = null;
   const tick = () => {
     if (running) return;
-    running = runContractJobs(db)
+    running = run((round) => runContractJobs(db, {}, { round }))
       .then((result) => {
         const failures = result.runs.flatMap((r) => r.outcomes.filter((o) => ['failed', 'unknown'].includes(o.state)));
         if (failures.length) options.onError?.(new Error(`合同任务失败 ${failures.length} 条，请查看失败列表`));

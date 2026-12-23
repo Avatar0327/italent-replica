@@ -1,3 +1,4 @@
+import type { JobRound } from '../../job-round.js';
 import { riskProducer } from './risk-producer.js';
 /** DEC-429：按租户生产者只冻结本期候选；状态转换、逐页执行与幂等键全部交 B3a。 */
 import { APP_ROLE, runPlatformCommand, sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
@@ -115,11 +116,12 @@ async function prepareCommand(db: Db, tenant: CalcTenant, now: Date, producer: C
 }
 /** 每次最多 20 租户 × 200 run × 1 页；返回租户游标。相同命令恢复只取原冻结 ID，不重新生产下一周期。 */
 export async function dispatchCalcJobs(
-  deps: { db: Db; clock: () => Date },
+  deps: { db: Db; clock: () => Date; round?: JobRound },
   input: JobInput,
   producers: readonly CalcProducer[] = SUCCESSION_PRODUCERS,
   handlers: readonly CalcHandler[] = SUCCESSION_CALC_KINDS,
 ) {
+  const { round } = deps;
   const matched = producers.filter((p) => p.kind === input.kind);
   if (matched.length !== 1)
     throw new AppError('SERVICE_UNAVAILABLE', '计算任务尚未就绪', { reason: 'KIND_UNAVAILABLE' });
@@ -132,24 +134,32 @@ export async function dispatchCalcJobs(
   for (const tenant of page.tenants) {
     try {
       const ids = await prepareCommand(deps.db, tenant, new Date(page.productionAt), matched[0]!, input);
+      let complete = ids.length < 200;
       for (const id of ids) {
         if (input.userId) await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!));
-        await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock());
+        const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock());
+        if (status === 'running') complete = false;
+        if (status === 'blocked' || status === 'partial') round?.fail(tenant.id, { code: 'INTERNAL_ERROR' });
       }
+      if (complete) round?.completed.add(tenant.id);
       items.push({ tenantId: tenant.id, runIds: ids });
     } catch (error) {
-      if (error instanceof AppError && ['FORBIDDEN', 'IDEMPOTENCY_CONFLICT'].includes(error.code)) throw error;
+      if (error instanceof AppError && ['FORBIDDEN', 'IDEMPOTENCY_CONFLICT'].includes(error.code)) {
+        if (round) round.current = tenant.id;
+        throw error;
+      }
+      round?.fail(tenant.id, { code: 'SERVICE_UNAVAILABLE' });
       items.push({ tenantId: tenant.id, error: 'STORAGE_UNAVAILABLE' });
     }
   }
   return { items, nextCursor: page.nextCursor };
 }
 /** 进程调度与平台入口共用按租户生产 / 推进；未登记的业务保持关闭，单租户失败不阻止其他租户。 */
-export async function runScheduledCalc(db: Db, now: Date, kind: SuccessionJobKind) {
+export async function runScheduledCalc(db: Db, now: Date, kind: SuccessionJobKind, round?: JobRound) {
   if (!SUCCESSION_PRODUCERS.some((p) => p.kind === kind)) return;
   let cursor: string | undefined;
   do {
-    const page = await dispatchCalcJobs({ db, clock: () => now }, { kind, cursor });
+    const page = await dispatchCalcJobs({ db, clock: () => now, round }, { kind, cursor });
     if (page.items.some((item) => item.error)) console.error(`继任 ${kind} 调度部分租户失败`);
     cursor = page.nextCursor ?? undefined;
   } while (cursor);

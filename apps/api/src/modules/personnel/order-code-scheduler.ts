@@ -1,3 +1,5 @@
+import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { codedError } from '../employment/slot-monitor.js';
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { runCommand } from '../../commands.js';
 import { isDefiniteFailure } from '../../audit/failures.js';
@@ -16,11 +18,13 @@ function interval(value = DEFAULT_ORDER_CODE_INTERVAL_MS) {
 /** 平台仅分页读取启用租户目录；重算、幂等台账和失败记录始终走租户 RLS。 */
 export async function runOrderCodeJobs(
   db: Db,
-  options: { clock?: () => Date; intervalMs?: number; onError?: (error: unknown) => void } = {},
+  options: { round?: JobRound; clock?: () => Date; intervalMs?: number; onError?: (error: unknown) => void } = {},
 ) {
   const period = interval(options.intervalMs);
   const now = (options.clock ?? (() => new Date()))();
-  const commandId = `person-order:${period}:${Math.floor(now.getTime() / period)}`;
+  const slot = Math.floor(now.getTime() / period);
+  if (options.round) options.round.slot = slot;
+  const commandId = `person-order:${period}:${slot}`;
   let cursor: string | null = null;
   const failures: { tenantId: string; state: string; error: string }[] = [];
   let succeeded = 0;
@@ -46,6 +50,7 @@ export async function runOrderCodeJobs(
           fingerprint: { operation: 'personnel.order.scheduled' },
           execute: async (tx) => ({ status: 200, body: await recomputeOrderCodes(tx, ctx, false) }),
         });
+        options.round?.completed.add(tenant.id);
         succeeded += 1;
       } catch (error) {
         // runCommand 已先回查成功台账；结果未知与存储错误只能记 unknown，不能伪造业务失败（它们虽是 503 应用错误，
@@ -70,6 +75,7 @@ export async function runOrderCodeJobs(
             }),
           );
         }
+        options.round?.fail(tenant.id, codedError(code));
         failures.push({ tenantId: tenant.id, state, error: code });
       }
     }
@@ -80,14 +86,15 @@ export async function runOrderCodeJobs(
 }
 export function startOrderCodeScheduler(
   db: Db,
-  options: { intervalMs?: number; clock?: () => Date; onError?: (error: unknown) => void } = {},
+  options: MonitorOptions & { intervalMs?: number; clock?: () => Date; onError?: (error: unknown) => void } = {},
 ) {
   const period = interval(options.intervalMs);
   const onError = options.onError ?? logErrorCode;
+  const run = jobRunner(db, options, 'personnel.order-code');
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runOrderCodeJobs(db, { ...options, intervalMs: period, onError })
+    running = run((round) => runOrderCodeJobs(db, { ...options, intervalMs: period, onError, round }))
       .then((result) => {
         if (result.failures.length) onError(new Error(`人员排序重算失败：${JSON.stringify(result.failures)}`));
       })

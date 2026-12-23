@@ -7,6 +7,8 @@
  *   最多 5000 条）；不可处理的（如在职实习生且开关关闭）留在候选里也不会挡住后面的；
  * - 只经平台路径遍历租户，落地时切到租户路径（RLS）；租户接口上没有触发入口。
  */
+import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { tagTenant } from '../employment/slot-monitor.js';
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import { AppError, logErrorCode } from '../../errors.js';
@@ -39,6 +41,7 @@ export async function runOfferSyncSweep(
     readonly limit?: number;
     /** 每个租户每次运行最多处理的 Offer 数（缺省 5000，测试可调小）。 */
     readonly maxPerTenant?: number;
+    readonly round?: JobRound;
   } = {},
 ): Promise<OfferSyncRun> {
   const now = (options.clock ?? (() => new Date()))();
@@ -52,14 +55,18 @@ export async function runOfferSyncSweep(
           AND (${after}::uuid IS NULL OR id>${after}::uuid) ORDER BY id LIMIT ${TENANT_PAGE}`),
       ),
     );
-    for (const tenant of page)
+    for (const tenant of page) {
+      if (options.round) options.round.current = tenant.id;
       await sweepTenant(
         db,
         tenant,
         now,
         { pageSize: options.limit ?? DEFAULT_LIMIT, max: options.maxPerTenant ?? MAX_PER_TENANT },
         run,
+        options.round,
       );
+      if (options.round) options.round.current = null;
+    }
     if (page.length < TENANT_PAGE) return run;
     after = page.at(-1)!.id;
   }
@@ -85,7 +92,9 @@ async function sweepTenant(
   now: Date,
   budget: { readonly pageSize: number; readonly max: number },
   run: OfferSyncRun,
+  round?: JobRound,
 ) {
+  const before = run.synced.length;
   const today = tenantLocalDate(now, tenant.timezone);
   const setting = await withTenant(db, tenant.id, (tx) => readOfferSyncSetting(tx, tenant.id));
   if (!setting.enabled) return;
@@ -119,13 +128,14 @@ async function sweepTenant(
             ORDER BY planned_entry_date, id LIMIT ${size}`),
         ),
       );
-      for (const { id } of page) await syncOne(db, tenant, now, today, id, run);
+      for (const { id } of page) await syncOne(db, tenant, now, today, id, run, round);
       run.scanned += page.length;
       left.n -= page.length;
       if (page.length < size) break;
       after = { date: page.at(-1)!.date, id: page.at(-1)!.id };
     }
   }
+  if (left.n > 0 && run.synced.length > before) round?.completed.add(tenant.id);
 }
 
 async function syncOne(
@@ -135,6 +145,7 @@ async function syncOne(
   today: string,
   id: string,
   run: OfferSyncRun,
+  round?: JobRound,
 ) {
   const ctx: OfferSyncContext = {
     tenantId: tenant.id,
@@ -152,7 +163,9 @@ async function syncOne(
     (result.row!.syncStatus === 'success' ? run.synced : run.failed).push(id);
   } catch (error) {
     // 整条回滚、不记失败；仍在候选里，下一次运行重试（DEC-052：结果未知不伪造失败记录）
-    run.errors.push({ offerId: id, code: error instanceof AppError ? error.code : 'INTERNAL_ERROR' });
+    const entry = { offerId: id, code: error instanceof AppError ? error.code : 'INTERNAL_ERROR' };
+    run.errors.push(tagTenant(entry, tenant.id));
+    round?.fail(tenant.id, { code: entry.code });
   }
 }
 
@@ -163,16 +176,17 @@ export interface OfferSyncScheduler {
 /** 进程内调度：默认每小时扫一次；扫描本身幂等，多实例靠 Offer 行锁去重，同进程上一轮未结束不叠加。 */
 export function startOfferSyncScheduler(
   db: Db,
-  options: { readonly intervalMs?: number; readonly onError?: (error: unknown) => void } = {},
+  options: MonitorOptions & { readonly intervalMs?: number; readonly onError?: (error: unknown) => void } = {},
 ): OfferSyncScheduler {
   const intervalMs = options.intervalMs ?? 3_600_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('Offer 补同步间隔须为不小于 1000 的毫秒数');
   const onError = options.onError ?? logErrorCode;
+  const monitor = jobRunner(db, options, 'offer.sync');
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runOfferSyncSweep(db)
+    running = monitor((round) => runOfferSyncSweep(db, { round }))
       .then((run) => {
         if (run.errors.length) onError(new Error(`Offer 补同步部分未处理：${JSON.stringify(run.errors)}`));
       })
