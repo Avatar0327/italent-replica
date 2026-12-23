@@ -13,7 +13,9 @@ import { startSequenceSyncScheduler } from '../../apps/api/src/modules/job/seque
 import { startOfferSyncScheduler } from '../../apps/api/src/modules/offer/sync-scheduler.js';
 import { startOrderCodeScheduler } from '../../apps/api/src/modules/personnel/order-code-scheduler.js';
 import { startQualificationSyncScheduler } from '../../apps/api/src/modules/qualification/sync-worker.js';
+import { registerSuccessionSync } from '../../apps/api/src/modules/succession/ports.js';
 import { startSuccessionScheduler } from '../../apps/api/src/modules/succession/scheduler.js';
+import { createInMemoryTalentReviewSyncPort } from '../../apps/api/src/modules/talent-review/sync-port-memory.js';
 import { startCredentialMaintenanceScheduler } from '../../apps/api/src/modules/survey360/credential-maintenance.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -27,17 +29,19 @@ const failure = Object.assign(new Error(`Failed query: select $1, params: ${samp
 });
 const broken = (error: unknown) => ({ transaction: vi.fn().mockRejectedValue(error) }) as unknown as Db;
 
-// 定时生效调度器在 broken 库下的失败告警行：任务、租户为空（平台扫描未取得租户）、固定错误码、计数未知
-const expectedFailureLine = {
+// DEC-1460：平台扫描未取得租户，计数库也不可写。任务名由测试独立指定。
+const failureLine = (job: string) => ({
   level: 'error',
   event: 'job.failure',
-  job: 'employment.activation',
+  job,
   tenantId: null,
   code: 'INTERNAL_ERROR',
   count: null,
-};
+});
+const expectedFailureLine = failureLine('employment.activation');
 // 原始字符串逐字相等：不先解析，重复字段、多行格式化 JSON 或夹带样本的写法都过不了
-const isExpectedFailureLine = (args: unknown[]) => args.length === 1 && args[0] === JSON.stringify(expectedFailureLine);
+const isExpectedFailureLine = (args: unknown[], job = 'employment.activation') =>
+  args.length === 1 && args[0] === JSON.stringify(failureLine(job));
 
 it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全匹配', () => {
   const line = JSON.stringify(expectedFailureLine);
@@ -57,18 +61,34 @@ it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全�
 
 it('AC-AUD-F653：定时生效调度器只放行一条结构化行，连续两条合法行的第二条按普通日志校验而被拒', () => {
   const line = JSON.stringify(expectedFailureLine);
-  expect(onlyControlledLogs([[line]], true)).toBe(true);
-  expect(onlyControlledLogs([[line], ['42501']], true)).toBe(true);
-  expect(onlyControlledLogs([[line], [line]], true)).toBe(false);
-  expect(onlyControlledLogs([[line]], false)).toBe(false);
-  expect(onlyControlledLogs([['42501']], true)).toBe(false); // 定时生效调度器必须恰好有一条
+  const jobs = ['employment.activation'];
+  expect(onlyControlledLogs([[line]], jobs)).toBe(true);
+  expect(onlyControlledLogs([[line], ['42501']], jobs)).toBe(true);
+  expect(onlyControlledLogs([[line], [line]], jobs)).toBe(false);
+  expect(onlyControlledLogs([[line]], [])).toBe(false);
+  expect(onlyControlledLogs([['42501']], jobs)).toBe(false);
 });
 
-// 放行（定时生效调度器恰好一条结构化行）之后，其余调用必须逐条等于 ['42501']
-function onlyControlledLogs(calls: unknown[][], activation: boolean): boolean {
-  const index = activation ? calls.findIndex(isExpectedFailureLine) : -1;
-  if (activation && index < 0) return false;
-  return calls.filter((_, i) => i !== index).every((args) => args.length === 1 && args[0] === '42501');
+it('AC-AUD-F653：任务名必须逐个匹配，不能缺失、替换或重复', () => {
+  const jobs = ['succession.org_stats', 'succession.org_health'];
+  const stats = [JSON.stringify(failureLine('succession.org_stats'))];
+  const health = [JSON.stringify(failureLine('succession.org_health'))];
+  const other = [JSON.stringify(failureLine('succession.exit_sweep'))];
+  expect(onlyControlledLogs([health, ['42501'], stats], jobs)).toBe(true);
+  expect(onlyControlledLogs([stats, other], jobs)).toBe(false);
+  expect(onlyControlledLogs([stats], jobs)).toBe(false);
+  expect(onlyControlledLogs([stats, stats, health], jobs)).toBe(false);
+});
+
+function onlyControlledLogs(calls: unknown[][], jobs: readonly string[]): boolean {
+  const remaining = [...jobs];
+  for (const args of calls) {
+    if (args.length === 1 && args[0] === '42501') continue;
+    const index = remaining.findIndex((job) => isExpectedFailureLine(args, job));
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+  }
+  return remaining.length === 0;
 }
 
 const schedulers = [
@@ -86,15 +106,40 @@ const schedulers = [
   startCredentialMaintenanceScheduler,
 ];
 
+const failureJobs = new Map<(typeof schedulers)[number], readonly string[]>([
+  [startEmploymentActivationScheduler, ['employment.activation']],
+  [startContractScheduler, ['contracts']],
+  [startESignScheduler, ['esign']],
+  [startOfferSyncScheduler, ['offer.sync']],
+  [startOrderCodeScheduler, ['personnel.order-code']],
+  [startAttachmentCleanupScheduler, ['attachments.cleanup']],
+  [
+    startSuccessionScheduler,
+    [
+      'succession.exit_sweep',
+      'succession.position_risk',
+      'succession.org_stats',
+      'succession.org_health',
+      'succession.org_health_reset',
+      'succession.sync_recovery',
+    ],
+  ],
+]);
+
 it.each(schedulers.map((start) => ({ start, name: start.name })))(
-  'AC-AUD-F653：$name 默认日志只打印 SQLSTATE',
+  'AC-AUD-F653：$name 除每任务一条精确告警外只打印 SQLSTATE',
   async ({ start }) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await start(broken(failure)).stop();
+    const db = broken(failure);
+    // 同步恢复仅在安装端口后扫描租户。让第六个任务也走真实的扫描失败路径。
+    if (start === startSuccessionScheduler)
+      registerSuccessionSync(db, (deps) => ({
+        ...deps,
+        port: createInMemoryTalentReviewSyncPort({ tenantId: sample }),
+      }));
+    await start(db).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
-    // 只有定时生效调度器（DEC-1259 失败告警）允许恰好一条结构化 job.failure：单参数、原始字符串逐字匹配；
-    // 其余调度器和其余日志一律只许 ['42501']
-    expect(onlyControlledLogs(log.mock.calls, start === startEmploymentActivationScheduler)).toBe(true);
+    expect(onlyControlledLogs(log.mock.calls, failureJobs.get(start) ?? [])).toBe(true);
   },
 );
 
@@ -117,7 +162,8 @@ it('AC-AUD-F653：未识别的 code 和 message 不得回显，保留受控连�
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   for (const code of [sample, 'X1234', 'ECONNRESET'])
     await startContractScheduler(broken(Object.assign(new Error(sample), { code }))).stop();
-  expect(log.mock.calls).toEqual([['INTERNAL_ERROR'], ['INTERNAL_ERROR'], ['ECONNRESET']]);
+  const line = JSON.stringify(failureLine('contracts'));
+  expect(log.mock.calls).toEqual([[line], ['INTERNAL_ERROR'], [line], ['INTERNAL_ERROR'], [line], ['ECONNRESET']]);
 });
 
 it('AC-AUD-F704：租户与平台失败审计也不可写时，默认通道保留分类和错误码，不展开命令和原因', async () => {

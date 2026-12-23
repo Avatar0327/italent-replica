@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { createTenant, type Db, type Tx } from '@italent/db';
+import {
+  createTenant,
+  eq,
+  jobFailureCounts,
+  platformJobFailureCounts,
+  successionCalcRuns,
+  withPlatform,
+  withTenant,
+  type Db,
+  type Tx,
+} from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as commands from '../../apps/api/src/commands.js';
@@ -12,9 +22,13 @@ import * as offers from '../../apps/api/src/modules/offer/sync.js';
 import { runOfferSyncSweep, startOfferSyncScheduler } from '../../apps/api/src/modules/offer/sync-scheduler.js';
 import { startOrderCodeScheduler } from '../../apps/api/src/modules/personnel/order-code-scheduler.js';
 import { SUCCESSION_PRODUCERS } from '../../apps/api/src/modules/succession/calc-jobs.js';
+import { enqueueCalcRun } from '../../apps/api/src/modules/succession/calc-worker.js';
 import { registerSuccessionSync } from '../../apps/api/src/modules/succession/ports.js';
 import { startSuccessionScheduler, SUCCESSION_JOBS } from '../../apps/api/src/modules/succession/scheduler.js';
 import * as sync from '../../apps/api/src/modules/succession/sync-consume.js';
+
+import { enableHealthRunner } from './AC-SC-07-health-support.js';
+import { successionWorld, SC_NOW, SC_TODAY } from './AC-SC-support.js';
 
 // 只替换候选、锁和业务写入。真实 start 首轮、租户循环、回执、监控与计数库，stop 等到上报完成。
 const testDb = useTestDb();
@@ -269,5 +283,86 @@ it('A1/A4 继任恢复吞下的批次异常计一次，退避跳过不清零，�
   await run(false);
   await run(false);
   expect(seen(job).at(-1)).toEqual([a, 'CONFLICT', 1]);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+async function count(tenantId: string, job: string) {
+  const [row] = await withTenant(testDb().db, tenantId, (tx) =>
+    tx.select().from(jobFailureCounts).where(eq(jobFailureCounts.job, job)),
+  );
+  return row?.count;
+}
+
+it('AC-DEP-jia5a4a A4 继任计算空轮只清平台，连续 blocked 累计到告警，成功推进后清租户', async () => {
+  const w = await successionWorld(testDb().db, 'alert-health');
+  const tenantId = w.tenant.id;
+  const job = 'succession.org_health';
+  const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'org_health');
+  const tick = () => startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }).stop();
+  const advance = async () => {
+    const id = await w.asTenant((tx) =>
+      enqueueCalcRun(
+        tx,
+        {
+          tenantId,
+          kind: 'org_health',
+          trigger: 'manual',
+          commandId: randomUUID(),
+          requestedBy: w.user.id,
+          businessDate: SC_TODAY,
+          objects: [],
+        },
+        SC_NOW,
+      ),
+    );
+    await tick();
+    const [run] = await w.asTenant((tx) => tx.select().from(successionCalcRuns).where(eq(successionCalcRuns.id, id)));
+    return run?.status;
+  };
+  // 未配置系统主体，真实 worker 将 run 落为 blocked，下一次扫描取不到该 run。
+  expect(await advance()).toBe('blocked');
+  expect(await count(tenantId, job)).toBe(1);
+  await monitor.failure(job, null, fault);
+  await tick();
+  const [platform] = await withPlatform(w.db, (tx) =>
+    tx.select().from(platformJobFailureCounts).where(eq(platformJobFailureCounts.job, job)),
+  );
+  expect(platform?.count).toBe(0);
+  expect(await count(tenantId, job)).toBe(1);
+  expect(await advance()).toBe('blocked');
+  await tick();
+  expect(await advance()).toBe('blocked');
+  expect(await count(tenantId, job)).toBe(3);
+  expect(seen(job, 'alert')).toEqual([[tenantId, 'INTERNAL_ERROR', 3]]);
+  await enableHealthRunner(w);
+  expect(await advance()).toBe('succeeded');
+  expect(await count(tenantId, job)).toBe(0);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it('AC-DEP-jia5a4a A4 合同未满额但员工行被锁时保留计数，真正无候选时清零', async () => {
+  const job = 'contracts';
+  const tick = (items: unknown[]) =>
+    startContractScheduler(fixture(sequence([tenant(a)], items, [])), options()).stop();
+  await monitor.failure(job, a, fault);
+  await tick([item]);
+  expect(await count(a, job)).toBe(1);
+  await tick([]);
+  expect(await count(a, job)).toBe(0);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁时保留计数，真正无候选时清零', async () => {
+  const job = 'attachments.cleanup';
+  const tick = (items: unknown[]) =>
+    startAttachmentCleanupScheduler(
+      fixture(sequence([tenant(a)], items, []), () => ({ for: () => [] })),
+      options(),
+    ).stop();
+  await monitor.failure(job, a, fault);
+  await tick([item]);
+  expect(await count(a, job)).toBe(1);
+  await tick([]);
+  expect(await count(a, job)).toBe(0);
   expect(onError).not.toHaveBeenCalled();
 });
