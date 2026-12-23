@@ -98,8 +98,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     throw result.error;
   }
   const error = command.state?.error;
-  // 409 等范围树重读结束，再由内核状态区展示冲突并允许核对。
-  const waiting = preview.loading && error instanceof ApiError && error.status === 409;
+  const waiting = waitingForConflictRead(command.state, preview);
   const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
   const confirm = () => state && !state.readError && command.confirm();
   const form = { ...command, reload, queryResult, state, confirm };
@@ -124,6 +123,12 @@ async function latestOf(api: ApiClient, path: string, itemId: unknown) {
   const latest = await api.request<Detail>(path);
   const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId)) : {};
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
+}
+
+// 版本冲突先于 reread 发布。等申请单与当前视图均重读结束，失败也要放出重读入口。
+function waitingForConflictRead(state: Submission | undefined, preview: PreviewRefresh) {
+  if (state?.status !== 'conflict') return false;
+  return preview.loading || state.reading || (!state.latest && !state.readError);
 }
 
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。

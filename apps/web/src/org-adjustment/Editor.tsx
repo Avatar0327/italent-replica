@@ -33,14 +33,14 @@ function treeNode(node: PreviewNode, drag: ReturnType<typeof useDrag>['drag']): 
 }
 
 export function Editor({ row, back, refresh }: { row: Detail; back(): void; refresh(): void }) {
-  const [params, setParams] = useSearchParams();
-  const list = params.get('view') === 'org';
-  const switchView = (show: boolean) => {
-    const next = new URLSearchParams(params);
-    if (show) next.set('view', 'org');
-    else next.delete('view');
-    setParams(next, { replace: true });
-  };
+  const [selected, select] = useState<string>();
+  const [changing, setChanging] = useState(false);
+  const views = useViews(row.id);
+  const { list, switchView, preview } = views;
+  const data = preview.data;
+  const roots = previewRows(data?.roots ?? [], false);
+  const props = { row, roots, selected, refresh, preview };
+  const { drag, modal } = useDrag(props);
   return (
     <div className="oa-detail" role="region" aria-label={text.editorTitle}>
       <div className="oa-section-heading">
@@ -55,22 +55,12 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
-      <Views row={row} refresh={refresh} showList={list} />
+      {list ? <OrgList {...props} views={views} /> : renderPreview()}
     </div>
   );
-}
 
-function Views({ row, refresh, showList }: Pick<Props, 'row' | 'refresh'> & { showList: boolean }) {
-  const [selected, select] = useState<string>();
-  const [changing, setChanging] = useState(false);
-  const preview = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(`${detailPath(row.id)}/preview`);
-  const data = preview.data;
-  const roots = previewRows(data?.roots ?? [], false);
-  const props = { row, roots, selected, refresh, preview };
-  const { drag, modal } = useDrag(props);
-  if (showList) return <OrgList {...props} />;
-  return (
-    <>
+  function renderPreview() {
+    return (
       <Row gutter={16}>
         <Col span={16}>
           <section aria-label={text.preview}>
@@ -103,16 +93,25 @@ function Views({ row, refresh, showList }: Pick<Props, 'row' | 'refresh'> & { sh
           </section>
         </Col>
       </Row>
-    </>
-  );
+    );
+  }
 }
 
-function OrgList(props: Props) {
-  const [changing, setChanging] = useState(false);
-  const remote = useRemote<{ items: OrgItem[] }>(detailPath(props.row.id) + '/items/org');
-  const tree = props.preview;
+function useViews(id: string) {
+  const [params, setParams] = useSearchParams();
+  const list = params.get('view') === 'org';
+  const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
+  const remote = useRemote<{ items: OrgItem[] }>(list ? detailPath(id) + '/items/org' : null);
+  const switchView = (show: boolean) => {
+    if (show && !list) remote.refresh();
+    const next = new URLSearchParams(params);
+    if (show) next.set('view', 'org');
+    else next.delete('view');
+    setParams(next, { replace: true });
+  };
   const preview = {
-    data: remote.data && tree.data,
+    // 列表返回前无法排除暂存明细的目标。
+    data: list && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
     refresh() {
@@ -120,20 +119,24 @@ function OrgList(props: Props) {
       tree.refresh();
     },
   };
+  return { list, switchView, preview, tree, remote };
+}
+
+function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
+  const [changing, setChanging] = useState(false);
+  const { remote, tree } = props.views;
   const list = remote.data?.items ?? [];
-  // 列表返回前无法排除暂存明细的目标。
-  const shared = { ...props, list, preview, roots: preview.data ? props.roots : [] };
-  const { buttons, editButton } = useChangeActions({ ...shared, onOpen: setChanging });
+  const { buttons, editButton } = useChangeActions({ ...props, list, onOpen: setChanging });
   const actions = (item: OrgItem) => (
     <Space>
       {editButton(item)}
-      <EditorActions {...shared} item={item} />
+      <EditorActions {...props} list={list} item={item} />
     </Space>
   );
   return (
     <section aria-label={text.listView}>
       <Space wrap className="oa-preview-controls">
-        <CreateActions {...shared} hideStatus={changing} />
+        <CreateActions {...props} list={list} hideStatus={changing} />
         {buttons}
       </Space>
       {!!tree.error && <PageState kind="error" error={tree.error} retry={tree.refresh} />}
