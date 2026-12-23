@@ -588,3 +588,83 @@ it('AC-DEP-jia5a4a R1 exit_sweep 失败上报受阻时 position_risk 已完成�
   expect(stopped).toBe(true);
   expect(seen('succession.exit_sweep')).toEqual([[null, 'CONFLICT', 1]]);
 });
+
+it.each(['租户', '平台'])('AC-DEP-jia5a4a %s迟到的清零不能覆盖另一个实例的两轮失败', async (scope) => {
+  const rounds = delayedESign(scope === '平台', 'success');
+  await rounds.interleave();
+  expect(await rounds.read()).toBe(2);
+  await rounds.tick(true);
+  expect(await rounds.read()).toBe(3);
+  expect(seen('esign', 'alert')).toEqual([[rounds.owner, 'CONFLICT', 3]]);
+  await rounds.tick(false);
+  expect(await rounds.read()).toBe(0);
+});
+
+it.each(['租户', '平台'])('AC-DEP-jia5a4a %s三轮失败无成功，最早一轮晚于另两轮写入仍应告警', async (scope) => {
+  const rounds = delayedESign(scope === '平台', 'failure');
+  await rounds.interleave();
+  expect({ count: await rounds.read(), alerts: seen('esign', 'alert') }).toEqual({
+    count: 3,
+    alerts: [[rounds.owner, 'CONFLICT', 3]],
+  });
+  await rounds.tick(false);
+  expect(await rounds.read()).toBe(0);
+});
+
+function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
+  const owner = platform ? null : a;
+  const entered = barrier();
+  const resume = barrier();
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  vi.spyOn(commands, 'runCommand').mockImplementation((db, _, cmd) => db.transaction((tx) => cmd.execute(tx, cmd.id!)));
+  const read = async () => {
+    if (owner !== null) return count(owner, 'esign');
+    const [row] = await withPlatform(testDb().db, (tx) =>
+      tx.select().from(platformJobFailureCounts).where(eq(platformJobFailureCounts.job, 'esign')),
+    );
+    return row?.count;
+  };
+  const tick = (fail: boolean, reporter = monitor) => {
+    now++;
+    const page = platform ? sequence([]) : sequence([tenant(a)], [item], []);
+    let query = 0;
+    const db = fixture(
+      () => {
+        if (++query === (platform ? 1 : 2) && fail) throw fault;
+        return page();
+      },
+      () => ({ for: () => [] }),
+    );
+    return startESignScheduler(db, { monitor: reporter, onError }).stop();
+  };
+  const interleave = async () => {
+    const slow = createJobFailureMonitor(testDb().db);
+    const wait = async () => {
+      entered.release();
+      await resume.ready;
+    };
+    if (delayed === 'success') {
+      slow.success = async (...args) => {
+        if (args[1] === owner) await wait();
+        await monitor.success(...args);
+      };
+    } else {
+      slow.failure = async (...args) => {
+        if (args[1] === owner) await wait();
+        await monitor.failure(...args);
+      };
+    }
+    const first = tick(delayed === 'failure', slow);
+    try {
+      await entered.ready;
+      await tick(true);
+      await tick(true);
+      expect(await read()).toBe(2);
+    } finally {
+      resume.release();
+      await first;
+    }
+  };
+  return { owner, tick, read, interleave };
+}
