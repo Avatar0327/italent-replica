@@ -6,7 +6,7 @@ import { flatten, reader } from './AC-OA-read-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const db = useTestDb();
-it('明细列表三种前端载荷走路由 4，items/org 按行读回类型、目标和引用', async () => {
+it('AC-OA-43 明细列表三种前端载荷走路由 4，items/org 按行读回类型、目标和引用', async () => {
   const w = await itemsWorld(db().db, 'fe2e3');
   const stop = await w.org('停用' + uniqueSuffix(), w.b);
   const view = await w.created(w.head({ adjustmentRange: [w.a, w.b] }));
@@ -16,6 +16,10 @@ it('明细列表三种前端载荷走路由 4，items/org 按行读回类型、�
   const parent = before.find((n) => n.orgId === w.b)!;
   const name = '合成新建' + uniqueSuffix();
   const create = orgBody('detail.create', parent, { name });
+  w.access.deniedButtons.add('OrgAjustDetailCreate');
+  expect((await w.addItem(view.id, create)).status).toBe(403);
+  expect((await read.items(view.id)).items).toEqual([]);
+  w.access.deniedButtons.clear();
   const added = await w.item(view.id, create);
   expect(orgReceipt(added, view.id, view.revision)).toEqual({ id: view.id });
   const draft = added.items[0]!.id;

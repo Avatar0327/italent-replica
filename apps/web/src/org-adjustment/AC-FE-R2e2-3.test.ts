@@ -77,6 +77,7 @@ const items = [
   { id: 'masked' },
 ];
 let root: ReturnType<typeof createRoot>;
+let staged: boolean;
 let revision: number;
 let status: number;
 let writes: unknown[][];
@@ -87,6 +88,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(document.body.appendChild(document.createElement('div')));
   denied.clear();
+  staged = false;
   revision = 1;
   status = 200;
   writes = [];
@@ -134,6 +136,7 @@ beforeEach(() => {
         items: items.map((item, seq) => ({
           ...item,
           seq: seq + 1,
+          ...(staged && item.id === 'changed' && { isStaged: true }),
           ...(item.id === 'draft' && { code: 'D' + revision }),
         })),
       });
@@ -144,7 +147,7 @@ beforeEach(() => {
         roots: [
           node('a', '组织甲' + revision, [node('sub', '甲下级')]),
           node('b', '组织乙', [{ ...node('draft', '本单部门'), orgId: null, itemId: 'draft', mark: 'added' }]),
-          { ...node('old', '预览改名'), itemId: 'changed', mark: 'changed' },
+          staged ? node('old', '旧名') : { ...node('old', '预览改名'), itemId: 'changed', mark: 'changed' },
           {
             ...node('s', '停用部门', [{ ...node('c', '连带部门'), itemId: 'child', mark: 'deactivated' }]),
             itemId: 'stop',
@@ -170,7 +173,7 @@ async function open() {
 it('同一张表显示三类明细，裁剪列不从预览补值', async () => {
   await open();
   const table = row('draft').closest('table')!;
-  expect([...table.querySelectorAll('th')].map((cell) => cell.textContent)).toEqual([
+  expect([...table.querySelectorAll('thead th')].map((cell) => cell.textContent)).toEqual([
     '调整类型',
     '组织名称',
     '编码',
@@ -277,9 +280,13 @@ it.each([
   denied.add(key);
   await open();
   expect(actions.map((action) => !!button(action))).toEqual(allowed);
-  if (key.startsWith(orgObject)) {
+  if (key.startsWith(orgObject + '.')) {
     expect(!!button('编辑明细', row('draft'))).toBe(allowed[0]);
     expect(!!button('编辑明细', row('changed'))).toBe(allowed[1]);
+  } else {
+    // 仅禁建行所需字段，已有行的 PATCH 仍可改其他字段。
+    expect(button('编辑明细', row('draft'))).toBeDefined();
+    expect(button('编辑明细', row('changed'))).toBeDefined();
   }
 });
 it.each(['EditOrgApprovalDetail', 'DelteOrgApprovalDetail'])('行权限 %s 只控制对应操作', async (code) => {
@@ -364,4 +371,16 @@ it('结果未知切到预览再回列表仍锁定，按原命令回查，成功�
   expect(writes).toHaveLength(1);
   expect(button('变更组织')?.disabled).toBe(false);
   expect(row('draft').textContent).toContain('D2');
+});
+
+it('暂存变更不叠加到树，已有明细的目标仍不可再选', async () => {
+  staged = true;
+  await open();
+  await click('变更组织');
+  expect(options('目标组织')).toEqual(['', 'a', 'sub', 'b']);
+  await click('取消');
+  await click('编辑明细', row('changed'));
+  await change('简称', '暂存简称');
+  await click('保存');
+  expect(writes).toEqual([[detail + '/org-items/changed', 'PATCH', '1', { shortName: '暂存简称' }]]);
 });
