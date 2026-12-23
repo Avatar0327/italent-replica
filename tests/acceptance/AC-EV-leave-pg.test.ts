@@ -119,7 +119,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-EV-leave-pg：设计 §7.4 �
         const w = await withCurrentWriteColumns(handle.db, () => evaluationLeaveWorld(handle.db));
         await restoreBlacklist();
         // 补入语句按数据库当天筛生效日（0124：start_date >= CURRENT_DATE-1），离职日必须相对当天取，写死会到期变红。
-        const [date] = rowsOf<{ future: string }>(await handle.db.execute(sql`SELECT (CURRENT_DATE+7)::text AS future`));
+        const [date] = rowsOf<{ future: string }>(
+          await handle.db.execute(sql`SELECT (CURRENT_DATE+7)::text AS future`),
+        );
         const future = date!.future;
         const { leave, other } = await withCurrentWriteColumns(handle.db, async () => {
           const leave = await w.leave(future);
