@@ -13,9 +13,9 @@ type Kind = 1 | 2 | 3;
 type Mode = { entry: 'editor.change' | 'editor.stop'; item?: undefined } | { entry: 'edit'; item: OrgItem };
 // 预览节点的标记即本单该行的调整类型，决定“编辑明细”可改的字段（item-validation ALLOWED）。
 const KIND = { added: 1, changed: 2, deactivated: 3 } as const;
-const yesNo = [true, false].map((value) => ({ value, label: value ? text.yes : text.no }));
+export const yesNo = [true, false].map((value) => ({ value, label: value ? text.yes : text.no }));
 const halfLevels = text.halfLevels.map((label, index) => ({ value: index + 1, label }));
-const flat = (nodes: readonly PreviewNode[]): PreviewNode[] => nodes.flatMap((n) => [n, ...flat(n.children)]);
+export const flat = (nodes: readonly PreviewNode[]): PreviewNode[] => nodes.flatMap((n) => [n, ...flat(n.children)]);
 
 type Access = ReturnType<typeof useCreateAccess>['field'];
 function itemFields(kind: Kind, options: PreviewNode[], field: Access, baseline: Record<string, unknown> = {}) {
