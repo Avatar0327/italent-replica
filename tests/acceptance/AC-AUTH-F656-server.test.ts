@@ -50,11 +50,16 @@ describe.skipIf(!adminUrl)('F656-04 / 05 真 PG 真实 server.ts（PGlite 分片
     }
   }
 
-  it.each([undefined, '::1'])('F656-04 生产 HOST=%s 监听、登录、平台探针与纯签名', async (HOST) => {
+  it.each([
+    { NODE_ENV: 'production', HOST: undefined },
+    { NODE_ENV: 'production', HOST: '::1' },
+    { NODE_ENV: undefined, HOST: undefined },
+    { NODE_ENV: 'staging', HOST: undefined },
+  ])('F656-04 NODE_ENV=$NODE_ENV HOST=$HOST 监听、登录、平台探针与纯签名', async ({ NODE_ENV, HOST }) => {
     const pepper = randomBytes(32);
     const operator = await seedAccount(testDb().db, { context: 'operator', params: CURRENT_SCRYPT, key: pepper });
     const env = {
-      NODE_ENV: 'production',
+      NODE_ENV,
       HOST,
       TRUSTED_PROXY_CIDRS: 'none',
       PUBLIC_BASE_URL: origin,
@@ -69,6 +74,9 @@ describe.skipIf(!adminUrl)('F656-04 / 05 真 PG 真实 server.ts（PGlite 分片
     };
     await withServer(env, async (base) => {
       expect(new URL(base).hostname).toBe(HOST ? '[::1]' : '127.0.0.1');
+      // 0271 将预留截在 15 分钟窗口末端，避免一次真实 KDF 跨窗导致合法的 LOGIN_BUSY。只发一次请求。
+      const untilNextWindow = 900_000 - (Date.now() % 900_000);
+      if (untilNextWindow < 2000) await new Promise((done) => setTimeout(done, untilNextWindow + 1));
       const login = await fetch(base + '/api/auth/login', {
         method: 'POST',
         headers: { origin, 'content-type': 'application/json' },
