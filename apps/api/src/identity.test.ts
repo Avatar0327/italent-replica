@@ -25,9 +25,18 @@ describe('身份解析（B-01 之前的开发实现）', () => {
     expect(() => createDevIdentityResolver({ secret: 'short', nodeEnv: 'test' })).toThrow();
   });
 
-  it('生产环境未接入真实登录时启动即报错，不回退到不安全实现', () => {
-    expect(() => identityResolverFromEnv({ NODE_ENV: 'production' })).toThrow(/B-01/);
-    expect(() => identityResolverFromEnv({})).toThrow(/B-01/);
+  it('生产或缺省模式缺 AUTH 配置拒启，配齐返回会话解析器', () => {
+    const config = {
+      PUBLIC_BASE_URL: 'https://login.example.com',
+      AUTH_PASSWORD_PEPPERS: 'v1:' + Buffer.alloc(32, 1).toString('base64'),
+      AUTH_PASSWORD_PEPPER_CURRENT: 'v1',
+      AUTH_THROTTLE_KEY: Buffer.alloc(32, 2).toString('base64'),
+    };
+    for (const env of [{ NODE_ENV: 'production' }, {}]) {
+      expect(() => identityResolverFromEnv(env)).toThrow(/B-01.*AUTH_PASSWORD_PEPPERS/);
+      const db = {} as import('@italent/db').Db;
+      expect(identityResolverFromEnv({ ...env, ...config }, db)).toHaveProperty('session', expect.any(Function));
+    }
     expect(() => identityResolverFromEnv({ NODE_ENV: 'development' })).toThrow(/DEV_IDENTITY_SECRET/);
     expect(identityResolverFromEnv({ NODE_ENV: 'development', DEV_IDENTITY_SECRET: secret })).toBeDefined();
   });
