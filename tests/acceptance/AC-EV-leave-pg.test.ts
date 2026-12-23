@@ -12,6 +12,7 @@ import {
   waitForLock,
   LEAVE_MIGRATION,
   replayLeaveMigration,
+  rowsOf,
 } from './AC-EV-leave-support.js';
 import { addPreAssessmentTable } from './support/pre-assessment-schema.js';
 import { addPreBlacklistTable } from './support/pre-blacklist-schema.js';
@@ -117,9 +118,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-EV-leave-pg：设计 §7.4 �
         const restoreInternCycle = await addPreInternCycleColumn(handle.db);
         const w = await withCurrentWriteColumns(handle.db, () => evaluationLeaveWorld(handle.db));
         await restoreBlacklist();
+        // 补入语句按数据库当天筛生效日（0124：start_date >= CURRENT_DATE-1），离职日必须相对当天取，写死会到期变红。
+        const [date] = rowsOf<{ future: string }>(await handle.db.execute(sql`SELECT (CURRENT_DATE+7)::text AS future`));
+        const future = date!.future;
         const { leave, other } = await withCurrentWriteColumns(handle.db, async () => {
-          const leave = await w.leave('2026-12-20');
-          const other = order === 'writer_first' ? await w.leave('2026-12-20', w.f.mgrB.id) : null;
+          const leave = await w.leave(future);
+          const other = order === 'writer_first' ? await w.leave(future, w.f.mgrB.id) : null;
           return { leave, other };
         });
         if (order === 'writer_first') {
@@ -158,7 +162,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-EV-leave-pg：设计 §7.4 �
             second = (
               order === 'writer_first'
                 ? handle.migrate()
-                : w.leave('2026-12-20', w.f.mgrB.id).then((saved) => {
+                : w.leave(future, w.f.mgrB.id).then((saved) => {
                     otherId = saved.id;
                   })
             ).finally(() => {
