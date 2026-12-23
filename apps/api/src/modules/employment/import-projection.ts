@@ -124,13 +124,15 @@ export async function projectImportResults(
     // DEC-1457 事实按行号升序，取本次实际遮蔽的最小行号，不能从历史原因码反推。
     if (group && masked && !groups.has(group)) groups.set(group, rowNo);
     const overwrite = row.status === 'overwritten' || (writtenThisBatch(row.status) && fact.decision === 'overwrite');
-    projected.push({ row, group, cause: masked ? null : fact.causeRowNo, overwrite });
+    // 已勾覆盖的同键旧单仍是待执行行，随组回滚时不能留下冲突计数和目标。
+    const confirmed = row.conflictKind === 'ASSIGNMENT_EXISTS' && fact.decision === 'overwrite';
+    const pending = row.status === 'pending' && !errors.length && (!row.conflictKind || confirmed);
+    projected.push({ row, group, cause: masked ? null : fact.causeRowNo, overwrite, pending });
   }
   const rows = projected
     .filter((item) => !query.overwrites || item.overwrite)
-    .map(({ row, group, cause }) => {
+    .map(({ row, group, cause, pending }) => {
       const denied = group && groups.get(group);
-      const pending = row.status === 'pending' && !row.errors.length && !row.conflictKind;
       if (denied && (pending || row.errors[0]?.reason === rollback)) {
         row = { ...row, ...failure(rollback) };
         cause = denied;

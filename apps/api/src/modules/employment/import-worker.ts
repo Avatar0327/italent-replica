@@ -88,7 +88,7 @@ async function pendingUnits(db: Db, tenantId: string, batchId: string): Promise<
 }
 
 const unitRows = (tenantId: string, batchId: string, unit: Unit): SQL =>
-  sql`tenant_id=${tenantId} AND batch_id=${batchId}::uuid AND sheet=${unit.sheet} AND status='pending' AND ${
+  sql`tenant_id=${tenantId} AND batch_id=${batchId}::uuid AND sheet=${unit.sheet} AND ${
     unit.key === null ? sql`unit_key IS NULL AND row_no=${unit.rowNo}` : sql`unit_key=${unit.key}`
   }`;
 
@@ -98,14 +98,13 @@ const own = (tenantId: string, batch: ClaimedImportBatch) => sql`tenant_id=${ten
 const owned = async (tx: Tx, tenantId: string, batch: ClaimedImportBatch) =>
   rowsOf(await tx.execute(sql`SELECT id FROM exit_import_batches WHERE ${own(tenantId, batch)} FOR UPDATE`)).length > 0;
 
-// §9.3 处理器可直接写行结果。按写前锁定的行号核对，不能用 pending 再筛掉处理器已置终态的行。
-async function checkUnitReasons(tx: Tx, tenantId: string, batchId: string, sheet: string, rowNos: number[]) {
-  const numbers = `{${rowNos.join(',')}}`;
-  const rows = rowsOf<{ errors: { reason: unknown }[]; conflict_kind: string | null }>(
-    await tx.execute(sql`SELECT errors, conflict_kind FROM import_row_results
-      WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND sheet=${sheet} AND row_no=ANY(${numbers}::int[])`),
+// §9.3 处理器也能直写同单元的历史终态行，核对整组，并确认写前锁定的行仍在。
+async function checkUnitReasons(tx: Tx, allRows: SQL, rowNos: number[]) {
+  const rows = rowsOf<{ row_no: number; errors: { reason: unknown }[]; conflict_kind: string | null }>(
+    await tx.execute(sql`SELECT row_no, errors, conflict_kind FROM import_row_results WHERE ${allRows}`),
   );
-  if (rows.length !== rowNos.length) throw new Error('导入单元结果行缺失');
+  const present = new Set(rows.map((row) => row.row_no));
+  if (rowNos.some((n) => !present.has(n))) throw new Error('导入单元结果行缺失');
   for (const row of rows) {
     const unknownConflict = row.conflict_kind !== null && !isImportReason(row.conflict_kind);
     if (unknownConflict || row.errors.some((error) => !isImportReason(error?.reason))) {
@@ -125,7 +124,8 @@ async function runUnit(
   unit: Unit,
   write: (tx: Tx, rowNos: number[]) => Promise<void>,
 ): Promise<boolean> {
-  const where = unitRows(tenantId, batch.id, unit);
+  const allRows = unitRows(tenantId, batch.id, unit);
+  const where = sql`${allRows} AND status='pending'`;
   try {
     return await withTenant(db, tenantId, async (tx) => {
       if (batch.kind === 'onboard' || batch.kind === 'tenant') await lockTenantInitGateShared(tx, tenantId);
@@ -137,7 +137,7 @@ async function runUnit(
       if (!rows.length) return true; // 别的执行者已处理
       const rowNos = rows.map((row) => row.row_no);
       await write(tx, [...rowNos]);
-      await checkUnitReasons(tx, tenantId, batch.id, unit.sheet, rowNos);
+      await checkUnitReasons(tx, allRows, rowNos);
       // 处理器已自行置终态的行（如 already_done）不动，其余记成功
       await tx.execute(sql`UPDATE import_row_results SET status='succeeded' WHERE ${where}`);
       await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE} WHERE ${own(tenantId, batch)}`);
