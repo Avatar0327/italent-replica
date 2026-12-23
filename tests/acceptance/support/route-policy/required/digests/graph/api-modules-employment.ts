@@ -3763,7 +3763,7 @@ export const GRAPH: Graph = {
     'packages/domain/src/personnel/profile-options.ts#checkProfileOption',
   ],
   'apps/api/src/modules/employment/exit-import-worker.ts#claim': [
-    '#LEASE',
+    'apps/api/src/modules/employment/import-worker.ts#LEASE',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-import-worker.ts#departmentResolver': [
@@ -3778,12 +3778,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-import-worker.ts#emailInEmployee': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
-  'apps/api/src/modules/employment/exit-import-worker.ts#failTerminally': ['#finish'],
   'apps/api/src/modules/employment/exit-import-worker.ts#finish': [
     'apps/api/src/audit/record.ts#recordOperationLog',
-    '#RETAIN',
     '#departmentResolver',
     '#notifySubmitter',
+    'apps/api/src/modules/employment/import-worker.ts#RETAIN',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/exit-import-worker.ts#hasPendingRows': ['#pendingRows'],
@@ -3812,11 +3811,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-import-worker.ts#runBatch': [
     'apps/api/src/modules/employment/exit-import-recheck.ts#submitterStillAllowed',
     '#authorizerOf',
-    '#failTerminally',
     '#finish',
     '#hasPendingRows',
     '#pendingRows',
     '#processRow',
+    '#runImportBatch',
+  ],
+  'apps/api/src/modules/employment/exit-import-worker.ts#runImportBatch': [
+    '#failTerminally',
     '#recordFailure',
     '#terminalFailure',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_MAX_ATTEMPTS',
@@ -3826,16 +3828,20 @@ export const GRAPH: Graph = {
     'apps/api/src/advisory-lock.ts#asUuid',
     'apps/api/src/modules/employment/exit-import-row.ts#writeImportRow',
     'apps/api/src/modules/employment/exit-import-shape.ts#emailKey',
-    '#LEASE',
     '#judge',
     '#settle',
+    'apps/api/src/modules/employment/import-worker.ts#LEASE',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
   ],
-  'apps/api/src/modules/employment/exit-import-worker.ts#startLoop': ['#drainExitImports', '#stateOf'],
+  'apps/api/src/modules/employment/exit-import-worker.ts#startLoop': ['#stateOf'],
   'apps/api/src/modules/employment/exit-import-worker.ts#stateOf': ['#states'],
   'apps/api/src/modules/employment/exit-import-worker.ts#terminalFailure': ['#failTerminally', '#reasonOf'],
-  'apps/api/src/modules/employment/exit-import-worker.ts#wakeExitImports': ['#startLoop', '#stateOf'],
+  'apps/api/src/modules/employment/exit-import-worker.ts#wakeExitImports': [
+    '#drainExitImports',
+    '#startLoop',
+    '#stateOf',
+  ],
   'apps/api/src/modules/employment/exit-import.ts#profileWrites': [
     'apps/api/src/modules/employment/exit-import-row.ts#educationPatch',
     'apps/api/src/modules/employment/exit-import-row.ts#profilePatch',

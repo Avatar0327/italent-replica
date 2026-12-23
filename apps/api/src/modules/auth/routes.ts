@@ -5,8 +5,9 @@ import { errorResponse } from '../../errors.js';
 import type { ErrorCode } from '../../errors.js';
 import { requestBucket } from '../survey360/client-ip.js';
 import { createLogin, type LoginOptions } from './login.js';
+import { sessionCookieName } from './session-cookie.js';
 
-export type AuthDeps = LoginOptions & { production?: boolean };
+export type AuthDeps = LoginOptions & { production?: boolean; trustedProxyCidrs?: readonly string[] };
 
 const FAILED = '账号或密码错误';
 const body = async (c: Context) => {
@@ -26,14 +27,14 @@ export function loginHandler(db: Db | undefined, deps: AuthDeps = {}) {
     if (!login) return errorResponse(c, 'SERVICE_UNAVAILABLE', '服务未就绪');
     const input = await body(c);
     if (!input) return errorResponse(c, 'VALIDATION_FAILED', '请求格式不正确');
-    const result = await login({ ...input, ipBucket: requestBucket(c, []) });
+    const result = await login({ ...input, ipBucket: requestBucket(c, deps.trustedProxyCidrs ?? []) });
     if ('code' in result) {
       if (result.retryAfter) c.header('Retry-After', String(result.retryAfter));
       const message = result.code === 'UNAUTHENTICATED' ? FAILED : '请稍后再试';
       return errorResponse(c, result.code as ErrorCode, message, result.details);
     }
     // 设计 §7.1：生产用 __Host- 前缀（无 Domain、Path=/、Secure），开发 / 测试无 Secure
-    const name = production ? '__Host-italent_session' : 'italent_session';
+    const name = sessionCookieName(production);
     const attrs = ['Path=/', 'HttpOnly', ...(production ? ['Secure'] : []), 'SameSite=Strict'];
     if (result.maxAge !== undefined) attrs.push(`Max-Age=${result.maxAge}`);
     c.header('Set-Cookie', `${name}=${result.token}; ${attrs.join('; ')}`);

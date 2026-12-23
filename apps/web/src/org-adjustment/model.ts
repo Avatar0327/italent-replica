@@ -47,6 +47,10 @@ export interface OrgItem {
   originalParentOrgName?: string | null;
   parentOrgName?: string | null;
   batchTransfer?: boolean;
+  parentOrgId?: string | null;
+  parentItemId?: string | null;
+  transferToOrgId?: string | null;
+  transferToItemId?: string | null;
   transferToOrgName?: string | null;
   stagedLabel?: string | null;
   executionResultLabel?: string | null;
@@ -123,11 +127,30 @@ export const downloadName = (name: string, format: 'png' | 'svg') =>
   )}.${format}`;
 
 export type Entry = keyof typeof text.createOrg;
-export function orgBody(entry: Entry, node: PreviewNode, values: Values) {
-  const ref = node.orgId ? { orgId: node.orgId } : { itemId: node.itemId };
-  return { ...values, entry, adjustType: 1, [entry === 'editor.peer' ? 'siblingOf' : 'parent']: ref };
+export type OrgEntry = Entry | keyof typeof text.orgAction | 'editor.drag';
+const refOf = (node: PreviewNode) => (node.orgId ? { orgId: node.orgId } : { itemId: node.itemId });
+export function orgBody(entry: OrgEntry, node: PreviewNode, values: Values) {
+  if (entry === 'editor.change' || entry === 'editor.stop' || entry === 'editor.drag')
+    return { ...values, entry, adjustType: entry === 'editor.stop' ? 3 : 2, targetOrgId: node.orgId };
+  return { ...values, entry, adjustType: 1, [entry === 'editor.peer' ? 'siblingOf' : 'parent']: refOf(node) };
 }
-export function orgReceipt(raw: unknown, id: string, revision: number | undefined) {
+/** 上级 / 转移组织在表单里存预览节点 key（= 组织 ID 或本单行 ID），提交时换成引用；PATCH 时清空发 null。 */
+const REFS: Partial<Record<string, string>> = { parentKey: 'parent', transferKey: 'transferTo' };
+export function itemBody(values: Values, nodes: readonly PreviewNode[], patch: boolean) {
+  const body: Values = {};
+  for (const [key, value] of Object.entries(values)) {
+    const blank = value === '' || value === null || value === undefined;
+    const node = nodes.find((n) => n.key === value);
+    if (!blank || patch) body[REFS[key] ?? key] = blank ? null : REFS[key] ? node && refOf(node) : value;
+  }
+  return body;
+}
+export function itemValues(item: OrgItem): Values {
+  const { parentOrgId, parentItemId, transferToOrgId, transferToItemId, ...rest } = item;
+  return { ...rest, parentKey: parentOrgId ?? parentItemId, transferKey: transferToOrgId ?? transferToItemId };
+}
+/** 路由 5 回执的 items[0] 就是被编辑行：PATCH 时传 itemId 核对，错行按回执无效（结果未知）处理。 */
+export function orgReceipt(raw: unknown, id: string, revision: number | undefined, itemId?: string, entry?: string) {
   const result = raw as { adjustmentId?: string; revision?: number; items?: { id: string }[] } | null;
   if (
     result?.adjustmentId !== id ||
@@ -135,8 +158,10 @@ export function orgReceipt(raw: unknown, id: string, revision: number | undefine
     !Number.isSafeInteger(result.revision) ||
     result.revision !== revision + 1 ||
     !Array.isArray(result?.items) ||
-    typeof result.items[0]?.id !== 'string' ||
-    !result.items[0].id
+    (entry !== 'rebaseAll' && !result.items.length) ||
+    result.items.some((item) => typeof item?.id !== 'string' || !item.id) ||
+    (itemId !== undefined &&
+      (entry === 'delete' ? !result.items.some((item) => item.id === itemId) : result.items[0]?.id !== itemId))
   )
     throw new Error(messages.invalidReceipt);
   return { id };

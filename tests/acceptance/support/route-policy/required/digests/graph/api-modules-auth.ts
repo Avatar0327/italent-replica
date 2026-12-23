@@ -47,6 +47,29 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/auth/login.ts#createLogin',
     '#FAILED',
     '#body',
+    'apps/api/src/modules/auth/session-cookie.ts#sessionCookieName',
     'apps/api/src/modules/survey360/client-ip.ts#requestBucket',
+  ],
+  'apps/api/src/modules/auth/session-cookie.ts#sessionCookieName': [
+    '#SESSION_COOKIE_DEVELOPMENT',
+    '#SESSION_COOKIE_PRODUCTION',
+  ],
+  'apps/api/src/modules/auth/session-resolver.ts#admitPlatformIn': ['#ISO', '#args', '#rows'],
+  'apps/api/src/modules/auth/session-resolver.ts#createSessionIdentityResolver': ['#rows', '#sessionTokenHash'],
+  'apps/api/src/modules/auth/session-resolver.ts#sessionTokenHash': [
+    'apps/api/src/modules/auth/session-cookie.ts#sessionCookieName',
+    '#TOKEN',
+  ],
+  'apps/api/src/modules/auth/session-routes.ts#logoutHandler': [
+    'apps/api/src/modules/auth/session-cookie.ts#sessionCookieName',
+    'apps/api/src/modules/auth/session-resolver.ts#sessionTokenHash',
+    '#resolverFor',
+  ],
+  'apps/api/src/modules/auth/session-routes.ts#profileIn': [
+    'apps/api/src/modules/auth/session-resolver.ts#admitPlatformIn',
+    'apps/api/src/modules/auth/session-resolver.ts#rows',
+  ],
+  'apps/api/src/modules/auth/session-routes.ts#resolverFor': [
+    'apps/api/src/modules/auth/session-resolver.ts#createSessionIdentityResolver',
   ],
 };

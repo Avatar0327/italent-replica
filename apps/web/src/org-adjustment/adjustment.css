@@ -34,3 +34,12 @@
   display: block;
   max-width: none;
 }
+.oa-detail .ant-tree [draggable='true'] {
+  cursor: grab;
+}
+.oa-issues {
+  overflow-wrap: anywhere;
+  max-height: 45vh;
+  overflow-y: auto;
+  padding-inline-start: 2em;
+}

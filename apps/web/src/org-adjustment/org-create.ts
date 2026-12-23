@@ -1,4 +1,4 @@
-import { ApiError, rejectionMessage } from '../foundation/client.js';
+import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
@@ -7,9 +7,26 @@ import type { Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
 import { sameValue, type Values } from '../foundation/forms/values.js';
 import { store } from './commands.js';
-import { collection, orgBody, orgReceipt, type Entry, detailPath, type Detail, type PreviewNode } from './model.js';
+import { text } from './messages.js';
+import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
+// 发送与结果回查共用路径模板，只有路由 5 发送差异字段。
+function route(entry: unknown, id = ':id') {
+  if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase', exact: true } as const;
+  if (entry === 'rebase') return { method: 'POST', suffix: `/items/org/${id}/rebase`, exact: true } as const;
+  if (entry === 'delete') return { method: 'DELETE', suffix: `/org-items/${id}`, exact: true } as const;
+  if (entry === 'edit') return { method: 'PATCH', suffix: `/org-items/${id}`, exact: false } as const;
+  return { method: 'POST', suffix: '/org-items', exact: false } as const;
+}
+
+export interface OrgWrite {
+  entry: OrgEntry | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
+  itemId?: string;
+  baseline?: Values;
+  body(values: Values): Values;
+}
 interface PreviewRefresh {
+  data: unknown;
   refresh(): void;
   loading: boolean;
 }
@@ -19,12 +36,10 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const path = detailPath(row.id);
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
-  const read = () => api.request<Detail>(path);
-  const reread = () =>
-    command.reread(async () => {
-      const latest = await read();
-      return { id: latest.id, revision: latest.revision, values: { effectiveDate: latest.effectiveDate } };
-    });
+  const reread = () => {
+    const context = command.peek()?.context;
+    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined));
+  };
   function reload() {
     preview.refresh();
     return reread();
@@ -36,17 +51,18 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function queryResult() {
     const result = await command.recoverResult((sent, state) =>
       queryCommandResult(api, sent.id, async (summary) => {
-        // 路由 4 返回 adjustmentId，通用摘要只提取 id，因此按原命令和原单版本核对。
+        const { method, suffix, exact } = route(state.context?.entry);
+        const type = `${method} ${collection}/:id${suffix}`;
         if (
           state.businessId !== row.id ||
-          (summary.commandType !== null && summary.commandType !== `POST ${collection}/:id/org-items`) ||
+          ((exact || summary.commandType !== null) && summary.commandType !== type) ||
           (summary.businessId !== null && summary.businessId !== row.id) ||
           summary.revision === null ||
           sent.revision === undefined ||
-          summary.revision <= sent.revision
+          (exact ? summary.revision !== sent.revision + 1 : summary.revision <= sent.revision)
         )
           throw new Error(messages.invalidReceipt);
-        const latest = await read();
+        const latest = await api.request<Detail>(path);
         if (latest.id !== row.id || !Number.isSafeInteger(latest.revision) || latest.revision < summary.revision)
           throw new Error(messages.invalidReceipt);
         return latest.id;
@@ -54,25 +70,26 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     );
     if (result?.status === 'done') done();
   }
-  async function save(entry: Entry, node: PreviewNode, values: Values, editableFields: string[]) {
+  async function save(write: OrgWrite, values: Values, editableFields: string[]) {
     const effectiveDate = command.state?.latest?.values.effectiveDate ?? row.effectiveDate;
+    const { entry, itemId } = write;
     const result = await command.submit({
       businessId: row.id,
       revision: row.revision,
-      baseline: { effectiveDate },
+      baseline: { ...write.baseline, effectiveDate },
       values,
       editableFields,
-      context: { entry, effectiveDate },
+      patchOnly: entry === 'edit',
+      context: { entry, effectiveDate, ...(itemId && { itemId }) },
       send: async (sent) => {
-        const { parentKey: _, ...fields } = sent.body;
-        const body = orgBody(entry, node, fields);
+        const { method, suffix } = route(entry, itemId && encodeURIComponent(itemId));
         const receipt = await api
-          .request(url, { method: 'POST', command: { ...sent, body } })
+          .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
             if (error instanceof ApiError && error.status === 409) preview.refresh();
             throw error;
           });
-        return orgReceipt(receipt, row.id, sent.revision);
+        return orgReceipt(receipt, row.id, sent.revision, itemId, entry);
       },
     });
     if (result.status === 'done') return done();
@@ -83,8 +100,9 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const error = command.state?.error;
   // 409 等范围树重读结束，再由内核状态区展示冲突并允许核对。
   const waiting = preview.loading && error instanceof ApiError && error.status === 409;
-  const state = waiting ? undefined : withDateDiff(command.state, dateVisible);
-  const form = { ...command, reload, queryResult, state };
+  const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
+  const confirm = () => state && !state.readError && command.confirm();
+  const form = { ...command, reload, queryResult, state, confirm };
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -92,12 +110,27 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     (command.status === 'conflict' || rejectionMessage(error) !== error.serverMessage)
       ? error.serverMessage
       : undefined;
-  return { form, save, notice: waiting ? undefined : notice };
+  return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
+}
+
+export async function readItem(api: ApiClient, path: string, itemId: string) {
+  const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/org');
+  const item = items.find((row) => row.id === itemId);
+  if (!item) throw new Error(text.itemGone);
+  return item;
+}
+// 改已有明细时连同该行最新内容一起重读，核对区按行字段比较；新增行只核对原单生效日。
+async function latestOf(api: ApiClient, path: string, itemId: unknown) {
+  const latest = await api.request<Detail>(path);
+  const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId)) : {};
+  return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }
 
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
-function withDateDiff(state: Submission | undefined, dateVisible: boolean) {
+function conflictView(state: Submission | undefined, dateVisible: boolean, preview: PreviewRefresh) {
   if (state?.status !== 'conflict' || !state.latest) return state;
+  // 详情和预览由两次请求读回，缺少本轮预览时沿用内核的读取失败提示与重读入口。
+  if (!preview.data) return { ...state, readError: messages.failedRead };
   const latest = state.latest.values.effectiveDate;
   if (!dateVisible || !latest) {
     const hidden = { field: 'unverifiableDate', before: undefined, latest: undefined, mine: undefined };
