@@ -248,10 +248,12 @@ async function issueTenant(db: Db, tenantId: string, options: MaintenanceOptions
   const hooks = options.hooks ?? {};
   const warn = hooks.warn ?? defaultWarn;
   await warnStale(db, tenantId, now, warn);
+  const lostBefore = report.lost;
   const context: IssueContext = { options, config, now, hooks, warn, failed: new Set<string>(), report };
   for (let round = 0; round < MAX_BATCHES; round += 1) {
     const claimed = await claim(tenantId, db, now, options.batchSize ?? BATCH_SIZE, context.failed);
-    if (!claimed.length) return true;
+    // 本轮有失败的行不参与剩余量判断。丢失认领时即使行已被其他实例处理，也不能复位。
+    if (!claimed.length) return context.failed.size === 0 && report.lost === lostBefore;
     report.batches.push(claimed.length);
     try {
       await pool(claimed, options.kdfConcurrency ?? KDF_CONCURRENCY, (row) => issueRow(db, tenantId, row, context));
@@ -301,7 +303,7 @@ async function cleanupTenant(
   // 三个独立的短事务，且都 SKIP LOCKED：登录按“IP 行 → 序列号 × IP 行 → 链接行”取锁，清理若在一个事务里先锁
   // 序列号 × IP 行、再去删被登录持有的 IP 行，就与登录形成等待环（第 1 轮审查 P2-3）。拆开后每个事务只持有
   // 自己这一类行，跳过正被登录占用的行（留给下一轮），不会反向等待登录。
-  const unlocked = await withTenant(db, tenantId, async (tx) => {
+  await withTenant(db, tenantId, async (tx) => {
     const expired = rowsOf<{ scope: string; key_hash: string; locked_until: Date | string }>(
       await tx.execute(sql`SELECT scope, key_hash, locked_until FROM survey360_login_throttle
         WHERE locked_until IS NOT NULL AND locked_until <= ${at}::timestamptz
@@ -321,7 +323,6 @@ async function cleanupTenant(
     }
     report.unlocked += expired.length;
     await hooks.duringCleanup?.();
-    return expired.length;
   });
   // DELETE 带批量上限（ctid 子查询）：一轮删不完的留给下一轮，单个事务不会无限长
   const idle = new Date(now.getTime() - THROTTLE_IDLE_MS).toISOString();
@@ -339,8 +340,31 @@ async function cleanupTenant(
       LIMIT ${limit} FOR UPDATE SKIP LOCKED)`),
   );
   report.sessionsDeleted += affected(sessions);
-  // 任一清理达到上限都可能还有剩余，留到完整跑完的一轮再复位。
-  return unlocked < limit && affected(throttle) < limit && affected(sessions) < limit;
+  return { at, idle, kept };
+}
+
+// 复用清理时的三个截止点。普通快照读可见 SKIP LOCKED 跳过的行，未作废的 pending 也包括正被认领的行。
+async function hasRemainingWork(db: Db, tenantId: string, cutoffs: Awaited<ReturnType<typeof cleanupTenant>>) {
+  const { at, idle, kept } = cutoffs;
+  try {
+    const [row] = await withTenant(db, tenantId, async (tx) =>
+      rowsOf<{ remaining: boolean }>(
+        await tx.execute(sql`SELECT (
+          EXISTS (SELECT 1 FROM survey360_links WHERE credential_state = 'pending' AND NOT revoked)
+          OR EXISTS (SELECT 1 FROM survey360_login_throttle
+            WHERE locked_until IS NOT NULL AND locked_until <= ${at}::timestamptz)
+          OR EXISTS (SELECT 1 FROM survey360_login_throttle
+            WHERE locked_until IS NULL AND updated_at < ${idle}::timestamptz)
+          OR EXISTS (SELECT 1 FROM survey360_answer_sessions
+            WHERE expires_at < ${at}::timestamptz OR (revoked_at IS NOT NULL AND revoked_at < ${kept}::timestamptz))
+        ) AS remaining`),
+      ),
+    );
+    return row?.remaining !== false;
+  } catch {
+    // 监控复核不可用时保留原计数，不改变业务结果。
+    return true;
+  }
 }
 
 /** 跑一轮（所有启用 / 停用租户，或 options.tenantId）。可重复执行；多实例靠 SKIP LOCKED 与认领 CAS 去重。 */
@@ -361,8 +385,11 @@ export async function runCredentialMaintenance(db: Db, options: MaintenanceOptio
     try {
       const issuedAll = await issueTenant(db, tenantId, options, report);
       const limit = options.cleanupLimit ?? CLEANUP_LIMIT;
-      const cleanedAll = await cleanupTenant(db, tenantId, now, report, limit, options.hooks ?? {});
-      if (issuedAll && cleanedAll) await options.sweep?.complete(tenantId);
+      const cutoffs = await cleanupTenant(db, tenantId, now, report, limit, options.hooks ?? {});
+      if (options.sweep) {
+        if (!issuedAll || (await hasRemainingWork(db, tenantId, cutoffs))) options.sweep.incomplete(tenantId);
+        else options.sweep.complete(tenantId);
+      }
     } catch (error) {
       throw tagTenant(error, tenantId);
     }

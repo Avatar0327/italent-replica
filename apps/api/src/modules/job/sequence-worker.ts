@@ -383,7 +383,7 @@ async function sweep(db: Db, report: SweepMonitor) {
         });
         cursor = result.nextCursor ?? undefined;
       } while (cursor);
-      await report.complete(tenant.id);
+      report.complete(tenant.id);
     }
     if (tenants.length < 100) return;
     cursor = tenants.at(-1)!.id;

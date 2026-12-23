@@ -122,7 +122,7 @@ async function purgeTenant(
     purged.commandFailures += batch.commandFailures;
   }
   // 台账没有 remaining，重放时不能据 runs 推断清理已结束。
-  if (!batch!.remaining) await sweep?.complete(tenantId);
+  if (!batch!.remaining) sweep?.complete(tenantId);
   const total = purged.dataChanges + purged.operationLogs + purged.commandFailures;
   return { tenantId, retainMonths: batch!.retainMonths, cutoff: batch!.cutoff, purged: { ...purged, total } };
 }

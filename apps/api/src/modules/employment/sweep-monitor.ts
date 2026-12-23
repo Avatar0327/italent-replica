@@ -4,7 +4,7 @@ import { monitoredSlot, tagTenant, type JobMonitor } from './slot-monitor.js';
 export interface SweepMonitor {
   fail(error: unknown, tenantId: string): void;
   incomplete(tenantId: string): void;
-  complete(tenantId: string): Promise<void>;
+  complete(tenantId: string): void;
 }
 
 // DEC-1294④：只有遍历方知道哪些租户已完整跑完。禁用槽尾的全量清零，失败优先于同轮完成。
@@ -16,12 +16,10 @@ export function monitoredSweep(
   slot?: number,
 ) {
   const incomplete = new Set<string>();
-  async function reset(id: string | null) {
-    try {
-      await monitor.success(job, id, slot);
-    } catch {
-      // 上报故障不改变任务结果，也不重试。
-    }
+  // 清零不阻塞下一租户的业务。正常结束和中途抛错都要等已登记的写入收尾。
+  let queue = Promise.resolve();
+  function enqueueReset(id: string | null) {
+    queue = queue.then(() => monitor.success(job, id, slot)).catch(() => undefined);
   }
   return monitoredSlot(
     db,
@@ -37,15 +35,15 @@ export function monitoredSweep(
         incomplete(id) {
           incomplete.add(id);
         },
-        async complete(id) {
-          if (!incomplete.has(id)) await reset(id);
+        complete(id) {
+          if (!incomplete.has(id)) enqueueReset(id);
         },
       });
-      await reset(null);
+      enqueueReset(null);
       return 'partial';
     },
     slot,
-  );
+  ).finally(() => queue);
 }
 
 interface BatchResult {
@@ -72,5 +70,7 @@ export async function drainQueue(
   } catch (error) {
     throw tagTenant(error, id);
   }
-  if (processed) await sweep.complete(id);
+  // 满批时只有整批无进展才会退出，不能用前一批的成功把计数清零。
+  if (result.picked >= batch) sweep.incomplete(id);
+  else if (processed) sweep.complete(id);
 }
