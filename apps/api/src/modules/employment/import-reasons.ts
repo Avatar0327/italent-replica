@@ -39,6 +39,11 @@ const disclosure: Record<ImportReason, Rule> = {
   ...group('plain', 'SUBMITTER_FORBIDDEN', 'SYSTEM_ERROR', 'VALIDATION_FAILED', 'RESULT_SCOPE_CHANGED'),
 };
 export const REASON_DISCLOSURE: ReadonlyMap<string, Rule> = new Map(Object.entries(disclosure));
+
+export function isImportReason(code: unknown): code is ImportReason {
+  return typeof code === 'string' && REASON_DISCLOSURE.has(code);
+}
+
 export function importReason(code: string): ImportReason {
-  return Object.hasOwn(disclosure, code) ? (code as ImportReason) : 'RESULT_SCOPE_CHANGED';
+  return isImportReason(code) ? code : 'RESULT_SCOPE_CHANGED';
 }

@@ -24,6 +24,9 @@ export class ImportAuthorities {
     if (this.handlers.has(object)) throw new Error(`重复登记导入对象：${object}`);
     this.handlers.set(object, resolve);
   }
+  has(object: ImportObject) {
+    return this.handlers.has(object);
+  }
   get(object: ImportObject) {
     const handler = this.handlers.get(object);
     if (!handler) throw new AppError('FORBIDDEN', '未登记导入对象');

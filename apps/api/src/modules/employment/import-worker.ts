@@ -8,7 +8,7 @@ import type { SQL } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
 import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import type { ImportKindHandler } from './import-kind.js';
-import { importReason, type ImportReason } from './import-reasons.js';
+import { importReason, isImportReason, type ImportReason } from './import-reasons.js';
 import { rowsOf } from './record-store.js';
 
 export const LEASE = sql`interval '5 minutes'`;
@@ -98,6 +98,22 @@ const own = (tenantId: string, batch: ClaimedImportBatch) => sql`tenant_id=${ten
 const owned = async (tx: Tx, tenantId: string, batch: ClaimedImportBatch) =>
   rowsOf(await tx.execute(sql`SELECT id FROM exit_import_batches WHERE ${own(tenantId, batch)} FOR UPDATE`)).length > 0;
 
+// §9.3 处理器可直接写行结果。按写前锁定的行号核对，不能用 pending 再筛掉处理器已置终态的行。
+async function checkUnitReasons(tx: Tx, tenantId: string, batchId: string, sheet: string, rowNos: number[]) {
+  const numbers = `{${rowNos.join(',')}}`;
+  const rows = rowsOf<{ errors: { reason: unknown }[]; conflict_kind: string | null }>(
+    await tx.execute(sql`SELECT errors, conflict_kind FROM import_row_results
+      WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND sheet=${sheet} AND row_no=ANY(${numbers}::int[])`),
+  );
+  if (rows.length !== rowNos.length) throw new Error('导入单元结果行缺失');
+  for (const row of rows) {
+    const unknownConflict = row.conflict_kind !== null && !isImportReason(row.conflict_kind);
+    if (unknownConflict || row.errors.some((error) => !isImportReason(error?.reason))) {
+      throw new Error('未登记导入原因码');
+    }
+  }
+}
+
 /**
  * 一单元一个租户事务（§7.4、§11）：复核批次归属、锁住仍 pending 的行再写，写完同事务置行终态并续租。
  * 业务拒绝（4xx）整单元回滚后另开事务记该单元的行 failed；其余视为系统故障交给 runImportBatch 中止本轮。
@@ -120,7 +136,8 @@ async function runUnit(
       );
       if (!rows.length) return true; // 别的执行者已处理
       const rowNos = rows.map((row) => row.row_no);
-      await write(tx, rowNos);
+      await write(tx, [...rowNos]);
+      await checkUnitReasons(tx, tenantId, batch.id, unit.sheet, rowNos);
       // 处理器已自行置终态的行（如 already_done）不动，其余记成功
       await tx.execute(sql`UPDATE import_row_results SET status='succeeded' WHERE ${where}`);
       await tx.execute(sql`UPDATE exit_import_batches SET lease_until=now() + ${LEASE} WHERE ${own(tenantId, batch)}`);
@@ -155,7 +172,7 @@ async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, 
           count(*) FILTER (WHERE status IN ('failed','succeeded_with_warning')) AS error_rows,
           COALESCE(sum(jsonb_array_length(errors)), 0) AS errors, count(*) FILTER (WHERE status='skipped') AS skipped,
           count(*) FILTER (WHERE status='overwritten' OR (decision='overwrite'
-            AND status IN ('succeeded','succeeded_with_warning','already_done'))) AS overwritten
+            AND status IN ('succeeded','succeeded_with_warning'))) AS overwritten
         FROM import_row_results WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid) c
       WHERE ${own(tenantId, batch)}`);
   });

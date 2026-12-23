@@ -6,7 +6,11 @@ export { rules as REASON_DISCLOSURE };
 type Row = typeof results.$inferSelect;
 type Read = (object: ImportObject) => Promise<Authority>;
 type References = { referencesVisible?: (row: Row, column: string | null, read: Read) => Promise<boolean> };
-type Viewer = References & { read: Read; object: (row: Row) => ImportObject };
+type Viewer = {
+  read: Read;
+  object: (row: Row) => ImportObject;
+  referencesVisible(row: Row, column: string | null): Promise<boolean>;
+};
 const changed = 'RESULT_SCOPE_CHANGED';
 const masks = { transfer: 'TRANSFER_SCOPE_REQUIRED', regularization: 'REGULARIZATION_SCOPE_REQUIRED' } as const;
 const person = ['employee', 'profile', 'education', 'hire'] as const;
@@ -24,8 +28,8 @@ async function gateVisible(viewer: Viewer, gate: keyof typeof masks, source?: st
   return true;
 }
 
-const written = (status: string) =>
-  ['succeeded', 'overwritten', 'succeeded_with_warning', 'already_done'].includes(status);
+const writtenThisBatch = (status: string) => ['succeeded', 'overwritten', 'succeeded_with_warning'].includes(status);
+const written = (status: string) => status === 'already_done' || writtenThisBatch(status);
 const failure = (reason: string) => ({
   status: 'failed',
   errors: [{ column: null, reason }],
@@ -41,11 +45,11 @@ async function projectRowResult(viewer: Viewer, row: Row) {
   const errors = row.errors.map(({ column, reason }) => ({ column, reason }));
   const policies = errors.map((e) => rules.get(e.reason));
   if (conflictKind) policies.push(rules.get(conflictKind));
-  const mask = (code: string) => ({ sheet, rowNo, ...failure(code) });
+  const mask = (code: string, masked = false) => ({ masked, sheet, rowNo, ...failure(code) });
   // §8.0 新增行先判整类准入，不能让隐藏旧单、目标或组内失败改变结果。
   if (row.gateClass && !written(status) && (!policies.length || policies.some((rule) => rule !== 'file'))) {
     const gate = row.gateClass === 'transfer' ? 'transfer' : 'regularization';
-    if (!(await gateVisible(viewer, gate))) return mask(masks[gate]);
+    if (!(await gateVisible(viewer, gate))) return mask(masks[gate], true);
   }
   const old = !written(status) && policies.includes('old');
   if (targetId) {
@@ -66,9 +70,9 @@ async function projectRowResult(viewer: Viewer, row: Row) {
     }
   }
   for (const e of errors)
-    if (rules.get(e.reason) === 'reference' && !(await viewer.referencesVisible?.(row, e.column, viewer.read)))
+    if (rules.get(e.reason) === 'reference' && !(await viewer.referencesVisible(row, e.column)))
       e.reason = 'REF_NOT_FOUND';
-  return { sheet, rowNo, status, errors, conflictKind, targetId, targetRevision, targetFingerprint };
+  return { masked: false, sheet, rowNo, status, errors, conflictKind, targetId, targetRevision, targetFingerprint };
 }
 
 type Query = { offset?: number; limit?: number; status?: string; overwrites?: boolean };
@@ -91,7 +95,16 @@ export async function projectImportResults(
   const cache = new Map<ImportObject, Promise<Authority>>();
   const viewer: Viewer = {
     object,
-    referencesVisible: ctx.referencesVisible,
+    async referencesVisible(row, column) {
+      // DEC-1456 仅引用解析把未登记视为不可见，已登记判据的异常继续上抛。
+      let missing = false;
+      const visible = await ctx.referencesVisible?.(row, column, async (key) => {
+        if (ctx.authorities.has(key)) return viewer.read(key);
+        missing = true;
+        return { keyDomainAll: false, writeKeys: new Set<string>(), scopePredicate: async () => false };
+      });
+      return !missing && visible === true;
+    },
     read(key) {
       if (!cache.has(key)) cache.set(key, importAuthority(tx, ctx, key, 'view'));
       return cache.get(key)!;
@@ -101,24 +114,26 @@ export async function projectImportResults(
   const reasons = new Map<string, string>();
   const groups = new Map<string, number>();
   for (const fact of facts) {
-    const row = await projectRowResult(viewer, fact);
-    if (!row) continue;
+    const result = await projectRowResult(viewer, fact);
+    if (!result) continue;
+    const { masked, ...row } = result;
     const { sheet, rowNo, errors } = row;
-    const group = fact.unitKey && JSON.stringify([sheet, fact.unitKey]);
+    const group = fact.unitKey === null ? null : JSON.stringify([sheet, fact.unitKey]);
     const reason = errors[0]?.reason;
     if (reason) reasons.set(`${sheet}:${rowNo}`, reason);
-    const denied = fact.gateClass && (reason === masks.transfer || reason === masks.regularization);
-    if (group && denied && !groups.has(group)) groups.set(group, rowNo);
-    const overwrite = row.status === 'overwritten' || (written(row.status) && fact.decision === 'overwrite');
-    projected.push({ row, group, cause: denied ? null : fact.causeRowNo, overwrite });
+    // DEC-1457 事实按行号升序，取本次实际遮蔽的最小行号，不能从历史原因码反推。
+    if (group && masked && !groups.has(group)) groups.set(group, rowNo);
+    const overwrite = row.status === 'overwritten' || (writtenThisBatch(row.status) && fact.decision === 'overwrite');
+    projected.push({ row, group, cause: masked ? null : fact.causeRowNo, overwrite });
   }
   const rows = projected
     .filter((item) => !query.overwrites || item.overwrite)
     .map(({ row, group, cause }) => {
       const denied = group && groups.get(group);
-      if (denied && denied !== row.rowNo && (row.status === 'pending' || row.errors[0]?.reason === rollback)) {
+      const pending = row.status === 'pending' && !row.errors.length && !row.conflictKind;
+      if (denied && (pending || row.errors[0]?.reason === rollback)) {
         row = { ...row, ...failure(rollback) };
-        cause ??= denied;
+        cause = denied;
       }
       const causeReason = cause ? (reasons.get(`${row.sheet}:${cause}`) ?? null) : null;
       return { ...row, causeReason };
