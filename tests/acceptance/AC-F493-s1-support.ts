@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { withTenant, type Db } from '@italent/db';
+import { lockTenantInitGateShared } from '../../apps/api/src/tenant-init-gate.js';
 import { createEmployee } from '../../apps/api/src/modules/employment/employees.js';
 import type { EmploymentSession } from './AC-EMP-support.js';
 import type { EmploymentContext } from '../../apps/api/src/modules/employment/types.js';
@@ -23,7 +24,10 @@ export async function nullCodeEmployee(db: Db, session: Session, name: string) {
     commandId: randomUUID(),
     expectedRevision: 0,
   } satisfies EmploymentContext;
-  return withTenant(db, session.tenant.id, (tx) => createEmployee(tx, context, { code: null, name }));
+  return withTenant(db, session.tenant.id, async (tx) => {
+    await lockTenantInitGateShared(tx, session.tenant.id);
+    return createEmployee(tx, context, { code: null, name });
+  });
 }
 
 /** 工号为空的员工办理直接入职（合成登录名由 session.business 补上）。 */

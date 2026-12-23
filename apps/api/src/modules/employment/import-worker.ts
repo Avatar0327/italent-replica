@@ -6,6 +6,7 @@
 import { sql, withTenant, type Db, type Tx } from '@italent/db';
 import type { SQL } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
+import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import type { ImportKindHandler } from './import-kind.js';
 import { rowsOf } from './record-store.js';
 
@@ -107,6 +108,7 @@ async function runUnit(
   const where = unitRows(tenantId, batch.id, unit);
   try {
     return await withTenant(db, tenantId, async (tx) => {
+      if (batch.kind === 'onboard' || batch.kind === 'tenant') await lockTenantInitGateShared(tx, tenantId);
       await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
       if (!(await owned(tx, tenantId, batch))) return false;
       const rows = rowsOf<{ row_no: number }>(
