@@ -17,6 +17,9 @@ import {
   withPlatform,
   pgErrorCode,
 } from '@italent/db';
+import { createJobFailureMonitor } from '../job-failure-alert.js';
+import { codedError, type JobMonitor } from '../modules/employment/slot-monitor.js';
+import { monitoredSweep, type SweepMonitor } from '../modules/employment/sweep-monitor.js';
 import { AppError, logErrorCode } from '../errors.js';
 
 const RUN_OPERATION = 'audit.retention.run';
@@ -52,7 +55,7 @@ export async function runAuditRetention(
   db: Db,
   meta: PlatformCommandMeta,
   input: AuditRetentionRunInput = {},
-  options: { readonly clock?: () => Date } = {},
+  options: { readonly clock?: () => Date; readonly sweep?: SweepMonitor } = {},
 ): Promise<AuditRetentionResult> {
   if (input.tenantId !== undefined && !isUuid(input.tenantId)) {
     throw new AppError('VALIDATION_FAILED', '租户标识必须是 UUID');
@@ -65,8 +68,9 @@ export async function runAuditRetention(
   const errors: AuditRetentionResult['errors'] = [];
   for await (const tenantId of activeTenants(db, normalized.tenantId)) {
     try {
-      runs.push(await purgeTenant(db, meta, tenantId, now));
+      runs.push(await purgeTenant(db, meta, tenantId, now, options.sweep));
     } catch (error) {
+      options.sweep?.fail(error, tenantId);
       errors.push({
         tenantId,
         code: error instanceof AppError ? error.code : (pgErrorCode(error) ?? 'INTERNAL_ERROR'),
@@ -95,7 +99,13 @@ export async function runAuditRetention(
  * 一个租户按批清理到截止日：每批一个平台路径事务（迁移 0058 的 purge_expired_audit 只授予平台角色，保留月数在
  * 函数内读取租户配置，本批的「日志清理」操作日志在同一事务写入），控制单事务锁持有时长；批数设上限防失控。
  */
-async function purgeTenant(db: Db, meta: PlatformCommandMeta, tenantId: string, now: Date): Promise<AuditRetentionRun> {
+async function purgeTenant(
+  db: Db,
+  meta: PlatformCommandMeta,
+  tenantId: string,
+  now: Date,
+  sweep?: SweepMonitor,
+): Promise<AuditRetentionRun> {
   const purged = { dataChanges: 0, operationLogs: 0, commandFailures: 0 };
   let batch: PurgeBatch | undefined;
   for (let round = 0; round < MAX_BATCHES && (!batch || batch.remaining); round += 1) {
@@ -111,6 +121,8 @@ async function purgeTenant(db: Db, meta: PlatformCommandMeta, tenantId: string, 
     purged.operationLogs += batch.operationLogs;
     purged.commandFailures += batch.commandFailures;
   }
+  // 台账没有 remaining，重放时不能据 runs 推断清理已结束。
+  if (!batch!.remaining) await sweep?.complete(tenantId);
   const total = purged.dataChanges + purged.operationLogs + purged.commandFailures;
   return { tenantId, retainMonths: batch!.retainMonths, cutoff: batch!.cutoff, purged: { ...purged, total } };
 }
@@ -152,6 +164,7 @@ export function startAuditRetentionScheduler(
   options: {
     readonly intervalMs?: number;
     readonly clock?: () => Date;
+    readonly monitor?: JobMonitor;
     readonly onError?: (error: unknown) => void;
   } = {},
 ): AuditRetentionScheduler {
@@ -160,15 +173,24 @@ export function startAuditRetentionScheduler(
     throw new RangeError('日志清理间隔须为不小于 60000 的毫秒数');
   }
   const clock = options.clock ?? (() => new Date());
+  const monitor = options.monitor ?? createJobFailureMonitor(db);
   const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
     const slot = Math.floor(clock().getTime() / intervalMs) * intervalMs;
-    running = runAuditRetention(db, { actorUserId: null, commandId: `audit-retention:${slot}` }, {}, { clock })
-      .then((result) => {
+    const meta = { actorUserId: null, commandId: `audit-retention:${slot}` };
+    running = monitoredSweep(
+      db,
+      monitor,
+      'audit.retention',
+      async (sweep) => {
+        const result = await runAuditRetention(db, meta, {}, { clock, sweep });
+        for (const { code, tenantId } of result.errors) sweep.fail(codedError(code), tenantId);
         if (result.errors.length) onError(new Error(`日志清理部分租户失败：${JSON.stringify(result.errors)}`));
-      })
+      },
+      slot,
+    )
       .catch(onError)
       .finally(() => {
         running = null;
