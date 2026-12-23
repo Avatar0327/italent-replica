@@ -69,7 +69,7 @@ async function fixture() {
         writeKeys: new Set(['kind', 'mode', 'effectiveDate', 'departmentId']),
         scopePredicate: async (target) => {
           if ('id' in target)
-            return !outOfScope.has(target.id) && (target.access === 'read' || !readOnly.has(target.id));
+            return !outOfScope.has(target.id) && (target.access !== 'write' || !readOnly.has(target.id));
           expect(target.detailFields).toEqual(['id', 'assessmentName', 'assessmentDate']);
           return !noDetails.has(object);
         },
@@ -495,11 +495,12 @@ it('A-06 审计员只计带警告的成功覆盖，排除带警告的新增和�
   const { ctx, id, peer } = await batchWorld(db, 'onboard');
   ctx.kinds.register(fakeKind('onboard'));
   const authorities = new ImportAuthorities();
-  authorities.register('employee', async () => ({
-    keyDomainAll: true,
-    writeKeys: new Set<string>(),
-    scopePredicate: async () => true,
-  }));
+  for (const key of ['employee', 'profile', 'education', 'hire'] as const)
+    authorities.register(key, async () => ({
+      keyDomainAll: true,
+      writeKeys: new Set<string>(),
+      scopePredicate: async () => true,
+    }));
   const viewer = {
     ...ctx,
     authorities,

@@ -587,6 +587,7 @@ it('AC-IMP-FW A-06 收尾的带警告覆盖不重复计入新增', async () => {
       async writeUnit({ tx, tenantId, batchId }, unit) {
         const n = (unit as Unit).rowNos[0]!;
         await tx.execute(sql`UPDATE import_row_results SET status='succeeded_with_warning',
+        errors='[{"column":"C","reason":"IGNORED_ON_OVERWRITE"}]'::jsonb,
         decision=${n === 1 ? 'overwrite' : null}, conflict_kind=${n === 1 ? 'PERSON_EXISTS' : null}
         WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND row_no=${n}`);
       },
