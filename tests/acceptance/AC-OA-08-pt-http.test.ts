@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { addDays } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
-import { ALL, BASE, expectError, only } from './AC-OA-head-support.js';
+import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 import { ptCrudWorld } from './AC-OA-pt-crud-support.js';
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
@@ -40,7 +40,7 @@ async function success(res: Response, status: number, adjustmentId: string, revi
   return reply.items[0];
 }
 
-it.each([1, 2, 3])('操作 %i 增改删，精确裁剪响应、缺省结束日、版本与审计', async (operation) => {
+it.each([1, 2, 3])('AC-OA-08 操作 %i 增改删，精确裁剪响应、缺省结束日、版本与审计', async (operation) => {
   const w = await fixture(`pt-http-${operation}`);
   const { id, revision, employeeId, effectiveDate } = w;
   const partTimeRecordId = operation === 1 ? undefined : await w.record(w.b);
@@ -71,7 +71,7 @@ it.each([1, 2, 3])('操作 %i 增改删，精确裁剪响应、缺省结束日�
   expect(await w.state()).toEqual({ revision: revision + 3, rows: [], audits: 3 });
 });
 
-it('缺版本、旧版本、多余字段与非法日期均不改行、版本或明细审计', async () => {
+it('AC-OA-08 缺版本、旧版本、多余字段与非法日期均不改行、版本或明细审计', async () => {
   const w = await fixture('pt-http-invalid');
   const row = await w.added(w.id, w.body);
   const before = await w.state();
@@ -86,7 +86,7 @@ it('缺版本、旧版本、多余字段与非法日期均不改行、版本或�
   expect(await w.state()).toEqual(before);
 });
 
-it('同键重放不重复写入，重判按钮、字段写权、任职范围，按当前查看权裁剪', async () => {
+it('AC-OA-08 同键重放不重复写入，重判按钮、字段写权、任职范围，按当前查看权裁剪', async () => {
   const w = await fixture('pt-http-replay');
   const idempotencyKey = randomUUID();
   const replay = () => w.post({ idempotencyKey });
@@ -116,7 +116,7 @@ it('同键重放不重复写入，重判按钮、字段写权、任职范围，�
   expect(await w.state()).toEqual(saved);
 });
 
-it.each(['PATCH', 'DELETE'])('%s 陌生、他单、组织或任职范围外，首次和占键都先于 409 同一 404', async (method) => {
+it.each(['PATCH', 'DELETE'])('AC-OA-08 %s 陌生、他单、越范围行的两出口同一 404', async (method) => {
   const w = await fixture(`pt-http-miss-${method}`);
   const key = randomUUID();
   const direct = await success(await w.post({ idempotencyKey: key }), 201, w.id, w.revision + 1);
@@ -150,14 +150,39 @@ it.each(['PATCH', 'DELETE'])('%s 陌生、他单、组织或任职范围外，�
   expect(await w.state()).toEqual(before);
 });
 
-it('默认应用正常启动，三条写路由均未开放', async () => {
+it('AC-OA-08 默认应用正常启动，三条写路由均未开放', async () => {
   const w = await fixture('pt-http-off');
   const row = await w.added(w.id, w.body);
-  for (const method of ['POST', 'PATCH', 'DELETE']) {
+  for (const method of ['POST', 'PATCH', 'DELETE'] as const) {
     const url = method === 'POST' ? w.path : `${w.path}/${row.id}`;
-    const body = method === 'POST' ? w.body : method === 'PATCH' ? { endDate: null } : undefined;
+    const bodies = { POST: w.body, PATCH: { endDate: null }, DELETE: undefined };
+    const body = bodies[method];
     const res = await w.call(method, url, { ifMatch: w.revision + 1, body });
     await expectError(res, 404, 'NOT_FOUND');
     expect(await res.json()).toEqual({ error: { code: 'NOT_FOUND', message: '接口不存在' } });
   }
+});
+
+it('AC-OA-08 删除同时缺字段权和任职范围时，不能从 403 推断真实行存在', async () => {
+  const w = await fixture('pt-http-combined');
+  const key = randomUUID();
+  const direct = await success(await w.post({ idempotencyKey: key }), 201, w.id, w.revision + 1);
+  const ended = await w.added(w.id, { operation: 2, employeeId: w.employeeId, partTimeRecordId: await w.record(w.b) });
+  const before = await w.state();
+  const remove = (id: string, idempotencyKey?: string) =>
+    w.send('DELETE', id, { ifMatch: before.revision, idempotencyKey });
+  w.access.deniedFields.add('partTimeItems.employeeId');
+  await expectError(await remove(direct.id), 403, 'FORBIDDEN');
+  const missing = await remove(randomUUID());
+  await expectError(missing, 404, 'NOT_FOUND');
+  const bytes = await missing.text();
+  for (const occupied of [undefined, key]) {
+    w.access.employment = only(w.subject);
+    const employee = await remove(direct.id, occupied);
+    expect([employee.status, await employee.text()]).toEqual([404, bytes]);
+    w.access.employment = onlyPeople(w.a, w.employeeId);
+    const source = await remove(ended.id, occupied);
+    expect([source.status, await source.text()]).toEqual([404, bytes]);
+  }
+  expect(await w.state()).toEqual(before);
 });
