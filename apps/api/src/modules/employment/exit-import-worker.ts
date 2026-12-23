@@ -17,6 +17,7 @@ import { asUuid, advisoryLock } from '../../advisory-lock.js';
 import type { Authorizer } from '../../authorization.js';
 import { recordOperationLog } from '../../audit/record.js';
 import { AppError } from '../../errors.js';
+import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import { notifyMessage } from '../approval/notifications.js';
 import { lockOrganizationSettings } from '../org/locks.js';
 import { createPermissionAuthorizer } from '../permission/authorizer.js';
@@ -289,6 +290,7 @@ async function processRow(
   const now = state.clock();
   try {
     await withTenant(db, tenant.id, async (tx) => {
+      await lockTenantInitGateShared(tx, tenant.id);
       await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
       const failure = state.hooks.failRow?.(row.rowNo);
       if (failure) throw failure;

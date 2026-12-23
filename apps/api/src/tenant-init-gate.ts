@@ -20,5 +20,5 @@ export async function assertTenantInitGate(tx: Tx, tenantId: string): Promise<vo
       AND objid::bigint = (${key} & 4294967295)
   `);
   const rows = Array.isArray(result) ? result : (result as { rows: unknown[] }).rows;
-  if (!rows.length) throw new Error('建根前外层事务未持有 tenant_init_gate');
+  if (!rows.length) throw new Error('建根或建人员前外层事务未持有 tenant_init_gate');
 }
