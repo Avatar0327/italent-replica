@@ -1,24 +1,17 @@
-/**
- * 身份解析（“你是谁”）。可插拔：生产实现由 B-01 真实登录提供（技术栈评估 §6：Better Auth 会话），
- * 本任务只提供开发 / 测试用的签名头实现。生产环境未配置真实实现时启动即报错，不回退到不安全实现。
- *
- * 与 AGENTS.md §6 所禁止的“平台身份请求头”不同：这里的头必须带 HMAC 签名（密钥只在服务端），
- * 且只在 NODE_ENV=test|development 时才能构造，生产代码路径上根本不存在。
- */
+/** B-01 §4.4、§9：生产只用会话；本地开发签名另由进程入口约束监听和请求来源。 */
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { isUuid } from '@italent/db';
+import { type Db, isUuid } from '@italent/db';
+import { checkIdentityConfig, DEV_ENVS, MIN_SECRET_LENGTH } from './identity-config.js';
+import { createSessionIdentityResolver } from './modules/auth/session-resolver.js';
 import { secretEnv } from './secret-env.js';
 
 export interface IdentityResolver {
   /** 从请求得出已认证的用户 ID；无法认证时返回 null（由调用方统一回 401）。 */
-  resolve(request: Request): Promise<string | null> | string | null;
+  resolve(request: Request, peer?: string): Promise<string | null> | string | null;
 }
 
 /** 未配置身份实现时的缺省值：谁都不认（fail-closed）。 */
 export const denyAllIdentity: IdentityResolver = { resolve: () => null };
-
-const DEV_ENVS = new Set(['test', 'development']);
-const MIN_SECRET_LENGTH = 32;
 
 export const DEV_IDENTITY_HEADER = {
   user: 'x-dev-user-id',
@@ -60,13 +53,24 @@ export function createDevIdentityResolver(options: DevIdentityOptions): Identity
   };
 }
 
-/** 进程入口按环境选择身份实现；生产未接入真实登录时直接抛错，阻止启动。 */
-export function identityResolverFromEnv(env: NodeJS.ProcessEnv = process.env): IdentityResolver {
-  if (env.NODE_ENV && DEV_ENVS.has(env.NODE_ENV)) {
+const FORWARDED = ['x-forwarded-for', 'forwarded', 'via'];
+
+export function identityResolverFromEnv(env: NodeJS.ProcessEnv = process.env, db?: Db): IdentityResolver {
+  const { production, local } = checkIdentityConfig(env);
+  if (!production) {
     const secret = secretEnv('DEV_IDENTITY_SECRET', env);
     if (!secret) throw new Error('开发环境缺少 DEV_IDENTITY_SECRET（见 .env.example）');
-    return createDevIdentityResolver({ secret, nodeEnv: env.NODE_ENV });
+    if (local) {
+      const signed = createDevIdentityResolver({ secret, nodeEnv: env.NODE_ENV });
+      return {
+        resolve(request, peer) {
+          if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') return null;
+          if (FORWARDED.some((name) => request.headers.has(name))) return null;
+          return signed.resolve(request);
+        },
+      };
+    }
   }
-  // TODO(B-01)：接入真实登录（会话 Cookie → userId）后在此返回生产实现
-  throw new Error('未配置真实身份认证（B-01 真实登录尚未实现），拒绝在非开发环境启动');
+  // 未接数据库时 createApp 不挂租户和平台路由。
+  return db ? createSessionIdentityResolver(db, { production }) : denyAllIdentity;
 }

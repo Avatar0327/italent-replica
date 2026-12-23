@@ -34,7 +34,7 @@ describe('身份解析（B-01 之前的开发实现）', () => {
     };
     for (const env of [{ NODE_ENV: 'production' }, {}]) {
       expect(() => identityResolverFromEnv(env)).toThrow(/B-01.*AUTH_PASSWORD_PEPPERS/);
-      const db = {} as import('@italent/db').Db;
+      const db = {} as NonNullable<Parameters<typeof identityResolverFromEnv>[1]>;
       expect(identityResolverFromEnv({ ...env, ...config }, db)).toHaveProperty('session', expect.any(Function));
     }
     expect(() => identityResolverFromEnv({ NODE_ENV: 'development' })).toThrow(/DEV_IDENTITY_SECRET/);

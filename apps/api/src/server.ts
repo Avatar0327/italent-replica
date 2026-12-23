@@ -12,6 +12,7 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { databaseFromEnv, localPgliteDir } from './database.js';
 import { HTTP_SERVER_OPTIONS } from './middleware.js';
+import { checkIdentityConfig, DEV_ENVS } from './identity-config.js';
 import { identityResolverFromEnv } from './identity.js';
 import { secretEnv } from './secret-env.js';
 import { startEmploymentActivationScheduler } from './modules/employment/activation-scheduler.js';
@@ -39,18 +40,18 @@ await exportStartupCheck((line) => console.log(line));
 // B-01 §9：生产必须显式设置 TRUSTED_PROXY_CIDRS（直连写 none），先于身份检查，配置不对就拒绝启动
 const trustedProxyCidrs = (() => {
   try {
-    return parseTrustedProxyCidrs(process.env, { requireExplicit: process.env.NODE_ENV === 'production' });
+    return parseTrustedProxyCidrs(process.env, { requireExplicit: !DEV_ENVS.has(process.env.NODE_ENV ?? '') });
   } catch (error) {
     throw new Error(`B-01 登录配置无效：${(error as Error).message}`);
   }
 })();
-// 生产环境未接入真实登录（B-01）时，这里直接抛错阻止启动，不回退到不安全的身份实现。
-// 授权不在此注入：createApp 缺省使用权限模型授权器（R1-T01），默认拒绝。
-const identity = identityResolverFromEnv();
+// B-01 §9：配置错误不得触发本地建库。会话解析器在数据库就绪后装配。
+const { hostname, production } = checkIdentityConfig(process.env);
 // F-076：作答凭据 / outbox 加密密钥配置有误（缺失、长度不足、版本关系不合法）时进程拒绝启动
 const credentialConfig = checkCredentialConfigAtStartup();
 // 设 DATABASE_URL 连真 PG；只有 NODE_ENV=development 且未设时才用本地 PGlite 并自动迁移（F-025，见 database.ts）
 const handle = await databaseFromEnv(process.env, { perProcessName: true });
+const identity = identityResolverFromEnv(process.env, handle?.db);
 if (handle?.driver === 'pglite') {
   console.log(`开发环境未设 DATABASE_URL：使用本地 PGlite（${localPgliteDir()}），已执行迁移`);
   // PGlite 落盘：退出前关库，避免数据目录处于未刷写状态
@@ -76,14 +77,16 @@ serve(
       ...(handle ? { db: handle.db } : {}),
       identity,
       opsMetrics,
-      auth: { trustedProxyCidrs },
+      auth: { trustedProxyCidrs, production },
       publicBaseUrl: process.env.PUBLIC_BASE_URL,
     }).fetch,
+    hostname,
     port,
     serverOptions: HTTP_SERVER_OPTIONS,
   },
   (info) => {
-    console.log(`api listening on http://localhost:${info.port}`);
+    const address = info.address.includes(':') ? `[${info.address}]` : info.address;
+    console.log(`api listening on http://${address}:${info.port}`);
   },
 );
 

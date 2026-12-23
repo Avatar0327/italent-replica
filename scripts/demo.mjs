@@ -31,6 +31,8 @@ function prepareEnv() {
     process.exit(1);
   }
   process.env.NODE_ENV = 'development';
+  process.env.HOST = '127.0.0.1';
+  process.env.DEV_IDENTITY_LOCAL = '1';
 }
 
 function run(command, args, options = {}) {

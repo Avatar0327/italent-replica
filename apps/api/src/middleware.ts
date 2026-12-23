@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { errorResponse } from './errors.js';
+import { DEV_ENVS } from './identity-config.js';
 import { SESSION_COOKIE_DEVELOPMENT, SESSION_COOKIE_PRODUCTION } from './modules/auth/session-cookie.js';
 
 /** 请求体默认上限 32KB（AGENTS.md §10「请求」）。个别接口可在路由上另挂更大的 bodyLimit。 */
@@ -78,7 +79,7 @@ const hasSessionCookie = (header: string | undefined) =>
  * 允许来源：生产为 PUBLIC_BASE_URL 的 origin，缺值或不是网址一律拒绝（fail-closed）；开发 / 测试为回环 origin（端口不限）。
  */
 export function requireSameOrigin(publicBaseUrl: string | undefined): MiddlewareHandler {
-  const production = process.env['NODE_ENV'] === 'production';
+  const production = !DEV_ENVS.has(process.env['NODE_ENV'] ?? '');
   const allowed = originOf(publicBaseUrl);
   const accepts = (origin: string) =>
     production

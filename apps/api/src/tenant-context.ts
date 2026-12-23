@@ -13,6 +13,7 @@
 import { type Db, eq, getTenant, getUser, isUuid, tenantMemberships, withPlatform, withTenant } from '@italent/db';
 import type { Context, MiddlewareHandler } from 'hono';
 import { AppError } from './errors.js';
+import { socketPeer } from './modules/survey360/client-ip.js';
 import type { IdentityResolver } from './identity.js';
 import { admitPlatformIn, admitTenant, isSessionResolver, touchSession } from './modules/auth/session-resolver.js';
 import { type SessionIdentityResolver } from './modules/auth/session-resolver.js';
@@ -36,7 +37,7 @@ export function tenantContext(db: Db, identity: IdentityResolver): MiddlewareHan
       c.set('tenant', await sessionTenant(db, identity, c.req.raw, c.req.header(TENANT_HEADER)));
       return next();
     }
-    const userId = await identity.resolve(c.req.raw);
+    const userId = await identity.resolve(c.req.raw, socketPeer(c));
     if (!userId || !isUuid(userId)) throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
     const user = await getUser(db, userId);
     if (!user || user.status !== 'active') throw new AppError('UNAUTHENTICATED', '未登录或身份无效');

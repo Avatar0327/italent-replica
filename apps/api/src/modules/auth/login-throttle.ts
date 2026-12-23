@@ -54,13 +54,16 @@ async function read<T>(tx: Tx, query: ReturnType<typeof sql>): Promise<T> {
   return rows[0]!.value;
 }
 
-function throttleKey() {
-  const encoded = process.env['AUTH_THROTTLE_KEY']?.trim();
-  return encoded ? Buffer.from(encoded, 'base64') : fallbackKey;
+/** B-01 §5.2：启动检查与登录使用同一规范 base64 解析；生产缺失或无效在建库前拒启。 */
+export function readThrottleKey(env: NodeJS.ProcessEnv = process.env): Buffer | undefined {
+  const encoded = env['AUTH_THROTTLE_KEY']?.trim();
+  if (!encoded) return undefined;
+  const key = Buffer.from(encoded, 'base64');
+  return key.length >= 32 && key.toString('base64') === encoded ? key : undefined;
 }
 
 export function createLoginThrottle(db: Db, options: Options) {
-  const key = options.key ?? throttleKey();
+  const key = options.key ?? readThrottleKey() ?? fallbackKey;
   const clock = options.now ?? Date.now;
   const fixedTime = () => (options.now ? new Date(clock()).toISOString() : null);
   const limits = { ...LIMITS, ...options.limits };

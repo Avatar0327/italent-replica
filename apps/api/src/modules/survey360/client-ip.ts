@@ -103,10 +103,15 @@ export function clientBucket(input: {
   return bucketOf(parseAddress(chain[0])!);
 }
 
+// 只取实际套接字对端。开发签名不能用代理解析后的客户端地址判断回环（B-01 §9）。
+export function socketPeer(c: Context): string | undefined {
+  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket;
+  return socket?.remoteAddress;
+}
+
 /** 从 Hono 请求取限频桶：套接字对端来自 @hono/node-server 的 env.incoming（测试里可传同形状的 env）。 */
 export function requestBucket(c: Context, trusted: readonly string[]): string {
-  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket;
-  return clientBucket({ peer: socket?.remoteAddress, forwardedFor: c.req.header('x-forwarded-for'), trusted });
+  return clientBucket({ peer: socketPeer(c), forwardedFor: c.req.header('x-forwarded-for'), trusted });
 }
 
 /** 形如 10.0.0.0/8 或 fd00::/8（前缀长度必填，避免把单个地址误写成整段）。 */
