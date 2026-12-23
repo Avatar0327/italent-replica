@@ -328,3 +328,25 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
     ...byId,
   }),
 });
+
+// §9.3 路由 22～24：片 5 开放入口时再并入正式表，当前只由测试应用显式装配。
+const PART_TIMES = `${BASE}/:id/part-time-items`;
+const partTimeRoute = (fields: FieldsFrom) =>
+  object({
+    object: OBJECT,
+    operation: 'update',
+    button: button('EditAdjustOrgDetailBtn', 'detail'),
+    scope: itemScope,
+    fields: shape('orgAdjustment.partTimeItems'),
+    write: write(fields, 'orgAdjustment.partTimeItem', 'orgAdjustment.partTimeItemReplay', {
+      ledger: 'single',
+      preconditions: ITEM_EDIT,
+    }),
+    ...byId,
+  });
+
+export const ORG_ADJUSTMENT_PART_TIME_POLICIES = defineTable('org-adjustment', {
+  [`POST ${PART_TIMES}`]: partTimeRoute('body'),
+  [`PATCH ${PART_TIMES}/:itemId`]: partTimeRoute('body'),
+  [`DELETE ${PART_TIMES}/:itemId`]: partTimeRoute({ guard: 'orgAdjustment.item' }),
+});
