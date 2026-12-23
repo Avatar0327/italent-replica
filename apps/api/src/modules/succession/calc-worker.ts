@@ -18,6 +18,7 @@ export function runCalcPage(
   id: string,
   handlers: readonly CalcHandler[] = SUCCESSION_CALC_KINDS,
   now = new Date(),
+  progress?: { replayed: boolean },
 ): Promise<CalcRun['status']> {
-  return runCalcPageWith(db, tenant, id, handlers, now);
+  return runCalcPageWith(db, tenant, id, handlers, now, progress);
 }

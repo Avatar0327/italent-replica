@@ -52,8 +52,13 @@ export function startSuccessionScheduler(
   const runners = jobs.map((job) => ({ job, run: jobRunner(db, options, `succession.${job.kind}`) }));
   let running: Promise<void> | null = null;
   const runAll = async () => {
-    for (const { job, run } of runners)
-      await run((round) => job.run(db, clock(), round)).catch((error: unknown) => onError(job.kind, error));
+    const reports: Array<() => Promise<void>> = [];
+    try {
+      for (const { job, run } of runners)
+        await run((round) => job.run(db, clock(), round), reports).catch((error: unknown) => onError(job.kind, error));
+    } finally {
+      for (const flush of reports) await flush();
+    }
   };
   const tick = () => {
     if (running) return;

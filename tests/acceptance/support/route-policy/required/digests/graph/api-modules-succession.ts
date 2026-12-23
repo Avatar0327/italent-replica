@@ -1306,6 +1306,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/succession/sync-consume.ts#save': [
     'apps/api/src/modules/succession/sync-audit.ts#batchAuditSnapshot',
     'apps/api/src/modules/succession/sync-audit.ts#recordSyncAudit',
+    '#savedBatches',
     'apps/api/src/modules/succession/sync-control.ts#retryTime',
   ],
   'apps/api/src/modules/succession/sync-control.ts#abortSync': ['#batchWhere', '#terminalBatch', '#terminateLocal'],

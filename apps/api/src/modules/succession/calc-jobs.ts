@@ -135,14 +135,18 @@ export async function dispatchCalcJobs(
     try {
       const ids = await prepareCommand(deps.db, tenant, new Date(page.productionAt), matched[0]!, input);
       // blocked / partial 不再入选，后续空轮不能替失败的 run 清零。
-      let complete = ids.length > 0 && ids.length < 200;
+      let complete = ids.length < 200;
+      let succeeded = 0;
       for (const id of ids) {
         if (input.userId) await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!));
-        const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock());
-        if (status !== 'succeeded') complete = false;
+        const progress = { replayed: false };
+        const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress);
+        if (status === 'running') complete = false;
+        if (progress.replayed) continue;
+        if (status === 'succeeded') succeeded++;
         if (status === 'blocked' || status === 'partial') round?.fail(tenant.id, { code: 'INTERNAL_ERROR' });
       }
-      if (complete) round?.completed.add(tenant.id);
+      if (complete) round?.complete(tenant.id, succeeded);
       items.push({ tenantId: tenant.id, runIds: ids });
     } catch (error) {
       if (error instanceof AppError && ['FORBIDDEN', 'IDEMPOTENCY_CONFLICT'].includes(error.code)) {

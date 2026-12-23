@@ -1,7 +1,6 @@
-import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { jobRunner, runJobCommand, type JobRound, type MonitorOptions } from '../../job-round.js';
 import { codedError } from '../employment/slot-monitor.js';
 import { sql, withPlatform, withTenant, type Db } from '@italent/db';
-import { runCommand } from '../../commands.js';
 import { isDefiniteFailure } from '../../audit/failures.js';
 import { AppError, logErrorCode } from '../../errors.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
@@ -23,7 +22,7 @@ export async function runOrderCodeJobs(
   const period = interval(options.intervalMs);
   const now = (options.clock ?? (() => new Date()))();
   const slot = Math.floor(now.getTime() / period);
-  if (options.round) options.round.slot = slot;
+  if (options.round) options.round.slot = slot * period;
   const commandId = `person-order:${period}:${slot}`;
   let cursor: string | null = null;
   const failures: { tenantId: string; state: string; error: string }[] = [];
@@ -45,12 +44,11 @@ export async function runOrderCodeJobs(
         expectedRevision: 0,
       };
       try {
-        await runCommand(db, ctx, {
+        await runJobCommand(options.round, db, ctx, {
           id: commandId,
           fingerprint: { operation: 'personnel.order.scheduled' },
           execute: async (tx) => ({ status: 200, body: await recomputeOrderCodes(tx, ctx, false) }),
         });
-        options.round?.completed.add(tenant.id);
         succeeded += 1;
       } catch (error) {
         // runCommand 已先回查成功台账；结果未知与存储错误只能记 unknown，不能伪造业务失败（它们虽是 503 应用错误，

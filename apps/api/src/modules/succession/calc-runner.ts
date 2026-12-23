@@ -190,12 +190,17 @@ export async function runCalcPageWith(
   id: string,
   handlers: readonly CalcHandler[],
   now: Date,
+  progress?: { replayed: boolean },
 ): Promise<CalcRun['status']> {
+  const replay = (run: CalcRun) => {
+    if (progress) progress.replayed = true;
+    return run.status;
+  };
   let observed: CalcRun | undefined;
   try {
     return await withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (run.status !== 'pending' && run.status !== 'running') return run.status;
+      if (run.status !== 'pending' && run.status !== 'running') return replay(run);
       observed = run;
       const handler = handlers.find((h) => h.kind === run.kind);
       if (!handler) throw new CalcBlocked('KIND_UNAVAILABLE');
@@ -206,7 +211,7 @@ export async function runCalcPageWith(
     const previous = observed;
     return withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (run.revision !== previous.revision) return run.status;
+      if (run.revision !== previous.revision) return replay(run);
       const code = error instanceof CalcBlocked ? error.code : 'STORAGE_UNAVAILABLE';
       const [after] = await tx
         .update(runs)

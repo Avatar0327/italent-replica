@@ -14,7 +14,7 @@ import {
 import { PlanFailure } from './sync-access.js';
 import { SyncPortError } from '../talent-review/sync-port.js';
 import { createPermissionAuthorizer } from '../permission/authorizer.js';
-import { consumeRun, save, type SyncDeps } from './sync-consume.js';
+import { consumeRun, save, savedBatches, type SyncDeps } from './sync-consume.js';
 import { batchWhere, claimSync, terminalBatch, retryTime, type SyncBatch } from './sync-control.js';
 import { rowsOf } from './read-sql.js';
 import { getSuccessionSync } from './ports.js';
@@ -77,8 +77,11 @@ export async function recoverSyncBatches(deps: SyncDeps, tenantId: string, round
 async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, batch: SyncBatch, round?: JobRound) {
   // 未获租约、等待和退避均不是成功。只在真正处理完时复位。
   const observe = (result: SyncBatch | undefined) => {
-    if (result?.status === 'blocked') round?.fail(tenantId, { code: 'SERVICE_UNAVAILABLE' });
-    if (result?.status === 'completed' || result?.status === 'terminated') round?.completed.add(tenantId);
+    if (!result || !savedBatches.has(result)) return;
+    if (result.status === 'blocked') round?.fail(tenantId, { code: 'SERVICE_UNAVAILABLE' });
+    else if (result.status === 'completed' && result.result === 'partial')
+      round?.fail(tenantId, { code: 'INTERNAL_ERROR' });
+    else if (result.status === 'completed' || result.status === 'terminated') round?.complete(tenantId, 1);
   };
   const input = { tenantId, runId: batch.sourceRunId, leaseOwner: randomUUID() };
   const header = await withTenant(deps.db, tenantId, (tx) =>
@@ -95,7 +98,7 @@ async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, 
     return;
   if (batch.hasPlan) {
     const claimed = await claimSync(deps, input, batch, timezone);
-    if (!claimed || terminalBatch(claimed)) return;
+    if (!claimed || terminalBatch(claimed)) return observe(claimed);
   }
   if (batch.status === 'blocked') {
     const reserved = await withTenant(deps.db, tenantId, async (tx) => {

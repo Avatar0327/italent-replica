@@ -281,7 +281,7 @@ async function cleanTenant(
   }
   // 预算按候选扣减。没有回执的候选可能仍被锁住，不能当作真正的空轮。
   const selected = limit - remaining;
-  if (remaining > 0 && outcomes.length === selected) round?.completed.add(tenant.id);
+  if (remaining > 0 && outcomes.length === selected) round?.complete(tenant.id, outcomes.length);
   return outcomes;
 }
 

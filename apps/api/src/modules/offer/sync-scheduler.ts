@@ -135,7 +135,7 @@ async function sweepTenant(
       after = { date: page.at(-1)!.date, id: page.at(-1)!.id };
     }
   }
-  if (left.n > 0 && run.synced.length > before) round?.completed.add(tenant.id);
+  if (left.n > 0) round?.complete(tenant.id, run.synced.length - before);
 }
 
 async function syncOne(

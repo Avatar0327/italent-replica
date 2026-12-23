@@ -107,6 +107,7 @@ export async function runContractJobs(
     const candidates = await dueCandidates(db, tenant, today, remaining);
     const batch = candidates.slice(0, remaining);
     const outcomes = [];
+    const handled = { count: 0 };
     // 缓存仅属于本轮当前租户；在首个续签候选事务中读取，下轮重新按业务日展开。
     let expandedRules: Awaited<ReturnType<typeof rules>> | undefined;
     const renewalRules = async (tx: Tx) => {
@@ -114,7 +115,7 @@ export async function runContractJobs(
       return expandedRules;
     };
     for (const candidate of batch) {
-      const outcome = await runCandidate(db, tenant, candidate, now, authorize, renewalRules);
+      const outcome = await runCandidate(db, tenant, candidate, now, authorize, renewalRules, handled);
       outcomes.push(outcome);
       if ('error' in outcome && typeof outcome.error === 'string')
         options.round?.fail(tenant.id, codedError(outcome.error));
@@ -122,7 +123,8 @@ export async function runContractJobs(
     // 游标只表示本租户仍有工作；每轮重新排到期优先级，不能让旧游标跳过新到期项。
     const nextCursor = candidates.length > batch.length ? 'pending' : null;
     runs.push({ tenantId: tenant.id, businessDate: today, outcomes, nextCursor });
-    if (!nextCursor && !outcomes.some((outcome) => outcome.state === 'locked')) options.round?.completed.add(tenant.id);
+    if (!nextCursor && !outcomes.some((outcome) => outcome.state === 'locked'))
+      options.round?.complete(tenant.id, handled.count);
     if (options.round) options.round.current = null;
     remaining -= batch.length;
   }
@@ -259,6 +261,7 @@ async function runCandidate(
   now: Date,
   authorize: Authorizer,
   renewalRules: RenewalRules,
+  handled: { count: number },
 ) {
   const today = tenantLocalDate(now, tenant.timezone);
   const ctx: ContractContext = {
@@ -291,7 +294,7 @@ async function runCandidate(
         await tx.execute(sql`SELECT 1 FROM contract_job_attempts WHERE tenant_id=${tenant.id}
             AND object_id=${candidate.id}::uuid AND kind=${candidate.kind} AND state='succeeded' LIMIT 1`),
       );
-      if (done) return 'succeeded';
+      if (done) return 'replayed';
       const [ledger] = rowsOf<{ request_hash: string }>(
         await tx.execute(sql`SELECT request_hash FROM command_ledger
         WHERE tenant_id=${ctx.tenantId} AND command_id=${ctx.commandId}`),
@@ -311,6 +314,8 @@ async function runCandidate(
       await saveAttempt(tx, ctx, candidate, changed ? 'succeeded' : 'skipped');
       return changed ? 'succeeded' : 'skipped';
     });
+    if (result === 'replayed') return { ...candidate, state: 'succeeded' };
+    if (result !== 'locked') handled.count++;
     return { ...candidate, state: result };
   } catch (error) {
     return recoverCandidate(db, ctx, candidate, error);
