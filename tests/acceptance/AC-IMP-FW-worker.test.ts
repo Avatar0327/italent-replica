@@ -10,6 +10,7 @@ import { useTestDb } from '@italent/testkit';
 import { EXIT_IMPORT_MAX_ATTEMPTS } from '@italent/domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
+import { createEmployee } from '../../apps/api/src/modules/employment/employees.js';
 import {
   drainExitImports,
   drainImports,
@@ -525,7 +526,7 @@ it('AC-IMP-FW §9.1 收尾汇总混合终态：处理器预置的 succeeded_with
       const rowNo = (unit as Unit).rowNos[0]!;
       const status = preset[rowNo];
       if (!status) return;
-      const warnings = status === 'succeeded_with_warning' ? [{ column: 'C', reason: 'SYN_WARNING' }] : [];
+      const warnings = status === 'succeeded_with_warning' ? [{ column: 'C', reason: 'FIELD_HIDDEN' }] : [];
       await tx.execute(sql`UPDATE import_row_results SET status=${status}, errors=${JSON.stringify(warnings)}::jsonb
         WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND row_no=${rowNo}`);
     },
@@ -594,4 +595,62 @@ it('AC-IMP-FW A-06 收尾的带警告覆盖不重复计入新增', async () => {
     }),
   );
   expect(await batchRow(x, id)).toMatchObject({ created_count: 1, overwritten_count: 1 });
+});
+
+it.each(['errors', 'conflict_kind'])('AC-IMP-FW S-27 处理器直写未登记 %s 使整个单元和建档回滚', async (field) => {
+  const x = await importWorld(database().db, 'fw-invalid-' + field);
+  const before = await x.employeeCount();
+  const id = await enqueue(x, 'onboard', [
+    ['人员', 1, 'pair'],
+    ['人员', 2, 'pair'],
+  ]);
+  let wrote = false;
+  const handler: ImportKindHandler = {
+    ...fake('onboard', []),
+    async writeUnit({ tx, tenantId, submittedBy, batchId }) {
+      await createEmployee(
+        tx,
+        {
+          tenantId,
+          userId: submittedBy,
+          timezone: x.session.tenant.timezone,
+          now: new Date(),
+          commandId: randomUUID(),
+          expectedRevision: 0,
+        },
+        { code: null, name: '合成回滚员工' },
+      );
+      const errors = [{ column: 'C', reason: 'FIELD_HIDDEN' }];
+      if (field === 'errors') errors.push({ column: 'D', reason: 'UNREGISTERED_S27' });
+      const result = await tx.execute(sql`UPDATE import_row_results SET status='succeeded_with_warning',
+        errors=${JSON.stringify(errors)}::jsonb,conflict_kind=${field === 'conflict_kind' ? 'UNREGISTERED_S27' : null}
+        WHERE tenant_id=${tenantId} AND batch_id=${batchId} AND sheet='人员' AND row_no=2 RETURNING row_no`);
+      wrote = rowsOf(result).length === 1;
+    },
+  };
+  await expect(drainImports(x.db, x.tenantId, registryOf(handler))).rejects.toThrow('未登记导入原因码');
+  expect(wrote).toBe(true);
+  expect(await x.employeeCount()).toBe(before);
+  expect(await batchRow(x, id)).toMatchObject({ status: 'running', last_error: 'Error' });
+  const rows = await x.q(sql`SELECT status,errors,conflict_kind FROM import_row_results
+    WHERE tenant_id=${x.tenantId} AND batch_id=${id} ORDER BY row_no`);
+  expect(rows).toEqual([1, 2].map(() => ({ status: 'pending', errors: [], conflict_kind: null })));
+});
+
+it('AC-IMP-FW R-03 already_done 携带覆盖决定也不增加本批收尾覆盖数', async () => {
+  const x = await importWorld(database().db, 'fw-r03');
+  const id = await enqueue(x, 'tenant', [
+    ['任职', 1, 'group'],
+    ['任职', 2, 'group'],
+  ]);
+  const handler: ImportKindHandler = {
+    ...fake('tenant', []),
+    async writeUnit({ tx, tenantId, batchId }) {
+      await tx.execute(sql`UPDATE import_row_results SET conflict_kind='ASSIGNMENT_EXISTS',decision='overwrite',
+        status=CASE WHEN row_no=1 THEN 'already_done' ELSE 'succeeded' END
+        WHERE tenant_id=${tenantId} AND batch_id=${batchId}`);
+    },
+  };
+  await drainImports(x.db, x.tenantId, registryOf(handler));
+  expect(await batchRow(x, id)).toMatchObject({ status: 'completed', created_count: 0, overwritten_count: 1 });
 });

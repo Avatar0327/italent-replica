@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { exitImportBatches, importRowResults, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { AppError } from '../../apps/api/src/errors.js';
 import { JOB_KINDS } from '../../apps/api/src/modules/job/metadata.js';
 import {
   ImportAuthorities,
@@ -106,8 +107,10 @@ async function fixture() {
       );
     });
   }
-  const read = (query: { offset?: number; limit?: number; status?: string } = {}, object: ImportObject = 'transfer') =>
-    withTenant(db, ctx.tenantId, (tx) => projectImportResults(tx, viewer, id, () => object, query));
+  const read = (
+    query: { offset?: number; limit?: number; status?: string; overwrites?: boolean } = {},
+    object: ImportObject = 'transfer',
+  ) => withTenant(db, ctx.tenantId, (tx) => projectImportResults(tx, viewer, id, () => object, query));
   return { limited, noDetails, viewer, run, load, read, calls, readOnly, outOfScope };
 }
 
@@ -120,6 +123,8 @@ it.each([true, false])('S-27 三处同源、写计划完整键，整租户=%s', 
         const auth = await importAuthority(tx, w.viewer, object, purpose);
         expect(auth.keyDomainAll).toBe(all);
         expect(await auth.scopePredicate({ id: visible, access: 'read' })).toBe(true);
+        expect(await auth.scopePredicate({ id: visible, access: 'write' })).toBe(true);
+        expect(await auth.scopePredicate({ id: hidden, access: 'read' })).toBe(false);
         expect(await auth.scopePredicate({ id: hidden, access: 'write' })).toBe(false);
         checkPlan(auth.writeKeys);
         const mutant = new Set(auth.writeKeys);
@@ -526,5 +531,92 @@ it('A-06 审计员只计带警告的成功覆盖，排除带警告的新增和�
       counts: { succeeded_with_warning: 1 },
       items: [{ rowNo: 2, ...warning }],
     });
+  });
+});
+
+it('S-27 DEC-1457 混合组隐藏原因在第一或第二行时，首末页、汇总和无申请时逐字节相同', async () => {
+  const w = await fixture();
+  w.limited.add('transfer_request');
+  w.limited.add('regularization_request');
+  const unitKey = 'mixed';
+  const rows = [{ gateClass: 'transfer' }, { gateClass: 'regularization' }, {}];
+  await w.load(rows.map((row) => ({ ...row, unitKey, status: 'pending' })));
+  const baseline = await pages(w);
+  expect(await w.read()).toMatchObject({
+    counts: { failed: 2, rolledBack: 1 },
+    items: [
+      { errors: [{ column: null, reason: 'TRANSFER_SCOPE_REQUIRED' }] },
+      { errors: [{ column: null, reason: 'REGULARIZATION_SCOPE_REQUIRED' }] },
+      { causeReason: 'TRANSFER_SCOPE_REQUIRED' },
+    ],
+  });
+  for (const [causeRowNo, gateSource, reason] of [
+    [1, 'transfer_request', 'TRANSFER_IN_REVIEW'],
+    [2, 'regularization_request', 'PROBATION_PROCESS_IN_REVIEW'],
+  ] as const) {
+    await w.load(
+      rows.map((row, i) => ({
+        ...row,
+        unitKey,
+        ...(causeRowNo === i + 1
+          ? { gateSource, errors: [error(reason)] }
+          : { causeRowNo, errors: [error('EMPLOYEE_GROUP_ROLLED_BACK')] }),
+      })),
+    );
+    expect(await pages(w)).toBe(baseline);
+  }
+});
+
+it('S-27 DEC-1457 读者未受限时原存范围码不算遮蔽，受限时保留其他行自身失败码', async () => {
+  const w = await fixture();
+  const own = { unitKey: 'same', errors: [error('INVALID_DATE')] };
+  await w.load([{ ...added, errors: [error('TRANSFER_SCOPE_REQUIRED')] }, own, { ...rolled, causeRowNo: 2 }]);
+  expect((await w.read()).items[2]?.causeReason).toBe('INVALID_DATE');
+  w.limited.add('transfer_request');
+  const view = await w.read();
+  expect(view.items[1]?.errors).toEqual(own.errors);
+  expect(view.items[2]?.causeReason).toBe('TRANSFER_SCOPE_REQUIRED');
+  expect(view.counts).toEqual({ failed: 2, rolledBack: 1 });
+});
+
+it('S-27 DEC-1456 引用回调已接入、组织未登记时与真缺失同形，其他授权仍拒绝', async () => {
+  const w = await fixture();
+  w.viewer.authorities = new ImportAuthorities();
+  w.viewer.referencesVisible = async (_row, _column, read) =>
+    (await read('organization')).scopePredicate({ id: visible, access: 'read' });
+  await w.load([{ unitKey: 'same', errors: [error('REF_NOT_FOUND')] }, rolled]);
+  const expected = await pages(w);
+  await w.load([{ unitKey: 'same', errors: [error('REF_DISABLED')] }, rolled]);
+  expect(await pages(w)).toBe(expected);
+  await w.run(async (tx) => {
+    await expect(importAuthority(tx, w.viewer, 'organization', 'view')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+it.each(['FORBIDDEN', 'SERVICE_UNAVAILABLE'] as const)('S-27 DEC-1456 已登记判据的 %s 继续抛出', async (code) => {
+  const w = await fixture();
+  const failure = new AppError(code, '合成拒绝或故障');
+  w.viewer.authorities = new ImportAuthorities();
+  w.viewer.authorities.register('organization', async () => {
+    throw failure;
+  });
+  w.viewer.referencesVisible = async (_row, _column, read) =>
+    (await read('organization')).scopePredicate({ id: visible, access: 'read' });
+  await w.load([{ errors: [error('REF_AMBIGUOUS')] }]);
+  await expect(w.read()).rejects.toBe(failure);
+});
+
+it('A-06 R-03 already_done 保留原写入结果，但不进入本批覆盖明细和计数', async () => {
+  const w = await fixture();
+  const overwrite = { ...old, conflictKind: 'ASSIGNMENT_EXISTS', decision: 'overwrite' };
+  await w.load([
+    { ...overwrite, status: 'already_done' },
+    { ...overwrite, status: 'succeeded' },
+  ]);
+  expect((await w.read()).items.map((row) => row.status)).toEqual(['already_done', 'succeeded']);
+  expect(await w.read({ overwrites: true })).toMatchObject({
+    total: 1,
+    counts: { succeeded: 1 },
+    items: [{ rowNo: 2 }],
   });
 });
