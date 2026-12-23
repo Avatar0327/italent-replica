@@ -600,9 +600,16 @@ it.each(['租户', '平台'])('AC-DEP-jia5a4a %s迟到的清零不能覆盖另�
   expect(await rounds.read()).toBe(0);
 });
 
-it.each(['租户', '平台'])('AC-DEP-jia5a4a %s三轮失败无成功，最早一轮晚于另两轮写入仍应告警', async (scope) => {
+it.each(['租户', '平台'])('AC-DEP-jia5a4a DEC-1462 %s较早失败迟到，告警只推迟，不会一直漏', async (scope) => {
   const rounds = delayedESign(scope === '平台', 'failure');
   await rounds.interleave();
+  expect(await rounds.read()).toBe(2);
+  expect(seen('esign')).toEqual([
+    [rounds.owner, 'CONFLICT', 1],
+    [rounds.owner, 'CONFLICT', 2],
+  ]);
+  expect(seen('esign', 'alert')).toEqual([]);
+  await rounds.tick(true);
   expect({ count: await rounds.read(), alerts: seen('esign', 'alert') }).toEqual({
     count: 3,
     alerts: [[rounds.owner, 'CONFLICT', 3]],
@@ -659,6 +666,7 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
     try {
       await entered.ready;
       await tick(true);
+      if (delayed === 'failure') expect(await read()).toBe(1);
       await tick(true);
       expect(await read()).toBe(2);
     } finally {
