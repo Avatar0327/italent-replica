@@ -290,7 +290,7 @@ it('A1/A4 继任恢复吞下的批次异常计一次，退避跳过不清零，�
     await run(false);
     expect(await count(a, job)).toBe(2);
   }
-  const completed = { status: 'completed' } as never;
+  const completed = { status: 'completed' } as NonNullable<Awaited<ReturnType<typeof sync.consumeRun>>>;
   sync.savedBatches.add(completed);
   consume.mockResolvedValueOnce(completed);
   await run(false);
@@ -380,7 +380,7 @@ it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁或无候选时均保留�
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('R1 电子签失败间隔空轮仍在第三次告警，实际执行 skipped 才复位', async () => {
+it('AC-DEP-jia5a4a R1 电子签失败间隔空轮仍在第三次告警，实际执行 skipped 才复位', async () => {
   const job = 'esign';
   const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
   const tick = (items: unknown[]) =>
@@ -400,7 +400,7 @@ it('R1 电子签失败间隔空轮仍在第三次告警，实际执行 skipped �
   expect(await count(a, job)).toBe(0);
 });
 
-it.each(['contracts', 'esign', 'personnel.order-code'])('R1 %s 只重读成功回执不清零', async (job) => {
+it.each(['contracts', 'esign', 'personnel.order-code'])('AC-DEP-jia5a4a R1 %s 只重读成功回执不清零', async (job) => {
   await monitor.failure(job, a, fault);
   vi.spyOn(commands, 'runCommand').mockResolvedValue({ status: 200, body: { outcome: 'expired' } });
   const db = fixture(sequence([tenant(a)], [item], [item], [item]));
@@ -411,7 +411,7 @@ it.each(['contracts', 'esign', 'personnel.order-code'])('R1 %s 只重读成功�
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('R1 单号从一小时改三小时，两个新周期继续累计，命令号仍按原槽序号', async () => {
+it('AC-DEP-jia5a4a R1 单号从一小时改三小时，两个新周期继续累计，命令号仍按原槽序号', async () => {
   const hour = 3600000;
   const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
   const tick = (period: number, time: number) =>
@@ -440,7 +440,7 @@ function barrier() {
   return { ready, release };
 }
 
-it('R1 三个实例先选中同一条 run 再依次执行，只有落库 blocked 的实例记失败', async () => {
+it('AC-DEP-jia5a4a R1 三个实例先选中同一条 run 再依次执行，只有落库 blocked 的实例记失败', async () => {
   const w = await successionWorld(testDb().db, 'alert-race');
   const tenantId = w.tenant.id;
   const job = 'succession.org_health';
@@ -481,7 +481,7 @@ it('R1 三个实例先选中同一条 run 再依次执行，只有落库 blocked
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 计到 2', async () => {
+it('AC-DEP-jia5a4a R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 计到 2', async () => {
   const w = await successionWorld(testDb().db, 'alert-sync');
   const tenantId = w.tenant.id;
   const std = await w.standard();
@@ -545,7 +545,7 @@ it('R1 恢复计划在执行前撤回来源权限，completed / partial 从 1 �
   expect(onError).not.toHaveBeenCalled();
 });
 
-it('R1 exit_sweep 失败上报受阻时 position_risk 已完成，stop 等上报释放', async () => {
+it('AC-DEP-jia5a4a R1 exit_sweep 失败上报受阻时 position_risk 已完成，stop 等上报释放', async () => {
   const entered = barrier();
   const resume = barrier();
   const failure = monitor.failure.bind(monitor);
