@@ -283,6 +283,7 @@ async function issueRow(db: Db, tenantId: string, row: Claimed, context: IssueCo
     failed.add(row.id);
     context.options.sweep?.fail(error, tenantId);
     const attempts = await recordFailure(db, tenantId, row, code);
+    if (attempts === undefined) logErrorCode(error);
     report.conflicts += 1;
     if (attempts !== undefined && attempts >= FAILING_ATTEMPTS) {
       warn('survey360.credential.issue_failing', { tenantId, linkId: row.id, attempts, code });

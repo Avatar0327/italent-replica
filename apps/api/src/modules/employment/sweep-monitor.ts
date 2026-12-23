@@ -13,7 +13,8 @@ export function monitoredSweep(
   monitor: JobMonitor,
   job: string,
   run: (sweep: SweepMonitor) => Promise<unknown>,
-  slot?: number,
+  // DEC-1462：用轮次开始毫秒挡住迟到的清零。新轮已登记失败时，旧轮迟到的失败也不再计数或写 job.failure。
+  slot = Date.now(),
 ) {
   const incomplete = new Set<string>();
   // 清零不阻塞下一租户的业务。正常结束和中途抛错都要等已登记的写入收尾。
