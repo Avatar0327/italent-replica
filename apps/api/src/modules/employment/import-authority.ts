@@ -3,28 +3,18 @@ import { AppError } from '../../errors.js';
 import type { JobKind } from '../job/metadata.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import type { ImportReader } from './import-kind.js';
+import type { GateSource } from './import-reasons.js';
 
-export type ImportObject =
-  | JobKind
-  | 'organization'
-  | 'job_namespace'
-  | 'management_unit'
-  | 'employee'
-  | 'profile'
-  | 'education'
-  | 'hire'
-  | 'transfer'
-  | 'regularization'
-  | 'org_adjustment'
-  | 'transfer_request'
-  | 'regularization_request'
-  | 'probation_assessment'
-  | 'regularization_assessment';
+type Person = 'employee' | 'profile' | 'education' | 'hire';
+type Assignment = 'transfer' | 'regularization' | 'org_adjustment';
+type Structure = JobKind | 'organization' | 'job_namespace' | 'management_unit';
+export type ImportObject = Structure | Person | Assignment | GateSource;
+type Target = { id: string; access: 'read' | 'write' } | { detailFields: readonly string[] };
 type Purpose = 'precheck' | 'execute' | 'view';
 export interface Authority {
   readonly keyDomainAll: boolean;
   readonly writeKeys: ReadonlySet<string>;
-  scopePredicate(target: { id: string } | { detailFields: readonly string[] }): Promise<boolean>;
+  scopePredicate(target: Target): Promise<boolean>;
 }
 type Resolve = (tx: Tx, ctx: ImportReader, purpose: Purpose) => Promise<Authority>;
 

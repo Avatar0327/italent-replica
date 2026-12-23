@@ -8,6 +8,7 @@ import type { SQL } from 'drizzle-orm';
 import { AppError } from '../../errors.js';
 import { lockTenantInitGateShared } from '../../tenant-init-gate.js';
 import type { ImportKindHandler } from './import-kind.js';
+import { importReason, type ImportReason } from './import-reasons.js';
 import { rowsOf } from './record-store.js';
 
 export const LEASE = sql`interval '5 minutes'`;
@@ -21,9 +22,12 @@ export interface ClaimedImportBatch {
   readonly attempts: number;
 }
 
+type PendingReason = Extract<ImportReason, 'SUBMITTER_FORBIDDEN' | 'SYSTEM_ERROR'>;
+const rowErrors = (reason: ImportReason) => JSON.stringify([{ column: null, reason }]);
+
 export interface Closing {
   /** 收尾前把本批剩余的 pending 行统一记成这条行级错误（同一事务，且只有仍持有本次领取的执行者能记）。 */
-  readonly pending?: { readonly column: null; readonly reason: 'SUBMITTER_FORBIDDEN' | 'SYSTEM_ERROR' };
+  readonly pending?: { readonly column: null; readonly reason: PendingReason };
   /** 终态 failed 的原因（写 last_error）；缺省置 completed。 */
   readonly failed?: string;
 }
@@ -124,7 +128,7 @@ async function runUnit(
     });
   } catch (error) {
     if (!(error instanceof AppError) || error.status >= 500) throw error;
-    const errors = JSON.stringify([{ column: null, reason: error.code }]);
+    const errors = rowErrors(importReason(error.code));
     return withTenant(db, tenantId, async (tx) => {
       if (!(await owned(tx, tenantId, batch))) return false;
       await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb WHERE ${where}`);
@@ -138,7 +142,7 @@ async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, 
   await withTenant(db, tenantId, async (tx) => {
     if (closing.pending) {
       if (!(await owned(tx, tenantId, batch))) return;
-      const errors = JSON.stringify([closing.pending]);
+      const errors = rowErrors(closing.pending.reason);
       await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb
         WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid AND status='pending'`);
     }
@@ -146,10 +150,12 @@ async function finishBatch(db: Db, tenantId: string, batch: ClaimedImportBatch, 
       created_count=c.created, error_row_count=c.error_rows, error_count=c.errors, skipped_count=c.skipped,
       overwritten_count=c.overwritten, finished_at=now(), expires_at=now() + ${RETAIN}, lease_until=NULL,
       last_error=${closing.failed ?? null}, revision=revision+1
-      FROM (SELECT count(*) FILTER (WHERE status IN ('succeeded','succeeded_with_warning')) AS created,
+      FROM (SELECT count(*) FILTER (WHERE status IN ('succeeded','succeeded_with_warning')
+            AND decision IS DISTINCT FROM 'overwrite') AS created,
           count(*) FILTER (WHERE status IN ('failed','succeeded_with_warning')) AS error_rows,
           COALESCE(sum(jsonb_array_length(errors)), 0) AS errors, count(*) FILTER (WHERE status='skipped') AS skipped,
-          count(*) FILTER (WHERE status='overwritten') AS overwritten
+          count(*) FILTER (WHERE status='overwritten' OR (decision='overwrite'
+            AND status IN ('succeeded','succeeded_with_warning','already_done'))) AS overwritten
         FROM import_row_results WHERE tenant_id=${tenantId} AND batch_id=${batch.id}::uuid) c
       WHERE ${own(tenantId, batch)}`);
   });

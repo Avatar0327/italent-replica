@@ -58,7 +58,7 @@ async function fixture() {
   const noDetails = new Set<ImportObject>();
   const authorities = new ImportAuthorities();
   const viewer: Parameters<typeof projectImportResults>[1] = { ...ctx, authorities, authorize: () => false };
-  const outOfScope = new Set([hidden]);
+  const outOfScope = new Set<string>([hidden]);
   const readOnly = new Set<string>();
   const add = (object: ImportObject) =>
     authorities.register(object, async (_tx, reader, purpose): Promise<Authority> => {
