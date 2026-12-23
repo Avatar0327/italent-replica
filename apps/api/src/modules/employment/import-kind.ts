@@ -1,4 +1,12 @@
 import type { Tx } from '@italent/db';
+import type { Authorizer } from '../../authorization.js';
+import type { TenantContext } from '../../tenant-context.js';
+
+export interface ImportReader extends TenantContext {
+  authorize: Authorizer;
+  clock: () => Date;
+  kinds: ImportKindRegistry;
+}
 
 export type ImportKind = 'exit' | 'onboard' | 'assignment' | 'tenant';
 
@@ -17,6 +25,7 @@ export interface ImportKindHandler {
   precheckUnit(context: ImportContext, unit: unknown): Promise<void>;
   writeUnit(context: ImportContext, unit: unknown): Promise<void>;
   authorize(context: ImportContext): Promise<boolean>;
+  canReadTenantResults?(tx: Tx, viewer: ImportReader): Promise<boolean>;
   reasonText(reason: string): string;
   purge(tx: Tx, tenantId: string, batchIds: readonly string[]): Promise<void>;
 }
