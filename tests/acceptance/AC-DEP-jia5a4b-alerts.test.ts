@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { createTenant, type Db, eq, jobFailureCounts, setTenantStatus, withTenant } from '@italent/db';
+import { createTenant, type Db, eq, jobFailureCounts, setTenantStatus, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
 import { createJobFailureMonitor } from '../../apps/api/src/job-failure-alert.js';
 import { startAuditRetentionScheduler } from '../../apps/api/src/audit/retention.js';
@@ -14,6 +14,8 @@ import {
   runCredentialMaintenance,
   startCredentialMaintenanceScheduler,
 } from '../../apps/api/src/modules/survey360/credential-maintenance.js';
+import { sceneB } from './AC-360-B-support.js';
+import { portalCredentials, resetCredentialConfig, rowsOf } from './AC-360-F076-support.js';
 
 const testDb = useTestDb();
 const db = () => testDb().db;
@@ -273,4 +275,174 @@ it('AC-DEP-jia5a4b 凭据版本预检失败归平台，不清租户，监控故�
   expect(monitor.failure).toHaveBeenCalledTimes(1);
   expect(onError.mock.calls).toEqual([[error], [error]]);
   expect(await count(credential, id)).toBe(1);
+});
+
+it('AC-DEP-jia5a4b P2-1 前一批已结算，后一整批无进展时不清零', async () => {
+  const job = 'qualification_sync';
+  const { id } = await tenant();
+  await seed(job, id);
+  await seed(job, id);
+  const row = { id: randomUUID(), employeeId: randomUUID(), recordId: randomUUID(), attempts: 0 };
+  let page = 0;
+  let settled = 0;
+  const source = intercept((query, current) => {
+    if (current !== id) return;
+    if (query.includes('JOIN employment_outbox') && query.includes(job)) {
+      page++;
+      return page <= 2 ? Array(100).fill(row) : [];
+    }
+    if (query.includes('FROM employment_employees') && query.includes('FOR NO KEY UPDATE'))
+      return [{ id: row.employeeId }];
+    if (query.includes('FOR UPDATE SKIP LOCKED')) return page === 1 ? [row] : [];
+    if (query.includes('UPDATE ev_sync_queue SET state=')) settled++;
+  });
+  await startQualificationSyncScheduler(source).stop();
+  expect([page, settled]).toEqual([2, 100]);
+  expect(await count(job, id)).toBe(2);
+});
+
+it.each([false, true])('AC-DEP-jia5a4b P2-3 首租户复位受阻时下一租户已跑完，末租户抛错=%s', async (abort) => {
+  const a = (await tenant()).id;
+  const b = (await tenant()).id;
+  const c = (await tenant()).id;
+  for (const id of [a, b]) await seed(sequence, id);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let signal!: (completed: boolean) => void;
+  const observed = new Promise<boolean>((resolve) => (signal = resolve));
+  // 只拦首笔清零的连接获取。若旧实现等到监控自身期限才继续，先收到 false。
+  const blocked = createJobFailureMonitor(
+    new Proxy(db(), {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key, target);
+        return async (...args: Parameters<Db['transaction']>) => {
+          await gate;
+          return target.transaction(...args);
+        };
+      },
+    }),
+  );
+  const real = createJobFailureMonitor(db());
+  const resets: (string | null)[] = [];
+  const source = intercept((query) => {
+    if (query.includes('SELECT id FROM tenants')) return [{ id: a }, { id: b }, { id: c }];
+    // 逐租户串行遍历，开始 C 的查询证明 B 的业务已返回。
+    if (query.includes('SELECT timezone FROM tenants') && query.includes(c)) {
+      signal(true);
+      if (abort) throw fault();
+    }
+    return undefined;
+  });
+  const stopped = startSequenceSyncScheduler(source, undefined, {
+    ...real,
+    async success(job, id) {
+      resets.push(id);
+      if (id !== a) return real.success(job, id);
+      await blocked.success(job, id);
+      signal(false);
+    },
+  }).stop();
+  try {
+    expect(await observed).toBe(true);
+    expect(resets).toEqual([a]);
+    expect(await count(sequence, a)).toBe(1);
+  } finally {
+    release();
+    await stopped;
+  }
+  expect(resets).toEqual(abort ? [a, b] : [a, b, c, null]);
+  for (const id of [a, b]) expect(await count(sequence, id)).toBe(0);
+  if (abort) expect(await count(sequence, c)).toBe(1);
+});
+
+it('AC-DEP-jia5a4b P2-2 写回 lost 后即使链接已消失也不清零', async () => {
+  const { id } = await tenant();
+  await seed(credential, id);
+  await seed(credential, id);
+  let picks = 0;
+  const source = intercept((query, current) => {
+    if (current !== id || !query.includes('SELECT id, activity_id FROM survey360_links')) return;
+    return ++picks === 1 ? [{ id: randomUUID(), activity_id: randomUUID() }] : [];
+  });
+  await startCredentialMaintenanceScheduler(source).stop();
+  expect(picks).toBe(2);
+  expect(await count(credential, id)).toBe(2);
+  await startCredentialMaintenanceScheduler(db()).stop();
+  expect(await count(credential, id)).toBe(0);
+});
+
+describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-DEP-jia5a4b P2-2 PG16 跨实例凭据维护', () => {
+  afterEach(() => resetCredentialConfig());
+  const run = (at: Date) => startCredentialMaintenanceScheduler(db(), { clock: () => at }).stop();
+
+  it.each(['锁住', '认领'])('另一实例%s唯一待签发行，保留原计数，释放后才清零', async (mode) => {
+    portalCredentials(true, { kdf: { N: 1024, r: 8, p: 1 } });
+    const { w } = await sceneB(db(), mode === '锁住' ? 'j5lock' : 'j5claim');
+    const id = w.tenantId;
+    const at = new Date();
+    const link = await withTenant(db(), id, async (tx) => {
+      const [pending] = rowsOf<{ id: string }>(
+        await tx.execute(sql`SELECT id FROM survey360_links WHERE credential_state='pending' LIMIT 1`),
+      );
+      await tx.execute(sql`UPDATE survey360_links SET revoked=true WHERE id<>${pending!.id}::uuid`);
+      return pending!.id;
+    });
+    const state = () =>
+      withTenant(
+        db(),
+        id,
+        async (tx) =>
+          rowsOf<{ state: string }>(
+            await tx.execute(sql`SELECT credential_state AS state FROM survey360_links WHERE id=${link}::uuid`),
+          )[0]!.state,
+      );
+    await seed(credential, id);
+    await seed(credential, id);
+    if (mode === '锁住') {
+      // 取得行锁后再启动另一连接的调度，等它跑完才提交释放。
+      await withTenant(db(), id, async (tx) => {
+        await tx.execute(sql`SELECT id FROM survey360_links WHERE id=${link}::uuid FOR UPDATE`);
+        await run(at);
+      });
+    } else {
+      await withTenant(db(), id, (tx) =>
+        tx.execute(sql`UPDATE survey360_links
+        SET credential_claimed_at=${at.toISOString()}::timestamptz WHERE id=${link}::uuid`),
+      );
+      await run(at);
+    }
+    expect(await state()).toBe('pending');
+    expect(await count(credential, id)).toBe(2);
+    await run(new Date(at.getTime() + 6 * 60_000));
+    expect(await state()).toBe('issued');
+    expect(await count(credential, id)).toBe(0);
+  });
+
+  it('到期锁定行被另一事务锁住，释放后清理完成才清零', async () => {
+    const { id } = await tenant();
+    const at = new Date();
+    await withTenant(db(), id, (tx) =>
+      tx.execute(sql`INSERT INTO survey360_login_throttle
+      (tenant_id, scope, key_hash, window_started_at, updated_at, locked_until)
+      VALUES (${id}, 'pair', ${randomUUID()}, now(), now(), ${at.toISOString()}::timestamptz)`),
+    );
+    await seed(credential, id);
+    await seed(credential, id);
+    const locked = () =>
+      withTenant(
+        db(),
+        id,
+        async (tx) =>
+          rowsOf(await tx.execute(sql`SELECT 1 FROM survey360_login_throttle WHERE locked_until IS NOT NULL`)).length,
+      );
+    await withTenant(db(), id, async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM survey360_login_throttle FOR UPDATE`);
+      await run(at);
+    });
+    expect(await locked()).toBe(1);
+    expect(await count(credential, id)).toBe(2);
+    await run(at);
+    expect(await locked()).toBe(0);
+    expect(await count(credential, id)).toBe(0);
+  });
 });
