@@ -44,11 +44,12 @@ export async function withTenant<T>(
 /**
  * 平台路径：开租户、读用户与租户状态、维护系统预置。显式清空 app.tenant_id，
  * 且 app_platform 对租户数据表无任何权限——平台方要写租户数据时，必须显式走 withTenant。
+ * config 同 withTenant（B-01 会话资料用 repeatable read 只读快照）。
  */
-export async function withPlatform<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
+export async function withPlatform<T>(db: Db, fn: (tx: Tx) => Promise<T>, config?: TenantTxConfig): Promise<T> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
     await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
     return fn(tx);
-  });
+  }, config);
 }

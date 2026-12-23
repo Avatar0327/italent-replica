@@ -59,6 +59,8 @@ export function observedIdentity(key: string, route: ObservedRoute): Identity {
   if (key === 'GET /ops/metrics/db') return 'public';
   // B-01：登录入口未认证即可访问，探测请求体不合格时返回 400，不是租户成员接口
   if (key === 'POST /api/auth/login') return 'public';
+  // B-01 S1c-1a：登出与会话资料只认会话 Cookie，在处理函数内准入，不经租户 / 运营中间件
+  if (key === 'POST /api/auth/logout' || key === 'GET /api/auth/session') return 'public';
   if (route.edge.anonymous.status !== 401) return 'public';
   if (key.includes(' /api/platform/')) return 'platform';
   return 'tenant';
