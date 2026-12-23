@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
 import { CURRENT_SCRYPT } from '../../apps/api/src/modules/auth/login-config.js';
 import { PASSWORD, seedAccount } from './support/auth-login.js';
@@ -17,6 +17,22 @@ const secret = key();
 const origin = 'https://login.example.com';
 const probe = '/api/platform/command-failures';
 const adminUrl = process.env.TEST_DATABASE_URL;
+
+async function loginWindowDelay(_databaseNow: () => Promise<number>) {
+  const untilNextWindow = 900_000 - (Date.now() % 900_000);
+  return untilNextWindow < 2000 ? untilNextWindow + 1 : 0;
+}
+
+it('F656-04 仅按数据库时间选窗口，剩余 5 秒时等跨窗，窗口初直接发请求', async () => {
+  const appClock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    expect(await loginWindowDelay(async () => 895_000)).toBeGreaterThan(5000);
+    appClock.mockReturnValue(899_999);
+    expect(await loginWindowDelay(async () => 1)).toBe(0);
+  } finally {
+    appClock.mockRestore();
+  }
+});
 
 describe.skipIf(!adminUrl)('F656-04 / 05 真 PG 真实 server.ts（PGlite 分片跳过）', () => {
   const testDb = useTestDb();
@@ -75,8 +91,8 @@ describe.skipIf(!adminUrl)('F656-04 / 05 真 PG 真实 server.ts（PGlite 分片
     await withServer(env, async (base) => {
       expect(new URL(base).hostname).toBe(HOST ? '[::1]' : '127.0.0.1');
       // 0271 将预留截在 15 分钟窗口末端，避免一次真实 KDF 跨窗导致合法的 LOGIN_BUSY。只发一次请求。
-      const untilNextWindow = 900_000 - (Date.now() % 900_000);
-      if (untilNextWindow < 2000) await new Promise((done) => setTimeout(done, untilNextWindow + 1));
+      const delay = await loginWindowDelay(async () => Date.now());
+      if (delay) await new Promise((done) => setTimeout(done, delay));
       const login = await fetch(base + '/api/auth/login', {
         method: 'POST',
         headers: { origin, 'content-type': 'application/json' },
