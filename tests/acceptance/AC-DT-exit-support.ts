@@ -121,11 +121,13 @@ export async function dutyExitWorld(db: Db, label: string, today = TODAY) {
 export type DutyExitWorld = Awaited<ReturnType<typeof dutyExitWorld>>;
 
 /**
- * 固定“下属先于经理”的锁序场景：UUID 是随机生成的，所以先换世界直到经理的 UUID 落在上半区，再逐个造下属直到有一个更小的
- * （经理在上半区时每次命中概率 ≥ 1/2，30 次内未命中的概率约 1e-9，不会随机红）。
+ * 固定“下属先于经理”的锁序场景：员工 UUID 由服务端随机生成（employees.ts randomUUID，无注入口），所以先换世界直到经理的
+ * UUID 落在上半区，再逐个造下属直到有一个更小的。失败概率 = 外层全部世界都落在下半区或内层都未命中：
+ * 每个世界失败概率约 1/2（经理在下半区）+ 2^-30（内层），外层 WORLD_ATTEMPTS 个世界合计约 2^-WORLD_ATTEMPTS（32 → 约 2.3e-10）。
  */
+const WORLD_ATTEMPTS = 32;
 export async function smallerSubordinateWorld(make: (label: string) => Promise<DutyExitWorld>, label: string) {
-  for (let attempt = 0; attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < WORLD_ATTEMPTS; attempt++) {
     const x = await make(`${label}-${attempt}`);
     if (x.employee.id.toLowerCase() < '80000000') continue;
     for (let index = 0; index < 30; index++) {

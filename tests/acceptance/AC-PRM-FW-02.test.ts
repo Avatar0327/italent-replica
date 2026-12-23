@@ -90,6 +90,14 @@ describe('AC-PRM-FW-02 现状必测基准（独立于声明）', () => {
         }
         continue;
       }
+      if (key === 'POST /api/auth/logout' || key === 'GET /api/auth/session') {
+        // B-01 S1c-1a：只认会话 Cookie，探测不带 Cookie；登出一律 204，会话资料一律 401，不读任何租户数据
+        const expected = key.startsWith('POST') ? { status: 204 } : { status: 401, code: 'UNAUTHENTICATED' };
+        for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {
+          expect(edge, key).toEqual(expected);
+        }
+        continue;
+      }
       if (key === 'GET /ops/metrics/db') {
         // 甲-5c：只认运维令牌，不经成员 / 运营中间件；探测不带令牌，三种身份都是 401
         for (const edge of [entry.edge.anonymous, entry.edge.nonMember, entry.edge.member]) {

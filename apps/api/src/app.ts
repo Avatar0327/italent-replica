@@ -56,6 +56,7 @@ import { ROOT_POLICIES, tenantPolicyTable } from './app-policy.js';
 import { type OpsMetricsConfig, opsDbMetricsHandler } from './ops/metrics.js';
 import { policed, type PolicyTable, useMiddleware, verifyRouteDeclarations } from './route-policy/index.js';
 import { type AuthDeps, loginHandler } from './modules/auth/routes.js';
+import { logoutHandler, sessionHandler } from './modules/auth/session-routes.js';
 import { registerTalentRoutes } from './modules/talent/routes.js';
 import { MODEL_IMAGE_BODY_LIMIT } from './modules/talent/model-image-format.js';
 import { registerIdpRoutes } from './modules/idp/routes.js';
@@ -226,6 +227,8 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
   root.get('/ops/metrics/db', opsDbMetricsHandler(deps.db, deps.opsMetrics));
 
   root.post('/api/auth/login', loginHandler(deps.db, deps.auth));
+  root.post('/api/auth/logout', logoutHandler(deps.db, deps.auth));
+  root.get('/api/auth/session', sessionHandler(deps.db, deps.auth));
   if (deps.db) {
     root.route('/', createTenantRouter(deps.db, deps, formulaIdBinding));
     // 平台运营层（R1-T17）：只认平台运营身份，与租户上下文和租户内权限互不相通

@@ -23,6 +23,15 @@ const AUTH_LOGIN: Evidence[] = [
   { role: 'impl', unit: `${AUTH}/login.ts#verifyTiers`, anchor: 'verified ||= real && ok;' },
 ];
 
+// B-01 S1c-1a：登出只撤销持有令牌的有效会话；会话资料先在同一快照做会话准入，再读本人资料
+const AUTH_LOGOUT: Evidence[] = [
+  { role: 'call', unit: `${AUTH}/session-routes.ts#logoutHandler`, anchor: 'SELECT auth_logout(decode(' },
+];
+const AUTH_SESSION: Evidence[] = [
+  { role: 'call', unit: `${AUTH}/session-routes.ts#profileIn`, anchor: 'await admitPlatformIn(tx, ref, now);' },
+  { role: 'impl', unit: `${AUTH}/session-resolver.ts#admitPlatformIn`, anchor: 'FROM auth_admit_platform(' },
+];
+
 export const ROOT: RequiredTable = {
   'GET /healthz': [],
   'GET /readyz': [],
@@ -36,6 +45,11 @@ export const ROOT: RequiredTable = {
   ],
   // B-01 S1b-2：未认证入口，凭据在处理函数内校验；无对象 / 按钮 / 范围判定
   'POST /api/auth/login': [{ perm: 'guard:auth.login', note: '凭据校验 + 限频锁定；失败一律同形 401', at: AUTH_LOGIN }],
+  // B-01 S1c-1a：会话 Cookie 在处理函数内准入；无对象 / 按钮 / 范围判定
+  'POST /api/auth/logout': [
+    { perm: 'guard:auth.session', note: '只撤销令牌对应的有效会话；一律 204', at: AUTH_LOGOUT },
+  ],
+  'GET /api/auth/session': [{ perm: 'guard:auth.session', note: '会话无效 401；只回本人资料', at: AUTH_SESSION }],
   'POST /api/platform/users': [],
   'POST /api/platform/tenants': [],
   'GET /api/platform/command-failures': [],
