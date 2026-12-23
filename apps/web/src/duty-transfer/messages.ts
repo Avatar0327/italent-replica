@@ -2,6 +2,10 @@
 export const m = {
   title: '职责转交',
   designate: '指定被转交人',
+  departed: '检查离职退休人员',
+  supplement: '补转交',
+  kinds: { leave: '离职', retirement: '退休' },
+  count: (n: number) => `职责数：${n}`,
   set: '设置接收人',
   all: '选择所有职责的接收人',
   apply: '一键更新',

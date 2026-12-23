@@ -1,5 +1,5 @@
 import { DUTY_TRANSFER_SET_RECEIVER_BUTTON, dutyConfirmMessage } from '@italent/domain';
-import { Alert, Button, Form, Modal, Radio, Space, message } from 'antd';
+import { Alert, Button, Form, Modal, Pagination, Radio, Space, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { DutyReceivers, forbidden, useDuties } from '../exit/Duties.js';
 import { newCommand, rejectionMessage } from '../foundation/client.js';
@@ -15,9 +15,12 @@ import { canButton, fieldAccess, type ObjectPermission } from '../foundation/per
 import { PersonSelect, TenantDatePicker, type Choice } from '../foundation/selectors.js';
 import { useApiClient } from '../foundation/Session.js';
 import { useNames } from '../idp/useNames.js';
+import { useRead } from '../part-time/useRead.js';
 import { m } from './messages.js';
 
 const base = '/api/tenant/duty-transfers';
+const pageSize = 20;
+type Departed = { employeeId: string; name: string; kind: keyof typeof m.kinds; date: string; dutyCount: number };
 type Duties = ReturnType<typeof useDuties>;
 type Rows = NonNullable<Duties['rows']>;
 type Actions = { deny(): void; refresh(): void };
@@ -30,17 +33,23 @@ export function Designate({ deny, refresh }: Actions) {
   const [feedback, holder] = message.useMessage();
   const [person, choose] = useState<Choice>();
   const [open, edit] = useState(false);
+  const [page, turn] = useState(0);
+  const list = useRead<{ items: Departed[]; total: number }>(
+    page ? `${base}/departed?page=${page}&pageSize=${pageSize}` : null,
+  );
   const duties = useDuties(person?.value);
   useEffect(() => {
-    if (forbidden(duties.error)) deny();
-  }, [duties.error, deny]);
-  const select = (next: Choice | undefined) => {
+    if (forbidden(list.error) || forbidden(duties.error)) deny();
+  }, [list.error, duties.error, deny]);
+  const select = (next: Choice | undefined, show = false) => {
     choose(next);
-    edit(false);
+    edit(show);
+    turn(0);
   };
   const done = () => {
     void feedback.success(m.success);
     choose((active) => (active?.value === person?.value ? undefined : active));
+    turn(0);
     refresh();
   };
   const rows = duties.rows;
@@ -53,7 +62,29 @@ export function Designate({ deny, refresh }: Actions) {
         <Button disabled={!rows} onClick={() => edit(true)}>
           {m.set}
         </Button>
+        <Button onClick={() => turn(page ? 0 : 1)}>{m.departed}</Button>
       </Space>
+      {list.loading && ui.loading}
+      {list.data?.total === 0 && ui.empty}
+      {!!list.error && <PageState kind="error" error={list.error} />}
+      {list.data?.items.map(({ employeeId: value, name: label, kind, date, dutyCount }) => (
+        <p key={value}>
+          {label} · {date} {m.kinds[kind]} · {m.count(dutyCount)}
+          <Button type="link" onClick={() => select({ value, label }, true)}>
+            {m.supplement}
+          </Button>
+        </p>
+      ))}
+      {list.data && (
+        <Pagination
+          current={page}
+          pageSize={pageSize}
+          showSizeChanger={false}
+          hideOnSinglePage
+          total={list.data.total}
+          onChange={turn}
+        />
+      )}
       {!!duties.error && <PageState kind="error" error={duties.error} retry={duties.refresh} />}
       {person && !rows && !duties.error ? ui.loading : null}
       {rows?.length === 0 && m.empty}
@@ -72,12 +103,16 @@ function snapshot(id: string, rows: Rows) {
   return { id, revision: 0, values: { rows, ...receivers, transferDate } };
 }
 
-function payload(rows: Rows, values: Values, recovered: boolean) {
+function payload(rows: Rows, values: Values) {
   const transferDate = values.transferDate;
+  const originalPlans = values.originalPlans as Values;
   // DT-R2 的日期作用于整批，重提时不能把未改的异日计划一起改期。
   const included = rows.filter(
     ({ key, pending }) =>
-      !recovered || !pending || pending.transferDate === transferDate || !sameValue(values[key], pending.receiverId),
+      !pending ||
+      sameValue(originalPlans[key], pending) ||
+      pending.transferDate === transferDate ||
+      !sameValue(values[key], pending.receiverId),
   );
   const items = included.map((r) => {
     const receiverId = values[r.key] ?? null;
@@ -118,8 +153,12 @@ function useDutyDraft({ id, rows, duties }: EditorProps) {
   const { form, run } = useConflictCommand(resource, current);
   const { state } = form;
   const [opening] = useState(state);
+  // F-762：按职责键保留改期前的计划。核对 409 会推进内核基线，切走重开仍须识别他人新增或改过的计划。
+  const [latest] = useState(() => ({
+    ...current.values,
+    originalPlans: opening?.values.originalPlans ?? Object.fromEntries(rows.map((r) => [r.key, r.pending])),
+  }));
   const [editable, set] = useState<Values>(() => {
-    const latest = current.values;
     if (!opening) return latest;
     const { values, editedFields: edited } = opening;
     return refillDraft({ values, edited, latest, submittable: Object.keys(latest) });
@@ -135,20 +174,17 @@ function useDutyDraft({ id, rows, duties }: EditorProps) {
     if (applied || !state || state.reading || state.command !== opening?.command) return;
     if (conflict || state.status === 'unknown') {
       apply(true);
-      void form.reread(async () => current);
+      void form.reread(async () => ({ ...current, values: latest }));
     }
   }, [state, applied, newConflict]);
   const ready = !conflict || (applied && !newConflict);
-  // 计划没变的业务拒绝仍允许保留用户只改日期的操作。
-  const recovered =
-    !!opening && (opening.status === 'conflict' || !!opening.latest || !sameValue(opening.baseline.rows, rows));
   const reload = async () => duties.refresh();
-  return { api, path, form: { ...form, reload }, run, draft, set, ready, recovered };
+  return { api, path, form: { ...form, reload }, run, draft, set, ready };
 }
 
 function useTransfer(props: EditorProps) {
   const { id, deny, refresh } = props;
-  const { api, path, form, run, draft, set, ready, recovered } = useDutyDraft(props);
+  const { api, path, form, run, draft, set, ready } = useDutyDraft(props);
   const [preview, show] = useState<Check & { body: ReturnType<typeof payload> }>();
   const [checking, wait] = useState(false);
   const [error, report] = useState<string>();
@@ -159,7 +195,7 @@ function useTransfer(props: EditorProps) {
   const rows = draft.rows as Rows;
   const titles = rows.map((r) => [r.key, r.description]);
   const labels = { ...Object.fromEntries(titles), transferDate: m.columns.transferDate };
-  const body = payload(rows, draft, recovered);
+  const body = payload(rows, draft);
   async function check() {
     wait(true);
     report(undefined);
