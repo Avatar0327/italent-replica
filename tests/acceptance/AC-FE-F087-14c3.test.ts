@@ -209,6 +209,58 @@ it('AC-FE-F087-14c3 检查离职退休人员，由行进入补转交，带清空
   expect(posts[1]!.body).toEqual({ timing: 'immediate', items: [{ ...sub, receiverId: b, revision: 9 }] });
 });
 
+it('AC-FE-F087-14c3 名单从 21 人缩至 20 人，第 2 页越界后只重读一次第 1 页', async () => {
+  const first = base + '/departed?page=1&pageSize=20';
+  const second = base + '/departed?page=2&pageSize=20';
+  const requests = () => reads.filter((url) => url.startsWith(base + '/departed'));
+  await render();
+  await click('检查离职退休人员');
+  expect(text()).toContain('合成离职19');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = respond(url, init);
+    if (url === second) {
+      await gate;
+      return Response.json({ total: 20, items: [] });
+    }
+    if (url !== first) return response;
+    const page = (await response.json()) as { items: { name: string }[] };
+    page.items[0]!.name = '合成剩余人员';
+    return Response.json({ total: 20, items: page.items });
+  });
+  await act(async () => document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click());
+  expect(text()).toContain('正在加载…');
+  expect(requests()).toEqual([first, second]);
+  await act(async () => release());
+  expect(requests()).toEqual([first, second, first]);
+  expect(text()).toContain('合成剩余人员');
+  expect(buttons('补转交')).toHaveLength(20);
+});
+
+it('AC-FE-F087-14c3 行内进入仍持有的职责，可选未来日期并按普通转交提交', async () => {
+  items = [duties()[1]!];
+  await render();
+  await click('检查离职退休人员');
+  await act(async () => document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click());
+  await click('补转交');
+  expect(reads).toContain(path + '/duties');
+  await chooseRow(0, '合成乙');
+  const scheduled = Array.from(document.querySelectorAll('label')).find((el) => el.textContent === '指定日期');
+  expect(scheduled?.querySelector('input')?.disabled).toBe(false);
+  await act(async () => scheduled!.querySelector('input')!.click());
+  await click('填日期');
+  await click('确定');
+  await confirm();
+  const expected = { timing: 'scheduled', transferDate: dates.later, items: [{ ...sub, receiverId: b }] };
+  expect(posts.map(({ url, body }) => ({ url, body }))).toEqual([
+    { url: path + '/check', body: expected },
+    { url: path, body: expected },
+  ]);
+});
+
 it('AC-FE-F087-14c3 /departed 403 清空已显示职责、人员、记录和确认内容', async () => {
   await open();
   expect(text()).toContain('合成旧记录');
