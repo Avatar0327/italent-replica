@@ -169,7 +169,7 @@ export function dockerfileProblems(text: string, ignoreText: string, allowedKeys
   }
 
   const finalText = final.map((inst) => `${inst.cmd} ${inst.args}`).join('\n');
-  if (!/^(CMD|ENTRYPOINT)\s.*dist\/server\.js/m.test(finalText)) problems.push('入口不是 dist/server.js');
+  if (!/^(CMD|ENTRYPOINT)\s.*\/start\.sh/m.test(finalText)) problems.push('入口不是 start.sh');
   if (!/^HEALTHCHECK\s[\s\S]*\/healthz/m.test(finalText)) problems.push('没有 /healthz 存活探针');
   return problems;
 }
@@ -239,8 +239,7 @@ export function unitProblems(text: string, allowedKeys: ReadonlySet<string>): st
     if (!allowedKeys.has(key)) problems.push(`Environment 的键 ${key} 不在 .env.example`);
     if (SECRET_NAME.test(key)) problems.push(`Environment 写了机密键 ${key}`);
   }
-  if (!/apps\/api\/dist\/server\.js/.test(lastOf(service, 'ExecStart') ?? ''))
-    problems.push('ExecStart 不是 dist/server.js');
+  if (!/apps\/api\/start\.sh/.test(lastOf(service, 'ExecStart') ?? '')) problems.push('ExecStart 不是 start.sh');
   if (!listOf(service, 'IPAddressDeny').some((v) => v.split(/\s+/).includes('any')))
     problems.push('IPAddressDeny=any 未生效');
   if (!listOf(service, 'IPAddressAllow').some((v) => v.split(/\s+/).includes('localhost')))

@@ -323,7 +323,7 @@ describe('AC-DEP-jia3b-01 / API 的 Dockerfile', () => {
 
     it('终态丢了存活探针或入口', () => {
       expect(flagged(check(mutate(docker, '/healthz', '/health')), '探针')).toBe(true);
-      expect(flagged(check(mutate(docker, 'dist/server.js', 'dist/other.js')), '入口')).toBe(true);
+      expect(flagged(check(mutate(docker, 'CMD ["sh", "./start.sh"]', 'CMD ["sh", "./other.sh"]')), '入口')).toBe(true);
     });
   });
 
