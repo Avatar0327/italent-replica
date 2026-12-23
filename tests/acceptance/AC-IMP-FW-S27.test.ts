@@ -292,7 +292,7 @@ it('S-27 表 3 已写入只看行目标，格式类原样；先分页后投影�
   const w = await fixture();
   const written = { status: 'succeeded', gateClass: 'transfer', ...old };
   w.limited.add('transfer_request');
-  const rows = [written, { status: 'overwritten', ...old }, { errors: plain.slice(0, 6).map(error) }];
+  const rows: Fact[] = [written, { status: 'overwritten', ...old }, { errors: plain.slice(0, 6).map(error) }];
   const check = (page: unknown) => expect(page).toEqual([expect.objectContaining({ ...old, status: 'succeeded' })]);
   for (const object of ['organization', 'employee', 'transfer', 'positions'] as const) {
     await w.load([{ ...written, targetId: hidden }, ...rows]);
