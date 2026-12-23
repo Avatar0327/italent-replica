@@ -18,9 +18,9 @@ const origin = 'https://login.example.com';
 const probe = '/api/platform/command-failures';
 const adminUrl = process.env.TEST_DATABASE_URL;
 
-async function loginWindowDelay(_databaseNow: () => Promise<number>) {
-  const untilNextWindow = 900_000 - (Date.now() % 900_000);
-  return untilNextWindow < 2000 ? untilNextWindow + 1 : 0;
+async function loginWindowDelay(databaseNow: () => Promise<number>) {
+  const untilNextWindow = 900_000 - ((await databaseNow()) % 900_000);
+  return untilNextWindow < 10_000 ? untilNextWindow + 1 : 0;
 }
 
 it('F656-04 仅按数据库时间选窗口，剩余 5 秒时等跨窗，窗口初直接发请求', async () => {
@@ -91,7 +91,10 @@ describe.skipIf(!adminUrl)('F656-04 / 05 真 PG 真实 server.ts（PGlite 分片
     await withServer(env, async (base) => {
       expect(new URL(base).hostname).toBe(HOST ? '[::1]' : '127.0.0.1');
       // 0271 将预留截在 15 分钟窗口末端，避免一次真实 KDF 跨窗导致合法的 LOGIN_BUSY。只发一次请求。
-      const delay = await loginWindowDelay(async () => Date.now());
+      const delay = await loginWindowDelay(async () => {
+        const result = await testDb().db.execute(sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000) AS ms`);
+        return Number(rowsOf<{ ms: string }>(result)[0]!.ms);
+      });
       if (delay) await new Promise((done) => setTimeout(done, delay));
       const login = await fetch(base + '/api/auth/login', {
         method: 'POST',

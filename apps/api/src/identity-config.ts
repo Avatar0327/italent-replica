@@ -33,5 +33,6 @@ export function checkIdentityConfig(env: NodeJS.ProcessEnv) {
     if (local && !LOCAL_HOSTS.has(hostname)) errors.push('DEV_IDENTITY_LOCAL 只允许回环 HOST');
   }
   if (errors.length) throw new Error('B-01 身份配置无效：' + errors.join('；'));
-  return { hostname, production, local };
+  // B-01 §9：代签时不能把 localhost 的监听范围交给系统解析。
+  return { hostname: local && hostname === 'localhost' ? '127.0.0.1' : hostname, production, local };
 }

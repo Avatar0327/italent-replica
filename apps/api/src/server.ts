@@ -51,6 +51,7 @@ const { hostname, production } = checkIdentityConfig(process.env);
 const credentialConfig = checkCredentialConfigAtStartup();
 // 设 DATABASE_URL 连真 PG；只有 NODE_ENV=development 且未设时才用本地 PGlite 并自动迁移（F-025，见 database.ts）
 const handle = await databaseFromEnv(process.env, { perProcessName: true });
+if (production && !handle) throw new Error('缺少 DATABASE_URL');
 const identity = identityResolverFromEnv(process.env, handle?.db);
 if (handle?.driver === 'pglite') {
   console.log(`开发环境未设 DATABASE_URL：使用本地 PGlite（${localPgliteDir()}），已执行迁移`);

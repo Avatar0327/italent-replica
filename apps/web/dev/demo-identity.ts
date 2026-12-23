@@ -118,6 +118,8 @@ export function demoIdentityPlugin(options: DemoIdentityOptions) {
       const host = config.server.host;
       if (typeof host !== 'string' || !['127.0.0.1', '::1', 'localhost'].includes(host))
         throw new Error('开发身份代理只能监听回环地址');
+      // B-01 §9：命令行也能覆盖 host，必须在 Vite 实际监听前固定回环地址。
+      if (host === 'localhost') config.server.host = '127.0.0.1';
       mode = config.mode;
     },
     configureServer(server: { middlewares: { use(path: string, handler: typeof servePersonas): void } }) {
