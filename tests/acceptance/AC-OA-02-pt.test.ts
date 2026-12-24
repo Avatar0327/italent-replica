@@ -1,4 +1,5 @@
 /** AC-OA-02（DEC-644 A-12）：在生效日叠加本单的主职调动和逐条兼职变化。 */
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { FORM_ID, TRANSFER_TYPE } from './AC-OA-11cb-support.js';
@@ -66,4 +67,16 @@ it('AC-OA-02 结束兼职但仍有主职时通过，再调出主职后拒绝', a
   const res = await w.call('POST', `${BASE}/${id}/transfer-items`, { ifMatch, body });
   expect(res.status, await res.clone().text()).toBe(201);
   await rejected(w, id);
+});
+
+it.each([1, 2])('AC-OA-02 跟随暂存来源的操作 %i 不改变负责人归属', async (operation) => {
+  const { w, id, employeeId } = await setup('b');
+  const staged = (await w.item(id, newOrg(w.a, { isStaged: true }))).items.at(-1)!.id;
+  const target = operation === 1 ? { departmentId: w.b } : { partTimeRecordId: await w.record(w.b) };
+  const row = await w.added(id, { employeeId, operation, ...target });
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE org_adjustment_part_time_items
+      SET generated_by_item_id=${staged} WHERE id=${row.id}`),
+  );
+  expect((await w.checked(id)).errors).toMatchObject(operation === 1 ? [{ section: 'org', reason: missing }] : []);
 });
