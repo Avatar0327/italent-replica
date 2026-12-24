@@ -3,6 +3,9 @@
  * 从资格同步抽出：员工锁 → 队列行锁 → 有效记录复核 → 业务保存点 → 队列回执，同一事务。
  * 按 consumer.kind 独立取批次；未登记 kind 不取数。处理器只写业务，不自行提交或更新队列。
  */
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { type JobMonitor } from './slot-monitor.js';
+import { drainQueue, monitoredSweep, type SweepMonitor } from './sweep-monitor.js';
 import { logErrorCode } from '../../errors.js';
 import { isUuid, sql, type Db, type Tx, withPlatform, withTenant } from '@italent/db';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
@@ -65,6 +68,7 @@ export async function runEmploymentOutboxConsumer(
   tenantId: string,
   consumer: EmploymentOutboxConsumer,
   options: OutboxRunOptions = {},
+  onFailure?: (error: unknown) => void,
 ): Promise<OutboxRunResult> {
   const limit = options.limit ?? BATCH;
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new RangeError('同步批量上限须为 1～500');
@@ -79,7 +83,7 @@ export async function runEmploymentOutboxConsumer(
   result.picked = queue.length;
   for (const item of queue) {
     const ctx: EmploymentContext = { ...base, now: clock(), commandId: `${consumer.commandPrefix}:${item.id}` };
-    const outcome = await consume(db, ctx, item, today, consumer);
+    const outcome = await consume(db, ctx, item, today, consumer, onFailure);
     if (outcome) result[outcome]++;
   }
   return result;
@@ -120,9 +124,11 @@ async function consume(
   item: Picked,
   today: string,
   consumer: EmploymentOutboxConsumer,
+  onFailure?: (error: unknown) => void,
 ): Promise<keyof OutboxRunResult | null> {
   const progress: { phase: CommandPhase; attempts: number } = { phase: 'execute', attempts: 0 };
   let failure: CommandFailure | undefined;
+  let cause: unknown;
   try {
     const counted = await withTenant(db, ctx.tenantId, async (tx) => {
       // 锁序：员工 → 队列行（与任职写入、删除、改期同一把员工锁，F-055 §10.2）
@@ -135,7 +141,8 @@ async function consume(
       );
       if (!row) return null; // 已被别的实例处理（或正被处理）
       progress.attempts = row.attempts;
-      const result = await attempt(tx, ctx, row, today, consumer, (classified) => {
+      const result = await attempt(tx, ctx, row, today, consumer, (classified, error) => {
+        cause = error;
         failure = classified;
       });
       // 业务上的活都干完了，下面只剩提交：此后中断属于“结果未知”（探针 afterSettle 在这里模拟提交前后连接中断）
@@ -145,9 +152,12 @@ async function consume(
     });
     await consumer.probe?.afterCommit?.();
     if (failure) await recordCommandFailure(db, ctx, ctx.commandId, failure);
+    if (counted === 'failed') onFailure?.(cause);
     return counted;
   } catch (error) {
-    return recover(db, ctx, item, error, progress, failure);
+    const outcome = await recover(db, ctx, item, error, progress, failure);
+    if (outcome === 'failed') onFailure?.(cause ?? error);
+    return outcome;
   }
 }
 
@@ -158,7 +168,7 @@ async function attempt(
   row: OutboxQueueRow,
   today: string,
   consumer: EmploymentOutboxConsumer,
-  onBusinessFailure: (failure: CommandFailure) => void,
+  onBusinessFailure: (failure: CommandFailure, error: unknown) => void,
 ): Promise<keyof OutboxRunResult | null> {
   try {
     const outcome = await tx.transaction((savepoint) => handle(savepoint, ctx, row, today, consumer));
@@ -167,7 +177,7 @@ async function attempt(
   } catch (error) {
     const classified = classifyCommandFailure(error, 'execute');
     if (classified.outcome !== 'business_failed') throw error;
-    onBusinessFailure(classified);
+    onBusinessFailure(classified, error);
     await markFailed(tx, ctx, row.id, classified.errorCode);
     return 'failed';
   }
@@ -273,11 +283,16 @@ async function markFailed(tx: Tx, ctx: EmploymentContext, id: string, errorCode:
 }
 
 /** 进程内调度：平台遍历租户，逐租户跑到本轮取空；多实例靠 SKIP LOCKED 与员工锁去重。 */
-export function startEmploymentOutboxConsumer(db: Db, consumer: EmploymentOutboxConsumer, intervalMs = 5000) {
+export function startEmploymentOutboxConsumer(
+  db: Db,
+  consumer: EmploymentOutboxConsumer,
+  intervalMs = 5000,
+  monitor: JobMonitor = createJobFailureMonitor(db),
+) {
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = sweep(db, consumer)
+    running = monitoredSweep(db, monitor, consumer.kind, (report) => sweep(db, consumer, report))
       .catch(logErrorCode)
       .finally(() => {
         running = null;
@@ -293,7 +308,7 @@ export function startEmploymentOutboxConsumer(db: Db, consumer: EmploymentOutbox
   };
 }
 
-async function sweep(db: Db, consumer: EmploymentOutboxConsumer): Promise<void> {
+async function sweep(db: Db, consumer: EmploymentOutboxConsumer, report: SweepMonitor): Promise<void> {
   let after: string | null = null;
   for (;;) {
     const tenants: { id: string }[] = await withPlatform(db, async (tx) =>
@@ -305,9 +320,9 @@ async function sweep(db: Db, consumer: EmploymentOutboxConsumer): Promise<void> 
     );
     for (const tenant of tenants) {
       if (!isUuid(tenant.id)) continue;
-      let result: OutboxRunResult;
-      do result = await runEmploymentOutboxConsumer(db, tenant.id, consumer);
-      while (result.picked >= BATCH && result.done + result.skipped + result.failed > 0);
+      await drainQueue(report, tenant.id, BATCH, (fail) =>
+        runEmploymentOutboxConsumer(db, tenant.id, consumer, {}, fail),
+      );
     }
     if (tenants.length < 100) return;
     after = tenants.at(-1)!.id;

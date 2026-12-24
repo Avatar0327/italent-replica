@@ -2,6 +2,9 @@
  * F-092 / DEC-416⑦：未来直接离职的到期处理，沿用 C1-4 的状态队列、员工锁与 F-055 生效日复核。
  * 退组、revision、审计与队列终态同一事务；失败记受控错误码与次数并退避，提交回执丢失先回查，避免重复写。
  */
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { type JobMonitor } from '../employment/slot-monitor.js';
+import { drainQueue, monitoredSweep, type SweepMonitor } from '../employment/sweep-monitor.js';
 import { logErrorCode } from '../../errors.js';
 import { sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { lockReviewGroupState, isDueReviewGroupLeave } from './review-group-state.js';
@@ -29,6 +32,7 @@ export async function runReviewGroupExits(
   db: Db,
   tenantId: string,
   options: { clock?: () => Date; limit?: number } = {},
+  onFailure?: (error: unknown) => void,
 ): Promise<ReviewGroupExitRun> {
   const limit = options.limit ?? BATCH;
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new RangeError('退组批量上限须为 1～500');
@@ -63,13 +67,19 @@ export async function runReviewGroupExits(
   );
   result.picked = ready.length;
   for (const item of ready) {
-    const outcome = await consume(db, { ...ctx, commandId: `review-group-exit:${item.id}` }, item, clock);
+    const outcome = await consume(db, { ...ctx, commandId: `review-group-exit:${item.id}` }, item, clock, onFailure);
     if (outcome) result[outcome]++;
   }
   return result;
 }
 
-async function consume(db: Db, ctx: EmploymentContext, item: Picked, clock: () => Date): Promise<Outcome | null> {
+async function consume(
+  db: Db,
+  ctx: EmploymentContext,
+  item: Picked,
+  clock: () => Date,
+  onFailure?: (error: unknown) => void,
+): Promise<Outcome | null> {
   const progress: { phase: CommandPhase; attempts: number | null } = { phase: 'execute', attempts: null };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
@@ -94,7 +104,9 @@ async function consume(db: Db, ctx: EmploymentContext, item: Picked, clock: () =
       return state;
     });
   } catch (error) {
-    return recover(db, ctx, item.id, error, progress);
+    const outcome = await recover(db, ctx, item.id, error, progress);
+    if (outcome === 'failed') onFailure?.(error);
+    return outcome;
   }
 }
 
@@ -156,11 +168,15 @@ async function markFailed(
 }
 
 /** 进程调度按租户遍历；不叠加同进程的未完成轮次，多实例由员工锁和队列终态去重。 */
-export function startReviewGroupExitScheduler(db: Db, intervalMs = 5000) {
+export function startReviewGroupExitScheduler(
+  db: Db,
+  intervalMs = 5000,
+  monitor: JobMonitor = createJobFailureMonitor(db),
+) {
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = sweep(db)
+    running = monitoredSweep(db, monitor, REVIEW_GROUP_EXIT_HANDLER, (report) => sweep(db, report))
       .catch(logErrorCode)
       .finally(() => {
         running = null;
@@ -176,7 +192,7 @@ export function startReviewGroupExitScheduler(db: Db, intervalMs = 5000) {
   };
 }
 
-async function sweep(db: Db): Promise<void> {
+async function sweep(db: Db, report: SweepMonitor): Promise<void> {
   let after: string | null = null;
   for (;;) {
     const tenants: { id: string }[] = await withPlatform(db, async (tx) =>
@@ -187,10 +203,7 @@ async function sweep(db: Db): Promise<void> {
       ),
     );
     for (const tenant of tenants) {
-      let result: ReviewGroupExitRun;
-      do {
-        result = await runReviewGroupExits(db, tenant.id);
-      } while (result.picked >= BATCH && result.done + result.skipped + result.failed > 0);
+      await drainQueue(report, tenant.id, BATCH, (fail) => runReviewGroupExits(db, tenant.id, {}, fail));
     }
     if (tenants.length < 100) return;
     after = tenants.at(-1)!.id;

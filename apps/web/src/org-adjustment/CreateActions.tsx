@@ -6,6 +6,7 @@ import type { FieldAccess } from '../foundation/permission-model.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
 import { orgObject } from '../org/page-model.js';
+import { useHeadFields } from './HeadFields.js';
 import { labels, text } from './messages.js';
 import {
   display,
@@ -70,7 +71,7 @@ export function refField(
 }
 
 // 同时受组织对象字段权的明细字段（与服务端 authorizeOrgFields 同表）；其余只看 `orgItems.*`。
-const ORG_FIELDS = ['name', 'code', 'shortName', 'displayOrder', 'parentOrgId'];
+const ORG_FIELDS = ['name', 'code', 'shortName', 'displayOrder', 'parentOrgId', 'personInChargeId', 'hrbpId'];
 export function useCreateAccess() {
   const main = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
@@ -93,7 +94,12 @@ export function useCreateAccess() {
       (create ? field('name').editable && field('parentOrgId').editable : main.field('orgItems.targetOrgId').editable)
     );
   };
-  return { field, allowed, write, dateVisible: main.field('effectiveDate').visible };
+  const dateVisible = main.field('effectiveDate').visible;
+  function peopleDate(row: Detail, form: CreateForm) {
+    const date = form.state?.latest ? form.state.latest.values.effectiveDate : row.effectiveDate;
+    return dateVisible && typeof date === 'string' ? date : '';
+  }
+  return { field, allowed, write, dateVisible, peopleDate };
 }
 
 type CreateForm = ReturnType<typeof useOrgCreate>['form'];
@@ -135,12 +141,13 @@ export interface Props {
 export function CreateActions({ row, roots, selected, refresh, preview, hideStatus, list }: Props) {
   const nodes = choices(roots);
   const [entry, open] = useState<Entry>();
-  const { field, allowed, dateVisible } = useCreateAccess();
+  const { field, allowed, dateVisible, peopleDate } = useCreateAccess();
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const pick = entry === 'editor.create' || entry === 'detail.create';
   const entries: Entry[] = list ? ['detail.create'] : (Object.keys(text.createOrg) as Entry[]);
   const label = (key: Entry) => text.createOrg[key === 'detail.create' ? 'editor.create' : key];
-  const fields = [...createFields(nodes, pick, field), ...dateField(form, dateVisible)];
+  const roles = useHeadFields(field, peopleDate(row, form));
+  const fields = [...createFields(nodes, pick, field), ...roles.fields, ...dateField(form, dateVisible)];
   const find = (key: unknown) => nodes.find((n) => n.key === key);
   const close = () => {
     form.clear();
