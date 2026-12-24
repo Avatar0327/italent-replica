@@ -32,7 +32,7 @@ const registry = [
   'offer/send.ts registerOfferSend syncOfferWhenDue',
   'offer/transitions.ts transferCommand syncOfferWhenDue',
   'offer/transitions.ts registerOfferTransitions syncOfferNow',
-  // S1a-3 待接：离职导入外层 gate 与 createEmployee 插入前断言。
+  'employment/exit-import-worker.ts runRow writeImportRow',
   'employment/exit-import-row.ts writeImportRow createEmployee',
 ];
 const targets = new Set(registry.map((line) => line.split(' ')[2]!));

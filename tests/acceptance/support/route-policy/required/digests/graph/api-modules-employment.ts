@@ -1570,6 +1570,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/context.ts#auditEmployment',
     '#inputSchema',
     'apps/api/src/modules/employment/read-model.ts#rowsOf',
+    'apps/api/src/tenant-init-gate.ts#assertTenantInitGate',
   ],
   'apps/api/src/modules/employment/employees.ts#employeeName': [
     'apps/api/src/modules/employment/personnel-hooks.ts#personnelHooks',
@@ -3806,6 +3807,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/exit-import-row.ts#rowErrorOf',
     '#markFailed',
     '#runRow',
+    'apps/api/src/tenant-init-gate.ts#lockTenantInitGateShared',
   ],
   'apps/api/src/modules/employment/exit-import-worker.ts#recordFailure': ['#reasonOf'],
   'apps/api/src/modules/employment/exit-import-worker.ts#runBatch': [
