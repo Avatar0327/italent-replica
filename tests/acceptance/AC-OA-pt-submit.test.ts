@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { sql } from '@italent/db';
 import { addDays, ORG_ADJUSTMENT_SECTION_FIELDS, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part-time/store.js';
+import * as partTimeAccess from '../../apps/api/src/modules/org-adjustment/part-time-access.js';
 import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment/snapshot.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import type { InstanceView } from './AC-APV-support.js';
@@ -163,6 +164,34 @@ it.each(['提交', '重提', '整单刷新', '提交重放', '删行重放'])('D
   }
   expect(await w.stored(id)).toEqual(before);
   expect(await w.state(id)).toEqual(state);
+});
+
+it.each(['submit', 'rebase'])('DEC-1487 %s 回查预检后收回后行任职范围，404 先于首行按钮拒绝', async (action) => {
+  const w = await ptCrudWorld(testDb().db, 'pt-scope-change');
+  const id = await w.draft();
+  const employeeId = w.employeeId;
+  await w.added(id, { operation: 1, employeeId, departmentId: w.a });
+  await w.added(id, { operation: 2, employeeId, partTimeRecordId: await w.record(w.b) });
+  const before = await w.stored(id);
+  const state = await w.state(id);
+  const request = () => w.call('POST', `${BASE}/${id}/${action}`, { ifMatch: state.revision, body: {} });
+  w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
+  const authorize = partTimeAccess.authorizePartTime;
+  let rounds = 0;
+  const probe = vi.spyOn(partTimeAccess, 'authorizePartTime').mockImplementation((...args) => {
+    // 首次因按钮被拒，命令回查再过整单预检。第二次进入首行时才撤掉乙部门。
+    if (args[4].after?.operation === 1 && ++rounds === 2) w.access.employment = onlyPeople(w.a, employeeId);
+    return authorize(...args);
+  });
+  try {
+    const response = await request();
+    expect(rounds).toBe(2);
+    expect(await w.stored(id)).toEqual(before);
+    expect(await w.state(id)).toEqual(state);
+    expect([response.status, await response.text()]).toEqual([404, missing]);
+  } finally {
+    probe.mockRestore();
+  }
 });
 
 it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
