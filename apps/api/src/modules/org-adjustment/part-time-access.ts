@@ -43,6 +43,8 @@ const COLUMN_FIELD = {
   endDate: 'endDate',
 } as const;
 type Side = Pick<PartTimeItem, keyof typeof COLUMN_FIELD>;
+export const completePartTimeSide = (row: Side) => Object.keys(COLUMN_FIELD).every((key) => Object.hasOwn(row, key));
+
 export interface PartTimeChange {
   readonly before: Side | null;
   readonly after: Side | null;
@@ -60,7 +62,8 @@ export async function authorizePartTime(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
-): Promise<{ basis: JudgedBasis; source: PartTimeSource | undefined }> {
+  priorDepartment?: string | null,
+) {
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
   await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
@@ -85,12 +88,15 @@ export async function authorizePartTime(
     row && row.operation !== ADD && row.partTimeRecordId
       ? await readPartTimeSource(tx, emp.tenantId, row.employeeId, row.partTimeRecordId, view.effectiveDate)
       : undefined;
+  if (source && priorDepartment && priorDepartment !== source.departmentId)
+    await requirePartTimeRecordScope(tx, emp, source, priorDepartment);
+  const buttons: string[] = [];
   const grants = [];
   for (const side of sides)
     grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after, source));
-  for (const grant of grants) await grant(writes);
-  const basis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
-  return { basis, source };
+  for (const grant of grants) await grant(writes, buttons);
+  const basis: JudgedBasis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
+  return { basis, source, buttons };
 }
 
 const differs = (before: Side, after: Side, column: string) =>
@@ -115,7 +121,7 @@ async function authorizeSide(
     if (current && !source.base) throw partTimeNotFound();
   }
   if (side.departmentId) await requireScopedEmploymentObject(tx, emp, side.employeeId, side.departmentId);
-  return async (writes: JudgedWrite[]) => {
+  return async (writes: JudgedWrite[], buttons: string[]) => {
     if (side.operation !== END) {
       // 新增 / 转移的新段 = 任职 create（开始日 = 生效日，按 effectiveDate 判，§7.2）
       const created = {
@@ -125,10 +131,12 @@ async function authorizeSide(
         ...(side.positionId || side.positionItemId ? { positionId: side.positionId ?? side.positionItemId } : {}),
       };
       await requireEmploymentWrite(emp, 'create', created, PART_TIME_BUTTONS.direct);
+      buttons.push(PART_TIME_BUTTONS.direct);
       writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'create', created));
     }
     if (side.operation !== ADD) {
       await requireEmploymentWrite(emp, 'update', { endDate: side.endDate }, PART_TIME_BUTTONS.edit);
+      buttons.push(PART_TIME_BUTTONS.edit);
       writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'update', { endDate: side.endDate }));
     }
   };

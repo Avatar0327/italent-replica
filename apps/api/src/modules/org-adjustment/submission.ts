@@ -9,6 +9,7 @@
  */
 import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
 import { judgedWrite, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
+import { authorizePartTimeRows } from './part-time-rebase.js';
 import { authorizePosition, loadPositions } from './position-items.js';
 import { sql, type Tx } from '@italent/db';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
@@ -244,10 +245,12 @@ export async function authorizePositionAndEstablishmentRows(
   return bases;
 }
 
-/** 调动、职位、编制三类明细行一并重判；路由 9 整单校验与审批中心重提用。 */
+/** 调动、职位、编制和兼职行一并重判；路由 9 整单刷新与审批中心重提用。 */
 export async function authorizeDetailRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   await authorizeTransferRows(tx, deps, ctx, stored);
+  const partTime = await authorizePartTimeRows(tx, deps, ctx, stored);
   await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+  return partTime;
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */
