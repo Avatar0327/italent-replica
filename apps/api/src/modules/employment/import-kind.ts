@@ -1,4 +1,5 @@
-import type { Tx } from '@italent/db';
+import type { ImportObject, Authority } from './import-authority.js';
+import type { importRowResults, Tx } from '@italent/db';
 import type { Authorizer } from '../../authorization.js';
 import type { TenantContext } from '../../tenant-context.js';
 
@@ -17,6 +18,10 @@ interface ImportContext {
   readonly submittedBy: string;
 }
 
+type Row = typeof importRowResults.$inferSelect;
+type Read = (object: ImportObject) => Promise<Authority>;
+type Conflict = { key: unknown; summary: Record<string, unknown>; overwriteFields: readonly string[] };
+
 // F-645 §9.1 提交单元由处理器组织，可以是行、员工组或块。
 export interface ImportKindHandler {
   readonly kind: ImportKind;
@@ -26,6 +31,12 @@ export interface ImportKindHandler {
   writeUnit(context: ImportContext, unit: unknown): Promise<void>;
   authorize(context: ImportContext): Promise<boolean>;
   canReadTenantResults?(tx: Tx, viewer: ImportReader): Promise<boolean>;
+  // DEC-1485：列全行目标、门禁来源和键域对象，不含仅供 DEC-1456 引用解析的对象。
+  readObjects?: readonly ImportObject[];
+  object?(row: Row): ImportObject;
+  referencesVisible?(row: Row, column: string | null, read: Read): Promise<boolean>;
+  // 返回当前查看人有权看的键、摘要和字段名。
+  conflict?(tx: Tx, viewer: ImportReader, row: Row): Promise<Conflict>;
   reasonText(reason: string): string;
   purge(tx: Tx, tenantId: string, batchIds: readonly string[]): Promise<void>;
 }
