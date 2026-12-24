@@ -77,6 +77,9 @@ export async function provisionEmployeeUser(
     throw new AppError('VALIDATION_FAILED', '办理入职必须填写登录邮箱', { reason: 'LOGIN_EMAIL_REQUIRED' });
   }
 
+  const normalized = await tx.execute(sql`SELECT lower(btrim(${request.loginEmail})) AS email`);
+  const email = scopeRows<{ email: string }>(normalized)[0]!.email;
+  await advisoryLock(tx, asUuid(write.tenantId), ':person-link-email:', email);
   const account = await provisionAccount(tx, write, request.loginEmail, request.displayName);
   // 同一账号的并发建档串行化：后到者看到已有绑定，按“账号已绑定另一人员”拒绝，而不是撞唯一键
   await lockPersonLink(tx, write.tenantId, account.userId);
