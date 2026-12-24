@@ -135,8 +135,9 @@ it.each(['提交', '重提', '整单刷新', '提交重放', '删行重放'])('D
   if (action === '删行重放') {
     await w.inTenant((tx) => tx.execute(sql`DELETE FROM org_adjustment_part_time_items WHERE adjustment_id=${id}`));
   }
-  const request =
-    action === '重提' ? await afterRejection(scene) : action === '整单刷新' ? () => w.rebaseAll(id) : () => submit(key);
+  let request = () => submit(key);
+  if (action === '重提') request = await afterRejection(scene);
+  if (action === '整单刷新') request = () => w.rebaseAll(id);
   const before = await w.stored(id);
   const state = await w.state(id);
   const denied = async () => {
