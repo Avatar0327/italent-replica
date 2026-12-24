@@ -13,11 +13,11 @@ WorkingDirectory=/opt/italent/apps/api
 EnvironmentFile=/etc/italent/api.env
 Environment=NODE_ENV=production
 Environment=PORT=3000
-ExecStart=/usr/bin/node /opt/italent/apps/api/dist/server.js
+ExecStart=/bin/sh /opt/italent/apps/api/start.sh
 Restart=on-failure
 RestartSec=5
 
-# API 默认监听所有网卡（server.ts 没有 HOST 配置），用 IP 访问控制只放行本机（反向代理）与数据库主机
+# api.env 中设置 HOST=127.0.0.1，IP 访问控制也只放行本机（反向代理）与数据库主机
 IPAddressDeny=any
 IPAddressAllow=localhost
 # 数据库不在本机时，取消注释并填数据库主机地址：
