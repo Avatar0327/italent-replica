@@ -1650,6 +1650,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/employment-type-delete-result.ts#readEmploymentTypeDeleteResult': [
     'apps/api/src/advisory-lock.ts#advisoryLock',
     'apps/api/src/advisory-lock.ts#asUuid',
+    'apps/api/src/modules/auth/session-resolver.ts#recheckTenant',
     'apps/api/src/modules/command-result/service.ts#readOwnCommandResult',
     '#canonicalDeletePath',
     'apps/api/src/modules/employment/employment-types.ts#findEmploymentType',

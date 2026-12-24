@@ -118,6 +118,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/permission/data-scope-admin.ts#applyGrantScopes': ['#assignUserAppScope'],
   'apps/api/src/modules/permission/data-scope-admin.ts#assignUserAppScope': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
     '#getMou',
     '#getUserAppScope',
     '#notFound',
@@ -1045,6 +1046,7 @@ export const GRAPH: Graph = {
     '#typeFilter',
   ],
   'apps/api/src/modules/permission/tenant-users.ts#provisionAccount': [
+    'apps/api/src/modules/auth/session-resolver.ts#holdTenant',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/system-actor.ts#auditActor',
   ],
@@ -1062,6 +1064,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/person-list-projection.ts#listContactEmailMatch',
   ],
   'apps/api/src/modules/permission/tenant-users.ts#updateExternalUser': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
     'apps/api/src/modules/permission/audit.ts#audit',
     'apps/api/src/modules/permission/http.ts#revisionConflict',
     '#getTenantUser',
