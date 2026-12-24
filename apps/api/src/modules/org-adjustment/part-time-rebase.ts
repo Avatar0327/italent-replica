@@ -3,23 +3,21 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
+import type { EmploymentContext } from '../employment/types.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { authorizeItem } from './access.js';
 import { assertPartTimesVisible, ROW_NOT_FOUND } from './hidden-rows.js';
-import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
 import { loadPartTimes, partTimeSources, persistPartTime, sourceIds, type PartTimeItem } from './part-time-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
-type Head = Pick<AdjustmentView, 'id' | 'effectiveDate' | 'approvalSubjectOrgId'>;
+export type Head = Pick<AdjustmentView, 'id' | 'effectiveDate' | 'approvalSubjectOrgId'>;
 type Replay = { id: string; saved?: PartTimeReceipt };
-interface Entry {
+interface Entry extends Pick<Awaited<ReturnType<typeof authorizePartTime>>, 'basis' | 'buttons'> {
   row: PartTimeItem;
   sourceOrg: string | null;
-  basis: JudgedBasis;
-  buttons: string[];
   revision: number | null;
 }
 export interface PartTimeReceipt extends Head {
@@ -46,24 +44,29 @@ export async function authorizePartTimeRows(
   const entries: Entry[] = [];
   try {
     // DEC-1487：整单先判完各行任职范围，不执行 authorizeSide 返回的字段和按钮检查。
+    let preflight;
     if (!itemId && scope) {
-      const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
       const sources = await partTimeSources(tx, ctx.tenantId, sourceIds(selected), effectiveDate);
-      for (const [index, row] of selected.entries()) {
-        const source = row.partTimeRecordId ? sources.get(row.partTimeRecordId) : undefined;
-        if (row.operation !== 1 && !source?.departmentId) throw missing();
-        await authorizeSide(tx, emp, effectiveDate, row, !submission, source);
-        const prior = saved?.entries[index]?.sourceOrg;
-        const orgIds = [source?.departmentId, prior];
-        await authorizeItem(tx, deps, ctx, { subjectOrgId: approvalSubjectOrgId, orgIds });
-        if (source && prior && prior !== source.departmentId) await requirePartTimeRecordScope(tx, emp, source, prior);
-      }
+      const check = async (emp: EmploymentContext, checkOrgs = false) => {
+        for (const [index, row] of selected.entries()) {
+          const source = row.partTimeRecordId ? sources.get(row.partTimeRecordId) : undefined;
+          if (row.operation !== 1 && !source?.departmentId) throw missing();
+          await authorizeSide(tx, emp, effectiveDate, row, !submission, source);
+          const prior = saved?.entries[index]?.sourceOrg;
+          const orgIds = [source?.departmentId, prior];
+          if (checkOrgs) await authorizeItem(tx, deps, ctx, { subjectOrgId: approvalSubjectOrgId, orgIds });
+          if (source && prior && prior !== source.departmentId)
+            await requirePartTimeRecordScope(tx, emp, source, prior);
+        }
+      };
+      await check({ ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' }, true);
+      preflight = { scope, check };
     }
     for (const [index, row] of selected.entries()) {
       const prior = saved?.entries[index];
       const change = { before: null, after: row };
       const options = { priorDepartment: prior?.sourceOrg, submission };
-      const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options);
+      const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options, preflight);
       const sourceOrg = source?.departmentId ?? null;
       if (row.operation !== 1 && !sourceOrg) throw partTimeNotFound();
       // 原兼职可并发换部门，按授权读取的版本再判组织范围，重放兼判首次部门。

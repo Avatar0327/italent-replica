@@ -6,6 +6,7 @@ import { loadAdjustment } from './service.js';
 import { establishmentOrganizations, loadEstablishments } from './establishment-items.js';
 import { establishmentSectionShown, visibleEstablishments } from './establishment-read.js';
 import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
+import type { Head } from './part-time-rebase.js';
 import { partTimeSectionShown, visiblePartTimes } from './part-time-read.js';
 import { loadPositions, positionOrganizations } from './position-items.js';
 import { positionSectionShown, visiblePositions } from './position-read.js';
@@ -212,13 +213,7 @@ async function hiddenPartTimes(
 }
 
 // 回执可能对应已删行，按首次内容和当前权限走与读接口相同的可见性判定。
-export async function assertPartTimesVisible(
-  tx: Tx,
-  deps: Deps,
-  ctx: TenantContext,
-  view: { id: string; effectiveDate: string },
-  rows: PartTimeItem[],
-) {
+export async function assertPartTimesVisible(tx: Tx, deps: Deps, ctx: TenantContext, view: Head, rows: PartTimeItem[]) {
   if (!rows.length) return;
   const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
