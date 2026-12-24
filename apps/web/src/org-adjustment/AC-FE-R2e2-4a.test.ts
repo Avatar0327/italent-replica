@@ -383,3 +383,20 @@ it('列表换目标后按新目标现任重新判定并清掉旧选择', async (
   await click('保存');
   expect(writes).toEqual([[endpoint, 'POST', { ...post, targetOrgId: 'b', personInChargeId: 'next' }]]);
 });
+it('现任已变为明细拟任人，只改简称不代替用户撤销原联动', async () => {
+  current = async () => Response.json({ personInChargeId: 'next' });
+  await open();
+  await click('编辑明细', row('change'));
+  expect(radio(transfer).disabled).toBe(true);
+  expect(radio(adjust).checked).toBe(false);
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简' }]]);
+});
+it('编辑已有指定经理的明细，调整改否提交清空经理', async () => {
+  await open();
+  await click('编辑明细', row('change'));
+  await choose(adjust, false);
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { adjustNewHeadManager: false, newHeadManagerId: null }]]);
+});
