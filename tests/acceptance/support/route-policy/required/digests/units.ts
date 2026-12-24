@@ -289,8 +289,8 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/command-result/service.ts': {
     commandResultRegistry: '25fa1e5a460f',
-    latestFailureGroup: 'c0081166b9c5',
-    readOwnCommandResult: '1b08fce6aee1',
+    latestFailureGroup: '4a2c67f7fd8a',
+    readOwnCommandResult: 'c490f2d9242b',
     readRegisteredCommandResult: 'c01936147e3c',
     voidedVisible: 'd8495e54f4ac',
   },
@@ -551,7 +551,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/exit-handover-batch.ts': {
     batchGuard: '8f0ebe7f3c4f',
     handoverRowActions: '1e404092c176',
-    runHandoverBatch: '2a3223c9b73e',
+    runHandoverBatch: 'd6e0c70051de',
     visibleBatchReceipt: '35b9ebc74020',
   },
   'apps/api/src/modules/employment/exit-handover-launch.ts': {
@@ -1366,7 +1366,7 @@ export const DIGESTS: Digests = {
     requireIntegrationAction: '0d8454c834b4',
   },
   'apps/api/src/modules/onboarding/integration-commands-batch.ts': {
-    runIntegrationBatch: '7fbba8c8e085',
+    runIntegrationBatch: '1b1c22600d46',
   },
   'apps/api/src/modules/onboarding/integration-commands-routes.ts': {
     'route:POST /plans': 'fd48e039c9a4',
@@ -2911,8 +2911,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/command-result/routes.ts#authorizeActivationRetryResult': 'eff0ac561a7b',
   'apps/api/src/modules/command-result/routes.ts#route:GET /api/tenant/commands/:commandId/result': '79d29ecb9cb0',
   'apps/api/src/modules/command-result/service.ts#commandResultRegistry': '0d12169e7479',
-  'apps/api/src/modules/command-result/service.ts#latestFailureGroup': 'f174a8f63f77',
-  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': '6ca20dac8a1c',
+  'apps/api/src/modules/command-result/service.ts#latestFailureGroup': 'b224a4a3e88f',
+  'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': 'ecfd97b0cdce',
   'apps/api/src/modules/command-result/service.ts#readRegisteredCommandResult': '19453c7ecdc7',
   'apps/api/src/modules/command-result/service.ts#voidedVisible': 'b1313c641c0f',
   'apps/api/src/modules/contracts/context.ts#checkFields': '670343aebdbc',

@@ -1,3 +1,4 @@
+import { recheckTenant } from '../auth/session-resolver.js';
 import { auditCommandFailures, and, commandLedger, eq, sql, type Tx } from '@italent/db';
 import { tryAdvisoryLock } from '../../advisory-lock.js';
 import { commandTypeOf } from '../../command-type.js';
@@ -72,6 +73,7 @@ export async function readOwnCommandResult(
 ): Promise<OwnCommandResult | RegisteredResult | undefined> {
   // 先取锁再读台账，避免并发提交刚落库、回查却选中旧的回滚证据。拿不到锁仍可返回已有的权威台账。
   const idle = await tryAdvisoryLock(tx, ...commandExecutionKey(ctx.tenantId, ctx.userId, commandId));
+  await recheckTenant(tx, ctx);
   const [entry] = await tx
     .select()
     .from(commandLedger)
@@ -187,6 +189,7 @@ async function latestFailureGroup(
 ) {
   const f = auditCommandFailures;
   const own = and(eq(f.tenantId, ctx.tenantId), eq(f.commandId, commandId), eq(f.actorUserId, ctx.userId));
+  await recheckTenant(tx, ctx);
   const ledger = tx
     .select({ commandId: commandLedger.commandId })
     .from(commandLedger)

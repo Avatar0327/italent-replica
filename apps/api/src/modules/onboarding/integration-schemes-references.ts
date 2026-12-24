@@ -1,3 +1,4 @@
+import { lockMemberUsers } from '../auth/session-resolver.js';
 import { sql, type Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
@@ -47,6 +48,7 @@ export async function validateSchemeReferences(tx: Tx, ctx: BusinessContext, sco
   await requireReferences(tx, idsOf('identity'), catalog('permission_profiles'));
 
   const members = [...idsOf('member'), ...(failureRecipientId ? [failureRecipientId] : [])];
+  if (members.length) await lockMemberUsers(tx, ctx, members);
   await requireReferences(
     tx,
     members,
