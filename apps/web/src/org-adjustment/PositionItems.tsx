@@ -21,41 +21,39 @@ interface TableProps {
   remote: Remote;
   orgs?: OrgItem[];
   editor?: Props;
-  form?: ReturnType<typeof useOrgCreate>['form'];
+  date?: string;
 }
 
-export function PositionTable({ row, remote, orgs, editor, form }: TableProps) {
-  const { field, peopleDate } = useCreateAccess(true);
-  const date = peopleDate(row, form);
-  function render(key: string, value?: string | { itemRef: string } | null) {
+export function PositionTable({ row, remote, orgs, editor, date = row.effectiveDate }: TableProps) {
+  const { field, dateVisible, positionAllowed } = useCreateAccess(true);
+  function render(key: string, value?: string | number | { itemRef: string } | null) {
+    if (key === 'executionResult')
+      return value === 1 || value === 2 ? ORG_ADJUSTMENT_ITEM_RESULT_LABELS[value] : missing;
     if (!value || !field(key).visible) return missing;
+    if (typeof value === 'number') return display(text.positionActions[value - 1]);
     if (typeof value === 'object')
       return orgs?.find((org) => org.id === value.itemRef)?.name ?? pageText.hiddenReference;
     if (key === 'name') return value;
     const kind = references[key] ?? 'positions';
-    return date ? <ReferenceName kind={kind} id={value} date={date} /> : missing;
+    return dateVisible && date ? <ReferenceName kind={kind} id={value} date={date} /> : missing;
   }
-  const columns: TableColumnsType<OrgItem> = [
-    {
-      title: text.adjustType,
-      dataIndex: 'adjustType',
-      render: (kind: number) => (field('adjustType').visible ? display(text.positionActions[kind - 1]) : missing),
-    },
-    ...Object.entries(labels).map(([dataIndex, title]) => ({ title, dataIndex, render: render.bind(null, dataIndex) })),
-    {
-      title: text.result,
-      dataIndex: 'executionResult',
-      render: (value?: 1 | 2) => display(value && ORG_ADJUSTMENT_ITEM_RESULT_LABELS[value]),
-    },
-    { title: text.reason, render: (_, item) => display(item.executionMessage ?? item.executionReason) },
-  ];
-  if (editor)
-    columns.push({
-      title: text.action,
-      render: (_, { id, name }) => (
-        <EditorActions {...editor} position item={{ id, name: field('name').visible ? name : null }} />
-      ),
-    });
+  const headers = { adjustType: text.adjustType, ...labels, executionResult: text.result };
+  const columns: TableColumnsType<OrgItem> = Object.entries(headers).map(([dataIndex, title]) => ({
+    title,
+    dataIndex,
+    render: render.bind(null, dataIndex),
+  }));
+  columns.push({ title: text.reason, render: (_, item) => display(item.executionMessage ?? item.executionReason) });
+  function remove(item: OrgItem) {
+    if (!editor || !positionAllowed(item.adjustType)) return null;
+    for (const [key, value] of Object.entries(item)) {
+      if (value === null || value === undefined || !(key in labels || key === 'adjustType')) continue;
+      if (field(key).visible && !field(key).editable) return null;
+    }
+    const name = field('name').visible ? item.name : null;
+    return <EditorActions {...editor} section="position" item={{ id: item.id, name }} />;
+  }
+  if (editor) columns.push({ title: text.action, render: (_, item) => remove(item) });
   return (
     <RemoteContent state={remote}>
       <Table
@@ -104,15 +102,16 @@ function positionFields(kind: number, nodes: PreviewNode[], date: string, field:
 
 export function PositionEditor(props: Props & { remote: Remote }) {
   const { row, roots, remote, preview, refresh } = props;
-  const { field, write, dateVisible, peopleDate } = useCreateAccess(true);
+  const { field, positionAllowed, dateVisible, peopleDate } = useCreateAccess(true);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const [kind, setKind] = useState(0);
   const nodes = choices(roots);
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
   const fields = positionFields(kind, nodes, date, field);
-  const allowed = (type: number) => write(type === 1 || type === 4);
-  const denied = !field('adjustType').editable || fields.some((f) => f.requiredMark && !f.access.editable);
+  const dates = dateField(form, dateVisible);
+  const denied =
+    !positionAllowed(kind) || !field('adjustType').editable || fields.some((f) => f.requiredMark && !f.access.editable);
   const warning = denied ? text.positionDenied : notice;
   const open = (type: number) => {
     form.clear();
@@ -122,7 +121,7 @@ export function PositionEditor(props: Props & { remote: Remote }) {
     <section aria-label={text.positionView}>
       <Space wrap className="oa-preview-controls">
         {text.positionActions.map((label, index) =>
-          allowed(index + 1) ? (
+          positionAllowed(index + 1) ? (
             <Button key={label} disabled={form.locked || preview.loading} onClick={() => open(index + 1)}>
               {label}
             </Button>
@@ -135,9 +134,9 @@ export function PositionEditor(props: Props & { remote: Remote }) {
           mode="modal"
           recordKey={row.id + '/' + kind}
           title={text.positionActions[kind - 1]!}
-          groups={[{ title: '', fields: [...fields, ...dateField(form, dateVisible)] }]}
+          groups={[{ title: '', fields: [...fields, ...dates] }]}
           notice={date ? warning : text.unverifiableDate}
-          submission={{ ...form, locked: form.locked || !date || denied || !allowed(kind) }}
+          submission={{ ...form, locked: form.locked || !date || denied }}
           onClose={() => open(0)}
           onSubmit={(values) => {
             const body = (sent: typeof values) => positionBody(sent, nodes, kind);
@@ -147,11 +146,11 @@ export function PositionEditor(props: Props & { remote: Remote }) {
         />
       ) : (
         <>
-          <CommandStatus submission={form} />
+          <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />
           {notice && <Alert type="error" message={notice} />}
         </>
       )}
-      <PositionTable row={row} remote={remote} orgs={orgs} editor={props} form={form} />
+      <PositionTable row={row} remote={remote} orgs={orgs} editor={props} date={date} />
     </section>
   );
 }

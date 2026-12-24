@@ -28,9 +28,18 @@ export interface OrgWrite {
   body(values: Values): Values;
 }
 interface PreviewRefresh {
+  confirmPosition?(row: Detail): void;
   data: unknown;
   refresh(): void;
   loading: boolean;
+}
+
+function confirmVersion(command: ReturnType<typeof useCommandForm>, row: Detail, preview: PreviewRefresh) {
+  command.confirm();
+  const accepted = command.peek();
+  // 换动作会清空命令槽，只为职位保留已核对的版本和生效日。
+  if (accepted?.status === 'idle' && accepted.context?.section === 'position')
+    preview.confirmPosition?.({ ...row, ...accepted.baseline, revision: accepted.revision });
 }
 
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
@@ -102,7 +111,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
   const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
-  const confirm = () => state && !state.readError && command.confirm();
+  const confirm = () => state && !state.readError && confirmVersion(command, row, preview);
   const form = { ...command, reload, queryResult, state, confirm };
   const notice =
     error instanceof ApiError &&

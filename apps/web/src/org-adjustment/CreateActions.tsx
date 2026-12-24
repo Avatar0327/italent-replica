@@ -87,6 +87,12 @@ export function useCreateAccess(position = false) {
   const write = (create: boolean) =>
     !!main.snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.dataOperations.update &&
     !!org.snapshot.objects[object]?.dataOperations[create ? 'create' : 'update'];
+  function positionAllowed(type?: number) {
+    if (type === undefined || type === null) return true; // 行类型被裁剪时交给服务端判断。
+    const create = type === 1 || type === 4;
+    if (!write(create) || !org.field(create ? 'startDate' : 'effectiveDate').editable) return false;
+    return type !== 3 || org.field('enabled').editable;
+  }
   const allowed = (entry: OrgEntry) => {
     const { objectCode, code, level, adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
     const create = adjustType === 1;
@@ -98,11 +104,11 @@ export function useCreateAccess(position = false) {
     );
   };
   const dateVisible = main.field('effectiveDate').visible;
-  function peopleDate(row: Detail, form?: CreateForm) {
-    const date = form?.state?.latest ? form.state.latest.values.effectiveDate : row.effectiveDate;
+  function peopleDate(row: Detail, form: CreateForm) {
+    const date = form.state?.latest ? form.state.latest.values.effectiveDate : row.effectiveDate;
     return dateVisible && typeof date === 'string' ? date : '';
   }
-  return { field, allowed, write, dateVisible, peopleDate };
+  return { field, allowed, write, positionAllowed, dateVisible, peopleDate };
 }
 
 type CreateForm = ReturnType<typeof useOrgCreate>['form'];
