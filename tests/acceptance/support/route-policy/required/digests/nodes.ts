@@ -3269,7 +3269,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/import-projection.ts#gateVisible': ['d456bd50bea5', '8ce480b943ce'],
   'apps/api/src/modules/employment/import-projection.ts#masks': ['f77a60077ec0', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/import-projection.ts#person': ['9e6c0175f244', 'e3b0c44298fc'],
-  'apps/api/src/modules/employment/import-projection.ts#projectExit': ['abe9b0fff74a', 'e8dfe0e3b18a'],
+  'apps/api/src/modules/employment/import-projection.ts#projectExit': ['ea19500a3200', 'e8dfe0e3b18a'],
   'apps/api/src/modules/employment/import-projection.ts#projectFacts': ['be8ef523a44f', '074d3432b2dc'],
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': ['7fcb1ca7cdcd', '54e7aecd0ccb'],
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': ['c5f7a23ed6ab', '9584610d42ae'],

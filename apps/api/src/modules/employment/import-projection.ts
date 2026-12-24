@@ -218,7 +218,8 @@ async function projectExit(tx: Tx, ctx: ImportViewer, id: string, query: ReadQue
       exit: true,
       sheet: '',
       rowNo: i + 2,
-      ...failure(clean(errorCell(row, shown))),
+      // 清理可能让 CR 和 LF 相邻，须在清理后按 XML 1.0 §2.11 归一。
+      ...failure(clean(errorCell(row, shown)).replace(/\r\n?/g, '\n')),
       causeReason: null,
     }))
     .filter((row) => !query.conflictKind && (!query.status || row.status === query.status));
