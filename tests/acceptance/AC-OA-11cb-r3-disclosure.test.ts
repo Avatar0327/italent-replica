@@ -17,6 +17,7 @@ const testDb = useTestDb();
 const CONTAINER = 'transferItems.contractChange';
 const TRANSFER_FIELDS = [
   'employeeId',
+  'reasonCode',
   'departmentId',
   'positionId',
   'postId',

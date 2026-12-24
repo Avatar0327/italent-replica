@@ -1,3 +1,4 @@
+import { lockMemberUsers } from '../auth/session-resolver.js';
 /** 管理单元与用户×应用范围：同事务写业务、不可变版本和审计；撤身份不回滚共享范围（DEC-043）。 */
 import { permissionSet, permissionSnapshot } from './sets.js';
 import { randomUUID } from 'node:crypto';
@@ -365,6 +366,7 @@ export async function assignUserAppScope(
   input: ScopeAssignment,
 ): Promise<ScopeView> {
   await assertActiveMember(tx, userId);
+  await lockMemberUsers(tx, write, [userId]);
   // 首次写无范围行可锁，锁成员行使首次并发同样得到明确 409。
   await tx
     .select({ id: tenantMemberships.id })

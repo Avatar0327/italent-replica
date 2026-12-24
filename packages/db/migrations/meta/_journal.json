@@ -1940,6 +1940,13 @@
       "when": 1797843106781,
       "tag": "0276_b01_s1c1a_session",
       "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "7",
+      "when": 1798096865907,
+      "tag": "0277_b01_s1c3a_tenant_write",
+      "breakpoints": true
     }
   ]
 }

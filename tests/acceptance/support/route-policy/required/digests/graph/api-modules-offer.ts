@@ -831,6 +831,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/intern-regularization.ts#regularizeIntern',
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
+    'apps/api/src/modules/establishment/store.ts#lockEstablishment',
     'apps/api/src/modules/offer/establishment.ts#assertNoStrictQuota',
     'apps/api/src/modules/offer/sync-lock.ts#inboundEmploymentContext',
     '#assertContractDates',

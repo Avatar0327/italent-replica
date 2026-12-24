@@ -27,6 +27,7 @@ import {
   type OfferType,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { lockEstablishment } from '../establishment/store.js';
 import { createEmployee } from '../employment/employees.js';
 import { ruleRejection } from '../employment/activation-checks.js';
 import { findPredecessor } from '../employment/read-model.js';
@@ -146,6 +147,7 @@ async function createSyncTarget(tx: Tx, ctx: OfferSyncContext, offer: OfferRow, 
     linked?.employeeId ?? (await createEmployee(tx, base, { code: `OFR-${offer.id}`, name: offer.name! })).id;
   const plan = assertSyncPlanReady(await syncPlan(tx, ctx, employeeId, offer.plannedEntryDate!));
   await appendEmployee(tx, { ...ctx, expectedRevision: 0 }, employeeId, profilePatch(offer), false);
+  await lockEstablishment(tx, base, { initializeDefault: false });
   // DEC-128 / DEC-140：入职类业务同事务绑定租户用户，登录邮箱取 Offer 的个人邮箱；已绑定的人员不改绑（邮箱不同即冲突）
   await provisionEmployeeUser(tx, ctx, {
     employeeId,

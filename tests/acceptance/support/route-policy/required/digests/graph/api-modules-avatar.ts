@@ -67,7 +67,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/avatar/service.ts#currentImage': ['#metadata', '#whereOwner'],
   'apps/api/src/modules/avatar/service.ts#deleteAvatar': ['#changed', '#lockOwner', '#metadata', '#whereOwner'],
   'apps/api/src/modules/avatar/service.ts#lockOwner': ['#ownMember'],
-  'apps/api/src/modules/avatar/service.ts#ownMember': ['apps/api/src/modules/employment/record-store.ts#rowsOf'],
+  'apps/api/src/modules/avatar/service.ts#ownMember': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
   'apps/api/src/modules/avatar/service.ts#presentAvatar': [
     'apps/api/src/modules/avatar/references.ts#avatarReference',
     '#currentImage',

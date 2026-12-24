@@ -56,6 +56,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/auth/session-resolver.ts#admitPlatformIn': ['#ISO', '#args', '#rows'],
   'apps/api/src/modules/auth/session-resolver.ts#createSessionIdentityResolver': ['#rows', '#sessionTokenHash'],
+  'apps/api/src/modules/auth/session-resolver.ts#holdTenant': ['#args', '#checkOutcome', '#commandSessions', '#rows'],
+  'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers': ['#commandSessions'],
+  'apps/api/src/modules/auth/session-resolver.ts#recheckTenant': ['#checkOutcome', '#commandSessions', '#rows'],
   'apps/api/src/modules/auth/session-resolver.ts#sessionTokenHash': [
     'apps/api/src/modules/auth/session-cookie.ts#sessionCookieName',
     '#TOKEN',
