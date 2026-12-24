@@ -1,9 +1,11 @@
 /** A5 补充：users.email 是唯一键，核实真实改名与已有外键引用之间的行锁兼容性。 */
 import './support/exit-gate-enforced.js';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { type Tx, getUser, pgErrorCode, sql, upsertSystemSetting, withTenant } from '@italent/db';
+import { type Db, getUser, pgErrorCode, sql, upsertSystemSetting, withTenant } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { holdTenant } from '../../apps/api/src/modules/auth/session-resolver.js';
+import { waitUntilBlocked } from './support/auth-session.js';
 import { overrideSetting } from '../../apps/api/src/modules/tenant-settings/service.js';
 import { changeRehireLoginEmail, lockBoundAccount } from '../../apps/api/src/modules/permission/user-provisioning.js';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
@@ -13,6 +15,10 @@ import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 
+async function sessionOf(db: Db, userId: string) {
+  return { userId, sessionId: await insertSession(db, userId), epoch: '0', lockNow: () => null };
+}
+
 it.skipIf(testDbMode() !== 'pg')('A5 重聘改邮箱 × 本人租户配置提交复核（真 PG，PGlite 跳过）', async () => {
   const { db } = testDb();
   const today = '2026-10-06';
@@ -20,6 +26,8 @@ it.skipIf(testDbMode() !== 'pg')('A5 重聘改邮箱 × 本人租户配置提交
   const now = new Date(`${today}T01:00:00Z`);
   const tenantId = w.session.tenant.id;
   const userId = await w.applicantAccount(w.employee.id);
+  const session = await sessionOf(db, userId);
+  const operator = await sessionOf(db, w.session.user.id);
   const email = `rename-${uniqueSuffix()}@example.com`;
   const key = 's1c3a.test';
   await upsertSystemSetting(
@@ -36,15 +44,14 @@ it.skipIf(testDbMode() !== 'pg')('A5 重聘改邮箱 × 本人租户配置提交
     await overrideSetting(tx, { tenantId, userId, commandId: cmd().commandId, key, expectedRevision: 0, now }, false);
     entered(rowsOf<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`))[0]!.pid);
     await allowCheck;
-    // 只展开提交复核的前两步，使用已有函数实取租户 SHARE → 操作者 users SHARE。
-    await tx.execute(sql`SELECT tenant_lock_account(${userId}::uuid)`);
+    await holdTenant(tx, { userId, session });
   });
   const holder = await Promise.race([started, setting]);
   expect(typeof holder).toBe('number');
   let phase = 'prelock';
   const rename = withTenant(db, tenantId, async (tx) => {
-    const write = { tenantId, userId: w.session.user.id, commandId: cmd().commandId, now };
-    await lockBoundAccount(tx, userId);
+    const write = { tenantId, userId: w.session.user.id, session: operator, commandId: cmd().commandId, now };
+    await lockBoundAccount(tx, userId, write);
     phase = 'rename';
     const result = await changeRehireLoginEmail(tx, write, userId, email);
     expect(result).not.toBeNull();
@@ -79,6 +86,8 @@ it.skipIf(testDbMode() !== 'pg')('A11 重聘先改邮箱，本人保存配置等
   const w = await downstreamWorld(db, uniqueSuffix(), today);
   const tenantId = w.session.tenant.id;
   const userId = await w.applicantAccount(w.employee.id);
+  const session = await sessionOf(db, userId);
+  const operator = await sessionOf(db, w.session.user.id);
   const now = new Date(`${today}T01:00:00Z`);
   const email = `reverse-${uniqueSuffix()}@example.com`;
   const key = 's1c3a.reverse';
@@ -92,8 +101,8 @@ it.skipIf(testDbMode() !== 'pg')('A11 重聘先改邮箱，本人保存配置等
   let unlock!: () => void;
   const hold = new Promise<void>((done) => (unlock = done));
   const rename = withTenant(db, tenantId, async (tx) => {
-    const actor = { tenantId, userId: w.session.user.id, now, commandId: cmd().commandId };
-    await lockBoundAccount(tx, userId);
+    const actor = { tenantId, userId: w.session.user.id, session: operator, now, commandId: cmd().commandId };
+    await lockBoundAccount(tx, userId, actor);
     expect(await changeRehireLoginEmail(tx, actor, userId, email)).not.toBeNull();
     signal(rowsOf<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`))[0]!.pid);
     await hold;
@@ -104,7 +113,7 @@ it.skipIf(testDbMode() !== 'pg')('A11 重聘先改邮箱，本人保存配置等
   const setting = withTenant(db, tenantId, async (tx) => {
     await overrideSetting(tx, { tenantId, userId, now, key, commandId: cmd().commandId, expectedRevision: 0 }, false);
     wrote = true;
-    await tx.execute(sql`SELECT tenant_lock_account(${userId}::uuid)`);
+    await holdTenant(tx, { userId, session });
   });
   let blockedAt: string | undefined;
   try {
@@ -141,22 +150,28 @@ it.skipIf(testDbMode() !== 'pg')('A5/A11 两名操作者互为重聘目标，末
   const email = (id: string) => `${id}-${suffix}@example.com`;
   const sx = await insertSession(db, x);
   const sy = await insertSession(db, y);
+  let locked!: () => void;
+  const held = new Promise<void>((done) => (locked = done));
   let release!: () => void;
-  const ready = new Promise<void>((done) => (release = done));
-  let started = 0;
+  const resume = new Promise<void>((done) => (release = done));
   const rename = (userId: string, target: string, sessionId: string) =>
     withTenant(db, tenantId, async (tx) => {
       const session = { userId, sessionId, epoch: '0', lockNow: () => null };
       const write = { tenantId, userId, now: new Date(`${today}T01:00:00Z`), commandId: cmd().commandId, session };
-      // 旧入口仅锁目标。三参形式把操作者一并传给本片入口，旧实现忽略第三参。
-      const lock: (tx: Tx, target: string, ctx: typeof write) => Promise<void> = lockBoundAccount;
-      if (++started === 2) release();
-      await ready;
-      await lock(tx, target, write);
+      await lockBoundAccount(tx, target, write);
+      if (userId === x) {
+        locked();
+        await resume;
+      }
       expect(await changeRehireLoginEmail(tx, write, target, email(target))).not.toBeNull();
-      await tx.execute(sql`SELECT tenant_lock_account(${userId}::uuid)`);
+      await holdTenant(tx, write);
     });
-  const results = await Promise.allSettled([rename(x, y, sx), rename(y, x, sy)]);
+  const first = rename(x, y, sx);
+  await Promise.race([held, first]);
+  const both = Promise.allSettled([first, rename(y, x, sy)]);
+  const blocked = await waitUntilBlocked(db, 1, 3000).finally(release);
+  const results = await both;
+  expect(blocked).toBe(true);
   expect(results.map((r) => (r.status === 'fulfilled' ? 'ok' : pgErrorCode(r.reason)))).toEqual(['ok', 'ok']);
   for (const id of [x, y]) expect((await getUser(db, id))?.email).toBe(email(id));
 });
