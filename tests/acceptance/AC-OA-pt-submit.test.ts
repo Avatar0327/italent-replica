@@ -4,6 +4,7 @@ import { sql } from '@italent/db';
 import { addDays, ORG_ADJUSTMENT_SECTION_FIELDS, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it, vi } from 'vitest';
+import * as employment from '../../apps/api/src/modules/employment/context.js';
 import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part-time/store.js';
 import * as partTimeAccess from '../../apps/api/src/modules/org-adjustment/part-time-access.js';
 import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment/snapshot.js';
@@ -190,6 +191,30 @@ it.each(['submit', 'rebase'])('DEC-1487 %s 回查预检后收回后行任职范�
     expect(await w.state(id)).toEqual(state);
     expect([response.status, await response.text()]).toEqual([404, missing]);
   } finally {
+    probe.mockRestore();
+  }
+});
+
+it('DEC-1487 无关部门收权不误拒，新增与结束正式授权都使用整单预检范围', async () => {
+  const w = await ptCrudWorld(testDb().db, 'pt-scope-shared');
+  const id = await w.draft();
+  const employeeId = w.employeeId;
+  await w.added(id, { operation: 1, employeeId, departmentId: w.a });
+  await w.added(id, { operation: 2, employeeId, partTimeRecordId: await w.record(w.a) });
+  const initial = w.access.employment;
+  const authorize = partTimeAccess.authorizePartTime;
+  const probe = vi.spyOn(partTimeAccess, 'authorizePartTime').mockImplementationOnce((...args) => {
+    w.access.employment = onlyPeople(w.a, employeeId);
+    return authorize(...args);
+  });
+  const write = vi.spyOn(employment, 'requireEmploymentWrite');
+  try {
+    const response = await w.rebaseAll(id);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(write.mock.calls.map(([, operation]) => operation)).toEqual(['create', 'update']);
+    for (const [emp] of write.mock.calls) expect(emp.scope).toBe(initial);
+  } finally {
+    write.mockRestore();
     probe.mockRestore();
   }
 });
