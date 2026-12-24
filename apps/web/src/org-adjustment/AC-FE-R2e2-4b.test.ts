@@ -131,7 +131,14 @@ beforeEach(() => {
         revision: (revision = Number(writes.at(-1)?.[2]) + 1),
         httpStatus: 200,
       });
-    if (url === collection + '/other') return Response.json({ id: 'other', subject: '另一申请', sections: {} });
+    if (url === collection + '/other')
+      return Response.json({
+        id: 'other',
+        subject: '另一申请',
+        revision: 1,
+        contentView: { mode: 'live' },
+        sections: {},
+      });
     if (url === collection + '/other/preview') return Response.json({ roots: [] });
     if (url === detail)
       return Response.json({
@@ -742,9 +749,9 @@ it.each(['返回', '换申请单'])('R2 离开 %s 时清掉命令槽里已核对
   await enterFromDetail();
   await confirmDeleteConflict('change');
   expect(itemSlot()?.revision).toBe(2);
+  advance();
   await click(action);
   expect(itemSlot()).toBeUndefined();
-  advance();
   await click('浏览器后退');
   await removeItem('change');
   expect(writes[1]).toEqual([endpoint + '/change', 'DELETE', '3', {}]);
