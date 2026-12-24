@@ -55,15 +55,25 @@ const items = [
   { id: 'd', adjustType: 1, name: '新部门', parentOrgId: 'a', ...roles },
   { id: 'change', adjustType: 2, targetOrgId: 'c', name: '合成名称', addEmployment: false, ...roles },
   { id: 'masked', adjustType: 2 },
+  { id: 'stop', adjustType: 3, targetOrgId: 's' },
 ];
 const post = { entry: 'detail.change', adjustType: 2, targetOrgId: 'a' };
 let root: ReturnType<typeof createRoot>;
 let reads: string[];
 let writes: unknown[][];
 let status: number;
+let conflict: boolean;
+let candidatesDenied: boolean;
+let saved: Record<string, unknown>;
+let revisions: (string | null)[];
+const emptyLinks = { transferOldHeadSubordinates: null, adjustNewHeadManager: null, newHeadManagerId: null };
+const stale = '负责人已是现任，原联动选择已失效';
 let current: () => Promise<Response>;
 beforeEach(() => {
   hidden.clear();
+  conflict = candidatesDenied = false;
+  saved = {};
+  revisions = [];
   readonly.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -73,13 +83,14 @@ beforeEach(() => {
   current = async () => Response.json({ personInChargeId: 'old' });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
+      revisions.push(new Headers(init.headers).get('if-match'));
       writes.push([url, init.method, JSON.parse(String(init.body))]);
       if (status !== 200) {
         const code = {
           400: 'VALIDATION_FAILED',
           403: 'FORBIDDEN',
           404: 'NOT_FOUND',
-          409: 'CONFLICT',
+          409: conflict ? 'REVISION_CONFLICT' : 'CONFLICT',
           413: 'PAYLOAD_TOO_LARGE',
         }[status];
         return Response.json({ error: { code, message: '联动拒绝' + status } }, { status });
@@ -96,15 +107,26 @@ beforeEach(() => {
         id: 'roles',
         createdBy: 'writer',
         revision: writes.length + 1,
-        effectiveDate: date,
+        effectiveDate: hidden.has('effectiveDate') ? undefined : date,
         approvalStatus: 0,
         approvalInstanceId: null,
         contentView: { mode: 'live' },
         sections: { org: { count: items.length, hiddenRowCount: 0 } },
       });
-    if (url === detail + '/items/org') return Response.json({ items });
+    if (url === detail + '/items/org') {
+      const rows = items.map((item) => {
+        const row = { ...item, ...(['d', 'change'].includes(item.id) && saved) };
+        return Object.fromEntries(Object.entries(row).filter(([key]) => !hidden.has('orgItems.' + key)));
+      });
+      return Response.json({ items: rows });
+    }
     if (url === detail + '/preview') return Response.json({ roots });
     if (url.startsWith('/api/tenant/org/organizations/')) return current();
+    if (candidatesDenied && url.startsWith('/api/tenant/org/person-candidates?'))
+      return Response.json(
+        { error: { code: 'FORBIDDEN', message: '无权填写组织负责人、HRBP 或店长' } },
+        { status: 403 },
+      );
     if (url.startsWith('/api/tenant/org/person-candidates?'))
       return Response.json({ items: Object.entries(people).map(([id, name]) => ({ id, name })) });
     if (url.startsWith('/api/tenant/personnel/employees/'))
@@ -383,15 +405,22 @@ it('列表换目标后按新目标现任重新判定并清掉旧选择', async (
   await click('保存');
   expect(writes).toEqual([[endpoint, 'POST', { ...post, targetOrgId: 'b', personInChargeId: 'next' }]]);
 });
-it('现任已变为明细拟任人，只改简称不代替用户撤销原联动', async () => {
+it.each(['list', 'editor'])('P2-3a %s 拟任人已是现任，只改简称先拦下，显式清除联动后一起保存', async (view) => {
   current = async () => Response.json({ personInChargeId: 'next' });
-  await open();
-  await click('编辑明细', row('change'));
+  await open(view);
+  if (view === 'editor') await act(async () => title('c').click());
+  await click('编辑明细', view === 'editor' ? document : row('change'));
   expect(radio(transfer).disabled).toBe(true);
   expect(radio(adjust).checked).toBe(false);
   await change('简称', '简');
+  status = 400;
   await click('保存');
-  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简' }]]);
+  expect(writes).toEqual([]);
+  expect(document.querySelector('.ant-modal')?.textContent).toContain(stale);
+  await click('清除失效联动');
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简', ...emptyLinks }]]);
 });
 it('编辑已有指定经理的明细，调整改否提交清空经理', async () => {
   await open();
@@ -399,4 +428,195 @@ it('编辑已有指定经理的明细，调整改否提交清空经理', async (
   await choose(adjust, false);
   await click('保存');
   expect(writes).toEqual([[endpoint + '/change', 'PATCH', { adjustNewHeadManager: false, newHeadManagerId: null }]]);
+});
+
+const modal = () => document.querySelector('.ant-modal')!;
+async function edit(id = 'change') {
+  await open();
+  await click('编辑明细', row(id));
+}
+function delayCurrent() {
+  let complete!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => (complete = resolve));
+  current = () => pending;
+  return async (personInChargeId: string) => act(async () => complete(Response.json({ personInChargeId })));
+}
+it('P2-1 两个目标的现任都不是拟任人，换目标保留角色和简称，清三项后重选', async () => {
+  await start();
+  await change('简称', '保留');
+  await person('HRBP', 'hr');
+  await both();
+  await person(manager, 'boss');
+  const release = delayCurrent();
+  await change('目标组织', 'b');
+  expect(button('保存').disabled).toBe(true);
+  await release('old');
+  for (const name of [transfer, adjust]) {
+    expect(radio(name).checked).toBe(false);
+    expect(radio(name, false).checked).toBe(false);
+  }
+  await click('保存');
+  expect(writes).toEqual([]);
+  await choose(transfer);
+  await choose(adjust);
+  expect(field(manager)?.textContent).not.toContain(people.boss);
+  await click('保存');
+  expect(writes).toEqual([
+    [endpoint, 'POST', { ...post, targetOrgId: 'b', ...linked, hrbpId: 'hr', shortName: '保留' }],
+  ]);
+});
+
+it.each(['edit', 'list', 'editor'])('P2-2 %s 同日 REVISION_CONFLICT 确认后必须等新的现任读取', async (entry) => {
+  if (entry === 'edit') await edit();
+  else {
+    if (entry === 'editor') {
+      await open('editor');
+      await act(async () => title('a').click());
+      await click('变更组织');
+    } else await start();
+    await both();
+  }
+  await change('简称', '冲突草稿');
+  const url = '/api/tenant/org/organizations/' + (entry === 'edit' ? 'c' : 'a') + '?asOf=' + date;
+  const count = () => reads.filter((value) => value === url).length;
+  expect(count()).toBe(1);
+  const release = delayCurrent();
+  conflict = true;
+  status = 409;
+  await click('保存');
+  expect(button('保存').disabled).toBe(true);
+  expect(reads.filter((value) => value === detail)).toHaveLength(2);
+  const before = count();
+  await click('已核对差异，继续编辑');
+  expect(button('保存').disabled).toBe(true);
+  expect(count()).toBe(before + 1);
+  expect(writes).toHaveLength(1);
+  await release('next');
+  expect(radio(transfer).disabled).toBe(true);
+  if (entry === 'edit') await click('清除失效联动');
+  status = 200;
+  await click('保存');
+  expect(revisions).toEqual(['1', '2']);
+  const target = entry === 'editor' ? { ...post, entry: 'editor.change' } : post;
+  const body = entry === 'edit' ? emptyLinks : { ...target, personInChargeId: 'next' };
+  expect(writes[1]?.[2]).toEqual({ ...body, shortName: '冲突草稿' });
+});
+
+it('P2-3a 失效联动无编辑权不能静默清除', async () => {
+  readonly.add('orgItems.transferOldHeadSubordinates');
+  current = async () => Response.json({ personInChargeId: 'next' });
+  await edit();
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([]);
+  expect(modal().textContent).toContain(stale);
+  expect(modal().textContent).toContain('无权编辑负责人联动');
+  expect(button('清除失效联动')?.disabled).not.toBe(false);
+});
+it.each(['change', 'd'])('P2-3b 暂存 %s 两项未填允许仅改简称', async (id) => {
+  saved = { ...emptyLinks, isStaged: true };
+  await edit(id);
+  await change('简称', '暂存');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/' + id, 'PATCH', { shortName: '暂存' }]]);
+});
+it('P2-3b 暂存行不拦已是现任，调整选否仍清除指定上级', async () => {
+  saved = { isStaged: true };
+  current = async () => Response.json({ personInChargeId: 'next' });
+  await edit();
+  expect(modal().textContent).not.toContain(stale);
+  await choose(adjust, false);
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { adjustNewHeadManager: false, newHeadManagerId: null }]]);
+});
+it.each([null, 'boss'])('P2-4a 上级被裁剪（原值 %s），调整由是改否一律阻止', async (value) => {
+  hidden.add('orgItems.newHeadManagerId');
+  saved = { newHeadManagerId: value };
+  await edit();
+  expect(field(manager)).toBeUndefined();
+  await choose(adjust, false);
+  await click('保存');
+  expect(writes).toEqual([]);
+  expect(modal().textContent).toContain('看不到新负责人上级，不能改为否');
+});
+it.each(['old', null] as const)('P2-4b 联动可见只读且全空，负责人改为 %s 无需改联动', async (value) => {
+  for (const key of Object.keys(emptyLinks)) readonly.add('orgItems.' + key);
+  saved = emptyLinks;
+  await edit();
+  await person('负责人', value);
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { personInChargeId: value }]]);
+});
+it.each(['old', null] as const)('P2-4b 联动裁剪，负责人改为 %s 不能推断原值为空', async (value) => {
+  saved = emptyLinks;
+  hidden.add('orgItems.newHeadManagerId');
+  await edit();
+  await person('负责人', value);
+  await click('保存');
+  expect(writes).toEqual([]);
+  expect(modal().textContent).toContain('无权编辑负责人联动');
+});
+it('P2-4c 仅上级可编辑，候选 403 有提示且不指定上级仍可保存简称', async () => {
+  for (const key of [
+    'personInChargeId',
+    'hrbpId',
+    'shopOwnerId',
+    'orgItems.transferOldHeadSubordinates',
+    'orgItems.adjustNewHeadManager',
+  ])
+    readonly.add(key);
+  candidatesDenied = true;
+  saved = { newHeadManagerId: null };
+  await edit();
+  await act(async () => {
+    field(manager)!
+      .querySelector('.ant-select-selector')!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain('候选人员加载失败或无权限');
+  expect(reads.filter((url) => url.includes('person-candidates'))).toHaveLength(1);
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简' }]]);
+});
+
+it.each(['change', 'd'])('P2-5 %s 无生效日查看权，仅清 HRBP 不动负责人', async (id) => {
+  hidden.add('effectiveDate');
+  await edit(id);
+  expect(modal().querySelector('.ant-select')).toBeNull();
+  for (const label of [transfer, adjust]) expect(field(label)?.querySelector('input:not(:disabled)')).toBeNull();
+  await click('清空HRBP');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/' + id, 'PATCH', { hrbpId: null }]]);
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+});
+it.each([true, false])('P2-5 无生效日查看权，清负责人按联动编辑权处理，允许=%s', async (allowed) => {
+  hidden.add('effectiveDate');
+  if (!allowed) readonly.add('orgItems.adjustNewHeadManager');
+  await edit();
+  await click('清空负责人');
+  await click('保存');
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+  if (allowed) expect(writes).toEqual([[endpoint + '/change', 'PATCH', { personInChargeId: null, ...emptyLinks }]]);
+  else {
+    expect(writes).toEqual([]);
+    expect(modal().textContent).toContain('无权编辑负责人联动');
+  }
+});
+it.each(['新建组织', '变更组织'])('P2-5 列表%s无生效日不能选人或单改联动', async (action) => {
+  hidden.add('effectiveDate');
+  await start(action);
+  expect(modal().querySelector('.ant-select')).toBeNull();
+  for (const label of ['负责人', 'HRBP', transfer, adjust])
+    expect(field(label)?.querySelector('.readonly-field')).toBeTruthy();
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+});
+it('P2-6 申请详情停用分表保留两列与占位', async () => {
+  await open('detail');
+  const tr = row('stop');
+  const headers = [...tr.closest('table')!.querySelectorAll('thead th')].map((el) => el.textContent);
+  for (const label of ['负责人', 'HRBP']) {
+    expect(headers).toContain(label);
+    expect(tr.cells[headers.indexOf(label)]?.textContent).toBe('--');
+  }
 });
