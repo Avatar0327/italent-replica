@@ -27,7 +27,11 @@ import {
 } from '../employment/context.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFieldsInTransaction,
+  resolveModuleScopeInTransaction,
+} from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { requireTransferSource } from '../transfer/access.js';
 import { prepareHeadTransferBatch } from '../transfer/head-batch.js';
@@ -42,8 +46,14 @@ import type { LinkageOptions } from '../transfer/linkage/input.js';
 import { normalizeLinkage } from '../transfer/linkage/input.js';
 import { notEligible } from '../transfer/linkage/validation.js';
 import { previewTransferChecked } from '../transfer/preview.js';
-import { normalizeTransferInput, requireTransferWrite, transferTargetContext } from '../transfer/service.js';
+import {
+  normalizeTransferInput,
+  requireTransferWrite,
+  TRANSFER_REASON_MISMATCH,
+  transferTargetContext,
+} from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import { transferMismatchMessage } from './envelope.js';
 import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
 import { transferRaw, type TransferContent, type TransferGate } from './transfer-items.js';
@@ -316,6 +326,21 @@ async function authorizePositionReference(
   positionReference(state.positions, row);
 }
 
+/** DEC-1486：命令守卫也会校验表单，须在错误进入守卫或写入响应前移除可推断隐藏字段的细节。 */
+async function checkTransferForm<T>(tx: Tx, env: Env, check: () => Promise<T>): Promise<T> {
+  try {
+    return await check();
+  } catch (error) {
+    if (
+      !(error instanceof AppError) ||
+      (error.details as { reason?: string } | undefined)?.reason !== TRANSFER_REASON_MISMATCH
+    )
+      throw error;
+    const fields = await getModuleViewableFieldsInTransaction(env.deps, env.base, OBJECT, tx);
+    throw new AppError(error.code, transferMismatchMessage(fields, error.message));
+  }
+}
+
 async function saveRow(
   tx: Tx,
   env: Env,
@@ -331,7 +356,9 @@ async function saveRow(
   const access = await authorizeChange(tx, env, view, ctx, employeeId, before, draft, touched);
   positionSides ??= env.positionSides;
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
-  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft));
+  const parsed = await checkTransferForm(tx, env, () =>
+    normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, draft)),
+  );
   // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
   if (draft.positionId && env.button && !isGeneratedRow(before, draft)) {
     const positions = positionSides?.after.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
@@ -377,6 +404,7 @@ async function saveRow(
  */
 async function requireTargetScope(
   tx: Tx,
+  env: Env,
   ctx: EmploymentContext,
   view: View,
   employeeId: string,
@@ -384,7 +412,9 @@ async function requireTargetScope(
 ) {
   if (!draft.departmentId) return;
   const bare = { ...draft, positionId: null, positionItemId: null };
-  const parsed = await normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, bare));
+  const parsed = await checkTransferForm(tx, env, () =>
+    normalizeTransferInput(tx, ctx, transferRaw(view.effectiveDate, bare)),
+  );
   const target = await transferTargetContext(tx, ctx, employeeId, parsed, draft.departmentId);
   await requireScopedEmploymentObject(tx, target, employeeId, draft.departmentId);
 }
@@ -397,7 +427,7 @@ async function authorizeRetarget(tx: Tx, env: Env, view: View, row: TransferItem
   const ctx = await employment(tx, env);
   await authorizeChange(tx, env, view, ctx, row.employeeId, row, draft);
   await requireTransferSource(tx, ctx, row.employeeId, INITIATOR);
-  await requireTargetScope(tx, ctx, view, row.employeeId, draft);
+  await requireTargetScope(tx, env, ctx, view, row.employeeId, draft);
 }
 
 /**
@@ -414,7 +444,7 @@ async function reachEmployee(
   await requireTransferSource(tx, ctx, employeeId, INITIATOR);
   if (!target) return;
   await authorizeChange(tx, env, target.view, ctx, employeeId, null, target.draft, GENERATED_TOUCHED);
-  await requireTargetScope(tx, ctx, target.view, employeeId, target.draft);
+  await requireTargetScope(tx, env, ctx, target.view, employeeId, target.draft);
 }
 
 async function removeRow(tx: Tx, env: Env, view: View, row: TransferItem) {
@@ -455,7 +485,7 @@ async function headBatch(tx: Tx, env: Env, view: View, ids: readonly string[]) {
         authorized.get(key) ?? authorizeChange(tx, env, view, ctx, employeeId, null, draft, GENERATED_TOUCHED);
       authorized.set(key, access);
       await access;
-      return batch.save(employeeId, transferRaw(view.effectiveDate, draft));
+      return checkTransferForm(tx, env, () => batch.save(employeeId, transferRaw(view.effectiveDate, draft)));
     },
   };
 }

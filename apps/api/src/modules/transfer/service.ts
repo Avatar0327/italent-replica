@@ -76,6 +76,8 @@ export interface TransferFormReads {
   form(id: string): ReturnType<typeof resolveTransferForm>;
 }
 
+export const TRANSFER_REASON_MISMATCH = 'TRANSFER_REASON_MISMATCH';
+
 export async function normalizeTransferInput(
   tx: Tx,
   ctx: EmploymentContext,
@@ -104,7 +106,7 @@ export async function normalizeTransferInput(
         item.code === input.reasonCode && (!item.transferTypeCode || item.transferTypeCode === input.transferTypeCode),
     )
   )
-    throw new AppError('VALIDATION_FAILED', '调动原因不适用于所选类型');
+    throw new AppError('VALIDATION_FAILED', '调动原因不适用于所选类型', { reason: TRANSFER_REASON_MISMATCH });
   const employment = normalizeEmploymentInput(ctx, {
     kind: 'transfer',
     mode: input.mode,

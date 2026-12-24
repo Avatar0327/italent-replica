@@ -28,6 +28,11 @@ export const TARGET_ORG_FIELD = 'orgItems.targetOrgId';
 export const PARENT_ORG_FIELD = 'orgItems.parentOrgId';
 export const TRANSFER_DEPARTMENT_FIELD = 'transferItems.departmentId';
 const EMPLOYEE_FIELD = 'transferItems.employeeId';
+/** DEC-1486：类型随员工授权，兼容性提示同时依赖两列。写入校验和执行回执都按当前查看权披露。 */
+export function transferMismatchMessage(viewable: Viewable, message: string) {
+  return sees(viewable, EMPLOYEE_FIELD, 'transferItems.reasonCode') ? message : '有无权查看的内容未通过校验';
+}
+
 const FIELD_KEY = 'field';
 /**
  * 停用的新上级（ORG_INACTIVE）命中的是新上级字段，审批节点只按 `orgItems.parentOrgId` 判（第 7 轮 P2①，与读接口同口径）。
