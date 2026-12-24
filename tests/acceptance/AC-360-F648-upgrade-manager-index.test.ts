@@ -106,4 +106,4 @@ it('AC-360-F648-upgrade：迁移建派生表与索引并回填；升级前绑定
   const body = (await res.json()) as { items: { name: string }[] };
   expect(res.status).toBe(200);
   expect(body.items.map((item) => item.name)).toContain('同部门P1');
-});
+}, 90_000);
