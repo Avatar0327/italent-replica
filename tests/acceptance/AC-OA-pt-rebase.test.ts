@@ -28,7 +28,7 @@ async function setup() {
     operation: 3,
     employeeId,
     partTimeRecordId: await w.record(w.b),
-    departmentId: w.a,
+    departmentId: await w.org('合成原目标', w.a),
   });
   for (const row of [end, move]) await mutate(w, row.partTimeRecordId!);
   const stale = async () =>
@@ -117,7 +117,7 @@ it.each(['单行', '整单'])('%s刷新同键在改绑和删行后按首次记�
   const body = await first.json();
   expect(body).not.toHaveProperty('partTime');
   expect((await w.apply(id, 'patch', { departmentId: w.b }, move.id)).status).toBe(200);
-  w.access.org = only(w.b, w.subject);
+  w.access.org = only(w.a, w.b, w.subject);
   expect((await replay()).status).toBe(404);
   w.access.org = ALL;
   for (const row of await w.rows(id)) expect((await w.apply(id, 'delete', {}, row.id)).status).toBe(200);

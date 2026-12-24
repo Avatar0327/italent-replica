@@ -119,6 +119,11 @@ it('原值按结束与转移分列，空结束日保留，节点勾选同时裁�
   const employeeId = w.employeeId;
   const endDate = addDays(w.head().effectiveDate, 20);
   const positionId = randomUUID();
+  const targetPosition = randomUUID();
+  await w.inTenant((tx) =>
+    tx.execute(sql`INSERT INTO job_position_objects(id, tenant_id)
+      VALUES (${positionId}, ${w.tenant.id}), (${targetPosition}, ${w.tenant.id})`),
+  );
   const record = await w.inTenant((tx) =>
     insertPartTimeRecord(tx, { tenantId: w.tenant.id, employeeId, departmentId: w.b, positionId, endDate }),
   );
@@ -129,7 +134,7 @@ it('原值按结束与转移分列，空结束日保留，节点勾选同时裁�
     employeeId,
     partTimeRecordId: record,
     departmentId: w.a,
-    positionId: randomUUID(),
+    positionId: targetPosition,
   });
   const snap = await snapshot(w, id);
   const dates = [
