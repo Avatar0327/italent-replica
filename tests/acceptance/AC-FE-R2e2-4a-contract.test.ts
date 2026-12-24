@@ -83,3 +83,15 @@ it('AC-OA-02 暂存行未填两项联动，允许只改简称', async () => {
   expect(accepted.status, await accepted.clone().text()).toBe(200);
   expect((await reader(w).items(view.id)).items).toMatchObject([{ id, ...staged, ...body, personInChargeId: newHead }]);
 });
+
+it('AC-OA-02 暂存行联动为空，PATCH 只换负责人成功', async () => {
+  const { w, view, sub1, headChange } = await setup(db().db, 'fe4a-staged-head');
+  const staged = { isStaged: true, transferOldHeadSubordinates: null, adjustNewHeadManager: null };
+  const created = await w.item(view.id, headChange(staged));
+  const id = created.items[0]!.id;
+  const body = itemBody({ personInChargeId: sub1 }, [], true);
+  expect(body).toEqual({ personInChargeId: sub1 });
+  const accepted = await w.patchItem(view.id, id, body, created.revision);
+  expect(accepted.status, await accepted.clone().text()).toBe(200);
+  expect((await reader(w).items(view.id)).items).toMatchObject([{ id, ...staged, ...body, newHeadManagerId: null }]);
+});
