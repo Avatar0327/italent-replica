@@ -44,6 +44,7 @@ export const ORG_ADJUSTMENT_SECTION_FIELDS = {
   ],
   transferItems: [
     'transferItems.employeeId',
+    'transferItems.reasonCode',
     'transferItems.departmentId',
     'transferItems.positionId',
     'transferItems.postId',

@@ -999,6 +999,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/form-configuration.ts#resolveTransferForm',
     'apps/api/src/modules/transfer/linkage/input.ts#normalizeLinkage',
     'apps/api/src/modules/transfer/linkage/store.ts#hasLinkage',
+    '#TRANSFER_REASON_MISMATCH',
     '#schema',
   ],
   'apps/api/src/modules/transfer/service.ts#requireDirectTransfer': [

@@ -1713,7 +1713,7 @@ export const DIGESTS: Digests = {
     employment: 'e220097587dc',
     generatedGate: '40e90000fed9',
     removeRow: 'c832d30fdfa1',
-    saveRow: 'f48f098925bd',
+    saveRow: '10dbc2d9bf82',
     transferGate: 'ec5244f1724b',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
@@ -2548,7 +2548,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/transfer/service.ts': {
     createTransfer: '0990be86cacd',
-    normalizeTransferInput: 'b87149f1e38c',
+    normalizeTransferInput: 'a31b9d91acbe',
     requireDirectTransfer: '51a8e83b978b',
     requireTransferEditedWrite: '6bb5ad536546',
     requireTransferWrite: '2a9f6e41f020',
@@ -3946,7 +3946,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': 'dc418a6e5d74',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': '1376e17a5d18',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': 'f7017bd38894',
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': 'e36a4f878112',
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': '048e2caaa1e2',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': 'a72f7398f344',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#rebaseTransferRoute': '486538280a50',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId':
@@ -4564,7 +4564,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/routes.ts#route:PUT /transfers/settings': 'c225d6ed449e',
   'apps/api/src/modules/transfer/routes.ts#visibleTransferForm': '82d44ef14009',
   'apps/api/src/modules/transfer/service.ts#createTransfer': 'dccdbe17a342',
-  'apps/api/src/modules/transfer/service.ts#normalizeTransferInput': '5501baa6b6ca',
+  'apps/api/src/modules/transfer/service.ts#normalizeTransferInput': 'e75d46cb6b5b',
   'apps/api/src/modules/transfer/service.ts#requireDirectTransfer': '4bdb52ca15df',
   'apps/api/src/modules/transfer/service.ts#requireTransferEditedWrite': '27b94794f43d',
   'apps/api/src/modules/transfer/service.ts#requireTransferWrite': '27b94794f43d',
