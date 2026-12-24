@@ -177,6 +177,8 @@ it('AC-DEP-jia5a4b 序列同步有下一页时不能提前清零，续页异常�
   expect(await count(sequence, b)).toBe(1);
 });
 
+// 槽号按清理间隔取整。间隔调长并重启后，首个新时段的槽号可能早于已登记的槽号，这一次的失败不计、成功也不清零；
+// 之后的时段恢复正常。每个计数最多漏一个新时段，告警可能推迟一次，也可能提前一次，是已接受的代价（DEC-1465）。
 it('AC-DEP-jia5a4b 审计清理同槽台账重放只累计一次，原回调仍各一次，预算用尽的租户不清零', async () => {
   const job = 'audit.retention';
   const a = (await tenant()).id;
