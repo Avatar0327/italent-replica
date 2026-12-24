@@ -4,6 +4,7 @@ import { exitImportBatches, grantMembership, importRowResults, sql, withTenant }
 import { EXIT_IMPORT_HISTORY_PAGE_SIZE as size } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
 import { purgeExpiredImports } from '../../apps/api/src/modules/employment/exit-import-worker.js';
 import { batchWorld, fakeKind } from './AC-IMP-FW-S27-support.js';
@@ -23,7 +24,10 @@ async function denied(response: Response) {
 }
 async function ok(response: Response) {
   expect(response.status, await response.clone().text()).toBe(200);
-  return response.json();
+  return (await response.json()) as {
+    total: number;
+    items: { summary?: unknown; decision?: string; reason?: string }[];
+  };
 }
 async function world() {
   const { db } = database();
@@ -113,7 +117,7 @@ it('T-05 同一用户双租户、两类混排，先排除不可读一键再分�
   const x = await world();
   const tenantBatch = await x.batch('tenant', x.tenantId, 100);
   const others = [await x.batch('tenant', x.other), await x.batch('onboard', x.other)];
-  const visible = [];
+  const visible: string[] = [];
   for (let i = 0; i < size; i++) visible.unshift(await x.batch('onboard', x.tenantId, i));
   const filter = '?status=succeeded&from=' + TODAY + '&to=' + TODAY;
   const page = await ok(await x.get(filter));
@@ -158,18 +162,28 @@ it('D-06 冲突、状态、两个分页和列表只计可见行，摘要随权�
     decision: i === 1 ? 'skip' : null,
   }));
   await withTenant(x.db, x.tenantId, (tx) =>
-    tx
-      .insert(importRowResults)
-      .values([
-        ...pending,
-        { ...seed, rowNo: 40, status: 'skipped' },
-        { ...seed, rowNo: 41, status: 'overwritten', targetId: hidden },
-        { ...seed, rowNo: 42, status: 'overwritten', targetId: randomUUID() },
-        { ...seed, rowNo: 43, status: 'failed', errors: [{ column: 'B', reason: 'REF_DISABLED' }] },
-      ]),
+    tx.insert(importRowResults).values([
+      ...pending,
+      { ...seed, rowNo: 40, status: 'skipped' },
+      { ...seed, rowNo: 41, status: 'overwritten', targetId: hidden },
+      { ...seed, rowNo: 42, status: 'overwritten', targetId: randomUUID() },
+      { ...seed, rowNo: 43, status: 'failed', errors: [{ column: 'B', reason: 'REF_DISABLED' }] },
+      {
+        ...seed,
+        rowNo: 44,
+        status: 'succeeded_with_warning',
+        decision: 'overwrite',
+        conflictKind: 'PERSON_EXISTS',
+        targetId: randomUUID(),
+        errors: [
+          { column: 'B', reason: 'FIELD_HIDDEN' },
+          { column: 'C', reason: 'IGNORED_ON_OVERWRITE' },
+        ],
+      },
+    ]),
   );
-  const summary = { total: size + 4, conflictCount: size + 1, skippedCount: 1, overwrittenCount: 1 };
-  expect(await ok(await x.get('?status=succeeded'))).toMatchObject({ items: [{ ...summary, errorCount: 1 }] });
+  const summary = { total: size + 5, conflictCount: size + 1, skippedCount: 1, overwrittenCount: 2 };
+  expect(await ok(await x.get('?status=succeeded'))).toMatchObject({ items: [{ ...summary, errorCount: 3 }] });
   expect(await ok(await x.get(path))).toMatchObject(summary);
   const filtered = path + '?status=pending&conflictKind=PERSON_EXISTS';
   const first = await ok(await x.get(filtered));
@@ -183,14 +197,14 @@ it('D-06 冲突、状态、两个分页和列表只计可见行，摘要随权�
     summary: { name: '合成甲' },
     overwriteFields: ['name'],
   });
-  expect(first.items[1].decision).toBeNull();
+  expect(first.items[1]!.decision).toBeNull();
   expect(await ok(await x.get(filtered + '&page=2'))).toMatchObject({ total: size + 1, items: [{ rowNo: size + 2 }] });
   expect(await ok(await x.get(path + '?conflictKind=ASSIGNMENT_EXISTS'))).toMatchObject({ total: 0, items: [] });
   expect(await ok(await x.get(path + '?status=failed'))).toMatchObject({
     items: [{ errors: [{ reason: 'REF_NOT_FOUND' }] }],
   });
   x.access.summary = false;
-  expect((await ok(await x.get(filtered))).items[0].summary).toEqual({});
+  expect((await ok(await x.get(filtered))).items[0]!.summary).toEqual({});
   x.hidden.add(pending[1]!.targetId);
   expect(await ok(await x.get(filtered))).toMatchObject({ total: size, hasNext: false });
 });
@@ -202,7 +216,7 @@ it('DEC-1479② 逐列对照实际 xlsx，只有错误文件行序与 A 列，�
   const { code } = await x.dept('合成部门');
   const response = await op.submit([x.row(1, code), x.row(2, 'missing-dept'), x.row(3, code, { name: null })]);
   expect(response.status).toBe(202);
-  const { batchId } = await response.json();
+  const { batchId } = (await response.json()) as { batchId: string };
   await x.settle();
   const api = tenantApi(db, { authorize: undefined, clock });
   const file = () => op.get('/exits/import/batches/' + batchId + '/error-file');
@@ -218,7 +232,7 @@ it('DEC-1479② 逐列对照实际 xlsx，只有错误文件行序与 A 列，�
     for (const [cell, { value }] of book.cells)
       if (!cell.startsWith('A') && !cell.endsWith('1'))
         for (const item of projected.items) expect(Object.values(item)).not.toContain(value);
-    return projected.items[0].reason;
+    return projected.items[0]!.reason;
   }
   expect(await compare()).toContain('missing-dept');
   await op.reconfigure({ noView: [[RECORD_OBJECT_CODE, 'departmentId']] });
@@ -251,7 +265,7 @@ it('T-08 过期清理只影响本租户的行、块与文件，通用行入口�
       const result = await tx.execute(sql`SELECT r.name IS NULL AS cleaned,c.rows IS NULL AS cleared,
         b.purged_at IS NOT NULL AS purged FROM exit_import_rows r JOIN import_sheet_chunks c USING(tenant_id)
         JOIN exit_import_batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id WHERE r.tenant_id=${tenant}`);
-      expect(result.rows).toEqual([{ cleaned: purged, cleared: purged, purged }]);
+      expect(rowsOf(result)).toEqual([{ cleaned: purged, cleared: purged, purged }]);
     });
   }
 });
