@@ -1,4 +1,5 @@
 /** D1b / §5.7 P0+P1：租户互斥 → T04 消费记录 → 目标锁 → 记录行；失败先回滚再记状态。 */
+import { logJobStepFailure } from '../../runtime-log.js';
 import {
   and,
   eq,
@@ -315,6 +316,7 @@ export async function planSyncRun(deps: SyncDeps, input: SyncInput): Promise<Bat
       if (error instanceof AppError) throw error;
       if (!(error instanceof PlanFailure) && !(error instanceof SyncPortError) && plan.pageCommandId) {
         const committed = await transaction((tx) => plan.confirm(tx));
+        if (committed || !attempt) logJobStepFailure('succession.sync_recovery', input.tenantId, error);
         if (committed) return committed;
         if (!attempt) continue;
       }
