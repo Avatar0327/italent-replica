@@ -84,7 +84,11 @@ beforeEach(() => {
         }[status];
         return Response.json({ error: { code, message: '联动拒绝' + status } }, { status });
       }
-      return Response.json({ adjustmentId: 'roles', revision: 2, items: [{ id: url.split('/').at(-1) }] });
+      return Response.json({
+        adjustmentId: 'roles',
+        revision: writes.length + 1,
+        items: [{ id: url.split('/').at(-1) }],
+      });
     }
     reads.push(url);
     if (url === detail)
@@ -302,11 +306,12 @@ it.each(['transferOldHeadSubordinates', 'adjustNewHeadManager'])('必填的 %s �
   expect(document.querySelector('.ant-modal')?.textContent).toContain('无权编辑负责人联动');
 });
 it('现任加载期间不能提交', async () => {
-  const gate = Promise.withResolvers<Response>();
-  current = () => gate.promise;
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => (release = resolve));
+  current = () => pending;
   await start();
   expect(button('保存').disabled).toBe(true);
-  await act(async () => gate.resolve(Response.json({ personInChargeId: 'old' })));
+  await act(async () => release(Response.json({ personInChargeId: 'old' })));
   expect(button('保存').disabled).toBe(false);
 });
 it.each([400, 403, 404, 409, 413])('现任读取失败或被裁剪时不猜，保留服务端 %s 提示', async (code) => {
@@ -344,7 +349,8 @@ it.each([false, true])('停用或拖拽（拖拽 = %s）不展示也不发送角
 it.each(['list', 'detail'])('%s 新增和变更列显示姓名，裁剪保留占位', async (view) => {
   await open(view);
   for (const id of ['d', 'change', 'masked']) {
-    const tr = row(id);
+    const region = view === 'detail' ? '组织调整明细' : '明细调整（组织）';
+    const tr = document.querySelector<HTMLTableRowElement>(`[aria-label="${region}"] tr[data-row-key="${id}"]`)!;
     const headers = [...tr.closest('table')!.querySelectorAll('thead th')].map((el) => el.textContent);
     for (const [label, value] of [
       ['负责人', people.next],
@@ -352,4 +358,28 @@ it.each(['list', 'detail'])('%s 新增和变更列显示姓名，裁剪保留占
     ] as const)
       expect(tr.cells[headers.indexOf(label)]?.textContent).toBe(id === 'masked' ? '--' : value);
   }
+});
+it('编辑时已指定经理，无权清除经理时不能将调整改成否或清空负责人', async () => {
+  readonly.add('orgItems.newHeadManagerId');
+  await open();
+  await click('编辑明细', row('change'));
+  await choose(adjust, false);
+  await click('保存');
+  expect(writes).toEqual([]);
+  expect(document.querySelector('.ant-modal')?.textContent).toContain('无权编辑负责人联动');
+  await person('负责人', null);
+  await click('保存');
+  expect(writes).toEqual([]);
+});
+it('列表换目标后按新目标现任重新判定并清掉旧选择', async () => {
+  await start();
+  await both();
+  await person(manager, 'boss');
+  current = async () => Response.json({ personInChargeId: 'next' });
+  await change('目标组织', 'b');
+  expect(reads).toContain('/api/tenant/org/organizations/b?asOf=' + date);
+  expect(radio(transfer).disabled).toBe(true);
+  expect(radio(adjust).checked).toBe(false);
+  await click('保存');
+  expect(writes).toEqual([[endpoint, 'POST', { ...post, targetOrgId: 'b', personInChargeId: 'next' }]]);
 });
