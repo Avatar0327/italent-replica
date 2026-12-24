@@ -5,6 +5,7 @@ import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { rejectionMessage } from '../foundation/client.js';
 import { choices, dateField, refField, useCreateAccess, type Props as CreateProps } from './CreateActions.js';
+import { useHeadFields, yesNo } from './HeadFields.js';
 import { text } from './messages.js';
 import { display, itemBody, itemValues, orgBody, type OrgItem, type PreviewNode } from './model.js';
 import { useOrgCreate } from './org-create.js';
@@ -17,7 +18,7 @@ const actionLabel = (entry: Action) => text.orgAction[entry.endsWith('.stop') ? 
 type Mode = { entry: Action; item?: undefined } | { entry: 'edit'; item: OrgItem };
 // 预览节点的标记即本单该行的调整类型，决定“编辑明细”可改的字段（item-validation ALLOWED）。
 const KIND = { added: 1, changed: 2, deactivated: 3 } as const;
-export const yesNo = [true, false].map((value) => ({ value, label: value ? text.yes : text.no }));
+export { yesNo };
 const halfLevels = text.halfLevels.map((label, index) => ({ value: index + 1, label }));
 export const flat = (nodes: readonly PreviewNode[]): PreviewNode[] => nodes.flatMap((n) => [n, ...flat(n.children)]);
 
@@ -124,7 +125,7 @@ function useItemReader(
 /** 编辑器变更 / 停用既有组织（路由 4），以及改本单已有明细（路由 5），与新建共用同一命令槽。 */
 export function useChangeActions(props: Props) {
   const { row, refresh, preview, onOpen, list } = props;
-  const { field, allowed, write, dateVisible } = useCreateAccess();
+  const { field, allowed, write, dateVisible, peopleDate } = useCreateAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, readItem, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const [mode, setMode] = useState<Mode>();
@@ -136,9 +137,14 @@ export function useChangeActions(props: Props) {
   const kind = mode?.item ? (editKind ?? 2) : newKind;
   // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
   const base = mode?.item && { ...itemValues(mode.item), ...form.state?.baseline };
-  const fields = [...itemFields(kind, options, field, base), ...dateField(form, dateVisible)];
+  const target = mode && kind === 2 ? (mode.item?.targetOrgId ?? node?.orgId) : null;
+  const roles = useHeadFields(field, peopleDate(row, form), target, base);
+  const fields: FormField[] = itemFields(kind, options, field, base);
+  if (kind !== 3) fields.push(...roles.fields);
+  fields.push(...dateField(form, dateVisible));
   if (list && !mode?.item) fields.unshift(picker);
   const open = (next?: Mode) => {
+    roles.refresh();
     select(undefined);
     form.clear();
     setMode(next);
@@ -188,7 +194,7 @@ export function useChangeActions(props: Props) {
           groups={[{ title: '', fields }]}
           initialValues={mode.item && itemValues(mode.item)}
           notice={notice}
-          submission={{ ...form, locked: form.locked || !permitted }}
+          submission={{ ...form, locked: form.locked || !permitted || roles.loading }}
           onClose={() => open()}
           onSubmit={submit}
         />

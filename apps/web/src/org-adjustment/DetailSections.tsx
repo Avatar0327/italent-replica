@@ -1,4 +1,6 @@
 import { Alert, Button, Space, Table, Timeline, type TableColumnsType } from 'antd';
+import { PersonName } from '../org/PersonFields.js';
+import { useCreateAccess } from './CreateActions.js';
 import { text } from './messages.js';
 import { useState } from 'react';
 import { logActor, logComment } from '../approval/api.js';
@@ -27,6 +29,16 @@ export const allColumns = organizationColumns.map(([title, dataIndex]) => ({
   render: (value: string | boolean | null | undefined) =>
     typeof value === 'boolean' ? (value ? text.yes : text.no) : display(value),
 }));
+export function useRoleColumns() {
+  const { field } = useCreateAccess();
+  const person = (title: string, dataIndex: string) => ({
+    title,
+    dataIndex,
+    render: (id?: string | null) => (id && field(dataIndex).visible ? <PersonName id={id} /> : display(null)),
+  });
+  return [person(text.head, 'personInChargeId'), person(text.hrbp, 'hrbpId')];
+}
+
 export const outcomes: TableColumnsType<OrgItem> = [
   { title: text.staged, dataIndex: 'stagedLabel', render: display },
   { title: text.result, dataIndex: 'executionResultLabel', render: display },
@@ -51,11 +63,12 @@ export const outcomes: TableColumnsType<OrgItem> = [
 
 export function OrgSections({ id }: { id: string }) {
   const remote = useRemote<{ items: OrgItem[] }>(`${detailPath(id)}/items/org`);
+  const roles = useRoleColumns();
   const groups = [
-    { type: 1, title: text.addedSection, columns: allColumns.slice(0, 3) },
-    { type: 2, title: text.changedSection, columns: allColumns.slice(3, 6) },
+    { type: 1, title: text.addedSection, columns: [...allColumns.slice(0, 3), ...roles] },
+    { type: 2, title: text.changedSection, columns: [...allColumns.slice(3, 6), ...roles] },
     { type: 3, title: text.stoppedSection, columns: [allColumns[3]!, ...allColumns.slice(6)] },
-    { type: undefined, title: text.otherSection, columns: allColumns },
+    { type: undefined, title: text.otherSection, columns: [...allColumns, ...roles] },
   ];
   return (
     <RemoteContent state={remote}>

@@ -52,6 +52,11 @@ export interface OrgItem {
   targetOrgName?: string | null;
   originalParentOrgName?: string | null;
   parentOrgName?: string | null;
+  personInChargeId?: string | null;
+  hrbpId?: string | null;
+  transferOldHeadSubordinates?: boolean | null;
+  adjustNewHeadManager?: boolean | null;
+  newHeadManagerId?: string | null;
   batchTransfer?: boolean;
   parentOrgId?: string | null;
   parentItemId?: string | null;
@@ -148,6 +153,12 @@ export function itemBody(values: Values, nodes: readonly PreviewNode[], patch: b
     const blank = value === '' || value === null || value === undefined;
     const node = nodes.find((n) => n.key === value);
     if (!blank || patch) body[REFS[key] ?? key] = blank ? null : REFS[key] ? node && refOf(node) : value;
+  }
+  // 路由 5 清空负责人须整组清空，包含差异投影省略的原空值。表单先核对三项编辑权。
+  if (patch && body.personInChargeId === null) {
+    body.transferOldHeadSubordinates = null;
+    body.adjustNewHeadManager = null;
+    body.newHeadManagerId = null;
   }
   return body;
 }

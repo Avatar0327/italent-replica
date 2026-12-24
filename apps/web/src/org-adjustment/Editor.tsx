@@ -1,7 +1,7 @@
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { allColumns, outcomes } from './DetailSections.js';
+import { allColumns, outcomes, useRoleColumns } from './DetailSections.js';
 import { ChangeActions, useChangeActions } from './ChangeActions.js';
 import { CreateActions, type Props } from './CreateActions.js';
 import { EditorActions, useDrag } from './EditorActions.js';
@@ -125,6 +125,7 @@ function useViews(id: string) {
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
   const [changing, setChanging] = useState(false);
   const { remote, tree } = props.views;
+  const roles = useRoleColumns();
   const list = remote.data?.items ?? [];
   const { buttons, editButton } = useChangeActions({ ...props, list, onOpen: setChanging });
   const actions = (item: OrgItem) => (
@@ -149,6 +150,7 @@ function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
           columns={[
             { title: text.adjustType, dataIndex: 'adjustTypeLabel', render: display },
             ...allColumns,
+            ...roles,
             ...outcomes,
             { title: text.action, render: (_, item) => actions(item) },
           ]}
