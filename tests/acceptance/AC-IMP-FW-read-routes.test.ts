@@ -4,12 +4,19 @@ import { exitImportBatches, grantMembership, importRowResults, sql, withTenant }
 import { EXIT_IMPORT_HISTORY_PAGE_SIZE as size } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { AppError } from '../../apps/api/src/errors.js';
+import type { ImportKindHandler } from '../../apps/api/src/modules/employment/import-kind.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
 import { purgeExpiredImports } from '../../apps/api/src/modules/employment/exit-import-worker.js';
 import { batchWorld, fakeKind } from './AC-IMP-FW-S27-support.js';
 import { importWorld, TODAY } from './AC-DM-30-support.js';
-import { importOperator, PROFILE_OBJECT_CODE, RECORD_OBJECT_CODE } from './support/exit-import-operator.js';
+import {
+  EMPLOYEE_OBJECT_CODE,
+  importOperator,
+  PROFILE_OBJECT_CODE,
+  RECORD_OBJECT_CODE,
+} from './support/exit-import-operator.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 import { readXlsx, valueAt } from './support/xlsx-read.js';
 
@@ -29,7 +36,7 @@ async function ok(response: Response) {
     items: { summary?: unknown; decision?: string; reason?: string }[];
   };
 }
-async function world() {
+async function world(assignment: Partial<ImportKindHandler> = {}) {
   const { db } = database();
   const { ctx, id, peer, other } = await batchWorld(db, 'onboard');
   const { tenantId, userId, kinds } = ctx;
@@ -48,8 +55,12 @@ async function world() {
       fakeKind(kind, {
         authorize: async () => access.allowed,
         canReadTenantResults: async () => access.full,
+        readObjects: ['employee', 'profile', 'education', 'hire'],
         object: () => 'employee',
-        targetCode: async () => 'P-1',
+        referencesVisible: async (_row, _column, read) => {
+          await read('organization');
+          return true;
+        },
         conflict: async (_tx, reader, row) => ({
           key: row.sourceCode,
           summary: access.summary && reader.userId === userId ? { name: '合成甲' } : {},
@@ -63,7 +74,7 @@ async function world() {
         },
       }),
     );
-  kinds.register(fakeKind('assignment'));
+  kinds.register(fakeKind('assignment', assignment));
   const api = tenantApi(db, {
     clock,
     imports: { kinds, authorities },
@@ -90,7 +101,7 @@ async function world() {
     );
     return batchId;
   }
-  return { db, id, peer, other, tenantId, userId, get, batch, access, hidden, kinds };
+  return { db, id, peer, other, tenantId, userId, get, batch, access, hidden, kinds, authorities };
 }
 
 it('S-11/S-13/T-01 非法、随机、跨租户、非本人、失权和缺登记同形，默认不登记', async () => {
@@ -102,7 +113,14 @@ it('S-11/S-13/T-01 非法、随机、跨租户、非本人、失权和缺登记�
     await denied(await x.get('/bad/rows'));
     await denied(await x.get(path, x.peer));
     await denied(await x.get(path, x.userId, x.other));
-    await denied(await x.get(path + '?page=0'));
+    await denied(await x.get(path + '?page=0', x.peer));
+    await denied(await x.get(path + '?page=0', x.userId, x.other));
+    if (id === tenantBatch) await denied(await x.get(path + '?page=0'));
+    else {
+      const invalid = await x.get(path + '?page=0');
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+    }
     await denied(await tenantApi(x.db).request('GET', base + path, { tenant: x.tenantId, user: x.userId }));
   }
   await denied(await x.get('/' + tenantBatch + '/rows'));
@@ -129,9 +147,8 @@ it('T-05 同一用户双租户、两类混排，先排除不可读一键再分�
       items: visible.map((id) => ({ id, kind: 'onboard', status: 'succeeded' })),
     });
   check(page);
-  // 变异对照：按原始位置取满一页后才排除首项，将缺最后一条。
-  const early = [tenantBatch, ...visible].slice(0, size).filter((id) => id !== tenantBatch);
-  expect(() => check({ ...page, items: early.map((id) => ({ id, kind: 'onboard', status: 'succeeded' })) })).toThrow();
+  const restricted = await ok(await x.get(filter + '&kind=tenant'));
+  expect(() => check(restricted)).toThrow();
   expect(await ok(await x.get(filter + '&page=2'))).toMatchObject({ items: [], total: size });
   expect(await ok(await x.get('?kind=tenant'))).toMatchObject({ items: [], total: 0 });
   x.access.full = true;
@@ -190,7 +207,8 @@ it('D-06 冲突、状态、两个分页和列表只计可见行，摘要随权�
   const check = (items: unknown) =>
     expect(items).toMatchObject(pending.slice(1, size + 1).map(({ rowNo }) => ({ rowNo })));
   check(first.items);
-  expect(() => check(pending.slice(0, size).filter((row) => row.targetId !== hidden))).toThrow();
+  const otherPage = await ok(await x.get(filtered + '&page=2'));
+  expect(() => check(otherPage.items)).toThrow();
   expect(first.items[0]).toMatchObject({
     key: 'K1',
     decision: 'skip',
@@ -238,7 +256,10 @@ it('DEC-1479② 逐列对照实际 xlsx，只有错误文件行序与 A 列，�
   await op.reconfigure({ noView: [[RECORD_OBJECT_CODE, 'departmentId']] });
   expect(await compare()).toContain('已隐藏');
   await denied(await rows(x.session.user.id));
+  const history = () => api.request('GET', base, { user: op.userId, tenant: x.tenantId });
+  expect(await ok(await history())).toMatchObject({ total: 1, items: [{ id: batchId }] });
   await op.revokeScope(PROFILE_OBJECT_CODE);
+  expect(await ok(await history())).toMatchObject({ total: 0, items: [], hasNext: false });
   expect((await file()).status).toBe(403);
   await denied(await rows());
 });
@@ -268,4 +289,237 @@ it('T-08 过期清理只影响本租户的行、块与文件，通用行入口�
       expect(rowsOf(result)).toEqual([{ cleaned: purged, cleared: purged, purged }]);
     });
   }
+});
+
+it('P2-3 §6.5 任职已覆盖和可勾选行在撤回写权前后均不输出版本与指纹', async () => {
+  const x = await world({
+    readObjects: ['transfer'],
+    object: () => 'transfer',
+    conflict: async () => ({ key: '合成键', summary: {}, overwriteFields: ['level'] }),
+  });
+  let write = true;
+  x.authorities.register('transfer', async () => ({
+    keyDomainAll: false,
+    writeKeys: new Set<string>(),
+    scopePredicate: async (target) => 'id' in target && (target.access === 'read' || write),
+  }));
+  const batchId = await x.batch('assignment');
+  const row = {
+    tenantId: x.tenantId,
+    batchId,
+    sheet: '任职',
+    conflictKind: 'ASSIGNMENT_EXISTS',
+    targetRevision: 9,
+    targetFingerprint: '合成指纹',
+  };
+  await withTenant(x.db, x.tenantId, (tx) =>
+    tx.insert(importRowResults).values([
+      { ...row, rowNo: 1, targetId: randomUUID(), status: 'overwritten' },
+      { ...row, rowNo: 2, targetId: randomUUID() },
+    ]),
+  );
+  for (write of [true, false]) {
+    const { items } = await ok(await x.get('/' + batchId + '/rows'));
+    expect(items).toMatchObject([
+      { status: 'overwritten' },
+      write ? { key: '合成键', decision: null } : { status: 'failed', errors: [{ reason: 'RESULT_SCOPE_CHANGED' }] },
+    ]);
+    for (const item of items) {
+      expect.soft(item).not.toHaveProperty('targetRevision');
+      expect.soft(item).not.toHaveProperty('targetFingerprint');
+    }
+  }
+});
+
+it.each(['transfer', 'transfer_request', 'job_namespace'] as const)(
+  'P2-4 DEC-1485 缺 %s 授权时整类批次均不可见，其他类型仍按完整页返回',
+  async (absent) => {
+    const x = await world({
+      readObjects: ['employee', absent],
+      object: () => (absent === 'transfer' ? 'transfer' : 'employee'),
+    });
+    const populated = await x.batch('assignment', x.tenantId, 101);
+    const empty = await x.batch('assignment', x.tenantId, 100);
+    await withTenant(x.db, x.tenantId, (tx) =>
+      tx.insert(importRowResults).values({
+        tenantId: x.tenantId,
+        batchId: populated,
+        sheet: '任职',
+        rowNo: 1,
+        targetId: randomUUID(),
+        status: 'succeeded',
+      }),
+    );
+    const visible: string[] = [];
+    for (let i = 0; i < size; i++) visible.unshift(await x.batch('onboard', x.tenantId, i));
+    const query = '?status=succeeded';
+    const page = await ok(await x.get(query));
+    expect.soft(page).toMatchObject({
+      total: size,
+      hasNext: false,
+      items: visible.map((id) => ({ id, kind: 'onboard' })),
+    });
+    expect.soft(await ok(await x.get(query + '&page=2'))).toMatchObject({ total: size, items: [] });
+    await denied(await x.get('/' + randomUUID() + '/rows'));
+    for (const id of [populated, empty]) {
+      await denied(await x.get('/' + id + '/rows'));
+      await denied(await x.get('/' + id + '/rows?page=0'));
+    }
+    x.authorities.register(absent, async () => ({
+      keyDomainAll: false,
+      writeKeys: new Set<string>(),
+      scopePredicate: async () => true,
+    }));
+    expect(await ok(await x.get(query))).toMatchObject({ total: size + 2, hasNext: true });
+    expect(await ok(await x.get('/' + empty + '/rows'))).toMatchObject({ total: 0 });
+    expect(await ok(await x.get('/' + populated + '/rows'))).toMatchObject({ total: 1 });
+  },
+);
+
+it('P2-4 DEC-1485 未声明、空声明和行对象授权未登记均不能读取空批次', async () => {
+  const x = await world({ object: () => 'transfer' });
+  const batchId = await x.batch('assignment');
+  const handler = x.kinds.get('assignment');
+  for (const objects of [undefined, [], ['transfer']] as const) {
+    if (objects) handler.readObjects = objects;
+    const list = await ok(await x.get('?kind=assignment'));
+    expect.soft(list).toMatchObject({ total: 0, items: [], hasNext: false });
+    for (const query of ['', '?page=0']) await denied(await x.get('/' + batchId + '/rows' + query));
+  }
+});
+
+it('P2-5 S-13 先验可达性，非法页码只对可达者报错，保留处理器与已登记判据的异常', async () => {
+  const x = await world({
+    readObjects: ['employee', 'profile', 'education', 'hire'],
+    object: () => 'employee',
+    conflict: async () => {
+      throw new AppError('CONFLICT', '摘要冲突');
+    },
+  });
+  for (const id of ['bad', randomUUID()]) await denied(await x.get('/' + id + '/rows?page=0'));
+  const batchId = await x.batch('assignment');
+  const path = '/' + batchId + '/rows';
+  const row = {
+    tenantId: x.tenantId,
+    batchId,
+    sheet: '人员',
+    rowNo: 1,
+    conflictKind: 'PERSON_EXISTS',
+    targetId: randomUUID(),
+  };
+  await withTenant(x.db, x.tenantId, (tx) => tx.insert(importRowResults).values(row));
+  const handler = x.kinds.get('assignment');
+  const mapping = handler.object;
+  delete handler.object;
+  await denied(await x.get(path + '?page=0'));
+  handler.object = mapping!;
+  const invalid = await x.get(path + '?page=0');
+  expect.soft(invalid.status).toBe(400);
+  const conflict = await x.get(path);
+  expect.soft(conflict.status).toBe(409);
+  expect.soft(await conflict.json()).toMatchObject({ error: { code: 'CONFLICT', message: '摘要冲突' } });
+  x.authorities.register('organization', async () => {
+    throw new AppError('CONFLICT', '判据冲突');
+  });
+  handler.readObjects = ['organization', 'employee', 'profile', 'education', 'hire'];
+  handler.object = () => 'organization';
+  const failure = await x.get(path);
+  expect.soft(failure.status).toBe(409);
+  expect.soft(await failure.json()).toMatchObject({ error: { code: 'CONFLICT', message: '判据冲突' } });
+  handler.authorize = async () => {
+    throw new AppError('SERVICE_UNAVAILABLE', '暂不可用');
+  };
+  expect((await x.get('')).status).toBe(503);
+});
+
+it('P2-6 一键终态不算执行中，不扩充筛选值', async () => {
+  const x = await world();
+  x.access.full = true;
+  const stopped = await x.batch('tenant', x.tenantId, 2);
+  const expired = await x.batch('tenant', x.tenantId, 1);
+  await withTenant(x.db, x.tenantId, async (tx) => {
+    await tx.execute(sql`UPDATE exit_import_batches SET status='stopped' WHERE id=${stopped}`);
+    await tx.execute(sql`UPDATE exit_import_batches SET status='expired' WHERE id=${expired}`);
+  });
+  const query = '?kind=tenant';
+  expect.soft(await ok(await x.get(query))).toMatchObject({
+    total: 2,
+    items: [
+      { id: stopped, status: 'stopped', errorCount: 0 },
+      { id: expired, status: 'expired', errorCount: 0 },
+    ],
+  });
+  expect.soft(await ok(await x.get(query + '&status=running'))).toMatchObject({ total: 0, items: [] });
+  for (const status of ['stopped', 'expired']) expect((await x.get(query + '&status=' + status)).status).toBe(400);
+});
+
+it('P2-6 F-02 三行全成功、一行多错、部分成功和运行中的计数逐批与离职历史相同', async () => {
+  const { db } = database();
+  const x = await importWorld(db, 'fwcounts');
+  const { code } = await x.dept('合成部门');
+  const op = await importOperator(x);
+  const submit = async (rows: ReturnType<typeof x.row>[]) => {
+    const response = await op.submit(rows);
+    expect(response.status).toBe(202);
+    await x.settle();
+    return ((await response.json()) as { batchId: string }).batchId;
+  };
+  const clean = await submit([1, 2, 3].map((n) => x.row(n, code)));
+  const multi = await submit([x.row(1, code, { name: null, email: null })]);
+  const mixed = await submit([x.row(1, code, { email: 'fresh@example.com' }), x.row(2, 'absent')]);
+  const running = randomUUID();
+  await withTenant(db, x.tenantId, (tx) =>
+    tx.insert(exitImportBatches).values({
+      tenantId: x.tenantId,
+      id: running,
+      submittedBy: op.userId,
+      commandId: running,
+      fileName: '合成.xlsx',
+      status: 'running',
+      total: 4,
+    }),
+  );
+  const api = tenantApi(db, { authorize: undefined, clock });
+  const get = (suffix: string) => api.request('GET', base + suffix, { user: op.userId, tenant: x.tenantId });
+  const counts = async (response: Response) => {
+    expect(response.status).toBe(200);
+    type Item = { id: string; total: number; errorCount: number | null; hasErrorFile: boolean };
+    const { items } = (await response.json()) as { items: Item[] };
+    return Object.fromEntries(
+      items.map(({ id, total, errorCount, hasErrorFile }) => [id, { total, errorCount, hasErrorFile }]),
+    );
+  };
+  const old = await counts(await op.get('/exits/import/batches'));
+  expect(old).toEqual({
+    [clean]: { total: 3, errorCount: 0, hasErrorFile: false },
+    [multi]: { total: 1, errorCount: 2, hasErrorFile: true },
+    [mixed]: { total: 2, errorCount: 1, hasErrorFile: true },
+    [running]: { total: 4, errorCount: null, hasErrorFile: false },
+  });
+  expect.soft(await counts(await get('?kind=exit'))).toEqual(old);
+  await denied(await get('/' + clean + '/rows'));
+  for (const id of [multi, mixed]) expect(await ok(await get('/' + id + '/rows'))).toMatchObject({ total: 1 });
+  expect(await ok(await get('?kind=exit'))).toMatchObject({ total: 4 });
+  await op.revokeScope(EMPLOYEE_OBJECT_CODE);
+  expect(await ok(await get('?kind=exit'))).toMatchObject({ total: 0, items: [], hasNext: false });
+  await denied(await get('/' + multi + '/rows?page=0'));
+});
+
+it('P2-7 DEC-1479② 部门编码内的控制字符与错误文件 A 列同步剔除', async () => {
+  const { db } = database();
+  const x = await importWorld(db, 'fwclean');
+  const op = await importOperator(x);
+  const response = await op.submit([x.row(1, 'absent\u0001dept')]);
+  expect(response.status).toBe(202);
+  const { batchId } = (await response.json()) as { batchId: string };
+  await x.settle();
+  const file = await op.get('/exits/import/batches/' + batchId + '/error-file');
+  expect(file.status).toBe(200);
+  const reason = valueAt(readXlsx(Buffer.from(await file.arrayBuffer())), 'A2');
+  expect(reason).toContain('absentdept');
+  const api = tenantApi(db, { authorize: undefined, clock });
+  const result = await ok(
+    await api.request('GET', base + '/' + batchId + '/rows', { user: op.userId, tenant: x.tenantId }),
+  );
+  expect(result.items).toEqual([{ rowNo: 2, reason }]);
 });
