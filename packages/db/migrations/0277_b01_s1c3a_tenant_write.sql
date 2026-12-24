@@ -46,11 +46,10 @@ DECLARE
   ids uuid[];
   had_member boolean;
 BEGIN
+  RETURN QUERY SELECT a.outcome, NULL::uuid
+    FROM auth_admit_tenant(p_session, p_epoch, COALESCE(p_now, clock_timestamp())) a WHERE a.outcome <> 'ok';
+  IF FOUND THEN RETURN; END IF;
   SELECT user_id INTO actor FROM auth_sessions WHERE id = p_session;
-  IF actor IS NULL OR tenant IS NULL THEN
-    RETURN QUERY SELECT 'unauthenticated'::text, NULL::uuid;
-    RETURN;
-  END IF;
   PERFORM 1 FROM tenants WHERE id = tenant FOR SHARE;
   IF p_update IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM permission_user_person_links WHERE tenant_id = tenant AND user_id = p_update
