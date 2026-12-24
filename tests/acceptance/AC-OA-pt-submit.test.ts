@@ -127,11 +127,14 @@ it('DEC-1487 提交后原兼职结束，原键仍按现权复核并返回首次�
   expect((await w.audits(id)).filter((a) => a === 'org-adjustment.submit')).toHaveLength(1);
 });
 
-it.each(['提交', '重提', '整单刷新', '提交重放'])('DEC-1487 %s先判全部兼职行的任职范围', async (action) => {
+it.each(['提交', '重提', '整单刷新', '提交重放', '删行重放'])('DEC-1487 %s先判全部兼职行的任职范围', async (action) => {
   const scene = await setup(action === '重提');
   const { w, id, submit, target } = scene;
   const key = randomUUID();
-  if (action === '重提' || action === '提交重放') expect((await submit(key)).status).toBe(200);
+  if (action === '重提' || action.endsWith('重放')) expect((await submit(key)).status).toBe(200);
+  if (action === '删行重放') {
+    await w.inTenant((tx) => tx.execute(sql`DELETE FROM org_adjustment_part_time_items WHERE adjustment_id=${id}`));
+  }
   const request =
     action === '重提' ? await afterRejection(scene) : action === '整单刷新' ? () => w.rebaseAll(id) : () => submit(key);
   const before = await w.stored(id);
