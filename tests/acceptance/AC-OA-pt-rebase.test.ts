@@ -65,7 +65,7 @@ it('AC-OA-08 单行只刷新对应基线，审计不含业务值，新增行照�
   }
 });
 
-it('AC-OA-08 原兼职已结束：单行拒绝，整单同提交拒绝，无写入', async () => {
+it('AC-OA-08 原兼职已结束：单行和整单刷新都拒绝，基线不变', async () => {
   const { w, id, move } = await setup();
   const end = addDays(w.head().effectiveDate, -2);
   await w.inTenant((tx) =>
@@ -78,10 +78,8 @@ it('AC-OA-08 原兼职已结束：单行拒绝，整单同提交拒绝，无写�
   const { code, message, details } = partTimeNotFound();
   expect(res.status).toBe(404);
   expect(await res.json()).toEqual({ error: { code, message, details } });
-  for (const action of ['rebase', 'submit']) {
-    const denied = await w.call('POST', `${BASE}/${id}/${action}`, { ifMatch: before.revision, body: {} });
-    expect([denied.status, await denied.text()]).toEqual([404, missing]);
-  }
+  const denied = await w.rebaseAll(id);
+  expect([denied.status, await denied.text()]).toEqual([404, missing]);
   expect(await w.state(id)).toEqual(before);
 });
 

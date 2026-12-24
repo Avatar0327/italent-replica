@@ -4,11 +4,12 @@ import { sql } from '@italent/db';
 import { addDays, ORG_ADJUSTMENT_SECTION_FIELDS, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { bumpPartTimeRevision } from '../../apps/api/src/modules/employment/part-time/store.js';
 import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment/snapshot.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import type { InstanceView } from './AC-APV-support.js';
 import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
-import { ALL, BASE, only } from './AC-OA-head-support.js';
+import { ALL, BASE, expectError, only } from './AC-OA-head-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
 import { approvalFixture } from './AC-OA-read-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
@@ -60,13 +61,20 @@ async function revoked(scene: Awaited<ReturnType<typeof setup>>, request: () => 
   expect(await w.stored(id)).toEqual(before);
 }
 
-it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
-  const scene = await setup();
-  const { w, id, submit, hrbp } = scene;
-  await revoked(scene, submit);
-  const res = await submit();
-  expect(res.status, await res.clone().text()).toBe(200);
-  expect(await res.json()).toMatchObject({ approvalStatus: 1 });
+type Scene = Awaited<ReturnType<typeof setup>>;
+
+async function endEarly({ w, id }: Scene) {
+  const record = (await w.rows(id)).find((row) => row.operation === 2)!.partTimeRecordId!;
+  const end = addDays(w.head().effectiveDate, -2);
+  await w.inTenant(async (tx) => {
+    await bumpPartTimeRevision(tx, { tenantId: w.tenant.id }, { id: record, employeeId: w.employeeId, revision: 1 });
+    await tx.execute(sql`INSERT INTO employment_part_time_terms
+      (tenant_id,employee_id,record_id,term_no,end_date,source,command_id)
+      VALUES (${w.tenant.id},${w.employeeId},${record},2,${end},'edit',${randomUUID()})`);
+  });
+}
+
+async function afterRejection({ w, id, hrbp }: Scene) {
   const base = '/api/tenant/approval';
   const list = await w.call('GET', `${base}/instances?role=initiated&businessId=${id}`);
   const [instance] = ((await list.json()) as { items: InstanceView[] }).items;
@@ -85,7 +93,46 @@ it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按�
   );
   expect(reject.status, await reject.clone().text()).toBe(200);
   const ifMatch = (await read()).revision;
-  const resubmit = () => w.call('POST', `${url}/resubmit`, { ifMatch, body: {} });
+  return () => w.call('POST', `${url}/resubmit`, { ifMatch, body: {} });
+}
+
+it.each(['提交', '重提'])('DEC-1487 原兼职已结束，%s报基线冲突，原部门不可见时拒绝披露', async (action) => {
+  const scene = await setup();
+  const { w, id, submit, target } = scene;
+  if (action === '重提') expect((await submit()).status).toBe(200);
+  const request = action === '重提' ? await afterRejection(scene) : submit;
+  await endEarly(scene);
+  const before = await w.stored(id);
+  w.access.org = only(w.subject, w.a, target);
+  const denied = await request();
+  expect([denied.status, await denied.text()]).toEqual([404, missing]);
+  w.access.org = ALL;
+  await expectError(await request(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
+  expect(await w.stored(id)).toEqual(before);
+});
+
+it('DEC-1487 提交后原兼职结束，原键仍按现权复核并返回首次结果', async () => {
+  const scene = await setup();
+  const { w, id, submit } = scene;
+  const key = randomUUID();
+  const first = await submit(key);
+  expect(first.status).toBe(200);
+  await endEarly(scene);
+  await revoked(scene, () => submit(key));
+  const replay = await submit(key);
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(await first.json());
+  expect((await w.audits(id)).filter((a) => a === 'org-adjustment.submit')).toHaveLength(1);
+});
+
+it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
+  const scene = await setup();
+  const { submit } = scene;
+  await revoked(scene, submit);
+  const res = await submit();
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(await res.json()).toMatchObject({ approvalStatus: 1 });
+  const resubmit = await afterRejection(scene);
   await revoked(scene, resubmit);
   expect((await resubmit()).status).toBe(200);
 });
@@ -158,6 +205,13 @@ it('DEC-1472 原值按结束与转移分列，空结束日保留，节点勾选�
   const { form } = (await res.json()) as InstanceView;
   expect(form.values).toEqual({ [field]: snap.values[field] });
   expect(form.originals).toEqual({ [field]: dates });
+  w.access.hiddenByUser.set(user, new Set([field]));
+  const masked = await w.call('GET', `/api/tenant/approval/instances/${instance}`, {}, user);
+  expect(masked.status).toBe(200);
+  const { form: restricted } = (await masked.json()) as InstanceView;
+  expect(Object.hasOwn(restricted.values, field)).toBe(false);
+  expect(Object.hasOwn(restricted.originals ?? {}, field)).toBe(false);
+  w.access.hiddenByUser.delete(user);
   await w.inTenant((tx) =>
     tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${record}`),
   );
