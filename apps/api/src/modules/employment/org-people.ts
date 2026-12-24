@@ -161,6 +161,7 @@ export async function employeesInOrgs(
   asOf: string,
   /** `partTime`：只取兼职命中（组织调整的“主职调出后兼职仍有效”判定，第 3 轮 P2-3）；默认主职 ∪ 兼职。 */
   scope: 'all' | 'partTime' = 'all',
+  excludedPartTimeIds: readonly string[] = [],
 ): Promise<Set<string>> {
   if (!pairs.length) return new Set();
   businessDate(asOf);
@@ -180,6 +181,7 @@ export async function employeesInOrgs(
           ${partTimeCurrentEndSql(tenantId, sql`r.id`)} AS end_date
         FROM employment_records r ${latestSnapshot}
         WHERE r.tenant_id=${tenantId} AND r.service_type <> 'primary' AND r.employee_id = ANY(${employees})
+          AND r.id <> ALL(${uuidArray(excludedPartTimeIds)})
       ) p
       WHERE p.department_id = ANY(${orgs}) AND p.start_date <= ${asOf}::date
         AND NOT ${partTimeEmptySql(sql`p.start_date`, sql`p.end_date`)}

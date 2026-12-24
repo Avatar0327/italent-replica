@@ -28,6 +28,7 @@ import {
 } from './transfer-read.js';
 
 import { establishmentSectionShown, projectEstablishment, visibleEstablishments } from './establishment-read.js';
+import { partTimeSectionShown, projectPartTime, visiblePartTimes } from './part-time-read.js';
 import { positionSectionShown, projectPosition, visiblePositions } from './position-read.js';
 
 export const ORG_SECTION = 'org';
@@ -85,6 +86,14 @@ export async function readDetail(tx: Tx, tenantId: string, disclosure: Disclosur
         hiddenRowCount: (source.establishments?.length ?? 0) - rows.length,
       };
   }
+  if (partTimeSectionShown(fields)) {
+    const rows = await visiblePartTimes(tx, tenantId, disclosure, source, head.effectiveDate);
+    if (rows.length)
+      sections.partTime = {
+        count: rows.length,
+        hiddenRowCount: (source.partTimes?.length ?? 0) - rows.length,
+      };
+  }
   // 内容取 source（冻结时是办理时的头），并发元数据 revision 取当前业务现值：写请求带它做 If-Match（设计 §0.2）
   const { revision } = disclosure.view;
   return {
@@ -98,6 +107,21 @@ export async function readDetail(tx: Tx, tenantId: string, disclosure: Disclosur
 
 /** 明细（路由 14）：section 接受 org / transfer / position；分区字段全不披露时与不存在同一 404。 */
 export async function readItems(tx: Tx, tenantId: string, disclosure: Disclosure, section: string) {
+  if (section === 'partTime' && partTimeSectionShown(disclosure.fields)) {
+    const source = await sourceOf(tx, tenantId, disclosure);
+    const rows = await visiblePartTimes(tx, tenantId, disclosure, source, source.head.effectiveDate);
+    return {
+      adjustmentId: source.head.id,
+      section,
+      hiddenRowCount: (source.partTimes?.length ?? 0) - rows.length,
+      items: rows.map((row) => ({
+        ...projectPartTime(row, disclosure.fields),
+        executionResult: row.executionResult,
+        executionReason: row.executionReason,
+        executionMessage: row.executionMessage,
+      })),
+    };
+  }
   if (section === 'position' && positionSectionShown(disclosure)) {
     const source = await sourceOf(tx, tenantId, disclosure);
     const rows = visiblePositions(source, disclosure);
