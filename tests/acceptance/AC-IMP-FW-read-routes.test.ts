@@ -523,3 +523,44 @@ it('P2-7 DEC-1479② 部门编码内的控制字符与错误文件 A 列同步�
   );
   expect(result.items).toEqual([{ rowNo: 2, reason }]);
 });
+
+it('P2-7 DEC-1479② 同批离职原因逐行等于 XML 1.0 解析的错误文件 A 列', async () => {
+  const { db } = database();
+  const x = await importWorld(db, 'fwxml');
+  const op = await importOperator(x);
+  const escaped = '转义<&>"\'&lt;&#13;]]>';
+  const longest = '长'.repeat(2000);
+  const codes = [
+    '甲\r乙',
+    '丙\r\n丁',
+    '戊\r\u0001\n己',
+    '  \t庚 \t 辛\t  ',
+    escaped,
+    '壬\ufffe\uffff癸\ufdd0\u{1fffe}',
+    longest,
+    '子\n丑',
+  ];
+  const expected = ['甲\n乙', '丙\n丁', '戊\n己', '庚 \t 辛', escaped, '壬癸\ufdd0\u{1fffe}', longest, '子\n丑'];
+  const submit = await op.submit(codes.map((code, i) => x.row(i + 1, code)));
+  expect(submit.status).toBe(202);
+  const { batchId } = (await submit.json()) as { batchId: string };
+  await x.settle();
+  const stored = await x.q<{ code: string }>(sql`SELECT department_code AS code FROM exit_import_rows
+    WHERE tenant_id=${x.tenantId} AND batch_id=${batchId} ORDER BY row_no`);
+  expect(stored.map(({ code }) => code)).toEqual(codes.map((code) => code.trim()));
+  const file = await op.get('/exits/import/batches/' + batchId + '/error-file');
+  expect(file.status).toBe(200);
+  const book = readXlsx(Buffer.from(await file.arrayBuffer()));
+  const api = tenantApi(db, { authorize: undefined, clock });
+  const result = await ok(
+    await api.request('GET', base + '/' + batchId + '/rows', { user: op.userId, tenant: x.tenantId }),
+  );
+  expect(result.total).toBe(codes.length);
+  expect(result.items).toHaveLength(codes.length);
+  expected.forEach((value, i) => {
+    const rowNo = i + 2;
+    const reason = valueAt(book, 'A' + rowNo);
+    expect(reason).toContain('【' + value + '】');
+    expect.soft(result.items[i], 'A' + rowNo).toEqual({ rowNo, reason });
+  });
+});
