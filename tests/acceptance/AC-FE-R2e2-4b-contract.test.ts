@@ -7,7 +7,7 @@ import { flatten, reader } from './AC-OA-read-support.js';
 
 const db = useTestDb();
 
-it('A7 AC-OA-35 前端职位体走真实四种新增、改上级、刷新和删除，引用本单新组织', async () => {
+it('A7 AC-OA-35 前端职位体走真实四种新增和删除，引用本单新组织', async () => {
   const w = await deactivationWorld(db().db, 'fe4b');
   const { id } = w.view;
   const target = await w.position(w.a, '合成目标');
@@ -22,9 +22,8 @@ it('A7 AC-OA-35 前端职位体走真实四种新增、改上级、刷新和删�
   async function send(method: string, url: string, body: object, itemId?: string) {
     const response = await w.call(method, url, { body, ifMatch: revision });
     expect(response.status, await response.clone().text()).toBe(itemId ? 200 : 201);
-    const data = (await response.json()) as { items: { id: string; parentPositionId?: string | null }[] };
-    const action = method === 'DELETE' ? 'delete' : method === 'PATCH' ? 'edit' : 'rebase';
-    expect(orgReceipt(data, id, revision, itemId, itemId ? action : undefined)).toEqual({ id });
+    const data = (await response.json()) as { items: { id: string }[] };
+    expect(orgReceipt(data, id, revision, itemId, itemId ? 'delete' : undefined)).toEqual({ id });
     expect(response.headers.get('etag')).toBe('"' + ++revision + '"');
     return data.items[0]!;
   }
@@ -46,11 +45,6 @@ it('A7 AC-OA-35 前端职位体走真实四种新增、改上级、刷新和删�
       { id: copied.id, name: '合成来源', postId: w.post.id, orgId: w.a },
     ],
   });
-  const clear = positionBody({ parentPositionId: 'none' }, nodes);
-  expect(clear).toEqual({ parentPositionId: null });
-  expect(await send('PATCH', endpoint + '/' + changed.id, clear, changed.id)).toMatchObject({ parentPositionId: null });
-  for (const item of [changed, stopped, copied])
-    await send('POST', detailPath(id) + '/items/position/' + item.id + '/rebase', {}, item.id);
   await send('DELETE', endpoint + '/' + created.id, {}, created.id);
   expect((await w.positionRows()).map((item) => item.id)).toEqual([changed.id, stopped.id, copied.id]);
 });

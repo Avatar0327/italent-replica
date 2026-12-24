@@ -59,17 +59,13 @@ let root: ReturnType<typeof createRoot>;
 let reads: string[];
 let writes: unknown[][];
 let status: number;
-let conflict: boolean;
 let count: number | undefined;
-let revised: Record<string, unknown>;
 let resultType: string;
 beforeEach(() => {
   hidden.clear();
   readonly.clear();
   status = 200;
   count = 4;
-  conflict = false;
-  revised = {};
   resultType = '';
   reads = [];
   writes = [];
@@ -81,18 +77,17 @@ beforeEach(() => {
       writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
       if (!status) throw new TypeError('offline');
       if (status !== 200) {
-        if (conflict) revision++;
         const code = {
           400: 'VALIDATION_FAILED',
           403: 'FORBIDDEN',
           404: 'NOT_FOUND',
-          409: conflict ? 'REVISION_CONFLICT' : 'CONFLICT',
+          409: 'CONFLICT',
           413: 'PAYLOAD_TOO_LARGE',
         }[status];
-        const message = status === 409 && !conflict ? '职位明细已被引用' : '合成拒绝' + status;
+        const message = status === 409 ? '职位明细已被引用' : '合成拒绝' + status;
         return Response.json({ error: { code, message } }, { status });
       }
-      const id = url.split('/').at(url.endsWith('/rebase') ? -2 : -1);
+      const id = url.split('/').at(-1);
       return Response.json({ adjustmentId: 'positions', revision: ++revision, items: [{ id }] });
     }
     reads.push(url);
@@ -119,7 +114,7 @@ beforeEach(() => {
     if (url === list) {
       const rows = [
         { id: 'add', adjustType: 1, name: '甲', orgId: { itemRef: 'ref' }, postId: 'post' },
-        { ...original, ...(revision > 1 && revised) },
+        original,
         { id: 'stop', adjustType: 3, targetPositionId: 'b', baseVersionId: 'oldVersion' },
         { id: 'copy', adjustType: 4, sourcePositionId: 'a', baseVersionId: 'v', orgId: { itemRef: 'missing-ref' } },
       ];
@@ -189,10 +184,6 @@ async function pick(label: string, id: keyof typeof people | null) {
 }
 const nameInput = () => field('职位名称')!.querySelector('input')!;
 const organization = () => field('所属组织')!.querySelector('select')!;
-async function edit() {
-  await open();
-  await click('编辑明细', row('change'));
-}
 it('A1 四种新增的精确体与组织引用，停用只选目标', async () => {
   await open('org');
   expect(reads).not.toContain(list);
@@ -225,85 +216,49 @@ it('A1 四种新增的精确体与组织引用，停用只选目标', async () =
     true,
   );
 });
-it('A2 编辑只发改动，明确清空上级，停用行不可编辑，新建行无基线', async () => {
-  await edit();
-  expect(button('编辑明细', row('stop'))).toBeUndefined();
-  expect(button('单行刷新基线', row('add'))).toBeUndefined();
-  for (const id of ['change', 'copy', 'stop']) expect(button('单行刷新基线', row(id))).toBeDefined();
-  await change('职位名称', '改名');
-  await click('保存');
-  await click('编辑明细', row('change'));
-  await click('改为无上级');
-  await click('保存');
-  expect(writes).toEqual([
-    [endpoint + '/change', 'PATCH', '1', { name: '改名' }],
-    [endpoint + '/change', 'PATCH', '2', { parentPositionId: null }],
-  ]);
-});
-it('A2 本单组织引用未改，保存不发请求', async () => {
+it('所有职位行只有删除，没有编辑或单行刷新', async () => {
   await open();
-  await click('编辑明细', row('add'));
-  expect(organization().value).toBe('ref');
-  await click('保存');
-  expect(writes).toEqual([]);
+  for (const id of ['add', 'change', 'stop', 'copy']) {
+    expect([...row(id).querySelectorAll('button')].map((b) => b.textContent?.replace(/\s/g, ''))).toEqual(['删除']);
+  }
 });
-it.each(['职位名称', '职务', '所属组织'])('A2 禁止清空已有的%s', async (label) => {
-  await edit();
-  if (label === '职务') await pick(label, null);
-  else await change(label, '');
-  await change(label === '职位名称' ? '所属组织' : '职位名称', label === '职位名称' ? 'ref' : '新名称');
+it('A3 新建职位结果未知，回到组织页仍锁定，确认命令类型后才解锁', async () => {
+  await open();
+  await click('新建职位');
+  await change('所属组织', 'old');
+  await change('职位名称', '合成职位');
+  await pick('职务', 'post');
+  status = 0;
   await click('保存');
-  expect(writes).toEqual([]);
-});
-it.each([null, undefined])('A3 冲突重读合并，裁剪上级或空值 %s 均不补发', async (parentPositionId) => {
-  await edit();
-  revised = { name: '别人修改', orgId: { itemRef: 'ref' }, postId: 'other', parentPositionId };
-  status = 409;
-  conflict = true;
-  await change('职位名称', '我的输入');
-  await click('保存');
-  expect(reads.filter((url) => url === list).length).toBeGreaterThan(1);
-  expect(reads).not.toContain(detail + '/items/org');
-  await click('已核对差异，继续编辑');
-  expect(nameInput().value).toBe('我的输入');
-  expect(organization().value).toBe('ref');
-  expect(field('职务')?.textContent).toContain('新职务');
-  status = 200;
-  if (parentPositionId === null) await click('改为无上级');
-  await click('保存');
-  const body = parentPositionId === null ? { name: '我的输入', parentPositionId: null } : { name: '我的输入' };
-  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', '2', body]);
-});
-it('A3 重读缺少用户已改过的名称仍保留用户输入', async () => {
-  await edit();
-  revised = { name: undefined };
-  status = 409;
-  conflict = true;
-  await change('职位名称', '保留输入');
-  await click('保存');
-  await click('已核对差异，继续编辑');
-  expect(nameInput().value).toBe('保留输入');
-  status = 200;
-  await click('保存');
-  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', '2', { name: '保留输入' }]);
+  await click('取消');
+  await click(org);
+  expect(button('新建组织').disabled).toBe(true);
+  resultType = 'POST ' + collection + '/:id/org-items';
+  await click('查询结果');
+  expect(button('新建组织').disabled).toBe(true);
+  resultType = 'POST ' + collection + '/:id/position-items';
+  await click('查询结果');
+  expect(button('新建组织').disabled).toBe(false);
+  expect(writes).toHaveLength(1);
 });
 it.each(['position', 'org'])('A3 %s 未知命令跨分区互锁，错类型不解锁，按原类型回查', async (section) => {
   await open(section);
   status = 0;
   const position = section === 'position';
   const id = position ? 'copy' : 'ref';
-  await click('单行刷新基线', row(id));
+  await click('删除', row(id));
+  await click('确认删除');
   await click(position ? org : view);
   const action = position ? '新建组织' : '新建职位';
   expect(button(action).disabled).toBe(true);
-  const type = (s: string) => 'POST ' + collection + '/:id/items/' + s + '/:id/rebase';
+  const type = (s: string) => 'DELETE ' + collection + '/:id/' + s + '-items/:id';
   resultType = type(position ? 'org' : 'position');
   await click('查询结果');
   expect(button(action).disabled).toBe(true);
   resultType = type(section);
   await click('查询结果');
   expect(button(action).disabled).toBe(false);
-  expect(writes).toEqual([[detail + '/items/' + section + '/' + id + '/rebase', 'POST', '1', {}]]);
+  expect(writes).toEqual([[detail + '/' + section + '-items/' + id, 'DELETE', '1', {}]]);
 });
 it.each(['目标职位', '源职位'])('A4 更换%s、重开、换动作均清空其他输入', async (label) => {
   await open();
@@ -336,14 +291,16 @@ it('A5 隐藏、只读及职位对象字段权取交集，不能把裁剪值作�
   hidden.add('positionItems.postId');
   readonly.add('parents');
   readonly.add('positionItems.orgId');
-  await edit();
+  await open();
+  await click('变更职位');
+  await pick('目标职位', 'a');
   expect(row('change').textContent).not.toContain('合成职务');
   expect(field('职务')).toBeUndefined();
   expect(field('上级职位')?.querySelector('input')).toBeNull();
   expect(field('所属组织')?.querySelector('select')).toBeNull();
   await change('职位名称', '改名称');
   await click('保存');
-  expect(writes).toEqual([[endpoint + '/change', 'PATCH', '1', { name: '改名称' }]]);
+  expect(writes).toEqual([[endpoint, 'POST', '1', { adjustType: 2, targetPositionId: 'a', name: '改名称' }]]);
 });
 it.each(['postId', 'positionItems.name', 'positionItems.adjustType'])(
   'A5 必填无编辑权 %s 提示并阻止提交',
