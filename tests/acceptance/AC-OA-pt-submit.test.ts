@@ -1,0 +1,181 @@
+/** AC-OA-08 / 27 / 42：兼职明细提交、申请人重提、原键回查和节点披露。 */
+import { randomUUID } from 'node:crypto';
+import { sql } from '@italent/db';
+import { addDays, ORG_ADJUSTMENT_SECTION_FIELDS, PART_TIME_BUTTONS } from '@italent/domain';
+import { useTestDb } from '@italent/testkit';
+import { expect, it } from 'vitest';
+import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment/snapshot.js';
+import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
+import type { InstanceView } from './AC-APV-support.js';
+import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
+import { ALL, BASE, only } from './AC-OA-head-support.js';
+import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
+import { approvalFixture } from './AC-OA-read-support.js';
+import { insertPartTimeRecord } from './AC-PT-support.js';
+
+const testDb = useTestDb();
+const missing = '{"error":{"code":"NOT_FOUND","message":"组织调整明细不存在"}}';
+const snapshot = (w: PtCrudWorld, id: string) => w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id));
+
+async function setup() {
+  const w = await ptCrudWorld(testDb().db, 'pt-submit');
+  const hrbp = await w.person('合成审批人', w.subject);
+  const head = await w.person('合成负责人', w.subject);
+  await w.setOrgRoles(w.subject, { hrbp: hrbp.employeeId, head: head.employeeId });
+  await w.publishedProcess({ approvalType: 'org_adjustment', conditions: OA_CONDITIONS, nodes: oaNodes() });
+  const id = await w.draft([w.a]);
+  const employeeId = w.employeeId;
+  const target = await w.org('合成目标', w.a);
+  const source = await w.org('合成来源', w.a);
+  await w.added(id, { operation: 1, employeeId, departmentId: target });
+  await w.added(id, { operation: 2, employeeId, partTimeRecordId: await w.record(source) });
+  await w.added(id, { operation: 3, employeeId, partTimeRecordId: await w.record(w.a), departmentId: w.a });
+  const ifMatch = (await w.stored(id))!.revision;
+  const submit = (idempotencyKey = randomUUID()) =>
+    w.call('POST', `${BASE}/${id}/submit`, { ifMatch, body: {}, idempotencyKey });
+  return { w, id, hrbp, submit, target, source };
+}
+
+async function revoked(scene: Awaited<ReturnType<typeof setup>>, request: () => Promise<Response>) {
+  const { w, id, source, target } = scene;
+  const access = w.access;
+  const before = await w.stored(id);
+  for (const button of ['EditAdjustOrgDetailBtn', PART_TIME_BUTTONS.direct, PART_TIME_BUTTONS.edit]) {
+    access.deniedButtons.add(button);
+    expect((await request()).status, button).toBe(403);
+    access.deniedButtons.clear();
+  }
+  for (const field of ['partTimeItems.departmentId', 'endDate', 'effectiveDate']) {
+    access.deniedFields.add(field);
+    expect((await request()).status, field).toBe(403);
+    access.deniedFields.clear();
+  }
+  for (const org of [only(w.subject, w.a, source), only(w.subject, w.a, target), ALL]) {
+    access.org = org;
+    if (org === ALL) access.employment = EMPTY_SCOPE;
+    const res = await request();
+    expect([res.status, await res.text()]).toEqual([404, missing]);
+  }
+  access.employment = ALL;
+  expect(await w.stored(id)).toEqual(before);
+}
+
+it('三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
+  const scene = await setup();
+  const { w, id, submit, hrbp } = scene;
+  await revoked(scene, submit);
+  const res = await submit();
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(await res.json()).toMatchObject({ approvalStatus: 1 });
+  const base = '/api/tenant/approval';
+  const list = await w.call('GET', `${base}/instances?role=initiated&businessId=${id}`);
+  const [instance] = ((await list.json()) as { items: InstanceView[] }).items;
+  const url = `${base}/instances/${instance!.id}`;
+  const read = async () => (await (await w.call('GET', url)).json()) as InstanceView;
+  const pending = await read();
+  const task = pending.tasks.find((t) => t.status === 'pending')!;
+  const reject = await w.call(
+    'POST',
+    `${base}/tasks/${task.id}/reject`,
+    {
+      ifMatch: pending.revision,
+      body: { comment: '合成驳回' },
+    },
+    hrbp.userId,
+  );
+  expect(reject.status, await reject.clone().text()).toBe(200);
+  const ifMatch = (await read()).revision;
+  const resubmit = () => w.call('POST', `${url}/resubmit`, { ifMatch, body: {} });
+  await revoked(scene, resubmit);
+  expect((await resubmit()).status).toBe(200);
+});
+
+it('提交同键重放在删行后仍复核首次内容，缺少兼职依据拒绝，单据只写一次', async () => {
+  const scene = await setup();
+  const { w, id, submit } = scene;
+  const key = randomUUID();
+  const replay = () => submit(key);
+  const first = await replay();
+  expect(first.status, await first.clone().text()).toBe(200);
+  const body = await first.json();
+  expect(body).not.toHaveProperty('partTime');
+  await w.inTenant((tx) => tx.execute(sql`DELETE FROM org_adjustment_part_time_items WHERE adjustment_id=${id}`));
+  await revoked(scene, replay);
+  expect(await (await replay()).json()).toEqual(body);
+  expect((await w.audits(id)).filter((a) => a === 'org-adjustment.submit')).toHaveLength(1);
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE command_ledger SET response_body=response_body - 'partTime'
+    WHERE command_id=${key}`),
+  );
+  expect((await replay()).status).toBe(404);
+});
+
+it('原值按结束与转移分列，空结束日保留，节点勾选同时裁剪两边', async () => {
+  const w = await ptCrudWorld(testDb().db, 'pt-originals');
+  const id = await w.draft();
+  const employeeId = w.employeeId;
+  const endDate = addDays(w.head().effectiveDate, 20);
+  const positionId = randomUUID();
+  const record = await w.inTenant((tx) =>
+    insertPartTimeRecord(tx, { tenantId: w.tenant.id, employeeId, departmentId: w.b, positionId, endDate }),
+  );
+  await w.added(id, { operation: 1, employeeId, departmentId: w.a, endDate });
+  const end = await w.added(id, { operation: 2, employeeId, partTimeRecordId: await w.record(w.a) });
+  const move = await w.added(id, {
+    operation: 3,
+    employeeId,
+    partTimeRecordId: record,
+    departmentId: w.a,
+    positionId: randomUUID(),
+  });
+  const snap = await snapshot(w, id);
+  const dates = [
+    { itemId: end.id, value: null },
+    { itemId: move.id, value: endDate },
+  ];
+  expect(snap.originals).toEqual({
+    'partTimeItems.departmentId': [{ itemId: move.id, value: w.b }],
+    'partTimeItems.positionId': [{ itemId: move.id, value: positionId }],
+    'partTimeItems.endDate': dates,
+  });
+  expect(snap.changedFields.filter((code) => code.startsWith('partTimeItems.'))).toEqual(
+    ORG_ADJUSTMENT_SECTION_FIELDS.partTimeItems,
+  );
+  const user = await w.member('合成经办');
+  const field = 'partTimeItems.endDate';
+  const instance = await approvalFixture(w, id, user, [field]);
+  const res = await w.call('GET', `/api/tenant/approval/instances/${instance}`, {}, user);
+  const { form } = (await res.json()) as InstanceView;
+  expect(form.values).toEqual({ [field]: snap.values[field] });
+  expect(form.originals).toEqual({ [field]: dates });
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${record}`),
+  );
+  expect((await snapshot(w, id)).originals).toEqual({ [field]: [dates[0]] });
+});
+
+it('没有兼职的单据保持原快照字节及键序', async () => {
+  const w = await ptCrudWorld(testDb().db, 'pt-empty');
+  const view = await w.created();
+  const { id, code, subject, effectiveDate, approvalSubjectOrgId, adjustmentRange, content } = view;
+  const processCode = 'OrganizationProcess';
+  const head = { subject, effectiveDate, approvalSubjectOrgId, adjustmentRange, content };
+  const original = {
+    approvalType: 'org_adjustment',
+    businessType: 'org_adjustment',
+    businessId: id,
+    fieldObjectCode: 'TenantBase.OrganizationApproval',
+    profileFields: [],
+    subjectEmployeeId: null,
+    title: `组织调整申请 ${code}`,
+    values: { ...head, 'orgItems.count': 0 },
+    originals: null,
+    changedFields: Object.keys(head),
+    conditionValues: { processCode, 'adjustment.approvalSubjectOrgId': w.subject },
+    latestDepartmentId: w.subject,
+    recordDepartmentId: w.subject,
+    version: 'revision:1',
+    processCode,
+  };
+  expect(JSON.stringify(await snapshot(w, id))).toBe(JSON.stringify(original));
+});
