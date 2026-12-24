@@ -1091,7 +1091,10 @@ export const GRAPH: Graph = {
     'apps/api/src/advisory-lock.ts#asUuid',
   ],
   'apps/api/src/modules/permission/user-provisioning.ts#provisionEmployeeUser': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
     'apps/api/src/modules/permission/audit.ts#audit',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/modules/permission/tenant-users.ts#getTenantUser',
     'apps/api/src/modules/permission/tenant-users.ts#insertMembership',
     'apps/api/src/modules/permission/tenant-users.ts#memberSnapshot',
