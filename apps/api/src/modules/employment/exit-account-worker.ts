@@ -52,6 +52,7 @@ export async function facts(
   for (const tenant of tenants)
     await inTenant(tenant.id, async (tx) => {
       // 配置修改不获取员工锁，因此可在全局预锁后锁配置，保证判定与状态写入看到同一版设置。
+      await tx.execute(sql`INSERT INTO exit_account_settings (tenant_id) VALUES (${tenant.id}) ON CONFLICT DO NOTHING`);
       await tx.execute(sql`SELECT tenant_id FROM exit_account_settings WHERE tenant_id=${tenant.id} FOR SHARE`);
       const settings = await readAccountSettings(tx, tenant.id);
       const today = tenantLocalDate(now, tenant.timezone);

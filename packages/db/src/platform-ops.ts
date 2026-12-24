@@ -149,6 +149,7 @@ export interface UserStatusCoordination {
 }
 
 async function prelockExitAccount(tx: Tx, id: string, userId: string, tasks: Set<string>) {
+  await tx.execute(sql`INSERT INTO exit_account_settings (tenant_id) VALUES (${id}) ON CONFLICT DO NOTHING`);
   await tx.execute(sql`SELECT tenant_id FROM exit_account_settings WHERE tenant_id=${id} FOR SHARE`);
   const locked = await tx
     .select({ key: exitAccountTasks.businessId })
@@ -179,22 +180,20 @@ export async function setUserStatus(
         ...(coordination?.sourceTenants ?? []),
       ])
         planned.set(tenant.id, tenant);
-      // F-657：分阶段按租户 ID 取齐租户行、接管业务锁、管理员锁，持账号锁后不得再补取。
+      // F-657：分阶段按租户 ID 取齐接管业务锁、离职设置和任务、租户行、管理员锁，持账号锁后不得再补取。
       const ordered = [...planned.values()].sort((a, b) => a.id.localeCompare(b.id));
-      if (deactivating) {
-        for (const { id } of ordered) await lockTenantShare(ctx, id);
-      }
       if (membershipRevokeHook && membershipPrelockHook) {
         for (const tenant of ordered) {
           await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipPrelockHook);
           prelocked.add(tenant.id);
         }
       }
-      if (deactivating) {
-        for (const { id } of ordered) await ctx.inTenant(id, lockTenantAdmins);
-      }
       for (const { id } of ordered) {
         await ctx.inTenant(id, (tx) => prelockExitAccount(tx, id, change.userId, tasks));
+      }
+      if (deactivating) {
+        for (const { id } of ordered) await lockTenantShare(ctx, id);
+        for (const { id } of ordered) await ctx.inTenant(id, lockTenantAdmins);
       }
     }
     const [before] = await ctx.tx.select().from(users).where(eq(users.id, change.userId)).for('no key update');

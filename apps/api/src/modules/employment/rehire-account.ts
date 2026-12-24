@@ -48,6 +48,7 @@ export async function applyRehireAccount(tx: Tx, ctx: EmployeeStatusHookContext,
   // 编辑已取消的待入职（仍是取消状态）也会经这里落地：取消的重聘不沿用账号
   if (person?.cancelled) return;
   // 组织锁（任职部门校验）已在落地前取过：账号锁在它之后、改名之前取，与移出租户同序（设计 §5.5.3，审查 P2）
+  await tx.execute(sql`INSERT INTO exit_account_settings (tenant_id) VALUES (${ctx.tenantId}) ON CONFLICT DO NOTHING`);
   await tx.execute(sql`SELECT tenant_id FROM exit_account_settings WHERE tenant_id=${ctx.tenantId} FOR SHARE`);
   const task = person?.leaveId ? await lockTask(tx, ctx.tenantId, person.leaveId) : undefined;
   if (person?.email) await lockBoundAccount(tx, userId, ctx);
