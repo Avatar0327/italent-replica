@@ -95,7 +95,7 @@ function useTarget({ roots, selected, list }: Props, item: OrgItem | undefined, 
   const picker = refField('targetOrgId', text.target, targets, field('targetOrgId'), true, undefined, (event) =>
     select(event.target.value),
   );
-  return { node, options, fresh, editKind, picker, select };
+  return { node, options, fresh, editKind, picker, select, targetId: item?.targetOrgId ?? (list ? target : selected) };
 }
 
 function useItemReader(
@@ -129,22 +129,21 @@ export function useChangeActions(props: Props) {
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, readItem, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const [mode, setMode] = useState<Mode>();
-  const { node, options, fresh, editKind, picker, select } = useTarget(props, mode?.item, field);
+  const { node, options, fresh, editKind, picker, select, targetId } = useTarget(props, mode?.item, field);
   // 与路由 5 同口径：主对象 update + 明细对象按钮 + 组织对象按行类型 create / update。
   const canEdit = (kind = 2) => detail.can('EditOrgApprovalDetail', 'list_row') && write(kind === 1);
   const permitted = mode?.item ? !!editKind && canEdit(editKind) : !!mode && fresh && allowed(mode.entry);
   const newKind = mode?.entry.endsWith('.stop') ? 3 : 2;
   const kind = mode?.item ? (editKind ?? 2) : newKind;
   // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
-  const base = mode?.item && { ...itemValues(mode.item), ...form.state?.baseline };
-  const target = mode && kind === 2 ? (mode.item?.targetOrgId ?? node?.orgId) : null;
+  const base = mode?.item && (form.state?.baseline ?? itemValues(mode.item));
+  const target = mode && kind === 2 && form.status !== 'conflict' ? targetId : null;
   const roles = useHeadFields(field, peopleDate(row, form), target, base);
   const fields: FormField[] = itemFields(kind, options, field, base);
   if (kind !== 3) fields.push(...roles.fields);
   fields.push(...dateField(form, dateVisible));
   if (list && !mode?.item) fields.unshift(picker);
   const open = (next?: Mode) => {
-    roles.refresh();
     select(undefined);
     form.clear();
     setMode(next);
@@ -157,9 +156,13 @@ export function useChangeActions(props: Props) {
     const { entry, item } = mode;
     const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
     const all = { ...base, ...values };
+    // ExpiryNotice 随表单值显示和撤销提示，不再让浮层留下一份过期错误。
+    if (roles.expired(all)) throw undefined;
     if ('addEmployment' in values && !linked((key) => all[key])) values.addEmployment = null;
     const body = (sent: Record<string, unknown>) =>
-      entry === 'edit' ? itemBody(sent, options, true) : orgBody(entry, node!, itemBody(sent, options, false));
+      entry === 'edit'
+        ? itemBody(sent, options, true, roles.writable)
+        : orgBody(entry, node!, itemBody(sent, options, false));
     await save({ entry, itemId: item?.id, baseline: item && itemValues(item), body }, values, editable);
   }
   const editButton = (item: OrgItem) =>

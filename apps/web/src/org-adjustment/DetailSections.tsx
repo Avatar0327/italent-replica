@@ -67,7 +67,7 @@ export function OrgSections({ id }: { id: string }) {
   const groups = [
     { type: 1, title: text.addedSection, columns: [...allColumns.slice(0, 3), ...roles] },
     { type: 2, title: text.changedSection, columns: [...allColumns.slice(3, 6), ...roles] },
-    { type: 3, title: text.stoppedSection, columns: [allColumns[3]!, ...allColumns.slice(6)] },
+    { type: 3, title: text.stoppedSection, columns: [allColumns[3]!, ...allColumns.slice(6), ...roles] },
     { type: undefined, title: text.otherSection, columns: [...allColumns, ...roles] },
   ];
   return (

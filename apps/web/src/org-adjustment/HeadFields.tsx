@@ -1,5 +1,6 @@
-import { Form, Radio, type RadioChangeEvent } from 'antd';
-import { useEffect } from 'react';
+import { Button, Form, Radio, type RadioChangeEvent } from 'antd';
+import { useEffect, useRef } from 'react';
+import { headLinks } from './model.js';
 import type { FormField } from '../foundation/FormOverlay.js';
 import { isBlank, sameValue, type Values } from '../foundation/forms/values.js';
 import { BASE as organizations } from '../org/api.js';
@@ -10,9 +11,8 @@ import { text } from './messages.js';
 
 export const yesNo = [true, false].map((value) => ({ value, label: value ? text.yes : text.no }));
 const head = 'personInChargeId';
-const transfer = 'transferOldHeadSubordinates';
-const adjust = 'adjustNewHeadManager';
-const manager = 'newHeadManagerId';
+const [transfer, adjust, manager] = headLinks;
+const emptyLinks = { [transfer]: null, [adjust]: null, [manager]: null };
 type Access = ReturnType<typeof useCreateAccess>['field'];
 type LinkProps = {
   name: string;
@@ -27,7 +27,13 @@ type LinkProps = {
 
 function LinkControl({ name, label, date, base, changed, disabled, value, onChange }: LinkProps) {
   const form = Form.useFormInstance();
-  const watched = Form.useWatch((v: Values) => [v[head], v[adjust]], { preserve: true });
+  const watched = Form.useWatch((v: Values) => [v[head], v[adjust], v.targetOrgId], { preserve: true });
+  const previous = useRef<unknown>(undefined);
+  useEffect(() => {
+    if (!watched) return;
+    if (!base.id && previous.current && previous.current !== watched[2]) form.setFieldValue(name, null);
+    previous.current = watched[2];
+  }, [form, name, watched, base.id]);
   const enabled = !!watched && changed(watched[0]) && (name !== manager || watched[1] === true);
   // 条件撤销后清掉表单里的值，避免重新选“是”时带回上一次的经理。
   useEffect(() => {
@@ -55,50 +61,120 @@ function LinkControl({ name, label, date, base, changed, disabled, value, onChan
   );
 }
 
+function display(value: unknown) {
+  if (typeof value === 'boolean') return value ? text.yes : text.no;
+  return typeof value === 'string' && value ? <PersonName id={value} /> : undefined;
+}
+
+type PersonProps = {
+  date: string;
+  label: string;
+  value?: string | null;
+  onChange?(id: string | null): void;
+};
+function PersonInput({ date, label, value, onChange }: PersonProps) {
+  if (date) return <PersonSelect date={date} value={value} onChange={onChange} />;
+  return value ? (
+    <>
+      <PersonName id={value} />
+      <Button onClick={() => onChange?.(null)}>{text.clearPerson(label)}</Button>
+    </>
+  ) : null;
+}
+
+type Expiry = { expired(v: Values): boolean; denied: boolean };
+function ExpiryNotice({ expired, denied }: Expiry) {
+  const form = Form.useFormInstance();
+  const values = Form.useWatch((v: Values) => v, { preserve: true });
+  if (!values || !expired(values)) return null;
+  return (
+    <div>
+      {text.expiredLink}
+      {denied ? (
+        text.linkageDenied
+      ) : (
+        <Button onClick={() => form.setFieldsValue(emptyLinks)}>{text.clearExpired}</Button>
+      )}
+    </div>
+  );
+}
+function HeadInput({ expiry, ...props }: PersonProps & { expiry: Expiry }) {
+  return (
+    <>
+      <PersonInput {...props} />
+      <ExpiryNotice {...expiry} />
+    </>
+  );
+}
+
 export function useHeadFields(field: Access, date: string, target?: string | null, base: Values = {}) {
   const visible = field(head).visible;
   const path = target && date && visible ? `${organizations}/${encodeURIComponent(target)}?asOf=${date}` : null;
   const current = useRemote<{ personInChargeId?: string | null }>(path);
+  // 关闭或进入版本冲突时使旧结果失效，确认后即使路径未变，也要等新一轮查询。
+  useEffect(() => {
+    if (!path) current.refresh();
+  }, [path]);
   // OA-R4：新建无现任；读取失败或字段裁剪时，填了就必选，由服务端最终判定。
   const changed = (id: unknown) => !!id && id !== current.data?.personInChargeId;
+  const writable = headLinks.filter((key) => field(key).editable);
+  const denied = headLinks.some((key) => !field(key).visible || (!isBlank(base[key]) && !field(key).editable));
+  const expired = (v: Values) =>
+    !base.isStaged &&
+    !!base[head] &&
+    base[head] === current.data?.personInChargeId &&
+    v[head] === base[head] &&
+    headLinks.some((key) => field(key).visible && !isBlank(v[key]));
+  const expiry = { expired, denied };
   const access = (name: string) => {
     const permission = field(name);
-    return { ...permission, editable: !!date && permission.editable };
+    const clearOnly = (name === head || name === 'hrbpId') && !!base[name];
+    return { ...permission, editable: (!!date || clearOnly) && permission.editable };
   };
-  function display(value: unknown) {
-    if (typeof value === 'boolean') return value ? text.yes : text.no;
-    return typeof value === 'string' && value ? <PersonName id={value} /> : undefined;
-  }
   const person = (name: string, label: string): FormField => ({
     name,
     label,
     access: access(name),
-    control: <PersonSelect date={date} />,
-    display: display(base[name]),
+    control:
+      name === head ? (
+        <HeadInput date={date} label={label} expiry={expiry} />
+      ) : (
+        <PersonInput date={date} label={label} />
+      ),
+    display:
+      name === head ? (
+        <>
+          {display(base[name])}
+          <ExpiryNotice {...expiry} />
+        </>
+      ) : (
+        display(base[name])
+      ),
   });
   const validator = async (_: unknown, id: unknown) => {
     if (sameValue(id, base[head])) return;
-    const required = [transfer, adjust];
-    if (!id || (!changed(id) && base[manager])) required.push(manager);
-    if ((changed(id) || base[head]) && required.some((key) => !access(key).editable))
-      throw new Error(text.linkageDenied);
+    const missing = !field(transfer).editable || !field(adjust).editable;
+    if (changed(id) ? missing : base.id && denied) throw new Error(text.linkageDenied);
   };
   const fields: FormField[] = [{ ...person(head, text.head), rules: [{ validator }] }, person('hrbpId', text.hrbp)];
   const checkManager = async (_: unknown, value: unknown) => {
+    if (value === false && base[adjust] === true && !field(manager).visible) throw new Error(text.hiddenManager);
     if (value === false && base[manager] && !access(manager).editable) throw new Error(text.linkageDenied);
   };
   const link = (name: string, label: string): FormField => ({
     name,
     label,
     access: access(name),
-    control: <LinkControl name={name} label={label} date={date} base={base} changed={changed} />,
+    control: (
+      <LinkControl name={name} label={label} date={date} base={base} changed={base.isStaged ? () => true : changed} />
+    ),
     display: display(base[name]),
     rules:
       name === manager
         ? []
         : [
             ({ getFieldValue }) => ({
-              required: changed(getFieldValue(head)),
+              required: !base.isStaged && changed(getFieldValue(head)),
               message: text.linkageRequired,
             }),
             ...(name === adjust ? [{ validator: checkManager }] : []),
@@ -106,5 +182,5 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
   });
   if (visible)
     fields.push(link(transfer, text.transferOldHead), link(adjust, text.adjustManager), link(manager, text.newManager));
-  return { fields, loading: current.loading, refresh: current.refresh };
+  return { fields, loading: current.loading, writable, expired };
 }
