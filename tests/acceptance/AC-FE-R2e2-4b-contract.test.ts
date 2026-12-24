@@ -45,6 +45,13 @@ it('A7 AC-OA-35 前端职位体走真实四种新增和删除，引用本单新�
       { id: copied.id, name: '合成来源', postId: w.post.id, orgId: w.a },
     ],
   });
+  w.access.hiddenFields.add('positionItems.name');
+  const masked = await read.itemsRes(id, 'position');
+  expect(masked.status).toBe(200);
+  const data = (await masked.json()) as { items: { id: string }[] };
+  expect(data.items.map((item) => item.id)).toEqual([created.id, changed.id, stopped.id, copied.id]);
+  for (const item of data.items) expect(item).not.toHaveProperty('name');
+  w.access.hiddenFields.delete('positionItems.name');
   await send('DELETE', endpoint + '/' + created.id, {}, created.id);
   expect((await w.positionRows()).map((item) => item.id)).toEqual([changed.id, stopped.id, copied.id]);
 });

@@ -294,6 +294,7 @@ it('A5 隐藏、只读及职位对象字段权取交集，不能把裁剪值作�
   await open();
   await click('变更职位');
   await pick('目标职位', 'a');
+  expect(row('change').cells[5]?.textContent).toBe('--');
   expect(row('change').textContent).not.toContain('合成职务');
   expect(field('职务')).toBeUndefined();
   expect(field('上级职位')?.querySelector('input')).toBeNull();
@@ -314,6 +315,8 @@ it.each(['postId', 'positionItems.name', 'positionItems.adjustType'])(
   },
 );
 it('A5 生效日不可见不发候选和名称请求', async () => {
+  // 隔离外层申请列表的独立组织树筛选器，保留职位分区全部字段。
+  hidden.add('approvalSubjectOrgId');
   hidden.add('effectiveDate');
   await open();
   await click('复制职位');
@@ -332,7 +335,7 @@ it.each([undefined, 0, 4])('A6 详情按 count=%s 加载且不显示操作，引
   expect(reads.filter((url) => url === list)).toHaveLength(n ? 1 : 0);
   if (!n) return;
   const region = document.querySelector('[aria-label="职位调整明细"]')!;
-  expect([...region.querySelectorAll('th')].map((el) => el.textContent)).toEqual([
+  expect([...region.querySelectorAll('thead th')].map((el) => el.textContent)).toEqual([
     '调整类型',
     '目标职位',
     '源职位',
@@ -358,4 +361,32 @@ it.each([400, 403, 404, 409, 413])('A6 删除拒绝 %s 保留列表，原样显�
   expect(writes).toEqual([[endpoint + '/change', 'DELETE', '1', {}]]);
   expect(document.body.textContent).toContain(code === 409 ? '职位明细已被引用' : '合成拒绝' + code);
   expect(row('change').textContent).toContain('旧名');
+});
+
+it('A5 职位对象名称不可见时，删除确认框也不披露职位名', async () => {
+  hidden.add('name');
+  await open();
+  expect(row('change').cells[4]?.textContent).toBe('--');
+  await click('删除', row('change'));
+  expect(document.querySelector('.ant-modal-body')?.textContent).toBe('--');
+  await click('确认删除');
+  expect(writes).toEqual([[endpoint + '/change', 'DELETE', '1', {}]]);
+  expect(reads.filter((url) => url === list)).toHaveLength(2);
+});
+it('A4 被拒后改选目标，再提交不带上一目标的字段', async () => {
+  await open();
+  await click('变更职位');
+  await pick('目标职位', 'a');
+  await change('职位名称', '旧草稿');
+  await change('所属组织', 'ref');
+  await pick('上级职位', 'b');
+  await pick('职务', 'post');
+  status = 400;
+  await click('保存');
+  expect(document.body.textContent).toContain('合成拒绝400');
+  await pick('目标职位', 'b');
+  await change('职位名称', '更换后');
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint, 'POST', '1', { adjustType: 2, targetPositionId: 'b', name: '更换后' }]);
 });
