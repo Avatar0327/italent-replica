@@ -9,19 +9,26 @@ import { AdjustmentPage } from './AdjustmentPage.js';
 import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { collection, path } from './model.js';
 
-const { hidden, readonly, ensure } = vi.hoisted(() => ({
+const { hidden, readonly, ensure, revoked } = vi.hoisted(() => ({
   ensure: async () => undefined,
   hidden: new Set<string>(),
+  revoked: new Set<string>(),
   readonly: new Set<string>(),
 }));
 vi.mock('../foundation/Permissions.js', async (original) => ({
   ...(await original<object>()),
-  usePermissions: (object: string) => ({
-    ensure,
-    snapshot: { objects: { [object]: { dataOperations: { create: true, update: true } } } },
-    can: () => true,
-    field: (key: string) => ({ visible: !hidden.has(key), editable: !hidden.has(key) && !readonly.has(key) }),
-  }),
+  usePermissions: (object: string) => {
+    const denied = (key: string) => object === 'TenantBase.Position' && revoked.has(key);
+    return {
+      ensure,
+      snapshot: { objects: { [object]: { dataOperations: { create: !denied('create'), update: !denied('update') } } } },
+      can: () => true,
+      field: (key: string) => ({
+        visible: !hidden.has(key),
+        editable: !hidden.has(key) && !readonly.has(key) && !denied(key),
+      }),
+    };
+  },
 }));
 const session = {
   tenantId: 'tenant',
@@ -61,8 +68,13 @@ let writes: unknown[][];
 let status: number;
 let count: number | undefined;
 let resultType: string;
+let conflict: boolean;
+const changedDate = '2032-07-15';
 beforeEach(() => {
+  session.identityKey = crypto.randomUUID();
   hidden.clear();
+  revoked.clear();
+  conflict = false;
   readonly.clear();
   status = 200;
   count = 4;
@@ -72,9 +84,15 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(document.body.appendChild(document.createElement('div')));
   let revision = 1;
+  let effectiveDate = date;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
       writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
+      if (conflict) {
+        revision += 1;
+        effectiveDate = changedDate;
+        return Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成版本冲突' } }, { status: 409 });
+      }
       if (!status) throw new TypeError('offline');
       if (status !== 200) {
         const code = {
@@ -97,7 +115,7 @@ beforeEach(() => {
         commandType: resultType,
         status: 'succeeded',
         businessId: null,
-        revision: (revision = 2),
+        revision: (revision = Number(writes.at(-1)?.[2]) + 1),
         httpStatus: 200,
       });
     if (url === detail)
@@ -108,7 +126,7 @@ beforeEach(() => {
         approvalStatus: 0,
         approvalInstanceId: null,
         contentView: { mode: 'live' },
-        effectiveDate: hidden.has('effectiveDate') ? undefined : date,
+        effectiveDate: hidden.has('effectiveDate') ? undefined : effectiveDate,
         sections: { org: { count: 1 }, position: count === undefined ? undefined : { count, hiddenRowCount: 57 } },
       });
     if (url === list) {
@@ -389,4 +407,157 @@ it('A4 被拒后改选目标，再提交不带上一目标的字段', async () =
   status = 200;
   await click('保存');
   expect(writes[1]).toEqual([endpoint, 'POST', '1', { adjustType: 2, targetPositionId: 'b', name: '更换后' }]);
+});
+
+const actions = ['新建职位', '变更职位', '停用职位', '复制职位'];
+const rowIds = ['add', 'change', 'stop', 'copy'];
+const revokedCases = [
+  { permission: 'startDate', blocked: ['add', 'copy'] },
+  { permission: 'effectiveDate', blocked: ['change', 'stop'] },
+  { permission: 'enabled', blocked: ['stop'] },
+  { permission: 'create', blocked: ['add', 'copy'] },
+  { permission: 'update', blocked: ['change', 'stop'] },
+];
+
+async function removeItem(id: string) {
+  await click('删除', row(id));
+  await click('确认删除');
+}
+
+it.each(revokedCases)('P2-1 单撤职位 $permission，四个动作和四类删除分别验权', async ({ permission, blocked }) => {
+  revoked.add(permission);
+  await open();
+  for (const [i, id] of rowIds.entries()) {
+    const enabled = !blocked.includes(id);
+    expect(button(actions[i]!)?.disabled === false, actions[i]).toBe(enabled);
+    expect(button('删除', row(id))?.disabled === false, id).toBe(enabled);
+  }
+  expect(writes).toEqual([]);
+  const allowed = rowIds.find((id) => !blocked.includes(id))!;
+  await removeItem(allowed);
+  expect(writes).toEqual([[endpoint + '/' + allowed, 'DELETE', '1', {}]]);
+});
+it.each([
+  ['positionItems.adjustType', 'stop'],
+  ['positionItems.targetPositionId', 'stop'],
+  ['positionItems.sourcePositionId', 'copy'],
+  ['positionItems.orgId', 'add'],
+  ['name', 'change'],
+  ['postId', 'add'],
+  ['parents', 'change'],
+  ['orgId', 'copy'],
+  ['positionItems.name', 'add'],
+  ['positionItems.postId', 'change'],
+  ['positionItems.parentPositionId', 'change'],
+])('P2-1 删除按非空旧字段 %s 验权（%s）', async (key, id) => {
+  readonly.add(key);
+  await open();
+  expect(button('删除', row(id))?.disabled).not.toBe(false);
+  if (id !== 'stop') expect(button('删除', row('stop')).disabled).toBe(false);
+  expect(writes).toEqual([]);
+});
+it.each(['positionItems.adjustType', 'positionItems.name', 'positionItems.parentPositionId'])(
+  'P2-1 删除行的 %s 已裁剪，保留服务端裁决与原文',
+  async (key) => {
+    hidden.add(key);
+    await open();
+    status = 403;
+    await removeItem('change');
+    expect(writes).toEqual([[endpoint + '/change', 'DELETE', '1', {}]]);
+    expect(document.body.textContent).toContain('合成拒绝403');
+  },
+);
+it.each(['startDate', 'create'])('P2-1 新建填好后单撤 %s，不能保存', async (key) => {
+  await open();
+  await fillPosition();
+  revoked.add(key);
+  await open();
+  expect(button('保存')?.disabled).not.toBe(false);
+  expect(writes).toEqual([]);
+});
+it('P2-1 删除确认中失去停用权不能发出命令', async () => {
+  await open();
+  await click('删除', row('stop'));
+  revoked.add('enabled');
+  await open();
+  expect(button('确认删除')?.disabled).not.toBe(false);
+  expect(writes).toEqual([]);
+});
+
+const checked = '已核对差异，继续编辑';
+const confirmation = () => button(checked).closest('.ant-space-vertical')!;
+async function fillPosition() {
+  await click('新建职位');
+  expect(nameInput().value).toBe('');
+  expect(organization().value).toBe('');
+  await change('职位名称', '合成新名');
+  await change('所属组织', 'old');
+  await pick('职务', 'post');
+}
+async function conflictOnDelete() {
+  await open();
+  conflict = true;
+  await removeItem('change');
+  await click(org);
+  await click(view);
+  conflict = false;
+  expect(button('新建职位').disabled).toBe(true);
+  expect(button('删除', row('change')).disabled).toBe(true);
+  expect(writes).toHaveLength(1);
+}
+it.each(['change', 'copy'])('P2-2 删除冲突跨视图保留日期差异，确认后删除 %s 用新版本', async (id) => {
+  await conflictOnDelete();
+  const diff = confirmation().textContent;
+  expect(diff).toContain('生效日期');
+  expect(diff).toContain(date);
+  expect(diff).toContain(changedDate);
+  expect(diff).not.toContain('字段值无变化');
+  await click(checked);
+  await removeItem(id);
+  expect(writes).toEqual([
+    [endpoint + '/change', 'DELETE', '1', {}],
+    [endpoint + '/' + id, 'DELETE', '2', {}],
+  ]);
+});
+it('P2-2 日期不可见时只显示无法核对，核对后换行仍带新版本', async () => {
+  hidden.add('effectiveDate');
+  await conflictOnDelete();
+  expect(confirmation().textContent).toContain('原单生效日无权查看，无法核对');
+  expect(confirmation().textContent).not.toContain(date);
+  expect(confirmation().textContent).not.toContain(changedDate);
+  expect(confirmation().textContent).not.toContain('字段值无变化');
+  await click(checked);
+  await removeItem('add');
+  expect(writes[1]).toEqual([endpoint + '/add', 'DELETE', '2', {}]);
+});
+it.each(['职位', '组织'])('P2-2 新建冲突关闭弹窗后在%s页确认，再新建只保留已确认版本和日期', async (where) => {
+  await open();
+  await fillPosition();
+  conflict = true;
+  await click('保存');
+  await click('取消');
+  await click(org);
+  if (where === '职位') await click(view);
+  expect(button(where === '职位' ? '新建职位' : '新建组织').disabled).toBe(true);
+  expect(writes).toHaveLength(1);
+  await click(checked);
+  if (where === '组织') await click(view);
+  conflict = false;
+  const from = reads.length;
+  await fillPosition();
+  await click('保存');
+  expect(writes.map((w) => w[2])).toEqual(['1', '2']);
+  expect(reads.slice(from).some((url) => url.startsWith('/api/tenant/job/posts?asOf=' + changedDate))).toBe(true);
+});
+it('P2-2 删除冲突确认后换成新建，不沿用删除的命令上下文', async () => {
+  await conflictOnDelete();
+  await click(checked);
+  await fillPosition();
+  status = 0;
+  await click('保存');
+  expect(writes[1]?.slice(0, 3)).toEqual([endpoint, 'POST', '2']);
+  await click('取消');
+  resultType = 'POST ' + collection + '/:id/position-items';
+  await click('查询结果');
+  expect(button('新建职位').disabled).toBe(false);
 });
