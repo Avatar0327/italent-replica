@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState } from 'react';
 import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
@@ -28,18 +29,23 @@ export interface OrgWrite {
   body(values: Values): Values;
 }
 interface PreviewRefresh {
-  confirmPosition?(row: Detail): void;
   data: unknown;
   refresh(): void;
   loading: boolean;
 }
 
-function confirmVersion(command: ReturnType<typeof useCommandForm>, row: Detail, preview: PreviewRefresh) {
-  command.confirm();
-  const accepted = command.peek();
-  // 换动作会清空命令槽，只为职位保留已核对的版本和生效日。
-  if (accepted?.status === 'idle' && accepted.context?.section === 'position')
-    preview.confirmPosition?.({ ...row, ...accepted.baseline, revision: accepted.revision });
+export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) {
+  const { state, clear } = useCommandForm(slotKey(detailPath(row.id) + '/org-items'), store);
+  const [current, confirm] = useState(row);
+  useLayoutEffect(() => (editor ? clear : undefined), [editor, row.id]);
+  useLayoutEffect(() => {
+    if (!editor && current !== row) refresh();
+    // 同槽仅用户核对后进入 idle，自动重读仍处于 conflict。
+    if (!editor || state?.status !== 'idle' || state.revision <= current.revision) return;
+    const effectiveDate = state.baseline.effectiveDate as string | undefined;
+    confirm({ ...row, revision: state.revision, effectiveDate });
+  }, [editor, state, row, current, refresh]);
+  return current;
 }
 
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
@@ -82,7 +88,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     if (result?.status === 'done') done();
   }
   async function save(write: OrgWrite, values: Values, editableFields: string[]) {
-    const effectiveDate = command.state?.latest?.values.effectiveDate ?? row.effectiveDate;
+    const { effectiveDate } = row;
     const { entry, itemId } = write;
     const result = await command.submit({
       businessId: row.id,
@@ -111,7 +117,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
   const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
-  const confirm = () => state && !state.readError && confirmVersion(command, row, preview);
+  const confirm = () => state && !state.readError && command.confirm();
   const form = { ...command, reload, queryResult, state, confirm };
   const notice =
     error instanceof ApiError &&

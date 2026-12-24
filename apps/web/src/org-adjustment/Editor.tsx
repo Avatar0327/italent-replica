@@ -63,7 +63,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
-      {views.position && <PositionEditor {...props} row={views.confirmed ?? row} remote={views.remote} />}
+      {views.position && <PositionEditor {...props} remote={views.remote} />}
       {list && <OrgList {...props} views={views} />}
       {!list && !views.position && renderPreview()}
     </div>
@@ -75,7 +75,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         <Col span={16}>
           <section aria-label={text.preview}>
             <h3>
-              {text.preview} {data?.effectiveDate && `${labels.effectiveDate} ${data.effectiveDate}`}
+              {text.preview} {row.effectiveDate && `${labels.effectiveDate} ${row.effectiveDate}`}
             </h3>
             <RemoteContent state={preview}>
               {data?.roots.length ? (
@@ -109,7 +109,6 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
 
 function useViews(id: string) {
   const [params, setParams] = useSearchParams();
-  const [confirmed, confirmPosition] = useState<Detail>();
   const { field } = useAdjustmentAccess();
   const visible = ORG_ADJUSTMENT_SECTION_FIELDS.positionItems.some((key) => field(key).visible);
   const position = visible && params.get('view') === 'position';
@@ -125,7 +124,6 @@ function useViews(id: string) {
     setParams(next, { replace: true });
   };
   const preview = {
-    confirmPosition,
     // 列表返回前无法排除暂存明细的目标。
     data: list && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
@@ -135,7 +133,7 @@ function useViews(id: string) {
       tree.refresh();
     },
   };
-  return { list, visible, position, confirmed, switchView, preview, tree, remote };
+  return { list, visible, position, switchView, preview, tree, remote };
 }
 
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {

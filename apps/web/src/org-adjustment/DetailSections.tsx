@@ -93,20 +93,17 @@ export function OrgSections({ row }: { row: Detail }) {
       })}
     </RemoteContent>
   );
+  const section = (title: string, children: React.ReactNode) => (
+    <section aria-label={title}>
+      <h2>{title}</h2>
+      {children}
+    </section>
+  );
+  const table = <PositionTable date={row.effectiveDate} remote={positions} orgs={remote.data?.items} />;
   return (
     <>
-      {!!row.sections.org?.count && (
-        <section aria-label={text.items}>
-          <h2>{text.items}</h2>
-          {organizations}
-        </section>
-      )}
-      {!!row.sections.position?.count && (
-        <section aria-label={text.positionItems}>
-          <h2>{text.positionItems}</h2>
-          <PositionTable row={row} remote={positions} orgs={remote.data?.items} />
-        </section>
-      )}
+      {!!row.sections.org?.count && section(text.items, organizations)}
+      {!!row.sections.position?.count && section(text.positionItems, table)}
     </>
   );
 }

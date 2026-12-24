@@ -105,7 +105,7 @@ export function useCreateAccess(position = false) {
   };
   const dateVisible = main.field('effectiveDate').visible;
   function peopleDate(row: Detail, form: CreateForm) {
-    const date = form.state?.latest ? form.state.latest.values.effectiveDate : row.effectiveDate;
+    const date = form.state?.latest && !form.state.latest.values.effectiveDate ? '' : row.effectiveDate;
     return dateVisible && typeof date === 'string' ? date : '';
   }
   return { field, allowed, write, positionAllowed, dateVisible, peopleDate };

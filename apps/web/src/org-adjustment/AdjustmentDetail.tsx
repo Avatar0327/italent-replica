@@ -8,6 +8,7 @@ import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRemote } from '../org/page-support.js';
+import { useEditorRow } from './org-create.js';
 import { Editor } from './Editor.js';
 import { ApplicationForm } from './ApplicationForm.js';
 import { useAdjustmentAccess, useAdjustmentCommand } from './commands.js';
@@ -86,7 +87,9 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
   const { command, edit, allowVoid, act, openEditor, editor, back } = useDetail(row, refresh);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(!!voiding);
-  if (editor) return <Editor row={row} back={back} refresh={refresh} />;
+  const current = useEditorRow(row, editor, refresh);
+  if (editor) return <Editor row={current} back={back} refresh={refresh} />;
+  if (current !== row) return null;
   return (
     <div className="oa-detail">
       {!editing && (

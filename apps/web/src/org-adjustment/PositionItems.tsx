@@ -10,21 +10,21 @@ import { RemoteContent, type RemoteState } from '../org/page-support.js';
 import { choices, dateField, refField, useCreateAccess, type Props } from './CreateActions.js';
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
-import { display, missing, positionBody, type Detail, type OrgItem, type PreviewNode } from './model.js';
+import { display, missing, positionBody, type OrgItem, type PreviewNode } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
+const tableLayout = { rowKey: 'id', size: 'small', pagination: false, scroll: { x: 'max-content' } } as const;
 const labels = text.positionFields;
 const references: Record<string, string> = { orgId: 'org', postId: 'posts' };
 type Remote = RemoteState<{ items: OrgItem[] }>;
 interface TableProps {
-  row: Detail;
+  date?: string;
   remote: Remote;
   orgs?: OrgItem[];
   editor?: Props;
-  date?: string;
 }
 
-export function PositionTable({ row, remote, orgs, editor, date = row.effectiveDate }: TableProps) {
+export function PositionTable({ date, remote, orgs, editor }: TableProps) {
   const { field, dateVisible, positionAllowed } = useCreateAccess(true);
   function render(key: string, value?: string | number | { itemRef: string } | null) {
     if (key === 'executionResult')
@@ -56,14 +56,7 @@ export function PositionTable({ row, remote, orgs, editor, date = row.effectiveD
   if (editor) columns.push({ title: text.action, render: (_, item) => remove(item) });
   return (
     <RemoteContent state={remote}>
-      <Table
-        rowKey="id"
-        size="small"
-        pagination={false}
-        dataSource={remote.data?.items}
-        columns={columns}
-        scroll={{ x: 'max-content' }}
-      />
+      <Table {...tableLayout} dataSource={remote.data?.items} columns={columns} />
     </RemoteContent>
   );
 }
@@ -150,7 +143,7 @@ export function PositionEditor(props: Props & { remote: Remote }) {
           {notice && <Alert type="error" message={notice} />}
         </>
       )}
-      <PositionTable row={row} remote={remote} orgs={orgs} editor={props} date={date} />
+      <PositionTable date={date} remote={remote} orgs={orgs} editor={props} />
     </section>
   );
 }
