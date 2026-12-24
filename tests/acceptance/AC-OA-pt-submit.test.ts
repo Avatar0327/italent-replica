@@ -9,7 +9,8 @@ import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import type { InstanceView } from './AC-APV-support.js';
 import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
-import { ALL, BASE, expectError, only } from './AC-OA-head-support.js';
+import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
+import { rename } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
 import { approvalFixture } from './AC-OA-read-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
@@ -18,13 +19,14 @@ const testDb = useTestDb();
 const missing = '{"error":{"code":"NOT_FOUND","message":"组织调整明细不存在"}}';
 const snapshot = (w: PtCrudWorld, id: string) => w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id));
 
-async function setup() {
+async function setup(withOrg = false) {
   const w = await ptCrudWorld(testDb().db, 'pt-submit');
   const hrbp = await w.person('合成审批人', w.subject);
   const head = await w.person('合成负责人', w.subject);
   await w.setOrgRoles(w.subject, { hrbp: hrbp.employeeId, head: head.employeeId });
   await w.publishedProcess({ approvalType: 'org_adjustment', conditions: OA_CONDITIONS, nodes: oaNodes() });
   const id = await w.draft([w.a]);
+  if (withOrg) await w.item(id, rename(w.a));
   const employeeId = w.employeeId;
   const target = await w.org('合成目标', w.a);
   const source = await w.org('合成来源', w.a);
@@ -123,6 +125,40 @@ it('DEC-1487 提交后原兼职结束，原键仍按现权复核并返回首次�
   expect(replay.status).toBe(200);
   expect(await replay.json()).toEqual(await first.json());
   expect((await w.audits(id)).filter((a) => a === 'org-adjustment.submit')).toHaveLength(1);
+});
+
+it.each(['提交', '重提', '整单刷新', '提交重放'])('DEC-1487 %s先判全部兼职行的任职范围', async (action) => {
+  const scene = await setup(action === '重提');
+  const { w, id, submit, target } = scene;
+  const key = randomUUID();
+  if (action === '重提' || action === '提交重放') expect((await submit(key)).status).toBe(200);
+  const request =
+    action === '重提' ? await afterRejection(scene) : action === '整单刷新' ? () => w.rebaseAll(id) : () => submit(key);
+  const before = await w.stored(id);
+  const state = await w.state(id);
+  const denied = async () => {
+    const res = await request();
+    expect([res.status, await res.text()]).toEqual([404, missing]);
+  };
+  // 人员与组织对象都可见，首行目标部门不在任职写范围内。
+  w.access.employment = onlyPeople(w.a, w.employeeId);
+  await denied();
+  w.access.deniedFields.add('partTimeItems.departmentId');
+  await denied();
+  w.access.deniedFields.clear();
+  // 首行目标恢复可达，第二行的原兼职部门仍在范围外。
+  w.access.employment = onlyPeople(target, w.employeeId);
+  w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
+  await denied();
+  w.access.deniedButtons.clear();
+  if (action === '重提') {
+    w.access.deniedFields.add('orgItems.name');
+    await denied();
+    w.access.employment = ALL;
+    expect((await request()).status).toBe(403);
+  }
+  expect(await w.stored(id)).toEqual(before);
+  expect(await w.state(id)).toEqual(state);
 });
 
 it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
