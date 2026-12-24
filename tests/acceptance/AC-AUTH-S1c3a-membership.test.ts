@@ -105,3 +105,41 @@ describe.skipIf(testDbMode() !== 'pg')('A10 补③ 无成员行（真 PG，PGlit
     expect((await stateOf(db, target.id))?.usable).toBe(1);
   });
 });
+
+it.skipIf(testDbMode() !== 'pg')('A8/A10 无会话登记同样先等 state，不占唯一键（真 PG，PGlite 跳过）', async () => {
+  const { db } = testDb();
+  const { id: tenantId } = await newTenant(db);
+  const actor = await newUser(db),
+    target = await newUser(db);
+  await member(db, tenantId, actor.id);
+  const meta = cmd();
+  const change = { tenantId, userId: target.id, expectedRevision: 0 };
+  const held = barrier<number>(),
+    resume = barrier<void>();
+  const platform = observe(() =>
+    runPlatformCommand(db, meta, 'tenant_membership.grant', change, async (ctx) => {
+      await ctx.tx.execute(sql`SET LOCAL lock_timeout='400ms'`);
+      await ctx.tx.execute(sql`SELECT auth_lock_accounts(ARRAY[${target.id}::uuid])`);
+      held.resolve(await pid(ctx.tx));
+      await resume.promise;
+      return grantMembershipIn(ctx, change, meta);
+    }),
+  );
+  const holder = await Promise.race([held.promise, platform]);
+  expect(typeof holder).toBe('number');
+  const registration = observe(() =>
+    withTenant(db, tenantId, (tx) =>
+      registerExternalUser(
+        tx,
+        { tenantId, userId: actor.id, commandId: cmd().commandId, now: new Date() },
+        { email: target.email!, displayName: target.displayName, businessIdentity: '顾问' },
+      ),
+    ),
+  );
+  const blocked = await waiting(db, Number(holder)).finally(() => resume.resolve());
+  const results = await Promise.all([platform, registration]);
+  expect(results).not.toContain('40P01');
+  expect(blocked).toBe(true);
+  expect(results).toEqual(['ok', 'CONFLICT']);
+  expect((await stateOf(db, target.id))?.usable).toBe(1);
+});
