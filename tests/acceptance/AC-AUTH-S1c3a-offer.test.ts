@@ -27,7 +27,8 @@ async function fixture(db: Db, same = false) {
   await member(db, tenantId, h.id);
   const candidate = await newUser(db);
   await w.timing({ enabled: false });
-  const offer = await w.accepted(await w.social({ personalEmail: candidate.email }));
+  const accepted = await w.accepted(await w.social({ personalEmail: candidate.email }));
+  const offer = await w.read(accepted.id);
   const created = await w.seeder.request('POST', '/api/tenant/employment/employees', {
     tenant: tenantId,
     user: h.id,
@@ -156,4 +157,37 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1476 Offer 保存点内只传 WriteC
     );
     expect(rowsOf(receipts)).toEqual([]);
   });
+});
+
+it.runIf(testDbMode() === 'pg')('跨租户立即同步互用对方邮箱，第二笔在建号阶段等待（真 PG，PGlite 跳过）', async () => {
+  const { db } = database();
+  const a = await fixture(db);
+  const b = await fixture(db);
+  await a.w.force(a.offer.id, 'personal_email', b.w.user.email!);
+  await b.w.force(b.offer.id, 'personal_email', a.w.user.email!);
+  const held = barrier(),
+    resume = barrier();
+  const original = binding.provisionEmployeeUser;
+  let secondBound = false;
+  vi.spyOn(binding, 'provisionEmployeeUser').mockImplementation(async (tx, write, input) => {
+    const result = await original(tx, write, input);
+    if (write.tenantId === a.tenantId) {
+      held.resolve();
+      await resume.promise;
+    } else secondBound = true;
+    return result;
+  });
+  const one = a.sync();
+  expect(await Promise.race([one, held.promise])).toBeUndefined();
+  const two = b.sync();
+  try {
+    expect(await waitUntilBlocked(db, 1, 3000)).toBe(true);
+    expect(secondBound).toBe(false);
+  } finally {
+    resume.resolve();
+  }
+  for (const result of await Promise.all([one, two])) {
+    expect(result).toMatchObject({ status: 200, body: { syncStatus: 'success', hasPendingEntry: true } });
+  }
+  expect(secondBound).toBe(true);
 });
