@@ -94,6 +94,12 @@ it('B3 文字换行转义，多参数一行，异常和普通对象均只取码'
   ]);
 });
 
+it('B3 已编码为 JSON 的异常也不带出驱动详情，保留原事件与错误码', () => {
+  const detail = { message: sample, cause: sample, stack: sample, sql: sample, query: sample, params: [sample] };
+  console.error(JSON.stringify({ event: 'job.failure', code: '40001', ...detail, error: detail }));
+  expect(lines(error)).toEqual([{ event: 'job.failure', level: 'error', code: '40001' }]);
+});
+
 it('B4 重装、循环对象、抛错的访问器和出口重入均不影响调用方', () => {
   installRuntimeLog();
   const circular: Record<string, unknown> = { message: sample };
