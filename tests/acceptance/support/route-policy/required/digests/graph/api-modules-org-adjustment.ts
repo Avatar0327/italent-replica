@@ -900,6 +900,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/head-change.ts#wantedRows': ['#BOTH', '#candidates', '#withManagers'],
   'apps/api/src/modules/org-adjustment/head-change.ts#withManagers': ['#newHeadManager'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertPartTimesVisible': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     'apps/api/src/modules/org-adjustment/disclosure.ts#loadOrgCreators',
     '#ROW_NOT_FOUND',
     '#hiddenPartTimes',
@@ -1373,11 +1374,16 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows': [
     'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
+    'apps/api/src/modules/employment/part-time/validation.ts#requirePartTimeRecordScope',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertPartTimesVisible',
     'apps/api/src/modules/org-adjustment/part-time-access.ts#authorizePartTime',
+    'apps/api/src/modules/org-adjustment/part-time-access.ts#authorizeSide',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
     '#missing',
+    '#receipt',
   ],
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#missing': [
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#ROW_NOT_FOUND',
@@ -1385,9 +1391,8 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rebasePartTimes': [
     'apps/api/src/modules/org-adjustment/part-time-items.ts#persistPartTime',
   ],
-  'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rejudgePartTimes': [
+  'apps/api/src/modules/org-adjustment/part-time-rebase.ts#receipt': [
     'apps/api/src/modules/org-adjustment/part-time-access.ts#completePartTimeSide',
-    '#authorizePartTimeRows',
     '#missing',
   ],
   'apps/api/src/modules/org-adjustment/pause.ts#OrgAdjustmentPausedError': ['#OrgAdjustmentPausedError'],
@@ -1806,7 +1811,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBases',
     'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime',
-    'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rejudgePartTimes',
+    'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     '#OBJECT',
     '#rowOrgs',
     '#trimItems',
@@ -1980,7 +1985,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBasis',
     'apps/api/src/modules/org-adjustment/later-versions.ts#establishmentObjectsReadable',
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
-    'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rejudgePartTimes',
     '#BASE',
     '#OBJECT',
     '#approvalFields',
@@ -2211,9 +2215,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItemTrail',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionRows': [
-    '#authorizeDetailRows',
+    'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
+    '#authorizePositionAndEstablishmentRows',
     '#authorizeSubmissionFields',
     '#authorizeSubmissionScope',
+    'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': [
     'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
