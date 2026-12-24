@@ -262,8 +262,9 @@ async function positionRef(
 
 it.each(['组织范围', '整个职位分区'])('AC-OA-27 %s 隐藏职位时，引用它的兼职整行及基线错误一起隐藏', async (cause) => {
   const w = await ptCrudWorld(testDb().db, 'pt-hidden-position');
-  const id = await w.draft();
-  const positionItemId = await positionRef(w, id, { orgId: w.b });
+  const id = await w.draft([w.a]);
+  const restricted = await w.org('职位所在子部门', w.a);
+  const positionItemId = await positionRef(w, id, { orgId: restricted });
   const partTimeRecordId = await w.record(w.a);
   const employeeId = w.employeeId;
   const visible = await w.added(id, { operation: 1, employeeId, departmentId: w.a });
@@ -285,7 +286,7 @@ it.each(['组织范围', '整个职位分区'])('AC-OA-27 %s 隐藏职位时，�
   expect(check.errors).toEqual([summary]);
   expect((await envelope()).hidden).toEqual(new Set([positionItemId, row.id]));
   const text = JSON.stringify([detail, rows, check]);
-  for (const secret of [row.id, positionItemId, partTimeRecordId]) expect(text).not.toContain(secret);
+  for (const secret of [restricted, row.id, positionItemId, partTimeRecordId]) expect(text).not.toContain(secret);
 });
 
 it.each(['暂存组织', '跟随暂存的职位', '暂存组织下的职位'])('AC-OA-42 普通兼职引用%s按兼职行报错', async (target) => {
