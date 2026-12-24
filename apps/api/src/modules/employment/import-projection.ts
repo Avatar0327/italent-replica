@@ -1,8 +1,10 @@
+import { clean } from '../analytics/stat-xlsx.js';
 import { rowsOf } from './record-store.js';
 import { AppError } from '../../errors.js';
 import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
 import { errorCell, loadErrorFileRows, shownColumns } from './exit-import-file.js';
 import { and, eq, sql, importRowResults as results, type Tx } from '@italent/db';
+import type { ImportKindHandler } from './import-kind.js';
 import { requireImportBatch } from './import-access.js';
 import { importAuthority, type ImportObject, type ImportViewer, type Authority } from './import-authority.js';
 import { sources, REASON_DISCLOSURE as rules, type GateSource } from './import-reasons.js';
@@ -79,14 +81,8 @@ async function projectRowResult(viewer: Viewer, row: Row) {
   return { masked: false, sheet, rowNo, status, errors, conflictKind, targetId, targetRevision, targetFingerprint };
 }
 
-type Query = {
-  totals?: boolean;
-  offset?: number;
-  limit?: number;
-  status?: string;
-  conflictKind?: string;
-  overwrites?: boolean;
-};
+type Query = { offset?: number; limit?: number; status?: string; overwrites?: boolean };
+type ReadQuery = Query & { totals?: boolean; conflictKind?: string };
 const rollback = 'EMPLOYEE_GROUP_ROLLED_BACK';
 
 // §8.0：只接受批次号，整批投影并解析跨页归因后，才能筛选、计数和切页。
@@ -95,14 +91,28 @@ export async function projectImportResults(
   ctx: ImportViewer & References,
   batchId: string,
   object?: Viewer['object'],
-  query: Query = {},
+  query: ReadQuery = {},
 ) {
-  const kind = await requireImportBatch(tx, ctx, batchId, query.overwrites ? 'overwrites' : 'rows');
-  if (kind === 'exit') return projectExit(tx, ctx, batchId, query);
-  const handler = ctx.kinds.get(kind);
-  object ??= handler.object;
-  if (!object) throw new AppError('NOT_FOUND', '导入批次不存在');
-  const referencesVisible = ctx.referencesVisible ?? handler.referencesVisible;
+  if (!object) {
+    const kind = await requireImportBatch(tx, ctx, batchId, 'rows');
+    if (kind === 'exit') return projectExit(tx, ctx, batchId, query);
+    const handler = ctx.kinds.get(kind);
+    if (!handler.object) throw new AppError('NOT_FOUND', '导入批次不存在');
+    return projectRows(tx, ctx, batchId, handler.object, query, handler);
+  }
+  await requireImportBatch(tx, ctx, batchId, query.overwrites ? 'overwrites' : 'rows');
+  return projectRows(tx, ctx, batchId, object, query);
+}
+
+async function projectRows(
+  tx: Tx,
+  ctx: ImportViewer & References,
+  batchId: string,
+  object: Viewer['object'],
+  query: ReadQuery,
+  handler?: ImportKindHandler,
+) {
+  const referencesVisible = ctx.referencesVisible ?? handler?.referencesVisible;
   const facts = await tx
     .select()
     .from(results)
@@ -129,7 +139,7 @@ export async function projectImportResults(
   const page = await projectFacts(viewer, facts, query);
   const items = [];
   for (const { fact, overwrite: _overwrite, ...row } of page.items) {
-    if (!row.conflictKind || !handler.conflict) items.push(row);
+    if (!row.conflictKind || !handler?.conflict) items.push(row);
     else {
       const { key, summary, overwriteFields } = await handler.conflict(tx, ctx, fact);
       items.push({ ...row, key, summary, overwriteFields, decision: fact.decision });
@@ -138,7 +148,7 @@ export async function projectImportResults(
   return { ...page, items };
 }
 
-async function projectFacts(viewer: Viewer, facts: Row[], query: Query) {
+async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
   const projected = [];
   const reasons = new Map<string, string>();
   const groups = new Map<string, number>();
@@ -189,16 +199,28 @@ async function projectFacts(viewer: Viewer, facts: Row[], query: Query) {
 }
 
 // DEC-1479②：错误文件重新编号，A 列不区分 failed 与 created_with_error。
-async function projectExit(tx: Tx, ctx: ImportViewer, id: string, query: Query) {
-  const batch = await tx.execute(sql`SELECT 1 FROM exit_import_batches
-    WHERE tenant_id=${ctx.tenantId} AND id=${id} AND kind='exit' AND status IN ('completed','failed')
-    AND error_count>0 AND purged_at IS NULL AND (expires_at IS NULL OR expires_at>now())`);
-  if ((!rowsOf(batch).length && query.limit !== 0) || query.overwrites)
-    throw new AppError('NOT_FOUND', '导入批次不存在');
-  if (!rowsOf(batch).length) return { total: 0, counts: {} as Record<string, number>, conflictCount: 0, items: [] };
+async function projectExit(tx: Tx, ctx: ImportViewer, id: string, query: ReadQuery) {
+  // DEC-1485：仅离职历史沿用整批行数、错误条数；明细仍受当前错误文件上限约束。
+  const [batch] = rowsOf<{ total: number; errorCount: number; available: boolean }>(
+    await tx.execute(sql`SELECT total,error_count AS "errorCount",
+      (status IN ('completed','failed') AND error_count>0 AND purged_at IS NULL
+       AND (expires_at IS NULL OR expires_at>now())) AS available
+      FROM exit_import_batches WHERE tenant_id=${ctx.tenantId} AND id=${id} AND kind='exit'`),
+  );
+  if (!batch || (query.limit !== 0 && !batch.available)) throw new AppError('NOT_FOUND', '导入批次不存在');
+  if (query.limit === 0) {
+    const { total, errorCount } = batch;
+    return { total, errorCount, counts: {} as Record<string, number>, conflictCount: 0, items: [] };
+  }
   const shown = await shownColumns((object) => getModuleViewableFieldsInTransaction(ctx, ctx, object, tx));
   const rows = (await loadErrorFileRows(tx, ctx.tenantId, id))
-    .map((row, i) => ({ exit: true, sheet: '', rowNo: i + 2, ...failure(errorCell(row, shown)), causeReason: null }))
+    .map((row, i) => ({
+      exit: true,
+      sheet: '',
+      rowNo: i + 2,
+      ...failure(clean(errorCell(row, shown))),
+      causeReason: null,
+    }))
     .filter((row) => !query.conflictKind && (!query.status || row.status === query.status));
   const start = query.offset ?? 0;
   const counts: Record<string, number> = { failed: rows.length };

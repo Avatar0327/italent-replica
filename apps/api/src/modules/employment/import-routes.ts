@@ -12,7 +12,7 @@ import {
 } from './exit-import-history.js';
 import { requireImportBatch } from './import-access.js';
 import { ImportAuthorities, type ImportViewer } from './import-authority.js';
-import { ImportKindRegistry } from './import-kind.js';
+import { ImportKindRegistry, type ImportKind } from './import-kind.js';
 import { projectImportResults } from './import-projection.js';
 import { rowsOf } from './record-store.js';
 
@@ -23,9 +23,16 @@ function summary(view: Awaited<ReturnType<typeof projectImportResults>>) {
   return { total, conflictCount, overwrittenCount, skippedCount };
 }
 
-function missing(error: unknown) {
-  if (error instanceof AppError && error.status < 500) return new AppError('NOT_FOUND', '导入批次不存在');
-  throw error;
+// DEC-1485：准入只取决于类型登记，不探测本批次有哪些行。
+function registered(ctx: ImportViewer, kind: ImportKind) {
+  if (kind === 'exit') return true;
+  const { object, readObjects } = ctx.kinds.get(kind);
+  if (!object || !readObjects?.length) return false;
+  return readObjects.every((key) => ctx.authorities.has(key));
+}
+
+function batchStatus(status: string) {
+  return status === 'stopped' || status === 'expired' ? status : publicStatus(status);
 }
 
 type Batch = Pick<ExitImportHistoryItem, 'id' | 'fileName' | 'createdAt' | 'filesExpired' | 'submitterName'> & {
@@ -49,12 +56,11 @@ async function history(tx: Tx, ctx: ImportViewer, c: Context) {
   // §8.2 只拿候选 id，先逐批复核，再读状态和展示信息。
   const allowed = [];
   for (const { id } of ids) {
-    try {
-      const type = await requireImportBatch(tx, ctx, id, 'rows');
-      if (type === 'exit' || ctx.kinds.get(type).object) allowed.push(id);
-    } catch (error) {
-      missing(error);
-    }
+    const type = await requireImportBatch(tx, ctx, id, 'rows').catch((error: unknown) => {
+      if (error instanceof AppError && error.status >= 400 && error.status < 500) return null;
+      throw error;
+    });
+    if (type && registered(ctx, type)) allowed.push(id);
   }
   const batches = rowsOf<Batch>(
     await tx.execute(sql`SELECT id,kind,status,file_name AS "fileName",created_at AS "createdAt",
@@ -62,11 +68,11 @@ async function history(tx: Tx, ctx: ImportViewer, c: Context) {
     (SELECT display_name FROM tenant_member_accounts(ARRAY[submitted_by]) LIMIT 1) AS "submitterName"
     FROM exit_import_batches WHERE tenant_id=${tenantId} AND submitted_by=${userId}
     AND id=ANY(${'{' + allowed.join(',') + '}'}::uuid[]) ORDER BY created_at DESC,id DESC`),
-  ).filter((b) => !statuses.length || statuses.includes(publicStatus(b.status)));
+  ).filter((b) => !statuses.length || statuses.some((status) => status === batchStatus(b.status)));
   const start = (page - 1) * size;
   const items = [];
   for (const batch of batches.slice(start, start + size)) {
-    const status = publicStatus(batch.status);
+    const status = batchStatus(batch.status);
     const view = await projectImportResults(tx, ctx, batch.id, undefined, { totals: true, limit: 0 });
     const errors = 'errorCount' in view ? view.errorCount : view.total;
     const errorCount = status === 'running' ? null : errors;
@@ -89,20 +95,24 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
   });
   router.get('/api/tenant/imports/batches/:id/rows', async (c) => {
     const ctx = reader(c);
-    try {
+    const id = c.req.param('id');
+    return withTenant(deps.db, ctx.tenantId, async (tx) => {
+      const kind = await requireImportBatch(tx, ctx, id, 'rows');
+      if (!registered(ctx, kind)) throw new AppError('NOT_FOUND', '导入批次不存在');
       const page = historyPage(c);
       const offset = (page - 1) * size;
       const { status, conflictKind } = c.req.query();
-      const id = c.req.param('id');
-      const result = await withTenant(deps.db, ctx.tenantId, (tx) =>
-        projectImportResults(tx, ctx, id, undefined, { totals: true, status, conflictKind, offset, limit: size }),
-      );
-      const items = result.items.map((row) =>
+      const result = await projectImportResults(tx, ctx, id, undefined, {
+        totals: true,
+        status,
+        conflictKind,
+        offset,
+        limit: size,
+      });
+      const items = result.items.map(({ targetRevision: _revision, targetFingerprint: _fingerprint, ...row }) =>
         'exit' in row ? { rowNo: row.rowNo, reason: row.errors[0]?.reason } : row,
       );
       return c.json({ ...summary(result), counts: result.counts, items, page, hasNext: offset + size < result.total });
-    } catch (error) {
-      throw missing(error);
-    }
+    });
   });
 };

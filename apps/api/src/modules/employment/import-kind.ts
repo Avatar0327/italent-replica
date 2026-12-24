@@ -31,9 +31,10 @@ export interface ImportKindHandler {
   writeUnit(context: ImportContext, unit: unknown): Promise<void>;
   authorize(context: ImportContext): Promise<boolean>;
   canReadTenantResults?(tx: Tx, viewer: ImportReader): Promise<boolean>;
+  // DEC-1485：列全行目标、门禁来源和键域对象，不含仅供 DEC-1456 引用解析的对象。
+  readObjects?: readonly ImportObject[];
   object?(row: Row): ImportObject;
   referencesVisible?(row: Row, column: string | null, read: Read): Promise<boolean>;
-  targetCode?(tx: Tx, viewer: ImportReader, type: string, id: string): Promise<string | null>;
   // 返回当前查看人有权看的键、摘要和字段名。
   conflict?(tx: Tx, viewer: ImportReader, row: Row): Promise<Conflict>;
   reasonText(reason: string): string;

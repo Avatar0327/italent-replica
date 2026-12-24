@@ -7,7 +7,11 @@ const batches = '/api/tenant/imports/batches';
 
 function readObligations(path: string, anchor: string): Obligation[] {
   const call: Evidence = { role: 'call', unit: source + '/import-routes.ts#route:GET ' + path, anchor };
-  const check: Evidence = { role: 'impl', unit: projection, anchor: 'await requireImportBatch(tx, ctx, batchId,' };
+  const check: Evidence = {
+    role: 'impl',
+    unit: projection,
+    anchor: "await requireImportBatch(tx, ctx, batchId, 'rows')",
+  };
   const kind: Evidence = {
     role: 'scope',
     unit: access,
@@ -34,6 +38,11 @@ function readObligations(path: string, anchor: string): Obligation[] {
         call,
         check,
         kind,
+        {
+          role: 'scope',
+          unit: source + '/import-routes.ts#registered',
+          anchor: 'readObjects.every((key) => ctx.authorities.has(key))',
+        },
         {
           role: 'impl',
           unit: access,

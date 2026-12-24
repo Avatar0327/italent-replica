@@ -4959,6 +4959,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/import-reasons.ts#sources',
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectExit': [
+    'apps/api/src/modules/analytics/stat-xlsx.ts#clean',
     'apps/api/src/modules/employment/exit-import-file.ts#errorCell',
     'apps/api/src/modules/employment/exit-import-file.ts#loadErrorFileRows',
     'apps/api/src/modules/employment/exit-import-file.ts#shownColumns',
@@ -4974,9 +4975,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': [
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
-    'apps/api/src/modules/employment/import-authority.ts#importAuthority',
     '#projectExit',
-    '#projectFacts',
+    '#projectRows',
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': [
     '#changed',
@@ -4988,16 +4988,23 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE',
     'apps/api/src/modules/employment/import-reasons.ts#sources',
   ],
+  'apps/api/src/modules/employment/import-projection.ts#projectRows': [
+    'apps/api/src/modules/employment/import-authority.ts#importAuthority',
+    '#projectFacts',
+  ],
   'apps/api/src/modules/employment/import-projection.ts#written': ['#writtenThisBatch'],
   'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE': ['#disclosure'],
   'apps/api/src/modules/employment/import-reasons.ts#classified': ['#group'],
   'apps/api/src/modules/employment/import-reasons.ts#disclosure': ['#classified', '#group'],
+  'apps/api/src/modules/employment/import-routes.ts#batchStatus': [
+    'apps/api/src/modules/employment/exit-import-history.ts#publicStatus',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#history': [
     'apps/api/src/modules/employment/exit-import-history.ts#parseExitImportHistoryQuery',
-    'apps/api/src/modules/employment/exit-import-history.ts#publicStatus',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
-    '#missing',
+    '#batchStatus',
+    '#registered',
     '#summary',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
@@ -5005,8 +5012,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': ['#history'],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': [
     'apps/api/src/modules/employment/exit-import-history.ts#historyPage',
+    'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
-    '#missing',
+    '#registered',
     '#summary',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
